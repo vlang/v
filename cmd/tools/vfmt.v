@@ -102,7 +102,9 @@ fn main() {
 	if term_colors {
 		os.setenv('VCOLORS', 'always', true)
 	}
-	foptions.vlog('vfmt foptions: ${foptions}')
+	if foptions.is_verbose {
+		eprintln('vfmt foptions: ${foptions}')
+	}
 	if foptions.is_worker {
 		// -worker should be added by a parent vfmt process.
 		// We launch a sub process for each file because
@@ -134,21 +136,21 @@ fn main() {
 	if files.len == 0 {
 		print_vfmt_help_and_exit()
 	}
+	verify_in_process := foptions.in_process && foptions.is_verify
+	list_in_process := foptions.in_process && foptions.is_l
 	mut cli_args_no_files := []string{}
-	for idx, a in os.args {
-		if idx == 0 {
-			cli_args_no_files << a
-			continue
-		}
-		if a !in files {
-			cli_args_no_files << a
+	if !verify_in_process && !list_in_process {
+		for idx, a in os.args {
+			if idx == 0 || a !in files {
+				cli_args_no_files << a
+			}
 		}
 	}
 	mut errors := 0
 	mut has_internal_error := false
 	for file in files {
 		fpath := os.real_path(file)
-		if foptions.is_verify && foptions.in_process {
+		if verify_in_process {
 			// For a small amount of files, it is faster to process
 			// everything directly in the same process, single threaded,
 			// when vfmt is compiled with `-gc none`:
@@ -158,7 +160,7 @@ fn main() {
 			}
 			continue
 		}
-		if foptions.is_l && foptions.in_process {
+		if list_in_process {
 			// `v test-fmt` checks that every file can be formatted this way, many files per
 			// process, without starting a worker for each.
 			if !foptions.list_file_in_process(fpath) {
@@ -168,8 +170,9 @@ fn main() {
 		}
 		mut worker_command_array := cli_args_no_files.clone()
 		worker_command_array << ['-worker', fpath]
-		worker_cmd := worker_command_array.join(' ')
-		foptions.vlog('vfmt worker_cmd: ${worker_cmd}')
+		if foptions.is_verbose {
+			eprintln('vfmt worker_cmd: ${worker_command_array.join(' ')}')
+		}
 		worker_result := os.exec(worker_command_array)
 		// Guard against a possibly crashing worker process.
 		if worker_result.exit_code != 0 {
@@ -237,12 +240,6 @@ fn (foptions &FormatOptions) list_file_in_process(fpath string) bool {
 		eprintln('File needs formatting: ${fpath}')
 	}
 	return true
-}
-
-fn (foptions &FormatOptions) vlog(msg string) {
-	if foptions.is_verbose {
-		eprintln(msg)
-	}
 }
 
 fn (foptions &FormatOptions) should_migrate_json2(file string) bool {
@@ -329,7 +326,9 @@ fn (foptions &FormatOptions) formatted_content_from_file(file string, report_dia
 // were `import_file`: stdin is staged in a temporary folder, but its imports belong
 // to the caller's working directory.
 fn (foptions &FormatOptions) formatted_content_with_imports_from(file string, report_diagnostics bool, import_file string, source ?string) !string {
-	foptions.vlog('vfmt running v.gen.v over file: ${file}')
+	if foptions.is_verbose {
+		eprintln('vfmt running v.gen.v over file: ${file}')
+	}
 	mut prefs := compiler_pref.new_preferences()
 	prefs.is_fmt = true
 	prefs.migrate_json2 = foptions.should_migrate_json2(file)
@@ -380,7 +379,9 @@ fn (foptions &FormatOptions) format_file(file string) {
 	vfmt_output_path := os.join_path(vtmp_folder, 'vfmt_${ulid}_${file_name}')
 	if file.contains('_vfmt_off') {
 		os.cp(file, vfmt_output_path) or { panic(err) }
-		foptions.vlog('format_file copied the file ${file} as it was, 1:1, since its name contains `_vfmt_off`.')
+		if foptions.is_verbose {
+			eprintln('format_file copied the file ${file} as it was, 1:1, since its name contains `_vfmt_off`.')
+		}
 		eprintln('${formatted_file_token}${vfmt_output_path}')
 		return
 	}
@@ -392,7 +393,9 @@ fn (foptions &FormatOptions) format_file(file string) {
 		exit(2)
 	}
 	os.write_file(vfmt_output_path, formatted_content) or { panic(err) }
-	foptions.vlog('vfmt wrote ${formatted_content.len} bytes to ${vfmt_output_path}.')
+	if foptions.is_verbose {
+		eprintln('vfmt wrote ${formatted_content.len} bytes to ${vfmt_output_path}.')
+	}
 	eprintln('${formatted_file_token}${vfmt_output_path}')
 }
 
@@ -410,7 +413,9 @@ fn (foptions &FormatOptions) format_pipe() {
 		os.join_path(os.getwd(), 'vfmt_stdin.v'), none) or { exit(1) }
 	print(formatted_content)
 	flush_stdout()
-	foptions.vlog('vfmt wrote ${formatted_content.len} bytes to stdout.')
+	if foptions.is_verbose {
+		eprintln('vfmt wrote ${formatted_content.len} bytes to stdout.')
+	}
 }
 
 fn (mut foptions FormatOptions) post_process_file(file string, formatted_file_path string) ! {
