@@ -98,7 +98,8 @@ fn test_struct_basic() {
 		name: 'Alice'
 		age:  42
 	}
-	bytes := cbor.encode[Person](p, cbor.EncodeOpts{})!
+	// Map header, the name pair, and the age pair occupy 18 bytes.
+	bytes := cbor.encode[Person](p, cbor.EncodeOpts{ initial_cap: 18 })!
 	got := cbor.decode[Person](bytes, cbor.DecodeOpts{})!
 	assert got.name == 'Alice'
 	assert got.age == 42
@@ -217,9 +218,11 @@ mut:
 	octets [4]u8
 }
 
+// to_cbor encodes the IPv4 octets as a CBOR byte string.
 pub fn (ip Ipv4) to_cbor() []u8 {
-	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 8 })
-	p.pack_bytes([ip.octets[0], ip.octets[1], ip.octets[2], ip.octets[3]])
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 + ip.octets.len })
+	// pack_bytes copies the octets into the packer's buffer.
+	p.pack_bytes(unsafe { (&ip.octets[0]).vbytes(ip.octets.len) })
 	return p.bytes().clone()
 }
 
@@ -235,7 +238,10 @@ pub fn (mut ip Ipv4) from_cbor(data []u8) ! {
 	ip.octets[3] = bytes[3]
 }
 
-const ipv4_wire = [u8(0x44), 0xc0, 0xa8, 0x01, 0x01]
+const ipv4_wire_data = [u8(0x44), 0xc0, 0xa8, 0x01, 0x01]!
+
+// The assertion only reads the static wire fixture.
+const ipv4_wire = unsafe { (&ipv4_wire_data[0]).vbytes(ipv4_wire_data.len) }
 
 fn test_marshaler_round_trip() {
 	ip := Ipv4{
