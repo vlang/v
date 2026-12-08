@@ -355,14 +355,24 @@ fn assert_executable_cache_input_changes(root string, flags []string, main_file 
 	// Flags of the C compiler and of the linker are inputs of the executable.
 	mut with_cflags := flags.clone()
 	with_cflags << ['-cflags', '-DV_PROGRAM_EXECUTABLE_TEST=1']
-	assert_rebuilt(build(root, with_cflags, main_file, 'cflags'))
-	assert_reused_or_native_header_rebuild(build(root, with_cflags, main_file, 'cflags_again'))
+	planned_cflags := build(root, with_cflags, main_file, 'cflags')
+	assert_rebuilt(planned_cflags)
+	// The unchanged build in the caller already checks the native-header bypass.
+	if !native_headers_prevent_reuse(planned_cflags) {
+		assert_reused_or_native_header_rebuild(build(root, with_cflags, main_file, 'cflags_again'))
+	}
 	mut with_ldflags := flags.clone()
 	with_ldflags << ['-ldflags', '-L${root}']
-	assert_rebuilt(build(root, with_ldflags, main_file, 'ldflags'))
-	assert_reused_or_native_header_rebuild(build(root, with_ldflags, main_file, 'ldflags_again'))
-	assert_rebuilt(build(root, flags, main_file, 'plain'))
-	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'plain_again'))
+	planned_ldflags := build(root, with_ldflags, main_file, 'ldflags')
+	assert_rebuilt(planned_ldflags)
+	if !native_headers_prevent_reuse(planned_ldflags) {
+		assert_reused_or_native_header_rebuild(build(root, with_ldflags, main_file, 'ldflags_again'))
+	}
+	plain := build(root, flags, main_file, 'plain')
+	assert_rebuilt(plain)
+	if !native_headers_prevent_reuse(plain) {
+		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'plain_again'))
+	}
 
 	// Remove a link input immediately after verifying that the plain build
 	// can use the cache.
@@ -375,7 +385,9 @@ fn assert_executable_cache_input_changes(root string, flags []string, main_file 
 	assert !restored(without_object), without_object
 	assert native_headers_prevent_reuse(without_object) || without_object.contains('V3 program executable miss: an input of the compiler or the linker changed'), without_object
 	assert run_built(root, 'without_object') == '42'
-	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'with_object'))
+	if !native_headers_prevent_reuse(without_object) {
+		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'with_object'))
+	}
 
 	// The copy in the cache is checked before it is used.
 	for cached in cached_executables(flags) {
@@ -384,7 +396,9 @@ fn assert_executable_cache_input_changes(root string, flags []string, main_file 
 	damaged := build(root, flags, main_file, 'damaged')
 	assert_rebuilt(damaged)
 	assert run_built(root, 'damaged') == '42'
-	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'repaired'))
+	if !native_headers_prevent_reuse(damaged) {
+		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'repaired'))
+	}
 
 	os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
 	assert_rebuilt(build(root, flags, main_file, 'disabled'))
