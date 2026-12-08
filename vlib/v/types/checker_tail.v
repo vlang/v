@@ -4883,7 +4883,8 @@ fn (mut tc TypeChecker) call_callee_indexes_container(callee &flat.Node) bool {
 		return false
 	}
 	base_type := unalias_type(tc.resolve_type(base_id))
-	return base_type is Pointer || base_type is Array || base_type is ArrayFixed || base_type is Map
+	return (base_type is Pointer && unalias_type(base_type.base_type) !is Void)
+		|| base_type is Array || base_type is ArrayFixed || base_type is Map
 }
 
 // check_call validates check call state for types.
@@ -9792,7 +9793,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			params_known: false
 		}
 	}
-	if info := tc.resolve_generic_call_info(id, fn_node) {
+	if info := tc.resolve_generic_call_info(id, fn_node, false) {
 		return info
 	}
 	if fn_node.kind == .selector && fn_node.children_count > 0 {
@@ -11394,14 +11395,14 @@ fn is_byte_type(typ &Type) bool {
 	return typ is Primitive && typ.props.has(.integer) && typ.props.has(.unsigned) && typ.size == 8
 }
 
-fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.Node) ?CallInfo {
+fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.Node, method_value bool) ?CallInfo {
 	if fn_node.kind != .index || fn_node.children_count < 2 || fn_node.value == 'range' {
 		return none
 	}
 	// `name[i]()` indexes a local array or map of functions when `name` is one, even
 	// if a generic function of the same name is in scope: the local shadows it, as
 	// it does for a plain `name()` call.
-	if tc.call_callee_index_is_value(fn_node) {
+	if tc.call_callee_index_is_value(fn_node, method_value) {
 		return none
 	}
 	base_id := tc.a.child(&fn_node, 0)
@@ -20396,7 +20397,7 @@ fn (tc &TypeChecker) call_has_explicit_generic_args(node flat.Node) bool {
 		return false
 	}
 	fn_node := tc.a.child_node(&node, 0)
-	return fn_node.kind == .index && !tc.call_callee_index_is_value(fn_node)
+	return fn_node.kind == .index && !tc.call_callee_index_is_value(fn_node, false)
 		&& tc.generic_call_type_arg_names(fn_node).len > 0
 }
 
@@ -20406,16 +20407,19 @@ fn (tc &TypeChecker) call_has_explicit_generic_type_args(node flat.Node) bool {
 	}
 	fn_node := tc.a.child_node(&node, 0)
 	return fn_node.kind == .index && fn_node.value != 'range'
-		&& !tc.call_callee_index_is_value(fn_node)
+		&& !tc.call_callee_index_is_value(fn_node, false)
 		&& tc.generic_call_type_arg_names(fn_node).len > 0
 }
 
-fn (tc &TypeChecker) call_callee_index_is_value(index flat.Node) bool {
+fn (tc &TypeChecker) call_callee_index_is_value(index flat.Node, method_value bool) bool {
 	if index.kind != .index || index.children_count == 0 || index.value == 'range' {
 		return false
 	}
 	base_type := unalias_type(tc.resolve_type(tc.a.child(&index, 0)))
-	return base_type is Pointer || base_type is Array || base_type is ArrayFixed || base_type is Map || base_type is String
+	// A void pointer field has no callable element. Its name can also name a
+	// generic method, as in window.state[App]().
+	return (base_type is Pointer && (method_value || unalias_type(base_type.base_type) !is Void))
+		|| base_type is Array || base_type is ArrayFixed || base_type is Map || base_type is String
 }
 
 fn generic_variadic_elem_param_text(param_id u32) u32 {

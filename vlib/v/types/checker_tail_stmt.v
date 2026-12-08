@@ -22728,7 +22728,7 @@ fn (mut tc TypeChecker) check_generic_method_value(id flat.NodeId, node flat.Nod
 		&& (receiver.value in tc.imports || tc.type_symbol_known(receiver.source_value_id())) {
 		return none
 	}
-	info := tc.resolve_generic_call_info(id, node) or { return none }
+	info := tc.resolve_generic_call_info(id, node, true) or { return none }
 	if !info.has_receiver || info.params.len == 0
 		|| (tc.fn_generic_params[info.name] or { []u32{} }).len == 0 {
 		return none

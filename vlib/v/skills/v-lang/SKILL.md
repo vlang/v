@@ -152,6 +152,33 @@ hierarchy — the directory nesting supplies it.
 This is why a file named after a directory does not make a module: the
 directory does.
 
+## Generic methods and pointer fields
+
+A generic method can share the name of a `voidptr` field on its receiver.
+`slot.state` reads the field and `slot.state[State]()` calls the method.
+
+```v
+struct State {
+	value int
+}
+
+struct Slot {
+	state voidptr
+}
+
+fn (slot &Slot) state[T]() &T {
+	// The caller uses the same type as the original pointer.
+	return unsafe { &T(slot.state) }
+}
+
+fn main() {
+	data := State{ value: 42 }
+	slot := Slot{ state: &data }
+	assert slot.state == voidptr(&data)
+	assert slot.state[State]().value == 42
+}
+```
+
 ## Comptime is `$`, and it excludes branches
 
 Anything starting with `$` runs while the compiler runs. The branches of an
