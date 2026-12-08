@@ -24594,7 +24594,9 @@ fn (tc &TypeChecker) type_has_infix_operator_method(typ &Type, op flat.Op) bool 
 	return method_name in tc.fn_ret_types
 }
 
-fn (tc &TypeChecker) int_literal_promoted_infix_type(lit_id flat.NodeId, other_id flat.NodeId, lit_type Type, other_type Type) ?Type {
+// int_literal_promoted_infix_type chooses the operand type of an untyped integer
+// constant, accounting for the range of the other operand.
+pub fn (tc &TypeChecker) int_literal_promoted_infix_type(lit_id flat.NodeId, other_id flat.NodeId, lit_type Type, other_type Type) ?Type {
 	if tc.int_literal_value(other_id) != none {
 		return none
 	}

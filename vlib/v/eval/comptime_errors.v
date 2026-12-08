@@ -60,27 +60,24 @@ fn (e &Eval) comptime_check_error_interface_conversion(source_type u32, target_t
 	if !e.comptime_mode || isnil(e.comptime_type_checker) || source_type == 0 || target_type == 0 {
 		return
 	}
-	if _ := e.type_alias_info_in_module(source_type, e.current_module_name()) {
-		underlying := e.comptime_unaliased_type(source_type)
-		if !comptime_is_integer_type(underlying) && underlying !in [
-			flat.source_type_f32,
-			flat.source_type_f64,
-			flat.source_type_string,
-			flat.source_type_bool,
-		] {
-			return
-		}
-		mut checker := *e.comptime_type_checker
-		checker.cur_module = e.current_module_name()
-		checker.cur_file = e.current_file_name()
-		mut expected := e.comptime_bound_type(target_type)
-		if flat.source_type_shape(expected).has(.result_type) {
-			expected = flat.source_type_syntax(expected).raw_base()
-		}
-		if checker.parse_type(e.comptime_unaliased_type(expected)) is vtypes.Interface
-			&& checker.named_type_compatible_with_ierror(source_type) {
-			return error('vmeta: scalar error alias `${flat.source_type_name(source_type)}` cannot be converted to an interface at compile time')
-		}
+	actual := e.comptime_bound_type(source_type)
+	if e.type_alias_info_in_module(actual, e.current_module_name()) == none {
+		return
+	}
+	mut checker := *e.comptime_type_checker
+	checker.cur_module = e.current_module_name()
+	checker.cur_file = e.current_file_name()
+	if !checker.named_type_compatible_with_ierror(actual) {
+		return
+	}
+	target := e.comptime_bound_type(target_type)
+	is_result := flat.source_type_shape(target).has(.result_type)
+	expected := if is_result { flat.source_type_syntax(target).raw_base() } else { target }
+	underlying := e.comptime_unaliased_type(expected)
+	if checker.parse_type(underlying) is vtypes.Interface
+		|| (is_result && (underlying == flat.source_type_string
+			|| !checker.slot_value_compatible(checker.parse_type(actual), checker.parse_type(expected)))) {
+		return error('vmeta: error alias `${flat.source_type_name(actual)}` cannot be converted to an interface at compile time')
 	}
 }
 
@@ -99,6 +96,7 @@ fn (e &Eval) comptime_is_intrinsic_error_result(id flat.NodeId, expected_type u3
 fn comptime_error_result(value Value) Value {
 	return StructValue{
 		type_name: eval_type_result
+		wrapper:   .result
 		fields:    {
 			'is_error': Value(true)
 			'err':      value

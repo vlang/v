@@ -27988,6 +27988,11 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 		}))
 	} else if g.is_const_expr(val_id) {
 		g.const_expr_to_string(val_id, []string{})
+	} else if val_node.kind == .struct_init && v_type is types.Struct
+		&& flat.source_type_syntax(v_type.source_type_id()).application_valid() {
+		// A runtime initializer must construct the same generic instance as the
+		// constant's declaration, even when another module has the same short name.
+		g.expr_to_string_with_expected_type(val_id, v_type)
 	} else {
 		g.expr_to_string(val_id)
 	}

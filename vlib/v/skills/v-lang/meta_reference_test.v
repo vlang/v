@@ -82,3 +82,18 @@ fn test_meta_reference_rejects_checked_overflow_options() {
 	assert environment.output.contains(message), environment.output
 	assert !os.exists(output)
 }
+
+fn test_meta_reference_rejects_error_alias_interface_conversion() {
+	root := os.join_path(os.vtmp_dir(), 'meta_reference_error_alias_${tempname.unique_token()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	fixture := os.join_path(@DIR, '..', '..', 'tests', 'testdata', 'meta_review', 'error_alias.vv')
+	os.cp(fixture, source)!
+	result := cmdexec.run_with_timeout(@VEXE, ['-meta', '-o', os.join_path(root, 'rejected.c'),
+		source], 180_000)
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('error alias `AliasError` cannot be converted to an interface'), result.output
+}

@@ -19,6 +19,7 @@ const eval_type_types_type = flat.source_type_id('types.Type')
 const eval_type_i128 = flat.source_type_id('i128')
 const eval_type_u128 = flat.source_type_id('u128')
 const eval_type_ierror = flat.source_type_id('IError')
+const eval_type_option = flat.source_type_id('Option')
 const eval_type_result = flat.source_type_id('Result')
 const eval_type_os_result = flat.source_type_id('os.Result')
 
@@ -85,9 +86,17 @@ pub:
 	inclusive bool
 }
 
+// ValueWrapper identifies evaluator-created options and results.
+pub enum ValueWrapper {
+	none
+	option
+	result
+}
+
 pub struct StructValue {
 pub:
 	type_name u32
+	wrapper   ValueWrapper
 pub mut:
 	fields map[string]Value
 }
@@ -2446,7 +2455,7 @@ fn (e &Eval) guard_binding_type_name(rhs_id flat.NodeId, value Value) u32 {
 
 fn (e &Eval) unwrap_option_like(value Value) Value {
 	if value is StructValue {
-		if 'data' in value.fields {
+		if (!e.comptime_mode || value.wrapper != .none) && 'data' in value.fields {
 			return value.fields['data'] or { void_value() }
 		}
 	}
@@ -2462,6 +2471,9 @@ fn (e &Eval) value_is_truthy(value Value) bool {
 			return false
 		}
 		StructValue {
+			if e.comptime_mode && value.wrapper == .none {
+				return true
+			}
 			state := value.fields['state'] or { void_value() }
 			if state is i64 {
 				return state == 0
@@ -4720,7 +4732,11 @@ fn (mut e Eval) eval_struct_init(node &flat.Node) !Value {
 }
 
 fn (mut e Eval) eval_struct_init_flow(node &flat.Node) !FlowSignal {
-	type_name := e.normalize_type_name(node.source_value_id())
+	type_name := if e.comptime_mode {
+		e.qualify_nested_type_name(e.current_module_name(), node.source_value_id())
+	} else {
+		e.normalize_type_name(node.source_value_id())
+	}
 	mut initialized_fields := []string{}
 	fields := e.struct_fields(type_name)
 	mut pos_init := 0
@@ -4750,12 +4766,13 @@ fn (mut e Eval) eval_struct_init_flow(node &flat.Node) !FlowSignal {
 				return value_signal
 			}
 			value := flow_value(value_signal)
-			st.fields[child.value] = e.adapt_value_to_type_name(value, e.struct_field_type_name(st,
-				child.value))
+			st.fields[child.value] = e.adapt_value_to_type_name(value, field_type)
 		} else {
 			if positional < fields.len {
 				field := fields[positional]
-				field_type := e.qualify_nested_type_name(field.module_name, field.typ)
+				field_type := e.comptime_generic_field_type(type_name, field.name) or {
+					e.qualify_nested_type_name(field.module_name, field.typ)
+				}
 				value_signal := e.eval_expr_flow_expected(e.child(child, 0), field_type)!
 				if value_signal.kind != .normal {
 					return value_signal
@@ -4944,7 +4961,8 @@ fn (mut e Eval) eval_or_failure(node &flat.Node, value Value) !FlowSignal {
 		or_node := e.node(or_id)
 		if or_node.kind == .block {
 			e.open_scope()
-			if value is StructValue && value.type_name == eval_type_result {
+			if value is StructValue
+				&& (value.wrapper == .result || (!e.comptime_mode && value.type_name == eval_type_result)) {
 				e.declare_var('err', value.fields['err'] or { void_value() })
 			}
 			signal := e.eval_block_value_flow(or_node) or {
@@ -5420,6 +5438,7 @@ fn signed_parser_error(err IError, comptime_mode bool) MaybeValue {
 		found: true
 		value: StructValue{
 			type_name: eval_type_result
+			wrapper:   .result
 			fields:    {
 				'is_error': Value(true)
 				'err':      Value(StructValue{
@@ -6434,10 +6453,14 @@ fn (mut e Eval) zero_struct_value(type_name_id u32, initialized_fields []string)
 		if field.name in initialized_fields {
 			continue
 		}
-		fields[field.name] = if int(field.default_node) >= 0 {
-			e.eval_struct_field_default(field)!
+		mut typed_field := field
+		if typ := e.comptime_generic_field_type(type_name_id, field.name) {
+			typed_field = FieldInfo{ ...field, typ: typ }
+		}
+		fields[field.name] = if int(typed_field.default_node) >= 0 {
+			e.eval_struct_field_default(typed_field)!
 		} else {
-			e.zero_value_for_type_name_in_module(field.typ, info.module_name)!
+			e.zero_value_for_type_name_in_module(typed_field.typ, info.module_name)!
 		}
 	}
 	return StructValue{ type_name: type_name_id, fields: fields }
@@ -6473,6 +6496,9 @@ fn (e &Eval) struct_field_type_name(value StructValue, field_name string) u32 {
 }
 
 fn (e &Eval) struct_field_type_name_by_type(type_name_id u32, field_name string) u32 {
+	if typ := e.comptime_generic_field_type(type_name_id, field_name) {
+		return typ
+	}
 	info := e.struct_info(type_name_id)
 	for field in info.fields {
 		if field.name == field_name {
@@ -6494,7 +6520,12 @@ fn (e &Eval) struct_info(type_name_id u32) StructInfo {
 			break
 		}
 	}
-	resolved := e.resolve_struct_type_name(name)
+	syntax := flat.source_type_syntax(name)
+	resolved := e.resolve_struct_type_name(if e.comptime_mode && syntax.application_valid() {
+		syntax.application_base()
+	} else {
+		name
+	})
 	if info := e.structs[resolved] { return info }
 	return StructInfo{}
 }
@@ -6539,7 +6570,8 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 			value
 		}
 		return StructValue{
-			type_name: flat.source_type_id('Option')
+			type_name: eval_type_option
+			wrapper:   .option
 			fields:    {
 				'state': Value(i64(0))
 				'data':  data
@@ -6552,14 +6584,7 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 		}
 		inner_type := flat.source_type_syntax(type_name_id).raw_base()
 		if e.result_value_is_error(value, inner_type) {
-			return StructValue{
-				type_name: eval_type_result
-				fields:    {
-					'is_error': Value(true)
-					'err':      Value(value)
-					'data':     void_value()
-				}
-			}
+			return comptime_error_result(value)
 		}
 		data := if inner_type != 0 {
 			e.adapt_value_to_type_name(value, inner_type)
@@ -6567,7 +6592,8 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 			value
 		}
 		return StructValue{
-			type_name: flat.source_type_id('Result')
+			type_name: eval_type_result
+			wrapper:   .result
 			fields:    {
 				'is_error': Value(false)
 				'err':      Value('')
@@ -6621,8 +6647,8 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 
 fn (e &Eval) is_option_like_value(value Value) bool {
 	if value is StructValue {
-		if e.comptime_mode && value.type_name !in [flat.source_type_id('Option'), eval_type_result] {
-			return false
+		if e.comptime_mode {
+			return value.wrapper != .none
 		}
 		return 'data' in value.fields && ('state' in value.fields || 'is_error' in value.fields)
 	}
@@ -6685,7 +6711,8 @@ fn (e &Eval) cast_value_in_module(value Value, type_name_id u32, module_name str
 			source
 		}
 		return StructValue{
-			type_name: flat.source_type_id('Option')
+			type_name: eval_type_option
+			wrapper:   .option
 			fields:    {
 				'state': Value(i64(0))
 				'data':  data
