@@ -423,6 +423,19 @@ mut:
 	comptime_method_index_nodes            int
 	comptime_method_index_module           string
 	comptime_method_index_file             string
+	// Declaration node of the function whose body is being transformed.
+	cur_fn_decl_idx int = -1
+	// First declaration per reflection name, kept with the method index, so
+	// an attributes loop does not scan the arena to find its declaration.
+	comptime_decl_first_by_name  map[string]int
+	comptime_decl_first_by_local map[string]int
+	comptime_decl_modules        map[int]string
+	// A batch worker reads the index of its idle parent for the nodes below
+	// comptime_index_parent_nodes and indexes only the nodes after them.
+	comptime_index_parent        &Transformer = unsafe { nil }
+	comptime_index_parent_nodes  int
+	comptime_index_parent_module string
+	comptime_index_parent_file   string
 	// Mutable schema metadata belongs to this worker and is absent until a
 	// declaration actually uses `@[attribute]`. Forks start with a nil registry.
 	comptime_attribute_schema_state &ComptimeAttributeSchemaState = unsafe { nil }
@@ -13706,6 +13719,9 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 		t.transformed_fns[fn_idx] = true
 	}
 	t.cur_fn_name = fn_node.value
+	outer_fn_decl_idx := t.cur_fn_decl_idx
+	t.cur_fn_decl_idx = fn_idx
+	defer { t.cur_fn_decl_idx = outer_fn_decl_idx }
 	old_fn_literal_owner := t.fn_literal_owner
 	old_fn_literal_count := t.fn_literal_count
 	t.fn_literal_owner = if t.cur_module in ['', 'main'] { '' } else { fn_node.value }

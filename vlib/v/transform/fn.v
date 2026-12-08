@@ -9605,6 +9605,14 @@ fn (t &Transformer) decode_single_generic_specialized_type_args(name_id u32) ?[]
 		if decoded := cache.entries[name_id] { return [decoded] }
 		if name_id in cache.misses { return none }
 	}
+	// Every base is matched against an underscore prefix of the name.
+	if flat.source_type_syntax(name_id).underscore_prefixes().len == 0 {
+		if !isnil(t.generic_spec_decode_cache) {
+			mut cache := t.generic_spec_decode_cache
+			cache.misses[name_id] = true
+		}
+		return none
+	}
 	for base_source_id, params in t.tc.struct_generic_params {
 		base := flat.source_type_name(base_source_id)
 		if params.len != 1 { continue }

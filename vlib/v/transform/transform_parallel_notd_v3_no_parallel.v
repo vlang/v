@@ -2290,6 +2290,9 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 			// write them detaches its own copy first.
 			t.call_param_types_decl_shared = true
 		}
+		// The batch reads this transformer's reflection index for the nodes below
+		// it, instead of indexing the whole arena again in every batch.
+		t.ensure_comptime_method_index()
 		scope := transform_worker_scope_begin(true)
 		mut wast := shared_region_view(t.a, base_nodes, t.a.nodes.cap, base_children, t.a.children.cap)
 		wast.specialized_fn_nodes = map[int]bool{}
@@ -2301,12 +2304,17 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		mut w := if t.retain_worker_results {
 			t.fork_worker(wast, wtc)
 		} else {
-			t.fork_worker_with_state(wast, wtc, false, true)
+			// The worker also reads the recorded specialization arguments in place
+			// through its parent, and logs its own additions for the merge below.
+			// A transformer that is itself reading through a parent keeps the copy:
+			// the lookups follow one parent only.
+			t.fork_worker_with_state(wast, wtc, false, !isnil(t.generic_specialization_args_parent))
 		}
 		w.specialization_profile = t.specialization_profile.fork()
 		// Log the worker's writes to the shared nodes below the batch, so that
 		// publication after the batch can skip every node the batch left alone.
 		w.scoped_base_nodes = base_nodes
+		w.inherit_comptime_method_index(t)
 		if param_types_owned && w.call_param_types_decl_shared {
 			// Every specialization registers its declaration, so the worker detaches
 			// the lent declaration parameter maps on its first write. Make that
