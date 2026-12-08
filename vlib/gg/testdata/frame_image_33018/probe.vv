@@ -1,0 +1,118 @@
+module main
+
+import gg
+import os
+import sokol.sapp
+import stbi
+
+const image_path = os.join_path(@VEXEROOT, 'examples/flappylearning/assets/img/background.png')
+
+struct Probe {
+	output_dir string
+	use_memory bool
+mut:
+	ctx     &gg.Context = unsafe { nil }
+	control gg.Image
+	late    gg.Image
+	frames  int
+}
+
+fn main() {
+	if os.args.len == 4 && os.args[1] == '--verify' {
+		mut failed := false
+		for path in os.args[2..] {
+			verify_capture(path) or {
+				eprintln(err.msg())
+				failed = true
+				continue
+			}
+			println('${path}: both images match')
+		}
+		if failed {
+			exit(1)
+		}
+		return
+	}
+
+	if os.args.len < 2 {
+		panic('missing screenshot output directory')
+	}
+	mut probe := &Probe{
+		output_dir: os.args[1]
+		use_memory: os.args.len == 3 && os.args[2] == '--memory'
+	}
+	probe.ctx = gg.new_context(
+		bg_color:     gg.black
+		width:        96
+		height:       48
+		window_title: 'gg issue #33018'
+		user_data:    probe
+		frame_fn:     frame
+	)
+	probe.control = probe.ctx.create_image(image_path) or { panic(err) }
+	probe.ctx.run()
+}
+
+fn frame(mut probe Probe) {
+	if probe.frames == 0 {
+		probe.late = if probe.use_memory {
+			bytes := os.read_bytes(image_path) or { panic(err) }
+			probe.ctx.create_image_from_byte_array(bytes) or { panic(err) }
+		} else {
+			probe.ctx.create_image(image_path) or { panic(err) }
+		}
+	}
+	half_width := f32(sapp.width() / 2) / probe.ctx.scale
+	height := f32(sapp.height()) / probe.ctx.scale
+	probe.ctx.begin()
+	probe.ctx.draw_image(half_width / 6, height / 6, half_width * 2 / 3, height * 2 / 3,
+		&probe.control)
+	probe.ctx.draw_image(half_width + half_width / 6, height / 6, half_width * 2 / 3,
+		height * 2 / 3, &probe.late)
+	probe.ctx.end()
+	probe.frames++
+	// Read the drawn back buffer before Sokol swaps it at the end of the callback.
+	sapp.screenshot_png(os.join_path(probe.output_dir, 'frame_${probe.frames}.png')) or { panic(err) }
+	if probe.frames == 2 {
+		probe.ctx.quit()
+	}
+}
+
+fn verify_capture(path string) ! {
+	img := stbi.load(path)!
+	defer {
+		img.free()
+	}
+	if img.width < 48 || img.height < 24 {
+		return error('${path}: unexpected capture size ${img.width}x${img.height}')
+	}
+	mut control_nonblack := false
+	mut late_nonblack := false
+	mut differences := 0
+	// Sample inside both quads; the late image is exactly half a window to the right.
+	for y in img.height / 4 .. img.height * 3 / 4 {
+		for x in img.width / 8 .. img.width * 3 / 8 {
+			left := (y * img.width + x) * img.nr_channels
+			right := left + img.width / 2 * img.nr_channels
+			for channel in 0 .. 3 {
+				// stbi owns a contiguous RGBA buffer; the indices above are inside it.
+				control := unsafe { img.data[left + channel] }
+				late := unsafe { img.data[right + channel] }
+				control_nonblack = control_nonblack || control != 0
+				late_nonblack = late_nonblack || late != 0
+				if control != late {
+					differences++
+				}
+			}
+		}
+	}
+	if !control_nonblack {
+		return error('${path}: pre-run control is black; capture is inconclusive')
+	}
+	if !late_nonblack {
+		return error('${path}: image loaded in frame_fn is black, but the pre-run control drew')
+	}
+	if differences != 0 {
+		return error('${path}: the images differ at ${differences} RGB samples')
+	}
+}
