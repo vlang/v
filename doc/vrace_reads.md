@@ -33,10 +33,9 @@ Follow-up to #33388 and part of #33387. The runtime and the write hooks are in
 - The shadow table is 2-way set-associative with 16384 entries, but live
   addresses can still evict each other and a test can miss a race that is
   really there. `vrace_reset()` clears the tables for tests.
-- Detached thread starters call `vrace_thread_exit()` when a spawned thread
-  finishes, so a reused OS thread ID starts with a fresh clock. The joinable
-  thread path is not hooked yet, so `thread.wait()`-style threads can still
-  leave a stale slot.
+- Thread starters call `vrace_thread_exit()` when a spawned thread finishes
+  (detached on Windows, and both detached and joinable via a trampoline on
+  pthread targets), so a reused OS thread ID starts with a fresh clock.
 - Fixed-array globals must not have an initializer: V emits the literal as one
   compound literal copied on the stack, which overflows for large tables. C
   zero-initialises them anyway.

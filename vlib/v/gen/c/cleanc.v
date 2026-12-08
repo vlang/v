@@ -22008,6 +22008,12 @@ fn (mut g FlatGen) target_libc_thread_runtime() {
 	g.thread_allocation_helpers()
 	g.writeln('static bool __v_thread_equal(__v_thread a, __v_thread b) { return pthread_equal(a.handle, b.handle) != 0; }')
 	g.writeln('typedef void* (*__v_thread_start_fn)(void*);')
+	if g.vrace {
+		// Joinable threads also leave their race-detector slot on exit.
+		g.writeln('void vrace_thread_exit();')
+		g.writeln('typedef struct { __v_thread_start_fn start; void* arg; } __v_join_thread_context;')
+		g.writeln('static void* __v_join_thread_start(void* raw) { __v_join_thread_context ctx = *(__v_join_thread_context*)raw; __v_thread_free(raw); void* result = ctx.start(ctx.arg); vrace_thread_exit(); return result; }')
+	}
 	g.writeln('static const size_t __v_thread_stack_size = V_THREAD_STACK_SIZE;')
 	g.writeln('static __v_thread __v_thread_spawn(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
 	g.writeln('\t__v_thread result;')
@@ -22016,7 +22022,13 @@ fn (mut g FlatGen) target_libc_thread_runtime() {
 	g.writeln('\tif (rc != 0) { if (cleanup) cleanup(arg); fprintf(stderr, "V thread attribute initialization failed: %d\\n", rc); abort(); }')
 	g.writeln('\trc = pthread_attr_setstacksize(&attr, __v_thread_stack_size);')
 	g.writeln('\tif (rc != 0) { pthread_attr_destroy(&attr); if (cleanup) cleanup(arg); fprintf(stderr, "V thread stack size setup failed: %d\\n", rc); abort(); }')
-	g.writeln('\trc = pthread_create(&result.handle, &attr, (void*)start, arg);')
+	if g.vrace {
+		g.writeln('\t__v_join_thread_context* vcontext = (__v_join_thread_context*)__v_thread_alloc(sizeof(__v_join_thread_context));')
+		g.writeln('\tvcontext->start = start; vcontext->arg = arg;')
+		g.writeln('\trc = pthread_create(&result.handle, &attr, (void*)__v_join_thread_start, vcontext);')
+	} else {
+		g.writeln('\trc = pthread_create(&result.handle, &attr, (void*)start, arg);')
+	}
 	g.writeln('\tint attr_rc = pthread_attr_destroy(&attr);')
 	g.writeln('\tif (rc != 0) { if (cleanup) cleanup(arg); fprintf(stderr, "V thread creation failed: %d\\n", rc); abort(); }')
 	g.writeln('\tif (attr_rc != 0) { fprintf(stderr, "V thread attribute cleanup failed: %d\\n", attr_rc); abort(); }')
