@@ -161,7 +161,9 @@ pub fn (mut s Scope) reset(parent &Scope) {
 @[direct_array_access; inline]
 fn (s &Scope) binding_scope(id u32, stop &Scope) (&Scope, int) {
 	if id == 0 {
-		return unsafe { nil }, -1
+		unsafe {
+			return nil, -1
+		}
 	}
 	bit := scope_id_bit(id)
 	// Only the local pointer is reassigned; the scopes remain read-only.
@@ -184,7 +186,9 @@ fn (s &Scope) binding_scope(id u32, stop &Scope) (&Scope, int) {
 		}
 		scope = scope.parent
 	}
-	return unsafe { nil }, -1
+	unsafe {
+		return nil, -1
+	}
 }
 
 // contains_id reports whether this scope or a parent binds the name `id`.
