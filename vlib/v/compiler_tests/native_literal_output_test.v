@@ -3,10 +3,24 @@ module main
 import os
 import v.cmdexec
 import v.pref
+import v.util.vtest.native_fixture
+
+const native_literal_compiler = os.join_path(os.vtmp_dir(), 'native_literal_v_${os.getpid()}')
+
+fn testsuite_end() {
+	os.rm(native_literal_compiler) or {}
+}
 
 fn supports_native_literal_output_tests() bool {
 	return (os.user_os() == 'linux' && pref.host_arch() in ['amd64', 'arm64'])
 		|| (os.user_os() == 'macos' && pref.host_arch() == 'arm64')
+}
+
+fn compile_native_literal(args []string) os.Result {
+	return native_fixture.run(pref.host_arch(), @VEXE, native_literal_compiler, [
+		@VEXE,
+		...args,
+	])
 }
 
 fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
@@ -33,7 +47,7 @@ fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
 			mut args := ['-b', 'native', '-gc', 'none', '-o', output]
 			if mode != '' { args << mode }
 			args << source
-			compiled := cmdexec.run(@VEXE, args)
+			compiled := compile_native_literal(args)
 			assert compiled.exit_code == 0, compiled.output
 			out := os.join_path(root, 'stdout')
 			err := os.join_path(root, 'stderr')
@@ -74,7 +88,7 @@ fn test_native_nonliteral_and_debug_programs_keep_ordinary_runtime() {
 		mut args := ['-b', 'native', '-o', output]
 		if index == 2 { args << '-g' }
 		args << source
-		compiled := cmdexec.run(@VEXE, args)
+		compiled := compile_native_literal(args)
 		assert compiled.exit_code == 0, compiled.output
 		run := cmdexec.run(output, []string{})
 		assert run.exit_code == 0, run.output
@@ -82,7 +96,7 @@ fn test_native_nonliteral_and_debug_programs_keep_ordinary_runtime() {
 		artifacts << os.file_name(output)
 	}
 	object := os.join_path(root, 'hello.o')
-	compiled := cmdexec.run(@VEXE, ['-b', 'native', '-o', object, source])
+	compiled := compile_native_literal(['-b', 'native', '-o', object, source])
 	assert compiled.exit_code == 0, compiled.output
 	artifacts << os.file_name(object)
 	symbols := cmdexec.run_in('nm', ['-A', ...artifacts], root)
@@ -138,7 +152,7 @@ ssize_t write(int fd, const void *p, size_t n) {
 		mut args := ['-b', 'native', '-o', output]
 		if mode != '' { args << mode }
 		args << source
-		compiled := cmdexec.run(@VEXE, args)
+		compiled := compile_native_literal(args)
 		assert compiled.exit_code == 0, compiled.output
 		out := os.join_path(root, 'stdout')
 		err := os.join_path(root, 'stderr')

@@ -34,7 +34,7 @@ pub fn run(backend string, compiler string, local_fallback string, args []string
 	} else {
 		// Asking the launcher for the backend first can trigger a full production build.
 		command[index] = shared_native_fixture_compiler(backend, compiler, shared_path) or {
-			build_native_fixture_compiler(backend, compiler, local_path)
+			build(backend, compiler, local_path)
 			local_path
 		}
 	}
@@ -60,13 +60,14 @@ fn shared_native_fixture_compiler(backend string, compiler string, shared_path s
 		compiler_lock.release()
 	}
 	if !os.is_executable(shared_path) {
-		build_native_fixture_compiler(backend, compiler, stage)
+		build(backend, compiler, stage)
 		os.mv(stage, shared_path) or { panic(err) }
 	}
 	return shared_path
 }
 
-fn build_native_fixture_compiler(backend string, compiler string, output string) {
+// build creates a test compiler with the requested backends at output.
+pub fn build(backend string, compiler string, output string) {
 	build := os.exec([compiler, '-gc', 'none', '-d', 'skip_fastc', '-compile-backend', backend,
 		'-o', output, os.join_path(@VEXEROOT, 'cmd', 'v')])
 	assert build.exit_code == 0, build.output
