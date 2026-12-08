@@ -128,8 +128,9 @@ fn test_meta_integer_folding_matches_runtime() ! {
 		'literal_promotion'], 'unsigned meta values ok\nintermediate meta integers ok\nmeta literal promotion ok')!
 }
 
-fn test_meta_custom_errors_follow_runtime_result_control_flow() {
-	meta_review_expect_run('custom_error', 'custom meta errors ok')
+fn test_meta_results_keep_error_control_flow_and_wrapper_identity() ! {
+	meta_review_expect_batched_runs('results', ['custom_error', 'wrapper_identity'],
+		'custom meta errors ok\nmeta wrapper identity ok')!
 }
 
 fn test_meta_rejects_implicit_array_and_select_runtime_bindings() ! {
@@ -196,8 +197,4 @@ fn test_meta_layout_rejects_empty_aggregates_instead_of_guessing() ! {
 
 fn test_meta_rejects_error_aliases_that_lose_identity_at_an_interface() {
 	meta_review_expect_failure('error_alias', 'error alias')
-}
-
-fn test_meta_wrappers_do_not_collide_with_user_structs() {
-	meta_review_expect_run('wrapper_identity', 'meta wrapper identity ok')
 }
