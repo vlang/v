@@ -559,28 +559,29 @@ fn main() {
 fn main() {').replace('println(guarded.plain(1))', 'println(guarded.plain(1))
 	println(limited(5))
 	println("after")')
-	for i, key in ['["first", "second"]!', '["another", "key"]!'] {
-		count := i + 2
-		fixed_array_map := setup + '	mut counts := map[[2]string]int{}
-	key := ${key}
-	counts[key] = ${count}
-	assert counts[${key}] == ${count}
-	println(counts[key])'
-		os.write_file(main_file, back.replace_once('fn main() {', fixed_array_map))!
-		warm := build(root, flags, main_file, 'restored')
-		assert !compiled_a_module(warm), warm
-		assert_no_module_cache_misses(warm)
-		assert !warm.contains('implicit tcc could not be used'), warm
-		// Only the program and the local shapes module may be parsed from source.
-		parsed := parsed_source_files(warm)
-		assert parsed in [1, 2], warm
-		if parsed == 2 {
-			assert warm.split_into_lines().any(it.contains('.v files:') && it.contains('/shapes/shapes.v')), warm
-		}
-		assert warm.split_into_lines().any(it.contains('.vh files:') && it.contains('guarded_')), warm
-		assert !warm.contains('/guarded/guarded.v'), warm
-		assert run_built(root, 'restored') == '42\n${count}\nSquare 16\n2\nrecovered: too big\n0\nafter'
+	fixed_array_map := setup + '	mut counts := map[[2]string]int{}
+	first := ["first", "second"]!
+	another := ["another", "key"]!
+	counts[first] = 2
+	counts[another] = 3
+	assert counts[["first", "second"]!] == 2
+	assert counts[["another", "key"]!] == 3
+	println(counts[first])
+	println(counts[another])'
+	os.write_file(main_file, back.replace_once('fn main() {', fixed_array_map))!
+	warm := build(root, flags, main_file, 'restored')
+	assert !compiled_a_module(warm), warm
+	assert_no_module_cache_misses(warm)
+	assert !warm.contains('implicit tcc could not be used'), warm
+	// Only the program and the local shapes module may be parsed from source.
+	parsed := parsed_source_files(warm)
+	assert parsed in [1, 2], warm
+	if parsed == 2 {
+		assert warm.split_into_lines().any(it.contains('.v files:') && it.contains('/shapes/shapes.v')), warm
 	}
+	assert warm.split_into_lines().any(it.contains('.vh files:') && it.contains('guarded_')), warm
+	assert !warm.contains('/guarded/guarded.v'), warm
+	assert run_built(root, 'restored') == '42\n2\n3\nSquare 16\n2\nrecovered: too big\n0\nafter'
 }
 
 fn write_cached_lifecycle_modules(root string) ! {
