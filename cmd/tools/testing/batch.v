@@ -56,6 +56,10 @@ const test_unit_program_markers = ['@VEXE', 'os.execute(', 'os.exec(', 'os.syste
 // optimizing C compiler, with its native dependencies: minutes, where others take seconds.
 const test_unit_prod_weight = 1000
 
+// Large imports add a compile cost once per binary, even when several files use them.
+const test_unit_network_compile_weight = 4
+const test_unit_compiler_compile_weight = 9
+
 // A test file that mentions one of these builds the compiler: half a minute for each build.
 const test_unit_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
 
@@ -92,21 +96,31 @@ pub fn test_file_weight(source string) int {
 }
 
 // test_units_longest_first orders the units of a pool of several runners by how long they
-// are likely to take: those that are built with `-prod` first, then those with the most tests
-// in files that start other programs, the rest after them, each group in its order. A batch
-// runs its files one after the other, so one of several files that start programs can take
-// minutes, as do a file with a hundred such tests and a `-prod` build; started last, it would
-// keep the other runners waiting for it at the end.
-pub fn test_units_longest_first(units []string) []string {
+// are likely to take. It includes the time to compile large imports and the time spent
+// running other programs from tests. A batch compiles its imports once and runs its files
+// one after the other. Starting expensive units early keeps workers busy toward the end.
+fn test_units_longest_first(units []string, prioritize_large_imports bool) []string {
 	mut weights := []int{len: units.len}
 	mut autofree_bootstrap_unit := -1
 	for i, unit in units {
 		mut needs_autofree := false
+		mut compile_weight := 0
 		for file in unit.split('\n') {
 			source := os.read_file(file) or { continue }
 			weights[i] += test_file_weight(source)
 			needs_autofree = needs_autofree || test_file_starts_autofree_compiler(source)
+			if prioritize_large_imports {
+				import_weight := match vtest.test_import_group(source) {
+					'compiler' { test_unit_compiler_compile_weight }
+					'network' { test_unit_network_compile_weight }
+					else { 0 }
+				}
+				if import_weight > compile_weight {
+					compile_weight = import_weight
+				}
+			}
 		}
+		weights[i] += compile_weight
 		if needs_autofree && (autofree_bootstrap_unit < 0 || weights[i] < weights[autofree_bootstrap_unit]) {
 			autofree_bootstrap_unit = i
 		}

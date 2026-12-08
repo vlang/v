@@ -490,9 +490,10 @@ fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 	// Many tests that start programs take longer than a batch of two such files.
 	many := os.join_path(root, 'many_test.v')
 	os.write_file(many, 'fn test_b() {\n\t_ = os.execute(@VEXE)\n}\n'.repeat(9))!
-	assert test_units_longest_first([batch, paths[1], many]) == [many, batch, paths[1]]
-	assert test_units_longest_first([paths[8], many, paths[7]]) == [paths[7], many, paths[8]]
-	assert test_units_longest_first([paths[0], paths[1], batch, paths[4], paths[5], paths[6], paths[7]]) == [
+	assert test_units_longest_first([batch, paths[1], many], true) == [many, batch, paths[1]]
+	assert test_units_longest_first([paths[8], many, paths[7]], true) == [paths[7], many, paths[8]]
+	assert test_units_longest_first([paths[0], paths[1], batch, paths[4], paths[5], paths[6], paths[7]],
+		true) == [
 		paths[5],
 		paths[7],
 		batch,
@@ -501,6 +502,33 @@ fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 		paths[4],
 		paths[6],
 	]
+}
+
+fn test_units_longest_first_counts_large_imports_once_per_unit() ! {
+	root := batch_test_root('import_weight')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	small := os.join_path(root, 'small_test.v')
+	network := os.join_path(root, 'network_test.v')
+	web := os.join_path(root, 'web_test.v')
+	compiler := os.join_path(root, 'compiler_test.v')
+	nested := os.join_path(root, 'nested_test.v')
+	os.write_file(small, 'fn test_small() {}\n')!
+	os.write_file(network, 'import net.http\n\nfn test_network() {}\n')!
+	os.write_file(web, 'import veb\n\nfn test_web() {}\n')!
+	os.write_file(compiler, 'import v.parser\n\nfn test_compiler() {}\n')!
+	os.write_file(nested, 'fn test_nested() {\n\t_ = os.execute(@VEXE)\n}\n')!
+	network_batch := '${network}\n${web}'
+	units := [small, network_batch, nested, compiler, web]
+	assert test_units_longest_first(units, true) == [
+		compiler,
+		nested,
+		network_batch,
+		web,
+		small,
+	]
+	assert test_units_longest_first(units, false) == [nested, network_batch, small, compiler, web]
 }
 
 // Two files with many tests that start programs run at the same time, in binaries of their own,
@@ -535,7 +563,11 @@ fn test_units_batch_one_long_file_at_most() ! {
 	assert ts.test_units(paths) == [[paths[0], paths[2], paths[3]].join('\n'), paths[1], paths[4],
 		'${paths[5]}\n${paths[6]}']
 	// A file that builds the compiler starts before one with a few more tests.
-	assert test_units_longest_first([paths[2], paths[0], paths[4]]) == [paths[4], paths[0], paths[2]]
+	assert test_units_longest_first([paths[2], paths[0], paths[4]], true) == [
+		paths[4],
+		paths[0],
+		paths[2],
+	]
 }
 
 // A file with `global` in its path is compiled with `-enable-globals`, apart from the others
