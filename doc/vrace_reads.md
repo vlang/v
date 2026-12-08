@@ -30,9 +30,11 @@ Follow-up to #33388 and part of #33387. The runtime and the write hooks are in
 
 ## Known blockers
 
-- The shadow table is direct-mapped, so two live addresses 32 KiB apart evict
-  each other, and a test can miss a race that is really there. A test oracle
-  that asserts a report on a known address is needed before adding more hooks.
+- The shadow table is 2-way set-associative, which halves collisions, but two
+  live addresses can still evict each other and a test can miss a race that is
+  really there. `vrace_reset()` clears the tables for tests, but a race that
+  happened earlier in the same process can still be lost when thread slots are
+  reused. A fully deterministic oracle needs reclaimable thread slots first.
 - Only 64 thread slots exist, with no reclamation. A larger fixed clock array
   makes V emit a multi-megabyte stack temporary during global initialisation,
   which overflows the stack; that codegen problem must be fixed first.

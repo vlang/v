@@ -73,6 +73,28 @@ fn vrace_shadow_idx(addr u64) int {
 	return int((addr >> 3) % u64(vrace_shadow_size))
 }
 
+// vrace_shadow_entry returns the 2-way slot for addr: the matching entry, a
+// free one, or the primary slot to evict. Two ways halve the direct-mapped
+// collision rate without a much larger table.
+fn vrace_shadow_entry(addr u64) &VRaceEntry {
+	idx := vrace_shadow_idx(addr)
+	mut entry := &vrace_shadow[idx]
+	if entry.used && entry.addr == addr {
+		return entry
+	}
+	alt := &vrace_shadow[(idx + vrace_shadow_size / 2) % vrace_shadow_size]
+	if alt.used && alt.addr == addr {
+		return alt
+	}
+	if !entry.used {
+		return entry
+	}
+	if !alt.used {
+		return alt
+	}
+	return entry
+}
+
 fn vrace_release_idx(addr u64) int {
 	return int((addr >> 3) % u64(vrace_release_size))
 }
@@ -134,8 +156,7 @@ fn vrace_access(addr voidptr, is_write bool) {
 	slot := vrace_slot(tid)
 	mut cur := vrace_clocks[slot]
 	vrace_clock_tick(mut &cur, slot)
-	idx := vrace_shadow_idx(a)
-	mut entry := &vrace_shadow[idx]
+	mut entry := vrace_shadow_entry(a)
 	same := entry.used && entry.addr == a
 	if !same {
 		entry.used = true
@@ -198,6 +219,23 @@ pub fn vrace_acquire(addr voidptr) {
 	rel := &vrace_releases[idx]
 	if rel.used && rel.addr == a {
 		vrace_clock_merge(mut &vrace_clocks[slot], &rel.c)
+	}
+	vrace_unlock()
+}
+
+// vrace_reset clears the detector's tables and clocks. It is meant for tests
+// that need a predictable shadow state; no other goroutine may be running.
+pub fn vrace_reset() {
+	vrace_lock()
+	for i in 0 .. vrace_shadow_size {
+		vrace_shadow[i] = VRaceEntry{}
+	}
+	for i in 0 .. vrace_release_size {
+		vrace_releases[i] = VRaceRelease{}
+	}
+	for i in 0 .. vrace_max_threads {
+		vrace_thread_ids[i] = 0
+		vrace_clocks[i] = VRaceClock{}
 	}
 	vrace_unlock()
 }
