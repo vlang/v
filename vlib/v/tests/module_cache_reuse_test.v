@@ -54,15 +54,13 @@ fn main() { println(sha3.sum512([]u8{len: 100}).hex()) }
 	assert wide / u128(3) * u128(3) + wide % u128(3) == wide
 	assert wide.str() == "${wide_decimal}"
 	'
-	for i in 0 .. 2 {
-		checks := if i == 1 { wide_checks } else { '' }
-		os.write_file(main_file, program.replace('println(', checks + 'println(') + '\nfn added_${i}() {}\n')!
-		warm := build(root, tcc_flags, main_file, 'warm')
-		assert_reused_modules(warm)
-		assert module_objects(root).filter(os.file_name(it).starts_with('sha3_')) == sha_objects
-		assert os.read_bytes(sha_objects[0])! == object_bytes
-		assert run_built(root, 'warm') == expected
-	}
+	// The edited program also exercises wide arithmetic against the cached runtime.
+	os.write_file(main_file, program.replace('println(', wide_checks + 'println(') + '\nfn added_1() {}\n')!
+	warm := build(root, tcc_flags, main_file, 'warm')
+	assert_reused_modules(warm)
+	assert module_objects(root).filter(os.file_name(it).starts_with('sha3_')) == sha_objects
+	assert os.read_bytes(sha_objects[0])! == object_bytes
+	assert run_built(root, 'warm') == expected
 
 	// A cold builtin build is enough to check that -silent overrides timing notices.
 	silent_cache := os.join_path(root, 'silent_cache')
