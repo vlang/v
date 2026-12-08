@@ -388,6 +388,7 @@ fn test_issue_27281_boundary_markers_stop_fallback_parent_vmod_scan() {
 		}
 	}
 	mut test_args := ['test']
+	mut batch_dir := ''
 	msan := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
 	for marker in markers {
 		workspace := issue_27281_write_boundary_project(marker.case_name, marker.filename,
@@ -396,16 +397,24 @@ fn test_issue_27281_boundary_markers_stop_fallback_parent_vmod_scan() {
 		first := marker.case_name == 'git_file'
 		// Use the batch for runtime coverage of the other markers in MemorySanitizer.
 		issue_27281_assert_boundary_project_commands(repo_dir, !msan || first)
+		test_file := os.join_path(repo_dir, 'main_test.v')
+		if first && msan {
+			// Run the relative entry in the batch and check absolute test discovery here.
+			issue_20147_assert_test_selected(repo_dir, '', test_file)
+			batch_dir = repo_dir
+			test_args << '.'
+			continue
+		}
 		if first {
 			// Also run the relative test entry point end to end for the first marker.
 			dot_test := issue_20147_run(['test', '.'], repo_dir, '')
 			assert dot_test.exit_code == 0, dot_test.output
 		} else {
-			issue_20147_assert_test_selected('.', repo_dir, os.join_path(repo_dir, 'main_test.v'))
+			issue_20147_assert_test_selected('.', repo_dir, test_file)
 		}
 		test_args << repo_dir
 	}
-	res := issue_20147_run(test_args, '', '')
+	res := issue_20147_run(test_args, batch_dir, '')
 	assert res.exit_code == 0, res.output
 }
 
