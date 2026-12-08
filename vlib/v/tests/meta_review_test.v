@@ -43,6 +43,10 @@ fn meta_review_expect_run(name string, expected string) {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
+	meta_review_assert_run(fixture, expected)
+}
+
+fn meta_review_assert_run(fixture MetaReviewFixture, expected string) {
 	build := meta_review_build(fixture, false)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run_with_timeout(fixture.output, [], 30_000)
@@ -72,26 +76,29 @@ fn meta_review_error_position(source string, filename string) string {
 	panic('fixture has no expected error position: ${filename}')
 }
 
-fn meta_review_expect_batched_failures(batch string, preamble string, probes map[string]string, message string) ! {
-	root := os.join_path(os.vtmp_dir(), 'meta_review_${batch}_${tempname.unique_token()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
+fn meta_review_write_batch(root string, preamble string, probes map[string]string) ! {
 	mut calls := []string{}
-	mut positions := []string{}
 	for name, source in probes {
 		filename := '${name}.v'
 		entry := 'check_${name}'
 		os.write_file(os.join_path(root, filename), source.replace_once('fn main()', 'fn ${entry}()'))!
 		calls << '\t${entry}()'
-		positions << meta_review_error_position(source, filename)
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${preamble}\n\nfn main() {\n${calls.join('\n')}\n}\n')!
+}
+
+fn meta_review_expect_batched_failures(batch string, preamble string, probes map[string]string, message string) ! {
+	root := os.join_path(os.vtmp_dir(), 'meta_review_${batch}_${tempname.unique_token()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	meta_review_write_batch(root, preamble, probes)!
 	result := meta_review_build(MetaReviewFixture{root, root, os.join_path(root, 'program')},
 		true)
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('timed out'), result.output
 	lines := result.output.split_into_lines()
-	for position in positions {
+	for name, source in probes {
+		position := meta_review_error_position(source, '${name}.v')
 		assert lines.any(it.contains(position) && it.contains(': error: ')
 			&& it.to_lower().contains(message)), result.output
 	}
@@ -123,9 +130,16 @@ fn test_meta_deferred_branches_use_parameter_local_and_generic_types() {
 	meta_review_expect_run('branches', 'lexical meta branches ok')
 }
 
-fn test_meta_imported_struct_results_keep_synthesized_provenance() {
-	meta_review_expect_run('struct_values', 'imported meta structs ok')
-	meta_review_expect_run('struct_alias', 'aliased meta structs ok')
+fn test_meta_imported_struct_results_keep_synthesized_provenance() ! {
+	fixture := new_meta_review_fixture('struct_values')!
+	defer { os.rmdir_all(fixture.root) or {} }
+	probes := {
+		'struct_values': os.read_file(fixture.source)!
+		'struct_alias':  os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'struct_alias.vv'))!
+	}
+	meta_review_write_batch(fixture.root, '', probes)!
+	meta_review_assert_run(MetaReviewFixture{fixture.root, fixture.root, fixture.output},
+		'imported meta structs ok\naliased meta structs ok')
 	meta_review_expect_failure('struct_private_access', 'private field')
 	meta_review_expect_failure('struct_noinit_access', 'noinit')
 }
