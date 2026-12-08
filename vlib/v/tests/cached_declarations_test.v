@@ -498,20 +498,11 @@ fn check_tcc_conditional_header_macros(root string, flags []string, main_file st
 	// TinyCC defines some macros when it compiles and not when it preprocesses: a
 	// header that asks about one is read as the compiler reads it.
 	os.write_file(header, '#ifdef __builtin_offsetof
-static inline int review_value(void) { return 1; }
+static inline int review_direct_value(void) { return 1; }
 #else
-static inline int review_value(void) { return 2; }
+static inline int review_direct_value(void) { return 2; }
 #endif
-')!
-	value_source := '#include <v_prelude_lossy_test.h>\n\nfn C.review_value() int\n\nfn main() {\n\tprintln(C.review_value())\n}\n'
-	os.write_file(main_file, value_source)!
-	asked := build(root, flags, main_file, 'asked')
-	assert !asked.contains('V3 TinyCC prelude'), asked
-	direct_value := run_built(root, 'asked')
-	assert direct_value in ['1', '2']
-
-	// Check both an indirect condition and a variadic macro redefined with fixed arity.
-	os.write_file(header, '#define REVIEW_HAS_OFFSETOF defined(__builtin_offsetof)
+#define REVIEW_HAS_OFFSETOF defined(__builtin_offsetof)
 #if REVIEW_HAS_OFFSETOF
 static inline int review_value(void) { return 1; }
 #else
@@ -521,12 +512,25 @@ static inline int review_value(void) { return 2; }
 #undef REVIEW_NAMED
 #define REVIEW_NAMED(rest) (rest)
 ')!
-	indirect_source := value_source.replace('fn main() {',
-		'fn C.REVIEW_NAMED(a int) int\n\nfn main() {\n\tprintln(C.REVIEW_NAMED(5))')
-	os.write_file(main_file, indirect_source + '\nfn added_indirect() {}\n')!
-	indirect := build(root, flags, main_file, 'indirect')
-	assert !indirect.contains('V3 TinyCC prelude'), indirect
-	assert run_built(root, 'indirect') == '5\n${direct_value}'
+	os.write_file(main_file, '#include <v_prelude_lossy_test.h>
+
+fn C.review_direct_value() int
+fn C.review_value() int
+fn C.REVIEW_NAMED(a int) int
+
+fn main() {
+	println(C.review_direct_value())
+	println(C.REVIEW_NAMED(5))
+	println(C.review_value())
+}
+')!
+	conditional := build(root, flags, main_file, 'conditional')
+	assert !conditional.contains('V3 TinyCC prelude'), conditional
+	output := run_built(root, 'conditional')
+	lines := output.split_into_lines()
+	assert lines.len == 3, output
+	assert lines[0] in ['1', '2'], output
+	assert lines[1..] == ['5', lines[0]], output
 }
 
 fn test_functions_that_a_program_lists_at_run_time_are_all_there() {
