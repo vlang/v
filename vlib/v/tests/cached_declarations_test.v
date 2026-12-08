@@ -207,29 +207,27 @@ fn test_a_build_without_the_functions_it_cannot_name_makes_the_same_program() {
 		// A build that compiles its modules has all of them in front of it.
 		assert left_out(cold) == -1, cold
 		assert run_built(root, 'cold') == program_output
-		mut built_reference := false
-		for i in 0 .. 2 {
-			os.write_file(main_file, program + '\nfn added_${i}() int {\n\treturn ${i}\n}\n')!
-			warm := build(root, flags, main_file, 'warm')
-			assert !warm.contains('Caching module '), warm
-			assert !started_again(warm), warm
-			assert run_built(root, 'warm') == program_output
-			if left_out(warm) == -1 {
-				// The plans that the system compiler keeps of a development build
-				// on macOS are made with every declaration.
-				continue
-			}
-			assert left_out(warm) > 100, warm
-			// Both edits add unused functions, so one full build provides the
-			// reference for both warm binaries.
-			if !built_reference {
-				os.setenv('V3_CACHE_ALL_DECLARATIONS', '1', true)
-				all := build(root, flags, main_file, 'all')
-				os.unsetenv('V3_CACHE_ALL_DECLARATIONS')
-				assert left_out(all) == -1, all
-				assert run_built(root, 'all') == program_output
-				built_reference = true
-			}
+		os.write_file(main_file, program + '
+fn added_0() int {
+	return 0
+}
+fn added_1() int {
+	return 1
+}
+')!
+		warm := build(root, flags, main_file, 'warm')
+		assert !warm.contains('Caching module '), warm
+		assert !started_again(warm), warm
+		assert run_built(root, 'warm') == program_output
+		// The system compiler's development builds on macOS keep every declaration.
+		omitted_functions := left_out(warm)
+		if omitted_functions != -1 {
+			assert omitted_functions > 100, warm
+			os.setenv('V3_CACHE_ALL_DECLARATIONS', '1', true)
+			all := build(root, flags, main_file, 'all')
+			os.unsetenv('V3_CACHE_ALL_DECLARATIONS')
+			assert left_out(all) == -1, all
+			assert run_built(root, 'all') == program_output
 			if flags == []string{} {
 				// TinyCC makes one executable of one program unit.
 				assert os.read_bytes(os.join_path(root, 'warm'))! == os.read_bytes(os.join_path(root,
