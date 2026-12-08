@@ -71,6 +71,8 @@ pub const test_unit_compiler_build_weight = 150
 fn test_file_builds_compiler(source string, code string) bool {
 	return test_unit_compiler_build_markers.any(source.contains(it))
 		|| test_unit_native_compiler_build_markers.any(code.contains(it))
+		|| (code.contains('@VEXE')
+			&& source.contains_any_substr(["'-meta'", '"-meta"', "'--meta'", '"--meta"']))
 }
 
 // Optimized freestanding builds compile their runtime along with each probe.

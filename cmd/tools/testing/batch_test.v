@@ -805,6 +805,34 @@ fn test_native_compiler_fixtures_start_early_in_separate_units() ! {
 	]
 }
 
+fn test_vmeta_fixtures_start_early_in_separate_units() ! {
+	root := batch_test_root('vmeta_fixtures')!
+	defer { os.rmdir_all(root) or {} }
+	meta := os.join_path(root, 'meta_test.v')
+	freestanding := os.join_path(root, 'freestanding_test.v')
+	ordinary := os.join_path(root, 'ordinary_test.v')
+	os.write_file(meta, "fn test_meta() { _ = cmdexec.run_with_timeout(@VEXE, ['-meta', 'probe.v'], 1000) }\n")!
+	os.write_file(freestanding, "fn test_freestanding() { _ = os.exec([@VEXE, '-prod', '-freestanding', 'probe.v']) }\n")!
+	os.write_file(ordinary, "fn test_ordinary() { _ = os.exec(['other', '-meta']) }\n")!
+	assert test_units_longest_first([ordinary, freestanding, meta], true) == [
+		meta,
+		freestanding,
+		ordinary,
+	]
+	assert test_file_weight('fn test_alias() { _ = os.exec([@VEXE, "--meta", "probe.v"]) }') ==
+		test_unit_compiler_build_weight + 8
+
+	mut ts := TestSession{
+		vexe:         os.executable()
+		will_compile: true
+		exec_mode:    .compile_and_run
+	}
+	assert ts.test_units([freestanding, meta, ordinary]) == [
+		freestanding + '\n' + ordinary,
+		meta,
+	]
+}
+
 fn test_compiler_cache_suites_start_early_in_separate_units() ! {
 	root := batch_test_root('cache_suites')!
 	defer {
