@@ -10,7 +10,7 @@ $if vrace ? {
 	$if macos || freebsd || netbsd || openbsd || dragonfly {
 		fn C.pthread_self() voidptr
 	} $else {
-		fn C.pthread_self() usize
+		fn C.pthread_self() u64
 	}
 
 	fn vrace_lock() {
