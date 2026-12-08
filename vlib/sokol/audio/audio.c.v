@@ -55,10 +55,12 @@ pub type FNStreamingCB = fn (buffer &f32, num_frames i32, num_channels i32)
 // Example: previously_parsed_wavfile_bytes := [f32(0),0,0,0]; mycallback := fn (buffer &f32, num_frames i32, num_channels i32, mut sb []f32) {}; mut soundbuffer := []f32{}; soundbuffer << previously_parsed_wavfile_bytes; audio.setup(stream_userdata_cb: mycallback, user_data: soundbuffer.data);
 pub type FnStreamingCBWithUserData = fn (buffer &f32, num_frames i32, num_channels i32, user_data voidptr)
 
+// str returns a printable representation of the callback for debugging.
 pub fn (x FNStreamingCB) str() string {
 	return '&FNStreamingCB{ ${ptr_str(x)} }'
 }
 
+// str returns a printable representation of the callback for debugging.
 pub fn (x FnStreamingCBWithUserData) str() string {
 	return '&FnStreamingCBWithUserData{ ${ptr_str(x)} }'
 }

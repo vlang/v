@@ -31,6 +31,7 @@ pub fn sfree(ptr voidptr, user_data voidptr) {
 
 fn C.SOKOL_LOG(const_message &char)
 
+// slog is the default logger callback; it prints sokol log messages to stderr.
 pub fn slog(const_tag &char, log_level u32, log_item_id u32, const_message_or_null &char, line_nr u32,
 	const_filename_or_null &char, user_data voidptr) {
 	C.fprintf(C.stderr,
