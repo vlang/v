@@ -51,11 +51,12 @@ fn event_value[T](s T) int {
 }
 
 fn main() {
-	println(state_value(openmod.State.ready))
-	println(event_value(openmod.Event(openmod.Start{})))
+	_ = state_value(openmod.State.ready)
+	_ = event_value(openmod.Event(openmod.Start{}))
 }
 ')!
-	result := os.exec([@VEXE, '-check', main_path])
+	// This checker probe only needs the fixture module and built-in types.
+	result := os.exec([@VEXE, '-no-builtin', '-check', main_path])
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('match on non-exhaustive `State` from module `openmod` must include `else {}`'), result.output
 	assert result.output.contains('match on non-exhaustive `Event` from module `openmod` must include `else {}`'), result.output
