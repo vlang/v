@@ -1076,14 +1076,8 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 			}
 			enqueue(helper, mut used, mut queue)
 		}
-		for type_name_id in seed_tc.ownership_drop_type_names() {
-			type_name := flat.source_type_name(type_name_id)
-			method := if seed_tc.autofree_mode { '${type_name}.free' } else { '${type_name}.drop' }
-			enqueue(method, mut used, mut queue)
-			lowered := markused_c_name(method)
-			if lowered != method {
-				enqueue(lowered, mut used, mut queue)
-			}
+		$if ownership ? {
+			enqueue_ownership_drop_roots(seed_tc, mut used, mut queue)
 		}
 		for seed in int_str_runtime_seeds {
 			queue << seed
@@ -1365,6 +1359,13 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 				check_library_frontiers = false
 			}
 			queue << pending_library_names
+			$if ownership ? {
+				// Cleanup lowering adds call sites after markused. Keep destructors
+				// discovered while checking a newly reached body in this same walk.
+				if reached > 0 {
+					enqueue_ownership_drop_roots(checker, mut used, mut queue)
+				}
+			}
 			for id in pending_library_ids {
 				pending_library_nodes[id] = false
 			}
@@ -1408,6 +1409,12 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 				if recheck_reachability || a.nodes.len != node_count
 					|| tc.top_level_idx.len != top_level_size || checker.errors.len > 0 {
 					return mark_used_with_generic_usage(a, checker)
+				}
+				$if ownership ? {
+					enqueue_ownership_drop_roots(checker, mut used, mut queue)
+					if qi < queue.len {
+						continue
+					}
 				}
 			}
 			checker.library_body_convergence_complete = true
@@ -3556,6 +3563,18 @@ mut:
 	stringification_node_count int
 	stringification_fn_count   int
 	initialized                bool
+}
+
+fn enqueue_ownership_drop_roots(tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
+	for type_name_id in tc.ownership_drop_type_names() {
+		type_name := flat.source_type_name(type_name_id)
+		method := if tc.autofree_mode { '${type_name}.free' } else { '${type_name}.drop' }
+		enqueue(method, mut used, mut queue)
+		lowered := markused_c_name(method)
+		if lowered != method {
+			enqueue(lowered, mut used, mut queue)
+		}
+	}
 }
 
 fn enqueue_detected_runtime_helpers(a &flat.FlatAst, tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
