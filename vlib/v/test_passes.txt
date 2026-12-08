@@ -2263,8 +2263,7 @@ vlib/v/tests/selector_call_with_reserved_c_name_test.v
 vlib/v/tests/selector_generic_fn_test.v
 vlib/v/tests/selector_indexexpr_fn_type_assign_test.v
 vlib/v/tests/selectorexpt_field_name_test.v
-vlib/v/tests/serialisation/json_serialisation_of_fixed_arrays_test.v
-vlib/v/tests/serialisation/json_with_struct_having_fields_with_default_values_test.v
+vlib/v/tests/serialisation/json_serialisation_test.v
 vlib/v/tests/shared_int_assign_test.v
 vlib/v/tests/shared_int_default_val_test.v
 vlib/v/tests/shared_library_boehm_register_threads_test.v
