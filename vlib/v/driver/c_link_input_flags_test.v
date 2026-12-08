@@ -408,6 +408,8 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	write_c_link_plan(manifest, flags, stats)!
 	payload := os.read_file(manifest)!
 	assert payload.split_into_lines().filter(it.starts_with('object=')) == ['object=${object}']
+	assert !payload.contains('absent_directory=${include_dir}')
+	assert payload.split_into_lines().filter(it.starts_with('missing=')).len == 64
 	mut read_stats := CObjectCacheStats{}
 	plan := valid_c_link_plan(manifest, mut read_stats) or { panic('invalid link manifest') }
 	assert plan.flags == flags
@@ -424,7 +426,7 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	// A file used only as an option operand must not become a required object.
 	os.rm(operand)!
 	assert valid_c_link_plan(manifest, mut read_stats) != none
-	os.write_file(manifest, payload.replace('v3-c-link-plan-v8', 'v3-c-link-plan-v7'))!
+	os.write_file(manifest, payload.replace(c_link_plan_manifest_format, 'format=v3-c-link-plan-v8'))!
 	assert valid_c_link_plan(manifest, mut read_stats) == none
 	os.write_file(manifest, payload)!
 	os.rm(object)!

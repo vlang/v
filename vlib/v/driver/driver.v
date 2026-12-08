@@ -1085,10 +1085,12 @@ fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagP
 	return os.join_path(cache_dir, 'link_${hash.hex()}.manifest')
 }
 
+const c_link_plan_manifest_format = 'format=v3-c-link-plan-v9'
+
 fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 	content := os.read_file(plan_path) or { return none }
 	lines := content.split_into_lines()
-	if lines.len < 5 || lines[0] != 'format=v3-c-link-plan-v8' {
+	if lines.len < 5 || lines[0] != c_link_plan_manifest_format {
 		return none
 	}
 	mut plan := CLinkPlan{}
@@ -1316,9 +1318,9 @@ fn c_link_plan_directory_identity(metadata string) string {
 	return if metadata == '' { '' } else { metadata.all_after(':') }
 }
 
-// Record an absence only when the directory path remained stable throughout
-// the probes. lstat rules out dangling symlinks whose targets can appear
-// without changing the directory that contains the link.
+// Certify a directory only when its timestamps were settled before the probes
+// and its identity stayed unchanged. lstat rules out dangling symlinks whose
+// targets can appear without changing the directory that contains the link.
 fn c_link_plan_missing_directory_signatures(missing []string) map[string]string {
 	$if windows {
 		return map[string]string{}
@@ -1330,9 +1332,13 @@ fn c_link_plan_missing_directory_signatures(missing []string) map[string]string 
 			}
 		}
 		started := time.utc()
-		mut proven := []string{}
+		mut before := map[string]string{}
 		for dir, paths in groups {
 			if paths.len < 8 || !os.is_dir(dir) {
+				continue
+			}
+			identity := modulecache.settled_file_metadata(dir)
+			if identity == '' {
 				continue
 			}
 			mut absent := true
@@ -1348,16 +1354,24 @@ fn c_link_plan_missing_directory_signatures(missing []string) map[string]string 
 				break
 			}
 			if absent {
-				proven << dir
+				before[dir] = identity
 			}
 		}
-		return modulecache.native_file_signatures_since(proven, started) or { map[string]string{} }
+		mut after := modulecache.native_file_signatures_since(before.keys(), started) or {
+			return map[string]string{}
+		}
+		for dir, identity in before {
+			if after[dir] != identity {
+				after.delete(dir)
+			}
+		}
+		return after
 	}
 }
 
 fn write_c_link_plan(plan_path string, flags []string, stats &CObjectCacheStats) ! {
 	mut out := strings.new_builder(256 + flags.len * 64 + stats.file_signatures.len * 96)
-	out.writeln('format=v3-c-link-plan-v8')
+	out.writeln(c_link_plan_manifest_format)
 	out.writeln('requests=${stats.requests}')
 	out.writeln('direct_objects=${stats.direct_objects}')
 	out.writeln('dependency_files=${stats.dependency_files}')
