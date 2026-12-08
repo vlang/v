@@ -393,7 +393,12 @@ fn test_unpack_bool_reads_both_values() {
 	assert u.unpack_bool() or { panic('f5') }
 }
 
-const unpack_two_integers_wire = [u8(0x01), 0x00]
+const unpack_two_integers_data = [u8(0x01), 0x00]!
+const unpack_two_nulls_data = [u8(0xf6), 0xf6]!
+
+// These tests only read the views of static byte arrays.
+const unpack_two_integers_wire = unsafe { (&unpack_two_integers_data[0]).vbytes(unpack_two_integers_data.len) }
+const unpack_two_nulls_wire = unsafe { (&unpack_two_nulls_data[0]).vbytes(unpack_two_nulls_data.len) }
 
 fn test_unpack_bool_rolls_back_on_a_type_mismatch() {
 	mut u := cbor.new_unpacker(unpack_two_integers_wire, cbor.DecodeOpts{})
@@ -404,8 +409,6 @@ fn test_unpack_bool_rolls_back_on_a_type_mismatch() {
 	// The rolled-back cursor makes the documented branch-then-read pattern work.
 	assert u.unpack_uint() or { panic('uint after bool mismatch') } == 1
 }
-
-const unpack_two_nulls_wire = [u8(0xf6), 0xf6]
 
 fn test_unpack_null_reads_and_rolls_back() {
 	mut ok := cbor.new_unpacker(unpack_two_nulls_wire, cbor.DecodeOpts{})
@@ -424,10 +427,24 @@ fn test_unpack_null_reads_and_rolls_back() {
 // Unpacker: unpack_float
 // ---------------------------------------------------------------------
 
-const unpack_half_one_wire = [u8(0xf9), 0x3c, 0x00]
-const unpack_half_one_and_a_half_wire = [u8(0xf9), 0x3e, 0x00]
-const unpack_single_one_wire = [u8(0xfa), 0x3f, 0x80, 0x00, 0x00]
-const unpack_double_one_wire = [u8(0xfb), 0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+const unpack_half_one_data = [u8(0xf9), 0x3c, 0x00]!
+const unpack_half_one_and_a_half_data = [u8(0xf9), 0x3e, 0x00]!
+const unpack_single_one_data = [u8(0xfa), 0x3f, 0x80, 0x00, 0x00]!
+const unpack_double_one_data = [u8(0xfb), 0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]!
+const unpack_half_negative_inf_data = [u8(0xf9), 0xfc, 0x00]!
+const unpack_double_positive_inf_data = [u8(0xfb), 0x7f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]!
+const unpack_double_nan_data = [u8(0xfb), 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]!
+const unpack_uint_one_data = [u8(0x01)]!
+
+// These tests only read the views of static byte arrays.
+const unpack_half_one_wire = unsafe { (&unpack_half_one_data[0]).vbytes(unpack_half_one_data.len) }
+const unpack_half_one_and_a_half_wire = unsafe { (&unpack_half_one_and_a_half_data[0]).vbytes(unpack_half_one_and_a_half_data.len) }
+const unpack_single_one_wire = unsafe { (&unpack_single_one_data[0]).vbytes(unpack_single_one_data.len) }
+const unpack_double_one_wire = unsafe { (&unpack_double_one_data[0]).vbytes(unpack_double_one_data.len) }
+const unpack_half_negative_inf_wire = unsafe { (&unpack_half_negative_inf_data[0]).vbytes(unpack_half_negative_inf_data.len) }
+const unpack_double_positive_inf_wire = unsafe { (&unpack_double_positive_inf_data[0]).vbytes(unpack_double_positive_inf_data.len) }
+const unpack_double_nan_wire = unsafe { (&unpack_double_nan_data[0]).vbytes(unpack_double_nan_data.len) }
+const unpack_uint_one_wire = unsafe { (&unpack_uint_one_data[0]).vbytes(unpack_uint_one_data.len) }
 
 fn test_unpack_float_accepts_every_ieee_width() {
 	mut half := cbor.new_unpacker(unpack_half_one_wire, cbor.DecodeOpts{})
@@ -442,10 +459,6 @@ fn test_unpack_float_accepts_every_ieee_width() {
 	assert double.unpack_float() or { panic('double 1.0') } == 1.0
 }
 
-const unpack_half_negative_inf_wire = [u8(0xf9), 0xfc, 0x00]
-const unpack_double_positive_inf_wire = [u8(0xfb), 0x7f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-const unpack_double_nan_wire = [u8(0xfb), 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-
 fn test_unpack_float_reads_specials() {
 	mut ninf := cbor.new_unpacker(unpack_half_negative_inf_wire, cbor.DecodeOpts{})
 	neg := ninf.unpack_float() or { panic('half -inf') }
@@ -459,8 +472,6 @@ fn test_unpack_float_reads_specials() {
 	qnan := dnan.unpack_float() or { panic('double nan') }
 	assert qnan != qnan, 'a quiet NaN is not equal to itself'
 }
-
-const unpack_uint_one_wire = [u8(0x01)]
 
 fn test_unpack_float_rolls_back_on_a_type_mismatch() {
 	mut u := cbor.new_unpacker(unpack_uint_one_wire, cbor.DecodeOpts{})
@@ -482,10 +493,18 @@ struct SimpleCase {
 
 const unpack_simple_20_to_23_cases = [SimpleCase{[u8(0xf4)], 20}, SimpleCase{[u8(0xf5)], 21},
 	SimpleCase{[u8(0xf6)], 22}, SimpleCase{[u8(0xf7)], 23}]
-const unpack_simple_zero_wire = [u8(0xe0)]
-const unpack_simple_19_wire = [u8(0xf3)]
-const unpack_simple_32_wire = [u8(0xf8), 0x20]
-const unpack_simple_255_wire = [u8(0xf8), 0xff]
+const unpack_simple_zero_data = [u8(0xe0)]!
+const unpack_simple_19_data = [u8(0xf3)]!
+const unpack_simple_32_data = [u8(0xf8), 0x20]!
+const unpack_simple_255_data = [u8(0xf8), 0xff]!
+const unpack_invalid_simple_31_data = [u8(0xf8), 0x1f]!
+
+// These tests only read the views of static byte arrays.
+const unpack_simple_zero_wire = unsafe { (&unpack_simple_zero_data[0]).vbytes(unpack_simple_zero_data.len) }
+const unpack_simple_19_wire = unsafe { (&unpack_simple_19_data[0]).vbytes(unpack_simple_19_data.len) }
+const unpack_simple_32_wire = unsafe { (&unpack_simple_32_data[0]).vbytes(unpack_simple_32_data.len) }
+const unpack_simple_255_wire = unsafe { (&unpack_simple_255_data[0]).vbytes(unpack_simple_255_data.len) }
+const unpack_invalid_simple_31_wire = unsafe { (&unpack_invalid_simple_31_data[0]).vbytes(unpack_invalid_simple_31_data.len) }
 
 fn test_unpack_simple_reads_the_immediate_and_escaped_forms() {
 	// Major type 7 with additional info 0..23 carries the value directly.
@@ -504,8 +523,6 @@ fn test_unpack_simple_reads_the_immediate_and_escaped_forms() {
 	mut f8ff := cbor.new_unpacker(unpack_simple_255_wire, cbor.DecodeOpts{})
 	assert f8ff.unpack_simple() or { panic('f8ff') } == 255
 }
-
-const unpack_invalid_simple_31_wire = [u8(0xf8), 0x1f]
 
 fn test_unpack_simple_rejects_values_below_32_in_escaped_form() {
 	// RFC 8949: 0..19 must use the immediate form, so f8 1f is malformed.
