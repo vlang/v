@@ -74,7 +74,8 @@ fn matches_checker_diagnostic(line ReportedCheckerDiagnostic, expected CheckerDi
 }
 
 fn run_checker_fixture(args []string) os.Result {
-	mut command := [@VEXE]
+	// These probes check errors, so omit notices from the generated fixtures.
+	mut command := [@VEXE, '-n']
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 			// The Ubuntu shard uses glibc for these compiler probes.
