@@ -218,7 +218,7 @@ fn main() {
 
 fn (foptions &FormatOptions) verify_file(fpath string) bool {
 	content := os.read_file(fpath) or { return false }
-	fcontent := foptions.formatted_content_from_file(fpath, false) or { return false }
+	fcontent := foptions.formatted_content_from_file(fpath, false, content) or { return false }
 	return fcontent == content
 }
 
@@ -232,7 +232,7 @@ fn (foptions &FormatOptions) list_file_in_process(fpath string) bool {
 		eprintln('File ${fpath} could not be read')
 		return false
 	}
-	formatted := foptions.formatted_content_from_file(fpath, true) or { return false }
+	formatted := foptions.formatted_content_from_file(fpath, true, content) or { return false }
 	if formatted != content {
 		eprintln('File needs formatting: ${fpath}')
 	}
@@ -321,14 +321,14 @@ fn importer_and_parent_dirs(file string) []string {
 	return dirs
 }
 
-fn (foptions &FormatOptions) formatted_content_from_file(file string, report_diagnostics bool) !string {
-	return foptions.formatted_content_with_imports_from(file, report_diagnostics, file)
+fn (foptions &FormatOptions) formatted_content_from_file(file string, report_diagnostics bool, source ?string) !string {
+	return foptions.formatted_content_with_imports_from(file, report_diagnostics, file, source)
 }
 
 // formatted_content_with_imports_from formats `file`, resolving its imports as if it
 // were `import_file`: stdin is staged in a temporary folder, but its imports belong
 // to the caller's working directory.
-fn (foptions &FormatOptions) formatted_content_with_imports_from(file string, report_diagnostics bool, import_file string) !string {
+fn (foptions &FormatOptions) formatted_content_with_imports_from(file string, report_diagnostics bool, import_file string, source ?string) !string {
 	foptions.vlog('vfmt running v.gen.v over file: ${file}')
 	mut prefs := compiler_pref.new_preferences()
 	prefs.is_fmt = true
@@ -336,6 +336,9 @@ fn (foptions &FormatOptions) formatted_content_with_imports_from(file string, re
 	prefs.preserve_comptime_conditionals = true
 	prefs.supports_inline_asm = true
 	mut p := compiler_parser.Parser.new(prefs)
+	if content := source {
+		p.preload_source(file, content)
+	}
 	mut a := p.parse_file(file)
 	if a.formatter_migrate_json2 && imports_json(a)
 		&& foptions.resolves_project_json_module(import_file) {
@@ -382,9 +385,9 @@ fn (foptions &FormatOptions) format_file(file string) {
 		return
 	}
 	formatted_content := foptions.formatted_content_from_file(file, !foptions.is_verify
-		&& !foptions.is_c) or {
+		&& !foptions.is_c, none) or {
 		if foptions.is_verify || foptions.is_c {
-			_ = foptions.formatted_content_from_file(file, true) or { exit(2) }
+			_ = foptions.formatted_content_from_file(file, true, none) or { exit(2) }
 		}
 		exit(2)
 	}
@@ -404,7 +407,7 @@ fn (foptions &FormatOptions) format_pipe() {
 		os.rm(stdin_path) or {}
 	}
 	formatted_content := foptions.formatted_content_with_imports_from(stdin_path, true,
-		os.join_path(os.getwd(), 'vfmt_stdin.v')) or { exit(1) }
+		os.join_path(os.getwd(), 'vfmt_stdin.v'), none) or { exit(1) }
 	print(formatted_content)
 	flush_stdout()
 	foptions.vlog('vfmt wrote ${formatted_content.len} bytes to stdout.')
