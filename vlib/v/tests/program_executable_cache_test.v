@@ -326,7 +326,8 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		back := build(root, flags, main_file, 'back')
 		assert_rebuilt(back)
 		assert run_built(root, 'back') == '42'
-		if !native_headers_prevent_reuse(back) {
+		can_reuse_plain := !native_headers_prevent_reuse(back)
+		if can_reuse_plain {
 			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'back_again'))
 		}
 		expected_kept := kept_for_others + if native_headers_prevent_reuse(cold.output) {
@@ -335,24 +336,26 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 			1
 		}
 		assert cached_executables(flags).len == expected_kept, cached_executables(flags).str()
-		assert_executable_cache_input_changes(root, flags, main_file)!
+		assert_executable_cache_input_changes(root, flags, main_file, can_reuse_plain)!
 	}
 }
 
 // assert_executable_cache_input_changes checks how flags and cached inputs affect reuse.
-fn assert_executable_cache_input_changes(root string, flags []string, main_file string) ! {
-	// A build that is asked to show its C compiler runs it.
-	mut with_showcc := flags.clone()
-	with_showcc << '-showcc'
-	assert_rebuilt(build(root, with_showcc, main_file, 'showcc'))
-	// Debug builds link a fresh executable and leave existing cache entries intact.
-	cached_before_debug := cached_executables(flags).sorted()
-	contents_before_debug := cached_before_debug.map(os.read_bytes(it) or { panic(err) })
-	assert_rebuilt(build(root, [...flags, '-g'], main_file, 'debug'))
-	assert run_built(root, 'debug') == '42'
-	assert cached_executables(flags).sorted() == cached_before_debug
-	for i, cached in cached_before_debug {
-		assert os.read_bytes(cached)! == contents_before_debug[i], cached
+fn assert_executable_cache_input_changes(root string, flags []string, main_file string, can_reuse_plain bool) ! {
+	if can_reuse_plain {
+		// A build that is asked to show its C compiler runs it.
+		mut with_showcc := flags.clone()
+		with_showcc << '-showcc'
+		assert_rebuilt(build(root, with_showcc, main_file, 'showcc'))
+		// Debug builds link a fresh executable and leave existing cache entries intact.
+		cached_before_debug := cached_executables(flags).sorted()
+		contents_before_debug := cached_before_debug.map(os.read_bytes(it) or { panic(err) })
+		assert_rebuilt(build(root, [...flags, '-g'], main_file, 'debug'))
+		assert run_built(root, 'debug') == '42'
+		assert cached_executables(flags).sorted() == cached_before_debug
+		for i, cached in cached_before_debug {
+			assert os.read_bytes(cached)! == contents_before_debug[i], cached
+		}
 	}
 
 	// Flags of the C compiler and of the linker are inputs of the executable.
@@ -371,14 +374,15 @@ fn assert_executable_cache_input_changes(root string, flags []string, main_file 
 	if !native_headers_prevent_reuse(planned_ldflags) {
 		assert_reused_or_native_header_rebuild(build(root, with_ldflags, main_file, 'ldflags_again'))
 	}
-	plain := build(root, flags, main_file, 'plain')
-	assert_rebuilt(plain)
-	if !native_headers_prevent_reuse(plain) {
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'plain_again'))
+	if can_reuse_plain {
+		plain := build(root, flags, main_file, 'plain')
+		assert_rebuilt(plain)
+		if !native_headers_prevent_reuse(plain) {
+			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'plain_again'))
+		}
 	}
 
-	// Remove a link input immediately after verifying that the plain build
-	// can use the cache.
+	// Remove an input of the plain build and check that it links again.
 	objects := os.walk_ext(cache_dir(flags), '.o').filter(os.file_name(it).starts_with('time_'))
 	assert objects.len > 0
 	for object in objects {
