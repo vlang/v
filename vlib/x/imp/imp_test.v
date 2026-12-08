@@ -329,7 +329,7 @@ fn path_builder_source(value string) string {
 	return "module main
 
 import os
-import x.imp
+import imp
 
 fn main() {
 	mut ctx := imp.new()
@@ -353,10 +353,14 @@ fn test_tool_found_through_path_is_recompiled() {
 	os.mkdir_all('proj')!
 	src := os.join_path(root, 'bin', 'builder.v')
 	exe := os.join_path(root, 'bin', path_builder_name)
+	// The compiler behind @VEXE may come from an older installation than the
+	// tree under test. Search this tree's vlib/x first, so the build program
+	// links the same imp module as the test itself.
+	module_path := os.join_path(@VEXEROOT, 'vlib', 'x') + '|@vlib|@vmodules'
 	first := 'A'.repeat(1)
 	second := 'B'.repeat(200)
 	os.write_file(src, path_builder_source(first))!
-	mut res := os.exec([@VEXE, '-o', exe, src])
+	mut res := os.exec([@VEXE, '-path', module_path, '-o', exe, src])
 	assert res.exit_code == 0, res.output
 	os.chdir(os.join_path(root, 'proj'))!
 	old_path := os.getenv('PATH')
@@ -372,7 +376,7 @@ fn test_tool_found_through_path_is_recompiled() {
 	assert run() == '>> build'
 	assert contents('out') == first
 	os.write_file(src, path_builder_source(second))!
-	res = os.exec([@VEXE, '-o', exe, src])
+	res = os.exec([@VEXE, '-path', module_path, '-o', exe, src])
 	assert res.exit_code == 0, res.output
 	assert run() == '>> build'
 	assert contents('out') == second
