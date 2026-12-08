@@ -28,8 +28,14 @@ fn new_meta_review_fixture(name string) !MetaReviewFixture {
 
 fn meta_review_build(fixture MetaReviewFixture, c_only bool) os.Result {
 	output := if c_only { fixture.output + '.c' } else { fixture.output }
-	return cmdexec.run_with_timeout(@VEXE, ['-meta', '-nocache', '-b', 'c', '-o', output,
-		fixture.source], 180_000)
+	mut args := ['-meta', '-nocache', '-b', 'c']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << '-glibc'
+		}
+	}
+	args << ['-o', output, fixture.source]
+	return cmdexec.run_with_timeout(@VEXE, args, 180_000)
 }
 
 fn meta_review_expect_run(name string, expected string) {
