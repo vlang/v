@@ -78,9 +78,6 @@ fn main() {
 			eprintln('File/folder ${path} does not exist')
 			continue
 		}
-		if os.is_file(path) {
-			vt.vet_file(path)
-		}
 		if os.is_dir(path) {
 			vt.vprintln("vetting folder: '${path}' ...")
 			overwrite_exclude := exclude_dirs.any(path.contains(it))
@@ -96,6 +93,8 @@ fn main() {
 					vt.vet_file(p)
 				}
 			})
+		} else {
+			vt.vet_file(path)
 		}
 	}
 	vt.vet_code_analyze()
