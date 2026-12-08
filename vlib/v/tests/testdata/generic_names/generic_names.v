@@ -51,6 +51,24 @@ fn (mut decoder Decoder) decode_map[K, V](mut value map[K]V) ! {
 	}
 }
 
+// decode_elements copies elements, adding the fixture option to integer values.
+pub fn decode_elements[E](values []E, options DecodeOptions) ![]E {
+	mut decoder := Decoder{ options: options }
+	mut result := []E{cap: values.len}
+	for value in values {
+		result << decoder.decode_array_element(value)!
+	}
+	return result
+}
+
+fn (mut decoder Decoder) decode_array_element[E](initial E) !E {
+	mut element := initial
+	$if E is int {
+		element += decoder.options.second
+	}
+	return element
+}
+
 struct Node[T] {
 	value T
 }
