@@ -30,7 +30,9 @@ fn full_compiler_is_required(args []string) bool {
 		}
 		'ppc64le' {
 			$if skip_ppc64le ? {
-				return true
+				true
+			} $else {
+				false
 			}
 		}
 		'wasm' {
