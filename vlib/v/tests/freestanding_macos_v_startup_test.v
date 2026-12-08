@@ -44,7 +44,7 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 	for line in instrumented_c.split_into_lines() {
 		if !line.starts_with('\t') && (startup_names.any(line.contains(' ${it}(')) || line.contains(' sys_call')) && line.ends_with(' {') {
 			early_functions << line
-			body := instrumented_c.all_after(line).all_before('\n}\n')
+			body := macos_startup_c_section(instrumented_c, line, '\n}\n')
 			assert !body.contains('_PROF_FN_START'), line
 			assert !body.contains('trace_calls__on_call'), line
 		}
@@ -82,7 +82,7 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 	// or Mac host is needed for this syntax/relocation check.
 	asm_marker := '__asm__ (\n\t".section __TEXT,__text,regular,pure_instructions'
 	assert c_source.contains(asm_marker)
-	asm_definition := asm_marker + c_source.all_after(asm_marker).all_before('\n);') + '\n);\n'
+	asm_definition := asm_marker + macos_startup_c_section(c_source, asm_marker, '\n);') + '\n);\n'
 	asm_path := os.join_path(root, 'entry.c')
 	os.write_file(asm_path, asm_definition)!
 	assembly := os.exec([clang, '-target', 'x86_64-apple-macos10.13', '-c', asm_path, '-o',
@@ -91,10 +91,11 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 }
 
 fn assert_macos_startup_oracle(c_source string, startup_names []string, root string, clang string) ! {
+	lines := c_source.split_into_lines()
 	mut declarations := ''
 	struct_names := ['BareMacProgramVars', 'BareMacTlsImage', 'BareMacTlvDescriptor', 'BareMacExitEntry']
 	for name in struct_names { declarations += 'typedef struct ${name} ${name};\n' }
-	for line in c_source.split_into_lines() {
+	for line in lines {
 		if line.starts_with('typedef void (*_fn_ptr_')
 			&& (line.contains('BareMacProgramVars*') || line.ends_with('(void*);') || line.ends_with('(void);')) {
 			declarations += line + '\n'
@@ -103,9 +104,9 @@ fn assert_macos_startup_oracle(c_source string, startup_names []string, root str
 	for name in struct_names {
 		marker := 'struct ${name} {'
 		assert c_source.contains(marker)
-		declarations += marker + c_source.all_after(marker).all_before('\n};') + '\n};\n'
+		declarations += marker + macos_startup_c_section(c_source, marker, '\n};') + '\n};\n'
 	}
-	for line in c_source.split_into_lines() {
+	for line in lines {
 		if !line.starts_with('\t') && line.contains(' g_bare_macos_') && line.ends_with(';') {
 			declarations += line + '\n'
 		}
@@ -116,12 +117,12 @@ fn assert_macos_startup_oracle(c_source string, startup_names []string, root str
 	}
 	mut bodies := ''
 	mut names := []string{}
-	for line in c_source.split_into_lines() {
+	for line in lines {
 		name := macos_startup_c_definition_name(line, startup_names)
 		if name.len > 0 {
 			names << name
 			declarations += line.trim_string_right(' {') + ';\n'
-			body := c_source.all_after(line).all_before('\n}\n')
+			body := macos_startup_c_section(c_source, line, '\n}\n')
 			if name != 'bare_macos_atexit' {
 				assert !body.contains('malloc('), name
 			}
@@ -132,9 +133,9 @@ fn assert_macos_startup_oracle(c_source string, startup_names []string, root str
 	assert 'bare_macos_tls_prepare' in names && 'bare_macos_prepare_start' in names
 	assert 'bare_macos_run_initializers' in names && 'bare_macos_run_finalizers' in names
 	assert 'bare_macos_normal_exit' in names, names.str()
-	message_symbol := bodies.all_after('string message = ').all_before(';')
+	message_symbol := macos_startup_c_section(bodies, 'string message = ', ';')
 	mut literal := ''
-	for line in c_source.split_into_lines() {
+	for line in lines {
 		if line.starts_with('_SL(${message_symbol},') { literal = line + '\n' }
 	}
 	assert literal.len > 0, message_symbol
@@ -197,10 +198,17 @@ fn main() {
 	assert run.output == 'main\n22\n11\n', run.output
 }
 
+fn macos_startup_c_section(source string, opening string, closing string) string {
+	offset := source.index(opening) or { return source.all_before(closing) }
+	start := offset + opening.len
+	end := source.index_after(closing, start) or { source.len }
+	return source[start..end]
+}
+
 fn macos_public_at_exit_body(source string) string {
 	for line in source.split_into_lines() {
 		if !line.starts_with('\t') && line.contains(' at_exit(') && line.ends_with(' {') {
-			return source.all_after(line).all_before('\n}\n')
+			return macos_startup_c_section(source, line, '\n}\n')
 		}
 	}
 	assert false, 'missing public V at_exit implementation'
