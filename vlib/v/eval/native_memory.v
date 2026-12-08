@@ -11,8 +11,15 @@ mut:
 	allocations     []&MemoryAllocation
 	addresses       map[i64]ReferenceValue
 	identities      map[string]i64
-	strings         map[string]ReferenceValue
+	strings         map[string]MemoryStringReference
 	managed_strings []ManagedMemoryString
+}
+
+struct MemoryStringReference {
+	// Retain the host buffer while its address identifies simulated storage.
+	// Otherwise GC can reuse that address for a different string of equal length.
+	source    string
+	reference ReferenceValue
 }
 
 @[heap]
@@ -72,7 +79,7 @@ fn (e &Eval) string_reference(value string) ReferenceValue {
 	}
 	// The host address is used only as an internal identity key, never as interpreted memory.
 	key := '${uint(value.str)}:${value.len}'
-	if reference := e.memory.strings[key] { return reference }
+	if cached := e.memory.strings[key] { return cached.reference }
 	mut reference := e.memory_allocate(value.len + 1) or { return ReferenceValue{} }
 	reference = ReferenceValue{ ...reference, type_name: flat.source_type_composition_one(.pointer, flat.source_type_u8) }
 	mut allocation := reference.allocation
@@ -82,7 +89,7 @@ fn (e &Eval) string_reference(value string) ReferenceValue {
 	allocation.readonly = true
 	allocation.string_literal = value.is_lit == 1
 	mut state := e.memory
-	state.strings[key] = reference
+	state.strings[key] = MemoryStringReference{ source: value, reference: reference }
 	return reference
 }
 
@@ -111,7 +118,8 @@ fn (mut e Eval) maybe_call_string_memory_method(receiver string, method_name str
 	}
 	if receiver.is_lit == 1 || isnil(receiver.str) { return unchanged }
 	key := '${uint(receiver.str)}:${receiver.len}'
-	if pointer := e.memory.strings[key] {
+	if cached := e.memory.strings[key] {
+		pointer := cached.reference
 		if is_nil_reference(pointer) { return unchanged }
 		e.maybe_call_memory_builtin('builtin', 'free', [Value(pointer)])!
 	}
@@ -555,7 +563,7 @@ fn (e &Eval) reference_string(reference ReferenceValue, length i64) !string {
 	} else if !is_nil_reference(reference) {
 		state.managed_strings << ManagedMemoryString{ reference: reference, bytes: bytes }
 	}
-	state.strings['${uint(text.str)}:${text.len}'] = reference
+	state.strings['${uint(text.str)}:${text.len}'] = MemoryStringReference{ source: text, reference: reference }
 	return text
 }
 

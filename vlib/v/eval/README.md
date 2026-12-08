@@ -42,6 +42,8 @@ round trips use addresses registered by the evaluator; arbitrary host addresses 
 Reads and writes check allocation bounds, nil pointers, and freed allocations.
 Ordinary strings expose protected copied buffers. Strings borrowed from evaluator-owned mutable
 allocations retain writable views of those allocations, including their literal ownership flags.
+Cached string pointers retain their source buffers so host garbage collection cannot reuse their
+identity for another string.
 Byte views of managed structs and array storage retain the original allocation and support
 bounded byte offsets. One-past pointers can be formed, but cannot be dereferenced.
 

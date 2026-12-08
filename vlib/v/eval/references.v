@@ -161,6 +161,22 @@ fn (mut e Eval) reference_to_variable(name string, typ u32) !ReferenceValue {
 	return e.reference_to_global(e.current_module_name(), name, typ)
 }
 
+fn (e &Eval) allocated_variable_reference(name string) ?ReferenceValue {
+	if e.comptime_mode { return none }
+	for i := e.scopes.len - 1; i >= e.comptime_scope_start(); i-- {
+		if name !in e.scopes[i].vars { continue }
+		if reference := e.scopes[i].references[name] {
+			if !isnil(reference.allocation) { return reference }
+		}
+		// A local without native storage still shadows an outer reference binding.
+		return none
+	}
+	if reference := e.global_references['${e.current_module_name()}.${name}'] {
+		if !isnil(reference.allocation) { return reference }
+	}
+	return none
+}
+
 fn (mut e Eval) reference_to_global(module_name string, name string, typ u32) !ReferenceValue {
 	if module_name !in e.globals || name !in e.globals[module_name] {
 		return e.unknown_variable_error(name)
@@ -204,14 +220,20 @@ fn (mut e Eval) reference_from_resolved(resolved ResolvedLvalue, typ u32) !Refer
 	}
 	if resolved.indirect && resolved.steps.len == 0 { return reference }
 	mut steps := reference.steps.clone()
+	mut final_container_element := false
 	for step in resolved.steps[start..] {
 		if step.kind == .index && ((step.container is ArrayValue && !step.container.is_fixed) || step.container is MapValue) {
 			reference = e.container_element_reference(step.container, step.index)!
 			steps = reference.steps.clone()
+			final_container_element = true
 		} else {
 			steps << step
+			final_container_element = false
 		}
 	}
+	// The allocation carries the declared element width, which a scalar Value alone
+	// cannot distinguish (for example, u8 and u64 both use the i64 variant).
+	if final_container_element { return reference }
 	return ReferenceValue{
 		type_name:  flat.source_type_composition_one(.pointer, typ)
 		cell:       reference.cell

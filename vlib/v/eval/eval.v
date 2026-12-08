@@ -2410,6 +2410,30 @@ fn (mut e Eval) write_resolved_lvalue_flow(resolved ResolvedLvalue, value Value)
 		e.reference_write(reference, value)!
 		return normal_flow()
 	}
+	if !e.comptime_mode && resolved.steps.len > 0 {
+		root := e.node(resolved.root_id)
+		if root.kind == .ident {
+			mut native_path := true
+			for step in resolved.steps {
+				if (step.kind == .selector && step.container is StructValue)
+					|| (step.kind == .index && step.container is ArrayValue && step.container.is_fixed) {
+					continue
+				}
+				native_path = false
+				break
+			}
+			if native_path {
+				if binding := e.allocated_variable_reference(root.value_text()) {
+					// Preserve native field paths instead of serializing the complete
+					// mut parameter. Dynamic containers keep their normal reconstruction.
+					target := ResolvedLvalue{ ...resolved, indirect: true, reference: binding }
+					reference := e.reference_from_resolved(target, e.runtime_type_id(resolved.value))!
+					e.reference_write(reference, value)!
+					return normal_flow()
+				}
+			}
+		}
+	}
 	mut new_value := value
 	for i := resolved.steps.len - 1; i >= 0; i-- {
 		step := resolved.steps[i]
