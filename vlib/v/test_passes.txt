@@ -2400,8 +2400,7 @@ vlib/v/tests/sumtypes/alias_sumtype_smartcast_test.v
 vlib/v/tests/sumtypes/generic_sumtype_alias_match_regression_test.v
 vlib/v/tests/sumtypes/generic_sumtype_alias_regression_test.v
 vlib/v/tests/sumtypes/init_multiple_branches_test.v
-vlib/v/tests/sumtypes/json2_any_free_test.v
-vlib/v/tests/sumtypes/json2_map_to_any_cgen_regression_test.v
+vlib/v/tests/sumtypes/json2_any_test.v
 vlib/v/tests/sumtypes/mut_receiver_of_sumtype_test.v
 vlib/v/tests/sumtypes/passing_sumtype_parameter_in_sumtype_matching_results_test.v
 vlib/v/tests/sumtypes/sumtype_alias_fntype_smartcast_test.v
