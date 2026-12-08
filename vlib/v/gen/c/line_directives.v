@@ -108,7 +108,7 @@ fn (mut g FlatGen) write_line_directive_text(directive string) {
 // Only storage that the normal expression path treats as an lvalue is reported;
 // taking the address of a C temporary would describe the wrong object.
 fn (mut g FlatGen) gen_vrace_write(id flat.NodeId) bool {
-	if !g.vrace || g.cur_fn_name.starts_with('vrace_') || !g.race_header_read_is_lvalue(id) {
+	if !g.vrace || g.cur_fn_source_file.contains('vrace_d_vrace') || !g.race_header_read_is_lvalue(id) {
 		return false
 	}
 	g.write('vrace_write((void*)(&(')

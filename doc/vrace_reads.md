@@ -30,11 +30,13 @@ Follow-up to #33388 and part of #33387. The runtime and the write hooks are in
 
 ## Known blockers
 
-- The shadow table is 2-way set-associative, which halves collisions, but two
-  live addresses can still evict each other and a test can miss a race that is
-  really there. `vrace_reset()` clears the tables for tests, but a race that
-  happened earlier in the same process can still be lost when thread slots are
-  reused. A fully deterministic oracle needs reclaimable thread slots first.
+- The shadow table is 2-way set-associative with 16384 entries, but live
+  addresses can still evict each other and a test can miss a race that is
+  really there. `vrace_reset()` clears the tables for tests, but thread slots
+  are not reclaimed, so a reused OS thread ID can still inherit a clock.
+- Fixed-array globals must not have an initializer: V emits the literal as one
+  compound literal copied on the stack, which overflows for large tables. C
+  zero-initialises them anyway.
 - Only 64 thread slots exist, with no reclamation. A larger fixed clock array
   makes V emit a multi-megabyte stack temporary during global initialisation,
   which overflows the stack; that codegen problem must be fixed first.
@@ -46,9 +48,10 @@ Follow-up to #33388 and part of #33387. The runtime and the write hooks are in
 - Generated C for `take(box.text)` contains
   `take(({ const string* _t2 = &(box->text); vrace_readrange((void*)_t2, ...); *_t2; }))`,
   so heap-field header reads are hooked.
-- The unit assertion still failed: between the raced write and the read, other
-  instrumented accesses evicted the shadow entry for that address. That is the
-  direct-mapped table limit below, not a codegen gap.
+- The unit test initially failed because the hook was skipped in every function
+  whose name started with `vrace_`, including test helpers. The skip now checks
+  the detector's own source file instead, and the test passes on GCC, Clang and
+  MSVC.
 
 ## Test oracle
 

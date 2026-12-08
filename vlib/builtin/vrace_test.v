@@ -1,11 +1,17 @@
 module builtin
 
 import sync
+import time
 
 // The experimental V race detector tests exist only with `-d vrace`.
 fn test_vrace_noop_without_flag() {}
 
 $if vrace ? {
+	struct VraceTextBox {
+	mut:
+		text string
+	}
+
 	fn vrace_thread_write(addr voidptr) {
 		vrace_write(addr)
 	}
@@ -74,6 +80,29 @@ $if vrace ? {
 		sem.post()
 		t.wait()
 		assert vrace_report_count() == before
+	}
+
+	fn vrace_text_writer(shared_box &VraceTextBox) {
+		mut b := unsafe { &VraceTextBox(shared_box) }
+		b.text = 'changed'
+	}
+
+	fn vrace_text_len(s string) int {
+		return s.len
+	}
+
+	fn test_vrace_string_read_reports_race() {
+		vrace_reset()
+		mut box := &VraceTextBox{
+			text: 'initial'
+		}
+		spawn vrace_text_writer(box)
+		// Wait for the raced write, then snapshot: only the read under test can
+		// add a report after it.
+		time.sleep(100 * time.millisecond)
+		before := vrace_report_count()
+		_ := vrace_text_len(box.text)
+		assert vrace_report_count() > before
 	}
 
 	fn test_vrace_release_acquire_hides_synchronised_writes() {

@@ -5,7 +5,7 @@ module builtin
 // See doc/vrace.md and https://github.com/vlang/v/issues/33387.
 
 const vrace_max_threads = 64
-const vrace_shadow_size = 4096
+const vrace_shadow_size = 16384
 const vrace_release_size = 1024
 
 struct VRaceClock {
@@ -28,10 +28,12 @@ struct VRaceRelease {
 __global vrace_state i32
 __global vrace_silent bool
 __global vrace_reports u64
-__global vrace_thread_ids = [vrace_max_threads]u64{}
-__global vrace_clocks = [vrace_max_threads]VRaceClock{}
-__global vrace_shadow = [vrace_shadow_size]VRaceEntry{}
-__global vrace_releases = [vrace_release_size]VRaceRelease{}
+// No initializers: C zero-initialises globals, while a fixed-array literal
+// would be emitted as one huge compound literal copied on the stack.
+__global vrace_thread_ids [vrace_max_threads]u64
+__global vrace_clocks [vrace_max_threads]VRaceClock
+__global vrace_shadow [vrace_shadow_size]VRaceEntry
+__global vrace_releases [vrace_release_size]VRaceRelease
 
 fn vrace_clock_tick(mut c &VRaceClock, slot int) {
 	c.c[slot]++
