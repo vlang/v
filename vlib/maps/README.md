@@ -14,3 +14,5 @@ changing the counter. A nonpositive limit returns an empty array.
 and `len()` counts stored keys. Returned values use ordinary V assignment semantics;
 references inside them are not deep-cloned. To replace an array or other stored value,
 retrieve it, modify the local value, and call `set` with the result.
+
+`grow(mut m, n)` reserves room for `n` more entries in `m` without rehashing.

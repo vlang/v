@@ -117,3 +117,16 @@ pub fn merge[K, V](m1 map[K]V, m2 map[K]V) map[K]V {
 	}
 	return res
 }
+
+// grow ensures that `m` can hold `n` more entries without rehashing.
+// It is a no-op for `n <= 0`. Mirrors Go's maps.Grow.
+pub fn grow[K, V](mut m map[K]V, n int) {
+	if n <= 0 {
+		return
+	}
+	required := u64(m.len) + u64(n)
+	if required > u64(max_u32) {
+		panic('maps.grow: map capacity exceeds max_u32')
+	}
+	m.reserve(u32(required))
+}
