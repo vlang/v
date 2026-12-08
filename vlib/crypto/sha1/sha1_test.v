@@ -41,6 +41,9 @@ fn test_crypto_sha1_writer_reset() {
 }
 
 fn test_checksum_into_matches_sum() {
+	guard := [u8(0xaa), 0xaa, 0xaa]!
+	// Each prefix check compares against the same read-only guard bytes.
+	guard_bytes := unsafe { (&guard[0]).vbytes(guard.len) }
 	input := []u8{len: 199, init: u8(index * 7 + 1)}
 	mut d := sha1.new()
 	// A longer buffer keeps its bytes after the checksum.
@@ -59,7 +62,7 @@ fn test_checksum_into_matches_sum() {
 		d.write(data)!
 		d.checksum_into(mut out)
 		assert out[..sha1.size] == sha1.sum(data), 'n=${n}'
-		assert out[sha1.size..] == [u8(0xaa), 0xaa, 0xaa]
+		assert out[sha1.size..] == guard_bytes
 	}
 }
 
