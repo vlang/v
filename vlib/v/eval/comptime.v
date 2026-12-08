@@ -140,7 +140,7 @@ fn (mut e Eval) comptime_call_step() ! {
 }
 
 fn (e &Eval) comptime_scope_start() int {
-	if e.comptime_mode && e.call_stack.len > 0 {
+	if e.call_stack.len > 0 {
 		start := e.call_stack[e.call_stack.len - 1].scope_idx
 		return if start >= 0 { start } else { e.scopes.len }
 	}
@@ -522,7 +522,7 @@ fn (e &Eval) comptime_char_literal(raw string) !i64 {
 }
 
 fn (e &Eval) comptime_bound_type(typ u32) u32 {
-	if !e.comptime_mode || e.call_stack.len == 0 {
+	if e.call_stack.len == 0 {
 		return typ
 	}
 	return comptime_substitute_type(typ, e.call_stack[e.call_stack.len - 1].type_bindings)
@@ -533,7 +533,8 @@ fn comptime_substitute_type(typ u32, bindings map[u32]u32) u32 {
 	if bound := bindings[typ] { return bound }
 	shape := flat.source_type_shape(typ)
 	syntax := flat.source_type_syntax(typ)
-	if shape.has(.pointer) || shape.has(.array_type) || shape.has(.optional) || shape.has(.variadic) {
+	if shape.has(.pointer) || shape.has(.array_type) || shape.has(.optional) || shape.has(.variadic)
+		|| shape.has(.mutable_type) {
 		base := comptime_substitute_type(syntax.raw_base(), bindings)
 		kind := if shape.has(.pointer) {
 			flat.SourceTypeComposition.pointer
@@ -543,6 +544,8 @@ fn comptime_substitute_type(typ u32, bindings map[u32]u32) u32 {
 			flat.SourceTypeComposition.option
 		} else if shape.has(.result_type) {
 			flat.SourceTypeComposition.result
+		} else if shape.has(.mutable_type) {
+			flat.SourceTypeComposition.mutable_parameter
 		} else {
 			flat.SourceTypeComposition.variadic_parameter
 		}
@@ -553,9 +556,38 @@ fn comptime_substitute_type(typ u32, bindings map[u32]u32) u32 {
 			comptime_substitute_type(syntax.first_bracket_raw_inner(), bindings),
 			comptime_substitute_type(syntax.first_bracket_base(), bindings))
 	}
+	if syntax.generic_app_valid() {
+		mut parts := [syntax.generic_app_base()]
+		for arg in syntax.generic_app_args() {
+			parts << comptime_substitute_type(arg, bindings)
+		}
+		return flat.source_type_composition(.generic, parts)
+	}
 	if is_fixed_array_type_name(typ) {
-		return flat.source_type_composition_two(.fixed_array, syntax.first_bracket_length(),
+		kind := if shape.has(.leading_bracket) {
+			flat.SourceTypeComposition.fixed_array
+		} else {
+			flat.SourceTypeComposition.fixed_array_suffix
+		}
+		return flat.source_type_composition_two(kind, syntax.first_bracket_length(),
 			comptime_substitute_type(fixed_array_elem_type_name(typ), bindings))
+	}
+	if shape.has(.function_compact) || shape.has(.function_spaced) {
+		mut parts := []u32{}
+		for param in syntax.function_params() {
+			parts << comptime_substitute_type(param, bindings)
+		}
+		result := syntax.function_result()
+		if result == 0 || result == flat.source_type_void {
+			return flat.source_type_composition(.void_function_type, parts)
+		}
+		parts << comptime_substitute_type(result, bindings)
+		return flat.source_type_composition(.function_type, parts)
+	}
+	parts := split_multi_return_types(typ)
+	if parts.len > 0 {
+		return flat.source_type_composition(.multi_return,
+			parts.map(comptime_substitute_type(it, bindings)))
 	}
 	return typ
 }
@@ -568,13 +600,51 @@ fn comptime_infer_binding(pattern u32, actual u32, params []string, mut bindings
 	}
 	ps := flat.source_type_shape(pattern)
 	actual_shape := flat.source_type_shape(actual)
-	if ps.has(.array_type) && actual_shape.has(.array_type) {
+	if ps.has(.pointer) || ps.has(.mutable_type) {
+		actual_base := if actual_shape.has(.pointer) || actual_shape.has(.mutable_type) {
+			flat.source_type_syntax(actual).raw_base()
+		} else {
+			actual
+		}
+		comptime_infer_binding(flat.source_type_syntax(pattern).raw_base(), actual_base, params, mut bindings)
+	} else if ps.has(.optional) && actual_shape.has(.optional) {
+		comptime_infer_binding(flat.source_type_syntax(pattern).raw_base(), flat.source_type_syntax(actual).raw_base(), params, mut bindings)
+	} else if ps.has(.variadic) {
+		comptime_infer_binding(flat.source_type_syntax(pattern).raw_base(), actual, params, mut bindings)
+	} else if ps.has(.array_type) && actual_shape.has(.array_type) {
 		comptime_infer_binding(flat.source_type_syntax(pattern).raw_base(), flat.source_type_syntax(actual).raw_base(), params, mut bindings)
 	} else if ps.has(.map_type) && actual_shape.has(.map_type) {
 		p := flat.source_type_syntax(pattern)
 		a := flat.source_type_syntax(actual)
 		comptime_infer_binding(p.first_bracket_raw_inner(), a.first_bracket_raw_inner(), params, mut bindings)
 		comptime_infer_binding(p.first_bracket_base(), a.first_bracket_base(), params, mut bindings)
+	} else if flat.source_type_syntax(pattern).generic_app_valid()
+		&& flat.source_type_syntax(actual).generic_app_valid() {
+		p := flat.source_type_syntax(pattern)
+		a := flat.source_type_syntax(actual)
+		if flat.source_type_syntax(p.generic_app_base()).unqualified() !=
+			flat.source_type_syntax(a.generic_app_base()).unqualified() {
+			return
+		}
+		p_args := p.generic_app_args()
+		a_args := a.generic_app_args()
+		if p_args.len != a_args.len { return }
+		for i, arg in p_args {
+			comptime_infer_binding(arg, a_args[i], params, mut bindings)
+		}
+	} else if is_fixed_array_type_name(pattern) && is_fixed_array_type_name(actual) {
+		comptime_infer_binding(fixed_array_elem_type_name(pattern), fixed_array_elem_type_name(actual), params, mut bindings)
+	} else if (ps.has(.function_compact) || ps.has(.function_spaced))
+		&& (actual_shape.has(.function_compact) || actual_shape.has(.function_spaced)) {
+		p := flat.source_type_syntax(pattern)
+		a := flat.source_type_syntax(actual)
+		p_params := p.function_params()
+		a_params := a.function_params()
+		if p_params.len != a_params.len { return }
+		for i, param in p_params {
+			comptime_infer_binding(param, a_params[i], params, mut bindings)
+		}
+		comptime_infer_binding(p.function_result(), a.function_result(), params, mut bindings)
 	}
 }
 
@@ -594,9 +664,10 @@ fn (e &Eval) comptime_value_type(value Value) u32 {
 }
 
 fn (e &Eval) comptime_bind_function(node &flat.Node, args []Value, type_args []u32) map[u32]u32 {
-	params := node.generic_params()
+	params := e.generic_function_params(node)
+	if params.len == 0 { return map[u32]u32{} }
 	mut bindings := map[u32]u32{}
-	for i, param in params {
+	for i, param in node.generic_params() {
 		if i < type_args.len && type_args[i] != 0 {
 			bindings[flat.source_type_id(param)] = e.comptime_bound_type(type_args[i])
 		}
@@ -631,14 +702,8 @@ fn (e &Eval) comptime_generic_target(callee &flat.Node) ?FunctionDef {
 }
 
 fn (e &Eval) comptime_type_argument(id flat.NodeId) !u32 {
-	node := e.node(id)
-	if node.typ != 0 { return e.comptime_bound_type(node.typ) }
-	if node.kind == .ident { return e.comptime_bound_type(node.source_value_id()) }
-	if node.kind == .selector && node.children_count > 0 {
-		base := e.comptime_type_argument(e.child(node, 0))!
-		return flat.source_type_composition_two(.qualified, base, node.source_value_id())
-	}
-	return error('vmeta: unsupported generic type argument')
+	typ := e.generic_type_argument_source(id)!
+	return e.qualify_nested_type_name(e.current_module_name(), e.comptime_bound_type(typ))
 }
 
 fn (e &Eval) comptime_generic_args(callee &flat.Node) ![]u32 {
@@ -651,7 +716,6 @@ fn (e &Eval) comptime_generic_args(callee &flat.Node) ![]u32 {
 
 fn (e &Eval) comptime_inferred_call_type_args(node &flat.Node, module_name string, fn_name string) []u32 {
 	explicit := node.call_type_args()
-	if !e.comptime_mode { return explicit.clone() }
 	target := e.function_def(module_name, fn_name) or { return explicit.clone() }
 	decl := e.node(target.node)
 	params := decl.generic_params()
@@ -659,7 +723,7 @@ fn (e &Eval) comptime_inferred_call_type_args(node &flat.Node, module_name strin
 	mut bindings := map[u32]u32{}
 	for i, param in params {
 		if i < explicit.len {
-			bindings[flat.source_type_id(param)] = e.comptime_bound_type(explicit[i])
+			bindings[flat.source_type_id(param)] = e.qualify_nested_type_name(e.current_module_name(), e.comptime_bound_type(explicit[i]))
 		}
 	}
 	for i in 0 .. decl.children_count {
@@ -673,33 +737,51 @@ fn (e &Eval) comptime_inferred_call_type_args(node &flat.Node, module_name strin
 }
 
 fn (e &Eval) comptime_call_return_type(node &flat.Node) ?u32 {
+	if typ := e.fn_value_call_return_type(node) { return typ }
 	callee := e.child_node(node, 0)
 	mut target := FunctionDef{}
 	mut type_args := node.call_type_args().clone()
+	mut receiver_type := u32(0)
 	if callee.kind == .index {
-		target = e.comptime_generic_target(callee)?
+		if function := e.comptime_generic_target(callee) {
+			target = function
+		} else {
+			target = e.generic_method_call_target(callee)?
+			selector := e.child_node(callee, 0)
+			receiver_type = e.infer_expr_type_name(e.child(selector, 0))
+		}
 		type_args = e.comptime_generic_args(callee) or { return none }
 	} else if callee.kind == .ident {
 		target = e.function_def(e.unqualified_call_module(callee.value_text()), callee.value_text())?
 	} else if callee.kind == .selector && callee.children_count > 0 {
 		base := e.child_node(callee, 0)
-		if base.kind != .ident { return none }
-		target = e.function_def(e.resolve_module_name(base.value_text()), callee.value_text())?
+		if base.kind == .ident && !e.lookup_var(base.value_text()).found {
+			target = e.function_def(e.resolve_module_name(base.value_text()), callee.value_text())?
+		} else {
+			receiver_type = e.infer_expr_type_name(e.child(callee, 0))
+			target = e.resolve_method_target(receiver_type, callee.value_text())?
+		}
 	} else {
 		return none
 	}
 	decl := e.node(target.node)
-	params := decl.generic_params()
+	params := e.generic_function_params(decl)
 	mut bindings := map[u32]u32{}
-	for i, param in params {
+	for i, param in decl.generic_params() {
 		if i < type_args.len {
-			bindings[flat.source_type_id(param)] = e.comptime_bound_type(type_args[i])
+			bindings[flat.source_type_id(param)] = e.qualify_nested_type_name(e.current_module_name(), e.comptime_bound_type(type_args[i]))
 		}
 	}
 	for i in 0 .. decl.children_count {
 		param := e.child_node(decl, i)
-		if param.kind != .param || i + 1 >= node.children_count { break }
-		comptime_infer_binding(param.typ, e.infer_expr_type_name(e.child(node, i + 1)), params, mut bindings)
+		if param.kind != .param { break }
+		if receiver_type != 0 && i == 0 {
+			comptime_infer_binding(param.typ, receiver_type, params, mut bindings)
+			continue
+		}
+		arg_index := i + if receiver_type != 0 { 0 } else { 1 }
+		if arg_index >= node.children_count { break }
+		comptime_infer_binding(param.typ, e.infer_expr_type_name(e.child(node, arg_index)), params, mut bindings)
 	}
 	return e.qualify_declared_type_name(target.module_name, target.file_name, comptime_substitute_type(decl.typ, bindings))
 }
@@ -846,7 +928,7 @@ fn (e &Eval) comptime_type_matches(actual u32, expected string) !bool {
 		'$array' { shape.has(.array_type) || is_fixed_array_type_name(typ) }
 		'$map' { shape.has(.map_type) }
 		'$enum' { typ in e.enum_types }
-		'$struct' { e.resolve_struct_type_name(typ) in e.structs }
+		'$struct' { e.struct_info(typ).name != 0 }
 		'$sumtype' { e.sum_types.contains(typ) }
 		'$pointer' { shape.has(.pointer) }
 		else { return error('vmeta: unsupported compile-time type group `${expected}`') }
@@ -854,7 +936,6 @@ fn (e &Eval) comptime_type_matches(actual u32, expected string) !bool {
 }
 
 fn (mut e Eval) exec_comptime_if(node &flat.Node) !FlowSignal {
-	if !e.comptime_mode { return error('v.eval: unsupported expression `comptime_if`') }
 	selected := if e.comptime_type_condition(node.value)! { 0 } else { 1 }
 	if selected >= node.children_count { return normal_flow() }
 	return e.exec_stmt(e.child(node, selected))

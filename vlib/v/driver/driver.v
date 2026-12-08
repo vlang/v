@@ -15808,6 +15808,9 @@ pub fn run(args []string) {
 		if backend == 'eval' {
 			$if !skip_eval ? {
 				mut runner := eval.new(prefs)
+				mut script_args := [input_file]
+				script_args << run_args
+				runner.set_script_args(script_args)
 				runner.run_files(a) or {
 					eprintln('error: ${err.msg()}')
 					exit(1)
