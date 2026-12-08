@@ -55,8 +55,8 @@ const multifile_cases = [
 fn test_multifile_goto_definition() {
 	queries := multifile_cases.map('${main_file}:${it.line}:gd^${it.col}').join('\t')
 	// Resolve the VLS response paths relative to the fixture directory.
-	mut args := ['-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info', queries,
-		'multifile_gotodef']
+	mut args := ['-w', '-no-builtin', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
+		queries, 'multifile_gotodef']
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
