@@ -60,13 +60,16 @@ fn meta_review_expect_failure(name string, message string) {
 	assert result.output.to_lower().contains(message), result.output
 	assert !result.output.contains('timed out'), result.output
 	source := os.read_file(fixture.source) or { panic(err) }
+	assert result.output.contains(meta_review_error_position(source, 'main.v')), result.output
+}
+
+fn meta_review_error_position(source string, filename string) string {
 	for i, line in source.split_into_lines() {
 		if line.contains('// meta-error') {
-			assert result.output.contains('main.v:${i + 1}:'), result.output
-			return
+			return '${filename}:${i + 1}:'
 		}
 	}
-	assert false, 'fixture has no expected error position: ${fixture.source}'
+	panic('fixture has no expected error position: ${filename}')
 }
 
 fn test_meta_preserves_unsigned_constant_and_unary_operand_types() {
@@ -77,9 +80,31 @@ fn test_meta_custom_errors_follow_runtime_result_control_flow() {
 	meta_review_expect_run('custom_error', 'custom meta errors ok')
 }
 
-fn test_meta_rejects_implicit_array_and_select_runtime_bindings() {
+fn test_meta_rejects_implicit_array_and_select_runtime_bindings() ! {
+	root := os.join_path(os.vtmp_dir(), 'meta_review_bindings_${tempname.unique_token()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	mut calls := []string{}
+	mut positions := []string{}
 	for name in ['any_runtime', 'all_runtime', 'count_runtime', 'select_runtime'] {
-		meta_review_expect_failure(name, 'runtime binding')
+		source := os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', '${name}.vv'))!
+		filename := '${name}.v'
+		entry := 'check_${name}'
+		// The dispatcher owns the shared array constant. Keep the fixture's line numbers.
+		probe := source.replace_once('const it = 100', '').replace_once('fn main()', 'fn ${entry}()')
+		os.write_file(os.join_path(root, filename), probe)!
+		calls << '\t${entry}()'
+		positions << meta_review_error_position(source, filename)
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main\n\nconst it = 100\n\nfn main() {\n${calls.join('\n')}\n}\n')!
+	result := meta_review_build(MetaReviewFixture{root, root, os.join_path(root, 'program')},
+		true)
+	assert result.exit_code != 0, result.output
+	assert !result.output.contains('timed out'), result.output
+	lines := result.output.split_into_lines()
+	for position in positions {
+		assert lines.any(it.contains(position) && it.contains(': error: ')
+			&& it.to_lower().contains('runtime binding')), result.output
 	}
 }
 
