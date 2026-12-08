@@ -86,12 +86,11 @@ fn assert_stack_values(first int, second int) {
 }')
 
 	for typ in ['u8', 'u16', 'int', 'i64', 'voidptr'] {
+		typed_params := all_param_names.map('${it} ${typ}')
+		typed_values := all_param_values.map('${typ}(${it})')
 		for i in 0 .. max_params {
-			param_names := all_param_names[..i]
-			params := param_names.map('${it} ${typ}')
-
-			mut values := all_param_values[..i].clone()
-			values = values.map('${typ}(${it})')
+			params := typed_params[..i]
+			values := typed_values[..i]
 
 			expected_val := '127 + ${i * (i + 1) / 2}'
 
@@ -108,7 +107,7 @@ fn test_big_closure_${typ}_${i}() {
 	c := fn [z] (${params.join(', ')}) ${return_type} {
 		mut sum := z")
 			for j in 0 .. i {
-				v_code.writeln('\t\tsum += ${return_type}(${param_names[j]})')
+				v_code.writeln('\t\tsum += ${return_type}(${all_param_names[j]})')
 			}
 			v_code.writeln("
 		return sum
@@ -120,12 +119,11 @@ fn test_big_closure_${typ}_${i}() {
 	}
 
 	// handle string type separately
+	string_params := all_param_names.map('${it} string')
+	string_values := all_param_values.map("'${it}'")
 	for i in 0 .. max_string_params {
-		param_names := all_param_names[..i]
-		params := param_names.map('${it} string')
-
-		mut values := all_param_values[..i].clone()
-		values = values.map("'${it}'")
+		params := string_params[..i]
+		values := string_values[..i]
 
 		s := all_param_values[..i].join('')
 		expected_val := "'127' + '${s}'"
@@ -143,7 +141,7 @@ fn test_big_closure_string_${i}() {
 	c := fn [z] (${params.join(', ')}) ${return_type} {
 		mut sum := z")
 		for j in 0 .. i {
-			v_code.writeln('\t\tsum += ${param_names[j]}')
+			v_code.writeln('\t\tsum += ${all_param_names[j]}')
 		}
 		v_code.writeln("
 		return sum
@@ -153,6 +151,9 @@ fn test_big_closure_string_${i}() {
 }")
 	}
 
+	int_params := all_param_names.map('${it} int')
+	int_param_lists := []string{len: max_params, init: int_params[..index].join(', ')}
+	int_arg_lists := []string{len: max_params, init: all_param_values[..index].join(', ')}
 	for return_type in return_types {
 		typ := return_type.name
 		styp := typ.replace_each(['?', 'option_', '!', 'result_']).to_lower_ascii()
@@ -160,14 +161,11 @@ fn test_big_closure_string_${i}() {
 		assertion := return_type.assertion
 
 		for i in 0 .. max_params {
-			param_names := all_param_names[..i]
-			params := param_names.map('${it} int')
-			values := all_param_values[..i]
-
+			args := int_arg_lists[i]
 			assert_line := if !return_type.no_assert_kw {
-				'assert c(${values.join(', ')}) ${assertion}'
+				'assert c(${args}) ${assertion}'
 			} else {
-				'c(${values.join(', ')}) ${assertion}'
+				'c(${args}) ${assertion}'
 			}
 			// Note: the captured arg doesn't matter for this test, as closures always receive
 			// a pointer to the entire closure context as their last argument anyways
@@ -176,7 +174,7 @@ fn test_closure_return_${styp}_${i}() ! {
 	mut local := 123
 	mut local_2 := 234
 	mut z := 1234
-	c := fn [z] (${params.join(', ')}) ${typ} {
+	c := fn [z] (${int_param_lists[i]}) ${typ} {
 		return ${init}
 	}
 	${assert_line}
