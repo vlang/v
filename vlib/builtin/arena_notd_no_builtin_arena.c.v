@@ -56,7 +56,7 @@ mut:
 	temp_seq u64
 }
 
-// VArenaSelection is the opaque stack state paired by arena.Allocator.run.
+// VArenaSelection is the opaque stack state paired by arena.Allocator.enter or run.
 // Its fields are private so applications cannot assemble a restoration token.
 @[noinit]
 pub struct VArenaSelection {
@@ -782,6 +782,14 @@ pub fn v_arena_scope_leave(selection &VArenaSelection) {
 	} else {
 		g_arena_top = unsafe { &VArena(selection.previous) }
 	}
+}
+
+// leave restores the allocator scope represented by selection on this thread.
+// Call it exactly once, after restoring nested scopes and before freeing any
+// selected or suspended arena. The compiler defers it in @[allocator] functions.
+@[unsafe]
+pub fn (selection &VArenaSelection) leave() {
+	unsafe { v_arena_scope_leave(selection) }
 }
 
 // v_arena_reset releases the memory of an inactive arena for reuse. It is
