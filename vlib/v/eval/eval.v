@@ -4799,10 +4799,13 @@ fn (mut e Eval) eval_block_value_flow_expected(node &flat.Node, expected_type_id
 fn (mut e Eval) eval_block_value_flow_collect(node &flat.Node, collect_expr_values bool, expected_type_id u32) !FlowSignal {
 	e.open_scope()
 	mut values := []Value{}
-	for child_id in e.children(node) {
+	for child_index, child_id in e.children(node) {
 		child := e.node(child_id)
-		if child.kind == .expr_stmt && child.children_count > 0 {
-			expr_id := e.child(child, 0)
+		conditional_tail := child_index + 1 == node.children_count
+			&& child.kind in [.if_expr, .match_stmt]
+		if (child.kind == .expr_stmt && child.children_count > 0) || conditional_tail {
+			// The parser keeps a nested conditional tail directly in the branch block.
+			expr_id := if conditional_tail { child_id } else { e.child(child, 0) }
 			expr := e.node(expr_id)
 			if expr.kind == .infix && expr.op == .left_shift {
 				signal := e.exec_stmt(child_id)!
@@ -5488,8 +5491,10 @@ fn (mut e Eval) eval_match_value_flow_expected(node &flat.Node, expected_type_id
 			for j in cond_count .. branch.children_count {
 				stmt_id := e.child(branch, j)
 				stmt := e.node(stmt_id)
-				if stmt.kind == .expr_stmt && stmt.children_count > 0 {
-					expr_id := e.child(stmt, 0)
+				conditional_tail := j + 1 == branch.children_count
+					&& stmt.kind in [.if_expr, .match_stmt]
+				if (stmt.kind == .expr_stmt && stmt.children_count > 0) || conditional_tail {
+					expr_id := if conditional_tail { stmt_id } else { e.child(stmt, 0) }
 					expr := e.node(expr_id)
 					if expr.kind == .infix && expr.op == .left_shift {
 						signal := e.exec_stmt(stmt_id)!
@@ -7904,6 +7909,9 @@ fn (e &Eval) value_as_int(value Value) !i64 {
 		else {}
 	}
 
+	if !e.comptime_mode {
+		return error('v.eval: `${e.runtime_type_name(value)}` can not be used as int in `${e.current_function_label()}`')
+	}
 	return error('v.eval: `${e.runtime_type_name(value)}` can not be used as int')
 }
 

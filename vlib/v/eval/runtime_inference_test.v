@@ -207,3 +207,161 @@ fn main() {
 }
 ', 'u8\nu8\nu8:9\nu8:7\nu8:11\nu8:13\n3\n')
 }
+
+fn test_eval_nested_conditional_tails_keep_values_and_evaluate_once() {
+	runtime_inference_matches_native(r'
+struct Calls {
+mut:
+	conditions int
+	values int
+}
+fn condition(mut calls Calls, value bool) bool {
+	calls.conditions++
+	return value
+}
+fn counted(mut calls Calls, value u32) u32 {
+	calls.values++
+	return value
+}
+fn describe(outer bool, inner bool) {
+	mut calls := Calls{}
+	if_if := if condition(mut calls, outer) {
+		if condition(mut calls, inner) { counted(mut calls, 11) } else { counted(mut calls, 12) }
+	} else { counted(mut calls, 13) }
+	if_match := if condition(mut calls, outer) {
+		match condition(mut calls, inner) { true { counted(mut calls, 21) } else { counted(mut calls, 22) } }
+	} else { counted(mut calls, 23) }
+	match_if := match condition(mut calls, outer) {
+		true { if condition(mut calls, inner) { counted(mut calls, 31) } else { counted(mut calls, 32) } }
+		else { counted(mut calls, 33) }
+	}
+	match_match := match condition(mut calls, outer) {
+		true { match condition(mut calls, inner) { true { counted(mut calls, 41) } else { counted(mut calls, 42) } } }
+		else { counted(mut calls, 43) }
+	}
+	assert typeof(if_if).name == "u32"
+	assert typeof(if_match).name == "u32"
+	assert typeof(match_if).name == "u32"
+	assert typeof(match_match).name == "u32"
+	assert calls.conditions == if outer { 8 } else { 4 }
+	assert calls.values == 4
+	println("${if_if}:${if_match}:${match_if}:${match_match}:${calls.conditions}:${calls.values}")
+}
+fn main() {
+	describe(true, true)
+	describe(true, false)
+	describe(false, true)
+}
+', '11:21:31:41:8:4\n12:22:32:42:8:4\n13:23:33:43:4:4\n')
+}
+
+fn test_eval_nested_conditional_tails_keep_expected_enum_types() {
+	runtime_inference_matches_native(r'
+enum Mode as u8 { off on waiting }
+fn choose_if(flag bool, inner bool) Mode {
+	return if flag {
+		if inner { .off } else { .on }
+	} else {
+		match inner { true { .waiting } else { .off } }
+	}
+}
+fn choose_match(flag bool, inner bool) Mode {
+	return match flag {
+		true { match inner { true { .off } else { .on } } }
+		else { if inner { .waiting } else { .off } }
+	}
+}
+fn main() {
+	assert choose_if(true, false) == .on
+	assert choose_if(false, true) == .waiting
+	assert choose_match(true, false) == .on
+	assert choose_match(false, true) == .waiting
+	println(choose_if(true, false))
+	println(choose_if(false, true))
+	println(choose_match(true, false))
+	println(choose_match(false, true))
+}
+', 'on\nwaiting\non\nwaiting\n')
+}
+
+fn test_eval_nested_conditional_tails_propagate_returns_and_defers() {
+	runtime_inference_matches_native(r'
+fn return_if(flag bool, mut events []int) u32 {
+	defer { events << 9 }
+	value := if events.len == 0 {
+		defer { events << 8 }
+		if flag { return u32(7) } else { u32(3) }
+	} else { u32(0) }
+	events << 1
+	return value
+}
+fn return_match(flag bool, mut events []int) u32 {
+	defer { events << 6 }
+	value := match events.len {
+		0 {
+			defer { events << 5 }
+			match flag { true { return u32(11) } else { u32(4) } }
+		}
+		else { u32(0) }
+	}
+	events << 2
+	return value
+}
+fn local_labels(flag bool) int {
+	result := unsafe {
+		if flag {
+			mut count := 0
+			again:
+			count++
+			if count < 2 { goto again }
+			assert count == 2
+		}
+		42
+	}
+	return result
+}
+fn main() {
+	mut events := []int{}
+	assert return_if(true, mut events) == 7
+	assert events == [8, 9]
+	events.clear()
+	assert return_if(false, mut events) == 3
+	assert events == [8, 1, 9]
+	events.clear()
+	assert return_match(true, mut events) == 11
+	assert events == [5, 6]
+	events.clear()
+	assert return_match(false, mut events) == 4
+	assert events == [5, 2, 6]
+	assert local_labels(true) == 42
+	println("nested returns and defers passed")
+}
+', 'nested returns and defers passed\n')
+}
+
+fn test_eval_compiler_source_type_syntax_matches_checked_native_execution() {
+	dir := os.join_path(os.vtmp_dir(), 'eval_source_type_syntax_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'syntax.v')
+	os.write_file(path, r'
+import v.flat
+fn main() {
+	for text in ["int", "[]int", "map[string]int", "(int, string)"] {
+		id := flat.source_type_id(text)
+		syntax := flat.source_type_syntax(id)
+		assert syntax == flat.source_type_syntax(id)
+		assert flat.source_type_name(syntax.trimmed()) == text
+		println("${text}:${int(syntax.kind())}:${flat.source_type_name(syntax.base())}:${syntax.args().len}")
+	}
+}
+') or { panic(err) }
+	compiled := os.exec([@VEXE, '-no-parallel', '-no-prealloc', '-cc', @CCOMPILER, '-gc', 'none',
+		'run', path])
+	assert compiled.exit_code == 0, compiled.output
+	assert compiled.output == 'int:1::0\n[]int:3:int:0\nmap[string]int:7:int:1\n(int, string):9::2\n'
+	interpreted := os.exec([@VEXE, '-no-parallel', '-no-prealloc', '-gc', 'none', '-b', 'eval',
+		'run', path])
+	assert interpreted.exit_code == 0, interpreted.output
+	assert interpreted.output == compiled.output
+}

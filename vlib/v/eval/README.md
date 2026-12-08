@@ -134,10 +134,14 @@ This command exercises the compiler through eval with its arena allocator, cache
 memory monitor disabled. The serial evaluator cannot run the monitor concurrently with compilation:
 
 ```sh
-./v -no-parallel -no-prealloc -gc none -b eval run vlib/v/v.v \
+ulimit -S -s 65536
+GC_FREE_SPACE_DIVISOR=8 ./v -no-parallel -no-prealloc -gc none -b eval run vlib/v/v.v \
   --no-cache -no-memory-limit -silent -no-parallel -no-prealloc -gc none \
   -o /tmp/v-eval-self.c vlib/v/v.v
 ```
+
+The POSIX stack setting gives the TCC host 64 MiB for nested evaluator calls; the Boehm setting
+requests more frequent host collection during the probe.
 
 A successful self-host check must produce compiler output and then build and run the resulting
 compiler. The focused evaluator tests cover the language features above; they do not establish
