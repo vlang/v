@@ -14,12 +14,16 @@ fn test_scan_test_build_inputs_finds_only_possible_shared_compiler_users() {
 	os.write_file(ordinary, '// vtest build: present_python?\nfn test_ordinary() {}\n')!
 	os.write_file(builder, "// vtest build: linux\nconst entry = 'v.v'\n")!
 	files := [ordinary, missing, builder]
-	constraints, candidates := scan_test_build_inputs(files, true)
-	assert constraints == ['present_python?', 'linux']
-	assert candidates == [builder]
-	plain_constraints, no_candidates := scan_test_build_inputs(files, false)
-	assert plain_constraints == constraints
-	assert no_candidates.len == 0
+	inputs := scan_test_build_inputs(files, find_shared_v3: true, remember_sources: true)
+	assert inputs.constraints == ['present_python?', 'linux']
+	assert inputs.shared_v3_candidates == [builder]
+	assert inputs.sources.len == 2
+	assert inputs.sources[ordinary].contains('test_ordinary')
+	assert missing !in inputs.sources
+	constraints_only := scan_test_build_inputs(files)
+	assert constraints_only.constraints == inputs.constraints
+	assert constraints_only.shared_v3_candidates.len == 0
+	assert constraints_only.sources.len == 0
 }
 
 fn test_shared_v3_preparation_requires_two_unskipped_candidates() {

@@ -630,6 +630,27 @@ fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 	]
 }
 
+fn test_batching_and_ordering_use_scanned_sources() ! {
+	root := batch_test_root('planning_sources')!
+	defer { os.rmdir_all(root) or {} }
+	ordinary := os.join_path(root, 'ordinary_test.v')
+	production := os.join_path(root, 'production_test.v')
+	os.write_file(ordinary, 'fn test_ordinary() {}\n')!
+	os.write_file(production, 'fn test_production() {}\n')!
+	sources := {
+		production: '// vtest vflags: -prod\nfn test_production() {}\n'
+	}
+	mut ts := TestSession{
+		vexe:         os.executable()
+		will_compile: true
+		exec_mode:    .compile_and_run
+	}
+	files := [ordinary, production]
+	assert ts.test_units(files) == [files.join('\n')]
+	assert ts.test_units(files, sources: sources) == files
+	assert test_units_longest_first(files, false, sources: sources) == [production, ordinary]
+}
+
 fn test_units_longest_first_counts_large_imports_once_per_unit() ! {
 	root := batch_test_root('import_weight')!
 	defer {

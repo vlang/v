@@ -975,26 +975,29 @@ pub fn (mut ts TestSession) test() {
 	ts.files = remaining_files
 	ts.benchmark.set_total_expected_steps(remaining_files.len)
 	list := os.getenv_opt(test_list_units_env)
-	shared_v3_candidates := if ts.will_compile {
+	mut build_inputs := if ts.will_compile {
 		find_shared_v3 := list == none && os.getenv('VTEST_NO_SHARED_V3') != '1'
 			&& (os.getenv(shared_v3_env) == '' || os.getenv(shared_v3_ownership_env) == '')
-		constraints, candidates := scan_test_build_inputs(remaining_files, find_shared_v3)
-		ts.setup_build_environment_from_constraints(constraints)
-		candidates
+		inputs := scan_test_build_inputs(remaining_files,
+			find_shared_v3:   find_shared_v3
+			remember_sources: ts.can_batch_tests()
+		)
+		ts.setup_build_environment_from_constraints(inputs.constraints)
+		inputs
 	} else {
-		[]string{}
+		TestBuildInputs{}
 	}
 	if list_path := list {
-		ts.write_units(list_path, remaining_files) or {
+		ts.write_units(list_path, remaining_files, sources: build_inputs.sources) or {
 			eprintln('cannot write the test units to `${list_path}`: ${err}')
 			exit(1)
 		}
 		os.rmdir_all(ts.vtmp_dir) or {}
 		exit(0)
 	}
-	ts.prepare_shared_v3(shared_v3_candidates)
+	ts.prepare_shared_v3(build_inputs.shared_v3_candidates)
 	// The pool works on units: a single file, or a batch of the tests of one module.
-	mut units := ts.test_units(remaining_files)
+	mut units := ts.test_units(remaining_files, sources: build_inputs.sources)
 	mut njobs := test_runner_jobs(ts.will_compile)
 	if units.len < njobs {
 		njobs = units.len
@@ -1003,9 +1006,12 @@ pub fn (mut ts TestSession) test() {
 		units = if ts.can_batch_tool_runs() {
 			ts.tool_units_largest_first(units)
 		} else {
-			test_units_longest_first(units, 'self_msan_compiler' in ts.custom_defines)
+			test_units_longest_first(units, 'self_msan_compiler' in ts.custom_defines,
+				sources: build_inputs.sources
+			)
 		}
 	}
+	build_inputs.sources.clear()
 	ts.compiler_jobs = test_compiler_jobs(test_runner_cpus(runtime.nr_cpus()), njobs,
 		runtime.nr_jobs())
 	ts.benchmark.njobs = njobs
@@ -2183,14 +2189,31 @@ fn find_started_redis_on_default_port(process_lines []string) !string {
 	return error('could not find a redis-server process, that serves the default port 6379')
 }
 
-// scan_test_build_inputs collects build constraints and optionally the files that might
-// build a shared compiler, so preparation need only reread possible candidates.
-fn scan_test_build_inputs(files []string, find_shared_v3 bool) ([]string, []string) {
+struct TestBuildInputs {
+	constraints          []string
+	shared_v3_candidates []string
+mut:
+	sources map[string]string
+}
+
+@[params]
+struct TestBuildScanOptions {
+	find_shared_v3   bool
+	remember_sources bool
+}
+
+// scan_test_build_inputs collects constraints, possible shared compiler users, and the
+// source text needed to plan batches and order the queue.
+fn scan_test_build_inputs(files []string, options TestBuildScanOptions) TestBuildInputs {
 	mut constraints := []string{}
 	mut shared_v3_candidates := []string{}
+	mut sources := map[string]string{}
 	for file in files {
 		text := os.read_file(file) or { continue }
-		if find_shared_v3 && text.contains(shared_v3_source_marker) {
+		if options.remember_sources {
+			sources[file] = text
+		}
+		if options.find_shared_v3 && text.contains(shared_v3_source_marker) {
 			shared_v3_candidates << file
 		}
 		if !text.contains('// vtest build:') {
@@ -2202,13 +2225,17 @@ fn scan_test_build_inputs(files []string, find_shared_v3 bool) ([]string, []stri
 			}
 		}
 	}
-	return constraints, shared_v3_candidates
+	return TestBuildInputs{
+		constraints:          constraints
+		shared_v3_candidates: shared_v3_candidates
+		sources:              sources
+	}
 }
 
 // setup_build_environment sets the build facts and defines required by the files.
 pub fn (mut ts TestSession) setup_build_environment(files []string) {
-	constraints, _ := scan_test_build_inputs(files, false)
-	ts.setup_build_environment_from_constraints(constraints)
+	inputs := scan_test_build_inputs(files)
+	ts.setup_build_environment_from_constraints(inputs.constraints)
 }
 
 fn (mut ts TestSession) setup_build_environment_from_constraints(constraints []string) {

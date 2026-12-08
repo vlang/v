@@ -117,18 +117,23 @@ pub fn test_file_weight(source string) int {
 	return 1
 }
 
+@[params]
+struct TestPlanningSources {
+	sources map[string]string
+}
+
 // test_units_longest_first orders the units of a pool of several runners by how long they
 // are likely to take. It includes the time to compile large imports and the time spent
 // running other programs from tests. A batch compiles its imports once and runs its files
 // one after the other. Starting expensive units early keeps workers busy toward the end.
-fn test_units_longest_first(units []string, prioritize_large_imports bool) []string {
+fn test_units_longest_first(units []string, prioritize_large_imports bool, input TestPlanningSources) []string {
 	mut weights := []u64{len: units.len}
 	mut autofree_bootstrap_unit := -1
 	for i, unit in units {
 		mut needs_autofree := false
 		mut compile_weight := 0
 		for file in unit.split('\n') {
-			source := os.read_file(file) or { continue }
+			source := input.sources[file] or { os.read_file(file) or { continue } }
 			weights[i] += u64(test_file_weight(source))
 			needs_autofree = needs_autofree || test_file_starts_autofree_compiler(source)
 			if prioritize_large_imports {
@@ -364,7 +369,7 @@ fn (ts &TestSession) can_batch_tests() bool {
 // test_units returns what the pool of test runners works on: each element is
 // either a single file, or the files of one batch joined with newlines. A batch
 // takes the place of its first file in the order of `files`.
-fn (mut ts TestSession) test_units(files []string) []string {
+fn (mut ts TestSession) test_units(files []string, input TestPlanningSources) []string {
 	if ts.can_batch_tool_runs() {
 		return ts.tool_units(files)
 	}
@@ -383,7 +388,7 @@ fn (mut ts TestSession) test_units(files []string) []string {
 	mut unit_files := []string{cap: files.len}
 	mut unit_batches := []int{cap: files.len}
 	for file in files {
-		candidate := ts.test_batch_candidate(file, skipped) or {
+		candidate := ts.test_batch_candidate(file, skipped, input.sources) or {
 			unit_files << file
 			unit_batches << -1
 			continue
@@ -432,13 +437,13 @@ fn (mut ts TestSession) test_units(files []string) []string {
 }
 
 // write_units writes the units of `files` to the file `list` (see test_list_units_env).
-fn (mut ts TestSession) write_units(list string, files []string) ! {
-	os.write_file(list, ts.test_units(files).map(it + '\n').join('\n'))!
+fn (mut ts TestSession) write_units(list string, files []string, input TestPlanningSources) ! {
+	os.write_file(list, ts.test_units(files, input).map(it + '\n').join('\n'))!
 }
 
 // test_batch_candidate returns the batch key (directory and module) and the
 // top-level names of `file`, when it can share a binary with other tests.
-fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) ?TestBatchCandidate {
+fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, sources map[string]string) ?TestBatchCandidate {
 	name := os.file_name(file)
 	// `.js.v` and other suffixes select another backend or architecture. A `.c.v` test
 	// runs with `-b c`, which is the backend of every batch (can_batch_tests).
@@ -452,7 +457,7 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 	}
 	// Programs that a test writes out or compiles are string literals: what they
 	// declare or call is not part of the test binary.
-	original := os.read_file(real_file) or { return none }
+	original := sources[file] or { os.read_file(real_file) or { return none } }
 	mut source := test_code_text(original)
 	// A `testsuite_begin` that only unsets environment variables does the same when it
 	// runs once for a whole batch of files that all have it (see test_env_cleanup_hook).
