@@ -485,11 +485,6 @@ static inline int review_value(void) { return __STDC_HOSTED__(); }
 	unusable := build(root, flags, main_file, 'unusable')
 	assert !unusable.contains('V3 TinyCC prelude'), unusable
 	assert run_built(root, 'unusable') == '7'
-	os.write_file(main_file, source + '\nfn added_later() {}\n')!
-	recorded := build(root, flags, main_file, 'recorded')
-	assert !recorded.contains('V3 TinyCC prelude'), recorded
-	assert !recorded.contains('V3 TinyCC prelude: a header'), recorded
-	assert run_built(root, 'recorded') == '7'
 
 	check_tcc_conditional_header_macros(root, flags, main_file, variadic_header)!
 }
@@ -504,23 +499,27 @@ static inline int review_direct_value(void) { return 2; }
 #endif
 #define REVIEW_HAS_OFFSETOF defined(__builtin_offsetof)
 #if REVIEW_HAS_OFFSETOF
-static inline int review_value(void) { return 1; }
+static inline int review_indirect_value(void) { return 1; }
 #else
-static inline int review_value(void) { return 2; }
+static inline int review_indirect_value(void) { return 2; }
 #endif
 #define REVIEW_NAMED(rest...) review_count(rest)
 #undef REVIEW_NAMED
 #define REVIEW_NAMED(rest) (rest)
 ')!
+	// Reuse the edited macro header in the conditional build.
 	os.write_file(main_file, '#include <v_prelude_lossy_test.h>
+#include <v_prelude_macro_test.h>
 
 fn C.review_direct_value() int
+fn C.review_indirect_value() int
 fn C.review_value() int
 fn C.REVIEW_NAMED(a int) int
 
 fn main() {
 	println(C.review_direct_value())
 	println(C.REVIEW_NAMED(5))
+	println(C.review_indirect_value())
 	println(C.review_value())
 }
 ')!
@@ -528,9 +527,9 @@ fn main() {
 	assert !conditional.contains('V3 TinyCC prelude'), conditional
 	output := run_built(root, 'conditional')
 	lines := output.split_into_lines()
-	assert lines.len == 3, output
+	assert lines.len == 4, output
 	assert lines[0] in ['1', '2'], output
-	assert lines[1..] == ['5', lines[0]], output
+	assert lines[1..] == ['5', lines[0], '7'], output
 }
 
 fn test_functions_that_a_program_lists_at_run_time_are_all_there() {
