@@ -201,7 +201,10 @@ fn test_enum_round_trip() {
 // RawMessage — preserves bytes byte-for-byte
 // ---------------------------------------------------------------------
 
-const raw_message_wire = [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x62, 0x82, 0x02, 0x03]
+const raw_message_data = [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x62, 0x82, 0x02, 0x03]!
+
+// The tests only read this view of the static byte array.
+const raw_message_wire = unsafe { (&raw_message_data[0]).vbytes(raw_message_data.len) }
 
 fn test_raw_message_round_trip() {
 	raw := cbor.decode[cbor.RawMessage](raw_message_wire, cbor.DecodeOpts{})!

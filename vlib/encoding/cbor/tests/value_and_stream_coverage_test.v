@@ -258,16 +258,19 @@ fn test_as_tag_reads_number_and_content_and_none_elsewhere() {
 	}
 }
 
+const direct_content_bytes = borrow_wire_bytes('\x07')
+
 const direct_content_tag = cbor.Tag{
 	number:      u64(4)
-	content_box: [cbor.new_bytes([u8(7)])]
+	content_box: [cbor.new_bytes(direct_content_bytes)]
 }
-const accessor_bytes_tag = cbor.new_tag(4, cbor.new_bytes([u8(7)]))
+const accessor_bytes_tag = cbor.new_tag(4, cbor.new_bytes(direct_content_bytes))
 
 fn test_tag_content_direct_accessor_matches_as_tag() {
 	// The doc-comment path: read the stored box directly rather than through
 	// the sumtype accessor.
-	assert direct_content_tag.content().as_bytes() or { panic('Tag.content') } == [u8(7)]
+	direct := direct_content_tag.content().as_bytes() or { panic('Tag.content') }
+	assert direct.len == 1 && direct[0] == 7
 	// An empty box reads as Null rather than panicking.
 	empty := cbor.Tag{
 		number: u64(9)
@@ -275,7 +278,8 @@ fn test_tag_content_direct_accessor_matches_as_tag() {
 	assert empty.content().is_nil()
 
 	_, content := accessor_bytes_tag.as_tag() or { panic('as_tag') }
-	assert content.as_bytes() or { panic('tag bytes') } == [u8(7)]
+	tagged := content.as_bytes() or { panic('tag bytes') }
+	assert tagged.len == 1 && tagged[0] == 7
 }
 
 // ---------------------------------------------------------------------
@@ -287,7 +291,7 @@ const roundtrip_values = [
 	cbor.new_int(42),
 	cbor.new_int(-42),
 	cbor.new_text('hello'),
-	cbor.new_bytes([u8(1), 2, 3]),
+	cbor.new_bytes(borrow_wire_bytes('\x01\x02\x03')),
 	cbor.Value(cbor.Bool{ value: true }),
 	cbor.Value(cbor.Bool{ value: false }),
 	cbor.Value(cbor.Null{}),
@@ -296,7 +300,7 @@ const roundtrip_values = [
 	cbor.Value(cbor.Array{
 		elements: [cbor.new_int(1), cbor.new_text('two'), cbor.Value(cbor.Bool{ value: false })]
 	}),
-]
+]!
 
 fn test_value_round_trip_preserves_the_data_item() {
 	for v in roundtrip_values {

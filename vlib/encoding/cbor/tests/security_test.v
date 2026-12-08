@@ -273,7 +273,10 @@ fn test_array_header_at_i64_max_accepted() {
 // CBOR through RawMessage / Unmarshaler / unknown-field skipping.
 // ---------------------------------------------------------------------
 
-const cross_type_indef_text = [u8(0x7f), 0x41, 0x00, 0xff]
+const cross_type_indef_text_data = [u8(0x7f), 0x41, 0x00, 0xff]!
+
+// The tests only read this view of the static byte array.
+const cross_type_indef_text = unsafe { (&cross_type_indef_text_data[0]).vbytes(cross_type_indef_text_data.len) }
 
 fn test_skip_value_rejects_cross_type_indef_string_chunk() {
 	// 7f 41 00 ff = indef text containing one bytes chunk (major=2),
@@ -286,7 +289,10 @@ fn test_skip_value_rejects_cross_type_indef_string_chunk() {
 }
 
 // 7f 7f 61 61 ff ff = indef text whose chunk is itself indefinite.
-const nested_indef_text_chunk_wire = [u8(0x7f), 0x7f, 0x61, 0x61, 0xff, 0xff]
+const nested_indef_text_chunk_data = [u8(0x7f), 0x7f, 0x61, 0x61, 0xff, 0xff]!
+
+// The tests only read this view of the static byte array.
+const nested_indef_text_chunk_wire = unsafe { (&nested_indef_text_chunk_data[0]).vbytes(nested_indef_text_chunk_data.len) }
 
 fn test_skip_value_rejects_nested_indef_string_chunk() {
 	mut u := cbor.new_unpacker(nested_indef_text_chunk_wire, cbor.DecodeOpts{})
