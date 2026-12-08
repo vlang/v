@@ -93,7 +93,7 @@ fn test_uncached_directory_tools_have_private_executables() ! {
 // `-ownership`/`-autofree`, which still required a usable tool cache for the ownership compiler,
 // unlike every other tool that `v` builds on demand.
 
-fn test_ownership_compilations_honour_vtools_no_cache() {
+fn test_ownership_compilations_honour_vtools_no_cache() ! {
 	root := os.join_path(os.vtmp_dir(), 'v_ownership_no_cache_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
@@ -102,6 +102,15 @@ fn test_ownership_compilations_honour_vtools_no_cache() {
 		os.chmod(os.join_path(root, 'shared'), 0o700) or {}
 		os.rmdir_all(root) or {}
 	}
+	// A non-production launcher keeps both uncached builds within the test
+	// timeout while still dispatching to the real ownership checker.
+	launcher := os.join_path(root, 'v' + $if windows { '.exe' } $else { '' })
+	compiler_source := os.join_path(@VEXEROOT, 'cmd', 'v')
+	setup := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-d', 'skip_fastc', '-o', launcher,
+		compiler_source], root, {
+		'VFLAGS': ''
+	})
+	assert setup.exit_code == 0, setup.output
 	// Every default tool cache folder, `~/.vtools` included, is below a folder that everybody can
 	// write to, so the cache cannot be used at all, as on the host from the issue.
 	shared := os.join_path(root, 'shared')
@@ -128,12 +137,12 @@ fn test_ownership_compilations_honour_vtools_no_cache() {
 		'VTOOLS_NO_CACHE':      '1'
 		'VTOOLS_CACHE_VERBOSE': ''
 	}
-	rejected := cmdexec.run_in_merged_with_env(@VEXE, ['-ownership', '-check', moved], root,
+	rejected := cmdexec.run_in_merged_with_env(launcher, ['-ownership', '-check', moved], root,
 		environment)
 	assert rejected.exit_code == 1, rejected.output
 	assert rejected.output.contains('use of moved value: `values`'), rejected.output
 	assert !rejected.output.contains('cannot find a writable cache'), rejected.output
-	accepted := cmdexec.run_in_merged_with_env(@VEXE, ['-ownership', '-check', clean], root,
+	accepted := cmdexec.run_in_merged_with_env(launcher, ['-ownership', '-check', clean], root,
 		environment)
 	assert accepted.exit_code == 0, accepted.output
 	assert !accepted.output.contains('cannot find a writable cache'), accepted.output
