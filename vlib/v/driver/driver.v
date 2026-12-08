@@ -5553,7 +5553,7 @@ fn v3_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, us
 }
 
 fn cli_usage() string {
-	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -d <name>                    compile-time define'
+	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
 }
 
 fn normalize_backend_name(name string) string {
@@ -11727,6 +11727,7 @@ pub fn run(args []string) {
 	mut show_test_stats := v3_environment_show_test_stats()
 	mut warn_impure_v := false
 	mut warn_about_allocs := false
+	mut require_allocator := false
 	mut warns_are_errors := false
 	mut notes_are_errors := false
 	mut fatal_errors := false
@@ -12364,6 +12365,11 @@ pub fn run(args []string) {
 			no_prealloc = true
 			i++
 		} else if args[i] == '-nocache' || args[i] == '--no-cache' {
+			no_cache = true
+			i++
+		} else if args[i] == '-explicit-alloc' {
+			require_allocator = true
+			// Allocation requirements need the original bodies of imported functions.
 			no_cache = true
 			i++
 		} else if args[i] == '-no-builtin' {
@@ -13394,6 +13400,10 @@ pub fn run(args []string) {
 	}
 	prefs.supports_inline_asm = is_checker_fixture || (backend == 'fastc' && c_only
 		&& target.arch in ['amd64', 'arm64'])
+	if require_allocator && backend != 'c' {
+		eprintln('-explicit-alloc: allocator contexts require the C backend')
+		exit(1)
+	}
 	if backend == 'fastc' {
 		$if skip_fastc ? {
 			eprintln('fastc support is not compiled into this v3 executable')
@@ -13742,7 +13752,7 @@ pub fn run(args []string) {
 	// parsed for it each time. The cached builtin is ready without that. A debug or
 	// coverage build also needs the backtrace printer and what it calls.
 	native_ssa_backend := is_native_ssa_backend(backend)
-	minimal_literal_output := file_list.len == 0 && !is_prof && !is_trace_calls && !no_skip_unused
+	minimal_literal_output := !require_allocator && file_list.len == 0 && !is_prof && !is_trace_calls && !no_skip_unused
 		&& !is_debug && coverage_dir.len == 0
 		&& (!native_ssa_backend || (!is_o && !is_shared && !race))
 		&& input_uses_minimal_literal_output_builtin(input_file, prefs, is_test_command, is_checker_fixture)
@@ -13763,6 +13773,21 @@ pub fn run(args []string) {
 		noalloc_modes << 'coverage'
 	}
 	noalloc_unsupported_modes := noalloc_modes.join(', ')
+	mut allocator_modes := noalloc_modes.clone()
+	if 'prealloc' in prefs.user_defines {
+		allocator_modes << '-prealloc'
+	}
+	if 'vgc' in prefs.user_defines {
+		allocator_modes << '-gc vgc'
+	}
+	if 'no_builtin_arena' in prefs.user_defines {
+		allocator_modes << '-d no_builtin_arena'
+	}
+	allocator_unsupported_modes := allocator_modes.join(', ')
+	if require_allocator && allocator_unsupported_modes != '' {
+		eprintln('allocator contexts do not support ${allocator_unsupported_modes}')
+		exit(1)
+	}
 	mut use_parallel_c_compilation := parallel_cc && backend == 'c' && !c_only && !effective_tcc
 		&& effective_c_compiler != 'msvc' && !is_o && coverage_dir.len == 0 && profile_file.len == 0
 		&& !is_trace_calls
@@ -15245,6 +15270,7 @@ pub fn run(args []string) {
 	mut transform_helper_release_pending := false
 	mut trivial_literal_output := false
 	mut freestanding_literal_output := false
+	mut has_allocator_contexts := false
 	if !cgen_cache_hit {
 		pre_tc.verbose = prefs.verbose
 		if continue_collect {
@@ -15270,7 +15296,7 @@ pub fn run(args []string) {
 		// A module cache build checks and compiles whole modules, also for a program
 		// that only prints literals: the interfaces and the objects it publishes
 		// serve every other program.
-		trivial_literal_output = !prefs.output_cross_c && !is_trace_calls && !no_skip_unused
+		trivial_literal_output = !require_allocator && !prefs.output_cross_c && !is_trace_calls && !no_skip_unused
 			&& !is_debug && coverage_dir.len == 0
 			&& (!native_ssa_backend || minimal_literal_output)
 			&& test_files.len == 0 && !is_checker_fixture
@@ -15302,6 +15328,20 @@ pub fn run(args []string) {
 				trace_diagnostics_server('collecting every declaration anew: ${reason}')
 			}
 			pre_tc.collect(a)
+		}
+		has_allocator_contexts = pre_tc.materialize_allocator_arguments(mut a)
+		if has_allocator_contexts {
+			if backend != 'c' {
+				eprintln('allocator contexts require the C backend')
+				exit(1)
+			}
+			if allocator_unsupported_modes != '' {
+				eprintln('allocator contexts do not support ${allocator_unsupported_modes}')
+				exit(1)
+			}
+			// Forwarded context arguments are appended to the AST after collection.
+			// Keep their checking in the owning arena rather than scoped worker ranges.
+			pre_tc.scope_parallel_check_workers = false
 		}
 		if has_conflicting_c_declaration_errors(pre_tc.errors) {
 			print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
@@ -15422,7 +15462,7 @@ pub fn run(args []string) {
 			// A query reads the checker's per-node types: a check with scoped workers
 			// promotes those of each worker into the program's, as a serial one
 			// leaves them. A child that shares checks may answer queries later.
-			parallel_semantic_check := !current_no_parallel && a.missing_imports.len == 0
+			parallel_semantic_check := !has_allocator_contexts && !current_no_parallel && a.missing_imports.len == 0
 				&& ((vls_line_info == '' && !served.shares_checks())
 					|| pre_tc.scope_parallel_check_workers)
 				&& (building_v || !scope_prealloc_check
@@ -15641,13 +15681,16 @@ pub fn run(args []string) {
 			program_instance_check = start_program_instance_check(mut a, mut pre_tc, args,
 				is_checker_fixture, fatal_errors, message_limit, skip_notices)
 		}
-		if pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts() {
+		if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts() {
 			if cache_state.manager.enabled && !cache_state.force_source {
 				// Allocation contracts inspect V callee bodies, which cache headers omit.
 				trace_v3_cache_fallback('allocation contracts need the original function bodies')
 				restart_v3_with_args([v3_internal_force_cache_source_flag], '')
 			}
 			pre_tc.check_noalloc_contracts(false, noalloc_unsupported_modes)
+			if require_allocator {
+				pre_tc.check_required_allocators(false, os.join_path(prefs.vroot, 'vlib'), allocator_unsupported_modes)
+			}
 			pre_tc.check_ffi_lifetime_contracts(false)
 			if pre_tc.errors.len > 0 {
 				restart_v3_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
@@ -15681,6 +15724,9 @@ pub fn run(args []string) {
 				}
 			}
 			pre_tc.check_noalloc_contracts(true, noalloc_unsupported_modes)
+			if require_allocator {
+				pre_tc.check_required_allocators(true, os.join_path(prefs.vroot, 'vlib'), allocator_unsupported_modes)
+			}
 			pre_tc.check_ffi_lifetime_contracts(true)
 			if pre_tc.errors.len > 0 {
 				restart_v3_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
@@ -16715,8 +16761,11 @@ pub fn run(args []string) {
 	// Function-local smartcasts are not backend metadata. Their empty backing
 	// map may have been replaced inside a transform or specialization arena.
 	pre_tc.reset_codegen_smartcasts()
-	if pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts() {
+	if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts() {
 		pre_tc.check_noalloc_contracts(true, noalloc_unsupported_modes)
+		if require_allocator {
+			pre_tc.check_required_allocators(true, os.join_path(prefs.vroot, 'vlib'), allocator_unsupported_modes)
+		}
 		pre_tc.check_ffi_lifetime_contracts(true)
 		if pre_tc.errors.len > 0 {
 			restart_v3_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,

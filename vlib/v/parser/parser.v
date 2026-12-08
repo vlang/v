@@ -1636,6 +1636,9 @@ fn (mut p Parser) top_level_stmt() flat.NodeId {
 fn (mut p Parser) parse_decl_after_attrs() flat.NodeId {
 	p.consume_decl_prefix_after_attrs()
 	if p.skip_next_decl {
+		// An allocator context is part of the callable signature even when a
+		// conditional function is emitted as a no-op stub.
+		allocator_attrs := p.pending_decl_attrs.filter(it.all_before(':').trim_space() == 'allocator')
 		p.pending_params = false
 		p.pending_typedef = false
 		p.pending_has_aligned = false
@@ -1649,9 +1652,14 @@ fn (mut p Parser) parse_decl_after_attrs() flat.NodeId {
 		p.pending_decl_attr_kinds.clear()
 		p.pending_decl_attr_sources.clear()
 		if p.cur_decl_is_fn() {
+			p.pending_decl_attrs = allocator_attrs
+			p.pending_decl_attr_kinds = []int{len: allocator_attrs.len}
 			p.disable_fn_body = true
 			res := p.top_level_stmt()
 			p.disable_fn_body = false
+			if allocator_attrs.len > 0 {
+				p.apply_decl_attrs(res)
+			}
 			p.skip_next_decl = false
 			p.pending_soa = false
 			p.pending_has_aligned = false
@@ -1721,6 +1729,16 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 		}
 		if 'generated' in p.pending_decl_attrs {
 			p.is_generated = true
+		}
+	}
+	if !p.prefs.is_fmt && p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'allocator') {
+		if p.a.node(id).kind != .fn_decl {
+			p.record_diagnostic_span('@[allocator] is only supported on V function declarations',
+				p.a.node(id).pos.offset, p.a.node(id).pos.end)
+		}
+		if p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'allocator' && it != 'allocator') {
+			p.record_diagnostic_span('@[allocator] does not accept arguments',
+				p.a.node(id).pos.offset, p.a.node(id).pos.end)
 		}
 	}
 	attr_id := p.add_node(flat.Node{
@@ -1993,6 +2011,10 @@ fn (mut p Parser) fn_decl() flat.NodeId {
 }
 
 fn (mut p Parser) fn_operator_overload(receiver_name string, receiver_type_id u32, receiver_is_mut bool, op_name string, name_pos int) flat.NodeId {
+	if !p.prefs.is_fmt && p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'allocator') {
+		p.record_diagnostic_span('@[allocator] is not supported on operator declarations',
+			name_pos, name_pos + op_name.len)
+	}
 	is_pub := p.pending_decl_pub
 	p.pending_decl_pub = false
 	disable_body := p.disable_fn_body
@@ -2130,6 +2152,8 @@ fn (mut p Parser) fn_operator_overload(receiver_name string, receiver_type_id u3
 
 fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_id u32, receiver_is_mut bool, is_method bool, interop_prefix string, name_pos int) flat.NodeId {
 	is_c_decl := interop_prefix.len > 0
+	has_allocator_context := !p.prefs.is_fmt && !is_c_decl
+		&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'allocator')
 	is_static_type_method := is_method && receiver_name.len == 0 && !is_c_decl
 	if !p.prefs.is_fmt && !is_c_decl && !is_method && p.cur_module in ['', 'main']
 		&& name in ['dump', 'sizeof', 'typeof', 'isreftype'] {
@@ -2192,6 +2216,20 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	}
 	param_list_end := p.tok_pos
 	p.check(.rpar)
+	if has_allocator_context {
+		is_test_file := p.cur_file.ends_with('_test.v') || p.cur_file.contains('_test.')
+		is_entry_point := !is_method && (name == 'init'
+			|| (name == 'main' && p.cur_module in ['', 'main'])
+			|| (is_test_file && (name.starts_with('test_') || name in [
+				'testsuite_begin',
+				'testsuite_end',
+			])))
+		if is_entry_point || p.pending_export.len > 0 {
+			p.record_diagnostic_span('@[allocator] requires an ordinary V caller; entry points and exported functions cannot receive an implicit allocator',
+				name_pos, name_pos + name.len)
+		}
+		p.add_allocator_context_parameter(mut param_ids, is_method && receiver_name.len > 0, name_pos)
+	}
 	is_legacy_generic_return := p.tok == .lsbr && generic_params.any(p.s.src[p.tok_pos..].starts_with('[${it}]'))
 	if p.tok == .lsbr && !p.current_lbr_starts_array_type() && !is_legacy_generic_return {
 		p.record_diagnostic_span('unexpected token `[` after function signature, expecting `{`',
@@ -2317,6 +2355,9 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 			p.declare_local_binding(pnode.value)
 			p.forget_comptime_local_value(pnode.value)
 		}
+	}
+	if has_allocator_context && !disable_body {
+		body_ids << p.allocator_context_prologue(name_pos)
 	}
 	// A disabled `@[if flag ?]` function keeps its signature but gets an empty body
 	// (a no-op stub), so callers still resolve while the body is compiled out.

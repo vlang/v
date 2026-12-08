@@ -10,13 +10,15 @@ struct NoAllocFunction {
 
 struct NoAllocScan {
 mut:
-	tc        &TypeChecker = unsafe { nil }
-	functions map[string]NoAllocFunction
-	root      NoAllocFunction
-	strict    bool
-	lowered   bool
-	visited   map[int]bool
-	reported  map[string]bool
+	tc                 &TypeChecker = unsafe { nil }
+	functions          map[string]NoAllocFunction
+	root               NoAllocFunction
+	strict             bool
+	lowered            bool
+	require_allocator  bool
+	allocator_contexts map[string]bool
+	visited            map[int]bool
+	reported           map[string]bool
 }
 
 // has_noalloc_contracts reports whether allocation contracts need validation.
@@ -92,33 +94,7 @@ pub fn (mut tc TypeChecker) check_noalloc_contracts(lowered bool, unsupported_mo
 		tc:      &tc
 		lowered: lowered
 	}
-	mut declarations := []NoAllocFunction{}
-	for index, node in tc.a.nodes {
-		if node.kind !in [.fn_decl, .c_fn_decl] {
-			continue
-		}
-		file := tc.a.source_files[node.pos.id] or { continue }
-		raw_module := tc.a.specialized_fn_modules[index] or {
-			tc.file_modules[file.name] or { 'main' }
-		}
-		module_name := if raw_module == '' { 'main' } else { raw_module }
-		name := if noalloc_foreign(node) {
-			if node.value.starts_with('C.') { node.value } else { 'C.${node.value}' }
-		} else {
-			checker_qualified_fn_name(module_name, node.value)
-		}
-		decl := NoAllocFunction{
-			id:     flat.NodeId(index)
-			module: module_name
-			name:   name
-		}
-		declarations << decl
-		scan.functions[name] = decl
-		scan.functions['${module_name}\x01${node.value}'] = decl
-		if module_name == 'builtin' || noalloc_foreign(node) {
-			scan.functions[node.value] = decl
-		}
-	}
+	declarations := scan.index_functions()
 	for decl in declarations {
 		node := tc.a.node(decl.id)
 		if !roots[noalloc_position_key(*node)] || node.generic_params().len > 0 {
@@ -134,6 +110,37 @@ pub fn (mut tc TypeChecker) check_noalloc_contracts(lowered bool, unsupported_mo
 		}
 		scan.walk_function(decl, [decl.name], flat.empty_node)
 	}
+}
+
+fn (mut s NoAllocScan) index_functions() []NoAllocFunction {
+	mut declarations := []NoAllocFunction{}
+	for index, node in s.tc.a.nodes {
+		if node.kind !in [.fn_decl, .c_fn_decl] {
+			continue
+		}
+		file := s.tc.a.source_files[node.pos.id] or { continue }
+		raw_module := s.tc.a.specialized_fn_modules[index] or {
+			s.tc.file_modules[file.name] or { 'main' }
+		}
+		module_name := if raw_module == '' { 'main' } else { raw_module }
+		name := if noalloc_foreign(node) {
+			if node.value.starts_with('C.') { node.value } else { 'C.${node.value}' }
+		} else {
+			checker_qualified_fn_name(module_name, node.value)
+		}
+		decl := NoAllocFunction{
+			id:     flat.NodeId(index)
+			module: module_name
+			name:   name
+		}
+		declarations << decl
+		s.functions[name] = decl
+		s.functions['${module_name}\x01${node.value}'] = decl
+		if module_name == 'builtin' || noalloc_foreign(node) {
+			s.functions[node.value] = decl
+		}
+	}
+	return declarations
 }
 
 fn noalloc_position_key(node flat.Node) string {
@@ -154,7 +161,11 @@ fn (mut s NoAllocScan) report(id flat.NodeId, chain []string, anchor flat.NodeId
 	}
 	s.reported[key] = true
 	position := s.tc.node_position_string(id)
-	message := '@[noalloc] `${s.root.name}` may allocate: ${chain.join(' -> ')}: ${reason} (${position})'
+	message := if s.require_allocator {
+		'-explicit-alloc: `${s.root.name}` requires an allocator context: ${chain.join(' -> ')}: ${reason} (${position}); add @[allocator] to allocating functions and supply an allocator at the call boundary'
+	} else {
+		'@[noalloc] `${s.root.name}` may allocate: ${chain.join(' -> ')}: ${reason} (${position})'
+	}
 	at := if s.tc.valid_node_id(anchor) { anchor } else { id }
 	s.tc.record_transform_error(at, s.tc.a.node(at).pos, message)
 }
@@ -183,6 +194,11 @@ fn (s &NoAllocScan) function(name string, module_name string) ?NoAllocFunction {
 }
 
 fn (mut s NoAllocScan) walk_function(decl NoAllocFunction, chain []string, anchor flat.NodeId) {
+	if s.require_allocator && s.allocator_contexts[noalloc_position_key(*s.tc.a.node(decl.id))] {
+		// The callee selects its supplied allocator. Its argument expressions are
+		// still checked in the caller, before that selection takes effect.
+		return
+	}
 	if s.visited[int(decl.id)] {
 		return
 	}
