@@ -49,28 +49,31 @@ fn main() { println(sha3.sum512([]u8{len: 100}).hex()) }
 	sha_objects := module_objects(root).filter(os.file_name(it).starts_with('sha3_'))
 	assert sha_objects.len == 1, sha_objects.str()
 	object_bytes := os.read_bytes(sha_objects[0])!
-	for i in 0 .. 2 {
-		wide_checks := if i == 1 {
-			'wide := u128(1) << 100
+	wide_decimal := '1267650600228229401496703205376'
+	wide_checks := 'wide := u128(1) << 100
 	assert wide / u128(3) * u128(3) + wide % u128(3) == wide
-	assert wide.str() == "1267650600228229401496703205376"
+	assert wide.str() == "${wide_decimal}"
 	'
-		} else {
-			''
-		}
-		os.write_file(main_file, program.replace('println(', wide_checks + 'println(') + '\nfn added_${i}() {}\n')!
+	for i in 0 .. 2 {
+		checks := if i == 1 { wide_checks } else { '' }
+		os.write_file(main_file, program.replace('println(', checks + 'println(') + '\nfn added_${i}() {}\n')!
 		warm := build(root, tcc_flags, main_file, 'warm')
 		assert_reused_modules(warm)
 		assert module_objects(root).filter(os.file_name(it).starts_with('sha3_')) == sha_objects
 		assert os.read_bytes(sha_objects[0])! == object_bytes
 		assert run_built(root, 'warm') == expected
 	}
-	// Check silent and ordinary output with a fresh cache for each run.
-	os.setenv('V3CACHE', os.join_path(root, 'silent_cache'), true)
-	quiet := os.exec([@VEXE, '-silent', ...tcc_flags, 'run', main_file])
+
+	// A cold builtin build is enough to check that -silent overrides timing notices.
+	silent_cache := os.join_path(root, 'silent_cache')
+	os.setenv('V3CACHE', silent_cache, true)
+	os.write_file(main_file, 'fn main() {\n\t' + wide_checks + 'println(wide.str())\n}\n')!
+	quiet := os.exec([@VEXE, '-show-timings', '-silent', ...tcc_flags, 'run', main_file])
 	assert quiet.exit_code == 0, quiet.output
 	assert !quiet.output.contains('Caching module '), quiet.output
-	assert quiet.output.trim_space().ends_with(expected), quiet.output
+	assert wide_decimal in quiet.output.split_into_lines(), quiet.output
+	assert os.walk_ext(silent_cache, '.o').any(os.file_name(it).starts_with('builtin_'))
+
 	os.setenv('V3CACHE', os.join_path(root, 'default_run_cache'), true)
 	os.unsetenv('V3_CACHE_TRACE')
 	// The default build also exercises os's implicit closure runtime dependency.
