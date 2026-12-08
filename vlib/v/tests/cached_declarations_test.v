@@ -532,7 +532,7 @@ static inline int review_value(void) { return 2; }
 }
 
 fn test_functions_that_a_program_lists_at_run_time_are_all_there() {
-	// module_cache_reuse_test.v checks function listing on Linux and macOS.
+	// module_cache_reflection_test.v checks function listing on Linux and macOS.
 	$if windows || linux || macos {
 		return
 	}
