@@ -15,9 +15,9 @@ Follow-up to #33388 and part of #33387. The runtime and the write hooks are in
 - Remaining reads (scalar loads, struct fields, map values) are not
   instrumented yet, so a read/write race is only reported if some other
   access to the same address happens to be hooked.
-- `x++`/`x--` are postfix expressions, not assignments, so they are not
-  instrumented; `x += 1` is. Instrumenting them needs an expression wrapper
-  (`(hook, x++)`) so they stay valid inside larger expressions.
+- `x++`/`x--` are postfix expressions, not assignments. They are hooked in
+  statement position; inside a larger expression they are not, which needs a
+  comma wrapper (`(hook, x++)`).
 
 ## Design
 

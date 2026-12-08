@@ -2966,6 +2966,15 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				if g.gen_autofree_discarded_owned_call(child_id, child) {
 					return
 				}
+				if g.vrace && child.kind == .postfix && child.op in [.inc, .dec]
+					&& child.children_count > 0 {
+					// `x++` is an expression, so a statement-position hook is emitted
+					// separately instead of wrapping it in a comma expression.
+					target_id := g.a.child(&child, 0)
+					if g.vrace_read_is_lvalue(g.a.nodes[int(target_id)]) {
+						g.gen_vrace_write(target_id)
+					}
+				}
 				g.gen_expr(child_id)
 				g.writeln(';')
 			}
