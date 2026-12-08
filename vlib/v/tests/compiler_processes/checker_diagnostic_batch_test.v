@@ -677,7 +677,8 @@ fn test_translated_assert_rules_preserve_invalid_condition_checks() ! {
 	mut batch := CheckerDiagnosticBatch{ root: root }
 	add_translated_assert_rejections(mut batch)!
 	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() { check_translated_asserts() }\n')!
-	result := run_checker_fixture(['-no-retry-compilation', '-no-parallel', '-check', root])
+	result := run_checker_fixture(['-no-builtin', '-no-retry-compilation', '-no-parallel', '-check',
+		root])
 	assert result.exit_code != 0, result.output
 	batch.check_output(result.output)
 }
