@@ -72,6 +72,31 @@ fn meta_review_error_position(source string, filename string) string {
 	panic('fixture has no expected error position: ${filename}')
 }
 
+fn meta_review_expect_batched_failures(batch string, preamble string, probes map[string]string, message string) ! {
+	root := os.join_path(os.vtmp_dir(), 'meta_review_${batch}_${tempname.unique_token()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	mut calls := []string{}
+	mut positions := []string{}
+	for name, source in probes {
+		filename := '${name}.v'
+		entry := 'check_${name}'
+		os.write_file(os.join_path(root, filename), source.replace_once('fn main()', 'fn ${entry}()'))!
+		calls << '\t${entry}()'
+		positions << meta_review_error_position(source, filename)
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${preamble}\n\nfn main() {\n${calls.join('\n')}\n}\n')!
+	result := meta_review_build(MetaReviewFixture{root, root, os.join_path(root, 'program')},
+		true)
+	assert result.exit_code != 0, result.output
+	assert !result.output.contains('timed out'), result.output
+	lines := result.output.split_into_lines()
+	for position in positions {
+		assert lines.any(it.contains(position) && it.contains(': error: ')
+			&& it.to_lower().contains(message)), result.output
+	}
+}
+
 fn test_meta_preserves_unsigned_constant_and_unary_operand_types() {
 	meta_review_expect_run('unsigned', 'unsigned meta values ok')
 }
@@ -81,31 +106,13 @@ fn test_meta_custom_errors_follow_runtime_result_control_flow() {
 }
 
 fn test_meta_rejects_implicit_array_and_select_runtime_bindings() ! {
-	root := os.join_path(os.vtmp_dir(), 'meta_review_bindings_${tempname.unique_token()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	mut calls := []string{}
-	mut positions := []string{}
+	mut probes := map[string]string{}
 	for name in ['any_runtime', 'all_runtime', 'count_runtime', 'select_runtime'] {
 		source := os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', '${name}.vv'))!
-		filename := '${name}.v'
-		entry := 'check_${name}'
 		// The dispatcher owns the shared array constant. Keep the fixture's line numbers.
-		probe := source.replace_once('const it = 100', '').replace_once('fn main()', 'fn ${entry}()')
-		os.write_file(os.join_path(root, filename), probe)!
-		calls << '\t${entry}()'
-		positions << meta_review_error_position(source, filename)
+		probes[name] = source.replace_once('const it = 100', '')
 	}
-	os.write_file(os.join_path(root, 'main.v'), 'module main\n\nconst it = 100\n\nfn main() {\n${calls.join('\n')}\n}\n')!
-	result := meta_review_build(MetaReviewFixture{root, root, os.join_path(root, 'program')},
-		true)
-	assert result.exit_code != 0, result.output
-	assert !result.output.contains('timed out'), result.output
-	lines := result.output.split_into_lines()
-	for position in positions {
-		assert lines.any(it.contains(position) && it.contains(': error: ')
-			&& it.to_lower().contains('runtime binding')), result.output
-	}
+	meta_review_expect_batched_failures('bindings', 'const it = 100', probes, 'runtime binding')!
 }
 
 fn test_meta_implicit_binding_types_do_not_capture_custom_method_arguments() {
@@ -131,11 +138,20 @@ fn test_meta_intermediate_integer_arithmetic_matches_runtime() {
 	meta_review_expect_run('integer_intermediates', 'intermediate meta integers ok')
 }
 
-fn test_meta_layout_rejects_empty_aggregates_instead_of_guessing() {
+fn test_meta_layout_rejects_empty_aggregates_instead_of_guessing() ! {
 	meta_review_expect_run('layout_supported', 'supported meta layout ok')
-	for name in ['empty_layout', 'nested_empty_layout', 'array_empty_layout'] {
-		meta_review_expect_failure(name, 'empty aggregate layout depends on the target c compiler')
+	mut probes := map[string]string{}
+	// Use equal-width constant names to keep the diagnostic columns.
+	for name, size_constant in {
+		'empty_layout':        'size_of_struct'
+		'nested_empty_layout': 'size_of_nested'
+		'array_empty_layout':  'size_for_array'
+	} {
+		source := os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', '${name}.vv'))!
+		probes[name] = source.replace_once('struct Empty {}', '').replace('evaluated_size', size_constant)
 	}
+	meta_review_expect_batched_failures('layout', 'struct Empty {}', probes,
+		'empty aggregate layout depends on the target c compiler')!
 }
 
 fn test_meta_integer_literals_use_checker_promotion() {
