@@ -38,14 +38,6 @@ fn meta_review_build(fixture MetaReviewFixture, c_only bool) os.Result {
 	return cmdexec.run_with_timeout(@VEXE, args, 180_000)
 }
 
-fn meta_review_expect_run(name string, expected string) {
-	fixture := new_meta_review_fixture(name) or { panic(err) }
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	meta_review_assert_run(fixture, expected)
-}
-
 fn meta_review_assert_run(fixture MetaReviewFixture, expected string) {
 	build := meta_review_build(fixture, false)
 	assert build.exit_code == 0, build.output
@@ -143,8 +135,9 @@ fn test_meta_rejects_implicit_array_and_select_runtime_bindings() ! {
 	meta_review_expect_batched_failures('bindings', 'const it = 100', probes, 'runtime binding')!
 }
 
-fn test_meta_implicit_binding_types_do_not_capture_custom_method_arguments() {
-	meta_review_expect_run('bindings_static', 'static meta bindings ok')
+fn test_meta_static_bindings_and_supported_sizeof_layouts() ! {
+	meta_review_expect_batched_runs('sizeof', ['bindings_static', 'layout_supported'],
+		'static meta bindings ok\nsupported meta layout ok')!
 }
 
 fn test_meta_type_branches_use_lexical_types_and_preserve_enum_identity() ! {
@@ -180,7 +173,6 @@ fn test_meta_imported_struct_results_keep_synthesized_provenance() ! {
 }
 
 fn test_meta_layout_rejects_empty_aggregates_instead_of_guessing() ! {
-	meta_review_expect_run('layout_supported', 'supported meta layout ok')
 	mut probes := map[string]string{}
 	// Use equal-width constant names to keep the diagnostic columns.
 	for name, size_constant in {
