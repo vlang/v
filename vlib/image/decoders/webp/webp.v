@@ -4161,10 +4161,12 @@ pub:
 	bg_a       int
 }
 
+// frame_count returns the number of frames in the animation.
 pub fn (a &WebPAnimation) frame_count() int {
 	return a.frames.len
 }
 
+// total_duration_ms returns the summed duration of all frames in milliseconds.
 pub fn (a &WebPAnimation) total_duration_ms() int {
 	mut total := 0
 	for f in a.frames {
@@ -4173,6 +4175,7 @@ pub fn (a &WebPAnimation) total_duration_ms() int {
 	return total
 }
 
+// is_animated reports whether the animation has more than one frame.
 pub fn (a &WebPAnimation) is_animated() bool {
 	return a.frames.len > 1
 }

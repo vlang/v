@@ -433,6 +433,8 @@ fn (seg &Segment) top() voidptr {
 	return voidptr(uint(seg.base) + seg.size)
 }
 
+// calloc_must_clear returns true when a block at `ptr`, obtained from this
+// allocator, may contain nonzero bytes, so `calloc` has to zero it explicitly.
 @[unsafe]
 pub fn (dl &Dlmalloc) calloc_must_clear(ptr voidptr) bool {
 	return !dl.system_allocator.allocates_zeros(dl.system_allocator.data)
