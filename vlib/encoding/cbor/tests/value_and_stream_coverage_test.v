@@ -317,7 +317,13 @@ fn test_value_round_trip_preserves_the_data_item() {
 // Unpacker: position bookkeeping and peek_kind
 // ---------------------------------------------------------------------
 
-const cursor_two_uints_wire = [u8(0x01), 0x02]
+@[inline]
+fn borrow_wire_bytes(wire string) []u8 {
+	// The fixtures are static string literals, and the unpacker only reads them.
+	return unsafe { wire.str.vbytes(wire.len) }
+}
+
+const cursor_two_uints_wire = borrow_wire_bytes('\x01\x02')
 
 fn test_remaining_and_done_track_the_cursor() {
 	mut u := cbor.new_unpacker(cursor_two_uints_wire, cbor.DecodeOpts{})
@@ -336,34 +342,34 @@ struct KindCase {
 }
 
 const peek_kind_cases = [
-	KindCase{[u8(0x00)], .unsigned}, // major 0, immediate
-	KindCase{[u8(0x17)], .unsigned},
-	KindCase{[u8(0x18), 0xff], .unsigned}, // major 0, 1-byte argument follows
-	KindCase{[u8(0x20)], .negative}, // major 1
-	KindCase{[u8(0x37)], .negative},
-	KindCase{[u8(0x40)], .bytes}, // major 2, definite
-	KindCase{[u8(0x5f)], .bytes}, // major 2, indefinite
-	KindCase{[u8(0x60)], .text}, // major 3, definite
-	KindCase{[u8(0x7f)], .text}, // major 3, indefinite
-	KindCase{[u8(0x80)], .array_val},
-	KindCase{[u8(0x9f)], .array_val},
-	KindCase{[u8(0xa0)], .map_val},
-	KindCase{[u8(0xbf)], .map_val},
-	KindCase{[u8(0xc0)], .tag_val},
-	KindCase{[u8(0xc6)], .tag_val}, // tag 6
-	KindCase{[u8(0xd7)], .tag_val},
-	KindCase{[u8(0xe0)], .simple_val},
-	KindCase{[u8(0xf3)], .simple_val},
-	KindCase{[u8(0xf8), 0x20], .simple_val},
-	KindCase{[u8(0xf4)], .bool_val}, // false
-	KindCase{[u8(0xf5)], .bool_val}, // true
-	KindCase{[u8(0xf6)], .null_val},
-	KindCase{[u8(0xf7)], .undefined},
-	KindCase{[u8(0xf9), 0x3c, 0x00], .float_val}, // half
-	KindCase{[u8(0xfa), 0x3f, 0x80, 0x00, 0x00], .float_val}, // single
-	KindCase{[u8(0xfb), 0x3f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], .float_val}, // double
-	KindCase{[u8(0xff)], .break_code},
-]
+	KindCase{borrow_wire_bytes('\x00'), .unsigned}, // major 0, immediate
+	KindCase{borrow_wire_bytes('\x17'), .unsigned},
+	KindCase{borrow_wire_bytes('\x18\xff'), .unsigned}, // major 0, 1-byte argument follows
+	KindCase{borrow_wire_bytes('\x20'), .negative}, // major 1
+	KindCase{borrow_wire_bytes('\x37'), .negative},
+	KindCase{borrow_wire_bytes('\x40'), .bytes}, // major 2, definite
+	KindCase{borrow_wire_bytes('\x5f'), .bytes}, // major 2, indefinite
+	KindCase{borrow_wire_bytes('\x60'), .text}, // major 3, definite
+	KindCase{borrow_wire_bytes('\x7f'), .text}, // major 3, indefinite
+	KindCase{borrow_wire_bytes('\x80'), .array_val},
+	KindCase{borrow_wire_bytes('\x9f'), .array_val},
+	KindCase{borrow_wire_bytes('\xa0'), .map_val},
+	KindCase{borrow_wire_bytes('\xbf'), .map_val},
+	KindCase{borrow_wire_bytes('\xc0'), .tag_val},
+	KindCase{borrow_wire_bytes('\xc6'), .tag_val}, // tag 6
+	KindCase{borrow_wire_bytes('\xd7'), .tag_val},
+	KindCase{borrow_wire_bytes('\xe0'), .simple_val},
+	KindCase{borrow_wire_bytes('\xf3'), .simple_val},
+	KindCase{borrow_wire_bytes('\xf8\x20'), .simple_val},
+	KindCase{borrow_wire_bytes('\xf4'), .bool_val}, // false
+	KindCase{borrow_wire_bytes('\xf5'), .bool_val}, // true
+	KindCase{borrow_wire_bytes('\xf6'), .null_val},
+	KindCase{borrow_wire_bytes('\xf7'), .undefined},
+	KindCase{borrow_wire_bytes('\xf9\x3c\x00'), .float_val}, // half
+	KindCase{borrow_wire_bytes('\xfa\x3f\x80\x00\x00'), .float_val}, // single
+	KindCase{borrow_wire_bytes('\xfb\x3f\xf0\x00\x00\x00\x00\x00\x00'), .float_val}, // double
+	KindCase{borrow_wire_bytes('\xff'), .break_code},
+]!
 
 fn test_peek_kind_classifies_every_major_type_without_consuming() {
 	for c in peek_kind_cases {
@@ -385,7 +391,7 @@ fn test_peek_kind_at_end_of_input_is_an_error() {
 // Unpacker: unpack_bool / unpack_null
 // ---------------------------------------------------------------------
 
-const unpack_bool_wire = [u8(0xf4), 0xf5]
+const unpack_bool_wire = borrow_wire_bytes('\xf4\xf5')
 
 fn test_unpack_bool_reads_both_values() {
 	mut u := cbor.new_unpacker(unpack_bool_wire, cbor.DecodeOpts{})
@@ -491,8 +497,9 @@ struct SimpleCase {
 	want u8
 }
 
-const unpack_simple_20_to_23_cases = [SimpleCase{[u8(0xf4)], 20}, SimpleCase{[u8(0xf5)], 21},
-	SimpleCase{[u8(0xf6)], 22}, SimpleCase{[u8(0xf7)], 23}]
+const unpack_simple_20_to_23_cases = [SimpleCase{borrow_wire_bytes('\xf4'), 20},
+	SimpleCase{borrow_wire_bytes('\xf5'), 21}, SimpleCase{borrow_wire_bytes('\xf6'), 22},
+	SimpleCase{borrow_wire_bytes('\xf7'), 23}]!
 const unpack_simple_zero_data = [u8(0xe0)]!
 const unpack_simple_19_data = [u8(0xf3)]!
 const unpack_simple_32_data = [u8(0xf8), 0x20]!
@@ -550,15 +557,15 @@ struct IntExpect {
 }
 
 const unpack_int_cases = [
-	IntExpect{[u8(0x00)], 0},
-	IntExpect{[u8(0x01)], 1},
-	IntExpect{[u8(0x17)], 23},
-	IntExpect{[u8(0x18), 0x18], 24}, // 1-byte argument
-	IntExpect{[u8(0x18), 0xff], 255},
-	IntExpect{[u8(0x19), 0x01, 0x00], 256}, // 2-byte argument
-	IntExpect{[u8(0x1a), 0xff, 0xff, 0xff, 0xff], 4294967295}, // 4-byte argument
-	IntExpect{[u8(0x1b), 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00], 4294967296}, // 8-byte argument
-]
+	IntExpect{borrow_wire_bytes('\x00'), 0},
+	IntExpect{borrow_wire_bytes('\x01'), 1},
+	IntExpect{borrow_wire_bytes('\x17'), 23},
+	IntExpect{borrow_wire_bytes('\x18\x18'), 24}, // 1-byte argument
+	IntExpect{borrow_wire_bytes('\x18\xff'), 255},
+	IntExpect{borrow_wire_bytes('\x19\x01\x00'), 256}, // 2-byte argument
+	IntExpect{borrow_wire_bytes('\x1a\xff\xff\xff\xff'), 4294967295}, // 4-byte argument
+	IntExpect{borrow_wire_bytes('\x1b\x00\x00\x00\x01\x00\x00\x00\x00'), 4294967296}, // 8-byte argument
+]!
 
 fn test_unpack_int_reads_both_integer_major_types() {
 	for c in unpack_int_cases {
@@ -568,8 +575,8 @@ fn test_unpack_int_reads_both_integer_major_types() {
 	}
 }
 
-const unpack_negative_int_cases = [IntExpect{[u8(0x20)], -1}, IntExpect{[u8(0x37)], -24},
-	IntExpect{[u8(0x38), 0x63], -100}]
+const unpack_negative_int_cases = [IntExpect{borrow_wire_bytes('\x20'), -1},
+	IntExpect{borrow_wire_bytes('\x37'), -24}, IntExpect{borrow_wire_bytes('\x38\x63'), -100}]!
 
 fn test_unpack_int_negatives_are_minus_one_minus_the_argument() {
 	for c in unpack_negative_int_cases {
@@ -586,13 +593,13 @@ struct IntCase {
 }
 
 const unpack_int_full_cases = [
-	IntCase{[u8(0x00)], false, 0},
-	IntCase{[u8(0x01)], false, 1},
-	IntCase{[u8(0x1b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], false, u64(18446744073709551615)},
-	IntCase{[u8(0x20)], true, 0},
-	IntCase{[u8(0x37)], true, 23},
-	IntCase{[u8(0x3b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], true, u64(18446744073709551615)},
-]
+	IntCase{borrow_wire_bytes('\x00'), false, 0},
+	IntCase{borrow_wire_bytes('\x01'), false, 1},
+	IntCase{borrow_wire_bytes('\x1b\xff\xff\xff\xff\xff\xff\xff\xff'), false, u64(18446744073709551615)},
+	IntCase{borrow_wire_bytes('\x20'), true, 0},
+	IntCase{borrow_wire_bytes('\x37'), true, 23},
+	IntCase{borrow_wire_bytes('\x3b\xff\xff\xff\xff\xff\xff\xff\xff'), true, u64(18446744073709551615)},
+]!
 
 fn test_unpack_int_full_splits_sign_and_magnitude() {
 	for c in unpack_int_full_cases {
@@ -603,7 +610,7 @@ fn test_unpack_int_full_splits_sign_and_magnitude() {
 	}
 }
 
-const unpack_null_wire = [u8(0xf6)]
+const unpack_null_wire = borrow_wire_bytes('\xf6')
 
 fn test_unpack_int_rejects_a_non_integer_initial_byte() {
 	mut u := cbor.new_unpacker(unpack_null_wire, cbor.DecodeOpts{})
@@ -617,8 +624,8 @@ fn test_unpack_int_rejects_a_non_integer_initial_byte() {
 // Unpacker: break codes
 // ---------------------------------------------------------------------
 
-const unpack_break_wire = [u8(0xff)]
-const unpack_uint_zero_wire = [u8(0x00)]
+const unpack_break_wire = borrow_wire_bytes('\xff')
+const unpack_uint_zero_wire = borrow_wire_bytes('\x00')
 
 fn test_peek_break_looks_without_consuming() {
 	mut u := cbor.new_unpacker(unpack_break_wire, cbor.DecodeOpts{})
