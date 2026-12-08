@@ -421,7 +421,8 @@ fn test_vet_batch_failure_keeps_individual_flags() ! {
 		os.rmdir_all(root) or {}
 	}
 	first := os.join_path(root, 'first.v')
-	second := os.join_path(root, 'second.v')
+	foreign_os := if os.user_os() == 'windows' { 'linux' } else { 'windows' }
+	second := os.join_path(root, 'second_${foreign_os}_test.v')
 	os.write_file(first, '// vtest vflags: -W\nmodule main\n')!
 	os.write_file(second, 'module main\n\npub fn missing_doc() {}\n\n// vtest vflags: -W\n')!
 	mut ts := new_test_session('-silent vet', false)
@@ -429,6 +430,7 @@ fn test_vet_batch_failure_keeps_individual_flags() ! {
 	ts.vexe = @VEXE
 	ts.files << [first, second]
 	ts.test()
+	assert os.real_path(second) !in ts.skip_files
 	assert ts.benchmark.nok == 1
 	assert ts.benchmark.nfail == 1
 	rlock ts.failed_files {

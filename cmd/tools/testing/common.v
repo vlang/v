@@ -934,7 +934,7 @@ fn (mut ts TestSession) exit_when_tests_are_cancelled() {
 	exit(128 + cmdexec.bounded_runs_cancelled())
 }
 
-// test processes the selected files, matching exclusions by their resolved paths.
+// test processes the selected files and matches compiler exclusions by resolved path.
 pub fn (mut ts TestSession) test() {
 	unbuffer_stdout()
 	if ts.timeout_s > 0 {
@@ -960,15 +960,14 @@ pub fn (mut ts TestSession) test() {
 	ts.init()
 	mut remaining_files := []string{}
 	for dot_relative_file in ts.files {
-		file := os.real_path(dot_relative_file)
 		if ts.build_tools && dot_relative_file.ends_with('_test.v') {
 			continue
 		}
-		// Skip OS-specific tests if we are not running that OS.
-		if !test_file_is_target_of(host_os, file) {
-			remaining_files << dot_relative_file
-			ts.skip_files << file
-			continue
+		if ts.will_compile {
+			file := os.real_path(dot_relative_file)
+			if !test_file_is_target_of(host_os, file) {
+				ts.skip_files << file
+			}
 		}
 		remaining_files << dot_relative_file
 	}
