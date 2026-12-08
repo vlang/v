@@ -447,19 +447,18 @@ fn test_decoding_all_samples_files() {
 }
 
 fn test_reading_gzip_files_compressed_with_different_options() {
-	content1 := read_and_decode_sample('readme_level_1.gz')!
-	content5 := read_and_decode_sample('readme_level_5.gz')!
-	content9 := read_and_decode_sample('readme_level_9.gz')!
-	content9_rsyncable := read_and_decode_sample('readme_level_9_rsyncable.gz')!
-	assert content9_rsyncable == content9
-	assert content9 == content5
-	assert content5 == content1
-	// These buffers are owned by the comparison.
-	unsafe {
-		content1.free()
-		content5.free()
-		content9.free()
-		content9_rsyncable.free()
+	reference := read_and_decode_sample('readme_level_1.gz')!
+	defer {
+		// The reference is shared by all three comparisons.
+		unsafe { reference.free() }
+	}
+	for name in ['readme_level_5.gz', 'readme_level_9.gz', 'readme_level_9_rsyncable.gz']! {
+		content := read_and_decode_sample(name)!
+		defer {
+			// Release this sample before reading the next one.
+			unsafe { content.free() }
+		}
+		assert content == reference, 'decoded bytes differ for ${name}'
 	}
 }
 
