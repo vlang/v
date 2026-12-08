@@ -36,7 +36,7 @@ that depend on that group. Other groups can finish their tests.
 
 The MemorySanitizer compiler suite runs one test shard per job across two jobs.
 Each job keeps a single queue of test batches and continues testing if a batch fails.
-Both example batches share a third runner.
+All example builds share a third runner.
 
 `ci_master_status.yml` creates a commit check on each master push while the
 suite lanes wait in their queues. Its reporting job runs on `ubuntu-slim`, publishes the
@@ -529,12 +529,11 @@ the APT cache restore, then start preparing `vtest-self` or `vbuild-examples`. P
 starts once the compiler is installed and the cache restore finishes. APT waits for tool
 preparation before installing packages. The test commands then select their files with the
 installed dependencies available.
-The compiler test shards use three workers each and the example shards use four.
-The example shards share the ordinary build list by estimated compile cost. The planner
-assigns four expensive Veb examples first. It assigns each remaining target to the shard with
-less estimated work. Shard zero accounts for both the ordinary and live hot-reload builds.
-Each example shard prefers its own native C object cache and can fall back to the other shard's
-cache for the same toolchain. Library and example shards discard incomplete native object
+The compiler test shards use three workers each. The examples job uses four workers and
+one queue for the ordinary builds, followed by the live hot-reload builds. If an ordinary
+build fails, the job finishes the ordinary queue, then checks the hot-reload examples separately
+and returns the original failure. The examples job restores native C objects from earlier runs
+for the same toolchain. Library and example jobs discard incomplete native object
 restores and compile the objects they need. V checks the current inputs before using a restored
 object and keeps dependency manifests on the current runner. Optional native object uploads
 after library tests and example builds have a two-minute timeout.

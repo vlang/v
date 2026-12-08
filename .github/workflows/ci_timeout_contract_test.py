@@ -1815,33 +1815,48 @@ def check_msan_example_filters():
 set -eu
 [ "$*" = "-silent build-examples" ]
 if [ -n "${VTEST_LIST_UNITS:-}" ]; then
+    printf 'list\n' >> "$LIST_CALLS"
     cp "$TARGETS" "$VTEST_LIST_UNITS"
 else
-    printf '%s\n' "${VTEST_ONLY:-}" >> "$CALLS"
-    if [ "${VTEST_ONLY:-}" = "$FAIL_FILTER" ] && [ -n "$FAIL_FILTER" ]; then
-        exit 19
+    printf '%s|%s\n' "${VTEST_ONLY:-}" "${VTEST_FAIL_FAST:-}" >> "$CALLS"
+    if [ "${VTEST_ONLY:-}" = "$FAIL_FILTER" ]; then
+        exit "$FAIL_STATUS"
+    fi
+    if [ "${VTEST_ONLY:-}" = '/examples/hot_reload/' ]; then
+        exit 23
     fi
 fi
 ''')
         compiler.chmod(0o755)
-        target_file, calls = root / "targets", root / "calls"
+        target_file, calls, list_calls = (root / name for name in ("targets", "calls", "list"))
         translated = [str(root) + path.removeprefix("/repo") for path in targets]
         target_file.write_text("\n".join(translated) + "\n")
         shared_filters = example_filters(translated, str(root / "examples/hot_reload") + "/")
         require(shared_filters is not None, "build a fixture with two independent example batches")
         command = [sys.executable, str(ROOT / ".github/workflows/msan_build_examples.py")]
-        env = dict(os.environ, TARGETS=str(target_file), CALLS=str(calls))
+        env = dict(os.environ, TARGETS=str(target_file), CALLS=str(calls),
+                   LIST_CALLS=str(list_calls), VTEST_FAIL_FAST="1")
         env.pop("VTEST_ONLY", None)
         env.pop("VTEST_LIST_UNITS", None)
-        for fail_filter, status in (("", 0), (shared_filters[0], 19)):
+        for status, expected in ((0, ["|0"]), (19, ["|0", "/examples/hot_reload/|0"])):
             calls.write_text("")
-            run = subprocess.run(command, cwd=root, env=dict(env, FAIL_FILTER=fail_filter), check=False)
-            require(run.returncode == status and calls.read_text().splitlines() == shared_filters,
-                    "run both example batches and retain a failing batch's exit status")
+            run = subprocess.run(command, cwd=root,
+                                 env=dict(env, FAIL_FILTER="", FAIL_STATUS=str(status)), check=False)
+            require(run.returncode == status and calls.read_text().splitlines() == expected
+                    and not list_calls.exists(),
+                    "use one ordinary queue, check live builds on failure and keep the original status")
+        for index, selection in enumerate(shared_filters):
+            calls.write_text("")
+            list_calls.write_text("")
+            run = subprocess.run([*command, f"examples-{index}"], cwd=root,
+                                 env=dict(env, FAIL_FILTER=selection, FAIL_STATUS="19"), check=False)
+            require(run.returncode == 19 and calls.read_text() == f"{selection}|1\n"
+                    and list_calls.read_text() == "list\n", "retain explicitly selected batches")
         target_file.write_text(f"{translated[0]},extra.v\n")
         calls.write_text("")
-        run = subprocess.run(command, cwd=root, env=dict(env, FAIL_FILTER=""), check=False)
-        require(run.returncode == 0 and calls.read_text() == "\n",
+        run = subprocess.run([*command, "examples-0"], cwd=root,
+                             env=dict(env, FAIL_FILTER="", FAIL_STATUS="0"), check=False)
+        require(run.returncode == 0 and calls.read_text() == "|1\n",
                 "fall back to one unfiltered build when targets cannot be split")
 
 
@@ -2380,7 +2395,7 @@ def check_msan_compiler(workflow):
     check_msan_bootstrap_cache(producer)
     require(field(consumers, "needs", 4) == "build-memory-compiler", "MSan tests need the compiler artifact")
     require(axis(consumers, "shard") == ["0", "1", "examples"],
-            "MSan needs two runners for the compiler shards and one for both example batches")
+            "MSan needs two runners for the compiler shards and one for the example builds")
     require(field(consumers, "fail-fast", 6) == "false", "MSan must run all shards and examples")
     require(field(consumers, "VJOBS", 6) == "'3'", "MSan test workers per shard")
     require("VTEST_ONLY" not in consumers, "MSan retains the full suite selection")
