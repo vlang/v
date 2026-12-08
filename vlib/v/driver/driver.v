@@ -17560,6 +17560,9 @@ pub fn run(args []string) {
 			cleanup_c_build_dir(cc_dir)
 			exit(1)
 		}
+		// a signal that came before the C is generated (the C plan of an earlier build
+		// is not generated again): the build stops here
+		v3_c_debug_dir_checkpoint()
 		// A compiler switch does not add diagnostics to an invalid program. Wait
 		// for the asynchronous generic checks too, before reporting the retry.
 		if deferred_implicit_tcc_warning.len > 0 && !silent {
@@ -18008,6 +18011,9 @@ pub fn run(args []string) {
 				primary_object_compiler_flags, object_optimization_flags, prefs.c99, no_std,
 				pic_flag, target_args, prefs.target, c_compiler, use_implicit_tcc_semantics, cc_dir,
 				mut c_object_cache_stats) or {
+				// A signal that waits for the build: it stops here. A C compiler that this stage ran
+				// may have been ended by the same signal, and that is not a failure of the program.
+				v3_c_debug_dir_checkpoint()
 				message := err.msg()
 				if retry_compilation && explicit_tcc {
 					fallback := v3_platform_c_compiler_command(host_os)
@@ -18509,6 +18515,9 @@ pub fn run(args []string) {
 					}
 				} else {
 					prepared_cache = prepare_v3_module_cache(generated_source, &cgen_used_fns, &program_used_fns, &pre_tc, c_standard, opt_flag, pic_flag, warning_flags, cached_object_c_flags, needs_objective_c, interface_impl_signature, object_flags_signature + generated_suffix, cache_prepare_scope, mut cache_state) or {
+						// A signal that waits for the build: it stops here. A C compiler that this stage ran
+						// may have been ended by the same signal, and that is not a failure of the program.
+						v3_c_debug_dir_checkpoint()
 						message := err.msg()
 						if tcc_dylib && retry_compilation && os.getenv('V3_CACHE_REFRESH') != '1' {
 							trace_v3_cache_fallback('the native bridge could not build a module object: ${message.all_before('\n')}')
@@ -18671,6 +18680,9 @@ pub fn run(args []string) {
 					prefix_source_identity = v3_program_prefix_source_identity(prepared_cache.program_prefix_source, prepared_cache.objects)
 				}
 				prefix_object := compile_v3_program_object('prefix', prepared_cache.program_prefix_source, prefix_source_identity, v3_program_external_input_paths(&cache_state), &cache_state.manager, c_standard, opt_flag, pic_flag, warning_flags, cached_object_c_flags, needs_objective_c, target_args, prefs.target, c_compiler, mut c_object_cache_stats) or {
+					// A signal that waits for the build: it stops here. A C compiler that this stage ran
+					// may have been ended by the same signal, and that is not a failure of the program.
+					v3_c_debug_dir_checkpoint()
 					message := err.msg()
 					restart_v3_without_restored_incremental_program(incremental_cache_restored, &cache_state.manager,
 						v3_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
@@ -18680,6 +18692,9 @@ pub fn run(args []string) {
 					exit(1)
 				}
 				cached_dev_dylib = compile_v3_dev_dylib(prefix_object, prepared_cache.objects, resolved_c_flags, &cache_state.manager, target_args, prefs.target, c_compiler, cc_dir, verbose || show_cc, mut c_object_cache_stats) or {
+					// A signal that waits for the build: it stops here. A C compiler that this stage ran
+					// may have been ended by the same signal, and that is not a failure of the program.
+					v3_c_debug_dir_checkpoint()
 					message := err.msg()
 					if tcc_dylib && show_c_output && retry_compilation { eprintln(message) }
 					if (!tcc_dylib || retry_compilation) && v3_recover_from_cache_failure(message, cc_dir) {
@@ -18770,6 +18785,10 @@ pub fn run(args []string) {
 		// byte-for-byte reproducible
 		// (v5 == v6). A random per-invocation directory beside the final output prevents
 		// concurrent compilers targeting the same path from sharing partial files.
+		// A signal that came since the C was generated, while the objects of the modules
+		// were made or taken from the cache: the build stops here, and starts no C compiler
+		// for the program.
+		v3_c_debug_dir_checkpoint()
 		mut result := os.Result{}
 		mut tried_tcc := false
 		mut tcc_cache_hit := false

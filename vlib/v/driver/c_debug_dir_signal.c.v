@@ -158,12 +158,13 @@ fn v3_c_debug_dir_pending_signal() int {
 	return int(word >> c_debug_dir_signal_shift)
 }
 
-// v3_c_debug_dir_checkpoint is called by the build where it can stop: when the C is
-// generated, when a C compiler it ran has returned, and before it moves its executable
-// into place. When a signal waits for it, the build gives
-// the directory back, which raises the signal (v3_end_c_debug_dir_rollback), and the
-// process ends by it. Every exit of the build is such a place too: its exit hook and its
-// failures go through cleanup_c_build_dir. It returns when no signal waits.
+// v3_c_debug_dir_checkpoint is called by the build where it can stop: before and after the C
+// is generated, before it starts a C compiler for the program, when a C compiler it ran has
+// returned or failed, and before it moves its executable into place. When a signal waits for
+// it, the build gives the directory back, which raises the signal
+// (v3_end_c_debug_dir_rollback), and the process ends by it. Every exit of the build is such a
+// place too: its exit hook and its failures go through cleanup_c_build_dir. It returns when no
+// signal waits.
 fn v3_c_debug_dir_checkpoint() {
 	if v3_c_debug_dir_pending_signal() == 0 {
 		return
@@ -428,7 +429,23 @@ fn v3_c_debug_dir_previous_handler(sig os.Signal) os.SignalHandler {
 	}
 }
 
+// v3_c_debug_dir_signal_returns is the end of a handler that goes back into the build with its
+// signal waiting in the word. The build goes on to the place where it answers the signal, and
+// may print on the way to what is not read any more: a Ctrl-C that reaches a whole pipeline
+// ends the reader too. A broken pipe must not end the build before it has given the directory
+// back, so from here its writes to one fail, and it goes on. (The process is ending by the
+// signal that waits: nothing later depends on what a broken pipe does.)
+fn v3_c_debug_dir_signal_returns(saved_errno int) {
+	$if !windows {
+		unsafe { C.signal(i32(os.Signal.pipe), voidptr(C.SIG_IGN)) }
+	}
+	C.errno = saved_errno
+}
+
 fn v3_c_debug_dir_signal(sig os.Signal) {
+	// A handler that returns goes back into what it interrupted, which may be about to read
+	// errno; os.signal_opt clears it.
+	saved_errno := C.errno
 	mut step := CDebugDirSignalStep.end
 	// A forked child must not answer for the build that started it: there a signal only ends.
 	if os.getpid() == v3_c_debug_dir_signals_pid {
@@ -441,6 +458,7 @@ fn v3_c_debug_dir_signal(sig os.Signal) {
 		// The build ends the process by this signal once the directory is back. Until then
 		// the signal has what was installed before: a second one does not wait for the build.
 		os.signal_opt(sig, v3_c_debug_dir_previous_handler(sig)) or {}
+		v3_c_debug_dir_signal_returns(saved_errno)
 		return
 	}
 	if step == .wait {
@@ -448,6 +466,7 @@ fn v3_c_debug_dir_signal(sig os.Signal) {
 			// the C runtime has put the default back before calling this
 			os.signal_opt(sig, v3_c_debug_dir_signal) or {}
 		}
+		v3_c_debug_dir_signal_returns(saved_errno)
 		return
 	}
 	// End as the signal would have ended the process: what was installed before, raised again.

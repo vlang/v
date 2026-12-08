@@ -37,6 +37,10 @@ fn puts_the_c_debug_dir_signals_at_rest() {
 		os.signal_opt(.int, v3_c_debug_dir_signal) or {}
 		os.signal_opt(.term, v3_c_debug_dir_signal) or {}
 	}
+	$if !windows {
+		// a handler that returned into the build has had broken pipes ignored
+		unsafe { C.signal(i32(os.Signal.pipe), voidptr(C.SIG_DFL)) }
+	}
 }
 
 fn test_a_failed_build_gives_the_set_aside_directory_back() {
@@ -173,7 +177,10 @@ fn test_the_next_build_removes_what_a_build_replaced_and_left() {
 // nor ends the process: the handler only notes it. Called here as the signal would call it.
 fn test_a_signal_during_publication_waits_and_gives_nothing_back() {
 	root := c_debug_dir_fixture('publishing')
-	defer { os.rmdir_all(root) or {} }
+	defer {
+		puts_the_c_debug_dir_signals_at_rest()
+		os.rmdir_all(root) or {}
+	}
 	dir := os.join_path(root, '.program.v3cc.cg')
 	write_c_debug_dir(dir, 'old')
 	v3_set_aside_c_debug_dir(dir)
@@ -483,7 +490,10 @@ fn test_a_build_with_nothing_in_place_goes_on_beside_a_retired_directory() {
 // and the build raises it when the directory is back. Played by hand, as the schedules above.
 fn test_a_signal_during_a_rollback_of_the_build_waits_until_the_directory_is_back() {
 	root := c_debug_dir_fixture('rollback_build_first')
-	defer { os.rmdir_all(root) or {} }
+	defer {
+		puts_the_c_debug_dir_signals_at_rest()
+		os.rmdir_all(root) or {}
+	}
 	dir := os.join_path(root, '.program.v3cc.cg')
 	write_c_debug_dir(dir, 'old')
 	v3_set_aside_c_debug_dir(dir)
@@ -663,6 +673,7 @@ fn test_a_signal_gives_back_a_directory_and_not_whatever_has_its_name() {
 fn test_a_signal_during_the_setup_waits_until_the_move_is_known() {
 	root := c_debug_dir_fixture('setup_signal')
 	defer {
+		puts_the_c_debug_dir_signals_at_rest()
 		os.rmdir_all(root) or {}
 	}
 	dir := os.join_path(root, '.program.v3cc.cg')
@@ -987,52 +998,73 @@ fn waits_beside_the_build(started chan bool, release chan bool) {
 // it: this thread, which plays the build, blocks SIGINT, so the handler runs on the thread
 // beside it, while the build is in the middle of its write. (Before, the Unix handler gave the
 // old sources back there and then: the build's write went into them, and the process ended.)
+// The handler puts back what was installed for the signal before; for this test that is a
+// handler that counts, so that the test outlives the signal the build raises.
 fn test_a_signal_delivered_to_another_thread_than_the_writer_gives_nothing_back() {
-	$if !linux {
-		return
-	}
-	root := c_debug_dir_fixture('signal_other_thread')
-	started := chan bool{cap: 1}
-	release := chan bool{cap: 1}
-	beside := spawn waits_beside_the_build(started, release)
-	_ := <-started
-	defer {
-		blocks_sigint_for_this_thread(false)
-		puts_the_c_debug_dir_signals_at_rest()
-		os.rmdir_all(root) or {}
-	}
-	dir := os.join_path(root, '.program.v3cc.cg')
-	set_aside := v3_c_debug_dir_set_aside(dir)
-	write_c_debug_dir(dir, 'old')
-	v3_set_aside_c_debug_dir(dir)
-	write_c_debug_dir(dir, 'new, half written')
-	blocks_sigint_for_this_thread(true)
-	assert C.kill(os.getpid(), i32(os.Signal.int)) == 0
-	for _ in 0 .. 500 {
-		if v3_c_debug_dir_pending_signal() != 0 {
-			break
+	$if linux {
+		root := c_debug_dir_fixture('signal_other_thread')
+		started := chan bool{cap: 1}
+		release := chan bool{cap: 1}
+		beside := spawn waits_beside_the_build(started, release)
+		_ := <-started
+		dir := os.join_path(root, '.program.v3cc.cg')
+		set_aside := v3_c_debug_dir_set_aside(dir)
+		write_c_debug_dir(dir, 'old')
+		v3_set_aside_c_debug_dir(dir)
+		// The handler is installed here whatever this process was started with (a process
+		// started with interrupts ignored keeps them ignored, and no handler would run),
+		// and broken pipes start at their default, which this test reads afterwards.
+		os.signal_opt(.int, v3_c_debug_dir_signal) or { panic(err) }
+		unsafe { C.signal(i32(os.Signal.pipe), voidptr(C.SIG_DFL)) }
+		installed_before := v3_c_debug_dir_previous_int
+		v3_c_debug_dir_previous_int = counts_a_c_debug_dir_signal
+		defer {
+			v3_c_debug_dir_previous_int = installed_before
+			blocks_sigint_for_this_thread(false)
+			puts_the_c_debug_dir_signals_at_rest()
+			os.rmdir_all(root) or {}
 		}
-		time.sleep(10 * time.millisecond)
+		mut signals := unsafe { c_debug_dir_test_signals }
+		signals.seen = 0
+		signals.dir = dir
+		write_c_debug_dir(dir, 'new, half written')
+		blocks_sigint_for_this_thread(true)
+		assert C.kill(os.getpid(), i32(os.Signal.int)) == 0
+		for _ in 0 .. 500 {
+			if v3_c_debug_dir_pending_signal() != 0 {
+				break
+			}
+			time.sleep(10 * time.millisecond)
+		}
+		assert v3_c_debug_dir_pending_signal() == int(os.Signal.int), 'the handler ran on the thread that does not block the signal, and left it in the word'
+		// The handler is still running beside this thread. Its last act before it returns
+		// into the build is to have broken pipes ignored: a build that goes on with a
+		// signal waiting is not ended by a broken pipe first. Each look puts the default
+		// back, so the handler's one change is seen by exactly one of them.
+		mut broken_pipes_ignored := false
+		for _ in 0 .. 500 {
+			if unsafe { C.signal(i32(os.Signal.pipe), voidptr(C.SIG_DFL)) } == voidptr(C.SIG_IGN) {
+				broken_pipes_ignored = true
+				break
+			}
+			time.sleep(10 * time.millisecond)
+		}
+		assert broken_pipes_ignored, 'the handler that returned into the build left broken pipes to end it'
+		assert c_debug_dir_test_signals.seen == 0
+		assert read_c_debug_dir(set_aside) == 'old', 'the handler gave nothing back'
+		assert read_c_debug_dir(dir) == 'new, half written'
+		// the write the build was in the middle of: by path, into the directory in place
+		write_c_debug_dir(dir, 'new, written after the signal')
+		assert read_c_debug_dir(set_aside) == 'old', 'the old sources are not what the build wrote into'
+		// the build's checkpoint, on the thread that writes
+		blocks_sigint_for_this_thread(false)
+		cleanup_c_build_dir(dir)
+		assert read_c_debug_dir(dir) == 'old'
+		assert !os.exists(set_aside)
+		assert c_debug_dir_test_signals.in_place == 'old', 'the signal was raised when the sources were back, not before'
+		assert c_debug_dir_test_signals.seen == 1, 'the build raised the signal that waited, once'
+		assert v3_c_debug_dir_state_is(c_debug_dir_idle)
+		release <- true
+		beside.wait()
 	}
-	assert v3_c_debug_dir_pending_signal() == int(os.Signal.int), 'the handler ran on the thread that does not block the signal, and left it in the word'
-	assert read_c_debug_dir(set_aside) == 'old', 'the handler gave nothing back'
-	assert read_c_debug_dir(dir) == 'new, half written'
-	// the write the build was in the middle of: by path, into the directory in place
-	write_c_debug_dir(dir, 'new, written after the signal')
-	assert read_c_debug_dir(set_aside) == 'old', 'the old sources are not what the build wrote into'
-	// The build's checkpoint. The real handler has put back what was installed for the
-	// signal before; here that is a handler that counts, so that the test outlives the signal.
-	os.signal_opt(.int, counts_a_c_debug_dir_signal) or { panic(err) }
-	blocks_sigint_for_this_thread(false)
-	mut signals := unsafe { c_debug_dir_test_signals }
-	signals.seen = 0
-	signals.dir = dir
-	cleanup_c_build_dir(dir)
-	assert read_c_debug_dir(dir) == 'old'
-	assert !os.exists(set_aside)
-	assert c_debug_dir_test_signals.in_place == 'old', 'the signal was raised when the sources were back, not before'
-	assert c_debug_dir_test_signals.seen == 1, 'the build raised the signal that waited, once'
-	assert v3_c_debug_dir_state_is(c_debug_dir_idle)
-	release <- true
-	beside.wait()
 }
