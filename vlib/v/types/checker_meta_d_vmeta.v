@@ -2,9 +2,10 @@ module types
 
 import v.flat
 
-// meta_comptime_branch selects a deferred compile-time branch using the ordinary
-// checker's type rules, after generic functions have concrete instances.
-pub fn (tc &TypeChecker) meta_comptime_branch(id flat.NodeId, module_name string, file_name string) ?int {
+// meta_comptime_branch returns the branch selected during semantic checking,
+// including concrete generic instances. Re-resolving its condition after leaving
+// the function would lose the parameter, local, and smartcast types it tested.
+pub fn (tc &TypeChecker) meta_comptime_branch(id flat.NodeId) ?int {
 	if !tc.valid_node_id(id) {
 		return none
 	}
@@ -12,13 +13,8 @@ pub fn (tc &TypeChecker) meta_comptime_branch(id flat.NodeId, module_name string
 	if node.kind != .comptime_if {
 		return none
 	}
-	view := if tc.cur_module == module_name && tc.cur_file == file_name {
-		tc
-	} else {
-		tc.fork_type_parse_view(file_name, module_name)
-	}
-	take_then := view.comptime_type_condition_value(node.value) or { return none }
-	return if take_then { 0 } else { 1 }
+	branch := tc.meta_comptime_branches[int(id)] or { return none }
+	return if branch >= 0 { branch } else { none }
 }
 
 // meta_is_generic_template distinguishes templates from concrete one-letter

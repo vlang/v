@@ -93,6 +93,8 @@ of `@[comptime]` is preserved; explicit `$comptime(...)` requires the flag.
 
 Compile-time functions can build arrays, maps, and structs using normal V statements. The result
 must be a value the compiler can represent in the generated program.
+Numeric evaluation follows V's runtime operator and conversion rules, including intermediate
+promotion and narrowing at typed boundaries.
 
 This example computes a CRC32 table using fixed-width integer operations and nested loops:
 
@@ -164,16 +166,24 @@ The evaluator also limits recursive call depth to 64 frames. Exceeding a limit r
 error instead of leaving compilation running indefinitely. A panic, failed assertion, division by
 zero, or out-of-bounds access encountered during evaluation is also a compilation error.
 
+Combining `-meta` with `-check-overflow` is currently unsupported and is rejected: the evaluator
+does not yet implement that option's panic-on-overflow behavior.
+
 The evaluator supports ordinary pure V computation. Access to mutable globals, operating-system
 builtins, and native C functions is rejected. Imported pure V functions can participate; a call
 that reaches an unsupported runtime operation fails instead of becoming a runtime initializer.
 
 Evaluation uses the selected target's source files and conditional branches. Supported layout
 queries, such as `sizeof(voidptr)`, use the compilation target selected by `-os` and `-arch`.
+Portable C output (`-os cross`) has no fixed target layout, so layout queries are rejected there.
+Layouts that depend on the selected C compiler are rejected. This includes empty aggregates and
+aggregates containing them; evaluation reports an unsupported layout instead of guessing a size.
 
 Function values and other execution-only objects cannot escape into the generated program as
 meta results. Optional values can be materialized in both their present and absent forms. Handle
 a fallible function's `!T` result inside the compile-time expression before returning its payload.
+Conversions of scalar aliases implementing `IError` to interfaces are currently unsupported and
+produce a compilation error.
 A native pointer cannot be transferred from the compiler process to the generated program.
 
 Formatted string interpolation is currently unsupported. Implicit string conversion of arrays and
@@ -194,8 +204,9 @@ The examples in this document require the meta flag:
 VFLAGS=-meta v check-md doc/meta.md
 ```
 
-The dedicated integration tests are in `vlib/v/compiler_tests/meta_test.v`:
+The integration suites cover execution, diagnostics, and comparisons with runtime behavior:
 
 ```sh
 v vlib/v/compiler_tests/meta_test.v
+v vlib/v/tests/meta_review_test.v
 ```

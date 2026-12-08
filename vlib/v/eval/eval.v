@@ -7,6 +7,7 @@ import v.util
 import v.parser
 import v.pref
 import v.token as vtoken
+import v.types as vtypes
 
 const eval_type_array = flat.source_type_id('array')
 const eval_type_module = flat.source_type_id('module')
@@ -280,39 +281,41 @@ pub mut:
 	comptime_runtime_bindings []string
 	comptime_runtime_types    map[string]u32
 mut:
-	comptime_mode        bool
-	comptime_steps       u64
-	comptime_limit       u64
-	comptime_functions   map[int]bool
-	comptime_type_args   []u32
-	a                    &flat.FlatAst = unsafe { nil }
-	stdout_data          string
-	stderr_data          string
-	vlib_roots           []string
-	deferred_enum_fields map[string]map[string]string
-	deferred_globals     map[string]string
-	deferred_consts      map[string]string
-	functions            map[string]map[string]FunctionDef
-	consts               map[string]map[string]ConstEntry
-	globals              map[string]map[string]Value
-	global_types         map[string]map[string]u32
-	global_inits         []GlobalEntry
-	enum_inits           []EnumInitEntry
-	implicit_main        []TopLevelStmt
-	structs              map[u32]StructInfo
-	enum_fields          map[u32][]string
-	enum_types           map[u32]TypeAliasInfo
-	sizeof_type_bindings map[u32]TypeLayout
-	sum_types            flat.SourceTypeListBindings
-	type_aliases         map[u32]TypeAliasInfo
-	type_names           map[string]map[u32]bool
-	module_imports       map[string][]string
-	module_order         []string
-	file_import_alias    map[string]map[string]string
-	file_import_symbols  map[string]map[string]string
-	modules              map[string]bool
-	scopes               []ScopeFrame
-	call_stack           []CallFrame
+	comptime_mode             bool
+	comptime_steps            u64
+	comptime_limit            u64
+	comptime_functions        map[int]bool
+	comptime_type_checker     &vtypes.TypeChecker = unsafe { nil }
+	comptime_type_args        []u32
+	comptime_const_type_stack []flat.NodeId
+	a                         &flat.FlatAst = unsafe { nil }
+	stdout_data               string
+	stderr_data               string
+	vlib_roots                []string
+	deferred_enum_fields      map[string]map[string]string
+	deferred_globals          map[string]string
+	deferred_consts           map[string]string
+	functions                 map[string]map[string]FunctionDef
+	consts                    map[string]map[string]ConstEntry
+	globals                   map[string]map[string]Value
+	global_types              map[string]map[string]u32
+	global_inits              []GlobalEntry
+	enum_inits                []EnumInitEntry
+	implicit_main             []TopLevelStmt
+	structs                   map[u32]StructInfo
+	enum_fields               map[u32][]string
+	enum_types                map[u32]TypeAliasInfo
+	sizeof_type_bindings      map[u32]TypeLayout
+	sum_types                 flat.SourceTypeListBindings
+	type_aliases              map[u32]TypeAliasInfo
+	type_names                map[string]map[u32]bool
+	module_imports            map[string][]string
+	module_order              []string
+	file_import_alias         map[string]map[string]string
+	file_import_symbols       map[string]map[string]string
+	modules                   map[string]bool
+	scopes                    []ScopeFrame
+	call_stack                []CallFrame
 }
 
 // new returns a new evaluator configured for direct execution.
@@ -414,6 +417,8 @@ fn (mut e Eval) reset(a &flat.FlatAst) {
 	e.enum_fields = map[u32][]string{}
 	e.enum_types = map[u32]TypeAliasInfo{}
 	e.sizeof_type_bindings = map[u32]TypeLayout{}
+	e.comptime_type_checker = unsafe { nil }
+	e.comptime_const_type_stack = []flat.NodeId{}
 	e.sum_types = flat.SourceTypeListBindings{}
 	e.type_aliases = map[u32]TypeAliasInfo{}
 	e.type_names = map[string]map[u32]bool{}
@@ -1888,13 +1893,16 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 		.string_literal, .string_interp { return flat.source_type_string }
 		.ident {
 			if typ := e.lookup_var_type(node.value_text()) { return typ }
+			if e.comptime_mode && !e.lookup_var(node.value_text()).found {
+				return e.sizeof_const_type_name(node.value_text(), []) or { u32(0) }
+			}
 		}
 		.infix {
 			if e.comptime_mode && node.children_count == 2 {
 				if node.op in [.eq, .ne, .lt, .le, .gt, .ge, .logical_and, .logical_or] {
 					return flat.source_type_bool
 				}
-				return e.comptime_operand_type(e.child(node, 0), e.child(node, 1))
+				return e.comptime_infix_operand_type(node)
 			}
 		}
 		.paren {
@@ -1908,6 +1916,8 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 						return flat.source_type_composition_one(.pointer, typ)
 					}
 					if node.op == .mul { return e.dereferenced_type_name(typ) }
+					if e.comptime_mode && node.op in [.plus, .minus, .bit_not] { return typ }
+					if e.comptime_mode && node.op == .not { return flat.source_type_bool }
 				}
 			}
 		}
@@ -1921,6 +1931,12 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 		}
 		.selector {
 			if node.children_count > 0 {
+				base := e.child_node(node, 0)
+				if e.comptime_mode && base.kind == .ident && !e.lookup_var(base.value).found {
+					if typ := e.sizeof_const_type_name('${e.resolve_module_name(base.value)}.${node.value}', []) {
+						return typ
+					}
+				}
 				if typ_source_id := e.type_value_name_from_expr(e.child(node, 0)) {
 					return typ_source_id
 				}
@@ -3155,7 +3171,16 @@ fn (mut e Eval) eval_expr_flow_expected(id flat.NodeId, expected_type_id u32) !F
 			}
 		}
 	}
-	return e.eval_expr_flow(id)
+	if e.comptime_mode && int(id) >= 0 && expected_type_id != 0 {
+		e.comptime_check_error_interface_conversion(e.infer_expr_type_name(id), expected_type_id)!
+	}
+	signal := e.eval_expr_flow(id)!
+	if signal.kind == .normal && e.comptime_is_intrinsic_error_result(id, expected_type_id, flow_value(signal)) {
+		// Direct error()/error_with_code() returns enter the error branch even
+		// when the successful payload is itself IError or another interface.
+		return value_flow(comptime_error_result(flow_value(signal)))
+	}
+	return signal
 }
 
 fn (e &Eval) current_return_type() u32 {
@@ -3365,6 +3390,11 @@ fn (mut e Eval) lookup_const(module_name string, name string) ?Value {
 					e.deferred_consts['${module_name}.${name}'] = err.msg()
 				}
 				return none
+			}
+			if e.comptime_mode {
+				if typ := e.sizeof_const_type_name(name, []) {
+					value = e.adapt_value_to_type_name(value, typ)
+				}
 			}
 			e.call_stack.trim(saved_stack)
 		}
@@ -3709,6 +3739,11 @@ fn (e &Eval) method_call_param_type_names(receiver Value, receiver_type_name_id 
 	}
 	if receiver is StructValue {
 		if target := e.resolve_method_target(receiver.type_name, method_name) {
+			return e.function_param_type_names(target, 1)
+		}
+	}
+	if e.comptime_mode && (receiver is EnumValue || receiver is SumValue) {
+		if target := e.resolve_method_target(comptime_nominal_value_type(receiver), method_name) {
 			return e.function_param_type_names(target, 1)
 		}
 	}
@@ -5270,7 +5305,11 @@ fn (mut e Eval) maybe_call_builtin(module_name string, fn_name string, args []Va
 				return MaybeValue{
 					found: true
 					value: StructValue{
-						type_name: flat.source_type_id('MessageError')
+						type_name: if e.comptime_mode {
+							comptime_builtin_message_error
+						} else {
+							flat.source_type_id('MessageError')
+						}
 						fields:    {
 							'msg':  args[0]
 							'code': if args.len > 1 { args[1] } else { Value(i64(0)) }
@@ -5361,12 +5400,12 @@ fn (e &Eval) call_signed_integer_parser(fn_name string, args []Value) !MaybeValu
 	// The evaluator stores integers as i64, so it cannot compare the parser's u64 cutoff.
 	mut parsed := i64(0)
 	if fn_name == 'parse_int' {
-		parsed = strconv.parse_int(input, base, width) or { return signed_parser_error(err) }
+		parsed = strconv.parse_int(input, base, width) or { return signed_parser_error(err, e.comptime_mode) }
 	} else {
 		error_on_non_digit := e.value_as_bool(args[3])!
 		error_on_high_digit := e.value_as_bool(args[4])!
 		parsed = strconv.common_parse_int(input, base, width, error_on_non_digit, error_on_high_digit) or {
-			return signed_parser_error(err)
+			return signed_parser_error(err, e.comptime_mode)
 		}
 	}
 	return MaybeValue{
@@ -5376,7 +5415,7 @@ fn (e &Eval) call_signed_integer_parser(fn_name string, args []Value) !MaybeValu
 }
 
 // signed_parser_error is the evaluator's Result value for a host parser error.
-fn signed_parser_error(err IError) MaybeValue {
+fn signed_parser_error(err IError, comptime_mode bool) MaybeValue {
 	return MaybeValue{
 		found: true
 		value: StructValue{
@@ -5384,7 +5423,11 @@ fn signed_parser_error(err IError) MaybeValue {
 			fields:    {
 				'is_error': Value(true)
 				'err':      Value(StructValue{
-					type_name: flat.source_type_id('MessageError')
+					type_name: if comptime_mode {
+						comptime_builtin_message_error
+					} else {
+						flat.source_type_id('MessageError')
+					}
 					fields:    {
 						'msg':  Value(err.msg())
 						'code': Value(i64(err.code()))
@@ -5513,6 +5556,10 @@ fn os_result_value(result os.Result) Value {
 
 fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, method_name string, args []Value) !MethodCallResult {
 	static_type_name := e.normalize_type_name(receiver_type_name_id)
+	if e.comptime_mode && receiver is StructValue && receiver.type_name == comptime_builtin_message_error
+		&& method_name in ['msg', 'code'] && args.len == 0 {
+		return MethodCallResult{ value: receiver.fields[method_name] or { void_value() }, receiver: receiver }
+	}
 	if e.comptime_mode && method_name == 'str' && args.len == 0
 		&& is_builtin_str_receiver_type_name(static_type_name) {
 		return MethodCallResult{ value: Value(e.comptime_display_string(receiver, static_type_name)!), receiver: receiver }
@@ -5560,11 +5607,12 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 		}
 	}
 	if receiver is StructValue {
-		if e.comptime_mode && receiver.type_name == flat.source_type_id('MessageError')
-			&& method_name in ['msg', 'code'] && args.len == 0 {
-			return MethodCallResult{ value: receiver.fields[method_name] or { void_value() }, receiver: receiver }
-		}
 		if target := e.resolve_method_target(receiver.type_name, method_name) {
+			return e.call_method_target(receiver, target, args)!
+		}
+	}
+	if e.comptime_mode && (receiver is EnumValue || receiver is SumValue) {
+		if target := e.resolve_method_target(comptime_nominal_value_type(receiver), method_name) {
 			return e.call_method_target(receiver, target, args)!
 		}
 	}
@@ -6502,7 +6550,8 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 		if e.is_option_like_value(value) {
 			return value
 		}
-		if value is StructValue && value.type_name == flat.source_type_id('MessageError') {
+		inner_type := flat.source_type_syntax(type_name_id).raw_base()
+		if e.result_value_is_error(value, inner_type) {
 			return StructValue{
 				type_name: eval_type_result
 				fields:    {
@@ -6512,7 +6561,6 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 				}
 			}
 		}
-		inner_type := flat.source_type_syntax(type_name_id).raw_base()
 		data := if inner_type != 0 {
 			e.adapt_value_to_type_name(value, inner_type)
 		} else {
@@ -6573,6 +6621,9 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 
 fn (e &Eval) is_option_like_value(value Value) bool {
 	if value is StructValue {
+		if e.comptime_mode && value.type_name !in [flat.source_type_id('Option'), eval_type_result] {
+			return false
+		}
 		return 'data' in value.fields && ('state' in value.fields || 'is_error' in value.fields)
 	}
 	return false
@@ -6782,6 +6833,9 @@ fn (e &Eval) infer_sizeof_operand_type_name(id flat.NodeId, seen []flat.NodeId, 
 		}
 	}
 	if from_const && node.kind == .call && node.typ == 0 && node.children_count > 0 {
+		if e.comptime_mode {
+			if typ := e.comptime_call_return_type(node) { return typ }
+		}
 		return e.infer_call_return_type_name(e.child(node, 0), false)
 	}
 	typ := e.infer_expr_type_name(id)
@@ -6804,8 +6858,12 @@ fn (e &Eval) sizeof_const_type_name(name string, seen []flat.NodeId) ?u32 {
 	}
 	if module_name in e.consts && constant_name in e.consts[module_name] {
 		entry := e.consts[module_name][constant_name]
-		if entry.node in seen { return none }
-		context := e.declaration_type_context(entry.module_name, entry.file_name)
+		if entry.node in seen || entry.node in e.comptime_const_type_stack { return none }
+		mut context := e.declaration_type_context(entry.module_name, entry.file_name)
+		if e.comptime_mode {
+			context.comptime_const_type_stack = e.comptime_const_type_stack.clone()
+			context.comptime_const_type_stack << entry.node
+		}
 		node := e.node(entry.node)
 		if node.typ != 0 {
 			return context.qualify_nested_type_name(entry.module_name, node.typ)
@@ -6814,6 +6872,18 @@ fn (e &Eval) sizeof_const_type_name(name string, seen []flat.NodeId) ?u32 {
 			mut visited := seen.clone()
 			visited << entry.node
 			return context.infer_sizeof_operand_type_name(e.child(node, 0), visited, true)
+		}
+	}
+	if e.comptime_mode && !name.contains('.') {
+		file_name := e.current_file_name()
+		if file_name in e.file_import_symbols && name in e.file_import_symbols[file_name] {
+			imported := e.file_import_symbols[file_name][name]
+			if imported != module_name {
+				return e.sizeof_const_type_name('${imported}.${name}', seen)
+			}
+		}
+		if module_name != 'builtin' && 'builtin' in e.consts && name in e.consts['builtin'] {
+			return e.sizeof_const_type_name('builtin.${name}', seen)
 		}
 	}
 	return none

@@ -1469,10 +1469,11 @@ pub mut:
 	is_test                       bool
 	checked_comptime_method_calls map[u64][]ComptimeMethodCallInstance
 	comptime_method_calls_by_decl map[int]map[int]bool
-	check_concrete_generic_bodies bool // `-check` checks the concrete clones of the program's generics for fields and methods their types lack, and for arrays and maps with the wrong element layout
-	meta_preserve_generics        bool // intermediate meta checking retains bodies and templates for evaluation and code generation
-	monomorphize_for_diagnostics  bool // a check monomorphizes only for what instances report, such as a shadowed global
-	global_shadow_probe           bool // the shadowing scan looks for a binding instead of reporting it
+	check_concrete_generic_bodies bool        // `-check` checks the concrete clones of the program's generics for fields and methods their types lack, and for arrays and maps with the wrong element layout
+	meta_preserve_generics        bool        // intermediate meta checking retains bodies and templates for evaluation and code generation
+	meta_comptime_branches        map[int]int // vmeta's checked branch by node id; -1 means the condition remains unresolved
+	monomorphize_for_diagnostics  bool        // a check monomorphizes only for what instances report, such as a shadowed global
+	global_shadow_probe           bool        // the shadowing scan looks for a binding instead of reporting it
 	global_shadow_probe_hit       bool
 	check_program_lib_instances   bool                 // such a check also checks the instances of library generics that the program's own code asks for (see transform.LibraryBodies)
 	library_instances             int                  // the instances of library generics that such a check cloned
@@ -2116,6 +2117,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		comptime_method_calls_by_decl:         map[int]map[int]bool{}
 		check_concrete_generic_bodies:         tc.check_concrete_generic_bodies
 		meta_preserve_generics:                tc.meta_preserve_generics
+		meta_comptime_branches:                map[int]int{}
 		monomorphize_for_diagnostics:          tc.monomorphize_for_diagnostics
 		check_program_lib_instances:           tc.check_program_lib_instances
 		check_generic_bodies:                  tc.check_generic_bodies

@@ -12445,6 +12445,10 @@ pub fn run(args []string) {
 			i++
 		}
 	}
+	if meta_mode && check_overflow {
+		eprintln('`-meta` does not support `-check-overflow`')
+		exit(1)
+	}
 	if backend == 'native' {
 		// Resolve after parsing so the last -arch applies in either flag order.
 		backend = pref.native_backend_for_arch(target_arch)

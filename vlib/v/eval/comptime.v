@@ -2,6 +2,7 @@ module eval
 
 import strconv
 import v.flat
+import v.types as vtypes
 import v.util
 
 const comptime_default_limit = u64(1_000_000)
@@ -34,6 +35,7 @@ pub fn (mut e Eval) prepare_comptime(a &flat.FlatAst) ! {
 			e.comptime_functions[attr.value.all_after(':').int()] = true
 		}
 	}
+	e.prepare_comptime_types()
 	e.register_files()!
 }
 
@@ -204,6 +206,53 @@ fn (e &Eval) comptime_numeric_type(typ u32) u32 {
 	return resolved
 }
 
+fn (e &Eval) comptime_unaliased_type(typ u32) u32 {
+	mut resolved := e.qualify_nested_type_name(e.current_module_name(), e.comptime_bound_type(typ))
+	mut seen := map[u32]bool{}
+	for resolved != 0 && resolved !in seen {
+		seen[resolved] = true
+		if alias := e.type_alias_info_in_module(resolved, e.current_module_name()) {
+			resolved = e.qualify_declared_type_name(alias.module_name, alias.file_name, alias.target)
+		} else {
+			return resolved
+		}
+	}
+	return resolved
+}
+
+fn comptime_promoted_integer_type(typ u32) u32 {
+	// The C backend promotes sub-int operands while evaluating arithmetic.
+	// Assignment, parameter passing and return still convert to the V type.
+	return if typ in [flat.source_type_i8, flat.source_type_u8, flat.source_type_i16,
+		flat.source_type_u16, flat.source_type_char] {
+		flat.source_type_i32
+	} else {
+		typ
+	}
+}
+
+fn (e &Eval) comptime_comparison_operand(id flat.NodeId, value Value) Value {
+	mut node := e.node(id)
+	for node.kind == .paren && node.children_count > 0 {
+		node = e.child_node(node, 0)
+	}
+	if node.kind == .infix && node.op in [.plus, .minus, .mul, .left_shift] {
+		mut typ := e.comptime_numeric_type(e.infer_expr_type_name(id))
+		if typ !in [flat.source_type_i8, flat.source_type_u8, flat.source_type_i16,
+			flat.source_type_u16] && node.children_count == 2 {
+			left := e.comptime_numeric_type(e.infer_expr_type_name(e.child(node, 0)))
+			right := e.comptime_numeric_type(e.infer_expr_type_name(e.child(node, 1)))
+			if left == right { typ = left }
+		}
+		if value is i64 && typ in [flat.source_type_i8, flat.source_type_u8, flat.source_type_i16,
+			flat.source_type_u16] {
+			// Cgen inserts this conversion specifically at comparison boundaries.
+			return Value(e.comptime_integer_cast(value, typ))
+		}
+	}
+	return value
+}
+
 fn (e &Eval) comptime_operand_type(left_id flat.NodeId, right_id flat.NodeId) u32 {
 	left := e.comptime_numeric_type(e.infer_expr_type_name(left_id))
 	right := e.comptime_numeric_type(e.infer_expr_type_name(right_id))
@@ -215,17 +264,103 @@ fn (e &Eval) comptime_operand_type(left_id flat.NodeId, right_id flat.NodeId) u3
 	if left == flat.source_type_f32 || right == flat.source_type_f32 {
 		return flat.source_type_f32
 	}
+	if !isnil(e.comptime_type_checker) && comptime_is_integer_type(left)
+		&& comptime_is_integer_type(right) {
+		if promoted := vtypes.infix_integer_promotion_type(e.comptime_type_checker.parse_type(left),
+			e.comptime_type_checker.parse_type(right)) {
+			return promoted.source_type_id()
+		}
+	}
 	return if left != 0 { left } else { right }
+}
+
+fn (e &Eval) comptime_infix_operand_type(node &flat.Node) u32 {
+	if node.op in [.left_shift, .right_shift, .right_shift_unsigned] {
+		left := e.comptime_numeric_type(e.infer_expr_type_name(e.child(node, 0)))
+		if node.op == .right_shift_unsigned {
+			return match left {
+				flat.source_type_i8 { flat.source_type_u8 }
+				flat.source_type_i16 { flat.source_type_u16 }
+				flat.source_type_i32 { flat.source_type_u32 }
+				flat.source_type_i64 { flat.source_type_u64 }
+				flat.source_type_isize { flat.source_type_uint }
+				flat.source_type_int {
+					if e.sizeof_type_layout(left, 'builtin', []).size == 4 {
+						flat.source_type_u32
+					} else {
+						flat.source_type_u64
+					}
+				}
+				else { left }
+			}
+		}
+		return left
+	}
+	return e.comptime_operand_type(e.child(node, 0), e.child(node, 1))
+}
+
+fn (e &Eval) comptime_mixed_sign_comparison(node &flat.Node, left Value, right Value) ?Value {
+	if left !is i64 || right !is i64 { return none }
+	left_id := e.child(node, 0)
+	right_id := e.child(node, 1)
+	left_type := e.comptime_numeric_type(e.infer_expr_type_name(left_id))
+	right_type := e.comptime_numeric_type(e.infer_expr_type_name(right_id))
+	if !comptime_is_integer_type(left_type) || !comptime_is_integer_type(right_type) { return none }
+	unsigned_types := [flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
+		flat.source_type_u64, flat.source_type_uint, flat.source_type_char]
+	left_unsigned := left_type in unsigned_types
+	right_unsigned := right_type in unsigned_types
+	if left_unsigned == right_unsigned { return none }
+	// Untyped literals adopt the other operand's storage type. All other mixed
+	// comparisons convert each operand separately, preserving negative signed
+	// values instead of wrapping them into the unsigned operand's range.
+	if (!left_unsigned && e.node(left_id).kind == .int_literal)
+		|| (!right_unsigned && e.node(right_id).kind == .int_literal) {
+		return none
+	}
+	lhs := e.comptime_integer_cast(left as i64, left_type)
+	rhs := e.comptime_integer_cast(right as i64, right_type)
+	if !left_unsigned && lhs < 0 { return Value(node.op in [.ne, .lt, .le]) }
+	if !right_unsigned && rhs < 0 { return Value(node.op in [.ne, .gt, .ge]) }
+	return Value(match node.op {
+		.eq { u64(lhs) == u64(rhs) }
+		.ne { u64(lhs) != u64(rhs) }
+		.lt { u64(lhs) < u64(rhs) }
+		.le { u64(lhs) <= u64(rhs) }
+		.gt { u64(lhs) > u64(rhs) }
+		.ge { u64(lhs) >= u64(rhs) }
+		else { return none }
+	})
 }
 
 fn (mut e Eval) comptime_infix(node &flat.Node, left Value, right Value) !Value {
 	if !e.comptime_mode {
 		return e.apply_infix(node.op, left, right)
 	}
-	return e.comptime_typed_infix(node.op, left, right, e.comptime_operand_type(e.child(node, 0), e.child(node, 1)))
+	lhs := if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
+		e.comptime_comparison_operand(e.child(node, 0), left)
+	} else {
+		left
+	}
+	rhs := if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
+		e.comptime_comparison_operand(e.child(node, 1), right)
+	} else {
+		right
+	}
+	if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
+		if value := e.comptime_mixed_sign_comparison(node, lhs, rhs) { return value }
+	}
+	return e.comptime_typed_infix(node.op, lhs, rhs, e.comptime_infix_operand_type(node))
 }
 
-fn (mut e Eval) comptime_typed_infix(op flat.Op, left Value, right Value, typ u32) !Value {
+fn (mut e Eval) comptime_typed_infix(op flat.Op, left Value, right Value, source_type u32) !Value {
+	// Division and shifts use typed runtime helpers. Other scalar arithmetic
+	// keeps C's integer promotions until a conversion boundary is reached.
+	typ := if op in [.div, .mod, .left_shift, .right_shift, .right_shift_unsigned, .power] {
+		source_type
+	} else {
+		comptime_promoted_integer_type(source_type)
+	}
 	if left is EnumValue { return e.comptime_typed_infix(op, Value(left.value), right, typ) }
 	if right is EnumValue { return e.comptime_typed_infix(op, left, Value(right.value), typ) }
 	if left is i64 && right is i64 && comptime_is_integer_type(typ) {
@@ -257,30 +392,36 @@ fn (mut e Eval) comptime_typed_infix(op flat.Op, left Value, right Value, typ u3
 				.le { return Value(lhs <= rhs) }
 				.gt { return Value(lhs > rhs) }
 				.ge { return Value(lhs >= rhs) }
+				.div, .mod {
+					if rhs == 0 { return error('vmeta: division by zero') }
+					if lhs == i64(-9223372036854775807) - 1 && rhs == -1 {
+						return error('vmeta: signed division overflow')
+					}
+					result := if op == .div { lhs / rhs } else { lhs % rhs }
+					return Value(e.comptime_integer_cast(result, typ))
+				}
 				else {}
 			}
 		}
 		if op in [.left_shift, .right_shift, .right_shift_unsigned] {
 			width := e.sizeof_type_layout(typ, 'builtin', []).size * 8
 			if right < 0 || right >= width {
-				return error('vmeta: shift count ${right} is outside the ${width}-bit integer width')
+				return Value(i64(0))
 			}
+			lhs := e.comptime_integer_cast(left, typ)
 			shifted := if op == .left_shift {
-				i64(u64(left) << right)
+				i64(u64(lhs) << right)
 			} else if unsigned || op == .right_shift_unsigned {
-				u := if width < 64 { u64(left) & ((u64(1) << width) - 1) } else { u64(left) }
+				u := if width < 64 { u64(lhs) & ((u64(1) << width) - 1) } else { u64(lhs) }
 				i64(u >> right)
 			} else {
-				left >> right
+				lhs >> right
 			}
 			return Value(e.comptime_integer_cast(shifted, typ))
 		}
 		if op == .plus { return Value(e.comptime_integer_cast(i64(u64(left) + u64(right)), typ)) }
 		if op == .minus { return Value(e.comptime_integer_cast(i64(u64(left) - u64(right)), typ)) }
 		if op == .mul { return Value(e.comptime_integer_cast(i64(u64(left) * u64(right)), typ)) }
-		if op in [.div, .mod] && left == i64(-9223372036854775807) - 1 && right == -1 {
-			return error('vmeta: signed division overflow')
-		}
 	}
 	value := e.apply_infix(op, left, right)!
 	if value is i64 && comptime_is_integer_type(typ) {
@@ -294,7 +435,7 @@ fn (mut e Eval) comptime_typed_infix(op flat.Op, left Value, right Value, typ u3
 
 fn (e &Eval) comptime_prefix(op flat.Op, value Value, source_type u32) !Value {
 	if !e.comptime_mode { return e.apply_prefix(op, value) }
-	typ := e.comptime_numeric_type(source_type)
+	typ := comptime_promoted_integer_type(e.comptime_numeric_type(source_type))
 	if value is i64 && comptime_is_integer_type(typ) && op in [.minus, .bit_not] {
 		result := if op == .minus { i64(u64(0) - u64(value)) } else { ~value }
 		return Value(e.comptime_integer_cast(result, typ))
@@ -304,6 +445,7 @@ fn (e &Eval) comptime_prefix(op flat.Op, value Value, source_type u32) !Value {
 
 fn (e &Eval) comptime_cast(value Value, target_type u32, source_type u32) !Value {
 	if e.comptime_mode {
+		e.comptime_check_error_interface_conversion(source_type, target_type)!
 		target := e.comptime_numeric_type(target_type)
 		source := e.comptime_numeric_type(source_type)
 		if value is i64 && source in [flat.source_type_u64, flat.source_type_uint]
@@ -328,9 +470,14 @@ fn (e &Eval) comptime_cast(value Value, target_type u32, source_type u32) !Value
 fn (mut e Eval) comptime_display_string(value Value, source_type u32) !string {
 	typ := e.comptime_numeric_type(source_type)
 	if value is i64 {
-		if typ in [flat.source_type_u64, flat.source_type_uint] { return u64(value).str() }
-		if typ == flat.source_type_rune { return rune(value).str() }
-		return value.str()
+		converted := if comptime_is_integer_type(typ) {
+			e.comptime_integer_cast(value, typ)
+		} else {
+			value
+		}
+		if typ in [flat.source_type_u64, flat.source_type_uint] { return u64(converted).str() }
+		if typ == flat.source_type_rune { return rune(converted).str() }
+		return converted.str()
 	}
 	if value is f64 && typ == flat.source_type_f32 { return f32(value).str() }
 	if value is bool || value is f64 || value is string || value is EnumValue {
@@ -558,6 +705,9 @@ fn (e &Eval) comptime_call_return_type(node &flat.Node) ?u32 {
 }
 
 fn (e &Eval) comptime_sizeof(typ u32) !i64 {
+	if e.prefs.output_cross_c {
+		return error('vmeta: target layout is not fixed for portable C output')
+	}
 	mut resolved := e.comptime_bound_type(typ)
 	if local := e.lookup_var_type(flat.source_type_name(resolved)) { resolved = local }
 	if resolved == 0 { return error('vmeta: cannot determine the type for sizeof') }
@@ -622,6 +772,9 @@ fn (e &Eval) comptime_check_layout(typ u32, module_name string, seen []u32) ! {
 		e.resolve_struct_type_name_in_module(name, module_name)
 	}
 	if info := e.structs[struct_name] {
+		if info.fields.len == 0 {
+			return error('vmeta: empty aggregate layout depends on the target C compiler: `${flat.source_type_name(name)}`')
+		}
 		for field in info.fields { e.comptime_check_layout(field.typ, field.module_name, visited)! }
 		return
 	}
@@ -678,7 +831,9 @@ fn (e &Eval) comptime_type_condition(condition string) !bool {
 }
 
 fn (e &Eval) comptime_type_matches(actual u32, expected string) !bool {
-	typ := e.comptime_numeric_type(actual)
+	// Type groups inspect the nominal kind after alias removal; an enum's
+	// integer backing is only relevant when executing numeric operations.
+	typ := e.comptime_unaliased_type(actual)
 	shape := flat.source_type_shape(typ)
 	if !expected.starts_with('$') {
 		wanted := e.qualify_nested_type_name(e.current_module_name(), flat.source_type_id(expected))

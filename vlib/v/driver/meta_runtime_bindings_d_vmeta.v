@@ -133,11 +133,33 @@ fn meta_collect_runtime_bindings(a &flat.FlatAst, id flat.NodeId, wanted map[int
 			}
 			return
 		}
+		.select_branch {
+			mut branch_locals := locals.clone()
+			if node.value == 'recv' && node.children_count >= 2 {
+				// A receive declaration stores the name and receive expression as
+				// separate children, rather than a normal decl_assign node. The
+				// channel expression still sees the surrounding scope.
+				meta_collect_runtime_bindings(a, a.child(node, 1), wanted, tc, mut locals,
+					mut bindings)
+				meta_bind_runtime_name(a, a.child(node, 0), tc, mut branch_locals)
+				for i in 2 .. node.children_count {
+					meta_collect_runtime_bindings(a, a.child(node, i), wanted, tc,
+						mut branch_locals, mut bindings)
+				}
+			} else {
+				for i in 0 .. node.children_count {
+					meta_collect_runtime_bindings(a, a.child(node, i), wanted, tc,
+						mut branch_locals, mut bindings)
+				}
+			}
+			return
+		}
 		.call {
 			if node.children_count > 1 {
 				callee := a.child_node(node, 0)
-				if callee.kind == .selector && callee.value in ['map', 'filter', 'sort', 'sorted'] {
-					if element_type := meta_implicit_array_element_type(a, callee, tc) {
+				if callee.kind == .selector && callee.value in ['map', 'filter', 'any', 'all',
+					'count', 'sort', 'sorted'] {
+					if element_type := meta_implicit_array_element_type(a, id, callee, tc) {
 						meta_collect_runtime_bindings(a, a.child(node, 0), wanted, tc, mut locals,
 							mut bindings)
 						mut implicit_locals := locals.clone()
@@ -169,8 +191,7 @@ fn meta_collect_runtime_bindings(a &flat.FlatAst, id flat.NodeId, wanted map[int
 			}
 			return
 		}
-		.block, .for_stmt, .match_stmt, .match_branch, .select_branch, .comptime_if,
-		.comptime_for {
+		.block, .for_stmt, .match_stmt, .match_branch, .comptime_if, .comptime_for {
 			mut scope_locals := locals.clone()
 			for i in 0 .. node.children_count {
 				meta_collect_runtime_bindings(a, a.child(node, i), wanted, tc, mut scope_locals,
@@ -187,13 +208,18 @@ fn meta_collect_runtime_bindings(a &flat.FlatAst, id flat.NodeId, wanted map[int
 
 // Only array shorthand introduces it/a/b; an ordinary receiver method with the
 // same name evaluates its arguments in the surrounding lexical scope.
-fn meta_implicit_array_element_type(a &flat.FlatAst, callee &flat.Node,
+fn meta_implicit_array_element_type(a &flat.FlatAst, call_id flat.NodeId, callee &flat.Node,
 	tc &types.TypeChecker) ?u32 {
 	if callee.children_count == 0 {
 		return none
 	}
 	receiver_id := a.child(callee, 0)
 	if !isnil(tc) {
+		if resolved_name := tc.resolved_call_name(call_id) {
+			if !resolved_name.starts_with('array.') {
+				return none
+			}
+		}
 		if checked := tc.expr_type(receiver_id) {
 			mut resolved := checked
 			for {

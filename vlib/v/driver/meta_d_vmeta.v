@@ -180,7 +180,7 @@ fn collect_meta_requests(a &flat.FlatAst, id flat.NodeId, module_name string, fi
 			return
 		}
 		if node.kind == .comptime_if {
-			if branch := tc.meta_comptime_branch(id, module_name, file_name) {
+			if branch := tc.meta_comptime_branch(id) {
 				if branch < node.children_count {
 					collect_meta_requests(a, a.child(node, branch), module_name, file_name,
 						tc, mut runner, mut seen, mut requests, mut errors)

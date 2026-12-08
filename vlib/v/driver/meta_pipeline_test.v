@@ -258,11 +258,151 @@ fn selected() int {
 		assert before.len == 0, before.str()
 		mut tc := types.TypeChecker.new(a)
 		tc.collect(a)
+		_ = tc.check_semantics_opt(false)
+		assert tc.errors.len == 0, tc.errors.str()
 		errors := prepare_deferred_meta_expressions(mut a, prefs, &tc)
 		assert errors.len == 0, errors.str()
 		assert a.nodes.filter(it.value == '__v3_comptime_value').len == 1
 		finish_meta_expressions(mut a)
 		assert a.nodes.filter(it.kind == .int_literal && it.value == '42').len >= 1
+	}
+}
+
+fn test_meta_runtime_bindings_include_array_predicates_and_select_receives() {
+	$if vmeta ? {
+		prefs := &pref.Preferences{ is_meta: true }
+		mut p := parser.Parser.new(prefs)
+		a := p.parse_text('meta_pipeline.v', '
+const it = 100
+const value = 100
+struct Predicates {}
+fn (p Predicates) any(input bool) bool { return input }
+fn (p Predicates) all(input bool) bool { return input }
+fn (p Predicates) count(input bool) bool { return input }
+fn array_predicates(values []string) {
+	_ := values.any(\$comptime(it) == "")
+	_ := values.all(\$comptime(it) == "")
+	_ := values.count(\$comptime(it) == "")
+}
+fn fixed_array_predicate(values [2]string) {
+	_ := values.any(\$comptime(it) == "")
+}
+fn custom_predicates(p Predicates) {
+	_ := p.any(\$comptime(it) == 100)
+	_ := p.all(\$comptime(it) == 100)
+	_ := p.count(\$comptime(it) == 100)
+}
+fn receive_binding(ch chan string) {
+	select {
+		value := <-ch { _ := \$comptime(value) }
+		else { _ := \$comptime(value) }
+	}
+	_ := \$comptime(value)
+}
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		mut tc := types.TypeChecker.new(a)
+		tc.collect(a)
+		_ = tc.check_semantics_opt(false)
+		assert tc.errors.len == 0, tc.errors.str()
+		mut requests := []MetaRequest{}
+		for i, node in a.nodes {
+			if node.kind == .paren && node.value == '__v3_comptime' {
+				requests << MetaRequest{ id: flat.NodeId(i), expression: a.child(&node, 0) }
+			}
+		}
+		bindings := meta_request_runtime_bindings(a, requests, &tc)
+		mut runtime_it := 0
+		mut runtime_value := 0
+		mut constant_it := 0
+		mut constant_value := 0
+		for request in requests {
+			name := a.node(request.expression).value
+			if type_id := bindings[int(request.id)][name] {
+				assert flat.source_type_name(type_id) == 'string'
+				if name == 'it' {
+					runtime_it++
+				} else {
+					runtime_value++
+				}
+			} else if name == 'it' {
+				constant_it++
+			} else {
+				constant_value++
+			}
+		}
+		assert runtime_it == 4
+		assert runtime_value == 1
+		assert constant_it == 3
+		assert constant_value == 2
+	}
+}
+
+fn test_meta_deferred_branches_reuse_checked_parameter_local_and_smartcast_types() {
+	$if vmeta ? {
+		prefs := &pref.Preferences{ is_meta: true }
+		mut p := parser.Parser.new(prefs)
+		mut a := p.parse_text('meta_pipeline.v', '
+fn fail() int { panic("unselected compile-time branch") }
+fn integer_parameter(value int) int {
+	\$if value is int { return \$comptime(42) }
+	\$else { return \$comptime(fail()) }
+}
+fn string_parameter(value string) int {
+	\$if value is int { return \$comptime(fail()) }
+	\$else { return \$comptime(43) }
+}
+fn local_type() int {
+	value := u8(7)
+	\$if value is u8 { return \$comptime(44) }
+	\$else { return \$comptime(fail()) }
+}
+type MetaValue = int | string
+fn smartcast_type(value MetaValue) int {
+	if value is string {
+		\$if value is string { return \$comptime(45) }
+		\$else { return \$comptime(fail()) }
+	}
+	return 0
+}
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		before := prepare_meta_expressions(mut a, prefs)
+		assert before.len == 0, before.str()
+		mut tc := types.TypeChecker.new(a)
+		tc.collect(a)
+		_ = tc.check_semantics_opt(false)
+		assert tc.errors.len == 0, tc.errors.str()
+		errors := prepare_deferred_meta_expressions(mut a, prefs, &tc)
+		assert errors.len == 0, errors.str()
+		mut values := []string{}
+		for node in a.nodes {
+			if node.kind == .paren && node.value == '__v3_comptime_value' {
+				values << a.child_node(&node, 0).value
+			}
+		}
+		values.sort()
+		assert values == ['42', '43', '44', '45']
+	}
+}
+
+fn test_meta_deferred_branch_without_a_checked_choice_fails_closed() {
+	$if vmeta ? {
+		prefs := &pref.Preferences{ is_meta: true }
+		mut p := parser.Parser.new(prefs)
+		mut a := p.parse_text('meta_pipeline.v', '
+fn unchecked(value int) int {
+	\$if value is int { return \$comptime(42) }
+	\$else { return \$comptime(panic("must not guess")) }
+}
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		mut tc := types.TypeChecker.new(a)
+		tc.collect(a)
+		errors := prepare_deferred_meta_expressions(mut a, prefs, &tc)
+		assert errors.len == 1, errors.str()
+		assert errors[0].msg.contains('unresolved compile-time condition')
+		assert a.nodes.filter(it.value == '__v3_comptime_value').len == 0
 	}
 }
 

@@ -51,6 +51,14 @@ fn main() {
 `meta_reference_test.v` checks this example with and without the flag. See
 [`doc/meta.md`](../../../../../doc/meta.md) for supported values and evaluation limits.
 
+Layout queries require a concrete target. Meta evaluation rejects empty aggregate layouts,
+including aggregates containing empty fields, because their size depends on the target C compiler.
+It also rejects layout queries for portable C output (`-os cross`).
+`meta_reference_test.v` checks both rejected forms.
+
+Do not combine `-meta` with `-check-overflow`; the compiler rejects this combination, including when
+the option comes from `VFLAGS`. `meta_reference_test.v` verifies these option errors.
+
 ## Built-in `$if` conditions
 
 `windows`, `linux`, `macos`, `freebsd`, `openbsd`, `netbsd`, `dragonfly`, `android`,

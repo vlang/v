@@ -409,6 +409,10 @@ pub const node_flag_retained_reference = u8(8)
 // node_flag_mut_builtin_pointer_param marks a source `mut p voidptr`/`byteptr`/`charptr`
 // parameter before the parser folds its mutable caller slot into the type text.
 pub const node_flag_mut_builtin_pointer_param = u8(16)
+// node_flag_meta_materialized_struct marks a compiler-created struct value whose
+// type and fields came from evaluation. Its source span identifies the request,
+// not a written constructor. The bit is shared with the parameter-only flag above.
+pub const node_flag_meta_materialized_struct = u8(16)
 // node_flag_literal_interpolation_text marks a string literal whose source token
 // contained `${...}` as literal text (for example, `\${name}` or a raw string).
 pub const node_flag_literal_interpolation_text = u8(32)

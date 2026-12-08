@@ -8148,6 +8148,11 @@ fn (tc &TypeChecker) interface_pointer_source_root_is_local(id flat.NodeId) bool
 }
 
 fn (mut tc TypeChecker) check_comptime_if(id flat.NodeId, node flat.Node) {
+	$if vmeta ? {
+		// A later check may invalidate an earlier choice. Keep an unresolved
+		// entry too, so parallel workers propagate that change to the master.
+		tc.meta_comptime_branches[int(id)] = -1
+	}
 	metadata := node.generic_params()
 	if metadata.len > 0 && metadata[0] == '__v3_comptime_match' {
 		if tc.check_comptime_match_diagnostics(id, node) {
@@ -8171,6 +8176,11 @@ fn (mut tc TypeChecker) check_comptime_if(id flat.NodeId, node flat.Node) {
 		return
 	}
 	branch_index := if take_then { 0 } else { 1 }
+	$if vmeta ? {
+		// Capture the choice while the surrounding scope, generic bindings,
+		// and smartcasts are still available. Deferred evaluation reuses it.
+		tc.meta_comptime_branches[int(id)] = branch_index
+	}
 	if tc.cross_target_prefs != unsafe { nil } && comptime_cond_has_target_flag(node.value) {
 		for i in 0 .. node.children_count {
 			if i != branch_index {

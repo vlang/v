@@ -89,6 +89,8 @@ fn test_comptime_reports_constant_dependency_error_and_cycle() {
 	for source in [
 		'fn fail() int { panic("dependency failed") }\nconst dependency = fail()\nconst answer = dependency',
 		'const first = second\nconst second = first\nconst answer = first',
+		'const first = second + 1\nconst second = first + 1\nconst answer = first',
+		'fn identity[T](value T) T { return value }\nconst first = identity(second)\nconst second = identity(first)\nconst answer = first',
 	] {
 		comptime_value(source, 0) or {
 			assert err.msg().contains('dependency failed') || err.msg().contains('cyclic compile-time constant dependency'), err.msg()
@@ -238,7 +240,7 @@ fn test_comptime_preserves_integer_precision_and_prefix_width() {
 		'const answer = i64(9007199254740993) > i64(9007199254740992)',
 		'const answer = i64(9007199254740992) < i64(9007199254740993)',
 		'const answer = i64(-9007199254740993) < i64(-9007199254740992)',
-		'const answer = (~u8(1)) == u8(254)',
+		'const answer = u8(~u8(1)) == u8(254)',
 		'const answer = (~u32(0)) == u32(0xffffffff)',
 		'const answer = {"a": 1, "b": 2} == {"b": 2, "a": 1}',
 	] {
@@ -307,4 +309,118 @@ fn test_comptime_runtime_type_queries_do_not_read_runtime_values() {
 		checked++
 	}
 	assert checked == 3
+}
+
+fn test_comptime_unsigned_constant_and_unary_types_survive_early_inference() {
+	for source in [
+		'const high = u64(0x8000000000000000)\nconst answer = high > 1',
+		'const high = u64(0x8000000000000000)\nconst copied = high\nconst answer = copied > 1',
+		'fn identity[T](value T) T { return value }\nconst high = identity(u64(0x8000000000000000))\nconst answer = high > 1',
+		'const answer = (~u64(0)) > 1',
+	] {
+		assert comptime_value(source, 0)! == Value(true), source
+	}
+	for source, expected in {
+		'const high = u64(0x8000000000000000)\nconst answer = high / 2': i64(4611686018427387904)
+		'const answer = (~u64(0)) / 3':                                  i64(6148914691236517205)
+		'const high = ~u64(0)\nconst answer = high / 3':                 i64(6148914691236517205)
+	} {
+		assert comptime_value(source, 0)! == Value(expected), source
+	}
+}
+
+fn test_comptime_enum_type_groups_preserve_enum_identity() {
+	for source, expected in {
+		'enum Kind { first second }\nfn classify[T](value T) int { $if T is $enum { return 1 } $else { return 0 } }\nconst answer = classify[Kind](Kind.first)':                            i64(1)
+		'enum Kind { first second }\ntype Alias = Kind\nfn classify[T](value T) int { $if T is $enum { return 1 } $else { return 0 } }\nconst answer = classify[Alias](Alias(Kind.first))': i64(1)
+		'enum Kind { first second }\nfn classify[T](value T) int { $if T is $int { return 1 } $else { return 0 } }\nconst answer = classify[Kind](Kind.first)':                             i64(0)
+		'fn classify[T](value T) int { $if T is $enum { return 1 } $else { return 0 } }\nconst answer = classify[u8](u8(1))':                                                               i64(0)
+	} {
+		assert comptime_value(source, 0)! == Value(expected), source
+	}
+}
+
+fn test_comptime_narrow_integer_arithmetic_preserves_promoted_intermediates() {
+	for source, expected in {
+		'fn sum(a u8, b u8) int { return int(a + b) }\nconst answer = sum(250, 10)':                                                       i64(260)
+		'fn sum(a u8, b u8) int { return int((a + b) / u8(2)) }\nconst answer = sum(250, 10)':                                             i64(2)
+		'fn product(a u16, b u16) int { return int(a * b) }\nconst answer = product(300, 300)':                                            i64(90000)
+		'fn sum(a i8, b i8) int { return int(a + b) }\nconst answer = sum(120, 10)':                                                       i64(130)
+		'fn sum(a u8, b u8) int { narrowed := a + b; return int(narrowed) }\nconst answer = sum(250, 10)':                                 i64(4)
+		'fn sum(a u8, b u8) u8 { return a + b }\nconst answer = sum(250, 10)':                                                             i64(4)
+		'fn identity(value u8) int { return int(value) }\nfn sum(a u8, b u8) int { return identity(a + b) }\nconst answer = sum(250, 10)': i64(4)
+		'fn sum(a u8, b u8) int { mut narrowed := a; narrowed += b; return int(narrowed) }\nconst answer = sum(250, 10)':                  i64(4)
+		'const narrowed = u8(250) + u8(10)\nconst answer = int(narrowed)':                                                                 i64(4)
+		'fn invert(value u8) int { return int(~value) }\nconst answer = invert(1)':                                                        i64(-2)
+		'fn negate(value u8) int { return int(-value) }\nconst answer = negate(1)':                                                        i64(-1)
+		'fn invert(value u8) u8 { return ~value }\nconst answer = invert(1)':                                                              i64(254)
+	} {
+		assert comptime_value(source, 0)! == Value(expected), source
+	}
+	assert comptime_value('fn equal(a u8, b u8) bool { return (a + b) == u8(4) }\nconst answer = equal(250, 10)', 0)! == Value(true)
+	assert comptime_value('fn equal(value u8) bool { return (~value) == u8(254) }\nconst answer = equal(1)', 0)! == Value(false)
+	assert comptime_value('const answer = (u8(250) + u8(10)).str()', 0)! == Value('4')
+}
+
+fn test_comptime_rejects_compiler_dependent_empty_aggregate_layout() {
+	for source in [
+		'struct Empty {}\nconst answer = sizeof(Empty)',
+		'struct Empty {}\nstruct Container { empty Empty; number u8 }\nconst answer = sizeof(Container)',
+		'struct Empty {}\nconst answer = sizeof([2]Empty)',
+	] {
+		comptime_value(source, 0) or {
+			assert err.msg().contains('empty aggregate layout depends on the target C compiler'), err.msg()
+			continue
+		}
+		assert false, 'compiler-dependent layout was accepted: ${source}'
+	}
+}
+
+fn test_comptime_mixed_width_integer_arithmetic_uses_checker_promotion() {
+	for source in [
+		'fn add(a u32, b u64) u64 { return a + b }\nconst answer = add(1, 0x100000000)',
+		'fn add(a u64, b u32) u64 { return a + b }\nconst answer = add(0x100000000, 1)',
+	] {
+		assert comptime_value(source, 0)! == Value(i64(4294967297)), source
+	}
+}
+
+fn test_comptime_mixed_sign_comparisons_preserve_each_operands_range() {
+	for source, expected in {
+		'fn compare(a i64, b u64) bool { return a < b }\nconst answer = compare(0, 0xffffffffffffffff)':   true
+		'fn compare(a u64, b i64) bool { return a > b }\nconst answer = compare(0, -1)':                   true
+		'fn compare(a i64, b u64) bool { return a == b }\nconst answer = compare(-1, 0xffffffffffffffff)': false
+	} {
+		assert comptime_value(source, 0)! == Value(expected), source
+	}
+}
+
+fn test_comptime_shifts_convert_the_left_operand_and_guard_the_count() {
+	for source, expected in {
+		'fn shift(a i8, b i8) int { return int((a + b) >> 1) }\nconst answer = shift(120, 10)': i64(-63)
+		'fn shift(a i8) int { return int((-a) >> 1) }\nconst answer = shift(-128)':             i64(-64)
+		'fn shift(a i8) int { return int(a >>> 0) }\nconst answer = shift(-1)':                 i64(255)
+		'fn shift(a u8, count int) u8 { return a << count }\nconst answer = shift(1, 8)':       i64(0)
+		'fn shift(a u8, count int) u8 { return a << count }\nconst answer = shift(1, -1)':      i64(0)
+	} {
+		assert comptime_value(source, 0)! == Value(expected), source
+	}
+}
+
+fn test_comptime_rejects_target_layout_in_portable_c_output() {
+	mut e := create()
+	e.prefs.output_cross_c = true
+	mut p := parser.Parser.new(&e.prefs)
+	a := p.parse_text('comptime_test.v', 'const answer = sizeof(voidptr)')
+	e.prepare_comptime(a)!
+	for node in a.nodes {
+		if node.kind == .const_field && node.value == 'answer' {
+			e.evaluate_comptime(a.child(&node, 0), 'main', 'comptime_test.v', 0) or {
+				assert err.msg().contains('target layout is not fixed for portable C output'), err.msg()
+				return
+			}
+			assert false, 'portable output cannot assume a fixed target layout'
+		}
+	}
+	assert false, 'missing answer constant'
 }

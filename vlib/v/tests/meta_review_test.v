@@ -1,0 +1,108 @@
+import os
+import v.cmdexec
+import v.tempname
+
+struct MetaReviewFixture {
+	root   string
+	source string
+	output string
+}
+
+fn new_meta_review_fixture(name string) !MetaReviewFixture {
+	root := os.join_path(os.vtmp_dir(), 'meta_review_${name}_${tempname.unique_token()}')
+	os.mkdir_all(root)!
+	source := os.join_path(root, 'main.v')
+	os.cp(os.join_path(@DIR, 'testdata', 'meta_review', '${name}.vv'), source)!
+	if name.starts_with('struct_') {
+		os.mkdir_all(os.join_path(root, 'sample'))!
+		os.cp(os.join_path(@DIR, 'testdata', 'meta_review', 'sample.vv'),
+			os.join_path(root, 'sample', 'sample.v'))!
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'meta_review_fixture' }")!
+	}
+	return MetaReviewFixture{
+		root:   root
+		source: source
+		output: os.join_path(root, 'program')
+	}
+}
+
+fn meta_review_build(fixture MetaReviewFixture, c_only bool) os.Result {
+	output := if c_only { fixture.output + '.c' } else { fixture.output }
+	return cmdexec.run_with_timeout(@VEXE, ['-meta', '-nocache', '-b', 'c', '-o', output,
+		fixture.source], 180_000)
+}
+
+fn meta_review_expect_run(name string, expected string) {
+	fixture := new_meta_review_fixture(name) or { panic(err) }
+	defer {
+		os.rmdir_all(fixture.root) or {}
+	}
+	build := meta_review_build(fixture, false)
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run_with_timeout(fixture.output, [], 30_000)
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == expected, run.output
+}
+
+fn meta_review_expect_failure(name string, message string) {
+	fixture := new_meta_review_fixture(name) or { panic(err) }
+	defer {
+		os.rmdir_all(fixture.root) or {}
+	}
+	result := meta_review_build(fixture, true)
+	assert result.exit_code != 0, '${name} unexpectedly compiled'
+	assert result.output.to_lower().contains(message), result.output
+	assert !result.output.contains('timed out'), result.output
+	source := os.read_file(fixture.source) or { panic(err) }
+	for i, line in source.split_into_lines() {
+		if line.contains('// meta-error') {
+			assert result.output.contains('main.v:${i + 1}:'), result.output
+			return
+		}
+	}
+	assert false, 'fixture has no expected error position: ${fixture.source}'
+}
+
+fn test_meta_preserves_unsigned_constant_and_unary_operand_types() {
+	meta_review_expect_run('unsigned', 'unsigned meta values ok')
+}
+
+fn test_meta_custom_errors_follow_runtime_result_control_flow() {
+	meta_review_expect_run('custom_error', 'custom meta errors ok')
+}
+
+fn test_meta_rejects_implicit_array_and_select_runtime_bindings() {
+	for name in ['any_runtime', 'all_runtime', 'count_runtime', 'select_runtime'] {
+		meta_review_expect_failure(name, 'runtime binding')
+	}
+}
+
+fn test_meta_implicit_binding_types_do_not_capture_custom_method_arguments() {
+	meta_review_expect_run('bindings_static', 'static meta bindings ok')
+}
+
+fn test_meta_deferred_branches_use_parameter_local_and_generic_types() {
+	meta_review_expect_run('branches', 'lexical meta branches ok')
+}
+
+fn test_meta_imported_struct_results_keep_synthesized_provenance() {
+	meta_review_expect_run('struct_values', 'imported meta structs ok')
+	meta_review_expect_run('struct_alias', 'aliased meta structs ok')
+	meta_review_expect_failure('struct_private_access', 'private field')
+	meta_review_expect_failure('struct_noinit_access', 'noinit')
+}
+
+fn test_meta_type_groups_preserve_enum_identity() {
+	meta_review_expect_run('enum_groups', 'enum meta groups ok')
+}
+
+fn test_meta_intermediate_integer_arithmetic_matches_runtime() {
+	meta_review_expect_run('integer_intermediates', 'intermediate meta integers ok')
+}
+
+fn test_meta_layout_rejects_empty_aggregates_instead_of_guessing() {
+	meta_review_expect_run('layout_supported', 'supported meta layout ok')
+	for name in ['empty_layout', 'nested_empty_layout', 'array_empty_layout'] {
+		meta_review_expect_failure(name, 'empty aggregate layout depends on the target c compiler')
+	}
+}

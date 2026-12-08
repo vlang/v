@@ -1,0 +1,62 @@
+module main
+
+struct ProbeError {}
+
+fn (e ProbeError) msg() string {
+	return 'probe failed'
+}
+
+fn (e ProbeError) code() int {
+	return 7
+}
+
+fn fail() !int {
+	return ProbeError{}
+}
+
+fn propagate() !int {
+	return fail()!
+}
+
+fn interface_error() IError {
+	return ProbeError{}
+}
+
+fn fail_interface() !int {
+	return interface_error()
+}
+
+fn probe_recover() int {
+	fail() or { return 1 }
+	return 2
+}
+
+fn probe_propagated() int {
+	propagate() or { return err.code() + err.msg().len }
+	return -1
+}
+
+fn probe_interface() string {
+	fail_interface() or { return err.msg() }
+	return 'unexpected success'
+}
+
+fn success() !int {
+	return 9
+}
+
+const folded = $comptime(probe_recover())
+const propagated = $comptime(probe_propagated())
+const interface_message = $comptime(probe_interface())
+const successful = $comptime(success() or { -1 })
+
+fn main() {
+	assert folded == 1
+	assert folded == probe_recover()
+	assert propagated == 19
+	assert propagated == probe_propagated()
+	assert interface_message == 'probe failed'
+	assert interface_message == probe_interface()
+	assert successful == 9
+	println('custom meta errors ok')
+}

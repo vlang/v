@@ -155,7 +155,12 @@ fn literal(mut a flat.FlatAst, value eval.Value, expected u32, pos token.Pos, de
 				id := literal(mut a, field, field_type, pos, depth + 1)!
 				children << add_children_node(mut a, .field_init, name, 0, [id], pos)
 			}
-			return add_children_node(mut a, .struct_init, flat.source_type_name(value.type_name), value.type_name, children, pos)
+			id := add_children_node(mut a, .struct_init, flat.source_type_name(value.type_name), value.type_name, children, pos)
+			// This is the value returned by the checked source expression, not an
+			// additional constructor written by its caller. Retain the request's
+			// position for diagnostics without reinterpreting it as type spelling.
+			a.nodes[int(id)].flags |= flat.node_flag_meta_materialized_struct
+			return id
 		}
 		eval.SumValue {
 			id := literal(mut a, *value.payload, value.variant_name, pos, depth + 1)!

@@ -1,0 +1,51 @@
+module sample
+
+pub struct Data {
+pub:
+	value int
+}
+
+pub fn make() Data {
+	return Data{value: 42}
+}
+
+pub struct PrivateData {
+	value int
+}
+
+pub fn make_private() PrivateData {
+	return PrivateData{value: 43}
+}
+
+pub fn (data PrivateData) read() int {
+	return data.value
+}
+
+@[noinit]
+pub struct GuardedData {
+pub:
+	value int
+}
+
+pub fn make_guarded() GuardedData {
+	return GuardedData{value: 44}
+}
+
+pub struct Bundle {
+pub:
+	first Data
+	hidden PrivateData
+	guarded GuardedData
+	items []Data
+	table map[string]PrivateData
+}
+
+pub fn make_bundle() Bundle {
+	return Bundle{
+		first: make()
+		hidden: make_private()
+		guarded: make_guarded()
+		items: [make()]
+		table: {'hidden': make_private()}
+	}
+}
