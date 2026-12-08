@@ -25,6 +25,10 @@ pub:
 	state         string
 }
 
+// get_token exchanges an authorization `code` for a token by posting to
+// `token_url` with the client credentials and redirect URI from the context.
+// It returns the response body (usually JSON containing the access token), or
+// an empty string when the request fails.
 pub fn (ctx &Context) get_token(code string) string {
 	oauth_request := Request{
 		client_id:     ctx.client_id
