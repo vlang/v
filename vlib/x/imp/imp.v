@@ -117,27 +117,29 @@ mut:
 // new returns an empty build context.
 pub fn new() Context {
 	return Context{
-		tool_key: tool_identity()
+		tool_key: tool_identity(os.executable())
 	}
 }
 
-// tool_identity returns a digest of the running build program. Rebuilding the
+// tool_identity returns a digest of the build program at `exe`. Rebuilding the
 // script or upgrading the compiler changes it, so that a flow cannot be skipped
 // on the strength of its inputs alone when the program that produces the
-// output has changed. The executable's resolved path, size and modification
-// time stand in for its contents: they change whenever it is rebuilt, and
-// reading a whole executable on every run would be wasteful. The invoked name
-// is not enough: a tool found through PATH does not exist in the project
-// directory, so its size and mtime would be silently lost.
-fn tool_identity() string {
-	exe := os.executable()
+// output has changed. The invoked name is not enough: a tool found through
+// PATH does not exist in the project directory, so callers pass the resolved
+// executable. Size and whole-second mtime are not enough either: a rebuild can
+// replace an executable with different contents at the same path in the same
+// second, so the identity hashes the contents themselves. A missing or
+// unreadable executable gets an unstable identity, making every later run miss
+// the cache rather than trust a stale one.
+fn tool_identity(exe string) string {
 	if exe == '' || !os.exists(exe) {
-		// Without a stable identity no later run may trust an older cache.
 		return 'unstable ${time.now().unix_nano()}'
 	}
-	size := os.file_size(exe)
-	mtime := os.file_last_mod_unix(exe)
-	return hash.sum64_string('${@VHASH}\n${exe}\n${size}\n${mtime}', 0).hex_full()
+	content := os.read_file(exe) or {
+		return 'unstable ${time.now().unix_nano()}'
+	}
+	content_hash := hash.sum64_string(content, 0).hex_full()
+	return hash.sum64_string('${@VHASH}\n${exe}\n${content_hash}', 0).hex_full()
 }
 
 // identity returns the part of a flow's cache key that comes from the build

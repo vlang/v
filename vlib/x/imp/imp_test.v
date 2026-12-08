@@ -360,7 +360,7 @@ fn test_tool_found_through_path_is_recompiled() {
 	assert res.exit_code == 0, res.output
 	os.chdir(os.join_path(root, 'proj'))!
 	old_path := os.getenv('PATH')
-	os.setenv('PATH', os.join_path(root, 'bin') + os.path_separator + old_path, true)
+	os.setenv('PATH', os.join_path(root, 'bin') + os.path_delimiter + old_path, true)
 	defer {
 		os.setenv('PATH', old_path, true)
 	}
@@ -376,6 +376,27 @@ fn test_tool_found_through_path_is_recompiled() {
 	assert res.exit_code == 0, res.output
 	assert run() == '>> build'
 	assert contents('out') == second
+}
+
+// test_tool_identity_distinguishes_same_size_same_second_files checks that
+// replacing a build program with another executable of the same size within
+// one whole second changes its identity. Size and second-resolution mtime are
+// equal here, so coarse metadata cannot invalidate a stale flow.
+fn test_tool_identity_distinguishes_same_size_same_second_files() {
+	root := sandbox('tool_identity_collision')
+	exe := os.join_path(root, 'builder.bin')
+	stamp := int(time.now().unix() - 100)
+	os.write_file(exe, 'A'.repeat(4096))!
+	os.utime(exe, stamp, stamp)!
+	first := tool_identity(exe)
+	assert first == tool_identity(exe)
+	// A rebuild replaces the same executable at the same path, with the same
+	// size and the same whole-second mtime, but different contents.
+	os.write_file(exe, 'B'.repeat(4096))!
+	os.utime(exe, stamp, stamp)!
+	assert os.file_size(exe) == 4096
+	assert os.file_last_mod_unix(exe) == stamp
+	assert first != tool_identity(exe), 'same-size/same-second replacement kept its identity'
 }
 
 // test_walks_do_not_follow_links checks that a link loop in an input directory
