@@ -3997,11 +3997,16 @@ fn v3_parallel_c_declaration_header(prefix string, vroot string) (string, bool) 
 		if argument := v3_include_directive_argument(line) {
 			// These compiler-owned interfaces have no mutable static storage.
 			// Their contracts are explicit; their bodies are never inspected here.
-			guard := '"' + c_include_path(os.join_path(vroot, 'vlib', 'builtin', 'track_heap_checks.h')) + '"'
-			poll_interface := '"' + c_include_path(os.join_path(vroot, 'vlib', 'os', 'fd_poll.h')) + '"'
+			owned_headers := [
+				os.join_path(vroot, 'vlib', 'builtin', 'track_heap_checks.h'),
+				os.join_path(vroot, 'vlib', 'builtin', 'track_heap_decls.h'),
+				os.join_path(vroot, 'vlib', 'builtin', 'alloc_fastpaths.h'),
+				os.join_path(vroot, 'vlib', 'os', 'fd_poll.h'),
+			]
 			// A Windows path can name them with `\` as well (`D:\v\vlib\os/fd_poll.h`).
 			normalized := argument.replace('\\', '/')
-			if !argument.starts_with('<') && normalized != guard && normalized != poll_interface {
+			if !argument.starts_with('<')
+				&& !owned_headers.any(normalized == '"' + c_include_path(it) + '"') {
 				safe = false
 			}
 		}
