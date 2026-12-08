@@ -402,7 +402,7 @@ fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 	assert vet.tool_units([paths[1], paths[3]]) == [paths[1], paths[3]]
 	assert vet.tool_batch_argv(paths[1], [batch_paths[0]]) == [@VEXE, '-skip-running', 'vet',
 		'-enable-globals', '-d', 'replacement', batch_paths[0]]
-	assert paths[0] !in vet.vet_batch_options
+	assert paths[0] !in vet.vet_batch_files
 
 	mut fmt := TestSession{
 		vargs: '-silent fmt -inprocess -verify'
@@ -415,6 +415,36 @@ fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 	assert !TestSession{
 		vargs: 'fmt -w'
 	}.can_batch_tool_runs()
+}
+
+fn test_vet_batch_uses_the_resolved_target_that_supplied_its_flags() ! {
+	$if !windows {
+		root := batch_test_root('vet-path')!
+		defer {
+			os.rmdir_all(root) or {}
+		}
+		first := os.join_path(root, 'global_first.v')
+		other := os.join_path(root, 'other.v')
+		link := os.join_path(root, 'entry.v')
+		os.write_file(first, 'module main\n// vtest vflags: -W\n')!
+		os.write_file(other, 'module main\n')!
+		os.symlink(first, link)!
+		mut vet := TestSession{
+			vexe:  @VEXE
+			vargs: '-silent vet'
+		}
+		assert vet.tool_units([link, first]) == ['${link}\n${first}']
+		os.rm(link)!
+		os.symlink(other, link)!
+		assert os.real_path(link) == os.real_path(other)
+		paths := vet.tool_batch_paths([link, first])
+		resolved_first := os.real_path(first)
+		assert paths == [resolved_first, resolved_first]
+		assert vet.tool_batch_argv(link, paths) == [@VEXE, '-skip-running', 'vet', '-enable-globals',
+			'-W', ...paths]
+		assert vet.tool_units([link]) == [link]
+		assert vet.tool_batch_paths([link]) == [os.real_path(other)]
+	}
 }
 
 fn test_vet_batch_failure_keeps_individual_flags() ! {
