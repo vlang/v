@@ -114,7 +114,10 @@ fn check_collision_growth() {
 fn main() {
 	args := arguments()
 	if args.len > 1 {
-		check_delete_recovery(args[1])
+		match args[1] {
+			'persistent' { check_persistent_denial() }
+			else { check_delete_recovery(args[1]) }
+		}
 		return
 	}
 	mut keys := []string{}

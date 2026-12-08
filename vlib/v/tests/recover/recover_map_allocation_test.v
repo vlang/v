@@ -15,8 +15,8 @@ fn test_map_remains_usable_when_an_allocation_panics() ! {
 	}
 	compile := os.exec([@VEXE, ...flags, '-o', bin, source])
 	assert compile.exit_code == 0, compile.output
-	// Run the allocation case and each deletion case with a fresh allocator.
-	for args in [([]string{}), ['first-hole'], ['compact']] {
+	// Run each case with a fresh allocator.
+	for args in [([]string{}), ['first-hole'], ['compact'], ['persistent']] {
 		run := os.exec([bin, ...args])
 		assert run.exit_code == 0, '${args}: ${run.output}'
 	}
