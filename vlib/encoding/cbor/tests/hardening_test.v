@@ -156,7 +156,17 @@ fn test_unpack_raw_rejects_simple_below_32() {
 // "should be unique"; deny_duplicate_keys turns that into a hard error.
 // ---------------------------------------------------------------------
 
-const duplicate_uint_keys = [u8(0xa2), 0x01, 0x01, 0x01, 0x02]
+const duplicate_uint_keys_data = [u8(0xa2), 0x01, 0x01, 0x01, 0x02]!
+const indefinite_duplicate_uint_keys_data = [u8(0xbf), 0x01, 0x01, 0x01, 0x02, 0xff]!
+const duplicate_nan_keys_data = [u8(0xbf), 0xf9, 0x7e, 0x00, 0x01, 0xf9, 0x7e, 0x00, 0x02, 0xff]!
+const mixed_float_width_keys_data = [u8(0xbf), 0xf9, 0x3c, 0x00, 0x01, 0xfa, 0x3f, 0x80, 0x00,
+	0x00, 0x02, 0xff]!
+
+// The decoder only reads these views of static byte arrays.
+const duplicate_uint_keys = unsafe { (&duplicate_uint_keys_data[0]).vbytes(duplicate_uint_keys_data.len) }
+const indefinite_duplicate_uint_keys_wire = unsafe { (&indefinite_duplicate_uint_keys_data[0]).vbytes(indefinite_duplicate_uint_keys_data.len) }
+const duplicate_nan_keys_wire = unsafe { (&duplicate_nan_keys_data[0]).vbytes(duplicate_nan_keys_data.len) }
+const mixed_float_width_keys_wire = unsafe { (&mixed_float_width_keys_data[0]).vbytes(mixed_float_width_keys_data.len) }
 
 fn test_value_decode_rejects_duplicate_keys_when_opted_in() {
 	// a2 01 01 01 02 = {1: 1, 1: 2} — duplicate uint key 1.
@@ -165,8 +175,6 @@ fn test_value_decode_rejects_duplicate_keys_when_opted_in() {
 		assert false, 'expected duplicate-key rejection on Value path'
 	}
 }
-
-const indefinite_duplicate_uint_keys_wire = [u8(0xbf), 0x01, 0x01, 0x01, 0x02, 0xff]
 
 fn test_value_decode_rejects_indef_map_duplicate_keys_when_opted_in() {
 	// bf 01 01 01 02 ff = indef map with key 1 twice.
@@ -186,8 +194,6 @@ fn test_value_decode_tolerates_duplicates_by_default() {
 	assert v is cbor.Map
 }
 
-const duplicate_nan_keys_wire = [u8(0xbf), 0xf9, 0x7e, 0x00, 0x01, 0xf9, 0x7e, 0x00, 0x02, 0xff]
-
 fn test_value_decode_detects_nan_keys_as_duplicate() {
 	// bf f9 7e00 01 f9 7e00 02 ff = {NaN: 1, NaN: 2}, both half qNaN.
 	// IEEE 754 says NaN != NaN, but RFC §5.6 dedup is over the encoded
@@ -196,9 +202,6 @@ fn test_value_decode_detects_nan_keys_as_duplicate() {
 		assert false, 'two NaN keys must be detected as duplicates'
 	}
 }
-
-const mixed_float_width_keys_wire = [u8(0xbf), 0xf9, 0x3c, 0x00, 0x01, 0xfa, 0x3f, 0x80, 0x00,
-	0x00, 0x02, 0xff]
 
 fn test_value_decode_keeps_distinct_float_widths_separate() {
 	// Same numeric value, different wire widths → distinct data items
@@ -374,10 +377,16 @@ fn test_pack_simple_rejects_assigned_range() {
 	p.pack_simple(255)!
 }
 
-const negative_i64_underflow_wire = [u8(0x3b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // negative magnitude=2^63
-const min_i64_wire = [u8(0x3b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
-const max_i64_wire = [u8(0x1b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
-const uint_above_i64_wire = [u8(0x1b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+const negative_i64_underflow_data = [u8(0x3b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]! // negative magnitude=2^63
+const min_i64_data = [u8(0x3b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const max_i64_data = [u8(0x1b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const uint_above_i64_data = [u8(0x1b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]!
+
+// The decoder only reads these views of static byte arrays.
+const negative_i64_underflow_wire = unsafe { (&negative_i64_underflow_data[0]).vbytes(negative_i64_underflow_data.len) }
+const min_i64_wire = unsafe { (&min_i64_data[0]).vbytes(min_i64_data.len) }
+const max_i64_wire = unsafe { (&max_i64_data[0]).vbytes(max_i64_data.len) }
+const uint_above_i64_wire = unsafe { (&uint_above_i64_data[0]).vbytes(uint_above_i64_data.len) }
 
 fn test_value_as_int_boundary() {
 	// CBOR negative ints encode `-1 - magnitude`, so magnitude exactly
@@ -475,7 +484,14 @@ fn test_time_whole_seconds_use_int_tag() {
 	}
 }
 
-const epoch_nan_wire = [u8(0xc1), 0xfb, 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]
+const epoch_nan_data = [u8(0xc1), 0xfb, 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]!
+const epoch_inf_data = [u8(0xc1), 0xfb, 0x7f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]! // +Inf
+const epoch_overflow_data = [u8(0xc1), 0xfb, 0x46, 0x29, 0x3e, 0x59, 0x39, 0xa0, 0x8c, 0xea]!
+
+// The decoder only reads these views of static byte arrays.
+const epoch_nan_wire = unsafe { (&epoch_nan_data[0]).vbytes(epoch_nan_data.len) }
+const epoch_inf_wire = unsafe { (&epoch_inf_data[0]).vbytes(epoch_inf_data.len) }
+const epoch_overflow_wire = unsafe { (&epoch_overflow_data[0]).vbytes(epoch_overflow_data.len) }
 
 fn test_time_decode_rejects_nan_in_tag1_float() {
 	// c1 fb 7ff8000000000001 = tag 1 + qNaN. Casting NaN to i64 is
@@ -486,15 +502,11 @@ fn test_time_decode_rejects_nan_in_tag1_float() {
 	}
 }
 
-const epoch_inf_wire = [u8(0xc1), 0xfb, 0x7f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // +Inf
-
 fn test_time_decode_rejects_inf_in_tag1_float() {
 	if _ := cbor.decode[time.Time](epoch_inf_wire, cbor.DecodeOpts{}) {
 		assert false, 'tag 1 +Inf must be rejected'
 	}
 }
-
-const epoch_overflow_wire = [u8(0xc1), 0xfb, 0x46, 0x29, 0x3e, 0x59, 0x39, 0xa0, 0x8c, 0xea]
 
 fn test_time_decode_rejects_overflow_in_tag1_float() {
 	// 1e30 — far beyond what i64 epoch seconds can hold; must error
@@ -784,7 +796,10 @@ fn test_self_describe_visible_via_unpacker() {
 // failure, matching the contract of the other typed reads.
 // ---------------------------------------------------------------------
 
-const truncated_uint_arg_wire = [u8(0x1b)]
+const truncated_uint_arg_data = [u8(0x1b)]!
+
+// The decoder only reads this view of the static byte array.
+const truncated_uint_arg_wire = unsafe { (&truncated_uint_arg_data[0]).vbytes(truncated_uint_arg_data.len) }
 
 fn test_unpack_uint_rollback_on_truncated_arg() {
 	// 0x1b = uint(8-byte arg), no trailing payload — read_arg fails.
