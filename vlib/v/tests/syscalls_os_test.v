@@ -215,9 +215,13 @@ fn assert_syscall_probes(root string, exe string) ! {
 	assert_syscall_probe([exe, '--probe', 'path', nested], 'true\n')
 	assert_syscall_probe([exe, '--probe', 'newline', probe_file], '3 ab 2 cd\n')
 	$if amd64 {
-		assert_syscall_probe([exe, '--probe', 'wait4'], 'true 3 true\n')
-		assert_syscall_probe([exe, '--probe', 'fork_execve'], 'reaped=true exit=7\nchild: 2\nexit2=3\n')
+		assert_process_probes(exe)
 	}
+}
+
+fn assert_process_probes(exe string) {
+	assert_syscall_probe([exe, '--probe', 'wait4'], 'true 3 true\n')
+	assert_syscall_probe([exe, '--probe', 'fork_execve'], 'reaped=true exit=7\nchild: 2\nexit2=3\n')
 }
 
 fn assert_syscall_probe(args []string, expected string) {
@@ -226,7 +230,18 @@ fn assert_syscall_probe(args []string, expected string) {
 	assert run.output == expected, '${args}: ${run.output}'
 }
 
-fn test_hosted_file_writes_respect_umask_and_preserve_existing_permissions() {
+const hosted_process_dispatch = "
+	if os.args[1] == '--probe' {
+		match os.args[2] {
+			'wait4' { check_wait4_rusage() }
+			'fork_execve' { check_fork_execve() }
+			else { panic('unexpected process case') }
+		}
+		return
+	}
+"
+
+fn test_hosted_file_permissions_and_process_calls() {
 	$if !linux {
 		return
 	}
@@ -236,12 +251,16 @@ fn test_hosted_file_writes_respect_umask_and_preserve_existing_permissions() {
 	root := os.join_path(os.vtmp_dir(), 'syscall_file_permissions_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	// The MemorySanitizer lane uses no GC for both hosted fixtures.
+	share_build := $if amd64 { os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' } $else { false }
+	process_source := if share_build { linux_process_probes.to_string() } else { '' }
+	process_dispatch := if share_build { hosted_process_dispatch } else { '' }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, "import os
 
-${file_permission_probes.writer_source}
+${file_permission_probes.writer_source}${process_source}
 fn main() {
-	write_files(os.args[1], os.args[2..])!
+${process_dispatch}	write_files(os.args[1], os.args[2..])!
 }
 ")!
 
@@ -250,6 +269,22 @@ fn main() {
 		'-o', exe, source])
 	assert build.exit_code == 0, build.output
 	file_permission_probes.check(root, [exe], 'hosted')!
+	$if amd64 {
+		mut process_exe := exe
+		if !share_build {
+			// Exercise the default collector as well in regular builds.
+			process_main := os.join_path(root, 'process.v')
+			os.write_file(process_main, "import os
+${linux_process_probes.to_string()}
+fn main() {
+${hosted_process_dispatch}}
+")!
+			process_exe = os.join_path(root, 'hosted_process')
+			process_build := os.exec([vexe, '-nocache', '-o', process_exe, process_main])
+			assert process_build.exit_code == 0, process_build.output
+		}
+		assert_process_probes(process_exe)
+	}
 }
 
 // test_syscalls_is_rejected_where_it_is_not_supported checks the combinations that
