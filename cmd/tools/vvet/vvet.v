@@ -29,6 +29,7 @@ mut:
 	string_vars    map[string]bool
 	a              &flat.FlatAst = unsafe { nil }
 	source         string
+	prefs          ?&pref.Preferences
 }
 
 struct Options {
@@ -122,14 +123,18 @@ fn main() {
 // vet_file vets the file read from `path`.
 fn (mut vt Vet) vet_file(path string) {
 	vt.file = path
-	mut prefs := pref.new_preferences()
-	prefs.is_fmt = true
-	// Keep every `$if` branch, like vfmt does, so that the vetted AST matches the
-	// source on every host. Otherwise the parser drops the branches for other
-	// platforms, and the lines of their multi-line strings are vetted as code.
-	prefs.preserve_comptime_conditionals = true
 	vt.vprintln("vetting file '${path}'...")
 	vt.source = os.read_file(path) or { return }
+	prefs := vt.prefs or {
+		mut defaults := pref.new_preferences()
+		defaults.is_fmt = true
+		// Keep every `$if` branch, like vfmt does, so that the vetted AST matches the
+		// source on every host. Otherwise the parser drops the branches for other
+		// platforms, and the lines of their multi-line strings are vetted as code.
+		defaults.preserve_comptime_conditionals = true
+		vt.prefs = defaults
+		defaults
+	}
 	mut p := parser.Parser.new(prefs)
 	p.preload_source(path, vt.source)
 	vt.a = p.parse_file(path)
