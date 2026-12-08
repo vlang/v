@@ -1,0 +1,50 @@
+# Read barriers for the V-native race detector
+
+Follow-up to #33388 and part of #33387. The runtime and the write hooks are in
+#33388; this document tracks the remaining read instrumentation.
+
+## Current state
+
+- Writes: the C backend emits `vrace_write` for assignments with an
+  addressable target, and `_ = expr` blank reads emit `vrace_readrange`.
+- Reads: ordinary expression reads are not instrumented, so a race between a
+  read and a concurrent write is only reported if some other access to the
+  same address happens to be hooked.
+
+## Design
+
+1. Emit `vrace_readrange(&(expr), sizeof(expr))` for addressable read
+   expressions. Reuse the conservative lvalue check
+   (`vrace_read_is_lvalue` in `vlib/v/gen/c/line_directives.v`).
+2. Skip generated temporaries and non-lvalue expressions. A missed read is a
+   false negative; taking the address of a temporary does not compile.
+3. Avoid double evaluation: take the address once, as the blank-read hook
+   does, and never re-emit an expression with side effects.
+4. Keep the hooks out of the detector's own functions (`vrace_*`), or the
+   detector instruments itself.
+
+## Known blockers
+
+- The shadow table is direct-mapped, so two live addresses 32 KiB apart evict
+  each other, and a test can miss a race that is really there. A test oracle
+  that asserts a report on a known address is needed before adding more hooks.
+- Only 64 thread slots exist, with no reclamation. A larger fixed clock array
+  makes V emit a multi-megabyte stack temporary during global initialisation,
+  which overflows the stack; that codegen problem must be fixed first.
+- Each hook takes one global spinlock and runs O(threads) clock loops. Ranges
+  should be coalesced before this is enabled for whole programs.
+
+## Test oracle
+
+- Deterministic ordering without happens-before: spin on a plain read of the
+  value (plain reads are not instrumented) with a bounded timeout.
+- Assert the report count increases exactly across the access under test, and
+  that the reported address is the one under test.
+- Assert silence after a modelled handoff (`vrace_release`/`vrace_acquire`).
+
+## Remaining phases
+
+- Read hooks for the C backend.
+- Equivalent hooks for the native and WASM backends.
+- Reclaimable thread slots and a better shadow table.
+- Then the #33387 phase 4 switch of `-race` to this runtime.
