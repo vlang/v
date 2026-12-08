@@ -26,13 +26,13 @@ require the contracts. Mixed suites wait for the bootstraps of their platforms; 
 jobs never build V. Every bootstrap producer runs `test-cleancode`
 and `test-fmt` before uploading its optimized compiler.
 
-Linux, portability, and the MemorySanitizer compiler suite each run one commit
-at a time and retain up to 100 pending runs. GitHub Actions cancels new arrivals
-if a queue fills. The MemorySanitizer compiler suite runs within the portability
-workflow and has its own queue, so a queued macOS or Windows worker can delay
-portability while Linux and MemorySanitizer continue on later commits. Within
-the portability run, a failed bootstrap group fails the run and the suites that
-depend on that group. Other groups can finish their tests.
+Linux, portability, and the MemorySanitizer compiler suite each keep one active
+run and the latest pending push. A new push replaces an older pending push while
+the active run finishes. The MemorySanitizer compiler suite runs within the
+portability workflow and has its own queue, so a queued macOS or Windows worker
+can delay portability while Linux and MemorySanitizer continue on later commits.
+Within the portability run, a failed bootstrap group fails the run and the suites
+that depend on that group. Other groups can finish their tests.
 
 The MemorySanitizer compiler suite runs one test shard per job across two jobs.
 Each job keeps a single queue of test batches and continues testing if a batch fails.
