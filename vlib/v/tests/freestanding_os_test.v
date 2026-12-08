@@ -128,7 +128,8 @@ fn test_freestanding_os_program_runs_without_libc() {
 			compilers << cc
 		}
 	}
-	$if (linux || macos) && amd64 {
+	// freestanding_tls_test.v covers the TinyCC rejection on Linux.
+	$if macos && amd64 {
 		if os.is_file(os.join_path(os.dir(vexe), 'thirdparty', 'tcc', 'tcc.exe')) {
 			rejected := os.exec([vexe, '-nocache', '-freestanding', '-cc', 'tcc', '-o',
 				os.join_path(root, 'main_tcc'), source])

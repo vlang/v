@@ -86,7 +86,7 @@ fn test_linux_freestanding_tls_initialization_clone_and_invalid_images() ! {
 		}
 		rejected := os.exec([...base, '-cc', 'tcc', '-o', os.join_path(work, 'unsupported'), source])
 		assert rejected.exit_code != 0
-		assert rejected.output.contains('requires a C compiler with native TLS support'), rejected.output
+		assert rejected.output.contains('-freestanding requires a C compiler with native TLS support'), rejected.output
 	}
 }
 
