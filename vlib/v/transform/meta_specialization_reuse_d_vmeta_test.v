@@ -1,3 +1,4 @@
+// vtest vflags: -d vmeta
 module transform
 
 import os
