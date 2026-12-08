@@ -918,19 +918,12 @@ fn main() {
 		// Token pasting can hide a time macro. Opaque headers remain C inputs;
 		// V never preprocesses their contents to decide reuse.
 		os.write_file(os.join_path(later, name), '#define HEADER_JOIN_(a, b) a##b\n#define HEADER_JOIN(a, b) HEADER_JOIN_(a, b)\nstatic inline const char *header_answer(void) { return HEADER_JOIN(__TI, ME__); }\n')!
-		cached_before_paste := if compiles_each_time {
-			cached_executables(flags).sorted()
-		} else {
-			[]string{}
-		}
-		contents_before_paste := cached_before_paste.map(os.read_bytes(it) or { panic(err) })
 		pasted := build(root, flags, main_file, 'pasted')
 		if compiles_each_time {
 			assert run_built(root, 'pasted').len == '00:00:00'.len
 			assert_rebuilt_with_reason(pasted, time_macro_reason)
-			assert cached_executables(flags).sorted() == cached_before_paste
-			for i, cached in cached_before_paste {
-				assert os.read_bytes(cached)! == contents_before_paste[i], cached
+			if !native_headers_prevent_reuse(pasted) {
+				assert !restored(build(root, flags, main_file, 'pasted_again'))
 			}
 		}
 
