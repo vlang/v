@@ -62,16 +62,6 @@ fn main() { println(sha3.sum512([]u8{len: 100}).hex()) }
 	assert os.read_bytes(sha_objects[0])! == object_bytes
 	assert run_built(root, 'warm') == expected
 
-	// A local value keeps the quiet probe on the module cache path.
-	silent_cache := os.join_path(root, 'silent_cache')
-	os.setenv('V3CACHE', silent_cache, true)
-	os.write_file(main_file, 'fn main() {\n\tvalue := "${wide_decimal}"\n\tprintln(value)\n}\n')!
-	quiet := os.exec([@VEXE, '-show-timings', '-silent', ...tcc_flags, 'run', main_file])
-	assert quiet.exit_code == 0, quiet.output
-	assert !quiet.output.contains('Caching module '), quiet.output
-	assert wide_decimal in quiet.output.split_into_lines(), quiet.output
-	assert os.walk_ext(silent_cache, '.o').any(os.file_name(it).starts_with('builtin_'))
-
 	os.setenv('V3CACHE', os.join_path(root, 'default_run_cache'), true)
 	os.unsetenv('V3_CACHE_TRACE')
 	// The default build also exercises os's implicit closure runtime dependency.
@@ -241,10 +231,22 @@ pub fn third[T]() fn (T) int { return fn [T](c T) int { return c.value * 3 } }
 	println(x(Context{value: 1}))
 }
 ')!
-		flags := ['-cc', compiler, ...module_cache_no_gc_flags(), '-no-retry-compilation']
-		build(root, flags, main_file, 'cold')
-		assert run_built(root, 'cold') == '1'
+		mut flags := ['-cc', compiler, ...module_cache_no_gc_flags(), '-no-retry-compilation']
+		if compiler == 'tcc' {
+			quiet := os.exec([@VEXE, '-show-timings', ...flags, '-silent', 'run', main_file])
+			assert quiet.exit_code == 0, quiet.output
+			assert !quiet.output.contains('Caching module '), quiet.output
+			assert '1' in quiet.output.split_into_lines(), quiet.output
+			// Match the quiet run's cache key while keeping timing output on warm builds.
+			flags << ['-d', 'silent']
+		} else {
+			build(root, flags, main_file, 'cold')
+			assert run_built(root, 'cold') == '1'
+		}
 		published := module_objects(root)
+		if compiler == 'tcc' {
+			assert published.any(os.file_name(it).starts_with('builtin_')), published.str()
+		}
 		program := prefix + 'fn main() {
 	x := callbacks.first[Context]()
 	y := callbacks.second[Context]()
