@@ -133,10 +133,17 @@ fn test_units_longest_first(units []string, prioritize_large_imports bool) []str
 }
 
 // tool_units_largest_first orders vet and format batches by their total input size.
-fn tool_units_largest_first(units []string) []string {
+fn (ts &TestSession) tool_units_largest_first(units []string) []string {
 	mut weights := []u64{len: units.len}
+	vet_planned := ts.vet_batch_files.len > 0
 	for i, unit in units {
 		for file in unit.split('\n') {
+			if vet_planned {
+				if size := ts.vet_batch_files[file].source_size {
+					weights[i] += size
+					continue
+				}
+			}
 			info := os.stat(file) or { continue }
 			weights[i] += info.size
 		}
@@ -1119,16 +1126,26 @@ fn (ts &TestSession) can_batch_tool_runs() bool {
 		&& ('-verify' in vargs || ('-inprocess' in vargs && '-l' in vargs))
 }
 
-// vet_file_vflags reads the only test directive used by a vet batch.
-fn vet_file_vflags(file string) string {
-	source := os.read_file(file) or { return '' }
-	return test_file_vflags(source)
-}
-
 struct VetBatchFile {
 	path           string
 	enable_globals bool
 	vflags         string
+	source_size    ?u64
+}
+
+// read_vet_batch_file resolves the input and reads its flags and size together.
+fn read_vet_batch_file(file string) VetBatchFile {
+	real_file := os.real_path(file)
+	planned := VetBatchFile{
+		path:           real_file
+		enable_globals: test_path_enables_globals(real_file)
+	}
+	source := os.read_file(real_file) or { return planned }
+	return VetBatchFile{
+		...planned
+		vflags:      test_file_vflags(source)
+		source_size: u64(source.len)
+	}
 }
 
 // tool_units groups `files` for can_batch_tool_runs sessions. The files of a group get the same
@@ -1144,12 +1161,7 @@ fn (mut ts TestSession) tool_units(files []string) []string {
 		key := if is_fmt {
 			''
 		} else {
-			real_file := os.real_path(file)
-			planned := VetBatchFile{
-				path:           real_file
-				enable_globals: test_path_enables_globals(real_file)
-				vflags:         vet_file_vflags(real_file)
-			}
+			planned := read_vet_batch_file(file)
 			ts.vet_batch_files[file] = planned
 			'${planned.enable_globals} ${planned.vflags}'
 		}

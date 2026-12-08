@@ -995,7 +995,7 @@ pub fn (mut ts TestSession) test() {
 	}
 	if njobs > 1 {
 		units = if ts.can_batch_tool_runs() {
-			tool_units_largest_first(units)
+			ts.tool_units_largest_first(units)
 		} else {
 			test_units_longest_first(units, 'self_msan_compiler' in ts.custom_defines)
 		}

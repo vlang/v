@@ -383,11 +383,14 @@ fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 	} {
 		path := os.join_path(root, name)
 		os.write_file(path, source)!
-		assert vet_file_vflags(path) == get_test_details(path).vflags
+		planned := read_vet_batch_file(path)
+		assert planned.vflags == get_test_details(path).vflags
+		size := planned.source_size or { panic('expected a source size for ${path}') }
+		assert size == u64(source.len)
 		paths << path
 	}
-	assert vet_file_vflags(root) == ''
-	assert vet_file_vflags(os.join_path(root, 'missing.v')) == ''
+	assert read_vet_batch_file(root).source_size == none
+	assert read_vet_batch_file(os.join_path(root, 'missing.v')).source_size == none
 	mut vet := TestSession{
 		vexe:  @VEXE
 		vargs: '-silent vet'
@@ -553,7 +556,8 @@ fn test_tool_units_largest_first_uses_total_input_size() ! {
 	os.write_file(second, 'de')!
 	os.write_file(large, 'fghijk')!
 	batch := '${first}\n${second}'
-	assert tool_units_largest_first([small, batch, missing, large, second, first]) == [
+	units := [small, batch, missing, large, second, first]
+	expected := [
 		large,
 		batch,
 		second,
@@ -561,6 +565,15 @@ fn test_tool_units_largest_first_uses_total_input_size() ! {
 		small,
 		missing,
 	]
+	mut ts := TestSession{
+		vargs: 'vet'
+	}
+	assert ts.tool_units_largest_first(units) == expected
+	ts.tool_units([small, first, second, large, missing])
+	os.write_file(small, 'this file has grown since planning')!
+	assert ts.tool_units_largest_first(units) == expected
+	os.write_file(missing, 'this file could not be read during planning')!
+	assert ts.tool_units_largest_first(units)[0] == missing
 }
 
 // A file that is built with `-prod` goes first, then units with files that start other
