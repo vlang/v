@@ -4,6 +4,7 @@ import strings
 
 // Keep this marker synchronized with v.flat's static type-method name codec.
 const static_type_method_name_marker = '@static@'
+const static_type_method_c_marker = '__static__'
 const internal_symbol_c_prefix = '__v3_internal_symbol_'
 // operator_method_c_prefix starts the C name of an operator overload method
 // (`Vec.+`). sanitize spells an operator as a word (`Vec__plus`), and an ordinary
@@ -271,27 +272,28 @@ pub fn c_name(name string) string {
 			result = 'v_${n}'
 		}
 	}
-	// Keep the C namespace reserved for internal symbols disjoint from every
+	// Keep internal symbols and readable static methods disjoint from every
 	// spelling that a source-level name can sanitize to.
-	if result.starts_with(internal_symbol_c_prefix) {
+	if result.starts_with(internal_symbol_c_prefix) || result.contains(static_type_method_c_marker) {
 		return '${internal_symbol_c_prefix}source_${result}'
 	}
 	return result
 }
 
 // c_name_needs_internal_namespace reports names that cannot use cgen's direct
-// identifier fast paths because c_name applies the internal-symbol partition.
+// identifier fast paths because c_name reserves internal and static method names.
 pub fn c_name_needs_internal_namespace(name string) bool {
 	return name.contains(static_type_method_name_marker)
-		|| name.starts_with(internal_symbol_c_prefix) || is_operator_method_name(name)
+		|| word_name_needs_internal_namespace(name) || is_operator_method_name(name)
 }
 
 // word_name_needs_internal_namespace is c_name_needs_internal_namespace for a name
 // of letters, digits, `_` and `.` only: such a name contains no static method
-// marker and does not end in an operator, which leaves the internal prefix.
+// marker and does not end in an operator, leaving the reserved C namespaces.
 @[inline]
 pub fn word_name_needs_internal_namespace(name string) bool {
 	return name.starts_with(internal_symbol_c_prefix)
+		|| (name.contains('static') && sanitize(name).contains(static_type_method_c_marker))
 }
 
 // is_operator_method_name reports whether name is the V name of an operator
@@ -328,6 +330,18 @@ fn operator_method_c_name(name string) string {
 }
 
 fn static_type_method_c_name(name string) string {
+	receiver := name.all_before(static_type_method_name_marker)
+	method := name.all_after(static_type_method_name_marker)
+	receiver_c := sanitize(receiver)
+	method_c := sanitize(method)
+	// Use the readable spelling when splitting and unsanitizing it recovers both
+	// parts. Ambiguous source spellings keep the injective encoding below.
+	if receiver_c.replace('__', '.') == receiver && method_c.replace('__', '.') == method {
+		readable := '${receiver_c}${static_type_method_c_marker}${method_c}'
+		if readable.all_before(static_type_method_c_marker).len == receiver_c.len {
+			return readable
+		}
+	}
 	hex := '0123456789abcdef'
 	mut b := strings.new_builder(internal_symbol_c_prefix.len + 7 + name.len * 2)
 	b.write_string(internal_symbol_c_prefix)

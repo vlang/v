@@ -697,12 +697,12 @@ fn (g &FlatGen) cname_uncached(name string) string {
 	if shape == c_name_shape_unknown {
 		shape = c_name_shape(name)
 	}
-	// A plain spelling without `__` cannot contain the internal prefix, a static
-	// marker, or an operator method. Preserve those rewrites for other names.
+	// A plain identifier without `__` cannot contain a reserved spelling.
+	// Dotted names may acquire the static separator when sanitized.
 	needs_internal_namespace := if shape == 0 {
 		naming.c_name_needs_internal_namespace(name)
 	} else {
-		shape & 2 != 0 && naming.word_name_needs_internal_namespace(name)
+		shape & 6 != 0 && naming.word_name_needs_internal_namespace(name)
 	}
 	if !needs_internal_namespace && shape == 3 {
 		cache.entries[name] = name

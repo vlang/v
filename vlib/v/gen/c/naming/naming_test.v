@@ -39,12 +39,48 @@ fn test_sanitize_dotted_name_autofree() {
 	assert result == 'alpha__beta'
 }
 
+fn test_static_type_method_c_names_are_readable() {
+	assert c_name('main.AppContainer@static@on_init') == 'main__AppContainer__static__on_init'
+	assert c_name('any.Loader@static@array_on_bool') == 'any__Loader__static__array_on_bool'
+	assert c_name('int@static@tag') == 'int__static__tag'
+	assert c_name('Box@static@new_T_int') == 'Box__static__new_T_int'
+}
+
 fn test_static_type_method_c_name_is_disjoint_from_source_names() {
 	static_name := c_name('int@static@tag')
-	assert static_name.starts_with('${internal_symbol_c_prefix}static_')
+	assert static_name != c_name('int.tag')
 	assert static_name != c_name('int_v_static_v_tag')
 	assert static_name != c_name(static_name)
 	assert c_name(static_name).starts_with('${internal_symbol_c_prefix}source_')
+	assert c_name('C.int__static__tag') == 'int__static__tag'
+}
+
+fn test_static_type_method_c_names_preserve_ambiguous_source_spellings() {
+	for names in [
+		['mod.Type@static@new', 'mod__Type@static@new'],
+		['a._Type@static@new', 'a_.Type@static@new'],
+		['Box[int]@static@new', 'Box_int@static@new'],
+		['Box@static@@new', 'Box@static@_v_new'],
+		['Box@static@new_T_mod.Type', 'Box@static@new_T_mod__Type'],
+		['A.static@static@m', 'A@static@static.m'],
+		['Cache__static__State@static@reset', 'Cache@static@State__static__reset'],
+	] {
+		assert c_name(names[0]) != c_name(names[1]), names.str()
+	}
+	ambiguous := c_name('Cache__static__State@static@reset__static__now')
+	assert ambiguous.starts_with('${internal_symbol_c_prefix}static_')
+	assert ambiguous != c_name(ambiguous)
+}
+
+fn test_source_names_cannot_sanitize_to_static_method_c_names() {
+	static_name := c_name('pkg@static@method')
+	for name in ['pkg__static__method', 'pkg.static.method', 'pkg__static.method', 'pkg.static__method',
+		'pkg._static_.method'] {
+		assert c_name(name) != static_name, name
+		assert c_name(name).starts_with('${internal_symbol_c_prefix}source_'), name
+		assert c_name_needs_internal_namespace(name), name
+		assert word_name_needs_internal_namespace(name), name
+	}
 }
 
 fn test_fn_ptr_encoded_keeps_flat_keys_unchanged() {
@@ -181,7 +217,9 @@ fn test_is_operator_method_name_only_matches_operator_methods() {
 
 fn test_word_name_needs_internal_namespace_matches_the_general_check() {
 	for name in ['main', 'strings__Builder__write', 'os.File.write', '__v3_internal_symbol_x',
-		'__v3_internal_symbol_a__b', 'a__v3_internal_symbol_', '_', 'a.b__c', '__v3_internal_symbol'] {
+		'__v3_internal_symbol_a__b', 'a__v3_internal_symbol_', '_', 'a.b__c', '__v3_internal_symbol',
+		'pkg__static__method', 'pkg.static.method', 'pkg__static.method', 'pkg.static__method',
+		'pkg._static_.method', 'static', 'pkg.static_method'] {
 		assert word_name_needs_internal_namespace(name) == c_name_needs_internal_namespace(name), name
 	}
 }

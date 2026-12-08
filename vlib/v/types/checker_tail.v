@@ -12954,19 +12954,19 @@ fn (mut tc TypeChecker) register_visible_mutation_fn_decl_with_lowered(idx int, 
 }
 
 // register_visible_mutation_fn_decl_keys records one declaration under its
-// names. The first declaration of a name owns its module-less key; a later one
-// of another module is kept under its module-qualified key.
+// names. Source declarations take priority over lowered C aliases. The first
+// declaration of another module is kept under its module-qualified key.
 fn (mut tc TypeChecker) register_visible_mutation_fn_decl_keys(idx int, module_name string, qname string, source_name string, c_qname string, c_source_name string) {
 	if isnil(tc.visible_mutation_cache) {
 		return
 	}
 	mut cache := tc.visible_mutation_cache
-	cache.register_fn_decl_keys(idx, module_name, qname, source_name, c_qname, c_source_name)
+	cache.register_fn_decl_keys(tc.a, idx, module_name, qname, source_name, c_qname, c_source_name)
 }
 
 // register_fn_decl_keys is register_visible_mutation_fn_decl_keys for the
 // index `cache`.
-fn (mut cache VisibleMutationCache) register_fn_decl_keys(idx int, module_name string, qname string, source_name string, c_qname string, c_source_name string) {
+fn (mut cache VisibleMutationCache) register_fn_decl_keys(a &flat.FlatAst, idx int, module_name string, qname string, source_name string, c_qname string, c_source_name string) {
 	decl_module := if module_name == '' { 'main' } else { module_name }
 	decl := VisibleMutationFnDecl{
 		idx: idx
@@ -12993,7 +12993,12 @@ fn (mut cache VisibleMutationCache) register_fn_decl_keys(idx int, module_name s
 		// The module-less key `\x01${candidate}` keeps `candidate` in global_decls.
 		if first := cache.global_decls[candidate] {
 			if first.mod == decl_module {
-				// The module's first declaration of the name is that one.
+				// A source name wins over an earlier declaration's C alias. Keep
+				// the first declaration when both have the same semantic name.
+				if i < 2 && first.idx != idx && first.idx >= 0 && first.idx < a.nodes.len
+					&& visible_mutation_fn_lookup_name(a.nodes[first.idx].value) != normalized_source_name {
+					cache.global_decls[candidate] = decl
+				}
 				continue
 			}
 		} else {
@@ -13012,7 +13017,12 @@ fn (mut cache VisibleMutationCache) register_fn_decl_keys(idx int, module_name s
 		} else {
 			'${decl_module}\x01${candidate}'
 		}
-		if key !in cache.decls {
+		if previous := cache.decls[key] {
+			if i < 2 && previous.idx != idx && previous.idx >= 0 && previous.idx < a.nodes.len
+				&& visible_mutation_fn_lookup_name(a.nodes[previous.idx].value) != normalized_source_name {
+				cache.decls[key] = decl
+			}
+		} else {
 			cache.decls[key] = decl
 		}
 	}
@@ -13021,8 +13031,8 @@ fn (mut cache VisibleMutationCache) register_fn_decl_keys(idx int, module_name s
 fn (tc &TypeChecker) visible_mutation_fn_decl(name string, fallback_mod string) ?VisibleMutationFnDecl {
 	lookup_name := visible_mutation_fn_lookup_name(name)
 	if !isnil(tc.visible_mutation_cache) && tc.visible_mutation_cache.decl_index_ready {
-		// The complete global index keeps the first declaration for each name.
-		// When its module matches, it is also the module index's first match.
+		// The complete global index prefers source declarations to lowered aliases.
+		// When its module matches, it is also the module index's selected declaration.
 		if decl := tc.visible_mutation_cache.global_decls[lookup_name] {
 			if fallback_mod == '' || fallback_mod == decl.mod {
 				return decl

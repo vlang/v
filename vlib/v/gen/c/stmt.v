@@ -7787,7 +7787,10 @@ fn (g &FlatGen) fn_value_type_for_ident(name string) ?types.Type {
 	if name.len == 0 {
 		return none
 	}
+	// A source function can spell another declaration's lowered C name. Its
+	// exact module/source key must win over the shared aliases below.
 	mut candidates := [
+		fn_decl_module_key(g.tc.cur_module, name),
 		name,
 		g.cname(name),
 	]
@@ -7795,7 +7798,6 @@ fn (g &FlatGen) fn_value_type_for_ident(name string) ?types.Type {
 		qname := '${g.tc.cur_module}.${name}'
 		candidates << qname
 		candidates << g.cname(qname)
-		candidates << fn_decl_module_key(g.tc.cur_module, name)
 	}
 	for candidate in candidates {
 		params := g.fn_decl_param_types[candidate] or { continue }

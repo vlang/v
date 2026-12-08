@@ -1272,7 +1272,7 @@ fn (tc &TypeChecker) pass2_visible_mutations_from_preps(preps []Pass2FnPrep, mut
 			}
 			.fn_decl {
 				prep := &preps[pi]
-				cache.register_fn_decl_keys(tl_idx, cur_module, prep.qname, node.value,
+				cache.register_fn_decl_keys(tc.a, tl_idx, cur_module, prep.qname, node.value,
 					prep.lowered_qname, prep.lowered_source_name)
 			}
 			.c_fn_decl {
@@ -1281,7 +1281,7 @@ fn (tc &TypeChecker) pass2_visible_mutations_from_preps(preps []Pass2FnPrep, mut
 					continue
 				}
 				// The C names of a `C.` declaration are no keys of the index.
-				cache.register_fn_decl_keys(tl_idx, cur_module, c_name, c_name, '', '')
+				cache.register_fn_decl_keys(tc.a, tl_idx, cur_module, c_name, c_name, '', '')
 			}
 			else {}
 		}
