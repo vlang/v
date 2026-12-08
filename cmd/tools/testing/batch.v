@@ -1119,6 +1119,15 @@ fn (ts &TestSession) can_batch_tool_runs() bool {
 		&& ('-verify' in vargs || ('-inprocess' in vargs && '-l' in vargs))
 }
 
+// vet_file_vflags reads the only test directive used by a vet batch.
+fn vet_file_vflags(file string) string {
+	if !os.is_file(file) {
+		return ''
+	}
+	source := os.read_file(file) or { return '' }
+	return test_file_vflags(source)
+}
+
 // tool_units groups `files` for can_batch_tool_runs sessions. The files of a group get the same
 // options from run_test_file: `vet` checks a file whose path has `global` with `-enable-globals`,
 // and with its `// vtest vflags:`.
@@ -1132,7 +1141,7 @@ fn (ts &TestSession) tool_units(files []string) []string {
 			''
 		} else {
 			real_file := os.real_path(file)
-			'${test_path_enables_globals(real_file)} ${get_test_details(real_file).vflags}'
+			'${test_path_enables_globals(real_file)} ${vet_file_vflags(real_file)}'
 		}
 		gi := open_group[key] or { -1 }
 		if gi >= 0 && groups[gi].len < tool_batch_size {
@@ -1161,7 +1170,7 @@ fn (mut ts TestSession) run_tool_batch(files []string, test_id string, thread_id
 		if test_path_enables_globals(abs_files[0]) {
 			argv << '-enable-globals'
 		}
-		vflags := get_test_details(abs_files[0]).vflags
+		vflags := vet_file_vflags(abs_files[0])
 		if vflags != '' {
 			argv << os.split_args(vflags) or { []string{} }
 		}

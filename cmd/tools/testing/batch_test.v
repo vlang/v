@@ -373,16 +373,25 @@ fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 		os.rmdir_all(root) or {}
 	}
 	mut paths := []string{}
-	for name in ['a.v', 'global_b.v', 'c.v', 'global_d.v'] {
+	for name, source in {
+		'a.v':        'module main\n'
+		'global_b.v': 'module main\r\n// vtest vflags:  -W \r\n'
+		'c.v':        'module main\n// vtest vflags: -d cleared\n// vtest vflags:'
+		'global_d.v': 'module main\r// vtest vflags: -d replaced\r// vtest vflags: -W'
+		'e.v':        'module main\n// vtest vflags: -W\n'
+		'f.v':        'module main\n // vtest vflags: -W\n'
+	} {
 		path := os.join_path(root, name)
-		os.write_file(path, 'module main\n')!
+		os.write_file(path, source)!
+		assert vet_file_vflags(path) == get_test_details(path).vflags
 		paths << path
 	}
 	vet := TestSession{
 		vargs: '-silent vet'
 	}
 	assert vet.can_batch_tool_runs()
-	assert vet.tool_units(paths) == ['${paths[0]}\n${paths[2]}', '${paths[1]}\n${paths[3]}']
+	assert vet.tool_units(paths) == ['${paths[0]}\n${paths[2]}\n${paths[5]}',
+		'${paths[1]}\n${paths[3]}', paths[4]]
 	fmt := TestSession{
 		vargs: '-silent fmt -inprocess -verify'
 	}
