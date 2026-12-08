@@ -25,7 +25,7 @@ v-tools).
 - `references/SUMTYPES.md` - Read when modelling a closed set of states, or when
   `match` reports a non-exhaustive match.
 - `references/COMPTIME.md` - Read when a symbol only exists on some platforms, or
-  when reaching for reflection or `$embed_file`.
+  when reaching for reflection, `$embed_file`, or compile-time execution with `-meta`.
 - `references/MUTABILITY.md` - Read when an assignment is rejected, or when a
   mutation to a field does not reach the caller.
 
@@ -40,7 +40,8 @@ v-tools).
 | Branch on a closed set | `enum` + a `match` on every variant | a string constant |
 | Mutate an argument | `fn f(mut x T)`, called as `f(mut x)` | `x = ...` on a plain one |
 | Mutate the receiver | `fn (mut t T)` | `fn (mut t &T)` (rejected) |
-| Run code at compile time | `$if`, `$for` | a runtime `if` |
+| Select or repeat code at compile time | `$if`, `$for` | a runtime `if` |
+| Execute a V function at compile time | `v -meta` and `$comptime(expression)` | an ordinary call |
 
 ## `?T` is not `!T`
 

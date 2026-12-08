@@ -2552,6 +2552,28 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		}
 	}
 	node := tc.a.nodes[idx]
+	$if vmeta ? {
+		if node.kind == .paren && node.value in ['__v3_comptime', '__v3_comptime_value'] {
+			// Check every source expression normally, including its call arguments and
+			// generic instances, but do not make compile-time calls runtime dependencies.
+			if node.value == '__v3_comptime_value' && node.children_count == 2 {
+				tc.check_node(tc.a.child(&node, 0))
+			}
+			if node.children_count > 0 {
+				fn_id := tc.fn_context.node_id
+				method_count := tc.method_values_by_fn[fn_id].len
+				tc.meta_evaluation_depth++
+				tc.check_node(tc.a.child(&node, node.children_count - 1))
+				tc.meta_evaluation_depth--
+				if method_count == 0 {
+					tc.method_values_by_fn.delete(fn_id)
+				} else {
+					tc.method_values_by_fn[fn_id] = tc.method_values_by_fn[fn_id][..method_count]
+				}
+			}
+			return
+		}
+	}
 	kind_id := node_kind_id(node)
 	// A function literal's return type names its own parameters; it is checked
 	// after they are bound, in check_fn_literal.

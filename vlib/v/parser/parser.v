@@ -855,6 +855,9 @@ fn (mut p Parser) track_script_mode(id flat.NodeId, fallback_start int, fallback
 		return
 	}
 	node := p.a.node(id)
+	if node.kind == .expr_stmt && node.value == '__v3_comptime_statement' {
+		return
+	}
 	if node.kind == .block {
 		for i in 0 .. node.children_count {
 			child_id := p.a.child(node, i)
@@ -1606,6 +1609,15 @@ fn (mut p Parser) top_level_stmt() flat.NodeId {
 			return p.parse_decl_after_attrs()
 		}
 		.dollar {
+			if p.peek() == .name && p.peek_lit == 'comptime' {
+				expr := p.parse_comptime_expr()
+				return p.add_node_from(flat.Node{
+					kind:           .expr_stmt
+					value:          '__v3_comptime_statement'
+					children_start: p.add_child(expr)
+					children_count: 1
+				}, expr)
+			}
 			if p.peek() == .name && p.peek_lit == 'dbg' {
 				return p.debugger_stmt()
 			}
@@ -8318,6 +8330,39 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	}
 	if p.prefs.is_fmt && p.formatter_comptime_call_starts() {
 		return p.parse_formatter_comptime_call(dollar_pos)
+	}
+	if p.tok == .name && p.lit == 'comptime' {
+		if !p.prefs.is_meta {
+			p.record_diagnostic('`$comptime` requires `-meta`', dollar_pos)
+		}
+		p.next()
+		if p.tok != .lpar {
+			p.record_diagnostic('expected `(` after `$comptime`', p.tok_pos)
+			return flat.empty_node
+		}
+		p.next()
+		if p.tok == .rpar {
+			p.record_diagnostic('`$comptime` requires one expression', p.tok_pos)
+			p.next()
+			return flat.empty_node
+		}
+		value := p.expr(.lowest)
+		if p.tok == .comma {
+			p.record_diagnostic('`$comptime` accepts exactly one expression', p.tok_pos)
+			for p.tok !in [.rpar, .eof] {
+				p.next()
+			}
+		} else if p.tok != .rpar {
+			p.record_diagnostic('expected `)` after compile-time expression', p.tok_pos)
+		}
+		p.check(.rpar)
+		return p.add_node(flat.Node{
+			kind:           .paren
+			value:          '__v3_comptime'
+			children_start: p.add_child(value)
+			children_count: 1
+			pos:            p.span_to(dollar_pos)
+		})
 	}
 	if p.tok == .key_if || (p.tok == .name && p.lit == 'if') {
 		return p.parse_comptime_if_expr_after_if(dollar_pos)

@@ -14,6 +14,7 @@ import inside one is safe.
 | --- | --- |
 | `$if` | choose code at compile time |
 | `$for` | unroll a loop at compile time |
+| `$comptime(expression)` | execute V code at compile time with `-meta` |
 | `$compile_error` | stop the build with a message |
 | `$compile_warn` | report without stopping |
 | `$embed_file` | inline a file's bytes or text |
@@ -23,6 +24,32 @@ import inside one is safe.
 | `$res` | embed an Android resource |
 | `$pkgconfig` | query pkg-config |
 | `$typeof`, `$sizeof`, `$isreftype`, `$__offsetof`, `$dump` | aliases of `typeof`, `sizeof`, `isreftype`, `__offsetof`, `dump`; prefer those |
+
+## Execute ordinary V functions
+
+Use `v -meta` with `$comptime(expression)` when a result must be computed during compilation.
+The optional `vmeta` binary runs the computation; the normal compiler stays small. Runtime locals
+are not inputs to the evaluator. Put loops and mutation inside the evaluated function and pass
+constants. Compilation fails when evaluation fails; there is no runtime fallback.
+
+```v ignore
+fn sum_to(n int) int {
+	mut total := 0
+	for i in 1 .. n + 1 {
+		total += i
+	}
+	return total
+}
+
+const total = $comptime(sum_to(10))
+
+fn main() {
+	assert total == 55
+}
+```
+
+`meta_reference_test.v` checks this example with and without the flag. See
+[`doc/meta.md`](../../../../../doc/meta.md) for supported values and evaluation limits.
 
 ## Built-in `$if` conditions
 

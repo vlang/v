@@ -1,0 +1,66 @@
+module main
+
+struct MetaCounter {
+mut:
+	value int
+}
+
+fn (mut counter MetaCounter) add(n int) {
+	counter.value += n
+}
+
+fn meta_methods() int {
+	mut counter := MetaCounter{value: 2}
+	counter.add(5)
+	return counter.value
+}
+
+fn meta_closure(n int) int {
+	bias := 3
+	add := fn [bias] (value int) int {
+		return value + bias
+	}
+	return add(n)
+}
+
+fn meta_optional(n int) ?int {
+	if n < 0 {
+		return none
+	}
+	return n * 2
+}
+
+fn meta_fallible(n int) !int {
+	if n < 0 {
+		return error('negative input')
+	}
+	return n * 3
+}
+
+fn meta_validate() {
+	mut total := 0
+	for i in 0 .. 4 {
+		total += i
+	}
+	assert total == 6
+}
+
+$comptime(meta_validate())
+
+const present_optional = $comptime(meta_optional(4))
+const absent_optional = $comptime(meta_optional(-1))
+
+fn main() {
+	$comptime(meta_validate())
+	assert $comptime(meta_methods()) == 7
+	assert $comptime(meta_closure(4)) == 7
+	assert $comptime(meta_optional(4) or { 9 }) == 8
+	assert $comptime(meta_optional(-1) or { 9 }) == 9
+	assert $comptime(meta_fallible(4) or { 9 }) == 12
+	assert $comptime(meta_fallible(-1) or { 9 }) == 9
+	present := present_optional or { 9 }
+	absent := absent_optional or { 9 }
+	assert present == 8
+	assert absent == 9
+	println('meta functions ok')
+}

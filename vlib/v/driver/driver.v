@@ -10794,7 +10794,7 @@ fn v3_driver_option_requires_value(option string) bool {
 		'-cov', '-coverage', '-file-list', '-message-limit', '-printfn', '-generate-c-project',
 		'-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem', '-exclude',
 		'-dump-files', '-icon', '--icon', '-seticon', '--seticon', '-line-info', '-raw-vsh-tmp-prefix',
-		'-memory-limit', '--memory-limit']
+		'-memory-limit', '--memory-limit', '-meta-limit']
 }
 
 // format_v3_dumped_c_flags keeps value-taking flags on one line with their value, as V 0.5.2
@@ -11714,6 +11714,8 @@ pub fn run(args []string) {
 	mut parallel_transform := true
 	mut building_v := false
 	mut ownership_mode := false
+	mut meta_mode := false
+	mut meta_limit := u64(1_000_000)
 	mut verbose := false
 	mut show_timings := false
 	mut show_instructions := false
@@ -11995,6 +11997,20 @@ pub fn run(args []string) {
 		} else if args[i] in ['-strict', '-cstrict'] {
 			is_strict = true
 			i++
+		} else if args[i] in ['-meta', '--meta'] {
+			meta_mode = true
+			// Evaluation needs function bodies from every imported module. Cached declaration
+			// headers and runtime objects do not contain those bodies.
+			no_cache = true
+			i++
+		} else if args[i] == '-meta-limit' {
+			value := args[i + 1]
+			meta_limit = strconv.parse_uint(value, 10, 64) or { 0 }
+			if meta_limit == 0 || !value.bytes().all(it >= `0` && it <= `9`) {
+				eprintln('`-meta-limit` requires a positive integer')
+				exit(1)
+			}
+			i += 2
 		} else if args[i] == '-ownership' || args[i] == '--ownership' {
 			// The ownership checker itself is compiled into v3 via `-d ownership`.
 			// The final mode also selects ownership-specific target branches and files.
@@ -13153,6 +13169,14 @@ pub fn run(args []string) {
 	if tcc_dylib { retry_compilation = !tcc_dylib_no_retry }
 	mut prefs := pref.new_preferences()
 	is_vsh_input := input_file.ends_with('.vsh') || raw_vsh_tmp_prefix != ''
+	prefs.is_meta = meta_mode
+	prefs.meta_limit = meta_limit
+	if meta_mode {
+		$if !vmeta ? {
+			eprintln('`-meta` requires the optional vmeta compiler; use the primary `v` launcher')
+			exit(1)
+		}
+	}
 	if raw_vsh_tmp_prefix != '' {
 		prefs.raw_vsh_file = os.real_path(input_file)
 	}
@@ -15190,6 +15214,15 @@ pub fn run(args []string) {
 			eprintln('  V3 cached declarations: left out ${pruned_declarations.count} functions that the program does not name')
 		}
 	}
+	if meta_mode {
+		meta_errors := prepare_meta_expressions(mut a, prefs)
+		if meta_errors.len > 0 {
+			print_type_diagnostics(a, []types.TypeError{}, meta_errors, is_checker_fixture,
+				fatal_errors, check_only, message_limit, skip_notices)
+			exit(1)
+		}
+		b.step('meta')
+	}
 	mut pre_tc := types.TypeChecker.new(a)
 	mut pre_tc_file_ownership := DiagnosticFileOwnership{}
 	mut checker_notice_count := 0
@@ -15348,7 +15381,7 @@ pub fn run(args []string) {
 		}
 		// The parallel checker deliberately leaves one logical core outside its
 		// worker pool. Use it to build the immutable markused declaration indexes.
-		prepare_markused_overlap := building_v && current_parallel_transform
+		prepare_markused_overlap := building_v && current_parallel_transform && !meta_mode
 			&& scope_prealloc_markused && !incremental_cache_hit && !generic_cache_hit
 			&& !cache_state.manager.enabled && test_files.len == 0 && !is_checker_fixture
 			&& !trivial_literal_output && !is_vsh_input && !no_skip_unused
@@ -15365,7 +15398,7 @@ pub fn run(args []string) {
 		// a test, a module cache that compiles whole modules, and the compiler itself,
 		// which reaches most of its library: checking it round by round costs more
 		// than the bodies it would leave out.
-		skip_library_bodies := backend in ['c', 'arm64'] && !check_only && !is_checker_fixture && !building_v
+		skip_library_bodies := backend in ['c', 'arm64'] && !check_only && !is_checker_fixture && !building_v && !meta_mode
 			&& test_files.len == 0 && !no_skip_unused && !is_vsh_input && !is_repl && !is_prof
 			&& !is_trace_calls && coverage_dir.len == 0 && !trivial_literal_output && !freestanding_literal_output
 			&& !incremental_cache_hit && !generic_cache_hit && !cache_state.manager.enabled
@@ -15627,7 +15660,7 @@ pub fn run(args []string) {
 			run_program_instance_check_child(mut a, mut pre_tc, is_checker_fixture, fatal_errors,
 				message_limit, skip_notices)
 		}
-		if !check_only && !is_checker_fixture && !prefs.building_v && pre_tc.errors.len == 0
+		if !meta_mode && !check_only && !is_checker_fixture && !prefs.building_v && pre_tc.errors.len == 0
 			&& os.getenv('V_CHECK_INSTANCES_IN_BUILD') != '0'
 			&& (pre_tc.diagnosed_files_declare_generics() || (program_instance_check_includes_library_instances()
 				&& pre_tc.diagnosed_files_call_library_generics())) {
@@ -15640,6 +15673,33 @@ pub fn run(args []string) {
 			// It runs beside the transform; C generation waits for it below.
 			program_instance_check = start_program_instance_check(mut a, mut pre_tc, args,
 				is_checker_fixture, fatal_errors, message_limit, skip_notices)
+		}
+		mut meta_monomorphized := false
+		if meta_mode {
+			// Compile-time execution in a generic body needs the concrete types and
+			// selected branches. Complete that check synchronously before evaluation.
+			pre_tc.meta_preserve_generics = true
+			meta_monomorphized = check_concrete_generic_bodies_of_check(mut a, mut pre_tc, true)
+			pre_tc.meta_preserve_generics = false
+			if pre_tc.errors.len > 0 {
+				print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture,
+					fatal_errors, check_only, message_limit, skip_notices)
+				exit(1)
+			}
+			meta_errors := prepare_deferred_meta_expressions(mut a, prefs, &pre_tc)
+			if meta_errors.len > 0 {
+				print_type_diagnostics(a, []types.TypeError{}, meta_errors, true,
+					fatal_errors, check_only, message_limit, skip_notices)
+				exit(1)
+			}
+			if !is_repl && !pre_tc.valid_diagnostic_fast {
+				// A function used to compute a value is used source code, even though
+				// its execution is absent from the runtime dependency graph.
+				report_unused_declarations_of_check(a, mut pre_tc, no_skip_unused, test_files,
+					input_file.ends_with('.vsh') || is_checker_fixture)
+			}
+			finish_meta_expressions(mut a)
+			pre_tc.refresh_node_indexes(a)
 		}
 		if pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts() {
 			if cache_state.manager.enabled && !cache_state.force_source {
@@ -15660,11 +15720,15 @@ pub fn run(args []string) {
 		if check_only {
 			// Before the monomorphization below rewrites the tree, as in a build. A
 			// REPL check validates a declaration that only later lines will use.
-			if !is_repl {
+			if !is_repl && !meta_mode {
 				report_unused_declarations_of_check(a, mut pre_tc, no_skip_unused, test_files,
 					input_file.ends_with('.vsh') || is_checker_fixture)
 			}
-			monomorphized := check_concrete_generic_bodies_of_check(mut a, mut pre_tc, true)
+			monomorphized := if meta_mode {
+				meta_monomorphized
+			} else {
+				check_concrete_generic_bodies_of_check(mut a, mut pre_tc, true)
+			}
 			if monomorphized && kept_incremental_record != '' {
 				// For the next check to put back (see
 				// types.TypeChecker.put_back_incremental_instances).
@@ -15971,7 +16035,7 @@ pub fn run(args []string) {
 		if scope_prealloc_stages && !cache_state.manager.enabled {
 			unused_diag_scope = prealloc_scope_begin_for_v3()
 		}
-		if !is_repl && !pre_tc.valid_diagnostic_fast {
+		if !is_repl && !pre_tc.valid_diagnostic_fast && !meta_mode {
 			pre_tc.diagnose_unused_private_declarations(used_fns)
 		}
 		if verbose {
