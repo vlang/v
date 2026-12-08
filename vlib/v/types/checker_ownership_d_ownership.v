@@ -13831,7 +13831,7 @@ fn (tc &TypeChecker) ownership_borrower_needs_destruction(base string) bool {
 	if base == '' {
 		return false
 	}
-	if root_type := tc.cur_scope.lookup(base) {
+	if root_type := tc.cur_scope.lookup_id(flat.source_type_id(base)) {
 		id := unalias_type(root_type).source_type_id()
 		if id != 0 && tc.ownership_type_has_explicit_drop(id) {
 			return true
