@@ -7605,7 +7605,13 @@ fn (mut g FlatGen) collect_c_directive_at(node_idx int, module_name string, node
 }
 
 fn c_include_arg_is_heap_guard(include_arg string, vroot string) bool {
-	return normalized_c_include_arg_path(include_arg) == os.join_path(vroot, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')
+	normalized := normalized_c_include_arg_path(include_arg)
+	for name in ['track_heap_checks.h', 'track_heap_decls.h'] {
+		if normalized == os.join_path(vroot, 'vlib', 'builtin', name).replace('\\', '/') {
+			return true
+		}
+	}
+	return false
 }
 
 // c_include_arg_is_builtin_alloc_helper matches the shipped allocation header
