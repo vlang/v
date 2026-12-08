@@ -239,8 +239,12 @@ fn test_empty_byte_string() {
 	assert got.len == 1 && got[0] == 0x40
 }
 
-const appendix_byte_string_4_wire = [u8(0x44), 0x01, 0x02, 0x03, 0x04]
-const appendix_byte_string_4_value = [u8(0x01), 0x02, 0x03, 0x04]
+const appendix_byte_string_4_data = [u8(0x44), 0x01, 0x02, 0x03, 0x04]!
+const appendix_byte_string_4_value_data = [u8(0x01), 0x02, 0x03, 0x04]!
+
+// These tests only read the views of static byte arrays.
+const appendix_byte_string_4_wire = unsafe { (&appendix_byte_string_4_data[0]).vbytes(appendix_byte_string_4_data.len) }
+const appendix_byte_string_4_value = unsafe { (&appendix_byte_string_4_value_data[0]).vbytes(appendix_byte_string_4_value_data.len) }
 
 fn test_byte_string_4() {
 	got := cbor.encode[[]u8](appendix_byte_string_4_value, cbor.EncodeOpts{ initial_cap: appendix_byte_string_4_wire.len }) or { panic(err) }
@@ -252,42 +256,45 @@ fn test_empty_text_string() {
 	assert got.len == 1 && got[0] == 0x60
 }
 
-const appendix_text_a_wire = [u8(0x61), 0x61]
+const appendix_text_a_data = [u8(0x61), 0x61]!
+const appendix_text_ietf_data = [u8(0x64), 0x49, 0x45, 0x54, 0x46]!
+const appendix_text_escaped_data = [u8(0x62), 0x22, 0x5c]!
+const appendix_text_utf8_2byte_data = [u8(0x62), 0xc3, 0xbc]!
+const appendix_text_utf8_3byte_data = [u8(0x63), 0xe6, 0xb0, 0xb4]!
+const appendix_text_utf8_4byte_data = [u8(0x64), 0xf0, 0x90, 0x85, 0x91]!
+
+// These tests only read the views of static byte arrays.
+const appendix_text_a_wire = unsafe { (&appendix_text_a_data[0]).vbytes(appendix_text_a_data.len) }
+const appendix_text_ietf_wire = unsafe { (&appendix_text_ietf_data[0]).vbytes(appendix_text_ietf_data.len) }
+const appendix_text_escaped_wire = unsafe { (&appendix_text_escaped_data[0]).vbytes(appendix_text_escaped_data.len) }
+const appendix_text_utf8_2byte_wire = unsafe { (&appendix_text_utf8_2byte_data[0]).vbytes(appendix_text_utf8_2byte_data.len) }
+const appendix_text_utf8_3byte_wire = unsafe { (&appendix_text_utf8_3byte_data[0]).vbytes(appendix_text_utf8_3byte_data.len) }
+const appendix_text_utf8_4byte_wire = unsafe { (&appendix_text_utf8_4byte_data[0]).vbytes(appendix_text_utf8_4byte_data.len) }
 
 fn test_text_a() {
 	got := cbor.encode[string]('a', cbor.EncodeOpts{ initial_cap: appendix_text_a_wire.len }) or { panic(err) }
 	assert got == appendix_text_a_wire
 }
 
-const appendix_text_ietf_wire = [u8(0x64), 0x49, 0x45, 0x54, 0x46]
-
 fn test_text_ietf() {
 	got := cbor.encode[string]('IETF', cbor.EncodeOpts{ initial_cap: appendix_text_ietf_wire.len }) or { panic(err) }
 	assert got == appendix_text_ietf_wire
 }
-
-const appendix_text_escaped_wire = [u8(0x62), 0x22, 0x5c]
 
 fn test_text_escaped() {
 	got := cbor.encode[string]('"\\', cbor.EncodeOpts{ initial_cap: appendix_text_escaped_wire.len }) or { panic(err) }
 	assert got == appendix_text_escaped_wire
 }
 
-const appendix_text_utf8_2byte_wire = [u8(0x62), 0xc3, 0xbc]
-
 fn test_text_utf8_2byte() {
 	got := cbor.encode[string]('ü', cbor.EncodeOpts{ initial_cap: appendix_text_utf8_2byte_wire.len }) or { panic(err) }
 	assert got == appendix_text_utf8_2byte_wire
 }
 
-const appendix_text_utf8_3byte_wire = [u8(0x63), 0xe6, 0xb0, 0xb4]
-
 fn test_text_utf8_3byte() {
 	got := cbor.encode[string]('水', cbor.EncodeOpts{ initial_cap: appendix_text_utf8_3byte_wire.len }) or { panic(err) }
 	assert got == appendix_text_utf8_3byte_wire
 }
-
-const appendix_text_utf8_4byte_wire = [u8(0x64), 0xf0, 0x90, 0x85, 0x91]
 
 fn test_text_utf8_4byte() {
 	got := cbor.encode[string]('𐅑', cbor.EncodeOpts{ initial_cap: appendix_text_utf8_4byte_wire.len }) or { panic(err) }
@@ -481,9 +488,18 @@ fn test_tag_unsigned_bignum() {
 // Indefinite-length items
 // ---------------------------------------------------------------------
 
-const appendix_indefinite_byte_string_wire = [u8(0x5f), 0x42, 0x01, 0x02, 0x43, 0x03, 0x04, 0x05,
-	0xff]
-const appendix_indefinite_byte_chunks = [[u8(0x01), 0x02], [u8(0x03), 0x04, 0x05]]
+const appendix_indefinite_byte_string_data = [u8(0x5f), 0x42, 0x01, 0x02, 0x43, 0x03, 0x04, 0x05,
+	0xff]!
+const appendix_indefinite_byte_string_value_data = [u8(0x01), 0x02, 0x03, 0x04, 0x05]!
+
+// These tests only read the views of static byte arrays.
+const appendix_indefinite_byte_string_wire = unsafe { (&appendix_indefinite_byte_string_data[0]).vbytes(appendix_indefinite_byte_string_data.len) }
+const appendix_indefinite_byte_string_value = unsafe { (&appendix_indefinite_byte_string_value_data[0]).vbytes(appendix_indefinite_byte_string_value_data.len) }
+
+const appendix_indefinite_byte_chunks = [
+	appendix_indefinite_byte_string_value[..2],
+	appendix_indefinite_byte_string_value[2..],
+]!
 
 fn test_indefinite_byte_string() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: appendix_indefinite_byte_string_wire.len })
@@ -742,7 +758,10 @@ fn test_decode_simple_extended() {
 	}
 }
 
-const appendix_empty_text_wire = [u8(0x60)]
+const appendix_empty_text_data = [u8(0x60)]!
+
+// These tests only read the views of static byte arrays.
+const appendix_empty_text_wire = unsafe { (&appendix_empty_text_data[0]).vbytes(appendix_empty_text_data.len) }
 
 fn test_decode_strings() {
 	a := cbor.decode[string](appendix_empty_text_wire, cbor.DecodeOpts{}) or { panic(err) }
@@ -804,8 +823,6 @@ fn test_decode_indefinite_array() {
 	}
 	assert v2 == appendix_array_25_values
 }
-
-const appendix_indefinite_byte_string_value = [u8(0x01), 0x02, 0x03, 0x04, 0x05]
 
 fn test_decode_indefinite_bytes() {
 	v := cbor.decode[[]u8](appendix_indefinite_byte_string_wire, cbor.DecodeOpts{}) or { panic(err) }
