@@ -56,8 +56,9 @@ program, so one run can find several races.
   addresses that collide on the index overwrite each other, so history can be
   lost and a race missed. There is no replacement policy.
 - At most 64 thread slots are tracked (a larger clock array makes V emit a
-  multi-megabyte stack temporary during global initialisation). Later threads reuse a slot, and an OS
-  thread ID can be reused after a thread exits, which can hide or invent a
+  multi-megabyte stack temporary during global initialisation). Later threads
+  reuse a slot, and an OS thread ID can be reused after a thread exits, which
+  can hide or invent a
   happens-before edge. This makes the detector unsuitable as a production
   replacement until slots can be reclaimed safely.
 - Reports and the disable flag are process-wide, not per-thread.
