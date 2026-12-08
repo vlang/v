@@ -171,9 +171,43 @@ exec "\$C_DEBUG_DIR_TEST_GCC" "\$@"
 
 // Ctrl-C during a rebuild ends the compiler without running its exit handlers. The executable
 // in place is the old one then, so its C sources must be the old ones too, at the same path,
-// as soon as the compiler is gone, and the compiler must have ended by that signal. The build runs in a process group of its own, as a command
-// in a terminal does, and the interrupt goes to that group, as Ctrl-C does.
+// as soon as the compiler is gone, and the compiler must have ended by that signal. The build
+// runs in a process group of its own, as a command in a terminal does, and the interrupt goes
+// to that group, as Ctrl-C does.
 fn test_an_interrupted_rebuild_keeps_the_sources_of_the_executable_in_place() {
+	interrupts_a_rebuild_in_a_c_compiler('interrupted', pausing_gcc_script)!
+}
+
+// A C compiler that stops when it is run anywhere else than in the build directory: the build
+// runs it so for the C objects that modules bring along (`#flag ... .o`), before it compiles
+// the program.
+const pausing_c_object_gcc_script = '#!/bin/sh
+if [ -f "\$C_DEBUG_DIR_TEST_PAUSE" ]; then
+	case "\$PWD" in
+	*.v3cc.cg) ;;
+	*)
+		echo paused > "\$C_DEBUG_DIR_TEST_PAUSE.started"
+		sleep 600
+		;;
+	esac
+fi
+exec "\$C_DEBUG_DIR_TEST_GCC" "\$@"
+'
+
+// The same interrupt while the C compiler makes such an object. The interrupt ends that C
+// compiler too, and the build must not take its end for a failure of the program: it says
+// nothing, and ends by the signal with the sources in place. (Linux: there `builtin` brings
+// such an object along in every build.)
+fn test_an_interrupt_while_a_c_object_of_a_module_is_made_is_not_reported_as_a_failure() {
+	$if linux {
+		interrupts_a_rebuild_in_a_c_compiler('interrupted_c_object', pausing_c_object_gcc_script)!
+	}
+}
+
+// interrupts_a_rebuild_in_a_c_compiler builds a program with `-cg`, builds it again with a C
+// compiler that stops where `gcc_script` says, interrupts the group of that build there, and
+// asks what the two tests above describe.
+fn interrupts_a_rebuild_in_a_c_compiler(name string, gcc_script string) ! {
 	$if windows {
 		return
 	}
@@ -181,11 +215,11 @@ fn test_an_interrupted_rebuild_keeps_the_sources_of_the_executable_in_place() {
 		eprintln('skipping: no gcc')
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'c_debug_dir_interrupted_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'c_debug_dir_${name}_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'cc'))!
 	defer { os.rmdir_all(root) or {} }
 	gcc := os.join_path(root, 'cc', 'gcc')
-	os.write_file(gcc, pausing_gcc_script)!
+	os.write_file(gcc, gcc_script)!
 	os.chmod(gcc, 0o755)!
 	pause := os.join_path(root, 'pause')
 	os.setenv('C_DEBUG_DIR_TEST_PAUSE', pause, true)
@@ -248,18 +282,17 @@ fn test_an_interrupted_rebuild_keeps_the_sources_of_the_executable_in_place() {
 	assert gone, 'the compiler was still there ten seconds after its interrupt'
 	assert build.code == 128 + int(os.Signal.int), 'the compiler did not end by its interrupt (${build.code})'
 	said := build.stdout_slurp() + build.stderr_slurp()
-	assert !said.contains('compilation'), 'the build reported the end of the C compiler that its own interrupt ended:\n${said}'
+	assert !said.contains('compilation') && !said.contains('failed to build'), 'the build reported the end of the C compiler that its own interrupt ended:\n${said}'
 	// immediately after the compiler is gone
 	assert os.read_bytes(executable)! == first_executable, 'an interrupted build changed the executable'
 	assert os.exists(c_source), 'the interrupted build left no ${c_source}'
 	assert os.read_file(c_source)! == first_c, 'the sources are no longer the ones of the executable in place'
 	assert os.exec([executable]).output.trim_space() == 'first build'
-	// Nothing is set aside any more: the build gave the directory back before it ended. (A
-	// directory that a build replaced waits for its removal under a name of its own.)
-	interrupted_dir := first_dirs[0] + '.interrupted'
+	// Nothing is set aside any more, and nothing is left beside the directory: the build
+	// gave it back before it ended.
 	after_interrupt := os.ls(root)!.filter(it.starts_with(dir_prefix))
-	assert after_interrupt.filter(it != interrupted_dir) == first_dirs, 'after the interrupted build: ${after_interrupt}'
-	// The next build removes it, and leaves one directory again.
+	assert after_interrupt == first_dirs, 'after the interrupted build: ${after_interrupt}'
+	// The next build leaves one directory again.
 	os.rm(pause)!
 	second := os.exec(first_args)
 	assert second.exit_code == 0, second.output
