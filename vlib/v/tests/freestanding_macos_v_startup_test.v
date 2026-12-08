@@ -21,8 +21,13 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 	generated_path := os.join_path(root, 'main.c')
 	os.write_file(source, 'fn finish() {}\nfn main() { at_exit(finish) or { panic(err) } }\n')!
 	vexe := os.getenv_opt('VEXE') or { @VEXE }
+	msan_job := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
+	// The startup helpers exclude instrumentation, so the MSan shard can use
+	// the instrumented build for both the early call checks and the C oracle.
+	instrumentation := ['-profile', '-trace-calls']
+	generation_flags := if msan_job { instrumentation } else { []string{} }
 	generated := os.exec([vexe, '-os', 'macos', '-arch', 'amd64', '-freestanding', '-gc', 'none',
-		'-o', generated_path, source])
+		...generation_flags, '-o', generated_path, source])
 	assert generated.exit_code == 0, generated.output
 	c_source := os.read_file(generated_path)!
 	assert macos_public_at_exit_body(c_source).contains('atexit(')
@@ -49,11 +54,15 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 	startup_signatures := oracle_signatures[..startup_names.len]
 	// Exclusions on a caller do not propagate to the syscall transport that
 	// runs before GS is installed. Check the actual instrumented leaf chain.
-	instrumented_path := os.join_path(root, 'instrumented.c')
-	instrumented := os.exec([vexe, '-os', 'macos', '-arch', 'amd64', '-freestanding', '-gc', 'none',
-		'-profile', '-trace-calls', '-o', instrumented_path, source])
-	assert instrumented.exit_code == 0, instrumented.output
-	instrumented_c := os.read_file(instrumented_path)!
+	instrumented_c := if msan_job {
+		c_source
+	} else {
+		instrumented_path := os.join_path(root, 'instrumented.c')
+		instrumented := os.exec([vexe, '-os', 'macos', '-arch', 'amd64', '-freestanding', '-gc',
+			'none', ...instrumentation, '-o', instrumented_path, source])
+		assert instrumented.exit_code == 0, instrumented.output
+		os.read_file(instrumented_path)!
+	}
 	mut early_functions := []string{}
 	for line in instrumented_c.split_into_lines() {
 		if !line.starts_with('\t') && line.ends_with(' {')
