@@ -1,0 +1,14 @@
+vlib/v/checker/tests/shift_const_count_enum_use_scope.vv:12:2: warning: duplicate of a const name `a`
+   10 | 
+   11 | fn local_shadow() u64 {
+   12 |     a := 1
+      |     ^
+   13 |     _ = a
+   14 |     return u64(1) << u128(Wide.v)
+vlib/v/checker/tests/shift_const_count_enum_use_scope.vv:14:19: error: shift count for type `u64` too large (maximum: 63 bits)
+   12 |     a := 1
+   13 |     _ = a
+   14 |     return u64(1) << u128(Wide.v)
+      |                      ~~~~~~~~~~~~
+   15 | }
+   16 |

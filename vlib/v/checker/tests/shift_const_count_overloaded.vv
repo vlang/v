@@ -1,0 +1,15 @@
+type Count = u8
+
+fn (a Count) + (b Count) Count {
+	return Count(u8(a) & u8(b))
+}
+
+const overloaded = Count(4) + Count(4)
+
+fn main() {
+	println(u8(1) << (Count(4) + Count(4)))
+	println(u8(1) << overloaded)
+	println(u8(1) << (Count(4) + 4))
+	println(u8(1) << (4 + Count(4)))
+	println(u8(1) << (Count(4) * Count(2)))
+}

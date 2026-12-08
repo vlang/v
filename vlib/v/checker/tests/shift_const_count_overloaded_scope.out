@@ -1,0 +1,13 @@
+vlib/v/checker/tests/shift_const_count_overloaded_scope.vv:23:19: error: shift count for type `u8` too large (maximum: 7 bits)
+   21 |     _ = plain_four
+   22 |     println(u8(1) << local_sum)
+   23 |     println(u8(1) << plain_eight)
+      |                      ~~~~~~~~~~~
+   24 | }
+   25 |
+vlib/v/checker/tests/shift_const_count_overloaded_scope.vv:38:19: error: shift count for type `u8` too large (maximum: 7 bits)
+   36 |     println(u8(1) << shift_const_values.aliased)
+   37 |     println(u8(1) << shift_const_values.from_private)
+   38 |     println(u8(1) << shift_const_values.product)
+      |                      ~~~~~~~~~~~~~~~~~~~~~~~~~~
+   39 | }

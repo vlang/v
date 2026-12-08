@@ -1,0 +1,19 @@
+// A 128-bit enum declared in the shift's own file: its member's initializer names the constant
+// `a`, which a local at the shift shadows. The initializer is read where it is declared, so
+// `Wide.v` is 64, too large for a u64.
+const a = 63
+
+enum Wide as u128 {
+	small = 1
+	v     = a + 1
+}
+
+fn local_shadow() u64 {
+	a := 1
+	_ = a
+	return u64(1) << u128(Wide.v)
+}
+
+fn main() {
+	println(local_shadow())
+}

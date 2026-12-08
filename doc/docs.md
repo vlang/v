@@ -1507,10 +1507,13 @@ and the corresponding remainder is `0`. Integer division and remainder by zero p
 These rules also apply to `/=` and `%=`.
 String interpolation preserves that integer width before formatting a wrapped result.
 
-Known excessive literal counts for `<<` and `>>` are rejected at compile time. For a direct
-integer-literal left operand, these operators reject literal counts of 64 or more. Use a wider left
-operand, such as `u128(1) << 100`, when a 128-bit shift is intended. These compile-time checks are
-separate from the runtime behavior of shifts whose counts are not known until the program runs.
+Known excessive or negative counts for `<<`, `>>`, `>>>` and their compound forms like `<<=` are
+rejected at compile time, whether the count is a literal, a constant or an expression of those.
+For a direct integer-literal left operand, these operators reject counts of 64 or more. Use a
+wider left operand, such as `u128(1) << 100`, when a 128-bit shift is intended. These compile-time
+checks are separate from the runtime behavior of shifts whose counts are not known until the
+program runs. On the C backend, counts that depend on 128-bit enum members left as C expressions
+use the same runtime shift behavior.
 
 Two opt-in flags turn the runtime behaviors into panics:
 

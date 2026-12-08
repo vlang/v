@@ -1,0 +1,13 @@
+vlib/v/checker/tests/shift_const_count_overloaded.vv:13:19: error: shift count for type `u8` too large (maximum: 7 bits)
+   11 |     println(u8(1) << overloaded)
+   12 |     println(u8(1) << (Count(4) + 4))
+   13 |     println(u8(1) << (4 + Count(4)))
+      |                      ~~~~~~~~~~~~~~
+   14 |     println(u8(1) << (Count(4) * Count(2)))
+   15 | }
+vlib/v/checker/tests/shift_const_count_overloaded.vv:14:19: error: shift count for type `u8` too large (maximum: 7 bits)
+   12 |     println(u8(1) << (Count(4) + 4))
+   13 |     println(u8(1) << (4 + Count(4)))
+   14 |     println(u8(1) << (Count(4) * Count(2)))
+      |                      ~~~~~~~~~~~~~~~~~~~~~
+   15 | }

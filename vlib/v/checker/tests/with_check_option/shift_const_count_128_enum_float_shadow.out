@@ -1,0 +1,6 @@
+vlib/v/checker/tests/with_check_option/shift_const_count_128_enum_float_shadow.vv:11:20: error: shift count for type `u64` too large (maximum: 63 bits)
+    9 | 
+   10 | fn main() {
+   11 |     println(u64(1) << u64(Count.val))
+      |                       ~~~~~~~~~~~~~~
+   12 | }
