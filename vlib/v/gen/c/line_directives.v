@@ -117,6 +117,24 @@ fn (mut g FlatGen) gen_vrace_write(id flat.NodeId) bool {
 	return true
 }
 
+// vrace_read_is_lvalue reports whether `&(expr)` is valid C for this node. It is
+// conservative: a wrong `true` does not compile, a wrong `false` only skips a read hook.
+fn (mut g FlatGen) vrace_read_is_lvalue(node flat.Node) bool {
+	return match node.kind {
+		.ident { true }
+		.prefix { node.op == .mul }
+		.selector, .paren {
+			node.children_count > 0
+				&& g.vrace_read_is_lvalue(g.a.nodes[int(g.a.child(&node, 0))])
+		}
+		.index {
+			node.value != 'range' && node.children_count > 0
+				&& g.vrace_read_is_lvalue(g.a.nodes[int(g.a.child(&node, 0))])
+		}
+		else { false }
+	}
+}
+
 fn (mut g FlatGen) gen_race_string_read(id flat.NodeId) bool {
 	if !g.race || types.unalias_type(g.usable_expr_type(id)) !is types.String {
 		return false
@@ -189,9 +207,11 @@ fn (mut g FlatGen) race_header_read_is_lvalue(id flat.NodeId) bool {
 // that is computed without side effects, like `c.n + 1`: a race on what `expr` reads would
 // go unreported. Copying the value to a volatile variable keeps it, and its loads.
 fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
-	if !g.race {
+	if !g.race && !g.vrace {
 		return false
 	}
+	// The V-native detector takes the same shape of hook as ThreadSanitizer.
+	read_hook := if g.race { '__tsan_read_range' } else { 'vrace_readrange' }
 	rhs := g.a.nodes[int(rhs_id)]
 	mut typ := *g.usable_expr_type(rhs_id)
 	// The value of a `mut` parameter, also in parentheses, is behind the pointer that C passes.
@@ -214,7 +234,7 @@ fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
 		// as a fixed array parameter is a pointer in C.
 		elem_c_type, dims := g.fixed_array_decl_parts(fixed)
 		if inner.kind in [.ident, .selector, .index, .prefix] {
-			g.write('__tsan_read_range((void*)(${deref}')
+			g.write('${read_hook}((void*)(${deref}')
 			g.gen_expr(rhs_id)
 			g.writeln('), sizeof(${elem_c_type}${dims}));')
 			return true
@@ -223,7 +243,7 @@ fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
 		// build would drop with its loads: copy it into an array that the race detector reads.
 		g.write('{ ${elem_c_type} __race_blank_read${dims}; memmove(__race_blank_read, ')
 		g.gen_fixed_array_copy_source(rhs_id, typ)
-		g.writeln(', sizeof(__race_blank_read)); __tsan_read_range((void*)__race_blank_read, sizeof(__race_blank_read)); }')
+		g.writeln(', sizeof(__race_blank_read)); ${read_hook}((void*)__race_blank_read, sizeof(__race_blank_read)); }')
 		return true
 	}
 	if g.tc.c_type(typ) in ['', 'void'] {
@@ -231,8 +251,23 @@ fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
 	}
 	// Race builds need clang or gcc, which both deduce the type with `__auto_type`. The copy
 	// is volatile, as an optimized build (`-prod`) would drop an unused copy, and its load.
-	g.write('{ volatile __auto_type __race_blank_read = ${deref}(')
-	g.gen_expr(rhs_id)
-	g.writeln('); (void)__race_blank_read; }')
+	// The V-native detector also runs under MSVC, which has no `__auto_type`.
+	if g.race {
+		g.write('{ volatile __auto_type __race_blank_read = ${deref}(')
+		g.gen_expr(rhs_id)
+		g.writeln('); (void)__race_blank_read; }')
+	} else if g.vrace_read_is_lvalue(inner) {
+		// The V-native detector has to see the original storage: the C compiler
+		// instruments the load of the initializer in a TSan build, but vrace
+		// only knows the addresses it is given. Taking the address once also
+		// evaluates a side-effecting index only once.
+		g.write('{ ${g.tc.c_type(typ)}* __vrace_read = &(${deref}')
+		g.gen_expr(rhs_id)
+		g.writeln('); ${read_hook}((void*)__vrace_read, sizeof(*__vrace_read)); }')
+	} else {
+		g.write('{ volatile ${g.tc.c_type(typ)} __race_blank_read = ${deref}(')
+		g.gen_expr(rhs_id)
+		g.writeln('); (void)__race_blank_read; }')
+	}
 	return true
 }

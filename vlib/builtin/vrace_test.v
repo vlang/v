@@ -1,6 +1,7 @@
 module builtin
 
 import sync
+import time
 
 // The experimental V race detector tests exist only with `-d vrace`.
 fn test_vrace_noop_without_flag() {}
