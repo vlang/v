@@ -30,6 +30,12 @@ fn matches_wire(got []u8, expected string) bool {
 	return got.len == 0 || unsafe { vmemcmp(got.data, expected.str, got.len) == 0 }
 }
 
+@[inline]
+fn borrow_wire_bytes(wire string) []u8 {
+	// These string literals are static fixtures that the decoder only reads.
+	return unsafe { wire.str.vbytes(wire.len) }
+}
+
 fn assert_encode_uint(v u64, expected string) {
 	got := cbor.encode[u64](v, cbor.EncodeOpts{ initial_cap: expected.len }) or { panic(err) }
 	if !matches_wire(got, expected) {
@@ -206,7 +212,7 @@ fn test_simple_values() {
 	assert matches_wire(extended, '\xf8\xff'), 'got ${extended.hex()}, want f8ff'
 }
 
-const appendix_reserved_simple_wire = [u8(0xf8), 0x18]
+const appendix_reserved_simple_wire = borrow_wire_bytes('\xf8\x18')
 
 // RFC 8949 §3.3: encoder MUST NOT issue two-byte sequences starting
 // with 0xf8 and continuing with a byte < 0x20. We refuse to emit such a
@@ -312,7 +318,7 @@ fn test_empty_array() {
 	assert got.len == 1 && got[0] == 0x80
 }
 
-const appendix_array_3_wire = [u8(0x83), 0x01, 0x02, 0x03]
+const appendix_array_3_wire = borrow_wire_bytes('\x83\x01\x02\x03')
 const appendix_array_3_values = [1, 2, 3]
 
 fn test_array_3() {
@@ -588,38 +594,38 @@ struct IntCase {
 
 const appendix_decode_unsigned_cases = [
 	UintCase{
-		data: [u8(0x00)]
+		data: borrow_wire_bytes('\x00')
 		val:  0
 	},
 	UintCase{
-		data: [u8(0x17)]
+		data: borrow_wire_bytes('\x17')
 		val:  23
 	},
 	UintCase{
-		data: [u8(0x18), 0x18]
+		data: borrow_wire_bytes('\x18\x18')
 		val:  24
 	},
 	UintCase{
-		data: [u8(0x18), 0x64]
+		data: borrow_wire_bytes('\x18\x64')
 		val:  100
 	},
 	UintCase{
-		data: [u8(0x19), 0x03, 0xe8]
+		data: borrow_wire_bytes('\x19\x03\xe8')
 		val:  1000
 	},
 	UintCase{
-		data: [u8(0x1a), 0x00, 0x0f, 0x42, 0x40]
+		data: borrow_wire_bytes('\x1a\x00\x0f\x42\x40')
 		val:  1_000_000
 	},
 	UintCase{
-		data: [u8(0x1b), 0x00, 0x00, 0x00, 0xe8, 0xd4, 0xa5, 0x10, 0x00]
+		data: borrow_wire_bytes('\x1b\x00\x00\x00\xe8\xd4\xa5\x10\x00')
 		val:  1_000_000_000_000
 	},
 	UintCase{
-		data: [u8(0x1b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+		data: borrow_wire_bytes('\x1b\xff\xff\xff\xff\xff\xff\xff\xff')
 		val:  u64(0xffffffffffffffff)
 	},
-]
+]!
 
 fn test_decode_unsigned() {
 	for pair in appendix_decode_unsigned_cases {
@@ -632,26 +638,26 @@ fn test_decode_unsigned() {
 
 const appendix_decode_negative_cases = [
 	IntCase{
-		data: [u8(0x20)]
+		data: borrow_wire_bytes('\x20')
 		val:  -1
 	},
 	IntCase{
-		data: [u8(0x29)]
+		data: borrow_wire_bytes('\x29')
 		val:  -10
 	},
 	IntCase{
-		data: [u8(0x38), 0x63]
+		data: borrow_wire_bytes('\x38\x63')
 		val:  -100
 	},
 	IntCase{
-		data: [u8(0x39), 0x03, 0xe7]
+		data: borrow_wire_bytes('\x39\x03\xe7')
 		val:  -1000
 	},
 	IntCase{
-		data: [u8(0x3b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+		data: borrow_wire_bytes('\x3b\x7f\xff\xff\xff\xff\xff\xff\xff')
 		val:  i64(-9_223_372_036_854_775_808)
 	},
-]
+]!
 
 fn test_decode_negative() {
 	for pair in appendix_decode_negative_cases {
@@ -662,21 +668,21 @@ fn test_decode_negative() {
 	}
 }
 
-const appendix_half_one_wire = [u8(0xf9), 0x3c, 0x00]
-const appendix_half_1_5_wire = [u8(0xf9), 0x3e, 0x00]
-const appendix_half_max_wire = [u8(0xf9), 0x7b, 0xff]
-const appendix_half_subnormal_wire = [u8(0xf9), 0x00, 0x01]
-const appendix_single_100000_wire = [u8(0xfa), 0x47, 0xc3, 0x50, 0x00]
-const appendix_double_1_1_wire = [u8(0xfb), 0x3f, 0xf1, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9a]
-const appendix_half_inf_wire = [u8(0xf9), 0x7c, 0x00]
-const appendix_half_negative_inf_wire = [u8(0xf9), 0xfc, 0x00]
-const appendix_half_nan_wire = [u8(0xf9), 0x7e, 0x00]
-const appendix_wide_inf_wires = [[u8(0xfa), 0x7f, 0x80, 0x00, 0x00],
-	[u8(0xfb), 0x7f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]]
-const appendix_wide_negative_inf_wires = [[u8(0xfa), 0xff, 0x80, 0x00, 0x00],
-	[u8(0xfb), 0xff, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]]
-const appendix_wide_nan_wires = [[u8(0xfa), 0x7f, 0xc0, 0x00, 0x00],
-	[u8(0xfb), 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]]
+const appendix_half_one_wire = borrow_wire_bytes('\xf9\x3c\x00')
+const appendix_half_1_5_wire = borrow_wire_bytes('\xf9\x3e\x00')
+const appendix_half_max_wire = borrow_wire_bytes('\xf9\x7b\xff')
+const appendix_half_subnormal_wire = borrow_wire_bytes('\xf9\x00\x01')
+const appendix_single_100000_wire = borrow_wire_bytes('\xfa\x47\xc3\x50\x00')
+const appendix_double_1_1_wire = borrow_wire_bytes('\xfb\x3f\xf1\x99\x99\x99\x99\x99\x9a')
+const appendix_half_inf_wire = borrow_wire_bytes('\xf9\x7c\x00')
+const appendix_half_negative_inf_wire = borrow_wire_bytes('\xf9\xfc\x00')
+const appendix_half_nan_wire = borrow_wire_bytes('\xf9\x7e\x00')
+const appendix_wide_inf_wires = [borrow_wire_bytes('\xfa\x7f\x80\x00\x00'),
+	borrow_wire_bytes('\xfb\x7f\xf0\x00\x00\x00\x00\x00\x00')]!
+const appendix_wide_negative_inf_wires = [borrow_wire_bytes('\xfa\xff\x80\x00\x00'),
+	borrow_wire_bytes('\xfb\xff\xf0\x00\x00\x00\x00\x00\x00')]!
+const appendix_wide_nan_wires = [borrow_wire_bytes('\xfa\x7f\xc0\x00\x00'),
+	borrow_wire_bytes('\xfb\x7f\xf8\x00\x00\x00\x00\x00\x00')]!
 
 fn test_decode_floats() {
 	// Half precision.
@@ -717,10 +723,10 @@ fn test_decode_floats() {
 	}
 }
 
-const appendix_false_wire = [u8(0xf4)]
-const appendix_true_wire = [u8(0xf5)]
-const appendix_null_wire = [u8(0xf6)]
-const appendix_undefined_wire = [u8(0xf7)]
+const appendix_false_wire = borrow_wire_bytes('\xf4')
+const appendix_true_wire = borrow_wire_bytes('\xf5')
+const appendix_null_wire = borrow_wire_bytes('\xf6')
+const appendix_undefined_wire = borrow_wire_bytes('\xf7')
 
 fn test_decode_bool_null() {
 	bf := cbor.decode[bool](appendix_false_wire, cbor.DecodeOpts{}) or { panic(err) }
@@ -733,8 +739,8 @@ fn test_decode_bool_null() {
 	assert u.is_undefined()
 }
 
-const appendix_simple_16_wire = [u8(0xf0)]
-const appendix_simple_255_wire = [u8(0xf8), 0xff]
+const appendix_simple_16_wire = borrow_wire_bytes('\xf0')
+const appendix_simple_255_wire = borrow_wire_bytes('\xf8\xff')
 
 fn test_decode_simple_extended() {
 	// Inline form for simple(16).
@@ -834,65 +840,63 @@ fn test_decode_indefinite_bytes() {
 // ---------------------------------------------------------------------
 
 const roundtrip_wires = [
-	[u8(0x00)],
-	[u8(0x01)],
-	[u8(0x0a)],
-	[u8(0x17)],
-	[u8(0x18), 0x18],
-	[u8(0x18), 0x19],
-	[u8(0x18), 0x64],
-	[u8(0x19), 0x03, 0xe8],
-	[u8(0x1a), 0x00, 0x0f, 0x42, 0x40],
-	[u8(0x1b), 0x00, 0x00, 0x00, 0xe8, 0xd4, 0xa5, 0x10, 0x00],
-	[u8(0x1b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
-	[u8(0x3b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
-	[u8(0x20)],
-	[u8(0x29)],
-	[u8(0x38), 0x63],
-	[u8(0x39), 0x03, 0xe7],
-	[u8(0xf9), 0x00, 0x00],
-	[u8(0xf9), 0x80, 0x00],
-	[u8(0xf9), 0x3c, 0x00],
-	[u8(0xfb), 0x3f, 0xf1, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9a],
-	[u8(0xf9), 0x3e, 0x00],
-	[u8(0xf9), 0x7b, 0xff],
-	[u8(0xfa), 0x47, 0xc3, 0x50, 0x00],
-	[u8(0xfa), 0x7f, 0x7f, 0xff, 0xff],
-	[u8(0xfb), 0x7e, 0x37, 0xe4, 0x3c, 0x88, 0x00, 0x75, 0x9c],
-	[u8(0xf9), 0x00, 0x01],
-	[u8(0xf9), 0x04, 0x00],
-	[u8(0xf9), 0xc4, 0x00],
-	[u8(0xfb), 0xc0, 0x10, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66],
-	[u8(0xf9), 0x7c, 0x00],
-	[u8(0xf9), 0x7e, 0x00],
-	[u8(0xf9), 0xfc, 0x00],
-	[u8(0xf4)],
-	[u8(0xf5)],
-	[u8(0xf6)],
-	[u8(0xf7)],
-	[u8(0xf0)],
-	[u8(0xf8), 0xff],
-	[u8(0x40)],
-	[u8(0x44), 0x01, 0x02, 0x03, 0x04],
-	[u8(0x60)],
-	[u8(0x61), 0x61],
-	[u8(0x64), 0x49, 0x45, 0x54, 0x46],
-	[u8(0x62), 0x22, 0x5c],
-	[u8(0x62), 0xc3, 0xbc],
-	[u8(0x63), 0xe6, 0xb0, 0xb4],
-	[u8(0x64), 0xf0, 0x90, 0x85, 0x91],
-	[u8(0x80)],
-	[u8(0x83), 0x01, 0x02, 0x03],
-	[u8(0x83), 0x01, 0x82, 0x02, 0x03, 0x82, 0x04, 0x05],
-	[u8(0x98), 0x19, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
-		0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x18, 0x18, 0x19],
-	[u8(0xa0)],
-	[u8(0xa2), 0x01, 0x02, 0x03, 0x04],
-	[u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x62, 0x82, 0x02, 0x03],
-	[u8(0x82), 0x61, 0x61, 0xa1, 0x61, 0x62, 0x61, 0x63],
-	[u8(0xa5), 0x61, 0x61, 0x61, 0x41, 0x61, 0x62, 0x61, 0x42, 0x61, 0x63, 0x61, 0x43, 0x61, 0x64,
-		0x61, 0x44, 0x61, 0x65, 0x61, 0x45],
-]
+	borrow_wire_bytes('\x00'),
+	borrow_wire_bytes('\x01'),
+	borrow_wire_bytes('\x0a'),
+	borrow_wire_bytes('\x17'),
+	borrow_wire_bytes('\x18\x18'),
+	borrow_wire_bytes('\x18\x19'),
+	borrow_wire_bytes('\x18\x64'),
+	borrow_wire_bytes('\x19\x03\xe8'),
+	borrow_wire_bytes('\x1a\x00\x0f\x42\x40'),
+	borrow_wire_bytes('\x1b\x00\x00\x00\xe8\xd4\xa5\x10\x00'),
+	borrow_wire_bytes('\x1b\xff\xff\xff\xff\xff\xff\xff\xff'),
+	borrow_wire_bytes('\x3b\xff\xff\xff\xff\xff\xff\xff\xff'),
+	borrow_wire_bytes('\x20'),
+	borrow_wire_bytes('\x29'),
+	borrow_wire_bytes('\x38\x63'),
+	borrow_wire_bytes('\x39\x03\xe7'),
+	borrow_wire_bytes('\xf9\x00\x00'),
+	borrow_wire_bytes('\xf9\x80\x00'),
+	borrow_wire_bytes('\xf9\x3c\x00'),
+	borrow_wire_bytes('\xfb\x3f\xf1\x99\x99\x99\x99\x99\x9a'),
+	borrow_wire_bytes('\xf9\x3e\x00'),
+	borrow_wire_bytes('\xf9\x7b\xff'),
+	borrow_wire_bytes('\xfa\x47\xc3\x50\x00'),
+	borrow_wire_bytes('\xfa\x7f\x7f\xff\xff'),
+	borrow_wire_bytes('\xfb\x7e\x37\xe4\x3c\x88\x00\x75\x9c'),
+	borrow_wire_bytes('\xf9\x00\x01'),
+	borrow_wire_bytes('\xf9\x04\x00'),
+	borrow_wire_bytes('\xf9\xc4\x00'),
+	borrow_wire_bytes('\xfb\xc0\x10\x66\x66\x66\x66\x66\x66'),
+	borrow_wire_bytes('\xf9\x7c\x00'),
+	borrow_wire_bytes('\xf9\x7e\x00'),
+	borrow_wire_bytes('\xf9\xfc\x00'),
+	borrow_wire_bytes('\xf4'),
+	borrow_wire_bytes('\xf5'),
+	borrow_wire_bytes('\xf6'),
+	borrow_wire_bytes('\xf7'),
+	borrow_wire_bytes('\xf0'),
+	borrow_wire_bytes('\xf8\xff'),
+	borrow_wire_bytes('\x40'),
+	borrow_wire_bytes('\x44\x01\x02\x03\x04'),
+	borrow_wire_bytes('\x60'),
+	borrow_wire_bytes('\x61\x61'),
+	borrow_wire_bytes('\x64\x49\x45\x54\x46'),
+	borrow_wire_bytes('\x62\x22\x5c'),
+	borrow_wire_bytes('\x62\xc3\xbc'),
+	borrow_wire_bytes('\x63\xe6\xb0\xb4'),
+	borrow_wire_bytes('\x64\xf0\x90\x85\x91'),
+	borrow_wire_bytes('\x80'),
+	borrow_wire_bytes('\x83\x01\x02\x03'),
+	borrow_wire_bytes('\x83\x01\x82\x02\x03\x82\x04\x05'),
+	borrow_wire_bytes('\x98\x19\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x18\x18\x19'),
+	borrow_wire_bytes('\xa0'),
+	borrow_wire_bytes('\xa2\x01\x02\x03\x04'),
+	borrow_wire_bytes('\xa2\x61\x61\x01\x61\x62\x82\x02\x03'),
+	borrow_wire_bytes('\x82\x61\x61\xa1\x61\x62\x61\x63'),
+	borrow_wire_bytes('\xa5\x61\x61\x61\x41\x61\x62\x61\x42\x61\x63\x61\x43\x61\x64\x61\x44\x61\x65\x61\x45'),
+]!
 
 fn test_value_roundtrip_all_canonical_vectors() {
 	for input in roundtrip_wires {
@@ -906,17 +910,15 @@ fn test_value_roundtrip_all_canonical_vectors() {
 
 // Tag-bearing vectors round-trip via the Value tree as well.
 const tag_roundtrip_wires = [
-	[u8(0xc0), 0x74, 0x32, 0x30, 0x31, 0x33, 0x2d, 0x30, 0x33, 0x2d, 0x32, 0x31, 0x54, 0x32, 0x30,
-		0x3a, 0x30, 0x34, 0x3a, 0x30, 0x30, 0x5a],
-	[u8(0xc1), 0x1a, 0x51, 0x4b, 0x67, 0xb0],
-	[u8(0xc1), 0xfb, 0x41, 0xd4, 0x52, 0xd9, 0xec, 0x20, 0x00, 0x00],
-	[u8(0xd7), 0x44, 0x01, 0x02, 0x03, 0x04],
-	[u8(0xd8), 0x18, 0x45, 0x64, 0x49, 0x45, 0x54, 0x46],
-	[u8(0xd8), 0x20, 0x76, 0x68, 0x74, 0x74, 0x70, 0x3a, 0x2f, 0x2f, 0x77, 0x77, 0x77, 0x2e, 0x65,
-		0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x2e, 0x63, 0x6f, 0x6d],
-	[u8(0xc2), 0x49, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-	[u8(0xc3), 0x49, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-]
+	borrow_wire_bytes('\xc0\x74\x32\x30\x31\x33\x2d\x30\x33\x2d\x32\x31\x54\x32\x30\x3a\x30\x34\x3a\x30\x30\x5a'),
+	borrow_wire_bytes('\xc1\x1a\x51\x4b\x67\xb0'),
+	borrow_wire_bytes('\xc1\xfb\x41\xd4\x52\xd9\xec\x20\x00\x00'),
+	borrow_wire_bytes('\xd7\x44\x01\x02\x03\x04'),
+	borrow_wire_bytes('\xd8\x18\x45\x64\x49\x45\x54\x46'),
+	borrow_wire_bytes('\xd8\x20\x76\x68\x74\x74\x70\x3a\x2f\x2f\x77\x77\x77\x2e\x65\x78\x61\x6d\x70\x6c\x65\x2e\x63\x6f\x6d'),
+	borrow_wire_bytes('\xc2\x49\x01\x00\x00\x00\x00\x00\x00\x00\x00'),
+	borrow_wire_bytes('\xc3\x49\x01\x00\x00\x00\x00\x00\x00\x00\x00'),
+]!
 
 fn test_value_roundtrip_tag_vectors() {
 	for input in tag_roundtrip_wires {
