@@ -609,11 +609,19 @@ fn test_issue_27281_marker_bounded_external_test_file_keeps_prefix() {
 			'pub const present = true'].join_lines() +
 			'\n'
 	issue_20147_write_file(os.join_path(foo_dir, 'foo.v'), foo_source)
-	dir_res := issue_20147_run(['test', external_only_dir, foo_dir], '', '')
-	assert dir_res.exit_code == 0, dir_res.output
 	foo_test_file := os.join_path(foo_dir, 'foo_test.c.v')
-	file_res := issue_20147_run(['test', foo_test_file], '', '')
-	assert file_res.exit_code == 0, file_res.output
+	msan := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
+	if msan {
+		// Run the explicit file in the batch after checking directory discovery.
+		issue_20147_assert_test_selected(foo_dir, '', foo_test_file)
+	}
+	target := if msan { foo_test_file } else { foo_dir }
+	batch_res := issue_20147_run(['test', external_only_dir, target], '', '')
+	assert batch_res.exit_code == 0, batch_res.output
+	if !msan {
+		file_res := issue_20147_run(['test', foo_test_file], '', '')
+		assert file_res.exit_code == 0, file_res.output
+	}
 }
 
 fn test_issue_27281_marker_bounded_directory_ignores_inactive_module_sources() {
