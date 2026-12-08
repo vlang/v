@@ -28,6 +28,8 @@ entry references retain their storage when other entries are inserted or removed
 `clone()` creates independent container storage, and fixed arrays retain value semantics.
 Reserved capacity is tracked separately from materialized elements. Large AST reservations do
 not initialize every spare slot; pointer reads and writes materialize only the slots they touch.
+Runtime `map.reserve` validates its `u32` capacity hint while retaining lazy entry allocation
+and shared map storage.
 
 Embedding callers should use `runner.array_values(array)` and `map.entries_snapshot()` to read
 current container contents. The public `values` and `entries` fields hold construction data or

@@ -4080,6 +4080,7 @@ fn (e &Eval) array_method_param_type_names(receiver ArrayValue, method_name stri
 }
 
 fn (e &Eval) map_method_param_type_names(receiver MapValue, method_name string) []u32 {
+	if !e.comptime_mode && method_name == 'reserve' { return [flat.source_type_u32] }
 	return match method_name {
 		'delete' { [receiver.key_type_name] }
 		else { []u32{} }
@@ -6167,7 +6168,7 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 		return MethodCallResult{
 			value:            value
 			receiver_changed: method_name in ['clear', 'delete']
-			receiver:         value
+			receiver:         if method_name == 'reserve' { Value(receiver) } else { value }
 		}
 	}
 	if receiver is StructValue {
@@ -6490,6 +6491,22 @@ fn (mut e Eval) call_array_method(receiver ArrayValue, method_name string, args 
 
 fn (mut e Eval) call_map_method(receiver MapValue, method_name string, args []Value) !Value {
 	match method_name {
+		'reserve' {
+			if e.comptime_mode {
+				return error('v.eval: unsupported map method `${method_name}`')
+			}
+			if args.len != 1 { return error('v.eval: map.reserve expects one argument') }
+			requested := u64(u32(e.value_as_int(args[0])!))
+			max_capacity := if e.sizeof_type_name(flat.source_type_int) == 4 {
+				u64(0x7fffffff)
+			} else {
+				u64(0x7fffffffffffffff)
+			}
+			if requested > max_capacity { return error('map.reserve: max_int will be exceeded') }
+			// Managed maps allocate entries lazily and expose no capacity. A reservation
+			// leaves their contents and shared storage intact without allocating spare slots.
+			return void_value()
+		}
 		'keys' {
 			return e.map_keys(receiver)
 		}
