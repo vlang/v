@@ -30,12 +30,16 @@ fn full_compiler_is_required(args []string) bool {
 		}
 		'riscv64', 'riscv', 'rv64' {
 			$if skip_riscv64 ? {
-				return true
+				true
+			} $else {
+				false
 			}
 		}
 		's390x' {
 			$if skip_s390x ? {
-				return true
+				true
+			} $else {
+				false
 			}
 		}
 		'wasm' {
