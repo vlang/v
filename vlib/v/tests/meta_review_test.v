@@ -46,19 +46,6 @@ fn meta_review_assert_run(fixture MetaReviewFixture, expected string) {
 	assert run.output.trim_space() == expected, run.output
 }
 
-fn meta_review_expect_failure(name string, message string) {
-	fixture := new_meta_review_fixture(name) or { panic(err) }
-	defer {
-		os.rmdir_all(fixture.root) or {}
-	}
-	result := meta_review_build(fixture, true)
-	assert result.exit_code != 0, '${name} unexpectedly compiled'
-	assert result.output.to_lower().contains(message), result.output
-	assert !result.output.contains('timed out'), result.output
-	source := os.read_file(fixture.source) or { panic(err) }
-	assert result.output.contains(meta_review_error_position(source, 'main.v')), result.output
-}
-
 fn meta_review_error_position(source string, filename string) string {
 	for i, line in source.split_into_lines() {
 		if line.contains('// meta-error') {
@@ -79,15 +66,11 @@ fn meta_review_write_batch(root string, preamble string, probes map[string]strin
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${preamble}\n\nfn main() {\n${calls.join('\n')}\n}\n')!
 }
 
-fn meta_review_expect_batched_failures(batch string, preamble string, probes map[string]string, message string) ! {
+fn meta_review_expect_batched_failures(batch string, preamble string, probes map[string]string, diagnostics map[string]string) ! {
 	root := os.join_path(os.vtmp_dir(), 'meta_review_${batch}_${tempname.unique_token()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	meta_review_write_batch(root, preamble, probes)!
-	mut diagnostics := map[string]string{}
-	for name, source in probes {
-		diagnostics[meta_review_error_position(source, '${name}.v')] = message
-	}
 	meta_review_assert_batched_failures(MetaReviewFixture{root, root, os.join_path(root, 'program')},
 		diagnostics)
 }
@@ -127,12 +110,14 @@ fn test_meta_results_keep_error_control_flow_and_wrapper_identity() ! {
 
 fn test_meta_rejects_implicit_array_and_select_runtime_bindings() ! {
 	mut probes := map[string]string{}
+	mut diagnostics := map[string]string{}
 	for name in ['any_runtime', 'all_runtime', 'count_runtime', 'select_runtime'] {
 		source := os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', '${name}.vv'))!
 		// The dispatcher owns the shared array constant. Keep the fixture's line numbers.
 		probes[name] = source.replace_once('const it = 100', '')
+		diagnostics[meta_review_error_position(source, '${name}.v')] = 'runtime binding'
 	}
-	meta_review_expect_batched_failures('bindings', 'const it = 100', probes, 'runtime binding')!
+	meta_review_expect_batched_failures('bindings', 'const it = 100', probes, diagnostics)!
 }
 
 fn test_meta_static_bindings_and_supported_sizeof_layouts() ! {
@@ -172,8 +157,9 @@ fn test_meta_imported_struct_results_keep_synthesized_provenance() ! {
 		})
 }
 
-fn test_meta_layout_rejects_empty_aggregates_instead_of_guessing() ! {
+fn test_meta_rejects_empty_layouts_and_error_alias_conversions() ! {
 	mut probes := map[string]string{}
+	mut diagnostics := map[string]string{}
 	// Use equal-width constant names to keep the diagnostic columns.
 	for name, size_constant in {
 		'empty_layout':        'size_of_struct'
@@ -182,11 +168,10 @@ fn test_meta_layout_rejects_empty_aggregates_instead_of_guessing() ! {
 	} {
 		source := os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', '${name}.vv'))!
 		probes[name] = source.replace_once('struct Empty {}', '').replace('evaluated_size', size_constant)
+		diagnostics[meta_review_error_position(source, '${name}.v')] = 'empty aggregate layout depends on the target c compiler'
 	}
-	meta_review_expect_batched_failures('layout', 'struct Empty {}', probes,
-		'empty aggregate layout depends on the target c compiler')!
-}
-
-fn test_meta_rejects_error_aliases_that_lose_identity_at_an_interface() {
-	meta_review_expect_failure('error_alias', 'error alias')
+	alias_source := os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'error_alias.vv'))!
+	probes['error_alias'] = alias_source
+	diagnostics[meta_review_error_position(alias_source, 'error_alias.v')] = 'error alias'
+	meta_review_expect_batched_failures('layout', 'struct Empty {}', probes, diagnostics)!
 }
