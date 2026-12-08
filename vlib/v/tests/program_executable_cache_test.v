@@ -549,14 +549,21 @@ fn main() {
 	assert run_built(root, 'searched') == '51\n71'
 	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_same'))
 	make_answer_library(searched_archive, 52)
-	assert !restored(build(root, with_search, searched_file, 'searched_replaced'))
+	searched_replaced := build(root, with_search, searched_file, 'searched_replaced')
+	assert !restored(searched_replaced), searched_replaced
 	assert run_built(root, 'searched_replaced') == '52\n71'
-	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_again'))
+	// The first unchanged build checks the bypass. Repeat after an edit only
+	// when the resulting executable is eligible for reuse.
+	if !native_headers_prevent_reuse(searched_replaced) {
+		assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_again'))
+	}
 	make_test_library(forwarded, 'forwarded_answer', 72)
 	forwarded_replaced := build(root, with_search, searched_file, 'forwarded_replaced')
 	assert_rebuilt_with_reason(forwarded_replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
 	assert run_built(root, 'forwarded_replaced') == '52\n72'
-	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'forwarded_again'))
+	if !native_headers_prevent_reuse(forwarded_replaced) {
+		assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'forwarded_again'))
+	}
 	earlier_archive := os.join_path(earlier, 'libanswer.a')
 	make_answer_library(earlier_archive, 53)
 	shadowed := build(root, with_search, searched_file, 'shadowed')
@@ -634,7 +641,9 @@ fn main() {
 		scripted_replaced := build(root, with_script, main_file, 'scripted_replaced')
 		assert !restored(scripted_replaced), scripted_replaced
 		assert run_built(root, 'scripted_replaced') == '53'
-		assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_again'))
+		if !native_headers_prevent_reuse(scripted_replaced) {
+			assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_again'))
+		}
 	}
 
 	// A command that asks its linker for a file of its own gets it from every
@@ -731,8 +740,10 @@ exec ${compiler} "$@"
 	replaced := build(output_dir, flags, main_file, 'direct_replaced')
 	assert_rebuilt_with_reason(replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
 	assert run_built(output_dir, 'direct_replaced') == '42'
-	assert_reused_or_native_header_rebuild(build(output_dir, flags, main_file, 'direct_again'))
-	assert run_built(output_dir, 'direct_again') == '42'
+	if !native_headers_prevent_reuse(replaced) {
+		assert_reused_or_native_header_rebuild(build(output_dir, flags, main_file, 'direct_again'))
+		assert run_built(output_dir, 'direct_again') == '42'
+	}
 }
 
 // header_change_took_effect checks for the changed value. A toolchain that
