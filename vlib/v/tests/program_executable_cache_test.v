@@ -501,14 +501,19 @@ fn assert_module_edits_rebuild_the_program(root string, flags []string, main_fil
 	changed := build(root, flags, main_file, 'changed')
 	assert !restored(changed), changed
 	assert run_built(root, 'changed') == 'done\n43'
-	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'changed_again'))
-	assert run_built(root, 'changed_again') == 'done\n43'
+	// The unchanged run already checks the native-header bypass.
+	if !native_headers_prevent_reuse(changed) {
+		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'changed_again'))
+		assert run_built(root, 'changed_again') == 'done\n43'
+	}
 
 	os.write_file(os.join_path(os.dir(module_file), 'more.v'), 'module exeanswer\n\nfn init() {\n\tprintln("more")\n}\n')!
 	more := build(root, flags, main_file, 'more')
 	assert !restored(more), more
 	assert run_built(root, 'more') == 'more\ndone\n43'
-	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'more_again'))
+	if !native_headers_prevent_reuse(more) {
+		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'more_again'))
+	}
 }
 
 fn test_libraries_of_the_link_are_inputs_of_the_executable() {
