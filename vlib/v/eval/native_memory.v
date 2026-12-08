@@ -52,6 +52,11 @@ struct MemoryObject {
 	value Value
 }
 
+struct MemoryObjectEntry {
+	offset i64
+	object MemoryObject
+}
+
 struct RuntimeStringMemoryMethod {
 	found  bool
 	result MethodCallResult
@@ -472,12 +477,19 @@ fn (e &Eval) memory_write_value(allocation &MemoryAllocation, offset i64, type_n
 	memory_check(allocation, offset, size)!
 	// Allocations are owned by the evaluator; pointer aliases must update the same storage.
 	mut storage := unsafe { allocation }
+	mut enclosing_objects := []MemoryObjectEntry{}
+	preserve_enclosing := value is StructValue || value is string
+		|| (value is ArrayValue && is_fixed_array_type_name(typ))
 	// Keep enclosing aggregates coherent when a field is changed through an alias.
 	for at in memory_object_offsets(storage, offset, size) {
 		object := storage.objects[at] or { continue }
 		if at < offset + size && offset < at + object.size {
 			if updated := e.memory_patch_object(object.value, object.typ, offset - at, typ, value) {
-				storage.objects[at] = MemoryObject{ ...object, value: updated }
+				patched := MemoryObject{ ...object, value: updated }
+				storage.objects[at] = patched
+				if preserve_enclosing && at <= offset && offset + size <= at + object.size {
+					enclosing_objects << MemoryObjectEntry{ offset: at, object: patched }
+				}
 			} else {
 				storage.objects.delete(at)
 			}
@@ -517,6 +529,11 @@ fn (e &Eval) memory_write_value(allocation &MemoryAllocation, offset i64, type_n
 		return
 	}
 	memory_store_object(mut storage, offset, MemoryObject{ typ: typ, size: size, value: value })
+	// Component writes may invalidate a string or aggregate while serializing its
+	// header or fields. The complete typed write has already updated these enclosing
+	// objects correctly. Restore them only after every component has been written.
+	// Independent partial/raw writes still perform their usual overlap invalidation.
+	for entry in enclosing_objects { memory_store_object(mut storage, entry.offset, entry.object) }
 }
 
 fn (e &Eval) reference_string_length(reference ReferenceValue) !i64 {
@@ -550,6 +567,10 @@ fn (e &Eval) copied_reference_string(reference ReferenceValue, length i64) !stri
 }
 
 fn (e &Eval) reference_string(reference ReferenceValue, length i64) !string {
+	if is_nil_reference(reference) && length == 0 {
+		// A zeroed native string has no buffer or borrowed view to retain.
+		return string{ str: unsafe { nil }, len: 0, is_lit: 0 }
+	}
 	mut bytes := e.reference_string_bytes(reference, length)!
 	length_bytes := bytes.len
 	bytes << u8(0)

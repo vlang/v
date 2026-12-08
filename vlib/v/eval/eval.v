@@ -2405,12 +2405,14 @@ fn (mut e Eval) resolve_lvalue_flow(id flat.NodeId) !ResolvedLvalue {
 }
 
 fn (mut e Eval) write_resolved_lvalue_flow(resolved ResolvedLvalue, value Value) !FlowSignal {
-	if resolved.indirect {
+	// An address of a missing map entry intentionally refers to a temporary value.
+	// Assignment must instead insert it through the normal container reconstruction.
+	if resolved.indirect && !resolved.steps.any(it.missing_map_entry) {
 		reference := e.reference_from_resolved(resolved, e.runtime_type_id(resolved.value))!
 		e.reference_write(reference, value)!
 		return normal_flow()
 	}
-	if !e.comptime_mode && resolved.steps.len > 0 {
+	if !resolved.indirect && !e.comptime_mode && resolved.steps.len > 0 {
 		root := e.node(resolved.root_id)
 		if root.kind == .ident {
 			mut native_path := true
@@ -2450,6 +2452,10 @@ fn (mut e Eval) write_resolved_lvalue_flow(resolved ResolvedLvalue, value Value)
 			}
 			else {}
 		}
+	}
+	if resolved.indirect {
+		e.reference_write(resolved.reference, new_value)!
+		return normal_flow()
 	}
 	return e.update_target_flow(resolved.root_id, new_value)
 }
