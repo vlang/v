@@ -504,11 +504,12 @@ fn test_gzip_multiple_members_with_optional_header() {
 	second_input := 'second'.bytes()
 	mut second := compress(second_input)!
 	second[3] |= test_fname | test_fcomment | test_fextra | test_fhcrc
-	header_fields := [u8(2), 0, `e`, `x`, `n`, 0, `c`, 0]
+	// The last two bytes reserve space for the header checksum.
+	header_fields := [u8(2), 0, `e`, `x`, `n`, 0, `c`, 0, 0, 0]
 	second.insert(10, header_fields)
-	checksum := crc32.sum(second[..18])
-	header_crc := [u8(checksum), u8(checksum >> 8)]
-	second.insert(18, header_crc)
+	crc_start := 10 + header_fields.len - 2
+	checksum := crc32.sum(second[..crc_start])
+	binary.little_endian_put_u16_at(mut second, u16(checksum), crc_start)
 	joined := join_gzip_members(first, second)
 	decoded := decompress(joined)!
 	expected := 'firstsecond'.bytes()
@@ -518,7 +519,6 @@ fn test_gzip_multiple_members_with_optional_header() {
 		expected.free()
 		decoded.free()
 		joined.free()
-		header_crc.free()
 		header_fields.free()
 		second.free()
 		first.free()
