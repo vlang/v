@@ -118,19 +118,24 @@ fn test_c_output_reports_checker_diagnostics() ! {
 	root := os.join_path(os.vtmp_dir(), 'c_output_diagnostics_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_output_diagnostics' }\n")!
 	mut batch := CheckerDiagnosticBatch{ root: root }
 	add_inherited_return_rejection(mut batch)!
 	add_recursive_interface_rejections(mut batch)!
 	add_parallel_immutable_assignment(mut batch)!
+	add_iife_rejections(mut batch)!
 	$if !windows {
 		batch.add('windows_system_info.c.v', 'fn probe_windows_system_info() {\n\tx := C.SYSTEM_INFO{}\n\tdump(x)\n}\n',
 			'probe_windows_system_info')!
 		batch.expect_line('windows_system_info.c.v', 2, 'unknown type `C.SYSTEM_INFO`')
 	}
 	batch.write_entrypoint()!
-	result := run_checker_fixture(['-no-retry-compilation', '-o', os.join_path(root, 'main.c'),
-		root])
+	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
+	output := os.join_path(root, 'main.c')
+	result := run_checker_fixture(['-b', 'c', '-path', module_path, '-no-retry-compilation', '-o',
+		output, root])
 	assert result.exit_code != 0, result.output
+	assert !os.exists(output), result.output
 	assert !result.output.contains('C compilation error'), result.output
 	assert !result.output.contains('builder error'), result.output
 	batch.check_output(result.output)
@@ -212,15 +217,15 @@ interface OtherCloner {
 	clone() OtherCloner
 }
 
-struct Leaf {}
+struct RecursiveLeaf {}
 
-fn (l Leaf) clone() Cloner {
-	return Leaf{}
+fn (l RecursiveLeaf) clone() Cloner {
+	return RecursiveLeaf{}
 }
 
 fn check_recursive_interface_conversions() {
 	println(Incomplete(Partial{}))
-	c := Cloner(Leaf{})
+	c := Cloner(RecursiveLeaf{})
 	println(OtherCloner(c))
 	println(Cloner('abc'))
 }
@@ -708,27 +713,6 @@ fn add_iife_rejections(mut batch CheckerDiagnosticBatch) ! {
 			messages:   ['cannot assign to field `width`: expected `f64`, not `${value_type}`']
 		}
 	}
-}
-
-fn test_parenthesized_iife_checks_field_values_in_its_body() ! {
-	root := os.join_path(os.vtmp_dir(), 'checker_iife_codegen_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'iife' }\n")!
-	mut batch := CheckerDiagnosticBatch{ root: root }
-	add_iife_rejections(mut batch)!
-	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() { check_iife_fields() }\n')!
-	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
-	mut args := ['-b', 'c', '-path', module_path]
-	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// This diagnostic does not depend on the GC runtime.
-			args << ['-gc', 'none']
-		}
-	}
-	result := run_checker_fixture([...args, '-o', os.join_path(root, 'invalid'), root])
-	assert result.exit_code != 0, result.output
-	batch.check_output(result.output)
 }
 
 const forwarded_pointer_error_prelude = 'module main
