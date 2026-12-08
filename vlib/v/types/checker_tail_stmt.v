@@ -15613,8 +15613,23 @@ fn (tc &TypeChecker) source_declares_type_in_scope(name_id u32, file string, mod
 	if file == '' || isnil(tc.a) {
 		return false
 	}
+	mut cache := if same_string(file, tc.cur_file) && same_string(mod_name, tc.cur_module) {
+		tc.qualify_name_cache
+	} else {
+		unsafe { nil }
+	}
+	if !isnil(cache) && cache.scope_key_valid && same_string(cache.scope_key_file, file)
+		&& same_string(cache.scope_key_module, mod_name) {
+		return ((u64(cache.scope_key_context) << 32) | u64(name_id)) in tc.declared_type_scope_keys
+	}
 	norm_mod := if mod_name == '' || mod_name == 'main' { 'main' } else { mod_name }
 	context_id := flat.source_type_existing_id('${file}\x01${norm_mod}') or { return false }
+	if !isnil(cache) {
+		cache.scope_key_file = file
+		cache.scope_key_module = mod_name
+		cache.scope_key_context = context_id
+		cache.scope_key_valid = true
+	}
 	key := (u64(context_id) << 32) | u64(name_id)
 	return key in tc.declared_type_scope_keys
 }
