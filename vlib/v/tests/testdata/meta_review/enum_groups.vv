@@ -22,15 +22,15 @@ fn is_integer[T](value T) bool {
 	}
 }
 
-const folded = $comptime(is_enum(Colour.red))
+const folded_enum = $comptime(is_enum(Colour.red))
 const alias_enum = $comptime(is_enum(Hue(Colour.red)))
 const plain_integer = $comptime(is_enum(7))
 const enum_integer = $comptime(is_integer(Colour.red))
 const alias_integer = $comptime(is_integer(Hue(Colour.red)))
 
 fn main() {
-	assert folded
-	assert folded == is_enum(Colour.red)
+	assert folded_enum
+	assert folded_enum == is_enum(Colour.red)
 	assert alias_enum == is_enum(Hue(Colour.red))
 	assert !plain_integer
 	assert plain_integer == is_enum(7)
