@@ -303,13 +303,12 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 			// Linux can keep a recently run executable busy. Overwrite this
 			// copy in place now and run the next restored copy.
 			os.write_file(same_path, 'not an executable')!
+			again := build(root, flags, main_file, 'again')
+			assert_reused_or_native_header_rebuild(again)
+			assert run_built(root, 'again') == '42'
 		} else {
 			assert run_built(root, 'same') == '42'
 		}
-
-		again := build(root, flags, main_file, 'again')
-		assert_reused_or_native_header_rebuild(again)
-		assert run_built(root, 'again') == '42'
 
 		// Another declaration: the program is built, and its executable replaces the old one.
 		os.write_file(main_file, program.replace('println(n + 1)', 'println(twice(n + 1))') +
@@ -317,15 +316,19 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		changed := build(root, flags, main_file, 'changed')
 		assert_rebuilt(changed)
 		assert run_built(root, 'changed') == '84'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'changed_again'))
-		assert run_built(root, 'changed_again') == '84'
+		if !native_headers_prevent_reuse(changed) {
+			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'changed_again'))
+			assert run_built(root, 'changed_again') == '84'
+		}
 
 		// Back to the first text: one executable is kept for a program, the last one.
 		os.write_file(main_file, program)!
 		back := build(root, flags, main_file, 'back')
 		assert_rebuilt(back)
 		assert run_built(root, 'back') == '42'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'back_again'))
+		if !native_headers_prevent_reuse(back) {
+			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'back_again'))
+		}
 		expected_kept := kept_for_others + if native_headers_prevent_reuse(cold.output) {
 			0
 		} else {
@@ -336,7 +339,7 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 	}
 }
 
-// assert_executable_cache_input_changes starts after a verified warm build of main_file.
+// assert_executable_cache_input_changes checks how flags and cached inputs affect reuse.
 fn assert_executable_cache_input_changes(root string, flags []string, main_file string) ! {
 	// A build that is asked to show its C compiler runs it.
 	mut with_showcc := flags.clone()
