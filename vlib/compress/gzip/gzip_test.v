@@ -565,14 +565,14 @@ fn test_gzip_multiple_members_callback() {
 		first_input.free()
 		second_input.free()
 	}
-	mut collected := []u8{}
+	expected := 'firstsecond'.bytes()
+	mut collected := []u8{cap: expected.len}
 	decoded := decompress_with_callback(input, fn (chunk []u8, userdata voidptr) int {
 		// The caller passes the mutable collection as callback userdata.
 		mut output := unsafe { &[]u8(userdata) }
 		unsafe { *output << chunk }
 		return chunk.len
 	}, &collected)!
-	expected := 'firstsecond'.bytes()
 	assert collected == expected
 	assert decoded == collected.len
 	// The callback has returned and the test owns the remaining buffers.
