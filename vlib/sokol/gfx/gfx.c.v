@@ -27,6 +27,7 @@ pub fn shutdown() {
 	C.sg_shutdown()
 }
 
+// is_valid reports whether sokol_gfx was initialized successfully.
 @[inline]
 pub fn is_valid() bool {
 	return C.sg_isvalid()
@@ -40,6 +41,7 @@ fn ensure_initialized(op string) {
 	panic('sokol.gfx is not initialized; call gfx.setup(...) before ${op}')
 }
 
+// reset_state_cache invalidates the cached render state, for example after external graphics calls changed it.
 @[inline]
 pub fn reset_state_cache() {
 	C.sg_reset_state_cache()
@@ -94,26 +96,31 @@ pub fn make_attachments(const_desc &AttachmentsDesc) Attachments {
 	return C.sg_make_attachments(const_desc)
 }
 
+// destroy_buffer releases a buffer created with make_buffer.
 @[inline]
 pub fn destroy_buffer(buf Buffer) {
 	C.sg_destroy_buffer(buf)
 }
 
+// destroy_image releases an image created with make_image.
 @[inline]
 pub fn destroy_image(img Image) {
 	C.sg_destroy_image(img)
 }
 
+// destroy_sampler releases a sampler created with make_sampler.
 @[inline]
 pub fn destroy_sampler(smp Sampler) {
 	C.sg_destroy_sampler(smp)
 }
 
+// destroy_shader releases a shader created with make_shader.
 @[inline]
 pub fn destroy_shader(shd Shader) {
 	C.sg_destroy_shader(shd)
 }
 
+// destroy_pipeline releases a pipeline created with make_pipeline.
 @[inline]
 pub fn destroy_pipeline(pip Pipeline) {
 	C.sg_destroy_pipeline(pip)
@@ -126,21 +133,25 @@ pub fn destroy_attachments(atts Attachments) {
 	C.sg_destroy_attachments(atts)
 }
 
+// update_buffer overwrites part of a buffer with data without re-creating it.
 @[inline]
 pub fn update_buffer(buf Buffer, data &Range) {
 	C.sg_update_buffer(buf, data)
 }
 
+// update_image overwrites part of an image with data.
 @[inline]
 pub fn update_image(img Image, data &ImageData) {
 	C.sg_update_image(img, data)
 }
 
+// append_buffer appends data to a buffer and returns the byte offset of the appended data.
 @[inline]
 pub fn append_buffer(buf Buffer, data &Range) int {
 	return C.sg_append_buffer(buf, data)
 }
 
+// query_buffer_overflow reports whether the last append_buffer call overflowed.
 @[inline]
 pub fn query_buffer_overflow(buf Buffer) bool {
 	return C.sg_query_buffer_overflow(buf)
@@ -161,41 +172,49 @@ pub fn begin_pass(const_pass &Pass) {
 	C.sg_begin_pass(const_pass)
 }
 
+// apply_viewport sets the viewport rectangle in pixels.
 @[inline]
 pub fn apply_viewport(x int, y int, width int, height int, origin_top_left bool) {
 	C.sg_apply_viewport(x, y, width, height, origin_top_left)
 }
 
+// apply_scissor_rect sets the scissor rectangle in pixels.
 @[inline]
 pub fn apply_scissor_rect(x int, y int, width int, height int, origin_top_left bool) {
 	C.sg_apply_scissor_rect(x, y, width, height, origin_top_left)
 }
 
+// apply_pipeline binds a pipeline for the following draw calls.
 @[inline]
 pub fn apply_pipeline(pip Pipeline) {
 	C.sg_apply_pipeline(pip)
 }
 
+// apply_bindings binds vertex and index buffers, images and samplers.
 @[inline]
 pub fn apply_bindings(bindings &Bindings) {
 	C.sg_apply_bindings(bindings)
 }
 
+// apply_uniforms uploads uniform data for a shader stage and uniform block.
 @[inline]
 pub fn apply_uniforms(stage ShaderStage, ub_index int, data &Range) {
 	C.sg_apply_uniforms(stage, ub_index, data)
 }
 
+// draw issues a draw call for num_elements starting at base_element, repeated num_instances times.
 @[inline]
 pub fn draw(base_element int, num_elements int, num_instances int) {
 	C.sg_draw(base_element, num_elements, num_instances)
 }
 
+// end_pass finishes the current render pass.
 @[inline]
 pub fn end_pass() {
 	C.sg_end_pass()
 }
 
+// commit submits the recorded passes and commands to the GPU.
 @[inline]
 pub fn commit() {
 	C.sg_commit()
@@ -245,6 +264,7 @@ pub fn query_desc() Desc {
 	return C.sg_query_desc()
 }
 
+// query_backend returns the graphics backend in use (GLCORE, D3D11, METAL, ...).
 @[inline]
 pub fn query_backend() Backend {
 	unsafe {
@@ -252,16 +272,19 @@ pub fn query_backend() Backend {
 	}
 }
 
+// query_features returns the feature flags supported by the backend.
 @[inline]
 pub fn query_features() Features {
 	return C.sg_query_features()
 }
 
+// query_limits returns the resource limits of the backend.
 @[inline]
 pub fn query_limits() Limits {
 	return C.sg_query_limits()
 }
 
+// query_pixelformat returns information about a pixel format.
 @[inline]
 pub fn query_pixelformat(fmt PixelFormat) PixelFormatInfo {
 	return C.sg_query_pixelformat(fmt)
@@ -273,21 +296,25 @@ pub fn query_buffer_state(buf Buffer) ResourceState {
 	return ResourceState(C.sg_query_buffer_state(buf))
 }
 
+// query_image_state returns the lifecycle state of an image resource.
 @[inline]
 pub fn query_image_state(img Image) ResourceState {
 	return ResourceState(C.sg_query_image_state(img))
 }
 
+// query_sampler_state returns the lifecycle state of a sampler resource.
 @[inline]
 pub fn query_sampler_state(smp Sampler) ResourceState {
 	return ResourceState(C.sg_query_sampler_state(smp))
 }
 
+// query_shader_state returns the lifecycle state of a shader resource.
 @[inline]
 pub fn query_shader_state(shd Shader) ResourceState {
 	return ResourceState(C.sg_query_shader_state(shd))
 }
 
+// query_pipeline_state returns the lifecycle state of a pipeline resource.
 @[inline]
 pub fn query_pipeline_state(pip Pipeline) ResourceState {
 	return ResourceState(C.sg_query_pipeline_state(pip))
@@ -306,21 +333,25 @@ pub fn query_buffer_info(buf Buffer) BufferInfo {
 	return C.sg_query_buffer_info(buf)
 }
 
+// query_image_info returns runtime information about an image.
 @[inline]
 pub fn query_image_info(img Image) ImageInfo {
 	return C.sg_query_image_info(img)
 }
 
+// query_sampler_info returns runtime information about a sampler.
 @[inline]
 pub fn query_sampler_info(smp Sampler) SamplerInfo {
 	return C.sg_query_sampler_info(smp)
 }
 
+// query_shader_info returns runtime information about a shader.
 @[inline]
 pub fn query_shader_info(shd Shader) ShaderInfo {
 	return C.sg_query_shader_info(shd)
 }
 
+// query_pipeline_info returns runtime information about a pipeline.
 @[inline]
 pub fn query_pipeline_info(pip Pipeline) PipelineInfo {
 	return C.sg_query_pipeline_info(pip)
@@ -340,26 +371,31 @@ pub fn query_buffer_desc(buf Buffer) BufferDesc {
 	return C.sg_query_buffer_desc(buf)
 }
 
+// query_image_desc returns the descriptor an image was created with.
 @[inline]
 pub fn query_image_desc(img Image) ImageDesc {
 	return C.sg_query_image_desc(img)
 }
 
+// query_sampler_desc returns the descriptor a sampler was created with.
 @[inline]
 pub fn query_sampler_desc(smp Sampler) SamplerDesc {
 	return C.sg_query_sampler_desc(smp)
 }
 
+// query_shader_desc returns the descriptor a shader was created with.
 @[inline]
 pub fn query_shader_desc(shd Shader) ShaderDesc {
 	return C.sg_query_shader_desc(shd)
 }
 
+// query_pipeline_desc returns the descriptor a pipeline was created with.
 @[inline]
 pub fn query_pipeline_desc(pip Pipeline) PipelineDesc {
 	return C.sg_query_pipeline_desc(pip)
 }
 
+// query_attachments_desc returns the descriptor an attachments object was created with.
 @[inline]
 pub fn query_attachments_desc(atts Attachments) AttachmentsDesc {
 	return C.sg_query_attachments_desc(atts)
@@ -391,6 +427,7 @@ pub fn query_image_desc_defaults(desc &ImageDesc) ImageDesc {
 	return C.sg_query_image_defaults(desc)
 }
 
+// query_sampler_defaults fills unset fields of a sampler descriptor with the backend defaults.
 @[inline]
 pub fn query_sampler_defaults(desc &SamplerDesc) SamplerDesc {
 	return C.sg_query_sampler_defaults(desc)
