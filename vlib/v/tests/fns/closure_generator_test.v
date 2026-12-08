@@ -78,7 +78,12 @@ fn test_closures_with_n_args() {
 	for i in 0 .. 64 {
 		v_code.write_string('\ta${i} int ')
 	}
-	v_code.writeln('}')
+	v_code.writeln('}
+
+fn assert_stack_values(first int, second int) {
+	assert first == 123
+	assert second == 234
+}')
 
 	for typ in ['u8', 'u16', 'int', 'i64', 'voidptr'] {
 		for i in 0 .. max_params {
@@ -109,9 +114,7 @@ fn test_big_closure_${typ}_${i}() {
 		return sum
 	}
 	assert c(${values.join(', ')}) == ${expected_val}
-	// ensure stack wasn't overwritten:
-	assert local == 123
-	assert local_2 == 234
+	assert_stack_values(local, local_2)
 }")
 		}
 	}
@@ -146,9 +149,7 @@ fn test_big_closure_string_${i}() {
 		return sum
 	}
 	assert c(${values.join(', ')}) == ${expected_val}
-	// ensure stack wasn't overwritten:
-	assert local == 123
-	assert local_2 == 234
+	assert_stack_values(local, local_2)
 }")
 	}
 
@@ -179,9 +180,7 @@ fn test_closure_return_${styp}_${i}() ! {
 		return ${init}
 	}
 	${assert_line}
-	// ensure stack wasn't overwritten:
-	assert local == 123
-	assert local_2 == 234
+	assert_stack_values(local, local_2)
 }")
 		}
 	}
