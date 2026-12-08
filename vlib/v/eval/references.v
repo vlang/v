@@ -39,6 +39,11 @@ fn is_reference_type(typ u32) bool {
 
 fn (e &Eval) reference_read(reference ReferenceValue) !Value {
 	if !isnil(reference.allocation) { return e.memory_read(reference) }
+	if e.is_managed_memory_view(reference) {
+		typ := e.reference_pointee_type(reference)
+		buffer := e.memory_export(reference, e.sizeof_type_name(typ))!
+		return e.memory_read_value(buffer.allocation, buffer.offset, typ)
+	}
 	if isnil(reference.cell) {
 		return reference_error('v.eval: cannot dereference a nil pointer')
 	}
@@ -74,6 +79,14 @@ fn (e &Eval) reference_step_value(value Value, step LvalueStep) !Value {
 
 fn (mut e Eval) reference_write(reference ReferenceValue, value Value) ! {
 	if !isnil(reference.allocation) { return e.memory_write(reference, value) }
+	if e.is_managed_memory_view(reference) {
+		typ := e.reference_pointee_type(reference)
+		size := e.sizeof_type_name(typ)
+		buffer := e.memory_export(reference, size)!
+		e.memory_write_value(buffer.allocation, buffer.offset, typ, value)!
+		e.memory_import(reference, buffer, size)!
+		return
+	}
 	if isnil(reference.cell) {
 		return reference_error('v.eval: cannot dereference a nil pointer')
 	}
@@ -270,7 +283,7 @@ fn (e &Eval) references_equal(left ReferenceValue, right ReferenceValue) bool {
 		if left.allocation != right.allocation { return false }
 		return (e.reference_address(left) or { -1 }) == (e.reference_address(right) or { -2 })
 	}
-	if left.cell != right.cell || left.steps.len != right.steps.len {
+	if left.cell != right.cell || left.steps.len != right.steps.len || left.offset != right.offset {
 		return false
 	}
 	for i, step in left.steps {
@@ -290,11 +303,34 @@ fn (e &Eval) cast_reference(value Value, type_name u32) !Value {
 		return error('vmeta: pointer operations are not available at compile time')
 	}
 	if value is ReferenceValue {
+		if !isnil(value.allocation) {
+			// Resolve the storage path before changing its exposed element type.
+			// Subsequent reads and offsets must retain the explicit cast type.
+			flat_reference := e.memory_flat_reference(value)!
+			return ReferenceValue{
+				...flat_reference
+				type_name:    type_name
+				storage_type: if flat_reference.storage_type != 0 {
+					flat_reference.storage_type
+				} else {
+					flat_reference.type_name
+				}
+			}
+		}
 		storage_type := if value.storage_type != 0 { value.storage_type } else { value.type_name }
 		if !isnil(value.cell) && type_name != flat.source_type_voidptr && type_name != storage_type {
 			array_header := type_name == flat.source_type_composition_one(.pointer, eval_type_array)
-			if !array_header || e.reference_read(value)! !is ArrayValue {
-				return reference_error('v.eval: native pointer reinterpretation is not supported')
+			storage := ReferenceValue{ ...value, type_name: storage_type, storage_type: 0, offset: 0 }
+			actual := e.memory_type(e.reference_pointee_type(storage))
+			target := e.memory_type(e.reference_pointee_type(ReferenceValue{ type_name: type_name }))
+			indexed := value.steps.len > 0 && value.steps.last().kind == .index
+			mut byte_view := target == flat.source_type_u8 && indexed
+			if target == flat.source_type_u8 && !indexed {
+				stored := e.reference_read(storage)!
+				byte_view = stored is StructValue || (stored is ArrayValue && stored.is_fixed)
+			}
+			if actual != target && !byte_view && (!array_header || e.reference_read(storage)! !is ArrayValue) {
+				return reference_error('v.eval: native pointer reinterpretation is not supported from `${flat.source_type_name(value.type_name)}` (storage `${flat.source_type_name(storage_type)}`) to `${flat.source_type_name(type_name)}` in `${e.current_function_label()}`')
 			}
 		}
 		return ReferenceValue{

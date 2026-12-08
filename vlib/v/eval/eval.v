@@ -1999,7 +1999,11 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 		.float_literal { return flat.source_type_f64 }
 		.bool_literal { return flat.source_type_bool }
 		.char_literal {
-			return if e.comptime_mode { flat.source_type_rune } else { flat.source_type_char }
+			return if node.value.starts_with('c:') && !e.comptime_mode {
+				flat.source_type_char
+			} else {
+				flat.source_type_rune
+			}
 		}
 		.string_literal, .string_interp { return flat.source_type_string }
 		.ident {
@@ -2022,6 +2026,17 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 		}
 		.paren {
 			if node.children_count > 0 { return e.infer_expr_type_name(e.child(node, 0)) }
+		}
+		.postfix {
+			if node.op == .not && node.children_count > 0 {
+				literal := e.child_node(node, 0)
+				if literal.kind == .array_literal {
+					elem_type := e.array_literal_elem_type_name(literal)
+					if elem_type != 0 {
+						return flat.source_type_fixed_array(int(literal.children_count), '', elem_type, false)
+					}
+				}
+			}
 		}
 		.prefix {
 			if node.children_count > 0 {
@@ -2976,7 +2991,9 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 			return Value(node.value == 'true')
 		}
 		.char_literal {
-			if e.comptime_mode { return Value(e.comptime_char_literal(node.value)!) }
+			if e.comptime_mode || !node.value.starts_with('c:') {
+				return Value(e.comptime_char_literal(node.value)!)
+			}
 			return Value(e.char_literal_value(node.value))
 		}
 		.string_literal {
@@ -3143,14 +3160,12 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 			return Value(e.sizeof_type_name(node.source_value_id()))
 		}
 		.typeof_expr {
-			if e.comptime_mode {
-				inferred := if node.children_count == 0 {
-					e.comptime_bound_type(node.source_value_id())
-				} else {
-					e.infer_expr_type_name(e.child(node, 0))
-				}
-				if inferred != 0 { return TypeValue{ name: inferred } }
+			inferred := if node.children_count == 0 {
+				e.comptime_bound_type(node.source_value_id())
+			} else {
+				e.infer_expr_type_name(e.child(node, 0))
 			}
+			if inferred != 0 { return TypeValue{ name: inferred } }
 			value := e.eval_expr(e.child(node, 0))!
 			return TypeValue{
 				name: e.runtime_type_id(value)
@@ -3681,7 +3696,8 @@ fn (mut e Eval) eval_call_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
 			return args_signal
 		}
 		e.comptime_type_args = e.comptime_inferred_call_type_args(node, call_module, fn_name)
-		result := e.call_function(call_module, fn_name, args_signal.values)!
+		call_args := e.runtime_output_args(node, call_module, fn_name, args_signal.values)!
+		result := e.call_function(call_module, fn_name, call_args)!
 		e.write_back_mutated_args(node, result, args_signal.mut_lvalues)!
 		return FlowSignal{
 			values: [e.call_result_value(result)]
@@ -3712,7 +3728,8 @@ fn (mut e Eval) eval_call_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
 				return args_signal
 			}
 			e.comptime_type_args = e.comptime_inferred_call_type_args(node, left.name, callee.value_text())
-			result := e.call_function(left.name, callee.value_text(), args_signal.values)!
+			call_args := e.runtime_output_args(node, left.name, callee.value_text(), args_signal.values)!
+			result := e.call_function(left.name, callee.value_text(), call_args)!
 			e.write_back_mutated_args(node, result, args_signal.mut_lvalues)!
 			return FlowSignal{
 				values: [e.call_result_value(result)]
@@ -5001,6 +5018,12 @@ fn (mut e Eval) eval_string_interp_flow(node &flat.Node) !FlowSignal {
 		if e.comptime_mode && child.kind == .directive && child.value == 'string_interp_format' {
 			return error('vmeta: formatted string interpolation is not supported at compile time')
 		}
+		if !e.comptime_mode && child.kind == .directive && child.value == 'string_interp_format' {
+			signal := e.eval_runtime_string_format_flow(child)!
+			if signal.kind != .normal { return signal }
+			out += e.value_string(flow_value(signal))
+			continue
+		}
 		signal := e.eval_expr_flow(child_id)!
 		if signal.kind != .normal {
 			return signal
@@ -5008,7 +5031,7 @@ fn (mut e Eval) eval_string_interp_flow(node &flat.Node) !FlowSignal {
 		out += if e.comptime_mode {
 			e.comptime_display_string(flow_value(signal), e.infer_expr_type_name(child_id))!
 		} else {
-			e.display_string(flow_value(signal))!
+			e.runtime_display_string(flow_value(signal), e.infer_expr_type_name(child_id))!
 		}
 		if e.comptime_mode && out.len > 16 * 1024 * 1024 {
 			return error('vmeta: compile-time string exceeds the 16 MiB value limit')
@@ -5628,6 +5651,8 @@ fn (mut e Eval) maybe_call_builtin(module_name string, fn_name string, args []Va
 		if memory.found { return memory }
 		if module_name == 'C' {
 			if fn_name == 'writev' { return e.runtime_os_writev(args) }
+			bits_value := e.maybe_call_runtime_bits_builtin(fn_name, args)!
+			if bits_value.found { return bits_value }
 			native_value := e.maybe_call_runtime_native_builtin(fn_name, args)!
 			if native_value.found { return native_value }
 			process_value := e.maybe_call_runtime_process_c_builtin(fn_name, args)!

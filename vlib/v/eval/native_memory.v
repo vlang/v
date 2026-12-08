@@ -175,6 +175,76 @@ fn (e &Eval) reference_pointee_type(reference ReferenceValue) u32 {
 	return e.dereferenced_type_name(typ)
 }
 
+fn (e &Eval) managed_storage_type(reference ReferenceValue) u32 {
+	return e.reference_pointee_type(ReferenceValue{
+		type_name: if reference.storage_type != 0 {
+			reference.storage_type
+		} else {
+			reference.type_name
+		}
+	})
+}
+
+fn (e &Eval) is_managed_memory_view(reference ReferenceValue) bool {
+	return !isnil(reference.cell) && (reference.offset != 0
+		|| (e.reference_pointee_type(reference) == flat.source_type_u8
+			&& e.memory_type(e.managed_storage_type(reference)) != flat.source_type_u8))
+}
+
+// managed_memory_location keeps byte views anchored to their typed storage. Array
+// data references expose initialized capacity, while scalar/field views stay bounded.
+fn (e &Eval) managed_memory_location(reference ReferenceValue, length i64) !(ReferenceValue, i64) {
+	if isnil(reference.cell) { return reference_error('v.eval: cannot dereference a nil pointer') }
+	storage_type := e.managed_storage_type(reference)
+	size := e.sizeof_type_name(storage_type)
+	if size <= 0 || length < 0 {
+		return reference_error('v.eval: memory operation requires a sized type')
+	}
+	mut base := ReferenceValue{
+		...reference
+		type_name:    flat.source_type_composition_one(.pointer, storage_type)
+		storage_type: 0
+		offset:       0
+	}
+	mut lower := i64(0)
+	mut upper := size
+	mut index := i64(0)
+	mut indexed := false
+	if base.steps.len > 0 && base.steps.last().kind == .index {
+		prefix := ReferenceValue{ ...base, steps: base.steps[..base.steps.len - 1].clone() }
+		container := e.reference_read(prefix)!
+		if container is ArrayValue {
+			if !container.is_fixed { e.array_data_reference(container)! }
+			current := e.reference_read(prefix)!
+			if current !is ArrayValue {
+				return reference_error('v.eval: invalid managed array storage')
+			}
+			index = e.value_as_int(base.steps.last().index)!
+			count := i64(current.array_len())
+			if index < 0 || index > count || count > i64(0x7fffffffffffffff) / size {
+				return reference_error('v.eval: pointer access out of bounds')
+			}
+			lower = -index * size
+			upper = (count - index) * size
+			indexed = true
+		}
+	}
+	if reference.offset < lower || reference.offset > upper || length > upper - reference.offset {
+		return reference_error('v.eval: pointer access out of bounds')
+	}
+	if !indexed { return base, reference.offset }
+	mut delta := reference.offset / size
+	mut remainder := reference.offset % size
+	if remainder < 0 {
+		delta--
+		remainder += size
+	}
+	mut steps := base.steps.clone()
+	steps[steps.len - 1] = LvalueStep{ ...steps.last(), index: Value(index + delta) }
+	base = ReferenceValue{ ...base, steps: steps }
+	return base, remainder
+}
+
 fn (e &Eval) reference_address(reference ReferenceValue) !i64 {
 	if is_nil_reference(reference) { return 0 }
 	if !isnil(reference.allocation) {
@@ -186,6 +256,7 @@ fn (e &Eval) reference_address(reference ReferenceValue) !i64 {
 		key += ':${step.kind}:${step.field_name}'
 		if step.kind == .index { key += ':${e.value_string(step.index)}' }
 	}
+	if reference.offset != 0 { key += ':byte:${reference.offset}' }
 	if address := e.memory.identities[key] { return address }
 	mut state := e.memory
 	address := state.next_address
@@ -285,6 +356,19 @@ fn (e &Eval) reference_offset(reference ReferenceValue, delta i64) !ReferenceVal
 		return ReferenceValue{ ...flat_reference, offset: offset }
 	}
 	if delta == 0 { return reference }
+	if e.is_managed_memory_view(reference) || reference.storage_type != 0 {
+		size := e.sizeof_type_name(e.reference_pointee_type(reference))
+		if size <= 0 || delta > i64(0x7fffffffffffffff) / size || delta < -i64(0x7fffffffffffffff) / size {
+			return reference_error('v.eval: pointer offset out of bounds')
+		}
+		shift := delta * size
+		if (shift > 0 && reference.offset > i64(0x7fffffffffffffff) - shift)
+			|| (shift < 0 && reference.offset < -i64(0x7fffffffffffffff) - shift) {
+			return reference_error('v.eval: pointer offset out of bounds')
+		}
+		base, remainder := e.managed_memory_location(ReferenceValue{ ...reference, offset: reference.offset + shift }, 0)!
+		return ReferenceValue{ ...reference, steps: base.steps, offset: remainder }
+	}
 	if reference.steps.len > 0 && reference.steps.last().kind == .index {
 		mut steps := reference.steps.clone()
 		last := steps.last()
@@ -642,10 +726,14 @@ fn (e &Eval) reference_byte(reference ReferenceValue, offset i64) !u8 {
 		memory_check(ref.allocation, ref.offset + offset, 1)!
 		return memory_byte(ref.allocation, ref.offset + offset)
 	}
-	size := e.sizeof_type_name(e.reference_pointee_type(reference))
-	ref := e.reference_offset(reference, offset / size)!
-	value := e.reference_read(ref)!
-	return u8(u64(e.value_as_int(value)!) >> u64(offset % size * 8))
+	view := ReferenceValue{ ...reference, offset: reference.offset + offset }
+	base, remainder := e.managed_memory_location(view, 1)!
+	value := e.reference_read(base)!
+	if value is i64 || value is EnumValue || value is ReferenceValue || value is bool {
+		return u8(u64(e.value_as_int(value)!) >> u64(remainder * 8))
+	}
+	buffer := e.memory_export(view, 1)!
+	return memory_byte(buffer.allocation, buffer.offset)
 }
 
 fn (mut e Eval) reference_write_byte(reference ReferenceValue, offset i64, byte u8) ! {
@@ -665,11 +753,18 @@ fn (mut e Eval) reference_write_byte(reference ReferenceValue, offset i64, byte 
 		memory_put_byte(mut allocation, ref.offset + offset, byte)
 		return
 	}
-	size := e.sizeof_type_name(e.reference_pointee_type(reference))
-	ref := e.reference_offset(reference, offset / size)!
-	old := u64(e.value_as_int(e.reference_read(ref)!)!)
-	shift := u64(offset % size * 8)
-	e.reference_write(ref, Value(i64((old & ~(u64(255) << shift)) | (u64(byte) << shift))))!
+	view := ReferenceValue{ ...reference, offset: reference.offset + offset }
+	base, remainder := e.managed_memory_location(view, 1)!
+	value := e.reference_read(base)!
+	if value is i64 || value is EnumValue || value is ReferenceValue || value is bool {
+		old := u64(e.value_as_int(value)!)
+		shift := u64(remainder * 8)
+		e.reference_write(base, Value(i64((old & ~(u64(255) << shift)) | (u64(byte) << shift))))!
+		return
+	}
+	buffer := e.memory_export(view, 1)!
+	e.reference_write_byte(buffer, 0, byte)!
+	e.memory_import(view, buffer, 1)!
 }
 
 fn (mut e Eval) memory_fill(reference ReferenceValue, byte u8, length i64) ! {
@@ -704,26 +799,27 @@ fn (mut e Eval) memory_fill(reference ReferenceValue, byte u8, length i64) ! {
 
 fn (e &Eval) memory_export(reference ReferenceValue, length i64) !ReferenceValue {
 	if !isnil(reference.allocation) { return e.memory_flat_reference(reference)! }
-	size := e.sizeof_type_name(e.reference_pointee_type(reference))
-	if size <= 0 { return reference_error('v.eval: memory operation requires a sized type') }
+	base, remainder := e.managed_memory_location(reference, length)!
+	size := e.sizeof_type_name(e.reference_pointee_type(base))
 	// Serialization buffers never escape, so they need no interpreted address or registry entry.
 	buffer := ReferenceValue{
 		type_name:  flat.source_type_voidptr
-		allocation: &MemoryAllocation{ size: sizeof_aligned_size(length, size) }
+		allocation: &MemoryAllocation{ size: sizeof_aligned_size(remainder + length, size) }
+		offset:     remainder
 	}
-	for at := i64(0); at < length; at += size {
-		item := e.reference_offset(reference, at / size)!
+	for at := i64(0); at < remainder + length; at += size {
+		item := e.reference_offset(base, at / size)!
 		e.memory_write_value(buffer.allocation, at, e.reference_pointee_type(item), e.reference_read(item)!)!
 	}
 	return buffer
 }
 
 fn (mut e Eval) memory_import(reference ReferenceValue, source ReferenceValue, length i64) ! {
-	size := e.sizeof_type_name(e.reference_pointee_type(reference))
-	if size <= 0 { return reference_error('v.eval: memory operation requires a sized type') }
-	for at := i64(0); at < length; at += size {
-		item := e.reference_offset(reference, at / size)!
-		e.reference_write(item, e.memory_read_value(source.allocation, source.offset + at, e.reference_pointee_type(item))!)!
+	base, remainder := e.managed_memory_location(reference, length)!
+	size := e.sizeof_type_name(e.reference_pointee_type(base))
+	for at := i64(0); at < remainder + length; at += size {
+		item := e.reference_offset(base, at / size)!
+		e.reference_write(item, e.memory_read_value(source.allocation, source.offset - remainder + at, e.reference_pointee_type(item))!)!
 	}
 }
 
@@ -839,14 +935,36 @@ fn (e &Eval) reference_difference(left ReferenceValue, right ReferenceValue) !i6
 		return (left_ref.offset - right_ref.offset) / size
 	}
 	if e.references_equal(left, right) { return 0 }
+	left_type := e.managed_storage_type(left)
+	right_type := e.managed_storage_type(right)
+	size := e.sizeof_type_name(e.reference_pointee_type(left))
+	if size <= 0 || size != e.sizeof_type_name(e.reference_pointee_type(right))
+		|| e.memory_type(left_type) != e.memory_type(right_type) {
+		return reference_error('v.eval: incompatible pointer subtraction')
+	}
+	e.managed_memory_location(left, 0)!
+	e.managed_memory_location(right, 0)!
+	left_location := ReferenceValue{ ...left, offset: 0 }
+	right_location := ReferenceValue{ ...right, offset: 0 }
+	if e.references_equal(left_location, right_location) {
+		difference := left.offset - right.offset
+		if difference % size != 0 {
+			return reference_error('v.eval: incompatible pointer subtraction')
+		}
+		return difference / size
+	}
 	if left.cell == right.cell && left.steps.len > 0 && left.steps.len == right.steps.len {
 		l := left.steps.last()
 		r := right.steps.last()
 		if l.kind == .index && r.kind == .index {
-			left_base := ReferenceValue{ ...left, steps: left.steps[..left.steps.len - 1] }
-			right_base := ReferenceValue{ ...right, steps: right.steps[..right.steps.len - 1] }
+			left_base := ReferenceValue{ ...left, steps: left.steps[..left.steps.len - 1], offset: 0 }
+			right_base := ReferenceValue{ ...right, steps: right.steps[..right.steps.len - 1], offset: 0 }
 			if e.references_equal(left_base, right_base) {
-				return e.value_as_int(l.index)! - e.value_as_int(r.index)!
+				difference := (e.value_as_int(l.index)! - e.value_as_int(r.index)!) * e.sizeof_type_name(left_type) + left.offset - right.offset
+				if difference % size != 0 {
+					return reference_error('v.eval: incompatible pointer subtraction')
+				}
+				return difference / size
 			}
 		}
 	}

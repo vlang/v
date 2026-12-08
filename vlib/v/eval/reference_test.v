@@ -219,10 +219,10 @@ fn test_eval_nil_reference_dereference_reports_an_error() {
 	assert false, 'dereferencing nil must fail'
 }
 
-fn test_eval_native_pointer_cast_and_arithmetic_are_rejected() {
+fn test_eval_invalid_native_pointer_casts_and_access_are_rejected() {
 	for source in [
 		'fn main() { pointer := unsafe { &int(123) }; println(pointer) }',
-		'fn main() { value := 1; pointer := &value; println(unsafe { pointer + 1 }) }',
+		'fn main() { value := 1; pointer := &value; println(unsafe { *(pointer + 1) }) }',
 		'fn main() { value := u32(1); pointer := unsafe { &u8(&value) }; println(unsafe { *pointer }) }',
 		'fn main() { value := u32(1); address := voidptr(&value); pointer := unsafe { &u8(address) }; println(unsafe { *pointer }) }',
 		'fn main() { value := u32(1); address := u64(voidptr(&value)); pointer := unsafe { &u8(address) }; println(unsafe { *pointer }) }',
@@ -232,7 +232,7 @@ fn test_eval_native_pointer_cast_and_arithmetic_are_rejected() {
 			assert err.msg().contains('pointer'), err.msg()
 			continue
 		}
-		assert false, 'native memory operations must not be emulated as integer arithmetic'
+		assert false, 'invalid pointer access must fail: ${source}'
 	}
 }
 

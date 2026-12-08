@@ -40,10 +40,14 @@ round trips use addresses registered by the evaluator; arbitrary host addresses 
 Reads and writes check allocation bounds, nil pointers, and freed allocations.
 Ordinary strings expose protected copied buffers. Strings borrowed from evaluator-owned mutable
 allocations retain writable views of those allocations, including their literal ownership flags.
+Byte views of managed structs and array storage retain the original allocation and support
+bounded byte offsets. One-past pointers can be formed, but cannot be dereferenced.
 
 The supported atomic load, store, exchange, fetch, and compare-exchange operations act on this
 storage with the width named by the operation. Evaluation is serial; these operations do not
 introduce concurrent execution.
+The native leading-zero, trailing-zero, and population-count intrinsics used by `math.bits`
+preserve their 32-bit and 64-bit operand widths.
 
 Runtime adapters provide string operations, clocks and stopwatches, CPU and memory queries,
 filesystem operations, files, and child processes. They preserve result/option wrappers and
@@ -62,6 +66,13 @@ generic struct fields and defaults, receiver methods, and closures. The evaluato
 argument types where available, including integer widths and imported type aliases.
 Floating-point casts preserve `f32` rounding and unsigned integer conversions. Successful implicit
 returns from result-returning functions, including closures, produce successful results.
+Iteration variables retain their element types. Rune literals decode Unicode code points, and
+inferred fixed arrays retain their dimensions. Type queries use declared types without evaluating
+expressions whose types are known.
+
+Scalar printing and interpolation preserve rune characters and signed or unsigned integer widths.
+Formatted interpolation supports bounded static widths and precisions for integer bases, string
+padding, and floating-point output. Unsupported format combinations report an explicit error.
 
 ## Program arguments
 
