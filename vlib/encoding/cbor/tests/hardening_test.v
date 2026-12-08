@@ -55,10 +55,15 @@ fn test_skip_value_rejects_oversized_bytes_length() {
 	}
 }
 
+const oversized_indef_chunk_data = [u8(0x7f), 0x7b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff]!
+
+// The decoder only reads from this view of the static byte array.
+const oversized_indef_chunk_wire = unsafe { (&oversized_indef_chunk_data[0]).vbytes(oversized_indef_chunk_data.len) }
+
 fn test_skip_value_rejects_oversized_indef_chunk() {
 	// 7f 7b ff..ff: indef text whose first chunk claims u64::max bytes.
-	mut u := cbor.new_unpacker([u8(0x7f), 0x7b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-		0xff], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(oversized_indef_chunk_wire, cbor.DecodeOpts{})
 	if _ := u.skip_value() {
 		assert false, 'skip_value must reject u64::max chunk length'
 	}
@@ -71,15 +76,22 @@ fn test_skip_value_rejects_oversized_indef_chunk() {
 // triggering a `negative .cap` panic or attempting a multi-GB malloc.
 // ---------------------------------------------------------------------
 
+const max_array_size_data = [u8(0x9b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const max_map_size_data = [u8(0xbb), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+
+// The decoder only reads these views of static byte arrays.
+const max_array_size_wire = unsafe { (&max_array_size_data[0]).vbytes(max_array_size_data.len) }
+const max_map_size_wire = unsafe { (&max_map_size_data[0]).vbytes(max_map_size_data.len) }
+
 fn test_value_decode_rejects_array_header_at_i64_max() {
-	mut u := cbor.new_unpacker([u8(0x9b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_array_size_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject implausible array length'
 	}
 }
 
 fn test_value_decode_rejects_map_header_at_i64_max() {
-	mut u := cbor.new_unpacker([u8(0xbb), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_map_size_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject implausible map length'
 	}
