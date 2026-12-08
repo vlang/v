@@ -964,6 +964,8 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	}
 
 	ts.init()
+	remember_paths := ts.can_batch_tests()
+	mut resolved_paths := map[string]string{}
 	mut remaining_files := []string{}
 	for dot_relative_file in ts.files {
 		if ts.build_tools && dot_relative_file.ends_with('_test.v') {
@@ -971,6 +973,9 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 		}
 		if ts.will_compile {
 			file := os.real_path(dot_relative_file)
+			if remember_paths {
+				resolved_paths[dot_relative_file] = file
+			}
 			if !test_file_is_target_of(host_os, file) {
 				ts.skip_files << file
 			}
@@ -986,7 +991,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 			&& (os.getenv(shared_v3_env) == '' || os.getenv(shared_v3_ownership_env) == '')
 		inputs := scan_test_build_inputs(remaining_files,
 			find_shared_v3:   find_shared_v3
-			remember_sources: ts.can_batch_tests()
+			remember_sources: remember_paths
 			sources:          sources
 		)
 		ts.setup_build_environment_from_constraints(inputs.constraints)
@@ -995,7 +1000,10 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 		TestBuildInputs{}
 	}
 	if list_path := list {
-		ts.write_units(list_path, remaining_files, sources: build_inputs.sources) or {
+		ts.write_units(list_path, remaining_files,
+			sources:        build_inputs.sources
+			resolved_paths: resolved_paths
+		) or {
 			eprintln('cannot write the test units to `${list_path}`: ${err}')
 			exit(1)
 		}
@@ -1004,7 +1012,11 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	}
 	ts.prepare_shared_v3(build_inputs.shared_v3_candidates)
 	// The pool works on units: a single file, or a batch of the tests of one module.
-	mut units := ts.test_units(remaining_files, sources: build_inputs.sources)
+	mut units := ts.test_units(remaining_files,
+		sources:        build_inputs.sources
+		resolved_paths: resolved_paths
+	)
+	resolved_paths.clear()
 	mut njobs := test_runner_jobs(ts.will_compile)
 	if units.len < njobs {
 		njobs = units.len

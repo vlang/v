@@ -651,6 +651,40 @@ fn test_batching_and_ordering_use_scanned_sources() ! {
 	assert test_units_longest_first(files, false, sources: sources) == [production, ordinary]
 }
 
+fn test_batching_reuses_resolved_paths_for_skipping_aliases() ! {
+	$if !windows {
+		root := os.real_path(batch_test_root('resolved_paths')!)
+		defer { os.rmdir_all(root) or {} }
+		skipped := os.join_path(root, 'skipped_test.v')
+		ordinary := os.join_path(root, 'ordinary_test.v')
+		alias := os.join_path(root, 'alias_test.v')
+		os.write_file(skipped, 'fn test_skipped() {}\n')!
+		os.write_file(ordinary, 'fn test_ordinary() {}\n')!
+		os.symlink(skipped, alias)!
+		resolved := os.real_path(alias)
+		mut ts := TestSession{
+			vexe:         os.executable()
+			will_compile: true
+			exec_mode:    .compile_and_run
+			skip_files:   [resolved]
+		}
+		files := [alias, ordinary]
+		assert ts.test_units(files) == files
+
+		// Retarget the alias after saving its path and source during preflight.
+		sources := {
+			alias: os.read_file(skipped)!
+		}
+		resolved_paths := {
+			alias: resolved
+		}
+		os.rm(alias)!
+		os.symlink(ordinary, alias)!
+		assert ts.test_units(files, sources: sources) == [files.join('\n')]
+		assert ts.test_units(files, sources: sources, resolved_paths: resolved_paths) == files
+	}
+}
+
 fn test_units_longest_first_counts_large_imports_once_per_unit() ! {
 	root := batch_test_root('import_weight')!
 	defer {
