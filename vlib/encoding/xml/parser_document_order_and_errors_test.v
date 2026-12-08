@@ -162,8 +162,9 @@ fn test_doctype_before_the_root_without_an_xml_declaration() ! {
 		'<!-x --><r/>',
 		'<!DOCTYPX a><r/>',
 	] {
-		assert parse_error(rest) != ''
-		assert parse_error(rest) == parse_error(declaration + rest)
+		message := parse_error(rest)
+		assert message != ''
+		assert message == parse_error(declaration + rest)
 	}
 }
 
@@ -242,8 +243,9 @@ fn test_empty_element_name_is_an_error() {
 
 fn test_attribute_assignment_without_a_complete_value_is_an_error() {
 	for source in ['<a k=/>', '<a k=></a>', '<a k="/>', "<a k='/>"] {
-		assert parse_error(source) != 'parsed without an error', source
-		assert parse_error(source) != '', source
+		message := parse_error(source)
+		assert message != 'parsed without an error', source
+		assert message != '', source
 	}
 	assert parse_error('<a ="v"/>') == 'XML attribute is missing name.'
 }
