@@ -116,6 +116,7 @@ fn main() {
 	if args.len > 1 {
 		match args[1] {
 			'persistent' { check_persistent_denial() }
+			'checked-zero' { check_zero_denial() }
 			else { check_delete_recovery(args[1]) }
 		}
 		return
