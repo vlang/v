@@ -1481,11 +1481,14 @@ pub fn (mut p Parser) key() !ast.Key {
 		if p.peek_tok.kind == .minus {
 			mut lits := p.tok.lit
 			pos := p.tok.pos()
-			for p.peek_tok.kind != .assign && p.peek_tok.kind != .period && p.peek_tok.kind != .rsbr {
+			for p.peek_tok.kind != .assign && p.peek_tok.kind != .period && p.peek_tok.kind != .rsbr && p.peek_tok.kind !in space_formatting {
 				p.next()!
-				if p.tok.kind !in space_formatting {
+				if p.tok.kind in [.bare, .minus, .underscore, .number, .boolean] {
 					lits += p.tok.lit
+					continue
 				}
+				return error(@MOD + '.' + @STRUCT + '.' + @FN +
+					' bare key expected .bare, .minus, .underscore, .number or .boolean but got "${p.tok.kind}"')
 			}
 			return ast.Key(ast.Bare{
 				text: lits
