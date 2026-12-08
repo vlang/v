@@ -307,9 +307,17 @@ fn test_a_directory_larger_than_its_records_is_rejected() {
 	path := os.join_path(root, 'empty.zip')
 	// An end record with no entry but a 64 MiB directory before it: the
 	// directory is read record by record, so nothing that large is allocated.
-	mut bytes := []u8{len: 64 << 20}
-	bytes << [u8(0x50), 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0]
-	os.write_file_array(path, bytes)!
+	os.write_file(path, '')!
+	// Extending the file supplies the zero-filled directory.
+	os.truncate(path, 64 << 20)!
+	{
+		mut file := os.open_file(path, 'ab')!
+		defer { file.close() }
+		end_record := [u8(0x50), 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0,
+			0, 0, 0]
+		written := file.write(end_record)!
+		assert written == end_record.len
+	}
 	if _ := szip.open(path, .no_compression, .read_only) {
 		assert false, 'a directory with bytes beyond its records was accepted'
 	} else {
