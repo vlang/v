@@ -12716,12 +12716,19 @@ pub fn (tc &TypeChecker) share_ierror_impl_names_from(source &TypeChecker) {
 		return
 	}
 	mut cache := unsafe { tc.type_cache }
-	if cache.ierror_impl_names_set || !source.type_cache.ierror_impl_names_set {
+	if cache.ierror_impl_names_set {
 		return
 	}
-	// ierror_impl_names returns a copy, so the two caches can share the ids.
-	cache.ierror_impl_names = source.type_cache.ierror_impl_names
-	cache.ierror_impl_names_set = true
+	mut parent := source.type_cache
+	for !isnil(parent) {
+		if parent.ierror_impl_names_set {
+			// ierror_impl_names returns a copy, so the caches can share the spelling IDs.
+			cache.ierror_impl_names = parent.ierror_impl_names
+			cache.ierror_impl_names_set = true
+			return
+		}
+		parent = parent.base
+	}
 }
 
 fn (mut tc TypeChecker) record_direct_dependency(id SymbolId) {
