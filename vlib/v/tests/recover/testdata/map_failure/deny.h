@@ -5,9 +5,19 @@
 
 // Fail one allocation; the panic unwinder and subsequent assertions may allocate.
 static int map_failure_countdown;
-static void map_fail_on(int n) { map_failure_countdown = n; }
+static int map_failure_denied;
+static void map_fail_on(int n) {
+    map_failure_countdown = n;
+    map_failure_denied = 0;
+}
+static int map_fail_disarm(void) {
+    map_failure_countdown = 0;
+    return map_failure_denied;
+}
 static int map_should_fail(void) {
-	return map_failure_countdown > 0 && --map_failure_countdown == 0;
+    if (map_failure_countdown <= 0 || --map_failure_countdown != 0) return 0;
+    map_failure_denied = 1;
+    return 1;
 }
 static void *map_test_malloc(size_t n) { return map_should_fail() ? NULL : malloc(n); }
 static void *map_test_calloc(size_t n, size_t size) { return map_should_fail() ? NULL : calloc(n, size); }

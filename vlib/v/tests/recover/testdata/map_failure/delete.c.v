@@ -1,11 +1,6 @@
 module main
 
-import os
-
-#include "@DIR/deny.h"
-
-fn C.map_delete_arm_on(int)
-fn C.map_delete_disarm() int
+fn C.map_fail_disarm() int
 
 @[aligned: 64]
 struct Cell {
@@ -21,7 +16,7 @@ fn remove(mut items map[int]Cell, key int, mut attempt Attempt, fail_at int) {
 	defer {
 		if msg := recover() { attempt.message = msg }
 	}
-	C.map_delete_arm_on(fail_at)
+	C.map_fail_on(fail_at)
 	items.delete(key)
 }
 
@@ -46,7 +41,7 @@ fn check(items map[int]Cell, order []int) {
 	}
 }
 
-fn main() {
+fn check_delete_recovery(case_name string) {
 	mut items := map[int]Cell{}
 	mut order := []int{}
 	for key in 0 .. 67 {
@@ -54,9 +49,9 @@ fn main() {
 		order << key
 	}
 	mut attempt := Attempt{}
-	if os.args[1] == 'first-hole' {
+	if case_name == 'first-hole' {
 		remove(mut items, 10, mut attempt, 1)
-		denied := C.map_delete_disarm()
+		denied := C.map_fail_disarm()
 		assert denied == 1
 		assert attempt.message == 'memory allocation failure'
 		check(items, order)
@@ -72,7 +67,7 @@ fn main() {
 		for position in 1 .. 16 {
 			attempt.message = ''
 			remove(mut items, 64, mut attempt, position)
-			denied := C.map_delete_disarm()
+			denied := C.map_fail_disarm()
 			if denied == 1 {
 				assert attempt.message == 'memory allocation failure'
 				check(items, before)
