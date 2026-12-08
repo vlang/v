@@ -2507,6 +2507,12 @@ def check_msvc(workflow):
 
 
 def check_sanitizer_platforms(workflow):
+    dispatch = job(workflow, "workflow_dispatch")
+    require(dispatch.startswith("    inputs:\n      platform:\n")
+            and field(dispatch, "type", 8) == "choice"
+            and axis(dispatch, "options") == ["all", "linux", "windows"]
+            and field(dispatch, "default", 8) == "all",
+            "manual sanitizer runs can select Windows while defaulting to all platforms")
     require("group: sanitized-sanitized_ci-${{ inputs.platform || 'all' }}-${{ inputs.suite || 'all' }}-" in workflow,
             "each sanitizer invocation needs its own concurrency group")
     for excluded, jobs in (
