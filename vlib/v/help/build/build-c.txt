@@ -486,14 +486,14 @@ see also `v help build`.
       hidden directory beside the output, `.<output>.v3cc.cg`, and says so in the build
       output. The next `-cg` build of the same output replaces it when it succeeds; a
       build that fails leaves the directory, and the executable it belongs to, as they
-      were. So does a build that is interrupted (Ctrl-C). On Unix, what it had written is
-      left beside the directory as `.<output>.v3cc.cg.interrupted`, and the next `-cg`
-      build of that output removes it. On Windows the build gives the directory back
-      itself, when the stage it is in is over; a second Ctrl-C ends it at once, and the
-      sources then stay in `.<output>.v3cc.cg.prev` until the next `-cg` build of that
-      output, which puts them back if it fails and replaces them if it succeeds. On
-      any system they stay there in the same way when the compiler itself ends on
-      another thread than the build's (an internal error there), and it says so. A
+      were. So does a build that is interrupted (Ctrl-C, or a signal that ends it): the
+      build gives the directory back itself, when the stage it is in is over (a C
+      compiler it has started ends first), and then ends by that signal. A second
+      Ctrl-C ends it at once, and the sources then stay in `.<output>.v3cc.cg.prev`
+      until the next `-cg` build of that output, which puts them back if it fails and
+      replaces them if it succeeds. They stay there in the same way when the compiler
+      itself ends on another thread than the build's (an internal error there), and it
+      says so. A
       directory that a build replaced and could not take away (a file in it was open)
       stays under that name too, with an empty file `.<output>.v3cc.cg.prev.retired`
       beside it, and the next `-cg` build of that output removes both. While it still

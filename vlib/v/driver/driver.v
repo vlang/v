@@ -3130,9 +3130,9 @@ fn cleanup_c_build_dir(dir string) {
 		}
 		return
 	}
-	// The watched directory is also what a signal handler gives back on Unix: the build
-	// takes the directories before it touches them, and a handler that has them keeps
-	// them (see v3_begin_c_debug_dir_rollback).
+	// The watched directory is the one a signal asks the build to give back: the build
+	// takes the word before it touches the directories, and a signal that comes meanwhile
+	// waits in it (see v3_begin_c_debug_dir_rollback).
 	owned := watched && v3_begin_c_debug_dir_rollback()
 	gave_back := v3_give_back_c_build_dir(dir)
 	if watched && gave_back {
@@ -7016,7 +7016,8 @@ fn v3_c_debug_dir_set_aside(cc_dir string) string {
 // of this process (v3_keep_c_debug_dir_untouched), whichever exit is taken.
 fn v3_set_aside_c_debug_dir(cc_dir string) string {
 	v3_forget_untouched_c_debug_dir()
-	// what an interrupted build of this output left (see c_debug_dir_signal.c.v)
+	// what a build of this output replaced and did not get to remove (see
+	// v3_c_debug_dir_interrupted)
 	os.rmdir_all(v3_c_debug_dir_interrupted(cc_dir)) or {}
 	set_aside := v3_c_debug_dir_set_aside(cc_dir)
 	// A set-aside directory with the retired mark is what a build that SUCCEEDED could not
@@ -7034,9 +7035,9 @@ fn v3_set_aside_c_debug_dir(cc_dir string) string {
 	}
 	// From here to the end of this function the directories are being changed, and a signal
 	// waits (`setting aside`): the watch is set, so that nothing done here is left without
-	// someone to give it back, and it is armed only when the directories are at rest. Armed
-	// earlier, a handler on another thread acts in the middle of what follows: it gives back
-	// what is set aside while this function goes on to remove or move what is in place.
+	// someone to give it back, and it is armed only when the directories are at rest:
+	// whatever answers a signal or an exit then finds a directory that is set aside, or
+	// nothing set aside at all, and never the middle of what follows.
 	v3_watch_c_debug_dir_as(cc_dir, c_debug_dir_setting_aside)
 	if os.is_dir(set_aside) {
 		// A build that was interrupted left this set aside: it is the one to keep, and what
@@ -18876,6 +18877,8 @@ pub fn run(args []string) {
 				} else {
 					run_v3_tcc_executable_link(tcc_path, tcc_args, cc_dir, cc_out, verbose || show_cc)
 				}
+				// a signal that came while the C compiler ran: the build stops here
+				v3_c_debug_dir_checkpoint()
 				show_v3_c_compiler_output(show_c_output, tcc_path, result)
 				if result.exit_code == 0 {
 					used_tcc = true
@@ -18989,6 +18992,8 @@ pub fn run(args []string) {
 				}
 				linked
 			}
+			// a signal that came while the C compiler ran: the build stops here
+			v3_c_debug_dir_checkpoint()
 			show_v3_c_compiler_output(show_c_output, tcc_path, result)
 			used_tcc = result.exit_code == 0
 			if !used_tcc {
@@ -19179,6 +19184,8 @@ pub fn run(args []string) {
 					}
 				}
 			}
+			// a signal that came while the C compiler ran: the build stops here
+			v3_c_debug_dir_checkpoint()
 			if result.exit_code == v3_parallel_cc_monolithic_exit_code
 				&& result.output == v3_parallel_cc_monolithic_message {
 				cleanup_c_build_dir(cc_dir)

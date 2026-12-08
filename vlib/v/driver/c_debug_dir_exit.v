@@ -67,7 +67,7 @@ fn v3_watch_c_debug_dir_as(cc_dir string, state u64) {
 		return
 	}
 	// An interrupt does not run the exit hook: see c_debug_dir_signal.c.v.
-	v3_arm_c_debug_dir_signals(cc_dir, state)
+	v3_arm_c_debug_dir_signals(state)
 	for i in 0 .. cc_dir.len {
 		v3_c_debug_dir_watched[i] = cc_dir[i]
 	}
@@ -117,8 +117,8 @@ fn v3_give_back_c_debug_dir_at_exit() {
 	if cc_dir.len > 0 && v3_c_debug_dir_is_set_aside(cc_dir) {
 		// cleanup_c_build_dir takes the directories for the build before it touches them
 		// (see v3_begin_c_debug_dir_rollback): a signal in the middle of that waits and is
-		// raised when the directory is back, and a handler that has them already keeps
-		// them. It ends the watch itself once the directory is back.
+		// raised when the directory is back. It ends the watch itself once the directory
+		// is back.
 		cleanup_c_build_dir(cc_dir)
 	}
 	v3_unwatch_c_debug_dir()
