@@ -4,6 +4,18 @@ import os
 import time
 
 const testdata = os.join_path(@DIR, 'testdata')
+const zip64_fixture_root = os.join_path(os.vtmp_dir(), 'szip_format_${os.getpid()}_zip64_fixture')
+const zip64_fixture_path = os.join_path(zip64_fixture_root, 'many.zip')
+
+fn testsuite_begin() {
+	if os.exists(zip64_fixture_root) {
+		os.rmdir_all(zip64_fixture_root) or { panic(err) }
+	}
+}
+
+fn testsuite_end() {
+	os.rmdir_all(zip64_fixture_root) or {}
+}
 
 fn format_root(name string) string {
 	path := os.join_path(os.vtmp_dir(), 'szip_format_${os.getpid()}_${name}')
@@ -73,18 +85,38 @@ fn test_append_keeps_cp437_names_byte_for_byte() {
 
 fn write_many(path string, count int) {
 	mut z := szip.open(path, .no_compression, .write) or { panic(err) }
+	mut payload := []u8{len: 1}
 	for i in 0 .. count {
 		z.open_entry('e${i}') or { panic(err) }
-		z.write_entry([u8(i % 251)]) or { panic(err) }
+		payload[0] = u8(i % 251)
+		z.write_entry(payload) or { panic(err) }
 		z.close_entry()
 	}
 	z.close()
+	// Each write copies the byte from the test-owned buffer.
+	unsafe { payload.free() }
+}
+
+fn zip64_boundary_archive() string {
+	if !os.exists(zip64_fixture_path) {
+		os.mkdir_all(zip64_fixture_root) or { panic(err) }
+		write_many(zip64_fixture_path, 0xffff)
+	}
+	return zip64_fixture_path
 }
 
 fn has_zip64_end(path string) bool {
-	bytes := os.read_bytes(path) or { return false }
-	locator := bytes.len - 22 - 20
-	return locator >= 0 && u32_at(bytes, locator) == 0x07064b50
+	mut file := os.open(path) or { return false }
+	defer { file.close() }
+	// Seek to the 20-byte locator before the 22-byte end record.
+	file.seek(-(22 + 20), .end) or { return false }
+	mut signature := []u8{len: 4}
+	defer {
+		// The file read uses this test-owned buffer.
+		unsafe { signature.free() }
+	}
+	n := file.read(mut signature) or { return false }
+	return n == signature.len && u32_at(signature, 0) == 0x07064b50
 }
 
 fn test_zip64_end_records_are_written_from_0xffff_entries() {
@@ -92,9 +124,10 @@ fn test_zip64_end_records_are_written_from_0xffff_entries() {
 	defer { os.rmdir_all(root) or {} }
 	// 0xffff entries cannot be counted by the 16-bit field, whose maximum value
 	// means "see the ZIP64 record", so they need one; one entry less does not.
-	for count in [0xfffe, 0xffff] {
-		path := os.join_path(root, '${count}.zip')
-		write_many(path, count)
+	ordinary := os.join_path(root, '65534.zip')
+	write_many(ordinary, 0xfffe)
+	for i, path in [ordinary, zip64_boundary_archive()]! {
+		count := 0xfffe + i
 		assert has_zip64_end(path) == (count == 0xffff), '${count} entries'
 		mut z := szip.open_with_limits(path, .no_compression, .read_only,
 			max_entries: 100_000
@@ -255,7 +288,7 @@ fn test_a_zip64_end_record_with_a_wrong_size_is_rejected() {
 	root := format_root('record')
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'many.zip')
-	write_many(path, 0xffff)
+	os.cp(zip64_boundary_archive(), path)!
 	mut bytes := os.read_bytes(path)!
 	record := bytes.len - 22 - 20 - 56
 	assert u32_at(bytes, record) == 0x06064b50
