@@ -155,12 +155,13 @@ fn test_meta_imported_struct_results_keep_synthesized_provenance() ! {
 	fixture := new_meta_review_fixture('struct_values')!
 	defer { os.rmdir_all(fixture.root) or {} }
 	probes := {
-		'struct_values': os.read_file(fixture.source)!
-		'struct_alias':  os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'struct_alias.vv'))!
+		'struct_values':  os.read_file(fixture.source)!
+		'struct_alias':   os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'struct_alias.vv'))!
+		'struct_generic': os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'struct_generic.vv'))!
 	}
 	meta_review_write_batch(fixture.root, '', probes)!
 	meta_review_assert_run(MetaReviewFixture{fixture.root, fixture.root, fixture.output},
-		'imported meta structs ok\naliased meta structs ok')
+		'imported meta structs ok\naliased meta structs ok\ngeneric meta structs ok')
 
 	rejected := new_meta_review_fixture('struct_noinit_access')!
 	defer { os.rmdir_all(rejected.root) or {} }
@@ -199,8 +200,4 @@ fn test_meta_rejects_error_aliases_that_lose_identity_at_an_interface() {
 
 fn test_meta_wrappers_do_not_collide_with_user_structs() {
 	meta_review_expect_run('wrapper_identity', 'meta wrapper identity ok')
-}
-
-fn test_meta_materializes_concrete_generic_struct_fields() {
-	meta_review_expect_run('struct_generic', 'generic meta structs ok')
 }
