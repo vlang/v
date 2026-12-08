@@ -3,6 +3,18 @@ import v.tests.testdata.module_cache_helpers { SavedEnv, assert_reused_modules, 
 
 // Runtime reflection reparses original declarations and reuses eligible objects.
 
+const reflection_runtime_env = 'fn C.getenv(const_name &char) &char
+
+fn runtime_env(name &char) ?string {
+	value := C.getenv(name)
+	if isnil(value) {
+		return none
+	}
+	// Copy the non-null string returned by libc into a V string.
+	return unsafe { cstring_to_vstring(value) }
+}
+'
+
 fn run_cached_program(main_file string) string {
 	res := os.exec([@VEXE, '-cc', 'clang', ...module_cache_no_gc_flags(), '-show-timings',
 		'-no-retry-compilation', 'run', main_file])
@@ -37,8 +49,8 @@ fn test_cached_reflection_preserves_caller_environment() {
 	trace_file := os.join_path(root, 'reflection.trace')
 	program := 'import listed
 import v.reflection
-fn C.getenv(const_name &char) &char
 
+${reflection_runtime_env}
 fn main() {
 	f := reflection.get_funcs().filter(it.name == "all_after_last")[0]
 	assert reflection.get_string_by_idx(f.file_idx).ends_with("string.v")
@@ -46,10 +58,8 @@ fn main() {
 	assert reflection.get_funcs().filter(it.name == "only_listed" && it.mod_name == "listed").len == 1
 	assert arguments()[1..] == ["program-argument"]
 	println("compile:" + $env("V3_CACHE_FORCE_SOURCE"))
-	value := C.getenv(c"V3_CACHE_FORCE_SOURCE")
-	if !isnil(value) {
-		// Copy the non-null string returned by libc into a V string.
-		println("runtime:set:" + unsafe { cstring_to_vstring(value) })
+	if value := runtime_env(c"V3_CACHE_FORCE_SOURCE") {
+		println("runtime:set:" + value)
 	} else {
 		println("runtime:unset")
 	}
@@ -165,9 +175,10 @@ fn test_cached_reflection_retry_preserves_source_locations_and_caller_environmen
 		os.rmdir_all(root) or {}
 	}
 	os.setenv('V_MODULE_CACHE_REUSE_CALLER_ENV', 'caller-env', true)
-	main_file := os.join_path(root, 'main.v')
-	program := 'import os
-import v.reflection
+	main_file := os.join_path(root, 'main.c.v')
+	program := 'import v.reflection
+
+${reflection_runtime_env}
 const private_value = \$env("V3_INTERNAL_CACHE_FORCE_SOURCE")
 const caller_value = \$env("V3_CACHE_FORCE_SOURCE")
 const ordinary_value = \$env("V_MODULE_CACHE_REUSE_CALLER_ENV")
@@ -175,17 +186,20 @@ const trace_value = \$env("V3_CACHE_TRACE")
 fn main() {
 	file_idx := reflection.get_funcs().filter(it.name == "all_after_last")[0].file_idx
 	println("CACHE_ENV reflection=" + reflection.get_string_by_idx(file_idx).ends_with("string.v").str())
-	environment := os.environ()
+	private_env := runtime_env(c"V3_INTERNAL_CACHE_FORCE_SOURCE")
+	caller_env := runtime_env(c"V3_CACHE_FORCE_SOURCE")
+	ordinary_env := runtime_env(c"V_MODULE_CACHE_REUSE_CALLER_ENV") or { "" }
+	trace_env := runtime_env(c"V3_CACHE_TRACE") or { "" }
 	println("CACHE_ENV private compile=[" + private_value + "]")
-	println("CACHE_ENV private runtime=[" + os.getenv("V3_INTERNAL_CACHE_FORCE_SOURCE") + "]")
-	println("CACHE_ENV private present=" + ("V3_INTERNAL_CACHE_FORCE_SOURCE" in environment).str())
+	println("CACHE_ENV private runtime=[" + (private_env or { "" }) + "]")
+	println("CACHE_ENV private present=" + (private_env != none).str())
 	println("CACHE_ENV caller compile=[" + caller_value + "]")
-	println("CACHE_ENV caller runtime=[" + os.getenv("V3_CACHE_FORCE_SOURCE") + "]")
-	println("CACHE_ENV caller present=" + ("V3_CACHE_FORCE_SOURCE" in environment).str())
+	println("CACHE_ENV caller runtime=[" + (caller_env or { "" }) + "]")
+	println("CACHE_ENV caller present=" + (caller_env != none).str())
 	println("CACHE_ENV ordinary compile=[" + ordinary_value + "]")
-	println("CACHE_ENV ordinary runtime=[" + os.getenv("V_MODULE_CACHE_REUSE_CALLER_ENV") + "]")
+	println("CACHE_ENV ordinary runtime=[" + ordinary_env + "]")
 	println("CACHE_ENV trace compile=[" + trace_value + "]")
-	println("CACHE_ENV trace runtime=[" + os.getenv("V3_CACHE_TRACE") + "]")
+	println("CACHE_ENV trace runtime=[" + trace_env + "]")
 }
 '
 	os.write_file(main_file, program) or { panic(err) }
