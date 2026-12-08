@@ -4618,7 +4618,7 @@ fn (mut p Parser) parse_field_attrs() []string {
 // attribute. Regardless of how the content splits, the loop always consumes through the closing
 // `]`, so parsing stays correct even for attribute forms it does not fully model.
 fn (mut p Parser) parse_field_attrs_with_kinds() ParsedFieldAttrs {
-	return p.parse_field_attrs_with_kinds_mode(false, false)
+	return p.parse_field_attrs_with_kinds_mode(false, false, true)
 }
 
 // parse_decl_attrs_with_kinds parses one `@[...]` group attached to a declaration.
@@ -4626,15 +4626,20 @@ fn (mut p Parser) parse_field_attrs_with_kinds() ParsedFieldAttrs {
 // checked against the groups already collected in `pending_decl_attrs`. Field
 // attributes live in their own scope and must not be compared with the declaration's.
 fn (mut p Parser) parse_decl_attrs_with_kinds() ParsedFieldAttrs {
-	return p.parse_field_attrs_with_kinds_mode(false, true)
+	return p.parse_field_attrs_with_kinds_mode(false, true, false)
 }
 
 // parse_single_field_attr_group consumes only the trailing `@[]` group attached to an assignment.
 fn (mut p Parser) parse_single_field_attr_group() ParsedFieldAttrs {
-	return p.parse_field_attrs_with_kinds_mode(true, false)
+	return p.parse_field_attrs_with_kinds_mode(true, false, true)
 }
 
-fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pending_decl_attrs bool) ParsedFieldAttrs {
+// parse_field_attrs_with_kinds_mode parses one or more `@[...]` groups. With
+// `preserve_call_syntax`, a formatter parse keeps a call attribute such as
+// `Range(min: 1, max: 10)` as one piece: the compiler needs the flattened
+// `Range_min` / `Range_max` names, but the formatter must write back what the user
+// wrote, or the formatted file no longer compiles with `-W`/`-prod`.
+fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pending_decl_attrs bool, preserve_call_syntax bool) ParsedFieldAttrs {
 	mut attrs := []string{}
 	mut kinds := []int{}
 	mut sources := []string{}
@@ -4739,6 +4744,7 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 					&& !single_group
 				mut call_args := []string{}
 				call_attrs_start := attrs.len
+				mut call_args := []string{}
 				mut has_base_arg := false
 				mut base_attr := attr_name
 				mut base_kind := piece_kind
@@ -4762,7 +4768,7 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 						arg = '.' + p.lit
 					}
 					p.next()
-					if preserve_call {
+					if preserve_call || (preserve_call_syntax && p.prefs.is_fmt) {
 						call_args << if arg_name == '' { arg } else { '${arg_name}: ${arg}' }
 						continue
 					}
@@ -4788,7 +4794,7 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 					}
 				}
 				p.check(.rpar)
-				if preserve_call {
+				if preserve_call || (preserve_call_syntax && p.prefs.is_fmt) {
 					attrs << '${attr_name}(${call_args.join(', ')})'
 					kinds << piece_kind
 					continue
