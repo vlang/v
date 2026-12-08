@@ -51,7 +51,7 @@ const test_batch_excluded_markers = ['// v test', 'fn before_each', 'fn after_ea
 // A test file that uses one of these starts other programs, mostly the compiler, and runs
 // far longer than it takes to compile: seconds, where most tests take milliseconds.
 const test_unit_program_markers = ['@VEXE', 'os.execute(', 'os.exec(', 'os.system(', 'cmdexec.',
-	'os.new_process(', 'os.execvp(']
+	'os.new_process(', 'os.execvp(', 'native_fixture.']
 
 // A test file that asks for `-prod` (`// vtest vflags: -prod`) is compiled and linked by an
 // optimizing C compiler, with its native dependencies: minutes, where others take seconds.
@@ -63,9 +63,15 @@ const test_unit_compiler_compile_weight = 9
 
 // A test file that mentions one of these builds the compiler: half a minute for each build.
 const test_unit_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
+const test_unit_native_compiler_build_markers = ['native_fixture.run(', 'native_fixture.build(']
 
 // test_unit_compiler_build_weight estimates the cost of building another compiler.
 pub const test_unit_compiler_build_weight = 150
+
+fn test_file_builds_compiler(source string, code string) bool {
+	return test_unit_compiler_build_markers.any(source.contains(it))
+		|| test_unit_native_compiler_build_markers.any(code.contains(it))
+}
 
 // Optimized freestanding builds compile their runtime along with each probe.
 const test_unit_optimized_freestanding_weight = 75
@@ -104,7 +110,7 @@ pub fn test_file_weight(source string) int {
 	if test_unit_program_markers.any(code.contains(it)) {
 		test_count := code.count('fn test_')
 		return 5 + 3 * test_count +
-			if test_unit_compiler_build_markers.any(source.contains(it)) {
+			if test_file_builds_compiler(source, code) {
 				test_unit_compiler_build_weight
 			} else if test_file_exercises_compiler_cache(source, test_count) {
 				test_unit_compiler_cache_weight
@@ -517,7 +523,7 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 	words << names.filter(it.len == 1 && it[0].is_capital())
 	long := if !module_test && test_unit_program_markers.any(source.contains(it)) {
 		test_count := source.count('fn test_')
-		test_count >= test_batch_long_tests || test_unit_compiler_build_markers.any(original.contains(it))
+		test_count >= test_batch_long_tests || test_file_builds_compiler(original, source)
 			|| test_file_exercises_compiler_cache(original, test_count)
 			|| test_file_builds_optimized_freestanding(original)
 			|| test_file_starts_autofree_compiler(original)

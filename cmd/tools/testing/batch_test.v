@@ -777,6 +777,34 @@ fn test_optimized_freestanding_builds_start_early_in_separate_units() ! {
 	assert ts.test_units([first, second, debug]) == [first + '\n' + debug, second]
 }
 
+fn test_native_compiler_fixtures_start_early_in_separate_units() ! {
+	root := batch_test_root('native_compiler_fixtures')!
+	defer { os.rmdir_all(root) or {} }
+	native := os.join_path(root, 'native_test.v')
+	optimized := os.join_path(root, 'optimized_test.v')
+	ordinary := os.join_path(root, 'ordinary_test.v')
+	os.write_file(native, 'fn test_native() { _ = native_fixture.run(backend, compiler, path, args) }\n')!
+	os.write_file(optimized, "fn test_optimized() { _ = os.exec([@VEXE, '-prod', '-freestanding', 'probe.v']) }\n")!
+	os.write_file(ordinary, 'fn test_ordinary() { _ = os.exec(["native_fixture.build(backend, compiler, path)"]) }\n')!
+	assert test_units_longest_first([ordinary, optimized, native], true) == [
+		native,
+		optimized,
+		ordinary,
+	]
+	assert test_file_weight('fn test_build() { native_fixture.build(backend, compiler, path) }') ==
+		test_file_weight(os.read_file(native)!)
+
+	mut ts := TestSession{
+		vexe:         os.executable()
+		will_compile: true
+		exec_mode:    .compile_and_run
+	}
+	assert ts.test_units([optimized, native, ordinary]) == [
+		optimized + '\n' + ordinary,
+		native,
+	]
+}
+
 fn test_compiler_cache_suites_start_early_in_separate_units() ! {
 	root := batch_test_root('cache_suites')!
 	defer {
