@@ -875,7 +875,8 @@ fn parse_depfile(path string) ![]string {
 // depfile_words splits a Makefile dependency list, keeping escaped spaces and
 // other escaped separators inside a single path. `fields()` would split
 // `header\ with\ space.h` before the backslash could be removed. A backslash
-// not followed by a Makefile metacharacter is kept, as in Windows paths.
+// not followed by a Makefile metacharacter is kept, as in Windows paths, and a
+// doubled `$` is the Make escape of a literal one.
 fn depfile_words(text string) []string {
 	mut words := []string{}
 	mut word := []u8{}
@@ -884,6 +885,11 @@ fn depfile_words(text string) []string {
 		b := text[i]
 		if b == `\\` && i + 1 < text.len && text[i + 1] in [` `, u8(9), `#`, `:`, `$`, `\\`] {
 			word << text[i + 1]
+			i += 2
+			continue
+		}
+		if b == `$` && i + 1 < text.len && text[i + 1] == `$` {
+			word << `$`
 			i += 2
 			continue
 		}

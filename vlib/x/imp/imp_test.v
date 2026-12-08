@@ -308,11 +308,31 @@ fn test_depfile_escaped_space_in_hash_check() {
 	assert contents('runs') == 'xx'
 }
 
+// gcc_depfile is the `-MMD` output of GCC 16.1.0 (MSYS2) on Windows for a source
+// including `sub dir/a b.h`, `dollar$name.h`, `hash#name.h` and ten short
+// headers, wrapped over several lines. GCC escapes a space and a `#` with a
+// backslash, writes a `$` twice, continues a wrapped line with a backslash, and
+// ends its lines with CRLF.
+const gcc_depfile = 'many2.o: many2.c sub\\ dir/a\\ b.h dollar$$name.h hash\\#name.h \\\r\n long_header_1.h long_header_2.h long_header_3.h long_header_4.h \\\r\n long_header_5.h long_header_6.h long_header_7.h long_header_8.h \\\r\n long_header_9.h long_header_10.h\r\n'
+
+// test_parse_depfile_gcc_output checks a real compiler depfile, with its
+// escapes and continuations, against the paths it names.
+fn test_parse_depfile_gcc_output() {
+	sandbox('depfile_gcc')
+	os.write_file('out.d', gcc_depfile)!
+	paths := parse_depfile('out.d')!
+	assert paths == ['many2.c', 'sub dir/a b.h', 'dollar$name.h', 'hash#name.h', 'long_header_1.h',
+		'long_header_2.h', 'long_header_3.h', 'long_header_4.h', 'long_header_5.h', 'long_header_6.h',
+		'long_header_7.h', 'long_header_8.h', 'long_header_9.h', 'long_header_10.h']
+}
+
 // test_missing_depfile_state_forces_rebuild checks that losing the cached
-// discovered inputs makes an mtime flow rebuild instead of skipping.
+// discovered inputs makes an mtime flow rebuild instead of skipping, even when
+// its output is newer than its declared inputs.
 fn test_missing_depfile_state_forces_rebuild() {
 	sandbox('depfile_missing_state')
 	os.write_file('src', '')!
+	set_mtime('src', -100)
 	os.write_file('header.h', 'a')!
 	mut c := new()
 	c.add_flow(
@@ -327,6 +347,10 @@ fn test_missing_depfile_state_forces_rebuild() {
 	)
 	c.execute(['build'])!
 	assert contents('out') == 'a'
+	// the discovered input is known and the output is newer, so it skips
+	c.execute(['build'])!
+	assert contents('out') == 'a'
+	assert os.exists('.imp/deps/build')
 	os.rm('.imp/deps/build')!
 	os.write_file('header.h', 'b')!
 	c.execute(['build'])!
