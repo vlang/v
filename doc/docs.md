@@ -456,6 +456,26 @@ argument, e.g. `v new abc`.
     * [Publish package](#publish-package)
 * [Advanced Topics](#advanced-topics)
     * [Attributes](#attributes)
+    * [Metaprogramming](#metaprogramming)
+        * [Enabling compile-time execution](#enabling-compile-time-execution)
+        * [Explicit compile-time expressions](#explicit-compile-time-expressions)
+        * [Compile-time function attributes](#compile-time-function-attributes)
+        * [Conditional and short-circuit evaluation](#conditional-and-short-circuit-evaluation)
+        * [Compile-time validation](#compile-time-validation)
+        * [Computed array sizes and enum values](#computed-array-sizes-and-enum-values)
+        * [Generating lookup tables](#generating-lookup-tables)
+        * [Constructing arrays, maps and structs](#constructing-arrays-maps-and-structs)
+        * [Compile-time receiver methods](#compile-time-receiver-methods)
+        * [Compile-time closures](#compile-time-closures)
+        * [Compile-time generic functions](#compile-time-generic-functions)
+        * [Options and results during compilation](#options-and-results-during-compilation)
+        * [Compile-time custom errors](#compile-time-custom-errors)
+        * [Calling imported functions at compile time](#calling-imported-functions-at-compile-time)
+        * [Target layouts and static type queries](#target-layouts-and-static-type-queries)
+        * [Enum identity in compile-time type checks](#enum-identity-in-compile-time-type-checks)
+        * [Compile-time numeric behavior](#compile-time-numeric-behavior)
+        * [Compile-time strings and custom conversion](#compile-time-strings-and-custom-conversion)
+        * [Compile-time diagnostics and limits](#compile-time-diagnostics-and-limits)
     * [Conditional compilation](#conditional-compilation)
         * [Compile time pseudo variables](#compile-time-pseudo-variables)
         * [Compile time reflection](#compile-time-reflection)
@@ -9013,6 +9033,686 @@ fn main() {
 }
 ```
 
+See [Compile-time function attributes](#compile-time-function-attributes) for `@[comptime]`
+examples using `-meta`.
+
+## Metaprogramming
+
+V can execute ordinary V code during compilation to prepare constants, generate lookup tables,
+and validate data. Enable this experimental feature with `-meta`, and use `$comptime(expression)`
+where a computation must finish before the program is generated. Successful evaluation embeds
+the resulting value; failed evaluation is a compilation error, with no runtime fallback.
+
+This section covers compile-time value evaluation. V also has
+[compile-time reflection](#compile-time-reflection) and
+[conditional compilation](#conditional-compilation) for inspecting types and selecting code.
+`-meta` does not provide functions that return types or an AST macro API.
+
+### Enabling compile-time execution
+
+Put `-meta` (or its alias `--meta`) before `run`, `test`, or the source file:
+
+```sh
+v -meta run main.v
+v -meta -o program main.v
+v -meta test .
+```
+
+The flag builds and launches a separate `vmeta` compiler on first use. V caches this helper and
+reuses it until its compiler sources or build configuration change. The regular compiler does
+not contain the evaluator. Delegation preserves requested ownership and backend capabilities.
+
+The examples below require `-meta`. Each example is a separate program, except where filenames
+are given for a module example. Evaluation registers declarations and evaluates the requested
+expression; it does not run the program's `init` functions or `main`.
+
+<!-- okfmt keeps these examples compatible with documentation checks that do not enable -meta. -->
+
+### Explicit compile-time expressions
+
+Functions called through `$comptime(...)` need no special attribute. They can use ordinary
+control flow, including loops, recursion, and local mutation:
+
+```v okfmt
+fn fibonacci(n int) int {
+	if n < 2 {
+		return n
+	}
+	return fibonacci(n - 1) + fibonacci(n - 2)
+}
+
+const answer = $comptime(fibonacci(12))
+const next_answer = $comptime(answer + 1)
+
+fn main() {
+	assert answer == 144
+	assert next_answer == 145
+	assert $comptime(fibonacci(10)) == 55
+}
+```
+
+Constants and values created by the evaluated functions are available to the evaluator.
+Runtime parameters and local variables are not available, even if initialized with literals.
+A [static type query](#target-layouts-and-static-type-queries) can still use a runtime binding's
+type without reading its value.
+
+### Compile-time function attributes
+
+With `-meta`, a constant or enum initializer containing a call to an `@[comptime]` function is
+evaluated during compilation. An attribute is useful for functions intended to prepare constants:
+
+```v okfmt
+@[comptime]
+fn twice(n int) int {
+	return n * 2
+}
+
+const answer = twice(21)
+
+enum Size {
+	large = twice(8)
+}
+
+fn main() {
+	assert answer == 42
+	assert int(Size.large) == 16
+	assert twice(5) == 10 // An ordinary call in runtime code.
+}
+```
+
+The attribute does not require every call to run during compilation. Use `$comptime(twice(5))`
+to request evaluation at an individual call site outside a constant or enum initializer.
+Initializers containing neither an attributed call nor an explicit request keep their normal
+runtime behavior. Without `-meta`, the existing `@[comptime]` behavior is preserved: eligible
+enum expressions can be evaluated, while calls in constant initializers remain runtime calls.
+Explicit `$comptime(...)` syntax requires `-meta`.
+
+### Conditional and short-circuit evaluation
+
+If a constant or enum initializer contains an attributed call or an explicit `$comptime(...)`
+request, the whole initializer is evaluated. Normal conditional and short-circuit rules apply,
+so an untaken branch does not execute its calls:
+
+```v okfmt
+@[comptime]
+fn fail() bool {
+	panic('this call must not execute')
+}
+
+const left = false && fail()
+const right = true || fail()
+const choice = if false { $comptime(fail()) } else { true }
+
+fn main() {
+	assert !left
+	assert right
+	assert choice
+}
+```
+
+All values needed to evaluate the initializer must be available during compilation. Skipping
+execution does not bypass ordinary type checking of the original source. Inside a function,
+`$comptime(...)` evaluates its requested expression; it does not make the whole function execute
+during compilation.
+
+### Compile-time validation
+
+A `$comptime(...)` statement can call a function returning no value, at module scope or inside
+a function. Its loops and assertions execute during compilation and add no runtime call:
+
+```v okfmt
+fn validate() {
+	mut total := 0
+	for i in 0 .. 4 {
+		total += i
+	}
+	assert total == 6
+}
+
+$comptime(validate())
+
+fn main() {
+	$comptime(validate())
+}
+```
+
+If the assertion fails, compilation fails at the request for evaluation.
+
+### Computed array sizes and enum values
+
+Computed integer constants are available early enough to determine fixed-array sizes, including
+struct fields. Enum initializers can also use computed values, and following members increment
+normally:
+
+```v okfmt
+fn power_of_two(n int) int {
+	mut value := 1
+	for _ in 0 .. n {
+		value *= 2
+	}
+	return value
+}
+
+const capacity = $comptime(power_of_two(3))
+
+struct Buffer {
+	data [capacity]u8
+}
+
+enum Size {
+	large = $comptime(power_of_two(4))
+	next
+}
+
+fn main() {
+	values := [capacity]int{}
+	assert values.len == 8
+	assert Buffer{}.data.len == 8
+	assert int(Size.large) == 16
+	assert int(Size.next) == 17
+}
+```
+
+### Generating lookup tables
+
+Nested loops and fixed-width bitwise operations can generate tables during compilation. This
+example builds the 256-entry CRC32 table for the IEEE polynomial:
+
+```v okfmt
+fn crc32_table(poly u32) [256]u32 {
+	mut table := [256]u32{}
+	for i in 0 .. 256 {
+		mut crc := u32(i)
+		for _ in 0 .. 8 {
+			crc = if crc & 1 == 1 { (crc >> 1) ^ poly } else { crc >> 1 }
+		}
+		table[i] = crc
+	}
+	return table
+}
+
+const ieee_table = $comptime(crc32_table(0xedb88320))
+
+fn main() {
+	assert ieee_table[0] == 0
+	assert ieee_table[1] == 0x77073096
+	assert ieee_table[255] == 0x2d02ef8d
+}
+```
+
+The table-building loops finish during compilation. A generator used only for compile-time
+evaluation is eligible for normal unused-code elimination.
+
+### Constructing arrays, maps and structs
+
+Compile-time functions can construct dynamic arrays, maps, structs, and nested combinations of
+them. Use normal V statements to build the result:
+
+```v okfmt
+struct Record {
+	items  []int
+	counts map[string]int
+}
+
+fn selected_squares(n int) []int {
+	mut values := []int{}
+	for i in 0 .. n {
+		if i == 1 {
+			continue
+		}
+		if i == 5 {
+			break
+		}
+		values << i * i
+	}
+	return values
+}
+
+fn build_record() Record {
+	mut counts := map[string]int{}
+	for word in ['red', 'blue', 'red'] {
+		counts[word] += 1
+	}
+	return Record{
+		items:  selected_squares(10)
+		counts: counts
+	}
+}
+
+const data = $comptime(build_record())
+
+fn main() {
+	assert data.items == [0, 4, 9, 16]
+	assert data.counts == {
+		'red':  2
+		'blue': 1
+	}
+}
+```
+
+The result must be a value the compiler can represent in the generated program. Precomputed
+aggregates follow the backend's normal literal storage, allocation, and initialization rules;
+compile-time computation does not guarantee allocation-free runtime storage for every collection.
+
+### Compile-time receiver methods
+
+Receiver methods participate in evaluation, including methods that mutate objects created by
+the evaluated function. Receiver methods can also have the `@[comptime]` attribute:
+
+```v okfmt
+struct Counter {
+mut:
+	value int
+}
+
+fn (mut c Counter) add(n int) {
+	c.value += n
+}
+
+@[comptime]
+fn (c Counter) read() int {
+	return c.value
+}
+
+fn make_counter() Counter {
+	mut c := Counter{ value: 2 }
+	c.add(5)
+	return c
+}
+
+const counter = $comptime(make_counter())
+const total = counter.read()
+
+fn main() {
+	assert total == 7
+}
+```
+
+### Compile-time closures
+
+Closures can capture values created during evaluation and be called by the evaluated function:
+
+```v okfmt
+fn compute(n int) int {
+	bias := 3
+	add := fn [bias] (value int) int {
+		return value + bias
+	}
+	return add(n)
+}
+
+const result = $comptime(compute(4))
+
+fn main() {
+	assert result == 7
+}
+```
+
+Function values can be used during evaluation, but cannot escape as results embedded in the
+generated program. Return the computed data instead.
+
+### Compile-time generic functions
+
+Generic functions can execute with concrete type arguments. Requests that depend on a concrete
+generic type are evaluated when that type is available. `$if` uses the branch selected by the
+type checker:
+
+```v okfmt
+fn last[T](items []T) T {
+	return items[items.len - 1]
+}
+
+fn width[T]() int {
+	return $comptime(int(sizeof(T)))
+}
+
+fn choose[T]() int {
+	$if T is int {
+		return $comptime(42)
+	} $else {
+		return $comptime(7)
+	}
+}
+
+fn main() {
+	assert $comptime(last[int]([2, 3, 5])) == 5
+	assert $comptime(last[string](['V', 'meta'])) == 'meta'
+	assert width[u16]() == 2
+	assert width[u64]() == 8
+	assert choose[int]() == 42
+	assert choose[string]() == 7
+}
+```
+
+Checked branch selection also respects parameter types, local types, and smartcasts. Knowing
+a runtime binding's type does not make its runtime value available to the evaluator.
+
+### Options and results during compilation
+
+Optional values (`?T`) can be embedded in both present and absent forms. An `or` block can also
+handle an option during evaluation. Handle a fallible function's result (`!T`) inside the
+compile-time expression before returning its payload:
+
+```v okfmt
+fn maybe(n int) ?int {
+	if n < 0 {
+		return none
+	}
+	return n * 2
+}
+
+fn checked(n int) !int {
+	if n < 0 {
+		return error('negative input')
+	}
+	return n * 3
+}
+
+const present = $comptime(maybe(4))
+const absent = $comptime(maybe(-1))
+const fallback = $comptime(maybe(-1) or { 9 })
+const successful = $comptime(checked(4) or { 9 })
+const recovered = $comptime(checked(-1) or { 9 })
+
+fn main() {
+	present_value := present or { 9 }
+	absent_value := absent or { 9 }
+	assert present_value == 8
+	assert absent_value == 9
+	assert fallback == 9
+	assert successful == 12
+	assert recovered == 9
+}
+```
+
+### Compile-time custom errors
+
+Pure V custom error methods, propagation with `!`, and recovery through `or` work inside an
+evaluated computation. The handler can inspect `err.msg()` and `err.code()`:
+
+```v okfmt
+struct ProbeError {}
+
+fn (e ProbeError) msg() string {
+	return 'probe failed'
+}
+
+fn (e ProbeError) code() int {
+	return 7
+}
+
+fn fail() !int {
+	return ProbeError{}
+}
+
+fn propagate() !int {
+	return fail()!
+}
+
+fn recover_value() int {
+	propagate() or { return err.code() + err.msg().len }
+	return -1
+}
+
+const recovered = $comptime(recover_value())
+
+fn main() {
+	assert recovered == 19
+	assert recovered == recover_value()
+}
+```
+
+This example handles the error before producing the integer result. Converting a scalar alias
+that implements `IError` to an interface is currently unsupported by the evaluator.
+
+### Calling imported functions at compile time
+
+Imported pure V functions can participate, including imports with aliases. A public function
+can call private helpers within its own module; access from the caller still follows ordinary
+visibility and constructor rules.
+
+Create a project with these three files. In `v.mod`:
+
+```text
+Module {
+	name: 'meta_example'
+}
+```
+
+In `helper/helper.v`:
+
+```v okfmt
+module helper
+
+fn square(n int) int {
+	return n * n
+}
+
+pub fn fold(n int) int {
+	mut total := 0
+	for i in 1 .. n + 1 {
+		total += square(i)
+	}
+	return total
+}
+```
+
+In `main.v`:
+
+```v okfmt
+module main
+
+import helper as source
+
+const total = $comptime(source.fold(6))
+
+fn main() {
+	assert total == 91
+}
+```
+
+Run `v -meta run .` from the project directory. Calling an imported function that reaches an
+unsupported runtime operation fails compilation; it does not become a runtime initializer.
+
+### Target layouts and static type queries
+
+Supported layout queries such as `sizeof(voidptr)` use the target selected by `-os` and `-arch`.
+Evaluation also uses the selected target's source files and conditional branches.
+
+A type query can use a runtime binding's statically checked type without reading its value.
+This also applies to implicit array `it` bindings and channel receive variables:
+
+```v okfmt
+const pointer_bytes = $comptime(sizeof(voidptr))
+const scalar_bytes = $comptime(sizeof(u16))
+
+fn width(value string) int {
+	return $comptime(int(sizeof(value)))
+}
+
+fn main() {
+	assert pointer_bytes == sizeof(voidptr)
+	assert scalar_bytes == 2
+	assert width('') == int(sizeof(string))
+	values := [u16(1), 2]
+	assert values.all($comptime(int(sizeof(it))) == int(sizeof(u16)))
+}
+```
+
+Portable C output (`-os cross`) has no fixed target layout, so meta layout queries are rejected
+there. Layouts that depend on the selected C compiler are also rejected, including empty
+aggregates and aggregates containing empty fields.
+
+### Enum identity in compile-time type checks
+
+Enum types and their aliases retain their identity during generic type-group tests:
+
+```v okfmt
+enum Colour {
+	red
+}
+
+type Hue = Colour
+
+fn is_enum[T](value T) bool {
+	$if T is $enum {
+		return true
+	} $else {
+		return false
+	}
+}
+
+const colour_is_enum = $comptime(is_enum(Colour.red))
+const alias_is_enum = $comptime(is_enum(Hue(Colour.red)))
+const integer_is_enum = $comptime(is_enum(7))
+
+fn main() {
+	assert colour_is_enum
+	assert alias_is_enum
+	assert !integer_is_enum
+}
+```
+
+### Compile-time numeric behavior
+
+Numeric evaluation follows V's runtime operator and conversion rules, including intermediate
+integer promotion, narrowing at typed boundaries, mixed widths and signs, typed shifts,
+unsigned division and comparisons, and `f32` rounding:
+
+```v okfmt
+fn wide(a u8, b u8) int {
+	return int(a + b)
+}
+
+fn narrow(a u8, b u8) u8 {
+	return a + b
+}
+
+fn single_precision(a f32, b f32) f32 {
+	return a + b
+}
+
+const wide_sum = $comptime(wide(250, 10))
+const narrow_sum = $comptime(narrow(250, 10))
+const high = u64(0x8000000000000000)
+const high_half = $comptime(high / 2)
+const rounded = $comptime(single_precision(16777216.0, 1.0))
+
+fn main() {
+	assert wide_sum == 260
+	assert narrow_sum == 4
+	assert $comptime(high > 1)
+	assert high_half == u64(4611686018427387904)
+	assert wide_sum == wide(250, 10)
+	assert narrow_sum == narrow(250, 10)
+	assert rounded == single_precision(16777216.0, 1.0)
+	assert rounded == f32(16777216.0)
+}
+```
+
+Comparing compile-time and runtime results is useful when testing algorithms that depend on
+numeric widths, shifts, or floating-point rounding. Combining `-meta` with `-check-overflow` is
+currently rejected because the evaluator does not implement that option's panic-on-overflow
+behavior.
+
+### Compile-time strings and custom conversion
+
+Scalar and rune conversions, ordinary string interpolation, and pure V custom `str` methods
+can execute during compilation:
+
+```v okfmt
+struct Label {
+	name string
+}
+
+fn (label Label) str() string {
+	return 'tag: ' + label.name
+}
+
+fn render() string {
+	label := Label{ name: 'V' }
+	return label.str()
+}
+
+fn describe(n int) string {
+	return 'value: ${n}'
+}
+
+const text = $comptime(render())
+const description = $comptime(describe(7))
+const rune_text = $comptime(`界`.str())
+
+fn main() {
+	assert text == 'tag: V'
+	assert description == 'value: 7'
+	assert rune_text == '界'
+}
+```
+
+Formatted interpolation, such as `'${n:04x}'`, is currently unsupported during evaluation.
+Implicit string conversion of arrays and maps, and default struct stringification, are also
+unsupported. Use a pure V custom `str` method when a struct needs a string representation.
+
+### Compile-time diagnostics and limits
+
+Meta expressions remain subject to ordinary type, generic, visibility, and constructor checks.
+Successful evaluation cannot hide invalid arguments, inaccessible declarations, or invalid
+function bodies. Evaluation failures report the source location that requested evaluation.
+
+Runtime inputs are rejected. This example fails even when `add_one` is called with a literal:
+
+```v failcompile
+fn add_one(value int) int {
+	return $comptime(value + 1)
+}
+
+fn main() {
+	println(add_one(7))
+}
+```
+
+Instead, put `$comptime(add_one(7))` at the call site and let `add_one` return `value + 1`.
+The function's parameter is then created by the evaluator from the supplied compile-time input.
+
+A local variable in runtime code is also unavailable, even with a literal initializer:
+
+```v failcompile
+fn main() {
+	value := 7
+	println($comptime(value + 1))
+}
+```
+
+Panics, failed assertions, division by zero, invalid indexing or slicing, and exceeded evaluation
+limits are compilation errors. For example:
+
+```v failcompile
+fn divide(n int) int {
+	return 10 / n
+}
+
+const invalid = $comptime(divide(0))
+
+fn main() {
+	println(invalid)
+}
+```
+
+Evaluation has a default budget of **1,000,000 steps per expression** and a maximum recursive
+call depth of **64 frames**. Increase the step budget for larger computations with `-meta-limit`:
+
+```sh
+v -meta -meta-limit 5000000 main.v
+```
+
+The evaluator supports pure V computation. It rejects access to mutable globals, operating-system
+builtins and host I/O, and native C calls. Native pointers, function values, and other objects
+that exist only inside the evaluator cannot escape as results in the generated program.
+
+For a focused reference and commands for checking the standalone examples, see
+[Compile-time execution with `-meta`](meta.md).
+
+
 ## Conditional compilation
 
 The goal of this feature, is to tell V to *not compile* a function, and all its calls, in the final
@@ -9136,10 +9836,9 @@ println('This program, was compiled at ${time.unix(@BUILD_TIMESTAMP.i64()).forma
 
 `$` is used as a prefix for compile time (also referred to as 'comptime') operations.
 
-The experimental `-meta` flag also enables `$comptime(expression)`, which executes ordinary V
-functions during compilation and embeds their results. The interpreter lives in a separate `vmeta`
-binary, built on demand. See [Compile-time execution](meta.md) for examples, supported values,
-evaluation limits, and the distinction from the reflection operations below.
+The experimental `-meta` flag enables `$comptime(expression)` to execute ordinary V functions
+and embed their results during compilation. See [Metaprogramming](#metaprogramming) for examples,
+supported values, and evaluation limits. The reflection operations below inspect type metadata.
 
 Having built-in JSON support is nice, but V also allows you to create efficient
 serializers for any data format. V has compile time `if` and `for` constructs:
