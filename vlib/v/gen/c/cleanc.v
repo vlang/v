@@ -7477,6 +7477,20 @@ fn (mut g FlatGen) collect_c_directive_at(node_idx int, module_name string, node
 		if c_include_arg_is_builtin_abi_helper(include_arg, g.compiler_vroot) {
 			return true
 		}
+		// Compiler-owned helper headers are self-contained C declarations. Inline
+		// them without the system includes that the preamble already provides, so
+		// they neither select a system-libc preamble nor leak the host libc into
+		// cross-compiled output.
+		if node.value == 'insert' && c_include_arg_is_compiler_owned_helper(include_arg, g.compiler_vroot) {
+			include_dirs := c_flag_include_dirs(g.c_flags)
+			for path in c_include_file_paths(include_arg, g.compiler_vroot, source_file, include_dirs) {
+				if text := os.read_file(path) {
+					g.note_c_include_directive(module_name, source_file)
+					g.add_c_directive(module_name, c_helper_text_without_system_includes(text), before_import)
+					return true
+				}
+			}
+		}
 		// The compiler's heap-mode guard has no native declarations or libc inputs.
 		// Preserve its include without claiming header ownership for builtin V code.
 		if node.value == 'insert' && c_include_arg_is_heap_guard(include_arg, g.compiler_vroot) {
@@ -7612,6 +7626,33 @@ fn c_include_arg_is_heap_guard(include_arg string, vroot string) bool {
 		}
 	}
 	return false
+}
+
+// c_include_arg_is_compiler_owned_helper matches the shipped helper headers
+// whose declarations are self-contained C and whose system includes the
+// generated preamble already provides.
+fn c_include_arg_is_compiler_owned_helper(include_arg string, vroot string) bool {
+	normalized := normalized_c_include_arg_path(include_arg)
+	for path in ['vlib/builtin/alloc_fastpaths.h', 'vlib/builtin/track_heap_decls.h'] {
+		if normalized == os.join_path(vroot, path).replace('\\', '/') {
+			return true
+		}
+	}
+	return false
+}
+
+// c_helper_text_without_system_includes keeps the declarations of a helper
+// header but drops its `#include <...>` lines: the generated preamble declares
+// the fixed-width types, size_t, uintptr_t and the libc functions it uses.
+fn c_helper_text_without_system_includes(text string) string {
+	mut out := strings.new_builder(text.len)
+	for line in text.split_into_lines() {
+		if trimmed_space(line).starts_with('#include <') {
+			continue
+		}
+		out.writeln(line)
+	}
+	return out.str()
 }
 
 // c_include_arg_is_builtin_alloc_helper matches the shipped allocation header
