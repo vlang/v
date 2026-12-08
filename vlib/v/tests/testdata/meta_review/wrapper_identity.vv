@@ -1,0 +1,23 @@
+struct Result {
+	data int
+	is_error bool
+}
+
+fn payload_result() !Result {
+	return Result{data: 42, is_error: true}
+}
+
+fn read_result() int {
+	value := payload_result() or { return -1 }
+	return value.data
+}
+
+const folded_result = $comptime(read_result())
+const raw_result = $comptime(Result{data: 3, is_error: true})
+
+fn main() {
+	assert folded_result == read_result()
+	assert raw_result.data == 3
+	assert raw_result.is_error
+	println('meta wrapper identity ok')
+}
