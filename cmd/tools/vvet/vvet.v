@@ -528,22 +528,23 @@ fn (mut vt Vet) vet_empty_str(expr &flat.Node) {
 	}
 	left := vt.a.child_node(expr, 0)
 	right := vt.a.child_node(expr, 1)
-	op := flat_op_string(expr.op)
-	if name := vt.string_len_name(left) {
-		if right.kind == .int_literal && right.value == '0' && expr.op != .lt {
+	if right.kind == .int_literal && right.value in ['0', '1'] {
+		name := vt.string_len_name(left) or { return }
+		if right.value == '0' && expr.op != .lt {
+			op := flat_op_string(expr.op)
 			replacement_op := if expr.op == .gt { '!=' } else { op }
 			vt.notice("Use `${name} ${replacement_op} ''` instead of `${name}.len ${op} 0`", vt.node_line(expr) - 1, .unknown)
-		} else if right.kind == .int_literal && right.value == '1' && expr.op == .lt {
-			vt.notice("Use `${name} == ''` instead of `${name}.len ${op} 1`", vt.node_line(expr) - 1, .unknown)
+		} else if right.value == '1' && expr.op == .lt {
+			vt.notice("Use `${name} == ''` instead of `${name}.len < 1`", vt.node_line(expr) - 1, .unknown)
 		}
-		return
-	}
-	if name := vt.string_len_name(right) {
-		if left.kind == .int_literal && left.value == '0' && expr.op != .gt {
+	} else if left.kind == .int_literal && left.value in ['0', '1'] {
+		name := vt.string_len_name(right) or { return }
+		if left.value == '0' && expr.op != .gt {
+			op := flat_op_string(expr.op)
 			replacement_op := if expr.op == .lt { '!=' } else { op }
 			vt.notice("Use `'' ${replacement_op} ${name}` instead of `0 ${op} ${name}.len`", vt.node_line(expr) - 1, .unknown)
-		} else if left.kind == .int_literal && left.value == '1' && expr.op == .gt {
-			vt.notice("Use `'' == ${name}` instead of `1 ${op} ${name}.len`", vt.node_line(expr) - 1, .unknown)
+		} else if left.value == '1' && expr.op == .gt {
+			vt.notice("Use `'' == ${name}` instead of `1 > ${name}.len`", vt.node_line(expr) - 1, .unknown)
 		}
 	}
 }
