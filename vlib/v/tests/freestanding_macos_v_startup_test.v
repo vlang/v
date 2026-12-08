@@ -180,7 +180,16 @@ fn test_at_exit_hosted_api_keeps_callbacks_and_captured_values() ! {
 fn first() { println("first") }
 fn second() { println("second") }
 fn third() { println("third") }
+fn register(value int) {
+	at_exit(fn [value] () { println(value) }) or { panic(err) }
+}
 fn main() {
+	if os.args.len > 1 && os.args[1] == "capture" {
+		register(11)
+		register(22)
+		println("main")
+		return
+	}
 	at_exit(first) or { panic(err) }
 	at_exit(second) or { panic(err) }
 	at_exit(third) or { panic(err) }
@@ -197,18 +206,7 @@ fn main() {
 		assert run.exit_code == if args.len == 1 { 0 } else { 7 }, run.output
 		assert run.output == 'main\nfirst\nthird\nsecond\nfirst\n', run.output
 	}
-	os.write_file(source, 'fn register(value int) {
-	at_exit(fn [value] () { println(value) }) or { panic(err) }
-}
-fn main() {
-	register(11)
-	register(22)
-	println("main")
-}
-')!
-	captured := os.exec([vexe, '-gc', 'none', '-cc', 'clang', '-o', binary, source])
-	assert captured.exit_code == 0, captured.output
-	run := os.exec([binary])
+	run := os.exec([binary, 'capture'])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'main\n22\n11\n', run.output
 }
