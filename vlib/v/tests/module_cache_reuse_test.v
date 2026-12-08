@@ -156,6 +156,7 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 		assert run_built(root, 'cold') == '42'
 		uses_bundled_tcc := i == 0 && cold.contains('  tcc ') && cold.contains('C module plan')
 		if uses_bundled_tcc {
+			shared_tcc_cache = true
 			assert parsed_source_files(cold) > 1, cold
 			assert_ambient_c_flags_bypass_module_cache(root, main_file)
 		}
@@ -168,13 +169,9 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 				assert warm.contains('cc (cached)') || warm.contains(native_header_bypass), warm
 				assert run_built(root, 'warm') == '42'
 			}
-			// Both spellings set the same compiler option. Check the alias with explicit TinyCC.
-			option := if flags == tcc_flags { '--no-cache' } else { '-nocache' }
+			// Check the alias with TinyCC and the canonical spelling with the system compiler.
+			option := if uses_bundled_tcc || flags == tcc_flags { '--no-cache' } else { '-nocache' }
 			assert_cli_cache_opt_out(root, build_flags, main_file, option)
-			if uses_bundled_tcc {
-				assert_cli_cache_opt_out(root, tcc_flags, main_file, '--no-cache')
-				shared_tcc_cache = true
-			}
 		}
 		if uses_bundled_tcc {
 			os.write_file(main_file, program_with_another_function)!
