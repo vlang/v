@@ -2282,7 +2282,6 @@ vlib/v/tests/structs/anon_struct_alias_type_decl_embed_test.v
 vlib/v/tests/structs/anon_struct_array_test.v
 vlib/v/tests/structs/anon_struct_assign_expr_test.v
 vlib/v/tests/structs/anon_struct_assign_test.v
-vlib/v/tests/structs/anon_struct_default_value_test.v
 vlib/v/tests/structs/anon_struct_local_init_test.v
 vlib/v/tests/structs/anon_struct_type_test.v
 vlib/v/tests/structs/anon_struct_with_default_expr_test.v
@@ -2312,7 +2311,6 @@ vlib/v/tests/structs/operator_overloading_with_string_interpolation_test.v
 vlib/v/tests/structs/short_struct_param_syntax_test.v
 vlib/v/tests/structs/struct_address_of_field_comparison_test.v
 vlib/v/tests/structs/struct_aligned_test.v
-vlib/v/tests/structs/struct_allow_both_field_defaults_and_skip_flag_test.v
 vlib/v/tests/structs/struct_anon_generic_fn_field_test.v
 vlib/v/tests/structs/struct_array_generic_field_test.v
 vlib/v/tests/structs/struct_auto_eq_gen_interface_test.v
@@ -2371,6 +2369,7 @@ vlib/v/tests/structs/struct_init_with_interface_pointer_and_embed_test.v
 vlib/v/tests/structs/struct_init_with_multi_nested_embed_update_test.v
 vlib/v/tests/structs/struct_init_with_multi_option_fn_type_test.v
 vlib/v/tests/structs/struct_init_with_update_test.v
+vlib/v/tests/structs/struct_json_field_defaults_test.v
 vlib/v/tests/structs/struct_local_test.v
 vlib/v/tests/structs/struct_map_method_test.v
 vlib/v/tests/structs/struct_multi_embed_method_call_test.v
