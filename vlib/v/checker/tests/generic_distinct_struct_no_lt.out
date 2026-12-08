@@ -1,0 +1,6 @@
+vlib/arrays/uniq.v:152:23: error: cannot use `<` as `<` operator method is not defined
+  150 | // Example: assert arrays.distinct( [5, 5, 1, 5, 2, 1, 1, 9] ) == [1, 2, 5, 9]
+  151 | pub fn distinct[T](a []T) []T {
+  152 |     return uniq(a.sorted(a < b))
+      |                          ~~~~~
+  153 | }

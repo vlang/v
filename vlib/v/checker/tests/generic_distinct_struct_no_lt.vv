@@ -1,0 +1,11 @@
+module main
+
+import arrays
+
+struct Test {
+	a int
+}
+
+fn main() {
+	_ := arrays.distinct([Test{a: 10}, Test{a: 10}, Test{a: 5}])
+}
