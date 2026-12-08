@@ -593,7 +593,7 @@ fn test_explicit_pointer_patterns_accept_dereferenced_value_returns() ! {
 	append_pointer_return_functions(mut accepted_lines, valid)
 	accepted_lines << 'fn main() {}'
 	os.write_file(path, accepted_lines.join('\n') + '\n')!
-	accepted := run_checker_fixture(['-message-limit', '1000', '-check', path])
+	accepted := run_checker_fixture(['-no-builtin', '-message-limit', '1000', '-check', path])
 	assert accepted.exit_code == 0, accepted.output
 }
 
