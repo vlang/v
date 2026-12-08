@@ -11,7 +11,7 @@ fn batch_test_root(name string) !string {
 }
 
 fn test_top_level_names_cover_declarations_methods_and_blocks() {
-	names := test_file_top_level_names('module util
+	source := 'module util
 
 import os
 
@@ -33,15 +33,17 @@ enum Kind {
 type Alias = int
 __global counter int
 fn test_one() {}
-')
+'
+	names := test_file_top_level_names(source.split_into_lines())
 	for name in ['helper', 'State.reset', 'C.puts', 'limit', 'first', 'second', 'State', 'Kind',
 		'Alias', 'counter', 'test_one'] {
 		assert name in names, name
 	}
 	assert 'a' !in names
-	assert test_file_module('// comment\n\nmodule util\n') == 'util'
-	assert test_file_module('fn main() {}\n') == ''
-	assert test_file_const_names('const a = 1\npub const (\n\tb = 2\n)\n\$if x {\n\tconst c = 3\n}\n') == [
+	assert test_file_module(['// comment', '', 'module util']) == 'util'
+	assert test_file_module(['fn main() {}']) == ''
+	constants := 'const a = 1\npub const (\n\tb = 2\n)\n\$if x {\n\tconst c = 3\n}\n'
+	assert test_file_const_names(constants.split_into_lines()) == [
 		'a',
 		'b',
 		'c',
@@ -196,7 +198,7 @@ fn test_code_text_blanks_string_literals_but_keeps_code() {
 	assert code.contains('\${it.name}')
 	assert code.contains("// it's a comment")
 	assert code.contains("`'`")
-	assert test_file_top_level_names(code) == ['a', 'c']
+	assert test_file_top_level_names(code.split_into_lines()) == ['a', 'c']
 }
 
 fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {

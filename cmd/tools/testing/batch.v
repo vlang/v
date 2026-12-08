@@ -469,7 +469,8 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 	if test_batch_suite_hooks.any(source.count(it) > 1) {
 		return none
 	}
-	mut module_name := test_file_module(source)
+	lines := source.split_into_lines()
+	mut module_name := test_file_module(lines)
 	module_test := module_name !in ['', 'main']
 	if !module_test {
 		for marker in test_batch_main_excluded_markers {
@@ -485,8 +486,8 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 			module_name += '\nimports of the ${group}'
 		}
 	}
-	names := test_file_top_level_names(source)
-	mut words := test_file_const_names(source)
+	names := test_file_top_level_names(lines)
+	mut words := test_file_const_names(lines)
 	// A type named with one capital letter is spelled like a generic parameter of
 	// another file (`struct T` and `fn f[T]()`), which then names the type.
 	words << names.filter(it.len == 1 && it[0].is_capital())
@@ -498,11 +499,11 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 		} +
 			'\nvflags ' + test_file_vflags(source) + if restores_env { '\nenvironment' } else { '' } +
 			if ts.adds_enable_globals(real_file) { '\nglobals' } else { '' } +
-			if test_file_retries(source) { '\nretry' } else { '' } +
+			if test_file_retries(lines) { '\nretry' } else { '' } +
 			if restores_cwd { '\nworking directory' } else { '' }
 		names:       names
 		consts:      words
-		includes:    test_file_include_flags(source)
+		includes:    test_file_include_flags(lines)
 		module_test: module_test
 		long:        !module_test && test_unit_program_markers.any(source.contains(it))
 			&& (source.count('fn test_') >= test_batch_long_tests
@@ -512,11 +513,11 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 	}
 }
 
-// test_file_include_flags returns the `#flag` lines of `source` that add a directory to the
+// test_file_include_flags returns the `#flag` lines that add a directory to the
 // headers' search path.
-fn test_file_include_flags(source string) string {
+fn test_file_include_flags(lines []string) string {
 	mut flags := []string{}
-	for line in source.split_into_lines() {
+	for line in lines {
 		text := line.trim_space()
 		if text.starts_with('#flag ') && text.contains(' -I') {
 			flags << text
@@ -525,11 +526,11 @@ fn test_file_include_flags(source string) string {
 	return flags.join('\n')
 }
 
-// test_file_retries reports whether `source` has a `// vtest retry:` line. Such tests failed
+// test_file_retries reports whether the file has a `// vtest retry:` line. Such tests failed
 // now and then (most for a C toolchain race on Windows); a batch keeps them apart from the
 // other files, so that a failure sends only them back to running one by one.
-fn test_file_retries(source string) bool {
-	return source.split_into_lines().any(it.starts_with('// vtest retry:'))
+fn test_file_retries(lines []string) bool {
+	return lines.any(it.starts_with('// vtest retry:'))
 }
 
 // adds_enable_globals reports whether the file at the real path `path` is compiled with other
@@ -704,12 +705,12 @@ fn (ts &TestSession) test_batch_directives_allow(source string) bool {
 	return true
 }
 
-// test_file_const_names lists the constants that `source` declares, also those of
+// test_file_const_names lists the constants that the file declares, also those of
 // compile-time branches (`$if`, `$match`), which are indented.
-fn test_file_const_names(source string) []string {
+fn test_file_const_names(lines []string) []string {
 	mut names := []string{}
 	mut in_block := false
-	for line in source.split_into_lines() {
+	for line in lines {
 		trimmed := line.trim_space()
 		if in_block {
 			if trimmed.starts_with(')') {
@@ -880,9 +881,9 @@ fn is_test_ident_char(c u8) bool {
 	return c.is_letter() || c.is_digit() || c == `_`
 }
 
-// test_file_module returns the module that `source` declares, or ''.
-fn test_file_module(source string) string {
-	for line in source.split_into_lines() {
+// test_file_module returns the module that the file declares, or ''.
+fn test_file_module(lines []string) string {
+	for line in lines {
 		trimmed := line.trim_space()
 		if trimmed == '' || trimmed.starts_with('//') || trimmed.starts_with('@[') {
 			continue
@@ -895,15 +896,15 @@ fn test_file_module(source string) string {
 	return ''
 }
 
-// test_file_top_level_names lists the declarations of `source` that would collide
+// test_file_top_level_names lists the declarations that would collide
 // with a declaration of the same name in another file of the module: functions
 // (methods as `Receiver.name`), constants, types and globals. Only declarations
-// that start a line count; give it the text of test_code_text, so that the
+// that start a line count; give it the lines of test_code_text, so that the
 // programs in a test's string literals do not count.
-fn test_file_top_level_names(source string) []string {
+fn test_file_top_level_names(lines []string) []string {
 	mut names := []string{}
 	mut in_block := ''
-	for raw_line in source.split_into_lines() {
+	for raw_line in lines {
 		if in_block != '' {
 			if raw_line.starts_with(')') {
 				in_block = ''
