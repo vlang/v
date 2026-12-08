@@ -189,6 +189,10 @@ fn test_excluded_markers_are_calls_not_name_endings() {
 }
 
 fn test_code_text_blanks_string_literals_but_keeps_code() {
+	code_only := 'fn a() {\n\tx := `x` // leave the rune and comment\n}\n'
+	assert test_code_text(code_only) == code_only
+	assert test_code_text("'single'") == "'      '"
+	assert test_code_text('"double"') == '"      "'
 	original := 'fn a() {\n\tprogram := \'\nfn main() {\n\texit(1)\n}\n\'\n\tb := "x\${it.name}y"\n\tr := r\'\\\'\n\tq := `\'`\n\t// it\'s a comment\n}\nfn c() {}\n'
 	source := original.clone()
 	code := test_code_text(source)

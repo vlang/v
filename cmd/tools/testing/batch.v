@@ -780,6 +780,9 @@ fn source_mentions_word(source string, word string) bool {
 // interpolations. A misread literal only makes a batch fail to compile, after
 // which its files run one by one.
 fn test_code_text(source string) string {
+	if !source.contains_u8(`'`) && !source.contains_u8(`"`) {
+		return source
+	}
 	out := source.clone()
 	// Each open interpolation (`${`) is the brace depth inside it, and the string
 	// that it continues, quote and all.
