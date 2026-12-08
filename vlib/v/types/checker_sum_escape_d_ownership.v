@@ -48,6 +48,30 @@ fn sum_escape_success_type(typ Type) Type {
 	return *clean
 }
 
+// Sum storage tracking can only promote a local when the program has a sum
+// with a pointer variant. Prove the absence of pointers only from types whose
+// kind is fixed across use sites. Leave aliases and unresolved names to the scan.
+fn (tc &TypeChecker) ownership_sum_prescan_needed() bool {
+	if tc.sum_generic_params.len > 0 {
+		return true
+	}
+	for _, variants in tc.sum_types.ids {
+		for variant in variants {
+			shape := flat.source_type_shape(variant)
+			if !context_independent_type(variant) && !shape.has(.array_type) && !shape.has(.map_type)
+				&& variant !in tc.structs && variant !in tc.interface_names && variant !in tc.enum_names
+				&& !tc.sum_types.contains(variant) {
+				return true
+			}
+			variant_type := tc.parse_canonical_type(variant)
+			if variant_type is Pointer || variant_type is Unknown || variant_type is Alias {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 fn (mut tc TypeChecker) ownership_prescan_sum_local_returns(fn_name string, fn_node flat.Node) {
 	mut aliases := map[string][]SumReturnLocal{}
 	mut locals := map[string]SumReturnLocal{}

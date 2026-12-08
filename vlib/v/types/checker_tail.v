@@ -14618,8 +14618,10 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 	}
 	mut gotos := []flat.NodeId{}
 	mut labels := map[string][]flat.NodeId{}
-	for i in 0 .. fn_node.children_count {
-		tc.collect_visible_binding_gotos_and_labels(tc.a.child(&fn_node, i), mut gotos, mut labels)
+	if !potential {
+		for i in 0 .. fn_node.children_count {
+			tc.collect_visible_binding_gotos_and_labels(tc.a.child(&fn_node, i), mut gotos, mut labels)
+		}
 	}
 	target_scope := visible_binding_scope_at_offset(use_scope[0], use_pos.offset, root_scope, scope_parents, decl_offsets)
 	mut stack := []flat.NodeId{}
@@ -14652,13 +14654,16 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 		if current_node.kind in [.decl_assign, .assign] {
 			for i := 0; i + 1 < int(current_node.children_count); i += 2 {
 				lhs := tc.a.child_node(current_node, i)
+				if lhs.kind != .ident || lhs.value != name || lhs.pos.id != use_pos.id
+					|| lhs.pos.offset >= use_pos.offset {
+					continue
+				}
 				binding_scope := if current_node.kind == .decl_assign {
 					current_scope
 				} else {
 					visible_binding_scope_at_offset(current_scope, lhs.pos.offset, root_scope, scope_parents, decl_offsets)
 				}
-				if lhs.kind == .ident && lhs.value == name && binding_scope == target_scope
-					&& lhs.pos.id == use_pos.id && lhs.pos.offset < use_pos.offset {
+				if binding_scope == target_scope {
 					rhs_id := tc.a.child(current_node, i + 1)
 					if potential {
 						if rhs_id !in potential_ids { potential_ids << rhs_id }
@@ -14673,9 +14678,10 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 				}
 			}
 		}
-		call_binding_scope := visible_binding_scope_at_offset(current_scope, current_node.pos.offset, root_scope, scope_parents, decl_offsets)
-		if current_node.kind == .call && call_binding_scope == target_scope
-			&& current_node.pos.id == use_pos.id && current_node.pos.offset < use_pos.offset {
+		if current_node.kind == .call && current_node.pos.id == use_pos.id
+			&& current_node.pos.offset < use_pos.offset
+			&& visible_binding_scope_at_offset(current_scope, current_node.pos.offset, root_scope,
+				scope_parents, decl_offsets) == target_scope {
 			call_sources := tc.callback_binding_call_sources(current_id, name, potential)
 			if call_sources.len > 0 {
 				if potential {

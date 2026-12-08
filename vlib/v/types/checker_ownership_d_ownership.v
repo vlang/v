@@ -238,9 +238,8 @@ mut:
 	ownership_fn_literal_ret_types   map[string]Type
 	ownership_fn_literal_param_types map[string][]Type
 	ownership_fn_param_mut           map[string][]bool
-	// ownership_fn_param_mut_base holds the entries of ownership_fn_param_mut that an
-	// observation state reads from the state it observes, instead of copying one list
-	// per function on every observation. Observations are discarded, never merged.
+	// Checker forks read collected parameter flags from their parent and keep
+	// registrations for function literals in their own map.
 	ownership_fn_param_mut_base    &OwnershipState = unsafe { nil }
 	ownership_fn_param_descs       map[string][]OwnershipParamDescendant
 	ownership_fn_param_desc_count  int
@@ -456,13 +455,9 @@ fn ownership_clone_bool_lists(src map[string][]bool) map[string][]bool {
 	return out
 }
 
-fn ownership_clone_state_for_parallel(src &OwnershipState) &OwnershipState {
-	return ownership_clone_state_sharing(src, false)
-}
-
-// ownership_clone_state_sharing copies `src` for a parallel worker, or, with `observe`,
-// for an observation that only reads the per-function parameter table of `src`.
-fn ownership_clone_state_sharing(src &OwnershipState, observe bool) &OwnershipState {
+// ownership_clone_state_sharing gives a checker fork a private working state.
+// The parent must leave its collected parameter flags frozen during a shared read.
+fn ownership_clone_state_sharing(src &OwnershipState, share_params bool) &OwnershipState {
 	return &OwnershipState{
 		owned_vars:                       map[string]flat.NodeId{}
 		owned_var_types:                  flat.TypeTextBindings{}
@@ -479,12 +474,12 @@ fn ownership_clone_state_sharing(src &OwnershipState, observe bool) &OwnershipSt
 		ownership_fn_return_fn_values:    src.ownership_fn_return_fn_values.clone()
 		ownership_fn_literal_ret_types:   map[string]Type{}
 		ownership_fn_literal_param_types: map[string][]Type{}
-		ownership_fn_param_mut:           if observe {
+		ownership_fn_param_mut:           if share_params {
 			map[string][]bool{}
 		} else {
 			ownership_clone_bool_lists(src.ownership_fn_param_mut)
 		}
-		ownership_fn_param_mut_base:      if observe {
+		ownership_fn_param_mut_base:      if share_params {
 			src
 		} else {
 			src.ownership_fn_param_mut_base
@@ -542,7 +537,9 @@ fn (mut tc TypeChecker) ownership_fork_for_parallel_check(src &TypeChecker) {
 		tc.ownership = unsafe { nil }
 		return
 	}
-	tc.ownership = ownership_clone_state_for_parallel(src.ownership)
+	// Scoped checking always uses forks, including for the main thread. In an
+	// unscoped parallel check, the main thread can register literals directly.
+	tc.ownership = ownership_clone_state_sharing(src.ownership, src.scope_parallel_check_workers)
 }
 
 fn ownership_clone_borrows(src map[string][]BorrowInfo) map[string][]BorrowInfo {
@@ -794,14 +791,6 @@ fn ownership_merge_param_descs(mut dst map[string][]OwnershipParamDescendant, sr
 	return added
 }
 
-fn ownership_merge_bool_lists(mut dst map[string][]bool, src map[string][]bool) {
-	for key, values in src {
-		if key !in dst {
-			dst[key] = values.clone()
-		}
-	}
-}
-
 fn ownership_merge_type_map(mut dst map[string]Type, src map[string]Type) {
 	for key, value in src {
 		if key !in dst {
@@ -876,7 +865,11 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	ownership_merge_fn_value_returns(mut dst.ownership_fn_return_fn_values, src.ownership_fn_return_fn_values)
 	ownership_merge_type_map(mut dst.ownership_fn_literal_ret_types, src.ownership_fn_literal_ret_types)
 	ownership_merge_type_lists(mut dst.ownership_fn_literal_param_types, src.ownership_fn_literal_param_types)
-	ownership_merge_bool_lists(mut dst.ownership_fn_param_mut, src.ownership_fn_param_mut)
+	for key, values in src.ownership_fn_param_mut {
+		if dst.fn_param_mut(key) == none {
+			dst.ownership_fn_param_mut[key] = values.clone()
+		}
+	}
 	dst.ownership_fn_param_desc_count += ownership_merge_param_descs(mut dst.ownership_fn_param_descs, src.ownership_fn_param_descs)
 	ownership_merge_source_type_set(mut dst.owned_structs, src.owned_structs)
 	ownership_merge_source_type_set(mut dst.copy_structs, src.copy_structs)
@@ -2955,6 +2948,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 	if items.len == 0 {
 		return
 	}
+	scan_sum_storage := tc.ownership_sum_prescan_needed()
 	tc.ownership_return_item_by_name = map[string]int{}
 	for item_idx, item in items {
 		tc.ownership_return_item_by_name[item.name] = item_idx
@@ -2985,13 +2979,15 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 			tc.cur_module = item.module
 			node := tc.a.nodes[item.idx]
 			if node.typ == 0 || node.typ == flat.source_type_void {
-				previous_fn := tc.ownership_state().cur_fn
-				tc.ownership_state().cur_fn = item.name
-				tc.ownership_prescan_sum_local_returns(item.name, node)
-				tc.ownership_state().cur_fn = previous_fn
+				if scan_sum_storage {
+					previous_fn := tc.ownership_state().cur_fn
+					tc.ownership_state().cur_fn = item.name
+					tc.ownership_prescan_sum_local_returns(item.name, node)
+					tc.ownership_state().cur_fn = previous_fn
+				}
 				continue
 			}
-			tc.ownership_prescan_fn_return_node(item.name, node)
+			tc.ownership_prescan_fn_return_node(item.name, node, scan_sum_storage)
 			if tc.ownership_return_item_changed
 				|| tc.ownership_return_prescan_fn_state_count(item.name) != item_before {
 				changed_items << item_idx
@@ -3051,13 +3047,15 @@ fn (mut tc TypeChecker) ownership_return_prescan_fn_state_count(name string) int
 	return n
 }
 
-fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node flat.Node) {
+fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node flat.Node, scan_sum_storage bool) {
 	mut st := tc.ownership_state()
 	saved_cur_fn := st.cur_fn
-	saved_fn_value_vars := st.ownership_fn_value_vars.clone()
+	saved_fn_value_vars := st.ownership_fn_value_vars
 	st.cur_fn = fn_name
 	st.ownership_fn_value_vars = map[string]string{}
-	tc.ownership_prescan_sum_local_returns(fn_name, fn_node)
+	if scan_sum_storage {
+		tc.ownership_prescan_sum_local_returns(fn_name, fn_node)
+	}
 	mut param_names := []string{}
 	mut owned_locals := map[string]bool{}
 	mut local_types := map[string]Type{}
@@ -3087,22 +3085,24 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 			break
 		}
 	}
-	mut array_headers_only := true
-	for i in 0 .. fn_node.children_count {
-		child := tc.a.child_node(&fn_node, i)
-		if child.kind != .param
-			&& !tc.ownership_return_node_uses_only_array_param_headers(*child, fn_name, param_names, local_types) {
-			array_headers_only = false
-			break
+	if return_params := st.ownership_fn_returns_param[fn_name] {
+		mut array_headers_only := true
+		for i in 0 .. fn_node.children_count {
+			child := tc.a.child_node(&fn_node, i)
+			if child.kind != .param
+				&& !tc.ownership_return_node_uses_only_array_param_headers(*child, fn_name, param_names, local_types) {
+				array_headers_only = false
+				break
+			}
 		}
-	}
-	if array_headers_only {
-		for param_idx in st.ownership_fn_returns_param[fn_name] {
-			tc.ownership_add_fn_return_array_header(fn_name, param_idx)
+		if array_headers_only {
+			for param_idx in return_params {
+				tc.ownership_add_fn_return_array_header(fn_name, param_idx)
+			}
 		}
 	}
 	st.cur_fn = saved_cur_fn
-	st.ownership_fn_value_vars = saved_fn_value_vars.clone()
+	st.ownership_fn_value_vars = saved_fn_value_vars
 }
 
 // Only direct parameter-header returns guarantee that a synthetic slice argument
@@ -3146,7 +3146,7 @@ fn (mut tc TypeChecker) ownership_prescan_returned_fn_literal(fn_name string, id
 	}
 	tc.ownership_register_fn_literal_signature(literal_name, node)
 	before := tc.ownership_return_prescan_fn_state_count(literal_name)
-	tc.ownership_prescan_fn_return_node(literal_name, node)
+	tc.ownership_prescan_fn_return_node(literal_name, node, tc.ownership_sum_prescan_needed())
 	if tc.ownership_return_prescan_fn_state_count(literal_name) != before {
 		tc.ownership_return_item_changed = true
 	}
