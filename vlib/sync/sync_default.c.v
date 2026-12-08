@@ -156,6 +156,9 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 	@[inline]
 	pub fn (mut m Mutex) lock() {
 		C.pthread_mutex_lock(&m.mutex)
+		$if vrace ? {
+			vrace_acquire(&m.mutex)
+		}
 	}
 
 	// try_lock try to lock the mutex instance and return immediately.
@@ -169,6 +172,9 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 	// the other threads, that were blocked, because they called lock can continue.
 	@[inline]
 	pub fn (mut m Mutex) unlock() {
+		$if vrace ? {
+			vrace_release(&m.mutex)
+		}
 		C.pthread_mutex_unlock(&m.mutex)
 	}
 
@@ -188,6 +194,9 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 	pub fn (mut m RwMutex) rlock() {
 		m.lazy_init()
 		should_be_zero(C.pthread_rwlock_rdlock(&m.mutex))
+		$if vrace ? {
+			vrace_acquire(&m.mutex)
+		}
 	}
 
 	// lock locks the given RwMutex instance for writing.
@@ -200,6 +209,9 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 	pub fn (mut m RwMutex) lock() {
 		m.lazy_init()
 		should_be_zero(C.pthread_rwlock_wrlock(&m.mutex))
+		$if vrace ? {
+			vrace_acquire(&m.mutex)
+		}
 	}
 
 	// try_rlock try to lock the given RwMutex instance for reading and return immediately.
@@ -231,6 +243,9 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 	// on !windows platforms.
 	@[inline]
 	pub fn (mut m RwMutex) runlock() {
+		$if vrace ? {
+			vrace_release(&m.mutex)
+		}
 		C.pthread_rwlock_unlock(&m.mutex)
 	}
 
@@ -241,6 +256,9 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 	// on !windows platforms.
 	@[inline]
 	pub fn (mut m RwMutex) unlock() {
+		$if vrace ? {
+			vrace_release(&m.mutex)
+		}
 		C.pthread_rwlock_unlock(&m.mutex)
 	}
 

@@ -124,6 +124,9 @@ fn (mut m RwMutex) lazy_init() {
 @[inline]
 pub fn (mut m Mutex) lock() {
 	C.pthread_mutex_lock(&m.mutex)
+	$if vrace ? {
+		vrace_acquire(&m.mutex)
+	}
 }
 
 // try_lock try to lock the mutex instance and return immediately.
@@ -137,6 +140,9 @@ pub fn (mut m Mutex) try_lock() bool {
 // the other threads, that were blocked, because they called lock can continue.
 @[inline]
 pub fn (mut m Mutex) unlock() {
+	$if vrace ? {
+		vrace_release(&m.mutex)
+	}
 	C.pthread_mutex_unlock(&m.mutex)
 }
 
@@ -162,6 +168,9 @@ pub fn (mut m RwMutex) rlock() {
 		cpanic(C.EDEADLK)
 	}
 	should_be_zero(C.pthread_rwlock_rdlock(&m.mutex))
+	$if vrace ? {
+		vrace_acquire(&m.mutex)
+	}
 }
 
 // lock locks the given RwMutex instance for writing.
@@ -179,6 +188,9 @@ pub fn (mut m RwMutex) lock() {
 	}
 	should_be_zero(C.pthread_rwlock_wrlock(&m.mutex))
 	C.atomic_store_u32(&m.writer, tid)
+	$if vrace ? {
+		vrace_acquire(&m.mutex)
+	}
 }
 
 // try_rlock try to lock the given RwMutex instance for reading and return immediately.
@@ -212,6 +224,9 @@ pub fn (mut m RwMutex) destroy() {
 // on !windows platforms.
 @[inline]
 pub fn (mut m RwMutex) runlock() {
+	$if vrace ? {
+		vrace_release(&m.mutex)
+	}
 	C.pthread_rwlock_unlock(&m.mutex)
 }
 
@@ -222,6 +237,9 @@ pub fn (mut m RwMutex) runlock() {
 // on !windows platforms.
 @[inline]
 pub fn (mut m RwMutex) unlock() {
+	$if vrace ? {
+		vrace_release(&m.mutex)
+	}
 	C.atomic_store_u32(&m.writer, 0)
 	C.pthread_rwlock_unlock(&m.mutex)
 }

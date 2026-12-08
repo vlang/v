@@ -76,6 +76,9 @@ pub fn (mut m RwMutex) init() {
 
 pub fn (mut m Mutex) lock() {
 	C.AcquireSRWLockExclusive(&m.mx)
+	$if vrace ? {
+		vrace_acquire(&m.mx)
+	}
 }
 
 // try_lock try to lock the mutex instance and return immediately.
@@ -92,16 +95,25 @@ pub fn (mut m Mutex) try_lock() bool {
 }
 
 pub fn (mut m Mutex) unlock() {
+	$if vrace ? {
+		vrace_release(&m.mx)
+	}
 	C.ReleaseSRWLockExclusive(&m.mx)
 }
 
 // RwMutex has separate read- and write locks
 pub fn (mut m RwMutex) rlock() {
 	C.AcquireSRWLockShared(&m.mx)
+	$if vrace ? {
+		vrace_acquire(&m.mx)
+	}
 }
 
 pub fn (mut m RwMutex) lock() {
 	C.AcquireSRWLockExclusive(&m.mx)
+	$if vrace ? {
+		vrace_acquire(&m.mx)
+	}
 }
 
 // try_rlock try to lock the given RwMutex instance for reading and return immediately.
@@ -133,10 +145,16 @@ pub fn (mut m RwMutex) try_wlock() bool {
 // Windows SRWLocks have different function to unlock
 // So provide two functions here, too, to have a common interface
 pub fn (mut m RwMutex) runlock() {
+	$if vrace ? {
+		vrace_release(&m.mx)
+	}
 	C.ReleaseSRWLockShared(&m.mx)
 }
 
 pub fn (mut m RwMutex) unlock() {
+	$if vrace ? {
+		vrace_release(&m.mx)
+	}
 	C.ReleaseSRWLockExclusive(&m.mx)
 }
 

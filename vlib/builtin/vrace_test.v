@@ -1,5 +1,7 @@
 module builtin
 
+import sync
+
 // The experimental V race detector tests exist only with `-d vrace`.
 fn test_vrace_noop_without_flag() {}
 
@@ -35,6 +37,24 @@ $if vrace ? {
 		t := spawn vrace_gated_worker(&value, gate)
 		vrace_write(&value)
 		gate <- true
+		t.wait()
+		assert vrace_report_count() == before
+	}
+
+	fn vrace_locked_worker(addr voidptr, m &sync.Mutex) {
+		m.lock()
+		vrace_write(addr)
+		m.unlock()
+	}
+
+	fn test_vrace_mutex_handoff_hides_race() {
+		mut value := 0
+		mutex := sync.new_mutex()
+		before := vrace_report_count()
+		t := spawn vrace_locked_worker(&value, mutex)
+		mutex.lock()
+		vrace_write(&value)
+		mutex.unlock()
 		t.wait()
 		assert vrace_report_count() == before
 	}

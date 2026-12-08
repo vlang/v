@@ -62,10 +62,10 @@ program, so one run can find several races.
   happens-before edge. This makes the detector unsuitable as a production
   replacement until slots can be reclaimed safely.
 - Reports and the disable flag are process-wide, not per-thread.
-- Channels and WaitGroup now publish/acquire V-native happens-before edges, so
-  ordinary channel handoffs are not reported as races. Mutexes, semaphores and
-  the remaining sync primitives are not integrated yet, so they can still
-  produce false positives. That work is required before phase 4.
+- Channels, WaitGroup and Mutex/RwMutex now publish/acquire V-native
+  happens-before edges, so ordinary handoffs are not reported as races.
+  Semaphores and the remaining sync primitives are not integrated yet, so they
+  can still produce false positives. That work is required before phase 4.
 - Only addresses that V explicitly reports are checked. The C backend currently
   emits write barriers for simple assignments; reads, compound assignments and
   non-C backends still need barriers, so some user races remain invisible.
