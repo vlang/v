@@ -59,7 +59,17 @@ const test_unit_prod_weight = 1000
 // A test file that mentions one of these builds the compiler: half a minute for each build.
 const test_unit_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
 
-const test_unit_compiler_build_weight = 150
+// test_unit_compiler_build_weight estimates the cost of building another compiler.
+pub const test_unit_compiler_build_weight = 150
+
+// test_file_starts_autofree_compiler identifies nested compiler calls that pass -autofree.
+pub fn test_file_starts_autofree_compiler(source string) bool {
+	if !source.contains("'-autofree'") && !source.contains('"-autofree"') {
+		return false
+	}
+	code := test_code_text(source)
+	return test_unit_program_markers.any(code.contains(it))
+}
 
 // test_file_weight estimates a source file's scheduling cost relative to a small test.
 pub fn test_file_weight(source string) int {
@@ -89,11 +99,21 @@ pub fn test_file_weight(source string) int {
 // keep the other runners waiting for it at the end.
 pub fn test_units_longest_first(units []string) []string {
 	mut weights := []int{len: units.len}
+	mut autofree_bootstrap_unit := -1
 	for i, unit in units {
+		mut needs_autofree := false
 		for file in unit.split('\n') {
 			source := os.read_file(file) or { continue }
 			weights[i] += test_file_weight(source)
+			needs_autofree = needs_autofree || test_file_starts_autofree_compiler(source)
 		}
+		if needs_autofree && (autofree_bootstrap_unit < 0 || weights[i] < weights[autofree_bootstrap_unit]) {
+			autofree_bootstrap_unit = i
+		}
+	}
+	if autofree_bootstrap_unit >= 0 {
+		// Start a short probe early to build the cached compiler the rest can use.
+		weights[autofree_bootstrap_unit] += test_unit_compiler_build_weight
 	}
 	mut order := []int{len: units.len, init: index}
 	order.sort_with_compare(fn [weights] (a &int, b &int) int {
@@ -447,7 +467,8 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 		module_test: module_test
 		long:        !module_test && test_unit_program_markers.any(source.contains(it))
 			&& (source.count('fn test_') >= test_batch_long_tests
-				|| test_unit_compiler_build_markers.any(original.contains(it)))
+				|| test_unit_compiler_build_markers.any(original.contains(it))
+				|| test_file_starts_autofree_compiler(original))
 		source:      source
 	}
 }
