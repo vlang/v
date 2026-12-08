@@ -696,6 +696,32 @@ fn test_units_batch_one_long_file_at_most() ! {
 	]
 }
 
+fn test_optimized_freestanding_builds_start_early_in_separate_units() ! {
+	root := batch_test_root('freestanding')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	first_source := "fn test_first() { _ = os.exec([@VEXE, '-prod', '-freestanding', 'first.v']) }\n"
+	second_source := 'fn test_second() { _ = os.exec([@VEXE, "-freestanding", "-prod", "second.v"]) }\n'
+	debug_source := first_source.replace('test_first', 'test_debug').replace("'-prod', ", '')
+	first := os.join_path(root, 'first_test.v')
+	second := os.join_path(root, 'second_test.v')
+	debug := os.join_path(root, 'debug_test.v')
+	os.write_file(first, first_source)!
+	os.write_file(second, second_source)!
+	os.write_file(debug, debug_source)!
+	assert test_units_longest_first([debug, first, second], true) == [first, second, debug]
+	assert test_file_weight('fn test_text() { println("@VEXE \'-prod\' \'-freestanding\'") }') == 1
+
+	mut ts := TestSession{
+		vexe:              os.executable()
+		will_compile:      true
+		exec_mode:         .compile_and_run
+		build_environment: build_constraint.new_environment(['linux'], [])
+	}
+	assert ts.test_units([first, second, debug]) == [first + '\n' + debug, second]
+}
+
 // A file with `global` in its path is compiled with `-enable-globals`, apart from the others
 // unless the session passes that for all files.
 fn test_units_keep_global_files_apart_only_without_enable_globals() ! {

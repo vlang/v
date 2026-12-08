@@ -67,6 +67,14 @@ const test_unit_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
 // test_unit_compiler_build_weight estimates the cost of building another compiler.
 pub const test_unit_compiler_build_weight = 150
 
+// Optimized freestanding builds compile their runtime along with each probe.
+const test_unit_optimized_freestanding_weight = 75
+
+fn test_file_builds_optimized_freestanding(source string) bool {
+	return source.contains_any_substr(["'-freestanding'", '"-freestanding"'])
+		&& source.contains_any_substr(["'-prod'", '"-prod"'])
+}
+
 // test_file_starts_autofree_compiler identifies nested compiler calls that pass -autofree.
 pub fn test_file_starts_autofree_compiler(source string) bool {
 	if !source.contains("'-autofree'") && !source.contains('"-autofree"') {
@@ -89,6 +97,8 @@ pub fn test_file_weight(source string) int {
 		return 5 + 3 * code.count('fn test_') +
 			if test_unit_compiler_build_markers.any(source.contains(it)) {
 				test_unit_compiler_build_weight
+			} else if test_file_builds_optimized_freestanding(source) {
+				test_unit_optimized_freestanding_weight
 			} else {
 				0
 			}
@@ -508,6 +518,7 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 		long:        !module_test && test_unit_program_markers.any(source.contains(it))
 			&& (source.count('fn test_') >= test_batch_long_tests
 				|| test_unit_compiler_build_markers.any(original.contains(it))
+				|| test_file_builds_optimized_freestanding(original)
 				|| test_file_starts_autofree_compiler(original))
 		source:      source
 	}
