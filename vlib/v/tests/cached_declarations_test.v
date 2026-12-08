@@ -420,11 +420,19 @@ struct Point {').replace_once('println(C.review_nested_choice())', 'println(C.re
 	assert os.walk_ext(cache_dir(flags), '.i').len == 0
 	// An edited header is compiled directly without any V-owned header form.
 	os.write_file(header, 'static inline int review_cached_headers_value(void) { return 38; }\n')!
+	// The same build checks that a header can replace a compiler macro with a function.
+	os.write_file(macro_header, '#undef __STDC_HOSTED__
+static inline int __STDC_HOSTED__(void) { return 7; }
+static inline int review_value(void) { return __STDC_HOSTED__(); }
+')!
 	edited_program := header_program.replace('== 37', '== 38')
-	os.write_file(main_file, edited_program)!
+	edited_with_macro := '#include <v_prelude_macro_test.h>\n' + edited_program.replace_once('struct Point {',
+		'fn C.review_value() int\n\nstruct Point {').replace_once('println(C.review_nested_choice())',
+		'println(C.review_nested_choice())\n\tprintln(C.review_value())')
+	os.write_file(main_file, edited_with_macro)!
 	again := build(root, flags, main_file, 'again')
 	assert !again.contains('V3 TinyCC prelude'), again
-	assert run_built(root, 'again') == '1\n1\n' + program_output
+	assert run_built(root, 'again') == '1\n1\n7\n' + program_output
 
 	// The environment is what it was, and so is every header that was read.
 	os.write_file(os.join_path(first, 'v_prelude_choice_test.h'), 'static inline int review_choice(void) { return 2; }\n')!
@@ -439,7 +447,7 @@ struct Point {').replace_once('println(C.review_nested_choice())', 'println(C.re
 	nested_shadowed := build(root, flags, main_file, 'nested_shadowed')
 	assert !nested_shadowed.contains('V3 TinyCC prelude'), nested_shadowed
 	assert run_built(root, 'nested_shadowed') == '2\n2\n' + program_output
-	assert_tcc_native_header_macro_changes(root, flags, main_file, macro_header, variadic_header)!
+	check_tcc_conditional_header_macros(root, flags, main_file, variadic_header)!
 }
 
 // cpath_headers makes TinyCC and the system compiler search `dirs` for headers, and
@@ -471,22 +479,6 @@ static inline int review_value(void) { return review_next(1); }
 #define REVIEW_NAMED(first, rest...) review_sum3(first, rest)
 #define REVIEW_LINE() __LINE__
 ')!
-}
-
-fn assert_tcc_native_header_macro_changes(root string, flags []string, main_file string, macro_header string, variadic_header string) ! {
-	// A header can replace a compiler macro with a function. Its source is
-	// compiled directly, preserving the undefinition.
-	os.write_file(macro_header, '#undef __STDC_HOSTED__
-static inline int __STDC_HOSTED__(void) { return 7; }
-static inline int review_value(void) { return __STDC_HOSTED__(); }
-')!
-	source := '#include <v_prelude_macro_test.h>\n\nfn C.review_value() int\n\nfn main() {\n\tprintln(C.review_value())\n}\n'
-	os.write_file(main_file, source)!
-	unusable := build(root, flags, main_file, 'unusable')
-	assert !unusable.contains('V3 TinyCC prelude'), unusable
-	assert run_built(root, 'unusable') == '7'
-
-	check_tcc_conditional_header_macros(root, flags, main_file, variadic_header)!
 }
 
 fn check_tcc_conditional_header_macros(root string, flags []string, main_file string, header string) ! {
