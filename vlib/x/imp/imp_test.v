@@ -280,6 +280,41 @@ fn test_restat_keeps_downstream_up_to_date() {
 	assert contents('log') == 'build '
 }
 
+// test_restat_mtime_producer_skips_with_newer_input starts with an input newer
+// than the output, so restoring the output's mtime leaves the ordinary mtime
+// check stale. The successful-run record must still let the producer skip, and
+// the restored mtime must keep the downstream flow up to date as well.
+fn test_restat_mtime_producer_skips_with_newer_input() {
+	sandbox('restat_mtime_newer')
+	os.write_file('src', 'input')!
+	os.write_file('mid', 'gen')!
+	set_mtime('mid', -100)
+	set_mtime('src', 0)
+	mid_mtime := os.file_last_mod_unix('mid')
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		takes:  ['src']
+		gives:  ['mid']
+		restat: true
+		flow:   record
+	)
+	c.add_flow(id: 'build', takes: ['mid'], gives: ['out'], flow: record)
+	c.execute(['build'])!
+	assert contents('log') == 'gen build '
+	assert os.file_last_mod_unix('mid') == mid_mtime
+	// gen rewrote identical content and restored mid's old mtime: both gen and
+	// build must skip while nothing changed
+	c.execute(['build'])!
+	assert contents('log') == 'gen build '
+	assert os.file_last_mod_unix('mid') == mid_mtime
+	// a real input change is still noticed
+	os.write_file('src', 'changed')!
+	set_mtime('src', 10)
+	c.execute(['build'])!
+	assert contents('log') == 'gen build gen '
+}
+
 // test_restat_mtime_producer_becomes_up_to_date checks that restoring an
 // output's mtime does not make its own producer run on every invocation.
 fn test_restat_mtime_producer_becomes_up_to_date() {
@@ -297,7 +332,7 @@ fn test_restat_mtime_producer_becomes_up_to_date() {
 	assert contents('log') == 'gen '
 	// make src newer than mid, so the ordinary mtime check cannot skip
 	set_mtime('mid', -100)
-	set_mtime('src', 0)
+	set_mtime('src', 10)
 	c.execute(['gen'])!
 	assert contents('log') == 'gen gen '
 	// gen rewrote identical content and restored mid's old mtime; the next
@@ -305,6 +340,7 @@ fn test_restat_mtime_producer_becomes_up_to_date() {
 	c.execute(['gen'])!
 	assert contents('log') == 'gen gen '
 	os.write_file('src', 'changed')!
+	set_mtime('src', 20)
 	c.execute(['gen'])!
 	assert contents('log') == 'gen gen gen '
 }
