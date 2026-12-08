@@ -1,6 +1,7 @@
 module testing
 
 import os
+import arrays
 import time
 import runtime
 import benchmark
@@ -1153,18 +1154,16 @@ fn read_vet_batch_file(file string) VetBatchFile {
 // and with its `// vtest vflags:`.
 fn (mut ts TestSession) tool_units(files []string) []string {
 	ts.vet_batch_files.clear()
-	is_fmt := ts.vargs.contains('fmt')
+	if ts.vargs.contains('fmt') {
+		return arrays.chunk(files, tool_batch_size).map(it.join('\n'))
+	}
 	mut groups := [][]string{}
 	mut open_group := map[string]int{}
 	mut unit_groups := []int{cap: files.len}
 	for file in files {
-		key := if is_fmt {
-			''
-		} else {
-			planned := read_vet_batch_file(file)
-			ts.vet_batch_files[file] = planned
-			'${planned.enable_globals} ${planned.vflags}'
-		}
+		planned := read_vet_batch_file(file)
+		ts.vet_batch_files[file] = planned
+		key := '${planned.enable_globals} ${planned.vflags}'
 		gi := open_group[key] or { -1 }
 		if gi >= 0 && groups[gi].len < tool_batch_size {
 			groups[gi] << file

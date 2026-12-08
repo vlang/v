@@ -412,6 +412,10 @@ fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 	}
 	assert fmt.can_batch_tool_runs()
 	assert fmt.tool_units(paths) == [paths.join('\n')]
+	many := []string{len: 2 * tool_batch_size + 1, init: 'file ${index}.v'}
+	assert fmt.tool_units(many) == [many[..tool_batch_size].join('\n'),
+		many[tool_batch_size..2 * tool_batch_size].join('\n'), many.last()]
+	assert fmt.tool_units([]string{}).len == 0
 	assert TestSession{
 		vargs: 'fmt -inprocess -l'
 	}.can_batch_tool_runs()
