@@ -136,7 +136,7 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 			}
 		}
 	}
-	inherited_clang := c_compiler_choices.inherits_asan_clang()
+	inherited_clang := c_compiler_choices.inherits_sanitizer_clang()
 	mut default_cc := ''
 	for cc in compilers {
 		if c_compiler_choices.matches_default(default_cc, cc)

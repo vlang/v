@@ -142,7 +142,7 @@ fn test_freestanding_os_program_runs_without_libc() {
 	} $else {
 		[]string{}
 	}
-	inherited_clang := c_compiler_choices.inherits_asan_clang()
+	inherited_clang := c_compiler_choices.inherits_sanitizer_clang()
 	mut default_cc := ''
 	mut default_exe := ''
 	for cc in compilers {
