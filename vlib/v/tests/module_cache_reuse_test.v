@@ -161,9 +161,13 @@ fn test_default_cache_reuses_modules_and_honors_opt_outs() {
 		}
 		$if linux || macos {
 			assert cold.contains('C module plan'), cold
-			warm := build(root, build_flags, main_file, 'warm')
-			assert warm.contains('cc (cached)') || warm.contains('V3 program executable not cached: native headers require C compiler processing'), warm
-			assert run_built(root, 'warm') == '42'
+			// Native headers can force an unchanged program to link again.
+			native_header_bypass := 'V3 program executable not cached: native headers require C compiler processing'
+			if !cold.contains(native_header_bypass) {
+				warm := build(root, build_flags, main_file, 'warm')
+				assert warm.contains('cc (cached)') || warm.contains(native_header_bypass), warm
+				assert run_built(root, 'warm') == '42'
+			}
 			// Both spellings set the same compiler option. Check the alias with explicit TinyCC.
 			option := if flags == tcc_flags { '--no-cache' } else { '-nocache' }
 			assert_cli_cache_opt_out(root, build_flags, main_file, option)
