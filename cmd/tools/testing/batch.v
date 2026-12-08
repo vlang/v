@@ -1121,9 +1121,6 @@ fn (ts &TestSession) can_batch_tool_runs() bool {
 
 // vet_file_vflags reads the only test directive used by a vet batch.
 fn vet_file_vflags(file string) string {
-	if !os.is_file(file) {
-		return ''
-	}
 	source := os.read_file(file) or { return '' }
 	return test_file_vflags(source)
 }

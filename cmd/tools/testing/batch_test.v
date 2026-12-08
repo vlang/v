@@ -386,6 +386,8 @@ fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 		assert vet_file_vflags(path) == get_test_details(path).vflags
 		paths << path
 	}
+	assert vet_file_vflags(root) == ''
+	assert vet_file_vflags(os.join_path(root, 'missing.v')) == ''
 	mut vet := TestSession{
 		vexe:  @VEXE
 		vargs: '-silent vet'
