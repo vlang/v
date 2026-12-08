@@ -98,9 +98,10 @@ fn meta_review_expect_batched_runs(batch string, names []string, expected string
 	meta_review_assert_run(MetaReviewFixture{root, root, os.join_path(root, 'program')}, expected)
 }
 
-fn test_meta_integer_folding_matches_runtime() ! {
-	meta_review_expect_batched_runs('integer_arithmetic', ['unsigned', 'integer_intermediates',
-		'literal_promotion'], 'unsigned meta values ok\nintermediate meta integers ok\nmeta literal promotion ok')!
+fn test_meta_integer_folding_and_sizeof_match_runtime() ! {
+	meta_review_expect_batched_runs('integer_and_sizeof', ['unsigned', 'integer_intermediates',
+		'literal_promotion', 'bindings_static', 'layout_supported'],
+		'unsigned meta values ok\nintermediate meta integers ok\nmeta literal promotion ok\nstatic meta bindings ok\nsupported meta layout ok')!
 }
 
 fn test_meta_results_keep_error_control_flow_and_wrapper_identity() ! {
@@ -118,11 +119,6 @@ fn test_meta_rejects_implicit_array_and_select_runtime_bindings() ! {
 		diagnostics[meta_review_error_position(source, '${name}.v')] = 'runtime binding'
 	}
 	meta_review_expect_batched_failures('bindings', 'const it = 100', probes, diagnostics)!
-}
-
-fn test_meta_static_bindings_and_supported_sizeof_layouts() ! {
-	meta_review_expect_batched_runs('sizeof', ['bindings_static', 'layout_supported'],
-		'static meta bindings ok\nsupported meta layout ok')!
 }
 
 fn test_meta_type_branches_use_lexical_types_and_preserve_enum_identity() ! {
