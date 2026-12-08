@@ -293,6 +293,8 @@ mut:
 	library_body_depth int
 	library_files      map[string]bool // file name -> keeps value semantics
 	library_file_ids   map[int]bool    // source file ids of checked value-semantics bodies
+	// Workers may read the parent's prescanned return aliases directly.
+	prescanned_aliases_base &OwnershipState = unsafe { nil }
 }
 
 fn ownership_clone_name_snapshots(names map[string]OwnershipNameSnapshot) map[string]OwnershipNameSnapshot {
@@ -483,6 +485,11 @@ fn ownership_clone_state_sharing(src &OwnershipState, share_params bool, share_p
 			src.ownership_fn_return_param_descs
 		} else {
 			ownership_clone_return_param_descs(src.ownership_fn_return_param_descs)
+		}
+		prescanned_aliases_base:          if share_prescanned_aliases {
+			src
+		} else {
+			unsafe { nil }
 		}
 		ownership_fn_return_fn_values:    src.ownership_fn_return_fn_values.clone()
 		ownership_fn_literal_ret_types:   map[string]Type{}
@@ -681,6 +688,27 @@ fn ownership_merge_int_lists(mut dst map[string][]int, src map[string][]int) {
 	}
 }
 
+fn ownership_return_param_slot_in(values []OwnershipReturnParamSlot, needle OwnershipReturnParamSlot) bool {
+	for value in values {
+		if value.param_idx == needle.param_idx && value.slot_idx == needle.slot_idx {
+			return true
+		}
+	}
+	return false
+}
+
+fn ownership_merge_return_param_slots(mut dst map[string][]OwnershipReturnParamSlot, src map[string][]OwnershipReturnParamSlot) {
+	for key, values in src {
+		mut merged := dst[key] or { []OwnershipReturnParamSlot{} }
+		for value in values {
+			if !ownership_return_param_slot_in(merged, value) {
+				merged << value
+			}
+		}
+		dst[key] = merged
+	}
+}
+
 fn ownership_return_desc_in(values []OwnershipReturnDescendant, needle OwnershipReturnDescendant) bool {
 	for value in values {
 		if value.slot_idx == needle.slot_idx && value.suffix == needle.suffix {
@@ -706,6 +734,15 @@ fn ownership_merge_return_descs(mut dst map[string][]OwnershipReturnDescendant, 
 	}
 }
 
+fn ownership_return_param_desc_in(values []OwnershipReturnParamDescendant, needle OwnershipReturnParamDescendant) bool {
+	for value in values {
+		if ownership_return_param_desc_subsumes(value, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 // A shallower alias path is a conservative representation of any alias below
 // it. This also makes the return-alias fixed point converge for recursive call
 // graphs instead of growing paths such as `.next.next...` without bound.
@@ -720,6 +757,23 @@ fn ownership_storage_suffix_contains(parent string, child string) bool {
 	return parent == child
 		|| (parent == '' && child != '' && child[0] in [`.`, `[`])
 		|| ownership_storage_key_is_descendant(child, parent)
+}
+
+fn ownership_merge_return_param_descs(mut dst map[string][]OwnershipReturnParamDescendant, src map[string][]OwnershipReturnParamDescendant) {
+	for key, values in src {
+		mut merged := dst[key] or { []OwnershipReturnParamDescendant{} }
+		for value in values {
+			if !ownership_return_param_desc_in(merged, value) {
+				merged << OwnershipReturnParamDescendant{
+					...value
+					source_suffix: value.source_suffix.clone()
+					target_suffix: value.target_suffix.clone()
+					via:           value.via.map(it.clone())
+				}
+			}
+		}
+		dst[key] = merged
+	}
 }
 
 fn ownership_param_desc_in(values []OwnershipParamDescendant, needle OwnershipParamDescendant) bool {
@@ -815,6 +869,14 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	src := w.ownership
 	ownership_merge_bool_map(mut dst.ownership_fns, src.ownership_fns)
 	ownership_merge_bool_map(mut dst.ownership_fn_params, src.ownership_fn_params)
+	// A fork already reads these aliases from its parent. Independently
+	// created workers still promote their aliases into the receiving arena.
+	if src.prescanned_aliases_base != dst {
+		ownership_merge_int_lists(mut dst.ownership_fn_returns_param, src.ownership_fn_returns_param)
+		ownership_merge_int_lists(mut dst.ownership_fn_array_headers, src.ownership_fn_array_headers)
+		ownership_merge_return_param_slots(mut dst.ownership_fn_return_params, src.ownership_fn_return_params)
+		ownership_merge_return_param_descs(mut dst.ownership_fn_return_param_descs, src.ownership_fn_return_param_descs)
+	}
 	ownership_merge_int_lists(mut dst.ownership_fn_return_slots, src.ownership_fn_return_slots)
 	ownership_merge_return_descs(mut dst.ownership_fn_return_descs, src.ownership_fn_return_descs)
 	ownership_merge_fn_value_returns(mut dst.ownership_fn_return_fn_values, src.ownership_fn_return_fn_values)
