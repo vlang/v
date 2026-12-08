@@ -735,6 +735,12 @@ fn (t &Transformer) resolve_selector_type_uncached(node flat.Node) u32 {
 	}
 	base_type_source_id := t.resolve_expr_type(base_id)
 	if base_type_source_id == 0 {
+		if base_node.kind == .ident && t.is_import_alias_ident(base_id) {
+			// A module-qualified name is a namespace member, not a field of an
+			// unknown value: a struct field that happens to share the name must
+			// not decide its type.
+			return u32(0)
+		}
 		if ftyp_source_id := t.lookup_unique_field_type(field_name) {
 			return ftyp_source_id
 		}
