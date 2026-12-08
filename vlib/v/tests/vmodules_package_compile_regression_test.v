@@ -346,19 +346,23 @@ fn issue_27281_write_boundary_project(case_name string, marker string, marker_is
 	return workspace
 }
 
-fn issue_27281_assert_boundary_project_commands(repo_dir string) {
+fn issue_27281_assert_boundary_project_commands(repo_dir string, run_file bool) {
 	main_file := os.join_path(repo_dir, 'main.v')
-	res := issue_20147_run(['run', main_file], '', '')
-	assert res.exit_code == 0, res.output
-	assert res.output.trim_space() == 'boundary-ok', res.output
-	// The file entry point checks runtime output. For the two directory forms,
-	// verify the entry point and module selected at the project boundary.
+	sources := [main_file, os.join_path(repo_dir, 'foo', 'foo.v')]
+	if run_file {
+		res := issue_20147_run(['run', main_file], '', '')
+		assert res.exit_code == 0, res.output
+		assert res.output.trim_space() == 'boundary-ok', res.output
+	} else {
+		issue_20147_assert_sources(main_file, '', '', sources)
+	}
+	// Verify the entry point and module selected by both directory forms.
 	for target in [repo_dir, '.'] {
 		workdir := if target == '.' { repo_dir } else { '' }
 		listed := issue_20147_run(['-no-builtin', '-print-v-files', 'run', target], workdir, '')
 		assert listed.exit_code == 0, '${target}: ${listed.output}'
 		selected := listed.output.replace('\\', '/').split_into_lines()
-		for source in [main_file, os.join_path(repo_dir, 'foo', 'foo.v')] {
+		for source in sources {
 			assert source.replace('\\', '/') in selected, '${target}: ${listed.output}'
 		}
 	}
@@ -384,13 +388,16 @@ fn test_issue_27281_boundary_markers_stop_fallback_parent_vmod_scan() {
 		}
 	}
 	mut test_args := ['test']
+	msan := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
 	for marker in markers {
 		workspace := issue_27281_write_boundary_project(marker.case_name, marker.filename,
 			marker.is_dir)
 		repo_dir := os.real_path(os.join_path(workspace, 'parent', 'repo'))
-		issue_27281_assert_boundary_project_commands(repo_dir)
-		// Every marker runs in the batch below. Keep one end-to-end run from ".".
-		if marker.case_name == 'git_file' {
+		first := marker.case_name == 'git_file'
+		// Use the batch for runtime coverage of the other markers in MemorySanitizer.
+		issue_27281_assert_boundary_project_commands(repo_dir, !msan || first)
+		if first {
+			// Also run the relative test entry point end to end for the first marker.
 			dot_test := issue_20147_run(['test', '.'], repo_dir, '')
 			assert dot_test.exit_code == 0, dot_test.output
 		} else {
