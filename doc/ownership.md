@@ -341,7 +341,9 @@ Declared types with these names still follow the usual interface checks.
 
 ### Explicit lifetimes
 
-Ownership mode also supports explicit named lifetimes with `'name`.
+Ownership mode also supports explicit named lifetimes with `'name`. The compiler recognizes
+these annotations only when ownership mode is enabled. `v fmt` also recognizes them so it can
+preserve annotations when formatting ownership source files.
 
 Use `&'a T` for a borrowed reference with an explicit lifetime and `['a]`
 in generic parameter and argument lists:
