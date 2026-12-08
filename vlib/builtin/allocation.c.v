@@ -1,7 +1,12 @@
 @[has_globals]
 module builtin
 
-#insert "@VEXEROOT/vlib/builtin/track_heap_decls.h"
+// The declarations are only needed by the hooks below, which exist with
+// `-d track_heap`; including them always would put <stdint.h> before V's own
+// integer typedefs and clash with the system headers of some libcs.
+$if track_heap ? {
+	#insert "@VEXEROOT/vlib/builtin/track_heap_decls.h"
+}
 
 const memory_failure_message = 'memory allocation failure'
 
