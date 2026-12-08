@@ -1,5 +1,11 @@
 import os
 
+struct MacosStartupCSignature {
+	name          string
+	direct        string
+	parenthesized string
+}
+
 // Compile the production V helpers for Darwin, then execute those exact helper
 // definitions against an independent Linux ABI oracle. This checks portable
 // startup logic without claiming to execute Darwin's syscall or Mach-O loader.
@@ -33,6 +39,14 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 		}
 	}
 	assert startup_names.len > 0
+	oracle_names := [...startup_names, '_NSGetArgc', '_NSGetArgv', '_NSGetEnviron', '_NSGetProgname',
+		'_NSGetMachExecuteHeader', 'atexit']
+	oracle_signatures := oracle_names.map(MacosStartupCSignature{
+		name:          it
+		direct:        ' ${it}('
+		parenthesized: ' (${it})('
+	})
+	startup_signatures := oracle_signatures[..startup_names.len]
 	// Exclusions on a caller do not propagate to the syscall transport that
 	// runs before GS is installed. Check the actual instrumented leaf chain.
 	instrumented_path := os.join_path(root, 'instrumented.c')
@@ -42,7 +56,8 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 	instrumented_c := os.read_file(instrumented_path)!
 	mut early_functions := []string{}
 	for line in instrumented_c.split_into_lines() {
-		if !line.starts_with('\t') && (startup_names.any(line.contains(' ${it}(')) || line.contains(' sys_call')) && line.ends_with(' {') {
+		if !line.starts_with('\t') && line.ends_with(' {')
+			&& (line.contains(' sys_call') || startup_signatures.any(line.contains(it.direct))) {
 			early_functions << line
 			body := macos_startup_c_section(instrumented_c, line, '\n}\n')
 			assert !body.contains('_PROF_FN_START'), line
@@ -71,13 +86,13 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 		assert !control_source.contains('bare_macos_atexit('), control
 		assert macos_public_at_exit_body(control_source).contains('atexit(') == (control == 'hosted'), control
 	}
-	assert_macos_startup_oracle(c_source, startup_names, root, clang)!
+	assert_macos_startup_oracle(c_source, oracle_signatures, root, clang)!
 	// Escaping registry nodes must survive compiler-managed local cleanup too.
 	autofree_path := os.join_path(root, 'autofree.c')
 	autofree := os.exec([vexe, '-os', 'macos', '-arch', 'amd64', '-freestanding', '-gc', 'none',
 		'-autofree', '-o', autofree_path, source])
 	assert autofree.exit_code == 0, autofree.output
-	assert_macos_startup_oracle(os.read_file(autofree_path)!, startup_names, root, clang)!
+	assert_macos_startup_oracle(os.read_file(autofree_path)!, oracle_signatures, root, clang)!
 	// Assemble the actual entry/thunk templates for the Mach-O target. No SDK
 	// or Mac host is needed for this syntax/relocation check.
 	asm_marker := '__asm__ (\n\t".section __TEXT,__text,regular,pure_instructions'
@@ -90,7 +105,7 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 	assert assembly.exit_code == 0, assembly.output
 }
 
-fn assert_macos_startup_oracle(c_source string, startup_names []string, root string, clang string) ! {
+fn assert_macos_startup_oracle(c_source string, signatures []MacosStartupCSignature, root string, clang string) ! {
 	lines := c_source.split_into_lines()
 	mut declarations := ''
 	struct_names := ['BareMacProgramVars', 'BareMacTlsImage', 'BareMacTlvDescriptor', 'BareMacExitEntry']
@@ -118,7 +133,7 @@ fn assert_macos_startup_oracle(c_source string, startup_names []string, root str
 	mut bodies := ''
 	mut names := []string{}
 	for line in lines {
-		name := macos_startup_c_definition_name(line, startup_names)
+		name := macos_startup_c_definition_name(line, signatures)
 		if name.len > 0 {
 			names << name
 			declarations += line.trim_string_right(' {') + ';\n'
@@ -216,14 +231,12 @@ fn macos_public_at_exit_body(source string) string {
 }
 
 // Exported declarators may be parenthesized to avoid SDK function-like macros.
-fn macos_startup_c_definition_name(line string, startup_names []string) string {
+fn macos_startup_c_definition_name(line string, signatures []MacosStartupCSignature) string {
 	if line.starts_with('\t') || !line.ends_with(' {') { return '' }
-	for name in startup_names {
-		if line.contains(' ${name}(') || line.contains(' (${name})(') { return name }
-	}
-	for name in ['_NSGetArgc', '_NSGetArgv', '_NSGetEnviron', '_NSGetProgname',
-		'_NSGetMachExecuteHeader', 'atexit'] {
-		if line.contains(' ${name}(') || line.contains(' (${name})(') { return name }
+	for signature in signatures {
+		if line.contains(signature.direct) || line.contains(signature.parenthesized) {
+			return signature.name
+		}
 	}
 	return ''
 }
