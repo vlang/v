@@ -62,11 +62,14 @@ pub fn skip_ownership_autofree_tests() bool {
 pub fn is_ownership_autofree_test(path string) bool {
 	normalized_path := path.replace('\\', '/').to_lower()
 	name := os.file_name(normalized_path)
-	if 'ownership' in normalized_path.split('/') || name.contains('ownership')
-		|| name.contains('autofree') {
+	if name.contains('ownership') || name.contains('autofree')
+		|| normalized_path.starts_with('ownership/') || normalized_path.contains('/ownership/') {
 		return true
 	}
 	source := os.read_file(path) or { return false }
+	if !source.contains('// vtest ') {
+		return false
+	}
 	for line in source.split_into_lines() {
 		if is_ownership_test_directive(line) {
 			return true
