@@ -2,7 +2,7 @@ module main
 
 type MetaValue = int | string
 
-fn fail() int {
+fn unexpected_branch() int {
 	panic('wrong branch')
 }
 
@@ -10,13 +10,13 @@ fn choose(value int) int {
 	$if value is int {
 		return $comptime(42)
 	} $else {
-		return $comptime(fail())
+		return $comptime(unexpected_branch())
 	}
 }
 
 fn choose_other(value string) int {
 	$if value is int {
-		return $comptime(fail())
+		return $comptime(unexpected_branch())
 	} $else {
 		return $comptime(17)
 	}
@@ -27,7 +27,7 @@ fn choose_local() int {
 	$if value is u16 {
 		return $comptime(23)
 	} $else {
-		return $comptime(fail())
+		return $comptime(unexpected_branch())
 	}
 }
 
@@ -37,7 +37,7 @@ fn choose_generic[T](value T) int {
 	} $else $if value is string {
 		return $comptime(37)
 	} $else {
-		return $comptime(fail())
+		return $comptime(unexpected_branch())
 	}
 }
 
@@ -46,7 +46,7 @@ fn choose_smartcast(value MetaValue) int {
 		$if value is string {
 			return $comptime(45)
 		} $else {
-			return $comptime(fail())
+			return $comptime(unexpected_branch())
 		}
 	}
 	return 0

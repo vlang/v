@@ -86,27 +86,6 @@ fn meta_review_assert_batched_failures(fixture MetaReviewFixture, diagnostics ma
 	}
 }
 
-fn meta_review_expect_batched_runs(batch string, names []string, expected string) ! {
-	root := os.join_path(os.vtmp_dir(), 'meta_review_${batch}_${tempname.unique_token()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	mut probes := map[string]string{}
-	for name in names {
-		probes[name] = os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', '${name}.vv'))!
-	}
-	meta_review_write_batch(root, '', probes)!
-	meta_review_assert_run(MetaReviewFixture{root, root, os.join_path(root, 'program')}, expected)
-}
-
-fn test_meta_arithmetic_and_types_match_runtime() ! {
-	expected := 'unsigned meta values ok\nintermediate meta integers ok\nmeta literal promotion ok\n' +
-		'static meta bindings ok\nsupported meta layout ok\n' +
-		'lexical meta branches ok\nenum meta groups ok'
-	meta_review_expect_batched_runs('arithmetic_and_types', ['unsigned', 'integer_intermediates',
-		'literal_promotion', 'bindings_static', 'layout_supported', 'branches', 'enum_groups'],
-		expected)!
-}
-
 fn test_meta_rejects_implicit_array_and_select_runtime_bindings() ! {
 	mut probes := map[string]string{}
 	mut diagnostics := map[string]string{}
@@ -119,19 +98,23 @@ fn test_meta_rejects_implicit_array_and_select_runtime_bindings() ! {
 	meta_review_expect_batched_failures('bindings', 'const it = 100', probes, diagnostics)!
 }
 
-fn test_meta_struct_results_and_error_control_flow() ! {
+fn test_meta_compile_time_values_match_runtime() ! {
 	fixture := new_meta_review_fixture('struct_values')!
 	defer { os.rmdir_all(fixture.root) or {} }
-	probes := {
-		'struct_values':    os.read_file(fixture.source)!
-		'struct_alias':     os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'struct_alias.vv'))!
-		'struct_generic':   os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'struct_generic.vv'))!
-		'custom_error':     os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'custom_error.vv'))!
-		'wrapper_identity': os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'wrapper_identity.vv'))!
+	mut probes := {
+		'struct_values': os.read_file(fixture.source)!
+	}
+	for name in ['struct_alias', 'struct_generic', 'custom_error', 'wrapper_identity', 'unsigned',
+		'integer_intermediates', 'literal_promotion', 'bindings_static', 'layout_supported', 'branches',
+		'enum_groups'] {
+		probes[name] = os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', '${name}.vv'))!
 	}
 	meta_review_write_batch(fixture.root, '', probes)!
-	meta_review_assert_run(MetaReviewFixture{fixture.root, fixture.root, fixture.output},
-		'imported meta structs ok\naliased meta structs ok\ngeneric meta structs ok\ncustom meta errors ok\nmeta wrapper identity ok')
+	expected := 'imported meta structs ok\naliased meta structs ok\ngeneric meta structs ok\n' +
+		'custom meta errors ok\nmeta wrapper identity ok\nunsigned meta values ok\n' +
+		'intermediate meta integers ok\nmeta literal promotion ok\nstatic meta bindings ok\n' +
+		'supported meta layout ok\nlexical meta branches ok\nenum meta groups ok'
+	meta_review_assert_run(MetaReviewFixture{fixture.root, fixture.root, fixture.output}, expected)
 
 	rejected := new_meta_review_fixture('struct_noinit_access')!
 	defer { os.rmdir_all(rejected.root) or {} }
