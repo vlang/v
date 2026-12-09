@@ -535,3 +535,54 @@ fn test_after_middleware_replacement_keeps_prepared_headers() {
 	assert resp.header.get(.vary) or { '' } == 'Origin'
 	assert resp.header.get(.content_length) or { '' } == '11'
 }
+
+struct SameValueHeaderContext {
+	Context
+}
+
+@[heap]
+struct SameValueHeaderApp {
+	Middleware[SameValueHeaderContext]
+}
+
+@['/preset'; get]
+fn (app &SameValueHeaderApp) preset(mut ctx SameValueHeaderContext) Result {
+	ctx.res.header.set(.content_type, 'application/example')
+	ctx.res.header.set(.vary, 'Origin')
+	return ctx.text('hello')
+}
+
+// headers_same_value_after repeats the handler's exact representation values
+// before replacing the body: they are explicit writes, not stale leftovers.
+fn headers_same_value_after(mut ctx SameValueHeaderContext) bool {
+	ctx.res.header.set(.content_type, 'application/example')
+	ctx.res.header.set(.vary, 'Origin')
+	ctx.text('replacement')
+	return false
+}
+
+fn test_after_middleware_replacement_keeps_explicit_same_value_headers() {
+	mut app := &SameValueHeaderApp{}
+	app.use(handler: headers_same_value_after, after: true)
+	routes := generate_routes[SameValueHeaderApp, SameValueHeaderContext](app) or { panic(err) }
+	completed := handle_request_and_route[SameValueHeaderApp, SameValueHeaderContext](mut app,
+		http.Request{
+			method: .get
+			url:    '/preset'
+			header: http.new_header_from_map({
+				http.CommonHeader.host: 'localhost'
+			})
+		}, 0, RequestParams{ routes: &routes })
+	assert completed.res.body == 'replacement'
+	assert completed.res.header.get(.content_type) or { '' } == 'application/example'
+	assert completed.res.header.get(.vary) or { '' } == 'Origin'
+
+	mut raw_app := &SameValueHeaderApp{}
+	raw_app.use(handler: headers_same_value_after, after: true)
+	out := handle_raw[SameValueHeaderApp, SameValueHeaderContext](mut raw_app,
+		'GET /preset HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes()).bytestr()
+	resp := http.parse_response(out) or { panic(err) }
+	assert resp.body == 'replacement'
+	assert resp.header.get(.content_type) or { '' } == 'application/example'
+	assert resp.header.get(.vary) or { '' } == 'Origin'
+}
