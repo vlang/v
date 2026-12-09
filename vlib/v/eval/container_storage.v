@@ -18,6 +18,47 @@ mut:
 	index_ready bool
 }
 
+// Array cloning follows nested dynamic arrays, while inline aggregates retain
+// value semantics and their dynamic fields retain shared storage.
+fn (e &Eval) array_clone(receiver ArrayValue) !ArrayValue {
+	mut values := e.array_values(receiver)!.clone()
+	for i, value in values {
+		values[i] = if value is ArrayValue && !value.is_fixed {
+			Value(e.array_clone(value)!)
+		} else {
+			e.copy_inline_value(value)!
+		}
+	}
+	return ArrayValue{
+		elem_type_name: receiver.elem_type_name
+		values:         values
+		is_fixed:       receiver.is_fixed
+	}
+}
+
+// Fixed arrays and structs are part of the surrounding allocation. Dynamic
+// arrays and maps only copy their headers here, retaining their backing storage.
+fn (e &Eval) copy_inline_value(value Value) !Value {
+	match value {
+		ArrayValue {
+			if !value.is_fixed { return value }
+			mut values := e.array_values(value)!.clone()
+			for i, item in values { values[i] = e.copy_inline_value(item)! }
+			return ArrayValue{
+				elem_type_name: value.elem_type_name
+				values:         values
+				is_fixed:       true
+			}
+		}
+		StructValue {
+			mut fields := value.fields.clone()
+			for name, field in fields { fields[name] = e.copy_inline_value(field)! }
+			return StructValue{ ...value, fields: fields }
+		}
+		else { return value }
+	}
+}
+
 fn (e &Eval) clone_storage_value(value Value) !Value {
 	match value {
 		ArrayValue {

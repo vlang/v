@@ -215,8 +215,18 @@ fn runtime_match_promoted_type(a u32, b u32) u32 {
 	return if a == flat.source_type_int { b } else { a }
 }
 
+fn (e &Eval) runtime_or_type(node &flat.Node) u32 {
+	if node.children_count == 0 { return 0 }
+	typ := e.infer_expr_type_name(e.child(node, 0))
+	return if flat.source_type_shape(typ).has(.optional) {
+		flat.source_type_syntax(typ).raw_base()
+	} else {
+		typ
+	}
+}
+
 fn (e &Eval) runtime_typed_expression_flow(signal FlowSignal, typ u32) FlowSignal {
-	if e.comptime_mode || signal.kind != .normal || signal.values.len != 1
+	if signal.kind != .normal || signal.values.len != 1
 		|| typ in [u32(0), flat.source_type_void, flat.source_type_none] {
 		return signal
 	}

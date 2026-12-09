@@ -26,6 +26,9 @@ container going out of scope or being rebound. Array slices share their buffer; 
 beyond its capacity allocates a new buffer while existing references retain the old one. Map
 entry references retain their storage when other entries are inserted or removed. Explicit
 `clone()` creates independent container storage, and fixed arrays retain value semantics.
+Array arguments and arrays returned by methods preserve their shared buffers during both runtime
+and compile-time evaluation. Cloning nested dynamic arrays recursively clones their array layers;
+dynamic array and map fields inside copied structs retain their shared storage.
 Reserved capacity is tracked separately from materialized elements. Large AST reservations do
 not initialize every spare slot; pointer reads and writes materialize only the slots they touch.
 Runtime `map.reserve` validates its `u32` capacity hint while retaining lazy entry allocation
@@ -62,6 +65,9 @@ The adapters preserve result/option wrappers and
 mutable receiver state. Other native C calls produce an unsupported-operation error rather than
 calling an arbitrary host address. Files, directory streams, and child processes owned by a run
 are closed when that run ends or the evaluator resets.
+
+String-to-float conversion and `strconv.atof64` use V's numeric parser in both evaluation modes.
+They preserve parsing options, result errors, subnormal values, signed zero, and `f32` rounding.
 
 Mutexes, reader/writer locks, and semaphores retain their state in serial execution. Try operations
 report whether a lock or token is available. An operation that would wait for another thread
@@ -113,6 +119,13 @@ Read `runner.exit_code()` afterward; the CLI forwards that status to its caller.
 resets the exit code to zero.
 
 ## Runtime control flow
+
+Array, map, and string loops observe changes to live container variables during iteration.
+Mutable loop values refer directly to their elements, so appending to a container does not discard
+those changes. Calls and slices used as loop sources are evaluated once. Range bounds follow the
+compiler's capture rules: stable variable and field expressions remain live, while calls and
+compound expressions are captured before the loop. Map loops containing a deletion use a value
+snapshot with the same inline-copy rules as native execution.
 
 Runtime `goto` resolves labels in active statement lists, including jumps out of nested blocks
 and loops. It preserves local storage when a backward jump repeats a declaration, and follows

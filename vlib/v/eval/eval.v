@@ -2067,15 +2067,11 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 			if node.children_count > 0 { return e.infer_expr_type_name(e.child(node, 0)) }
 		}
 		.none_expr { return flat.source_type_none }
-		.if_expr {
-			if !e.comptime_mode { return e.runtime_if_type(node) }
-		}
-		.block {
-			if !e.comptime_mode { return e.runtime_statement_tail_type(e.children(node)) }
-		}
-		.match_stmt {
-			if !e.comptime_mode { return e.runtime_match_type(node) }
-		}
+		.if_expr { return e.runtime_if_type(node) }
+		.block { return e.runtime_statement_tail_type(e.children(node)) }
+		.match_stmt { return e.runtime_match_type(node) }
+		.or_expr { return e.runtime_or_type(node) }
+		.in_expr, .is_expr { return flat.source_type_bool }
 		.postfix {
 			if node.op == .not && node.children_count > 0 {
 				literal := e.child_node(node, 0)
@@ -2812,32 +2808,32 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 	val_id := e.child(node, 1)
 	container_id := e.child(node, 2)
 	is_mut_loop := node.op == .amp
-	mut resolved_container := ResolvedLvalue{}
-	mut has_resolved_container := false
-	mut container := Value(void_value())
-	if is_mut_loop && e.is_assignable_target(container_id) {
-		resolved_container = e.resolve_lvalue_flow(container_id)!
-		if resolved_container.signal.kind != .normal {
-			return resolved_container.signal
-		}
-		container = resolved_container.value
-		has_resolved_container = true
+	mut source := IterationSource{}
+	if header_count == 4 {
+		signal := e.eval_expr_flow(container_id)!
+		source = IterationSource{ signal: signal, value: flow_value(signal) }
 	} else {
-		container_signal := e.eval_expr_flow(container_id)!
-		if container_signal.kind != .normal {
-			return container_signal
-		}
-		container = flow_value(container_signal)
+		source = e.iteration_source(container_id)!
 	}
+	if source.signal.kind != .normal { return source.signal }
+	container := source.value
 	body := e.children(node)[header_count..]
 	if header_count == 4 {
 		start := e.value_as_int(container)!
-		end_signal := e.eval_expr_flow(e.child(node, 3))!
+		end_id := e.child(node, 3)
+		end_signal := e.eval_expr_flow(end_id)!
 		if end_signal.kind != .normal {
 			return end_signal
 		}
-		end := e.value_as_int(flow_value(end_signal))!
-		for i := start; i < end; i++ {
+		mut end := e.value_as_int(flow_value(end_signal))!
+		live_end := e.is_stable_expr_for_reuse(end_id)
+		for i := start; true; i++ {
+			if i != start && live_end {
+				current_end := e.eval_expr_flow(end_id)!
+				if current_end.kind != .normal { return current_end }
+				end = e.value_as_int(flow_value(current_end))!
+			}
+			if i >= end { break }
 			e.open_scope()
 			e.assign_loop_vars(key_id, val_id, Value(i), void_value(), false,
 				e.infer_expr_type_name(container_id), u32(0))
@@ -2863,8 +2859,25 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 	}
 	match container {
 		RangeValue {
-			last := if container.inclusive { container.end + 1 } else { container.end }
-			for i := container.start; i < last; i++ {
+			mut last := if container.inclusive { container.end + 1 } else { container.end }
+			range_node := e.node(container_id)
+			end_id := if range_node.kind == .range {
+				e.child(range_node, 1)
+			} else {
+				flat.empty_node
+			}
+			live_end := e.is_stable_expr_for_reuse(end_id)
+			for i := container.start; true; i++ {
+				if i != container.start && live_end {
+					current_end := e.eval_expr_flow(end_id)!
+					if current_end.kind != .normal { return current_end }
+					last = e.value_as_int(flow_value(current_end))! + if container.inclusive {
+						1
+					} else {
+						0
+					}
+				}
+				if i >= last { break }
 				e.open_scope()
 				e.assign_loop_vars(key_id, val_id, Value(i), void_value(), false,
 					if container.elem_type_name != 0 {
@@ -2893,32 +2906,24 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 		}
 		ArrayValue {
 			mut arr := container
-			for i, item in e.array_values(arr)! {
+			for i := 0; true; i++ {
+				if i > 0 {
+					current := e.iteration_source_value(source)!
+					if current.kind != .normal { return current }
+					arr = flow_value(current) as ArrayValue
+				}
+				if i >= arr.array_len() { break }
+				item := e.array_element_value(arr, i)!
+				reference := if is_mut_loop {
+					e.iteration_element_reference(source, arr, i)!
+				} else {
+					ReferenceValue{}
+				}
 				e.open_scope()
 				e.assign_loop_vars(key_id, val_id, Value(i64(i)), item, true,
 					flat.source_type_int, arr.elem_type_name)
+				if is_mut_loop { e.bind_iteration_reference(key_id, val_id, reference) }
 				signal := e.exec_stmts(body)!
-				if is_mut_loop {
-					if value := e.loop_mut_value(key_id, val_id, true) {
-						arr = e.set_index_value(arr, Value(i64(i)), value)! as ArrayValue
-						mut write_signal := FlowSignal{}
-						if has_resolved_container {
-							write_signal = e.write_resolved_lvalue_flow(resolved_container, arr) or {
-								e.close_scope_for_flow(signal)!
-								return err
-							}
-						} else {
-							write_signal = e.update_target_flow(container_id, arr) or {
-								e.close_scope_for_flow(signal)!
-								return err
-							}
-						}
-						if write_signal.kind != .normal {
-							e.close_scope_for_flow(signal)!
-							return write_signal
-						}
-					}
-				}
 				e.close_scope_for_flow(signal)!
 				if signal.kind == .break_ {
 					if e.flow_targets_loop(signal, loop_label) {
@@ -2939,32 +2944,36 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 		}
 		MapValue {
 			mut m := container
-			for entry in m.map_entries() {
-				e.open_scope()
-				e.assign_loop_vars(key_id, val_id, entry.key, entry.value, true,
-					m.key_type_name, m.value_type_name)
-				signal := e.exec_stmts(body)!
-				if is_mut_loop {
-					if value := e.loop_mut_value(key_id, val_id, true) {
-						m = e.map_set_value(m, entry.key, value)
-						mut write_signal := FlowSignal{}
-						if has_resolved_container {
-							write_signal = e.write_resolved_lvalue_flow(resolved_container, m) or {
-								e.close_scope_for_flow(signal)!
-								return err
-							}
-						} else {
-							write_signal = e.update_target_flow(container_id, m) or {
-								e.close_scope_for_flow(signal)!
-								return err
-							}
-						}
-						if write_signal.kind != .normal {
-							e.close_scope_for_flow(signal)!
-							return write_signal
-						}
-					}
+			use_snapshot := e.iteration_map_needs_snapshot(body, container_id)
+			snapshot := if use_snapshot { e.iteration_map_snapshot(m)! } else { m }
+			for i := 0; true; i++ {
+				if i > 0 && (!use_snapshot || is_mut_loop) {
+					current := e.iteration_source_value(source)!
+					if current.kind != .normal { return current }
+					m = flow_value(current) as MapValue
 				}
+				entries := if use_snapshot {
+					snapshot.map_storage().entries
+				} else {
+					m.map_storage().entries
+				}
+				if i >= entries.len { break }
+				entry := entries[i]
+				mut reference := ReferenceValue{}
+				mut item := map_entry_value(entry)
+				if is_mut_loop {
+					reference = if !use_snapshot || e.map_contains_key(m, entry.key) {
+						e.container_element_reference(m, entry.key)!
+					} else {
+						e.container_element_reference(snapshot, entry.key)!
+					}
+					item = e.reference_read(reference)!
+				}
+				e.open_scope()
+				e.assign_loop_vars(key_id, val_id, entry.key, item, true,
+					m.key_type_name, m.value_type_name)
+				if is_mut_loop { e.bind_iteration_reference(key_id, val_id, reference) }
+				signal := e.exec_stmts(body)!
 				e.close_scope_for_flow(signal)!
 				if signal.kind == .break_ {
 					if e.flow_targets_loop(signal, loop_label) {
@@ -2984,7 +2993,15 @@ fn (mut e Eval) exec_for_in(node &flat.Node, loop_label string) !FlowSignal {
 			}
 		}
 		string {
-			for i, ch in container {
+			mut text := container
+			for i := 0; true; i++ {
+				if i > 0 {
+					current := e.iteration_source_value(source)!
+					if current.kind != .normal { return current }
+					text = flow_value(current) as string
+				}
+				if i >= text.len { break }
+				ch := text[i]
 				e.open_scope()
 				e.assign_loop_vars(key_id, val_id, Value(i64(i)), Value(i64(ch)), true,
 					flat.source_type_int, flat.source_type_u8)
@@ -3028,24 +3045,6 @@ fn (mut e Eval) assign_loop_vars(key_id flat.NodeId, val_id flat.NodeId, key Val
 	} else {
 		e.assign_target_typed(key_id, key, true, key_type) or {}
 	}
-}
-
-fn (e &Eval) loop_mut_value(key_id flat.NodeId, val_id flat.NodeId, has_value bool) ?Value {
-	mut value_id := key_id
-	if int(val_id) >= 0 && e.node(val_id).kind != .empty {
-		value_id = val_id
-	} else if !has_value {
-		return none
-	}
-	value_node := e.node(value_id)
-	if value_node.kind != .ident {
-		return none
-	}
-	found := e.lookup_var(value_node.value)
-	if !found.found {
-		return none
-	}
-	return found.value
 }
 
 fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
@@ -3187,9 +3186,7 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 			return Value(e.value_matches_type_name(value, node.source_value_id()))
 		}
 		.in_expr {
-			left := e.eval_expr(e.child(node, 0))!
-			right := e.eval_expr(e.child(node, 1))!
-			return Value(e.value_in(left, right))
+			return flow_value(e.eval_in_expr_flow(node)!)
 		}
 		.or_expr {
 			return e.eval_or_expr(node)
@@ -3372,17 +3369,7 @@ fn (mut e Eval) eval_expr_flow(id flat.NodeId) !FlowSignal {
 			}
 			return value_flow(Value(e.value_matches_type_name(flow_value(value_signal), node.source_value_id())))
 		}
-		.in_expr {
-			left_signal := e.eval_expr_flow(e.child(node, 0))!
-			if left_signal.kind != .normal {
-				return left_signal
-			}
-			right_signal := e.eval_expr_flow(e.child(node, 1))!
-			if right_signal.kind != .normal {
-				return right_signal
-			}
-			return value_flow(Value(e.value_in(flow_value(left_signal), flow_value(right_signal))))
-		}
+		.in_expr { return e.eval_in_expr_flow(node) }
 		.array_literal {
 			mut values := []Value{}
 			elem_type_name := e.array_literal_elem_type_name(node)
@@ -4750,9 +4737,7 @@ fn (mut e Eval) eval_if_value_flow_expected(node &flat.Node, expected_type_id u3
 	if node.children_count < 2 {
 		return value_flow(void_value())
 	}
-	result_type := if e.comptime_mode {
-		u32(0)
-	} else if node.typ != 0 {
+	result_type := if node.typ != 0 {
 		e.qualify_expected_type_name(e.current_module_name(), node.typ)
 	} else {
 		e.runtime_if_type(node)
@@ -5345,6 +5330,11 @@ fn (mut e Eval) eval_or_expr(node &flat.Node) !Value {
 }
 
 fn (mut e Eval) eval_or_expr_flow(node &flat.Node) !FlowSignal {
+	signal := e.eval_or_expr_flow_raw(node)!
+	return e.runtime_typed_expression_flow(signal, e.runtime_or_type(node))
+}
+
+fn (mut e Eval) eval_or_expr_flow_raw(node &flat.Node) !FlowSignal {
 	left_id := e.child(node, 0)
 	left_node := e.node(left_id)
 	if left_node.kind == .index && left_node.value != 'range' {
@@ -5402,16 +5392,14 @@ fn (mut e Eval) eval_or_failure(node &flat.Node, value Value) !FlowSignal {
 				&& (value.wrapper == .result || (!e.comptime_mode && value.type_name == eval_type_result)) {
 				e.declare_var('err', value.fields['err'] or { void_value() })
 			}
-			signal := e.eval_block_value_flow(or_node) or {
+			signal := e.eval_block_value_flow_expected(or_node, e.runtime_or_type(node)) or {
 				e.close_scope() or {}
 				return err
 			}
 			e.close_scope_for_flow(signal)!
 			return signal
 		}
-		return FlowSignal{
-			values: [e.eval_expr(or_id)!]
-		}
+		return e.eval_expr_flow_expected(or_id, e.runtime_or_type(node))
 	}
 	if node.value == '?' || node.value == '!' {
 		return FlowSignal{
@@ -5430,7 +5418,8 @@ fn (mut e Eval) exec_match(node &flat.Node) !FlowSignal {
 	if target_signal.kind != .normal {
 		return target_signal
 	}
-	target := flow_value(target_signal)
+	// Match lowering stores a nontrivial subject before testing its branches.
+	target := e.adapt_value_to_type_name(flow_value(target_signal), e.infer_expr_type_name(target_id))
 	for i in 1 .. node.children_count {
 		branch := e.child_node(node, i)
 		if branch.kind != .match_branch {
@@ -5480,9 +5469,7 @@ fn (mut e Eval) eval_match_value_flow(node &flat.Node) !FlowSignal {
 }
 
 fn (mut e Eval) eval_match_value_flow_expected(node &flat.Node, expected_type_id u32) !FlowSignal {
-	result_type := if e.comptime_mode {
-		u32(0)
-	} else if node.typ != 0 {
+	result_type := if node.typ != 0 {
 		e.qualify_expected_type_name(e.current_module_name(), node.typ)
 	} else {
 		e.runtime_match_type(node)
@@ -5492,7 +5479,8 @@ fn (mut e Eval) eval_match_value_flow_expected(node &flat.Node, expected_type_id
 	if target_signal.kind != .normal {
 		return target_signal
 	}
-	target := flow_value(target_signal)
+	// Match lowering stores a nontrivial subject before testing its branches.
+	target := e.adapt_value_to_type_name(flow_value(target_signal), e.infer_expr_type_name(target_id))
 	for i in 1 .. node.children_count {
 		branch := e.child_node(node, i)
 		if branch.kind != .match_branch {
@@ -5879,6 +5867,9 @@ fn (mut e Eval) maybe_call_builtin(module_name string, fn_name string, args []Va
 	}
 	if module_name == 'strconv' && fn_name in ['common_parse_int', 'parse_int'] {
 		return e.call_signed_integer_parser(fn_name, args)
+	}
+	if module_name == 'strconv' && fn_name == 'atof64' {
+		return e.call_float_parser(args)
 	}
 	return MaybeValue{}
 }
@@ -6411,6 +6402,12 @@ fn (mut e Eval) call_string_method(receiver string, method_name string, args []V
 		'i64' {
 			return Value(strconv.common_parse_int(receiver, 10, 64, true, false) or { i64(0) })
 		}
+		'f32' {
+			return Value(f64(receiver.f32()))
+		}
+		'f64' {
+			return Value(receiver.f64())
+		}
 		'str' {
 			return Value(receiver)
 		}
@@ -6439,14 +6436,9 @@ fn (mut e Eval) call_string_method(receiver string, method_name string, args []V
 }
 
 fn (mut e Eval) call_array_method(receiver ArrayValue, method_name string, args []Value) !Value {
+	if method_name == 'clone' { return e.array_clone(receiver) }
 	values := e.array_values(receiver)!
 	match method_name {
-		'clone' {
-			return ArrayValue{
-				elem_type_name: receiver.elem_type_name
-				values:         values.clone()
-			}
-		}
 		'reverse' {
 			mut reversed := values.clone()
 			reversed.reverse_in_place()
@@ -7261,7 +7253,7 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 	}
 	if shape.has(.array_type) && value is ArrayValue {
 		elem_type_name := e.qualify_nested_type_name(e.current_module_name(), flat.source_type_syntax(type_name_id).raw_base())
-		if !e.comptime_mode && value.elem_type_name == elem_type_name { return value }
+		if value.elem_type_name == elem_type_name { return value }
 		if value.has_native_data {
 			return ArrayValue{
 				...value
@@ -7289,7 +7281,7 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 			key_type_name)
 		qualified_value_type_name := e.qualify_nested_type_name(e.current_module_name(),
 			value_type_name)
-		if !e.comptime_mode && value.key_type_name == qualified_key_type_name
+		if value.key_type_name == qualified_key_type_name
 			&& value.value_type_name == qualified_value_type_name {
 			return value
 		}
