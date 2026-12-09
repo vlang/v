@@ -26,6 +26,22 @@ fn suffix_optional_words(mut words ?[]string) {
 	}
 }
 
+fn clear_optional_words_during_iteration(mut words ?[]string) int {
+	mut total := 0
+	for word in words {
+		total += word.len
+		words = none
+	}
+	return total
+}
+
+fn clear_optional_words_during_mutable_iteration(mut words ?[]string) {
+	for mut word in words {
+		word += '!'
+		words = none
+	}
+}
+
 struct OptionalArgumentCalls {
 mut:
 	count int
@@ -66,4 +82,45 @@ fn test_mut_optional_array_temporary_arguments() {
 	mut calls := OptionalArgumentCalls{}
 	assert optional_word_length(mut make_optional_argument_words(mut calls)) == 3
 	assert calls.count == 1
+}
+
+fn test_mut_optional_array_cleared_during_iteration() {
+	mut words := ?[]string(['ab', 'c'])
+	assert clear_optional_words_during_iteration(mut words) == 2
+	assert words == none
+	words = ['ab', 'c']
+	clear_optional_words_during_mutable_iteration(mut words)
+	assert words == none
+	mut plain := ['ab', 'c']
+	clear_optional_words_during_mutable_iteration(mut plain)
+	assert plain == ['ab!', 'c']
+}
+
+fn borrow_optional_words(mut words ?[]string) &[]string {
+	if mut values := words {
+		return &values
+	}
+	panic('missing words')
+}
+
+@[noinline]
+fn borrowed_literal_words() &[]string {
+	return borrow_optional_words(mut ['hello', 'world'])
+}
+
+@[noinline]
+fn overwrite_optional_argument_stack() int {
+	mut scratch := [512]int{}
+	for i in 0 .. scratch.len {
+		scratch[i] = i + 1000
+	}
+	return scratch[13]
+}
+
+fn test_mut_optional_array_temporary_payload_can_escape() {
+	saved := borrowed_literal_words()
+	assert overwrite_optional_argument_stack() == 1013
+	assert saved.len == 2
+	assert (*saved)[0] == 'hello'
+	assert (*saved)[1] == 'world'
 }

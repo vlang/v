@@ -1534,7 +1534,14 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 		t.make_selector(container, 'len', flat.source_type_int)
 	}
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
-	cond := t.make_infix(.lt, t.make_ident(idx_name), len_expr)
+	index_cond := t.make_infix(.lt, t.make_ident(idx_name), len_expr)
+	// The body can clear an optional container. Recheck it before reading the
+	// next length, especially when a mutable option stores a payload pointer.
+	cond := if int(optional_container) >= 0 {
+		t.make_infix(.logical_and, t.make_selector(optional_container, 'ok', flat.source_type_bool), index_cond)
+	} else {
+		index_cond
+	}
 	post := t.make_expr_stmt(t.make_postfix(t.make_ident(idx_name), .inc))
 	mut elem_expr := if elem_needs_ref && flat.source_type_shape(actual_iter_type).has(.array_type) {
 		t.array_get_ptr(container, t.make_ident(idx_name), elem_type)
