@@ -48,11 +48,38 @@ fn test_inferred_array_parameter_accepts_arrays_aliases_and_forwarding() {
 type Numbers = []int
 fn first[T](values []T) T { return values[0] }
 fn forward[T](values []T) T { return first(values) }
+fn fixed_forward[T](values [2]T) T { return first(values) }
 fn main() {
  values := [1, 2]
  _ = first(values)
  _ = first(Numbers(values))
  _ = forward(values)
+ fixed := [1, 2]!
+ _ = first(fixed)
+ _ = fixed_forward(fixed)
+}
+')
+	assert errors.len == 0, errors.str()
+}
+
+fn test_inferred_mutable_array_parameter_rejects_scalar_arguments() {
+	errors := generic_array_argument_shape_errors('module main
+fn first[T](mut values []T) T { return values[0] }
+fn main() {
+ mut value := 5
+ _ = first(mut value)
+}
+')
+	assert errors.len == 1, errors.str()
+	assert errors[0].msg.contains('as `&[]T` in argument 1 to `first`'), errors.str()
+}
+
+fn test_inferred_mutable_array_parameter_accepts_arrays() {
+	errors := generic_array_argument_shape_errors('module main
+fn first[T](mut values []T) T { return values[0] }
+fn main() {
+ mut values := [1, 2]
+ _ = first(mut values)
 }
 ')
 	assert errors.len == 0, errors.str()
