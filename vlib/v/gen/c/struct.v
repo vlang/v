@@ -7454,6 +7454,10 @@ fn (mut g FlatGen) struct_decls() {
 			if g.tc.sum_types.contains(flat.source_type_id(name)) {
 				for variant_id in g.tc.sum_types.type_ids(flat.source_type_id(name)) or { []u32{} } {
 					vt := g.tc.parse_canonical_type(variant_id)
+					// These variants use void* storage and can precede their pointee.
+					if sum_pointer_needs_erased_storage(vt) {
+						continue
+					}
 					vct := g.by_value_field_dependency_c_type(vt)
 					if vct !in emitted && vct in remaining_cnames {
 						can_emit_sum = false

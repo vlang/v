@@ -40,13 +40,17 @@ struct Lookup {
 	words ?&[3]Word
 }
 
+interface HasWords {
+	words ?&[3]Word
+}
+
 struct BorrowedPair {
 	words &[2]Word
 }
 
 fn test_struct_field_with_optional_fixed_array_pointer() {
 	box := Box[[3]Word]{ value: [Word{1}, Word{2}, Word{3}]! }
-	lookup := Lookup{ words: box.maybe(true) }
+	lookup := HasWords(Lookup{ words: box.maybe(true) })
 	words := lookup.words or { panic('missing array') }
 	assert voidptr(words) == voidptr(&box.value)
 	assert (*words)[2].value == 3
