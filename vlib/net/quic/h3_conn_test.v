@@ -703,3 +703,275 @@ fn test_h3_conn_blocked_headers_retry_after_delayed_encoder_instruction() {
 	assert headers_ev[0].headers[0].name == 'x-blocked'
 	assert headers_ev[0].headers[0].value == 'later'
 }
+
+// h3_test_request_bytes delivers `bytes` on request stream `stream_id` at
+// `offset`, as the fake server, and polls once.
+fn h3_test_request_bytes(mut c QuicConn, mut h H3Conn, stream_id u64, offset u64, bytes []u8, fin bool, now u64) !H3PollResult {
+	frame := encode_stream_frame(stream_id, offset, bytes, fin, true)!
+	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, read_keys(mut c), false)!
+	return h.poll(datagram.bytes, now)!
+}
+
+// h3_test_status_200_headers_frame returns a HEADERS frame holding only
+// `:status: 200`, a QPACK static-table entry, so it decodes at once.
+fn h3_test_status_200_headers_frame(stream_id u64) ![]u8 {
+	mut peer_encoder := new_qpack_encoder()
+	section := peer_encoder.encode_field_section(stream_id, [
+		QpackFieldLine{
+			name:  ':status'
+			value: '200'
+		},
+	])!
+	return encode_headers_frame(section.field_section)!
+}
+
+// h3_test_frame_header returns a frame's type and declared length, with
+// none of its payload.
+fn h3_test_frame_header(frame_type u64, length u64) ![]u8 {
+	mut out := encode_varint(frame_type)!
+	out << encode_varint(length)!
+	return out
+}
+
+// RFC 9114 §6.1: "Clients MUST treat receipt of a server-initiated
+// bidirectional stream as a connection error of type
+// H3_STREAM_CREATION_ERROR unless such an extension has been negotiated."
+fn test_h3_conn_server_opened_bidirectional_stream_is_a_connection_error() {
+	mut c, mut h, _, now := h3_test_conn()!
+	defer {
+		c.handshake.free()
+	}
+	// Stream 1 is the first server-initiated bidirectional stream (RFC 9000 §2.1).
+	h3_test_request_bytes(mut c, mut h, 1, 0, [u8(0x21), 0], false, now) or {
+		assert err.code() == int(H3ErrorCode.stream_creation_error), err.msg()
+		return
+	}
+	assert false, 'a server-opened bidirectional stream must close the connection'
+}
+
+// A DATA frame's payload reaches the caller as it arrives: the request
+// stream holds none of it while the rest of the frame is still to come.
+fn test_h3_conn_data_frame_payload_is_handed_on_as_it_arrives() {
+	mut c, mut h, _, now := h3_test_conn()!
+	defer {
+		c.handshake.free()
+	}
+	stream_id := h.open_request_stream()!
+	h.poll(none, now)!
+	mut payload := []u8{len: 3000}
+	for i in 0 .. payload.len {
+		payload[i] = u8(i % 251)
+	}
+	mut first := h3_test_status_200_headers_frame(stream_id)!
+	first << h3_test_frame_header(h3_frame_data, u64(payload.len))!
+	first << payload[..1000]
+	mut got := []u8{}
+	r1 := h3_test_request_bytes(mut c, mut h, stream_id, 0, first, false, now)!
+	assert r1.events.any(it.kind == .response_headers), r1.events.str()
+	for ev in r1.events.filter(it.kind == .response_data) {
+		got << ev.data
+	}
+	assert got == payload[..1000], 'the first 1000 payload bytes must be handed on at once, got ${got.len}'
+	decoder := h.request_decoders[stream_id] or { panic('the stream is still open') }
+	assert decoder.pending_len() == 0
+	r2 := h3_test_request_bytes(mut c, mut h, stream_id, u64(first.len), payload[1000..2000], false,
+		now)!
+	for ev in r2.events.filter(it.kind == .response_data) {
+		got << ev.data
+	}
+	assert got == payload[..2000]
+	r3 := h3_test_request_bytes(mut c, mut h, stream_id, u64(first.len + 1000), payload[2000..],
+		true, now)!
+	for ev in r3.events.filter(it.kind == .response_data) {
+		got << ev.data
+	}
+	assert got == payload
+	assert r3.events.any(it.kind == .response_ended), r3.events.str()
+}
+
+// An unknown or grease frame's payload is dropped as it arrives (RFC 9114
+// §9), and the frames after it still decode.
+fn test_h3_conn_unknown_frame_payload_is_discarded_as_it_arrives() {
+	mut c, mut h, _, now := h3_test_conn()!
+	defer {
+		c.handshake.free()
+	}
+	stream_id := h.open_request_stream()!
+	h.poll(none, now)!
+	grease := u64(0x1f * 3 + 0x21) // RFC 9114 §7.2.8
+	mut first := h3_test_status_200_headers_frame(stream_id)!
+	first << h3_test_frame_header(grease, 5000)!
+	first << []u8{len: 2000, init: u8(0xaa)}
+	h3_test_request_bytes(mut c, mut h, stream_id, 0, first, false, now)!
+	decoder := h.request_decoders[stream_id] or { panic('the stream is still open') }
+	assert decoder.pending_len() < 16, 'held ${decoder.pending_len()} bytes of an unknown frame'
+	mut rest := []u8{len: 3000, init: u8(0xbb)}
+	rest << encode_data_frame('ok'.bytes())!
+	r := h3_test_request_bytes(mut c, mut h, stream_id, u64(first.len), rest, true, now)!
+	data := r.events.filter(it.kind == .response_data)
+	assert data.len == 1, r.events.str()
+	assert data[0].data == 'ok'.bytes()
+	assert r.events.any(it.kind == .response_ended), r.events.str()
+}
+
+// A frame type Table 1 does not allow on a request stream is a connection
+// error once its frame header is read, before its declared payload arrives.
+fn test_h3_conn_forbidden_frame_type_on_request_stream_is_rejected_before_its_payload() {
+	for frame_type in [h3_frame_settings, h3_frame_goaway, u64(0x02)] {
+		mut c, mut h, _, now := h3_test_conn()!
+		stream_id := h.open_request_stream()!
+		h.poll(none, now)!
+		mut bytes := h3_test_status_200_headers_frame(stream_id)!
+		bytes << h3_test_frame_header(frame_type, 50_000)!
+		bytes << [u8(1), 2, 3, 4]
+		h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, false, now) or {
+			assert err.code() == int(H3ErrorCode.frame_unexpected), 'type 0x${frame_type.hex()}: ${err.msg()}'
+			c.handshake.free()
+			continue
+		}
+		c.handshake.free()
+		assert false, 'type 0x${frame_type.hex()} on a request stream must close the connection at once'
+	}
+}
+
+// A HEADERS frame declared larger than 1 MiB fails its request with
+// H3_EXCESSIVE_LOAD before any of the payload is held.
+fn test_h3_conn_oversized_headers_frame_fails_the_request_before_buffering() {
+	mut c, mut h, _, now := h3_test_conn()!
+	defer {
+		c.handshake.free()
+	}
+	stream_id := h.open_request_stream()!
+	h.poll(none, now)!
+	mut bytes := h3_test_frame_header(h3_frame_headers, 2 * 1024 * 1024)!
+	bytes << [u8(0), 0, 0, 0]
+	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, false, now)!
+	errs := r.events.filter(it.kind == .request_error)
+	assert errs.len == 1, r.events.str()
+	assert errs[0].error_code or { 0 } == H3ErrorCode.excessive_load.code()
+	assert stream_id !in h.request_decoders
+}
+
+// A FIN inside a DATA frame does not end the response: the bytes that came
+// are handed on, and the stream is not reported complete (as on dev).
+fn test_h3_conn_fin_inside_a_data_frame_does_not_end_the_response() {
+	mut c, mut h, _, now := h3_test_conn()!
+	defer {
+		c.handshake.free()
+	}
+	stream_id := h.open_request_stream()!
+	h.poll(none, now)!
+	mut bytes := h3_test_status_200_headers_frame(stream_id)!
+	bytes << h3_test_frame_header(h3_frame_data, 10)!
+	bytes << [u8(1), 2, 3, 4]
+	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, true, now)!
+	assert !r.events.any(it.kind == .response_ended), r.events.str()
+}
+
+// An empty DATA frame gives no response_data event: data events carry
+// bytes only. (dev gave one empty event per empty DATA frame.)
+fn test_h3_conn_empty_data_frame_gives_no_data_event() {
+	mut c, mut h, _, now := h3_test_conn()!
+	defer {
+		c.handshake.free()
+	}
+	stream_id := h.open_request_stream()!
+	h.poll(none, now)!
+	mut bytes := h3_test_status_200_headers_frame(stream_id)!
+	bytes << encode_data_frame([]u8{})!
+	bytes << encode_data_frame('x'.bytes())!
+	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, true, now)!
+	data := r.events.filter(it.kind == .response_data)
+	assert data.len == 1, r.events.str()
+	assert data[0].data == 'x'.bytes()
+}
+
+// A FIN inside a trailing HEADERS frame does not end the response: the
+// frame never arrived whole (RFC 9114 §7.1).
+fn test_h3_conn_fin_inside_a_trailing_headers_frame_does_not_end_the_response() {
+	mut c, mut h, _, now := h3_test_conn()!
+	defer {
+		c.handshake.free()
+	}
+	stream_id := h.open_request_stream()!
+	h.poll(none, now)!
+	mut bytes := h3_test_status_200_headers_frame(stream_id)!
+	bytes << encode_data_frame('x'.bytes())!
+	trailers := h3_test_status_200_headers_frame(stream_id)!
+	bytes << trailers[..trailers.len - 1]
+	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, true, now)!
+	assert r.events.any(it.kind == .response_data), r.events.str()
+	assert !r.events.any(it.kind == .response_ended), r.events.str()
+}
+
+// A FIN inside a frame header does not end the response either.
+fn test_h3_conn_fin_inside_a_frame_header_does_not_end_the_response() {
+	mut c, mut h, _, now := h3_test_conn()!
+	defer {
+		c.handshake.free()
+	}
+	stream_id := h.open_request_stream()!
+	h.poll(none, now)!
+	mut bytes := h3_test_status_200_headers_frame(stream_id)!
+	bytes << encode_data_frame('x'.bytes())!
+	header := h3_test_frame_header(h3_frame_headers, 300)!
+	assert header.len == 3
+	bytes << header[..2]
+	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, true, now)!
+	assert r.events.any(it.kind == .response_data), r.events.str()
+	assert !r.events.any(it.kind == .response_ended), r.events.str()
+}
+
+// A FIN inside the payload of an unknown frame does not end the response:
+// the frame was cut short (RFC 9114 §7.1).
+fn test_h3_conn_fin_inside_an_unknown_frame_payload_does_not_end_the_response() {
+	mut c, mut h, _, now := h3_test_conn()!
+	defer {
+		c.handshake.free()
+	}
+	stream_id := h.open_request_stream()!
+	h.poll(none, now)!
+	mut bytes := h3_test_status_200_headers_frame(stream_id)!
+	bytes << h3_test_frame_header(u64(0x21), 5000)!
+	bytes << []u8{len: 2000, init: 7}
+	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, true, now)!
+	assert r.events.any(it.kind == .response_headers), r.events.str()
+	assert !r.events.any(it.kind == .response_ended), r.events.str()
+}
+
+// An empty DATA frame before HEADERS is still DATA before HEADERS: the
+// request fails, as it does for a DATA frame with a payload.
+fn test_h3_conn_empty_data_frame_before_headers_fails_the_request() {
+	mut c, mut h, _, now := h3_test_conn()!
+	defer {
+		c.handshake.free()
+	}
+	stream_id := h.open_request_stream()!
+	h.poll(none, now)!
+	mut bytes := encode_data_frame([]u8{})!
+	bytes << h3_test_status_200_headers_frame(stream_id)!
+	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, false, now)!
+	assert r.events.any(it.kind == .request_error), r.events.str()
+	assert !r.events.any(it.kind == .response_headers), r.events.str()
+}
+
+// Each response_data event names the stream its bytes arrived on, so a
+// caller with several requests open can route it.
+fn test_h3_conn_data_events_carry_their_stream_id() {
+	mut c, mut h, _, now := h3_test_conn()!
+	defer {
+		c.handshake.free()
+	}
+	first_id := h.open_request_stream()!
+	second_id := h.open_request_stream()!
+	h.poll(none, now)!
+	assert second_id != 0 && second_id != first_id
+	mut bytes := h3_test_status_200_headers_frame(second_id)!
+	bytes << encode_data_frame('second'.bytes())!
+	r := h3_test_request_bytes(mut c, mut h, second_id, 0, bytes, false, now)!
+	data := r.events.filter(it.kind == .response_data)
+	assert data.len == 1, r.events.str()
+	got_id := data[0].stream_id or { panic('a data event without a stream ID') }
+	assert got_id == second_id
+	assert data[0].data == 'second'.bytes()
+}

@@ -22,13 +22,10 @@ module quic
 // connection error. Mirrors crypto_stream.v's max_crypto_stream_buffered_
 // bytes reasoning exactly: control-plane messages (SETTINGS, GOAWAY,
 // QPACK instructions) never legitimately need anywhere near this much.
-// Deliberately NOT applied to a REQUEST stream's H3FrameDecoder -- DATA
-// frames legitimately carry arbitrarily large bodies (h3_frame.v's own
-// module doc comment), so capping there would incorrectly reject a
-// spec-legal large transfer; H3FrameDecoder.pending_len() exists
-// specifically so a request stream's buffering can instead be reasoned
-// about against QUIC's own per-stream flow-control window (already
-// enforced by QuicConn itself), not an independent byte cap here.
+// Not applied to a request stream: H3RequestStreamReader (h3_frame.v) hands
+// DATA on as it arrives and drops unknown frames as they arrive, so a
+// request stream holds at most one frame header and one HEADERS or
+// PUSH_PROMISE payload of max_h3_request_headers_frame_payload bytes.
 pub const max_h3_control_plane_buffered_bytes = u64(65536)
 
 // max_h3_uni_stream_header_buffered_bytes bounds how many bytes this
@@ -200,7 +197,7 @@ mut:
 	qpack_decoder QpackDecoder
 
 	request_streams      map[u64]&H3RequestStreamState
-	request_decoders     map[u64]&H3FrameDecoder
+	request_decoders     map[u64]&H3RequestStreamReader
 	dead_request_streams map[u64]bool
 
 	blocked_sections []BlockedFieldSection
@@ -221,7 +218,7 @@ pub fn new_h3_conn(mut qc QuicConn, params H3ConnParams) &H3Conn {
 		qpack_decoder:                new_qpack_decoder(params.own_qpack_max_table_capacity)
 		qpack_encoder:                new_qpack_encoder()
 		request_streams:              map[u64]&H3RequestStreamState{}
-		request_decoders:             map[u64]&H3FrameDecoder{}
+		request_decoders:             map[u64]&H3RequestStreamReader{}
 	}
 }
 
@@ -273,10 +270,12 @@ fn (mut h H3Conn) drive(qc_result PollResult) !H3PollResult {
 }
 
 // handle_quic_events translates each QuicEvent into this layer's own
-// consequences. peer_stream_opened stream IDs are queued into
-// pending_peer_uni_headers so drain_known_peer_streams' next pass reads
-// and classifies them -- classification needs actual header BYTES, which
-// may not have arrived yet even though the stream is now known to exist.
+// consequences. A peer_stream_opened unidirectional stream ID is queued
+// into pending_peer_uni_headers so drain_known_peer_streams' next pass
+// reads and classifies it -- classification needs actual header BYTES,
+// which may not have arrived yet even though the stream is now known to
+// exist. A server-opened bidirectional stream is returned as a
+// connection error of type H3_STREAM_CREATION_ERROR (RFC 9114 §6.1).
 fn (mut h H3Conn) handle_quic_events(events []QuicEvent, mut result H3PollResult) ! {
 	for ev in events {
 		match ev.kind {
@@ -295,12 +294,13 @@ fn (mut h H3Conn) handle_quic_events(events []QuicEvent, mut result H3PollResult
 				}
 				if id.direction() == .unidirectional {
 					h.pending_peer_uni_headers[stream_id] = []u8{}
+					continue
 				}
-				// A peer-initiated BIDI stream has no defined use in HTTP/3's
-				// client role (request streams are always client-initiated,
-				// RFC 9114 §6.1) -- ignored rather than acted on, same
-				// tolerate-and-do-nothing posture as an unknown uni stream
-				// type, since Table 1 grants it no legal frame types either.
+				// RFC 9114 §6.1: "Clients MUST treat receipt of a
+				// server-initiated bidirectional stream as a connection error
+				// of type H3_STREAM_CREATION_ERROR unless such an extension
+				// has been negotiated." This client negotiates none.
+				return error_with_code('h3: the server opened bidirectional stream ${stream_id}', int(H3ErrorCode.stream_creation_error))
 			}
 			.handshake_confirmed {}
 		}
@@ -470,7 +470,7 @@ fn (mut h H3Conn) require_valid_frame_for_role(frame H3Frame, role H3StreamRole)
 pub fn (mut h H3Conn) open_request_stream() !u64 {
 	stream_id := h.qc.open_stream(true)!
 	h.request_streams[stream_id] = new_h3_request_stream_state()
-	h.request_decoders[stream_id] = new_h3_frame_decoder()
+	h.request_decoders[stream_id] = new_h3_request_stream_reader()
 	return stream_id
 }
 
@@ -505,17 +505,22 @@ pub fn (mut h H3Conn) send_request_data(stream_id u64, data []u8, fin bool) ! {
 // Request-stream response dispatch
 // -----------------------------------------------------------------------
 
-// dispatch_request_stream_frames reads any new bytes on `stream_id`,
-// decodes as many complete frames as are available, and drives both
-// h3_request_stream.v's message-framing state machine and QPACK field-
-// section decoding for each. A message-framing or QPACK decompression
-// failure on THIS stream is request-scoped (RFC 9204 §2.2.3 explicitly
-// calls a field-section decode failure "a stream error of type
+// dispatch_request_stream_frames reads any new bytes on `stream_id` and
+// takes every item its H3RequestStreamReader can give from them. DATA
+// payload is handed on as it arrives, one response_data event per
+// non-empty piece; unknown frames are dropped by the reader. HEADERS and
+// PUSH_PROMISE are read whole, up to max_h3_request_headers_frame_payload,
+// and drive both h3_request_stream.v's message-framing state machine and
+// QPACK field-section decoding. A larger HEADERS or PUSH_PROMISE, a
+// message-framing failure, or a QPACK decompression failure on THIS
+// stream is request-scoped (RFC 9204 §2.2.3 explicitly calls a
+// field-section decode failure "a stream error of type
 // QPACK_DECOMPRESSION_FAILED" -- QPACK's dynamic table is mutated only by
 // separate encoder-stream instructions, already applied independently, so
 // a decode failure on one section does not desync it the way an HPACK
 // failure would) -- reported as a request_error event and the stream
-// marked dead, never propagated as a connection-level error.
+// marked dead. A frame type that is not allowed on a request stream is
+// returned as a connection error of type H3_FRAME_UNEXPECTED.
 fn (mut h H3Conn) dispatch_request_stream_frames(stream_id u64, mut result H3PollResult) ! {
 	mut decoder := h.request_decoders[stream_id] or { return }
 	new_bytes := h.qc.read_stream(stream_id)!
@@ -523,9 +528,33 @@ fn (mut h H3Conn) dispatch_request_stream_frames(stream_id u64, mut result H3Pol
 		decoder.push(new_bytes)
 	}
 	for {
-		decoded := decoder.next()!
-		if !decoded.has_frame {
+		decoded := decoder.next() or {
+			if err.code() != int(H3ErrorCode.excessive_load) {
+				return err
+			}
+			h.fail_request_stream(stream_id, H3ErrorCode.excessive_load.code(), err.msg(), mut
+				result)
+			return
+		}
+		if !decoded.has_item {
 			break
+		}
+		if decoded.is_data {
+			if decoded.data_start {
+				mut state := h.request_streams[stream_id] or { return }
+				state.note_frame_kind(false, true) or {
+					h.fail_request_stream(stream_id, u64(err.code()), err.msg(), mut result)
+					return
+				}
+			}
+			if decoded.data.len > 0 {
+				result.events << H3Event{
+					kind:      .response_data
+					stream_id: stream_id
+					data:      decoded.data
+				}
+			}
+			continue
 		}
 		h.require_valid_frame_for_role(decoded.frame, .request)!
 		match decoded.frame {
@@ -539,18 +568,6 @@ fn (mut h H3Conn) dispatch_request_stream_frames(stream_id u64, mut result H3Pol
 				h.fail_request_stream(stream_id, H3ErrorCode.id_error.code(), 'push is never authorized by this client', mut result)
 				return
 			}
-			DataFrame {
-				mut state := h.request_streams[stream_id] or { return }
-				state.note_frame_kind(false, true) or {
-					h.fail_request_stream(stream_id, u64(err.code()), err.msg(), mut result)
-					return
-				}
-				result.events << H3Event{
-					kind:      .response_data
-					stream_id: stream_id
-					data:      decoded.frame.data
-				}
-			}
 			HeadersFrame {
 				mut state := h.request_streams[stream_id] or { return }
 				is_trailers := state.phase() == .in_body
@@ -561,10 +578,9 @@ fn (mut h H3Conn) dispatch_request_stream_frames(stream_id u64, mut result H3Pol
 				h.decode_or_queue_headers(stream_id, decoded.frame.encoded_field_section, is_trailers, mut result)!
 			}
 			else {
-				// require_valid_frame_for_role already restricted a
-				// .request-role frame to DataFrame/HeadersFrame/
-				// PushPromiseFrame -- every other H3Frame variant is
-				// unreachable here.
+				// H3RequestStreamReader hands on DATA as data items and
+				// drops unknown frames itself, so only HEADERS and
+				// PUSH_PROMISE reach this match.
 			}
 		}
 	}
@@ -692,7 +708,7 @@ fn (mut h H3Conn) retry_blocked_sections(mut result H3PollResult) ! {
 // finalize_request_stream_if_done checks whether `stream_id`'s receive
 // side has reached a terminal condition (12a's QuicConn.stream_recv_
 // status) AND every consequence of that has actually been drained --
-// every already-arrived frame decoded (H3FrameDecoder.pending_len() == 0)
+// every already-arrived frame handled (at_frame_boundary())
 // and no blocked field section still outstanding for it -- before
 // reporting it done. A reset is always immediately terminal (nothing left
 // to wait for); a FIN is only terminal once nothing is left pending.
@@ -709,7 +725,7 @@ fn (mut h H3Conn) finalize_request_stream_if_done(stream_id u64, mut result H3Po
 		}
 		.fin_received {
 			decoder := h.request_decoders[stream_id] or { return }
-			if decoder.pending_len() > 0 {
+			if !decoder.at_frame_boundary() {
 				return
 			}
 			if h.has_blocked_section_for(stream_id) {

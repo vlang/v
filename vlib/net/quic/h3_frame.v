@@ -456,3 +456,174 @@ pub fn (mut d H3FrameDecoder) next() !H3FrameDecodeResult {
 pub fn (d &H3FrameDecoder) pending_len() int {
 	return d.pending.len
 }
+
+// max_h3_request_headers_frame_payload bounds one HEADERS or PUSH_PROMISE
+// frame on a request stream. Those payloads are QPACK field sections and
+// must be held whole before they can be decoded. It matches HTTP/2's
+// one-megabyte bound on a received header block.
+const max_h3_request_headers_frame_payload = u64(1024 * 1024)
+
+enum H3RequestReaderMode {
+	frame_header
+	data_payload
+	skip_payload
+}
+
+// H3RequestStreamItem is one result of H3RequestStreamReader.next().
+// `is_data` items carry a piece of one DATA frame's payload; `data_start`
+// marks the first piece of each DATA frame, which may be empty. Any other
+// item carries one whole HEADERS or PUSH_PROMISE frame.
+struct H3RequestStreamItem {
+	has_item   bool
+	is_data    bool
+	data_start bool
+	data       []u8
+	frame      H3Frame = H3RawFrame{}
+}
+
+// H3RequestStreamReader reads the frames of one request stream (RFC 9114
+// §4.1). Unlike H3FrameDecoder it never holds a whole DATA frame or an
+// unknown frame: DATA payload is handed on as it arrives, and the payload
+// of an unknown or reserved-for-grease type (§7.2.8, §9) is dropped as it
+// arrives. Only a frame header and one HEADERS or PUSH_PROMISE payload of
+// at most max_h3_request_headers_frame_payload bytes are ever held. A type
+// Table 1 does not allow on a request stream is refused once its frame
+// header (type and length) is read, before any of its payload is held.
+@[heap]
+struct H3RequestStreamReader {
+mut:
+	pending   []u8
+	mode      H3RequestReaderMode
+	remaining u64
+}
+
+fn new_h3_request_stream_reader() &H3RequestStreamReader {
+	return &H3RequestStreamReader{}
+}
+
+// push appends newly read stream bytes.
+fn (mut r H3RequestStreamReader) push(data []u8) {
+	r.pending << data
+}
+
+// pending_len returns how many bytes are held: at most one frame header,
+// or one HEADERS or PUSH_PROMISE frame still arriving.
+fn (r &H3RequestStreamReader) pending_len() int {
+	return r.pending.len
+}
+
+// at_frame_boundary reports whether every byte read so far belongs to a
+// frame that has been fully handled.
+fn (r &H3RequestStreamReader) at_frame_boundary() bool {
+	return r.mode == .frame_header && r.pending.len == 0
+}
+
+// next returns the next item, or one with `has_item: false` when more bytes
+// are needed. A frame type not allowed on a request stream, and a reserved
+// HTTP/2 type, fail with H3_FRAME_UNEXPECTED (a connection error, as in
+// H3Conn.require_valid_frame_for_role). A HEADERS or PUSH_PROMISE frame
+// declared longer than max_h3_request_headers_frame_payload fails with
+// H3_EXCESSIVE_LOAD before its payload is held.
+fn (mut r H3RequestStreamReader) next() !H3RequestStreamItem {
+	for {
+		match r.mode {
+			.skip_payload {
+				n := r.take_len()
+				r.pending.delete_many(0, n)
+				r.remaining -= u64(n)
+				if r.remaining > 0 {
+					return H3RequestStreamItem{}
+				}
+				r.mode = .frame_header
+			}
+			.data_payload {
+				if r.pending.len == 0 {
+					return H3RequestStreamItem{}
+				}
+				return r.take_data(false)
+			}
+			.frame_header {
+				frame_type, type_len := decode_varint(r.pending) or { return H3RequestStreamItem{} }
+				length, length_len := decode_varint(r.pending[type_len..]) or {
+					return H3RequestStreamItem{}
+				}
+				header_len := type_len + length_len
+				if frame_type == h3_frame_data {
+					r.pending.delete_many(0, header_len)
+					r.mode = .data_payload
+					r.remaining = length
+					return r.take_data(true)
+				}
+				if frame_type == h3_frame_headers || frame_type == h3_frame_push_promise {
+					if length > max_h3_request_headers_frame_payload {
+						return error_with_code('h3: frame type 0x${frame_type.hex()} declares ${length} bytes, above the ${max_h3_request_headers_frame_payload}-byte limit', int(H3ErrorCode.excessive_load))
+					}
+					total := header_len + int(length)
+					if r.pending.len < total {
+						return H3RequestStreamItem{}
+					}
+					frame := decode_h3_frame_payload(frame_type, r.pending[header_len..total])!
+					r.pending.delete_many(0, total)
+					return H3RequestStreamItem{
+						has_item: true
+						frame:    frame
+					}
+				}
+				if !h3_frame_type_allowed_on_request_stream(frame_type) {
+					return error_with_code('h3: frame type 0x${frame_type.hex()} is not valid on a request stream', int(H3ErrorCode.frame_unexpected))
+				}
+				r.pending.delete_many(0, header_len)
+				r.mode = .skip_payload
+				r.remaining = length
+			}
+		}
+	}
+	return H3RequestStreamItem{}
+}
+
+// take_len returns how many held bytes belong to the current payload.
+fn (r &H3RequestStreamReader) take_len() int {
+	if r.remaining < u64(r.pending.len) {
+		return int(r.remaining)
+	}
+	return r.pending.len
+}
+
+// take_data hands on the held bytes of the current DATA frame's payload.
+fn (mut r H3RequestStreamReader) take_data(start bool) H3RequestStreamItem {
+	n := r.take_len()
+	chunk := r.pending[..n].clone()
+	r.pending.delete_many(0, n)
+	r.remaining -= u64(n)
+	if r.remaining == 0 {
+		r.mode = .frame_header
+	}
+	return H3RequestStreamItem{
+		has_item:   true
+		is_data:    true
+		data_start: start
+		data:       chunk
+	}
+}
+
+// h3_frame_type_allowed_on_request_stream reports whether a frame of
+// `frame_type`, other than DATA, HEADERS and PUSH_PROMISE, may appear on a
+// request stream. Reserved HTTP/2 types never may (§7.2.8). Every other
+// type is decided by is_h3_frame_valid_on_stream, so Table 1 has one owner.
+fn h3_frame_type_allowed_on_request_stream(frame_type u64) bool {
+	if is_h3_reserved_h2_carryover_frame_type(frame_type) {
+		return false
+	}
+	sample := match frame_type {
+		h3_frame_cancel_push { H3Frame(CancelPushFrame{}) }
+		h3_frame_settings { H3Frame(SettingsFrame{}) }
+		h3_frame_goaway { H3Frame(GoawayFrame{}) }
+		h3_frame_max_push_id { H3Frame(MaxPushIdFrame{}) }
+		else {
+			H3Frame(H3RawFrame{
+				frame_type: frame_type
+			})
+		}
+	}
+	return is_h3_frame_valid_on_stream(sample, .request)
+}
