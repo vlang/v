@@ -21,6 +21,9 @@ fn test_detect_formats() {
 	assert detect('\x7fELF\x02\x01\x01'.bytes()) == .elf
 	assert detect('\xfe\xed\xfa\xcf'.bytes()) == .macho
 	assert detect('\xfe\xed\xfa\xce'.bytes()) == .macho
+	// Little-endian 64-bit and 32-bit Mach-O images.
+	assert detect('\xcf\xfa\xed\xfe'.bytes()) == .macho
+	assert detect('\xce\xfa\xed\xfe'.bytes()) == .macho
 	assert detect('\xca\xfe\xba\xbe\x00\x00\x00\x02'.bytes()) == .macho_fat
 	assert detect('\xca\xfe\xba\xbe\x00\x00\x00\x34'.bytes()) == .java_class
 	assert detect('\x00asm\x01\x00\x00\x00'.bytes()) == .wasm

@@ -114,7 +114,11 @@ pub fn detect(data []u8) Kind {
 	if has_at(data, 0, '\x7fELF'.bytes()) {
 		return .elf
 	}
-	if has_at(data, 0, '\xfe\xed\xfa\xce'.bytes()) || has_at(data, 0, '\xfe\xed\xfa\xcf'.bytes()) {
+	// Thin Mach-O headers exist in both byte orders: big-endian 32/64-bit and
+	// the ordinary little-endian 32/64-bit images written by Apple toolchains.
+	if has_at(data, 0, '\xfe\xed\xfa\xce'.bytes()) || has_at(data, 0, '\xfe\xed\xfa\xcf'.bytes())
+		|| has_at(data, 0, '\xce\xfa\xed\xfe'.bytes())
+		|| has_at(data, 0, '\xcf\xfa\xed\xfe'.bytes()) {
 		return .macho
 	}
 	if has_at(data, 0, '\xca\xfe\xba\xbe'.bytes()) {
