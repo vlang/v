@@ -492,6 +492,8 @@ Sum type construction (`Type(Variant{...})`), `is` checks, `as` casts, and
 match-based smartcasting are all supported. The transformer lowers sum type
 match branches to `is_expr` nodes, enabling smartcast field access through union
 variants in both `if` and `match` blocks.
+Explicit `as` casts within those blocks project from the original sum storage type. A pointer
+variant does not turn a value sum field into a pointer to the sum.
 
 Type checking runs before transform, matching V1 and V2:
 `TypeChecker.collect()` walks the flat AST to extract function signatures,
