@@ -1065,6 +1065,12 @@ For diagnostics-only generic checks, `V_CHECK_LIBRARY_BODIES=all` retains every 
 library instance body. Other values use reachability to omit irrelevant library bodies.
 `V_DIAGNOSTICS_TRACE` appends check tracing to an absolute path on each supported platform.
 
+Concrete generic instances retain diagnostics for incompatible assignments, match values and
+array elements when their operands are known before lowering. Indexing a literal such as
+`[x][0]` keeps the concrete element type for operator checks. Type names used as values,
+untyped empty array declarations and locals initialized with bare `none` are rejected too.
+Contextual empty arrays and option assignments remain valid.
+
 ### Numeric infix differential control
 
 Set `V3_NO_CHECKED_NUMERIC_INFIX=1` to disable the checked numeric infix shortcut during
