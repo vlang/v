@@ -1,20 +1,18 @@
 module atomics
 
-// Documented C fallback for architectures whose inline assembly V's C backend
-// cannot lower. The existing C atomic headers and libatomic linkage are reused;
-// this file does not remove or change any existing C atomic path.
-// amd64, i386, arm64, rv64 and ppc have native primitives in atomics.<arch>.v.
+// Documented C fallback for rv32, whose inline assembly V's C backend cannot
+// lower. The existing C atomic headers and libatomic linkage are reused; this
+// file does not remove or change any existing C atomic path. All other
+// architectures have native primitives in atomics.<arch>.v.
 // All orderings use the C sequentially consistent variants, which is stronger
 // than requested and always semantically valid.
 
-$if !amd64 && !i386 && !arm64 && !rv64 && !ppc {
+$if rv32 {
 	$if windows {
 		#insert "@VEXEROOT/thirdparty/stdatomic/win/atomic.h"
 	} $else {
 		#insert "@VEXEROOT/thirdparty/stdatomic/nix/atomic.h"
-		$if arm32 || rv32 {
-			#flag -latomic
-		}
+		#flag -latomic
 	}
 
 	fn C.atomic_load_u32(voidptr) u32
@@ -55,8 +53,9 @@ $if !amd64 && !i386 && !arm64 && !rv64 && !ppc {
 		mut expected := old
 		return C.atomic_compare_exchange_strong_u64(voidptr(ptr), voidptr(&expected), new)
 	}
-} $else $if ppc {
-	// 32-bit PowerPC has no doubleword reserve form; use the C path for 64-bit.
+} $else $if arm32 || ppc {
+
+	// These 32-bit targets use the C path for 64-bit operations.
 	#insert "@VEXEROOT/thirdparty/stdatomic/nix/atomic.h"
 	#flag -latomic
 

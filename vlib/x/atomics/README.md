@@ -13,13 +13,19 @@ atomic path, or change any existing un-suffixed function.
 | i386 | native inline assembly (existing, MMX for 64-bit) | seq_cst instructions for all orderings |
 | arm64 | native LL/SC (`ldaxr`/`stlxr`) | acquire/release; `dmb ish` for seq_cst |
 | rv64 | native `lr`/`sc` with `.aqrl` | fences per ordering |
-| ppc (32-bit) | native `lwarx`/`stwcx.` for 32-bit; C fallback for 64-bit | full barrier when non-relaxed |
-| arm32, rv32, ppc64, ppc64le, s390x, loongarch64, sparc64 | documented C `stdatomic` fallback (`atomics.fallback.c.v`) | C seq_cst for every ordering |
+| ppc (32-bit) | native `lwarx`/`stwcx.` for 32-bit and C fallback for 64-bit | full barrier when non-relaxed |
+| arm32 | native `ldrex`/`strex` for 32-bit and C fallback for 64-bit | full barrier when non-relaxed |
+| ppc64, ppc64le | native `lwarx`/`ldarx` with `stwcx.`/`stdcx.` | `sync` when non-relaxed |
+| s390x | native `cs`/`csg` | `bcr 15,0` when non-relaxed |
+| loongarch64 | native `ll`/`sc` | `dbar 0` when non-relaxed |
+| sparc64 | native `cas`/`casx` | `membar #Sync` when non-relaxed |
+| rv32 | documented C `stdatomic` fallback (`atomics.fallback.c.v`) | C seq_cst for every ordering |
 | wasm32 | unsupported: neither inline asm nor the fallback is available; using the module fails at compile time | — |
 
-The fallback reuses the existing bundled C atomic headers and `libatomic` linkage; it does not
-remove or alter any existing C atomic path. V's C backend only lowers inline assembly for amd64,
-i386, arm64, riscv64 and ppc, which is why the other targets use the fallback.
+The C fallback (rv32, and the 64-bit primitives on arm32/ppc) reuses the existing bundled C
+atomic headers and `libatomic` linkage; it does not remove or alter any existing C atomic
+path. Native inline assembly for six further targets
+relies on the C-backend lowering added in the companion compiler PR.
 
 ## Types and operations
 
@@ -64,6 +70,7 @@ misalignment; the generic API documents the requirement.
 - `ordering_test.v` covers all seven operations, all eight types and all five orderings.
 - `arm64_test.v`, `rv64_test.v`, `arm32_test.v`, `ppc_test.v`, `ppc64_test.v`, `ppc64le_test.v`,
   `s390x_test.v`, `loongarch64_test.v` and `sparc64_test.v` contain per-architecture smoke tests.
+  All nine now exercise native inline assembly rather than the C fallback.
 - `asm_clobber_test.v` checks all files containing inline assembly.
 - Every supported target was cross-compiled in Linux and the tests were executed under the
   matching QEMU user-mode emulator (amd64 natively). The same suite passes with `-prod`.
