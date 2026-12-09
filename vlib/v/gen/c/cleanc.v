@@ -21392,9 +21392,11 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 	if 'gcboehm' in g.compile_defines {
 		gc_source := $embed_file('@VEXEROOT/vlib/builtin/gc_boehm_helpers.c').to_string()
 		gc_header := $embed_file('@VEXEROOT/vlib/builtin/gc_debugger_linux.h').to_string()
+		atomics_header := $embed_file('@VEXEROOT/vlib/builtin/v_atomics.h').to_string()
 		g.write(gc_source.replace('void* v_', 'static void* v_')
 			.replace('void v_', 'static void v_').replace('int v_', 'static int v_')
-			.replace('#include "gc_debugger_linux.h"', gc_header))
+			.replace('#include "gc_debugger_linux.h"', gc_header)
+			.replace('#include "v_atomics.h"', atomics_header))
 	}
 	g.writeln('#ifndef _WIN32')
 	g.write($embed_file('@VEXEROOT/vlib/v/pthread_helper.h').to_string())
@@ -24750,8 +24752,14 @@ fn (mut g FlatGen) heap_tracking_fallback_decls() {
 	// Weak fallbacks keep ordinary builds linkable. Tracking builds require the
 	// user hooks and must not receive definitions in the same translation unit.
 	if g.object_file_mode {
+		// allocation.c.v inserts track_heap_decls.h, which declares the hooks
+		// with external linkage; a `static` definition after that declaration
+		// is a C error. Without -d track_heap nothing calls the hooks, so only
+		// define them when the declarations are absent.
+		g.writeln('#if !defined(V_TRACK_HEAP_DECLS_H)')
 		g.writeln('static void vheap_alloc(void* p, uint64_t n) { (void)p; (void)n; }')
 		g.writeln('static void vheap_free(void* p) { (void)p; }')
+		g.writeln('#endif')
 	} else {
 		g.writeln('__attribute__((weak)) void vheap_alloc(void* p, uint64_t n) { (void)p; (void)n; }')
 		g.writeln('__attribute__((weak)) void vheap_free(void* p) { (void)p; }')
