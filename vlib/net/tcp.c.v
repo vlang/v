@@ -45,6 +45,8 @@ mut:
 }
 
 // dial_tcp will try to create a new TcpConn to the given address.
+// Connection failures use err_connection_refused, err_connect_timed_out, or
+// err_connect_failed codes; the message retains each native socket error.
 pub fn dial_tcp(oaddress string) !&TcpConn {
 	mut address := oaddress
 	$if windows {
@@ -94,6 +96,8 @@ pub fn dial_tcp(oaddress string) !&TcpConn {
 }
 
 // dial_tcp_with_bind will bind the given local address `laddr` and dial.
+// Connection failures use the same error codes as dial_tcp. Bind errors retain
+// the native socket code.
 pub fn dial_tcp_with_bind(saddr string, laddr string) !&TcpConn {
 	addrs := resolve_addrs_fuzzy(saddr, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${saddr} in dial_tcp_with_bind')
@@ -791,26 +795,23 @@ fn (mut s TcpSocket) connect(a Addr) ! {
 			// determine whether connect() completed successfully (SO_ERROR is zero) or
 			// unsuccessfully (SO_ERROR is one of the usual error codes  listed  here,
 			// ex‐ plaining the reason for the failure).
-			write_result := select(s.handle, .write, connect_timeout)!
-			err := i32(0) // SO_ERROR is a C `int`; i32 storage keeps &err int* and sizeof 4
-			len := sizeof(err)
-			xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, &err, &len)
-			if xyz == 0 && err == 0 {
-				return
+			write_result := select(s.handle, .write, connect_timeout) or {
+				return error_with_code(err.msg(), err_connect_failed.code())
 			}
-			if write_result {
-				if xyz == 0 {
-					wrap_error(err)!
-					return
-				}
-				return
+			if !write_result {
+				return error_with_code(err_connect_timed_out.msg(), err_connect_timed_out.code())
 			}
-			return error_with_code(err_timed_out.msg(), err_timed_out.code())
+			socket_code := i32(0) // SO_ERROR is a C `int`, including with -d net_int64.
+			len := sizeof(socket_code)
+			xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, &socket_code, &len)
+			socket_error(xyz) or { return tcp_connect_error(err) }
+			wrap_error(socket_code) or { return tcp_connect_error(err) }
+			return
 		}
-		wrap_error(ecode)!
+		wrap_error(ecode) or { return tcp_connect_error(err) }
 		return
 	} $else {
 		x := C.connect(s.handle, voidptr(&a), a.len())
-		socket_error(x)!
+		socket_error(x) or { return tcp_connect_error(err) }
 	}
 }

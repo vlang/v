@@ -19,6 +19,25 @@ pub const err_timed_out = error_with_code('net: op timed out', errors_base + 9)
 pub const err_timed_out_code = errors_base + 9
 pub const err_connection_refused = error_with_code('net: connection refused', errors_base + 10)
 
+// tcp_connect_error classifies a failed connect without discarding its native diagnostic.
+fn tcp_connect_error(cause IError) IError {
+	mut code := err_connect_failed.code()
+	$if windows {
+		if cause.code() == int(WsaError.wsaeconnrefused) {
+			code = err_connection_refused.code()
+		} else if cause.code() == int(WsaError.wsaetimedout) {
+			code = err_connect_timed_out.code()
+		}
+	} $else {
+		if cause.code() == C.ECONNREFUSED {
+			code = err_connection_refused.code()
+		} else if cause.code() == C.ETIMEDOUT {
+			code = err_connect_timed_out.code()
+		}
+	}
+	return error_with_code('${cause.msg()}; socket code: ${cause.code()}', code)
+}
+
 pub fn socket_error_message(potential_code int, s string) !int {
 	return socket_error(potential_code) or { return error_with_code('${err.msg()}; ${s}', err.code()) }
 }

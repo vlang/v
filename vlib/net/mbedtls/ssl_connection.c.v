@@ -943,7 +943,8 @@ pub fn (s &SSLConn) peer_addr() !net.Addr {
 	return net.peer_addr_from_socket_handle(s.handle)
 }
 
-// socket_read_into_ptr reads `len` bytes into `buf`
+// socket_read_into_ptr reads `len` bytes into `buf`.
+// A read timeout or expired deadline returns net.err_timed_out_code.
 pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 	mut res := 0
 	$if trace_ssl ? {
@@ -965,8 +966,8 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 		if deadline.unix() != 0 {
 			remaining := deadline - time.now()
 			if remaining <= 0 {
-				return error_with_code('net.mbedtls SSLConn.socket_read_into_ptr, read deadline exceeded',
-					C.MBEDTLS_ERR_SSL_TIMEOUT)
+				return error_with_code('net.mbedtls SSLConn.socket_read_into_ptr, read deadline exceeded (TLS code ${int(C.MBEDTLS_ERR_SSL_TIMEOUT)})',
+					net.err_timed_out_code)
 			}
 			C.mbedtls_ssl_conf_read_timeout(&s.conf, ssl_read_timeout_ms(remaining))
 		} else {
@@ -1013,8 +1014,8 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 					$if trace_ssl ? {
 						eprintln('${@METHOD} ---> res: C.MBEDTLS_ERR_SSL_TIMEOUT')
 					}
-					return error_with_code('net.mbedtls SSLConn.socket_read_into_ptr, did not receive any data within ${s.read_timeout.milliseconds()}ms. Use conn.set_read_timeout(...) to increase the timeout',
-						res)
+					return error_with_code('net.mbedtls SSLConn.socket_read_into_ptr, did not receive any data within ${s.read_timeout.milliseconds()}ms (TLS code ${res}). Use conn.set_read_timeout(...) to increase the timeout',
+						net.err_timed_out_code)
 				}
 				else {
 					$if trace_ssl ? {

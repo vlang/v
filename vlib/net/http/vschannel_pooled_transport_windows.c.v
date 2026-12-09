@@ -290,7 +290,7 @@ fn (mut t Transport) vschannel_fresh_round_trip(req &Request, key string, raw st
 		// retry loop. (A dial/handshake failure above propagates before this
 		// and stays retryable, since no request byte was sent.)
 		if !transport_is_idempotent(method) {
-			return error_with_code(err.msg(), transport_err_unsafe_retry)
+			return TransportUnsafeRetryError{ cause: err }
 		}
 		return err
 	}
