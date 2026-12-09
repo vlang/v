@@ -44,6 +44,49 @@ fn test_a_build_without_c_debug_names_no_directory_and_leaves_none() {
 	assert os.ls(root)!.filter(it.contains('.v3cc.')).len == 0
 }
 
+// A program that `-cg run` builds only to run it is removed once it has run, and the build
+// removes its C sources when it is done: it keeps nothing, so it names no directory. So does
+// the build of a test file. With the output of a program named, the program stays, and so do
+// its sources and the line that says where they are.
+fn test_a_c_debug_run_that_removes_its_program_names_no_directory() {
+	root := os.join_path(os.vtmp_dir(), 'c_debug_dir_run_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'fn main() { println("ran here") }')!
+	removed := os.exec([@VEXE, '-cg', '-gc', 'none', '-nocache', 'run', source])
+	assert removed.exit_code == 0, removed.output
+	assert removed.output.contains('ran here'), removed.output
+	assert !removed.output.contains('-cg keeps'), removed.output
+	assert !removed.output.contains('.v3cc.'), removed.output
+	left := os.ls(root)!
+	assert left.filter(it.contains('.v3cc.')).len == 0, 'a -cg run left ${left}'
+	assert left.filter(it.starts_with('main') && it != 'main.v').len == 0, 'a -cg run left ${left}'
+	// The program of a test file is removed in the same way.
+	test_source := os.join_path(root, 'it_test.v')
+	os.write_file(test_source, 'fn test_it() {\n\tassert 1 + 1 == 2\n}\n')!
+	tested := os.exec([@VEXE, '-cg', '-gc', 'none', '-nocache', test_source])
+	assert tested.exit_code == 0, tested.output
+	assert !tested.output.contains('-cg keeps'), tested.output
+	after_test := os.ls(root)!
+	assert after_test.filter(it.contains('.v3cc.')).len == 0, 'a -cg build of a test file left ${after_test}'
+	mut executable := os.join_path(root, 'program')
+	$if windows {
+		executable += '.exe'
+	}
+	kept := os.exec([@VEXE, '-cg', '-gc', 'none', '-nocache', '-o', executable, 'run', source])
+	assert kept.exit_code == 0, kept.output
+	assert kept.output.contains('ran here'), kept.output
+	assert os.exists(executable), 'the named output of a -cg run is gone:\n${kept.output}'
+	dir := '.${os.base(executable)}.v3cc.cg'
+	assert os.exists(os.join_path(root, dir, 'src.c')), 'no C sources in ${dir} after a -cg run with the output named:\n${kept.output}'
+	assert kept.output.count(dir) == 1, 'the build output names ${dir} ${kept.output.count(dir)} times:\n${kept.output}'
+	// The line is said when the executable is in place, so before the program runs.
+	said := kept.output.index('-cg keeps') or { -1 }
+	ran := kept.output.last_index('ran here') or { -1 }
+	assert said >= 0 && said < ran, kept.output
+}
+
 // A `-cg` rebuild that could not give the sources back is not started. Here the name the
 // directory would be set aside under is taken by a file, so the directory cannot be moved: the
 // build ends with an error that names both, and neither the sources nor the executable in
@@ -142,10 +185,20 @@ fn test_a_rebuild_that_fails_a_generic_instance_check_keeps_the_sources_too() {
 	first_executable := os.read_bytes(executable)!
 	// `is_set[int]` returns an int as a bool: its instance is refused.
 	os.write_file(source, 'fn is_set[T](x T) bool {\n\treturn x\n}\n\nfn main() {\n\tprintln(is_set(1))\n}\n')!
+	// That this build takes its directory before it ends for the instance is seen with the name
+	// the directory is set aside under taken by a file: the build is then refused for its
+	// directory, and not ended for the instance.
+	in_the_way := os.join_path(root, first_dirs[0] + '.prev')
+	os.write_file(in_the_way, 'in the way')!
+	refused := os.exec([@VEXE, '-cg', '-gc', 'none', '-nocache', '-o', executable, source])
+	assert refused.exit_code == 1, refused.output
+	assert refused.output.contains('did not start this build'), 'the build ended for the instance before it took its directory:\n${refused.output}'
+	os.rm(in_the_way)!
 	failed := os.exec([@VEXE, '-cg', '-gc', 'none', '-nocache', '-o', executable, source])
 	assert failed.exit_code != 0, 'the build of a generic instance that does not check succeeded:\n${failed.output}'
-	// the build got as far as its new directory: it said where it keeps the C sources
-	assert failed.output.contains(first_dirs[0]), failed.output
+	assert !failed.output.contains('did not start this build'), failed.output
+	// a build that failed kept nothing of its own, and does not say that it keeps
+	assert !failed.output.contains('-cg keeps'), failed.output
 	assert os.read_bytes(executable)! == first_executable, 'a failed build changed the executable'
 	after_failure := os.ls(root)!.filter(it.starts_with(dir_prefix))
 	assert after_failure == first_dirs, 'after the failed build: ${after_failure}'
