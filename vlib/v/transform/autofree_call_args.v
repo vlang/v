@@ -109,7 +109,21 @@ fn (t &Transformer) autofree_call_arg_is_fresh(id flat.NodeId) bool {
 		}
 		if node.kind == .call && t.tc.resolved_call_name(source) == none
 			&& int(source) !in t.generic_call_spec_cache {
-			return false
+			// Array removals are compiler intrinsics, so they have no named callee
+			// summary. Their typed receiver and the ownership check below establish
+			// that the removed element is an independent owner.
+			if node.children_count != 1 {
+				return false
+			}
+			callee := t.a.child_node(node, 0)
+			if callee.kind != .selector || callee.children_count != 1
+				|| callee.value !in ['pop', 'pop_left'] {
+				return false
+			}
+			receiver_type := types.unwrap_pointer(t.tc.resolve_type(t.a.child(callee, 0)))
+			if receiver_type !is types.Array {
+				return false
+			}
 		}
 		break
 	}
