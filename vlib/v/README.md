@@ -135,6 +135,9 @@ aliases. Each spread contributes the array's elements to the variadic argument l
 Generic function bodies retain nominal alias types after unsafe expressions, array indexing,
 and map iteration, so methods declared on the alias remain available.
 
+Match expressions retain the concrete return type of inferred generic calls in their arms,
+including imported struct values. Arm order does not change the result's storage type.
+
 Inside `$for variant in T.variants`, a variant guard combined with `&&` retains its narrowed
 type for inferred generic calls in the then branch, including mutable sum type aliases.
 The checker preserves concrete variant types in locals derived from guarded payloads.
