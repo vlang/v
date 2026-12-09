@@ -84,6 +84,7 @@ pub:
 mut:
 	enabled      []string // the flags set on the command line
 	script_flags []string // the ids declared with `Context.flag`
+	removes      []string // files the flow deletes, so a dry run can plan them
 }
 
 // flag reports whether `--id` was given. Reading a flag declared neither by the
@@ -188,10 +189,11 @@ fn (mut c Context) resolve_auto_flows() {
 		match kind {
 			.clean {
 				c.add_flow(
-					id:    'clean'
-					help:  'delete the targets'
-					check: .none
-					flow:  fn [targets] (_ Flow) ! {
+					id:      'clean'
+					help:    'delete the targets'
+					check:   .none
+					removes: targets
+					flow:    fn [targets] (_ Flow) ! {
 						for target in targets {
 							remove(target)!
 						}
@@ -759,7 +761,8 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	// checked here and not earlier: a required pre hook or a dependency may
 	// have just removed or rebuilt the outputs
 	digest := if f.check == .hash { c.digest(f) } else { '' }
-	skip := !os.exists(dirty_path(f)) && !dep_inputs(f).any(pass.plans_input(it)) && match f.check {
+	skip := !os.exists(dirty_path(f)) && !dep_inputs(f).any(pass.plans_input(it))
+		&& !f.gives.any(pass.plans_input(it)) && match f.check {
 		.mtime { !f.flags.any(it.id in c.enabled) && is_up_to_date(f) }
 		.hash { is_unchanged(f, digest) }
 		.none { false }
@@ -782,6 +785,8 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 		println('>> ${f.display_name()} (would run)')
 		pass.ran++
 		pass.planned << f.gives.clone()
+		// a flow that deletes its outputs must invalidate them for consumers too
+		pass.planned << f.removes.clone()
 		return f.post.map(it.id)
 	}
 	println('>> ${f.display_name()}')

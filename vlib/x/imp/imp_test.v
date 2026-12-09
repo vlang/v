@@ -319,6 +319,26 @@ fn test_dry_run_does_not_skip_planned_consumer() {
 	assert !os.exists('.imp')
 }
 
+// test_dry_run_plans_auto_clean_removals checks that a dry run of the clean
+// flow records the targets it would delete, so a following flow cannot skip
+// outputs that the real run would remove.
+fn test_dry_run_plans_auto_clean_removals() {
+	sandbox('dry_clean')
+	os.write_file('src', '')!
+	os.write_file('out', '')!
+	set_mtime('src', -100)
+	set_mtime('out', 0)
+	mut c := new()
+	c.add_target('out')
+	c.add_auto_flow(.clean)
+	c.add_flow(id: 'build', takes: ['src'], gives: ['out'], flow: record)
+	c.resolve_auto_flows()
+	c.execute(['--dry-run', 'clean', 'build'])!
+	assert c.ran == 2 && c.skipped == 0 && c.failed == 0
+	assert os.exists('out')
+	assert !os.exists('log')
+}
+
 // test_verbose_and_summary_reports_counts checks that -v and -n add a summary
 // and that skipped flows are counted separately from those that ran.
 fn test_verbose_and_summary_reports_counts() {
