@@ -921,6 +921,7 @@ mut:
 	parallel_support_ready         bool
 	parallel_string_literal_defs   string
 	parallel_string_literal_count  int
+	parallel_str_lit_offsets       []int
 	parallel_embed_blobs           string
 	parallel_embed_blobs_ready     bool
 	test_files                     map[string]bool
@@ -952,6 +953,7 @@ mut:
 	tcc_program_unit               bool
 	native_function_aliases        map[string]string
 	no_builtin                     bool
+	keep_unused_constants          bool
 	suppress_main                  bool
 	coverage_dir                   string
 	coverage_build_options         string
@@ -966,6 +968,7 @@ mut:
 	incremental_fn_names           map[string]bool
 	str_lits                       []string
 	str_lit_ids                    map[string]int
+	str_lit_used                   []u64 // private emission demand, independent of preseeded IDs
 	str_lits_shared                bool
 	str_lit_chunk_indexes          []int // body chunk of each literal past str_lits_base_len
 	// Worker snapshots inherit this immutable prefix from their parent generator.
@@ -4227,6 +4230,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.parallel_support_ready = false
 	g.parallel_string_literal_defs = ''
 	g.parallel_string_literal_count = 0
+	g.parallel_str_lit_offsets = []int{}
 	g.parallel_embed_blobs = ''
 	g.parallel_embed_blobs_ready = false
 	g.coverage_files.clear()
@@ -4235,6 +4239,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.profile_fn_active = false
 	g.profile_fn_restore_enabled = false
 	g.str_lits = []string{}
+	g.str_lit_used = []u64{}
 	g.str_lits_shared = false
 	g.str_lits_base_len = 0
 	g.defers = []flat.NodeId{}
@@ -4897,7 +4902,9 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 			g.enum_str_defs()
 		}
 	}
+	const_arrays_start := g.sb.len
 	g.sb.write_string(const_code)
+	const_arrays_end := g.sb.len
 	// The final builder now owns a copy of the const code.
 	unsafe { const_code.free() }
 	if g.cache_split {
@@ -4928,6 +4935,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 			g.interface_method_stubs()
 		}
 	}
+	g.prune_unused_const_arrays(const_arrays_start, const_arrays_end, fn_code)
 	g.timing_profile('  [ttime] cg postamble       ${f64(cgsw.elapsed().microseconds()) / 1000.0:7.2f} ms (sb: ${g.sb.len})')
 	cgsw.restart()
 	// A split C build still streams: it needs the unit markers between the function
@@ -13672,7 +13680,7 @@ fn (mut g FlatGen) preseed_struct_default_string_literals() {
 				node := g.a.nodes[idx]
 				// Synthesized nodes are numbered later, in sorted order.
 				if node.kind == .string_literal && !node.is_embed_payload() && idx < parsed_end {
-					g.intern_string(node.value)
+					g.reserve_string(node.value)
 				}
 				for child_idx := node.children_count - 1; child_idx >= 0; child_idx-- {
 					stack << g.a.child(&node, child_idx)
@@ -24657,6 +24665,8 @@ fn (mut g FlatGen) builtin_allocation_size_c_type(name string, index int) string
 }
 
 fn (mut g FlatGen) builtin_abi_decls() {
+	// Unchecked scalar stores also work with the minimal Array ABI under -no-builtin.
+	g.scalar_array_helpers()
 	if !g.has_builtins {
 		return
 	}

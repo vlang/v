@@ -460,20 +460,32 @@ fn (mut g FlatGen) string_literals_from(start int) {
 		mut literals := g.str_lits[start..].clone()
 		literals.sort()
 		for s in literals {
-			g.write_string_literal_def(g.str_lit_ids[s], s)
+			id := g.str_lit_ids[s]
+			if g.string_literal_used(id) {
+				g.write_string_literal_def(id, s)
+			}
 		}
 	} else {
 		mut first := start
 		if start == 0 && g.parallel_string_literal_count > 0 {
-			// The declaration task already emitted the literals that were numbered
-			// before it finished; the table only grows after that.
-			g.sb.write_string(g.parallel_string_literal_defs)
+			// The declaration task escaped this prefix before body demand was known.
+			// Keep its stable IDs, but publish only entries used by emitted code.
+			for i in 0 .. g.parallel_string_literal_count {
+				if g.string_literal_used(i) {
+					begin := g.parallel_str_lit_offsets[i]
+					end := g.parallel_str_lit_offsets[i + 1]
+					g.sb.write_string(g.parallel_string_literal_defs[begin..end])
+				}
+			}
 			unsafe { g.parallel_string_literal_defs.free() }
 			g.parallel_string_literal_defs = ''
 			first = g.parallel_string_literal_count
+			g.parallel_str_lit_offsets = []int{}
 		}
 		for i := first; i < g.str_lits.len; i++ {
-			g.write_string_literal_def(i, g.str_lits[i])
+			if g.string_literal_used(i) {
+				g.write_string_literal_def(i, g.str_lits[i])
+			}
 		}
 	}
 	if use_declaration_macro {
@@ -550,8 +562,15 @@ fn (mut g FlatGen) write_string_literal_def(id int, s string) {
 	g.writeln(', 1};')
 }
 
-// intern_string supports intern string handling for FlatGen.
+// intern_string reserves a stable ID and marks the literal as needed by emitted C.
 fn (mut g FlatGen) intern_string(value string) int {
+	id := g.reserve_string(value)
+	g.mark_string_literal_used(id)
+	return id
+}
+
+// reserve_string numbers a literal without making unused source bodies emit data.
+fn (mut g FlatGen) reserve_string(value string) int {
 	s := if g.strip_batch_file_suffixes { strip_batch_file_suffixes(value) } else { value }
 	if id := g.str_lit_ids[s] {
 		return id
@@ -565,6 +584,36 @@ fn (mut g FlatGen) intern_string(value string) int {
 	g.str_lits << s
 	g.str_lit_ids[s] = id
 	return id
+}
+
+fn (mut g FlatGen) mark_string_literal_used(id int) {
+	word := id >> 6
+	for g.str_lit_used.len <= word {
+		g.str_lit_used << u64(0)
+	}
+	g.str_lit_used[word] |= u64(1) << (id & 63)
+}
+
+fn (g &FlatGen) string_literal_used(id int) bool {
+	word := id >> 6
+	return word < g.str_lit_used.len && g.str_lit_used[word] & (u64(1) << (id & 63)) != 0
+}
+
+// merge_string_literal_usage unions private worker demand after its IDs are reconciled.
+fn (mut g FlatGen) merge_string_literal_usage(w &FlatGen, common_len int, remap map[int]int) {
+	common_words := int_min(common_len >> 6, w.str_lit_used.len)
+	for g.str_lit_used.len < common_words {
+		g.str_lit_used << u64(0)
+	}
+	for i in 0 .. common_words {
+		g.str_lit_used[i] |= w.str_lit_used[i]
+	}
+	used_end := int_min(w.str_lits.len, w.str_lit_used.len * 64)
+	for id in common_words * 64 .. used_end {
+		if w.string_literal_used(id) {
+			g.mark_string_literal_used(remap[id] or { id })
+		}
+	}
 }
 
 // fixed_float_buffer_helper preserves v3_f64_fixed's shortest-decimal rounding without
