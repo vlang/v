@@ -25578,6 +25578,8 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 	if result := t.lower_immediate_string_slice_write(id, node) {
 		return result
 	}
+	autofree_arg_types := t.autofree_call_cleanup_types(id, node)
+	mut autofree_arg_drops := []flat.NodeId{}
 	// Materialize value `match`/`if` method receivers and arguments before builtin/method
 	// dispatch, so builtin lowerings (e.g. `(match ...).clone()` -> make_array_clone_call, or
 	// `values.index(match ...)` -> lower_array_index_expr, which lower the receiver/needle with
@@ -25659,7 +25661,8 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 			// V evaluates call operands left to right; C leaves their order unspecified
 			// (x86 TinyCC evaluates them right to left). An operand that writes storage
 			// is ordered like a hoisted branch: earlier operands are read first.
-			if t.operand_hoists_value_branch(arg_id) || t.operand_writes_storage(arg_id) {
+			if (i < autofree_arg_types.len && autofree_arg_types[i] != 0)
+				|| t.operand_hoists_value_branch(arg_id) || t.operand_writes_storage(arg_id) {
 				last_branch = i
 			}
 		}
@@ -25765,7 +25768,9 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 			for i in 1 .. node.children_count {
 				arg_id := t.a.child(&node, i)
 				arg := t.a.nodes[int(arg_id)]
-				na := if arg.kind == .field_init {
+				na := if i < autofree_arg_types.len && autofree_arg_types[i] != 0 {
+					t.materialize_autofree_call_arg(t.transform_expr(arg_id), autofree_arg_types[i], mut autofree_arg_drops)
+				} else if arg.kind == .field_init {
 					// Trailing params-struct fields are still individual call children here.
 					// Leave their internal ordering to transform_struct_fields after
 					// transform_call_args groups them into the final struct argument.
@@ -25831,7 +25836,8 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 						t.set_generated_resolved_call(new_call_id, resolved)
 					}
 				}
-				return t.transform_call_expr(new_call_id, t.a.nodes[int(new_call_id)])
+				result := t.transform_call_expr(new_call_id, t.a.nodes[int(new_call_id)])
+				return t.finish_autofree_call_args(result, t.node_type(result), autofree_arg_drops)
 			}
 		}
 	}
