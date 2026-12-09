@@ -8121,6 +8121,14 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		return
 	}
 	method_receiver := unalias_and_unwrap_pointer_type(base_type)
+	if method_receiver is Map && unwrap_all_pointers(base_type) !is Alias
+		&& !tc.ident_is_call_callee_or_generic_base(id) {
+		method_name := 'map.${node.value}'
+		if tc.private_declaration(method_name) != none {
+			tc.record_error_at(.unknown_fn, 'method `${method_name}` is private', id,
+				tc.node_value_diagnostic_pos(id))
+		}
+	}
 	if method_receiver is Struct && flat.source_type_syntax(method_receiver.source_type_id()).unqualified() in [
 		checker_tail_source_struct,
 		checker_source_union,

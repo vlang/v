@@ -2113,6 +2113,8 @@ println(buf.bytestr()) // => hel
 Methods and references on map iteration values address the stored element, including nested maps.
 Postfix updates to a mutable map value field, such as `m[key].level++`, update the stored
 entry and insert a zero value first when the key is absent. The key is evaluated once.
+Internal map methods, such as `get`, are private and cannot be passed as function values.
+Use indexing (`m[key]`) and the public map operations to access entries.
 
 ```v
 mut m := map[string]int{} // a map with `string` keys and `int` values
