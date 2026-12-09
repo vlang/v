@@ -464,9 +464,11 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 
 fn run_recover_test(args []string) os.Result {
 	// The generated fixtures have their own file and function names.
+	// The directory probe needs both intentionally failing tests to run.
 	return cmdexec.run_in_merged_with_env(args[0], args[1..], '', {
-		'VTEST_ONLY':    ''
-		'VTEST_ONLY_FN': ''
+		'VTEST_ONLY':      ''
+		'VTEST_ONLY_FN':   ''
+		'VTEST_FAIL_FAST': ''
 	})
 }
 

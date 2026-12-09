@@ -198,9 +198,11 @@ fn test_test_import_group_reads_the_imports_of_the_program() {
 		'module main\n\nimport v.gen.c as cgen\nfn test_a() {}\n':              'compiler'
 		'// a comment\nimport net.http\nimport v.parser\nfn test_a() {}\n':     'compiler'
 		'import net.http { Request }\nfn test_a() {}\n':                        'network'
+		'import x.sessions.storage as store\nfn test_a() {}\n':                 'network'
 		'#flag -lm\n@[has_globals]\nmodule main\nimport veb\nfn test_a() {}\n': 'network'
 		'import os\nimport v.cmdexec\nimport v.tempname\nfn test_a() {}\n':     ''
 		'import netlib\nimport v.genx\nfn test_a() {}\n':                       ''
+		'import x.sessionsx\nimport v.g\nfn test_a() {}\n':                     ''
 		'fn test_a() {}\n':                                                     ''
 		'':                                                                     ''
 		// A program that the test compiles.

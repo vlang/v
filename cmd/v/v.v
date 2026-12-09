@@ -367,8 +367,15 @@ fn launch_ownership_compiler(args []string) {
 }
 
 // optional_compiler_build_args carries the launcher's own build mode into a delegated compiler.
+// A CI job (`github_job` is set) starts with an empty tool cache, and a test there may run
+// for only 300 s. A single-unit -prod build of the compiler takes longer than that, and a
+// killed build is not cached, so every later test would start it again. CI jobs therefore
+// build the helper without -prod, except the MemorySanitizer job, which keeps its recipe.
 fn optional_compiler_build_args(base_args []string, github_job string) []string {
 	$if prod {
+		if github_job != '' && github_job != 'sanitize-memory-clang' {
+			return base_args
+		}
 		mut args := base_args.clone()
 		args << '-prod'
 		if github_job == 'sanitize-memory-clang' {

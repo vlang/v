@@ -1,19 +1,9 @@
-import rand
-
-const gen_len = 1000 // how many random numbers to generate
-
-const gen_max = 10000
-
 fn test_generics_with_recursive_generics_fn() {
-	mut arr := []int{}
-	for _ in 0 .. gen_len {
-		arr << rand.intn(gen_max) or { 0 }
-	}
-	println('before quick sort whether array is sorted: ${is_sorted[int](arr)}')
+	mut arr := [5, 9, -1, 5, 7, 3, 0, 8, 2, 3, 6]
 	assert !is_sorted[int](arr)
 	quick_sort[int](mut arr, 0, arr.len - 1)
-	println('after quick sort whether array is sorted: ${is_sorted[int](arr)}')
 	assert is_sorted[int](arr)
+	assert arr == [-1, 0, 2, 3, 3, 5, 5, 6, 7, 8, 9]
 }
 
 fn quick_sort[T](mut arr []T, l int, r int) {

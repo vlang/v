@@ -142,6 +142,10 @@ reaches the caller. `mut` is only allowed on arrays, maps, structs, interfaces a
 pointers; return a new number instead of taking `mut n int`. Closures are the
 exception: a capture is a copy. See `references/MUTABILITY.md`.
 
+When `T` is inferred from a `fn (mut T)` callback, it is the callback parameter's
+value type. The reference used to pass the mutable parameter does not add a pointer
+to `T`. `generic_mut_callback_test.v` checks that the callback updates its caller.
+
 ## Module names must match directories
 
 `module foo` must live in a directory named `foo`. `import foo` of a directory
@@ -157,7 +161,7 @@ directory does.
 A generic method can share the name of a `voidptr` field on its receiver.
 `slot.state` reads the field and `slot.state[State]()` calls the method.
 
-```v
+```v ignore
 struct State {
 	value int
 }

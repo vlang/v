@@ -2,23 +2,21 @@
 
 module main
 
-import json2
+import v.tests.testdata.generic_method_values
 
 struct Definition {
-	version u8
+	s1 string = 'fixture'
 }
 
 struct Logic {
-	run fn () i8 @[required]
+	run fn () string @[required]
 }
 
 fn test_main() {
 	logic := Logic{
-		run: fn () i8 {
-			json2.encode(Definition{}, prettify: true, escape_unicode: true)
-			return 0
+		run: fn () string {
+			return generic_method_values.field_text(Definition{}, quote: true)
 		}
 	}
-	logic.run()
-	assert true
+	assert logic.run() == '"fixture"'
 }

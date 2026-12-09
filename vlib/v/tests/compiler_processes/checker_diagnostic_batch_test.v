@@ -74,7 +74,8 @@ fn matches_checker_diagnostic(line ReportedCheckerDiagnostic, expected CheckerDi
 }
 
 fn run_checker_fixture(args []string) os.Result {
-	mut command := [@VEXE]
+	// These probes check errors, so omit notices from the generated fixtures.
+	mut command := [@VEXE, '-n']
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 			// The Ubuntu shard uses glibc for these compiler probes.
@@ -593,7 +594,7 @@ fn test_explicit_pointer_patterns_accept_dereferenced_value_returns() ! {
 	append_pointer_return_functions(mut accepted_lines, valid)
 	accepted_lines << 'fn main() {}'
 	os.write_file(path, accepted_lines.join('\n') + '\n')!
-	accepted := run_checker_fixture(['-message-limit', '1000', '-check', path])
+	accepted := run_checker_fixture(['-no-builtin', '-message-limit', '1000', '-check', path])
 	assert accepted.exit_code == 0, accepted.output
 }
 
@@ -677,7 +678,8 @@ fn test_translated_assert_rules_preserve_invalid_condition_checks() ! {
 	mut batch := CheckerDiagnosticBatch{ root: root }
 	add_translated_assert_rejections(mut batch)!
 	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() { check_translated_asserts() }\n')!
-	result := run_checker_fixture(['-no-retry-compilation', '-no-parallel', '-check', root])
+	result := run_checker_fixture(['-no-builtin', '-no-retry-compilation', '-no-parallel', '-check',
+		root])
 	assert result.exit_code != 0, result.output
 	batch.check_output(result.output)
 }

@@ -575,7 +575,9 @@ jobs:
         with:
           symlink: false
       - name: Build V with -fsanitize=${{ matrix.sanitizer }}
-        run: GITHUB_JOB=sanitize-${{ matrix.name }} ./v -prod -cflags -fsanitize=${{ matrix.sanitizer }} -o v2 cmd/v
+        # Include FastC like `v -prod self` does. Without it, every FastC test makes this -prod
+        # compiler build its full optional compiler with -prod, which takes longer than a test may.
+        run: GITHUB_JOB=sanitize-${{ matrix.name }} ./v -prod -compile-backend fastc -cflags -fsanitize=${{ matrix.sanitizer }} -o v2 cmd/v
       - name: Stage the instrumented compiler
         run: |
           test "$(git rev-parse 'HEAD^{commit}')" = "$GITHUB_SHA"

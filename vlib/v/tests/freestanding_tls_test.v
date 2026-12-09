@@ -35,17 +35,31 @@ fn test_linux_freestanding_tls_initialization_clone_and_invalid_images() ! {
 		source := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'freestanding_tls', 'main.v')
 		base := [@VEXE, '-freestanding', '-ldflags', '-static', '-gc', 'none', '-enable-globals',
 			'-d', 'vlibc']
+		msan_job := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
+		// Exercise the TLS offset with production optimization in the MSan shard.
+		roles := if msan_job { ['default', 'offset'] } else { ['default', 'offset', 'prod'] }
 		mut original := []u8{}
 		mut tls := -1
-		for role in ['default', 'offset', 'prod'] {
+		for role in roles {
 			program := os.join_path(work, role)
 			mut command := base.clone()
-			if role == 'prod' { command << '-prod' }
+			if role == 'prod' || (msan_job && role == 'offset') { command << '-prod' }
 			if role == 'offset' {
+				linker := $if arm64 {
+					// AArch64 GNU ld assumes PT_TLS starts at an aligned address.
+					// LLD applies the first-byte offset to its TLS relocations.
+					os.find_abs_path_of_executable('ld.lld') or {
+						eprintln('The AArch64 TLS offset fixture requires ld.lld')
+						continue
+					}
+					'-fuse-ld=lld '
+				} $else {
+					''
+				}
 				script := os.join_path(os.dir(source), 'offset.ld')
 				// This fixture places TLS among readonly sections deliberately;
 				// suppress the linker's unrelated default RELRO grouping.
-				command << ['-ldflags', '-Wl,-T,${script} -Wl,-z,norelro']
+				command << ['-ldflags', '${linker}-Wl,-T,${script} -Wl,-z,norelro']
 			}
 			command << ['-o', program, source]
 			compiled := os.exec(command)

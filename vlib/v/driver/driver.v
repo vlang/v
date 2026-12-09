@@ -887,8 +887,8 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
 	ensure_native_object_cache_dir(cache_dir)!
 	can_use_plan := v3_native_compiler_cacheable_in_root(c_compiler, stats.vroot)
-		&& !v3_c_link_plan_has_overrides(flags)
-		&& !v3_c_link_plan_has_overrides(environment_c_flags)
+		&& !v3_c_link_plan_has_overrides(flags, false)
+		&& !v3_c_link_plan_has_overrides(environment_c_flags, true)
 	mut plan_path := if can_use_plan {
 		c_link_plan_path(cache_dir, flags, &object_flag_plan, c99, no_std, pic_flag,
 			target_args, target, c_compiler, use_platform_non_c_compiler, mut stats)
@@ -1047,22 +1047,35 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	return c_source_language_flags(prepared)
 }
 
-fn v3_c_link_plan_has_overrides(flags []string) bool {
+// v3_c_link_plan_has_overrides reports an option that the plan cannot see through, or a
+// language, other than C, that can select a second compiler for a helper object.
+// The environment flags reach every helper, so any language they select counts. A language
+// of the link flags counts only at a native input that the plan builds: the `-x objective-c
+// -x none` of a macOS main unit selects nothing for them.
+fn v3_c_link_plan_has_overrides(flags []string, reaches_every_helper bool) bool {
+	mut language := ''
 	mut i := 0
 	for i < flags.len {
 		flag := flags[i].trim_space()
-		language := c_joined_source_language(flag)
-		// C mode and resetting to the extension cannot select a second compiler
-		// that would not already be found by the native input check.
-		if flag == '-x' {
-			if i + 1 >= flags.len || flags[i + 1].trim_space() !in ['c', 'none'] {
+		joined_language := c_joined_source_language(flag)
+		if flag == '-x' || joined_language != '' {
+			if flag == '-x' && i + 1 >= flags.len {
 				return true
 			}
-			i += 2
+			language = if flag == '-x' { flags[i + 1].trim_space() } else { joined_language }
+			// C mode and resetting to the extension cannot select a second compiler
+			// that would not already be found by the native input check.
+			if reaches_every_helper && language !in ['c', 'none'] {
+				return true
+			}
+			i += if flag == '-x' { 2 } else { 1 }
 			continue
 		}
-		if (language != '' && language !in ['c', 'none'])
-			|| v3_native_compiler_option_is_opaque(flag, false) {
+		if v3_native_compiler_option_is_opaque(flag, false) {
+			return true
+		}
+		if language !in ['', 'c', 'none'] && !flag.starts_with('-')
+			&& (c_flag_is_object_file(flag) || flag.ends_with('.mm')) {
 			return true
 		}
 		i += if c_flag_consumes_next_operand(flag) { 2 } else { 1 }
@@ -1085,10 +1098,12 @@ fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagP
 	return os.join_path(cache_dir, 'link_${hash.hex()}.manifest')
 }
 
+const c_link_plan_manifest_format = 'format=v3-c-link-plan-v9'
+
 fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 	content := os.read_file(plan_path) or { return none }
 	lines := content.split_into_lines()
-	if lines.len < 5 || lines[0] != 'format=v3-c-link-plan-v8' {
+	if lines.len < 5 || lines[0] != c_link_plan_manifest_format {
 		return none
 	}
 	mut plan := CLinkPlan{}
@@ -1316,9 +1331,9 @@ fn c_link_plan_directory_identity(metadata string) string {
 	return if metadata == '' { '' } else { metadata.all_after(':') }
 }
 
-// Record an absence only when the directory path remained stable throughout
-// the probes. lstat rules out dangling symlinks whose targets can appear
-// without changing the directory that contains the link.
+// Certify a directory only when its timestamps were settled before the probes
+// and its identity stayed unchanged. lstat rules out dangling symlinks whose
+// targets can appear without changing the directory that contains the link.
 fn c_link_plan_missing_directory_signatures(missing []string) map[string]string {
 	$if windows {
 		return map[string]string{}
@@ -1330,9 +1345,13 @@ fn c_link_plan_missing_directory_signatures(missing []string) map[string]string 
 			}
 		}
 		started := time.utc()
-		mut proven := []string{}
+		mut before := map[string]string{}
 		for dir, paths in groups {
 			if paths.len < 8 || !os.is_dir(dir) {
+				continue
+			}
+			identity := modulecache.settled_file_metadata(dir)
+			if identity == '' {
 				continue
 			}
 			mut absent := true
@@ -1348,16 +1367,24 @@ fn c_link_plan_missing_directory_signatures(missing []string) map[string]string 
 				break
 			}
 			if absent {
-				proven << dir
+				before[dir] = identity
 			}
 		}
-		return modulecache.native_file_signatures_since(proven, started) or { map[string]string{} }
+		mut after := modulecache.native_file_signatures_since(before.keys(), started) or {
+			return map[string]string{}
+		}
+		for dir, identity in before {
+			if after[dir] != identity {
+				after.delete(dir)
+			}
+		}
+		return after
 	}
 }
 
 fn write_c_link_plan(plan_path string, flags []string, stats &CObjectCacheStats) ! {
 	mut out := strings.new_builder(256 + flags.len * 64 + stats.file_signatures.len * 96)
-	out.writeln('format=v3-c-link-plan-v8')
+	out.writeln(c_link_plan_manifest_format)
 	out.writeln('requests=${stats.requests}')
 	out.writeln('direct_objects=${stats.direct_objects}')
 	out.writeln('dependency_files=${stats.dependency_files}')
@@ -2746,11 +2773,14 @@ fn c_object_tracked_dependencies(compiler string, compile_args []string, source_
 	// Whole seconds, and one to spare for a file system that rounds them.
 	before := time.utc().unix() - 1
 	dependencies := c_object_dependencies_in(compiler, compile_args, source_file, work_dir)
-	return c_object_dependencies_with_include_search(dependencies, compiler, compile_args,
-		source_file, work_dir, record_dir, before)
+	return c_object_dependencies_with_include_search(dependencies, compiler,
+		pref.ccompiler_is_tinycc(compiler), compile_args, source_file, work_dir, record_dir, before)
 }
 
-fn c_object_dependencies_with_include_search(dependencies CObjectDependencies, compiler string, compile_args []string, source_file string, work_dir string, record_dir string, before i64) CObjectDependencies {
+// c_object_dependencies_with_include_search adds to `dependencies` the paths where the search of
+// `compiler` would find a new header first. Callers that know whether it is TinyCC say so in
+// `tinycc`: asking the compiler starts it, once for every object of a cold build.
+fn c_object_dependencies_with_include_search(dependencies CObjectDependencies, compiler string, tinycc bool, compile_args []string, source_file string, work_dir string, record_dir string, before i64) CObjectDependencies {
 	if dependencies.used_fallback {
 		return dependencies
 	}
@@ -2770,7 +2800,7 @@ fn c_object_dependencies_with_include_search(dependencies CObjectDependencies, c
 			read << if os.is_abs_path(path) { path } else { os.join_path(build_dir, path) }
 		}
 	}
-	search := if pref.ccompiler_is_tinycc(compiler) {
+	search := if tinycc {
 		v3_tcc_include_search(&manager, compiler, compile_args, build_dir)
 	} else {
 		v3_include_search(&manager, compiler, compile_args, build_dir) or { return fallback }
@@ -3728,7 +3758,7 @@ fn input_owns_builtin_bundle_module(input_file string, vroot string) bool {
 // not. The native interface of that module has no place in the objects of a module cache.
 const compiler_pool_modules = ['v.astjson', 'v.astquery', 'v.diagserver', 'v.driver', 'v.errors',
 	'v.eval', 'v.fastcdriver', 'v.flat', 'v.fuzz', 'v.gen.amd64', 'v.gen.arm64', 'v.gen.c',
-	'v.gen.fastc', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.mir', 'v.modulecache',
+	'v.gen.fastc', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.meta', 'v.mir', 'v.modulecache',
 	'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types', 'v.util', 'v.workers']
 
 // inputs_use_compiler_pool reports whether one of the files `inputs` of the V source tree is a

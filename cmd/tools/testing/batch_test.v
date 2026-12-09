@@ -189,6 +189,10 @@ fn test_excluded_markers_are_calls_not_name_endings() {
 }
 
 fn test_code_text_blanks_string_literals_but_keeps_code() {
+	code_only := 'fn a() {\n\tx := `x` // leave the rune and comment\n}\n'
+	assert test_code_text(code_only) == code_only
+	assert test_code_text("'single'") == "'      '"
+	assert test_code_text('"double"') == '"      "'
 	original := 'fn a() {\n\tprogram := \'\nfn main() {\n\texit(1)\n}\n\'\n\tb := "x\${it.name}y"\n\tr := r\'\\\'\n\tq := `\'`\n\t// it\'s a comment\n}\nfn c() {}\n'
 	source := original.clone()
 	code := test_code_text(source)
@@ -532,6 +536,7 @@ fn test_fmt_list_batch_fails_only_the_file_that_cannot_be_formatted() ! {
 		os.write_file(path, source)!
 		paths << path
 	}
+	outer_vtmp := os.vtmp_dir()
 	// Exercise both policies explicitly, independent of the outer CI session.
 	for stop_early in [false, true] {
 		mut ts := new_test_session('-silent fmt -inprocess -l', false)
@@ -539,7 +544,10 @@ fn test_fmt_list_batch_fails_only_the_file_that_cannot_be_formatted() ! {
 		ts.vexe = @VEXE
 		ts.files << paths
 		assert ts.tool_units(paths) == [paths.join('\n')]
+		assert os.dir(ts.vtmp_dir) == outer_vtmp
 		ts.test()
+		// Consecutive sessions are siblings; nesting them overflowed Windows' path limit.
+		assert os.getenv('VTMP') == outer_vtmp
 		expected_ok := if stop_early { 1 } else { 2 }
 		assert ts.benchmark.nok == expected_ok
 		assert ts.benchmark.nfail == 1
@@ -626,6 +634,61 @@ fn test_units_longest_first_puts_units_that_start_programs_first() ! {
 	]
 }
 
+fn test_batching_and_ordering_use_scanned_sources() ! {
+	root := batch_test_root('planning_sources')!
+	defer { os.rmdir_all(root) or {} }
+	ordinary := os.join_path(root, 'ordinary_test.v')
+	production := os.join_path(root, 'production_test.v')
+	os.write_file(ordinary, 'fn test_ordinary() {}\n')!
+	os.write_file(production, 'fn test_production() {}\n')!
+	sources := {
+		production: '// vtest vflags: -prod\nfn test_production() {}\n'
+	}
+	mut ts := TestSession{
+		vexe:         os.executable()
+		will_compile: true
+		exec_mode:    .compile_and_run
+	}
+	files := [ordinary, production]
+	assert ts.test_units(files) == [files.join('\n')]
+	assert ts.test_units(files, sources: sources) == files
+	assert test_units_longest_first(files, false, sources: sources) == [production, ordinary]
+}
+
+fn test_batching_reuses_resolved_paths_for_skipping_aliases() ! {
+	$if !windows {
+		root := os.real_path(batch_test_root('resolved_paths')!)
+		defer { os.rmdir_all(root) or {} }
+		skipped := os.join_path(root, 'skipped_test.v')
+		ordinary := os.join_path(root, 'ordinary_test.v')
+		alias := os.join_path(root, 'alias_test.v')
+		os.write_file(skipped, 'fn test_skipped() {}\n')!
+		os.write_file(ordinary, 'fn test_ordinary() {}\n')!
+		os.symlink(skipped, alias)!
+		resolved := os.real_path(alias)
+		mut ts := TestSession{
+			vexe:         os.executable()
+			will_compile: true
+			exec_mode:    .compile_and_run
+			skip_files:   [resolved]
+		}
+		files := [alias, ordinary]
+		assert ts.test_units(files) == files
+
+		// Retarget the alias after saving its path and source during preflight.
+		sources := {
+			alias: os.read_file(skipped)!
+		}
+		resolved_paths := {
+			alias: resolved
+		}
+		os.rm(alias)!
+		os.symlink(ordinary, alias)!
+		assert ts.test_units(files, sources: sources) == [files.join('\n')]
+		assert ts.test_units(files, sources: sources, resolved_paths: resolved_paths) == files
+	}
+}
+
 fn test_units_longest_first_counts_large_imports_once_per_unit() ! {
 	root := batch_test_root('import_weight')!
 	defer {
@@ -690,6 +753,115 @@ fn test_units_batch_one_long_file_at_most() ! {
 		paths[0],
 		paths[2],
 	]
+}
+
+fn test_optimized_freestanding_builds_start_early_in_separate_units() ! {
+	root := batch_test_root('freestanding')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	first_source := "fn test_first() { _ = os.exec([@VEXE, '-prod', '-freestanding', 'first.v']) }\n"
+	second_source := 'fn test_second() { _ = os.exec([@VEXE, "-freestanding", "-prod", "second.v"]) }\n'
+	debug_source := first_source.replace('test_first', 'test_debug').replace("'-prod', ", '')
+	first := os.join_path(root, 'first_test.v')
+	second := os.join_path(root, 'second_test.v')
+	debug := os.join_path(root, 'debug_test.v')
+	os.write_file(first, first_source)!
+	os.write_file(second, second_source)!
+	os.write_file(debug, debug_source)!
+	assert test_units_longest_first([debug, first, second], true) == [first, second, debug]
+	assert test_file_weight('fn test_text() { println("@VEXE \'-prod\' \'-freestanding\'") }') == 1
+
+	mut ts := TestSession{
+		vexe:              os.executable()
+		will_compile:      true
+		exec_mode:         .compile_and_run
+		build_environment: build_constraint.new_environment(['linux'], [])
+	}
+	assert ts.test_units([first, second, debug]) == [first + '\n' + debug, second]
+}
+
+fn test_native_compiler_fixtures_start_early_in_separate_units() ! {
+	root := batch_test_root('native_compiler_fixtures')!
+	defer { os.rmdir_all(root) or {} }
+	native := os.join_path(root, 'native_test.v')
+	optimized := os.join_path(root, 'optimized_test.v')
+	ordinary := os.join_path(root, 'ordinary_test.v')
+	os.write_file(native, 'fn test_native() { _ = native_fixture.run(backend, compiler, path, args) }\n')!
+	os.write_file(optimized, "fn test_optimized() { _ = os.exec([@VEXE, '-prod', '-freestanding', 'probe.v']) }\n")!
+	os.write_file(ordinary, 'fn test_ordinary() { _ = os.exec(["native_fixture.build(backend, compiler, path)"]) }\n')!
+	assert test_units_longest_first([ordinary, optimized, native], true) == [
+		native,
+		optimized,
+		ordinary,
+	]
+	assert test_file_weight('fn test_build() { native_fixture.build(backend, compiler, path) }') ==
+		test_file_weight(os.read_file(native)!)
+
+	mut ts := TestSession{
+		vexe:         os.executable()
+		will_compile: true
+		exec_mode:    .compile_and_run
+	}
+	assert ts.test_units([optimized, native, ordinary]) == [
+		optimized + '\n' + ordinary,
+		native,
+	]
+}
+
+fn test_vmeta_fixtures_start_early_in_separate_units() ! {
+	root := batch_test_root('vmeta_fixtures')!
+	defer { os.rmdir_all(root) or {} }
+	meta := os.join_path(root, 'meta_test.v')
+	freestanding := os.join_path(root, 'freestanding_test.v')
+	ordinary := os.join_path(root, 'ordinary_test.v')
+	os.write_file(meta, "fn test_meta() { _ = cmdexec.run_with_timeout(@VEXE, ['-meta', 'probe.v'], 1000) }\n")!
+	os.write_file(freestanding, "fn test_freestanding() { _ = os.exec([@VEXE, '-prod', '-freestanding', 'probe.v']) }\n")!
+	os.write_file(ordinary, "fn test_ordinary() { _ = os.exec(['other', '-meta']) }\n")!
+	assert test_units_longest_first([ordinary, freestanding, meta], true) == [
+		meta,
+		freestanding,
+		ordinary,
+	]
+	assert test_file_weight('fn test_alias() { _ = os.exec([@VEXE, "--meta", "probe.v"]) }') ==
+		test_unit_compiler_build_weight + 8
+
+	mut ts := TestSession{
+		vexe:         os.executable()
+		will_compile: true
+		exec_mode:    .compile_and_run
+	}
+	assert ts.test_units([freestanding, meta, ordinary]) == [
+		freestanding + '\n' + ordinary,
+		meta,
+	]
+}
+
+fn test_compiler_cache_suites_start_early_in_separate_units() ! {
+	root := batch_test_root('cache_suites')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	template := "fn test_NAME_cold() { _ = os.exec([@VEXE, '-show-timings', 'probe.v']) }
+fn test_NAME_warm() { _ = os.getenv('V3_CACHE_TRACE') }
+fn test_NAME_edited() {}
+"
+	first := os.join_path(root, 'first_test.v')
+	second := os.join_path(root, 'second_test.v')
+	ordinary := os.join_path(root, 'ordinary_test.v')
+	os.write_file(first, template.replace('NAME', 'first'))!
+	os.write_file(second, template.replace('NAME', 'second'))!
+	os.write_file(ordinary, template.replace('NAME', 'ordinary').replace('V3_CACHE_TRACE', 'OTHER_ENV'))!
+	assert test_units_longest_first([ordinary, first, second], true) == [first, second, ordinary]
+	assert test_file_weight("fn test_short() { _ = os.exec([@VEXE, '-show-timings', 'V3_CACHE_TRACE']) }") == test_file_weight("fn test_short() { _ = os.exec([@VEXE, '-show-timings', 'probe.v']) }")
+
+	mut ts := TestSession{
+		vexe:              os.executable()
+		will_compile:      true
+		exec_mode:         .compile_and_run
+		build_environment: build_constraint.new_environment(['linux'], [])
+	}
+	assert ts.test_units([first, second, ordinary]) == [first + '\n' + ordinary, second]
 }
 
 // A file with `global` in its path is compiled with `-enable-globals`, apart from the others

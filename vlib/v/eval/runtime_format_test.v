@@ -106,18 +106,16 @@ fn test_eval_unsupported_and_unbounded_formats_fail_explicitly() {
 	assert false
 }
 
-fn test_eval_formatted_interpolation_stays_unavailable_at_compile_time() {
+fn test_eval_formatted_interpolation_uses_compile_time_formatter() {
 	mut e := create()
 	mut p := parser.Parser.new(&e.prefs)
 	a := p.parse_text('runtime_format_comptime.v', 'const answer = "\${10:02x}"')
 	e.prepare_comptime(a) or { panic(err) }
 	for node in a.nodes {
 		if node.kind == .const_field && node.value == 'answer' {
-			e.evaluate_comptime(a.child(&node, 0), 'main', 'runtime_format_comptime.v', 0) or {
-				assert err.msg().contains('formatted string interpolation is not supported at compile time')
-				return
-			}
+			assert e.evaluate_comptime(a.child(&node, 0), 'main', 'runtime_format_comptime.v', 0)! == Value('0a')
+			return
 		}
 	}
-	assert false
+	assert false, 'test has no answer constant'
 }

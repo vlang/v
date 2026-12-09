@@ -190,14 +190,17 @@ def check_macos(workflow):
 
 
 def check_emulated(workflow, name, arch, timeout, tests):
-    """An emulated lane bootstraps and generates C natively, cross-compiles that C on
-    its x86 host, then installs the result natively before its tests."""
+    """All V source processing and executable checks run on the target. Only the
+    snapshot and generated C projects are compiled on the x86 host."""
     lane = job(workflow, name)
     require(field(lane, "timeout-minutes", 4) == timeout, f"{arch} needs time for tests after bootstrap")
     commands = [
-        "            make BOOTSTRAP_STAGES=2\n",
-        "            V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=generate sh .github/workflows/prepare_v.sh\n",
         f"          sudo apt-get install -q -y gcc-{arch}-linux-gnu\n",
+        f"          sh .github/workflows/bootstrap_emulated.sh snapshot {arch}\n",
+        f"            sh .github/workflows/bootstrap_emulated.sh generate {arch}\n",
+        '          PATH="$RUNNER_TEMP/cross-gcc:$PATH" make --no-print-directory -C vbootstrap.project\n',
+        f"            sh .github/workflows/bootstrap_emulated.sh install {arch}\n",
+        "            V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=generate sh .github/workflows/prepare_v.sh\n",
         '          PATH="$RUNNER_TEMP/cross-gcc:$PATH" make --no-print-directory -C vprod.project\n',
         "            V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=install sh .github/workflows/prepare_v.sh\n",
         *[f"            {test}\n" for test in tests],
@@ -205,8 +208,18 @@ def check_emulated(workflow, name, arch, timeout, tests):
     require(all(lane.count(command) == 1 for command in commands), f"{arch} coverage changed")
     positions = [lane.index(command) for command in commands]
     require(positions == sorted(positions), f"{arch} native bootstrap, cross compile and test order changed")
-    require(lane.count("uses: uraimo/run-on-arch-action@") == 2, f"{arch} must test in its emulated container")
-    require(lane.count(f"          arch: {arch}\n") == 2, f"{arch} container architecture changed")
+    require(lane.count("uses: uraimo/run-on-arch-action@") == 3, f"{arch} must execute every compiler on the target")
+    require(lane.count(f"          arch: {arch}\n") == 3, f"{arch} container architecture changed")
+    require(field(lane, "if", 4) == "github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'",
+            f"{arch} must allow feature-branch validation")
+    steps = re.split(r"^      - ", lane, flags=re.MULTILINE)[1:]
+    for command in (commands[2], commands[4], commands[5], commands[7], *commands[8:]):
+        step = next(step for step in steps if command in step)
+        require(f"          arch: {arch}\n" in step, f"{arch} V execution moved to the host")
+    for command in (commands[1], commands[3], commands[6]):
+        step = next(step for step in steps if command in step)
+        require("uses: uraimo/run-on-arch-action@" not in step,
+                f"{arch} C compilation must run on the host")
 
 
 def check_riscv(workflow):
@@ -723,8 +736,8 @@ def check_sanitizer_compilers(workflow):
         require(field(row, "cc", 12) == name.split("-")[1], f"{name} compiler changed")
         require(field(row, "sanitizer", 12) == sanitizers[name], f"{name} sanitizer changed")
     require(field(producer, "VFLAGS", 6) == "-cc ${{ matrix.cc }} -cflags -fno-omit-frame-pointer", "compiler flags changed")
-    build = ("GITHUB_JOB=sanitize-${{ matrix.name }} ./v -prod -cflags -fsanitize=${{ matrix.sanitizer }}"
-             " -o v2 cmd/v")
+    build = ("GITHUB_JOB=sanitize-${{ matrix.name }} ./v -prod -compile-backend fastc"
+             " -cflags -fsanitize=${{ matrix.sanitizer }} -o v2 cmd/v")
     command_step(producer, build)
     require(producer.index(build) < producer.index("sha256sum v > v.sha256") < producer.index("upload-artifact"),
             "publish the instrumented compilers with their checksums")
@@ -1955,15 +1968,93 @@ exit "$COMPILER_STATUS"
                     "replace the compiler only after its build succeeds")
 
 
+def check_compiler_unit_shards():
+    """Execute the shard launcher and check complete coverage even when a worker fails."""
+    workflow = (ROOT / ".github/workflows/compiler_ci.yml").read_text()
+    lane = job(workflow, "unit-tests")
+    groups = list(map(int, axis(lane, "group")))
+    require(groups == [0, 1, 2, 3], "compiler unit tests need four runner groups")
+    require(field(lane, "fail-fast", 6) == "false", "a failed compiler shard must not cancel another")
+    require("include:" not in lane and "exclude:" not in lane, "all compiler runner groups must run")
+    require(field(lane, "V3_UNIT_GROUP", 6) == "${{ matrix.group }}", "compiler group routing")
+    require(field(lane, "V3_UNIT_GROUPS", 6) == "'4'", "compiler group count must match its matrix")
+    require(field(lane, "V3_UNIT_WORKERS", 6) == "'4'", "compiler shards need a fixed worker count")
+    require("VTEST_ONLY" not in lane, "compiler shards must retain the full test selection")
+    step = script_step(lane, 'shards=$((V3_UNIT_GROUPS * workers))')
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    require("--claims" not in script, "separate runners cannot share a filesystem claim queue")
+    with tempfile.TemporaryDirectory(prefix="compiler unit shards ") as directory:
+        workspace = Path(directory)
+        compiler = workspace / "v"
+        compiler.write_text(f"#!{sys.executable}\n" + r'''
+import os
+from pathlib import Path
+import shutil
+import sys
+
+args = sys.argv[1:]
+if Path(sys.argv[0]).name == 'v':
+    assert args[:2] == ['-skip-running', '-o'] and args[3:] == ['vlib/v/test_all.vsh'], args
+    record = Path(os.environ['SHARD_RECORD']) / ('compile-' + os.environ['V3_UNIT_GROUP'])
+    record.touch(exist_ok=False)
+    shutil.copy2(sys.argv[0], args[2])
+    sys.exit(0)
+if '--prepare-unit-cache' in args:
+    Path(args[-1]).mkdir(parents=True)
+    sys.exit(0)
+assert args[:2] == ['--units-only', '--shard'] and len(args) == 3, args
+index, total = map(int, args[2].split('/'))
+assert total == 16 and 1 <= index <= total, args
+record = Path(os.environ['SHARD_RECORD']) / str(index)
+with record.open('x') as output:
+    output.write(args[2])
+print('finished shard ' + args[2])
+if str(index) == os.environ['FAIL_SHARD']:
+    print('1 of 1 unit test files failed:')
+    print('  fixture_test.v')
+    sys.exit(23)
+''')
+        compiler.chmod(0o755)
+        for fail_shard in ("", "6"):
+            records = workspace / ("failure" if fail_shard else "success")
+            records.mkdir()
+            for group in groups:
+                runner = records / f"runner-{group}"
+                runner.mkdir()
+                env = dict(os.environ, RUNNER_TEMP=str(runner), V3_UNIT_GROUP=str(group),
+                           V3_UNIT_GROUPS="4", V3_UNIT_WORKERS="4", SHARD_RECORD=str(records),
+                           FAIL_SHARD=fail_shard, V3_TEST_UNIT_SHARED_V3=str(compiler),
+                           V3_TEST_UNIT_V3_SRC=str(workspace / "vlib/v/v.v"))
+                run = subprocess.run(["bash", "-c", script], cwd=workspace, env=env,
+                                     capture_output=True, text=True, timeout=30)
+                failed = fail_shard and (int(fail_shard) - 1) // 4 == group
+                require(run.returncode == (1 if failed else 0),
+                        f"compiler group {group} lost its worker status: {run.stdout}\n{run.stderr}")
+                if failed:
+                    require("shard 6/16 failed" in run.stdout and "fixture_test.v" in run.stdout,
+                            "the failed shard and its test must remain visible")
+            require(sorted(path.name for path in records.glob('compile-*'))
+                    == [f'compile-{group}' for group in groups], "compile the unit harness once per runner")
+            actual = sorted(int(path.name) for path in records.iterdir() if path.name.isdecimal())
+            require(actual == list(range(1, 17)), "compiler shards must run exactly once, including after failure")
+
+
 def check_test_compilers():
     """The first jobs build the compilers that tests build from vlib/v/v.v; test jobs install them."""
     build = 'sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset"'
     for name in ("bootstrapping_ci.yml", "ci_master.yml"):
         text = (ROOT / ".github/workflows" / name).read_text()
-        flags = " -cflags -O2" if name == "ci_master.yml" else ""
+        flags = " -cflags -O2" if name == "ci_master.yml" else ' "${flags[@]}"'
         require(text.count(f"{build}{flags}\n") == 1, f"{name} must build the test compilers with its compiler")
         require(text.index('cp v "vprod-artifacts/$asset"') < text.index(build)
                 < text.index("name: vprod-"), f"{name} must stage the test compilers before the upload")
+    bootstrap = (ROOT / ".github/workflows/bootstrapping_ci.yml").read_text()
+    stage = script_step(bootstrap, build + ' "${flags[@]}"')
+    require('if [ "$VPROD_PLATFORM" = linux-x64 ]; then\n            flags=(-cflags -O2)' in stage,
+            "only Linux changes the test driver optimization level")
+    production = script_step(bootstrap, "V_CI_SOURCE_BUILD=1 sh .github/workflows/prepare_v.sh")
+    require('if [ "$RUNNER_OS" = Linux ]; then\n            export V_CI_VPROD_PARALLEL_CC=1 VJOBS=3' in production,
+            "Linux production builds need a bounded number of parallel C workers")
     action = (ROOT / ".github/actions/setup-v/action.yml").read_text()
     require("install_test_compilers.sh" in action, "the setup action must install the test compilers")
     install_step = action.split("    - name: Install the compilers of the tests\n", 1)[1]
@@ -2554,6 +2645,7 @@ if __name__ == "__main__":
     check_sanitizer_compilers(sanitized)
     check_instrumented_compiler_install()
     check_test_compilers()
+    check_compiler_unit_shards()
     check_msan_apt_refresh(sanitized)
     check_msan_apt_cache(sanitized)
     check_msan_apt_slow_archive()

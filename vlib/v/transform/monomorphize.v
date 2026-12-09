@@ -11749,8 +11749,10 @@ fn (t &Transformer) infer_generic_fn_type_args(param_id u32, arg_id u32, mut inf
 	if !p.function_closed() || !a.function_closed() { return }
 	for i, p_param in p.function_params() {
 		if i >= a.function_params().len { break }
-		t.infer_generic_type_args(flat.source_type_syntax(p_param).generic_parameter_payload(),
-			flat.source_type_syntax(a.function_params()[i]).generic_parameter_payload(), mut inferred)
+		// Match the parameter storage types on both sides. A lowered `mut T`
+		// callback uses `&T`; discarding the pattern's mut mode would bind T to &T.
+		t.infer_generic_type_args(flat.source_type_syntax(p_param).parameter_type(),
+			flat.source_type_syntax(a.function_params()[i]).parameter_type(), mut inferred)
 	}
 	if p.function_result() != 0 && a.function_result() != 0 {
 		t.infer_generic_type_args(p.function_result(), a.function_result(), mut inferred)
@@ -12088,6 +12090,23 @@ fn (mut t Transformer) generic_clone_call_type_args(node flat.Node, decl Generic
 	param_names := t.generic_fn_param_names(decl.node, decl.module)
 	is_receiver := t.generic_decl_is_receiver_method(decl.node)
 		&& !t.generic_call_is_static_assoc_selector(node, decl)
+	if !is_receiver {
+		if explicit_source_ids := t.explicit_generic_call_args(node, t.cur_module) {
+			if explicit_source_ids.len == param_names.len {
+				// A complete explicit list fixes every binding; argument and return
+				// inference cannot replace it. Keep substitution and caller provenance.
+				mut call_args := []u32{cap: param_names.len}
+				for source_id in explicit_source_ids {
+					arg_source_id := t.subst_type(source_id, args_ids)
+					if t.generic_arg_is_unresolved(arg_source_id) {
+						return []u32{}
+					}
+					call_args << t.inherited_generic_arg_for_decl_module(arg_source_id, decl.module, args_ids)
+				}
+				return call_args
+			}
+		}
+	}
 	receiver_params := if is_receiver { t.generic_receiver_param_names(decl) } else { []string{} }
 	mut inferred := map[string]u32{}
 	mut param_idx := 0
@@ -12397,7 +12416,7 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		} else if node.kind == .if_expr && (i == 1 || i == 2) {
 			t.collect_generic_typeof_smartcasts(t.a.child(&node, 0), args_ids, i == 2)
 		}
-		child_context_source_id := t.generic_clone_child_return_context(node, i, return_context_id, argument_types_source_ids.clone())
+		child_context_source_id := t.generic_clone_child_return_context(node, i, return_context_id, argument_types_source_ids)
 
 		child := t.clone_generic_node_with_return_context(t.a.child(&node, i), args_ids,
 			child_context_source_id)
@@ -14666,18 +14685,10 @@ fn (mut t Transformer) generic_decl_has_method_level_params(decl GenericFnDecl) 
 	if all_params.len == 0 {
 		return false
 	}
-	mut receiver_params := []string{}
-	if decl.node.value.contains('.') {
-		receiver := decl.node.value.all_before_last('.')
-		t.collect_generic_param_names_from_type(receiver, decl.module, mut receiver_params)
-	}
-	for i in 0 .. decl.node.children_count {
-		child := t.a.child_node(&decl.node, i)
-		if child.kind == .param {
-			t.collect_generic_param_names_from_type_id(child.typ, decl.module, mut receiver_params)
-			break
-		}
-	}
+	// The receiver struct's declared parameters belong to the receiver even when
+	// the program declares a type with the same spelling: `orm.QueryBuilder[T]`
+	// in a program with its own `struct T`.
+	receiver_params := t.generic_receiver_param_names(decl)
 	for param in all_params {
 		// Lifetimes do not change the emitted runtime signature. A method-level
 		// lifetime can therefore share the receiver's concrete type specialization.

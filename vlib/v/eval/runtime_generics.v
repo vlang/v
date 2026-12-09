@@ -201,18 +201,20 @@ fn (e &Eval) generic_struct_info(type_name_id u32, module_name string) ?StructIn
 			default_node:  field.default_node
 			module_name:   field.module_name
 			file_name:     field.file_name
+			str_skip:      field.str_skip
 			type_bindings: bindings
 		}
 	}
 	return StructInfo{
-		params:      info.params
-		module_name: info.module_name
-		file_name:   info.file_name
-		name:        info.name
-		is_union:    info.is_union
-		pack:        info.pack
-		align:       info.align
-		fields:      fields
+		params:          info.params
+		module_name:     info.module_name
+		file_name:       info.file_name
+		name:            info.name
+		is_union:        info.is_union
+		pack:            info.pack
+		align:           info.align
+		autostr_recurse: info.autostr_recurse
+		fields:          fields
 	}
 }
 

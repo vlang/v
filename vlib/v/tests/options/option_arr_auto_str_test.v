@@ -1,4 +1,4 @@
-import json2
+import v.tests.testdata.option_inputs { Value }
 
 pub fn maybe_map[T, X](a []T, f fn (T) !X) ![]X {
 	mut r := []X{cap: a.len}
@@ -30,15 +30,16 @@ pub:
 	options     ?[]ApplicationCommandOption
 }
 
-pub fn ApplicationCommandOption.parse(j json2.Any) !ApplicationCommandOption {
+// parse builds a command option and its nested options from fixture values.
+pub fn ApplicationCommandOption.parse(j Value) !ApplicationCommandOption {
 	match j {
-		map[string]json2.Any {
+		map[string]Value {
 			return ApplicationCommandOption{
-				typ:         unsafe { ApplicationCommandOptionType(j['type']!.int()) }
+				typ:         unsafe { ApplicationCommandOptionType(j['type']! as int) }
 				name:        j['name']! as string
 				description: j['description']! as string
 				options:     if a := j['options'] {
-					maybe_map(a as []json2.Any, fn (k json2.Any) !ApplicationCommandOption {
+					maybe_map(a as []Value, fn (k Value) !ApplicationCommandOption {
 						return ApplicationCommandOption.parse(k)!
 					})!
 				} else {
@@ -54,7 +55,7 @@ pub fn ApplicationCommandOption.parse(j json2.Any) !ApplicationCommandOption {
 
 fn test_main() {
 	assert ApplicationCommandOption.parse({
-		'type':        json2.Any(3)
+		'type':        Value(3)
 		'name':        'foo'
 		'description': 'This is my first command.'
 	}) or {
