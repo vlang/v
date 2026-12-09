@@ -20997,7 +20997,15 @@ fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
 	// `[]unknown` type and poison generic inference at their call site. Lambda
 	// bodies are checked separately with their own parameter scope.
 	if arg.kind !in [.lambda_expr, .fn_literal] {
+		// This only finds the element type; the argument is checked again with the call,
+		// so its scopes mustn't take ownership drop slots here as well.
+		$if ownership ? {
+			tc.ownership_begin_suppressed_checks()
+		}
 		tc.check_node(arg_id)
+		$if ownership ? {
+			tc.ownership_end_suppressed_checks()
+		}
 	}
 	mut elem_type := tc.cached_expr_type(arg_id) or { tc.resolve_type(arg_id) }
 	if elem_type is Unknown && arg.kind == .selector && arg.children_count > 0 {

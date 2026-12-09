@@ -2470,7 +2470,9 @@ fn (mut t Transformer) transform_map_index_or_expr(id flat.NodeId, node flat.Nod
 		}
 		opt_else_stmts << t.lower_map_or_body_to_stmts(body_id, val_name, result_type, node.value, opt_err_expr)
 		opt_else_block := t.make_block(opt_else_stmts)
-		t.make_block([opt_decl, t.make_if(ok_cond, t.make_block(ok_stmts), opt_else_block)])
+		// Only the `or` body has a checker scope; the found branches don't take drop slots.
+		t.make_block_skip_scope_drops([opt_decl, t.make_if(ok_cond, t.make_block_skip_scope_drops(ok_stmts),
+			opt_else_block)])
 	} else {
 		mut found_stmts := []flat.NodeId{}
 		acquired_value := if !move_found_value {
@@ -2488,7 +2490,8 @@ fn (mut t Transformer) transform_map_index_or_expr(id flat.NodeId, node flat.Nod
 		if move_found_value {
 			found_stmts << t.make_clear_map_ptr_value(ptr_name, info.value_type)
 		}
-		t.make_block(found_stmts)
+		// Only the `or` body has a checker scope; the found branch doesn't take a drop slot.
+		t.make_block_skip_scope_drops(found_stmts)
 	}
 	t.pending_stmts = outer_pending
 	for stmt in prelude {
