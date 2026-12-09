@@ -19497,17 +19497,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 							if !g.direct_array_access && g.unsafe_depth == 0
 								&& !(node.is_in_range_index() && !g.force_bounds_checking) {
 								index_id := g.a.child(node, 1)
-								index_type := cgen_unalias_type(g.usable_expr_type(index_id))
-								helper := match index_type.source_type_id() {
-									flat.source_type_i64, flat.source_type_isize {
-										'string__at_i64'
-									}
-									flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
-									flat.source_type_u64, cgen_uint_source_type {
-										'string__at_u64'
-									}
-									else { 'string__at' }
-								}
+								helper := g.string_index_helper(index_id)
 								g.write('${helper}(')
 								g.gen_expr(base_id)
 								g.write(', ')
@@ -29113,6 +29103,9 @@ fn (g &FlatGen) shift_count_const_value(id flat.NodeId, seen []string) ?int {
 // them the `!` would bind to the first operand only.
 @[direct_array_access]
 fn (mut g FlatGen) gen_prefix_op_operand(op flat.Op, child_id flat.NodeId) {
+	if op == .amp && g.gen_string_index_address(child_id) {
+		return
+	}
 	g.write(g.op_str(op))
 	if op == .minus {
 		if literal := g.negated_long_long_literal(child_id) {
