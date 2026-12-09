@@ -2016,6 +2016,8 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 				tc.smartcasts[subject_key] = tc.parse_type(common_iface_source_id)
 			}
 		}
+		enum_narrowing_key, saved_enum_narrowing, had_enum_narrowing := tc.push_enum_match_narrowing(subject_id,
+			subject_type, branch, n_conds)
 		tc.push_scope()
 		$if ownership ? {
 			tc.ownership_mark_scope_node(branch_id)
@@ -2023,6 +2025,7 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 		tc.declare_named_variant_binding(subject_type, branch, n_conds)
 		tc.check_statement_sequence(branch, n_conds, value_context)
 		tc.pop_scope()
+		tc.pop_enum_match_narrowing(enum_narrowing_key, saved_enum_narrowing, had_enum_narrowing)
 		if value_context && has_value_tail && !tc.branch_has_value_tail(branch_id)
 			&& !tc.match_branch_definitely_returns(branch)
 			&& !tc.branch_tail_never_returns(branch_id) {
@@ -2225,6 +2228,15 @@ fn (mut tc TypeChecker) check_match_enum_exhaustiveness(id flat.NodeId, node fla
 		return
 	}
 	mut covered := map[string]bool{}
+	// A match nested in a branch of another match on the same binding only
+	// sees the fields that branch named.
+	if narrowed := tc.enum_match_narrowing_for(tc.a.child(&node, 0), enum_name) {
+		for c in cases {
+			if c.name !in narrowed.fields {
+				covered[c.name] = true
+			}
+		}
+	}
 	for i in 1 .. node.children_count {
 		branch := tc.a.child_node(&node, i)
 		if branch.kind != .match_branch {
@@ -2270,6 +2282,92 @@ fn (mut tc TypeChecker) check_match_enum_exhaustiveness(id flat.NodeId, node fla
 		missing[..10].join(', ') + ', and ${missing.len - 10} others ...'
 	}
 	tc.record_error_at(.condition_mismatch, 'match must be exhaustive (add match branches for: ${listed} or `else {}` at the end)', id, tc.match_header_pos(node))
+}
+
+// EnumMatchNarrowing is the set of enum fields that an enclosing match branch
+// named for an immutable binding; a nested match on it needs only those fields.
+struct EnumMatchNarrowing {
+	scope      voidptr
+	index      int = -1
+	generation int
+	enum_name  u32
+	fields     []string
+}
+
+// enum_match_subject_owner returns the binding of an immutable plain enum
+// identifier used as a match subject. Mutable bindings can change inside a
+// branch, so they are never narrowed.
+fn (tc &TypeChecker) enum_match_subject_owner(subject_id flat.NodeId) ?ScopeBindingOwner {
+	if tc.cur_scope == unsafe { nil } || !tc.valid_node_id(subject_id) {
+		return none
+	}
+	subject := tc.a.nodes[int(subject_id)]
+	if subject.kind != .ident || subject.value == '' || !valid_string_data(subject.value)
+		|| tc.ident_is_mutable_lvalue(subject.value) {
+		return none
+	}
+	return tc.cur_scope.lookup_owner_id(flat.source_type_id(subject.value))
+}
+
+// push_enum_match_narrowing records the enum fields named by a match branch
+// for its subject while the branch body is checked. It returns the previous
+// narrowing of that subject, which pop_enum_match_narrowing restores.
+fn (mut tc TypeChecker) push_enum_match_narrowing(subject_id flat.NodeId, subject_type Type, branch &flat.Node, n_conds int) (string, EnumMatchNarrowing, bool) {
+	if subject_type !is Enum || branch.value == 'else' || n_conds <= 0
+		|| n_conds > branch.children_count {
+		return '', EnumMatchNarrowing{}, false
+	}
+	enum_name := tc.resolve_enum_name(subject_type.source_type_id()) or {
+		subject_type.source_type_id()
+	}
+	if subject_type.is_flag || enum_name in tc.flag_enums
+		|| subject_type.source_type_id() in tc.flag_enums {
+		return '', EnumMatchNarrowing{}, false
+	}
+	owner := tc.enum_match_subject_owner(subject_id) or { return '', EnumMatchNarrowing{}, false }
+	mut fields := []string{cap: n_conds}
+	for j in 0 .. n_conds {
+		fields << tc.match_enum_condition_field(tc.a.child_node(branch, j), enum_name) or {
+			return '', EnumMatchNarrowing{}, false
+		}
+	}
+	key := tc.a.nodes[int(subject_id)].value
+	saved := tc.enum_match_narrowings[key] or { EnumMatchNarrowing{} }
+	had := key in tc.enum_match_narrowings
+	tc.enum_match_narrowings[key] = EnumMatchNarrowing{
+		scope:      voidptr(owner.scope)
+		index:      owner.index
+		generation: owner.generation
+		enum_name:  enum_name
+		fields:     fields
+	}
+	return key, saved, had
+}
+
+fn (mut tc TypeChecker) pop_enum_match_narrowing(key string, saved EnumMatchNarrowing, had bool) {
+	if key == '' {
+		return
+	}
+	if had {
+		tc.enum_match_narrowings[key] = saved
+	} else {
+		tc.enum_match_narrowings.delete(key)
+	}
+}
+
+// enum_match_narrowing_for returns the fields an enclosing match branch named
+// for the same immutable binding, if any.
+fn (tc &TypeChecker) enum_match_narrowing_for(subject_id flat.NodeId, enum_name u32) ?EnumMatchNarrowing {
+	if tc.enum_match_narrowings.len == 0 {
+		return none
+	}
+	owner := tc.enum_match_subject_owner(subject_id)?
+	narrowed := tc.enum_match_narrowings[tc.a.nodes[int(subject_id)].value] or { return none }
+	if narrowed.enum_name != enum_name || narrowed.scope != voidptr(owner.scope)
+		|| narrowed.index != owner.index || narrowed.generation != owner.generation {
+		return none
+	}
+	return narrowed
 }
 
 fn (mut tc TypeChecker) check_match_bool_exhaustiveness(id flat.NodeId, node flat.Node, subject_type Type) {

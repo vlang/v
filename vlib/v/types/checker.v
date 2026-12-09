@@ -1610,6 +1610,7 @@ pub mut:
 	cur_fn_ret_type               Type = builtin_void_type
 	channel_send_or_expr_id       int  = -1
 	smartcasts                    map[string]Type
+	enum_match_narrowings         map[string]EnumMatchNarrowing
 	ownership                     &OwnershipState = unsafe { nil }
 	ownership_return_item_by_name map[string]int
 	ownership_return_edges        []u64
