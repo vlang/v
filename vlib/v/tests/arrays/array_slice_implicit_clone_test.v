@@ -184,3 +184,31 @@ fn test_implicit_slice_clone_evaluates_bounds_once() {
 	assert slice == [9, 2]
 	assert values == [0, 1, 2, 3]
 }
+
+struct ImplicitSliceOrderedFields {
+	before int
+mut:
+	items []int
+	after int
+}
+
+fn implicit_slice_order_value(mut calls []int, value int) int {
+	calls << value
+	return value
+}
+
+fn test_implicit_slice_clone_preserves_struct_field_evaluation_order() {
+	values := [0, 1, 2, 3]
+	mut calls := []int{}
+	mut holder := ImplicitSliceOrderedFields{
+		before: implicit_slice_order_value(mut calls, 0)
+		items:  values[implicit_slice_order_value(mut calls, 1)..3]
+		after:  implicit_slice_order_value(mut calls, 4)
+	}
+	assert calls == [0, 1, 4]
+	assert holder.before == 0
+	assert holder.after == 4
+	assert holder.items == [1, 2]
+	holder.items[0] = 9
+	assert values == [0, 1, 2, 3]
+}
