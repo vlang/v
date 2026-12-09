@@ -2194,12 +2194,49 @@ fn (mut t Transformer) clone_borrowed_projection(source_id flat.NodeId, value fl
 	if !t.borrowed_projection_clone_required(source_id, typ_id) {
 		return value
 	}
+	if cloned := t.clone_fixed_array_slice_projection(source_id, value, typ_id) {
+		return cloned
+	}
 	if source_base_id := t.owned_rvalue_slice_source(source_id) {
 		if cloned := t.clone_owned_rvalue_slice_projection(value, source_base_id, typ_id) {
 			return cloned
 		}
 	}
 	return t.make_compiler_default_borrowed_clone_value(value, typ_id, true)
+}
+
+// A fixed-array slice already receives an independent clone at this boundary.
+// Clone directly from a temporary view, without allocating an abandoned shallow
+// copy of the entire fixed array before the selected elements are cloned.
+fn (mut t Transformer) clone_fixed_array_slice_projection(source_id flat.NodeId, value flat.NodeId, typ_id u32) ?flat.NodeId {
+	slice_id := t.unwrap_parens(value)
+	if !t.is_range_index_expr(slice_id) {
+		return none
+	}
+	node := t.a.nodes[int(slice_id)]
+	base_id := t.a.child(&node, 0)
+	fixed_type := t.unaliased_value_type(base_id)
+	if !t.is_fixed_array_type(fixed_type) {
+		return none
+	}
+	base := t.stable_transformed_expr_for_reuse(base_id, fixed_type, 'fixed_slice_source')
+	view_name := t.new_temp('fixed_slice_view')
+	view := t.fixed_array_data_to_array_no_alloc(base, fixed_type, typ_id)
+	t.pending_stmts << t.make_decl_assign_typed(view_name, view, typ_id)
+	mut children := [t.make_ident(view_name)]
+	for i in 1 .. node.children_count {
+		children << t.a.child(&node, i)
+	}
+	view_slice := t.copy_node_with_children(node, children)
+	t.set_node_typ(int(view_slice), typ_id)
+	cloned := t.make_compiler_default_borrowed_clone_value(view_slice, typ_id, true)
+	if _ := t.owned_rvalue_slice_source(source_id) {
+		owned_name := t.new_temp('fixed_slice_owned')
+		t.pending_stmts << t.make_decl_assign_typed(owned_name, cloned, typ_id)
+		t.pending_stmts << t.make_expr_stmt(t.make_call_typed('drop_owned', [base], flat.source_type_void))
+		return t.make_ident(owned_name)
+	}
+	return cloned
 }
 
 // clone_borrowed_storage_projection also protects synthetic borrowed array headers,
