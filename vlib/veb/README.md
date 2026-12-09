@@ -1564,9 +1564,10 @@ pub fn (app &App) login(mut ctx Context) veb.Result {
 You can also use `ctx.server_error(msg string)` to send an HTTP 500 internal server
 error with a message.
 
-If a handler panics, veb logs the panic and responds with HTTP 500 and the plain-text
+If a handler or middleware panics, veb logs the panic and responds with HTTP 500 and the plain-text
 body `Internal Server Error`. This replaces any prepared body or file response and
-its content, framing, and cache metadata. After-middleware is skipped. A connection
+its content, framing, and cache metadata. Remaining middleware is skipped, including
+after-middleware when the handler panics. Later requests continue to be served. A connection
 taken over with `ctx.takeover_conn()`, `ctx.takeover_conn_reusable()`, or
 `ctx.takeover_tls_conn()` remains under the handler's control. Recovery leaves the
 wire response to the handler.
