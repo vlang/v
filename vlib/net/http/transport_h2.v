@@ -42,6 +42,36 @@ fn new_h2_dial_call() &H2DialCall {
 	}
 }
 
+// H2DialSelection is chosen atomically under Transport.mu. Connection state
+// and network I/O are inspected only after releasing that mutex.
+struct H2DialSelection {
+	pooled &H2MuxConn  = unsafe { nil }
+	call   &H2DialCall = unsafe { nil }
+	is_h1  bool
+	dialer bool
+}
+
+fn (mut t Transport) h2_select_dial(key string, rejected &H2MuxConn) H2DialSelection {
+	t.mu.lock()
+	defer { t.mu.unlock() }
+	if existing := t.dialing[key] {
+		return H2DialSelection{ call: existing }
+	}
+	if t.key_proto[key] or { 0 } == 1 {
+		return H2DialSelection{ is_h1: true }
+	}
+	pooled := t.h2_conns[key] or { &H2MuxConn(unsafe { nil }) }
+	if pooled != unsafe { nil } && pooled != rejected {
+		return H2DialSelection{ pooled: pooled }
+	}
+	// Only reserve a new dial if there is no pool, or the current pool is
+	// exactly the connection this caller already found unusable. A dial
+	// that completed during that check must get a chance to serve the request.
+	call := new_h2_dial_call()
+	t.dialing[key] = call
+	return H2DialSelection{ call: call, dialer: true }
+}
+
 // h2_round_trip performs one HTTP/2 request for an h2-enabled https request.
 // It is called from round_trip only when the pool key is not already known to
 // be http/1.1-only (key_proto[key] != 1). It prefers an existing pooled,
@@ -214,53 +244,41 @@ fn (mut t Transport) h2_fallback_h1(req &Request, key string, raw string, method
 //   - the dial itself fails outright: every waiter (this caller included)
 //     observes that same failure.
 fn (mut t Transport) h2_dial_and_do(req &Request, key string, raw string, method Method, host string, port int, path string, data string, header Header) !Response {
-	t.mu.lock()
-	if mut existing := t.dialing[key] {
-		t.mu.unlock()
-		return t.h2_await_dial(mut existing, req, key, raw, method, host, port, path, data, header)
-	}
-	// Recheck pooled state before committing to a new dial: h2_round_trip's
-	// own check ran under a separate, already-released lock acquisition, so
-	// a concurrent dial can have finished and populated h2_conns[key] (or
-	// determined key_proto[key] == 1) in the window between that check and
-	// this one. Racing straight into a new H2DialCall here would perform a
-	// redundant TLS/ALPN handshake and orphan the connection that just won
-	// (Codex P2, vlang/v#27643 pullrequestreview-4631763931, discussion
-	// 3525390895).
-	mut pooled := t.h2_conns[key] or { &H2MuxConn(unsafe { nil }) }
-	proto := t.key_proto[key] or { 0 }
-	t.mu.unlock()
-	if pooled != unsafe { nil } && pooled.can_take_new_request() {
-		mut pooled_retryable := false
-		resp := do_h2(req, mut pooled, method, host, port, path, data, header) or {
-			if err.code() != h2_err_retryable_code {
-				return err
+	mut rejected := &H2MuxConn(unsafe { nil })
+	mut call := &H2DialCall(unsafe { nil })
+	// A rejected pool may be replaced while its state is checked outside
+	// t.mu. Bound those retries, while leaving one more selection for the
+	// normal unusable-pool -> new-dial transition.
+	for _ in 0 .. h2_round_trip_attempts + 1 {
+		selected := t.h2_select_dial(key, rejected)
+		if selected.call != unsafe { nil } {
+			call = selected.call
+			if selected.dialer {
+				break
 			}
-			// The connection raced GOAWAY/closed between the check above and
-			// do_on_stream's own registration -- mirrors h2_round_trip's own
-			// identical retry for this exact TOCTOU (see its comment): fall
-			// through to the dialing-state checks below instead of
-			// propagating a spurious failure for a connection that never
-			// actually took the request.
-			pooled_retryable = true
-			Response{}
+			return t.h2_await_dial(mut call, req, key, raw, method, host, port, path, data, header)
 		}
-		if !pooled_retryable {
+		if selected.is_h1 {
+			return t.h2_fallback_h1(req, key, raw, method, host, port, path, data, header)
+		}
+		mut pooled := selected.pooled
+		if pooled.can_take_new_request() {
+			resp := do_h2(req, mut pooled, method, host, port, path, data, header) or {
+				if err.code() != h2_err_retryable_code {
+					return err
+				}
+				// GOAWAY/closed raced stream registration. The request was
+				// never sent, so another pool or a fresh dial may serve it.
+				rejected = pooled
+				continue
+			}
 			return resp
 		}
+		rejected = pooled
 	}
-	if proto == 1 {
-		return t.h2_fallback_h1(req, key, raw, method, host, port, path, data, header)
+	if call == unsafe { nil } {
+		return h2_retryable_error('pooled connection changed repeatedly before dial')
 	}
-
-	t.mu.lock()
-	if mut existing := t.dialing[key] {
-		t.mu.unlock()
-		return t.h2_await_dial(mut existing, req, key, raw, method, host, port, path, data, header)
-	}
-	mut call := new_h2_dial_call()
-	t.dialing[key] = call
-	t.mu.unlock()
 
 	probe := h2_dial_probe(req, host, port) or { return t.h2_dial_failed(key, mut call, err) }
 
