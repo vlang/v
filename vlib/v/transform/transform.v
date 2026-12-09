@@ -25572,7 +25572,7 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 		return t.make_empty()
 	}
 	if node.value == '__v_compile_error' {
-		t.record_selected_compile_error_call(node)
+		t.record_selected_compile_error_call(id, node)
 		return t.make_empty()
 	}
 	if result := t.lower_immediate_string_slice_write(id, node) {
@@ -25987,7 +25987,7 @@ fn (t &Transformer) bound_method_array_key(name string) string {
 	return '${t.cur_file}|${t.cur_module}|${t.cur_fn_name}|${name}'
 }
 
-fn (mut t Transformer) record_selected_compile_error_call(node flat.Node) {
+fn (mut t Transformer) record_selected_compile_error_call(id flat.NodeId, node flat.Node) {
 	if node.kind != .call || node.children_count == 0 {
 		return
 	}
@@ -26004,6 +26004,12 @@ fn (mut t Transformer) record_selected_compile_error_call(node flat.Node) {
 		}
 	} else {
 		'compile-time error'
+	}
+	if t.only_collects_diagnostics() {
+		// Checks consume checker diagnostics, not the transform's build errors.
+		// Keep selected errors with the instance so incremental checks retain them too.
+		t.tc.record_transform_error(id, node.pos, 'compile-time error: ${message}')
+		return
 	}
 	diagnostic := if errors.json_output() {
 		errors.json_error('error:', 'compile-time error: ${message}', []string{}, t.a,
