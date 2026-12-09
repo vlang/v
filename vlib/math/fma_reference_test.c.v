@@ -23,20 +23,23 @@ fn assert_fma_matches_reference(x f64, y f64, z f64) {
 		// A zero addend needs only one rounded multiplication. UCRT's fma can
 		// lose the sign when the product rounds to zero.
 		x * y
-	} else if f64_bits(x) == u64(0x014aba6e0cb63a63) && f64_bits(y) == u64(0xbcb501d467c3aed7)
-		&& f64_bits(z) == u64(0x118bdf) {
-		// The exact sum is strictly between -2^-1075 and zero, so it rounds to
-		// negative zero. OpenBSD's hosted fma returned positive zero.
-		f64_from_bits(u64(0x8000000000000000))
 	} else {
 		C.fma(x, y, z)
 	}
 	got := fma_software(x, y, z)
 	if is_nan(want) {
 		assert is_nan(got)
-	} else {
-		assert f64_bits(got) == f64_bits(want), '${f64_bits(x).hex()}, ${f64_bits(y).hex()}, ${f64_bits(z).hex()}: ${f64_bits(got).hex()} != ${f64_bits(want).hex()}'
+		return
 	}
+	$if openbsd {
+		// OpenBSD's hosted fma returns positive zero for nonzero sums that round to
+		// negative zero. Compare only the value of a zero there; the underflow test
+		// below checks the sign of such results against exact references.
+		if want == 0 && got == 0 {
+			return
+		}
+	}
+	assert f64_bits(got) == f64_bits(want), '${f64_bits(x).hex()}, ${f64_bits(y).hex()}, ${f64_bits(z).hex()}: ${f64_bits(got).hex()} != ${f64_bits(want).hex()}'
 }
 
 fn test_software_fma_matches_hosted_reference_across_binary64_exponents() {
@@ -60,10 +63,15 @@ fn test_software_fma_matches_hosted_reference_across_binary64_exponents() {
 }
 
 fn test_software_fma_negative_underflow_rounds_to_negative_zero() {
-	x := f64_from_bits(u64(0x014aba6e0cb63a63))
-	y := f64_from_bits(u64(0xbcb501d467c3aed7))
-	z := f64_from_bits(u64(0x118bdf))
-	assert f64_bits(fma_software(x, y, z)) == u64(0x8000000000000000)
+	// Each exact sum is strictly between -2^-1075 and zero, so it rounds to negative
+	// zero. OpenBSD's hosted fma returned positive zero for both.
+	for operands in [[u64(0x014aba6e0cb63a63), 0xbcb501d467c3aed7, 0x118bdf],
+		[u64(0xbb77a3211191817f), 0x03afa9eb3c871dbd, 0x5d8e2d4969]] {
+		x := f64_from_bits(operands[0])
+		y := f64_from_bits(operands[1])
+		z := f64_from_bits(operands[2])
+		assert f64_bits(fma_software(x, y, z)) == u64(0x8000000000000000), operands.str()
+	}
 }
 
 fn test_software_fma_preserves_negative_zero_with_a_zero_addend() {
