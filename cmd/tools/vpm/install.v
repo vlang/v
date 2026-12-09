@@ -41,10 +41,12 @@ fn vpm_install(query []string) {
 				vmod.from_file(vmod_path) or {
 					// Keep the local `./v.mod` diagnostic from #30750; a workspace
 					// root is outside the working directory, so name it explicitly.
+					// The parser detail stays in the message: vpm_error only prints
+					// details in verbose mode.
 					if os.real_path(project_root) == os.real_path(os.getwd()) {
-						vpm_error('failed to read `./v.mod`', details: err.msg())
+						vpm_error('failed to read `./v.mod`: ${err.msg()}')
 					} else {
-						vpm_error('failed to read `${vmod_path}`', details: err.msg())
+						vpm_error('failed to read `${vmod_path}`: ${err.msg()}')
 					}
 					exit(1)
 				}

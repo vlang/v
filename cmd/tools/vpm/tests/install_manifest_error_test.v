@@ -20,7 +20,8 @@ fn test_install_reports_a_broken_project_v_mod_instead_of_panicking() {
 	})
 	assert res.exit_code == 1, res.output
 	assert !res.output.contains('V panic'), res.output
-	assert res.output.contains('failed to read `./v.mod`'), res.output
+	// The parser detail is part of the always-visible message, not a verbose-only detail.
+	assert res.output.contains('failed to read `./v.mod`: vmod: invalid separator'), res.output
 }
 
 fn test_install_without_a_project_reports_a_missing_module() {
