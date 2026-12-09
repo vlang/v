@@ -46,8 +46,10 @@ pages and keeps every existing element at its original address. Each push has a 
 address, including for zero-sized values. `get(index)` returns
 the same reference for an in-range index, or `none`. Use `len()` for the element count.
 
-On Linux amd64, use Clang or GCC when pushing 64-byte-aligned structs. TinyCC can
-pass an incorrect value to a function taking such a struct by value.
+`push_ref(&value)` copies from an existing value and returns a reference to the new element.
+Use it for structs aligned to more than 16 bytes when compiling with TinyCC on Linux amd64.
+On that target, `push(value)` panics before appending such a struct. Fixed arrays can use
+either method.
 
 ```v
 import arena
@@ -61,6 +63,8 @@ fn main() {
 	}
 	assert *first == 42
 	assert values.len() == 10_001
+	copy := values.push_ref(first)
+	assert *copy == 42
 }
 ```
 

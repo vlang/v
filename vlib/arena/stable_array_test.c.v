@@ -42,19 +42,76 @@ mut:
 fn test_stable_array_aligns_every_element() {
 	mut values := arena.StableArray[StableArrayAlignedItem]{}
 	defer { values.free() }
+	mut source := StableArrayAlignedItem{}
 	for i in 0 .. 256 {
-		mut item := values.push(StableArrayAlignedItem{ number: i })
+		source.number = i + 1
+		item := values.push_ref(&source)
 		assert u64(item) % 64 == 0
-		// TinyCC on Linux amd64 mispasses 64-byte-aligned structs by value.
-		$if !(tinyc && linux && amd64) {
-			assert item.number == i
-		}
-		item.number = i + 1
+		assert item.number == i + 1
 	}
+	source.number = -1
 	for i in 0 .. values.len() {
 		item := values.get(i) or { panic('missing aligned value') }
 		assert item.number == i + 1
 	}
+}
+
+fn push_aligned_value(mut values arena.StableArray[StableArrayAlignedItem]) {
+	defer {
+		if message := recover() {
+			assert message == 'arena: use StableArray.push_ref for alignment over 16 bytes with TinyCC on Linux amd64'
+			// recover returns an owned copy of the panic message.
+			unsafe { message.free() }
+		}
+	}
+	second := values.push(StableArrayAlignedItem{ number: 42 })
+	assert second.number == 42
+}
+
+fn test_push_overaligned_value_by_value() {
+	mut values := arena.StableArray[StableArrayAlignedItem]{}
+	defer { values.free() }
+	source := StableArrayAlignedItem{ number: 7 }
+	first := values.push_ref(&source)
+	push_aligned_value(mut values)
+	$if tinyc && linux && amd64 {
+		assert values.len() == 1
+		assert values.get(1) == none
+	} $else {
+		assert values.len() == 2
+		second := values.get(1) or { panic('missing aligned copy') }
+		assert second.number == 42
+	}
+	assert first.number == 7
+}
+
+@[aligned: 16]
+struct StableArrayStackAlignedItem {
+	words [3]int
+}
+
+fn test_push_at_16_byte_stack_alignment() {
+	mut values := arena.StableArray[StableArrayStackAlignedItem]{}
+	defer { values.free() }
+	item := values.push(StableArrayStackAlignedItem{ words: [11, 22, 33]! })
+	assert u64(item) % 16 == 0
+	assert item.words == [11, 22, 33]!
+}
+
+fn test_push_fixed_array_of_overaligned_elements() {
+	mut values := &arena.StableArray[[2]StableArrayAlignedItem]{}
+	defer {
+		values.free()
+		// The test also owns the heap-allocated array handle.
+		unsafe { free(values) }
+	}
+	mut source := [StableArrayAlignedItem{ number: 11 }, StableArrayAlignedItem{ number: 22 }]!
+	first := values.push(source)
+	second := values.push_ref(first)
+	source[0].number = 33
+	assert u64(first) % 64 == 0 && u64(second) % 64 == 0
+	assert (*first)[0].number == 11 && (*first)[1].number == 22
+	assert (*second)[0].number == 11 && (*second)[1].number == 22
 }
 
 fn test_stable_array_owns_its_storage() {
@@ -144,6 +201,8 @@ fn test_push_keeps_borrowed_references() {
 		refs.push(target)
 	}
 	target.number = 42
+	copied := refs.push_ref(first)
+	assert voidptr(*copied) == voidptr(target)
 	stored := refs.get(0) or { panic('missing reference') }
 	assert voidptr(stored) == voidptr(first)
 	assert voidptr(*stored) == voidptr(target)
@@ -167,6 +226,11 @@ fn test_absent_slot_and_stored_none() {
 	assert voidptr(stored_full) == voidptr(full)
 	number := *stored_full
 	assert (number or { panic('expected a value') }) == 42
+	copied := values.push_ref(full)
+	copied_number := *copied
+	assert (copied_number or { panic('expected a copy') }) == 42
+	copied_empty := values.push_ref(empty)
+	assert *copied_empty == none
 	assert values.get(values.len()) == none
 }
 

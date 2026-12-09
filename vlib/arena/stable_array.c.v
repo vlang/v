@@ -19,6 +19,12 @@ mut:
 	value T
 }
 
+// The offset of value after a byte gives T's alignment, including nested fields.
+struct StableArrayAlignment[T] {
+	padding u8
+	value   T
+}
+
 @[inline]
 fn stable_array_page_len[T]() int {
 	size := sizeof(StableArraySlot[T])
@@ -37,8 +43,33 @@ pub fn (a &StableArray[T]) len() int {
 
 // push appends a value and returns its address, which stays valid until free.
 // The value is copied by assignment, so any references it contains keep their
-// original lifetimes.
+// original lifetimes. On TinyCC on Linux amd64, use push_ref for aggregate
+// values with alignment greater than 16 bytes.
 pub fn (mut a StableArray[T]) push(value T) &T {
+	$if tinyc && linux && amd64 {
+		// Fixed-array parameters already pass by address.
+		$if T !is $array_fixed {
+			// TinyCC mispasses over-aligned aggregates on the amd64 stack.
+			if int(__offsetof(StableArrayAlignment[T], value)) > 16 {
+				panic('arena: use StableArray.push_ref for alignment over 16 bytes with TinyCC on Linux amd64')
+			}
+		}
+	}
+	mut slot := a.next_slot()
+	slot.value = value
+	a.length++
+	return &slot.value
+}
+
+// push_ref copies the referenced value into the array and returns its stable address.
+pub fn (mut a StableArray[T]) push_ref(value &T) &T {
+	mut slot := a.next_slot()
+	slot.value = *value
+	a.length++
+	return &slot.value
+}
+
+fn (mut a StableArray[T]) next_slot() &StableArraySlot[T] {
 	if a.length == max_int {
 		panic('arena: StableArray length overflow')
 	}
@@ -53,10 +84,7 @@ pub fn (mut a StableArray[T]) push(value T) &T {
 		unsafe { a.storage.allocator().run(mut a, stable_array_add_page[T]) }
 	}
 	// The page has room for page_len slots and offset is within that capacity.
-	mut slot := unsafe { a.pages[page] + offset }
-	slot.value = value
-	a.length++
-	return &slot.value
+	return unsafe { a.pages[page] + offset }
 }
 
 // get returns the address of the value at index, or none if it is out of bounds.
