@@ -142,6 +142,10 @@ reaches the caller. `mut` is only allowed on arrays, maps, structs, interfaces a
 pointers; return a new number instead of taking `mut n int`. Closures are the
 exception: a capture is a copy. See `references/MUTABILITY.md`.
 
+When `T` is inferred from a `fn (mut T)` callback, it is the callback parameter's
+value type. The reference used to pass the mutable parameter does not add a pointer
+to `T`. `generic_mut_callback_test.v` checks that the callback updates its caller.
+
 ## Module names must match directories
 
 `module foo` must live in a directory named `foo`. `import foo` of a directory
