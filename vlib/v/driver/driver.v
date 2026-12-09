@@ -2760,11 +2760,14 @@ fn c_object_tracked_dependencies(compiler string, compile_args []string, source_
 	// Whole seconds, and one to spare for a file system that rounds them.
 	before := time.utc().unix() - 1
 	dependencies := c_object_dependencies_in(compiler, compile_args, source_file, work_dir)
-	return c_object_dependencies_with_include_search(dependencies, compiler, compile_args,
-		source_file, work_dir, record_dir, before)
+	return c_object_dependencies_with_include_search(dependencies, compiler,
+		pref.ccompiler_is_tinycc(compiler), compile_args, source_file, work_dir, record_dir, before)
 }
 
-fn c_object_dependencies_with_include_search(dependencies CObjectDependencies, compiler string, compile_args []string, source_file string, work_dir string, record_dir string, before i64) CObjectDependencies {
+// c_object_dependencies_with_include_search adds to `dependencies` the paths where the search of
+// `compiler` would find a new header first. Callers that know whether it is TinyCC say so in
+// `tinycc`: asking the compiler starts it, once for every object of a cold build.
+fn c_object_dependencies_with_include_search(dependencies CObjectDependencies, compiler string, tinycc bool, compile_args []string, source_file string, work_dir string, record_dir string, before i64) CObjectDependencies {
 	if dependencies.used_fallback {
 		return dependencies
 	}
@@ -2784,7 +2787,7 @@ fn c_object_dependencies_with_include_search(dependencies CObjectDependencies, c
 			read << if os.is_abs_path(path) { path } else { os.join_path(build_dir, path) }
 		}
 	}
-	search := if pref.ccompiler_is_tinycc(compiler) {
+	search := if tinycc {
 		v3_tcc_include_search(&manager, compiler, compile_args, build_dir)
 	} else {
 		v3_include_search(&manager, compiler, compile_args, build_dir) or { return fallback }
