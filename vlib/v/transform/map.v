@@ -415,6 +415,10 @@ fn (mut t Transformer) external_map_tree_expansion_estimate(root flat.NodeId, lo
 			// A changed external index appends a replacement node and child span;
 			// semantic constant-map edges below do not account for those writes.
 			estimate += int(node.children_count) + 1
+			if node.needs_implicit_slice_clone() {
+				// The clone needs a stable slice header, its address, and a call.
+				estimate += 12
+			}
 		}
 		if node.kind == .range {
 			// Changed external range bounds append a replacement node and child span.
@@ -1619,6 +1623,9 @@ fn (mut t Transformer) fn_span_map_expansion_estimate_uncached(lo int, hi int) i
 		// through const_expr_for_ident(). That edge is semantic and is not present
 		// in the parsed FlatAst, so account for it explicitly here.
 		if node.kind == .index && node.children_count > 0 {
+			if node.needs_implicit_slice_clone() {
+				estimate += 12
+			}
 			estimate += t.map_index_zero_value_expansion_estimate(node)
 			estimate += t.owned_array_index_zero_value_expansion_estimate(node, !isnil(t.tc)
 				&& t.tc.ownership_index_read_moves_value(flat.NodeId(idx)))

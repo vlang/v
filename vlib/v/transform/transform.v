@@ -26317,7 +26317,16 @@ fn (mut t Transformer) transform_index_expr(id flat.NodeId, node flat.Node) flat
 		plain := t.make_plain_expr_for_smartcast(id)
 		return t.apply_smartcast_contexts(plain, t.raw_expr_type_without_smartcast(id), index_smartcasts)
 	}
-	return t.transform_index_storage(id, node)
+	value := t.transform_index_storage(id, node)
+	if node.needs_implicit_slice_clone() {
+		array_type := t.normalize_type_alias(t.node_type(value))
+		// Ownership-aware storage already clones borrowed slices and their elements.
+		if flat.source_type_shape(array_type).has(.array_type)
+			&& (isnil(t.tc) || !t.tc.ownership_type_requires_destruction(t.tc.parse_type(array_type))) {
+			return t.make_array_clone_value(value, array_type)
+		}
+	}
+	return value
 }
 
 fn (mut t Transformer) transform_index_storage(id flat.NodeId, node flat.Node) flat.NodeId {
