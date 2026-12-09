@@ -5628,7 +5628,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		clean_actual_sum := unalias_type(actual)
 		if target_base is SumType && !fn_param_is_voidptr_type(actual)
 			&& clean_actual_sum is SumType
-			&& tc.sum_base_name(target_base.source_type_id()) == tc.sum_base_name(clean_actual_sum.source_type_id())
+			&& tc.sum_specialization_matches(target_base.source_type_id(), clean_actual_sum.source_type_id())
 			&& tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id) {
 			tc.record_error_at(.assignment_mismatch, 'cannot cast `${actual.name()}` to `${target.name()}`', id, node.pos)
 			return

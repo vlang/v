@@ -25,4 +25,17 @@ fn main() {
 	_ := same_sum_rejected(e)
 	_ := nested_variant_accepted(e)
 	_ := unsafe_same_sum_accepted(e)
+	_ := nested_generic_variant_accepted(Inner(Nothing{}))
+}
+
+struct Nothing {}
+
+type Maybe[T] = Nothing | T
+
+type Inner = Maybe[string]
+
+type GenericOuter = Maybe[Inner]
+
+fn nested_generic_variant_accepted(value Inner) &GenericOuter {
+	return &GenericOuter(value)
 }
