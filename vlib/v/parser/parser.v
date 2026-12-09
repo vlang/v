@@ -4983,7 +4983,7 @@ fn (mut p Parser) record_unknown_bare_comptime_flag(cond string, cond_start int)
 		}
 	}
 	p.record_diagnostic_span('undefined ident: `${name}`', cond_start, cond_start + name.len)
-	p.record_diagnostic_span('unknown var: `${name}`', cond_start, cond_start + name.len)
+	p.record_diagnostic_span('unknown var: `${name}` (pass `-d ${name}` to define a custom compile-time flag, or use `\$if ${name} ?` to allow it to be absent)', cond_start, cond_start + name.len)
 }
 
 fn (p &Parser) known_bare_comptime_flag(name string) bool {
