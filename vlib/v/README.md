@@ -498,6 +498,12 @@ variants in both `if` and `match` blocks.
 Explicit `as` casts within those blocks project from the original sum storage type. A pointer
 variant does not turn a value sum field into a pointer to the sum.
 
+Mutable optional parameters expose `?T` to their bodies while storing a reference to
+the payload as `&?&T`. Iteration checks the stored option and accesses the referenced
+collection, including for mutable element bindings, and rechecks the option before
+each iteration in case the loop body clears it. Plain temporary arguments are
+materialized once in heap storage because the callee can retain a payload reference.
+
 Type checking runs before transform, matching V1 and V2:
 `TypeChecker.collect()` walks the flat AST to extract function signatures,
 struct fields, enum names, type aliases, sum types, and C function declarations,
