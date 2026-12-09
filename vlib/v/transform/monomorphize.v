@@ -11749,8 +11749,10 @@ fn (t &Transformer) infer_generic_fn_type_args(param_id u32, arg_id u32, mut inf
 	if !p.function_closed() || !a.function_closed() { return }
 	for i, p_param in p.function_params() {
 		if i >= a.function_params().len { break }
-		t.infer_generic_type_args(flat.source_type_syntax(p_param).generic_parameter_payload(),
-			flat.source_type_syntax(a.function_params()[i]).generic_parameter_payload(), mut inferred)
+		// Match the parameter storage types on both sides. A lowered `mut T`
+		// callback uses `&T`; discarding the pattern's mut mode would bind T to &T.
+		t.infer_generic_type_args(flat.source_type_syntax(p_param).parameter_type(),
+			flat.source_type_syntax(a.function_params()[i]).parameter_type(), mut inferred)
 	}
 	if p.function_result() != 0 && a.function_result() != 0 {
 		t.infer_generic_type_args(p.function_result(), a.function_result(), mut inferred)
