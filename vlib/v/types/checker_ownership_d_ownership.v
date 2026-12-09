@@ -13071,7 +13071,8 @@ fn (tc &TypeChecker) ownership_expr_moves_named_storage(source_id flat.NodeId, t
 	if !tc.valid_node_id(source_id) {
 		return false
 	}
-	if tc.ownership_expr_is_owned_string_range(source_id) {
+	if tc.ownership_expr_is_owned_string_range(source_id)
+		|| (tc.autofree_mode && tc.ownership_expr_is_borrowed_projection(source_id)) {
 		return false
 	}
 	node := tc.a.nodes[int(source_id)]
@@ -13092,6 +13093,24 @@ fn (tc &TypeChecker) ownership_expr_moves_named_storage(source_id flat.NodeId, t
 	call_name := tc.ownership_call_name(source_id)
 	params := tc.fn_param_types_for_name(call_name)
 	has_receiver := tc.ownership_call_has_receiver(node, fn_node, params)
+	if tc.autofree_mode && tc.resolved_call_name(source_id) != none
+		&& call_name in tc.fn_ret_types && !call_name.starts_with('C.') {
+		// Autofree calls borrow their inputs. Only an un-copied alias in the
+		// result transfers storage out of an assignment target; merely reading
+		// the old value to compute a fresh replacement does not consume it.
+		info := tc.call_info(call_name, has_receiver)
+		for param_idx in 0 .. params.len {
+			if !tc.ownership_autofree_call_returns_uncloned_param(source_id, call_name, param_idx) {
+				continue
+			}
+			if has_receiver && param_idx == 0 && tc.ownership_method_keeps_receiver(fn_node.value) {
+				continue
+			}
+			arg_id := tc.ownership_call_arg_for_return_param_info(node, info, param_idx) or { continue }
+			if tc.ownership_expr_moves_named_storage(arg_id, target) { return true }
+		}
+		return false
+	}
 	if has_receiver && fn_node.kind == .selector && fn_node.children_count > 0 {
 		receiver_id := tc.a.child(fn_node, 0)
 		receiver_type := if params.len > 0 { params[0] } else { Type(void_) }
@@ -13112,6 +13131,24 @@ fn (tc &TypeChecker) ownership_expr_moves_named_storage(source_id flat.NodeId, t
 			continue
 		}
 		if tc.ownership_expr_moves_named_storage(arg_id, target) {
+			return true
+		}
+	}
+	return false
+}
+
+fn (tc &TypeChecker) ownership_autofree_call_returns_uncloned_param(call_id flat.NodeId, fn_name string, param_idx int) bool {
+	if tc.ownership == unsafe { nil } { return false }
+	mut has_slot := false
+	for slot in tc.ownership.ownership_fn_return_params[fn_name] {
+		if slot.param_idx != param_idx { continue }
+		has_slot = true
+		if !tc.ownership_multi_return_slot_needs_clone(call_id, slot.slot_idx) { return true }
+	}
+	if !has_slot && tc.ownership_call_returns_param(fn_name, param_idx) { return true }
+	for desc in tc.ownership.ownership_fn_return_param_descs[fn_name] {
+		if desc.param_idx == param_idx
+			&& !tc.ownership_multi_return_slot_needs_clone(call_id, desc.slot_idx) {
 			return true
 		}
 	}
