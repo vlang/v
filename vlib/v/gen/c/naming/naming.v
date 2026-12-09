@@ -20,60 +20,60 @@ const max_c_collision_name_len = 12
 // Additional C++ keywords use the internal partition so source names such as
 // `operator` and `v_operator` remain distinct. Native C names bypass this map.
 const cpp_reserved_words = {
-	'alignas':      true
-	'alignof':      true
-	'and':          true
+	'alignas':          true
+	'alignof':          true
+	'and':              true
 	'and_eq':           true
-	'bitand':       true
-	'bitor':        true
-	'catch':        true
+	'bitand':           true
+	'bitor':            true
+	'catch':            true
 	'char8_t':          true
 	'char16_t':         true
 	'char32_t':         true
-	'class':        true
-	'compl':        true
-	'concept':      true
+	'class':            true
+	'compl':            true
+	'concept':          true
 	'const_cast':       true
-	'consteval':    true
-	'constexpr':    true
-	'constinit':    true
+	'consteval':        true
+	'constexpr':        true
+	'constinit':        true
 	'co_await':         true
 	'co_return':        true
 	'co_yield':         true
-	'decltype':     true
-	'delete':       true
+	'decltype':         true
+	'delete':           true
 	'dynamic_cast':     true
-	'explicit':     true
-	'export':       true
-	'friend':       true
-	'mutable':      true
-	'namespace':    true
-	'new':          true
-	'noexcept':     true
-	'not':          true
+	'explicit':         true
+	'export':           true
+	'friend':           true
+	'mutable':          true
+	'namespace':        true
+	'new':              true
+	'noexcept':         true
+	'not':              true
 	'not_eq':           true
-	'nullptr':      true
-	'operator':     true
-	'or':           true
+	'nullptr':          true
+	'operator':         true
+	'or':               true
 	'or_eq':            true
-	'private':      true
-	'protected':    true
-	'public':       true
+	'private':          true
+	'protected':        true
+	'public':           true
 	'reinterpret_cast': true
-	'requires':     true
+	'requires':         true
 	'static_assert':    true
 	'static_cast':      true
-	'template':     true
-	'this':         true
+	'template':         true
+	'this':             true
 	'thread_local':     true
-	'throw':        true
-	'try':          true
-	'typeid':       true
-	'typename':     true
-	'using':        true
-	'virtual':      true
+	'throw':            true
+	'try':              true
+	'typeid':           true
+	'typename':         true
+	'using':            true
+	'virtual':          true
 	'wchar_t':          true
-	'xor':          true
+	'xor':              true
 	'xor_eq':           true
 }
 
@@ -81,69 +81,69 @@ const cpp_reserved_words = {
 // hash lookup. c_name() runs on every emitted identifier, so a linear scan here
 // is costly.
 const reserved_words = {
-	'auto':         true
-	'break':        true
-	'bool':         true
-	'case':         true
-	'char':         true
-	'asm':          true
-	'const':        true
-	'continue':     true
-	'default':      true
-	'do':           true
-	'double':       true
-	'else':         true
-	'enum':         true
-	'extern':       true
-	'float':        true
-	'for':          true
-	'goto':         true
-	'if':           true
-	'inline':       true
-	'int':          true
-	'long':         true
-	'register':     true
-	'restrict':     true
-	'return':       true
-	'short':        true
-	'signed':       true
-	'sizeof':       true
-	'static':       true
-	'struct':       true
-	'switch':       true
-	'typedef':      true
-	'false':        true
-	'typeof':       true
-	'stdin':        true
-	'stderr':       true
-	'stdout':       true
-	'true':         true
-	'union':        true
-	'unsigned':     true
-	'void':         true
-	'volatile':     true
-	'while':        true
+	'auto':     true
+	'break':    true
+	'bool':     true
+	'case':     true
+	'char':     true
+	'asm':      true
+	'const':    true
+	'continue': true
+	'default':  true
+	'do':       true
+	'double':   true
+	'else':     true
+	'enum':     true
+	'extern':   true
+	'float':    true
+	'for':      true
+	'goto':     true
+	'if':       true
+	'inline':   true
+	'int':      true
+	'long':     true
+	'register': true
+	'restrict': true
+	'return':   true
+	'short':    true
+	'signed':   true
+	'sizeof':   true
+	'static':   true
+	'struct':   true
+	'switch':   true
+	'typedef':  true
+	'false':    true
+	'typeof':   true
+	'stdin':    true
+	'stderr':   true
+	'stdout':   true
+	'true':     true
+	'union':    true
+	'unsigned': true
+	'void':     true
+	'volatile': true
+	'while':    true
 	// The C99 header <complex.h> defines this as the keyword _Complex.
-	'complex':      true
+	'complex':  true
 	// Windows headers define these as memory-model and calling-convention macros.
-	'near':         true
-	'far':          true
-	'pascal':       true
-	'cdecl':        true
+	'near':     true
+	'far':      true
+	'pascal':   true
+	'cdecl':    true
 	// rpcndr.h defines these as the types `char` and `__int64`.
-	'small':        true
-	'hyper':        true
+	'small':    true
+	'hyper':    true
 	// windef.h defines these as function-like macros, which reject a one-argument
 	// declaration (`double min(Tree* tree)`) or a two-argument definition.
-	'min':          true
-	'max':          true
+	'min':      true
+	'max':      true
 	// POSIX <netdb.h>/<netinet/in.h> and Windows <winsock2.h>/<ws2tcpip.h>
 	// define these as object-like member-access macros (`h_addr_list[0]`, etc.).
 	'h_addr':   true
 	's6_addr':  true
 	// GNU C modes predefine these as macros (`linux` on Linux, `unix` on Unix).
-	'unix':         true
-	'linux':        true
+	'unix':     true
+	'linux':    true
 }
 
 // libc_collisions are C runtime and intrinsic names that are not keywords but clash at
