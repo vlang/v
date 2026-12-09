@@ -46,10 +46,11 @@ fn start_program_instance_check(mut a flat.FlatAst, mut tc types.TypeChecker, ar
 		// The parent's workers stayed in the parent: the child's pools start their own.
 		workers.note_fork()
 		tc.specialization_diagnostic_child = true
+		notices_start := tc.notices.len
 		check_concrete_generic_bodies_of_check(mut a, mut tc, true)
 		code := if tc.errors.len > 0 { 1 } else { 0 }
-		if code == 1 {
-			print_type_diagnostics(a, []types.TypeError{}, tc.errors, is_checker_fixture,
+		if code == 1 || tc.notices.len > notices_start {
+			print_type_diagnostics(a, tc.notices[notices_start..], tc.errors, is_checker_fixture,
 				fatal_errors, false, message_limit, skip_notices)
 		}
 		flush_stdout()

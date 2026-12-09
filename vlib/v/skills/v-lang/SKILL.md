@@ -146,6 +146,49 @@ When `T` is inferred from a `fn (mut T)` callback, it is the callback parameter'
 value type. The reference used to pass the mutable parameter does not add a pointer
 to `T`. `generic_mut_callback_test.v` checks that the callback updates its caller.
 
+## Raw pointers passed to generic callbacks
+
+`array.pointers()` requires `unsafe` and returns raw pointers. A callback taking `T`
+needs a value of `T`: convert a pointer to `&T` and dereference it first.
+
+```v
+struct Item {
+	value int
+}
+
+fn any_value[T](values []T, pred fn (T) bool) bool {
+	for raw in unsafe { values.pointers() } {
+		typed := unsafe { &T(raw) }
+		if pred(*typed) {
+			return true
+		}
+	}
+	return false
+}
+
+assert any_value([Item{2}], fn (item Item) bool { return item.value == 2 })
+```
+
+Putting the array access in `unsafe` does not convert its `voidptr` elements to `T`.
+Passing an element directly to the callback is a type error when `T` is `Item`:
+
+```v failcompile
+struct Item {
+	value int
+}
+
+fn any_value[T](values []T, pred fn (T) bool) bool {
+	for raw in unsafe { values.pointers() } {
+		if pred(raw) {
+			return true
+		}
+	}
+	return false
+}
+
+assert any_value([Item{2}], fn (item Item) bool { return item.value == 2 })
+```
+
 ## Module names must match directories
 
 `module foo` must live in a directory named `foo`. `import foo` of a directory
