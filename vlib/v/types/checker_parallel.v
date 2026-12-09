@@ -4161,7 +4161,8 @@ pub fn (mut tc TypeChecker) check_concrete_fn_semantics(fn_idx int, file string,
 // returns `[]u8(a)` for an `a []int` (see is_container_layout_error), and an
 // `if x := a` guard whose `a` is declared neither as an option nor as a result,
 // as when `h(User{})` guards its `a T` (see is_concrete_if_guard_error). Every
-// other error and warning of the clone is dropped: checked before the clone is
+// other error of the clone is dropped, as are notices except for calls that
+// require an unsafe block: checked before the clone is
 // lowered, only these are reliable outside checker fixtures, where many valid
 // generic programs would fail. `args`
 // are source-spelling IDs of the types of the instance: the clone spells an
@@ -4182,7 +4183,8 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 			|| (is_concrete_return_error(err) && tc.operand_is_plain(err.node)
 				&& !tc.value_is_type_tested(err.node, fn_idx)
 				&& tc.locals_have_plain_initializers(err.node, fn_idx, 0))
-			|| (is_concrete_call_arg_error(err) && tc.call_arg_is_judged_in_clone(err, fn_idx))
+			|| ((is_concrete_call_arg_error(err) || tc.is_concrete_pointer_call_arg_error(err, fn_idx))
+				&& tc.call_arg_is_judged_in_clone(err, fn_idx))
 			|| is_concrete_immutability_error(err.msg)
 			|| (is_concrete_call_count_error(err.msg)
 				&& tc.clone_call_callee_has_checked_arity(err.node, fn_idx))
@@ -4196,7 +4198,19 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 	}
 	tc.errors.trim(errors_start)
 	tc.errors << kept
+	// Unsafe-call warnings follow the resolved declaration's annotation, rather
+	// than an inferred generic value type. Keep them once per source call.
+	mut unsafe_calls := []TypeError{}
+	for notice in tc.notices[notices_start..] {
+		if notice.kind == .call_arg_mismatch
+			&& notice.msg.ends_with('must be called from an `unsafe` block')
+			&& !tc.notices[..notices_start].any(it.file == notice.file && it.pos == notice.pos
+				&& it.msg == notice.msg) {
+			unsafe_calls << notice
+		}
+	}
 	tc.notices.trim(notices_start)
+	tc.notices << unsafe_calls
 	tc.concrete_guard_options = map[flat.NodeId]bool{}
 }
 
@@ -4281,6 +4295,71 @@ fn is_concrete_return_error(err TypeError) bool {
 fn is_concrete_call_arg_error(err TypeError) bool {
 	return err.kind == .call_arg_mismatch && err.msg.starts_with('cannot use `')
 		&& err.msg.contains(' in argument ') && !err.msg.contains('`voidptr`')
+}
+
+// is_concrete_pointer_call_arg_error distinguishes an actual raw pointer from
+// the voidptr fallback of an unresolved clone. A declared voidptr parameter or
+// an element of array.pointers() has that type independently of specialization.
+fn (tc &TypeChecker) is_concrete_pointer_call_arg_error(err TypeError, fn_idx int) bool {
+	if err.kind != .call_arg_mismatch || !err.msg.starts_with('cannot use `voidptr` as `')
+		|| !err.msg.contains(' in argument ') || !tc.valid_node_id(err.node) {
+		return false
+	}
+	mut value_id := err.node
+	for tc.a.node(value_id).kind == .paren && tc.a.node(value_id).children_count == 1 {
+		value_id = tc.a.child(tc.a.node(value_id), 0)
+	}
+	value := tc.a.node(value_id)
+	if value.kind != .ident {
+		return false
+	}
+	mut current := value_id
+	for _ in 0 .. 128 {
+		parent_id := tc.direct_parent_id(current)
+		if !tc.valid_node_id(parent_id) {
+			return false
+		}
+		parent := tc.a.node(parent_id)
+		if parent.kind == .for_in_stmt && parent.children_count >= 3 {
+			for i in 0 .. 2 {
+				binding := tc.a.child_node(parent, i)
+				if binding.kind == .ident && binding.value == value.value {
+					mut iterable := tc.a.child(parent, 2)
+					for {
+						expr := tc.a.node(iterable)
+						if expr.children_count != 1
+							|| !(expr.kind in [.paren, .expr_stmt]
+								|| (expr.kind == .block && expr.value == 'unsafe')) {
+							break
+						}
+						iterable = tc.a.child(expr, 0)
+					}
+					callee := tc.resolved_call_name(iterable) or { '' }
+					return callee == 'array.pointers'
+				}
+			}
+		}
+		if int(parent_id) == fn_idx || parent.kind in [.fn_decl, .fn_literal] {
+			for i in 0 .. parent.children_count {
+				param := tc.a.child_node(parent, i)
+				if param.kind == .param && param.value == value.value {
+					// The clone normalizes voidptr to &void. Consult the first
+					// declaration at this source position: a substituted generic
+					// parameter must not prove that an unresolved type is voidptr.
+					for original in tc.a.nodes[..fn_idx] {
+						if original.kind == .param && original.pos == param.pos
+							&& original.value == param.value {
+							return original.typ == flat.source_type_voidptr
+						}
+					}
+					return false
+				}
+			}
+			return false
+		}
+		current = parent_id
+	}
+	return false
 }
 
 // clone_call_callee_has_checked_arity reports whether the callee of the call

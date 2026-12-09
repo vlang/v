@@ -4217,6 +4217,11 @@ println(f(|x| x + 4)) // prints 14
 Function values passed to generic methods are checked by their parameter and return types.
 Parameter names and whitespace do not affect function type compatibility.
 
+Arguments to callbacks in generic functions must match the specialized parameter types.
+For example, `array.pointers()` returns `[]voidptr`, including for an array of `T` values.
+Call it inside an `unsafe` block, convert an element to `&T`, and dereference it before passing
+the value to a `fn (T) bool` callback. An `unsafe` block does not change a raw pointer's type.
+
 ### Closures
 
 An instance method can be used as an unbound function value through its type, such as
