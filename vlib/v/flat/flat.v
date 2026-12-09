@@ -413,6 +413,9 @@ pub const node_flag_mut_builtin_pointer_param = u8(16)
 // type and fields came from evaluation. Its source span identifies the request,
 // not a written constructor. The bit is shared with the parameter-only flag above.
 pub const node_flag_meta_materialized_struct = u8(16)
+// node_flag_implicit_slice_clone marks a stored range to clone when its concrete type is an array.
+// The bit is shared with the parameter and struct flags above.
+pub const node_flag_implicit_slice_clone = u8(16)
 // node_flag_literal_interpolation_text marks a string literal whose source token
 // contained `${...}` as literal text (for example, `\${name}` or a raw string).
 pub const node_flag_literal_interpolation_text = u8(32)
@@ -641,6 +644,12 @@ pub fn (n &Node) has_literal_interpolation_text() bool {
 @[inline]
 pub fn (n &Node) is_in_range_index() bool {
 	return n.kind == .index && (n.flags & node_flag_in_range_index) != 0
+}
+
+// needs_implicit_slice_clone reports whether an array slice must have independent storage.
+@[inline]
+pub fn (n &Node) needs_implicit_slice_clone() bool {
+	return n.kind == .index && (n.flags & node_flag_implicit_slice_clone) != 0
 }
 
 // is_mut_builtin_pointer_param reports whether this parameter was declared as
