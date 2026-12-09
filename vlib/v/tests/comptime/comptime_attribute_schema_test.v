@@ -622,7 +622,7 @@ struct TestArrayRawSchema {
 	labels []string
 }
 
-@[TestArrayRawSchema: r'a\'; TestArrayRawSchema_labels: ; TestArrayRawSchema_1: 'b'; TestArrayRawSchema_2: ]
+@[TestArrayRawSchema(labels: [r'a\', 'b'])]
 fn test_array_raw_schema_fn() {}
 
 fn test_attribute_schema_array_honors_raw_strings() {
