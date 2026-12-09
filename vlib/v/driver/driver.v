@@ -15912,12 +15912,16 @@ pub fn run(args []string) {
 		if backend == 'eval' {
 			$if !skip_eval ? {
 				mut runner := eval.new(prefs)
+				mut script_args := [input_file]
+				script_args << run_args
+				runner.set_script_args(script_args)
 				runner.run_files(a) or {
 					eprintln('error: ${err.msg()}')
 					exit(1)
 				}
 				b.step('eval')
 				b.print_report()
+				if runner.exit_code() != 0 { exit(runner.exit_code()) }
 				return
 			} $else {
 				eprintln('eval support is not compiled into this executable')
