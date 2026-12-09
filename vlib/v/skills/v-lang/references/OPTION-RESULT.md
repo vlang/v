@@ -110,6 +110,47 @@ fn main() {
 
 The guard is the idiomatic form, because it cannot be forgotten.
 
+Use the narrowed value on the right of `value == none || ...`, where that operand
+runs only when the option is present. The `else` branch of `if value == none`
+also reads the payload:
+
+```v
+fn exceeds(value ?int, limit int) bool {
+	return value == none || value > limit
+}
+
+fn with_default(value ?int) int {
+	return if value == none { 0 } else { value }
+}
+
+fn main() {
+	assert exceeds(none, 3)
+	assert exceeds(5, 3)
+	assert !exceeds(2, 3)
+	assert with_default(none) == 0
+	assert with_default(5) == 5
+}
+```
+
+Dereference a narrowed optional pointer to read its payload, including inside
+an array mapper:
+
+```v
+type Value = int | string
+
+fn copies(pointer ?&Value) []Value {
+	if pointer != none {
+		return [1, 2].map(*pointer)
+	}
+	return []
+}
+
+fn main() {
+	assert copies(&Value(1)) == [Value(1), Value(1)]
+	assert copies(none) == []Value{}
+}
+```
+
 ## Rules that are not negotiable
 
 - In a function returning `!` (no value), a bare `return` means success; failure

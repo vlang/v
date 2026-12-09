@@ -1328,10 +1328,11 @@ fn (t &Transformer) if_expr_branch_result_type(node flat.Node) u32 {
 	if node.children_count >= 3 {
 		else_id := t.a.child(&node, 2)
 		else_node := t.a.nodes[int(else_id)]
+		else_smartcasts := t.smartcast_contexts_from_is_exprs(t.extract_else_branch_smartcasts(t.a.child(&node, 0)))
 		else_type := if else_node.kind == .if_expr {
 			t.if_expr_result_type(else_id, else_node)
 		} else {
-			t.stmt_value_type(else_id)
+			t.stmt_value_type_with_smartcasts(else_id, else_smartcasts)
 		}
 		if else_type != 0 {
 			result = t.merge_translated_if_expr_types(node, result, t.normalize_type_alias(else_type))
@@ -2126,16 +2127,9 @@ fn (mut t Transformer) transform_is_condition(cond_id flat.NodeId) flat.NodeId {
 	return t.transform_is_expr(cond_id, cond)
 }
 
-// transform_and_chain_smartcasts handles conditions like
-// `x is T && x.field > 0` where the second operand should see x
-// narrowed to T through a smartcast.
-//
-// It walks a left-associative chain of .logical_and nodes. When a
-// term is an is_expr it pushes a smartcast so subsequent terms
-// (and the then-branch) see the narrowed type.
-//
-// Currently passes through unchanged but is structured to detect
-// the pattern for future expansion.
+// transform_and_chain_smartcasts lowers short-circuit operands under the
+// narrowing implied by the left operand: true for && and false for ||.
+// The right operand's statements and smartcasts stay conditional.
 fn (mut t Transformer) transform_and_chain_smartcasts(cond_id flat.NodeId) flat.NodeId {
 	if int(cond_id) < 0 {
 		return cond_id
@@ -2164,7 +2158,7 @@ fn (mut t Transformer) transform_and_chain_smartcasts(cond_id flat.NodeId) flat.
 	lhs_smartcasts := if cond.op == .logical_and {
 		t.extract_all_is_exprs(lhs_id)
 	} else {
-		[]IsExprInfo{}
+		t.extract_else_branch_smartcasts(lhs_id)
 	}
 	for info in lhs_smartcasts {
 		t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
@@ -2751,6 +2745,13 @@ fn (t &Transformer) extract_else_branch_smartcasts(cond_id flat.NodeId) []IsExpr
 	cond := t.a.nodes[int(cond_id)]
 	if cond.kind == .paren && cond.children_count > 0 {
 		return t.extract_else_branch_smartcasts(t.a.child(&cond, 0))
+	}
+	if cond.kind == .infix && cond.op == .logical_or && cond.children_count >= 2 {
+		// A disjunction is false only when both operands are false. This also
+		// carries earlier none checks into the tail of a left-associative ||.
+		mut contexts := t.extract_else_branch_smartcasts(t.a.child(&cond, 0))
+		contexts << t.extract_else_branch_smartcasts(t.a.child(&cond, 1))
+		return contexts
 	}
 	if cond.kind == .prefix && cond.op == .not && cond.children_count > 0 {
 		inner_id := t.a.child(&cond, 0)
