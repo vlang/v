@@ -3124,10 +3124,70 @@ fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explic
 	return error('linking target ${target.os}/${target.arch} from host ${host.os}/${host.arch} is not supported by the default C compiler; use -o file.c and compile it with a target toolchain')
 }
 
+// cleanup_c_build_dir removes the C build directory of a build that is over, and it is where
+// a `-cg` build that did not finish gives back the directory it had set aside (see
+// v3_set_aside_c_debug_dir). A failure that ends the process without coming here leaves that
+// to the exit hook, which calls this (see v3_give_back_c_debug_dir_at_exit).
 fn cleanup_c_build_dir(dir string) {
-	if dir.len > 0 {
-		os.rmdir_all(dir) or {}
+	if dir.len == 0 {
+		return
 	}
+	// A `-cg` build that was refused changed nothing, and no cleanup of this process may:
+	// the directory is not this build's, it is the one of the executable in place.
+	if dir == v3_untouched_c_debug_dir() {
+		return
+	}
+	watched := dir == v3_watched_c_debug_dir()
+	if watched && !v3_c_debug_dir_on_the_build_thread() {
+		// Another thread of the build is ending the process: a panic there runs the exit
+		// hook on that thread. The thread that set the directory aside may be in the middle
+		// of a write into it, and sources given back now would be written over. They stay
+		// set aside, which is what the next `-cg` build of this output finds and keeps.
+		if v3_c_debug_dir_is_set_aside(dir) {
+			eprintln('note: -cg kept the C sources of the executable that is in place in ${v3_c_debug_dir_set_aside(dir)}; the next -cg build of this output gives them back or replaces them.')
+		}
+		return
+	}
+	// The watched directory is the one a signal asks the build to give back: the build
+	// takes the word before it touches the directories, and a signal that comes meanwhile
+	// waits in it (see v3_begin_c_debug_dir_rollback).
+	owned := watched && v3_begin_c_debug_dir_rollback()
+	gave_back := v3_give_back_c_build_dir(dir)
+	if watched && gave_back {
+		// Nothing is set aside for this process any more. A build it starts next (the
+		// restart paths) sets the directory aside for itself, and an interrupt that
+		// reaches both must find one of them giving it back, not two.
+		v3_c_debug_dir_watched_len = 0
+	}
+	if owned {
+		v3_end_c_debug_dir_rollback(if gave_back { c_debug_dir_idle } else { c_debug_dir_armed })
+	} else if watched && gave_back {
+		v3_disarm_c_debug_dir_signals()
+	}
+}
+
+// v3_give_back_c_build_dir removes `dir` and moves back what was set aside for it, and says
+// whether that was done. Whoever calls it has the directories. A set-aside directory that
+// was retired is the sources of an executable that was replaced: it is not given back, and
+// is removed when it can be.
+fn v3_give_back_c_build_dir(dir string) bool {
+	os.rmdir_all(dir) or {}
+	if !os.is_dir(v3_c_debug_dir_set_aside(dir)) {
+		return false
+	}
+	if !v3_c_debug_dir_is_set_aside(dir) {
+		v3_drop_retired_c_debug_dir(dir)
+		return false
+	}
+	if os.exists(dir) {
+		// What the build had written could not be removed (a file in it is open). The
+		// directory that was set aside stays where it is: os.rename moves INTO a directory
+		// that exists, and the old sources would be inside what is left of the new ones,
+		// found by nothing. Set aside, they are what the next build of this output keeps.
+		return false
+	}
+	os.rename(v3_c_debug_dir_set_aside(dir), dir) or {}
+	return true
 }
 
 fn c_error_report_url(is_test bool) string {
@@ -7013,6 +7073,105 @@ fn v3_short_build_dir_for(dir string, windows_host bool, root string) (string, b
 		return dir, false
 	}
 	return short, true
+}
+
+// v3_cc_dir_name returns the name of the hidden C build directory beside the output `base`.
+// A `-cg` build names the directory after the output alone: it is kept for the debugger, so
+// one directory per output is replaced by the next build instead of a new one piling up.
+// Other builds use `token`, and remove their directory after the link.
+fn v3_cc_dir_name(base string, is_c_debug bool, token string) string {
+	return if is_c_debug { '.${base}.v3cc.cg' } else { '.${base}.v3cc.${token}' }
+}
+
+// v3_c_debug_dir_set_aside is where the directory of the last finished `-cg` build of an output
+// waits while the next build of that output runs.
+fn v3_c_debug_dir_set_aside(cc_dir string) string {
+	return cc_dir + '.prev'
+}
+
+// v3_set_aside_c_debug_dir makes room in `cc_dir` for a new `-cg` build without losing the
+// sources of the last one. The executable that is in place names them in its C debug
+// information, and it stays in place when the new build fails, so they are moved aside, not
+// removed: cleanup_c_build_dir moves them back, and v3_keep_new_c_debug_dir removes them once
+// a new executable has replaced the old one. A directory that is already set aside was left by
+// a build that was interrupted; it is the one to keep, and `cc_dir` holds what that build left.
+// From here on the exit hook looks after `cc_dir`, for the failures that do not clean up.
+//
+// It returns '' when the build may go on. A build that would have to change `cc_dir` without
+// a way to give it back is REFUSED before it changes anything, and the reason is returned:
+// the caller prints it and ends. `cc_dir` then holds the sources of the executable in place,
+// and stays as it is: it is not watched, and cleanup_c_build_dir leaves it alone for the rest
+// of this process (v3_keep_c_debug_dir_untouched), whichever exit is taken.
+fn v3_set_aside_c_debug_dir(cc_dir string) string {
+	v3_forget_untouched_c_debug_dir()
+	// what a build of this output replaced and did not get to remove (see
+	// v3_c_debug_dir_interrupted)
+	os.rmdir_all(v3_c_debug_dir_interrupted(cc_dir)) or {}
+	set_aside := v3_c_debug_dir_set_aside(cc_dir)
+	// A set-aside directory with the retired mark is what a build that SUCCEEDED could not
+	// take away: the sources of an executable that was replaced, not of the one in place.
+	// It goes now. While it cannot, its name is taken, and the sources of the executable in
+	// place have nowhere to be set aside.
+	if !v3_drop_retired_c_debug_dir(cc_dir) {
+		if os.exists(cc_dir) {
+			return v3_refuse_c_debug_build(cc_dir, '${set_aside} holds the C sources of an executable that was replaced earlier, and cannot be removed')
+		}
+		// Nothing is in place to lose. The build goes on with nothing set aside; the mark
+		// stays, so what is under that name is still not given back.
+		v3_watch_c_debug_dir(cc_dir)
+		return ''
+	}
+	// From here to the end of this function the directories are being changed, and a signal
+	// waits (`setting aside`): the watch is set, so that nothing done here is left without
+	// someone to give it back, and it is armed only when the directories are at rest:
+	// whatever answers a signal or an exit then finds a directory that is set aside, or
+	// nothing set aside at all, and never the middle of what follows.
+	v3_watch_c_debug_dir_as(cc_dir, c_debug_dir_setting_aside)
+	if os.is_dir(set_aside) {
+		// A build that was interrupted left this set aside: it is the one to keep, and what
+		// is in place is what that build left.
+		os.rmdir_all(cc_dir) or {}
+		v3_end_c_debug_dir_setup(c_debug_dir_armed)
+		return ''
+	}
+	if os.exists(cc_dir) {
+		os.rename(cc_dir, set_aside) or {}
+		if os.exists(cc_dir) || !os.is_dir(set_aside) {
+			// It could not be moved (a file in it is open, or the name it would take is
+			// taken). Removing it instead would lose what a failure has to give back.
+			// The directory is out of every cleanup before the word is let go: a signal
+			// that waited is raised by that, and ends the process.
+			message := v3_refuse_c_debug_build(cc_dir, 'it cannot be moved to ${set_aside}')
+			v3_c_debug_dir_watched_len = 0
+			v3_end_c_debug_dir_setup(c_debug_dir_idle)
+			return message
+		}
+		v3_end_c_debug_dir_setup(c_debug_dir_armed)
+		return ''
+	}
+	v3_end_c_debug_dir_setup(c_debug_dir_armed)
+	return ''
+}
+
+// v3_refuse_c_debug_build keeps `cc_dir` out of every cleanup of this process and returns the
+// message of a `-cg` build that was not started.
+fn v3_refuse_c_debug_build(cc_dir string, why string) string {
+	v3_keep_c_debug_dir_untouched(cc_dir)
+	return 'error: -cg did not start this build, because it could not keep the C sources of the executable that is in place.\n' +
+		'  ${cc_dir} holds them, and a build that fails has to give them back: ${why}.\n' +
+		'  Close the program that has a file there open (a debugger, an editor) or remove that directory, and build again. Nothing was changed.'
+}
+
+// v3_keep_new_c_debug_dir is called when the new executable is in place: the sources of the
+// one it replaced are no longer named by anything.
+fn v3_keep_new_c_debug_dir(cc_dir string) {
+	v3_end_c_debug_dir_publication(cc_dir, true)
+	v3_unwatch_c_debug_dir()
+}
+
+// v3_c_debug_dir_note is the one line a `-cg` build prints to say where it keeps its C sources.
+fn v3_c_debug_dir_note(cc_dir string) string {
+	return 'note: -cg keeps the C sources for the debugger in ${cc_dir} (replaced by the next -cg build of this output that succeeds)'
 }
 
 // v3_mkdir_all_shared creates `dir` and its parents, also when a concurrent build creates
@@ -17469,7 +17628,8 @@ pub fn run(args []string) {
 		cc_output_name := c_compiler_output_name_for_target(prefs.normalized_target_os(), is_shared,
 			is_o)
 		if !c_only {
-			cc_dir = os.join_path_single(v3_output_dir(bin_file), '.${os.base(bin_file)}.v3cc.${tempname.unique_token()}')
+			cc_dir = os.join_path_single(v3_output_dir(bin_file), v3_cc_dir_name(os.base(bin_file),
+				is_c_debug, tempname.unique_token()))
 			// tcc.exe is not long-path aware, so a build dir near MAX_PATH cannot hold its files.
 			// Only a dir this long moves to the short root; shorter dirs keep their place,
 			// since moving them can break builds that work today. A flag with a relative path
@@ -17477,9 +17637,20 @@ pub fn run(args []string) {
 			if program_executable_output_dir.len == 0 {
 				cc_dir, cc_dir_moved = v3_short_build_dir(cc_dir)
 			}
+			if is_c_debug {
+				// The directory of an earlier `-cg` build of this output is replaced when this
+				// build succeeds, and given back when it fails. When it could not be given
+				// back, the build is not started.
+				refusal := v3_set_aside_c_debug_dir(cc_dir)
+				if refusal.len > 0 {
+					eprintln(refusal)
+					exit(1)
+				}
+			}
 			// The output directory may not exist yet, and mkdir would fail on it.
 			v3_mkdir_all_shared(cc_dir) or {
 				eprintln('failed to create C build directory ${cc_dir}: ${err}')
+				cleanup_c_build_dir(cc_dir)
 				exit(1)
 			}
 			cc_src = os.join_path_single(cc_dir, 'src.c')
@@ -17539,8 +17710,12 @@ pub fn run(args []string) {
 		// stops the build here, before C generation takes it to the C compiler
 		// (see start_program_instance_check).
 		if program_instance_check.finish() == 1 {
+			cleanup_c_build_dir(cc_dir)
 			exit(1)
 		}
+		// a signal that came before the C is generated (the C plan of an earlier build
+		// is not generated again): the build stops here
+		v3_c_debug_dir_checkpoint()
 		// A compiler switch does not add diagnostics to an invalid program. Wait
 		// for the asynchronous generic checks too, before reporting the retry.
 		if deferred_implicit_tcc_warning.len > 0 && !silent {
@@ -17652,6 +17827,8 @@ pub fn run(args []string) {
 				cleanup_c_build_dir(cc_dir)
 				exit(1)
 			}
+			// a signal that came while the C was generated: the build stops here
+			v3_c_debug_dir_checkpoint()
 			if 'vlibc_shim_object' in prefs.user_defines {
 				os.write_lines(generated_path + '.exports', g.c_abi_export_names()) or { panic(err) }
 			}
@@ -17769,6 +17946,8 @@ pub fn run(args []string) {
 				cleanup_c_build_dir(cc_dir)
 				exit(1)
 			}
+			// a signal that came while the C was generated: the build stops here
+			v3_c_debug_dir_checkpoint()
 			if 'vlibc_shim_object' in prefs.user_defines {
 				os.write_lines(generated_path + '.exports', g.c_abi_export_names()) or { panic(err) }
 			}
@@ -17985,6 +18164,9 @@ pub fn run(args []string) {
 				primary_object_compiler_flags, object_optimization_flags, prefs.c99, no_std,
 				pic_flag, target_args, prefs.target, c_compiler, use_implicit_tcc_semantics, cc_dir,
 				mut c_object_cache_stats) or {
+				// A signal that waits for the build: it stops here. A C compiler that this stage ran
+				// may have been ended by the same signal, and that is not a failure of the program.
+				v3_c_debug_dir_checkpoint()
 				message := err.msg()
 				if retry_compilation && explicit_tcc {
 					fallback := v3_platform_c_compiler_command(host_os)
@@ -18486,6 +18668,9 @@ pub fn run(args []string) {
 					}
 				} else {
 					prepared_cache = prepare_v3_module_cache(generated_source, &cgen_used_fns, &program_used_fns, &pre_tc, c_standard, opt_flag, pic_flag, warning_flags, cached_object_c_flags, needs_objective_c, interface_impl_signature, object_flags_signature + generated_suffix, cache_prepare_scope, mut cache_state) or {
+						// A signal that waits for the build: it stops here. A C compiler that this stage ran
+						// may have been ended by the same signal, and that is not a failure of the program.
+						v3_c_debug_dir_checkpoint()
 						message := err.msg()
 						if tcc_dylib && retry_compilation && os.getenv('V3_CACHE_REFRESH') != '1' {
 							trace_v3_cache_fallback('the native bridge could not build a module object: ${message.all_before('\n')}')
@@ -18648,6 +18833,9 @@ pub fn run(args []string) {
 					prefix_source_identity = v3_program_prefix_source_identity(prepared_cache.program_prefix_source, prepared_cache.objects)
 				}
 				prefix_object := compile_v3_program_object('prefix', prepared_cache.program_prefix_source, prefix_source_identity, v3_program_external_input_paths(&cache_state), &cache_state.manager, c_standard, opt_flag, pic_flag, warning_flags, cached_object_c_flags, needs_objective_c, target_args, prefs.target, c_compiler, mut c_object_cache_stats) or {
+					// A signal that waits for the build: it stops here. A C compiler that this stage ran
+					// may have been ended by the same signal, and that is not a failure of the program.
+					v3_c_debug_dir_checkpoint()
 					message := err.msg()
 					restart_v3_without_restored_incremental_program(incremental_cache_restored, &cache_state.manager,
 						v3_cgen_cache_input(a, cache_state, user_files, cache_c_flags,
@@ -18657,6 +18845,9 @@ pub fn run(args []string) {
 					exit(1)
 				}
 				cached_dev_dylib = compile_v3_dev_dylib(prefix_object, prepared_cache.objects, resolved_c_flags, &cache_state.manager, target_args, prefs.target, c_compiler, cc_dir, verbose || show_cc, mut c_object_cache_stats) or {
+					// A signal that waits for the build: it stops here. A C compiler that this stage ran
+					// may have been ended by the same signal, and that is not a failure of the program.
+					v3_c_debug_dir_checkpoint()
 					message := err.msg()
 					if tcc_dylib && show_c_output && retry_compilation { eprintln(message) }
 					if (!tcc_dylib || retry_compilation) && v3_recover_from_cache_failure(message, cc_dir) {
@@ -18747,6 +18938,10 @@ pub fn run(args []string) {
 		// byte-for-byte reproducible
 		// (v5 == v6). A random per-invocation directory beside the final output prevents
 		// concurrent compilers targeting the same path from sharing partial files.
+		// A signal that came since the C was generated, while the objects of the modules
+		// were made or taken from the cache: the build stops here, and starts no C compiler
+		// for the program.
+		v3_c_debug_dir_checkpoint()
 		mut result := os.Result{}
 		mut tried_tcc := false
 		mut tcc_cache_hit := false
@@ -18854,6 +19049,8 @@ pub fn run(args []string) {
 				} else {
 					run_v3_tcc_executable_link(tcc_path, tcc_args, cc_dir, cc_out, verbose || show_cc)
 				}
+				// a signal that came while the C compiler ran: the build stops here
+				v3_c_debug_dir_checkpoint()
 				show_v3_c_compiler_output(show_c_output, tcc_path, result)
 				if result.exit_code == 0 {
 					used_tcc = true
@@ -18967,6 +19164,8 @@ pub fn run(args []string) {
 				}
 				linked
 			}
+			// a signal that came while the C compiler ran: the build stops here
+			v3_c_debug_dir_checkpoint()
 			show_v3_c_compiler_output(show_c_output, tcc_path, result)
 			used_tcc = result.exit_code == 0
 			if !used_tcc {
@@ -19159,6 +19358,8 @@ pub fn run(args []string) {
 					}
 				}
 			}
+			// a signal that came while the C compiler ran: the build stops here
+			v3_c_debug_dir_checkpoint()
 			if result.exit_code == v3_parallel_cc_monolithic_exit_code
 				&& result.output == v3_parallel_cc_monolithic_message {
 				cleanup_c_build_dir(cc_dir)
@@ -19287,10 +19488,21 @@ Please install the corresponding development package/libraries and make sure the
 						os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs'), unchanged_build_cache_dir]))
 		}
 		print_post_link_step(verbose || show_cc, post_link_move_step(staged_binary, bin_file))
+		if is_c_debug {
+			// From here until the directory that was set aside is let go, a signal waits:
+			// which sources belong to the executable in place changes with this move.
+			v3_begin_c_debug_dir_publication()
+		}
 		os.mv(staged_binary, bin_file) or {
 			eprintln('failed to finalize ${bin_file}: ${err}')
+			if is_c_debug {
+				v3_end_c_debug_dir_publication(cc_dir, false)
+			}
 			cleanup_c_build_dir(cc_dir)
 			exit(1)
+		}
+		if is_c_debug {
+			v3_keep_new_c_debug_dir(cc_dir)
 		}
 		$if windows {
 			// MSVC's startup dbghelp.dll hangs with a long TMP in a longPathAware
@@ -19312,6 +19524,11 @@ Please install the corresponding development package/libraries and make sure the
 		c_debug_program_removed := (should_run && remove_binary_after_run)
 			|| (!should_run && !skip_running && test_files.len > 0
 				&& (!explicit_output || is_checker_fixture || show_test_stats))
+		if is_c_debug && !c_debug_program_removed {
+			// Said here, where the executable is in place and the directory is the one that
+			// stays: a build that failed, or that removes the directory below, kept nothing.
+			eprintln(v3_c_debug_dir_note(cc_dir))
+		}
 		if !is_c_debug || c_debug_program_removed {
 			for source_flag in generated_c_flags {
 				clean := source_flag.trim_space()
