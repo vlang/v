@@ -1929,6 +1929,13 @@ fn (mut g FlatGen) gen_ownership_clone_ierror(id flat.NodeId) {
 					g.writeln('${result}._object = memdup(&${value}, sizeof(${concrete_ct}));')
 					g.writeln('${result}._object_is_boxed = true;')
 				}
+			} else if g.tc.ownership_ierror_field_cloneable(concrete_type)
+				&& g.ownership_type_requires_destruction(concrete_type, 0) {
+				value := '_clone_ierror_value${tmp}'
+				g.writeln('${concrete_ct} ${value} = *((${concrete_ct}*)${object});')
+				g.gen_ownership_field_clone(concrete_type, value, 0)
+				g.writeln('${result}._object = memdup(&${value}, sizeof(${concrete_ct}));')
+				g.writeln('${result}._object_is_boxed = true;')
 			} else if g.ownership_type_requires_destruction(concrete_type, 0) {
 				message := 'cannot retain borrowed Result error: `${flat.source_type_name(concrete_id)}` requires ownership destruction but has no compatible `clone()` method'
 				g.writeln('v_panic(${g.interface_str_lit(message)});')
@@ -1946,6 +1953,75 @@ fn (mut g FlatGen) gen_ownership_clone_ierror(id flat.NodeId) {
 	g.indent--
 	g.writeln('}')
 	g.write('${result}; })')
+}
+
+// gen_ownership_field_clone replaces the storage that `expr`, a shallow copy, shares with its
+// source by copies of its own, for a type that ownership_ierror_field_cloneable accepts.
+fn (mut g FlatGen) gen_ownership_field_clone(typ types.Type, expr string, depth int) {
+	if depth > 64 || !g.ownership_type_requires_destruction(typ, depth) {
+		return
+	}
+	match typ {
+		types.Alias {
+			g.gen_ownership_field_clone(typ.base_type, expr, depth + 1)
+		}
+		types.String {
+			g.writeln('${expr} = string__clone(${expr});')
+		}
+		types.OptionType {
+			g.writeln('if ((${expr}).ok) {')
+			g.indent++
+			g.gen_ownership_field_clone(typ.base_type, '(${expr}).value', depth + 1)
+			g.indent--
+			g.writeln('}')
+		}
+		types.Array {
+			g.writeln('${expr} = array__clone_to_depth(&(${expr}), 0);')
+			if g.ownership_type_requires_destruction(typ.elem_type, depth + 1) {
+				idx := g.tmp_count
+				g.tmp_count++
+				elem_ct := g.value_c_type(typ.elem_type)
+				g.writeln('for (int _clone_i${idx} = 0; _clone_i${idx} < (${expr}).len; _clone_i${idx}++) {')
+				g.indent++
+				g.gen_ownership_field_clone(typ.elem_type, '(*((${elem_ct}*)array_get(${expr}, _clone_i${idx})))',
+					depth + 1)
+				g.indent--
+				g.writeln('}')
+			}
+		}
+		types.ArrayFixed {
+			idx := g.tmp_count
+			g.tmp_count++
+			g.writeln('for (int _clone_i${idx} = 0; _clone_i${idx} < ${typ.len}; _clone_i${idx}++) {')
+			g.indent++
+			g.gen_ownership_field_clone(typ.elem_type, '(${expr})[_clone_i${idx}]', depth + 1)
+			g.indent--
+			g.writeln('}')
+		}
+		types.Struct {
+			packed := g.struct_decl_pack_for_name(typ.source_type_id()).len > 0
+			for field in g.tc.struct_fields_for_type(typ.source_type_id()) {
+				// A shared field keeps its handle, as the drop leaves it alone.
+				if !g.ownership_type_requires_destruction(field.typ, depth + 1)
+					|| g.tc.struct_field_is_shared(typ.source_type_id(), field.name) {
+					continue
+				}
+				field_expr := '(${expr}).${g.cname(field.name)}'
+				if packed {
+					idx := g.tmp_count
+					g.tmp_count++
+					tmp := '_clone_packed${idx}'
+					g.writeln('${g.value_c_type(field.typ)} ${tmp};')
+					g.writeln('memcpy(&${tmp}, &(${field_expr}), sizeof(${tmp}));')
+					g.gen_ownership_field_clone(field.typ, tmp, depth + 1)
+					g.writeln('memcpy(&(${field_expr}), &${tmp}, sizeof(${tmp}));')
+				} else {
+					g.gen_ownership_field_clone(field.typ, field_expr, depth + 1)
+				}
+			}
+		}
+		else {}
+	}
 }
 
 fn (mut g FlatGen) gen_ownership_ierror_clone_method_call(method string, receiver string, params []types.Type) {

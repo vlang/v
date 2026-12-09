@@ -1885,6 +1885,10 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, mut 
 			return none
 		}
 		Interface {
+			// An error is copied with the dynamic error clone, which keeps its concrete type.
+			if typ.source_type_id() in [ownership_source_ierror, ownership_source_builtin_ierror] {
+				return tc.ownership_default_clone_missing_ierror_method()
+			}
 			return typ.source_type_id()
 		}
 		else {
@@ -1904,11 +1908,71 @@ fn (tc &TypeChecker) ownership_default_clone_missing_ierror_method() ?u32 {
 				ownership_source_builtin_error, ownership_source_builtin_message_error] {
 			continue
 		}
-		if !tc.ownership_ierror_has_compatible_clone_method(concrete_type) {
+		if !tc.ownership_ierror_has_compatible_clone_method(concrete_type)
+			&& !tc.ownership_ierror_field_cloneable(concrete_type) {
 			return concrete_source_id_2
 		}
 	}
 	return none
+}
+
+// ownership_ierror_field_cloneable reports whether the dynamic IError clone can copy an error
+// of `typ` without a `clone()` method, field by field: strings, arrays, fixed arrays and
+// options of such values, and structs without their own `free()` that are made of them.
+// Values that need no destruction and shared fields are copied as they are. A map,
+// interface or sum is not.
+pub fn (tc &TypeChecker) ownership_ierror_field_cloneable(typ Type) bool {
+	mut seen := map[u32]bool{}
+	return tc.ownership_ierror_field_cloneable_inner(typ, mut seen)
+}
+
+fn (tc &TypeChecker) ownership_ierror_field_cloneable_inner(typ Type, mut seen map[u32]bool) bool {
+	if !tc.ownership_type_requires_destruction(typ) {
+		return true
+	}
+	match typ {
+		Alias {
+			return tc.ownership_ierror_field_cloneable_inner(typ.base_type, mut seen)
+		}
+		String {
+			return true
+		}
+		Array {
+			return tc.ownership_ierror_field_cloneable_inner(typ.elem_type, mut seen)
+		}
+		ArrayFixed {
+			return tc.ownership_ierror_field_cloneable_inner(typ.elem_type, mut seen)
+		}
+		OptionType {
+			return tc.ownership_ierror_field_cloneable_inner(typ.base_type, mut seen)
+		}
+		Struct {
+			name_id := typ.source_type_id()
+			if seen[name_id] || tc.ownership_type_has_explicit_drop(name_id) {
+				return false
+			}
+			// seen has the structs that are being checked (the path from the
+			// error), so that a struct that contains itself is rejected rather
+			// than checked forever. It's cleared afterwards, since the same
+			// struct can be the type of more than one field.
+			seen[name_id] = true
+			for field in tc.struct_fields_for_type(name_id) {
+				// A shared field is a handle that the drop leaves alone, so the copy
+				// keeps the same handle.
+				if tc.struct_field_is_shared(name_id, field.name) {
+					continue
+				}
+				if !tc.ownership_ierror_field_cloneable_inner(field.typ, mut seen) {
+					return false
+				}
+			}
+			seen.delete(name_id)
+			return true
+		}
+		else {
+			return false
+		}
+	}
 }
 
 fn (tc &TypeChecker) ownership_ierror_has_compatible_clone_method(typ Type) bool {
