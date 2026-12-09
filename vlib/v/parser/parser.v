@@ -171,6 +171,8 @@ mut:
 	// C-allocated batch texts retained by unscoped parse chunks until source
 	// storage can be released after parsing and comptime declaration resolution.
 	batch_source_buffers []string
+	// C-owned sources that outlive parsing because source_texts still borrows them.
+	retained_source_buffers []string
 	// The files that the caller expects in the batch after the next one, and the
 	// parse of such files that the batch before this one did ahead of time (see
 	// speculate_next_batch).
@@ -452,7 +454,9 @@ pub fn (mut p Parser) release_source_storage() {
 		}
 	}
 	for src in p.batch_source_buffers {
-		if u64(voidptr(src.str)) !in kept_buffers {
+		if u64(voidptr(src.str)) in kept_buffers {
+			p.retained_source_buffers << borrowed_source(src)
+		} else {
 			unsafe { C.free(src.str) }
 		}
 	}
