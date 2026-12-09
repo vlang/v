@@ -23,14 +23,8 @@ import time
 // at all, stalling every writer — including the request that had already
 // received its full response — for the server's idle timeout (vlang/v#28506).
 //
-// Both mbedTLS and OpenSSL's write_ptr (vlib/net/mbedtls/ssl_connection.c.v,
-// vlib/net/openssl/ssl_connection.c.v) reuse this SAME configured duration for
-// their OWN internal WANT_READ/WANT_WRITE retry loop during conn.write() — it
-// is not read-specific at the backend level. write() below widens it to
-// h2_pooled_write_stall_limit for the duration of each conn.write() call and
-// restores it immediately after, so a write in progress gets the intended
-// budget instead of this short read-poll interval (Codex P2, vlang/v#27643
-// pullrequestreview-4628439062, discussion 3522170277).
+// Writes use an independent operation-scoped timeout. They never widen this
+// read timeout, so the background reader keeps its short I/O-lock budget.
 const h2_pooled_io_timeout = 50 * time.millisecond
 
 // h2_pooled_poll_interval is the outer unlocked poll granularity: how long one
@@ -41,13 +35,8 @@ const h2_pooled_io_timeout = 50 * time.millisecond
 // cadence.
 const h2_pooled_poll_interval = 500 * time.millisecond
 
-// h2_pooled_write_stall_limit caps how long write() keeps waiting for the
-// socket to become writable before failing the connection. It is ALSO the
-// duration write() installs on the wrapped conn for the span of each
-// conn.write() call (see h2_pooled_io_timeout's doc comment): a peer that
-// stops draining its receive buffer for this long is wedged, and the writer
-// (which holds H2MuxConn's wmu) must not be parked forever, but must get this
-// full budget rather than the much shorter read-poll interval.
+// h2_pooled_write_stall_limit is the default transport-write budget used for
+// connection control frames. Request frames use their own write_timeout.
 const h2_pooled_write_stall_limit = 30 * time.second
 
 // H2PooledTransport adapts a pooled ssl.SSLConn into the H2Transport interface
@@ -176,34 +165,34 @@ fn (mut t H2PooledTransport) read(mut buf []u8) !int {
 // propagated: the sent count is indeterminate by then, and retrying could
 // duplicate bytes already on the wire (see the error contract above).
 //
-// conn.write() (write_ptr in both TLS backends) reuses the SAME `duration`
-// field that set_read_timeout() configures for its own internal
-// WANT_READ/WANT_WRITE retry loop during the call — it is not read-specific
-// at the backend level. new_h2_pooled_transport leaves that field at the
-// short h2_pooled_io_timeout (needed to bound how long read() holds io_mu), so
-// without widening it here, a peer that goes quiet mid-write (backpressure
-// stops draining after this call has already entered the TLS stack) would
-// have its write fail after ~h2_pooled_io_timeout instead of the intended
-// write stall budget — killing an otherwise-healthy, merely-slow connection.
-// Widen it to h2_pooled_write_stall_limit for the span of this one call and
-// restore it immediately after, on every exit path, so read() keeps its short
-// budget the rest of the time.
+// write uses the connection's control-frame budget. Request writes go through
+// write_with_timeout so a pooled connection does not retain its first request's
+// timeout for all later streams.
 fn (mut t H2PooledTransport) write(buf []u8) !int {
-	deadline := time.now().add(h2_pooled_write_stall_limit)
+	return t.write_with_timeout(buf, h2_pooled_write_stall_limit)
+}
+
+// write_with_timeout bounds readiness polling and the TLS write by one deadline,
+// restoring the backend's independent write setting before releasing io_mu.
+fn (mut t H2PooledTransport) write_with_timeout(buf []u8, timeout time.Duration) !int {
+	deadline := h2_transport_write_deadline(timeout)
 	for {
-		t.conn.wait_for_write(h2_pooled_poll_interval) or {
+		remaining := h2_transport_write_remaining(deadline)!
+		poll_timeout := if remaining != net.infinite_timeout
+			&& remaining < h2_pooled_poll_interval {
+			remaining
+		} else {
+			h2_pooled_poll_interval
+		}
+		t.conn.wait_for_write(poll_timeout) or {
 			if err.code() == net.err_timed_out_code {
-				// Socket not writable yet; nothing has been handed to the TLS
-				// stack, so keep waiting (bounded) unless the transport was
-				// closed under us.
+				// No bytes have entered TLS yet, so a readiness timeout may be
+				// retried while the same total budget and connection remain live.
 				t.lock_io()
 				is_closed := t.closed
 				t.io_mu.unlock()
 				if is_closed {
 					return error('h2 pooled transport: closed')
-				}
-				if time.now() >= deadline {
-					return error('h2 pooled transport: write stalled for ${h2_pooled_write_stall_limit}')
 				}
 				continue
 			}
@@ -214,18 +203,21 @@ fn (mut t H2PooledTransport) write(buf []u8) !int {
 			t.io_mu.unlock()
 			return error('h2 pooled transport: closed')
 		}
-		t.conn.set_read_timeout(h2_pooled_write_stall_limit)
-		n := t.conn.write(buf) or {
-			t.conn.set_read_timeout(h2_pooled_io_timeout)
+		write_timeout := h2_transport_write_remaining(deadline) or {
 			t.io_mu.unlock()
 			return err
 		}
-		t.conn.set_read_timeout(h2_pooled_io_timeout)
+		previous_timeout := t.conn.write_timeout()
+		t.conn.set_write_timeout(write_timeout)
+		n := t.conn.write(buf) or {
+			t.conn.set_write_timeout(previous_timeout)
+			t.io_mu.unlock()
+			return err
+		}
+		t.conn.set_write_timeout(previous_timeout)
 		t.io_mu.unlock()
 		return n
 	}
-	// Dead code, just to satisfy the compiler: the loop above only exits via
-	// an explicit return.
 	return error('h2 pooled transport: unreachable')
 }
 

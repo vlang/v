@@ -670,7 +670,7 @@ fn (mut c H2MuxConn) do_on_stream(mut s H2MuxStream, req H2ClientRequest) !H2Cli
 	// must be registered before its first byte is sent so the reader can
 	// always deliver the response.
 	c.wmu.lock()
-	c.handshake_locked() or {
+	c.handshake_locked(req.write_timeout) or {
 		// Preface write failed: tear down the transport so the reader exits
 		// and the pool stops admitting new work to this dead connection.
 		// Without this, closed/shutting_down stay false and the pool can keep
@@ -747,7 +747,7 @@ fn (mut c H2MuxConn) do_on_stream(mut s H2MuxStream, req H2ClientRequest) !H2Cli
 	c.fmu.unlock()
 	c.smu.unlock()
 	block := c.encoder.encode(fields)
-	c.send_header_block_locked(s.id, block, !has_body) or {
+	c.send_header_block_locked(s.id, block, !has_body, req.write_timeout) or {
 		c.wmu.unlock()
 		c.note_write_failure()
 		// The HEADERS may have partially hit the wire; not safe to blind-retry
@@ -770,7 +770,7 @@ fn (mut c H2MuxConn) do_on_stream(mut s H2MuxStream, req H2ClientRequest) !H2Cli
 		s.mu.unlock()
 		spawn h2_stream_timeout_watchdog(mut c, mut s, h2_stream_upload_stall_limit,
 			'uploading the request body', h2_upload_phase_done, h2_upload_phase_since)
-		c.send_body_on_stream(mut s, req.body)!
+		c.send_body_on_stream(mut s, req.body, req.write_timeout)!
 	} else {
 		// The HEADERS carried END_STREAM, so our send side is now closed.
 		s.mu.lock()
@@ -802,7 +802,7 @@ fn (mut c H2MuxConn) do_on_stream(mut s H2MuxStream, req H2ClientRequest) !H2Cli
 
 // handshake_locked sends the connection preface and our SETTINGS once.
 // Callers must hold wmu.
-fn (mut c H2MuxConn) handshake_locked() ! {
+fn (mut c H2MuxConn) handshake_locked(write_timeout time.Duration) ! {
 	if c.handshaked {
 		return
 	}
@@ -814,24 +814,24 @@ fn (mut c H2MuxConn) handshake_locked() ! {
 			H2Setting{h2_settings_max_frame_size, h2_default_max_frame_size},
 		]
 	}).encode()
-	c.write_all_locked(buf)!
+	c.write_all_locked_with_timeout(buf, write_timeout)!
 	c.handshaked = true
 	// If the reader processed server frames before we sent our preface, ACKs were
 	// deferred to preserve client-preface-first ordering (RFC 7540 §3.5). Flush
 	// them now: one SETTINGS ACK per received non-ACK SETTINGS, then any PING ACKs.
 	for _ in 0 .. c.pending_settings_acks {
-		c.write_all_locked(H2Frame(H2SettingsFrame{ ack: true }).encode())!
+		c.write_all_locked_with_timeout(H2Frame(H2SettingsFrame{ ack: true }).encode(), write_timeout)!
 	}
 	c.pending_settings_acks = 0
 	for data in c.pending_ping_acks {
-		c.write_all_locked(H2Frame(H2PingFrame{ ack: true, data: data }).encode())!
+		c.write_all_locked_with_timeout(H2Frame(H2PingFrame{ ack: true, data: data }).encode(), write_timeout)!
 	}
 	c.pending_ping_acks.clear()
 }
 
 // send_header_block_locked writes a header block as HEADERS(+CONTINUATION)
 // frames. Callers must hold wmu.
-fn (mut c H2MuxConn) send_header_block_locked(stream_id u32, block []u8, end_stream bool) ! {
+fn (mut c H2MuxConn) send_header_block_locked(stream_id u32, block []u8, end_stream bool, write_timeout time.Duration) ! {
 	c.fmu.lock()
 	mut max := int(c.peer_max_frame)
 	c.fmu.unlock()
@@ -842,12 +842,12 @@ fn (mut c H2MuxConn) send_header_block_locked(stream_id u32, block []u8, end_str
 		max = int(c.peer_max_frame)
 		c.fmu.unlock()
 		if block.len <= max {
-			c.write_all_locked(H2Frame(H2HeadersFrame{
+			c.write_all_locked_with_timeout(H2Frame(H2HeadersFrame{
 				stream_id:   stream_id
 				fragment:    block
 				end_headers: true
 				end_stream:  end_stream
-			}).encode())!
+			}).encode(), write_timeout)!
 			return
 		}
 		// block no longer fits in one frame under the refreshed limit;
@@ -860,12 +860,12 @@ fn (mut c H2MuxConn) send_header_block_locked(stream_id u32, block []u8, end_str
 	c.fmu.unlock()
 	// Clamp to block.len in case max grew large enough to fit the whole block.
 	first := if max < block.len { max } else { block.len }
-	c.write_all_locked(H2Frame(H2HeadersFrame{
+	c.write_all_locked_with_timeout(H2Frame(H2HeadersFrame{
 		stream_id:   stream_id
 		fragment:    block[..first]
 		end_headers: first == block.len
 		end_stream:  end_stream
-	}).encode())!
+	}).encode(), write_timeout)!
 	if first == block.len {
 		return
 	}
@@ -881,18 +881,18 @@ fn (mut c H2MuxConn) send_header_block_locked(stream_id u32, block []u8, end_str
 		if next > block.len {
 			next = block.len
 		}
-		c.write_all_locked(H2Frame(H2ContinuationFrame{
+		c.write_all_locked_with_timeout(H2Frame(H2ContinuationFrame{
 			stream_id:   stream_id
 			fragment:    block[off..next]
 			end_headers: next == block.len
-		}).encode())!
+		}).encode(), write_timeout)!
 		off = next
 	}
 }
 
 // send_body_on_stream writes the request body as DATA frames, bounded by both
 // the connection and stream send windows.
-fn (mut c H2MuxConn) send_body_on_stream(mut s H2MuxStream, body []u8) ! {
+fn (mut c H2MuxConn) send_body_on_stream(mut s H2MuxStream, body []u8, write_timeout time.Duration) ! {
 	mut off := 0
 	for off < body.len {
 		// Reserve a window-bounded chunk under fmu (waiting for WINDOW_UPDATE
@@ -934,10 +934,10 @@ fn (mut c H2MuxConn) send_body_on_stream(mut s H2MuxStream, body []u8) ! {
 				// The stream stays registered in c.streams, so wait_response still
 				// returns the already-received response from the s reference.
 				c.wmu.lock()
-				c.write_all_locked(H2Frame(H2RstStreamFrame{
+				c.write_all_locked_with_timeout(H2Frame(H2RstStreamFrame{
 					stream_id:  s.id
 					error_code: u32(H2ErrorCode.cancel)
-				}).encode()) or {
+				}).encode(), write_timeout) or {
 					c.wmu.unlock()
 					c.note_write_failure()
 					return
@@ -998,11 +998,11 @@ fn (mut c H2MuxConn) send_body_on_stream(mut s H2MuxStream, body []u8) ! {
 			c.wmu.unlock()
 			continue
 		}
-		c.write_all_locked(H2Frame(H2DataFrame{
+		c.write_all_locked_with_timeout(H2Frame(H2DataFrame{
 			stream_id:  s.id
 			data:       body[off..next]
 			end_stream: next == body.len
-		}).encode()) or {
+		}).encode(), write_timeout) or {
 			c.wmu.unlock()
 			c.note_write_failure()
 			return error('h2: failed to send request body: ${err.msg()}')
@@ -1283,6 +1283,45 @@ fn (mut c H2MuxConn) write_all_locked(data []u8) ! {
 	mut sent := 0
 	for sent < data.len {
 		n := c.transport.write(data[sent..])!
+		if n <= 0 {
+			return error('transport write returned ${n}')
+		}
+		sent += n
+	}
+}
+
+// h2_transport_write_deadline fixes one budget across polling and partial writes.
+fn h2_transport_write_deadline(timeout time.Duration) time.Time {
+	if timeout <= 0 || timeout == net.infinite_timeout {
+		return time.Time{}
+	}
+	return time.now().add(timeout)
+}
+
+fn h2_transport_write_remaining(deadline time.Time) !time.Duration {
+	if deadline.is_zero() {
+		return net.infinite_timeout
+	}
+	remaining := deadline - time.now()
+	if remaining <= 0 {
+		return error_with_code('h2: transport write timed out', net.err_timed_out_code)
+	}
+	return remaining
+}
+
+// write_all_locked_with_timeout applies the request's budget to one framed write.
+// Other streams and control frames keep their own budgets. Callers hold wmu.
+fn (mut c H2MuxConn) write_all_locked_with_timeout(data []u8, timeout time.Duration) ! {
+	deadline := h2_transport_write_deadline(timeout)
+	mut sent := 0
+	for sent < data.len {
+		remaining := h2_transport_write_remaining(deadline)!
+		mut n := 0
+		if mut c.transport is H2WriteTimeoutTransport {
+			n = c.transport.write_with_timeout(data[sent..], remaining)!
+		} else {
+			n = c.transport.write(data[sent..])!
+		}
 		if n <= 0 {
 			return error('transport write returned ${n}')
 		}

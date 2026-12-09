@@ -115,12 +115,13 @@ pub fn new_ssl_server_conn(mut tcp_conn net.TcpConn, config SSLConnectConfig) !&
 	}
 
 	mut conn := &SSLConn{
-		config:      config
-		sslctx:      sslctx
-		ssl:         ssl
-		handle:      tcp_conn.sock.handle
-		duration:    tcp_conn.read_timeout()
-		owns_socket: false
+		config:        config
+		sslctx:        sslctx
+		ssl:           ssl
+		handle:        tcp_conn.sock.handle
+		duration:      tcp_conn.read_timeout()
+		write_timeout: config.write_timeout
+		owns_socket:   false
 	}
 	// The TLS connection borrows the socket; shutdown leaves closing it to the caller.
 	conn.accept_handshake() or {

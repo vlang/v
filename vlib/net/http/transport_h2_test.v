@@ -1447,23 +1447,8 @@ fn test_h2_pooled_transport_concurrent_read_write_close() {
 	}
 }
 
-// write() must not fail a stalled write against h2_pooled_io_timeout (50ms):
-// conn.write() (write_ptr in both TLS backends) reuses the SAME `duration`
-// field that set_read_timeout() configures for its own internal
-// WANT_READ/WANT_WRITE retry loop, so without widening it for the span of the
-// call, a peer that merely stops draining mid-write — still connected, not
-// closed — would fail almost immediately instead of getting the intended
-// h2_pooled_write_stall_limit (30s) budget (Codex P2, vlang/v#27643
-// pullrequestreview-4628439062, discussion 3522170277).
-//
-// The client socket is forced non-blocking and its send buffer shrunk so the
-// local kernel buffer (and the peer's un-drained TCP receive window) fill in
-// a few KB, deterministically, instead of the ~200KB+ a default-size, still
-// blocking socket needs (client sockets in this codebase are never switched
-// to non-blocking mode outside this test — see dial()/connect() in
-// vlib/net/mbedtls and vlib/net/openssl — so on a real pooled connection
-// mbedtls_ssl_write's own WANT_WRITE branch never fires in the first place;
-// forcing it here isolates the reused-duration defect on its own terms).
+// The default control-frame write budget remains independent of the short
+// read-poll timeout. Shrink the send buffer to exercise nonblocking backpressure.
 fn test_h2_pooled_transport_write_survives_stall_past_io_timeout() {
 	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0') or {
 		assert false, 'port: ${err}'
@@ -1545,4 +1530,54 @@ fn test_h2_pooled_transport_write_survives_stall_past_io_timeout() {
 	writer.wait()
 	th.wait()
 	assert !returned_early, 'write() returned within 250ms while the peer was still connected'
+}
+
+fn test_h2_pooled_transport_write_timeout_preserves_read_settings() ! {
+	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := port_listener.addr()!.port()!
+	port_listener.close()!
+	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
+		cert:     h2t_cert_path
+		cert_key: h2t_key_path
+		validate: false
+	})!
+	defer { listener.shutdown() or {} }
+	release := chan bool{cap: 1}
+	server := spawn fn (mut listener mbedtls.SSLListener, release chan bool) {
+		mut peer := listener.accept_with_timeouts(3 * time.second, 3 * time.second) or { return }
+		select {
+			_ := <-release {
+			}
+			4 * time.second {
+			}
+		}
+		peer.shutdown() or {}
+	}(mut listener, release)
+	defer {
+		release <- true
+		server.wait()
+	}
+	mut connection := ssl.new_ssl_conn(validate: false, write_timeout: 3 * time.second)!
+	connection.dial('127.0.0.1', port)!
+	mut raw_socket := net.tcp_socket_from_handle_raw(connection.handle)
+	raw_socket.set_option_int(.send_buf_size, 2048)!
+	mut transport := new_h2_pooled_transport(mut connection)
+	defer { transport.close() }
+	// Exercise restoration after both a successful small write and a timed-out upload.
+	written := transport.write_with_timeout([u8(42)], 200 * time.millisecond)!
+	assert written == 1
+	assert connection.read_timeout() == h2_pooled_io_timeout
+	assert connection.write_timeout() == 3 * time.second
+	payload := []u8{len: 8 * 1024 * 1024, init: `A`}
+	watch := time.new_stopwatch()
+	mut failure_code := 0
+	transport.write_with_timeout(payload, 200 * time.millisecond) or {
+		failure_code = err.code()
+		0
+	}
+	elapsed := watch.elapsed()
+	assert failure_code == net.err_timed_out_code
+	assert elapsed < 2 * time.second, 'short TLS write deadline took ${elapsed}'
+	assert connection.read_timeout() == h2_pooled_io_timeout
+	assert connection.write_timeout() == 3 * time.second
 }
