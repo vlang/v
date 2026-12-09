@@ -25,6 +25,11 @@ fn full_compiler_is_required(args []string) bool {
 				return true
 			}
 		}
+		'arm32', 'arm', 'aarch32' {
+			$if skip_arm32 ? {
+				return true
+			}
+		}
 		'wasm' {
 			$if skip_wasm ? {
 				return true
