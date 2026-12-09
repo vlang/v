@@ -1,0 +1,293 @@
+name: Generic interface array return replay
+
+on:
+  pull_request:
+    paths:
+      - 'vlib/v/transform/**'
+      - 'vlib/v/tests/generic_array_alias_main_type/**'
+      - '.github/workflows/generic_interface_array_return_replay.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # This is the historical candidate, not the moving synthetic merge.
+          ref: d4001c32cbe0a3c408f6b337e35a23c2a6c4f5c3
+          persist-credentials: false
+      - name: Pin VC for the historical source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          vc_sha=b011cc6a3fe46633cc1198cfbf032d92f6e99244
+          test ! -e vc
+          git init vc
+          git -C vc fetch --no-tags --depth=1 https://github.com/vlang/vc "$vc_sha"
+          git -C vc checkout --detach "$vc_sha"
+          test "$(git -C vc rev-parse HEAD)" = "$vc_sha"
+          echo "VC_SHA=$(git -C vc rev-parse HEAD)"
+          sha256sum vc/v.c
+          make -j4 latest_tcc latest_legacy
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          make-args: '-j4 local=1'
+          symlink: 'false'
+      - name: Verify source and build candidate
+        run: |
+          set -euo pipefail
+          echo "COMPILER_SHA=$(git rev-parse HEAD) RUN_SHA=$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = d4001c32cbe0a3c408f6b337e35a23c2a6c4f5c3
+          test "$(git -C vc rev-parse HEAD)" = b011cc6a3fe46633cc1198cfbf032d92f6e99244
+          git hash-object vlib/v/transform/transform.v
+          test "$(git hash-object vlib/v/transform/transform.v)" = fd4892ed220226505931c0e7fb5bc8c13178bef6
+          ./v -cc tcc self
+          ./v fmt -verify vlib/v/transform/transform.v vlib/v/tests/generic_array_alias_main_type/project/getter_checks.v
+      - name: Reproduce historical overflow and verify explicitly owned reduced case
+        id: owned_replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          source=vlib/v/transform/transform.v
+          fixture=$(mktemp -d "$RUNNER_TEMP/interface-array.XXXXXX")
+          mkdir -p "$fixture/getters"
+          cat > "$fixture/getters/getters.v" <<'V'
+          module getters
+          pub struct DispatchItem {
+              label string
+          }
+          pub interface Getter[T] {
+              get() T
+          }
+          pub fn read_array[T](getter Getter[[]T]) []T {
+              return getter.get()
+          }
+          V
+          cat > "$fixture/main.v" <<'V'
+          module main
+          import getters
+          struct DispatchItem { id int }
+          struct ArrayGetter { value []DispatchItem }
+          fn (getter ArrayGetter) get() []DispatchItem { return getter.value }
+          fn main() {
+              values := getters.read_array[DispatchItem](ArrayGetter{value: [DispatchItem{id: 7}, DispatchItem{id: 9}]})
+              assert values[0].id == 7 && values[1].id == 9
+          }
+          V
+          owned=$(mktemp -d "$RUNNER_TEMP/interface-array-owned.XXXXXX")
+          cp -R "$fixture/." "$owned/"
+          cat > "$owned/main.v" <<'V'
+          module main
+
+          import getters
+
+          struct DispatchItem {
+            id int
+          }
+
+          struct ArrayGetter {
+            value []DispatchItem
+          }
+
+          fn (getter ArrayGetter) get() []DispatchItem { return getter.value }
+
+          fn main() {
+            owner := &ArrayGetter{ value: [DispatchItem{ id: 7 }, DispatchItem{ id: 9 }] }
+            defer {
+              unsafe {
+                owner.value.free()
+                free(owner)
+              }
+            }
+            values := getters.read_array[DispatchItem](owner)
+            assert values[0].id == 7 && values[1].id == 9
+          }
+          V
+          echo "INTERFACE_BY_VALUE_FIXTURE=$fixture" >> "$GITHUB_ENV"
+          trap 'git show HEAD:"$source" > "$source"' EXIT
+          git fetch --no-tags --depth=1 origin b0652fa98ebe0256007dbe53d06b85832781a033
+          git show b0652fa98ebe0256007dbe53d06b85832781a033:"$source" > "$source"
+          test "$(git hash-object "$source")" = fd49ace7d17974c84134e0dff6e3e5cc1eba70ec
+          ./v -cc tcc -o v_baseline cmd/v
+          git show HEAD:"$source" > "$source"
+          git diff --exit-code -- "$source"
+          ./v_baseline -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' -o "$RUNNER_TEMP/interface-baseline" "$fixture"
+          set +e
+          "$RUNNER_TEMP/interface-baseline" > "$RUNNER_TEMP/interface-baseline.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/interface-baseline.log"
+          test "$rc" -ne 0
+          grep -q 'heap-buffer-overflow' "$RUNNER_TEMP/interface-baseline.log"
+          grep -q 'getters__read_array_T_DispatchItem' "$RUNNER_TEMP/interface-baseline.log"
+          # An explicit owner separates the wrong-element conversion from
+          # allocation of an anonymous boxed interface receiver.
+          ./v_baseline -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' -o "$RUNNER_TEMP/interface-owned-baseline" "$owned"
+          set +e
+          "$RUNNER_TEMP/interface-owned-baseline" > "$RUNNER_TEMP/interface-owned-baseline.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/interface-owned-baseline.log"
+          test "$rc" -ne 0
+          grep -q 'heap-buffer-overflow' "$RUNNER_TEMP/interface-owned-baseline.log"
+          grep -q 'getters__read_array_T_DispatchItem' "$RUNNER_TEMP/interface-owned-baseline.log"
+          ./v -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' -o "$RUNNER_TEMP/interface-owned-candidate" "$owned"
+          "$RUNNER_TEMP/interface-owned-candidate"
+      - name: Expanded original regression with GCC
+        run: ./v -cc gcc -stats vlib/v/tests/generic_array_alias_main_type/project/generic_array_alias_main_type_test.c.v
+      - name: Reproduce and release recursive equality fixture-owned allocations
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=vlib/v/tests/generic_array_alias_main_type/project
+          fixture=$(mktemp -d "$PWD/.recursive-ownership.XXXXXX")
+          trap 'rm -rf "$fixture"' EXIT
+          mkdir -p "$fixture/tree"
+          test "$(git hash-object "$project/tree/tree.v")" = 044524490c068a9bb6a010133495ed8f92c9de02
+          cp "$project/tree/tree.v" "$fixture/tree/"
+          cat > "$fixture/check_test.v" <<'V'
+          module main
+
+          fn test_recursive_equality_ownership() {
+              check_imported_recursive_equality()
+          }
+          V
+          git fetch --no-tags --depth=1 origin d758fcb1db7c10e7caa45a1f16b4a036ad08c0a5
+          git show d758fcb1db7c10e7caa45a1f16b4a036ad08c0a5:"$project/recursive_equality_checks.v" > "$fixture/recursive_equality_checks.v"
+          test "$(git hash-object "$fixture/recursive_equality_checks.v")" = cfc9fe7786d5c7a51e3dfdebca006111be6fa690
+          set +e
+          ./v -nocache -cc clang -gc none -stats -cflags '-fsanitize=address -fno-omit-frame-pointer' "$fixture/check_test.v" > "$RUNNER_TEMP/recursive-ownership-negative.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/recursive-ownership-negative.log"
+          test "$rc" -ne 0
+          grep -q '4 asserts' "$RUNNER_TEMP/recursive-ownership-negative.log"
+          grep -q 'LeakSanitizer: detected memory leaks' "$RUNNER_TEMP/recursive-ownership-negative.log"
+          grep -q 'check_imported_recursive_equality' "$RUNNER_TEMP/recursive-ownership-negative.log"
+          test "$(git hash-object "$project/recursive_equality_checks.v")" = 8c70c3593620b55f73f41622b07c62915f77a7c9
+          ./v fmt -verify "$project/recursive_equality_checks.v"
+          cp "$project/recursive_equality_checks.v" "$fixture/"
+          ./v -nocache -cc clang -gc none -stats -cflags '-fsanitize=address -fno-omit-frame-pointer' "$fixture/check_test.v"
+      - name: Verify remaining fixture array ownership
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=vlib/v/tests/generic_array_alias_main_type/project
+          old=fe1f12d8da64d1b08cb1a07924609456ebf7b7f1
+          git fetch --no-tags --depth=1 origin "$old"
+          fixture=$(mktemp -d "$PWD/.array-ownership.XXXXXX")
+          trap 'rm -rf "$fixture"' EXIT
+          cp -R "$project/." "$fixture/"
+          test "$(git hash-object "$project/conditional_checks.v")" = 7293a037b56511f0364152de2fdd11f9de479a9f
+          test "$(git hash-object "$project/dep_checks.v")" = 610db9fa444b3b6c268df5cedcb00a5b744caace
+          test "$(git hash-object "$project/main.v")" = 3765e74f911c911333a3369ff45690d7b2fcad86
+          test "$(git hash-object "$project/getter_checks.v")" = 09b2f31765e044873db08de4b0b35d351ba88736
+          ./v fmt -verify "$project/conditional_checks.v" "$project/dep_checks.v" "$project/main.v" "$project/getter_checks.v"
+          git show "$old:$project/conditional_checks.v" > "$fixture/conditional_checks.v"
+          git show "$old:$project/dep_checks.v" > "$fixture/dep_checks.v"
+          git show "$old:$project/main.v" > "$fixture/main.v"
+          git show "$old:$project/getter_checks.v" > "$fixture/getter_checks.v"
+          set +e
+          ./v -nocache -cc clang -gc none -stats -cflags '-fsanitize=address -fno-omit-frame-pointer' "$fixture/generic_array_alias_main_type_test.c.v" > "$RUNNER_TEMP/array-ownership-negative.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/array-ownership-negative.log"
+          test "$rc" -ne 0
+          grep -q '26 asserts' "$RUNNER_TEMP/array-ownership-negative.log"
+          grep -q 'LeakSanitizer: detected memory leaks' "$RUNNER_TEMP/array-ownership-negative.log"
+          grep -q 'check_conditional_returns' "$RUNNER_TEMP/array-ownership-negative.log"
+          grep -q 'check_multiple_explicit_arguments' "$RUNNER_TEMP/array-ownership-negative.log"
+          # Independently prove the conditional and explicit generic call fixtures
+          # are leak-free, without altering the original integration's strict gate.
+          mkdir -p "$fixture/conditional_probe" "$fixture/dep_probe"
+          cp -R "$project/conditional_boxes" "$fixture/conditional_probe/"
+          cp "$project/conditional_checks.v" "$fixture/conditional_probe/"
+          cat > "$fixture/conditional_probe/check_test.v" <<'V'
+          module main
+
+          fn test_conditional_returns() {
+              check_conditional_returns()
+          }
+          V
+          cp -R "$project/dep" "$fixture/dep_probe/"
+          cp "$project/dep_checks.v" "$fixture/dep_probe/"
+          cat > "$fixture/dep_probe/check_test.v" <<'V'
+          module main
+
+          struct Item {
+              id int
+          }
+
+          fn test_multiple_explicit_arguments() {
+              check_module_generic_struct()
+              check_multiple_explicit_arguments()
+          }
+          V
+          ./v -nocache -cc clang -gc none -stats -cflags '-fsanitize=address -fno-omit-frame-pointer' "$fixture/conditional_probe/check_test.v"
+          ./v -nocache -cc clang -gc none -stats -cflags '-fsanitize=address -fno-omit-frame-pointer' "$fixture/dep_probe/check_test.v"
+      - name: Original integration with unsuppressed ASan and LSan
+        run: ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent -b c vlib/v/tests/generic_array_alias_main_type/project/generic_array_alias_main_type_test.c.v
+      - name: Original by-value reduced candidate with unsuppressed sanitizers
+        if: ${{ !cancelled() && steps.owned_replay.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./v -nocache -gc none -o "$RUNNER_TEMP/interface-by-value.c" "$INTERFACE_BY_VALUE_FIXTURE"
+          grep -n -E 'getters__read_array_T_DispatchItem\(|_object_is_boxed = true|memdup\(&__iface_src' "$RUNNER_TEMP/interface-by-value.c" | tail -40
+          ./v -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' -o "$RUNNER_TEMP/interface-candidate" "$INTERFACE_BY_VALUE_FIXTURE"
+          "$RUNNER_TEMP/interface-candidate"
+  compiler:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # This is the historical candidate, not the moving synthetic merge.
+          ref: d4001c32cbe0a3c408f6b337e35a23c2a6c4f5c3
+          persist-credentials: false
+      - name: Pin VC for the historical source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          vc_sha=b011cc6a3fe46633cc1198cfbf032d92f6e99244
+          test ! -e vc
+          git init vc
+          git -C vc fetch --no-tags --depth=1 https://github.com/vlang/vc "$vc_sha"
+          git -C vc checkout --detach "$vc_sha"
+          test "$(git -C vc rev-parse HEAD)" = "$vc_sha"
+          echo "VC_SHA=$(git -C vc rev-parse HEAD)"
+          sha256sum vc/v.c
+          make -j4 latest_tcc latest_legacy
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          make-args: '-j4 local=1'
+          symlink: 'false'
+      - name: Install Objective-C compiler and GUI libraries
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install --quiet -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
+      - name: Verify source and rebuild compiler
+        id: compiler_build
+        run: |
+          set -euo pipefail
+          echo "COMPILER_SHA=$(git rev-parse HEAD) RUN_SHA=$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = d4001c32cbe0a3c408f6b337e35a23c2a6c4f5c3
+          test "$(git -C vc rev-parse HEAD)" = b011cc6a3fe46633cc1198cfbf032d92f6e99244
+          git hash-object vlib/v/transform/transform.v
+          test "$(git hash-object vlib/v/transform/transform.v)" = fd4892ed220226505931c0e7fb5bc8c13178bef6
+          ./v -cc tcc self
+          ./v version
+      - name: Compiler errors
+        run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: C backend tests
+        if: ${{ !cancelled() && steps.compiler_build.outcome == 'success' }}
+        run: ./v -silent test vlib/v/gen/c/
+      - name: Compiler test suite
+        if: ${{ !cancelled() && steps.compiler_build.outcome == 'success' }}
+        run: ./v -silent test vlib/v/

@@ -1,0 +1,223 @@
+name: Generic interface current baseline and provenance overlay
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/generic_interface_current_replay.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [baseline, provenance-overlay]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: 2e29c05be3f13ce8c0a2843bca548f25b9197960
+      - name: Guard exact current revision and original integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 2e29c05be3f13ce8c0a2843bca548f25b9197960
+          test "$(git hash-object vlib/v/transform/transform.v)" = 1d703a7530a3d8aa2d16d4e1bad8a0e59fcc4e0b
+          test "$(git hash-object vlib/v/transform/interface.v)" = cf455da76ef5a8896598b2d190b7619755ef6f61
+          test "$(git hash-object vlib/v/gen/c/interface.v)" = 3ccb3f48b0f2b55972a0cb51c632aa163a047d74
+          test "$(git hash-object vlib/v/tests/generic_array_alias_main_type/project/generic_array_alias_main_type_test.c.v)" = 3576147529f5e24f35d7ea6fbc35f3b398c42cd1
+          test "$(git hash-object vlib/v/tests/generic_array_alias_main_type/project/getter_checks.v)" = bb5df79f61fccb874e8f60da2250dcef7f59bea9
+          test "$(git hash-object vlib/v/tests/generic_array_alias_main_type/project/getters/getters.v)" = 07aad223040624128e3fa63f03d31fe3cd78ab9a
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Build matched compiler role with exact optional provenance hunk
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ '${{ matrix.role }}' = provenance-overlay ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          p = Path('vlib/v/transform/transform.v')
+          s = p.read_bytes()
+          old = "\t\tconcrete_call_type := if !value_is_transformed && node.kind == .call {\n\t\t\tt.concrete_generic_call_return_type(id, node)\n\t\t} else {".encode()
+          new = "\t\tconcrete_call_type := if !value_is_transformed && node.kind == .call {\n\t\t\t// The specialized interface receiver carries caller type provenance.\n\t\t\t// A cached call annotation may instead name a callee-module homonym.\n\t\t\tif ret := t.specialized_interface_method_call_return_type(id, node) {\n\t\t\t\tt.lock_colliding_main_generic_type_text(ret, t.cur_module)\n\t\t\t} else {\n\t\t\t\tt.concrete_generic_call_return_type(id, node)\n\t\t\t}\n\t\t} else {".encode()
+          assert s.count(old) == 1
+          p.write_bytes(s.replace(old, new))
+          PY
+            test "$(git hash-object vlib/v/transform/transform.v)" = f374e5185850430f31c5a8344de368b68cf06970
+          fi
+          ./v -cc tcc self
+          ./v version
+          echo "COMPILER_SHA=$(git rev-parse HEAD) RUN_SHA=$GITHUB_SHA ROLE=${{ matrix.role }}"
+          if [ '${{ matrix.role }}' = provenance-overlay ]; then
+            ./v fmt -verify vlib/v/transform/transform.v
+          fi
+      - name: Original integration (unsuppressed ASan and LSan)
+        run: ./v -cc clang -gc none -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent -b c vlib/v/tests/generic_array_alias_main_type/project/generic_array_alias_main_type_test.c.v
+      - name: Generate C and run original and joined-worker receivers with unsuppressed sanitizers
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/interface-current.XXXXXX")
+          mkdir -p "$root/by-value/getters" "$root/array-clean/getters" "$root/owned/getters"
+          cat > "$root/by-value/getters/getters.v" <<'V'
+          module getters
+
+          pub struct DispatchItem {
+          	label string
+          }
+
+          pub interface Getter[T] {
+          	get() T
+          }
+
+          pub fn read_array[T](getter Getter[[]T]) []T {
+          	return getter.get()
+          }
+          V
+          cp "$root/by-value/getters/getters.v" "$root/owned/getters/getters.v"
+          cp "$root/by-value/getters/getters.v" "$root/array-clean/getters/getters.v"
+          cat > "$root/by-value/main.v" <<'V'
+          module main
+
+          import getters
+
+          struct DispatchItem {
+          	id int
+          }
+
+          struct ArrayGetter {
+          	value []DispatchItem
+          }
+
+          fn (getter ArrayGetter) get() []DispatchItem {
+          	return getter.value
+          }
+
+          @[noinline]
+          fn exercise() {
+          	values := getters.read_array[DispatchItem](ArrayGetter{
+          		value: [DispatchItem{ id: 7 }, DispatchItem{ id: 9 }]
+          	})
+          	assert values[0].id == 7 && values[1].id == 9
+          }
+
+          fn main() {
+          	exercise()
+          }
+          V
+          cat > "$root/array-clean/main.v" <<'V'
+          module main
+
+          import getters
+
+          struct DispatchItem {
+          	id int
+          }
+
+          struct ArrayGetter {
+          	value []DispatchItem
+          }
+
+          fn (getter ArrayGetter) get() []DispatchItem {
+          	return getter.value
+          }
+
+          @[manualfree; noinline]
+          fn exercise() {
+          	values := getters.read_array[DispatchItem](ArrayGetter{
+          		value: [DispatchItem{ id: 7 }, DispatchItem{ id: 9 }]
+          	})
+          	defer {
+          		unsafe { values.free() }
+          	}
+          	assert values[0].id == 7 && values[1].id == 9
+          }
+
+          fn main() {
+          	exercise()
+          }
+          V
+          cat > "$root/owned/main.v" <<'V'
+          module main
+
+          import getters
+
+          struct DispatchItem {
+          	id int
+          }
+
+          struct ArrayGetter {
+          	value []DispatchItem
+          }
+
+          fn (getter ArrayGetter) get() []DispatchItem {
+          	return getter.value
+          }
+
+          @[manualfree; noinline]
+          fn exercise() {
+          	owner := &ArrayGetter{
+          		value: [DispatchItem{ id: 7 }, DispatchItem{ id: 9 }]
+          	}
+          	defer {
+          		unsafe {
+          			owner.value.free()
+          			free(owner)
+          		}
+          	}
+          	values := getters.read_array[DispatchItem](owner)
+          	assert values[0].id == 7 && values[1].id == 9
+          }
+
+          fn main() {
+          	exercise()
+          }
+          V
+          # Keep the original controls. A joined worker exits before LSan's normal
+          # process-exit scan, so its former stack/register roots cannot mask leaks.
+          python3 - "$root" <<'PY'
+          from pathlib import Path
+          import shutil
+          import sys
+          root = Path(sys.argv[1])
+          for variant in ('by-value', 'array-clean', 'owned'):
+              dest = root / ('thread-' + variant)
+              shutil.copytree(root / variant, dest)
+              source = dest / 'main.v'
+              data = source.read_bytes()
+              old = b'fn main() {\n\texercise()\n}'
+              new = b'fn main() {\n\tt := spawn exercise()\n\tt.wait()\n}'
+              assert data.count(old) == 1
+              source.write_bytes(data.replace(old, new))
+          PY
+          rc=0
+          for variant in by-value array-clean owned thread-by-value thread-array-clean thread-owned; do
+            for source in "$root/$variant/main.v" "$root/$variant/getters/getters.v"; do
+              ./v fmt -w "$source"
+              ./v fmt -verify "$source"
+              git hash-object "$source"
+            done
+            case "$variant" in
+              thread-by-value) test "$(git hash-object "$root/$variant/main.v")" = 26bc4843dc1e42aef60a7a2648dc68d3e68d5bef ;;
+              thread-array-clean) test "$(git hash-object "$root/$variant/main.v")" = 97a1c659d934b6aee3b274691c0b9c4b5b66828e ;;
+              thread-owned) test "$(git hash-object "$root/$variant/main.v")" = 038cfd76fcfb276729ac8b1d3fe01eddcfcda143 ;;
+            esac
+            if ./v -nocache -gc none -o "$root/$variant.c" "$root/$variant"; then
+              echo "Generated C for $variant"
+              grep -n -A20 -B4 'getters__read_array_T_DispatchItem(' "$root/$variant.c" | sed -n '1,160p' || true
+            else
+              rc=1
+            fi
+            if ./v -nocache -cc clang -gc none -cflags '-fsanitize=address -fno-omit-frame-pointer' -o "$root/$variant.exe" "$root/$variant"; then
+              if ASAN_OPTIONS=detect_leaks=1 "$root/$variant.exe"; then echo "$variant exited 0"; else rc=1; fi
+            else
+              rc=1
+            fi
+          done
+          exit "$rc"
