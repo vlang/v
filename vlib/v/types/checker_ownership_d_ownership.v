@@ -7833,11 +7833,55 @@ fn (mut tc TypeChecker) ownership_after_decl_assign(lhs_id flat.NodeId, rhs_id f
 		alias_st.pointer_index_aliases.delete(lhs_name)
 	}
 	if tc.ownership_assign_shadowing_same_name(lhs_name, rhs_id, lhs_type, assign_id) {
+		tc.ownership_prepare_string_compound_binding(lhs_id, rhs_id, lhs_type, assign_id)
 		tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
 		return
 	}
 	tc.ownership_assign_to_name(lhs_name, rhs_id, lhs_type, assign_id)
+	tc.ownership_prepare_string_compound_binding(lhs_id, rhs_id, lhs_type, assign_id)
 	tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
+}
+
+// A conditional `+=` needs a binding that is safe to drop on either path. Acquire
+// borrowed initial storage before the branch, so an untaken append cannot make
+// the final cleanup destroy the caller's string.
+fn (mut tc TypeChecker) ownership_prepare_string_compound_binding(lhs_id flat.NodeId, rhs_id flat.NodeId, typ Type, assign_id flat.NodeId) {
+	if !tc.autofree_mode || unalias_type(typ) !is String || !tc.valid_node_id(assign_id)
+		|| tc.a.node(lhs_id).kind != .ident {
+		return
+	}
+	assignment := tc.a.nodes[int(assign_id)]
+	if assignment.kind == .decl_assign && !tc.decl_lhs_is_mut(assignment, lhs_id) {
+		return
+	}
+	name := tc.ownership_lhs_name(lhs_id)
+	if name.len == 0 || name in tc.ownership_state().owned_vars
+		|| !tc.ownership_scope_has_string_compound_assign(flat.NodeId(tc.cur_fn_node_id), name) {
+		return
+	}
+	rhs := tc.a.node(tc.ownership_unwrap_expr(rhs_id))
+	if rhs.kind !in [.string_literal, .string_interp] && !tc.ownership_expr_creates_owned_value(rhs_id) {
+		tc.ownership_state().borrowed_projection_actions[int(rhs_id)] = .clone_value
+	}
+	tc.ownership_release_borrower(name)
+	tc.ownership_mark_owned(name, typ, assign_id)
+}
+
+fn (tc &TypeChecker) ownership_scope_has_string_compound_assign(id flat.NodeId, name string) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind == .assign && node.op == .plus_assign && node.children_count == 2
+		&& tc.ownership_lhs_name(tc.a.child(node, 0)) == name {
+		return true
+	}
+	for i in 0 .. node.children_count {
+		if tc.ownership_scope_has_string_compound_assign(tc.a.child(node, i), name) {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut tc TypeChecker) ownership_after_multi_return_decl_assign(lhs_ids []flat.NodeId, rhs_id flat.NodeId, rhs_type MultiReturn, assign_id flat.NodeId) {
@@ -7936,6 +7980,16 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 		if lhs_name.len > 0 {
 			tc.ownership_check_expr(lhs_id)
 			tc.ownership_check_reassign(lhs_name, assign_id)
+			if tc.autofree_mode && op == .plus_assign && unalias_type(lhs_type) is String
+				&& tc.a.node(lhs_id).kind == .ident {
+				// Concatenation replaces the binding with a new allocation. A borrowed
+				// previous value remains with its source, but the replacement is ours.
+				if !tc.ownership_storage_participates(lhs_name) {
+					tc.ownership_state().skip_drop_before_assign[int(assign_id)] = true
+				}
+				tc.ownership_release_borrower(lhs_name)
+				tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
+			}
 		}
 		return
 	}
@@ -7987,6 +8041,7 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 	}
 	tc.ownership_check_reassign(lhs_name, assign_id)
 	tc.ownership_assign_to_name(lhs_name, rhs_id, assignment_type, assign_id)
+	tc.ownership_prepare_string_compound_binding(lhs_id, rhs_id, assignment_type, assign_id)
 	tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
 }
 
@@ -12422,6 +12477,15 @@ fn (mut tc TypeChecker) ownership_expr_is_owned_clone_call(id flat.NodeId) bool 
 // fresh owner rather than merely naming ownership-bearing storage.
 pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool {
 	if !tc.valid_node_id(id) { return false }
+	if tc.autofree_mode {
+		name := tc.ownership_call_name(id)
+		// These constructors return fresh character buffers through unsafe pointer
+		// conversion, so their ownership is not visible to the return summary.
+		if name in ['strings.repeat', 'strings.repeat_string']
+			&& tc.ownership_fn_declared_in_stdlib_module(name, 'strings') {
+			return true
+		}
+	}
 	if tc.ownership_sum_value_creates_owner(id, tc.resolve_type(id)) {
 		return true
 	}
