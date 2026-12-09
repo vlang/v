@@ -887,8 +887,8 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
 	ensure_native_object_cache_dir(cache_dir)!
 	can_use_plan := v3_native_compiler_cacheable_in_root(c_compiler, stats.vroot)
-		&& !v3_c_link_plan_has_overrides(flags)
-		&& !v3_c_link_plan_has_overrides(environment_c_flags)
+		&& !v3_c_link_plan_has_overrides(flags, false)
+		&& !v3_c_link_plan_has_overrides(environment_c_flags, true)
 	mut plan_path := if can_use_plan {
 		c_link_plan_path(cache_dir, flags, &object_flag_plan, c99, no_std, pic_flag,
 			target_args, target, c_compiler, use_platform_non_c_compiler, mut stats)
@@ -1047,22 +1047,35 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	return c_source_language_flags(prepared)
 }
 
-fn v3_c_link_plan_has_overrides(flags []string) bool {
+// v3_c_link_plan_has_overrides reports an option that the plan cannot see through, or a
+// language, other than C, that can select a second compiler for a helper object.
+// The environment flags reach every helper, so any language they select counts. A language
+// of the link flags counts only at a native input that the plan builds: the `-x objective-c
+// -x none` of a macOS main unit selects nothing for them.
+fn v3_c_link_plan_has_overrides(flags []string, reaches_every_helper bool) bool {
+	mut language := ''
 	mut i := 0
 	for i < flags.len {
 		flag := flags[i].trim_space()
-		language := c_joined_source_language(flag)
-		// C mode and resetting to the extension cannot select a second compiler
-		// that would not already be found by the native input check.
-		if flag == '-x' {
-			if i + 1 >= flags.len || flags[i + 1].trim_space() !in ['c', 'none'] {
+		joined_language := c_joined_source_language(flag)
+		if flag == '-x' || joined_language != '' {
+			if flag == '-x' && i + 1 >= flags.len {
 				return true
 			}
-			i += 2
+			language = if flag == '-x' { flags[i + 1].trim_space() } else { joined_language }
+			// C mode and resetting to the extension cannot select a second compiler
+			// that would not already be found by the native input check.
+			if reaches_every_helper && language !in ['c', 'none'] {
+				return true
+			}
+			i += if flag == '-x' { 2 } else { 1 }
 			continue
 		}
-		if (language != '' && language !in ['c', 'none'])
-			|| v3_native_compiler_option_is_opaque(flag, false) {
+		if v3_native_compiler_option_is_opaque(flag, false) {
+			return true
+		}
+		if language !in ['', 'c', 'none'] && !flag.starts_with('-')
+			&& (c_flag_is_object_file(flag) || flag.ends_with('.mm')) {
 			return true
 		}
 		i += if c_flag_consumes_next_operand(flag) { 2 } else { 1 }

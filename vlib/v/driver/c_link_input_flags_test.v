@@ -473,10 +473,19 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 	compiler := os.find_abs_path_of_executable('cc') or { 'missing-compiler' }
 	flags := ['-D', 'VALUE=not_an_object.o', '-include', 'not_a_source.mm', '-Xlinker', '-x',
 		'-Iinclude.mm', object, '-L', 'not_an_object.obj']
-	assert !v3_c_link_plan_has_overrides(flags)
-	assert !v3_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object])
-	assert v3_c_link_plan_has_overrides(['-x'])
-	assert v3_c_link_plan_has_overrides(['-x', 'c++', object])
+	assert !v3_c_link_plan_has_overrides(flags, false)
+	assert !v3_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object], false)
+	assert v3_c_link_plan_has_overrides(['-x'], false)
+	assert v3_c_link_plan_has_overrides(['-x', 'c++', object], false)
+	// A macOS main unit selects Objective-C for itself alone; its helpers keep their plan.
+	assert !v3_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none', object], false)
+	assert !v3_c_link_plan_has_overrides(['-x', 'objective-c', 'main.c', '-xnone', object, 'a.m'],
+		false)
+	assert v3_c_link_plan_has_overrides(['-xobjective-c', 'main.c', object], false)
+	assert v3_c_link_plan_has_overrides(['-x', 'objective-c', 'bridge.mm'], false)
+	// The environment flags reach every helper.
+	assert v3_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none'], true)
+	assert !v3_c_link_plan_has_overrides(['-x', 'c', '-xnone'], true)
 	mut stats := CObjectCacheStats{}
 	target := pref.host_target()
 	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
