@@ -38,6 +38,37 @@ fn main() {
 Use `arena.try_new()` to handle allocation failure when creating an arena. It returns
 `?arena.Arena`. The first chunk is allocated separately on first use.
 
+## Stable arrays
+
+`arena.StableArray[T]{}` starts empty and creates its own bump arena on the first push.
+`push(value)` appends a copy and returns a reference to the stored value. Growth adds
+pages and keeps every existing element at its original address. Each push has a distinct
+address, including for zero-sized values. `get(index)` returns
+the same reference for an in-range index, or `none`. Use `len()` for the element count.
+
+On Linux amd64, use Clang or GCC when pushing 64-byte-aligned structs. TinyCC can
+pass an incorrect value to a function taking such a struct by value.
+
+```v
+import arena
+
+fn main() {
+	mut values := arena.StableArray[int]{}
+	defer { values.free() }
+	first := values.push(42)
+	for i in 0 .. 10_000 {
+		values.push(i)
+	}
+	assert *first == 42
+	assert values.len() == 10_001
+}
+```
+
+Keep a single owner and pass the array by reference. `free()` releases the arena in bulk,
+invalidates all element references, and leaves the array empty for reuse. Pushing a value
+preserves the original lifetimes of any memory it references. Synchronize shared access,
+and wait for all uses of element references to finish before freeing the array.
+
 ## Chunk limits
 
 Pass `limits: arena.ChunkLimits{max_live_bytes: ..., max_total_bytes: ...}` when

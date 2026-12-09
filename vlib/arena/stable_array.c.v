@@ -1,0 +1,87 @@
+module arena
+
+const stable_array_page_bytes = 4096
+
+// StableArray is a grow-only array with its own lazily allocated arena.
+// Pushing values preserves all existing element addresses. Free the array
+// when its references are no longer needed. Pass it by reference and
+// synchronize access when sharing it between threads.
+pub struct StableArray[T] {
+mut:
+	storage Arena
+	pages   []&StableArraySlot[T]
+	length  int
+}
+
+// Keep T as an addressable field, including when T is an option or a fixed array.
+struct StableArraySlot[T] {
+mut:
+	value T
+}
+
+@[inline]
+fn stable_array_page_len[T]() int {
+	size := sizeof(StableArraySlot[T])
+	// A zero-sized T has a zero pointer stride. Give each such value its own page.
+	return if size == 0 || size > stable_array_page_bytes {
+		1
+	} else {
+		stable_array_page_bytes / int(size)
+	}
+}
+
+// len returns the number of pushed values.
+pub fn (a &StableArray[T]) len() int {
+	return a.length
+}
+
+// push appends a value and returns its address, which stays valid until free.
+// The value is copied by assignment, so any references it contains keep their
+// original lifetimes.
+pub fn (mut a StableArray[T]) push(value T) &T {
+	if a.length == max_int {
+		panic('arena: StableArray length overflow')
+	}
+	page_len := stable_array_page_len[T]()
+	page := a.length / page_len
+	offset := a.length % page_len
+	if offset == 0 {
+		if a.storage.handle == unsafe { nil } {
+			a.storage = new(chunk_size: 2 * stable_array_page_bytes)
+		}
+		// Select the private arena for both the page and the page table.
+		unsafe { a.storage.allocator().run(mut a, stable_array_add_page[T]) }
+	}
+	// The page has room for page_len slots and offset is within that capacity.
+	mut slot := unsafe { a.pages[page] + offset }
+	slot.value = value
+	a.length++
+	return &slot.value
+}
+
+// get returns the address of the value at index, or none if it is out of bounds.
+// The address stays valid until free.
+pub fn (a &StableArray[T]) get(index int) ?&T {
+	if index < 0 || index >= a.length {
+		return none
+	}
+	page_len := stable_array_page_len[T]()
+	// The bounds check guarantees that this page and element exist.
+	return unsafe { &a.pages[index / page_len][index % page_len].value }
+}
+
+// free releases all storage and invalidates every reference returned by the
+// array. It leaves an empty array that can be used again.
+pub fn (mut a StableArray[T]) free() {
+	a.pages = []&StableArraySlot[T]{}
+	a.storage.free()
+	a.length = 0
+}
+
+fn stable_array_add_page[T](mut a StableArray[T]) {
+	// A failed table allocation must not strand an unpublished page in the arena.
+	a.pages.ensure_cap(a.pages.len + 1)
+	// Reserve correctly aligned storage for T. Only the table of page pointers grows.
+	page := []StableArraySlot[T]{cap: stable_array_page_len[T]()}
+	a.pages << unsafe { &StableArraySlot[T](page.data) }
+}
