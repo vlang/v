@@ -19,6 +19,8 @@ When compiling packages, V ignores files that end in '_test.v'.
 
 When the C compiler reports an error and the build fails, V sends the primary
 C diagnostic and compiler and target metadata to https://bugs.vlang.io.
+Linker reports retain a missing symbol or library diagnostic when available,
+without its source or object paths. An exit-status summary alone is not reported.
 Set V_C_ERROR_BUG_REPORT_DISABLED=1 to disable reporting or set
 V_C_ERROR_BUG_REPORT_URL to use a different receiver. Test compilations and
 GitHub Actions skip reports to the default receiver.

@@ -3146,20 +3146,62 @@ fn c_error_report_url(is_test bool) string {
 
 fn c_error_report_diagnostic(output string) string {
 	// Keep the primary diagnostic and leave the source excerpt printed below it local.
+	mut apple_undefined_symbols := false
 	for line in output.split_into_lines() {
 		trimmed := line.trim_space()
+		if trimmed.starts_with('Undefined symbols for architecture ') {
+			apple_undefined_symbols = true
+			continue
+		}
+		if apple_undefined_symbols && trimmed.starts_with('"') {
+			if end := trimmed.index('", referenced from:') {
+				diagnostic := c_error_report_linker_message('undefined symbol: ${trimmed[1..end]}')
+				if diagnostic != '' {
+					return diagnostic
+				}
+			}
+		}
+		// GNU ld does not prefix unresolved symbols or missing libraries with `error:`.
+		// Retain only the message after the location, never the object/source path.
+		for marker in ['undefined reference to ', 'cannot find -l', 'library not found for -l'] {
+			if offset := trimmed.index(marker) {
+				if (offset == 0 || trimmed[..offset].ends_with(': ')) && !trimmed.contains('|') {
+					diagnostic := c_error_report_linker_message(trimmed[offset..])
+					if diagnostic != '' {
+						return diagnostic
+					}
+				}
+			}
+		}
+		mut diagnostic := ''
 		if trimmed.starts_with('error:') || trimmed.starts_with('error ')
 			|| trimmed.starts_with('fatal error') {
-			return trimmed
+			diagnostic = trimmed
+		} else if offset := trimmed.index(': fatal error') {
+			diagnostic = trimmed[offset + 2..]
+		} else if offset := trimmed.index(': error') {
+			diagnostic = trimmed[offset + 2..]
 		}
-		if offset := trimmed.index(': fatal error') {
-			return trimmed[offset + 2..]
+		if diagnostic.starts_with('error: ld returned ')
+			|| diagnostic.starts_with('error: linker command failed with exit code ') {
+			// The exit summary alone cannot identify a compiler or linker defect.
+			continue
 		}
-		if offset := trimmed.index(': error') {
-			return trimmed[offset + 2..]
+		if diagnostic != '' {
+			return diagnostic
 		}
 	}
 	return ''
+}
+
+fn c_error_report_linker_message(message string) string {
+	// Linker messages can contain an input path instead of a symbol/library name.
+	// Do not upload those, source gutters, or arbitrarily long symbol descriptions.
+	if message.len > 1024 || message.contains('/') || message.contains('\\')
+		|| message.contains('|') {
+		return ''
+	}
+	return 'error: ${message}'
 }
 
 fn report_c_compiler_error(build_dir string, c_file string, target pref.Target, compiler string, output string, is_test bool) {
