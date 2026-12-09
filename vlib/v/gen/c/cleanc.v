@@ -24624,8 +24624,14 @@ fn (mut g FlatGen) heap_tracking_fallback_decls() {
 	// Weak fallbacks keep ordinary builds linkable. Tracking builds require the
 	// user hooks and must not receive definitions in the same translation unit.
 	if g.object_file_mode {
+		// allocation.c.v inserts track_heap_decls.h, which declares the hooks
+		// with external linkage; a `static` definition after that declaration
+		// is a C error. Without -d track_heap nothing calls the hooks, so only
+		// define them when the declarations are absent.
+		g.writeln('#if !defined(V_TRACK_HEAP_DECLS_H)')
 		g.writeln('static void vheap_alloc(void* p, uint64_t n) { (void)p; (void)n; }')
 		g.writeln('static void vheap_free(void* p) { (void)p; }')
+		g.writeln('#endif')
 	} else {
 		g.writeln('__attribute__((weak)) void vheap_alloc(void* p, uint64_t n) { (void)p; (void)n; }')
 		g.writeln('__attribute__((weak)) void vheap_free(void* p) { (void)p; }')
