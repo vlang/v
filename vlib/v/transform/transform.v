@@ -26324,7 +26324,8 @@ fn (mut t Transformer) transform_index_expr(id flat.NodeId, node flat.Node) flat
 		if flat.source_type_shape(array_type).has(.array_type)
 			&& (isnil(t.tc) || !t.tc.ownership_type_requires_destruction(t.tc.parse_type(array_type))) {
 			// Keep slice-bound effects in the surrounding expression's evaluation order.
-			t.mark_fn_used('array__clone_static_to_depth')
+			// Mark the declaration spelling too: SSA backends keep only exact names.
+			t.mark_fn_used('array.clone_static_to_depth')
 			return t.make_call_typed('array__clone_static_to_depth', [
 				value,
 				t.make_int_literal(array_repeat_clone_depth(array_type)),
