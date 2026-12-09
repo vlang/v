@@ -7387,11 +7387,8 @@ fn (mut g FlatGen) struct_decls() {
 					can_emit = false
 					break
 				}
-				if field.typ is types.Pointer {
-					continue
-				}
 				fct := g.by_value_field_dependency_c_type(field.typ)
-				if fct !in emitted && fct != cn && fct in remaining_cnames {
+				if fct in remaining_cnames && fct != cn && fct !in emitted {
 					can_emit = false
 					break
 				}
@@ -7425,11 +7422,8 @@ fn (mut g FlatGen) struct_decls() {
 						can_emit = false
 						break
 					}
-					if f.typ is types.Pointer {
-						continue
-					}
 					ct := g.by_value_field_dependency_c_type(f.typ)
-					if ct !in emitted && ct != cn && ct in remaining_cnames {
+					if ct in remaining_cnames && ct != cn && ct !in emitted {
 						can_emit = false
 						break
 					}
@@ -7460,6 +7454,10 @@ fn (mut g FlatGen) struct_decls() {
 			if g.tc.sum_types.contains(flat.source_type_id(name)) {
 				for variant_id in g.tc.sum_types.type_ids(flat.source_type_id(name)) or { []u32{} } {
 					vt := g.tc.parse_canonical_type(variant_id)
+					// These variants use void* storage and can precede their pointee.
+					if sum_pointer_needs_erased_storage(vt) {
+						continue
+					}
 					vct := g.by_value_field_dependency_c_type(vt)
 					if vct !in emitted && vct in remaining_cnames {
 						can_emit_sum = false
@@ -7515,6 +7513,14 @@ fn (mut g FlatGen) by_value_field_dependency_c_type(typ types.Type) string {
 	match typ {
 		types.ArrayFixed {
 			return g.by_value_field_dependency_c_type(typ.elem_type)
+		}
+		types.Pointer {
+			// A pointer to a fixed array names its typedef, which requires a
+			// complete element type. Other pointers only need forward declarations.
+			if arr := array_fixed_type(types.unwrap_all_pointers(typ.base_type)) {
+				return g.by_value_field_dependency_c_type(arr.elem_type)
+			}
+			return ''
 		}
 		types.OptionType {
 			return g.by_value_field_dependency_c_type(typ.base_type)
