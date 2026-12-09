@@ -51,7 +51,7 @@ pub fn (mut ctx Context) create_image_with_filter(file string, texture_filter Te
 	return ctx.create_image(file, texture_filter: texture_filter)!
 }
 
-// create_image creates an `Image` from `file`.
+// create_image creates an `Image` from `file`. It can be called before run or from frame_fn.
 pub fn (mut ctx Context) create_image(file string, cfg ImageConfig) !Image {
 	if !os.exists(file) {
 		$if android {
@@ -81,12 +81,10 @@ pub fn (mut ctx Context) create_image(file string, cfg ImageConfig) !Image {
 	mut img := load_image(file)!
 	img.id = ctx.image_cache.len
 	img.texture_filter = cfg.texture_filter or { ctx.config.texture_filter }
-	unsafe {
-		ctx.image_cache << img
-	}
 	if gfx.is_valid() {
 		img.init_sokol_image()
 	}
+	ctx.image_cache << img
 	return img
 }
 
