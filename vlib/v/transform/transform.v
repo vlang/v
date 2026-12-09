@@ -26577,7 +26577,13 @@ fn (mut t Transformer) transform_string_interp(id flat.NodeId, node flat.Node) f
 	mut hoisting := false
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
-		part := t.transform_string_interp_part(child_id)
+		mut part := t.transform_string_interp_part(child_id)
+		if node.children_count == 1 && t.string_interp_part_borrows_string(part)
+			&& t.string_interp_result_is_stored(id) {
+			// `'${s}'` would lower to `s` itself, but the ownership checker treats an
+			// interpolation as a new string, so a stored copy must not share `s`'s buffer.
+			part = t.make_compiler_default_clone_value(part, flat.source_type_string, false)
+		}
 		mut part_stmts := []flat.NodeId{}
 		t.drain_pending(mut part_stmts)
 		if !hoisting && part_stmts.len == 0 {
@@ -26612,6 +26618,76 @@ fn (mut t Transformer) transform_string_interp(id flat.NodeId, node flat.Node) f
 	}
 	parts := if hoisting { temps } else { inline_parts }
 	return t.make_string_join(parts, node)
+}
+
+// string_interp_part_borrows_string reports whether, under -autofree, a lowered
+// interpolation part reads a string from existing storage instead of making a new one.
+fn (t &Transformer) string_interp_part_borrows_string(part flat.NodeId) bool {
+	if isnil(t.tc) || !t.tc.autofree_enabled() {
+		return false
+	}
+	if t.normalize_type_alias(t.node_type(part)) != flat.source_type_string {
+		return false
+	}
+	return t.a.nodes[int(part)].kind in [.ident, .selector, .index, .prefix, .paren]
+}
+
+// string_interp_result_is_stored reports whether an interpolation's value is kept
+// by an assignment, an append, a struct field, an array or map value, or a return,
+// rather than only read by a call or an operator.
+fn (t &Transformer) string_interp_result_is_stored(id flat.NodeId) bool {
+	mut child_id := int(id)
+	mut parent_id := t.source_parent_id(child_id)
+	mut child_idx := t.source_child_index(parent_id, child_id)
+	// A branch value (`if`/`match`/`or` tail) is kept wherever the whole expression is.
+	for parent_id >= 0 && t.source_child_is_branch_value(parent_id, child_idx) {
+		child_id = parent_id
+		parent_id = t.source_parent_id(child_id)
+		child_idx = t.source_child_index(parent_id, child_id)
+	}
+	if parent_id < 0 {
+		return false
+	}
+	parent := t.a.nodes[parent_id]
+	return match parent.kind {
+		.decl_assign, .field_init, .return_stmt, .array_literal { true }
+		.assign { parent.op in [.assign, .left_shift_assign] }
+		.selector_assign, .index_assign {
+			parent.op == .assign && child_idx == int(parent.children_count) - 1
+		}
+		.infix { parent.op == .left_shift && child_idx == 1 }
+		.map_init { child_idx % 2 == 1 }
+		else { false }
+	}
+}
+
+fn (t &Transformer) source_child_index(parent_id int, child_id int) int {
+	if parent_id < 0 {
+		return -1
+	}
+	parent := t.a.nodes[parent_id]
+	for i in 0 .. parent.children_count {
+		if int(t.a.child(&parent, i)) == child_id {
+			return i
+		}
+	}
+	return -1
+}
+
+// source_child_is_branch_value reports whether the child at `child_idx` of `parent_id`
+// is the value the parent expression yields: a paren's operand, a block's or match
+// branch's tail, or an `if`, `match` or `or` branch.
+fn (t &Transformer) source_child_is_branch_value(parent_id int, child_idx int) bool {
+	if child_idx < 0 {
+		return false
+	}
+	parent := t.a.nodes[parent_id]
+	return match parent.kind {
+		.paren, .expr_stmt { child_idx == 0 }
+		.block, .match_branch { child_idx == int(parent.children_count) - 1 }
+		.if_expr, .match_stmt, .or_expr { child_idx >= 1 }
+		else { false }
+	}
 }
 
 // Keep converted operands together: a concatenation chain adds two AST nodes
