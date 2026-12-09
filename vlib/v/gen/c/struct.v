@@ -2290,6 +2290,12 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 // offset is representable in the u64 map. Unknown or unbounded layouts
 // return 128 to force conservative scanning.
 fn (g &FlatGen) vgc_upper_words(typ &types.Type, mut seen map[u32]bool) int {
+	// On a non-64-bit target a u64 or f64 field spans several pointer words
+	// and alignment padding can push later fields even further, so the word
+	// count cannot be bounded cheaply. Conservative scanning is always safe.
+	if g.target.pointer_bits != 64 {
+		return 128
+	}
 	clean := unalias_type(typ)
 	match clean {
 		types.Pointer {
