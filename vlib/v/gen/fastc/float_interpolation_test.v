@@ -55,6 +55,11 @@ static int padded_snprintf(char* out, size_t cap, const char* format, ...) {
 '
 	checks := '
 #undef snprintf
+static void expect_fixed(double x, int precision, const char* expected) {
+    string actual = v_fastc_f64_fixed(x, precision);
+    assert(actual.len == (int)strlen(expected));
+    assert(strcmp((char*)actual.str, expected) == 0);
+}
 static void expect_trimmed(double x, int precision, const char* expected) {
     string actual = v_fastc_f64_trimmed(x, precision);
     assert(actual.len == (int)strlen(expected));
@@ -80,6 +85,11 @@ int main(void) {
     expect_trimmed(1234567.891, 3, "1.23e+06");
     expect_trimmed(-1.5e-7, 2, "-1.5e-07");
     expect_trimmed(1e100, 2, "1e+100");
+    /* Nothing to round: adding the rounding term would move these by one ulp. */
+    expect_fixed(8068285150000.0, 3, "8068285150000.000");
+    expect_fixed(6157934977475107.0, 0, "6157934977475107");
+    expect_fixed(2.675, 2, "2.67");
+    expect_fixed(-2.5, 0, "-3");
     return 0;
 }
 '

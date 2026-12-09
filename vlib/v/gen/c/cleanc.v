@@ -24821,6 +24821,9 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		if g.can_use_fixed_float_buffer() {
 			g.writeln('static inline string v3_f64_fixed_buf(double x, int precision, u8* out);')
 		}
+		// v3_float_fraction_digits counts the significant digits after the decimal point of a
+		// float printed by f64__str, such as `1.5e-07` (8) or `8.06828515e+12` (-4).
+		g.writeln("static inline int v3_float_fraction_digits(string s) { int fraction = 0, zeros = 0, dot = 0, exponent = 0, sign = 1; for (int i = 0; i < s.len; ++i) { u8 c = s.str[i]; if (c == '.') { dot = 1; } else if (c >= '0' && c <= '9') { if (dot) { fraction++; zeros = c == '0' ? zeros + 1 : 0; } } else if (c == 'e' || c == 'E') { if (++i < s.len && (s.str[i] == '-' || s.str[i] == '+')) { sign = s.str[i] == '-' ? -1 : 1; ++i; } for (; i < s.len; ++i) exponent = exponent * 10 + s.str[i] - '0'; break; } } return fraction - zeros - sign * exponent; }")
 		g.writeln('static inline string v3_f64_fixed(double x, int precision) {')
 		g.writeln('\tif (precision < 0) precision = 6;')
 		g.writeln('\tif (!isfinite(x)) return f64__str(x);')
@@ -24829,7 +24832,9 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		}
 		g.writeln('\tint clamped_precision = precision > 35 ? 35 : precision;')
 		g.writeln('\tdouble rounder = 0.5 * pow(10.0, -clamped_precision);')
-		g.writeln('\tstring decimal = f64__str(fabs(x) + rounder);')
+		// Round only when the shortest digits go past the precision; see fixed_float_buffer_helper.
+		g.writeln('\tstring decimal = f64__str(fabs(x));')
+		g.writeln('\tif (v3_float_fraction_digits(decimal) > precision) decimal = f64__str(fabs(x) + rounder);')
 		g.writeln('\tu8 digits[32];')
 		g.writeln('\tint digit_count = 0;')
 		g.writeln('\tint decimal_pos = -1;')
