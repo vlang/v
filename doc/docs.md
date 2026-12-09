@@ -7260,6 +7260,10 @@ records entry into a function, including one with an empty body; it does not mea
 Reports combine function hits across test files. Delete the coverage directory before
 recording a fresh run so previous runs do not contribute hits.
 
+The report skips line-counter CSV rows that do not contain exactly three fields, including
+truncated rows left by an interrupted run. Use `v cover -v` to see each skipped row's field
+count and CSV filename.
+
 `v cover vcov/ --write-tests --filter mymodule/` appends starter tests beside selected
 sources within the working directory. Use `--dry-run` to preview the generated contents.
 Existing tests are preserved. The starter can call functions with simple zero-value

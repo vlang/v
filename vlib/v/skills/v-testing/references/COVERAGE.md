@@ -29,6 +29,10 @@ Every test file compiles the source under test on its own, so the same function
 is recorded once per test file. The report merges them: one function is one
 line, and a function called by only one test file counts once.
 
+An interrupted run can leave an incomplete line-counter CSV row. The report
+skips rows that do not contain exactly three fields and keeps the valid rows.
+Add `-v` to see a skipped row's field count and CSV filename.
+
 ## Which lines and which functions
 
 ```bash

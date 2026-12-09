@@ -61,6 +61,30 @@ fn test_malformed_function_counter_row_reports_an_error() ! {
 	assert false, 'a truncated function counter row was accepted'
 }
 
+fn test_malformed_line_counter_rows_are_skipped() ! {
+	root := os.join_path(os.vtmp_dir(), 'vcover-truncated-${rand.ulid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	counters := os.join_path(root, 'vcounters_test.csv')
+	for malformed in ['first', 'first,0', 'first,0,100,extra'] {
+		os.write_file(counters, 'meta,point,hits\nfirst,0,2\n${malformed}\nfirst,0,3\n')!
+		mut ctx := Context{
+			meta: {
+				'first': MetaData{
+					file:   'source.v'
+					points: [7]
+				}
+			}
+		}
+		ctx.process_target(counters)!
+		assert ctx.counters['source.v:7:'] == 5
+		assert ctx.processed_points == 2
+		assert ctx.lines_per_file['source.v'][7] == 2
+	}
+}
+
 fn test_json_report_counts_function_hits_found_only_in_a_later_meta() {
 	mut ctx := Context{
 		all_lines_per_file: {
