@@ -5648,13 +5648,20 @@ fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string,
 	}
 	attr_var := comptime_reflected_attributes_loop_var(node, var_name)
 	if attr_var.len > 0 {
-		// In `$for field in field.attributes` the attribute shadows the field in the body.
-		loop_id := if attr_var == var_name {
-			id
+		// Select the attribute iterations before substituting the field: cloning
+		// a field-dependent call can already request a generic specialization.
+		// Empty loops and unselected attribute branches must not request one.
+		attribute_vars := if attr_var == var_name {
+			inner_vars
 		} else {
-			t.clone_field_subst_children(node, var_name, fm, inner_vars) or { return none }
+			[...inner_vars, var_name]
 		}
-		return t.unroll_reflected_attributes_loop(loop_id, attr_var, fm.raw_attribute_data(), flat.source_type_name(fm.attribute_module_id), inner_vars)
+		body_id := t.unroll_reflected_attributes_loop(id, attr_var, fm.raw_attribute_data(), flat.source_type_name(fm.attribute_module_id), attribute_vars)
+		// In `$for field in field.attributes` the attribute shadows the field in the body.
+		if attr_var == var_name {
+			return body_id
+		}
+		return t.clone_field_subst_scoped(body_id, var_name, fm, inner_vars)
 	}
 	if comptime_for_declares_var(node, var_name) {
 		return t.clone_node_preserving_children_with_type(node, t.clone_field_subst_type(node, var_name, fm))

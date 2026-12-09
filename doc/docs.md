@@ -9289,6 +9289,10 @@ numeric value to be known to V; they are omitted for enums containing C-derived 
 
 You can read [Struct](#structs) attributes.
 
+A nested `$for attr in field.attributes` iterates only the current field's attributes.
+Generic calls inside an attribute `$if` branch are instantiated only for matching attributes.
+Fields without attributes do not instantiate calls in that loop.
+
 ```v
 @[COLOR]
 struct Foo {

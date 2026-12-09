@@ -122,6 +122,41 @@ For reflection over types at runtime there is none — that is what `$for` is fo
 See `v-memory` for the `unsafe` escape hatch when you genuinely need a type
 parameter.
 
+Inside a field loop, use `$for attr in field.attributes` and `$if attr is Schema` to select
+custom attributes before instantiating generic calls. Fields with no matching attribute do not
+instantiate those calls:
+
+```v
+@[attribute]
+struct Enabled {}
+
+struct Item {}
+
+fn (i Item) run() int {
+	return 7
+}
+
+struct Config {
+	ignored int
+	item    Item @[Enabled]
+}
+
+fn run_item[T](item T) int {
+	return item.run()
+}
+
+fn main() {
+	config := Config{}
+	$for field in Config.fields {
+		$for attr in field.attributes {
+			$if attr is Enabled {
+				assert run_item(config.$(field.name)) == 7
+			}
+		}
+	}
+}
+```
+
 ## $embed_file
 
 `$embed_file` returns an `EmbedFileData`, not a string: call `.to_string()` or
