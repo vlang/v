@@ -25080,6 +25080,7 @@ fn (mut t Transformer) transform_infix_expr(id flat.NodeId, node flat.Node) flat
 	lhs_is_value_branch := t.operand_hoists_value_branch(infix_lhs_id)
 	rhs_is_value_branch := t.operand_hoists_value_branch(infix_rhs_id)
 	if lhs_is_value_branch || rhs_is_value_branch {
+		lhs_alias_type := t.operator_alias_type_for_operand(infix_lhs_id, node.op) or { u32(0) }
 		// Evaluate operands left-to-right so their materialization statements land in
 		// `pending_stmts` in source order (LHS before RHS). Materializing only one side
 		// would emit its prelude before the other operand is evaluated — e.g.
@@ -25141,6 +25142,11 @@ fn (mut t Transformer) transform_infix_expr(id flat.NodeId, node flat.Node) flat
 			}
 		}
 		if new_lhs != infix_lhs_id || new_rhs != infix_rhs_id {
+			// Snapshot and unwrap temporaries carry storage types. Keep the original
+			// alias receiver so redispatch still selects its overloaded operator.
+			if new_lhs != infix_lhs_id && lhs_alias_type != 0 {
+				t.set_node_typ(int(new_lhs), lhs_alias_type)
+			}
 			start := t.a.children.len
 			t.a.children << new_lhs
 			t.a.children << new_rhs

@@ -84,6 +84,37 @@ the error. Anywhere else, make the boundary explicit:
 port := find_port(cfg) or { return error('no port configured') }
 ```
 
+## Operators on unwrapped values
+
+Unwrapping with `!`, `?`, or `or {}` preserves operator overloads on an alias,
+including an alias of a sum type:
+
+```v
+type Value = int | string
+
+type Ordered = Value
+
+fn (a Ordered) < (b Ordered) bool {
+	return (a as int) < (b as int)
+}
+
+fn result_value(value Ordered) !Ordered {
+	return value
+}
+
+fn option_value(value Ordered) ?Ordered {
+	return value
+}
+
+fn main() {
+	a := Ordered(Value(1))
+	b := Ordered(Value(2))
+	assert a < result_value(b)!
+	assert option_value(a)? < b
+	assert a < (option_value(b) or { a })
+}
+```
+
 ## Smart casts
 
 Inside `if x != none`, V narrows `x`, so the unwrapped value is available without
