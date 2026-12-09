@@ -2585,6 +2585,9 @@ fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quot
 			return g.interface_result_str_expr(clean.base_type, expr, mut stack)
 		}
 		types.Enum {
+			if custom := g.interface_custom_str_expr(clean.source_type_id(), types.Type(clean), expr) {
+				return custom
+			}
 			return '${g.enum_autostr_c_name(clean.source_type_id())}__autostr(${expr})'
 		}
 		types.Struct {
@@ -2653,12 +2656,18 @@ fn (mut g FlatGen) interface_custom_str_expr(type_name_id u32, typ types.Type, e
 	}
 	params := g.tc.fn_param_types[method_key] or { []types.Type{} }
 	wants_ptr := params.len > 0 && params[0] is types.Pointer
+	method := g.interface_method_call_cname(method_key)
+	if wants_ptr && g.interface_unaliased_type(typ) is types.Enum {
+		// An enum value can be a C constant, like `Color__red`, which has no address.
+		tmp := g.interface_tmp('iface_str_enum')
+		return '({ ${g.value_c_type(typ)} ${tmp} = ${expr}; ${method}(&${tmp}); })'
+	}
 	arg := if wants_ptr {
 		if typ is types.Pointer { expr } else { '&(${expr})' }
 	} else {
 		if typ is types.Pointer { '*(${expr})' } else { expr }
 	}
-	return '${g.interface_method_call_cname(method_key)}(${arg})'
+	return '${method}(${arg})'
 }
 
 fn (mut g FlatGen) interface_pointer_str_expr(base_type types.Type, expr string, prefix_pointer bool, mut stack []InterfaceStringifyVisit) ?string {

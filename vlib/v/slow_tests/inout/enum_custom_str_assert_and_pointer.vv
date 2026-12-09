@@ -1,0 +1,79 @@
+// A program that is not a test only has the automatic string helpers that it uses, so the enums
+// with a custom `str()` have none.
+enum Color {
+	red
+	green
+}
+
+fn (c Color) str() string {
+	return 'color ${int(c)}'
+}
+
+type ColorAlias = Color
+
+@[flag]
+enum Mods {
+	shift
+	ctrl
+}
+
+fn (m Mods) str() string {
+	return 'mods ${int(m)}'
+}
+
+enum Level as u8 {
+	low
+	high
+}
+
+// A reference receiver needs the address of the value, which an enum constant does not have.
+fn (l &Level) str() string {
+	return 'level ${u8(*l)}'
+}
+
+struct Pixel {
+	color Color
+}
+
+enum Shape {
+	circle
+	square
+}
+
+fn (s Shape) str() string {
+	return 'shape ${int(s)}'
+}
+
+struct Figure {
+	shape Shape
+}
+
+interface Stringer {
+	str() string
+}
+
+@[assert_continues]
+fn check() {
+	color := Color.green
+	assert color == .green
+	assert color == Color.red
+	assert ColorAlias(color) == ColorAlias(Color.red)
+	mods := Mods.shift | .ctrl
+	assert mods == Mods.ctrl
+	level := Level.high
+	assert level == Level.low
+	assert [color] == [Color.red]
+	assert Pixel{color} == Pixel{.red}
+}
+
+fn main() {
+	color := Color.green
+	color_ptr := &color
+	println('${color_ptr}')
+	mods := Mods.ctrl
+	mods_ptr := &mods
+	println('${mods_ptr}')
+	// Only the automatic `str()` of the boxed struct uses the custom one of `Shape`.
+	println(Stringer(Figure{.square}).str())
+	check()
+}
