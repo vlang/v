@@ -283,8 +283,12 @@ fn test_server_tls_rejects_oversized_and_malformed_http1_framing() {
 	assert malformed_response.starts_with('HTTP/1.1 400 Bad Request\r\n')
 	assert malformed_response.to_lower().contains('connection: close\r\n')
 
+	// A chunked message with an invalid chunk size is malformed framing. A
+	// bare `Transfer-Encoding: chunked` head without body bytes is not: the
+	// server has to wait for the (possibly slow) chunked body, so it is not an
+	// immediate 400.
 	transfer_encoding_response := tls_server_request_response(port,
-		'POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n')!
+		'POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n')!
 	assert transfer_encoding_response.starts_with('HTTP/1.1 400 Bad Request\r\n')
 	assert transfer_encoding_response.to_lower().contains('connection: close\r\n')
 
