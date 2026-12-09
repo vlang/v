@@ -2,6 +2,7 @@ module driver
 
 import os
 import v.cmdexec
+import v.pref
 
 fn manifest_test_root(name string) !string {
 	root := os.join_path(os.vtmp_dir(), '${name}_${os.getpid()}')
@@ -29,12 +30,12 @@ fn test_manifest_is_added_once_to_an_executable_without_one() ! {
 	assert res.exit_code == 0, res.output
 	assert !windows_executable_has_manifest(exe)!
 	before := os.read_bytes(exe)!
-	assert add_windows_long_path_manifest(exe)!
+	assert ensure_windows_long_path_manifest(exe, false, false) == ''
 	assert os.read_bytes(exe)! == before
 	assert !windows_executable_has_manifest(exe)!
 	assert os.read_file('${exe}.manifest')! == windows_long_path_manifest
 	// A second call finds the sidecar and leaves both files alone.
-	assert !add_windows_long_path_manifest(exe)!
+	assert ensure_windows_long_path_manifest(exe, false, false) == ''
 	assert os.read_bytes(exe)! == before
 	assert os.read_file('${exe}.manifest')! == windows_long_path_manifest
 	assert cmdexec.run(exe, []).exit_code == 0
@@ -50,7 +51,7 @@ fn test_existing_manifest_is_kept() ! {
 	os.cp(os.join_path(os.getenv('SystemRoot'), 'System32', 'hostname.exe'), exe)!
 	assert windows_executable_has_manifest(exe)!
 	before := os.read_bytes(exe)!
-	assert !add_windows_long_path_manifest(exe)!
+	assert ensure_windows_long_path_manifest(exe, false, false) == ''
 	assert os.read_bytes(exe)! == before
 	assert !os.exists('${exe}.manifest')
 }
@@ -60,11 +61,47 @@ fn test_msvc_removes_only_the_generated_sidecar() ! {
 	defer { os.rmdir_all(root) or {} }
 	exe := os.join_path(root, 'main.exe')
 	os.write_file('${exe}.manifest', windows_long_path_manifest)!
-	ensure_windows_long_path_manifest(exe, true, true, false)
+	assert ensure_windows_long_path_manifest(exe, true, false) == ''
 	assert !os.exists('${exe}.manifest')
 	os.write_file('${exe}.manifest', 'user manifest')!
-	ensure_windows_long_path_manifest(exe, true, true, false)
+	assert ensure_windows_long_path_manifest(exe, true, false) == ''
 	assert os.read_file('${exe}.manifest')! == 'user manifest'
+}
+
+// test_unreadable_executable_with_a_sidecar_beside_it_is_not_reported: an executable whose
+// resources cannot be read is reported only when no `.manifest` file is beside it; one that is
+// there (the user's, or one an earlier build wrote) may be longPathAware, as before this change.
+fn test_unreadable_executable_with_a_sidecar_beside_it_is_not_reported() ! {
+	root := manifest_test_root('v3_manifest_unreadable')!
+	defer { os.rmdir_all(root) or {} }
+	exe := os.join_path(root, 'main.exe')
+	os.write_file(exe, 'not a PE executable')!
+	assert ensure_windows_long_path_manifest(exe, false, false).contains('is not longPathAware')
+	assert !os.exists('${exe}.manifest')
+	os.write_file('${exe}.manifest', 'user manifest')!
+	assert ensure_windows_long_path_manifest(exe, false, false) == ''
+	assert os.read_file('${exe}.manifest')! == 'user manifest'
+	os.write_file('${exe}.manifest', windows_long_path_manifest)!
+	assert ensure_windows_long_path_manifest(exe, false, false) == ''
+	assert os.read_file('${exe}.manifest')! == windows_long_path_manifest
+}
+
+// test_unchanged_build_key_changes_with_a_user_manifest_beside_the_output: a cached executable
+// may embed V's manifest, which a user's `<exe>.manifest` must not meet, so the key of the
+// unchanged-build cache tells the two apart. V's own sidecar text does not change the key.
+fn test_unchanged_build_key_changes_with_a_user_manifest_beside_the_output() ! {
+	root := manifest_test_root('v3_manifest_cache_key')!
+	defer { os.rmdir_all(root) or {} }
+	exe := os.join_path(root, 'main.exe')
+	prefs := &pref.Preferences{
+		vexe: @VEXE
+	}
+	c_compiler := 'no_such_compiler_v3_manifest_test'
+	plain := v3_unchanged_build_key(prefs, c_compiler, exe)
+	os.write_file('${exe}.manifest', windows_long_path_manifest)!
+	assert v3_unchanged_build_key(prefs, c_compiler, exe) == plain
+	os.write_file('${exe}.manifest', 'user manifest')!
+	assert v3_unchanged_build_key(prefs, c_compiler, exe) != plain
 }
 
 // embeds_long_path_manifest reports whether `exe` carries V's manifest as a resource. The

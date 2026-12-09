@@ -59,16 +59,6 @@ fn windows_executable_has_manifest(exe_path string) !bool {
 	return false
 }
 
-// add_windows_long_path_manifest writes a sidecar only when neither the linker nor
-// the user supplied a manifest. Updating PE resources after linking would strip
-// the COFF symbol table and DWARF sections with long names.
-fn add_windows_long_path_manifest(exe_path string) !bool {
-	if windows_executable_has_manifest(exe_path)! {
-		return false
-	}
-	return write_windows_long_path_manifest(exe_path)
-}
-
 // write_windows_long_path_manifest writes the sidecar of an executable that embeds no
 // manifest, unless a `.manifest` file is beside it already, and reports whether it wrote.
 fn write_windows_long_path_manifest(exe_path string) !bool {
@@ -82,37 +72,39 @@ fn write_windows_long_path_manifest(exe_path string) !bool {
 // ensure_windows_long_path_manifest gives an executable without a manifest of its own the
 // manifest sidecar. A sidecar that an earlier V build wrote is removed when the executable
 // embeds a manifest (Windows then ignores the sidecar) and for MSVC. With `trace` the step
-// that was done is printed.
-fn ensure_windows_long_path_manifest(exe_path string, is_msvc bool, report_failure bool, trace bool) {
+// that was done is printed. It returns the warning to print when the executable could be left
+// without its manifest, or ''. Updating PE resources after linking would strip the COFF symbol
+// table and DWARF sections with long names, so a sidecar is written instead.
+fn ensure_windows_long_path_manifest(exe_path string, is_msvc bool, trace bool) string {
 	if is_msvc {
 		// An earlier build of the same output may have generated a sidecar. Keep
 		// user manifests, but do not opt MSVC's dbghelp startup into long paths.
 		if remove_generated_windows_long_path_manifest(exe_path) {
 			print_post_link_step(trace, windows_manifest_step(exe_path, .remove_for_msvc))
 		}
-		return
+		return ''
 	}
 	embedded := windows_executable_has_manifest(exe_path) or {
-		if report_failure {
-			eprintln('warning: ${exe_path} is not longPathAware: ${err.msg()}')
+		// A `.manifest` file beside it (the user's, or V's from an earlier build) may make it
+		// longPathAware, so nothing is reported, as before V embedded manifests.
+		if os.is_file('${exe_path}.manifest') {
+			return ''
 		}
-		return
+		return 'warning: ${exe_path} is not longPathAware: ${err.msg()}'
 	}
 	if embedded {
 		if remove_generated_windows_long_path_manifest(exe_path) {
 			print_post_link_step(trace, windows_manifest_step(exe_path, .remove_for_embedded))
 		}
-		return
+		return ''
 	}
 	wrote := write_windows_long_path_manifest(exe_path) or {
-		if report_failure {
-			eprintln('warning: ${exe_path} is not longPathAware: ${err.msg()}')
-		}
-		false
+		return 'warning: ${exe_path} is not longPathAware: ${err.msg()}'
 	}
 	if wrote {
 		print_post_link_step(trace, windows_manifest_step(exe_path, .write))
 	}
+	return ''
 }
 
 // remove_generated_windows_long_path_manifest removes the sidecar that a build of V wrote,

@@ -6126,8 +6126,9 @@ fn v3_unchanged_build_cache_root(vroot string) string {
 
 // v3_unchanged_build_key identifies a build by everything that is not a file:
 // the compiler, the C compiler and its identity, the output, the command line
-// and the environment that sends a compiler or a linker to other files. The
-// files of the build are verified from the receipt (v3_restore_unchanged_build).
+// and the environment that sends a compiler or a linker to other files, and on Windows whether
+// a manifest of the user's own is beside the output. The files of the build are verified from
+// the receipt (v3_restore_unchanged_build).
 fn v3_unchanged_build_key(prefs &pref.Preferences, c_compiler string, bin_file string) string {
 	mut output_args := []string{}
 	for arg in os.args[1..] {
@@ -6139,7 +6140,7 @@ fn v3_unchanged_build_key(prefs &pref.Preferences, c_compiler string, bin_file s
 	}
 	mut stats := CObjectCacheStats{}
 	_, compiler_identity := c_object_compiler_identity(c_compiler, mut stats)
-	parts := [
+	mut parts := [
 		v3_unchanged_build_cache_version,
 		os.real_path(prefs.vexe),
 		v3_cache_compiler_executable_identity(prefs.vexe),
@@ -6160,6 +6161,11 @@ fn v3_unchanged_build_key(prefs &pref.Preferences, c_compiler string, bin_file s
 		v3_link_environment_signature(),
 		output_args.join('\x00'),
 	]
+	$if windows {
+		// A TinyCC executable embeds V's manifest unless a user's own `<exe>.manifest` is beside
+		// it, which Windows would then ignore; a cached one must not meet that file.
+		parts << user_windows_manifest_beside(bin_file).str()
+	}
 	return sha256.hexhash(parts.join('\x01'))
 }
 
@@ -14031,7 +14037,11 @@ pub fn run(args []string) {
 			bin_file, v3_unchanged_build_build_time(prefs), prefs) {
 			$if windows {
 				if target.os == 'windows' {
-					ensure_windows_long_path_manifest(bin_file, c_compiler_is_msvc(c_compiler), verbose || show_cc, verbose || show_cc)
+					manifest_warning := ensure_windows_long_path_manifest(bin_file,
+						c_compiler_is_msvc(c_compiler), verbose || show_cc)
+					if manifest_warning != '' && (verbose || show_cc) {
+						eprintln(manifest_warning)
+					}
 				}
 			}
 			if os.getenv('V3_CACHE_TRACE') != '' {
@@ -19396,7 +19406,11 @@ Please install the corresponding development package/libraries and make sure the
 			// MSVC's startup dbghelp.dll hangs with a long TMP in a longPathAware
 			// process, before V can shorten it, so leave its manifest unchanged.
 			if target.os == 'windows' && !is_o && !is_shared {
-				ensure_windows_long_path_manifest(bin_file, c_compiler_is_msvc(c_compiler), verbose || show_cc || cc_dir_moved, verbose || show_cc)
+				manifest_warning := ensure_windows_long_path_manifest(bin_file,
+					c_compiler_is_msvc(c_compiler), verbose || show_cc)
+				if manifest_warning != '' && (verbose || show_cc || cc_dir_moved) {
+					eprintln(manifest_warning)
+				}
 			}
 		}
 

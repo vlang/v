@@ -54,6 +54,11 @@ fn test_tcc_resource_arch_follows_the_tcc_executable() ! {
 	// Without a readable machine, the machine is unknown.
 	assert windows_tcc_resource_arch(not_pe, []) == ''
 	assert windows_tcc_resource_arch(os.join_path(root, 'missing', 'tcc.exe'), []) == ''
+	// A PE executable for another machine (ARMv7, 0x1c4) is not taken for one V can link for.
+	armnt := os.join_path(root, 'armnt', 'tcc.exe')
+	os.mkdir_all(os.dir(armnt))!
+	fake_pe(armnt, 0x1c4)!
+	assert windows_tcc_resource_arch(armnt, []) == ''
 }
 
 fn test_windows_resource_object_requires_distinct_resources() {

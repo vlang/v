@@ -138,7 +138,7 @@ fn test_linked_windows_icons_keep_dwarf_and_coff_symbols() ! {
 		$if windows {
 			// The manifest path must leave all executable bytes untouched as well.
 			executable := os.read_bytes(with_icon)!
-			add_windows_long_path_manifest(with_icon)!
+			assert ensure_windows_long_path_manifest(with_icon, false, false) == ''
 			assert os.read_bytes(with_icon)! == executable
 			assert cmdexec.run(with_icon, []).exit_code == 0
 		}
