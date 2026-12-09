@@ -2,6 +2,7 @@ import os
 import time
 import v.cmdexec
 import v.compiler_tests.driver_signals
+import v.compiler_tests.module_cache_fixture { write_module_cache_file }
 import v.pref
 import v.util
 
@@ -1146,9 +1147,8 @@ fn test_driver_no_skip_unused_bypasses_warm_cgen_cache() {
 	}
 	v3_bin := build_driver_cli_v3()
 	source := os.join_path(root, 'main.v')
-	os.mkdir_all(os.join_path(root, 'cached'))!
-	os.write_file(os.join_path(root, 'cached', 'cached.v'), 'module cached\n\npub fn value() int { return 40 }\n')!
-	os.write_file(source, 'module main\n\nimport cached\n\nfn identity[T](value T) T { return value }\n\nfn unused_value() int { return 7 }\n\nfn main() { println(identity(cached.value() + 2)) }\n')!
+	write_module_cache_file(root, 'cached/cached.v', 'module cached\n\npub fn value() int { return 40 }\n')
+	write_module_cache_file(root, 'main.v', 'module main\n\nimport cached\n\nfn identity[T](value T) T { return value }\n\nfn unused_value() int { return 7 }\n\nfn main() { println(identity(cached.value() + 2)) }\n')
 	mut environment := os.environ()
 	environment['VTMP'] = os.join_path(root, 'vtmp')
 	environment['V3CACHE'] = os.join_path(root, 'cache')
@@ -1212,7 +1212,7 @@ fn test_driver_user_native_header_bypasses_cgen_cache() {
 
 	// System headers are versioned with the platform and keep the cache.
 	system_source := os.join_path(root, 'system.v')
-	os.write_file(system_source, 'module main\n\n#include <stddef.h>\n\nfn main() { println(42) }\n')!
+	write_module_cache_file(root, 'system.v', 'module main\n\n#include <stddef.h>\n\nfn main() { println(42) }\n')
 	for attempt in 0 .. 2 {
 		system_args := driver_cli_module_cache_args(['-v', '-prod', '-no-parallel', '-o',
 			os.join_path(root, 'system_${attempt}'), system_source])
@@ -2682,7 +2682,7 @@ fn test_driver_cli_opt_level_warmed_cache() {
 	// `println('ok')` program takes the minimal-literal-output fast path,
 	// which `cache_candidate_enabled` explicitly excludes, so it never
 	// creates/restores the program executable cache entry.
-	os.write_file(source, 'fn main() { a := [1, 2, 3]\n\tprintln(a.len) }\n') or { panic(err) }
+	write_module_cache_file(root, 'warm.v', 'fn main() { a := [1, 2, 3]\n\tprintln(a.len) }\n')
 	cache := os.join_path(root, 'cache')
 	tmp := os.join_path(root, 'tmp')
 	os.mkdir_all(cache) or { panic(err) }

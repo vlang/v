@@ -3,7 +3,9 @@ module complex
 import math
 import strconv
 
-$if !tinyc && !msvc && !freestanding {
+// MinGW's libm is no reference: it loses tiny components and drifts by more than the tolerance
+// (see the MinGW rows of testdata/elementary_regressions.tsv), so Windows checks only the oracles.
+$if !tinyc && !msvc && !freestanding && !windows {
 	#flag linux -lm
 	#include "@VMODROOT/vlib/math/complex/testdata/elementary_reference.h"
 
@@ -78,7 +80,7 @@ fn compare_reference(z Complex, operation int, power Complex, oracles map[string
 		rr = expected.re
 		ri = expected.im
 	} else {
-		$if !tinyc && !msvc && !freestanding {
+		$if !tinyc && !msvc && !freestanding && !windows {
 			C.v_complex_reference(operation, z.re, z.im, power.re, power.im, &rr, &ri)
 		} $else {
 			return

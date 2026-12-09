@@ -199,6 +199,9 @@ void grt_spinlock_lock(volatile int32_t *lock) {
         // Spin with pause hint
         #if defined(__x86_64__) || defined(__i386__)
         __asm__ volatile("pause");
+        #elif defined(__aarch64__) && defined(__TINYC__)
+        // TinyCC cannot assemble the AArch64 YIELD mnemonic.
+        __asm__ volatile(".long 0xd503203f");
         #elif defined(__aarch64__)
         __asm__ volatile("yield");
         #endif

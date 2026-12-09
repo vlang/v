@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   tcc-openbsd:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -60,11 +60,13 @@ jobs:
           export VTEST_SHOW_LONGEST_BY_TOTALTIME=3
           export VFLAGS='-cc tcc -no-retry-compilation'
           echo "::endgroup::"
+          # Release the compiler's arenas before starting the tasks in this small VM.
+          ./v -skip-running -o ci/openbsd_ci ci/openbsd_ci.vsh
           # `all` runs every task, even after a failure, and lists the failed ones.
-          ./v run ci/openbsd_ci.vsh all
+          ./ci/openbsd_ci all
 
   clang-openbsd:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -78,7 +80,8 @@ jobs:
         with:
           operating_system: openbsd
           version: '7.8'
-          memory: 8G
+          # Match tools-openbsd: Clang builds exhausted swap in the 8 GiB guest.
+          memory: 12G
           cpu_count: 2
           sync_files: runner-to-vm
 
@@ -98,9 +101,8 @@ jobs:
           echo "::endgroup::"
           echo "::group::Build V"
           git config --global --add safe.directory .
-          # Cold V3 builds of the fast tool reserve more than 4 GiB of data.
-          # Give compiler arenas 6 GiB within this 8 GiB VM.
-          ulimit -d 6291456
+          # Leave room for the compiler's arenas and Clang in the 12 GiB guest.
+          ulimit -d 8388608
           gmake
           env VFLAGS= ./v -prod -cc cc -parallel-cc self
           sudo ./v symlink
@@ -109,5 +111,7 @@ jobs:
           export VTEST_SHOW_LONGEST_BY_TOTALTIME=3
           export VFLAGS='-cc clang'
           echo "::endgroup::"
+          # Release the compiler's arenas before starting the tasks in this small VM.
+          ./v -skip-running -o ci/openbsd_ci ci/openbsd_ci.vsh
           # `all` runs every task, even after a failure, and lists the failed ones.
-          ./v run ci/openbsd_ci.vsh all
+          ./ci/openbsd_ci all

@@ -98,10 +98,11 @@ fn main() {
 		unsafe { prealloc_keep_memory_at_exit() }
 	}
 	vexe := os.real_path(os.executable())
-	// Ownership helpers reset VEXE for their own tool dispatch, but module cache
+	// Optional helpers reset VEXE for their own tool dispatch, but module cache
 	// isolation must keep identifying the primary compiler that launched them.
 	primary := os.getenv('V3_PRIMARY_VEXE')
-	os.setenv('V3_PRIMARY_VEXE', if ownership_checker_is_compiled() && primary != '' {
+	os.setenv('V3_PRIMARY_VEXE', if (ownership_checker_is_compiled() || meta_compiler_is_compiled())
+		&& primary != '' {
 		primary
 	} else {
 		vexe
@@ -181,6 +182,9 @@ fn main() {
 		return
 	}
 	args = with_project_backend(args)
+	if meta_compiler_is_required(compiler_args_before_program(args)) && !meta_compiler_is_compiled() {
+		launch_meta_compiler(args)
+	}
 	if full_compiler_is_required(compiler_args_before_program(args)) {
 		launch_full_compiler(args)
 	}
@@ -355,12 +359,23 @@ fn launch_ownership_compiler(args []string) {
 		driver.run(args)
 		exit(0)
 	}
-	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', ownership_compiler_build_args, args)
+	mut build_args := ownership_compiler_build_args.clone()
+	if meta_compiler_is_compiled() || meta_compiler_is_required(compiler_args_before_program(args)) {
+		build_args << ['-d', 'vmeta']
+	}
+	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', build_args, args)
 }
 
 // optional_compiler_build_args carries the launcher's own build mode into a delegated compiler.
+// A CI job (`github_job` is set) starts with an empty tool cache, and a test there may run
+// for only 300 s. A single-unit -prod build of the compiler takes longer than that, and a
+// killed build is not cached, so every later test would start it again. CI jobs therefore
+// build the helper without -prod, except the MemorySanitizer job, which keeps its recipe.
 fn optional_compiler_build_args(base_args []string, github_job string) []string {
 	$if prod {
+		if github_job != '' && github_job != 'sanitize-memory-clang' {
+			return base_args
+		}
 		mut args := base_args.clone()
 		args << '-prod'
 		if github_job == 'sanitize-memory-clang' {

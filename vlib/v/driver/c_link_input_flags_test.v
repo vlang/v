@@ -408,6 +408,8 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	write_c_link_plan(manifest, flags, stats)!
 	payload := os.read_file(manifest)!
 	assert payload.split_into_lines().filter(it.starts_with('object=')) == ['object=${object}']
+	assert !payload.contains('absent_directory=${include_dir}')
+	assert payload.split_into_lines().filter(it.starts_with('missing=')).len == 64
 	mut read_stats := CObjectCacheStats{}
 	plan := valid_c_link_plan(manifest, mut read_stats) or { panic('invalid link manifest') }
 	assert plan.flags == flags
@@ -424,7 +426,7 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	// A file used only as an option operand must not become a required object.
 	os.rm(operand)!
 	assert valid_c_link_plan(manifest, mut read_stats) != none
-	os.write_file(manifest, payload.replace('v3-c-link-plan-v8', 'v3-c-link-plan-v7'))!
+	os.write_file(manifest, payload.replace(c_link_plan_manifest_format, 'format=v3-c-link-plan-v8'))!
 	assert valid_c_link_plan(manifest, mut read_stats) == none
 	os.write_file(manifest, payload)!
 	os.rm(object)!
@@ -471,10 +473,19 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 	compiler := os.find_abs_path_of_executable('cc') or { 'missing-compiler' }
 	flags := ['-D', 'VALUE=not_an_object.o', '-include', 'not_a_source.mm', '-Xlinker', '-x',
 		'-Iinclude.mm', object, '-L', 'not_an_object.obj']
-	assert !v3_c_link_plan_has_overrides(flags)
-	assert !v3_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object])
-	assert v3_c_link_plan_has_overrides(['-x'])
-	assert v3_c_link_plan_has_overrides(['-x', 'c++', object])
+	assert !v3_c_link_plan_has_overrides(flags, false)
+	assert !v3_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object], false)
+	assert v3_c_link_plan_has_overrides(['-x'], false)
+	assert v3_c_link_plan_has_overrides(['-x', 'c++', object], false)
+	// A macOS main unit selects Objective-C for itself alone; its helpers keep their plan.
+	assert !v3_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none', object], false)
+	assert !v3_c_link_plan_has_overrides(['-x', 'objective-c', 'main.c', '-xnone', object, 'a.m'],
+		false)
+	assert v3_c_link_plan_has_overrides(['-xobjective-c', 'main.c', object], false)
+	assert v3_c_link_plan_has_overrides(['-x', 'objective-c', 'bridge.mm'], false)
+	// The environment flags reach every helper.
+	assert v3_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none'], true)
+	assert !v3_c_link_plan_has_overrides(['-x', 'c', '-xnone'], true)
 	mut stats := CObjectCacheStats{}
 	target := pref.host_target()
 	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')

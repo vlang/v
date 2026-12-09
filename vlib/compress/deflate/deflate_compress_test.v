@@ -5,6 +5,8 @@ fn roundtrip(data []u8, level int) ! {
 	back := decompress_raw_with_consumed(out)!
 	assert back.decoded == data, 'level ${level} did not round-trip on ${data.len} bytes'
 	assert back.consumed == out.len, 'level ${level} left ${out.len - back.consumed} bytes unread'
+	// The raw result owns the decoded buffer.
+	unsafe { back.decoded.free() }
 }
 
 fn test_every_level_round_trips() {
@@ -21,7 +23,11 @@ fn test_every_level_round_trips() {
 		for level in 0 .. 10 {
 			roundtrip(data, level) or { assert false, '${name}: ${err}' }
 		}
+		// Each case owns its input buffer.
+		unsafe { data.free() }
 	}
+	// The map owns its keys and backing storage.
+	unsafe { cases.free() }
 }
 
 fn test_level_zero_stores() {
@@ -33,6 +39,8 @@ fn test_level_zero_stores() {
 	assert out.len <= data.len + 16
 	// BFINAL=1, BTYPE=00 in the first byte.
 	assert out[0] & 0x07 == 0x01
+	// bytes() allocates this test input.
+	unsafe { data.free() }
 }
 
 fn test_incompressible_data_barely_grows() {
@@ -40,6 +48,10 @@ fn test_incompressible_data_barely_grows() {
 	// one thing it must never do is make them bigger. Without a stored
 	// block to fall back on, this grows by about 5 %.
 	data := incompressible(200_000)
+	defer {
+		// The test owns the input shared across all levels.
+		unsafe { data.free() }
+	}
 	for level in [1, 6, 9] {
 		out := compress(data, format: .raw_deflate, level: level)!
 		overhead := f64(out.len - data.len) / f64(data.len)
@@ -55,6 +67,8 @@ fn test_higher_levels_do_not_compress_worse() {
 		assert out.len <= previous + previous / 20, 'level ${level} is much worse than the level before it'
 		previous = out.len
 	}
+	// bytes() allocates this test input.
+	unsafe { data.free() }
 }
 
 fn test_a_single_distinct_byte() {
@@ -65,6 +79,8 @@ fn test_a_single_distinct_byte() {
 	for level in [1, 6, 9] {
 		roundtrip(data, level)!
 	}
+	// The test owns the input shared across all levels.
+	unsafe { data.free() }
 }
 
 fn test_literals_only_leaves_the_distance_code_empty() {
@@ -77,34 +93,46 @@ fn test_literals_only_leaves_the_distance_code_empty() {
 	for level in [1, 6, 9] {
 		roundtrip(data, level)!
 	}
+	// The test owns the input shared across all levels.
+	unsafe { data.free() }
 }
 
 fn test_maximum_length_match() {
 	// A 258 byte match is the longest the format can express, and has its
 	// own code with no extra bits - encoding it as 284 plus extra bits is
 	// the classic off-by-one and some decoders reject it.
-	mut data := 'prefix'.bytes()
-	data << []u8{len: 258, init: u8(3)}
-	data << []u8{len: 258, init: u8(3)}
-	data << 'suffix'.bytes()
+	prefix := 'prefix'
+	suffix := 'suffix'
+	mut data := []u8{len: prefix.len + 2 * 258 + suffix.len, init: u8(3)}
+	copy(mut data, prefix)
+	copy(mut data[data.len - suffix.len..], suffix)
 	for level in [1, 6, 9] {
 		roundtrip(data, level)!
 	}
+	// The test owns the input shared across all levels.
+	unsafe { data.free() }
 }
 
 fn test_matches_across_a_block_boundary() {
 	// Blocks close every 16 384 symbols; a match that starts before the
 	// boundary and reaches past it must still resolve.
-	mut data := []u8{cap: 200_000}
-	mut state := u32(12345)
-	for _ in 0 .. 40_000 {
-		state = state * 1103515245 + 12345
-		data << u8(state >> 16)
-		data << u8(state >> 20)
+	half_len := 80_000
+	mut data := []u8{len: 2 * half_len}
+	defer {
+		// The test owns the input shared across all levels.
+		unsafe { data.free() }
 	}
-	// Repeat the whole thing so the second half is one long series of
-	// matches reaching back across every block boundary.
-	data << data.clone()
+	mut state := u32(12345)
+	// Fill both halves with the same byte sequence.
+	for i := 0; i < half_len; i += 2 {
+		state = state * 1103515245 + 12345
+		first := u8(state >> 16)
+		second := u8(state >> 20)
+		data[i] = first
+		data[i + 1] = second
+		data[half_len + i] = first
+		data[half_len + i + 1] = second
+	}
 	for level in [1, 6, 9] {
 		roundtrip(data, level)!
 	}
@@ -128,8 +156,20 @@ fn test_zlib_and_gzip_wrappers_carry_the_level() {
 	fast := compress(data, format: .gzip, level: 1)!
 	best := compress(data, format: .gzip, level: 9)!
 	assert best.len <= fast.len
-	assert decompress(best)! == data
-	assert decompress(compress(data, format: .zlib, level: 9)!)! == data
+	gzip_decoded := decompress(best)!
+	assert gzip_decoded == data
+	zlib := compress(data, format: .zlib, level: 9)!
+	zlib_decoded := decompress(zlib)!
+	assert zlib_decoded == data
+	// The copied input and codec outputs each have their own buffer.
+	unsafe {
+		data.free()
+		fast.free()
+		best.free()
+		zlib.free()
+		gzip_decoded.free()
+		zlib_decoded.free()
+	}
 }
 
 // incompressible builds `n` bytes with no exploitable structure, from a
@@ -175,9 +215,7 @@ fn kraft_sum(lens []int, max_len int) u64 {
 	return total
 }
 
-fn check_lengths(freq []u32, max_len int) ! {
-	mut c := new_compressor(6)!
-	mut lens := []int{len: freq.len}
+fn check_lengths(mut c Compressor, freq []u32, max_len int, mut lens []int) {
 	c.huffman_lengths(freq, max_len, mut lens)
 	mut used := 0
 	for i, f in freq {
@@ -193,12 +231,39 @@ fn check_lengths(freq []u32, max_len int) ! {
 	}
 }
 
+fn new_huffman_length_test_compressor() Compressor {
+	return Compressor{
+		hl_keys:   []u64{cap: num_litlen_codes}
+		hl_weight: []u64{cap: 2 * num_litlen_codes}
+		hl_parent: []int{len: 2 * num_litlen_codes}
+		hl_count:  []int{len: max_code_bits + 2}
+	}
+}
+
+fn (c &Compressor) free_huffman_length_test_buffers() {
+	// The length tests own the four Huffman scratch buffers.
+	unsafe {
+		c.hl_keys.free()
+		c.hl_weight.free()
+		c.hl_parent.free()
+		c.hl_count.free()
+	}
+}
+
 fn test_length_limiting_keeps_the_code_complete() {
+	mut c := new_huffman_length_test_compressor()
 	// These precode frequencies made the former repair, which counted
 	// clamped leaves instead of the Kraft sum, produce an over-subscribed
 	// code (sum 129/128) that zlib rejects.
-	check_lengths([u32(34), 1, 6, 5, 13, 4, 5, 6, 130, 1, 24, 14, 1, 6, 1, 11, 14, 26, 10],
-		max_precode_bits)!
+	freq := [u32(34), 1, 6, 5, 13, 4, 5, 6, 130, 1, 24, 14, 1, 6, 1, 11, 14, 26, 10]
+	mut lens := []int{len: freq.len}
+	check_lengths(mut c, freq, max_precode_bits, mut lens)
+	// The test owns both arrays, and the check only borrows them.
+	unsafe {
+		freq.free()
+		lens.free()
+	}
+	c.free_huffman_length_test_buffers()
 }
 
 fn test_length_limiting_on_skewed_frequencies() {
@@ -210,23 +275,40 @@ fn test_length_limiting_on_skewed_frequencies() {
 	for i in 2 .. fib.len {
 		fib[i] = fib[i - 1] + fib[i - 2]
 	}
+	mut c := new_huffman_length_test_compressor()
+	mut wide_lens := []int{len: num_litlen_codes}
 	mut state := u32(7)
 	for n in [19, 30] {
+		mut freq := []u32{len: n}
+		mut pre_lens := []int{len: n}
+		// Each permutation of this size overwrites the same slots in wide.
+		mut wide := []u32{len: num_litlen_codes}
 		for _ in 0 .. 200 {
-			mut freq := fib[..n].clone()
+			copy(mut freq, fib[..n])
 			for i := n - 1; i > 0; i-- {
 				state = state * 1103515245 + 12345
 				j := int((state >> 16) % u32(i + 1))
 				freq[i], freq[j] = freq[j], freq[i]
 			}
-			check_lengths(freq, max_precode_bits)!
-			mut wide := []u32{len: num_litlen_codes}
+			check_lengths(mut c, freq, max_precode_bits, mut pre_lens)
 			for i, f in freq {
 				wide[i * 9] = f
 			}
-			check_lengths(wide, max_code_bits)!
+			check_lengths(mut c, wide, max_code_bits, mut wide_lens)
+		}
+		// These buffers are shared by the permutations of this size.
+		unsafe {
+			freq.free()
+			pre_lens.free()
+			wide.free()
 		}
 	}
+	// Both sizes share the sequence and the wide code-length buffer.
+	unsafe {
+		fib.free()
+		wide_lens.free()
+	}
+	c.free_huffman_length_test_buffers()
 }
 
 fn test_zlib_header_carries_the_level_and_a_valid_check() {
@@ -244,6 +326,14 @@ fn test_zlib_header_carries_the_level_and_a_valid_check() {
 			3
 		}
 		assert int(z[1] >> 6) == want, 'level ${level}: FLEVEL ${z[1] >> 6}'
-		assert decompress_zlib(z)! == data
+		decoded := decompress_zlib(z)!
+		assert decoded == data
+		// The wrapped stream and decoded data each have their own buffer.
+		unsafe {
+			z.free()
+			decoded.free()
+		}
 	}
+	// bytes() allocates this test input.
+	unsafe { data.free() }
 }

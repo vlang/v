@@ -1,7 +1,7 @@
 import os
 import v.cmdexec
-import rand
 import v.modulecache
+import v.tempname
 
 const makefile_path = os.join_path(@VEXEROOT, 'GNUmakefile')
 const selector_path = os.join_path(@VEXEROOT, 'cmd', 'tools', 'select_linux_tcc.sh')
@@ -10,7 +10,7 @@ const linux_tcc_build_script_path = os.join_path(@VEXEROOT, 'thirdparty', 'build
 	'thirdparty-linux-amd64_tcc.sh')
 const linux_amd64_sysinclude_paths = '{B}/include:/usr/local/include/x86_64-linux-gnu:' +
 	'/usr/local/include:/usr/include/x86_64-linux-gnu:/usr/include'
-const tcc_history_templates = os.join_path(os.vtmp_dir(), 'v_make_tcc_templates_${rand.ulid()}')
+const tcc_history_templates = os.join_path(os.vtmp_dir(), 'v_make_tcc_templates_${tempname.unique_token()}')
 
 struct TccHistoryFixture {
 	root             string
@@ -399,7 +399,7 @@ fn test_linux_tcc_source_uses_custom_git_argv_for_every_operation() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_source_${rand.ulid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_source_${tempname.unique_token()}')
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -689,7 +689,7 @@ fn new_tcc_history_fixture_for_arch(with_compatible_ancestor bool, arch string, 
 	history := prepare_tcc_source_history(with_compatible_ancestor)
 	branch := 'thirdparty-linux-${arch}'
 	// Exercise Git traces with a subcommand name in the fixture path.
-	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_checkout_${rand.ulid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_history_checkout_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	remote := os.join_path(root, 'tccbin.git')
 	source := os.join_path(root, 'linux-source')
@@ -971,7 +971,7 @@ fn test_latest_tcc_pulls_other_bundles_only_when_their_branch_moved() {
 	$if windows {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_pull_${rand.ulid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_make_tcc_pull_${tempname.unique_token()}')
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -1240,7 +1240,7 @@ fn test_linux_tcc_does_not_evaluate_git_command_during_make_parsing() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v_make_git_parse_${rand.ulid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_make_git_parse_${tempname.unique_token()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -1264,14 +1264,14 @@ fn test_linux_tcc_git_detection_does_not_depend_on_shell_export() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v_make_43_git_${rand.ulid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_make_43_git_${tempname.unique_token()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	make_43_shell := os.join_path(root, 'make-4.3-shell')
 	write_executable(make_43_shell, '#!/bin/sh\nunset GIT GIT_PROGRAM\nexec /bin/sh "\$@"\n')
-	missing_git := 'v-missing-git-${rand.ulid()}'
+	missing_git := 'v-missing-git-${tempname.unique_token()}'
 	result :=
 		os.exec(['make', '--no-print-directory', '-pn', '-f', makefile_path, 'latest_tcc',
 			'VROOT=' + '${root}', 'TCCOS=linux', 'TCCARCH=amd64', 'GIT=' + '${missing_git}',
@@ -1293,7 +1293,7 @@ fn test_linux_missing_or_unsafe_git_preserves_existing_vc() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v_make_vc_git_${rand.ulid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_make_vc_git_${tempname.unique_token()}')
 	vc_dir := os.join_path(root, 'vc')
 	os.mkdir_all(vc_dir) or { panic(err) }
 	defer {
@@ -1304,7 +1304,7 @@ fn test_linux_missing_or_unsafe_git_preserves_existing_vc() {
 	os.write_file(vc_file, '/* preserve manual vc */\n') or { panic(err) }
 	sentinel := os.join_path(root, 'sentinel')
 	git_specs := [
-		'v-missing-git-${rand.ulid()}',
+		'v-missing-git-${tempname.unique_token()}',
 		'git; touch ${sentinel} #',
 		'git \$(touch ${sentinel})',
 	]
@@ -1368,7 +1368,7 @@ fn test_linux_tcc_rejects_unsafe_git_command_data() {
 	if os.user_os() != 'linux' {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v_selector_git_data_${rand.ulid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_selector_git_data_${tempname.unique_token()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -1397,7 +1397,7 @@ fn test_linux_tcc_rejects_unsafe_git_command_data() {
 		assert !os.exists(sentinel)
 	}
 
-	missing_git := 'v-missing-git-${rand.ulid()}'
+	missing_git := 'v-missing-git-${tempname.unique_token()}'
 	missing_result := cmdexec.run_in_merged_with_env('bash', selector_args, '', {
 		'GIT': missing_git
 	})
@@ -1415,7 +1415,7 @@ fn test_linux_tcc_missing_git_preserves_latest_and_fails_fresh() {
 	}
 	metadata_path := os.join_path(compatible_marker_dir(fixture), 'metadata')
 	metadata_before := os.read_file(metadata_path)!
-	missing_git := 'v-missing-git-${rand.ulid()}'
+	missing_git := 'v-missing-git-${tempname.unique_token()}'
 
 	latest_result := os.exec([
 		...(os.split_args(fixture.latest_cmd) or { panic(err) }),
@@ -1700,7 +1700,7 @@ fn test_linux_glibc_bundled_tcc_links_and_runs_boehm_gc() {
 		assert metadata.contains('branch=thirdparty-linux-amd64\n'), metadata
 		assert metadata.contains('compatible_sha=${head_sha}\n'), metadata
 	}
-	probe_dir := os.join_path(os.vtmp_dir(), 'v_make_tcc_gc_probe_${rand.ulid()}')
+	probe_dir := os.join_path(os.vtmp_dir(), 'v_make_tcc_gc_probe_${tempname.unique_token()}')
 	os.mkdir_all(probe_dir) or { panic(err) }
 	defer {
 		os.rmdir_all(probe_dir) or {}

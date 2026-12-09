@@ -1377,6 +1377,7 @@ pub mut:
 	// checked. Consumers such as markused can walk these resolved Symbol-like
 	// names instead of reconstructing import and receiver resolution from syntax.
 	direct_dependencies_by_fn map[int][]SymbolId // enclosing fn node id -> resolved function identities
+	meta_evaluation_depth     int                // diagnostic checking of computations erased by -meta
 	// The dependency record_direct_dependency last added or found: the calls
 	// of a body repeat the same callee, which the list then already holds.
 	last_dependency_fn int = -1
@@ -1468,9 +1469,11 @@ pub mut:
 	is_test                       bool
 	checked_comptime_method_calls map[u64][]ComptimeMethodCallInstance
 	comptime_method_calls_by_decl map[int]map[int]bool
-	check_concrete_generic_bodies bool // `-check` checks the concrete clones of the program's generics for fields and methods their types lack, and for arrays and maps with the wrong element layout
-	monomorphize_for_diagnostics  bool // a check monomorphizes only for what instances report, such as a shadowed global
-	global_shadow_probe           bool // the shadowing scan looks for a binding instead of reporting it
+	check_concrete_generic_bodies bool        // `-check` checks the concrete clones of the program's generics for fields and methods their types lack, and for arrays and maps with the wrong element layout
+	meta_preserve_generics        bool        // intermediate meta checking retains bodies and templates for evaluation and code generation
+	meta_comptime_branches        map[int]int // vmeta's checked branch by node id; -1 means the condition remains unresolved
+	monomorphize_for_diagnostics  bool        // a check monomorphizes only for what instances report, such as a shadowed global
+	global_shadow_probe           bool        // the shadowing scan looks for a binding instead of reporting it
 	global_shadow_probe_hit       bool
 	check_program_lib_instances   bool                 // such a check also checks the instances of library generics that the program's own code asks for (see transform.LibraryBodies)
 	library_instances             int                  // the instances of library generics that such a check cloned
@@ -1607,6 +1610,7 @@ pub mut:
 	cur_fn_ret_type               Type = builtin_void_type
 	channel_send_or_expr_id       int  = -1
 	smartcasts                    map[string]Type
+	enum_match_narrowings         map[string]EnumMatchNarrowing
 	ownership                     &OwnershipState = unsafe { nil }
 	ownership_return_item_by_name map[string]int
 	ownership_return_edges        []u64
@@ -2113,6 +2117,8 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		checked_comptime_method_calls:         map[u64][]ComptimeMethodCallInstance{}
 		comptime_method_calls_by_decl:         map[int]map[int]bool{}
 		check_concrete_generic_bodies:         tc.check_concrete_generic_bodies
+		meta_preserve_generics:                tc.meta_preserve_generics
+		meta_comptime_branches:                map[int]int{}
 		monomorphize_for_diagnostics:          tc.monomorphize_for_diagnostics
 		check_program_lib_instances:           tc.check_program_lib_instances
 		check_generic_bodies:                  tc.check_generic_bodies
@@ -12716,15 +12722,27 @@ pub fn (tc &TypeChecker) share_ierror_impl_names_from(source &TypeChecker) {
 		return
 	}
 	mut cache := unsafe { tc.type_cache }
-	if cache.ierror_impl_names_set || !source.type_cache.ierror_impl_names_set {
+	if cache.ierror_impl_names_set {
 		return
 	}
-	// ierror_impl_names returns a copy, so the two caches can share the ids.
-	cache.ierror_impl_names = source.type_cache.ierror_impl_names
-	cache.ierror_impl_names_set = true
+	mut parent := source.type_cache
+	for !isnil(parent) {
+		if parent.ierror_impl_names_set {
+			// ierror_impl_names returns a copy, so the caches can share the spelling IDs.
+			cache.ierror_impl_names = parent.ierror_impl_names
+			cache.ierror_impl_names_set = true
+			return
+		}
+		parent = parent.base
+	}
 }
 
 fn (mut tc TypeChecker) record_direct_dependency(id SymbolId) {
+	$if vmeta ? {
+		if tc.meta_evaluation_depth > 0 {
+			return
+		}
+	}
 	fn_id := tc.fn_context.node_id
 	if fn_id < 0 || id == 0 {
 		return
@@ -21398,6 +21416,11 @@ fn (tc &TypeChecker) node_contains_runtime_call(id flat.NodeId) bool {
 		return false
 	}
 	node := tc.a.nodes[int(id)]
+	if node.kind == .paren && node.value == '__v3_comptime_value' && node.children_count == 2 {
+		// The second child keeps the original computation available for semantic checking.
+		// Its execution has already completed; only the first child is a runtime value.
+		return tc.node_contains_runtime_call(tc.a.child(&node, 0))
+	}
 	if node.kind == .call {
 		if decl := tc.comptime_static_enum_helper_decl(id, tc.cur_module) {
 			if tc.declaration_has_attribute(flat.NodeId(decl.idx), 'comptime') {

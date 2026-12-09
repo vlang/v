@@ -21,6 +21,7 @@ fn msvc_inline_asm_error_for(name string, ccompiler string, source string) ?stri
 	prefs.ccompiler = ccompiler
 	mut p := parser.Parser.new(prefs)
 	mut a := p.parse_file(path)
+	defer { a.free_parents() }
 	mut tc := types.TypeChecker.new(a)
 	tc.collect(a)
 	tc.check_semantics()

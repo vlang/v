@@ -1986,6 +1986,27 @@ fn test_fmt_preserves_json_migration_options_with_v3() {
 	assert kept.contains('json.encode(')
 }
 
+fn test_fmt_keeps_json_migration_specific_to_each_file_in_a_batch() {
+	first := os.join_path(vfmt_test_tdir, 'batch_json_first.v')
+	fixture := os.join_path(vfmt_test_tdir, 'batch_json_fixture.vv')
+	last := os.join_path(vfmt_test_tdir, 'batch_json_last.v')
+	source := 'import json\n\nfn main() { println(json.encode(1)) }\n'
+	os.write_file(first, source)!
+	os.write_file(fixture, source)!
+	os.write_file(last, source)!
+
+	list := os.exec([vexe, 'fmt', '-inprocess', '-l', first, fixture, last])
+	assert list.exit_code == 0, list.output
+	assert list.output.split_into_lines() == [
+		'File needs formatting: ${os.real_path(first)}',
+		'File needs formatting: ${os.real_path(last)}',
+	]
+
+	keep := os.exec([vexe, 'fmt', '-inprocess', '-l', '-no-migrate-json2', first, fixture, last])
+	assert keep.exit_code == 0, keep.output
+	assert keep.output == ''
+}
+
 fn test_fmt_preserves_for_in_binder_mutability_with_v3() {
 	source := 'fn loops(mut values []int) {
 	for mut index, _ in values {

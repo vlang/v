@@ -686,6 +686,7 @@ fn test_synthetic_import_insertion_preserves_file_index_and_import_order() {
 		actual, _ := collect_import_scan_ids(ast, region, if region == 0 { 0 } else { 2 })
 		assert actual == expected
 	}
+	defer { ast.free_parents() }
 	mut indexed := types.TypeChecker.new(ast)
 	indexed.collect(ast)
 	ast.file_index_incomplete = true
@@ -709,6 +710,7 @@ fn test_file_index_gap_preserves_bundle_file_context() {
 		p.parse_file(path)
 	}
 	mut ast := p.a
+	defer { ast.free_parents() }
 	assert p.diagnostics.len == 0
 	// A synthesized bundle may have complete file nodes but no indexed pair.
 	ast.file_node_ids = [ast.file_node_ids[0], ast.file_node_ids[1], ast.file_node_ids[4],

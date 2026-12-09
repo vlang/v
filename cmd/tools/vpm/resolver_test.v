@@ -859,7 +859,8 @@ fn test_joint_targeted_latest_widens_relative_member_dependency_from_both_dirs()
 	case := 'ws_latest_relative_targeted'
 	dep := os.join_path(joint_root, case, 'app', 'deps', 'review_dep')
 	os.mkdir_all(dep)!
-	joint_git(dep, ['init', '-b', 'main'])
+	joint_git(dep, ['init', '-q'])
+	joint_git(dep, ['symbolic-ref', 'HEAD', 'refs/heads/main'])
 	joint_tag(dep, 'review_dep', 'v1.0.0', [])!
 	root := os.join_path(joint_root, case, 'app')
 	member := os.join_path(root, 'members', 'svc')

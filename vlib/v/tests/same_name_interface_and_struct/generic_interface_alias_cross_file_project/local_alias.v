@@ -1,10 +1,10 @@
 module main
 
 import genstream as csv
-import encoding.csv as ecsv
+import fixtures.csv as fixture_csv
 
 // `csv.Reader[T]` is the generic `genstream.Reader` interface here, while the
-// `encoding.csv.Reader` struct is loaded too.
+// `fixtures.csv.Reader` struct is loaded too.
 fn collect[T](mut r csv.Reader[T]) []T {
 	mut out := []T{}
 	for {
@@ -15,7 +15,7 @@ fn collect[T](mut r csv.Reader[T]) []T {
 }
 
 fn check_local_alias() {
-	mut rows := ecsv.new_reader('a,b\n')
+	mut rows := fixture_csv.new_reader('a,b\n')
 	println(rows.read() or { []string{} })
 	mut c := Counter{
 		max: 3

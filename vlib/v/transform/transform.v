@@ -614,6 +614,7 @@ mut:
 	specialization_profile             &SpecializationProfile = unsafe { nil }
 	library_bodies                     LibraryBodies // which library instances a check clones without their bodies
 	generic_fn_spec_nodes              GenericFnSpecNodeMap
+	meta_retained_specializations      map[string]flat.NodeId // read-only input shared by workers
 	monomorph_cache_specs              GenericFnSpecCacheSpecMap
 	monomorph_signature_types          []MonomorphSignatureType
 	monomorph_signature_spec_keys      GenericFnSpecBoolMap
@@ -2912,8 +2913,14 @@ pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, t
 	// the specialized clones. Give their inferred anonymous literals concrete
 	// declarations before cgen sees the cloned bodies.
 	t.materialize_inferred_anonymous_structs()
-	t.erase_generic_fn_decls(t.cached_generic_fn_decls())
-	t.materialize_generic_structs(true)
+	mut preserve_generic_source := false
+	$if vmeta ? {
+		preserve_generic_source = !isnil(tc) && tc.meta_preserve_generics
+	}
+	if !preserve_generic_source {
+		t.erase_generic_fn_decls(t.cached_generic_fn_decls())
+	}
+	t.materialize_generic_structs(!preserve_generic_source)
 	t.monomorph_profile('mono wrapper structs: ${time.ticks() - debug_started} ms')
 	t.run_auto_str_synthesis_rounds(base_node_count)
 	t.run_default_clone_synthesis_rounds(base_node_count)
@@ -3161,6 +3168,9 @@ fn local_method_fn_name_needs_module_prefix(name string) bool {
 }
 
 fn (mut t Transformer) prepare() {
+	$if vmeta ? {
+		t.prepare_meta_retained_specializations()
+	}
 	t.invalidate_generic_type_name_indexes()
 	t.prepare_file_import_name_filter()
 	// Optional experimental override of the autostr nesting cap; see
@@ -6448,6 +6458,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		mut_fixed_array_capture_sources:        map[string]bool{}
 		generic_fn_specs_in_progress:           GenericFnSpecBoolMap{}
 		generic_fn_spec_nodes:                  GenericFnSpecNodeMap{}
+		meta_retained_specializations:          t.meta_retained_specializations
 		specialization_decl_nodes_by_name:      map[string][]int{}
 		pending_generic_fn_spec_keys:           GenericFnSpecBoolMap{}
 		generic_receiver_methods_by_name:       map[string][]string{}
@@ -26306,7 +26317,22 @@ fn (mut t Transformer) transform_index_expr(id flat.NodeId, node flat.Node) flat
 		plain := t.make_plain_expr_for_smartcast(id)
 		return t.apply_smartcast_contexts(plain, t.raw_expr_type_without_smartcast(id), index_smartcasts)
 	}
-	return t.transform_index_storage(id, node)
+	value := t.transform_index_storage(id, node)
+	if node.needs_implicit_slice_clone() {
+		array_type := t.normalize_type_alias(t.node_type(value))
+		// Ownership-aware storage already clones borrowed slices and their elements.
+		if flat.source_type_shape(array_type).has(.array_type)
+			&& (isnil(t.tc) || !t.tc.ownership_type_requires_destruction(t.tc.parse_type(array_type))) {
+			// Keep slice-bound effects in the surrounding expression's evaluation order.
+			// Mark the declaration spelling too: SSA backends keep only exact names.
+			t.mark_fn_used('array.clone_static_to_depth')
+			return t.make_call_typed('array__clone_static_to_depth', [
+				value,
+				t.make_int_literal(array_repeat_clone_depth(array_type)),
+			], array_type)
+		}
+	}
+	return value
 }
 
 fn (mut t Transformer) transform_index_storage(id flat.NodeId, node flat.Node) flat.NodeId {
@@ -28899,6 +28925,24 @@ fn (t &Transformer) sum_has_variant_field(sum_type_id u32, field string) bool {
 
 // transform_paren_expr transforms transform paren expr data for transform.
 fn (mut t Transformer) transform_paren_expr(id flat.NodeId, node flat.Node) flat.NodeId {
+	$if vmeta ? {
+		if node.value in ['__v3_comptime', '__v3_comptime_value'] {
+			// Generic instance checking may transform a body before the deferred
+			// evaluator runs. Keep its computation in source form until evaluation.
+			if !t.only_collects_diagnostics() && !t.cur_fn_is_generic {
+				// A late specialization must never silently turn an unevaluated
+				// compile-time request into an ordinary runtime expression.
+				message := 'compile-time expression was not evaluated before code generation'
+				diagnostic := if errors.json_output() {
+					errors.json_error('error:', message, []string{}, t.a, id, node.pos)
+				} else {
+					errors.formatted_error('error:', message, t.a, id, node.pos)
+				}
+				t.record_monomorph_error(diagnostic)
+			}
+			return id
+		}
+	}
 	if node.children_count == 0 {
 		return id
 	}

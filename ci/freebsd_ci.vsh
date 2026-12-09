@@ -114,7 +114,10 @@ fn check_compress() {
 fn run_essential_tests() {
 	if common.is_github_job {
 		println('::group::Run essential tests')
-		exec_args(['env', 'VTEST_JUST_ESSENTIAL=1', 'v', '-silent', 'test-self'])
+		// vlib/v/compiler_errors_test.v and vlib/v/slow_tests/inout/compiler_test.v start about
+		// 1,900 and 100 compilations. On this 2-CPU VM each took 2.5-5 minutes, around the 300 s
+		// default limit of one test, so give them more; a hang still fails.
+		exec_args(['env', 'VTEST_JUST_ESSENTIAL=1', 'VTEST_RUN_TIMEOUT=900', 'v', '-silent', 'test-self'])
 		println('::endgroup::')
 	} else {
 		println('### Run essential tests')

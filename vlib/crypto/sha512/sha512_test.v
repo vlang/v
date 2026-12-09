@@ -113,35 +113,53 @@ fn sum_variant(i int, data []u8) []u8 {
 }
 
 fn test_checksum_into_matches_sum() {
-	for n in 0 .. 300 {
-		data := []u8{len: n, init: u8(index * 7 + 1)}
-		for v in 0 .. 4 {
-			mut d := new_variant(v)
+	guard := [u8(0xaa), 0xaa, 0xaa]!
+	// Each prefix check compares against the same read-only guard bytes.
+	guard_bytes := unsafe { (&guard[0]).vbytes(guard.len) }
+	input := []u8{len: 299, init: u8(index * 7 + 1)}
+	defer {
+		// The input buffer belongs to this test.
+		unsafe { input.free() }
+	}
+	for v in 0 .. 4 {
+		mut d := new_variant(v)
+		size := d.size()
+		// A longer buffer keeps its bytes after the checksum.
+		mut out := []u8{len: size + 3, init: 0xaa}
+		defer {
+			// Release the state and buffer after this variant's checks.
+			unsafe {
+				d.free()
+				out.free()
+			}
+		}
+		for n in 0 .. input.len + 1 {
+			data := input[..n]
+			d.reset()
 			d.write(data)!
-			// a longer buffer keeps its bytes after the checksum
-			mut out := []u8{len: d.size() + 3, init: 0xaa}
 			d.checksum_into(mut out)
-			size := out.len - 3
 			assert out[..size] == sum_variant(v, data), 'n=${n} variant=${v}'
-			assert out[size..] == [u8(0xaa), 0xaa, 0xaa]
+			assert out[size..] == guard_bytes
 		}
 	}
 }
 
 fn test_copy_from() {
 	data := 'The quick brown fox jumps over the lazy dog, again and again and again. '.repeat(3).bytes()
-	for split in [0, 1, 111, 112, 127, 128, 129, data.len] {
-		for v in 0 .. 4 {
+	unrelated := 'unrelated'.bytes()
+	for v in 0 .. 4 {
+		expected := sum_variant(v, data)
+		for split in [0, 1, 111, 112, 127, 128, 129, data.len] {
 			mut src := new_variant(v)
 			src.write(data[..split])!
 			// `dst` starts as another variant, with unrelated data in it
 			mut dst := new_variant((v + 1) % 4)
-			dst.write('unrelated'.bytes())!
+			dst.write(unrelated)!
 			dst.copy_from(src)
 			dst.write(data[split..])!
 			mut out := []u8{len: dst.size()}
 			dst.checksum_into(mut out)
-			assert out == sum_variant(v, data), 'split=${split} variant=${v}'
+			assert out == expected, 'split=${split} variant=${v}'
 			// `src` is not changed by copy_from
 			assert src.sum([]) == sum_variant(v, data[..split])
 		}

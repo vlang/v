@@ -3,6 +3,8 @@ module mbedtls
 #flag -I @VEXEROOT/thirdparty/mbedtls/library
 #flag -I @VEXEROOT/thirdparty/mbedtls/include
 #flag windows -DWIN32_LEAN_AND_MEAN
+// The Windows entropy provider uses the CryptoAPI in Advapi32.
+#flag windows -ladvapi32
 // #flag -D _FILE_OFFSET_BITS=64
 #flag -I @VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include
 #flag -I @VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest
@@ -49,7 +51,13 @@ $if prod && opt_size ? {
 #flag @VEXEROOT/thirdparty/mbedtls/library/ecp_curves.o
 #flag @VEXEROOT/thirdparty/mbedtls/library/ecp_curves_new.o
 #flag @VEXEROOT/thirdparty/mbedtls/library/entropy.o
-#flag @VEXEROOT/thirdparty/mbedtls/library/entropy_poll.o
+
+$if windows && tinyc {
+	#flag @VEXEROOT/vlib/net/mbedtls/entropy_poll_windows_tcc.o
+} $else {
+	#flag @VEXEROOT/thirdparty/mbedtls/library/entropy_poll.o
+}
+
 #flag @VEXEROOT/thirdparty/mbedtls/library/error.o
 #flag @VEXEROOT/thirdparty/mbedtls/library/gcm.o
 #flag @VEXEROOT/thirdparty/mbedtls/library/hkdf.o

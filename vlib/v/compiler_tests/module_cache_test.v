@@ -716,8 +716,9 @@ pub fn result(offset int) int {
 			''
 		}
 		base := if phase == 'edited' { 4 } else { 3 }
-		source := os.join_path(root, if phase == 'cold' { 'cold.c.v' } else { 'warm.c.v' })
-		os.write_file(source, 'import callbackprobe
+		name := if phase == 'cold' { 'cold.c.v' } else { 'warm.c.v' }
+		source := os.join_path(root, name)
+		write_module_cache_file(root, name, 'import callbackprobe
 
 fn main() {
 	${extra}
@@ -732,7 +733,7 @@ fn main() {
 	assert callbackprobe.result(3) == 45
 	println("ok")
 }
-')!
+')
 		output := os.join_path(root, phase)
 		compiled := os.exec(['env', 'V3CACHE=${cache_dir}', 'VFLAGS=', 'VOSARGS=', 'CFLAGS=', 'LDFLAGS=',
 			'V3_INTERNAL_CACHE_FORCE_SOURCE=', 'V3_CACHE_FORCE_SOURCE=',
@@ -786,14 +787,12 @@ pub fn value() int {
 		// A different program needs the module objects again. Rebuilding an
 		// identical one would reuse the whole program and never look them up.
 		source := os.join_path(link, 'vlib', 'cachefixture', '${phase}.v')
-		os.write_file(source, 'import symlinkprobe
+		write_module_cache_file(os.dir(source), os.file_name(source), 'import symlinkprobe
 
 fn main() {
 	println(symlinkprobe.value() + ${if phase == 'cold' { 0 } else { 1 }})
 }
-') or {
-			panic(err)
-		}
+')
 		output := os.join_path(project, phase)
 		compiled := os.exec(['env', 'V3CACHE=${cache_dir}', 'VFLAGS=', 'VOSARGS=', 'CFLAGS=', 'LDFLAGS=',
 			'V3_INTERNAL_CACHE_FORCE_SOURCE=', 'V3_CACHE_FORCE_SOURCE=',
