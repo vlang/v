@@ -1,8 +1,10 @@
 module types
 
+import os
 import time
 import v.flat
 import v.gen.c.naming
+import v.vmod
 
 const ownership_source_iclone = flat.source_type_id('IClone')
 const ownership_source_ierror = flat.source_type_id('IError')
@@ -293,7 +295,11 @@ mut:
 	// function, which keeps V's value semantics (see ownership_file_keeps_value_semantics).
 	library_body_depth int
 	library_files      map[string]bool // file name -> keeps value semantics
-	library_file_ids   map[int]bool    // source file ids of checked value-semantics bodies
+	// value_semantics_files caches ownership_file_in_value_semantics_module by file name,
+	// and value_semantics_roots its manifest lookups by v.mod root.
+	value_semantics_files map[string]bool
+	value_semantics_roots map[string]bool
+	library_file_ids      map[int]bool // source file ids of checked value-semantics bodies
 }
 
 fn ownership_clone_name_snapshots(names map[string]OwnershipNameSnapshot) map[string]OwnershipNameSnapshot {
@@ -950,14 +956,22 @@ fn (tc &TypeChecker) ownership_checks_suppressed() bool {
 
 // ownership_file_keeps_value_semantics reports whether the functions declared in `file` keep
 // V's value semantics in ownership mode. These are the standard library modules that a
-// program imports, except `builtin`, which is written for ownership. The rest of the library
-// shares strings, arrays and structs as garbage-collected values: its by-value parameters,
-// locals and loop variables do not become owners, so it never moves or drops them, and the
-// program's call sites decide what crosses into it. Autofree builds the compiler itself from
-// the library, so it keeps checking every body.
+// program imports, except `builtin`, which is written for ownership, and imported modules
+// whose v.mod declares `value_semantics: true`. Such a library shares strings, arrays and
+// structs as garbage-collected values: its by-value parameters, locals and loop variables do
+// not become owners, so it never moves or drops them, and the program's call sites decide
+// what crosses into it. Autofree builds the compiler itself from the library, so it keeps
+// checking every body.
 fn (mut tc TypeChecker) ownership_file_keeps_value_semantics(file string) bool {
-	if tc.autofree_mode || file == '' || tc.compiler_vroot == '' || tc.diagnostic_files.len == 0
-		|| file in tc.diagnostic_files {
+	if tc.autofree_mode || file == '' || tc.compiler_vroot == '' {
+		return false
+	}
+	// A value-semantics module may be imported from a project directory or a -path root,
+	// which make its files diagnostic files as well.
+	if tc.ownership_file_in_value_semantics_module(file) {
+		return true
+	}
+	if tc.diagnostic_files.len == 0 || file in tc.diagnostic_files {
 		return false
 	}
 	mut st := tc.ownership_state()
@@ -970,6 +984,34 @@ fn (mut tc TypeChecker) ownership_file_keeps_value_semantics(file string) bool {
 	keeps := vlib.len > 0 && path.starts_with(vlib + '/') && !path.starts_with(vlib + '/builtin/')
 	st.library_files[file] = keeps
 	return keeps
+}
+
+// ownership_file_in_value_semantics_module reports whether `file` belongs to a module whose
+// nearest v.mod declares `value_semantics: true`. The project being compiled is checked in
+// full even when its own v.mod declares it.
+fn (mut tc TypeChecker) ownership_file_in_value_semantics_module(file string) bool {
+	mut st := tc.ownership_state()
+	if cached := st.value_semantics_files[file] {
+		return cached
+	}
+	source := tc.a.cached_header_sources[file] or { file }
+	root := tc.memo_vmod_root_for_file(tc.a.real_source_path(source))
+	mut marked := false
+	if root.len > 0 && root != tc.shadow_diagnostic_root {
+		if cached := st.value_semantics_roots[root] {
+			marked = cached
+		} else {
+			manifest_path := os.join_path(root, 'v.mod')
+			if os.is_file(manifest_path) {
+				if manifest := vmod.from_file(manifest_path) {
+					marked = manifest.value_semantics
+				}
+			}
+			st.value_semantics_roots[root] = marked
+		}
+	}
+	st.value_semantics_files[file] = marked
+	return marked
 }
 
 // ownership_fn_decl_file returns the file that declares `node`. A generic specialization keeps
@@ -12920,6 +12962,11 @@ fn (mut tc TypeChecker) ownership_move_var_result(name string, target string, po
 
 fn (mut tc TypeChecker) ownership_can_move_var(name string, target string, pos flat.NodeId) bool {
 	mut st := tc.ownership_state()
+	// A body that keeps V's value semantics records no moves (see ownership_begin_fn). Some
+	// paths, such as transfers into dynamic array storage, still reach this point from it.
+	if st.library_body_depth > 0 {
+		return false
+	}
 	if moved := tc.ownership_moved_conflict(name) {
 		// Autofree retains V1's aliasing semantics. Aggregate lowering can first
 		// transfer a value into a temporary field and then transfer the same source
