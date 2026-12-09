@@ -1239,7 +1239,6 @@ vlib/v/tests/conditions/matches/match_return_reference_test.v
 vlib/v/tests/conditions/matches/match_smartcast_test.v
 vlib/v/tests/conditions/matches/match_struct_type_test.v
 vlib/v/tests/conditions/matches/match_sumtype_arr_test.v
-vlib/v/tests/conditions/matches/match_sumtype_smartcast_json_decode_call_test.v
 vlib/v/tests/conditions/matches/match_sumtype_var_aggregate_test.v
 vlib/v/tests/conditions/matches/match_sumtype_var_aggregate_var_str_test.v
 vlib/v/tests/conditions/matches/match_sumtype_var_return_sumtype_test.v
@@ -2083,7 +2082,6 @@ vlib/v/tests/options/option_ptr_iface_test.v
 vlib/v/tests/options/option_ptr_init_empty_test.v
 vlib/v/tests/options/option_ptr_init_test.v
 vlib/v/tests/options/option_ptr_nil_test.v
-vlib/v/tests/options/option_ptr_ptr_test.v
 vlib/v/tests/options/option_ptr_test.v
 vlib/v/tests/options/option_ptr_unwrap_selector_test.v
 vlib/v/tests/options/option_ptr_unwrap_test.v
