@@ -115,6 +115,37 @@ is not set or invalid! By default the CSRF module sends an HTTP-403 response whe
 a token is invalid, if you want to send a custom response see the
 [advanced usage](#advanced-usage) section.
 
+`set_token` and `set_csrf_token` reuse the token in a valid, unexpired cookie. Opening another
+page or tab therefore keeps previously rendered forms valid. Reuse preserves the original
+expiration instead of extending it on every page load. The cookie is authenticated with the
+configured secret and session cookie before its token is reused; expired, malformed, or
+tampered cookies cause a new token to be issued. Changing the secret or session also requires
+a new token.
+
+```v
+import veb
+import veb.csrf
+
+config := csrf.CsrfConfig{
+	secret: 'example-secret'
+}
+mut first_page := veb.Context{}
+first_token := csrf.set_token(mut first_page, &config)
+
+mut second_page := veb.Context{}
+second_page.req.add_cookie(first_page.res.cookies()[0])
+second_token := csrf.set_token(mut second_page, &config)
+assert second_token == first_token
+```
+
+New cookies retain the random nonce alongside its expiration and HMAC. This allows the token
+to be reconstructed with the current session ID without storing that ID in the CSRF cookie.
+`protect` also accepts the previous `expiration.HMAC` cookie format, so existing forms can still
+be submitted. That format does not contain the nonce needed to recover its token: the first
+call to `set_token` with a
+legacy cookie issues a new token and upgrades the cookie. Subsequent page loads reuse it.
+Use `clear_csrf_token` to expire the configured cookie when a token should be replaced.
+
 > **Note:**
 > Please read the security and configuration section! If you configure
 > the CSRF module in an unsafe way, the protection will be useless.
@@ -171,11 +202,11 @@ ctx.clear_csrf_token(mut ctx)
 ## How it works
 
 This module implements the [double submit cookie][owasp] technique: a random token
-is generated, the CSRF-token. The hmac of this token and the secret key is stored in a cookie.
+is generated, the CSRF-token. Its expiration, random nonce, and HMAC are stored in a cookie.
 
-When a request is made, the CSRF-token should be placed inside a HTML form element.
-The CSRF-token the hmac of the CSRF-token in the formdata is compared to the cookie.
-If the values match, the request is accepted.
+When a request is made, the CSRF-token should be placed inside an HTML form element.
+The token is checked against the current session, and its HMAC is compared to the cookie.
+If the values match and the token has not expired, the request is accepted.
 
 This approach has the advantage of being stateless: there is no need to store tokens on the server
 side and validate them. The token and cookie are bound cryptographically to each other so
