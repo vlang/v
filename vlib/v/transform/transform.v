@@ -26349,9 +26349,10 @@ fn (mut t Transformer) transform_index_storage(id flat.NodeId, node flat.Node) f
 	// children can be stabilized first, preserving left-to-right evaluation order, e.g.
 	// `make_values(mut tr)[match n { ... tr.index_result()! ... }]`. Index reads only
 	// reach here (`.index`); lvalue targets are the separate `.index_assign` kind.
-	mut last_value_branch := -1
+	// Children that write storage are ordered the same way, see index_write_order_limit.
+	mut last_value_branch := t.index_write_order_limit(node)
 	for i in 0 .. node.children_count {
-		if t.operand_hoists_value_branch(t.a.child(&node, i)) {
+		if i > last_value_branch && t.operand_hoists_value_branch(t.a.child(&node, i)) {
 			last_value_branch = i
 		}
 	}
@@ -26452,6 +26453,32 @@ fn (mut t Transformer) transform_index_storage(id flat.NodeId, node flat.Node) f
 		typ:            index_typ
 	})
 	return t.lower_owned_array_index_move(id, new_id)
+}
+
+// index_write_order_limit returns the position of the last non-constant child of index or
+// slice `node` when any of its children writes storage, and -1 otherwise. Cgen emits the
+// base, index and slice bounds as arguments of one C call (`array_slice(base, low, high)`),
+// and C leaves their evaluation order unspecified: gcc on x86_64 evaluates them right to
+// left. transform_index_storage spills the non-stable children before that position, so
+// `src(mut calls)[low(mut calls)..high(mut calls)]` keeps V's left-to-right order, while
+// indexes without such effects (the common case) get no temporaries.
+fn (t &Transformer) index_write_order_limit(node flat.Node) int {
+	mut writes := false
+	for i in 0 .. node.children_count {
+		if t.operand_writes_storage(t.a.child(&node, i)) {
+			writes = true
+			break
+		}
+	}
+	if !writes {
+		return -1
+	}
+	for i := int(node.children_count) - 1; i >= 0; i-- {
+		if !t.is_pure_constant_expr(t.a.child(&node, i)) {
+			return i
+		}
+	}
+	return -1
 }
 
 // transform_element_index_base_expr transforms the base of an element index, `base[i]`.
@@ -29114,6 +29141,56 @@ fn (t &Transformer) operand_writes_storage(id flat.NodeId) bool {
 	}
 	for i in 0 .. node.children_count {
 		if t.operand_writes_storage(t.a.child(&node, i)) {
+			return true
+		}
+	}
+	return false
+}
+
+// operand_spills_ordered_operands reports whether lowering operand `id` declares a temp before
+// the enclosing statement to keep its nested operands in source order: an index or slice
+// whose later child writes storage (index_write_order_limit), an open slice of a non-stable
+// base, or a call whose later argument writes storage. An enclosing struct init must then
+// read its preceding fields before those temps. Like operand_hoists_value_branch, recursion
+// stops at nested function bodies, and over-detection only spills an extra preceding field.
+fn (t &Transformer) operand_spills_ordered_operands(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	node := t.a.nodes[int(id)]
+	match node.kind {
+		.fn_literal, .lambda_expr, .spawn_expr {
+			return false
+		}
+		.index {
+			limit := t.index_write_order_limit(node)
+			if node.children_count > 0 && (limit > 0 || (node.value == 'range'
+				&& node.children_count < 3))
+				&& !t.is_stable_expr_for_reuse(t.a.child(&node, 0)) {
+				return true
+			}
+			for i in 1 .. limit {
+				if t.operand_needs_ordering_snapshot(t.a.child(&node, i)) {
+					return true
+				}
+			}
+		}
+		.call {
+			mut earlier_operand := false
+			for i in 1 .. node.children_count {
+				arg := t.a.child(&node, i)
+				if earlier_operand && t.operand_writes_storage(arg) {
+					return true
+				}
+				if t.a.nodes[int(arg)].kind != .field_init && t.operand_needs_ordering_snapshot(arg) {
+					earlier_operand = true
+				}
+			}
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		if t.operand_spills_ordered_operands(t.a.child(&node, i)) {
 			return true
 		}
 	}
