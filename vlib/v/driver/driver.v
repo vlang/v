@@ -29798,6 +29798,38 @@ fn resolve_local_or_project_module_path(prefs &pref.Preferences, mod_name string
 			return relative_path
 		}
 	}
+	return resolve_project_sibling_module_path(prefs, mod_path, importing_file, project_root)
+}
+
+// resolve_project_sibling_module_path keeps a project's adjacent modules ahead of
+// vlib even when the entry source is a test in just one of those modules.
+fn resolve_project_sibling_module_path(prefs &pref.Preferences, mod_path string, importing_file string, project_root string) string {
+	if importing_file.len == 0 || project_root.len == 0 {
+		return ''
+	}
+	importer_dir := os.real_path(os.dir(importing_file))
+	root := os.real_path(project_root)
+	root_prefix := root.trim_right(os.path_separator) + os.path_separator
+	if importer_dir != root && !importer_dir.starts_with(root_prefix) {
+		// Installed dependencies retain their own existing lookup order.
+		return ''
+	}
+	parent := os.dir(importer_dir)
+	if parent == importer_dir || pref.is_module_search_stop_dir(importer_dir)
+		|| pref.is_retired_modules_namespace(parent, prefs.module_resolution_root) {
+		return ''
+	}
+	if parent != root && !parent.starts_with(root_prefix)
+		&& (os.is_file(os.join_path_single(root, 'v.mod'))
+			|| util.is_project_boundary_dir(importer_dir)) {
+		// An inferred entry directory may use its immediate siblings. A manifest
+		// or checkout boundary makes outside siblings separate projects instead.
+		return ''
+	}
+	path := os.join_path_single(parent, mod_path)
+	if module_path_has_v_sources(path, prefs) {
+		return path
+	}
 	return ''
 }
 

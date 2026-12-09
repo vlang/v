@@ -1,0 +1,41 @@
+import os
+
+fn test_project_sibling_module_is_the_same_in_full_builds_and_submodule_tests() {
+	root := os.join_path(os.vtmp_dir(), 'skill_project_sibling_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, '.v.mod.stop'), '')!
+	for has_manifest in [false, true] {
+		project := os.join_path(root, has_manifest.str())
+		sources := os.join_path(project, 'src')
+		api := os.join_path(sources, 'api')
+		config := os.join_path(sources, 'config')
+		os.mkdir_all(api)!
+		os.mkdir_all(config)!
+		if has_manifest {
+			os.write_file(os.join_path(project, 'v.mod'), "Module { name: 'project' }\n")!
+		}
+		os.write_file(os.join_path(config, 'config.v'),
+			'module config\npub fn defaults() int { return 42 }\n')!
+		os.write_file(os.join_path(api, 'api.v'),
+			'module api\nimport config\npub fn value() int { return config.defaults() }\n')!
+		test_file := os.join_path(api, 'api_test.v')
+		os.write_file(test_file, 'module api\nfn test_local_config() { assert value() == 42 }\n')!
+		os.write_file(os.join_path(sources, 'main.v'),
+			'module main\nimport api\nfn main() { assert api.value() == 42 }\n')!
+		program := os.join_path(project, 'program')
+		full := os.exec([@VEXE, '-nocache', '-o', program, 'run', sources])
+		assert full.exit_code == 0, full.output
+		individual := os.exec([@VEXE, '-nocache', '-o', program, test_file])
+		assert individual.exit_code == 0, individual.output
+		for marker in ['v.mod', '.git', '.v.mod.stop'] {
+			boundary_file := os.join_path(api, marker)
+			os.write_file(boundary_file,
+				if marker == 'v.mod' { "Module { name: 'api' }\n" } else { '' })!
+			boundary := os.exec([@VEXE, '-check', test_file])
+			assert boundary.exit_code != 0, '${marker}: ${boundary.output}'
+			assert boundary.output.contains('unknown function: config.defaults'), boundary.output
+			os.rm(boundary_file)!
+		}
+	}
+}
