@@ -1,0 +1,40 @@
+Usage: v verify [options] file.v [file.v ...]
+
+Experimental formal verification of existing assert statements. Each function
+is analyzed independently for every possible bool/int parameter value. Z3
+searches for an input that violates each assertion on a reachable path.
+
+Options:
+  --solver PATH       Z3 executable (default: Z3_EXE, or z3 on PATH).
+  --timeout-ms N      Time limit per solver invocation, in milliseconds.
+                      Default: 5000. Allowed range: 1 to 3600000.
+  --emit-smt FILE     Also write independent SMT-LIB queries to a new file.
+                      Existing files are never overwritten.
+  --help              Show command-line help.
+
+Supported: bool and host-width int parameters and locals, integer/boolean
+literals, + - * & | ^, unary + - ~ !, comparisons, && and ||, single-variable
+declarations and assignments, if/else, nested blocks, returns, and assertions.
+Integer arithmetic uses the default V wrapping semantics and native int width.
+Ambiguous integer literals and constant-only arithmetic that may depend on C
+integer promotions are rejected. Bind wide operands to int locals first; see
+doc/formal_verification.md for the exact literal restrictions.
+
+Unsupported constructs are errors, including in unreachable branches. The
+initial subset excludes loops, function calls, other numeric types, casts,
+division, remainder, shifts, arrays, maps, structs, pointers, imports, globals,
+constants, generics, attributes, unsafe code, and compile-time constructs.
+
+This checks assertions in the selected source files. It does not prove the V
+compiler, imported libraries, whole-program correctness, or termination. Proofs
+assume the default host semantics, not -check-overflow or other compiler modes.
+All functions are checked, including functions that normal compilation would
+discard. The V checker also validates each source file before solving.
+
+Exit status:
+  0  Every assertion was proved.
+  1  At least one assertion has a counterexample or remains unknown/timed out.
+  2  Invalid input, unsupported code, type errors, or a solver/tool error.
+
+A file without assertions is an error. SMT output alone is not a proof.
+See doc/formal_verification.md for examples and the proof model.
