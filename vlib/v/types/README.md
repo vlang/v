@@ -188,6 +188,12 @@ by type tests or comptime field iteration retain their existing lowering and che
 Loop bindings also retain the inferred types of their iterables, including local containers
 initialized from expressions whose types are resolved during lowering.
 
+Default `sort()` and `sorted()` require an ordering for aggregate element types. Arrays, maps,
+sum types, interfaces, and structs without `<` need a custom comparator. Concrete generic
+comparisons and `arrays.min`/`arrays.max` report unordered operands during checking, before C
+generation. Declared ordering operators, runtime smartcasts, and inactive comptime branches keep
+their normal behavior.
+
 Compiler integrations can prepare a `LibraryBodyFrontier` after the initial semantic check
 and pass reached declaration IDs to `TypeChecker.check_library_body_frontier_nodes`.
 The snapshot preserves declaration order, source context, and checking ranges. A changed
