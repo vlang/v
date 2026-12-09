@@ -205,6 +205,7 @@ struct TypeAliasInfo {
 struct FieldInfo {
 	name          string
 	typ           u32
+	is_mut        bool
 	default_node  flat.NodeId
 	module_name   string
 	file_name     string
@@ -213,11 +214,12 @@ struct FieldInfo {
 
 struct ScopeFrame {
 mut:
-	vars           map[string]Value
-	references     map[string]ReferenceValue
-	types          flat.TypeTextBindings
-	defer_stmts    []flat.NodeId
-	goto_reentered bool
+	vars             map[string]Value
+	mutable_bindings map[string]bool
+	references       map[string]ReferenceValue
+	types            flat.TypeTextBindings
+	defer_stmts      []flat.NodeId
+	goto_reentered   bool
 }
 
 struct CallFrame {
@@ -728,9 +730,11 @@ fn (mut e Eval) register_files() ! {
 					for field_id in e.children(child) {
 						field := e.node(field_id)
 						if field.kind == .field_decl {
+							field_meta := field.generic_params()
 							fields << FieldInfo{
 								name:         field.value
 								typ:          field.typ
+								is_mut:       field_meta.len > 0 && field_meta[0].contains('m')
 								default_node: if field.children_count > 0 {
 									e.child(field, 0)
 								} else {
@@ -1110,6 +1114,7 @@ fn (mut e Eval) declare_var_typed(name string, value Value, type_name_id u32) {
 		}
 	}
 	e.scopes[e.scopes.len - 1].vars[name] = value
+	e.scopes[e.scopes.len - 1].mutable_bindings.delete(name)
 	mut retained_reference := false
 	if e.scopes[e.scopes.len - 1].goto_reentered {
 		if reference := e.scopes[e.scopes.len - 1].references[name] {
@@ -1993,7 +1998,7 @@ fn (mut e Eval) assign_target_typed_flow(id flat.NodeId, value Value, declare bo
 		.ident {
 			if declare {
 				decl_type := if type_name_id != 0 { type_name_id } else { node.typ }
-				e.declare_var_typed(node.value, e.adapt_value_to_type_name(value, decl_type), decl_type)
+				e.declare_node_var_typed(id, e.adapt_value_to_type_name(value, decl_type), decl_type)
 			} else {
 				target_type := if existing := e.lookup_var_type(node.value) {
 					existing
@@ -2352,7 +2357,7 @@ fn (mut e Eval) resolve_lvalue_flow(id flat.NodeId) !ResolvedLvalue {
 		}
 		.index {
 			if node.value == 'range' {
-				signal := e.eval_index_flow(node)!
+				signal := e.eval_index_flow(id, node)!
 				return ResolvedLvalue{ signal: signal, root_id: id, value: flow_value(signal) }
 			}
 			mut base := e.resolve_lvalue_flow(e.child(node, 0))!
@@ -2572,7 +2577,7 @@ fn (mut e Eval) exec_if(node &flat.Node) !FlowSignal {
 		if !cond_is_guard {
 			if binding := e.smartcast_binding_from_condition(cond_id) {
 				e.open_scope()
-				e.declare_var_typed(binding.name, binding.value, binding.type_name)
+				e.declare_smartcast_binding(binding)
 				smartcast_scope = true
 			}
 		}
@@ -3138,7 +3143,7 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 			return e.eval_selector(node)
 		}
 		.index {
-			return e.eval_index(node)
+			return e.eval_index(id, node)
 		}
 		.if_expr {
 			return e.eval_if_value(node)
@@ -3306,7 +3311,7 @@ fn (mut e Eval) eval_expr_flow(id flat.NodeId) !FlowSignal {
 			return e.eval_call_flow(id, node)
 		}
 		.index {
-			return e.eval_index_flow(node)
+			return e.eval_index_flow(id, node)
 		}
 		.if_expr {
 			return e.eval_if_value_flow(node)
@@ -3509,7 +3514,7 @@ fn (mut e Eval) eval_infix_flow(node &flat.Node) !FlowSignal {
 		mut smartcast_scope := false
 		if binding := e.smartcast_binding_from_condition(e.child(node, 0)) {
 			e.open_scope()
-			e.declare_var_typed(binding.name, binding.value, binding.type_name)
+			e.declare_smartcast_binding(binding)
 			smartcast_scope = true
 		}
 		right_signal := e.eval_expr_flow(e.child(node, 1))!
@@ -3706,6 +3711,10 @@ fn (mut e Eval) eval_call_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
 	}
 	mut callee_id := e.child(node, 0)
 	mut callee := e.node(callee_id)
+	if callee.kind == .ident && callee.value_text() == 'array__clone_static_to_depth'
+		&& !callee.pos.is_valid() {
+		return e.eval_lowered_array_clone(node)
+	}
 	mut explicit_method_type_args := []u32{}
 	if callee.kind == .index {
 		closure_call := e.eval_generic_closure_call(node, callee)!
@@ -4254,7 +4263,7 @@ fn (mut e Eval) bind_call_params(params []flat.NodeId, args []Value) ! {
 				values << e.adapt_value_to_type_name(args[j], elem_type)
 			}
 			if param.value.len > 0 {
-				e.declare_var_typed(param.value, ArrayValue{
+				e.declare_node_var_typed(param_id, ArrayValue{
 					elem_type_name: elem_type
 					values:         values
 				}, flat.source_type_composition_one(.array, elem_type))
@@ -4279,16 +4288,16 @@ fn (mut e Eval) bind_call_params(params []flat.NodeId, args []Value) ! {
 							reference.type_name
 						}
 					}
-					e.declare_var_typed(param.value, e.reference_read(reference)!, value_type)
+					e.declare_node_var_typed(param_id, e.reference_read(reference)!, value_type)
 					e.scopes[e.scopes.len - 1].references[param.value] = reference
 					continue
 				}
 				if !is_reference_type(param_type) {
-					e.declare_var_typed(param.value, e.adapt_value_to_type_name(e.reference_read(reference)!, param_type), param_type)
+					e.declare_node_var_typed(param_id, e.adapt_value_to_type_name(e.reference_read(reference)!, param_type), param_type)
 					continue
 				}
 			}
-			e.declare_var_typed(param.value, e.adapt_value_to_type_name(args[i], param_type),
+			e.declare_node_var_typed(param_id, e.adapt_value_to_type_name(args[i], param_type),
 				param_type)
 		}
 	}
@@ -4397,8 +4406,11 @@ fn (mut e Eval) call_fn_value(fv FnValue, args []Value) !CallResult {
 		scope_idx:     e.scopes.len - 1
 		type_bindings: bindings
 	}
-	for name, value in fv.captures {
-		e.declare_var_typed(name, value, fv.capture_types.value_id(name))
+	for child_id in children {
+		capture := e.node(child_id)
+		if capture.kind != .ident { break }
+		value := fv.captures[capture.value] or { continue }
+		e.declare_node_var_typed(child_id, value, fv.capture_types.value_id(capture.value))
 	}
 	e.bind_call_params(params, args)!
 	signal := e.exec_stmts(children[body_start..])!
@@ -4586,7 +4598,7 @@ fn (e &Eval) sum_variant_index(type_name_id u32, variant_name_id u32) int {
 	return 0
 }
 
-fn (mut e Eval) eval_index(node &flat.Node) !Value {
+fn (mut e Eval) eval_index(id flat.NodeId, node &flat.Node) !Value {
 	container := e.eval_expr(e.child(node, 0))!
 	if node.value == 'range' {
 		start := if node.children_count > 1 && e.node(e.child(node, 1)).kind != .empty {
@@ -4604,7 +4616,7 @@ fn (mut e Eval) eval_index(node &flat.Node) !Value {
 		if node.children_count > 2 {
 			end = int(e.value_as_int(e.eval_expr(e.child(node, 2))!)!)
 		}
-		return e.slice_value(container, start, end)!
+		return e.slice_expression_value(id, node, container, start, end)!
 	}
 	index := if container is MapValue {
 		e.eval_expr_expected(e.child(node, 1), container.key_type_name)!
@@ -4614,7 +4626,7 @@ fn (mut e Eval) eval_index(node &flat.Node) !Value {
 	return e.index_value(container, index)
 }
 
-fn (mut e Eval) eval_index_flow(node &flat.Node) !FlowSignal {
+fn (mut e Eval) eval_index_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
 	container_signal := e.eval_expr_flow(e.child(node, 0))!
 	if container_signal.kind != .normal {
 		return container_signal
@@ -4643,7 +4655,7 @@ fn (mut e Eval) eval_index_flow(node &flat.Node) !FlowSignal {
 			}
 			end = int(e.value_as_int(flow_value(end_signal))!)
 		}
-		return value_flow(e.slice_value(container, start, end)!)
+		return value_flow(e.slice_expression_value(id, node, container, start, end)!)
 	}
 	index_signal := if container is MapValue {
 		e.eval_expr_flow_expected(e.child(node, 1), container.key_type_name)!
@@ -4759,7 +4771,7 @@ fn (mut e Eval) eval_if_value_flow_expected(node &flat.Node, expected_type_id u3
 		if !cond_is_guard {
 			if binding := e.smartcast_binding_from_condition(cond_id) {
 				e.open_scope()
-				e.declare_var_typed(binding.name, binding.value, binding.type_name)
+				e.declare_smartcast_binding(binding)
 				smartcast_scope = true
 			}
 		}
@@ -5215,7 +5227,7 @@ fn (mut e Eval) eval_assoc_flow(node &flat.Node) !FlowSignal {
 	if base !is StructValue {
 		return error('v.eval: assoc base must be struct')
 	}
-	mut st := base as StructValue
+	mut st := e.copy_inline_value(base)! as StructValue
 	for i in 1 .. node.children_count {
 		field := e.child_node(node, i)
 		if field.kind == .field_init {
@@ -5443,7 +5455,7 @@ fn (mut e Eval) exec_match(node &flat.Node) !FlowSignal {
 		if matched {
 			e.open_scope()
 			if binding := e.smartcast_binding_from_match(target_id, target, matched_cond) {
-				e.declare_var_typed(binding.name, binding.value, binding.type_name)
+				e.declare_smartcast_binding(binding)
 			}
 			signal := e.exec_stmts(e.children(branch)[cond_count..])!
 			e.close_scope_for_flow(signal)!
@@ -5504,7 +5516,7 @@ fn (mut e Eval) eval_match_value_flow_expected(node &flat.Node, expected_type_id
 		if matched {
 			e.open_scope()
 			if binding := e.smartcast_binding_from_match(target_id, target, matched_cond) {
-				e.declare_var_typed(binding.name, binding.value, binding.type_name)
+				e.declare_smartcast_binding(binding)
 			}
 			mut values := []Value{}
 			for j in cond_count .. branch.children_count {
@@ -5581,6 +5593,11 @@ fn (mut e Eval) eval_match_condition(cond_id flat.NodeId, target_id flat.NodeId,
 
 fn (mut e Eval) eval_match_condition_flow(cond_id flat.NodeId, target_id flat.NodeId, target Value) !FlowSignal {
 	cond := e.node(cond_id)
+	if cond.kind == .array_init && cond.typ != 0 {
+		return value_flow(TypeValue{
+			name: e.qualify_nested_type_name(e.current_module_name(), e.comptime_bound_type(cond.typ))
+		})
+	}
 	if e.is_enum_shorthand_expr(cond_id) {
 		enum_type_source_id := if target is EnumValue {
 			target.type_name

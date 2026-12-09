@@ -22,13 +22,21 @@ array can be used to update its fields or elements. Pointer equality compares st
 Typed pointers can round-trip through `voidptr` without losing their original pointee type.
 
 Dynamic arrays and maps retain shared allocation identities. Element references survive a local
-container going out of scope or being rebound. Array slices share their buffer; growing an array
-beyond its capacity allocates a new buffer while existing references retain the old one. Map
-entry references retain their storage when other entries are inserted or removed. Explicit
+container going out of scope or being rebound. Growing an array beyond its capacity allocates a
+new buffer while existing references retain the old one. Map entry references retain their
+storage when other entries are inserted or removed. Explicit
 `clone()` creates independent container storage, and fixed arrays retain value semantics.
 Array arguments and arrays returned by methods preserve their shared buffers during both runtime
 and compile-time evaluation. Cloning nested dynamic arrays recursively clones their array layers;
 dynamic array and map fields inside copied structs retain their shared storage.
+
+A slice used directly in a variable declaration or array field initializer gets independent
+storage outside `unsafe` when either its source or its destination is mutable. This implicit
+clone copies nested dynamic-array layers, just like explicit `clone()`. Slices inside `unsafe`,
+immutable slices of immutable arrays, direct slice arguments, and returned views retain their
+shared storage. Runtime evaluation, parser-only embedding, and compile-time evaluation follow
+these same rules.
+
 Reserved capacity is tracked separately from materialized elements. Large AST reservations do
 not initialize every spare slot; pointer reads and writes materialize only the slots they touch.
 Runtime `map.reserve` validates its `u32` capacity hint while retaining lazy entry allocation

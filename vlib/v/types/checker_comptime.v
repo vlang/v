@@ -4277,6 +4277,9 @@ fn (mut tc TypeChecker) record_implicit_slice_clone_notice(id flat.NodeId) {
 	if node.kind != .index || node.value != 'range' || node.children_count < 1 {
 		return
 	}
+	// Keep the mutability decision for generic slices whose concrete type is not
+	// known yet, and for files whose notices are suppressed.
+	tc.a.nodes[int(id)].flags |= flat.node_flag_implicit_slice_clone
 	// Only array slices are implicitly cloned. `s[..n]` on a string or on a
 	// map/struct index yields no hidden copy, so reporting one there is wrong.
 	if unalias_type(tc.resolve_type(id)) !is Array {

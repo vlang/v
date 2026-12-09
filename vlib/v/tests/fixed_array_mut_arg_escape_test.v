@@ -1216,7 +1216,8 @@ fn references_from_dynamic_fixed_elements(slice_alias bool) []&[]int {
 	mut rows := [[601, 602]!, [611, 612]!]
 	mut kept := []&[]int{}
 	if slice_alias {
-		mut shifted := rows[1..]
+		// Retain an escaped reference into the parent array's shared buffer.
+		mut shifted := unsafe { rows[1..] }
 		kept << retain_immutable_array_reference(shifted[0])
 		shifted[0][0]++
 		assert rows[1][0] == 612

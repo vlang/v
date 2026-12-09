@@ -197,6 +197,7 @@ fn (e &Eval) generic_struct_info(type_name_id u32, module_name string) ?StructIn
 		fields << FieldInfo{
 			name:          field.name
 			typ:           comptime_substitute_type(field.typ, bindings)
+			is_mut:        field.is_mut
 			default_node:  field.default_node
 			module_name:   field.module_name
 			file_name:     field.file_name

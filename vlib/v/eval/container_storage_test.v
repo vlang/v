@@ -239,27 +239,30 @@ fn main() {
 ')!
 }
 
-fn test_eval_slice_declarations_match_compiled_shared_storage() ! {
+fn test_eval_slice_declarations_clone_unless_explicitly_unsafe() ! {
 	mut e := create()
 	e.run_text('
 fn main() {
 	mut values := [1, 2, 3]
 	mut copied := values[1..]
 	copied[0] = 8
-	assert values == [1, 8, 3]
+	assert values == [1, 2, 3]
 	assert copied == [8, 3]
-	view := values[..]
+	snapshot := values[..]
 	values[1] = 7
-	assert view == [1, 7, 3]
+	assert snapshot == [1, 2, 3]
+	assert copied == [8, 3]
 	unsafe {
 		mut shared := values[..]
 		shared[0] = 9
 	}
 	assert values == [9, 7, 3]
 	mut nested := [[1, 2], [3]]
-	mut shallow := nested[..]
-	shallow[0][0] = 5
-	assert nested[0][0] == 5
+	mut deep := nested[..]
+	deep[0][0] = 5
+	nested[1][0] = 6
+	assert nested == [[1, 2], [6]]
+	assert deep == [[5, 2], [3]]
 }
 ')!
 }

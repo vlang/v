@@ -50,7 +50,15 @@ fn review_clone_field_values() []int {
 
 fn review_plain_slice_values() []int {
 	mut original := [1, 2, 3]
-	mut view := original[1..]
+	mut copied := original[1..]
+	copied[0] = 8
+	original[2] = 9
+	return [original[1], copied[1]]
+}
+
+fn review_unsafe_slice_values() []int {
+	mut original := [1, 2, 3]
+	mut view := unsafe { original[1..] }
 	view[0] = 8
 	original[2] = 9
 	return [original[1], view[1]]
@@ -151,6 +159,7 @@ fn main() {
 	println(review_deep_clone_values())
 	println(review_clone_field_values())
 	println(review_plain_slice_values())
+	println(review_unsafe_slice_values())
 	println(review_clone_boundaries())
 	println(review_map_values())
 }
@@ -161,12 +170,14 @@ fn main() {
 	assert review_deep_clone_values() == \$comptime(review_deep_clone_values())
 	assert review_clone_field_values() == \$comptime(review_clone_field_values())
 	assert review_plain_slice_values() == \$comptime(review_plain_slice_values())
+	assert review_unsafe_slice_values() == \$comptime(review_unsafe_slice_values())
 	assert review_clone_boundaries() == \$comptime(review_clone_boundaries())
 	assert review_map_values() == \$comptime(review_map_values())
 	println(review_container_values())
 	println(review_deep_clone_values())
 	println(review_clone_field_values())
 	println(review_plain_slice_values())
+	println(review_unsafe_slice_values())
 	println(review_clone_boundaries())
 	println(review_map_values())
 }
@@ -174,7 +185,7 @@ fn main() {
 	os.write_file(path, review_container_program + comptime_main)!
 	compiled := run_review_container_program(['-meta', '-no-parallel', '-no-prealloc', '-cc',
 		@CCOMPILER, '-gc', 'none', 'run', path])
-	assert compiled == '[9, 9, 1]\n[1, 2, 9, 3]\n[9, 7]\n[8, 9]\n[1, 9, 3, 2, 1, 1, 1, 1, 8]\n[9, 9, 9, 9, 9]\n'
+	assert compiled == '[9, 9, 1]\n[1, 2, 9, 3]\n[9, 7]\n[2, 3]\n[8, 9]\n[1, 9, 3, 2, 1, 1, 1, 1, 8]\n[9, 9, 9, 9, 9]\n'
 	mut runtime := create()
 	runtime.run_text(review_container_program + runtime_main)!
 	assert runtime.stdout() == compiled
@@ -186,12 +197,13 @@ fn main() {
 
 fn test_eval_review_container_storage_without_checker_metadata() ! {
 	for name, expected in {
-		'review_container_values':   '[9, 9, 1]'
-		'review_deep_clone_values':  '[1, 2, 9, 3]'
-		'review_clone_field_values': '[9, 7]'
-		'review_plain_slice_values': '[8, 9]'
-		'review_clone_boundaries':   '[1, 9, 3, 2, 1, 1, 1, 1, 8]'
-		'review_map_values':         '[9, 9, 9, 9, 9]'
+		'review_container_values':    '[9, 9, 1]'
+		'review_deep_clone_values':   '[1, 2, 9, 3]'
+		'review_clone_field_values':  '[9, 7]'
+		'review_plain_slice_values':  '[2, 3]'
+		'review_unsafe_slice_values': '[8, 9]'
+		'review_clone_boundaries':    '[1, 9, 3, 2, 1, 1, 1, 1, 8]'
+		'review_map_values':          '[9, 9, 9, 9, 9]'
 	} {
 		mut e := create()
 		mut p := parser.Parser.new(&e.prefs)
