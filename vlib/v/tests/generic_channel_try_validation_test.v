@@ -24,7 +24,8 @@ fn check_channel_try_cases(directory string, cases []ChannelTryCase, has_locatio
 	fixture << calls
 	fixture << '}'
 	os.write_file(source, fixture.join('\n') + '\n')!
-	result := os.exec([@VEXE, '-o', os.join_path(directory, 'out.c'), source])
+	// Channel methods are compiler-provided. Generating C exercises specialization.
+	result := os.exec([@VEXE, '-no-builtin', '-o', os.join_path(directory, 'out.c'), source])
 	assert result.exit_code != 0, result.output
 	diagnostics := result.output.split_into_lines()
 	for i, case in cases {
