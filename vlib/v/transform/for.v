@@ -670,7 +670,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id flat.NodeId, node flat.Node) []fl
 		val_name := if int(val_id) >= 0 { t.a.nodes[int(val_id)].value } else { '' }
 		if map_iter_is_map {
 			// map[K]V: child0 (key) -> key type, child1 (val) -> value type
-			key_type := flat.source_type_syntax(map_iter_type_source_id).first_bracket_raw_inner()
+			key_type := t.map_key_type(map_iter_type_source_id)
 			if key_name.len > 0 && key_type != 0 { t.set_var_type(key_name, key_type) }
 		} else if flat.source_type_shape(iter_value_type).has(.array_type) || iter_value_type == flat.source_type_string {
 			// []E: child0 (index) -> 'int'
