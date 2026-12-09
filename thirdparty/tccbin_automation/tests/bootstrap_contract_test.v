@@ -301,6 +301,57 @@ fn prepare_contract_bootstrap_checkout(source_root string, destination string, r
 	return destination
 }
 
+// prepare_contract_bootstrap_snapshot makes a non-shallow checkout with one parentless commit
+// of the source HEAD tree. bootstrap.sh copies its contract input with `git clone --no-local`,
+// which packs everything reachable. With the full V history as input, the seven clones of this
+// file's two bootstrap tests took about half of their time.
+fn prepare_contract_bootstrap_snapshot(source_root string, destination string, remote string) string {
+	template_root := '${destination}.empty-template'
+	os.mkdir_all(template_root) or { panic(err) }
+	init := bootstrap_test_git(['init', '--quiet', '--template=${template_root}', destination])
+	assert init.exit_code == 0, init.output
+	os.rmdir_all(template_root) or { panic(err) }
+	common_dir := bootstrap_test_git(['-C', source_root, 'rev-parse', '--path-format=absolute',
+		'--git-common-dir'])
+	assert common_dir.exit_code == 0, common_dir.output
+	tree := bootstrap_test_git(['-C', source_root, 'rev-parse', '--verify', 'HEAD^{tree}'])
+	assert tree.exit_code == 0, tree.output
+	// Borrow the source objects only until `repack -a` has copied the snapshot's own objects.
+	alternates_path := os.join_path(destination, '.git', 'objects', 'info', 'alternates')
+	os.mkdir_all(os.dir(alternates_path)) or { panic(err) }
+	os.write_file(alternates_path, os.join_path(common_dir.output.trim_space(), 'objects') + '\n') or {
+		panic(err)
+	}
+	for args in [
+		['-C', destination, 'config', '--local', 'core.autocrlf', 'false'],
+		['-C', destination, 'config', '--local', 'user.email', 'ci@example.invalid'],
+		['-C', destination, 'config', '--local', 'user.name', 'Bootstrap Contract Test'],
+		['-C', destination, 'remote', 'add', 'origin', remote],
+	] {
+		result := bootstrap_test_git(args)
+		assert result.exit_code == 0, result.output
+	}
+	commit := bootstrap_test_git(['-C', destination, 'commit-tree', tree.output.trim_space(), '-m',
+		'bootstrap contract snapshot'])
+	assert commit.exit_code == 0, commit.output
+	for args in [
+		['-C', destination, 'update-ref', '--no-deref', 'HEAD', commit.output.trim_space()],
+		['-C', destination, 'repack', '-a', '-d', '-q'],
+	] {
+		result := bootstrap_test_git(args)
+		assert result.exit_code == 0, result.output
+	}
+	os.rm(alternates_path) or { panic(err) }
+	for args in [
+		['-C', destination, 'fsck', '--connectivity-only', '--no-dangling'],
+		['-C', destination, 'checkout', '--quiet', '--detach', '--force', 'HEAD'],
+	] {
+		result := bootstrap_test_git(args)
+		assert result.exit_code == 0, result.output
+	}
+	return destination
+}
+
 struct VcCapsuleEntry {
 	path      string
 	blob      string
@@ -522,8 +573,8 @@ fn test_bootstrap_compiles_the_real_local_contract_without_network_or_moving_inp
 		defer {
 			os.rmdir_all(base) or {}
 		}
-		contract_input := prepare_contract_bootstrap_checkout(source_root, os.join_path(base,
-			'contract-input'), 'https://github.com/GGRei/v', false)
+		contract_input := prepare_contract_bootstrap_snapshot(source_root, os.join_path(base,
+			'contract-input'), 'https://github.com/GGRei/v')
 		contract_sha := commit_current_automation_contract(source_root, contract_input)
 		vc_input := prepare_locked_vc_capsule(vc_source_root, os.join_path(base, 'vc-input'),
 			'https://github.com/vlang/vc', vc_lock)
@@ -565,8 +616,8 @@ fn test_bootstrap_rejects_missing_selected_and_nonselected_vc_objects_and_cleans
 		defer {
 			os.rmdir_all(base) or {}
 		}
-		contract_input := prepare_contract_bootstrap_checkout(source_root, os.join_path(base,
-			'contract-input'), 'https://github.com/GGRei/v', false)
+		contract_input := prepare_contract_bootstrap_snapshot(source_root, os.join_path(base,
+			'contract-input'), 'https://github.com/GGRei/v')
 		contract_sha := commit_current_automation_contract(source_root, contract_input)
 		cases := [
 			MissingVcObjectCase{
