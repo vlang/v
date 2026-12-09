@@ -2336,7 +2336,15 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 				// An element type that overloads the operator calls its method, the
 				// way a compound assignment on any other lvalue does.
 				lhs_text := '*(${c_elem}*)array_get(*_a${tmp}, _i${tmp})'
-				g.write('${g.cname(method_name)}(${lhs_text}, ')
+				params := g.param_types_for(method_name, method_name)
+				g.write('${g.cname(method_name)}(')
+				if params.len > 0 && unalias_type(params[0]) is types.Pointer
+					&& unalias_type(arr_type.elem_type) !is types.Pointer {
+					g.write('&(${lhs_text})')
+				} else {
+					g.write(lhs_text)
+				}
+				g.write(', ')
 				g.gen_expr_with_expected_type(g.a.child(&node, 1), arr_type.elem_type)
 				g.write(')')
 			} else if node.op == .power_assign {
