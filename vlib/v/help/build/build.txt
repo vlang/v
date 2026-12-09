@@ -22,6 +22,9 @@ C diagnostic and compiler and target metadata to https://bugs.vlang.io.
 Set V_C_ERROR_BUG_REPORT_DISABLED=1 to disable reporting or set
 V_C_ERROR_BUG_REPORT_URL to use a different receiver. Test compilations and
 GitHub Actions skip reports to the default receiver.
+Test runs also set V_C_ERROR_BUG_REPORT_DISABLED=1 for their child processes.
+A reporting test can clear this variable and set V_C_ERROR_BUG_REPORT_URL to
+an explicit local receiver to exercise report delivery.
 
 Use `v build script.vsh` to compile a `.vsh` script without running it.
 `v -skip-running script.vsh` works too.

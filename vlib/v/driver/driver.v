@@ -3204,6 +3204,8 @@ fn report_c_compiler_error(build_dir string, c_file string, target pref.Target, 
 // test compiles do not outlive it.
 fn run_test_binary(bin_file string, args []string) int {
 	mut environment := run_environment()
+	// Tests compile ordinary temporary programs too; keep their expected failures local.
+	environment[c_error_report_disabled_env] = '1'
 	mut session := testsession.begin_run(mut environment)
 	defer {
 		session.end()
