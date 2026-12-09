@@ -1152,7 +1152,13 @@ fn (g &FlatGen) ownership_struct_destructor_method(type_name_id u32) string {
 	if resolved := g.resolve_qualified_generic_method_name(type_name_id, method) {
 		return resolved
 	}
-	return g.resolve_method_name(type_name_id, method)
+	resolved := g.resolve_method_name(type_name_id, method)
+	// A V struct named C must not acquire the native C.free declaration as
+	// its destructor. Real V methods retain their semantic declaration marker.
+	if resolved.starts_with('C.') && resolved !in g.tc.v_fn_semantic_names {
+		return ''
+	}
+	return resolved
 }
 
 // ownership_free_call releases boxed storage with the allocator used to create it.
