@@ -17497,9 +17497,6 @@ pub fn run(args []string) {
 				cleanup_c_build_dir(cc_dir)
 				exit(1)
 			}
-			if is_c_debug {
-				eprintln(v3_c_debug_dir_note(cc_dir))
-			}
 			cc_src = os.join_path_single(cc_dir, 'src.c')
 			cc_out = os.join_path_single(cc_dir, cc_output_name)
 		}
@@ -19367,6 +19364,11 @@ Please install the corresponding development package/libraries and make sure the
 		c_debug_program_removed := (should_run && remove_binary_after_run)
 			|| (!should_run && !skip_running && test_files.len > 0
 				&& (!explicit_output || is_checker_fixture || show_test_stats))
+		if is_c_debug && !c_debug_program_removed {
+			// Said here, where the executable is in place and the directory is the one that
+			// stays: a build that failed, or that removes the directory below, kept nothing.
+			eprintln(v3_c_debug_dir_note(cc_dir))
+		}
 		if !is_c_debug || c_debug_program_removed {
 			for source_flag in generated_c_flags {
 				clean := source_flag.trim_space()

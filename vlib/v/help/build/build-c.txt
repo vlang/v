@@ -484,7 +484,11 @@ see also `v help build`.
       This option is usually used in combination with `-keepc`.
       The C debug information names the generated C sources, so the build keeps them in a
       hidden directory beside the output, `.<output>.v3cc.cg`, and says so in the build
-      output. The next `-cg` build of the same output replaces it when it succeeds; a
+      output when the executable is in place. (A build whose program is removed once it
+      has run removes that directory as soon as the build is done; it keeps nothing and
+      names no directory. `v -cg run file.v` is such a build when it has to make the
+      executable and neither `-o` nor `-keepc` is given, and so is `v -cg file_test.v`.)
+      The next `-cg` build of the same output replaces the directory when it succeeds; a
       build that fails leaves the directory, and the executable it belongs to, as they
       were. So does a build that is interrupted (Ctrl-C; SIGINT, SIGTERM, and SIGHUP
       where there is one): the build gives the directory back itself at the next
