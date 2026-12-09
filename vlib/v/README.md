@@ -493,6 +493,11 @@ match-based smartcasting are all supported. The transformer lowers sum type
 match branches to `is_expr` nodes, enabling smartcast field access through union
 variants in both `if` and `match` blocks.
 
+Mutable optional parameters expose `?T` to their bodies while storing a reference to
+the payload as `&?&T`. Iteration checks the stored option and accesses the referenced
+collection, including for mutable element bindings. Plain temporary arguments are
+materialized once before the temporary option takes their address.
+
 Type checking runs before transform, matching V1 and V2:
 `TypeChecker.collect()` walks the flat AST to extract function signatures,
 struct fields, enum names, type aliases, sum types, and C function declarations,

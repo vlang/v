@@ -1404,8 +1404,16 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 		// An active option/sum smartcast has already selected the collection payload.
 		// Only add the implicit optional guard when `container` is still the wrapper.
 		if payload_type == iter_type_id && !container_has_smartcast {
-			optional_container = container
-			container = t.make_selector(container, 'value', iter_type_id)
+			if view_param := t.unwrapped_mut_optional_view_param(container_id) {
+				// A `mut ?T` parameter stores `?&T`. Iterate through the caller's
+				// payload so both reads and `for mut` writes use its actual storage.
+				optional_container = t.mut_optional_view_storage(view_param)
+				container = t.make_prefix(.mul, t.mut_optional_view_payload_ref(view_param))
+				t.set_node_typ(int(container), view_param.payload)
+			} else {
+				optional_container = container
+				container = t.make_selector(container, 'value', iter_type_id)
+			}
 		}
 	}
 	container_type_source_id := t.comptime_normalize_type_alias_chain(t.node_type(container))
