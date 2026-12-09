@@ -131,6 +131,30 @@ fn main() {
 }
 ```
 
+## Reassigning a narrowed value
+
+A multiple-return assignment replaces a sum variable as a whole, even inside a branch
+where that variable was narrowed to another variant:
+
+```v
+type Value = int | string
+
+fn next_value() (string, int) {
+	return 'updated', 1
+}
+
+fn main() {
+	mut value := Value(1)
+	mut count := 0
+	if value is int {
+		value, count = next_value()
+	}
+	assert value is string
+	assert (value as string) == 'updated'
+	assert count == 1
+}
+```
+
 ## Aliases versus structs
 
 | Need | Use |
