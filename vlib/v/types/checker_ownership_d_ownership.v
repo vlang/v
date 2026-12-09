@@ -2529,6 +2529,17 @@ fn (mut tc TypeChecker) ownership_after_collect() {
 			else {}
 		}
 	}
+	if tc.autofree_mode {
+		// These APIs return independent allocations through raw pointer/alias
+		// construction, which cannot be inferred from their return expressions.
+		// str() clears the builder's length but keeps its reusable backing buffer.
+		for name in ['strings.new_builder', 'strings.Builder.str'] {
+			if name in tc.fn_ret_types && tc.ownership_fn_declared_in_stdlib_module(name, 'strings') {
+				st.mark_fn_return_owned(name)
+				st.ownership_fn_return_slots[name] = [0]
+			}
+		}
+	}
 	fn_items := tc.ownership_fn_scan_items()
 	max_rounds := ownership_prescan_max_rounds(fn_items.len)
 	saved_resolve_memo := tc.body_resolve_memo
