@@ -63,6 +63,9 @@ fn test_static_middleware_runs_for_static_files() {
 	assert completed.return_type == .file
 	assert completed.res.header.get_custom('X-Before') or { '' } == '1'
 	assert completed.res.header.get_custom('X-After') or { '' } == '1'
+	// A middleware that only adds headers must get the file representation back.
+	assert completed.res.header.get(.content_length) or { '' } == '3'
+	assert completed.res.header.get(.content_type) or { '' } == 'text/plain'
 }
 
 fn test_static_middleware_refusal_blocks_static_files() {
@@ -549,6 +552,7 @@ struct SameValueHeaderApp {
 fn (app &SameValueHeaderApp) preset(mut ctx SameValueHeaderContext) Result {
 	ctx.res.header.set(.content_type, 'application/example')
 	ctx.res.header.set(.vary, 'Origin')
+	ctx.res.header.set(.etag, 'W/"preset"')
 	return ctx.text('hello')
 }
 
@@ -557,6 +561,7 @@ fn (app &SameValueHeaderApp) preset(mut ctx SameValueHeaderContext) Result {
 fn headers_same_value_after(mut ctx SameValueHeaderContext) bool {
 	ctx.res.header.set(.content_type, 'application/example')
 	ctx.res.header.set(.vary, 'Origin')
+	ctx.res.header.set(.etag, 'W/"preset"')
 	ctx.text('replacement')
 	return false
 }
@@ -576,6 +581,7 @@ fn test_after_middleware_replacement_keeps_explicit_same_value_headers() {
 	assert completed.res.body == 'replacement'
 	assert completed.res.header.get(.content_type) or { '' } == 'application/example'
 	assert completed.res.header.get(.vary) or { '' } == 'Origin'
+	assert completed.res.header.get(.etag) or { '' } == 'W/"preset"'
 
 	mut raw_app := &SameValueHeaderApp{}
 	raw_app.use(handler: headers_same_value_after, after: true)
@@ -585,4 +591,56 @@ fn test_after_middleware_replacement_keeps_explicit_same_value_headers() {
 	assert resp.body == 'replacement'
 	assert resp.header.get(.content_type) or { '' } == 'application/example'
 	assert resp.header.get(.vary) or { '' } == 'Origin'
+	assert resp.header.get(.etag) or { '' } == 'W/"preset"'
+}
+
+struct EncodingReplaceContext {
+	Context
+}
+
+@[heap]
+struct EncodingReplaceApp {
+	Middleware[EncodingReplaceContext]
+}
+
+@['/encoded'; get]
+fn (app &EncodingReplaceApp) encoded(mut ctx EncodingReplaceContext) Result {
+	ctx.res.header.set(.content_encoding, 'gzip')
+	body := gzip.compress('before'.bytes()) or { panic(err) }
+	return ctx.text(body.bytestr())
+}
+
+// encoding_same_value_after re-declares the encoding the handler already sent
+// before replacing the compressed body: an explicit write, not a stale leftover.
+fn encoding_same_value_after(mut ctx EncodingReplaceContext) bool {
+	ctx.res.header.set(.content_encoding, 'gzip')
+	body := gzip.compress('after!'.bytes()) or { panic(err) }
+	ctx.text(body.bytestr())
+	return false
+}
+
+fn test_after_middleware_replacement_keeps_explicit_same_value_content_encoding() {
+	mut app := &EncodingReplaceApp{}
+	app.use(handler: encoding_same_value_after, after: true)
+	routes := generate_routes[EncodingReplaceApp, EncodingReplaceContext](app) or { panic(err) }
+	completed := handle_request_and_route[EncodingReplaceApp, EncodingReplaceContext](mut app,
+		http.Request{
+			method: .get
+			url:    '/encoded'
+			header: http.new_header_from_map({
+				http.CommonHeader.host: 'localhost'
+			})
+		}, 0, RequestParams{ routes: &routes })
+	assert completed.res.header.get(.content_encoding) or { '' } == 'gzip'
+	decoded := gzip.decompress(completed.res.body.bytes()) or { panic(err) }
+	assert decoded.bytestr() == 'after!'
+
+	mut raw_app := &EncodingReplaceApp{}
+	raw_app.use(handler: encoding_same_value_after, after: true)
+	out := handle_raw[EncodingReplaceApp, EncodingReplaceContext](mut raw_app,
+		'GET /encoded HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes()).bytestr()
+	resp := http.parse_response(out) or { panic(err) }
+	assert resp.header.get(.content_encoding) or { '' } == 'gzip'
+	// parse_response decodes the gzip body, so it is already plain text here.
+	assert resp.body == 'after!'
 }

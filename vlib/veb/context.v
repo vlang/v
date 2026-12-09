@@ -84,13 +84,10 @@ mut:
 	// lets a replacement clear its stale representation headers anyway, while
 	// first sends keep honoring pre-set headers.
 	response_sent bool
-	// response_from_file is set when the finalized response is a file served
-	// by send_file, including HEAD (no transfer armed) and compressed paths.
-	// A replacement then knows the old representation was file-derived.
-	response_from_file bool
-	// middleware_header_snapshot holds the representation headers as they were
-	// before after-middleware ran, so a replacement can distinguish stale
-	// headers from new ones the middleware supplied.
+	// middleware_header_snapshot stashes the superseded response's
+	// representation headers while after-middleware runs (see
+	// stash_response_headers), so explicit middleware writes are never
+	// mistaken for stale leftovers.
 	middleware_header_snapshot MiddlewareHeaderSnapshot
 	// Deferred response state, armed by `Context.after`: `deferred_cb` runs no
 	// sooner than `deferred_ms` milliseconds after the handler returns, with
@@ -247,16 +244,19 @@ fn response_sends_body(status_code int) bool {
 
 // representation_response_headers are the headers that describe one response's
 // representation. A replacement must start from a clean slate for these, while
-// unrelated headers (e.g. a custom `Vary`) stay untouched.
+// unrelated headers (e.g. a custom `X-Trace-Id`) stay untouched.
 fn representation_response_headers() []http.CommonHeader {
 	return [http.CommonHeader.content_type, .content_length, .content_encoding, .content_range,
 		.accept_ranges, .etag, .last_modified, .vary]
 }
 
-// snapshot_response_headers records the representation headers before
-// after-middleware runs. The response state itself stays untouched: framing
-// middleware still sees the original body and file transfer.
-fn snapshot_response_headers(ctx &Context) MiddlewareHeaderSnapshot {
+// stash_response_headers removes the superseded response's representation
+// headers and remembers them while after-middleware runs. Middleware then
+// writes onto a clean slate: a header it sets afterwards is explicit even when
+// it repeats the old value, which value equality could not tell apart. The
+// body and file transfer stay intact for framing middleware, and the stash is
+// readable (see access_log_bytes) so readers lose nothing.
+fn (mut ctx Context) stash_response_headers() {
 	mut snap := MiddlewareHeaderSnapshot{
 		taken:   true
 		headers: map[string]string{}
@@ -264,12 +264,28 @@ fn snapshot_response_headers(ctx &Context) MiddlewareHeaderSnapshot {
 	for header in representation_response_headers() {
 		if value := ctx.res.header.get(header) {
 			snap.headers[header.str()] = value
+			ctx.res.header.delete(header)
 		}
 	}
-	return snap
+	ctx.middleware_header_snapshot = snap
 }
 
-fn (mut ctx Context) clear_response_headers_snapshot() {
+// restore_response_headers puts back stashed headers the middleware did not
+// set, for when no replacement response was sent. A header the middleware set
+// (even to the old value) stays as the middleware left it.
+fn (mut ctx Context) restore_response_headers() {
+	for header in representation_response_headers() {
+		key := header.str()
+		if key in ctx.middleware_header_snapshot.headers {
+			if !ctx.res.header.contains(header) {
+				ctx.res.header.set(header, ctx.middleware_header_snapshot.headers[key])
+			}
+		}
+	}
+	ctx.middleware_header_snapshot = MiddlewareHeaderSnapshot{}
+}
+
+fn (mut ctx Context) discard_response_headers_snapshot() {
 	ctx.middleware_header_snapshot = MiddlewareHeaderSnapshot{}
 }
 
@@ -282,42 +298,21 @@ fn (mut ctx Context) clear_response_headers_snapshot() {
 // It returns whether a previous response was superseded. `response_sent`
 // covers responses with no other trace: a static HEAD has no armed transfer
 // and an empty body, yet its headers still belong to the old response.
-fn (mut ctx Context) discard_superseded_response(preserve_text_headers bool) bool {
+fn (mut ctx Context) discard_superseded_response() bool {
 	if ctx.return_type == .file || ctx.res.body.len > 0 || ctx.response_sent {
-		was_file := ctx.response_from_file
 		ctx.return_type = .normal
 		ctx.return_file = ''
 		ctx.already_compressed = false
 		ctx.response_sent = false
-		ctx.response_from_file = false
 		ctx.release_response_body()
-		for header in representation_response_headers() {
-			current := ctx.res.header.get(header) or { continue }
-			if ctx.middleware_header_snapshot.taken {
-				// Keep headers the middleware prepared for the replacement;
-				// delete only representation headers that still carry the
-				// superseded response's value.
-				key := header.str()
-				if key in ctx.middleware_header_snapshot.headers {
-					if current == ctx.middleware_header_snapshot.headers[key] {
-						// A same-value write by middleware looks stale. For a
-						// text replacement Content-Type and Vary are safe to
-						// keep: they are harmless when actually stale, and they
-						// are what middleware re-sets. A file replacement owns
-						// every representation header, and a file-derived
-						// response must not leak its mime.
-						if preserve_text_headers && !was_file
-							&& (header == .content_type || header == .vary) {
-							continue
-						}
-						ctx.res.header.delete(header)
-					}
-				}
-				continue
+		if !ctx.middleware_header_snapshot.taken {
+			// During after-middleware the old headers are already stashed
+			// (stash_response_headers), so anything present belongs to the
+			// replacement. Outside it, these are stale leftovers.
+			for header in representation_response_headers() {
+				ctx.res.header.delete(header)
 			}
-			ctx.res.header.delete(header)
 		}
-		ctx.middleware_header_snapshot = MiddlewareHeaderSnapshot{}
 		return true
 	}
 	return false
@@ -339,7 +334,7 @@ pub fn (mut ctx Context) send_response_to_client(mimetype string, response strin
 		eprintln('[veb] a response cannot be sent twice over one connection')
 		return Result{}
 	}
-	ctx.discard_superseded_response(true)
+	ctx.discard_superseded_response()
 	// ctx.done is only set in this function, so in order to sent a response over the connection
 	// this value has to be set to true. Assuming the user doesn't use `ctx.conn` directly.
 	ctx.done = true
@@ -490,7 +485,7 @@ fn (mut ctx Context) send_file(content_type string, file_path string) Result {
 	// Start the replacement from a clean slate before preparing its headers:
 	// send_response_to_client runs after those headers exist, so it must not
 	// observe the superseded transfer/body here.
-	ctx.discard_superseded_response(false)
+	ctx.discard_superseded_response()
 	mut file := os.open(file_path) or {
 		eprintln('[veb] error while trying to open file: ${err.msg()}')
 		ctx.res.set_status(.not_found)
@@ -564,7 +559,6 @@ fn (mut ctx Context) send_file(content_type string, file_path string) Result {
 	if if_none_match_values.len > 0 {
 		if etag_matches(if_none_match_values.join(','), etag) {
 			if is_retrieval {
-				ctx.response_from_file = true
 				return ctx.send_not_modified(etag, last_modified)
 			}
 			ctx.res.set_status(.precondition_failed)
@@ -572,7 +566,6 @@ fn (mut ctx Context) send_file(content_type string, file_path string) Result {
 		}
 	} else if if_modified_since := ctx.req.header.get(.if_modified_since) {
 		if is_retrieval && static_not_modified_since(if_modified_since, mtime) {
-			ctx.response_from_file = true
 			return ctx.send_not_modified(etag, last_modified)
 		}
 	}
@@ -591,7 +584,6 @@ fn (mut ctx Context) send_file(content_type string, file_path string) Result {
 					if rng.start >= i64(data.len) {
 						return ctx.send_range_not_satisfiable(i64(data.len))
 					}
-					ctx.response_from_file = true
 					return ctx.send_file_range(content_type, file_path, rng, etag,
 						last_modified)
 				}
@@ -603,10 +595,8 @@ fn (mut ctx Context) send_file(content_type string, file_path string) Result {
 		if ctx.req.method == .head {
 			// HEAD mirrors the full representation's headers with no body.
 			ctx.res.header.set(.content_length, data.len.str())
-			ctx.response_from_file = true
 			return ctx.send_response_to_client(content_type, '')
 		}
-		ctx.response_from_file = true
 		return ctx.send_response_to_client(content_type, data)
 	}
 	// Default: serve uncompressed file in streaming mode (zero-copy sendfile).
@@ -625,7 +615,6 @@ fn (mut ctx Context) send_file(content_type string, file_path string) Result {
 		ctx.return_type = .file
 		ctx.return_file = file_path
 	}
-	ctx.response_from_file = true
 	return result
 }
 
@@ -687,7 +676,6 @@ fn (mut ctx Context) serve_compressed_path_if_fresh(content_type string, compres
 	compressed_size := os.file_size(compressed_path)
 	ctx.res.header.set(.content_length, compressed_size.str())
 	ctx.send_response_to_client(content_type, '')
-	ctx.response_from_file = true
 	// Arm the streaming transfer only after the send finalizes the headers
 	// (see send_response_to_client). A HEAD response is headers-only.
 	if ctx.req.method != .head {
@@ -758,7 +746,6 @@ fn (mut ctx Context) serve_compressed_static(content_type string, file_path stri
 			ctx.return_type = .file
 			ctx.return_file = compressed_path
 		}
-		ctx.response_from_file = true
 		return result
 	} else {
 		// Fallback: serve compressed content from memory (no caching)
@@ -766,10 +753,8 @@ fn (mut ctx Context) serve_compressed_static(content_type string, file_path stri
 		ctx.res.header.set(.vary, 'Accept-Encoding')
 		if ctx.req.method == .head {
 			ctx.res.header.set(.content_length, compressed.len.str())
-			ctx.response_from_file = true
 			return ctx.send_response_to_client(content_type, '')
 		}
-		ctx.response_from_file = true
 		return ctx.send_response_to_client(content_type, compressed.bytestr())
 	}
 }
