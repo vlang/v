@@ -2,6 +2,7 @@ module csrf
 
 import crypto.hmac
 import crypto.sha256
+import crypto.subtle
 import encoding.base64
 import net.http
 import net.urllib
@@ -58,14 +59,17 @@ pub fn (mut ctx CsrfContext) set_csrf_token[T](mut user_context T) string {
 	return ctx.csrf_token
 }
 
-// clear_csrf_token expires the CSRF cookie using the context's configured cookie name and path.
+// clear_csrf_token expires the CSRF cookie and the cookie holding its token,
+// using the context's configured cookie name and path.
 pub fn (ctx &CsrfContext) clear_csrf_token[T](mut user_context T) {
-	user_context.set_cookie(http.Cookie{
-		name:    ctx.config.cookie_name
-		value:   ''
-		path:    ctx.config.cookie_path
-		max_age: -1
-	})
+	for name in [ctx.config.cookie_name, token_cookie_name(ctx.config)] {
+		user_context.set_cookie(http.Cookie{
+			name:    name
+			value:   ''
+			path:    ctx.config.cookie_path
+			max_age: -1
+		})
+	}
 }
 
 // csrf_token_input returns an HTML hidden input containing the csrf token
@@ -91,10 +95,22 @@ pub fn middleware[T](config CsrfConfig) veb.MiddlewareOptions[T] {
 }
 
 // set_token returns the csrftoken and sets an encrypted cookie with the hmac of
-// `config.get_secret` and the csrftoken
+// `config.secret` and the csrftoken.
+// A token that is still valid for the current session is returned unchanged, so
+// rendering another form does not invalidate forms that are already on screen.
 pub fn set_token(mut ctx veb.Context, config &CsrfConfig) string {
-	expire_time := time.now().add_seconds(config.max_age)
 	session_id := ctx.get_cookie(config.session_cookie) or { '' }
+
+	// Reuse the token of a still valid cookie pair. Rotating it on every call would
+	// invalidate forms rendered by earlier responses, e.g. in a second tab.
+	existing_token := csrf_cookie_value(ctx, token_cookie_name(config))
+	existing_cookie := csrf_cookie_value(ctx, config.cookie_name)
+	if existing_token != '' && existing_cookie != ''
+		&& token_is_valid(existing_token, existing_cookie, session_id, config) {
+		return existing_token
+	}
+
+	expire_time := time.now().add_seconds(config.max_age)
 
 	token := generate_token(expire_time.unix(), session_id, config.nonce_length)
 	cookie := generate_cookie(expire_time.unix(), token, config.secret)
@@ -111,8 +127,67 @@ pub fn set_token(mut ctx veb.Context, config &CsrfConfig) string {
 		expires:   expire_time
 		max_age:   config.max_age
 	})
+	// the token itself is kept beside the hmac cookie so it can be reused for the
+	// lifetime of the cookie pair. It is http-only: only the server reads it.
+	ctx.set_cookie(http.Cookie{
+		name:      token_cookie_name(config)
+		value:     token
+		same_site: config.same_site
+		http_only: true
+		secure:    config.secure
+		path:      config.cookie_path
+		expires:   expire_time
+		max_age:   config.max_age
+	})
 
 	return token
+}
+
+// token_cookie_name is the name of the cookie that stores the token beside the
+// hmac cookie, so a still valid token can be reused instead of rotated.
+fn token_cookie_name(config &CsrfConfig) string {
+	return '${config.cookie_name}_token'
+}
+
+// csrf_cookie_value returns the value of `name` from the cookies already set on
+// the response by an earlier call in the same request, or from the request
+// cookies. The response comes first: after set_token rotates a stale pair, a
+// later call in the same response must see the fresh pair, not the stale one.
+fn csrf_cookie_value(ctx &veb.Context, name string) string {
+	for cookie in ctx.res.cookies() {
+		if cookie.name == name {
+			return cookie.value
+		}
+	}
+	if value := ctx.get_cookie(name) {
+		return value
+	}
+	return ''
+}
+
+// token_is_valid reports whether `token` was issued for `session_id` and still
+// matches the signed `cookie` before its expiration time.
+fn token_is_valid(token string, cookie string, session_id string, config &CsrfConfig) bool {
+	data := base64.url_decode_str(token).split('.')
+	if data.len < 3 {
+		return false
+	}
+	expire_timestamp := data[0].i64()
+	if expire_timestamp <= time.now().unix() {
+		return false
+	}
+	nonce := data.last()
+	expected_token := base64.url_encode_str('${expire_timestamp}.${session_id}.${nonce}')
+	if !constant_time_equal(token, expected_token) {
+		return false
+	}
+	expected_cookie := generate_cookie(expire_timestamp, expected_token, config.secret)
+	return constant_time_equal(cookie, expected_cookie)
+}
+
+// constant_time_equal compares two strings without leaking where they differ.
+fn constant_time_equal(a string, b string) bool {
+	return subtle.constant_time_compare(a.bytes(), b.bytes()) == 1
 }
 
 // protect returns false and sends an http 401 response when the csrf verification
@@ -175,7 +250,7 @@ pub fn protect(mut ctx veb.Context, config &CsrfConfig) bool {
 	}
 
 	// if the new hmac matches the cookie value the request is legit
-	if actual_hash != expected_hash {
+	if !constant_time_equal(actual_hash, expected_hash) {
 		if config.verbose {
 			eprintln('[CSRF] The actual hash differs from the expected hash')
 		}
