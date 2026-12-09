@@ -41,10 +41,13 @@ Use `arena.try_new()` to handle allocation failure when creating an arena. It re
 ## Stable arrays
 
 `arena.StableArray[T]{}` starts empty and creates its own bump arena on the first push.
-`push(value)` appends a copy and returns a reference to the stored value. Growth adds
-pages and keeps every existing element at its original address. Each push has a distinct
-address, including for zero-sized values. `get(index)` returns
-the same reference for an in-range index, or `none`. Use `len()` for the element count.
+`push(value)` writes a copy into the next slot of the current page and returns its address.
+When the page fills, the next push allocates a page and adds its address to the page table.
+Growth never moves an element. Each push has a distinct address, including for zero-sized
+values. An element larger than the usual 4 KiB page gets a page large enough to hold it.
+
+`get(index)` uses the page table to return the same reference in constant time, or `none`
+for an out-of-range index. Use `len()` for the element count.
 
 `push_ref(&value)` copies from an existing value and returns a reference to the new element.
 Use it for structs aligned to more than 16 bytes when compiling with TinyCC on Linux amd64.
@@ -72,6 +75,36 @@ Keep a single owner and pass the array by reference. `free()` releases the arena
 invalidates all element references, and leaves the array empty for reuse. Pushing a value
 preserves the original lifetimes of any memory it references. Synchronize shared access,
 and wait for all uses of element references to finish before freeing the array.
+
+### Borrowed slices
+
+`slice(start, end)` returns a borrowed view of the half-open range, or `none` for invalid
+bounds. The range stays fixed as the array grows. You can index it with `get(index)` or
+iterate with `chunks()`, which yields the contiguous portion of the range in each page.
+Slice and chunk indices start at zero. Creating a slice or iterating its chunks copies no
+elements. Slices, chunks, and their references are valid until the originating array is freed.
+
+```v
+import arena
+
+fn main() {
+	mut values := arena.StableArray[int]{}
+	defer { values.free() }
+	for i in 0 .. 2048 {
+		values.push(i)
+	}
+	view := values.slice(100, 1500) or { panic('invalid range') }
+	mut count := 0
+	for chunk in view.chunks() {
+		for i in 0 .. chunk.len() {
+			value := chunk.get(i) or { panic('invalid chunk index') }
+			assert *value == 100 + count
+			count++
+		}
+	}
+	assert count == view.len()
+}
+```
 
 ## Chunk limits
 

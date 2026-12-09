@@ -8,9 +8,11 @@ const stable_array_page_bytes = 4096
 // synchronize access when sharing it between threads.
 pub struct StableArray[T] {
 mut:
-	storage Arena
-	pages   []&StableArraySlot[T]
-	length  int
+	storage   Arena
+	pages     []&StableArraySlot[T]
+	next      &StableArraySlot[T] = unsafe { nil }
+	remaining int
+	length    int
 }
 
 // Keep T as an addressable field, including when T is an option or a fixed array.
@@ -57,34 +59,38 @@ pub fn (mut a StableArray[T]) push(value T) &T {
 	}
 	mut slot := a.next_slot()
 	slot.value = value
-	a.length++
-	return &slot.value
+	return a.finish_push(slot)
 }
 
 // push_ref copies the referenced value into the array and returns its stable address.
 pub fn (mut a StableArray[T]) push_ref(value &T) &T {
 	mut slot := a.next_slot()
 	slot.value = *value
-	a.length++
-	return &slot.value
+	return a.finish_push(slot)
 }
 
+@[inline]
 fn (mut a StableArray[T]) next_slot() &StableArraySlot[T] {
 	if a.length == max_int {
 		panic('arena: StableArray length overflow')
 	}
-	page_len := stable_array_page_len[T]()
-	page := a.length / page_len
-	offset := a.length % page_len
-	if offset == 0 {
+	if a.remaining == 0 {
 		if a.storage.handle == unsafe { nil } {
 			a.storage = new(chunk_size: 2 * stable_array_page_bytes)
 		}
 		// Select the private arena for both the page and the page table.
 		unsafe { a.storage.allocator().run(mut a, stable_array_add_page[T]) }
 	}
-	// The page has room for page_len slots and offset is within that capacity.
-	return unsafe { a.pages[page] + offset }
+	return a.next
+}
+
+@[inline]
+fn (mut a StableArray[T]) finish_push(slot &StableArraySlot[T]) &T {
+	// Advance only after the value was written. One past the page is never dereferenced.
+	a.next = unsafe { slot + 1 }
+	a.remaining--
+	a.length++
+	return &slot.value
 }
 
 // get returns the address of the value at index, or none if it is out of bounds.
@@ -93,9 +99,15 @@ pub fn (a &StableArray[T]) get(index int) ?&T {
 	if index < 0 || index >= a.length {
 		return none
 	}
+	// A valid index guarantees the directory has at least one entry.
+	return stable_array_value_at(unsafe { &a.pages[0] }, index)
+}
+
+@[inline]
+fn stable_array_value_at[T](pages &&StableArraySlot[T], index int) &T {
 	page_len := stable_array_page_len[T]()
-	// The bounds check guarantees that this page and element exist.
-	return unsafe { &a.pages[index / page_len][index % page_len].value }
+	// Both get methods check their logical bounds before indexing into a page.
+	return unsafe { &pages[index / page_len][index % page_len].value }
 }
 
 // free releases all storage and invalidates every reference returned by the
@@ -103,6 +115,8 @@ pub fn (a &StableArray[T]) get(index int) ?&T {
 pub fn (mut a StableArray[T]) free() {
 	a.pages = []&StableArraySlot[T]{}
 	a.storage.free()
+	a.next = unsafe { nil }
+	a.remaining = 0
 	a.length = 0
 }
 
@@ -110,6 +124,10 @@ fn stable_array_add_page[T](mut a StableArray[T]) {
 	// A failed table allocation must not strand an unpublished page in the arena.
 	a.pages.ensure_cap(a.pages.len + 1)
 	// Reserve correctly aligned storage for T. Only the table of page pointers grows.
-	page := []StableArraySlot[T]{cap: stable_array_page_len[T]()}
-	a.pages << unsafe { &StableArraySlot[T](page.data) }
+	page_len := stable_array_page_len[T]()
+	page := []StableArraySlot[T]{cap: page_len}
+	first := unsafe { &StableArraySlot[T](page.data) }
+	a.pages << first
+	a.next = first
+	a.remaining = page_len
 }
