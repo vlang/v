@@ -4654,7 +4654,9 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			piece_end := p.tok_end
 			is_name_piece := p.tok == .name || p.tok == .key_pub
 			piece_name := attr_unquote(p.lit).all_before(':').trim_space()
+			// Only a resolved schema can opt in to repeated uses.
 			if !p.prefs.is_fmt && piece_name.len > 0
+				&& !(is_name_piece && flat.attribute_schema_name_candidate(piece_name))
 				&& (attrs.any(it.all_before(':').trim_space() == piece_name)
 					|| (check_pending_decl_attrs
 						&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == piece_name))) {
@@ -4668,14 +4670,19 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			// (vlang/rfcs#35). Only a name followed by `.` and another name
 			// merges; every other token sequence keeps the legacy pieces.
 			if is_name_piece && p.tok == .dot && (p.peek() == .name || p.peek() == .key_pub) {
+				qualifier := piece
 				p.next()
 				piece += '.' + p.lit
 				p.next()
 				if !p.prefs.is_fmt {
 					merged_name := piece.trim_space()
-					if attrs.any(it.all_before(':').trim_space() == merged_name)
-						|| (check_pending_decl_attrs
-							&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == merged_name)) {
+					can_resolve_schema := flat.attribute_schema_name_candidate(merged_name)
+						&& (qualifier == p.cur_module || qualifier in p.imported_module_names
+							|| (qualifier == 'main' && p.cur_module.len == 0))
+					if !can_resolve_schema
+						&& (attrs.any(it.all_before(':').trim_space() == merged_name)
+							|| (check_pending_decl_attrs
+								&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == merged_name))) {
 						p.record_diagnostic_span('duplicate attribute `${merged_name}`',
 							piece_start, p.prev_tok_end)
 					}
@@ -4683,6 +4690,13 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			}
 			if p.tok == .lpar {
 				attr_name := piece
+				track_call := is_name_piece && (flat.attribute_schema_name_candidate(attr_name)
+					|| attr_name == 'repeatable')
+				// The formatter emits field and enum value pieces directly. Keep a schema call
+				// together so that its arguments still belong to it when the output is parsed.
+				preserve_call := track_call && p.prefs.is_fmt && !check_pending_decl_attrs
+					&& !single_group
+				mut call_args := []string{}
 				call_attrs_start := attrs.len
 				mut has_base_arg := false
 				mut base_attr := attr_name
@@ -4707,6 +4721,10 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 						arg = '.' + p.lit
 					}
 					p.next()
+					if preserve_call {
+						call_args << if arg_name == '' { arg } else { '${arg_name}: ${arg}' }
+						continue
+					}
 					if attr_name == 'deprecated' && arg_name == 'msg' {
 						if has_base_arg && !p.prefs.is_fmt {
 							p.record_diagnostic_span('duplicate `msg` argument for `@[deprecated(...)]` attribute',
@@ -4729,8 +4747,22 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 					}
 				}
 				p.check(.rpar)
+				if preserve_call {
+					attrs << '${attr_name}(${call_args.join(', ')})'
+					kinds << piece_kind
+					continue
+				}
 				attrs.insert(call_attrs_start, base_attr)
-				kinds.insert(call_attrs_start, base_kind)
+				if track_call {
+					for i in call_attrs_start .. kinds.len {
+						kinds[i] |= flat.attribute_kind_call_arg
+					}
+				}
+				kinds.insert(call_attrs_start, if track_call {
+					base_kind | flat.attribute_kind_call
+				} else {
+					base_kind
+				})
 				continue
 			}
 			mut kind := piece_kind
