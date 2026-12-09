@@ -78,8 +78,7 @@ fn self_tests() {
 
 // warm_full_compiler builds the full optional compiler before the tests need it.
 // CI's production compiler lacks the native and eval backends, so the first test that
-// uses one makes it build that compiler with -prod. That build takes longer than one
-// test may run; a killed build is not cached, and the next test would start it again.
+// uses one would otherwise spend part of its time limit building that compiler.
 fn warm_full_compiler() {
 	probe_dir := os.join_path(os.vtmp_dir(), 'macos_ci_full_compiler_${os.getpid()}')
 	os.mkdir_all(probe_dir) or { panic(err) }

@@ -2,9 +2,9 @@ import os
 import v.cmdexec
 import v.tempname
 
-// `v -meta` delegates to a helper compiler that the launcher builds with its own mode. CI
-// runs a `-prod` V, so the first `-meta` call builds an optimized cmd/v, which takes longer
-// than the test timeout. Build the same helper once, unoptimized, and call it directly.
+// `v -meta` delegates to a helper compiler that the launcher builds on first use. Build the
+// same helper once, unoptimized and with its own time limit, and call it directly, so that
+// no test spends its own time limit building cmd/v.
 // The launcher itself is covered by cmd/v/tests/meta_compiler_test.v.
 const meta_compiler_dir = os.join_path(os.vtmp_dir(), 'meta_reference_compiler_${tempname.unique_token()}')
 
