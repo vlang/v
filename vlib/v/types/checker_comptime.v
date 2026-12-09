@@ -5838,6 +5838,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	}
 	clean_target := unalias_type(target)
 	clean_actual := unalias_type(actual)
+	if clean_actual is Map && clean_target is Pointer {
+		tc.record_error_at(.assignment_mismatch, 'cannot cast map `${actual.name()}` to `${target.name()}`', id, node.pos)
+		return
+	}
 	if clean_target is SumType && (actual.source_type_id() == target.source_type_id()
 		|| clean_actual.source_type_id() == clean_target.source_type_id()) {
 		return
