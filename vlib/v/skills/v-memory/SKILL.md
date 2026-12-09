@@ -1,6 +1,13 @@
 ---
 name: v-memory
-description: V's memory model - GC modes (-gc boehm, -gc none, -prealloc), the optional -ownership checking that catches use-after-move, what unsafe unlocks, and the C interop rules. Use when choosing a GC mode, when a program leaks or grows without bound, when deciding whether unsafe is worth it, when passing a V pointer to C, or when a move or borrow error appears. Does not cover general language rules (see v-lang), data structure choice (see v-lang's structs and maps section), profiling (see v-workflow), scripting a task in V (see v-scripts), or the wider command surface (see v-tools).
+description: >-
+  V's memory model - GC modes (-gc boehm, -gc none, -prealloc), the optional -ownership
+  checking that catches use-after-move, what unsafe unlocks, and the C interop rules.
+  Use when choosing a GC mode, when a program leaks or grows without bound, when
+  deciding whether unsafe is worth it, when passing a V pointer to C, or when a move
+  or borrow error appears. Does not cover general language rules (see v-lang), data
+  structure choice (see v-lang's structs and maps section), profiling (see v-workflow),
+  scripting a task in V (see v-scripts), or the wider command surface (see v-tools).
 license: MIT
 ---
 
@@ -59,6 +66,26 @@ is fine for a test run. It also needs `clang` or `gcc` with the
 ThreadSanitizer runtime, and prefers `clang`, because gcc does not instrument
 copies of whole struct values such as strings and arrays, so it misses races on
 them.
+
+## Autofree returned copies
+
+With `-autofree -gc none`, an owned builtin clone returned by a function is cleaned up in
+the caller. This includes generic clone wrappers for arrays of plain values;
+ordinary borrowed arguments remain valid after the call. The allocation-counting tests in
+`tests/autofree_clone_return_test.c.v` cover cleanup, forwarding, and borrowed custom methods.
+
+```v
+fn copied[T](values []T) []T {
+	return values.clone()
+}
+
+fn main() {
+	values := [1, 2, 3]
+	copy := copied(values)
+	assert copy.len == values.len
+	assert copy[0] == values[0]
+}
+```
 
 ## Check before you optimise
 

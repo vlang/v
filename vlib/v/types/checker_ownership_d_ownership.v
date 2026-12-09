@@ -1482,6 +1482,20 @@ fn (tc &TypeChecker) ownership_owned_storage_drop_target_for_type_name(type_name
 	if tc.ownership == unsafe { nil } || type_name_id == 0 {
 		return none
 	}
+	// Autofree also releases already-owned containers of plain values. Containers
+	// of strings or aggregates can retain borrowed elements and need element-level
+	// ownership information before their complete value can be destroyed.
+	typ := unalias_type(tc.parse_type(type_name_id))
+	if tc.autofree_mode {
+		plain_elements := match typ {
+			Array { !tc.ownership_type_requires_destruction(typ.elem_type) }
+			Map { !tc.ownership_type_requires_destruction(typ.value_type) }
+			else { false }
+		}
+		if plain_elements {
+			return OwnershipDropTarget{ type_name: type_name_id }
+		}
+	}
 	mut seen := map[u32]bool{}
 	if tc.ownership_owned_storage_contains_pointer_sum(tc.parse_type(type_name_id), 0, mut seen) {
 		return OwnershipDropTarget{
@@ -4179,6 +4193,11 @@ fn (tc &TypeChecker) ownership_sum_return_array_paths(typ &Type, array_type &Typ
 }
 
 fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, expr_id flat.NodeId, slot_idx int, param_names []string, local_types map[string]Type) {
+	// The builtin clone methods return new storage, even when their receiver is
+	// borrowed. Their implementation details must not make the clone alias it.
+	if tc.ownership_prescan_builtin_clone_call(expr_id, local_types) {
+		return
+	}
 	name := tc.ownership_expr_ident_name(expr_id)
 	if name.len > 0 {
 		for pi, pname in param_names {
@@ -5343,10 +5362,45 @@ fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeI
 	}
 	_ = tc.ownership_prescan_expr_for_owned_calls(recv_id, mut owned_locals, mut local_types)
 	recv_name := tc.ownership_expr_ident_name(recv_id)
+	recv_type := local_types[recv_name] or { tc.resolve_type(recv_id) }
+	if tc.ownership_alias_declares_clone(recv_type) {
+		return false
+	}
 	if recv_name.len > 0 && recv_name in owned_locals {
 		return true
 	}
+	if tc.ownership_prescan_builtin_clone_call(call_id, local_types) {
+		return true
+	}
 	return tc.ownership_type_requires_destruction(tc.resolve_type(call_id))
+}
+
+// Return prescanning precedes lexical expression typing. A declared receiver still
+// identifies the builtin clone contract for arrays, maps and strings at that point.
+fn (tc &TypeChecker) ownership_prescan_builtin_clone_call(id flat.NodeId, local_types map[string]Type) bool {
+	receiver_id := tc.ownership_clone_receiver_id(id)
+	if !tc.valid_node_id(receiver_id) {
+		return false
+	}
+	receiver_name := tc.ownership_expr_ident_name(receiver_id)
+	receiver_type := local_types[receiver_name] or { tc.resolve_type(receiver_id) }
+	// Aliases can declare their own clone method, so leave those to normal
+	// method resolution instead of assuming the underlying builtin contract.
+	base := unwrap_pointer(receiver_type)
+	return base is Array || base is Map || base is String
+}
+
+fn (tc &TypeChecker) ownership_alias_declares_clone(receiver_type Type) bool {
+	base := unwrap_pointer(receiver_type)
+	if base !is Alias {
+		return false
+	}
+	for name in receiver_method_name_candidates(base, 'clone', tc.cur_module) {
+		if name in tc.fn_ret_types {
+			return !tc.ownership_fn_declared_in_builtin(name)
+		}
+	}
+	return false
 }
 
 fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, node flat.Node, sum_success_only bool, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
@@ -12325,6 +12379,7 @@ fn (mut tc TypeChecker) ownership_expr_is_owned_clone_call(id flat.NodeId) bool 
 	call_id := tc.ownership_unwrap_expr(id)
 	recv_id := tc.ownership_clone_receiver_id(call_id)
 	return tc.valid_node_id(recv_id)
+		&& !tc.ownership_alias_declares_clone(tc.resolve_type(recv_id))
 		&& tc.ownership_type_requires_destruction(tc.resolve_type(call_id))
 }
 

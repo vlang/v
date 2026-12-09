@@ -629,6 +629,12 @@ it between them. Set `VTEST_SKIP_OWNERSHIP=1` to leave ownership tests out. See
 When compiling `cmd/v` with `-autofree`, the launcher first selects the ownership-enabled compiler.
 The regular compiler handles the initial `-d ownership cmd/v` support build directly.
 With `-prealloc`, automatic cleanup runs destructors and leaves boxed storage to its arena.
+With `-autofree`, already-owned arrays and maps of plain values release their builtin storage
+at scope exit, including copies returned by clone wrappers and generic clone functions.
+Returning an owned value transfers its cleanup to the caller. Ordinary borrowed parameters
+remain valid after a call and are not destroyed by the callee.
+Containers with borrowed strings or aggregate elements still require element ownership
+information; owning their allocation alone does not permit destroying those elements.
 A `break` or `continue` at the end of an `or`, `if`, or `match` value branch runs cleanup
 before the jump. Only locals whose declarations have been reached are cleaned up.
 
