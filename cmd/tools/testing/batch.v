@@ -1,6 +1,7 @@
 module testing
 
 import os
+import arrays
 import time
 import runtime
 import benchmark
@@ -50,16 +51,54 @@ const test_batch_excluded_markers = ['// v test', 'fn before_each', 'fn after_ea
 // A test file that uses one of these starts other programs, mostly the compiler, and runs
 // far longer than it takes to compile: seconds, where most tests take milliseconds.
 const test_unit_program_markers = ['@VEXE', 'os.execute(', 'os.exec(', 'os.system(', 'cmdexec.',
-	'os.new_process(', 'os.execvp(']
+	'os.new_process(', 'os.execvp(', 'native_fixture.']
 
 // A test file that asks for `-prod` (`// vtest vflags: -prod`) is compiled and linked by an
 // optimizing C compiler, with its native dependencies: minutes, where others take seconds.
 const test_unit_prod_weight = 1000
 
+// Large imports add a compile cost once per binary, even when several files use them.
+const test_unit_network_compile_weight = 4
+const test_unit_compiler_compile_weight = 9
+
 // A test file that mentions one of these builds the compiler: half a minute for each build.
 const test_unit_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
+const test_unit_native_compiler_build_markers = ['native_fixture.run(', 'native_fixture.build(']
 
-const test_unit_compiler_build_weight = 150
+// test_unit_compiler_build_weight estimates the cost of building another compiler.
+pub const test_unit_compiler_build_weight = 150
+
+fn test_file_builds_compiler(source string, code string) bool {
+	return test_unit_compiler_build_markers.any(source.contains(it))
+		|| test_unit_native_compiler_build_markers.any(code.contains(it))
+		|| (code.contains('@VEXE')
+			&& source.contains_any_substr(["'-meta'", '"-meta"', "'--meta'", '"--meta"']))
+}
+
+// Optimized freestanding builds compile their runtime along with each probe.
+const test_unit_optimized_freestanding_weight = 75
+
+// Compiler-cache suites build each fixture several times to verify cache reuse.
+const test_unit_compiler_cache_weight = 100
+
+fn test_file_builds_optimized_freestanding(source string) bool {
+	return source.contains_any_substr(["'-freestanding'", '"-freestanding"'])
+		&& source.contains_any_substr(["'-prod'", '"-prod"'])
+}
+
+fn test_file_exercises_compiler_cache(source string, test_count int) bool {
+	return test_count >= 3 && source.contains_any_substr(["'-show-timings'", '"-show-timings"'])
+		&& source.contains_any_substr(["'V3_CACHE_TRACE'", '"V3_CACHE_TRACE"'])
+}
+
+// test_file_starts_autofree_compiler identifies nested compiler calls that pass -autofree.
+pub fn test_file_starts_autofree_compiler(source string) bool {
+	if !source.contains("'-autofree'") && !source.contains('"-autofree"') {
+		return false
+	}
+	code := test_code_text(source)
+	return test_unit_program_markers.any(code.contains(it))
+}
 
 // test_file_weight estimates a source file's scheduling cost relative to a small test.
 pub fn test_file_weight(source string) int {
@@ -71,9 +110,14 @@ pub fn test_file_weight(source string) int {
 	}
 	code := test_code_text(source)
 	if test_unit_program_markers.any(code.contains(it)) {
-		return 5 + 3 * code.count('fn test_') +
-			if test_unit_compiler_build_markers.any(source.contains(it)) {
+		test_count := code.count('fn test_')
+		return 5 + 3 * test_count +
+			if test_file_builds_compiler(source, code) {
 				test_unit_compiler_build_weight
+			} else if test_file_exercises_compiler_cache(source, test_count) {
+				test_unit_compiler_cache_weight
+			} else if test_file_builds_optimized_freestanding(source) {
+				test_unit_optimized_freestanding_weight
 			} else {
 				0
 			}
@@ -81,24 +125,74 @@ pub fn test_file_weight(source string) int {
 	return 1
 }
 
+@[params]
+struct TestPlanningInputs {
+	sources        map[string]string
+	resolved_paths map[string]string
+}
+
 // test_units_longest_first orders the units of a pool of several runners by how long they
-// are likely to take: those that are built with `-prod` first, then those with the most tests
-// in files that start other programs, the rest after them, each group in its order. A batch
-// runs its files one after the other, so one of several files that start programs can take
-// minutes, as do a file with a hundred such tests and a `-prod` build; started last, it would
-// keep the other runners waiting for it at the end.
-pub fn test_units_longest_first(units []string) []string {
-	mut weights := []int{len: units.len}
+// are likely to take. It includes the time to compile large imports and the time spent
+// running other programs from tests. A batch compiles its imports once and runs its files
+// one after the other. Starting expensive units early keeps workers busy toward the end.
+fn test_units_longest_first(units []string, prioritize_large_imports bool, input TestPlanningInputs) []string {
+	mut weights := []u64{len: units.len}
+	mut autofree_bootstrap_unit := -1
 	for i, unit in units {
+		mut needs_autofree := false
+		mut compile_weight := 0
 		for file in unit.split('\n') {
-			source := os.read_file(file) or { continue }
-			weights[i] += test_file_weight(source)
+			source := input.sources[file] or { os.read_file(file) or { continue } }
+			weights[i] += u64(test_file_weight(source))
+			needs_autofree = needs_autofree || test_file_starts_autofree_compiler(source)
+			if prioritize_large_imports {
+				import_weight := match vtest.test_import_group(source) {
+					'compiler' { test_unit_compiler_compile_weight }
+					'network' { test_unit_network_compile_weight }
+					else { 0 }
+				}
+				if import_weight > compile_weight {
+					compile_weight = import_weight
+				}
+			}
+		}
+		weights[i] += u64(compile_weight)
+		if needs_autofree && (autofree_bootstrap_unit < 0 || weights[i] < weights[autofree_bootstrap_unit]) {
+			autofree_bootstrap_unit = i
 		}
 	}
+	if autofree_bootstrap_unit >= 0 {
+		// Start a short probe early to build the cached compiler the rest can use.
+		weights[autofree_bootstrap_unit] += test_unit_compiler_build_weight
+	}
+	return units_by_descending_weight(units, weights)
+}
+
+// tool_units_largest_first orders vet and format batches by their total input size.
+fn (ts &TestSession) tool_units_largest_first(units []string) []string {
+	mut weights := []u64{len: units.len}
+	vet_planned := ts.vet_batch_files.len > 0
+	for i, unit in units {
+		for file in unit.split('\n') {
+			if vet_planned {
+				if size := ts.vet_batch_files[file].source_size {
+					weights[i] += size
+					continue
+				}
+			}
+			info := os.stat(file) or { continue }
+			weights[i] += info.size
+		}
+	}
+	return units_by_descending_weight(units, weights)
+}
+
+fn units_by_descending_weight(units []string, weights []u64) []string {
 	mut order := []int{len: units.len, init: index}
 	order.sort_with_compare(fn [weights] (a &int, b &int) int {
-		if weights[*a] != weights[*b] {
-			return weights[*b] - weights[*a]
+		left, right := weights[*a], weights[*b]
+		if left != right {
+			return if left < right { 1 } else { -1 }
 		}
 		return *a - *b
 	})
@@ -158,8 +252,7 @@ struct TestBatchCandidate {
 	includes string
 	// A module's internal test, as opposed to a `main` program of its own.
 	module_test bool
-	// A `main` program with test_batch_long_tests or more tests that start programs, or with
-	// tests that build the compiler.
+	// A `main` test expected to spend a long time starting other programs.
 	long bool
 }
 
@@ -176,9 +269,7 @@ mut:
 	long bool
 }
 
-// A batch runs its files one after the other: it has no more than one file that builds the
-// compiler, or has this many tests that start programs. Those take minutes, and two of them
-// then run at the same time.
+// Keep a file with this many test functions and a program launch apart from other long files.
 const test_batch_long_tests = 20
 
 // fits reports whether `candidate` can join the batch: no top-level name of one
@@ -287,7 +378,7 @@ fn (ts &TestSession) can_batch_tests() bool {
 // test_units returns what the pool of test runners works on: each element is
 // either a single file, or the files of one batch joined with newlines. A batch
 // takes the place of its first file in the order of `files`.
-fn (ts &TestSession) test_units(files []string) []string {
+fn (mut ts TestSession) test_units(files []string, input TestPlanningInputs) []string {
 	if ts.can_batch_tool_runs() {
 		return ts.tool_units(files)
 	}
@@ -306,7 +397,7 @@ fn (ts &TestSession) test_units(files []string) []string {
 	mut unit_files := []string{cap: files.len}
 	mut unit_batches := []int{cap: files.len}
 	for file in files {
-		candidate := ts.test_batch_candidate(file, skipped) or {
+		candidate := ts.test_batch_candidate(file, skipped, input) or {
 			unit_files << file
 			unit_batches << -1
 			continue
@@ -355,13 +446,13 @@ fn (ts &TestSession) test_units(files []string) []string {
 }
 
 // write_units writes the units of `files` to the file `list` (see test_list_units_env).
-fn (ts &TestSession) write_units(list string, files []string) ! {
-	os.write_file(list, ts.test_units(files).map(it + '\n').join('\n'))!
+fn (mut ts TestSession) write_units(list string, files []string, input TestPlanningInputs) ! {
+	os.write_file(list, ts.test_units(files, input).map(it + '\n').join('\n'))!
 }
 
 // test_batch_candidate returns the batch key (directory and module) and the
 // top-level names of `file`, when it can share a binary with other tests.
-fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) ?TestBatchCandidate {
+fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, input TestPlanningInputs) ?TestBatchCandidate {
 	name := os.file_name(file)
 	// `.js.v` and other suffixes select another backend or architecture. A `.c.v` test
 	// runs with `-b c`, which is the backend of every batch (can_batch_tests).
@@ -369,13 +460,13 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 		|| name.all_before_last('_test.').contains('.') {
 		return none
 	}
-	real_file := os.real_path(file)
+	real_file := input.resolved_paths[file] or { os.real_path(file) }
 	if real_file in skipped {
 		return none
 	}
 	// Programs that a test writes out or compiles are string literals: what they
 	// declare or call is not part of the test binary.
-	original := os.read_file(real_file) or { return none }
+	original := input.sources[file] or { os.read_file(real_file) or { return none } }
 	mut source := test_code_text(original)
 	// A `testsuite_begin` that only unsets environment variables does the same when it
 	// runs once for a whole batch of files that all have it (see test_env_cleanup_hook).
@@ -410,7 +501,8 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 	if test_batch_suite_hooks.any(source.count(it) > 1) {
 		return none
 	}
-	mut module_name := test_file_module(source)
+	lines := source.split_into_lines()
+	mut module_name := test_file_module(lines)
 	module_test := module_name !in ['', 'main']
 	if !module_test {
 		for marker in test_batch_main_excluded_markers {
@@ -426,11 +518,20 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 			module_name += '\nimports of the ${group}'
 		}
 	}
-	names := test_file_top_level_names(source)
-	mut words := test_file_const_names(source)
+	names := test_file_top_level_names(lines)
+	mut words := test_file_const_names(lines)
 	// A type named with one capital letter is spelled like a generic parameter of
 	// another file (`struct T` and `fn f[T]()`), which then names the type.
 	words << names.filter(it.len == 1 && it[0].is_capital())
+	long := if !module_test && test_unit_program_markers.any(source.contains(it)) {
+		test_count := source.count('fn test_')
+		test_count >= test_batch_long_tests || test_file_builds_compiler(original, source)
+			|| test_file_exercises_compiler_cache(original, test_count)
+			|| test_file_builds_optimized_freestanding(original)
+			|| test_file_starts_autofree_compiler(original)
+	} else {
+		false
+	}
 	return TestBatchCandidate{
 		key:         os.dir(real_file) + '\n' + module_name + if hook != '' {
 			'\n' + hook
@@ -439,24 +540,22 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool) 
 		} +
 			'\nvflags ' + test_file_vflags(source) + if restores_env { '\nenvironment' } else { '' } +
 			if ts.adds_enable_globals(real_file) { '\nglobals' } else { '' } +
-			if test_file_retries(source) { '\nretry' } else { '' } +
+			if test_file_retries(lines) { '\nretry' } else { '' } +
 			if restores_cwd { '\nworking directory' } else { '' }
 		names:       names
 		consts:      words
-		includes:    test_file_include_flags(source)
+		includes:    test_file_include_flags(lines)
 		module_test: module_test
-		long:        !module_test && test_unit_program_markers.any(source.contains(it))
-			&& (source.count('fn test_') >= test_batch_long_tests
-				|| test_unit_compiler_build_markers.any(original.contains(it)))
+		long:        long
 		source:      source
 	}
 }
 
-// test_file_include_flags returns the `#flag` lines of `source` that add a directory to the
+// test_file_include_flags returns the `#flag` lines that add a directory to the
 // headers' search path.
-fn test_file_include_flags(source string) string {
+fn test_file_include_flags(lines []string) string {
 	mut flags := []string{}
-	for line in source.split_into_lines() {
+	for line in lines {
 		text := line.trim_space()
 		if text.starts_with('#flag ') && text.contains(' -I') {
 			flags << text
@@ -465,11 +564,11 @@ fn test_file_include_flags(source string) string {
 	return flags.join('\n')
 }
 
-// test_file_retries reports whether `source` has a `// vtest retry:` line. Such tests failed
+// test_file_retries reports whether the file has a `// vtest retry:` line. Such tests failed
 // now and then (most for a C toolchain race on Windows); a batch keeps them apart from the
 // other files, so that a failure sends only them back to running one by one.
-fn test_file_retries(source string) bool {
-	return source.split_into_lines().any(it.starts_with('// vtest retry:'))
+fn test_file_retries(lines []string) bool {
+	return lines.any(it.starts_with('// vtest retry:'))
 }
 
 // adds_enable_globals reports whether the file at the real path `path` is compiled with other
@@ -644,12 +743,12 @@ fn (ts &TestSession) test_batch_directives_allow(source string) bool {
 	return true
 }
 
-// test_file_const_names lists the constants that `source` declares, also those of
+// test_file_const_names lists the constants that the file declares, also those of
 // compile-time branches (`$if`, `$match`), which are indented.
-fn test_file_const_names(source string) []string {
+fn test_file_const_names(lines []string) []string {
 	mut names := []string{}
 	mut in_block := false
-	for line in source.split_into_lines() {
+	for line in lines {
 		trimmed := line.trim_space()
 		if in_block {
 			if trimmed.starts_with(')') {
@@ -719,7 +818,10 @@ fn source_mentions_word(source string, word string) bool {
 // interpolations. A misread literal only makes a batch fail to compile, after
 // which its files run one by one.
 fn test_code_text(source string) string {
-	mut out := source.bytes()
+	if !source.contains_u8(`'`) && !source.contains_u8(`"`) {
+		return source
+	}
+	out := source.clone()
 	// Each open interpolation (`${`) is the brace depth inside it, and the string
 	// that it continues, quote and all.
 	mut interp_depths := []int{}
@@ -731,8 +833,8 @@ fn test_code_text(source string) string {
 		c := out[i]
 		if quote != 0 {
 			if !raw && c == `\\` && i + 1 < out.len {
-				blank_test_text_byte(mut out, i)
-				blank_test_text_byte(mut out, i + 1)
+				blank_test_text_byte(out, i)
+				blank_test_text_byte(out, i + 1)
 				i += 2
 				continue
 			}
@@ -748,7 +850,7 @@ fn test_code_text(source string) string {
 				i += 2
 				continue
 			}
-			blank_test_text_byte(mut out, i)
+			blank_test_text_byte(out, i)
 			i++
 			continue
 		}
@@ -807,12 +909,13 @@ fn test_code_text(source string) string {
 		}
 		i++
 	}
-	return out.bytestr()
+	return out
 }
 
-fn blank_test_text_byte(mut text []u8, i int) {
+fn blank_test_text_byte(text string, i int) {
 	if text[i] != `\n` {
-		text[i] = ` `
+		// test_code_text passes its private string copy.
+		unsafe { text.str[i] = ` ` }
 	}
 }
 
@@ -820,9 +923,9 @@ fn is_test_ident_char(c u8) bool {
 	return c.is_letter() || c.is_digit() || c == `_`
 }
 
-// test_file_module returns the module that `source` declares, or ''.
-fn test_file_module(source string) string {
-	for line in source.split_into_lines() {
+// test_file_module returns the module that the file declares, or ''.
+fn test_file_module(lines []string) string {
+	for line in lines {
 		trimmed := line.trim_space()
 		if trimmed == '' || trimmed.starts_with('//') || trimmed.starts_with('@[') {
 			continue
@@ -835,15 +938,15 @@ fn test_file_module(source string) string {
 	return ''
 }
 
-// test_file_top_level_names lists the declarations of `source` that would collide
+// test_file_top_level_names lists the declarations that would collide
 // with a declaration of the same name in another file of the module: functions
 // (methods as `Receiver.name`), constants, types and globals. Only declarations
-// that start a line count; give it the text of test_code_text, so that the
+// that start a line count; give it the lines of test_code_text, so that the
 // programs in a test's string literals do not count.
-fn test_file_top_level_names(source string) []string {
+fn test_file_top_level_names(lines []string) []string {
 	mut names := []string{}
 	mut in_block := ''
-	for raw_line in source.split_into_lines() {
+	for raw_line in lines {
 		if in_block != '' {
 			if raw_line.starts_with(')') {
 				in_block = ''
@@ -1067,21 +1170,43 @@ fn (ts &TestSession) can_batch_tool_runs() bool {
 		&& ('-verify' in vargs || ('-inprocess' in vargs && '-l' in vargs))
 }
 
+struct VetBatchFile {
+	path           string
+	enable_globals bool
+	vflags         string
+	source_size    ?u64
+}
+
+// read_vet_batch_file resolves the input and reads its flags and size together.
+fn read_vet_batch_file(file string) VetBatchFile {
+	real_file := os.real_path(file)
+	planned := VetBatchFile{
+		path:           real_file
+		enable_globals: test_path_enables_globals(real_file)
+	}
+	source := os.read_file(real_file) or { return planned }
+	return VetBatchFile{
+		...planned
+		vflags:      test_file_vflags(source)
+		source_size: u64(source.len)
+	}
+}
+
 // tool_units groups `files` for can_batch_tool_runs sessions. The files of a group get the same
 // options from run_test_file: `vet` checks a file whose path has `global` with `-enable-globals`,
 // and with its `// vtest vflags:`.
-fn (ts &TestSession) tool_units(files []string) []string {
-	is_fmt := ts.vargs.contains('fmt')
+fn (mut ts TestSession) tool_units(files []string) []string {
+	ts.vet_batch_files.clear()
+	if ts.vargs.contains('fmt') {
+		return arrays.chunk(files, tool_batch_size).map(it.join('\n'))
+	}
 	mut groups := [][]string{}
 	mut open_group := map[string]int{}
 	mut unit_groups := []int{cap: files.len}
 	for file in files {
-		key := if is_fmt {
-			''
-		} else {
-			real_file := os.real_path(file)
-			'${test_path_enables_globals(real_file)} ${get_test_details(real_file).vflags}'
-		}
+		planned := read_vet_batch_file(file)
+		ts.vet_batch_files[file] = planned
+		key := '${planned.enable_globals} ${planned.vflags}'
 		gi := open_group[key] or { -1 }
 		if gi >= 0 && groups[gi].len < tool_batch_size {
 			groups[gi] << file
@@ -1094,27 +1219,38 @@ fn (ts &TestSession) tool_units(files []string) []string {
 	return unit_groups.map(groups[it].join('\n'))
 }
 
+// tool_batch_paths uses the same resolved vet inputs that supplied the flags.
+fn (ts &TestSession) tool_batch_paths(files []string) []string {
+	if ts.vet_batch_files.len == 0 {
+		return files.map(os.real_path(it))
+	}
+	return files.map(if planned := ts.vet_batch_files[it] { planned.path } else { os.real_path(it) })
+}
+
+fn (ts &TestSession) tool_batch_argv(leader string, abs_files []string) []string {
+	mut argv := [ts.vexe, '-skip-running']
+	argv << (os.split_args(ts.vargs) or { []string{} }).filter(it != '-silent')
+	options := ts.vet_batch_files[leader]
+	if options.enable_globals {
+		argv << '-enable-globals'
+	}
+	if options.vflags != '' {
+		argv << os.split_args(options.vflags) or { []string{} }
+	}
+	argv << abs_files
+	return argv
+}
+
 // run_tool_batch runs the tool of a can_batch_tool_runs session over `files` with one command.
 // When it fails, every file is run on its own, so that the failures are reported as without
 // batching.
 fn (mut ts TestSession) run_tool_batch(files []string, test_id string, thread_id int, mut tls_bench benchmark.Benchmark) voidptr {
-	abs_files := files.map(os.real_path(it))
+	abs_files := ts.tool_batch_paths(files)
 	mtc := MessageThreadContext{
 		file:    abs_files[0]
 		flow_id: thread_id.str()
 	}
-	mut argv := [ts.vexe, '-skip-running']
-	argv << (os.split_args(ts.vargs) or { []string{} }).filter(it != '-silent')
-	if !ts.vargs.contains('fmt') {
-		if test_path_enables_globals(abs_files[0]) {
-			argv << '-enable-globals'
-		}
-		vflags := get_test_details(abs_files[0]).vflags
-		if vflags != '' {
-			argv << os.split_args(vflags) or { []string{} }
-		}
-	}
-	argv << abs_files
+	argv := ts.tool_batch_argv(files[0], abs_files)
 	ts.append_message(.compile_begin, cmdexec.display(ts.vexe, argv[1..]), mtc)
 	sw := time.new_stopwatch()
 	res := ts.exec_compiler(argv, {}, mtc)

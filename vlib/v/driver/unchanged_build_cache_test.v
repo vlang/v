@@ -869,7 +869,8 @@ fn receipt_project_build(project string, executable string, cache string, cc str
 
 // Check that a native project runs the normal build on both unchanged and edited inputs.
 fn receipt_project_rebuilds(root string, project string, change fn () !) ! {
-	if os.find_abs_path_of_executable('clang') or { '' } == '' {
+	cc := $if windows { 'gcc' } $else { 'clang' }
+	if os.find_abs_path_of_executable(cc) or { '' } == '' {
 		return
 	}
 	age_tree(project)!
@@ -877,14 +878,14 @@ fn receipt_project_rebuilds(root string, project string, change fn () !) ! {
 	os.mkdir_all(os.dir(executable))!
 	age_unchanged_build_source(os.dir(executable))!
 	cache := os.join_path(root, 'cache')
-	first_output, first := receipt_project_build(project, executable, cache, 'clang')
+	first_output, first := receipt_project_build(project, executable, cache, cc)
 	assert first == '1'
 	assert !first_output.contains('unchanged build cache recorded'), first_output
-	again_output, again := receipt_project_build(project, executable, cache, 'clang')
+	again_output, again := receipt_project_build(project, executable, cache, cc)
 	assert again == '1'
 	assert !again_output.contains('unchanged build cache hit'), again_output
 	change()!
-	changed_output, changed := receipt_project_build(project, executable, cache, 'clang')
+	changed_output, changed := receipt_project_build(project, executable, cache, cc)
 	assert changed == '2', changed_output
 	assert !changed_output.contains('unchanged build cache hit'), changed_output
 }

@@ -3,6 +3,12 @@ import os
 const int128_panic_program = r'import os
 
 fn main() {
+	$if int128_wide_float_fixture ? {
+		if os.args.len == 1 {
+			print_wide_float_constants()
+			return
+		}
+	}
 	match os.args[1] {
 		"div0" {
 			a := u128(10)
@@ -43,15 +49,49 @@ fn main() {
 }
 '
 
-fn test_int128_zero_divisors_panic() ! {
+// Taking the addresses keeps these constants in C storage with static initializers.
+const int128_float_constants = 'import math
+
+const a = u128(7) * 0.5
+const b = 0.5 * i128(7)
+const c = f32(0.5) * ((u128(1) << 100) + u128(7))
+const d = f64((u128(1) << 100) + u128(7))
+const e = WideRatio((u128(1) << 100) + u128(7))
+
+type WideHalf = f64
+type WideRatio = WideHalf
+
+fn bits64(x &f64) u64 {
+	return math.f64_bits(*x)
+}
+
+fn bits32(x &f32) u32 {
+	return math.f32_bits(*x)
+}
+
+fn print_wide_float_constants() {
+	println(bits64(&a))
+	println(bits64(&b))
+	println(bits32(&c))
+	println(bits64(&d))
+	println(math.f64_bits(f64(e)))
+}
+'
+
+fn test_int128_zero_divisors_and_wide_float_constants() ! {
 	dir := os.join_path(os.vtmp_dir(), 'v_int128_panic_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'main.v')
 	os.write_file(src, int128_panic_program)!
-	exe := os.join_path(dir, 'int128_panic' + $if windows { '.exe' } $else { '' })
-	// Keep the child on the same representation as the test.
-	mut flags := $if v3_no_native_int128 ? { ['-d', 'v3_no_native_int128'] } $else { []string{} }
+	const_src := os.join_path(dir, 'consts.v')
+	suffix := $if windows { '.exe' } $else { '' }
+	exe := os.join_path(dir, 'int128_panic${suffix}')
+	// Keep both probes on the same representation as the test.
+	portable := $if v3_no_native_int128 ? { ['-d', 'v3_no_native_int128'] } $else { []string{} }
+	compiler := [@VEXE, '-no-retry-compilation', '-cc', @CCOMPILER, ...portable]
+	mut flags := ['-gc', 'none']
+	share_build := $if linux { os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' } $else { false }
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
@@ -64,12 +104,29 @@ fn test_int128_zero_divisors_panic() ! {
 			flags << ['-d', 'no_backtrace']
 		}
 	}
-	build := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', @CCOMPILER, ...flags,
-		'-o', exe, src])
+	if share_build {
+		os.write_file(const_src, int128_float_constants)!
+		flags << ['-d', 'int128_wide_float_fixture']
+	}
+	input := if share_build { dir } else { src }
+	build := os.exec([...compiler, ...flags, '-o', exe, input])
 	assert build.exit_code == 0, 'the probe did not compile: ${build.output}'
 	for mode in ['div0', 'mod0', 'div0_assign', 'idiv0', 'arr_div0', 'arr_mod0'] {
 		result := os.exec([exe, mode])
 		assert result.exit_code != 0, '${mode} unexpectedly succeeded: ${result.output}'
 		assert result.output.contains('by zero'), '${mode}: ${result.output}'
 	}
+	const_exe := if share_build {
+		exe
+	} else {
+		os.write_file(const_src, int128_float_constants + '\nfn main() { print_wide_float_constants() }\n')!
+		output := os.join_path(dir, 'consts${suffix}')
+		const_build := os.exec([...compiler, '-o', output, const_src])
+		assert const_build.exit_code == 0, const_build.output
+		output
+	}
+	result := os.exec([const_exe])
+	assert result.exit_code == 0, result.output
+	assert result.output.split_into_lines() == ['4615063718147915776', '4615063718147915776',
+		'1895825408', '5057542381537067008', '5057542381537067008']
 }

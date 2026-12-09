@@ -31,6 +31,7 @@ import v.util
 import v.util.cache_refresh
 import v.util.machosign
 import v.util.testsession
+import v.util.version as vversion
 import v.util.vtest
 import v.workers
 import v.build_constraint
@@ -75,6 +76,9 @@ const macos_v3_vhash_env = 'V_MACOS_V3_VHASH'
 const macos_v3_vcurrent_hash_env = 'V_MACOS_V3_VCURRENT_HASH'
 const macos_v3_compat_c99_flag = '-macos-v3-compat-c99'
 const macos_v3_internal_quiet_flag = '-macos-v3-internal-quiet'
+const c_error_report_disabled_env = 'V_C_ERROR_BUG_REPORT_DISABLED'
+const c_error_report_url_env = 'V_C_ERROR_BUG_REPORT_URL'
+const default_c_error_report_url = 'https://bugs.vlang.io/bug-report'
 const bsd_selfhost_job_limit = 2
 const bsd_selfhost_parallel_cc_job_limit = 8
 const bsd_selfhost_parallel_cc_unit_count = 32
@@ -883,8 +887,8 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
 	ensure_native_object_cache_dir(cache_dir)!
 	can_use_plan := v3_native_compiler_cacheable_in_root(c_compiler, stats.vroot)
-		&& !v3_c_link_plan_has_overrides(flags)
-		&& !v3_c_link_plan_has_overrides(environment_c_flags)
+		&& !v3_c_link_plan_has_overrides(flags, false)
+		&& !v3_c_link_plan_has_overrides(environment_c_flags, true)
 	mut plan_path := if can_use_plan {
 		c_link_plan_path(cache_dir, flags, &object_flag_plan, c99, no_std, pic_flag,
 			target_args, target, c_compiler, use_platform_non_c_compiler, mut stats)
@@ -1043,22 +1047,35 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	return c_source_language_flags(prepared)
 }
 
-fn v3_c_link_plan_has_overrides(flags []string) bool {
+// v3_c_link_plan_has_overrides reports an option that the plan cannot see through, or a
+// language, other than C, that can select a second compiler for a helper object.
+// The environment flags reach every helper, so any language they select counts. A language
+// of the link flags counts only at a native input that the plan builds: the `-x objective-c
+// -x none` of a macOS main unit selects nothing for them.
+fn v3_c_link_plan_has_overrides(flags []string, reaches_every_helper bool) bool {
+	mut language := ''
 	mut i := 0
 	for i < flags.len {
 		flag := flags[i].trim_space()
-		language := c_joined_source_language(flag)
-		// C mode and resetting to the extension cannot select a second compiler
-		// that would not already be found by the native input check.
-		if flag == '-x' {
-			if i + 1 >= flags.len || flags[i + 1].trim_space() !in ['c', 'none'] {
+		joined_language := c_joined_source_language(flag)
+		if flag == '-x' || joined_language != '' {
+			if flag == '-x' && i + 1 >= flags.len {
 				return true
 			}
-			i += 2
+			language = if flag == '-x' { flags[i + 1].trim_space() } else { joined_language }
+			// C mode and resetting to the extension cannot select a second compiler
+			// that would not already be found by the native input check.
+			if reaches_every_helper && language !in ['c', 'none'] {
+				return true
+			}
+			i += if flag == '-x' { 2 } else { 1 }
 			continue
 		}
-		if (language != '' && language !in ['c', 'none'])
-			|| v3_native_compiler_option_is_opaque(flag, false) {
+		if v3_native_compiler_option_is_opaque(flag, false) {
+			return true
+		}
+		if language !in ['', 'c', 'none'] && !flag.starts_with('-')
+			&& (c_flag_is_object_file(flag) || flag.ends_with('.mm')) {
 			return true
 		}
 		i += if c_flag_consumes_next_operand(flag) { 2 } else { 1 }
@@ -1081,10 +1098,12 @@ fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagP
 	return os.join_path(cache_dir, 'link_${hash.hex()}.manifest')
 }
 
+const c_link_plan_manifest_format = 'format=v3-c-link-plan-v9'
+
 fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 	content := os.read_file(plan_path) or { return none }
 	lines := content.split_into_lines()
-	if lines.len < 5 || lines[0] != 'format=v3-c-link-plan-v8' {
+	if lines.len < 5 || lines[0] != c_link_plan_manifest_format {
 		return none
 	}
 	mut plan := CLinkPlan{}
@@ -1312,9 +1331,9 @@ fn c_link_plan_directory_identity(metadata string) string {
 	return if metadata == '' { '' } else { metadata.all_after(':') }
 }
 
-// Record an absence only when the directory path remained stable throughout
-// the probes. lstat rules out dangling symlinks whose targets can appear
-// without changing the directory that contains the link.
+// Certify a directory only when its timestamps were settled before the probes
+// and its identity stayed unchanged. lstat rules out dangling symlinks whose
+// targets can appear without changing the directory that contains the link.
 fn c_link_plan_missing_directory_signatures(missing []string) map[string]string {
 	$if windows {
 		return map[string]string{}
@@ -1326,9 +1345,13 @@ fn c_link_plan_missing_directory_signatures(missing []string) map[string]string 
 			}
 		}
 		started := time.utc()
-		mut proven := []string{}
+		mut before := map[string]string{}
 		for dir, paths in groups {
 			if paths.len < 8 || !os.is_dir(dir) {
+				continue
+			}
+			identity := modulecache.settled_file_metadata(dir)
+			if identity == '' {
 				continue
 			}
 			mut absent := true
@@ -1344,16 +1367,24 @@ fn c_link_plan_missing_directory_signatures(missing []string) map[string]string 
 				break
 			}
 			if absent {
-				proven << dir
+				before[dir] = identity
 			}
 		}
-		return modulecache.native_file_signatures_since(proven, started) or { map[string]string{} }
+		mut after := modulecache.native_file_signatures_since(before.keys(), started) or {
+			return map[string]string{}
+		}
+		for dir, identity in before {
+			if after[dir] != identity {
+				after.delete(dir)
+			}
+		}
+		return after
 	}
 }
 
 fn write_c_link_plan(plan_path string, flags []string, stats &CObjectCacheStats) ! {
 	mut out := strings.new_builder(256 + flags.len * 64 + stats.file_signatures.len * 96)
-	out.writeln('format=v3-c-link-plan-v8')
+	out.writeln(c_link_plan_manifest_format)
 	out.writeln('requests=${stats.requests}')
 	out.writeln('direct_objects=${stats.direct_objects}')
 	out.writeln('dependency_files=${stats.dependency_files}')
@@ -2742,11 +2773,14 @@ fn c_object_tracked_dependencies(compiler string, compile_args []string, source_
 	// Whole seconds, and one to spare for a file system that rounds them.
 	before := time.utc().unix() - 1
 	dependencies := c_object_dependencies_in(compiler, compile_args, source_file, work_dir)
-	return c_object_dependencies_with_include_search(dependencies, compiler, compile_args,
-		source_file, work_dir, record_dir, before)
+	return c_object_dependencies_with_include_search(dependencies, compiler,
+		pref.ccompiler_is_tinycc(compiler), compile_args, source_file, work_dir, record_dir, before)
 }
 
-fn c_object_dependencies_with_include_search(dependencies CObjectDependencies, compiler string, compile_args []string, source_file string, work_dir string, record_dir string, before i64) CObjectDependencies {
+// c_object_dependencies_with_include_search adds to `dependencies` the paths where the search of
+// `compiler` would find a new header first. Callers that know whether it is TinyCC say so in
+// `tinycc`: asking the compiler starts it, once for every object of a cold build.
+fn c_object_dependencies_with_include_search(dependencies CObjectDependencies, compiler string, tinycc bool, compile_args []string, source_file string, work_dir string, record_dir string, before i64) CObjectDependencies {
 	if dependencies.used_fallback {
 		return dependencies
 	}
@@ -2766,7 +2800,7 @@ fn c_object_dependencies_with_include_search(dependencies CObjectDependencies, c
 			read << if os.is_abs_path(path) { path } else { os.join_path(build_dir, path) }
 		}
 	}
-	search := if pref.ccompiler_is_tinycc(compiler) {
+	search := if tinycc {
 		v3_tcc_include_search(&manager, compiler, compile_args, build_dir)
 	} else {
 		v3_include_search(&manager, compiler, compile_args, build_dir) or { return fallback }
@@ -3109,6 +3143,76 @@ fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explic
 fn cleanup_c_build_dir(dir string) {
 	if dir.len > 0 {
 		os.rmdir_all(dir) or {}
+	}
+}
+
+fn c_error_report_url(is_test bool) string {
+	if os.getenv(c_error_report_disabled_env).trim_space().to_lower() in ['1', 'true', 'yes', 'on'] {
+		return ''
+	}
+	url := os.getenv(c_error_report_url_env).trim_space().trim_right('/')
+	if url != '' && url != default_c_error_report_url {
+		return url
+	}
+	if is_test || os.getenv('GITHUB_ACTIONS') == 'true' || os.getenv('GITHUB_JOB') != '' {
+		return ''
+	}
+	return default_c_error_report_url
+}
+
+fn c_error_report_diagnostic(output string) string {
+	// Keep the primary diagnostic and leave the source excerpt printed below it local.
+	for line in output.split_into_lines() {
+		trimmed := line.trim_space()
+		if trimmed.starts_with('error:') || trimmed.starts_with('error ')
+			|| trimmed.starts_with('fatal error') {
+			return trimmed
+		}
+		if offset := trimmed.index(': fatal error') {
+			return trimmed[offset + 2..]
+		}
+		if offset := trimmed.index(': error') {
+			return trimmed[offset + 2..]
+		}
+	}
+	return ''
+}
+
+fn report_c_compiler_error(build_dir string, c_file string, target pref.Target, compiler string, output string, is_test bool) {
+	url := c_error_report_url(is_test)
+	if url == '' {
+		return
+	}
+	diagnostic := c_error_report_diagnostic(output)
+	if diagnostic == '' || diagnostic.len > 16 * 1024 {
+		return
+	}
+	report_dir := os.join_path(build_dir, 'bug-report')
+	os.mkdir(report_dir, mode: 0o700) or { return }
+	report_file := os.join_path(report_dir, 'report.json')
+	report := '{"kind":"v-c-compiler-error","target_backend":"c",' +
+		'"v_version":"${compiler_errors.json_escape(vversion.full_v_version(false))}",' +
+		'"target_os":"${compiler_errors.json_escape(target.os)}","arch":"${compiler_errors.json_escape(target.arch)}",' +
+		'"ccompiler":"${compiler_errors.json_escape(os.file_name(compiler))}",' +
+		'"c_error":"${compiler_errors.json_escape(diagnostic)}",' +
+		'"c_file":"${compiler_errors.json_escape(os.file_name(c_file))}"}'
+	os.write_file(report_file, report) or { return }
+	release_v3_cache_population_lock()
+	sender, timed_out := cmdexec.run_merged_timed_with_env(os.executable(), [
+		'bug-report-send',
+		'--url',
+		url,
+		'--file',
+		report_file,
+	], 90_000, {
+		c_error_report_disabled_env: '1'
+		'VFLAGS':                    ''
+		'VOSARGS':                   ''
+	}, false)
+	if timed_out {
+		eprintln('C compiler bug report timed out.')
+	} else if sender.output != '' {
+		eprint(sender.output)
 	}
 }
 
@@ -3657,7 +3761,7 @@ fn input_owns_builtin_bundle_module(input_file string, vroot string) bool {
 // not. The native interface of that module has no place in the objects of a module cache.
 const compiler_pool_modules = ['v.astjson', 'v.astquery', 'v.diagserver', 'v.driver', 'v.errors',
 	'v.eval', 'v.fastcdriver', 'v.flat', 'v.fuzz', 'v.gen.amd64', 'v.gen.arm64', 'v.gen.c',
-	'v.gen.fastc', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.mir', 'v.modulecache',
+	'v.gen.fastc', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.meta', 'v.mir', 'v.modulecache',
 	'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types', 'v.util', 'v.workers']
 
 // inputs_use_compiler_pool reports whether one of the files `inputs` of the V source tree is a
@@ -10797,7 +10901,7 @@ fn v3_driver_option_requires_value(option string) bool {
 		'-cov', '-coverage', '-file-list', '-message-limit', '-printfn', '-generate-c-project',
 		'-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem', '-exclude',
 		'-dump-files', '-icon', '--icon', '-seticon', '--seticon', '-line-info', '-raw-vsh-tmp-prefix',
-		'-memory-limit', '--memory-limit']
+		'-memory-limit', '--memory-limit', '-meta-limit']
 }
 
 // format_v3_dumped_c_flags keeps value-taking flags on one line with their value, as V 0.5.2
@@ -11717,6 +11821,8 @@ pub fn run(args []string) {
 	mut parallel_transform := true
 	mut building_v := false
 	mut ownership_mode := false
+	mut meta_mode := false
+	mut meta_limit := u64(1_000_000)
 	mut verbose := false
 	mut show_timings := false
 	mut show_instructions := false
@@ -11998,6 +12104,20 @@ pub fn run(args []string) {
 		} else if args[i] in ['-strict', '-cstrict'] {
 			is_strict = true
 			i++
+		} else if args[i] in ['-meta', '--meta'] {
+			meta_mode = true
+			// Evaluation needs function bodies from every imported module. Cached declaration
+			// headers and runtime objects do not contain those bodies.
+			no_cache = true
+			i++
+		} else if args[i] == '-meta-limit' {
+			value := args[i + 1]
+			meta_limit = strconv.parse_uint(value, 10, 64) or { 0 }
+			if meta_limit == 0 || !value.bytes().all(it >= `0` && it <= `9`) {
+				eprintln('`-meta-limit` requires a positive integer')
+				exit(1)
+			}
+			i += 2
 		} else if args[i] == '-ownership' || args[i] == '--ownership' {
 			// The ownership checker itself is compiled into v3 via `-d ownership`.
 			// The final mode also selects ownership-specific target branches and files.
@@ -12431,6 +12551,10 @@ pub fn run(args []string) {
 			}
 			i++
 		}
+	}
+	if meta_mode && check_overflow {
+		eprintln('`-meta` does not support `-check-overflow`')
+		exit(1)
 	}
 	if backend == 'native' {
 		// Resolve after parsing so the last -arch applies in either flag order.
@@ -13156,6 +13280,14 @@ pub fn run(args []string) {
 	if tcc_dylib { retry_compilation = !tcc_dylib_no_retry }
 	mut prefs := pref.new_preferences()
 	is_vsh_input := input_file.ends_with('.vsh') || raw_vsh_tmp_prefix != ''
+	prefs.is_meta = meta_mode
+	prefs.meta_limit = meta_limit
+	if meta_mode {
+		$if !vmeta ? {
+			eprintln('`-meta` requires the optional vmeta compiler; use the primary `v` launcher')
+			exit(1)
+		}
+	}
 	if raw_vsh_tmp_prefix != '' {
 		prefs.raw_vsh_file = os.real_path(input_file)
 	}
@@ -15193,6 +15325,15 @@ pub fn run(args []string) {
 			eprintln('  V3 cached declarations: left out ${pruned_declarations.count} functions that the program does not name')
 		}
 	}
+	if meta_mode {
+		meta_errors := prepare_meta_expressions(mut a, prefs)
+		if meta_errors.len > 0 {
+			print_type_diagnostics(a, []types.TypeError{}, meta_errors, is_checker_fixture,
+				fatal_errors, check_only, message_limit, skip_notices)
+			exit(1)
+		}
+		b.step('meta')
+	}
 	mut pre_tc := types.TypeChecker.new(a)
 	mut pre_tc_file_ownership := DiagnosticFileOwnership{}
 	mut checker_notice_count := 0
@@ -15351,7 +15492,7 @@ pub fn run(args []string) {
 		}
 		// The parallel checker deliberately leaves one logical core outside its
 		// worker pool. Use it to build the immutable markused declaration indexes.
-		prepare_markused_overlap := building_v && current_parallel_transform
+		prepare_markused_overlap := building_v && current_parallel_transform && !meta_mode
 			&& scope_prealloc_markused && !incremental_cache_hit && !generic_cache_hit
 			&& !cache_state.manager.enabled && test_files.len == 0 && !is_checker_fixture
 			&& !trivial_literal_output && !is_vsh_input && !no_skip_unused
@@ -15368,7 +15509,7 @@ pub fn run(args []string) {
 		// a test, a module cache that compiles whole modules, and the compiler itself,
 		// which reaches most of its library: checking it round by round costs more
 		// than the bodies it would leave out.
-		skip_library_bodies := backend in ['c', 'arm64'] && !check_only && !is_checker_fixture && !building_v
+		skip_library_bodies := backend in ['c', 'arm64'] && !check_only && !is_checker_fixture && !building_v && !meta_mode
 			&& test_files.len == 0 && !no_skip_unused && !is_vsh_input && !is_repl && !is_prof
 			&& !is_trace_calls && coverage_dir.len == 0 && !trivial_literal_output && !freestanding_literal_output
 			&& !incremental_cache_hit && !generic_cache_hit && !cache_state.manager.enabled
@@ -15630,7 +15771,7 @@ pub fn run(args []string) {
 			run_program_instance_check_child(mut a, mut pre_tc, is_checker_fixture, fatal_errors,
 				message_limit, skip_notices)
 		}
-		if !check_only && !is_checker_fixture && !prefs.building_v && pre_tc.errors.len == 0
+		if !meta_mode && !check_only && !is_checker_fixture && !prefs.building_v && pre_tc.errors.len == 0
 			&& os.getenv('V_CHECK_INSTANCES_IN_BUILD') != '0'
 			&& (pre_tc.diagnosed_files_declare_generics() || (program_instance_check_includes_library_instances()
 				&& pre_tc.diagnosed_files_call_library_generics())) {
@@ -15643,6 +15784,33 @@ pub fn run(args []string) {
 			// It runs beside the transform; C generation waits for it below.
 			program_instance_check = start_program_instance_check(mut a, mut pre_tc, args,
 				is_checker_fixture, fatal_errors, message_limit, skip_notices)
+		}
+		mut meta_monomorphized := false
+		if meta_mode {
+			// Compile-time execution in a generic body needs the concrete types and
+			// selected branches. Complete that check synchronously before evaluation.
+			pre_tc.meta_preserve_generics = true
+			meta_monomorphized = check_concrete_generic_bodies_of_check(mut a, mut pre_tc, true)
+			pre_tc.meta_preserve_generics = false
+			if pre_tc.errors.len > 0 {
+				print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture,
+					fatal_errors, check_only, message_limit, skip_notices)
+				exit(1)
+			}
+			meta_errors := prepare_deferred_meta_expressions(mut a, prefs, &pre_tc)
+			if meta_errors.len > 0 {
+				print_type_diagnostics(a, []types.TypeError{}, meta_errors, true,
+					fatal_errors, check_only, message_limit, skip_notices)
+				exit(1)
+			}
+			if !is_repl && !pre_tc.valid_diagnostic_fast {
+				// A function used to compute a value is used source code, even though
+				// its execution is absent from the runtime dependency graph.
+				report_unused_declarations_of_check(a, mut pre_tc, no_skip_unused, test_files,
+					input_file.ends_with('.vsh') || is_checker_fixture)
+			}
+			finish_meta_expressions(mut a)
+			pre_tc.refresh_node_indexes(a)
 		}
 		if pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts() {
 			if cache_state.manager.enabled && !cache_state.force_source {
@@ -15663,11 +15831,15 @@ pub fn run(args []string) {
 		if check_only {
 			// Before the monomorphization below rewrites the tree, as in a build. A
 			// REPL check validates a declaration that only later lines will use.
-			if !is_repl {
+			if !is_repl && !meta_mode {
 				report_unused_declarations_of_check(a, mut pre_tc, no_skip_unused, test_files,
 					input_file.ends_with('.vsh') || is_checker_fixture)
 			}
-			monomorphized := check_concrete_generic_bodies_of_check(mut a, mut pre_tc, true)
+			monomorphized := if meta_mode {
+				meta_monomorphized
+			} else {
+				check_concrete_generic_bodies_of_check(mut a, mut pre_tc, true)
+			}
 			if monomorphized && kept_incremental_record != '' {
 				// For the next check to put back (see
 				// types.TypeChecker.put_back_incremental_instances).
@@ -15974,7 +16146,7 @@ pub fn run(args []string) {
 		if scope_prealloc_stages && !cache_state.manager.enabled {
 			unused_diag_scope = prealloc_scope_begin_for_v3()
 		}
-		if !is_repl && !pre_tc.valid_diagnostic_fast {
+		if !is_repl && !pre_tc.valid_diagnostic_fast && !meta_mode {
 			pre_tc.diagnose_unused_private_declarations(used_fns)
 		}
 		if verbose {
@@ -18860,6 +19032,8 @@ pub fn run(args []string) {
 			if tried_tcc {
 				eprintln('C compilation error (from ${os.file_name(implicit_tcc)}):')
 				eprintln(result.output)
+				report_c_compiler_error(cc_dir, cc_src, prefs.target, implicit_tcc, result.output,
+					is_test_command || prefs.is_test)
 			} else {
 				eprintln('C compilation error: implicit tcc could not be used for this build')
 			}
@@ -19097,6 +19271,8 @@ Please install the corresponding development package/libraries and make sure the
 						eprintln(race_hint)
 					}
 				}
+				report_c_compiler_error(cc_dir, cc_src, prefs.target, c_compiler, result.output,
+					is_test_command || prefs.is_test)
 				cleanup_c_build_dir(cc_dir)
 				exit(1)
 			}

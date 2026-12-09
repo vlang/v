@@ -117,10 +117,16 @@ fn test_file_metadata_helper_uses_generated_u64_abi() {
 	aliases := ['typedef unsigned long long u64;', 'typedef uint64_t u64;']
 	dispatch := os.join_path(temp_dir, 'main.c')
 	os.write_file(dispatch, 'int check_0(void);\nint check_1(void);\nint main(void) {\n    int first = check_0();\n    int second = check_1();\n    return first ? first : second ? second + 2 : 0;\n}\n')!
-	// Apply the fallback platform macros in a separate translation unit.
+	// Apply the fallback platform macros in a separate translation unit. The system
+	// header that the fallback uses is included first, with the real platform macros.
 	fallback := os.join_path(temp_dir, 'fallback.c')
-	os.write_file(fallback, '#undef __APPLE__
+	os.write_file(fallback, '#include <stdint.h>
+#undef __APPLE__
 #undef __linux__
+#undef __FreeBSD__
+#undef __OpenBSD__
+#undef __NetBSD__
+#undef __DragonFly__
 #define v3_modulecache_file_metadata v3_modulecache_file_metadata_fallback
 #include "file_metadata.c"
 ')!
@@ -150,7 +156,8 @@ static int check_metadata(metadata_reader *read_metadata, int supported) {
 }
 
 int check_${alias_index}(void) {
-#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32) || defined(__FreeBSD__) \\
+    || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
     int native_supported = 1;
 #else
     int native_supported = 0;

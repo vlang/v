@@ -1824,11 +1824,11 @@ fn (t &Transformer) index_call_resolved_to_fn(base_id flat.NodeId, name string) 
 
 fn (t &Transformer) type_name_is_indexable(name_id u32) bool {
 	clean := t.normalize_type_alias(name_id)
-	if clean == 0 {
+	if clean == 0 || clean == flat.source_type_voidptr {
 		return false
 	}
 	if flat.source_type_shape(clean).has(.pointer) {
-		return true
+		return flat.source_type_syntax(clean).pointer_base() != flat.source_type_void
 	}
 	return clean == flat.source_type_string || flat.source_type_shape(clean).has(.array_type) || flat.source_type_shape(clean).has(.map_type)
 		|| t.is_fixed_array_type(clean)
@@ -1836,8 +1836,11 @@ fn (t &Transformer) type_name_is_indexable(name_id u32) bool {
 
 fn transform_type_is_indexable(typ types.Type) bool {
 	match typ {
-		types.Array, types.ArrayFixed, types.Map, types.String, types.Pointer {
+		types.Array, types.ArrayFixed, types.Map, types.String {
 			return true
+		}
+		types.Pointer {
+			return types.unalias_type(typ.base_type) !is types.Void
 		}
 		types.Alias {
 			return transform_type_is_indexable(typ.base_type)
@@ -2995,6 +2998,14 @@ fn (mut t Transformer) transform_params_struct_call_arg(node flat.Node, field_st
 }
 
 fn (mut t Transformer) transform_struct_call_arg(node flat.Node, field_start int, param_type_id u32) ?flat.NodeId {
+	normalized_type := t.normalize_type_alias_chain(transform_trimmed_type_id(param_type_id))
+	if flat.source_type_shape(normalized_type).has(.option_type) {
+		// Pack the fields as the payload struct before wrapping it in an option.
+		// A raw field_init node has no value expression that C generation can emit.
+		payload_type := flat.source_type_syntax(normalized_type).raw_base()
+		payload := t.transform_struct_call_arg(node, field_start, payload_type) or { return none }
+		return t.make_optional_some(payload, normalized_type)
+	}
 	struct_type_source_id := t.struct_arg_type_name(param_type_id) or {
 		return none
 	}
@@ -11895,7 +11906,10 @@ fn (mut t Transformer) try_lower_flag_enum_stmt(call_id flat.NodeId) ?flat.NodeI
 		return none
 	}
 	base_type_source_id := t.node_type(base_id)
-
+	// A pointer receiver, like `ptr := &p`, is left to the C generation, which assigns through it.
+	if flat.source_type_shape(base_type_source_id).has(.pointer) {
+		return none
+	}
 	if !t.is_flag_enum_type(base_type_source_id) {
 		return none
 	}
@@ -11978,7 +11992,8 @@ fn (mut t Transformer) try_lower_flag_enum_call(call_id flat.NodeId, node flat.N
 	if base_type == 0 {
 		base_type = t.lvalue_type(base_id)
 	}
-	if !t.is_flag_enum_type(base_type) {
+	// A pointer receiver is left to the C generation, which reads through it.
+	if flat.source_type_shape(base_type).has(.pointer) || !t.is_flag_enum_type(base_type) {
 		return none
 	}
 	base := t.stable_expr_for_reuse(base_id)

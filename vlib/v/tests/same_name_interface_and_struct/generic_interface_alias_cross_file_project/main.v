@@ -1,6 +1,6 @@
 module main
 
-import encoding.csv
+import fixtures.csv
 import genstream as gs
 import lib
 

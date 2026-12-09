@@ -494,9 +494,19 @@ fn source_type_shard_unlock(shard int) {
 }
 
 @[inline]
+fn source_type_chunk_load(slot &voidptr) voidptr {
+	// Writers publish chunk pointers with compare-and-exchange.
+	$if x32 {
+		return voidptr(C.atomic_load_u32(voidptr(slot)))
+	} $else {
+		return voidptr(C.atomic_load_u64(voidptr(slot)))
+	}
+}
+
+@[inline]
 fn source_type_entry(table &SourceTypeTable, id u32) &SourceTypeEntry {
 	idx := id - 1
-	chunk := payload_ptr_get(voidptr(table), uint(idx >> source_type_chunk_bits))
+	chunk := source_type_chunk_load(unsafe { &table.chunks[idx >> source_type_chunk_bits] })
 	// Published IDs address immutable entries in nonmoving chunks.
 	return unsafe { &SourceTypeEntry(chunk) + (idx & (source_type_chunk_size - 1)) }
 }
@@ -803,17 +813,10 @@ fn source_type_chunk_for(table &SourceTypeTable, chunk_idx u32) voidptr {
 	if chunk_idx >= source_type_chunk_count {
 		panic('too many source type spellings')
 	}
-	slot := unsafe { &voidptr(&table.chunks[chunk_idx]) }
-	$if x32 {
-		existing := voidptr(C.atomic_load_u32(voidptr(slot)))
-		if !isnil(existing) {
-			return existing
-		}
-	} $else {
-		existing := voidptr(C.atomic_load_u64(voidptr(slot)))
-		if !isnil(existing) {
-			return existing
-		}
+	slot := unsafe { &table.chunks[chunk_idx] }
+	existing := source_type_chunk_load(slot)
+	if !isnil(existing) {
+		return existing
 	}
 	chunk := node_payload_alloc_zeroed(source_type_chunk_size * sizeof(SourceTypeEntry))
 	if isnil(chunk) {

@@ -1,4 +1,4 @@
-import json2
+import v.tests.testdata.option_inputs { Null, Value }
 
 pub struct PartialEmoji {
 pub:
@@ -7,13 +7,14 @@ pub:
 	animated bool
 }
 
-pub fn PartialEmoji.parse(j json2.Any) !PartialEmoji {
+// parse builds an emoji from fixture values.
+pub fn PartialEmoji.parse(j Value) !PartialEmoji {
 	match j {
-		map[string]json2.Any {
+		map[string]Value {
 			return PartialEmoji{
 				id:       if s := j['id'] {
-					if s !is json2.Null {
-						?int(s.int())
+					if s !is Null {
+						?int(s as int)
 					} else {
 						none
 					}
@@ -52,11 +53,12 @@ pub:
 	disabled  ?bool
 }
 
-pub fn Button.parse(j json2.Any) !Button {
+// parse builds a button from fixture values.
+pub fn Button.parse(j Value) !Button {
 	match j {
-		map[string]json2.Any {
+		map[string]Value {
 			return Button{
-				style:     unsafe { ButtonStyle(j['style']!.int()) }
+				style:     unsafe { ButtonStyle(j['style']! as int) }
 				label:     if s := j['label'] {
 					?string(s as string)
 				} else {
@@ -93,7 +95,7 @@ pub fn Button.parse(j json2.Any) !Button {
 
 fn test_main() {
 	assert Button.parse({
-		'style': json2.Any(2)
+		'style': Value(2)
 	}) or { panic('That case should not return error: ${err}') } == Button{
 		style: .secondary
 	}

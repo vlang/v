@@ -14,7 +14,7 @@ fn compile_variant_review(input string, binary string, check_only bool) os.Resul
 			args << '-glibc'
 		}
 	}
-	args << if check_only { ['-check', input] } else { ['-o', binary, input] }
+	args << if check_only { ['-no-builtin', '-check', input] } else { ['-o', binary, input] }
 	return os.exec(args)
 }
 
@@ -161,7 +161,7 @@ fn main() {
 			message: 'type `Record` has no field named `missing`'
 		},
 		VariantReturnRejection{
-			source:  option_guard_source.replace('return payload\n', 'return payload.len ${rejected_return_marker}\n')
+			source:  option_guard_source.replace('println(variant.typ)', '_ = variant.typ').replace('return payload\n', 'return payload.len ${rejected_return_marker}\n')
 			message: '`int` has no property `len`'
 		},
 	]
@@ -382,7 +382,7 @@ fn extract(value Choice) int {
 			$if variant.typ is Named {
 				match value {
 					Record {
-						println(variant.typ)
+						_ = variant.typ
 						return value.x
 					}
 					else {}
@@ -530,7 +530,7 @@ fn main() {
 		source:  source.replace_once('return value\n', 'return value.len ${rejected_return_marker}\n')
 		message: '`int` has no property `len`'
 	}
-	scoped := source.all_before('fn main()').replace('fn extract(value Choice) int', 'fn extract(value Choice, enabled bool) int').replace('if value == none { return 0 }', 'if enabled {\n\t\t\t\t\tif value == none { return 0 }\n\t\t\t\t\tprintln(variant.typ)\n\t\t\t\t}') + 'fn main() { _ = extract(Choice(?int(none)), false) }'
+	scoped := source.all_before('fn main()').replace('fn extract(value Choice) int', 'fn extract(value Choice, enabled bool) int').replace('if value == none { return 0 }', 'if enabled {\n\t\t\t\t\tif value == none { return 0 }\n\t\t\t\t\t_ = variant.typ\n\t\t\t\t}') + 'fn main() { _ = extract(Choice(?int(none)), false) }'
 	rejections << VariantReturnRejection{
 		source:  scoped.replace_once('return value\n',
 			'return value ${rejected_return_marker}\n')

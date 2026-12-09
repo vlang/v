@@ -1,10 +1,9 @@
-import crypto.pem
+import v.tests.testdata.reflected_enum
 
 fn test_comptime_for_values_of_module_qualified_enum() {
 	mut names := []string{}
-	$for header in pem.Header.values {
-		names << header.name
+	$for value in reflected_enum.Mode.values {
+		names << value.name
 	}
-	assert 'proctype' in names
-	assert 'crl' in names
+	assert names == ['idle', 'reading', 'writing']
 }

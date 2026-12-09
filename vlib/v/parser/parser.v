@@ -855,6 +855,9 @@ fn (mut p Parser) track_script_mode(id flat.NodeId, fallback_start int, fallback
 		return
 	}
 	node := p.a.node(id)
+	if node.kind == .expr_stmt && node.value == '__v3_comptime_statement' {
+		return
+	}
 	if node.kind == .block {
 		for i in 0 .. node.children_count {
 			child_id := p.a.child(node, i)
@@ -1606,6 +1609,15 @@ fn (mut p Parser) top_level_stmt() flat.NodeId {
 			return p.parse_decl_after_attrs()
 		}
 		.dollar {
+			if p.peek() == .name && p.peek_lit == 'comptime' {
+				expr := p.parse_comptime_expr()
+				return p.add_node_from(flat.Node{
+					kind:           .expr_stmt
+					value:          '__v3_comptime_statement'
+					children_start: p.add_child(expr)
+					children_count: 1
+				}, expr)
+			}
 			if p.peek() == .name && p.peek_lit == 'dbg' {
 				return p.debugger_stmt()
 			}
@@ -4642,7 +4654,9 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			piece_end := p.tok_end
 			is_name_piece := p.tok == .name || p.tok == .key_pub
 			piece_name := attr_unquote(p.lit).all_before(':').trim_space()
+			// Only a resolved schema can opt in to repeated uses.
 			if !p.prefs.is_fmt && piece_name.len > 0
+				&& !(is_name_piece && flat.attribute_schema_name_candidate(piece_name))
 				&& (attrs.any(it.all_before(':').trim_space() == piece_name)
 					|| (check_pending_decl_attrs
 						&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == piece_name))) {
@@ -4656,14 +4670,19 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			// (vlang/rfcs#35). Only a name followed by `.` and another name
 			// merges; every other token sequence keeps the legacy pieces.
 			if is_name_piece && p.tok == .dot && (p.peek() == .name || p.peek() == .key_pub) {
+				qualifier := piece
 				p.next()
 				piece += '.' + p.lit
 				p.next()
 				if !p.prefs.is_fmt {
 					merged_name := piece.trim_space()
-					if attrs.any(it.all_before(':').trim_space() == merged_name)
-						|| (check_pending_decl_attrs
-							&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == merged_name)) {
+					can_resolve_schema := flat.attribute_schema_name_candidate(merged_name)
+						&& (qualifier == p.cur_module || qualifier in p.imported_module_names
+							|| (qualifier == 'main' && p.cur_module.len == 0))
+					if !can_resolve_schema
+						&& (attrs.any(it.all_before(':').trim_space() == merged_name)
+							|| (check_pending_decl_attrs
+								&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == merged_name))) {
 						p.record_diagnostic_span('duplicate attribute `${merged_name}`',
 							piece_start, p.prev_tok_end)
 					}
@@ -4671,6 +4690,13 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			}
 			if p.tok == .lpar {
 				attr_name := piece
+				track_call := is_name_piece && (flat.attribute_schema_name_candidate(attr_name)
+					|| attr_name == 'repeatable')
+				// The formatter emits field and enum value pieces directly. Keep a schema call
+				// together so that its arguments still belong to it when the output is parsed.
+				preserve_call := track_call && p.prefs.is_fmt && !check_pending_decl_attrs
+					&& !single_group
+				mut call_args := []string{}
 				call_attrs_start := attrs.len
 				mut has_base_arg := false
 				mut base_attr := attr_name
@@ -4695,6 +4721,10 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 						arg = '.' + p.lit
 					}
 					p.next()
+					if preserve_call {
+						call_args << if arg_name == '' { arg } else { '${arg_name}: ${arg}' }
+						continue
+					}
 					if attr_name == 'deprecated' && arg_name == 'msg' {
 						if has_base_arg && !p.prefs.is_fmt {
 							p.record_diagnostic_span('duplicate `msg` argument for `@[deprecated(...)]` attribute',
@@ -4717,8 +4747,22 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 					}
 				}
 				p.check(.rpar)
+				if preserve_call {
+					attrs << '${attr_name}(${call_args.join(', ')})'
+					kinds << piece_kind
+					continue
+				}
 				attrs.insert(call_attrs_start, base_attr)
-				kinds.insert(call_attrs_start, base_kind)
+				if track_call {
+					for i in call_attrs_start .. kinds.len {
+						kinds[i] |= flat.attribute_kind_call_arg
+					}
+				}
+				kinds.insert(call_attrs_start, if track_call {
+					base_kind | flat.attribute_kind_call
+				} else {
+					base_kind
+				})
 				continue
 			}
 			mut kind := piece_kind
@@ -8318,6 +8362,39 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	}
 	if p.prefs.is_fmt && p.formatter_comptime_call_starts() {
 		return p.parse_formatter_comptime_call(dollar_pos)
+	}
+	if p.tok == .name && p.lit == 'comptime' {
+		if !p.prefs.is_meta {
+			p.record_diagnostic('`$comptime` requires `-meta`', dollar_pos)
+		}
+		p.next()
+		if p.tok != .lpar {
+			p.record_diagnostic('expected `(` after `$comptime`', p.tok_pos)
+			return flat.empty_node
+		}
+		p.next()
+		if p.tok == .rpar {
+			p.record_diagnostic('`$comptime` requires one expression', p.tok_pos)
+			p.next()
+			return flat.empty_node
+		}
+		value := p.expr(.lowest)
+		if p.tok == .comma {
+			p.record_diagnostic('`$comptime` accepts exactly one expression', p.tok_pos)
+			for p.tok !in [.rpar, .eof] {
+				p.next()
+			}
+		} else if p.tok != .rpar {
+			p.record_diagnostic('expected `)` after compile-time expression', p.tok_pos)
+		}
+		p.check(.rpar)
+		return p.add_node(flat.Node{
+			kind:           .paren
+			value:          '__v3_comptime'
+			children_start: p.add_child(value)
+			children_count: 1
+			pos:            p.span_to(dollar_pos)
+		})
 	}
 	if p.tok == .key_if || (p.tok == .name && p.lit == 'if') {
 		return p.parse_comptime_if_expr_after_if(dollar_pos)

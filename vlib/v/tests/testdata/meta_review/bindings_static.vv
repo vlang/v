@@ -1,0 +1,40 @@
+module main
+
+const it = 100
+const selected_value = 'module constant'
+
+struct Methods {}
+
+fn (m Methods) any(condition bool) bool {
+	return condition
+}
+
+fn (m Methods) all(condition bool) bool {
+	return condition
+}
+
+fn (m Methods) count(condition bool) int {
+	return if condition { 1 } else { 0 }
+}
+
+fn main() {
+	methods := Methods{}
+	assert methods.any($comptime(it) == 100)
+	assert methods.all($comptime(it) == 100)
+	assert methods.count($comptime(it) == 100) == 1
+	values := [u16(1), 2]
+	assert values.any($comptime(int(sizeof(it))) == int(sizeof(u16)))
+	assert values.all($comptime(int(sizeof(it))) == int(sizeof(u16)))
+	assert values.count($comptime(int(sizeof(it))) == int(sizeof(u16))) == 2
+	fixed := [u32(1), 2]!
+	assert fixed.any($comptime(int(sizeof(it))) == int(sizeof(u32)))
+	ch := chan u16{cap: 1}
+	ch <- u16(7)
+	select {
+		selected_value := <-ch {
+			assert $comptime(int(sizeof(selected_value))) == int(sizeof(u16))
+			assert selected_value == 7
+		}
+	}
+	println('static meta bindings ok')
+}

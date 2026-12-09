@@ -4883,7 +4883,8 @@ fn (mut tc TypeChecker) call_callee_indexes_container(callee &flat.Node) bool {
 		return false
 	}
 	base_type := unalias_type(tc.resolve_type(base_id))
-	return base_type is Pointer || base_type is Array || base_type is ArrayFixed || base_type is Map
+	return (base_type is Pointer && unalias_type(base_type.base_type) !is Void)
+		|| base_type is Array || base_type is ArrayFixed || base_type is Map
 }
 
 // check_call validates check call state for types.
@@ -9792,7 +9793,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			params_known: false
 		}
 	}
-	if info := tc.resolve_generic_call_info(id, fn_node) {
+	if info := tc.resolve_generic_call_info(id, fn_node, false) {
 		return info
 	}
 	if fn_node.kind == .selector && fn_node.children_count > 0 {
@@ -10804,43 +10805,15 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				return tc.call_info(mname, true)
 			}
 		}
+		// An alias of a flag enum has the built-in methods of the enum, like `has`. They are on
+		// the enum or one pointer to it, which the C generation reads and writes through.
+		if (clean is Enum || clean is Alias)
+			&& !(base_type is Pointer && base_type.base_type is Pointer) {
+			if info := flag_enum_method_call_info(clean, base_type, fn_node.value) {
+				return info
+			}
+		}
 		if clean is Enum {
-			if clean.is_flag && fn_node.value in ['has', 'all'] {
-				return CallInfo{
-					name:         ''
-					params:       tarr2(base_type, base_type)
-					return_type:  builtin_bool_type
-					has_receiver: true
-					params_known: true
-				}
-			}
-			if clean.is_flag && fn_node.value in ['set', 'clear', 'toggle'] {
-				return CallInfo{
-					name:         ''
-					params:       tarr2(base_type, base_type)
-					return_type:  builtin_void_type
-					has_receiver: true
-					params_known: true
-				}
-			}
-			if clean.is_flag && fn_node.value in ['set_all', 'clear_all'] {
-				return CallInfo{
-					name:         ''
-					params:       tarr1(base_type)
-					return_type:  builtin_void_type
-					has_receiver: true
-					params_known: true
-				}
-			}
-			if clean.is_flag && fn_node.value == 'is_empty' {
-				return CallInfo{
-					name:         ''
-					params:       tarr1(base_type)
-					return_type:  builtin_bool_type
-					has_receiver: true
-					params_known: true
-				}
-			}
 			if fn_node.value == 'str' {
 				return CallInfo{
 					name:         '${clean.name()}.str'
@@ -11394,14 +11367,14 @@ fn is_byte_type(typ &Type) bool {
 	return typ is Primitive && typ.props.has(.integer) && typ.props.has(.unsigned) && typ.size == 8
 }
 
-fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.Node) ?CallInfo {
+fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.Node, method_value bool) ?CallInfo {
 	if fn_node.kind != .index || fn_node.children_count < 2 || fn_node.value == 'range' {
 		return none
 	}
 	// `name[i]()` indexes a local array or map of functions when `name` is one, even
 	// if a generic function of the same name is in scope: the local shadows it, as
 	// it does for a plain `name()` call.
-	if tc.call_callee_index_is_value(fn_node) {
+	if tc.call_callee_index_is_value(fn_node, method_value) {
 		return none
 	}
 	base_id := tc.a.child(&fn_node, 0)
@@ -12591,7 +12564,8 @@ fn (tc &TypeChecker) flag_enum_mutating_receiver_method(fn_node flat.Node, recv_
 		|| fn_node.value !in ['set', 'clear', 'toggle', 'set_all', 'clear_all'] {
 		return none
 	}
-	clean := unwrap_pointer(recv_type)
+	// An alias of a flag enum has the same mutators, so it needs a mutable receiver too.
+	clean := unalias_type(unwrap_pointer(recv_type))
 	if clean is Enum && (clean.is_flag || clean.source_type_id() in tc.flag_enums) {
 		return fn_node.value
 	}
@@ -14618,8 +14592,10 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 	}
 	mut gotos := []flat.NodeId{}
 	mut labels := map[string][]flat.NodeId{}
-	for i in 0 .. fn_node.children_count {
-		tc.collect_visible_binding_gotos_and_labels(tc.a.child(&fn_node, i), mut gotos, mut labels)
+	if !potential {
+		for i in 0 .. fn_node.children_count {
+			tc.collect_visible_binding_gotos_and_labels(tc.a.child(&fn_node, i), mut gotos, mut labels)
+		}
 	}
 	target_scope := visible_binding_scope_at_offset(use_scope[0], use_pos.offset, root_scope, scope_parents, decl_offsets)
 	mut stack := []flat.NodeId{}
@@ -14652,13 +14628,16 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 		if current_node.kind in [.decl_assign, .assign] {
 			for i := 0; i + 1 < int(current_node.children_count); i += 2 {
 				lhs := tc.a.child_node(current_node, i)
+				if lhs.kind != .ident || lhs.value != name || lhs.pos.id != use_pos.id
+					|| lhs.pos.offset >= use_pos.offset {
+					continue
+				}
 				binding_scope := if current_node.kind == .decl_assign {
 					current_scope
 				} else {
 					visible_binding_scope_at_offset(current_scope, lhs.pos.offset, root_scope, scope_parents, decl_offsets)
 				}
-				if lhs.kind == .ident && lhs.value == name && binding_scope == target_scope
-					&& lhs.pos.id == use_pos.id && lhs.pos.offset < use_pos.offset {
+				if binding_scope == target_scope {
 					rhs_id := tc.a.child(current_node, i + 1)
 					if potential {
 						if rhs_id !in potential_ids { potential_ids << rhs_id }
@@ -14673,9 +14652,10 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 				}
 			}
 		}
-		call_binding_scope := visible_binding_scope_at_offset(current_scope, current_node.pos.offset, root_scope, scope_parents, decl_offsets)
-		if current_node.kind == .call && call_binding_scope == target_scope
-			&& current_node.pos.id == use_pos.id && current_node.pos.offset < use_pos.offset {
+		if current_node.kind == .call && current_node.pos.id == use_pos.id
+			&& current_node.pos.offset < use_pos.offset
+			&& visible_binding_scope_at_offset(current_scope, current_node.pos.offset, root_scope,
+				scope_parents, decl_offsets) == target_scope {
 			call_sources := tc.callback_binding_call_sources(current_id, name, potential)
 			if call_sources.len > 0 {
 				if potential {
@@ -20390,7 +20370,7 @@ fn (tc &TypeChecker) call_has_explicit_generic_args(node flat.Node) bool {
 		return false
 	}
 	fn_node := tc.a.child_node(&node, 0)
-	return fn_node.kind == .index && !tc.call_callee_index_is_value(fn_node)
+	return fn_node.kind == .index && !tc.call_callee_index_is_value(fn_node, false)
 		&& tc.generic_call_type_arg_names(fn_node).len > 0
 }
 
@@ -20400,16 +20380,19 @@ fn (tc &TypeChecker) call_has_explicit_generic_type_args(node flat.Node) bool {
 	}
 	fn_node := tc.a.child_node(&node, 0)
 	return fn_node.kind == .index && fn_node.value != 'range'
-		&& !tc.call_callee_index_is_value(fn_node)
+		&& !tc.call_callee_index_is_value(fn_node, false)
 		&& tc.generic_call_type_arg_names(fn_node).len > 0
 }
 
-fn (tc &TypeChecker) call_callee_index_is_value(index flat.Node) bool {
+fn (tc &TypeChecker) call_callee_index_is_value(index flat.Node, method_value bool) bool {
 	if index.kind != .index || index.children_count == 0 || index.value == 'range' {
 		return false
 	}
 	base_type := unalias_type(tc.resolve_type(tc.a.child(&index, 0)))
-	return base_type is Pointer || base_type is Array || base_type is ArrayFixed || base_type is Map || base_type is String
+	// A void pointer field has no callable element. Its name can also name a
+	// generic method, as in window.state[App]().
+	return (base_type is Pointer && (method_value || unalias_type(base_type.base_type) !is Void))
+		|| base_type is Array || base_type is ArrayFixed || base_type is Map || base_type is String
 }
 
 fn generic_variadic_elem_param_text(param_id u32) u32 {
@@ -24464,6 +24447,58 @@ fn (tc &TypeChecker) type_expr_name(id flat.NodeId) u32 {
 		}
 		else {
 			return u32(0)
+		}
+	}
+}
+
+// flag_enum_method_call_info returns the call of the built-in method `method` of a flag enum,
+// like `has` or `set`, on a receiver of type `base_type`, whose type without pointers is
+// `receiver`: the flag enum or an alias of it. The flags are values of `receiver`, also for a
+// pointer receiver.
+fn flag_enum_method_call_info(receiver Type, base_type Type, method string) ?CallInfo {
+	flag_enum := unalias_type(receiver)
+	if flag_enum !is Enum || !(flag_enum as Enum).is_flag {
+		return none
+	}
+	return match method {
+		'has', 'all' {
+			CallInfo{
+				name:         ''
+				params:       tarr2(base_type, receiver)
+				return_type:  builtin_bool_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		'set', 'clear', 'toggle' {
+			CallInfo{
+				name:         ''
+				params:       tarr2(base_type, receiver)
+				return_type:  builtin_void_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		'set_all', 'clear_all' {
+			CallInfo{
+				name:         ''
+				params:       tarr1(base_type)
+				return_type:  builtin_void_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		'is_empty' {
+			CallInfo{
+				name:         ''
+				params:       tarr1(base_type)
+				return_type:  builtin_bool_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		else {
+			none
 		}
 	}
 }

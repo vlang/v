@@ -120,16 +120,16 @@ fn test_hkdf() {
 		master := decode(tt.master)
 		salt := decode(tt.salt)
 		prk_expected := decode(tt.prk)
-		info := decode(tt.info)
+		info := decode(tt.info).bytestr()
 		out_expected := decode(tt.out)
 
 		prk := extract(tt.new_hash, master, salt)!
 		assert prk == prk_expected, 'test ${i}: incorrect PRK: have ${prk}, need ${prk_expected}'
 
-		derived_key := key(tt.new_hash, master, salt, info.bytestr(), out_expected.len)!
+		derived_key := key(tt.new_hash, master, salt, info, out_expected.len)!
 		assert derived_key == out_expected, 'test ${i}: incorrect output: have ${derived_key}, need ${out_expected}'
 
-		expanded := expand(tt.new_hash, prk, info.bytestr(), out_expected.len)!
+		expanded := expand(tt.new_hash, prk, info, out_expected.len)!
 		assert expanded == out_expected, 'test ${i}: incorrect output from expand: have ${expanded}, need ${out_expected}'
 	}
 }

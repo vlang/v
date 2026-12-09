@@ -82,6 +82,12 @@ fn tsession(vargs string, tool_cmd string, tool_args string, flist []string, sli
 	return test_session
 }
 
+// filter_cleancode_exceptions compares absolute paths for files with matching basenames.
+fn filter_cleancode_exceptions(files []string, exceptions []string) []string {
+	excluded_names := exceptions.map(os.file_name)
+	return files.filter(os.file_name(it) !in excluded_names || os.abs_path(it) !in exceptions)
+}
+
 fn v_test_vetting(vargs string) ! {
 	// CI can run the two large sessions in separate processes to bound GC lifetime.
 	stage := os.getenv('VTEST_CLEANCODE_STAGE')
@@ -95,8 +101,8 @@ fn v_test_vetting(vargs string) ! {
 			vet_known_exceptions << vet_known_failing_windows
 		}
 		vet_known_exceptions = vet_known_exceptions.map(os.abs_path(os.join_path(vroot, it)))
-		expanded_vet_list :=
-			(util.find_all_v_files(vet_folders)!).filter(os.abs_path(it) !in vet_known_exceptions)
+		expanded_vet_list := filter_cleancode_exceptions(util.find_all_v_files(vet_folders)!,
+			vet_known_exceptions)
 		vet_session := tsession(vargs, '${os.quoted_path(vexe)} vet', 'vet', expanded_vet_list, vet_known_exceptions)
 
 		vet_failures = vet_session.benchmark.nfail
@@ -111,7 +117,7 @@ fn v_test_vetting(vargs string) ! {
 		vfmt_list := util.find_all_v_files(vfmt_verify_list) or { return }
 		exceptions :=
 			(util.find_all_v_files(vfmt_known_failing_exceptions) or { return }).map(os.abs_path)
-		filtered_vfmt_list := vfmt_list.filter(os.abs_path(it) !in exceptions)
+		filtered_vfmt_list := filter_cleancode_exceptions(vfmt_list, exceptions)
 		verify_session := tsession(vargs, fmt_cmd, fmt_args, filtered_vfmt_list, exceptions)
 
 		fmt_failures = verify_session.benchmark.nfail

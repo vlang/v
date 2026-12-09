@@ -6,11 +6,8 @@ $if windows {
 
 fn test_checker_fixture_rejects_forwarded_mut_value_for_pointer_storage() {
 	fixture := 'vlib/v/checker/tests/modules/comptime_forwarded_mut_pointer_storage'
-	root := os.join_path(os.vtmp_dir(), 'fixture_pointer_storage_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	mut args := ['-no-retry-compilation', '-nocolor', '-nocache', '-checker-fixture', '-b', 'c',
-		'-prod']
+	mut args := ['-no-retry-compilation', '-nocolor', '-nocache', '-no-builtin', '-check',
+		'-checker-fixture', '-b', 'c', '-prod']
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
@@ -19,7 +16,7 @@ fn test_checker_fixture_rejects_forwarded_mut_value_for_pointer_storage() {
 			args << '-glibc'
 		}
 	}
-	args << ['-o', os.join_path(root, 'invalid'), fixture]
+	args << fixture
 	mut process := os.new_process(@VEXE)
 	process.set_work_folder(@VEXEROOT)
 	process.set_args(args)
