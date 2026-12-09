@@ -16108,6 +16108,13 @@ pub fn run(args []string) {
 		if !isnil(markused_decls) {
 			markused_decls.release()
 		}
+		if meta_monomorphized {
+			// The meta check lowered an instance for every generic call of the
+			// program, reachable or not, and C generation emits each instance. An
+			// implicit slice copy in one calls this builtin, which no call that
+			// markused follows names.
+			used_fns['array.clone_static_to_depth'] = true
+		}
 		if skip_library_bodies && verbose {
 			eprintln('  [ttime] mu library bodies   ${pre_tc.skipped_library_bodies()} left unchecked, ${pre_tc.library_bodies_checked_late()} checked late (worker threads: ${a.worker_count()})')
 		}
