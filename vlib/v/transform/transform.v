@@ -21596,18 +21596,37 @@ fn (mut t Transformer) try_expand_multi_return_decl(node flat.Node) ?[]flat.Node
 		new_rhs := t.transform_expr(rhs_id)
 		t.drain_pending(mut result)
 		result << t.make_decl_assign_typed(tmp_name, new_rhs, t.multi_return_type_name(rhs_types))
+		mut fields := []flat.NodeId{cap: rhs_types.len}
+		for j, field_type in rhs_types {
+			field_type_id := field_type.source_type_id()
+			mut field := t.make_selector(t.make_ident(tmp_name), 'arg${j}', field_type_id)
+			if t.tc.ownership_multi_return_slot_needs_clone(rhs_id, j) {
+				cloned := t.make_compiler_default_borrowed_clone_value(field, field_type_id, true)
+				t.drain_pending(mut result)
+				name := t.new_temp('multi_copy')
+				result << t.make_decl_assign_typed(name, cloned, field_type_id)
+				field = t.make_ident(name)
+				t.set_node_typ(int(field), field_type_id)
+			}
+			fields << field
+		}
 		for j, field_type in rhs_types {
 			if j >= lhs_ids.len {
 				continue
 			}
 			lhs_id := lhs_ids[j]
 			lhs := t.a.nodes[int(lhs_id)]
-			if lhs.kind != .ident || lhs.value_text() == '_' {
+			if lhs.kind != .ident {
 				continue
 			}
-			field_name := 'arg${j}'
 			field_type_id := field_type.source_type_id()
-			field := t.make_selector(t.make_ident(tmp_name), field_name, field_type_id)
+			field := fields[j]
+			if lhs.kind == .ident && lhs.value_text() == '_' {
+				if t.tc.ownership_multi_return_slot_is_owned(rhs_id, j) {
+					t.append_owned_lvalue_drop_before_assign(field, field_type_id, mut result)
+				}
+				continue
+			}
 			result << t.make_guard_value_decls(lhs.value_text(), field, field_type_id)
 		}
 		return result
@@ -21648,12 +21667,19 @@ fn (mut t Transformer) try_expand_multi_return_assign(node flat.Node) ?[]flat.No
 			}
 			lhs_id := lhs_ids[j]
 			lhs := t.a.nodes[int(lhs_id)]
-			if lhs.kind == .ident && lhs.value_text() == '_' {
-				continue
-			}
 			field_name := 'arg${j}'
 			field_type_id := field_type.source_type_id()
-			field := t.make_selector(t.make_ident(tmp_name), field_name, field_type_id)
+			mut field := t.make_selector(t.make_ident(tmp_name), field_name, field_type_id)
+			if t.tc.ownership_multi_return_slot_needs_clone(rhs_id, j) {
+				field = t.make_compiler_default_borrowed_clone_value(field, field_type_id, true)
+				t.drain_pending(mut result)
+			}
+			if lhs.kind == .ident && lhs.value_text() == '_' {
+				if t.tc.ownership_multi_return_slot_is_owned(rhs_id, j) {
+					t.append_owned_lvalue_drop_before_assign(field, field_type_id, mut result)
+				}
+				continue
+			}
 			mut lvalue := t.transform_lvalue(lhs_id)
 			t.drain_pending(mut result)
 			if !t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
