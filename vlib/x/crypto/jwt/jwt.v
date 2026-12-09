@@ -398,12 +398,18 @@ fn C.mbedtls_pk_parse_public_key(ctx &C.mbedtls_pk_context, key &u8, keylen uint
 // to bind verification to an RSA key (RFC 7518 §3.3).
 fn C.mbedtls_pk_get_type(ctx &C.mbedtls_pk_context) i32
 
+// mbedtls_pk_get_bitlen is not exposed by net.mbedtls; RS256 checks the RSA
+// modulus size with it (RFC 7518 §3.3).
+fn C.mbedtls_pk_get_bitlen(ctx &C.mbedtls_pk_context) usize
+
 // Named mbedTLS selectors for RS256 (PKCS#1 v1.5 with SHA-256 over an RSA
 // key, RFC 7518 §3.3). Values confirmed against the vendored headers, not
 // assumed: MBEDTLS_MD_SHA256 in thirdparty/mbedtls/include/mbedtls/md.h and
 // MBEDTLS_PK_RSA (first real entry after MBEDTLS_PK_NONE) in pk.h.
 const mbedtls_md_sha256 = i32(0x09)
 const mbedtls_pk_rsa = i32(0x01)
+// RS256 requires an RSA modulus of at least 2048 bits (RFC 7518 §3.3).
+const rs256_min_rsa_bits = 2048
 
 // decode_object also rejects duplicate top-level members, including escaped spellings of a key.
 fn decode_object(source string, label string) !map[string]json2.Any {
@@ -477,6 +483,9 @@ fn rsa_sign_pkcs1v15_sha256(key []u8, data []u8) ![]u8 {
 	if parse_ret != 0 {
 		return error('mbedtls_pk_parse_key failed: ${parse_ret}')
 	}
+	if C.mbedtls_pk_get_bitlen(&pk) < usize(rs256_min_rsa_bits) {
+		return error('RS256 requires an RSA key of at least ${rs256_min_rsa_bits} bits')
+	}
 
 	hash := sha256.sum(data)
 	mut sig := []u8{len: 1024}
@@ -515,6 +524,9 @@ fn rsa_verify_pkcs1v15_sha256(key []u8, data []u8, sig []u8) !bool {
 	// happened to succeed. Reject anything that is not an RSA key.
 	if C.mbedtls_pk_get_type(&pk) != mbedtls_pk_rsa {
 		return error('RS256 requires an RSA public key')
+	}
+	if C.mbedtls_pk_get_bitlen(&pk) < usize(rs256_min_rsa_bits) {
+		return error('RS256 requires an RSA key of at least ${rs256_min_rsa_bits} bits')
 	}
 
 	hash := sha256.sum(data)
