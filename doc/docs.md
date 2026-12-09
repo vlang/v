@@ -8206,6 +8206,11 @@ v env -json
 one of them. For a bug report, use `v doctor` instead: it also shows compiler
 versions, git state and C toolchain details.
 
+If a C compilation fails only because header files are missing, V prints a dependency hint
+instead of uploading an automatic C compiler bug report. Install the development files that
+provide the named headers or correct your C compiler's include path. The build still fails;
+other C compilation errors continue through the usual diagnostic and reporting path.
+
 On Windows, V disables system loader dialogs for its child processes. A tool with a missing DLL
 can therefore fail without blocking commands such as `v doctor` on a popup. The tool's exit status
 is still reported normally; install or repair its dependencies to make it usable.
