@@ -466,6 +466,9 @@ mut:
 	compiler_jobs      int
 	session_lock       testsession.Lock
 	session_cleanup_mu &sync.Mutex = sync.new_mutex()
+	// The VTMP that the session replaced; it is restored when the session ends, so that a
+	// later session of the same process does not nest inside this one.
+	parent_vtmp_dir string
 	// Vet workers only read the paths and options recorded by tool_units before launch.
 	vet_batch_files map[string]VetBatchFile
 	// shared_v3_env holds the values that prepare_shared_v3 replaced.
@@ -801,7 +804,8 @@ pub fn new_test_session(_vargs string, will_compile bool) TestSession {
 	skip_files = skip_files.map(os.abs_path)
 	vargs := _vargs.replace('-progress', '')
 	hash := '${sync.thread_id().hex()}_${rand.ulid()}'
-	testsession.remove_stale(os.vtmp_dir())
+	parent_vtmp_dir := os.vtmp_dir()
+	testsession.remove_stale(parent_vtmp_dir)
 	new_vtmp_dir := setup_new_vtmp_folder(hash)
 	if term.can_show_color_on_stderr() {
 		os.setenv('VCOLORS', 'always', true)
@@ -823,6 +827,7 @@ pub fn new_test_session(_vargs string, will_compile bool) TestSession {
 		nocache:       os.getenv('VTEST_NOCACHE') == '1'
 		session_lock:  testsession.acquire(new_vtmp_dir, keep_session)
 	}
+	ts.parent_vtmp_dir = parent_vtmp_dir
 	ts.timeout_s = get_test_timeout_s()
 	ts.retry_timeouts = os.getenv(retry_timeout_env) == '1'
 	if keep_session {
@@ -1096,6 +1101,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 		os.rmdir_all(ts.vtmp_dir) or {}
 	}
 	ts.session_cleanup_mu.unlock()
+	ts.restore_parent_vtmp()
 	if ts.timeout_s > 0 {
 		// Keep cancellation owned until session cleanup is complete. After this call a
 		// later signal exits immediately and no longer needs a cleanup watcher.
@@ -1112,6 +1118,16 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 pub fn (mut ts TestSession) discard() {
 	ts.session_lock.release()
 	testsession.remove(ts.vtmp_dir)
+	ts.restore_parent_vtmp()
+}
+
+// restore_parent_vtmp resets VTMP to the folder that was current before the session. Without
+// it, consecutive sessions of one process nest ever deeper, until the path exceeds the
+// Windows limit for folders.
+fn (ts &TestSession) restore_parent_vtmp() {
+	if ts.parent_vtmp_dir != '' && os.getenv('VTMP') == ts.vtmp_dir {
+		os.setenv('VTMP', ts.parent_vtmp_dir, true)
+	}
 }
 
 fn (ts &TestSession) remove_session_binaries() {

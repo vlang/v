@@ -536,6 +536,7 @@ fn test_fmt_list_batch_fails_only_the_file_that_cannot_be_formatted() ! {
 		os.write_file(path, source)!
 		paths << path
 	}
+	outer_vtmp := os.vtmp_dir()
 	// Exercise both policies explicitly, independent of the outer CI session.
 	for stop_early in [false, true] {
 		mut ts := new_test_session('-silent fmt -inprocess -l', false)
@@ -543,7 +544,10 @@ fn test_fmt_list_batch_fails_only_the_file_that_cannot_be_formatted() ! {
 		ts.vexe = @VEXE
 		ts.files << paths
 		assert ts.tool_units(paths) == [paths.join('\n')]
+		assert os.dir(ts.vtmp_dir) == outer_vtmp
 		ts.test()
+		// Consecutive sessions are siblings; nesting them overflowed Windows' path limit.
+		assert os.getenv('VTMP') == outer_vtmp
 		expected_ok := if stop_early { 1 } else { 2 }
 		assert ts.benchmark.nok == expected_ok
 		assert ts.benchmark.nfail == 1
