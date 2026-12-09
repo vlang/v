@@ -13878,7 +13878,8 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 			if mut_optional_storage != 0 {
 				t.set_var_mut_optional_storage(child.value_text(), mut_optional_storage)
 			}
-			if !child.is_mut && flat.source_type_shape(t.comptime_normalize_type_alias_chain(typ)).has(.pointer) {
+			if !child.is_mut && !child.is_generic_value_param()
+				&& flat.source_type_shape(t.comptime_normalize_type_alias_chain(typ)).has(.pointer) {
 				t.mark_var_as_ref_param(child.value_text())
 			}
 			if t.is_fixed_array_type(typ) {

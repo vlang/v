@@ -12826,6 +12826,10 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		is_mut:         node.is_mut
 		flags:          flat.clone_node_flags(node, false)
 	}
+	if node.kind == .param && !node.is_mut && node.op != .amp
+		&& generic_param_id_is_named(node.typ, t.active_generic_params) {
+		cloned_node.flags |= flat.node_flag_generic_value_param
+	}
 	if cloned_call_args.len > 0 {
 		cloned_node.set_call_type_args(cloned_call_args)
 	}

@@ -152,6 +152,13 @@ hierarchy — the directory nesting supplies it.
 This is why a file named after a directory does not make a module: the
 directory does.
 
+## Generic pointer comparisons
+
+For a generic value parameter `value T`, substituting `T = &Struct` keeps the value
+comparison used by struct pointer locals. Two distinct pointers with equal struct
+contents compare equal. An explicit reference parameter `value &T` keeps its reference
+semantics. `generic_pointer_equality_test.v` checks both forms.
+
 ## Generic methods and pointer fields
 
 A generic method can share the name of a `voidptr` field on its receiver.
