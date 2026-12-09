@@ -42,6 +42,7 @@ carries no 2026-only fields, and vice versa.
 | `server/discover`                                                | ✅ 2026-07-28      |
 | Stateless operation (no handshake, per-request `_meta`)          | ✅ 2026-07-28      |
 | `subscriptions/listen`                                           | ✅ 2026-07-28      |
+| Skills extension (`skills/list`, `skills/get`, `resources/directory/read`) | ✅ 2026-07-28 |
 | Multi Round-Trip Requests (MRTR, `resultType: input_required`)   | ✅ 2026-07-28      |
 | `resultType` on every result                                     | ✅ 2026-07-28      |
 | CacheableResult `ttlMs` / `cacheScope`                           | ✅ 2026-07-28      |
@@ -256,6 +257,79 @@ resource_link := mcp.resource_link_content(mcp.Resource{
 
 Each helper returns a JSON string conforming to the spec's `ContentBlock`
 union (`type: "text" | "image" | "audio" | "resource" | "resource_link"`).
+
+## Skills extension
+
+The [MCP Skills extension][skills-ext] publishes agent skills - directories of
+files with a `SKILL.md` entry - alongside tools and resources, so a host can get
+the instructions for using a server from the server itself.
+
+[skills-ext]: https://skills.extensions.modelcontextprotocol.io/
+
+Turn it on with `enable_skills`, and add directory reads with
+`enable_directory_read`:
+
+```v oksyntax
+import mcp
+
+mut server := mcp.new_server(
+	name:                  'skills-demo'
+	version:               '0.1.0'
+	enable_skills:         true
+	enable_directory_read: true
+)
+```
+
+`add_skill_dir` serves one skill directory. It reads the `SKILL.md` YAML
+frontmatter, digests every file with SHA-256 and serves each as a
+`skill://<prefix>/<name>/<relative-path>` resource; the per-skill limits (512
+files, 16 MiB) are enforced:
+
+```v oksyntax
+import mcp
+
+mut server := mcp.new_server(name: 'skills-demo', version: '0.1.0', enable_skills: true)
+server.add_skill_dir('', 'vlib/v/skills/v-lang')!
+```
+
+`add_skill` registers an entry you built yourself, with a handler that serves its
+files:
+
+```v oksyntax
+import mcp
+
+mut server := mcp.new_server(name: 'skills-demo', version: '0.1.0', enable_skills: true)
+server.add_skill(mcp.Skill{
+	uri:         'skill://demo/SKILL.md'
+	frontmatter: '{"name":"demo","description":"A demo skill"}'
+	resources:   '"dynamic"'
+}, fn (_ mcp.Context, uri string) !mcp.ReadResourceResult {
+	return mcp.ReadResourceResult{
+		contents: [
+			mcp.ResourceContents{
+				uri:       uri
+				mime_type: 'text/markdown'
+				text:      '# Demo'
+			},
+		]
+	}
+})!
+```
+
+On the client, `list_skills`, `get_skill(uri)` and `read_resource_directory(uri)`
+call the extension methods, and `extension(name)` reports what a server declared:
+
+```v oksyntax
+import mcp
+
+fn read_skills(mut client mcp.Client) ! {
+	if declared := client.extension(mcp.skills_extension) {
+		println(declared)
+		skills := client.list_skills()!
+		println(skills.skills.len)
+	}
+}
+```
 
 ## 2026-07-28 stateless mode
 
