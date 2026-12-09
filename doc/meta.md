@@ -19,7 +19,7 @@ reuse the helper until its compiler sources or build configuration change.
 Use `$comptime(expression)` to require compile-time evaluation. Functions called from the
 expression need no special attribute.
 
-```v
+```v meta
 fn fibonacci(n int) int {
 	if n < 2 {
 		return n
@@ -98,7 +98,7 @@ promotion and narrowing at typed boundaries.
 
 This example computes a CRC32 table using fixed-width integer operations and nested loops:
 
-```v
+```v meta
 fn crc32_table(poly u32) [256]u32 {
 	mut table := [256]u32{}
 	for i in 0 .. 256 {
@@ -127,7 +127,7 @@ promise that every collection has a static, allocation-free runtime representati
 
 Computed integer constants can also determine fixed-array sizes and enum values:
 
-```v
+```v meta
 fn power_of_two(n int) int {
 	mut value := 1
 	for _ in 0 .. n {
