@@ -99,6 +99,10 @@ Use scalar signatures for a portable host API:
 | `f64` | `f64` | `Number` |
 | pointers, `isize`, `usize` | `i32` | byte offset in exported `memory` |
 
+Floating-point constants retain their declared precision in functions called from `main` and
+in exported functions. For example, `const step = f32(0.05)` remains an `f32` operand in
+`value * step`; it is not converted through an integer. This applies with and without `-prod`.
+
 Unsigned results retain their bits: use `value >>> 0` for a `u32` or pointer result, and
 `BigInt.asUintN(64, value)` for `u64`. Aggregate layouts are experimental and should not be
 used as a stable host ABI. `@[export: 'name']` gives a function a stable external name.
