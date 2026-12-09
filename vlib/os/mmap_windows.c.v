@@ -1,6 +1,7 @@
 module os
 
 fn C.CreateFileMappingW(h voidptr, attrs voidptr, protect u32, maxhi u32, maxlo u32, name &u16) voidptr
+fn C.SetLastError(code u32)
 fn C.FlushFileBuffers(h voidptr) bool
 fn C.MapViewOfFile(h voidptr, access u32, offhi u32, offlo u32, nbytes uint) voidptr
 fn C.UnmapViewOfFile(addr voidptr) i32
@@ -23,8 +24,13 @@ const mmap_map_write = u32(0x02)
 fn mmap_map_windows(path string, len u64, write bool, create bool) !(voidptr, voidptr, voidptr) {
 	access := if write { mmap_generic_read | mmap_generic_write } else { mmap_generic_read }
 	creation := if create { mmap_create_always } else { mmap_open_existing }
-	h_file := C.CreateFileW(path.to_wide(), access, mmap_file_share_read_write, unsafe { nil },
+	wide := path.to_wide()
+	h_file := C.CreateFileW(wide, access, mmap_file_share_read_write, unsafe { nil },
 		creation, mmap_attr_normal, unsafe { nil })
+	// Preserve the Win32 last-error value across the buffer release.
+	err_code := C.GetLastError()
+	unsafe { free(wide) }
+	C.SetLastError(err_code)
 	if h_file == voidptr(-1) {
 		return error('os: cannot open `${path}` for mapping')
 	}
