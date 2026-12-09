@@ -25,6 +25,12 @@ defaults to `false`. Set `require_vprod: true` in `v.mod` to require a V compile
 built with `-prod`. Rebuild the compiler with `v -prod self` before building the
 project. The project's own build flags can omit `-prod`.
 
+`Manifest.value_semantics` stores the optional boolean `value_semantics`, which
+defaults to `false`. A module that sets `value_semantics: true` keeps V's value
+semantics when an `-ownership` program imports it, like the standard library: its
+function bodies are not checked for moves. It does not exempt the project being
+compiled. See [ownership](../../../doc/ownership.md).
+
 Catalog remains metadata. `workspaces` is also honored by vpm and by the compiler.
 A root manifest that declares it makes vpm aggregate dependencies from the root and matching
 member directories, with the lockfile at the workspace root. The compiler resolves imports
