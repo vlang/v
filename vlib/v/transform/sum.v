@@ -928,6 +928,11 @@ fn (mut t Transformer) transform_is_expr(id flat.NodeId, node flat.Node) flat.No
 }
 
 fn (mut t Transformer) make_sum_type_alias_pattern_check(expr flat.NodeId, expr_type_id u32, sum_name_id u32, pattern_id u32) ?flat.NodeId {
+	// A declared variant has its own tag, even when it aliases another variant.
+	// Keep `is` consistent with the exact variant selected by `match`.
+	if t.sum_variant_name(sum_name_id, pattern_id) != none {
+		return none
+	}
 	variants := t.sum_alias_equivalent_variants(sum_name_id, pattern_id)
 	if variants.len <= 1 {
 		return none

@@ -5439,6 +5439,10 @@ println(sum)
 The built-in method `type_name` returns the name of the currently held
 type.
 
+When a sum declares both an alias and its base type as variants, `is` distinguishes them,
+just as `match` and `type_name()` do. For example, if `type Version = string` and
+`type Value = Version | string`, a `Value('plain')` does not satisfy `value is Version`.
+
 You can construct a sum directly from a function when exactly one of its function alias
 variants has the same signature. If multiple aliases share the signature, cast the
 function to the intended alias first. After narrowing the sum to a function variant,
