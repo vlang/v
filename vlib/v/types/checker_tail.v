@@ -12564,7 +12564,8 @@ fn (tc &TypeChecker) flag_enum_mutating_receiver_method(fn_node flat.Node, recv_
 		|| fn_node.value !in ['set', 'clear', 'toggle', 'set_all', 'clear_all'] {
 		return none
 	}
-	clean := unwrap_pointer(recv_type)
+	// An alias of a flag enum has the same mutators, so it needs a mutable receiver too.
+	clean := unalias_type(unwrap_pointer(recv_type))
 	if clean is Enum && (clean.is_flag || clean.source_type_id() in tc.flag_enums) {
 		return fn_node.value
 	}
