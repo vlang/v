@@ -15450,7 +15450,8 @@ fn (mut g FlatGen) gen_pointer_pointer_struct_selector(base_id flat.NodeId, base
 	if base_type0 !is types.Pointer {
 		return false
 	}
-	inner_ptr := (base_type0 as types.Pointer).base_type
+	// A mutable pointer alias has a slot pointer around the aliased pointer.
+	inner_ptr := unalias_type((base_type0 as types.Pointer).base_type)
 
 	if inner_ptr !is types.Pointer {
 		return false
