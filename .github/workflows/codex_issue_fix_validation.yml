@@ -1,0 +1,123 @@
+name: Validate December issue fixes
+
+on:
+  push:
+    branches: ['codex/validate-issue-fixes-20261209']
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: Issue ${{ matrix.issue }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - issue: 33529
+            sha: '85786e48cc73917bc95b52e0d888dee58668d62e'
+            format: |
+              ./v fmt -verify cmd/tools/vcover/main.v cmd/tools/vcover/report_test.v
+            tests: |
+              ./v -silent test cmd/tools/vcover/
+            sanitizer: |
+              true
+          - issue: 33626
+            sha: '3d6fe44c163c6a0cef67d0dcbf66275e66191826'
+            format: |
+              ./v fmt -verify vlib/v/types/checker_parallel.v vlib/v/compiler_tests/generic_sum_field_validation_test.v
+            tests: |
+              ./v -silent vlib/v/compiler_tests/generic_sum_field_validation_test.v
+              ./v -silent vlib/v/compiler_tests/check_generic_instances_test.v
+              ./v check-md vlib/v/skills/v-lang/references/SUMTYPES.md
+            sanitizer: |
+              true
+          - issue: 33624
+            sha: '86dd7d51318b33d856c4bd77b627a24c1b3154a8'
+            format: |
+              ./v fmt -verify vlib/v/gen/c/naming/naming.v vlib/v/gen/c/naming/naming_test.v vlib/v/gen/c/math_function_names_test.v
+            tests: |
+              ./v -silent test vlib/v/gen/c/naming/
+              ./v -silent vlib/v/gen/c/math_function_names_test.v
+            sanitizer: |
+              true
+          - issue: 33622
+            sha: '1ecf86b4bac52f744a8529e3aec8956c2389c5c7'
+            format: |
+              ./v fmt -verify vlib/builtin/map.v vlib/builtin/map_d_v3_backend.v vlib/builtin/map_move_autofree_test.v
+            tests: |
+              ./v -autofree -gc none vlib/builtin/map_move_autofree_test.v
+              ./v vlib/builtin/map_test.v
+              ./v vlib/builtin/map_callback_kinds_test.v
+            sanitizer: |
+              ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 ./v -autofree -gc none -cc clang -cflags '-fsanitize=address -g' vlib/builtin/map_move_autofree_test.v
+          - issue: 33600
+            sha: '233125928ac46f82184e90b016cc5feaac8bc9c4'
+            format: |
+              ./v fmt -verify vlib/math/big/decimal_parse.v vlib/math/big/decimal_parse_autofree_test.v
+            tests: |
+              ./v -autofree -gc none vlib/math/big/decimal_parse_autofree_test.v
+              ./v -silent test vlib/math/big/
+              ./v check-md vlib/math/big/README.md
+            sanitizer: |
+              ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 ./v -autofree -gc none -cc clang -cflags '-fsanitize=address -g' vlib/math/big/decimal_parse_autofree_test.v
+          - issue: 33617
+            sha: '8a680b9b83d2593966d847e1d4a26305feccdff7'
+            format: |
+              ./v fmt -verify vlib/v/gen/c/stmt.v vlib/v/gen/c/destructor_c_namespace_test.v vlib/v/tests/autofree_struct_c_array_test.v
+            tests: |
+              ./v -silent vlib/v/gen/c/destructor_c_namespace_test.v
+              ./v -silent vlib/v/tests/autofree_struct_c_array_test.v
+              ./v check-md doc/autofree-semantics.md
+            sanitizer: |
+              true
+          - issue: 33522
+            sha: '0ca25f0cb7e39e851d8adba9857aea0150d66c83'
+            format: |
+              ./v fmt -verify vlib/v/transform/transform.v vlib/v/transform/fixed_array_reference_escape_test.v vlib/v/gen/c/stat_stack_storage_test.v
+            tests: |
+              ./v -silent vlib/v/transform/fixed_array_reference_escape_test.v
+              ./v -silent vlib/v/gen/c/stat_stack_storage_test.v
+            sanitizer: |
+              true
+    env:
+      VJOBS: '2'
+      VTEST_HIDE_OK: '1'
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - name: Verify candidate revision
+        env:
+          EXPECTED_SHA: ${{ matrix.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Build candidate compiler
+        id: build
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          symlink: 'false'
+          make-args: '-j2 CC=clang BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'
+      - name: Verify formatting
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euxo pipefail
+          ${{ matrix.format }}
+      - name: Run focused regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euxo pipefail
+          ${{ matrix.tests }}
+      - name: Run targeted sanitizer regression
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euxo pipefail
+          ${{ matrix.sanitizer }}
