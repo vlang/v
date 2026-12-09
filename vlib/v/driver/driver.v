@@ -18108,7 +18108,10 @@ pub fn run(args []string) {
 			// Let the target compiler choose PT_INTERP. An explicit DT_NEEDED for
 			// ld.so makes older GNU loaders require the system libc at startup.
 			if prefs.target.arch == 'amd64' {
-				resolved_c_flags << '-Wl,--export-dynamic-symbol=__tls_get_addr'
+				// Export the runtime's __tls_get_addr to the loader. --dynamic-list works with
+				// every GNU ld and lld; --export-dynamic-symbol needs binutils 2.35 or later.
+				resolved_c_flags << '-Wl,--dynamic-list=' + os.join_path(prefs.vroot, 'vlib', 'builtin',
+					'linux_bare', 'tls_get_addr.dynlist')
 			}
 		}
 		if !c_only && !is_o {
