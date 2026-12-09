@@ -20,6 +20,8 @@ retain their prototypes. Native backends retain C declarations without rooting s
 V functions.
 Mark C functions supplied by linked objects with `@[c_extern]` so their prototypes remain
 available even when the same V file includes an unrelated system header.
+Android's `android_print` runtime helper retains its prototype with system headers too.
+The helper comes from a linked builtin object, rather than an Android SDK header.
 With `-target-libc-headers`, `<errno.h>` owns the errno accessor declarations.
 This avoids conflicting `i32*` prototypes on targets whose `int32_t` is `long`,
 such as ARM newlib.
