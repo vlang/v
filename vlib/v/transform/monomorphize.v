@@ -14683,18 +14683,10 @@ fn (mut t Transformer) generic_decl_has_method_level_params(decl GenericFnDecl) 
 	if all_params.len == 0 {
 		return false
 	}
-	mut receiver_params := []string{}
-	if decl.node.value.contains('.') {
-		receiver := decl.node.value.all_before_last('.')
-		t.collect_generic_param_names_from_type(receiver, decl.module, mut receiver_params)
-	}
-	for i in 0 .. decl.node.children_count {
-		child := t.a.child_node(&decl.node, i)
-		if child.kind == .param {
-			t.collect_generic_param_names_from_type_id(child.typ, decl.module, mut receiver_params)
-			break
-		}
-	}
+	// The receiver struct's declared parameters belong to the receiver even when
+	// the program declares a type with the same spelling: `orm.QueryBuilder[T]`
+	// in a program with its own `struct T`.
+	receiver_params := t.generic_receiver_param_names(decl)
 	for param in all_params {
 		// Lifetimes do not change the emitted runtime signature. A method-level
 		// lifetime can therefore share the receiver's concrete type specialization.
