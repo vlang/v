@@ -18,7 +18,7 @@ env:
 
 jobs:
   compiler:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -56,18 +56,25 @@ jobs:
       - name: Test compiler
         run: ./v run vlib/v/test_all.vsh --skip-units
 
-  # Section 1 of test_all.vsh runs with the shared optimized compiler. One job
-  # runs it as one `--shard i/n` process per CPU of the runner. The processes take the batches
-  # of tests from one list, the longest first (`--claims`): a batch takes from less than a second
-  # to eight minutes, and fixed parts of the list ended up to ten minutes apart. Each process gets
-  # its own VTMP, TMPDIR and V3CACHE. The modules nearly every test compiles, builtin first, are
-  # built once before the fan-out; every batch of every shard starts from a copy of that cache.
-  # It runs only for pushes to master, not for pull requests.
+  # Section 1 keeps four workers per runner, but spreads its sixteen disjoint shards
+  # across four runners. Use fixed counts: nproc can differ between runners, which
+  # would otherwise leave gaps or duplicate tests. Each worker keeps its own VTMP,
+  # TMPDIR and V3CACHE and starts every batch from a copy of its job's warm cache.
+  # --claims is deliberately absent: its queue requires a shared filesystem and
+  # ignores the static shard selection. Every test-binary batch stays on one worker.
   unit-tests:
-    name: V3 unit tests
-    if: github.ref == 'refs/heads/master' && github.event_name == 'push'
+    name: V3 unit tests (${{ matrix.group }})
+    if: (github.ref == 'refs/heads/master' && github.event_name == 'push') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [0, 1, 2, 3]
+    env:
+      V3_UNIT_GROUP: ${{ matrix.group }}
+      V3_UNIT_GROUPS: '4'
+      V3_UNIT_WORKERS: '4'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -76,6 +83,15 @@ jobs:
         uses: ./.github/actions/setup-v
         with:
           symlink: false
+      - name: Prepare test compilers for a standalone run
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/v3-standalone-compilers"
+          asset="$(git rev-parse HEAD)-linux-x64"
+          mkdir -p "$directory"
+          VJOBS=3 sh .github/workflows/build_test_compilers.sh "$directory" "$asset" -cflags -O2
+          bash .github/workflows/install_test_compilers.sh "$directory" "$asset"
       - name: Install Objective-C compiler
         run: |
           .github/workflows/disable_azure_mirror.sh
@@ -84,37 +100,39 @@ jobs:
       - name: Test compiler
         run: |
           set -uo pipefail
-          shards="$(nproc)"
+          workers="$V3_UNIT_WORKERS"
+          shards=$((V3_UNIT_GROUPS * workers))
+          first=$((V3_UNIT_GROUP * workers + 1))
+          last=$((first + workers - 1))
           logs="$RUNNER_TEMP/v3-unit-tests"
           mkdir -p "$logs"
           # The first job of the run built the optimized nested test driver, and the setup action
           # named it in V3_TEST_UNIT_SHARED_V3. Each shard copies it into its private directory.
           test -x "${V3_TEST_UNIT_SHARED_V3:?}" || exit 1
           test "$V3_TEST_UNIT_V3_SRC" = "$PWD/vlib/v/v.v" || exit 1
-          ./v run vlib/v/test_all.vsh --prepare-unit-cache "$logs/unit-cache" || exit $?
+          # Compile once and release the compiler's arenas before starting any workers.
+          harness="$logs/test_all"
+          ./v -skip-running -o "$harness" vlib/v/test_all.vsh || exit $?
+          "$harness" --prepare-unit-cache "$logs/unit-cache" || exit $?
           export V3_TEST_UNIT_CACHE="$logs/unit-cache"
-          # Each batch runs in the shard that creates its directory here first.
-          claims="$(mktemp -d "$logs/claims.XXXXXX")"
           pids=()
-          for i in $(seq 1 "$shards"); do
+          for i in $(seq "$first" "$last"); do
             mkdir -p "$logs/vtmp-$i"
-            # A private VTMP per shard keeps the concurrent `v run` builds of test_all.vsh
-            # apart. Every line of the shared live log is prefixed with its shard.
+            # Keep temporary compiler outputs private to each shard, and prefix its live log.
             # A background job of a non-interactive shell ignores SIGINT and SIGQUIT, and
             # the tests would inherit that; `env` restores the default handling, so that
             # tests which interrupt the programs they start behave as in a foreground run.
             (
               VTMP="$logs/vtmp-$i" env --default-signal=INT,QUIT \
-                ./v run vlib/v/test_all.vsh --units-only --shard "$i/$shards" \
-                --claims "$claims" 2>&1 \
+                "$harness" --units-only --shard "$i/$shards" 2>&1 \
                 | tee "$logs/shard-$i.log" | sed -u "s|^|[$i/$shards] |"
               exit "${PIPESTATUS[0]}"
             ) &
             pids+=("$!")
           done
           failed=()
-          for i in $(seq 1 "$shards"); do
-            wait "${pids[$((i - 1))]}" || failed+=("$i")
+          for i in $(seq "$first" "$last"); do
+            wait "${pids[$((i - first))]}" || failed+=("$i")
           done
           for i in "${failed[@]}"; do
             log="$logs/shard-$i.log"
@@ -128,4 +146,4 @@ jobs:
           if [ "${#failed[@]}" -ne 0 ]; then
             exit 1
           fi
-          echo "All $shards V3 unit test shards passed"
+          echo "V3 unit test shards $first-$last/$shards passed"
