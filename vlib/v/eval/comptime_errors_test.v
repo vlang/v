@@ -20,6 +20,7 @@ fn comptime_error_value(source string) !Value {
 	mut runner := create()
 	mut p := parser.Parser.new(&runner.prefs)
 	a := p.parse_text('comptime_errors_test.v', comptime_error_declarations + source)
+	defer { a.free_parents() }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	runner.prepare_comptime(a)!
 	for node in a.nodes {
@@ -105,6 +106,7 @@ fn recover() int {
 const answer = recover()
 ')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
+	defer { p.a.free_parents() }
 	runner.prepare_comptime(p.a)!
 	for node in p.a.nodes {
 		if node.kind == .const_field && node.value == 'answer' {
