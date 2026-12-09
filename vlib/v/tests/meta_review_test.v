@@ -2,6 +2,32 @@ import os
 import v.cmdexec
 import v.tempname
 
+// `v -meta` delegates to a helper compiler that the launcher builds with its own mode. CI
+// runs a `-prod` V, so the first `-meta` call builds an optimized cmd/v, which takes longer
+// than the test timeout. Build the same helper once, unoptimized, and call it directly.
+// The launcher itself is covered by cmd/v/tests/meta_compiler_test.v.
+const meta_compiler_dir = os.join_path(os.vtmp_dir(), 'meta_review_compiler_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(meta_compiler_dir) or {}
+}
+
+fn meta_compiler() string {
+	compiler := os.join_path(meta_compiler_dir, 'vmeta' + $if windows { '.exe' } $else { '' })
+	if os.exists(compiler) {
+		return compiler
+	}
+	os.mkdir_all(meta_compiler_dir) or { panic(err) }
+	// Like the launcher, build the helper without the VFLAGS of the programs it compiles.
+	build, timed_out := cmdexec.run_merged_timed_with_env(@VEXE, ['-d', 'vmeta', '-gc', 'none',
+		'-prealloc', '-o', compiler, os.join_path(@VEXEROOT, 'cmd', 'v')], 240_000, {
+		'VFLAGS': ''
+	}, false)
+	assert !timed_out, build.output
+	assert build.exit_code == 0, build.output
+	return compiler
+}
+
 struct MetaReviewFixture {
 	root   string
 	source string
@@ -35,7 +61,7 @@ fn meta_review_build(fixture MetaReviewFixture, c_only bool) os.Result {
 		}
 	}
 	args << ['-o', output, fixture.source]
-	return cmdexec.run_with_timeout(@VEXE, args, 180_000)
+	return cmdexec.run_with_timeout(meta_compiler(), args, 180_000)
 }
 
 fn meta_review_assert_run(fixture MetaReviewFixture, expected string) {
