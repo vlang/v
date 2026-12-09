@@ -152,6 +152,114 @@ fn test_tcc_build_with_another_arch_embeds_for_the_tcc_machine() ! {
 	}
 }
 
+// tcc_runs counts the TinyCC commands that `-showcc` printed.
+fn tcc_runs(output string) int {
+	return output.split_into_lines().filter(it.trim_space().starts_with('> ')
+		&& it.contains('tcc.exe')).len
+}
+
+// test_tcc_build_that_links_its_own_resource_object_still_links: a program may link a COFF
+// resource object of its own, through `#flag` or `-ldflags`. TinyCC cannot link two resource
+// objects, so the link that failed with V's manifest object runs once more without it: the
+// build stays with TinyCC (no fallback to GCC), the program's resource is in the executable,
+// V's manifest goes beside it, and the program runs. `-dump-c-flags` links in the driver's
+// other TinyCC command, which retries the same way. Each build runs TinyCC twice.
+fn test_tcc_build_that_links_its_own_resource_object_still_links() ! {
+	if !os.is_file(os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')) {
+		eprintln('skipped: no bundled tcc')
+		return
+	}
+	root := manifest_test_root('v3_long_path_manifest_user_res')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	// RT_RCDATA (10), id 77, with a payload that names where it came from.
+	payload := 'user-rcdata-payload-from-the-program'
+	res_obj := os.join_path(root, 'user_res.o')
+	os.write_file_array(res_obj, windows_resource_object([
+		WindowsResource{
+			typ:  10
+			id:   77
+			data: payload.bytes()
+		},
+	], 'amd64')!)!
+	hello := 'fn main() {\n\tprintln("Hello, World!")\n}\n'
+	by_flag := os.join_path(root, 'by_flag.v')
+	os.write_file(by_flag, '#flag ${res_obj.replace('\\', '/')}\n${hello}')!
+	plain := os.join_path(root, 'plain.v')
+	os.write_file(plain, hello)!
+	flags_file := os.join_path(root, 'c_flags.txt')
+	for name, args in {
+		'flag':         [by_flag]
+		'ldflags':      ['-ldflags', res_obj, plain]
+		'dump_c_flags': ['-dump-c-flags', flags_file, by_flag]
+	} {
+		exe := os.join_path(root, 'user_res_${name}.exe')
+		res := cmdexec.run(@VEXE, ['-showcc', '-cc', 'tcc', '-o', exe, ...args])
+		assert res.exit_code == 0, '${name}: ${res.output}'
+		assert !res.output.contains('falling back'), '${name}: ${res.output}'
+		assert tcc_runs(res.output) == 2, '${name}: ${res.output}'
+		assert os.read_bytes(exe)!.bytestr().contains(payload), name
+		assert !embeds_long_path_manifest(exe)!, name
+		assert os.read_file('${exe}.manifest')! == windows_long_path_manifest, name
+		assert cmdexec.run(exe, []).output.contains('Hello, World!'), name
+	}
+}
+
+// test_tcc_icon_build_with_its_own_resource_object_keeps_the_icon: with `-icon`, V's object
+// also holds the icon, so it is never left out of a link; the build still succeeds (with the
+// fallback compiler, as before this change) and keeps both the icon and the program's resource.
+fn test_tcc_icon_build_with_its_own_resource_object_keeps_the_icon() ! {
+	if !os.is_file(os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')) {
+		eprintln('skipped: no bundled tcc')
+		return
+	}
+	root := manifest_test_root('v3_long_path_manifest_icon_user_res')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	payload := 'user-rcdata-payload-beside-an-icon'
+	res_obj := os.join_path(root, 'user_res.o')
+	os.write_file_array(res_obj, windows_resource_object([
+		WindowsResource{
+			typ:  10
+			id:   77
+			data: payload.bytes()
+		},
+	], 'amd64')!)!
+	src := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
+	ico := os.join_path(@VEXEROOT, 'cmd', 'tools', 'vdoc', 'theme', 'favicons', 'favicon.ico')
+	exe := os.join_path(root, 'icon_user_res.exe')
+	res := cmdexec.run(@VEXE, ['-cc', 'tcc', '-icon', ico, '-ldflags', res_obj, '-o', exe, src])
+	assert res.exit_code == 0, res.output
+	contents := os.read_bytes(exe)!.bytestr()
+	assert contents.contains(payload)
+	for image in parse_ico_file(ico)! {
+		assert contents.contains(image.image_data.bytestr())
+	}
+	assert cmdexec.run(exe, []).output.contains('Hello, World!')
+}
+
+// test_tcc_link_that_fails_for_another_reason_is_retried_once: a TinyCC link that fails with
+// and without V's manifest object is not tried a third time without it. Before the GCC
+// fallback, the driver runs TinyCC twice as before, plus one run without the object.
+fn test_tcc_link_that_fails_for_another_reason_is_retried_once() ! {
+	if !os.is_file(os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')) {
+		eprintln('skipped: no bundled tcc')
+		return
+	}
+	root := manifest_test_root('v3_long_path_manifest_retry_once')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	src := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
+	exe := os.join_path(root, 'no_lib.exe')
+	res := cmdexec.run(@VEXE, ['-showcc', '-cc', 'tcc', '-ldflags', '-lno_such_library_v3_test',
+		'-o', exe, src])
+	assert res.exit_code != 0, res.output
+	assert tcc_runs(res.output) == 3, res.output
+}
+
 // test_tcc_build_whose_machine_cannot_be_read_gets_the_sidecar: when V cannot read the machine
 // of `tcc.exe` (here its data may not be read, though it still runs), V embeds no manifest and
 // writes the sidecar, as for other compilers, whatever `-arch` says.

@@ -18249,6 +18249,9 @@ pub fn run(args []string) {
 			}
 			native_support_inputs << icon_object
 		}
+		// The object that holds V's manifest alone. A TinyCC link that fails with it is run once
+		// more without it, and the manifest goes beside the executable; '' once that was tried.
+		mut tcc_manifest_object := ''
 		$if windows {
 			// TinyCC links no manifest of its own, so link V's longPathAware manifest into the
 			// executable, unless a manifest of the user's own is beside the output: Windows
@@ -18277,6 +18280,9 @@ pub fn run(args []string) {
 					exit(1)
 				}
 				native_support_inputs << resource_object
+				if icon_path == '' {
+					tcc_manifest_object = resource_object
+				}
 			}
 		}
 		if effective_tcc && !is_o && !generated_literal_output_only {
@@ -19019,7 +19025,20 @@ pub fn run(args []string) {
 				// Whole seconds, and one to spare for a file system that rounds them.
 				started_tcc := time.utc()
 				before_tcc := started_tcc.unix() - 1
-				linked := run_v3_tcc_executable_link(tcc_path, link_args, cc_dir, cc_out, verbose || show_cc)
+				mut linked := run_v3_tcc_executable_link(tcc_path, link_args, cc_dir, cc_out,
+					verbose || show_cc)
+				if linked.exit_code != 0 {
+					if without := tcc_args_without_object(link_args, tcc_manifest_object) {
+						// TinyCC links one resource object only, so one of the program's own
+						// fails the link; the sidecar then carries V's manifest.
+						if verbose || show_cc {
+							println('  > ${cmdexec.display(tcc_path, without)}')
+						}
+						linked = run_v3_tcc_executable_link(tcc_path, without, cc_dir, cc_out,
+							verbose || show_cc)
+						tcc_manifest_object = ''
+					}
+				}
 				if program_link_inputs.taken && linked.exit_code == 0
 					&& program_link_inputs.inputs_can_be_told() {
 					unit := os.read_file(os.join_path_single(cc_dir, tcc_source)) or { '' }
@@ -19202,6 +19221,17 @@ pub fn run(args []string) {
 					cc_args = without_report.clone()
 					linker_report = .no_report
 					result = again
+				}
+				if result.exit_code != 0 {
+					if without := tcc_args_without_object(cc_args, tcc_manifest_object) {
+						// As for the TinyCC command above: one resource object only.
+						if verbose || show_cc {
+							println('  > ${cmdexec.display(c_compiler, without)}')
+						}
+						result = cmdexec.run_in(c_compiler, without, cc_dir)
+						cc_args = without.clone()
+						tcc_manifest_object = ''
+					}
 				}
 				if result.exit_code == 0 && program_link_inputs.taken {
 					program_link_inputs.add_linker_report(linker_report, os.join_path(cc_dir, v3_linker_report_file),

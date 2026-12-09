@@ -21,9 +21,12 @@ On a Windows host, V makes the Windows executables it builds declare `longPathAw
   Keep this file beside the executable when distributing it. `v self` moves it alongside the
   replacement compiler and its backup. Cached tools, `v watch run`, and `v build-tools` also
   keep it beside the executable when publishing a build.
-* A program that links its own `RT_MANIFEST` resource with id 1 (for example an object passed
-  with `-ldflags`) keeps that manifest: TinyCC drops V's. Include `longPathAware` in it if the
-  program needs long paths.
+* TinyCC links one resource object only. When a program links one of its own (for example an
+  object passed with `-ldflags` or `#flag`), the link with V's object fails, and V links again
+  without it. The external manifest described below then applies, unless the program's own
+  resources hold a manifest (`RT_MANIFEST`, id 1); include `longPathAware` in that one if the
+  program needs long paths. With `-icon`, V's object also holds the icon and is not left out,
+  so such a build uses the fallback compiler instead of TinyCC.
 * Windows ignores an external manifest when the executable embeds one. So if
   `<output>.manifest` exists beside the final executable and is not the file V writes, V
   embeds no manifest in a TinyCC build and leaves that file in control; include

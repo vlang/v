@@ -262,6 +262,17 @@ fn windows_executable_arch(path string) !string {
 	}
 }
 
+// tcc_args_without_object returns `args` without `object`, every copy of it, or none when
+// `object` is '' or not among them. TinyCC links one resource object only (two fail with
+// `'__start_rsrc' defined twice`), so a link that failed with the object holding V's manifest
+// beside one of the program's own is run again with what this returns.
+fn tcc_args_without_object(args []string, object string) ?[]string {
+	if object == '' || object !in args {
+		return none
+	}
+	return args.filter(it != object)
+}
+
 // windows_resource_object emits a single-section COFF object holding `resources`, accepted
 // by TinyCC, MinGW and LLD. Let the linker add the resources: UpdateResourceW drops COFF
 // symbols and sections whose long names refer to the COFF string table, including DWARF.

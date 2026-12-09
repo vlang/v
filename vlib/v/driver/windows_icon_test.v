@@ -209,3 +209,15 @@ fn test_windows_icon_failed_update_does_not_publish_executable() {
 		}
 	}
 }
+
+// test_tcc_args_without_object: the args of a retried TinyCC link lose the manifest object,
+// every copy of it, and nothing else; there is no retry without an object to drop.
+fn test_tcc_args_without_object() {
+	args := ['-o', 'out.exe', 'src.c', 'res.o', 'user.o', 'res.o']
+	without := tcc_args_without_object(args, 'res.o') or { ['none'] }
+	assert without == ['-o', 'out.exe', 'src.c', 'user.o']
+	assert args.len == 6
+	assert tcc_args_without_object(args, '') == none
+	assert tcc_args_without_object(args, 'other.o') == none
+	assert tcc_args_without_object([]string{}, 'res.o') == none
+}
