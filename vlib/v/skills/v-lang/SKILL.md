@@ -150,8 +150,9 @@ to `T`. `generic_mut_callback_test.v` checks that the callback updates its calle
 
 `array.pointers()` requires `unsafe` and returns raw pointers. A callback taking `T`
 needs a value of `T`: convert a pointer to `&T` and dereference it first.
+`generic_raw_pointer_callback_test.v` checks this example.
 
-```v
+```v ignore
 struct Item {
 	value int
 }
