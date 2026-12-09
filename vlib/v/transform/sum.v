@@ -552,6 +552,11 @@ fn (t &Transformer) sum_subject_type_arg_base_in_scope(name_id u32) u32 {
 			return candidate
 		}
 	}
+	// A specialized sum keeps caller-owned type arguments. Declaration scoping
+	// would invent `module.View` for a main `View` and select the wrong sum instance.
+	if t.substituted_type_belongs_to_main_generic(name_id) {
+		return name_id
+	}
 	return t.normalize_sum_variant_type(name_id, t.cur_module, [])
 }
 

@@ -133,6 +133,11 @@ fn main() {
 
 ## Aliases versus structs
 
+A generic sum constructed inside an imported module keeps the caller's type argument.
+For example, passing a `main` struct to a module's `leaf[T]` preserves that struct in
+the returned `Node[T]`, including when the function explicitly casts `Node[T](Leaf[T]{...})`.
+The runnable example is `generic_sum_module_argument_test.v` in the parent skill directory.
+
 | Need | Use |
 | --- | --- |
 | A closed set with no payload | `enum` |
