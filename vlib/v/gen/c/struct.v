@@ -2887,6 +2887,17 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 	if clean_typ is types.Struct
 		&& (!flat.source_type_query(clean_typ.source_type_id()).has(.c_prefix) || g.struct_needs_default_init(clean_typ.source_type_id())) {
 		ct := g.tc.c_type(raw_typ)
+		init := flat.Node{
+			kind:  .struct_init
+			value: flat.source_type_name(clean_typ.source_type_id())
+			typ:   clean_typ.source_type_id()
+		}
+		if !g.static_c_initializer
+			&& g.struct_init_has_fixed_array_field(init, clean_typ.source_type_id()) {
+			// Nested defaults need the same array-member copies as an explicit literal.
+			g.gen_struct_init_with_fixed_array_fields(init, ct, g.tc.cur_module)
+			return
+		}
 		cpp_start := g.sb.len
 		g.write('(${ct}){')
 		mut set_fields := map[string]bool{}
