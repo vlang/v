@@ -132,7 +132,7 @@ fn (mut t Transformer) transform_for_body(id flat.NodeId, node flat.Node) []flat
 			guarded_body << stmt
 		}
 		not_cond := t.make_prefix(.not, t.make_paren(new_cond))
-		break_block := t.make_block([t.a.add(.break_stmt)])
+		break_block := t.make_block([t.make_added_break()])
 		guarded_body << t.make_if(not_cond, break_block, t.make_block([]flat.NodeId{}))
 		for stmt in new_body {
 			guarded_body << stmt
@@ -209,8 +209,7 @@ fn (mut t Transformer) unsigned_inclusive_for_post_body(cond_id flat.NodeId, pos
 	mut post_body := []flat.NodeId{}
 	done := t.unsigned_loop_post_would_overflow(loop_node.value, loop_type_source_id, post_expr.op)
 	t.set_node_typ(int(done), flat.source_type_bool)
-	break_stmt := t.a.add(.break_stmt)
-	post_body << t.make_if(done, t.make_block([break_stmt]), t.make_empty())
+	post_body << t.make_if(done, t.make_block([t.make_added_break()]), t.make_empty())
 	post_body << t.transform_stmt(post_id)
 	return UnsignedInclusiveForPost{
 		cond:        new_cond
@@ -1271,7 +1270,7 @@ fn (mut t Transformer) lower_iterator_for_in(id flat.NodeId, node flat.Node, key
 	], optional_elem_type)
 	next_decl := t.make_decl_assign_typed(next_name, next_call, optional_elem_type)
 	no_value := t.make_prefix(.not, t.make_selector(t.make_ident(next_name), 'ok', flat.source_type_bool))
-	break_if_done := t.make_if(no_value, t.make_block([t.a.add(.break_stmt)]), t.make_empty())
+	break_if_done := t.make_if(no_value, t.make_block([t.make_added_break()]), t.make_empty())
 	elem_decls := t.make_guard_value_decls(elem_name, t.make_selector(t.make_ident(next_name),
 		'value', elem_type_source_id), elem_type_source_id)
 	mut loop_body := []flat.NodeId{}
@@ -2053,4 +2052,13 @@ fn (t &Transformer) for_in_fixed_array_len_text(s string) string {
 @[inline]
 fn (value &IteratorForInInfo) elem_type_text() string {
 	return flat.source_type_name(value.elem_type)
+}
+
+// make_added_break returns a `break` that the transformer adds to a loop. The checker
+// never saw it, so it takes no loop-control drop slot: cgen finds the drops of each
+// `break` and `continue` by their order.
+fn (mut t Transformer) make_added_break() flat.NodeId {
+	id := t.a.add(.break_stmt)
+	t.a.nodes[int(id)].set_skip_ownership_drops(true)
+	return id
 }

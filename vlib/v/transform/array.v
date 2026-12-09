@@ -7460,7 +7460,7 @@ fn (mut t Transformer) lower_string_bytes_any_all_call(node flat.Node, bytes_cal
 	decided := if is_all { t.make_prefix(.not, t.make_paren(predicate)) } else { predicate }
 	loop_body << t.make_if(decided, t.make_block([
 		t.make_assign(t.make_ident(result_name), t.make_bool_literal(!is_all)),
-		t.a.add(.break_stmt),
+		t.make_added_break(),
 	]), t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, flat.Node{})
 	t.pending_stmts << prefix
