@@ -1,13 +1,14 @@
-import net
+import v.tests.testdata.reference_value
 
 fn test_for_in_mut_array_with_infix_expr() {
-	ignore := net.TcpConn{}
-	mut array := []&net.TcpConn{}
+	ignored := reference_value.Entry{ id: 1 }
+	mut entries := [&reference_value.Entry{ id: 1 }, &reference_value.Entry{ id: 2 }]
+	mut different_ids := []int{}
 
-	for mut socket in array {
-		if ignore != socket {
-			println('not eq')
+	for mut entry in entries {
+		if ignored != entry {
+			different_ids << entry.id
 		}
 	}
-	assert true
+	assert different_ids == [2]
 }

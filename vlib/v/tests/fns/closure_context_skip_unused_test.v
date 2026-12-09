@@ -58,10 +58,7 @@ fn closure_skip_unused_source() string {
 	].join('\n')
 }
 
-fn run_closure_skip_unused_case(tmp_dir string, mode string) {
-	source_path := os.join_path(tmp_dir, 'closure_skip_unused_${mode}.v')
-	binary_path := os.join_path(tmp_dir, 'closure_skip_unused_${mode}')
-	os.write_file(source_path, closure_skip_unused_source()) or { panic(err) }
+fn run_closure_skip_unused_case(source_path string, binary_path string, mode string) {
 	mut args := [vexe]
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
@@ -70,8 +67,12 @@ fn run_closure_skip_unused_case(tmp_dir string, mode string) {
 			// Keep the inferred define order to share the module cache.
 			args << '-glibc'
 		}
+		if job == 'sanitize-memory-clang' {
+			// These fixtures check closure lifetimes on normal completion.
+			args << ['-d', 'no_segfault_handler']
+		}
 	}
-	args << ['-gc', ...(os.split_args(mode) or { panic(err) }), '-o', binary_path, source_path]
+	args << ['-gc', mode, '-o', binary_path, source_path]
 	compile_res := os.exec(args)
 	if mode != 'none' && compile_res.exit_code != 0 && missing_boehm_lib(compile_res.output) {
 		eprintln('skipping ${mode} closure skip-unused test: missing libgc')
@@ -92,7 +93,10 @@ fn test_closure_context_helpers_are_kept_with_skip_unused() {
 	defer {
 		os.rmdir_all(tmp_dir) or {}
 	}
+	source_path := os.join_path(tmp_dir, 'closure_skip_unused.v')
+	os.write_file(source_path, closure_skip_unused_source()) or { panic(err) }
 	for mode in ['boehm', 'boehm_leak', 'none'] {
-		run_closure_skip_unused_case(tmp_dir, mode)
+		binary_path := os.join_path(tmp_dir, 'closure_skip_unused_${mode}')
+		run_closure_skip_unused_case(source_path, binary_path, mode)
 	}
 }

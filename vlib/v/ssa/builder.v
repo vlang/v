@@ -4360,6 +4360,18 @@ fn (mut b Builder) register_array_runtime_stubs() {
 	if array_clone_id := b.register_runtime_function('array_clone', b.array_type, p1) {
 		b.generate_array_clone_body(array_clone_id)
 	}
+	// Implicit slice clones call `array__clone_static_to_depth(slice, depth)`.
+	// Native targets build that builtin method from source. WASM has no builtin
+	// sources and rejects nested arrays, so its clone depth is always zero.
+	if b.m.target.ptr_size == 4 {
+		mut p2_clone := []TypeID{}
+		p2_clone << b.array_type
+		p2_clone << b.resolve_type(flat.source_type_int)
+		if clone_static_id := b.register_runtime_function('array__clone_static_to_depth',
+			b.array_type, p2_clone) {
+			b.generate_array_clone_static_body(clone_static_id)
+		}
+	}
 
 	p2 = []TypeID{}
 	p2 << ptr_array
@@ -8365,6 +8377,18 @@ fn (mut b Builder) generate_array_clone_body(func_id int) {
 	b.block_instr4(.call, entry, ptr_i8, memcpy_ref, clone_data, data, copy_size)
 	result := b.block_instr1(.load, entry, b.array_type, alloca_clone)
 	b.block_instr1(.ret, entry, b.void_type, result)
+}
+
+// generate_array_clone_static_body is the WASM `array__clone_static_to_depth(a, depth)`:
+// a shallow `array_clone`, since WASM programs cannot have nested arrays.
+fn (mut b Builder) generate_array_clone_static_body(func_id int) {
+	entry := b.m.add_block(func_id, 'entry')
+	arr := b.func_add_argument(func_id, b.array_type, 'arr')
+	_ := b.func_add_argument(func_id, b.resolve_type(flat.source_type_int), 'depth')
+	clone_ref := b.m.add_value(.func_ref, b.array_type, 'array_clone',
+		b.runtime_fn_id('array_clone'))
+	cloned := b.block_instr2(.call, entry, b.array_type, clone_ref, arr)
+	b.block_instr1(.ret, entry, b.void_type, cloned)
 }
 
 // generate_array_clone_ptr_body is generate_array_clone_body for the `array__clone(array* a)`

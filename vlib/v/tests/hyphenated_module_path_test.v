@@ -1,11 +1,11 @@
 import os
 import v.cmdexec
-import rand
+import v.tempname
 
 const vexe = @VEXE
 
 fn test_module_in_hyphenated_parent_path_compiles() {
-	test_root := os.join_path(os.vtmp_dir(), 'hyphenated_module_path_${rand.ulid()}')
+	test_root := os.join_path(os.vtmp_dir(), 'hyphenated_module_path_${tempname.unique_token()}')
 	module_dir := os.join_path(test_root, 'some-dir', 'somemodule')
 	os.mkdir_all(module_dir)!
 	defer {

@@ -1,5 +1,5 @@
 // fixes https://github.com/vlang/v/issues/11564, test is copied from the code by https://github.com/ken0x0a and formatted
-import json2
+import v.tests.testdata.option_inputs
 
 struct SA {}
 
@@ -14,22 +14,44 @@ struct App {
 	t bool
 }
 
-fn test_init_multiple_branches() {
-	mut m := map[string]json2.Any{}
+fn init_app(input map[string]option_inputs.Value) ?App {
 	app := App{
-		t: m['t'] or { 0 }.bool()
-		s: if a := m['a'] {
-			println('a => ${a}')
-			b :=
-				return_option(a)? // Fails only if the expr in this line has or_block (or_block kind (.propagation or .block) doesn't matter)
-			b
+		t: (input['t'] or { option_inputs.Value(false) }) as bool
+		s: if value := input['a'] {
+			// Keep option propagation inside the field initializer.
+			entries := return_option(value)?
+			entries
 		} else {
 			map[string]Sum{}
 		}
 	}
-	println('app => ${app}')
+	return app
 }
 
-fn return_option(input json2.Any) ?map[string]Sum {
-	return map[string]Sum{}
+fn return_option(input option_inputs.Value) ?map[string]Sum {
+	if input is string {
+		return {
+			'a': Sum(SA{})
+		}
+	}
+	return none
+}
+
+fn test_init_multiple_branches() {
+	empty := init_app(map[string]option_inputs.Value{}) or { panic('expected an empty app') }
+	assert !empty.t
+	assert empty.s.len == 0
+
+	app := init_app({
+		't': option_inputs.Value(true)
+		'a': option_inputs.Value('present')
+	}) or { panic('expected a populated app') }
+	assert app.t
+	assert app.s == {
+		'a': Sum(SA{})
+	}
+
+	assert init_app({
+		'a': option_inputs.Value(1)
+	}) == none
 }

@@ -29,10 +29,12 @@ fn test_escape_html_without_quotes() {
 
 fn test_escape_html_matches_sequential_replacements() {
 	inputs := ['', 'plain', '&', '<<>>', '&&amp;', '"\'"\'', 'a<b>c&d"e\'f', '&lt;already&gt;',
-		'café <€> & "日本"', 'trailing &', '< leading', 'nul\0byte<']
+		'café <€> & "日本"', 'trailing &', '< leading', 'nul\0byte<']!
+	tag_replacements := ['&', '&amp;', '<', '&lt;', '>', '&gt;']
+	quote_replacements := ['"', '&#34;', "'", '&#39;']
 	for input in inputs {
-		tags := input.replace_each(['&', '&amp;', '<', '&lt;', '>', '&gt;'])
-		assert html.escape(input) == tags.replace_each(['"', '&#34;', "'", '&#39;']), input
+		tags := input.replace_each(tag_replacements)
+		assert html.escape(input) == tags.replace_each(quote_replacements), input
 		assert html.escape(input, quote: false) == tags, input
 	}
 }

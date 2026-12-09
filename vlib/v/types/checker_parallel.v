@@ -1972,6 +1972,9 @@ pub fn (mut tc TypeChecker) check_semantics_opt(want_parallel bool) bool {
 			return false
 		}
 	}
+	// Semantic workers and their generic-body forks inherit this completed scan.
+	// A negative answer must not rescan the program in every disposable fork.
+	tc.comptime_methods_loop_exists()
 	tc.timing_profile('  [ttime]   ck preflights    ${f64(pfsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	if !want_parallel || checker_serial_only() {
 		if tc.scope_parallel_check_workers {
@@ -6678,6 +6681,11 @@ fn (tc &TypeChecker) fork_for_parallel_check() &TypeChecker {
 		// private tables and promote their compact results during merge.
 		w.type_interner = new_type_interner()
 		w.type_cache.base = unsafe { nil }
+		$if ownership ? {
+			// The implementer list carries source spelling IDs, so the private
+			// semantic interner does not require rebuilding it for each batch.
+			w.share_ierror_impl_names_from(tc)
+		}
 		if !isnil(precomputed) {
 			// Only immutable semantic values cross the arena boundary. The full
 			// cache also contains TypeIds belonging to another private interner.
@@ -7017,6 +7025,13 @@ fn (mut tc TypeChecker) merge_parallel_check_worker_scoped(w &TypeChecker, scope
 	tc.ownership_time_ns += w.ownership_time_ns
 	$if ownership ? {
 		tc.ownership_merge_parallel_check_worker(w)
+	}
+	$if vmeta ? {
+		// Each fork owns its choices. Integer node ids and branch indices need
+		// no arena promotion, including choices checked in concrete clones.
+		for id, branch in w.meta_comptime_branches {
+			tc.meta_comptime_branches[id] = branch
+		}
 	}
 	for idx, sym in w.sparse_resolved_calls {
 		if tc.parallel_check_sparse {

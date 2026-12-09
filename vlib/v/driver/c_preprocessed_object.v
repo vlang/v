@@ -115,7 +115,8 @@ fn share_preprocessed_c_object(cache_dir string, obj_path string, source_file st
 	}
 	listed := os.read_file(depfile) or { return none }
 	reported := c_object_dependencies_from_output_memo(listed, source_file, mut stats.real_paths)
-	dependencies := c_object_dependencies_with_include_search(reported, compiler, args,
+	// TinyCC returned above.
+	dependencies := c_object_dependencies_with_include_search(reported, compiler, false, args,
 		source_file, '', cache_dir, started - 1)
 	if dependencies.used_fallback {
 		return none

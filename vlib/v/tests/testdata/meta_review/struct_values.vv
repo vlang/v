@@ -1,0 +1,20 @@
+module main
+
+import sample
+
+const struct_value = $comptime(sample.make())
+const private_value = $comptime(sample.make_private())
+const guarded_value = $comptime(sample.make_guarded())
+const bundle = $comptime(sample.make_bundle())
+
+fn main() {
+	assert struct_value.value == 42
+	assert private_value.read() == 43
+	assert guarded_value.value == 44
+	assert bundle.first.value == 42
+	assert bundle.hidden.read() == 43
+	assert bundle.guarded.value == 44
+	assert bundle.items[0].value == 42
+	assert bundle.table['hidden'].read() == 43
+	println('imported meta structs ok')
+}
