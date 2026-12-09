@@ -1,0 +1,12 @@
+module main
+
+fn meta_index(n int) int {
+	values := [3, 4]
+	return values[n]
+}
+
+const result = $comptime(meta_index(2)) // meta-error
+
+fn main() {
+	println(result)
+}

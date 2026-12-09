@@ -220,7 +220,7 @@ test "$name" != "$FAILED_COMMAND"
             with self.subTest(helper=path):
                 self.assertTrue(gate.should_run([path], self.entries["sanitized_ci.yml"]))
 
-    def test_master_lanes_have_independent_bounded_queues(self):
+    def test_master_lanes_keep_the_active_and_latest_pending_runs(self):
         linux = gate.CALLER.read_text(encoding="utf-8")
         wrapper = gate.LANE_WORKFLOWS["portability"]
         portability = wrapper.read_text(encoding="utf-8")
@@ -228,7 +228,7 @@ test "$name" != "$FAILED_COMMAND"
             self.assertIn("  push:\n    branches: [master]\n", source)
         linux_queue = linux.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
         self.assertIn("|| 'ci-master-linux' }}", linux_queue)
-        self.assertIn("  cancel-in-progress: false\n  queue: max", linux_queue)
+        self.assertIn("  cancel-in-progress: false\n  queue: single", linux_queue)
         self.assertNotIn("\nconcurrency:\n", portability)
         jobs = self.caller_jobs(wrapper)
         self.assertEqual(set(jobs), {"portability", "memory-sanitizer"})
@@ -237,7 +237,7 @@ test "$name" != "$FAILED_COMMAND"
             with self.subTest(job=name):
                 self.assertIsNone(self.dependencies(jobs[name]))
                 self.assertIn(f"      group: {group}\n"
-                              "      cancel-in-progress: false\n      queue: max\n", jobs[name])
+                              "      cancel-in-progress: false\n      queue: single\n", jobs[name])
         self.assertIn("uses: ./.github/workflows/ci_master.yml", jobs["portability"])
         self.assertIn("portability: true", jobs["portability"])
         self.assertIn("uses: ./.github/workflows/sanitized_ci.yml", jobs["memory-sanitizer"])

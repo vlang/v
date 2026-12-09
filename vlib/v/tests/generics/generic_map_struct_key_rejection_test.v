@@ -37,7 +37,7 @@ fn test_generic_maps_reject_struct_keys_before_codegen() {
 	lines << '}'
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, lines.join('\n') + '\n')!
-	mut args := [@VEXE, '-cc', 'clang', '-gc', 'none', '-no-retry-compilation']
+	mut args := [@VEXE, '-cc', 'clang', '-gc', 'none', '-no-retry-compilation', '-no-builtin']
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
@@ -46,10 +46,12 @@ fn test_generic_maps_reject_struct_keys_before_codegen() {
 			args << '-glibc'
 		}
 	}
-	args << ['run', source]
+	// C output exercises generic specialization without linking a test executable.
+	output := os.join_path(root, 'out.c')
+	args << ['-o', output, source]
 	result := os.exec(args)
-	assert result.exit_code != 0, result.output
-	assert !result.output.contains('C compilation error'), result.output
+	assert result.exit_code == 1, result.output
+	assert !os.exists(output), result.output
 	for key, case_name in expected {
 		assert result.output.contains('map key type `${key}` not supported'), '${case_name}: ${result.output}'
 	}

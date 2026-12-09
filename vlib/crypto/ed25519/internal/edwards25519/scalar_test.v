@@ -79,8 +79,9 @@ fn test_scalar_generate() {
 
 //
 fn test_scalar_set_canonical_bytes() {
+	mut buf := []u8{len: 32}
 	for _ in 0 .. 10 {
-		mut buf := rand.bytes(32) or { panic(err) }
+		rand.read(mut buf)
 		buf[buf.len - 1] &= (1 << 4) - 1
 		// The masked input has a smaller high byte than this starting value.
 		mut sc := sc_minus_one

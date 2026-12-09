@@ -64,9 +64,10 @@ fn (mut g FlatGen) bootstrap_windows_runtime_helpers() {
 	// below as an enum when they are not; everything else here has no fallback,
 	// so it is kept beside the helpers that use it rather than in a system
 	// header the bootstrap never reads.
-	g.writeln('typedef enum { TokenUser = 1 } TOKEN_INFORMATION_CLASS;')
+	g.writeln('typedef enum { TokenUser = 1, TokenOwner = 4 } TOKEN_INFORMATION_CLASS;')
 	g.writeln('typedef struct _SID_AND_ATTRIBUTES { PSID Sid; DWORD Attributes; } SID_AND_ATTRIBUTES;')
 	g.writeln('typedef struct _TOKEN_USER { SID_AND_ATTRIBUTES User; } TOKEN_USER;')
+	g.writeln('typedef struct _TOKEN_OWNER { PSID Owner; } TOKEN_OWNER;')
 	g.writeln('typedef enum { AclSizeInformation = 2 } ACL_INFORMATION_CLASS;')
 	g.writeln('typedef struct _ACL_SIZE_INFORMATION { DWORD AceCount; DWORD AceBytesInUse; DWORD AceBytesFree; } ACL_SIZE_INFORMATION;')
 	g.writeln('typedef struct _ACE_HEADER { unsigned char AceType; unsigned char AceFlags; u16 AceSize; } ACE_HEADER;')

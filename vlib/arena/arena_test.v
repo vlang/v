@@ -295,7 +295,8 @@ fn test_spawned_threads_have_their_own_arenas() {
 	other := spawn release_elsewhere(p)
 	main_arena.pop()
 	results := threads.wait()
-	assert other.wait()
+	other_ok := other.wait()
+	assert other_ok
 	assert results.len == 4
 	for id, total in results {
 		assert total == expected_worker_total(id)
@@ -352,7 +353,8 @@ fn test_other_threads_recognize_arena_memory_while_arenas_change() {
 		releasers << spawn release_repeatedly(p, 2000)
 	}
 	totals := churners.wait()
-	assert releasers.wait().all(it)
+	released := releasers.wait()
+	assert released.all(it)
 	assert totals.all(it == churn_arenas(100))
 	assert main_arena.owns(p)
 	assert unsafe { p[15] } == 42

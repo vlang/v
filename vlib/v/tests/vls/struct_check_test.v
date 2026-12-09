@@ -24,7 +24,7 @@ struct TestData {
 
 const test_data = [
 	TestData{
-		cmd:    '${vexe} -w -check -vls-mode ${os.quoted_path(text_file)}'
+		cmd:    '${vexe} -w -no-builtin -check -vls-mode ${os.quoted_path(text_file)}'
 		output: '' // for a struct with `mut:` in it, should report no error
 	},
 ]

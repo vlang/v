@@ -26,6 +26,7 @@ fn unused_helper() {}
 	os.write_file(main_file, 'import errors\nfn main() { _ := errors.TestError{} }\n')!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_files([builtin_file, error_file, main_file])
+	defer { a.free_parents() }
 	mut tc := types.TypeChecker.new(a)
 	tc.collect(a)
 	tc.check_semantics()
@@ -48,6 +49,7 @@ fn test_all_functions_keeps_generic_calls_outside_literal_main() {
 	os.write_file(main_file, 'fn main() { println("literal") }\n')!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_files([builtin_file, main_file])
+	defer { a.free_parents() }
 	mut tc := types.TypeChecker.new(a)
 	tc.collect(a)
 	tc.diagnostic_files[main_file] = true

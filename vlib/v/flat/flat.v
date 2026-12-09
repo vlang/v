@@ -22,6 +22,23 @@ pub const method_value_clone_receiver_marker_prefix = '__v3_method_value_clone_r
 pub const attribute_kind_mask = 7
 pub const attribute_kind_no_arg = 8
 pub const attribute_kind_raw_string = 16
+pub const attribute_kind_call = 32
+pub const attribute_kind_call_arg = 64
+
+// attribute_schema_name_candidate reports whether a name could name a schema struct.
+pub fn attribute_schema_name_candidate(name string) bool {
+	start := name.last_index_u8(`.`) + 1
+	return start < name.len && name[start].is_capital()
+}
+
+// attribute_use_end returns the exclusive end of one attribute use in the flattened pieces.
+pub fn attribute_use_end(kinds []int, start int) int {
+	mut end := start + 1
+	for end < kinds.len && kinds[end] >= 0 && kinds[end] & attribute_kind_call_arg != 0 {
+		end++
+	}
+	return end
+}
 
 pub const static_type_method_name_marker = '@static@'
 
@@ -409,6 +426,13 @@ pub const node_flag_retained_reference = u8(8)
 // node_flag_mut_builtin_pointer_param marks a source `mut p voidptr`/`byteptr`/`charptr`
 // parameter before the parser folds its mutable caller slot into the type text.
 pub const node_flag_mut_builtin_pointer_param = u8(16)
+// node_flag_meta_materialized_struct marks a compiler-created struct value whose
+// type and fields came from evaluation. Its source span identifies the request,
+// not a written constructor. The bit is shared with the parameter-only flag above.
+pub const node_flag_meta_materialized_struct = u8(16)
+// node_flag_implicit_slice_clone marks a stored range to clone when its concrete type is an array.
+// The bit is shared with the parameter and struct flags above.
+pub const node_flag_implicit_slice_clone = u8(16)
 // node_flag_literal_interpolation_text marks a string literal whose source token
 // contained `${...}` as literal text (for example, `\${name}` or a raw string).
 pub const node_flag_literal_interpolation_text = u8(32)
@@ -637,6 +661,12 @@ pub fn (n &Node) has_literal_interpolation_text() bool {
 @[inline]
 pub fn (n &Node) is_in_range_index() bool {
 	return n.kind == .index && (n.flags & node_flag_in_range_index) != 0
+}
+
+// needs_implicit_slice_clone reports whether an array slice must have independent storage.
+@[inline]
+pub fn (n &Node) needs_implicit_slice_clone() bool {
+	return n.kind == .index && (n.flags & node_flag_implicit_slice_clone) != 0
 }
 
 // is_mut_builtin_pointer_param reports whether this parameter was declared as
