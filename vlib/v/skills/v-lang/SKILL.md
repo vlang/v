@@ -157,7 +157,7 @@ directory does.
 A generic method can share the name of a `voidptr` field on its receiver.
 `slot.state` reads the field and `slot.state[State]()` calls the method.
 
-```v
+```v ignore
 struct State {
 	value int
 }
