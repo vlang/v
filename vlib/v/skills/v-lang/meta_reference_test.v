@@ -58,6 +58,38 @@ fn main() { println(runtime_value(2)) }
 	assert runtime.output.contains('compile-time evaluation failed'), runtime.output
 }
 
+fn test_meta_reference_formats_strings_and_aggregates() {
+	root := os.join_path(os.vtmp_dir(), 'meta_reference_strings_${tempname.unique_token()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'struct Label { name string }
+fn (label Label) str() string { return "label:" + label.name }
+struct Report { labels []Label counts map[string]int }
+fn render() string {
+	code := u32(42)
+	width := 6
+	precision := 2
+	amount := 3.5
+	labels := [Label{"V"}]
+	counts := {"v": 2}
+	report := Report{labels, counts}
+	return "\${code:04x}|\${amount:(width).(precision)f}|\${labels}|\${counts}|\${report}|" + labels.str()
+}
+const text = $comptime(render())
+fn main() {
+	assert text == render()
+	assert text.starts_with("002a|  3.50|")
+	assert text.contains("label:V")
+}
+')!
+	result := cmdexec.run_with_timeout(@VEXE, ['-meta', '-o', os.join_path(root, 'program'), 'run',
+		source], 180_000)
+	assert result.exit_code == 0, result.output
+}
+
 fn test_meta_reference_rejects_indeterminate_layouts() {
 	root := os.join_path(os.vtmp_dir(), 'meta_reference_layout_${tempname.unique_token()}')
 	os.mkdir_all(root)!

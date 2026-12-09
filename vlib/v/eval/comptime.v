@@ -494,29 +494,7 @@ fn (e &Eval) comptime_cast(value Value, target_type u32, source_type u32) !Value
 }
 
 fn (mut e Eval) comptime_display_string(value Value, source_type u32) !string {
-	typ := e.comptime_numeric_type(source_type)
-	if value is i64 {
-		converted := if comptime_is_integer_type(typ) {
-			e.comptime_integer_cast(value, typ)
-		} else {
-			value
-		}
-		if typ in [flat.source_type_u64, flat.source_type_uint] { return u64(converted).str() }
-		if typ == flat.source_type_rune { return rune(converted).str() }
-		return converted.str()
-	}
-	if value is f64 && typ == flat.source_type_f32 { return f32(value).str() }
-	if value is bool || value is f64 || value is string || value is EnumValue {
-		return e.value_string(value)
-	}
-	if value is StructValue {
-		if target := e.resolve_method_target(value.type_name, 'str') {
-			result := e.call_method_target(value, target, [])!
-			if result.value is string { return result.value as string }
-			return error('vmeta: a str method must return a string')
-		}
-	}
-	return error('vmeta: implicit string conversion of `${e.runtime_type_name(value)}` is not supported; use a V str method')
+	return e.comptime_string(value, source_type, .plain, [], 0)
 }
 
 fn (e &Eval) comptime_char_literal(raw string) !i64 {
