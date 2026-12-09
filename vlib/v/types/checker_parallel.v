@@ -2011,7 +2011,15 @@ fn (mut tc TypeChecker) check_semantics_scoped_serial() {
 	if tc.incremental_skipping() {
 		tc.check_incremental_items(items)
 	} else {
-		tc.check_scoped_batches(items, scoped_check_serial_batches)
+		mut batch_limit := scoped_check_serial_batches
+		$if ownership ? {
+			// Each ownership fork copies the return and parameter summaries.
+			// Amortize those copies on ordinary applications while retaining
+			// the existing scratch bound for larger compiler inputs.
+			batch_limit = int_min(scoped_check_serial_batches,
+				int_max(16, (tc.a.nodes.len + 24_575) / 24_576))
+		}
+		tc.check_scoped_batches(items, batch_limit)
 	}
 	tc.capture_items = false
 	tc.cur_file = final_file
