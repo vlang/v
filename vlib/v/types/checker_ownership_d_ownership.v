@@ -5524,6 +5524,9 @@ fn (mut tc TypeChecker) ownership_prescan_array_element_method_for_owned_calls(i
 	if method !in ['first', 'last', 'pop', 'pop_left'] {
 		return false
 	}
+	if tc.ownership_autofree_array_removal(id) {
+		return true
+	}
 	recv_id := tc.a.child(fn_node, 0)
 	if _ := tc.ownership_cloned_array_accessor_elem_type(recv_id, method) {
 		return true
@@ -11962,6 +11965,15 @@ fn (mut tc TypeChecker) ownership_mark_from_array_element_method(lhs_name string
 	}
 	mut marked := tc.ownership_transfer_owned_descendants(source_key, lhs_name, pos)
 	mut st := tc.ownership_state()
+	if tc.autofree_mode && method in ['pop', 'pop_left'] {
+		array_type := unwrap_pointer(tc.resolve_type(recv_id)) as Array
+		if tc.ownership_type_requires_destruction(array_type.elem_type) {
+			// Removal transfers the element even when its ownership is represented
+			// by the whole array rather than a separately tracked slot.
+			tc.ownership_mark_owned(lhs_name, array_type.elem_type, pos)
+			marked = true
+		}
+	}
 	if source_key in st.owned_vars {
 		type_name := tc.ownership_type_name_for_var(source_key)
 		if tc.ownership_move_var_result(source_key, lhs_name, pos, false, '', true) {
@@ -12422,6 +12434,9 @@ fn (mut tc TypeChecker) ownership_expr_is_owned_clone_call(id flat.NodeId) bool 
 // fresh owner rather than merely naming ownership-bearing storage.
 pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool {
 	if !tc.valid_node_id(id) { return false }
+	if tc.ownership_autofree_array_removal(id) {
+		return true
+	}
 	if tc.ownership_sum_value_creates_owner(id, tc.resolve_type(id)) {
 		return true
 	}
@@ -12433,6 +12448,34 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 	clone_receiver := tc.ownership_clone_receiver_id(call_id)
 	return tc.valid_node_id(clone_receiver)
 		&& tc.ownership_type_requires_destruction(tc.resolve_type(call_id))
+}
+
+// Removed array elements own their value independently of the shortened array.
+// Unlike first/last, a pop transfers the slot instead of borrowing its storage.
+fn (tc &TypeChecker) ownership_autofree_array_removal(id flat.NodeId) bool {
+	if !tc.autofree_mode {
+		return false
+	}
+	call_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(call_id) {
+		return false
+	}
+	call := tc.a.node(call_id)
+	if call.kind != .call || call.children_count != 1 {
+		return false
+	}
+	callee := tc.a.child_node(call, 0)
+	if callee.kind != .selector || callee.children_count != 1
+		|| callee.value !in ['pop', 'pop_left'] {
+		return false
+	}
+	if resolved := tc.resolved_call_name(call_id) {
+		if resolved != 'array.${callee.value}' {
+			return false
+		}
+	}
+	array_type := unwrap_pointer(tc.resolve_type(tc.a.child(callee, 0)))
+	return array_type is Array && tc.ownership_type_requires_destruction(array_type.elem_type)
 }
 
 // ownership_sum_constructor_payload reads only constructor syntax and declaration
