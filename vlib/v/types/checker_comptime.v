@@ -12416,6 +12416,12 @@ fn (tc &TypeChecker) or_fallback_value_pos(id flat.NodeId, node flat.Node) token
 
 fn (tc &TypeChecker) or_expr_payload_type(source_id flat.NodeId) ?Type {
 	source := tc.a.node(source_id)
+	if source.kind == .prefix && source.op == .arrow && source.children_count > 0 {
+		channel_type := unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(source, 0)))
+		if channel_type is Channel {
+			return *channel_type.elem_type
+		}
+	}
 	if source.kind == .match_stmt && source.children_count > 0 {
 		subject_type := unalias_type(tc.resolve_type(tc.a.child(source, 0)))
 		if subject_type is OptionType {
