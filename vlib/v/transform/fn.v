@@ -2998,6 +2998,14 @@ fn (mut t Transformer) transform_params_struct_call_arg(node flat.Node, field_st
 }
 
 fn (mut t Transformer) transform_struct_call_arg(node flat.Node, field_start int, param_type_id u32) ?flat.NodeId {
+	normalized_type := t.normalize_type_alias_chain(transform_trimmed_type_id(param_type_id))
+	if flat.source_type_shape(normalized_type).has(.option_type) {
+		// Pack the fields as the payload struct before wrapping it in an option.
+		// A raw field_init node has no value expression that C generation can emit.
+		payload_type := flat.source_type_syntax(normalized_type).raw_base()
+		payload := t.transform_struct_call_arg(node, field_start, payload_type) or { return none }
+		return t.make_optional_some(payload, normalized_type)
+	}
 	struct_type_source_id := t.struct_arg_type_name(param_type_id) or {
 		return none
 	}
