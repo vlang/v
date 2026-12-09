@@ -5559,6 +5559,9 @@ fn main() {
 `as` will panic if `w` doesn't hold a `Mars` instance.
 A safer way is to use a smart cast.
 
+`as` does not dereference an ordinary struct pointer. Use `*p` to read a value from `p &T`;
+`p as T` is rejected when `T` is an ordinary struct.
+
 #### Smart casting
 
 ```v oksyntax

@@ -104,6 +104,19 @@ fn main() {
 `is` tests a variant and narrows the value inside the branch, so `as` is rarely
 needed; `v as string` unwraps explicitly, and panics on the wrong variant.
 
+Dereference an ordinary struct pointer with `*p`. An `as` cast cannot remove its pointer layer:
+
+```v failcompile
+struct Item {
+	value int
+}
+
+fn main() {
+	p := &Item{1}
+	_ := p as Item
+}
+```
+
 ## Enums are not strings
 
 An enum variant is `.running`, not `'running'`. Comparisons like
