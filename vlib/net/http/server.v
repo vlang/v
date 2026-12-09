@@ -44,6 +44,7 @@ const http1_request_head_too_large_response = 'HTTP/1.1 431 Request Header Field
 
 const http1_bad_request_response = 'HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
 
+@[heap]
 pub struct Server {
 mut:
 	state           ServerStatus = .closed
