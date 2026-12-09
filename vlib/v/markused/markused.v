@@ -926,7 +926,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		// their callers have no body in the warm AST. Cgen emits these methods,
 		// so retain their transformations and the helpers their bodies call.
 		for impl_source_id in seed_tc.ierror_impl_names() {
-			for method in ['msg', 'code'] {
+			for method in ['msg', 'code', 'free'] {
 				for alias in interface_implementer_method_aliases(impl_source_id, method, seed_tc) {
 					enqueue(alias, mut used, mut queue)
 				}
@@ -1905,7 +1905,10 @@ fn (mut scan InterfaceDispatchScan) build(tc &types.TypeChecker) {
 				scan.ierror_keys << markused_c_name(dispatch_key)
 			}
 		}
-		methods := tc.interface_abstract_method_names(iface_name_id)
+		mut methods := tc.interface_abstract_method_names(iface_name_id)
+		if is_ierror {
+			methods << 'free'
+		}
 		if methods.len == 0 {
 			continue
 		}
@@ -1993,6 +1996,11 @@ fn enqueue_used_interface_dispatch_implementers(tc &types.TypeChecker, mut used 
 		}
 		for i in used_methods {
 			method_name := group.methods[i].name
+			if group.is_ierror && method_name == 'free' {
+				for seed in ['builtin.none__', 'builtin.error_sentinel'] {
+					enqueue(seed, mut used, mut queue)
+				}
+			}
 			for impl in impls {
 				for alias in interface_implementer_method_aliases(impl, method_name, tc) {
 					if enqueue(alias, mut used, mut queue) {
