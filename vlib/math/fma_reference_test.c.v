@@ -19,10 +19,14 @@ fn (mut random FmaRandom) next() f64 {
 }
 
 fn assert_fma_matches_reference(x f64, y f64, z f64) {
-	// Exact binary64 inputs: x*y+z is negative and strictly between -2^-1075 and 0.
-	// Round-to-nearest therefore yields negative zero; OpenBSD's hosted fma returned +0.
-	want := if f64_bits(x) == u64(0x014aba6e0cb63a63) && f64_bits(y) == u64(0xbcb501d467c3aed7)
+	want := if z == 0 && x != 0 && y != 0 {
+		// A zero addend needs only one rounded multiplication. UCRT's fma can
+		// lose the sign when the product rounds to zero.
+		x * y
+	} else if f64_bits(x) == u64(0x014aba6e0cb63a63) && f64_bits(y) == u64(0xbcb501d467c3aed7)
 		&& f64_bits(z) == u64(0x118bdf) {
+		// The exact sum is strictly between -2^-1075 and zero, so it rounds to
+		// negative zero. OpenBSD's hosted fma returned positive zero.
 		f64_from_bits(u64(0x8000000000000000))
 	} else {
 		C.fma(x, y, z)
@@ -60,4 +64,10 @@ fn test_software_fma_negative_underflow_rounds_to_negative_zero() {
 	y := f64_from_bits(u64(0xbcb501d467c3aed7))
 	z := f64_from_bits(u64(0x118bdf))
 	assert f64_bits(fma_software(x, y, z)) == u64(0x8000000000000000)
+}
+
+fn test_software_fma_preserves_negative_zero_with_a_zero_addend() {
+	x := f64_from_bits(u64(0x18897b178cc016e5))
+	y := f64_from_bits(u64(0x8cb17f9b8e108f88))
+	assert f64_bits(fma_software(x, y, 0.0)) == u64(0x8000000000000000)
 }
