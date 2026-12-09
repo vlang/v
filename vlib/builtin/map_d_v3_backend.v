@@ -81,6 +81,8 @@ mut:
 	cap             int
 	len             int
 	deletes         u32 // count
+	key_noscan      bool = false // keys contain no GC pointers: skip them in mark
+	value_noscan    bool = false // values contain no GC pointers: skip them in mark
 	key_alignment   u8
 	value_alignment u8
 	// array allocated (with `cap` bytes) on first deletion
