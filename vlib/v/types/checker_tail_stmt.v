@@ -12102,9 +12102,9 @@ fn (tc &TypeChecker) dynamic_array_elem_types_compatible(actual Type, expected T
 }
 
 // pointee_number_storage_checked reports whether numbers behind pointers must be stored
-// the same way (pointee_number_storage_differs). C calls (c_call_arg_compatible), `unsafe`
-// blocks and translated C code skip this check and keep accepting the number pointees
-// they accepted before.
+// the same way (pointee_number_storage_differs). Unsafe blocks and translated C code
+// skip this check. C calls check explicitly sized numeric pointees while retaining
+// compatibility for platform-sized C ABI spellings.
 fn (tc &TypeChecker) pointee_number_storage_checked() bool {
 	return tc.unsafe_depth == 0 && !tc.translated_files[tc.cur_file]
 }

@@ -17856,7 +17856,12 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		// A number behind a pointer is read in place, never converted, also when the
 		// argument is referenced implicitly or passed as `mut`: neither a `&u8` nor a
 		// `u8` can stand for a `&u64` (pointee_number_storage_differs).
-		pointee_number_mismatch := expected_pointer_depth > 0 && !info.name.starts_with('C.')
+		// C calls check concrete numeric storage too. Class 1 denotes platform-sized
+		// integers, whose legacy C ABI conversions remain handled at the call boundary.
+		check_number_pointee := !info.name.starts_with('C.')
+			|| (actual_pointer_depth > 0 && number_storage_class(actual_pointer_base) > 1
+				&& number_storage_class(expected_pointer_base) > 1)
+		pointee_number_mismatch := expected_pointer_depth > 0 && check_number_pointee
 			&& tc.pointee_number_storage_checked()
 			&& pointee_number_storage_differs(actual_pointer_base, expected_pointer_base)
 		if pointer_depth_mismatch || pointer_array_mismatch || mut_container_mismatch
@@ -19580,9 +19585,8 @@ fn (tc &TypeChecker) c_call_arg_compatible(name string, arg_id flat.NodeId, expe
 		if c_char_pointer_types_compatible(actual, expected) {
 			return true
 		}
-		// C headers spell the numbers behind a pointer in their own ways, so C calls keep
-		// accepting the number pointees that converted before their storage was checked
-		// (pointee_number_storage_checked).
+		// Keep legacy C ABI spellings and unsafe/translated numeric pointer conversions.
+		// Safe calls reject incompatible explicitly sized pointees in check_call_arg_types.
 		if c_number_pointer_types_compatible(actual, expected) {
 			return true
 		}
