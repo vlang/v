@@ -17608,6 +17608,21 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		}
 		expected_value := unalias_type(expected)
 		actual_value := unalias_type(actual)
+		// An unresolved element type still requires the dynamic-array wrapper.
+		// Otherwise generic compatibility treats a scalar as an unknown `[]T`.
+		if expected_value is Array && type_contains_unknown(expected_value.elem_type) {
+			actual_array := unalias_and_unwrap_pointer_type(actual_value)
+			if actual_array !is Array && actual_array !is Unknown {
+				argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
+				expected_name := if param := tc.visible_call_param_hinted(info, param_idx, mut param_hint) {
+					param.typ_text()
+				} else {
+					call_argument_type_name(expected)
+				}
+				tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${expected_name}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+				continue
+			}
+		}
 		clean_expected_for_interface := if expected_value is OptionType && actual_value is Pointer
 			&& unalias_type(actual_value.base_type) !is Pointer
 			&& unalias_type(actual_value.base_type) !is Interface {
