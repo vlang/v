@@ -4160,7 +4160,9 @@ pub fn (mut tc TypeChecker) check_concrete_fn_semantics(fn_idx int, file string,
 // differently from the one it is used or cast as, as when `to_bytes([1, 2])`
 // returns `[]u8(a)` for an `a []int` (see is_container_layout_error), and an
 // `if x := a` guard whose `a` is declared neither as an option nor as a result,
-// as when `h(User{})` guards its `a T` (see is_concrete_if_guard_error). Every
+// as when `h(User{})` guards its `a T` (see is_concrete_if_guard_error). Assignments,
+// array literals and match values are retained when their operands are reliable
+// before lowering (see concrete_value_error_is_reliable). Every
 // other error of the clone is dropped, as are notices except for calls that
 // require an unsafe block: checked before the clone is
 // lowered, only these are reliable outside checker fixtures, where many valid
@@ -4191,6 +4193,7 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 			|| (is_concrete_if_guard_error(err.msg) && tc.operand_is_plain(err.node)
 				&& !tc.concrete_guard_options[err.node])
 			|| is_concrete_non_exhaustive_error(err)
+			|| tc.concrete_value_error_is_reliable(err, fn_idx)
 			|| tc.is_container_layout_error(err.msg)
 			|| tc.is_container_type_error(err.msg) {
 			kept << err

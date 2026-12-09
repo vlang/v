@@ -32864,10 +32864,14 @@ fn (t &Transformer) expr_value_type(id flat.NodeId) u32 {
 
 			return ret_source_id_2
 		}
-		call_ret_source_id := t.get_call_return_type(id, node)
-		call_ret_comparison_type_id_2 := call_ret_source_id
-
-		if call_ret_source_id != 0 && call_ret_comparison_type_id_2 !in [
+		mut call_ret_source_id := t.get_call_return_type(id, node)
+		// A branch value can still carry the generic declaration's return type.
+		// Infer its arguments before that type becomes the match result's storage.
+		if call_ret_source_id == 0 || call_ret_source_id in [flat.source_type_unknown,
+			flat.source_type_void] || t.generic_arg_is_unresolved(call_ret_source_id) {
+			call_ret_source_id = t.generic_call_declared_return_type(id, node) or { u32(0) }
+		}
+		if call_ret_source_id != 0 && call_ret_source_id !in [
 			flat.source_type_unknown,
 			flat.source_type_void,
 		] {

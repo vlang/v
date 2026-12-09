@@ -9,6 +9,12 @@ Each `.h` file in the sokol source code is well-documented as can be seen here:
 
 [sokol_audio.h](https://github.com/floooh/sokol/blob/master/sokol_audio.h)
 
+## Module dependencies
+
+Import `sokol.sgl` to use the immediate-mode drawing API, or `sokol.sfons` for its font renderer.
+These modules import their graphics and drawing dependencies and include the native headers in
+dependency order. Applications do not need an extra `sokol.sapp` import to establish that order.
+
 ## Native input and pixel format values
 
 `gfx.PixelFormatInfo` includes `compressed` and `bytes_per_pixel`. The latter is an `i32`,

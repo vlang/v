@@ -51,6 +51,11 @@ fn main() {
 `meta_reference_test.v` checks this example with and without the flag. See
 [`doc/meta.md`](../../../../../doc/meta.md) for supported values and evaluation limits.
 
+Use ordinary formatted interpolation or `.str()` to build strings during meta evaluation.
+Arrays, maps, and default struct strings retain their runtime formatting, including nested
+values and pure V custom `str` methods. Widths and precisions must also be available at compile
+time. `meta_reference_test.v` compares a formatted aggregate report with its runtime result.
+
 Layout queries require a concrete target. Meta evaluation rejects empty aggregate layouts,
 including aggregates containing empty fields, because their size depends on the target C compiler.
 It also rejects layout queries for portable C output (`-os cross`).
