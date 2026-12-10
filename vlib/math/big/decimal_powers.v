@@ -18,10 +18,12 @@ fn decimal_powers(size int) []DecimalPower {
 		width: decimal_power_digits
 	}]
 	for powers[powers.len - 1].width * 2 < size {
-		power := &powers[powers.len - 1]
+		last := powers.len - 1
+		next_width := powers[last].width * 2
+		next_value := powers[last].value * powers[last].value
 		powers << DecimalPower{
-			value: power.value * power.value
-			width: power.width * 2
+			value: next_value
+			width: next_width
 		}
 	}
 	return powers
