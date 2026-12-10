@@ -465,6 +465,9 @@ mut:
 	default_clone_expansion_stack []u32
 	interface_boxed_types         map[u64]bool
 	interface_boxed_skip_nodes    []bool
+	// cached_auto_str_helpers_requested is set once the helpers that cached module
+	// objects call were requested (see request_cached_object_auto_str_helpers).
+	cached_auto_str_helpers_requested bool
 	// interface_boxed_types_late records concrete boxes discovered after the
 	// source-level box index is frozen. Each transform worker owns this map, so
 	// auto-string lowering can extend its local dispatch index without mutating
@@ -2507,6 +2510,7 @@ fn (mut t Transformer) run_default_clone_synthesis_rounds(node_limit int) {
 }
 
 fn (mut t Transformer) run_auto_str_synthesis_rounds(node_limit int) {
+	t.request_cached_object_auto_str_helpers()
 	for _ in 0 .. 16 {
 		new_names := t.synthesize_auto_str_helpers()
 		if new_names.len > 0 {

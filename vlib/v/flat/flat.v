@@ -1054,6 +1054,10 @@ pub mut:
 	// cached_header_module_sources maps each of those headers to all the sources
 	// of its module: a header holds what each of them declares.
 	cached_header_module_sources map[string][]string
+	// cached_auto_str_types maps the type of each auto-str helper that a cached
+	// module object calls to the file that its module is parsed from. The program
+	// unit defines those helpers: a module object only calls them.
+	cached_auto_str_types map[string]string
 	// file_node_ids records every .file node the parser creates, in creation
 	// order: (marker, trailing) pairs per source file. The trailing node's
 	// children are the file's top-level declarations, letting collect build
@@ -1197,6 +1201,7 @@ pub fn FlatAst.new() FlatAst {
 		missing_imports:               map[int]string{}
 		resolved_module_dirs:          map[string]string{}
 		cached_header_sources:         map[string]string{}
+		cached_auto_str_types:         map[string]string{}
 		missing_import_hints:          map[int]string{}
 		formatter_sources:             map[int]string{}
 		formatter_file_sources:        map[int]string{}

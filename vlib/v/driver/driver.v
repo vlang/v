@@ -293,6 +293,12 @@ mut:
 	early_object_base string
 	early_program     string
 	early_scopes      V3InterfaceScopes
+	// auto_str_types maps the type of each auto-str helper that a cached module
+	// object of this build calls to a file of its module, see cache_module_auto_str_types.
+	auto_str_types map[string]string
+	// auto_str_helper_types maps the C name of each auto-str helper of the program
+	// to the spelling of its type, see auto_str_helper_types.
+	auto_str_helper_types map[string]string
 
 	source_selections []V3SourceSelection
 }
@@ -8867,6 +8873,7 @@ fn clone_flat_ast_after_transform_from_scope(ast &flat.FlatAst, scope voidptr) &
 		resolved_source_paths:         ast.resolved_source_paths.clone()
 		cached_header_sources:         clone_string_string_map(ast.cached_header_sources)
 		cached_header_module_sources:  ast.cached_header_module_sources.clone()
+		cached_auto_str_types:         clone_string_string_map(ast.cached_auto_str_types)
 		source_paths_frozen:           ast.source_paths_frozen
 		template_call_sites:           ast.template_call_sites.clone()
 		template_actions:              clone_int_string_map(ast.template_actions)
@@ -14231,6 +14238,9 @@ pub fn run(args []string) {
 				} else {
 					files << builtin_header.header
 				}
+				if files.len > 0 {
+					cache_module_auto_str_types(mut cache_state, builtin_header, files[0])
+				}
 				loaded_cached_bundle = true
 			}
 		}
@@ -15871,6 +15881,10 @@ pub fn run(args []string) {
 			return
 		}
 		if cache_state.manager.enabled {
+			// The transform requests the auto-str helpers that the cached objects call.
+			for name, file in cache_state.auto_str_types {
+				a.cached_auto_str_types[name] = file
+			}
 			const_init_order := cgen.module_const_init_order(a, pre_tc)
 			if !prepare_v3_cache_external_inputs(mut cache_state, &native_inputs,
 				&native_closure) {
@@ -17578,6 +17592,11 @@ pub fn run(args []string) {
 		// The completed translation unit is already on disk before the stage arena
 		// is released, allowing large tests to start Clang without retaining Cgen's
 		// multi-gigabyte scratch state.
+		if !cgen_cache_hit && cache_state.manager.enabled && cache_state.parsed_from_source.len > 0 {
+			// The headers of the modules that this build parses record the auto-str
+			// helpers that their objects call, by type.
+			cache_state.auto_str_helper_types = auto_str_helper_types(a)
+		}
 		if !cgen_cache_hit && scope_prealloc_cgen {
 			cgen_parse_cache_enabled := pre_tc.type_cache_parse_enabled()
 			cgen_scope := prealloc_scope_begin_for_v3()
@@ -20406,7 +20425,9 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 				continue
 			}
 			if source_files := state.module_sources[module_name] {
-				state.manager.write_header(module_name, source_files, header)!
+				state.manager.write_header_with_auto_str_types(module_name, source_files,
+					header, cache_object_auto_str_types(split.modules[module_name] or { '' },
+						state.auto_str_helper_types))!
 			}
 		}
 		if bundle_reused {
@@ -20495,7 +20516,8 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 			prealloc_scope_free_for_v3(module_compile_scope)
 		}
 		if header := state.headers[module_name] {
-			state.manager.write_header(module_name, source_files, header)!
+			state.manager.write_header_with_auto_str_types(module_name, source_files, header,
+				cache_object_auto_str_types(body, state.auto_str_helper_types))!
 		}
 		if module_reused {
 			state.manager.write_reused_stamp(module_name, source_files, dependencies,
@@ -21146,6 +21168,72 @@ fn cache_module_calls_recover(mut state V3ModuleCacheState, calls_recover bool) 
 	if calls_recover {
 		state.calls_recover = true
 	}
+}
+
+// cache_module_auto_str_types records the auto-str helpers that the cached object of
+// the module of `entry` calls. The program unit defines them, see
+// modulecache.header_auto_str_types; `file` is the file that the module is parsed from.
+fn cache_module_auto_str_types(mut state V3ModuleCacheState, entry modulecache.Entry, file string) {
+	for name in modulecache.header_auto_str_types(entry) {
+		if name !in state.auto_str_types {
+			state.auto_str_types[name] = file
+		}
+	}
+}
+
+// cache_object_auto_str_types returns the types of the auto-str helpers that the
+// C of a module object calls, by `helper_types` (see auto_str_helper_types). They
+// are recorded with the header of the module, see cache_module_auto_str_types.
+fn cache_object_auto_str_types(body string, helper_types map[string]string) []string {
+	if helper_types.len == 0 || !body.contains('__v3_autostr_') {
+		return []string{}
+	}
+	mut seen := map[string]bool{}
+	mut names := []string{}
+	mut pos := 0
+	for {
+		at := body.index_after_('__v3_autostr_', pos)
+		if at < 0 {
+			break
+		}
+		mut end := at + '__v3_autostr_'.len
+		for end < body.len && (body[end].is_letter() || body[end].is_digit() || body[end] == `_`) {
+			end++
+		}
+		pos = end
+		if at > 0 && (body[at - 1].is_letter() || body[at - 1].is_digit() || body[at - 1] == `_`) {
+			continue
+		}
+		helper := body[at..end]
+		if seen[helper] {
+			continue
+		}
+		seen[helper] = true
+		if name := helper_types[helper] {
+			names << name
+		}
+	}
+	names.sort()
+	return names
+}
+
+// auto_str_helper_types maps the C name of each auto-str helper that the transform
+// synthesized to the spelling of its type: the type of the parameter of the helper.
+// Cgen can release the text of the synthesized nodes, so it is called before cgen.
+fn auto_str_helper_types(a &flat.FlatAst) map[string]string {
+	mut helper_types := map[string]string{}
+	for idx in 0 .. a.nodes.len {
+		node := unsafe { &a.nodes[idx] }
+		if node.kind != .fn_decl || node.children_count == 0
+			|| !node.value.starts_with('__v3_autostr_') || node.value in helper_types {
+			continue
+		}
+		param := a.child_node(node, 0)
+		if param.kind == .param && param.typ != 0 {
+			helper_types[node.value.clone()] = flat.source_type_name(param.typ).clone()
+		}
+	}
+	return helper_types
 }
 
 fn cache_state_module_name(state &V3ModuleCacheState, name string) ?string {
@@ -29011,6 +29099,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 							} else {
 								cache_state.source_body_modules[cache_module] = true
 							}
+							if parse_files.len > 0 {
+								cache_module_auto_str_types(mut cache_state, header, parse_files[0])
+							}
 						} else {
 							// A bundle is rebuilt as a unit. If one interface is stale,
 							// restart with all bundle source bodies for the replacement object.
@@ -29044,6 +29135,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 							// sources still need their bodies parsed so diagnostics cannot
 							// depend on whether their module object is already warm.
 							cache_state.source_body_modules[cache_module] = true
+						}
+						if parse_files.len > 0 {
+							cache_module_auto_str_types(mut cache_state, cached, parse_files[0])
 						}
 						cache_state.objects[cache_module] = cached.object
 					} else {
