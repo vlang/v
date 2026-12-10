@@ -7186,12 +7186,25 @@ fn (g &FlatGen) autofree_expr_is_fresh_string(id flat.NodeId) bool {
 			}
 			name := g.call_target_name(fn_id)
 			resolved := g.resolved_call_name(id) or { name }
-			return name == resolved && autofree_fresh_string_fn(name)
+			return name == resolved && (autofree_fresh_string_fn(name)
+				|| g.autofree_stdlib_fresh_string_fn(name))
 		}
 		else {
 			return false
 		}
 	}
+}
+
+// Integer.str returns the decimal bytestr copy, or the static zero literal.
+// Bind this existing fresh-result contract to the shipped declaration: a user
+// module may also declare a big.Integer.str method that returns borrowed text.
+fn (g &FlatGen) autofree_stdlib_fresh_string_fn(name string) bool {
+	if name !in ['big.Integer.str', 'math.big.Integer.str'] || g.compiler_vroot.len == 0 {
+		return false
+	}
+	declared_file := g.tc.fn_type_files[name] or { return false }
+	expected_file := os.join_path(g.compiler_vroot, 'vlib', 'math', 'big', 'integer.v')
+	return os.real_path(declared_file) == os.real_path(expected_file)
 }
 
 // autofree_fresh_string_fn reports whether the builtin `name` always returns a
