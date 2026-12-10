@@ -277,6 +277,11 @@ fn (mut g FlatGen) gen_pointer_value_struct_field(value_id flat.NodeId, expected
 
 fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_name_id u32, field_name string, expected types.Type) {
 	if g.static_c_initializer {
+		value := g.a.node(value_id)
+		if value.kind == .string_literal && unalias_type(expected) is types.String {
+			g.write(g.const_initializer_to_string(value_id, []string{}))
+			return
+		}
 		if fixed := array_fixed_type(unalias_type(expected)) {
 			g.gen_c_static_fixed_array_initializer(value_id, fixed)
 			return
@@ -284,7 +289,6 @@ fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_
 		if g.gen_c_static_array_literal_initializer(value_id, expected) {
 			return
 		}
-		value := g.a.node(value_id)
 		if value.kind in [.ident, .selector] {
 			constant := g.global_scalar_static_initializer(value_id, expected) or {
 				g.const_expr_to_string(value_id, []string{})
@@ -2831,6 +2835,10 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 		return
 	}
 	if clean_typ is types.String {
+		if g.static_c_initializer {
+			g.write('{(u8*)"", 0, 1}')
+			return
+		}
 		sid := g.intern_string('')
 		g.write('_str_${sid}')
 		return
