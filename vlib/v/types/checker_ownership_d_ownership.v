@@ -489,8 +489,12 @@ fn (mut st OwnershipState) mark_fn_param_key_owned(key string) bool {
 	return true
 }
 
+// ownership_clone_int_lists and the copies below are own_summary_maps' private
+// copies of a summary map whose owner stays idle while the copy lives: they copy
+// the lists, which the copy appends to, and share the owner's name keys.
 fn ownership_clone_int_lists(src map[string][]int) map[string][]int {
-	mut out := unsafe { src.clone() }
+	mut out := map[string][]int{}
+	unsafe { map_clone_sharing_keys(&out, &src) }
 	for _, mut values in out {
 		values = values.clone()
 	}
@@ -498,7 +502,8 @@ fn ownership_clone_int_lists(src map[string][]int) map[string][]int {
 }
 
 fn ownership_clone_return_param_slots(src map[string][]OwnershipReturnParamSlot) map[string][]OwnershipReturnParamSlot {
-	mut out := unsafe { src.clone() }
+	mut out := map[string][]OwnershipReturnParamSlot{}
+	unsafe { map_clone_sharing_keys(&out, &src) }
 	for _, mut values in out {
 		values = values.clone()
 	}
@@ -506,7 +511,8 @@ fn ownership_clone_return_param_slots(src map[string][]OwnershipReturnParamSlot)
 }
 
 fn ownership_clone_return_descs(src map[string][]OwnershipReturnDescendant) map[string][]OwnershipReturnDescendant {
-	mut out := unsafe { src.clone() }
+	mut out := map[string][]OwnershipReturnDescendant{}
+	unsafe { map_clone_sharing_keys(&out, &src) }
 	for _, mut values in out {
 		values = values.clone()
 	}
@@ -514,7 +520,8 @@ fn ownership_clone_return_descs(src map[string][]OwnershipReturnDescendant) map[
 }
 
 fn ownership_clone_return_param_descs(src map[string][]OwnershipReturnParamDescendant) map[string][]OwnershipReturnParamDescendant {
-	mut out := unsafe { src.clone() }
+	mut out := map[string][]OwnershipReturnParamDescendant{}
+	unsafe { map_clone_sharing_keys(&out, &src) }
 	for _, mut values in out {
 		values = values.map(OwnershipReturnParamDescendant{ ...it, via: it.via.clone() })
 	}
@@ -522,7 +529,8 @@ fn ownership_clone_return_param_descs(src map[string][]OwnershipReturnParamDesce
 }
 
 fn ownership_clone_param_descs(src map[string][]OwnershipParamDescendant) map[string][]OwnershipParamDescendant {
-	mut out := unsafe { src.clone() }
+	mut out := map[string][]OwnershipParamDescendant{}
+	unsafe { map_clone_sharing_keys(&out, &src) }
 	for _, mut values in out {
 		values = values.clone()
 	}
@@ -664,14 +672,14 @@ fn (mut st OwnershipState) own_summary_maps(maps u32) {
 	}
 	st.shared_summaries &= ~maps
 	if shared & ownership_summary_fns != 0 {
-		st.ownership_fns = st.ownership_fns.clone()
+		unsafe { map_clone_sharing_keys(&st.ownership_fns, &st.ownership_fns) }
 		st.fns_logged = true
 	}
 	if shared & ownership_summary_fresh_array_returns != 0 {
 		st.fresh_array_returns = st.fresh_array_returns.clone()
 	}
 	if shared & ownership_summary_fn_params != 0 {
-		st.ownership_fn_params = st.ownership_fn_params.clone()
+		unsafe { map_clone_sharing_keys(&st.ownership_fn_params, &st.ownership_fn_params) }
 		st.fn_params_logged = true
 	}
 	if shared & ownership_summary_fn_returns_param != 0 {
@@ -693,7 +701,7 @@ fn (mut st OwnershipState) own_summary_maps(maps u32) {
 		st.ownership_fn_return_param_descs = ownership_clone_return_param_descs(st.ownership_fn_return_param_descs)
 	}
 	if shared & ownership_summary_fn_return_fn_values != 0 {
-		st.ownership_fn_return_fn_values = st.ownership_fn_return_fn_values.clone()
+		unsafe { map_clone_sharing_keys(&st.ownership_fn_return_fn_values, &st.ownership_fn_return_fn_values) }
 	}
 	if shared & ownership_summary_fn_param_descs != 0 {
 		st.ownership_fn_param_descs = ownership_clone_param_descs(st.ownership_fn_param_descs)
@@ -723,7 +731,7 @@ fn (mut st OwnershipState) own_summary_maps(maps u32) {
 		st.sum_promoted_local_bindings = st.sum_promoted_local_bindings.clone()
 	}
 	if shared & ownership_summary_value_receiver_methods != 0 {
-		st.value_receiver_methods = st.value_receiver_methods.clone()
+		unsafe { map_clone_sharing_keys(&st.value_receiver_methods, &st.value_receiver_methods) }
 	}
 	if shared & ownership_summary_owned_globals != 0 {
 		st.owned_globals = st.owned_globals.clone()
