@@ -5969,6 +5969,9 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 	mut nonshared_fn_short_names := []string{cap: 1024}
 	mut nonshared_fn_modules := []string{cap: 1024}
 	mut fn_node_regs := []FnDeclNodeReg{cap: 16_384}
+	// Translated bodyless declarations; their C names are recorded after the loop,
+	// once every V definition is known.
+	mut translated_c_decls := []FnDeclNodeReg{}
 	mut nonshared_fn_file_ranks := []int{cap: 1024}
 	mut nonshared_fn_node_indexes := []int{cap: 1024}
 	mut canonical_shared_fn_short_names := map[string]bool{}
@@ -6158,13 +6161,14 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 			continue
 		}
 		if kind_id == 76 {
-			// Translated bodyless declarations use C symbols even without a `C.` prefix.
-			// Record their qualified spelling so ordinary V definitions in other modules
-			// still receive the usual collision-avoiding names.
+			// Translated bodyless declarations use C symbols even without a `C.` prefix
+			// (see record_translated_c_decl_names).
 			if g.tc.translated_files[cur_file] && !g.tc.c_fn_decl_is_explicit_c(node) {
-				qualified := qualify_name_in_module(cur_module, node.value)
-				abi_name := g.c_decl_abi_names[qualified] or { node.value }
-				g.c_decl_abi_names[qualified] = abi_name
+				translated_c_decls << FnDeclNodeReg{
+					name:   node.value
+					module: cur_module
+					id:     flat.NodeId(node_idx)
+				}
 			}
 			continue
 		}
@@ -6347,6 +6351,9 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 	if profile {
 		g.timing_profile('  [ttime]   ci decl loop     ${f64(cisub_sw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 		cisub_sw.restart()
+	}
+	if translated_c_decls.len > 0 {
+		g.record_translated_c_decl_names(translated_c_decls, fn_node_regs)
 	}
 	if defer_fn_signature_registrations {
 		// Either every used declaration was prepared in parallel, with its
@@ -13500,6 +13507,33 @@ fn (mut g FlatGen) register_fn_decl_nodes(regs []FnDeclNodeReg, which int) {
 				g.register_fn_decl_node_by_module_short(reg.name, reg.module, reg.id)
 			}
 		}
+	}
+}
+
+// record_translated_c_decl_names keeps the C names of translated bodyless declarations,
+// such as libc's `ceil`, for calls and function values. The qualified spelling lets V
+// definitions in other modules keep their collision-avoiding names. A declaration of a
+// function that its own module defines with a V body is a C forward declaration (a
+// prototype before the definition): references keep the V function's C name, which
+// can be `main__f` or an `@[export]` name, instead of a symbol nothing defines.
+fn (mut g FlatGen) record_translated_c_decl_names(decls []FnDeclNodeReg, defined []FnDeclNodeReg) {
+	mut decl_names := map[string]bool{}
+	for decl in decls {
+		decl_names[decl.name] = true
+	}
+	mut v_bodies := map[string]bool{}
+	for reg in defined {
+		if reg.name in decl_names {
+			v_bodies['${reg.module}\x01${reg.name}'] = true
+		}
+	}
+	for decl in decls {
+		if v_bodies.len > 0 && '${decl.module}\x01${decl.name}' in v_bodies {
+			continue
+		}
+		qualified := qualify_name_in_module(decl.module, decl.name)
+		abi_name := g.c_decl_abi_names[qualified] or { decl.name }
+		g.c_decl_abi_names[qualified] = abi_name
 	}
 }
 
