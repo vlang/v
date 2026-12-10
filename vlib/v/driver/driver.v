@@ -4341,7 +4341,7 @@ fn compile_v3_macos_linux_cross(c_compiler string, c_flag_plan &V3CCompilerFlagP
 	return cmdexec.run_in(linker, linker_args, build_dir)
 }
 
-fn compile_v3_parallel_c(source_path string, c_compiler string, c_flag_plan &V3CCompilerFlagPlan, large_c_flag_plan &V3CCompilerFlagPlan, native_support_inputs []string, cached_objects []string, cached_dev_dylib string, objective_c bool, build_dir string, output_name string, show_command bool, silent bool, job_count int, unit_count int, is_shared bool, cache_objects bool, target pref.Target, vroot string, mut cache_stats CObjectCacheStats) os.Result {
+fn compile_v3_parallel_c(source_path string, c_compiler string, c_flag_plan &V3CCompilerFlagPlan, large_c_flag_plan &V3CCompilerFlagPlan, native_support_inputs []string, cached_objects []string, cached_dev_dylib string, manifest_object string, objective_c bool, build_dir string, output_name string, show_command bool, silent bool, job_count int, unit_count int, is_shared bool, cache_objects bool, target pref.Target, vroot string, mut cache_stats CObjectCacheStats) os.Result {
 	source := os.read_file(source_path) or {
 		return os.Result{
 			exit_code: 1
@@ -4560,11 +4560,25 @@ fn compile_v3_parallel_c(source_path string, c_compiler string, c_flag_plan &V3C
 	} else {
 		link_inputs << cached_objects
 	}
-	link_args := c_flag_plan.compiler_args(output_name, link_inputs, [])
+	mut link_args := c_flag_plan.compiler_args(output_name, link_inputs, [])
+	if manifest_object != '' {
+		// V's manifest, after the program's own inputs and flags; see `manifest_object` in `run`.
+		link_args << manifest_object
+	}
 	if show_command {
 		println('  > ${cmdexec.display(c_compiler, link_args)}')
 	}
-	return cmdexec.run_in(c_compiler, link_args, build_dir)
+	linked := cmdexec.run_in(c_compiler, link_args, build_dir)
+	if linked.exit_code != 0 {
+		if without := args_without_object(link_args, manifest_object) {
+			// Once more without V's manifest object; the sidecar then carries it.
+			if show_command {
+				println('  > ${cmdexec.display(c_compiler, without)}')
+			}
+			return cmdexec.run_in(c_compiler, without, build_dir)
+		}
+	}
+	return linked
 }
 
 // v3_produced_binary returns the file the C compiler actually wrote for the
@@ -18259,17 +18273,44 @@ pub fn run(args []string) {
 			}
 			native_support_inputs << icon_object
 		}
-		// The object that holds V's manifest alone. A TinyCC link that fails with it is run once
-		// more without it, and the manifest goes beside the executable; '' once that was tried.
-		mut tcc_manifest_object := ''
+		// The object that holds V's manifest alone. A TinyCC or clang link that fails with it is
+		// run once more without it, and the manifest goes beside the executable; '' once that was
+		// tried. TinyCC takes it among the support inputs. A clang that links with lld takes it as
+		// the last input of the link, after the program's own (`manifest_object_last`), so that a
+		// manifest the program links itself is the one that applies, as before V embedded its own:
+		// lld keeps the first of two neutral manifests with id 1 and drops V's neutral one beside a
+		// program's manifest in a language. An executable left without a manifest gets the sidecar.
+		mut manifest_object := ''
+		mut manifest_object_last := false
 		$if windows {
-			// TinyCC links no manifest of its own, so link V's longPathAware manifest into the
-			// executable, unless a manifest of the user's own is beside the output: Windows
-			// ignores that file once the executable embeds one. When the machine TinyCC builds
-			// for cannot be told, the manifest is left to the sidecar, as for other compilers.
-			wants_long_path_manifest := effective_tcc && backend == 'c'
-				&& target.os == 'windows' && !is_o && !is_shared && !c_only
-				&& generate_c_project == '' && !user_windows_manifest_beside(bin_file)
+			// TinyCC and llvm-mingw's clang link no manifest of their own, so link V's
+			// longPathAware manifest into the executable, unless a manifest of the user's own is
+			// beside the output: Windows ignores that file once the executable embeds one. When
+			// the machine TinyCC builds for cannot be told, or V cannot write the object for
+			// clang, the manifest is left to the sidecar, as for other compilers.
+			native_windows_executable := backend == 'c' && target.os == 'windows' && !is_o
+				&& !is_shared && !c_only && generate_c_project == ''
+				&& !user_windows_manifest_beside(bin_file)
+			wants_long_path_manifest := effective_tcc && native_windows_executable
+			// Only through lld: GNU ld can drop the program's own resources or keep V's manifest
+			// over the program's, whichever layout V's object has (measured with GNU ld 2.47), so a
+			// clang that links with it keeps the sidecar.
+			if effective_c_compiler == 'clang' && native_windows_executable
+				&& clang_links_with_lld(c_compiler, &c_flag_plan, cc_dir) {
+				// clang builds for the machine its name or flags select, else its own default,
+				// whatever `-arch` says (measured: `-arch x86` and `-arch arm64` build amd64
+				// there). The host's machine stands for that default; a link that fails over
+				// another one runs again without the object.
+				clang_arch := windows_icon_resource_arch(host_target.arch, c_compiler,
+					c_flag_plan.all_flags([]))
+				manifest_object = prepare_windows_resources('', true, cc_dir, clang_arch, false, true) or {
+					if verbose || show_cc {
+						eprintln('v: the long-path manifest goes beside the executable: ${err.msg()}')
+					}
+					''
+				}
+				manifest_object_last = manifest_object != ''
+			}
 			tcc_arch := if effective_tcc && (wants_long_path_manifest || icon_path != '') {
 				windows_tcc_resource_arch(c_compiler, c_flag_plan.all_flags([]))
 			} else {
@@ -18283,15 +18324,17 @@ pub fn run(args []string) {
 					windows_icon_resource_arch(prefs.normalized_target_arch(), c_compiler,
 						c_flag_plan.all_flags([]))
 				}
+				// The icon's object keeps one section, so that it takes precedence over other
+				// resource objects as it did before V embedded its manifest.
 				resource_object := prepare_windows_resources(icon_path, embed_long_path_manifest,
-					cc_dir, resource_arch, c_compiler_is_msvc(c_compiler)) or {
+					cc_dir, resource_arch, c_compiler_is_msvc(c_compiler), false) or {
 					eprintln(err.msg())
 					cleanup_c_build_dir(cc_dir)
 					exit(1)
 				}
 				native_support_inputs << resource_object
 				if icon_path == '' {
-					tcc_manifest_object = resource_object
+					manifest_object = resource_object
 				}
 			}
 		}
@@ -19038,7 +19081,7 @@ pub fn run(args []string) {
 				mut linked := run_v3_tcc_executable_link(tcc_path, link_args, cc_dir, cc_out,
 					verbose || show_cc)
 				if linked.exit_code != 0 {
-					if without := tcc_args_without_object(link_args, tcc_manifest_object) {
+					if without := args_without_object(link_args, manifest_object) {
 						// TinyCC links one resource object only, so one of the program's own
 						// fails the link; the sidecar then carries V's manifest.
 						if verbose || show_cc {
@@ -19046,7 +19089,7 @@ pub fn run(args []string) {
 						}
 						linked = run_v3_tcc_executable_link(tcc_path, without, cc_dir, cc_out,
 							verbose || show_cc)
-						tcc_manifest_object = ''
+						manifest_object = ''
 					}
 				}
 				if program_link_inputs.taken && linked.exit_code == 0
@@ -19167,9 +19210,17 @@ pub fn run(args []string) {
 					is_shared)
 			} else if use_parallel_c_compilation && cached_program_main_object.len == 0
 				&& fallback_source == 'src.c' {
-				result = compile_v3_parallel_c(cc_src, c_compiler, &c_flag_plan, &large_c_flag_plan, native_support_inputs, cached_objects, cached_dev_dylib, needs_objective_c, cc_dir, cc_output_name, verbose || show_cc, silent, parallel_c_job_count, parallel_c_unit_count, is_shared, building_v && is_bsd_host && is_prod && !no_cache && !is_shared, prefs.target, prefs.vroot, mut c_object_cache_stats)
+				result = compile_v3_parallel_c(cc_src, c_compiler, &c_flag_plan, &large_c_flag_plan, native_support_inputs, cached_objects, cached_dev_dylib, if manifest_object_last {
+					manifest_object
+				} else {
+					''
+				}, needs_objective_c, cc_dir, cc_output_name, verbose || show_cc, silent, parallel_c_job_count, parallel_c_unit_count, is_shared, building_v && is_bsd_host && is_prod && !no_cache && !is_shared, prefs.target, prefs.vroot, mut c_object_cache_stats)
 			} else {
 				mut cc_args := c_flag_plan.compiler_args(cc_output_name, compiler_inputs, [])
+				if manifest_object_last {
+					// After the program's own inputs and flags: see `manifest_object`.
+					cc_args << manifest_object
+				}
 				if effective_tcc {
 					cc_args = v3_tcc_macos_framework_flags(cc_args, prefs.normalized_target_os(),
 						flag_plan_sdk_root)
@@ -19233,14 +19284,15 @@ pub fn run(args []string) {
 					result = again
 				}
 				if result.exit_code != 0 {
-					if without := tcc_args_without_object(cc_args, tcc_manifest_object) {
-						// As for the TinyCC command above: one resource object only.
+					if without := args_without_object(cc_args, manifest_object) {
+						// As for the TinyCC command above, which links one resource object only;
+						// a clang link can fail over V's object too (`args_without_object`).
 						if verbose || show_cc {
 							println('  > ${cmdexec.display(c_compiler, without)}')
 						}
 						result = cmdexec.run_in(c_compiler, without, cc_dir)
 						cc_args = without.clone()
-						tcc_manifest_object = ''
+						manifest_object = ''
 					}
 				}
 				if result.exit_code == 0 && program_link_inputs.taken {

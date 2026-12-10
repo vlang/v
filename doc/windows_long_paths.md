@@ -15,6 +15,16 @@ On a Windows host, V makes the Windows executables it builds declare `longPathAw
   resource is built for the machine TinyCC builds for, which V takes from a target triple in
   TinyCC's file name, a `-m32` or `-m64` flag, or else the machine of the TinyCC executable.
   When V cannot read any of these, it writes the external manifest described below instead.
+* With a MinGW clang that links through LLD (`ld.lld`, `lld` or `lld-link`), as llvm-mingw's
+  does, V links the same resource in an object of its own, as the last input of the link, so a
+  manifest the program links itself (as an object or a `.res` file) applies instead, as before.
+  The resource is built for the machine that clang's name or flags select (`--target`, `-m32`,
+  `-m64`), else for the machine of the host. V asks clang which linker it runs
+  (`clang <flags> -###`) and records the answer under its temporary folder, for that clang
+  executable, the configuration files beside it, the environment and the flags. With GNU ld or
+  another linker, V writes the external manifest instead: GNU ld can drop resources that the
+  program links itself beside V's object. When the link fails with V's object, V links once
+  more without it and writes the external manifest.
 * MinGW GCC links a manifest of its own that declares `longPathAware` already. V leaves it
   unchanged, as it does any manifest the linker or the program's own resources provide.
 * Otherwise V writes an external manifest named `<output>.manifest` beside the executable.
@@ -29,7 +39,7 @@ On a Windows host, V makes the Windows executables it builds declare `longPathAw
   so such a build uses the fallback compiler instead of TinyCC.
 * Windows ignores an external manifest when the executable embeds one. So if
   `<output>.manifest` exists beside the final executable and is not the file V writes, V
-  embeds no manifest in a TinyCC build and leaves that file in control; include
+  embeds no manifest in a TinyCC or clang build and leaves that file in control; include
   `longPathAware` there if the program also needs long paths. With MinGW GCC the executable
   always embeds MinGW's manifest, so such a file has no effect there.
 * A `<output>.manifest` that an earlier V build wrote is removed once the executable embeds

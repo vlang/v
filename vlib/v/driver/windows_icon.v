@@ -1,5 +1,6 @@
 module driver
 
+import crypto.sha256
 import encoding.binary
 import os
 import v.cmdexec
@@ -93,8 +94,9 @@ fn prepare_cross_windows_icon_resource(icon_path string, build_dir string, c_com
 // prepare_windows_resources writes the resource input for a Windows executable into
 // `build_dir` and returns its path: the icon at `icon_path` (when not empty) and, with
 // `long_path_manifest`, V's longPathAware manifest. MSVC-style linkers get a `.res` file and
-// take icons only; the others get a COFF object.
-fn prepare_windows_resources(icon_path string, long_path_manifest bool, build_dir string, arch string, is_msvc bool) !string {
+// take icons only; the others get a COFF object, in two sections with `split_sections` (see
+// `windows_split_resource_object`), else in one, which TinyCC needs.
+fn prepare_windows_resources(icon_path string, long_path_manifest bool, build_dir string, arch string, is_msvc bool, split_sections bool) !string {
 	mut images := []WindowsIconImage{}
 	if icon_path != '' {
 		images = parse_ico_file(prepare_windows_icon_ico_path(icon_path, build_dir)!)!
@@ -123,8 +125,18 @@ fn prepare_windows_resources(icon_path string, long_path_manifest bool, build_di
 			data: windows_long_path_manifest.bytes()
 		}
 	}
-	obj_path := os.join_path_single(build_dir, 'windows_resources.o')
-	os.write_file_array(obj_path, windows_resource_object(resources, arch)!)!
+	// The manifest alone has its own name: clang links it as a second object beside the icon's.
+	obj_path := os.join_path_single(build_dir, if images.len == 0 {
+		'windows_manifest.o'
+	} else {
+		'windows_resources.o'
+	})
+	object := if split_sections {
+		windows_split_resource_object(resources, arch)!
+	} else {
+		windows_resource_object(resources, arch)!
+	}
+	os.write_file_array(obj_path, object)!
 	return obj_path
 }
 
@@ -262,15 +274,36 @@ fn windows_executable_arch(path string) !string {
 	}
 }
 
-// tcc_args_without_object returns `args` without `object`, every copy of it, or none when
-// `object` is '' or not among them. TinyCC links one resource object only (two fail with
-// `'__start_rsrc' defined twice`), so a link that failed with the object holding V's manifest
-// beside one of the program's own is run again with what this returns.
-fn tcc_args_without_object(args []string, object string) ?[]string {
+// args_without_object returns `args` without `object`, every copy of it, or none when
+// `object` is '' or not among them. A link that failed with the object holding V's manifest is
+// run again with what this returns: TinyCC links one resource object only (two fail with
+// `'__start_rsrc' defined twice`), and a clang link may fail over it for a reason V cannot
+// foresee, such as a machine other than the one clang builds for.
+fn args_without_object(args []string, object string) ?[]string {
 	if object == '' || object !in args {
 		return none
 	}
 	return args.filter(it != object)
+}
+
+// WindowsResourceTree is the resource directory of a COFF object and the data it points to.
+// Each data entry's RVA field holds the offset of its data within `data`; `entries` holds the
+// offset of each data entry within `tree`, where the linker relocates it.
+struct WindowsResourceTree {
+	tree    []u8
+	data    []u8
+	entries []int
+}
+
+// windows_resource_machine returns the COFF machine and the type of a 32-bit image-relative
+// relocation for `arch`.
+fn windows_resource_machine(arch string) !(u16, u16) {
+	return match arch {
+		'amd64' { u16(0x8664), u16(3) }
+		'x86' { u16(0x14c), u16(7) }
+		'arm64' { u16(0xaa64), u16(2) }
+		else { error('Windows resources are not supported for architecture `${arch}`') }
+	}
 }
 
 // windows_resource_object emits a single-section COFF object holding `resources`, accepted
@@ -278,12 +311,126 @@ fn tcc_args_without_object(args []string, object string) ?[]string {
 // symbols and sections whose long names refer to the COFF string table, including DWARF.
 // The order of `resources` does not matter; each type and id may occur once.
 fn windows_resource_object(resources []WindowsResource, arch string) ![]u8 {
-	machine, relocation_type := match arch {
-		'amd64' { u16(0x8664), u16(3) }
-		'x86' { u16(0x14c), u16(7) }
-		'arm64' { u16(0xaa64), u16(2) }
-		else { return error('Windows resources are not supported for architecture `${arch}`') }
+	machine, relocation_type := windows_resource_machine(arch)!
+	built := windows_resource_tree(resources)!
+	mut section := built.tree.clone()
+	for entry in built.entries {
+		rva := binary.little_endian_u32(section[entry..entry + 4])
+		binary.little_endian_put_u32(mut section[entry..entry + 4], rva + u32(built.tree.len))
 	}
+	section << built.data
+	n := built.entries.len
+	// COFF header (20 bytes), section header (40), data, relocations, one section
+	// symbol (18), an x86 feature symbol, and the empty string table (4).
+	// Each data RVA refers to symbol 0.
+	relocations := 60 + section.len
+	symbols := relocations + 10 * n
+	mut obj := []u8{len: 60}
+	binary.little_endian_put_u16(mut obj[0..2], machine)
+	binary.little_endian_put_u16(mut obj[2..4], 1)
+	binary.little_endian_put_u32(mut obj[8..12], u32(symbols))
+	binary.little_endian_put_u32(mut obj[12..16], if arch == 'x86' { u32(2) } else { u32(1) })
+	for i, b in '.rsrc'.bytes() {
+		obj[20 + i] = b
+	}
+	binary.little_endian_put_u32(mut obj[36..40], u32(section.len))
+	binary.little_endian_put_u32(mut obj[40..44], 60)
+	binary.little_endian_put_u32(mut obj[44..48], u32(relocations))
+	binary.little_endian_put_u16(mut obj[52..54], u16(n))
+	binary.little_endian_put_u32(mut obj[56..60], 0x40300040)
+	obj << section
+	for entry in built.entries {
+		append_le_u32(mut obj, u32(entry))
+		append_le_u32(mut obj, 0)
+		append_le_u16(mut obj, relocation_type)
+	}
+	append_windows_section_symbol(mut obj, '.rsrc', 1)
+	append_windows_feature_symbol(mut obj, arch)
+	append_le_u32(mut obj, 4)
+	return obj
+}
+
+// windows_split_resource_object emits `resources` as llvm-windres and llvm-rc lay them out: the
+// resource tree in `.rsrc$01`, with one relocation per resource against the section symbol of
+// `.rsrc$02`, which holds the data. GNU ld drops the resources of such an object when another
+// resource object is linked before it, so with this object last a program's own manifest wins
+// over V's, as it does with lld, and an executable left without V's manifest gets the sidecar;
+// a one-section object's manifest won with GNU ld whatever the order. TinyCC does not link this
+// layout. The order of `resources` does not matter; each type and id may occur once.
+fn windows_split_resource_object(resources []WindowsResource, arch string) ![]u8 {
+	machine, relocation_type := windows_resource_machine(arch)!
+	built := windows_resource_tree(resources)!
+	n := built.entries.len
+	// COFF header (20 bytes), two section headers (80), the tree, its relocations, the data,
+	// two section symbols (36), an x86 feature symbol, and the empty string table (4).
+	tree_at := 100
+	relocations := tree_at + built.tree.len
+	data_at := relocations + 10 * n
+	symbols := data_at + built.data.len
+	mut obj := []u8{len: 100}
+	binary.little_endian_put_u16(mut obj[0..2], machine)
+	binary.little_endian_put_u16(mut obj[2..4], 2)
+	binary.little_endian_put_u32(mut obj[8..12], u32(symbols))
+	binary.little_endian_put_u32(mut obj[12..16], if arch == 'x86' { u32(3) } else { u32(2) })
+	for s, name in ['.rsrc$01', '.rsrc$02'] {
+		h := 20 + 40 * s
+		for i, b in name.bytes() {
+			obj[h + i] = b
+		}
+		size, at := if s == 0 { built.tree.len, tree_at } else { built.data.len, data_at }
+		binary.little_endian_put_u32(mut obj[h + 16..h + 20], u32(size))
+		binary.little_endian_put_u32(mut obj[h + 20..h + 24], u32(at))
+		if s == 0 {
+			binary.little_endian_put_u32(mut obj[h + 24..h + 28], u32(relocations))
+			binary.little_endian_put_u16(mut obj[h + 32..h + 34], u16(n))
+		}
+		// Initialized, readable data, with no alignment of its own, as llvm-windres writes it.
+		binary.little_endian_put_u32(mut obj[h + 36..h + 40], 0x40000040)
+	}
+	obj << built.tree
+	for entry in built.entries {
+		append_le_u32(mut obj, u32(entry))
+		append_le_u32(mut obj, 1) // The section symbol of `.rsrc$02`.
+		append_le_u16(mut obj, relocation_type)
+	}
+	obj << built.data
+	append_windows_section_symbol(mut obj, '.rsrc$01', 1)
+	append_windows_section_symbol(mut obj, '.rsrc$02', 2)
+	append_windows_feature_symbol(mut obj, arch)
+	append_le_u32(mut obj, 4)
+	return obj
+}
+
+// append_windows_section_symbol appends the static symbol of section `number`, named `name`
+// (at most 8 bytes), with no auxiliary symbols.
+fn append_windows_section_symbol(mut obj []u8, name string, number u16) {
+	obj << name.bytes()
+	for _ in name.len .. 8 {
+		obj << u8(0)
+	}
+	append_le_u32(mut obj, 0)
+	append_le_u16(mut obj, number)
+	append_le_u16(mut obj, 0)
+	obj << [u8(3), 0] // IMAGE_SYM_CLASS_STATIC, no auxiliary symbols.
+}
+
+// append_windows_feature_symbol marks an x86 object SafeSEH compatible: resource data has no
+// exception handlers, and LLVM's resource writer marks it so that default x86 LLD links accept
+// it. Other machines get no symbol.
+fn append_windows_feature_symbol(mut obj []u8, arch string) {
+	if arch == 'x86' {
+		obj << '@feat.00'.bytes()
+		append_le_u32(mut obj, 0x11)
+		append_le_u16(mut obj, 0xffff) // IMAGE_SYM_ABSOLUTE.
+		append_le_u16(mut obj, 0)
+		obj << [u8(3), 0]
+	}
+}
+
+// windows_resource_tree lays out `resources` as a resource directory of three levels (type,
+// id, neutral language) followed by one data entry per resource, and their data, each padded
+// to 4 bytes. The order of `resources` does not matter; each type and id may occur once.
+fn windows_resource_tree(resources []WindowsResource) !WindowsResourceTree {
 	n := resources.len
 	if n == 0 || n >= 0xffff {
 		return error('a Windows resource object holds between 1 and 65534 resources')
@@ -332,6 +479,8 @@ fn windows_resource_object(resources []WindowsResource, arch string) ![]u8 {
 	}
 	data_entries := offset
 	mut section := []u8{len: data_entries + 16 * n}
+	mut data := []u8{}
+	mut entries := []int{cap: n}
 	binary.little_endian_put_u16(mut section[14..16], u16(types.len))
 	first = 0
 	for t, typ in types {
@@ -352,53 +501,18 @@ fn windows_resource_object(resources []WindowsResource, arch string) ![]u8 {
 		entry := data_entries + 16 * i
 		binary.little_endian_put_u16(mut section[language + 14..language + 16], 1)
 		put_windows_resource_entry(mut section, language + 16, 0, u32(entry))
-		put_windows_resource_entry(mut section, entry, u32(section.len), u32(resource.data.len))
-		section << resource.data
-		for section.len % 4 != 0 {
-			section << u8(0)
+		put_windows_resource_entry(mut section, entry, u32(data.len), u32(resource.data.len))
+		entries << entry
+		data << resource.data
+		for data.len % 4 != 0 {
+			data << u8(0)
 		}
 	}
-	// COFF header (20 bytes), section header (40), data, relocations, one section
-	// symbol (18), an x86 feature symbol, and the empty string table (4).
-	// Each data RVA refers to symbol 0.
-	relocations := 60 + section.len
-	symbols := relocations + 10 * n
-	mut obj := []u8{len: 60}
-	binary.little_endian_put_u16(mut obj[0..2], machine)
-	binary.little_endian_put_u16(mut obj[2..4], 1)
-	binary.little_endian_put_u32(mut obj[8..12], u32(symbols))
-	binary.little_endian_put_u32(mut obj[12..16], if arch == 'x86' { u32(2) } else { u32(1) })
-	for i, b in '.rsrc'.bytes() {
-		obj[20 + i] = b
+	return WindowsResourceTree{
+		tree:    section
+		data:    data
+		entries: entries
 	}
-	binary.little_endian_put_u32(mut obj[36..40], u32(section.len))
-	binary.little_endian_put_u32(mut obj[40..44], 60)
-	binary.little_endian_put_u32(mut obj[44..48], u32(relocations))
-	binary.little_endian_put_u16(mut obj[52..54], u16(n))
-	binary.little_endian_put_u32(mut obj[56..60], 0x40300040)
-	obj << section
-	for i in 0 .. n {
-		append_le_u32(mut obj, u32(data_entries + 16 * i))
-		append_le_u32(mut obj, 0)
-		append_le_u16(mut obj, relocation_type)
-	}
-	obj << '.rsrc'.bytes()
-	obj << [u8(0), 0, 0]
-	append_le_u32(mut obj, 0)
-	append_le_u16(mut obj, 1)
-	append_le_u16(mut obj, 0)
-	obj << [u8(3), 0] // IMAGE_SYM_CLASS_STATIC, no auxiliary symbols.
-	if arch == 'x86' {
-		// Resource data has no exception handlers. Mark it SafeSEH compatible,
-		// as LLVM's resource writer does, so default x86 LLD links accept it.
-		obj << '@feat.00'.bytes()
-		append_le_u32(mut obj, 0x11)
-		append_le_u16(mut obj, 0xffff) // IMAGE_SYM_ABSOLUTE.
-		append_le_u16(mut obj, 0)
-		obj << [u8(3), 0]
-	}
-	append_le_u32(mut obj, 4)
-	return obj
 }
 
 fn put_windows_resource_entry(mut data []u8, offset int, name u32, value u32) {
@@ -576,4 +690,84 @@ fn append_le_u32(mut data []u8, value u32) {
 	mut buf := []u8{len: 4}
 	binary.little_endian_put_u32(mut buf, value)
 	data << buf
+}
+
+// clang_links_with_lld reports whether `compiler`, a clang, links a program built with the
+// flags of `plan` through lld. It asks clang itself: `-###` prints the commands clang would run,
+// the linker last, without running them. The answer is recorded under V's temporary folder,
+// keyed by the compiler's path and file identity, the `.cfg` files beside it (clang reads its
+// default configuration there), the environment that sends a linker to other files, PATH, and
+// the flags with the identity of each file among them. Without a record, the dry run needs an
+// input, written into `build_dir`. A dry run that fails or names no linker answers false and is
+// not recorded. A record can go stale when something outside its key changes what clang runs.
+fn clang_links_with_lld(compiler string, plan &V3CCompilerFlagPlan, build_dir string) bool {
+	path := os.find_abs_path_of_executable(compiler) or { compiler }
+	record := clang_linker_record(path, plan.all_flags([]))
+	if recorded := os.read_file(record) {
+		if recorded in ['lld\n', 'other\n'] {
+			return recorded == 'lld\n'
+		}
+	}
+	input := os.join_path_single(build_dir, 'v_linker_probe.c')
+	os.write_file(input, '') or { return false }
+	mut args := plan.compiler_args(os.join_path_single(build_dir, 'v_linker_probe.exe'), [
+		input,
+	], [])
+	args << '-###'
+	dry_run := cmdexec.run(path, args)
+	if dry_run.exit_code != 0 {
+		return false
+	}
+	linker := clang_dry_run_linker(dry_run.output)
+	if linker == '' {
+		return false
+	}
+	lld := is_lld_linker(linker)
+	os.mkdir_all(os.dir(record)) or { return lld }
+	// Readers take the record whole or not at all.
+	staged := '${record}.${os.getpid()}.tmp'
+	os.write_file(staged, if lld { 'lld\n' } else { 'other\n' }) or { return lld }
+	os.mv(staged, record) or { os.rm(staged) or {} }
+	return lld
+}
+
+// clang_linker_record returns the path of the record of which linker the clang at `path` runs
+// with `flags`; see `clang_links_with_lld` for what its name covers.
+fn clang_linker_record(path string, flags []string) string {
+	mut key := ['v3-clang-linker-1', path, v3_cache_file_identity(path),
+		v3_link_environment_signature(), os.getenv('PATH')]
+	mut configs := os.glob(os.join_path(os.dir(path), '*.cfg')) or { []string{} }
+	configs.sort()
+	for config in configs {
+		key << config
+		key << v3_cache_file_identity(config)
+	}
+	for flag in flags {
+		key << flag
+		if flag.len > 0 && flag[0] != `-` && os.is_file(flag) {
+			key << v3_cache_file_identity(flag)
+		}
+	}
+	return os.join_path(os.vtmp_dir(), 'v3_clang_linker', sha256.hexhash(key.join('\x00')))
+}
+
+// clang_dry_run_linker returns the file name of the program in the last command that clang
+// printed for `-###`, or '' when it printed none. Each command is a line that starts with
+// ` "`, the program's path in quotes, with `\` doubled.
+fn clang_dry_run_linker(output string) string {
+	mut program := ''
+	for line in output.split_into_lines() {
+		if !line.starts_with(' "') {
+			continue
+		}
+		end := line.index_after('"', 2) or { continue }
+		program = line[2..end].replace('\\\\', '\\')
+	}
+	return program.all_after_last('/').all_after_last('\\')
+}
+
+// is_lld_linker reports whether `name`, the file name of a linker, is one of LLVM's: `ld.lld`,
+// `lld` or `lld-link`, with or without `.exe`, in any case.
+fn is_lld_linker(name string) bool {
+	return name.to_lower().trim_string_right('.exe') in ['ld.lld', 'lld', 'lld-link']
 }
