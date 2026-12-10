@@ -67,10 +67,23 @@ jobs:
       - name: Bootstrap the C backend with MSVC
         shell: pwsh
         env:
-          VFLAGS: '-d skip_eval'
+          VFLAGS: '-d skip_eval -dump-c-flags -'
         run: |
           .\makev.bat -msvc
           if ($LASTEXITCODE -ne 0) { throw "MSVC bootstrap failed" }
+      - name: Inspect native flag inputs after bootstrap failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-Content vlib/v/modulecache/file_metadata.c.v -TotalCount 10
+          Get-Content vlib/v/eval/runtime_native.c.v -TotalCount 10
+          Get-ChildItem -Force -Directory -Filter '.v_up.exe.v3cc.*' | ForEach-Object {
+            Write-Host "Native build directory: $($_.FullName)"
+            Get-ChildItem -LiteralPath $_.FullName -Recurse -File | Select-Object FullName, Length
+            Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Include '*.c', '*.rsp', '*.json', '*.txt' | ForEach-Object {
+              Select-String -LiteralPath $_.FullName -Pattern 'file_metadata|v3_modulecache_file_metadata' | Select-Object -First 20
+            }
+          }
       - name: Build V
         uses: ./.github/actions/setup-v
         with:
