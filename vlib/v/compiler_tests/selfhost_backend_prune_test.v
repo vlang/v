@@ -47,11 +47,8 @@ const optional_backends = [
 		dir:    'ssa/optimize'
 		symbol: 'optimize__optimize('
 	},
-	OptionalBackend{
-		name:   'eval'
-		dir:    'eval'
-		symbol: 'eval__new('
-	},
+	// `eval` is not optional: since compile-time execution became the default (#33727),
+	// every compiler runs `@[comptime]` code with it.
 ]
 
 struct CompilerC {
