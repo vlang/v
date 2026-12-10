@@ -1,0 +1,54 @@
+name: Net resolved address ownership
+
+on:
+  pull_request:
+    paths:
+      - 'vlib/net/address.c.v'
+      - 'vlib/net/resolve_allocations_test.c.v'
+      - 'vlib/net/testdata/resolve_heap_tracking.h'
+      - '.github/workflows/net_resolve_ownership_ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: net-resolve-ownership-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.compiler }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    env:
+      VJOBS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build V
+        id: build
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Rebuild compiler
+        run: ./v self
+      - name: Verify allocation lifetimes
+        run: |
+          ./v -cc ${{ matrix.compiler }} -autofree -gc none -d track_heap -nocache -silent vlib/net/resolve_allocations_test.c.v
+      - name: Run address and TCP regressions
+        run: |
+          ./v -cc ${{ matrix.compiler }} -silent vlib/net/address_test.c.v
+          ./v -cc ${{ matrix.compiler }} -silent vlib/net/net_resolve_test.v
+          ./v -cc ${{ matrix.compiler }} -silent vlib/net/tcp_test.v
+          ./v -cc ${{ matrix.compiler }} -silent vlib/net/tcp_simple_client_server_test.v
+      - name: Verify formatting
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          ./v fmt -w vlib/net/address.c.v vlib/net/resolve_allocations_test.c.v
+          git diff --exit-code

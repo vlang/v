@@ -20617,7 +20617,7 @@ fn (t &Transformer) type_alias_targets_type(alias_name_id u32, target_type_id u3
 
 // try_lower_string_compound_assign
 // supports helper handling in transform.
-fn (mut t Transformer) try_lower_string_compound_assign(_id flat.NodeId, node flat.Node) ?[]flat.NodeId {
+fn (mut t Transformer) try_lower_string_compound_assign(id flat.NodeId, node flat.Node) ?[]flat.NodeId {
 	if node.kind != .assign || node.op != .plus_assign || node.children_count != 2 {
 		return none
 	}
@@ -20633,14 +20633,43 @@ fn (mut t Transformer) try_lower_string_compound_assign(_id flat.NodeId, node fl
 	if !is_string {
 		return none
 	}
-	new_rhs := if (t.normalized_node_type(rhs_id)) in [flat.source_type_char, flat.source_type_rune] {
+	cleanup := !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+		&& !t.cur_fn_value_semantics && !node.skip_ownership_drops()
+	rhs_is_character := (t.normalized_node_type(rhs_id)) in [flat.source_type_char,
+		flat.source_type_rune]
+	cleanup_rhs := cleanup && (rhs_is_character
+		|| t.map_key_expr_creates_owned_value(rhs_id, flat.source_type_string))
+	mut new_rhs := if rhs_is_character {
 		t.stringify_expr(rhs_id, false)
 	} else {
 		t.transform_expr(rhs_id)
 	}
+	mut result := []flat.NodeId{}
+	if cleanup {
+		t.drain_pending(mut result)
+		if cleanup_rhs {
+			rhs_name := t.new_temp('string_compound_rhs')
+			result << t.make_decl_assign_typed(rhs_name, new_rhs, flat.source_type_string)
+			new_rhs = t.make_ident(rhs_name)
+		}
+	}
 	lhs_copy := t.make_ident(lhs.value_text())
 	concat := t.make_call('string__plus', [lhs_copy, new_rhs])
 	new_lhs := t.make_ident(lhs.value_text())
+	if cleanup {
+		// Evaluate both operands before destroying either; `s += s` and a slice
+		// of `s` still need the old storage while the replacement is constructed.
+		value_name := t.new_temp('string_compound_value')
+		result << t.make_decl_assign_typed(value_name, concat, flat.source_type_string)
+		if !t.tc.ownership_assignment_reinitializes_moved_value(id) {
+			t.append_owned_lvalue_drop_before_assign(lhs_copy, flat.source_type_string, mut result)
+		}
+		if cleanup_rhs {
+			result << t.make_expr_stmt(t.make_call_typed('drop_owned', [new_rhs], flat.source_type_void))
+		}
+		result << t.make_assign_after_owned_drop(new_lhs, t.make_ident(value_name))
+		return result
+	}
 	return [t.make_assign(new_lhs, concat)]
 }
 
