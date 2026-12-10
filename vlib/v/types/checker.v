@@ -10108,6 +10108,23 @@ pub fn (mut tc TypeChecker) annotate_types_with_used(used_fns map[string]bool) {
 // functions synthesized after the source AST. Unchanged calls retain the
 // binding recorded by semantic checking and copied by the transformer.
 pub fn (mut tc TypeChecker) annotate_types_with_used_missing_calls(used_fns map[string]bool, source_node_count int) {
+	// This serial walk qualifies type names and reads import tables for every
+	// resolved node. Memoize both per file, as parallel check workers do; the
+	// caches refresh when the file, module or declaration tables change.
+	saved_qualify_cache := tc.qualify_name_cache
+	saved_import_cache := tc.import_info_cache
+	defer {
+		tc.qualify_name_cache = saved_qualify_cache
+		tc.import_info_cache = saved_import_cache
+	}
+	if check_memos_enabled() {
+		if isnil(saved_qualify_cache) {
+			tc.qualify_name_cache = &QualifyNameCache{}
+		}
+		if isnil(saved_import_cache) {
+			tc.import_info_cache = &ImportInfoCache{}
+		}
+	}
 	tc.extend_node_caches(tc.a.nodes.len)
 	tc.cur_module = ''
 	mut pending := []flat.NodeId{cap: 1024}
