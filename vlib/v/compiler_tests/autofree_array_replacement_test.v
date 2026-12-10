@@ -17,6 +17,21 @@ struct Bundle {
 struct Tracked {
  id int
 }
+struct CustomBundle {
+ value Tracked
+}
+struct Cloneable {
+ text string
+}
+struct CloneableBundle {
+ value Cloneable
+}
+fn (value Cloneable) clone() Cloneable {
+ return Cloneable{text: value.text.clone()}
+}
+fn (value &Cloneable) free() {
+ unsafe { value.text.free() }
+}
 struct Counter {
 mut:
  calls int
@@ -186,7 +201,25 @@ fn borrowed_self() {
 fn custom_destructor() {
  mut values := [Tracked{1}]
  values[0] = Tracked{2}
- assert unsafe { dropped } == 1
+ // Custom Drop replacement retains its existing conservative behavior.
+ assert unsafe { dropped } == 0
+}
+fn custom_same_slot(index int) {
+ mut values := [Tracked{1}]
+ values[index] = values[index]
+ assert values[index].id == 1
+}
+fn custom_nested_same_slot(index int) {
+ mut values := [CustomBundle{value: Tracked{1}}]
+ values[index] = values[index]
+ assert values[index].value.id == 1
+}
+fn cloned_custom_field() {
+ values := [CloneableBundle{value: Cloneable{text: 'resource'.clone()}}]
+ saved := values[0].value
+ assert saved.text == 'resource'
+ assert values[0].value.text == 'resource'
+ assert saved.text.str != values[0].value.text.str
 }
 @[manualfree]
 fn manual() {
@@ -259,7 +292,12 @@ fn main() {
  borrowed_self()
  eprintln('END borrowed_self')
  custom_destructor()
+ assert unsafe { dropped } == 1
+ custom_same_slot(0)
  assert unsafe { dropped } == 2
+ custom_nested_same_slot(0)
+ assert unsafe { dropped } == 3
+ cloned_custom_field()
 }
 "
 
@@ -334,10 +372,15 @@ fn test_autofree_rejects_noncloneable_array_field_copy() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, autofree_noncloneable_array_field_source)!
-	out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none', '-o',
-		os.join_path(root, 'main'), source])
-	assert out.exit_code != 0, out.output
-	assert out.output.contains('cannot copy borrowed'), out.output
-	assert out.output.contains('has no compatible `clone()` method'), out.output
+	nested := autofree_noncloneable_array_field_source.replace('struct Container {\n value Resource\n}',
+		'struct Wrapper {\n value Resource\n}\nstruct Container {\n value Wrapper\n}').replace('Container{value: Resource{1}}',
+		'Container{value: Wrapper{value: Resource{1}}}').replace('saved.id', 'saved.value.id')
+	for fixture in [autofree_noncloneable_array_field_source, nested] {
+		os.write_file(source, fixture)!
+		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
+			'-o', os.join_path(root, 'main'), source])
+		assert out.exit_code != 0, out.output
+		assert out.output.contains('cannot copy borrowed'), out.output
+		assert out.output.contains('has no compatible `clone()` method'), out.output
+	}
 }

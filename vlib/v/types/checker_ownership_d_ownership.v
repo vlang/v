@@ -1909,37 +1909,37 @@ pub fn (tc &TypeChecker) ownership_default_clone_missing_method(typ Type) ?strin
 		return none
 	}
 	mut seen := map[u32]bool{}
-	bad_type_id := tc.ownership_default_clone_missing_method_inner(typ, mut seen) or { return none }
+	bad_type_id := tc.ownership_default_clone_missing_method_inner(typ, false, mut seen) or { return none }
 	return flat.source_type_name(bad_type_id)
 }
 
-fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, mut seen map[u32]bool) ?u32 {
+fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, require_custom_clone bool, mut seen map[u32]bool) ?u32 {
 	match typ {
 		Alias {
 			// Compiler-default clone lowering normalizes aliases before recursive method
 			// dispatch, so only clone paths available on the underlying type are safe here.
-			return tc.ownership_default_clone_missing_method_inner(typ.base_type, mut seen)
+			return tc.ownership_default_clone_missing_method_inner(typ.base_type, require_custom_clone, mut seen)
 		}
 		OptionType {
-			return tc.ownership_default_clone_missing_method_inner(typ.base_type, mut seen)
+			return tc.ownership_default_clone_missing_method_inner(typ.base_type, require_custom_clone, mut seen)
 		}
 		ResultType {
-			if bad := tc.ownership_default_clone_missing_method_inner(typ.base_type, mut seen) {
+			if bad := tc.ownership_default_clone_missing_method_inner(typ.base_type, require_custom_clone, mut seen) {
 				return bad
 			}
 			return tc.ownership_default_clone_missing_ierror_method()
 		}
 		Array {
-			return tc.ownership_default_clone_missing_method_inner(typ.elem_type, mut seen)
+			return tc.ownership_default_clone_missing_method_inner(typ.elem_type, require_custom_clone, mut seen)
 		}
 		ArrayFixed {
-			return tc.ownership_default_clone_missing_method_inner(typ.elem_type, mut seen)
+			return tc.ownership_default_clone_missing_method_inner(typ.elem_type, require_custom_clone, mut seen)
 		}
 		Map {
-			if bad := tc.ownership_default_clone_missing_method_inner(typ.key_type, mut seen) {
+			if bad := tc.ownership_default_clone_missing_method_inner(typ.key_type, require_custom_clone, mut seen) {
 				return bad
 			}
-			return tc.ownership_default_clone_missing_method_inner(typ.value_type, mut seen)
+			return tc.ownership_default_clone_missing_method_inner(typ.value_type, require_custom_clone, mut seen)
 		}
 		Struct {
 			name_id := typ.source_type_id()
@@ -1951,7 +1951,8 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, mut 
 			// `Drop` is structurally cloneable whenever each of its owned fields is, matching
 			// V's ordinary value-copy semantics; requiring `IClone` for it would reject code
 			// that only ever copies such values.
-			if !tc.autofree_mode && !tc.named_type_implements_marker(name_id, ownership_source_iclone)
+			if (!tc.autofree_mode || require_custom_clone)
+				&& !tc.named_type_implements_marker(name_id, ownership_source_iclone)
 				&& tc.ownership_type_has_explicit_drop(name_id) {
 				return name_id
 			}
@@ -1963,7 +1964,7 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, mut 
 				if !tc.ownership_type_requires_destruction(field.typ) {
 					continue
 				}
-				if bad := tc.ownership_default_clone_missing_method_inner(field.typ, mut seen) {
+				if bad := tc.ownership_default_clone_missing_method_inner(field.typ, require_custom_clone, mut seen) {
 					return bad
 				}
 			}
@@ -1988,7 +1989,7 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, mut 
 				if !tc.ownership_type_requires_destruction(variant_type) {
 					continue
 				}
-				if bad := tc.ownership_default_clone_missing_method_inner(variant_type, mut seen) {
+				if bad := tc.ownership_default_clone_missing_method_inner(variant_type, require_custom_clone, mut seen) {
 					return bad
 				}
 			}
@@ -8490,6 +8491,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 		moved_descendants := tc.ownership_transfer_owned_descendants(rhs_name, lhs_name, assign_id)
 		moved_types := tc.ownership_move_overlapping_dynamic_storage(rhs_name, lhs_name, assign_id, false, '', true)
 		if tc.autofree_mode && rhs_node.kind == .index && rhs_node.value != 'range'
+			&& !tc.ownership_type_requires_drop(tc.resolve_type(rhs_id))
 			&& (moved_descendants || moved_types.len > 0) {
 			// A whole indexed aggregate transfers its field owners. Clear only that
 			// exact source slot and retain the aggregate's type for the new owner.
@@ -13573,6 +13575,15 @@ fn (tc &TypeChecker) ownership_borrowed_copy_missing_clone(id flat.NodeId, typ T
 			return none
 		}
 		bad_type_id := tc.ownership_default_clone_missing_ierror_method() or { return none }
+		return flat.source_type_name(bad_type_id)
+	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	if tc.valid_node_id(clean_id) && tc.a.node(clean_id).kind == .selector
+		&& tc.ownership_autofree_array_field_is_borrowed(clean_id) {
+		// These newly retained fields need an independent copy even in autofree mode.
+		// A custom resource must provide clone logic or explicitly opt into IClone.
+		mut seen := map[u32]bool{}
+		bad_type_id := tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) or { return none }
 		return flat.source_type_name(bad_type_id)
 	}
 	return tc.ownership_default_clone_missing_method(typ)
