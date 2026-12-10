@@ -7108,12 +7108,10 @@ fn (mut tc TypeChecker) merge_parallel_check_worker_scoped(w &TypeChecker, scope
 	$if ownership ? {
 		tc.ownership_merge_parallel_check_worker(w)
 	}
-	$if vmeta ? {
-		// Each fork owns its choices. Integer node ids and branch indices need
-		// no arena promotion, including choices checked in concrete clones.
-		for id, branch in w.meta_comptime_branches {
-			tc.meta_comptime_branches[id] = branch
-		}
+	// Each fork owns its choices. Integer node ids and branch indices need
+	// no arena promotion, including choices checked in concrete clones.
+	for id, branch in w.meta_comptime_branches {
+		tc.meta_comptime_branches[id] = branch
 	}
 	for idx, sym in w.sparse_resolved_calls {
 		if tc.parallel_check_sparse {

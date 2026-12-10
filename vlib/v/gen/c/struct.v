@@ -2805,7 +2805,7 @@ fn (mut g FlatGen) gen_default_value_for_type(typ types.Type) {
 				g.gen_recursive_default_sum_value(clean_typ, mut recursive_sums)
 			} else {
 				ct := g.value_c_type(clean_typ)
-				g.write('(${ct}){0}')
+				g.write('${g.default_aggregate_open(ct)}0}')
 			}
 			return
 		}
@@ -2885,14 +2885,14 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 	raw_typ := clean_typ
 	if clean_typ is types.OptionType || clean_typ is types.ResultType {
 		ct := g.optional_type_name(clean_typ)
-		g.write('(${ct}){.ok = false}')
+		g.write('${g.default_aggregate_open(ct)}.ok = false}')
 		return
 	}
 	if clean_typ is types.Struct
 		&& (!flat.source_type_query(clean_typ.source_type_id()).has(.c_prefix) || g.struct_needs_default_init(clean_typ.source_type_id())) {
 		ct := g.tc.c_type(raw_typ)
 		cpp_start := g.sb.len
-		g.write('(${ct}){')
+		g.write(g.default_aggregate_open(ct))
 		mut set_fields := map[string]bool{}
 		mut has_field := g.gen_struct_default_fields(clean_typ.source_type_id(), mut set_fields, false)
 		type_name_id := clean_typ.source_type_id()
@@ -2925,7 +2925,19 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 		g.write(g.scalar_zero_init(ct))
 		return
 	}
-	g.write('(${ct}){0}')
+	g.write('${g.default_aggregate_open(ct)}0}')
+}
+
+// default_aggregate_open opens the initializer of a default aggregate value. A C static
+// initializer already supplies its type, and GCC before 12 rejects compound literals nested
+// in the compound literal of a static (`(Heap){.central = {(Central){...}}}`) as not
+// constant, so it gets bare braces there. C++ keeps the typed form that
+// cpp_order_struct_initializer reorders.
+fn (g &FlatGen) default_aggregate_open(ct string) string {
+	if g.static_c_initializer && g.ccompiler != 'cplusplus' {
+		return '{'
+	}
+	return '(${ct}){'
 }
 
 fn (g &FlatGen) enum_default_value_expr_for_type(type_name_id u32) ?string {

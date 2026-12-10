@@ -1007,14 +1007,12 @@ fn (mut t Transformer) request_generic_fn_specialization(decl GenericFnDecl, arg
 		|| t.pending_generic_fn_spec_keys.contains(key) {
 		return
 	}
-	$if vmeta ? {
-		if clone_id := t.meta_retained_specialization(decl, concrete_args) {
-			// Resolve retained instances before dispatch. Worker output roots are
-			// rebased during merge, so an existing base node must never be queued.
-			t.generic_fn_spec_nodes.set(key, clone_id)
-			t.generated_fn_used_names(decl, clone_id, concrete_args)
-			return
-		}
+	if clone_id := t.meta_retained_specialization(decl, concrete_args) {
+		// Resolve retained instances before dispatch. Worker output roots are
+		// rebased during merge, so an existing base node must never be queued.
+		t.generic_fn_spec_nodes.set(key, clone_id)
+		t.generated_fn_used_names(decl, clone_id, concrete_args)
+		return
 	}
 	t.pending_generic_fn_spec_keys.set(key, true)
 	value := specialized_generic_fn_value(decl.node.value, concrete_args)
@@ -4977,11 +4975,9 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	if clone_id := t.generic_fn_spec_nodes.get(spec_key) {
 		return clone_id
 	}
-	$if vmeta ? {
-		if clone_id := t.meta_retained_specialization(decl, concrete_args_source_ids) {
-			t.generic_fn_spec_nodes.set(spec_key, clone_id)
-			return clone_id
-		}
+	if clone_id := t.meta_retained_specialization(decl, concrete_args_source_ids) {
+		t.generic_fn_spec_nodes.set(spec_key, clone_id)
+		return clone_id
 	}
 	if t.generic_fn_specs_in_progress.contains(spec_key) {
 		return flat.empty_node
@@ -5072,10 +5068,7 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		&& decl.file !in t.tc.diagnostic_files
 	// An instance that the program's code asks for is checked (see LibraryBodies).
 	program_library_instance := library_clone && t.library_bodies.program_specs.contains(spec_key)
-	mut preserve_generic_source := false
-	$if vmeta ? {
-		preserve_generic_source = !isnil(t.tc) && t.tc.meta_preserve_generics
-	}
+	preserve_generic_source := !isnil(t.tc) && t.tc.meta_preserve_generics
 	header_only := library_clone && !preserve_generic_source
 		&& !t.library_instance_needs_body(concrete_args_source_ids.clone())
 		&& !program_library_instance

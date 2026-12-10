@@ -54,12 +54,15 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 	// Source (child) position of the last field whose value hoists a value branch. A preceding
 	// field value is snapshotted before that field materializes its branch prelude, so struct
 	// fields evaluate in source order — a nested block/`if`/`match` tail otherwise runs its
-	// prelude before the struct initializer while earlier field values stay inline.
+	// prelude before the struct initializer while earlier field values stay inline. The temps
+	// that order a field's nested operands (`items: src(mut calls)[low(mut calls)..]`) are
+	// declared before the struct initializer too.
 	mut last_hoisting_field := -1
 	for i in 0 .. node.children_count {
 		child := t.a.nodes[int(t.a.child(&node, i))]
 		if child.kind == .field_init && child.children_count > 0
-			&& t.operand_hoists_value_branch(t.a.child(&child, 0)) {
+			&& (t.operand_hoists_value_branch(t.a.child(&child, 0))
+				|| t.operand_spills_ordered_operands(t.a.child(&child, 0))) {
 			last_hoisting_field = i
 		}
 	}

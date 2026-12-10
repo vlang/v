@@ -4,6 +4,11 @@ import v.flat
 
 struct OwnershipState {}
 
+// ownership_fn_literal_cleanup_name returns no cleanup identity when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_fn_literal_cleanup_name(_ flat.NodeId, _ string, _ string) string {
+	return ''
+}
+
 pub struct OwnershipDropEntry {
 pub:
 	name             string

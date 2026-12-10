@@ -1670,9 +1670,9 @@ fn (mut t Transformer) try_lower_array_append_stmt(id flat.NodeId) ?[]flat.NodeI
 	}
 
 	mut result := []flat.NodeId{}
-	// set when the RHS was rebuilt into a freshly allocated array to box or widen its
-	// elements; that buffer has no other owner and has to be freed after the bulk append
-	mut converted_bulk_append := false
+	// Record ownership before value-branch lowering replaces the source with a temp.
+	// Element conversions below also create a buffer owned by this append.
+	mut owned_bulk_append := push_many && t.autofree_array_append_owns_branch_buffer(rhs_id)
 	mut lhs := t.transform_lvalue(lhs_id)
 	// For an append whose RHS hoists a value `match`/`if` prelude — directly or nested inside
 	// a compound RHS (`arrays[next(mut trace)] << wrap(match ...)`) — stabilize the LHS
@@ -1695,7 +1695,7 @@ fn (mut t Transformer) try_lower_array_append_stmt(id flat.NodeId) ?[]flat.NodeI
 					rhs = converted
 					rhs_type = array_type
 					push_many = true
-					converted_bulk_append = true
+					owned_bulk_append = true
 				} else {
 					rhs = if t.sum_types.contains(elem_type)
 						|| t.resolve_sum_name(elem_type) in t.sum_types.ids {
@@ -1721,7 +1721,7 @@ fn (mut t Transformer) try_lower_array_append_stmt(id flat.NodeId) ?[]flat.NodeI
 		// to `none` here and keep the plain bulk append.
 		rhs = converted
 		rhs_type = array_type
-		converted_bulk_append = true
+		owned_bulk_append = true
 	} else {
 		// Route a value `match`/`if` push-many RHS (an array-producing match, e.g.
 		// `out << (match node { First { values_first(node)! } ... })`) through value
@@ -1765,8 +1765,8 @@ fn (mut t Transformer) try_lower_array_append_stmt(id flat.NodeId) ?[]flat.NodeI
 		rhs = t.make_ident(bulk_cleanup_name)
 		t.set_node_typ(int(rhs), bulk_cleanup_type)
 	}
-	converted_temp_name, converted_rhs := t.bind_converted_bulk_append_temp(converted_bulk_append, push_many, rhs_type, bulk_cleanup_name, rhs, mut result)
-	rhs = converted_rhs
+	owned_temp_name, owned_rhs := t.bind_owned_bulk_append_temp(owned_bulk_append, push_many, rhs_type, bulk_cleanup_name, rhs, mut result)
+	rhs = owned_rhs
 
 	lhs_addr := t.runtime_addr(lhs, lhs_type)
 	if push_many {
@@ -1798,8 +1798,8 @@ fn (mut t Transformer) try_lower_array_append_stmt(id flat.NodeId) ?[]flat.NodeI
 			// push_many transfers the cloned element bytes. Free only the temporary array's
 			// backing buffer; the destination now owns its elements.
 			result << t.make_expr_stmt(t.make_method_call(rhs, 'free', []flat.NodeId{}))
-		} else if converted_temp_name.len > 0 {
-			t.free_converted_bulk_append_temp(converted_temp_name, rhs_type, mut result)
+		} else if owned_temp_name.len > 0 {
+			t.free_owned_bulk_append_temp(owned_temp_name, rhs_type, mut result)
 		}
 		return result
 	}
@@ -1862,20 +1862,106 @@ fn (mut t Transformer) detach_owned_array_slice_for_mutation(array_value flat.No
 		changes, is_slice), t.make_block_skip_scope_drops(body), t.make_empty())
 }
 
-// bind_converted_bulk_append_temp pins a converted bulk-append RHS to a named temp, so that
-// its backing buffer can be freed once `push_many` has copied the elements out. The
-// conversion allocates a fresh array that nothing else ever refers to, and the
-// `borrowed_push_many_clone` path cannot cover it: that flag is derived from the original
-// RHS, which for a differently typed source array is not a borrow at all.
-fn (mut t Transformer) bind_converted_bulk_append_temp(converted bool, push_many bool, rhs_type_id u32, existing_name string, rhs flat.NodeId, mut result []flat.NodeId) (string, flat.NodeId) {
-	if !converted || !push_many || rhs_type_id == u32(0) || t.is_fixed_array_type(rhs_type_id) {
+// prepare_array_append_fresh_return_fns records fresh array returns before function
+// bodies are lowered. Workers share this immutable proof, so declaration order and
+// parallel lowering cannot turn a borrowed return into an apparently fresh one.
+fn (mut t Transformer) prepare_array_append_fresh_return_fns() {
+	if isnil(t.tc) || !t.tc.autofree_enabled() {
+		return
+	}
+	for i, node in t.a.nodes {
+		if node.kind != .fn_decl {
+			continue
+		}
+		mut returns := []flat.NodeId{}
+		for j in 0 .. node.children_count {
+			t.collect_outer_return_exprs(t.a.child(&node, j), mut returns)
+		}
+		if returns.len == 0 {
+			continue
+		}
+		mut fresh := true
+		for checked := 0; checked < returns.len; checked++ {
+			value := returns[checked]
+			// A returned value expression can itself contain an early return.
+			t.collect_outer_return_exprs(value, mut returns)
+			if !t.array_append_expr_has_fresh_buffer(value, false) {
+				fresh = false
+				break
+			}
+		}
+		if fresh {
+			t.array_append_fresh_return_fns[i] = true
+		}
+	}
+}
+
+fn (mut t Transformer) autofree_array_append_owns_branch_buffer(id flat.NodeId) bool {
+	return !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+		&& t.is_value_match_or_if_operand(id) && t.array_append_expr_has_fresh_buffer(id, true)
+}
+
+// array_append_expr_has_fresh_buffer requires every branch to allocate its result.
+// A call's return type alone is insufficient: it may return a borrowed parameter.
+fn (mut t Transformer) array_append_expr_has_fresh_buffer(id flat.NodeId, allow_calls bool) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	node := t.a.nodes[int(id)]
+	match node.kind {
+		.array_literal, .array_init {
+			return true
+		}
+		.paren, .expr_stmt {
+			return node.children_count == 1
+				&& t.array_append_expr_has_fresh_buffer(t.a.child(&node, 0), allow_calls)
+		}
+		.block, .match_branch {
+			body_start := if node.kind == .match_branch && node.value != 'else' {
+				t.count_conds(node)
+			} else {
+				0
+			}
+			return node.children_count > body_start
+				&& t.array_append_expr_has_fresh_buffer(t.a.child(&node, node.children_count - 1), allow_calls)
+		}
+		.if_expr, .match_stmt {
+			if node.children_count < if node.kind == .if_expr { 3 } else { 2 } {
+				return false
+			}
+			for i in 1 .. node.children_count {
+				if !t.array_append_expr_has_fresh_buffer(t.a.child(&node, i), allow_calls) {
+					return false
+				}
+			}
+			return true
+		}
+		.call {
+			if !allow_calls || node.children_count == 0 {
+				return false
+			}
+			name := t.tc.resolved_call_name(id) or { return false }
+			t.ensure_call_param_types_decl_index()
+			decl := t.fixed_array_call_param_ref(name, node, 0) or { return false }
+			return t.array_append_fresh_return_fns[decl.decl]
+		}
+		else {
+			return false
+		}
+	}
+}
+
+// bind_owned_bulk_append_temp pins a fresh bulk-append RHS to a named temp, so its
+// buffer can be freed after push_many transfers the elements into the destination.
+fn (mut t Transformer) bind_owned_bulk_append_temp(owned bool, push_many bool, rhs_type_id u32, existing_name string, rhs flat.NodeId, mut result []flat.NodeId) (string, flat.NodeId) {
+	if !owned || !push_many || rhs_type_id == u32(0) || t.is_fixed_array_type(rhs_type_id) {
 		return '', rhs
 	}
 	if existing_name != '' {
 		// already bound for the closure cleanups, and freeing it twice would be a bug
 		return existing_name, rhs
 	}
-	name := t.new_temp('append_converted')
+	name := t.new_temp('append_owned')
 	t.set_var_type(name, rhs_type_id)
 	result << t.make_decl_assign_typed(name, rhs, rhs_type_id)
 	bound := t.make_ident(name)
@@ -1883,10 +1969,10 @@ fn (mut t Transformer) bind_converted_bulk_append_temp(converted bool, push_many
 	return name, bound
 }
 
-// free_converted_bulk_append_temp releases the conversion buffer. Only the array's own
+// free_owned_bulk_append_temp releases the temporary buffer. Only the array's own
 // storage goes: `push_many` copied the element bytes into the destination, which owns them
 // now, exactly as for a borrowed clone.
-fn (mut t Transformer) free_converted_bulk_append_temp(name string, rhs_type_id u32, mut result []flat.NodeId) {
+fn (mut t Transformer) free_owned_bulk_append_temp(name string, rhs_type_id u32, mut result []flat.NodeId) {
 	value := t.make_ident(name)
 	t.set_node_typ(int(value), rhs_type_id)
 	result << t.make_expr_stmt(t.make_method_call(value, 'free', []flat.NodeId{}))
@@ -2013,9 +2099,7 @@ fn (mut t Transformer) try_lower_optional_array_append_stmt(_node flat.Node, lhs
 	}
 
 	mut result := []flat.NodeId{}
-	// set when the RHS was rebuilt into a freshly allocated array to box or widen its
-	// elements; that buffer has no other owner and has to be freed after the bulk append
-	mut converted_bulk_append := false
+	mut owned_bulk_append := push_many && t.autofree_array_append_owns_branch_buffer(rhs_id)
 	source := t.transform_lvalue_without_smartcast(source_id)
 	t.drain_pending(mut result)
 	not_ok := t.make_prefix(.not, t.make_selector(source, 'ok', flat.source_type_bool))
@@ -2048,7 +2132,7 @@ fn (mut t Transformer) try_lower_optional_array_append_stmt(_node flat.Node, lhs
 					rhs_type = array_type_source_id_2
 					push_many = true
 					rhs = converted
-					converted_bulk_append = true
+					owned_bulk_append = true
 				} else {
 					rhs = if t.sum_types.contains(elem_type)
 						|| t.resolve_sum_name(elem_type) in t.sum_types.ids {
@@ -2074,7 +2158,7 @@ fn (mut t Transformer) try_lower_optional_array_append_stmt(_node flat.Node, lhs
 		// to `none` here and keep the plain bulk append.
 		rhs = converted
 		rhs_type = array_type_source_id_2
-		converted_bulk_append = true
+		owned_bulk_append = true
 	} else {
 		// Route a value `match`/`if` push-many RHS (an array-producing match, e.g.
 		// `out << (match node { First { values_first(node)! } ... })`) through value
@@ -2109,8 +2193,8 @@ fn (mut t Transformer) try_lower_optional_array_append_stmt(_node flat.Node, lhs
 		push_many = t.array_append_rhs_is_push_many(lhs_id, rhs_id, rhs_type, elem_type)
 	}
 
-	converted_temp_name, converted_rhs := t.bind_converted_bulk_append_temp(converted_bulk_append, push_many, rhs_type, '', rhs, mut result)
-	rhs = converted_rhs
+	owned_temp_name, owned_rhs := t.bind_owned_bulk_append_temp(owned_bulk_append, push_many, rhs_type, '', rhs, mut result)
+	rhs = owned_rhs
 	lhs_addr := if has_captured_addr {
 		captured_lhs_addr
 	} else {
@@ -2127,8 +2211,8 @@ fn (mut t Transformer) try_lower_optional_array_append_stmt(_node flat.Node, lhs
 		result << t.make_expr_stmt(call)
 		if borrowed_push_many_clone && !t.is_fixed_array_type(rhs_type) {
 			result << t.make_expr_stmt(t.make_method_call(rhs, 'free', []flat.NodeId{}))
-		} else if converted_temp_name.len > 0 {
-			t.free_converted_bulk_append_temp(converted_temp_name, rhs_type, mut result)
+		} else if owned_temp_name.len > 0 {
+			t.free_owned_bulk_append_temp(owned_temp_name, rhs_type, mut result)
 		}
 		return result
 	}

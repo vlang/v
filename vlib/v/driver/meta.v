@@ -70,6 +70,18 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 	if requests.len == 0 {
 		return errors
 	}
+	if prefs.check_overflow {
+		for request in requests {
+			errors << types.TypeError{
+				kind: .compile_error
+				msg:  'compile-time evaluation does not support `-check-overflow`'
+				node: request.id
+				file: request.file_name
+				pos:  a.node(request.id).pos
+			}
+		}
+		return errors
+	}
 	runtime_bindings := meta_request_runtime_bindings(&a, requests, tc)
 	for request in requests {
 		original := a.nodes[int(request.id)]

@@ -8364,9 +8364,6 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 		return p.parse_formatter_comptime_call(dollar_pos)
 	}
 	if p.tok == .name && p.lit == 'comptime' {
-		if !p.prefs.is_meta {
-			p.record_diagnostic('`$comptime` requires `-meta`', dollar_pos)
-		}
 		p.next()
 		if p.tok != .lpar {
 			p.record_diagnostic('expected `(` after `$comptime`', p.tok_pos)
