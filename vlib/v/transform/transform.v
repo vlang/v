@@ -445,6 +445,9 @@ mut:
 	used_fns                        map[string]bool
 	used_fns_parent                 &map[string]bool = unsafe { nil }
 	used_fns_root                   &map[string]bool = unsafe { nil }
+	// used_names indexes used_fns for the scans over all of it (see
+	// UsedNameIndex); nil until one asks.
+	used_names &UsedNameIndex = unsafe { nil }
 	// used_fns_helper_snapshot is the immutable used set that workers forked from
 	// this transformer read while it keeps recording names of its own.
 	used_fns_helper_snapshot  &map[string]bool = unsafe { nil }
@@ -1974,6 +1977,7 @@ pub fn transform_prepared_selfhost_owned(mut prepared PreparedSelfhostTransform,
 	t.a = unsafe { &a }
 	t.replace_prepared_type_checker(tc)
 	t.used_fns = used_fns.clone()
+	t.used_names = unsafe { nil }
 	t.reset_used_fn_name_cache()
 	configure_transformer(mut t, true, true, true, true, true, stage_scope)
 	if t.materialize_inferred_anonymous_structs() {
@@ -3125,6 +3129,10 @@ fn (mut t Transformer) record_used_fn_key(key string) {
 		t.used_fns_log << key
 	}
 	t.used_fns[key] = true
+	if !isnil(t.used_names) {
+		mut index := t.used_names
+		index.add_used_name(key)
+	}
 }
 
 // used_fn_maps lists every map used_fn_contains_name consults. Scans over the
