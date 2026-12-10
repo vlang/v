@@ -11582,6 +11582,10 @@ Module-cache builds keep that runtime in the program prefix; cached objects use 
 Exports in builds without a V `main` also share one guarded runtime initializer across
 cached modules, including the backtrace stubs used on musl systems.
 Native headers that cannot safely share state across units use a single compilation unit.
+When `-parallel-cc` falls back for an opaque native include such as `#include "x.h"`,
+V prints a warning naming the include, even without `-showcc`. A `#flag -I` search path
+does not establish whether the header contains shared state. Use `-silent` to suppress
+the fallback warning.
 The Windows stack overflow reporter supports parallel C compilation.
 
 To select C23 with a compiler that supports it, use
