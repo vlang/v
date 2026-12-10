@@ -2251,6 +2251,9 @@ pub fn (tc &TypeChecker) fork_for_parallel_codegen() &TypeChecker {
 		// Never share the memo across threads; each fork owns a private one.
 		forked.qualify_name_cache = &QualifyNameCache{}
 	}
+	if !isnil(tc.import_info_cache) {
+		forked.import_info_cache = &ImportInfoCache{}
+	}
 	return forked
 }
 
@@ -9086,6 +9089,12 @@ const check_memos_env_enabled = os.getenv('V3_NO_CHECK_MEMOS') == ''
 // binary can A/B them (`V3_NO_CHECK_MEMOS=1` disables).
 fn check_memos_enabled() bool {
 	return check_memos_env_enabled
+}
+
+// set_import_info_memo gives this checker a private import-table memo (see
+// ImportInfoCache), or drops it. Forks for parallel codegen get their own.
+pub fn (mut tc TypeChecker) set_import_info_memo(on bool) {
+	tc.import_info_cache = if on { &ImportInfoCache{} } else { unsafe { nil } }
 }
 
 // ImportInfoCache pins the current file's import table so the hot
