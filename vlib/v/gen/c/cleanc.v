@@ -15813,6 +15813,20 @@ fn (mut g FlatGen) sizeof_selector_target(base string, fields []string) string {
 	mut expr := c_name(base)
 	mut cur := g.sizeof_selector_base_type(base)
 	for field in fields {
+		// Global sizeof operands bypass normal selector generation. Resolve promoted
+		// fields to their embedded storage before spelling the final member access.
+		if typ := cur {
+			if path := g.embedded_field_path_for_promoted_selector(cgen_unalias_unwrap_all_pointers(typ),
+				field) {
+				mut owner := typ
+				for embedded in path {
+					op := if unalias_type(owner) is types.Pointer { '->' } else { '.' }
+					expr += '${op}${g.cname(embedded.name)}'
+					owner = embedded.typ
+				}
+				cur = owner
+			}
+		}
 		mut arrow := false
 		mut field_name := c_field_name(field)
 		if typ := cur {
