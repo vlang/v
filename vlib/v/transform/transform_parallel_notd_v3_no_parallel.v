@@ -2290,7 +2290,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 			// write them detaches its own copy first.
 			t.call_param_types_decl_shared = true
 		}
-		scope := transform_worker_scope_begin(true)
+		scope := t.begin_mono_batch_scratch()
 		// The batch runs on this thread while this transformer is idle. Most
 		// batches never look up a parent, so the base index is built on demand.
 		mut wast := shared_region_view_lazy_parents(t.a, base_nodes, t.a.nodes.cap, base_children,
@@ -2477,10 +2477,29 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 				t.promote_scoped_node_to_current(idx, scope)
 			}
 		}
-		transform_worker_scope_free(scope)
 		start = end
 	}
 	return true
+}
+
+// begin_mono_batch_scratch makes the arena of a serial specialization batch
+// current. The batches of a drain run one after another and publish everything
+// that outlives them before the next one starts, so they rewind one arena
+// instead of mapping and faulting in a new one each.
+fn (mut t Transformer) begin_mono_batch_scratch() voidptr {
+	if t.mono_batch_scratch != unsafe { nil }
+		&& transform_worker_scope_reenter(t.mono_batch_scratch, transform_sole_batch_arena_keep_bytes) {
+		return t.mono_batch_scratch
+	}
+	transform_worker_scope_free(t.mono_batch_scratch)
+	t.mono_batch_scratch = transform_worker_scope_begin(true)
+	return t.mono_batch_scratch
+}
+
+// free_mono_batch_scratch releases the arena of the serial specialization batches.
+fn (mut t Transformer) free_mono_batch_scratch() {
+	transform_worker_scope_free(t.mono_batch_scratch)
+	t.mono_batch_scratch = unsafe { nil }
 }
 
 // ScopedTextInterval caches the last address interval known to hold no block
