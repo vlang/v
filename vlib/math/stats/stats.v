@@ -78,18 +78,35 @@ pub fn harmonic_mean[T](data []T) T {
 	}
 }
 
-// median returns the middlemost value of the given input array ( input array is assumed to be sorted )
+// median returns the middle value of a sorted array or the average of its two middle values.
+// For integer inputs, the average is rounded toward zero.
 // Based on
 // https://www.mathsisfun.com/data/central-measures.html
 pub fn median[T](sorted_data []T) T {
 	if sorted_data.len == 0 {
 		return T(0)
 	}
-	if sorted_data.len % 2 == 0 {
-		mid := (sorted_data.len / 2) - 1
-		return (sorted_data[mid] + sorted_data[mid + 1]) / T(2)
-	} else {
-		return sorted_data[((sorted_data.len - 1) / 2)]
+	mid := sorted_data.len / 2
+	if sorted_data.len % 2 == 1 {
+		return sorted_data[mid]
+	}
+
+	lower := sorted_data[mid - 1]
+	upper := sorted_data[mid]
+	$if T is $int {
+		if lower < T(0) && upper >= T(0) {
+			// Opposite signs allow adding first to round the final result toward zero.
+			return (lower + upper) / T(2)
+		}
+		return lower / T(2) + upper / T(2) + (lower % T(2) + upper % T(2)) / T(2)
+	} $else {
+		sum := lower + upper
+		$if T is $float {
+			if math.is_inf(f64(sum), 0) {
+				return lower / T(2) + upper / T(2)
+			}
+		}
+		return sum / T(2)
 	}
 }
 
