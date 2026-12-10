@@ -29,7 +29,12 @@ fn reference_missing_include_candidates(search V3IncludeSearch, given []string, 
 			continue
 		}
 		root := roots[found]
-		name := v3_include_name_below(header[root.len + 1..], root in frameworks) or { continue }
+		relative := $if windows {
+			header[root.len + 1..].replace('\\', '/')
+		} $else {
+			header[root.len + 1..]
+		}
+		name := v3_include_name_below(relative, root in frameworks) or { continue }
 		mut earlier := quote_dirs.clone()
 		earlier << roots[..found]
 		for dir in earlier {
@@ -49,7 +54,7 @@ fn reference_missing_include_candidates(search V3IncludeSearch, given []string, 
 
 fn reference_note_missing_below(dir string, below string, before i64, mut there map[string]bool, mut missing map[string]bool) bool {
 	mut current := dir
-	for part in below.split(os.path_separator) {
+	for part in below.split('/') {
 		current = os.join_path_single(current, part)
 		exists := there[current] or {
 			found := os.exists(current)
@@ -125,22 +130,18 @@ fn test_missing_include_candidates_are_the_ones_of_join_path_single() {
 		os.join_path(first, 'x'),
 		os.join_path(second, 'x'),
 	]
-	mut names := ['sub', 'deep', 'plain.h', 'x']
-	// The name of a framework header is written with `/`. Where that does not
-	// separate the parts of a path, a header below a directory of frameworks has
-	// no such name, and neither function lists a candidate for it.
-	if os.path_separator == '/' {
-		expected << [
-			os.join_path(first, 'Kit'),
-			os.join_path(second, 'Kit'),
-			os.join_path(system, 'Kit'),
-			os.join_path(first, 'Late'),
-			os.join_path(second, 'Late'),
-			os.join_path(system, 'Late'),
-			os.join_path(frameworks, 'Late.framework'),
-		]
-		names << ['Kit', 'Late']
-	}
+	// The name of a framework header is written with `/` on every host, so a
+	// header below a directory of frameworks has its candidates on Windows too.
+	expected << [
+		os.join_path(first, 'Kit'),
+		os.join_path(second, 'Kit'),
+		os.join_path(system, 'Kit'),
+		os.join_path(first, 'Late'),
+		os.join_path(second, 'Late'),
+		os.join_path(system, 'Late'),
+		os.join_path(frameworks, 'Late.framework'),
+	]
+	names := ['sub', 'deep', 'plain.h', 'x', 'Kit', 'Late']
 	// Of the directory of the unit and of those of the program's own headers,
 	// which are the ones that are not below a directory of the compiler's own.
 	for dir in [native, project, os.join_path(project, 'inner'), os.join_path(second, 'sub'),
