@@ -6,6 +6,7 @@ on:
       - 'vlib/math/big/**'
       - 'vlib/v/types/checker_ownership_d_ownership.v'
       - 'vlib/v/gen/c/stmt.v'
+      - 'vlib/v/skills/v-lang/references/MUTABILITY.md'
       - 'vlib/v/tests/autofree_print_borrowed_bigint_str_test.v'
       - 'vlib/v/tests/autofree_mut_array_replacement_test.v'
       - '.github/workflows/big_integer_ownership_ci.yml'
@@ -66,6 +67,8 @@ jobs:
       - name: Run big integer suite
         run: |
           ./v -cc ${{ matrix.compiler }} -silent test vlib/math/big/
+      - name: Validate mutability skill examples
+        run: ./v check-md vlib/v/skills/v-lang/references/MUTABILITY.md
       - name: Optimize the compiler for the full suite
         id: optimize
         if: matrix.compiler == 'clang'
@@ -82,6 +85,9 @@ jobs:
       - name: Validate compiler errors
         if: always() && matrix.compiler == 'clang' && steps.optimize.outcome == 'success' && steps.native_deps.outcome == 'success'
         run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: Validate checker scope
+        if: always() && matrix.compiler == 'clang' && steps.optimize.outcome == 'success' && steps.native_deps.outcome == 'success'
+        run: ./v -silent test vlib/v/types/
       - name: Validate C generation scope
         if: always() && matrix.compiler == 'clang' && steps.optimize.outcome == 'success' && steps.native_deps.outcome == 'success'
         run: ./v -silent test vlib/v/gen/c/
