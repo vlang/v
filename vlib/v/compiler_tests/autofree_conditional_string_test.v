@@ -88,9 +88,13 @@ fn test_autofree_owns_conditional_strings_with_fresh_or_literal_arms() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_conditional_string_source)!
+	mut extra_args := []string{}
+	if os.getenv('VTEST_AUTOFREE_ASAN') == '1' {
+		extra_args << ['-cflags', '-fsanitize=address -g']
+	}
 	for mode in [['-no-parallel'], []string{}] {
 		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
+			'-gc', 'none', '-d', 'trace_free', ...mode, ...extra_args, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		fresh := out.output.all_after('BEGIN fresh\n').all_before('END fresh\n')
 		assert fresh.count('free ptr:') == 3, '${mode}: ${out.output}'
