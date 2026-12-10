@@ -309,7 +309,9 @@ fn (tc &TypeChecker) refined_alias_info(t &Type) ?RefinedAliasInfo {
 }
 
 // refined_static_int_value evaluates `value_id` when it is an integer literal
-// or a named constant that `const_int_value` can evaluate.
+// or a named constant. A named constant is folded by the signed `const_int_value`,
+// then read back at the constant's own width when its type is unsigned: the
+// folder returns the bit pattern, so `~u32(0)` is 4294967295, not -1.
 fn (tc &TypeChecker) refined_static_int_value(value_id flat.NodeId) ?(bool, string) {
 	if !tc.valid_node_id(value_id) {
 		return none
@@ -321,6 +323,17 @@ fn (tc &TypeChecker) refined_static_int_value(value_id flat.NodeId) ?(bool, stri
 	if node.kind == .ident && node.value.len > 0 {
 		if value := tc.const_int_value(node.value, []string{}) {
 			if value < 0 {
+				if ctype := tc.const_type_for_name(node.value) {
+					if range := integer_type_range(ctype) {
+						if range.is_unsigned {
+							if range.bits >= 64 {
+								return false, u64(value).str()
+							}
+							mask := (u64(1) << range.bits) - 1
+							return false, (u64(value) & mask).str()
+						}
+					}
+				}
 				return true, (-i64(value)).str()
 			}
 			return false, value.str()
