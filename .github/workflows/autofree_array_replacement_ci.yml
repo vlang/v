@@ -4,7 +4,9 @@ on:
   pull_request:
     paths:
       - 'vlib/v/transform/transform.v'
+      - 'vlib/v/types/checker_ownership_d_ownership.v'
       - 'vlib/v/compiler_tests/autofree_array_replacement_test.v'
+      - 'vlib/v/skills/v-memory/references/OWNERSHIP.md'
       - '.github/workflows/autofree_array_replacement_ci.yml'
   workflow_dispatch:
 
@@ -26,14 +28,21 @@ jobs:
       - name: Rebuild compiler and verify formatting
         run: |
           ./v self
-          ./v fmt -verify vlib/v/transform/transform.v vlib/v/compiler_tests/autofree_array_replacement_test.v
+          ./v fmt -verify vlib/v/transform/transform.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/compiler_tests/autofree_array_replacement_test.v
           git diff --check
+          ./v check-md vlib/v/skills/v-memory/references/OWNERSHIP.md
       - name: Run array replacement regressions with GCC and Clang
         run: |
           VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_array_replacement_test.v
           VFLAGS='-cc clang' ./v -cc clang -silent vlib/v/compiler_tests/autofree_array_replacement_test.v
           ./v -cc clang -silent vlib/v/compiler_tests/autofree_owned_aggregate_cleanup_test.v
           ./v -cc clang -silent vlib/v/compiler_tests/autofree_array_append_branch_test.v
+      - name: Run array replacement regressions with AddressSanitizer and LeakSanitizer
+        env:
+          V_TEST_AUTOFREE_ARRAY_SANITIZE: '1'
+          ASAN_OPTIONS: 'detect_leaks=1:halt_on_error=1'
+          LSAN_OPTIONS: 'exitcode=23'
+        run: ./v -cc clang -silent vlib/v/compiler_tests/autofree_array_replacement_test.v
       - name: Install compiler-test dependencies
         run: |
           .github/workflows/disable_azure_mirror.sh

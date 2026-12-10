@@ -13,6 +13,10 @@ struct Col {
 struct Tracked {
  id int
 }
+struct Counter {
+mut:
+ calls int
+}
 fn (value &Tracked) free() {
  assert value.id == 1 || value.id == 2
  unsafe { dropped++ }
@@ -50,23 +54,23 @@ fn fixed() {
  assert cols[0].name == 'new'
  assert cols[0].nn
 }
-fn next_index(mut calls int) int {
- calls++
+fn next_index(mut calls Counter) int {
+ calls.calls++
  return 0
 }
-fn replacement(mut calls int) Col {
- calls++
+fn replacement(mut calls Counter) Col {
+ calls.calls++
  return Col{name: 'new'.clone(), nn: true}
 }
 fn evaluated_once() {
  mut cols := [Col{name: 'old'.clone()}]
- mut indexes := 0
- mut values := 0
+ mut indexes := Counter{}
+ mut values := Counter{}
  eprintln('BEGIN evaluated_once')
  cols[next_index(mut indexes)] = replacement(mut values)
  eprintln('END evaluated_once')
- assert indexes == 1
- assert values == 1
+ assert indexes.calls == 1
+ assert values.calls == 1
  assert cols[0].name == 'new'
 }
 fn assoc_update() {
@@ -96,6 +100,14 @@ fn moved_slot(source int, target int) {
  cols[source] = Col{name: 'replacement'.clone()}
  assert cols[source].name == 'replacement'
  assert cols[target].name == 'kept'
+}
+fn static_moved_slot() {
+ mut cols := [Col{name: 'kept'.clone()}, Col{name: 'old'.clone()}]
+ cols[1] = cols[0]
+ assert cols[1].name == 'kept'
+ cols[0] = Col{name: 'replacement'.clone()}
+ assert cols[0].name == 'replacement'
+ assert cols[1].name == 'kept'
 }
 fn copy_slot(mut cols []Col, source int, target int) {
  cols[target] = cols[source]
@@ -149,6 +161,9 @@ fn main() {
  eprintln('BEGIN moved')
  moved_slot(0, 1)
  eprintln('END moved')
+ eprintln('BEGIN static_moved')
+ static_moved_slot()
+ eprintln('END static_moved')
  eprintln('BEGIN borrowed')
  borrowed_slots()
  eprintln('END borrowed')
@@ -166,9 +181,14 @@ fn test_autofree_releases_replaced_array_elements() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_array_replacement_source)!
+	mut sanitizer_args := []string{}
+	if os.getenv('V_TEST_AUTOFREE_ARRAY_SANITIZE') == '1' {
+		sanitizer_args = ['-cc', 'clang', '-cflags', '-fsanitize=address -g -fno-omit-frame-pointer',
+			'-ldflags', '-fsanitize=address']
+	}
 	for mode in [['-no-parallel'], []string{}] {
 		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-			'-d', 'trace_free', ...mode, 'run', source])
+			'-d', 'trace_free', ...sanitizer_args, ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'replacements':   3
@@ -180,6 +200,7 @@ fn test_autofree_releases_replaced_array_elements() {
 			'retained':       2
 			'self':           2
 			'moved':          4
+			'static_moved':   4
 			'borrowed':       4
 			'borrowed_self':  3
 		} {

@@ -132,6 +132,29 @@ fn main() {
 }
 ```
 
+## Autofree array replacement
+
+With `-autofree`, replacing an owned array element with a fresh value releases the
+previous element's owned fields after evaluating the replacement. The array releases
+its remaining elements and backing storage when its owner leaves scope.
+
+```v
+struct Column {
+	name string
+}
+
+fn main() {
+	mut columns := [Column{name: 'old'.clone()}]
+	columns[0] = Column{name: 'new'.clone()}
+	assert columns[0].name == 'new'
+}
+```
+
+An indexed move clears its source slot, and a copied borrow receives independent
+storage before the old destination is released. A struct update that retains fields
+from its base must preserve those fields during replacement. Functions marked
+`@[manualfree]` remain responsible for their own cleanup.
+
 ## Enabling the check in your own build
 
 ```bash
