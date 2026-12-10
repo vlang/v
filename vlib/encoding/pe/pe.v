@@ -164,7 +164,11 @@ pub fn (f &File) supports_nx() bool {
 // directory returns the data directory of `kind`, if the image has it.
 pub fn (f &File) directory(kind DirectoryKind) ?DataDirectory {
 	for d in f.directories {
-		if d.kind == kind && d.size > 0 {
+		if d.kind != kind {
+			continue
+		}
+		// The PE spec mandates a zero size for Global Ptr: it is address-only.
+		if d.size > 0 || (kind == .global_ptr && d.address > 0) {
 			return d
 		}
 	}
@@ -250,15 +254,17 @@ pub fn parse_bytes(data []u8) !&File {
 	dll_characteristics := read_u16(data, optional_offset + 70)!
 	dirs_offset := if is_64bit { 112 } else { 96 }
 	dirs_count_offset := if is_64bit { 108 } else { 92 }
-	mut dirs_count := int(read_u32(data, optional_offset + dirs_count_offset)!)
+	// Clamp in u32: `int` is platform-width, so 0xffffffff would be -1 on 32-bit
+	// targets and bypass the clamp, panicking in the dynamic array below.
+	mut dirs_count := read_u32(data, optional_offset + dirs_count_offset)!
 	if dirs_count > 16 {
 		dirs_count = 16
 	}
-	if dirs_offset + dirs_count * 8 > optional_size {
+	if dirs_offset + int(dirs_count) * 8 > optional_size {
 		return error('pe: data directories exceed the optional header')
 	}
-	mut directories := []DataDirectory{cap: dirs_count}
-	for i in 0 .. dirs_count {
+	mut directories := []DataDirectory{cap: int(dirs_count)}
+	for i in 0 .. int(dirs_count) {
 		directories << DataDirectory{
 			kind:    directory_kind_from_value(u32(i))
 			address: read_u32(data, optional_offset + dirs_offset + i * 8)!

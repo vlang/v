@@ -156,6 +156,23 @@ fn test_section_and_directory_lookup() {
 	assert f.directory(.debug) == none
 }
 
+fn test_global_ptr_directory_is_address_only() {
+	mut b := minimal_pe(true)
+	dirs := pe_offset + 24 + 112
+	set_u32(mut b, dirs + 8 * 8, 0x1000) // Global Ptr address
+	set_u32(mut b, dirs + 8 * 8 + 4, 0) // the spec mandates a zero size
+	f := parse_bytes(b)!
+	assert f.directory(.global_ptr)?.address == 0x1000
+}
+
+fn test_directory_count_is_clamped_before_conversion() {
+	mut b := minimal_pe(true)
+	set_u32(mut b, pe_offset + 24 + 108, 0xffffffff)
+	// Clamped to 16 in u32, the directories still fit the optional header.
+	f := parse_bytes(b)!
+	assert f.directories.len == 16
+}
+
 fn test_dll_flag() {
 	mut b := minimal_pe(true)
 	set_u16(mut b, pe_offset + 22, 0x2022) // dll | executable image | large address aware
