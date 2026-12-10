@@ -1277,24 +1277,44 @@ fn (mut g FlatGen) precompute_ownership_recursive_drop_helpers() {
 	}
 }
 
-fn (g &FlatGen) ownership_collect_synthetic_drop_types(id flat.NodeId, mut names map[u32]bool, mut visited []bool, mut expanded_types map[u32]bool) {
-	if !g.valid_node_id(id) || int(id) >= visited.len || visited[int(id)] { return }
-	visited[int(id)] = true
-	node := g.a.node(id)
-	if node.kind == .call && node.children_count == 2 && !node.pos.is_valid() {
-		callee := g.a.child_node(node, 0)
-		if callee.kind == .ident && ownership_synthetic_drop_name(callee.value) {
-			arg := g.a.child_node(node, 1)
-			if arg.typ != 0 && !expanded_types[arg.typ] {
-				expanded_types[arg.typ] = true
-				mut seen := map[u32]bool{}
-				g.ownership_collect_drop_struct_names(g.tc.parse_canonical_type_cached(arg.typ), 0, mut names, mut seen)
+// ownership_collect_synthetic_drop_types walks the subtree of `root` in
+// preorder, as a recursive walk would, with an explicit stack: the walk visits
+// every node of every function body.
+@[direct_array_access]
+fn (g &FlatGen) ownership_collect_synthetic_drop_types(root flat.NodeId, mut names map[u32]bool, mut visited []bool, mut expanded_types map[u32]bool) {
+	if isnil(g.a) {
+		return
+	}
+	mut stack := [root]
+	for stack.len > 0 {
+		id := stack[stack.len - 1]
+		unsafe { stack.len-- }
+		idx := int(id)
+		if idx < 0 || idx >= g.a.nodes.len || idx >= visited.len || visited[idx] {
+			continue
+		}
+		visited[idx] = true
+		node := unsafe { &g.a.nodes[idx] }
+		if node.kind == .call && node.children_count == 2 && !node.pos.is_valid() {
+			callee := g.a.child_node(node, 0)
+			if callee.kind == .ident && ownership_synthetic_drop_name(callee.value) {
+				arg := g.a.child_node(node, 1)
+				if arg.typ != 0 && !expanded_types[arg.typ] {
+					expanded_types[arg.typ] = true
+					mut seen := map[u32]bool{}
+					g.ownership_collect_drop_struct_names(g.tc.parse_canonical_type_cached(arg.typ), 0, mut names, mut seen)
+				}
 			}
 		}
-	}
-	for i in 0 .. node.children_count {
-		g.ownership_collect_synthetic_drop_types(g.a.child(node, i), mut names, mut visited, mut
-			expanded_types)
+		// Children in reverse, so the first child is visited next; a child slot
+		// past the children array is the empty node, which is not visited.
+		start := int(node.children_start)
+		for i := int(node.children_count) - 1; i >= 0; i-- {
+			child_index := start + i
+			if u64(child_index) < u64(g.a.children.len) {
+				stack << g.a.children[child_index]
+			}
+		}
 	}
 }
 
