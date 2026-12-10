@@ -109,5 +109,5 @@ jobs:
       - name: Verify formatting
         if: always() && steps.build.outcome == 'success'
         run: |
-          ./v fmt -w vlib/math/big/integer.v vlib/math/big/arithmetic_allocations_test.c.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/tests/autofree_mut_array_replacement_test.v
+          ./v fmt -w vlib/math/big/integer.v vlib/math/big/decimal.v vlib/math/big/arithmetic_allocations_test.c.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/tests/autofree_mut_array_replacement_test.v
           git diff --exit-code

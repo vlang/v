@@ -22,7 +22,8 @@ fn (integer Integer) decimal_str() string {
 		start--
 		buf[start] = `-`
 	}
-	return buf[start..].bytestr()
+	result := buf[start..].bytestr()
+	return result
 }
 
 fn decimal_write(digits []u64, powers []DecimalPower, level int, mut buf []u8, end int) int {
