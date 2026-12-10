@@ -12345,6 +12345,16 @@ fn (mut t Transformer) make_compiler_default_sum_clone_value(source flat.NodeId,
 		field_type := qvariant_source_id_3
 		mut payload :=
 			t.make_selector_op(stable_source, sum_field_name(qvariant), field_type, .dot)
+		if branch := t.make_owned_pointer_variant_clone(stable_source, payload, out_name,
+			resolved_sum_source_id, qvariant_source_id_2)
+		{
+			cond := t.make_sum_is_check(stable_source, sum_type_id, resolved_sum_source_id,
+				qvariant_source_id_2)
+			t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block_skip_scope_drops([
+				branch,
+			]), t.make_empty())
+			continue
+		}
 		pending_start := t.pending_stmts.len
 		cloned_payload := t.make_compiler_default_clone_value(payload, qvariant_source_id_2, true)
 		mut body := t.pending_stmts[pending_start..].clone()
@@ -12362,6 +12372,47 @@ fn (mut t Transformer) make_compiler_default_sum_clone_value(source flat.NodeId,
 	result := t.make_ident(out_name)
 	t.set_node_typ(int(result), sum_type_id)
 	return result
+}
+
+// make_owned_pointer_variant_clone clones a pointer variant `payload` of `source` into
+// `out_name`. A sum's drop releases the value that a pointer variant points to when the sum
+// owns it (`_pointer_variant_is_owned`), so a clone of such a sum gets its own copy of that
+// value, which it owns too (a sum made from a `memdup` owns it). Otherwise the clone shares
+// the pointer and doesn't own it, as before. Pointers to pointers and fixed arrays aren't
+// copied.
+fn (mut t Transformer) make_owned_pointer_variant_clone(source flat.NodeId, payload flat.NodeId, out_name string, sum_id u32, variant_id u32) ?flat.NodeId {
+	if isnil(t.tc) || !flat.source_type_shape(variant_id).has(.pointer) {
+		return none
+	}
+	variant := types.unalias_type(t.tc.parse_type(variant_id))
+	if variant !is types.Pointer {
+		return none
+	}
+	pointee := types.unalias_type((variant as types.Pointer).base_type)
+	if pointee is types.Pointer || pointee is types.ArrayFixed || pointee is types.Void {
+		return none
+	}
+	pointee_id := flat.source_type_syntax(variant_id).raw_base()
+	if pointee_id == 0 {
+		return none
+	}
+	pending_start := t.pending_stmts.len
+	deref := t.make_prefix(.mul, payload)
+	t.set_node_typ(int(deref), pointee_id)
+	cloned := t.make_compiler_default_clone_value(deref, pointee_id, true)
+	copy_name := t.new_temp('derived_clone_pointee')
+	t.pending_stmts << t.make_decl_assign_typed(copy_name, cloned, pointee_id)
+	heap := t.make_cast(variant_id, t.make_memdup_call_for_type(t.make_prefix(.amp,
+		t.make_ident(copy_name)), pointee_id), variant_id)
+	mut owned_body := t.pending_stmts[pending_start..].clone()
+	t.pending_stmts = t.pending_stmts[..pending_start].clone()
+	owned_body << t.make_assign_without_ownership_drop(t.make_ident(out_name), t.make_sum_literal(sum_id,
+		variant_id, heap))
+	borrowed := t.make_assign_without_ownership_drop(t.make_ident(out_name), t.make_sum_literal(sum_id,
+		variant_id, payload))
+	owned := t.make_selector(source, '_pointer_variant_is_owned', flat.source_type_u32)
+	return t.make_if_with_skip_ownership_drops(owned, t.make_block_skip_scope_drops(owned_body),
+		t.make_block_skip_scope_drops([borrowed]))
 }
 
 fn default_clone_helper_name(typ_id u32) string {
@@ -14524,6 +14575,7 @@ fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.Nod
 	mut capture_pointer_value_aliases := map[string]bool{}
 	mut capture_mut_pointer_params := map[string]bool{}
 	mut capture_is_ref_param := map[string]bool{}
+	mut capture_ids := map[string]flat.NodeId{}
 	mut body_ids := []flat.NodeId{}
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
@@ -14637,6 +14689,7 @@ fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.Nod
 					capture_type = normalized_capture_type_source_id
 				}
 				capture_names << child.value
+				capture_ids[child.value] = child_id
 				is_mut_capture := child.is_mut
 				is_ref_capture := is_mut_capture && !flat.source_type_shape(capture_type).has(.pointer)
 					&& !t.is_fn_pointer_type_name(capture_type)
@@ -14930,6 +14983,18 @@ fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.Nod
 		} else if capture_by_ref[capture_name] or { false } && flat.source_type_shape(context_field_type).has(.pointer) {
 			value = t.make_prefix(.amp, value)
 			t.set_node_typ(int(value), context_field_type)
+		}
+		// The checker asks for a copy when the closure must not share the local's
+		// storage (`-autofree`, where the local stays usable and owned).
+		if !flat.source_type_shape(context_field_type).has(.pointer) {
+			if capture_id := capture_ids[capture_name] {
+				if t.borrowed_projection_clone_required(capture_id, context_field_type) {
+					value = t.make_compiler_default_borrowed_clone_value(value, context_field_type,
+						true)
+					context_fields << t.make_named_field_init(capture_name, value, context_field_type)
+					continue
+				}
+			}
 		}
 		if flat.source_type_shape(t.comptime_normalize_type_alias_chain(context_field_type)).has(.array_type) {
 			value = if capture_array_param_snapshots[capture_name] or { false } {
