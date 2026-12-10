@@ -307,7 +307,7 @@ pub type MultiReturnDataRef = &MultiReturnData
 // MultiReturnData stores the immutable fields of MultiReturn.
 pub struct MultiReturnData {
 pub:
-	types []types.Type
+	types []Type
 }
 
 // new_type_reference allocates a shallow copy of value with stable reference storage.
