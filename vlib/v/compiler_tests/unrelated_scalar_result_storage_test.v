@@ -129,19 +129,29 @@ fn main() {
 		u8(7)
 	}
 	assert value == 7
+	assert retained.value == 42
 }
 '
-	source_path := os.join_path(root, 'main.v')
-	os.write_file(source_path, source) or { panic(err) }
-	args := [@VEXE, '-nocache', '-gc', 'none', '-enable-globals']
-	c_path := os.join_path(root, 'out.c')
-	generated := os.exec(args + ['-o', c_path, source_path])
-	assert generated.exit_code == 0, generated.output
-	c_code := os.read_file(c_path) or { panic(err) }
-	assert c_code.contains('main__Owner* retained_on_heap = '), 'retained alias outlives its stack frame'
-	exe_path := os.join_path(root, if os.user_os() == 'windows' { 'probe.exe' } else { 'probe' })
-	compiled := os.exec(args + ['-o', exe_path, source_path])
-	assert compiled.exit_code == 0, compiled.output
-	ran := os.exec([exe_path])
-	assert ran.exit_code == 0, ran.output
+	// A retained argument must stay alive even when the later Result is a
+	// literal-only reader and carries no alias through its own return value.
+	for mode in ['error', 'literal'] {
+		case_source := if mode == 'literal' {
+			source.replace('return RetainedError{owner: retained}', 'return 7')
+		} else {
+			source
+		}
+		source_path := os.join_path(root, mode + '.v')
+		os.write_file(source_path, case_source) or { panic(err) }
+		args := [@VEXE, '-nocache', '-gc', 'none', '-enable-globals']
+		c_path := os.join_path(root, mode + '.c')
+		generated := os.exec(args + ['-o', c_path, source_path])
+		assert generated.exit_code == 0, generated.output
+		c_code := os.read_file(c_path) or { panic(err) }
+		assert c_code.contains('main__Owner* retained_on_heap = '), mode + ': retained alias outlives its stack frame'
+		exe_path := os.join_path(root, mode + if os.user_os() == 'windows' { '.exe' } else { '' })
+		compiled := os.exec(args + ['-o', exe_path, source_path])
+		assert compiled.exit_code == 0, compiled.output
+		ran := os.exec([exe_path])
+		assert ran.exit_code == 0, ran.output
+	}
 }
