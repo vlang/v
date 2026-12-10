@@ -1246,8 +1246,12 @@ fn (mut g FlatGen) precompute_ownership_recursive_drop_helpers() {
 	// in ownership-only mode where the checker records no automatic cleanup sites.
 	// A dense flag per node: the walk visits every node of every function body.
 	mut visited := []bool{len: g.a.nodes.len}
+	// The names one dropped type contributes never change, so each type is
+	// expanded once however many synthetic drops it has.
+	mut expanded_types := map[u32]bool{}
 	for id in g.fn_decl_nodes_by_name.values() {
-		g.ownership_collect_synthetic_drop_types(id, mut drop_struct_names, mut visited)
+		g.ownership_collect_synthetic_drop_types(id, mut drop_struct_names, mut visited, mut
+			expanded_types)
 	}
 	mut struct_names := drop_struct_names.keys()
 	struct_names.sort_with_compare(compare_ownership_source_type_ids)
@@ -1273,7 +1277,7 @@ fn (mut g FlatGen) precompute_ownership_recursive_drop_helpers() {
 	}
 }
 
-fn (g &FlatGen) ownership_collect_synthetic_drop_types(id flat.NodeId, mut names map[u32]bool, mut visited []bool) {
+fn (g &FlatGen) ownership_collect_synthetic_drop_types(id flat.NodeId, mut names map[u32]bool, mut visited []bool, mut expanded_types map[u32]bool) {
 	if !g.valid_node_id(id) || int(id) >= visited.len || visited[int(id)] { return }
 	visited[int(id)] = true
 	node := g.a.node(id)
@@ -1281,14 +1285,16 @@ fn (g &FlatGen) ownership_collect_synthetic_drop_types(id flat.NodeId, mut names
 		callee := g.a.child_node(node, 0)
 		if callee.kind == .ident && ownership_synthetic_drop_name(callee.value) {
 			arg := g.a.child_node(node, 1)
-			if arg.typ != 0 {
+			if arg.typ != 0 && !expanded_types[arg.typ] {
+				expanded_types[arg.typ] = true
 				mut seen := map[u32]bool{}
 				g.ownership_collect_drop_struct_names(g.tc.parse_canonical_type_cached(arg.typ), 0, mut names, mut seen)
 			}
 		}
 	}
 	for i in 0 .. node.children_count {
-		g.ownership_collect_synthetic_drop_types(g.a.child(node, i), mut names, mut visited)
+		g.ownership_collect_synthetic_drop_types(g.a.child(node, i), mut names, mut visited, mut
+			expanded_types)
 	}
 }
 
