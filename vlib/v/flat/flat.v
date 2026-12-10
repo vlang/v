@@ -1918,7 +1918,7 @@ pub fn (mut a FlatAst) fork_parents_to(mut worker FlatAst, own_start int) {
 	}
 	worker.reset_parents()
 	worker.parents_fork = a.parents_snapshot
-	// This C-allocated buffer has no V array allocation header.
+	// parent_storage gives this buffer no V array allocation header.
 	unsafe { worker.parents_fork.len = int_min(own_start, a.parents_snapshot.len) }
 	worker.parents_fork_rewritten = a.parents_rewritten
 	worker.parents_fork_own = own_start
@@ -2026,10 +2026,10 @@ fn (mut a FlatAst) grow_parent_pages(n int) {
 	}
 	new_cap := int_max(count, old_cap + old_cap / 2)
 	unsafe {
-		grown := &voidptr(C.calloc(uint(new_cap), sizeof(voidptr)))
+		grown := parent_page_table_alloc(new_cap)
 		if old_cap > 0 {
 			vmemcpy(grown, a.parent_pages, old_cap * int(sizeof(voidptr)))
-			C.free(a.parent_pages)
+			parent_storage_free(a.parent_pages)
 		}
 		a.parent_pages = grown
 	}
@@ -2040,15 +2040,14 @@ fn (mut a FlatAst) free_parent_pages() {
 	if a.parent_page_capacity == 0 {
 		return
 	}
-	// Both the pages and the table come from the C allocator.
 	unsafe {
 		for i in 0 .. a.parent_page_capacity {
 			page := a.parent_pages[i]
 			if page != nil {
-				C.free(page)
+				parent_storage_free(page)
 			}
 		}
-		C.free(a.parent_pages)
+		parent_storage_free(a.parent_pages)
 		a.parent_pages = nil
 	}
 	a.parent_page_capacity = 0
@@ -2075,14 +2074,13 @@ fn (mut a FlatAst) index_parent_range(from int, to int) {
 	}
 }
 
-// The storage of the parent index comes from the C allocator: a worker's
-// scoped arena would release it when the tree outlives the worker, and nothing
-// in it points to managed memory.
+// parent_storage returns storage for `n` parent entries that outlives the
+// arena of the calling worker (see parent_storage_alloc).
 fn parent_storage(n int) []NodeId {
 	mut storage := []NodeId{}
 	if n > 0 {
 		unsafe {
-			storage.data = C.malloc(uint(n) * sizeof(NodeId))
+			storage.data = parent_storage_alloc(uint(n) * sizeof(NodeId))
 			storage.cap = n
 			storage.len = n
 			storage.flags.set(.nofree)
@@ -2094,7 +2092,7 @@ fn parent_storage(n int) []NodeId {
 @[unsafe]
 fn free_parent_storage(mut storage []NodeId) {
 	if storage.cap > 0 {
-		unsafe { C.free(storage.data) }
+		unsafe { parent_storage_free(storage.data) }
 	}
 	storage = []NodeId{}
 }
