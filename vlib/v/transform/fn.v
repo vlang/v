@@ -1675,22 +1675,42 @@ fn (t &Transformer) node_enclosing_generic_params(id flat.NodeId) []string {
 		if parent_id < 0 || parent_id == cursor || parent_id >= t.a.nodes.len {
 			return []string{}
 		}
-		parent := t.a.node(flat.NodeId(parent_id))
-		if parent.kind in [.fn_decl, .struct_decl, .type_decl, .interface_decl, .c_fn_decl] {
-			mut params := parent.generic_params().clone()
-			if parent.kind == .fn_decl {
-				module_name := t.node_module_or(parent_id, t.cur_module)
-				for param in t.declared_generic_receiver_param_names(*parent, module_name) {
-					if param !in params {
-						params << param
-					}
-				}
-			}
+		if params := t.decl_generic_params(parent_id) {
 			return params
 		}
 		cursor = parent_id
 	}
 	return []string{}
+}
+
+// node_scope_generic_params returns the generic parameter names in scope at `id`:
+// those of the declaration `id` itself (whose return type can name them), else
+// those of the declaration that lexically encloses it.
+fn (t &Transformer) node_scope_generic_params(id flat.NodeId) []string {
+	if int(id) < 0 || int(id) >= t.source_parent_ids.len {
+		return []string{}
+	}
+	return t.decl_generic_params(int(id)) or { t.node_enclosing_generic_params(id) }
+}
+
+// decl_generic_params returns the generic parameter names that the declaration
+// `decl_id` introduces, including those of a generic receiver, or none when the
+// node is no declaration.
+fn (t &Transformer) decl_generic_params(decl_id int) ?[]string {
+	decl := t.a.node(flat.NodeId(decl_id))
+	if decl.kind !in [.fn_decl, .struct_decl, .type_decl, .interface_decl, .c_fn_decl] {
+		return none
+	}
+	mut params := decl.generic_params().clone()
+	if decl.kind == .fn_decl {
+		module_name := t.node_module_or(decl_id, t.cur_module)
+		for param in t.declared_generic_receiver_param_names(*decl, module_name) {
+			if param !in params {
+				params << param
+			}
+		}
+	}
+	return params
 }
 
 // node_has_enclosing_generic_param reports whether `name` is a generic parameter
