@@ -3915,6 +3915,13 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 				scan.needs_channel_helpers = true
 				scan.needs_channel_select_helpers = true
 			}
+			.ident {
+				// Generic type arguments keep their spelling in source_value, without node.typ.
+				if !scan.needs_channel_helpers && node.source_value != 0
+					&& markused_type_text_is_channel(node.source_value) {
+					scan.needs_channel_helpers = true
+				}
+			}
 			.struct_init {
 				if flat.source_type_shape(node.source_value_id()).has(.channel_type) {
 					scan.needs_channel_helpers = true
