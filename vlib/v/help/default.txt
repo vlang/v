@@ -81,6 +81,8 @@ V supports the following commands:
   upgrade                      Upgrade all the outdated modules.
   list                         List all installed modules.
   outdated                     List installed modules that need updates.
+  audit                        Check installed modules for known
+                               security advisories.
   show                         Display information about a module on vpm
   why                          Explain why a module is in a project's
                                dependency graph.

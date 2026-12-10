@@ -1,0 +1,23 @@
+Check installed modules for known security advisories.
+
+Usage:
+  v audit [MODULE...]
+
+With no MODULE, every installed module is checked. Each installed module's
+version is matched against the advisory ranges, and one line is printed per
+match with the module, version, advisory id, severity and summary, followed by
+a count summary. The exit code is 1 when at least one advisory matches and 0
+when none do, like cargo audit and npm audit.
+
+Advisories are read from --advisories, which may be a local JSON file or an
+HTTP(S) URL. Without it, the registry's /advisories.json feed is used.
+
+The advisory file is a JSON array of objects:
+  {"id": "V-2026-0001", "module": "mymod", "affected": ">=1.0.0 <1.2.0",
+   "severity": "high", "summary": "...", "url": "..."}
+
+`affected` uses the same semantic-version range syntax as `v install`.
+
+Options:
+  --advisories <path-or-url>  Read advisories from this file or URL.
+  -v                         Print more details about the performed operation.

@@ -1,5 +1,6 @@
 module main
 
+import json2
 import os
 
 // The registry stores under the working directory, so these tests chdir into
@@ -209,6 +210,44 @@ fn test_checksumless_publish_preserves_metadata_and_can_be_retried() {
 	assert published.yanked
 	r.publish(info, archive)!
 	assert r.changes.len == 1
+}
+
+// A registry without a feed file still answers the route, with an empty array,
+// so a client can tell "nothing published" from "route missing".
+fn test_the_advisories_endpoint_serves_an_empty_feed_without_a_file() {
+	os.rm(registry_advisories_path()) or {}
+	r := new_registry()
+	response := serve(r, 'GET', '/advisories.json', map[string]string{}, map[string]string{})
+	assert response.status_code == 200
+	assert json2.decode[[]Advisory](response.body)! == []Advisory{}
+}
+
+fn test_the_advisories_endpoint_serves_the_registry_feed_file() {
+	os.mkdir_all(registry_dir())!
+	os.write_file(registry_advisories_path(), '[{"id":"V-2026-0001","module":"alpha","affected":">=1.0.0 <1.2.0","severity":"high","summary":"demo","url":"https://example.com"}]')!
+	defer {
+		os.rm(registry_advisories_path()) or {}
+	}
+	r := new_registry()
+	response := serve(r, 'GET', '/advisories.json', map[string]string{}, map[string]string{})
+	assert response.status_code == 200
+	advisories := json2.decode[[]Advisory](response.body)!
+	assert advisories.len == 1
+	assert advisories[0].id == 'V-2026-0001'
+	assert advisories[0].module == 'alpha'
+	assert advisories[0].affected == '>=1.0.0 <1.2.0'
+}
+
+// A feed that cannot be parsed is a server error, never an empty feed: an
+// empty feed would tell a client there is nothing to fix.
+fn test_the_advisories_endpoint_reports_an_unparseable_feed() {
+	os.mkdir_all(registry_dir())!
+	os.write_file(registry_advisories_path(), 'not an advisory feed')!
+	defer {
+		os.rm(registry_advisories_path()) or {}
+	}
+	response := serve(new_registry(), 'GET', '/advisories.json', map[string]string{}, map[string]string{})
+	assert response.status_code == 500
 }
 
 fn test_accepted_checksum_spellings_reach_spdx_and_preserve_immutability() {
