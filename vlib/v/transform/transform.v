@@ -8209,9 +8209,24 @@ fn (mut t Transformer) transform_global_decl(node flat.Node) {
 				t.a.set_child_slot(gf_id, int(gf.children_start), preserved)
 				continue
 			}
-			// Collection lowerings such as sorted() need setup statements. Keep
-			// those statements with the value, just as for const initializers.
-			t.a.set_child_slot(gf_id, int(gf.children_start), t.transform_const_expr_no_pending(val_id))
+			if t.expr_has_if_guard(val_id) || t.struct_default_expr_needs_lowering(val_id) {
+				// Keep the setup statements of an if guard or of a collection lowering
+				// such as sorted() with the value, just as for const initializers.
+				t.a.set_child_slot(gf_id, int(gf.children_start), t.transform_const_expr_no_pending(val_id))
+				continue
+			}
+			// Other values whose lowering needs statements, such as an unsafe block
+			// ending in a fixed array literal, stay for the runtime initializer to
+			// render: a C statement expression cannot end in a brace initializer.
+			old_pending := t.pending_stmts.clone()
+			t.pending_stmts.clear()
+			new_val := t.transform_expr(val_id)
+			has_pending := t.pending_stmts.len > 0
+			t.pending_stmts.clear()
+			t.pending_stmts = old_pending
+			if !has_pending {
+				t.a.set_child_slot(gf_id, int(gf.children_start), new_val)
+			}
 		}
 	}
 }
