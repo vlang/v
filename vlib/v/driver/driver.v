@@ -10064,6 +10064,7 @@ const v3_cache_compiler_runtime_inputs = [
 	'vlib/v/gen/c/int128_string.h',
 	'vlib/builtin/gc_boehm_helpers.c',
 	'vlib/builtin/gc_debugger_linux.h',
+	'vlib/builtin/v_atomics.h',
 	'vlib/v/pthread_helper.h',
 	'vlib/sync/thread_helper.h',
 	'vlib/v/bench/peak_rss.h',

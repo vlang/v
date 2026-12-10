@@ -133,9 +133,9 @@ __global g_prealloc_block_pool VPreallocBlockPool
 @[inline]
 fn prealloc_pool_bin(size int) int {
 	mut bin := 0
-	mut limit := prealloc_pool_min_block
-	for bin < prealloc_pool_bins - 1 && size > limit {
-		limit <<= 1
+	mut bin_limit := prealloc_pool_min_block
+	for bin < prealloc_pool_bins - 1 && size > bin_limit {
+		bin_limit <<= 1
 		bin++
 	}
 	return bin
@@ -291,12 +291,12 @@ fn prealloc_block_pool_release(keep i64) {
 @[unsafe]
 pub fn prealloc_block_pool_set_limit(bytes i64) {
 	$if prealloc {
-		limit := if bytes < 0 { i64(0) } else { bytes }
+		configured := if bytes < 0 { i64(0) } else { bytes }
 		prealloc_block_pool_lock()
-		g_prealloc_block_pool.max_bytes = limit
+		g_prealloc_block_pool.max_bytes = configured
 		g_prealloc_block_pool.has_max_bytes = true
 		prealloc_block_pool_unlock()
-		unsafe { prealloc_block_pool_release(limit) }
+		unsafe { prealloc_block_pool_release(configured) }
 	}
 }
 
@@ -369,8 +369,8 @@ fn prealloc_stats_add_block(delta i64) {
 @[inline]
 fn prealloc_limit_allows(additional i64) bool {
 	$if prealloc_limits ? {
-		limit := C.v_prealloc_atomic_load_i64(&g_prealloc_limit_bytes)
-		if limit > 0 && C.v_prealloc_atomic_load_i64(&g_prealloc_mapped_bytes) + additional > limit {
+		allocation_limit := C.v_prealloc_atomic_load_i64(&g_prealloc_limit_bytes)
+		if allocation_limit > 0 && C.v_prealloc_atomic_load_i64(&g_prealloc_mapped_bytes) + additional > allocation_limit {
 			return false
 		}
 	}
