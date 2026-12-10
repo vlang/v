@@ -1648,7 +1648,7 @@ fn (mut g FlatGen) gen_ownership_drop_value_inner(typ types.Type, expr string, d
 		}
 		types.FnType {
 			if g.detached_spawn_drop {
-				g.writeln('${g.cname('closure.closure_try_destroy')}((void*)(${expr}));')
+				g.writeln('${g.closure_runtime_fn_c_name('closure_try_destroy')}((void*)(${expr}));')
 			}
 		}
 		types.Array {

@@ -101,6 +101,44 @@ fn test_cached_module_wrappers_without_closure_references_add_no_dependency() {
 	assert cache_dependency_modules(&state, ['plain']).len == 0
 }
 
+fn test_cached_closure_dependencies_use_the_resolved_runtime_identity() {
+	mut state := V3ModuleCacheState{
+		module_sources: {
+			'builtin.closure': ['/vlib/builtin/closure/closure.v']
+			'closure':         ['/project/closure/closure.v']
+		}
+		headers:        {
+			'builtin.closure': 'module closure\nfn closure_data()\n'
+			'closure':         'module closure\nfn sample()\n'
+		}
+	}
+	for name in ['direct', 'wrapped', 'user_body', 'user_wrapper', 'quoted'] {
+		state.module_sources[name] = ['/project/${name}/module.v']
+		state.headers[name] = 'module ${name}\nfn value()\n'
+	}
+	prefix := '${v3_program_wrappers_begin}
+static void runtime_wrapper(void) { builtin__closure__closure_data(); }
+static void user_wrapper(void) { closure__sample(); }
+${v3_program_wrappers_end}\n'
+	cache_record_closure_dependencies({
+		'direct':          'void direct__value() { builtin__closure__closure_data(); }'
+		'wrapped':         'void wrapped__value() { runtime_wrapper(); }'
+		'user_body':       'void user_body__value() { closure__sample(); }'
+		'user_wrapper':    'void user_wrapper__value() { user_wrapper(); }'
+		'quoted':          'void quoted__value() { puts("builtin__closure__fake"); /* builtin__closure__unused */ }'
+		'builtin.closure': 'void builtin__closure__closure_data() {}'
+	}, prefix, unsafe { nil }, mut state)
+	for name in ['direct', 'wrapped'] {
+		assert state.module_dependencies[name] == ['builtin.closure']
+		assert cache_dependency_modules(&state, [name]) == ['builtin.closure']
+		assert state.headers[name].contains('import builtin.closure as ${closure_runtime_import_alias}')
+	}
+	for name in ['closure', 'user_body', 'user_wrapper', 'quoted', 'builtin.closure'] {
+		assert name !in state.module_dependencies
+		assert !state.headers[name].contains('import builtin.closure')
+	}
+}
+
 fn test_cached_modules_keep_their_own_wrapper_closure_dependencies() {
 	mut state := V3ModuleCacheState{
 		module_sources: {

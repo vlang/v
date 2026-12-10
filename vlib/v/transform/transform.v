@@ -8209,21 +8209,9 @@ fn (mut t Transformer) transform_global_decl(node flat.Node) {
 				t.a.set_child_slot(gf_id, int(gf.children_start), preserved)
 				continue
 			}
-			if t.expr_has_if_guard(val_id) {
-				// Keep the guard's unwrap statements with the value (see
-				// transform_const_decl); the runtime init renders the block.
-				t.a.set_child_slot(gf_id, int(gf.children_start), t.transform_const_expr_no_pending(val_id))
-				continue
-			}
-			old_pending := t.pending_stmts.clone()
-			t.pending_stmts.clear()
-			new_val := t.transform_expr(val_id)
-			has_pending := t.pending_stmts.len > 0
-			t.pending_stmts.clear()
-			t.pending_stmts = old_pending
-			if !has_pending {
-				t.a.set_child_slot(gf_id, int(gf.children_start), new_val)
-			}
+			// Collection lowerings such as sorted() need setup statements. Keep
+			// those statements with the value, just as for const initializers.
+			t.a.set_child_slot(gf_id, int(gf.children_start), t.transform_const_expr_no_pending(val_id))
 		}
 	}
 }
@@ -15245,7 +15233,7 @@ fn (mut t Transformer) transform_dump_expr(node flat.Node) flat.NodeId {
 		closure_type_source_id_3 := closure_type_source_id
 
 		typ = closure_type_source_id_3
-		t.mark_fn_used_name('closure.closure_create_with_data')
+		t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_create_with_data'))
 		t.mark_fresh_runtime_closure_methods_used(child_id)
 	}
 	if child_node.kind == .call {
@@ -15749,7 +15737,7 @@ fn (mut t Transformer) mark_detached_spawn_drop_type(typ types.Type, mut seen ma
 			}
 		}
 		types.FnType {
-			t.mark_fn_used_name('closure.closure_try_destroy')
+			t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_try_destroy'))
 		}
 		else {}
 	}
@@ -17722,7 +17710,7 @@ fn (mut t Transformer) try_lower_discarded_closure_assign(node flat.Node) ?[]fla
 }
 
 fn (mut t Transformer) lower_discarded_closure_value(id flat.NodeId) ?[]flat.NodeId {
-	if !t.used_fn_contains_name('closure.closure_create_with_data') {
+	if !t.used_fn_contains_name(t.tc.closure_runtime_name('closure.closure_create_with_data')) {
 		return none
 	}
 	if !t.discarded_closure_value_is_exclusive(id) {
@@ -17908,8 +17896,8 @@ fn (mut t Transformer) fn_value_self_capture_refresh_stmt(node flat.Node, new_ch
 	closure_value := t.make_ident(lhs.value_text())
 	t.set_node_typ(int(closure_value), fn_type_source_id)
 	closure_ptr := t.make_cast(flat.source_type_voidptr, closure_value, flat.source_type_voidptr)
-	context_data := t.make_call_typed('closure.closure_data', [closure_ptr], flat.source_type_voidptr)
-	t.mark_fn_used_name('closure.closure_data')
+	context_data := t.make_call_typed(t.tc.closure_runtime_name('closure.closure_data'), [closure_ptr], flat.source_type_voidptr)
+	t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_data'))
 	context_ptr_type := flat.source_type_composition_one(.pointer, context_type)
 	context_ptr := t.make_cast(context_ptr_type, context_data, context_ptr_type)
 	context_field := t.make_selector_op(context_ptr, lhs.value_text(), fn_type_source_id, .arrow)
@@ -21408,8 +21396,8 @@ fn (mut t Transformer) make_local_closure_destroy_stmt(name string) flat.NodeId 
 		t.set_node_typ(int(closure_value), closure_type_source_id_2)
 	}
 	closure_ptr := t.make_cast(flat.source_type_voidptr, closure_value, flat.source_type_voidptr)
-	destroy := t.make_call_typed('closure.closure_try_destroy', [closure_ptr], flat.source_type_void)
-	t.mark_fn_used_name('closure.closure_try_destroy')
+	destroy := t.make_call_typed(t.tc.closure_runtime_name('closure.closure_try_destroy'), [closure_ptr], flat.source_type_void)
+	t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_try_destroy'))
 	return t.make_expr_stmt(destroy)
 }
 

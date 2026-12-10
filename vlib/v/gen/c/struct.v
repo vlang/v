@@ -6934,7 +6934,7 @@ fn (g &FlatGen) skip_builtin_struct(name string) bool {
 	}
 	if name.starts_with('C.builtin__closure__') {
 		// This C view resolves to a V runtime type, whose complete layout owns it.
-		if closure_id := flat.source_type_existing_id('closure.${name['C.builtin__closure__'.len..]}') {
+		if closure_id := flat.source_type_existing_id(g.tc.closure_runtime_name('closure.${name['C.builtin__closure__'.len..]}')) {
 			if closure_id in g.tc.structs { return true }
 		}
 	}
