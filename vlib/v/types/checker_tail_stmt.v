@@ -11457,7 +11457,62 @@ fn (tc &TypeChecker) fn_value_type(name string) ?Type {
 fn (tc &TypeChecker) fn_type_from_key(key string) ?Type {
 	params := tc.fn_param_types[key] or { return none }
 	ret := tc.fn_ret_types[key] or { return none }
-	return Type(tc.variadic_fn_type(params, tc.intern_type_reference(ret), (tc.declaration_param_mutability[key] or { []bool{} }), tc.fn_variadic[key] or { false }))
+	mutability := tc.declaration_param_mutability[key] or { []bool{} }
+	is_variadic := tc.fn_variadic[key] or { false }
+	if isnil(tc.fn_type_key_memo) {
+		return Type(tc.variadic_fn_type(params, tc.intern_type_reference(ret), mutability,
+			is_variadic))
+	}
+	mut memo := tc.fn_type_key_memo
+	if entry := memo.entries[key] {
+		if entry.matches(tc, params, ret, mutability, is_variadic) {
+			return Type(entry.fn_type)
+		}
+	}
+	fn_type := tc.variadic_fn_type(params, tc.intern_type_reference(ret), mutability, is_variadic)
+	memo.entries[key] = FnTypeKeyEntry{
+		interner:        tc.type_interner
+		params_data:     params.data
+		params_len:      params.len
+		ret:             ret
+		mutability_data: mutability.data
+		mutability_len:  mutability.len
+		is_variadic:     is_variadic
+		fn_type:         fn_type
+	}
+	return Type(fn_type)
+}
+
+// FnTypeKeyMemo keeps the function types that fn_type_from_key built, by
+// declaration key, for a serial pass that asks for the same few many times
+// (see annotate_types_with_used_missing_calls).
+@[heap]
+struct FnTypeKeyMemo {
+mut:
+	entries map[string]FnTypeKeyEntry
+}
+
+// FnTypeKeyEntry is one fn_type_from_key result with the signature it was
+// built from: the same parameter and mutability arrays (signatures are
+// replaced, never edited in place), an equal return type and the same interner
+// give the same canonical parameter and return types.
+struct FnTypeKeyEntry {
+	interner        voidptr
+	params_data     voidptr
+	params_len      int
+	ret             Type = builtin_void_type
+	mutability_data voidptr
+	mutability_len  int
+	is_variadic     bool
+	fn_type         FnType
+}
+
+@[inline]
+fn (entry &FnTypeKeyEntry) matches(tc &TypeChecker, params []Type, ret &Type, mutability []bool, is_variadic bool) bool {
+	return entry.interner == voidptr(tc.type_interner) && entry.params_data == params.data
+		&& entry.params_len == params.len && entry.mutability_data == mutability.data
+		&& entry.mutability_len == mutability.len && entry.is_variadic == is_variadic
+		&& semantic_types_equal(&entry.ret, ret)
 }
 
 // fn_value_decl_key returns the declaration key of a named function used as a value.
