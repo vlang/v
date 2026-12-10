@@ -15969,9 +15969,14 @@ pub fn run(args []string) {
 		// their arenas before the cache is released. The cache itself must live
 		// in this arena, outside the first pass's disposable one.
 		mut markused_decls := &markused.MarkusedDeclCache(unsafe { nil })
-		if (skip_library_bodies || cache_state.manager.enabled) && scope_prealloc_markused
-			&& !generic_cache_hit && !library_body_frontiers {
-			markused_decls = markused.new_markused_decl_cache()
+		if (skip_library_bodies || cache_state.manager.enabled) && !generic_cache_hit
+			&& !library_body_frontiers {
+			// Unscoped passes keep their results in this arena: so does the cache.
+			markused_decls = if scope_prealloc_markused {
+				markused.new_markused_decl_cache()
+			} else {
+				markused.new_unscoped_markused_decl_cache()
+			}
 		}
 		mut markused_scope := unsafe { nil }
 		mut markused_tc := &pre_tc
@@ -24944,8 +24949,9 @@ fn v3_mark_used_for_program(a &flat.FlatAst, mut tc types.TypeChecker, scoped bo
 		markused_tc.verbose = verbose
 	}
 	// The declaration cache must outlive only results that are copied out of
-	// this pass's arena, which the scoped pass does below.
-	use_decl_cache := scoped && !isnil(decl_cache)
+	// this pass's arena, which the scoped pass does below. An unscoped cache
+	// lives in the arena that an unscoped pass leaves its results in.
+	use_decl_cache := !isnil(decl_cache) && (scoped || decl_cache.is_unscoped())
 	mut used_fns, uses_generics := if full_runtime && use_decl_cache {
 		markused.mark_used_with_generic_usage_full_runtime_cached(a, markused_tc, decl_cache)
 	} else if full_runtime {
