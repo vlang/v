@@ -2395,7 +2395,7 @@ fn main() {
 	tc.annotate_types()
 	mut g := cgen.FlatGen.new()
 	c_code := g.gen_with_used_options(a, used, tc, true)
-	assert c_code.contains('new_map(sizeof(string), sizeof(i64)')
+	assert c_code.contains('new_map_noscan_value(sizeof(string), sizeof(i64)')
 }
 
 fn test_optional_map_unwrap_does_not_construct_fallback_storage() {
