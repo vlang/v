@@ -21264,8 +21264,18 @@ fn (mut g FlatGen) panic_recovery_preamble() {
 	g.writeln(if bare { '\tv_bare_unwind_buf buf;' } else { '\tjmp_buf buf;' })
 	g.writeln('} v_unwind_frame;')
 	if !bare {
+		// On x64, MinGW's setjmp() records __builtin_frame_address(0) as the target
+		// of an SEH unwind, and its longjmp() unwinds to it with RtlUnwindEx(). That
+		// raised STATUS_BAD_STACK (0xc0000028) for GCC builds. The landing pads run
+		// the deferred blocks, so the jump needs no unwind, as with _longjmp() on
+		// other systems. The nonlocal goto builtins of GCC and Clang only restore the
+		// frame and stack pointers and jump: a function that calls __builtin_setjmp()
+		// saves all callee-saved registers, xmm6-xmm15 included, in its prologue.
+		g.writeln('#if defined(__MINGW32__) && defined(__x86_64__) && defined(__GNUC__) && !defined(__TINYC__)')
+		g.writeln('#define v_unwind_setjmp(buf) __builtin_setjmp((void**)(buf))')
+		g.writeln('#define v_unwind_longjmp(buf) __builtin_longjmp((void**)(buf), 1)')
 		// `_setjmp` does not save the signal mask, which takes a system call.
-		g.writeln('#if defined(_WIN32)')
+		g.writeln('#elif defined(_WIN32)')
 		g.writeln('#define v_unwind_setjmp(buf) setjmp(buf)')
 		g.writeln('#define v_unwind_longjmp(buf) longjmp(buf, 1)')
 		g.writeln('#else')
