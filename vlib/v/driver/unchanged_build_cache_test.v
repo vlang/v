@@ -748,7 +748,14 @@ fn test_pkgconfig_files_follow_requirements() {
 	os.write_file(os.join_path(root, 'receipttop.pc'), 'Name: receipttop\nDescription: top\nVersion: 1\nRequires: receiptbase\nLibs: -lreceipttop\n')!
 	os.setenv('PKG_CONFIG_PATH', root, true)
 	found := v3_pkgconfig_files(['receipttop'])
-	assert found.ok
+	if cmdexec.run('pkg-config', ['--print-requires', 'receipttop']).exit_code != 0 {
+		// Perl's PkgConfig, the `pkg-config` of Strawberry Perl on the Windows
+		// runners, has no --print-requires: the requirements of a package are not
+		// known then, and a build that asks for it is not reused.
+		assert !found.ok
+		return
+	}
+	assert found.ok, found.reason
 	assert os.join_path(root, 'receipttop.pc') in found.files
 	assert os.join_path(root, 'receiptbase.pc') in found.files
 	assert root in found.dirs
