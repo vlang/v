@@ -2985,6 +2985,15 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				if g.gen_autofree_discarded_owned_call(child_id, child) {
 					return
 				}
+				if g.vrace && child.kind == .postfix && child.op in [.inc, .dec]
+					&& child.children_count > 0 {
+					// `x++` is an expression, so a statement-position hook is emitted
+					// separately instead of wrapping it in a comma expression.
+					target_id := g.a.child(&child, 0)
+					if g.vrace_read_is_lvalue(g.a.nodes[int(target_id)]) {
+						g.gen_vrace_write(target_id)
+					}
+				}
 				g.gen_expr(child_id)
 				g.writeln(';')
 			}
@@ -10009,6 +10018,14 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 		if node.op == .assign {
 			g.track_ierror_stack_pointer_alias_assign(lhs, rhs_for_alias)
 			g.track_local_pointer_alias_assign(lhs, rhs_id)
+		}
+		vrace_assign_ops := [int(flat.Op.assign), int(flat.Op.plus_assign), int(flat.Op.minus_assign),
+			int(flat.Op.mul_assign), int(flat.Op.div_assign), int(flat.Op.mod_assign),
+			int(flat.Op.amp_assign), int(flat.Op.pipe_assign), int(flat.Op.xor_assign),
+			int(flat.Op.left_shift_assign), int(flat.Op.right_shift_assign),
+			int(flat.Op.right_shift_unsigned_assign), int(flat.Op.power_assign)]
+		if g.vrace && int(node.op) in vrace_assign_ops && !(lhs.kind == .ident && lhs.value == '_') {
+			g.gen_vrace_write(lhs_id)
 		}
 		if lhs.kind == .ident && lhs.value == '_' {
 			if !g.gen_race_blank_read(rhs_id) {

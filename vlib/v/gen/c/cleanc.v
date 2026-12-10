@@ -164,6 +164,7 @@ pub fn uses_manual_stdlib_c_headers(a &flat.FlatAst, tc &types.TypeChecker, pref
 	g.set_compile_defines(prefs.user_defines)
 	g.compiler_vroot = prefs.vroot
 	g.compile_values = prefs.compile_values
+	g.vrace = 'vrace' in g.compile_values
 	g.c99_mode = prefs.c99
 	g.c_flags = cache_directive_flags(a, prefs.vroot, prefs.target, prefs.compile_values)
 	g.c_flags << initial_c_flags
@@ -956,6 +957,7 @@ mut:
 	coverage_dir                   string
 	coverage_build_options         string
 	race                           bool
+	vrace                          bool
 	line_directives                bool
 	vlines                         bool
 	line_directive_paths           map[string]string
@@ -2359,6 +2361,7 @@ pub fn (mut g FlatGen) set_compile_defines(defines []string) {
 		}
 	}
 	g.compile_defines = names
+	g.vrace = 'vrace' in names
 }
 
 // comptime_definitions reports the build's custom defines in the generated C and
@@ -2541,6 +2544,7 @@ pub fn (mut g FlatGen) set_suppress_main(enabled bool) {
 pub fn (mut g FlatGen) set_compile_values(values map[string]string) {
 	g.compile_values = values.clone()
 	g.trace_calls = 'trace' in g.compile_values
+	g.vrace = 'vrace' in g.compile_values
 }
 
 // set_track_heap records whether user-provided heap tracking hooks are required.
@@ -14586,7 +14590,7 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 	if g.gen_current_mut_param_value_read(id, semantic_expected) {
 		return
 	}
-	if g.race {
+	if g.race || g.vrace {
 		if semantic_expected is types.String && semantic_actual is types.String
 			&& g.gen_race_string_read(id) {
 			return
@@ -21144,6 +21148,13 @@ fn (mut g FlatGen) preamble() {
 		// gen_race_blank_read reads fixed arrays through the ThreadSanitizer runtime.
 		g.writeln('void __tsan_read_range(void* addr, unsigned long size);')
 	}
+	if g.vrace {
+		// The V-native race runtime lives in builtin and is linked into every unit.
+		g.writeln('void vrace_read(void* addr);')
+		g.writeln('void vrace_write(void* addr);')
+		g.writeln('void vrace_readrange(void* addr, i64 len);')
+		g.writeln('void vrace_writerange(void* addr, i64 len);')
+	}
 	g.writeln('typedef i64 int_literal;')
 	g.writeln('typedef double float_literal;')
 	g.emit_int128_preamble()
@@ -21999,7 +22010,11 @@ fn (mut g FlatGen) target_libc_thread_type() {
 // thread owns its context from the start and frees it, and its result, once the spawned
 // call returns; its handle is closed right away, since nothing can join it.
 fn (mut g FlatGen) windows_detached_thread_runtime() {
-	g.writeln('static DWORD WINAPI __v_windows_detached_thread_start(void* raw_context) { __v_windows_thread_context context = *(__v_windows_thread_context*)raw_context; __v_thread_free(raw_context); void* result = context.start(context.arg); if (result) __v_thread_free(result); return 0; }')
+	thread_exit_hook := if g.vrace { ' vrace_thread_exit();' } else { '' }
+	if g.vrace {
+		g.writeln('void vrace_thread_exit();')
+	}
+	g.writeln('static DWORD WINAPI __v_windows_detached_thread_start(void* raw_context) { __v_windows_thread_context context = *(__v_windows_thread_context*)raw_context; __v_thread_free(raw_context); void* result = context.start(context.arg);${thread_exit_hook} if (result) __v_thread_free(result); return 0; }')
 	g.writeln('static __v_thread __v_thread_spawn_detached(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
 	g.writeln('\t__v_windows_thread_context* context = (__v_windows_thread_context*)__v_thread_alloc(sizeof(__v_windows_thread_context));')
 	g.writeln('\tcontext->start = start; context->arg = arg; context->result = NULL;')
@@ -22023,7 +22038,11 @@ fn (mut g FlatGen) windows_detached_thread_runtime() {
 // context and result once the spawned call returns.
 fn (mut g FlatGen) pthread_detached_thread_runtime() {
 	g.writeln('typedef struct { __v_thread_start_fn start; void* arg; } __v_detached_thread_context;')
-	g.writeln('static void* __v_detached_thread_start(void* raw_context) { __v_detached_thread_context context = *(__v_detached_thread_context*)raw_context; __v_thread_free(raw_context); void* result = context.start(context.arg); if (result) __v_thread_free(result); return NULL; }')
+	thread_exit_hook := if g.vrace { ' vrace_thread_exit();' } else { '' }
+	if g.vrace {
+		g.writeln('void vrace_thread_exit();')
+	}
+	g.writeln('static void* __v_detached_thread_start(void* raw_context) { __v_detached_thread_context context = *(__v_detached_thread_context*)raw_context; __v_thread_free(raw_context); void* result = context.start(context.arg);${thread_exit_hook} if (result) __v_thread_free(result); return NULL; }')
 	g.writeln('static __v_thread __v_thread_spawn_detached(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
 	g.writeln('\t__v_detached_thread_context* context = (__v_detached_thread_context*)__v_thread_alloc(sizeof(__v_detached_thread_context));')
 	g.writeln('\tcontext->start = start; context->arg = arg;')
@@ -22065,6 +22084,12 @@ fn (mut g FlatGen) target_libc_thread_runtime() {
 	g.thread_allocation_helpers()
 	g.writeln('static bool __v_thread_equal(__v_thread a, __v_thread b) { return pthread_equal(a.handle, b.handle) != 0; }')
 	g.writeln('typedef void* (*__v_thread_start_fn)(void*);')
+	if g.vrace {
+		// Joinable threads also leave their race-detector slot on exit.
+		g.writeln('void vrace_thread_exit();')
+		g.writeln('typedef struct { __v_thread_start_fn start; void* arg; } __v_join_thread_context;')
+		g.writeln('static void* __v_join_thread_start(void* raw) { __v_join_thread_context ctx = *(__v_join_thread_context*)raw; __v_thread_free(raw); void* result = ctx.start(ctx.arg); vrace_thread_exit(); return result; }')
+	}
 	g.writeln('static const size_t __v_thread_stack_size = V_THREAD_STACK_SIZE;')
 	g.writeln('static __v_thread __v_thread_spawn(__v_thread_start_fn start, void* arg, void (*cleanup)(void*)) {')
 	g.writeln('\t__v_thread result;')
@@ -22073,7 +22098,13 @@ fn (mut g FlatGen) target_libc_thread_runtime() {
 	g.writeln('\tif (rc != 0) { if (cleanup) cleanup(arg); fprintf(stderr, "V thread attribute initialization failed: %d\\n", rc); abort(); }')
 	g.writeln('\trc = pthread_attr_setstacksize(&attr, __v_thread_stack_size);')
 	g.writeln('\tif (rc != 0) { pthread_attr_destroy(&attr); if (cleanup) cleanup(arg); fprintf(stderr, "V thread stack size setup failed: %d\\n", rc); abort(); }')
-	g.writeln('\trc = pthread_create(&result.handle, &attr, (void*)start, arg);')
+	if g.vrace {
+		g.writeln('\t__v_join_thread_context* vcontext = (__v_join_thread_context*)__v_thread_alloc(sizeof(__v_join_thread_context));')
+		g.writeln('\tvcontext->start = start; vcontext->arg = arg;')
+		g.writeln('\trc = pthread_create(&result.handle, &attr, (void*)__v_join_thread_start, vcontext);')
+	} else {
+		g.writeln('\trc = pthread_create(&result.handle, &attr, (void*)start, arg);')
+	}
 	g.writeln('\tint attr_rc = pthread_attr_destroy(&attr);')
 	g.writeln('\tif (rc != 0) { if (cleanup) cleanup(arg); fprintf(stderr, "V thread creation failed: %d\\n", rc); abort(); }')
 	g.writeln('\tif (attr_rc != 0) { fprintf(stderr, "V thread attribute cleanup failed: %d\\n", attr_rc); abort(); }')

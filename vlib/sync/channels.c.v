@@ -174,6 +174,9 @@ pub fn (mut ch Channel) close(errs ...IError) {
 		racerelease(ch.race_addr())
 		racedisable()
 	}
+	$if vrace ? {
+		vrace_release(ch.race_addr())
+	}
 	C.atomic_store_u16(&ch.closed, 1)
 	mut nulladr := unsafe { nil }
 	for !C.atomic_compare_exchange_weak_ptr(voidptr(&ch.adr_written), voidptr(&nulladr), int(-1)) {
@@ -251,7 +254,7 @@ fn (ch &Channel) race_addr() voidptr {
 // race_sync_on synchronizes both ways with the other side of a transfer through `addr`: a
 // buffer slot (the k-th receive happens after the k-th send, and before the send k+cap
 // completes), or the object of an unbuffered handoff.
-@[if race ?]
+@[inline]
 fn race_sync_on(addr voidptr) {
 	$if race ? {
 		raceenable()
@@ -259,25 +262,35 @@ fn race_sync_on(addr voidptr) {
 		racerelease(addr)
 		racedisable()
 	}
+	$if vrace ? {
+		vrace_acquire(addr)
+		vrace_release(addr)
+	}
 }
 
 // race_release_on publishes the state of a thread that offers `addr` for a handoff.
-@[if race ?]
+@[inline]
 fn race_release_on(addr voidptr) {
 	$if race ? {
 		raceenable()
 		racerelease(addr)
 		racedisable()
 	}
+	$if vrace ? {
+		vrace_release(addr)
+	}
 }
 
 // race_acquire_on completes a handoff of `addr` that another thread performed.
-@[if race ?]
+@[inline]
 fn race_acquire_on(addr voidptr) {
 	$if race ? {
 		raceenable()
 		raceacquire(addr)
 		racedisable()
+	}
+	$if vrace ? {
+		vrace_acquire(addr)
 	}
 }
 
