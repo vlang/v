@@ -1,0 +1,49 @@
+// vtest vflags: -gc none -d track_heap -nocache
+import os
+
+#include "@VEXEROOT/vlib/os/testdata/rename_heap_tracking.h"
+
+fn C.rename_heap_watch(size u64)
+fn C.rename_heap_live_count() int
+
+fn test_mmap_free_releases_open_and_closed_wrappers() ! {
+	path := os.join_path(os.vtmp_dir(), 'mmap_wrapper_${os.getpid()}.bin')
+	defer { os.rm(path) or {} }
+	C.rename_heap_watch(u64(sizeof(os.Mmap)))
+	defer { C.rename_heap_watch(0) }
+	for _ in 0 .. 32 {
+		mut created := os.mmap_create(path, 4)!
+		assert C.rename_heap_live_count() == 1
+		assert created.len() == 4
+		// free closes an open mapping and releases its separately allocated wrapper.
+		unsafe { created.free() }
+		assert C.rename_heap_live_count() == 0
+
+		mut opened := os.mmap_open(path, .read_only)!
+		assert C.rename_heap_live_count() == 1
+		assert opened.len() == 4
+		opened.close()
+		opened.close()
+		assert opened.len() == 0
+		assert C.rename_heap_live_count() == 1
+		// Closing twice keeps the wrapper valid until its terminal release.
+		unsafe { opened.free() }
+		assert C.rename_heap_live_count() == 0
+	}
+}
+
+fn test_mmap_open_releases_posix_metadata() ! {
+	$if !windows {
+		path := os.join_path(os.vtmp_dir(), 'mmap_metadata_${os.getpid()}.bin')
+		os.write_file(path, 'descriptor size')!
+		defer { os.rm(path) or {} }
+		C.rename_heap_watch(u64(sizeof(C.stat)))
+		defer { C.rename_heap_watch(0) }
+		for _ in 0 .. 32 {
+			mut mapping := os.mmap_open(path, .read_only)!
+			assert mapping.len() == 15
+			unsafe { mapping.free() }
+			assert C.rename_heap_live_count() == 0
+		}
+	}
+}

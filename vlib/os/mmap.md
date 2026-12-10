@@ -11,3 +11,11 @@ The underlying file must not be truncated while a view is in use.
 `sync()` requests write-back of a read-write mapping; Windows also flushes the retained file handle.
 Read-only and closed mappings return an error from `sync()`.
 `close()` releases the mapping and invalidates all earlier views; repeated close calls are harmless.
+
+The length of an existing file is read from the descriptor or handle that is mapped.
+A separate path existence or size check is not needed before calling `mmap_open`.
+
+For manual memory management (for example, with `-gc none`), call
+`unsafe { mapping.free() }` once to close the mapping and release its heap-allocated
+wrapper. It also accepts a mapping that has already been closed. Do not use the wrapper
+or any previous byte view after `free()`; unlike `close()`, `free()` must not be repeated.

@@ -20,19 +20,11 @@ mut:
 }
 
 // mmap_open maps the whole file at path. Missing and empty files are errors
-// (use mmap_create for those).
+// (use mmap_create for those). The length is read from the opened file.
 pub fn mmap_open(path string, mode MmapMode) !&Mmap {
-	if !exists(path) {
-		return error('os.mmap_open: no such file `${path}`')
-	}
-	size := file_size(path)
-	if size == 0 {
-		return error('os.mmap_open: cannot map empty file `${path}`')
-	}
-	mmap_check_length(size)!
 	write := mode == .read_write
 	$if windows {
-		addr, mapping, file_handle := mmap_map_windows(path, size, write, false)!
+		addr, size, mapping, file_handle := mmap_map_windows(path, 0, write, false)!
 		return &Mmap{
 			data:        unsafe { addr.vbytes(int(size)) }
 			mode:        mode
@@ -40,7 +32,7 @@ pub fn mmap_open(path string, mode MmapMode) !&Mmap {
 			file_handle: file_handle
 		}
 	} $else {
-		addr := mmap_map_nix(path, size, write, false)!
+		addr, size := mmap_map_nix(path, 0, write, false)!
 		return &Mmap{
 			data: unsafe { addr.vbytes(int(size)) }
 			mode: mode
@@ -53,7 +45,7 @@ pub fn mmap_open(path string, mode MmapMode) !&Mmap {
 pub fn mmap_create(path string, len u64) !&Mmap {
 	mmap_check_length(len)!
 	$if windows {
-		addr, mapping, file_handle := mmap_map_windows(path, len, true, true)!
+		addr, _, mapping, file_handle := mmap_map_windows(path, len, true, true)!
 		return &Mmap{
 			data:        unsafe { addr.vbytes(int(len)) }
 			mode:        .read_write
@@ -61,7 +53,7 @@ pub fn mmap_create(path string, len u64) !&Mmap {
 			file_handle: file_handle
 		}
 	} $else {
-		addr := mmap_map_nix(path, len, true, true)!
+		addr, _ := mmap_map_nix(path, len, true, true)!
 		return &Mmap{
 			data: unsafe { addr.vbytes(int(len)) }
 			mode: .read_write
@@ -98,9 +90,20 @@ pub fn (mut m Mmap) close() {
 		return
 	}
 	mmap_unmap_platform(voidptr(m.data.data), u64(m.data.len), m.mapping, m.file_handle)
-	m.data = []
+	// The mapped bytes are not allocator-owned; reset the view without allocating.
+	m.data = unsafe { voidptr(0).vbytes(0) }
 	m.mapping = nil
 	m.file_handle = nil
+}
+
+// free closes the mapping and releases the Mmap wrapper.
+// Call it once when manually managing memory. Neither m nor any bytes() view
+// may be used afterwards, including for another close() or free().
+@[unsafe]
+pub fn (mut m Mmap) free() {
+	m.close()
+	// mmap_open and mmap_create allocate the wrapper independently of its view.
+	unsafe { free(m) }
 }
 
 // mmap_check_length rejects lengths that cannot be represented as V array lengths.
