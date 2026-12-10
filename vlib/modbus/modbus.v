@@ -158,3 +158,71 @@ fn registers_to_bytes(values []u16) []u8 {
 	}
 	return data
 }
+
+// validate_request_pdu checks the length of an outgoing PDU.
+fn validate_request_pdu(pdu []u8) ! {
+	if pdu.len == 0 || pdu.len > max_pdu_length {
+		return error('modbus: invalid PDU length ${pdu.len}')
+	}
+}
+
+// response_data validates a response PDU against its request and returns the
+// response data without its function code. Exception responses become errors.
+fn response_data(request []u8, response []u8) ![]u8 {
+	if response.len == 0 {
+		return err_short_frame
+	}
+	function := response[0]
+	if function & 0x80 != 0 {
+		code := if response.len > 1 { response[1] } else { u8(0) }
+		return error('modbus: exception ${int(code)} (${exception_name(code)}) for function ${int(function & 0x7f)}')
+	}
+	if function != request[0] {
+		return error('modbus: response function ${int(function)} does not match the request ${int(request[0])}')
+	}
+	return response[1..]
+}
+
+// build_read_pdu builds the request PDU shared by the read functions.
+fn build_read_pdu(function u8, address u16, count int) []u8 {
+	mut pdu := []u8{cap: 5}
+	pdu << function
+	pdu << u16_bytes(address)
+	pdu << u16_bytes(u16(count))
+	return pdu
+}
+
+// parse_bits_response extracts count bits from a read-bits response.
+fn parse_bits_response(data []u8, count int) ![]bool {
+	if data.len < 1 {
+		return err_short_frame
+	}
+	byte_count := int(data[0])
+	if data.len < 1 + byte_count {
+		return err_short_frame
+	}
+	return unpack_bits(data[1..1 + byte_count], count)
+}
+
+// parse_registers_response extracts register values from a read-registers
+// response.
+fn parse_registers_response(data []u8) ![]u16 {
+	if data.len < 1 {
+		return err_short_frame
+	}
+	byte_count := int(data[0])
+	if data.len < 1 + byte_count {
+		return err_short_frame
+	}
+	return registers_from_bytes(data[1..1 + byte_count])
+}
+
+// check_write_echo validates the address echoed by a write response.
+fn check_write_echo(data []u8, address u16) ! {
+	if data.len < 4 {
+		return err_short_frame
+	}
+	if registers_from_bytes(data[0..4])[0] != address {
+		return error('modbus: write echo has a different address')
+	}
+}
