@@ -10004,6 +10004,10 @@ example.v:5    |   > main.test
 --------------------------------------------------
 ```
 
+The locations identify the active V call sites. Calls that have returned are removed,
+and each thread keeps its own stack. Evaluating a nested call in an argument records
+that argument's call site without adding a second frame for the same caller.
+
 ## Trace
 
 Another feature of `v.debug` is the possibility to add hook functions

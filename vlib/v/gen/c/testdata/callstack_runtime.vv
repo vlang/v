@@ -1,0 +1,102 @@
+import v.debug
+
+fn show() {
+	debug.dump_callstack()
+}
+
+fn do_something() {
+	show()
+}
+
+fn leaf(value int) !int {
+	outer := debug.callstack(0) or { return error('missing main frame') }
+	inner := debug.callstack(1) or { return error('missing middle frame') }
+	assert outer.name == 'main.main'
+	assert inner.name == 'main.middle'
+	assert outer.file == 'main.v'
+	assert inner.file == 'main.v'
+	assert inner.line == 28
+	assert debug.callstack(2) == none
+	if value == 0 {
+		return error('expected error')
+	}
+	return value + 1
+}
+
+fn middle(value int) !int {
+	defer { assert debug.callstack(1) == none }
+	return leaf(value)
+}
+
+fn main() {
+	do_something()
+	assert debug.callstack(0) == none
+	assert middle(1)! == 2
+	value := middle(0) or { -1 }
+	assert value == -1
+	assert debug.callstack(0) == none
+	consume(probe())
+	consume(identity(probe()))
+	recurse(3)
+	assert debug.callstack(0) == none
+	ready := chan int{cap: 2}
+	proceed := chan bool{cap: 2}
+	a := spawn worker(ready, proceed)
+	b := spawn worker(ready, proceed)
+	_ := <-ready
+	_ := <-ready
+	assert debug.callstack(0) == none
+	proceed <- true
+	proceed <- true
+	a.wait()
+	b.wait()
+	assert debug.callstack(0) == none
+}
+
+fn probe() int {
+	frame := debug.callstack(0) or { panic('missing argument frame') }
+	assert frame.name == 'main.main'
+	assert debug.callstack(1) == none
+	return 1
+}
+
+fn identity(value int) int {
+	assert debug.callstack(1) == none
+	return value
+}
+
+fn consume(value int) {
+	assert value == 1
+	frame := debug.callstack(0) or { panic('missing outer call frame') }
+	assert frame.name == 'main.main'
+	assert frame.line in [38, 39]
+	assert debug.callstack(1) == none
+}
+
+fn recurse(depth int) {
+	if depth > 0 {
+		recurse(depth - 1)
+		return
+	}
+	for i in 0 .. 4 {
+		frame := debug.callstack(i) or { panic('missing recursive frame') }
+		assert frame.name == if i == 0 { 'main.main' } else { 'main.recurse' }
+	}
+	assert debug.callstack(4) == none
+}
+
+fn worker(ready chan int, proceed chan bool) {
+	worker_leaf(ready, proceed)
+	assert debug.callstack(0) == none
+}
+
+fn worker_leaf(ready chan int, proceed chan bool) {
+	frame := debug.callstack(0) or { panic('missing worker frame') }
+	assert frame.name == 'main.worker'
+	assert debug.callstack(1) == none
+	ready <- 1
+	_ := <-proceed
+	after := debug.callstack(0) or { panic('lost worker frame') }
+	assert after.name == frame.name
+	assert debug.callstack(1) == none
+}

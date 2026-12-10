@@ -8586,6 +8586,9 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	if g.gen_c_va_macro_call(node, target_name, resolved_target_name) {
 		return
 	}
+	if g.callstack && g.gen_callstack_call(id, node, fn_node, target_name, resolved_target_name) {
+		return
+	}
 	if trace_name := g.trace_call_name(fn_node, fn_name, target_name, resolved_target_name) {
 		if g.gen_traced_call(id, trace_name) {
 			return
