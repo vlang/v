@@ -17,6 +17,15 @@ pub fn (entry &OwnershipDropEntry) type_name_text() string {
 	return flat.source_type_name(entry.type_name)
 }
 
+// register_lifted_fn_ownership is a no-op when ownership checking is disabled.
+pub fn (mut tc TypeChecker) register_lifted_fn_ownership(_ flat.NodeId, _ string) {}
+
+// inherit_lifted_fn_ownership_from is a no-op when ownership checking is disabled.
+pub fn (mut tc TypeChecker) inherit_lifted_fn_ownership_from(_ &TypeChecker) {}
+
+// merge_lifted_fn_ownership_from is a no-op when ownership checking is disabled.
+pub fn (mut tc TypeChecker) merge_lifted_fn_ownership_from(_ &TypeChecker) {}
+
 // ownership_drop_entries_at_return returns no destructor entries when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_drop_entries_at_return(_ string, _ int) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}

@@ -6673,6 +6673,7 @@ fn (mut t Transformer) merge_worker_signatures(w &Transformer) {
 	// shared reference as mutable to publish the worker's new signatures into the
 	// uniquely-owned master checker.
 	mut master_tc := unsafe { &types.TypeChecker(voidptr(t.tc)) }
+	master_tc.merge_lifted_fn_ownership_from(w.tc)
 	master_tc.ensure_private_transform_signatures()
 	mut tc_signature_names := w.tc_signature_names_log.clone()
 	tc_signature_names << w.fn_ret_types_log

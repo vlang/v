@@ -5618,7 +5618,7 @@ fn (mut t Transformer) lift_fn_literal_for_fn_param(_id flat.NodeId, node flat.N
 		children_count: flat.child_count(children.len)
 		pos:            node.pos
 	})
-	return t.lift_fn_literal(fn_id, t.a.nodes[int(fn_id)])
+	return t.lift_fn_literal(_id, t.a.nodes[int(fn_id)])
 }
 
 fn (mut t Transformer) lambda_capture_ids(body_id flat.NodeId, params map[string]bool) []flat.NodeId {
@@ -14825,6 +14825,12 @@ fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.Nod
 	}
 	t.set_fn_ret_type(name, ret_type_source_id)
 	if !isnil(t.tc) {
+		ownership_name := if generated_module !in ['', 'main', 'builtin'] {
+			'${generated_module}.${name}'
+		} else {
+			name
+		}
+		t.tc.register_lifted_fn_ownership(_id, ownership_name)
 		t.tc.ensure_private_transform_signatures()
 		ret := t.tc.parse_type(ret_type_source_id)
 		t.tc.register_generated_fn_return_type(name, ret)
