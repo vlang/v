@@ -440,6 +440,7 @@ mut:
 	fixed_array_borrow_params       map[int][]bool
 	call_provenance_borrow_params   map[int][]bool
 	preserve_call_provenance        bool
+	fresh_array_return_fns          map[int]bool
 	borrow_param_mentions           &BorrowParamMentions = unsafe { nil }
 	used_fns                        map[string]bool
 	used_fns_parent                 &map[string]bool = unsafe { nil }
@@ -2231,6 +2232,7 @@ fn (mut t Transformer) release_finished_scratch() {
 			t.call_param_types_decl_index.free()
 			t.fixed_array_borrow_params.free()
 			t.call_provenance_borrow_params.free()
+			t.fresh_array_return_fns.free()
 		}
 	}
 }
@@ -3268,6 +3270,7 @@ fn (mut t Transformer) prepare() {
 	if !t.defer_fixed_array_borrow_prep {
 		t.prepare_fixed_array_borrow_params()
 	}
+	t.prepare_fresh_array_returns()
 }
 
 fn (mut t Transformer) rebuild_embedded_fields_index() {
@@ -6399,6 +6402,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		call_param_types_prepared:              t.call_param_types_prepared
 		fixed_array_borrow_params:              t.fixed_array_borrow_params
 		call_provenance_borrow_params:          t.call_provenance_borrow_params
+		fresh_array_return_fns:                 t.fresh_array_return_fns
 		comptime_reflected_params:              t.comptime_reflected_params
 		// Function-body lowering records operator helpers as used. Each parallel
 		// worker therefore needs private map storage; sharing this map races on
