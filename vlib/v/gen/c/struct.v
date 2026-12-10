@@ -4344,7 +4344,43 @@ fn (mut g FlatGen) generic_shared_field_info(type_name_id u32, field_name string
 	return none
 }
 
+// index_shared_field_names collects the names of all `shared` struct fields:
+// those of the registered declarations, which shared_field_info looks fields up
+// in, and those of the checker's index, which struct_field_is_shared reads.
+// Both are complete once collect_gen_info registered the declarations.
+fn (mut g FlatGen) index_shared_field_names() {
+	g.shared_field_names = map[string]bool{}
+	// A later declaration of a full name replaces its entry, while the short
+	// name keeps the first one: read both tables.
+	for _, info in g.struct_decl_infos {
+		for field_id in info.shared_fields {
+			g.shared_field_names[g.a.node(field_id).value] = true
+		}
+	}
+	for _, info in g.struct_decl_short_infos {
+		for field_id in info.shared_fields {
+			g.shared_field_names[g.a.node(field_id).value] = true
+		}
+	}
+	for _, fields in g.tc.struct_shared_fields {
+		for field_name, _ in fields {
+			g.shared_field_names[field_name] = true
+		}
+	}
+	g.shared_field_names_ready = true
+}
+
+// field_name_may_be_shared is false for a field name that no struct declares
+// `shared`: every shared-field lookup of it fails.
+@[inline]
+fn (g &FlatGen) field_name_may_be_shared(field_name string) bool {
+	return !g.shared_field_names_ready || field_name in g.shared_field_names
+}
+
 fn (mut g FlatGen) shared_field_info(type_name_id u32, field_name string) ?SharedFieldInfo {
+	if !g.field_name_may_be_shared(field_name) {
+		return none
+	}
 	type_name := flat.source_type_name(type_name_id)
 	if wrapper := g.shared_type_names[type_name] {
 		return g.shared_field_info(wrapper.inner, field_name)
@@ -4537,6 +4573,9 @@ fn (mut g FlatGen) gen_local_shared_value_selector(base_id flat.NodeId, field st
 }
 
 fn (mut g FlatGen) gen_shared_field_storage_selector(base_id flat.NodeId, base_type0 types.Type, field string, op flat.Op) bool {
+	if !g.field_name_may_be_shared(field) {
+		return false
+	}
 	mut base_type := types.unwrap_pointer(base_type0)
 	if base_type is types.Alias {
 		base_type = types.unwrap_pointer(base_type.base_type)
@@ -4578,6 +4617,10 @@ fn (mut g FlatGen) gen_shared_field_storage_selector(base_id flat.NodeId, base_t
 }
 
 fn (mut g FlatGen) gen_shared_field_value_selector(base_id flat.NodeId, base_type0 types.Type, field string, op flat.Op) bool {
+	// Both storage selector attempts below fail for such a field.
+	if !g.field_name_may_be_shared(field) {
+		return false
+	}
 	if g.gen_shared_field_storage_selector(base_id, base_type0, field, op) {
 		g.write('->val')
 		return true
