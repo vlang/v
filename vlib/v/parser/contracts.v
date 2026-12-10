@@ -4,8 +4,9 @@ import v.flat
 import v.scanner
 import v.token
 
-fn (p &Parser) is_fn_contract_keyword() bool {
-	return p.tok == .name && p.lit in ['requires', 'ensures']
+fn (mut p Parser) is_fn_contract_keyword() bool {
+	// These contextual words can also qualify a return type, such as ensures.Time.
+	return p.tok == .name && p.lit in ['requires', 'ensures'] && p.peek() != .dot
 }
 
 fn fn_contract_scalar_type(name string) bool {

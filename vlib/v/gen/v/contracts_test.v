@@ -55,3 +55,18 @@ fn test_formatter_preserves_function_contract_comments() {
 	assert contract_reparse_diagnostics(formatted) == 0
 	assert format_contract_source('contract_comments_again', formatted) == formatted
 }
+
+fn test_formatter_preserves_contract_words_in_qualified_return_types() {
+	for alias in ['requires', 'ensures'] {
+		source := 'import time as ${alias}
+fn identity(value ${alias}.Time) ${alias}.Time { return value }
+'
+		formatted := format_contract_source('qualified_${alias}', source)
+		assert formatted.contains('import time as ${alias}')
+		assert formatted.contains('fn identity(value ${alias}.Time) ${alias}.Time {')
+		assert !formatted.contains('\n\trequires\n')
+		assert !formatted.contains('\n\tensures\n')
+		assert contract_reparse_diagnostics(formatted) == 0
+		assert format_contract_source('qualified_${alias}_again', formatted) == formatted
+	}
+}

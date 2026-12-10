@@ -16,7 +16,11 @@ fn fastc_token_can_be_decl_name(tok token.Token) bool {
 // runtime checks. A newline after the signature must not turn one into a stub.
 fn fastc_signature_has_contract(scan scanner.Scanner, current token.Token) bool {
 	if current == .name {
-		return scan.lit in ['requires', 'ensures']
+		if scan.lit !in ['requires', 'ensures'] {
+			return false
+		}
+		mut lookahead := scan
+		return lookahead.scan() != .dot
 	}
 	if current != .semicolon {
 		return false
@@ -26,7 +30,7 @@ fn fastc_signature_has_contract(scan scanner.Scanner, current token.Token) bool 
 	for tok == .semicolon {
 		tok = lookahead.scan()
 	}
-	return tok == .name && lookahead.lit in ['requires', 'ensures']
+	return tok == .name && lookahead.lit in ['requires', 'ensures'] && lookahead.scan() != .dot
 }
 
 fn fastc_skip_attribute(mut scan scanner.Scanner) !token.Token {

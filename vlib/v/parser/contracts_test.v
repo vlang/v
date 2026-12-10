@@ -131,3 +131,22 @@ fn test_function_contracts_reject_unsupported_backends_but_preserve_for_tools() 
 		}
 	}
 }
+
+fn test_function_contract_words_remain_module_qualifiers_in_return_types() {
+	for alias in ['requires', 'ensures'] {
+		source := 'import time as ${alias}
+fn identity(value ${alias}.Time) ${alias}.Time { return value }
+'
+		for preserve in [false, true] {
+			mut prefs := pref.new_preferences()
+			prefs.preserve_fn_contracts = preserve
+			mut p := Parser.new(prefs)
+			a := p.parse_text('qualified_contract_word.v', source)
+			assert p.diagnostics.len == 0, '${source}: ${p.diagnostics}'
+			functions := a.nodes.filter(it.kind == .fn_decl)
+			assert functions.len == 1
+			assert functions[0].typ_text() == '${alias}.Time'
+			assert a.nodes.all(it.kind != .fn_contract && it.kind != .defer_result)
+		}
+	}
+}

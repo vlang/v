@@ -39,3 +39,39 @@ fn example() int {
 		map[string]bool{}, mut functions)!
 	assert functions.len == 2
 }
+
+fn test_fastc_generates_contract_words_in_qualified_return_types() {
+	for alias in ['requires', 'ensures'] {
+		mut prefs := pref.new_preferences()
+		prefs.building_v = true
+		main_source := 'module main
+import time as ${alias}
+fn identity(value ${alias}.Time) ${alias}.Time { return value }
+fn main() { _ = identity(${alias}.Time{}) }
+'
+		time_source := 'module time
+pub struct Time {
+	value int
+}
+'
+		c_source, _, _ := generate_source_files([
+			FastcSourceFile{
+				path:   'qualified_main.v'
+				source: main_source
+				header: fastc_scan_source_header(main_source, 'qualified_main.v', prefs) or {
+					panic(err)
+				}
+			},
+			FastcSourceFile{
+				path:   'qualified_time.v'
+				source: time_source
+				header: fastc_scan_source_header(time_source, 'qualified_time.v', prefs) or {
+					panic(err)
+				}
+			},
+		], map[string]string{}, prefs) or {
+			panic(err)
+		}
+		assert c_source.contains('time__Time'), c_source
+	}
+}
