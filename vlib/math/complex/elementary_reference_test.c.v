@@ -8,7 +8,10 @@ import strconv
 // OpenBSD's libm is not one either: its catanh(i) has real part 1e308 instead of 0, clog of
 // (5e-324, -5e-324) drops the ln(2)/2 of the modulus, and cacos drifts by 2.5e-12 at
 // (18.52374271232323, 0.0008002812269403137). OpenBSD checks only the oracles too.
-$if !tinyc && !msvc && !freestanding && !windows && !openbsd {
+// musl's cacosh is not one either: it returns +i*pi/2 for 0-0i, where Annex G's
+// conjugate symmetry requires -i*pi/2, and a negative real part at
+// (9.570666422903585, -11.015953345863654). musl checks only the oracles as well.
+$if !tinyc && !msvc && !freestanding && !windows && !openbsd && !musl ? {
 	#flag linux -lm
 	#include "@VMODROOT/vlib/math/complex/testdata/elementary_reference.h"
 
@@ -83,7 +86,7 @@ fn compare_reference(z Complex, operation int, power Complex, oracles map[string
 		rr = expected.re
 		ri = expected.im
 	} else {
-		$if !tinyc && !msvc && !freestanding && !windows && !openbsd {
+		$if !tinyc && !msvc && !freestanding && !windows && !openbsd && !musl ? {
 			C.v_complex_reference(operation, z.re, z.im, power.re, power.im, &rr, &ri)
 		} $else {
 			return
