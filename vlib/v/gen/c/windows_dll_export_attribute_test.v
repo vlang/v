@@ -65,8 +65,8 @@ pub fn dll_main(instance C.HINSTANCE, reason C.DWORD, reserved C.LPVOID) C.BOOL 
 }
 ') or { panic(err) }
 	output := os.join_path(root, 'custom.c')
-	result := cmdexec.run_in_merged_with_env(@VEXE, ['-os', 'windows', '-arch', 'amd64',
-		'-cc', 'tcc', '-shared', '-o', output, source], '', {
+	result := cmdexec.run_in_merged_with_env(@VEXE, ['-os', 'windows', '-arch', 'amd64', '-cc',
+		'tcc', '-shared', '-o', output, source], '', {
 		'VFLAGS': ''
 	})
 	assert result.exit_code == 0, result.output

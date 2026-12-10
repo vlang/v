@@ -971,13 +971,13 @@ mut:
 	// Worker snapshots inherit this immutable prefix from their parent generator.
 	str_lits_base_len int
 	global_types      map[string]types.Type
+	// Shared Windows images must release FLS callbacks before they are unloaded.
+	tinyc_windows_thread_local_slots []string
 	// Globals declared `volatile`. A kernel writes these where the hardware or
 	// the bootloader can see them, so the qualifier has to survive into the C.
 	global_volatile_names          map[string]bool
 	global_raw_type_texts          flat.TypeTextBindings
 	global_shared_storage_present  bool
-	// Shared Windows images must release FLS callbacks before they are unloaded.
-	tinyc_windows_thread_local_slots []string
 	enum_vals                      map[string]int
 	enum_value_exprs               map[string]string
 	enum_values_from_c             map[string]bool // C names of members valued from C (`a = C.FOO`); 0 in enum_vals
@@ -26327,6 +26327,7 @@ fn (mut g FlatGen) emit_thread_local_storage(cname string, ct string, dims strin
 }
 
 fn (mut g FlatGen) global_decls() {
+	g.tinyc_windows_thread_local_slots.clear()
 	old_module := g.tc.cur_module
 	old_file := g.tc.cur_file
 	for name, typ in g.global_types {
