@@ -12888,6 +12888,11 @@ fn (t &Transformer) escape_aggregate_address_sources(id flat.NodeId, amp_sources
 			return t.escape_aggregate_address_sources(t.a.child(node, 0), amp_sources, ptr_aliases)
 		}
 		.call {
+			if receiver := t.escape_builtin_array_clone_receiver(id, *node) {
+				// Cloning copies the array storage, not the address of its header.
+				// Pointer-bearing elements can still retain recorded payload aliases.
+				return t.escape_aggregate_address_sources(receiver, amp_sources, ptr_aliases)
+			}
 			if t.escape_call_is_allocation_helper(id, *node) {
 				// These allocation helpers copy from the address argument; the returned
 				// pointer cannot alias the source stack local.
@@ -13230,6 +13235,31 @@ fn escape_call_result_is_scalar(typ types.Type) bool {
 			return escape_type_is_scalar_value(typ)
 		}
 	}
+}
+
+fn (t &Transformer) escape_builtin_array_clone_receiver(id flat.NodeId, node flat.Node) ?flat.NodeId {
+	if isnil(t.tc) || node.children_count != 1 {
+		return none
+	}
+	callee := t.a.child_node(&node, 0)
+	if callee.kind != .selector || callee.value != 'clone' || callee.children_count != 1
+		|| !t.tc.resolved_call_is_builtin(id, 'array.clone') {
+		return none
+	}
+	receiver := t.a.child(callee, 0)
+	if types.unalias_type(types.unwrap_all_pointers(t.tc.resolve_type(receiver))) !is types.Array {
+		return none
+	}
+	// Named storage and its fields have recorded payload provenance. Explicit
+	// dereferences and other projections still need the conservative address path.
+	mut base := t.unwrap_parens(receiver)
+	for t.a.node(base).kind == .selector && t.a.node(base).children_count > 0 {
+		base = t.unwrap_parens(t.a.child(t.a.node(base), 0))
+	}
+	if t.a.node(base).kind != .ident {
+		return none
+	}
+	return receiver
 }
 
 fn (t &Transformer) escape_call_is_allocation_helper(id flat.NodeId, node flat.Node) bool {
