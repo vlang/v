@@ -1279,6 +1279,7 @@ mut:
 	generic_struct_context_ct_cache &TypeNameLookupCache          = unsafe { nil }
 	struct_cname_cache              &TypeNameLookupCache          = unsafe { nil }
 	unique_struct_ct_cache          &TypeNameLookupCache          = unsafe { nil }
+	generic_init_ct_cache           &TypeNameLookupCache          = unsafe { nil } // generic app spelling -> concrete struct C type (0: none)
 	alias_method_cache              &AliasMethodLookupCache       = unsafe { nil }
 	import_alias_cache              &ContextStringLookupCache     = unsafe { nil }
 	enum_selector_cache             &ContextSourceTypeLookupCache = unsafe { nil }
@@ -2156,6 +2157,7 @@ pub fn FlatGen.new() FlatGen {
 		generic_struct_context_ct_cache:    &TypeNameLookupCache{}
 		struct_cname_cache:                 &TypeNameLookupCache{}
 		unique_struct_ct_cache:             &TypeNameLookupCache{}
+		generic_init_ct_cache:              &TypeNameLookupCache{}
 		alias_method_cache:                 &AliasMethodLookupCache{}
 		import_alias_cache:                 &ContextStringLookupCache{}
 		enum_selector_cache:                &ContextSourceTypeLookupCache{}
@@ -4419,6 +4421,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.generic_struct_context_ct_cache = &TypeNameLookupCache{}
 	g.struct_cname_cache = &TypeNameLookupCache{}
 	g.unique_struct_ct_cache = &TypeNameLookupCache{}
+	g.generic_init_ct_cache = &TypeNameLookupCache{}
 	g.alias_method_cache = &AliasMethodLookupCache{}
 	g.import_alias_cache = &ContextStringLookupCache{}
 	// The import front caches memoize the previous program's import tables,
@@ -5807,6 +5810,7 @@ fn (g &FlatGen) new_collect_gen_info_view() FlatGen {
 	view.generic_struct_context_ct_cache = &TypeNameLookupCache{}
 	view.struct_cname_cache = &TypeNameLookupCache{}
 	view.unique_struct_ct_cache = &TypeNameLookupCache{}
+	view.generic_init_ct_cache = &TypeNameLookupCache{}
 	view.alias_method_cache = &AliasMethodLookupCache{}
 	view.import_alias_cache = &ContextStringLookupCache{}
 	view.enum_selector_cache = &ContextSourceTypeLookupCache{}
