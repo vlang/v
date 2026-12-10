@@ -54,12 +54,15 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 	// Source (child) position of the last field whose value hoists a value branch. A preceding
 	// field value is snapshotted before that field materializes its branch prelude, so struct
 	// fields evaluate in source order — a nested block/`if`/`match` tail otherwise runs its
-	// prelude before the struct initializer while earlier field values stay inline.
+	// prelude before the struct initializer while earlier field values stay inline. The temps
+	// that order a field's nested operands (`items: src(mut calls)[low(mut calls)..]`) are
+	// declared before the struct initializer too.
 	mut last_hoisting_field := -1
 	for i in 0 .. node.children_count {
 		child := t.a.nodes[int(t.a.child(&node, i))]
 		if child.kind == .field_init && child.children_count > 0
-			&& t.operand_hoists_value_branch(t.a.child(&child, 0)) {
+			&& (t.operand_hoists_value_branch(t.a.child(&child, 0))
+				|| t.operand_spills_ordered_operands(t.a.child(&child, 0))) {
 			last_hoisting_field = i
 		}
 	}
@@ -844,9 +847,38 @@ fn (mut t Transformer) specialize_struct_default_expr(struct_type_id u32, defaul
 	return clone_id
 }
 
-// nested_generic_defaults_need_lowering finds omitted value fields whose generic defaults
-// need specialization before the backend emits the enclosing struct's default value.
-fn (t &Transformer) nested_generic_defaults_need_lowering(type_name_id u32, mut visited map[u32]bool) bool {
+// struct_default_expr_needs_lowering finds array intrinsics that have no runtime
+// method body. Their clone/sort statements must be lowered before C generation.
+fn (t &Transformer) struct_default_expr_needs_lowering(id flat.NodeId) bool {
+	mut visited := map[u32]bool{}
+	return t.struct_default_expr_needs_lowering_with_seen(id, mut visited)
+}
+
+fn (t &Transformer) struct_default_expr_needs_lowering_with_seen(id flat.NodeId, mut visited map[u32]bool) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	node := t.a.nodes[int(id)]
+	if node.kind == .call && node.children_count > 0 {
+		callee := t.a.child_node(&node, 0)
+		if callee.kind == .selector && callee.value == 'sorted' {
+			return true
+		}
+	}
+	if node.kind == .struct_init && t.struct_defaults_need_lowering(t.node_type(id), mut visited) {
+		return true
+	}
+	for i in 0 .. node.children_count {
+		if t.struct_default_expr_needs_lowering_with_seen(t.a.child(&node, i), mut visited) {
+			return true
+		}
+	}
+	return false
+}
+
+// struct_defaults_need_lowering finds omitted value fields whose defaults need
+// specialization or intrinsic lowering before the backend emits their values.
+fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited map[u32]bool) bool {
 	shape := flat.source_type_shape(type_name_id)
 	if type_name_id == 0 || shape.has(.pointer) || shape.has(.option_type)
 		|| shape.has(.result_type) || shape.has(.map_type) || shape.has(.array_type)
@@ -861,7 +893,7 @@ fn (t &Transformer) nested_generic_defaults_need_lowering(type_name_id u32, mut 
 		return false
 	}
 	if t.is_fixed_array_type(normalized_source_id) {
-		return t.nested_generic_defaults_need_lowering(fixed_array_elem_type(normalized_source_id), mut visited)
+		return t.struct_defaults_need_lowering(fixed_array_elem_type(normalized_source_id), mut visited)
 	}
 	if normalized_source_id in visited {
 		return false
@@ -873,11 +905,14 @@ fn (t &Transformer) nested_generic_defaults_need_lowering(type_name_id u32, mut 
 	for field in info.fields {
 		if int(field.default_expr) >= 0 {
 			if syntax.generic_app_valid() && syntax.generic_app_args().len > 0 { return true }
+			if t.struct_default_expr_needs_lowering_with_seen(field.default_expr, mut visited) {
+				return true
+			}
 			continue
 		}
 		field_type_source_id := t.lookup_struct_field_type(normalized_source_id, field.name) or { field.typ }
 
-		if t.nested_generic_defaults_need_lowering(field_type_source_id, mut visited) {
+		if t.struct_defaults_need_lowering(field_type_source_id, mut visited) {
 			return true
 		}
 	}
@@ -905,16 +940,19 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 	mut missing_defaults := map[string]flat.NodeId{}
 	resolved_node_type_source_id := t.normalize_type_alias(node.source_value_id())
 	syntax := flat.source_type_syntax(resolved_node_type_source_id)
-	mut lower_generic_defaults := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
+	mut lower_defaults := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
 	for field in info.fields {
 		if field.name in provided { continue }
 		if int(field.default_expr) >= 0 {
 			missing_defaults[field.name] = field.default_expr
+			if t.struct_default_expr_needs_lowering(field.default_expr) {
+				lower_defaults = true
+			}
 			continue
 		}
 		field_type_source_id := t.lookup_struct_field_type(node.source_value_id(), field.name) or { field.typ }
 		mut visited := map[u32]bool{}
-		if t.nested_generic_defaults_need_lowering(field_type_source_id, mut visited) {
+		if t.struct_defaults_need_lowering(field_type_source_id, mut visited) {
 			normalized_field_type_source_id := t.normalize_type_alias(field_type_source_id)
 
 			missing_defaults[field.name] = if t.is_fixed_array_type(normalized_field_type_source_id) {
@@ -927,7 +965,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 					pos:          node.pos
 				})
 			}
-			lower_generic_defaults = true
+			lower_defaults = true
 		}
 	}
 	if missing_defaults.len == 0 {
@@ -961,7 +999,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 			}
 		}
 	}
-	if imported_decl && !has_missing_callable_default && !lower_generic_defaults {
+	if imported_decl && !has_missing_callable_default && !lower_defaults {
 		for stmt in prelude {
 			t.pending_stmts << stmt
 		}
@@ -995,7 +1033,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 		if source_file := t.a.source_files[default_node.pos.id] {
 			t.cur_file = source_file.name
 		}
-		if imported_decl && !lower_generic_defaults && default_node.kind !in [
+		if imported_decl && !lower_defaults && default_node.kind !in [
 			.fn_literal,
 			.lambda_expr,
 		] {

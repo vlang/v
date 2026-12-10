@@ -1,0 +1,21 @@
+module main
+
+import os
+
+const runtime_process_id = os.getpid()
+
+fn meta_answer() int {
+	return 6 * 7
+}
+
+const answer = $comptime(meta_answer())
+
+fn init() {
+	println('runtime init')
+}
+
+fn main() {
+	assert answer == 42
+	assert runtime_process_id == os.getpid()
+	println('runtime main')
+}

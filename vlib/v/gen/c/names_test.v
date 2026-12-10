@@ -49,7 +49,7 @@ fn test_program_specialization_preserves_generated_functions_without_generic_nam
 	assert g.is_program_specialization_fn_node_with_qfn(node, 0, 'Box__read', 'program.v')
 	a.specialized_fn_nodes.clear()
 	g.cache_program_files['program.v'] = true
-	for name in ['__v3_sum_eq_Box', '__v3_autostr_Box', '__v3_default_clone_Box'] {
+	for name in ['__v3_sum_eq_Box', '__v3_default_clone_Box'] {
 		generated := flat.Node{
 			kind:  .fn_decl
 			value: name
@@ -57,6 +57,13 @@ fn test_program_specialization_preserves_generated_functions_without_generic_nam
 		assert g.is_program_specialization_fn_node_with_qfn(generated, 1, name, 'program.v')
 		assert !g.is_program_specialization_fn_node_with_qfn(generated, 1, name, 'library.v')
 	}
+	// The program unit defines every auto-str helper, see cache_program_module_test.v.
+	auto_str := flat.Node{
+		kind:  .fn_decl
+		value: '__v3_autostr_Box'
+	}
+	assert g.is_program_specialization_fn_node_with_qfn(auto_str, 1, auto_str.value, 'program.v')
+	assert g.is_program_specialization_fn_node_with_qfn(auto_str, 1, auto_str.value, 'library.v')
 	tc.specialized_generic_fns['Box__read'] = true
 	assert g.is_program_specialization_fn_node_with_qfn(node, 0, 'Box__read', 'program.v')
 }

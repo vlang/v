@@ -710,6 +710,16 @@ fn test_skills_lists_the_catalog_and_the_install_state() {
 	assert answer.contains('"in_global"'), answer
 }
 
+fn test_bundled_skills_are_published_as_resources() {
+	// register_resources registers every bundled skill through the Skills
+	// extension; a collision, a bad SKILL.md frontmatter or an unreadable file
+	// would fail here. The mcp module's own tests cover the served wire shape.
+	ws := probe_workspace()
+	mut server := mcp.new_server(server_config(ws))
+	register_resources(mut server, ws) or { panic(err) }
+	assert skills.catalog(ws.vroot).len > 0
+}
+
 fn test_eval_runs_a_snippet() {
 	answer := call_tool('v_eval', '{"code":"println(6 * 7)"}')
 	assert answer.contains('"ok":\ttrue') || answer.contains('"ok": true'), answer

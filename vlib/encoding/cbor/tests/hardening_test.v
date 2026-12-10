@@ -5,13 +5,8 @@
 module main
 
 import encoding.cbor
-import encoding.hex
 import io
 import time
-
-fn b(s string) []u8 {
-	return hex.decode(s) or { panic('invalid hex: ${s}') }
-}
 
 // ---------------------------------------------------------------------
 // Decode bounds: a length argument can be up to u64::max on the wire,
@@ -21,15 +16,24 @@ fn b(s string) []u8 {
 // must clamp before any int(...) cast.
 // ---------------------------------------------------------------------
 
+const max_text_length_data = [u8(0x7b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const max_bytes_length_data = [u8(0x5b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const i32_overflow_text_length_data = [u8(0x7a), 0x80, 0x00, 0x00, 0x00]!
+
+// The decoder only reads these views of static byte arrays.
+const max_text_length_header = unsafe { (&max_text_length_data[0]).vbytes(max_text_length_data.len) }
+const max_bytes_length_header = unsafe { (&max_bytes_length_data[0]).vbytes(max_bytes_length_data.len) }
+const i32_overflow_text_length_header = unsafe { (&i32_overflow_text_length_data[0]).vbytes(i32_overflow_text_length_data.len) }
+
 fn test_unpack_text_rejects_u64_max_length() {
-	mut u := cbor.new_unpacker(b('7bffffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_text_length_header, cbor.DecodeOpts{})
 	if _ := u.unpack_text() {
 		assert false, 'u64::max text length must not panic the decoder'
 	}
 }
 
 fn test_unpack_bytes_rejects_u64_max_length() {
-	mut u := cbor.new_unpacker(b('5bffffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_bytes_length_header, cbor.DecodeOpts{})
 	if _ := u.unpack_bytes() {
 		assert false, 'u64::max bytes length must not panic the decoder'
 	}
@@ -37,29 +41,35 @@ fn test_unpack_bytes_rejects_u64_max_length() {
 
 fn test_unpack_text_rejects_i32_overflow_length() {
 	// 7a 80000000 = text(2^31) — exactly the i32 wrap point.
-	mut u := cbor.new_unpacker(b('7a80000000'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(i32_overflow_text_length_header, cbor.DecodeOpts{})
 	if _ := u.unpack_text() {
 		assert false, 'expected EOF rejection at 2^31 boundary'
 	}
 }
 
 fn test_skip_value_rejects_oversized_text_length() {
-	mut u := cbor.new_unpacker(b('7bffffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_text_length_header, cbor.DecodeOpts{})
 	if _ := u.skip_value() {
 		assert false, 'skip_value must reject u64::max text length'
 	}
 }
 
 fn test_skip_value_rejects_oversized_bytes_length() {
-	mut u := cbor.new_unpacker(b('5bffffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_bytes_length_header, cbor.DecodeOpts{})
 	if _ := u.skip_value() {
 		assert false, 'skip_value must reject u64::max bytes length'
 	}
 }
 
+const oversized_indef_chunk_data = [u8(0x7f), 0x7b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff]!
+
+// The decoder only reads from this view of the static byte array.
+const oversized_indef_chunk_wire = unsafe { (&oversized_indef_chunk_data[0]).vbytes(oversized_indef_chunk_data.len) }
+
 fn test_skip_value_rejects_oversized_indef_chunk() {
 	// 7f 7b ff..ff: indef text whose first chunk claims u64::max bytes.
-	mut u := cbor.new_unpacker(b('7f7bffffffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(oversized_indef_chunk_wire, cbor.DecodeOpts{})
 	if _ := u.skip_value() {
 		assert false, 'skip_value must reject u64::max chunk length'
 	}
@@ -72,15 +82,26 @@ fn test_skip_value_rejects_oversized_indef_chunk() {
 // triggering a `negative .cap` panic or attempting a multi-GB malloc.
 // ---------------------------------------------------------------------
 
+const max_array_size_data = [u8(0x9b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const max_map_size_data = [u8(0xbb), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const truncated_array_data = [u8(0x9a), 0x00, 0xff, 0xff, 0xff]!
+const truncated_map_data = [u8(0xba), 0x00, 0xff, 0xff, 0xff]!
+
+// The decoder only reads these views of static byte arrays.
+const max_array_size_wire = unsafe { (&max_array_size_data[0]).vbytes(max_array_size_data.len) }
+const max_map_size_wire = unsafe { (&max_map_size_data[0]).vbytes(max_map_size_data.len) }
+const truncated_array_wire = unsafe { (&truncated_array_data[0]).vbytes(truncated_array_data.len) }
+const truncated_map_wire = unsafe { (&truncated_map_data[0]).vbytes(truncated_map_data.len) }
+
 fn test_value_decode_rejects_array_header_at_i64_max() {
-	mut u := cbor.new_unpacker(b('9b7fffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_array_size_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject implausible array length'
 	}
 }
 
 fn test_value_decode_rejects_map_header_at_i64_max() {
-	mut u := cbor.new_unpacker(b('bb7fffffffffffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_map_size_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject implausible map length'
 	}
@@ -88,14 +109,14 @@ fn test_value_decode_rejects_map_header_at_i64_max() {
 
 fn test_value_decode_rejects_array_longer_than_buffer() {
 	// 9a 00ffffff = array of ~16M items in a 5-byte payload.
-	mut u := cbor.new_unpacker(b('9a00ffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(truncated_array_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject array longer than buffer'
 	}
 }
 
 fn test_value_decode_rejects_map_longer_than_buffer() {
-	mut u := cbor.new_unpacker(b('ba00ffffff'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(truncated_map_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject map longer than buffer'
 	}
@@ -108,17 +129,22 @@ fn test_value_decode_rejects_map_longer_than_buffer() {
 // consumers.
 // ---------------------------------------------------------------------
 
+const escaped_simple_below_32_data = [u8(0xf8), 0x1f]!
+
+// Both decoder paths only read from the static fixture.
+const escaped_simple_below_32 = unsafe { (&escaped_simple_below_32_data[0]).vbytes(escaped_simple_below_32_data.len) }
+
 fn test_skip_value_rejects_simple_below_32() {
 	// f8 1f = simple(1-byte form, value 31). RFC 8949 §3.3: values < 32
 	// must use the inline form (info 0..23).
-	mut u := cbor.new_unpacker(b('f81f'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(escaped_simple_below_32, cbor.DecodeOpts{})
 	if _ := u.skip_value() {
 		assert false, 'skip_value must reject simple < 32 in 1-byte form'
 	}
 }
 
 fn test_unpack_raw_rejects_simple_below_32() {
-	mut u := cbor.new_unpacker(b('f81f'), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(escaped_simple_below_32, cbor.DecodeOpts{})
 	if _ := u.unpack_raw() {
 		assert false, 'unpack_raw must reject simple < 32 in 1-byte form'
 	}
@@ -130,9 +156,21 @@ fn test_unpack_raw_rejects_simple_below_32() {
 // "should be unique"; deny_duplicate_keys turns that into a hard error.
 // ---------------------------------------------------------------------
 
+const duplicate_uint_keys_data = [u8(0xa2), 0x01, 0x01, 0x01, 0x02]!
+const indefinite_duplicate_uint_keys_data = [u8(0xbf), 0x01, 0x01, 0x01, 0x02, 0xff]!
+const duplicate_nan_keys_data = [u8(0xbf), 0xf9, 0x7e, 0x00, 0x01, 0xf9, 0x7e, 0x00, 0x02, 0xff]!
+const mixed_float_width_keys_data = [u8(0xbf), 0xf9, 0x3c, 0x00, 0x01, 0xfa, 0x3f, 0x80, 0x00,
+	0x00, 0x02, 0xff]!
+
+// The decoder only reads these views of static byte arrays.
+const duplicate_uint_keys = unsafe { (&duplicate_uint_keys_data[0]).vbytes(duplicate_uint_keys_data.len) }
+const indefinite_duplicate_uint_keys_wire = unsafe { (&indefinite_duplicate_uint_keys_data[0]).vbytes(indefinite_duplicate_uint_keys_data.len) }
+const duplicate_nan_keys_wire = unsafe { (&duplicate_nan_keys_data[0]).vbytes(duplicate_nan_keys_data.len) }
+const mixed_float_width_keys_wire = unsafe { (&mixed_float_width_keys_data[0]).vbytes(mixed_float_width_keys_data.len) }
+
 fn test_value_decode_rejects_duplicate_keys_when_opted_in() {
 	// a2 01 01 01 02 = {1: 1, 1: 2} — duplicate uint key 1.
-	bytes := b('a201010102')
+	bytes := duplicate_uint_keys
 	if _ := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
 		assert false, 'expected duplicate-key rejection on Value path'
 	}
@@ -140,8 +178,7 @@ fn test_value_decode_rejects_duplicate_keys_when_opted_in() {
 
 fn test_value_decode_rejects_indef_map_duplicate_keys_when_opted_in() {
 	// bf 01 01 01 02 ff = indef map with key 1 twice.
-	bytes := b('bf01010102ff')
-	if _ := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
+	if _ := cbor.decode[cbor.Value](indefinite_duplicate_uint_keys_wire, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
 		assert false, 'expected duplicate-key rejection on indef Value map'
 	}
 }
@@ -149,7 +186,7 @@ fn test_value_decode_rejects_indef_map_duplicate_keys_when_opted_in() {
 fn test_value_decode_tolerates_duplicates_by_default() {
 	// Default mode is permissive (matches Go encoding/cbor and QCBOR);
 	// the option is opt-in.
-	bytes := b('a201010102')
+	bytes := duplicate_uint_keys
 	v := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{}) or {
 		assert false, 'default mode must accept duplicates: ${err}'
 		return
@@ -161,8 +198,7 @@ fn test_value_decode_detects_nan_keys_as_duplicate() {
 	// bf f9 7e00 01 f9 7e00 02 ff = {NaN: 1, NaN: 2}, both half qNaN.
 	// IEEE 754 says NaN != NaN, but RFC §5.6 dedup is over the encoded
 	// bytes — two identical NaN encodings ARE equal.
-	bytes := b('bff97e0001f97e0002ff')
-	if _ := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
+	if _ := cbor.decode[cbor.Value](duplicate_nan_keys_wire, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
 		assert false, 'two NaN keys must be detected as duplicates'
 	}
 }
@@ -171,8 +207,7 @@ fn test_value_decode_keeps_distinct_float_widths_separate() {
 	// Same numeric value, different wire widths → distinct data items
 	// per RFC §5.6 (encoded form match).
 	// bf f9 3c00 01 fa 3f800000 02 ff = {f16(1.0): 1, f32(1.0): 2}
-	bytes := b('bff93c0001fa3f80000002ff')
-	v := cbor.decode[cbor.Value](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true })!
+	v := cbor.decode[cbor.Value](mixed_float_width_keys_wire, cbor.DecodeOpts{ deny_duplicate_keys: true })!
 	assert v is cbor.Map
 	if v is cbor.Map {
 		assert v.pairs.len == 2
@@ -186,7 +221,7 @@ fn test_value_decode_keeps_distinct_float_widths_separate() {
 // ---------------------------------------------------------------------
 
 fn test_pack_text_indef_rejects_self_nesting() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_text_indef()!
 	if _ := p.pack_text_indef() {
 		assert false, 'nested indef text must be rejected'
@@ -194,7 +229,7 @@ fn test_pack_text_indef_rejects_self_nesting() {
 }
 
 fn test_pack_bytes_indef_rejects_self_nesting() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_bytes_indef()!
 	if _ := p.pack_bytes_indef() {
 		assert false, 'nested indef bytes must be rejected'
@@ -202,7 +237,7 @@ fn test_pack_bytes_indef_rejects_self_nesting() {
 }
 
 fn test_pack_array_indef_rejected_inside_indef_text() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_text_indef()!
 	if _ := p.pack_array_indef() {
 		assert false, 'pack_array_indef inside pack_text_indef must be rejected'
@@ -210,7 +245,7 @@ fn test_pack_array_indef_rejected_inside_indef_text() {
 }
 
 fn test_pack_map_indef_rejected_inside_indef_text() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_text_indef()!
 	if _ := p.pack_map_indef() {
 		assert false, 'pack_map_indef inside pack_text_indef must be rejected'
@@ -218,7 +253,7 @@ fn test_pack_map_indef_rejected_inside_indef_text() {
 }
 
 fn test_pack_array_indef_rejected_inside_indef_bytes() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_bytes_indef()!
 	if _ := p.pack_array_indef() {
 		assert false, 'pack_array_indef inside pack_bytes_indef must be rejected'
@@ -228,7 +263,7 @@ fn test_pack_array_indef_rejected_inside_indef_bytes() {
 fn test_pack_text_indef_rejected_inside_indef_bytes() {
 	// A text-indef chunk inside a bytes-indef would carry the wrong
 	// major type and break decode.
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	p.pack_bytes_indef()!
 	if _ := p.pack_text_indef() {
 		assert false, 'pack_text_indef inside pack_bytes_indef must be rejected'
@@ -236,32 +271,37 @@ fn test_pack_text_indef_rejected_inside_indef_bytes() {
 }
 
 fn test_pack_break_rejects_no_open_indef() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
 	if _ := p.pack_break() {
 		assert false, 'break with no open indef context must be rejected'
 	}
 }
 
+const nested_indef_array_data = [u8(0x9f), 0x9f, 0xff, 0xff]!
+
+// The tests only read this view of the static byte array.
+const nested_indef_array_wire = unsafe { (&nested_indef_array_data[0]).vbytes(nested_indef_array_data.len) }
+
 fn test_indef_array_inside_indef_array_allowed() {
 	// Indef containers may freely nest; only indef text/bytes restrict
 	// what their chunks may be (RFC 8949 §3.2.2 vs §3.2.3).
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: nested_indef_array_wire.len })
 	p.pack_array_indef()!
 	p.pack_array_indef()!
 	p.pack_break()!
 	p.pack_break()!
-	assert p.bytes() == [u8(0x9f), 0x9f, 0xff, 0xff]
+	assert p.bytes() == nested_indef_array_wire
 }
 
 fn test_indef_text_round_trip() {
 	// Sanity: a well-formed indef text (definite-length text chunks
 	// followed by a break) round-trips through the decoder.
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 9 })
 	p.pack_text_indef()!
 	p.pack_text('hel')
 	p.pack_text('lo')
 	p.pack_break()!
-	mut u := cbor.new_unpacker(p.bytes().clone(), cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(p.bytes(), cbor.DecodeOpts{})
 	s := u.unpack_text()!
 	assert s == 'hello'
 }
@@ -272,22 +312,24 @@ fn test_indef_text_round_trip() {
 // Simple value in the reserved 24..31 range.
 // ---------------------------------------------------------------------
 
+const empty_content_tag = cbor.Value(cbor.Tag{
+	number:      42
+	content_box: []
+})
+
 fn test_pack_value_rejects_tag_with_empty_content() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
-	t := cbor.Tag{
-		number:      42
-		content_box: []
-	}
-	if _ := p.pack_value(t) {
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
+	if _ := p.pack_value(empty_content_tag) {
 		assert false, 'pack_value must reject Tag with empty content_box'
 	}
 }
 
+const roundtrip_tag_value = cbor.new_tag(99, cbor.new_uint(7))
+
 fn test_new_tag_round_trips() {
-	v := cbor.new_tag(99, cbor.new_uint(7))
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
-	p.pack_value(v)!
-	mut u := cbor.new_unpacker(p.bytes().clone(), cbor.DecodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 3 })
+	p.pack_value(roundtrip_tag_value)!
+	mut u := cbor.new_unpacker(p.bytes(), cbor.DecodeOpts{})
 	back := u.unpack_value()!
 	assert back is cbor.Tag
 	if back is cbor.Tag {
@@ -297,30 +339,36 @@ fn test_new_tag_round_trips() {
 	}
 }
 
+const empty_raw_message = cbor.RawMessage{ data: [] }
+
 fn test_pack_raw_rejects_empty_message() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
-	if _ := p.pack_raw(cbor.RawMessage{ data: [] }) {
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
+	if _ := p.pack_raw(empty_raw_message) {
 		assert false, 'pack_raw must reject empty RawMessage'
 	}
 }
+
+const reserved_simple_value = cbor.Value(cbor.Simple{ value: 25 })
 
 fn test_pack_value_rejects_reserved_simple() {
 	// Simple values 24..31 are reserved per RFC 8949 §3.3; pack_simple
 	// already rejects them, and pack_value must propagate rather than
 	// emit zero bytes.
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
-	if _ := p.pack_value(cbor.Simple{ value: 25 }) {
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 1 })
+	if _ := p.pack_value(reserved_simple_value) {
 		assert false, 'reserved Simple must surface the pack_simple error'
 	}
 }
+
+const assigned_simple_values = [u8(20), 21, 22, 23]
 
 fn test_pack_simple_rejects_assigned_range() {
 	// RFC 8949 §3.3 assigns 20..23 to false/true/null/undefined.
 	// Encoding through pack_simple would silently produce wire-equivalent
 	// bytes that decode back as Bool/Null/Undefined — surprising the
 	// caller. The dedicated typed packers must be used instead.
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
-	for v in [u8(20), 21, 22, 23] {
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 6 })
+	for v in assigned_simple_values {
 		if _ := p.pack_simple(v) {
 			assert false, 'pack_simple(${v}) must be rejected'
 		}
@@ -332,36 +380,47 @@ fn test_pack_simple_rejects_assigned_range() {
 	p.pack_simple(255)!
 }
 
+const negative_i64_underflow_data = [u8(0x3b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]! // negative magnitude=2^63
+const min_i64_data = [u8(0x3b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const max_i64_data = [u8(0x1b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const uint_above_i64_data = [u8(0x1b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]!
+
+// The decoder only reads these views of static byte arrays.
+const negative_i64_underflow_wire = unsafe { (&negative_i64_underflow_data[0]).vbytes(negative_i64_underflow_data.len) }
+const min_i64_wire = unsafe { (&min_i64_data[0]).vbytes(min_i64_data.len) }
+const max_i64_wire = unsafe { (&max_i64_data[0]).vbytes(max_i64_data.len) }
+const uint_above_i64_wire = unsafe { (&uint_above_i64_data[0]).vbytes(uint_above_i64_data.len) }
+
 fn test_value_as_int_boundary() {
 	// CBOR negative ints encode `-1 - magnitude`, so magnitude exactly
 	// 2^63 maps to -2^63 - 1 — outside i64 range. Must return none, not
 	// silently saturate to i64::min (which represents -2^63).
-	bytes_overflow := b('3b8000000000000000') // negative magnitude=2^63
-	v_over := cbor.decode[cbor.Value](bytes_overflow, cbor.DecodeOpts{})!
+	v_over := cbor.decode[cbor.Value](negative_i64_underflow_wire, cbor.DecodeOpts{})!
 	assert v_over.as_int() == none, 'as_int must reject -2^63 - 1'
 
 	// Just below the boundary: magnitude=2^63 - 1, value=i64::min, must fit.
-	bytes_min := b('3b7fffffffffffffff')
-	v_min := cbor.decode[cbor.Value](bytes_min, cbor.DecodeOpts{})!
+	v_min := cbor.decode[cbor.Value](min_i64_wire, cbor.DecodeOpts{})!
 	assert v_min.as_int()? == i64(-9223372036854775807 - 1)
 
 	// Positive boundary: magnitude=i64::max fits, magnitude=i64::max+1 doesn't.
-	bytes_pmax := b('1b7fffffffffffffff')
-	v_pmax := cbor.decode[cbor.Value](bytes_pmax, cbor.DecodeOpts{})!
+	v_pmax := cbor.decode[cbor.Value](max_i64_wire, cbor.DecodeOpts{})!
 	assert v_pmax.as_int()? == i64(9223372036854775807)
 
-	bytes_pover := b('1b8000000000000000')
-	v_pover := cbor.decode[cbor.Value](bytes_pover, cbor.DecodeOpts{})!
+	v_pover := cbor.decode[cbor.Value](uint_above_i64_wire, cbor.DecodeOpts{})!
 	assert v_pover.as_int() == none, 'as_int must reject magnitudes > i64::max'
 	// as_uint still gives the full unsigned range.
 	assert v_pover.as_uint()? == u64(9223372036854775808)
 }
 
+const duplicate_struct_field_data = [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x61, 0x02]!
+
+// The decoder only reads from the static fixture.
+const duplicate_struct_field_wire = unsafe { (&duplicate_struct_field_data[0]).vbytes(duplicate_struct_field_data.len) }
+
 fn test_struct_decode_rejects_duplicate_keys() {
 	// Struct path: deny_duplicate_keys must fire on a repeated field
 	// name, not silently let the second value overwrite the first.
-	bytes := b('a26161016161 02'.replace(' ', ''))
-	if _ := cbor.decode[Foo](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
+	if _ := cbor.decode[Foo](duplicate_struct_field_wire, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
 		assert false, 'struct decode must reject duplicate keys when opted in'
 	}
 }
@@ -377,25 +436,23 @@ struct Foo {
 // fits, so re-encoding a Value tree in canonical mode is byte-stable.
 // ---------------------------------------------------------------------
 
+const canonical_half_one_data = [u8(0xf9), 0x3c, 0x00]!
+
+// The tests only read this view of the static byte array.
+const canonical_half_one_wire = unsafe { (&canonical_half_one_data[0]).vbytes(canonical_half_one_data.len) }
+const double_width_float = cbor.Value(cbor.FloatNum{ value: 1.0, bits: .double })
+
 fn test_canonical_overrides_float_bits_hint() {
-	v := cbor.FloatNum{
-		value: 1.0
-		bits:  .double
-	}
-	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true })
-	p.pack_value(v)!
-	assert p.bytes() == [u8(0xf9), 0x3c, 0x00], 'got ${p.bytes().hex()}'
+	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true, initial_cap: canonical_half_one_wire.len })
+	p.pack_value(double_width_float)!
+	assert p.bytes() == canonical_half_one_wire, 'got ${p.bytes().hex()}'
 }
 
 fn test_non_canonical_preserves_float_bits_hint() {
 	// Without canonical mode the hint dictates the wire width, so the
 	// encoder honours `.double` even when the value fits a half.
-	v := cbor.FloatNum{
-		value: 1.0
-		bits:  .double
-	}
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
-	p.pack_value(v)!
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 9 })
+	p.pack_value(double_width_float)!
 	assert p.bytes()[0] == 0xfb, 'non-canonical must respect .double hint'
 }
 
@@ -423,7 +480,7 @@ fn test_time_whole_seconds_use_int_tag() {
 	// Whole-second values stay on the integer encoding (smaller wire,
 	// canonical form).
 	t := time.unix(1_700_000_000)
-	bytes := cbor.encode[time.Time](t, cbor.EncodeOpts{})!
+	bytes := cbor.encode[time.Time](t, cbor.EncodeOpts{ initial_cap: 6 })!
 	mut u := cbor.new_unpacker(bytes, cbor.DecodeOpts{})
 	v := u.unpack_value()!
 	assert v is cbor.Tag
@@ -433,19 +490,26 @@ fn test_time_whole_seconds_use_int_tag() {
 	}
 }
 
+const epoch_nan_data = [u8(0xc1), 0xfb, 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]!
+const epoch_inf_data = [u8(0xc1), 0xfb, 0x7f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]! // +Inf
+const epoch_overflow_data = [u8(0xc1), 0xfb, 0x46, 0x29, 0x3e, 0x59, 0x39, 0xa0, 0x8c, 0xea]!
+
+// The decoder only reads these views of static byte arrays.
+const epoch_nan_wire = unsafe { (&epoch_nan_data[0]).vbytes(epoch_nan_data.len) }
+const epoch_inf_wire = unsafe { (&epoch_inf_data[0]).vbytes(epoch_inf_data.len) }
+const epoch_overflow_wire = unsafe { (&epoch_overflow_data[0]).vbytes(epoch_overflow_data.len) }
+
 fn test_time_decode_rejects_nan_in_tag1_float() {
 	// c1 fb 7ff8000000000001 = tag 1 + qNaN. Casting NaN to i64 is
 	// undefined per C ABI (V's underlying), and NaN as a timestamp is
 	// nonsense — must reject rather than silently decode to epoch 0.
-	bytes := b('c1fb7ff8000000000001')
-	if _ := cbor.decode[time.Time](bytes, cbor.DecodeOpts{}) {
+	if _ := cbor.decode[time.Time](epoch_nan_wire, cbor.DecodeOpts{}) {
 		assert false, 'tag 1 NaN must be rejected'
 	}
 }
 
 fn test_time_decode_rejects_inf_in_tag1_float() {
-	bytes := b('c1fb7ff0000000000000') // +Inf
-	if _ := cbor.decode[time.Time](bytes, cbor.DecodeOpts{}) {
+	if _ := cbor.decode[time.Time](epoch_inf_wire, cbor.DecodeOpts{}) {
 		assert false, 'tag 1 +Inf must be rejected'
 	}
 }
@@ -453,8 +517,7 @@ fn test_time_decode_rejects_inf_in_tag1_float() {
 fn test_time_decode_rejects_overflow_in_tag1_float() {
 	// 1e30 — far beyond what i64 epoch seconds can hold; must error
 	// rather than saturate silently.
-	bytes := b('c1fb46293e5939a08cea')
-	if _ := cbor.decode[time.Time](bytes, cbor.DecodeOpts{}) {
+	if _ := cbor.decode[time.Time](epoch_overflow_wire, cbor.DecodeOpts{}) {
 		assert false, 'tag 1 oversized float must be rejected'
 	}
 }
@@ -462,10 +525,10 @@ fn test_time_decode_rejects_overflow_in_tag1_float() {
 fn test_time_decode_rounds_nanoseconds() {
 	// tag 1 + float64(1.999999999) — must round up to 1s 999_999_999ns
 	// rather than truncating to 1s 999_999_998 (or worse, 0).
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 10 })
 	p.pack_tag(1)
 	p.pack_float64(f64(1.999999999))
-	bytes := p.bytes().clone()
+	bytes := p.bytes()
 	t := cbor.decode[time.Time](bytes, cbor.DecodeOpts{})!
 	assert t.unix() == 1
 	assert t.nanosecond >= 999_000_000, 'ns under-rounded: ${t.nanosecond}'
@@ -479,16 +542,17 @@ fn test_time_decode_rounds_nanoseconds() {
 // reject on the way back.
 // ---------------------------------------------------------------------
 
+const lone_utf8_continuation = '\x80'
+
 fn test_encode_string_rejects_invalid_utf8_when_opted_in() {
 	// Lone continuation byte 0x80 — invalid UTF-8.
-	bad := unsafe { tos([u8(0x80)].data, 1) }
-	if _ := cbor.encode[string](bad, cbor.EncodeOpts{ validate_utf8: true }) {
+	if _ := cbor.encode[string](lone_utf8_continuation, cbor.EncodeOpts{ validate_utf8: true, initial_cap: 2 }) {
 		assert false, 'expected validate_utf8 to reject invalid string'
 	}
 }
 
 fn test_encode_string_passes_valid_utf8_with_validation() {
-	got := cbor.encode[string]('héllo', cbor.EncodeOpts{ validate_utf8: true })!
+	got := cbor.encode[string]('héllo', cbor.EncodeOpts{ validate_utf8: true, initial_cap: 7 })!
 	// `héllo` = 68 c3 a9 6c 6c 6f → header 66 (text len 6) + 6 bytes.
 	assert got.len == 7
 	assert got[0] == 0x66
@@ -497,8 +561,7 @@ fn test_encode_string_passes_valid_utf8_with_validation() {
 fn test_encode_string_passes_invalid_utf8_when_validation_off() {
 	// Default opts: encoder doesn't validate. The decoder will catch
 	// the invalid sequence on decode (caller responsibility).
-	bad := unsafe { tos([u8(0x80)].data, 1) }
-	got := cbor.encode[string](bad, cbor.EncodeOpts{})!
+	got := cbor.encode[string](lone_utf8_continuation, cbor.EncodeOpts{ initial_cap: 2 })!
 	assert got.len == 2 // header 0x61 + 0x80
 }
 
@@ -515,17 +578,22 @@ fn test_encode_string_passes_invalid_utf8_when_validation_off() {
 // genuinely want partial parsing opt in via allow_trailing_bytes.
 // ---------------------------------------------------------------------
 
+const trailing_uint_pair_data = [u8(0x01), 0x02]!
+
+// The tests only read this view of the static byte array.
+const trailing_uint_pair = unsafe { (&trailing_uint_pair_data[0]).vbytes(trailing_uint_pair_data.len) }
+
 fn test_decode_rejects_trailing_bytes() {
 	// `01 02` = uint(1) followed by uint(2). The second item must
 	// surface as an error, not be silently dropped.
-	bytes := b('0102')
+	bytes := trailing_uint_pair
 	if _ := cbor.decode[u64](bytes, cbor.DecodeOpts{}) {
 		assert false, 'expected trailing-byte rejection'
 	}
 }
 
 fn test_decode_allows_trailing_bytes_when_opted_in() {
-	bytes := b('0102')
+	bytes := trailing_uint_pair
 	v := cbor.decode[u64](bytes, cbor.DecodeOpts{ allow_trailing_bytes: true })!
 	assert v == 1, 'expected first item, got ${v}'
 }
@@ -538,10 +606,10 @@ fn test_decode_allows_trailing_bytes_when_opted_in() {
 // ---------------------------------------------------------------------
 
 struct FailingReader {
-mut:
 	emitted []u8
-	pos     int
 	fail_at int
+mut:
+	pos int
 }
 
 fn (mut r FailingReader) read(mut buf []u8) !int {
@@ -565,7 +633,7 @@ fn test_decode_from_propagates_reader_error() {
 	// distinction the loop would `break` and decode `[1, 2]` as a
 	// successful 2-item garbage; we want the read error to surface.
 	mut r := FailingReader{
-		emitted: [u8(0x01), 0x02]
+		emitted: trailing_uint_pair
 		fail_at: 2
 	}
 	if _ := cbor.decode_from[u64](mut r, cbor.DecodeOpts{ max_stream_bytes: 1024 }) {
@@ -574,9 +642,9 @@ fn test_decode_from_propagates_reader_error() {
 }
 
 struct EofReader {
-mut:
 	emitted []u8
-	pos     int
+mut:
+	pos int
 }
 
 fn (mut r EofReader) read(mut buf []u8) !int {
@@ -591,11 +659,16 @@ fn (mut r EofReader) read(mut buf []u8) !int {
 	return n
 }
 
+const single_uint_data = [u8(0x01)]!
+
+// The tests only read this view of the static byte array.
+const single_uint_wire = unsafe { (&single_uint_data[0]).vbytes(single_uint_data.len) }
+
 fn test_decode_from_unbounded_propagates_reader_error() {
 	// Same contract on the unbounded branch (no max_stream_bytes set):
 	// transport errors must surface, not be swallowed as a clean EOF.
 	mut r := FailingReader{
-		emitted: [u8(0x01)]
+		emitted: single_uint_wire
 		fail_at: 1
 	}
 	if v := cbor.decode_from[u64](mut r, cbor.DecodeOpts{}) {
@@ -607,7 +680,7 @@ fn test_decode_from_treats_eof_as_normal() {
 	// Same shape as above but the reader returns io.Eof cleanly after
 	// emitting one valid item — must decode without error.
 	mut r := EofReader{
-		emitted: [u8(0x01)]
+		emitted: single_uint_wire
 	}
 	v := cbor.decode_from[u64](mut r, cbor.DecodeOpts{ max_stream_bytes: 1024 })!
 	assert v == 1
@@ -623,8 +696,14 @@ fn test_decode_from_treats_eof_as_normal() {
 
 struct BadMarshaler {}
 
+const truncated_marshaler_text_data = [u8(0x78), 0x64]!
+
+// The tests only read this view of the static byte array.
+const truncated_marshaler_text_wire = unsafe { (&truncated_marshaler_text_data[0]).vbytes(truncated_marshaler_text_data.len) }
+
+// to_cbor returns a text header claiming 100 bytes with no payload.
 pub fn (b BadMarshaler) to_cbor() []u8 {
-	return [u8(0x78), 0x64] // text-string head claiming 100 bytes, no payload
+	return truncated_marshaler_text_wire
 }
 
 struct EnvelopeWithBad {
@@ -639,15 +718,16 @@ fn test_marshaler_output_validated() {
 		bad:   BadMarshaler{}
 		other: 42
 	}
-	if _ := cbor.encode[EnvelopeWithBad](e, cbor.EncodeOpts{}) {
+	if _ := cbor.encode[EnvelopeWithBad](e, cbor.EncodeOpts{ initial_cap: 9 }) {
 		assert false, 'malformed Marshaler output must be rejected'
 	}
 }
 
 struct TrailingMarshaler {}
 
+// to_cbor returns two valid items where the encoder expects one.
 pub fn (t TrailingMarshaler) to_cbor() []u8 {
-	return [u8(0x01), 0x02] // two valid items where one was promised
+	return trailing_uint_pair
 }
 
 struct EnvelopeWithTrailing {
@@ -660,7 +740,7 @@ fn test_marshaler_rejects_trailing_bytes() {
 		id:  1
 		bad: TrailingMarshaler{}
 	}
-	if _ := cbor.encode[EnvelopeWithTrailing](e, cbor.EncodeOpts{}) {
+	if _ := cbor.encode[EnvelopeWithTrailing](e, cbor.EncodeOpts{ initial_cap: 9 }) {
 		assert false, 'Marshaler returning > 1 item must be rejected'
 	}
 }
@@ -682,7 +762,7 @@ fn (mut w DropWriter) write(buf []u8) !int {
 }
 
 fn test_pack_to_rejects_open_indef() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 2 })
 	p.pack_array_indef()!
 	p.pack_int(1)
 	mut w := DropWriter{}
@@ -692,7 +772,7 @@ fn test_pack_to_rejects_open_indef() {
 }
 
 fn test_is_complete_reports_state() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 3 })
 	assert p.is_complete()
 	p.pack_array_indef()!
 	assert !p.is_complete()
@@ -708,7 +788,7 @@ fn test_is_complete_reports_state() {
 // ---------------------------------------------------------------------
 
 fn test_self_describe_round_trips_via_typed_decode() {
-	bytes := cbor.encode[u64](42, cbor.EncodeOpts{ self_describe: true })!
+	bytes := cbor.encode[u64](42, cbor.EncodeOpts{ self_describe: true, initial_cap: 5 })!
 	v := cbor.decode[u64](bytes, cbor.DecodeOpts{})!
 	assert v == 42
 }
@@ -716,7 +796,7 @@ fn test_self_describe_round_trips_via_typed_decode() {
 fn test_self_describe_visible_via_unpacker() {
 	// Callers that want to see the wrapper as a Tag can drive the
 	// Unpacker directly — `unpack_value` does not strip the marker.
-	bytes := cbor.encode[u64](42, cbor.EncodeOpts{ self_describe: true })!
+	bytes := cbor.encode[u64](42, cbor.EncodeOpts{ self_describe: true, initial_cap: 5 })!
 	mut u := cbor.new_unpacker(bytes, cbor.DecodeOpts{})
 	v := u.unpack_value()!
 	if v is cbor.Tag {
@@ -731,27 +811,40 @@ fn test_self_describe_visible_via_unpacker() {
 // failure, matching the contract of the other typed reads.
 // ---------------------------------------------------------------------
 
+const truncated_uint_arg_data = [u8(0x1b)]!
+
+// The decoder only reads this view of the static byte array.
+const truncated_uint_arg_wire = unsafe { (&truncated_uint_arg_data[0]).vbytes(truncated_uint_arg_data.len) }
+
 fn test_unpack_uint_rollback_on_truncated_arg() {
 	// 0x1b = uint(8-byte arg), no trailing payload — read_arg fails.
-	mut u := cbor.new_unpacker([u8(0x1b)], cbor.DecodeOpts{ allow_trailing_bytes: true })
+	mut u := cbor.new_unpacker(truncated_uint_arg_wire, cbor.DecodeOpts{ allow_trailing_bytes: true })
 	if _ := u.unpack_uint() {
 		assert false, 'expected truncated arg to error'
 	}
 	assert u.pos == 0, 'expected rollback to start, got pos=${u.pos}'
 }
 
+const truncated_tag_arg_data = [u8(0xdb)]!
+
+// The tests only read this view of the static byte array.
+const truncated_tag_arg_wire = unsafe { (&truncated_tag_arg_data[0]).vbytes(truncated_tag_arg_data.len) }
+
 fn test_unpack_tag_rollback_on_truncated_arg() {
-	mut u := cbor.new_unpacker([u8(0xdb)], cbor.DecodeOpts{ allow_trailing_bytes: true })
+	mut u := cbor.new_unpacker(truncated_tag_arg_wire, cbor.DecodeOpts{ allow_trailing_bytes: true })
 	if _ := u.unpack_tag() {
 		assert false, 'expected truncated arg to error'
 	}
 	assert u.pos == 0, 'expected rollback to start, got pos=${u.pos}'
 }
 
+const pack_value_one = cbor.new_uint(1)
+const pack_value_text = cbor.new_text('x')
+
 fn test_pack_value_well_formed() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
-	p.pack_value(cbor.new_uint(1))!
-	p.pack_value(cbor.new_text('x'))!
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 3 })
+	p.pack_value(pack_value_one)!
+	p.pack_value(pack_value_text)!
 	assert p.bytes().len > 0
 }
 
@@ -767,14 +860,18 @@ struct BadStrField {
 	bad  string
 }
 
+const invalid_utf8_field = '\xff\xfe'
+const utf8_struct_fixture = BadStrField{ good: 'ok', bad: invalid_utf8_field }
+const utf8_map_fixture = {
+	'a': 'ok'
+	'b': invalid_utf8_field
+}
+
 fn test_validate_utf8_propagates_into_canonical_struct() {
-	v := BadStrField{
-		good: 'ok'
-		bad:  unsafe { tos(c'\xff\xfe', 2) }
-	}
-	if _ := cbor.encode[BadStrField](v, cbor.EncodeOpts{
+	if _ := cbor.encode[BadStrField](utf8_struct_fixture, cbor.EncodeOpts{
 		canonical:     true
 		validate_utf8: true
+		initial_cap:   16
 	})
 	{
 		assert false, 'canonical encode must reject invalid UTF-8 when validate_utf8 is set'
@@ -782,12 +879,10 @@ fn test_validate_utf8_propagates_into_canonical_struct() {
 }
 
 fn test_validate_utf8_propagates_into_canonical_map() {
-	mut m := map[string]string{}
-	m['a'] = 'ok'
-	m['b'] = unsafe { tos(c'\xff\xfe', 2) }
-	if _ := cbor.encode[map[string]string](m, cbor.EncodeOpts{
+	if _ := cbor.encode[map[string]string](utf8_map_fixture, cbor.EncodeOpts{
 		canonical:     true
 		validate_utf8: true
+		initial_cap:   11
 	})
 	{
 		assert false, 'canonical encode must reject invalid UTF-8 in map values'
@@ -795,13 +890,9 @@ fn test_validate_utf8_propagates_into_canonical_map() {
 }
 
 fn test_validate_utf8_off_allows_invalid_in_canonical() {
-	v := BadStrField{
-		good: 'ok'
-		bad:  unsafe { tos(c'\xff\xfe', 2) }
-	}
 	// Default opts (validate_utf8: false) must still let the bytes through
 	// in canonical mode — the caller opted out of validation.
-	bytes := cbor.encode[BadStrField](v, cbor.EncodeOpts{ canonical: true })!
+	bytes := cbor.encode[BadStrField](utf8_struct_fixture, cbor.EncodeOpts{ canonical: true, initial_cap: 16 })!
 	assert bytes.len > 0
 }
 
@@ -812,10 +903,12 @@ fn test_validate_utf8_off_allows_invalid_in_canonical() {
 // stay byte-for-byte identical with the per-byte path).
 // ---------------------------------------------------------------------
 
+// 257 bytes: spans multiple 8-byte SWAR chunks plus a non-multiple tail.
+const long_ascii_run = 'a'.repeat(257)
+
 fn test_validate_utf8_long_ascii_run() {
-	// 257 bytes: spans multiple 8-byte SWAR chunks plus a non-multiple tail.
-	s := 'a'.repeat(257)
-	bytes := cbor.encode[string](s, cbor.EncodeOpts{ validate_utf8: true })!
+	s := long_ascii_run
+	bytes := cbor.encode[string](s, cbor.EncodeOpts{ validate_utf8: true, initial_cap: s.len + 3 })!
 	back := cbor.decode[string](bytes, cbor.DecodeOpts{ validate_utf8: true })!
 	assert back == s
 }
@@ -825,7 +918,7 @@ fn test_validate_utf8_non_ascii_after_swar_chunks() {
 	// then more ASCII. Confirms the fast path bails out cleanly into the
 	// per-byte decoder when the high bit appears.
 	s := 'aaaaaaaa' + 'aaaaaaaa' + 'é' + 'bbbb'
-	bytes := cbor.encode[string](s, cbor.EncodeOpts{ validate_utf8: true })!
+	bytes := cbor.encode[string](s, cbor.EncodeOpts{ validate_utf8: true, initial_cap: s.len + 1 })!
 	back := cbor.decode[string](bytes, cbor.DecodeOpts{ validate_utf8: true })!
 	assert back == s
 }

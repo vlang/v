@@ -1,4 +1,4 @@
-import json2
+import v.tests.same_name_types_str_methods.withstr
 
 type Any = int | string
 
@@ -11,8 +11,8 @@ fn test_local_sum_type_str_does_not_use_same_named_imported_method() {
 	assert '${number}' == 'Any(7)'
 	println(text)
 	assert dump(text) == text
-	assert json2.Any(1).str() == '1'
-	assert '${json2.Any(1)}' == '1'
+	assert withstr.Any(1).str() == 'withstr-any'
+	assert '${withstr.Any(1)}' == 'withstr-any'
 }
 
 fn test_local_sum_type_collections_keep_the_local_str_method() {
@@ -20,5 +20,5 @@ fn test_local_sum_type_collections_keep_the_local_str_method() {
 	assert values.str() == "[Any('hi'), Any(7)]"
 	assert '${values}' == "[Any('hi'), Any(7)]"
 	assert dump(values) == values
-	assert [json2.Any(1)].str() == '[1]'
+	assert [withstr.Any(1)].str() == 'withstr-array'
 }

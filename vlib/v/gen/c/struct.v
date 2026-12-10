@@ -750,7 +750,7 @@ fn (mut g FlatGen) gen_unset_struct_field_default(struct_name_id u32, field_name
 		return true
 	}
 	if fixed := array_fixed_type(clean_type) {
-		if fixed.len > 0 && fixed_array_elem_needs_runtime_header(fixed.elem_type) {
+		if fixed.len > 0 && g.fixed_array_elem_needs_default_init(fixed.elem_type) {
 			if has {
 				g.write(', ')
 			}
@@ -1683,6 +1683,10 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 				continue
 			}
 			has_field = g.gen_unset_struct_field_default(sname, f.name, f.typ, g.init_field_c_name(sname, f.name), has_field)
+
+			// Its defaults are in the literal now: the element stores below
+			// must not evaluate them a second time.
+			set_fields[f.name] = true
 		}
 	}
 	if !has_field {
@@ -2953,7 +2957,7 @@ fn (mut g FlatGen) gen_default_value_for_type(typ types.Type) {
 				g.gen_recursive_default_sum_value(clean_typ, mut recursive_sums)
 			} else {
 				ct := g.value_c_type(clean_typ)
-				g.write('(${ct}){0}')
+				g.write('${g.default_aggregate_open(ct)}0}')
 			}
 			return
 		}
@@ -3033,14 +3037,14 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 	raw_typ := clean_typ
 	if clean_typ is types.OptionType || clean_typ is types.ResultType {
 		ct := g.optional_type_name(clean_typ)
-		g.write('(${ct}){.ok = false}')
+		g.write('${g.default_aggregate_open(ct)}.ok = false}')
 		return
 	}
 	if clean_typ is types.Struct
 		&& (!flat.source_type_query(clean_typ.source_type_id()).has(.c_prefix) || g.struct_needs_default_init(clean_typ.source_type_id())) {
 		ct := g.tc.c_type(raw_typ)
 		cpp_start := g.sb.len
-		g.write('(${ct}){')
+		g.write(g.default_aggregate_open(ct))
 		mut set_fields := map[string]bool{}
 		mut has_field := g.gen_struct_default_fields(clean_typ.source_type_id(), mut set_fields, false)
 		type_name_id := clean_typ.source_type_id()
@@ -3073,7 +3077,19 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 		g.write(g.scalar_zero_init(ct))
 		return
 	}
-	g.write('(${ct}){0}')
+	g.write('${g.default_aggregate_open(ct)}0}')
+}
+
+// default_aggregate_open opens the initializer of a default aggregate value. A C static
+// initializer already supplies its type, and GCC before 12 rejects compound literals nested
+// in the compound literal of a static (`(Heap){.central = {(Central){...}}}`) as not
+// constant, so it gets bare braces there. C++ keeps the typed form that
+// cpp_order_struct_initializer reorders.
+fn (g &FlatGen) default_aggregate_open(ct string) string {
+	if g.static_c_initializer && g.ccompiler != 'cplusplus' {
+		return '{'
+	}
+	return '(${ct}){'
 }
 
 fn (g &FlatGen) enum_default_value_expr_for_type(type_name_id u32) ?string {
@@ -3316,6 +3332,14 @@ fn (mut g FlatGen) struct_needs_default_init_inner(type_name_id u32, mut visited
 		if fixed := array_fixed_type(clean_ftyp) {
 			if fixed_array_elem_needs_runtime_header(fixed.elem_type)
 				|| g.fixed_array_has_enum_default(fixed) {
+				found = true
+				continue
+			}
+			// `e [6]Ratio` with `den i64 = 1` needs each element's defaults, also when
+			// the struct holding it is itself a field.
+			clean_elem := unalias_type(fixed.elem_type)
+			if clean_elem is types.Struct
+				&& g.struct_needs_default_init_inner(clean_elem.source_type_id(), mut visited) {
 				found = true
 			}
 		}
@@ -7077,7 +7101,7 @@ fn (g &FlatGen) skip_builtin_struct(name string) bool {
 	}
 	if name.starts_with('C.builtin__closure__') {
 		// This C view resolves to a V runtime type, whose complete layout owns it.
-		if closure_id := flat.source_type_existing_id('closure.${name['C.builtin__closure__'.len..]}') {
+		if closure_id := flat.source_type_existing_id(g.tc.closure_runtime_name('closure.${name['C.builtin__closure__'.len..]}')) {
 			if closure_id in g.tc.structs { return true }
 		}
 	}
@@ -7542,11 +7566,8 @@ fn (mut g FlatGen) struct_decls() {
 					can_emit = false
 					break
 				}
-				if field.typ is types.Pointer {
-					continue
-				}
 				fct := g.by_value_field_dependency_c_type(field.typ)
-				if fct !in emitted && fct != cn && fct in remaining_cnames {
+				if fct in remaining_cnames && fct != cn && fct !in emitted {
 					can_emit = false
 					break
 				}
@@ -7580,11 +7601,8 @@ fn (mut g FlatGen) struct_decls() {
 						can_emit = false
 						break
 					}
-					if f.typ is types.Pointer {
-						continue
-					}
 					ct := g.by_value_field_dependency_c_type(f.typ)
-					if ct !in emitted && ct != cn && ct in remaining_cnames {
+					if ct in remaining_cnames && ct != cn && ct !in emitted {
 						can_emit = false
 						break
 					}
@@ -7615,6 +7633,10 @@ fn (mut g FlatGen) struct_decls() {
 			if g.tc.sum_types.contains(flat.source_type_id(name)) {
 				for variant_id in g.tc.sum_types.type_ids(flat.source_type_id(name)) or { []u32{} } {
 					vt := g.tc.parse_canonical_type(variant_id)
+					// These variants use void* storage and can precede their pointee.
+					if sum_pointer_needs_erased_storage(vt) {
+						continue
+					}
 					vct := g.by_value_field_dependency_c_type(vt)
 					if vct !in emitted && vct in remaining_cnames {
 						can_emit_sum = false
@@ -7670,6 +7692,14 @@ fn (mut g FlatGen) by_value_field_dependency_c_type(typ types.Type) string {
 	match typ {
 		types.ArrayFixed {
 			return g.by_value_field_dependency_c_type(typ.elem_type)
+		}
+		types.Pointer {
+			// A pointer to a fixed array names its typedef, which requires a
+			// complete element type. Other pointers only need forward declarations.
+			if arr := array_fixed_type(types.unwrap_all_pointers(typ.base_type)) {
+				return g.by_value_field_dependency_c_type(arr.elem_type)
+			}
+			return ''
 		}
 		types.OptionType {
 			return g.by_value_field_dependency_c_type(typ.base_type)

@@ -91,6 +91,19 @@ fn (req &Request) vschannel_finish_response(buff &u8, length int, err_code int) 
 			return ProgressCallbackError{ cause: err }
 		}
 	}
+	if req.on_progress_body != unsafe { nil } {
+		// This path reads the whole response before parsing it, so the body goes
+		// to on_progress_body in one chunk, as the streaming paths send theirs:
+		// de-chunked, its content encoding left as sent and not cut at
+		// stop_copying_limit.
+		streamed := vschannel_parse_response(response_text, err_code, raw_body: true)!
+		body_len := u64(streamed.body.len)
+		req.on_progress_body(req, streamed.body.bytes(), body_len, body_len, streamed.status_code) or {
+			return ProgressCallbackError{
+				cause: err
+			}
+		}
+	}
 	$if trace_http_response ? {
 		eprintln('< ${response_text}')
 	}

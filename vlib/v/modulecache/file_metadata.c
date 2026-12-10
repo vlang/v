@@ -1,6 +1,10 @@
 #include <stdint.h>
 
-#if defined(__APPLE__) || defined(__linux__)
+// Without metadata, every file identity reads and hashes the whole file, on each
+// use: the C compiler executable (over 100 MB on the BSDs) is read many times
+// per build, and a compiler with -prealloc keeps each copy until it exits.
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) \
+	|| defined(__NetBSD__) || defined(__DragonFly__)
 #include <sys/stat.h>
 
 int v3_modulecache_file_metadata(const char *path, int nofollow, uint64_t *device, uint64_t *inode,

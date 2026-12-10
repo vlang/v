@@ -25,7 +25,7 @@ v-tools).
 - `references/SUMTYPES.md` - Read when modelling a closed set of states, or when
   `match` reports a non-exhaustive match.
 - `references/COMPTIME.md` - Read when a symbol only exists on some platforms, or
-  when reaching for reflection or `$embed_file`.
+  when reaching for reflection, `$embed_file`, or compile-time execution with `$comptime`.
 - `references/MUTABILITY.md` - Read when an assignment is rejected, or when a
   mutation to a field does not reach the caller.
 
@@ -40,7 +40,8 @@ v-tools).
 | Branch on a closed set | `enum` + a `match` on every variant | a string constant |
 | Mutate an argument | `fn f(mut x T)`, called as `f(mut x)` | `x = ...` on a plain one |
 | Mutate the receiver | `fn (mut t T)` | `fn (mut t &T)` (rejected) |
-| Run code at compile time | `$if`, `$for` | a runtime `if` |
+| Select or repeat code at compile time | `$if`, `$for` | a runtime `if` |
+| Execute a V function at compile time | `$comptime(expression)` | an ordinary call |
 
 ## `?T` is not `!T`
 
@@ -141,6 +142,54 @@ reaches the caller. `mut` is only allowed on arrays, maps, structs, interfaces a
 pointers; return a new number instead of taking `mut n int`. Closures are the
 exception: a capture is a copy. See `references/MUTABILITY.md`.
 
+When `T` is inferred from a `fn (mut T)` callback, it is the callback parameter's
+value type. The reference used to pass the mutable parameter does not add a pointer
+to `T`. `generic_mut_callback_test.v` checks that the callback updates its caller.
+
+## Raw pointers passed to generic callbacks
+
+`array.pointers()` requires `unsafe` and returns raw pointers. A callback taking `T`
+needs a value of `T`: convert a pointer to `&T` and dereference it first.
+`generic_raw_pointer_callback_test.v` checks this example.
+
+```v ignore
+struct Item {
+	value int
+}
+
+fn any_value[T](values []T, pred fn (T) bool) bool {
+	for raw in unsafe { values.pointers() } {
+		typed := unsafe { &T(raw) }
+		if pred(*typed) {
+			return true
+		}
+	}
+	return false
+}
+
+assert any_value([Item{2}], fn (item Item) bool { return item.value == 2 })
+```
+
+Putting the array access in `unsafe` does not convert its `voidptr` elements to `T`.
+Passing an element directly to the callback is a type error when `T` is `Item`:
+
+```v failcompile
+struct Item {
+	value int
+}
+
+fn any_value[T](values []T, pred fn (T) bool) bool {
+	for raw in unsafe { values.pointers() } {
+		if pred(raw) {
+			return true
+		}
+	}
+	return false
+}
+
+assert any_value([Item{2}], fn (item Item) bool { return item.value == 2 })
+```
+
 ## Module names must match directories
 
 `module foo` must live in a directory named `foo`. `import foo` of a directory
@@ -150,6 +199,33 @@ hierarchy — the directory nesting supplies it.
 
 This is why a file named after a directory does not make a module: the
 directory does.
+
+## Generic methods and pointer fields
+
+A generic method can share the name of a `voidptr` field on its receiver.
+`slot.state` reads the field and `slot.state[State]()` calls the method.
+
+```v ignore
+struct State {
+	value int
+}
+
+struct Slot {
+	state voidptr
+}
+
+fn (slot &Slot) state[T]() &T {
+	// The caller uses the same type as the original pointer.
+	return unsafe { &T(slot.state) }
+}
+
+fn main() {
+	data := State{ value: 42 }
+	slot := Slot{ state: &data }
+	assert slot.state == voidptr(&data)
+	assert slot.state[State]().value == 42
+}
+```
 
 ## Comptime is `$`, and it excludes branches
 

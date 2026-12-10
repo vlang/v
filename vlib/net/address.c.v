@@ -225,20 +225,30 @@ fn wrap_getaddrinfo_error(code int) ! {
 
 // resolve_ipaddrs converts the given `addr`, `family` and `typ` to a list of addresses.
 // An empty address returns an error; `:port` selects the wildcard address.
+@[manualfree]
 pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	if addr.len == 0 {
 		return error('net: expected a host, got an empty string')
 	}
 
 	address, port := split_address(addr)!
+	defer {
+		unsafe { address.free() }
+	}
 
 	if addr[0] == `:` {
 		match family {
 			.ip6 {
-				return [new_ip6(port, addr_ip6_any)]
+				mut addresses := [Addr{}]
+				set_addr_family(mut addresses[0], .ip6, sizeof(C.sockaddr_in6))
+				unsafe { addresses[0].addr.Ip6.port = conv.hton16(port) }
+				return addresses
 			}
 			.ip, .unspec {
-				return [new_ip(port, addr_ip_any)]
+				mut addresses := [Addr{}]
+				set_addr_family(mut addresses[0], .ip, sizeof(C.sockaddr_in))
+				unsafe { addresses[0].addr.Ip.port = conv.hton16(port) }
+				return addresses
 			}
 			else {}
 		}
@@ -257,6 +267,9 @@ pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	results := &C.addrinfo(unsafe { nil })
 
 	sport := '${port}'
+	defer {
+		unsafe { sport.free() }
+	}
 
 	wrap_getaddrinfo_error(C.getaddrinfo(&char(address.str), &char(sport.str), &hints, &results))!
 
@@ -270,27 +283,13 @@ pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 
 	for result := unsafe { results }; !isnil(result); result = result.ai_next {
 		match unsafe { AddrFamily(result.ai_family) } {
-			.ip {
-				new_addr := Addr{
-					addr: AddrData{
-						Ip: Ip{}
-					}
-				}
+			.ip, .ip6 {
+				addresses << Addr{}
+				// Fill the array's owned storage directly. Taking the address of a
+				// temporary Addr can heap-promote a separate copy for every result.
 				unsafe {
-					C.memcpy(&new_addr, result.ai_addr, result.ai_addrlen)
+					C.memcpy(&addresses[addresses.len - 1], result.ai_addr, result.ai_addrlen)
 				}
-				addresses << new_addr
-			}
-			.ip6 {
-				new_addr := Addr{
-					addr: AddrData{
-						Ip6: Ip6{}
-					}
-				}
-				unsafe {
-					C.memcpy(&new_addr, result.ai_addr, result.ai_addrlen)
-				}
-				addresses << new_addr
 			}
 			else {
 				panic('Unexpected address family ' + result.ai_family.str())

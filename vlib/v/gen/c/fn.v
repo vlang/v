@@ -387,7 +387,7 @@ fn (mut g FlatGen) collect_fn_gen_candidates_range(nodes []i32, start int, end i
 			}
 		}
 		if g.program_body_only && !is_specialization && !g.cache_program_files[item_file]
-			&& item_module !in ['', 'main'] {
+			&& item_module !in ['', 'main'] && !is_auto_str_helper_name(node.value) {
 			continue
 		}
 		if g.incremental_fn_names.len > 0 {
@@ -866,7 +866,8 @@ fn (g &FlatGen) export_needs_no_main_runtime_init(module_name string) bool {
 }
 
 fn (g &FlatGen) needs_closure_runtime_init() bool {
-	if !g.used_fn_contains('closure.closure_init') && !g.used_fn_contains('closure__closure_init') {
+	name := g.tc.closure_runtime_name('closure.closure_init')
+	if !g.used_fn_contains(name) && !g.used_fn_contains(g.cname(name)) {
 		return false
 	}
 	return g.has_closure_module()
@@ -881,16 +882,26 @@ fn (g &FlatGen) needs_closure_runtime_state() bool {
 	if g.needs_closure_runtime_init() {
 		return true
 	}
-	if !g.used_fn_contains('closure.closure_ensure_initialized')
-		&& !g.used_fn_contains('closure__closure_ensure_initialized') {
+	name := g.tc.closure_runtime_name('closure.closure_ensure_initialized')
+	if !g.used_fn_contains(name) && !g.used_fn_contains(g.cname(name)) {
 		return false
 	}
 	return g.has_closure_module()
 }
 
 fn (g &FlatGen) has_closure_module() bool {
-	for _, module_name in g.tc.file_modules {
-		if module_name == 'closure' {
+	closure_module := g.tc.closure_runtime_name('closure')
+	for file, module_name in g.tc.file_modules {
+		if module_name != closure_module {
+			continue
+		}
+		// A user module can have this name without loading the builtin runtime.
+		source := if !isnil(g.a) {
+			g.a.cached_header_sources[file] or { file }
+		} else {
+			file
+		}
+		if is_builtin_closure_runtime_file(source) {
 			return true
 		}
 	}
@@ -1388,8 +1399,14 @@ fn (g &FlatGen) is_program_specialization_fn_node_with_qfn(node flat.Node, node_
 		return true
 	}
 	synthetic_name := c_short_name_view(node.value)
-	if synthetic_name.starts_with('__v3_sum_eq_') || synthetic_name.starts_with('__v3_autostr_')
-		|| synthetic_name.starts_with('__v3_struct_eq_')
+	// The program unit defines every auto-str helper, whichever code asked for it
+	// first. A module object only calls them: the cache records which ones it
+	// calls, so that a program that reads the module from its header defines them
+	// too, and an object never has a helper that a program defines as well.
+	if synthetic_name.starts_with('__v3_autostr_') {
+		return true
+	}
+	if synthetic_name.starts_with('__v3_sum_eq_') || synthetic_name.starts_with('__v3_struct_eq_')
 		|| synthetic_name.starts_with('__v3_default_clone_') {
 		return g.cache_program_files[file_name]
 			|| g.cache_program_files[g.a.real_source_path(file_name)]
@@ -1399,6 +1416,11 @@ fn (g &FlatGen) is_program_specialization_fn_node_with_qfn(node flat.Node, node_
 	}
 	return node.value in g.tc.specialized_generic_fns || qfn in g.tc.specialized_generic_fns
 		|| g.cname(node.value) in g.tc.specialized_generic_fns
+}
+
+// is_auto_str_helper_name reports whether `name` is a synthesized auto-str helper.
+fn is_auto_str_helper_name(name string) bool {
+	return c_short_name_view(name).starts_with('__v3_autostr_')
 }
 
 fn is_generated_fn_after_markused(name string) bool {
@@ -2871,7 +2893,7 @@ fn (mut g FlatGen) gen_channel_try_call(node flat.Node, fn_node flat.Node) bool 
 	g.write('sync__Channel__try_pop(')
 	g.gen_channel_try_receiver(base_id)
 	g.write(', ')
-	g.gen_channel_try_pop_arg(arg_id)
+	g.gen_channel_try_pop_arg(arg_id, channel_type.elem_type)
 	g.write(')')
 	return true
 }
@@ -2908,18 +2930,25 @@ fn (mut g FlatGen) gen_channel_try_receiver(base_id flat.NodeId) {
 	g.gen_expr(base_id)
 }
 
-fn (mut g FlatGen) gen_channel_try_pop_arg(arg_id flat.NodeId) {
+fn (mut g FlatGen) gen_channel_try_pop_arg(arg_id flat.NodeId, elem_type &types.Type) {
 	arg_node := g.a.nodes[int(arg_id)]
+	if arg_node.kind == .paren && arg_node.children_count > 0 {
+		g.gen_channel_try_pop_arg(g.a.child(&arg_node, 0), elem_type)
+		return
+	}
 	if arg_node.kind == .prefix && arg_node.op == .amp {
 		g.gen_expr(arg_id)
 		return
 	}
-	if g.usable_expr_type(arg_id) is types.Pointer {
+	actual := unalias_type(g.usable_expr_type(arg_id))
+	if actual is types.Pointer && !types.channel_element_storage_matches(actual, elem_type) {
 		g.gen_expr(arg_id)
 		return
 	}
-	g.write('&')
-	g.gen_expr(arg_id)
+	// A pointer element is received into its own slot, not into its pointee.
+	g.write('&(')
+	gen_expr_lvalue(mut g, arg_id)
+	g.write(')')
 }
 
 fn (mut g FlatGen) gen_compiler_default_free_call(fn_node flat.Node, resolved_target_name string) bool {
@@ -4634,16 +4663,17 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 		g.add_spawn_wrapper_def('static void ${drop_name}(void* data) { ${ctx_name}* ctx = (${ctx_name}*)data;\n${drop_body}}')
 	}
 	ret_prefix := if ret_ct == 'void' { '' } else { 'return ' }
-	g.add_spawn_wrapper_def('static ${ret_ct} ${wrap_name}(${wparam_str}) { ${ctx_name}* ctx = (${ctx_name}*)closure__g_closure.closure_get_data(); ${ret_prefix}${cname}(${call_args.join(', ')}); }')
+	closure_state := g.closure_runtime_state_c_name()
+	g.add_spawn_wrapper_def('static ${ret_ct} ${wrap_name}(${wparam_str}) { ${ctx_name}* ctx = (${ctx_name}*)${closure_state}.closure_get_data(); ${ret_prefix}${cname}(${call_args.join(', ')}); }')
 	fnptr_ct := if fnt := fn_type_from(g.expected_expr_type) {
 		g.value_c_type(types.Type(fnt))
 	} else {
 		'void*'
 	}
 	create_fn := if ctx_receiver_needs_drop {
-		'closure__closure_create_with_data_and_drop'
+		g.closure_runtime_fn_c_name('closure_create_with_data_and_drop')
 	} else {
-		'closure__closure_create_with_data'
+		g.closure_runtime_fn_c_name('closure_create_with_data')
 	}
 	g.write('(${fnptr_ct})${create_fn}((void*)${wrap_name}, (void*)memdup(&(${ctx_name}){.receiver = ')
 	if clone_receiver_fn.len > 0 {
@@ -5029,7 +5059,7 @@ fn (mut g FlatGen) detached_spawn_result_cleanup(typ types.Type, expr string, de
 	}
 	clean_type := unalias_type(typ)
 	if clean_type is types.FnType {
-		return '${g.cname('closure.closure_try_destroy')}((void*)(${expr})); '
+		return '${g.closure_runtime_fn_c_name('closure_try_destroy')}((void*)(${expr})); '
 	}
 	if clean_type is types.Struct {
 		thread_name := flat.source_type_syntax(clean_type.source_type_id()).trimmed()
@@ -5247,7 +5277,7 @@ fn (mut g FlatGen) ensure_fn_value_spawn_wrapper(fn_ct string, args []SpawnPacke
 		}
 	}
 	destroy := if destroys_fn {
-		'${g.cname('closure.closure_try_destroy')}((void*)__v3_spawn_args->f); '
+		'${g.closure_runtime_fn_c_name('closure_try_destroy')}((void*)__v3_spawn_args->f); '
 	} else {
 		''
 	}
@@ -6153,7 +6183,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	if !is_naked_fn {
 		g.gen_profile_fn_exit()
 	}
-	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(qualify_name_in_module(module_name, node.value)))
+	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(qualify_name_in_module(module_name, node.value), g.cur_fn_source_file))
 	if is_entry_main {
 		g.writeln('return 0;')
 	} else if g.cur_fn_ret_is_optional {
@@ -7423,7 +7453,10 @@ fn (mut g FlatGen) gen_defers() {
 
 // gen_all_defers emits all defers output for c.
 fn (mut g FlatGen) gen_all_defers() {
+	was_contract_return := g.in_contract_return_cleanup
+	g.in_contract_return_cleanup = g.cur_fn_ret is types.Void
 	g.gen_all_defers_range(0, g.defers.len)
+	g.in_contract_return_cleanup = was_contract_return
 }
 
 fn (mut g FlatGen) begin_defer_cleanup(id flat.NodeId) bool {
@@ -7517,8 +7550,12 @@ fn (mut g FlatGen) gen_defers_range(start int, end int) {
 
 fn (mut g FlatGen) gen_defer_at(index int) {
 	body_id := g.defers[index]
+	is_contract := g.a.nodes[int(body_id)].value == flat.fn_contract_runtime_marker
+	if is_contract && !g.in_contract_return_cleanup {
+		return
+	}
 	mut frame := ''
-	if g.cur_fn_panic_owner {
+	if g.cur_fn_panic_owner && !is_contract {
 		frame = g.panic_frame_name(int(body_id))
 		g.writeln('panic_frame_pop(&${frame});')
 	}
@@ -7921,10 +7958,9 @@ fn (g &FlatGen) owned_capture_context_type(data_id flat.NodeId) ?types.Type {
 
 fn (mut g FlatGen) gen_owned_capture_closure_create(id flat.NodeId, node flat.Node, fn_name string, target_name string, resolved_target_name string) bool {
 	if node.children_count != 4
-		|| !(fn_name in ['closure.closure_create_with_data', 'closure__closure_create_with_data']
-			|| target_name in ['closure.closure_create_with_data', 'closure__closure_create_with_data']
-			|| resolved_target_name in ['closure.closure_create_with_data',
-				'closure__closure_create_with_data']) {
+		|| !(g.is_closure_create_with_data_name(fn_name)
+			|| g.is_closure_create_with_data_name(target_name)
+			|| g.is_closure_create_with_data_name(resolved_target_name)) {
 		return false
 	}
 	context_type := g.owned_capture_context_type(g.a.child(&node, 2)) or { return false }
@@ -7932,7 +7968,7 @@ fn (mut g FlatGen) gen_owned_capture_closure_create(id flat.NodeId, node flat.No
 	drop_name := '_flctxdrop_${int(id)}'
 	drop_body := g.ownership_drop_value_to_string(context_type, '*ctx')
 	g.add_spawn_wrapper_def('static void ${drop_name}(void* data) { ${context_ct}* ctx = (${context_ct}*)data;\n${drop_body}}')
-	g.write('closure__closure_create_with_data_and_drop(')
+	g.write('${g.closure_runtime_fn_c_name('closure_create_with_data_and_drop')}(')
 	for i in 1 .. node.children_count {
 		if i > 1 {
 			g.write(', ')
@@ -8601,7 +8637,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 		}
 	}
 	if fn_node.kind == .ident && fn_name == '__v3_closure_current_data' {
-		g.write('closure__g_closure.closure_get_data()')
+		g.write('${g.closure_runtime_state_c_name()}.closure_get_data()')
 		return
 	}
 	if fn_node.kind == .ident && fn_name.starts_with('fn_ptr:') && node.children_count == 2 {
@@ -13626,8 +13662,8 @@ fn (g &FlatGen) callback_closure_target(id flat.NodeId) ?CallbackClosureTarget {
 	}
 	callee := g.call_target_name(g.a.child(&node, 0))
 	resolved := g.resolved_call_name(id) or { '' }
-	if callee !in ['closure.closure_create_with_data', 'closure__closure_create_with_data']
-		&& resolved !in ['closure.closure_create_with_data', 'closure__closure_create_with_data'] {
+	if !g.is_closure_create_with_data_name(callee)
+		&& !g.is_closure_create_with_data_name(resolved) {
 		return none
 	}
 	mut target_id := g.a.child(&node, 1)
@@ -17139,7 +17175,8 @@ fn (g &FlatGen) is_flag_enum_method(fn_node &flat.Node) bool {
 		return false
 	}
 	base_type := g.tc.resolve_type(g.a.child(fn_node, 0))
-	clean := types.unwrap_pointer(base_type)
+	// An alias of a flag enum has the methods of the enum.
+	clean := types.unalias_type(types.unwrap_pointer(base_type))
 	if clean is types.Enum {
 		return clean.is_flag || clean.source_type_id() in g.tc.flag_enums
 	} else if clean is types.Primitive {
@@ -17155,11 +17192,13 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 	fn_node := g.a.child_node(&node, 0)
 	method := fn_node.value
 	base_id := g.a.child(fn_node, 0)
-	base_type := types.unwrap_pointer(g.tc.resolve_type(base_id))
+	receiver_type := g.tc.resolve_type(base_id)
+	// An alias of a flag enum has the methods of the enum, and the mask of its values.
+	base_type := types.unalias_type(types.unwrap_pointer(receiver_type))
 	match method {
 		'has' {
 			g.write('((')
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' & ')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
@@ -17168,7 +17207,7 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 		}
 		'all' {
 			g.write('((')
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' & (')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
@@ -17180,14 +17219,14 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 			g.write('))')
 		}
 		'set' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' |= ')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
 			}
 		}
 		'clear' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' &= ~(')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
@@ -17195,27 +17234,40 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 			g.write(')')
 		}
 		'toggle' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' ^= ')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
 			}
 		}
 		'set_all' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' = ${g.flag_enum_mask_expr(base_type.source_type_id())}')
 		}
 		'clear_all' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' = 0')
 		}
 		'is_empty' {
 			g.write('(')
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' == 0)')
 		}
 		else {}
 	}
+}
+
+// gen_flag_enum_receiver writes the receiver `base_id` of a flag enum method, through its pointer
+// for a pointer, like a `mut` parameter, so that `set_all` changes the value instead of the
+// pointer.
+fn (mut g FlatGen) gen_flag_enum_receiver(base_id flat.NodeId, receiver_type types.Type) {
+	if receiver_type is types.Pointer {
+		g.write('(*')
+		g.gen_expr(base_id)
+		g.write(')')
+		return
+	}
+	g.gen_expr(base_id)
 }
 
 fn (mut g FlatGen) gen_flag_enum_zero_call(id flat.NodeId, fn_node flat.Node, node flat.Node) bool {

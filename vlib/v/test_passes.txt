@@ -1239,7 +1239,6 @@ vlib/v/tests/conditions/matches/match_return_reference_test.v
 vlib/v/tests/conditions/matches/match_smartcast_test.v
 vlib/v/tests/conditions/matches/match_struct_type_test.v
 vlib/v/tests/conditions/matches/match_sumtype_arr_test.v
-vlib/v/tests/conditions/matches/match_sumtype_smartcast_json_decode_call_test.v
 vlib/v/tests/conditions/matches/match_sumtype_var_aggregate_test.v
 vlib/v/tests/conditions/matches/match_sumtype_var_aggregate_var_str_test.v
 vlib/v/tests/conditions/matches/match_sumtype_var_return_sumtype_test.v
@@ -2083,7 +2082,6 @@ vlib/v/tests/options/option_ptr_iface_test.v
 vlib/v/tests/options/option_ptr_init_empty_test.v
 vlib/v/tests/options/option_ptr_init_test.v
 vlib/v/tests/options/option_ptr_nil_test.v
-vlib/v/tests/options/option_ptr_ptr_test.v
 vlib/v/tests/options/option_ptr_test.v
 vlib/v/tests/options/option_ptr_unwrap_selector_test.v
 vlib/v/tests/options/option_ptr_unwrap_test.v
@@ -2263,8 +2261,7 @@ vlib/v/tests/selector_call_with_reserved_c_name_test.v
 vlib/v/tests/selector_generic_fn_test.v
 vlib/v/tests/selector_indexexpr_fn_type_assign_test.v
 vlib/v/tests/selectorexpt_field_name_test.v
-vlib/v/tests/serialisation/json_serialisation_of_fixed_arrays_test.v
-vlib/v/tests/serialisation/json_with_struct_having_fields_with_default_values_test.v
+vlib/v/tests/serialisation/json_serialisation_test.v
 vlib/v/tests/shared_int_assign_test.v
 vlib/v/tests/shared_int_default_val_test.v
 vlib/v/tests/shared_library_boehm_register_threads_test.v
@@ -2283,7 +2280,6 @@ vlib/v/tests/structs/anon_struct_alias_type_decl_embed_test.v
 vlib/v/tests/structs/anon_struct_array_test.v
 vlib/v/tests/structs/anon_struct_assign_expr_test.v
 vlib/v/tests/structs/anon_struct_assign_test.v
-vlib/v/tests/structs/anon_struct_default_value_test.v
 vlib/v/tests/structs/anon_struct_local_init_test.v
 vlib/v/tests/structs/anon_struct_type_test.v
 vlib/v/tests/structs/anon_struct_with_default_expr_test.v
@@ -2313,7 +2309,6 @@ vlib/v/tests/structs/operator_overloading_with_string_interpolation_test.v
 vlib/v/tests/structs/short_struct_param_syntax_test.v
 vlib/v/tests/structs/struct_address_of_field_comparison_test.v
 vlib/v/tests/structs/struct_aligned_test.v
-vlib/v/tests/structs/struct_allow_both_field_defaults_and_skip_flag_test.v
 vlib/v/tests/structs/struct_anon_generic_fn_field_test.v
 vlib/v/tests/structs/struct_array_generic_field_test.v
 vlib/v/tests/structs/struct_auto_eq_gen_interface_test.v
@@ -2372,6 +2367,7 @@ vlib/v/tests/structs/struct_init_with_interface_pointer_and_embed_test.v
 vlib/v/tests/structs/struct_init_with_multi_nested_embed_update_test.v
 vlib/v/tests/structs/struct_init_with_multi_option_fn_type_test.v
 vlib/v/tests/structs/struct_init_with_update_test.v
+vlib/v/tests/structs/struct_json_field_defaults_test.v
 vlib/v/tests/structs/struct_local_test.v
 vlib/v/tests/structs/struct_map_method_test.v
 vlib/v/tests/structs/struct_multi_embed_method_call_test.v
@@ -2402,8 +2398,7 @@ vlib/v/tests/sumtypes/alias_sumtype_smartcast_test.v
 vlib/v/tests/sumtypes/generic_sumtype_alias_match_regression_test.v
 vlib/v/tests/sumtypes/generic_sumtype_alias_regression_test.v
 vlib/v/tests/sumtypes/init_multiple_branches_test.v
-vlib/v/tests/sumtypes/json2_any_free_test.v
-vlib/v/tests/sumtypes/json2_map_to_any_cgen_regression_test.v
+vlib/v/tests/sumtypes/json2_any_test.v
 vlib/v/tests/sumtypes/mut_receiver_of_sumtype_test.v
 vlib/v/tests/sumtypes/passing_sumtype_parameter_in_sumtype_matching_results_test.v
 vlib/v/tests/sumtypes/sumtype_alias_fntype_smartcast_test.v
@@ -2483,7 +2478,6 @@ vlib/v/tests/var_name_using_type_test.v
 vlib/v/tests/var_type_is_checking2_test.v
 vlib/v/tests/var_type_is_checking_test.v
 vlib/v/tests/vargs_empty_param_test.v
-vlib/v/tests/veb_html_return_in_or_block_test.v
 vlib/v/tests/vls/autocomplete_module_test.v
 vlib/v/tests/vls/goto_def_test.v
 vlib/v/tests/vls/multifile_gotodef_test.v

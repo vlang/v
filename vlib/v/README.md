@@ -135,6 +135,10 @@ aliases. Each spread contributes the array's elements to the variadic argument l
 Generic function bodies retain nominal alias types after unsafe expressions, array indexing,
 and map iteration, so methods declared on the alias remain available.
 
+Match expressions retain the concrete return type of inferred generic calls in their arms,
+including imported struct values. Parentheses, `dump`, pointer dereferencing, and option/result
+unwrapping with `or` preserve that type. Arm order does not change the result's storage type.
+
 Inside `$for variant in T.variants`, a variant guard combined with `&&` retains its narrowed
 type for inferred generic calls in the then branch, including mutable sum type aliases.
 The checker preserves concrete variant types in locals derived from guarded payloads.
@@ -492,6 +496,14 @@ Sum type construction (`Type(Variant{...})`), `is` checks, `as` casts, and
 match-based smartcasting are all supported. The transformer lowers sum type
 match branches to `is_expr` nodes, enabling smartcast field access through union
 variants in both `if` and `match` blocks.
+Explicit `as` casts within those blocks project from the original sum storage type. A pointer
+variant does not turn a value sum field into a pointer to the sum.
+
+Mutable optional parameters expose `?T` to their bodies while storing a reference to
+the payload as `&?&T`. Iteration checks the stored option and accesses the referenced
+collection, including for mutable element bindings, and rechecks the option before
+each iteration in case the loop body clears it. Plain temporary arguments are
+materialized once in heap storage because the callee can retain a payload reference.
 
 Type checking runs before transform, matching V1 and V2:
 `TypeChecker.collect()` walks the flat AST to extract function signatures,
@@ -1053,6 +1065,12 @@ Types named `Builder` in other modules keep their own methods.
 For diagnostics-only generic checks, `V_CHECK_LIBRARY_BODIES=all` retains every imported
 library instance body. Other values use reachability to omit irrelevant library bodies.
 `V_DIAGNOSTICS_TRACE` appends check tracing to an absolute path on each supported platform.
+
+Concrete generic instances retain diagnostics for incompatible assignments, match values and
+array elements when their operands are known before lowering. Indexing a literal such as
+`[x][0]` keeps the concrete element type for operator checks. Type names used as values,
+untyped empty array declarations and locals initialized with bare `none` are rejected too.
+Contextual empty arrays and option assignments remain valid.
 
 ### Numeric infix differential control
 

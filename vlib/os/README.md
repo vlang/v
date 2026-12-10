@@ -153,7 +153,9 @@ timestamps, including when the path reaches the target through a symbolic link.
 
 On Windows, `os.rm()` clears a file's read-only attribute for deletion while preserving
 its other attributes. If removal fails, it attempts to restore the original attributes
-and reports the removal error. `os.rmdir_all()` continues after deletion errors and
+and reports the removal error. `os.rmdir()` and `os.rmdir_all()` also remove read-only
+directories on Windows, and leave the attributes as they were when the removal fails.
+`os.rmdir_all()` continues after deletion errors and
 returns the first failure's message and code.
 
 `os.walk()` reports files only, and `os.walk_with_context()` reports directories

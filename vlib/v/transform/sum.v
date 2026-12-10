@@ -1644,7 +1644,9 @@ fn (mut t Transformer) transform_as_expr(id flat.NodeId, node flat.Node) flat.No
 		}
 		if matched_contexts.len > 0 {
 			base := t.make_plain_expr_for_smartcast(expr_id)
-			return t.apply_smartcast_contexts(base, t.original_expr_type(expr_id), matched_contexts)
+			// The plain expression still stores the sum, even when the selector's
+			// checked type is its pointer variant inside the `is` branch.
+			return t.apply_smartcast_contexts(base, expr_type, matched_contexts)
 		}
 	}
 	new_expr := t.transform_expr(expr_id)

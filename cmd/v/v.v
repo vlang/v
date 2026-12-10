@@ -79,6 +79,7 @@ const external_commands = [
 	'update',
 	'upgrade',
 	'vendor',
+	'verify',
 	'vet',
 	'vlib-docs',
 	'wasm',
@@ -98,7 +99,7 @@ fn main() {
 		unsafe { prealloc_keep_memory_at_exit() }
 	}
 	vexe := os.real_path(os.executable())
-	// Ownership helpers reset VEXE for their own tool dispatch, but module cache
+	// Optional helpers reset VEXE for their own tool dispatch, but module cache
 	// isolation must keep identifying the primary compiler that launched them.
 	primary := os.getenv('V3_PRIMARY_VEXE')
 	os.setenv('V3_PRIMARY_VEXE', if ownership_checker_is_compiled() && primary != '' {
@@ -355,12 +356,20 @@ fn launch_ownership_compiler(args []string) {
 		driver.run(args)
 		exit(0)
 	}
-	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', ownership_compiler_build_args, args)
+	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', ownership_compiler_build_args,
+		args)
 }
 
 // optional_compiler_build_args carries the launcher's own build mode into a delegated compiler.
+// A CI job (`github_job` is set) starts with an empty tool cache, and a test there may run
+// for only 300 s. A single-unit -prod build of the compiler takes longer than that, and a
+// killed build is not cached, so every later test would start it again. CI jobs therefore
+// build the helper without -prod, except the MemorySanitizer job, which keeps its recipe.
 fn optional_compiler_build_args(base_args []string, github_job string) []string {
 	$if prod {
+		if github_job != '' && github_job != 'sanitize-memory-clang' {
+			return base_args
+		}
 		mut args := base_args.clone()
 		args << '-prod'
 		if github_job == 'sanitize-memory-clang' {
@@ -531,7 +540,8 @@ fn export_vtest_build_environment(vroot string, prefix_args []string) {
 fn external_tool_runtime_args(command string, prefix_args []string, command_args []string) []string {
 	// These tools consume the same argv as their standalone executable. The launcher owns
 	// the subcommand name, so remove it here without guessing from user arguments.
-	if command in ['cover', 'diff', 'download', 'gret', 'repeat', 'retry', 'time', 'timeout', 'wasm'] {
+	if command in ['cover', 'diff', 'download', 'gret', 'repeat', 'retry', 'time', 'timeout', 'verify',
+		'wasm'] {
 		return command_args[1..].clone()
 	}
 	mut tool_args := []string{}
@@ -655,11 +665,11 @@ fn run_uncached_external_tool(vexe string, tool_name string, tool_source string,
 	}
 }
 
-// install_external_tool_modules installs the modules from outside vlib that a tool imports,
-// like `markdown` for `vdoc`, right before the tool is compiled. A fresh V installation does
-// not have them yet, and compiling the tool without them fails with a confusing
-// `cannot import module` error. Sandboxed packaging has no network access, and must provide
-// such modules itself, just like it does for `v build-tools`.
+// install_external_tool_modules installs modules outside vlib, listed in a tool's `v.mod`
+// `dev_dependencies`, right before the tool is compiled. No bundled tool currently needs one;
+// when one does, compiling without it fails with a confusing `cannot import module` error.
+// Sandboxed packaging has no network access, and must provide such modules itself, just like
+// it does for `v build-tools`.
 fn install_external_tool_modules(tool_name string, tool_source string, compile_args []string) {
 	if os.getenv('VTEST_SANDBOXED_PACKAGING') != '' {
 		return

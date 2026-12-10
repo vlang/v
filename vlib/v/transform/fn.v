@@ -1675,22 +1675,42 @@ fn (t &Transformer) node_enclosing_generic_params(id flat.NodeId) []string {
 		if parent_id < 0 || parent_id == cursor || parent_id >= t.a.nodes.len {
 			return []string{}
 		}
-		parent := t.a.node(flat.NodeId(parent_id))
-		if parent.kind in [.fn_decl, .struct_decl, .type_decl, .interface_decl, .c_fn_decl] {
-			mut params := parent.generic_params().clone()
-			if parent.kind == .fn_decl {
-				module_name := t.node_module_or(parent_id, t.cur_module)
-				for param in t.declared_generic_receiver_param_names(*parent, module_name) {
-					if param !in params {
-						params << param
-					}
-				}
-			}
+		if params := t.decl_generic_params(parent_id) {
 			return params
 		}
 		cursor = parent_id
 	}
 	return []string{}
+}
+
+// node_scope_generic_params returns the generic parameter names in scope at `id`:
+// those of the declaration `id` itself (whose return type can name them), else
+// those of the declaration that lexically encloses it.
+fn (t &Transformer) node_scope_generic_params(id flat.NodeId) []string {
+	if int(id) < 0 || int(id) >= t.source_parent_ids.len {
+		return []string{}
+	}
+	return t.decl_generic_params(int(id)) or { t.node_enclosing_generic_params(id) }
+}
+
+// decl_generic_params returns the generic parameter names that the declaration
+// `decl_id` introduces, including those of a generic receiver, or none when the
+// node is no declaration.
+fn (t &Transformer) decl_generic_params(decl_id int) ?[]string {
+	decl := t.a.node(flat.NodeId(decl_id))
+	if decl.kind !in [.fn_decl, .struct_decl, .type_decl, .interface_decl, .c_fn_decl] {
+		return none
+	}
+	mut params := decl.generic_params().clone()
+	if decl.kind == .fn_decl {
+		module_name := t.node_module_or(decl_id, t.cur_module)
+		for param in t.declared_generic_receiver_param_names(*decl, module_name) {
+			if param !in params {
+				params << param
+			}
+		}
+	}
+	return params
 }
 
 // node_has_enclosing_generic_param reports whether `name` is a generic parameter
@@ -1824,11 +1844,11 @@ fn (t &Transformer) index_call_resolved_to_fn(base_id flat.NodeId, name string) 
 
 fn (t &Transformer) type_name_is_indexable(name_id u32) bool {
 	clean := t.normalize_type_alias(name_id)
-	if clean == 0 {
+	if clean == 0 || clean == flat.source_type_voidptr {
 		return false
 	}
 	if flat.source_type_shape(clean).has(.pointer) {
-		return true
+		return flat.source_type_syntax(clean).pointer_base() != flat.source_type_void
 	}
 	return clean == flat.source_type_string || flat.source_type_shape(clean).has(.array_type) || flat.source_type_shape(clean).has(.map_type)
 		|| t.is_fixed_array_type(clean)
@@ -1836,8 +1856,11 @@ fn (t &Transformer) type_name_is_indexable(name_id u32) bool {
 
 fn transform_type_is_indexable(typ types.Type) bool {
 	match typ {
-		types.Array, types.ArrayFixed, types.Map, types.String, types.Pointer {
+		types.Array, types.ArrayFixed, types.Map, types.String {
 			return true
+		}
+		types.Pointer {
+			return types.unalias_type(typ.base_type) !is types.Void
 		}
 		types.Alias {
 			return transform_type_is_indexable(typ.base_type)
@@ -1978,7 +2001,7 @@ fn (mut t Transformer) transform_call_args(id flat.NodeId, node flat.Node) flat.
 		if closure_type != 0 {
 			t.set_node_typ(int(transformed_callee), closure_type)
 			if immediate_bound_method {
-				t.mark_fn_used_name('closure.closure_create_with_data')
+				t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_create_with_data'))
 				t.mark_fresh_runtime_closure_methods_used(callee_id)
 			}
 			closure_name := t.new_temp('immediate_closure')
@@ -1987,7 +2010,7 @@ fn (mut t Transformer) transform_call_args(id flat.NodeId, node flat.Node) flat.
 			if t.in_spawn_expr {
 				// The spawn argument packet owns this runtime closure until the worker
 				// has invoked it.
-				t.mark_fn_used_name('closure.closure_try_destroy')
+				t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_try_destroy'))
 			} else {
 				immediate_closure_cleanup = closure_name
 			}
@@ -2379,7 +2402,7 @@ fn (mut t Transformer) transform_mut_plain_value_optional_call_arg(arg_id flat.N
 	if !t.type_is_value_or_reference_of(arg_type_source_id, clean_payload) {
 		return none
 	}
-	value := t.transform_expr(arg_id)
+	mut value := t.transform_expr(arg_id)
 	// A caller's own `mut` parameter is the address of its value; a heap-escaped local
 	// is already dereferenced by the transform.
 	mut value_type_source_id := t.node_type(value)
@@ -2388,13 +2411,28 @@ fn (mut t Transformer) transform_mut_plain_value_optional_call_arg(arg_id flat.N
 	}
 	value_is_reference := t.normalize_type_alias(value_type_source_id) != clean_payload
 	pointer_type := flat.source_type_composition_one(.pointer, payload_type_source_id)
-	payload_value := if value_is_reference {
+	needs_storage := !value_is_reference && !t.expr_can_take_address(value)
+	if needs_storage {
+		// Literal arrays and other value expressions need storage before the
+		// temporary option can refer to them. Evaluate the argument only once.
+		value_name := t.new_temp('mut_optional_value')
+		t.pending_stmts << t.make_decl_assign_typed(value_name, value, payload_type_source_id)
+		value = t.make_ident(value_name)
+		t.set_node_typ(int(value), payload_type_source_id)
+	}
+	mut payload_value := if value_is_reference {
 		value
 	} else {
 		t.make_prefix(.amp, value)
 	}
 	if payload_value != value {
 		t.set_node_typ(int(payload_value), pointer_type)
+	}
+	if needs_storage {
+		// The callee may return or retain a reference to this payload, so the
+		// generated storage must outlive the caller's stack frame.
+		dup := t.make_memdup_call_for_type(payload_value, payload_type_source_id)
+		payload_value = t.make_cast(pointer_type, dup, pointer_type)
 	}
 	option_type := flat.source_type_composition_one(.option, pointer_type)
 	tmp_name := t.new_temp('mut_optional_arg')
@@ -2995,6 +3033,14 @@ fn (mut t Transformer) transform_params_struct_call_arg(node flat.Node, field_st
 }
 
 fn (mut t Transformer) transform_struct_call_arg(node flat.Node, field_start int, param_type_id u32) ?flat.NodeId {
+	normalized_type := t.normalize_type_alias_chain(transform_trimmed_type_id(param_type_id))
+	if flat.source_type_shape(normalized_type).has(.option_type) {
+		// Pack the fields as the payload struct before wrapping it in an option.
+		// A raw field_init node has no value expression that C generation can emit.
+		payload_type := flat.source_type_syntax(normalized_type).raw_base()
+		payload := t.transform_struct_call_arg(node, field_start, payload_type) or { return none }
+		return t.make_optional_some(payload, normalized_type)
+	}
 	struct_type_source_id := t.struct_arg_type_name(param_type_id) or {
 		return none
 	}
@@ -5592,7 +5638,7 @@ fn (mut t Transformer) lift_fn_literal_for_fn_param(_id flat.NodeId, node flat.N
 		children_count: flat.child_count(children.len)
 		pos:            node.pos
 	})
-	return t.lift_fn_literal(fn_id, t.a.nodes[int(fn_id)])
+	return t.lift_fn_literal(_id, t.a.nodes[int(fn_id)])
 }
 
 fn (mut t Transformer) lambda_capture_ids(body_id flat.NodeId, params map[string]bool) []flat.NodeId {
@@ -7900,6 +7946,37 @@ fn (mut t Transformer) request_auto_str_helper(expr flat.NodeId, aggregate_id u3
 	seen := t.make_call_typed('autostr_addr_type_in_stack', [address, address_type], flat.source_type_bool)
 	t.pending_stmts << t.make_if(seen, t.make_empty(), live_body)
 	return t.make_ident(result_name)
+}
+
+// request_cached_object_auto_str_helpers requests the auto-str helpers that the
+// cached objects of the modules read from their headers call. The program unit
+// defines every auto-str helper, and the code of such a module is not lowered
+// here, so its requests are known only from the cache.
+fn (mut t Transformer) request_cached_object_auto_str_helpers() {
+	if t.a.cached_auto_str_types.len == 0 || t.cached_auto_str_helpers_requested {
+		return
+	}
+	t.cached_auto_str_helpers_requested = true
+	old_module := t.cur_module
+	mut names := t.a.cached_auto_str_types.keys()
+	names.sort()
+	for name in names {
+		header := t.a.cached_auto_str_types[name]
+		aggregate_id := flat.source_type_id(name)
+		if aggregate_id == 0 || aggregate_id in t.auto_str_types {
+			continue
+		}
+		module_name := if isnil(t.tc) { '' } else { t.tc.file_modules[header] or { '' } }
+		// The helper is lowered as the module that calls it spells its type.
+		t.cur_module = module_name
+		t.auto_str_types[aggregate_id] = AutoStrRequest{
+			module:        module_name
+			file:          header
+			helper_module: t.auto_str_helper_owner_module(aggregate_id)
+		}
+		t.mark_fn_used_name(auto_str_helper_name(aggregate_id))
+	}
+	t.cur_module = old_module
 }
 
 fn (t &Transformer) has_pending_auto_str_helpers() bool {
@@ -11315,10 +11392,13 @@ fn (mut t Transformer) lower_array_str_impl(arr_expr flat.NodeId, base_type_id u
 	elem_decl := t.make_decl_assign_typed(elem_name, elem_expr, elem_type)
 	mut loop_body := []flat.NodeId{}
 	loop_body << elem_decl
-	// `if idx > 0 { result = result + ', ' }`
+	// `if idx > 0 { result = result + ', ' }`. The checker has no scope slot for
+	// this generated branch, so it must not consume the next source block's cleanup.
 	sep_cond := t.make_infix(.gt, t.make_ident(idx_name), t.make_int_literal(0))
 	sep_stmt := t.append_string(result_name, t.make_string_literal(', '))
-	loop_body << t.make_if(sep_cond, t.make_block([sep_stmt]), t.make_empty())
+	loop_body << t.make_if_with_skip_ownership_drops(sep_cond, t.make_block_skip_scope_drops([
+		sep_stmt,
+	]), t.make_empty())
 	// element text (recurses; may push its own statements for nested arrays/optionals)
 	t.set_var_type(elem_name, elem_type)
 	elem_str := if t.array_elem_str_is_direct_circular(elem_type) {
@@ -11895,7 +11975,10 @@ fn (mut t Transformer) try_lower_flag_enum_stmt(call_id flat.NodeId) ?flat.NodeI
 		return none
 	}
 	base_type_source_id := t.node_type(base_id)
-
+	// A pointer receiver, like `ptr := &p`, is left to the C generation, which assigns through it.
+	if flat.source_type_shape(base_type_source_id).has(.pointer) {
+		return none
+	}
 	if !t.is_flag_enum_type(base_type_source_id) {
 		return none
 	}
@@ -11978,7 +12061,8 @@ fn (mut t Transformer) try_lower_flag_enum_call(call_id flat.NodeId, node flat.N
 	if base_type == 0 {
 		base_type = t.lvalue_type(base_id)
 	}
-	if !t.is_flag_enum_type(base_type) {
+	// A pointer receiver is left to the C generation, which reads through it.
+	if flat.source_type_shape(base_type).has(.pointer) || !t.is_flag_enum_type(base_type) {
 		return none
 	}
 	base := t.stable_expr_for_reuse(base_id)
@@ -14404,6 +14488,16 @@ fn (t &Transformer) fn_literal_lvalue_is_rooted_at_capture(id flat.NodeId, name 
 // lift_fn_literal supports lift fn literal handling for Transformer.
 fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.NodeId {
 	name := t.new_fn_literal_name()
+	if !isnil(t.tc) {
+		ownership_name := t.tc.ownership_fn_literal_cleanup_name(_id, t.cur_fn_name, t.cur_module)
+		if ownership_name.len > 0 {
+			t.tc.ensure_private_transform_signatures()
+			t.tc.fn_ownership_names[name] = ownership_name
+			if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
+				t.tc.fn_ownership_names['${t.cur_module}.${name}'] = ownership_name
+			}
+		}
+	}
 	is_program_specialization := t.active_specialization_args.ids.len > 0
 	source_file := if file := t.a.source_files[node.pos.id] {
 		file.name
@@ -14755,6 +14849,7 @@ fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.Nod
 		kind:           .fn_decl
 		value:          name
 		typ:            ret_type_source_id
+		pos:            node.pos
 		children_start: start
 		children_count: flat.child_count(all_ids.len)
 	})
@@ -14863,12 +14958,12 @@ fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.Nod
 	})
 	context_ptr := t.make_prefix(.amp, context_init)
 	t.set_node_typ(int(context_ptr), flat.source_type_composition_one(.pointer, context_type))
-	create := t.make_call_typed('closure.closure_create_with_data', [
+	create := t.make_call_typed(t.tc.closure_runtime_name('closure.closure_create_with_data'), [
 		t.make_cast(flat.source_type_voidptr, ident, flat.source_type_voidptr),
 		t.make_cast(flat.source_type_voidptr, context_ptr, flat.source_type_voidptr),
 		t.make_bool_literal(true),
 	], flat.source_type_voidptr)
-	t.mark_fn_used_name('closure.closure_create_with_data')
+	t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_create_with_data'))
 	return t.make_cast(fn_value_type, create, fn_value_type)
 }
 
@@ -15359,7 +15454,25 @@ fn (mut t Transformer) try_lower_smartcast_target_receiver_method_call(_call_id 
 						t.make_prefix(.amp, args[0])
 					}
 					t.set_node_typ(int(value_ptr), flat.source_type_composition_one(.pointer, aggregate_source_id))
-					interface_expr := t.make_plain_expr_for_smartcast(base_id)
+					// Concrete casts share the smartcast key, but their results do not
+					// carry the original interface's boxing flag.
+					mut interface_id := base_id
+					for int(interface_id) >= 0 {
+						interface_node := t.a.nodes[int(interface_id)]
+						if interface_node.kind !in [.paren, .as_expr]
+							|| interface_node.children_count == 0 {
+							break
+						}
+						if interface_node.kind == .as_expr {
+							target_id := t.trim_pointer_type(interface_node.source_value_id())
+							if _ := t.resolve_interface_pattern_interface(target_id) {
+								// Interface conversions can change the object's boxing.
+								break
+							}
+						}
+						interface_id = t.a.child(&interface_node, 0)
+					}
+					interface_expr := t.make_plain_expr_for_smartcast(interface_id)
 					return t.lower_interface_smartcast_ref_str(value_ptr, interface_expr, aggregate_source_id, method_name)
 				}
 			}
@@ -16954,6 +17067,8 @@ fn (mut t Transformer) try_lower_receiver_method_call(id flat.NodeId, node flat.
 			})
 			actual_is_pointer := flat.source_type_shape(actual).has(.pointer)
 			arg := t.a.nodes[int(arg_id)]
+			source_arg := t.a.nodes[int(t.unwrap_parens(arg_id))]
+			explicit_address := source_arg.kind == .prefix && source_arg.op == .amp
 			if method == 'try_pop' && !arg.is_mut && !isnil(t.tc)
 				&& !t.tc.disable_explicit_mutability {
 				t.record_monomorph_error('method `try_pop` parameter 1 is `mut`, so use a `mut` argument instead')
@@ -16962,7 +17077,7 @@ fn (mut t Transformer) try_lower_receiver_method_call(id flat.NodeId, node flat.
 			if method == 'try_pop' {
 				mut destination_id := t.unwrap_parens(arg_id)
 				mut destination := t.a.nodes[int(destination_id)]
-				mut needs_lvalue := !actual_is_pointer
+				mut needs_lvalue := !actual_is_pointer || actual == expected
 				if destination.kind == .prefix && destination.op == .amp
 					&& destination.children_count > 0 {
 					destination_id = t.unwrap_parens(t.a.child(&destination, 0))
@@ -16992,12 +17107,12 @@ fn (mut t Transformer) try_lower_receiver_method_call(id flat.NodeId, node flat.
 					}
 				}
 			}
-			// Pointer arguments already address channel storage. Match that storage
-			// exactly instead of applying ordinary call referencing/dereferencing.
+			// A matching pointer value needs its own destination slot. An explicit
+			// address or extra pointer level already addresses the element storage.
 			pushing_voidptr := method == 'try_push' && expected == flat.source_type_voidptr
 				&& actual_is_pointer
 			storage := if actual_is_pointer && !pushing_voidptr
-				&& (method == 'try_pop' || actual != expected) {
+				&& (actual != expected || (method == 'try_pop' && explicit_address)) {
 				t.normalize_type_alias(flat.source_type_syntax(actual).raw_base())
 			} else {
 				actual
@@ -18981,7 +19096,7 @@ fn (mut t Transformer) make_receiver_method_call_typed(node flat.Node, method_na
 	mut call_args := []flat.NodeId{}
 	mut borrowed_closure_cleanup := ''
 	if node.children_count == 2 && args.len >= 2
-		&& closure_lifetime_borrowed_callback_method(method_name) {
+		&& t.closure_lifetime_borrowed_callback_method(method_name) {
 		source_arg := t.a.child(&node, 1)
 		if t.expr_allocates_fresh_runtime_closure(source_arg) {
 			closure_type_source_id := t.fresh_runtime_closure_type(source_arg) or { t.node_type(args[1]) }
@@ -19009,11 +19124,11 @@ fn (mut t Transformer) make_receiver_method_call_typed(node flat.Node, method_na
 	return t.finish_borrowed_closure_call(call, borrowed_closure_cleanup, typ_id)
 }
 
-fn closure_lifetime_borrowed_callback_method(method_name string) bool {
+fn (t &Transformer) closure_lifetime_borrowed_callback_method(method_name string) bool {
 	if short_name_view(method_name) !in ['frame', 'suspend', 'untracked'] {
 		return false
 	}
-	return owner_name_view(method_name) in ['builtin.closure.Lifetime', 'closure.Lifetime']
+	return owner_name_view(method_name) == t.tc.closure_runtime_name('closure.Lifetime')
 }
 
 fn (mut t Transformer) finish_borrowed_closure_call(call flat.NodeId, closure_name string, typ_id u32) flat.NodeId {

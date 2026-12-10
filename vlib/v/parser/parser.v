@@ -855,6 +855,9 @@ fn (mut p Parser) track_script_mode(id flat.NodeId, fallback_start int, fallback
 		return
 	}
 	node := p.a.node(id)
+	if node.kind == .expr_stmt && node.value == '__v3_comptime_statement' {
+		return
+	}
 	if node.kind == .block {
 		for i in 0 .. node.children_count {
 			child_id := p.a.child(node, i)
@@ -1606,6 +1609,15 @@ fn (mut p Parser) top_level_stmt() flat.NodeId {
 			return p.parse_decl_after_attrs()
 		}
 		.dollar {
+			if p.peek() == .name && p.peek_lit == 'comptime' {
+				expr := p.parse_comptime_expr()
+				return p.add_node_from(flat.Node{
+					kind:           .expr_stmt
+					value:          '__v3_comptime_statement'
+					children_start: p.add_child(expr)
+					children_count: 1
+				}, expr)
+			}
 			if p.peek() == .name && p.peek_lit == 'dbg' {
 				return p.debugger_stmt()
 			}
@@ -2201,7 +2213,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	// return type
 	mut ret_type := 'void'
 	ret_type_start := p.tok_pos
-	if p.can_start_type_name() {
+	if p.can_start_type_name() && !p.is_fn_contract_keyword() {
 		ret_type = p.parse_type_name_bytes()
 		ret_type = p.validate_fn_return_type(ret_type, ret_type_start)
 		for generic_name in generic_params {
@@ -2220,8 +2232,15 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 			p.next()
 		}
 	}
-	if p.tok == .semicolon && p.peek() == .lcbr {
+	if p.tok == .semicolon && (p.peek() == .lcbr || (p.peek() == .name
+		&& p.peek_lit in ['requires', 'ensures'])) {
 		p.next()
+	}
+	mut contract_ids := []flat.NodeId{}
+	if p.is_fn_contract_keyword() {
+		contract_ids = p.parse_fn_contracts(param_ids, ret_type)
+		p.validate_fn_contract_signature(param_ids, ret_type, is_method, is_c_decl,
+			generic_params.len > 0, disable_body, name_pos)
 	}
 	if !p.prefs.is_fmt && p.tok == .lcbr && !p.seen_default_param_value
 		&& param_ids.any(p.a.node(it).kind == .param && p.a.node(it).typ == 0
@@ -2239,6 +2258,9 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	}
 	// no body — extern/C declaration
 	if p.tok != .lcbr {
+		if contract_ids.len > 0 {
+			p.record_diagnostic('function contracts require a function body', name_pos)
+		}
 		for p.tok == .semicolon {
 			p.next()
 		}
@@ -2281,6 +2303,9 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 
 	// body
 	mut body_ids := []flat.NodeId{}
+	if contract_ids.len > 0 && !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
+		body_ids << p.lower_fn_contracts(contract_ids)
+	}
 	mut formatter_end := 0
 	prev_fn := p.cur_fn
 	prev_fn_offset := p.cur_fn_offset
@@ -2355,6 +2380,9 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	p.nested_block_depth = outer_nested_block_depth
 
 	start := p.add_children(param_ids)
+	if p.prefs.is_fmt || p.prefs.preserve_fn_contracts {
+		p.add_children(contract_ids)
+	}
 	p.add_children(body_ids)
 	id := p.add_node(flat.Node{
 		kind:           .fn_decl
@@ -2364,7 +2392,12 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		pos:            token.new_pos(p.cur_file_id, name_pos)
 		payload:        flat.node_payload_with_constraint_ids(generic_params, named_constraints(generic_constraints))
 		children_start: start
-		children_count: flat.child_count(param_ids.len + body_ids.len)
+		children_count: flat.child_count(param_ids.len + body_ids.len + if p.prefs.is_fmt
+			|| p.prefs.preserve_fn_contracts {
+			contract_ids.len
+		} else {
+			0
+		})
 		flags:          flat.node_flags(false, is_static_type_method)
 	})
 	if p.prefs.is_fmt && formatter_end > 0 {
@@ -4642,7 +4675,9 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			piece_end := p.tok_end
 			is_name_piece := p.tok == .name || p.tok == .key_pub
 			piece_name := attr_unquote(p.lit).all_before(':').trim_space()
+			// Only a resolved schema can opt in to repeated uses.
 			if !p.prefs.is_fmt && piece_name.len > 0
+				&& !(is_name_piece && flat.attribute_schema_name_candidate(piece_name))
 				&& (attrs.any(it.all_before(':').trim_space() == piece_name)
 					|| (check_pending_decl_attrs
 						&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == piece_name))) {
@@ -4656,14 +4691,19 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			// (vlang/rfcs#35). Only a name followed by `.` and another name
 			// merges; every other token sequence keeps the legacy pieces.
 			if is_name_piece && p.tok == .dot && (p.peek() == .name || p.peek() == .key_pub) {
+				qualifier := piece
 				p.next()
 				piece += '.' + p.lit
 				p.next()
 				if !p.prefs.is_fmt {
 					merged_name := piece.trim_space()
-					if attrs.any(it.all_before(':').trim_space() == merged_name)
-						|| (check_pending_decl_attrs
-							&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == merged_name)) {
+					can_resolve_schema := flat.attribute_schema_name_candidate(merged_name)
+						&& (qualifier == p.cur_module || qualifier in p.imported_module_names
+							|| (qualifier == 'main' && p.cur_module.len == 0))
+					if !can_resolve_schema
+						&& (attrs.any(it.all_before(':').trim_space() == merged_name)
+							|| (check_pending_decl_attrs
+								&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == merged_name))) {
 						p.record_diagnostic_span('duplicate attribute `${merged_name}`',
 							piece_start, p.prev_tok_end)
 					}
@@ -4671,6 +4711,13 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			}
 			if p.tok == .lpar {
 				attr_name := piece
+				track_call := is_name_piece && (flat.attribute_schema_name_candidate(attr_name)
+					|| attr_name == 'repeatable')
+				// The formatter emits field and enum value pieces directly. Keep a schema call
+				// together so that its arguments still belong to it when the output is parsed.
+				preserve_call := track_call && p.prefs.is_fmt && !check_pending_decl_attrs
+					&& !single_group
+				mut call_args := []string{}
 				call_attrs_start := attrs.len
 				mut has_base_arg := false
 				mut base_attr := attr_name
@@ -4695,6 +4742,10 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 						arg = '.' + p.lit
 					}
 					p.next()
+					if preserve_call {
+						call_args << if arg_name == '' { arg } else { '${arg_name}: ${arg}' }
+						continue
+					}
 					if attr_name == 'deprecated' && arg_name == 'msg' {
 						if has_base_arg && !p.prefs.is_fmt {
 							p.record_diagnostic_span('duplicate `msg` argument for `@[deprecated(...)]` attribute',
@@ -4717,8 +4768,22 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 					}
 				}
 				p.check(.rpar)
+				if preserve_call {
+					attrs << '${attr_name}(${call_args.join(', ')})'
+					kinds << piece_kind
+					continue
+				}
 				attrs.insert(call_attrs_start, base_attr)
-				kinds.insert(call_attrs_start, base_kind)
+				if track_call {
+					for i in call_attrs_start .. kinds.len {
+						kinds[i] |= flat.attribute_kind_call_arg
+					}
+				}
+				kinds.insert(call_attrs_start, if track_call {
+					base_kind | flat.attribute_kind_call
+				} else {
+					base_kind
+				})
 				continue
 			}
 			mut kind := piece_kind
@@ -8319,6 +8384,36 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	if p.prefs.is_fmt && p.formatter_comptime_call_starts() {
 		return p.parse_formatter_comptime_call(dollar_pos)
 	}
+	if p.tok == .name && p.lit == 'comptime' {
+		p.next()
+		if p.tok != .lpar {
+			p.record_diagnostic('expected `(` after `$comptime`', p.tok_pos)
+			return flat.empty_node
+		}
+		p.next()
+		if p.tok == .rpar {
+			p.record_diagnostic('`$comptime` requires one expression', p.tok_pos)
+			p.next()
+			return flat.empty_node
+		}
+		value := p.expr(.lowest)
+		if p.tok == .comma {
+			p.record_diagnostic('`$comptime` accepts exactly one expression', p.tok_pos)
+			for p.tok !in [.rpar, .eof] {
+				p.next()
+			}
+		} else if p.tok != .rpar {
+			p.record_diagnostic('expected `)` after compile-time expression', p.tok_pos)
+		}
+		p.check(.rpar)
+		return p.add_node(flat.Node{
+			kind:           .paren
+			value:          '__v3_comptime'
+			children_start: p.add_child(value)
+			children_count: 1
+			pos:            p.span_to(dollar_pos)
+		})
+	}
 	if p.tok == .key_if || (p.tok == .name && p.lit == 'if') {
 		return p.parse_comptime_if_expr_after_if(dollar_pos)
 	}
@@ -9122,7 +9217,7 @@ fn (mut p Parser) stmt() flat.NodeId {
 			if next == .decl_assign {
 				return p.recover_keyword_variable_decl()
 			}
-			if next == .lpar && !p.parenthesized_match_header_starts_block() {
+			if p.keyword_token_is_ident_expr() {
 				return p.assign_or_expr_stmt()
 			}
 			return p.match_stmt(false)
@@ -10371,34 +10466,6 @@ fn (mut p Parser) match_stmt(stop_at_struct_field bool) flat.NodeId {
 		})
 	}
 	return match_id
-}
-
-fn (mut p Parser) parenthesized_match_header_starts_block() bool {
-	if p.peek() != .lpar {
-		return false
-	}
-	mut lookahead := p.s
-	mut next := token.Token.lpar
-	// A parenthesized subject may have postfixes before the match body.
-	for (next in [.lpar, .lsbr, .dot]) {
-		if next == .dot {
-			next = lookahead.scan()
-			if next != .name && !next.is_keyword() {
-				return false
-			}
-			next = lookahead.scan()
-			continue
-		}
-		closing := if next == .lpar { token.Token.rpar } else { token.Token.rsbr }
-		if !scan_past_closing(mut lookahead, next, closing) {
-			return false
-		}
-		next = lookahead.scan()
-	}
-	if next == .semicolon {
-		next = lookahead.scan()
-	}
-	return next == .lcbr
 }
 
 fn (mut p Parser) control_header_expr(min_bp token.BindingPower) flat.NodeId {
@@ -13052,10 +13119,10 @@ fn (mut p Parser) keyword_token_is_ident_expr() bool {
 		// right after the keyword calls a function named `lock`.
 		.key_lock, .key_rlock { p.peek() in [.lpar, .lsbr] && p.peek_pos == p.tok_end }
 		.key_select { p.peek() in [.lpar, .lsbr] }
-		// `match [1, 2] {` and `match []int{} {` match an array, as a statement
-		// `match` does. Only a `[` right after the keyword indexes or specializes a
-		// function named `match` (V1 used the same rule).
-		.key_match { p.peek() == .lpar || (p.peek() == .lsbr && p.peek_pos == p.tok_end) }
+		// `match (x) | y {` and `match [x, y] {` start match subjects. Only an
+		// adjacent `match(` or `match[` calls or specializes a function named `match`,
+		// matching V1's rule without scanning the subject twice.
+		.key_match { p.peek() in [.lpar, .lsbr] && p.peek_pos == p.tok_end }
 		else { false }
 	}
 }
@@ -13899,7 +13966,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			return p.if_stmt()
 		}
 		.key_match {
-			if p.keyword_token_is_ident_expr() && !p.parenthesized_match_header_starts_block() {
+			if p.keyword_token_is_ident_expr() {
 				return p.keyword_ident_expr()
 			}
 			return p.match_stmt(stop_at_struct_field)

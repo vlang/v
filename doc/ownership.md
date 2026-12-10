@@ -149,6 +149,19 @@ unchanged: an owned value passed to a library function that does not borrow it i
 the library does not free it. When library code passes a value to a `builtin` or program function
 whose parameter has taken ownership, that function receives an independent copy.
 
+A module outside `vlib` can opt into the same treatment by declaring `value_semantics: true` in
+its `v.mod`. Use it for libraries written for V's value semantics, such as UI toolkits, so that
+ownership programs can import them unchanged. The field applies to every file under that `v.mod`
+when another project imports it. The project being compiled is always checked, even when its own
+`v.mod` declares the field.
+
+```
+Module {
+	name: 'ui2'
+	value_semantics: true
+}
+```
+
 When storing a sum literal, ownership acquisition considers its active payload. Array views in that
 payload acquire independent storage; unrelated variants do not need storage checks. Runtime sum
 cleanup is shared across storage acquisition sites, keeping generated C compact for sums with many
@@ -616,6 +629,12 @@ it between them. Set `VTEST_SKIP_OWNERSHIP=1` to leave ownership tests out. See
 When compiling `cmd/v` with `-autofree`, the launcher first selects the ownership-enabled compiler.
 The regular compiler handles the initial `-d ownership cmd/v` support build directly.
 With `-prealloc`, automatic cleanup runs destructors and leaves boxed storage to its arena.
+Under `-autofree`, an owned array or aggregate also releases its builtin storage and nested
+fields at scope exit, even when its type has no explicit `free()` method. Borrowed aliases
+leave cleanup with the binding that owns the storage.
+The builtin array `.filter()` creates an owned result, including copies of selected elements
+that need cleanup. A local filter result is released at scope exit; returning it transfers
+its cleanup to the caller. Filtering keeps the source array alive.
 A `break` or `continue` at the end of an `or`, `if`, or `match` value branch runs cleanup
 before the jump. Only locals whose declarations have been reached are cleaned up.
 

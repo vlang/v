@@ -78,9 +78,12 @@ mut:
 // Readers search it without a lock, so a registry that was replaced by a bigger
 // one is never freed: a reader may still be searching it. Each replacement
 // doubles the capacity, so the retired ones hold fewer entries than the live one.
+// `retired` links the replaced registries to the live one, so that they stay
+// reachable from g_arena_registry and leak checkers do not report them.
 struct VArenaRegistry {
-	cap    int
-	ranges &VArenaRange = unsafe { nil }
+	cap     int
+	ranges  &VArenaRange    = unsafe { nil }
+	retired &VArenaRegistry = unsafe { nil }
 }
 
 fn C.atomic_load_u32(voidptr) u32
@@ -257,6 +260,7 @@ fn arena_registry_try_add(owner &VArena, chunk &VArenaChunk, mut failure_size in
 			}
 			grown.cap = new_cap
 			grown.ranges = &VArenaRange(&u8(grown) + sizeof(VArenaRegistry))
+			grown.retired = reg
 			if len > 0 {
 				C.memcpy(grown.ranges, reg.ranges, uint(len) * sizeof(VArenaRange))
 			}

@@ -13,10 +13,10 @@ pub fn matches_default(reported string, explicit string) bool {
 	return os.real_path(default_path) == os.real_path(explicit_path)
 }
 
-// inherits_asan_clang reports whether the AddressSanitizer shard already selects Clang.
-pub fn inherits_asan_clang() bool {
+// inherits_sanitizer_clang reports whether a Linux sanitizer shard already selects Clang.
+pub fn inherits_sanitizer_clang() bool {
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			flags := os.split_args(os.getenv('VFLAGS')) or { return false }
 			return flags.len >= 2 && flags[0] == '-cc' && flags[1] == 'clang'
 				&& !flags[2..].any(it == '-cc' || it.starts_with('-cc='))

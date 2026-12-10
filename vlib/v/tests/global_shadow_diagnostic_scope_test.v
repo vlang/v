@@ -186,12 +186,13 @@ fn main() {
 fn test_check_mode_selected_specialized_comptime_branch_reports_shadow() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
-	res := cmdexec.run_in_merged_with_env(vexe, ['-check', ...shadow_host_flags(), app_dir], '', {
+	source := '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if T is int {\n\t\tcounter := 1\n\t\t_ = counter\n\t}\n\treturn x\n}\n\nfn main() {\n\t_ = get[int](1)\n}\n'
+	write_file(os.join_path(app_dir, 'main.v'), source)
+	res := cmdexec.run_in_merged_with_env(vexe, ['-no-builtin', '-check', ...shadow_host_flags(),
+		app_dir], '', {
 		'VCOLORS': 'never'
 	})
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+	assert_generic_shadow_diagnostics(source, res, 1)
 }
 
 fn test_cross_target_mixed_conditions_respect_specializations() {

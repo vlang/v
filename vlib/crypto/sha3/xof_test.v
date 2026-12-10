@@ -35,7 +35,9 @@ fn test_shake128_streaming_matches_oneshot() {
 }
 
 fn test_shake256_incremental_write() {
-	data := 'the quick brown fox jumps over the lazy dog'.bytes()
+	data_text := 'the quick brown fox jumps over the lazy dog'
+	// The hash only reads this literal for the duration of the write.
+	data := unsafe { data_text.str.vbytes(data_text.len) }
 	expected := shake256(data, 128)
 
 	mut s := new_shake256()
@@ -45,16 +47,17 @@ fn test_shake256_incremental_write() {
 	result := s.read(128)
 
 	assert result == expected, 'incremental write produced different output'
-	// The test owns the message and both output buffers.
+	// The test owns both output buffers.
 	unsafe {
-		data.free()
 		expected.free()
 		result.free()
 	}
 }
 
 fn test_shake256_incremental_read() {
-	data := 'test data for incremental reads'.bytes()
+	data_text := 'test data for incremental reads'
+	// The hash only reads this literal for the duration of the write.
+	data := unsafe { data_text.str.vbytes(data_text.len) }
 
 	// all at once
 	mut s1 := new_shake256()
@@ -74,11 +77,8 @@ fn test_shake256_incremental_read() {
 		unsafe { part.free() }
 		offset = next
 	}
-	// Release the message and full reference output after the comparisons.
-	unsafe {
-		data.free()
-		all_at_once.free()
-	}
+	// Release the full reference output after the comparisons.
+	unsafe { all_at_once.free() }
 }
 
 fn test_shake128_large_output() {
@@ -91,7 +91,9 @@ fn test_shake128_large_output() {
 }
 
 fn test_shake_reset() {
-	data := 'reset test'.bytes()
+	data_text := 'reset test'
+	// The hash only reads this literal for the duration of the write.
+	data := unsafe { data_text.str.vbytes(data_text.len) }
 
 	mut s := new_shake256()
 	s.write(data)
@@ -102,40 +104,41 @@ fn test_shake_reset() {
 	second := s.read(32)
 
 	assert first == second, 'reset did not restore initial state'
-	// The message and the two outputs are owned by this test.
+	// The test owns both output buffers.
 	unsafe {
-		data.free()
 		first.free()
 		second.free()
 	}
 }
 
 fn test_shake128_small_reads_across_blocks() {
-	data := []u8{len: 34, init: u8(index)}
+	data_bytes := [34]u8{init: u8(index)}
+	// The streaming and one-shot hashes only read this fixed-size input.
+	data := unsafe { (&data_bytes[0]).vbytes(data_bytes.len) }
 	expected := shake128(data, 1000)
 
 	mut s := new_shake128()
 	s.write(data)
-	mut chunked := []u8{cap: expected.len}
-	for chunked.len < 1000 {
-		chunked << s.read(int_min(3, 1000 - chunked.len))
+	assert expected.len == 1000
+	for offset := 0; offset < 1000; offset += 3 {
+		end := int_min(offset + 3, 1000)
+		part := s.read(end - offset)
+		assert part == expected[offset..end], 'incremental read differed at offset ${offset}'
+		// Each read returns an owned buffer for this chunk.
+		unsafe { part.free() }
 	}
-
-	assert chunked == expected, 'reading 3 bytes at a time produced different output'
-	// The message and output buffers belong to this test.
-	unsafe {
-		data.free()
-		expected.free()
-		chunked.free()
-	}
+	// Release the full reference output after the comparisons.
+	unsafe { expected.free() }
 }
 
 fn test_shake128_writes_across_blocks() {
-	data := []u8{len: 700, init: u8(index * 7)}
+	data_bytes := [700]u8{init: u8(index * 7)}
+	// The streaming and one-shot hashes only read this fixed-size input.
+	data := unsafe { (&data_bytes[0]).vbytes(data_bytes.len) }
 	expected := shake128(data, 64)
 
 	mut s := new_shake128()
-	for step in [1, 13, 167, 168, 169] {
+	for step in [1, 13, 167, 168, 169]! {
 		s.reset()
 		mut off := 0
 		for off < data.len {
@@ -148,16 +151,16 @@ fn test_shake128_writes_across_blocks() {
 		// This read returns an owned output buffer.
 		unsafe { result.free() }
 	}
-	// The test owns the message and reference output.
-	unsafe {
-		data.free()
-		expected.free()
-	}
+	// The test owns the reference output.
+	unsafe { expected.free() }
 }
 
 fn test_shake_copy_is_independent() {
-	first := '0123456789abcdeA'.bytes()
-	second := '0123456789abcdeB'.bytes()
+	first_text := '0123456789abcdeA'
+	second_text := '0123456789abcdeB'
+	// The writes and reference hashes only read these literals.
+	first := unsafe { first_text.str.vbytes(first_text.len) }
+	second := unsafe { second_text.str.vbytes(second_text.len) }
 	prefix_len := first.len - 1
 	mut s := new_shake128()
 	s.write(first[..prefix_len])

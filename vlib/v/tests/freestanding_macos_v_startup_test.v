@@ -1,5 +1,11 @@
 import os
 
+struct MacosStartupCSignature {
+	name          string
+	direct        string
+	parenthesized string
+}
+
 // Compile the production V helpers for Darwin, then execute those exact helper
 // definitions against an independent Linux ABI oracle. This checks portable
 // startup logic without claiming to execute Darwin's syscall or Mach-O loader.
@@ -15,8 +21,13 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 	generated_path := os.join_path(root, 'main.c')
 	os.write_file(source, 'fn finish() {}\nfn main() { at_exit(finish) or { panic(err) } }\n')!
 	vexe := os.getenv_opt('VEXE') or { @VEXE }
+	msan_job := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
+	// The startup helpers exclude instrumentation, so the MSan shard can use
+	// the instrumented build for both the early call checks and the C oracle.
+	instrumentation := ['-profile', '-trace-calls']
+	generation_flags := if msan_job { instrumentation } else { []string{} }
 	generated := os.exec([vexe, '-os', 'macos', '-arch', 'amd64', '-freestanding', '-gc', 'none',
-		'-o', generated_path, source])
+		...generation_flags, '-o', generated_path, source])
 	assert generated.exit_code == 0, generated.output
 	c_source := os.read_file(generated_path)!
 	assert macos_public_at_exit_body(c_source).contains('atexit(')
@@ -33,18 +44,31 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 		}
 	}
 	assert startup_names.len > 0
+	oracle_names := [...startup_names, '_NSGetArgc', '_NSGetArgv', '_NSGetEnviron', '_NSGetProgname',
+		'_NSGetMachExecuteHeader', 'atexit']
+	oracle_signatures := oracle_names.map(MacosStartupCSignature{
+		name:          it
+		direct:        ' ${it}('
+		parenthesized: ' (${it})('
+	})
+	startup_signatures := oracle_signatures[..startup_names.len]
 	// Exclusions on a caller do not propagate to the syscall transport that
 	// runs before GS is installed. Check the actual instrumented leaf chain.
-	instrumented_path := os.join_path(root, 'instrumented.c')
-	instrumented := os.exec([vexe, '-os', 'macos', '-arch', 'amd64', '-freestanding', '-gc', 'none',
-		'-profile', '-trace-calls', '-o', instrumented_path, source])
-	assert instrumented.exit_code == 0, instrumented.output
-	instrumented_c := os.read_file(instrumented_path)!
+	instrumented_c := if msan_job {
+		c_source
+	} else {
+		instrumented_path := os.join_path(root, 'instrumented.c')
+		instrumented := os.exec([vexe, '-os', 'macos', '-arch', 'amd64', '-freestanding', '-gc',
+			'none', ...instrumentation, '-o', instrumented_path, source])
+		assert instrumented.exit_code == 0, instrumented.output
+		os.read_file(instrumented_path)!
+	}
 	mut early_functions := []string{}
 	for line in instrumented_c.split_into_lines() {
-		if !line.starts_with('\t') && (startup_names.any(line.contains(' ${it}(')) || line.contains(' sys_call')) && line.ends_with(' {') {
+		if !line.starts_with('\t') && line.ends_with(' {')
+			&& (line.contains(' sys_call') || startup_signatures.any(line.contains(it.direct))) {
 			early_functions << line
-			body := instrumented_c.all_after(line).all_before('\n}\n')
+			body := macos_startup_c_section(instrumented_c, line, '\n}\n')
 			assert !body.contains('_PROF_FN_START'), line
 			assert !body.contains('trace_calls__on_call'), line
 		}
@@ -71,18 +95,18 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 		assert !control_source.contains('bare_macos_atexit('), control
 		assert macos_public_at_exit_body(control_source).contains('atexit(') == (control == 'hosted'), control
 	}
-	assert_macos_startup_oracle(c_source, startup_names, root, clang)!
+	assert_macos_startup_oracle(c_source, oracle_signatures, root, clang)!
 	// Escaping registry nodes must survive compiler-managed local cleanup too.
 	autofree_path := os.join_path(root, 'autofree.c')
 	autofree := os.exec([vexe, '-os', 'macos', '-arch', 'amd64', '-freestanding', '-gc', 'none',
 		'-autofree', '-o', autofree_path, source])
 	assert autofree.exit_code == 0, autofree.output
-	assert_macos_startup_oracle(os.read_file(autofree_path)!, startup_names, root, clang)!
+	assert_macos_startup_oracle(os.read_file(autofree_path)!, oracle_signatures, root, clang)!
 	// Assemble the actual entry/thunk templates for the Mach-O target. No SDK
 	// or Mac host is needed for this syntax/relocation check.
 	asm_marker := '__asm__ (\n\t".section __TEXT,__text,regular,pure_instructions'
 	assert c_source.contains(asm_marker)
-	asm_definition := asm_marker + c_source.all_after(asm_marker).all_before('\n);') + '\n);\n'
+	asm_definition := asm_marker + macos_startup_c_section(c_source, asm_marker, '\n);') + '\n);\n'
 	asm_path := os.join_path(root, 'entry.c')
 	os.write_file(asm_path, asm_definition)!
 	assembly := os.exec([clang, '-target', 'x86_64-apple-macos10.13', '-c', asm_path, '-o',
@@ -90,11 +114,12 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 	assert assembly.exit_code == 0, assembly.output
 }
 
-fn assert_macos_startup_oracle(c_source string, startup_names []string, root string, clang string) ! {
+fn assert_macos_startup_oracle(c_source string, signatures []MacosStartupCSignature, root string, clang string) ! {
+	lines := c_source.split_into_lines()
 	mut declarations := ''
 	struct_names := ['BareMacProgramVars', 'BareMacTlsImage', 'BareMacTlvDescriptor', 'BareMacExitEntry']
 	for name in struct_names { declarations += 'typedef struct ${name} ${name};\n' }
-	for line in c_source.split_into_lines() {
+	for line in lines {
 		if line.starts_with('typedef void (*_fn_ptr_')
 			&& (line.contains('BareMacProgramVars*') || line.ends_with('(void*);') || line.ends_with('(void);')) {
 			declarations += line + '\n'
@@ -103,9 +128,9 @@ fn assert_macos_startup_oracle(c_source string, startup_names []string, root str
 	for name in struct_names {
 		marker := 'struct ${name} {'
 		assert c_source.contains(marker)
-		declarations += marker + c_source.all_after(marker).all_before('\n};') + '\n};\n'
+		declarations += marker + macos_startup_c_section(c_source, marker, '\n};') + '\n};\n'
 	}
-	for line in c_source.split_into_lines() {
+	for line in lines {
 		if !line.starts_with('\t') && line.contains(' g_bare_macos_') && line.ends_with(';') {
 			declarations += line + '\n'
 		}
@@ -116,12 +141,12 @@ fn assert_macos_startup_oracle(c_source string, startup_names []string, root str
 	}
 	mut bodies := ''
 	mut names := []string{}
-	for line in c_source.split_into_lines() {
-		name := macos_startup_c_definition_name(line, startup_names)
+	for line in lines {
+		name := macos_startup_c_definition_name(line, signatures)
 		if name.len > 0 {
 			names << name
 			declarations += line.trim_string_right(' {') + ';\n'
-			body := c_source.all_after(line).all_before('\n}\n')
+			body := macos_startup_c_section(c_source, line, '\n}\n')
 			if name != 'bare_macos_atexit' {
 				assert !body.contains('malloc('), name
 			}
@@ -132,9 +157,9 @@ fn assert_macos_startup_oracle(c_source string, startup_names []string, root str
 	assert 'bare_macos_tls_prepare' in names && 'bare_macos_prepare_start' in names
 	assert 'bare_macos_run_initializers' in names && 'bare_macos_run_finalizers' in names
 	assert 'bare_macos_normal_exit' in names, names.str()
-	message_symbol := bodies.all_after('string message = ').all_before(';')
+	message_symbol := macos_startup_c_section(bodies, 'string message = ', ';')
 	mut literal := ''
-	for line in c_source.split_into_lines() {
+	for line in lines {
 		if line.starts_with('_SL(${message_symbol},') { literal = line + '\n' }
 	}
 	assert literal.len > 0, message_symbol
@@ -164,7 +189,16 @@ fn test_at_exit_hosted_api_keeps_callbacks_and_captured_values() ! {
 fn first() { println("first") }
 fn second() { println("second") }
 fn third() { println("third") }
+fn register(value int) {
+	at_exit(fn [value] () { println(value) }) or { panic(err) }
+}
 fn main() {
+	if os.args.len > 1 && os.args[1] == "capture" {
+		register(11)
+		register(22)
+		println("main")
+		return
+	}
 	at_exit(first) or { panic(err) }
 	at_exit(second) or { panic(err) }
 	at_exit(third) or { panic(err) }
@@ -181,26 +215,22 @@ fn main() {
 		assert run.exit_code == if args.len == 1 { 0 } else { 7 }, run.output
 		assert run.output == 'main\nfirst\nthird\nsecond\nfirst\n', run.output
 	}
-	os.write_file(source, 'fn register(value int) {
-	at_exit(fn [value] () { println(value) }) or { panic(err) }
-}
-fn main() {
-	register(11)
-	register(22)
-	println("main")
-}
-')!
-	captured := os.exec([vexe, '-gc', 'none', '-cc', 'clang', '-o', binary, source])
-	assert captured.exit_code == 0, captured.output
-	run := os.exec([binary])
+	run := os.exec([binary, 'capture'])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'main\n22\n11\n', run.output
+}
+
+fn macos_startup_c_section(source string, opening string, closing string) string {
+	offset := source.index(opening) or { return source.all_before(closing) }
+	start := offset + opening.len
+	end := source.index_after(closing, start) or { source.len }
+	return source[start..end]
 }
 
 fn macos_public_at_exit_body(source string) string {
 	for line in source.split_into_lines() {
 		if !line.starts_with('\t') && line.contains(' at_exit(') && line.ends_with(' {') {
-			return source.all_after(line).all_before('\n}\n')
+			return macos_startup_c_section(source, line, '\n}\n')
 		}
 	}
 	assert false, 'missing public V at_exit implementation'
@@ -208,14 +238,12 @@ fn macos_public_at_exit_body(source string) string {
 }
 
 // Exported declarators may be parenthesized to avoid SDK function-like macros.
-fn macos_startup_c_definition_name(line string, startup_names []string) string {
+fn macos_startup_c_definition_name(line string, signatures []MacosStartupCSignature) string {
 	if line.starts_with('\t') || !line.ends_with(' {') { return '' }
-	for name in startup_names {
-		if line.contains(' ${name}(') || line.contains(' (${name})(') { return name }
-	}
-	for name in ['_NSGetArgc', '_NSGetArgv', '_NSGetEnviron', '_NSGetProgname',
-		'_NSGetMachExecuteHeader', 'atexit'] {
-		if line.contains(' ${name}(') || line.contains(' (${name})(') { return name }
+	for signature in signatures {
+		if line.contains(signature.direct) || line.contains(signature.parenthesized) {
+			return signature.name
+		}
 	}
 	return ''
 }

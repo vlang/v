@@ -748,7 +748,14 @@ fn test_pkgconfig_files_follow_requirements() {
 	os.write_file(os.join_path(root, 'receipttop.pc'), 'Name: receipttop\nDescription: top\nVersion: 1\nRequires: receiptbase\nLibs: -lreceipttop\n')!
 	os.setenv('PKG_CONFIG_PATH', root, true)
 	found := v3_pkgconfig_files(['receipttop'])
-	assert found.ok
+	if cmdexec.run('pkg-config', ['--print-requires', 'receipttop']).exit_code != 0 {
+		// Perl's PkgConfig, the `pkg-config` of Strawberry Perl on the Windows
+		// runners, has no --print-requires: the requirements of a package are not
+		// known then, and a build that asks for it is not reused.
+		assert !found.ok
+		return
+	}
+	assert found.ok, found.reason
 	assert os.join_path(root, 'receipttop.pc') in found.files
 	assert os.join_path(root, 'receiptbase.pc') in found.files
 	assert root in found.dirs
@@ -869,7 +876,8 @@ fn receipt_project_build(project string, executable string, cache string, cc str
 
 // Check that a native project runs the normal build on both unchanged and edited inputs.
 fn receipt_project_rebuilds(root string, project string, change fn () !) ! {
-	if os.find_abs_path_of_executable('clang') or { '' } == '' {
+	cc := $if windows { 'gcc' } $else { 'clang' }
+	if os.find_abs_path_of_executable(cc) or { '' } == '' {
 		return
 	}
 	age_tree(project)!
@@ -877,14 +885,14 @@ fn receipt_project_rebuilds(root string, project string, change fn () !) ! {
 	os.mkdir_all(os.dir(executable))!
 	age_unchanged_build_source(os.dir(executable))!
 	cache := os.join_path(root, 'cache')
-	first_output, first := receipt_project_build(project, executable, cache, 'clang')
+	first_output, first := receipt_project_build(project, executable, cache, cc)
 	assert first == '1'
 	assert !first_output.contains('unchanged build cache recorded'), first_output
-	again_output, again := receipt_project_build(project, executable, cache, 'clang')
+	again_output, again := receipt_project_build(project, executable, cache, cc)
 	assert again == '1'
 	assert !again_output.contains('unchanged build cache hit'), again_output
 	change()!
-	changed_output, changed := receipt_project_build(project, executable, cache, 'clang')
+	changed_output, changed := receipt_project_build(project, executable, cache, cc)
 	assert changed == '2', changed_output
 	assert !changed_output.contains('unchanged build cache hit'), changed_output
 }

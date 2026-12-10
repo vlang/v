@@ -971,6 +971,43 @@ fn (t &Transformer) explicit_generic_fn_value_decl_candidates(id flat.NodeId, ba
 	return ['${imported_module}.${base.value_text()}']
 }
 
+fn (mut t Transformer) prepare_meta_retained_specializations() {
+	// Worker AST views keep only newly emitted instances in specialized_fn_nodes.
+	// Snapshot earlier instances once, before forking those private output maps.
+	for id, _ in t.a.specialized_fn_nodes {
+		if id < 0 || id >= t.a.nodes.len || t.a.nodes[id].kind != .fn_decl {
+			continue
+		}
+		key := '${t.a.specialized_fn_modules[id]}\n${t.a.nodes[id].value}'
+		t.meta_retained_specializations[key] = flat.NodeId(id)
+	}
+}
+
+// mark_meta_retained_specializations_transformed keeps the transform stage away from the
+// instances that compile-time execution kept: checking them before evaluation already
+// lowered their bodies, and monomorphization reuses them as they are. Lowering one again
+// treats lowered nodes as source, such as the operands an assert reports as its message.
+fn (mut t Transformer) mark_meta_retained_specializations_transformed() {
+	for _, id in t.meta_retained_specializations {
+		if int(id) >= 0 && int(id) < t.transformed_fns.len {
+			t.transformed_fns[int(id)] = true
+		}
+	}
+}
+
+fn (t &Transformer) meta_retained_specialization(decl GenericFnDecl, args_ids []u32) ?flat.NodeId {
+	if t.meta_retained_specializations.len == 0 {
+		return none
+	}
+	name := specialized_generic_fn_value(decl.node.value, args_ids)
+	id := t.meta_retained_specializations['${decl.module}\n${name}'] or { return none }
+	if int(id) < 0 || int(id) >= t.a.nodes.len || t.a.nodes[int(id)].kind != .fn_decl
+		|| t.a.nodes[int(id)].value != name {
+		return none
+	}
+	return id
+}
+
 fn (mut t Transformer) request_generic_fn_specialization(decl GenericFnDecl, args_ids []u32) {
 	// Callers pass the canonical arguments used to form `clone_value`. Resolving
 	// them again in the declaration module could rebind a caller-owned type.
@@ -980,6 +1017,13 @@ fn (mut t Transformer) request_generic_fn_specialization(decl GenericFnDecl, arg
 	t.note_library_instance_request(decl, key)
 	if t.generic_fn_spec_nodes.contains(key) || t.generic_fn_specs_in_progress.contains(key)
 		|| t.pending_generic_fn_spec_keys.contains(key) {
+		return
+	}
+	if clone_id := t.meta_retained_specialization(decl, concrete_args) {
+		// Resolve retained instances before dispatch. Worker output roots are
+		// rebased during merge, so an existing base node must never be queued.
+		t.generic_fn_spec_nodes.set(key, clone_id)
+		t.generated_fn_used_names(decl, clone_id, concrete_args)
 		return
 	}
 	t.pending_generic_fn_spec_keys.set(key, true)
@@ -3686,7 +3730,15 @@ fn (mut t Transformer) collect_generic_struct_specs_range(decls map[u32]GenericS
 		if scan_node_type {
 			seen_context_types[node.typ] = true
 		}
+		t.generic_spec_scan_node = node_idx
+		t.generic_spec_scan_named_param = false
 		t.collect_generic_struct_specs_from_node(node, node_module, node_file, scan_node_type, decls, mut specs)
+		if t.generic_spec_scan_named_param && scan_node_type {
+			// A template's `Box[T]` is no spec, but a later node of the same file can
+			// spell one the same way, for a program type `T`.
+			seen_context_types.delete(node.typ)
+		}
+		t.generic_spec_scan_node = -1
 	}
 }
 
@@ -3867,7 +3919,10 @@ fn (mut t Transformer) collect_generic_struct_spec_from_type(typ_id u32, module_
 	for arg_source_id in args_source_ids {
 		t.collect_generic_struct_spec_from_type(arg_source_id, module_name, file_name, decls, mut specs)
 	}
-	if t.generic_args_have_placeholders(args_source_ids) { return }
+	if t.generic_args_have_placeholders(args_source_ids)
+		|| t.generic_args_name_scan_scope_params(syntax.generic_app_args()) {
+		return
+	}
 	alias_name_id := t.generic_qualified_alias_name(base_id, module_name)
 	if target_source_id := t.tc.type_aliases.type_id(alias_name_id) {
 		params := types.generic_param_texts(t.tc.type_alias_generic_params[alias_name_id] or { []u32{} })
@@ -4943,6 +4998,10 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	if clone_id := t.generic_fn_spec_nodes.get(spec_key) {
 		return clone_id
 	}
+	if clone_id := t.meta_retained_specialization(decl, concrete_args_source_ids) {
+		t.generic_fn_spec_nodes.set(spec_key, clone_id)
+		return clone_id
+	}
 	if t.generic_fn_specs_in_progress.contains(spec_key) {
 		return flat.empty_node
 	}
@@ -5032,7 +5091,9 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		&& decl.file !in t.tc.diagnostic_files
 	// An instance that the program's code asks for is checked (see LibraryBodies).
 	program_library_instance := library_clone && t.library_bodies.program_specs.contains(spec_key)
-	header_only := library_clone && !t.library_instance_needs_body(concrete_args_source_ids.clone())
+	preserve_generic_source := !isnil(t.tc) && t.tc.meta_preserve_generics
+	header_only := library_clone && !preserve_generic_source
+		&& !t.library_instance_needs_body(concrete_args_source_ids.clone())
 		&& !program_library_instance
 	if library_clone {
 		t.tc.library_instances++
@@ -11704,8 +11765,10 @@ fn (t &Transformer) infer_generic_fn_type_args(param_id u32, arg_id u32, mut inf
 	if !p.function_closed() || !a.function_closed() { return }
 	for i, p_param in p.function_params() {
 		if i >= a.function_params().len { break }
-		t.infer_generic_type_args(flat.source_type_syntax(p_param).generic_parameter_payload(),
-			flat.source_type_syntax(a.function_params()[i]).generic_parameter_payload(), mut inferred)
+		// Match the parameter storage types on both sides. A lowered `mut T`
+		// callback uses `&T`; discarding the pattern's mut mode would bind T to &T.
+		t.infer_generic_type_args(flat.source_type_syntax(p_param).parameter_type(),
+			flat.source_type_syntax(a.function_params()[i]).parameter_type(), mut inferred)
 	}
 	if p.function_result() != 0 && a.function_result() != 0 {
 		t.infer_generic_type_args(p.function_result(), a.function_result(), mut inferred)
@@ -12043,6 +12106,23 @@ fn (mut t Transformer) generic_clone_call_type_args(node flat.Node, decl Generic
 	param_names := t.generic_fn_param_names(decl.node, decl.module)
 	is_receiver := t.generic_decl_is_receiver_method(decl.node)
 		&& !t.generic_call_is_static_assoc_selector(node, decl)
+	if !is_receiver {
+		if explicit_source_ids := t.explicit_generic_call_args(node, t.cur_module) {
+			if explicit_source_ids.len == param_names.len {
+				// A complete explicit list fixes every binding; argument and return
+				// inference cannot replace it. Keep substitution and caller provenance.
+				mut call_args := []u32{cap: param_names.len}
+				for source_id in explicit_source_ids {
+					arg_source_id := t.subst_type(source_id, args_ids)
+					if t.generic_arg_is_unresolved(arg_source_id) {
+						return []u32{}
+					}
+					call_args << t.inherited_generic_arg_for_decl_module(arg_source_id, decl.module, args_ids)
+				}
+				return call_args
+			}
+		}
+	}
 	receiver_params := if is_receiver { t.generic_receiver_param_names(decl) } else { []string{} }
 	mut inferred := map[string]u32{}
 	mut param_idx := 0
@@ -12352,7 +12432,7 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		} else if node.kind == .if_expr && (i == 1 || i == 2) {
 			t.collect_generic_typeof_smartcasts(t.a.child(&node, 0), args_ids, i == 2)
 		}
-		child_context_source_id := t.generic_clone_child_return_context(node, i, return_context_id, argument_types_source_ids.clone())
+		child_context_source_id := t.generic_clone_child_return_context(node, i, return_context_id, argument_types_source_ids)
 
 		child := t.clone_generic_node_with_return_context(t.a.child(&node, i), args_ids,
 			child_context_source_id)
@@ -14621,18 +14701,10 @@ fn (mut t Transformer) generic_decl_has_method_level_params(decl GenericFnDecl) 
 	if all_params.len == 0 {
 		return false
 	}
-	mut receiver_params := []string{}
-	if decl.node.value.contains('.') {
-		receiver := decl.node.value.all_before_last('.')
-		t.collect_generic_param_names_from_type(receiver, decl.module, mut receiver_params)
-	}
-	for i in 0 .. decl.node.children_count {
-		child := t.a.child_node(&decl.node, i)
-		if child.kind == .param {
-			t.collect_generic_param_names_from_type_id(child.typ, decl.module, mut receiver_params)
-			break
-		}
-	}
+	// The receiver struct's declared parameters belong to the receiver even when
+	// the program declares a type with the same spelling: `orm.QueryBuilder[T]`
+	// in a program with its own `struct T`.
+	receiver_params := t.generic_receiver_param_names(decl)
 	for param in all_params {
 		// Lifetimes do not change the emitted runtime signature. A method-level
 		// lifetime can therefore share the receiver's concrete type specialization.
@@ -16981,6 +17053,29 @@ fn is_generic_fn_placeholder_name(typ string) bool {
 		return is_generic_fn_placeholder_name(clean.all_after_last('.'))
 	}
 	return clean.len == 1 && clean[0] >= `A` && clean[0] <= `Z`
+}
+
+// generic_args_name_scan_scope_params reports whether one of `args_ids`, spelled by
+// the node that a generic spec scan reads, names a generic parameter in scope there:
+// the `T` of `Box[T]{}` in `fn box[T]()`, or in a module's template that a program
+// with a `struct T` of its own imports. Such a spelling is no specialization, though
+// the program's type makes the parameter look like a concrete one.
+fn (mut t Transformer) generic_args_name_scan_scope_params(args_ids []u32) bool {
+	if t.generic_spec_scan_node < 0 {
+		return false
+	}
+	// A generic parameter is spelled with one capital letter.
+	if !args_ids.any(flat.source_type_query(it).has(.generic_token)) {
+		return false
+	}
+	params := t.node_scope_generic_params(flat.NodeId(t.generic_spec_scan_node))
+	for arg in args_ids {
+		if generic_id_contains_param(arg, params) {
+			t.generic_spec_scan_named_param = true
+			return true
+		}
+	}
+	return false
 }
 
 fn (t &Transformer) generic_args_have_placeholders(args_ids []u32) bool {

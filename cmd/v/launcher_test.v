@@ -181,6 +181,20 @@ fn test_tools_that_consume_prefix_compiler_options_receive_them() {
 	]
 }
 
+fn test_verify_launcher_keeps_solver_options_literal() {
+	index, command := find_command(['verify', '--solver', '/tmp/z3 solver', 'file.v'])
+	assert index == 0
+	assert command == 'verify'
+	assert external_tool_runtime_args('verify', ['-cc', 'gcc'], [
+		'verify',
+		'--solver',
+		'/tmp/z3 solver',
+		'--timeout-ms',
+		'1234',
+		'file.v',
+	]) == ['--solver', '/tmp/z3 solver', '--timeout-ms', '1234', 'file.v']
+}
+
 fn test_self_launcher_keeps_replacement_backend_options_out_of_helper_build() {
 	prefix := ['-b', 'fastc', '-os', 'linux', '-arch', 'arm64', '-silent']
 	assert external_tool_compile_args('vself', prefix) == ['-silent', '-g', '-gc', 'none']

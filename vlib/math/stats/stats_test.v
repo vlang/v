@@ -128,6 +128,35 @@ fn test_mode() {
 	assert math.alike(o, 3)
 }
 
+fn test_mode_large_integer_input_preserves_first_occurrence() {
+	first := max_u64
+	mut data := [first, u64(7), 7]
+	for i in 100 .. 356 {
+		data << u64(i)
+	}
+	data << first
+	assert stats.mode(data) == first
+	data << u64(7)
+	assert stats.mode(data) == 7
+}
+
+type ModeBucket = int
+
+fn (a ModeBucket) == (b ModeBucket) bool {
+	return int(a) % 10 == int(b) % 10
+}
+
+fn test_mode_integer_alias_preserves_custom_equality() {
+	data := []ModeBucket{len: 256, init: if index == 0 {
+		ModeBucket(12)
+	} else if index < 130 {
+		ModeBucket(22)
+	} else {
+		ModeBucket(7)
+	}}
+	assert int(stats.mode(data)) == 12
+}
+
 fn test_rms() {
 	// Tests were also verified on Wolfram Alpha
 	mut data := [10.0, 4.45, 5.9, 2.7]
