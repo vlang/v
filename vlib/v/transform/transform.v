@@ -23946,16 +23946,19 @@ fn (t &Transformer) comptime_struct_type_known(raw_id u32) bool {
 	} else {
 		t.refresh_checker_struct_type_name_index()
 	}
+	// A C representation such as C.IError can share an interface's short name.
 	for candidate_id in [clean_id, base_id] {
 		if candidate_id == 0 { continue }
 		short_id := flat.source_type_syntax(candidate_id).unqualified()
 		if prepared {
 			if t.generic_checker_struct_names[candidate_id] || t.generic_checker_struct_short_names[short_id] {
-				return true
+				return !t.is_interface_type(clean_id)
 			}
 			continue
 		}
-		if cache.struct_names[candidate_id] || cache.struct_short_names[short_id] { return true }
+		if cache.struct_names[candidate_id] || cache.struct_short_names[short_id] {
+			return !t.is_interface_type(clean_id)
+		}
 	}
 	return false
 }
