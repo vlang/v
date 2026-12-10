@@ -1,0 +1,49 @@
+name: Big integer arithmetic ownership
+
+on:
+  pull_request:
+    paths:
+      - 'vlib/math/big/**'
+      - '.github/workflows/big_integer_ownership_ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: big-integer-ownership-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.compiler }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    env:
+      VJOBS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build V
+        id: build
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Rebuild compiler
+        run: ./v self
+      - name: Verify arithmetic and printing allocations
+        run: |
+          ./v -cc ${{ matrix.compiler }} -autofree -gc none -d track_heap -nocache -silent vlib/math/big/arithmetic_allocations_test.c.v
+      - name: Run big integer suite
+        run: |
+          ./v -cc ${{ matrix.compiler }} -silent test vlib/math/big/
+      - name: Verify formatting
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          ./v fmt -w vlib/math/big/integer.v vlib/math/big/arithmetic_allocations_test.c.v
+          git diff --exit-code
