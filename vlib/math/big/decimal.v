@@ -19,7 +19,7 @@ fn (integer Integer) decimal_str() string {
 	// 30103 / 100000 is an upper bound for log10(2). Round up to whole chunks.
 	size := int(i64(bit_len) * 30103 / 100000) + 1
 	mut buf := []u8{len: (size + 8) / 9 * 9 + 1, init: `0`}
-	// bytestr copies the output. free also clears the owned array header,
+	// The output string owns a copy. free also clears the owned array header,
 	// keeping this explicit cleanup compatible with a later automatic drop.
 	defer { unsafe { buf.free() } }
 	mut powers := if len >= decimal_conversion_limit {
@@ -39,7 +39,7 @@ fn (integer Integer) decimal_str() string {
 		start--
 		buf[start] = `-`
 	}
-	result := buf[start..].bytestr()
+	result := unsafe { tos(&buf[start], buf.len - start) }.clone()
 	return result
 }
 
