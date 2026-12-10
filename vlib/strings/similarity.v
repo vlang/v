@@ -36,8 +36,7 @@ fn abs2(a int, b int) int {
 	return a - b
 }
 
-// levenshtein_distance uses the Levenshtein Distance algorithm to calculate
-// the distance between between two strings `a` and `b` (lower is closer).
+// levenshtein_distance returns the byte-wise edit distance between `a` and `b`.
 @[direct_array_access]
 pub fn levenshtein_distance(a string, b string) int {
 	if a.len == 0 {
@@ -49,21 +48,23 @@ pub fn levenshtein_distance(a string, b string) int {
 	if a == b {
 		return 0
 	}
-	mut row := []int{len: a.len + 1, init: index}
-	for i := 1; i < b.len + 1; i++ {
+	columns := if a.len <= b.len { a } else { b }
+	rows := if a.len <= b.len { b } else { a }
+	mut row := []int{len: columns.len + 1, init: index}
+	for i := 1; i < rows.len + 1; i++ {
 		mut prev := i
-		for j := 1; j < a.len + 1; j++ {
+		for j := 1; j < columns.len + 1; j++ {
 			mut current := row[j - 1] // match
-			if b[i - 1] != a[j - 1] {
+			if rows[i - 1] != columns[j - 1] {
 				// insertion, substitution, deletion
 				current = min(row[j - 1] + 1, prev + 1, row[j] + 1)
 			}
 			row[j - 1] = prev
 			prev = current
 		}
-		row[a.len] = prev
+		row[columns.len] = prev
 	}
-	return row[a.len]
+	return row[columns.len]
 }
 
 // levenshtein_distance_percentage calculates string similarity as a percentage (higher is closer).
@@ -90,18 +91,17 @@ pub fn dice_coefficient(s1 string, s2 string) f32 {
 	if s1.len < 2 || s2.len < 2 {
 		return 0.0
 	}
-	a := if s1.len > s2.len { s1 } else { s2 }
-	b := if a == s1 { s2 } else { s1 }
-	mut first_bigrams := map[string]int{}
+	a := if s1.len <= s2.len { s1 } else { s2 }
+	b := if s1.len <= s2.len { s2 } else { s1 }
+	mut first_bigrams := map[u16]int{}
 	for i in 0 .. a.len - 1 {
-		bigram := a[i..i + 2]
-		q := if bigram in first_bigrams { first_bigrams[bigram] + 1 } else { 1 }
-		first_bigrams[bigram] = q
+		bigram := (u16(a[i]) << 8) | u16(a[i + 1])
+		first_bigrams[bigram]++
 	}
 	mut intersection_size := 0
 	for i in 0 .. b.len - 1 {
-		bigram := b[i..i + 2]
-		count := if bigram in first_bigrams { first_bigrams[bigram] } else { 0 }
+		bigram := (u16(b[i]) << 8) | u16(b[i + 1])
+		count := first_bigrams[bigram]
 		if count > 0 {
 			first_bigrams[bigram] = count - 1
 			intersection_size++
