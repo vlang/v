@@ -1,0 +1,79 @@
+name: Fixed-array slice ownership validation
+
+on:
+  push:
+    branches:
+      - 'validate/autofree-fixed-array-slice-33525-4fc6bc7'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fixed-array-slice-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  focused:
+    name: Allocation and sanitizer checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      VJOBS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          ref: ${{ github.sha }}
+      - name: Verify candidate source identity
+        run: |
+          test "$(git rev-parse HEAD^)" = '4fc6bc7142dab7d92f672fbbae8ef64c1fac0ccb'
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/autofree_fixed_array_slice_validation.yml'
+      - name: Build V
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+          bootstrap-fallback: 'true'
+      - name: Rebuild compiler
+        run: |
+          ./v self
+          ./v version
+      - name: Verify formatting
+        run: |
+          ./v fmt -verify vlib/v/transform/array.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/compiler_tests/autofree_fixed_array_slice_test.v
+      - name: Verify fixed-array allocations with GCC
+        env:
+          VFLAGS: '-cc gcc'
+        run: ./v -cc gcc -silent vlib/v/compiler_tests/autofree_fixed_array_slice_test.v
+      - name: Verify fixed-array allocations with Clang
+        env:
+          VFLAGS: '-cc clang'
+        run: ./v -cc clang -silent vlib/v/compiler_tests/autofree_fixed_array_slice_test.v
+      - name: Check original reproduction with AddressSanitizer and LeakSanitizer
+        run: |
+          cat > "$RUNNER_TEMP/fixed_array_slice_leak.v" <<'V'
+          import encoding.binary
+
+          fn get() []u8 {
+              mut b := [4]u8{}
+              b[0] = 1
+              return b[..]
+          }
+
+          fn main() {
+              x := get()
+              assert x.len == 4
+              assert x[0] == 1
+              y := binary.big_endian_get_u32(0x01020304)
+              assert y.len == 4
+              assert y[0] == 1
+              assert y[1] == 2
+              assert y[2] == 3
+              assert y[3] == 4
+          }
+          V
+          ./v -no-retry-compilation -no-memory-limit -nocache -autofree -gc none -cc clang -cflags '-fsanitize=address -fno-omit-frame-pointer -g' -o "$RUNNER_TEMP/fixed_array_slice_leak" "$RUNNER_TEMP/fixed_array_slice_leak.v"
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 "$RUNNER_TEMP/fixed_array_slice_leak"
+      - name: Confirm tracked sources are unchanged
+        if: always()
+        run: git diff --exit-code
