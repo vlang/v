@@ -64,6 +64,13 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
         with:
           arch: x64
+      - name: Bootstrap the C backend with MSVC
+        shell: pwsh
+        env:
+          VFLAGS: '-d skip_eval'
+        run: |
+          .\makev.bat -msvc
+          if ($LASTEXITCODE -ne 0) { throw "MSVC bootstrap failed" }
       - name: Build V
         uses: ./.github/actions/setup-v
         with:
