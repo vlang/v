@@ -17091,9 +17091,14 @@ fn (mut t Transformer) transform_assign_stmt(id flat.NodeId, node flat.Node) []f
 	if node.children_count == 0 {
 		return [id]
 	}
-	assign_lhs_id := t.a.child(node, 0)
-	if t.valid_node_id(assign_lhs_id) && t.a.node(assign_lhs_id).kind == .ident {
-		t.fresh_array_vars.delete(t.a.node(assign_lhs_id).value)
+	// Any reassignment may replace a fresh buffer with a borrowed slice view,
+	// so every plain-ident LHS is invalidated before lowering can consult the
+	// map. Later targets of a multi-assignment are lowered directly and never
+	// revisit this step.
+	for lhs_id in t.multi_assign_lhs_ids(node) {
+		if t.valid_node_id(lhs_id) && t.a.node(lhs_id).kind == .ident {
+			t.fresh_array_vars.delete(t.a.node(lhs_id).value)
+		}
 	}
 	if expanded := t.try_expand_multi_return_assign(node) {
 		return expanded
@@ -20734,15 +20739,24 @@ fn (mut t Transformer) transform_decl_assign_stmt(id flat.NodeId, node flat.Node
 		panic('internal error: empty decl_assign child in ${t.cur_fn_name}: count=${node.children_count} typ=${node.typ_text()} value=${node.value_text()} children=${parts.join('|')}')
 	}
 	source_lhs := t.a.node(t.a.child(&node, 0))
-	if source_lhs.kind == .ident && t.valid_node_id(source_rhs_id) {
-		rhs_node := t.a.node(source_rhs_id)
-		if rhs_node.kind == .array_init || rhs_node.kind == .array_literal {
-			t.fresh_array_vars[source_lhs.value] = true
-		} else if rhs_node.kind == .call {
-			callee := t.a.node(t.a.child(rhs_node, 0))
-			if callee.value in ['array_new', '__new_array_noscan', '__new_array_aligned'] {
-				t.fresh_array_vars[source_lhs.value] = true
+	if source_lhs.kind == .ident {
+		// The map is function-wide and keyed by name, so a declaration that
+		// shadows an earlier fresh binding with a non-fresh RHS must clear the
+		// old mark, not only add new ones.
+		mut fresh := false
+		if t.valid_node_id(source_rhs_id) {
+			rhs_node := t.a.node(source_rhs_id)
+			if rhs_node.kind == .array_init || rhs_node.kind == .array_literal {
+				fresh = true
+			} else if rhs_node.kind == .call && t.valid_node_id(t.a.child(rhs_node, 0)) {
+				callee := t.a.node(t.a.child(rhs_node, 0))
+				fresh = callee.value in ['array_new', '__new_array_noscan', '__new_array_aligned']
 			}
+		}
+		if fresh {
+			t.fresh_array_vars[source_lhs.value] = true
+		} else {
+			t.fresh_array_vars.delete(source_lhs.value)
 		}
 	}
 	shadows_pointer_storage := source_single_decl && source_lhs.kind == .ident
