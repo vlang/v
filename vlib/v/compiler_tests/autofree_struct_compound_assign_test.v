@@ -166,7 +166,8 @@ fn test_autofree_releases_replaced_struct_compound_assignment_storage() {
 	cflags_args := if cflags == '' { []string{} } else { ['-cflags', cflags] }
 	for mode in [['-no-parallel'], []string{}] {
 		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'track_heap', ...compiler_flags, ...cflags_args, ...mode, 'run', source])
+			'-gc', 'none', '-d', 'track_heap', ...compiler_flags, ...cflags_args, ...mode, 'run',
+			source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
 }

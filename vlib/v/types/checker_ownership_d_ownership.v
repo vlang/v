@@ -4643,7 +4643,11 @@ fn (mut tc TypeChecker) ownership_add_fn_return_param_descendant(fn_name string,
 	if return_type := tc.fn_ret_types[fn_name] {
 		is_multi_return := multi_return_payload_type(return_type) != none
 		if slot_idx == 0 || is_multi_return {
-			projection := if is_multi_return { '[${slot_idx}]${target_suffix}' } else { target_suffix }
+			projection := if is_multi_return {
+				'[${slot_idx}]${target_suffix}'
+			} else {
+				target_suffix
+			}
 			if projected_type := tc.returned_receiver_projection_type(return_type, projection) {
 				// A scalar field copies its value, not its parameter's storage. Preserve
 				// unknown projections conservatively until their concrete type is known.
