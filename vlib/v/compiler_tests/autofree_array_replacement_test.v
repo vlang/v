@@ -88,6 +88,25 @@ fn retained_field(index int) {
  assert cols[index].name == 'retained'
  assert cols[index].nn
 }
+fn conditional_field(index int, keep bool) {
+ mut cols := [Col{name: 'retained'.clone()}]
+ cols[index] = if keep {
+  Col{name: cols[index].name, nn: true}
+ } else {
+  Col{name: 'replacement'.clone(), nn: true}
+ }
+ assert cols[index].name == 'retained'
+ assert cols[index].nn
+}
+fn matched_field(index int, keep bool) {
+ mut cols := [Col{name: 'retained'.clone()}]
+ cols[index] = match keep {
+  true { Col{name: cols[index].name, nn: true} }
+  false { Col{name: 'replacement'.clone(), nn: true} }
+ }
+ assert cols[index].name == 'retained'
+ assert cols[index].nn
+}
 fn same_slot(index int) {
  mut cols := [Col{name: 'same'.clone()}]
  cols[index] = cols[index]
@@ -155,6 +174,12 @@ fn main() {
  eprintln('BEGIN retained')
  retained_field(0)
  eprintln('END retained')
+ eprintln('BEGIN conditional')
+ conditional_field(0, true)
+ eprintln('END conditional')
+ eprintln('BEGIN matched')
+ matched_field(0, true)
+ eprintln('END matched')
  eprintln('BEGIN self')
  same_slot(0)
  eprintln('END self')
@@ -198,6 +223,8 @@ fn test_autofree_releases_replaced_array_elements() {
 			'manual':         0
 			'assoc':          3
 			'retained':       2
+			'conditional':    2
+			'matched':        2
 			'self':           2
 			'moved':          4
 			'static_moved':   4

@@ -17432,7 +17432,7 @@ fn (t &Transformer) autofree_index_value_reuses_storage(id flat.NodeId, target_i
 		return false
 	}
 	if node.kind in [.struct_init, .assoc, .array_literal, .array_init, .field_init, .paren,
-		.cast_expr, .expr_stmt] {
+		.cast_expr, .expr_stmt, .if_expr, .match_stmt, .match_branch, .or_expr, .block] {
 		for i in 0 .. node.children_count {
 			if t.autofree_index_value_reuses_storage(t.a.child(&node, i), target_id) {
 				return true

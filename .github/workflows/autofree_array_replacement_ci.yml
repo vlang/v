@@ -30,7 +30,6 @@ jobs:
           ./v self
           ./v fmt -verify vlib/v/transform/transform.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/compiler_tests/autofree_array_replacement_test.v
           git diff --check
-          ./v check-md vlib/v/skills/v-memory/references/OWNERSHIP.md
       - name: Run array replacement regressions with GCC and Clang
         run: |
           VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_array_replacement_test.v
@@ -43,6 +42,8 @@ jobs:
           ASAN_OPTIONS: 'detect_leaks=1:halt_on_error=1'
           LSAN_OPTIONS: 'exitcode=23'
         run: ./v -cc clang -silent vlib/v/compiler_tests/autofree_array_replacement_test.v
+      - name: Check memory guide examples
+        run: ./v check-md vlib/v/skills/v-memory/references/OWNERSHIP.md
       - name: Install compiler-test dependencies
         run: |
           .github/workflows/disable_azure_mirror.sh

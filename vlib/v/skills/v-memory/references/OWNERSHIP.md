@@ -144,8 +144,12 @@ struct Column {
 }
 
 fn main() {
-	mut columns := [Column{name: 'old'.clone()}]
-	columns[0] = Column{name: 'new'.clone()}
+	mut columns := [Column{
+		name: 'old'.clone()
+	}]
+	columns[0] = Column{
+		name: 'new'.clone()
+	}
 	assert columns[0].name == 'new'
 }
 ```
