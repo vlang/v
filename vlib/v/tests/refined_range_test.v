@@ -18,6 +18,15 @@ fn Nonzero.from(value int) !Nonzero {
 	return Nonzero(value)
 }
 
+@[range: '0..4294967295']
+type Word = u32
+
+fn Word.from(value u32) !Word {
+	return Word(value)
+}
+
+const all_ones = ~u32(0)
+
 fn test_refined_range_valid_literal() {
 	p := Port(5)
 	assert u16(p) == 5
@@ -48,4 +57,11 @@ fn test_refined_nonzero_values() {
 	} else {
 		assert err.msg() == 'zero'
 	}
+}
+
+fn test_refined_unsigned_named_constant_keeps_its_width() {
+	// `~u32(0)` is a named u32 constant: its value is 4294967295, not -1.
+	assert u32(Word(all_ones)) == 4294967295
+	// The literal control.
+	assert u32(Word(4294967295)) == 4294967295
 }
