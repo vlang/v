@@ -32987,6 +32987,23 @@ fn (t &Transformer) expr_value_type(id flat.NodeId) u32 {
 		return u32(0)
 	}
 	node := t.a.nodes[int(id)]
+	if node.children_count > 0 {
+		match node.kind {
+			.paren, .dump_expr {
+				// Transparent wrappers must retain the concrete type of generic calls.
+				return t.expr_value_type(t.a.child(&node, 0))
+			}
+			.prefix {
+				if node.op == .mul {
+					child_type := t.expr_value_type(t.a.child(&node, 0))
+					if flat.source_type_shape(child_type).has(.pointer) {
+						return t.trim_pointer_type(child_type)
+					}
+				}
+			}
+			else {}
+		}
+	}
 	if node.kind == .ident
 		&& (t.mut_param_values[node.value_text()] || t.pointer_value_rvalues[node.value_text()]) {
 		typ := t.var_type(node.value_text())
@@ -32998,7 +33015,7 @@ fn (t &Transformer) expr_value_type(id flat.NodeId) u32 {
 		source_id := t.a.child(&node, 0)
 		source_node := t.a.nodes[int(source_id)]
 		source_type_source_id := t.json_decode_or_expr_type(source_id, source_node) or {
-			t.node_type(source_id)
+			t.expr_value_type(source_id)
 		}
 
 		if t.is_optional_type_name(source_type_source_id) {
