@@ -7128,7 +7128,7 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		'v/driver/native_object_cache.c.v' {
 			return normalized_c_include_arg_path(include_arg) == root + '/vlib/v/driver/native_object_cache.h'
 		}
-		'v/cmdexec/cmdexec_pipe.c.v' {
+		'v/cmdexec/cmdexec_pipe.c.v', 'v/eval/runtime_process.c.v' {
 			return include_arg == '<windows.h>'
 				|| (g.target.os in ['macos', 'linux', 'android', 'termux', 'freebsd', 'openbsd',
 					'dragonfly', 'ios']
@@ -7148,6 +7148,8 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		}
 		'v/gen/c/output_nix.c.v' { return include_arg == '<sys/uio.h>' }
 		'v/gen/fastc/unit_compile_nix.c.v' { return include_arg == '<signal.h>' }
+		'v/eval/runtime_dirs.c.v' { return include_arg in ['<dirent.h>', '<errno.h>'] }
+		'v/eval/runtime_os.c.v' { return include_arg in ['<errno.h>', '<stdio.h>'] }
 		'v/diagserver/diagserver_nix.c.v' {
 			return include_arg in ['<errno.h>', '<signal.h>', '<sys/file.h>', '<sys/wait.h>',
 				'<unistd.h>']
