@@ -124,6 +124,9 @@ jobs:
       # Build to a separate output so the compiler under test is not overwritten.
       - name: Ensure V can be compiled with -autofree
         continue-on-error: true
+        # The ownership checker can spend more than the job's 20 minutes on cmd/v. Stop the
+        # step first, so that this non-blocking check cannot cancel the steps after it.
+        timeout-minutes: 8
         run: ./v -autofree -o v_autofree cmd/v
 
       - name: Ensure V can be compiled with -no-closures

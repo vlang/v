@@ -74,6 +74,8 @@ fn literal(mut a flat.FlatAst, value eval.Value, expected u32, pos token.Pos, de
 			return add_children_node(mut a, .block, 'unsafe', value.type_name, [statement], pos)
 		}
 		eval.ArrayValue {
+			// Native-backed arrays keep their elements outside `values`.
+			items := runner.array_values(value)!
 			mut typ := expected
 			shape := flat.source_type_shape(typ)
 			fixed := shape.has(.leading_bracket) && !shape.has(.array_type)
@@ -84,19 +86,19 @@ fn literal(mut a flat.FlatAst, value eval.Value, expected u32, pos token.Pos, de
 				elem = flat.source_type_syntax(typ).first_bracket_base()
 			}
 			if elem == 0 {
-				if value.values.len == 0 {
+				if items.len == 0 {
 					return error('vmeta: an empty array needs an element type')
 				}
-				elem = scalar_type(value.values[0])
+				elem = scalar_type(items[0])
 			}
 			if !fixed {
 				typ = flat.source_type_composition_one(.array, elem)
 			}
-			mut children := []flat.NodeId{cap: value.values.len}
-			for item in value.values {
+			mut children := []flat.NodeId{cap: items.len}
+			for item in items {
 				children << literal(mut a, item, elem, pos, depth + 1, runner)!
 			}
-			if value.values.len == 0 && !fixed {
+			if items.len == 0 && !fixed {
 				return a.add_node(flat.Node{ kind: .array_init, source_value: elem, typ: typ, pos: pos })
 			}
 			id := add_children_node(mut a, .array_literal, '', typ, children, pos)
@@ -124,8 +126,10 @@ fn literal(mut a flat.FlatAst, value eval.Value, expected u32, pos token.Pos, de
 				return error('vmeta: a map needs concrete key and value types')
 			}
 			typ := flat.source_type_composition_two(.map, key_type, value_type)
-			mut children := []flat.NodeId{cap: value.entries.len * 2}
-			for entry in value.entries {
+			// Map entries live in shared storage, including writes through element references.
+			entries := value.entries_snapshot()
+			mut children := []flat.NodeId{cap: entries.len * 2}
+			for entry in entries {
 				children << literal(mut a, entry.key, key_type, pos, depth + 1, runner)!
 				children << literal(mut a, entry.value, value_type, pos, depth + 1, runner)!
 			}

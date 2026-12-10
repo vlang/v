@@ -87,22 +87,26 @@ fn (g &FlatGen) enum_pointer_c_type(t &types.Type) ?string {
 // values need for an enum with a backing type (`enum E as u64`). Those pass other
 // enums as `int`. A narrower value round-trips through `int`, but a 64 bit value
 // would be truncated, and a pointer (`mut e E`) must address the real storage: an
-// `int*` to a `u8` field would overwrite the bytes after it.
+// `int*` to a `u8` field would overwrite the bytes after it. An alias of the enum, or of a
+// pointer to it (`type EPtr = &E`), needs the same C type as the enum or the pointer.
 fn (g &FlatGen) wide_enum_signature_c_type(t &types.Type) ?string {
-	if t is types.Pointer {
-		if t.base_type is types.Enum {
-			if info := g.enum_backing_info(t.base_type.source_type_id()) {
+	unaliased := unalias_type(t)
+	if unaliased is types.Pointer {
+		pointee := unalias_type(unaliased.base_type)
+		if pointee is types.Enum {
+			if info := g.enum_backing_info(pointee.source_type_id()) {
 				if info.storage_c_type !in [flat.source_type_int, flat.source_type_i32] {
 					return info.c_name + '*'
 				}
 			}
 			return none
 		}
-		base := g.wide_enum_signature_c_type(t.base_type)?
+		base := g.wide_enum_signature_c_type(unaliased.base_type)?
 		return base + '*'
 	}
-	if t is types.Enum {
-		if info := g.enum_backing_info(t.source_type_id()) {
+	clean := unaliased
+	if clean is types.Enum {
+		if info := g.enum_backing_info(clean.source_type_id()) {
 			if info.storage_c_type in [flat.source_type_i64, flat.source_type_u64] {
 				return info.c_name
 			}
@@ -1959,12 +1963,13 @@ fn (mut g FlatGen) emit_optional_typedef(opt_name string, val_type string) bool 
 	is_known_interface := bare_val_type in interface_matches
 	is_known_sum_type := g.is_known_sum_c_type(bare_val_type)
 	is_known_builtin := types.is_builtin_type_name(bare_val_type)
-	// Multi-return names can contain a module-qualified field component, but the
-	// payload is the generated tuple struct rather than a stale source struct.
+	// Tuple and fixed-array names can contain a module-qualified component that
+	// also appears in a specialized struct name.
 	if bare_val_type != 'Array' && !is_known_builtin && !is_known_interface && !is_known_sum_type
 		&& !bare_val_type.starts_with('multi_return_')
 		&& (g.stale_ambiguous_qualified_struct_c_type(bare_val_type)
-			|| g.stale_missing_qualified_struct_c_type(bare_val_type)) {
+			|| g.stale_missing_qualified_struct_c_type(bare_val_type))
+		&& bare_val_type !in g.fixed_array_typedefs_needed {
 		// Stale generic annotations can lose the declaration module or inherit the
 		// generic helper's module. The correctly qualified specialization registers
 		// the usable optional; do not emit a phantom payload type here.

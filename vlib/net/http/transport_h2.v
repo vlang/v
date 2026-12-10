@@ -500,9 +500,12 @@ fn (mut t Transport) h2_use_h1_pool_or_dial(req &Request, key string, raw string
 		}
 		// Mirrors round_trip's own stale-pooled-connection handling: a
 		// reused connection that fails is drained by falling through to a
-		// fresh dial, except a non-idempotent method must not be replayed.
+		// fresh dial, unless replay is unsafe or retries are disabled.
 		if !transport_is_idempotent(method) {
 			return error_with_code(err.msg(), transport_err_unsafe_retry)
+		}
+		if req.max_retries <= 0 {
+			return err
 		}
 		return t.tls_fresh_round_trip(req, key, raw, method, host, port, path, data, header)
 	}

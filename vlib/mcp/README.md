@@ -89,6 +89,14 @@ fn main() {
 }
 ```
 
+The stdio server and process client each accept frames up to 16 MiB by
+default. Set `ServerConfig.max_stdio_frame_bytes` or
+`ClientConfig.max_stdio_frame_bytes` to override the corresponding inbound
+limit. The limit counts bytes before LF, including any CR in a CRLF delimiter.
+The server returns JSON-RPC error `-32600` with `id: null` for an oversized
+frame and resumes reading at the next line. The client reports the error to
+its caller.
+
 ## Mounting on an existing HTTP server
 
 `serve_http` owns its listener, so it takes the whole port. When an existing
