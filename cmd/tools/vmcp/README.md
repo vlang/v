@@ -1,7 +1,8 @@
 # V MCP tool server
 
 `v mcp serve` exposes compiler tools over MCP stdio. `--read-only` omits the three
-editing tools; `v mcp tools` prints the available catalog.
+editing tools; `v mcp tools` prints the available catalog. `v mcp fs` serves any
+directory over MCP instead.
 
 Tool argument schemas are JSON objects. Their descriptions preserve quotes,
 backslashes and line breaks using JSON string escaping, so `tools/list` can be
@@ -61,6 +62,48 @@ field also updates values initialized with that field name.
 
 Every installed help text is listed as a readable `v://help/<topic>` resource.
 The `v://help/{topic}` template describes those same registered topics.
+
+The skills bundled with the compiler are published through the MCP Skills
+extension: `skills/list` enumerates them, and every skill file is readable as a
+`skill://<name>/<path>` resource. `resources/directory/read` lists a skill
+directory's direct children.
+
+## Serving a directory
+
+`v mcp fs` serves any directory over MCP with the tools and resources of
+`mcp.filesystem`. It is read-only by default (`read_file`, `list_directory`,
+`directory_tree`, `search_files`, `get_file_info`); `--read-write` adds the tools
+that change files (`write_file`, `edit_file`, `create_directory`, `move_file`).
+`--root <dir>` selects the tree (default: the current directory) and
+`--http <addr>` serves Streamable HTTP instead of stdio. Every request path is
+confined to the root, including through symlinks.
+
+## Querying and materializing a server
+
+`mount`, `ls`, `cat`, `search` and `call` connect to one MCP server for each
+invocation. Select an HTTP endpoint with `--http URL`, or launch a stdio server
+with `--stdio -- CMD ARGS...`. Put every client option and positional argument
+before `--stdio --`; everything after the delimiter belongs to the server.
+
+```sh
+v mcp ls tools --stdio -- v mcp serve --read-only
+v mcp cat resources/v/version --stdio -- v mcp serve --read-only
+v mcp search language --resources --stdio -- v mcp serve --read-only
+v mcp call --tool v_project_info --json '{}' --stdio -- v mcp serve --read-only
+v mcp mount --dir ./mcp-view --stdio -- v mcp serve --read-only
+```
+
+`ls` lists a projected directory (the root by default), and `cat` prints a
+projected file. `search` matches catalog names and descriptions; combine
+`--tools`, `--resources` and `--skills` to restrict the namespaces.
+`call --tool NAME` invokes the original tool name. Use `--json` for a JSON
+object, including numbers and booleans, or repeat `--arg KEY=VALUE` for string
+arguments. Choose one argument form.
+
+`mount` writes a snapshot into `--dir` (default `.mcpfs`), including a
+`.mcpfs.json` manifest that maps local files to MCP resources and tools. It
+exits after copying; it does not keep a live operating-system mount. Resource
+files that cannot be read are reported as skipped.
 
 ## Registering with a coding agent
 
