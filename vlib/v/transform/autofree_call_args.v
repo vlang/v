@@ -144,7 +144,9 @@ fn (t &Transformer) autofree_receiver_result_is_value(typ types.Type) bool {
 fn (t &Transformer) autofree_receiver_value_type(typ types.Type, mut seen map[u32]bool) bool {
 	match typ {
 		types.Primitive, types.Char, types.Rune, types.ISize, types.USize, types.Enum,
-		types.Void, types.String { return true }
+		types.Void, types.String {
+			return true
+		}
 		types.Alias, types.OptionType, types.ResultType {
 			return t.autofree_receiver_value_type(typ.base_type, mut seen)
 		}
@@ -272,9 +274,9 @@ fn (t &Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter str
 			}
 			.infix {
 				if node.children_count != 2
-					|| node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor,
-						.left_shift, .right_shift, .right_shift_unsigned, .eq, .ne, .lt,
-						.le, .gt, .ge, .logical_and, .logical_or] {
+					|| node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor, .left_shift,
+						.right_shift, .right_shift_unsigned, .eq, .ne, .lt, .le, .gt, .ge,
+						.logical_and, .logical_or] {
 					return false
 				}
 				for i in 0 .. node.children_count {
@@ -290,7 +292,8 @@ fn (t &Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter str
 				}
 			}
 			.block, .return_stmt, .expr_stmt, .field_init, .paren, .if_expr, .match_stmt,
-			.match_branch, .assert_stmt, .ident, .selector, .index {}
+			.match_branch, .assert_stmt, .ident, .selector, .index {
+			}
 			else { return false }
 		}
 	}

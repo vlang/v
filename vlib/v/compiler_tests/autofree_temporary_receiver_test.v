@@ -209,6 +209,13 @@ fn count_params(s string) int {
  assert parts[0] == 'a' && parts[1] == 'b' && parts[2] == 'c'
  return parts.len
 }
+fn count_named_params(s string) int {
+ slice := s[1..s.len - 1]
+ parts := slice.split(',')
+ assert slice == 'a,b,c'
+ assert parts[0] == 'a' && parts[1] == 'b' && parts[2] == 'c'
+ return parts.len
+}
 fn main() {
  m := new_num(10).twice()
  assert m.digits[0] == 20
@@ -216,6 +223,7 @@ fn main() {
  assert chained.digits[0] == 40
  s := '(a,b,c)'.repeat(1)
  assert count_params(s) == 3
+ assert count_named_params(s) == 3
  assert s == '(a,b,c)'
 }
 "
@@ -231,8 +239,8 @@ fn test_autofree_temporary_receivers_with_address_sanitizer() {
 	os.write_file(source, autofree_temporary_receiver_asan_source)!
 	for mode in [['-no-parallel'], []string{}] {
 		out := os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-no-memory-limit', '-nocache',
-			'-cc', 'clang', '-autofree', '-gc', 'none', '-cflags', '-fsanitize=address -g',
-			...mode, 'run', source])
+			'-cc', 'clang', '-autofree', '-gc', 'none', '-cflags', '-fsanitize=address -g', ...mode,
+			'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
 }
