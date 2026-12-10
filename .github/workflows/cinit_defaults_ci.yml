@@ -120,3 +120,36 @@ jobs:
       - name: Required compiler suite
         if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: ./v -silent test vlib/v/
+
+  baseline-comparison:
+    name: Baseline compiler diagnostics
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 48db832dd6ee87c2ba0b8a3e538ad5cd9e255772
+          persist-credentials: false
+      - name: Build the unchanged baseline compiler
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          symlink: 'false'
+      - name: Rebuild the unchanged baseline compiler
+        id: rebuild
+        run: ./v self
+      - name: Install matching native compiler-test dependencies
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev \
+            libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
+      - name: Baseline compiler error regressions
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: Baseline headerless code generation
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: ./v -silent -nocache vlib/v/gen/c/headerless_program_test.v
+      - name: Baseline sum cleanup code generation
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: ./v -silent -nocache vlib/v/gen/c/sumtype_cleanup_codegen_test.v
