@@ -322,7 +322,7 @@ pub fn (augend Integer) + (addend Integer) Integer {
 	}
 	// Unequal signs
 	if augend.abs_cmp(addend) < 0 {
-		return augend.subtract(addend).neg()
+		return addend.subtract(augend)
 	} else {
 		return augend.subtract(addend)
 	}
@@ -346,10 +346,8 @@ pub fn (minuend Integer) - (subtrahend Integer) Integer {
 }
 
 fn (integer Integer) add(addend Integer) Integer {
-	a := integer.digits
-	b := addend.digits
-	mut storage := []u64{len: imax(a.len, b.len) + 1}
-	add_digit_array(a, b, mut storage)
+	mut storage := []u64{len: imax(integer.digits.len, addend.digits.len) + 1}
+	add_digit_array(integer.digits, addend.digits, mut storage)
 	return Integer{
 		signum: integer.signum
 		digits: storage
@@ -361,11 +359,14 @@ fn (integer Integer) subtract(subtrahend Integer) Integer {
 	if cmp == 0 {
 		return zero_int
 	}
-	a, b := if cmp > 0 { integer, subtrahend } else { subtrahend, integer }
-	mut storage := []u64{len: a.digits.len}
-	subtract_digit_array(a.digits, b.digits, mut storage)
+	mut storage := []u64{len: imax(integer.digits.len, subtrahend.digits.len)}
+	if cmp > 0 {
+		subtract_digit_array(integer.digits, subtrahend.digits, mut storage)
+	} else {
+		subtract_digit_array(subtrahend.digits, integer.digits, mut storage)
+	}
 	return Integer{
-		signum: cmp * a.signum
+		signum: if cmp > 0 { integer.signum } else { -subtrahend.signum }
 		digits: storage
 	}
 }
