@@ -79,3 +79,69 @@ fn main() {
 		assert ran.exit_code == 0, ran.output
 	}
 }
+
+fn test_zero_argument_result_preserves_aliases_retained_in_globals() {
+	root := os.join_path(os.vtmp_dir(), 'scalar_result_global_' + os.getpid().str())
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := 'module main
+
+struct Owner {
+	value i32
+}
+
+struct RetainedError {
+	owner &Owner
+}
+
+fn (e RetainedError) msg() string {
+	return "retained"
+}
+
+fn (e RetainedError) code() int {
+	return 1
+}
+
+__global retained &Owner = unsafe { nil }
+
+fn keep(value &Owner) {
+	retained = value
+}
+
+fn read_retained() !u8 {
+	return RetainedError{owner: retained}
+}
+
+fn retain_then_read() !u8 {
+	retained_on_heap := Owner{value: 42}
+	keep(&retained_on_heap)
+	return read_retained()!
+}
+
+fn main() {
+	value := retain_then_read() or {
+		assert err is RetainedError
+		if err is RetainedError {
+			assert err.owner.value == 42
+		}
+		u8(7)
+	}
+	assert value == 7
+}
+'
+	source_path := os.join_path(root, 'main.v')
+	os.write_file(source_path, source) or { panic(err) }
+	args := [@VEXE, '-nocache', '-gc', 'none', '-enable-globals']
+	c_path := os.join_path(root, 'out.c')
+	generated := os.exec(args + ['-o', c_path, source_path])
+	assert generated.exit_code == 0, generated.output
+	c_code := os.read_file(c_path) or { panic(err) }
+	assert c_code.contains('main__Owner* retained_on_heap = '), 'retained alias outlives its stack frame'
+	exe_path := os.join_path(root, if os.user_os() == 'windows' { 'probe.exe' } else { 'probe' })
+	compiled := os.exec(args + ['-o', exe_path, source_path])
+	assert compiled.exit_code == 0, compiled.output
+	ran := os.exec([exe_path])
+	assert ran.exit_code == 0, ran.output
+}

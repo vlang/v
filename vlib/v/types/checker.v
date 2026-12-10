@@ -1402,6 +1402,7 @@ pub mut:
 	// monomorphization stage to start from.
 	transform_borrow_params                 map[int][]bool
 	transform_call_provenance_borrow_params map[int][]bool
+	transform_call_provenance_literals      map[int]bool
 	transform_borrow_node_count             int
 	// transform_borrow_handover_unused says that no monomorphization stage follows
 	// the transform stage, so the summaries above have no reader.

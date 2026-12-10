@@ -439,6 +439,7 @@ mut:
 	call_param_types_prepared       bool
 	fixed_array_borrow_params       map[int][]bool
 	call_provenance_borrow_params   map[int][]bool
+	call_provenance_literal_results map[int]bool
 	array_append_fresh_return_fns   map[int]bool
 	preserve_call_provenance        bool
 	borrow_param_mentions           &BorrowParamMentions = unsafe { nil }
@@ -2232,6 +2233,7 @@ fn (mut t Transformer) release_finished_scratch() {
 			t.call_param_types_decl_index.free()
 			t.fixed_array_borrow_params.free()
 			t.call_provenance_borrow_params.free()
+			t.call_provenance_literal_results.free()
 		}
 	}
 }
@@ -5507,6 +5509,7 @@ fn (mut t Transformer) hand_over_fixed_array_borrow_params() {
 		provenance_summaries[decl] = summary.clone()
 	}
 	t.tc.transform_call_provenance_borrow_params = provenance_summaries
+	t.tc.transform_call_provenance_literals = t.call_provenance_literal_results.clone()
 	t.tc.transform_borrow_node_count = t.fixed_array_borrow_node_count
 	transform_stage_scope_resume(t.stage_scope, state)
 }
@@ -6398,6 +6401,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		call_param_types_prepared:              t.call_param_types_prepared
 		fixed_array_borrow_params:              t.fixed_array_borrow_params
 		call_provenance_borrow_params:          t.call_provenance_borrow_params
+		call_provenance_literal_results:        t.call_provenance_literal_results
 		array_append_fresh_return_fns:          t.array_append_fresh_return_fns
 		comptime_reflected_params:              t.comptime_reflected_params
 		// Function-body lowering records operator helpers as used. Each parallel

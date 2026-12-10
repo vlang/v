@@ -13,15 +13,16 @@ fn (t &Transformer) has_consumable_scalar_result(id flat.NodeId) bool {
 	}
 	if node.kind in [.or_expr, .cast_expr] && node.children_count > 0 {
 		source := t.unwrap_parens(t.a.child(node, 0))
-		if t.a.node(source).kind == .call && t.scalar_result_call_has_provenance(source) {
+		if t.a.node(source).kind == .call {
 			result := types.unalias_type(t.tc.resolve_type(source))
 			if result is types.Unknown {
 				return true
 			}
 			if result is types.ResultType {
 				success := t.tc.resolve_type(id)
-				if success is types.Unknown || (escape_call_result_is_scalar(success)
-					&& !escape_scalar_result_can_encode_address(success)) {
+				if (success is types.Unknown || (escape_call_result_is_scalar(success)
+					&& !escape_scalar_result_can_encode_address(success)))
+					&& t.scalar_result_call_has_provenance(source) {
 					return true
 				}
 			}
@@ -35,16 +36,36 @@ fn (t &Transformer) has_consumable_scalar_result(id flat.NodeId) bool {
 	return false
 }
 
-// A resolved zero-argument function has no inputs whose provenance this unwrap
-// could discard. Function values may hold captures, and methods have a receiver;
-// an unresolved declaration must keep the conservative frame scan.
+// A literal-only zero-argument function cannot read or retain caller provenance,
+// including aliases earlier calls stored in globals. Function values, receivers,
+// unresolved declarations and bodies with effects keep the conservative scan.
 fn (t &Transformer) scalar_result_call_has_provenance(id flat.NodeId) bool {
 	call := t.a.node(id)
 	if call.children_count != 1 {
 		return true
 	}
 	summary := t.scalar_result_call_summary(id) or { return true }
-	return summary.len != 0
+	if summary.len != 0 {
+		return true
+	}
+	name := t.call_name_for_node(id, *call)
+	decl := t.fixed_array_call_param_ref(name, *call, 0) or { return true }
+	return !t.call_provenance_literal_results[decl.decl]
+}
+
+// Inspect immutable declarations before parallel body lowering. A single literal
+// return is deliberately the only proof: calls, identifiers and control flow may
+// observe an earlier effect even when the function has no explicit parameters.
+fn (t &Transformer) scalar_result_decl_returns_literal(id flat.NodeId) bool {
+	node := t.a.node(id)
+	if node.kind in [.fn_decl, .block] && node.children_count == 1 {
+		return t.scalar_result_decl_returns_literal(t.a.child(node, 0))
+	}
+	if node.kind != .return_stmt || node.children_count != 1 {
+		return false
+	}
+	value := t.a.node(t.unwrap_parens(t.a.child(node, 0)))
+	return value.kind in [.int_literal, .float_literal, .bool_literal, .char_literal]
 }
 
 // These summaries rule out retaining a parameter's provenance through effects.
@@ -56,8 +77,14 @@ fn (mut t Transformer) prepare_call_provenance_borrow_params(summarised int, ite
 		for decl, summary in t.tc.transform_call_provenance_borrow_params {
 			t.call_provenance_borrow_params[decl] = summary
 		}
+		for decl, proven in t.tc.transform_call_provenance_literals {
+			t.call_provenance_literal_results[decl] = proven
+		}
 	}
 	for i, item in items {
+		if item.nparams == 0 && t.scalar_result_decl_returns_literal(flat.NodeId(item.decl.idx)) {
+			t.call_provenance_literal_results[item.decl.idx] = true
+		}
 		// A summary reads nothing but its own declaration, so the helper threads
 		// of the borrow prescan have made it already when they ran.
 		t.call_provenance_borrow_params[item.decl.idx] = if i < prescanned.len {
