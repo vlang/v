@@ -73,3 +73,20 @@ fn test_prealloc_chunk_iter_without_stats_define() {
 		unsafe { prealloc_scope_end(scope) }
 	}
 }
+
+fn test_prealloc_windows_release_reduces_mapped_bytes() {
+	$if prealloc {
+		$if prealloc_stats ? {
+			$if windows {
+				before := prealloc_stats_snapshot()
+				scope := unsafe { prealloc_scope_begin() }
+				_ := unsafe { malloc(512 * 1024) }
+				during := prealloc_stats_snapshot()
+				assert during.mapped_bytes > before.mapped_bytes
+				unsafe { prealloc_scope_end(scope) }
+				after := prealloc_stats_snapshot()
+				assert after.mapped_bytes <= before.mapped_bytes
+			}
+		}
+	}
+}

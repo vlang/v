@@ -13,10 +13,12 @@ fn test_arena_repush_reuses_prealloc_scope() {
 		assert a.owns(first)
 		a.pop()
 		a.push()
-		// The rewound scope serves the same storage again; a fresh scope
-		// would map new blocks and leak the old ones.
+		// The scope is reactivated, not rewound: the earlier allocation stays
+		// valid, and the next one comes from fresh storage, not the same
+		// address an intervening reset would hand out again.
+		assert a.owns(first)
 		second := unsafe { malloc(100) }
-		assert second == first
+		assert second != first
 		assert a.owns(second)
 		a.pop()
 		a.free()

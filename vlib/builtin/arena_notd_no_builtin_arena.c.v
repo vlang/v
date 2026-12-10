@@ -730,11 +730,11 @@ pub fn v_arena_push(handle voidptr) {
 		panic('arena: push() of an arena that is already active on this or another thread')
 	}
 	$if prealloc {
-		// A repushed arena reuses the scope it already owns, so earlier
-		// allocations stay valid. A retained scope is ended first.
+		// A repushed arena reactivates the scope it already owns without
+		// rewinding it, so earlier allocations stay valid. A retained scope
+		// that cannot be reactivated is ended first.
 		if a.scope != unsafe { nil } {
-			keep := if a.max_chunk_size > 0 { a.max_chunk_size } else { a.chunk_size }
-			reused := unsafe { prealloc_scope_reenter(a.scope, keep) }
+			reused := unsafe { prealloc_scope_reactivate(a.scope) }
 			if !reused {
 				old := a.scope
 				a.scope = unsafe { prealloc_scope_begin() }
