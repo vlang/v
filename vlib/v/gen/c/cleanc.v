@@ -70,6 +70,7 @@ const body_sum_name_query_slots = 256
 const body_promoted_miss_slots = 1024
 const body_struct_decl_query_slots = 256
 const body_shared_absent_slots = 256
+const body_generic_shadow_slots = 512
 const body_alias_type_name_slots = 1024
 const body_call_name_slots = 1024
 const body_ident_annotation_slots = 1024
@@ -730,6 +731,17 @@ mut:
 	param_queries    []BodyParamTypesQuery
 	// Owner/field pairs without shared storage (gen_shared_field_storage_selector).
 	shared_absent []BodySharedAbsentQuery
+	// plain_concrete_fn_name_shadows_generic results by name.
+	generic_shadows []BodyGenericShadowQuery
+}
+
+// BodyGenericShadowQuery is one plain_concrete_fn_name_shadows_generic answer,
+// with the size of the signature table it was computed against.
+struct BodyGenericShadowQuery {
+	name       string
+	generation u32
+	signatures int
+	shadows    bool
 }
 
 // BodySharedAbsentQuery records that a struct field has no shared storage.
@@ -759,6 +771,7 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			promoted_misses:     []BodyPromotedMissQuery{len: body_promoted_miss_slots}
 			struct_decls:        []BodyStructDeclQuery{len: body_struct_decl_query_slots}
 			shared_absent:       []BodySharedAbsentQuery{len: body_shared_absent_slots}
+			generic_shadows:     []BodyGenericShadowQuery{len: body_generic_shadow_slots}
 			alias_type_names:    []BodyAliasTypeNameQuery{len: body_alias_type_name_slots}
 			sel_ids:             []int{len: usable_expr_type_memo_slots}
 			sel_gens:            []u32{len: usable_expr_type_memo_slots}
@@ -832,6 +845,9 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			}
 			for i in 0 .. memo.shared_absent.len {
 				memo.shared_absent[i] = BodySharedAbsentQuery{}
+			}
+			for i in 0 .. memo.generic_shadows.len {
+				memo.generic_shadows[i] = BodyGenericShadowQuery{}
 			}
 			for i in 0 .. memo.alias_type_names.len {
 				memo.alias_type_names[i] = BodyAliasTypeNameQuery{}
