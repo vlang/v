@@ -831,13 +831,21 @@ fn ownership_merge_string_map(mut dst map[string]string, src map[string]string) 
 
 fn ownership_merge_int_lists(mut dst map[string][]int, src map[string][]int) {
 	for key, values in src {
-		mut merged := dst[key] or { []int{} }
+		mut present := true
+		mut merged := dst[key] or {
+			present = false
+			[]int{}
+		}
+		before := merged.len
 		for value in values {
 			if value !in merged {
 				merged << value
 			}
 		}
-		dst[key] = merged
+		// A list that gains nothing is left as it is.
+		if !present || merged.len != before {
+			dst[key] = merged
+		}
 	}
 }
 
@@ -10280,8 +10288,11 @@ fn (mut tc TypeChecker) ownership_mark_call_param_owned(fn_name string, param_id
 		return
 	}
 	mut st := tc.ownership_state()
-	st.own_summaries()
-	st.ownership_fn_params['${fn_name}__param_${param_idx}'] = true
+	key := '${fn_name}__param_${param_idx}'
+	if !st.ownership_fn_params[key] {
+		st.own_summary_maps(ownership_summary_fn_params)
+		st.ownership_fn_params[key] = true
+	}
 }
 
 fn (mut tc TypeChecker) ownership_clear_temp_storage(name string) {
