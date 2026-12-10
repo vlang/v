@@ -9,6 +9,9 @@ on:
       - 'vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v'
       - 'vlib/v/compiler_tests/autofree_filter_result_test.v'
       - 'vlib/v/compiler_tests/autofree_conditional_string_test.v'
+      - 'vlib/v/compiler_tests/autofree_temporary_receiver_test.v'
+      - 'vlib/v/transform/autofree_call_args.v'
+      - 'vlib/v/transform/transform.v'
       - '.github/workflows/cached_utf8_ownership_ci.yml'
   workflow_dispatch:
 
@@ -32,6 +35,15 @@ jobs:
       - name: Rebuild compiler
         id: rebuild
         run: ./v self
+      - name: Verify temporary receiver cleanup
+        run: |
+          ./v fmt -w vlib/v/transform/autofree_call_args.v vlib/v/transform/transform.v vlib/v/compiler_tests/autofree_temporary_receiver_test.v vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v
+          git diff --exit-code
+          ./v check-md doc/autofree-semantics.md
+          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_temporary_receiver_test.v
+          VFLAGS='-cc clang' ./v -cc clang -silent vlib/v/compiler_tests/autofree_temporary_receiver_test.v
+          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v
+          VFLAGS='-cc clang' ./v -cc clang -silent vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v
       - name: Verify conditional string ownership
         run: |
           ./v fmt -verify vlib/v/compiler_tests/autofree_conditional_string_test.v
@@ -68,4 +80,3 @@ jobs:
           ./v fmt -verify vlib/v/driver/cached_declarations.v
           ./v -cc gcc -silent vlib/v/driver/cached_declarations_test.v
           ./v -cc clang -silent vlib/v/driver/cached_declarations_test.v
-          ./v -cc clang -silent vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v
