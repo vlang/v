@@ -884,6 +884,15 @@ fn test_builtin_heap_tracking_fallbacks_do_not_redefine_user_hooks() {
 	fallback.heap_tracking_fallback_decls()
 	assert fallback.sb.str().contains('__attribute__((weak)) void vheap_alloc')
 
+	mut object := FlatGen.new()
+	object.set_object_file_mode(true)
+	object.heap_tracking_fallback_decls()
+	code := object.sb.str()
+	// track_heap_decls.h declares the hooks with external linkage, so an
+	// unguarded object-local definition would not compile.
+	assert code.contains('#if !defined(V_TRACK_HEAP_DECLS_H)')
+	assert code.contains('static void vheap_alloc')
+
 	mut tracked := FlatGen.new()
 	tracked.set_track_heap(true)
 	tracked.heap_tracking_fallback_decls()

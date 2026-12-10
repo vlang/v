@@ -4108,12 +4108,16 @@ fn v3_parallel_c_declaration_header(prefix string, vroot string) (string, string
 		if argument := v3_include_directive_argument(line) {
 			// These compiler-owned interfaces have no mutable static storage.
 			// Their contracts are explicit; their bodies are never inspected here.
-			guard := '"' + c_include_path(os.join_path(vroot, 'vlib', 'builtin', 'track_heap_checks.h')) + '"'
-			poll_interface := '"' + c_include_path(os.join_path(vroot, 'vlib', 'os', 'fd_poll.h')) + '"'
+			owned_headers := [
+				os.join_path(vroot, 'vlib', 'builtin', 'track_heap_checks.h'),
+				os.join_path(vroot, 'vlib', 'builtin', 'track_heap_decls.h'),
+				os.join_path(vroot, 'vlib', 'builtin', 'alloc_fastpaths.h'),
+				os.join_path(vroot, 'vlib', 'os', 'fd_poll.h'),
+			]
 			// A Windows path can name them with `\` as well (`D:\v\vlib\os/fd_poll.h`).
 			normalized := argument.replace('\\', '/')
-			if reason.len == 0 && !argument.starts_with('<') && normalized != guard
-				&& normalized != poll_interface {
+			if reason.len == 0 && !argument.starts_with('<')
+				&& !owned_headers.any(normalized == '"' + c_include_path(it) + '"') {
 				reason = 'native include ${argument} may contain shared state'
 			}
 		}
@@ -12881,6 +12885,14 @@ pub fn run(args []string) {
 		&& v3_gc_cross_builds_bundled_boehm(target_os, target_arch, backend, gc_mode) {
 		// The prebuilt libgc in thirdparty/tcc/lib is the host's.
 		record_user_define(mut user_defines, mut compile_values, 'use_bundled_libgc')
+	}
+	// Most allocations under -prealloc live in arenas that are never collected,
+	// while typed/memdup allocations and all GC accounting still route to VGC.
+	// That split state is inconsistent (VGC can free arena pointers), so reject
+	// the combination rather than letting one flag silently win.
+	if 'vgc' in user_defines && user_defines.any(it.all_before('=').trim_space() == 'prealloc') {
+		eprintln('`-gc vgc` cannot be combined with `-prealloc`: -prealloc bypasses the collector; rebuild with `-gc none` or drop `-prealloc`')
+		exit(1)
 	}
 	if ownership_mode && backend != 'fastc' && !ownership_checker_compiled() {
 		eprintln('ownership support is not compiled into this v3 executable')

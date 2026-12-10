@@ -48,6 +48,10 @@ typedef struct {
 	int cap;
 	int len;
 	u32 deletes;
+	bool key_noscan;
+	bool value_noscan;
+	u8 key_alignment;
+	u8 value_alignment;
 	u8 *all_deleted;
 	u8 *keys;
 	u8 *values;

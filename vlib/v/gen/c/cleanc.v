@@ -2913,9 +2913,11 @@ pub fn cache_native_inputs(a &flat.FlatAst, vroot string, target pref.Target, us
 		}
 		if resolved.len > 0 && c_path_is_within_roots(resolved, shipped_roots) {
 			c_add_cache_external_input(mut inputs, owner_module, resolved)
-			// This compiler-owned guard contains no native declarations or includes.
-			// Keep its opaque file identity without invoking native dependency analysis.
-			if !c_include_arg_is_heap_guard(include_arg, vroot) {
+			// These compiler-owned headers need only their file identity in the
+			// cache key; invoking native dependency analysis on them would mark
+			// them unassignable and disable module caching for the whole build.
+			if !c_include_arg_is_heap_guard(include_arg, vroot)
+				&& !c_include_arg_is_builtin_alloc_helper(include_arg, vroot) {
 				result.native_paths[resolved] = true
 			}
 			continue
@@ -7475,6 +7477,21 @@ fn (mut g FlatGen) collect_c_directive_at(node_idx int, module_name string, node
 		if c_include_arg_is_builtin_abi_helper(include_arg, g.compiler_vroot) {
 			return true
 		}
+		// Compiler-owned helper headers are self-contained C declarations. Inline
+		// them without the system includes that the preamble already provides, so
+		// they neither select a system-libc preamble nor leak the host libc into
+		// cross-compiled output.
+		if node.value == 'insert' && c_include_arg_is_compiler_owned_helper(include_arg, g.compiler_vroot) {
+			include_dirs := c_flag_include_dirs(g.c_flags)
+			for path in c_include_file_paths(include_arg, g.compiler_vroot, source_file, include_dirs) {
+				if text := os.read_file(path) {
+					g.note_c_include_directive(module_name, source_file)
+					g.add_c_directive(module_name, g.guarded_c_directive(node_idx, cross_prefix_condition,
+						c_helper_text_without_system_includes(text)), before_import)
+					return true
+				}
+			}
+		}
 		// The compiler's heap-mode guard has no native declarations or libc inputs.
 		// Preserve its include without claiming header ownership for builtin V code.
 		if node.value == 'insert' && c_include_arg_is_heap_guard(include_arg, g.compiler_vroot) {
@@ -7603,7 +7620,53 @@ fn (mut g FlatGen) collect_c_directive_at(node_idx int, module_name string, node
 }
 
 fn c_include_arg_is_heap_guard(include_arg string, vroot string) bool {
-	return normalized_c_include_arg_path(include_arg) == os.join_path(vroot, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')
+	normalized := normalized_c_include_arg_path(include_arg)
+	for name in ['track_heap_checks.h', 'track_heap_decls.h'] {
+		if normalized == os.join_path(vroot, 'vlib', 'builtin', name).replace('\\', '/') {
+			return true
+		}
+	}
+	return false
+}
+
+// c_include_arg_is_compiler_owned_helper matches the shipped helper headers
+// whose declarations are self-contained C and whose system includes the
+// generated preamble already provides.
+fn c_include_arg_is_compiler_owned_helper(include_arg string, vroot string) bool {
+	normalized := normalized_c_include_arg_path(include_arg)
+	for path in ['vlib/builtin/alloc_fastpaths.h', 'vlib/builtin/track_heap_decls.h'] {
+		if vroot.len > 0 && normalized == os.join_path(vroot, path).replace('\\', '/') {
+			return true
+		}
+		// When VROOT is unknown the pseudo-path stays unexpanded; `@VEXEROOT` is
+		// always the compiler's own root, so it still identifies the helper.
+		if normalized == '@VEXEROOT/${path}' {
+			return true
+		}
+	}
+	return false
+}
+
+// c_helper_text_without_system_includes keeps the declarations of a helper
+// header but drops its `#include <...>` lines: the generated preamble declares
+// the fixed-width types, size_t, uintptr_t and the libc functions it uses.
+fn c_helper_text_without_system_includes(text string) string {
+	mut out := strings.new_builder(text.len)
+	for line in text.split_into_lines() {
+		if trimmed_space(line).starts_with('#include <') {
+			continue
+		}
+		out.writeln(line)
+	}
+	return out.str()
+}
+
+// c_include_arg_is_builtin_alloc_helper matches the shipped allocation header
+// whose helpers are self-contained static inline C: tracking its file identity
+// is enough for cache invalidation, so it must not be treated as an opaque
+// native input that disables the whole module cache.
+fn c_include_arg_is_builtin_alloc_helper(include_arg string, vroot string) bool {
+	return normalized_c_include_arg_path(include_arg) == os.join_path(vroot, 'vlib', 'builtin', 'alloc_fastpaths.h').replace('\\', '/')
 }
 
 // c_builtin_abi_helper_header_paths are the superseded helper headers whose
@@ -21329,9 +21392,11 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 	if 'gcboehm' in g.compile_defines {
 		gc_source := $embed_file('@VEXEROOT/vlib/builtin/gc_boehm_helpers.c').to_string()
 		gc_header := $embed_file('@VEXEROOT/vlib/builtin/gc_debugger_linux.h').to_string()
+		atomics_header := $embed_file('@VEXEROOT/vlib/builtin/v_atomics.h').to_string()
 		g.write(gc_source.replace('void* v_', 'static void* v_')
 			.replace('void v_', 'static void v_').replace('int v_', 'static int v_')
-			.replace('#include "gc_debugger_linux.h"', gc_header))
+			.replace('#include "gc_debugger_linux.h"', gc_header)
+			.replace('#include "v_atomics.h"', atomics_header))
 	}
 	g.writeln('#ifndef _WIN32')
 	g.write($embed_file('@VEXEROOT/vlib/v/pthread_helper.h').to_string())
@@ -24687,10 +24752,16 @@ fn (mut g FlatGen) heap_tracking_fallback_decls() {
 	// Weak fallbacks keep ordinary builds linkable. Tracking builds require the
 	// user hooks and must not receive definitions in the same translation unit.
 	if g.object_file_mode {
-		g.writeln('static void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
+		// allocation.c.v inserts track_heap_decls.h, which declares the hooks
+		// with external linkage; a `static` definition after that declaration
+		// is a C error. Without -d track_heap nothing calls the hooks, so only
+		// define them when the declarations are absent.
+		g.writeln('#if !defined(V_TRACK_HEAP_DECLS_H)')
+		g.writeln('static void vheap_alloc(void* p, uint64_t n) { (void)p; (void)n; }')
 		g.writeln('static void vheap_free(void* p) { (void)p; }')
+		g.writeln('#endif')
 	} else {
-		g.writeln('__attribute__((weak)) void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
+		g.writeln('__attribute__((weak)) void vheap_alloc(void* p, uint64_t n) { (void)p; (void)n; }')
 		g.writeln('__attribute__((weak)) void vheap_free(void* p) { (void)p; }')
 	}
 }
