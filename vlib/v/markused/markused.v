@@ -578,6 +578,10 @@ fn markused_cache_roots(a &flat.FlatAst, tc &types.TypeChecker, scan &MarkusedDe
 @[heap]
 pub struct MarkusedDeclCache {
 mut:
+	// unscoped caches index in the caller's arena and never free it: their
+	// passes do not copy results out of a disposable arena (see
+	// new_unscoped_markused_decl_cache).
+	unscoped            bool
 	scope               voidptr
 	ready               bool
 	ast                 voidptr
@@ -594,6 +598,21 @@ mut:
 // new_markused_decl_cache returns an empty declaration-scan cache.
 pub fn new_markused_decl_cache() &MarkusedDeclCache {
 	return &MarkusedDeclCache{}
+}
+
+// new_unscoped_markused_decl_cache returns an empty declaration-scan cache for
+// passes that run in the caller's arena and keep their results there: the
+// indexes are built in that arena too, so `release` frees nothing that a
+// result can still name.
+pub fn new_unscoped_markused_decl_cache() &MarkusedDeclCache {
+	return &MarkusedDeclCache{
+		unscoped: true
+	}
+}
+
+// is_unscoped reports whether the cache was made by new_unscoped_markused_decl_cache.
+pub fn (cache &MarkusedDeclCache) is_unscoped() bool {
+	return cache.unscoped
 }
 
 // release frees the cached declaration indexes. The caller must have copied
@@ -651,7 +670,7 @@ fn markused_shared_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, decl_cache 
 		// already copied out of the cache arena; index this pass afresh.
 		cache.release()
 	}
-	scope := markused_worker_scope_begin(true)
+	scope := markused_worker_scope_begin(!cache.unscoped)
 	cache.scan = build_markused_decl_scan(a, tc)
 	cache.top_level = tc.top_level_idx.clone()
 	markused_worker_scope_leave(scope)
