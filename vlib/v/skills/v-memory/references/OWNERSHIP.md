@@ -92,6 +92,28 @@ A function that returns an owned value transfers it to the caller. A function th
 receives an owned value and returns it passes ownership through: the caller's original
 variable remains moved, and the returned value has a new owner.
 
+Returning a clone of a string field transfers ownership even when the caller is declared first:
+
+```v
+struct FieldClone {
+	text string
+}
+
+fn cloned_length(value FieldClone) int {
+	copy := value.copy_text()
+	return copy.len
+}
+
+fn (value FieldClone) copy_text() string {
+	return value.text.clone()
+}
+
+fn main() {
+	value := FieldClone{'V'}
+	assert cloned_length(value) == 1
+}
+```
+
 ```v ignore
 // Transfers ownership through the function.
 fn take_and_return(s string) string {

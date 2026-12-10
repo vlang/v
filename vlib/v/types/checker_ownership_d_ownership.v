@@ -5335,6 +5335,27 @@ fn (mut tc TypeChecker) ownership_prescan_collapsed_field_arg(node flat.Node, in
 	}
 }
 
+// The return prescan runs before function scopes exist, so parameter field chains
+// need their declared types rather than the normal expression type lookup.
+fn (tc &TypeChecker) ownership_prescan_receiver_type(id flat.NodeId, local_types map[string]Type) ?Type {
+	expr_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(expr_id) {
+		return none
+	}
+	node := tc.a.nodes[int(expr_id)]
+	if node.kind == .ident {
+		return local_types[node.value] or { return none }
+	}
+	if node.kind == .selector && node.children_count > 0 {
+		base := tc.ownership_prescan_receiver_type(tc.a.child(&node, 0), local_types)?
+		owner := unalias_and_unwrap_pointer_type(base)
+		if owner is Struct {
+			return tc.struct_field_type(owner.source_type_id(), node.value)
+		}
+	}
+	return none
+}
+
 fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeId, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
 	call_id := tc.ownership_unwrap_expr(id)
 	recv_id := tc.ownership_clone_receiver_id(call_id)
@@ -5346,7 +5367,14 @@ fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeI
 	if recv_name.len > 0 && recv_name in owned_locals {
 		return true
 	}
-	return tc.ownership_type_requires_destruction(tc.resolve_type(call_id))
+	if tc.ownership_type_requires_destruction(tc.resolve_type(call_id)) {
+		return true
+	}
+	if recv_type := tc.ownership_prescan_receiver_type(recv_id, local_types) {
+		// Builtin string cloning owns its result even when the source is a borrowed field.
+		return unwrap_all_pointers(recv_type) is String
+	}
+	return false
 }
 
 fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, node flat.Node, sum_success_only bool, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
