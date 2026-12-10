@@ -2588,8 +2588,24 @@ fn (mut tc TypeChecker) ownership_after_collect() {
 	max_rounds := ownership_prescan_max_rounds(fn_items.len)
 	saved_resolve_memo := tc.body_resolve_memo
 	tc.body_resolve_memo = &BodyResolveMemo{}
+	// The prescans resolve every body before the check forks, which bring their
+	// own memos. Give the collecting checker the same private name and import
+	// memos for their duration; both revalidate against the file, module and
+	// table sizes on every lookup.
+	saved_qualify_cache := tc.qualify_name_cache
+	saved_import_cache := tc.import_info_cache
+	if check_memos_enabled() {
+		if isnil(saved_qualify_cache) {
+			tc.qualify_name_cache = &QualifyNameCache{}
+		}
+		if isnil(saved_import_cache) {
+			tc.import_info_cache = &ImportInfoCache{}
+		}
+	}
 	tc.ownership_prescan_fn_returns(fn_items, max_rounds)
 	tc.ownership_prescan_owned_call_params(fn_items, max_rounds)
+	tc.qualify_name_cache = saved_qualify_cache
+	tc.import_info_cache = saved_import_cache
 	tc.body_resolve_memo = saved_resolve_memo
 	tc.ownership_collect_globals_after_prescan()
 }
