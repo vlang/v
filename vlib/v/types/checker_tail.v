@@ -16152,6 +16152,27 @@ fn (tc &TypeChecker) selector_has_shared_elements(node flat.Node) bool {
 }
 
 // struct_field_is_shared checks shared storage using the field owner spelling ID.
+// struct_may_have_shared_fields reports whether struct_field_is_shared can hold for
+// some field of `struct_name_id`: whether one of the struct names it consults lists
+// shared fields. A caller that tests every field asks this once.
+fn (tc &TypeChecker) struct_may_have_shared_fields(struct_name_id u32) bool {
+	if struct_name_id == 0 || tc.struct_shared_fields.len == 0 {
+		return false
+	}
+	if struct_name_id in tc.struct_shared_fields {
+		return true
+	}
+	syntax := flat.source_type_syntax(struct_name_id)
+	if syntax.application_valid() && syntax.application_base() in tc.struct_shared_fields {
+		return true
+	}
+	if flat.source_type_shape(struct_name_id).has(.dotted) {
+		return syntax.unqualified() in tc.struct_shared_fields
+	}
+	qname_id := tc.qualify_type_name(struct_name_id)
+	return qname_id != struct_name_id && qname_id in tc.struct_shared_fields
+}
+
 pub fn (tc &TypeChecker) struct_field_is_shared(struct_name_id u32, field_name string) bool {
 	if struct_name_id == 0 || field_name == '' || tc.struct_shared_fields.len == 0 {
 		return false
