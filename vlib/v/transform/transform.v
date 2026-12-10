@@ -26598,6 +26598,7 @@ fn (mut t Transformer) transform_string_interp(id flat.NodeId, node flat.Node) f
 	// keeping the earlier part inline in the string__plus chain would evaluate it after the
 	// hoisted prelude, reversing source order. So once any part hoists statements, bind every
 	// part to a temp in source order; while nothing hoists, keep the cheap inline form.
+	generated_start := t.a.nodes.len
 	outer_pending := t.pending_stmts.clone()
 	t.pending_stmts.clear()
 	mut inline_parts := []flat.NodeId{cap: int(node.children_count)}
@@ -26617,17 +26618,13 @@ fn (mut t Transformer) transform_string_interp(id flat.NodeId, node flat.Node) f
 			// Earlier parts had no prelude; bind them to temps first so their side effects
 			// still happen before this part's hoisted statements.
 			for earlier in inline_parts {
-				earlier_name := t.new_temp('interp_part')
-				t.pending_stmts << t.make_decl_assign_typed(earlier_name, earlier, flat.source_type_string)
-				temps << t.make_ident(earlier_name)
+				temps << t.hoist_string_interp_part(earlier, node.children_count > 1, generated_start)
 			}
 		}
 		for st in part_stmts {
 			t.pending_stmts << st
 		}
-		name := t.new_temp('interp_part')
-		t.pending_stmts << t.make_decl_assign_typed(name, part, flat.source_type_string)
-		temps << t.make_ident(name)
+		temps << t.hoist_string_interp_part(part, node.children_count > 1, generated_start)
 	}
 	// The interp's own statements must run after any pending the surrounding context queued.
 	mut interp_stmts := []flat.NodeId{}
@@ -26640,6 +26637,41 @@ fn (mut t Transformer) transform_string_interp(id flat.NodeId, node flat.Node) f
 	}
 	parts := if hoisting { temps } else { inline_parts }
 	return t.make_string_join(parts, node)
+}
+
+// Snapshot integer values before later parts run, but leave their conversions
+// visible to the C backend's interpolation buffers. Hoisting the converted string
+// instead allocates an untracked temporary under autofree.
+fn (mut t Transformer) hoist_string_interp_part(part_id flat.NodeId, multipart bool, generated_start int) flat.NodeId {
+	part := t.a.nodes[int(part_id)]
+	if multipart && int(part_id) >= generated_start && part.kind == .call
+		&& !part.pos.is_valid() && part.children_count >= 2 {
+		callee := t.a.child_node(&part, 0)
+		name := callee.value
+		mut numeric := callee.kind == .ident && part.children_count == 2
+			&& name in ['int.str', 'i8.str', 'i16.str', 'i32.str', 'i64.str', 'isize.str', 'u8.str',
+				'u16.str', 'u32.str', 'u64.str', 'uint.str', 'usize.str']
+		if callee.kind == .ident && part.children_count == 3
+			&& name in ['strconv__format_int', 'strconv__format_uint'] {
+			base := t.a.child_node(&part, 2)
+			numeric = base.kind == .int_literal && base.value.int() >= 2 && base.value.int() <= 36
+		}
+		if numeric && !isnil(t.tc) {
+			resolved := t.tc.resolved_call_name(part_id) or { '' }
+			arg := t.a.child(&part, 1)
+			typ := t.node_type(arg)
+			if resolved == name && typ != 0 && typ != flat.source_type_unknown {
+				tmp := t.new_temp('interp_value')
+				t.pending_stmts << t.make_decl_assign_typed(tmp, arg, typ)
+				value := t.make_ident(tmp)
+				t.a.set_child_slot(part_id, int(part.children_start) + 1, value)
+				return part_id
+			}
+		}
+	}
+	name := t.new_temp('interp_part')
+	t.pending_stmts << t.make_decl_assign_typed(name, part_id, flat.source_type_string)
+	return t.make_ident(name)
 }
 
 // Keep converted operands together: a concatenation chain adds two AST nodes
