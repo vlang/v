@@ -6684,6 +6684,25 @@ The `try_push/pop()` methods will return immediately with one of the results
 the reason why not.
 These methods also work in generic functions with a `chan T`. Their arguments must match the
 channel's element storage type, and `try_pop(mut value)` requires mutable destination storage.
+For a channel of pointers, the destination can be a mutable pointer variable. A successful
+`try_pop` replaces that pointer; it does not overwrite the object it previously pointed to.
+The destination stays unchanged when the result is `.not_ready` or `.closed`.
+
+```v
+struct Item {
+	x int
+}
+
+ch := chan &Item{cap: 1}
+sent := &Item{ x: 7 }
+ch <- sent
+// A nil pointer is valid destination storage: try_pop writes the pointer itself.
+mut received := &Item(unsafe { nil })
+assert ch.try_pop(mut received) == .success
+assert voidptr(received) == voidptr(sent)
+assert received.x == 7
+```
+
 Arguments keep their active smartcasts, including when their address escapes.
 A sum-type channel requires storage of the full sum type when popping. A shared destination
 is writable inside its `lock` block. Pointer values can be pushed into a `chan voidptr`.

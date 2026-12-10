@@ -35,6 +35,10 @@ fn take(c chan int) int {
 	return <-c
 }
 
+fn pop_job(jobs chan &Job, mut destination &Job) {
+	assert jobs.try_pop(mut destination) == .success
+}
+
 fn less(a &int, b &int) int {
 	return *a - *b
 }
@@ -77,6 +81,25 @@ fn test_payloads() {
 	got := <-pointers
 	assert got == voidptr(&pointer)
 	assert got != pointer
+
+	jobs := chan &Job{cap: 1}
+	first := &Job{value: 7}
+	second := &Job{value: 11}
+	// Start with nil so writing to the pointee instead of the pointer slot fails.
+	mut destination := &Job(unsafe { nil })
+	assert jobs.try_push(first) == .success
+	assert jobs.try_pop(mut destination) == .success
+	assert destination == first
+	assert destination.value == 7
+	assert jobs.try_push(second) == .success
+	pop_job(jobs, mut destination)
+	assert destination == second
+	assert first.value == 7
+	assert jobs.try_push(first) == .success
+	assert jobs.try_pop(mut &destination) == .success
+	assert destination == first
+	assert jobs.try_pop(mut destination) == .not_ready
+	assert destination == first
 }
 
 fn main() {

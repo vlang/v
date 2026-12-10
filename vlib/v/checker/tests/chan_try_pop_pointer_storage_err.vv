@@ -1,0 +1,34 @@
+struct PointerItem {
+	x int
+}
+
+interface PointerValue {
+	x int
+}
+
+struct PointerHolder {
+mut:
+	value &PointerItem
+}
+
+fn pointer_value() &PointerItem {
+	return &PointerItem{7}
+}
+
+fn main() {
+	ch := chan &PointerItem{cap: 1}
+	ch.try_pop(mut pointer_value())
+	holder := PointerHolder{value: pointer_value()}
+	ch.try_pop(mut holder.value)
+	values := [pointer_value()]
+	ch.try_pop(mut values[0])
+	mut wrong := &int(unsafe { nil })
+	ch.try_pop(mut wrong)
+	pointers := chan &int{cap: 1}
+	mut value := 0
+	pointers.try_pop(mut &value)
+	pointers.try_pop(mut (&value))
+	interfaces := chan &PointerValue{cap: 1}
+	mut item := &PointerItem{7}
+	interfaces.try_pop(mut item)
+}

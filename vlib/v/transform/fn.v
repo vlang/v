@@ -17024,6 +17024,8 @@ fn (mut t Transformer) try_lower_receiver_method_call(id flat.NodeId, node flat.
 			})
 			actual_is_pointer := flat.source_type_shape(actual).has(.pointer)
 			arg := t.a.nodes[int(arg_id)]
+			source_arg := t.a.nodes[int(t.unwrap_parens(arg_id))]
+			explicit_address := source_arg.kind == .prefix && source_arg.op == .amp
 			if method == 'try_pop' && !arg.is_mut && !isnil(t.tc)
 				&& !t.tc.disable_explicit_mutability {
 				t.record_monomorph_error('method `try_pop` parameter 1 is `mut`, so use a `mut` argument instead')
@@ -17032,7 +17034,7 @@ fn (mut t Transformer) try_lower_receiver_method_call(id flat.NodeId, node flat.
 			if method == 'try_pop' {
 				mut destination_id := t.unwrap_parens(arg_id)
 				mut destination := t.a.nodes[int(destination_id)]
-				mut needs_lvalue := !actual_is_pointer
+				mut needs_lvalue := !actual_is_pointer || actual == expected
 				if destination.kind == .prefix && destination.op == .amp
 					&& destination.children_count > 0 {
 					destination_id = t.unwrap_parens(t.a.child(&destination, 0))
@@ -17062,12 +17064,12 @@ fn (mut t Transformer) try_lower_receiver_method_call(id flat.NodeId, node flat.
 					}
 				}
 			}
-			// Pointer arguments already address channel storage. Match that storage
-			// exactly instead of applying ordinary call referencing/dereferencing.
+			// A matching pointer value needs its own destination slot. An explicit
+			// address or extra pointer level already addresses the element storage.
 			pushing_voidptr := method == 'try_push' && expected == flat.source_type_voidptr
 				&& actual_is_pointer
 			storage := if actual_is_pointer && !pushing_voidptr
-				&& (method == 'try_pop' || actual != expected) {
+				&& (actual != expected || (method == 'try_pop' && explicit_address)) {
 				t.normalize_type_alias(flat.source_type_syntax(actual).raw_base())
 			} else {
 				actual
