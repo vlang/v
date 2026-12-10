@@ -99,6 +99,30 @@ pub fn (lifetime Lifetime) value() int {
 	return main_file
 }
 
+fn test_project_closure_module_initializer_runs_only_when_called() {
+	main_file := implicit_closure_shadow_program('user_initializer', r'module main
+import closure
+
+fn main() {
+	closure.closure_init()
+}
+')
+	defer {
+		os.rmdir_all(os.dir(main_file)) or {}
+	}
+	// Keep this module free of callbacks so the builtin runtime is not loaded.
+	os.write_file(os.join_path(os.dir(main_file), 'closure', 'closure.v'), r'module closure
+
+pub fn closure_init() {
+	println("once")
+}
+') or { panic(err) }
+	assert closure_runtime_files_of(main_file) == []
+	ran := os.exec([implicit_closure_vexe, '-nocache', 'run', main_file])
+	assert ran.exit_code == 0, ran.output
+	assert ran.output.trim_space() == 'once', ran.output
+}
+
 fn test_project_closure_module_keeps_implicit_runtime_symbols_distinct() {
 	main_file := implicit_closure_shadow_program('module_collision', r'module main
 import closure

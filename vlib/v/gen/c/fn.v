@@ -891,8 +891,17 @@ fn (g &FlatGen) needs_closure_runtime_state() bool {
 
 fn (g &FlatGen) has_closure_module() bool {
 	closure_module := g.tc.closure_runtime_name('closure')
-	for _, module_name in g.tc.file_modules {
-		if module_name == closure_module {
+	for file, module_name in g.tc.file_modules {
+		if module_name != closure_module {
+			continue
+		}
+		// A user module can have this name without loading the builtin runtime.
+		source := if !isnil(g.a) {
+			g.a.cached_header_sources[file] or { file }
+		} else {
+			file
+		}
+		if is_builtin_closure_runtime_file(source) {
 			return true
 		}
 	}
