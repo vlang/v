@@ -25,13 +25,20 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
         with:
           arch: x64
+      - name: Bootstrap the C backend with MSVC
+        shell: pwsh
+        env:
+          VFLAGS: -d skip_eval
+        run: |
+          .\makev.bat -msvc
+          if ($LASTEXITCODE -ne 0) { throw "C backend bootstrap failed" }
       - uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
       - name: Verify formatting and original DLL tests
         shell: pwsh
         run: |
-          .\v.exe fmt -verify vlib/v/tests/create_dll/create_win_dll_test.v
+          .\v.exe fmt -verify vlib/v/tests/create_dll/create_win_dll_test.v vlib/v/tests/create_dll/create_win_dll.c.v
           if ($LASTEXITCODE -ne 0) { throw "Format verification failed" }
           .\v.exe fmt -verify vlib/v/gen/c/fn.v vlib/v/gen/c/windows_dll_export_attribute_test.v
           if ($LASTEXITCODE -ne 0) { throw "Compiler format verification failed" }
