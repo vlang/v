@@ -167,11 +167,15 @@ struct Num {
 }
 
 fn new_num(x u64) Num {
-	return Num{digits: [x]}
+	return Num{
+		digits: [x]
+	}
 }
 
 fn (n Num) twice() Num {
-	return Num{digits: [n.digits[0] * 2]}
+	return Num{
+		digits: [n.digits[0] * 2]
+	}
 }
 
 fn main() {
