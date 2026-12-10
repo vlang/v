@@ -305,7 +305,33 @@ fn optional_result_unalias_type(t types.Type) types.Type {
 	return t
 }
 
+// value_c_type returns the C type that stores a value of type `t`. Within one
+// body the answer only depends on the type, like optional_type_name's, and the
+// registrations it makes (thread usage, function pointer and array typedefs)
+// were made by the body's first query: the body memo keeps it.
 fn (mut g FlatGen) value_c_type(t &types.Type) string {
+	mut memo := g.body_context_type_memo()
+	if isnil(memo) || memo.value_c_types.len == 0 {
+		return g.value_c_type_uncached(t)
+	}
+	hash := types.semantic_type_hash(t)
+	slot := int((hash >> 3) & u64(body_value_c_type_slots - 1))
+	entry := unsafe { &memo.value_c_types[slot] }
+	if entry.generation == memo.generation && entry.hash == hash
+		&& types.semantic_types_equal(&entry.typ, t) {
+		return entry.name
+	}
+	name := g.value_c_type_uncached(t)
+	memo.value_c_types[slot] = BodyValueCTypeQuery{
+		generation: memo.generation
+		hash:       hash
+		typ:        *t
+		name:       name
+	}
+	return name
+}
+
+fn (mut g FlatGen) value_c_type_uncached(t &types.Type) string {
 	g.note_thread_type_usage(t)
 	if c_type := c_alias_value_c_type(t) {
 		return c_type
