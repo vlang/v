@@ -2950,6 +2950,9 @@ fn (mut t Transformer) promote_scoped_result_text(value string) string {
 // promote_scoped_ast_storage moves array backing that grew inside `scope` into
 // the parent arena. Individual node payloads are promoted by absorb_scoped_batch;
 // this preserves the flat containers themselves before the scratch arena dies.
+// A tree that outgrew its capacity in one batch is likely to outgrow it again, and
+// every growth inside a batch copies it twice, so the copy leaves the tree room to
+// double.
 fn (mut t Transformer) promote_scoped_ast_storage(scope voidptr) {
 	owns_nodes := transform_scope_owns(scope, t.a.nodes.data)
 	owns_children := transform_scope_owns(scope, t.a.children.data)
@@ -2957,13 +2960,13 @@ fn (mut t Transformer) promote_scoped_ast_storage(scope voidptr) {
 		eprintln('  [leakcheck] pas: nodes ${u64(t.a.nodes.data)}/${t.a.nodes.len}/${t.a.nodes.cap} owned ${owns_nodes} children ${u64(t.a.children.data)}/${t.a.children.len}/${t.a.children.cap} owned ${owns_children}')
 	}
 	if owns_nodes {
-		mut nodes := []flat.Node{cap: t.a.nodes.len + t.a.nodes.len / 4 + 1024}
+		mut nodes := []flat.Node{cap: 2 * t.a.nodes.len + 1024}
 		nodes << t.a.nodes
 		t.a.nodes = nodes
 		t.a.file_node_ids = []i32{}
 	}
 	if owns_children {
-		mut children := []flat.NodeId{cap: t.a.children.len + t.a.children.len / 4 + 1024}
+		mut children := []flat.NodeId{cap: 2 * t.a.children.len + 1024}
 		children << t.a.children
 		t.a.children = children
 	}
