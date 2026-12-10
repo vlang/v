@@ -9,6 +9,10 @@ on:
       - '.github/workflows/windows_dll_argv_ci.yml'
   workflow_dispatch:
 
+concurrency:
+  group: windows-dll-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
