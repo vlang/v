@@ -11372,10 +11372,13 @@ fn (mut t Transformer) lower_array_str_impl(arr_expr flat.NodeId, base_type_id u
 	elem_decl := t.make_decl_assign_typed(elem_name, elem_expr, elem_type)
 	mut loop_body := []flat.NodeId{}
 	loop_body << elem_decl
-	// `if idx > 0 { result = result + ', ' }`
+	// `if idx > 0 { result = result + ', ' }`. The checker has no scope slot for
+	// this generated branch, so it must not consume the next source block's cleanup.
 	sep_cond := t.make_infix(.gt, t.make_ident(idx_name), t.make_int_literal(0))
 	sep_stmt := t.append_string(result_name, t.make_string_literal(', '))
-	loop_body << t.make_if(sep_cond, t.make_block([sep_stmt]), t.make_empty())
+	loop_body << t.make_if_with_skip_ownership_drops(sep_cond, t.make_block_skip_scope_drops([
+		sep_stmt,
+	]), t.make_empty())
 	// element text (recurses; may push its own statements for nested arrays/optionals)
 	t.set_var_type(elem_name, elem_type)
 	elem_str := if t.array_elem_str_is_direct_circular(elem_type) {
