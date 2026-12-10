@@ -16135,26 +16135,32 @@ pub fn (tc &TypeChecker) struct_field_is_shared(struct_name_id u32, field_name s
 	if struct_name_id == 0 || field_name == '' || tc.struct_shared_fields.len == 0 {
 		return false
 	}
-	if tc.struct_shared_fields[struct_name_id][field_name] {
+	return tc.owner_field_flag_with_candidates(tc.struct_shared_fields, struct_name_id, field_name)
+}
+
+// owner_field_flag_with_candidates looks a field flag up under the owner
+// spelling, its generic base, and its qualified or short name.
+fn (tc &TypeChecker) owner_field_flag_with_candidates(flags map[u32]map[string]bool, struct_name_id u32, field_name string) bool {
+	if owner_field_flag(flags, struct_name_id, field_name) {
 		return true
 	}
 	syntax := flat.source_type_syntax(struct_name_id)
-	mut candidates := []u32{cap: 4}
-	if syntax.application_valid() {
-		candidates << syntax.application_base()
+	if syntax.application_valid() && owner_field_flag(flags, syntax.application_base(), field_name) {
+		return true
 	}
 	if flat.source_type_shape(struct_name_id).has(.dotted) {
-		candidates << syntax.unqualified()
-	} else {
-		qname_id := tc.qualify_type_name(struct_name_id)
-		if qname_id != struct_name_id {
-			candidates << qname_id
-		}
+		return owner_field_flag(flags, syntax.unqualified(), field_name)
 	}
-	for candidate_id in candidates {
-		if tc.struct_shared_fields[candidate_id][field_name] {
-			return true
-		}
+	qname_id := tc.qualify_type_name(struct_name_id)
+	return qname_id != struct_name_id && owner_field_flag(flags, qname_id, field_name)
+}
+
+// owner_field_flag reads one owner's field flag without materializing an
+// empty field map for owners that have none.
+@[inline]
+fn owner_field_flag(flags map[u32]map[string]bool, owner_id u32, field_name string) bool {
+	if fields := flags[owner_id] {
+		return fields[field_name]
 	}
 	return false
 }
@@ -16163,28 +16169,8 @@ fn (tc &TypeChecker) struct_field_has_shared_elements(struct_name_id u32, field_
 	if struct_name_id == 0 || field_name == '' {
 		return false
 	}
-	if tc.struct_shared_element_fields[struct_name_id][field_name] {
-		return true
-	}
-	syntax := flat.source_type_syntax(struct_name_id)
-	mut candidates := []u32{cap: 4}
-	if syntax.application_valid() {
-		candidates << syntax.application_base()
-	}
-	if flat.source_type_shape(struct_name_id).has(.dotted) {
-		candidates << syntax.unqualified()
-	} else {
-		qname_id := tc.qualify_type_name(struct_name_id)
-		if qname_id != struct_name_id {
-			candidates << qname_id
-		}
-	}
-	for candidate_id in candidates {
-		if tc.struct_shared_element_fields[candidate_id][field_name] {
-			return true
-		}
-	}
-	return false
+	return tc.owner_field_flag_with_candidates(tc.struct_shared_element_fields, struct_name_id,
+		field_name)
 }
 
 // check_call_arg_types validates check call arg types state for types.
