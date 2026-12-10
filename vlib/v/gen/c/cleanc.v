@@ -6158,6 +6158,14 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 			continue
 		}
 		if kind_id == 76 {
+			// Translated bodyless declarations use C symbols even without a `C.` prefix.
+			// Record their qualified spelling so ordinary V definitions in other modules
+			// still receive the usual collision-avoiding names.
+			if g.tc.translated_files[cur_file] && !g.tc.c_fn_decl_is_explicit_c(node) {
+				qualified := qualify_name_in_module(cur_module, node.value)
+				abi_name := g.c_decl_abi_names[qualified] or { node.value }
+				g.c_decl_abi_names[qualified] = abi_name
+			}
 			continue
 		}
 		if kind_id == 62 {
