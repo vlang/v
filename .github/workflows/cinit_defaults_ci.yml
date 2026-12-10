@@ -1,0 +1,117 @@
+name: Cinit defaults regression
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cinit_defaults_ci.yml'
+      - 'vlib/v/gen/c/cinit_nested_defaults_test.v'
+      - 'vlib/v/tests/structs/cinit_nested_defaults_test.v'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cinit-defaults-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VJOBS: '2'
+  V3_TEST_PROD_COMPILER: '1'
+
+jobs:
+  regression:
+    name: Cinit defaults (${{ matrix.cc }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang, tcc]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build compiler from this checkout
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          symlink: 'false'
+      - name: Rebuild changed compiler
+        id: rebuild
+        run: ./v self
+      - name: Verify changed V formatting
+        if: matrix.cc == 'gcc'
+        run: |
+          ./v fmt -w vlib/v/gen/c/cleanc.v vlib/v/gen/c/struct.v \
+            vlib/v/gen/c/cinit_nested_defaults_test.v \
+            vlib/v/tests/structs/cinit_nested_defaults_test.v
+          git diff --exit-code
+          ./v fmt -verify vlib/v/gen/c/cleanc.v vlib/v/gen/c/struct.v \
+            vlib/v/gen/c/cinit_nested_defaults_test.v \
+            vlib/v/tests/structs/cinit_nested_defaults_test.v
+      - name: Check generated static initializers
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        env:
+          CINIT_CC: ${{ matrix.cc }}
+        run: |
+          ./v -cc "$CINIT_CC" -no-retry-compilation -silent \
+            vlib/v/gen/c/cinit_nested_defaults_test.v
+      - name: Execute nested defaults with and without module caching
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        env:
+          CINIT_CC: ${{ matrix.cc }}
+        run: |
+          ./v -cc "$CINIT_CC" -no-retry-compilation -gc none -nocache -silent \
+            vlib/v/tests/structs/cinit_nested_defaults_test.v
+          ./v -cc "$CINIT_CC" -no-retry-compilation -gc none -silent \
+            vlib/v/tests/structs/cinit_nested_defaults_test.v
+          ./v -cc "$CINIT_CC" -no-retry-compilation -gc none -prod -silent \
+            vlib/v/tests/structs/cinit_nested_defaults_test.v
+      - name: Check C++ static initializer compatibility
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && matrix.cc == 'gcc' }}
+        run: |
+          ./v -cc cplusplus -no-retry-compilation -gc none -nocache -silent \
+            vlib/v/tests/structs/cinit_nested_defaults_test.v
+      - name: Preserve formatting diff
+        if: ${{ !cancelled() && matrix.cc == 'gcc' }}
+        run: git diff > "$RUNNER_TEMP/cinit-format.patch"
+      - name: Upload formatting diff
+        if: ${{ !cancelled() && matrix.cc == 'gcc' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: cinit-format
+          path: ${{ runner.temp }}/cinit-format.patch
+          retention-days: 7
+
+  compiler-suites:
+    name: Cinit compiler suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build compiler from this checkout
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          symlink: 'false'
+      - name: Rebuild changed compiler
+        id: rebuild
+        run: ./v self
+      - name: Install native compiler-test dependencies
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev \
+            libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
+      - name: Compiler error regressions
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: C code generation regressions
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: ./v -silent test vlib/v/gen/c/
+      - name: Required compiler suite
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: ./v -silent test vlib/v/
