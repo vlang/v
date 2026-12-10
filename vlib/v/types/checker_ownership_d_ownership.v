@@ -8243,15 +8243,15 @@ fn (mut tc TypeChecker) ownership_after_struct_compound_assign(lhs_id flat.NodeI
 		|| !tc.ownership_type_requires_destruction(lhs_type) {
 		return
 	}
-	infix_op := compound_assignment_infix_op(op) or { return }
-	signature := tc.infix_operator_signature(infix_op, lhs_type) or { return }
-	if !tc.ownership_fn_returns_fresh_owned(signature.name) {
-		return
-	}
 	if !tc.ownership_storage_participates(lhs_name) {
 		// The old bits may still belong to another binding. A conditional replacement
 		// cannot acquire an unconditional scope-exit drop for that borrowed value.
 		tc.ownership_state().skip_drop_before_assign[int(assign_id)] = true
+		return
+	}
+	infix_op := compound_assignment_infix_op(op) or { return }
+	signature := tc.infix_operator_signature(infix_op, lhs_type) or { return }
+	if !tc.ownership_fn_returns_fresh_owned(signature.name) {
 		return
 	}
 	tc.ownership_release_borrower(lhs_name)
