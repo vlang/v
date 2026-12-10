@@ -1,5 +1,7 @@
 module big
 
+import math.bits
+
 const decimal_pairs = '00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899'
 const decimal_conversion_limit = 16
 
@@ -9,15 +11,22 @@ fn (integer Integer) decimal_str() string {
 	for len > 0 && integer.digits[len - 1] == 0 {
 		len--
 	}
-	value := Integer{ digits: integer.digits[..len], signum: integer.signum }
+	bit_len := if integer.signum == 0 || len == 0 {
+		0
+	} else {
+		len * digit_bits - (bits.leading_zeros_64(integer.digits[len - 1]) - (64 - digit_bits))
+	}
 	// 30103 / 100000 is an upper bound for log10(2). Round up to whole chunks.
-	size := int(i64(value.bit_len()) * 30103 / 100000) + 1
+	size := int(i64(bit_len) * 30103 / 100000) + 1
 	mut buf := []u8{len: (size + 8) / 9 * 9 + 1, init: `0`}
+	// bytestr copies the output. free also clears the owned array header,
+	// keeping this explicit cleanup compatible with a later automatic drop.
+	defer { unsafe { buf.free() } }
 	mut powers := []DecimalPower{}
-	if value.digits.len >= decimal_conversion_limit {
+	if len >= decimal_conversion_limit {
 		powers = decimal_powers(size)
 	}
-	mut start := decimal_write(value.digits, powers, powers.len - 1, mut buf, buf.len)
+	mut start := decimal_write(integer.digits[..len], powers, powers.len - 1, mut buf, buf.len)
 	if integer.signum == -1 {
 		start--
 		buf[start] = `-`

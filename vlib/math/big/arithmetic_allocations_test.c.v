@@ -24,7 +24,8 @@ fn add_with_printing() bool {
 }
 
 fn print_zero_integer() bool {
-	value := integer_from_i64(0)
+	// Exercise the static decimal string without constructing a global constant copy.
+	value := Integer{}
 	println(value)
 	return value.signum == 0 && value.digits.len == 0
 }
