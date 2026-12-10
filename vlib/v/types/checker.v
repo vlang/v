@@ -21420,6 +21420,11 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 // arithmetic can still contain independent calls and powers that V can evaluate.
 fn (mut tc TypeChecker) check_symbolic_enum_exprs(id flat.NodeId, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId) {
 	node := tc.a.node(id)
+	if node.kind == .paren && node.value == '__v3_comptime_value' {
+		// Compile-time evaluation already replaced the computation with its value.
+		// The retained source child is only checked as an ordinary expression.
+		return
+	}
 	if node.kind == .call || (node.kind == .infix && node.op == .power) {
 		mut resolving := map[string]bool{}
 		if _ := tc.comptime_static_enum_field_value(id, tc.cur_module, enum_name, mut field_values, field_exprs, mut resolving) {
