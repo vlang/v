@@ -15891,7 +15891,12 @@ pub fn (tc &TypeChecker) specialize_generic_factory_return(return_type_id u32, n
 	if method_params.len > 0 && (method_args.len == 0 || method_args.len > method_params.len) {
 		return return_type_id
 	}
-	mut params := method_params[method_params.len - method_args.len..].clone()
+	// Copy without slicing: `method_params` shares its buffer with `fn_generic_params`,
+	// and a slice marks that buffer, a write that races between markused workers.
+	mut params := []u32{cap: method_args.len}
+	for i in method_params.len - method_args.len .. method_params.len {
+		params << method_params[i]
+	}
 	mut args := method_args.clone()
 	if pattern.application_valid() {
 		actual := flat.source_type_syntax(actual_receiver)
