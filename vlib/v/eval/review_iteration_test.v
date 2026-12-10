@@ -11,8 +11,8 @@ fn review_iteration_matches_native(source string, expected string) {
 	os.write_file(path, source + '\nfn main() {\nprintln(iteration_result())\nprintln(\$comptime(iteration_result()))\n}\n') or {
 		panic(err)
 	}
-	native := os.exec([@VEXE, '-no-parallel', '-meta', '-b', 'c', '-cc', @CCOMPILER, '-gc', 'none',
-		'run', path])
+	native := os.exec([@VEXE, '-no-parallel', '-b', 'c', '-cc', @CCOMPILER, '-gc', 'none', 'run',
+		path])
 	assert native.exit_code == 0, native.output
 	assert native.output == expected + expected, native.output
 	mut e := create()

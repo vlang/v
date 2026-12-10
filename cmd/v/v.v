@@ -101,8 +101,7 @@ fn main() {
 	// Optional helpers reset VEXE for their own tool dispatch, but module cache
 	// isolation must keep identifying the primary compiler that launched them.
 	primary := os.getenv('V3_PRIMARY_VEXE')
-	os.setenv('V3_PRIMARY_VEXE', if (ownership_checker_is_compiled() || meta_compiler_is_compiled())
-		&& primary != '' {
+	os.setenv('V3_PRIMARY_VEXE', if ownership_checker_is_compiled() && primary != '' {
 		primary
 	} else {
 		vexe
@@ -182,9 +181,6 @@ fn main() {
 		return
 	}
 	args = with_project_backend(args)
-	if meta_compiler_is_required(compiler_args_before_program(args)) && !meta_compiler_is_compiled() {
-		launch_meta_compiler(args)
-	}
 	if full_compiler_is_required(compiler_args_before_program(args)) {
 		launch_full_compiler(args)
 	}
@@ -359,11 +355,8 @@ fn launch_ownership_compiler(args []string) {
 		driver.run(args)
 		exit(0)
 	}
-	mut build_args := ownership_compiler_build_args.clone()
-	if meta_compiler_is_compiled() || meta_compiler_is_required(compiler_args_before_program(args)) {
-		build_args << ['-d', 'vmeta']
-	}
-	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', build_args, args)
+	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', ownership_compiler_build_args,
+		args)
 }
 
 // optional_compiler_build_args carries the launcher's own build mode into a delegated compiler.

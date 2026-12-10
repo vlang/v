@@ -2917,10 +2917,7 @@ pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, t
 	// the specialized clones. Give their inferred anonymous literals concrete
 	// declarations before cgen sees the cloned bodies.
 	t.materialize_inferred_anonymous_structs()
-	mut preserve_generic_source := false
-	$if vmeta ? {
-		preserve_generic_source = !isnil(tc) && tc.meta_preserve_generics
-	}
+	preserve_generic_source := !isnil(tc) && tc.meta_preserve_generics
 	if !preserve_generic_source {
 		t.erase_generic_fn_decls(t.cached_generic_fn_decls())
 	}
@@ -3172,7 +3169,7 @@ fn local_method_fn_name_needs_module_prefix(name string) bool {
 }
 
 fn (mut t Transformer) prepare() {
-	$if vmeta ? {
+	if !isnil(t.tc) && t.tc.meta_enabled {
 		t.prepare_meta_retained_specializations()
 	}
 	t.invalidate_generic_type_name_indexes()
@@ -28956,23 +28953,21 @@ fn (t &Transformer) sum_has_variant_field(sum_type_id u32, field string) bool {
 
 // transform_paren_expr transforms transform paren expr data for transform.
 fn (mut t Transformer) transform_paren_expr(id flat.NodeId, node flat.Node) flat.NodeId {
-	$if vmeta ? {
-		if node.value in ['__v3_comptime', '__v3_comptime_value'] {
-			// Generic instance checking may transform a body before the deferred
-			// evaluator runs. Keep its computation in source form until evaluation.
-			if !t.only_collects_diagnostics() && !t.cur_fn_is_generic {
-				// A late specialization must never silently turn an unevaluated
-				// compile-time request into an ordinary runtime expression.
-				message := 'compile-time expression was not evaluated before code generation'
-				diagnostic := if errors.json_output() {
-					errors.json_error('error:', message, []string{}, t.a, id, node.pos)
-				} else {
-					errors.formatted_error('error:', message, t.a, id, node.pos)
-				}
-				t.record_monomorph_error(diagnostic)
+	if node.value in ['__v3_comptime', '__v3_comptime_value'] {
+		// Generic instance checking may transform a body before the deferred
+		// evaluator runs. Keep its computation in source form until evaluation.
+		if !t.only_collects_diagnostics() && !t.cur_fn_is_generic {
+			// A late specialization must never silently turn an unevaluated
+			// compile-time request into an ordinary runtime expression.
+			message := 'compile-time expression was not evaluated before code generation'
+			diagnostic := if errors.json_output() {
+				errors.json_error('error:', message, []string{}, t.a, id, node.pos)
+			} else {
+				errors.formatted_error('error:', message, t.a, id, node.pos)
 			}
-			return id
+			t.record_monomorph_error(diagnostic)
 		}
+		return id
 	}
 	if node.children_count == 0 {
 		return id
