@@ -14577,6 +14577,8 @@ fn (tc &TypeChecker) visible_fn_local_binding_rhs_before(decl VisibleMutationFnD
 	return tc.visible_fn_local_binding_sources_before(decl, name, use_id, false)
 }
 
+const visible_binding_seen_bits_limit = 1 << 18
+
 fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutationFnDecl, name string, use_id flat.NodeId, potential bool) []flat.NodeId {
 	if name == '' || !tc.valid_node_id(use_id) || decl.idx < 0 || decl.idx >= tc.a.nodes.len {
 		return []
@@ -14610,6 +14612,9 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 			stack_scopes << root_scope
 		}
 	}
+	// The body's nodes precede the declaration, so the visited set is a bit
+	// array indexed by the distance below it; other ids use the map.
+	mut seen_below := []u64{}
 	mut seen := map[int]bool{}
 	mut latest_definite_ids := []flat.NodeId{}
 	mut latest_definite_offset := -1
@@ -14620,10 +14625,26 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 		current_id := stack.pop()
 		current_conditional := stack_conditional.pop()
 		parent_scope := stack_scopes.pop()
-		if seen[int(current_id)] || !tc.valid_node_id(current_id) {
+		if !tc.valid_node_id(current_id) {
 			continue
 		}
-		seen[int(current_id)] = true
+		below := decl.idx - int(current_id)
+		if below >= 0 && below < visible_binding_seen_bits_limit {
+			word := below >> 6
+			for seen_below.len <= word {
+				seen_below << u64(0)
+			}
+			bit := u64(1) << u64(below & 63)
+			if seen_below[word] & bit != 0 {
+				continue
+			}
+			seen_below[word] |= bit
+		} else {
+			if seen[int(current_id)] {
+				continue
+			}
+			seen[int(current_id)] = true
+		}
 		current_node := tc.a.node(current_id)
 		current_scope := if current_node.kind == .block { int(current_id) } else { parent_scope }
 		if current_node.kind in [.decl_assign, .assign] {
