@@ -58,6 +58,26 @@ fn test_parser_type_only_generic_arguments_keep_their_original_ids() {
 	}
 }
 
+fn test_parser_channel_generic_arguments_keep_spelling_and_source_span() {
+	for formatter in [true, false] {
+		for spelling in ['chan int', 'chan []int', 'chan [2]int', 'chan map[string][]int',
+			'chan chan []int'] {
+			source := 'fn main() { _ = make_holder[${spelling}]() }\n'
+			mut prefs := pref.new_preferences()
+			prefs.is_fmt = formatter
+			mut p := Parser.new(prefs)
+			a := p.parse_text('channel_type_argument.v', source)
+			assert p.diagnostics.len == 0, p.diagnostics.str()
+			indexes := a.nodes.filter(it.kind == .index)
+			assert indexes.len == 1
+			argument := a.child_node(&indexes[0], 1)
+			assert argument.kind == .ident
+			assert argument.source_value_id() == flat.source_type_id(spelling), argument.value_text()
+			assert source[argument.pos.offset..argument.pos.end] == spelling
+		}
+	}
+}
+
 fn test_parser_sum_variants_store_original_type_ids() {
 	for formatter in [false, true] {
 		mut prefs := pref.new_preferences()

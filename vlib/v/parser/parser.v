@@ -13493,7 +13493,11 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				if p.tok == .lcbr {
 					return p.struct_init(flat.source_type_id(chan_type))
 				}
-				return p.add_node(flat.Node{ kind: .ident, source_value: flat.source_type_id(chan_type) })
+				return p.add_node(flat.Node{
+					kind:         .ident
+					source_value: flat.source_type_id(chan_type)
+					pos:          p.span_to(name_pos)
+				})
 			}
 			// map init: map[K]V{} or map[K]V{k1: v1, ...}
 			if name == 'map' && p.tok == .lsbr {

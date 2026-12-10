@@ -88,6 +88,31 @@ fn scan_implicit_import_source(name string, source string) ImplicitImportScan {
 	return scan
 }
 
+fn test_explicit_channel_generic_arguments_require_sync_runtime() {
+	for typ in ['int', 'chan int', 'chan []int'] {
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_text('channel_generic_argument.v', 'module main
+struct Holder[T] {
+	value T
+}
+fn make_holder[T]() Holder[T] {
+	return Holder[T]{}
+}
+fn main() {
+	_ = make_holder[${typ}]()
+}
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		needs_sync := typ != 'int'
+		mut scan := ImplicitImportScan{}
+		scan_implicit_imports(a, a.nodes.len, mut scan)
+		assert scan.needs_sync == needs_sync, typ
+		mut file_scan := ImplicitImportScan{}
+		file_scan.add_file_flags(implicit_import_file_flags(a, 0, a.nodes.len))
+		assert file_scan.needs_sync == needs_sync, typ
+	}
+}
+
 fn test_continued_implicit_scan_reads_its_seeded_imports() {
 	path := os.join_path(os.temp_dir(), 'v3_implicit_import_continue_${os.getpid()}.v')
 	os.write_file(path, '

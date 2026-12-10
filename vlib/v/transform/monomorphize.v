@@ -17146,7 +17146,7 @@ fn (t &Transformer) generic_arg_is_unresolved_uncached(arg_id u32) bool {
 	}
 	shape := flat.source_type_shape(clean_id)
 	if shape.has(.pointer) || shape.has(.optional) || shape.has(.variadic)
-		|| shape.has(.array_type) {
+		|| shape.has(.array_type) || shape.has(.channel_type) {
 		return t.generic_arg_is_unresolved(syntax.raw_base())
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() {

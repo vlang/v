@@ -3915,8 +3915,9 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 				scan.needs_channel_helpers = true
 				scan.needs_channel_select_helpers = true
 			}
-			.struct_init {
-				if flat.source_type_shape(node.source_value_id()).has(.channel_type) {
+			.struct_init, .ident {
+				if (node.kind == .struct_init || node.source_value != 0)
+					&& flat.source_type_shape(node.source_value_id()).has(.channel_type) {
 					scan.needs_channel_helpers = true
 				}
 			}

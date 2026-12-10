@@ -146,6 +146,20 @@ fn test_generic_unresolved_type_detects_multi_return_placeholders() {
 	assert !t.generic_arg_is_unresolved(flat.source_type_id('(f64, f64)'))
 }
 
+fn test_generic_unresolved_channel_type_checks_payload() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	t := new_transformer(mut a, &tc, map[string]bool{})
+
+	for typ in ['chan int', 'chan []int', 'chan [][]int', 'chan [2]int', 'chan map[string][]int',
+		'chan chan []int'] {
+		assert !t.generic_arg_is_unresolved(flat.source_type_id(typ)), typ
+	}
+	for typ in ['chan T', 'chan []T', 'chan [2]T', 'chan map[string]T', 'chan chan T', 'chan unknown'] {
+		assert t.generic_arg_is_unresolved(flat.source_type_id(typ)), typ
+	}
+}
+
 fn test_collision_locked_main_struct_is_a_concrete_generic_argument() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
@@ -156,11 +170,13 @@ fn test_collision_locked_main_struct_is_a_concrete_generic_argument() {
 
 	assert !t.generic_arg_is_unresolved(flat.source_type_id('main.T'))
 	assert !t.generic_arg_is_unresolved(flat.source_type_id('[]main.T'))
+	assert !t.generic_arg_is_unresolved(flat.source_type_id('chan []main.T'))
 	assert t.explicit_generic_arg_is_known_type('main.T', 'foreign')
 	assert t.explicit_generic_arg_is_known_type('[]main.T', 'foreign')
 	assert t.generic_arg_is_unresolved(flat.source_type_id('main.S'))
 	assert !t.explicit_generic_arg_is_known_type('main.S', 'foreign')
 	assert t.generic_arg_is_unresolved(flat.source_type_id('main.U'))
+	assert t.generic_arg_is_unresolved(flat.source_type_id('chan []main.U'))
 	assert !t.explicit_generic_arg_is_known_type('main.U', 'foreign')
 
 	tc.imports['main'] = 'other'
