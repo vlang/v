@@ -32,6 +32,45 @@ client.disconnect()!
 TLS uses the same client: build the connection with `net.ssl` and pass it to
 `mqtt.new_client`.
 
+## Home Assistant discovery
+
+`DiscoveryConfig` describes one Home Assistant entity. `publish_discovery`
+sends its JSON payload retained at QoS 1 to
+`homeassistant/<component>/[<node_id>/]<object_id>/config`, so Home Assistant
+creates or updates the entity as soon as it subscribes; `remove_discovery`
+sends an empty retained payload to delete it again.
+
+```v ignore
+import net.mqtt
+
+mut client := mqtt.dial_tcp('broker.local:1883', mqtt.ClientOptions{
+	connect: mqtt.ConnectOptions{
+		client_id: 'living-room'
+	}
+})!
+config := mqtt.DiscoveryConfig{
+	component:  .sensor
+	object_id:  'temperature'
+	name:       'Living room temperature'
+	unique_id:  'living_room_temperature'
+	state_topic: 'home/living_room/temperature/state'
+	device_class: 'temperature'
+	unit_of_measurement: '°C'
+	device:     mqtt.DeviceInfo{
+		identifiers: ['living-room-sensor']
+		name:        'Living room sensor'
+		manufacturer: 'Acme'
+	}
+}
+client.publish_discovery(config)!
+client.publish_state(config, '21.5')!
+client.remove_discovery(config)!
+```
+
+Empty fields are left out of the payload, `extra` merges additional keys, and
+`publish_state`/`publish_command` write to the configured state and command
+topics.
+
 ## Codec
 
 `encode` and `decode` (or `decode_with_version` for MQTT 5) convert whole
