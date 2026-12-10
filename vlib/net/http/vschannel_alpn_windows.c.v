@@ -47,7 +47,10 @@ fn schannel_alpn_probe(host string, port int, protocols []string, validate bool)
 		C.vschannel_set_alpn(&ctx, &char(wire.data), wire.len)
 	}
 	mut buf := []u8{len: 256}
-	n := C.vschannel_alpn_probe(&ctx, port, host.to_wide(), &char(buf.data), buf.len)
+	wide_host := host.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wide_host) } }
+	n := C.vschannel_alpn_probe(&ctx, port, wide_host, &char(buf.data), buf.len)
 	C.vschannel_cleanup(&ctx)
 	if n <= 0 {
 		return ''

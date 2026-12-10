@@ -34,6 +34,8 @@ fn windows_executable_has_manifest(exe_path string) !bool {
 	// os.abs_path preserves current-drive-rooted paths such as `\out\app.exe`.
 	// Resolve the drive before adding the extended prefix.
 	path := exe_path.replace('/', '\\').to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(path) } }
 	mut buffer := []u16{len: 256}
 	mut absolute_path := ''
 	for {
@@ -55,8 +57,10 @@ fn windows_executable_has_manifest(exe_path string) !bool {
 	} else {
 		'\\\\?\\' + absolute_path
 	}
-	module_handle := C.LoadLibraryExW(windows_exe_path.to_wide(), unsafe { nil },
-		windows_load_as_resources)
+	wide_exe_path := windows_exe_path.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wide_exe_path) } }
+	module_handle := C.LoadLibraryExW(wide_exe_path, unsafe { nil }, windows_load_as_resources)
 	if isnil(module_handle) {
 		return error('failed to read the resources of `${windows_exe_path}` (Windows error ${C.GetLastError()})')
 	}

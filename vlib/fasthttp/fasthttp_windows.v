@@ -306,6 +306,8 @@ fn (mut conn IocpConn) open_response_file(path string) bool {
 	conn.close_response_file()
 	st := os.stat(path) or { return false }
 	path_wide := path.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(path_wide) } }
 	handle := C.CreateFileW(path_wide, C.GENERIC_READ, C.FILE_SHARE_READ, 0, C.OPEN_EXISTING, C.FILE_ATTRIBUTE_NORMAL, 0)
 	if handle == C.INVALID_HANDLE_VALUE || handle == unsafe { nil } {
 		return false

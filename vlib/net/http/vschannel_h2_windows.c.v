@@ -61,7 +61,10 @@ fn vschannel_h2_do(req &Request, port int, method Method, host_name string, path
 	wire := alpn_wire(['h2', 'http/1.1'])
 	C.vschannel_set_alpn(&ctx, &char(wire.data), wire.len)
 
-	if C.vschannel_h2_connect(&ctx, port, host_name.to_wide()) != 0 {
+	wide_host := host_name.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wide_host) } }
+	if C.vschannel_h2_connect(&ctx, port, wide_host) != 0 {
 		err_code := C.vschannel_last_error(&ctx)
 		C.vschannel_cleanup(&ctx)
 		if err_code != 0 {
