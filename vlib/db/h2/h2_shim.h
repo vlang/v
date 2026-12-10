@@ -20,6 +20,7 @@ typedef struct H2Result {
 } H2Result;
 
 const char *h2_last_error(void);
+int h2_parse_long_param(const char *s, long long *out);
 H2Conn *h2_open(const char *url, const char *jar_path);
 void h2_close(H2Conn *conn);
 H2Result *h2_exec(H2Conn *conn, const char *sql, const char **params, const long long *nulls,

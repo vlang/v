@@ -37,6 +37,28 @@ fn test_h2_bind_bool_as_one_zero() {
 	assert types == [h2_param_int, h2_param_int]
 }
 
+fn test_h2_bind_keeps_u64_above_the_signed_range_as_int_text() {
+	// The C binder must see the full value and refuse it; it must never be
+	// silently saturated to the signed maximum.
+	mut params := []string{}
+	mut nulls := []bool{}
+	mut types := []i64{}
+	bind_primitive(u64(18446744073709551615), mut params, mut nulls, mut types)
+	assert params == ['18446744073709551615'], params.str()
+	assert types == [h2_param_int]
+}
+
+fn test_h2_parse_long_param_rejects_values_above_the_signed_range() {
+	mut v := i64(0)
+	assert C.h2_parse_long_param(c'42', &v) == 1
+	assert v == 42
+	assert C.h2_parse_long_param(c'9223372036854775807', &v) == 1
+	assert v == i64(9223372036854775807)
+	assert C.h2_parse_long_param(c'9223372036854775808', &v) == 0
+	assert C.h2_parse_long_param(c'18446744073709551615', &v) == 0
+	assert C.h2_parse_long_param(c'', &v) == 0
+}
+
 fn test_h2_execute_uses_correct_overload() {
 	db := H2Connection{
 		state: &H2State{}

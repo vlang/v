@@ -6,8 +6,8 @@ module h2
  * the generated C source.
  */
 
-#flag -I $env('JAVA_HOME')/include
-#flag windows -I $env('JAVA_HOME')/include/win32
+#flag -I "$env('JAVA_HOME')/include"
+#flag windows -I "$env('JAVA_HOME')/include/win32"
 #flag -I @VEXEROOT/vlib/db/h2
 #flag @VEXEROOT/vlib/db/h2/h2_shim.c
 #include "h2_shim.h"
@@ -30,6 +30,8 @@ fn C.h2_exec(conn voidptr, query &char, params voidptr, nulls voidptr, types voi
 fn C.h2_result_free(res &C.H2Result)
 
 fn C.h2_last_id(conn voidptr) i64
+
+fn C.h2_parse_long_param(s &char, out &i64) int
 
 fn c_last_error() string {
 	return unsafe { cstring_to_vstring(C.h2_last_error()).clone() }

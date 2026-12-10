@@ -7,6 +7,7 @@
  */
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -268,6 +269,26 @@ void h2_close(H2Conn *conn) {
 	free(conn);
 }
 
+/* h2_parse_long_param parses a complete signed 64-bit decimal value.
+ * Returns 1 on success and 0 when the text is empty, has trailing characters,
+ * or lies outside the signed 64-bit range (strtoll saturates and sets ERANGE
+ * there). The caller reports the error; this helper stays JVM-free so the
+ * boundary can be tested offline. */
+int h2_parse_long_param(const char *s, long long *out) {
+	char *end = NULL;
+	long long v;
+	if (s == NULL || out == NULL) {
+		return 0;
+	}
+	errno = 0;
+	v = strtoll(s, &end, 10);
+	if (end == s || end == NULL || *end != '\0' || errno == ERANGE) {
+		return 0;
+	}
+	*out = v;
+	return 1;
+}
+
 /* Bind the parameters of a PreparedStatement.
  * The V layer passes every value as a string plus an explicit type tag, so
  * this function never guesses a type from the text contents. Type tags are:
@@ -296,13 +317,11 @@ static int h2_bind(JNIEnv *env, jobject pstmt, jclass ps_cls, const char **param
 		}
 		if (tag == 1) {
 			/* Integer family, booleans as 1/0, and LIMIT/OFFSET. */
-			char *end = NULL;
 			long long v;
 			if (set_long == NULL) {
 				return 0;
 			}
-			v = strtoll(s, &end, 10);
-			if (end == NULL || *end != '\0') {
+			if (!h2_parse_long_param(s, &v)) {
 				h2_set_error("h2: invalid integer parameter");
 				return 0;
 			}
