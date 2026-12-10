@@ -13769,6 +13769,18 @@ pub fn (tc &TypeChecker) interface_impl_names(iface_name_id u32) []u32 {
 				impls << name_id
 			}
 		}
+	} else if index := tc.interface_impl_indexes[iface_name_id] {
+		// The index built before semantic checking holds the same list while no
+		// type table has grown since, so check forks need not test every
+		// candidate again. The index lists IError's implementers by
+		// ierror_impl_names.
+		impls = if index.stamp.valid && !tc.resolution_type_mode
+			&& !is_builtin_ierror_name(iface_name_id)
+			&& index.stamp == tc.interface_impl_table_stamp() {
+			index.names.ids.clone()
+		} else {
+			tc.interface_impl_names_uncached(iface_name_id)
+		}
 	} else {
 		impls = tc.interface_impl_names_uncached(iface_name_id)
 	}
@@ -13777,6 +13789,39 @@ pub fn (tc &TypeChecker) interface_impl_names(iface_name_id u32) []u32 {
 		cache.interface_impl_entries[iface_name_id] = flat.TypeTextList{ ids: impls.clone() }
 	}
 	return impls
+}
+
+// InterfaceImplTableStamp records the sizes of the tables that decide which
+// types implement an interface. The checker only adds to them, so an equal
+// stamp means an implementer list computed under it is still current.
+struct InterfaceImplTableStamp {
+	valid             bool
+	structs           int
+	enums             int
+	flag_enums        int
+	aliases           int
+	interfaces        int
+	interface_fields  int
+	sum_types         int
+	struct_implements int
+	fn_ret_types      int
+	fn_param_types    int
+}
+
+fn (tc &TypeChecker) interface_impl_table_stamp() InterfaceImplTableStamp {
+	return InterfaceImplTableStamp{
+		valid:             true
+		structs:           tc.structs.len
+		enums:             tc.enum_names.len
+		flag_enums:        tc.flag_enums.len
+		aliases:           tc.type_aliases.ids.len
+		interfaces:        tc.interface_names.len
+		interface_fields:  tc.interface_fields.len
+		sum_types:         tc.sum_types.ids.len
+		struct_implements: tc.struct_implements.ids.len
+		fn_ret_types:      tc.fn_ret_types.len
+		fn_param_types:    tc.fn_param_types.len
+	}
 }
 
 // pre_transform_interface_impl_names returns the immutable implementer snapshot
@@ -16187,6 +16232,10 @@ pub fn (mut tc TypeChecker) prepare_interface_query_indexes() {
 			}
 		}
 		tc.interface_impl_memo = unsafe { nil }
+	}
+	stamp := tc.interface_impl_table_stamp()
+	for _, mut index in tc.interface_impl_indexes {
+		index.stamp = stamp
 	}
 	tc.release_collected_interface_memo()
 	tc.timing_step(mut step_sw, 'if impls')

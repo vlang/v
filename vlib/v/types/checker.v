@@ -1163,6 +1163,9 @@ pub struct InterfaceImplIndex {
 pub:
 	names flat.TypeTextList
 	ids   map[u32]int
+mut:
+	// The table sizes the list was computed under (see InterfaceImplTableStamp).
+	stamp InterfaceImplTableStamp
 }
 
 struct DeprecationInfo {
