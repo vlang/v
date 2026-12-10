@@ -165,3 +165,46 @@ fn test_vapi_module_isolation_and_iface_mutability() {
 	assert mcheck.exit_code == 1, mcheck.output
 	assert mcheck.output.contains('mutability changed'), mcheck.output
 }
+
+// test_vapi_required_field_transitions_are_breaking covers both ways a public
+// field can become required: an existing field gaining `@[required]`, and a new
+// required field. Both break a client that constructs the struct, while the
+// snapshot records the attribute either way.
+fn test_vapi_required_field_transitions_are_breaking() {
+	root := os.join_path(os.vtmp_dir(), 'vapi_p6_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	tool := build_vapi_tool(root)
+
+	mod_dir := os.join_path(root, 'cfg')
+	os.mkdir_all(mod_dir)!
+	cfg_file := os.join_path(mod_dir, 'cfg.v')
+	client := os.join_path(root, 'client.v')
+	os.write_file(client, 'import cfg\n\nfn main() {\n\t_ = cfg.Config{}\n}\n')!
+
+	os.write_file(cfg_file, 'module cfg\n\npub struct Config {\npub:\n\tname string\n}\n')!
+	snap := os.exec([tool, 'snapshot', mod_dir])
+	assert snap.exit_code == 0, snap.output
+	base := os.join_path(root, 'base.json')
+	os.write_file(base, snap.output)!
+	before := os.exec([@VEXE, '-check', client])
+	assert before.exit_code == 0, before.output
+
+	// An existing field becomes required.
+	os.write_file(cfg_file, 'module cfg\n\npub struct Config {\npub:\n\tname string @[required]\n}\n')!
+	gained := os.exec([tool, 'check', '--baseline', base, mod_dir])
+	assert gained.exit_code == 1, gained.output
+	assert gained.output.contains('field `name` became required'), gained.output
+	after := os.exec([@VEXE, '-check', client])
+	assert after.exit_code != 0, after.output
+
+	// A new field is required from the start.
+	os.write_file(cfg_file, 'module cfg\n\npub struct Config {\npub:\n\tname string\n\textra string @[required]\n}\n')!
+	added := os.exec([tool, 'check', '--baseline', base, mod_dir])
+	assert added.exit_code == 1, added.output
+	assert added.output.contains('required field `extra` added'), added.output
+	added_client := os.exec([@VEXE, '-check', client])
+	assert added_client.exit_code != 0, added_client.output
+}

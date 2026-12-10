@@ -985,10 +985,18 @@ fn check_structs(base ApiSnapshot, cur ApiSnapshot, mut breaking []string, mut o
 			if bf.is_embed != cf.is_embed {
 				breaking << 'struct `${name}` field `${fname}` embed changed'
 			}
+			if 'required' in cf.attrs && 'required' !in bf.attrs {
+				breaking << 'struct `${name}` field `${fname}` became required'
+			}
 		}
-		for fname, _ in cur_fields {
+		for fname, cf in cur_fields {
 			if fname !in base_fields {
-				ok << 'struct `${name}` field `${fname}` added'
+				if 'required' in cf.attrs {
+					// A new required field breaks a client's `Struct{}` too.
+					breaking << 'struct `${name}` required field `${fname}` added'
+				} else {
+					ok << 'struct `${name}` field `${fname}` added'
+				}
 			}
 		}
 	}
