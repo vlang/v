@@ -3309,6 +3309,11 @@ fn (mut t Transformer) refresh_interface_impl_indexes_for_generic_specs(specs ma
 		return
 	}
 	mut refreshed := t.interface_impl_indexes.clone()
+	spec_ids := specs.keys()
+	// The C spelling of every spec is the same for each interface. It is interned
+	// where the first interface asks for it, as when it was formed per interface.
+	mut c_spec_ids := []u32{len: spec_ids.len}
+	mut c_spec_ids_ready := []bool{len: spec_ids.len}
 	for iface_name_source_id in t.tc.interface_names.keys() {
 		iface_id := iface_name_source_id
 		if t.is_builtin_ierror_interface_name(iface_id) {
@@ -3326,8 +3331,13 @@ fn (mut t Transformer) refresh_interface_impl_indexes_for_generic_specs(specs ma
 			seen[name_source_id] = true
 		}
 		mut added := []u32{}
-		for spec, _ in specs {
-			for candidate_id in [spec, flat.source_type_id(c_name(flat.source_type_name(spec)))] {
+		for spec_idx, spec in spec_ids {
+			if !c_spec_ids_ready[spec_idx] {
+				c_spec_ids[spec_idx] = flat.source_type_id(c_name(flat.source_type_name(spec)))
+				c_spec_ids_ready[spec_idx] = true
+			}
+			for candidate_idx in 0 .. 2 {
+				candidate_id := if candidate_idx == 0 { spec } else { c_spec_ids[spec_idx] }
 				if candidate_id == 0 || seen[candidate_id]
 					|| !t.tc.named_type_implements_interface(candidate_id, iface_id) {
 					continue
