@@ -11,6 +11,10 @@ on:
       - '.github/workflows/cached_utf8_ownership_ci.yml'
   workflow_dispatch:
 
+concurrency:
+  group: cached-ownership-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -37,6 +41,7 @@ jobs:
         run: |
           ./v fmt -verify vlib/v/compiler_tests/autofree_filter_result_test.v vlib/v/types/checker_ownership_d_ownership.v
           ./v check-md doc/ownership.md
+          ./v check-md vlib/v/skills/v-memory/references/OWNERSHIP.md
           VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_filter_result_test.v
           VFLAGS='-cc clang' ./v -cc clang -silent vlib/v/compiler_tests/autofree_filter_result_test.v
       - name: Verify anonymous cleanup from the merged dependency
