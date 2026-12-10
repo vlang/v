@@ -125,10 +125,15 @@ pub fn open_file(path string, mode string, options ...int) !File {
 		return f_res
 	}
 	$if !freestanding && !syscalls {
-		fd := $if windows {
-			C._wopen(p.to_wide(), flags, permission)
+		mut fd := -1
+		// A `defer` in a branch of an `$if` expression does not run, so this is a block.
+		$if windows {
+			w_path := p.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_path) } }
+			fd = C._wopen(w_path, flags, permission)
 		} $else {
-			C.open(&char(p.str), flags | C.O_CLOEXEC, permission)
+			fd = C.open(&char(p.str), flags | C.O_CLOEXEC, permission)
 		}
 		if fd == -1 {
 			return error_posix()
@@ -289,7 +294,13 @@ pub fn (mut f File) reopen(path string, mode string) ! {
 		p := fix_windows_path(path)
 		mut cfile := &C.FILE(unsafe { nil })
 		$if windows {
-			cfile = C._wfreopen(p.to_wide(), mode.to_wide(), f.cfile)
+			w_path := p.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_path) } }
+			w_mode := mode.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_mode) } }
+			cfile = C._wfreopen(w_path, w_mode, f.cfile)
 		} $else {
 			cfile = C.freopen(&char(p.str), &char(mode.str), f.cfile)
 		}

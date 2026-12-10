@@ -20,6 +20,12 @@ pub fn open_uri(uri string) ! {
 	// ShellExecuteW starts the handler program through CreateProcessW.
 	windows_avoid_long_temp_env()
 	// 1 is SW_SHOWNORMAL, but it avoids including winuser.h, and in turn windows.h, which conflicts with raylib
-	func(unsafe { nil }, 'open'.to_wide(), uri.to_wide(), unsafe { nil }, unsafe { nil }, 1)
+	w_verb := 'open'.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_verb) } }
+	w_uri := uri.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_uri) } }
+	func(unsafe { nil }, w_verb, w_uri, unsafe { nil }, unsafe { nil }, 1)
 	dl.close(handle)
 }

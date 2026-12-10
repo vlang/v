@@ -22,7 +22,10 @@ fn fifo_pipe_name(path string) string {
 // as connected.
 fn fifo_server_windows(path string) !&Fifo {
 	name := fifo_pipe_name(path)
-	h := C.CreateNamedPipeW(name.to_wide(), fifo_pipe_access_duplex, 0, 1, 65536,
+	w_name := name.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_name) } }
+	h := C.CreateNamedPipeW(w_name, fifo_pipe_access_duplex, 0, 1, 65536,
 		65536, 0, unsafe { nil })
 	if h == voidptr(-1) {
 		return error('os: cannot create named pipe `${path}`')
@@ -42,7 +45,10 @@ fn fifo_server_windows(path string) !&Fifo {
 // fifo_client_windows connects to the named pipe for writing.
 fn fifo_client_windows(path string) !&Fifo {
 	name := fifo_pipe_name(path)
-	h := C.CreateFileW(name.to_wide(), 0x40000000, 0, unsafe { nil }, 3, 0x80,
+	w_name := name.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_name) } }
+	h := C.CreateFileW(w_name, 0x40000000, 0, unsafe { nil }, 3, 0x80,
 		unsafe { nil })
 	if h == voidptr(-1) {
 		return error('os: cannot open named pipe `${path}`')
