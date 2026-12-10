@@ -24579,7 +24579,9 @@ fn (mut t Transformer) transform_assert_stmt(id flat.NodeId, node flat.Node) []f
 	mut lowered := flat.NodeId(-1)
 	if cond.kind in [.if_expr, .match_stmt] {
 		lowered = t.transform_expr_for_type(cond_id, condition_type)
-	} else if t.assert_reports_operands(cond) {
+	} else if node.value != flat.fn_contract_runtime_marker && t.assert_reports_operands(cond) {
+		// Contract diagnostics must not call a user-defined formatter for an
+		// otherwise pure value expression. The clause and its source still print.
 		lhs_id := t.a.child(&cond, 0)
 		rhs_id := t.a.child(&cond, 1)
 		lhs_pos := t.a.nodes[int(lhs_id)].pos
