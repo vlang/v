@@ -104,6 +104,34 @@ fn shout(s &string) string {
 }
 ```
 
+## Autofree anonymous functions
+
+With `-autofree`, an anonymous function releases its owned local values when the call
+exits. This includes the fresh array and strings returned by `words` below. Captured
+values remain available to subsequent calls; returning a local transfers its value
+to the caller instead of destroying it inside the callback.
+
+```v
+fn words(n int) []string {
+	return ['a'.repeat(n), 'b'.repeat(n)]
+}
+
+fn main() {
+	n := 3
+	length := fn [n] () int {
+		values := words(n)
+		return values[0].len
+	}
+	assert length() == 3
+	assert length() == 3
+	produce := fn () []string {
+		values := words(2)
+		return values
+	}
+	assert produce()[1] == 'bb'
+}
+```
+
 ## Enabling the check in your own build
 
 ```bash
