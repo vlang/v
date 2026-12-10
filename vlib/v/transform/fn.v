@@ -5618,7 +5618,7 @@ fn (mut t Transformer) lift_fn_literal_for_fn_param(_id flat.NodeId, node flat.N
 		children_count: flat.child_count(children.len)
 		pos:            node.pos
 	})
-	return t.lift_fn_literal(fn_id, t.a.nodes[int(fn_id)])
+	return t.lift_fn_literal(_id, t.a.nodes[int(fn_id)])
 }
 
 fn (mut t Transformer) lambda_capture_ids(body_id flat.NodeId, params map[string]bool) []flat.NodeId {
@@ -14429,6 +14429,16 @@ fn (t &Transformer) fn_literal_lvalue_is_rooted_at_capture(id flat.NodeId, name 
 // lift_fn_literal supports lift fn literal handling for Transformer.
 fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.NodeId {
 	name := t.new_fn_literal_name()
+	if !isnil(t.tc) {
+		ownership_name := t.tc.ownership_fn_literal_cleanup_name(_id, t.cur_fn_name, t.cur_module)
+		if ownership_name.len > 0 {
+			t.tc.ensure_private_transform_signatures()
+			t.tc.fn_ownership_names[name] = ownership_name
+			if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
+				t.tc.fn_ownership_names['${t.cur_module}.${name}'] = ownership_name
+			}
+		}
+	}
 	is_program_specialization := t.active_specialization_args.ids.len > 0
 	source_file := if file := t.a.source_files[node.pos.id] {
 		file.name
@@ -14780,6 +14790,7 @@ fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.Nod
 		kind:           .fn_decl
 		value:          name
 		typ:            ret_type_source_id
+		pos:            node.pos
 		children_start: start
 		children_count: flat.child_count(all_ids.len)
 	})
