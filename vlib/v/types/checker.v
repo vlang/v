@@ -1458,9 +1458,11 @@ pub mut:
 	// The source spelling of the type that a smartcast narrowed a receiver or an
 	// argument of a generic call to, for a check (see remember_smartcast_call_operands).
 	smartcast_call_operands map[int]u32
-	// Only private transform/codegen snapshots enable this conservative filter.
+	// Private transform/codegen snapshots, and the master from annotation on,
+	// enable this conservative filter; it is sized for the map when built.
 	// Mutable masters and storage probes keep supporting direct map writes.
-	sparse_fn_value_filter        [64]u64
+	sparse_fn_value_filter        []u64
+	sparse_fn_value_filter_shift  u32
 	sparse_fn_value_filter_ready  bool
 	fork_fn_value_writes          map[int]string // a transform fork's own fn-value writes ('' = cleared); its sparse map stays a read-only snapshot and only these are merged
 	sparse_statement_nodes        map[int]bool
@@ -10146,6 +10148,7 @@ pub fn (mut tc TypeChecker) annotate_types_with_used_missing_calls(used_fns map[
 		}
 	}
 	tc.extend_node_caches(tc.a.nodes.len)
+	tc.enable_sparse_fn_value_filter()
 	tc.cur_module = ''
 	mut pending := []flat.NodeId{cap: 1024}
 	mut candidate_fns := 0
@@ -12614,7 +12617,7 @@ pub fn (tc &TypeChecker) resolved_fn_value_name(id flat.NodeId) ?string {
 		}
 	}
 	if tc.sparse_fn_value_filter_ready {
-		bit := sparse_fn_value_filter_bit(idx)
+		bit := sparse_fn_value_filter_bit_in(idx, tc.sparse_fn_value_filter_shift)
 		if tc.sparse_fn_value_filter[bit >> 6] & (u64(1) << (bit & 63)) == 0 {
 			return none
 		}
@@ -12622,31 +12625,68 @@ pub fn (tc &TypeChecker) resolved_fn_value_name(id flat.NodeId) ?string {
 	return tc.sparse_resolved_fn_values[idx] or { none }
 }
 
-// sparse_fn_value_filter_bit selects the filter bit of a node index. The map
-// holds a few hundred entries at most, so 4096 bits keep most of the lookups
-// for nodes that are not function values from hashing into it.
+// sparse_fn_value_filter_min_shift sizes the smallest filter: 4096 bits.
+const sparse_fn_value_filter_min_shift = u32(12)
+// sparse_fn_value_filter_max_shift caps the filter at 2^24 bits (2 MB).
+const sparse_fn_value_filter_max_shift = u32(24)
+
+// sparse_fn_value_filter_bit selects the bit of a node index in the smallest
+// (4096-bit) filter.
 @[inline]
 fn sparse_fn_value_filter_bit(idx int) u32 {
+	return sparse_fn_value_filter_bit_in(idx, sparse_fn_value_filter_min_shift)
+}
+
+// sparse_fn_value_filter_bit_in selects the filter bit of a node index in a
+// filter of 2^shift bits.
+@[inline]
+fn sparse_fn_value_filter_bit_in(idx int, shift u32) u32 {
 	key := u32(idx)
-	return (key ^ (key >> 12)) & 4095
+	return (key ^ (key >> shift)) & ((u32(1) << shift) - 1)
 }
 
 @[direct_array_access; inline]
 fn (mut tc TypeChecker) record_sparse_fn_value_filter_key(idx int) {
 	if tc.sparse_fn_value_filter_ready {
-		bit := sparse_fn_value_filter_bit(idx)
+		bit := sparse_fn_value_filter_bit_in(idx, tc.sparse_fn_value_filter_shift)
 		tc.sparse_fn_value_filter[bit >> 6] |= u64(1) << (bit & 63)
 	}
+}
+
+// sparse_fn_value_filter_shift_for returns the filter size, as a power of two,
+// that keeps at least 16 bits per entry of a map with `count` entries. Most
+// maps hold a few hundred entries; after monomorphization one can hold tens of
+// thousands, which would set every bit of a fixed 4096-bit filter.
+fn sparse_fn_value_filter_shift_for(count int) u32 {
+	mut shift := sparse_fn_value_filter_min_shift
+	for shift < sparse_fn_value_filter_max_shift && (u64(1) << shift) < u64(count) * 16 {
+		shift++
+	}
+	return shift
 }
 
 // rebuild_sparse_fn_value_filter runs only after taking an owned snapshot.
 // Fork source maps are otherwise read-only; later setters maintain the filter,
 // and deletions may retain bits because a false positive still checks the map.
+// The filter is always a fresh array: forks never share a parent's bits.
 fn (mut tc TypeChecker) rebuild_sparse_fn_value_filter() {
-	tc.sparse_fn_value_filter = [64]u64{}
+	shift := sparse_fn_value_filter_shift_for(tc.sparse_resolved_fn_values.len)
+	tc.sparse_fn_value_filter = []u64{len: int((u64(1) << shift) >> 6)}
+	tc.sparse_fn_value_filter_shift = shift
 	tc.sparse_fn_value_filter_ready = true
 	for idx, _ in tc.sparse_resolved_fn_values {
 		tc.record_sparse_fn_value_filter_key(idx)
+	}
+}
+
+// enable_sparse_fn_value_filter lets resolved_fn_value_name skip the map for
+// nodes whose filter bit is clear, and resizes a filter the map has outgrown.
+// The pipeline writes the map only through set_resolved_fn_value and the
+// check-worker merge, which both maintain the filter, so it stays a superset
+// of the keys once built. Call it before any worker scope opens.
+pub fn (mut tc TypeChecker) enable_sparse_fn_value_filter() {
+	if !tc.sparse_fn_value_filter_ready || tc.sparse_fn_value_filter_shift < sparse_fn_value_filter_shift_for(tc.sparse_resolved_fn_values.len) {
+		tc.rebuild_sparse_fn_value_filter()
 	}
 }
 
