@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'vlib/math/big/**'
+      - 'vlib/v/gen/c/fn.v'
+      - 'vlib/v/tests/autofree_mut_array_replacement_test.v'
       - '.github/workflows/big_integer_ownership_ci.yml'
   workflow_dispatch:
 
@@ -18,7 +20,7 @@ jobs:
   linux:
     name: Linux (${{ matrix.compiler }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -35,15 +37,32 @@ jobs:
         with:
           symlink: 'false'
       - name: Rebuild compiler
-        run: ./v self
+        run: ./v self -o v_self
+      - name: Verify mutable array replacement ABI
+        run: |
+          ./v -cc ${{ matrix.compiler }} -autofree -gc none -nocache -silent vlib/v/tests/autofree_mut_array_replacement_test.v
+      - name: Verify TinyCC mutable array replacement ABI
+        if: matrix.compiler == 'clang'
+        run: ./v -cc tcc -no-retry-compilation -autofree -gc none -nocache -silent vlib/v/tests/autofree_mut_array_replacement_test.v
       - name: Verify arithmetic and printing allocations
         run: |
           ./v -cc ${{ matrix.compiler }} -autofree -gc none -d track_heap -nocache -silent vlib/math/big/arithmetic_allocations_test.c.v
       - name: Run big integer suite
         run: |
           ./v -cc ${{ matrix.compiler }} -silent test vlib/math/big/
+      - name: Install native compiler-test dependencies
+        if: matrix.compiler == 'clang'
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
+      - name: Validate compiler errors and full compiler suite
+        if: matrix.compiler == 'clang'
+        run: |
+          ./v -silent vlib/v/compiler_errors_test.v
+          ./v -silent test vlib/v/
       - name: Verify formatting
         if: always() && steps.build.outcome == 'success'
         run: |
-          ./v fmt -w vlib/math/big/integer.v vlib/math/big/arithmetic_allocations_test.c.v
+          ./v fmt -w vlib/math/big/integer.v vlib/math/big/arithmetic_allocations_test.c.v vlib/v/gen/c/fn.v vlib/v/tests/autofree_mut_array_replacement_test.v
           git diff --exit-code
