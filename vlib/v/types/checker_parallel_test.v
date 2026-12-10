@@ -163,6 +163,16 @@ fn test_static_method_name_index_preserves_aliases_and_late_signatures() {
 	assert worker.static_assoc_fn_key_for_base(flat.source_type_id('Widget'), 'missing') == none
 	worker.free_parallel_check_worker_cache()
 
+	// A function literal of a static method gets a static name; registering it
+	// keeps the collected method names in step with the signatures.
+	literal_key := flat.encode_static_type_method_name('Widget', 'make__fn_literal_7')
+	signatures_before := tc.fn_ret_types.len
+	tc.register_generated_fn_return_type(literal_key, Type(int_))
+	tc.fn_param_types[literal_key] = []Type{}
+	assert tc.fn_ret_types.len == signatures_before + 1
+	assert tc.static_associated_method_names['make__fn_literal_7']
+	assert tc.static_assoc_fn_key_for_base(flat.source_type_id('Widget'), 'make__fn_literal_7')? == literal_key
+
 	late_key := flat.encode_static_type_method_name('Widget', 'late')
 	tc.fn_ret_types[late_key] = Type(int_)
 	tc.fn_param_types[late_key] = []Type{}
