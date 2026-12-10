@@ -322,7 +322,7 @@ pub fn (augend Integer) + (addend Integer) Integer {
 	}
 	// Unequal signs
 	if augend.abs_cmp(addend) < 0 {
-		return augend.subtract(addend).neg()
+		return addend.subtract(augend)
 	} else {
 		return augend.subtract(addend)
 	}
@@ -346,14 +346,13 @@ pub fn (minuend Integer) - (subtrahend Integer) Integer {
 }
 
 fn (integer Integer) add(addend Integer) Integer {
-	a := integer.digits
-	b := addend.digits
-	mut storage := []u64{len: imax(a.len, b.len) + 1}
-	add_digit_array(a, b, mut storage)
-	return Integer{
+	mut result := Integer{
 		signum: integer.signum
-		digits: storage
+		digits: []u64{len: imax(integer.digits.len, addend.digits.len) + 1}
 	}
+	// Initialize the new result's private buffer before returning its immutable value.
+	unsafe { add_digit_array(integer.digits, addend.digits, mut result.digits) }
+	return result
 }
 
 fn (integer Integer) subtract(subtrahend Integer) Integer {
@@ -361,13 +360,19 @@ fn (integer Integer) subtract(subtrahend Integer) Integer {
 	if cmp == 0 {
 		return zero_int
 	}
-	a, b := if cmp > 0 { integer, subtrahend } else { subtrahend, integer }
-	mut storage := []u64{len: a.digits.len}
-	subtract_digit_array(a.digits, b.digits, mut storage)
-	return Integer{
-		signum: cmp * a.signum
-		digits: storage
+	mut result := Integer{
+		signum: if cmp > 0 { integer.signum } else { -subtrahend.signum }
+		digits: []u64{len: imax(integer.digits.len, subtrahend.digits.len)}
 	}
+	// Only the newly allocated result buffer is mutated here.
+	unsafe {
+		if cmp > 0 {
+			subtract_digit_array(integer.digits, subtrahend.digits, mut result.digits)
+		} else {
+			subtract_digit_array(subtrahend.digits, integer.digits, mut result.digits)
+		}
+	}
+	return result
 }
 
 // * returns the product of the integers `multiplicand` and `multiplier`.
@@ -925,6 +930,7 @@ fn general_str(quotient Integer, remainder Integer, radix int) string {
 }
 
 // str returns the decimal string representation of the integer `a`.
+// The returned decimal string owns independent storage; zero uses the static '0' literal.
 pub fn (integer Integer) str() string {
 	return integer.radix_str(u32(10))
 }

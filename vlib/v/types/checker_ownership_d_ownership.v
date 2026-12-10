@@ -13382,6 +13382,11 @@ fn (mut tc TypeChecker) ownership_mark_owned(name string, typ Type, pos flat.Nod
 
 fn (mut tc TypeChecker) ownership_mark_owned_name(name string, type_name_id u32, pos flat.NodeId) {
 	if name == '' || name == '_' { return }
+	// An autofree call borrows a mutable parameter's slot. Replacements become
+	// the caller's value; the callee must not acquire a scope-exit drop for it.
+	if tc.autofree_mode && tc.visible_mut_param_binding_owns_name(name) {
+		return
+	}
 	mut st := tc.ownership_state()
 	st.owned_vars[name] = pos
 	st.owned_var_types.set_id(name, if type_name_id != 0 {
