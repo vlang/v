@@ -67,7 +67,7 @@ jobs:
       - name: Bootstrap the C backend with MSVC
         shell: pwsh
         env:
-          VFLAGS: '-d skip_eval -dump-c-flags -'
+          VFLAGS: '-d skip_eval'
         run: |
           .\makev.bat -msvc
           if ($LASTEXITCODE -ne 0) { throw "MSVC bootstrap failed" }
