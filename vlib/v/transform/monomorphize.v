@@ -1107,6 +1107,9 @@ fn (t &Transformer) sorted_monomorph_cache_specs() []MonomorphCacheSpec {
 
 fn (mut t Transformer) drain_pending_generic_fn_specs(struct_decls map[u32]GenericStructDecl, sum_decls map[u32]GenericSumDecl, mut emitted GenericFnSpecBoolMap, mut generated []string) bool {
 	mut changed := false
+	defer {
+		t.free_mono_batch_scratch()
+	}
 	for t.pending_generic_fn_specs.len > 0 {
 		specs := t.pending_generic_fn_specs
 		t.pending_generic_fn_specs = []PendingGenericFnSpec{}

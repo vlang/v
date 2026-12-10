@@ -813,8 +813,11 @@ mut:
 	stage_scope             voidptr
 	scoped_monomorphize     bool
 	monomorph_worker_scopes []voidptr
-	signature_maps_shared   bool
-	signature_maps_changed  bool
+	// mono_batch_scratch is the arena of the serial specialization batches, rewound
+	// for every batch of a drain (see begin_mono_batch_scratch).
+	mono_batch_scratch     voidptr
+	signature_maps_shared  bool
+	signature_maps_changed bool
 	// signature_keys_borrowed marks a fork whose shared signature tables belong
 	// to a transformer that outlives it: detaching them can borrow their keys.
 	signature_keys_borrowed bool
