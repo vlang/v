@@ -5,7 +5,6 @@ module main
 
 import flag
 import os
-import rand
 import strings
 import time
 import v.verify
@@ -18,10 +17,13 @@ fn run_verification(args []string) int {
 	mut fp := flag.new_flag_parser(args)
 	fp.application('v verify')
 	fp.description('Experimental formal verification of contracts, assertions and arithmetic safety in V.\nUses Z3 or cvc5. See `v help verify` for the supported language and proof scope.')
-	fp.usage_example('[options] file.v [file.v ...]')
+	fp.usage_example('[options] file.v|directory [...]')
 	solver_kind_name := fp.string('solver-kind', 0, 'z3', 'solver backend: z3 or cvc5')
 	solver_override := fp.string('solver', 0, '', 'path to the selected solver executable')
-	timeout := fp.int('timeout-ms', 0, 5000, 'time limit for each solver invocation, in milliseconds')
+	timeout := fp.int('timeout-ms', 0, 60000, 'emergency wall-clock watchdog per solver invocation')
+	resource_limit := fp.int('resource-limit', 0, 1_000_000, 'deterministic solver work budget per query')
+	cache_dir := fp.string('cache-dir', 0, '', 'trusted local directory for caching proved exact queries')
+	allow_skips := fp.bool('allow-skips', 0, false, 'allow success for partial coverage when at least one function was checked')
 	emit_smt := fp.string('emit-smt', 0, '', 'also save proof queries to a new SMT-LIB file')
 	files := fp.finalize() or {
 		eprintln('v verify: ${err}')
@@ -50,38 +52,35 @@ fn run_verification(args []string) int {
 		eprintln('v verify: --timeout-ms must be between 1 and 3600000')
 		return 2
 	}
+	if resource_limit < 1 || u64(resource_limit) > 4_294_967_295 {
+		eprintln('v verify: --resource-limit must be between 1 and 4294967295')
+		return 2
+	}
 	if emit_smt != '' && os.exists(emit_smt) {
 		eprintln('v verify: refusing to overwrite `${emit_smt}`')
 		return 2
 	}
-	mut obligations := []verify.Obligation{}
-	mut obligation_groups := []int{}
-	mut functions := 0
-	for file_index, file in files {
-		if os.file_ext(file) != '.v' || !os.is_file(file) {
-			eprintln('v verify: expected a V source file, got `${file}`')
-			return 2
-		}
-		source := os.read_file(file) or {
-			eprintln('v verify: ${err}')
-			return 2
-		}
-		program := verify.generate(file, source, int(sizeof(int)) * 8) or {
-			eprintln('v verify: ${err}')
-			return 2
-		}
-		// Generate first: its scanner rejects attributes, directives and compile-time
-		// execution before the compiler is allowed to inspect the source.
-		check_source(file, source) or {
-			eprintln('v verify: ${err}')
-			return 2
-		}
-		functions += program.functions
-		obligations << program.obligations
-		for _ in program.obligations {
-			obligation_groups << file_index
-		}
+	project := load_verification_project(files) or {
+		eprintln('v verify: ${err}')
+		return 2
 	}
+	program := verify.generate_sources(project.sources, int(sizeof(int)) * 8) or {
+		eprintln('v verify: ${err}')
+		return 2
+	}
+	for skipped in program.skipped {
+		eprintln('${skipped.file}:${skipped.line}:${skipped.column}: skipped `${skipped.function_name}`: ${skipped.reason}')
+	}
+	if program.selected_functions == 0 {
+		eprintln('0 functions checked from the selection; ${program.skipped.len} skipped; verification is incomplete')
+		return 3
+	}
+	check_project_sources(project) or {
+		eprintln('v verify: ${err}')
+		return 2
+	}
+	obligations := program.obligations
+	functions := program.functions
 	if emit_smt != '' {
 		write_queries(emit_smt, smt_queries(obligations)) or {
 			eprintln('v verify: cannot write `${emit_smt}`: ${err}')
@@ -89,50 +88,70 @@ fn run_verification(args []string) int {
 		}
 	}
 	config := verify.SolverConfig{
-		kind:       solver_kind
-		executable: solver
-		timeout_ms: timeout
+		kind:           solver_kind
+		executable:     solver
+		timeout_ms:     timeout
+		resource_limit: u64(resource_limit)
+		cache_dir:      cache_dir
 	}
 	mut proved := 0
 	mut disproved := 0
 	mut unknown := 0
+	mut cached := 0
 	mut remaining := map[string]int{}
 	mut unproved_functions := map[string]bool{}
-	for index, obligation in obligations {
-		key := verification_function_key(obligation_groups[index], obligation.file, obligation.function_name)
+	mut infeasible_functions := map[string]bool{}
+	mut solver_session := verify.Solver{}
+	if obligations.len > 0 {
+		solver_session = verify.new_solver(config) or {
+			eprintln('v verify: ${err}')
+			return 2
+		}
+	}
+	for obligation in obligations {
+		key := obligation.function_name
 		remaining[key]++
 	}
-	for index, obligation in obligations {
+	for obligation in obligations {
 		mut blocked := []string{}
 		for dependency in obligation.dependencies {
-			key := verification_function_key(obligation_groups[index], obligation.file, dependency)
+			key := dependency
 			if unproved_functions[key] || remaining[key] > 0 {
 				blocked << '`${dependency}`'
 			}
 		}
-		result := if blocked.len > 0 {
+		result := if infeasible_functions[obligation.function_name] {
+			verify.CheckResult{
+				obligation: obligation
+				status:     .unknown
+				detail:     'precondition satisfiability was not established; body proof is blocked'
+			}
+		} else if blocked.len > 0 {
 			verify.CheckResult{
 				obligation: obligation
 				status:     .unknown
 				detail:     'depends on unproved contracts in ${blocked.join(', ')}'
 			}
 		} else {
-			verify.check(obligation, config) or {
+			solver_session.check(obligation) or {
 				eprintln('${obligation.file}:${obligation.line}:${obligation.column}: ${obligation.description}: ${err}')
 				return 2
 			}
 		}
-		key := verification_function_key(obligation_groups[index], obligation.file, obligation.function_name)
+		key := obligation.function_name
 		remaining[key]--
 		if result.status != .proved {
 			unproved_functions[key] = true
+			if obligation.kind == .precondition_satisfiable { infeasible_functions[key] = true }
 		}
 		location := '${obligation.file}:${obligation.line}:${obligation.column}'
 		description := obligation.description.replace('\n', ' ').replace('\r', ' ')
 		match result.status {
 			.proved {
 				proved++
-				println('${location}: proved ${description} in `${obligation.function_name}`')
+				if result.cached { cached++ }
+				suffix := if result.cached { ' (cached)' } else { '' }
+				println('${location}: proved ${description} in `${obligation.function_name}`${suffix}')
 			}
 			.disproved {
 				disproved++
@@ -146,12 +165,9 @@ fn run_verification(args []string) int {
 			}
 		}
 	}
-	println('${proved} proved, ${disproved} disproved, ${unknown} unknown; ${functions} functions checked')
-	return if disproved + unknown == 0 { 0 } else { 1 }
-}
-
-fn verification_function_key(group int, file string, name string) string {
-	return '${group}:${file.len}:${file}${name}'
+	println('${proved} proved, ${disproved} disproved, ${unknown} unknown; ${functions} functions checked; ${program.skipped.len} skipped; ${cached} cached')
+	if disproved + unknown > 0 { return 1 }
+	return if program.skipped.len > 0 && !allow_skips { 3 } else { 0 }
 }
 
 fn write_queries(path string, content string) ! {
@@ -165,19 +181,13 @@ fn write_queries(path string, content string) ! {
 	}
 }
 
-fn check_source(file string, source string) ! {
-	directory := os.join_path(os.temp_dir(), 'v_verify_check_${rand.uuid_v4()}')
-	os.mkdir(directory, mode: 0o700)!
-	defer {
-		os.rmdir_all(directory) or {}
-	}
-	// Imports and compile-time code have already been rejected. Check the exact
-	// bytes used for the proof, without loading sibling files or project flags.
-	snapshot := os.join_path(directory, 'input.v')
-	os.write_file(snapshot, source)!
+fn check_snapshot(snapshot string, directory string, search_paths []string, source_paths map[string]string) ! {
 	compiler := os.getenv_opt('VEXE') or { @VEXE }
 	mut process := os.new_process(compiler)
-	process.set_args(['-check', '-shared', '-no-skip-unused', snapshot])
+	mut checker_args := ['-b', 'c', '-check', '-shared', '-no-skip-unused']
+	if search_paths.len > 0 { checker_args << ['-path', search_paths.join('|')] }
+	checker_args << snapshot
+	process.set_args(checker_args)
 	process.set_work_folder(directory)
 	mut environment := os.environ()
 	// The proof models the default host semantics, independently of VFLAGS.
@@ -208,8 +218,13 @@ fn check_source(file string, source string) ! {
 	process.wait()
 	code := process.code
 	if code != 0 {
-		diagnostic := output.str().replace(snapshot, file).trim_space()
-		return error('V type checking failed for `${file}`:\n${diagnostic}')
+		mut replacements := []string{}
+		for path, original in source_paths {
+			relative := os.path_rel(directory, path) or { path }
+			replacements << [path, original, relative, original]
+		}
+		diagnostic := output.str().trim_space().replace_each(replacements)
+		return error('V type checking failed:\n${diagnostic}')
 	}
 }
 
@@ -220,6 +235,8 @@ fn smt_queries(obligations []verify.Obligation) string {
 		location := '${obligation.file}:${obligation.line}:${obligation.column}'.replace('\n', ' ').replace('\r', ' ')
 		description := obligation.description.replace('\n', ' ').replace('\r', ' ')
 		output.writeln('; ${location} ${obligation.function_name}: ${description}')
+		expected := if obligation.kind == .precondition_satisfiable { 'sat' } else { 'unsat' }
+		output.writeln('; expected: ${expected}; kind: ${obligation.kind}')
 		output.writeln(obligation.smtlib)
 	}
 	return output.str()

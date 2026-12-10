@@ -3,13 +3,14 @@ module verify
 import os
 
 fn contract_solver() ?SolverConfig {
-	executable := os.getenv('Z3_EXE')
-	if executable != '' { return SolverConfig{ executable: executable } }
-	path := os.find_abs_path_of_executable('z3') or {
-		eprintln('Skipping contract solver tests: set Z3_EXE or install z3')
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	executable := os.getenv(if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' })
+	if executable != '' { return SolverConfig{ kind: kind, executable: executable } }
+	path := os.find_abs_path_of_executable(kind.str()) or {
+		eprintln('Skipping contract solver tests: install ${kind} or set its executable')
 		return none
 	}
-	return SolverConfig{ executable: path }
+	return SolverConfig{ kind: kind, executable: path }
 }
 
 fn solve_contract_program(source string, bits int, config SolverConfig) ![]CheckResult {
@@ -63,7 +64,7 @@ fn test_calls_use_verified_summaries_in_dependency_order() ! {
 	assert program.obligations[0].function_name == 'increment'
 	client := program.obligations.filter(it.function_name == 'client')
 	assert client.len > 0
-	assert client.all('increment' in it.dependencies)
+	assert client.filter(it.kind == .proof).all('increment' in it.dependencies)
 	assert client.any(it.inputs.any(it.name.starts_with('result of increment')))
 	for obligation in program.obligations {
 		assert check(obligation, config)!.status == .proved
@@ -133,8 +134,9 @@ fn test_arithmetic_safety_without_assertions_or_contracts() ! {
 			requires b == 2
 			{ return a * b }
 			fn negation(value int) int { return -value }', bits, config)!
-		assert results.len == 4
-		assert results.all(it.status == .disproved), '${results}'
+		assert results.len == 5
+		assert results.filter(it.obligation.kind == .proof).all(it.status == .disproved), '${results}'
+		assert results.filter(it.obligation.kind == .precondition_satisfiable).all(it.status == .proved)
 	}
 	unsigned := solve_contract_program('fn add(a u32, b u32) u32 { return a + b }
 		fn sub(a u32, b u32) u32 { return a - b }
@@ -250,7 +252,7 @@ fn test_void_postconditions_and_explicit_cast_machine_values() ! {
 		requires value >= 0
 		ensures value >= 0
 		{ if value == 0 { return } }', 64, config)!
-	assert void_results.len == 2
+	assert void_results.len == 3
 	assert void_results.all(it.status == .proved)
 	assert void_results.any(it.obligation.description.contains('fallthrough'))
 	casts := solve_contract_program('fn f() {

@@ -7,7 +7,8 @@ ordinary V Boolean expressions and machine integer types.
 Ordinary C-backend builds check contracts at runtime. `-prod` removes the checks after type
 checking. `v verify` proves contracts, assertions, and scalar arithmetic safety for every input
 allowed by a function's preconditions, using an external SMT solver. This is experimental and
-supports the subset described below; unsupported code is an error.
+supports the subset described below. Unsupported functions are listed with reasons;
+supported functions are still checked, and partial coverage is explicit.
 
 ## Specify a function
 
@@ -39,13 +40,16 @@ the return type and before the body. `requires`, `ensures`, and `result` remain 
 outside their contract contexts. A contracted function cannot also have a parameter named
 `result`, `requires`, or `ensures`, since those names would make its clauses ambiguous.
 
-Contracts currently support ordinary functions with immutable `bool`, `int`, and `u32`
-parameters and a scalar or void return. A void function has no `result` binding. Conditions may
-refer to parameters and, in postconditions, `result`. They must be pure expressions: literals,
-scalar operators and casts, comparisons, and Boolean combinations. Function calls, globals,
-heap operations, compile-time execution, and mutation are rejected. Methods, generics, multiple
-returns, default parameters, attributes, and option/result return types are not supported for
-contracts yet.
+Runtime contracts support ordinary functions with immutable value parameters and value or void
+returns, including arrays, strings, structs, and numeric types. A void function has no `result`
+binding. Conditions may read parameters and, in postconditions, `result`. Builtin field access,
+lengths, indexing, slicing, comparisons, membership, and scalar operators are supported.
+The checker rejects overloaded operators and custom indexing, including implicit calls inside
+aggregate equality. Function calls, interpolation, globals, compile-time execution, and mutation
+remain unsupported until they can be checked by an effect analysis. Methods, generics, multiple
+returns, default parameters, pointers, and option/result signatures are unsupported.
+The plain `@[inline]` attribute is accepted; other attributes on contracted functions are rejected.
+The static verifier's subset is narrower than the runtime contract language.
 
 ### Preconditions and calls
 
@@ -76,15 +80,18 @@ the callee's preconditions for the supplied arguments. After the call, the calle
 postconditions describe its returned value. The caller does not need the callee's implementation
 to establish that relationship.
 
-All functions in each selected file are checked, including unused functions. Calls currently
-resolve only to functions in that same file. The verifier checks callees before callers and
-does not report a dependent caller proof as successful when a callee is disproved or unknown.
+The verifier attempts every function in the selected files, including unused functions.
+It resolves calls between selected files and through imported modules' public functions.
+Imported bodies are checked only when needed by a selected function. Callees are checked before
+callers; a skipped, disproved, or unknown callee cannot supply a trusted postcondition.
 Functions without postconditions return an unconstrained value to their callers. Recursive
-call graphs are rejected; termination measures are not implemented.
+call graphs are skipped; termination measures are not implemented.
 
-A function's guarantee is conditional on its preconditions. An impossible precondition makes
-that guarantee vacuous; verification does not prove that a precondition is satisfiable. Calls
-from code outside the selected file remain the caller's responsibility.
+A function's guarantee is conditional on its preconditions. Each function with `requires`
+gets an additional satisfiability query. `requires false` and contradictory clauses fail;
+body proofs are blocked when satisfiability is disproved or unknown. This check includes the
+domains of its parameters, such as nonnegative array lengths. Calls from code outside the
+checked dependency closure remain the caller's responsibility.
 
 ## Runtime behavior
 
@@ -108,8 +115,10 @@ examples above as `properties.v`, then run:
 
 ```sh
 v verify properties.v
-v verify --solver /path/to/z3 --timeout-ms 10000 properties.v
+v verify --solver /path/to/z3 --resource-limit 1000000 properties.v
 v verify --solver-kind cvc5 --solver /path/to/cvc5 properties.v
+v verify path/to/module
+v verify --cache-dir .vproof-cache path/to/module
 ```
 
 Z3 is the default. `Z3_EXE` selects its executable; `CVC5_EXE` selects cvc5 when
@@ -117,9 +126,27 @@ Z3 is the default. `Z3_EXE` selects its executable; `CVC5_EXE` selects cvc5 when
 separate processes using SMT-LIB input and literal arguments, without a shell. Ordinary V
 compilation does not require a solver.
 
-The verifier first rejects unsupported syntax, then asks the V compiler to type-check an
-isolated snapshot of those same source bytes. No user function is executed. The snapshot
-excludes sibling files and project configuration, and clears `VFLAGS` for its type check.
+Pass a directory to select its host-compatible C-backend source files, or pass individual files
+to select only those files. Explicit files must also match the host C-backend selection; test
+files and excluded platform/define suffixes are rejected so the compiler cannot omit a proved
+source from its check. Unsupported declarations such as structs do not prevent independent
+functions from being checked. Unsupported functions are listed with source locations and
+reasons; callers of skipped functions are skipped too. Nothing from a partially translated
+function is retained as a proof. Top-level script execution is reported as an unverified entry;
+imported modules containing it cannot supply verified contracts. Conditional and duplicate
+backend declarations remain skipped.
+
+The V compiler type-checks snapshots of the same selected source bytes and modeled dependency
+files. Individual file inputs do not include unselected siblings. Import resolution uses the
+compiler's module lookup rules, and modeled imported modules are copied into the snapshot.
+`VFLAGS` is cleared; custom targets and defines are outside the current command's proof model.
+The discovery parser preserves compile-time syntax rather than executing it. The compiler
+check uses normal V semantics, including ordinary compile-time processing in skipped code.
+
+Partial coverage exits with status `3` by default. `--allow-skips` permits status `0` when the
+checked subset succeeds and at least one selected function was checked; the skip list remains
+visible.
+An entirely skipped selection never succeeds, even with that option.
 
 Successful verification means every generated obligation was proved. Failure diagnostics
 identify the source location, function, condition, and concrete parameter values when the
@@ -162,34 +189,81 @@ A supported function with no assertions, contracts, or potentially unsafe scalar
 may have zero solver obligations. Its syntax and types are still checked; this is not a claim
 that it satisfies an unstated functional specification.
 
+## Array and string bounds
+
+Immutable scalar arrays, fixed arrays with numeric lengths, and strings can be parameters.
+The verifier tracks their lengths and elements. Every indexed read requires a nonnegative
+index smaller than the length, including reads inside contracts. String indexing operates
+on bytes, as in V. Conditions and short-circuit operators can establish the bound:
+
+```v shared
+module properties
+
+pub fn read(values []int, index int) int
+	requires
+		index >= 0
+		index < values.len
+	ensures
+		result == values[index]
+{
+	return values[index]
+}
+```
+
+Counterexamples report lengths, scalar indices, and observed element values; they do not dump
+an entire symbolic array. The current model supports immutable reads and scalar results.
+Mutation, aliasing through mutable parameters, resizes, slices in static proofs, and container
+return values need additional rules and are skipped.
+
+Successful bounds proofs do not currently remove runtime checks. Such an optimization needs
+a compiler-integrated proof artifact tied to the exact source, dependencies, target, and build
+options. This command does not enable `direct_array_access` or change ordinary build output.
+
 ## Supported verification subset
 
 | Area | Supported |
 | --- | --- |
-| Files | Optional module declaration and ordinary functions in one file |
-| Types | `bool`, host-width signed `int`, unsigned 32-bit `u32`, void return |
-| Inputs | Immutable named scalar parameters |
+| Files | Selected files or module directories, plus called imported functions |
+| Types | `bool`, `int`, `uint`, `isize`, signed and unsigned 8/16/32/64-bit integers |
+| Inputs | Immutable scalars, scalar arrays, numeric-length fixed arrays, strings |
 | Contracts | `requires`, `ensures`, implicit postcondition `result` |
-| Calls | Same-file non-recursive functions, checked through their contracts |
+| Calls | Non-recursive functions across files; public contracts across modules |
 | Locals | Single-variable declarations, optional `mut`, assignments |
 | Arithmetic | `+`, `-`, `*`, `/`, `%`, unary `+` and `-` |
-| Bitwise operations | `&`, `\|`, `^`, unary `~` |
+| Bitwise operations | `&`, `\|`, `^`, unary `~`, `<<`, `>>`, `>>>` |
 | Comparisons | `==`, `!=`, `<`, `<=`, `>`, `>=` |
 | Boolean operations | `!`, `&&`, `\|\|`, including short-circuit guards |
-| Conversions | Supported `int`/`u32` casts, with value-preservation obligations |
+| Conversions | Supported integer casts, with value-preservation obligations |
+| Containers | Immutable `.len` and indexed reads, bounds checks, scalar literals |
+| Constants | Lazily checked supported scalar and array initializers |
 | Control flow | `if`/`else`, conditional values, blocks, early returns |
 | Assertions | Ordinary `assert condition`, without an assertion message |
 
 `int` uses the host's 32-bit or 64-bit width; `u32` always uses 32 bits and unsigned ordering.
-Cross-target verification is not exposed. Alternative compiler modes that change semantics
-are outside the proof model.
+Cross-target verification is not exposed. The proof model and compiler check use the standard
+C backend; FastC, native backends, and alternative modes that change semantics are outside it.
 
-The verifier rejects loops, recursion, methods, generics, function values, floating-point and
-other integer types, shifts, increment/decrement, multiple assignments, `match`, arrays, maps,
-structs, strings, pointers, imports, constants, globals, concurrency, `defer`, attributes,
-unsafe code, and compile-time constructs. Rejection also applies in unreachable branches and
-unused functions. It does not yet prove array bounds, heap safety, loop invariants, `old(...)`,
-or `decreases` clauses. The scalar checks are not a whole-language guarantee against panics.
+Functions using loops, recursion, methods, generics, function values, floating-point or 128-bit
+arithmetic, increment/decrement, multiple assignments, `match`, maps, structs, pointers,
+globals, concurrency, `defer`, unsafe code, or compile-time constructs are skipped. This also
+applies to unsupported code in unreachable branches. Unrelated declarations remain available
+to the compiler check. `inline`, `direct_array_access`, and `ignore_overflow` attributes are
+accepted without suppressing verification's bounds or overflow goals; other function attributes
+are skipped. C/compiler directives block verification of their containing module.
+
+Shift expressions preserve V's fixed-width results, including signed and unsigned right shifts.
+Safety additionally requires the count to be nonnegative and less than the operand width.
+Narrow arithmetic accounts for C integer promotion before storage. A bit algorithm that
+intentionally wraps or truncates can fail the no-overflow or value-preserving-cast policy even
+when that behavior is intentional. This is not a functional specification of the algorithm.
+
+Ordinary assertions also model operand captures used by C-backend failure diagnostics;
+contract clauses evaluate their expressions directly. Some promoted narrow expressions mixed
+with conditional values are skipped because their temporary-storage boundaries are ambiguous.
+Use explicitly typed local variables to establish the intended width in these cases.
+
+Heap safety, loop invariants, `old(...)`, and `decreases` clauses are not yet implemented.
+These checks are not a whole-language guarantee against panics.
 
 ### Integer literal restrictions
 
@@ -213,20 +287,43 @@ surrounding expressions. Bind wide operands to named, typed locals before using 
 
 ## Solver results and trust
 
-The default limit is 5,000 milliseconds per solver invocation. `--timeout-ms` accepts 1 through
-3,600,000. Solver-specific limits and an external elapsed-time deadline are enforced.
-Counterexample retrieval is a separate invocation with the same limit; retrieval failure does
-not change a disproved obligation into a success. Combined solver output is limited to one MiB.
+The primary budget is `--resource-limit`, defaulting to 1,000,000 solver work units per query.
+Allowed values are 1 through 4,294,967,295. Z3 receives `:rlimit`; cvc5 receives `--rlimit-per`.
+These count solver work rather than elapsed time. Units are specific to a solver build and
+cannot be compared across backends or versions. See the [Z3 parameters][z3-limits] and
+[cvc5 resource-limit documentation][cvc5-limits]. Resource exhaustion is inconclusive.
 
-Only a successful solver process returning exactly `unsat` proves an obligation. `sat` means
-a counterexample exists; `unknown` and timeouts remain inconclusive. Malformed output, nonzero
-exits, and solver diagnostics are errors. Dependent callers remain unproved after a callee fails.
+`--timeout-ms` is a separate emergency watchdog for stuck processes, defaulting to 60,000 ms
+and accepting 1 through 3,600,000. It can still interrupt a severely delayed run; it is not
+the deterministic proof budget. Counterexample retrieval is a separate invocation with the
+same limits. Retrieval failure never changes a disproved obligation into success. Combined
+solver output is limited to one MiB.
+
+Ordinary proof obligations require a successful process returning exactly `unsat`; `sat`
+means a counterexample exists. The precondition satisfiability query instead requires `sat`;
+`unsat` reports impossible requirements. Unknown answers and watchdog interruptions remain
+inconclusive. Malformed output, nonzero exits, and solver diagnostics are errors. Dependent
+callers remain unproved after a callee fails.
+
+`--cache-dir DIR` opts into a trusted local cache of successful exact `unsat` proof queries.
+The key covers the final query bytes, schema, solver backend, executable content and reported
+version, limits, working directory, and effective environment. Feasibility, counterexample,
+unknown, and error results are not cached. A verification session reuses solver identity work;
+each new session rehashes the executable, and observable changes invalidate the session identity.
+Keep the solver installation and its external dependencies stable during a run.
+
+Cache records are bounded and published atomically. Corrupt or mismatched entries are misses.
+Unix entries and directories must belong to the current user and cannot be writable by others;
+symlink entries are ignored. On Windows, directory ACLs remain the user's responsibility.
+Anyone who can alter the cache is trusted, just as the solver installation is trusted; these
+records are memoized answers, not independently checkable certificates. Summaries show cache hits.
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | All generated obligations proved and all selected source checked |
+| `0` | Checked obligations succeeded; coverage complete unless `--allow-skips` was explicit |
 | `1` | At least one obligation disproved, unknown, or blocked by a failed callee |
-| `2` | Invalid input, unsupported syntax, type error, or solver/tool error |
+| `2` | Invalid input, malformed syntax, type error, or solver/tool error |
+| `3` | Incomplete coverage, or no functions checked, without a proof/tool failure |
 
 A proof depends on the V parser and checker, this translation, and the selected solver. The
 command trusts the solver's result; it does not independently check a proof certificate.
@@ -246,8 +343,9 @@ cvc5 --lang=smt2 properties.smt2
 ```
 
 `--emit-smt` saves independent SMT-LIB queries separated by `reset` commands and location
-comments. It refuses to overwrite an existing file. Each query asks whether a property can
-fail on a path that reaches it. Emitting a query is not a proof. When replaying modular queries,
+comments. Each query also states its expected answer: `unsat` for a proof, `sat` for precondition
+feasibility. It refuses to overwrite an existing file. Emitting a query is not a proof. When
+replaying modular queries,
 all required callee obligations must also succeed; an isolated caller query assumes its
 callees' contracts.
 
@@ -259,3 +357,5 @@ the real-solver tests when those executables are not on `PATH`.
 [msvc-literals]: https://learn.microsoft.com/cpp/error-messages/compiler-warnings/compiler-warning-level-2-c4146
 [cvc5-proofs]: https://cvc5.github.io/docs/latest/proofs/output_cpc.html
 [sundance]: https://arxiv.org/html/2611.05668v1
+[z3-limits]: https://microsoft.github.io/z3guide/programming/Parameters/
+[cvc5-limits]: https://cvc5.github.io/docs/latest/resource-limits.html

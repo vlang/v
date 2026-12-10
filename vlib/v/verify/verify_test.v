@@ -91,7 +91,6 @@ fn test_generate_rejects_unsupported_constructs_in_every_branch() {
 		'const value = 1\nfn f() { assert value == 1 }',
 		'struct Box { value int }\nfn f() { assert true }',
 		'fn f[T](value T) { assert true }',
-		'fn f(value i32) { assert value == value }',
 		'fn f(value &int) { assert true }',
 		'fn f(mut value int) { assert true }',
 		'fn (value int) method() { assert value == value }',
@@ -103,7 +102,6 @@ fn test_generate_rejects_unsupported_constructs_in_every_branch() {
 		'fn f() { assert true, "message" }',
 		'fn f() { assert 1.0 == 1.0 }',
 		'fn f() { assert "text" == "text" }',
-		'fn f(value int) { assert value << 1 == value }',
 	]
 	for source in cases {
 		assert generation_rejects(source, 64), source
@@ -208,13 +206,14 @@ struct ProofCase {
 	statuses []Status
 }
 
-fn test_generated_conditions_with_z3_when_available() ! {
-	executable := os.getenv('Z3_EXE')
+fn test_generated_conditions_with_solver_when_available() ! {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	executable := os.getenv(if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' })
 	solver := if executable != '' {
 		executable
 	} else {
-		os.find_abs_path_of_executable('z3') or {
-			eprintln('Skipping generated-condition solver tests: set Z3_EXE or install z3')
+		os.find_abs_path_of_executable(kind.str()) or {
+			eprintln('Skipping generated-condition solver tests: install ${kind} or set its executable')
 			return
 		}
 	}
@@ -373,7 +372,7 @@ fn test_generated_conditions_with_z3_when_available() ! {
 		assertions := program.obligations.filter(it.description.starts_with('assertion:'))
 		assert assertions.len == test_case.statuses.len, test_case.name
 		for index, obligation in assertions {
-			result := check(obligation, SolverConfig{ executable: solver, timeout_ms: 5000 })!
+			result := check(obligation, SolverConfig{ kind: kind, executable: solver, timeout_ms: 5000 })!
 			assert result.status == test_case.statuses[index], '${test_case.name}: ${result}'
 		}
 	}
