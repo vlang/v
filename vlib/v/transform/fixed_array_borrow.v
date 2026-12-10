@@ -136,19 +136,21 @@ fn (mut t Transformer) prepare_fixed_array_borrow_params() {
 			decl_items[item.decl.idx] = i
 		}
 	} else {
-		for name, decl in t.call_param_types_decl_index {
+		// The entries carry their keys: a walk over the keys would clone every one.
+		for _, decl in t.call_param_types_decl_index {
 			if decl.idx < summarised || decl.idx in decl_items {
 				continue
 			}
 			// The parameter pre-scan has usually cached the declaration already.
 			params := t.call_param_types_decl_cache[decl.idx] or {
-				t.call_param_types_from_decl(name) or {
+				t.call_param_types_from_decl(decl.name) or {
 					decl_items[decl.idx] = -1
 					continue
 				}
 			}
 			decl_items[decl.idx] = items.len
-			t.list_borrow_decl_item(name, decl, params, mut candidates, mut items)
+			t.list_borrow_decl_item(decl.name.clone(), decl, params, mut candidates, mut
+				items)
 		}
 	}
 	t.borrow_decl_items_listed = false

@@ -1841,6 +1841,9 @@ fn (t &Transformer) checker_fn_return_type_name(name string) ?u32 {
 }
 
 struct FnParamDeclRef {
+	// name is the declaration index key of this entry, so that a walk of the index
+	// can read it without cloning every map key.
+	name   string
 	idx    int
 	file   string
 	module string
