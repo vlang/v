@@ -236,7 +236,10 @@ fn (tc &TypeChecker) check_generic_fn_body_as(node flat.Node, fn_idx int, texts 
 // `keep_placeholders`, it keeps the types that are a type parameter itself too
 // (see placeholder_types).
 fn (tc &TypeChecker) checked_generic_fn_body(node flat.Node, fn_idx int, texts map[u32]u32, keep_placeholders bool) &TypeChecker {
-	mut w := tc.fork_for_parallel_check()
+	// This checker waits for the fork, which reports only diagnostics and
+	// types: it reads the ownership summaries in place, copying one only
+	// before it records a fact there.
+	mut w := tc.fork_for_parallel_check_sharing_summaries()
 	w.keep_placeholder_types = keep_placeholders
 	w.fn_context.node_id = fn_idx
 	w.fn_context.concrete_generic_receiver_specialization =

@@ -8236,7 +8236,11 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 				tc.node_value_diagnostic_pos(id))
 		}
 	}
-	if visibility_recv is Struct {
+	// Every branch below only records an error at this selector. Phases after the
+	// check (trust_checked_expr_types) select again mostly code that cannot be
+	// diagnosed, so they test that first; the check itself diagnoses nearly all.
+	if visibility_recv is Struct
+		&& (!tc.trust_checked_expr_types || tc.should_diagnose(id)) {
 		if !tc.expr_is_rooted_in_c_namespace(base_id) {
 			if visibility := tc.private_type_declaration(visibility_recv.source_type_id()) {
 				if tc.is_synthesized_anon_struct(visibility_recv.source_type_id()) {
@@ -11453,7 +11457,62 @@ fn (tc &TypeChecker) fn_value_type(name string) ?Type {
 fn (tc &TypeChecker) fn_type_from_key(key string) ?Type {
 	params := tc.fn_param_types[key] or { return none }
 	ret := tc.fn_ret_types[key] or { return none }
-	return Type(tc.variadic_fn_type(params, tc.intern_type_reference(ret), (tc.declaration_param_mutability[key] or { []bool{} }), tc.fn_variadic[key] or { false }))
+	mutability := tc.declaration_param_mutability[key] or { []bool{} }
+	is_variadic := tc.fn_variadic[key] or { false }
+	if isnil(tc.fn_type_key_memo) {
+		return Type(tc.variadic_fn_type(params, tc.intern_type_reference(ret), mutability,
+			is_variadic))
+	}
+	mut memo := tc.fn_type_key_memo
+	if entry := memo.entries[key] {
+		if entry.matches(tc, params, ret, mutability, is_variadic) {
+			return Type(entry.fn_type)
+		}
+	}
+	fn_type := tc.variadic_fn_type(params, tc.intern_type_reference(ret), mutability, is_variadic)
+	memo.entries[key] = FnTypeKeyEntry{
+		interner:        tc.type_interner
+		params_data:     params.data
+		params_len:      params.len
+		ret:             ret
+		mutability_data: mutability.data
+		mutability_len:  mutability.len
+		is_variadic:     is_variadic
+		fn_type:         fn_type
+	}
+	return Type(fn_type)
+}
+
+// FnTypeKeyMemo keeps the function types that fn_type_from_key built, by
+// declaration key, for a serial pass that asks for the same few many times
+// (see annotate_types_with_used_missing_calls).
+@[heap]
+struct FnTypeKeyMemo {
+mut:
+	entries map[string]FnTypeKeyEntry
+}
+
+// FnTypeKeyEntry is one fn_type_from_key result with the signature it was
+// built from: the same parameter and mutability arrays (signatures are
+// replaced, never edited in place), an equal return type and the same interner
+// give the same canonical parameter and return types.
+struct FnTypeKeyEntry {
+	interner        voidptr
+	params_data     voidptr
+	params_len      int
+	ret             Type = builtin_void_type
+	mutability_data voidptr
+	mutability_len  int
+	is_variadic     bool
+	fn_type         FnType
+}
+
+@[inline]
+fn (entry &FnTypeKeyEntry) matches(tc &TypeChecker, params []Type, ret &Type, mutability []bool, is_variadic bool) bool {
+	return entry.interner == voidptr(tc.type_interner) && entry.params_data == params.data
+		&& entry.params_len == params.len && entry.mutability_data == mutability.data
+		&& entry.mutability_len == mutability.len && entry.is_variadic == is_variadic
+		&& semantic_types_equal(&entry.ret, ret)
 }
 
 // fn_value_decl_key returns the declaration key of a named function used as a value.
@@ -13769,6 +13828,18 @@ pub fn (tc &TypeChecker) interface_impl_names(iface_name_id u32) []u32 {
 				impls << name_id
 			}
 		}
+	} else if index := tc.interface_impl_indexes[iface_name_id] {
+		// The index built before semantic checking holds the same list while no
+		// type table has grown since, so check forks need not test every
+		// candidate again. The index lists IError's implementers by
+		// ierror_impl_names.
+		impls = if index.stamp.valid && !tc.resolution_type_mode
+			&& !is_builtin_ierror_name(iface_name_id)
+			&& index.stamp == tc.interface_impl_table_stamp() {
+			index.names.ids.clone()
+		} else {
+			tc.interface_impl_names_uncached(iface_name_id)
+		}
 	} else {
 		impls = tc.interface_impl_names_uncached(iface_name_id)
 	}
@@ -13777,6 +13848,39 @@ pub fn (tc &TypeChecker) interface_impl_names(iface_name_id u32) []u32 {
 		cache.interface_impl_entries[iface_name_id] = flat.TypeTextList{ ids: impls.clone() }
 	}
 	return impls
+}
+
+// InterfaceImplTableStamp records the sizes of the tables that decide which
+// types implement an interface. The checker only adds to them, so an equal
+// stamp means an implementer list computed under it is still current.
+struct InterfaceImplTableStamp {
+	valid             bool
+	structs           int
+	enums             int
+	flag_enums        int
+	aliases           int
+	interfaces        int
+	interface_fields  int
+	sum_types         int
+	struct_implements int
+	fn_ret_types      int
+	fn_param_types    int
+}
+
+fn (tc &TypeChecker) interface_impl_table_stamp() InterfaceImplTableStamp {
+	return InterfaceImplTableStamp{
+		valid:             true
+		structs:           tc.structs.len
+		enums:             tc.enum_names.len
+		flag_enums:        tc.flag_enums.len
+		aliases:           tc.type_aliases.ids.len
+		interfaces:        tc.interface_names.len
+		interface_fields:  tc.interface_fields.len
+		sum_types:         tc.sum_types.ids.len
+		struct_implements: tc.struct_implements.ids.len
+		fn_ret_types:      tc.fn_ret_types.len
+		fn_param_types:    tc.fn_param_types.len
+	}
 }
 
 // pre_transform_interface_impl_names returns the immutable implementer snapshot
@@ -16187,6 +16291,10 @@ pub fn (mut tc TypeChecker) prepare_interface_query_indexes() {
 			}
 		}
 		tc.interface_impl_memo = unsafe { nil }
+	}
+	stamp := tc.interface_impl_table_stamp()
+	for _, mut index in tc.interface_impl_indexes {
+		index.stamp = stamp
 	}
 	tc.release_collected_interface_memo()
 	tc.timing_step(mut step_sw, 'if impls')

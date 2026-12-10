@@ -418,11 +418,15 @@ mut:
 	struct_field_decl_metas_cache          map[u32]map[string]FieldDeclMeta
 	comptime_field_metas_cache             map[u32][]FieldMeta
 	comptime_method_metas_cache            map[u64]map[string][]MethodMeta
-	comptime_method_decls                  map[u32][]ComptimeMethodDecl
-	comptime_raw_attribute_nodes           map[int]int
-	comptime_method_index_nodes            int
-	comptime_method_index_module           string
-	comptime_method_index_file             string
+	comptime_index                         ComptimeMethodIndex
+	// comptime_index_seed is the index that a serial specialization batch starts
+	// its own from, covering the nodes of comptime_index_seed_tree (see
+	// seed_comptime_method_index); mono_comptime_seed is the one that the
+	// transformer running those batches keeps for them.
+	comptime_index_seed       &ComptimeMethodIndex = unsafe { nil }
+	comptime_index_seed_tree  &flat.FlatAst        = unsafe { nil }
+	comptime_index_seed_scope voidptr
+	mono_comptime_seed        &ComptimeMethodIndex = unsafe { nil }
 	// Mutable schema metadata belongs to this worker and is absent until a
 	// declaration actually uses `@[attribute]`. Forks start with a nil registry.
 	comptime_attribute_schema_state &ComptimeAttributeSchemaState = unsafe { nil }
@@ -445,6 +449,9 @@ mut:
 	used_fns                        map[string]bool
 	used_fns_parent                 &map[string]bool = unsafe { nil }
 	used_fns_root                   &map[string]bool = unsafe { nil }
+	// used_names indexes used_fns for the scans over all of it (see
+	// UsedNameIndex); nil until one asks.
+	used_names &UsedNameIndex = unsafe { nil }
 	// used_fns_helper_snapshot is the immutable used set that workers forked from
 	// this transformer read while it keeps recording names of its own.
 	used_fns_helper_snapshot  &map[string]bool = unsafe { nil }
@@ -501,6 +508,9 @@ mut:
 	var_type_undo_active bool
 	// late_scan_gate is set while the filtered late-name scan walks function bodies.
 	late_scan_gate &LateScanGate = unsafe { nil }
+	// late_scan_tail_memo remembers the gate's answers for the texts it was asked
+	// about, while late_scan_gate is set (see late_scan_gate_rejects).
+	late_scan_tail_memo []LateScanTailMemo
 	// no_checked_numeric_infix turns checked_numeric_infix_can_skip_handlers off.
 	no_checked_numeric_infix bool
 	// append_elem_interface_cache answers array_append_elem_is_interface again.
@@ -810,8 +820,11 @@ mut:
 	stage_scope             voidptr
 	scoped_monomorphize     bool
 	monomorph_worker_scopes []voidptr
-	signature_maps_shared   bool
-	signature_maps_changed  bool
+	// mono_batch_scratch is the arena of the serial specialization batches, rewound
+	// for every batch of a drain (see begin_mono_batch_scratch).
+	mono_batch_scratch     voidptr
+	signature_maps_shared  bool
+	signature_maps_changed bool
 	// signature_keys_borrowed marks a fork whose shared signature tables belong
 	// to a transformer that outlives it: detaching them can borrow their keys.
 	signature_keys_borrowed bool
@@ -1841,6 +1854,9 @@ fn (t &Transformer) checker_fn_return_type_name(name string) ?u32 {
 }
 
 struct FnParamDeclRef {
+	// name is the declaration index key of this entry, so that a walk of the index
+	// can read it without cloning every map key.
+	name   string
 	idx    int
 	file   string
 	module string
@@ -1971,6 +1987,7 @@ pub fn transform_prepared_selfhost_owned(mut prepared PreparedSelfhostTransform,
 	t.a = unsafe { &a }
 	t.replace_prepared_type_checker(tc)
 	t.used_fns = used_fns.clone()
+	t.used_names = unsafe { nil }
 	t.reset_used_fn_name_cache()
 	configure_transformer(mut t, true, true, true, true, true, stage_scope)
 	if t.materialize_inferred_anonymous_structs() {
@@ -2440,6 +2457,12 @@ const transform_batch_arena_keep_bytes = int($d('transform_batch_arena_keep_mb',
 // an early one.
 const transform_sole_batch_arena_keep_bytes = int($d('transform_sole_batch_arena_keep_mb', 64)) * 1024 * 1024
 
+// monomorph_batch_arena_keep_bytes is the bound for the serial specialization
+// batches of a drain (see begin_mono_batch_scratch). Their arena is freed when the
+// drain ends, and a batch that starts in mapped memory does not fault its pages
+// in again; the stage keeps the published specializations beside it anyway.
+const monomorph_batch_arena_keep_bytes = int($d('monomorph_batch_arena_keep_mb', 1024)) * 1024 * 1024
+
 // transform_worker_scope_reenter makes a helper arena that was left current
 // again, rewound, for the next batch, with at most `keep_bytes` of it still
 // mapped. False means the caller needs a new arena.
@@ -2558,6 +2581,11 @@ struct LateScanGate {
 	interface_names     int
 	type_aliases        int
 	type_alias_suffixes int
+	// fn_value_nodes has a bit for every node the checker resolved to a function
+	// value, a key of its sparse map of `fn_values` entries (see
+	// late_scan_gate_has_no_fn_value).
+	fn_value_nodes []u64
+	fn_values      int
 }
 
 fn (t &Transformer) new_late_scan_gate(candidate_names &map[string]bool) &LateScanGate {
@@ -2579,7 +2607,21 @@ fn (t &Transformer) new_late_scan_gate(candidate_names &map[string]bool) &LateSc
 	for name, _ in t.tc.fn_param_types {
 		t.add_late_scan_interface_tail(name, mut tails, mut receivers)
 	}
+	mut max_fn_value_node := -1
+	for idx, _ in t.tc.sparse_resolved_fn_values {
+		if idx > max_fn_value_node {
+			max_fn_value_node = idx
+		}
+	}
+	mut fn_value_nodes := []u64{len: (max_fn_value_node >> 6) + 1}
+	for idx, _ in t.tc.sparse_resolved_fn_values {
+		if idx >= 0 {
+			fn_value_nodes[idx >> 6] |= u64(1) << (idx & 63)
+		}
+	}
 	return &LateScanGate{
+		fn_value_nodes:      fn_value_nodes
+		fn_values:           t.tc.sparse_resolved_fn_values.len
 		tails:               tails
 		candidate_names:     voidptr(candidate_names)
 		operator_fns:        t.used_struct_operator_fns.len
@@ -2630,10 +2672,40 @@ fn (t &Transformer) add_late_scan_interface_tail(name string, mut tails map[stri
 	}
 }
 
+// late_scan_gate_has_no_fn_value reports whether the checker resolved no function
+// value for the node `id`, as the gate of the filtered late-name scan knows them.
+@[inline]
+fn (t &Transformer) late_scan_gate_has_no_fn_value(id flat.NodeId) bool {
+	gate := t.late_scan_gate
+	// A checker without forked overlays reads its function values from the sparse
+	// map alone (see TypeChecker.resolved_fn_value_name), which has kept its keys.
+	if isnil(gate) || !t.tc.fn_values_in_sparse_map()
+		|| t.tc.sparse_resolved_fn_values.len != gate.fn_values {
+		return false
+	}
+	idx := int(id)
+	if idx < 0 || (idx >> 6) >= gate.fn_value_nodes.len {
+		return true
+	}
+	return gate.fn_value_nodes[idx >> 6] & (u64(1) << (idx & 63)) == 0
+}
+
+// LateScanTailMemo is one remembered answer of the late-name scan's gate for the
+// text at `str`. Node texts are not changed or released while a scan walks the
+// bodies, so the same address and length spell the same text.
+struct LateScanTailMemo {
+	str     voidptr
+	len     int
+	rejects bool
+}
+
+// late_scan_tail_memo_size is the number of answers late_scan_gate_rejects keeps.
+const late_scan_tail_memo_size = 4096
+
 // late_scan_gate_rejects reports whether the filtered late-name scan can skip a function
 // value node spelled `value`: no name ending with it passes the scan's filter.
 @[inline]
-fn (t &Transformer) late_scan_gate_rejects(value string, candidate_names &map[string]bool) bool {
+fn (mut t Transformer) late_scan_gate_rejects(value string, candidate_names &map[string]bool) bool {
 	gate := t.late_scan_gate
 	if isnil(gate) || gate.candidate_names != voidptr(candidate_names)
 		|| gate.operator_fns != t.used_struct_operator_fns.len
@@ -2644,7 +2716,23 @@ fn (t &Transformer) late_scan_gate_rejects(value string, candidate_names &map[st
 		|| gate.type_alias_suffixes != t.type_alias_suffixes.len {
 		return false
 	}
-	return !gate.tails[short_name_view(value)]
+	if t.late_scan_tail_memo.len == 0 {
+		return !gate.tails[short_name_view(value)]
+	}
+	// The gate's tails do not change, and the scan asks about the few texts that
+	// its identifiers and selectors share again and again.
+	slot := int(((u64(value.str) >> 3) ^ u64(value.len)) & u64(late_scan_tail_memo_size - 1))
+	memo := t.late_scan_tail_memo[slot]
+	if memo.str == voidptr(value.str) && memo.len == value.len {
+		return memo.rejects
+	}
+	rejects := !gate.tails[short_name_view(value)]
+	t.late_scan_tail_memo[slot] = LateScanTailMemo{
+		str:     value.str
+		len:     value.len
+		rejects: rejects
+	}
+	return rejects
 }
 
 fn (mut t Transformer) late_transform_candidate_name_filter(node_limit int) map[string]bool {
@@ -2727,7 +2815,9 @@ fn (mut t Transformer) scan_late_call_names_range(cands []LateFnCandidate, used 
 	old_module := t.cur_module
 	old_file := t.cur_file
 	old_gate := t.late_scan_gate
+	old_memo := t.late_scan_tail_memo
 	t.late_scan_gate = unsafe { gate }
+	t.late_scan_tail_memo = []LateScanTailMemo{len: late_scan_tail_memo_size}
 	for ci in start .. end {
 		cand := cands[ci]
 		node := t.a.nodes[cand.idx]
@@ -2755,6 +2845,7 @@ fn (mut t Transformer) scan_late_call_names_range(cands []LateFnCandidate, used 
 		}
 	}
 	t.late_scan_gate = old_gate
+	t.late_scan_tail_memo = old_memo
 	t.cur_module = old_module
 	t.cur_file = old_file
 	return names
@@ -3122,6 +3213,10 @@ fn (mut t Transformer) record_used_fn_key(key string) {
 		t.used_fns_log << key
 	}
 	t.used_fns[key] = true
+	if !isnil(t.used_names) {
+		mut index := t.used_names
+		index.add_used_name(key)
+	}
 }
 
 // used_fn_maps lists every map used_fn_contains_name consults. Scans over the
@@ -3306,6 +3401,11 @@ fn (mut t Transformer) refresh_interface_impl_indexes_for_generic_specs(specs ma
 		return
 	}
 	mut refreshed := t.interface_impl_indexes.clone()
+	spec_ids := specs.keys()
+	// The C spelling of every spec is the same for each interface. It is interned
+	// where the first interface asks for it, as when it was formed per interface.
+	mut c_spec_ids := []u32{len: spec_ids.len}
+	mut c_spec_ids_ready := []bool{len: spec_ids.len}
 	for iface_name_source_id in t.tc.interface_names.keys() {
 		iface_id := iface_name_source_id
 		if t.is_builtin_ierror_interface_name(iface_id) {
@@ -3323,8 +3423,13 @@ fn (mut t Transformer) refresh_interface_impl_indexes_for_generic_specs(specs ma
 			seen[name_source_id] = true
 		}
 		mut added := []u32{}
-		for spec, _ in specs {
-			for candidate_id in [spec, flat.source_type_id(c_name(flat.source_type_name(spec)))] {
+		for spec_idx, spec in spec_ids {
+			if !c_spec_ids_ready[spec_idx] {
+				c_spec_ids[spec_idx] = flat.source_type_id(c_name(flat.source_type_name(spec)))
+				c_spec_ids_ready[spec_idx] = true
+			}
+			for candidate_idx in 0 .. 2 {
+				candidate_id := if candidate_idx == 0 { spec } else { c_spec_ids[spec_idx] }
 				if candidate_id == 0 || seen[candidate_id]
 					|| !t.tc.named_type_implements_interface(candidate_id, iface_id) {
 					continue
@@ -6678,28 +6783,66 @@ fn (mut t Transformer) merge_worker_signatures(w &Transformer) {
 	tc_signature_names << w.fn_ret_types_log
 	tc_signature_names << w.tc.transform_signature_names_log
 	for name in tc_signature_names {
-		owned_name := name.clone()
+		// Most names are already published with the same values: the master
+		// registered the signatures of a batch before forking it, and the logs
+		// repeat names. A write that would store the value already there is skipped.
+		mut owned_name := ''
 		if ret := w.tc.fn_ret_types[name] {
 			if name !in master_tc.fn_ret_types {
+				owned_name = name.clone()
 				master_tc.register_generated_fn_return_type(owned_name, types.clone_owned_type(ret))
 				t.static_method_added_names << owned_name
 			}
 		}
 		if params := w.tc.fn_param_types[name] {
 			if name !in master_tc.fn_param_types {
+				if owned_name.len == 0 {
+					owned_name = name.clone()
+				}
 				master_tc.register_generated_fn_param_types(owned_name, types.clone_owned_types(params))
 				t.alias_receiver_added_names << owned_name
 			}
 		}
-		master_tc.fn_variadic[owned_name] = w.tc.fn_variadic[name]
-		if w.tc.specialized_generic_fns[name] {
+		variadic := w.tc.fn_variadic[name]
+		mut same_variadic := false
+		if master_variadic := master_tc.fn_variadic[name] {
+			same_variadic = master_variadic == variadic
+		}
+		if !same_variadic {
+			if owned_name.len == 0 {
+				owned_name = name.clone()
+			}
+			master_tc.fn_variadic[owned_name] = variadic
+		}
+		if w.tc.specialized_generic_fns[name] && !master_tc.specialized_generic_fns[name] {
+			if owned_name.len == 0 {
+				owned_name = name.clone()
+			}
 			master_tc.specialized_generic_fns[owned_name] = true
 		}
 		if module_name := w.tc.fn_type_modules[name] {
-			master_tc.fn_type_modules[owned_name] = module_name.clone()
+			mut same_module := false
+			if master_module := master_tc.fn_type_modules[name] {
+				same_module = master_module == module_name
+			}
+			if !same_module {
+				if owned_name.len == 0 {
+					owned_name = name.clone()
+				}
+				master_tc.fn_type_modules[owned_name] = module_name.clone()
+			}
 		}
 		if file := w.tc.fn_type_files[name] {
-			master_tc.fn_type_files[owned_name] = file.clone()
+			mut same_file := false
+			if master_file := master_tc.fn_type_files[name] {
+				same_file = master_file == file
+			}
+			if !same_file {
+				if owned_name.len == 0 {
+					owned_name = name.clone()
+				}
+				master_tc.fn_type_files[owned_name] = file.clone()
+			}
 		}
 		if ownership_name := w.tc.fn_ownership_names[name] {
 			master_tc.fn_ownership_names[owned_name] = ownership_name.clone()

@@ -4232,7 +4232,8 @@ fn (mut t Transformer) prepare_parallel_call_param_types() {
 	mut items := []BorrowDeclItem{}
 	mut unresolved := []BorrowDeclItem{}
 	mut seen := map[int]bool{}
-	for name, decl in t.call_param_types_decl_index {
+	// The entries carry their keys: a walk over the keys would clone every one of them.
+	for _, decl in t.call_param_types_decl_index {
 		// A cached declaration needs no work: call_param_types_from_decl would only
 		// return the cached list. Monomorphization re-prepares after every round, and
 		// nearly all of the index is cached by then.
@@ -4240,17 +4241,18 @@ fn (mut t Transformer) prepare_parallel_call_param_types() {
 			continue
 		}
 		seen[decl.idx] = true
-		params := t.call_param_types_from_decl(name) or {
+		params := t.call_param_types_from_decl(decl.name) or {
 			if lists_borrow_items {
 				unresolved << BorrowDeclItem{
-					name: name
+					name: decl.name.clone()
 					decl: decl
 				}
 			}
 			continue
 		}
 		if lists_borrow_items {
-			t.list_borrow_decl_item(name, decl, params, mut candidates, mut items)
+			t.list_borrow_decl_item(decl.name.clone(), decl, params, mut candidates, mut
+				items)
 		}
 	}
 	t.borrow_decl_items_listed = lists_borrow_items
@@ -4285,6 +4287,7 @@ fn (mut t Transformer) insert_call_param_types_decl_key(key string, idx int, fil
 	}
 	if key !in t.call_param_types_decl_index {
 		t.call_param_types_decl_index[key] = FnParamDeclRef{
+			name:   key.clone()
 			idx:    idx
 			file:   file
 			module: module_name
@@ -4293,6 +4296,7 @@ fn (mut t Transformer) insert_call_param_types_decl_key(key string, idx int, fil
 	cname := c_name(key)
 	if cname != key && cname !in t.call_param_types_decl_index {
 		t.call_param_types_decl_index[cname] = FnParamDeclRef{
+			name:   cname.clone()
 			idx:    idx
 			file:   file
 			module: module_name

@@ -218,9 +218,13 @@ mut:
 	cur_fn      string
 	is_fn_scope bool
 	names       map[string]OwnershipNameSnapshot
-	decl_order  []string
-	defer_stmts []flat.NodeId
-	scope_id    flat.NodeId = flat.NodeId(-1)
+	// names_shared marks a `names` map that another frame (a branch or function
+	// snapshot, or the live frame it was taken from) may alias; a writer copies it
+	// first (own_scope_frame_names). Snapshots are never written.
+	names_shared bool
+	decl_order   []string
+	defer_stmts  []flat.NodeId
+	scope_id     flat.NodeId = flat.NodeId(-1)
 }
 
 struct OwnershipState {
@@ -245,10 +249,28 @@ mut:
 	// Checker forks read collected parameter flags from their parent and keep
 	// registrations for function literals in their own map.
 	ownership_fn_param_mut_base &OwnershipState = unsafe { nil }
-	// summaries_shared marks an observation fork whose program-wide summary maps
-	// (function, struct and global facts) still alias its parent's. Writers call
-	// own_summaries first; the parent stays suspended while such a fork is alive.
-	summaries_shared               bool
+	// shared_summaries marks, one bit per map (see ownership_summary_maps), the
+	// program-wide summary maps (function, struct and global facts) of a fork that
+	// still alias its parent's. Writers call own_summaries or own_summary_maps
+	// first; the parent stays suspended while such a fork is alive.
+	shared_summaries u32
+	// fns_added and fn_params_added list, in the order they were set, the keys that
+	// this state set in its copies of ownership_fns and ownership_fn_params, from the
+	// copy on (own_summary_maps; fns_logged and fn_params_logged). A merge reads them
+	// instead of the whole maps.
+	fns_logged       bool
+	fns_added        []string
+	fn_params_logged bool
+	fn_params_added  []string
+	// list_keys_logged has the bits (ownership_summary_*) of the per-function list
+	// maps that this state copied, and list_keys_added the keys it then wrote in
+	// them, in order: as fns_added for those maps.
+	list_keys_logged u32
+	list_keys_added  []OwnershipSummaryListKey
+	// drop_records_shared marks an observation fork whose per-function drop records
+	// (the drop_at_* lists and their counters) still alias its parent's. Writers
+	// call own_drop_records first.
+	drop_records_shared            bool
 	ownership_fn_param_descs       map[string][]OwnershipParamDescendant
 	ownership_fn_param_desc_count  int
 	owned_structs                  map[u32]bool
@@ -326,6 +348,43 @@ fn ownership_clone_name_snapshots(names map[string]OwnershipNameSnapshot) map[st
 		}
 	}
 	return cloned
+}
+
+// ownership_share_scope_frames is ownership_clone_scope_frames for a snapshot of
+// the live `frames`: both keep reading the same `names` maps until one of them
+// writes its own (own_scope_frame_names).
+fn ownership_share_scope_frames(mut frames []OwnershipScopeFrame) []OwnershipScopeFrame {
+	for mut frame in frames {
+		frame.names_shared = true
+	}
+	return ownership_alias_scope_frames(frames)
+}
+
+// ownership_alias_scope_frames is ownership_clone_scope_frames for a snapshot
+// that no one writes: the copies alias its `names` maps (names_shared).
+fn ownership_alias_scope_frames(frames []OwnershipScopeFrame) []OwnershipScopeFrame {
+	mut aliased := []OwnershipScopeFrame{cap: frames.len}
+	for frame in frames {
+		aliased << OwnershipScopeFrame{
+			cur_fn:       frame.cur_fn
+			is_fn_scope:  frame.is_fn_scope
+			names:        frame.names
+			names_shared: true
+			decl_order:   frame.decl_order.clone()
+			defer_stmts:  frame.defer_stmts.clone()
+			scope_id:     frame.scope_id
+		}
+	}
+	return aliased
+}
+
+// own_scope_frame_names gives the live scope frame `idx` a private `names` map
+// before it is written.
+fn (mut st OwnershipState) own_scope_frame_names(idx int) {
+	if st.scope_frames[idx].names_shared {
+		st.scope_frames[idx].names = ownership_clone_name_snapshots(st.scope_frames[idx].names)
+		st.scope_frames[idx].names_shared = false
+	}
 }
 
 fn ownership_clone_scope_frames(frames []OwnershipScopeFrame) []OwnershipScopeFrame {
@@ -414,12 +473,33 @@ fn (mut st OwnershipState) mark_fn_return_owned(fn_name string) {
 	if fn_name == '' || st.ownership_fns[fn_name] {
 		return
 	}
-	st.own_summaries()
+	st.own_summary_maps(ownership_summary_fns)
 	st.ownership_fns[fn_name] = true
+	if st.fns_logged {
+		st.fns_added << fn_name
+	}
 }
 
+// mark_fn_param_key_owned records the owned parameter `key` (`fn__param_N`). It
+// returns false when the parameter was recorded already.
+fn (mut st OwnershipState) mark_fn_param_key_owned(key string) bool {
+	if st.ownership_fn_params[key] {
+		return false
+	}
+	st.own_summary_maps(ownership_summary_fn_params)
+	st.ownership_fn_params[key] = true
+	if st.fn_params_logged {
+		st.fn_params_added << key
+	}
+	return true
+}
+
+// ownership_clone_int_lists and the copies below are own_summary_maps' private
+// copies of a summary map whose owner stays idle while the copy lives: they copy
+// the lists, which the copy appends to, and share the owner's name keys.
 fn ownership_clone_int_lists(src map[string][]int) map[string][]int {
-	mut out := unsafe { src.clone() }
+	mut out := map[string][]int{}
+	unsafe { map_clone_sharing_keys(&out, &src) }
 	for _, mut values in out {
 		values = values.clone()
 	}
@@ -427,7 +507,8 @@ fn ownership_clone_int_lists(src map[string][]int) map[string][]int {
 }
 
 fn ownership_clone_return_param_slots(src map[string][]OwnershipReturnParamSlot) map[string][]OwnershipReturnParamSlot {
-	mut out := unsafe { src.clone() }
+	mut out := map[string][]OwnershipReturnParamSlot{}
+	unsafe { map_clone_sharing_keys(&out, &src) }
 	for _, mut values in out {
 		values = values.clone()
 	}
@@ -435,7 +516,8 @@ fn ownership_clone_return_param_slots(src map[string][]OwnershipReturnParamSlot)
 }
 
 fn ownership_clone_return_descs(src map[string][]OwnershipReturnDescendant) map[string][]OwnershipReturnDescendant {
-	mut out := unsafe { src.clone() }
+	mut out := map[string][]OwnershipReturnDescendant{}
+	unsafe { map_clone_sharing_keys(&out, &src) }
 	for _, mut values in out {
 		values = values.clone()
 	}
@@ -443,7 +525,8 @@ fn ownership_clone_return_descs(src map[string][]OwnershipReturnDescendant) map[
 }
 
 fn ownership_clone_return_param_descs(src map[string][]OwnershipReturnParamDescendant) map[string][]OwnershipReturnParamDescendant {
-	mut out := unsafe { src.clone() }
+	mut out := map[string][]OwnershipReturnParamDescendant{}
+	unsafe { map_clone_sharing_keys(&out, &src) }
 	for _, mut values in out {
 		values = values.map(OwnershipReturnParamDescendant{ ...it, via: it.via.clone() })
 	}
@@ -451,7 +534,8 @@ fn ownership_clone_return_param_descs(src map[string][]OwnershipReturnParamDesce
 }
 
 fn ownership_clone_param_descs(src map[string][]OwnershipParamDescendant) map[string][]OwnershipParamDescendant {
-	mut out := unsafe { src.clone() }
+	mut out := map[string][]OwnershipParamDescendant{}
+	unsafe { map_clone_sharing_keys(&out, &src) }
 	for _, mut values in out {
 		values = values.clone()
 	}
@@ -549,47 +633,183 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		scope_frames:                     []OwnershipScopeFrame{}
 		suppressed_checks:                0
 		path_active:                      true
-		summaries_shared:                 true
+		shared_summaries:                 ownership_summary_maps
 	}
+}
+
+// OwnershipSummaryListKey is a key that a state wrote in its copy of the summary
+// list map `list_map` (see OwnershipState.list_keys_added).
+struct OwnershipSummaryListKey {
+	list_map u32
+	key      string
+}
+
+// The program-wide summary maps that a fork shares with its parent until it
+// writes them (OwnershipState.shared_summaries).
+const ownership_summary_fns = u32(1) << 0
+const ownership_summary_fn_params = u32(1) << 1
+const ownership_summary_fn_returns_param = u32(1) << 2
+const ownership_summary_fn_array_headers = u32(1) << 3
+const ownership_summary_fn_return_params = u32(1) << 4
+const ownership_summary_fn_return_slots = u32(1) << 5
+const ownership_summary_fn_return_descs = u32(1) << 6
+const ownership_summary_fn_return_param_descs = u32(1) << 7
+const ownership_summary_fn_return_fn_values = u32(1) << 8
+const ownership_summary_fn_param_descs = u32(1) << 9
+const ownership_summary_owned_structs = u32(1) << 10
+const ownership_summary_copy_structs = u32(1) << 11
+const ownership_summary_drop_structs = u32(1) << 12
+const ownership_summary_sum_return_local_sources = u32(1) << 13
+const ownership_summary_sum_value_transfer_sources = u32(1) << 14
+const ownership_summary_sum_outer_store_local_sources = u32(1) << 15
+const ownership_summary_sum_local_heap_sources = u32(1) << 16
+const ownership_summary_sum_promoted_local_bindings = u32(1) << 17
+const ownership_summary_value_receiver_methods = u32(1) << 18
+const ownership_summary_owned_globals = u32(1) << 19
+const ownership_summary_fresh_array_returns = u32(1) << 20
+const ownership_summary_maps = (u32(1) << 21) - 1
+// The per-function list maps, whose merges walk only the keys a copy wrote.
+const ownership_summary_list_maps = ownership_summary_fn_returns_param | ownership_summary_fn_array_headers | ownership_summary_fn_return_params | ownership_summary_fn_return_slots | ownership_summary_fn_return_descs | ownership_summary_fn_return_param_descs | ownership_summary_fn_return_fn_values | ownership_summary_fn_param_descs
+
+// log_summary_list_key records that `key` of the summary list map `list_map` was
+// written, when this state logs the writes of its copy of that map.
+@[inline]
+fn (mut st OwnershipState) log_summary_list_key(list_map u32, key string) {
+	if st.list_keys_logged & list_map != 0 {
+		st.list_keys_added << OwnershipSummaryListKey{
+			list_map: list_map
+			key:      key
+		}
+	}
+}
+
+// summary_list_keys returns the keys logged for the summary list map `list_map`.
+fn (st &OwnershipState) summary_list_keys(list_map u32) []string {
+	mut keys := []string{}
+	for logged in st.list_keys_added {
+		if logged.list_map == list_map {
+			keys << logged.key
+		}
+	}
+	return keys
 }
 
 // own_summaries gives a fork its private copies of the program-wide summary maps
 // before it writes one of them.
 fn (mut st OwnershipState) own_summaries() {
-	if !st.summaries_shared {
-		return
-	}
-	st.summaries_shared = false
-	st.ownership_fns = st.ownership_fns.clone()
-	st.fresh_array_returns = st.fresh_array_returns.clone()
-	st.ownership_fn_params = st.ownership_fn_params.clone()
-	st.ownership_fn_returns_param = ownership_clone_int_lists(st.ownership_fn_returns_param)
-	st.ownership_fn_array_headers = ownership_clone_int_lists(st.ownership_fn_array_headers)
-	st.ownership_fn_return_params = ownership_clone_return_param_slots(st.ownership_fn_return_params)
-	st.ownership_fn_return_slots = ownership_clone_int_lists(st.ownership_fn_return_slots)
-	st.ownership_fn_return_descs = ownership_clone_return_descs(st.ownership_fn_return_descs)
-	st.ownership_fn_return_param_descs = ownership_clone_return_param_descs(st.ownership_fn_return_param_descs)
-	st.ownership_fn_return_fn_values = st.ownership_fn_return_fn_values.clone()
-	st.ownership_fn_param_descs = ownership_clone_param_descs(st.ownership_fn_param_descs)
-	st.owned_structs = st.owned_structs.clone()
-	st.copy_structs = st.copy_structs.clone()
-	st.drop_structs = st.drop_structs.clone()
-	st.sum_return_local_sources = ownership_clone_drop_lists(st.sum_return_local_sources)
-	st.sum_value_transfer_sources = st.sum_value_transfer_sources.clone()
-	st.sum_outer_store_local_sources = ownership_clone_drop_lists(st.sum_outer_store_local_sources)
-	st.sum_local_heap_sources = ownership_clone_drop_lists(st.sum_local_heap_sources)
-	st.sum_promoted_local_bindings = st.sum_promoted_local_bindings.clone()
-	st.value_receiver_methods = st.value_receiver_methods.clone()
-	st.owned_globals = st.owned_globals.clone()
+	st.own_summary_maps(ownership_summary_maps)
 }
 
-fn (mut tc TypeChecker) ownership_fork_for_parallel_check(src &TypeChecker) {
+// own_summary_maps is own_summaries for the maps in `maps` (ownership_summary_*):
+// most forks write only one or two of them.
+fn (mut st OwnershipState) own_summary_maps(maps u32) {
+	shared := st.shared_summaries & maps
+	if shared == 0 {
+		return
+	}
+	st.shared_summaries &= ~maps
+	// The copies below start equal to the parent's maps: log what is written next.
+	st.list_keys_logged |= shared & ownership_summary_list_maps
+	if shared & ownership_summary_fns != 0 {
+		unsafe { map_clone_sharing_keys(&st.ownership_fns, &st.ownership_fns) }
+		st.fns_logged = true
+	}
+	if shared & ownership_summary_fresh_array_returns != 0 {
+		st.fresh_array_returns = st.fresh_array_returns.clone()
+	}
+	if shared & ownership_summary_fn_params != 0 {
+		unsafe { map_clone_sharing_keys(&st.ownership_fn_params, &st.ownership_fn_params) }
+		st.fn_params_logged = true
+	}
+	if shared & ownership_summary_fn_returns_param != 0 {
+		st.ownership_fn_returns_param = ownership_clone_int_lists(st.ownership_fn_returns_param)
+	}
+	if shared & ownership_summary_fn_array_headers != 0 {
+		st.ownership_fn_array_headers = ownership_clone_int_lists(st.ownership_fn_array_headers)
+	}
+	if shared & ownership_summary_fn_return_params != 0 {
+		st.ownership_fn_return_params = ownership_clone_return_param_slots(st.ownership_fn_return_params)
+	}
+	if shared & ownership_summary_fn_return_slots != 0 {
+		st.ownership_fn_return_slots = ownership_clone_int_lists(st.ownership_fn_return_slots)
+	}
+	if shared & ownership_summary_fn_return_descs != 0 {
+		st.ownership_fn_return_descs = ownership_clone_return_descs(st.ownership_fn_return_descs)
+	}
+	if shared & ownership_summary_fn_return_param_descs != 0 {
+		st.ownership_fn_return_param_descs = ownership_clone_return_param_descs(st.ownership_fn_return_param_descs)
+	}
+	if shared & ownership_summary_fn_return_fn_values != 0 {
+		unsafe { map_clone_sharing_keys(&st.ownership_fn_return_fn_values, &st.ownership_fn_return_fn_values) }
+	}
+	if shared & ownership_summary_fn_param_descs != 0 {
+		st.ownership_fn_param_descs = ownership_clone_param_descs(st.ownership_fn_param_descs)
+	}
+	if shared & ownership_summary_owned_structs != 0 {
+		st.owned_structs = st.owned_structs.clone()
+	}
+	if shared & ownership_summary_copy_structs != 0 {
+		st.copy_structs = st.copy_structs.clone()
+	}
+	if shared & ownership_summary_drop_structs != 0 {
+		st.drop_structs = st.drop_structs.clone()
+	}
+	if shared & ownership_summary_sum_return_local_sources != 0 {
+		st.sum_return_local_sources = ownership_clone_drop_lists(st.sum_return_local_sources)
+	}
+	if shared & ownership_summary_sum_value_transfer_sources != 0 {
+		st.sum_value_transfer_sources = st.sum_value_transfer_sources.clone()
+	}
+	if shared & ownership_summary_sum_outer_store_local_sources != 0 {
+		st.sum_outer_store_local_sources = ownership_clone_drop_lists(st.sum_outer_store_local_sources)
+	}
+	if shared & ownership_summary_sum_local_heap_sources != 0 {
+		st.sum_local_heap_sources = ownership_clone_drop_lists(st.sum_local_heap_sources)
+	}
+	if shared & ownership_summary_sum_promoted_local_bindings != 0 {
+		st.sum_promoted_local_bindings = st.sum_promoted_local_bindings.clone()
+	}
+	if shared & ownership_summary_value_receiver_methods != 0 {
+		unsafe { map_clone_sharing_keys(&st.value_receiver_methods, &st.value_receiver_methods) }
+	}
+	if shared & ownership_summary_owned_globals != 0 {
+		st.owned_globals = st.owned_globals.clone()
+	}
+}
+
+// own_drop_records gives an observation fork its private copies of the drop
+// records before it writes one of them.
+fn (mut st OwnershipState) own_drop_records() {
+	if !st.drop_records_shared {
+		return
+	}
+	st.drop_records_shared = false
+	st.drop_at_fn_exit = ownership_clone_drop_lists(st.drop_at_fn_exit)
+	st.drop_at_returns = ownership_clone_drop_lists(st.drop_at_returns)
+	st.drop_at_return_nodes = ownership_clone_drop_lists(st.drop_at_return_nodes)
+	st.drop_at_propagations = ownership_clone_drop_lists(st.drop_at_propagations)
+	st.drop_at_loop_controls = ownership_clone_drop_lists(st.drop_at_loop_controls)
+	st.drop_at_loop_iterations = ownership_clone_drop_lists(st.drop_at_loop_iterations)
+	st.drop_at_scope_exit = ownership_clone_drop_lists(st.drop_at_scope_exit)
+	st.drop_return_counts = st.drop_return_counts.clone()
+	st.drop_propagation_counts = st.drop_propagation_counts.clone()
+	st.drop_loop_control_counts = st.drop_loop_control_counts.clone()
+	st.drop_loop_iteration_counts = st.drop_loop_iteration_counts.clone()
+	st.drop_scope_counts = st.drop_scope_counts.clone()
+}
+
+fn (mut tc TypeChecker) ownership_fork_for_parallel_check(src &TypeChecker, share_summaries bool) {
 	if src.ownership == unsafe { nil } {
 		tc.ownership = unsafe { nil }
 		return
 	}
 	// Scoped checking always uses forks, including for the main thread. In an
 	// unscoped parallel check, the main thread can register literals directly.
+	if share_summaries {
+		// The caller keeps `src` idle while this fork is alive (own_summaries).
+		tc.ownership = ownership_fork_state_sharing_summaries(src.ownership, src.scope_parallel_check_workers)
+		return
+	}
 	tc.ownership = ownership_clone_state_sharing(src.ownership, src.scope_parallel_check_workers)
 }
 
@@ -657,18 +877,21 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 		result.ownership_fn_literal_param_types[key] = values.clone()
 	}
 	result.drop_requirements = ownership_clone_drop_requirements(src.drop_requirements)
-	result.drop_at_fn_exit = ownership_clone_drop_lists(src.drop_at_fn_exit)
-	result.drop_at_returns = ownership_clone_drop_lists(src.drop_at_returns)
-	result.drop_at_return_nodes = ownership_clone_drop_lists(src.drop_at_return_nodes)
-	result.drop_at_propagations = ownership_clone_drop_lists(src.drop_at_propagations)
-	result.drop_at_loop_controls = ownership_clone_drop_lists(src.drop_at_loop_controls)
-	result.drop_at_loop_iterations = ownership_clone_drop_lists(src.drop_at_loop_iterations)
-	result.drop_at_scope_exit = ownership_clone_drop_lists(src.drop_at_scope_exit)
-	result.drop_return_counts = src.drop_return_counts.clone()
-	result.drop_propagation_counts = src.drop_propagation_counts.clone()
-	result.drop_loop_control_counts = src.drop_loop_control_counts.clone()
-	result.drop_loop_iteration_counts = src.drop_loop_iteration_counts.clone()
-	result.drop_scope_counts = src.drop_scope_counts.clone()
+	// The drop records accumulate over a whole check batch; most observations only
+	// read them. Share them until the observation records a drop (own_drop_records).
+	result.drop_at_fn_exit = src.drop_at_fn_exit
+	result.drop_at_returns = src.drop_at_returns
+	result.drop_at_return_nodes = src.drop_at_return_nodes
+	result.drop_at_propagations = src.drop_at_propagations
+	result.drop_at_loop_controls = src.drop_at_loop_controls
+	result.drop_at_loop_iterations = src.drop_at_loop_iterations
+	result.drop_at_scope_exit = src.drop_at_scope_exit
+	result.drop_return_counts = src.drop_return_counts
+	result.drop_propagation_counts = src.drop_propagation_counts
+	result.drop_loop_control_counts = src.drop_loop_control_counts
+	result.drop_loop_iteration_counts = src.drop_loop_iteration_counts
+	result.drop_scope_counts = src.drop_scope_counts
+	result.drop_records_shared = true
 	result.drop_type_names = src.drop_type_names.clone()
 	result.array_lengths = src.array_lengths.clone()
 	result.ownership_fn_value_vars = src.ownership_fn_value_vars.clone()
@@ -712,6 +935,14 @@ fn ownership_merge_bool_map(mut dst map[string]bool, src map[string]bool) {
 	}
 }
 
+fn ownership_merge_bool_keys(mut dst map[string]bool, keys []string) {
+	for key in keys {
+		if !dst[key] {
+			dst[key] = true
+		}
+	}
+}
+
 fn ownership_merge_string_map(mut dst map[string]string, src map[string]string) {
 	for key, value in src {
 		if key !in dst {
@@ -722,12 +953,31 @@ fn ownership_merge_string_map(mut dst map[string]string, src map[string]string) 
 
 fn ownership_merge_int_lists(mut dst map[string][]int, src map[string][]int) {
 	for key, values in src {
-		mut merged := dst[key] or { []int{} }
-		for value in values {
-			if value !in merged {
-				merged << value
-			}
+		ownership_merge_int_list(mut dst, key, values)
+	}
+}
+
+// ownership_merge_int_lists_keys is ownership_merge_int_lists for the `keys` of `src`.
+fn ownership_merge_int_lists_keys(mut dst map[string][]int, src map[string][]int, keys []string) {
+	for key in keys {
+		ownership_merge_int_list(mut dst, key, src[key] or { continue })
+	}
+}
+
+fn ownership_merge_int_list(mut dst map[string][]int, key string, values []int) {
+	mut present := true
+	mut merged := dst[key] or {
+		present = false
+		[]int{}
+	}
+	before := merged.len
+	for value in values {
+		if value !in merged {
+			merged << value
 		}
+	}
+	// A list that gains nothing is left as it is.
+	if !present || merged.len != before {
 		dst[key] = merged
 	}
 }
@@ -743,14 +993,24 @@ fn ownership_return_param_slot_in(values []OwnershipReturnParamSlot, needle Owne
 
 fn ownership_merge_return_param_slots(mut dst map[string][]OwnershipReturnParamSlot, src map[string][]OwnershipReturnParamSlot) {
 	for key, values in src {
-		mut merged := dst[key] or { []OwnershipReturnParamSlot{} }
-		for value in values {
-			if !ownership_return_param_slot_in(merged, value) {
-				merged << value
-			}
-		}
-		dst[key] = merged
+		ownership_merge_return_param_slot_list(mut dst, key, values)
 	}
+}
+
+fn ownership_merge_return_param_slots_keys(mut dst map[string][]OwnershipReturnParamSlot, src map[string][]OwnershipReturnParamSlot, keys []string) {
+	for key in keys {
+		ownership_merge_return_param_slot_list(mut dst, key, src[key] or { continue })
+	}
+}
+
+fn ownership_merge_return_param_slot_list(mut dst map[string][]OwnershipReturnParamSlot, key string, values []OwnershipReturnParamSlot) {
+	mut merged := dst[key] or { []OwnershipReturnParamSlot{} }
+	for value in values {
+		if !ownership_return_param_slot_in(merged, value) {
+			merged << value
+		}
+	}
+	dst[key] = merged
 }
 
 fn ownership_return_desc_in(values []OwnershipReturnDescendant, needle OwnershipReturnDescendant) bool {
@@ -764,18 +1024,28 @@ fn ownership_return_desc_in(values []OwnershipReturnDescendant, needle Ownership
 
 fn ownership_merge_return_descs(mut dst map[string][]OwnershipReturnDescendant, src map[string][]OwnershipReturnDescendant) {
 	for key, values in src {
-		mut merged := dst[key] or { []OwnershipReturnDescendant{} }
-		for value in values {
-			if !ownership_return_desc_in(merged, value) {
-				merged << OwnershipReturnDescendant{
-					...value
-					suffix:    value.suffix.clone()
-					type_name: value.type_name
-				}
+		ownership_merge_return_desc_list(mut dst, key, values)
+	}
+}
+
+fn ownership_merge_return_descs_keys(mut dst map[string][]OwnershipReturnDescendant, src map[string][]OwnershipReturnDescendant, keys []string) {
+	for key in keys {
+		ownership_merge_return_desc_list(mut dst, key, src[key] or { continue })
+	}
+}
+
+fn ownership_merge_return_desc_list(mut dst map[string][]OwnershipReturnDescendant, key string, values []OwnershipReturnDescendant) {
+	mut merged := dst[key] or { []OwnershipReturnDescendant{} }
+	for value in values {
+		if !ownership_return_desc_in(merged, value) {
+			merged << OwnershipReturnDescendant{
+				...value
+				suffix:    value.suffix.clone()
+				type_name: value.type_name
 			}
 		}
-		dst[key] = merged
 	}
+	dst[key] = merged
 }
 
 fn ownership_return_param_desc_in(values []OwnershipReturnParamDescendant, needle OwnershipReturnParamDescendant) bool {
@@ -805,19 +1075,29 @@ fn ownership_storage_suffix_contains(parent string, child string) bool {
 
 fn ownership_merge_return_param_descs(mut dst map[string][]OwnershipReturnParamDescendant, src map[string][]OwnershipReturnParamDescendant) {
 	for key, values in src {
-		mut merged := dst[key] or { []OwnershipReturnParamDescendant{} }
-		for value in values {
-			if !ownership_return_param_desc_in(merged, value) {
-				merged << OwnershipReturnParamDescendant{
-					...value
-					source_suffix: value.source_suffix.clone()
-					target_suffix: value.target_suffix.clone()
-					via:           value.via.map(it.clone())
-				}
+		ownership_merge_return_param_desc_list(mut dst, key, values)
+	}
+}
+
+fn ownership_merge_return_param_descs_keys(mut dst map[string][]OwnershipReturnParamDescendant, src map[string][]OwnershipReturnParamDescendant, keys []string) {
+	for key in keys {
+		ownership_merge_return_param_desc_list(mut dst, key, src[key] or { continue })
+	}
+}
+
+fn ownership_merge_return_param_desc_list(mut dst map[string][]OwnershipReturnParamDescendant, key string, values []OwnershipReturnParamDescendant) {
+	mut merged := dst[key] or { []OwnershipReturnParamDescendant{} }
+	for value in values {
+		if !ownership_return_param_desc_in(merged, value) {
+			merged << OwnershipReturnParamDescendant{
+				...value
+				source_suffix: value.source_suffix.clone()
+				target_suffix: value.target_suffix.clone()
+				via:           value.via.map(it.clone())
 			}
 		}
-		dst[key] = merged
 	}
+	dst[key] = merged
 }
 
 fn ownership_param_desc_in(values []OwnershipParamDescendant, needle OwnershipParamDescendant) bool {
@@ -832,19 +1112,33 @@ fn ownership_param_desc_in(values []OwnershipParamDescendant, needle OwnershipPa
 fn ownership_merge_param_descs(mut dst map[string][]OwnershipParamDescendant, src map[string][]OwnershipParamDescendant) int {
 	mut added := 0
 	for key, values in src {
-		mut merged := dst[key] or { []OwnershipParamDescendant{} }
-		for value in values {
-			if !ownership_param_desc_in(merged, value) {
-				merged << OwnershipParamDescendant{
-					...value
-					suffix:    value.suffix.clone()
-					type_name: value.type_name
-				}
-				added++
-			}
-		}
-		dst[key] = merged
+		added += ownership_merge_param_desc_list(mut dst, key, values)
 	}
+	return added
+}
+
+fn ownership_merge_param_descs_keys(mut dst map[string][]OwnershipParamDescendant, src map[string][]OwnershipParamDescendant, keys []string) int {
+	mut added := 0
+	for key in keys {
+		added += ownership_merge_param_desc_list(mut dst, key, src[key] or { continue })
+	}
+	return added
+}
+
+fn ownership_merge_param_desc_list(mut dst map[string][]OwnershipParamDescendant, key string, values []OwnershipParamDescendant) int {
+	mut added := 0
+	mut merged := dst[key] or { []OwnershipParamDescendant{} }
+	for value in values {
+		if !ownership_param_desc_in(merged, value) {
+			merged << OwnershipParamDescendant{
+				...value
+				suffix:    value.suffix.clone()
+				type_name: value.type_name
+			}
+			added++
+		}
+	}
+	dst[key] = merged
 	return added
 }
 
@@ -866,13 +1160,23 @@ fn ownership_merge_type_lists(mut dst map[string][]Type, src map[string][]Type) 
 
 fn ownership_merge_fn_value_returns(mut dst map[string]string, src map[string]string) {
 	for key, value in src {
-		if existing := dst[key] {
-			if existing.len > 0 && value.len > 0 && existing != value {
-				dst[key] = ''
-			}
-		} else {
-			dst[key] = value.clone()
+		ownership_merge_fn_value_return(mut dst, key, value)
+	}
+}
+
+fn ownership_merge_fn_value_returns_keys(mut dst map[string]string, src map[string]string, keys []string) {
+	for key in keys {
+		ownership_merge_fn_value_return(mut dst, key, src[key] or { continue })
+	}
+}
+
+fn ownership_merge_fn_value_return(mut dst map[string]string, key string, value string) {
+	if existing := dst[key] {
+		if existing.len > 0 && value.len > 0 && existing != value {
+			dst[key] = ''
 		}
+	} else {
+		dst[key] = value.clone()
 	}
 }
 
@@ -911,17 +1215,129 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	}
 	mut dst := tc.ownership
 	dst.own_summaries()
+	dst.own_drop_records()
 	src := w.ownership
-	ownership_merge_bool_map(mut dst.ownership_fns, src.ownership_fns)
-	ownership_merge_bool_map(mut dst.fresh_array_returns, src.fresh_array_returns)
-	ownership_merge_bool_map(mut dst.ownership_fn_params, src.ownership_fn_params)
-	ownership_merge_int_lists(mut dst.ownership_fn_returns_param, src.ownership_fn_returns_param)
-	ownership_merge_int_lists(mut dst.ownership_fn_array_headers, src.ownership_fn_array_headers)
-	ownership_merge_return_param_slots(mut dst.ownership_fn_return_params, src.ownership_fn_return_params)
-	ownership_merge_int_lists(mut dst.ownership_fn_return_slots, src.ownership_fn_return_slots)
-	ownership_merge_return_descs(mut dst.ownership_fn_return_descs, src.ownership_fn_return_descs)
-	ownership_merge_return_param_descs(mut dst.ownership_fn_return_param_descs, src.ownership_fn_return_param_descs)
-	ownership_merge_fn_value_returns(mut dst.ownership_fn_return_fn_values, src.ownership_fn_return_fn_values)
+	// A summary map that a fork never wrote is still this checker's own map:
+	// merging it into itself changes nothing.
+	own := ~src.shared_summaries
+	// A copy that logged its keys differs from this checker's map in those keys
+	// alone: the keys of the map it copied are set here as well.
+	if own & ownership_summary_fns != 0 {
+		if src.fns_logged {
+			ownership_merge_bool_keys(mut dst.ownership_fns, src.fns_added)
+		} else {
+			ownership_merge_bool_map(mut dst.ownership_fns, src.ownership_fns)
+		}
+	}
+	if own & ownership_summary_fresh_array_returns != 0 {
+		ownership_merge_bool_map(mut dst.fresh_array_returns, src.fresh_array_returns)
+	}
+	if own & ownership_summary_fn_params != 0 {
+		if src.fn_params_logged {
+			ownership_merge_bool_keys(mut dst.ownership_fn_params, src.fn_params_added)
+		} else {
+			ownership_merge_bool_map(mut dst.ownership_fn_params, src.ownership_fn_params)
+		}
+	}
+	// A logged copy of a list map differs from the map it copied in the keys it
+	// logged alone, and lists only grow: merge those keys, in the order written.
+	logged := src.list_keys_logged
+	if own & ownership_summary_fn_returns_param != 0 {
+		if logged & ownership_summary_fn_returns_param != 0 {
+			ownership_merge_int_lists_keys(mut dst.ownership_fn_returns_param, src.ownership_fn_returns_param,
+				src.summary_list_keys(ownership_summary_fn_returns_param))
+		} else {
+			ownership_merge_int_lists(mut dst.ownership_fn_returns_param, src.ownership_fn_returns_param)
+		}
+	}
+	if own & ownership_summary_fn_array_headers != 0 {
+		if logged & ownership_summary_fn_array_headers != 0 {
+			ownership_merge_int_lists_keys(mut dst.ownership_fn_array_headers, src.ownership_fn_array_headers,
+				src.summary_list_keys(ownership_summary_fn_array_headers))
+		} else {
+			ownership_merge_int_lists(mut dst.ownership_fn_array_headers, src.ownership_fn_array_headers)
+		}
+	}
+	if own & ownership_summary_fn_return_params != 0 {
+		if logged & ownership_summary_fn_return_params != 0 {
+			ownership_merge_return_param_slots_keys(mut dst.ownership_fn_return_params, src.ownership_fn_return_params,
+				src.summary_list_keys(ownership_summary_fn_return_params))
+		} else {
+			ownership_merge_return_param_slots(mut dst.ownership_fn_return_params, src.ownership_fn_return_params)
+		}
+	}
+	if own & ownership_summary_fn_return_slots != 0 {
+		if logged & ownership_summary_fn_return_slots != 0 {
+			ownership_merge_int_lists_keys(mut dst.ownership_fn_return_slots, src.ownership_fn_return_slots,
+				src.summary_list_keys(ownership_summary_fn_return_slots))
+		} else {
+			ownership_merge_int_lists(mut dst.ownership_fn_return_slots, src.ownership_fn_return_slots)
+		}
+	}
+	if own & ownership_summary_fn_return_descs != 0 {
+		if logged & ownership_summary_fn_return_descs != 0 {
+			ownership_merge_return_descs_keys(mut dst.ownership_fn_return_descs, src.ownership_fn_return_descs,
+				src.summary_list_keys(ownership_summary_fn_return_descs))
+		} else {
+			ownership_merge_return_descs(mut dst.ownership_fn_return_descs, src.ownership_fn_return_descs)
+		}
+	}
+	if own & ownership_summary_fn_return_param_descs != 0 {
+		if logged & ownership_summary_fn_return_param_descs != 0 {
+			ownership_merge_return_param_descs_keys(mut dst.ownership_fn_return_param_descs,
+				src.ownership_fn_return_param_descs, src.summary_list_keys(ownership_summary_fn_return_param_descs))
+		} else {
+			ownership_merge_return_param_descs(mut dst.ownership_fn_return_param_descs, src.ownership_fn_return_param_descs)
+		}
+	}
+	if own & ownership_summary_fn_return_fn_values != 0 {
+		if logged & ownership_summary_fn_return_fn_values != 0 {
+			ownership_merge_fn_value_returns_keys(mut dst.ownership_fn_return_fn_values, src.ownership_fn_return_fn_values,
+				src.summary_list_keys(ownership_summary_fn_return_fn_values))
+		} else {
+			ownership_merge_fn_value_returns(mut dst.ownership_fn_return_fn_values, src.ownership_fn_return_fn_values)
+		}
+	}
+	if own & ownership_summary_fn_param_descs != 0 {
+		if logged & ownership_summary_fn_param_descs != 0 {
+			dst.ownership_fn_param_desc_count += ownership_merge_param_descs_keys(mut dst.ownership_fn_param_descs,
+				src.ownership_fn_param_descs, src.summary_list_keys(ownership_summary_fn_param_descs))
+		} else {
+			dst.ownership_fn_param_desc_count += ownership_merge_param_descs(mut dst.ownership_fn_param_descs, src.ownership_fn_param_descs)
+		}
+	}
+	if own & ownership_summary_owned_structs != 0 {
+		ownership_merge_source_type_set(mut dst.owned_structs, src.owned_structs)
+	}
+	if own & ownership_summary_copy_structs != 0 {
+		ownership_merge_source_type_set(mut dst.copy_structs, src.copy_structs)
+	}
+	if own & ownership_summary_drop_structs != 0 {
+		ownership_merge_source_type_set(mut dst.drop_structs, src.drop_structs)
+	}
+	if own & ownership_summary_sum_return_local_sources != 0 {
+		ownership_merge_drop_lists_by_name(mut dst.sum_return_local_sources, src.sum_return_local_sources)
+	}
+	if own & ownership_summary_sum_outer_store_local_sources != 0 {
+		ownership_merge_drop_lists_by_name(mut dst.sum_outer_store_local_sources, src.sum_outer_store_local_sources)
+	}
+	if own & ownership_summary_sum_local_heap_sources != 0 {
+		ownership_merge_drop_lists_by_name(mut dst.sum_local_heap_sources, src.sum_local_heap_sources)
+	}
+	if own & ownership_summary_sum_promoted_local_bindings != 0 {
+		ownership_merge_bool_map(mut dst.sum_promoted_local_bindings, src.sum_promoted_local_bindings)
+	}
+	if own & ownership_summary_sum_value_transfer_sources != 0 {
+		for expr, source in src.sum_value_transfer_sources {
+			dst.sum_value_transfer_sources[expr] = source
+		}
+	}
+	if own & ownership_summary_value_receiver_methods != 0 {
+		ownership_merge_bool_map(mut dst.value_receiver_methods, src.value_receiver_methods)
+	}
+	if own & ownership_summary_owned_globals != 0 {
+		ownership_merge_type_text_bindings(mut dst.owned_globals, src.owned_globals)
+	}
 	ownership_merge_type_map(mut dst.ownership_fn_literal_ret_types, src.ownership_fn_literal_ret_types)
 	ownership_merge_type_lists(mut dst.ownership_fn_literal_param_types, src.ownership_fn_literal_param_types)
 	for key, values in src.ownership_fn_param_mut {
@@ -929,20 +1345,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 			dst.ownership_fn_param_mut[key] = values.clone()
 		}
 	}
-	dst.ownership_fn_param_desc_count += ownership_merge_param_descs(mut dst.ownership_fn_param_descs, src.ownership_fn_param_descs)
-	ownership_merge_source_type_set(mut dst.owned_structs, src.owned_structs)
-	ownership_merge_source_type_set(mut dst.copy_structs, src.copy_structs)
-	ownership_merge_source_type_set(mut dst.drop_structs, src.drop_structs)
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_fn_exit, src.drop_at_fn_exit)
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_returns, src.drop_at_returns)
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_return_nodes, src.drop_at_return_nodes)
-	ownership_merge_drop_lists_by_name(mut dst.sum_return_local_sources, src.sum_return_local_sources)
-	ownership_merge_drop_lists_by_name(mut dst.sum_outer_store_local_sources, src.sum_outer_store_local_sources)
-	ownership_merge_drop_lists_by_name(mut dst.sum_local_heap_sources, src.sum_local_heap_sources)
-	ownership_merge_bool_map(mut dst.sum_promoted_local_bindings, src.sum_promoted_local_bindings)
-	for expr, source in src.sum_value_transfer_sources {
-		dst.sum_value_transfer_sources[expr] = source
-	}
 	for expr, moved in src.sum_move_reads {
 		if moved { dst.sum_move_reads[expr] = true }
 	}
@@ -951,8 +1356,6 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_loop_iterations, src.drop_at_loop_iterations)
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_scope_exit, src.drop_at_scope_exit)
 	ownership_merge_source_type_set(mut dst.drop_type_names, src.drop_type_names)
-	ownership_merge_bool_map(mut dst.value_receiver_methods, src.value_receiver_methods)
-	ownership_merge_type_text_bindings(mut dst.owned_globals, src.owned_globals)
 	for id, consumed in src.owned_sum_drop_reads {
 		if consumed {
 			dst.owned_sum_drop_reads[id] = true
@@ -1408,6 +1811,7 @@ fn (mut tc TypeChecker) ownership_pop_scope() {
 		entries := tc.ownership_live_drop_entries()
 		if entries.len > 0 {
 			mut st := tc.ownership_state()
+			st.own_drop_records()
 			st.drop_at_fn_exit['${frame.cur_fn}\x01${tc.ownership_drop_source_file()}'] = entries
 			tc.ownership_note_drop_types(frame.cur_fn, entries)
 		}
@@ -1501,6 +1905,7 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 		return
 	}
 	mut st := tc.ownership_state()
+	st.own_drop_records()
 	index := st.drop_scope_counts[frame.cur_fn] or { 0 }
 	st.drop_scope_counts[frame.cur_fn] = index + 1
 	mut entries := []OwnershipDropEntry{}
@@ -1593,8 +1998,9 @@ fn (tc &TypeChecker) ownership_owned_storage_contains_pointer_sum(typ Type, dept
 			name_id := typ.source_type_id()
 			if seen[name_id] { return false }
 			seen[name_id] = true
+			may_share := tc.struct_may_have_shared_fields(name_id)
 			for field in tc.struct_fields_for_type(name_id) {
-				if !tc.struct_field_is_shared(name_id, field.name)
+				if !(may_share && tc.struct_field_is_shared(name_id, field.name))
 					&& tc.ownership_owned_storage_contains_pointer_sum(field.typ, depth + 1, mut seen) {
 					return true
 				}
@@ -2284,6 +2690,7 @@ fn (mut tc TypeChecker) ownership_note_decl(name string) {
 		return
 	}
 	children := tc.ownership_child_snapshots(name)
+	st.own_scope_frame_names(scope_idx)
 	st.scope_frames[scope_idx].names[name] = OwnershipNameSnapshot{
 		had_owned:         name in st.owned_vars
 		owned_pos:         st.owned_vars[name] or { flat.NodeId(-1) }
@@ -2311,6 +2718,7 @@ fn (mut tc TypeChecker) ownership_refresh_scope_snapshot(name string) {
 	}
 	scope_idx := st.scope_frames.len - 1
 	snap := st.scope_frames[scope_idx].names[name] or { return }
+	st.own_scope_frame_names(scope_idx)
 	st.scope_frames[scope_idx].names[name] = OwnershipNameSnapshot{
 		had_owned:         name in st.owned_vars
 		owned_pos:         st.owned_vars[name] or { flat.NodeId(-1) }
@@ -2588,8 +2996,24 @@ fn (mut tc TypeChecker) ownership_after_collect() {
 	max_rounds := ownership_prescan_max_rounds(fn_items.len)
 	saved_resolve_memo := tc.body_resolve_memo
 	tc.body_resolve_memo = &BodyResolveMemo{}
+	// The prescans resolve every body before the check forks, which bring their
+	// own memos. Give the collecting checker the same private name and import
+	// memos for their duration; both revalidate against the file, module and
+	// table sizes on every lookup.
+	saved_qualify_cache := tc.qualify_name_cache
+	saved_import_cache := tc.import_info_cache
+	if check_memos_enabled() {
+		if isnil(saved_qualify_cache) {
+			tc.qualify_name_cache = &QualifyNameCache{}
+		}
+		if isnil(saved_import_cache) {
+			tc.import_info_cache = &ImportInfoCache{}
+		}
+	}
 	tc.ownership_prescan_fn_returns(fn_items, max_rounds)
 	tc.ownership_prescan_owned_call_params(fn_items, max_rounds)
+	tc.qualify_name_cache = saved_qualify_cache
+	tc.import_info_cache = saved_import_cache
 	tc.body_resolve_memo = saved_resolve_memo
 	tc.ownership_collect_globals_after_prescan()
 }
@@ -3276,7 +3700,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 			if !tc.autofree_mode && tc.ownership_type_is_owned(child_type) {
 				key := '${fn_name}__param_${param_names.len - 1}'
 				st.own_summaries()
-				st.ownership_fn_params[key] = true
+				st.mark_fn_param_key_owned(key)
 				owned_locals[child.value] = true
 			}
 		}
@@ -4546,6 +4970,7 @@ fn (mut tc TypeChecker) ownership_add_fn_return_param(fn_name string, param_idx 
 	if param_idx !in params {
 		params << param_idx
 		st.ownership_fn_returns_param[fn_name] = params
+		st.log_summary_list_key(ownership_summary_fn_returns_param, fn_name)
 	}
 }
 
@@ -4556,6 +4981,7 @@ fn (mut tc TypeChecker) ownership_add_fn_return_array_header(fn_name string, par
 	if param_idx !in params {
 		params << param_idx
 		st.ownership_fn_array_headers[fn_name] = params
+		st.log_summary_list_key(ownership_summary_fn_array_headers, fn_name)
 	}
 }
 
@@ -4580,28 +5006,32 @@ fn (mut tc TypeChecker) ownership_call_returns_detached_array_header(fn_name str
 
 fn (mut tc TypeChecker) ownership_add_fn_return_param_slot(fn_name string, param_idx int, slot_idx int) {
 	mut st := tc.ownership_state()
-	st.own_summaries()
-	mut slots := st.ownership_fn_return_params[fn_name] or { []OwnershipReturnParamSlot{} }
-	for slot in slots {
+	for slot in st.ownership_fn_return_params[fn_name] or { []OwnershipReturnParamSlot{} } {
 		if slot.param_idx == param_idx && slot.slot_idx == slot_idx {
 			return
 		}
 	}
+	st.own_summary_maps(ownership_summary_fn_return_params)
+	mut slots := st.ownership_fn_return_params[fn_name] or { []OwnershipReturnParamSlot{} }
 	slots << OwnershipReturnParamSlot{
 		param_idx: param_idx
 		slot_idx:  slot_idx
 	}
 	st.ownership_fn_return_params[fn_name] = slots
+	st.log_summary_list_key(ownership_summary_fn_return_params, fn_name)
 }
 
 fn (mut tc TypeChecker) ownership_add_fn_return_slot(fn_name string, slot_idx int) {
 	mut st := tc.ownership_state()
-	st.own_summaries()
-	mut slots := st.ownership_fn_return_slots[fn_name] or { []int{} }
-	if slot_idx !in slots {
-		slots << slot_idx
-		st.ownership_fn_return_slots[fn_name] = slots
+	existing := st.ownership_fn_return_slots[fn_name] or { []int{} }
+	if slot_idx in existing {
+		return
 	}
+	st.own_summary_maps(ownership_summary_fn_return_slots)
+	mut slots := st.ownership_fn_return_slots[fn_name] or { []int{} }
+	slots << slot_idx
+	st.ownership_fn_return_slots[fn_name] = slots
+	st.log_summary_list_key(ownership_summary_fn_return_slots, fn_name)
 }
 
 fn (mut tc TypeChecker) ownership_add_fn_return_descendant(fn_name string, slot_idx int, suffix string, type_name_id u32) {
@@ -4609,19 +5039,20 @@ fn (mut tc TypeChecker) ownership_add_fn_return_descendant(fn_name string, slot_
 		return
 	}
 	mut st := tc.ownership_state()
-	st.own_summaries()
-	mut descs := st.ownership_fn_return_descs[fn_name] or { []OwnershipReturnDescendant{} }
-	for desc in descs {
+	for desc in st.ownership_fn_return_descs[fn_name] or { []OwnershipReturnDescendant{} } {
 		if desc.slot_idx == slot_idx && desc.suffix == suffix {
 			return
 		}
 	}
+	st.own_summary_maps(ownership_summary_fn_return_descs)
+	mut descs := st.ownership_fn_return_descs[fn_name] or { []OwnershipReturnDescendant{} }
 	descs << OwnershipReturnDescendant{
 		slot_idx:  slot_idx
 		suffix:    suffix
 		type_name: if type_name_id != 0 { type_name_id } else { flat.source_type_string }
 	}
 	st.ownership_fn_return_descs[fn_name] = descs
+	st.log_summary_list_key(ownership_summary_fn_return_descs, fn_name)
 }
 
 fn (mut tc TypeChecker) ownership_add_fn_return_param_descendant(fn_name string, param_idx int, slot_idx int, source_suffix string, target_suffix string, source_is_prefix bool, via []string) {
@@ -4630,10 +5061,6 @@ fn (mut tc TypeChecker) ownership_add_fn_return_param_descendant(fn_name string,
 		return
 	}
 	mut st := tc.ownership_state()
-	st.own_summaries()
-	mut descs := st.ownership_fn_return_param_descs[fn_name] or {
-		[]OwnershipReturnParamDescendant{}
-	}
 	candidate := OwnershipReturnParamDescendant{
 		param_idx:        param_idx
 		slot_idx:         slot_idx
@@ -4642,13 +5069,20 @@ fn (mut tc TypeChecker) ownership_add_fn_return_param_descendant(fn_name string,
 		source_is_prefix: source_is_prefix
 		via:              via
 	}
-	for desc in descs {
+	for desc in st.ownership_fn_return_param_descs[fn_name] or {
+		[]OwnershipReturnParamDescendant{}
+	} {
 		if ownership_return_param_desc_subsumes(desc, candidate) {
 			return
 		}
 	}
+	st.own_summary_maps(ownership_summary_fn_return_param_descs)
+	mut descs := st.ownership_fn_return_param_descs[fn_name] or {
+		[]OwnershipReturnParamDescendant{}
+	}
 	descs << candidate
 	st.ownership_fn_return_param_descs[fn_name] = descs
+	st.log_summary_list_key(ownership_summary_fn_return_param_descs, fn_name)
 }
 
 fn (mut tc TypeChecker) ownership_add_fn_param_descendant(fn_name string, param_idx int, suffix string, type_name_id u32) {
@@ -4656,19 +5090,20 @@ fn (mut tc TypeChecker) ownership_add_fn_param_descendant(fn_name string, param_
 		return
 	}
 	mut st := tc.ownership_state()
-	st.own_summaries()
-	mut descs := st.ownership_fn_param_descs[fn_name] or { []OwnershipParamDescendant{} }
-	for desc in descs {
+	for desc in st.ownership_fn_param_descs[fn_name] or { []OwnershipParamDescendant{} } {
 		if desc.param_idx == param_idx && desc.suffix == suffix {
 			return
 		}
 	}
+	st.own_summary_maps(ownership_summary_fn_param_descs)
+	mut descs := st.ownership_fn_param_descs[fn_name] or { []OwnershipParamDescendant{} }
 	descs << OwnershipParamDescendant{
 		param_idx: param_idx
 		suffix:    suffix
 		type_name: if type_name_id != 0 { type_name_id } else { flat.source_type_string }
 	}
 	st.ownership_fn_param_descs[fn_name] = descs
+	st.log_summary_list_key(ownership_summary_fn_param_descs, fn_name)
 	st.ownership_fn_param_desc_count++
 	tc.ownership_note_fn_param_change(fn_name)
 }
@@ -4797,8 +5232,7 @@ fn (mut tc TypeChecker) ownership_mark_fn_param_owned(fn_name string, param_idx 
 	if key in st.ownership_fn_params {
 		return
 	}
-	st.own_summaries()
-	st.ownership_fn_params[key] = true
+	st.mark_fn_param_key_owned(key)
 	tc.ownership_note_fn_param_change(fn_name)
 }
 
@@ -6036,10 +6470,11 @@ fn (mut tc TypeChecker) ownership_begin_fn(node flat.Node) {
 		array_lengths:   st.array_lengths.clone()
 		fn_value_vars:   st.ownership_fn_value_vars.clone()
 		pointer_aliases: st.pointer_index_aliases.clone()
-		scope_frames:    ownership_clone_scope_frames(st.scope_frames)
+		scope_frames:    ownership_share_scope_frames(mut st.scope_frames)
 		path_active:     st.path_active
 	}
 	st.cur_fn = fn_name
+	st.own_drop_records()
 	st.drop_return_counts[fn_name] = 0
 	st.drop_propagation_counts[fn_name] = 0
 	st.drop_loop_control_counts[fn_name] = 0
@@ -6102,10 +6537,11 @@ fn (mut tc TypeChecker) ownership_begin_fn_literal(id flat.NodeId, node flat.Nod
 		array_lengths:   st.array_lengths.clone()
 		fn_value_vars:   st.ownership_fn_value_vars.clone()
 		pointer_aliases: st.pointer_index_aliases.clone()
-		scope_frames:    ownership_clone_scope_frames(st.scope_frames)
+		scope_frames:    ownership_share_scope_frames(mut st.scope_frames)
 		path_active:     st.path_active
 	}
 	st.cur_fn = fn_name
+	st.own_drop_records()
 	st.drop_return_counts[fn_name] = 0
 	st.drop_propagation_counts[fn_name] = 0
 	st.drop_loop_control_counts[fn_name] = 0
@@ -6255,7 +6691,7 @@ fn (mut tc TypeChecker) ownership_begin_lambda_expr(id flat.NodeId, node flat.No
 		array_lengths:   st.array_lengths.clone()
 		fn_value_vars:   st.ownership_fn_value_vars.clone()
 		pointer_aliases: st.pointer_index_aliases.clone()
-		scope_frames:    ownership_clone_scope_frames(st.scope_frames)
+		scope_frames:    ownership_share_scope_frames(mut st.scope_frames)
 		path_active:     st.path_active
 	}
 	st.cur_fn = fn_name
@@ -6568,6 +7004,7 @@ fn (mut tc TypeChecker) ownership_end_fn() {
 	if st.cur_fn.len > 0 {
 		entries := tc.ownership_live_drop_entries()
 		if entries.len > 0 {
+			st.own_drop_records()
 			existing := st.drop_at_fn_exit['${st.cur_fn}\x01${tc.ownership_drop_source_file()}'] or { []OwnershipDropEntry{} }
 			merged := ownership_merge_drop_entries(existing, entries)
 			st.drop_at_fn_exit['${st.cur_fn}\x01${tc.ownership_drop_source_file()}'] = merged
@@ -6583,12 +7020,12 @@ fn (mut tc TypeChecker) ownership_end_fn() {
 	st.array_lengths = frame.array_lengths.clone()
 	st.ownership_fn_value_vars = frame.fn_value_vars.clone()
 	st.pointer_index_aliases = frame.pointer_aliases.clone()
-	st.scope_frames = ownership_clone_scope_frames(frame.scope_frames)
+	st.scope_frames = ownership_alias_scope_frames(frame.scope_frames)
 	st.path_active = frame.path_active
 }
 
 fn (mut tc TypeChecker) ownership_snapshot_frame() OwnershipFrame {
-	st := tc.ownership_state()
+	mut st := tc.ownership_state()
 	return OwnershipFrame{
 		cur_fn:          st.cur_fn
 		owned_vars:      st.owned_vars.clone()
@@ -6598,7 +7035,7 @@ fn (mut tc TypeChecker) ownership_snapshot_frame() OwnershipFrame {
 		array_lengths:   st.array_lengths.clone()
 		fn_value_vars:   st.ownership_fn_value_vars.clone()
 		pointer_aliases: st.pointer_index_aliases.clone()
-		scope_frames:    ownership_clone_scope_frames(st.scope_frames)
+		scope_frames:    ownership_share_scope_frames(mut st.scope_frames)
 		path_active:     st.path_active
 	}
 }
@@ -6613,7 +7050,7 @@ fn (mut tc TypeChecker) ownership_restore_frame(frame OwnershipFrame) {
 	st.array_lengths = frame.array_lengths.clone()
 	st.ownership_fn_value_vars = frame.fn_value_vars.clone()
 	st.pointer_index_aliases = frame.pointer_aliases.clone()
-	st.scope_frames = ownership_clone_scope_frames(frame.scope_frames)
+	st.scope_frames = ownership_alias_scope_frames(frame.scope_frames)
 	st.path_active = frame.path_active
 }
 
@@ -6893,6 +7330,7 @@ fn (mut tc TypeChecker) ownership_record_current_loop_iteration_drops(end_body_l
 	}
 	entries := tc.ownership_drop_entries_since_frame(base, snapshot)
 	mut st := tc.ownership_state()
+	st.own_drop_records()
 	index := st.drop_loop_iteration_counts[st.cur_fn] or { 0 }
 	st.drop_loop_iteration_counts[st.cur_fn] = index + 1
 	st.drop_at_loop_iterations['${st.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${index}'] = entries
@@ -6916,6 +7354,7 @@ fn (mut tc TypeChecker) ownership_record_labelled_loop_break_drops(base Ownershi
 
 fn (mut tc TypeChecker) ownership_record_loop_control_entries(entries []OwnershipDropEntry) {
 	mut st := tc.ownership_state()
+	st.own_drop_records()
 	index := st.drop_loop_control_counts[st.cur_fn] or { 0 }
 	st.drop_loop_control_counts[st.cur_fn] = index + 1
 	st.drop_at_loop_controls['${st.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${index}'] = entries
@@ -7020,7 +7459,7 @@ fn ownership_frame_without_loop_locals(base OwnershipFrame, snapshot OwnershipFr
 		array_lengths:   array_lengths
 		fn_value_vars:   fn_value_vars
 		pointer_aliases: pointer_aliases
-		scope_frames:    ownership_clone_scope_frames(base.scope_frames)
+		scope_frames:    ownership_alias_scope_frames(base.scope_frames)
 		path_active:     snapshot.path_active
 	}
 }
@@ -8632,9 +9071,11 @@ fn (mut tc TypeChecker) ownership_note_fn_return_fn_value(fn_name string, value_
 			return
 		}
 		st.ownership_fn_return_fn_values[fn_name] = ''
+		st.log_summary_list_key(ownership_summary_fn_return_fn_values, fn_name)
 		return
 	}
 	st.ownership_fn_return_fn_values[fn_name] = value_name
+	st.log_summary_list_key(ownership_summary_fn_return_fn_values, fn_name)
 }
 
 fn (mut tc TypeChecker) ownership_fn_return_fn_value_from_call(id flat.NodeId) ?string {
@@ -10123,8 +10564,7 @@ fn (mut tc TypeChecker) ownership_mark_call_param_owned(fn_name string, param_id
 		return
 	}
 	mut st := tc.ownership_state()
-	st.own_summaries()
-	st.ownership_fn_params['${fn_name}__param_${param_idx}'] = true
+	st.mark_fn_param_key_owned('${fn_name}__param_${param_idx}')
 }
 
 fn (mut tc TypeChecker) ownership_clear_temp_storage(name string) {
@@ -10678,8 +11118,7 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 						if recv_name in st.owned_vars {
 							descendants := tc.ownership_owned_descendant_names(recv_name)
 							if tc.ownership_move_var_result(recv_name, call_name, id, true, call_name, true) {
-								st.own_summaries()
-								st.ownership_fn_params['${call_name}__param_0'] = true
+								st.mark_fn_param_key_owned('${call_name}__param_0')
 								for source_name in descendants {
 									suffix := source_name[recv_name.len..]
 									tc.ownership_add_fn_param_descendant(call_name, 0, suffix, tc.ownership_type_name_for_var(source_name))
@@ -10815,9 +11254,7 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 				if variadic_elem_idx >= 0 {
 					tc.ownership_add_fn_param_descendant(call_name, target_param_idx, target_suffix, type_name)
 				} else {
-					key := '${call_name}__param_${param_idx}'
-					st.own_summaries()
-					st.ownership_fn_params[key] = true
+					st.mark_fn_param_key_owned('${call_name}__param_${param_idx}')
 				}
 				for source_name in descendants {
 					suffix := source_name[arg_name.len..]
@@ -10839,9 +11276,7 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 				if variadic_elem_idx >= 0 {
 					tc.ownership_add_fn_param_descendant(call_name, target_param_idx, target_suffix, moved_types[0])
 				} else {
-					key := '${call_name}__param_${param_idx}'
-					st.own_summaries()
-					st.ownership_fn_params[key] = true
+					st.mark_fn_param_key_owned('${call_name}__param_${param_idx}')
 				}
 			}
 		}
@@ -11335,6 +11770,7 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		}
 	}
 	entries := tc.ownership_live_drop_entries()
+	st.own_drop_records()
 	return_index := st.drop_return_counts[st.cur_fn] or { 0 }
 	st.drop_return_counts[st.cur_fn] = return_index + 1
 	// Record every return, empty or not: presence is what lets cgen tell "no drops here"
@@ -11357,6 +11793,7 @@ fn (mut tc TypeChecker) ownership_record_propagation_drops() {
 		return
 	}
 	entries := tc.ownership_live_drop_entries()
+	st.own_drop_records()
 	index := st.drop_propagation_counts[st.cur_fn] or { 0 }
 	st.drop_propagation_counts[st.cur_fn] = index + 1
 	if entries.len > 0 {

@@ -19,6 +19,9 @@ fn (mut _ Transformer) prepare_parallel_monomorph_scan(_ int, _ int) bool {
 	return false
 }
 
+// free_mono_batch_scratch has no arena to release: this build runs no scoped specialization batches.
+fn (mut _ Transformer) free_mono_batch_scratch() {}
+
 fn (mut _ Transformer) run_serial_scoped_monomorphize_specs(_ []PendingGenericFnSpec, mut _ GenericFnSpecBoolMap, mut _ []string) bool {
 	return false
 }

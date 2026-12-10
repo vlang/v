@@ -1246,8 +1246,12 @@ fn (mut g FlatGen) precompute_ownership_recursive_drop_helpers() {
 	// in ownership-only mode where the checker records no automatic cleanup sites.
 	// A dense flag per node: the walk visits every node of every function body.
 	mut visited := []bool{len: g.a.nodes.len}
+	// The names one dropped type contributes never change, so each type is
+	// expanded once however many synthetic drops it has.
+	mut expanded_types := map[u32]bool{}
 	for id in g.fn_decl_nodes_by_name.values() {
-		g.ownership_collect_synthetic_drop_types(id, mut drop_struct_names, mut visited)
+		g.ownership_collect_synthetic_drop_types(id, mut drop_struct_names, mut visited, mut
+			expanded_types)
 	}
 	mut struct_names := drop_struct_names.keys()
 	struct_names.sort_with_compare(compare_ownership_source_type_ids)
@@ -1273,22 +1277,44 @@ fn (mut g FlatGen) precompute_ownership_recursive_drop_helpers() {
 	}
 }
 
-fn (g &FlatGen) ownership_collect_synthetic_drop_types(id flat.NodeId, mut names map[u32]bool, mut visited []bool) {
-	if !g.valid_node_id(id) || int(id) >= visited.len || visited[int(id)] { return }
-	visited[int(id)] = true
-	node := g.a.node(id)
-	if node.kind == .call && node.children_count == 2 && !node.pos.is_valid() {
-		callee := g.a.child_node(node, 0)
-		if callee.kind == .ident && ownership_synthetic_drop_name(callee.value) {
-			arg := g.a.child_node(node, 1)
-			if arg.typ != 0 {
-				mut seen := map[u32]bool{}
-				g.ownership_collect_drop_struct_names(g.tc.parse_canonical_type_cached(arg.typ), 0, mut names, mut seen)
+// ownership_collect_synthetic_drop_types walks the subtree of `root` in
+// preorder, as a recursive walk would, with an explicit stack: the walk visits
+// every node of every function body.
+@[direct_array_access]
+fn (g &FlatGen) ownership_collect_synthetic_drop_types(root flat.NodeId, mut names map[u32]bool, mut visited []bool, mut expanded_types map[u32]bool) {
+	if isnil(g.a) {
+		return
+	}
+	mut stack := [root]
+	for stack.len > 0 {
+		id := stack[stack.len - 1]
+		unsafe { stack.len-- }
+		idx := int(id)
+		if idx < 0 || idx >= g.a.nodes.len || idx >= visited.len || visited[idx] {
+			continue
+		}
+		visited[idx] = true
+		node := unsafe { &g.a.nodes[idx] }
+		if node.kind == .call && node.children_count == 2 && !node.pos.is_valid() {
+			callee := g.a.child_node(node, 0)
+			if callee.kind == .ident && ownership_synthetic_drop_name(callee.value) {
+				arg := g.a.child_node(node, 1)
+				if arg.typ != 0 && !expanded_types[arg.typ] {
+					expanded_types[arg.typ] = true
+					mut seen := map[u32]bool{}
+					g.ownership_collect_drop_struct_names(g.tc.parse_canonical_type_cached(arg.typ), 0, mut names, mut seen)
+				}
 			}
 		}
-	}
-	for i in 0 .. node.children_count {
-		g.ownership_collect_synthetic_drop_types(g.a.child(node, i), mut names, mut visited)
+		// Children in reverse, so the first child is visited next; a child slot
+		// past the children array is the empty node, which is not visited.
+		start := int(node.children_start)
+		for i := int(node.children_count) - 1; i >= 0; i-- {
+			child_index := start + i
+			if u64(child_index) < u64(g.a.children.len) {
+				stack << g.a.children[child_index]
+			}
+		}
 	}
 }
 

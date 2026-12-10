@@ -12217,10 +12217,12 @@ fn (g &FlatGen) name_uses_specialized_generic_abi(name string) bool {
 			return true
 		}
 	}
-	if _ := g.generic_receiver_method_call_info(name) {
+	// The registry lookup is cheap and answers for almost every specialized
+	// method declaration; resolving the receiver method only decides the rest.
+	if name in g.tc.specialized_generic_fns {
 		return true
 	}
-	if name in g.tc.specialized_generic_fns {
+	if _ := g.generic_receiver_method_call_info(name) {
 		return true
 	}
 	return false
@@ -14796,10 +14798,47 @@ fn codegen_variadic_elem_param_text(param_type u32) u32 {
 	return clean
 }
 
+// plain_concrete_fn_name_shadows_generic reports whether a concrete function of
+// the current module, or a known concrete signature, takes the plain `name`
+// before a generic function of that name. The answer depends on the name, the
+// module and the signature tables only: the body memo keeps it per module and
+// file while the signature table keeps its size.
+@[direct_array_access]
 fn (g &FlatGen) plain_concrete_fn_name_shadows_generic(name string) bool {
 	if name.len == 0 || name.contains('.') {
 		return false
 	}
+	mut memo := g.body_context_type_memo()
+	if isnil(memo) || memo.generic_shadows.len == 0 {
+		return g.plain_concrete_fn_name_shadows_generic_uncached(name)
+	}
+	slot := body_name_slot(name, body_generic_shadow_slots)
+	entry := unsafe { &memo.generic_shadows[slot] }
+	if entry.generation == memo.name_generation && entry.signatures == g.tc.fn_ret_types.len
+		&& entry.name == name {
+		return entry.shadows
+	}
+	shadows := g.plain_concrete_fn_name_shadows_generic_uncached(name)
+	memo.generic_shadows[slot] = BodyGenericShadowQuery{
+		name:       name
+		generation: memo.name_generation
+		signatures: g.tc.fn_ret_types.len
+		shadows:    shadows
+	}
+	return shadows
+}
+
+// body_name_slot hashes a name into a body memo table of `slots` (a power of two) entries.
+@[direct_array_access; inline]
+fn body_name_slot(name string, slots int) int {
+	mut h := u32(2166136261)
+	for i in 0 .. name.len {
+		h = (h ^ u32(name[i])) * 16777619
+	}
+	return int(h & u32(slots - 1))
+}
+
+fn (g &FlatGen) plain_concrete_fn_name_shadows_generic_uncached(name string) bool {
 	if g.non_generic_fn_decl_exists_in_module(name, g.tc.cur_module) {
 		return true
 	}

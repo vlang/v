@@ -1370,72 +1370,158 @@ fn (mut t Transformer) comptime_node_raw_attributes(node_id int) []string {
 	return t.comptime_node_raw_attribute_data(node_id).attrs
 }
 
-// Reflection indexes store node ids, so AST growth cannot invalidate their entries.
-// Each worker owns its indexes and metadata; scoped workers must not retain another
-// worker's scratch allocations. Generic signatures are finalized before body
-// reflection, and source attribute directives are immutable during lowering.
-fn (mut t Transformer) ensure_comptime_method_index() {
-	if t.comptime_method_index_nodes > t.a.nodes.len {
-		t.comptime_method_decls.clear()
-		t.comptime_raw_attribute_nodes.clear()
-		t.comptime_method_metas_cache.clear()
-		t.comptime_method_index_nodes = 0
-		t.comptime_method_index_module = ''
-		t.comptime_method_index_file = ''
-		t.comptime_attribute_schema_state = unsafe { nil }
-	}
+// ComptimeMethodIndex lists the methods and the attribute directives of the
+// nodes below `nodes`, in node order (see scan_comptime_method_index).
+struct ComptimeMethodIndex {
+mut:
+	decls     map[u32][]ComptimeMethodDecl
+	raw_nodes map[int]int
+	// schema_decls are the `@[attribute]` declarations found, for an index
+	// that is not a transformer's own (see comptime_attribute_schema_state).
+	schema_decls []ComptimeAttributeSchemaDecl
+	nodes        int
+	module_name  string
+	file_name    string
+	// incomplete is set when a scanned node refers past the scanned tree. A
+	// longer tree with the same nodes, as a batch's view is, indexes it differently.
+	incomplete bool
+}
+
+// scan_comptime_method_index adds the nodes of `a` that `index` has not seen to
+// it, and reports whether one was a method or an attribute directive. The
+// `@[attribute]` declarations among them are appended to `schemas`.
+fn scan_comptime_method_index(a &flat.FlatAst, mut index ComptimeMethodIndex, mut schemas []ComptimeAttributeSchemaDecl) bool {
 	mut changed := false
-	for node_id in t.comptime_method_index_nodes .. t.a.nodes.len {
+	for node_id in index.nodes .. a.nodes.len {
 		// Index construction only reads the AST and cannot invalidate this borrow.
-		node := unsafe { &t.a.nodes[node_id] }
+		node := unsafe { &a.nodes[node_id] }
 		if node.kind == .file {
-			t.comptime_method_index_module = ''
-			t.comptime_method_index_file = node.value
+			index.module_name = ''
+			index.file_name = node.value
 		} else if node.kind == .module_decl {
-			t.comptime_method_index_module = node.value
+			index.module_name = node.value
 		} else if node.kind == .directive && node.value.starts_with('@attributes:') {
 			target := node.value['@attributes:'.len..].int()
-			if node.value == '@attributes:${target}' && target !in t.comptime_raw_attribute_nodes {
-				t.comptime_raw_attribute_nodes[target] = node_id
+			if node.value == '@attributes:${target}' && target !in index.raw_nodes {
+				index.raw_nodes[target] = node_id
 				changed = true
-				if target >= 0 && target < t.a.nodes.len && t.a.nodes[target].kind == .struct_decl {
+				if target >= a.nodes.len {
+					index.incomplete = true
+				}
+				if target >= 0 && target < a.nodes.len && a.nodes[target].kind == .struct_decl {
 					for attr in node.generic_params() {
 						if !comptime_attribute_piece_named(attr, 'attribute') {
 							continue
 						}
-						if isnil(t.comptime_attribute_schema_state) {
-							t.comptime_attribute_schema_state = &ComptimeAttributeSchemaState{}
-						}
-						t.comptime_attribute_schema_state.decls << ComptimeAttributeSchemaDecl{
+						schemas << ComptimeAttributeSchemaDecl{
 							node_id:     target
-							module_name: t.comptime_method_index_module
+							module_name: index.module_name
 						}
 						break
 					}
 				}
 			}
 		} else if node.kind == .fn_decl && node.value.contains('.') && node.children_count > 0 {
-			first := t.a.child_node(node, 0)
+			if int(node.children_start) >= a.children.len
+				|| int(a.child(node, 0)) >= a.nodes.len {
+				index.incomplete = true
+			}
+			first := a.child_node(node, 0)
 			if first.kind == .param && first.op == .dot && first.value.len > 0 {
-				receiver := comptime_method_receiver_name(first.typ, t.comptime_method_index_module)
-				t.comptime_method_decls[receiver] << ComptimeMethodDecl{
+				receiver := comptime_method_receiver_name(first.typ, index.module_name)
+				index.decls[receiver] << ComptimeMethodDecl{
 					id:          node_id
-					module_name: t.comptime_method_index_module
-					file_name:   t.comptime_method_index_file
+					module_name: index.module_name
+					file_name:   index.file_name
 				}
 				changed = true
 			}
 		}
 	}
-	t.comptime_method_index_nodes = t.a.nodes.len
+	index.nodes = a.nodes.len
+	return changed
+}
+
+// Reflection indexes store node ids, so AST growth cannot invalidate their entries.
+// Each worker owns its indexes and metadata; scoped workers must not retain another
+// worker's scratch allocations. Generic signatures are finalized before body
+// reflection, and source attribute directives are immutable during lowering.
+fn (mut t Transformer) ensure_comptime_method_index() {
+	if t.comptime_index.nodes > t.a.nodes.len {
+		t.comptime_index = ComptimeMethodIndex{}
+		t.comptime_method_metas_cache.clear()
+		t.comptime_attribute_schema_state = unsafe { nil }
+	}
+	if t.comptime_index.nodes == 0 && !isnil(t.comptime_index_seed) {
+		t.seed_comptime_method_index()
+	}
+	mut schemas := []ComptimeAttributeSchemaDecl{}
+	changed := scan_comptime_method_index(t.a, mut t.comptime_index, mut schemas)
+	if schemas.len > 0 {
+		if isnil(t.comptime_attribute_schema_state) {
+			t.comptime_attribute_schema_state = &ComptimeAttributeSchemaState{}
+		}
+		t.comptime_attribute_schema_state.decls << schemas
+	}
 	if changed {
 		t.comptime_method_metas_cache.clear()
 	}
 }
 
+// seed_comptime_method_index starts the index of a serial specialization batch
+// from comptime_index_seed instead of scanning the whole tree again. The batch
+// shares the nodes of comptime_index_seed_tree, which the seed covers once it
+// has scanned the nodes appended since the previous batch. The seed outlives the
+// batch, so it is scanned with the batch arena suspended.
+fn (mut t Transformer) seed_comptime_method_index() {
+	mut seed := t.comptime_index_seed
+	t.comptime_index_seed = unsafe { nil }
+	state := transform_stage_scope_suspend(t.comptime_index_seed_scope)
+	if state == unsafe { nil } {
+		return
+	}
+	extend_comptime_method_index_seed(t.comptime_index_seed_tree, mut seed)
+	transform_stage_scope_resume(t.comptime_index_seed_scope, state)
+	t.start_comptime_method_index_from(seed)
+}
+
+// extend_comptime_method_index_seed brings `seed` up to the nodes of `tree`.
+fn extend_comptime_method_index_seed(tree &flat.FlatAst, mut seed ComptimeMethodIndex) {
+	if seed.nodes > tree.nodes.len {
+		seed = ComptimeMethodIndex{}
+	}
+	mut schemas := []ComptimeAttributeSchemaDecl{}
+	scan_comptime_method_index(tree, mut seed, mut schemas)
+	seed.schema_decls << schemas
+}
+
+// start_comptime_method_index_from makes a copy of `seed` this transformer's
+// index, unless the seed cannot stand for a scan of a longer tree.
+fn (mut t Transformer) start_comptime_method_index_from(seed &ComptimeMethodIndex) {
+	if seed.incomplete {
+		return
+	}
+	mut decls := map[u32][]ComptimeMethodDecl{}
+	for receiver, receiver_decls in seed.decls {
+		decls[receiver] = receiver_decls.clone()
+	}
+	t.comptime_index = ComptimeMethodIndex{
+		decls:       decls
+		raw_nodes:   seed.raw_nodes.clone()
+		nodes:       seed.nodes
+		module_name: seed.module_name
+		file_name:   seed.file_name
+	}
+	if seed.schema_decls.len > 0 {
+		t.comptime_attribute_schema_state = &ComptimeAttributeSchemaState{
+			decls: seed.schema_decls.clone()
+		}
+	}
+}
+
 fn (mut t Transformer) comptime_node_raw_attribute_data(node_id int) RawAttributeData {
 	t.ensure_comptime_method_index()
-	attribute_id := t.comptime_raw_attribute_nodes[node_id] or { return RawAttributeData{} }
+	attribute_id := t.comptime_index.raw_nodes[node_id] or { return RawAttributeData{} }
 	node := t.a.node(flat.NodeId(attribute_id))
 	return RawAttributeData{
 		attrs:   node.generic_params().clone()
@@ -2455,9 +2541,9 @@ fn (mut t Transformer) comptime_method_metas(base_type_id u32) []MethodMeta {
 	mut decls := []ComptimeMethodDecl{}
 	requested_receiver := comptime_method_receiver_name(requested_source_id, requested_module)
 	normalized_receiver := comptime_method_receiver_name(normalized_id, requested_module)
-	decls << t.comptime_method_decls[requested_receiver] or { []ComptimeMethodDecl{} }
+	decls << t.comptime_index.decls[requested_receiver] or { []ComptimeMethodDecl{} }
 	if normalized_receiver != requested_receiver {
-		decls << t.comptime_method_decls[normalized_receiver] or { []ComptimeMethodDecl{} }
+		decls << t.comptime_index.decls[normalized_receiver] or { []ComptimeMethodDecl{} }
 		// Alias and base methods retain their original declaration order.
 		decls.sort(a.id < b.id)
 	}
@@ -3650,7 +3736,42 @@ fn (t &Transformer) enum_decl_value_metas(enum_name_id u32) []EnumValueMeta {
 	}
 	enum_name := flat.source_type_name(enum_name_id)
 	mut cur_mod := ''
-	for idx in 0 .. t.a.nodes.len {
+	mut scan_from := 0
+	// Enum, file and module nodes are top-level declarations: read the nodes the
+	// checker indexed through its index (same nodes, same order), then the nodes
+	// appended after them. An index that turns out not to be ordered within the
+	// nodes it covers is abandoned for a walk of every node, as before it was read.
+	if !isnil(t.tc) && t.tc.top_level_idx.len > 0 && t.tc.top_level_idx_nodes_len > 0
+		&& t.tc.top_level_idx_nodes_len <= t.a.nodes.len {
+		covered := t.tc.top_level_idx_nodes_len
+		mut previous := -1
+		mut ordered := true
+		for idx in t.tc.top_level_idx {
+			if idx <= previous || idx >= covered {
+				ordered = false
+				break
+			}
+			previous = idx
+			kind := t.a.nodes[idx].kind
+			if kind == .file {
+				cur_mod = ''
+			} else if kind == .module_decl {
+				cur_mod = t.a.nodes[idx].value
+			} else if kind == .enum_decl {
+				if values := t.enum_decl_value_metas_at(idx, cur_mod, enum_name, checked_enum,
+					checked_values)
+				{
+					return values
+				}
+			}
+		}
+		if ordered {
+			scan_from = covered
+		} else {
+			cur_mod = ''
+		}
+	}
+	for idx in scan_from .. t.a.nodes.len {
 		kind := t.a.nodes[idx].kind
 		if kind == .file {
 			cur_mod = ''
@@ -3663,95 +3784,103 @@ fn (t &Transformer) enum_decl_value_metas(enum_name_id u32) []EnumValueMeta {
 		if kind != .enum_decl {
 			continue
 		}
-		// This helper only reads AST nodes while the borrow is live.
-		node := unsafe { &t.a.nodes[idx] }
-		qualified := if cur_mod.len > 0 && cur_mod != 'main' && cur_mod != 'builtin' {
-			'${cur_mod}.${node.value}'
-		} else {
-			node.value
+		if values := t.enum_decl_value_metas_at(idx, cur_mod, enum_name, checked_enum, checked_values) {
+			return values
 		}
-		if enum_name != qualified && (checked_enum || enum_name != node.value) {
-			continue
-		}
-		qualified_id := flat.source_type_id(qualified)
-		is_flag := node.typ_text() == 'flag'
-		mut fields := []EnumDeclFieldValue{}
-		mut field_exprs := map[string]flat.NodeId{}
-		for i in 0 .. node.children_count {
-			f := t.a.child_node(node, i)
-			if f.kind != .enum_field {
-				continue
-			}
-			expr_id := if f.children_count > 0 { t.a.child(f, 0) } else { flat.NodeId(-1) }
-			fields << EnumDeclFieldValue{
-				name:       f.value
-				expr_id:    expr_id
-				attrs:      f.generic_params().clone()
-				attr_kinds: f.attribute_kinds_id()
-				file_id:    f.pos.id
-			}
-			if int(expr_id) >= 0 {
-				field_exprs[f.value] = expr_id
-			}
-		}
-		mut values := []EnumValueMeta{}
-		mut field_values := map[string]i64{}
-		mut resolving := map[string]bool{}
-		mut next_val := i64(0)
-		mut next_from_c := false
-		for f in fields {
-			mut val := next_val
-			mut from_c := next_from_c
-			mut materialized_value := i64(0)
-			mut has_materialized_value := false
-			if checked_value := checked_values[f.name] {
-				materialized_value = i64(checked_value)
-				has_materialized_value = true
-				from_c = false
-				if is_flag {
-					val = enum_flag_value_index(u64(checked_value)) or { next_val }
-				} else {
-					val = materialized_value
-				}
-			} else if !isnil(t.tc) {
-				from_c = true
-			} else if int(f.expr_id) >= 0 {
-				if ev := t.enum_field_int_value_with_enum(f.expr_id, cur_mod, qualified_id, mut field_values, field_exprs, mut resolving) {
-					val = ev
-					from_c = false
-				} else {
-					from_c = true
-				}
-			}
-			if !from_c {
-				field_values[f.name] = val
-			}
-			values << EnumValueMeta{
-				name:                f.name
-				value_from_c:        from_c
-				value:               if has_materialized_value {
-					materialized_value
-				} else if is_flag {
-					i64(u64(1) << u64(val))
-				} else {
-					val
-				}
-				attrs:               f.attrs.clone()
-				attr_kinds:          f.attr_kinds
-				attribute_file_id:   f.file_id
-				attribute_module_id: if f.attrs.len > 0 {
-					flat.source_type_id(cur_mod)
-				} else {
-					u32(0)
-				}
-				enum_name:           qualified_id
-			}
-			next_val = val + 1
-			next_from_c = from_c
-		}
-		return values
 	}
 	return []EnumValueMeta{}
+}
+
+// enum_decl_value_metas_at is enum_decl_value_metas for the enum declaration at
+// `idx`, declared in `cur_mod`: none when it is not the requested enum.
+fn (t &Transformer) enum_decl_value_metas_at(idx int, cur_mod string, enum_name string, checked_enum bool, checked_values map[string]i64) ?[]EnumValueMeta {
+	// This helper only reads AST nodes while the borrow is live.
+	node := unsafe { &t.a.nodes[idx] }
+	qualified := if cur_mod.len > 0 && cur_mod != 'main' && cur_mod != 'builtin' {
+		'${cur_mod}.${node.value}'
+	} else {
+		node.value
+	}
+	if enum_name != qualified && (checked_enum || enum_name != node.value) {
+		return none
+	}
+	qualified_id := flat.source_type_id(qualified)
+	is_flag := node.typ_text() == 'flag'
+	mut fields := []EnumDeclFieldValue{}
+	mut field_exprs := map[string]flat.NodeId{}
+	for i in 0 .. node.children_count {
+		f := t.a.child_node(node, i)
+		if f.kind != .enum_field {
+			continue
+		}
+		expr_id := if f.children_count > 0 { t.a.child(f, 0) } else { flat.NodeId(-1) }
+		fields << EnumDeclFieldValue{
+			name:       f.value
+			expr_id:    expr_id
+			attrs:      f.generic_params().clone()
+			attr_kinds: f.attribute_kinds_id()
+			file_id:    f.pos.id
+		}
+		if int(expr_id) >= 0 {
+			field_exprs[f.value] = expr_id
+		}
+	}
+	mut values := []EnumValueMeta{}
+	mut field_values := map[string]i64{}
+	mut resolving := map[string]bool{}
+	mut next_val := i64(0)
+	mut next_from_c := false
+	for f in fields {
+		mut val := next_val
+		mut from_c := next_from_c
+		mut materialized_value := i64(0)
+		mut has_materialized_value := false
+		if checked_value := checked_values[f.name] {
+			materialized_value = i64(checked_value)
+			has_materialized_value = true
+			from_c = false
+			if is_flag {
+				val = enum_flag_value_index(u64(checked_value)) or { next_val }
+			} else {
+				val = materialized_value
+			}
+		} else if !isnil(t.tc) {
+			from_c = true
+		} else if int(f.expr_id) >= 0 {
+			if ev := t.enum_field_int_value_with_enum(f.expr_id, cur_mod, qualified_id, mut field_values, field_exprs, mut resolving) {
+				val = ev
+				from_c = false
+			} else {
+				from_c = true
+			}
+		}
+		if !from_c {
+			field_values[f.name] = val
+		}
+		values << EnumValueMeta{
+			name:                f.name
+			value_from_c:        from_c
+			value:               if has_materialized_value {
+				materialized_value
+			} else if is_flag {
+				i64(u64(1) << u64(val))
+			} else {
+				val
+			}
+			attrs:               f.attrs.clone()
+			attr_kinds:          f.attr_kinds
+			attribute_file_id:   f.file_id
+			attribute_module_id: if f.attrs.len > 0 {
+				flat.source_type_id(cur_mod)
+			} else {
+				u32(0)
+			}
+			enum_name:           qualified_id
+		}
+		next_val = val + 1
+		next_from_c = from_c
+	}
+	return values
 }
 
 fn enum_flag_value_index(value u64) ?i64 {

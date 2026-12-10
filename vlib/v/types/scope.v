@@ -276,21 +276,26 @@ pub fn (owner ScopeBindingOwner) storage_key() string {
 }
 
 fn scope_binding_storage_key(scope &Scope, lifetime int, index int, generation int) string {
+	// The name alone would collapse every same-named binding in a
+	// function to one storage entry; keep the exact binding identity.
+	// Spelled like `${voidptr(scope)}:${lifetime}:${index}` (with
+	// `:${generation}` under ownership), without the interpolation
+	// machinery: every scope binding gets one.
 	$if !ownership ? {
-		// The name alone would collapse every same-named binding in a
-		// function to one storage entry; keep the exact binding identity.
-		// Spelled as `${voidptr(scope)}:${lifetime}:${index}`, without the
-		// interpolation machinery: every scope binding gets one.
-		return scope_binding_storage_key_text(u64(voidptr(scope)), lifetime, index)
+		return scope_binding_storage_key_text(u64(voidptr(scope)), lifetime, index, -1)
 	}
-	return '${voidptr(scope)}:${lifetime}:${index}:${generation}'
+	return scope_binding_storage_key_text(u64(voidptr(scope)), lifetime, index, generation)
 }
 
 // scope_binding_storage_key_text writes the lowercase hex digits of `ptr` (no
-// leading zeros, `0` for zero), then `:lifetime:index` in decimal.
+// leading zeros, `0` for zero), then `:lifetime:index` in decimal, then
+// `:generation` when `generation` is not negative.
 @[direct_array_access]
-fn scope_binding_storage_key_text(ptr u64, lifetime int, index int) string {
+fn scope_binding_storage_key_text(ptr u64, lifetime int, index int, generation int) string {
 	if lifetime < 0 || index < 0 {
+		if generation >= 0 {
+			return '${voidptr(ptr)}:${lifetime}:${index}:${generation}'
+		}
 		return '${voidptr(ptr)}:${lifetime}:${index}'
 	}
 	mut buf := [64]u8{}
@@ -311,6 +316,11 @@ fn scope_binding_storage_key_text(ptr u64, lifetime int, index int) string {
 	buf[n] = `:`
 	n++
 	n += write_storage_key_decimal(unsafe { &buf[n] }, index)
+	if generation >= 0 {
+		buf[n] = `:`
+		n++
+		n += write_storage_key_decimal(unsafe { &buf[n] }, generation)
+	}
 	// The key owns a standalone allocation, like an interpolated string.
 	mut out := unsafe { malloc_noscan(n + 1) }
 	unsafe {

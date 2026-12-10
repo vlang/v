@@ -14409,12 +14409,33 @@ fn (tc &TypeChecker) callback_binding_arg_is_ident(id flat.NodeId, name string) 
 	return false
 }
 
+// callback_binding_call_passes reports whether `call` passes the identifier `name`
+// as its receiver or as an argument (see callback_binding_arg_is_ident).
+fn (tc &TypeChecker) callback_binding_call_passes(call &flat.Node, name string) bool {
+	callee := tc.a.child_node(call, 0)
+	if callee.kind == .selector && callee.children_count > 0
+		&& tc.callback_binding_arg_is_ident(tc.a.child(callee, 0), name) {
+		return true
+	}
+	for i in 1 .. call.children_count {
+		if tc.callback_binding_arg_is_ident(tc.call_arg_value(tc.a.child(call, i)), name) {
+			return true
+		}
+	}
+	return false
+}
+
 fn (tc &TypeChecker) callback_binding_call_sources(id flat.NodeId, name string, potential bool) []flat.NodeId {
 	if !tc.valid_node_id(id) || name == '' {
 		return []
 	}
 	call := tc.a.node(id)
 	if call.kind != .call || call.children_count == 0 {
+		return []
+	}
+	// Only a call that passes `name`, as an argument or a method receiver, can
+	// bind it. Most calls do not: skip resolving their callee.
+	if !tc.callback_binding_call_passes(call, name) {
 		return []
 	}
 	call_name := tc.resolved_call_name(id) or { return [] }
@@ -14577,6 +14598,8 @@ fn (tc &TypeChecker) visible_fn_local_binding_rhs_before(decl VisibleMutationFnD
 	return tc.visible_fn_local_binding_sources_before(decl, name, use_id, false)
 }
 
+const visible_binding_seen_bits_limit = 1 << 18
+
 fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutationFnDecl, name string, use_id flat.NodeId, potential bool) []flat.NodeId {
 	if name == '' || !tc.valid_node_id(use_id) || decl.idx < 0 || decl.idx >= tc.a.nodes.len {
 		return []
@@ -14610,6 +14633,9 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 			stack_scopes << root_scope
 		}
 	}
+	// The body's nodes precede the declaration, so the visited set is a bit
+	// array indexed by the distance below it; other ids use the map.
+	mut seen_below := []u64{}
 	mut seen := map[int]bool{}
 	mut latest_definite_ids := []flat.NodeId{}
 	mut latest_definite_offset := -1
@@ -14620,10 +14646,26 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 		current_id := stack.pop()
 		current_conditional := stack_conditional.pop()
 		parent_scope := stack_scopes.pop()
-		if seen[int(current_id)] || !tc.valid_node_id(current_id) {
+		if !tc.valid_node_id(current_id) {
 			continue
 		}
-		seen[int(current_id)] = true
+		below := decl.idx - int(current_id)
+		if below >= 0 && below < visible_binding_seen_bits_limit {
+			word := below >> 6
+			for seen_below.len <= word {
+				seen_below << u64(0)
+			}
+			bit := u64(1) << u64(below & 63)
+			if seen_below[word] & bit != 0 {
+				continue
+			}
+			seen_below[word] |= bit
+		} else {
+			if seen[int(current_id)] {
+				continue
+			}
+			seen[int(current_id)] = true
+		}
 		current_node := tc.a.node(current_id)
 		current_scope := if current_node.kind == .block { int(current_id) } else { parent_scope }
 		if current_node.kind in [.decl_assign, .assign] {
@@ -16131,30 +16173,57 @@ fn (tc &TypeChecker) selector_has_shared_elements(node flat.Node) bool {
 }
 
 // struct_field_is_shared checks shared storage using the field owner spelling ID.
+// struct_may_have_shared_fields reports whether struct_field_is_shared can hold for
+// some field of `struct_name_id`: whether one of the struct names it consults lists
+// shared fields. A caller that tests every field asks this once.
+fn (tc &TypeChecker) struct_may_have_shared_fields(struct_name_id u32) bool {
+	if struct_name_id == 0 || tc.struct_shared_fields.len == 0 {
+		return false
+	}
+	if struct_name_id in tc.struct_shared_fields {
+		return true
+	}
+	syntax := flat.source_type_syntax(struct_name_id)
+	if syntax.application_valid() && syntax.application_base() in tc.struct_shared_fields {
+		return true
+	}
+	if flat.source_type_shape(struct_name_id).has(.dotted) {
+		return syntax.unqualified() in tc.struct_shared_fields
+	}
+	qname_id := tc.qualify_type_name(struct_name_id)
+	return qname_id != struct_name_id && qname_id in tc.struct_shared_fields
+}
+
 pub fn (tc &TypeChecker) struct_field_is_shared(struct_name_id u32, field_name string) bool {
 	if struct_name_id == 0 || field_name == '' || tc.struct_shared_fields.len == 0 {
 		return false
 	}
-	if tc.struct_shared_fields[struct_name_id][field_name] {
+	return tc.owner_field_flag_with_candidates(tc.struct_shared_fields, struct_name_id, field_name)
+}
+
+// owner_field_flag_with_candidates looks a field flag up under the owner
+// spelling, its generic base, and its qualified or short name.
+fn (tc &TypeChecker) owner_field_flag_with_candidates(flags map[u32]map[string]bool, struct_name_id u32, field_name string) bool {
+	if owner_field_flag(flags, struct_name_id, field_name) {
 		return true
 	}
 	syntax := flat.source_type_syntax(struct_name_id)
-	mut candidates := []u32{cap: 4}
-	if syntax.application_valid() {
-		candidates << syntax.application_base()
+	if syntax.application_valid() && owner_field_flag(flags, syntax.application_base(), field_name) {
+		return true
 	}
 	if flat.source_type_shape(struct_name_id).has(.dotted) {
-		candidates << syntax.unqualified()
-	} else {
-		qname_id := tc.qualify_type_name(struct_name_id)
-		if qname_id != struct_name_id {
-			candidates << qname_id
-		}
+		return owner_field_flag(flags, syntax.unqualified(), field_name)
 	}
-	for candidate_id in candidates {
-		if tc.struct_shared_fields[candidate_id][field_name] {
-			return true
-		}
+	qname_id := tc.qualify_type_name(struct_name_id)
+	return qname_id != struct_name_id && owner_field_flag(flags, qname_id, field_name)
+}
+
+// owner_field_flag reads one owner's field flag without materializing an
+// empty field map for owners that have none.
+@[inline]
+fn owner_field_flag(flags map[u32]map[string]bool, owner_id u32, field_name string) bool {
+	if fields := flags[owner_id] {
+		return fields[field_name]
 	}
 	return false
 }
@@ -16163,28 +16232,8 @@ fn (tc &TypeChecker) struct_field_has_shared_elements(struct_name_id u32, field_
 	if struct_name_id == 0 || field_name == '' {
 		return false
 	}
-	if tc.struct_shared_element_fields[struct_name_id][field_name] {
-		return true
-	}
-	syntax := flat.source_type_syntax(struct_name_id)
-	mut candidates := []u32{cap: 4}
-	if syntax.application_valid() {
-		candidates << syntax.application_base()
-	}
-	if flat.source_type_shape(struct_name_id).has(.dotted) {
-		candidates << syntax.unqualified()
-	} else {
-		qname_id := tc.qualify_type_name(struct_name_id)
-		if qname_id != struct_name_id {
-			candidates << qname_id
-		}
-	}
-	for candidate_id in candidates {
-		if tc.struct_shared_element_fields[candidate_id][field_name] {
-			return true
-		}
-	}
-	return false
+	return tc.owner_field_flag_with_candidates(tc.struct_shared_element_fields, struct_name_id,
+		field_name)
 }
 
 // check_call_arg_types validates check call arg types state for types.

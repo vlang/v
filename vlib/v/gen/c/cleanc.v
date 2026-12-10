@@ -69,6 +69,11 @@ const body_method_query_slots = 256
 const body_sum_name_query_slots = 256
 const body_promoted_miss_slots = 1024
 const body_struct_decl_query_slots = 256
+const body_shared_absent_slots = 256
+const body_generic_shadow_slots = 512
+const body_optional_type_slots = 256
+const body_value_c_type_slots = 512
+const body_struct_init_name_slots = 256
 const body_alias_type_name_slots = 1024
 const body_call_name_slots = 1024
 const body_ident_annotation_slots = 1024
@@ -727,6 +732,61 @@ mut:
 	ident_ann_values []&types.Type
 	variadic_queries []BodyVariadicQuery
 	param_queries    []BodyParamTypesQuery
+	// Owner/field pairs without shared storage (gen_shared_field_storage_selector).
+	shared_absent []BodySharedAbsentQuery
+	// plain_concrete_fn_name_shadows_generic results by name.
+	generic_shadows []BodyGenericShadowQuery
+	// optional_type_name results for option and result types, tagged with
+	// `generation` like `ids`/`gens` (see optional_type_name).
+	optional_names []BodyOptionalTypeQuery
+	// value_c_type results, tagged with `generation` like `ids`/`gens`.
+	value_c_types []BodyValueCTypeQuery
+	// struct_init_c_type_name results, tagged with `generation` like `ids`/`gens`.
+	struct_init_names []BodyStructInitNameQuery
+}
+
+// BodyStructInitNameQuery is one struct_init_c_type_name answer of the current body.
+struct BodyStructInitNameQuery {
+	type_id    u32
+	generation u32
+	name       string
+}
+
+// BodyValueCTypeQuery is one value_c_type answer of the current body.
+struct BodyValueCTypeQuery {
+	generation u32
+	hash       u64
+	typ        types.Type = cgen_void_type
+	name       string
+}
+
+// BodyOptionalTypeQuery is one optional_type_name answer for an option or
+// result type, with the registrations that the answer made.
+struct BodyOptionalTypeQuery {
+mut:
+	generation  u32
+	hash        u64
+	typ         types.Type = cgen_void_type
+	name        string
+	payload_id  u32    // needed_optional_types entry of `name`, if nonzero
+	pointer_ct  string // optional_pointer_struct_tags entry, if not empty
+	pointer_tag string
+}
+
+// BodyGenericShadowQuery is one plain_concrete_fn_name_shadows_generic answer,
+// with the size of the signature table it was computed against.
+struct BodyGenericShadowQuery {
+	name       string
+	generation u32
+	signatures int
+	shadows    bool
+}
+
+// BodySharedAbsentQuery records that a struct field has no shared storage.
+struct BodySharedAbsentQuery {
+	type_id    u32
+	generation u32
+	field      string
 }
 
 fn (mut g FlatGen) begin_usable_expr_type_memo() {
@@ -748,6 +808,11 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			sum_name_queries:    []BodySumNameQuery{len: body_sum_name_query_slots}
 			promoted_misses:     []BodyPromotedMissQuery{len: body_promoted_miss_slots}
 			struct_decls:        []BodyStructDeclQuery{len: body_struct_decl_query_slots}
+			shared_absent:       []BodySharedAbsentQuery{len: body_shared_absent_slots}
+			generic_shadows:     []BodyGenericShadowQuery{len: body_generic_shadow_slots}
+			optional_names:      []BodyOptionalTypeQuery{len: body_optional_type_slots}
+			value_c_types:       []BodyValueCTypeQuery{len: body_value_c_type_slots}
+			struct_init_names:   []BodyStructInitNameQuery{len: body_struct_init_name_slots}
 			alias_type_names:    []BodyAliasTypeNameQuery{len: body_alias_type_name_slots}
 			sel_ids:             []int{len: usable_expr_type_memo_slots}
 			sel_gens:            []u32{len: usable_expr_type_memo_slots}
@@ -792,6 +857,15 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 		for i in 0 .. memo.exact_import_gens.len {
 			memo.exact_import_gens[i] = 0
 		}
+		for i in 0 .. memo.optional_names.len {
+			memo.optional_names[i] = BodyOptionalTypeQuery{}
+		}
+		for i in 0 .. memo.value_c_types.len {
+			memo.value_c_types[i] = BodyValueCTypeQuery{}
+		}
+		for i in 0 .. memo.struct_init_names.len {
+			memo.struct_init_names[i] = BodyStructInitNameQuery{}
+		}
 		memo.generation = 1
 	}
 	// The name-keyed entries of the previous body stay valid while this body has
@@ -818,6 +892,12 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			}
 			for i in 0 .. memo.struct_decls.len {
 				memo.struct_decls[i] = BodyStructDeclQuery{}
+			}
+			for i in 0 .. memo.shared_absent.len {
+				memo.shared_absent[i] = BodySharedAbsentQuery{}
+			}
+			for i in 0 .. memo.generic_shadows.len {
+				memo.generic_shadows[i] = BodyGenericShadowQuery{}
 			}
 			for i in 0 .. memo.alias_type_names.len {
 				memo.alias_type_names[i] = BodyAliasTypeNameQuery{}
@@ -1158,6 +1238,9 @@ mut:
 	compiler_vexe_env_setup       bool = true
 	ccompiler                     string
 	target                        pref.Target
+	// Every field name a struct declares `shared` (see index_shared_field_names).
+	shared_field_names       map[string]bool
+	shared_field_names_ready bool
 	// output_cross_c keeps every target-dependent `$if` in the output, guarded by
 	// the C preprocessor, so one generated snapshot compiles on any target.
 	output_cross_c bool
@@ -1279,6 +1362,7 @@ mut:
 	generic_struct_context_ct_cache &TypeNameLookupCache          = unsafe { nil }
 	struct_cname_cache              &TypeNameLookupCache          = unsafe { nil }
 	unique_struct_ct_cache          &TypeNameLookupCache          = unsafe { nil }
+	generic_init_ct_cache           &TypeNameLookupCache          = unsafe { nil } // generic app spelling -> concrete struct C type (0: none)
 	alias_method_cache              &AliasMethodLookupCache       = unsafe { nil }
 	import_alias_cache              &ContextStringLookupCache     = unsafe { nil }
 	enum_selector_cache             &ContextSourceTypeLookupCache = unsafe { nil }
@@ -2156,6 +2240,7 @@ pub fn FlatGen.new() FlatGen {
 		generic_struct_context_ct_cache:    &TypeNameLookupCache{}
 		struct_cname_cache:                 &TypeNameLookupCache{}
 		unique_struct_ct_cache:             &TypeNameLookupCache{}
+		generic_init_ct_cache:              &TypeNameLookupCache{}
 		alias_method_cache:                 &AliasMethodLookupCache{}
 		import_alias_cache:                 &ContextStringLookupCache{}
 		enum_selector_cache:                &ContextSourceTypeLookupCache{}
@@ -2230,8 +2315,24 @@ const cgen_kind_class_top_level = u8(16) // declaration index entry
 const cgen_kind_class_string_literal = u8(32)
 const cgen_kind_class_sizeof_ref = u8(64) // offsetof_expr / sizeof_expr: referenced_c_structs input
 
-@[inline]
+// cgen_kind_classes holds cgen_kind_class_of for every node kind: the
+// whole-AST scans classify each node with one table read.
+const cgen_kind_classes = cgen_kind_class_table()
+
+fn cgen_kind_class_table() [256]u8 {
+	mut table := [256]u8{}
+	for i in 0 .. 256 {
+		table[i] = cgen_kind_class_of(unsafe { flat.NodeKind(u8(i)) })
+	}
+	return table
+}
+
+@[direct_array_access; inline]
 fn cgen_kind_class(kind flat.NodeKind) u8 {
+	return cgen_kind_classes[u8(kind)]
+}
+
+fn cgen_kind_class_of(kind flat.NodeKind) u8 {
 	return match kind {
 		.file, .module_decl, .global_decl, .fn_decl, .c_fn_decl {
 			cgen_kind_class_metadata | cgen_kind_class_top_level
@@ -4419,6 +4520,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.generic_struct_context_ct_cache = &TypeNameLookupCache{}
 	g.struct_cname_cache = &TypeNameLookupCache{}
 	g.unique_struct_ct_cache = &TypeNameLookupCache{}
+	g.generic_init_ct_cache = &TypeNameLookupCache{}
 	g.alias_method_cache = &AliasMethodLookupCache{}
 	g.import_alias_cache = &ContextStringLookupCache{}
 	// The import front caches memoize the previous program's import tables,
@@ -4458,6 +4560,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.local_name_exceptions = unsafe { nil }
 	g.c_typedef_shadow_names.clear()
 	g.c_typedef_shadow_names_ready = false
+	g.shared_field_names_ready = false
 	g.c_typedef_shadow_names_plain = false
 	g.generic_app_cache = &GenericAppCache{}
 	g.want_parallel_prep = false
@@ -4468,6 +4571,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	if g.tc.a == unsafe { nil } {
 		g.tc.collect(a)
 	}
+	g.tc.enable_sparse_fn_value_filter()
 	// Built before any worker scope opens: the forks share it, read-only.
 	g.array_method_names = new_array_method_name_index(g.tc.fn_param_types)
 	if source := g.literal_output_program() {
@@ -4489,8 +4593,11 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// including concrete types registered while emitting generic programs.
 	// Worker forks receive independent caches.
 	g.tc.qualify_name_cache = &types.QualifyNameCache{}
+	// The current file's import table is pinned the same way.
+	g.tc.set_import_info_memo(true)
 	defer {
 		g.tc.qualify_name_cache = unsafe { nil }
+		g.tc.set_import_info_memo(false)
 	}
 	g.has_builtins = g.tc.has_builtins
 	g.precompute_shared_alias_pointer_shorts()
@@ -4498,6 +4605,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// only depend on the checked declarations: start them now.
 	g.start_iface_impls_lane(effective_no_parallel)
 	g.collect_gen_info(effective_no_parallel)
+	g.index_shared_field_names()
 	if g.target_libc_headers {
 		g.precompute_thread_type_usage()
 	}
@@ -5807,6 +5915,7 @@ fn (g &FlatGen) new_collect_gen_info_view() FlatGen {
 	view.generic_struct_context_ct_cache = &TypeNameLookupCache{}
 	view.struct_cname_cache = &TypeNameLookupCache{}
 	view.unique_struct_ct_cache = &TypeNameLookupCache{}
+	view.generic_init_ct_cache = &TypeNameLookupCache{}
 	view.alias_method_cache = &AliasMethodLookupCache{}
 	view.import_alias_cache = &ContextStringLookupCache{}
 	view.enum_selector_cache = &ContextSourceTypeLookupCache{}
@@ -6583,6 +6692,10 @@ fn (mut g FlatGen) scan_collect_gen_info_serial() CollectGenInfoScanCounts {
 		// Collection only reads the AST; no helper can reallocate these slots.
 		node := unsafe { &g.a.nodes[node_idx] }
 		class := cgen_kind_class(node.kind)
+		// Most nodes are neither: without a class or a type, every test below fails.
+		if class == 0 && node.typ == 0 {
+			continue
+		}
 		if is_type_metadata_node_of_class(node, class, mut cache) {
 			g.type_metadata_node_ids << node_idx
 		}

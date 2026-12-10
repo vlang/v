@@ -2251,6 +2251,15 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 	// batch, rather than mutating storage another worker may be reading.
 	t.ensure_private_signature_maps()
 	t.tc.ensure_private_transform_signatures()
+	// Every batch's checker copies the receiver/method suffix index. Rebuilt with
+	// room for three entries per signature, it holds few enough that each copy
+	// compacted it entry by entry. A compacted copy keeps the entries and their
+	// order, so copy it once here and let the batches copy that. The checker is
+	// shared as `&TypeChecker`, but no batch reads it yet.
+	unsafe {
+		mut master_tc := &types.TypeChecker(voidptr(t.tc))
+		master_tc.receiver_method_suffix_index = master_tc.receiver_method_suffix_index.clone()
+	}
 	t.tc.freeze_type_cache_for_forks()
 	defer {
 		t.tc.unfreeze_type_cache_after_forks()
@@ -2290,7 +2299,10 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 			// write them detaches its own copy first.
 			t.call_param_types_decl_shared = true
 		}
-		scope := transform_worker_scope_begin(true)
+		if isnil(t.mono_comptime_seed) {
+			t.mono_comptime_seed = &ComptimeMethodIndex{}
+		}
+		scope := t.begin_mono_batch_scratch()
 		// The batch runs on this thread while this transformer is idle. Most
 		// batches never look up a parent, so the base index is built on demand.
 		mut wast := shared_region_view_lazy_parents(t.a, base_nodes, t.a.nodes.cap, base_children,
@@ -2345,6 +2357,10 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		w.generic_signatures_pre_registered = false
 		w.defer_nested_generic_emissions = true
 		w.generic_clone_children.ensure_cap(65536)
+		// The batch scans its reflection index from this transformer's seed.
+		w.comptime_index_seed = t.mono_comptime_seed
+		w.comptime_index_seed_tree = t.a
+		w.comptime_index_seed_scope = scope
 		mut roots := []flat.NodeId{cap: end - start}
 		mut emitted_specs := []PendingGenericFnSpec{cap: end - start}
 		mut generated_names := []string{}
@@ -2477,10 +2493,29 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 				t.promote_scoped_node_to_current(idx, scope)
 			}
 		}
-		transform_worker_scope_free(scope)
 		start = end
 	}
 	return true
+}
+
+// begin_mono_batch_scratch makes the arena of a serial specialization batch
+// current. The batches of a drain run one after another and publish everything
+// that outlives them before the next one starts, so they rewind one arena
+// instead of mapping and faulting in a new one each.
+fn (mut t Transformer) begin_mono_batch_scratch() voidptr {
+	if t.mono_batch_scratch != unsafe { nil }
+		&& transform_worker_scope_reenter(t.mono_batch_scratch, monomorph_batch_arena_keep_bytes) {
+		return t.mono_batch_scratch
+	}
+	transform_worker_scope_free(t.mono_batch_scratch)
+	t.mono_batch_scratch = transform_worker_scope_begin(true)
+	return t.mono_batch_scratch
+}
+
+// free_mono_batch_scratch releases the arena of the serial specialization batches.
+fn (mut t Transformer) free_mono_batch_scratch() {
+	transform_worker_scope_free(t.mono_batch_scratch)
+	t.mono_batch_scratch = unsafe { nil }
 }
 
 // ScopedTextInterval caches the last address interval known to hold no block
@@ -2924,6 +2959,9 @@ fn (mut t Transformer) promote_scoped_result_text(value string) string {
 // promote_scoped_ast_storage moves array backing that grew inside `scope` into
 // the parent arena. Individual node payloads are promoted by absorb_scoped_batch;
 // this preserves the flat containers themselves before the scratch arena dies.
+// A tree that outgrew its capacity in one batch is likely to outgrow it again, and
+// every growth inside a batch copies it twice, so the copy leaves the tree room to
+// double.
 fn (mut t Transformer) promote_scoped_ast_storage(scope voidptr) {
 	owns_nodes := transform_scope_owns(scope, t.a.nodes.data)
 	owns_children := transform_scope_owns(scope, t.a.children.data)
@@ -2931,13 +2969,13 @@ fn (mut t Transformer) promote_scoped_ast_storage(scope voidptr) {
 		eprintln('  [leakcheck] pas: nodes ${u64(t.a.nodes.data)}/${t.a.nodes.len}/${t.a.nodes.cap} owned ${owns_nodes} children ${u64(t.a.children.data)}/${t.a.children.len}/${t.a.children.cap} owned ${owns_children}')
 	}
 	if owns_nodes {
-		mut nodes := []flat.Node{cap: t.a.nodes.len + t.a.nodes.len / 4 + 1024}
+		mut nodes := []flat.Node{cap: 2 * t.a.nodes.len + 1024}
 		nodes << t.a.nodes
 		t.a.nodes = nodes
 		t.a.file_node_ids = []i32{}
 	}
 	if owns_children {
-		mut children := []flat.NodeId{cap: t.a.children.len + t.a.children.len / 4 + 1024}
+		mut children := []flat.NodeId{cap: 2 * t.a.children.len + 1024}
 		children << t.a.children
 		t.a.children = children
 	}

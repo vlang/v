@@ -2056,6 +2056,10 @@ fn (mut a FlatAst) free_parent_pages() {
 
 @[direct_array_access]
 fn (mut a FlatAst) index_parent_range(from int, to int) {
+	if a.parents_fork_own == 0 && !a.parents_rewritten {
+		a.index_dense_parent_range(from, to)
+		return
+	}
 	n := a.nodes.len
 	for parent_idx in from .. to {
 		node := unsafe { &a.nodes[parent_idx] }
@@ -2071,6 +2075,38 @@ fn (mut a FlatAst) index_parent_range(from int, to int) {
 				continue
 			}
 			a.note_parent(child, NodeId(parent_idx))
+		}
+	}
+}
+
+// index_dense_parent_range is index_parent_range for a dense index without
+// rewritten edges. There note_parent records a parent unless the node has one,
+// and the arrays cannot change while the range is indexed, so their bases and
+// lengths are read once instead of for every edge.
+@[direct_array_access]
+fn (mut a FlatAst) index_dense_parent_range(from int, to int) {
+	n := a.nodes.len
+	children_len := a.children.len
+	nodes := unsafe { &Node(a.nodes.data) }
+	children := unsafe { &NodeId(a.children.data) }
+	mut parents := unsafe { &NodeId(a.parents.data) }
+	for parent_idx in from .. to {
+		node := unsafe { &nodes[parent_idx] }
+		start := int(node.children_start)
+		end := start + int(node.children_count)
+		if node.children_count <= 0 || start < 0 || end > children_len {
+			continue
+		}
+		for slot in start .. end {
+			cidx := int(unsafe { children[slot] })
+			if u64(cidx) >= u64(n) || cidx == parent_idx {
+				continue
+			}
+			unsafe {
+				if parents[cidx] == empty_node {
+					parents[cidx] = NodeId(parent_idx)
+				}
+			}
 		}
 	}
 }

@@ -578,6 +578,10 @@ fn markused_cache_roots(a &flat.FlatAst, tc &types.TypeChecker, scan &MarkusedDe
 @[heap]
 pub struct MarkusedDeclCache {
 mut:
+	// unscoped caches index in the caller's arena and never free it: their
+	// passes do not copy results out of a disposable arena (see
+	// new_unscoped_markused_decl_cache).
+	unscoped            bool
 	scope               voidptr
 	ready               bool
 	ast                 voidptr
@@ -589,11 +593,35 @@ mut:
 	fn_type_modules_len int
 	top_level           []i32
 	scan                MarkusedDeclScan
+	// Indexes of the AST alone that an unscoped cache keeps for the next pass
+	// (see keeps_ast_indexes); the flags say which were built.
+	generic_type_bases       map[u32]bool
+	generic_type_bases_ready bool
+	body_mask                []bool
+	body_mask_ready          bool
+	direct_call_callees      []bool
+	assignment_targets       []bool
+	call_targets_ready       bool
 }
 
 // new_markused_decl_cache returns an empty declaration-scan cache.
 pub fn new_markused_decl_cache() &MarkusedDeclCache {
 	return &MarkusedDeclCache{}
+}
+
+// new_unscoped_markused_decl_cache returns an empty declaration-scan cache for
+// passes that run in the caller's arena and keep their results there: the
+// indexes are built in that arena too, so `release` frees nothing that a
+// result can still name.
+pub fn new_unscoped_markused_decl_cache() &MarkusedDeclCache {
+	return &MarkusedDeclCache{
+		unscoped: true
+	}
+}
+
+// is_unscoped reports whether the cache was made by new_unscoped_markused_decl_cache.
+pub fn (cache &MarkusedDeclCache) is_unscoped() bool {
+	return cache.unscoped
 }
 
 // release frees the cached declaration indexes. The caller must have copied
@@ -603,6 +631,9 @@ pub fn (mut cache MarkusedDeclCache) release() {
 	cache.scope = unsafe { nil }
 	// `matches` checks this first; the stale index headers are never read.
 	cache.ready = false
+	cache.generic_type_bases_ready = false
+	cache.body_mask_ready = false
+	cache.call_targets_ready = false
 	markused_worker_scope_free(scope)
 }
 
@@ -625,6 +656,14 @@ fn (cache &MarkusedDeclCache) matches(a &flat.FlatAst, tc &types.TypeChecker) bo
 		}
 	}
 	return true
+}
+
+// keeps_ast_indexes reports whether this pass can reuse, and fill, the whole-AST
+// indexes of the cache: its declarations still match and it is unscoped, so the
+// indexes built in the caller's arena outlive the pass, as its scan does. They
+// only read the nodes and children, which semantic checks never rewrite.
+fn (cache &MarkusedDeclCache) keeps_ast_indexes(a &flat.FlatAst, tc &types.TypeChecker) bool {
+	return cache.unscoped && cache.matches(a, tc)
 }
 
 // markused_decl_scan returns the declaration indexes for this pass, reusing or
@@ -651,7 +690,7 @@ fn markused_shared_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, decl_cache 
 		// already copied out of the cache arena; index this pass afresh.
 		cache.release()
 	}
-	scope := markused_worker_scope_begin(true)
+	scope := markused_worker_scope_begin(!cache.unscoped)
 	cache.scan = build_markused_decl_scan(a, tc)
 	cache.top_level = tc.top_level_idx.clone()
 	markused_worker_scope_leave(scope)
@@ -714,15 +753,6 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	mut fn_name_suffixes := map[string]bool{}
 	mut const_name_suffixes := map[string]bool{}
 	mut generic_type_bases := map[u32]bool{}
-	if detect_reachable_generics {
-		for node_idx in 0 .. a.nodes.len {
-			// Read the node in place: the loop copies only the few declarations.
-			node := unsafe { &a.nodes[node_idx] }
-			if node.kind in [.struct_decl, .type_decl] && node.generic_params().len > 0 {
-				generic_type_bases[node.source_value_id()] = true
-			}
-		}
-	}
 
 	// Reverse index: short name (after last '.') -> list of full qualified names
 	mut suffix_map := map[string][]string{}
@@ -784,6 +814,27 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		fn_count = scan.fn_count
 		fn_with_dot = scan.fn_with_dot
 		contains2_total = scan.contains2_total
+	}
+	// Whole-AST indexes that a later pass over the same declarations reuses
+	// from an unscoped declaration cache (see MarkusedDeclCache.keeps_ast_indexes).
+	keeps_ast_indexes := !isnil(decl_cache) && decl_cache.keeps_ast_indexes(a, tc)
+	if detect_reachable_generics {
+		if keeps_ast_indexes && decl_cache.generic_type_bases_ready {
+			generic_type_bases = decl_cache.generic_type_bases
+		} else {
+			for node_idx in 0 .. a.nodes.len {
+				// Read the node in place: the loop copies only the few declarations.
+				node := unsafe { &a.nodes[node_idx] }
+				if node.kind in [.struct_decl, .type_decl] && node.generic_params().len > 0 {
+					generic_type_bases[node.source_value_id()] = true
+				}
+			}
+			if keeps_ast_indexes {
+				mut cache := unsafe { decl_cache }
+				cache.generic_type_bases = generic_type_bases
+				cache.generic_type_bases_ready = true
+			}
+		}
 	}
 
 	has_entry_main := markused_has_entry_main_indexed(a, tc)
@@ -1171,8 +1222,30 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 				}
 			}
 		}
-		body_nodes := runtime_helper_body_mask(a, body_ids)
+		mut body_nodes := []bool{}
+		if keeps_ast_indexes && decl_cache.body_mask_ready {
+			body_nodes = decl_cache.body_mask
+		} else {
+			body_nodes = runtime_helper_body_mask(a, body_ids)
+		}
+		if keeps_ast_indexes && decl_cache.call_targets_ready {
+			reachable_helper_scan.direct_call_callees = decl_cache.direct_call_callees
+			reachable_helper_scan.assignment_targets = decl_cache.assignment_targets
+			reachable_helper_scan.call_targets_ready = true
+		}
 		reachable_helper_scan.enqueue_nodes(a, seed_tc, []int{}, body_nodes, '', map[string]string{}, mut used, mut queue)
+		if keeps_ast_indexes {
+			mut cache := unsafe { decl_cache }
+			if !cache.body_mask_ready {
+				cache.body_mask = body_nodes
+				cache.body_mask_ready = true
+			}
+			if !cache.call_targets_ready && reachable_helper_scan.call_targets_ready {
+				cache.direct_call_callees = reachable_helper_scan.direct_call_callees
+				cache.assignment_targets = reachable_helper_scan.assignment_targets
+				cache.call_targets_ready = true
+			}
+		}
 		runtime_helper_seen = []bool{len: a.nodes.len}
 	} else if !rt_scan_parallel && !trivial_literal_output {
 		enqueue_detected_runtime_helpers(a, seed_tc, mut used, mut queue)
@@ -3546,6 +3619,8 @@ mut:
 	deferred_closure_nodes          []int
 	direct_call_callees             []bool
 	assignment_targets              []bool
+	// call_targets_ready is set once the two arrays above index the AST.
+	call_targets_ready bool
 
 	channel_stringify_cache    map[string]&MarkusedTypeResults
 	ierror_equality_cache      map[u32]int
@@ -3673,7 +3748,8 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 	mut imports_owned := false
 	if !scan.initialized {
 		scan.initialized = true
-		if scan.select_closure_runtime {
+		if scan.select_closure_runtime && !scan.call_targets_ready {
+			scan.call_targets_ready = true
 			scan.direct_call_callees = []bool{len: a.nodes.len}
 			scan.assignment_targets = []bool{len: a.nodes.len}
 			for call_idx in 0 .. a.nodes.len {

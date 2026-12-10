@@ -928,6 +928,59 @@ fn add_comptime_test_method(mut a flat.FlatAst, receiver string, name string, re
 	})
 }
 
+fn comptime_test_index_ids(index ComptimeMethodIndex, receiver string) []int {
+	return (index.decls[comptime_method_receiver_name(flat.source_type_id(receiver), index.module_name)] or {
+		[]ComptimeMethodDecl{}
+	}).map(it.id)
+}
+
+fn test_comptime_method_index_seed_matches_a_scan_of_the_whole_tree() {
+	mut base := flat.FlatAst.new()
+	base.add_val(.module_decl, 'first')
+	add_comptime_test_method(mut base, 'App', 'show', 'int', '')
+	schema := base.add_val(.struct_decl, 'Marker')
+	base.add_node(flat.Node{
+		kind:    .directive
+		value:   '@attributes:${int(schema)}'
+		payload: flat.node_payload(['attribute'])
+	})
+	mut seed := ComptimeMethodIndex{}
+	extend_comptime_method_index_seed(&base, mut seed)
+	assert seed.nodes == base.nodes.len
+	assert !seed.incomplete
+	// A batch's tree: the base, then the nodes the batch appends.
+	mut a := flat.FlatAst.new()
+	a.nodes << base.nodes
+	a.children << base.children
+	add_comptime_test_method(mut a, 'App', 'hide', 'int', '')
+	mut tc := types.TypeChecker.new(&a)
+	mut seeded := new_transformer(mut a, &tc, map[string]bool{})
+	seeded.start_comptime_method_index_from(&seed)
+	seeded.ensure_comptime_method_index()
+	mut fresh := new_transformer(mut a, &tc, map[string]bool{})
+	fresh.ensure_comptime_method_index()
+	assert seeded.comptime_index.nodes == fresh.comptime_index.nodes
+	assert seeded.comptime_index.module_name == fresh.comptime_index.module_name
+	assert comptime_test_index_ids(seeded.comptime_index, 'App') == comptime_test_index_ids(fresh.comptime_index,
+		'App')
+	assert comptime_test_index_ids(fresh.comptime_index, 'App').len == 2
+	assert seeded.comptime_index.raw_nodes == fresh.comptime_index.raw_nodes
+	assert seeded.comptime_attribute_schema_state.decls.len == 1
+	assert fresh.comptime_attribute_schema_state.decls.len == 1
+	// The copy is the batch's own: the seed keeps the methods of the base.
+	assert comptime_test_index_ids(seed, 'App').len == 1
+	// A directive that names a node past the base cannot seed a longer tree.
+	base.add_node(flat.Node{
+		kind:  .directive
+		value: '@attributes:${base.nodes.len + 5}'
+	})
+	extend_comptime_method_index_seed(&base, mut seed)
+	assert seed.incomplete
+	mut unseeded := new_transformer(mut a, &tc, map[string]bool{})
+	unseeded.start_comptime_method_index_from(&seed)
+	assert unseeded.comptime_index.nodes == 0
+}
+
 fn test_comptime_method_metadata_keeps_resolved_module_and_file_context() {
 	mut a := flat.FlatAst.new()
 	a.add_val(.module_decl, 'first')

@@ -108,11 +108,21 @@ fn (bindings &SpecializationArgsBindings) keys() []SpecializationArgsKey {
 	return bindings.order
 }
 
+// clone copies the bindings without replaying every insertion. A spelling lives in
+// exactly one of `names` and `types` (the setters route it to the slot that already
+// holds it), so replaying `order` rebuilt these same maps in the same order. Bound
+// argument lists are only ever replaced, never changed in place, so the copy shares
+// them; the hash buckets grow in place and are copied.
 fn (bindings &SpecializationArgsBindings) clone() SpecializationArgsBindings {
-	mut result := SpecializationArgsBindings{}
-	for key in bindings.order {
-		ids := bindings.key_ids(key) or { continue }
-		result.set_key_ids(key, ids)
+	mut buckets := bindings.type_text_buckets.clone()
+	for _, mut bucket in buckets {
+		bucket = bucket.clone()
 	}
-	return result
+	return SpecializationArgsBindings{
+		names:             bindings.names.clone()
+		types:             bindings.types.clone()
+		type_text_buckets: buckets
+		order:             bindings.order.clone()
+		len:               bindings.len
+	}
 }
