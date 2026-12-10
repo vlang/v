@@ -6701,6 +6701,9 @@ fn (mut t Transformer) merge_worker_signatures(w &Transformer) {
 		if file := w.tc.fn_type_files[name] {
 			master_tc.fn_type_files[owned_name] = file.clone()
 		}
+		if ownership_name := w.tc.fn_ownership_names[name] {
+			master_tc.fn_ownership_names[owned_name] = ownership_name.clone()
+		}
 	}
 }
 
