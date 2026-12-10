@@ -55,6 +55,21 @@ lowerings of one source arm (a multi-type `match` branch) share the source
 cleanup entries: each lowered variant frees the same locals, without adding new
 cleanup sites.
 
+## Temporary method receivers
+
+A fresh owned value used as a method receiver is released after the call when
+the compiler can prove that the method does not retain or return its storage.
+The receiver is evaluated once, before the explicit arguments, and the result
+is saved before releasing the receiver. This includes numeric array reads in
+methods such as `new_num(10).twice()` and an allocating string slice followed
+by the builtin `.split()`.
+
+Named receivers keep their normal scope lifetime. Methods that return the
+receiver, an array projection, a slice, an unsafe string view, or references
+into the receiver's storage do not use this temporary cleanup rule. This also
+includes references wrapped in options or stored in other values. Unproven
+cases remain conservative.
+
 ## Interop and opt-outs
 
 * `@[manualfree]` on a function, or `manualfree` as a global flag, disables all

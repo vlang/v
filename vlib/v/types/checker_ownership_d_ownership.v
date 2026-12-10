@@ -12166,8 +12166,8 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 		tc.ownership_mark_owned(lhs_name, Type(String{}), pos)
 		return true
 	}
-	if tc.ownership_expr_is_owned_clone_call(call_id)
-		|| tc.ownership_expr_is_owned_filter_call(call_id) {
+	if tc.ownership_expr_is_owned_clone_call(call_id) || tc.ownership_expr_is_owned_filter_call(call_id)
+		|| tc.ownership_expr_is_owned_split_call(call_id) {
 		tc.ownership_mark_owned(lhs_name, tc.resolve_type(call_id), pos)
 		return true
 	}
@@ -12706,7 +12706,7 @@ fn (mut tc TypeChecker) ownership_expr_is_owned_clone_call(id flat.NodeId) bool 
 pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool {
 	if !tc.valid_node_id(id) { return false }
 	if tc.autofree_mode {
-		if tc.ownership_fresh_string_conditional(id) {
+		if tc.ownership_fresh_string_conditional(id) || tc.ownership_expr_is_owned_split_call(id) {
 			return true
 		}
 		name := tc.ownership_call_name(id)
@@ -13014,6 +13014,21 @@ fn (tc &TypeChecker) ownership_expr_is_owned_filter_call(id flat.NodeId) bool {
 		return is_array_filter_call_name(name)
 	}
 	return true
+}
+
+// The builtin split returns an independently allocated array of copied strings.
+// Its loop-built return does not satisfy the array-literal freshness prescan.
+// Record the root owner, not only returned element descendants, for autofree.
+fn (tc &TypeChecker) ownership_expr_is_owned_split_call(id flat.NodeId) bool {
+	if !tc.autofree_mode {
+		return false
+	}
+	call_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(call_id) || tc.a.node(call_id).kind != .call {
+		return false
+	}
+	name := tc.resolved_call_name(call_id) or { return false }
+	return name == 'string.split' && tc.ownership_fn_declared_in_builtin(name)
 }
 
 fn (tc &TypeChecker) ownership_type_uses_builtin_filter(recv_type Type) bool {
