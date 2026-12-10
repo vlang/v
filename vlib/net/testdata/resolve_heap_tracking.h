@@ -5,6 +5,8 @@
 #error "net resolve allocation tests require -d track_heap"
 #endif
 
+#include <stdio.h>
+
 #define NET_HEAP_SLOTS 4096
 static void *net_heap_live[NET_HEAP_SLOTS];
 static unsigned long long net_heap_sizes[NET_HEAP_SLOTS];
@@ -51,7 +53,10 @@ static int net_heap_live_count(void) {
     if (net_heap_overflow) return -1;
     int count = 0;
     for (int i = 0; i < NET_HEAP_SLOTS; i++) {
-        if (net_heap_live[i]) count++;
+        if (net_heap_live[i]) {
+            count++;
+            fprintf(stderr, "net retained allocation: %llu bytes\n", net_heap_sizes[i]);
+        }
     }
     return count;
 }
