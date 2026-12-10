@@ -14409,12 +14409,33 @@ fn (tc &TypeChecker) callback_binding_arg_is_ident(id flat.NodeId, name string) 
 	return false
 }
 
+// callback_binding_call_passes reports whether `call` passes the identifier `name`
+// as its receiver or as an argument (see callback_binding_arg_is_ident).
+fn (tc &TypeChecker) callback_binding_call_passes(call &flat.Node, name string) bool {
+	callee := tc.a.child_node(call, 0)
+	if callee.kind == .selector && callee.children_count > 0
+		&& tc.callback_binding_arg_is_ident(tc.a.child(callee, 0), name) {
+		return true
+	}
+	for i in 1 .. call.children_count {
+		if tc.callback_binding_arg_is_ident(tc.call_arg_value(tc.a.child(call, i)), name) {
+			return true
+		}
+	}
+	return false
+}
+
 fn (tc &TypeChecker) callback_binding_call_sources(id flat.NodeId, name string, potential bool) []flat.NodeId {
 	if !tc.valid_node_id(id) || name == '' {
 		return []
 	}
 	call := tc.a.node(id)
 	if call.kind != .call || call.children_count == 0 {
+		return []
+	}
+	// Only a call that passes `name`, as an argument or a method receiver, can
+	// bind it. Most calls do not: skip resolving their callee.
+	if !tc.callback_binding_call_passes(call, name) {
 		return []
 	}
 	call_name := tc.resolved_call_name(id) or { return [] }
