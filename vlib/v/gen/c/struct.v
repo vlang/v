@@ -4905,7 +4905,46 @@ fn (g &FlatGen) generic_struct_init_instance_type(type_name_id u32) ?types.Type 
 	return none
 }
 
+// struct_init_c_type_name returns the C type of a struct literal spelled
+// `type_name_id`. Unless the spelling is a generic application or a flattened
+// generic name, which take the C type of the expected or returned value, the
+// answer only depends on the spelling within one body: the body memo keeps it.
 fn (mut g FlatGen) struct_init_c_type_name(type_name_id u32) string {
+	mut memo := g.body_context_type_memo()
+	if isnil(memo) || memo.struct_init_names.len == 0 {
+		return g.struct_init_c_type_name_uncached(type_name_id)
+	}
+	slot := int(((u64(type_name_id) * u64(0x9e3779b1)) >> 7) & u64(body_struct_init_name_slots - 1))
+	entry := unsafe { &memo.struct_init_names[slot] }
+	if entry.generation == memo.generation && entry.type_id == type_name_id {
+		return entry.name
+	}
+	name := g.struct_init_c_type_name_uncached(type_name_id)
+	if !g.struct_init_c_type_name_reads_context(g.struct_init_import_alias_type_name(type_name_id)) {
+		memo.struct_init_names[slot] = BodyStructInitNameQuery{
+			type_id:    type_name_id
+			generation: memo.generation
+			name:       name
+		}
+	}
+	return name
+}
+
+// struct_init_c_type_name_reads_context reports whether struct_init_c_type_name
+// may consult the expected or returned type for the import-resolved spelling
+// `init_id` (see generic_struct_init_app_ct_from_context and
+// flattened_generic_struct_init_ct_from_context).
+fn (g &FlatGen) struct_init_c_type_name_reads_context(init_id u32) bool {
+	clean_id := flat.source_type_syntax(init_id).trimmed()
+	_, args_source_ids, ok := g.shared_generic_app_parts(clean_id)
+	if ok && args_source_ids.len > 0 {
+		return true
+	}
+	return clean_id != 0 && !flat.source_type_shape(clean_id).has(.bracketed)
+		&& flat.source_type_syntax(clean_id).underscored()
+}
+
+fn (mut g FlatGen) struct_init_c_type_name_uncached(type_name_id u32) string {
 	init_type_name_source_id := g.struct_init_import_alias_type_name(type_name_id)
 	init_type_name_shape := flat.source_type_shape(init_type_name_source_id)
 	typ := g.tc.parse_type(init_type_name_source_id)
