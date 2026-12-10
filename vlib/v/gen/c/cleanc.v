@@ -4492,8 +4492,11 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// including concrete types registered while emitting generic programs.
 	// Worker forks receive independent caches.
 	g.tc.qualify_name_cache = &types.QualifyNameCache{}
+	// The current file's import table is pinned the same way.
+	g.tc.set_import_info_memo(true)
 	defer {
 		g.tc.qualify_name_cache = unsafe { nil }
+		g.tc.set_import_info_memo(false)
 	}
 	g.has_builtins = g.tc.has_builtins
 	g.precompute_shared_alias_pointer_shorts()
