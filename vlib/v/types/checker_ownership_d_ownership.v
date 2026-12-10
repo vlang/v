@@ -1750,8 +1750,9 @@ fn (tc &TypeChecker) ownership_owned_storage_contains_pointer_sum(typ Type, dept
 			name_id := typ.source_type_id()
 			if seen[name_id] { return false }
 			seen[name_id] = true
+			may_share := tc.struct_may_have_shared_fields(name_id)
 			for field in tc.struct_fields_for_type(name_id) {
-				if !tc.struct_field_is_shared(name_id, field.name)
+				if !(may_share && tc.struct_field_is_shared(name_id, field.name))
 					&& tc.ownership_owned_storage_contains_pointer_sum(field.typ, depth + 1, mut seen) {
 					return true
 				}
