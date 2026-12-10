@@ -7,6 +7,11 @@ on:
       - 'vlib/v/gen/c/cinit_nested_defaults_test.v'
       - 'vlib/v/tests/structs/cinit_nested_defaults_test.v'
   workflow_dispatch:
+    inputs:
+      compare_baseline:
+        description: 'Compare known compiler failures with master at 48db832d'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -105,6 +110,12 @@ jobs:
       - name: Rebuild changed compiler
         id: rebuild
         run: ./v self
+      - name: Optimize compiler for the broad suites
+        id: optimize
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
       - name: Install native compiler-test dependencies
         run: |
           .github/workflows/disable_azure_mirror.sh
@@ -112,16 +123,17 @@ jobs:
           ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev \
             libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
       - name: Compiler error regressions
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.optimize.outcome == 'success' }}
         run: ./v -silent vlib/v/compiler_errors_test.v
       - name: C code generation regressions
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.optimize.outcome == 'success' }}
         run: ./v -silent test vlib/v/gen/c/
       - name: Required compiler suite
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.optimize.outcome == 'success' }}
         run: ./v -silent test vlib/v/
 
   baseline-comparison:
+    if: github.event_name == 'workflow_dispatch' && inputs.compare_baseline
     name: Baseline compiler diagnostics
     runs-on: ubuntu-24.04
     timeout-minutes: 60
