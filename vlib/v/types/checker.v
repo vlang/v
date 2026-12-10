@@ -9738,6 +9738,7 @@ fn (mut tc TypeChecker) register_fn_ancillary_owned(name string, shared_params [
 // register_generated_fn_return_type records a return signature and invalidates its transform memos.
 pub fn (mut tc TypeChecker) register_generated_fn_return_type(name string, ret Type) {
 	listed_count := tc.transform_static_method_count
+	collected_count := tc.static_associated_signature_count
 	tc.fn_ret_types[name] = ret
 	tc.fn_ret_types_revision++
 	// The list of static method names (refresh_transform_static_method_names)
@@ -9746,12 +9747,19 @@ pub fn (mut tc TypeChecker) register_generated_fn_return_type(name string, ret T
 		&& !name.contains(flat.static_type_method_name_marker) {
 		tc.transform_static_method_count++
 	}
+	// So do the static method names collected for checking.
+	if collected_count >= 0 && tc.fn_ret_types.len == collected_count + 1
+		&& !name.contains(flat.static_type_method_name_marker) {
+		tc.static_associated_signature_count++
+	}
 }
 
 // unregister_generated_fn_return_type removes a return signature and invalidates its transform memos.
 pub fn (mut tc TypeChecker) unregister_generated_fn_return_type(name string) {
 	tc.fn_ret_types.delete(name)
 	tc.fn_ret_types_revision++
+	// A count cannot tell a removal and a later registration apart either.
+	tc.static_associated_signature_count = -1
 	if tc.transform_static_method_count >= 0 {
 		// A count of the signatures cannot tell a removal and a later registration apart.
 		tc.forget_transform_static_method_names()
