@@ -2330,11 +2330,17 @@ struct V3NativeObjectMode {
 	use_platform_non_c_compiler bool
 }
 
+// is_bundled_libgc_source reports whether this native unit is the bundled
+// Boehm collector, whose separate object needs a compiler-specific -O cap.
+fn is_bundled_libgc_source(source_file string) bool {
+	return source_file == 'thirdparty/libgc/gc.c'
+		|| source_file.ends_with('/thirdparty/libgc/gc.c')
+}
+
 // Bundled Boehm requires atomic builtins that TinyCC does not implement. Its
 // separately built object uses the platform compiler on hosted Linux.
 fn c_source_needs_boehm_platform_compiler(source_file string, target pref.Target, compiler string, mut stats CObjectCacheStats) bool {
-	if target.os != 'linux' || !(source_file == 'thirdparty/libgc/gc.c'
-		|| source_file.ends_with('/thirdparty/libgc/gc.c'))
+	if target.os != 'linux' || !is_bundled_libgc_source(source_file)
 		|| !c_object_compiler_is_tinycc(compiler, mut stats) {
 		return false
 	}
@@ -2377,6 +2383,14 @@ fn c_source_object_command(source_file string, source_language string, mode &V3N
 	// A C helper does not inherit a standard intended for the C++ main unit.
 	args << mode.object_flags.flags_for_compiler(compiler).filter(is_cpp
 		|| !(it.starts_with('-std=c++') || it.starts_with('-std=gnu++')))
+	if is_bundled_libgc_source(source_file) && !pref.ccompiler_is_tinycc(compiler)
+		&& !c_compiler_is_msvc(compiler) {
+		// GCC -O3 makes the bundled collector retain substantially more heap
+		// after a full collection than -O2 does for the same workload (issue
+		// #31910). The last -O wins for GCC and Clang, so cap just this one
+		// translation unit at -O2 without changing the program's own flags.
+		args << '-O2'
+	}
 	if platform_gc && target.arch == 'arm64' {
 		// TinyCC's linker does not provide GCC's outlined atomic helpers.
 		args << '-mno-outline-atomics'
