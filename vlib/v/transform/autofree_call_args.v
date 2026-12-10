@@ -5,7 +5,7 @@ import v.types
 
 fn (mut t Transformer) autofree_call_cleanup_types(id flat.NodeId, call flat.Node) []u32 {
 	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr
-		|| call.children_count < 2
+		|| call.children_count == 0
 		|| (t.tc.resolved_call_name(id) == none && int(id) !in t.generic_call_spec_cache) {
 		return []u32{}
 	}
@@ -32,17 +32,47 @@ fn (mut t Transformer) autofree_call_arg_types(id flat.NodeId, call flat.Node, n
 		|| int(call.children_count) - 1 + offset != params.len {
 		return []u32{}
 	}
+	mut receiver := flat.empty_node
+	if offset == 1 {
+		if selector_id := t.call_selector_callee_id(call) {
+			selector := t.a.node(selector_id)
+			if selector.children_count > 0 {
+				receiver = t.a.child(selector, 0)
+			}
+		}
+	}
 	mut result := []u32{len: int(call.children_count)}
-	for i in 1 .. call.children_count {
-		param_index := i - 1 + offset
-		arg := t.a.child(&call, i)
+	// Slot zero describes the receiver nested inside the callee selector.
+	for i in 0 .. call.children_count {
+		if i == 0 && int(receiver) < 0 { continue }
+		param_index := if i == 0 { 0 } else { i - 1 + offset }
+		arg := if i == 0 { receiver } else { t.a.child(&call, i) }
 		arg_type := t.tc.resolve_type(arg)
 		if params[param_index] is types.Pointer || arg_type is types.Unknown
 			|| arg_type.source_type_id() != params[param_index].source_type_id()
 			|| !t.tc.ownership_type_requires_destruction(arg_type)
-			|| !t.autofree_call_arg_is_fresh(arg)
-			|| t.tc.ownership_call_result_source_args(arg).len > 0 {
+			|| !t.autofree_call_arg_is_fresh(arg) {
 			continue
+		}
+		mut borrows_source := false
+		for source in t.tc.ownership_call_result_source_args(arg) {
+			// A constructor can copy numeric inputs into its fresh storage without
+			// borrowing them, as in Num{digits: [x]}. Keep non-scalar sources alive.
+			if i != 0 || !escape_type_is_scalar_value(t.tc.resolve_type(source)) {
+				borrows_source = true
+				break
+			}
+		}
+		if borrows_source { continue }
+		// The builtin split copies every part into an allocating substring. Other
+		// string methods can return views, so do not infer this from the type alone.
+		if i == 0 && arg_type is types.String && name == 'string.split' {
+			file := t.tc.fn_type_files[name] or { '' }
+			source := (t.a.cached_header_sources[file] or { file }).replace('\\', '/')
+			if source.starts_with('vlib/builtin/') || source.contains('/vlib/builtin/') {
+				result[i] = arg_type.source_type_id()
+				continue
+			}
 		}
 		// Builder copies these string arguments into its own array; neither method
 		// keeps the source buffer. Do not infer this contract for user methods.
@@ -54,6 +84,11 @@ fn (mut t Transformer) autofree_call_arg_types(id flat.NodeId, call flat.Node, n
 				result[i] = arg_type.source_type_id()
 				continue
 			}
+		}
+		// Returning an addressable scalar can implicitly take its address. Such
+		// results must keep the receiver alive even without an explicit `&` node.
+		if i == 0 && !autofree_receiver_result_is_value(t.tc.resolve_type(id)) {
+			continue
 		}
 		mut declaration := flat.empty_node
 		if spec := t.generic_call_spec_cache[int(id)] {
@@ -86,7 +121,7 @@ fn (mut t Transformer) autofree_call_arg_types(id flat.NodeId, call flat.Node, n
 			body := t.a.child(fn_node, j)
 			if t.a.node(body).kind == .param { continue }
 			has_body = true
-			if !t.autofree_param_does_not_escape(body, parameter, params[param_index]) {
+			if !t.autofree_param_does_not_escape(body, parameter, params[param_index], i == 0) {
 				borrows = false
 				break
 			}
@@ -96,6 +131,22 @@ fn (mut t Transformer) autofree_call_arg_types(id flat.NodeId, call flat.Node, n
 		}
 	}
 	return result
+}
+
+fn autofree_receiver_result_is_value(typ types.Type) bool {
+	match typ {
+		types.Unknown, types.Pointer { return false }
+		types.Alias { return autofree_receiver_result_is_value(typ.base_type) }
+		types.OptionType { return autofree_receiver_result_is_value(typ.base_type) }
+		types.ResultType { return autofree_receiver_result_is_value(typ.base_type) }
+		types.MultiReturn {
+			for item in typ.types {
+				if !autofree_receiver_result_is_value(item) { return false }
+			}
+		}
+		else {}
+	}
+	return true
 }
 
 // A dynamic function value can shadow a declaration with a fresh-return
@@ -132,11 +183,15 @@ fn (t &Transformer) autofree_param_projection_type(id flat.NodeId, parameter str
 	return none
 }
 
-fn (t &Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter string, param_type types.Type) bool {
+fn (t &Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter string, param_type types.Type, is_receiver bool) bool {
 	if !t.fixed_array_expr_mentions_param(id, parameter) { return true }
 	node := t.a.node(id)
 	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .asm_stmt, .sql_expr]
 		|| (node.kind == .prefix && node.op == .amp) {
+		return false
+	}
+	if is_receiver && node.kind == .cast_expr
+		&& !autofree_receiver_result_is_value(t.tc.resolve_type(id)) {
 		return false
 	}
 	if node.kind == .call && node.children_count > 0 {
@@ -162,6 +217,9 @@ fn (t &Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter str
 				}
 			}
 		}
+		// A scalar-looking argument can be implicitly passed by reference.
+		// Only the recognized copying call above proves that storage cannot escape.
+		if is_receiver { return false }
 	}
 	// A builtin container length cannot carry a reference to its storage, even
 	// though an arbitrary machine-sized integer can encode an address.
@@ -171,12 +229,30 @@ fn (t &Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter str
 			if clean is types.String || clean is types.Array || clean is types.Map { return true }
 		}
 	}
+	// Reading a scalar array element copies its value, not the array's storage.
+	// Check index expressions too: computing an index can itself retain the receiver.
+	if is_receiver && node.kind == .index && node.children_count == 2
+		&& !index_node_is_range(t.a, node)
+		&& !t.expr_is_overloaded_index_result(id) {
+		if base := t.autofree_param_projection_type(t.a.child(node, 0), parameter, param_type) {
+			clean := types.unalias_type(base)
+			if clean is types.Array {
+				if escape_type_is_scalar_value(clean.elem_type) {
+					return t.autofree_param_does_not_escape(t.a.child(node, 1), parameter, param_type, is_receiver)
+				}
+			} else if clean is types.ArrayFixed {
+				if escape_type_is_scalar_value(clean.elem_type) {
+					return t.autofree_param_does_not_escape(t.a.child(node, 1), parameter, param_type, is_receiver)
+				}
+			}
+		}
+	}
 	if node.kind in [.ident, .selector, .index] {
 		typ := t.autofree_param_projection_type(id, parameter, param_type) or { return false }
 		return escape_type_is_scalar_value(typ) && !escape_scalar_result_can_encode_address(typ)
 	}
 	for i in 0 .. node.children_count {
-		if !t.autofree_param_does_not_escape(t.a.child(node, i), parameter, param_type) {
+		if !t.autofree_param_does_not_escape(t.a.child(node, i), parameter, param_type, is_receiver) {
 			return false
 		}
 	}

@@ -25682,7 +25682,8 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 		// inside a compound expression (`1 + (match ...)`, `i64(match ...)`): lowering it still
 		// materializes the inner branch into pending_stmts, so an earlier operand must be
 		// stabilized to keep source order.
-		mut last_branch := if is_method && t.is_value_match_or_if_operand(recv_id) {
+		mut last_branch := if is_method && ((autofree_arg_types.len > 0 && autofree_arg_types[0] != 0)
+			|| t.is_value_match_or_if_operand(recv_id)) {
 			0
 		} else {
 			-1
@@ -25731,7 +25732,10 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 			mut changed := false
 			mut new_fn_id := original_fn_id
 			if is_method {
-				new_recv := if t.is_value_match_or_if_operand(recv_id) {
+				new_recv := if autofree_arg_types.len > 0 && autofree_arg_types[0] != 0 {
+					changed = true
+					t.materialize_autofree_call_arg(t.transform_expr(recv_id), autofree_arg_types[0], mut autofree_arg_drops)
+				} else if t.is_value_match_or_if_operand(recv_id) {
 					r := t.materialize_value_branch_operand(recv_id)
 					if r != recv_id {
 						changed = true

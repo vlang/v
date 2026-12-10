@@ -154,6 +154,38 @@ fn main() {
 }
 ```
 
+## Autofree temporary method receivers
+
+With `-autofree`, a fresh temporary receiver is released after a method call
+when the compiler proves that its storage does not escape. The final owned
+result retains its normal cleanup at scope exit. A named receiver remains
+usable, and `@[manualfree]` suppresses automatic receiver cleanup.
+
+```v
+struct Num {
+	digits []u64
+}
+
+fn new_num(x u64) Num {
+	return Num{digits: [x]}
+}
+
+fn (n Num) twice() Num {
+	return Num{digits: [n.digits[0] * 2]}
+}
+
+fn main() {
+	value := new_num(10).twice().twice()
+	assert value.digits[0] == 40
+}
+```
+
+The same rule releases an allocating string slice used by builtin `.split()`.
+Do not apply it to returned receiver storage or borrowed views such as
+`.substr_unsafe()`. The runtime lifetime checks are in
+`vlib/v/compiler_tests/autofree_temporary_receiver_test.v` and
+`vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v`.
+
 ## Enabling the check in your own build
 
 ```bash
