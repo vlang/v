@@ -79,6 +79,47 @@ fn test_builtin_inline_calls_from_other_modules() {
 	assert res.output.contains('my_helper fn might be inlined'), res.output
 }
 
+fn test_vet_excludes_only_directory_segments_below_walk_root() {
+	vexe := os.getenv('VEXE')
+	root := os.join_path(os.temp_dir(), 'vvet_dirs_${os.getpid()}')
+	cwd := os.getwd()
+	os.mkdir_all(root)!
+	defer {
+		os.chdir(cwd) or { panic(err) }
+		os.rmdir_all(root) or {}
+	}
+	os.chdir(root)!
+	included := ['latest.v', 'foo_test.v', 'sub/latest.v', 'contest/shortest.vv']
+	excluded := ['testdata/bad.v', 'testdata/test/deeper.v', 'sub/test/bad.v', 'slow_test/bad.v']
+	mut dot_files := []string{cap: 2 * included.len}
+	for pkg in ['pkg', 'my_test_ws/pkg'] {
+		for files in [included, excluded] {
+			for file in files {
+				path := '${pkg}/${file}'.replace('/', os.path_separator)
+				os.mkdir_all(os.dir(path))!
+				os.write_file(path, 'module main\n')!
+			}
+		}
+		dot_files << included.map('${pkg}/${it}')
+	}
+
+	for target in ['pkg', 'pkg/', './pkg', './pkg//', os.join_path(root, 'my_test_ws', 'pkg')] {
+		assert_vetted_files(vexe, target, included)
+	}
+	assert_vetted_files(vexe, '.', dot_files)
+	assert_vetted_files(vexe, 'pkg/testdata', ['bad.v'])
+	assert_vetted_files(vexe, 'pkg/testdata/', ['bad.v'])
+}
+
+fn assert_vetted_files(vexe string, target string, files []string) {
+	res := os.exec([vexe, 'vet', '-nocolor', '-v', target])
+	assert res.exit_code == 0, res.output
+	found := res.output.split_into_lines().filter(it.starts_with('vetting file ')).sorted()
+	prefix := target.replace('/', os.path_separator).trim_right(os.path_separator) + os.path_separator
+	expected := files.map("vetting file '${prefix}${it.replace('/', os.path_separator)}'...").sorted()
+	assert found == expected, res.output
+}
+
 // test_local_function_shadows_builtin_inline_calls verifies that unqualified calls
 // are not credited to a same-named builtin function when the caller module declares
 // its own function.
