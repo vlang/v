@@ -1,0 +1,85 @@
+name: Memory mapped file ownership
+
+on:
+  pull_request:
+    paths:
+      - 'vlib/os/mmap*'
+      - '.github/workflows/os_mmap_ownership_ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: os-mmap-ownership-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.compiler }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    env:
+      VJOBS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build V
+        id: build
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Rebuild compiler
+        run: ./v self
+      - name: Verify wrapper and metadata allocations
+        run: |
+          ./v -cc ${{ matrix.compiler }} -gc none -d track_heap -nocache -silent vlib/os/mmap_allocations_test.c.v
+          ./v -cc ${{ matrix.compiler }} -autofree -gc none -nocache -silent vlib/os/mmap_autofree_test.v
+      - name: Run memory mapped file regressions
+        run: |
+          ./v -cc ${{ matrix.compiler }} -silent vlib/os/mmap_test.v
+          ./v check-md vlib/os/mmap.md
+      - name: Verify formatting
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          ./v fmt -w vlib/os/mmap.v vlib/os/mmap_nix.c.v vlib/os/mmap_windows.c.v vlib/os/mmap_allocations_test.c.v vlib/os/mmap_allocations_windows_test.c.v vlib/os/mmap_autofree_test.v
+          git diff --exit-code
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      VJOBS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare tool cache
+        run: .\.github\workflows\setup_windows_tool_cache.ps1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+      - name: Build V
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Rebuild compiler and verify Windows mappings
+        shell: pwsh
+        run: |
+          .\v.exe self
+          if ($LASTEXITCODE -ne 0) { throw "Compiler rebuild failed" }
+          foreach ($cc in @('gcc', 'msvc', 'tcc')) {
+            .\v.exe -cc $cc -no-retry-compilation -gc none -d track_heap -nocache -silent vlib/os/mmap_allocations_test.c.v
+            if ($LASTEXITCODE -ne 0) { throw "$cc wrapper allocation regression failed" }
+            .\v.exe -cc $cc -no-retry-compilation -gc none -d track_heap -nocache -silent vlib/os/mmap_allocations_windows_test.c.v
+            if ($LASTEXITCODE -ne 0) { throw "$cc path allocation regression failed" }
+            .\v.exe -cc $cc -no-retry-compilation -autofree -gc none -nocache -silent vlib/os/mmap_autofree_test.v
+            if ($LASTEXITCODE -ne 0) { throw "$cc autofree mapping regression failed" }
+            .\v.exe -cc $cc -no-retry-compilation -silent vlib/os/mmap_test.v
+            if ($LASTEXITCODE -ne 0) { throw "$cc mapping regression failed" }
+          }
