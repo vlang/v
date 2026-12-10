@@ -1218,6 +1218,7 @@ mut:
 	cur_fn_ret_is_optional          bool
 	cur_fn_ret_base                 types.Type = cgen_void_type
 	defer_return_tmp_var            string
+	in_contract_return_cleanup      bool // emit postconditions only on ordinary returns
 	active_locks                    []ActiveLock
 	unsafe_depth                    int
 	loop_depth                      int

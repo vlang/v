@@ -24184,6 +24184,9 @@ fn (mut t Transformer) transform_if_stmt(id flat.NodeId, node flat.Node) []flat.
 
 // transform_defer_stmt transforms transform defer stmt data for transform.
 fn (mut t Transformer) transform_defer_stmt(id flat.NodeId, node flat.Node) []flat.NodeId {
+	if node.value == flat.fn_contract_runtime_marker && !isnil(t.tc) && t.tc.is_prod {
+		return []flat.NodeId{}
+	}
 	if node.children_count == 0 {
 		return [id]
 	}
@@ -24591,6 +24594,9 @@ fn (mut t Transformer) transform_children_stmt(id flat.NodeId, node flat.Node) [
 // last two children, and `node.value` gets `assert_infix_values_marker`, followed by
 // the source spans of both operands, so that a failed assert can report them.
 fn (mut t Transformer) transform_assert_stmt(id flat.NodeId, node flat.Node) []flat.NodeId {
+	if node.value == flat.fn_contract_runtime_marker && !isnil(t.tc) && t.tc.is_prod {
+		return []flat.NodeId{}
+	}
 	if node.children_count == 0 {
 		return [id]
 	}

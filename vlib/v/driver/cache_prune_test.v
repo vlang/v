@@ -420,6 +420,7 @@ fn test_inputs_that_use_the_compiler_pool() {
 	vlib := os.join_path(@VEXEROOT, 'vlib')
 	assert inputs_use_compiler_pool([os.join_path(vlib, 'v', 'v.v')])
 	assert inputs_use_compiler_pool([os.join_path(vlib, 'v', 'types', 'checker.v')])
+	assert inputs_use_compiler_pool([os.join_path(@VEXEROOT, 'cmd', 'tools', 'vverify', 'vverify.v')])
 	assert !inputs_use_compiler_pool([os.join_path(vlib, 'v', 'token', 'token.v')])
 	assert !inputs_use_compiler_pool([os.join_path(vlib, 'strings', 'builder_test.v')])
 	root := os.join_path(os.vtmp_dir(), 'compiler_pool_inputs_${os.getpid()}')

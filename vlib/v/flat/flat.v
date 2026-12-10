@@ -166,7 +166,13 @@ pub enum NodeKind as u8 {
 	// A `$dbg;` statement. Keep new node kinds at the end because the hot phase
 	// dispatchers use stable numeric ids for the older kinds.
 	debugger_stmt
+	// A source function contract clause. Verification and formatting preserve
+	// this node; ordinary compilation lowers it to checked runtime assertions.
+	fn_contract
 }
+
+// fn_contract_runtime_marker identifies compiler-generated contract checks.
+pub const fn_contract_runtime_marker = '__v_fn_contract'
 
 // Op lists op values used by flat.
 pub enum Op as u8 {
