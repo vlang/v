@@ -128,10 +128,22 @@ fn padded_decimal_string_keeps_input_valid() bool {
 		&& integer.digits[1] == 0 && integer.digits[2] == 0
 }
 
+fn integer_matches_small_value(integer Integer, expected int) bool {
+	if expected == 0 {
+		return integer.signum == 0 && integer.digits.len == 0
+	}
+	sign := if expected < 0 { -1 } else { 1 }
+	magnitude := u64(if expected < 0 { -expected } else { expected })
+	return integer.signum == sign && integer.digits.len == 1 && integer.digits[0] == magnitude
+}
+
 fn integer_power_keeps_base_valid(value int, exponent u32, expected int) bool {
 	base := integer_from_int(value)
 	power := base.pow(exponent)
-	return power.int() == expected && base.int() == value
+	next := base.pow(exponent + 1)
+	return integer_matches_small_value(power, expected)
+		&& integer_matches_small_value(next, expected * value)
+		&& integer_matches_small_value(base, value)
 }
 
 fn multi_limb_integer_power_keeps_base_valid() bool {
@@ -141,16 +153,25 @@ fn multi_limb_integer_power_keeps_base_valid() bool {
 		&& power.digits[0] == 0 && power.digits[1] == 0 && power.digits[2] == 2
 }
 
-fn large_decimal_power_keeps_base_valid(exponent u32) bool {
+fn large_decimal_power_keeps_base_valid(exponent u32, delta int) bool {
 	base := integer_from_int(10)
 	power := base.pow(exponent)
-	text := power.str()
-	if base.int() != 10 || power.signum != 1 || text.len != int(exponent) + 1
-		|| text[0] != `1` {
+	offset := integer_from_int(delta)
+	value := power + offset
+	text := value.str()
+	length := int(exponent) + if delta < 0 { 0 } else { 1 }
+	if base.int() != 10 || power.signum != 1 || value.signum != 1 || text.len != length {
 		return false
 	}
-	for i in 1 .. text.len {
-		if text[i] != `0` {
+	for i in 0 .. text.len {
+		expected := if delta < 0 {
+			`9`
+		} else if i == 0 || (delta > 0 && i == text.len - 1) {
+			`1`
+		} else {
+			`0`
+		}
+		if text[i] != expected {
 			return false
 		}
 	}
@@ -170,6 +191,7 @@ fn check_decimal_string_allocations(value int, expected string) {
 fn test_integer_decimal_strings_release_temporary_storage() {
 	check_decimal_string_allocations(1234, '1234')
 	check_decimal_string_allocations(-1234, '-1234')
+	check_decimal_string_allocations(0, '0')
 }
 
 fn test_integer_multi_limb_decimal_string_releases_temporary_storage() {
@@ -229,12 +251,14 @@ fn test_integer_multi_limb_power_releases_temporary_storage() {
 
 fn test_integer_recursive_decimal_string_releases_temporary_storage() {
 	for exponent in [u32(300), 1000]! {
-		C.big_heap_start()
-		valid := large_decimal_power_keeps_base_valid(exponent)
-		remaining := C.big_heap_live_count()
-		bytes := C.big_heap_live_bytes()
-		C.big_heap_stop()
-		assert valid
-		assert remaining == 0, 'recursive decimal string retained ${remaining} allocations (${bytes} bytes)'
+		for delta in [-1, 0, 1]! {
+			C.big_heap_start()
+			valid := large_decimal_power_keeps_base_valid(exponent, delta)
+			remaining := C.big_heap_live_count()
+			bytes := C.big_heap_live_bytes()
+			C.big_heap_stop()
+			assert valid
+			assert remaining == 0, 'decimal string of 10^${exponent} + ${delta} retained ${remaining} allocations (${bytes} bytes)'
+		}
 	}
 }

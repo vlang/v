@@ -11,17 +11,18 @@ struct DecimalPower {
 // ending at the first 10^width with 2 * width >= size.
 fn decimal_powers(size int) []DecimalPower {
 	// Reuse successive squares throughout one conversion, without shared mutable state.
-	mut power := DecimalPower{
-		value: integer_from_int(10).pow(decimal_power_digits)
+	mut ten := integer_from_int(10)
+	defer { unsafe { ten.free() } }
+	mut powers := [DecimalPower{
+		value: ten.pow(decimal_power_digits)
 		width: decimal_power_digits
-	}
-	mut powers := [power]
-	for power.width * 2 < size {
-		power = DecimalPower{
+	}]
+	for powers[powers.len - 1].width * 2 < size {
+		power := &powers[powers.len - 1]
+		powers << DecimalPower{
 			value: power.value * power.value
 			width: power.width * 2
 		}
-		powers << power
 	}
 	return powers
 }
