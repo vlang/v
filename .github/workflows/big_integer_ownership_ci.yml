@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - 'vlib/math/big/**'
-      - 'vlib/v/gen/c/fn.v'
+      - 'vlib/v/types/checker_ownership_d_ownership.v'
       - 'vlib/v/tests/autofree_mut_array_replacement_test.v'
       - '.github/workflows/big_integer_ownership_ci.yml'
   workflow_dispatch:
@@ -41,10 +41,10 @@ jobs:
         run: |
           ./v self -o v_self
           ./v_self version
-      - name: Verify mutable array replacement ABI
+      - name: Verify mutable array caller ownership
         run: |
           ./v -cc ${{ matrix.compiler }} -autofree -gc none -nocache -silent vlib/v/tests/autofree_mut_array_replacement_test.v
-      - name: Verify TinyCC mutable array replacement ABI
+      - name: Verify TinyCC mutable array caller ownership
         if: matrix.compiler == 'clang'
         run: ./v -cc tcc -no-retry-compilation -autofree -gc none -nocache -silent vlib/v/tests/autofree_mut_array_replacement_test.v
       - name: Verify arithmetic and printing allocations
@@ -77,7 +77,8 @@ jobs:
           import re
           import sys
           lines = open(sys.argv[1]).read().splitlines()
-          names = ('main__replace_mut_array', 'main__borrow_array_first', 'main__test_mut_array_replacement_drops_the_value_in_the_callers_slot')
+          source = open('vlib/v/tests/autofree_mut_array_replacement_test.v').read()
+          names = ['main__' + name for name in re.findall(r'^fn\s+(\w+)\(', source, re.MULTILINE)]
           active = False
           for line in lines:
               if line and not line[0].isspace() and not line.endswith(';') and any(re.search(r'\b' + re.escape(name) + r'\(', line) for name in names):
@@ -90,5 +91,5 @@ jobs:
       - name: Verify formatting
         if: always() && steps.build.outcome == 'success'
         run: |
-          ./v fmt -w vlib/math/big/integer.v vlib/math/big/arithmetic_allocations_test.c.v vlib/v/gen/c/fn.v vlib/v/tests/autofree_mut_array_replacement_test.v
+          ./v fmt -w vlib/math/big/integer.v vlib/math/big/arithmetic_allocations_test.c.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/tests/autofree_mut_array_replacement_test.v
           git diff --exit-code

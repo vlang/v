@@ -8725,17 +8725,16 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 		arg_type := g.usable_expr_type(arg_id)
 		g.writeln('({')
 		g.indent++
-		// Drops operate on values, including mutable parameters held in pointer slots.
 		mut expr := ''
 		if g.expr_is_addressable(arg_id) {
 			if g.expr_is_stable_for_reuse(arg_id) {
-				expr = g.expr_to_string_with_expected_type(arg_id, arg_type)
+				expr = g.expr_to_string(arg_id)
 			} else {
 				tmp := g.tmp_count
 				g.tmp_count++
 				ct := g.value_c_type(arg_type)
 				g.write('${ct}* _drop_owned_ref${tmp} = &(')
-				g.gen_expr_with_expected_type(arg_id, arg_type)
+				g.gen_expr(arg_id)
 				g.writeln(');')
 				expr = '*_drop_owned_ref${tmp}'
 			}
@@ -8744,7 +8743,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 			g.tmp_count++
 			ct := g.value_c_type(arg_type)
 			g.write('${ct} _drop_owned_value${tmp} = ')
-			g.gen_expr_with_expected_type(arg_id, arg_type)
+			g.gen_expr(arg_id)
 			g.writeln(';')
 			expr = '_drop_owned_value${tmp}'
 		}
