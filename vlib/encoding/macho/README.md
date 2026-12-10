@@ -44,7 +44,8 @@ fn main() {
 ## What is exposed
 
 - `File`: CPU type and subtype, file type, flags, UUID, entry offset, code
-  signature range, encryption flag and the list of linked dylibs.
+  signature range, encryption flag, the image's own install name (`id_dylib`)
+  and the list of linked dylibs.
 - `segments` and `sections`: names, virtual addresses and sizes, file offsets,
   protections and section flags.
 - `symbols()`: `nlist` entries with names resolved through the string table.

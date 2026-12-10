@@ -127,6 +127,7 @@ pub:
 pub mut:
 	entry_offset   u64
 	uuid           string
+	id_dylib       string // LC_ID_DYLIB: the image's own install name
 	segments       []Segment
 	sections       []Section
 	dylibs         []string
@@ -175,14 +176,15 @@ pub fn parse_bytes(data []u8) !&File {
 		file_type:   file_type_from_value(read_u32(data, 12)!)
 		flags:       read_u32(data, 24)!
 	}
-	f.parse_load_commands(ncmds, header_size)!
+	f.parse_load_commands(ncmds, header_size, int(sizeofcmds))!
 	return f
 }
 
-fn (mut f File) parse_load_commands(ncmds u32, header_size int) ! {
+fn (mut f File) parse_load_commands(ncmds u32, header_size int, sizeofcmds int) ! {
+	commands_end := header_size + sizeofcmds
 	mut pos := header_size
 	for _ in 0 .. ncmds {
-		if pos + 8 > f.data.len {
+		if pos + 8 > commands_end {
 			return error('macho: truncated load command')
 		}
 		cmd := read_u32(f.data, pos)!
@@ -190,23 +192,42 @@ fn (mut f File) parse_load_commands(ncmds u32, header_size int) ! {
 		if cmd_size < 8 || cmd_size % 4 != 0 {
 			return error('macho: invalid load command size ${cmd_size}')
 		}
-		if u64(pos) + u64(cmd_size) > u64(f.data.len) {
+		if u64(pos) + u64(cmd_size) > u64(commands_end) {
 			return error('macho: load command exceeds the file')
 		}
 		match cmd {
 			0x1 { f.parse_segment(pos, int(cmd_size), false)! }
 			0x19 { f.parse_segment(pos, int(cmd_size), true)! }
-			0x2 { f.parse_symtab(pos)! }
-			0x1b { f.parse_uuid(pos)! }
+			0x2 { f.parse_symtab(pos, int(cmd_size))! }
+			0x1b { f.parse_uuid(pos, int(cmd_size))! }
 			0x1d {
+				if cmd_size < 16 {
+					return error('macho: truncated LC_CODE_SIGNATURE')
+				}
 				f.code_signature = DataRange{
 					offset: read_u32(f.data, pos + 8)!
 					size:   read_u32(f.data, pos + 12)!
 				}
 			}
-			0x21, 0x2c { f.is_encrypted = read_u32(f.data, pos + 16)! != 0 }
-			0x80000028 { f.entry_offset = read_u64(f.data, pos + 8)! }
-			0xc, 0xd, 0x80000018, 0x8000001f, 0x80000023 { f.parse_dylib(pos, int(cmd_size))! }
+			0x21, 0x2c {
+				if cmd_size < 20 {
+					return error('macho: truncated encryption info command')
+				}
+				f.is_encrypted = read_u32(f.data, pos + 16)! != 0
+			}
+			0x80000028 {
+				if cmd_size < 16 {
+					return error('macho: truncated LC_MAIN')
+				}
+				f.entry_offset = read_u64(f.data, pos + 8)!
+			}
+			0xc, 0x80000018, 0x8000001f, 0x80000023 {
+				f.dylibs << f.dylib_name(pos, int(cmd_size))!
+			}
+			0xd {
+				// LC_ID_DYLIB is the image's own install name, not a dependency.
+				f.id_dylib = f.dylib_name(pos, int(cmd_size))!
+			}
 			else {}
 		}
 		pos += int(cmd_size)
@@ -246,24 +267,30 @@ fn (mut f File) parse_segment(pos int, cmd_size int, is_64bit bool) ! {
 	}
 }
 
-fn (mut f File) parse_symtab(pos int) ! {
+fn (mut f File) parse_symtab(pos int, cmd_size int) ! {
+	if cmd_size < 24 {
+		return error('macho: truncated LC_SYMTAB')
+	}
 	f.symtab_offset = read_u32(f.data, pos + 8)!
 	f.symtab_count = read_u32(f.data, pos + 12)!
 	f.strtab_offset = read_u32(f.data, pos + 16)!
 	f.strtab_size = read_u32(f.data, pos + 20)!
 }
 
-fn (mut f File) parse_uuid(pos int) ! {
-	if pos + 24 > f.data.len {
+fn (mut f File) parse_uuid(pos int, cmd_size int) ! {
+	if cmd_size < 24 || pos + 24 > f.data.len {
 		return error('macho: truncated LC_UUID')
 	}
 	raw := f.data[pos + 8..pos + 24].hex()
 	f.uuid = '${raw[0..8]}-${raw[8..12]}-${raw[12..16]}-${raw[16..20]}-${raw[20..32]}'
 }
 
-fn (mut f File) parse_dylib(pos int, cmd_size int) ! {
+fn (mut f File) dylib_name(pos int, cmd_size int) !string {
+	if cmd_size < 12 {
+		return error('macho: truncated dylib command')
+	}
 	name_offset := read_u32(f.data, pos + 8)!
-	f.dylibs << lc_string(f.data, pos, cmd_size, name_offset)!
+	return lc_string(f.data, pos, cmd_size, name_offset)!
 }
 
 // symbols reads the symbol table and resolves names through the string table.

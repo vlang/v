@@ -322,3 +322,34 @@ fn test_rejects_malformed_images() {
 	assert fat_error([]u8{}) == 'macho: truncated fat header'
 	assert fat_error(build_macho64()) == 'macho: not a fat Mach-O header'
 }
+
+// single_command_image builds a 64-bit Mach-O header with one load command.
+fn single_command_image(cmd u32, cmd_size int) []u8 {
+	mut b := []u8{len: 32 + cmd_size, init: 0}
+	set_u32(mut b, 0, 0xfeedfacf)
+	set_u32(mut b, 16, 1) // ncmds
+	set_u32(mut b, 20, u32(cmd_size)) // sizeofcmds
+	set_u32(mut b, 32, cmd)
+	set_u32(mut b, 36, u32(cmd_size))
+	return b
+}
+
+fn test_short_load_commands_are_rejected() {
+	assert thin_error(single_command_image(0x1b, 8)) == 'macho: truncated LC_UUID'
+	assert thin_error(single_command_image(0x2, 8)) == 'macho: truncated LC_SYMTAB'
+	assert thin_error(single_command_image(0xc, 8)) == 'macho: truncated dylib command'
+	assert thin_error(single_command_image(0x1d, 8)) == 'macho: truncated LC_CODE_SIGNATURE'
+	assert thin_error(single_command_image(0x21, 16)) == 'macho: truncated encryption info command'
+	assert thin_error(single_command_image(0x80000028, 12)) == 'macho: truncated LC_MAIN'
+}
+
+fn test_id_dylib_is_not_a_dependency() {
+	mut b := build_macho64()
+	// The fixture's last load command is LC_LOAD_DYLIB: the segment, symtab,
+	// uuid, main and code signature commands precede it.
+	dylib := 32 + (72 + 80) + 24 + 24 + 24 + 16
+	set_u32(mut b, dylib, 0xd)
+	f := parse_bytes(b)!
+	assert f.dylibs.len == 0
+	assert f.id_dylib == '/usr/lib/libSystem.B.dylib'
+}
