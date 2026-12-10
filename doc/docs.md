@@ -11834,7 +11834,9 @@ including builds that hide other symbols by default.
 
 When compiling a Windows DLL with `-shared`, V generates a default `DllMain`
 that calls `_vinit_caller()` on `DLL_PROCESS_ATTACH` and `_vcleanup_caller()`
-on `DLL_PROCESS_DETACH`.
+on `DLL_PROCESS_DETACH` when the DLL is explicitly unloaded (`reserved == NULL`).
+Cleanup releases TinyCC's fiber-local storage keys before the DLL's callbacks become invalid.
+At process termination, Windows releases the process resources without running this teardown.
 
 If you export your own `DllMain`, V will not generate the default one. Call
 `C._vinit_caller()` and `C._vcleanup_caller()` from your entry point to keep
@@ -11852,10 +11854,9 @@ fn C._vcleanup_caller()
 @[export: 'DllMain']
 pub fn dll_main(hinst C.HINSTANCE, reason C.DWORD, reserved C.LPVOID) C.BOOL {
 	_ = hinst
-	_ = reserved
 	if reason == C.DWORD(1) {
 		C._vinit_caller()
-	} else if reason == C.DWORD(0) {
+	} else if reason == C.DWORD(0) && reserved == unsafe { nil } {
 		C._vcleanup_caller()
 	}
 	return C.BOOL(1)
