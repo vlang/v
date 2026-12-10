@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: autofree-array-replacement-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux:
     runs-on: ubuntu-24.04
@@ -29,6 +33,7 @@ jobs:
         id: rebuild
         run: ./v self
       - name: Verify formatting
+        id: formatting
         run: |
           if ! ./v fmt -verify vlib/v/transform/transform.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/compiler_tests/autofree_array_replacement_test.v; then
             ./v fmt -diff vlib/v/transform/transform.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/compiler_tests/autofree_array_replacement_test.v
@@ -36,6 +41,7 @@ jobs:
           fi
           git diff --check
       - name: Run array replacement regressions with GCC and Clang
+        id: runtime
         if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: |
           VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_array_replacement_test.v
@@ -43,6 +49,7 @@ jobs:
           ./v -cc clang -silent vlib/v/compiler_tests/autofree_owned_aggregate_cleanup_test.v
           ./v -cc clang -silent vlib/v/compiler_tests/autofree_array_append_branch_test.v
       - name: Run array replacement regressions with AddressSanitizer and LeakSanitizer
+        id: sanitizer
         if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         env:
           V_TEST_AUTOFREE_ARRAY_SANITIZE: '1'
@@ -50,18 +57,28 @@ jobs:
           LSAN_OPTIONS: 'exitcode=23'
         run: ./v -cc clang -silent vlib/v/compiler_tests/autofree_array_replacement_test.v
       - name: Check memory guide examples
+        id: docs
         if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: ./v check-md vlib/v/skills/v-memory/references/OWNERSHIP.md
+      - name: Optimize compiler for broad validation
+        id: optimize
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.formatting.outcome == 'success' && steps.runtime.outcome == 'success' && steps.sanitizer.outcome == 'success' && steps.docs.outcome == 'success' }}
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
       - name: Install compiler-test dependencies
         id: dependencies
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.optimize.outcome == 'success' }}
         run: |
           .github/workflows/disable_azure_mirror.sh
           ./v retry -- sudo apt update
           ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
       - name: Run compiler diagnostics
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.optimize.outcome == 'success' && steps.dependencies.outcome == 'success' }}
         run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: Run type checker tests
+        if: ${{ !cancelled() && steps.optimize.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        run: ./v -silent test vlib/v/types/
       - name: Run compiler tests
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.optimize.outcome == 'success' && steps.dependencies.outcome == 'success' }}
         run: ./v -silent test vlib/v/
