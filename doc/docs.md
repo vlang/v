@@ -2694,6 +2694,27 @@ A match statement is a shorter way to write a sequence of `if - else` statements
 When a matching branch is found, the following statement block will be run.
 The else branch will be run when no other branches match.
 
+The subject of `match` is a full expression; parentheses may enclose only part of it.
+Separate `match` from a parenthesized subject with whitespace. An adjacent `match(...)`
+calls a function named `match`.
+
+```v
+fn match() int {
+	return 18
+}
+
+fn main() {
+	a := 1
+	b := 2
+	result := match (a << 4) | b {
+		18 { 'ok' }
+		else { 'else' }
+	}
+	assert result == 'ok'
+	assert match() == 18
+}
+```
+
 ```v
 number := 2
 s := match number {
