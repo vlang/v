@@ -983,8 +983,12 @@ fn test_flag_of_another_flow_does_not_defeat_a_skip() {
 		flow:  noop
 	)
 	c.execute(['hashed'])!
+	// The identity stamp is mandatory on a flow's first run, so prime the
+	// mtime flow once before testing that another flow's flag leaves it skipped.
+	c.execute(['timed'])!
+	os.write_file('log', '')!
 	c.execute(['timed', 'hashed', '--fast'])!
-	assert contents('log') == 'hashed '
+	assert contents('log') == ''
 }
 
 // test_hash_flow_reruns_when_a_script_flag_changes checks that the flags of the
