@@ -13,7 +13,7 @@ fn (t &Transformer) has_consumable_scalar_result(id flat.NodeId) bool {
 	}
 	if node.kind in [.or_expr, .cast_expr] && node.children_count > 0 {
 		source := t.unwrap_parens(t.a.child(node, 0))
-		if t.a.node(source).kind == .call {
+		if t.a.node(source).kind == .call && t.scalar_result_call_has_provenance(source) {
 			result := types.unalias_type(t.tc.resolve_type(source))
 			if result is types.Unknown {
 				return true
@@ -33,6 +33,18 @@ fn (t &Transformer) has_consumable_scalar_result(id flat.NodeId) bool {
 		}
 	}
 	return false
+}
+
+// A resolved zero-argument function has no inputs whose provenance this unwrap
+// could discard. Function values may hold captures, and methods have a receiver;
+// an unresolved declaration must keep the conservative frame scan.
+fn (t &Transformer) scalar_result_call_has_provenance(id flat.NodeId) bool {
+	call := t.a.node(id)
+	if call.children_count != 1 {
+		return true
+	}
+	summary := t.scalar_result_call_summary(id) or { return true }
+	return summary.len != 0
 }
 
 // These summaries rule out retaining a parameter's provenance through effects.
