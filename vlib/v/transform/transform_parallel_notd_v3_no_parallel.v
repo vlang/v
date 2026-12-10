@@ -2495,7 +2495,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 // instead of mapping and faulting in a new one each.
 fn (mut t Transformer) begin_mono_batch_scratch() voidptr {
 	if t.mono_batch_scratch != unsafe { nil }
-		&& transform_worker_scope_reenter(t.mono_batch_scratch, transform_sole_batch_arena_keep_bytes) {
+		&& transform_worker_scope_reenter(t.mono_batch_scratch, monomorph_batch_arena_keep_bytes) {
 		return t.mono_batch_scratch
 	}
 	transform_worker_scope_free(t.mono_batch_scratch)
