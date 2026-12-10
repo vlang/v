@@ -155,8 +155,10 @@ fn main() {
 ```
 
 An indexed move clears its source slot, and a copied borrow receives independent
-storage before the old destination is released. A struct update that retains fields
-from its base must preserve those fields during replacement. Functions marked
+storage before the old destination is released. Retaining a field from an array element
+clones that field while preserving the element's other fields. A field with custom destruction
+requires a compatible `clone()` method. A struct update that retains fields from its base must
+preserve those fields during replacement. Functions marked
 `@[manualfree]` remain responsible for their own cleanup.
 
 ## Enabling the check in your own build

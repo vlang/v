@@ -26,6 +26,7 @@ jobs:
         with:
           symlink: 'false'
       - name: Rebuild compiler and verify formatting
+        id: rebuild
         run: |
           ./v self
           ./v fmt -verify vlib/v/transform/transform.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/compiler_tests/autofree_array_replacement_test.v
@@ -45,11 +46,15 @@ jobs:
       - name: Check memory guide examples
         run: ./v check-md vlib/v/skills/v-memory/references/OWNERSHIP.md
       - name: Install compiler-test dependencies
+        id: dependencies
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: |
           .github/workflows/disable_azure_mirror.sh
           ./v retry -- sudo apt update
           ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
-      - name: Run compiler validation
-        run: |
-          ./v -silent vlib/v/compiler_errors_test.v
-          ./v -silent test vlib/v/
+      - name: Run compiler diagnostics
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: Run compiler tests
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        run: ./v -silent test vlib/v/

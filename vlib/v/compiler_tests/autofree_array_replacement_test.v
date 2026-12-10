@@ -99,7 +99,7 @@ fn conditional_field(index int, keep bool) {
  } else {
   Col{name: 'replacement'.clone(), nn: true}
  }
- assert cols[index].name == 'retained'
+ assert cols[index].name == if keep { 'retained' } else { 'replacement' }
  assert cols[index].nn
 }
 fn matched_field(index int, keep bool) {
@@ -108,7 +108,7 @@ fn matched_field(index int, keep bool) {
   true { Col{name: cols[index].name, nn: true} }
   false { Col{name: 'replacement'.clone(), nn: true} }
  }
- assert cols[index].name == 'retained'
+ assert cols[index].name == if keep { 'retained' } else { 'replacement' }
  assert cols[index].nn
 }
 fn same_slot(index int) {
@@ -153,10 +153,20 @@ fn saved_dynamic(source int, target int) {
  assert cols[target].sibling == 'replacement sibling'
 }
 fn saved_field() {
- cols := [Bundle{value: Col{name: 'kept'.clone()}, sibling: 'sibling'.clone()}]
+ mut cols := [Bundle{value: Col{name: 'kept'.clone()}, sibling: 'sibling'.clone()}]
  saved := cols[0].value
- assert saved.name == 'kept'
  assert cols[0].sibling == 'sibling'
+ cols[0] = Bundle{value: Col{name: 'replacement'.clone()}, sibling: 'new sibling'.clone()}
+ assert saved.name == 'kept'
+ assert cols[0].sibling == 'new sibling'
+}
+fn saved_fixed_field() {
+ mut cols := [Bundle{value: Col{name: 'kept'.clone()}, sibling: 'sibling'.clone()}]!
+ saved := cols[0].value
+ assert cols[0].sibling == 'sibling'
+ cols[0] = Bundle{value: Col{name: 'replacement'.clone()}, sibling: 'new sibling'.clone()}
+ assert saved.name == 'kept'
+ assert cols[0].sibling == 'new sibling'
 }
 fn copy_slot(mut cols []Col, source int, target int) {
  cols[target] = cols[source]
@@ -188,7 +198,6 @@ fn manual() {
  assert cols[0].name == 'new'
  unsafe {
   old.name.free()
-  cols[0].name.free()
   cols.free()
  }
 }
@@ -207,9 +216,15 @@ fn main() {
  eprintln('BEGIN conditional')
  conditional_field(0, true)
  eprintln('END conditional')
+ eprintln('BEGIN conditional_fresh')
+ conditional_field(0, false)
+ eprintln('END conditional_fresh')
  eprintln('BEGIN matched')
  matched_field(0, true)
  eprintln('END matched')
+ eprintln('BEGIN matched_fresh')
+ matched_field(0, false)
+ eprintln('END matched_fresh')
  eprintln('BEGIN self')
  same_slot(0)
  eprintln('END self')
@@ -234,6 +249,9 @@ fn main() {
  eprintln('BEGIN saved_field')
  saved_field()
  eprintln('END saved_field')
+ eprintln('BEGIN saved_fixed_field')
+ saved_fixed_field()
+ eprintln('END saved_fixed_field')
  eprintln('BEGIN borrowed')
  borrowed_slots()
  eprintln('END borrowed')
@@ -242,6 +260,24 @@ fn main() {
  eprintln('END borrowed_self')
  custom_destructor()
  assert unsafe { dropped } == 2
+}
+"
+
+const autofree_noncloneable_array_field_source = r"module main
+
+struct Resource {
+ id int
+}
+fn (value &Resource) free() {
+ assert value.id == 1
+}
+struct Container {
+ value Resource
+}
+fn main() {
+ values := [Container{value: Resource{1}}]
+ saved := values[0].value
+ assert saved.id == 1
 }
 "
 
@@ -260,6 +296,7 @@ fn test_autofree_releases_replaced_array_elements() {
 		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
 			'-d', 'trace_free', ...sanitizer_args, ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
+		assert !out.output.contains('double string.free()'), out.output
 		for region, expected in {
 			'replacements':           3
 			'nested':                 4
@@ -267,9 +304,11 @@ fn test_autofree_releases_replaced_array_elements() {
 			'evaluated_once':         1
 			'manual':                 0
 			'assoc':                  3
-			'retained':               2
-			'conditional':            2
-			'matched':                2
+			'retained':               3
+			'conditional':            3
+			'conditional_fresh':      3
+			'matched':                3
+			'matched_fresh':          3
 			'self':                   2
 			'moved':                  4
 			'static_moved':           4
@@ -277,7 +316,8 @@ fn test_autofree_releases_replaced_array_elements() {
 			'saved_static_distinct':  7
 			'saved_dynamic_same':     7
 			'saved_dynamic_distinct': 7
-			'saved_field':            3
+			'saved_field':            6
+			'saved_fixed_field':      5
 			'borrowed':               4
 			'borrowed_self':          3
 		} {
@@ -287,4 +327,17 @@ fn test_autofree_releases_replaced_array_elements() {
 			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'
 		}
 	}
+}
+
+fn test_autofree_rejects_noncloneable_array_field_copy() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_array_field_rejection_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_noncloneable_array_field_source)!
+	out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
+		'-o', os.join_path(root, 'main'), source])
+	assert out.exit_code != 0, out.output
+	assert out.output.contains('cannot copy borrowed'), out.output
+	assert out.output.contains('has no compatible `clone()` method'), out.output
 }
