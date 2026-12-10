@@ -5,6 +5,10 @@ on:
     paths:
       - 'vlib/math/big/**'
       - 'vlib/v/types/checker_ownership_d_ownership.v'
+      - 'vlib/v/types/checker_ownership_notd_ownership.v'
+      - 'vlib/v/types/checker_tail_stmt.v'
+      - 'vlib/v/transform/**'
+      - 'vlib/v/compiler_tests/autofree_struct_compound_assign_test.v'
       - 'vlib/v/gen/c/stmt.v'
       - 'vlib/v/skills/v-lang/references/MUTABILITY.md'
       - 'vlib/v/tests/autofree_print_borrowed_bigint_str_test.v'
@@ -30,6 +34,7 @@ jobs:
         compiler: [gcc, clang]
     env:
       VJOBS: '2'
+      VTEST_CC: ${{ matrix.compiler }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -57,6 +62,7 @@ jobs:
           ./v -cc tcc -no-retry-compilation -autofree -gc none -nocache -silent vlib/v/tests/autofree_mut_array_replacement_test.v
           ./v -cc tcc -no-retry-compilation -autofree -gc none -nocache -silent vlib/v/tests/autofree_print_borrowed_bigint_str_test.v
       - name: Verify arithmetic and printing allocations
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           ./v -cc ${{ matrix.compiler }} -autofree -gc none -d track_heap -nocache -silent vlib/math/big/arithmetic_allocations_test.c.v
       - name: Verify serial arithmetic and printing allocations
@@ -118,13 +124,14 @@ jobs:
       - name: Inspect generated compound assignment cleanup after failure
         if: failure() && steps.build.outcome == 'success'
         run: |
-          python3 - "$RUNNER_TEMP/struct_compound.v" <<'PY'
+          python3 - "$RUNNER_TEMP/struct_compound.c.v" <<'PY'
           import re
           import sys
           source = open('vlib/v/compiler_tests/autofree_struct_compound_assign_test.v').read()
-          open(sys.argv[1], 'w').write(re.search(r'const autofree_struct_compound_assign_source = r"(.*?)"', source, re.S).group(1))
+          fixture = re.search(r'const autofree_struct_compound_assign_source = r"(.*?)"', source, re.S).group(1)
+          open(sys.argv[1], 'w').write('#include "@VEXEROOT/vlib/math/big/testdata/arithmetic_heap_tracking.h"\n' + fixture)
           PY
-          ./v -cc ${{ matrix.compiler }} -no-parallel -autofree -gc none -nocache -o "$RUNNER_TEMP/struct_compound.c" "$RUNNER_TEMP/struct_compound.v"
+          ./v -cc ${{ matrix.compiler }} -no-parallel -autofree -gc none -d track_heap -nocache -o "$RUNNER_TEMP/struct_compound.c" "$RUNNER_TEMP/struct_compound.c.v"
           python3 - "$RUNNER_TEMP/struct_compound.c" <<'PY'
           import re
           import sys

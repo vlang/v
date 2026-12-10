@@ -13241,6 +13241,16 @@ fn (t &Transformer) escape_call_is_allocation_helper(id flat.NodeId, node flat.N
 	}
 	callee_id := t.a.child(&node, 0)
 	callee := t.a.nodes[int(callee_id)]
+	if callee.kind == .selector && callee.value_text() == 'clone'
+		&& callee.children_count == 1 && node.children_count == 1
+		&& t.tc.resolved_call_is_builtin(id, 'array.clone') {
+		receiver_type := types.unalias_type(types.unwrap_all_pointers(t.tc.resolve_type(t.a.child(&callee, 0))))
+		if receiver_type is types.Array {
+			// The builtin clone owns a new buffer and does not retain the receiver's
+			// header. Only scalar elements prove that no payload pointer can escape.
+			return escape_type_is_scalar_value(receiver_type.elem_type)
+		}
+	}
 	if callee.kind != .ident {
 		return false
 	}

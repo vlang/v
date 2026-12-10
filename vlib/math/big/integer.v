@@ -388,12 +388,12 @@ pub fn (multiplicand Integer) * (multiplier Integer) Integer {
 		return multiplicand.clone()
 	}
 	// The final sign is the product of the signs
-	mut storage := []u64{len: multiplicand.digits.len + multiplier.digits.len}
-	multiply_digit_array(multiplicand.digits, multiplier.digits, mut storage)
-	return Integer{
+	mut result := Integer{
 		signum: multiplicand.signum * multiplier.signum
-		digits: storage
+		digits: []u64{len: multiplicand.digits.len + multiplier.digits.len}
 	}
+	unsafe { multiply_digit_array(multiplicand.digits, multiplier.digits, mut result.digits) }
+	return result
 }
 
 // div_mod_internal is an entirely unchecked (in terms of division by zero) method for division.
@@ -566,7 +566,7 @@ pub fn (base Integer) pow(exponent u32) Integer {
 	}
 	mut n := exponent
 	mut x := base.clone()
-	mut y := one_int
+	mut y := one_int.clone()
 	for n > 1 {
 		if n & 1 == 1 {
 			y *= x
