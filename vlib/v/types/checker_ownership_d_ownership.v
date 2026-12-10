@@ -5530,18 +5530,22 @@ fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeI
 	// declared clone methods through the prescan's local types instead of relying
 	// on a scope-dependent call type. Raw collection methods need their semantic
 	// receiver type, since their declarations return the untyped array/map header.
-	if info := tc.ownership_prescan_call_info(tc.a.nodes[int(call_id)], local_types) {
-		if info.name !in ['array.clone', 'map.clone'] {
-			return tc.ownership_type_requires_destruction(info.return_type)
+	// Only autofree releases the storage these clones own; `-ownership` keeps the
+	// summaries it collected before.
+	if tc.autofree_mode {
+		if info := tc.ownership_prescan_call_info(tc.a.nodes[int(call_id)], local_types) {
+			if info.name !in ['array.clone', 'map.clone'] {
+				return tc.ownership_type_requires_destruction(info.return_type)
+			}
 		}
-	}
-	if recv_type := local_types[recv_name] {
-		clean := unalias_and_unwrap_pointer_type(recv_type)
-		if clean is Array || clean is ArrayFixed || clean is Map || clean is String {
-			return true
-		}
-		if tc.type_has_compiler_default_clone(clean) {
-			return tc.ownership_type_requires_destruction(clean)
+		if recv_type := local_types[recv_name] {
+			clean := unalias_and_unwrap_pointer_type(recv_type)
+			if clean is Array || clean is ArrayFixed || clean is Map || clean is String {
+				return true
+			}
+			if tc.type_has_compiler_default_clone(clean) {
+				return tc.ownership_type_requires_destruction(clean)
+			}
 		}
 	}
 	return tc.ownership_type_requires_destruction(tc.resolve_type(call_id))
@@ -5550,6 +5554,9 @@ fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeI
 // Filter is lowered to a new array rather than a declared function. Account for
 // that owner while return summaries are collected, before parameter scopes exist.
 fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_filter_call(id flat.NodeId, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
+	if !tc.autofree_mode {
+		return false
+	}
 	call_id := tc.ownership_unwrap_expr(id)
 	recv_id := tc.ownership_filter_receiver_id(call_id)
 	if !tc.valid_node_id(recv_id) {
@@ -13001,7 +13008,11 @@ fn (mut tc TypeChecker) ownership_call_result_projection_sources(id flat.NodeId,
 
 // A builtin filter always owns its new buffer and the cloned selected elements.
 // A user method with the same name must keep its own return-ownership summary.
+// Only autofree releases that buffer; `-ownership` does not track the result.
 fn (tc &TypeChecker) ownership_expr_is_owned_filter_call(id flat.NodeId) bool {
+	if !tc.autofree_mode {
+		return false
+	}
 	call_id := tc.ownership_unwrap_expr(id)
 	recv_id := tc.ownership_filter_receiver_id(call_id)
 	if !tc.valid_node_id(recv_id) {
