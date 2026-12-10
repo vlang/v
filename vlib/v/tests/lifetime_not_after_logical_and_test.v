@@ -20,10 +20,25 @@ fn deref_commented['a](p &&'a int /* annotation */
 	return unsafe { **p }
 }
 
+// A later apostrophe must not make the parameter list look like the start of a
+// string, and neither must one inside a comment.
+fn deref_later_apostrophe['a](p &&'a int) int {
+	text := ' annotation'
+	assert text.len == 11
+	return unsafe { **p }
+}
+
+fn deref_comment_apostrophe['a](p &&'a int /* ' annotation */
+) int {
+	return unsafe { **p }
+}
+
 fn test_lifetime_after_double_reference() {
 	value := 7
 	pointer := &value
 	assert deref(&pointer) == 7
 	assert deref_spaced(&pointer) == 7
 	assert deref_commented(&pointer) == 7
+	assert deref_later_apostrophe(&pointer) == 7
+	assert deref_comment_apostrophe(&pointer) == 7
 }

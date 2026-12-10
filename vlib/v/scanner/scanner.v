@@ -804,8 +804,10 @@ fn (s &Scanner) lifetime_name_end() ?int {
 	// `&&` is both the logical operator and a double-reference type prefix.
 	// Only the logical form ends the token before a string: a lifetime after a
 	// reference prefix stays one, even when whitespace or a comment separates it
-	// from the ampersands.
-	if src[left] == `&` && left > 0 && src[left - 1] == `&` && s.lifetime_closed_string(false) {
+	// from the ampersands. Require an operator continuation, so a later
+	// apostrophe cannot make the apparent string swallow a parameter list.
+	if src[left] == `&` && left > 0 && src[left - 1] == `&`
+		&& s.lifetime_closed_string(false, true) {
 		return none
 	}
 	opening := if src[left] in [`[`, `,`] { s.lifetime_generic_opening(left) } else { -1 }
@@ -819,7 +821,7 @@ fn (s &Scanner) lifetime_name_end() ?int {
 		|| (reference && (mut_parameter || s.lifetime_reference_type(left))) {
 		return end
 	}
-	if s.lifetime_closed_string(generic) { return none }
+	if s.lifetime_closed_string(generic, false) { return none }
 	return end
 }
 
@@ -1093,7 +1095,9 @@ fn (s &Scanner) lifetime_after_mut_parameter(left int) bool {
 // lifetime_closed_string uses the ordinary lexer to recognize an entire string,
 // including escapes and interpolation, then checks its expression continuation.
 // It never decides that a quote closes a string merely because it is on this line.
-fn (s &Scanner) lifetime_closed_string(generic bool) bool {
+// With operator_only, a following name does not count as a new statement, so a
+// parameter list whose text follows the quote is not mistaken for a string.
+fn (s &Scanner) lifetime_closed_string(generic bool, operator_only bool) bool {
 	mut look := new_scanner(s.pref, .skip_interpolation)
 	look.init(s.file, s.src)
 	look.offset = s.offset
@@ -1147,7 +1151,7 @@ fn (s &Scanner) lifetime_closed_string(generic bool) bool {
 			.name, .number, .string, .char, .key_true, .key_false, .key_none {
 				if complete {
 					// V allows the next statement to begin on this same line.
-					return endings.len == 0 && tok == .name
+					return endings.len == 0 && tok == .name && !operator_only
 				}
 				complete = true
 			}
