@@ -152,10 +152,12 @@ jobs:
           cd ..
           if [[ $RUNNER_OS == 'Windows' ]]; then
             7z a -tzip ${{ matrix.artifact }} v/
+            # Not every Windows runner image ships zipinfo; 7-Zip is always available.
+            7z l ${{ matrix.artifact }}
           else
             zip -r9 --symlinks ${{ matrix.artifact }} v/
+            zipinfo ${{ matrix.artifact }}
           fi
-          zipinfo ${{ matrix.artifact }}
           mv ${{ matrix.artifact }} v/
           cd v/
       - name: Create artifact
