@@ -1158,6 +1158,9 @@ mut:
 	compiler_vexe_env_setup       bool = true
 	ccompiler                     string
 	target                        pref.Target
+	// Every field name a struct declares `shared` (see index_shared_field_names).
+	shared_field_names       map[string]bool
+	shared_field_names_ready bool
 	// output_cross_c keeps every target-dependent `$if` in the output, guarded by
 	// the C preprocessor, so one generated snapshot compiles on any target.
 	output_cross_c bool
@@ -4461,6 +4464,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.local_name_exceptions = unsafe { nil }
 	g.c_typedef_shadow_names.clear()
 	g.c_typedef_shadow_names_ready = false
+	g.shared_field_names_ready = false
 	g.c_typedef_shadow_names_plain = false
 	g.generic_app_cache = &GenericAppCache{}
 	g.want_parallel_prep = false
@@ -4505,6 +4509,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// only depend on the checked declarations: start them now.
 	g.start_iface_impls_lane(effective_no_parallel)
 	g.collect_gen_info(effective_no_parallel)
+	g.index_shared_field_names()
 	if g.target_libc_headers {
 		g.precompute_thread_type_usage()
 	}
