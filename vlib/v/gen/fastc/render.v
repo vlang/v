@@ -2569,8 +2569,10 @@ fn (g &Parser) render_overloaded_binary_expression(tokens []FastcExpressionToken
 		if rendered := g.render_overloaded_binary_expression(right_tokens) {
 			right_special = rendered
 		}
-		guarded_shift := g.translated && tokens[operator_index].tok in [.left_shift, .right_shift,
-			.right_shift_unsigned]
+		// `>>>` has no C spelling, so it is always lowered as the C backend does: a guarded
+		// shift of the operand's unsigned form (`i64(u64(x) >>> n)` in v.eval).
+		guarded_shift := tokens[operator_index].tok == .right_shift_unsigned
+			|| (g.translated && tokens[operator_index].tok in [.left_shift, .right_shift])
 		// An operand that propagates a result (`a.m()! + 1`) is lowered on its own.
 		operand_propagates := (left_tokens.len > 1 && left_tokens.last().tok in [.not, .question]
 			&& !fastc_trailing_not_marks_fixed_array_literal(left_tokens))
