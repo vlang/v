@@ -72,6 +72,7 @@ const body_struct_decl_query_slots = 256
 const body_shared_absent_slots = 256
 const body_generic_shadow_slots = 512
 const body_optional_type_slots = 256
+const body_value_c_type_slots = 512
 const body_alias_type_name_slots = 1024
 const body_call_name_slots = 1024
 const body_ident_annotation_slots = 1024
@@ -737,6 +738,16 @@ mut:
 	// optional_type_name results for option and result types, tagged with
 	// `generation` like `ids`/`gens` (see optional_type_name).
 	optional_names []BodyOptionalTypeQuery
+	// value_c_type results, tagged with `generation` like `ids`/`gens`.
+	value_c_types []BodyValueCTypeQuery
+}
+
+// BodyValueCTypeQuery is one value_c_type answer of the current body.
+struct BodyValueCTypeQuery {
+	generation u32
+	hash       u64
+	typ        types.Type = cgen_void_type
+	name       string
 }
 
 // BodyOptionalTypeQuery is one optional_type_name answer for an option or
@@ -790,6 +801,7 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			shared_absent:       []BodySharedAbsentQuery{len: body_shared_absent_slots}
 			generic_shadows:     []BodyGenericShadowQuery{len: body_generic_shadow_slots}
 			optional_names:      []BodyOptionalTypeQuery{len: body_optional_type_slots}
+			value_c_types:       []BodyValueCTypeQuery{len: body_value_c_type_slots}
 			alias_type_names:    []BodyAliasTypeNameQuery{len: body_alias_type_name_slots}
 			sel_ids:             []int{len: usable_expr_type_memo_slots}
 			sel_gens:            []u32{len: usable_expr_type_memo_slots}
@@ -836,6 +848,9 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 		}
 		for i in 0 .. memo.optional_names.len {
 			memo.optional_names[i] = BodyOptionalTypeQuery{}
+		}
+		for i in 0 .. memo.value_c_types.len {
+			memo.value_c_types[i] = BodyValueCTypeQuery{}
 		}
 		memo.generation = 1
 	}
