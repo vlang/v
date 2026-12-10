@@ -9756,9 +9756,17 @@ pub fn (mut tc TypeChecker) register_generated_fn_return_type(name string, ret T
 		&& !name.contains(flat.static_type_method_name_marker) {
 		tc.transform_static_method_count++
 	}
-	// So do the static method names collected for checking.
-	if collected_count >= 0 && tc.fn_ret_types.len == collected_count + 1
-		&& !name.contains(flat.static_type_method_name_marker) {
+	// So do the static method names collected for checking. A new static name
+	// (a function literal inside a static method is named after it) extends a
+	// copy of the list, which forks may share, instead of disabling it.
+	if collected_count >= 0 && tc.fn_ret_types.len == collected_count + 1 {
+		if _, method := flat.decode_static_type_method_name(name) {
+			if !tc.static_associated_method_names[method] {
+				mut extended := tc.static_associated_method_names.clone()
+				extended[method] = true
+				tc.static_associated_method_names = extended.move()
+			}
+		}
 		tc.static_associated_signature_count++
 	}
 }
