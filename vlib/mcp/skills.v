@@ -114,6 +114,17 @@ mut:
 	// paths maps a file resource URI to the file on disk. It is only filled
 	// by `add_skill_dir`, whose files are served straight from disk.
 	paths map[string]string
+	// digests maps a file resource URI to its `sha256:` digest, when known.
+	// Nested skills share files with their parents, and only equal digests
+	// may share one URI.
+	digests map[string]string
+	// dirs lists directories below the skill root, relative to it and with
+	// `/` separators, so empty directories stay addressable.
+	dirs []string
+	// dir and prefix record where a disk-backed skill was read from, so it
+	// can be re-read when its files change.
+	dir    string
+	prefix string
 }
 
 // extension returns the capability JSON a server declared for the extension
@@ -171,6 +182,7 @@ pub fn (mut s Server) add_skill(skill Skill, handler SkillHandler) ! {
 		handler: handler
 		files:   map[string]Resource{}
 		paths:   map[string]string{}
+		digests: map[string]string{}
 	}
 	if resources := normalized.resources_array() {
 		validate_skill_resources(resources)!
@@ -181,6 +193,7 @@ pub fn (mut s Server) add_skill(skill Skill, handler SkillHandler) ! {
 				mime_type: mime_type_for_uri(resource.uri)
 				size:      resource.size
 			}
+			entry.digests[resource.uri] = resource.digest
 		}
 	}
 	s.register_skill_entry(entry)!
@@ -213,19 +226,25 @@ pub fn (mut s Server) add_skill_dir(prefix string, dir string) ! {
 	}
 	skill_path := skill_path_for(prefix, name)
 	skill_uri := 'skill://${skill_path}/SKILL.md'
+	walk := collect_skill_entries(root)!
 	mut entry := RegisteredSkill{
 		handler: unsafe { nil }
 		files:   map[string]Resource{}
 		paths:   map[string]string{}
+		digests: map[string]string{}
+		dirs:    walk.dirs
+		dir:     root
+		prefix:  prefix
 	}
 	mut resources := []SkillResource{}
-	for path in collect_skill_files(root)! {
+	for path in walk.files {
 		data := os.read_file(path)!
 		relative := relative_skill_path(root, path)
 		uri := 'skill://${skill_path}/${relative}'
+		digest := 'sha256:${sha256.hexhash(data)}'
 		resources << SkillResource{
 			uri:    uri
-			digest: 'sha256:${sha256.hexhash(data)}'
+			digest: digest
 			size:   data.len
 		}
 		entry.files[uri] = Resource{
@@ -236,6 +255,7 @@ pub fn (mut s Server) add_skill_dir(prefix string, dir string) ! {
 			size:        data.len
 		}
 		entry.paths[uri] = path
+		entry.digests[uri] = digest
 	}
 	validate_skill_resources(resources)!
 	entry.skill = Skill{
@@ -255,6 +275,13 @@ fn (mut s Server) register_skill_entry(entry RegisteredSkill) ! {
 	file_uris.sort()
 	for uri in file_uris {
 		if uri in s.resources {
+			existing := s.skill_file_digests[uri] or { '' }
+			incoming := entry.digests[uri] or { '' }
+			// A nested skill lists its parent's files too. Sharing the URI is
+			// only safe when both manifests describe the same bytes.
+			if existing != '' && existing == incoming {
+				continue
+			}
 			return error('mcp.Server.add_skill: resource `${uri}` is already registered')
 		}
 	}
@@ -264,20 +291,34 @@ fn (mut s Server) register_skill_entry(entry RegisteredSkill) ! {
 	// resources/read see it. A handler-less entry (add_skill_dir) is served
 	// from disk by read_skill_resource.
 	for uri in file_uris {
-		s.resources[uri] = RegisteredResource{
-			resource: entry.files[uri]
-			handler:  entry.handler
+		if uri !in s.resources {
+			s.resources[uri] = RegisteredResource{
+				resource: entry.files[uri]
+				handler:  entry.handler
+			}
+			s.resource_uris << uri
+		} else if isnil(s.resources[uri].handler) && !isnil(entry.handler) {
+			// A file shared with a handler-backed skill must stay readable
+			// through the handler.
+			shared := s.resources[uri]
+			s.resources[uri] = RegisteredResource{
+				resource: shared.resource
+				handler:  entry.handler
+			}
 		}
-		s.resource_uris << uri
+		s.skill_file_digests[uri] = entry.digests[uri] or { '' }
 	}
-	s.register_skill_dirs(entry.skill.uri, file_uris)
+	s.register_skill_dirs(entry)
 }
 
-// register_skill_dirs records the skill root and every directory between it
-// and a file resource, so `resources/directory/read` can address them.
-fn (mut s Server) register_skill_dirs(skill_uri string, file_uris []string) {
-	root := skill_root_uri(skill_uri)
+// register_skill_dirs records the skill root, every directory between it and a
+// file resource, and the directories the walk saw (empty ones included), so
+// `resources/directory/read` can address them.
+fn (mut s Server) register_skill_dirs(entry RegisteredSkill) {
+	root := skill_root_uri(entry.skill.uri)
 	s.skill_dirs[root] = true
+	mut file_uris := entry.files.keys()
+	file_uris.sort()
 	for uri in file_uris {
 		mut current := uri_parent(uri)
 		for current != '' && (current == root || current.starts_with(root + '/')) {
@@ -288,6 +329,146 @@ fn (mut s Server) register_skill_dirs(skill_uri string, file_uris []string) {
 			current = uri_parent(current)
 		}
 	}
+	for relative in entry.dirs {
+		mut current := '${root}/${relative}'
+		for current != '' && current.starts_with(root) {
+			s.skill_dirs[current] = true
+			if current == root {
+				break
+			}
+			current = uri_parent(current)
+		}
+	}
+}
+
+// skill_files_changed reports whether a disk-backed skill no longer matches
+// its stored manifest, judged by the cheap size check.
+fn (s &Server) skill_files_changed(skill_uri string) bool {
+	entry := s.skills[skill_uri] or { return false }
+	if entry.dir == '' {
+		return false
+	}
+	for uri, path in entry.paths {
+		stored := entry.files[uri].size or { 0 }
+		if !os.is_file(path) || i64(os.file_size(path)) != stored {
+			return true
+		}
+	}
+	return false
+}
+
+// refresh_skill_dir re-reads a disk-backed skill after its files changed. The
+// manifest, the resource metadata and the directory set are rebuilt from the
+// directory; resources that no longer exist are unregistered.
+fn (mut s Server) refresh_skill_dir(skill_uri string) ! {
+	entry := s.skills[skill_uri] or { return }
+	if entry.dir == '' {
+		return
+	}
+	root := skill_root_uri(skill_uri)
+	walk := collect_skill_entries(entry.dir)!
+	mut updated := RegisteredSkill{
+		skill:   entry.skill
+		handler: entry.handler
+		files:   map[string]Resource{}
+		paths:   map[string]string{}
+		digests: map[string]string{}
+		dirs:    walk.dirs
+		dir:     entry.dir
+		prefix:  entry.prefix
+	}
+	mut resources := []SkillResource{}
+	for path in walk.files {
+		data := os.read_file(path)!
+		relative := relative_skill_path(entry.dir, path)
+		uri := '${root}/${relative}'
+		digest := 'sha256:${sha256.hexhash(data)}'
+		resources << SkillResource{
+			uri:    uri
+			digest: digest
+			size:   data.len
+		}
+		updated.files[uri] = Resource{
+			uri:       uri
+			name:      if relative == 'SKILL.md' {
+				resource_display_name(root)
+			} else {
+				resource_display_name(uri)
+			}
+			mime_type: mime_type_for_uri(uri)
+			size:      data.len
+		}
+		updated.paths[uri] = path
+		updated.digests[uri] = digest
+	}
+	// SKILL.md owns the skill's frontmatter and description.
+	if skill_uri in updated.paths {
+		manifest := os.read_file(updated.paths[skill_uri]) or { '' }
+		if frontmatter_text := extract_yaml_frontmatter(manifest) {
+			frontmatter := yaml_frontmatter_json(frontmatter_text) or { entry.skill.frontmatter }
+			updated.skill = Skill{
+				uri:         entry.skill.uri
+				frontmatter: frontmatter
+				resources:   entry.skill.resources
+				meta:        entry.skill.meta
+			}
+			fields := json.decode_standard[FrontmatterFields](frontmatter) or {
+				FrontmatterFields{}
+			}
+			manifest_resource := updated.files[skill_uri]
+			updated.files[skill_uri] = Resource{
+				uri:         manifest_resource.uri
+				name:        if fields.name != '' { fields.name } else { manifest_resource.name }
+				description: fields.description
+				mime_type:   manifest_resource.mime_type
+				size:        manifest_resource.size
+			}
+		}
+	}
+	mut old_uris := entry.files.keys()
+	old_uris.sort()
+	for uri in old_uris {
+		if uri in updated.files {
+			continue
+		}
+		mut shared := false
+		for other_uri, other in s.skills {
+			if other_uri != skill_uri && uri in other.files {
+				shared = true
+				break
+			}
+		}
+		if !shared {
+			s.resources.delete(uri)
+			s.resource_uris = s.resource_uris.filter(it != uri)
+			s.skill_file_digests.delete(uri)
+		}
+	}
+	mut present := map[string]bool{}
+	for uri in s.resource_uris {
+		present[uri] = true
+	}
+	mut new_uris := updated.files.keys()
+	new_uris.sort()
+	for uri in new_uris {
+		s.resources[uri] = RegisteredResource{
+			resource: updated.files[uri]
+			handler:  updated.handler
+		}
+		if uri !in present {
+			s.resource_uris << uri
+			present[uri] = true
+		}
+		s.skill_file_digests[uri] = updated.digests[uri] or { '' }
+	}
+	updated.skill = Skill{
+		uri:         skill_uri
+		frontmatter: updated.skill.frontmatter
+		resources:   json.encode(resources)
+		meta:        updated.skill.meta
+	}
+	s.skills[skill_uri] = updated
+	s.register_skill_dirs(updated)
 }
 
 // skill_uri_for_resource returns the SKILL.md URI of the skill that owns the
@@ -340,6 +521,9 @@ fn (mut s Server) handle_skills_get(req Request) !HandledRequest {
 			}
 			request_id:     req.id
 		}
+	}
+	if s.skill_files_changed(params.uri) {
+		s.refresh_skill_dir(params.uri) or {}
 	}
 	return HandledRequest{
 		response: response_with_json(req.id, encode_get_skill_result(GetSkillResult{
@@ -473,10 +657,23 @@ fn (mut s Server) read_skill_resource(req Request, ctx Context, skill_uri string
 			request_id:     req.id
 		}
 	}
-	mime_type := entry.files[uri].mime_type
+	mut mime_type := entry.files[uri].mime_type
+	mut served := data
+	if digest := entry.digests[uri] {
+		if digest != 'sha256:${sha256.hexhash(data)}' {
+			// The file changed on disk: rebuild the manifest, then serve the
+			// current bytes of the same URI.
+			s.refresh_skill_dir(skill_uri) or {}
+			fresh := s.skills[skill_uri]
+			if uri in fresh.paths {
+				served = os.read_file(fresh.paths[uri]) or { data }
+				mime_type = fresh.files[uri].mime_type
+			}
+		}
+	}
 	return HandledRequest{
 		response: response_with_json(req.id, encode_value(ReadResourceResult{
-			contents: [resource_contents_from_bytes(uri, mime_type, data)]
+			contents: [resource_contents_from_bytes(uri, mime_type, served)]
 		}))
 	}
 }
@@ -648,10 +845,18 @@ fn yaml_frontmatter_json(text string) !string {
 	return rendered
 }
 
-// collect_skill_files lists every regular file below `root`, sorted and with
-// symlinks skipped.
-fn collect_skill_files(root string) ![]string {
+// SkillWalk is one skill directory's tree: every regular file and every
+// directory below the root, sorted, with symlinks skipped.
+struct SkillWalk {
+	files []string
+	dirs  []string
+}
+
+// collect_skill_entries walks `root`. Directories are relative to it with `/`
+// separators, so empty directories stay addressable.
+fn collect_skill_entries(root string) !SkillWalk {
 	mut files := []string{}
+	mut dirs := []string{}
 	mut pending := [root]
 	for pending.len > 0 {
 		current := pending.pop()
@@ -662,6 +867,7 @@ fn collect_skill_files(root string) ![]string {
 			}
 			if os.is_dir(full) {
 				pending << full
+				dirs << relative_skill_path(root, full)
 				continue
 			}
 			if os.is_file(full) {
@@ -670,7 +876,11 @@ fn collect_skill_files(root string) ![]string {
 		}
 	}
 	files.sort()
-	return files
+	dirs.sort()
+	return SkillWalk{
+		files: files
+		dirs:  dirs
+	}
 }
 
 // relative_skill_path renders `path` relative to `root` with `/` separators.
