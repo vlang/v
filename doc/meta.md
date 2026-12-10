@@ -1,25 +1,24 @@
-# Compile-time execution with `-meta`
+# Compile-time execution
 
-`v -meta` enables explicit execution of V expressions during compilation. The expression can
+V supports explicit execution of V expressions during compilation. The expression can
 call ordinary V functions, including functions that use loops, recursion, local mutation, and
 collections. The compiler replaces a successful evaluation with its value before generating the
 program. A failed evaluation is a compilation error.
 
 ```sh
-v -meta run main.v
-v -meta -o program main.v
+v run main.v
+v -o program main.v
 ```
 
-The option starts a separate `vmeta` compiler, built on demand and cached alongside V's other
-optional tools. The regular compiler does not contain the meta evaluator. Subsequent invocations
-reuse the helper until its compiler sources or build configuration change.
+Compile-time execution is available in the regular compiler without an additional flag or helper
+compiler. Evaluation is enabled when the program contains compile-time requests.
 
 ## Explicit expressions
 
 Use `$comptime(expression)` to require compile-time evaluation. Functions called from the
 expression need no special attribute.
 
-```v meta
+```v
 fn fibonacci(n int) int {
 	if n < 2 {
 		return n
@@ -60,7 +59,7 @@ compilation without adding a runtime call.
 
 ## Functions marked `@[comptime]`
 
-With `-meta`, a constant or enum initializer containing an `@[comptime]` call or an explicit
+A constant or enum initializer containing an `@[comptime]` call or an explicit
 `$comptime(...)` expression is evaluated as a whole during compilation. This preserves normal
 conditional and short-circuit evaluation: an attributed call in an untaken branch is not executed.
 All inputs to such an initializer must be available at compile time.
@@ -85,9 +84,8 @@ fn main() {
 }
 ```
 
-Ordinary calls outside constant initializers still execute at runtime. Use `$comptime(...)` at
-an individual call site when evaluation is required there. Without `-meta`, the existing behavior
-of `@[comptime]` is preserved; explicit `$comptime(...)` requires the flag.
+Ordinary calls outside constant and enum initializers still execute at runtime. Use `$comptime(...)`
+at an individual call site when evaluation is required there.
 
 ## Constructing data
 
@@ -98,7 +96,7 @@ promotion and narrowing at typed boundaries.
 
 This example computes a CRC32 table using fixed-width integer operations and nested loops:
 
-```v meta
+```v
 fn crc32_table(poly u32) [256]u32 {
 	mut table := [256]u32{}
 	for i in 0 .. 256 {
@@ -127,7 +125,7 @@ promise that every collection has a static, allocation-free runtime representati
 
 Computed integer constants can also determine fixed-array sizes and enum values:
 
-```v meta
+```v
 fn power_of_two(n int) int {
 	mut value := 1
 	for _ in 0 .. n {
@@ -158,7 +156,7 @@ also participate when a value is nested in an array, map, or struct.
 Use an explicit `.str()` call for a method with a mutable receiver; implicit conversion rejects
 such methods so their receiver updates cannot be lost.
 
-```v meta
+```v
 struct Entry {
 	name  string
 	score int
@@ -202,15 +200,16 @@ Evaluation is bounded. The default budget is 1,000,000 evaluation steps per expr
 for larger computations with `-meta-limit`:
 
 ```sh
-v -meta -meta-limit 5000000 main.v
+v -meta-limit 5000000 main.v
 ```
 
 The evaluator also limits recursive call depth to 64 frames. Exceeding a limit reports a compilation
 error instead of leaving compilation running indefinitely. A panic, failed assertion, division by
 zero, or out-of-bounds access encountered during evaluation is also a compilation error.
 
-Combining `-meta` with `-check-overflow` is currently unsupported and is rejected: the evaluator
-does not yet implement that option's panic-on-overflow behavior.
+Compile-time evaluation with `-check-overflow` is currently unsupported. The compiler rejects
+programs containing compile-time requests when this option is set because the evaluator does not
+yet implement its panic-on-overflow behavior. Programs without such requests can still use it.
 
 The evaluator supports ordinary pure V computation. Access to mutable globals, operating-system
 builtins, and native C functions is rejected. Imported pure V functions can participate; a call
@@ -229,7 +228,8 @@ Conversions of type aliases implementing `IError` to interfaces produce a compil
 during evaluation. This applies to aliases of scalar and aggregate types.
 A native pointer cannot be transferred from the compiler process to the generated program.
 
-`-meta` evaluates values. Type-valued functions and an AST macro API are outside this interface.
+Compile-time execution evaluates values. Type-valued functions and an AST macro API are outside
+this interface.
 
 ## Testing meta code
 
@@ -237,10 +237,10 @@ Compare a function's compile-time result with its runtime result when testing al
 depend on numeric widths, shifts, or floating-point rounding. Compiler regression tests also
 inspect generated C to verify that compile-time calls do not remain as startup computations.
 
-The examples in this document require the meta flag:
+Check the examples in this document with:
 
 ```sh
-VFLAGS=-meta v check-md doc/meta.md
+v check-md doc/meta.md
 ```
 
 The integration suites cover execution, diagnostics, and comparisons with runtime behavior:

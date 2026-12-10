@@ -11,7 +11,7 @@ fn test_meta_aggregate_strings_match_runtime() {
 		os.join_path(root, 'stringhelper', 'stringhelper.v'))!
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'meta_strings' }")!
 	output := os.join_path(root, 'program')
-	build := cmdexec.run_with_timeout(@VEXE, ['-meta', '-nocache', '-b', 'c', '-o', output,
+	build := cmdexec.run_with_timeout(@VEXE, ['-nocache', '-b', 'c', '-o', output,
 		os.join_path(root, 'main.v')], 180_000)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run_with_timeout(output, [], 30_000)

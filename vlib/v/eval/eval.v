@@ -814,7 +814,11 @@ fn (mut e Eval) register_files() ! {
 		_ = file_id
 	}
 	e.register_comptime_specializations()
-	e.evaluate_enum_inits()!
+	// Checked-overflow requests are rejected after declaration lookup. Do not
+	// execute enum initializers while discovering those requests.
+	if !e.comptime_mode || !e.prefs.check_overflow {
+		e.evaluate_enum_inits()!
+	}
 	if e.comptime_mode {
 		return
 	}

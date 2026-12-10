@@ -1377,7 +1377,7 @@ pub mut:
 	// checked. Consumers such as markused can walk these resolved Symbol-like
 	// names instead of reconstructing import and receiver resolution from syntax.
 	direct_dependencies_by_fn map[int][]SymbolId // enclosing fn node id -> resolved function identities
-	meta_evaluation_depth     int                // diagnostic checking of computations erased by -meta
+	meta_evaluation_depth     int                // diagnostic checking of computations erased by compile-time evaluation
 	// The dependency record_direct_dependency last added or found: the calls
 	// of a body repeat the same callee, which the list then already holds.
 	last_dependency_fn int = -1
@@ -1470,8 +1470,9 @@ pub mut:
 	checked_comptime_method_calls map[u64][]ComptimeMethodCallInstance
 	comptime_method_calls_by_decl map[int]map[int]bool
 	check_concrete_generic_bodies bool        // `-check` checks the concrete clones of the program's generics for fields and methods their types lack, and for arrays and maps with the wrong element layout
+	meta_enabled                  bool        // record checked branches only when the program requests compile-time execution
 	meta_preserve_generics        bool        // intermediate meta checking retains bodies and templates for evaluation and code generation
-	meta_comptime_branches        map[int]int // vmeta's checked branch by node id; -1 means the condition remains unresolved
+	meta_comptime_branches        map[int]int // checked branch by node id; -1 means the condition remains unresolved
 	monomorphize_for_diagnostics  bool        // a check monomorphizes only for what instances report, such as a shadowed global
 	global_shadow_probe           bool        // the shadowing scan looks for a binding instead of reporting it
 	global_shadow_probe_hit       bool
@@ -2117,6 +2118,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		checked_comptime_method_calls:         map[u64][]ComptimeMethodCallInstance{}
 		comptime_method_calls_by_decl:         map[int]map[int]bool{}
 		check_concrete_generic_bodies:         tc.check_concrete_generic_bodies
+		meta_enabled:                          tc.meta_enabled
 		meta_preserve_generics:                tc.meta_preserve_generics
 		meta_comptime_branches:                map[int]int{}
 		monomorphize_for_diagnostics:          tc.monomorphize_for_diagnostics
@@ -12738,10 +12740,8 @@ pub fn (tc &TypeChecker) share_ierror_impl_names_from(source &TypeChecker) {
 }
 
 fn (mut tc TypeChecker) record_direct_dependency(id SymbolId) {
-	$if vmeta ? {
-		if tc.meta_evaluation_depth > 0 {
-			return
-		}
+	if tc.meta_evaluation_depth > 0 {
+		return
 	}
 	fn_id := tc.fn_context.node_id
 	if fn_id < 0 || id == 0 {

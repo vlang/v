@@ -11825,7 +11825,6 @@ pub fn run(args []string) {
 	mut parallel_transform := true
 	mut building_v := false
 	mut ownership_mode := false
-	mut meta_mode := false
 	mut meta_limit := u64(1_000_000)
 	mut verbose := false
 	mut show_timings := false
@@ -12107,12 +12106,6 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] in ['-strict', '-cstrict'] {
 			is_strict = true
-			i++
-		} else if args[i] in ['-meta', '--meta'] {
-			meta_mode = true
-			// Evaluation needs function bodies from every imported module. Cached declaration
-			// headers and runtime objects do not contain those bodies.
-			no_cache = true
 			i++
 		} else if args[i] == '-meta-limit' {
 			value := args[i + 1]
@@ -12555,10 +12548,6 @@ pub fn run(args []string) {
 			}
 			i++
 		}
-	}
-	if meta_mode && check_overflow {
-		eprintln('`-meta` does not support `-check-overflow`')
-		exit(1)
 	}
 	if backend == 'native' {
 		// Resolve after parsing so the last -arch applies in either flag order.
@@ -13284,14 +13273,8 @@ pub fn run(args []string) {
 	if tcc_dylib { retry_compilation = !tcc_dylib_no_retry }
 	mut prefs := pref.new_preferences()
 	is_vsh_input := input_file.ends_with('.vsh') || raw_vsh_tmp_prefix != ''
-	prefs.is_meta = meta_mode
 	prefs.meta_limit = meta_limit
-	if meta_mode {
-		$if !vmeta ? {
-			eprintln('`-meta` requires the optional vmeta compiler; use the primary `v` launcher')
-			exit(1)
-		}
-	}
+	prefs.check_overflow = check_overflow
 	if raw_vsh_tmp_prefix != '' {
 		prefs.raw_vsh_file = os.real_path(input_file)
 	}
@@ -14516,6 +14499,17 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
+	meta_mode := meta_has_possible_requests(a)
+	if meta_mode {
+		if served.from_server || prepared_imports.ready {
+			rerun_as_one_shot_check('compile-time execution needs a fresh check', served.question)
+		}
+		if cache_state.manager.enabled {
+			// Evaluation needs imported function bodies, which cached declarations omit.
+			trace_v3_cache_fallback('compile-time execution needs the original function bodies')
+			restart_v3_without_cache('')
+		}
+	}
 	if cache_state.manager.enabled {
 		// The AST knows the real paths of the files it listed.
 		for file in p.parsed_v_file_paths {
@@ -15374,6 +15368,7 @@ pub fn run(args []string) {
 		}
 	}
 	configure_type_checker(mut pre_tc, prefs, checker_config)
+	pre_tc.meta_enabled = meta_mode
 	pre_tc.logical_file_order = logical_file_order
 	mut used_fns := map[string]bool{}
 	mut program_used_fns := map[string]bool{}
