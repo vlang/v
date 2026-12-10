@@ -270,22 +270,29 @@ pub fn truncate(path string, len u64) ! {
 		return
 	}
 	$if !freestanding && !syscalls {
-		fp := $if windows {
-			C._wopen(path.to_wide(), o_wronly | o_trunc, 0)
-		} $else {
-			C.open(&char(path.str), o_wronly | o_trunc | C.O_CLOEXEC, 0)
-		}
-		if fp < 0 {
-			return error_posix()
-		}
-		defer {
-			C.close(fp)
-		}
 		$if windows {
+			// A `defer` in a branch of an `$if` expression does not run, so this is a block.
+			w_path := path.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_path) } }
+			fp := C._wopen(w_path, o_wronly | o_trunc, 0)
+			if fp < 0 {
+				return error_posix()
+			}
+			defer {
+				C.close(fp)
+			}
 			if C._chsize_s(fp, len) != 0 {
 				return error_posix()
 			}
 		} $else {
+			fp := C.open(&char(path.str), o_wronly | o_trunc | C.O_CLOEXEC, 0)
+			if fp < 0 {
+				return error_posix()
+			}
+			defer {
+				C.close(fp)
+			}
 			if C.ftruncate(fp, len) != 0 {
 				return error_posix()
 			}
@@ -366,7 +373,13 @@ pub fn cp(src string, dst string, config CopyParams) ! {
 		if is_dir(w_dst) {
 			w_dst = join_path_single(w_dst, file_name(w_src))
 		}
-		if C.CopyFile(w_src.to_wide(), w_dst.to_wide(), config.fail_if_exists) == 0 {
+		wide_src := w_src.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wide_src) } }
+		wide_dst := w_dst.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wide_dst) } }
+		if C.CopyFile(wide_src, wide_dst, config.fail_if_exists) == 0 {
 			// we must save error immediately, or it will be overwritten by other API function calls.
 			code := int(C.GetLastError())
 			return error_win32(
@@ -476,8 +489,13 @@ fn vpopen(path string) voidptr {
 	$if windows {
 		mode := 'rb'
 		wpath := path.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wpath) } }
+		wmode := mode.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wmode) } }
 		windows_avoid_long_temp_env()
-		return C._wpopen(wpath, mode.to_wide())
+		return C._wpopen(wpath, wmode)
 	} $else {
 		cpath := path.str
 		return C.popen(&char(cpath), c'r')
@@ -557,8 +575,11 @@ pub fn system(cmd string) int {
 		flush_stdout()
 		flush_stderr()
 		windows_avoid_long_temp_env()
+		wide_cmd := wcmd.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wide_cmd) } }
 		unsafe {
-			ret = C._wsystem(wcmd.to_wide())
+			ret = C._wsystem(wide_cmd)
 		}
 	} $else {
 		$if ios {
@@ -616,7 +637,10 @@ pub fn exists(path string) bool {
 			// GetFileAttributesW is a Win32 call, so a longPathAware executable can use paths
 			// past MAX_PATH with it, where the CRT's _waccess cannot.
 			p := path.replace('/', '\\')
-			return C.GetFileAttributesW(p.to_wide()) != u32(C.INVALID_FILE_ATTRIBUTES)
+			w_path := p.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_path) } }
+			return C.GetFileAttributesW(w_path) != u32(C.INVALID_FILE_ATTRIBUTES)
 		} $else {
 			return C.access(&char(path.str), f_ok) != -1
 		}
@@ -748,10 +772,15 @@ pub fn rm(path string) ! {
 			is_dir_link := attrs != u32(C.INVALID_FILE_ATTRIBUTES)
 				&& attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) != 0
 				&& attrs & u32(C.FILE_ATTRIBUTE_REPARSE_POINT) != 0
+			if is_dir_link {
+				// _wremove (DeleteFileW) refuses directory reparse points with EACCES,
+				// even dangling ones; remove_directory_windows opens and deletes only the link itself.
+				remove_directory_windows(path, wpath)!
+				return
+			}
 			mut changed := false
-			// The attributes of a link are its own, so clearing them never touches the target.
 			if attrs != u32(C.INVALID_FILE_ATTRIBUTES)
-				&& (attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) == 0 || is_dir_link)
+				&& attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) == 0
 				&& attrs & u32(C.FILE_ATTRIBUTE_READONLY) != 0 {
 				without_read_only := attrs & ~u32(C.FILE_ATTRIBUTE_READONLY)
 				new_attrs := if without_read_only == 0 {
@@ -760,21 +789,6 @@ pub fn rm(path string) ! {
 					without_read_only
 				}
 				changed = C.SetFileAttributesW(wpath, new_attrs)
-			}
-			if is_dir_link {
-				// _wremove (DeleteFileW) refuses directory reparse points with EACCES,
-				// even dangling ones; RemoveDirectoryW deletes only the link itself.
-				if !C.RemoveDirectoryW(wpath) {
-					code := int(C.GetLastError())
-					if changed {
-						C.SetFileAttributesW(wpath, attrs)
-					}
-					return error_win32(
-						msg:  'Failed to remove "${path}"'
-						code: code
-					)
-				}
-				return
 			}
 			rc = C._wremove(wpath)
 			if rc == -1 {
@@ -797,7 +811,11 @@ pub fn rm(path string) ! {
 	}
 }
 
-// rmdir removes a specified directory.
+// rmdir removes the empty directory at `path`.
+// On Windows it also removes a read-only directory, and leaves its attributes
+// as they were when the removal fails. A directory symlink
+// or junction at `path` is removed itself there, without touching its target; on Linux,
+// rmdir refuses a symlink.
 pub fn rmdir(path string) ! {
 	$if freestanding || syscalls {
 		e := bf_rmdir(path)
@@ -808,16 +826,12 @@ pub fn rmdir(path string) ! {
 	}
 	$if !freestanding && !syscalls {
 		$if windows {
-			rc := C.RemoveDirectory(path.to_wide())
-			if !rc {
-				// https://docs.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-removedirectorya - 0 == false, is failure
-				// we must save error immediately, or it will be overwritten by other API function calls.
-				code := int(C.GetLastError())
-				return error_win32(
-					msg:  'Failed to remove "${path}"'
-					code: code
-				)
+			wpath := path.to_wide()
+			defer {
+				// This call owns the wide path passed to the Windows APIs.
+				unsafe { free(wpath) }
 			}
+			remove_directory_windows(path, wpath)!
 		} $else {
 			rc := C.rmdir(&char(path.str))
 			if rc == -1 {
@@ -1193,9 +1207,18 @@ pub fn chdir(path string) ! {
 		return
 	}
 	$if !freestanding && !syscalls {
-		ret := $if windows { C._wchdir(path.to_wide()) } $else { C.chdir(&char(path.str)) }
-		if ret == -1 {
-			return error_posix()
+		$if windows {
+			// A `defer` in a branch of an `$if` expression does not run, so this is a block.
+			w_path := path.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_path) } }
+			if C._wchdir(w_path) == -1 {
+				return error_posix()
+			}
+		} $else {
+			if C.chdir(&char(path.str)) == -1 {
+				return error_posix()
+			}
 		}
 	}
 }
@@ -1541,9 +1564,14 @@ pub fn open_append(path string) !File {
 	mut file := File{}
 	$if windows {
 		wpath := path.replace('/', '\\').to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wpath) } }
 		mode := 'ab'
+		wmode := mode.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wmode) } }
 		file = File{
-			cfile: C._wfopen(wpath, mode.to_wide())
+			cfile: C._wfopen(wpath, wmode)
 		}
 	} $else {
 		cpath := path.str

@@ -1271,6 +1271,7 @@ mut:
 	emitted_optional_types          map[string]bool
 	array_method_cache              map[string]string
 	array_method_receiver_cache     map[u64]map[string]string
+	array_method_names              &ArrayMethodNameIndex = unsafe { nil } // read-only once built
 	param_types_cache               map[string][]types.Type // (name|fallback) -> resolved param types
 	interface_receiver_cache        &TypeNameLookupCache          = unsafe { nil }
 	normalize_call_cache            &ContextStringLookupCache     = unsafe { nil }
@@ -4467,6 +4468,8 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	if g.tc.a == unsafe { nil } {
 		g.tc.collect(a)
 	}
+	// Built before any worker scope opens: the forks share it, read-only.
+	g.array_method_names = new_array_method_name_index(g.tc.fn_param_types)
 	if source := g.literal_output_program() {
 		// Literal output has no V allocations or runtime initialization. Avoid
 		// collecting builtin C flags, which would also link the unused collector.
@@ -6155,6 +6158,14 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 			continue
 		}
 		if kind_id == 76 {
+			// Translated bodyless declarations use C symbols even without a `C.` prefix.
+			// Record their qualified spelling so ordinary V definitions in other modules
+			// still receive the usual collision-avoiding names.
+			if g.tc.translated_files[cur_file] && !g.tc.c_fn_decl_is_explicit_c(node) {
+				qualified := qualify_name_in_module(cur_module, node.value)
+				abi_name := g.c_decl_abi_names[qualified] or { node.value }
+				g.c_decl_abi_names[qualified] = abi_name
+			}
 			continue
 		}
 		if kind_id == 62 {

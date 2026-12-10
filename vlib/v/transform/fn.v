@@ -5618,7 +5618,7 @@ fn (mut t Transformer) lift_fn_literal_for_fn_param(_id flat.NodeId, node flat.N
 		children_count: flat.child_count(children.len)
 		pos:            node.pos
 	})
-	return t.lift_fn_literal(fn_id, t.a.nodes[int(fn_id)])
+	return t.lift_fn_literal(_id, t.a.nodes[int(fn_id)])
 }
 
 fn (mut t Transformer) lambda_capture_ids(body_id flat.NodeId, params map[string]bool) []flat.NodeId {
@@ -7926,6 +7926,37 @@ fn (mut t Transformer) request_auto_str_helper(expr flat.NodeId, aggregate_id u3
 	seen := t.make_call_typed('autostr_addr_type_in_stack', [address, address_type], flat.source_type_bool)
 	t.pending_stmts << t.make_if(seen, t.make_empty(), live_body)
 	return t.make_ident(result_name)
+}
+
+// request_cached_object_auto_str_helpers requests the auto-str helpers that the
+// cached objects of the modules read from their headers call. The program unit
+// defines every auto-str helper, and the code of such a module is not lowered
+// here, so its requests are known only from the cache.
+fn (mut t Transformer) request_cached_object_auto_str_helpers() {
+	if t.a.cached_auto_str_types.len == 0 || t.cached_auto_str_helpers_requested {
+		return
+	}
+	t.cached_auto_str_helpers_requested = true
+	old_module := t.cur_module
+	mut names := t.a.cached_auto_str_types.keys()
+	names.sort()
+	for name in names {
+		header := t.a.cached_auto_str_types[name]
+		aggregate_id := flat.source_type_id(name)
+		if aggregate_id == 0 || aggregate_id in t.auto_str_types {
+			continue
+		}
+		module_name := if isnil(t.tc) { '' } else { t.tc.file_modules[header] or { '' } }
+		// The helper is lowered as the module that calls it spells its type.
+		t.cur_module = module_name
+		t.auto_str_types[aggregate_id] = AutoStrRequest{
+			module:        module_name
+			file:          header
+			helper_module: t.auto_str_helper_owner_module(aggregate_id)
+		}
+		t.mark_fn_used_name(auto_str_helper_name(aggregate_id))
+	}
+	t.cur_module = old_module
 }
 
 fn (t &Transformer) has_pending_auto_str_helpers() bool {
@@ -14429,6 +14460,16 @@ fn (t &Transformer) fn_literal_lvalue_is_rooted_at_capture(id flat.NodeId, name 
 // lift_fn_literal supports lift fn literal handling for Transformer.
 fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.NodeId {
 	name := t.new_fn_literal_name()
+	if !isnil(t.tc) {
+		ownership_name := t.tc.ownership_fn_literal_cleanup_name(_id, t.cur_fn_name, t.cur_module)
+		if ownership_name.len > 0 {
+			t.tc.ensure_private_transform_signatures()
+			t.tc.fn_ownership_names[name] = ownership_name
+			if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
+				t.tc.fn_ownership_names['${t.cur_module}.${name}'] = ownership_name
+			}
+		}
+	}
 	is_program_specialization := t.active_specialization_args.ids.len > 0
 	source_file := if file := t.a.source_files[node.pos.id] {
 		file.name
@@ -14780,6 +14821,7 @@ fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.Nod
 		kind:           .fn_decl
 		value:          name
 		typ:            ret_type_source_id
+		pos:            node.pos
 		children_start: start
 		children_count: flat.child_count(all_ids.len)
 	})

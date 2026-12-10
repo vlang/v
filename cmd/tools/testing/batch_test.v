@@ -809,22 +809,23 @@ fn test_native_compiler_fixtures_start_early_in_separate_units() ! {
 	]
 }
 
-fn test_vmeta_fixtures_start_early_in_separate_units() ! {
-	root := batch_test_root('vmeta_fixtures')!
+fn test_comptime_fixtures_do_not_build_a_helper_compiler() ! {
+	root := batch_test_root('comptime_fixtures')!
 	defer { os.rmdir_all(root) or {} }
 	meta := os.join_path(root, 'meta_test.v')
 	freestanding := os.join_path(root, 'freestanding_test.v')
 	ordinary := os.join_path(root, 'ordinary_test.v')
-	os.write_file(meta, "fn test_meta() { _ = cmdexec.run_with_timeout(@VEXE, ['-meta', 'probe.v'], 1000) }\n")!
+	meta_source := "fn test_meta() { _ = cmdexec.run_with_timeout(@VEXE, ['-meta-limit', '1000', 'probe.v'], 1000) }\n"
+	ordinary_source := "fn test_ordinary() { _ = os.exec([@VEXE, 'probe.v']) }\n"
+	os.write_file(meta, meta_source)!
 	os.write_file(freestanding, "fn test_freestanding() { _ = os.exec([@VEXE, '-prod', '-freestanding', 'probe.v']) }\n")!
-	os.write_file(ordinary, "fn test_ordinary() { _ = os.exec(['other', '-meta']) }\n")!
+	os.write_file(ordinary, ordinary_source)!
+	assert test_file_weight(meta_source) == test_file_weight(ordinary_source)
 	assert test_units_longest_first([ordinary, freestanding, meta], true) == [
-		meta,
 		freestanding,
 		ordinary,
+		meta,
 	]
-	assert test_file_weight('fn test_alias() { _ = os.exec([@VEXE, "--meta", "probe.v"]) }') ==
-		test_unit_compiler_build_weight + 8
 
 	mut ts := TestSession{
 		vexe:         os.executable()
@@ -832,8 +833,7 @@ fn test_vmeta_fixtures_start_early_in_separate_units() ! {
 		exec_mode:    .compile_and_run
 	}
 	assert ts.test_units([freestanding, meta, ordinary]) == [
-		freestanding + '\n' + ordinary,
-		meta,
+		freestanding + '\n' + meta + '\n' + ordinary,
 	]
 }
 
