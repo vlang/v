@@ -92,6 +92,14 @@ pub fn (tc &TypeChecker) ownership_type_requires_destruction(_ Type) bool {
 	return false
 }
 
+pub fn (tc &TypeChecker) ownership_multi_return_slot_is_owned(_ flat.NodeId, _ int) bool {
+	return false
+}
+
+pub fn (tc &TypeChecker) ownership_multi_return_slot_needs_clone(_ flat.NodeId, _ int) bool {
+	return false
+}
+
 // ownership_expr_moves_storage reports no storage moves when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_expr_moves_storage(_ flat.NodeId, _ flat.NodeId) bool {
 	return false

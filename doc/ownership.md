@@ -632,6 +632,11 @@ With `-prealloc`, automatic cleanup runs destructors and leaves boxed storage to
 Under `-autofree`, an owned array or aggregate also releases its builtin storage and nested
 fields at scope exit, even when its type has no explicit `free()` method. Borrowed aliases
 leave cleanup with the binding that owns the storage.
+Multi-value declarations retain cleanup for each returned slot, including successful
+option/result payloads. Discarded owned slots (`_`) are released after the call; borrowed
+slots are copied before becoming independent owners.
+If return analysis cannot distinguish the ownership sources of temporary aliases, bind those
+arguments to named locals first. Their retained owners then make independent output copies safe.
 A `break` or `continue` at the end of an `or`, `if`, or `match` value branch runs cleanup
 before the jump. Only locals whose declarations have been reached are cleaned up.
 
