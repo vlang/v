@@ -1458,6 +1458,8 @@ pub mut:
 	// The source spelling of the type that a smartcast narrowed a receiver or an
 	// argument of a generic call to, for a check (see remember_smartcast_call_operands).
 	smartcast_call_operands map[int]u32
+	// annotate_pending is the work stack that nested annotate_node calls share.
+	annotate_pending []flat.NodeId
 	// Private transform/codegen snapshots, and the master from annotation on,
 	// enable this conservative filter; it is sized for the map when built.
 	// Mutable masters and storage probes keep supporting direct map writes.
@@ -10788,10 +10790,16 @@ fn checker_qualified_fn_name(mod string, name string) string {
 }
 
 // annotate_node supports annotate node handling for TypeChecker.
+@[direct_array_access]
 fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
-	mut pending := [id]
-	for pending.len > 0 {
-		current_id := pending.pop()
+	// Nested calls (one per annotated subexpression) share this stack: each
+	// works only on the entries it pushed above `base`, in the same order a
+	// stack of its own would hold them.
+	base := tc.annotate_pending.len
+	tc.annotate_pending << id
+	for tc.annotate_pending.len > base {
+		current_id := tc.annotate_pending[tc.annotate_pending.len - 1]
+		unsafe { tc.annotate_pending.len-- }
 		if int(current_id) < 0 {
 			continue
 		}
@@ -10947,7 +10955,7 @@ fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
 
 		tc.remember_expr_type(current_id, tc.resolve_type(current_id))
 		for i := node.children_count - 1; i >= 0; i-- {
-			pending << tc.a.child(&node, i)
+			tc.annotate_pending << tc.a.child(&node, i)
 		}
 	}
 }
