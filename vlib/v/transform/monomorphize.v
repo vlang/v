@@ -983,6 +983,18 @@ fn (mut t Transformer) prepare_meta_retained_specializations() {
 	}
 }
 
+// mark_meta_retained_specializations_transformed keeps the transform stage away from the
+// instances that compile-time execution kept: checking them before evaluation already
+// lowered their bodies, and monomorphization reuses them as they are. Lowering one again
+// treats lowered nodes as source, such as the operands an assert reports as its message.
+fn (mut t Transformer) mark_meta_retained_specializations_transformed() {
+	for _, id in t.meta_retained_specializations {
+		if int(id) >= 0 && int(id) < t.transformed_fns.len {
+			t.transformed_fns[int(id)] = true
+		}
+	}
+}
+
 fn (t &Transformer) meta_retained_specialization(decl GenericFnDecl, args_ids []u32) ?flat.NodeId {
 	if t.meta_retained_specializations.len == 0 {
 		return none

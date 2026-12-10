@@ -2153,6 +2153,7 @@ fn transform_after_prepare(mut t Transformer, mut a flat.FlatAst, _used_fns map[
 		t.scoped_base_nodes = base_node_count
 	}
 	t.transformed_fns = []bool{len: t.a.nodes.len}
+	t.mark_meta_retained_specializations_transformed()
 	used_log_was_active := t.used_fns_log_active
 	used_log_start := t.used_fns_log.len
 	t.used_fns_log_active = true
@@ -5196,6 +5197,9 @@ fn (mut t Transformer) transform_all() {
 			if node.value_text() == 'main' && (entry_module.len == 0 || entry_module == 'main') {
 				has_entry_main = true
 			}
+			if i < t.transformed_fns.len && t.transformed_fns[i] {
+				continue
+			}
 			if t.fn_decl_has_unresolved_generics(node, t.cur_module) {
 				continue
 			}
@@ -5601,6 +5605,9 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 				&& literal_decls[literal_decl_idx] == i
 			if has_literal {
 				literal_decl_idx++
+			}
+			if i < t.transformed_fns.len && t.transformed_fns[i] {
+				continue
 			}
 			// Few declarations are used; ask that before the costlier generics question.
 			if !t.should_transform_fn(node) {
