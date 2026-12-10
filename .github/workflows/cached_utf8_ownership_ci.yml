@@ -8,6 +8,7 @@ on:
       - 'vlib/v/types/checker_ownership_d_ownership.v'
       - 'vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v'
       - 'vlib/v/compiler_tests/autofree_filter_result_test.v'
+      - 'vlib/v/compiler_tests/autofree_conditional_string_test.v'
       - '.github/workflows/cached_utf8_ownership_ci.yml'
   workflow_dispatch:
 
@@ -31,6 +32,11 @@ jobs:
       - name: Rebuild compiler
         id: rebuild
         run: ./v self
+      - name: Verify conditional string ownership
+        run: |
+          ./v fmt -verify vlib/v/compiler_tests/autofree_conditional_string_test.v
+          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_conditional_string_test.v
+          VFLAGS='-cc clang' ./v -cc clang -silent vlib/v/compiler_tests/autofree_conditional_string_test.v
       - name: Verify builtin filter ownership and borrowed controls
         run: |
           ./v fmt -verify vlib/v/compiler_tests/autofree_filter_result_test.v vlib/v/types/checker_ownership_d_ownership.v

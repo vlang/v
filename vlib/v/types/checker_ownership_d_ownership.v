@@ -5276,7 +5276,8 @@ fn (mut tc TypeChecker) ownership_prescan_expr_for_owned_calls(id flat.NodeId, m
 			return tc.ownership_type_is_string(base_type)
 		}
 		.if_expr {
-			return tc.ownership_prescan_if_expr_for_owned_calls(node, mut owned_locals, mut local_types)
+			owned := tc.ownership_prescan_if_expr_for_owned_calls(node, mut owned_locals, mut local_types)
+			return owned || (tc.autofree_mode && tc.ownership_fresh_string_conditional(id))
 		}
 		.match_stmt {
 			return tc.ownership_prescan_match_expr_for_owned_calls(node, mut owned_locals, mut local_types)
@@ -9862,6 +9863,10 @@ fn (mut tc TypeChecker) ownership_mark_from_conditional_expr(lhs_name string, rh
 	if node.kind !in [.if_expr, .match_stmt, .or_expr] {
 		return false
 	}
+	if tc.autofree_mode && tc.ownership_fresh_string_conditional(cond_id) {
+		tc.ownership_mark_owned(lhs_name, lhs_type, pos)
+		return true
+	}
 	mut moved_sources := []OwnershipConditionalMoveSource{}
 	mut marked := tc.ownership_collect_conditional_result(lhs_name, cond_id, lhs_type, pos, mut moved_sources)
 	for move in moved_sources {
@@ -12686,6 +12691,9 @@ fn (mut tc TypeChecker) ownership_expr_is_owned_clone_call(id flat.NodeId) bool 
 pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool {
 	if !tc.valid_node_id(id) { return false }
 	if tc.autofree_mode {
+		if tc.ownership_fresh_string_conditional(id) {
+			return true
+		}
 		name := tc.ownership_call_name(id)
 		// These constructors return fresh character buffers through unsafe pointer
 		// conversion, so their ownership is not visible to the return summary.
@@ -12706,6 +12714,36 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 	clone_receiver := tc.ownership_clone_receiver_id(call_id)
 	return tc.valid_node_id(clone_receiver)
 		&& tc.ownership_type_requires_destruction(tc.resolve_type(call_id))
+}
+
+// A conditional string can be dropped when every value arm produces an allocation
+// or a literal, whose free method is a no-op. A borrowed arm must retain its source.
+fn (tc &TypeChecker) ownership_fresh_string_conditional(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) { return false }
+	node := tc.a.node(clean_id)
+	if node.kind != .if_expr || node.children_count < 3 { return false }
+	return tc.ownership_fresh_string_branch(tc.a.child(node, 1))
+		&& tc.ownership_fresh_string_branch(tc.a.child(node, 2))
+}
+
+fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) { return false }
+	node := tc.a.node(clean_id)
+	match node.kind {
+		.string_literal, .string_interp { return true }
+		.block {
+			return node.children_count > 0
+				&& tc.ownership_fresh_string_branch(tc.a.child(node, node.children_count - 1))
+		}
+		.if_expr { return tc.ownership_fresh_string_conditional(clean_id) }
+		.call {
+			return tc.ownership_type_is_string(tc.resolve_type(clean_id))
+				&& tc.ownership_expr_creates_owned_value(clean_id)
+		}
+		else { return false }
+	}
 }
 
 // ownership_sum_constructor_payload reads only constructor syntax and declaration
