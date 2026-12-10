@@ -5316,7 +5316,7 @@ fn (mut g FlatGen) gen_vinit() {
 		g.writeln('\t{ extern void _v_reflection_data_${i}(void); _v_reflection_data_${i}(); }')
 	}
 	if needs_closure_init {
-		g.writeln('\t${g.cname('closure.closure_init')}();')
+		g.writeln('\t${g.closure_runtime_fn_c_name('closure_init')}();')
 	}
 	g.writeln('}')
 	g.writeln('')
@@ -11802,7 +11802,7 @@ fn (g &FlatGen) ordered_startup_modules(module_to_init map[string]string) []stri
 	// No module imports the closure runtime, but any const initializer may create a
 	// closure (a method value or a capturing fn literal), which needs the runtime's
 	// own consts (`closure_size`, ...) to be set already.
-	g.visit_startup_module('closure', startup_modules, mut visiting, mut visited, mut result)
+	g.visit_startup_module(g.tc.closure_runtime_name('closure'), startup_modules, mut visiting, mut visited, mut result)
 	for mod, _ in g.module_imports {
 		if mod !in imported_modules {
 			g.visit_startup_module(mod, startup_modules, mut visiting, mut visited, mut result)
@@ -26713,7 +26713,7 @@ fn (g &FlatGen) c_namespace_global_c_name(raw_name string) string {
 		return raw_name
 	}
 	if module_name := g.global_modules[raw_name] {
-		if module_name != 'closure' {
+		if module_name != g.tc.closure_runtime_name('closure') {
 			return raw_name
 		}
 		qualified := qualify_name_in_module(module_name, raw_name)
@@ -26837,6 +26837,7 @@ fn (mut g FlatGen) emit_global_inits() {
 	// is set up only for a program that enters the runtime; without it the map runtime
 	// its fields default to may not be emitted at all.
 	skip_closure_runtime_globals := !g.needs_closure_runtime_state()
+	closure_module := g.tc.closure_runtime_name('closure')
 	for qname in g.global_init_order {
 		g.in_global_array_pointer_init = false
 		if qname in g.c_extern_global_names {
@@ -26850,7 +26851,7 @@ fn (mut g FlatGen) emit_global_inits() {
 		if qname in g.global_cinit_names {
 			continue
 		}
-		if skip_closure_runtime_globals && g.global_modules[qname] == 'closure'
+		if skip_closure_runtime_globals && g.global_modules[qname] == closure_module
 			&& is_builtin_closure_runtime_file(g.global_files[qname]) {
 			continue
 		}

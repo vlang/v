@@ -71,3 +71,134 @@ fn main() {
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.trim_space() == '11', ran.output
 }
+
+fn implicit_closure_shadow_program(name string, source string) string {
+	main_file := implicit_closure_program(name, source)
+	root := os.dir(main_file)
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'closure_runtime_collision' }\n") or {
+		panic(err)
+	}
+	os.mkdir_all(os.join_path(root, 'closure')) or { panic(err) }
+	os.write_file(os.join_path(root, 'closure', 'closure.v'), 'module closure
+pub fn sample() int { return 7 }
+pub fn closure_init() int { return 21 }
+
+pub struct Lifetime {
+mut:
+	callback fn () int = unsafe { nil }
+}
+
+pub fn (mut lifetime Lifetime) frame(callback fn () int) {
+	lifetime.callback = callback
+}
+
+pub fn (lifetime Lifetime) value() int {
+	return lifetime.callback()
+}
+') or { panic(err) }
+	return main_file
+}
+
+fn test_project_closure_module_keeps_implicit_runtime_symbols_distinct() {
+	main_file := implicit_closure_shadow_program('module_collision', r'module main
+import closure
+
+struct Item {
+	value int
+}
+
+fn (item Item) read() int {
+	return item.value
+}
+
+fn main() {
+	seed := closure.sample()
+	assert closure.closure_init() == 21
+	callback := fn [seed] () int {
+		return seed + 1
+	}
+	assert callback() == 8
+	captured_thread := spawn callback()
+	assert captured_thread.wait() == 8
+	item := Item{value: seed}
+	bound := item.read
+	assert bound() == 7
+	thread := spawn item.read()
+	assert thread.wait() == 7
+	values := [seed, 8]
+	owned := fn [values] () int {
+		return values[0] + values[1]
+	}
+	assert owned() == 15
+	println("ok")
+}
+')
+	defer {
+		os.rmdir_all(os.dir(main_file)) or {}
+	}
+	ran := os.exec([implicit_closure_vexe, '-nocache', 'run', main_file])
+	assert ran.exit_code == 0, ran.output
+	assert ran.output.trim_space() == 'ok', ran.output
+}
+
+fn test_project_closure_module_keeps_explicit_runtime_state_distinct() {
+	main_file := implicit_closure_shadow_program('lifetime_collision', r'module main
+import closure
+import builtin.closure as closure_runtime
+
+fn main() {
+	assert closure.sample() == 7
+	assert closure.closure_init() == 21
+	mut empty := closure_runtime.Lifetime{}
+	empty.dispose()!
+	mut lifetime := closure_runtime.new_lifetime()
+	lifetime.reclaim_all()!
+	lifetime.dispose()!
+	println("ok")
+}
+')
+	defer {
+		os.rmdir_all(os.dir(main_file)) or {}
+	}
+	ran := os.exec([implicit_closure_vexe, '-nocache', 'run', main_file])
+	assert ran.exit_code == 0, ran.output
+	assert ran.output.trim_space() == 'ok', ran.output
+}
+
+fn test_project_closure_module_keeps_callback_ownership_and_self_capture() {
+	main_file := implicit_closure_shadow_program('callback_collision', r'module main
+import closure
+
+fn main() {
+	seed := closure.sample()
+	mut lifetime := closure.Lifetime{}
+	lifetime.frame(fn [seed] () int {
+		return seed
+	})
+	other_seed := seed + 100
+	other := fn [other_seed] () int {
+		return other_seed
+	}
+	assert other() == 107
+	// The user API retains its callback; it is not the runtime borrowing API.
+	assert lifetime.value() == 7
+	mut recursive := fn (n int) int {
+		return n
+	}
+	recursive = fn [recursive, seed] (n int) int {
+		if n == 0 {
+			return seed
+		}
+		return recursive(n - 1) + 1
+	}
+	assert recursive(3) == 10
+	println("ok")
+}
+')
+	defer {
+		os.rmdir_all(os.dir(main_file)) or {}
+	}
+	ran := os.exec([implicit_closure_vexe, '-nocache', 'run', main_file])
+	assert ran.exit_code == 0, ran.output
+	assert ran.output.trim_space() == 'ok', ran.output
+}

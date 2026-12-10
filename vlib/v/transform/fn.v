@@ -1981,7 +1981,7 @@ fn (mut t Transformer) transform_call_args(id flat.NodeId, node flat.Node) flat.
 		if closure_type != 0 {
 			t.set_node_typ(int(transformed_callee), closure_type)
 			if immediate_bound_method {
-				t.mark_fn_used_name('closure.closure_create_with_data')
+				t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_create_with_data'))
 				t.mark_fresh_runtime_closure_methods_used(callee_id)
 			}
 			closure_name := t.new_temp('immediate_closure')
@@ -1990,7 +1990,7 @@ fn (mut t Transformer) transform_call_args(id flat.NodeId, node flat.Node) flat.
 			if t.in_spawn_expr {
 				// The spawn argument packet owns this runtime closure until the worker
 				// has invoked it.
-				t.mark_fn_used_name('closure.closure_try_destroy')
+				t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_try_destroy'))
 			} else {
 				immediate_closure_cleanup = closure_name
 			}
@@ -14933,12 +14933,12 @@ fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.Nod
 	})
 	context_ptr := t.make_prefix(.amp, context_init)
 	t.set_node_typ(int(context_ptr), flat.source_type_composition_one(.pointer, context_type))
-	create := t.make_call_typed('closure.closure_create_with_data', [
+	create := t.make_call_typed(t.tc.closure_runtime_name('closure.closure_create_with_data'), [
 		t.make_cast(flat.source_type_voidptr, ident, flat.source_type_voidptr),
 		t.make_cast(flat.source_type_voidptr, context_ptr, flat.source_type_voidptr),
 		t.make_bool_literal(true),
 	], flat.source_type_voidptr)
-	t.mark_fn_used_name('closure.closure_create_with_data')
+	t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_create_with_data'))
 	return t.make_cast(fn_value_type, create, fn_value_type)
 }
 
@@ -19051,7 +19051,7 @@ fn (mut t Transformer) make_receiver_method_call_typed(node flat.Node, method_na
 	mut call_args := []flat.NodeId{}
 	mut borrowed_closure_cleanup := ''
 	if node.children_count == 2 && args.len >= 2
-		&& closure_lifetime_borrowed_callback_method(method_name) {
+		&& t.closure_lifetime_borrowed_callback_method(method_name) {
 		source_arg := t.a.child(&node, 1)
 		if t.expr_allocates_fresh_runtime_closure(source_arg) {
 			closure_type_source_id := t.fresh_runtime_closure_type(source_arg) or { t.node_type(args[1]) }
@@ -19079,11 +19079,11 @@ fn (mut t Transformer) make_receiver_method_call_typed(node flat.Node, method_na
 	return t.finish_borrowed_closure_call(call, borrowed_closure_cleanup, typ_id)
 }
 
-fn closure_lifetime_borrowed_callback_method(method_name string) bool {
+fn (t &Transformer) closure_lifetime_borrowed_callback_method(method_name string) bool {
 	if short_name_view(method_name) !in ['frame', 'suspend', 'untracked'] {
 		return false
 	}
-	return owner_name_view(method_name) in ['builtin.closure.Lifetime', 'closure.Lifetime']
+	return owner_name_view(method_name) == t.tc.closure_runtime_name('closure.Lifetime')
 }
 
 fn (mut t Transformer) finish_borrowed_closure_call(call flat.NodeId, closure_name string, typ_id u32) flat.NodeId {

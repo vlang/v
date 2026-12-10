@@ -20561,6 +20561,7 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 // It returns the declaration header of `prefix` when it had to make it.
 fn cache_record_closure_dependencies(bodies map[string]string, prefix string, scope voidptr, mut state V3ModuleCacheState) ?string {
 	closure_module := cache_state_module_name(state, 'builtin.closure') or { return none }
+	closure_prefix := naming.c_name(closure_module) + '__'
 	mut declarations := ''
 	mut has_declarations := false
 	mut wrappers_mention_closure := false
@@ -20571,8 +20572,8 @@ fn cache_record_closure_dependencies(bodies map[string]string, prefix string, sc
 		}
 		// A reference to the closure module spells its prefix, and most code has none.
 		mut needs_closure := false
-		if body.contains('closure__') {
-			if _ := c_source_referenced_identifier_with_prefix(body, map[string]bool{}, 'closure__') {
+		if body.contains(closure_prefix) {
+			if _ := c_source_referenced_identifier_with_prefix(body, map[string]bool{}, closure_prefix) {
 				needs_closure = true
 			}
 		}
@@ -20581,7 +20582,7 @@ fn cache_record_closure_dependencies(bodies map[string]string, prefix string, sc
 				declarations = modulecache.declaration_header(prefix)
 				has_declarations = true
 				// The wrappers that a body keeps are some of these.
-				wrappers_mention_closure = v3_program_wrapper_items(declarations.split_into_lines()).any(it.text.contains('closure__'))
+				wrappers_mention_closure = v3_program_wrapper_items(declarations.split_into_lines()).any(it.text.contains(closure_prefix))
 			}
 			if wrappers_mention_closure {
 				retained := prune_foreign_program_wrappers(declarations, body)
@@ -20589,7 +20590,7 @@ fn cache_record_closure_dependencies(bodies map[string]string, prefix string, sc
 					if item.declares {
 						continue
 					}
-					if _ := c_source_referenced_identifier_with_prefix(item.text, map[string]bool{}, 'closure__') {
+					if _ := c_source_referenced_identifier_with_prefix(item.text, map[string]bool{}, closure_prefix) {
 						needs_closure = true
 						break
 					}
@@ -25501,7 +25502,7 @@ fn closure_import_node() flat.Node {
 		value: 'builtin.closure'
 		// This node is appended in the last user file's scope. A compiler-private
 		// alias prevents it from overwriting a user import named `closure`; generated
-		// runtime calls already use the resolved `closure.*` declaration keys.
+		// runtime calls use the resolved declaration identity.
 		typ:   flat.source_type_id(closure_runtime_import_alias)
 	}
 }

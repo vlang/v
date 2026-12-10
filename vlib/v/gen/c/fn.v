@@ -866,7 +866,8 @@ fn (g &FlatGen) export_needs_no_main_runtime_init(module_name string) bool {
 }
 
 fn (g &FlatGen) needs_closure_runtime_init() bool {
-	if !g.used_fn_contains('closure.closure_init') && !g.used_fn_contains('closure__closure_init') {
+	name := g.tc.closure_runtime_name('closure.closure_init')
+	if !g.used_fn_contains(name) && !g.used_fn_contains(g.cname(name)) {
 		return false
 	}
 	return g.has_closure_module()
@@ -881,16 +882,17 @@ fn (g &FlatGen) needs_closure_runtime_state() bool {
 	if g.needs_closure_runtime_init() {
 		return true
 	}
-	if !g.used_fn_contains('closure.closure_ensure_initialized')
-		&& !g.used_fn_contains('closure__closure_ensure_initialized') {
+	name := g.tc.closure_runtime_name('closure.closure_ensure_initialized')
+	if !g.used_fn_contains(name) && !g.used_fn_contains(g.cname(name)) {
 		return false
 	}
 	return g.has_closure_module()
 }
 
 fn (g &FlatGen) has_closure_module() bool {
+	closure_module := g.tc.closure_runtime_name('closure')
 	for _, module_name in g.tc.file_modules {
-		if module_name == 'closure' {
+		if module_name == closure_module {
 			return true
 		}
 	}
@@ -4645,16 +4647,17 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 		g.add_spawn_wrapper_def('static void ${drop_name}(void* data) { ${ctx_name}* ctx = (${ctx_name}*)data;\n${drop_body}}')
 	}
 	ret_prefix := if ret_ct == 'void' { '' } else { 'return ' }
-	g.add_spawn_wrapper_def('static ${ret_ct} ${wrap_name}(${wparam_str}) { ${ctx_name}* ctx = (${ctx_name}*)closure__g_closure.closure_get_data(); ${ret_prefix}${cname}(${call_args.join(', ')}); }')
+	closure_state := g.closure_runtime_state_c_name()
+	g.add_spawn_wrapper_def('static ${ret_ct} ${wrap_name}(${wparam_str}) { ${ctx_name}* ctx = (${ctx_name}*)${closure_state}.closure_get_data(); ${ret_prefix}${cname}(${call_args.join(', ')}); }')
 	fnptr_ct := if fnt := fn_type_from(g.expected_expr_type) {
 		g.value_c_type(types.Type(fnt))
 	} else {
 		'void*'
 	}
 	create_fn := if ctx_receiver_needs_drop {
-		'closure__closure_create_with_data_and_drop'
+		g.closure_runtime_fn_c_name('closure_create_with_data_and_drop')
 	} else {
-		'closure__closure_create_with_data'
+		g.closure_runtime_fn_c_name('closure_create_with_data')
 	}
 	g.write('(${fnptr_ct})${create_fn}((void*)${wrap_name}, (void*)memdup(&(${ctx_name}){.receiver = ')
 	if clone_receiver_fn.len > 0 {
@@ -5040,7 +5043,7 @@ fn (mut g FlatGen) detached_spawn_result_cleanup(typ types.Type, expr string, de
 	}
 	clean_type := unalias_type(typ)
 	if clean_type is types.FnType {
-		return '${g.cname('closure.closure_try_destroy')}((void*)(${expr})); '
+		return '${g.closure_runtime_fn_c_name('closure_try_destroy')}((void*)(${expr})); '
 	}
 	if clean_type is types.Struct {
 		thread_name := flat.source_type_syntax(clean_type.source_type_id()).trimmed()
@@ -5258,7 +5261,7 @@ fn (mut g FlatGen) ensure_fn_value_spawn_wrapper(fn_ct string, args []SpawnPacke
 		}
 	}
 	destroy := if destroys_fn {
-		'${g.cname('closure.closure_try_destroy')}((void*)__v3_spawn_args->f); '
+		'${g.closure_runtime_fn_c_name('closure_try_destroy')}((void*)__v3_spawn_args->f); '
 	} else {
 		''
 	}
@@ -7932,10 +7935,9 @@ fn (g &FlatGen) owned_capture_context_type(data_id flat.NodeId) ?types.Type {
 
 fn (mut g FlatGen) gen_owned_capture_closure_create(id flat.NodeId, node flat.Node, fn_name string, target_name string, resolved_target_name string) bool {
 	if node.children_count != 4
-		|| !(fn_name in ['closure.closure_create_with_data', 'closure__closure_create_with_data']
-			|| target_name in ['closure.closure_create_with_data', 'closure__closure_create_with_data']
-			|| resolved_target_name in ['closure.closure_create_with_data',
-				'closure__closure_create_with_data']) {
+		|| !(g.is_closure_create_with_data_name(fn_name)
+			|| g.is_closure_create_with_data_name(target_name)
+			|| g.is_closure_create_with_data_name(resolved_target_name)) {
 		return false
 	}
 	context_type := g.owned_capture_context_type(g.a.child(&node, 2)) or { return false }
@@ -7943,7 +7945,7 @@ fn (mut g FlatGen) gen_owned_capture_closure_create(id flat.NodeId, node flat.No
 	drop_name := '_flctxdrop_${int(id)}'
 	drop_body := g.ownership_drop_value_to_string(context_type, '*ctx')
 	g.add_spawn_wrapper_def('static void ${drop_name}(void* data) { ${context_ct}* ctx = (${context_ct}*)data;\n${drop_body}}')
-	g.write('closure__closure_create_with_data_and_drop(')
+	g.write('${g.closure_runtime_fn_c_name('closure_create_with_data_and_drop')}(')
 	for i in 1 .. node.children_count {
 		if i > 1 {
 			g.write(', ')
@@ -8612,7 +8614,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 		}
 	}
 	if fn_node.kind == .ident && fn_name == '__v3_closure_current_data' {
-		g.write('closure__g_closure.closure_get_data()')
+		g.write('${g.closure_runtime_state_c_name()}.closure_get_data()')
 		return
 	}
 	if fn_node.kind == .ident && fn_name.starts_with('fn_ptr:') && node.children_count == 2 {
@@ -13632,8 +13634,8 @@ fn (g &FlatGen) callback_closure_target(id flat.NodeId) ?CallbackClosureTarget {
 	}
 	callee := g.call_target_name(g.a.child(&node, 0))
 	resolved := g.resolved_call_name(id) or { '' }
-	if callee !in ['closure.closure_create_with_data', 'closure__closure_create_with_data']
-		&& resolved !in ['closure.closure_create_with_data', 'closure__closure_create_with_data'] {
+	if !g.is_closure_create_with_data_name(callee)
+		&& !g.is_closure_create_with_data_name(resolved) {
 		return none
 	}
 	mut target_id := g.a.child(&node, 1)
