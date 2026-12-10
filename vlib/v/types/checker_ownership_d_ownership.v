@@ -5409,6 +5409,14 @@ fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeI
 	if recv_name.len > 0 && recv_name in owned_locals {
 		return true
 	}
+	// Return prescanning runs before parameter scopes exist. Resolve the builtin
+	// string clone through the recorded local types so wrappers return owned strings
+	// independently of the order in which checker workers visit their bodies.
+	if info := tc.ownership_prescan_call_info(tc.a.nodes[int(call_id)], local_types) {
+		if info.name == 'string.clone' && tc.ownership_fn_declared_in_builtin(info.name) {
+			return true
+		}
+	}
 	return tc.ownership_type_requires_destruction(tc.resolve_type(call_id))
 }
 
