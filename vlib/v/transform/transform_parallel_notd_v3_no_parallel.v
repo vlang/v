@@ -2251,6 +2251,15 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 	// batch, rather than mutating storage another worker may be reading.
 	t.ensure_private_signature_maps()
 	t.tc.ensure_private_transform_signatures()
+	// Every batch's checker copies the receiver/method suffix index. Rebuilt with
+	// room for three entries per signature, it holds few enough that each copy
+	// compacted it entry by entry. A compacted copy keeps the entries and their
+	// order, so copy it once here and let the batches copy that. The checker is
+	// shared as `&TypeChecker`, but no batch reads it yet.
+	unsafe {
+		mut master_tc := &types.TypeChecker(voidptr(t.tc))
+		master_tc.receiver_method_suffix_index = master_tc.receiver_method_suffix_index.clone()
+	}
 	t.tc.freeze_type_cache_for_forks()
 	defer {
 		t.tc.unfreeze_type_cache_after_forks()
