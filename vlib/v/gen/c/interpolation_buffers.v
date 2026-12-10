@@ -166,8 +166,10 @@ fn (mut g FlatGen) interpolation_buffer_helpers() {
 		lower := if name == 'exp' { 'e' } else { 'g' }
 		upper := if name == 'exp' { 'E' } else { 'G' }
 		g.writeln('static inline string v3_f64_${name}_buf(double x, int precision, int upper, u8* out, int capacity) {')
+		g.writeln(' if (!isfinite(x)) return v3_f64_nonfinite(x, upper);')
 		g.writeln(' int n = snprintf((char*)out, (size_t)capacity, upper ? "%.*${upper}" : "%.*${lower}", precision, x);')
-		g.writeln(' if (n < 0) return v3_c_lit("", 0); if (n >= capacity) return v3_f64_${name}(x, precision, upper);')
+		// msvcrt returns -1 for text that does not fit; the allocating helper retries.
+		g.writeln(' if (n < 0 || n >= capacity) return v3_f64_${name}(x, precision, upper);')
 		g.writeln(' n = v3_float_normalize_exponent((char*)out, n); return (string){.str = out, .len = n, .is_lit = 1}; }')
 	}
 	if g.can_use_fixed_float_buffer() {

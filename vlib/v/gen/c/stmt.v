@@ -661,7 +661,7 @@ fn (mut g FlatGen) gen_loop_control_defers(label string, defer_end int) {
 
 fn (mut g FlatGen) take_loop_control_ownership_drops() []types.OwnershipDropEntry {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_loop_control(fn_name, g.ownership_loop_control_index)
+	entries := g.tc.ownership_drop_entries_at_loop_control(fn_name, g.cur_fn_source_file, g.ownership_loop_control_index)
 	g.ownership_loop_control_index++
 	return entries
 }
@@ -906,7 +906,7 @@ fn (mut g FlatGen) gen_current_return_ownership_drops() {
 fn (mut g FlatGen) take_return_ownership_drops_for_node(id flat.NodeId) []types.OwnershipDropEntry {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
 	positional := g.take_return_ownership_drops()
-	if g.tc.ownership_has_return_node(fn_name, id) {
+	if g.tc.ownership_has_return_node(fn_name, g.cur_fn_source_file, id) {
 		return g.take_return_node_ownership_drops(id)
 	}
 	return positional
@@ -914,7 +914,7 @@ fn (mut g FlatGen) take_return_ownership_drops_for_node(id flat.NodeId) []types.
 
 fn (mut g FlatGen) take_return_ownership_drops() []types.OwnershipDropEntry {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_return(fn_name, g.ownership_return_index)
+	entries := g.tc.ownership_drop_entries_at_return(fn_name, g.cur_fn_source_file, g.ownership_return_index)
 	g.ownership_return_index++
 	return entries
 }
@@ -941,7 +941,7 @@ fn return_node_is_direct_optional_forward(value string) bool {
 
 fn (mut g FlatGen) take_return_node_ownership_drops(id flat.NodeId) []types.OwnershipDropEntry {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	return g.tc.ownership_drop_entries_at_return_node(fn_name, id)
+	return g.tc.ownership_drop_entries_at_return_node(fn_name, g.cur_fn_source_file, id)
 }
 
 fn (mut g FlatGen) take_transformed_return_ownership_drops(source_id flat.NodeId) []types.OwnershipDropEntry {
@@ -963,7 +963,7 @@ fn (mut g FlatGen) gen_propagation_return_cleanup() {
 
 fn (mut g FlatGen) take_propagation_ownership_drops() []types.OwnershipDropEntry {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_propagation(fn_name, g.ownership_propagation_index)
+	entries := g.tc.ownership_drop_entries_at_propagation(fn_name, g.cur_fn_source_file, g.ownership_propagation_index)
 	g.ownership_propagation_index++
 	return entries
 }
@@ -1041,21 +1041,21 @@ fn (g &FlatGen) block_scope_drop_prefix_count(block flat.Node) int {
 
 fn (mut g FlatGen) take_scope_ownership_drops() []types.OwnershipDropEntry {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_scope_exit(fn_name, g.ownership_scope_index)
+	entries := g.tc.ownership_drop_entries_at_scope_exit(fn_name, g.cur_fn_source_file, g.ownership_scope_index)
 	g.ownership_scope_index++
 	return entries
 }
 
 fn (mut g FlatGen) gen_loop_control_ownership_drops() {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_loop_control(fn_name, g.ownership_loop_control_index)
+	entries := g.tc.ownership_drop_entries_at_loop_control(fn_name, g.cur_fn_source_file, g.ownership_loop_control_index)
 	g.ownership_loop_control_index++
 	g.gen_ownership_drops(entries)
 }
 
 fn (mut g FlatGen) gen_loop_iteration_ownership_drops() {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_loop_iteration(fn_name, g.ownership_loop_iteration_index)
+	entries := g.tc.ownership_drop_entries_at_loop_iteration(fn_name, g.cur_fn_source_file, g.ownership_loop_iteration_index)
 	g.ownership_loop_iteration_index++
 	g.gen_ownership_drops(entries)
 }
@@ -1244,7 +1244,8 @@ fn (mut g FlatGen) precompute_ownership_recursive_drop_helpers() {
 	}
 	// Storage acquisition also introduces synthetic drops after checking, including
 	// in ownership-only mode where the checker records no automatic cleanup sites.
-	mut visited := map[int]bool{}
+	// A dense flag per node: the walk visits every node of every function body.
+	mut visited := []bool{len: g.a.nodes.len}
 	for id in g.fn_decl_nodes_by_name.values() {
 		g.ownership_collect_synthetic_drop_types(id, mut drop_struct_names, mut visited)
 	}
@@ -1272,8 +1273,8 @@ fn (mut g FlatGen) precompute_ownership_recursive_drop_helpers() {
 	}
 }
 
-fn (g &FlatGen) ownership_collect_synthetic_drop_types(id flat.NodeId, mut names map[u32]bool, mut visited map[int]bool) {
-	if !g.valid_node_id(id) || visited[int(id)] { return }
+fn (g &FlatGen) ownership_collect_synthetic_drop_types(id flat.NodeId, mut names map[u32]bool, mut visited []bool) {
+	if !g.valid_node_id(id) || int(id) >= visited.len || visited[int(id)] { return }
 	visited[int(id)] = true
 	node := g.a.node(id)
 	if node.kind == .call && node.children_count == 2 && !node.pos.is_valid() {
@@ -1468,8 +1469,13 @@ fn (mut g FlatGen) gen_ownership_recursive_drop_helper_forward_decls() {
 	// Recursive drop helpers are emitted before const definitions and their
 	// generated Result/Option cleanup guards reference the process-wide IError
 	// sentinels. Declare those globals before the helper bodies.
-	g.writeln('extern IError builtin__none__;')
-	g.writeln('extern IError builtin__error_sentinel;')
+	// These are the first declarations of the helpers and sentinels, which an
+	// object file defines with internal linkage. Clang requires the attribute
+	// on the first declaration, so give these the linkage of their definitions.
+	g.emit_object_file_internal_linkage(true)
+	linkage_attr := g.object_file_variable_linkage()
+	g.writeln('${linkage_attr}extern IError builtin__none__;')
+	g.writeln('${linkage_attr}extern IError builtin__error_sentinel;')
 	representatives := g.ownership_recursive_drop_helper_types()
 	mut helper_names := representatives.keys()
 	helper_names.sort()
@@ -1477,6 +1483,7 @@ fn (mut g FlatGen) gen_ownership_recursive_drop_helper_forward_decls() {
 		type_name := representatives[helper_name]
 		g.writeln('static void ${helper_name}(${g.ownership_recursive_drop_helper_c_type(type_name)}* _value);')
 	}
+	g.emit_object_file_internal_linkage(false)
 	g.writeln('')
 }
 

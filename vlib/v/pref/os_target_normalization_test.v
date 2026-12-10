@@ -84,8 +84,7 @@ fn test_option_may_consume_value_lists_the_value_taking_options() {
 		'-cmain', '-line-info', '-memory-limit', '--memory-limit'] {
 		assert option_may_consume_value(option), '`${option}` should consume a value'
 	}
-	for option in ['-prod', '-meta', '--meta', '-g', '-cg', '-silent', '-h', '-version', '',
-		'not-an-option', '-ccflags'] {
+	for option in ['-prod', '-g', '-cg', '-silent', '-h', '-version', '', 'not-an-option', '-ccflags'] {
 		assert !option_may_consume_value(option), '`${option}` should not consume a value'
 	}
 }

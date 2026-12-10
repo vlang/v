@@ -387,7 +387,7 @@ fn (mut g FlatGen) collect_fn_gen_candidates_range(nodes []i32, start int, end i
 			}
 		}
 		if g.program_body_only && !is_specialization && !g.cache_program_files[item_file]
-			&& item_module !in ['', 'main'] {
+			&& item_module !in ['', 'main'] && !is_auto_str_helper_name(node.value) {
 			continue
 		}
 		if g.incremental_fn_names.len > 0 {
@@ -1388,8 +1388,14 @@ fn (g &FlatGen) is_program_specialization_fn_node_with_qfn(node flat.Node, node_
 		return true
 	}
 	synthetic_name := c_short_name_view(node.value)
-	if synthetic_name.starts_with('__v3_sum_eq_') || synthetic_name.starts_with('__v3_autostr_')
-		|| synthetic_name.starts_with('__v3_struct_eq_')
+	// The program unit defines every auto-str helper, whichever code asked for it
+	// first. A module object only calls them: the cache records which ones it
+	// calls, so that a program that reads the module from its header defines them
+	// too, and an object never has a helper that a program defines as well.
+	if synthetic_name.starts_with('__v3_autostr_') {
+		return true
+	}
+	if synthetic_name.starts_with('__v3_sum_eq_') || synthetic_name.starts_with('__v3_struct_eq_')
 		|| synthetic_name.starts_with('__v3_default_clone_') {
 		return g.cache_program_files[file_name]
 			|| g.cache_program_files[g.a.real_source_path(file_name)]
@@ -1399,6 +1405,11 @@ fn (g &FlatGen) is_program_specialization_fn_node_with_qfn(node flat.Node, node_
 	}
 	return node.value in g.tc.specialized_generic_fns || qfn in g.tc.specialized_generic_fns
 		|| g.cname(node.value) in g.tc.specialized_generic_fns
+}
+
+// is_auto_str_helper_name reports whether `name` is a synthesized auto-str helper.
+fn is_auto_str_helper_name(name string) bool {
+	return c_short_name_view(name).starts_with('__v3_autostr_')
 }
 
 fn is_generated_fn_after_markused(name string) bool {
@@ -6153,7 +6164,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	if !is_naked_fn {
 		g.gen_profile_fn_exit()
 	}
-	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(qualify_name_in_module(module_name, node.value)))
+	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(qualify_name_in_module(module_name, node.value), g.cur_fn_source_file))
 	if is_entry_main {
 		g.writeln('return 0;')
 	} else if g.cur_fn_ret_is_optional {

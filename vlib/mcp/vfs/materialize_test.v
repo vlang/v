@@ -216,23 +216,23 @@ fn test_materialize_mirrors_the_tree() {
 	assert report.skipped.len == 0
 
 	// Resource bytes round-trip through the tree names.
-	note := os.read_file(os.join_path(dir, 'resources', 'notes', 'team', 'a%3Ab', 'c'))!
+	note := os.read_file(os.join_path(dir, 'resources', 'notes', 'team', 'a%253Ab', 'c'))!
 	assert note == materialized_resource
 	skill := os.read_file(os.join_path(dir, 'skills', 'demo', 'SKILL.md'))!
 	assert skill == 'skill content'
 	guide := os.read_file(os.join_path(dir, 'skills', 'demo', 'references', 'guide.txt'))!
 	assert guide == 'guide content'
 
-	// Windows-safe names: the colon is escaped and a device name is prefixed.
+	// Escape the projected percent sign and prefix Windows device names.
 	entries := os.ls(os.join_path(dir, 'resources', 'notes', 'team'))!
-	assert entries == ['a%3Ab']
+	assert entries == ['a%253Ab']
 	device := os.ls(os.join_path(dir, 'resources'))!
 	assert '%con' in device
 
 	// The manifest recovers every original identity.
 	manifest_text := os.read_file(os.join_path(dir, '.mcpfs.json'))!
 	manifest := json.decode_standard[Manifest](manifest_text)!
-	colon := manifest.entries['resources/notes/team/a%3Ab/c']
+	colon := manifest.entries['resources/notes/team/a%253Ab/c']
 	assert colon.kind == 'resource'
 	assert colon.target == 'notes://team/a:b/c'
 	device_entry := manifest.entries['resources/%con/device/file']
@@ -250,7 +250,7 @@ fn test_materialize_mirrors_the_tree() {
 
 	// The search index lists materialized paths.
 	index := os.read_file(os.join_path(dir, 'search'))!
-	assert index.contains('resources/notes/team/a%3Ab/c')
+	assert index.contains('resources/notes/team/a%253Ab/c')
 }
 
 fn test_materialize_uses_the_cache_and_refresh_bypasses_it() {
@@ -304,4 +304,63 @@ fn test_materialize_can_skip_tools() {
 	})!
 	assert 'tools/echo' in report.skipped
 	assert !os.exists(os.join_path(dir, 'tools', 'echo'))
+}
+
+fn test_materialize_keeps_merged_and_literal_colon_names_distinct() {
+	tree := build([
+		Catalog{
+			server: 'a'
+			tools:  [
+				ToolDesc{
+					name:        'x'
+					description: 'tool from a'
+				},
+				ToolDesc{
+					name:        'a:x'
+					description: 'literal colon tool'
+				},
+			]
+		},
+		Catalog{
+			server: 'b'
+			tools:  [
+				ToolDesc{
+					name:        'x'
+					description: 'tool from b'
+				},
+			]
+		},
+	], 4096)!
+	mounted := &Vfs{
+		tree:  tree
+		table: &HandleTable{
+			open: map[string]int{}
+		}
+	}
+	dir := materialize_dir()
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+
+	report := mounted.materialize(dir, MaterializeOptions{})!
+	assert report.skipped.len == 0
+	merged := os.read_file(os.join_path(dir, 'tools', 'a%3Ax'))!
+	literal := os.read_file(os.join_path(dir, 'tools', 'a%253Ax'))!
+	assert merged.contains('tool from a')
+	assert literal.contains('literal colon tool')
+	manifest_text := os.read_file(os.join_path(dir, '.mcpfs.json'))!
+	manifest := json.decode_standard[Manifest](manifest_text)!
+	assert manifest.entries['tools/a%3Ax'].target == 'x'
+	assert manifest.entries['tools/a%253Ax'].target == 'a:x'
+	index := os.read_file(os.join_path(dir, 'search'))!
+	assert 'tools/a%3Ax' in index.split_into_lines()
+	assert 'tools/a%253Ax' in index.split_into_lines()
+}
+
+fn test_portable_hashes_do_not_alias_projected_hashes() {
+	colons := encode_component(':'.repeat(64))
+	percents := encode_component('%3A'.repeat(64))
+	assert colons != percents
+	assert portable_component(colons) != portable_component(percents)
 }

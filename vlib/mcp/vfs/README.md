@@ -58,9 +58,9 @@ the content array. `Vfs.search` queries the mounted catalog, and `Vfs.close`
 releases the clients.
 
 `Vfs.materialize(dir, options)` mirrors the tree into a real directory with
-portable names (Windows-forbidden bytes are percent-escaped, device names are
-prefixed, components are capped, and long Windows paths use the `\\?\` form).
-It writes resource bytes, tool descriptors, the search index, and a
+portable names (literal percent signs and Windows-forbidden bytes are percent-escaped,
+device names are prefixed, components are capped, and long Windows paths use the `\\?\` form).
+It writes resource bytes, tool descriptors, a search index using portable paths, and a
 `.mcpfs.json` manifest that maps every written file back to its MCP URI or tool
 name.
 

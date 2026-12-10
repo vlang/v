@@ -4171,6 +4171,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		} else {
 			clone_array_method_receiver_cache(g.array_method_receiver_cache)
 		}
+		array_method_names:                 g.array_method_names
 		param_types_cache:                  if result_only {
 			g.param_types_cache
 		} else {

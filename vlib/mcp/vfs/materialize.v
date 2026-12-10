@@ -1,5 +1,6 @@
 module vfs
 
+import crypto.sha256
 import json2 as json
 import os
 import strings
@@ -115,6 +116,8 @@ fn (v &Vfs) materialize_node(
 			report.skipped << relative
 			return
 		}
+	} else if node.entry.kind == .search {
+		materialized_search_index(&v.tree)
 	} else {
 		v.tree.read(ino)!
 	}
@@ -124,6 +127,17 @@ fn (v &Vfs) materialize_node(
 	report.files++
 	report.bytes += data.len
 	manifest.entries[portable_relative(relative)] = manifest_entry(node)
+}
+
+// materialized_search_index lists paths using the same names as the files on disk.
+fn materialized_search_index(tree &Tree) []u8 {
+	mut paths := tree.merged_files().map(portable_relative(it.path))
+	paths.sort()
+	mut out := strings.new_builder(paths.len * 16)
+	for path in paths {
+		out.writeln(path)
+	}
+	return out.str().bytes()
 }
 
 // manifest_entry records where one materialized file came from.
@@ -183,9 +197,9 @@ fn portable_relative(relative string) string {
 }
 
 // portable_component maps one tree name to a name every filesystem accepts.
-// Unsafe bytes become uppercase percent escapes, dot segments become their
-// reserved names, Windows device names get a `%` prefix, and overlong names
-// collapse to a SHA-256 name.
+// Unsafe bytes and literal percent signs become uppercase percent escapes, dot
+// segments become their reserved names, and Windows device names get a `%`
+// prefix. Overlong names use a separate SHA-256 marker from projected names.
 fn portable_component(name string) string {
 	mut out := strings.new_builder(name.len)
 	for b in name.bytes() {
@@ -205,14 +219,17 @@ fn portable_component(name string) string {
 	if is_reserved_device_name(result) {
 		result = '%${result}'
 	}
-	return bounded_component(result)
+	if result.len > max_component_bytes {
+		return '~portable-sha256-' + sha256.hexhash(result)
+	}
+	return result
 }
 
 // is_portable_byte reports whether a byte may appear literally in a file name
 // on every supported filesystem. The Windows forbidden set and the ASCII
-// control bytes are excluded.
+// control bytes are excluded. Percent is escaped to keep the mapping distinct.
 fn is_portable_byte(b u8) bool {
-	if b < 32 || b == 127 {
+	if b < 32 || b == 127 || b == `%` {
 		return false
 	}
 	return b != `\\` && b != `/` && b != `:` && b != `*` && b != `?` && b != `"` && b != `<`

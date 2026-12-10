@@ -95,13 +95,8 @@ NB: the build flags are shared with the run command too:
   -g, -debug
     Compile the executable in debug mode, allowing code to be debugged more easily.
 
-  -meta, --meta
-    Enable compile-time execution of V code through the optional vmeta compiler.
-    V builds and caches vmeta on first use, keeping the interpreter out of the
-    default compiler. Put the flag before `run`, `test`, or the source file.
-
   -meta-limit <steps>
-    Set the maximum interpreter steps for each compile-time expression under -meta.
+    Set the maximum interpreter steps for each compile-time expression.
     The default is 1000000. A computation that exceeds the limit is a compile error.
 
   -o <output>, -output <output>

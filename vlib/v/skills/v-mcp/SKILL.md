@@ -19,6 +19,9 @@ compiler itself, so its answer is the one a build would give.
 }
 ```
 
+Use `skills/list` to discover the compiler's bundled skills. Read their files
+through the resource URIs described in `references/TOOLS.md`.
+
 ## Resource Routing
 
 - `references/TOOLS.md` - Read for the arguments of a specific tool, or when you

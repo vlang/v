@@ -10,15 +10,15 @@ import json2 as json
 import mcp.vfs
 
 // mount_usage documents the mount family of commands.
-const mount_usage = 'Usage: v mcp mount  (--http URL | --stdio -- CMD ARGS...) [--dir DIR] [--refresh]\n' +
-	'       v mcp ls     (--http URL | --stdio -- CMD ARGS...) [PATH]\n' +
-	'       v mcp cat    (--http URL | --stdio -- CMD ARGS...) PATH\n' +
-	'       v mcp search (--http URL | --stdio -- CMD ARGS...) QUERY [--tools] [--resources] [--skills]\n' +
-	'       v mcp call   (--http URL | --stdio -- CMD ARGS...) --tool TOOL [--json JSON | --arg KEY=VALUE]...\n' +
+const mount_usage = 'Usage: v mcp mount [--dir DIR] [--refresh] (--http URL | --stdio -- CMD ARGS...)\n' +
+	'       v mcp ls [PATH] (--http URL | --stdio -- CMD ARGS...)\n' +
+	'       v mcp cat PATH (--http URL | --stdio -- CMD ARGS...)\n' +
+	'       v mcp search QUERY [--tools] [--resources] [--skills] (--http URL | --stdio -- CMD ARGS...)\n' +
+	'       v mcp call --tool TOOL [--json JSON | --arg KEY=VALUE]... (--http URL | --stdio -- CMD ARGS...)\n' +
 	'\n' +
 	'Server selection (shared by every command):\n' +
 	'  --http <url>             connect to a Streamable HTTP endpoint\n' +
-	'  --stdio -- <cmd ...>     launch a stdio server; consumes the rest of the line\n' +
+	'  --stdio -- <cmd ...>     launch a stdio server; put all client arguments before this\n' +
 	'  --name <name>            server name, used when several servers are mounted\n' +
 	'  --resource <uri>         add a concrete resource URI to the catalog\n' +
 	'  --bearer-token-env <var>  read the HTTP bearer token from <var>\n' +
@@ -35,7 +35,7 @@ struct Target {
 }
 
 // parse_target reads the server-selection flags out of `args`. `--stdio --`
-// consumes everything after it, so it has to be the last server option.
+// consumes everything after it, so all client options and paths must precede it.
 fn parse_target(args []string) Target {
 	mut uri := ''
 	mut name := ''

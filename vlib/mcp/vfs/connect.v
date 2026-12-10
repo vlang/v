@@ -373,35 +373,22 @@ fn resolve_ino(tree &Tree, path string) ?u64 {
 }
 
 // build_owners maps file inodes to their server. Hard links share an inode, so
-// the merged views and the per-server views agree. With one server everything
-// belongs to it and every slot stays -1.
+// the merged views and the per-server views agree. Walk each server's projected
+// subtree so renamed entries, including ~value files, keep their owner. With one
+// server everything belongs to it and every slot stays -1.
 fn build_owners(tree &Tree, catalogs []Catalog) []int {
 	mut owners := []int{len: tree.node_count(), init: -1}
 	if catalogs.len == 1 {
 		return owners
 	}
 	for index, catalog in catalogs {
-		mut paths := []string{}
-		for tool in catalog.tools {
-			paths << tool_path(tool.name).join('/')
-		}
-		for resource in catalog.resources {
-			paths << resource_path(resource.uri).join('/')
-		}
-		for skill in catalog.skills {
-			paths << skill_path(skill.uri).join('/')
-			for file in skill.files {
-				paths << resource_path(file.uri).join('/')
-				paths << skill_path(file.uri).join('/')
-			}
-		}
-		server_dir := server_dir_name(catalog.server)
-		for path in paths {
-			if ino := resolve_ino(tree, '${server_dir}/${path}') {
-				owners[int(ino) - 1] = index
-			}
-			if ino := resolve_ino(tree, path) {
-				owners[int(ino) - 1] = index
+		root := resolve_ino(tree, server_dir_name(catalog.server)) or { continue }
+		mut pending := [root]
+		for pending.len > 0 {
+			ino := pending.pop()
+			owners[int(ino) - 1] = index
+			for child in tree.nodes[int(ino) - 1].children {
+				pending << child.ino
 			}
 		}
 	}

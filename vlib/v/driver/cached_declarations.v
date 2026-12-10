@@ -50,9 +50,9 @@ const cached_runtime_function_names = ['__as_cast', '__malloc', '__new_array', '
 	'new_array_from_c_array_noscan', 'new_builder', 'new_map', 'new_map_aligned', 'panic', 'panic_debug',
 	'panic_frame_done', 'panic_frame_pop', 'panic_frame_push', 'panic_frame_relink',
 	'panic_frames_reset', 'panic_recover_frame', 'parse_int', 'parse_uint', 'parser', 'print',
-	'println', 'ptr_str', 'quote', 'recover', 'repeat', 'string_plus_many', 'tos2', 'v_arena_push',
-	'v_arena_scope_enter', 'v_fixed_index', 'v_fixed_index_i64', 'v_fixed_index_u64', 'v_gettid',
-	'vcalloc', 'vgc_scan_range']
+	'println', 'ptr_str', 'quote', 'recover', 'repeat', 'repeat_string', 'string_plus_many', 'tos2',
+	'v_arena_push', 'v_arena_scope_enter', 'v_fixed_index', 'v_fixed_index_i64', 'v_fixed_index_u64',
+	'v_gettid', 'vcalloc', 'vgc_scan_range']
 
 // cached_module_function_names are the plain functions of the other modules of
 // vlib that a stage of the compiler spells in a string literal, with the name of
@@ -85,10 +85,10 @@ const cached_module_function_names = ['debug.after_call_hook', 'debug.before_cal
 // something else: a temporary, a type, a keyword. `cached_declarations_test.v`
 // works this list out again too.
 const cached_function_name_patterns = ['*.after_call_hook', '*.arg*', '*.before_call_hook', '*.clone',
-	'*.free', '*.json', '*.len', '*_aligned', '*_break', '*_callback', '*_clone', '*_continue',
-	'*_free', '*_hash', '*_idx', '*_key_*', '*_map_key', '*_number_*', '*_object', '*_source',
-	'*_str', '*_thread_args', '*_value_*', '*data', '*defined', '*nil', '.arg*', 'arg*', 'main*',
-	'map_clone_int_*', 'map_eq_int_*', 'map_hash_int_*', 'ptr_*', 'vpc_*_*']
+	'*.free', '*.json', '*.len', '*_aligned', '*_break', '*_callback', '*_calls', '*_clone',
+	'*_continue', '*_free', '*_hash', '*_idx', '*_key_*', '*_map_key', '*_number_*', '*_object',
+	'*_source', '*_str', '*_thread_args', '*_value_*', '*data', '*defined', '*nil', '.arg*', 'arg*',
+	'main*', 'map_clone_int_*', 'map_eq_int_*', 'map_hash_int_*', 'ptr_*', 'vpc_*_*']
 
 // module_lifecycle_function_names are the functions that a program calls for each
 // of its modules that has them, without a call in its source.

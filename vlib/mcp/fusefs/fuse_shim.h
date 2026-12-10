@@ -96,6 +96,9 @@ static int v_mcpfs_shim_open(const char* path, struct fuse_file_info* fi) {
 		return -EROFS;
 	}
 	fi->fh = ino;
+	/* Resource sizes may be unknown until read. Let the read callback determine
+	 * EOF instead of limiting reads to the catalog's advertised st_size. */
+	fi->direct_io = 1;
 	return 0;
 }
 

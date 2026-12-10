@@ -642,3 +642,60 @@ fn test_connect_requires_a_server() {
 	}
 	assert empty_error.contains('at least one server')
 }
+
+fn test_multi_server_parent_resource_routing() {
+	counters_a := &FixtureCounters{
+		reads: map[string]int{}
+	}
+	counters_b := &FixtureCounters{
+		reads: map[string]int{}
+	}
+	mut server_a := new_fixture_server(counters_a)!
+	mut server_b := new_fixture_server(counters_b)!
+	server_a.add_resource(mcp.Resource{
+		uri:       'notes://team/docs'
+		name:      'parent a'
+		mime_type: 'text/plain'
+	}, fn [counters_a] (_ mcp.Context, uri string) !mcp.ReadResourceResult {
+		counters_a.read(uri)
+		return read_text(uri, 'text/plain', 'parent from a')
+	})!
+	server_b.add_resource(mcp.Resource{
+		uri:       'notes://team/docs'
+		name:      'parent b'
+		mime_type: 'text/plain'
+	}, fn [counters_b] (_ mcp.Context, uri string) !mcp.ReadResourceResult {
+		counters_b.read(uri)
+		return read_text(uri, 'text/plain', 'parent from b')
+	})!
+	mut transport_a := &MemoryTransport{
+		server: &server_a
+	}
+	mut transport_b := &MemoryTransport{
+		server: &server_b
+	}
+	mut client_a := mcp.new_client(transport_a, fixture_client_config())
+	mut client_b := mcp.new_client(transport_b, fixture_client_config())
+	mounted := mount_clients([ServerSpec{
+		name: 'a'
+	}, ServerSpec{
+		name: 'b'
+	}], [&client_a, &client_b], Config{})!
+	defer {
+		mounted.close()
+	}
+
+	// The existing guide child moves each parent resource below ~value.
+	parent_b := mounted.read_file('b/resources/notes/team/docs/~value')!
+	assert parent_b.bytestr() == 'parent from b'
+	assert counters_a.read_count('notes://team/docs') == 0
+	assert counters_b.read_count('notes://team/docs') == 1
+
+	// The merged alias shares the same owner and cache entry.
+	merged_b := mounted.read_file('resources/notes/team/docs/b:~value')!
+	assert merged_b.bytestr() == 'parent from b'
+	assert counters_b.read_count('notes://team/docs') == 1
+	parent_a := mounted.read_file('resources/notes/team/docs/a:~value')!
+	assert parent_a.bytestr() == 'parent from a'
+	assert counters_a.read_count('notes://team/docs') == 1
+}
