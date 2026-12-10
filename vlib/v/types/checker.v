@@ -12560,6 +12560,13 @@ fn (tc &TypeChecker) name_never_returns(name string) bool {
 	return false
 }
 
+// fn_values_in_sparse_map reports whether resolved_fn_value_name reads only
+// sparse_resolved_fn_values: no storage query probe or fork overlay is installed.
+@[inline]
+pub fn (tc &TypeChecker) fn_values_in_sparse_map() bool {
+	return isnil(tc.storage_query_probe) && isnil(tc.fork_overlay)
+}
+
 // resolved_fn_value_name returns the checker-resolved function name for a function value node.
 @[direct_array_access]
 pub fn (tc &TypeChecker) resolved_fn_value_name(id flat.NodeId) ?string {

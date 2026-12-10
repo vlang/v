@@ -2565,6 +2565,11 @@ struct LateScanGate {
 	interface_names     int
 	type_aliases        int
 	type_alias_suffixes int
+	// fn_value_nodes has a bit for every node the checker resolved to a function
+	// value, a key of its sparse map of `fn_values` entries (see
+	// late_scan_gate_has_no_fn_value).
+	fn_value_nodes []u64
+	fn_values      int
 }
 
 fn (t &Transformer) new_late_scan_gate(candidate_names &map[string]bool) &LateScanGate {
@@ -2586,7 +2591,21 @@ fn (t &Transformer) new_late_scan_gate(candidate_names &map[string]bool) &LateSc
 	for name, _ in t.tc.fn_param_types {
 		t.add_late_scan_interface_tail(name, mut tails, mut receivers)
 	}
+	mut max_fn_value_node := -1
+	for idx, _ in t.tc.sparse_resolved_fn_values {
+		if idx > max_fn_value_node {
+			max_fn_value_node = idx
+		}
+	}
+	mut fn_value_nodes := []u64{len: (max_fn_value_node >> 6) + 1}
+	for idx, _ in t.tc.sparse_resolved_fn_values {
+		if idx >= 0 {
+			fn_value_nodes[idx >> 6] |= u64(1) << (idx & 63)
+		}
+	}
 	return &LateScanGate{
+		fn_value_nodes:      fn_value_nodes
+		fn_values:           t.tc.sparse_resolved_fn_values.len
 		tails:               tails
 		candidate_names:     voidptr(candidate_names)
 		operator_fns:        t.used_struct_operator_fns.len
@@ -2635,6 +2654,24 @@ fn (t &Transformer) add_late_scan_interface_tail(name string, mut tails map[stri
 	if expands {
 		tails[unsafe { name.substr_unsafe(dot + 1, name.len) }] = true
 	}
+}
+
+// late_scan_gate_has_no_fn_value reports whether the checker resolved no function
+// value for the node `id`, as the gate of the filtered late-name scan knows them.
+@[inline]
+fn (t &Transformer) late_scan_gate_has_no_fn_value(id flat.NodeId) bool {
+	gate := t.late_scan_gate
+	// A checker without forked overlays reads its function values from the sparse
+	// map alone (see TypeChecker.resolved_fn_value_name), which has kept its keys.
+	if isnil(gate) || !t.tc.fn_values_in_sparse_map()
+		|| t.tc.sparse_resolved_fn_values.len != gate.fn_values {
+		return false
+	}
+	idx := int(id)
+	if idx < 0 || (idx >> 6) >= gate.fn_value_nodes.len {
+		return true
+	}
+	return gate.fn_value_nodes[idx >> 6] & (u64(1) << (idx & 63)) == 0
 }
 
 // late_scan_gate_rejects reports whether the filtered late-name scan can skip a function

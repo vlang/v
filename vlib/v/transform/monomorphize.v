@@ -5626,7 +5626,8 @@ fn (mut t Transformer) generated_decl_assign_binding_type(node flat.Node, lhs fl
 // `filter_candidates`, the caller keeps a name only when it passes the late-name scan's
 // filter over `candidate_names`.
 fn (mut t Transformer) generated_fn_value_name_for_used(id flat.NodeId, node flat.Node, candidate_names &map[string]bool, filter_candidates bool) ?string {
-	if !isnil(t.tc) {
+	// Few nodes are resolved function values; the filtered scan's gate knows them.
+	if !isnil(t.tc) && !(filter_candidates && t.late_scan_gate_has_no_fn_value(id)) {
 		if name := t.tc.resolved_fn_value_name(id) {
 			return name
 		}
