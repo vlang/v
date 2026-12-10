@@ -16,6 +16,7 @@ The length of an existing file is read from the descriptor or handle that is map
 A separate path existence or size check is not needed before calling `mmap_open`.
 
 For manual memory management (for example, with `-gc none`), call
-`unsafe { mapping.free() }` once to close the mapping and release its heap-allocated
-wrapper. It also accepts a mapping that has already been closed. Do not use the wrapper
-or any previous byte view after `free()`; unlike `close()`, `free()` must not be repeated.
+`unsafe { mapping.release() }` once to close the mapping and release its heap-allocated
+wrapper. Only call it on a wrapper returned by `mmap_open` or `mmap_create`.
+It also accepts a mapping that has already been closed. Do not use the wrapper
+or any previous byte view after `release()`; unlike `close()`, `release()` must not be repeated.

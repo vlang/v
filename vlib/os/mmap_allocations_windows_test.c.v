@@ -21,9 +21,9 @@ fn test_mmap_releases_windows_path_buffers() ! {
 	assert C.rename_heap_live_count() == 0
 	for _ in 0 .. 32 {
 		mut created := os.mmap_create(path, 4)!
-		unsafe { created.free() }
+		unsafe { created.release() }
 		mut opened := os.mmap_open(path, .read_only)!
-		unsafe { opened.free() }
+		unsafe { opened.release() }
 		assert C.rename_heap_live_count() == 0
 	}
 

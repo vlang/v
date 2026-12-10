@@ -96,11 +96,12 @@ pub fn (mut m Mmap) close() {
 	m.file_handle = nil
 }
 
-// free closes the mapping and releases the Mmap wrapper.
+// release closes a mapping returned by mmap_open or mmap_create and frees its wrapper.
 // Call it once when manually managing memory. Neither m nor any bytes() view
-// may be used afterwards, including for another close() or free().
+// may be used afterwards, including for another close() or release().
+// Do not call release on a separately constructed Mmap value or a copy of one.
 @[unsafe]
-pub fn (mut m Mmap) free() {
+pub fn (mut m Mmap) release() {
 	m.close()
 	// mmap_open and mmap_create allocate the wrapper independently of its view.
 	unsafe { free(m) }

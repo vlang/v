@@ -6,7 +6,7 @@ import os
 fn C.rename_heap_watch(size u64)
 fn C.rename_heap_live_count() int
 
-fn test_mmap_free_releases_open_and_closed_wrappers() ! {
+fn test_mmap_release_frees_open_and_closed_wrappers() ! {
 	path := os.join_path(os.vtmp_dir(), 'mmap_wrapper_${os.getpid()}.bin')
 	defer { os.rm(path) or {} }
 	C.rename_heap_watch(u64(sizeof(os.Mmap)))
@@ -15,8 +15,8 @@ fn test_mmap_free_releases_open_and_closed_wrappers() ! {
 		mut created := os.mmap_create(path, 4)!
 		assert C.rename_heap_live_count() == 1
 		assert created.len() == 4
-		// free closes an open mapping and releases its separately allocated wrapper.
-		unsafe { created.free() }
+		// release closes an open mapping and releases its separately allocated wrapper.
+		unsafe { created.release() }
 		assert C.rename_heap_live_count() == 0
 
 		mut opened := os.mmap_open(path, .read_only)!
@@ -27,9 +27,16 @@ fn test_mmap_free_releases_open_and_closed_wrappers() ! {
 		assert opened.len() == 0
 		assert C.rename_heap_live_count() == 1
 		// Closing twice keeps the wrapper valid until its terminal release.
-		unsafe { opened.free() }
+		unsafe { opened.release() }
 		assert C.rename_heap_live_count() == 0
 	}
+}
+
+fn test_separately_constructed_mmap_can_be_closed() {
+	mut empty := os.Mmap{}
+	empty.close()
+	empty.close()
+	assert empty.len() == 0
 }
 
 fn test_mmap_open_releases_posix_metadata() ! {
@@ -42,7 +49,7 @@ fn test_mmap_open_releases_posix_metadata() ! {
 		for _ in 0 .. 32 {
 			mut mapping := os.mmap_open(path, .read_only)!
 			assert mapping.len() == 15
-			unsafe { mapping.free() }
+			unsafe { mapping.release() }
 			assert C.rename_heap_live_count() == 0
 		}
 	}
