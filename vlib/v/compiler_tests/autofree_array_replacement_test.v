@@ -10,6 +10,10 @@ struct Col {
  name string
  nn bool
 }
+struct Bundle {
+ value Col
+ sibling string
+}
 struct Tracked {
  id int
 }
@@ -128,6 +132,32 @@ fn static_moved_slot() {
  assert cols[0].name == 'replacement'
  assert cols[1].name == 'kept'
 }
+fn saved_static(target int) {
+ mut cols := [Bundle{value: Col{name: 'kept'.clone()}, sibling: 'kept sibling'.clone()},
+  Bundle{value: Col{name: 'old'.clone()}, sibling: 'old sibling'.clone()}]
+ saved := cols[0]
+ cols[target] = Bundle{value: Col{name: 'replacement'.clone()}, sibling: 'replacement sibling'.clone()}
+ assert saved.value.name == 'kept'
+ assert saved.sibling == 'kept sibling'
+ assert cols[target].value.name == 'replacement'
+ assert cols[target].sibling == 'replacement sibling'
+}
+fn saved_dynamic(source int, target int) {
+ mut cols := [Bundle{value: Col{name: 'kept'.clone()}, sibling: 'kept sibling'.clone()},
+  Bundle{value: Col{name: 'old'.clone()}, sibling: 'old sibling'.clone()}]
+ saved := cols[source]
+ cols[target] = Bundle{value: Col{name: 'replacement'.clone()}, sibling: 'replacement sibling'.clone()}
+ assert saved.value.name == 'kept'
+ assert saved.sibling == 'kept sibling'
+ assert cols[target].value.name == 'replacement'
+ assert cols[target].sibling == 'replacement sibling'
+}
+fn saved_field() {
+ cols := [Bundle{value: Col{name: 'kept'.clone()}, sibling: 'sibling'.clone()}]
+ saved := cols[0].value
+ assert saved.name == 'kept'
+ assert cols[0].sibling == 'sibling'
+}
 fn copy_slot(mut cols []Col, source int, target int) {
  cols[target] = cols[source]
 }
@@ -189,6 +219,21 @@ fn main() {
  eprintln('BEGIN static_moved')
  static_moved_slot()
  eprintln('END static_moved')
+ eprintln('BEGIN saved_static_same')
+ saved_static(0)
+ eprintln('END saved_static_same')
+ eprintln('BEGIN saved_static_distinct')
+ saved_static(1)
+ eprintln('END saved_static_distinct')
+ eprintln('BEGIN saved_dynamic_same')
+ saved_dynamic(0, 0)
+ eprintln('END saved_dynamic_same')
+ eprintln('BEGIN saved_dynamic_distinct')
+ saved_dynamic(0, 1)
+ eprintln('END saved_dynamic_distinct')
+ eprintln('BEGIN saved_field')
+ saved_field()
+ eprintln('END saved_field')
  eprintln('BEGIN borrowed')
  borrowed_slots()
  eprintln('END borrowed')
@@ -216,20 +261,25 @@ fn test_autofree_releases_replaced_array_elements() {
 			'-d', 'trace_free', ...sanitizer_args, ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
-			'replacements':   3
-			'nested':         4
-			'fixed':          1
-			'evaluated_once': 1
-			'manual':         0
-			'assoc':          3
-			'retained':       2
-			'conditional':    2
-			'matched':        2
-			'self':           2
-			'moved':          4
-			'static_moved':   4
-			'borrowed':       4
-			'borrowed_self':  3
+			'replacements':           3
+			'nested':                 4
+			'fixed':                  1
+			'evaluated_once':         1
+			'manual':                 0
+			'assoc':                  3
+			'retained':               2
+			'conditional':            2
+			'matched':                2
+			'self':                   2
+			'moved':                  4
+			'static_moved':           4
+			'saved_static_same':      7
+			'saved_static_distinct':  7
+			'saved_dynamic_same':     7
+			'saved_dynamic_distinct': 7
+			'saved_field':            3
+			'borrowed':               4
+			'borrowed_self':          3
 		} {
 			assert out.output.contains('BEGIN ${region}\n'), out.output
 			assert out.output.contains('END ${region}\n'), out.output

@@ -8488,13 +8488,15 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 			return
 		}
 		moved_descendants := tc.ownership_transfer_owned_descendants(rhs_name, lhs_name, assign_id)
-		if moved_descendants && tc.autofree_mode && tc.valid_node_id(assign_id)
-			&& tc.a.node(assign_id).kind == .index_assign {
-			// Transferring an element's fields also moves the indexed value. Clear its
-			// source slot so the enclosing array cannot destroy those fields again.
-			tc.ownership_mark_index_move_read(rhs_name, assign_id)
-		}
 		moved_types := tc.ownership_move_overlapping_dynamic_storage(rhs_name, lhs_name, assign_id, false, '', true)
+		if tc.autofree_mode && rhs_node.kind == .index && rhs_node.value != 'range'
+			&& (moved_descendants || moved_types.len > 0) {
+			// A whole indexed aggregate transfers its field owners. Clear only that
+			// exact source slot and retain the aggregate's type for the new owner.
+			tc.ownership_mark_index_move_read(rhs_name, assign_id)
+			tc.ownership_mark_owned(lhs_name, tc.resolve_type(rhs_id), assign_id)
+			return
+		}
 		if moved_types.len > 0 {
 			tc.ownership_mark_owned_name(lhs_name, moved_types[0], assign_id)
 			return
