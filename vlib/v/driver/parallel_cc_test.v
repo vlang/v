@@ -13,7 +13,11 @@ fn v3_parallel_cc_test_compiler() string {
 }
 
 fn v3_parallel_cc_test_build(source string, output string, extra ...string) os.Result {
-	mut flags := ['-parallel-cc', '-cc', 'cc']
+	return v3_parallel_cc_test_compile(source, output, '-parallel-cc', '-showcc', ...extra)
+}
+
+fn v3_parallel_cc_test_compile(source string, output string, extra ...string) os.Result {
+	mut flags := ['-cc', 'cc']
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
 		if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
@@ -28,7 +32,7 @@ fn v3_parallel_cc_test_build(source string, output string, extra ...string) os.R
 		}
 	}
 	flags << extra
-	flags << ['-nocache', '-showcc', '-o', output, source]
+	flags << ['-nocache', '-o', output, source]
 	return cmdexec.run(v3_parallel_cc_test_compiler(), flags)
 }
 
@@ -109,6 +113,7 @@ fn test_v3_parallel_cc_compiles_and_runs_multiple_c_units() {
 		assert build.exit_code == 0, build.output
 		assert build.output.contains('unit_0.c'), build.output
 		assert build.output.contains('unit_1.c'), build.output
+		assert !build.output.contains('warning: -parallel-cc'), build.output
 		run_result := cmdexec.run(output, [])
 		assert run_result.exit_code == 0, run_result.output
 		assert run_result.output.trim_space() == '42'
@@ -134,7 +139,7 @@ fn test_v3_parallel_cc_compiles_and_runs_a_split_c_fixture() {
 		}
 		mut stats := CObjectCacheStats{}
 		build := compile_v3_parallel_c(source, 'cc', &plan, &plan, []string{}, []string{}, '',
-			false, build_dir, output, false, 2, 2, false, false, pref.host_target(), @VEXEROOT, mut
+			false, build_dir, output, false, false, 2, 2, false, false, pref.host_target(), @VEXEROOT, mut
 			stats)
 		assert build.exit_code == 0, build.output
 		assert os.is_file(os.join_path(build_dir, 'unit_0.c'))
@@ -208,9 +213,26 @@ fn test_v3_parallel_cc_does_not_shadow_user_parallel_header() {
 		assert build.exit_code == 0, build.output
 		assert !build.output.contains('unit_0.c'), build.output
 		assert build.output.contains('src.c'), build.output
+		included_header := c_include_path(os.real_path(header))
+		warning := 'warning: -parallel-cc is falling back to a single C compilation unit: native include "${included_header}" may contain shared state'
+		assert build.output.split_into_lines().filter(it.starts_with('warning: -parallel-cc')) == [warning], build.output
 		run_result := cmdexec.run(output, [])
 		assert run_result.exit_code == 0, run_result.output
 		assert run_result.output.trim_space() == '42'
+		// The fallback is visible without -showcc, but -silent and ordinary builds
+		// do not emit a parallel-compilation warning.
+		for flags in [['-parallel-cc'], ['-parallel-cc', '-silent'], []string{}] {
+			result := v3_parallel_cc_test_compile(source, output, ...flags)
+			assert result.exit_code == 0, result.output
+			if flags == ['-parallel-cc'] {
+				assert result.output.split_into_lines().filter(it.starts_with('warning: -parallel-cc')) == [warning], result.output
+			} else {
+				assert !result.output.contains('warning: -parallel-cc'), result.output
+			}
+			run := cmdexec.run(output, [])
+			assert run.exit_code == 0, run.output
+			assert run.output.trim_space() == '42'
+		}
 	}
 }
 
