@@ -108,11 +108,13 @@ fn (probe CachedAutoStrProbe) has_object(module_name string) bool {
 }
 
 fn cached_auto_str_cc() ?string {
-	// The module cache needs clang or gcc. A Windows `clang` usually targets the MSVC
-	// ABI, which V cannot build Windows programs with, so use the MinGW gcc there.
-	return os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or {
+	$if windows {
+		// No Windows build writes module objects: the bundled TinyCC caches them only on
+		// Linux and macOS, and a MinGW gcc outside /usr/bin is outside the native cache
+		// contract (see `v3_native_compiler_cacheable_in_root`).
 		return none
 	}
+	return os.find_abs_path_of_executable('clang') or { return none }
 }
 
 // The object of a module calls the auto-str helpers that its code asks for, also
