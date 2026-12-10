@@ -270,27 +270,13 @@ pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 
 	for result := unsafe { results }; !isnil(result); result = result.ai_next {
 		match unsafe { AddrFamily(result.ai_family) } {
-			.ip {
-				new_addr := Addr{
-					addr: AddrData{
-						Ip: Ip{}
-					}
-				}
+			.ip, .ip6 {
+				addresses << Addr{}
+				// Fill the array's owned storage directly. Taking the address of a
+				// temporary Addr can heap-promote a separate copy for every result.
 				unsafe {
-					C.memcpy(&new_addr, result.ai_addr, result.ai_addrlen)
+					C.memcpy(&addresses[addresses.len - 1], result.ai_addr, result.ai_addrlen)
 				}
-				addresses << new_addr
-			}
-			.ip6 {
-				new_addr := Addr{
-					addr: AddrData{
-						Ip6: Ip6{}
-					}
-				}
-				unsafe {
-					C.memcpy(&new_addr, result.ai_addr, result.ai_addrlen)
-				}
-				addresses << new_addr
 			}
 			else {
 				panic('Unexpected address family ' + result.ai_family.str())
