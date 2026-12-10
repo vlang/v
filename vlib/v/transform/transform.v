@@ -2457,6 +2457,12 @@ const transform_batch_arena_keep_bytes = int($d('transform_batch_arena_keep_mb',
 // an early one.
 const transform_sole_batch_arena_keep_bytes = int($d('transform_sole_batch_arena_keep_mb', 64)) * 1024 * 1024
 
+// monomorph_batch_arena_keep_bytes is the bound for the serial specialization
+// batches of a drain (see begin_mono_batch_scratch). Their arena is freed when the
+// drain ends, and a batch that starts in mapped memory does not fault its pages
+// in again; the stage keeps the published specializations beside it anyway.
+const monomorph_batch_arena_keep_bytes = int($d('monomorph_batch_arena_keep_mb', 1024)) * 1024 * 1024
+
 // transform_worker_scope_reenter makes a helper arena that was left current
 // again, rewound, for the next batch, with at most `keep_bytes` of it still
 // mapped. False means the caller needs a new arena.
