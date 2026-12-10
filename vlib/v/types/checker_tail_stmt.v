@@ -8236,7 +8236,11 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 				tc.node_value_diagnostic_pos(id))
 		}
 	}
-	if visibility_recv is Struct {
+	// Every branch below only records an error at this selector. Phases after the
+	// check (trust_checked_expr_types) select again mostly code that cannot be
+	// diagnosed, so they test that first; the check itself diagnoses nearly all.
+	if visibility_recv is Struct
+		&& (!tc.trust_checked_expr_types || tc.should_diagnose(id)) {
 		if !tc.expr_is_rooted_in_c_namespace(base_id) {
 			if visibility := tc.private_type_declaration(visibility_recv.source_type_id()) {
 				if tc.is_synthesized_anon_struct(visibility_recv.source_type_id()) {
