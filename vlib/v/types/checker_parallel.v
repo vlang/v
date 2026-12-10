@@ -1786,7 +1786,8 @@ fn (mut tc TypeChecker) check_scoped_batches(items []CheckWorkItem, batch_limit 
 			end++
 		}
 		scratch_scope := tc.begin_check_batch_scope()
-		mut batch := tc.fork_for_parallel_check()
+		// This checker stays idle until the batch is merged.
+		mut batch := tc.fork_for_parallel_check_sharing_summaries()
 		batch.check_fn_items_serial(items[start..end])
 		check_worker_scope_leave(scratch_scope)
 		tc.clone_parallel_worker_node_caches(items[start..end])
@@ -6680,6 +6681,17 @@ fn (mut tc TypeChecker) restore_type_cache_base() {
 }
 
 fn (tc &TypeChecker) fork_for_parallel_check() &TypeChecker {
+	return tc.fork_for_parallel_check_impl(false)
+}
+
+// fork_for_parallel_check_sharing_summaries is fork_for_parallel_check for a
+// fork that runs while its owner stays idle: the fork reads the owner's
+// program-wide ownership summaries and copies them only before it writes one.
+fn (tc &TypeChecker) fork_for_parallel_check_sharing_summaries() &TypeChecker {
+	return tc.fork_for_parallel_check_impl(true)
+}
+
+fn (tc &TypeChecker) fork_for_parallel_check_impl(share_summaries bool) &TypeChecker {
 	mut w := tc.fork_program_view(tc.a, map[int][]SymbolId{})
 	// Semantic forks need their live ancestors' visited instances for recursive
 	// forwarding. Completed declaration summaries remain read-only in each fork.
@@ -6728,7 +6740,7 @@ fn (tc &TypeChecker) fork_for_parallel_check() &TypeChecker {
 		w.qualify_name_cache = &QualifyNameCache{}
 	}
 	$if ownership ? {
-		w.ownership_fork_for_parallel_check(tc)
+		w.ownership_fork_for_parallel_check(tc, share_summaries)
 	}
 	// The master's frozen pre-region cache (the overlay's base) is shared
 	// read-only across all forks; each fork writes to its own maps.
