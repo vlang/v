@@ -165,6 +165,11 @@ struct EnumInitEntry {
 	node        flat.NodeId
 	module_name string
 	file_name   string
+mut:
+	next_child     int
+	next_value     i64
+	previous_error string
+	active         bool
 }
 
 struct TopLevelStmt {
@@ -348,6 +353,7 @@ mut:
 	global_types              map[string]map[string]u32
 	global_inits              []GlobalEntry
 	enum_inits                []EnumInitEntry
+	comptime_enum_inits       map[u32]int
 	implicit_main             []TopLevelStmt
 	structs                   map[u32]StructInfo
 	enum_fields               map[u32][]string
@@ -482,6 +488,7 @@ fn (mut e Eval) reset(a &flat.FlatAst) {
 	e.global_types = map[string]map[string]u32{}
 	e.global_inits = []GlobalEntry{}
 	e.enum_inits = []EnumInitEntry{}
+	e.comptime_enum_inits = map[u32]int{}
 	e.implicit_main = []TopLevelStmt{}
 	e.structs = map[u32]StructInfo{}
 	e.enum_fields = map[u32][]string{}
@@ -717,10 +724,14 @@ fn (mut e Eval) register_files() ! {
 					if module_name in ['main', 'builtin'] {
 						e.enum_fields[child.source_value_id()] = enum_fields
 					}
+					if e.comptime_mode {
+						e.comptime_enum_inits[enum_name] = e.enum_inits.len
+					}
 					e.enum_inits << EnumInitEntry{
 						node:        child_id
 						module_name: module_name
 						file_name:   file_name
+						next_value:  if child.typ_text() == 'flag' { i64(1) } else { i64(0) }
 					}
 				}
 				.fn_decl {
@@ -830,66 +841,82 @@ fn (mut e Eval) register_files() ! {
 }
 
 fn (mut e Eval) evaluate_enum_inits() ! {
-	for entry in e.enum_inits {
-		defer_vlib_c := entry.module_name != 'main' && e.is_vlib_c_file(entry.file_name)
-		node := e.node(entry.node)
-		mut next_value := if node.typ_text() == 'flag' { i64(1) } else { i64(0) }
-		mut prev_known := true
-		for field_id in e.children(node) {
-			field := e.node(field_id)
-			if field.kind != .enum_field {
-				continue
-			}
-			mut value := next_value
-			if field.children_count > 0 {
-				saved_stack := e.call_stack.len
-				saved_scopes := e.scopes.len
-				evaluated := e.eval_expr_in_module(e.child(field, 0), entry.module_name,
-					entry.file_name, '<enum ${node.value}.${field.value}>') or {
-					if e.comptime_mode || (defer_vlib_c && err is CInteropError) {
-						e.call_stack.trim(saved_stack)
-						e.scopes.trim(saved_scopes)
-						prev_known = false
-						enum_key := '${entry.module_name}.${node.value}'
-						if enum_key !in e.deferred_enum_fields {
-							e.deferred_enum_fields[enum_key] = map[string]string{}
-						}
-						e.deferred_enum_fields[enum_key][field.value] = err.msg()
-						continue
-					}
-					return err
-				}
-				value = e.value_as_int(evaluated)!
-				prev_known = true
-			} else if !prev_known {
-				enum_key := '${entry.module_name}.${node.value}'
-				if enum_key !in e.deferred_enum_fields {
-					e.deferred_enum_fields[enum_key] = map[string]string{}
-				}
-				e.deferred_enum_fields[enum_key][field.value] = 'preceding enum member depends on C'
-				continue
-			}
-			e.consts[entry.module_name][field.value] = ConstEntry{
-				node:        field_id
-				module_name: entry.module_name
-				file_name:   entry.file_name
-				cached:      true
-				value:       Value(value)
-			}
-			e.consts[entry.module_name]['${node.value}.${field.value}'] = ConstEntry{
-				node:        field_id
-				module_name: entry.module_name
-				file_name:   entry.file_name
-				cached:      true
-				value:       Value(value)
-			}
-			next_value = if node.typ_text() == 'flag' {
-				if value <= 0 { i64(1) } else { value * 2 }
-			} else {
-				value + 1
-			}
-		}
+	for index, entry in e.enum_inits {
+		e.evaluate_enum_init(index, e.node(entry.node).children_count)!
 	}
+	// The index is only needed while evaluating enum initializers.
+	e.comptime_enum_inits.clear()
+}
+
+fn (mut e Eval) evaluate_enum_init(index int, end int) ! {
+	entry := e.enum_inits[index]
+	if entry.next_child >= end {
+		return
+	}
+	e.enum_inits[index].active = true
+	defer {
+		e.enum_inits[index].active = false
+	}
+	node := e.node(entry.node)
+	defer_vlib_c := entry.module_name != 'main' && e.is_vlib_c_file(entry.file_name)
+	enum_key := '${entry.module_name}.${node.value}'
+	mut previous_error := entry.previous_error
+	mut next_value := entry.next_value
+	for i in entry.next_child .. end {
+		field_id := e.child(node, i)
+		field := e.node(field_id)
+		if field.kind != .enum_field {
+			continue
+		}
+		mut value := next_value
+		if field.children_count > 0 {
+			saved_stack := e.call_stack.len
+			saved_scopes := e.scopes.len
+			evaluated := e.eval_expr_in_module(e.child(field, 0), entry.module_name,
+				entry.file_name, '<enum ${node.value}.${field.value}>') or {
+				if e.comptime_mode || (defer_vlib_c && err is CInteropError) {
+					e.call_stack.trim(saved_stack)
+					e.scopes.trim(saved_scopes)
+					previous_error = err.msg()
+					if enum_key !in e.deferred_enum_fields {
+						e.deferred_enum_fields[enum_key] = map[string]string{}
+					}
+					e.deferred_enum_fields[enum_key][field.value] = previous_error
+					e.enum_inits[index].next_child = i + 1
+					continue
+				}
+				return err
+			}
+			value = e.value_as_int(evaluated)!
+			previous_error = ''
+		} else if previous_error != '' {
+			e.deferred_enum_fields[enum_key][field.value] = if e.comptime_mode {
+				previous_error
+			} else {
+				'preceding enum member depends on C'
+			}
+			e.enum_inits[index].next_child = i + 1
+			continue
+		}
+		constant := ConstEntry{
+			node:        field_id
+			module_name: entry.module_name
+			file_name:   entry.file_name
+			cached:      true
+			value:       Value(value)
+		}
+		e.consts[entry.module_name][field.value] = constant
+		e.consts[entry.module_name]['${node.value}.${field.value}'] = constant
+		next_value = if node.typ_text() == 'flag' {
+			if value <= 0 { i64(1) } else { value * 2 }
+		} else {
+			value + 1
+		}
+		e.enum_inits[index].next_child = i + 1
+	}
+	e.enum_inits[index].next_child = end
+	e.enum_inits[index].next_value = next_value
+	e.enum_inits[index].previous_error = previous_error
 }
 
 fn (mut e Eval) run_implicit_main() ![]Value {
@@ -3444,7 +3471,7 @@ fn (mut e Eval) eval_expr_flow_expected(id flat.NodeId, expected_type_id u32) !F
 	if int(id) >= 0 {
 		node := e.node(id)
 		if node.kind == .enum_val && expected_type_id != 0 {
-			if err := e.deferred_enum_field_error(expected_type_id, node.value) {
+			if err := e.enum_field_error(expected_type_id, node.value) {
 				return err
 			}
 			if value := e.lookup_enum_value(expected_type_id, node.value) {
@@ -3627,7 +3654,7 @@ fn (mut e Eval) eval_ident(name string) !Value {
 	if name == 'C' {
 		if !e.comptime_mode { return ModuleValue{ name: 'C' } }
 		return IError(CInteropError{
-			detail: e.unknown_variable_error(name).msg()
+			detail: 'vmeta: C values are not available at compile time'
 		})
 	}
 	return e.unknown_variable_error(name)
@@ -4530,7 +4557,7 @@ fn (mut e Eval) eval_selector_value(left Value, field string) !Value {
 		TypeValue {
 			mod := e.type_value_module_name(left)
 			qualified_enum := e.qualify_type_name(mod, left.name)
-			if err := e.deferred_enum_field_error(qualified_enum, field) {
+			if err := e.enum_field_error(qualified_enum, field) {
 				return err
 			}
 			if field == 'name' {
@@ -5731,8 +5758,8 @@ fn (e &Eval) resolve_enum_type_name(type_name_id u32) u32 {
 	return name
 }
 
-fn (e &Eval) deferred_enum_field_error(enum_type_name_id u32, field string) ?IError {
-	if e.deferred_enum_fields.len == 0 {
+fn (mut e Eval) enum_field_error(enum_type_name_id u32, field string) ?IError {
+	if e.deferred_enum_fields.len == 0 && e.comptime_enum_inits.len == 0 {
 		return none
 	}
 	resolved := e.resolve_enum_type_name(enum_type_name_id)
@@ -5745,24 +5772,42 @@ fn (e &Eval) deferred_enum_field_error(enum_type_name_id u32, field string) ?IEr
 	mod := e.resolve_module_name(raw_mod)
 	unqual := flat.source_type_name(syntax.unqualified())
 	enum_key := '${mod}.${unqual}'
+	plain := field.trim_left('@')
+	alt := if vtoken.Token.from_string_tinyv(plain).is_keyword() {
+		if field.starts_with('@') { plain } else { '@' + field }
+	} else {
+		field
+	}
+	if index := e.comptime_enum_inits[e.qualify_type_name(mod, syntax.unqualified())] {
+		entry := e.enum_inits[index]
+		node := e.node(entry.node)
+		for i in entry.next_child .. node.children_count {
+			member := e.child_node(node, i)
+			if member.kind != .enum_field || member.value !in [field, alt] {
+				continue
+			}
+			if entry.active {
+				return error('vmeta: cyclic enum initializer involving `${enum_key}.${field}`')
+			}
+			// A referenced enum can be declared later. Evaluate only through the requested
+			// field so unrelated later fields can depend on the caller's finished value.
+			e.comptime_call_step() or { return err }
+			e.evaluate_enum_init(index, i + 1) or { return err }
+			break
+		}
+	}
 	if enum_key !in e.deferred_enum_fields {
 		return none
 	}
-	if reason := e.deferred_enum_fields[enum_key][field] {
-		return IError(CInteropError{
-			detail: 'v.eval: C-backed enum field `${enum_key}.${field}` is not supported (${reason})'
-		})
+	reason := e.deferred_enum_fields[enum_key][field] or {
+		e.deferred_enum_fields[enum_key][alt] or { return none }
 	}
-	plain := if field.starts_with('@') { field[1..] } else { field }
-	if vtoken.Token.from_string_tinyv(plain).is_keyword() {
-		alt := if field.starts_with('@') { plain } else { '@' + field }
-		if reason := e.deferred_enum_fields[enum_key][alt] {
-			return IError(CInteropError{
-				detail: 'v.eval: C-backed enum field `${enum_key}.${alt}` is not supported (${reason})'
-			})
-		}
+	if e.comptime_mode {
+		return error('vmeta: enum field `${enum_key}.${field}` is not available at compile time (${reason})')
 	}
-	return none
+	return IError(CInteropError{
+		detail: 'v.eval: C-backed enum field `${enum_key}.${field}` is not supported (${reason})'
+	})
 }
 
 fn (mut e Eval) lookup_enum_value(enum_type_name_id u32, field string) ?Value {
@@ -7060,7 +7105,7 @@ fn (mut e Eval) zero_value_for_type_name_in_module(type_name_id u32, module_name
 	enum_name := e.resolve_enum_type_name(e.qualify_type_name(module_name, name))
 	if fields := e.enum_fields[enum_name] {
 		if fields.len > 0 {
-			if err := e.deferred_enum_field_error(enum_name, fields[0]) { return err }
+			if err := e.enum_field_error(enum_name, fields[0]) { return err }
 			if value := e.lookup_enum_value(enum_name, fields[0]) { return value }
 		}
 		return EnumValue{ type_name: enum_name }

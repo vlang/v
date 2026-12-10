@@ -1,0 +1,15 @@
+@[comptime]
+fn enum_after_return(value int) int {
+	return value
+	if value > 0 {
+		println(value)
+	}
+}
+
+enum ComptimeBody {
+	after_return = enum_after_return(1)
+}
+
+fn main() {
+	println(ComptimeBody.after_return)
+}

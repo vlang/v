@@ -1,0 +1,7 @@
+vlib/v/checker/tests/enum_comptime_unreachable_err.vv:4:2: error: unreachable code
+    2 | fn enum_after_return(value int) int {
+    3 |     return value
+    4 |     if value > 0 {
+      |     ~~~~~~~~~~~~~~
+    5 |         println(value)
+    6 |     }

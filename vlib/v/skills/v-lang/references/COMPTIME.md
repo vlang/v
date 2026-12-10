@@ -68,6 +68,18 @@ these option errors.
 During compile-time evaluation, converting a type alias that implements `IError` to an interface
 produces a compilation error. `meta_reference_test.v` checks this for an alias of a struct.
 
+C header constants are unavailable to V's compile-time evaluator.
+
+```v failcompile
+#include <stdio.h>
+
+const offset = $comptime(C.SEEK_CUR)
+
+fn main() {
+	println(offset)
+}
+```
+
 ## Built-in `$if` conditions
 
 `windows`, `linux`, `macos`, `freebsd`, `openbsd`, `netbsd`, `dragonfly`, `android`,

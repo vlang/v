@@ -62,7 +62,9 @@ compilation without adding a runtime call.
 A constant or enum initializer containing an `@[comptime]` call or an explicit
 `$comptime(...)` expression is evaluated as a whole during compilation. This preserves normal
 conditional and short-circuit evaluation: an attributed call in an untaken branch is not executed.
-All inputs to such an initializer must be available at compile time.
+All inputs to such an initializer must be available to V at compile time.
+An enum initializer can read values of later-declared enums. A field that depends on a C value
+cannot supply an input to compile-time evaluation.
 Initializers without either marker retain their normal runtime behavior.
 
 An attribute is useful for functions whose main purpose is preparing constant data:

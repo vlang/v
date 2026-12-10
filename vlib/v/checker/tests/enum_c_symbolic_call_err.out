@@ -1,39 +1,45 @@
-vlib/v/checker/tests/enum_c_symbolic_call_err.vv:9:11: error: enum function calls must be known at compile time
+vlib/v/checker/tests/enum_c_symbolic_call_err.vv:9:11: error: compile-time evaluation failed: vmeta: C values are not available at compile time
+compile-time call stack: main.<comptime>
     7 |
     8 | enum SymbolicCall {
     9 |     direct = enum_offset(C.SEEK_CUR)
       |              ~~~~~~~~~~~~~~~~~~~~~~~
    10 |     nested = int(enum_offset(enum_offset(C.SEEK_CUR))) + 2
    11 |     prefix = -enum_offset(C.SEEK_CUR)
-vlib/v/checker/tests/enum_c_symbolic_call_err.vv:10:15: error: enum function calls must be known at compile time
+vlib/v/checker/tests/enum_c_symbolic_call_err.vv:10:11: error: compile-time evaluation failed: vmeta: C values are not available at compile time
+compile-time call stack: main.<comptime>
     8 | enum SymbolicCall {
     9 |     direct = enum_offset(C.SEEK_CUR)
    10 |     nested = int(enum_offset(enum_offset(C.SEEK_CUR))) + 2
-      |                  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
    11 |     prefix = -enum_offset(C.SEEK_CUR)
    12 |     conditional = if C.SEEK_CUR > 0 { enum_offset(C.SEEK_CUR) } else { 6 }
-vlib/v/checker/tests/enum_c_symbolic_call_err.vv:11:12: error: enum function calls must be known at compile time
+vlib/v/checker/tests/enum_c_symbolic_call_err.vv:11:11: error: compile-time evaluation failed: vmeta: C values are not available at compile time
+compile-time call stack: main.<comptime>
     9 |     direct = enum_offset(C.SEEK_CUR)
    10 |     nested = int(enum_offset(enum_offset(C.SEEK_CUR))) + 2
    11 |     prefix = -enum_offset(C.SEEK_CUR)
-      |               ~~~~~~~~~~~~~~~~~~~~~~~
+      |              ~~~~~~~~~~~~~~~~~~~~~~~~
    12 |     conditional = if C.SEEK_CUR > 0 { enum_offset(C.SEEK_CUR) } else { 6 }
    13 |     condition = if enum_offset(C.SEEK_CUR) > 0 { 7 } else { 8 }
-vlib/v/checker/tests/enum_c_symbolic_call_err.vv:12:36: error: enum function calls must be known at compile time
+vlib/v/checker/tests/enum_c_symbolic_call_err.vv:12:16: error: compile-time evaluation failed: vmeta: C values are not available at compile time
+compile-time call stack: main.<comptime>
    10 |     nested = int(enum_offset(enum_offset(C.SEEK_CUR))) + 2
    11 |     prefix = -enum_offset(C.SEEK_CUR)
    12 |     conditional = if C.SEEK_CUR > 0 { enum_offset(C.SEEK_CUR) } else { 6 }
-      |                                       ~~~~~~~~~~~~~~~~~~~~~~~
+      |                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
    13 |     condition = if enum_offset(C.SEEK_CUR) > 0 { 7 } else { 8 }
    14 | }
-vlib/v/checker/tests/enum_c_symbolic_call_err.vv:13:17: error: enum function calls must be known at compile time
+vlib/v/checker/tests/enum_c_symbolic_call_err.vv:13:14: error: compile-time evaluation failed: vmeta: C values are not available at compile time
+compile-time call stack: main.<comptime>
    11 |     prefix = -enum_offset(C.SEEK_CUR)
    12 |     conditional = if C.SEEK_CUR > 0 { enum_offset(C.SEEK_CUR) } else { 6 }
    13 |     condition = if enum_offset(C.SEEK_CUR) > 0 { 7 } else { 8 }
-      |                    ~~~~~~~~~~~~~~~~~~~~~~~
+      |                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
    14 | }
    15 |
-vlib/v/checker/tests/enum_c_symbolic_call_err.vv:17:10: error: enum function calls must be known at compile time
+vlib/v/checker/tests/enum_c_symbolic_call_err.vv:17:10: error: compile-time evaluation failed: vmeta: enum field `main.SymbolicCallMiddle.value` is not available at compile time (vmeta: enum field `main.SymbolicCallSource.next` is not available at compile time (vmeta: C values are not available at compile time))
+compile-time call stack: main.<comptime>
    15 |
    16 | enum SymbolicCallCopy {
    17 |     value = enum_offset(int(SymbolicCallMiddle.value))
