@@ -1,0 +1,192 @@
+// vtest ownership
+import os
+
+const autofree_array_replacement_source = r"@[has_globals]
+module main
+
+__global dropped int
+
+struct Col {
+ name string
+ nn bool
+}
+struct Tracked {
+ id int
+}
+fn (value &Tracked) free() {
+ assert value.id == 1 || value.id == 2
+ unsafe { dropped++ }
+}
+fn replacements(n int) {
+ mut cols := []Col{cap: n}
+ for i in 0 .. n {
+  cols << Col{name: 'c'.repeat(i + 1)}
+ }
+ eprintln('BEGIN replacements')
+ for i in 0 .. cols.len {
+  cols[i] = Col{name: 'x'.repeat(2), nn: true}
+ }
+ eprintln('END replacements')
+ for i in 0 .. cols.len {
+  assert cols[i].name == 'xx'
+  assert cols[i].nn
+ }
+}
+fn nested() {
+ mut rows := [['old'.clone()], ['previous'.clone()]]
+ eprintln('BEGIN nested')
+ for i in 0 .. rows.len {
+  rows[i] = ['new'.clone()]
+ }
+ eprintln('END nested')
+ assert rows[0][0] == 'new'
+ assert rows[1][0] == 'new'
+}
+fn fixed() {
+ mut cols := [Col{name: 'old'.clone()}]!
+ eprintln('BEGIN fixed')
+ cols[0] = Col{name: 'new'.clone(), nn: true}
+ eprintln('END fixed')
+ assert cols[0].name == 'new'
+ assert cols[0].nn
+}
+fn next_index(mut calls int) int {
+ calls++
+ return 0
+}
+fn replacement(mut calls int) Col {
+ calls++
+ return Col{name: 'new'.clone(), nn: true}
+}
+fn evaluated_once() {
+ mut cols := [Col{name: 'old'.clone()}]
+ mut indexes := 0
+ mut values := 0
+ eprintln('BEGIN evaluated_once')
+ cols[next_index(mut indexes)] = replacement(mut values)
+ eprintln('END evaluated_once')
+ assert indexes == 1
+ assert values == 1
+ assert cols[0].name == 'new'
+}
+fn assoc_update() {
+ mut cols := [Col{name: 'aa'.clone()}, Col{name: 'bbb'.clone()}]
+ for i in 0 .. cols.len {
+  cols[i] = Col{...cols[i], nn: true}
+ }
+ assert cols[0].name == 'aa'
+ assert cols[1].name == 'bbb'
+ assert cols[0].nn && cols[1].nn
+}
+fn retained_field(index int) {
+ mut cols := [Col{name: 'retained'.clone()}]
+ cols[index] = Col{name: cols[index].name, nn: true}
+ assert cols[index].name == 'retained'
+ assert cols[index].nn
+}
+fn same_slot(index int) {
+ mut cols := [Col{name: 'same'.clone()}]
+ cols[index] = cols[index]
+ assert cols[index].name == 'same'
+}
+fn moved_slot(source int, target int) {
+ mut cols := [Col{name: 'kept'.clone()}, Col{name: 'old'.clone()}]
+ cols[target] = cols[source]
+ assert cols[target].name == 'kept'
+ cols[source] = Col{name: 'replacement'.clone()}
+ assert cols[source].name == 'replacement'
+ assert cols[target].name == 'kept'
+}
+fn copy_slot(mut cols []Col, source int, target int) {
+ cols[target] = cols[source]
+}
+fn borrowed_slots() {
+ mut cols := [Col{name: 'kept'.clone()}, Col{name: 'old'.clone()}]
+ copy_slot(mut cols, 0, 1)
+ assert cols[0].name == 'kept'
+ assert cols[1].name == 'kept'
+ assert cols[0].name.str != cols[1].name.str
+}
+fn borrowed_self() {
+ mut cols := [Col{name: 'kept'.clone()}]
+ copy_slot(mut cols, 0, 0)
+ assert cols[0].name == 'kept'
+}
+fn custom_destructor() {
+ mut values := [Tracked{1}]
+ values[0] = Tracked{2}
+ assert unsafe { dropped } == 1
+}
+@[manualfree]
+fn manual() {
+ mut cols := [Col{name: 'old'.clone()}]
+ old := cols[0]
+ eprintln('BEGIN manual')
+ cols[0] = Col{name: 'new'.clone()}
+ eprintln('END manual')
+ assert cols[0].name == 'new'
+ unsafe {
+  old.name.free()
+  cols[0].name.free()
+  cols.free()
+ }
+}
+fn main() {
+ replacements(3)
+ nested()
+ fixed()
+ evaluated_once()
+ manual()
+ eprintln('BEGIN assoc')
+ assoc_update()
+ eprintln('END assoc')
+ eprintln('BEGIN retained')
+ retained_field(0)
+ eprintln('END retained')
+ eprintln('BEGIN self')
+ same_slot(0)
+ eprintln('END self')
+ eprintln('BEGIN moved')
+ moved_slot(0, 1)
+ eprintln('END moved')
+ eprintln('BEGIN borrowed')
+ borrowed_slots()
+ eprintln('END borrowed')
+ eprintln('BEGIN borrowed_self')
+ borrowed_self()
+ eprintln('END borrowed_self')
+ custom_destructor()
+ assert unsafe { dropped } == 2
+}
+"
+
+fn test_autofree_releases_replaced_array_elements() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_array_replacement_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_array_replacement_source)!
+	for mode in [['-no-parallel'], []string{}] {
+		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
+			'-d', 'trace_free', ...mode, 'run', source])
+		assert out.exit_code == 0, '${mode}: ${out.output}'
+		for region, expected in {
+			'replacements':   3
+			'nested':         4
+			'fixed':          1
+			'evaluated_once': 1
+			'manual':         0
+			'assoc':          3
+			'retained':       2
+			'self':           2
+			'moved':          4
+			'borrowed':       4
+			'borrowed_self':  3
+		} {
+			assert out.output.contains('BEGIN ${region}\n'), out.output
+			assert out.output.contains('END ${region}\n'), out.output
+			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
+			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'
+		}
+	}
+}
