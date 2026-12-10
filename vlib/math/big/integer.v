@@ -930,6 +930,7 @@ fn general_str(quotient Integer, remainder Integer, radix int) string {
 }
 
 // str returns the decimal string representation of the integer `a`.
+// The returned decimal string owns independent storage; zero uses the static '0' literal.
 pub fn (integer Integer) str() string {
 	return integer.radix_str(u32(10))
 }

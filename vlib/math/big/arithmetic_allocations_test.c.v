@@ -1,4 +1,4 @@
-// vtest vflags: -autofree -gc none -d track_heap -nocache
+// vtest vflags: -autofree -gc none -d track_heap
 module big
 
 #include "@VEXEROOT/vlib/math/big/testdata/arithmetic_heap_tracking.h"
@@ -21,6 +21,12 @@ fn add_with_printing() bool {
 	c := a + b
 	println(c)
 	return c.signum == 1 && c.digits.len == 1 && c.digits[0] == u64(1000000000007)
+}
+
+fn print_zero_integer() bool {
+	value := integer_from_i64(0)
+	println(value)
+	return value.signum == 0 && value.digits.len == 0
 }
 
 fn add_unequal_digit_lengths() bool {
@@ -86,4 +92,14 @@ fn test_integer_subtraction_releases_owned_digits() {
 	C.big_heap_stop()
 	assert valid
 	assert remaining == 0, 'subtraction retained ${remaining} allocations (${bytes} bytes)'
+}
+
+fn test_integer_zero_printing_keeps_literal_storage_valid() {
+	C.big_heap_start()
+	valid := print_zero_integer()
+	remaining := C.big_heap_live_count()
+	bytes := C.big_heap_live_bytes()
+	C.big_heap_stop()
+	assert valid
+	assert remaining == 0, 'zero printing retained ${remaining} allocations (${bytes} bytes)'
 }
