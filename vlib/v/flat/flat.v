@@ -978,8 +978,11 @@ pub mut:
 	parents_fork           []NodeId
 	parents_fork_rewritten bool
 	parents_fork_own       int
-	parent_pages           &voidptr = unsafe { nil }
-	parent_page_capacity   int
+	// parents_fork_source is the tree a lazy fork takes its snapshot from, on its
+	// first parent lookup or edge rewrite (see fork_parents_lazily_to).
+	parents_fork_source  &FlatAst = unsafe { nil }
+	parent_pages         &voidptr = unsafe { nil }
+	parent_page_capacity int
 	// parsed_node_count is the number of nodes the parser produced, or 0 when
 	// it was not recorded. Later stages append synthesized nodes past it, in an
 	// order that can depend on how their work was split across threads.
@@ -1855,6 +1858,7 @@ pub fn (mut a FlatAst) install_parent_index(parents []NodeId) {
 	// A fork can still have an unmaterialized base when installing a dense index.
 	a.parents_fork = []NodeId{}
 	a.parents_fork_own = 0
+	a.parents_fork_source = unsafe { nil }
 	if parents.len > a.parents.cap {
 		unsafe { free_parent_storage(mut a.parents) }
 		a.parents = parent_storage(parents.len)
@@ -1873,6 +1877,9 @@ pub fn (mut a FlatAst) install_parent_index(parents []NodeId) {
 // parents. After an edit that renumbers nodes or moves children blocks, call
 // reset_parents instead.
 pub fn (mut a FlatAst) index_parents() {
+	if a.parents_fork_source != unsafe { nil } {
+		a.take_lazy_parent_fork()
+	}
 	n := a.nodes.len
 	if a.parents_indexed > n || a.parents.len > n {
 		a.reset_parents()
@@ -1915,6 +1922,25 @@ pub fn (mut a FlatAst) fork_parents_to(mut worker FlatAst, own_start int) {
 	unsafe { worker.parents_fork.len = int_min(own_start, a.parents_snapshot.len) }
 	worker.parents_fork_rewritten = a.parents_rewritten
 	worker.parents_fork_own = own_start
+}
+
+// fork_parents_lazily_to is fork_parents_to for a fork that runs on this thread
+// while this tree is idle. Indexing this tree and copying the snapshot are
+// deferred to the fork's first parent lookup or edge rewrite, and skipped for a
+// fork that needs neither.
+pub fn (mut a FlatAst) fork_parents_lazily_to(mut worker FlatAst, own_start int) {
+	worker.reset_parents()
+	worker.parents_fork = []NodeId{}
+	worker.parents_fork_own = own_start
+	worker.parents_fork_source = a
+}
+
+// take_lazy_parent_fork takes the snapshot that fork_parents_lazily_to deferred.
+@[noinline]
+fn (mut a FlatAst) take_lazy_parent_fork() {
+	mut source := a.parents_fork_source
+	a.parents_fork_source = unsafe { nil }
+	source.fork_parents_to(mut a, a.parents_fork_own)
 }
 
 @[direct_array_access; inline]
@@ -2105,6 +2131,7 @@ pub fn (mut a FlatAst) free_parents() {
 	a.parents_snapshot_version = 0
 	a.parents_fork = []NodeId{}
 	a.parents_fork_own = 0
+	a.parents_fork_source = unsafe { nil }
 	a.parents_version++
 	C.atomic_store_u32(&a.parents_published, max_u32)
 }
@@ -2117,6 +2144,7 @@ pub fn (mut a FlatAst) reset_parents() {
 		a.free_parent_pages()
 		a.parents_fork = []NodeId{}
 		a.parents_fork_own = 0
+		a.parents_fork_source = unsafe { nil }
 	}
 	a.free_retired_parent_snapshots()
 	a.parents_indexed = 0

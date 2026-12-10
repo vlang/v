@@ -1330,18 +1330,55 @@ fn array_last_index_suffix(elem_type &types.Type) ?string {
 	}
 }
 
+// ArrayMethodNameIndex lists the names of the function signatures by the text after
+// their last `.`, in the order of the signature table, which it does not change.
+@[heap]
+struct ArrayMethodNameIndex {
+	signature_count int
+	names           map[string][]string
+}
+
+fn new_array_method_name_index(fn_param_types map[string][]types.Type) &ArrayMethodNameIndex {
+	mut names := map[string][]string{}
+	for mname, _ in fn_param_types {
+		dot := mname.last_index_u8(`.`)
+		if dot >= 0 {
+			names[mname[dot + 1..]] << mname
+		}
+	}
+	return &ArrayMethodNameIndex{
+		signature_count: fn_param_types.len
+		names:           names
+	}
+}
+
+// array_method_candidates returns, in signature table order, the signature names that
+// end with `.method`. Each fallback lookup otherwise scans the whole table.
+fn (g &FlatGen) array_method_candidates(method string) []string {
+	index := g.array_method_names
+	if !isnil(index) && index.signature_count == g.tc.fn_param_types.len
+		&& !method.contains('.') {
+		return index.names[method] or { []string{} }
+	}
+	suffix := '.${method}'
+	mut candidates := []string{}
+	for mname, _ in g.tc.fn_param_types {
+		if mname.ends_with(suffix) {
+			candidates << mname
+		}
+	}
+	return candidates
+}
+
 // array_method_fallback supports array method fallback handling for FlatGen.
 fn (mut g FlatGen) array_method_fallback(method string) string {
 	if method in g.array_method_cache {
 		return g.array_method_cache[method]
 	}
-	suffix := '.${method}'
 	mut best_mname := ''
-	for mname, _ in g.tc.fn_param_types {
-		if mname.ends_with(suffix) {
-			if best_mname.len == 0 || mname.len > best_mname.len {
-				best_mname = mname
-			}
+	for mname in g.array_method_candidates(method) {
+		if best_mname.len == 0 || mname.len > best_mname.len {
+			best_mname = mname
 		}
 	}
 	g.array_method_cache[method] = best_mname
@@ -1369,10 +1406,10 @@ fn (mut g FlatGen) array_method_fallback_for_receiver(method string, base_id fla
 			return alias_method
 		}
 	}
-	suffix := '.${method}'
 	mut best_mname := ''
-	for mname, ptypes in g.tc.fn_param_types {
-		if !mname.ends_with(suffix) || ptypes.len == 0 {
+	for mname in g.array_method_candidates(method) {
+		ptypes := g.tc.fn_param_types[mname] or { continue }
+		if ptypes.len == 0 {
 			continue
 		}
 		recv := types.unwrap_pointer(ptypes[0])
