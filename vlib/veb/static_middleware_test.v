@@ -644,3 +644,45 @@ fn test_after_middleware_replacement_keeps_explicit_same_value_content_encoding(
 	// parse_response decodes the gzip body, so it is already plain text here.
 	assert resp.body == 'after!'
 }
+
+struct CompressionMetadataContext {
+	Context
+}
+
+@[heap]
+struct CompressionMetadataApp {
+	Middleware[CompressionMetadataContext]
+}
+
+@['/metadata'; get]
+fn (app &CompressionMetadataApp) metadata(mut ctx CompressionMetadataContext) Result {
+	ctx.res.header.set(.vary, 'Origin')
+	ctx.res.header.set(.etag, '"identity"')
+	return ctx.text('compressible body '.repeat(20))
+}
+
+fn test_after_middleware_compression_sees_stashed_metadata() {
+	// The gzip middleware runs after the handler response is stashed: it must
+	// still see the handler's Vary field, ETag and content type.
+	mut app := &CompressionMetadataApp{}
+	app.use(encode_gzip[CompressionMetadataContext]())
+	routes := generate_routes[CompressionMetadataApp, CompressionMetadataContext](app) or {
+		panic(err)
+	}
+	completed := handle_request_and_route[CompressionMetadataApp, CompressionMetadataContext](mut app,
+		http.Request{
+			method: .get
+			url:    '/metadata'
+			header: http.new_header_from_map({
+				http.CommonHeader.host:            'localhost'
+				http.CommonHeader.accept_encoding: 'gzip'
+			})
+		}, 0, RequestParams{ routes: &routes })
+	assert completed.res.header.get(.content_encoding) or { '' } == 'gzip'
+	vary := completed.res.header.values(.vary).join(', ')
+	assert vary.contains('Origin'), vary
+	assert vary.contains('Accept-Encoding'), vary
+	assert completed.res.header.get(.etag) or { '' } == 'W/"identity"'
+	decoded := gzip.decompress(completed.res.body.bytes()) or { panic(err) }
+	assert decoded.bytestr() == 'compressible body '.repeat(20)
+}

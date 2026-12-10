@@ -250,6 +250,22 @@ fn representation_response_headers() []http.CommonHeader {
 		.accept_ranges, .etag, .last_modified, .vary]
 }
 
+// representation_header reads a representation header of the response being
+// finalized: the live value when present, else the value stashed before
+// after-middleware ran. Middleware that inspects the handler's representation
+// (access logging, compression) uses this while the headers are stashed.
+fn (ctx &Context) representation_header(header http.CommonHeader) ?string {
+	if value := ctx.res.header.get(header) {
+		return value
+	}
+	if ctx.middleware_header_snapshot.taken {
+		if value := ctx.middleware_header_snapshot.headers[header.str()] {
+			return value
+		}
+	}
+	return none
+}
+
 // stash_response_headers removes the superseded response's representation
 // headers and remembers them while after-middleware runs. Middleware then
 // writes onto a clean slate: a header it sets afterwards is explicit even when
@@ -276,10 +292,29 @@ fn (mut ctx Context) stash_response_headers() {
 fn (mut ctx Context) restore_response_headers() {
 	for header in representation_response_headers() {
 		key := header.str()
-		if key in ctx.middleware_header_snapshot.headers {
-			if !ctx.res.header.contains(header) {
-				ctx.res.header.set(header, ctx.middleware_header_snapshot.headers[key])
+		if key !in ctx.middleware_header_snapshot.headers {
+			continue
+		}
+		stashed := ctx.middleware_header_snapshot.headers[key]
+		if header == .vary {
+			// Vary is additive: keep the fields middleware added and restore
+			// stashed fields it did not re-set.
+			mut present := map[string]bool{}
+			for value in ctx.res.header.values(.vary) {
+				for field in value.split(',') {
+					present[field.trim_space().to_lower()] = true
+				}
 			}
+			for field in stashed.split(',') {
+				f := field.trim_space()
+				if f != '' && f.to_lower() !in present {
+					ctx.res.header.add(.vary, f)
+				}
+			}
+			continue
+		}
+		if !ctx.res.header.contains(header) {
+			ctx.res.header.set(header, stashed)
 		}
 	}
 	ctx.middleware_header_snapshot = MiddlewareHeaderSnapshot{}

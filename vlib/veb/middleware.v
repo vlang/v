@@ -314,7 +314,7 @@ fn send_compressed_response(mut ctx Context, encoding ContentEncoding) bool {
 	if body.len < min_compression_body_bytes {
 		return true
 	}
-	content_type := ctx.res.header.get(.content_type) or { '' }
+	content_type := ctx.representation_header(.content_type) or { '' }
 	// Caches must not serve a compressed variant to clients that did not ask
 	// for one; advertise the variance even when this response stays plaintext.
 	add_accept_encoding_vary(mut ctx)
@@ -349,7 +349,7 @@ fn send_compressed_response(mut ctx Context, encoding ContentEncoding) bool {
 
 	// Set HTTP headers for compressed content
 	ctx.res.header.add(.content_encoding, encoding_name)
-	if etag := ctx.res.header.get(.etag) {
+	if etag := ctx.representation_header(.etag) {
 		if !etag.starts_with('W/') {
 			ctx.res.header.set(.etag, 'W/${etag}')
 		}
@@ -379,7 +379,13 @@ fn should_skip_compression(ctx Context) bool {
 }
 
 fn add_accept_encoding_vary(mut ctx Context) {
-	for value in ctx.res.header.values(.vary) {
+	mut values := ctx.res.header.values(.vary)
+	if ctx.middleware_header_snapshot.taken {
+		if stashed := ctx.middleware_header_snapshot.headers[http.CommonHeader.vary.str()] {
+			values << stashed
+		}
+	}
+	for value in values {
 		for field in value.split(',') {
 			if field.trim_space().to_lower() in ['*', 'accept-encoding'] {
 				return
