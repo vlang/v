@@ -6596,6 +6596,10 @@ fn (mut g FlatGen) scan_collect_gen_info_serial() CollectGenInfoScanCounts {
 		// Collection only reads the AST; no helper can reallocate these slots.
 		node := unsafe { &g.a.nodes[node_idx] }
 		class := cgen_kind_class(node.kind)
+		// Most nodes are neither: without a class or a type, every test below fails.
+		if class == 0 && node.typ == 0 {
+			continue
+		}
 		if is_type_metadata_node_of_class(node, class, mut cache) {
 			g.type_metadata_node_ids << node_idx
 		}
