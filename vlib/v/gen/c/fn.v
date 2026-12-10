@@ -12217,10 +12217,12 @@ fn (g &FlatGen) name_uses_specialized_generic_abi(name string) bool {
 			return true
 		}
 	}
-	if _ := g.generic_receiver_method_call_info(name) {
+	// The registry lookup is cheap and answers for almost every specialized
+	// method declaration; resolving the receiver method only decides the rest.
+	if name in g.tc.specialized_generic_fns {
 		return true
 	}
-	if name in g.tc.specialized_generic_fns {
+	if _ := g.generic_receiver_method_call_info(name) {
 		return true
 	}
 	return false
