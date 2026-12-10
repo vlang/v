@@ -2882,7 +2882,7 @@ fn (mut g FlatGen) gen_channel_try_call(node flat.Node, fn_node flat.Node) bool 
 	g.write('sync__Channel__try_pop(')
 	g.gen_channel_try_receiver(base_id)
 	g.write(', ')
-	g.gen_channel_try_pop_arg(arg_id)
+	g.gen_channel_try_pop_arg(arg_id, channel_type.elem_type)
 	g.write(')')
 	return true
 }
@@ -2919,18 +2919,25 @@ fn (mut g FlatGen) gen_channel_try_receiver(base_id flat.NodeId) {
 	g.gen_expr(base_id)
 }
 
-fn (mut g FlatGen) gen_channel_try_pop_arg(arg_id flat.NodeId) {
+fn (mut g FlatGen) gen_channel_try_pop_arg(arg_id flat.NodeId, elem_type &types.Type) {
 	arg_node := g.a.nodes[int(arg_id)]
+	if arg_node.kind == .paren && arg_node.children_count > 0 {
+		g.gen_channel_try_pop_arg(g.a.child(&arg_node, 0), elem_type)
+		return
+	}
 	if arg_node.kind == .prefix && arg_node.op == .amp {
 		g.gen_expr(arg_id)
 		return
 	}
-	if g.usable_expr_type(arg_id) is types.Pointer {
+	actual := unalias_type(g.usable_expr_type(arg_id))
+	if actual is types.Pointer && !types.channel_element_storage_matches(actual, elem_type) {
 		g.gen_expr(arg_id)
 		return
 	}
-	g.write('&')
-	g.gen_expr(arg_id)
+	// A pointer element is received into its own slot, not into its pointee.
+	g.write('&(')
+	gen_expr_lvalue(mut g, arg_id)
+	g.write(')')
 }
 
 fn (mut g FlatGen) gen_compiler_default_free_call(fn_node flat.Node, resolved_target_name string) bool {

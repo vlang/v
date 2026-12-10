@@ -17285,12 +17285,16 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			actual_pop := unalias_type(tc.resolve_type(arg_id))
 			expected_pop := unalias_type(expected)
 			if expected_pop is Pointer {
-				actual_base := if actual_pop is Pointer {
+				expected_base := *expected_pop.base_type
+				pop_arg := tc.a.node(tc.unwrap_paren_expr_id(arg_id))
+				actual_base := if !(pop_arg.kind == .prefix && pop_arg.op == .amp)
+					&& channel_element_storage_matches(actual_pop, expected_base) {
+					actual_pop
+				} else if actual_pop is Pointer {
 					actual_pop.base_type
 				} else {
 					actual_pop
 				}
-				expected_base := *expected_pop.base_type
 				same_numeric_type := !call_arg_numeric_type(actual_base)
 					|| !call_arg_numeric_type(expected_base)
 					|| actual_base.source_type_id() == expected_base.source_type_id()
@@ -17875,7 +17879,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		}
 		if channel_method == .try_pop && info.has_receiver
 			&& param_idx == 1 && mut_arg_node.is_mut
-			&& !tc.chan_try_pop_destination_is_valid(arg_id, actual) {
+			&& !tc.chan_try_pop_destination_is_valid(arg_id, actual, expected) {
 			if tc.should_diagnose(id) {
 				tc.record_error(.call_arg_mismatch, 'channel try_pop destination must be a mutable lvalue or pointer', id)
 			}
@@ -19461,13 +19465,30 @@ fn (tc &TypeChecker) unresolved_array_dsl_call_name(node flat.Node) string {
 	return if is_array_dsl_call_name(name) { name } else { '' }
 }
 
-fn (tc &TypeChecker) chan_try_pop_destination_is_valid(arg_id flat.NodeId, actual &Type) bool {
+// channel_element_storage_matches reports whether a value has the channel element's
+// pointer depth and semantic type, following aliases without applying pointer conversions.
+pub fn channel_element_storage_matches(actual &Type, expected &Type) bool {
+	clean_actual := unalias_type(actual)
+	clean_expected := unalias_type(expected)
+	if clean_actual is Pointer {
+		if clean_expected !is Pointer {
+			return false
+		}
+		return channel_element_storage_matches(clean_actual.base_type, clean_expected.base_type)
+	}
+	if clean_expected is Pointer {
+		return false
+	}
+	return semantic_types_equal(clean_actual, clean_expected)
+}
+
+fn (tc &TypeChecker) chan_try_pop_destination_is_valid(arg_id flat.NodeId, actual &Type, expected &Type) bool {
 	if int(arg_id) < 0 || int(arg_id) >= tc.a.nodes.len {
 		return false
 	}
 	node := tc.a.nodes[int(arg_id)]
 	if node.kind == .paren && node.children_count > 0 {
-		return tc.chan_try_pop_destination_is_valid(tc.a.child(&node, 0), actual)
+		return tc.chan_try_pop_destination_is_valid(tc.a.child(&node, 0), actual, expected)
 	}
 	if node.kind == .prefix && node.op == .amp {
 		if node.children_count == 0 {
@@ -19476,7 +19497,11 @@ fn (tc &TypeChecker) chan_try_pop_destination_is_valid(arg_id flat.NodeId, actua
 		child_id := tc.a.child(&node, 0)
 		return tc.expr_can_take_address(child_id) && tc.expr_root_is_mutable_lvalue(child_id)
 	}
-	if actual is Pointer {
+	clean_actual := unalias_type(actual)
+	clean_expected := unalias_type(expected)
+	// Pointer-valued elements need a mutable slot; only an extra reference already addresses it.
+	if clean_actual is Pointer && clean_expected is Pointer
+		&& !channel_element_storage_matches(clean_actual, clean_expected.base_type) {
 		return true
 	}
 	return tc.expr_can_take_address(arg_id) && tc.expr_root_is_mutable_lvalue(arg_id)
