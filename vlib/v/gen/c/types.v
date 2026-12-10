@@ -218,6 +218,43 @@ fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 		return g.tc.c_type(clean_type)
 	}
 
+	// Within one body an option or result type always gets the same name: what
+	// decides it (the module, the file and the declarations) is fixed there,
+	// and its payload's C type registrations were made by the first query. A
+	// repeated query only records the name and pointer tag again.
+	mut memo := g.body_context_type_memo()
+	mut slot := -1
+	mut hash := u64(0)
+	if !isnil(memo) && memo.optional_names.len > 0 {
+		hash = types.semantic_type_hash(clean_type)
+		slot = int((hash >> 3) & u64(body_optional_type_slots - 1))
+		entry := unsafe { &memo.optional_names[slot] }
+		if entry.generation == memo.generation && entry.hash == hash
+			&& types.semantic_types_equal(&entry.typ, clean_type) {
+			if entry.payload_id != 0 {
+				g.needed_optional_types.set_id(entry.name, entry.payload_id)
+			}
+			if entry.pointer_ct.len > 0 {
+				g.optional_pointer_struct_tags[entry.pointer_ct] = entry.pointer_tag
+			}
+			return entry.name
+		}
+	}
+	mut query := BodyOptionalTypeQuery{}
+	name := g.optional_result_type_name(clean_type, base_type, mut query)
+	if slot >= 0 {
+		query.generation = memo.generation
+		query.hash = hash
+		query.typ = *clean_type
+		query.name = name
+		memo.optional_names[slot] = query
+	}
+	return name
+}
+
+// optional_result_type_name is optional_type_name for the option or result type
+// `clean_type` of payload `base_type`. It notes in `query` what it registers.
+fn (mut g FlatGen) optional_result_type_name(clean_type &types.Type, base_type types.Type, mut query BodyOptionalTypeQuery) string {
 	prefix := if clean_type is types.ResultType { '__v_result' } else { '__v_option' }
 	if base_type is types.Void {
 		return prefix
@@ -234,7 +271,9 @@ fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 	}
 	safe_name := inner_ct.replace('*', 'ptr').replace(' ', '_')
 	opt_name := '${prefix}_${safe_name}'
-	g.needed_optional_types.set_id(opt_name, flat.source_type_id(inner_ct))
+	payload_id := flat.source_type_id(inner_ct)
+	g.needed_optional_types.set_id(opt_name, payload_id)
+	query.payload_id = payload_id
 	mut pointee := cgen_unalias_type(base_type)
 	if pointee is types.Pointer {
 		for pointee is types.Pointer {
@@ -243,11 +282,14 @@ fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 		if pointee is types.Struct && !flat.source_type_query(pointee.source_type_id()).has(.c_prefix)
 			&& !types.is_builtin_type_name_id(pointee.source_type_id()) && !type_references_thread(pointee) {
 			pointee_ct := g.optional_payload_c_type(pointee)
-			g.optional_pointer_struct_tags[pointee_ct] = if pointee.source_type_id() in g.tc.unions {
+			tag := if pointee.source_type_id() in g.tc.unions {
 				'union'
 			} else {
 				'struct'
 			}
+			g.optional_pointer_struct_tags[pointee_ct] = tag
+			query.pointer_ct = pointee_ct
+			query.pointer_tag = tag
 		}
 	}
 	return opt_name

@@ -71,6 +71,7 @@ const body_promoted_miss_slots = 1024
 const body_struct_decl_query_slots = 256
 const body_shared_absent_slots = 256
 const body_generic_shadow_slots = 512
+const body_optional_type_slots = 256
 const body_alias_type_name_slots = 1024
 const body_call_name_slots = 1024
 const body_ident_annotation_slots = 1024
@@ -733,6 +734,22 @@ mut:
 	shared_absent []BodySharedAbsentQuery
 	// plain_concrete_fn_name_shadows_generic results by name.
 	generic_shadows []BodyGenericShadowQuery
+	// optional_type_name results for option and result types, tagged with
+	// `generation` like `ids`/`gens` (see optional_type_name).
+	optional_names []BodyOptionalTypeQuery
+}
+
+// BodyOptionalTypeQuery is one optional_type_name answer for an option or
+// result type, with the registrations that the answer made.
+struct BodyOptionalTypeQuery {
+mut:
+	generation  u32
+	hash        u64
+	typ         types.Type = cgen_void_type
+	name        string
+	payload_id  u32    // needed_optional_types entry of `name`, if nonzero
+	pointer_ct  string // optional_pointer_struct_tags entry, if not empty
+	pointer_tag string
 }
 
 // BodyGenericShadowQuery is one plain_concrete_fn_name_shadows_generic answer,
@@ -772,6 +789,7 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			struct_decls:        []BodyStructDeclQuery{len: body_struct_decl_query_slots}
 			shared_absent:       []BodySharedAbsentQuery{len: body_shared_absent_slots}
 			generic_shadows:     []BodyGenericShadowQuery{len: body_generic_shadow_slots}
+			optional_names:      []BodyOptionalTypeQuery{len: body_optional_type_slots}
 			alias_type_names:    []BodyAliasTypeNameQuery{len: body_alias_type_name_slots}
 			sel_ids:             []int{len: usable_expr_type_memo_slots}
 			sel_gens:            []u32{len: usable_expr_type_memo_slots}
@@ -815,6 +833,9 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 		}
 		for i in 0 .. memo.exact_import_gens.len {
 			memo.exact_import_gens[i] = 0
+		}
+		for i in 0 .. memo.optional_names.len {
+			memo.optional_names[i] = BodyOptionalTypeQuery{}
 		}
 		memo.generation = 1
 	}
