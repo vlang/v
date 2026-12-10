@@ -13,32 +13,41 @@ pub fn validate_port(port int) !u16 {
 	}
 }
 
-// split_address splits an address into its host name and its port
+// split_address splits an address into its host name and its port.
+// The returned host owns its storage, including when addr has no port.
+@[manualfree]
 pub fn split_address(addr string) !(string, u16) {
 	if _ := addr.index(']') {
 		// ipv6 brackets
-		address := addr.all_after('[').all_before_last(']')
-		port := addr.all_after_last(']:').int()
-		p := validate_port(port)!
-		return address, p
+		after_open := addr.all_after('[')
+		port_text := addr.all_after_last(']:')
+		defer {
+			unsafe {
+				after_open.free()
+				port_text.free()
+			}
+		}
+		p := validate_port(port_text.int())!
+		return after_open.all_before_last(']'), p
 	} else if _ := addr.index('::') {
-		if addr.count(':') == 2 && addr.all_before_last('::') == '' {
+		if addr.count(':') == 2 && addr.starts_with('::') {
 			// ipv6 host only `::1`
-			return addr, 0
+			return addr.clone(), 0
 		} else {
 			// addr:port, or `::addr:port`
-			address := addr.all_before_last(':')
-			port := addr.all_after_last(':').int()
-			p := validate_port(port)!
-			return address, p
+			port_text := addr.all_after_last(':')
+			defer { unsafe { port_text.free() } }
+			p := validate_port(port_text.int())!
+			return addr.all_before_last(':'), p
 		}
 	} else if _ := addr.index(':') {
 		// addr:port
-		address := addr.all_before_last(':')
-		p := validate_port(addr.all_after_last(':').int())!
-		return address, p
+		port_text := addr.all_after_last(':')
+		defer { unsafe { port_text.free() } }
+		p := validate_port(port_text.int())!
+		return addr.all_before_last(':'), p
 	} else {
 		// addr only
-		return addr, 0
+		return addr.clone(), 0
 	}
 }

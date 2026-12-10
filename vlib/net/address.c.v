@@ -225,12 +225,16 @@ fn wrap_getaddrinfo_error(code int) ! {
 
 // resolve_ipaddrs converts the given `addr`, `family` and `typ` to a list of addresses.
 // An empty address returns an error; `:port` selects the wildcard address.
+@[manualfree]
 pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	if addr.len == 0 {
 		return error('net: expected a host, got an empty string')
 	}
 
 	address, port := split_address(addr)!
+	defer {
+		unsafe { address.free() }
+	}
 
 	if addr[0] == `:` {
 		match family {
@@ -257,6 +261,9 @@ pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	results := &C.addrinfo(unsafe { nil })
 
 	sport := '${port}'
+	defer {
+		unsafe { sport.free() }
+	}
 
 	wrap_getaddrinfo_error(C.getaddrinfo(&char(address.str), &char(sport.str), &hints, &results))!
 
