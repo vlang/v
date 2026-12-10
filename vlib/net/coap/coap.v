@@ -61,6 +61,7 @@ pub const code_deleted = u8(66) // 2.02
 pub const code_valid = u8(67) // 2.03
 pub const code_changed = u8(68) // 2.04
 pub const code_content = u8(69) // 2.05
+pub const code_continue = u8(95) // 2.31
 pub const code_bad_request = u8(128) // 4.00
 pub const code_unauthorized = u8(129) // 4.01
 pub const code_bad_option = u8(130) // 4.02
@@ -99,6 +100,18 @@ pub const err_no_response = error('coap: no response from peer')
 
 // err_reset is returned when a peer resets the exchange.
 pub const err_reset = error('coap: exchange was reset by peer')
+
+// err_bad_block is returned for a Block1/Block2 option with the reserved size exponent.
+pub const err_bad_block = error('coap: invalid block option')
+
+// err_block_oversize is returned when a block-wise transfer would exceed its size limit.
+pub const err_block_oversize = error('coap: block-wise transfer exceeds the maximum payload size')
+
+// err_block_mismatch is returned when a peer answers with an unexpected block number.
+pub const err_block_mismatch = error('coap: unexpected block number')
+
+// err_no_observe is returned when a server refuses an observe registration.
+pub const err_no_observe = error('coap: observe registration was not accepted')
 
 // Option is one CoAP option.
 pub struct Option {
@@ -223,6 +236,36 @@ pub fn (m Message) option(number u16) ?Option {
 		}
 	}
 	return none
+}
+
+// set_option replaces every option with the same number and keeps the list
+// sorted, so the message stays encodable.
+pub fn (mut m Message) set_option(opt Option) {
+	mut options := []Option{}
+	mut inserted := false
+	for o in m.options {
+		if o.number == opt.number {
+			if !inserted {
+				options << opt
+				inserted = true
+			}
+			continue
+		}
+		if !inserted && o.number > opt.number {
+			options << opt
+			inserted = true
+		}
+		options << o
+	}
+	if !inserted {
+		options << opt
+	}
+	m.options = options
+}
+
+// remove_option removes every option with the given number.
+pub fn (mut m Message) remove_option(number u16) {
+	m.options = m.options.filter(it.number != number)
 }
 
 // content_format returns the Content-Format option, if present.

@@ -2,11 +2,43 @@ module coap
 
 import net
 import sync
+import time
 
 // Handler answers one CoAP request. Return a message with code_empty to send
 // nothing (or an empty ACK for a confirmable request). Responses are
 // piggybacked: the handler must not keep the request for a later reply.
 pub type Handler = fn (request Message, addr net.Addr) Message
+
+// serve_poll_interval is how long serve waits for a datagram before checking
+// whether stop was called, so the server can idle and still be stoppable.
+const serve_poll_interval = 100 * time.millisecond
+
+// block1_state holds the blocks of an upload received so far.
+struct Block1State {
+mut:
+	payload []u8
+	next    u32
+	szx     u8
+}
+
+// ObserveRegistration is one peer observing a resource.
+pub struct ObserveRegistration {
+pub mut:
+	addr  net.Addr
+	token []u8
+	path  string
+	seq   u32
+}
+
+// ServerOptions configures block-wise limits and the response block size.
+@[params]
+pub struct ServerOptions {
+pub mut:
+	// max_block_payload caps a reassembled Block1 request body, in bytes.
+	max_block_payload int = 1024 * 1024
+	// block_size is the preferred Block2 response block size: 16..1024.
+	block_size int = 1024
+}
 
 // Server is a CoAP server over one UDP socket.
 pub struct Server {
@@ -19,18 +51,36 @@ mut:
 	stopped bool
 	next_id u16
 	seen    map[string][]u8
+	options ServerOptions
+	// block1 reassembles uploads per peer and token.
+	block1 map[string]Block1State
+	// block2 caches full responses so follow-up block requests do not re-run
+	// the handler (which may have side effects).
+	block2 map[string]Message
+	// observables are the paths that accept Observe registrations.
+	observables map[string]bool
+	// observers are the registered peers, keyed by peer address and token.
+	observers map[string]ObserveRegistration
+	// notify_ids maps a notification message id to its observer, for RSTs.
+	notify_ids map[u16]string
 }
 
 // new_server binds address (`host:port`, port 0 for an ephemeral one) and
 // returns a server that calls handler for every request.
-pub fn new_server(address string, handler Handler) !&Server {
+pub fn new_server(address string, handler Handler, options ServerOptions) !&Server {
 	conn := net.listen_udp(address)!
 	return &Server{
-		address: address
-		conn:    conn
-		handler: handler
-		mu:      &sync.Mutex{}
-		seen:    map[string][]u8{}
+		address:     address
+		conn:        conn
+		handler:     handler
+		mu:          &sync.Mutex{}
+		seen:        map[string][]u8{}
+		options:     options
+		block1:      map[string]Block1State{}
+		block2:      map[string]Message{}
+		observables: map[string]bool{}
+		observers:   map[string]ObserveRegistration{}
+		notify_ids:  map[u16]string{}
 	}
 }
 
@@ -49,6 +99,7 @@ pub fn (mut s Server) serve() ! {
 		if stopped {
 			return
 		}
+		s.conn.set_read_deadline(time.now().add(serve_poll_interval))
 		n, addr := s.conn.read(mut buf) or {
 			s.mu.lock()
 			stopped_now := s.stopped
@@ -56,13 +107,30 @@ pub fn (mut s Server) serve() ! {
 			if stopped_now {
 				return
 			}
+			if err.code() == net.err_timed_out.code() {
+				continue
+			}
 			return err
 		}
 		if n == 0 {
 			continue
 		}
 		request := decode(buf[..n]) or { continue }
-		if request.msg_type == .ack || request.msg_type == .rst {
+		if request.msg_type == .ack {
+			// An acknowledged notification no longer needs its RST mapping.
+			s.mu.lock()
+			s.notify_ids.delete(request.message_id)
+			s.mu.unlock()
+			continue
+		}
+		if request.msg_type == .rst {
+			// A reset notification deregisters the observation.
+			s.mu.lock()
+			if key := s.notify_ids[request.message_id] {
+				s.observers.delete(key)
+			}
+			s.notify_ids.delete(request.message_id)
+			s.mu.unlock()
 			continue
 		}
 		key := '${addr.str()}#${request.message_id}'
@@ -71,7 +139,7 @@ pub fn (mut s Server) serve() ! {
 			s.conn.write_to(addr, cached)!
 			continue
 		}
-		reply := s.handler(request, addr)
+		reply := s.process(request, addr)
 		mut outgoing := reply
 		outgoing.token = request.token
 		if request.msg_type == .con {
@@ -79,8 +147,11 @@ pub fn (mut s Server) serve() ! {
 			outgoing.message_id = request.message_id
 		} else {
 			outgoing.msg_type = .non
+			s.mu.lock()
 			s.next_id = if s.next_id == 0xffff { u16(1) } else { s.next_id + 1 }
-			outgoing.message_id = s.next_id
+			message_id := s.next_id
+			s.mu.unlock()
+			outgoing.message_id = message_id
 		}
 		if outgoing.code != code_empty {
 			encoded := outgoing.encode()!
@@ -100,6 +171,141 @@ pub fn (mut s Server) serve() ! {
 	}
 }
 
+// process runs one request through Block1 reassembly, observe registration,
+// the handler and Block2 slicing.
+fn (mut s Server) process(request Message, addr net.Addr) Message {
+	mut req := request
+	// Block1: reassemble an uploaded body.
+	if b1 := req.block(opt_block1) {
+		if !b1.is_valid() {
+			return response(code_bad_option, []u8{}, none)
+		}
+		key := '${addr.str()}#${req.token.bytestr()}'
+		if b1.num == 0 {
+			if req.payload.len > s.options.max_block_payload {
+				s.block1.delete(key)
+				return response(code_request_entity_too_large, []u8{}, none)
+			}
+			if s.block1.len > 64 {
+				s.block1.clear()
+			}
+			s.block1[key] = Block1State{
+				payload: req.payload.clone()
+				next:    1
+				szx:     b1.szx
+			}
+		} else {
+			mut state := s.block1[key] or {
+				return response(code_request_entity_incomplete, []u8{}, none)
+			}
+			if b1.num != state.next || b1.szx != state.szx {
+				return response(code_request_entity_incomplete, []u8{}, none)
+			}
+			if state.payload.len + req.payload.len > s.options.max_block_payload {
+				s.block1.delete(key)
+				return response(code_request_entity_too_large, []u8{}, none)
+			}
+			state.payload << req.payload
+			state.next++
+			s.block1[key] = state
+		}
+		if b1.more {
+			mut reply := response(code_continue, []u8{}, none)
+			reply.set_option(b1.option(opt_block1))
+			return reply
+		}
+		state := s.block1[key] or { Block1State{} }
+		req.payload = state.payload
+		s.block1.delete(key)
+		req.remove_option(opt_block1)
+	}
+	// Observe: register or deregister the peer for this token.
+	mut observe_seq := ?u32(none)
+	if opt := req.option(opt_observe) {
+		value := option_uint(opt)
+		observe_key := '${addr.str()}#${req.token.bytestr()}'
+		if value == 0 {
+			if req.code == code_get {
+				s.mu.lock()
+				observable := s.observables[req.uri_path()] or { false }
+				if observable {
+					mut reg := s.observers[observe_key] or {
+						ObserveRegistration{
+							addr:  addr
+							token: req.token.clone()
+							path:  req.uri_path()
+						}
+					}
+					s.observers[observe_key] = reg
+					observe_seq = reg.seq
+				}
+				s.mu.unlock()
+			}
+		} else if value == 1 {
+			s.mu.lock()
+			s.observers.delete(observe_key)
+			s.mu.unlock()
+		}
+	}
+	// Block2: a follow-up block request is served from the cached response,
+	// so a handler with side effects runs once per transfer.
+	cache_key := '${addr.str()}#${req.token.bytestr()}#${req.uri_path()}'
+	req_block2 := req.block(opt_block2)
+	mut reply := Message{}
+	mut from_cache := false
+	if b := req_block2 {
+		if b.num > 0 {
+			if cached := s.block2[cache_key] {
+				reply = cached
+				from_cache = true
+			}
+		}
+	}
+	if !from_cache {
+		reply = s.handler(req, addr)
+	}
+	mut out := reply
+	if is_response(out.code) && code_class(out.code) == 2 {
+		mut szx := block_szx(s.options.block_size)
+		mut num := u32(0)
+		mut requested := false
+		if b := req_block2 {
+			if !b.is_valid() {
+				return response(code_bad_option, []u8{}, none)
+			}
+			szx = b.szx
+			num = b.num
+			requested = true
+		}
+		size := 16 << szx
+		if requested || out.payload.len > size {
+			if num == 0 {
+				s.block2[cache_key] = out
+				if s.block2.len > 64 {
+					s.block2.clear()
+					s.block2[cache_key] = out
+				}
+			}
+			offset := int(num) * size
+			if offset >= out.payload.len && out.payload.len > 0 {
+				return response(code_bad_option, []u8{}, none)
+			}
+			end := if offset + size < out.payload.len { offset + size } else { out.payload.len }
+			out.payload = out.payload[offset..end]
+			out.set_option(Block{
+				num:  num
+				more: end < reply.payload.len
+				szx:  szx
+			}.option(opt_block2))
+			out.set_option(uint_option(opt_size2, u32(reply.payload.len)))
+		}
+	}
+	if seq := observe_seq {
+		out.set_option(uint_option(opt_observe, seq))
+	}
+	return out
+}
+
 // stop ends serve and closes the socket. It is safe to call from another
 // thread.
 pub fn (mut s Server) stop() {
@@ -107,6 +313,78 @@ pub fn (mut s Server) stop() {
 	s.stopped = true
 	s.mu.unlock()
 	s.conn.close() or {}
+}
+
+// set_observable marks path as observable: GET requests carrying Observe=0
+// register their peer for notifications.
+pub fn (mut s Server) set_observable(path string) {
+	s.mu.lock()
+	s.observables[path] = true
+	s.mu.unlock()
+}
+
+// unset_observable stops new registrations for path. Existing observers stay
+// registered until they cancel or reset the observation.
+pub fn (mut s Server) unset_observable(path string) {
+	s.mu.lock()
+	s.observables.delete(path)
+	s.mu.unlock()
+}
+
+// observer_count returns the number of peers observing path.
+pub fn (mut s Server) observer_count(path string) int {
+	s.mu.lock()
+	defer {
+		s.mu.unlock()
+	}
+	mut count := 0
+	for _, reg in s.observers {
+		if reg.path == path {
+			count++
+		}
+	}
+	return count
+}
+
+// notify sends a CON notification with the next Observe sequence number to
+// every peer observing path, and returns the number of peers notified.
+pub fn (mut s Server) notify(path string, payload []u8, content_format ?u16) !int {
+	s.mu.lock()
+	defer {
+		s.mu.unlock()
+	}
+	mut keys := []string{}
+	for key, reg in s.observers {
+		if reg.path == path {
+			keys << key
+		}
+	}
+	mut sent := 0
+	for key in keys {
+		mut reg := s.observers[key] or { continue }
+		reg.seq = (reg.seq + 1) & 0xffffff
+		s.observers[key] = reg
+		s.next_id = if s.next_id == 0xffff { u16(1) } else { s.next_id + 1 }
+		mut msg := Message{
+			msg_type:   MessageType.con
+			code:       code_content
+			message_id: s.next_id
+			token:      reg.token
+			options:    [uint_option(opt_observe, reg.seq)]
+			payload:    payload
+		}
+		if cf := content_format {
+			msg.set_option(uint_option(opt_content_format, u32(cf)))
+		}
+		encoded := msg.encode()!
+		s.conn.write_to(reg.addr, encoded)!
+		s.notify_ids[msg.message_id] = key
+		if s.notify_ids.len > 256 {
+			s.notify_ids.clear()
+		}
+		sent++
+	}
+	return sent
 }
 
 // response builds a reply message with an optional Content-Format option.
