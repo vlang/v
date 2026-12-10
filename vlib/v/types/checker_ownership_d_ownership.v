@@ -218,9 +218,13 @@ mut:
 	cur_fn      string
 	is_fn_scope bool
 	names       map[string]OwnershipNameSnapshot
-	decl_order  []string
-	defer_stmts []flat.NodeId
-	scope_id    flat.NodeId = flat.NodeId(-1)
+	// names_shared marks a `names` map that another frame (a branch or function
+	// snapshot, or the live frame it was taken from) may alias; a writer copies it
+	// first (own_scope_frame_names). Snapshots are never written.
+	names_shared bool
+	decl_order   []string
+	defer_stmts  []flat.NodeId
+	scope_id     flat.NodeId = flat.NodeId(-1)
 }
 
 struct OwnershipState {
@@ -339,6 +343,43 @@ fn ownership_clone_name_snapshots(names map[string]OwnershipNameSnapshot) map[st
 		}
 	}
 	return cloned
+}
+
+// ownership_share_scope_frames is ownership_clone_scope_frames for a snapshot of
+// the live `frames`: both keep reading the same `names` maps until one of them
+// writes its own (own_scope_frame_names).
+fn ownership_share_scope_frames(mut frames []OwnershipScopeFrame) []OwnershipScopeFrame {
+	for mut frame in frames {
+		frame.names_shared = true
+	}
+	return ownership_alias_scope_frames(frames)
+}
+
+// ownership_alias_scope_frames is ownership_clone_scope_frames for a snapshot
+// that no one writes: the copies alias its `names` maps (names_shared).
+fn ownership_alias_scope_frames(frames []OwnershipScopeFrame) []OwnershipScopeFrame {
+	mut aliased := []OwnershipScopeFrame{cap: frames.len}
+	for frame in frames {
+		aliased << OwnershipScopeFrame{
+			cur_fn:       frame.cur_fn
+			is_fn_scope:  frame.is_fn_scope
+			names:        frame.names
+			names_shared: true
+			decl_order:   frame.decl_order.clone()
+			defer_stmts:  frame.defer_stmts.clone()
+			scope_id:     frame.scope_id
+		}
+	}
+	return aliased
+}
+
+// own_scope_frame_names gives the live scope frame `idx` a private `names` map
+// before it is written.
+fn (mut st OwnershipState) own_scope_frame_names(idx int) {
+	if st.scope_frames[idx].names_shared {
+		st.scope_frames[idx].names = ownership_clone_name_snapshots(st.scope_frames[idx].names)
+		st.scope_frames[idx].names_shared = false
+	}
 }
 
 fn ownership_clone_scope_frames(frames []OwnershipScopeFrame) []OwnershipScopeFrame {
@@ -2494,6 +2535,7 @@ fn (mut tc TypeChecker) ownership_note_decl(name string) {
 		return
 	}
 	children := tc.ownership_child_snapshots(name)
+	st.own_scope_frame_names(scope_idx)
 	st.scope_frames[scope_idx].names[name] = OwnershipNameSnapshot{
 		had_owned:         name in st.owned_vars
 		owned_pos:         st.owned_vars[name] or { flat.NodeId(-1) }
@@ -2521,6 +2563,7 @@ fn (mut tc TypeChecker) ownership_refresh_scope_snapshot(name string) {
 	}
 	scope_idx := st.scope_frames.len - 1
 	snap := st.scope_frames[scope_idx].names[name] or { return }
+	st.own_scope_frame_names(scope_idx)
 	st.scope_frames[scope_idx].names[name] = OwnershipNameSnapshot{
 		had_owned:         name in st.owned_vars
 		owned_pos:         st.owned_vars[name] or { flat.NodeId(-1) }
@@ -6239,7 +6282,7 @@ fn (mut tc TypeChecker) ownership_begin_fn(node flat.Node) {
 		array_lengths:   st.array_lengths.clone()
 		fn_value_vars:   st.ownership_fn_value_vars.clone()
 		pointer_aliases: st.pointer_index_aliases.clone()
-		scope_frames:    ownership_clone_scope_frames(st.scope_frames)
+		scope_frames:    ownership_share_scope_frames(mut st.scope_frames)
 		path_active:     st.path_active
 	}
 	st.cur_fn = fn_name
@@ -6306,7 +6349,7 @@ fn (mut tc TypeChecker) ownership_begin_fn_literal(id flat.NodeId, node flat.Nod
 		array_lengths:   st.array_lengths.clone()
 		fn_value_vars:   st.ownership_fn_value_vars.clone()
 		pointer_aliases: st.pointer_index_aliases.clone()
-		scope_frames:    ownership_clone_scope_frames(st.scope_frames)
+		scope_frames:    ownership_share_scope_frames(mut st.scope_frames)
 		path_active:     st.path_active
 	}
 	st.cur_fn = fn_name
@@ -6460,7 +6503,7 @@ fn (mut tc TypeChecker) ownership_begin_lambda_expr(id flat.NodeId, node flat.No
 		array_lengths:   st.array_lengths.clone()
 		fn_value_vars:   st.ownership_fn_value_vars.clone()
 		pointer_aliases: st.pointer_index_aliases.clone()
-		scope_frames:    ownership_clone_scope_frames(st.scope_frames)
+		scope_frames:    ownership_share_scope_frames(mut st.scope_frames)
 		path_active:     st.path_active
 	}
 	st.cur_fn = fn_name
@@ -6789,12 +6832,12 @@ fn (mut tc TypeChecker) ownership_end_fn() {
 	st.array_lengths = frame.array_lengths.clone()
 	st.ownership_fn_value_vars = frame.fn_value_vars.clone()
 	st.pointer_index_aliases = frame.pointer_aliases.clone()
-	st.scope_frames = ownership_clone_scope_frames(frame.scope_frames)
+	st.scope_frames = ownership_alias_scope_frames(frame.scope_frames)
 	st.path_active = frame.path_active
 }
 
 fn (mut tc TypeChecker) ownership_snapshot_frame() OwnershipFrame {
-	st := tc.ownership_state()
+	mut st := tc.ownership_state()
 	return OwnershipFrame{
 		cur_fn:          st.cur_fn
 		owned_vars:      st.owned_vars.clone()
@@ -6804,7 +6847,7 @@ fn (mut tc TypeChecker) ownership_snapshot_frame() OwnershipFrame {
 		array_lengths:   st.array_lengths.clone()
 		fn_value_vars:   st.ownership_fn_value_vars.clone()
 		pointer_aliases: st.pointer_index_aliases.clone()
-		scope_frames:    ownership_clone_scope_frames(st.scope_frames)
+		scope_frames:    ownership_share_scope_frames(mut st.scope_frames)
 		path_active:     st.path_active
 	}
 }
@@ -6819,7 +6862,7 @@ fn (mut tc TypeChecker) ownership_restore_frame(frame OwnershipFrame) {
 	st.array_lengths = frame.array_lengths.clone()
 	st.ownership_fn_value_vars = frame.fn_value_vars.clone()
 	st.pointer_index_aliases = frame.pointer_aliases.clone()
-	st.scope_frames = ownership_clone_scope_frames(frame.scope_frames)
+	st.scope_frames = ownership_alias_scope_frames(frame.scope_frames)
 	st.path_active = frame.path_active
 }
 
@@ -7228,7 +7271,7 @@ fn ownership_frame_without_loop_locals(base OwnershipFrame, snapshot OwnershipFr
 		array_lengths:   array_lengths
 		fn_value_vars:   fn_value_vars
 		pointer_aliases: pointer_aliases
-		scope_frames:    ownership_clone_scope_frames(base.scope_frames)
+		scope_frames:    ownership_alias_scope_frames(base.scope_frames)
 		path_active:     snapshot.path_active
 	}
 }
