@@ -7928,6 +7928,37 @@ fn (mut t Transformer) request_auto_str_helper(expr flat.NodeId, aggregate_id u3
 	return t.make_ident(result_name)
 }
 
+// request_cached_object_auto_str_helpers requests the auto-str helpers that the
+// cached objects of the modules read from their headers call. The program unit
+// defines every auto-str helper, and the code of such a module is not lowered
+// here, so its requests are known only from the cache.
+fn (mut t Transformer) request_cached_object_auto_str_helpers() {
+	if t.a.cached_auto_str_types.len == 0 || t.cached_auto_str_helpers_requested {
+		return
+	}
+	t.cached_auto_str_helpers_requested = true
+	old_module := t.cur_module
+	mut names := t.a.cached_auto_str_types.keys()
+	names.sort()
+	for name in names {
+		header := t.a.cached_auto_str_types[name]
+		aggregate_id := flat.source_type_id(name)
+		if aggregate_id == 0 || aggregate_id in t.auto_str_types {
+			continue
+		}
+		module_name := if isnil(t.tc) { '' } else { t.tc.file_modules[header] or { '' } }
+		// The helper is lowered as the module that calls it spells its type.
+		t.cur_module = module_name
+		t.auto_str_types[aggregate_id] = AutoStrRequest{
+			module:        module_name
+			file:          header
+			helper_module: t.auto_str_helper_owner_module(aggregate_id)
+		}
+		t.mark_fn_used_name(auto_str_helper_name(aggregate_id))
+	}
+	t.cur_module = old_module
+}
+
 fn (t &Transformer) has_pending_auto_str_helpers() bool {
 	for name, _ in t.auto_str_types {
 		if !t.auto_str_synthesized[name] && auto_str_helper_name(name) !in t.fn_ret_types.ids {

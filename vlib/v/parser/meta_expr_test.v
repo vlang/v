@@ -3,8 +3,7 @@ module parser
 import v.pref
 
 fn test_meta_expressions_keep_the_source_expression_for_later_evaluation() {
-	mut prefs := pref.new_preferences()
-	prefs.is_meta = true
+	prefs := pref.new_preferences()
 	mut p := Parser.new(prefs)
 	a := p.parse_text('meta.v', 'const answer = $comptime(sum(6))\nfn sum(n int) int { return n + 1 }\nfn main() { assert answer == 7 }')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -19,16 +18,15 @@ fn test_meta_expressions_keep_the_source_expression_for_later_evaluation() {
 	assert found
 }
 
-fn test_meta_expressions_require_the_explicit_flag() {
+fn test_meta_expressions_are_available_with_default_preferences() {
 	prefs := pref.new_preferences()
 	mut p := Parser.new(prefs)
 	p.parse_text('meta.v', 'const answer = $comptime(42)\nfn main() { println(answer) }')
-	assert p.diagnostics.any(it.message.contains('requires `-meta`'))
+	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
 
 fn test_meta_statement_is_kept_at_the_top_level() {
-	mut prefs := pref.new_preferences()
-	prefs.is_meta = true
+	prefs := pref.new_preferences()
 	mut p := Parser.new(prefs)
 	a := p.parse_text('meta.v', '$comptime(validate())\nfn validate() { assert true }\nfn main() {}')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -45,8 +43,7 @@ fn test_meta_statement_is_kept_at_the_top_level() {
 }
 
 fn test_meta_expression_has_one_parenthesized_operand() {
-	mut prefs := pref.new_preferences()
-	prefs.is_meta = true
+	prefs := pref.new_preferences()
 	for expression in ['$comptime 1', '$comptime()', '$comptime(1, 2)'] {
 		mut p := Parser.new(prefs)
 		p.parse_text('meta.v', 'const value = ${expression}\nfn main() { println(value) }')

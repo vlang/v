@@ -8899,9 +8899,8 @@ fn function() {
 // Calls to this function in enum expressions can be evaluated at compile time,
 // when all call arguments are compile-time constants. Integer parameters, casts, and
 // return values use their declared integer widths. Unsigned u64 shifts and division retain
-// their high bits. With -meta, calls in const initializers also run at compile time,
-// including ordinary control flow and composite results. Without -meta, const
-// initializers remain runtime calls.
+// their high bits. Calls in const initializers also run at compile time,
+// including ordinary control flow and composite results.
 @[comptime]
 fn make_mask(value u32, shift u32) u32 {
 	return value << shift
@@ -9141,10 +9140,10 @@ println('This program, was compiled at ${time.unix(@BUILD_TIMESTAMP.i64()).forma
 
 `$` is used as a prefix for compile time (also referred to as 'comptime') operations.
 
-The experimental `-meta` flag also enables `$comptime(expression)`, which executes ordinary V
-functions during compilation and embeds their results. The interpreter lives in a separate `vmeta`
-binary, built on demand. See [Compile-time execution](meta.md) for examples, supported values,
-evaluation limits, and the distinction from the reflection operations below.
+`$comptime(expression)` executes ordinary V functions during compilation and embeds their results.
+It is available in the regular compiler without an additional flag. See
+[Compile-time execution](meta.md) for examples, supported values, evaluation limits, and the
+distinction from the reflection operations below.
 
 Having built-in JSON support is nice, but V also allows you to create efficient
 serializers for any data format. V has compile time `if` and `for` constructs:
@@ -11871,6 +11870,9 @@ is `DLL_PROCESS_DETACH`.
 Files marked `@[translated]` retain C storage rules: global declarations and writes through
 pointers do not require additional flags or `unsafe` blocks. These rules apply only to those files.
 Pointer-returning calls can also receive field assignments.
+Bodyless function declarations in translated files name C functions, including libc functions
+such as `ceil` and `memcpy`. Calls and function values preserve those C names. Functions with
+V bodies still receive collision-avoiding names when needed.
 Pointers to `char`, `i8`, and `u8` of the same pointer depth are interchangeable in translated
 assignments, returns, function arguments, and other typed values. Ordinary V files retain their
 pointer type checks; calls to C functions also accept these character pointers.

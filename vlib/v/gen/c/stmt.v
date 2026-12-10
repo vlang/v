@@ -1244,7 +1244,8 @@ fn (mut g FlatGen) precompute_ownership_recursive_drop_helpers() {
 	}
 	// Storage acquisition also introduces synthetic drops after checking, including
 	// in ownership-only mode where the checker records no automatic cleanup sites.
-	mut visited := map[int]bool{}
+	// A dense flag per node: the walk visits every node of every function body.
+	mut visited := []bool{len: g.a.nodes.len}
 	for id in g.fn_decl_nodes_by_name.values() {
 		g.ownership_collect_synthetic_drop_types(id, mut drop_struct_names, mut visited)
 	}
@@ -1272,8 +1273,8 @@ fn (mut g FlatGen) precompute_ownership_recursive_drop_helpers() {
 	}
 }
 
-fn (g &FlatGen) ownership_collect_synthetic_drop_types(id flat.NodeId, mut names map[u32]bool, mut visited map[int]bool) {
-	if !g.valid_node_id(id) || visited[int(id)] { return }
+fn (g &FlatGen) ownership_collect_synthetic_drop_types(id flat.NodeId, mut names map[u32]bool, mut visited []bool) {
+	if !g.valid_node_id(id) || int(id) >= visited.len || visited[int(id)] { return }
 	visited[int(id)] = true
 	node := g.a.node(id)
 	if node.kind == .call && node.children_count == 2 && !node.pos.is_valid() {

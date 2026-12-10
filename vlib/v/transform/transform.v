@@ -439,6 +439,7 @@ mut:
 	call_param_types_prepared       bool
 	fixed_array_borrow_params       map[int][]bool
 	call_provenance_borrow_params   map[int][]bool
+	array_append_fresh_return_fns   map[int]bool
 	preserve_call_provenance        bool
 	borrow_param_mentions           &BorrowParamMentions = unsafe { nil }
 	used_fns                        map[string]bool
@@ -465,6 +466,9 @@ mut:
 	default_clone_expansion_stack []u32
 	interface_boxed_types         map[u64]bool
 	interface_boxed_skip_nodes    []bool
+	// cached_auto_str_helpers_requested is set once the helpers that cached module
+	// objects call were requested (see request_cached_object_auto_str_helpers).
+	cached_auto_str_helpers_requested bool
 	// interface_boxed_types_late records concrete boxes discovered after the
 	// source-level box index is frozen. Each transform worker owns this map, so
 	// auto-string lowering can extend its local dispatch index without mutating
@@ -2507,6 +2511,7 @@ fn (mut t Transformer) run_default_clone_synthesis_rounds(node_limit int) {
 }
 
 fn (mut t Transformer) run_auto_str_synthesis_rounds(node_limit int) {
+	t.request_cached_object_auto_str_helpers()
 	for _ in 0 .. 16 {
 		new_names := t.synthesize_auto_str_helpers()
 		if new_names.len > 0 {
@@ -2913,10 +2918,7 @@ pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, t
 	// the specialized clones. Give their inferred anonymous literals concrete
 	// declarations before cgen sees the cloned bodies.
 	t.materialize_inferred_anonymous_structs()
-	mut preserve_generic_source := false
-	$if vmeta ? {
-		preserve_generic_source = !isnil(tc) && tc.meta_preserve_generics
-	}
+	preserve_generic_source := !isnil(tc) && tc.meta_preserve_generics
 	if !preserve_generic_source {
 		t.erase_generic_fn_decls(t.cached_generic_fn_decls())
 	}
@@ -3168,7 +3170,7 @@ fn local_method_fn_name_needs_module_prefix(name string) bool {
 }
 
 fn (mut t Transformer) prepare() {
-	$if vmeta ? {
+	if !isnil(t.tc) && t.tc.meta_enabled {
 		t.prepare_meta_retained_specializations()
 	}
 	t.invalidate_generic_type_name_indexes()
@@ -3264,6 +3266,7 @@ fn (mut t Transformer) prepare() {
 	if !t.defer_fixed_array_borrow_prep {
 		t.prepare_fixed_array_borrow_params()
 	}
+	t.prepare_array_append_fresh_return_fns()
 }
 
 fn (mut t Transformer) rebuild_embedded_fields_index() {
@@ -6395,6 +6398,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		call_param_types_prepared:              t.call_param_types_prepared
 		fixed_array_borrow_params:              t.fixed_array_borrow_params
 		call_provenance_borrow_params:          t.call_provenance_borrow_params
+		array_append_fresh_return_fns:          t.array_append_fresh_return_fns
 		comptime_reflected_params:              t.comptime_reflected_params
 		// Function-body lowering records operator helpers as used. Each parallel
 		// worker therefore needs private map storage; sharing this map races on
@@ -26352,9 +26356,10 @@ fn (mut t Transformer) transform_index_storage(id flat.NodeId, node flat.Node) f
 	// children can be stabilized first, preserving left-to-right evaluation order, e.g.
 	// `make_values(mut tr)[match n { ... tr.index_result()! ... }]`. Index reads only
 	// reach here (`.index`); lvalue targets are the separate `.index_assign` kind.
-	mut last_value_branch := -1
+	// Children that write storage are ordered the same way, see index_write_order_limit.
+	mut last_value_branch := t.index_write_order_limit(node)
 	for i in 0 .. node.children_count {
-		if t.operand_hoists_value_branch(t.a.child(&node, i)) {
+		if i > last_value_branch && t.operand_hoists_value_branch(t.a.child(&node, i)) {
 			last_value_branch = i
 		}
 	}
@@ -26455,6 +26460,32 @@ fn (mut t Transformer) transform_index_storage(id flat.NodeId, node flat.Node) f
 		typ:            index_typ
 	})
 	return t.lower_owned_array_index_move(id, new_id)
+}
+
+// index_write_order_limit returns the position of the last non-constant child of index or
+// slice `node` when any of its children writes storage, and -1 otherwise. Cgen emits the
+// base, index and slice bounds as arguments of one C call (`array_slice(base, low, high)`),
+// and C leaves their evaluation order unspecified: gcc on x86_64 evaluates them right to
+// left. transform_index_storage spills the non-stable children before that position, so
+// `src(mut calls)[low(mut calls)..high(mut calls)]` keeps V's left-to-right order, while
+// indexes without such effects (the common case) get no temporaries.
+fn (t &Transformer) index_write_order_limit(node flat.Node) int {
+	mut writes := false
+	for i in 0 .. node.children_count {
+		if t.operand_writes_storage(t.a.child(&node, i)) {
+			writes = true
+			break
+		}
+	}
+	if !writes {
+		return -1
+	}
+	for i := int(node.children_count) - 1; i >= 0; i-- {
+		if !t.is_pure_constant_expr(t.a.child(&node, i)) {
+			return i
+		}
+	}
+	return -1
 }
 
 // transform_element_index_base_expr transforms the base of an element index, `base[i]`.
@@ -26573,6 +26604,7 @@ fn (mut t Transformer) transform_string_interp(id flat.NodeId, node flat.Node) f
 	// keeping the earlier part inline in the string__plus chain would evaluate it after the
 	// hoisted prelude, reversing source order. So once any part hoists statements, bind every
 	// part to a temp in source order; while nothing hoists, keep the cheap inline form.
+	generated_start := t.a.nodes.len
 	outer_pending := t.pending_stmts.clone()
 	t.pending_stmts.clear()
 	mut inline_parts := []flat.NodeId{cap: int(node.children_count)}
@@ -26592,17 +26624,13 @@ fn (mut t Transformer) transform_string_interp(id flat.NodeId, node flat.Node) f
 			// Earlier parts had no prelude; bind them to temps first so their side effects
 			// still happen before this part's hoisted statements.
 			for earlier in inline_parts {
-				earlier_name := t.new_temp('interp_part')
-				t.pending_stmts << t.make_decl_assign_typed(earlier_name, earlier, flat.source_type_string)
-				temps << t.make_ident(earlier_name)
+				temps << t.hoist_string_interp_part(earlier, node.children_count > 1, generated_start)
 			}
 		}
 		for st in part_stmts {
 			t.pending_stmts << st
 		}
-		name := t.new_temp('interp_part')
-		t.pending_stmts << t.make_decl_assign_typed(name, part, flat.source_type_string)
-		temps << t.make_ident(name)
+		temps << t.hoist_string_interp_part(part, node.children_count > 1, generated_start)
 	}
 	// The interp's own statements must run after any pending the surrounding context queued.
 	mut interp_stmts := []flat.NodeId{}
@@ -26615,6 +26643,41 @@ fn (mut t Transformer) transform_string_interp(id flat.NodeId, node flat.Node) f
 	}
 	parts := if hoisting { temps } else { inline_parts }
 	return t.make_string_join(parts, node)
+}
+
+// Snapshot integer values before later parts run, but leave their conversions
+// visible to the C backend's interpolation buffers. Hoisting the converted string
+// instead allocates an untracked temporary under autofree.
+fn (mut t Transformer) hoist_string_interp_part(part_id flat.NodeId, multipart bool, generated_start int) flat.NodeId {
+	part := t.a.nodes[int(part_id)]
+	if multipart && int(part_id) >= generated_start && part.kind == .call
+		&& !part.pos.is_valid() && part.children_count >= 2 {
+		callee := t.a.child_node(&part, 0)
+		name := callee.value
+		mut numeric := callee.kind == .ident && part.children_count == 2
+			&& name in ['int.str', 'i8.str', 'i16.str', 'i32.str', 'i64.str', 'isize.str', 'u8.str',
+				'u16.str', 'u32.str', 'u64.str', 'uint.str', 'usize.str']
+		if callee.kind == .ident && part.children_count == 3
+			&& name in ['strconv__format_int', 'strconv__format_uint'] {
+			base := t.a.child_node(&part, 2)
+			numeric = base.kind == .int_literal && base.value.int() >= 2 && base.value.int() <= 36
+		}
+		if numeric && !isnil(t.tc) {
+			resolved := t.tc.resolved_call_name(part_id) or { '' }
+			arg := t.a.child(&part, 1)
+			typ := t.node_type(arg)
+			if resolved == name && typ != 0 && typ != flat.source_type_unknown {
+				tmp := t.new_temp('interp_value')
+				t.pending_stmts << t.make_decl_assign_typed(tmp, arg, typ)
+				value := t.make_ident(tmp)
+				t.a.set_child_slot(part_id, int(part.children_start) + 1, value)
+				return part_id
+			}
+		}
+	}
+	name := t.new_temp('interp_part')
+	t.pending_stmts << t.make_decl_assign_typed(name, part_id, flat.source_type_string)
+	return t.make_ident(name)
 }
 
 // Keep converted operands together: a concatenation chain adds two AST nodes
@@ -28928,23 +28991,21 @@ fn (t &Transformer) sum_has_variant_field(sum_type_id u32, field string) bool {
 
 // transform_paren_expr transforms transform paren expr data for transform.
 fn (mut t Transformer) transform_paren_expr(id flat.NodeId, node flat.Node) flat.NodeId {
-	$if vmeta ? {
-		if node.value in ['__v3_comptime', '__v3_comptime_value'] {
-			// Generic instance checking may transform a body before the deferred
-			// evaluator runs. Keep its computation in source form until evaluation.
-			if !t.only_collects_diagnostics() && !t.cur_fn_is_generic {
-				// A late specialization must never silently turn an unevaluated
-				// compile-time request into an ordinary runtime expression.
-				message := 'compile-time expression was not evaluated before code generation'
-				diagnostic := if errors.json_output() {
-					errors.json_error('error:', message, []string{}, t.a, id, node.pos)
-				} else {
-					errors.formatted_error('error:', message, t.a, id, node.pos)
-				}
-				t.record_monomorph_error(diagnostic)
+	if node.value in ['__v3_comptime', '__v3_comptime_value'] {
+		// Generic instance checking may transform a body before the deferred
+		// evaluator runs. Keep its computation in source form until evaluation.
+		if !t.only_collects_diagnostics() && !t.cur_fn_is_generic {
+			// A late specialization must never silently turn an unevaluated
+			// compile-time request into an ordinary runtime expression.
+			message := 'compile-time expression was not evaluated before code generation'
+			diagnostic := if errors.json_output() {
+				errors.json_error('error:', message, []string{}, t.a, id, node.pos)
+			} else {
+				errors.formatted_error('error:', message, t.a, id, node.pos)
 			}
-			return id
+			t.record_monomorph_error(diagnostic)
 		}
+		return id
 	}
 	if node.children_count == 0 {
 		return id
@@ -29117,6 +29178,56 @@ fn (t &Transformer) operand_writes_storage(id flat.NodeId) bool {
 	}
 	for i in 0 .. node.children_count {
 		if t.operand_writes_storage(t.a.child(&node, i)) {
+			return true
+		}
+	}
+	return false
+}
+
+// operand_spills_ordered_operands reports whether lowering operand `id` declares a temp before
+// the enclosing statement to keep its nested operands in source order: an index or slice
+// whose later child writes storage (index_write_order_limit), an open slice of a non-stable
+// base, or a call whose later argument writes storage. An enclosing struct init must then
+// read its preceding fields before those temps. Like operand_hoists_value_branch, recursion
+// stops at nested function bodies, and over-detection only spills an extra preceding field.
+fn (t &Transformer) operand_spills_ordered_operands(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	node := t.a.nodes[int(id)]
+	match node.kind {
+		.fn_literal, .lambda_expr, .spawn_expr {
+			return false
+		}
+		.index {
+			limit := t.index_write_order_limit(node)
+			if node.children_count > 0 && (limit > 0 || (node.value == 'range'
+				&& node.children_count < 3))
+				&& !t.is_stable_expr_for_reuse(t.a.child(&node, 0)) {
+				return true
+			}
+			for i in 1 .. limit {
+				if t.operand_needs_ordering_snapshot(t.a.child(&node, i)) {
+					return true
+				}
+			}
+		}
+		.call {
+			mut earlier_operand := false
+			for i in 1 .. node.children_count {
+				arg := t.a.child(&node, i)
+				if earlier_operand && t.operand_writes_storage(arg) {
+					return true
+				}
+				if t.a.nodes[int(arg)].kind != .field_init && t.operand_needs_ordering_snapshot(arg) {
+					earlier_operand = true
+				}
+			}
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		if t.operand_spills_ordered_operands(t.a.child(&node, i)) {
 			return true
 		}
 	}
