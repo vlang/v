@@ -28,7 +28,7 @@ mut:
 // shard_index returns the shard of the calling thread.
 // The multiplicative hash spreads thread IDs whose low bits are aligned,
 // like pthread_self values.
-@[inline]
+@[ignore_overflow; inline]
 fn shard_index() int {
 	tid := thread_id()
 	return int((tid * u64(0x9E3779B97F4A7C15)) >> (64 - shard_bits))
@@ -43,6 +43,7 @@ pub fn (mut c ShardedCounter) add(delta u64) {
 // value returns the sum of all shards. It is exact once all add calls have
 // finished, but approximate while adds are running, because the shards are
 // read one by one.
+@[ignore_overflow]
 pub fn (c &ShardedCounter) value() u64 {
 	mut sum := u64(0)
 	for i in 0 .. shard_count {

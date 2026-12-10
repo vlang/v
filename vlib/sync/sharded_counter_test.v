@@ -1,3 +1,4 @@
+// vtest vflags: -check-overflow
 import sync
 
 fn test_zero_value() {
@@ -30,4 +31,27 @@ fn test_concurrent_add() {
 		_ = <-done
 	}
 	assert c.value() == u64(threads * iterations)
+}
+
+fn test_add_wraps_like_unsigned_arithmetic() {
+	mut c := sync.ShardedCounter{}
+	c.add(max_u64)
+	c.add(2)
+	assert c.value() == 1
+}
+
+fn test_value_wraps_across_shards() {
+	mut c := &sync.ShardedCounter{}
+	done := chan bool{cap: 2}
+	for _ in 0 .. 2 {
+		spawn fn [c, done] () {
+			c.add(max_u64)
+			done <- true
+		}()
+	}
+	for _ in 0 .. 2 {
+		_ = <-done
+	}
+	// Two shards of max_u64 wrap their sum, whether or not they collide.
+	assert c.value() == max_u64 - 1
 }
