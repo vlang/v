@@ -1034,3 +1034,69 @@ fn main() {
 		assert !used['Other.str']
 	}
 }
+
+fn test_implicit_interface_str_keeps_shared_recursive_payload_dependencies() {
+	for body in ['println(item.str())', 'println(item)', 'println("\${item}")'] {
+		a, tc := checked_runtime_helper_source('module main
+interface Printable {
+	kind int
+	str() string
+}
+struct CommonLeaf {}
+fn common_format() string { return "common" }
+fn (value CommonLeaf) str() string { return common_format() }
+struct Shared {
+	next &Shared = unsafe { nil }
+	leaf CommonLeaf
+}
+type Payload = Shared
+struct LeftLeaf {}
+fn left_format() string { return "left" }
+fn (value LeftLeaf) str() string { return left_format() }
+struct RightLeaf {}
+fn right_format() string { return "right" }
+fn (value RightLeaf) str() string { return right_format() }
+struct HiddenLeaf {
+	value f64
+}
+fn hidden_format() string { return "hidden" }
+fn (value HiddenLeaf) str() string { return hidden_format() }
+struct Explicit {
+	kind int
+	payload Payload
+	leaf HiddenLeaf
+}
+fn explicit_format() string { return "explicit" }
+fn (value Explicit) str() string { return explicit_format() }
+struct Left {
+	kind int
+	payload Payload
+	leaf LeftLeaf
+}
+struct Right {
+	kind int
+	payload Payload
+	leaf RightLeaf
+}
+fn main() {
+	items := [Printable(Explicit{}), Printable(Left{}), Printable(Right{})]
+	for item in items {
+		${body}
+	}
+}
+')
+		// Each pass must retain both implementers' distinct dependencies after
+		// encountering their common recursive payload, without expanding an
+		// implementer that supplies its own formatter.
+		for _ in 0 .. 2 {
+			used := mark_used(a, tc)
+			for helper in ['CommonLeaf.str', 'common_format', 'LeftLeaf.str', 'left_format',
+				'RightLeaf.str', 'right_format', 'Explicit.str', 'explicit_format'] {
+				assert used[helper], '${body}: ${helper}'
+			}
+			assert !used['HiddenLeaf.str'], body
+			assert !used['hidden_format'], body
+			assert !used['f64.str'], body
+		}
+	}
+}
