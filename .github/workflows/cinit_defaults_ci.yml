@@ -66,12 +66,17 @@ jobs:
             vlib/v/tests/structs/cinit_nested_defaults_test.v
           ./v -cc "$CINIT_CC" -no-retry-compilation -gc none -silent \
             vlib/v/tests/structs/cinit_nested_defaults_test.v
+      - name: Execute optimized nested defaults
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && matrix.cc != 'tcc' }}
+        env:
+          CINIT_CC: ${{ matrix.cc }}
+        run: |
           ./v -cc "$CINIT_CC" -no-retry-compilation -gc none -prod -silent \
             vlib/v/tests/structs/cinit_nested_defaults_test.v
       - name: Check C++ static initializer compatibility
         if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && matrix.cc == 'gcc' }}
         run: |
-          ./v -cc cplusplus -no-retry-compilation -gc none -nocache -silent \
+          ./v -cc g++ -no-retry-compilation -gc none -nocache -silent \
             vlib/v/tests/structs/cinit_nested_defaults_test.v
       - name: Preserve formatting diff
         if: ${{ !cancelled() && matrix.cc == 'gcc' }}
