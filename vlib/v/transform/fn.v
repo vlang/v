@@ -15429,7 +15429,25 @@ fn (mut t Transformer) try_lower_smartcast_target_receiver_method_call(_call_id 
 						t.make_prefix(.amp, args[0])
 					}
 					t.set_node_typ(int(value_ptr), flat.source_type_composition_one(.pointer, aggregate_source_id))
-					interface_expr := t.make_plain_expr_for_smartcast(base_id)
+					// Concrete casts share the smartcast key, but their results do not
+					// carry the original interface's boxing flag.
+					mut interface_id := base_id
+					for int(interface_id) >= 0 {
+						interface_node := t.a.nodes[int(interface_id)]
+						if interface_node.kind !in [.paren, .as_expr]
+							|| interface_node.children_count == 0 {
+							break
+						}
+						if interface_node.kind == .as_expr {
+							target_id := t.trim_pointer_type(interface_node.source_value_id())
+							if _ := t.resolve_interface_pattern_interface(target_id) {
+								// Interface conversions can change the object's boxing.
+								break
+							}
+						}
+						interface_id = t.a.child(&interface_node, 0)
+					}
+					interface_expr := t.make_plain_expr_for_smartcast(interface_id)
 					return t.lower_interface_smartcast_ref_str(value_ptr, interface_expr, aggregate_source_id, method_name)
 				}
 			}
