@@ -21470,7 +21470,8 @@ fn (g &FlatGen) c_directives_use_system_libc() bool {
 				// system preamble first so its declarations do not conflict with the
 				// standalone declarations from the headerless preamble.
 				if arg.len > 0 && arg != '<sys/ptrace.h>'
-					&& !c_include_arg_is_heap_guard(arg, g.compiler_vroot) {
+					&& !c_include_arg_is_heap_guard(arg, g.compiler_vroot)
+					&& !c_include_arg_is_builtin_alloc_helper(arg, g.compiler_vroot) {
 					return true
 				}
 			}

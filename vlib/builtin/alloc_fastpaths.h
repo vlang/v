@@ -1,9 +1,8 @@
 #ifndef V_ALLOC_FASTPATHS_H
 #define V_ALLOC_FASTPATHS_H
 
-#include <stddef.h>
-#include <stdint.h>
-#include <string.h>
+// No system includes: the generated C preamble already provides size_t,
+// uintptr_t and the mem* declarations in both preamble modes.
 
 // ============================================================
 // Small allocation fast paths shared by the prealloc arena and VGC.
