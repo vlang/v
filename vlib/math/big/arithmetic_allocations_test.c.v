@@ -104,3 +104,137 @@ fn test_integer_zero_printing_keeps_literal_storage_valid() {
 	assert valid
 	assert remaining == 0, 'zero printing retained ${remaining} allocations (${bytes} bytes)'
 }
+
+fn decimal_string_keeps_input_valid(value int, expected string) bool {
+	integer := integer_from_int(value)
+	text := integer.str()
+	return text == expected && integer.int() == value
+}
+
+fn multi_limb_decimal_string_keeps_input_valid() bool {
+	integer := integer_from_i64(i64(1) << 61)
+	text := integer.str()
+	return text == '2305843009213693952' && integer.signum == 1
+		&& integer.digits.len == 2 && integer.digits[0] == 0 && integer.digits[1] == 2
+}
+
+fn padded_decimal_string_keeps_input_valid() bool {
+	integer := Integer{
+		digits: [u64(1234), 0, 0]
+		signum: 1
+	}
+	text := integer.str()
+	return text == '1234' && integer.digits.len == 3 && integer.digits[0] == 1234
+		&& integer.digits[1] == 0 && integer.digits[2] == 0
+}
+
+fn integer_power_keeps_base_valid(value int, exponent u32, expected int) bool {
+	base := integer_from_int(value)
+	power := base.pow(exponent)
+	return power.int() == expected && base.int() == value
+}
+
+fn multi_limb_integer_power_keeps_base_valid() bool {
+	base := integer_from_int(2)
+	power := base.pow(121)
+	return base.int() == 2 && power.signum == 1 && power.digits.len == 3
+		&& power.digits[0] == 0 && power.digits[1] == 0 && power.digits[2] == 2
+}
+
+fn large_decimal_power_keeps_base_valid(exponent u32) bool {
+	base := integer_from_int(10)
+	power := base.pow(exponent)
+	text := power.str()
+	if base.int() != 10 || power.signum != 1 || text.len != int(exponent) + 1
+		|| text[0] != `1` {
+		return false
+	}
+	for i in 1 .. text.len {
+		if text[i] != `0` {
+			return false
+		}
+	}
+	return true
+}
+
+fn check_decimal_string_allocations(value int, expected string) {
+	C.big_heap_start()
+	valid := decimal_string_keeps_input_valid(value, expected)
+	remaining := C.big_heap_live_count()
+	bytes := C.big_heap_live_bytes()
+	C.big_heap_stop()
+	assert valid
+	assert remaining == 0, 'decimal string retained ${remaining} allocations (${bytes} bytes)'
+}
+
+fn test_integer_decimal_strings_release_temporary_storage() {
+	check_decimal_string_allocations(1234, '1234')
+	check_decimal_string_allocations(-1234, '-1234')
+}
+
+fn test_integer_multi_limb_decimal_string_releases_temporary_storage() {
+	C.big_heap_start()
+	valid := multi_limb_decimal_string_keeps_input_valid()
+	remaining := C.big_heap_live_count()
+	bytes := C.big_heap_live_bytes()
+	C.big_heap_stop()
+	assert valid
+	assert remaining == 0, 'multi-limb decimal string retained ${remaining} allocations (${bytes} bytes)'
+}
+
+fn test_integer_padded_decimal_string_releases_temporary_storage() {
+	C.big_heap_start()
+	valid := padded_decimal_string_keeps_input_valid()
+	remaining := C.big_heap_live_count()
+	bytes := C.big_heap_live_bytes()
+	C.big_heap_stop()
+	assert valid
+	assert remaining == 0, 'padded decimal string retained ${remaining} allocations (${bytes} bytes)'
+}
+
+fn check_integer_power_allocations(value int, exponent u32, expected int) {
+	C.big_heap_start()
+	valid := integer_power_keeps_base_valid(value, exponent, expected)
+	remaining := C.big_heap_live_count()
+	bytes := C.big_heap_live_bytes()
+	C.big_heap_stop()
+	assert valid
+	assert remaining == 0, '${value}^${exponent} retained ${remaining} allocations (${bytes} bytes)'
+}
+
+fn test_integer_power_releases_temporary_storage() {
+	check_integer_power_allocations(10, 3, 1000)
+	check_integer_power_allocations(2, 0, 1)
+	check_integer_power_allocations(2, 1, 2)
+	check_integer_power_allocations(2, 2, 4)
+	check_integer_power_allocations(2, 8, 256)
+	check_integer_power_allocations(3, 13, 1594323)
+	check_integer_power_allocations(-3, 3, -27)
+	check_integer_power_allocations(-3, 8, 6561)
+	check_integer_power_allocations(0, 0, 1)
+	check_integer_power_allocations(0, 3, 0)
+	check_integer_power_allocations(1, 13, 1)
+	check_integer_power_allocations(-1, 13, -1)
+}
+
+fn test_integer_multi_limb_power_releases_temporary_storage() {
+	C.big_heap_start()
+	valid := multi_limb_integer_power_keeps_base_valid()
+	remaining := C.big_heap_live_count()
+	bytes := C.big_heap_live_bytes()
+	C.big_heap_stop()
+	assert valid
+	assert remaining == 0, 'multi-limb power retained ${remaining} allocations (${bytes} bytes)'
+}
+
+fn test_integer_recursive_decimal_string_releases_temporary_storage() {
+	for exponent in [u32(300), 1000]! {
+		C.big_heap_start()
+		valid := large_decimal_power_keeps_base_valid(exponent)
+		remaining := C.big_heap_live_count()
+		bytes := C.big_heap_live_bytes()
+		C.big_heap_stop()
+		assert valid
+		assert remaining == 0, 'recursive decimal string retained ${remaining} allocations (${bytes} bytes)'
+	}
+}
