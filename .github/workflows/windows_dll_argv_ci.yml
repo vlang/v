@@ -5,6 +5,9 @@ on:
     paths:
       - 'vlib/v/tests/create_dll/**'
       - 'vlib/v/gen/c/fn.v'
+      - 'vlib/v/gen/c/cleanc.v'
+      - 'vlib/v/eval/runtime_native.c.v'
+      - 'doc/docs.md'
       - 'vlib/v/gen/c/windows_dll_export_attribute_test.v'
       - '.github/workflows/windows_dll_argv_ci.yml'
   workflow_dispatch:
@@ -73,10 +76,32 @@ jobs:
       - uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
+      - name: Rebuild compiler
+        id: rebuild
+        run: ./v self
       - name: Verify the exact cross-target export regression
         run: |
-          ./v fmt -w vlib/v/gen/c/windows_dll_export_attribute_test.v
+          ./v fmt -w vlib/v/gen/c/windows_dll_export_attribute_test.v vlib/v/gen/c/cleanc.v vlib/v/gen/c/fn.v vlib/v/eval/runtime_native.c.v
           git diff --exit-code
           ./v fmt -verify vlib/v/gen/c/windows_dll_export_attribute_test.v
           ./v -cc gcc -silent vlib/v/gen/c/windows_dll_export_attribute_test.v
           ./v -cc clang -silent vlib/v/gen/c/windows_dll_export_attribute_test.v
+      - name: Verify DLL lifecycle documentation
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: ./v check-md doc/docs.md
+      - name: Install compiler-test dependencies
+        id: dependencies
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
+      - name: Compiler diagnostic validation
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: C generator validation
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        run: ./v -silent test vlib/v/gen/c/
+      - name: Full compiler validation
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        run: ./v -silent test vlib/v/
