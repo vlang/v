@@ -239,10 +239,16 @@ pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	if addr[0] == `:` {
 		match family {
 			.ip6 {
-				return [new_ip6(port, addr_ip6_any)]
+				mut addresses := [Addr{}]
+				set_addr_family(mut addresses[0], .ip6, sizeof(C.sockaddr_in6))
+				unsafe { addresses[0].addr.Ip6.port = conv.hton16(port) }
+				return addresses
 			}
 			.ip, .unspec {
-				return [new_ip(port, addr_ip_any)]
+				mut addresses := [Addr{}]
+				set_addr_family(mut addresses[0], .ip, sizeof(C.sockaddr_in))
+				unsafe { addresses[0].addr.Ip.port = conv.hton16(port) }
+				return addresses
 			}
 			else {}
 		}

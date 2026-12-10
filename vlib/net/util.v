@@ -17,37 +17,25 @@ pub fn validate_port(port int) !u16 {
 // The returned host owns its storage, including when addr has no port.
 @[manualfree]
 pub fn split_address(addr string) !(string, u16) {
-	if _ := addr.index(']') {
-		// ipv6 brackets
-		after_open := addr.all_after('[')
-		port_text := addr.all_after_last(']:')
-		defer {
-			unsafe {
-				after_open.free()
-				port_text.free()
-			}
-		}
+	if addr.contains(']') {
+		// These temporary views borrow addr only while parsing; the returned host is a copy.
+		start := (addr.index('[') or { -1 }) + 1
+		after_open := addr.substr_unsafe(start, addr.len)
+		end := after_open.last_index(']') or { after_open.len }
+		port_start := (addr.last_index(']:') or { -2 }) + 2
+		port_text := addr.substr_unsafe(port_start, addr.len)
 		p := validate_port(port_text.int())!
-		return after_open.all_before_last(']'), p
-	} else if _ := addr.index('::') {
-		if addr.count(':') == 2 && addr.starts_with('::') {
-			// ipv6 host only `::1`
-			return addr.clone(), 0
-		} else {
-			// addr:port, or `::addr:port`
-			port_text := addr.all_after_last(':')
-			defer { unsafe { port_text.free() } }
-			p := validate_port(port_text.int())!
-			return addr.all_before_last(':'), p
-		}
-	} else if _ := addr.index(':') {
-		// addr:port
-		port_text := addr.all_after_last(':')
-		defer { unsafe { port_text.free() } }
-		p := validate_port(port_text.int())!
-		return addr.all_before_last(':'), p
-	} else {
-		// addr only
+		return after_open.substr(0, end), p
+	}
+	if addr.count(':') == 2 && addr.starts_with('::') {
+		// ipv6 host only `::1`
 		return addr.clone(), 0
 	}
+	if separator := addr.last_index(':') {
+		// addr:port, or `::addr:port`
+		port_text := addr.substr_unsafe(separator + 1, addr.len)
+		p := validate_port(port_text.int())!
+		return addr.substr(0, separator), p
+	}
+	return addr.clone(), 0
 }
