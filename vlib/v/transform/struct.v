@@ -1558,11 +1558,16 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	transformed_base_type_shape := flat.source_type_shape(transformed_base_type)
 	base_is_loaded_pointer_value := base_node.kind == .ident
 		&& t.pointer_value_rvalues[base_node.value]
-	base := if flat.source_type_shape(base_type).has(.pointer) && transformed_base_type_shape.has(.pointer)
-		&& !base_is_loaded_pointer_value {
+	mut base := if flat.source_type_shape(base_type).has(.pointer)
+		&& transformed_base_type_shape.has(.pointer) && !base_is_loaded_pointer_value {
 		t.make_prefix(.mul, transformed_base)
 	} else {
 		transformed_base
+	}
+	if !flat.source_type_shape(base_type).has(.pointer) {
+		// The checker asks for a copy when the base must stay where it is (-autofree
+		// reading a container element).
+		base = t.clone_borrowed_projection(base_id, base, base_type)
 	}
 	t.drain_pending(mut prelude)
 	if init_base := t.assoc_mapped_base_init(base, base_type, assoc_type, mut prelude) {
@@ -1614,6 +1619,15 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 			value = t.clone_borrowed_storage_projection(value_id, value, field_type_source_id_3)
 		}
 		t.drain_pending(mut prelude)
+		if field_type_source_id_3 != 0 && !flat.source_type_shape(base_type).has(.pointer)
+			&& t.borrowed_projection_clone_required(base_id, base_type)
+			&& t.compiler_default_clone_type_needs_work(field_type_source_id_3) {
+			// The copy of the base also copied this field. Free that copy before the
+			// literal replaces it.
+			prelude << t.make_expr_stmt(t.make_call_typed('drop_owned', [
+				t.make_selector(t.make_ident(tmp_name), field.value, field_type_source_id_3),
+			], flat.source_type_void))
+		}
 		prelude << t.make_assign(t.make_selector(t.make_ident(tmp_name), field.value, field_type_source_id_3),
 			value)
 	}
