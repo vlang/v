@@ -489,6 +489,23 @@ requests and retries automatically (up to 8 rounds).
 The client reads the top-level `resultType` regardless of JSON member order or
 formatting; a result without that member is treated as complete.
 
+## FUSE mounts (Linux)
+
+`mcp.fusefs` turns a `Vfs` into a real mount with libfuse3:
+
+```v ignore
+import mcp.fusefs
+import mcp.vfs
+
+mounted, _ := vfs.connect([vfs.ServerSpec{ uri: 'https://example.com/mcp' }], vfs.Config{})!
+fusefs.mount(mounted, '/mnt/mcp')!
+```
+
+The mount is read-only, single threaded and runs in the foreground until
+`fusermount3 -u /mnt/mcp`. It needs the FUSE 3 development files
+(`libfuse3-dev` on Debian/Ubuntu); on other platforms the module still compiles,
+but `mount` returns an error.
+
 ## Streamable HTTP details
 
 2025-11-25 transport behaviour:
