@@ -1244,6 +1244,7 @@ pub mut:
 	fn_param_type_texts              flat.TypeTextListBindings // generic struct method key -> original param type texts (receiver first)
 	fn_type_files                    map[string]string
 	fn_type_modules                  map[string]string
+	fn_ownership_names               map[string]string // lifted name -> checked cleanup identity
 	transform_signature_maps_shared  bool
 	transform_signature_maps_changed bool
 	// transform_signature_keys_borrowed marks a transform fork whose shared
@@ -1812,6 +1813,7 @@ pub fn TypeChecker.new(a &flat.FlatAst) TypeChecker {
 		fn_ret_type_texts:                       flat.TypeTextBindings{}
 		fn_param_type_texts:                     flat.TypeTextListBindings{}
 		fn_type_files:                           map[string]string{}
+		fn_ownership_names:                      map[string]string{}
 		fn_type_modules:                         map[string]string{}
 		fn_generic_params:                       map[string][]u32{}
 		specialized_generic_fns:                 map[string]bool{}
@@ -1987,6 +1989,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		fn_ret_type_texts:                     tc.fn_ret_type_texts
 		fn_param_type_texts:                   tc.fn_param_type_texts
 		fn_type_files:                         tc.fn_type_files
+		fn_ownership_names:                    tc.fn_ownership_names
 		fn_type_modules:                       tc.fn_type_modules
 		fn_generic_params:                     tc.fn_generic_params
 		fn_generic_params_bloom:               tc.fn_generic_params_bloom
@@ -2402,6 +2405,7 @@ pub fn (mut tc TypeChecker) ensure_private_transform_signatures() {
 			map_clone_sharing_keys(&tc.specialized_generic_fns, &tc.specialized_generic_fns)
 			map_clone_sharing_keys(&tc.fn_type_modules, &tc.fn_type_modules)
 			map_clone_sharing_keys(&tc.fn_type_files, &tc.fn_type_files)
+			map_clone_sharing_keys(&tc.fn_ownership_names, &tc.fn_ownership_names)
 		}
 		tc.receiver_method_suffix_index = tc.receiver_method_suffix_index.clone()
 		tc.generic_receiver_method_index = clone_string_list_map(tc.generic_receiver_method_index)
@@ -2419,6 +2423,7 @@ pub fn (mut tc TypeChecker) ensure_private_transform_signatures() {
 		tc.specialized_generic_fns = tc.specialized_generic_fns.clone()
 		tc.fn_type_modules = tc.fn_type_modules.clone()
 		tc.fn_type_files = tc.fn_type_files.clone()
+		tc.fn_ownership_names = tc.fn_ownership_names.clone()
 		tc.transform_signature_maps_shared = false
 	}
 	tc.transform_signature_maps_changed = true
@@ -2436,6 +2441,7 @@ pub fn (mut tc TypeChecker) clone_transform_metadata_owned() {
 	tc.fn_implicit_veb_ctx = clone_owned_string_bool_map(tc.fn_implicit_veb_ctx)
 	tc.promote_scoped_declaration_visibility()
 	tc.fn_type_files = clone_owned_string_string_map(tc.fn_type_files)
+	tc.fn_ownership_names = clone_owned_string_string_map(tc.fn_ownership_names)
 	tc.fn_type_modules = clone_owned_string_string_map(tc.fn_type_modules)
 	tc.structs = clone_owned_source_type_struct_field_map(tc.structs)
 	tc.struct_modules = clone_owned_source_type_string_map(tc.struct_modules)
@@ -2487,6 +2493,7 @@ pub fn (mut tc TypeChecker) clone_registered_fn_metadata_owned() {
 	tc.fn_implicit_veb_ctx = clone_owned_string_bool_map(tc.fn_implicit_veb_ctx)
 	tc.fn_type_modules = clone_owned_string_string_map(tc.fn_type_modules)
 	tc.fn_type_files = clone_owned_string_string_map(tc.fn_type_files)
+	tc.fn_ownership_names = clone_owned_string_string_map(tc.fn_ownership_names)
 	tc.receiver_method_suffix_index = tc.receiver_method_suffix_index.clone()
 	tc.receiver_method_short_names = clone_owned_string_bool_map(tc.receiver_method_short_names)
 	tc.collection_method_short_names = clone_owned_string_bool_map(tc.collection_method_short_names)
