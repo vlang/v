@@ -55,7 +55,8 @@ pub fn geometric_mean[T](data []T) T {
 }
 
 // harmonic_mean calculates the reciprocal of the average of reciprocals
-// of the given input array
+// of the given input array. It scales positive floating-point inputs if
+// the reciprocal sum or the mean overflows.
 // Based on
 // https://www.mathsisfun.com/numbers/harmonic-mean.html
 pub fn harmonic_mean[T](data []T) T {
@@ -67,15 +68,46 @@ pub fn harmonic_mean[T](data []T) T {
 		for v in data {
 			sum += f64(1.0) / v
 		}
-		return f64(f64(data.len) / sum)
+		result := f64(data.len) / sum
+		$if T !is $alias {
+			if math.is_inf(sum, 1) || math.is_inf(result, 1) {
+				return scaled_positive_harmonic_mean(data, result)
+			}
+		}
+		return result
 	} $else {
 		// use f32 for f32/int/...
 		mut sum := f32(0)
 		for v in data {
 			sum += f32(1.0) / f32(v)
 		}
-		return T(f32(data.len) / sum)
+		result := f32(data.len) / sum
+		$if T is f32 && T !is $alias {
+			if math.is_inf(sum, 1) || math.is_inf(result, 1) {
+				return scaled_positive_harmonic_mean(data, result)
+			}
+		}
+		return T(result)
 	}
+}
+
+fn scaled_positive_harmonic_mean[T](data []T, fallback T) T {
+	mut smallest := f64(data[0])
+	mut largest := smallest
+	for raw in data {
+		value := f64(raw)
+		if value <= 0 || !math.is_finite(value) {
+			return fallback
+		}
+		smallest = math.min(smallest, value)
+		largest = math.max(largest, value)
+	}
+	mut sum := f64(0)
+	for raw in data {
+		sum += smallest / f64(raw)
+	}
+	// Roundoff can cause the computed mean to exceed the largest input.
+	return T(math.min(largest, smallest * (f64(data.len) / sum)))
 }
 
 // median returns the middlemost value of the given input array ( input array is assumed to be sorted )
