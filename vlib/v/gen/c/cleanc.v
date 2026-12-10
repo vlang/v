@@ -21266,9 +21266,11 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 	if 'gcboehm' in g.compile_defines {
 		gc_source := $embed_file('@VEXEROOT/vlib/builtin/gc_boehm_helpers.c').to_string()
 		gc_header := $embed_file('@VEXEROOT/vlib/builtin/gc_debugger_linux.h').to_string()
+		atomics_header := $embed_file('@VEXEROOT/vlib/builtin/v_atomics.h').to_string()
 		g.write(gc_source.replace('void* v_', 'static void* v_')
 			.replace('void v_', 'static void v_').replace('int v_', 'static int v_')
-			.replace('#include "gc_debugger_linux.h"', gc_header))
+			.replace('#include "gc_debugger_linux.h"', gc_header)
+			.replace('#include "v_atomics.h"', atomics_header))
 	}
 	g.writeln('#ifndef _WIN32')
 	g.write($embed_file('@VEXEROOT/vlib/v/pthread_helper.h').to_string())
