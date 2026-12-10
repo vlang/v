@@ -164,6 +164,7 @@ pub fn uses_manual_stdlib_c_headers(a &flat.FlatAst, tc &types.TypeChecker, pref
 	g.set_compile_defines(prefs.user_defines)
 	g.compiler_vroot = prefs.vroot
 	g.compile_values = prefs.compile_values
+	g.vrace = 'vrace' in g.compile_values
 	g.c99_mode = prefs.c99
 	g.c_flags = cache_directive_flags(a, prefs.vroot, prefs.target, prefs.compile_values)
 	g.c_flags << initial_c_flags
@@ -956,6 +957,7 @@ mut:
 	coverage_dir                   string
 	coverage_build_options         string
 	race                           bool
+	vrace                          bool
 	line_directives                bool
 	vlines                         bool
 	line_directive_paths           map[string]string
@@ -2359,6 +2361,7 @@ pub fn (mut g FlatGen) set_compile_defines(defines []string) {
 		}
 	}
 	g.compile_defines = names
+	g.vrace = 'vrace' in names
 }
 
 // comptime_definitions reports the build's custom defines in the generated C and
@@ -2541,6 +2544,7 @@ pub fn (mut g FlatGen) set_suppress_main(enabled bool) {
 pub fn (mut g FlatGen) set_compile_values(values map[string]string) {
 	g.compile_values = values.clone()
 	g.trace_calls = 'trace' in g.compile_values
+	g.vrace = 'vrace' in g.compile_values
 }
 
 // set_track_heap records whether user-provided heap tracking hooks are required.
@@ -21143,6 +21147,13 @@ fn (mut g FlatGen) preamble() {
 	if g.race {
 		// gen_race_blank_read reads fixed arrays through the ThreadSanitizer runtime.
 		g.writeln('void __tsan_read_range(void* addr, unsigned long size);')
+	}
+	if g.vrace {
+		// The V-native race runtime lives in builtin and is linked into every unit.
+		g.writeln('void vrace_read(void* addr);')
+		g.writeln('void vrace_write(void* addr);')
+		g.writeln('void vrace_readrange(void* addr, i64 len);')
+		g.writeln('void vrace_writerange(void* addr, i64 len);')
 	}
 	g.writeln('typedef i64 int_literal;')
 	g.writeln('typedef double float_literal;')

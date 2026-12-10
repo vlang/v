@@ -147,6 +147,9 @@ MacOSX has no unnamed semaphores and no `timed_wait()` at all
 	pub fn (mut m Mutex) lock() {
 		m.lazy_init()
 		should_be_zero(C.pthread_mutex_lock(&m.mutex))
+		$if vrace ? {
+			vrace_acquire(&m.mutex)
+		}
 	}
 
 	// try_lock try to lock the mutex instance and return immediately.
@@ -161,6 +164,9 @@ MacOSX has no unnamed semaphores and no `timed_wait()` at all
 	// the other threads, that were blocked, because they called lock can continue.
 	@[inline]
 	pub fn (mut m Mutex) unlock() {
+		$if vrace ? {
+			vrace_release(&m.mutex)
+		}
 		should_be_zero(C.pthread_mutex_unlock(&m.mutex))
 	}
 
@@ -186,6 +192,9 @@ MacOSX has no unnamed semaphores and no `timed_wait()` at all
 	pub fn (mut m RwMutex) rlock() {
 		m.lazy_init()
 		should_be_zero(C.pthread_rwlock_rdlock(&m.mutex))
+		$if vrace ? {
+			vrace_acquire(&m.mutex)
+		}
 	}
 
 	// lock locks the given RwMutex instance for writing.
@@ -198,6 +207,9 @@ MacOSX has no unnamed semaphores and no `timed_wait()` at all
 	pub fn (mut m RwMutex) lock() {
 		m.lazy_init()
 		should_be_zero(C.pthread_rwlock_wrlock(&m.mutex))
+		$if vrace ? {
+			vrace_acquire(&m.mutex)
+		}
 	}
 
 	// try_rlock try to lock the given RwMutex instance for reading and return immediately.
@@ -229,6 +241,9 @@ MacOSX has no unnamed semaphores and no `timed_wait()` at all
 	// on !windows platforms.
 	@[inline]
 	pub fn (mut m RwMutex) runlock() {
+		$if vrace ? {
+			vrace_release(&m.mutex)
+		}
 		C.pthread_rwlock_unlock(&m.mutex)
 	}
 
@@ -239,6 +254,9 @@ MacOSX has no unnamed semaphores and no `timed_wait()` at all
 	// on !windows platforms.
 	@[inline]
 	pub fn (mut m RwMutex) unlock() {
+		$if vrace ? {
+			vrace_release(&m.mutex)
+		}
 		C.pthread_rwlock_unlock(&m.mutex)
 	}
 
@@ -274,6 +292,9 @@ MacOSX has no unnamed semaphores and no `timed_wait()` at all
 	// on the semaphore, the waiting thread will decrement the counter by 1, and
 	// then will continue running. See also .wait() .
 	pub fn (mut sem Semaphore) post() {
+		$if vrace ? {
+			vrace_release(&sem.count)
+		}
 		mut c := C.atomic_load_u32(&sem.count)
 		for c > 1 {
 			if C.atomic_compare_exchange_weak_u32(&sem.count, &c, c + 1) {
@@ -295,6 +316,11 @@ MacOSX has no unnamed semaphores and no `timed_wait()` at all
 	// In effect, it allows you to block threads, until the semaphore, is posted by another thread.
 	// See also .post() .
 	pub fn (mut sem Semaphore) wait() {
+		$if vrace ? {
+			defer {
+				vrace_acquire(&sem.count)
+			}
+		}
 		mut c := C.atomic_load_u32(&sem.count)
 		for c > 0 {
 			if C.atomic_compare_exchange_weak_u32(&sem.count, &c, c - 1) {

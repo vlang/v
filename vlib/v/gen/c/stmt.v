@@ -10010,6 +10010,14 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 			g.track_ierror_stack_pointer_alias_assign(lhs, rhs_for_alias)
 			g.track_local_pointer_alias_assign(lhs, rhs_id)
 		}
+		vrace_assign_ops := [int(flat.Op.assign), int(flat.Op.plus_assign), int(flat.Op.minus_assign),
+			int(flat.Op.mul_assign), int(flat.Op.div_assign), int(flat.Op.mod_assign),
+			int(flat.Op.amp_assign), int(flat.Op.pipe_assign), int(flat.Op.xor_assign),
+			int(flat.Op.left_shift_assign), int(flat.Op.right_shift_assign),
+			int(flat.Op.right_shift_unsigned_assign), int(flat.Op.power_assign)]
+		if g.vrace && int(node.op) in vrace_assign_ops && !(lhs.kind == .ident && lhs.value == '_') {
+			g.gen_vrace_write(lhs_id)
+		}
 		if lhs.kind == .ident && lhs.value == '_' {
 			if !g.gen_race_blank_read(rhs_id) {
 				g.write('(void)(')

@@ -3931,6 +3931,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		is_prod:                            g.is_prod
 		is_debug:                           g.is_debug
 		race:                               g.race
+		vrace:                              g.vrace
 		line_directives:                    g.line_directives
 		vlines:                             g.vlines
 		uses_recover:                       g.uses_recover
