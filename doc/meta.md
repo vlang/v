@@ -178,6 +178,43 @@ fn main() {
 }
 ```
 
+## Loops and mutation
+
+Loops inside an evaluated function follow the same iteration rules as runtime loops. An array or
+string variable used as a loop source is read again at each step, including its current length.
+The loop observes elements written before it reaches them, array appends, and reassignment of the
+source variable. Shortening the source can end the loop early. Updates made through a mutable loop
+value before an append are preserved. The appended elements remain in the array and are visited:
+
+```v
+fn double_and_grow() []int {
+	mut values := [1, 2, 3]
+	for mut value in values {
+		value *= 2
+		if values.len < 5 {
+			values << 1
+		}
+	}
+	return values
+}
+
+fn main() {
+	assert double_and_grow() == [2, 4, 6, 2, 2]
+	assert $comptime(double_and_grow()) == double_and_grow()
+}
+```
+
+An ordinary map loop also observes updates to values and newly inserted entries. A loop containing
+a direct deletion from the iterated map uses a snapshot of its entries, following the runtime
+compiler's rules.
+
+A range end such as `end` or `values.len` is read again for each loop condition. Function calls and
+arithmetic expressions used as range ends, such as `bound()` or `end + 0`, are evaluated once before
+the loop.
+Calls and slices used as collection sources are also evaluated once: `text.split(',')` keeps its
+original result, and `values[..end]` keeps its original slice bounds. Keep changes to live sources
+and bounds finite; a nonterminating compile-time loop fails when it exhausts the evaluation budget.
+
 ## Strings and formatting
 
 Compile-time evaluation supports formatted interpolation and string conversion of arrays, maps,
@@ -265,8 +302,9 @@ this interface.
 ## Testing meta code
 
 Compare a function's compile-time result with its runtime result when testing algorithms that
-depend on numeric widths, shifts, or floating-point rounding. Compiler regression tests also
-inspect generated C to verify that compile-time calls do not remain as startup computations.
+depend on numeric widths, shifts, floating-point rounding, or mutation during iteration.
+Compiler regression tests also inspect generated C to verify that compile-time calls do not remain
+as startup computations.
 
 Check the examples in this document with:
 

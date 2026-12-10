@@ -20,6 +20,7 @@ fn (a Num) * (b Num) Num {
 
 struct AddNum {
 	digits []u64
+	signum int
 }
 
 fn (a AddNum) + (b AddNum) AddNum {
@@ -27,7 +28,7 @@ fn (a AddNum) + (b AddNum) AddNum {
 	for i, digit in a.digits {
 		d[i] = digit + b.digits[0]
 	}
-	return AddNum{digits: d}
+	return AddNum{digits: d, signum: a.signum}
 }
 
 fn multiply() {
@@ -65,12 +66,14 @@ fn multiply_in_branch(flag bool) {
 }
 
 fn add_repeatedly() {
-	mut a := AddNum{digits: [u64(2), 3]}
-	b := AddNum{digits: [u64(5)]}
+	mut a := AddNum{digits: [u64(2), 3], signum: 1}
+	b := AddNum{digits: [u64(5)], signum: 2}
 	a += b
 	a += b
 	assert a.digits[0] == 12
 	assert a.digits[1] == 13
+	assert a.signum == 1
+	assert b.signum == 2
 }
 
 @[manualfree]

@@ -13241,16 +13241,6 @@ fn (t &Transformer) escape_call_is_allocation_helper(id flat.NodeId, node flat.N
 	}
 	callee_id := t.a.child(&node, 0)
 	callee := t.a.nodes[int(callee_id)]
-	if callee.kind == .selector && callee.value_text() == 'clone'
-		&& callee.children_count == 1 && node.children_count == 1
-		&& t.tc.resolved_call_is_builtin(id, 'array.clone') {
-		receiver_type := types.unalias_type(types.unwrap_all_pointers(t.tc.resolve_type(t.a.child(&callee, 0))))
-		if receiver_type is types.Array {
-			// The builtin clone owns a new buffer and does not retain the receiver's
-			// header. Only scalar elements prove that no payload pointer can escape.
-			return escape_type_is_scalar_value(receiver_type.elem_type)
-		}
-	}
 	if callee.kind != .ident {
 		return false
 	}
@@ -24210,6 +24200,9 @@ fn (mut t Transformer) transform_if_stmt(id flat.NodeId, node flat.Node) []flat.
 
 // transform_defer_stmt transforms transform defer stmt data for transform.
 fn (mut t Transformer) transform_defer_stmt(id flat.NodeId, node flat.Node) []flat.NodeId {
+	if node.value == flat.fn_contract_runtime_marker && !isnil(t.tc) && t.tc.is_prod {
+		return []flat.NodeId{}
+	}
 	if node.children_count == 0 {
 		return [id]
 	}
@@ -24617,6 +24610,9 @@ fn (mut t Transformer) transform_children_stmt(id flat.NodeId, node flat.Node) [
 // last two children, and `node.value` gets `assert_infix_values_marker`, followed by
 // the source spans of both operands, so that a failed assert can report them.
 fn (mut t Transformer) transform_assert_stmt(id flat.NodeId, node flat.Node) []flat.NodeId {
+	if node.value == flat.fn_contract_runtime_marker && !isnil(t.tc) && t.tc.is_prod {
+		return []flat.NodeId{}
+	}
 	if node.children_count == 0 {
 		return [id]
 	}

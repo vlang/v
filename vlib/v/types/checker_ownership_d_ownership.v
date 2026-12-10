@@ -2584,6 +2584,17 @@ fn (mut tc TypeChecker) ownership_after_collect() {
 			else {}
 		}
 	}
+	if tc.autofree_mode {
+		// These APIs return independent allocations through raw pointer/alias
+		// construction, which cannot be inferred from their return expressions.
+		// str() clears the builder's length but keeps its reusable backing buffer.
+		for name in ['strings.new_builder', 'strings.Builder.str'] {
+			if name in tc.fn_ret_types && tc.ownership_fn_declared_in_stdlib_module(name, 'strings') {
+				st.mark_fn_return_owned(name)
+				st.ownership_fn_return_slots[name] = [0]
+			}
+		}
+	}
 	fn_items := tc.ownership_fn_scan_items()
 	max_rounds := ownership_prescan_max_rounds(fn_items.len)
 	saved_resolve_memo := tc.body_resolve_memo
@@ -5103,7 +5114,9 @@ fn (mut tc TypeChecker) ownership_prescan_assign_literal_to_name(lhs_name string
 			target_name := '${lhs_name}[${i}]'
 			tc.ownership_prescan_mark_storage_from_expr(target_name, elem_id, mut owned_locals, mut local_types)
 		}
-		local_types[lhs_name] = tc.resolve_type(id)
+		// Keep the postfix `!` type of inferred fixed-array literals. Their
+		// elements use the unwrapped literal, but a later slice copies fixed storage.
+		local_types[lhs_name] = tc.resolve_type(rhs_id)
 		owned_locals.delete(lhs_name)
 		return true
 	}
@@ -5287,6 +5300,7 @@ fn (mut tc TypeChecker) ownership_prescan_expr_for_owned_calls(id flat.NodeId, m
 				}
 			}
 			return tc.ownership_type_is_string(base_type)
+				|| (tc.autofree_mode && unalias_type(unwrap_all_pointers(base_type)) is ArrayFixed)
 		}
 		.if_expr {
 			owned := tc.ownership_prescan_if_expr_for_owned_calls(node, mut owned_locals, mut local_types)
@@ -11256,6 +11270,7 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		}
 		if projection_action == .owned_value
 			|| (projection_action == .clone_value && (is_string_view
+				|| (tc.autofree_mode && tc.ownership_expr_is_fixed_array_range(expr_id))
 				|| tc.ownership_expr_is_smartcast_variant_ident(tc.ownership_unwrap_expr(expr_id)))) {
 			st.mark_fn_return_owned(st.cur_fn)
 			for slot_idx in tc.ownership_return_slot_indices(expr_id, i, '') {
@@ -12743,7 +12758,8 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 	}
 	if tc.ownership_expr_is_to_owned_call(id) || tc.ownership_expr_is_ownership_call(id)
 		|| tc.ownership_expr_is_owned_string_range(id)
-		|| tc.ownership_expr_is_owned_filter_call(id) {
+		|| tc.ownership_expr_is_owned_filter_call(id)
+		|| (tc.autofree_mode && tc.ownership_expr_is_fixed_array_range(id)) {
 		return true
 	}
 	call_id := tc.ownership_unwrap_expr(id)
@@ -13844,6 +13860,16 @@ fn (mut tc TypeChecker) ownership_clone_autofree_aggregate_alias(id flat.NodeId,
 	}
 	tc.ownership_state().borrowed_projection_actions[int(id)] = .clone_value
 	return true
+}
+
+fn (tc &TypeChecker) ownership_expr_is_fixed_array_range(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.node(clean_id)
+	return node.kind == .index && node.value == 'range' && node.children_count > 0
+		&& unalias_type(unwrap_all_pointers(tc.resolve_type(tc.a.child(node, 0)))) is ArrayFixed
 }
 
 // ownership_mark_string_view retains a borrowed string's relation to its source owner.

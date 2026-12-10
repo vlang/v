@@ -7453,7 +7453,10 @@ fn (mut g FlatGen) gen_defers() {
 
 // gen_all_defers emits all defers output for c.
 fn (mut g FlatGen) gen_all_defers() {
+	was_contract_return := g.in_contract_return_cleanup
+	g.in_contract_return_cleanup = g.cur_fn_ret is types.Void
 	g.gen_all_defers_range(0, g.defers.len)
+	g.in_contract_return_cleanup = was_contract_return
 }
 
 fn (mut g FlatGen) begin_defer_cleanup(id flat.NodeId) bool {
@@ -7547,8 +7550,12 @@ fn (mut g FlatGen) gen_defers_range(start int, end int) {
 
 fn (mut g FlatGen) gen_defer_at(index int) {
 	body_id := g.defers[index]
+	is_contract := g.a.nodes[int(body_id)].value == flat.fn_contract_runtime_marker
+	if is_contract && !g.in_contract_return_cleanup {
+		return
+	}
 	mut frame := ''
-	if g.cur_fn_panic_owner {
+	if g.cur_fn_panic_owner && !is_contract {
 		frame = g.panic_frame_name(int(body_id))
 		g.writeln('panic_frame_pop(&${frame});')
 	}

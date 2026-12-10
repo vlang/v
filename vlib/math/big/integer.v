@@ -44,11 +44,15 @@ fn (mut x Integer) free() {
 }
 
 fn (x Integer) clone() Integer {
-	return Integer{
-		digits:   x.digits.clone()
-		signum:   x.signum
-		is_const: false
+	mut result := Integer{
+		digits: []u64{len: x.digits.len}
+		signum: x.signum
 	}
+	// Copy into the result's private buffer without promoting the borrowed receiver.
+	for i, digit in x.digits {
+		unsafe { result.digits[i] = digit }
+	}
+	return result
 }
 
 // integer_from_int creates a new `big.Integer` from the given int value.
@@ -392,6 +396,7 @@ pub fn (multiplicand Integer) * (multiplier Integer) Integer {
 		signum: multiplicand.signum * multiplier.signum
 		digits: []u64{len: multiplicand.digits.len + multiplier.digits.len}
 	}
+	// Only the newly allocated result buffer is mutated here.
 	unsafe { multiply_digit_array(multiplicand.digits, multiplier.digits, mut result.digits) }
 	return result
 }
@@ -557,6 +562,7 @@ fn (a Integer) mask_bits(n u32) Integer {
 }
 
 // pow returns the integer `base` raised to the power of the u32 `exponent`.
+@[manualfree]
 pub fn (base Integer) pow(exponent u32) Integer {
 	if exponent == 0 {
 		return one_int
@@ -566,12 +572,23 @@ pub fn (base Integer) pow(exponent u32) Integer {
 	}
 	mut n := exponent
 	mut x := base.clone()
-	mut y := one_int.clone()
+	mut y := one_int
+	// Each product owns its digits; release both the replaced and final temporaries.
+	defer {
+		unsafe {
+			x.free()
+			y.free()
+		}
+	}
 	for n > 1 {
 		if n & 1 == 1 {
-			y *= x
+			next_y := y * x
+			unsafe { y.free() }
+			y = next_y
 		}
-		x *= x
+		next_x := x * x
+		unsafe { x.free() }
+		x = next_x
 		n >>= 1
 	}
 	return x * y
