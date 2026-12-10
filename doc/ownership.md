@@ -632,6 +632,9 @@ With `-prealloc`, automatic cleanup runs destructors and leaves boxed storage to
 Under `-autofree`, an owned array or aggregate also releases its builtin storage and nested
 fields at scope exit, even when its type has no explicit `free()` method. Borrowed aliases
 leave cleanup with the binding that owns the storage.
+The builtin array `.filter()` creates an owned result, including copies of selected elements
+that need cleanup. A local filter result is released at scope exit; returning it transfers
+its cleanup to the caller. Filtering keeps the source array alive.
 A `break` or `continue` at the end of an `or`, `if`, or `match` value branch runs cleanup
 before the jump. Only locals whose declarations have been reached are cleaned up.
 

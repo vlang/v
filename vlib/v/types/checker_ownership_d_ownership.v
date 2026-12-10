@@ -2636,6 +2636,7 @@ fn (mut tc TypeChecker) ownership_collect_global_decl(cur_module string, node fl
 			}
 			init_owned = tc.ownership_expr_is_to_owned_call(init_id)
 				|| tc.ownership_expr_is_owned_clone_call(init_id)
+				|| tc.ownership_expr_is_owned_filter_call(init_id)
 				|| tc.ownership_expr_is_ownership_call_in_module(init_id, cur_module)
 		}
 		if field.value.len > 0 {
@@ -2943,6 +2944,7 @@ fn ownership_global_module_name(name string, qname string) string {
 
 fn (mut tc TypeChecker) ownership_global_init_expr_is_owned(id flat.NodeId, module_name string) bool {
 	return tc.ownership_expr_is_to_owned_call(id) || tc.ownership_expr_is_owned_clone_call(id)
+		|| tc.ownership_expr_is_owned_filter_call(id)
 		|| tc.ownership_expr_is_ownership_call_in_module(id, module_name)
 		|| tc.ownership_type_is_owned(tc.resolve_type(id))
 }
@@ -5530,8 +5532,32 @@ fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeI
 	return tc.ownership_type_requires_destruction(tc.resolve_type(call_id))
 }
 
+// Filter is lowered to a new array rather than a declared function. Account for
+// that owner while return summaries are collected, before parameter scopes exist.
+fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_filter_call(id flat.NodeId, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
+	call_id := tc.ownership_unwrap_expr(id)
+	recv_id := tc.ownership_filter_receiver_id(call_id)
+	if !tc.valid_node_id(recv_id) {
+		return false
+	}
+	recv_name := tc.ownership_expr_ident_name(recv_id)
+	recv_type := local_types[recv_name] or { tc.resolve_type(recv_id) }
+	if !tc.ownership_type_uses_builtin_filter(recv_type) {
+		return false
+	}
+	_ = tc.ownership_prescan_expr_for_owned_calls(recv_id, mut owned_locals, mut local_types)
+	node := tc.a.nodes[int(call_id)]
+	for i in 1 .. node.children_count {
+		_ = tc.ownership_prescan_expr_for_owned_calls(tc.call_arg_value(tc.a.child(&node, i)), mut owned_locals, mut local_types)
+	}
+	return true
+}
+
 fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, node flat.Node, sum_success_only bool, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
 	if tc.ownership_expr_is_to_owned_call(id) {
+		return true
+	}
+	if tc.ownership_prescan_expr_is_owned_filter_call(id, mut owned_locals, mut local_types) {
 		return true
 	}
 	if tc.ownership_prescan_expr_is_owned_clone_call(id, mut owned_locals, mut local_types) {
@@ -12120,7 +12146,8 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 		tc.ownership_mark_owned(lhs_name, Type(String{}), pos)
 		return true
 	}
-	if tc.ownership_expr_is_owned_clone_call(call_id) {
+	if tc.ownership_expr_is_owned_clone_call(call_id)
+		|| tc.ownership_expr_is_owned_filter_call(call_id) {
 		tc.ownership_mark_owned(lhs_name, tc.resolve_type(call_id), pos)
 		return true
 	}
@@ -12671,7 +12698,8 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 		return true
 	}
 	if tc.ownership_expr_is_to_owned_call(id) || tc.ownership_expr_is_ownership_call(id)
-		|| tc.ownership_expr_is_owned_string_range(id) {
+		|| tc.ownership_expr_is_owned_string_range(id)
+		|| tc.ownership_expr_is_owned_filter_call(id) {
 		return true
 	}
 	call_id := tc.ownership_unwrap_expr(id)
@@ -12915,6 +12943,53 @@ fn (mut tc TypeChecker) ownership_call_result_projection_sources(id flat.NodeId,
 		}
 	}
 	return result
+}
+
+// A builtin filter always owns its new buffer and the cloned selected elements.
+// A user method with the same name must keep its own return-ownership summary.
+fn (tc &TypeChecker) ownership_expr_is_owned_filter_call(id flat.NodeId) bool {
+	call_id := tc.ownership_unwrap_expr(id)
+	recv_id := tc.ownership_filter_receiver_id(call_id)
+	if !tc.valid_node_id(recv_id) {
+		return false
+	}
+	if !tc.ownership_type_uses_builtin_filter(tc.resolve_type(recv_id)) {
+		return false
+	}
+	if name := tc.resolved_call_name(call_id) {
+		return is_array_filter_call_name(name)
+	}
+	return true
+}
+
+fn (tc &TypeChecker) ownership_type_uses_builtin_filter(recv_type Type) bool {
+	clean := unalias_and_unwrap_pointer_type(recv_type)
+	if clean !is Array && clean !is ArrayFixed {
+		return false
+	}
+	for name in receiver_method_name_candidates(unwrap_pointer(recv_type), 'filter', tc.cur_module) {
+		if name in tc.fn_ret_types && tc.method_can_be_called_on_receiver(recv_type, 'filter', name)
+			&& !tc.ownership_fn_declared_in_builtin(name) {
+			return false
+		}
+	}
+	return true
+}
+
+fn (tc &TypeChecker) ownership_filter_receiver_id(id flat.NodeId) flat.NodeId {
+	call_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(call_id) {
+		return flat.empty_node
+	}
+	node := tc.a.node(call_id)
+	if node.kind != .call || node.children_count != 2 {
+		return flat.empty_node
+	}
+	callee := tc.a.child_node(node, 0)
+	if callee.kind != .selector || callee.value != 'filter' || callee.children_count == 0 {
+		return flat.empty_node
+	}
+	return tc.a.child(callee, 0)
 }
 
 fn (tc &TypeChecker) ownership_clone_receiver_name(id flat.NodeId) string {

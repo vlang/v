@@ -104,6 +104,28 @@ fn shout(s &string) string {
 }
 ```
 
+## Autofree filter results
+
+The builtin array `.filter()` creates an owned result. With `-autofree`, a local result
+is released at scope exit, while returning it transfers cleanup to the caller. The
+source array remains usable. Custom methods named `filter` keep their own ownership
+behavior.
+
+```v
+fn small_values(values []int) []int {
+	return values.filter(it < 10)
+}
+
+fn main() {
+	source := [3, 11, 1]
+	{
+		selected := small_values(source)
+		assert selected == [3, 1]
+	}
+	assert source == [3, 11, 1]
+}
+```
+
 ## Autofree anonymous functions
 
 With `-autofree`, an anonymous function releases its owned local values when the call
