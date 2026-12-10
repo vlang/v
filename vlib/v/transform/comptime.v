@@ -1370,72 +1370,158 @@ fn (mut t Transformer) comptime_node_raw_attributes(node_id int) []string {
 	return t.comptime_node_raw_attribute_data(node_id).attrs
 }
 
-// Reflection indexes store node ids, so AST growth cannot invalidate their entries.
-// Each worker owns its indexes and metadata; scoped workers must not retain another
-// worker's scratch allocations. Generic signatures are finalized before body
-// reflection, and source attribute directives are immutable during lowering.
-fn (mut t Transformer) ensure_comptime_method_index() {
-	if t.comptime_method_index_nodes > t.a.nodes.len {
-		t.comptime_method_decls.clear()
-		t.comptime_raw_attribute_nodes.clear()
-		t.comptime_method_metas_cache.clear()
-		t.comptime_method_index_nodes = 0
-		t.comptime_method_index_module = ''
-		t.comptime_method_index_file = ''
-		t.comptime_attribute_schema_state = unsafe { nil }
-	}
+// ComptimeMethodIndex lists the methods and the attribute directives of the
+// nodes below `nodes`, in node order (see scan_comptime_method_index).
+struct ComptimeMethodIndex {
+mut:
+	decls     map[u32][]ComptimeMethodDecl
+	raw_nodes map[int]int
+	// schema_decls are the `@[attribute]` declarations found, for an index
+	// that is not a transformer's own (see comptime_attribute_schema_state).
+	schema_decls []ComptimeAttributeSchemaDecl
+	nodes        int
+	module_name  string
+	file_name    string
+	// incomplete is set when a scanned node refers past the scanned tree. A
+	// longer tree with the same nodes, as a batch's view is, indexes it differently.
+	incomplete bool
+}
+
+// scan_comptime_method_index adds the nodes of `a` that `index` has not seen to
+// it, and reports whether one was a method or an attribute directive. The
+// `@[attribute]` declarations among them are appended to `schemas`.
+fn scan_comptime_method_index(a &flat.FlatAst, mut index ComptimeMethodIndex, mut schemas []ComptimeAttributeSchemaDecl) bool {
 	mut changed := false
-	for node_id in t.comptime_method_index_nodes .. t.a.nodes.len {
+	for node_id in index.nodes .. a.nodes.len {
 		// Index construction only reads the AST and cannot invalidate this borrow.
-		node := unsafe { &t.a.nodes[node_id] }
+		node := unsafe { &a.nodes[node_id] }
 		if node.kind == .file {
-			t.comptime_method_index_module = ''
-			t.comptime_method_index_file = node.value
+			index.module_name = ''
+			index.file_name = node.value
 		} else if node.kind == .module_decl {
-			t.comptime_method_index_module = node.value
+			index.module_name = node.value
 		} else if node.kind == .directive && node.value.starts_with('@attributes:') {
 			target := node.value['@attributes:'.len..].int()
-			if node.value == '@attributes:${target}' && target !in t.comptime_raw_attribute_nodes {
-				t.comptime_raw_attribute_nodes[target] = node_id
+			if node.value == '@attributes:${target}' && target !in index.raw_nodes {
+				index.raw_nodes[target] = node_id
 				changed = true
-				if target >= 0 && target < t.a.nodes.len && t.a.nodes[target].kind == .struct_decl {
+				if target >= a.nodes.len {
+					index.incomplete = true
+				}
+				if target >= 0 && target < a.nodes.len && a.nodes[target].kind == .struct_decl {
 					for attr in node.generic_params() {
 						if !comptime_attribute_piece_named(attr, 'attribute') {
 							continue
 						}
-						if isnil(t.comptime_attribute_schema_state) {
-							t.comptime_attribute_schema_state = &ComptimeAttributeSchemaState{}
-						}
-						t.comptime_attribute_schema_state.decls << ComptimeAttributeSchemaDecl{
+						schemas << ComptimeAttributeSchemaDecl{
 							node_id:     target
-							module_name: t.comptime_method_index_module
+							module_name: index.module_name
 						}
 						break
 					}
 				}
 			}
 		} else if node.kind == .fn_decl && node.value.contains('.') && node.children_count > 0 {
-			first := t.a.child_node(node, 0)
+			if int(node.children_start) >= a.children.len
+				|| int(a.child(node, 0)) >= a.nodes.len {
+				index.incomplete = true
+			}
+			first := a.child_node(node, 0)
 			if first.kind == .param && first.op == .dot && first.value.len > 0 {
-				receiver := comptime_method_receiver_name(first.typ, t.comptime_method_index_module)
-				t.comptime_method_decls[receiver] << ComptimeMethodDecl{
+				receiver := comptime_method_receiver_name(first.typ, index.module_name)
+				index.decls[receiver] << ComptimeMethodDecl{
 					id:          node_id
-					module_name: t.comptime_method_index_module
-					file_name:   t.comptime_method_index_file
+					module_name: index.module_name
+					file_name:   index.file_name
 				}
 				changed = true
 			}
 		}
 	}
-	t.comptime_method_index_nodes = t.a.nodes.len
+	index.nodes = a.nodes.len
+	return changed
+}
+
+// Reflection indexes store node ids, so AST growth cannot invalidate their entries.
+// Each worker owns its indexes and metadata; scoped workers must not retain another
+// worker's scratch allocations. Generic signatures are finalized before body
+// reflection, and source attribute directives are immutable during lowering.
+fn (mut t Transformer) ensure_comptime_method_index() {
+	if t.comptime_index.nodes > t.a.nodes.len {
+		t.comptime_index = ComptimeMethodIndex{}
+		t.comptime_method_metas_cache.clear()
+		t.comptime_attribute_schema_state = unsafe { nil }
+	}
+	if t.comptime_index.nodes == 0 && !isnil(t.comptime_index_seed) {
+		t.seed_comptime_method_index()
+	}
+	mut schemas := []ComptimeAttributeSchemaDecl{}
+	changed := scan_comptime_method_index(t.a, mut t.comptime_index, mut schemas)
+	if schemas.len > 0 {
+		if isnil(t.comptime_attribute_schema_state) {
+			t.comptime_attribute_schema_state = &ComptimeAttributeSchemaState{}
+		}
+		t.comptime_attribute_schema_state.decls << schemas
+	}
 	if changed {
 		t.comptime_method_metas_cache.clear()
 	}
 }
 
+// seed_comptime_method_index starts the index of a serial specialization batch
+// from comptime_index_seed instead of scanning the whole tree again. The batch
+// shares the nodes of comptime_index_seed_tree, which the seed covers once it
+// has scanned the nodes appended since the previous batch. The seed outlives the
+// batch, so it is scanned with the batch arena suspended.
+fn (mut t Transformer) seed_comptime_method_index() {
+	mut seed := t.comptime_index_seed
+	t.comptime_index_seed = unsafe { nil }
+	state := transform_stage_scope_suspend(t.comptime_index_seed_scope)
+	if state == unsafe { nil } {
+		return
+	}
+	extend_comptime_method_index_seed(t.comptime_index_seed_tree, mut seed)
+	transform_stage_scope_resume(t.comptime_index_seed_scope, state)
+	t.start_comptime_method_index_from(seed)
+}
+
+// extend_comptime_method_index_seed brings `seed` up to the nodes of `tree`.
+fn extend_comptime_method_index_seed(tree &flat.FlatAst, mut seed ComptimeMethodIndex) {
+	if seed.nodes > tree.nodes.len {
+		seed = ComptimeMethodIndex{}
+	}
+	mut schemas := []ComptimeAttributeSchemaDecl{}
+	scan_comptime_method_index(tree, mut seed, mut schemas)
+	seed.schema_decls << schemas
+}
+
+// start_comptime_method_index_from makes a copy of `seed` this transformer's
+// index, unless the seed cannot stand for a scan of a longer tree.
+fn (mut t Transformer) start_comptime_method_index_from(seed &ComptimeMethodIndex) {
+	if seed.incomplete {
+		return
+	}
+	mut decls := map[u32][]ComptimeMethodDecl{}
+	for receiver, receiver_decls in seed.decls {
+		decls[receiver] = receiver_decls.clone()
+	}
+	t.comptime_index = ComptimeMethodIndex{
+		decls:       decls
+		raw_nodes:   seed.raw_nodes.clone()
+		nodes:       seed.nodes
+		module_name: seed.module_name
+		file_name:   seed.file_name
+	}
+	if seed.schema_decls.len > 0 {
+		t.comptime_attribute_schema_state = &ComptimeAttributeSchemaState{
+			decls: seed.schema_decls.clone()
+		}
+	}
+}
+
 fn (mut t Transformer) comptime_node_raw_attribute_data(node_id int) RawAttributeData {
 	t.ensure_comptime_method_index()
-	attribute_id := t.comptime_raw_attribute_nodes[node_id] or { return RawAttributeData{} }
+	attribute_id := t.comptime_index.raw_nodes[node_id] or { return RawAttributeData{} }
 	node := t.a.node(flat.NodeId(attribute_id))
 	return RawAttributeData{
 		attrs:   node.generic_params().clone()
@@ -2455,9 +2541,9 @@ fn (mut t Transformer) comptime_method_metas(base_type_id u32) []MethodMeta {
 	mut decls := []ComptimeMethodDecl{}
 	requested_receiver := comptime_method_receiver_name(requested_source_id, requested_module)
 	normalized_receiver := comptime_method_receiver_name(normalized_id, requested_module)
-	decls << t.comptime_method_decls[requested_receiver] or { []ComptimeMethodDecl{} }
+	decls << t.comptime_index.decls[requested_receiver] or { []ComptimeMethodDecl{} }
 	if normalized_receiver != requested_receiver {
-		decls << t.comptime_method_decls[normalized_receiver] or { []ComptimeMethodDecl{} }
+		decls << t.comptime_index.decls[normalized_receiver] or { []ComptimeMethodDecl{} }
 		// Alias and base methods retain their original declaration order.
 		decls.sort(a.id < b.id)
 	}

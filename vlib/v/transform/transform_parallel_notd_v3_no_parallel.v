@@ -2290,6 +2290,9 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 			// write them detaches its own copy first.
 			t.call_param_types_decl_shared = true
 		}
+		if isnil(t.mono_comptime_seed) {
+			t.mono_comptime_seed = &ComptimeMethodIndex{}
+		}
 		scope := t.begin_mono_batch_scratch()
 		// The batch runs on this thread while this transformer is idle. Most
 		// batches never look up a parent, so the base index is built on demand.
@@ -2345,6 +2348,10 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		w.generic_signatures_pre_registered = false
 		w.defer_nested_generic_emissions = true
 		w.generic_clone_children.ensure_cap(65536)
+		// The batch scans its reflection index from this transformer's seed.
+		w.comptime_index_seed = t.mono_comptime_seed
+		w.comptime_index_seed_tree = t.a
+		w.comptime_index_seed_scope = scope
 		mut roots := []flat.NodeId{cap: end - start}
 		mut emitted_specs := []PendingGenericFnSpec{cap: end - start}
 		mut generated_names := []string{}

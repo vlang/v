@@ -418,11 +418,15 @@ mut:
 	struct_field_decl_metas_cache          map[u32]map[string]FieldDeclMeta
 	comptime_field_metas_cache             map[u32][]FieldMeta
 	comptime_method_metas_cache            map[u64]map[string][]MethodMeta
-	comptime_method_decls                  map[u32][]ComptimeMethodDecl
-	comptime_raw_attribute_nodes           map[int]int
-	comptime_method_index_nodes            int
-	comptime_method_index_module           string
-	comptime_method_index_file             string
+	comptime_index                         ComptimeMethodIndex
+	// comptime_index_seed is the index that a serial specialization batch starts
+	// its own from, covering the nodes of comptime_index_seed_tree (see
+	// seed_comptime_method_index); mono_comptime_seed is the one that the
+	// transformer running those batches keeps for them.
+	comptime_index_seed       &ComptimeMethodIndex = unsafe { nil }
+	comptime_index_seed_tree  &flat.FlatAst        = unsafe { nil }
+	comptime_index_seed_scope voidptr
+	mono_comptime_seed        &ComptimeMethodIndex = unsafe { nil }
 	// Mutable schema metadata belongs to this worker and is absent until a
 	// declaration actually uses `@[attribute]`. Forks start with a nil registry.
 	comptime_attribute_schema_state &ComptimeAttributeSchemaState = unsafe { nil }
