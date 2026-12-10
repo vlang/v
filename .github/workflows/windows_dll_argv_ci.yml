@@ -89,6 +89,12 @@ jobs:
       - name: Verify DLL lifecycle documentation
         if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: ./v check-md doc/docs.md
+      - name: Optimize compiler for the broad suites
+        id: optimize
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
       - name: Install compiler-test dependencies
         id: dependencies
         if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
@@ -97,11 +103,11 @@ jobs:
           ./v retry -- sudo apt update
           ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
       - name: Compiler diagnostic validation
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.optimize.outcome == 'success' && steps.dependencies.outcome == 'success' }}
         run: ./v -silent vlib/v/compiler_errors_test.v
       - name: C generator validation
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.optimize.outcome == 'success' && steps.dependencies.outcome == 'success' }}
         run: ./v -silent test vlib/v/gen/c/
       - name: Full compiler validation
-        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.optimize.outcome == 'success' && steps.dependencies.outcome == 'success' }}
         run: ./v -silent test vlib/v/
