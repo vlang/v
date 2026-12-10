@@ -181,8 +181,9 @@ fn main() {
 ```
 
 The same rule releases an allocating string slice used by builtin `.split()`.
-Do not apply it to returned receiver storage or borrowed views such as
-`.substr_unsafe()`. The runtime lifetime checks are in
+Do not apply it to returned receiver storage, references into that storage
+(including optional pointers inside containers or structs), or borrowed views
+such as `.substr_unsafe()`. The runtime lifetime checks are in
 `vlib/v/compiler_tests/autofree_temporary_receiver_test.v` and
 `vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v`.
 

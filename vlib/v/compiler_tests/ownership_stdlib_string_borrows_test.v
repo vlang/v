@@ -230,8 +230,8 @@ fn main() {
 }
 ")!
 	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
+		out := os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-nocache', '-autofree', '-gc',
+			'none', '-d', 'trace_free', ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		// The named receiver is the lifetime control. Buffer growth inside split
 		// can add frees beyond the slice, result array, and three result strings.

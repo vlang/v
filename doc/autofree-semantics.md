@@ -65,8 +65,10 @@ methods such as `new_num(10).twice()` and an allocating string slice followed
 by the builtin `.split()`.
 
 Named receivers keep their normal scope lifetime. Methods that return the
-receiver, an array projection, a slice, or an unsafe string view do not use
-this temporary cleanup rule. Unproven cases remain conservative.
+receiver, an array projection, a slice, an unsafe string view, or references
+into the receiver's storage do not use this temporary cleanup rule. This also
+includes references wrapped in options or stored in other values. Unproven
+cases remain conservative.
 
 ## Interop and opt-outs
 

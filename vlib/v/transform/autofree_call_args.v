@@ -87,7 +87,7 @@ fn (mut t Transformer) autofree_call_arg_types(id flat.NodeId, call flat.Node, n
 		}
 		// Returning an addressable scalar can implicitly take its address. Such
 		// results must keep the receiver alive even without an explicit `&` node.
-		if i == 0 && !autofree_receiver_result_is_value(t.tc.resolve_type(id)) {
+		if i == 0 && !t.autofree_receiver_result_is_value(t.tc.resolve_type(id)) {
 			continue
 		}
 		mut declaration := flat.empty_node
@@ -133,20 +133,53 @@ fn (mut t Transformer) autofree_call_arg_types(id flat.NodeId, call flat.Node, n
 	return result
 }
 
-fn autofree_receiver_result_is_value(typ types.Type) bool {
+fn (t &Transformer) autofree_receiver_result_is_value(typ types.Type) bool {
+	mut seen := map[u32]bool{}
+	return t.autofree_receiver_value_type(typ, mut seen)
+}
+
+// Aggregate value slots can implicitly borrow an addressable scalar when an
+// Option or Result payload expects a reference. Prove every nested slot instead
+// of treating the aggregate's outer value type as an ownership guarantee.
+fn (t &Transformer) autofree_receiver_value_type(typ types.Type, mut seen map[u32]bool) bool {
 	match typ {
-		types.Unknown, types.Pointer { return false }
-		types.Alias { return autofree_receiver_result_is_value(typ.base_type) }
-		types.OptionType { return autofree_receiver_result_is_value(typ.base_type) }
-		types.ResultType { return autofree_receiver_result_is_value(typ.base_type) }
+		types.Primitive, types.Char, types.Rune, types.ISize, types.USize, types.Enum,
+		types.Void, types.String { return true }
+		types.Alias, types.OptionType, types.ResultType {
+			return t.autofree_receiver_value_type(typ.base_type, mut seen)
+		}
+		types.Array, types.ArrayFixed {
+			return t.autofree_receiver_value_type(typ.elem_type, mut seen)
+		}
+		types.Map {
+			return t.autofree_receiver_value_type(typ.key_type, mut seen)
+				&& t.autofree_receiver_value_type(typ.value_type, mut seen)
+		}
+		types.Struct {
+			type_id := typ.source_type_id()
+			if type_id in seen { return false }
+			seen[type_id] = true
+			for field in t.tc.struct_fields_for_type(type_id) {
+				if !t.autofree_receiver_value_type(field.typ, mut seen) { return false }
+			}
+			seen.delete(type_id)
+			return true
+		}
 		types.MultiReturn {
 			for item in typ.types {
-				if !autofree_receiver_result_is_value(item) { return false }
+				if !t.autofree_receiver_value_type(item, mut seen) { return false }
 			}
+			return true
 		}
-		else {}
+		else { return false }
 	}
-	return true
+}
+
+// Aliases and enums may dispatch user-defined operators. Only builtin scalar
+// operands prove that an operation consumes a value without borrowing its slot.
+fn autofree_receiver_builtin_scalar(typ types.Type) bool {
+	return typ is types.Primitive || typ is types.Char || typ is types.Rune
+		|| typ is types.ISize || typ is types.USize
 }
 
 // A dynamic function value can shadow a declaration with a fresh-return
@@ -190,10 +223,6 @@ fn (t &Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter str
 		|| (node.kind == .prefix && node.op == .amp) {
 		return false
 	}
-	if is_receiver && node.kind == .cast_expr
-		&& !autofree_receiver_result_is_value(t.tc.resolve_type(id)) {
-		return false
-	}
 	if node.kind == .call && node.children_count > 0 {
 		callee := t.a.child_node(node, 0)
 		mut receiver := flat.empty_node
@@ -221,6 +250,50 @@ fn (t &Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter str
 		// Only the recognized copying call above proves that storage cannot escape.
 		if is_receiver { return false }
 	}
+	if is_receiver {
+		match node.kind {
+			.assign, .selector_assign, .index_assign {
+				// An assignment may implicitly create a reference in its destination.
+				return false
+			}
+			.decl_assign {
+				// Serial lowering stages numeric array elements in typed scalar locals.
+				// Permit those copies without following aliases through other locals.
+				if node.children_count != 2 { return false }
+				lhs := t.a.child(node, 0)
+				if t.a.node(lhs).kind != .ident
+					|| !autofree_receiver_builtin_scalar(t.tc.resolve_type(lhs)) {
+					return false
+				}
+			}
+			.struct_init, .assoc, .array_literal, .array_init, .map_init, .cast_expr,
+			.as_expr {
+				if !t.autofree_receiver_result_is_value(t.tc.resolve_type(id)) { return false }
+			}
+			.infix {
+				if node.children_count != 2
+					|| node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor,
+						.left_shift, .right_shift, .right_shift_unsigned, .eq, .ne, .lt,
+						.le, .gt, .ge, .logical_and, .logical_or] {
+					return false
+				}
+				for i in 0 .. node.children_count {
+					if !autofree_receiver_builtin_scalar(t.tc.resolve_type(t.a.child(node, i))) {
+						return false
+					}
+				}
+			}
+			.prefix {
+				if node.children_count != 1 || node.op !in [.plus, .minus, .bit_not, .not]
+					|| !autofree_receiver_builtin_scalar(t.tc.resolve_type(t.a.child(node, 0))) {
+					return false
+				}
+			}
+			.block, .return_stmt, .expr_stmt, .field_init, .paren, .if_expr, .match_stmt,
+			.match_branch, .assert_stmt, .ident, .selector, .index {}
+			else { return false }
+		}
+	}
 	// A builtin container length cannot carry a reference to its storage, even
 	// though an arbitrary machine-sized integer can encode an address.
 	if node.kind == .selector && node.value == 'len' && node.children_count == 1 {
@@ -237,11 +310,11 @@ fn (t &Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter str
 		if base := t.autofree_param_projection_type(t.a.child(node, 0), parameter, param_type) {
 			clean := types.unalias_type(base)
 			if clean is types.Array {
-				if escape_type_is_scalar_value(clean.elem_type) {
+				if autofree_receiver_builtin_scalar(clean.elem_type) {
 					return t.autofree_param_does_not_escape(t.a.child(node, 1), parameter, param_type, is_receiver)
 				}
 			} else if clean is types.ArrayFixed {
-				if escape_type_is_scalar_value(clean.elem_type) {
+				if autofree_receiver_builtin_scalar(clean.elem_type) {
 					return t.autofree_param_does_not_escape(t.a.child(node, 1), parameter, param_type, is_receiver)
 				}
 			}

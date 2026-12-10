@@ -1,6 +1,10 @@
 import os
 
 const autofree_temporary_receiver_source = r"struct Num { digits []u64 }
+struct OptionalReference {
+mut:
+ digit ?&u64
+}
 fn new_num(x u64) Num {
  eprintln('MAKE NUM')
  return Num{digits: [x]}
@@ -11,6 +15,15 @@ fn (n Num) identity() Num { return n }
 fn (n Num) projection() []u64 { return n.digits }
 fn (n Num) slice() []u64 { return n.digits[0..1] }
 fn (n Num) reference() &u64 { return n.digits[0] }
+fn (n Num) optional_references() []?&u64 {
+ return []?&u64{len: 1, init: n.digits[0]}
+}
+fn (n Num) optional_reference() OptionalReference {
+ return OptionalReference{digit: n.digits[0]}
+}
+fn (n Num) store(mut reference OptionalReference) {
+ reference.digit = n.digits[0]
+}
 fn temporary() {
  m := new_num(10).twice()
  assert m.digits[0] == 20
@@ -48,6 +61,34 @@ fn referenced() {
  digit := new_num(13).reference()
  assert *digit == 13
  eprintln('REFERENCE LIVE')
+}
+fn optional_referenced() {
+ digits := new_num(17).optional_references()
+ if digit := digits[0] {
+  assert *digit == 17
+ } else {
+  assert false
+ }
+ eprintln('OPTIONAL REFERENCE LIVE')
+}
+fn optional_field_referenced() {
+ reference := new_num(19).optional_reference()
+ if digit := reference.digit {
+  assert *digit == 19
+ } else {
+  assert false
+ }
+ eprintln('OPTIONAL FIELD LIVE')
+}
+fn stored_reference() {
+ mut reference := OptionalReference{}
+ new_num(23).store(mut reference)
+ if digit := reference.digit {
+  assert *digit == 23
+ } else {
+  assert false
+ }
+ eprintln('STORED REFERENCE LIVE')
 }
 struct Probe { live bool }
 fn make_probe() Probe { eprintln('MAKE PROBE'); return Probe{live: true} }
@@ -90,6 +131,15 @@ fn main() {
  eprintln('BEGIN referenced')
  referenced()
  eprintln('END referenced')
+ eprintln('BEGIN optional_referenced')
+ optional_referenced()
+ eprintln('END optional_referenced')
+ eprintln('BEGIN optional_field_referenced')
+ optional_field_referenced()
+ eprintln('END optional_field_referenced')
+ eprintln('BEGIN stored_reference')
+ stored_reference()
+ eprintln('END stored_reference')
  eprintln('BEGIN automatic')
  automatic_probe()
  eprintln('END automatic')
@@ -109,8 +159,8 @@ fn test_autofree_releases_temporary_method_receivers_after_the_call() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_temporary_receiver_source)!
 	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
+		out := os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-nocache', '-autofree', '-gc',
+			'none', '-d', 'trace_free', ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
 			'temporary': 2
@@ -125,10 +175,13 @@ fn test_autofree_releases_temporary_method_receivers_after_the_call() {
 		ordered := temporary_receiver_trace(out.output, 'ordered')
 		assert ordered.contains('MAKE NUM\nARGUMENT\n'), '${mode}: ${out.output}'
 		for region, marker in {
-			'returned':   'IDENTITY LIVE'
-			'projected':  'PROJECTION LIVE'
-			'ranged':     'SLICE LIVE'
-			'referenced': 'REFERENCE LIVE'
+			'returned':                  'IDENTITY LIVE'
+			'projected':                 'PROJECTION LIVE'
+			'ranged':                    'SLICE LIVE'
+			'referenced':                'REFERENCE LIVE'
+			'optional_referenced':       'OPTIONAL REFERENCE LIVE'
+			'optional_field_referenced': 'OPTIONAL FIELD LIVE'
+			'stored_reference':          'STORED REFERENCE LIVE'
 		} {
 			trace := temporary_receiver_trace(out.output, region)
 			assert trace.count('MAKE NUM') == 1, '${mode} ${region}: ${out.output}'
@@ -146,4 +199,40 @@ fn test_autofree_releases_temporary_method_receivers_after_the_call() {
 
 fn temporary_receiver_trace(output string, region string) string {
 	return output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
+}
+
+const autofree_temporary_receiver_asan_source = r"struct Num { digits []u64 }
+fn new_num(x u64) Num { return Num{digits: [x]} }
+fn (n Num) twice() Num { return Num{digits: [n.digits[0] * 2]} }
+fn count_params(s string) int {
+ parts := s[1..s.len - 1].split(',')
+ assert parts[0] == 'a' && parts[1] == 'b' && parts[2] == 'c'
+ return parts.len
+}
+fn main() {
+ m := new_num(10).twice()
+ assert m.digits[0] == 20
+ chained := new_num(10).twice().twice()
+ assert chained.digits[0] == 40
+ s := '(a,b,c)'.repeat(1)
+ assert count_params(s) == 3
+ assert s == '(a,b,c)'
+}
+"
+
+fn test_autofree_temporary_receivers_with_address_sanitizer() {
+	if os.getenv('VTEST_AUTOFREE_ASAN') != '1' {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'autofree_temporary_receiver_asan_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_temporary_receiver_asan_source)!
+	for mode in [['-no-parallel'], []string{}] {
+		out := os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-no-memory-limit', '-nocache',
+			'-cc', 'clang', '-autofree', '-gc', 'none', '-cflags', '-fsanitize=address -g',
+			...mode, 'run', source])
+		assert out.exit_code == 0, '${mode}: ${out.output}'
+	}
 }
