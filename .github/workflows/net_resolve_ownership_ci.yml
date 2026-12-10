@@ -19,13 +19,9 @@ concurrency:
 
 jobs:
   linux:
-    name: Linux (${{ matrix.compiler }})
+    name: Linux (GCC and Clang)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        compiler: [gcc, clang]
     env:
       VJOBS: '2'
     steps:
@@ -42,17 +38,21 @@ jobs:
         run: ./v self
       - name: Verify allocation lifetimes
         run: |
-          ./v -cc ${{ matrix.compiler }} -autofree -gc none -d track_heap -nocache -silent vlib/net/resolve_allocations_test.c.v
+          for compiler in gcc clang; do
+            ./v -cc "$compiler" -autofree -gc none -d track_heap -nocache -silent vlib/net/resolve_allocations_test.c.v
+          done
       - name: Run address and TCP regressions
         run: |
-          ./v -cc ${{ matrix.compiler }} -silent vlib/net/address_test.c.v
-          ./v -cc ${{ matrix.compiler }} -silent vlib/net/net_resolve_test.v
-          ./v -cc ${{ matrix.compiler }} -silent vlib/net/tcp_test.v
-          ./v -cc ${{ matrix.compiler }} -silent vlib/net/tcp_simple_client_server_test.v
+          for compiler in gcc clang; do
+            ./v -cc "$compiler" -silent vlib/net/address_test.c.v
+            ./v -cc "$compiler" -silent vlib/net/net_resolve_test.v
+            ./v -cc "$compiler" -silent vlib/net/tcp_test.v
+            ./v -cc "$compiler" -silent vlib/net/tcp_simple_client_server_test.v
+          done
       - name: Inspect generated ownership cleanup after failure
         if: failure() && steps.build.outcome == 'success'
         run: |
-          ./v -cc ${{ matrix.compiler }} -autofree -gc none -d track_heap -nocache -o "$RUNNER_TEMP/net_resolve.c" vlib/net/resolve_allocations_test.c.v
+          ./v -cc gcc -autofree -gc none -d track_heap -nocache -o "$RUNNER_TEMP/net_resolve.c" vlib/net/resolve_allocations_test.c.v
           python3 - "$RUNNER_TEMP/net_resolve.c" <<'PY'
           import re
           import sys
