@@ -335,8 +335,8 @@ fn test_autofree_rejects_noncloneable_array_field_copy() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_noncloneable_array_field_source)!
-	out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
-		'-o', os.join_path(root, 'main'), source])
+	out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none', '-o',
+		os.join_path(root, 'main'), source])
 	assert out.exit_code != 0, out.output
 	assert out.output.contains('cannot copy borrowed'), out.output
 	assert out.output.contains('has no compatible `clone()` method'), out.output

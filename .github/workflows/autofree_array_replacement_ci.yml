@@ -25,25 +25,32 @@ jobs:
       - uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
-      - name: Rebuild compiler and verify formatting
+      - name: Rebuild compiler
         id: rebuild
+        run: ./v self
+      - name: Verify formatting
         run: |
-          ./v self
-          ./v fmt -verify vlib/v/transform/transform.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/compiler_tests/autofree_array_replacement_test.v
+          if ! ./v fmt -verify vlib/v/transform/transform.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/compiler_tests/autofree_array_replacement_test.v; then
+            ./v fmt -diff vlib/v/transform/transform.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/compiler_tests/autofree_array_replacement_test.v
+            exit 1
+          fi
           git diff --check
       - name: Run array replacement regressions with GCC and Clang
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: |
           VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_array_replacement_test.v
           VFLAGS='-cc clang' ./v -cc clang -silent vlib/v/compiler_tests/autofree_array_replacement_test.v
           ./v -cc clang -silent vlib/v/compiler_tests/autofree_owned_aggregate_cleanup_test.v
           ./v -cc clang -silent vlib/v/compiler_tests/autofree_array_append_branch_test.v
       - name: Run array replacement regressions with AddressSanitizer and LeakSanitizer
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         env:
           V_TEST_AUTOFREE_ARRAY_SANITIZE: '1'
           ASAN_OPTIONS: 'detect_leaks=1:halt_on_error=1'
           LSAN_OPTIONS: 'exitcode=23'
         run: ./v -cc clang -silent vlib/v/compiler_tests/autofree_array_replacement_test.v
       - name: Check memory guide examples
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: ./v check-md vlib/v/skills/v-memory/references/OWNERSHIP.md
       - name: Install compiler-test dependencies
         id: dependencies
