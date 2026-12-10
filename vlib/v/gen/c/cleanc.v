@@ -7121,7 +7121,10 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 					'dragonfly', 'ios']
 					&& normalized_c_include_arg_path(include_arg) == root + '/vlib/os/fd_poll.h')
 		}
-		'os/mmap_nix.c.v' {
+		// The arm64 backend maps its code generation tables like `os` maps files. As an
+		// SDK header, it would compile a compiler with that backend against the system
+		// libc headers, and so in one C unit instead of in parallel ones.
+		'os/mmap_nix.c.v', 'v/gen/arm64/gen_tables_nix.c.v' {
 			return g.target.pointer_bits == 64 && g.target.os in ['macos', 'linux', 'android',
 				'termux', 'freebsd', 'openbsd', 'dragonfly']
 				&& include_arg == '<sys/mman.h>'

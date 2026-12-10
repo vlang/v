@@ -657,6 +657,11 @@ mut:
 	str_expansion_memo                 map[u64]int
 	deferred_expansion_items           []FnWorkItem
 	deferred_expansion_count           int
+	// The node whose type spellings a generic spec scan reads, or -1, and whether
+	// one of them named a generic parameter in scope there (see
+	// generic_args_name_scan_scope_params).
+	generic_spec_scan_node        int = -1
+	generic_spec_scan_named_param bool
 	// node_module_map_cache/node_file_map_cache hold one interned id per node
 	// (0 == unset) into node_context_texts. A whole-AST table of 24-byte string
 	// headers costs hundreds of MiB on a compiler-sized program; the id table is

@@ -9196,7 +9196,7 @@ fn (mut p Parser) stmt() flat.NodeId {
 			if next == .decl_assign {
 				return p.recover_keyword_variable_decl()
 			}
-			if next == .lpar && !p.parenthesized_match_header_starts_block() {
+			if p.keyword_token_is_ident_expr() {
 				return p.assign_or_expr_stmt()
 			}
 			return p.match_stmt(false)
@@ -10445,34 +10445,6 @@ fn (mut p Parser) match_stmt(stop_at_struct_field bool) flat.NodeId {
 		})
 	}
 	return match_id
-}
-
-fn (mut p Parser) parenthesized_match_header_starts_block() bool {
-	if p.peek() != .lpar {
-		return false
-	}
-	mut lookahead := p.s
-	mut next := token.Token.lpar
-	// A parenthesized subject may have postfixes before the match body.
-	for (next in [.lpar, .lsbr, .dot]) {
-		if next == .dot {
-			next = lookahead.scan()
-			if next != .name && !next.is_keyword() {
-				return false
-			}
-			next = lookahead.scan()
-			continue
-		}
-		closing := if next == .lpar { token.Token.rpar } else { token.Token.rsbr }
-		if !scan_past_closing(mut lookahead, next, closing) {
-			return false
-		}
-		next = lookahead.scan()
-	}
-	if next == .semicolon {
-		next = lookahead.scan()
-	}
-	return next == .lcbr
 }
 
 fn (mut p Parser) control_header_expr(min_bp token.BindingPower) flat.NodeId {
@@ -13126,10 +13098,10 @@ fn (mut p Parser) keyword_token_is_ident_expr() bool {
 		// right after the keyword calls a function named `lock`.
 		.key_lock, .key_rlock { p.peek() in [.lpar, .lsbr] && p.peek_pos == p.tok_end }
 		.key_select { p.peek() in [.lpar, .lsbr] }
-		// `match [1, 2] {` and `match []int{} {` match an array, as a statement
-		// `match` does. Only a `[` right after the keyword indexes or specializes a
-		// function named `match` (V1 used the same rule).
-		.key_match { p.peek() == .lpar || (p.peek() == .lsbr && p.peek_pos == p.tok_end) }
+		// `match (x) | y {` and `match [x, y] {` start match subjects. Only an
+		// adjacent `match(` or `match[` calls or specializes a function named `match`,
+		// matching V1's rule without scanning the subject twice.
+		.key_match { p.peek() in [.lpar, .lsbr] && p.peek_pos == p.tok_end }
 		else { false }
 	}
 }
@@ -13973,7 +13945,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			return p.if_stmt()
 		}
 		.key_match {
-			if p.keyword_token_is_ident_expr() && !p.parenthesized_match_header_starts_block() {
+			if p.keyword_token_is_ident_expr() {
 				return p.keyword_ident_expr()
 			}
 			return p.match_stmt(stop_at_struct_field)

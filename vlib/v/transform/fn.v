@@ -1675,22 +1675,42 @@ fn (t &Transformer) node_enclosing_generic_params(id flat.NodeId) []string {
 		if parent_id < 0 || parent_id == cursor || parent_id >= t.a.nodes.len {
 			return []string{}
 		}
-		parent := t.a.node(flat.NodeId(parent_id))
-		if parent.kind in [.fn_decl, .struct_decl, .type_decl, .interface_decl, .c_fn_decl] {
-			mut params := parent.generic_params().clone()
-			if parent.kind == .fn_decl {
-				module_name := t.node_module_or(parent_id, t.cur_module)
-				for param in t.declared_generic_receiver_param_names(*parent, module_name) {
-					if param !in params {
-						params << param
-					}
-				}
-			}
+		if params := t.decl_generic_params(parent_id) {
 			return params
 		}
 		cursor = parent_id
 	}
 	return []string{}
+}
+
+// node_scope_generic_params returns the generic parameter names in scope at `id`:
+// those of the declaration `id` itself (whose return type can name them), else
+// those of the declaration that lexically encloses it.
+fn (t &Transformer) node_scope_generic_params(id flat.NodeId) []string {
+	if int(id) < 0 || int(id) >= t.source_parent_ids.len {
+		return []string{}
+	}
+	return t.decl_generic_params(int(id)) or { t.node_enclosing_generic_params(id) }
+}
+
+// decl_generic_params returns the generic parameter names that the declaration
+// `decl_id` introduces, including those of a generic receiver, or none when the
+// node is no declaration.
+fn (t &Transformer) decl_generic_params(decl_id int) ?[]string {
+	decl := t.a.node(flat.NodeId(decl_id))
+	if decl.kind !in [.fn_decl, .struct_decl, .type_decl, .interface_decl, .c_fn_decl] {
+		return none
+	}
+	mut params := decl.generic_params().clone()
+	if decl.kind == .fn_decl {
+		module_name := t.node_module_or(decl_id, t.cur_module)
+		for param in t.declared_generic_receiver_param_names(*decl, module_name) {
+			if param !in params {
+				params << param
+			}
+		}
+	}
+	return params
 }
 
 // node_has_enclosing_generic_param reports whether `name` is a generic parameter
@@ -17024,6 +17044,8 @@ fn (mut t Transformer) try_lower_receiver_method_call(id flat.NodeId, node flat.
 			})
 			actual_is_pointer := flat.source_type_shape(actual).has(.pointer)
 			arg := t.a.nodes[int(arg_id)]
+			source_arg := t.a.nodes[int(t.unwrap_parens(arg_id))]
+			explicit_address := source_arg.kind == .prefix && source_arg.op == .amp
 			if method == 'try_pop' && !arg.is_mut && !isnil(t.tc)
 				&& !t.tc.disable_explicit_mutability {
 				t.record_monomorph_error('method `try_pop` parameter 1 is `mut`, so use a `mut` argument instead')
@@ -17032,7 +17054,7 @@ fn (mut t Transformer) try_lower_receiver_method_call(id flat.NodeId, node flat.
 			if method == 'try_pop' {
 				mut destination_id := t.unwrap_parens(arg_id)
 				mut destination := t.a.nodes[int(destination_id)]
-				mut needs_lvalue := !actual_is_pointer
+				mut needs_lvalue := !actual_is_pointer || actual == expected
 				if destination.kind == .prefix && destination.op == .amp
 					&& destination.children_count > 0 {
 					destination_id = t.unwrap_parens(t.a.child(&destination, 0))
@@ -17062,12 +17084,12 @@ fn (mut t Transformer) try_lower_receiver_method_call(id flat.NodeId, node flat.
 					}
 				}
 			}
-			// Pointer arguments already address channel storage. Match that storage
-			// exactly instead of applying ordinary call referencing/dereferencing.
+			// A matching pointer value needs its own destination slot. An explicit
+			// address or extra pointer level already addresses the element storage.
 			pushing_voidptr := method == 'try_push' && expected == flat.source_type_voidptr
 				&& actual_is_pointer
 			storage := if actual_is_pointer && !pushing_voidptr
-				&& (method == 'try_pop' || actual != expected) {
+				&& (actual != expected || (method == 'try_pop' && explicit_address)) {
 				t.normalize_type_alias(flat.source_type_syntax(actual).raw_base())
 			} else {
 				actual

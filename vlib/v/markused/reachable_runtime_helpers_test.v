@@ -109,6 +109,34 @@ fn main() {
 	assert used['sync.Channel.closed_error']
 }
 
+fn test_channel_helpers_follow_reached_generic_type_arguments() {
+	for type_arg in ['int', 'chan int'] {
+		for reached in [false, true] {
+			call := if reached { 'extra()' } else { '' }
+			a, tc := checked_runtime_helper_source('module main
+struct Holder[T] {
+	v T
+}
+fn mk[T]() Holder[T] {
+	return Holder[T]{}
+}
+fn extra() {
+	q := mk[${type_arg}]()
+	println(typeof(q).name)
+}
+fn main() {
+	println("chan int")
+	${call}
+}
+')
+			used := mark_used(a, tc)
+			needs_channel := reached && type_arg == 'chan int'
+			assert used['sync.new_channel_st'] == needs_channel
+			assert used['sync.Channel.closed_error'] == needs_channel
+		}
+	}
+}
+
 fn test_float_helpers_follow_reachable_stringification() {
 	for reached in [false, true] {
 		call := if reached { 'extra()' } else { '' }

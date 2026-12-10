@@ -85,9 +85,9 @@ fn ordered() {
  assert store.keep_ordered(left_argument(), right_argument()) == 2
  assert store.names[0].a == "gg"
 }
-fn skipped() {
+fn skipped(enabled bool) {
  mut store := Store{}
- if false && store.keep(make("e")) == 1 { assert false }
+ if enabled && store.keep(make("e")) == 1 { assert false }
  assert store.names.len == 0
 }
 fn string_length(value string) int { return value.len }
@@ -165,7 +165,7 @@ fn main() {
  builtin_borrow()
  eprintln("END builtin")
  eprintln("BEGIN skipped")
- skipped()
+ skipped(false)
  eprintln("END skipped")
 }
 '
@@ -187,22 +187,22 @@ fn test_autofree_releases_borrowed_fresh_arguments_after_generic_calls() {
 		assert manual_trace.count('PROBE DROP') == 0, out.output
 		for region, expected in {
 			'nested_call_ordered': 1
-			'infix_ordered': 1
-			'explicit_generic': 3
-			'standalone_generic': 2
-			'automatic_probe': 0
-			'manual_probe': 0
-			'generic':           3
-			'ordinary':          3
-			'named':             3
-			'returned':          1
-			'skipped':           0
-			'builtin':           4
-			'read':              1
-			'retained':          1
-			'ordered':           3
-			'argument_callback': 1
-			'callee_callback':   1
+			'infix_ordered':       1
+			'explicit_generic':    3
+			'standalone_generic':  2
+			'automatic_probe':     0
+			'manual_probe':        0
+			'generic':             3
+			'ordinary':            3
+			'named':               3
+			'returned':            1
+			'skipped':             0
+			'builtin':             4
+			'read':                1
+			'retained':            1
+			'ordered':             3
+			'argument_callback':   1
+			'callee_callback':     1
 		} {
 			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
 			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'

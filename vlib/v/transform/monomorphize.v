@@ -3730,7 +3730,15 @@ fn (mut t Transformer) collect_generic_struct_specs_range(decls map[u32]GenericS
 		if scan_node_type {
 			seen_context_types[node.typ] = true
 		}
+		t.generic_spec_scan_node = node_idx
+		t.generic_spec_scan_named_param = false
 		t.collect_generic_struct_specs_from_node(node, node_module, node_file, scan_node_type, decls, mut specs)
+		if t.generic_spec_scan_named_param && scan_node_type {
+			// A template's `Box[T]` is no spec, but a later node of the same file can
+			// spell one the same way, for a program type `T`.
+			seen_context_types.delete(node.typ)
+		}
+		t.generic_spec_scan_node = -1
 	}
 }
 
@@ -3911,7 +3919,10 @@ fn (mut t Transformer) collect_generic_struct_spec_from_type(typ_id u32, module_
 	for arg_source_id in args_source_ids {
 		t.collect_generic_struct_spec_from_type(arg_source_id, module_name, file_name, decls, mut specs)
 	}
-	if t.generic_args_have_placeholders(args_source_ids) { return }
+	if t.generic_args_have_placeholders(args_source_ids)
+		|| t.generic_args_name_scan_scope_params(syntax.generic_app_args()) {
+		return
+	}
 	alias_name_id := t.generic_qualified_alias_name(base_id, module_name)
 	if target_source_id := t.tc.type_aliases.type_id(alias_name_id) {
 		params := types.generic_param_texts(t.tc.type_alias_generic_params[alias_name_id] or { []u32{} })
@@ -17042,6 +17053,29 @@ fn is_generic_fn_placeholder_name(typ string) bool {
 		return is_generic_fn_placeholder_name(clean.all_after_last('.'))
 	}
 	return clean.len == 1 && clean[0] >= `A` && clean[0] <= `Z`
+}
+
+// generic_args_name_scan_scope_params reports whether one of `args_ids`, spelled by
+// the node that a generic spec scan reads, names a generic parameter in scope there:
+// the `T` of `Box[T]{}` in `fn box[T]()`, or in a module's template that a program
+// with a `struct T` of its own imports. Such a spelling is no specialization, though
+// the program's type makes the parameter look like a concrete one.
+fn (mut t Transformer) generic_args_name_scan_scope_params(args_ids []u32) bool {
+	if t.generic_spec_scan_node < 0 {
+		return false
+	}
+	// A generic parameter is spelled with one capital letter.
+	if !args_ids.any(flat.source_type_query(it).has(.generic_token)) {
+		return false
+	}
+	params := t.node_scope_generic_params(flat.NodeId(t.generic_spec_scan_node))
+	for arg in args_ids {
+		if generic_id_contains_param(arg, params) {
+			t.generic_spec_scan_named_param = true
+			return true
+		}
+	}
+	return false
 }
 
 fn (t &Transformer) generic_args_have_placeholders(args_ids []u32) bool {
