@@ -103,10 +103,7 @@ fn test_generate_rejects_unsupported_constructs_in_every_branch() {
 		'fn f() { assert true, "message" }',
 		'fn f() { assert 1.0 == 1.0 }',
 		'fn f() { assert "text" == "text" }',
-		'fn f(value int) { assert value / value == 1 }',
-		'fn f(value int) { assert value % 2 == 0 }',
 		'fn f(value int) { assert value << 1 == value }',
-		'fn f(value int) { assert int(value) == value }',
 	]
 	for source in cases {
 		assert generation_rejects(source, 64), source
@@ -143,7 +140,9 @@ fn test_generate_rejects_invalid_scalar_programs() {
 
 fn test_generate_rejects_empty_work_and_invalid_word_sizes() {
 	assert generation_rejects('', 64)
-	assert generation_rejects('fn empty() {}', 64)
+	empty := generate('empty.v', 'fn empty() {}', 64) or { panic(err) }
+	assert empty.functions == 1
+	assert empty.obligations.len == 0
 	assert generation_rejects('fn f() { assert true }', 16)
 	assert generation_rejects('fn f() { assert true }', 0)
 }
@@ -371,8 +370,9 @@ fn test_generated_conditions_with_z3_when_available() ! {
 	]
 	for test_case in cases {
 		program := generate('${test_case.name}.v', test_case.source, test_case.bits)!
-		assert program.obligations.len == test_case.statuses.len, test_case.name
-		for index, obligation in program.obligations {
+		assertions := program.obligations.filter(it.description.starts_with('assertion:'))
+		assert assertions.len == test_case.statuses.len, test_case.name
+		for index, obligation in assertions {
 			result := check(obligation, SolverConfig{ executable: solver, timeout_ms: 5000 })!
 			assert result.status == test_case.statuses[index], '${test_case.name}: ${result}'
 		}

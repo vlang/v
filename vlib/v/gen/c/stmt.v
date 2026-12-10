@@ -870,6 +870,11 @@ fn (mut g FlatGen) gen_goto_lock_leaves(label string) bool {
 }
 
 fn (mut g FlatGen) gen_return_cleanup() {
+	was_contract_return := g.in_contract_return_cleanup
+	g.in_contract_return_cleanup = true
+	defer {
+		g.in_contract_return_cleanup = was_contract_return
+	}
 	g.gen_return_loop_control_copybacks()
 	g.gen_fn_exit_lock_leaves_and_defers()
 	g.gen_profile_fn_exit()
@@ -3305,7 +3310,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				g.fn_defers << id
 			} else {
 				body_id := g.a.child(&node, 0)
-				if g.cur_fn_panic_owner {
+				if g.cur_fn_panic_owner && node.value != flat.fn_contract_runtime_marker {
 					g.gen_block_defer_panic_frame(body_id)
 				}
 				g.defers << body_id
@@ -3425,7 +3430,10 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				} else {
 					// A failed assert ends the current test. Release this function's locks
 					// like a `return` does, or a later test that locks them blocks forever.
+					was_contract_return := g.in_contract_return_cleanup
+					g.in_contract_return_cleanup = false
 					g.gen_fn_exit_lock_leaves_and_defers()
+					g.in_contract_return_cleanup = was_contract_return
 					g.writeln('extern void __v_test_fail_transfer(void);')
 					g.writeln('__v_test_fail_transfer();')
 				}

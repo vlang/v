@@ -651,6 +651,16 @@ fn greet(
 Just like in Go and C, functions cannot be overloaded.
 This simplifies the code and improves maintainability and readability.
 
+### Function contracts
+
+Experimental `requires` and `ensures` clauses specify a function's preconditions and
+postconditions. Conditions use ordinary V scalar expressions; `result` refers to the returned
+value in a postcondition. Standard C-backend builds check contracts at runtime, and `-prod`
+erases their checks after type checking. `v verify` can prove contracts, assertions, and
+arithmetic safety for its supported subset. See
+[contracts and formal verification](formal_verification.md) for syntax, examples, supported
+types, and the distinction between runtime checks and proofs.
+
 ### Hoisting
 
 Functions can be used before their declaration:

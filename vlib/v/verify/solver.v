@@ -7,11 +7,19 @@ import time
 
 const max_solver_output = 1024 * 1024
 
-// SolverConfig selects a Z3 executable and a time limit for each solver invocation.
+// SolverKind selects the SMT-LIB solver protocol and command-line options.
+pub enum SolverKind {
+	z3
+	cvc5
+}
+
+// SolverConfig selects a solver backend, executable and time limit per invocation.
+// An empty executable uses the selected backend's name on PATH.
 pub struct SolverConfig {
 pub:
-	executable string = 'z3'
-	timeout_ms int    = 5000
+	kind       SolverKind
+	executable string
+	timeout_ms int = 5000
 }
 
 // Status distinguishes a proof, a counterexample, and an inconclusive solver result.
@@ -36,20 +44,25 @@ struct SolverOutput {
 	timed_out bool
 }
 
-// check asks Z3 whether an obligation has a counterexample. Only a successful,
+// check asks the selected solver whether an obligation has a counterexample. Only a successful,
 // unambiguous `unsat` response is accepted as proof. A timeout remains unknown.
+// This result is conditional on Obligation.dependencies: callers must first prove
+// every obligation of those functions. check does not enforce dependency order.
+// The solver's answer is trusted; no independent proof-certificate checker is run.
 pub fn check(obligation Obligation, config SolverConfig) !CheckResult {
 	if config.timeout_ms < 1 || config.timeout_ms > 3_600_000 {
 		return error('solver timeout must be between 1 and 3600000 milliseconds')
 	}
-	executable := os.find_abs_path_of_executable(config.executable) or {
-		return error('cannot find Z3 executable `${config.executable}`: ${err}')
+	name := if config.executable == '' { config.kind.str() } else { config.executable }
+	label := if config.kind == .z3 { 'Z3' } else { 'cvc5' }
+	executable := os.find_abs_path_of_executable(name) or {
+		return error('cannot find ${label} executable `${name}`: ${err}')
 	}
 	if !os.is_file(executable) || !os.is_executable(executable) {
-		return error('cannot find Z3 executable `${config.executable}`: expected an executable file')
+		return error('cannot find ${label} executable `${name}`: expected an executable file')
 	}
-	query := '(set-option :produce-models true)\n(set-option :timeout ${config.timeout_ms})\n${obligation.smtlib}\n'
-	output := run_solver(executable, query, config.timeout_ms)!
+	query := solver_query(obligation.smtlib, config)
+	output := run_solver(executable, query, config)!
 	if output.timed_out {
 		return CheckResult{
 			obligation: obligation
@@ -72,7 +85,7 @@ pub fn check(obligation Obligation, config SolverConfig) !CheckResult {
 		return CheckResult{
 			obligation: obligation
 			status:     .disproved
-			detail:     'counterexample: the assertion fails without any parameters'
+			detail:     'counterexample: this obligation can fail without any parameters'
 		}
 	}
 	mut symbols := []string{}
@@ -83,7 +96,7 @@ pub fn check(obligation Obligation, config SolverConfig) !CheckResult {
 		symbols << input.symbol
 	}
 	model_query := query + '(get-value (${symbols.join(' ')}))\n'
-	model_output := run_solver(executable, model_query, config.timeout_ms) or {
+	model_output := run_solver(executable, model_query, config) or {
 		return CheckResult{
 			obligation: obligation
 			status:     .disproved
@@ -111,7 +124,20 @@ pub fn check(obligation Obligation, config SolverConfig) !CheckResult {
 	}
 }
 
-fn run_solver(executable string, query string, timeout_ms int) !SolverOutput {
+fn solver_query(smtlib string, config SolverConfig) string {
+	// :timeout is a Z3 extension. cvc5 gets its limit through a literal argv option.
+	timeout := if config.kind == .z3 { '(set-option :timeout ${config.timeout_ms})\n' } else { '' }
+	return '(set-option :print-success false)\n(set-option :produce-models true)\n${timeout}${smtlib}\n'
+}
+
+fn solver_arguments(path string, config SolverConfig) []string {
+	return match config.kind {
+		.z3 { ['-smt2', path] }
+		.cvc5 { ['--lang=smt2', '--tlimit-per=${config.timeout_ms}', path] }
+	}
+}
+
+fn run_solver(executable string, query string, config SolverConfig) !SolverOutput {
 	directory := os.join_path(os.temp_dir(), 'v_verify_${rand.uuid_v4()}')
 	os.mkdir(directory, mode: 0o700)!
 	defer {
@@ -120,7 +146,7 @@ fn run_solver(executable string, query string, timeout_ms int) !SolverOutput {
 	path := os.join_path(directory, 'query.smt2')
 	os.write_file(path, query)!
 	mut process := os.new_process(executable)
-	process.set_args(['-smt2', path])
+	process.set_args(solver_arguments(path, config))
 	process.set_redirect_stdio()
 	// A stalled wrapper must not leave its child solver running after a timeout.
 	process.use_pgroup = true
@@ -134,14 +160,14 @@ fn run_solver(executable string, query string, timeout_ms int) !SolverOutput {
 		process.close()
 	}
 	if process.pid <= 0 {
-		return error('could not start Z3: ${process.err}')
+		return error('could not start ${config.kind} solver: ${process.err}')
 	}
 	watch := time.new_stopwatch()
 	mut stdout := []string{}
 	mut stderr := []string{}
 	mut size := 0
 	for {
-		if watch.elapsed().milliseconds() >= timeout_ms {
+		if watch.elapsed().milliseconds() >= config.timeout_ms {
 			process.signal_pgkill()
 			process.signal_kill()
 			process.wait()
@@ -233,7 +259,7 @@ fn (mut reader ModelReader) expect(expected string) ! {
 
 fn parse_counterexample(output SolverOutput, inputs []Input) !string {
 	validate_solver_exit(output)!
-	// Generated parameter symbols and Z3's scalar values contain no quoted atoms.
+	// Generated parameter symbols and scalar model values contain no quoted atoms.
 	mut reader := ModelReader{
 		tokens: output.stdout.replace('(', ' ( ').replace(')', ' ) ').fields()
 	}

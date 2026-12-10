@@ -2213,7 +2213,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	// return type
 	mut ret_type := 'void'
 	ret_type_start := p.tok_pos
-	if p.can_start_type_name() {
+	if p.can_start_type_name() && !p.is_fn_contract_keyword() {
 		ret_type = p.parse_type_name_bytes()
 		ret_type = p.validate_fn_return_type(ret_type, ret_type_start)
 		for generic_name in generic_params {
@@ -2232,8 +2232,15 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 			p.next()
 		}
 	}
-	if p.tok == .semicolon && p.peek() == .lcbr {
+	if p.tok == .semicolon && (p.peek() == .lcbr || (p.peek() == .name
+		&& p.peek_lit in ['requires', 'ensures'])) {
 		p.next()
+	}
+	mut contract_ids := []flat.NodeId{}
+	if p.is_fn_contract_keyword() {
+		contract_ids = p.parse_fn_contracts(param_ids, ret_type)
+		p.validate_fn_contract_signature(param_ids, ret_type, is_method, is_c_decl,
+			generic_params.len > 0, disable_body, name_pos)
 	}
 	if !p.prefs.is_fmt && p.tok == .lcbr && !p.seen_default_param_value
 		&& param_ids.any(p.a.node(it).kind == .param && p.a.node(it).typ == 0
@@ -2251,6 +2258,9 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	}
 	// no body — extern/C declaration
 	if p.tok != .lcbr {
+		if contract_ids.len > 0 {
+			p.record_diagnostic('function contracts require a function body', name_pos)
+		}
 		for p.tok == .semicolon {
 			p.next()
 		}
@@ -2293,6 +2303,9 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 
 	// body
 	mut body_ids := []flat.NodeId{}
+	if contract_ids.len > 0 && !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
+		body_ids << p.lower_fn_contracts(contract_ids)
+	}
 	mut formatter_end := 0
 	prev_fn := p.cur_fn
 	prev_fn_offset := p.cur_fn_offset
@@ -2367,6 +2380,9 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	p.nested_block_depth = outer_nested_block_depth
 
 	start := p.add_children(param_ids)
+	if p.prefs.is_fmt || p.prefs.preserve_fn_contracts {
+		p.add_children(contract_ids)
+	}
 	p.add_children(body_ids)
 	id := p.add_node(flat.Node{
 		kind:           .fn_decl
@@ -2376,7 +2392,12 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		pos:            token.new_pos(p.cur_file_id, name_pos)
 		payload:        flat.node_payload_with_constraint_ids(generic_params, named_constraints(generic_constraints))
 		children_start: start
-		children_count: flat.child_count(param_ids.len + body_ids.len)
+		children_count: flat.child_count(param_ids.len + body_ids.len + if p.prefs.is_fmt
+			|| p.prefs.preserve_fn_contracts {
+			contract_ids.len
+		} else {
+			0
+		})
 		flags:          flat.node_flags(false, is_static_type_method)
 	})
 	if p.prefs.is_fmt && formatter_end > 0 {

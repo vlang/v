@@ -17,14 +17,30 @@ fn main() {
 fn run_verification(args []string) int {
 	mut fp := flag.new_flag_parser(args)
 	fp.application('v verify')
-	fp.description('Experimental formal verification of assertions in the bool/int subset of V.\nRequires Z3. See `v help verify` for the supported language and proof scope.')
+	fp.description('Experimental formal verification of contracts, assertions and arithmetic safety in V.\nUses Z3 or cvc5. See `v help verify` for the supported language and proof scope.')
 	fp.usage_example('[options] file.v [file.v ...]')
-	solver := fp.string('solver', 0, os.getenv_opt('Z3_EXE') or { 'z3' }, 'path to the Z3 executable')
+	solver_kind_name := fp.string('solver-kind', 0, 'z3', 'solver backend: z3 or cvc5')
+	solver_override := fp.string('solver', 0, '', 'path to the selected solver executable')
 	timeout := fp.int('timeout-ms', 0, 5000, 'time limit for each solver invocation, in milliseconds')
 	emit_smt := fp.string('emit-smt', 0, '', 'also save proof queries to a new SMT-LIB file')
 	files := fp.finalize() or {
 		eprintln('v verify: ${err}')
 		return 2
+	}
+	solver_kind := match solver_kind_name {
+		'z3' { verify.SolverKind.z3 }
+		'cvc5' { verify.SolverKind.cvc5 }
+		else {
+			eprintln('v verify: --solver-kind must be z3 or cvc5, got `${solver_kind_name}`')
+			return 2
+		}
+	}
+	solver := if solver_override != '' {
+		solver_override
+	} else if solver_kind == .z3 {
+		os.getenv_opt('Z3_EXE') or { 'z3' }
+	} else {
+		os.getenv_opt('CVC5_EXE') or { 'cvc5' }
 	}
 	if files.len == 0 {
 		eprintln(fp.usage())
@@ -39,8 +55,9 @@ fn run_verification(args []string) int {
 		return 2
 	}
 	mut obligations := []verify.Obligation{}
+	mut obligation_groups := []int{}
 	mut functions := 0
-	for file in files {
+	for file_index, file in files {
 		if os.file_ext(file) != '.v' || !os.is_file(file) {
 			eprintln('v verify: expected a V source file, got `${file}`')
 			return 2
@@ -61,6 +78,9 @@ fn run_verification(args []string) int {
 		}
 		functions += program.functions
 		obligations << program.obligations
+		for _ in program.obligations {
+			obligation_groups << file_index
+		}
 	}
 	if emit_smt != '' {
 		write_queries(emit_smt, smt_queries(obligations)) or {
@@ -69,37 +89,69 @@ fn run_verification(args []string) int {
 		}
 	}
 	config := verify.SolverConfig{
+		kind:       solver_kind
 		executable: solver
 		timeout_ms: timeout
 	}
 	mut proved := 0
 	mut disproved := 0
 	mut unknown := 0
-	for obligation in obligations {
-		result := verify.check(obligation, config) or {
-			eprintln('v verify: ${err}')
-			return 2
+	mut remaining := map[string]int{}
+	mut unproved_functions := map[string]bool{}
+	for index, obligation in obligations {
+		key := verification_function_key(obligation_groups[index], obligation.file, obligation.function_name)
+		remaining[key]++
+	}
+	for index, obligation in obligations {
+		mut blocked := []string{}
+		for dependency in obligation.dependencies {
+			key := verification_function_key(obligation_groups[index], obligation.file, dependency)
+			if unproved_functions[key] || remaining[key] > 0 {
+				blocked << '`${dependency}`'
+			}
+		}
+		result := if blocked.len > 0 {
+			verify.CheckResult{
+				obligation: obligation
+				status:     .unknown
+				detail:     'depends on unproved contracts in ${blocked.join(', ')}'
+			}
+		} else {
+			verify.check(obligation, config) or {
+				eprintln('${obligation.file}:${obligation.line}:${obligation.column}: ${obligation.description}: ${err}')
+				return 2
+			}
+		}
+		key := verification_function_key(obligation_groups[index], obligation.file, obligation.function_name)
+		remaining[key]--
+		if result.status != .proved {
+			unproved_functions[key] = true
 		}
 		location := '${obligation.file}:${obligation.line}:${obligation.column}'
+		description := obligation.description.replace('\n', ' ').replace('\r', ' ')
 		match result.status {
 			.proved {
 				proved++
-				println('${location}: proved assertion in `${obligation.function_name}`')
+				println('${location}: proved ${description} in `${obligation.function_name}`')
 			}
 			.disproved {
 				disproved++
-				eprintln('${location}: assertion can fail in `${obligation.function_name}`')
+				eprintln('${location}: ${description} can fail in `${obligation.function_name}`')
 				eprintln('  ${result.detail}')
 			}
 			.unknown {
 				unknown++
-				eprintln('${location}: assertion not proved in `${obligation.function_name}`')
+				eprintln('${location}: ${description} not proved in `${obligation.function_name}`')
 				eprintln('  ${result.detail}')
 			}
 		}
 	}
 	println('${proved} proved, ${disproved} disproved, ${unknown} unknown; ${functions} functions checked')
 	return if disproved + unknown == 0 { 0 } else { 1 }
+}
+
+fn verification_function_key(group int, file string, name string) string {
+	return '${group}:${file.len}:${file}${name}'
 }
 
 fn write_queries(path string, content string) ! {
@@ -166,7 +218,8 @@ fn smt_queries(obligations []verify.Obligation) string {
 	for obligation in obligations {
 		output.writeln('(reset)')
 		location := '${obligation.file}:${obligation.line}:${obligation.column}'.replace('\n', ' ').replace('\r', ' ')
-		output.writeln('; ${location} ${obligation.function_name}')
+		description := obligation.description.replace('\n', ' ').replace('\r', ' ')
+		output.writeln('; ${location} ${obligation.function_name}: ${description}')
 		output.writeln(obligation.smtlib)
 	}
 	return output.str()

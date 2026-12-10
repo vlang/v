@@ -3,7 +3,7 @@ module verify
 import strconv
 import v.flat
 
-fn (mut g Generator) expression(id flat.NodeId, state State) !Value {
+fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 	node := g.a.node(id)
 	if node.is_mut {
 		return g.failure(node, 'unsupported mutable expression')
@@ -34,7 +34,7 @@ fn (mut g Generator) expression(id flat.NodeId, state State) !Value {
 			if node.children_count != 1 || node.value != '' {
 				return g.failure(node, 'unsupported parenthesized expression')
 			}
-			return g.expression(g.a.child(node, 0), state)
+			return g.expression(g.a.child(node, 0), mut state)
 		}
 		.prefix {
 			if node.children_count != 1 {
@@ -46,11 +46,11 @@ fn (mut g Generator) expression(id flat.NodeId, state State) !Value {
 			if node.op == .minus && child.kind == .int_literal {
 				return g.integer_literal(child, true)
 			}
-			value := g.expression(g.a.child(node, 0), state)!
+			value := g.expression(g.a.child(node, 0), mut state)!
 			if node.op == .not && value.typ == .boolean {
 				return g.define('(not ${value.term})', .boolean)
 			}
-			if value.typ == .integer {
+			if value.typ in [.integer, .unsigned] {
 				match node.op {
 					.plus { return value }
 					.minus {
@@ -65,13 +65,20 @@ fn (mut g Generator) expression(id flat.NodeId, state State) !Value {
 								literal_integer: -value.literal_integer
 							}
 						}
-						return g.define('(bvneg ${value.term})', .integer)
+						result := g.define('(bvneg ${value.term})', value.typ)
+						condition := if value.typ == .unsigned {
+							'(= ${value.term} (_ bv0 32))'
+						} else {
+							'(not (= ${value.term} ${g.minimum_bits(value.typ)}))'
+						}
+						g.safety(node, 'negation does not overflow', condition, mut state)
+						return result
 					}
 					.bit_not {
 						if value.is_literal {
 							g.check_literal_result(node, ~value.literal_integer)!
 						}
-						result := g.define('(bvnot ${value.term})', .integer)
+						result := g.define('(bvnot ${value.term})', value.typ)
 						return Value{
 							...result
 							is_literal:      value.is_literal
@@ -87,10 +94,35 @@ fn (mut g Generator) expression(id flat.NodeId, state State) !Value {
 			if node.children_count != 2 {
 				return g.failure(node, 'unsupported binary expression')
 			}
-			left := g.expression(g.a.child(node, 0), state)!
-			right := g.expression(g.a.child(node, 1), state)!
-			return g.binary(node, node.op, left, right)
+			left := g.expression(g.a.child(node, 0), mut state)!
+			if node.op in [.logical_and, .logical_or] {
+				if left.typ != .boolean {
+					return g.failure(node, 'boolean operator requires bool operands')
+				}
+				guard := if node.op == .logical_and { left.term } else { negate(left.term) }
+				skipped := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, negate(guard)) }
+				mut evaluated := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, guard) }
+				right := g.expression(g.a.child(node, 1), mut evaluated)!
+				result := g.binary(node, node.op, left, right, mut evaluated)!
+				g.merge_states(node, guard, evaluated, skipped, mut state)!
+				return result
+			}
+			right := g.expression(g.a.child(node, 1), mut state)!
+			return g.binary(node, node.op, left, right, mut state)
 		}
+		.cast_expr {
+			if node.children_count != 1 { return g.failure(node, 'unsupported cast expression') }
+			target := g.scalar(node, node.value_text())!
+			return g.cast(node, g.a.child(node, 0), target, mut state)
+		}
+		.call {
+			callee := g.a.child_node(node, 0)
+			if callee.kind == .ident && callee.value in ['int', 'u32'] && node.children_count == 2 {
+				return g.cast(node, g.a.child(node, 1), g.scalar(callee, callee.value)!, mut state)
+			}
+			return g.call(node, mut state)
+		}
+		.if_expr { return g.if_value(node, mut state) }
 		else {
 			return g.failure(node, 'unsupported verification expression `${node.kind}`')
 		}
@@ -141,21 +173,31 @@ fn (g &Generator) integer_literal(node &flat.Node, negative bool) !Value {
 		typ:             .integer
 		is_literal:      true
 		literal_integer: if negative { -i64(value) } else { i64(value) }
+		literal_atom:    true
 	}
 }
 
-fn (mut g Generator) binary(node &flat.Node, op flat.Op, left Value, right Value) !Value {
+fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, mut state State) !Value {
+	mut left := left_value
+	mut right := right_value
+	if left.typ == .void || right.typ == .void {
+		return g.failure(node, 'void expressions cannot be operands')
+	}
 	if left.typ != right.typ {
-		return g.failure(node, 'binary operands must have the same type')
+		if left.is_literal && right.typ == .unsigned {
+			left = g.coerce(node, left, right.typ, true)!
+		} else if right.is_literal && left.typ == .unsigned {
+			right = g.coerce(node, right, left.typ, true)!
+		} else {
+			return g.failure(node, 'binary operands must have the same type; use an explicit scalar cast')
+		}
 	}
 	if op in [.eq, .ne] {
 		equal := '(= ${left.term} ${right.term})'
 		return g.define(if op == .eq { equal } else { '(not ${equal})' }, .boolean)
 	}
 	if left.typ == .boolean {
-		// Every supported expression is pure and total. Thus ordinary boolean
-		// conjunction/disjunction has exactly V's short-circuit truth value;
-		// operators with partial evaluation, such as division, are rejected.
+		// expression() has already guarded the RHS's safety conditions and calls.
 		smt_op := match op {
 			.logical_and { 'and' }
 			.logical_or { 'or' }
@@ -163,33 +205,54 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left Value, right Value
 		}
 		return g.define('(${smt_op} ${left.term} ${right.term})', .boolean)
 	}
-	if left.typ != .integer {
-		return g.failure(node, 'binary operands must have type bool or int')
+	if left.typ !in [.integer, .unsigned] {
+		return g.failure(node, 'binary operands must have type bool, int or u32')
 	}
+	unsigned := left.typ == .unsigned
 	smt_op := match op {
 		.plus { 'bvadd' }
 		.minus { 'bvsub' }
 		.mul { 'bvmul' }
+		.div {
+			if unsigned { 'bvudiv' } else { 'bvsdiv' }
+		}
+		.mod {
+			if unsigned { 'bvurem' } else { 'bvsrem' }
+		}
 		.amp { 'bvand' }
 		.pipe { 'bvor' }
 		.xor { 'bvxor' }
-		.lt { 'bvslt' }
-		.le { 'bvsle' }
-		.gt { 'bvsgt' }
-		.ge { 'bvsge' }
+		.lt {
+			if unsigned { 'bvult' } else { 'bvslt' }
+		}
+		.le {
+			if unsigned { 'bvule' } else { 'bvsle' }
+		}
+		.gt {
+			if unsigned { 'bvugt' } else { 'bvsgt' }
+		}
+		.ge {
+			if unsigned { 'bvuge' } else { 'bvsge' }
+		}
 		else { return g.failure(node, 'unsupported integer operator `${op}`') }
 	}
-	typ := if op in [.lt, .le, .gt, .ge] { Scalar.boolean } else { Scalar.integer }
+	typ := if op in [.lt, .le, .gt, .ge] { Scalar.boolean } else { left.typ }
+	if op in [.div, .mod] && left.is_literal && right.is_literal {
+		return g.failure(node, 'literal-only division and remainder are unsupported; use typed variables')
+	}
 	if typ == .integer && left.is_literal && right.is_literal {
 		value := g.literal_binary(node, op, left.literal_integer, right.literal_integer)!
 		result := g.define('(${smt_op} ${left.term} ${right.term})', typ)
+		g.arithmetic_safety(node, op, left, right, result, mut state)
 		return Value{
 			...result
 			is_literal:      true
 			literal_integer: value
 		}
 	}
-	return g.define('(${smt_op} ${left.term} ${right.term})', typ)
+	result := g.define('(${smt_op} ${left.term} ${right.term})', typ)
+	if typ != .boolean { g.arithmetic_safety(node, op, left, right, result, mut state) }
+	return result
 }
 
 fn (g &Generator) literal_arithmetic_error(node &flat.Node) IError {

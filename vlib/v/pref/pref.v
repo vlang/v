@@ -85,6 +85,9 @@ pub mut:
 	// explicit capability so guarded stdlib assembly selects its software path.
 	supports_inline_asm            bool
 	preserve_comptime_conditionals bool
+	// preserve_fn_contracts retains source clauses for verification tools. Normal
+	// compilation lowers them to assertions after validating their restricted scope.
+	preserve_fn_contracts bool
 	// exclude holds the `-exclude` glob patterns, already expanded for `@vroot`,
 	// `@vlib` and `@vmodules`. A source file whose path matches one of them is
 	// dropped from every directory listing, e.g. `-exclude @vlib/math/*.c.v`

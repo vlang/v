@@ -56,6 +56,18 @@ fn test_counterexample_maps_symbols_to_names_and_signed_values() ! {
 	assert minimum64.contains('count = -9223372036854775808 (int)')
 }
 
+fn test_counterexample_preserves_unsigned_u32_values_from_both_solvers() ! {
+	inputs := [Input{ name: 'count', symbol: 'p0', type_name: 'u32' }]
+	for value in ['#xffffffff', '#b11111111111111111111111111111111', '(_ bv4294967295 32)'] {
+		model := parse_counterexample(SolverOutput{
+			stdout: 'sat\n((p0 ${value}))'
+		}, inputs)!
+		assert model == 'counterexample:\n  count = 4294967295 (u32)'
+	}
+	model := parse_counterexample(SolverOutput{ stdout: 'sat\n((p0 #x80000000))' }, inputs)!
+	assert model.contains('count = 2147483648 (u32)')
+}
+
 fn test_counterexample_rejects_wrong_or_extra_values() {
 	inputs := [Input{ name: 'x', symbol: 'p0', type_name: 'int' }]
 	for response in ['sat\n((p1 #x00000000))', 'sat\n((p0 true))', 'sat\n((p0 #x00))',
@@ -138,6 +150,62 @@ printf "unsat\n"
 		assert !os.exists(query_path)
 		assert !os.exists(os.dir(query_path))
 	}
+}
+
+fn test_cvc5_process_gets_its_own_protocol_options_and_unsigned_model() ! {
+	$if windows {
+		return
+	} $else {
+		directory := os.join_path(os.temp_dir(), 'v verify cvc5 ${rand.uuid_v4()}')
+		os.mkdir(directory, mode: 0o700)!
+		defer {
+			os.rmdir_all(directory) or {}
+		}
+		executable := os.join_path(directory, 'cvc5 ; literal')
+		os.write_file(executable, r'#!/bin/sh
+[ "$1" = "--lang=smt2" ] || exit 9
+[ "$2" = "--tlimit-per=5000" ] || exit 10
+[ "$#" = 3 ] || exit 11
+model=
+while IFS= read -r line; do
+  case "$line" in
+    *":timeout"*) exit 12 ;;
+    *"(get-value"*) model=yes ;;
+  esac
+done < "$3"
+printf "sat\n"
+if [ "$model" = yes ]; then
+  printf "((p0 #b11111111111111111111111111111111))\n"
+fi
+')!
+		os.chmod(executable, 0o700)!
+		result := check(Obligation{
+			smtlib: '(set-logic QF_BV)\n(declare-fun p0 () (_ BitVec 32))\n(check-sat)'
+			inputs: [Input{ name: 'count', symbol: 'p0', type_name: 'u32' }]
+		}, SolverConfig{ kind: .cvc5, executable: executable })!
+		assert result.status == .disproved
+		assert result.detail.contains('count = 4294967295 (u32)'), result.detail
+	}
+}
+
+fn test_real_cvc5_proves_and_decodes_bitvector_counterexamples() ! {
+	solver_name := os.getenv_opt('CVC5_EXE') or { 'cvc5' }
+	solver := os.find_abs_path_of_executable(solver_name) or {
+		eprintln('SKIP cvc5 integration: set CVC5_EXE or install cvc5 on PATH')
+		return
+	}
+	config := SolverConfig{ kind: .cvc5, executable: solver }
+	proved := check(Obligation{
+		smtlib: '(set-logic QF_BV)\n(declare-fun p0 () (_ BitVec 32))\n(assert (not (= p0 p0)))\n(check-sat)'
+		inputs: [Input{ name: 'count', symbol: 'p0', type_name: 'u32' }]
+	}, config)!
+	assert proved.status == .proved, proved.detail
+	disproved := check(Obligation{
+		smtlib: '(set-logic QF_BV)\n(declare-fun p0 () (_ BitVec 32))\n(assert (= p0 #xffffffff))\n(check-sat)'
+		inputs: [Input{ name: 'count', symbol: 'p0', type_name: 'u32' }]
+	}, config)!
+	assert disproved.status == .disproved
+	assert disproved.detail.contains('count = 4294967295 (u32)'), disproved.detail
 }
 
 fn test_solver_process_enforces_wall_timeout() ! {
