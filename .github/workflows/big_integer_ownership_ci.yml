@@ -44,6 +44,8 @@ jobs:
         run: |
           ./v self -o v_self
           ./v_self version
+      - name: Verify overloaded compound assignment cleanup
+        run: ./v -cc ${{ matrix.compiler }} -silent vlib/v/compiler_tests/autofree_struct_compound_assign_test.v
       - name: Verify mutable array caller ownership
         run: |
           ./v -cc ${{ matrix.compiler }} -autofree -gc none -nocache -silent vlib/v/tests/autofree_mut_array_replacement_test.v
@@ -121,7 +123,7 @@ jobs:
           import re
           import sys
           lines = open(sys.argv[1]).read().splitlines()
-          selected = re.compile(r'\bbig__(?:.*Integer.*(?:add|subtract|plus|minus|str|free|clone)|integer_from_i64|add_digit_array|subtract_digit_array|decimal_write(?:_small)?|add_without_printing|add_with_printing|print_zero_integer|add_unequal_digit_lengths|add_and_subtract_opposite_orders)\(')
+          selected = re.compile(r'\b(?:__v3_internal_symbol_op_)?big__(?:.*Integer.*(?:add|subtract|plus|minus|mul|pow|str|free|clone)|integer_from_i64|add_digit_array|subtract_digit_array|multiply_digit_array|decimal_write(?:_small)?|powers_preserve_the_base|add_without_printing|add_with_printing|print_zero_integer|add_unequal_digit_lengths|add_and_subtract_opposite_orders)\(')
           active = False
           for line in lines:
               if line and not line[0].isspace() and not line.endswith(';') and selected.search(line):
@@ -134,5 +136,5 @@ jobs:
       - name: Verify formatting
         if: always() && steps.build.outcome == 'success'
         run: |
-          ./v fmt -w vlib/math/big/integer.v vlib/math/big/decimal.v vlib/math/big/arithmetic_allocations_test.c.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/gen/c/stmt.v vlib/v/tests/autofree_mut_array_replacement_test.v vlib/v/tests/autofree_print_borrowed_bigint_str_test.v
+          ./v fmt -w vlib/math/big/integer.v vlib/math/big/decimal.v vlib/math/big/arithmetic_allocations_test.c.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/types/checker_ownership_notd_ownership.v vlib/v/types/checker_tail_stmt.v vlib/v/transform/transform.v vlib/v/compiler_tests/autofree_struct_compound_assign_test.v vlib/v/gen/c/stmt.v vlib/v/tests/autofree_mut_array_replacement_test.v vlib/v/tests/autofree_print_borrowed_bigint_str_test.v
           git diff --exit-code
