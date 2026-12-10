@@ -8864,6 +8864,7 @@ fn clone_flat_ast_after_transform_from_scope(ast &flat.FlatAst, scope voidptr) &
 		children:                      children
 		user_code_start:               ast.user_code_start
 		parsed_node_count:             ast.parsed_node_count
+		has_meta_requests:             ast.has_meta_requests
 		disabled_fns:                  ast.disabled_fns
 		export_fn_names:               ast.export_fn_names
 		noreturn_fns:                  ast.noreturn_fns
@@ -12108,8 +12109,11 @@ pub fn run(args []string) {
 		} else if args[i] in ['-strict', '-cstrict'] {
 			is_strict = true
 			i++
-		} else if args[i] in ['-meta', '--meta'] {
-			meta_mode = true
+		} else if args[i] == pref.internal_meta_compiler_flag {
+			$if !vmeta ? {
+				eprintln('compile-time execution requires the primary `v` launcher; this compiler has no evaluator')
+				exit(1)
+			}
 			// Evaluation needs function bodies from every imported module. Cached declaration
 			// headers and runtime objects do not contain those bodies.
 			no_cache = true
@@ -12555,10 +12559,6 @@ pub fn run(args []string) {
 			}
 			i++
 		}
-	}
-	if meta_mode && check_overflow {
-		eprintln('`-meta` does not support `-check-overflow`')
-		exit(1)
 	}
 	if backend == 'native' {
 		// Resolve after parsing so the last -arch applies in either flag order.
@@ -13284,14 +13284,8 @@ pub fn run(args []string) {
 	if tcc_dylib { retry_compilation = !tcc_dylib_no_retry }
 	mut prefs := pref.new_preferences()
 	is_vsh_input := input_file.ends_with('.vsh') || raw_vsh_tmp_prefix != ''
-	prefs.is_meta = meta_mode
+	prefs.check_overflow = check_overflow
 	prefs.meta_limit = meta_limit
-	if meta_mode {
-		$if !vmeta ? {
-			eprintln('`-meta` requires the optional vmeta compiler; use the primary `v` launcher')
-			exit(1)
-		}
-	}
 	if raw_vsh_tmp_prefix != '' {
 		prefs.raw_vsh_file = os.real_path(input_file)
 	}
@@ -14516,6 +14510,24 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
+	if a.has_meta_requests {
+		if served.from_server {
+			// The evaluator must not inherit the server protocol or lose the query
+			// carried by this child when the launcher restarts the compilation.
+			rerun_as_one_shot_check('compile-time execution needs a one-shot check', served.question)
+		}
+		$if !vmeta ? {
+			// Only programs that request evaluation load the optional compiler. The
+			// parser has already selected this target's source files and imports.
+			restart_v3_with_args([pref.internal_meta_compiler_flag], '')
+		}
+		if cache_state.manager.enabled {
+			// A directly invoked evaluator can first encounter a cached interface.
+			// Restart before checking so every evaluated function has its source body.
+			restart_v3_with_args([pref.internal_meta_compiler_flag], '')
+		}
+		meta_mode = true
+	}
 	if cache_state.manager.enabled {
 		// The AST knows the real paths of the files it listed.
 		for file in p.parsed_v_file_paths {

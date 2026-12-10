@@ -815,15 +815,15 @@ fn test_vmeta_fixtures_start_early_in_separate_units() ! {
 	meta := os.join_path(root, 'meta_test.v')
 	freestanding := os.join_path(root, 'freestanding_test.v')
 	ordinary := os.join_path(root, 'ordinary_test.v')
-	os.write_file(meta, "fn test_meta() { _ = cmdexec.run_with_timeout(@VEXE, ['-meta', 'probe.v'], 1000) }\n")!
+	os.write_file(meta, "fn test_meta() { _ = \$comptime(1)\n _ = cmdexec.run_with_timeout(@VEXE, ['probe.v'], 1000) }\n")!
 	os.write_file(freestanding, "fn test_freestanding() { _ = os.exec([@VEXE, '-prod', '-freestanding', 'probe.v']) }\n")!
-	os.write_file(ordinary, "fn test_ordinary() { _ = os.exec(['other', '-meta']) }\n")!
+	os.write_file(ordinary, "fn test_ordinary() { _ = os.exec(['other', '\$comptime(1)']) }\n")!
 	assert test_units_longest_first([ordinary, freestanding, meta], true) == [
 		meta,
 		freestanding,
 		ordinary,
 	]
-	assert test_file_weight('fn test_alias() { _ = os.exec([@VEXE, "--meta", "probe.v"]) }') ==
+	assert test_file_weight('@[comptime]\nfn helper() int { return 1 }\nfn test_attribute() { _ = os.exec([@VEXE, "probe.v"]) }') ==
 		test_unit_compiler_build_weight + 8
 
 	mut ts := TestSession{

@@ -1,0 +1,10 @@
+module main
+
+import helper as source
+
+const annotated_value = source.annotated(3)
+
+fn main() {
+	assert annotated_value == 14
+	println('meta imported attribute ok')
+}

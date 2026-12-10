@@ -2,6 +2,7 @@ module main
 
 import os
 import v.cmdexec
+import v.pref
 
 fn test_meta_launcher_preserves_arguments_and_builds_only_the_helper() ! {
 	root := os.join_path(os.vtmp_dir(), 'v_meta_launcher_${os.getpid()}')
@@ -19,7 +20,7 @@ fn test_meta_launcher_preserves_arguments_and_builds_only_the_helper() ! {
 	source := os.join_path(root, 'cmd', 'v')
 	os.mkdir_all(source)!
 	os.write_file(os.join_path(source, 'main.v'), 'import os\nfn main() {\n\t\$if vmeta ? { println("meta helper") }\n\tprintln(os.executable())\n\tprintln(os.args[1..].join("\\n"))\n\tprintln(os.getenv("VFLAGS"))\n\texit(7)\n}\n')!
-	args := ['-meta', 'run', 'input.v', 'argument with spaces', '--meta']
+	args := [pref.internal_meta_compiler_flag, 'run', 'input.v', 'argument with spaces', '--meta']
 	result := cmdexec.run_in_merged_with_env(launcher, args, root, {
 		'VTMP':                 tmp
 		'VFLAGS':               '-d meta_launcher_environment'

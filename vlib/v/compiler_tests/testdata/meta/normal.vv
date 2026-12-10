@@ -5,9 +5,21 @@ fn meta_ordinary(n int) int {
 	return n * n
 }
 
+fn runtime_ordinary(n int) int {
+	return n + 1
+}
+
+@[comptime]
+fn meta_runtime(n int) int {
+	return n * 2
+}
+
 const ordinary_value = meta_ordinary(7)
+const runtime_value = runtime_ordinary(8)
 
 fn main() {
 	assert ordinary_value == 49
+	assert runtime_value == 9
+	assert meta_runtime(5) == 10
 	println('normal compiler ok')
 }

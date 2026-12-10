@@ -1741,6 +1741,9 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 		typ:     flat.source_type_id(p.pending_decl_attr_kinds.map(it.str()).join(','))
 		payload: flat.node_payload(p.pending_decl_attrs.clone())
 	})
+	if 'comptime' in p.pending_decl_attrs {
+		p.a.has_meta_requests = true
+	}
 	if p.prefs.is_fmt && p.pending_decl_attr_sources.len > 0 {
 		p.a.formatter_sources[int(attr_id)] = p.pending_decl_attr_sources.join('\n')
 	}
@@ -8364,9 +8367,7 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 		return p.parse_formatter_comptime_call(dollar_pos)
 	}
 	if p.tok == .name && p.lit == 'comptime' {
-		if !p.prefs.is_meta {
-			p.record_diagnostic('`$comptime` requires `-meta`', dollar_pos)
-		}
+		p.a.has_meta_requests = true
 		p.next()
 		if p.tok != .lpar {
 			p.record_diagnostic('expected `(` after `$comptime`', p.tok_pos)

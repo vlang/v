@@ -945,6 +945,9 @@ pub mut:
 	// batch_renamed_types is set when the program is several test files: the types that an
 	// earlier one declares too have the names `FooVbatchN`, which the program must not show.
 	batch_renamed_types bool
+	// has_meta_requests records explicit execution syntax or comptime declarations
+	// during parsing, without another scan of programs that do not use them.
+	has_meta_requests bool
 
 	nodes           []Node
 	children        []NodeId

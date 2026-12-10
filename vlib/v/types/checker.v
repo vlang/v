@@ -1377,7 +1377,7 @@ pub mut:
 	// checked. Consumers such as markused can walk these resolved Symbol-like
 	// names instead of reconstructing import and receiver resolution from syntax.
 	direct_dependencies_by_fn map[int][]SymbolId // enclosing fn node id -> resolved function identities
-	meta_evaluation_depth     int                // diagnostic checking of computations erased by -meta
+	meta_evaluation_depth     int                // diagnostic checking of computations erased by compile-time evaluation
 	// The dependency record_direct_dependency last added or found: the calls
 	// of a body repeat the same callee, which the list then already holds.
 	last_dependency_fn int = -1

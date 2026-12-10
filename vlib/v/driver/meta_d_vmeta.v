@@ -7,10 +7,11 @@ import v.pref
 import v.types
 
 struct MetaRequest {
-	id          flat.NodeId
-	expression  flat.NodeId
-	module_name string
-	file_name   string
+	id            flat.NodeId
+	expression    flat.NodeId
+	module_name   string
+	file_name     string
+	implicit_enum bool
 }
 
 // prepare_meta_expressions evaluates before declaration collection so the resulting
@@ -29,7 +30,7 @@ fn prepare_deferred_meta_expressions(mut a flat.FlatAst, prefs &pref.Preferences
 
 fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 	tc &types.TypeChecker) []types.TypeError {
-	if !meta_has_possible_requests(&a) {
+	if !a.has_meta_requests {
 		return []
 	}
 	mut runner := eval.new(prefs)
@@ -70,6 +71,13 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 	if requests.len == 0 {
 		return errors
 	}
+	if prefs.check_overflow {
+		for request in requests {
+			errors << meta_expression_error(a.nodes[int(request.id)], request,
+				'compile-time evaluation does not support `-check-overflow`')
+		}
+		return errors
+	}
 	runtime_bindings := meta_request_runtime_bindings(&a, requests, tc)
 	for request in requests {
 		original := a.nodes[int(request.id)]
@@ -81,6 +89,12 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 		}
 		value := runner.evaluate_comptime(request.expression, request.module_name,
 			request.file_name, prefs.meta_limit) or {
+			// Existing enum expressions may mix C symbols with known attributed calls.
+			// Keep that symbolic lowering, but never hide an explicit execution error
+			// or a failed assertion, panic, or exhausted evaluation budget.
+			if request.implicit_enum && meta_enum_depends_on_c(err.msg()) {
+				continue
+			}
 			errors << meta_expression_error(original, request, err.msg())
 			continue
 		}
@@ -139,13 +153,39 @@ fn meta_annotate_request_types(mut a flat.FlatAst, root flat.NodeId, tc &types.T
 	}
 }
 
-fn meta_has_possible_requests(a &flat.FlatAst) bool {
-	for node in a.nodes {
-		if node.kind == .paren && node.value == '__v3_comptime' {
+fn meta_enum_depends_on_c(message string) bool {
+	mut reason := message.all_before('\ncompile-time call stack:')
+	for _ in 0 .. 64 {
+		if reason.starts_with('v.eval: unknown variable `C` in `')
+			|| reason.starts_with('v.eval: unsupported native constant `C.')
+			|| reason == 'preceding enum member depends on C' {
 			return true
 		}
-		if node.kind == .directive && node.value.starts_with('@attributes:')
-			&& 'comptime' in node.generic_params() {
+		if reason.starts_with('v.eval: C-backed enum field `') && reason.ends_with(')') {
+			separator := '` is not supported ('
+			start := reason.index(separator) or { return false }
+			reason = reason[start + separator.len..reason.len - 1]
+		} else if reason.starts_with('vmeta: constant `') {
+			separator := '`: '
+			start := reason.index(separator) or { return false }
+			reason = reason[start + separator.len..]
+		} else {
+			return false
+		}
+	}
+	return false
+}
+
+fn meta_has_explicit_request(a &flat.FlatAst, id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= a.nodes.len {
+		return false
+	}
+	node := a.node(id)
+	if node.kind == .paren && node.value == '__v3_comptime' {
+		return true
+	}
+	for i in 0 .. node.children_count {
+		if meta_has_explicit_request(a, a.child(node, i)) {
 			return true
 		}
 	}
@@ -207,10 +247,12 @@ fn collect_meta_requests(a &flat.FlatAst, id flat.NodeId, module_name string, fi
 				// Evaluate the complete initializer, so if/match branches and boolean
 				// short circuiting select which calls are actually executed.
 				requests << MetaRequest{
-					id:          initializer
-					expression:  initializer
-					module_name: module_name
-					file_name:   file_name
+					id:            initializer
+					expression:    initializer
+					module_name:   module_name
+					file_name:     file_name
+					implicit_enum: node.kind == .enum_field
+						&& !meta_has_explicit_request(a, initializer)
 				}
 			} else {
 				collect_meta_requests(a, initializer, module_name, file_name, tc, mut runner,

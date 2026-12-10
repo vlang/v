@@ -7,7 +7,7 @@ import v.types
 
 fn test_meta_selects_the_whole_constant_expression() {
 	$if vmeta ? {
-		prefs := &pref.Preferences{ is_meta: true }
+		prefs := &pref.Preferences{}
 		mut p := parser.Parser.new(prefs)
 		mut a := p.parse_text('meta_pipeline.v', '
 @[comptime]
@@ -45,7 +45,7 @@ const selected_explicit = if false { \$comptime(fail_int()) } else { 43 }
 
 fn test_meta_const_closure_calls_keep_their_runtime_arguments() {
 	$if vmeta ? {
-		prefs := &pref.Preferences{ is_meta: true }
+		prefs := &pref.Preferences{}
 		mut p := parser.Parser.new(prefs)
 		mut a := p.parse_text('meta_pipeline.v', '
 @[comptime]
@@ -61,7 +61,7 @@ const callback = fn (value int) int { return increment(value) }
 
 fn test_meta_ignores_requests_detached_from_the_file_tree() {
 	$if vmeta ? {
-		prefs := &pref.Preferences{ is_meta: true }
+		prefs := &pref.Preferences{}
 		mut p := parser.Parser.new(prefs)
 		mut a := p.parse_text('meta_pipeline.v', 'const unreachable = \$comptime(panic("detached"))')
 		assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -77,7 +77,7 @@ fn test_meta_ignores_requests_detached_from_the_file_tree() {
 
 fn test_meta_nested_markers_leave_only_the_materialized_value_attached() {
 	$if vmeta ? {
-		prefs := &pref.Preferences{ is_meta: true }
+		prefs := &pref.Preferences{}
 		mut p := parser.Parser.new(prefs)
 		mut a := p.parse_text('meta_pipeline.v', 'const answer = \$comptime(2 * \$comptime(3 * 4))')
 		assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -101,7 +101,7 @@ fn test_meta_nested_markers_leave_only_the_materialized_value_attached() {
 
 fn test_meta_finish_erases_only_diagnostic_source_calls() {
 	$if vmeta ? {
-		prefs := &pref.Preferences{ is_meta: true }
+		prefs := &pref.Preferences{}
 		mut p := parser.Parser.new(prefs)
 		mut a := p.parse_text('meta_pipeline.v', '
 fn double(value int) int { return value * 2 }
@@ -120,7 +120,7 @@ fn main() { assert double(2) == 4 }
 
 fn test_meta_finish_preserves_source_nodes_shared_with_runtime_code() {
 	$if vmeta ? {
-		prefs := &pref.Preferences{ is_meta: true }
+		prefs := &pref.Preferences{}
 		mut p := parser.Parser.new(prefs)
 		mut a := p.parse_text('meta_pipeline.v', '
 fn double(value int) int { return value * 2 }
@@ -164,7 +164,7 @@ fn main() { assert \$comptime(double(21)) == 42 }
 
 fn test_meta_runtime_binding_context_follows_lexical_scope() {
 	$if vmeta ? {
-		prefs := &pref.Preferences{ is_meta: true }
+		prefs := &pref.Preferences{}
 		mut p := parser.Parser.new(prefs)
 		a := p.parse_text('meta_pipeline.v', '
 const value = 100
@@ -228,7 +228,7 @@ fn method_names() {
 
 fn test_meta_prepass_defers_type_conditional_branches() {
 	$if vmeta ? {
-		prefs := &pref.Preferences{ is_meta: true }
+		prefs := &pref.Preferences{}
 		mut p := parser.Parser.new(prefs)
 		mut a := p.parse_text('meta_pipeline.v', '
 fn selected[T]() int {
@@ -245,7 +245,7 @@ fn selected[T]() int {
 
 fn test_meta_deferred_pass_selects_only_the_concrete_type_branch() {
 	$if vmeta ? {
-		prefs := &pref.Preferences{ is_meta: true }
+		prefs := &pref.Preferences{}
 		mut p := parser.Parser.new(prefs)
 		mut a := p.parse_text('meta_pipeline.v', '
 fn selected() int {
@@ -270,7 +270,7 @@ fn selected() int {
 
 fn test_meta_runtime_bindings_include_array_predicates_and_select_receives() {
 	$if vmeta ? {
-		prefs := &pref.Preferences{ is_meta: true }
+		prefs := &pref.Preferences{}
 		mut p := parser.Parser.new(prefs)
 		a := p.parse_text('meta_pipeline.v', '
 const it = 100
@@ -340,7 +340,7 @@ fn receive_binding(ch chan string) {
 
 fn test_meta_deferred_branches_reuse_checked_parameter_local_and_smartcast_types() {
 	$if vmeta ? {
-		prefs := &pref.Preferences{ is_meta: true }
+		prefs := &pref.Preferences{}
 		mut p := parser.Parser.new(prefs)
 		mut a := p.parse_text('meta_pipeline.v', '
 fn fail() int { panic("unselected compile-time branch") }
@@ -388,7 +388,7 @@ fn smartcast_type(value MetaValue) int {
 
 fn test_meta_deferred_branch_without_a_checked_choice_fails_closed() {
 	$if vmeta ? {
-		prefs := &pref.Preferences{ is_meta: true }
+		prefs := &pref.Preferences{}
 		mut p := parser.Parser.new(prefs)
 		mut a := p.parse_text('meta_pipeline.v', '
 fn unchecked(value int) int {
@@ -408,7 +408,7 @@ fn unchecked(value int) int {
 
 fn test_meta_evaluates_markers_in_functions_with_one_letter_concrete_types() {
 	$if vmeta ? {
-		prefs := &pref.Preferences{ is_meta: true }
+		prefs := &pref.Preferences{}
 		mut p := parser.Parser.new(prefs)
 		mut a := p.parse_text('meta_pipeline.v', '
 struct A { value int }
@@ -424,5 +424,80 @@ fn read_a(value A) int { return value.value + \$comptime(2 + 3) }
 		errors := prepare_deferred_meta_expressions(mut a, prefs, &tc)
 		assert errors.len == 0, errors.str()
 		assert a.nodes.filter(it.value == '__v3_comptime_value').len == 2
+	}
+}
+
+fn test_meta_symbolic_enum_fallback_requires_implicit_execution() {
+	$if vmeta ? {
+		for explicit in [false, true] {
+			prefs := &pref.Preferences{}
+			mut p := parser.Parser.new(prefs)
+			call := if explicit { '$comptime(offset(41))' } else { 'offset(41)' }
+			mut a := p.parse_text('meta_symbolic_enum.v', '
+@[comptime]
+fn offset(value int) int { return value + 1 }
+enum Symbolic {
+	value = C.meta_symbol + ${call}
+}
+')
+			assert p.diagnostics.len == 0, p.diagnostics.str()
+			errors := prepare_meta_expressions(mut a, prefs)
+			if explicit {
+				assert errors.len == 1, errors.str()
+				assert errors[0].msg.contains('compile-time evaluation failed')
+			} else {
+				assert errors.len == 0, errors.str()
+			}
+			assert a.nodes.filter(it.value == '__v3_comptime_value').len == 0
+		}
+	}
+}
+
+fn test_meta_implicit_enum_keeps_non_c_evaluation_failures() {
+	$if vmeta ? {
+		for body, expected in {
+			'panic("meta enum panic")':                                        'meta enum panic'
+			'panic("panic mentions v.eval: unknown variable `C` in `probe`")': 'panic mentions'
+			'assert false; return 1':                                          'assertion failed'
+			'mut total := 0; for i in 0 .. 20 { total += i }; return total':   'exceeded 10 steps'
+		} {
+			prefs := &pref.Preferences{ meta_limit: 10 }
+			mut p := parser.Parser.new(prefs)
+			mut a := p.parse_text('meta_enum_failure.v', '
+@[comptime]
+fn value() int { ${body} }
+enum Failed {
+	value = value()
+}
+')
+			assert p.diagnostics.len == 0, p.diagnostics.str()
+			errors := prepare_meta_expressions(mut a, prefs)
+			assert errors.len == 1, errors.str()
+			assert errors[0].msg.contains(expected), errors.str()
+			assert a.nodes.filter(it.value == '__v3_comptime_value').len == 0
+		}
+	}
+}
+
+fn test_meta_overflow_option_rejects_evaluation_but_allows_runtime_attributes() {
+	$if vmeta ? {
+		for initializer in ['', 'const answer = value(41)'] {
+			prefs := &pref.Preferences{ check_overflow: true }
+			mut p := parser.Parser.new(prefs)
+			mut a := p.parse_text('meta_overflow.v', '
+@[comptime]
+fn value(n int) int { return n + 1 }
+${initializer}
+fn main() { assert value(41) == 42 }
+')
+			assert p.diagnostics.len == 0, p.diagnostics.str()
+			errors := prepare_meta_expressions(mut a, prefs)
+			if initializer == '' {
+				assert errors.len == 0, errors.str()
+			} else {
+				assert errors.len == 1, errors.str()
+				assert errors[0].msg.contains('compile-time evaluation does not support `-check-overflow`')
+			}
+		}
 	}
 }

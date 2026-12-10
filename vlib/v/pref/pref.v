@@ -6,6 +6,9 @@ import time
 import v.cmdexec
 import v.vmod
 
+// internal_meta_compiler_flag requests the evaluator after parsed code needs it.
+pub const internal_meta_compiler_flag = '-v3-internal-meta'
+
 const macos_v3_caller_vexe_env = 'V_MACOS_V3_CALLER_VEXE'
 const macos_v3_caller_vexe_present_env = 'V_MACOS_V3_CALLER_VEXE_PRESENT'
 const macos_v3_caller_vchild_env = 'V_MACOS_V3_CALLER_VCHILD'
@@ -59,7 +62,7 @@ pub mut:
 	is_debug              bool
 	is_test               bool // at least one compatible user test file is being compiled
 	is_fmt                bool // preserve source-only syntax needed by the V formatter
-	is_meta               bool // execute explicit compile-time V code in the optional vmeta compiler
+	check_overflow        bool // check integer overflow; compile-time execution does not support it yet
 	meta_limit            u64 = 1_000_000 // maximum interpreter steps per compile-time expression
 	migrate_json2         bool // rewrite supported legacy json calls while formatting
 	is_livemain           bool

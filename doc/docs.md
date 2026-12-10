@@ -8896,12 +8896,11 @@ fn inlined_function() {
 fn function() {
 }
 
-// Calls to this function in enum expressions can be evaluated at compile time,
-// when all call arguments are compile-time constants. Integer parameters, casts, and
+// Calls to this function in const and enum initializers run at compile time,
+// when all inputs are available during compilation. Integer parameters, casts, and
 // return values use their declared integer widths. Unsigned u64 shifts and division retain
-// their high bits. With -meta, calls in const initializers also run at compile time,
-// including ordinary control flow and composite results. Without -meta, const
-// initializers remain runtime calls.
+// their high bits. Ordinary control flow and composite results are supported.
+// Calls outside these initializers still run at runtime unless wrapped in $comptime(...).
 @[comptime]
 fn make_mask(value u32, shift u32) u32 {
 	return value << shift
@@ -9141,10 +9140,10 @@ println('This program, was compiled at ${time.unix(@BUILD_TIMESTAMP.i64()).forma
 
 `$` is used as a prefix for compile time (also referred to as 'comptime') operations.
 
-The experimental `-meta` flag also enables `$comptime(expression)`, which executes ordinary V
-functions during compilation and embeds their results. The interpreter lives in a separate `vmeta`
-binary, built on demand. See [Compile-time execution](meta.md) for examples, supported values,
-evaluation limits, and the distinction from the reflection operations below.
+`$comptime(expression)` executes ordinary V functions during compilation and embeds their results.
+It works in ordinary builds without an extra compiler flag. The interpreter lives in a separate
+`vmeta` binary, built and invoked on demand. See [Compile-time execution](meta.md) for examples,
+supported values, evaluation limits, and the distinction from the reflection operations below.
 
 Having built-in JSON support is nice, but V also allows you to create efficient
 serializers for any data format. V has compile time `if` and `for` constructs:
@@ -9283,10 +9282,13 @@ Symbolic arithmetic preserves integer storage widths and V operator grouping, in
 right shifts and zero results for negative or out-of-range shift counts. Powers and `@[comptime]`
 function calls in enum initializers must be evaluable by V at compile time; they cannot depend on
 C constants. Known calls are evaluated even when used beside a C constant in symbolic arithmetic.
-These enum helpers support straight-line integer declarations, plain assignments, and one final
-single-value return. Bodies containing control flow, other statements, or unevaluable locals are
-rejected instead of partially evaluated. Imported helpers resolve their constants and types in their
-declaration file and module; their arguments are evaluated in the calling enum's context.
+Pure V initializers support ordinary control flow in these helpers. An implicit attributed
+initializer that still depends on C-derived values retains symbolic enum lowering. Helpers on
+that path support straight-line integer declarations, plain assignments, and one final single-value
+return; other statements or unevaluable locals are rejected instead of partially evaluated.
+An explicit `$comptime(...)` expression always requires a value V can evaluate and cannot read C
+constants. Imported helpers resolve their constants and types in their declaration file and module;
+their arguments are evaluated in the calling enum's context.
 Integer-to-enum cast warnings require every member's
 numeric value to be known to V; they are omitted for enums containing C-derived members.
 

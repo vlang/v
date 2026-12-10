@@ -130,6 +130,12 @@ fn main() {
 		eprintln('unknown option `-usecache`; caching is enabled by default, use `-nocache` to disable it')
 		exit(1)
 	}
+	for removed_flag in ['-meta', '--meta'] {
+		if compiler_option_requested(option_args, removed_flag) {
+			eprintln('unknown option `${removed_flag}`; compile-time execution no longer requires a flag')
+			exit(1)
+		}
+	}
 	// Refuse the TinyCC and -prod combination before dispatch.
 	if command !in external_commands
 		&& command !in ['version', '-version', '--version', 'help', '-h', '--help', 'new', 'init',

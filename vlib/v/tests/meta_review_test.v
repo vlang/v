@@ -2,7 +2,7 @@ import os
 import v.cmdexec
 import v.tempname
 
-// `v -meta` delegates to a helper compiler that the launcher builds on first use. Build the
+// Compile-time execution uses a helper compiler that the launcher builds on first use. Build the
 // same helper once, unoptimized and with its own time limit, and call it directly, so that
 // no test spends its own time limit building cmd/v.
 // The launcher itself is covered by cmd/v/tests/meta_compiler_test.v.
@@ -54,7 +54,7 @@ fn new_meta_review_fixture(name string) !MetaReviewFixture {
 
 fn meta_review_build(fixture MetaReviewFixture, c_only bool) os.Result {
 	output := if c_only { fixture.output + '.c' } else { fixture.output }
-	mut args := ['-meta', '-nocache', '-b', 'c']
+	mut args := ['-nocache', '-b', 'c']
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 			args << '-glibc'
