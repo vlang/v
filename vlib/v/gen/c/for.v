@@ -839,13 +839,11 @@ fn (g &FlatGen) c_loop_local_name(name string) string {
 		if g.has_import_alias(prefix) {
 			return g.local_decl_cname(suffix)
 		}
+		// `prefix` has no `.`, so it is a module's short name exactly when the
+		// module is `prefix` or ends with `.prefix`; compare without slicing.
 		for _, mod_name in g.modules {
-			short_mod := if mod_name.contains('.') {
-				mod_name.all_after_last('.')
-			} else {
-				mod_name
-			}
-			if prefix == short_mod {
+			if mod_name == prefix || (mod_name.len > prefix.len && mod_name.ends_with(prefix)
+				&& mod_name[mod_name.len - prefix.len - 1] == `.`) {
 				return g.local_decl_cname(suffix)
 			}
 		}
