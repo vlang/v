@@ -6691,28 +6691,66 @@ fn (mut t Transformer) merge_worker_signatures(w &Transformer) {
 	tc_signature_names << w.fn_ret_types_log
 	tc_signature_names << w.tc.transform_signature_names_log
 	for name in tc_signature_names {
-		owned_name := name.clone()
+		// Most names are already published with the same values: the master
+		// registered the signatures of a batch before forking it, and the logs
+		// repeat names. A write that would store the value already there is skipped.
+		mut owned_name := ''
 		if ret := w.tc.fn_ret_types[name] {
 			if name !in master_tc.fn_ret_types {
+				owned_name = name.clone()
 				master_tc.register_generated_fn_return_type(owned_name, types.clone_owned_type(ret))
 				t.static_method_added_names << owned_name
 			}
 		}
 		if params := w.tc.fn_param_types[name] {
 			if name !in master_tc.fn_param_types {
+				if owned_name.len == 0 {
+					owned_name = name.clone()
+				}
 				master_tc.register_generated_fn_param_types(owned_name, types.clone_owned_types(params))
 				t.alias_receiver_added_names << owned_name
 			}
 		}
-		master_tc.fn_variadic[owned_name] = w.tc.fn_variadic[name]
-		if w.tc.specialized_generic_fns[name] {
+		variadic := w.tc.fn_variadic[name]
+		mut same_variadic := false
+		if master_variadic := master_tc.fn_variadic[name] {
+			same_variadic = master_variadic == variadic
+		}
+		if !same_variadic {
+			if owned_name.len == 0 {
+				owned_name = name.clone()
+			}
+			master_tc.fn_variadic[owned_name] = variadic
+		}
+		if w.tc.specialized_generic_fns[name] && !master_tc.specialized_generic_fns[name] {
+			if owned_name.len == 0 {
+				owned_name = name.clone()
+			}
 			master_tc.specialized_generic_fns[owned_name] = true
 		}
 		if module_name := w.tc.fn_type_modules[name] {
-			master_tc.fn_type_modules[owned_name] = module_name.clone()
+			mut same_module := false
+			if master_module := master_tc.fn_type_modules[name] {
+				same_module = master_module == module_name
+			}
+			if !same_module {
+				if owned_name.len == 0 {
+					owned_name = name.clone()
+				}
+				master_tc.fn_type_modules[owned_name] = module_name.clone()
+			}
 		}
 		if file := w.tc.fn_type_files[name] {
-			master_tc.fn_type_files[owned_name] = file.clone()
+			mut same_file := false
+			if master_file := master_tc.fn_type_files[name] {
+				same_file = master_file == file
+			}
+			if !same_file {
+				if owned_name.len == 0 {
+					owned_name = name.clone()
+				}
+				master_tc.fn_type_files[owned_name] = file.clone()
+			}
 		}
 		if ownership_name := w.tc.fn_ownership_names[name] {
 			master_tc.fn_ownership_names[owned_name] = ownership_name.clone()
