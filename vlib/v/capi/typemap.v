@@ -61,6 +61,11 @@ fn scalar_v_type(t string) string {
 	if t == 'rune' {
 		return 'rune'
 	}
+	if t == 'int' {
+		// The C ABI advertises int64_t (scalar_c_type), so the exported V
+		// wrapper takes i64 and converts to V's int when it calls the API.
+		return 'i64'
+	}
 	return t
 }
 

@@ -215,7 +215,7 @@ fn test_qualified_wrappers_for_combined_build() {
 	mut warnings := []string{}
 	code, infos := generate_wrappers(m, mut warnings)
 	assert code.starts_with('module main')
-	assert code.contains('mock.add(p0, p1)')
+	assert code.contains('mock.add(int(p0), int(p1))')
 	assert code.contains('&mock.Client(self)')
 	assert infos[0].c_name == 'lib_mock_add'
 }
@@ -245,9 +245,9 @@ fn test_generate_wrappers() {
 	code, infos := generate_wrappers(m, mut warnings)
 	assert warnings.len == 0, warnings.join('\n')
 	assert code.contains("@[export: 'mockpkg_add']")
-	assert code.contains('fn capi_export_0(p0 int, p1 int) int {')
+	assert code.contains('fn capi_export_0(p0 i64, p1 i64) i64 {')
 	assert code.contains("@[export: 'mockpkg_Client_read']")
-	assert code.contains('fn capi_export_1(self voidptr, p1 &u8, p1_len int, out &int) int {')
+	assert code.contains('fn capi_export_1(self voidptr, p1 &u8, p1_len int, out &i64) int {')
 	assert code.contains("@[export: 'mockpkg_get_version']")
 	assert infos.len == 3
 	assert infos[0].signature == 'int64_t mockpkg_add(int64_t p0, int64_t p1)'

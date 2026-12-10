@@ -237,6 +237,9 @@ fn wrapper_for_func(m ApiModel, idx int, f ApiFunc, mut b strings.Builder, mut w
 				setup << '\t${name}_v := unsafe { &${type_qname(m, stype, f.qualifier)}(${name}) }'
 				call_args << '${name}_v'
 			}
+		} else if p.type_name == 'int' {
+			// The exported trampoline takes the fixed-width i64 of the C ABI.
+			call_args << 'int(${name})'
 		} else {
 			call_args << name
 		}
@@ -340,6 +343,10 @@ fn out_value(t string, m ApiModel, expr string) string {
 	if t.starts_with('&') && m.is_struct(unqualified(strip_ref(t))) {
 		return 'voidptr(${expr})'
 	}
+	if t == 'int' {
+		// The trampoline returns the C ABI's int64_t.
+		return 'i64(${expr})'
+	}
 	return expr
 }
 
@@ -400,6 +407,8 @@ fn wrapper_for_const(m ApiModel, idx int, c ApiConst, mut b strings.Builder, mut
 		b.writeln('\treturn ${value}')
 	} else if t == 'u64' {
 		b.writeln('\treturn u64(${value})')
+	} else if t == 'int' {
+		b.writeln('\treturn i64(${value})')
 	} else {
 		b.writeln('\treturn ${value}')
 	}
