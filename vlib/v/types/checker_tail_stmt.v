@@ -24510,6 +24510,7 @@ fn receiver_method_name_candidates(t Type, method string, module_name string) []
 }
 
 struct InfixOperatorSignature {
+	name        string
 	return_type Type
 	param_type  Type
 	param_count int
@@ -24557,6 +24558,7 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 	if underlying is Struct && flat.source_type_query(underlying.source_type_id()).has(.c_prefix) {
 		info := tc.c_struct_infix_operator_call_info(op, lhs) or { return none }
 		return InfixOperatorSignature{
+			name:        info.name
 			return_type: tc.intern_type_reference(info.return_type)
 			param_type:  if info.params.len > 1 { info.params[1] } else { Type(void_) }
 			param_count: info.params.len
@@ -24590,6 +24592,7 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 				if info.params.len > 0 && (tc.receiver_compatible(lhs, info.params[0])
 					|| tc.receiver_compatible(receiver_type, info.params[0])) {
 					return InfixOperatorSignature{
+						name:        info.name
 						return_type: tc.intern_type_reference(info.return_type)
 						param_type:  if info.params.len > 1 { info.params[1] } else { Type(void_) }
 						param_count: info.params.len
@@ -24603,6 +24606,7 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 				if params.len > 0 && (tc.receiver_compatible(lhs, params[0])
 					|| tc.receiver_compatible(receiver_type, params[0])) {
 					return InfixOperatorSignature{
+						name:        method_name
 						return_type: ret
 						param_type:  if params.len > 1 { params[1] } else { builtin_void_type }
 						param_count: params.len
@@ -24621,6 +24625,7 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 			if info.params.len > 0 && (tc.receiver_compatible(lhs, info.params[0])
 				|| tc.receiver_compatible(receiver_type, info.params[0])) {
 				return InfixOperatorSignature{
+					name:        info.name
 					return_type: tc.intern_type_reference(info.return_type)
 					param_type:  if info.params.len > 1 { info.params[1] } else { Type(void_) }
 					param_count: info.params.len

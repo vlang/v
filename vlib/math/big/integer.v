@@ -565,7 +565,7 @@ pub fn (base Integer) pow(exponent u32) Integer {
 		return base.clone()
 	}
 	mut n := exponent
-	mut x := base
+	mut x := base.clone()
 	mut y := one_int
 	for n > 1 {
 		if n & 1 == 1 {

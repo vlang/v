@@ -55,6 +55,32 @@ fn add_and_subtract_opposite_orders() bool {
 		&& f.digits[1] == 1
 }
 
+fn powers_preserve_the_base() bool {
+	base := integer_from_i64(3)
+	for exponent in 0 .. 14 {
+		value := base.pow(u32(exponent))
+		mut expected := u64(1)
+		for _ in 0 .. exponent {
+			expected *= 3
+		}
+		if value.signum != 1 || value.digits.len != 1 || value.digits[0] != expected
+			|| base.signum != 1 || base.digits.len != 1 || base.digits[0] != 3 {
+			return false
+		}
+	}
+	return true
+}
+
+fn test_integer_powers_release_owned_digits_and_preserve_the_base() {
+	C.big_heap_start()
+	valid := powers_preserve_the_base()
+	remaining := C.big_heap_live_count()
+	bytes := C.big_heap_live_bytes()
+	C.big_heap_stop()
+	assert valid
+	assert remaining == 0, 'powers retained ${remaining} allocations (${bytes} bytes)'
+}
+
 fn test_integer_addition_releases_owned_digits() {
 	C.big_heap_start()
 	valid := add_without_printing()

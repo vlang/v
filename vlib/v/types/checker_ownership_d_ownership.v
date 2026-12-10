@@ -8180,6 +8180,8 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 				}
 				tc.ownership_release_borrower(lhs_name)
 				tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
+			} else {
+				tc.ownership_after_struct_compound_assign(lhs_id, lhs_name, lhs_type, op, assign_id)
 			}
 		}
 		return
@@ -8234,6 +8236,27 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 	tc.ownership_assign_to_name(lhs_name, rhs_id, assignment_type, assign_id)
 	tc.ownership_prepare_string_compound_binding(lhs_id, rhs_id, assignment_type, assign_id)
 	tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
+}
+
+fn (mut tc TypeChecker) ownership_after_struct_compound_assign(lhs_id flat.NodeId, lhs_name string, lhs_type Type, op flat.Op, assign_id flat.NodeId) {
+	if !tc.autofree_mode || tc.a.node(lhs_id).kind != .ident
+		|| !tc.ownership_type_requires_destruction(lhs_type) {
+		return
+	}
+	infix_op := compound_assignment_infix_op(op) or { return }
+	signature := tc.infix_operator_signature(infix_op, lhs_type) or { return }
+	if !tc.ownership_fn_returns_fresh_owned(signature.name) {
+		return
+	}
+	if !tc.ownership_storage_participates(lhs_name) {
+		// The old bits may still belong to another binding. A conditional replacement
+		// cannot acquire an unconditional scope-exit drop for that borrowed value.
+		tc.ownership_state().skip_drop_before_assign[int(assign_id)] = true
+		return
+	}
+	tc.ownership_release_borrower(lhs_name)
+	tc.ownership_clear_descendant_state(lhs_name)
+	tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 }
 
 fn (tc &TypeChecker) ownership_assignment_type(lhs_type Type, rhs_type Type) Type {
@@ -12714,6 +12737,20 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 	clone_receiver := tc.ownership_clone_receiver_id(call_id)
 	return tc.valid_node_id(clone_receiver)
 		&& tc.ownership_type_requires_destruction(tc.resolve_type(call_id))
+}
+
+// ownership_fn_returns_fresh_owned reports owned returns that do not reuse argument storage.
+// Compound assignments can destroy their old operands only after such a result is evaluated.
+pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(fn_name string) bool {
+	if tc.ownership == unsafe { nil } || fn_name == '' {
+		return false
+	}
+	name := tc.fn_ownership_names[fn_name] or { fn_name }
+	st := tc.ownership
+	return (name in st.ownership_fns || st.ownership_fn_return_descs[name].len > 0)
+		&& st.ownership_fn_returns_param[name].len == 0
+		&& st.ownership_fn_return_params[name].len == 0
+		&& st.ownership_fn_return_param_descs[name].len == 0
 }
 
 // A conditional string can be dropped when every value arm produces an allocation
