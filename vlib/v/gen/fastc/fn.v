@@ -990,6 +990,9 @@ fn (mut g Parser) parse_function(enabled bool) ! {
 	}
 	g.expect(.lpar)!
 	params << g.parse_parameters(function_key, params.len)!
+	if fastc_signature_has_contract(g.s, g.tok) {
+		return g.unsupported('function contracts; use the C backend')
+	}
 	mut return_type := flat.source_type_void
 	mut return_types := []u32{}
 	mut return_types_are_functions := []bool{}
@@ -1012,6 +1015,9 @@ fn (mut g Parser) parse_function(enabled bool) ! {
 		} else {
 			return_type = g.parse_type()!
 		}
+	}
+	if fastc_signature_has_contract(g.s, g.tok) {
+		return g.unsupported('function contracts; use the C backend')
 	}
 	return_type_is_function := g.pending_fn_pointer
 	is_program_main := !is_static_method && receiver_type == 0 && g.module_name in ['', 'main']

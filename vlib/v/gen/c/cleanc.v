@@ -1218,6 +1218,7 @@ mut:
 	cur_fn_ret_is_optional          bool
 	cur_fn_ret_base                 types.Type = cgen_void_type
 	defer_return_tmp_var            string
+	in_contract_return_cleanup      bool // emit postconditions only on ordinary returns
 	active_locks                    []ActiveLock
 	unsafe_depth                    int
 	loop_depth                      int
@@ -5316,7 +5317,7 @@ fn (mut g FlatGen) gen_vinit() {
 		g.writeln('\t{ extern void _v_reflection_data_${i}(void); _v_reflection_data_${i}(); }')
 	}
 	if needs_closure_init {
-		g.writeln('\t${g.cname('closure.closure_init')}();')
+		g.writeln('\t${g.closure_runtime_fn_c_name('closure_init')}();')
 	}
 	g.writeln('}')
 	g.writeln('')
@@ -7121,7 +7122,10 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 					'dragonfly', 'ios']
 					&& normalized_c_include_arg_path(include_arg) == root + '/vlib/os/fd_poll.h')
 		}
-		'os/mmap_nix.c.v' {
+		// The arm64 backend maps its code generation tables like `os` maps files. As an
+		// SDK header, it would compile a compiler with that backend against the system
+		// libc headers, and so in one C unit instead of in parallel ones.
+		'os/mmap_nix.c.v', 'v/gen/arm64/gen_tables_nix.c.v' {
 			return g.target.pointer_bits == 64 && g.target.os in ['macos', 'linux', 'android',
 				'termux', 'freebsd', 'openbsd', 'dragonfly']
 				&& include_arg == '<sys/mman.h>'
@@ -11802,7 +11806,7 @@ fn (g &FlatGen) ordered_startup_modules(module_to_init map[string]string) []stri
 	// No module imports the closure runtime, but any const initializer may create a
 	// closure (a method value or a capturing fn literal), which needs the runtime's
 	// own consts (`closure_size`, ...) to be set already.
-	g.visit_startup_module('closure', startup_modules, mut visiting, mut visited, mut result)
+	g.visit_startup_module(g.tc.closure_runtime_name('closure'), startup_modules, mut visiting, mut visited, mut result)
 	for mod, _ in g.module_imports {
 		if mod !in imported_modules {
 			g.visit_startup_module(mod, startup_modules, mut visiting, mut visited, mut result)
@@ -15810,6 +15814,20 @@ fn (mut g FlatGen) sizeof_selector_target(base string, fields []string) string {
 	mut expr := c_name(base)
 	mut cur := g.sizeof_selector_base_type(base)
 	for field in fields {
+		// Global sizeof operands bypass normal selector generation. Resolve promoted
+		// fields to their embedded storage before spelling the final member access.
+		if typ := cur {
+			if path := g.embedded_field_path_for_promoted_selector(cgen_unalias_unwrap_all_pointers(typ),
+				field) {
+				mut owner := typ
+				for embedded in path {
+					op := if unalias_type(owner) is types.Pointer { '->' } else { '.' }
+					expr += '${op}${g.cname(embedded.name)}'
+					owner = embedded.typ
+				}
+				cur = owner
+			}
+		}
 		mut arrow := false
 		mut field_name := c_field_name(field)
 		if typ := cur {
@@ -26713,7 +26731,7 @@ fn (g &FlatGen) c_namespace_global_c_name(raw_name string) string {
 		return raw_name
 	}
 	if module_name := g.global_modules[raw_name] {
-		if module_name != 'closure' {
+		if module_name != g.tc.closure_runtime_name('closure') {
 			return raw_name
 		}
 		qualified := qualify_name_in_module(module_name, raw_name)
@@ -26837,6 +26855,7 @@ fn (mut g FlatGen) emit_global_inits() {
 	// is set up only for a program that enters the runtime; without it the map runtime
 	// its fields default to may not be emitted at all.
 	skip_closure_runtime_globals := !g.needs_closure_runtime_state()
+	closure_module := g.tc.closure_runtime_name('closure')
 	for qname in g.global_init_order {
 		g.in_global_array_pointer_init = false
 		if qname in g.c_extern_global_names {
@@ -26850,7 +26869,7 @@ fn (mut g FlatGen) emit_global_inits() {
 		if qname in g.global_cinit_names {
 			continue
 		}
-		if skip_closure_runtime_globals && g.global_modules[qname] == 'closure'
+		if skip_closure_runtime_globals && g.global_modules[qname] == closure_module
 			&& is_builtin_closure_runtime_file(g.global_files[qname]) {
 			continue
 		}

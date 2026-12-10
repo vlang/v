@@ -3765,7 +3765,7 @@ fn input_owns_builtin_bundle_module(input_file string, vroot string) bool {
 const compiler_pool_modules = ['v.astjson', 'v.astquery', 'v.diagserver', 'v.driver', 'v.errors',
 	'v.eval', 'v.fastcdriver', 'v.flat', 'v.fuzz', 'v.gen.amd64', 'v.gen.arm64', 'v.gen.c',
 	'v.gen.fastc', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.meta', 'v.mir', 'v.modulecache',
-	'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types', 'v.util', 'v.workers']
+	'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types', 'v.util', 'v.verify', 'v.workers']
 
 // inputs_use_compiler_pool reports whether one of the files `inputs` of the V source tree is a
 // part of one of the compiler_pool_modules, or imports one. Without this the build finds only
@@ -4089,10 +4089,11 @@ fn v3_include_directive_argument(line string) ?string {
 
 // Only generated C is inspected here. Includes stay with the C compiler; a
 // quoted native header may own state and therefore keeps the build in one unit.
-fn v3_parallel_c_declaration_header(prefix string, vroot string) (string, bool) {
+// An empty reason means that the declaration header can be shared across units.
+fn v3_parallel_c_declaration_header(prefix string, vroot string) (string, string) {
 	mut native_directives := strings.new_builder(1024)
 	mut in_native_directives := false
-	mut safe := true
+	mut reason := ''
 	for line in prefix.split_into_lines() {
 		trimmed := line.trim_space()
 		if trimmed == '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */' {
@@ -4111,19 +4112,22 @@ fn v3_parallel_c_declaration_header(prefix string, vroot string) (string, bool) 
 			poll_interface := '"' + c_include_path(os.join_path(vroot, 'vlib', 'os', 'fd_poll.h')) + '"'
 			// A Windows path can name them with `\` as well (`D:\v\vlib\os/fd_poll.h`).
 			normalized := argument.replace('\\', '/')
-			if !argument.starts_with('<') && normalized != guard && normalized != poll_interface {
-				safe = false
+			if reason.len == 0 && !argument.starts_with('<') && normalized != guard
+				&& normalized != poll_interface {
+				reason = 'native include ${argument} may contain shared state'
 			}
 		}
 		native_directives.writeln(line)
 	}
-	native_source := native_directives.str()
-	variables, complete := modulecache.c_source_static_variable_identifiers(native_source)
-	if !complete || modulecache.c_source_replicated_function_has_static_storage(native_source)
-		|| variables.keys().any(!it.starts_with('_v3_lit_') && !it.starts_with('_str_')) {
-		safe = false
+	if reason.len == 0 {
+		native_source := native_directives.str()
+		variables, complete := modulecache.c_source_static_variable_identifiers(native_source)
+		if !complete || modulecache.c_source_replicated_function_has_static_storage(native_source)
+			|| variables.keys().any(!it.starts_with('_v3_lit_') && !it.starts_with('_str_')) {
+			reason = 'native C declarations may contain shared state'
+		}
 	}
-	return modulecache.declaration_header(prefix), safe
+	return modulecache.declaration_header(prefix), reason
 }
 
 fn merge_v3_parallel_c_units(parts []string, max_units int) []string {
@@ -4337,7 +4341,7 @@ fn compile_v3_macos_linux_cross(c_compiler string, c_flag_plan &V3CCompilerFlagP
 	return cmdexec.run_in(linker, linker_args, build_dir)
 }
 
-fn compile_v3_parallel_c(source_path string, c_compiler string, c_flag_plan &V3CCompilerFlagPlan, large_c_flag_plan &V3CCompilerFlagPlan, native_support_inputs []string, cached_objects []string, cached_dev_dylib string, objective_c bool, build_dir string, output_name string, show_command bool, job_count int, unit_count int, is_shared bool, cache_objects bool, target pref.Target, vroot string, mut cache_stats CObjectCacheStats) os.Result {
+fn compile_v3_parallel_c(source_path string, c_compiler string, c_flag_plan &V3CCompilerFlagPlan, large_c_flag_plan &V3CCompilerFlagPlan, native_support_inputs []string, cached_objects []string, cached_dev_dylib string, objective_c bool, build_dir string, output_name string, show_command bool, silent bool, job_count int, unit_count int, is_shared bool, cache_objects bool, target pref.Target, vroot string, mut cache_stats CObjectCacheStats) os.Result {
 	source := os.read_file(source_path) or {
 		return os.Result{
 			exit_code: 1
@@ -4352,8 +4356,11 @@ fn compile_v3_parallel_c(source_path string, c_compiler string, c_flag_plan &V3C
 	}
 	header_name := 'v3_parallel_cc_${tempname.unique_token()}.h'
 	header_path := os.join_path_single(build_dir, header_name)
-	header, header_is_safe := v3_parallel_c_declaration_header(prefix, vroot)
-	if !header_is_safe {
+	header, reason := v3_parallel_c_declaration_header(prefix, vroot)
+	if reason.len > 0 {
+		if !silent {
+			eprintln('warning: -parallel-cc is falling back to a single C compilation unit: ${reason}')
+		}
 		return os.Result{
 			exit_code: v3_parallel_cc_monolithic_exit_code
 			output:    v3_parallel_cc_monolithic_message
@@ -19114,7 +19121,7 @@ pub fn run(args []string) {
 					is_shared)
 			} else if use_parallel_c_compilation && cached_program_main_object.len == 0
 				&& fallback_source == 'src.c' {
-				result = compile_v3_parallel_c(cc_src, c_compiler, &c_flag_plan, &large_c_flag_plan, native_support_inputs, cached_objects, cached_dev_dylib, needs_objective_c, cc_dir, cc_output_name, verbose || show_cc, parallel_c_job_count, parallel_c_unit_count, is_shared, building_v && is_bsd_host && is_prod && !no_cache && !is_shared, prefs.target, prefs.vroot, mut c_object_cache_stats)
+				result = compile_v3_parallel_c(cc_src, c_compiler, &c_flag_plan, &large_c_flag_plan, native_support_inputs, cached_objects, cached_dev_dylib, needs_objective_c, cc_dir, cc_output_name, verbose || show_cc, silent, parallel_c_job_count, parallel_c_unit_count, is_shared, building_v && is_bsd_host && is_prod && !no_cache && !is_shared, prefs.target, prefs.vroot, mut c_object_cache_stats)
 			} else {
 				mut cc_args := c_flag_plan.compiler_args(cc_output_name, compiler_inputs, [])
 				if effective_tcc {
@@ -19212,6 +19219,8 @@ pub fn run(args []string) {
 						regeneration_args << arg
 					}
 				}
+				flush_stdout()
+				flush_stderr()
 				$if windows {
 					exit_with_child_build(os.executable(), regeneration_args)
 				}
@@ -20561,6 +20570,7 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 // It returns the declaration header of `prefix` when it had to make it.
 fn cache_record_closure_dependencies(bodies map[string]string, prefix string, scope voidptr, mut state V3ModuleCacheState) ?string {
 	closure_module := cache_state_module_name(state, 'builtin.closure') or { return none }
+	closure_prefix := naming.c_name(closure_module) + '__'
 	mut declarations := ''
 	mut has_declarations := false
 	mut wrappers_mention_closure := false
@@ -20571,8 +20581,8 @@ fn cache_record_closure_dependencies(bodies map[string]string, prefix string, sc
 		}
 		// A reference to the closure module spells its prefix, and most code has none.
 		mut needs_closure := false
-		if body.contains('closure__') {
-			if _ := c_source_referenced_identifier_with_prefix(body, map[string]bool{}, 'closure__') {
+		if body.contains(closure_prefix) {
+			if _ := c_source_referenced_identifier_with_prefix(body, map[string]bool{}, closure_prefix) {
 				needs_closure = true
 			}
 		}
@@ -20581,7 +20591,7 @@ fn cache_record_closure_dependencies(bodies map[string]string, prefix string, sc
 				declarations = modulecache.declaration_header(prefix)
 				has_declarations = true
 				// The wrappers that a body keeps are some of these.
-				wrappers_mention_closure = v3_program_wrapper_items(declarations.split_into_lines()).any(it.text.contains('closure__'))
+				wrappers_mention_closure = v3_program_wrapper_items(declarations.split_into_lines()).any(it.text.contains(closure_prefix))
 			}
 			if wrappers_mention_closure {
 				retained := prune_foreign_program_wrappers(declarations, body)
@@ -20589,7 +20599,7 @@ fn cache_record_closure_dependencies(bodies map[string]string, prefix string, sc
 					if item.declares {
 						continue
 					}
-					if _ := c_source_referenced_identifier_with_prefix(item.text, map[string]bool{}, 'closure__') {
+					if _ := c_source_referenced_identifier_with_prefix(item.text, map[string]bool{}, closure_prefix) {
 						needs_closure = true
 						break
 					}
@@ -25501,7 +25511,7 @@ fn closure_import_node() flat.Node {
 		value: 'builtin.closure'
 		// This node is appended in the last user file's scope. A compiler-private
 		// alias prevents it from overwriting a user import named `closure`; generated
-		// runtime calls already use the resolved `closure.*` declaration keys.
+		// runtime calls use the resolved declaration identity.
 		typ:   flat.source_type_id(closure_runtime_import_alias)
 	}
 }
@@ -25598,6 +25608,7 @@ fn implicit_import_file_flags(a &flat.FlatAst, first int, end int) u8 {
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))
 				|| (node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.channel_type))
+				|| (node.kind == .ident && node.source_value != 0 && type_text_is_channel(node.source_value))
 				|| (node.kind == .infix && node.op == .arrow)
 				|| (node.kind == .prefix && node.op == .arrow)
 				|| (node.typ != 0 && type_text_is_channel(node.typ)) {
@@ -25693,6 +25704,7 @@ fn scan_implicit_imports(a &flat.FlatAst, end_node int, mut scan ImplicitImportS
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))
 				|| (node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.channel_type))
+				|| (node.kind == .ident && node.source_value != 0 && type_text_is_channel(node.source_value))
 				|| (node.kind == .infix && node.op == .arrow)
 				|| (node.kind == .prefix && node.op == .arrow)
 				|| (node.typ != 0 && type_text_is_channel(node.typ)) {

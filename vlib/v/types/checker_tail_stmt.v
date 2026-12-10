@@ -23236,7 +23236,7 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 				return tc.c_tagged_aggregate_type_name(name_id, raw)
 			}
 			if raw.starts_with('builtin__closure__') {
-				closure_name := 'closure.${raw['builtin__closure__'.len..]}'
+				closure_name := tc.closure_runtime_name('closure.${raw['builtin__closure__'.len..]}')
 				if closure_id := flat.source_type_existing_id(closure_name) {
 					if closure_id in tc.structs {
 						return tc.c_struct_type_name(closure_id)

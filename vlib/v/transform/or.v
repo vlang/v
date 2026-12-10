@@ -1601,7 +1601,14 @@ fn (mut t Transformer) zero_value_for_type(typ_id u32) flat.NodeId {
 	if default_sum := t.make_default_sum_value(clean) {
 		return default_sum
 	}
-	return t.make_struct_init(clean)
+	init := t.make_struct_init(clean)
+	mut visited := map[u32]bool{}
+	if t.struct_defaults_need_lowering(clean, mut visited) {
+		// A missing map key can require the same field-default lowering as an
+		// explicit struct literal. Keep any setup inside the default expression.
+		return t.transform_const_expr_no_pending(init)
+	}
+	return init
 }
 
 // make_panic_stmt builds make panic stmt data for transform.

@@ -4272,9 +4272,14 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		params << children[i]
 		i++
 	}
+	mut contracts := []flat.NodeId{}
+	for i < children.len && g.a.node(children[i]).kind == .fn_contract {
+		contracts << children[i]
+		i++
+	}
 	body := children[i..]
 	// A declaration's position starts at its name, after `pub fn (receiver) `.
-	is_inline := n.kind == .fn_decl && g.braced_body_is_inline(g.source_line_start(n.pos.offset),
+	is_inline := contracts.len == 0 && n.kind == .fn_decl && g.braced_body_is_inline(g.source_line_start(n.pos.offset),
 		body, g.a.formatter_node_ends[int(id)] or { n.pos.end })
 	g.emit_attrs(id)
 	if n.op == .arrow {
@@ -4349,8 +4354,27 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		g.writeln('')
 		return
 	}
+	if contracts.len > 0 {
+		g.writeln('')
+		base_indent := g.indent
+		mut mode := ''
+		for cid in contracts {
+			clause := g.a.node(cid)
+			if clause.value != mode {
+				g.indent = base_indent + 1
+				g.emit_comments_before(clause.pos.offset)
+				g.writeln(clause.value)
+				mode = clause.value
+			}
+			g.indent = base_indent + 2
+			g.emit_comments_before(clause.pos.offset)
+			g.expr(g.a.child(clause, 0))
+			g.writeln('')
+		}
+		g.indent = base_indent
+	}
 	formatter_end := g.a.formatter_node_ends[int(id)] or { n.pos.end }
-	if body.len == 0 && g.empty_braced_body_is_compact(n, formatter_end)
+	if contracts.len == 0 && body.len == 0 && g.empty_braced_body_is_compact(n, formatter_end)
 		&& !g.has_comment_between(n.pos.offset, formatter_end) {
 		g.writeln(' {}')
 		return
@@ -4359,7 +4383,7 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		g.writeln('')
 		return
 	}
-	g.writeln(' {')
+	g.writeln(if contracts.len > 0 { '{' } else { ' {' })
 	g.stmt_list_ids(body)
 	g.indent++
 	g.emit_comments_before(formatter_end)

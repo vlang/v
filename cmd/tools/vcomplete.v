@@ -120,6 +120,7 @@ const auto_complete_commands = [
 	'tool',
 	'tracev',
 	'up',
+	'verify',
 	'watch',
 	'where',
 	'wipe-cache',
