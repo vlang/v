@@ -508,6 +508,9 @@ mut:
 	var_type_undo_active bool
 	// late_scan_gate is set while the filtered late-name scan walks function bodies.
 	late_scan_gate &LateScanGate = unsafe { nil }
+	// late_scan_tail_memo remembers the gate's answers for the texts it was asked
+	// about, while late_scan_gate is set (see late_scan_gate_rejects).
+	late_scan_tail_memo []LateScanTailMemo
 	// no_checked_numeric_infix turns checked_numeric_infix_can_skip_handlers off.
 	no_checked_numeric_infix bool
 	// append_elem_interface_cache answers array_append_elem_is_interface again.
@@ -2681,10 +2684,22 @@ fn (t &Transformer) late_scan_gate_has_no_fn_value(id flat.NodeId) bool {
 	return gate.fn_value_nodes[idx >> 6] & (u64(1) << (idx & 63)) == 0
 }
 
+// LateScanTailMemo is one remembered answer of the late-name scan's gate for the
+// text at `str`. Node texts are not changed or released while a scan walks the
+// bodies, so the same address and length spell the same text.
+struct LateScanTailMemo {
+	str     voidptr
+	len     int
+	rejects bool
+}
+
+// late_scan_tail_memo_size is the number of answers late_scan_gate_rejects keeps.
+const late_scan_tail_memo_size = 4096
+
 // late_scan_gate_rejects reports whether the filtered late-name scan can skip a function
 // value node spelled `value`: no name ending with it passes the scan's filter.
 @[inline]
-fn (t &Transformer) late_scan_gate_rejects(value string, candidate_names &map[string]bool) bool {
+fn (mut t Transformer) late_scan_gate_rejects(value string, candidate_names &map[string]bool) bool {
 	gate := t.late_scan_gate
 	if isnil(gate) || gate.candidate_names != voidptr(candidate_names)
 		|| gate.operator_fns != t.used_struct_operator_fns.len
@@ -2695,7 +2710,23 @@ fn (t &Transformer) late_scan_gate_rejects(value string, candidate_names &map[st
 		|| gate.type_alias_suffixes != t.type_alias_suffixes.len {
 		return false
 	}
-	return !gate.tails[short_name_view(value)]
+	if t.late_scan_tail_memo.len == 0 {
+		return !gate.tails[short_name_view(value)]
+	}
+	// The gate's tails do not change, and the scan asks about the few texts that
+	// its identifiers and selectors share again and again.
+	slot := int(((u64(value.str) >> 3) ^ u64(value.len)) & u64(late_scan_tail_memo_size - 1))
+	memo := t.late_scan_tail_memo[slot]
+	if memo.str == voidptr(value.str) && memo.len == value.len {
+		return memo.rejects
+	}
+	rejects := !gate.tails[short_name_view(value)]
+	t.late_scan_tail_memo[slot] = LateScanTailMemo{
+		str:     value.str
+		len:     value.len
+		rejects: rejects
+	}
+	return rejects
 }
 
 fn (mut t Transformer) late_transform_candidate_name_filter(node_limit int) map[string]bool {
@@ -2778,7 +2809,9 @@ fn (mut t Transformer) scan_late_call_names_range(cands []LateFnCandidate, used 
 	old_module := t.cur_module
 	old_file := t.cur_file
 	old_gate := t.late_scan_gate
+	old_memo := t.late_scan_tail_memo
 	t.late_scan_gate = unsafe { gate }
+	t.late_scan_tail_memo = []LateScanTailMemo{len: late_scan_tail_memo_size}
 	for ci in start .. end {
 		cand := cands[ci]
 		node := t.a.nodes[cand.idx]
@@ -2806,6 +2839,7 @@ fn (mut t Transformer) scan_late_call_names_range(cands []LateFnCandidate, used 
 		}
 	}
 	t.late_scan_gate = old_gate
+	t.late_scan_tail_memo = old_memo
 	t.cur_module = old_module
 	t.cur_file = old_file
 	return names
