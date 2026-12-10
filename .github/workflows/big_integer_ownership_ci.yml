@@ -67,21 +67,27 @@ jobs:
         run: |
           ./v -cc ${{ matrix.compiler }} -silent test vlib/math/big/
       - name: Optimize the compiler for the full suite
+        id: optimize
         if: matrix.compiler == 'clang'
         uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
       - name: Install native compiler-test dependencies
+        id: native_deps
         if: matrix.compiler == 'clang'
         run: |
           .github/workflows/disable_azure_mirror.sh
           ./v retry -- sudo apt update
           ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
-      - name: Validate compiler errors and full compiler suite
-        if: matrix.compiler == 'clang'
-        run: |
-          ./v -silent vlib/v/compiler_errors_test.v
-          ./v -silent test vlib/v/
+      - name: Validate compiler errors
+        if: always() && matrix.compiler == 'clang' && steps.optimize.outcome == 'success' && steps.native_deps.outcome == 'success'
+        run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: Validate C generation scope
+        if: always() && matrix.compiler == 'clang' && steps.optimize.outcome == 'success' && steps.native_deps.outcome == 'success'
+        run: ./v -silent test vlib/v/gen/c/
+      - name: Validate full compiler suite
+        if: always() && matrix.compiler == 'clang' && steps.optimize.outcome == 'success' && steps.native_deps.outcome == 'success'
+        run: ./v -silent test vlib/v/
       - name: Inspect generated mutable array cleanup after failure
         if: failure() && steps.build.outcome == 'success'
         run: |
