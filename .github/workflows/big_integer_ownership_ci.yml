@@ -50,6 +50,9 @@ jobs:
           ./v self -o v_self
           ./v_self version
       - name: Verify overloaded compound assignment cleanup
+        env:
+          VTEST_CFLAGS: '-fsanitize=address -fno-omit-frame-pointer -g'
+          ASAN_OPTIONS: 'detect_leaks=1'
         run: ./v -cc ${{ matrix.compiler }} -silent vlib/v/compiler_tests/autofree_struct_compound_assign_test.v
       - name: Verify mutable array caller ownership
         run: |
@@ -137,7 +140,7 @@ jobs:
           import sys
           active = False
           for line in open(sys.argv[1]):
-              if line and not line[0].isspace() and not line.rstrip().endswith(';') and re.search(r'\b(?:__v3_internal_symbol_op_)?main__(?:.*Num.*|multiply\w*)\(', line):
+              if line and not line[0].isspace() and not line.rstrip().endswith(';') and re.search(r'\b(?:__v3_internal_symbol_op_)?main__(?:.*Num.*|multiply\w*|add_repeatedly)\(', line):
                   active = True
               if active:
                   print(line, end='')

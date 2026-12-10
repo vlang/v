@@ -18,12 +18,16 @@ fn (a Num) * (b Num) Num {
 	return Num{digits: d}
 }
 
-fn (a Num) + (b Num) Num {
+struct AddNum {
+	digits []u64
+}
+
+fn (a AddNum) + (b AddNum) AddNum {
 	mut d := []u64{len: a.digits.len}
 	for i, digit in a.digits {
 		d[i] = digit + b.digits[0]
 	}
-	return Num{digits: d}
+	return AddNum{digits: d}
 }
 
 fn multiply() {
@@ -60,13 +64,13 @@ fn multiply_in_branch(flag bool) {
 	assert a.digits[1] == if flag { u64(15) } else { u64(3) }
 }
 
-fn multiply_and_add() {
-	mut a := Num{digits: [u64(2), 3]}
-	b := Num{digits: [u64(5)]}
-	a *= b
+fn add_repeatedly() {
+	mut a := AddNum{digits: [u64(2), 3]}
+	b := AddNum{digits: [u64(5)]}
 	a += b
-	assert a.digits[0] == 15
-	assert a.digits[1] == 20
+	a += b
+	assert a.digits[0] == 12
+	assert a.digits[1] == 13
 }
 
 @[manualfree]
@@ -130,7 +134,7 @@ fn main() {
 	eprintln('END branch')
 	eprintln('BEGIN operators')
 	C.big_heap_start()
-	multiply_and_add()
+	add_repeatedly()
 	assert_no_allocations('operators')
 	eprintln('END operators')
 	eprintln('BEGIN manual')
@@ -155,9 +159,11 @@ fn test_autofree_releases_replaced_struct_compound_assignment_storage() {
 	os.write_file(source, header + autofree_struct_compound_assign_source)!
 	compiler := os.getenv('VTEST_CC')
 	compiler_flags := if compiler == '' { []string{} } else { ['-cc', compiler] }
+	cflags := os.getenv('VTEST_CFLAGS')
+	cflags_args := if cflags == '' { []string{} } else { ['-cflags', cflags] }
 	for mode in [['-no-parallel'], []string{}] {
 		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'track_heap', ...compiler_flags, ...mode, 'run', source])
+			'-gc', 'none', '-d', 'track_heap', ...compiler_flags, ...cflags_args, ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
 }
