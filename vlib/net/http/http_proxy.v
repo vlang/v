@@ -171,6 +171,7 @@ fn (pr &HttpProxy) http_do(host urllib.URL, method Method, path string, req &Req
 		}
 	} else if host.scheme == 'http' {
 		mut client := pr.dial('${host_name}:${port}')!
+		defer { client.close() or {} }
 		client.set_read_timeout(req.read_timeout)
 		client.set_write_timeout(req.write_timeout)
 		client.write_string(s)!
@@ -178,7 +179,6 @@ fn (pr &HttpProxy) http_do(host urllib.URL, method Method, path string, req &Req
 			eprintln('> ${s}')
 		}
 		response_data := req.read_all_from_client_connection(client)!
-		client.close()!
 		response_text := response_data.data.bytestr()
 		$if trace_http_response ? {
 			eprintln('< ${response_text}')

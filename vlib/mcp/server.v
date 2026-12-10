@@ -466,6 +466,9 @@ pub:
 	capabilities string
 	instructions string
 	http_path    string = default_http_path
+	// max_stdio_frame_bytes limits inbound stdio bytes before the LF delimiter.
+	// Nonpositive values use the default.
+	max_stdio_frame_bytes int = default_max_stdio_frame_bytes
 	// enable_logging declares the `logging` capability and lets clients call
 	// `logging/setLevel`. Disabled by default — turn on when the server emits
 	// `notifications/message` payloads.
@@ -784,6 +787,7 @@ mut:
 	capabilities_override string
 	instructions          string
 	http_path             string
+	max_stdio_frame_bytes int
 	allowed_origins       []string
 	enable_logging        bool
 	notification_handler  NotificationHandler = unsafe { nil }
@@ -816,6 +820,7 @@ pub fn new_server(config ServerConfig) Server {
 		capabilities_override: config.capabilities.trim_space()
 		instructions:          config.instructions
 		http_path:             normalize_http_path(config.http_path)
+		max_stdio_frame_bytes: config.max_stdio_frame_bytes
 		allowed_origins:       config.allowed_origins.clone()
 		enable_logging:        config.enable_logging
 		notification_handler:  config.notification_handler
@@ -1657,28 +1662,26 @@ fn (mut s Server) serve_stdio_transport(mut reader io.Reader, mut writer io.Writ
 	// only this loop can read, and it delivers it.
 	work := chan string{cap: 64}
 	handler := spawn s.handle_stdio_messages(work, mut output, session_id, transport)
-	mut buffer := ''
+	mut framer := new_stdio_framer(s.max_stdio_frame_bytes)
+	mut chunk := []u8{len: 4096}
 	for {
-		frame := try_extract_stdio_message(buffer) or {
-			if err.msg() != NoFrameError{}.msg() {
+		message := framer.next() or {
+			error_response := Response{
+				error: normalize_response_error(err)
+			}.encode()
+			output.write(mut s, session_id, error_response) or {
 				work.close()
 				handler.wait()!
-				error_response := Response{
-					error: normalize_response_error(err)
-				}.encode()
-				output.write(mut s, session_id, error_response)!
 				return err
-			}
-			FrameExtraction{}
-		}
-		if frame.message.len != 0 {
-			buffer = frame.remaining
-			if !s.deliver_stdio_response(frame.message, session_id) {
-				work <- frame.message
 			}
 			continue
 		}
-		mut chunk := []u8{len: 4096}
+		if message != '' {
+			if !s.deliver_stdio_response(message, session_id) {
+				work <- message
+			}
+			continue
+		}
 		bytes_read := reader.read(mut chunk) or {
 			work.close()
 			handler.wait()!
@@ -1695,7 +1698,7 @@ fn (mut s Server) serve_stdio_transport(mut reader io.Reader, mut writer io.Writ
 			handler.wait()!
 			return s.finish_stdio_stream(mut output)
 		}
-		buffer += chunk[..bytes_read].bytestr()
+		framer.chunk = chunk[..bytes_read]
 	}
 }
 
