@@ -1,8 +1,10 @@
 module types
 
+import os
 import time
 import v.flat
 import v.gen.c.naming
+import v.vmod
 
 const ownership_source_iclone = flat.source_type_id('IClone')
 const ownership_source_ierror = flat.source_type_id('IError')
@@ -285,6 +287,7 @@ mut:
 	borrowed_storage_clone_reads   map[int]bool
 	guard_move_reads               map[int]bool
 	skip_drop_before_assign        map[int]bool
+	autofree_guard_sources         map[string]string
 	scope_frames                   []OwnershipScopeFrame
 	suppressed_checks              int
 	path_active                    bool
@@ -292,7 +295,11 @@ mut:
 	// function, which keeps V's value semantics (see ownership_file_keeps_value_semantics).
 	library_body_depth int
 	library_files      map[string]bool // file name -> keeps value semantics
-	library_file_ids   map[int]bool    // source file ids of checked value-semantics bodies
+	// value_semantics_files caches ownership_file_in_value_semantics_module by file name,
+	// and value_semantics_roots its manifest lookups by v.mod root.
+	value_semantics_files map[string]bool
+	value_semantics_roots map[string]bool
+	library_file_ids      map[int]bool // source file ids of checked value-semantics bodies
 }
 
 fn ownership_clone_name_snapshots(names map[string]OwnershipNameSnapshot) map[string]OwnershipNameSnapshot {
@@ -949,14 +956,22 @@ fn (tc &TypeChecker) ownership_checks_suppressed() bool {
 
 // ownership_file_keeps_value_semantics reports whether the functions declared in `file` keep
 // V's value semantics in ownership mode. These are the standard library modules that a
-// program imports, except `builtin`, which is written for ownership. The rest of the library
-// shares strings, arrays and structs as garbage-collected values: its by-value parameters,
-// locals and loop variables do not become owners, so it never moves or drops them, and the
-// program's call sites decide what crosses into it. Autofree builds the compiler itself from
-// the library, so it keeps checking every body.
+// program imports, except `builtin`, which is written for ownership, and imported modules
+// whose v.mod declares `value_semantics: true`. Such a library shares strings, arrays and
+// structs as garbage-collected values: its by-value parameters, locals and loop variables do
+// not become owners, so it never moves or drops them, and the program's call sites decide
+// what crosses into it. Autofree builds the compiler itself from the library, so it keeps
+// checking every body.
 fn (mut tc TypeChecker) ownership_file_keeps_value_semantics(file string) bool {
-	if tc.autofree_mode || file == '' || tc.compiler_vroot == '' || tc.diagnostic_files.len == 0
-		|| file in tc.diagnostic_files {
+	if tc.autofree_mode || file == '' || tc.compiler_vroot == '' {
+		return false
+	}
+	// A value-semantics module may be imported from a project directory or a -path root,
+	// which make its files diagnostic files as well.
+	if tc.ownership_file_in_value_semantics_module(file) {
+		return true
+	}
+	if tc.diagnostic_files.len == 0 || file in tc.diagnostic_files {
 		return false
 	}
 	mut st := tc.ownership_state()
@@ -969,6 +984,34 @@ fn (mut tc TypeChecker) ownership_file_keeps_value_semantics(file string) bool {
 	keeps := vlib.len > 0 && path.starts_with(vlib + '/') && !path.starts_with(vlib + '/builtin/')
 	st.library_files[file] = keeps
 	return keeps
+}
+
+// ownership_file_in_value_semantics_module reports whether `file` belongs to a module whose
+// nearest v.mod declares `value_semantics: true`. The project being compiled is checked in
+// full even when its own v.mod declares it.
+fn (mut tc TypeChecker) ownership_file_in_value_semantics_module(file string) bool {
+	mut st := tc.ownership_state()
+	if cached := st.value_semantics_files[file] {
+		return cached
+	}
+	source := tc.a.cached_header_sources[file] or { file }
+	root := tc.memo_vmod_root_for_file(tc.a.real_source_path(source))
+	mut marked := false
+	if root.len > 0 && root != tc.shadow_diagnostic_root {
+		if cached := st.value_semantics_roots[root] {
+			marked = cached
+		} else {
+			manifest_path := os.join_path(root, 'v.mod')
+			if os.is_file(manifest_path) {
+				if manifest := vmod.from_file(manifest_path) {
+					marked = manifest.value_semantics
+				}
+			}
+			st.value_semantics_roots[root] = marked
+		}
+	}
+	st.value_semantics_files[file] = marked
+	return marked
 }
 
 // ownership_fn_decl_file returns the file that declares `node`. A generic specialization keeps
@@ -2164,6 +2207,8 @@ fn (mut tc TypeChecker) ownership_note_decl(name string) {
 	}
 	borrows := tc.ownership_borrower_snapshot(name)
 	mut st := tc.ownership_state()
+	// A new local with the name of an earlier -autofree guard binding is not that binding.
+	st.autofree_guard_sources.delete('${st.cur_fn}\x01${name}')
 	if st.scope_frames.len == 0 {
 		return
 	}
@@ -2281,6 +2326,7 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	tc.ownership_release_borrower(name)
 	mut st := tc.ownership_state()
 	st.moved_vars.delete(name)
+	st.autofree_guard_sources.delete('${st.cur_fn}\x01${name}')
 	source_id := tc.ownership_guard_source_for_binding(pos, name)
 	source_name := tc.ownership_expr_ident_name(source_id)
 	// A guard binding `val := t[k]` copies the slot's value while sharing its heap storage, so
@@ -2289,6 +2335,15 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 		st.pointer_index_aliases[name] = source_name
 	} else {
 		st.pointer_index_aliases.delete(name)
+	}
+	// Autofree keeps V1's aliasing semantics (see ownership_report_moved): a guard
+	// that reads a variable, field or element borrows its payload. The source keeps
+	// its value and stays the owner that frees it, so the binding isn't dropped.
+	if tc.autofree_mode && source_name.len > 0 {
+		st.owned_vars.delete(name)
+		st.owned_var_types.delete(name)
+		st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
+		return
 	}
 	source_participates := source_name.len > 0 && tc.ownership_storage_participates(source_name)
 	// A `mut` root owns the slot it indexes only when the root is not itself a borrow. Reading
@@ -2323,6 +2378,60 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	}
 	st.owned_vars.delete(name)
 	st.owned_var_types.delete(name)
+}
+
+// ownership_autofree_guard_source returns the owned source that the -autofree guard binding
+// `name` borrows (see ownership_note_binding). Moving the binding out, such as returning it,
+// moves its source, so the source doesn't free the payload that the binding passed on.
+fn (mut tc TypeChecker) ownership_autofree_guard_source(name string) ?string {
+	if !tc.autofree_mode || name == '' {
+		return none
+	}
+	st := tc.ownership_state()
+	if name in st.owned_vars {
+		return none
+	}
+	source := st.autofree_guard_sources['${st.cur_fn}\x01${name}'] or { return none }
+	if source !in st.owned_vars {
+		return none
+	}
+	return source
+}
+
+// ownership_return_clones_borrowing_guard marks `return name` as a copy when `name` is an
+// -autofree guard binding (see ownership_note_binding) of storage that the function
+// doesn't own, such as a field of a parameter. The binding borrows that storage, and the
+// caller frees the result.
+fn (mut tc TypeChecker) ownership_return_clones_borrowing_guard(name string, expr_id flat.NodeId) bool {
+	if !tc.autofree_mode || name == '' {
+		return false
+	}
+	mut st := tc.ownership_state()
+	if name in st.owned_vars {
+		return false
+	}
+	source := st.autofree_guard_sources['${st.cur_fn}\x01${name}'] or { return false }
+	if source in st.owned_vars {
+		return false
+	}
+	id := tc.ownership_unwrap_expr(expr_id)
+	if !tc.valid_node_id(id) || tc.a.nodes[int(id)].kind != .ident {
+		return false
+	}
+	typ := tc.resolve_type(id)
+	if !tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	mut seen := map[u32]bool{}
+	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
+		return false
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(id, typ) {
+		return false
+	}
+	st.borrowed_projection_actions[int(expr_id)] = .clone_value
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	return true
 }
 
 fn (mut tc TypeChecker) ownership_guard_source_for_binding(cond_id flat.NodeId, name string) flat.NodeId {
@@ -9313,6 +9422,13 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 		}
 		.not_borrowed {}
 	}
+	// Storing an -autofree guard binding moves the source it borrows: the storage now
+	// owns the payload, and the source doesn't free it too.
+	if guard_source := tc.ownership_autofree_guard_source(tc.ownership_expr_ident_name(id)) {
+		tc.ownership_move_var(guard_source, target_name, pos, false, '', false)
+		tc.ownership_mark_owned(target_name, tc.resolve_type(id), pos)
+		return true
+	}
 	node := tc.a.nodes[int(id)]
 	if node.kind in [.array_literal, .array_init, .map_init, .struct_init, .assoc]
 		&& tc.ownership_type_requires_destruction(target_type) {
@@ -10854,6 +10970,24 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 				continue
 			}
 		}
+		if source := tc.ownership_autofree_guard_source(name) {
+			if tc.ownership_move_var_result(source, st.cur_fn, id, true, st.cur_fn, false) {
+				st.mark_fn_return_owned(st.cur_fn)
+				for slot_idx in tc.ownership_return_slot_indices(expr_id, i, '') {
+					tc.ownership_add_fn_return_slot(st.cur_fn, slot_idx)
+				}
+				continue
+			}
+		}
+		// A guard binding of storage that the function doesn't own (`if v := p.f`) still
+		// belongs to that storage, so the caller gets a copy.
+		if tc.ownership_return_clones_borrowing_guard(name, expr_id) {
+			st.mark_fn_return_owned(st.cur_fn)
+			for slot_idx in tc.ownership_return_slot_indices(expr_id, i, '') {
+				tc.ownership_add_fn_return_slot(st.cur_fn, slot_idx)
+			}
+			continue
+		}
 		if name.len > 0 {
 			tc.ownership_reject_global_move(name, expr_id, st.cur_fn, true)
 			return_slots := tc.ownership_return_slot_indices(expr_id, i, '')
@@ -11108,6 +11242,10 @@ fn (mut tc TypeChecker) ownership_consume_expr(expr_id flat.NodeId, target strin
 	tc.ownership_reject_global_move(name, at, target, false)
 	if moved := tc.ownership_moved_conflict(name) {
 		tc.ownership_report_moved(moved.name, moved.info, at)
+		return
+	}
+	if source := tc.ownership_autofree_guard_source(name) {
+		tc.ownership_move_var(source, target, at, false, '', false)
 		return
 	}
 	if name !in st.owned_vars {
@@ -12824,6 +12962,11 @@ fn (mut tc TypeChecker) ownership_move_var_result(name string, target string, po
 
 fn (mut tc TypeChecker) ownership_can_move_var(name string, target string, pos flat.NodeId) bool {
 	mut st := tc.ownership_state()
+	// A body that keeps V's value semantics records no moves (see ownership_begin_fn). Some
+	// paths, such as transfers into dynamic array storage, still reach this point from it.
+	if st.library_body_depth > 0 {
+		return false
+	}
 	if moved := tc.ownership_moved_conflict(name) {
 		// Autofree retains V1's aliasing semantics. Aggregate lowering can first
 		// transfer a value into a temporary field and then transfer the same source

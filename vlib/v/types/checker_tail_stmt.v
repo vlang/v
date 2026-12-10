@@ -10190,7 +10190,8 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		tc.register_synth_type(id, typ)
 		return
 	}
-	if (name[0].is_capital() && tc.type_name_known(node.source_value_id()))
+	if is_builtin_type_name_id(node.source_value_id())
+		|| (name[0].is_capital() && tc.type_name_known(node.source_value_id()))
 		|| (tc.generated_files.len > 0 && tc.type_name_known_in_current_module(node.source_value_id())) {
 		tc.record_error_at(.assignment_mismatch, '`${name}` must be initialized', id, tc.node_value_diagnostic_pos(id))
 		tc.register_synth_type(id, builtin_void_type)

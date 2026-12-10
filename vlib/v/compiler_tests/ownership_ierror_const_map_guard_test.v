@@ -242,6 +242,8 @@ fn borrowed_map_guard() {
 		assert out.output.contains('main.v:20:9: error: cannot copy borrowed `IError` value: `DetailError` requires ownership destruction but has no compatible `clone()` method'), '${flags}: ${out.output}'
 		// `err_busy` comes from builtin `error_with_code()` and always holds a MessageError.
 		assert !out.output.contains('main.v:24:'), '${flags}: ${out.output}'
-		assert out.output.contains('map_guard.v:10:20: error: cannot move `t[a]` because it borrows `m[a]`; attempted move to `val`'), '${flags}: ${out.output}'
+		// Under -autofree an if guard borrows its source instead of moving it.
+		has_move_error := out.output.contains('map_guard.v:10:20: error: cannot move `t[a]` because it borrows `m[a]`; attempted move to `val`')
+		assert has_move_error == flags.starts_with('-ownership'), '${flags}: ${out.output}'
 	}
 }

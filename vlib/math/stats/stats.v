@@ -93,24 +93,49 @@ pub fn median[T](sorted_data []T) T {
 	}
 }
 
-// mode calculates the highest occurring value of the given input array
+// mode returns the most frequent value, taking the first occurrence if values tie.
 // Based on
 // https://www.mathsisfun.com/data/central-measures.html
 pub fn mode[T](data []T) T {
 	if data.len == 0 {
 		return T(0)
 	}
-	mut freqs := []int{}
-	for v in data {
-		freqs << freq(data, v)
-	}
-	mut max_idx := 0
-	for i := 0; i < freqs.len; i++ {
-		if freqs[i] > freqs[max_idx] {
-			max_idx = i
+	$if !wasm32 {
+		$if T is $int && T !is $alias {
+			// Small inputs are cheaper to scan than to build a frequency map for.
+			if data.len >= 256 {
+				return mode_integer(data)
+			}
 		}
 	}
-	return data[max_idx]
+	mut most_frequent := data[0]
+	mut best_count := 0
+	for value in data {
+		count := freq(data, value)
+		if count > best_count {
+			most_frequent = value
+			best_count = count
+		}
+	}
+	return most_frequent
+}
+
+fn mode_integer[T](data []T) T {
+	mut counts := map[T]int{}
+	mut best_count := 0
+	for value in data {
+		count := counts[value] + 1
+		counts[value] = count
+		if count > best_count {
+			best_count = count
+		}
+	}
+	for value in data {
+		if counts[value] == best_count {
+			return value
+		}
+	}
+	return data[0]
 }
 
 // rms returns the root mean square of the data. Empty data returns zero.

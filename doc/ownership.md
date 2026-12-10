@@ -149,6 +149,19 @@ unchanged: an owned value passed to a library function that does not borrow it i
 the library does not free it. When library code passes a value to a `builtin` or program function
 whose parameter has taken ownership, that function receives an independent copy.
 
+A module outside `vlib` can opt into the same treatment by declaring `value_semantics: true` in
+its `v.mod`. Use it for libraries written for V's value semantics, such as UI toolkits, so that
+ownership programs can import them unchanged. The field applies to every file under that `v.mod`
+when another project imports it. The project being compiled is always checked, even when its own
+`v.mod` declares the field.
+
+```
+Module {
+	name: 'ui2'
+	value_semantics: true
+}
+```
+
 When storing a sum literal, ownership acquisition considers its active payload. Array views in that
 payload acquire independent storage; unrelated variants do not need storage checks. Runtime sum
 cleanup is shared across storage acquisition sites, keeping generated C compact for sums with many

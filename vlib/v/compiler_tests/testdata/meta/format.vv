@@ -1,0 +1,115 @@
+struct FormattedLabel {
+	name string
+}
+
+type FormattedNumber = int
+
+fn (number FormattedNumber) str() string {
+	return 'N:' + int(number).str()
+}
+
+fn (label FormattedLabel) str() string {
+	return 'label:${label.name}'
+}
+
+enum FormattedState {
+	ready = 31
+}
+
+fn formatted_values() []string {
+	signed := i64(-9223372036854775807 - 1)
+	unsigned := u64(0xffffffffffffffff)
+	narrow := u8(255)
+	value := -42
+	letter := `界`
+	text := 'é界'
+	label := FormattedLabel{'V'}
+	alias := FormattedNumber(-42)
+	state := FormattedState.ready
+	return [
+		'${signed:d}|${signed:+d}|${signed:x}|${signed:024d}',
+		'${unsigned:020u}|${unsigned:x}|${unsigned:016X}|${unsigned:b}|${unsigned:o}',
+		'${narrow:04u}|${narrow:04x}|${narrow:08b}|${narrow:04o}',
+		'${value:+06d}|${value:-06d}|${value:08x}|${value:-8x}',
+		'${value:+06x}',
+		'${letter:c}|${letter:4c}|${letter:-4c}',
+		'[${text:7s}][${text:-7s}]',
+		'[${text:2r}][${text:2R}]',
+		'[${text:-010}]',
+		'[${label:12s}][${label:-12s}]',
+		'${int(state):04d}|${int(state):04x}|${state:8}|${state:-8}',
+		'${alias:10}|${alias:d}|${alias:06d}|${alias:-06d}|${alias:x}|${alias:6x}',
+		'${alias:06x}|${alias:+d}|${alias:+06d}|${alias:10s}',
+	]
+}
+
+fn formatted_floats(value f64) []string {
+	single := f32(value)
+	return [
+		'${value:.0f}|${value:.2f}|${value:.20f}|${value:.4}',
+		'${value:+012.2f}|${value:-12.2f}|${value:012.2f}|${value:12.2f}',
+		'${value:.0e}|${value:.1e}|${value:.20e}|${value:.200e}',
+		'${value:.0g}|${value:.2g}|${value:.20g}|${value:.200g}',
+		'${value:+12.2E}|${value:012.2E}|${value:-12.2E}|${value:.2G}',
+		'${value:g}|${value:G}|${single:g}|${single:G}|${single:.8f}',
+		'${value:08}|${value:-08}',
+	]
+}
+
+fn formatted_dynamic(width int, precision int) string {
+	value := 1.25
+	integer := 7
+	return '[${value:(width).(precision)f}][${integer:0(width)d}][${integer:+(width)d}]'
+}
+
+fn formatted_negative_width() string {
+	width := -4
+	integer := 7
+	return '[${integer:(width)}][${integer:-(width)}][${integer:0(width)d}]'
+}
+
+fn formatted_maybe(present bool) ?int {
+	if present { return 7 }
+	return none
+}
+
+fn formatted_options() string {
+	present := formatted_maybe(true)
+	absent := formatted_maybe(false)
+	return '${present:04}|${absent:04}'
+}
+
+fn formatted_fail() !int {
+	return error('expected')
+}
+
+fn formatted_flow() string {
+	mut width := 2
+	first := '[${formatted_fail() or { width++; 7 }:(width)}]'
+	return '${formatted_fail() or { return first + "!" }:04d}'
+}
+
+const preformatted_values = $comptime(formatted_values())
+const preformatted_float_tie = $comptime(formatted_floats(1.25))
+const preformatted_float_small = $comptime(formatted_floats(1e-307))
+const preformatted_float_large = $comptime(formatted_floats(1e23))
+const preformatted_float_zero = $comptime(formatted_floats(-0.0))
+const preformatted_dynamic = $comptime(formatted_dynamic(7, 3))
+const preformatted_negative_width = $comptime(formatted_negative_width())
+const preformatted_options = $comptime(formatted_options())
+const preformatted_flow = $comptime(formatted_flow())
+
+fn main() {
+	assert preformatted_values == formatted_values()
+	assert preformatted_float_tie == formatted_floats(1.25)
+	assert preformatted_float_small == formatted_floats(1e-307)
+	assert preformatted_float_large == formatted_floats(1e23)
+	assert preformatted_float_zero == formatted_floats(-0.0)
+	assert preformatted_dynamic == formatted_dynamic(7, 3)
+	assert preformatted_negative_width == formatted_negative_width()
+	assert preformatted_options == formatted_options()
+	assert preformatted_options == '0007|0000'
+	assert preformatted_flow == formatted_flow()
+	assert preformatted_flow == '[  7]!'
+	println('meta formatting ok')
+}
