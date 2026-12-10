@@ -2301,8 +2301,24 @@ const cgen_kind_class_top_level = u8(16) // declaration index entry
 const cgen_kind_class_string_literal = u8(32)
 const cgen_kind_class_sizeof_ref = u8(64) // offsetof_expr / sizeof_expr: referenced_c_structs input
 
-@[inline]
+// cgen_kind_classes holds cgen_kind_class_of for every node kind: the
+// whole-AST scans classify each node with one table read.
+const cgen_kind_classes = cgen_kind_class_table()
+
+fn cgen_kind_class_table() [256]u8 {
+	mut table := [256]u8{}
+	for i in 0 .. 256 {
+		table[i] = cgen_kind_class_of(unsafe { flat.NodeKind(u8(i)) })
+	}
+	return table
+}
+
+@[direct_array_access; inline]
 fn cgen_kind_class(kind flat.NodeKind) u8 {
+	return cgen_kind_classes[u8(kind)]
+}
+
+fn cgen_kind_class_of(kind flat.NodeKind) u8 {
 	return match kind {
 		.file, .module_decl, .global_decl, .fn_decl, .c_fn_decl {
 			cgen_kind_class_metadata | cgen_kind_class_top_level
