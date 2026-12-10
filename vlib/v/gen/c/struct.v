@@ -4370,6 +4370,43 @@ fn (mut g FlatGen) index_shared_field_names() {
 	g.shared_field_names_ready = true
 }
 
+// shared_storage_known_absent reports that this body already found no shared
+// storage for the field of the struct. Like the struct declaration lookups
+// that decide it, the answer depends only on the names, the module and the
+// file, so the body memo keeps it per module and file.
+@[direct_array_access]
+fn (g &FlatGen) shared_storage_known_absent(type_id u32, field string) bool {
+	memo := g.body_context_type_memo()
+	if isnil(memo) || memo.shared_absent.len == 0 {
+		return false
+	}
+	entry := unsafe { &memo.shared_absent[shared_absent_slot(type_id, field)] }
+	return entry.generation == memo.name_generation && entry.type_id == type_id
+		&& entry.field == field
+}
+
+@[direct_array_access]
+fn (g &FlatGen) note_shared_storage_absent(type_id u32, field string) {
+	mut memo := g.body_context_type_memo()
+	if isnil(memo) || memo.shared_absent.len == 0 {
+		return
+	}
+	memo.shared_absent[shared_absent_slot(type_id, field)] = BodySharedAbsentQuery{
+		type_id:    type_id
+		generation: memo.name_generation
+		field:      field
+	}
+}
+
+@[inline]
+fn shared_absent_slot(type_id u32, field string) int {
+	mut h := u64(type_id) * u64(0x9e3779b1) + u64(field.len)
+	if field.len > 0 {
+		h += u64(field[0]) * 31 + u64(field[field.len - 1]) * 131
+	}
+	return int((h >> 7) & u64(body_shared_absent_slots - 1))
+}
+
 // field_name_may_be_shared is false for a field name that no struct declares
 // `shared`: every shared-field lookup of it fails.
 @[inline]
@@ -4584,10 +4621,15 @@ fn (mut g FlatGen) gen_shared_field_storage_selector(base_id flat.NodeId, base_t
 		return false
 	}
 	struct_type := base_type as types.Struct
-	_ = g.shared_field_info(struct_type.source_type_id(), field) or {
+	struct_id := struct_type.source_type_id()
+	if g.shared_storage_known_absent(struct_id, field) {
+		return false
+	}
+	_ = g.shared_field_info(struct_id, field) or {
 		// The checker keeps an independent, fully qualified shared-field index.
 		// Use it when a worker has a stale short struct name in synthetic code.
-		if !g.tc.struct_field_is_shared(struct_type.source_type_id(), field) {
+		if !g.tc.struct_field_is_shared(struct_id, field) {
+			g.note_shared_storage_absent(struct_id, field)
 			return false
 		}
 		SharedFieldInfo{}
