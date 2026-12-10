@@ -4867,7 +4867,34 @@ fn (mut g FlatGen) struct_init_c_type_name(type_name_id u32) string {
 	return g.struct_cname(info.full_name_text())
 }
 
+// concrete_generic_struct_init_ct finds the C type of the materialized struct
+// instance a generic application spelling names. It scans the whole struct
+// registry, which cgen no longer changes, so the answer is memoized per spelling.
 fn (g &FlatGen) concrete_generic_struct_init_ct(type_name_id u32) ?string {
+	if !isnil(g.generic_init_ct_cache) {
+		mut cache := g.generic_init_ct_cache
+		if cached := cache.get_id(type_name_id) {
+			if cached == 0 {
+				return none
+			}
+			return flat.source_type_name(cached)
+		}
+	}
+	if result := g.concrete_generic_struct_init_ct_uncached(type_name_id) {
+		if result.len > 0 && !isnil(g.generic_init_ct_cache) {
+			mut cache := g.generic_init_ct_cache
+			cache.put_id(type_name_id, flat.source_type_id(result))
+		}
+		return result
+	}
+	if !isnil(g.generic_init_ct_cache) {
+		mut cache := g.generic_init_ct_cache
+		cache.put_id(type_name_id, 0)
+	}
+	return none
+}
+
+fn (g &FlatGen) concrete_generic_struct_init_ct_uncached(type_name_id u32) ?string {
 	base_source_id, args_source_ids, ok := g.shared_generic_app_parts(type_name_id)
 	if !ok || args_source_ids.len == 0 {
 		return none
