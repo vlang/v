@@ -748,10 +748,15 @@ pub fn rm(path string) ! {
 			is_dir_link := attrs != u32(C.INVALID_FILE_ATTRIBUTES)
 				&& attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) != 0
 				&& attrs & u32(C.FILE_ATTRIBUTE_REPARSE_POINT) != 0
+			if is_dir_link {
+				// _wremove (DeleteFileW) refuses directory reparse points with EACCES,
+				// even dangling ones; remove_directory_windows opens and deletes only the link itself.
+				remove_directory_windows(path, wpath)!
+				return
+			}
 			mut changed := false
-			// The attributes of a link are its own, so clearing them never touches the target.
 			if attrs != u32(C.INVALID_FILE_ATTRIBUTES)
-				&& (attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) == 0 || is_dir_link)
+				&& attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) == 0
 				&& attrs & u32(C.FILE_ATTRIBUTE_READONLY) != 0 {
 				without_read_only := attrs & ~u32(C.FILE_ATTRIBUTE_READONLY)
 				new_attrs := if without_read_only == 0 {
@@ -760,21 +765,6 @@ pub fn rm(path string) ! {
 					without_read_only
 				}
 				changed = C.SetFileAttributesW(wpath, new_attrs)
-			}
-			if is_dir_link {
-				// _wremove (DeleteFileW) refuses directory reparse points with EACCES,
-				// even dangling ones; RemoveDirectoryW deletes only the link itself.
-				if !C.RemoveDirectoryW(wpath) {
-					code := int(C.GetLastError())
-					if changed {
-						C.SetFileAttributesW(wpath, attrs)
-					}
-					return error_win32(
-						msg:  'Failed to remove "${path}"'
-						code: code
-					)
-				}
-				return
 			}
 			rc = C._wremove(wpath)
 			if rc == -1 {
@@ -797,7 +787,11 @@ pub fn rm(path string) ! {
 	}
 }
 
-// rmdir removes a specified directory.
+// rmdir removes the empty directory at `path`.
+// On Windows it also removes a read-only directory, and leaves its attributes
+// as they were when the removal fails. A directory symlink
+// or junction at `path` is removed itself there, without touching its target; on Linux,
+// rmdir refuses a symlink.
 pub fn rmdir(path string) ! {
 	$if freestanding || syscalls {
 		e := bf_rmdir(path)
@@ -808,16 +802,12 @@ pub fn rmdir(path string) ! {
 	}
 	$if !freestanding && !syscalls {
 		$if windows {
-			rc := C.RemoveDirectory(path.to_wide())
-			if !rc {
-				// https://docs.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-removedirectorya - 0 == false, is failure
-				// we must save error immediately, or it will be overwritten by other API function calls.
-				code := int(C.GetLastError())
-				return error_win32(
-					msg:  'Failed to remove "${path}"'
-					code: code
-				)
+			wpath := path.to_wide()
+			defer {
+				// This call owns the wide path passed to the Windows APIs.
+				unsafe { free(wpath) }
 			}
+			remove_directory_windows(path, wpath)!
 		} $else {
 			rc := C.rmdir(&char(path.str))
 			if rc == -1 {

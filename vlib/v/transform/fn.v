@@ -2382,7 +2382,7 @@ fn (mut t Transformer) transform_mut_plain_value_optional_call_arg(arg_id flat.N
 	if !t.type_is_value_or_reference_of(arg_type_source_id, clean_payload) {
 		return none
 	}
-	value := t.transform_expr(arg_id)
+	mut value := t.transform_expr(arg_id)
 	// A caller's own `mut` parameter is the address of its value; a heap-escaped local
 	// is already dereferenced by the transform.
 	mut value_type_source_id := t.node_type(value)
@@ -2391,13 +2391,28 @@ fn (mut t Transformer) transform_mut_plain_value_optional_call_arg(arg_id flat.N
 	}
 	value_is_reference := t.normalize_type_alias(value_type_source_id) != clean_payload
 	pointer_type := flat.source_type_composition_one(.pointer, payload_type_source_id)
-	payload_value := if value_is_reference {
+	needs_storage := !value_is_reference && !t.expr_can_take_address(value)
+	if needs_storage {
+		// Literal arrays and other value expressions need storage before the
+		// temporary option can refer to them. Evaluate the argument only once.
+		value_name := t.new_temp('mut_optional_value')
+		t.pending_stmts << t.make_decl_assign_typed(value_name, value, payload_type_source_id)
+		value = t.make_ident(value_name)
+		t.set_node_typ(int(value), payload_type_source_id)
+	}
+	mut payload_value := if value_is_reference {
 		value
 	} else {
 		t.make_prefix(.amp, value)
 	}
 	if payload_value != value {
 		t.set_node_typ(int(payload_value), pointer_type)
+	}
+	if needs_storage {
+		// The callee may return or retain a reference to this payload, so the
+		// generated storage must outlive the caller's stack frame.
+		dup := t.make_memdup_call_for_type(payload_value, payload_type_source_id)
+		payload_value = t.make_cast(pointer_type, dup, pointer_type)
 	}
 	option_type := flat.source_type_composition_one(.option, pointer_type)
 	tmp_name := t.new_temp('mut_optional_arg')

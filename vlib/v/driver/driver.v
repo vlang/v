@@ -15915,12 +15915,16 @@ pub fn run(args []string) {
 		if backend == 'eval' {
 			$if !skip_eval ? {
 				mut runner := eval.new(prefs)
+				mut script_args := [input_file]
+				script_args << run_args
+				runner.set_script_args(script_args)
 				runner.run_files(a) or {
 					eprintln('error: ${err.msg()}')
 					exit(1)
 				}
 				b.step('eval')
 				b.print_report()
+				if runner.exit_code() != 0 { exit(runner.exit_code()) }
 				return
 			} $else {
 				eprintln('eval support is not compiled into this executable')
@@ -16106,6 +16110,13 @@ pub fn run(args []string) {
 		}
 		if !isnil(markused_decls) {
 			markused_decls.release()
+		}
+		if meta_monomorphized {
+			// The meta check lowered an instance for every generic call of the
+			// program, reachable or not, and C generation emits each instance. An
+			// implicit slice copy in one calls this builtin, which no call that
+			// markused follows names.
+			used_fns['array.clone_static_to_depth'] = true
 		}
 		if skip_library_bodies && verbose {
 			eprintln('  [ttime] mu library bodies   ${pre_tc.skipped_library_bodies()} left unchecked, ${pre_tc.library_bodies_checked_late()} checked late (worker threads: ${a.worker_count()})')
@@ -18111,7 +18122,10 @@ pub fn run(args []string) {
 			// Let the target compiler choose PT_INTERP. An explicit DT_NEEDED for
 			// ld.so makes older GNU loaders require the system libc at startup.
 			if prefs.target.arch == 'amd64' {
-				resolved_c_flags << '-Wl,--export-dynamic-symbol=__tls_get_addr'
+				// Export the runtime's __tls_get_addr to the loader. --dynamic-list works with
+				// every GNU ld and lld; --export-dynamic-symbol needs binutils 2.35 or later.
+				resolved_c_flags << '-Wl,--dynamic-list=' + os.join_path(prefs.vroot, 'vlib', 'builtin',
+					'linux_bare', 'tls_get_addr.dynlist')
 			}
 		}
 		if !c_only && !is_o {

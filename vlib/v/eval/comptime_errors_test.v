@@ -208,3 +208,19 @@ fn read() int {
 const answer = read()
 ')! == Value(i64(42))
 }
+
+fn test_comptime_missing_map_defaults_preserve_option_wrapper_identity() {
+	assert comptime_error_value('
+struct Payload { data int; state int; is_error bool }
+struct Defaults {
+	value ?Payload = Payload{data: 42, state: 1, is_error: true}
+}
+fn read() int {
+	values := map[string]Defaults{}
+	missing := values["missing"]
+	payload := missing.value or { return -1 }
+	return payload.data
+}
+const answer = read()
+')! == Value(i64(42))
+}

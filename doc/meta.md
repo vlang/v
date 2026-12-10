@@ -158,7 +158,7 @@ also participate when a value is nested in an array, map, or struct.
 Use an explicit `.str()` call for a method with a mutable receiver; implicit conversion rejects
 such methods so their receiver updates cannot be lost.
 
-```v
+```v meta
 struct Entry {
 	name  string
 	score int

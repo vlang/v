@@ -308,7 +308,7 @@ fn test_eval_defers_vlib_c_initializers_without_fabricating_values() {
 	mut local_bad_failed := false
 	e_local_bad.run_files(a_local_bad) or {
 		local_bad_failed = true
-		assert err.msg().contains('unknown variable `C`'), err.msg()
+		assert err.msg().contains('unsupported native constant `C.MISSING_LOCAL`'), err.msg()
 		[]Value{}
 	}
 	assert local_bad_failed, 'non-vlib .c.v enum error must not be deferred'
