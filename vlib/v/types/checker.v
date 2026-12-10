@@ -1460,6 +1460,8 @@ pub mut:
 	smartcast_call_operands map[int]u32
 	// annotate_pending is the work stack that nested annotate_node calls share.
 	annotate_pending []flat.NodeId
+	// fn_type_key_memo is set while a serial pass memoizes fn_type_from_key.
+	fn_type_key_memo &FnTypeKeyMemo = unsafe { nil }
 	// Private transform/codegen snapshots, and the master from annotation on,
 	// enable this conservative filter; it is sized for the map when built.
 	// Mutable masters and storage probes keep supporting direct map writes.
@@ -10137,9 +10139,13 @@ pub fn (mut tc TypeChecker) annotate_types_with_used_missing_calls(used_fns map[
 	// caches refresh when the file, module or declaration tables change.
 	saved_qualify_cache := tc.qualify_name_cache
 	saved_import_cache := tc.import_info_cache
+	saved_fn_type_key_memo := tc.fn_type_key_memo
+	// The walk resolves every callee identifier to its function type.
+	tc.fn_type_key_memo = &FnTypeKeyMemo{}
 	defer {
 		tc.qualify_name_cache = saved_qualify_cache
 		tc.import_info_cache = saved_import_cache
+		tc.fn_type_key_memo = saved_fn_type_key_memo
 	}
 	if check_memos_enabled() {
 		if isnil(saved_qualify_cache) {
