@@ -4,12 +4,9 @@ import net
 import net.http
 
 fn (ws &Client) has_socket() bool {
-	if ws.transport != none {
-		return rlock ws.client_state {
-			!ws.client_state.transport_closed
-		}
+	return rlock ws.client_state {
+		!ws.client_state.transport_closed && (ws.transport != none || !isnil(ws.conn))
 	}
-	return !isnil(ws.conn) && ws.conn.sock.handle > 1
 }
 
 // socket_read reads from socket into the provided buffer
@@ -76,22 +73,32 @@ fn (mut ws Client) socket_write(bytes []u8) !int {
 	}
 }
 
-// shutdown_socket shuts down the socket properly when connection is closed
+// interrupt_read wakes the reader without releasing its descriptor or TLS state.
+fn (mut ws Client) interrupt_read() {
+	if ws.transport != none {
+		// Custom transports own their cancellation policy: close must wake read.
+		ws.shutdown_socket() or {}
+	} else if !isnil(ws.conn) {
+		net.shutdown(ws.conn.sock.handle)
+	}
+}
+
+// shutdown_socket releases the socket after its reader and writers have stopped.
 fn (mut ws Client) shutdown_socket() ! {
 	ws.debug_log('shutting down socket')
+	already_closed := lock ws.client_state {
+		closed := ws.client_state.transport_closed
+		ws.client_state.transport_closed = true
+		closed
+	}
+	if already_closed {
+		return
+	}
 	if mut transport := ws.transport {
-		already_closed := lock ws.client_state {
-			closed := ws.client_state.transport_closed
-			ws.client_state.transport_closed = true
-			closed
-		}
-		if already_closed {
-			return
-		}
 		transport.close()!
 	} else if ws.is_ssl {
 		ws.ssl_conn.shutdown()!
-	} else {
+	} else if !isnil(ws.conn) {
 		ws.conn.close()!
 	}
 }
