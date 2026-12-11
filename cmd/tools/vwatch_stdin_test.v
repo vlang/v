@@ -190,11 +190,21 @@ fn test_background_restore_does_not_reclaim_terminal() {
 }
 
 fn test_watch_run_forwards_terminal_input() {
+	check_run_forwards_terminal_input(true)
+}
+
+fn test_freebsd_run_forwards_terminal_input() {
+	$if freebsd {
+		check_run_forwards_terminal_input(false)
+	}
+}
+
+fn check_run_forwards_terminal_input(watch bool) {
 	$if windows {
 		return
 	} $else {
 		script_exe := os.find_abs_path_of_executable('script') or { return }
-		tmp_dir := os.join_path(os.vtmp_dir(), 'vwatch_stdin_${os.getpid()}')
+		tmp_dir := os.join_path(os.vtmp_dir(), 'vwatch_stdin_${os.getpid()}_${watch}')
 		os.mkdir_all(tmp_dir)!
 		defer {
 			os.rmdir_all(tmp_dir) or {}
@@ -202,17 +212,37 @@ fn test_watch_run_forwards_terminal_input() {
 		source_path := os.join_path(tmp_dir, 'input.v')
 		marker_path := os.join_path(tmp_dir, 'input.txt')
 		ready_path := os.join_path(tmp_dir, 'pty_ready')
-		os.write_file(source_path, "import os\n\nfn main() {\n\tname := os.input('Enter name: ')\n\tos.write_file(os.args[1], name)!\n}\n")!
+		os.write_file(source_path, r'
+import os
+
+#include <unistd.h>
+
+fn C.tcgetpgrp(fd int) int
+fn C.getpgrp() int
+
+fn main() {
+	$if freebsd {
+		// The program must own its terminal before it can attempt its first read.
+		assert C.tcgetpgrp(0) == C.getpgrp()
+	}
+	name := os.input("Enter name: ")
+	os.write_file(os.args[1], name)!
+}
+')!
 		mut process := os.new_process(script_exe)
 		process.set_redirect_stdio()
 		process.use_pgroup = true
-		command := '${os.quoted_path(vwatch_stdin_vexe)} watch --only-watch=*.v run ${os.quoted_path(source_path)} ${os.quoted_path(marker_path)}'
+		mut args := [vwatch_stdin_vexe]
+		if watch {
+			args << ['watch', '--only-watch=*.v']
+		}
+		args << ['run', source_path, marker_path]
+		command := args.map(os.quoted_path(it)).join(' ')
 		$if openbsd {
 			stty_exe := required_openbsd_tool('stty')
 			process.set_args(openbsd_script_args(stty_exe, command, ready_path))
 		} $else $if macos || freebsd {
-			process.set_args(['-q', '/dev/null', vwatch_stdin_vexe, 'watch', '--only-watch=*.v',
-				'run', source_path, marker_path])
+			process.set_args(['-q', '/dev/null', ...args])
 		} $else {
 			process.set_args(['-q', '-c', command, '/dev/null'])
 		}
@@ -254,12 +284,15 @@ fn test_watch_run_forwards_terminal_input() {
 			}
 			time.sleep(vwatch_terminal_poll_interval)
 		}
-		if process.is_alive() {
+		if process.is_alive() && (watch || !received_input) {
 			process.stdin_write('\x03')
 		}
 		output := startup_output + finish_vwatch_terminal(mut process)
 		assert pty_ready, output
 		assert prompt_ready, output
 		assert received_input, output
+		if !watch {
+			assert process.code == 0, output
+		}
 	}
 }
