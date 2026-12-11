@@ -960,6 +960,9 @@ mut:
 	vlines                         bool
 	line_directive_paths           map[string]string
 	line_directive_fn_start        int
+	last_line_directive            string
+	last_line_directive_end        int
+	block_line_directive           string
 	coverage_files                 map[string]&CoverageInfo
 	coverage_counter_count         int
 	cache_program_files            map[string]bool
@@ -20067,12 +20070,20 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				// GNU statement expression. Keep it visible to returns/propagations in
 				// this block, then discard it before generating the enclosing function.
 				defer_start := g.defers.len
+				outer_block_line_directive := if g.line_directives {
+					g.begin_block_line_directives()
+				} else {
+					''
+				}
 				g.write('({')
 				for bi in 0 .. node.children_count - 1 {
 					g.gen_node(g.a.child(node, bi))
 				}
 				last_id := g.a.child(node, node.children_count - 1)
 				last := g.a.nodes[int(last_id)]
+				if g.line_directives {
+					g.end_block_line_directives(last, outer_block_line_directive)
+				}
 				if last.kind == .expr_stmt {
 					g.gen_expr(g.a.child(&last, 0))
 				} else if int(last.kind) >= int(flat.NodeKind.int_literal) && int(last.kind) <= int(flat.NodeKind.in_expr) {
