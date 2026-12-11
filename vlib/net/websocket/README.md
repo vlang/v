@@ -62,6 +62,16 @@ local machine only. The host must be an address of the server's family (`'::1'` 
 
 ## Owning a client connection
 
+Each connection emits one close event. A peer's close code and reason are preserved;
+an unexpected read failure without a close frame reports 1006 (abnormal closure),
+which is never sent as a close frame.
+
+When `listen()` is running, `close()` sends the closing frame and shuts down the TCP
+socket to wake the reader. The listener then closes the descriptor, releases TLS and
+fragment state, and emits the close event. Join the listener before reconnecting or
+disposing the client. Closing a client without a running listener performs cleanup
+synchronously. Pending frame writes finish before the socket is released.
+
 Plain `ws://` clients and accepted server connections do not create TLS contexts.
 Only `wss://` clients allocate them, including the fresh context retained for reconnection
 after `close`.
@@ -83,6 +93,7 @@ After parsing and validating an HTTP upgrade request, pass its stream and
 The `ServerTransport` provides `read`, `write`, and `close`. Its reads must include
 any unread bytes already buffered by the HTTP parser. A TLS adapter must
 serialize access to its TLS session while allowing pending writes to proceed.
+Its `close` method must be safe to call from another thread and wake a pending `read`.
 
 The method sends the opening response, dispatches callbacks until the connection
 ends, and closes the transport on both success and failure.

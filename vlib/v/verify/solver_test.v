@@ -68,6 +68,19 @@ fn test_counterexample_preserves_unsigned_u32_values_from_both_solvers() ! {
 	assert model.contains('count = 2147483648 (u32)')
 }
 
+fn test_counterexample_decodes_native_size_integer_types() ! {
+	for bits in [32, 64] {
+		value := if bits == 32 { '#xffffffff' } else { '#xffffffffffffffff' }
+		model := parse_counterexample(SolverOutput{ stdout: 'sat\n((p0 ${value}) (p1 ${value}))' }, [
+			Input{ name: 'signed', symbol: 'p0', type_name: 'isize' },
+			Input{ name: 'unsigned', symbol: 'p1', type_name: 'usize' },
+		])!
+		assert model.contains('signed = -1 (isize)')
+		expected := if bits == 32 { '4294967295' } else { '18446744073709551615' }
+		assert model.contains('unsigned = ${expected} (usize)')
+	}
+}
+
 fn test_counterexample_rejects_wrong_or_extra_values() {
 	inputs := [Input{ name: 'x', symbol: 'p0', type_name: 'int' }]
 	for response in ['sat\n((p1 #x00000000))', 'sat\n((p0 true))', 'sat\n((p0 #x00))',
@@ -90,6 +103,35 @@ fn test_solver_configuration_rejects_unbounded_timeouts() {
 	for timeout in [0, -1, 3_600_001] {
 		check(Obligation{}, SolverConfig{ timeout_ms: timeout }) or { continue }
 		assert false, 'accepted invalid timeout ${timeout}'
+	}
+}
+
+fn test_solver_configuration_rejects_unbounded_resource_limits() {
+	for limit in [u64(0), u64(4294967296)] {
+		check(Obligation{}, SolverConfig{ resource_limit: limit }) or { continue }
+		assert false, 'accepted invalid resource limit ${limit}'
+	}
+}
+
+fn test_solver_budgets_are_resource_based_with_no_internal_wall_timeout() {
+	query := solver_query('(check-sat)', SolverConfig{ resource_limit: 123, timeout_ms: 456 })
+	assert query.contains('(set-option :rlimit 123)')
+	assert !query.contains(':timeout')
+	assert solver_arguments('file ; literal.smt2', SolverConfig{}) == ['-smt2', 'file ; literal.smt2']
+	cvc5 := SolverConfig{ kind: .cvc5, resource_limit: 123, timeout_ms: 456 }
+	assert solver_arguments('file ; literal.smt2', cvc5) == ['--lang=smt2', '--rlimit-per=123',
+		'file ; literal.smt2']
+	assert !solver_query('(check-sat)', cvc5).contains(':timeout')
+}
+
+fn test_unknown_reason_parser_does_not_accept_proof_or_extra_commands() ! {
+	assert parse_unknown_reason(SolverOutput{ stdout: 'unknown\n(:reason-unknown "max. resource limit exceeded")\n' })! == 'max. resource limit exceeded'
+	assert parse_unknown_reason(SolverOutput{ stdout: 'unknown\r\n(:reason-unknown resourceout)\r\n' })! == 'resourceout'
+	for output in ['unsat\n(:reason-unknown resourceout)', 'unknown',
+		'unknown\n(:reason-unknown resourceout)\nunsat',
+		'unknown\n(:reason-unknown "resourceout") (exit)', 'unknown\n(:reason-unknown "")'] {
+		parse_unknown_reason(SolverOutput{ stdout: output }) or { continue }
+		assert false, 'accepted malformed reason `${output}`'
 	}
 }
 
@@ -164,7 +206,7 @@ fn test_cvc5_process_gets_its_own_protocol_options_and_unsigned_model() ! {
 		executable := os.join_path(directory, 'cvc5 ; literal')
 		os.write_file(executable, r'#!/bin/sh
 [ "$1" = "--lang=smt2" ] || exit 9
-[ "$2" = "--tlimit-per=5000" ] || exit 10
+[ "$2" = "--rlimit-per=1000000" ] || exit 10
 [ "$#" = 3 ] || exit 11
 model=
 while IFS= read -r line; do
@@ -206,6 +248,45 @@ fn test_real_cvc5_proves_and_decodes_bitvector_counterexamples() ! {
 	}, config)!
 	assert disproved.status == .disproved
 	assert disproved.detail.contains('count = 4294967295 (u32)'), disproved.detail
+}
+
+fn test_real_solvers_report_repeatable_resource_exhaustion_and_feasibility() ! {
+	for kind in [SolverKind.z3, .cvc5] {
+		config := integration_solver_config(kind) or { continue }
+		limited := SolverConfig{ ...config, resource_limit: 1 }
+		obligation := Obligation{
+			smtlib: '(set-logic QF_BV)\n(declare-fun x () (_ BitVec 32))\n(assert (= (bvmul x x) #x00000003))\n(check-sat)'
+		}
+		for _ in 0 .. 2 {
+			result := check(obligation, limited)!
+			assert result.status == .unknown
+			assert result.detail.contains('resource limit exhausted'), result.detail
+			assert !result.cached
+		}
+		feasible := check(Obligation{
+			kind:   .precondition_satisfiable
+			smtlib: '(set-logic QF_BV)\n(assert true)\n(check-sat)'
+		}, config)!
+		assert feasible.status == .proved
+		assert !feasible.cached
+		infeasible := check(Obligation{
+			kind:   .precondition_satisfiable
+			smtlib: '(set-logic QF_BV)\n(assert false)\n(check-sat)'
+		}, config)!
+		assert infeasible.status == .disproved
+		assert infeasible.detail.contains('unsatisfiable requires')
+	}
+}
+
+fn integration_solver_config(kind SolverKind) ?SolverConfig {
+	variable := if kind == .z3 { 'Z3_EXE' } else { 'CVC5_EXE' }
+	name := os.getenv_opt(variable) or { kind.str() }
+	executable := os.find_abs_path_of_executable(name) or {
+		eprintln('SKIP ${kind} integration: set ${variable} or install ${kind}')
+		return none
+	}
+	if !os.is_executable(executable) { return none }
+	return SolverConfig{ kind: kind, executable: executable }
 }
 
 fn test_solver_process_enforces_wall_timeout() ! {

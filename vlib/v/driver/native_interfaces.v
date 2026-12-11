@@ -28,7 +28,7 @@ fn v3_web_native_interface(path string, vroot string) bool {
 // shared native storage. Require their reviewed bytes and a compiler manifest.
 const windows_native_interface_digests = {
 	'vlib/builtin/core_windows.h':             'fc10573182f1bcb809b79a3e3296e36a6e83450228ab363bdf6fd093b74e645f'
-	'vlib/builtin/segfault_handler_windows.h': '7dd1bc51f0aa88168a366b163ea3eb11f4b81751f96e5e806b1ce6895dd2c4ce'
+	'vlib/builtin/segfault_handler_windows.h': 'ab174895ab54c5995c952e74064e6c90b8bb6578d001fd4caee6e938013506d8'
 	'vlib/time/ticks_windows_api.h':           '25ad27919b46ef25ca2bf40a0a4d538335f33b6f43e8ec0ccf26b02ca924211c'
 	'vlib/time/zoneinfo_windows.h':            '31da4392386db279350c4973b0ab42ae0434968ed23f78ace514296ba4731379'
 }

@@ -242,7 +242,11 @@ fn (mut g FlatGen) emit_bootstrap_windows_atomics() {
 	g.writeln('static inline bool atomic_compare_exchange_weak_u32(void* ptr, u32* expected, u32 desired) { return __atomic_compare_exchange_n((u32*)ptr, expected, desired, 0, 5, 5); }')
 	g.writeln('static inline bool atomic_compare_exchange_weak_u64(void* ptr, u64* expected, u64 desired) { return __atomic_compare_exchange_n((u64*)ptr, expected, desired, 0, 5, 5); }')
 	g.writeln('static inline bool atomic_compare_exchange_weak_ptr(void* ptr, void* expected, ptrdiff_t desired) { return __atomic_compare_exchange_n((void**)ptr, (void**)expected, (void*)desired, 1, 5, 5); }')
+	g.writeln('#if defined(__GNUC__) || defined(__clang__)')
 	g.writeln('static inline void cpu_relax(void) { __asm__ __volatile__("" ::: "memory"); }')
+	g.writeln('#else')
+	g.writeln('static inline void cpu_relax(void) { }')
+	g.writeln('#endif')
 	g.writeln('#endif')
 	g.writeln('#endif')
 }

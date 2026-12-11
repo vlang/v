@@ -65,7 +65,7 @@ fn test_unknown_linux_libc_binds_rwlock_kind_weakly() {
 	mut g := FlatGen.new()
 	decls := rwlock_kind_decls(mut g)
 	assert decls.contains('#elif defined(__linux__) && !defined(__ANDROID__) && !defined(CUSTOM_DEFINE_glibc)'), decls
-	assert decls.contains('int pthread_rwlockattr_setkind_np(void* attr, int kind) __attribute__((weak));'), decls
+	assert decls.contains('V_WEAK int pthread_rwlockattr_setkind_np(void* attr, int kind);'), decls
 	$if !linux || freestanding {
 		return
 	}
@@ -82,7 +82,7 @@ int pthread_rwlockattr_init(void* attr);
 int pthread_rwlockattr_destroy(void* attr);
 #define PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP 2
 ${decls}
-int pthread_rwlockattr_getkind_np(const void* attr, int* kind) __attribute__((weak));
+V_WEAK int pthread_rwlockattr_getkind_np(const void* attr, int* kind);
 int main(void) {
 	pthread_rwlockattr_t attr;
 	if (pthread_rwlockattr_init(&attr) != 0) return 1;
