@@ -26,7 +26,7 @@ invocation compiles the interpreter with V. Running a binary never invokes anoth
 
 ## Embedding
 
-```v
+```v norun
 import os
 import wasm.runtime
 

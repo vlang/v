@@ -290,6 +290,10 @@ need formatting. It runs `v fmt -inprocess -l` over up to 64 files per command, 
 
 Ensure that all .md files in the project are formatted properly,
 and that the V code block examples in them can be compiled/formatted too.
+An example that contains an `assert` is also run, and has to exit with code 0,
+so a statement that the documentation makes with an `assert` stays true.
+Mark an example that cannot be run by the check with `v norun`;
+`v check-md -compile-only` runs none of them.
 
 Note: if that command finds formatting errors, they can be fixed with:
 `VAUTOFIX=1 ./v check-md file.md` or with `v check-md -fix file.md`.

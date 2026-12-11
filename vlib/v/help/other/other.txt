@@ -16,7 +16,8 @@ Other less frequently used commands supported by V include:
 
   build-vbinaries  Test if V can be built with different configuration.
 
-  check-md         Check that V examples in markdown files are formatted and can compile.
+  check-md         Check that V examples in markdown files are formatted and can compile,
+                   and that the examples with an `assert` pass when they are run.
 
   clean            Remove the executables that a default V build leaves behind.
 

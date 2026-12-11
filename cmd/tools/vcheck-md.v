@@ -7,7 +7,9 @@ import os
 import os.cmdline
 import rand
 import term
+import time
 import v.help
+import v.cmdexec
 import regex
 
 const too_long_line_length_example = 120
@@ -22,7 +24,27 @@ const non_option_args = cmdline.only_non_options(os.args[2..])
 const is_verbose = os.getenv('VERBOSE') != ''
 const vcheckfolder = os.join_path(os.vtmp_dir(), 'vcheck_${os.getpid()}')
 const should_autofix = os.getenv('VAUTOFIX') != '' || '-fix' in os.args
+// compile the examples, but run none of them
+const compile_only = '-compile-only' in os.args
 const vexe = os.getenv_opt('VEXE') or { @VEXE }
+const default_example_run_timeout_ms = i64(60_000)
+// how long an example that asserts may run, before it is killed and reported
+const example_run_timeout_ms = example_run_timeout()
+
+// example_run_timeout reads the limit from VCHECK_MD_RUN_TIMEOUT_MS. A value that is not a whole
+// number above 0 is refused: read as 0, it would mean that an example can run forever.
+fn example_run_timeout() i64 {
+	value := os.getenv('VCHECK_MD_RUN_TIMEOUT_MS').trim_space()
+	if value == '' || compile_only {
+		return default_example_run_timeout_ms
+	}
+	ms := value.i64()
+	if ms <= 0 || ms.str() != value {
+		eprintln('check-md: VCHECK_MD_RUN_TIMEOUT_MS must be a whole number of milliseconds above 0, not `${value}`')
+		exit(1)
+	}
+	return ms
+}
 
 struct CheckResult {
 pub mut:
@@ -326,6 +348,8 @@ fn eline(file_path string, lnumber int, column int, message string) string {
 }
 
 const default_command = 'compile'
+// keywords that change how an example is checked, without being a check themselves
+const example_modifiers = ['nofmt', 'norun']
 // fence languages that begin with `v` but hold something other than V source
 const non_v_fence_languages = ['vml']
 
@@ -448,7 +472,7 @@ fn (mut f MDFile) parse_line(lnumber int, line string) {
 			mut command := line.replace('```v', '').trim_space()
 			if command == '' {
 				command = default_command
-			} else if command == 'nofmt' {
+			} else if command.fields().all(it in example_modifiers) {
 				command += ' ${default_command}'
 			}
 			f.current = VCodeExample{
@@ -651,6 +675,18 @@ fn silent_cmdexecute(cmd string) int {
 	return res.exit_code
 }
 
+// example_has_assert tells whether an example states something that only running it can check.
+fn example_has_assert(lines []string) bool {
+	return lines.any(it.trim_space().starts_with('assert '))
+}
+
+// run_example runs a compiled example in the folder of the check, with an empty stdin, and
+// kills it after example_run_timeout_ms, so an example that never ends fails instead of hanging.
+fn run_example(efile string) os.Result {
+	verbose_println(efile)
+	return cmdexec.run_in_with_timeout(efile, []string{}, vcheckfolder, example_run_timeout_ms)
+}
+
 fn get_fmt_exit_code(vfile string, vexe string) int {
 	return silent_cmdexecute('${os.quoted_path(vexe)} fmt -verify ${os.quoted_path(vfile)}')
 }
@@ -672,9 +708,14 @@ fn (mut f MDFile) check_examples() {
 		// eprintln('>>> checking example ${vfile} ...')
 		vcontent := e.text.join('\n') + '\n'
 		os.write_file(vfile, vcontent) or { panic(err) }
-		mut acommands := e.command.split(' ')
+		mut acommands := e.command.fields()
 		nofmt := 'nofmt' in acommands
+		should_run := !compile_only && 'norun' !in acommands && example_has_assert(e.text)
 		for command in acommands {
+			if command in example_modifiers {
+				// they change how the other keywords are checked, and are no check themselves
+				continue
+			}
 			f.progress('OK: ${f.oks:3}, W: ${f.warnings:2}, E: ${f.errors:2}, F: ${f.ferrors:2}, ex. ${eidx + 1:3}/${f.examples.len:-3}, from line ${e.sline:4} to line ${e.eline:-4} of ${f.lines.len:-4}, command: ${command:12s}')
 			fmt_res := if nofmt { 0 } else { get_fmt_exit_code(vfile, vexe) }
 			f.ferrors += fmt_res
@@ -695,6 +736,31 @@ fn (mut f MDFile) check_examples() {
 						should_cleanup_vfile = false
 						f.errors++
 						continue
+					}
+					if should_run {
+						// The example makes a claim with `assert`; a claim that is only
+						// compiled can stop being true without anyone noticing.
+						if !os.exists(efile) {
+							eprintln(eline(f.path, e.sline, 0, 'example has an `assert`, but compiling it produced no executable to run; use `-compile-only` for a build that cannot run here'))
+							eprintln(vcontent)
+							should_cleanup_vfile = false
+							f.errors++
+							continue
+						}
+						run_time := time.new_stopwatch()
+						run_res := run_example(efile)
+						if run_res.exit_code != 0 {
+							if run_time.elapsed().milliseconds() >= example_run_timeout_ms {
+								eprintln(eline(f.path, e.sline, 0, 'example compiled, but did not finish within ${example_run_timeout_ms} ms when it was run, and was stopped (VCHECK_MD_RUN_TIMEOUT_MS changes the limit); if it cannot be run by the check, mark it `v norun`'))
+							} else {
+								eprintln(eline(f.path, e.sline, 0, 'example compiled, but failed when it was run (exit code ${run_res.exit_code}); if it cannot be run by the check, mark it `v norun`'))
+							}
+							eprint(run_res.output)
+							eprintln(vcontent)
+							should_cleanup_vfile = false
+							f.errors++
+							continue
+						}
 					}
 					f.oks++
 				}
@@ -857,7 +923,6 @@ fn (mut f MDFile) check_examples() {
 					}
 					f.oks++
 				}
-				'nofmt' {}
 				// mark the example as playable inside docs
 				'play' {}
 				// same as play, but run example as a test
@@ -865,7 +930,7 @@ fn (mut f MDFile) check_examples() {
 				// when ```vmod
 				'mod' {}
 				else {
-					eprintln(eline(f.path, e.sline, 0, 'unrecognized command: "${command}", use one of: wip/ignore/compile/failcompile/okfmt/nofmt/oksyntax/badsyntax/cgen/globals/live/meta/shared'))
+					eprintln(eline(f.path, e.sline, 0, 'unrecognized command: "${command}", use one of: wip/ignore/compile/failcompile/okfmt/nofmt/norun/oksyntax/badsyntax/cgen/globals/live/meta/shared'))
 					should_cleanup_vfile = false
 					f.errors++
 				}
