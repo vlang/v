@@ -3647,6 +3647,39 @@ fn (tc &TypeChecker) ownership_fn_name(node flat.Node) string {
 	return tc.qualify_fn_name(node.value)
 }
 
+// A clone can duplicate owned fields while retaining pointers in plain-data
+// fields. Only erase parameter provenance when every field becomes independent.
+fn (tc &TypeChecker) ownership_autofree_copy_has_independent_storage(typ Type, mut seen map[u32]bool) bool {
+	clean := unalias_type(typ)
+	match clean {
+		String, Primitive, Char, Rune, ISize, USize, Enum { return true }
+		Array {
+			return tc.ownership_autofree_copy_has_independent_storage(clean.elem_type, mut seen)
+		}
+		ArrayFixed {
+			return tc.ownership_autofree_copy_has_independent_storage(clean.elem_type, mut seen)
+		}
+		Map {
+			return tc.ownership_autofree_copy_has_independent_storage(clean.key_type, mut seen)
+				&& tc.ownership_autofree_copy_has_independent_storage(clean.value_type, mut seen)
+		}
+		Struct {
+			name := clean.source_type_id()
+			if flat.source_type_query(name).has(.c_prefix) || name in tc.unions { return false }
+			if seen[name] { return true }
+			seen[name] = true
+			for field in tc.struct_fields_for_type(name) {
+				if tc.struct_field_is_shared(name, field.name)
+					|| !tc.ownership_autofree_copy_has_independent_storage(field.typ, mut seen) {
+					return false
+				}
+			}
+			return true
+		}
+		else { return false }
+	}
+}
+
 // Match the independent copy inserted when a by-value parameter is stored in an
 // aggregate. Strings acquire their own buffer; explicit user destructors retain
 // their existing transfer policy.
@@ -3657,6 +3690,8 @@ fn (tc &TypeChecker) ownership_autofree_copies_parameter_storage(fn_name string,
 		|| tc.ownership_borrowed_copy_missing_clone(id, typ) != none {
 		return false
 	}
+	mut seen := map[u32]bool{}
+	if !tc.ownership_autofree_copy_has_independent_storage(typ, mut seen) { return false }
 	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
 	fn_node := tc.a.node(flat.NodeId(decl.idx))
 	if fn_node.skip_ownership_drops()

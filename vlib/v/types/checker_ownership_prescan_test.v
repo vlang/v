@@ -127,9 +127,9 @@ fn test_autofree_prescan_parameter_copy_preserves_wrapped_field_aliases() {
 	}
 }
 
-fn test_autofree_prescan_direct_receiver_copy_requires_exact_return_type() {
+fn test_autofree_prescan_direct_receiver_copy_requires_independent_exact_return_type() {
 	$if ownership ? {
-		for target in ['Cell', '?Cell', 'CellAlias'] {
+		for index, target in ['Cell', '?Cell', 'CellAlias', 'Cell', 'Cell', 'Cell'] {
 			mut a := flat.FlatAst.new()
 			param := a.add_node(flat.Node{
 				kind:  .param
@@ -158,10 +158,26 @@ fn test_autofree_prescan_direct_receiver_copy_requires_exact_return_type() {
 			tc.autofree_mode = true
 			tc.top_level_idx = [i32(fn_id)]
 			tc.type_aliases.set(flat.source_type_id('CellAlias'), 'Cell')
+			tc.structs[flat.source_type_id('PlainData')] = [StructField{
+				name: 'pointer'
+				typ:  *tc.parse_type(flat.source_type_id('&int'))
+			}]
 			tc.structs[flat.source_type_id('Cell')] = [StructField{
 				name: 'text'
 				typ:  *tc.parse_type(flat.source_type_string)
 			}]
+			if index >= 3 {
+				// Default cloning skips pointer fields, including those inside a
+				// plain-data field with no destructor. Recursive value arrays can
+				// instead acquire independent storage at every level.
+				extra_type := ['&int', 'PlainData', '[]Cell'][index - 3]
+				mut fields := tc.structs[flat.source_type_id('Cell')].clone()
+				fields << StructField{
+					name: 'nested'
+					typ:  *tc.parse_type(flat.source_type_id(extra_type))
+				}
+				tc.structs[flat.source_type_id('Cell')] = fields
+			}
 			tc.fn_ret_types['Cell.keep'] = *tc.parse_type(flat.source_type_id(target))
 			tc.ownership_prescan_fn_return_node('Cell.keep', *a.node(fn_id), false)
 			return_sources := tc.ownership_state().ownership_fn_returns_param['Cell.keep'] or {
@@ -170,7 +186,7 @@ fn test_autofree_prescan_direct_receiver_copy_requires_exact_return_type() {
 			return_params := tc.ownership_state().ownership_fn_return_params['Cell.keep'] or {
 				[]OwnershipReturnParamSlot{}
 			}
-			if target == 'Cell' {
+			if target == 'Cell' && index !in [3, 4] {
 				assert return_sources.len == 0
 				assert return_params.len == 0
 				assert 'Cell.keep' in tc.ownership_state().ownership_fns

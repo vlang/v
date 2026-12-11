@@ -441,6 +441,7 @@ mut:
 	call_provenance_borrow_params   map[int][]bool
 	array_append_fresh_return_fns   map[int]bool
 	autofree_independent_return_fns map[int]bool
+	autofree_parameter_proofs       map[int][]AutofreeParamProof
 	preserve_call_provenance        bool
 	borrow_param_mentions           &BorrowParamMentions = unsafe { nil }
 	used_fns                        map[string]bool
@@ -3275,6 +3276,7 @@ fn (mut t Transformer) prepare() {
 	}
 	t.prepare_array_append_fresh_return_fns()
 	t.prepare_autofree_independent_return_fns()
+	t.prepare_autofree_parameter_proofs()
 }
 
 fn (mut t Transformer) rebuild_embedded_fields_index() {
@@ -6414,6 +6416,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		call_provenance_borrow_params:          t.call_provenance_borrow_params
 		array_append_fresh_return_fns:          t.array_append_fresh_return_fns
 		autofree_independent_return_fns:        t.autofree_independent_return_fns
+		autofree_parameter_proofs:              t.autofree_parameter_proofs
 		comptime_reflected_params:              t.comptime_reflected_params
 		// Function-body lowering records operator helpers as used. Each parallel
 		// worker therefore needs private map storage; sharing this map races on
