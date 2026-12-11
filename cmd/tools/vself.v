@@ -379,11 +379,11 @@ fn extract_self_options(args []string, protected_prefix_count int) (int, bool, [
 			should_skip_repeat_check = false
 			continue
 		}
-		if arg == '-cf' || pref.option_may_consume_value(arg) {
-			filtered << arg
+		if arg == '-cf' || pref.option_may_consume_value(arg.clone()) {
 			next := args[prefix_count + i + 1] or { '' }
 			should_skip_repeat_check = arg !in ['-prof', '-profile'] || next == '-'
 				|| !next.starts_with('-')
+			filtered << arg
 			continue
 		}
 		if !removed_self_command && arg == 'self' {
@@ -395,7 +395,7 @@ fn extract_self_options(args []string, protected_prefix_count int) (int, bool, [
 			continue
 		}
 		if repeat_count == 1 {
-			count := repeat_count_arg(arg)
+			count := repeat_count_arg(arg.clone())
 			if count > 0 {
 				repeat_count = count
 				continue
@@ -760,7 +760,7 @@ fn compile_with_pgo(vroot string, vexe string, args []string, out_binary string,
 	// Cover both worker dispatch and the serial checker/codegen paths. The serial
 	// run changes only its child's environment, not the final build's.
 	serial_training := !no_parallel && os.getenv('VJOBS') != '1'
-	if !run_training(pgo_binary, training_args, pgo_workspace, 'cmd_v_serial_training.c',
+	if !run_training(pgo_binary, training_args.clone(), pgo_workspace, 'cmd_v_serial_training.c',
 		serial_training, '')
 	{
 		return false
@@ -915,7 +915,7 @@ fn bootstrap_c_cmd(cc string, out_binary string, vc_source string) string {
 	return parts.join(' ')
 }
 
-fn list_folder(short_v_name string, bmessage string, message string) {
+fn list_folder(short_v_name &string, bmessage string, message string) {
 	if !is_debug {
 		return
 	}
