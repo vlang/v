@@ -182,7 +182,9 @@ fn (cache ProofCache) store_proof(executable string) ! {
 	if cache.contains_proof() { return }
 	// The temporary file lives in the destination directory, so rename publishes
 	// a complete record atomically. Concurrent identical writers are harmless.
-	temporary := os.join_path(cache.directory, '${cache.key}.${rand.uuid_v4()}.tmp')
+	// Its name stays short: the cache directory can already be near the Windows
+	// path length limit, and a key-sized name pushed it over.
+	temporary := os.join_path(cache.directory, '${rand.uuid_v4()}.tmp')
 	defer { os.rm(temporary) or {} }
 	mut file := os.open_file(temporary, 'wbx', 0o600)!
 	defer { file.close() }
