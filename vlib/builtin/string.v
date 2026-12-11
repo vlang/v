@@ -984,15 +984,17 @@ fn string_plus_many_general(data_len int, input_base &string) string {
 		len: new_len
 	}
 	mut offset := 0
-	unsafe {
-		for i := 0; i < data_len; i++ {
-			part := input_base[i]
-			part_len := if part.len > 0 { part.len } else { 0 }
-			if part_len > 0 {
-				vmemcpy_unchecked(res.str + offset, part.str, part_len)
-				offset += part_len
-			}
+	for i := 0; i < data_len; i++ {
+		// Like the length loop, read each part as an unsafe alias: -autofree copies a
+		// part declared inside an unsafe block before it is copied into the result.
+		part := unsafe { input_base[i] }
+		part_len := if part.len > 0 { part.len } else { 0 }
+		if part_len > 0 {
+			unsafe { vmemcpy_unchecked(res.str + offset, part.str, part_len) }
+			offset += part_len
 		}
+	}
+	unsafe {
 		res.str[new_len] = 0 // V strings are not null terminated, but just in case
 	}
 	return res
