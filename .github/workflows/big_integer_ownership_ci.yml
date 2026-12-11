@@ -9,6 +9,7 @@ on:
       - 'vlib/v/types/checker_tail_stmt.v'
       - 'vlib/v/transform/**'
       - 'vlib/v/compiler_tests/autofree_struct_compound_assign_test.v'
+      - 'vlib/v/compiler_tests/autofree_array_append_receiver_test.v'
       - 'vlib/v/gen/c/stmt.v'
       - 'vlib/v/skills/v-lang/references/MUTABILITY.md'
       - 'vlib/v/tests/autofree_print_borrowed_bigint_str_test.v'
@@ -55,19 +56,21 @@ jobs:
           VTEST_CFLAGS: '-fsanitize=address -fno-omit-frame-pointer -g'
           ASAN_OPTIONS: 'detect_leaks=1'
         run: ./v -cc ${{ matrix.compiler }} -silent vlib/v/compiler_tests/autofree_struct_compound_assign_test.v
+      - name: Verify borrowed parameter array appends
+        run: ./v -cc ${{ matrix.compiler }} -silent vlib/v/compiler_tests/autofree_array_append_receiver_test.v
       - name: Verify mutable array caller ownership
         run: |
           ./v -cc ${{ matrix.compiler }} -autofree -gc none -nocache -silent vlib/v/tests/autofree_mut_array_replacement_test.v
       - name: Verify borrowed custom string printing
         run: ./v -cc ${{ matrix.compiler }} -autofree -gc none -nocache -silent vlib/v/tests/autofree_print_borrowed_bigint_str_test.v
       - name: Verify match tuple field ownership
-        run: ./v -cc ${{ matrix.compiler }} -autofree -gc none -enable-globals -nocache -silent vlib/v/tests/autofree_match_tuple_field_test.v
+        run: ./v -cc ${{ matrix.compiler }} -autofree -gc none -nocache -silent vlib/v/tests/autofree_match_tuple_field_test.v
       - name: Verify TinyCC ownership regressions
         if: matrix.compiler == 'clang'
         run: |
           ./v -cc tcc -no-retry-compilation -autofree -gc none -nocache -silent vlib/v/tests/autofree_mut_array_replacement_test.v
           ./v -cc tcc -no-retry-compilation -autofree -gc none -nocache -silent vlib/v/tests/autofree_print_borrowed_bigint_str_test.v
-          ./v -cc tcc -no-retry-compilation -autofree -gc none -enable-globals -nocache -silent vlib/v/tests/autofree_match_tuple_field_test.v
+          ./v -cc tcc -no-retry-compilation -autofree -gc none -nocache -silent vlib/v/tests/autofree_match_tuple_field_test.v
       - name: Verify arithmetic and printing allocations
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -172,5 +175,5 @@ jobs:
       - name: Verify formatting
         if: always() && steps.build.outcome == 'success'
         run: |
-          ./v fmt -w vlib/math/big/integer.v vlib/math/big/decimal.v vlib/math/big/arithmetic_allocations_test.c.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/types/checker_ownership_notd_ownership.v vlib/v/types/checker_tail_stmt.v vlib/v/transform/transform.v vlib/v/compiler_tests/autofree_struct_compound_assign_test.v vlib/v/gen/c/stmt.v vlib/v/tests/autofree_mut_array_replacement_test.v vlib/v/tests/autofree_print_borrowed_bigint_str_test.v vlib/v/tests/autofree_match_tuple_field_test.v
+          ./v fmt -w vlib/math/big/integer.v vlib/math/big/decimal.v vlib/math/big/arithmetic_allocations_test.c.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/types/checker_ownership_notd_ownership.v vlib/v/types/checker_tail_stmt.v vlib/v/transform/transform.v vlib/v/transform/array.v vlib/v/compiler_tests/autofree_struct_compound_assign_test.v vlib/v/compiler_tests/autofree_array_append_receiver_test.v vlib/v/gen/c/stmt.v vlib/v/tests/autofree_mut_array_replacement_test.v vlib/v/tests/autofree_print_borrowed_bigint_str_test.v vlib/v/tests/autofree_match_tuple_field_test.v
           git diff --exit-code

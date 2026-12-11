@@ -23114,6 +23114,7 @@ fn (t &Transformer) local_binding_before(name string, before flat.NodeId) ?bool 
 struct LocalBindingFlags {
 	is_shared bool
 	is_mut    bool
+	is_param  bool
 }
 
 fn (t &Transformer) local_binding_flags_before(name string, before flat.NodeId) ?LocalBindingFlags {
@@ -23144,6 +23145,7 @@ fn (t &Transformer) local_binding_flags_before(name string, before flat.NodeId) 
 	mut found := false
 	mut is_shared := false
 	mut is_mut := false
+	mut is_param := false
 	for path_idx := path.len - 1; path_idx > 0; path_idx-- {
 		parent := t.a.nodes[path[path_idx]]
 		next_id := path[path_idx - 1]
@@ -23176,17 +23178,20 @@ fn (t &Transformer) local_binding_flags_before(name string, before flat.NodeId) 
 			child := t.a.nodes[child_id]
 			if child.kind == .param && child.value_text() == name {
 				found = true
+				is_param = true
 				is_shared = flat.source_type_shape(transform_trimmed_type_id(child.typ)).has(.shared_type)
 				is_mut = child.is_mut
 			} else if parent.kind == .for_in_stmt && inside_for_in_body && i < 2
 				&& child.kind == .ident && child.value_text() == name {
 				found = true
 				is_shared = false
+				is_param = false
 				is_mut = child.is_mut
 			} else if child.kind == .decl_assign {
 				if binding_shared := t.local_decl_shared_binding(child, name) {
 					found = true
 					is_shared = binding_shared
+					is_param = false
 					is_mut = child.is_mut
 					for lhs_idx := 0; lhs_idx < child.children_count; lhs_idx += 2 {
 						lhs := t.a.child_node(&child, lhs_idx)
@@ -23205,6 +23210,7 @@ fn (t &Transformer) local_binding_flags_before(name string, before flat.NodeId) 
 	return LocalBindingFlags{
 		is_shared: is_shared
 		is_mut:    is_mut
+		is_param:  is_param
 	}
 }
 
