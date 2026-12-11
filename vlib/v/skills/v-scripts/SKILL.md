@@ -39,7 +39,7 @@ in a `.v` file, this is why.
 Top-level executable statements share the implicit `main` function's local scope.
 Pass their values to a named function as arguments:
 
-```v
+```v compile
 fn identity(value int) int {
 	return value
 }
