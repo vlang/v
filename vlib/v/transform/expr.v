@@ -2405,12 +2405,39 @@ fn (mut t Transformer) transform_infix_optional_none_ops(_id flat.NodeId, node f
 		t.pending_stmts << t.make_decl_assign_typed(pinned, opt_expr, opt_type)
 		opt_expr = t.make_ident(pinned)
 		t.lower_discarded_nil_operand_effects(nil_id)
+	} else if t.autofree_none_cmp_owns_operand(opt_id, opt_type) {
+		// `f() == none` only reads the `ok` flag, so nothing else ever sees the payload
+		// that `f()` returned. Save the flag, then release the payload right away.
+		pinned := t.new_temp('opt_none_cmp')
+		t.pending_stmts << t.make_decl_assign_typed(pinned, opt_expr, opt_type)
+		ok_name := t.new_temp('opt_none_ok')
+		t.pending_stmts << t.make_decl_assign_typed(ok_name, t.make_selector(t.make_ident(pinned),
+			'ok', flat.source_type_bool), flat.source_type_bool)
+		t.pending_stmts << t.make_expr_stmt(t.make_call_typed('drop_owned', [
+			t.make_ident(pinned),
+		], flat.source_type_void))
+		if node.op == .eq {
+			return t.make_prefix(.not, t.make_ident(ok_name))
+		}
+		return t.make_ident(ok_name)
 	}
 	ok := t.make_selector(opt_expr, 'ok', flat.source_type_bool)
 	if node.op == .eq {
 		return t.make_prefix(.not, ok)
 	}
 	return ok
+}
+
+// autofree_none_cmp_owns_operand reports whether the operand of a `none` comparison is a
+// call whose option result owns a payload that nothing else will release.
+fn (t &Transformer) autofree_none_cmp_owns_operand(opt_id flat.NodeId, opt_type u32) bool {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_value_semantics {
+		return false
+	}
+	if t.a.nodes[int(t.unwrap_parens(opt_id))].kind != .call {
+		return false
+	}
+	return t.tc.ownership_type_requires_destruction(t.tc.parse_type(opt_type))
 }
 
 // nil_operand_carries_statements reports whether a `nil` operand does anything besides
