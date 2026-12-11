@@ -29905,10 +29905,9 @@ fn seed_initial_module_nodes(a &flat.FlatAst, initial_file_nodes []int, explicit
 	}
 }
 
-// canonicalize_colliding_initial_modules gives each initial file whose module
-// name is also imported the path-qualified module name its location under a
-// module root implies, if any. Like imports_from_files it records the paths it
-// resolves in `a`.
+// canonicalize_colliding_initial_modules qualifies initial module names that
+// collide with an explicit import or a globally available module. Like
+// imports_from_files it records the paths it resolves in `a`.
 fn canonicalize_colliding_initial_modules(mut a flat.FlatAst, prefs &pref.Preferences, initial_files []string, explicit_imports map[string]bool) {
 	canonicalize_colliding_initial_module_nodes(mut a, prefs, selected_file_node_ids(mut a,
 		initial_files), explicit_imports)
@@ -29918,11 +29917,22 @@ fn canonicalize_colliding_initial_modules(mut a flat.FlatAst, prefs &pref.Prefer
 // canonicalize_colliding_initial_modules for the `.file` nodes of the initial
 // files.
 fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.Preferences, initial_file_nodes []int, explicit_imports map[string]bool) {
+	mut global_dirs := map[string]string{}
 	for file_idx in initial_file_nodes {
 		file_node := a.nodes[file_idx]
 		module_name := test_file_module_name(a, file_node)
-		if module_name.len == 0 || module_name !in explicit_imports {
+		if module_name.len == 0 || module_name in ['main', 'builtin'] || module_name.contains('.') {
 			continue
+		}
+		if module_name !in explicit_imports {
+			if module_name !in global_dirs {
+				global_dirs[module_name] = resolve_global_module_path(prefs, module_name, module_name)
+			}
+			global_dir := global_dirs[module_name]
+			if global_dir.len == 0
+				|| import_dir_real_path(global_dir) == import_dir_real_path(os.dir(file_node.value)) {
+				continue
+			}
 		}
 		identity := initial_module_path_identity(prefs, file_node.value, module_name) or {
 			continue
@@ -29943,6 +29953,9 @@ fn initial_module_path_identity(prefs &pref.Preferences, file string, module_nam
 		roots << prefs.module_search_paths
 	}
 	roots << os.join_path_single(prefs.vroot, 'vlib')
+	if prefs.module_search_paths.len == 0 {
+		roots << os.vmodules_paths()
+	}
 	project_root := nearest_vmod_root_for_file(file)
 	if project_root.len > 0 {
 		roots << v3_directory_source_root(project_root)
@@ -29962,6 +29975,21 @@ fn initial_module_path_identity(prefs &pref.Preferences, file string, module_nam
 		relative := file_dir[prefix.len..]
 		if relative.contains('/') && relative.all_after_last('/') == module_name {
 			return relative.replace('/', '.')
+		}
+	}
+	if project_root.len > 0 {
+		source_root := os.real_path(v3_directory_source_root(project_root)).replace('\\', '/').trim_right('/')
+		prefix := source_root + '/'
+		if file_dir.starts_with(prefix) {
+			relative := file_dir[prefix.len..]
+			if relative.all_after_last('/') == module_name {
+				manifest := vmod.from_file(os.join_path_single(project_root, 'v.mod')) or {
+					return none
+				}
+				if manifest.name.len > 0 {
+					return manifest.name + '.' + relative.replace('/', '.')
+				}
+			}
 		}
 	}
 	return none
@@ -30128,6 +30156,19 @@ fn import_module_identity_with_path_cache(prefs &pref.Preferences, import_path s
 		}
 		if import_dir_real_path(short_dir) != real_import_dir {
 			return import_path
+		}
+	}
+	if short_dir.len > 0 && import_dir.len > 0 {
+		// A local short name can resolve back to this directory while hiding a
+		// global module that a dependency still needs. Keep their identities apart.
+		global_dir := resolve_global_module_path(prefs, short_name, short_name)
+		if global_dir.len > 0 && global_dir != import_dir {
+			if real_import_dir.len == 0 {
+				real_import_dir = import_dir_real_path(import_dir)
+			}
+			if import_dir_real_path(global_dir) != real_import_dir {
+				return import_path
+			}
 		}
 	}
 	return short_name
@@ -30319,7 +30360,12 @@ fn resolve_local_or_project_module_path(prefs &pref.Preferences, mod_name string
 			return alias_path
 		}
 	}
-	if project_root.len > 0 {
+	// Standard-library dependencies must not resolve through the application's
+	// project root. Importer-local modules and explicit search paths still apply.
+	if project_root.len > 0
+		&& (importing_file.len == 0
+		|| !real_path_is_in_dir(import_dir_real_path(os.dir(importing_file)),
+			import_dir_real_path(os.join_path_single(prefs.vroot, 'vlib')))) {
 		if alias_path := resolve_local_module_alias_path(project_root, top_name, mod_name) {
 			return alias_path
 		}
