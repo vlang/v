@@ -53,6 +53,37 @@ fn (mut t Transformer) make_guard_value_decls(name string, value flat.NodeId, va
 	return [t.make_decl_assign_typed(name, value, value_type_id)]
 }
 
+// append_guard_slot_decls binds the named slots of the multi-value payload in the guard
+// temporary `tmp_name`. Under -autofree, owned slots bound to `_` are dropped, and named
+// slots that can share storage with them are bound to copies (see the checker's
+// ownership_note_guard_call_slots).
+fn (mut t Transformer) append_guard_slot_decls(cond_id flat.NodeId, rhs_id flat.NodeId, lhs_ids []flat.NodeId, tmp_name string, value_type_source_id u32, mut value_decls []flat.NodeId, mut binding_names []string, mut blank_drops []flat.NodeId) {
+	rhs_types := t.multi_return_types_for_expr(rhs_id, lhs_ids.len) or { return }
+	guard_slots := !isnil(t.tc) && !t.cur_fn_manualfree
+	for i, lhs_item_id in lhs_ids {
+		lhs_item := t.a.nodes[int(lhs_item_id)]
+		is_blank := lhs_item.kind != .ident || lhs_item.value == '_'
+		drops_slot := is_blank && guard_slots && t.tc.ownership_guard_drops_blank_slot(cond_id, i)
+		if is_blank && !drops_slot {
+			continue
+		}
+		field_type := rhs_types[i].source_type_id()
+		payload := t.make_selector(t.make_ident(tmp_name), 'value', value_type_source_id)
+		mut field := t.make_selector(payload, 'arg${i}', field_type)
+		if drops_slot {
+			// Nothing else frees an owned payload slot that is bound to `_`.
+			t.append_owned_lvalue_drop_before_assign(field, field_type, mut blank_drops)
+			continue
+		}
+		if guard_slots && t.tc.ownership_guard_clones_slot(cond_id, i) {
+			field = t.make_compiler_default_borrowed_clone_value(field, field_type, true)
+			t.drain_pending(mut value_decls)
+		}
+		value_decls << t.make_guard_value_decls(lhs_item.value, field, field_type)
+		binding_names << lhs_item.value
+	}
+}
+
 fn (mut t Transformer) preserve_guard_binding_mutability(guard flat.Node, decls []flat.NodeId) {
 	cond := t.a.nodes[int(t.a.child(&guard, 0))]
 	lhs_ids := t.multi_assign_lhs_ids(cond)
@@ -422,20 +453,10 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node flat.Node, tail GuardR
 	}
 	mut value_decls := []flat.NodeId{}
 	mut binding_names := []string{}
+	mut blank_drops := []flat.NodeId{}
 	if lhs_ids.len > 1 {
-		if rhs_types := t.multi_return_types_for_expr(rhs_id, lhs_ids.len) {
-			for i, lhs_item_id in lhs_ids {
-				lhs_item := t.a.nodes[int(lhs_item_id)]
-				if lhs_item.kind != .ident || lhs_item.value == '_' {
-					continue
-				}
-				field_type := rhs_types[i].source_type_id()
-				payload := t.make_selector(t.make_ident(tmp_name), 'value', value_type_source_id)
-				field := t.make_selector(payload, 'arg${i}', field_type)
-				value_decls << t.make_guard_value_decls(lhs_item.value, field, field_type)
-				binding_names << lhs_item.value
-			}
-		}
+		t.append_guard_slot_decls(cond_id, rhs_id, lhs_ids, tmp_name, value_type_source_id, mut
+			value_decls, mut binding_names, mut blank_drops)
 	}
 	if value_decls.len == 0 && lhs.is_mut && lhs_ids.len == 1 && lhs.value != '_' {
 		if payload_ref := t.mut_optional_param_payload_ref(rhs_id, value_type_source_id) {
@@ -452,6 +473,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node flat.Node, tail GuardR
 	mut then_children := []flat.NodeId{}
 	t.preserve_guard_binding_mutability(node, value_decls)
 	then_children << value_decls
+	then_children << blank_drops
 	then_children << t.guard_branch_stmts(then_id, guard_assignment_tail(tail, binding_names))
 	then_block := t.make_block_prefix_scope_drops(then_children)
 	then_invalidated := t.reset_guard_smartcasts(smartcasts)
@@ -1764,19 +1786,11 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node flat.Node, target_name
 	saved_var_types := t.var_types.clone()
 	saved_heaped_state := t.save_heaped_local_state()
 	mut value_decls := []flat.NodeId{}
+	mut blank_drops := []flat.NodeId{}
 	if lhs_ids.len > 1 {
-		if rhs_types := t.multi_return_types_for_expr(rhs_id, lhs_ids.len) {
-			for i, lhs_item_id in lhs_ids {
-				lhs_item := t.a.nodes[int(lhs_item_id)]
-				if lhs_item.kind != .ident || lhs_item.value == '_' {
-					continue
-				}
-				field_type := rhs_types[i].source_type_id()
-				payload := t.make_selector(t.make_ident(tmp_name), 'value', value_type_source_id)
-				field := t.make_selector(payload, 'arg${i}', field_type)
-				value_decls << t.make_guard_value_decls(lhs_item.value, field, field_type)
-			}
-		}
+		mut binding_names := []string{}
+		t.append_guard_slot_decls(cond_id, rhs_id, lhs_ids, tmp_name, value_type_source_id, mut
+			value_decls, mut binding_names, mut blank_drops)
 	}
 	if value_decls.len == 0 && lhs.is_mut && lhs_ids.len == 1 && lhs.value != '_' {
 		// As in the statement form (try_expand_if_guard_with_tail).
@@ -1790,8 +1804,10 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node flat.Node, target_name
 	t.preserve_guard_binding_mutability(if_node, value_decls)
 	then_id := t.a.child(&if_node, 1)
 	then_block0 := t.if_value_branch_block(then_id, target_name, target_type_id)
-	mut then_children := []flat.NodeId{cap: int(t.a.nodes[int(then_block0)].children_count) + value_decls.len}
+	mut then_children := []flat.NodeId{cap: int(t.a.nodes[int(then_block0)].children_count) +
+		value_decls.len + blank_drops.len}
 	then_children << value_decls
+	then_children << blank_drops
 	then_children << t.a.children_of(&t.a.nodes[int(then_block0)])
 	then_block := t.make_block_prefix_scope_drops(then_children)
 	t.restore_var_types(saved_var_types)
