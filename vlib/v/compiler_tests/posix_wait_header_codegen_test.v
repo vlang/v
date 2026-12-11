@@ -155,7 +155,12 @@ fn wait_header_has_include_directive(c_code string) bool {
 		trimmed := line.trim_space()
 		if trimmed.starts_with('#include') {
 			// Bundled runtime headers remain C toolchain inputs.
-			if trimmed.ends_with('/vlib/builtin/track_heap_checks.h"') { continue }
+			normalized := trimmed.replace('\\', '/')
+			if normalized.ends_with('/vlib/builtin/track_heap_checks.h"')
+				|| normalized.ends_with('/vlib/builtin/track_heap_decls.h"')
+				|| normalized.ends_with('/vlib/builtin/alloc_fastpaths.h"') {
+				continue
+			}
 			return true
 		}
 	}

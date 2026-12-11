@@ -131,7 +131,7 @@ fn test_or_review_codegen_fixtures() {
 	assert free_body.contains('((void)0);'), 'default free did not lower to no-op'
 	assert !c_source.contains('H__free('), 'default free emitted missing user method call'
 	map_body := or_review_c_body(c_source, 'void backed_enum_map_key_size(')
-	assert map_body.contains('new_map(sizeof(u64), sizeof(i64), map_hash_int_8, map_eq_int_8'), 'backed enum map key size does not match 8-byte callbacks'
+	assert map_body.contains('new_map_noscan_key_value(sizeof(u64), sizeof(i64), map_hash_int_8, map_eq_int_8'), 'backed enum map key size does not match 8-byte callbacks'
 	assert map_body.contains('u64 __map_key_'), 'backed enum map key temp does not use backing storage'
 	assert !c_source.contains('Wide __map_key_'), 'backed enum map key temp still uses enum typedef storage'
 	assert !c_source.contains('new_map(sizeof(main__Wide)'), 'backed enum map allocation still uses enum typedef size'

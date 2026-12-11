@@ -177,7 +177,7 @@ fn main() {}
 	assert c_code.contains('Array names = {0};')
 	assert c_code.contains('map lookup = {0};')
 	assert c_code.contains('names = array_new(sizeof(string), 0, 0);')
-	assert c_code.contains('lookup = new_map(')
+	assert c_code.contains('lookup = new_map_noscan_value(')
 	assert c_code.contains('Box box = {0};')
 	assert c_code.contains('i64 empty[0];')
 	assert c_code.contains('i64 slots[2] = {0};')

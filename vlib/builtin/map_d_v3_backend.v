@@ -81,6 +81,8 @@ mut:
 	cap             int
 	len             int
 	deletes         u32 // count
+	key_noscan      bool = false // keys contain no GC pointers: skip them in mark
+	value_noscan    bool = false // values contain no GC pointers: skip them in mark
 	key_alignment   u8
 	value_alignment u8
 	// array allocated (with `cap` bytes) on first deletion
@@ -846,19 +848,18 @@ fn (mut m VMapData) rehash() {
 }
 
 fn (mut m VMapData) reserve_metas(meta_bytes u32) {
-	if isnil(m.metas) {
-		fresh := unsafe { malloc_noscan(int(meta_bytes)) }
-		if isnil(fresh) { _memory_panic(@FN, int(meta_bytes)) }
-		unsafe {
-			vmemset(fresh, 0, int(meta_bytes))
-			m.metas = &u32(fresh)
+	unsafe {
+		// Old metas are discarded and rebuilt below, so allocate fresh
+		// instead of reallocating (v_realloc cannot preserve unknown-size
+		// blocks under -prealloc; use realloc_data when content matters).
+		// Keep the nil guard on a nonempty request before the zeroed table
+		// reaches the rebuild loop.
+		free(m.metas)
+		fresh := vcalloc(int(meta_bytes))
+		if isnil(fresh) && meta_bytes > 0 {
+			_memory_panic(@FN, int(meta_bytes))
 		}
-	} else {
-		unsafe {
-			x := v_realloc(byteptr(m.metas), int(meta_bytes))
-			m.metas = &u32(x)
-			vmemset(m.metas, 0, int(meta_bytes))
-		}
+		m.metas = &u32(fresh)
 	}
 	for i := 0; i < m.key_values.len; i++ {
 		if !m.key_values.has_index(i) {

@@ -12,7 +12,7 @@ static void *rename_heap_live[RENAME_HEAP_SLOTS];
 static unsigned long long rename_heap_size;
 static int rename_heap_overflow;
 
-void vheap_alloc(void *pointer, unsigned long long size) {
+void vheap_alloc(void *pointer, u64 size) {
     if (!pointer || rename_heap_size == 0 || size != rename_heap_size) return;
     for (int i = 0; i < RENAME_HEAP_SLOTS; i++) {
         if (!rename_heap_live[i]) {

@@ -11,7 +11,7 @@ static unsigned long long big_heap_sizes[BIG_HEAP_SLOTS];
 static int big_heap_enabled;
 static int big_heap_overflow;
 
-void vheap_alloc(void *pointer, unsigned long long size) {
+void vheap_alloc(void *pointer, u64 size) {
     if (!big_heap_enabled || !pointer) return;
     for (int i = 0; i < BIG_HEAP_SLOTS; i++) {
         if (!big_heap_live[i]) {
