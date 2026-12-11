@@ -22,6 +22,7 @@ mut:
 	v Sym
 }
 
+@[unsafe]
 fn node_depth(n Node) int {
 	if n.next == unsafe { nil } {
 		return 0
@@ -126,6 +127,7 @@ fn test_multi_assignment_pairs() {
 	assert saved.next.next.factor == 2
 }
 
+@[unsafe]
 fn holder_depth(h Holder) int {
 	if h.next == unsafe { nil } {
 		return 0
@@ -216,6 +218,7 @@ fn test_named_variant_payload_binding() {
 	assert node_depth(cur) == 3
 }
 
+@[unsafe]
 fn chain_depth(n &Node) int {
 	if n == unsafe { nil } {
 		return 0

@@ -107,6 +107,7 @@ fn check_fn_groups_thread(arg voidptr) voidptr {
 // take_prepared_fn_groups returns the groups of repeated function declarations
 // when prepare_check_indexes_parallel found them for the AST as it is now, or
 // nil. The caller owns their arena.
+@[unsafe]
 fn (mut tc TypeChecker) take_prepared_fn_groups() &PreparedFnGroups {
 	prepared := tc.prepared_fn_groups
 	if isnil(prepared) {
@@ -312,6 +313,7 @@ fn (tc &TypeChecker) planned_dynamic_check_target(items []CheckWorkItem, pool_si
 // take_prepared_check_items returns the work list that
 // prepare_check_indexes_parallel listed when it did for the AST as it is now,
 // or nil. The caller owns its arena.
+@[unsafe]
 fn (mut tc TypeChecker) take_prepared_check_items() &PreparedCheckItems {
 	prepared := tc.prepared_check_items
 	if isnil(prepared) {
@@ -469,6 +471,7 @@ fn (mut tc TypeChecker) prepare_check_indexes_parallel(pool &workers.Pool) {
 // take_prepared_walk_fn_names returns the names and declarations of a
 // reachability walk when prepare_check_indexes_parallel took them for the tables
 // as they are now, or nil. The caller owns their arenas.
+@[unsafe]
 fn (mut tc TypeChecker) take_prepared_walk_fn_names(mask u32) &PreparedWalkFnNames {
 	prepared := tc.prepared_walk_fn_names
 	if isnil(prepared) {

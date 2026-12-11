@@ -5,7 +5,7 @@ module trace_calls
 __global g_stack_base &u8
 
 // These are set before _vinit; runtime initializers would reset the trace.
-@[markused]
+@[markused; unsafe]
 __global g_start_time u64
 
 // Supported user-space TLS targets keep the formatter out of its own trace.
