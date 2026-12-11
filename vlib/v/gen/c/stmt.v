@@ -7262,6 +7262,17 @@ fn (mut g FlatGen) gen_autofree_discarded_owned_call(id flat.NodeId, node flat.N
 	if !g.tc.autofree_mode || node.kind != .call {
 		return false
 	}
+	if node.children_count > 0 {
+		callee := g.a.child_node(&node, 0)
+		if callee.kind == .selector && callee.children_count > 0 {
+			receiver := types.unalias_type(types.unwrap_pointer(g.tc.resolve_type(g.a.child(callee, 0))))
+			// Flag enum operations lower to scalar expressions, not owned call results.
+			// A same-named free function must not turn them into result temporaries.
+			if receiver is types.Enum && g.is_flag_enum_method(callee) {
+				return false
+			}
+		}
+	}
 	typ := g.usable_expr_type(id)
 	if typ is types.Void || typ is types.Unknown || !g.tc.ownership_type_requires_destruction(typ) {
 		return false
