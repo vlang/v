@@ -1551,12 +1551,20 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 		index_cond
 	}
 	post := t.make_expr_stmt(t.make_postfix(t.make_ident(idx_name), .inc))
-	mut elem_expr := if elem_needs_ref && flat.source_type_shape(actual_iter_type).has(.array_type) {
-		t.array_get_ptr(container, t.make_ident(idx_name), elem_type)
+	mut elem_expr := if flat.source_type_shape(actual_iter_type).has(.array_type) {
+		// The loop condition proves this index is in bounds. Keep the current
+		// container in the index expression because the body can reallocate it.
+		elem_index := t.make_index(container, t.make_ident(idx_name), elem_type)
+		t.a.nodes[int(elem_index)].flags |= flat.node_flag_in_range_index
+		if elem_needs_ref {
+			ptr := t.make_prefix(.amp, elem_index)
+			t.set_node_typ(int(ptr), flat.source_type_composition_one(.pointer, elem_type))
+			ptr
+		} else {
+			elem_index
+		}
 	} else if elem_needs_ref {
 		t.make_prefix(.amp, t.make_index(container, t.make_ident(idx_name), elem_type))
-	} else if flat.source_type_shape(actual_iter_type).has(.array_type) {
-		t.array_get_value(container, t.make_ident(idx_name), elem_type)
 	} else {
 		t.make_index(container, t.make_ident(idx_name), elem_type)
 	}

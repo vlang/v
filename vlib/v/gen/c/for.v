@@ -491,10 +491,18 @@ fn (mut g FlatGen) gen_for_in(node flat.Node) {
 				}
 				g.writeln('for (int ${idx_var} = 0; ${idx_var} < ${container_str}.len; ${idx_var}++) {')
 				g.indent++
-				if node.op == .amp {
-					g.writeln('${c_elem}* ${elem_var} = (${c_elem}*)array_get(${container_str}, ${idx_var});')
+				// The loop condition proves the index is in bounds. Reread data on each
+				// iteration because the body can grow or replace the array.
+				if g.force_bounds_checking {
+					if node.op == .amp {
+						g.writeln('${c_elem}* ${elem_var} = (${c_elem}*)array_get(${container_str}, ${idx_var});')
+					} else {
+						g.writeln('${c_elem} ${elem_var} = *(${c_elem}*)array_get(${container_str}, ${idx_var});')
+					}
+				} else if node.op == .amp {
+					g.writeln('${c_elem}* ${elem_var} = (${c_elem}*)${container_str}.data + ${idx_var};')
 				} else {
-					g.writeln('${c_elem} ${elem_var} = *(${c_elem}*)array_get(${container_str}, ${idx_var});')
+					g.writeln('${c_elem} ${elem_var} = *((${c_elem}*)${container_str}.data + ${idx_var});')
 				}
 				elem_scope_type := if node.op == .amp {
 					types.Type(types.Pointer{
