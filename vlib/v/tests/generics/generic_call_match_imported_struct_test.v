@@ -1,5 +1,9 @@
 import v.tests.testdata.generic_match_values as bpe
 
+type MatchDumpChoice = int | string
+
+type MatchDumpValue = bpe.Tokenizer | string
+
 fn match_identity[T](value T) T {
 	return value
 }
@@ -200,5 +204,61 @@ fn test_parenthesized_mut_parameter_match_value() {
 	mut tokenizer := bpe.Tokenizer{23}
 	for choice in 0 .. 2 {
 		assert match_mut_value(mut tokenizer, choice).value == 23
+	}
+}
+
+fn test_dumped_generic_call_in_smartcast_match_arms() {
+	for choice in [MatchDumpChoice(0), MatchDumpChoice('text')] {
+		first := match choice {
+			int { dump(bpe.identity(bpe.Tokenizer{11})) }
+			string { bpe.Tokenizer{12} }
+		}
+		last := match choice {
+			int { bpe.Tokenizer{11} }
+			string { dump(bpe.identity(bpe.Tokenizer{12})) }
+		}
+		expected := if choice is int { 11 } else { 12 }
+		assert first.value == expected
+		assert last.value == expected
+	}
+}
+
+fn test_nested_dumped_generic_call_in_smartcast_match_arm() {
+	for choice in [MatchDumpChoice(0), MatchDumpChoice('text')] {
+		tokenizer := match choice {
+			int { dump((dump(bpe.identity(bpe.Tokenizer{11})))) }
+			string { bpe.Tokenizer{12} }
+		}
+		expected := if choice is int { 11 } else { 12 }
+		assert tokenizer.value == expected
+	}
+}
+
+fn test_dumped_generic_call_in_smartcast_if_branch() {
+	for choice in [MatchDumpChoice(0), MatchDumpChoice('text')] {
+		tokenizer := if choice is int {
+			dump(bpe.identity(bpe.Tokenizer{11}))
+		} else {
+			bpe.Tokenizer{12}
+		}
+		expected := if choice is int { 11 } else { 12 }
+		assert tokenizer.value == expected
+	}
+}
+
+fn test_dumped_smartcast_value_keeps_variant_type() {
+	for value in [MatchDumpValue(bpe.Tokenizer{23}), MatchDumpValue('text')] {
+		tokenizer := match value {
+			bpe.Tokenizer { dump(value) }
+			string { bpe.Tokenizer{24} }
+		}
+		if_tokenizer := if value is bpe.Tokenizer {
+			dump(value)
+		} else {
+			bpe.Tokenizer{24}
+		}
+		expected := if value is bpe.Tokenizer { 23 } else { 24 }
+		assert tokenizer.value == expected
+		assert if_tokenizer.value == expected
 	}
 }

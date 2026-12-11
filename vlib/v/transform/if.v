@@ -1562,7 +1562,7 @@ fn (t &Transformer) node_type_with_smartcasts(id flat.NodeId, contexts []Smartca
 			}
 			return t.node_type(id)
 		}
-		.paren {
+		.paren, .dump_expr {
 			if node.children_count > 0 {
 				return t.node_type_with_smartcasts(t.a.child(&node, 0), contexts)
 			}
