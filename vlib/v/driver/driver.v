@@ -12845,6 +12845,13 @@ pub fn run(args []string) {
 		}
 		gc_mode = 'none'
 	}
+	// An explicit MinGW compiler may target a different architecture from V.
+	// Resolve it before selecting the runtime, source files, integer width and cache.
+	if backend == 'c' && c_compiler_explicit && !target_arch_explicit && !cross_output
+		&& pref.normalized_os(target_os.trim_space().to_lower()) == 'windows' {
+		target_arch = v3_windows_c_compiler_target_arch(c_compiler, target_arch,
+			environment_c_flags, user_c_flags)
+	}
 	// Compiler bootstraps use the arena. A hosted C self-build can explicitly
 	// opt out of the arena and select Boehm for large imported graphs.
 	compiler_without_gc := building_v && !v3_compiler_requests_boehm(backend, gc_mode, no_prealloc)

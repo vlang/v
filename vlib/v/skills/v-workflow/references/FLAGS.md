@@ -64,6 +64,18 @@ v -b js main.v
 v -b wasm32 main.v
 ```
 
+For a Windows C build with an explicit `-cc` and no `-arch`, V uses the compiler's
+MinGW target from `-dumpmachine` to select x86, amd64 or arm64. This also applies
+when writing C with `-o out.c`. An explicit `-arch` takes precedence, and `-cross`
+keeps its portable behavior.
+
+Supply `-arch` when `-cflags` or `CFLAGS` retarget the compiler, for example with
+`-m32` or `--target=...`, or use a response file. V does not infer an architecture
+from the compiler's default triple in those cases.
+
+The target and override behavior is covered by
+[windows_c_compiler_target_test.v](../../windows_c_compiler_target_test.v).
+
 The JS and native backends are incomplete. Do not use them to check whether
 portable V code compiles; use the `c` backend, and `$if` for the rest. See
 `v-lang`'s `COMPTIME.md` for conditional code.
