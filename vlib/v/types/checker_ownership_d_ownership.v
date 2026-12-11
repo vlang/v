@@ -3517,7 +3517,7 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_returns(node flat.Node, lo
 			return true, false
 		}
 		id := tc.ownership_unwrap_expr(tc.a.child(&node, 0))
-		if tc.a.node(id).kind != .array_literal {
+		if tc.a.node(id).kind !in [.array_literal, .array_init] {
 			return true, false
 		}
 		return true, tc.ownership_prescan_fresh_array_element(id, local_types)
@@ -3539,6 +3539,28 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_returns(node flat.Node, lo
 
 fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, local_types map[string]Type) bool {
 	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	if node.kind == .array_init {
+		typ := unalias_type(tc.resolve_type(id))
+		if typ !is Array { return false }
+		element_has_storage := tc.ownership_type_requires_destruction(typ.elem_type)
+		mut has_init := false
+		for i in 0 .. node.children_count {
+			field := tc.a.child_node(node, i)
+			if field.kind != .field_init || field.children_count != 1 {
+				return false
+			}
+			if field.value in ['len', 'cap'] { continue }
+			if field.value != 'init' { return false }
+			has_init = true
+			if element_has_storage
+				&& !tc.ownership_prescan_fresh_array_element(tc.a.child(field, 0), local_types) {
+				return false
+			}
+		}
+		// Scalar elements cannot retain another allocation. Resource-bearing
+		// defaults need their own proof; an explicit initializer is checked above.
+		return has_init || !element_has_storage
+	}
 	if node.kind == .array_literal {
 		for i in 0 .. node.children_count {
 			if !tc.ownership_prescan_fresh_array_element(tc.a.child(node, i), local_types) {
@@ -5868,18 +5890,22 @@ fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeI
 	// declared clone methods through the prescan's local types instead of relying
 	// on a scope-dependent call type. Raw collection methods need their semantic
 	// receiver type, since their declarations return the untyped array/map header.
-	if info := tc.ownership_prescan_call_info(tc.a.nodes[int(call_id)], local_types) {
-		if info.name !in ['array.clone', 'map.clone'] {
-			return tc.ownership_type_requires_destruction(info.return_type)
+	// Only autofree releases the storage these clones own; `-ownership` keeps the
+	// summaries it collected before.
+	if tc.autofree_mode {
+		if info := tc.ownership_prescan_call_info(tc.a.nodes[int(call_id)], local_types) {
+			if info.name !in ['array.clone', 'map.clone'] {
+				return tc.ownership_type_requires_destruction(info.return_type)
+			}
 		}
-	}
-	if recv_type := local_types[recv_name] {
-		clean := unalias_and_unwrap_pointer_type(recv_type)
-		if clean is Array || clean is ArrayFixed || clean is Map || clean is String {
-			return true
-		}
-		if tc.type_has_compiler_default_clone(clean) {
-			return tc.ownership_type_requires_destruction(clean)
+		if recv_type := local_types[recv_name] {
+			clean := unalias_and_unwrap_pointer_type(recv_type)
+			if clean is Array || clean is ArrayFixed || clean is Map || clean is String {
+				return true
+			}
+			if tc.type_has_compiler_default_clone(clean) {
+				return tc.ownership_type_requires_destruction(clean)
+			}
 		}
 	}
 	return tc.ownership_type_requires_destruction(tc.resolve_type(call_id))
@@ -5888,6 +5914,9 @@ fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeI
 // Filter is lowered to a new array rather than a declared function. Account for
 // that owner while return summaries are collected, before parameter scopes exist.
 fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_filter_call(id flat.NodeId, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
+	if !tc.autofree_mode {
+		return false
+	}
 	call_id := tc.ownership_unwrap_expr(id)
 	recv_id := tc.ownership_filter_receiver_id(call_id)
 	if !tc.valid_node_id(recv_id) {
@@ -13474,7 +13503,11 @@ fn (mut tc TypeChecker) ownership_call_result_projection_sources(id flat.NodeId,
 
 // A builtin filter always owns its new buffer and the cloned selected elements.
 // A user method with the same name must keep its own return-ownership summary.
+// Only autofree releases that buffer; `-ownership` does not track the result.
 fn (tc &TypeChecker) ownership_expr_is_owned_filter_call(id flat.NodeId) bool {
+	if !tc.autofree_mode {
+		return false
+	}
 	call_id := tc.ownership_unwrap_expr(id)
 	recv_id := tc.ownership_filter_receiver_id(call_id)
 	if !tc.valid_node_id(recv_id) {
@@ -14467,6 +14500,32 @@ fn (tc &TypeChecker) ownership_autofree_indexed_sum_copy(id flat.NodeId, typ Typ
 	return false
 }
 
+// A retained field of an unnamed call result needs its own clone before the
+// temporary's other fields can be destroyed. Propagation and fallback wrappers
+// do not give the selected value an independent owner.
+fn (tc &TypeChecker) ownership_autofree_temporary_projection_copy(id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || !tc.valid_node_id(id) {
+		return false
+	}
+	mut current := tc.ownership_unwrap_expr(id)
+	if tc.a.node(current).kind != .selector { return false }
+	for tc.valid_node_id(current) {
+		node := tc.a.node(current)
+		if node.kind in [.selector, .paren, .expr_stmt, .or_expr] && node.children_count > 0 {
+			current = tc.a.child(node, 0)
+			continue
+		}
+		if node.kind != .call || unalias_type(tc.resolve_type(current)) is Pointer {
+			return false
+		}
+		// A custom resource must supply an actual clone before both the
+		// original temporary and its selected copy can be destroyed.
+		mut seen := map[u64]bool{}
+		return tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) == none
+	}
+	return false
+}
+
 // ownership_expr_borrows_storage reports whether `id` reads storage another value keeps
 // owning and therefore cannot be moved. Autofree retains indexed value-sum sources;
 // other directly-held fields keep their move semantics. Cloneability is checked separately.
@@ -14512,6 +14571,7 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		return true
 	}
 	return tc.ownership_autofree_indexed_sum_copy(clean_id, typ)
+		|| tc.ownership_autofree_temporary_projection_copy(clean_id, typ)
 		|| tc.ownership_projection_reads_through_pointer(clean_id)
 }
 

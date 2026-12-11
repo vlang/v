@@ -440,6 +440,7 @@ mut:
 	fixed_array_borrow_params       map[int][]bool
 	call_provenance_borrow_params   map[int][]bool
 	array_append_fresh_return_fns   map[int]bool
+	autofree_independent_return_fns map[int]bool
 	preserve_call_provenance        bool
 	borrow_param_mentions           &BorrowParamMentions = unsafe { nil }
 	used_fns                        map[string]bool
@@ -3273,6 +3274,7 @@ fn (mut t Transformer) prepare() {
 		t.prepare_fixed_array_borrow_params()
 	}
 	t.prepare_array_append_fresh_return_fns()
+	t.prepare_autofree_independent_return_fns()
 }
 
 fn (mut t Transformer) rebuild_embedded_fields_index() {
@@ -6411,6 +6413,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		fixed_array_borrow_params:              t.fixed_array_borrow_params
 		call_provenance_borrow_params:          t.call_provenance_borrow_params
 		array_append_fresh_return_fns:          t.array_append_fresh_return_fns
+		autofree_independent_return_fns:        t.autofree_independent_return_fns
 		comptime_reflected_params:              t.comptime_reflected_params
 		// Function-body lowering records operator helpers as used. Each parallel
 		// worker therefore needs private map storage; sharing this map races on
@@ -25018,6 +25021,11 @@ fn (mut t Transformer) materialize_value_branch_operand_for_type(id flat.NodeId,
 
 // transform_infix_expr transforms transform infix expr data for transform.
 fn (mut t Transformer) transform_infix_expr(id flat.NodeId, node flat.Node) flat.NodeId {
+	if !isnil(t.tc) && t.tc.autofree_mode {
+		if value := t.lower_autofree_projection_comparison(id, node) {
+			return value
+		}
+	}
 	if node.children_count < 2 {
 		return id
 	}
@@ -25753,13 +25761,11 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 		// inside a compound expression (`1 + (match ...)`, `i64(match ...)`): lowering it still
 		// materializes the inner branch into pending_stmts, so an earlier operand must be
 		// stabilized to keep source order.
-		mut last_branch := if is_method && t.is_value_match_or_if_operand(recv_id) {
+		mut last_branch := if is_method && ((autofree_arg_types.len > 0 && autofree_arg_types[0] != 0)
+			|| t.is_value_match_or_if_operand(recv_id)) {
 			0
 		} else {
 			-1
-		}
-		if is_method && autofree_arg_types.len > 0 && autofree_arg_types[0] != 0 {
-			last_branch = 0
 		}
 		if is_method && node.children_count > 1 && t.operand_writes_storage(recv_id) {
 			// Materialize a receiver that mutates storage before reading its arguments.
@@ -25807,8 +25813,9 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 			if is_method {
 				new_recv := if autofree_arg_types.len > 0 && autofree_arg_types[0] != 0 {
 					changed = true
-					shallow := t.autofree_call_array_literal_borrows_elements(recv_id, t.tc.resolve_type(recv_id))
-					t.materialize_autofree_call_arg(t.transform_expr(recv_id), autofree_arg_types[0], shallow, mut autofree_arg_drops)
+					t.materialize_autofree_projection_borrow(recv_id, mut autofree_arg_drops) or {
+						t.materialize_autofree_temporary(t.transform_expr(recv_id), autofree_arg_types[0], mut autofree_arg_drops)
+					}
 				} else if t.is_value_match_or_if_operand(recv_id) {
 					r := t.materialize_value_branch_operand(recv_id)
 					if r != recv_id {
@@ -25889,8 +25896,10 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 				arg_id := t.a.child(&node, i)
 				arg := t.a.nodes[int(arg_id)]
 				na := if i < autofree_arg_types.len && autofree_arg_types[i] != 0 {
-					shallow := t.autofree_call_array_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
-					t.materialize_autofree_call_arg(t.transform_expr(arg_id), autofree_arg_types[i], shallow, mut autofree_arg_drops)
+					t.materialize_autofree_projection_borrow(arg_id, mut autofree_arg_drops) or {
+						shallow := t.autofree_call_array_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
+						t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(arg_id), autofree_arg_types[i], shallow, mut autofree_arg_drops)
+					}
 				} else if arg.kind == .field_init {
 					// Trailing params-struct fields are still individual call children here.
 					// Leave their internal ordering to transform_struct_fields after
@@ -27414,6 +27423,11 @@ fn (mut t Transformer) owned_method_receiver_clone_helper(site flat.NodeId, typ_
 fn (mut t Transformer) transform_selector_expr(id flat.NodeId, node flat.Node) flat.NodeId {
 	if node.children_count == 0 {
 		return id
+	}
+	if !isnil(t.tc) && t.tc.autofree_mode {
+		if value := t.lower_autofree_temporary_projection(id) {
+			return value
+		}
 	}
 	// Smartcast payload selectors are already fully lowered and carry a marker
 	// identifying the concrete variant. Reprocessing one such as `sum.i32`
@@ -29263,6 +29277,11 @@ fn (mut t Transformer) operand_hoists_value_branch(id flat.NodeId) bool {
 	}
 	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr] {
 		return false
+	}
+	if node.kind == .selector && !isnil(t.tc) && t.tc.autofree_mode {
+		if _ := t.autofree_temporary_projection_root(id) {
+			return true
+		}
 	}
 	if node.kind == .call && !isnil(t.tc) && t.tc.autofree_mode {
 		for typ in t.autofree_call_cleanup_types(id, node) {

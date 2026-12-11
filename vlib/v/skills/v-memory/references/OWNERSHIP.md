@@ -106,10 +106,10 @@ fn shout(s &string) string {
 
 ## Autofree filter results
 
-The builtin array `.filter()` creates an owned result. With `-autofree`, a local result
+With `-autofree`, the builtin array `.filter()` creates an owned result: a local result
 is released at scope exit, while returning it transfers cleanup to the caller. The
 source array remains usable. Custom methods named `filter` keep their own ownership
-behavior.
+behavior. Plain `-ownership` does not track filter results.
 
 ```v
 fn small_values(values []int) []int {

@@ -43,6 +43,28 @@ Borrows to array elements, map values and string slices keep their root owner.
 `lent`-style accessors do not create owners. A `cursor` mark makes an edge
 non-owning for graph structures.
 
+## Temporary call results
+
+A call result that is proven to own independent storage is materialized before
+a field read or a method call that only borrows its receiver. The temporary is
+destroyed after the read or call. A chain such as `make_row().name.len` reads
+the final scalar before destroying the row; it does not copy the intermediate
+string. Builtin string and scalar comparisons can borrow a selected field until
+the comparison finishes. Overloaded and aggregate comparisons keep their existing
+lifetimes unless their operands acquire independent storage.
+
+A retained field, such as `name := make_row().name`, receives an independent
+clone before the temporary row is destroyed. The retained value then follows
+the ordinary cleanup rules for its destination. Successful `!` and `?` payloads
+follow the same rules. A receiver already evaluated before a later argument
+propagates an error or `none` is destroyed on that exit too.
+
+These temporary cleanups are conservative. They require proof that the result
+does not share owned storage with a parameter or global, and that a method
+does not retain or return its receiver's storage. Pointer results, potentially
+address-bearing scalar fields, unresolved function values, and unproven return
+paths keep their existing lifetimes. `@[manualfree]` disables this cleanup.
+
 ## Cleanup at scope exit
 
 Destructors run in reverse declaration order, at the end of the declaring
