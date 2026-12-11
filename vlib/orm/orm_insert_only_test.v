@@ -267,6 +267,13 @@ mut:
 	name    string @[sql: 'creator']
 }
 
+struct LegacyInsertOnlyRecord {
+mut:
+	id      int    @[primary]
+	creator string @[sql_insert_only; sql: 'created_by']
+	name    string
+}
+
 fn test_automatic_updates_match_insert_only_physical_columns() {
 	mut db := sqlite.connect(':memory:')!
 	defer { db.close() or {} }
@@ -289,4 +296,26 @@ fn test_automatic_updates_match_insert_only_physical_columns() {
 	upserted := sql db { select from InsertOnlyRenamedRecord where id == 1 }!
 	assert upserted[0].creator == 'protected'
 	assert upserted[0].name == 'upsert'
+}
+
+fn test_sql_insert_only_alias_preserves_update_protection() {
+	mut db := sqlite.connect(':memory:')!
+	defer { db.close() or {} }
+	sql db { create table LegacyInsertOnlyRecord }!
+	mut record := LegacyInsertOnlyRecord{ id: 1, creator: 'protected', name: 'before' }
+	sql db { insert record into LegacyInsertOnlyRecord }!
+	record.creator = 'must not change'
+	record.name = 'saved'
+	orm.save(db, record)!
+	record.name = 'bulk'
+	orm.update_many(mut db, [record], 'id')!
+	mut query := orm.new_query[LegacyInsertOnlyRecord](db)
+	query.set('created_by=?,name=?', 'must not change', 'query')!.where('id = ?', 1)!.update() or {
+		assert err.msg().contains('insert-only field `LegacyInsertOnlyRecord.creator`')
+		rows := sql db { select from LegacyInsertOnlyRecord where id == 1 }!
+		assert rows[0].creator == 'protected'
+		assert rows[0].name == 'bulk'
+		return
+	}
+	assert false, 'sql_insert_only alias must keep update protection'
 }
