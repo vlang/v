@@ -29,6 +29,11 @@ v run main.v -- --verbose --input=x
 | `-showcc` | prints the C command and post-link steps | when a C build or its output goes wrong |
 | `-keepc` | keeps the generated `.c` | when debugging codegen |
 
+`-prod` bypasses the V module-object cache so imported function bodies are available
+for cross-module inlining. Native C support objects keep their separate cache.
+The production array regression in
+[`prod_module_cache_test.v`](../../prod_module_cache_test.v) checks this behavior.
+
 `-g` is nearly free and turns an unreadable crash into a usable backtrace. Leave it
 on unless you are measuring size.
 

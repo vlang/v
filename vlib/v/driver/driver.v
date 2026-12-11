@@ -14211,8 +14211,11 @@ pub fn run(args []string) {
 	// Autofree cleanup needs full local-variable metadata from the original bodies.
 	// Dependency inspection also needs bodies that embed resources.
 	// C89 rewrites require a complete unit; split cached modules are not yet lowered.
+	// Production builds need imported bodies in the same translation unit for
+	// cross-module inlining, especially builtin array reads and writes. Cached
+	// native module objects cannot participate in that optimization, even with LTO.
 	cache_candidate_enabled := pref.c_std_version(prefs.c_std) !in [89, 90]
-		&& backend == 'c' && !c_only && !no_cache && !no_skip_unused
+		&& backend == 'c' && !c_only && !no_cache && !no_skip_unused && !is_prod
 		&& !no_builtin && !parallel_cc && !keep_c && !backend_explicit
 		&& !print_watched_files && dump_files == ''
 		&& !minimal_literal_output && 'autofree' !in prefs.user_defines
