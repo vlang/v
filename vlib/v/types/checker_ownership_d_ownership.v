@@ -15114,7 +15114,8 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_field_read(id flat.NodeId
 		return false
 	}
 	// A `@[manualfree]` body releases its locals itself; keep its field reads shallow.
-	if tc.ownership_cur_fn_is_manualfree() {
+	// A returned field transfers out of a root that dies with the return, so it stays a move.
+	if tc.ownership_cur_fn_is_manualfree() || tc.ownership_expr_is_returned_value(id) {
 		return false
 	}
 	clean_id := tc.ownership_unwrap_expr(id)
@@ -15148,6 +15149,36 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_field_read(id flat.NodeId
 		st_mut.borrowed_projection_actions[int(clean_id)] = .clone_value
 	}
 	return true
+}
+
+// ownership_expr_is_returned_value reports whether `id` is the value of a `return`,
+// directly or as the success value or branch result of an `or`, `if`, or `match`.
+fn (tc &TypeChecker) ownership_expr_is_returned_value(id flat.NodeId) bool {
+	mut cur := id
+	for _ in 0 .. 64 {
+		parent_id := tc.direct_parent_id(cur)
+		if !tc.valid_node_id(parent_id) || parent_id == cur {
+			return false
+		}
+		parent := tc.a.node(parent_id)
+		match parent.kind {
+			.return_stmt {
+				return true
+			}
+			.paren, .or_expr, .if_expr, .match_stmt, .match_branch, .block, .expr_stmt {
+				// Only the trailing value of a block can be the returned result.
+				if parent.kind in [.block, .match_branch] && parent.children_count > 0
+					&& tc.a.child(parent, int(parent.children_count) - 1) != cur {
+					return false
+				}
+				cur = parent_id
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 // ownership_projection_has_implicit_drops reports whether every aggregate that the field
