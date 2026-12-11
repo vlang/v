@@ -1,0 +1,30 @@
+name: Map lookup default baseline control
+
+on:
+  push:
+    branches:
+      - 'test/33496-map-default-control'
+
+permissions:
+  contents: read
+
+jobs:
+  original-compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      VJOBS: '2'
+      VFLAGS: -cc clang
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the unmodified base compiler
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          symlink: 'false'
+      - name: Rebuild the compiler
+        run: ./v self
+      - name: Reproduce the original lookup leak
+        run: ./v -silent vlib/v/compiler_tests/autofree_map_lookup_default_test.v
