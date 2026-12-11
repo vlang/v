@@ -14460,8 +14460,10 @@ fn (tc &TypeChecker) ownership_custom_drops_have_clone(typ Type) bool {
 
 // Implicit aggregate cleanup must not shorten a copied value's source lifetime.
 // Give each by-value binding its own builtin storage, using the existing clone lowering.
+// A `@[manualfree]` body gets no implicit cleanup, so its copies keep their move semantics:
+// a clone there would be an owner that nothing releases.
 fn (mut tc TypeChecker) ownership_clone_autofree_aggregate_alias(id flat.NodeId, typ Type, aggregate_storage bool) bool {
-	if !tc.autofree_mode || !tc.valid_node_id(id)
+	if !tc.autofree_mode || !tc.valid_node_id(id) || tc.ownership_cur_fn_is_manualfree()
 		|| tc.a.node(tc.ownership_unwrap_expr(id)).kind != .ident
 		|| !tc.ownership_type_requires_destruction(typ)
 		|| (tc.ownership_drop_target_for_type_name(typ.source_type_id()) != none
@@ -14472,6 +14474,16 @@ fn (mut tc TypeChecker) ownership_clone_autofree_aggregate_alias(id flat.NodeId,
 	}
 	tc.ownership_state().borrowed_projection_actions[int(id)] = .clone_value
 	return true
+}
+
+// ownership_cur_fn_is_manualfree reports whether the declaration being checked gets no
+// implicit cleanup, in the same way as the transformer's `cur_fn_manualfree`.
+fn (tc &TypeChecker) ownership_cur_fn_is_manualfree() bool {
+	if !tc.valid_node_id(flat.NodeId(tc.cur_fn_node_id)) {
+		return false
+	}
+	return tc.a.nodes[tc.cur_fn_node_id].skip_ownership_drops()
+		|| tc.declaration_has_attribute(flat.NodeId(tc.cur_fn_node_id), 'manualfree')
 }
 
 fn (tc &TypeChecker) ownership_expr_is_fixed_array_range(id flat.NodeId) bool {
