@@ -3783,7 +3783,8 @@ fn (mut tc TypeChecker) check_is_expr(id flat.NodeId, node flat.Node) {
 		module_alias := flat.source_type_name(pattern_syntax.first_dot_prefix())
 		if flat.source_type_syntax(pattern_syntax.first_dot_prefix()).lowercase_value_ident()
 			&& module_alias != tc.cur_module
-			&& tc.current_file_import_path_for_alias(module_alias) == none {
+			&& tc.current_file_import_path_for_alias(module_alias) == none
+			&& !tc.is_own_module_alias(module_alias) {
 			tc.record_error_at(.unknown_type, 'unknown module `${module_alias}`', id, tc.type_diagnostic_pos(id, module_alias))
 			return
 		}

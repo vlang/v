@@ -5091,7 +5091,7 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 			}
 		}
 	}
-	if !fast_valid_build && !node.value.contains('.') && tc.has_active_import(node.value) {
+	if !fast_valid_build && !node.value.contains('.') && tc.has_explicit_import(node.value) {
 		tc.record_error_at(.duplicate_decl, 'duplicate of an import symbol `${node.value}`', flat.NodeId(fn_idx), tc.fn_declaration_diagnostic_pos(node))
 	}
 	for pi in 0 .. node.children_count {
