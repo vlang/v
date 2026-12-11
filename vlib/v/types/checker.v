@@ -828,6 +828,7 @@ mut:
 	concrete_generic_receiver_specialization bool
 	mut_param_base_types                     map[string]Type
 	mut_param_owners                         map[string]ScopeBindingOwner
+	value_param_owners                       map[string]ScopeBindingOwner
 	mut_local_owners                         map[string]ScopeBindingOwner
 	closure_copy_owners                      map[string]ScopeBindingOwner
 	captured_interface_value_patterns        map[string]bool
@@ -884,6 +885,7 @@ fn (mut ctx FunctionCheckContext) reset_for_sibling_check() {
 	ctx.capturing_fn_literal_local_depth.clear()
 	ctx.mut_param_base_types.clear()
 	ctx.mut_param_owners.clear()
+	ctx.value_param_owners.clear()
 	if ctx.mut_local_owners_shared {
 		ctx.mut_local_owners = map[string]ScopeBindingOwner{}
 	} else {
@@ -953,6 +955,7 @@ fn clone_function_check_context(src FunctionCheckContext) FunctionCheckContext {
 		concrete_generic_receiver_specialization: src.concrete_generic_receiver_specialization
 		mut_param_base_types:                     src.mut_param_base_types.clone()
 		mut_param_owners:                         src.mut_param_owners.clone()
+		value_param_owners:                       src.value_param_owners.clone()
 		mut_local_owners:                         src.mut_local_owners.clone()
 		closure_copy_owners:                      src.closure_copy_owners.clone()
 		captured_interface_value_patterns:        src.captured_interface_value_patterns.clone()
@@ -9954,6 +9957,8 @@ fn (mut tc TypeChecker) insert_fn_param_binding(id flat.NodeId, p flat.Node) {
 			mut_param_base_type(typ)
 		}
 		tc.fn_context.mut_param_owners[p.value] = owner
+	} else {
+		tc.fn_context.value_param_owners[p.value] = owner
 	}
 	if param_source_type_is_shared(p.typ) {
 		tc.mark_shared_binding_owner(p.value, owner)
