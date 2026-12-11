@@ -58,6 +58,25 @@ fn assert_native_interface_closure_starts_the_compiler_once(a &flat.FlatAst, pre
 	assert os.read_lines(calls)!.len == 3
 }
 
+fn test_native_interface_manifest_excludes_probe_by_real_path() ! {
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'native_interface_probe_path_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	probe := os.join_path(root, 'probe.c')
+	header := os.join_path(root, 'probe.h')
+	os.write_file(probe, '')!
+	os.write_file(header, '')!
+	alias := root + os.path_separator + '.' + os.path_separator + 'probe.c'
+	spelling := $if windows { alias.replace('\\', '/') } $else { alias }
+	header_alias := root + os.path_separator + '.' + os.path_separator + 'probe.h'
+	assert spelling != probe
+	assert os.real_path(spelling) == os.real_path(probe)
+	assert v3_native_interface_manifest_files([spelling, header, probe, header_alias], probe) == [
+		header,
+		header_alias,
+	]
+}
+
 fn test_native_interface_contract_requires_known_paths_and_complete_manifest() ! {
 	compiler := native_interface_test_compiler() or { return }
 	root := os.join_path(os.real_path(os.vtmp_dir()), 'native_interface_contract_${os.getpid()}')
@@ -108,10 +127,12 @@ fn test_native_interface_contract_requires_known_paths_and_complete_manifest() !
 	}
 	mut first := V3ModuleCacheState{}
 	assert prepare_v3_cache_external_inputs(mut first, &inputs, &closure)
+	assert v3_external_input_digests_complete(&first)
 	os.write_file(nested, 'typedef int other_value;\n')!
 	changed := v3_native_interface_closure(&a, &prefs, [], compiler, &inputs)
 	mut second := V3ModuleCacheState{}
 	assert prepare_v3_cache_external_inputs(mut second, &inputs, &changed)
+	assert v3_external_input_digests_complete(&second)
 	first_nested := native_interface_manifest_input(&closure, nested)
 	second_nested := native_interface_manifest_input(&changed, nested)
 	assert first.external_input_digests[first_nested] != second.external_input_digests[second_nested]
@@ -182,6 +203,9 @@ fn test_windows_core_header_manifest_is_audited_and_invalidateable() ! {
 	closure := v3_native_interface_closure(&a, &prefs, [], compiler, &inputs)
 	assert closure.unassignable == '', closure.unassignable
 	assert native_interface_manifest_input(&closure, canonical) != ''
+	for input in closure.inputs['__v3_c_flags__'] {
+		assert os.is_file(input), input
+	}
 	assert v3_native_interface_closure(&a, &prefs, [], 'tcc', &inputs).unassignable != ''
 	os.write_file(header, '#define UNREVIEWED_NATIVE_STORAGE 1\n')!
 	assert !v3_windows_native_interface(canonical, root)
