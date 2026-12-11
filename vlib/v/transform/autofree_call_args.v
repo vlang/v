@@ -100,13 +100,16 @@ fn (mut t Transformer) autofree_call_arg_types(id flat.NodeId, call flat.Node, n
 
 // A dynamic function value can shadow a declaration with a fresh-return
 // summary. Only a resolved call or concrete specialization can use that summary.
-fn (t &Transformer) autofree_call_arg_is_fresh(id flat.NodeId) bool {
+fn (mut t Transformer) autofree_call_arg_is_fresh(id flat.NodeId) bool {
 	mut source := id
 	for int(source) >= 0 && int(source) < t.a.nodes.len {
 		node := t.a.node(source)
 		if node.kind in [.paren, .expr_stmt, .cast_expr] && node.children_count > 0 {
 			source = t.a.child(node, 0)
 			continue
+		}
+		if node.kind in [.array_literal, .array_init, .map_init, .struct_init] {
+			return t.autofree_call_literal_value_is_fresh(id, t.tc.resolve_type(id), 0)
 		}
 		if node.kind == .call && t.tc.resolved_call_name(source) == none
 			&& int(source) !in t.generic_call_spec_cache {
@@ -115,6 +118,178 @@ fn (t &Transformer) autofree_call_arg_is_fresh(id flat.NodeId) bool {
 		break
 	}
 	return t.tc.ownership_expr_creates_owned_value(id)
+}
+
+// A fresh outer literal may still contain borrowed storage. Drop it only when
+// every value that recursive cleanup reaches has its own storage or is inert.
+fn (mut t Transformer) autofree_call_literal_value_is_fresh(id flat.NodeId, expected types.Type, depth int) bool {
+	if depth > 64 || int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	typ := types.unalias_type(expected)
+	if typ is types.Unknown || t.generic_arg_is_unresolved(typ.source_type_id()) {
+		return false
+	}
+	node := t.a.nodes[int(id)]
+	if node.kind in [.paren, .expr_stmt] {
+		return node.children_count == 1
+			&& t.autofree_call_literal_value_is_fresh(t.a.child(&node, 0), expected, depth + 1)
+	}
+	if node.kind == .cast_expr {
+		if node.children_count != 1 {
+			return false
+		}
+		child := t.a.child(&node, 0)
+		child_type := types.unalias_type(t.tc.resolve_type(child))
+		return child_type !is types.Unknown
+			&& child_type.source_type_id() == typ.source_type_id()
+			&& t.autofree_call_literal_value_is_fresh(child, child_type, depth + 1)
+	}
+	if node.kind == .prefix && node.value == '...' {
+		return false
+	}
+	if !t.tc.ownership_type_requires_destruction(typ) {
+		return true
+	}
+	if node.kind == .string_literal {
+		return typ is types.String
+	}
+	match node.kind {
+		.array_literal, .array_init {
+			mut elem_type := types.Type(types.Unknown{})
+			match typ {
+				types.Array { elem_type = *typ.elem_type }
+				types.ArrayFixed { elem_type = *typ.elem_type }
+				else { return false }
+			}
+			mut has_init := false
+			for i in 0 .. node.children_count {
+				child_id := t.a.child(&node, i)
+				child := t.a.nodes[int(child_id)]
+				if child.kind == .field_init {
+					if node.kind != .array_init || child.children_count != 1 {
+						return false
+					}
+					if child.value in ['len', 'cap'] {
+						continue
+					}
+					// A data field can borrow an existing allocation.
+					if child.value != 'init' {
+						return false
+					}
+					has_init = true
+					if !t.autofree_call_literal_value_is_fresh(t.a.child(&child, 0), elem_type, depth + 1) {
+						return false
+					}
+				} else {
+					has_init = true
+					if !t.autofree_call_literal_value_is_fresh(child_id, elem_type, depth + 1) {
+						return false
+					}
+				}
+			}
+			return node.kind == .array_literal || has_init
+				|| t.autofree_call_literal_default_is_fresh(elem_type, depth + 1)
+		}
+		.map_init {
+			if typ is types.Map {
+				if node.children_count % 2 != 0 {
+					return false
+				}
+				for i := 0; i < node.children_count; i += 2 {
+					if !t.autofree_call_literal_value_is_fresh(t.a.child(&node, i), *typ.key_type, depth + 1)
+						|| !t.autofree_call_literal_value_is_fresh(t.a.child(&node, i + 1), *typ.value_type, depth + 1) {
+						return false
+					}
+				}
+				return true
+			}
+			return false
+		}
+		.struct_init {
+			if typ is types.Struct {
+				return t.autofree_call_literal_struct_is_fresh(node, typ, depth + 1)
+			}
+			return false
+		}
+		else {
+			return t.autofree_call_arg_is_fresh(id)
+				&& t.tc.ownership_call_result_source_args(id).len == 0
+		}
+	}
+}
+
+fn (mut t Transformer) autofree_call_literal_struct_is_fresh(node flat.Node, typ types.Struct, depth int) bool {
+	if depth > 64 {
+		return false
+	}
+	struct_id := typ.source_type_id()
+	info := t.lookup_struct_info(struct_id) or { return false }
+	mut provided := map[string]bool{}
+	for i in 0 .. node.children_count {
+		child := t.a.child_node(&node, i)
+		if child.kind != .field_init || child.children_count != 1 {
+			return false
+		}
+		name := if child.value != '' {
+			child.value
+		} else if i < info.fields.len {
+			info.fields[i].name
+		} else {
+			return false
+		}
+		field := info.field(name) or { return false }
+		field_type_id := t.lookup_struct_field_type(struct_id, name) or { field.typ }
+		if field_type_id in [u32(0), flat.source_type_unknown]
+			|| !t.autofree_call_literal_value_is_fresh(t.a.child(child, 0), *t.tc.parse_type(field_type_id), depth + 1) {
+			return false
+		}
+		provided[name] = true
+	}
+	for field in info.fields {
+		if provided[field.name] {
+			continue
+		}
+		field_type_id := t.lookup_struct_field_type(struct_id, field.name) or { field.typ }
+		if field_type_id in [u32(0), flat.source_type_unknown] {
+			return false
+		}
+		field_type := t.tc.parse_type(field_type_id)
+		if int(field.default_expr) >= 0 {
+			if !t.autofree_call_literal_value_is_fresh(field.default_expr, *field_type, depth + 1) {
+				return false
+			}
+		} else if !t.autofree_call_literal_default_is_fresh(*field_type, depth + 1) {
+			return false
+		}
+	}
+	return true
+}
+
+fn (mut t Transformer) autofree_call_literal_default_is_fresh(expected types.Type, depth int) bool {
+	if depth > 64 {
+		return false
+	}
+	typ := types.unalias_type(expected)
+	if typ is types.Unknown || t.generic_arg_is_unresolved(typ.source_type_id()) {
+		return false
+	}
+	if !t.tc.ownership_type_requires_destruction(typ) {
+		return true
+	}
+	match typ {
+		types.Struct {
+			return t.autofree_call_literal_struct_is_fresh(flat.Node{}, typ, depth + 1)
+		}
+		types.ArrayFixed {
+			return t.autofree_call_literal_default_is_fresh(*typ.elem_type, depth + 1)
+		}
+		types.String, types.Array, types.Map, types.OptionType {
+			// Empty storage and an absent option do not borrow live allocations.
+			return true
+		}
+		else { return false }
+	}
 }
 
 fn (t &Transformer) autofree_param_projection_type(id flat.NodeId, parameter string, param_type types.Type) ?types.Type {
