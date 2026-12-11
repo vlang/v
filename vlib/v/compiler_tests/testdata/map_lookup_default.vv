@@ -67,7 +67,7 @@ fn key_once(key string, mut calls Calls) string {
 
 fn check_single_evaluation(values &map[string]Entry) {
 	mut calls := Calls{}
-	value := source_once(values, mut calls)[key_once('present', mut calls)]
+	value := unsafe { source_once(values, mut calls)[key_once('present', mut calls)] }
 	assert value.names.len == 1
 	assert calls.source == 1 && calls.key == 1
 	// Address-taking must evaluate the same source and key only once.
