@@ -552,6 +552,8 @@ For brevity, `fn main()` will be skipped in this tutorial.
 
 Scripts can print values returned by imported functions, including floating-point values,
 and interpolate them with the same formatting available inside an explicit `main` function.
+Variables declared in script statements are local to the implicit `main` function; named functions
+cannot access them unless they receive them as arguments.
 
 This means that a "hello world" program in V is as simple as
 
@@ -3513,6 +3515,7 @@ struct Foo {
 
 You can mark a struct field with the `[required]` [attribute](#attributes), to tell V that
 that field must be initialized when creating an instance of that struct.
+Required fields must also be supplied when using short struct arguments in function or method calls.
 
 This example will not compile, since the field `n` isn't explicitly initialized:
 
