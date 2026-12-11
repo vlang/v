@@ -4187,10 +4187,35 @@ fn main() {
 	}
 }
 
+// Escape a path before embedding it in a double-quoted V source literal.
+fn eval_os_exec_path_literal(path string) string {
+	return path.replace_each(['\\', '\\\\', '"', r'\"', r'$', r'\$'])
+}
+
+fn test_eval_os_exec_path_literal_roundtrip() {
+	paths := [
+		r'D:\a\v\Program Files\${cache}\v.exe',
+		r'\\server\share\v.exe',
+		'/tmp/V "build"/v',
+	]
+	for path in paths {
+		path_literal := eval_os_exec_path_literal(path)
+		mut e := create()
+		e.run_text('
+fn main() {
+ args := ["${path_literal}", "version"]
+ println(args[0])
+ println(args[1])
+}
+') or { panic(err) }
+		assert e.stdout() == path + '\nversion\n'
+	}
+}
+
 fn test_eval_os_exec_accepts_literal_argument_arrays() {
 	// Escape the backslashes of a Windows path (`D:\a\v\v.exe`): unescaped, the
 	// evaluated string literal reads them as `\a` and `\v` escapes.
-	vexe_literal := vexe.replace('\\', '\\\\')
+	vexe_literal := eval_os_exec_path_literal(vexe)
 	mut e := create()
 	e.run_text('import os
 fn main() {
