@@ -132,8 +132,14 @@ fn (mut t Transformer) transform_for_body(id flat.NodeId, node flat.Node) []flat
 			guarded_body << stmt
 		}
 		not_cond := t.make_prefix(.not, t.make_paren(new_cond))
-		break_block := t.make_block([t.a.add(.break_stmt)])
-		guarded_body << t.make_if(not_cond, break_block, t.make_block([]flat.NodeId{}))
+		// The condition guard has no source scope or loop-control cleanup site.
+		// Its break still runs any defers registered by the condition prelude.
+		condition_break := t.a.add_node(flat.Node{
+			kind:  .break_stmt
+			flags: flat.node_flags(true, false)
+		})
+		break_block := t.make_block_skip_scope_drops([condition_break])
+		guarded_body << t.make_if_with_skip_ownership_drops(not_cond, break_block, t.make_empty())
 		for stmt in new_body {
 			guarded_body << stmt
 		}
