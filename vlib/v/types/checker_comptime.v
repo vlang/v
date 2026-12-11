@@ -9510,7 +9510,8 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 	if node.op in [.eq, .ne] && (lhs_is_none || rhs_is_none) {
 		other_type := if lhs_is_none { rhs_type } else { lhs_type }
 		clean_other := unalias_type(other_type)
-		if clean_other !is OptionType && clean_other !is Unknown {
+		// A wrapped Result compares with `none` by its success, as before.
+		if clean_other !is OptionType && clean_other !is ResultType && clean_other !is Unknown {
 			op := infix_operator_name(node.op) or { '' }
 			tc.record_error_at(.condition_mismatch, 'cannot compare with `none` because `${other_type.name()}` is not an Option', id, tc.infix_operator_pos(node, op))
 		}
