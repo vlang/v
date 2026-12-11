@@ -1899,7 +1899,7 @@ fn orm_immutable_field(meta []TableField, name string) ?TableField {
 	// Callers have already mapped V field names to their SQL column names.
 	for field in meta {
 		for attr in field.attrs {
-			if attr.name == 'immutable'
+			if attr.name in ['immutable', 'sql_insert_only']
 				&& sql_field_name(field).to_lower() == name.to_lower() {
 				return field
 			}

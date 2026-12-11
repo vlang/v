@@ -19384,10 +19384,9 @@ const builtin_attribute_names = [
 	'heap',
 	'host',
 	'implicit',
-	// Prevents model-aware ORM updates to a struct field.
-	'immutable',
 	'ignore',
 	'ignore_overflow',
+	'immutable',
 	'index',
 	'inline',
 	'inner',
@@ -19439,6 +19438,7 @@ const builtin_attribute_names = [
 	'soa',
 	'spawn_stack',
 	'sql',
+	'sql_insert_only',
 	'sql_select',
 	'sql_type',
 	'str',
@@ -19892,12 +19892,20 @@ fn (mut tc TypeChecker) check_custom_attribute_uses() {
 
 fn (mut tc TypeChecker) check_targeted_builtin_attribute_uses(node_id flat.NodeId, node flat.Node, pieces []string, lo int, hi int) {
 	for piece in pieces {
-		if attribute_name_is(piece, 'immutable') {
-			pos := tc.attribute_use_pos(node, 'immutable', lo, hi)
+		if attribute_name_is(piece, 'immutable') || attribute_name_is(piece, 'sql_insert_only') {
+			attribute_name := if attribute_name_is(piece, 'sql_insert_only') {
+				'sql_insert_only'
+			} else {
+				'immutable'
+			}
+			pos := tc.attribute_use_pos(node, attribute_name, lo, hi)
+			if attribute_name == 'sql_insert_only' {
+				tc.record_warning_at(.assignment_mismatch, 'attribute `sql_insert_only` is deprecated; use `immutable` instead', node_id, pos)
+			}
 			if node.kind != .field_decl {
-				tc.record_error_at(.assignment_mismatch, 'attribute `immutable` can only be applied to struct fields', node_id, pos)
-			} else if piece != 'immutable' {
-				tc.record_error_at(.assignment_mismatch, 'attribute `immutable` does not accept arguments', node_id, pos)
+				tc.record_error_at(.assignment_mismatch, 'attribute `${attribute_name}` can only be applied to struct fields', node_id, pos)
+			} else if piece != attribute_name {
+				tc.record_error_at(.assignment_mismatch, 'attribute `${attribute_name}` does not accept arguments', node_id, pos)
 			}
 		} else if attribute_name_is(piece, 'no_profile') {
 			pos := tc.attribute_use_pos(node, 'no_profile', lo, hi)
