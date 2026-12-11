@@ -130,6 +130,33 @@ fn shout(s &string) string {
 }
 ```
 
+## Autofree multi-value declarations
+
+With `-autofree`, each owned output of a multi-value declaration keeps its cleanup
+through `or` blocks and `!` or `?` propagation. Discarded owned outputs are released;
+retained aliases are copied before an owning output can be discarded.
+The regression in `vlib/v/tests/autofree_multi_return_cleanup_test.v` checks cleanup
+for successful results, fallbacks, and aliases.
+
+```v
+struct Payload {
+	name string
+}
+
+fn values(n int) !(string, Payload, string) {
+	return 'a'.repeat(n), Payload{'b'.repeat(n)}, 'c'.repeat(n)
+}
+
+fn main() {
+	_, payload, last := values(3) or { return }
+	assert payload.name == 'bbb'
+	assert last == 'ccc'
+}
+```
+
+If temporary arguments have ambiguous return aliases, bind them to named locals
+before the multi-value declaration so their outputs can receive independent copies.
+
 ## Autofree filter results
 
 With `-autofree`, the builtin array `.filter()` creates an owned result: a local result
