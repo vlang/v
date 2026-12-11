@@ -56,6 +56,17 @@ fn test_counterexample_maps_symbols_to_names_and_signed_values() ! {
 	assert minimum64.contains('count = -9223372036854775808 (int)')
 }
 
+fn test_counterexample_accepts_windows_line_endings() ! {
+	inputs := [
+		Input{ name: 'count', symbol: 'p0', type_name: 'u32' },
+		Input{ name: 'enabled', symbol: 'p1', type_name: 'bool' },
+	]
+	model := parse_counterexample(SolverOutput{
+		stdout: 'sat\r\n((p0 #x00000005)\r\n (p1 true))\r\n'
+	}, inputs)!
+	assert model == 'counterexample:\n  count = 5 (u32)\n  enabled = true (bool)'
+}
+
 fn test_counterexample_preserves_unsigned_u32_values_from_both_solvers() ! {
 	inputs := [Input{ name: 'count', symbol: 'p0', type_name: 'u32' }]
 	for value in ['#xffffffff', '#b11111111111111111111111111111111', '(_ bv4294967295 32)'] {

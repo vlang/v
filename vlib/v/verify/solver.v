@@ -374,9 +374,12 @@ fn (mut reader ModelReader) expect(expected string) ! {
 
 fn parse_counterexample(output SolverOutput, inputs []Input) !string {
 	validate_solver_exit(output)!
+	// Solvers on Windows end their lines with CRLF, and the token reader treats
+	// only whitespace as a separator, so `sat\r` never matches `sat`.
+	stdout := output.stdout.replace('\r\n', '\n').replace('\r', '')
 	// Generated parameter symbols and scalar model values contain no quoted atoms.
 	mut reader := ModelReader{
-		tokens: output.stdout.replace('(', ' ( ').replace(')', ' ) ').fields()
+		tokens: stdout.replace('(', ' ( ').replace(')', ' ) ').fields()
 	}
 	reader.expect('sat')!
 	reader.expect('(')!
