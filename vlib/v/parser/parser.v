@@ -13515,7 +13515,12 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				if p.tok == .lcbr {
 					return p.struct_init(flat.source_type_id(chan_type))
 				}
-				return p.add_node(flat.Node{ kind: .ident, source_value: flat.source_type_id(chan_type) })
+				// Span the whole type, so vfmt does not read the following token as its source.
+				return p.add_node(flat.Node{
+					kind:         .ident
+					source_value: flat.source_type_id(chan_type)
+					pos:          token.new_span(p.cur_file_id, name_pos, p.prev_tok_end)
+				})
 			}
 			// map init: map[K]V{} or map[K]V{k1: v1, ...}
 			if name == 'map' && p.tok == .lsbr {
