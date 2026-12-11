@@ -2453,6 +2453,20 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 		st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
 		return
 	}
+	// A field reached through a pointer or `mut` parameter belongs to its caller.
+	// Copy the wrapper's payload as for an ordinary borrowed field read, rather
+	// than moving it out and clearing the caller's option.
+	if source_name.len > 0 && tc.ownership_projection_reads_through_pointer(source_id)
+		&& tc.ownership_type_requires_destruction(typ) {
+		action := tc.ownership_borrowed_projection_action(source_id, pos)
+		if action == .clone_value {
+			tc.ownership_mark_owned(name, typ, pos)
+			return
+		}
+		if action == .reject_copy {
+			return
+		}
+	}
 	source_participates := source_name.len > 0 && tc.ownership_storage_participates(source_name)
 	// A `mut` root owns the slot it indexes only when the root is not itself a borrow. Reading
 	// through a borrowed alias (`mut t := &table; if val := t[k]`) leaves the slot owned by the
