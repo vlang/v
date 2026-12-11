@@ -60,6 +60,11 @@ jobs:
           # The heap tracker checks the lookup itself; map-literal leaks have separate coverage.
           ASAN_OPTIONS: halt_on_error=1:detect_stack_use_after_return=1:detect_leaks=0
         run: ./v -silent vlib/v/compiler_tests/autofree_map_lookup_default_test.v
+      - name: Install compiler test dependencies
+        if: ${{ !cancelled() && steps.lookup_clang.outcome == 'success' && steps.lookup_gcc.outcome == 'success' && steps.lookup_asan.outcome == 'success' }}
+        run: |
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install --quiet -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
       - name: Check compiler diagnostics
         if: ${{ !cancelled() && steps.lookup_clang.outcome == 'success' && steps.lookup_gcc.outcome == 'success' && steps.lookup_asan.outcome == 'success' }}
         run: ./v -silent vlib/v/compiler_errors_test.v

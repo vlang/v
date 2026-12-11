@@ -10,9 +10,9 @@ fn test_map_struct_lookup_defaults_do_not_leak() {
 		source)!
 	for flags in [[]string{}, ['-autofree']] {
 		for mode in [['-no-parallel'], []string{}] {
-			out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
-				'-gc', 'none', '-d', 'track_heap', ...flags, ...mode, '-o',
-				os.join_path(root, 'program'), 'run', source])
+			out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
+				'none', '-d', 'track_heap', ...flags, ...mode, '-o', os.join_path(root, 'program'),
+				'run', source])
 			assert out.exit_code == 0, '${flags} ${mode}: ${out.output}'
 			assert out.output.trim_space() == 'ok', out.output
 		}
