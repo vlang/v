@@ -367,14 +367,19 @@ class BatchExecutionTests(unittest.TestCase):
 
     def test_compat_script_runs_with_powershell_else_pwsh(self):
         # Windows PowerShell stays first; pwsh runs only when powershell is not
-        # on PATH, and with neither the build stops through :error.
+        # on PATH, and with neither the build stops through :error. The chosen
+        # program may be a .cmd shim, so control must come back to :build: a
+        # zero exit continues, a nonzero exit goes to :error without trying
+        # the other program.
         build = routine("build")
         found = [build.find("call :resolve_executable " + name) for name in ("powershell", "pwsh")]
         self.assertTrue(any(index >= 0 for index in found), "no powershell lookup in :build")
         first = min(index for index in found if index >= 0)
         start = build.rindex("\n", 0, first) + 1
-        end = build.index("\n", build.index("vc_compat_uint.ps1", start))
-        lookup = build[start:end]
+        script_line = build.index("\n", build.index("vc_compat_uint.ps1", start)) + 1
+        check = "if !ERRORLEVEL! NEQ 0 goto :error\n"
+        self.assertTrue(build.startswith(check, script_line), "no exit check after the script")
+        lookup = build[start:script_line + len(check)]
         self.assertIn('"!resolved_exe!" -NoProfile', lookup)
         with tempfile.TemporaryDirectory(prefix="makev powershell lookup ") as directory:
             workdir = Path(directory)
@@ -383,14 +388,14 @@ class BatchExecutionTests(unittest.TestCase):
                 stub_dir = workdir / (name + " stub")
                 stub_dir.mkdir()
                 (stub_dir / (name + ".cmd")).write_bytes(
-                    b"@echo off\r\necho ran " + name.encode() + b" %*\r\nexit /b 0\r\n"
+                    b"@echo off\r\necho ran " + name.encode() + b" %*\r\nexit /b %STUB_EXIT%\r\n"
                 )
                 stubs[name] = str(stub_dir)
             script = "\n".join([
                 "@echo off", "setlocal EnableExtensions EnableDelayedExpansion",
                 'set "V_C_FILE=v_win.c"', 'set "vc_dir=vc"',
                 lookup,
-                "if !ERRORLEVEL! NEQ 0 goto :error",
+                "echo continued after the compat script",
                 "exit /b 0",
                 routine("resolve_executable"),
                 ":error", "echo error label reached", "exit /b 1",
@@ -399,15 +404,18 @@ class BatchExecutionTests(unittest.TestCase):
             harness.write_bytes(script.replace("\n", "\r\n").encode("utf-8"))
             # System32 keeps where.exe; Windows PowerShell lives in a subfolder of it.
             system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
-            for path_dirs, expected in (
-                ([stubs["powershell"], stubs["pwsh"]], "powershell"),
-                ([stubs["pwsh"], stubs["powershell"]], "powershell"),
-                ([stubs["pwsh"]], "pwsh"),
-                ([stubs["powershell"]], "powershell"),
-                ([], None),
+            for path_dirs, expected, stub_exit in (
+                ([stubs["powershell"], stubs["pwsh"]], "powershell", 0),
+                ([stubs["pwsh"], stubs["powershell"]], "powershell", 0),
+                ([stubs["pwsh"]], "pwsh", 0),
+                ([stubs["powershell"]], "powershell", 0),
+                ([stubs["powershell"], stubs["pwsh"]], "powershell", 3),
+                ([stubs["pwsh"]], "pwsh", 3),
+                ([], None, 0),
             ):
-                with self.subTest(path=[Path(d).name for d in path_dirs]):
-                    env = dict(os.environ, PATH=os.pathsep.join(path_dirs + [system32]))
+                with self.subTest(path=[Path(d).name for d in path_dirs], stub_exit=stub_exit):
+                    env = dict(os.environ, PATH=os.pathsep.join(path_dirs + [system32]),
+                               STUB_EXIT=str(stub_exit))
                     result = subprocess.run(
                         [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", str(harness)],
                         cwd=workdir, env=env, capture_output=True, text=True,
@@ -421,12 +429,20 @@ class BatchExecutionTests(unittest.TestCase):
                         # The guard stops before an empty command is run.
                         self.assertNotIn("ran ", output)
                         self.assertNotIn("is not recognized", output)
+                        self.assertNotIn("continued after", output)
                     else:
-                        self.assertEqual(result.returncode, 0, output)
                         self.assertIn("ran " + expected + " -NoProfile", output)
                         self.assertIn("vc_compat_uint.ps1", output)
                         other = "pwsh" if expected == "powershell" else "powershell"
                         self.assertNotIn("ran " + other, output)
+                        if stub_exit == 0:
+                            self.assertEqual(result.returncode, 0, output)
+                            self.assertIn("continued after the compat script", output)
+                            self.assertNotIn("error label reached", output)
+                        else:
+                            self.assertEqual(result.returncode, 1, output)
+                            self.assertIn("error label reached", output)
+                            self.assertNotIn("continued after", output)
 
     def test_tcc_links_use_the_installed_bundle_openlibm(self):
         # Updating an existing checkout does not switch its branch, and --local

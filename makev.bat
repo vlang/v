@@ -183,7 +183,8 @@ if [!resolved_exe!] == [] (
 	echo  ^> Neither powershell nor pwsh was found on PATH; one is needed to prepare the vc snapshot
 	goto :error
 )
-"!resolved_exe!" -NoProfile -ExecutionPolicy Bypass -File "%~dp0cmd\tools\vc_compat_uint.ps1" -Source "%V_C_FILE%" -Destination "%vc_dir%\v_win_compat.c"
+REM call, so control returns here when PATH resolves to a .cmd shim.
+call "!resolved_exe!" -NoProfile -ExecutionPolicy Bypass -File "%~dp0cmd\tools\vc_compat_uint.ps1" -Source "%V_C_FILE%" -Destination "%vc_dir%\v_win_compat.c"
 if !ERRORLEVEL! NEQ 0 goto :error
 set "V_C_FILE=%vc_dir%\v_win_compat.c"
 
