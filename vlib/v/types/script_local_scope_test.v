@@ -10,6 +10,8 @@ fn script_local_scope_errors(source string) []TypeError {
 	a := p.parse_text(path, source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := TypeChecker.new(a)
+	// Report warnings, such as pointer arithmetic outside `unsafe`, as errors.
+	tc.warns_are_errors = true
 	tc.collect(a)
 	tc.diagnostic_files[path] = true
 	tc.check_semantics()
@@ -49,4 +51,54 @@ $if linux {
 }
 ')
 	assert errors.len == 0, errors.str()
+}
+
+fn test_written_script_blocks_keep_their_own_scope() {
+	errors := script_local_scope_errors('{
+	value := 10
+	assert value == 10
+}
+{
+	value := 20
+	assert value == 20
+}
+unsafe {
+	value := 30
+	assert value == 30
+}
+if true {
+	value := 40
+	assert value == 40
+}
+$if true {
+	selected := 50
+}
+assert selected == 50
+')
+	assert errors.len == 0, errors.str()
+	for source in ['{
+	value := 10
+	_ = value
+}
+_ = value
+', 'unsafe {
+	value := 10
+	_ = value
+}
+_ = value
+'] {
+		leaked := script_local_scope_errors(source)
+		assert leaked.any(it.kind == .unknown_ident && it.msg.contains('`value`')), leaked.str()
+	}
+}
+
+fn test_written_script_unsafe_block_allows_pointer_arithmetic() {
+	errors := script_local_scope_errors('value := 5
+unsafe {
+	ptr := &value
+	next := ptr + 1
+	assert next - 1 == ptr
+}
+')
+	assert !errors.any(it.msg.contains('unsafe')), errors.str()
 }

@@ -14656,8 +14656,8 @@ fn (mut tc TypeChecker) check_top_level_stmt_node(id flat.NodeId) {
 	// A compile-time-selected top-level branch is stored as a block, but its
 	// executable statements belong to the synthetic main's local scope. Flatten
 	// it here just as cgen does, while leaving declarations to their normal
-	// top-level declaration/body passes.
-	if node.kind in [.block, .comptime_if] {
+	// top-level declaration/body passes. A written block keeps its own scope.
+	if node.kind in [.block, .comptime_if] && !node.opens_top_level_scope() {
 		for i in 0 .. node.children_count {
 			child_id := tc.a.child(node, i)
 			child := tc.a.node(child_id)

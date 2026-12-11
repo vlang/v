@@ -1636,6 +1636,16 @@ fn (mut p Parser) top_level_stmt() flat.NodeId {
 			p.next()
 			return flat.empty_node
 		}
+		.lcbr {
+			id := p.stmt()
+			// Tell a written block apart from a compile-time-selected branch, which
+			// is flattened into the synthetic main and into the formatted file.
+			if int(id) >= 0 && int(id) < p.a.nodes.len && p.a.nodes[int(id)].kind == .block
+				&& p.a.nodes[int(id)].value == '' {
+				p.a.nodes[int(id)].value = flat.top_level_scope_block
+			}
+			return id
+		}
 		else {
 			return p.stmt()
 		}
