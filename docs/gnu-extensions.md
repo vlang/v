@@ -30,7 +30,8 @@ or comments do not end a loop. Unknown declaration spellings are left to the C c
 ISO C89/C90 use the existing statement-expression lowering pass before declaration hoisting.
 Line comments become block comments. A token check diagnoses remaining `typeof` and statement
 expressions in ordinary source, without mistaking text in strings or comments for code.
-It does not inspect macro definitions or establish arbitrary-C lexical conformance. I/O errors abort the build.
+It does not inspect macro definitions or establish arbitrary-C lexical conformance.
+I/O errors abort the build.
 
 C89/C90 use a complete translation unit; split-module C caching remains disabled for those versions
 until every split source has equivalent lowering. Other standards retain normal cache behavior.

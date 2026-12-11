@@ -304,9 +304,10 @@ V's 64-bit integers, mixed declarations and several other constructs require lat
 or compiler extensions. See [GNU extension limits](../docs/gnu-extensions.md).
 
 Compiler versions differ in the standards they implement. GCC/Clang receive the selected spelling.
-MSVC uses its C11/C17 switches and warns when C23 is mapped to C17. TinyCC maps requested C11/C17/C23
-to C99 under V's conservative compatibility policy, with a warning; this does not imply that
-newer TinyCC releases reject C11 flags. `-error-c-std-downgrade` makes the policy fallbacks errors.
+MSVC uses its C11/C17 switches and warns when C23 is mapped to C17. TinyCC maps requested
+C11/C17/C23 to C99 under V's conservative compatibility policy, with a warning; this does not
+imply that newer TinyCC releases reject C11 flags. `-error-c-std-downgrade` makes the policy
+fallbacks errors.
 MSVC cannot select C89/C90/C99, and TinyCC cannot enforce C89/C90; those requests use their
 default language mode with a warning, or fail when downgrade errors are enabled.
 Selecting an ISO spelling does not make those compilers enforce every ISO rule.
@@ -317,7 +318,8 @@ The internal macOS compatibility switch retains its existing C99 behavior.
 `-cxx-std` selects `c++11`, `c++14`, `c++17`, `c++20`, `c++23` or the corresponding
 `gnu++` spelling for C++ helper objects. Its default remains `gnu++17`.
 MSVC preserves its existing default C++ mode when no selection is supplied. Explicit selections
-currently support C++14, C++17 and C++20; unsupported selections are errors instead of ignored flags.
+currently support C++14, C++17 and C++20; unsupported selections are errors instead of ignored
+flags.
 The selected C and C++ standards and extension mode participate in build cache identities.
 
 The compile-time string query `$if c_std == 'c11' { ... }` reports the requested effective
