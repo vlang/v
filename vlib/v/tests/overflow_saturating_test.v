@@ -122,6 +122,25 @@ fn test_saturating_policy_uses_promoted_expression_type() {
 	assert sat_literal_first_add(10) == 110
 }
 
+@[overflow: 'saturating']
+fn sat_float_second(x u64) f64 {
+	return x * 0.5
+}
+
+@[overflow: 'saturating']
+fn sat_float_first(x u64) f64 {
+	return 0.5 * x
+}
+
+fn test_saturating_policy_leaves_floating_point_expressions_alone() {
+	// An integer and a float make a float; integer saturation would turn the
+	// fractional operand into zero.
+	assert sat_float_second(3) == 1.5
+	assert sat_float_first(3) == 1.5
+	assert sat_float_second(9) == 4.5
+	assert sat_float_first(9) == 4.5
+}
+
 fn test_saturating_policy_sub_mul_neg_div_mod() {
 	assert sat_sub_i8(max_i8, min_i8) == max_i8
 	assert sat_sub_i8(min_i8, max_i8) == min_i8
