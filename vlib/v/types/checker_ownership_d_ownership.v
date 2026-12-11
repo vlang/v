@@ -9515,6 +9515,15 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 		st.owned_var_types.delete(lhs_name)
 		return
 	}
+	// Autofree keeps V1's aliasing semantics for an element read from a by-value
+	// parameter, as for a guard binding (`if val := t[k]`): the caller keeps owning the
+	// element, so the local neither moves it out of the container nor drops it.
+	if tc.autofree_mode && lhs_name != rhs_name && !lhs_name.contains_any('.[')
+		&& tc.ownership_expr_is_value_param_element(rhs_id) {
+		st.owned_vars.delete(lhs_name)
+		st.owned_var_types.delete(lhs_name)
+		return
+	}
 	// A pointer-backed indexed alias is cloned before it overwrites possibly overlapping
 	// storage. Keep the source owned and record the independent replacement owner.
 	if tc.ownership_expr_clones_borrowed_storage(rhs_id) {
@@ -9645,6 +9654,18 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 		st.owned_vars.delete(lhs_name)
 		st.owned_var_types.delete(lhs_name)
 	}
+}
+
+// ownership_expr_is_value_param_element reports whether `id` directly indexes an element
+// held by a visible by-value parameter (`values[key]`).
+fn (tc &TypeChecker) ownership_expr_is_value_param_element(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.nodes[int(clean_id)]
+	return node.kind == .index && node.value != 'range' && node.children_count > 0
+		&& tc.ownership_expr_projects_value_param(clean_id)
 }
 
 fn (tc &TypeChecker) ownership_expr_is_mutable_index_move(id flat.NodeId, typ Type) bool {
