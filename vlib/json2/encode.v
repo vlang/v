@@ -197,230 +197,7 @@ fn (mut encoder Encoder) encode_value[T](val T) {
 }
 
 // wtf8_surrogate_at returns the UTF-16 surrogate unit (0xD800..0xDFFF) encoded
-// as WTF-8 at `val[i]`, or 0 when there is none. A lone surrogate has no UTF-8
-// encoding; the decoder preserves it as the 3-byte CESU-8-like sequence
-// (0xED 0xA0..0xBF 0x80..0xBF, e.g. U+D800 as ED A0 80). The encoder must
-// re-escape those bytes as `\uXXXX` in both default and `escape_unicode` modes:
-// copying them would emit invalid UTF-8, and `utf8_rune_at` below rejects them
-// as U+FFFD. 0 never collides with a unit, since units start at 0xD800.
-@[direct_array_access; inline]
-fn wtf8_surrogate_at(val string, i int) u32 {
-	if val[i] != 0xed {
-		return 0
-	}
-	if i + 2 >= val.len {
-		return 0
-	}
-	b1 := val[i + 1]
-	b2 := val[i + 2]
-	if b1 < 0xa0 || b1 > 0xbf {
-		return 0
-	}
-	if b2 & 0xc0 != 0x80 {
-		return 0
-	}
-	return (u32(val[i] & 0x0f) << 12) | (u32(b1 & 0x3f) << 6) | u32(b2 & 0x3f)
-}
-
-// next_string_escape returns the next byte needing JSON escaping, or val.len.
-@[direct_array_access; ignore_overflow; inline]
-fn next_string_escape(val string, start int, escape_unicode bool) int {
-	mut i := start
-	for i <= val.len - 8 {
-		mut word := u64(0)
-		// The length check bounds every load; memcpy also permits unaligned strings.
-		unsafe { vmemcpy(&word, val.str + i, 8) }
-		// A byte below 0x20 leaves a high bit after subtraction and masking.
-		control := (word - u64(0x2020202020202020)) & ~word & u64(0x8080808080808080)
-		if control != 0 || word_has_byte(word, `"`) || word_has_byte(word, `\\`)
-			|| (escape_unicode && word & u64(0x8080808080808080) != 0)
-			|| word_has_byte(word, 0xed) {
-			break
-		}
-		i += 8
-	}
-	// Locate an escape within a flagged word, or handle the final short tail.
-	for i < val.len {
-		b := val[i]
-		if b < 0x20 || b == `"` || b == `\\` || (escape_unicode && b >= 0x80) {
-			break
-		}
-		// In default mode high bytes are copied, except WTF-8 surrogates.
-		if b == 0xed && wtf8_surrogate_at(val, i) != 0 {
-			break
-		}
-		i++
-	}
-	return i
-}
-
-@[manualfree]
-fn (mut encoder Encoder) encode_string(val string) {
-	if encoder.json5 {
-		encoder.encode_json5_string(val)
-		return
-	}
-	encoder.output << `"`
-	mut start := 0
-	mut end := 0
-	for end < val.len {
-		character := val[end]
-		escape := character < 0x20 || character in [`"`, `\\`]
-		unicode := encoder.escape_unicode && character >= 0x80
-		wtf8 := character == 0xed && wtf8_surrogate_at(val, end) != 0
-		if !escape && !unicode && !wtf8 {
-			end = next_string_escape(val, end + 1, encoder.escape_unicode)
-			continue
-		}
-		unsafe { encoder.output.push_many(val.str + start, end - start) }
-		end += encoder.encode_escape(val, end)
-		start = end
-	}
-	unsafe { encoder.output.push_many(val.str + start, end - start) }
-	encoder.output << `"`
-}
-
-fn (mut encoder Encoder) encode_escape(val string, index int) int {
-	character := val[index]
-	// A preserved WTF-8 surrogate always escapes as `\uXXXX`, in both default
-	// and `escape_unicode` modes, so it round-trips through the decoder.
-	if character == 0xed {
-		unit := wtf8_surrogate_at(val, index)
-		if unit != 0 {
-			encoder.encode_unicode_escape(unit, false)
-			return 3
-		}
-	}
-	if encoder.escape_unicode && character >= 0x80 {
-		code_point, width := utf8_rune_at(val, index)
-		encoder.encode_unicode(code_point)
-		return width
-	}
-	escaped := match character {
-		`"`, `\\` { character }
-		`\b` { u8(`b`) }
-		`\n` { u8(`n`) }
-		`\f` { u8(`f`) }
-		`\t` { u8(`t`) }
-		`\r` { u8(`r`) }
-		else { u8(0) }
-	}
-	if escaped != 0 {
-		encoder.output << `\\`
-		encoder.output << escaped
-		return 1
-	}
-	encoder.encode_unicode(rune(character))
-	return 1
-}
-
-fn (mut encoder Encoder) encode_unicode(code_point rune) {
-	if code_point <= 0xffff {
-		encoder.encode_unicode_escape(u32(code_point), false)
-		return
-	}
-	value := u32(code_point) - 0x10000
-	encoder.encode_unicode_escape(0xD800 + ((value >> 10) & 0x3FF), true)
-	encoder.encode_unicode_escape(0xDC00 + (value & 0x3FF), false)
-}
-
-// encode_unicode_escape writes a UTF-16 code unit without allocating formatted text.
-fn (mut encoder Encoder) encode_unicode_escape(code u32, uppercase bool) {
-	hex := if uppercase { '0123456789ABCDEF' } else { '0123456789abcdef' }
-	encoder.output << `\\`
-	encoder.output << `u`
-	for shift := 12; shift >= 0; shift -= 4 {
-		encoder.output << hex[int((code >> shift) & 0xf)]
-	}
-}
-
-// utf8_rune_at decodes the UTF-8 sequence at `val[i]` like `string.runes()` does: an
-// invalid or truncated sequence (arbitrary bytes such as `0xff`) is U+FFFD with a
-// width of 1, like in the removed `json` module, so every byte is consumed once.
-@[direct_array_access]
-fn utf8_rune_at(val string, i int) (rune, int) {
-	b0 := val[i]
-	if b0 < 0x80 {
-		return rune(b0), 1
-	}
-	if b0 < 0xc2 || b0 >= 0xf5 {
-		return 0xfffd, 1
-	}
-	width := if b0 < 0xe0 {
-		2
-	} else if b0 < 0xf0 {
-		3
-	} else {
-		4
-	}
-	if i + width > val.len {
-		return 0xfffd, 1
-	}
-	for j in 1 .. width {
-		if val[i + j] & 0xc0 != 0x80 {
-			return 0xfffd, 1
-		}
-	}
-	b1 := val[i + 1]
-	if (b0 == 0xe0 && b1 < 0xa0) || (b0 == 0xed && b1 >= 0xa0)
-		|| (b0 == 0xf0 && b1 < 0x90) || (b0 == 0xf4 && b1 > 0x8f) {
-		return 0xfffd, 1
-	}
-	code_point := match width {
-		2 { ((rune(b0) & 0x1f) << 6) | (rune(b1) & 0x3f) }
-		3 { ((rune(b0) & 0x0f) << 12) | ((rune(b1) & 0x3f) << 6) | (rune(val[i + 2]) & 0x3f) }
-		else {
-			((rune(b0) & 0x07) << 18) | ((rune(b1) & 0x3f) << 12) | ((rune(val[i + 2]) & 0x3f) << 6) | (rune(val[i + 3]) & 0x3f)
-		}
-	}
-	return code_point, width
-}
-
-// encode_enum_number writes the backing value of an enum, like the removed `json`
-// module: `int(val)` would truncate a 64 bit backing value, and misread a large
-// unsigned one as negative.
-fn (mut encoder Encoder) encode_enum_number[T](val T) {
-	// The comparison happens in the enum's C type, which is unsigned for an unsigned
-	// backing type.
-	if unsafe { T(-1) } < unsafe { T(0) } {
-		encoder.encode_number(i64(val))
-	} else {
-		mut bits := u64(val)
-		if sizeof(T) < 8 {
-			// A narrow enum is passed as an `int`, which sign-extends large values.
-			bits &= (u64(1) << (sizeof(T) * 8)) - 1
-		}
-		encoder.encode_number(bits)
-	}
-}
-
-fn (mut encoder Encoder) encode_boolean(val bool) {
-	if val {
-		encoder.output.write_string(true_string)
-	} else {
-		encoder.output.write_string(false_string)
-	}
-}
-
-@[manualfree]
-fn (mut encoder Encoder) encode_number[T](val T) {
-	$if T is $int {
-		$if T is u8 || T is u16 || T is u32 || T is u64 || T is uint {
-			encoder.output.write_u_decimal(u64(val))
-		} $else {
-			encoder.output.write_decimal(i64(val))
-		}
-		return
-	}
-	mut integer_val := ''
-	$if T is f32 {
-		$if js {
-			integer_val = f32(val).str()
-		} $else {
-			magnitude := f32_abs(val)
-			integer_val = if magnitude == 0 || (magnitude >= f32(1e-6) && magnitude < f32(1e21)) {
-				f32(val).strlong()
-			} else {
+// as WTF-8 at `val[i]`, or 0 when the…1783 tokens truncated…		} else {
 				f32(val).str()
 			}
 		}
@@ -591,6 +368,8 @@ fn (mut encoder Encoder) encode_sumtype[T](val &T) {
 					} else {
 						encoder.encode_sumtype_option_payload(get_value_from_optional(variant_value))
 					}
+				} $else $if variant.typ.unaliased_typ is Null {
+					encoder.encode_null()
 				} $else $if variant.typ.unaliased_typ is time.Time {
 					// A `time.Time` alias variant (`type Timestamp = time.Time`) is a time too.
 					if T.name in ['x.json2.Any', 'json2.Any', 'Any'] {
@@ -642,7 +421,9 @@ fn (mut encoder Encoder) encode_sumtype[T](val &T) {
 // alias of one) as `{"_type":"Time","value":...}`, and a struct with its `_type`, also
 // as an element of a (nested or fixed size) array.
 fn (mut encoder Encoder) encode_sumtype_option_payload[P](payload P) {
-	$if P.unaliased_typ is time.Time {
+	$if P.unaliased_typ is Null {
+		encoder.encode_null()
+	} $else $if P.unaliased_typ is time.Time {
 		encoder.encode_sumtype_time_variant(time.Time(payload), 'Time')
 	} $else $if P.unaliased_typ is $struct {
 		encoder.encode_sumtype_struct_variant(payload, struct_variant_tag[P]())
