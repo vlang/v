@@ -7287,10 +7287,18 @@ fn vlib_relative_source_path(root string, source string) ?string {
 	if root.len == 0 {
 		return none
 	}
-	path := source.replace('\\', '/')
+	mut path := source.replace('\\', '/')
 	prefix := root + '/vlib/'
 	if path.starts_with(prefix) {
 		return path[prefix.len..]
+	}
+	// Tests inside a module pass its sibling sources relative to the working
+	// directory. Resolve those paths before deciding who owns their C bindings.
+	if !os.is_abs_path(source) {
+		path = os.real_path(source).replace('\\', '/')
+		if path.starts_with(prefix) {
+			return path[prefix.len..]
+		}
 	}
 	mut real_source := ''
 	mut idx := path.index_after_('/vlib/', 0)
