@@ -322,6 +322,7 @@ fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 	c_file := os.join_path(root, 'v.c')
 	generate_headerless_self_c(c_file, ['-gc', 'none', '-prealloc', '-compile-backend', 'fastc'])!
 	native := os.read_file(c_file)!
+	assert native.len > 0
 	// Windows host C is not headerless: builtin_windows.c.v and other Windows modules
 	// include CRT and SDK headers (io.h, fcntl.h, windows.h, ...), even with
 	// `-d no_segfault_handler`.
