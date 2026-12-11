@@ -1613,6 +1613,13 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	} else {
 		prelude << t.make_decl_assign_typed(tmp_name, base, assoc_type)
 	}
+	// A base that moves into the result leaves the fields that the update replaces
+	// without an owner, so the update releases them. A value that reads the base
+	// may still share their storage.
+	base_root := t.assoc_base_root_name(base_id)
+	drops_replaced_fields := !isnil(t.tc) && base_root.len > 0
+		&& !flat.source_type_shape(base_type).has(.pointer)
+		&& t.tc.ownership_assoc_moves_base(base_id)
 
 	for i in 1 .. node.children_count {
 		field_id := t.a.child(&node, i)
@@ -1649,6 +1656,14 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 			value = t.clone_borrowed_storage_projection(value_id, value, field_type_source_id_3)
 		}
 		t.drain_pending(mut prelude)
+		if drops_replaced_fields && field_type_source_id_3 != 0
+			&& !t.expr_uses_ident(value_id, base_root) {
+			t.append_owned_lvalue_drop_before_assign(t.make_selector(t.make_ident(tmp_name),
+				field.value, field_type_source_id_3), field_type_source_id_3, mut prelude)
+			prelude << t.make_assign_after_owned_drop(t.make_selector(t.make_ident(tmp_name),
+				field.value, field_type_source_id_3), value)
+			continue
+		}
 		prelude << t.make_assign(t.make_selector(t.make_ident(tmp_name), field.value, field_type_source_id_3),
 			value)
 	}
@@ -1660,6 +1675,29 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	result := t.make_ident(tmp_name)
 	t.set_node_typ(int(result), assoc_type)
 	return result
+}
+
+// assoc_base_root_name returns the local that a struct update base reads from.
+fn (t &Transformer) assoc_base_root_name(base_id flat.NodeId) string {
+	mut id := base_id
+	for int(id) >= 0 {
+		node := t.a.node(id)
+		match node.kind {
+			.ident {
+				return node.value
+			}
+			.paren, .selector {
+				if node.children_count == 0 {
+					return ''
+				}
+				id = t.a.child(node, 0)
+			}
+			else {
+				return ''
+			}
+		}
+	}
+	return ''
 }
 
 fn (mut t Transformer) assoc_mapped_base_init(base flat.NodeId, base_type_id u32, assoc_type_id u32, mut prelude []flat.NodeId) ?flat.NodeId {

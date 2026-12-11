@@ -107,6 +107,11 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(_ string) bool {
 	return false
 }
 
+// ownership_assoc_moves_base reports no moved struct update bases when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_assoc_moves_base(_ flat.NodeId) bool {
+	return false
+}
+
 // ownership_index_read_moves_value reports no moving index reads when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_index_read_moves_value(_ flat.NodeId) bool {
 	return false
