@@ -13272,7 +13272,7 @@ fn (t &Transformer) escape_call_is_allocation_helper(id flat.NodeId, node flat.N
 	is_builder_str_call := (callee.kind == .selector && callee.value == 'str'
 		&& callee.children_count == 1 && node.children_count == 1)
 		|| (callee.kind == .ident && callee.value == 'strings.Builder.str'
-		&& node.children_count == 2)
+			&& node.children_count == 2)
 	if is_builder_str_call {
 		// Builder.str copies its buffer and does not retain the builder header.
 		// Require the checked standard-library method, not a user-defined str().
@@ -15279,8 +15279,15 @@ fn (mut t Transformer) transform_dump_expr(node flat.Node) flat.NodeId {
 		t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_create_with_data'))
 		t.mark_fresh_runtime_closure_methods_used(child_id)
 	}
-	if child_node.kind == .call {
-		concrete_ret_source_id := t.concrete_generic_call_return_type(child_id, child_node)
+	// Parentheses and nested dumps keep the concrete type of a wrapped generic call.
+	mut call_id := child_id
+	mut call_node := child_node
+	for call_node.kind in [.paren, .dump_expr] && call_node.children_count > 0 {
+		call_id = t.a.child(&call_node, 0)
+		call_node = t.a.nodes[int(call_id)]
+	}
+	if call_node.kind == .call {
+		concrete_ret_source_id := t.concrete_generic_call_return_type(call_id, call_node)
 		concrete_ret_source_id_3 := concrete_ret_source_id
 
 		if concrete_ret_source_id != 0 && !t.stringify_type_has_generic_placeholder(concrete_ret_source_id) {
