@@ -150,6 +150,44 @@ grep -Fxq 'Acquire::http::Timeout "30";' "$work/config.dump"
 grep -Fxq 'Acquire::https::Timeout "30";' "$work/config.dump"
 grep -Fxq 'APT::Update::Error-Mode "any";' "$work/config.dump"
 
+# An image without Ubuntu archive sources (ubuntu-26.04 20261207 shipped an empty
+# ubuntu.sources) gets the usual deb822 sources back; other distributions do not.
+printf '%s\n' 'ID=ubuntu' 'VERSION_CODENAME=resolute' >"$work/os-release-ubuntu"
+printf '%s\n' 'ID=debian' 'VERSION_CODENAME=trixie' >"$work/os-release-debian"
+cat >"$work/restored.expected" <<'EOF'
+Types: deb
+URIs: mirror+file:/etc/apt/apt-mirrors.txt
+Suites: resolute resolute-updates resolute-backports
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: mirror+file:/etc/apt/apt-mirrors.txt
+Suites: resolute-security
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+EOF
+for distro in ubuntu debian; do
+    root="$work/empty-sources-$distro"
+    mkdir -p "$root/sources.list.d"
+    printf '%s\n' 'https://archive.ubuntu.com/ubuntu/ priority:1' >"$root/apt-mirrors.txt"
+    printf '%s\n' '# Ubuntu sources have moved to ubuntu.sources' >"$root/sources.list"
+    : >"$root/sources.list.d/ubuntu.sources"
+    V_CI_APT_ROOT="$root" V_CI_OS_RELEASE="$work/os-release-$distro" \
+        bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$root.log"
+    if [ "$distro" = ubuntu ]; then
+        cmp "$work/restored.expected" "$root/sources.list.d/ubuntu.sources"
+        grep -Fxq "RESTORE APT SOURCE: $root/sources.list.d/ubuntu.sources" "$root.log"
+        # A second run keeps the restored sources.
+        V_CI_APT_ROOT="$root" V_CI_OS_RELEASE="$work/os-release-$distro" \
+            bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$root.again.log"
+        cmp "$work/restored.expected" "$root/sources.list.d/ubuntu.sources"
+        if grep -q 'RESTORE APT SOURCE' "$root.again.log"; then exit 1; fi
+    else
+        test ! -s "$root/sources.list.d/ubuntu.sources"
+    fi
+done
+
 # Callers may run the helper again after the cache action has configured apt.
 cp -R "$work/apt" "$work/once"
 V_CI_APT_ROOT="$work/apt" bash "$repo_root/.github/workflows/disable_azure_mirror.sh" >"$work/again.log"

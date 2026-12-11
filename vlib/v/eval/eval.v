@@ -300,7 +300,8 @@ struct FlowSignal {
 
 struct CInteropError {
 	Error
-	detail string
+	detail  string
+	c_value bool // compile-time evaluation read a value that only the C compiler can compute
 }
 
 fn (e CInteropError) msg() string {
@@ -315,6 +316,7 @@ pub mut:
 	comptime_result_type      u32
 	comptime_runtime_bindings []string
 	comptime_runtime_types    map[string]u32
+	comptime_reads_c          bool // the last failed request read a C value in its own expression
 mut:
 	comptime_mode             bool
 	script_args               []string
@@ -340,6 +342,7 @@ mut:
 	deferred_enum_fields      map[string]map[string]string
 	deferred_globals          map[string]string
 	deferred_consts           map[string]string
+	deferred_c_consts         map[string]bool // deferred consts whose value only C can compute
 	deferred_reference_consts map[string]string
 	functions                 map[string]map[string]FunctionDef
 	consts                    map[string]map[string]ConstEntry
@@ -453,6 +456,7 @@ fn (mut e Eval) reset(a &flat.FlatAst) {
 	e.deferred_enum_fields = map[string]map[string]string{}
 	e.deferred_globals = map[string]string{}
 	e.deferred_consts = map[string]string{}
+	e.deferred_c_consts = map[string]bool{}
 	e.deferred_reference_consts = map[string]string{}
 	if e.prefs.vroot.len > 0 {
 		vroot_vlib := os.join_path(e.prefs.vroot, 'vlib')
@@ -814,7 +818,11 @@ fn (mut e Eval) register_files() ! {
 		_ = file_id
 	}
 	e.register_comptime_specializations()
-	e.evaluate_enum_inits()!
+	// Checked-overflow requests are rejected after declaration lookup. Do not
+	// execute enum initializers while discovering those requests.
+	if !e.comptime_mode || !e.prefs.check_overflow {
+		e.evaluate_enum_inits()!
+	}
 	if e.comptime_mode {
 		return
 	}
@@ -1254,6 +1262,12 @@ fn (e &Eval) deferred_const_error(module_name string, name string) ?IError {
 	}
 	if reason := e.deferred_consts[key] {
 		if e.comptime_mode {
+			if key in e.deferred_c_consts {
+				return IError(CInteropError{
+					detail:  'vmeta: constant `${key}`: ${reason}'
+					c_value: true
+				})
+			}
 			return error('vmeta: constant `${key}`: ${reason}')
 		}
 		return IError(CInteropError{
@@ -3623,7 +3637,8 @@ fn (mut e Eval) eval_ident(name string) !Value {
 	if name == 'C' {
 		if !e.comptime_mode { return ModuleValue{ name: 'C' } }
 		return IError(CInteropError{
-			detail: e.unknown_variable_error(name).msg()
+			detail:  e.unknown_variable_error(name).msg()
+			c_value: true
 		})
 	}
 	return e.unknown_variable_error(name)
@@ -3687,6 +3702,9 @@ fn (mut e Eval) lookup_const(module_name string, name string) ?Value {
 				e.consts[module_name][name] = entry
 				if e.comptime_mode || err is CInteropError {
 					e.deferred_consts['${module_name}.${name}'] = err.msg()
+					if err is CInteropError && err.c_value {
+						e.deferred_c_consts['${module_name}.${name}'] = true
+					}
 				} else if err is ReferenceError {
 					e.deferred_reference_consts['${module_name}.${name}'] = err.msg()
 				}
@@ -5746,7 +5764,8 @@ fn (e &Eval) deferred_enum_field_error(enum_type_name_id u32, field string) ?IEr
 	}
 	if reason := e.deferred_enum_fields[enum_key][field] {
 		return IError(CInteropError{
-			detail: 'v.eval: C-backed enum field `${enum_key}.${field}` is not supported (${reason})'
+			detail:  'v.eval: C-backed enum field `${enum_key}.${field}` is not supported (${reason})'
+			c_value: e.comptime_mode
 		})
 	}
 	plain := if field.starts_with('@') { field[1..] } else { field }
@@ -5754,7 +5773,8 @@ fn (e &Eval) deferred_enum_field_error(enum_type_name_id u32, field string) ?IEr
 		alt := if field.starts_with('@') { plain } else { '@' + field }
 		if reason := e.deferred_enum_fields[enum_key][alt] {
 			return IError(CInteropError{
-				detail: 'v.eval: C-backed enum field `${enum_key}.${alt}` is not supported (${reason})'
+				detail:  'v.eval: C-backed enum field `${enum_key}.${alt}` is not supported (${reason})'
+				c_value: e.comptime_mode
 			})
 		}
 	}

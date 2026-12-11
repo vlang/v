@@ -11,6 +11,7 @@ struct MetaRequest {
 	expression  flat.NodeId
 	module_name string
 	file_name   string
+	initializer bool // selected by an `@[comptime]` call in a const or enum initializer
 }
 
 // prepare_meta_expressions evaluates before declaration collection so the resulting
@@ -70,8 +71,23 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 	if requests.len == 0 {
 		return errors
 	}
+	if prefs.check_overflow {
+		for request in requests {
+			errors << types.TypeError{
+				kind: .compile_error
+				msg:  'compile-time evaluation does not support `-check-overflow`'
+				node: request.id
+				file: request.file_name
+				pos:  a.node(request.id).pos
+			}
+		}
+		return errors
+	}
 	runtime_bindings := meta_request_runtime_bindings(&a, requests, tc)
-	for request in requests {
+	mut next := 0
+	for next < requests.len {
+		request := requests[next]
+		next++
 		original := a.nodes[int(request.id)]
 		context := (runtime_bindings[int(request.id)] or { map[string]u32{} }).clone()
 		runner.comptime_runtime_bindings = context.keys()
@@ -81,6 +97,14 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 		}
 		value := runner.evaluate_comptime(request.expression, request.module_name,
 			request.file_name, prefs.meta_limit) or {
+			if request.initializer && runner.comptime_reads_c {
+				// The initializer itself reads a value only the C compiler knows, such as
+				// an enum member computed from a C constant. Keep its normal behavior, but
+				// still evaluate the explicit requests it contains.
+				collect_meta_requests(&a, request.expression, request.module_name,
+					request.file_name, tc, mut runner, mut seen, mut requests, mut errors)
+				continue
+			}
 			errors << meta_expression_error(original, request, err.msg())
 			continue
 		}
@@ -202,20 +226,8 @@ fn collect_meta_requests(a &flat.FlatAst, id flat.NodeId, module_name string, fi
 	}
 	if node.kind in [.const_field, .enum_field] {
 		for i in 0 .. node.children_count {
-			initializer := a.child(node, i)
-			if meta_initializer_is_selected(a, initializer, module_name, file_name, mut runner) {
-				// Evaluate the complete initializer, so if/match branches and boolean
-				// short circuiting select which calls are actually executed.
-				requests << MetaRequest{
-					id:          initializer
-					expression:  initializer
-					module_name: module_name
-					file_name:   file_name
-				}
-			} else {
-				collect_meta_requests(a, initializer, module_name, file_name, tc, mut runner,
-					mut seen, mut requests, mut errors)
-			}
+			collect_meta_initializer_requests(a, a.child(node, i), module_name, file_name, tc, mut
+				runner, mut seen, mut requests, mut errors)
 		}
 		return
 	}
@@ -232,6 +244,72 @@ fn collect_meta_requests(a &flat.FlatAst, id flat.NodeId, module_name string, fi
 		collect_meta_requests(a, a.child(node, i), module_name, file_name,
 			tc, mut runner, mut seen, mut requests, mut errors)
 	}
+}
+
+// collect_meta_initializer_requests evaluates a selected initializer as a whole, so
+// if/match branches and boolean short circuiting select which calls are executed.
+// C values exist only in the C compiler. An initializer part that reads one stays in
+// the generated program, while each selected part without C values is evaluated.
+fn collect_meta_initializer_requests(a &flat.FlatAst, id flat.NodeId, module_name string,
+	file_name string, tc &types.TypeChecker, mut runner eval.Eval, mut seen map[int]bool,
+	mut requests []MetaRequest, mut errors []types.TypeError) {
+	if int(id) < 0 || int(id) >= a.nodes.len {
+		return
+	}
+	if !meta_initializer_is_selected(a, id, module_name, file_name, mut runner) {
+		collect_meta_requests(a, id, module_name, file_name, tc, mut runner, mut seen, mut
+			requests, mut errors)
+		return
+	}
+	node := a.node(id)
+	if node.kind == .paren && node.value == '__v3_comptime' {
+		// An explicit request is always evaluated, so a C value it reads is reported.
+		collect_meta_requests(a, id, module_name, file_name, tc, mut runner, mut seen, mut
+			requests, mut errors)
+		return
+	}
+	if meta_is_value_expression(node.kind) && !meta_reads_c_value(a, id) {
+		requests << MetaRequest{
+			id:          id
+			expression:  id
+			module_name: module_name
+			file_name:   file_name
+			initializer: true
+		}
+		return
+	}
+	for i in 0 .. node.children_count {
+		collect_meta_initializer_requests(a, a.child(node, i), module_name, file_name, tc, mut
+			runner, mut seen, mut requests, mut errors)
+	}
+}
+
+// meta_is_value_expression reports whether a node can be replaced by a materialized value.
+fn meta_is_value_expression(kind flat.NodeKind) bool {
+	return u8(kind) > u8(flat.NodeKind.empty) && u8(kind) <= u8(flat.NodeKind.in_expr)
+		&& kind !in [.field_init, .fn_literal, .lambda_expr]
+}
+
+// meta_reads_c_value reports whether evaluating an initializer part reads a `C.` value.
+// Creating a closure does not execute its body.
+fn meta_reads_c_value(a &flat.FlatAst, id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= a.nodes.len {
+		return false
+	}
+	node := a.node(id)
+	if node.kind == .ident {
+		return node.value == 'C'
+	}
+	if node.kind in [.fn_decl, .fn_literal, .lambda_expr]
+		|| (node.kind == .paren && node.value == '__v3_comptime_value') {
+		return false
+	}
+	for i in 0 .. node.children_count {
+		if meta_reads_c_value(a, a.child(node, i)) {
+			return true
+		}
+	}
+	return false
 }
 
 // A deferred branch may contain a closure whose marker is not part of the

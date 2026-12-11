@@ -15,7 +15,7 @@ import v.util.cache_refresh
 pub const builtin_bundle_imports = ['strconv', 'strings', 'hash', 'math.bits']
 pub const builtin_bundle_modules = ['builtin', 'strconv', 'strings', 'hash', 'bits', 'math.bits']
 
-const cache_format = 'v3-module-cache-59'
+const cache_format = 'v3-module-cache-60'
 const c_body_begin = '/* V3CACHE_BODY_BEGIN */'
 const c_body_end = '/* V3CACHE_BODY_END */'
 const c_module_prefix = '/* V3CACHE_MODULE '
@@ -275,6 +275,9 @@ pub struct Entry {
 	source_bodies       bool
 	source_bodies_known bool
 	calls_recover       bool
+	// auto_str_types lists the types of the auto-str helpers that the object of the
+	// module calls, see header_auto_str_types.
+	auto_str_types []string
 pub:
 	header         string
 	object         string
@@ -1789,6 +1792,7 @@ pub fn (m &Manager) valid_entry_with_metadata_cache(module_name string, source_f
 		source_bodies:       flags.source_bodies
 		source_bodies_known: true
 		calls_recover:       flags.calls_recover
+		auto_str_types:      flags.auto_str_types
 		source_digests:      source_digest_map(m.real_source_paths(source_files), source_details.source_digests)
 	}
 }
@@ -1820,6 +1824,7 @@ pub fn (m &Manager) valid_header(module_name string, source_files []string) ?Ent
 		source_bodies:       flags.source_bodies
 		source_bodies_known: true
 		calls_recover:       flags.calls_recover
+		auto_str_types:      flags.auto_str_types
 		source_digests:      source_digest_map(m.real_source_paths(source_files), source_details.source_digests)
 	}
 }
@@ -1844,6 +1849,14 @@ pub fn header_calls_recover(entry Entry) bool {
 		return header_text_calls_recover(header)
 	}
 	return entry.calls_recover
+}
+
+// header_auto_str_types returns the types of the auto-str helpers that the object
+// of the module of a valid header calls. The program unit defines every auto-str
+// helper, and a build that reads the module from its header does not lower the
+// code that asks for them, so it learns them from here.
+pub fn header_auto_str_types(entry Entry) []string {
+	return entry.auto_str_types
 }
 
 // header_text_calls_recover is header_calls_recover for the text of a header.
@@ -1920,6 +1933,13 @@ pub fn (m &Manager) write_entry(module_name string, source_files []string, heade
 
 // write_header commits one declaration-only module header and its source stamp.
 pub fn (m &Manager) write_header(module_name string, source_files []string, header string) !Entry {
+	return m.write_header_with_auto_str_types(module_name, source_files, header, []string{})
+}
+
+// write_header_with_auto_str_types is write_header for a module whose object calls
+// the auto-str helpers of `auto_str_types`, which the stamp of the header records
+// (see header_auto_str_types).
+pub fn (m &Manager) write_header_with_auto_str_types(module_name string, source_files []string, header string, auto_str_types []string) !Entry {
 	if !m.ensure_dir() {
 		return error('v3 module cache directory is unavailable')
 	}
@@ -1929,8 +1949,31 @@ pub fn (m &Manager) write_header(module_name string, source_files []string, head
 		os.rm(entry.header_stamp) or {}
 		return entry
 	}
-	write_atomic(entry.header_stamp, header_entry_stamp(m.salt, m.source_signature(source_files), header))!
+	write_atomic(entry.header_stamp, header_entry_stamp(m.salt, m.source_signature(source_files),
+		header) + auto_str_stamp_lines(auto_str_types))!
 	return entry
+}
+
+// auto_str_stamp_lines records the types of auto-str helpers in a header stamp,
+// one line for each, in a stable order.
+fn auto_str_stamp_lines(auto_str_types []string) string {
+	if auto_str_types.len == 0 {
+		return ''
+	}
+	mut sorted := auto_str_types.clone()
+	sorted.sort()
+	mut out := strings.new_builder(64 * sorted.len)
+	mut previous := ''
+	for name in sorted {
+		if name.len == 0 || name == previous || name.contains_any('\r\n') {
+			continue
+		}
+		previous = name
+		out.write_string(auto_str_stamp_prefix)
+		out.write_string(name)
+		out.write_u8(`\n`)
+	}
+	return out.str()
 }
 
 // valid_object_for_compile_signature reports whether the flag-specific object
@@ -2774,15 +2817,46 @@ fn header_entry_stamp(salt string, source_hash string, header string) string {
 
 // HeaderStampFlags is what the stamp of a header says about its text.
 struct HeaderStampFlags {
-	source_bodies bool
-	calls_recover bool
+	source_bodies  bool
+	calls_recover  bool
+	auto_str_types []string
 }
+
+// auto_str_stamp_prefix starts a line of a header stamp that names the type of an
+// auto-str helper that the object of the module calls.
+const auto_str_stamp_prefix = 'auto_str='
 
 fn header_stamp_flags(stamp string, expected_entry string) ?HeaderStampFlags {
 	if !stamp.starts_with(expected_entry) {
 		return none
 	}
-	rest := stamp[expected_entry.len..]
+	// The two flag lines come first; the types of auto-str helpers follow them.
+	first_end := stamp.index_after_('\n', expected_entry.len)
+	if first_end < 0 {
+		return none
+	}
+	flags_end := stamp.index_after_('\n', first_end + 1)
+	if flags_end < 0 {
+		return none
+	}
+	mut flags := header_stamp_flag_lines(stamp[expected_entry.len..flags_end + 1])?
+	if flags_end + 1 < stamp.len {
+		mut auto_str_types := []string{}
+		for line in stamp[flags_end + 1..].split_into_lines() {
+			if !line.starts_with(auto_str_stamp_prefix) || line.len == auto_str_stamp_prefix.len {
+				return none
+			}
+			auto_str_types << line[auto_str_stamp_prefix.len..]
+		}
+		flags = HeaderStampFlags{
+			...flags
+			auto_str_types: auto_str_types
+		}
+	}
+	return flags
+}
+
+fn header_stamp_flag_lines(rest string) ?HeaderStampFlags {
 	if rest == 'source_bodies=0\nrecover=0\n' {
 		return HeaderStampFlags{}
 	}

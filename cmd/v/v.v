@@ -79,6 +79,7 @@ const external_commands = [
 	'update',
 	'upgrade',
 	'vendor',
+	'verify',
 	'vet',
 	'vlib-docs',
 	'wasm',
@@ -101,8 +102,7 @@ fn main() {
 	// Optional helpers reset VEXE for their own tool dispatch, but module cache
 	// isolation must keep identifying the primary compiler that launched them.
 	primary := os.getenv('V3_PRIMARY_VEXE')
-	os.setenv('V3_PRIMARY_VEXE', if (ownership_checker_is_compiled() || meta_compiler_is_compiled())
-		&& primary != '' {
+	os.setenv('V3_PRIMARY_VEXE', if ownership_checker_is_compiled() && primary != '' {
 		primary
 	} else {
 		vexe
@@ -182,9 +182,6 @@ fn main() {
 		return
 	}
 	args = with_project_backend(args)
-	if meta_compiler_is_required(compiler_args_before_program(args)) && !meta_compiler_is_compiled() {
-		launch_meta_compiler(args)
-	}
 	if full_compiler_is_required(compiler_args_before_program(args)) {
 		launch_full_compiler(args)
 	}
@@ -359,11 +356,8 @@ fn launch_ownership_compiler(args []string) {
 		driver.run(args)
 		exit(0)
 	}
-	mut build_args := ownership_compiler_build_args.clone()
-	if meta_compiler_is_compiled() || meta_compiler_is_required(compiler_args_before_program(args)) {
-		build_args << ['-d', 'vmeta']
-	}
-	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', build_args, args)
+	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', ownership_compiler_build_args,
+		args)
 }
 
 // optional_compiler_build_args carries the launcher's own build mode into a delegated compiler.
@@ -546,7 +540,8 @@ fn export_vtest_build_environment(vroot string, prefix_args []string) {
 fn external_tool_runtime_args(command string, prefix_args []string, command_args []string) []string {
 	// These tools consume the same argv as their standalone executable. The launcher owns
 	// the subcommand name, so remove it here without guessing from user arguments.
-	if command in ['cover', 'diff', 'download', 'gret', 'repeat', 'retry', 'time', 'timeout', 'wasm'] {
+	if command in ['cover', 'diff', 'download', 'gret', 'repeat', 'retry', 'time', 'timeout', 'verify',
+		'wasm'] {
 		return command_args[1..].clone()
 	}
 	mut tool_args := []string{}

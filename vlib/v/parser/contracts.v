@@ -1,0 +1,269 @@
+module parser
+
+import v.flat
+import v.scanner
+import v.token
+
+fn (mut p Parser) is_fn_contract_keyword() bool {
+	// These contextual words can also qualify a return type, such as ensures.Time.
+	return p.tok == .name && p.lit in ['requires', 'ensures'] && p.peek() != .dot
+}
+
+fn fn_contract_scalar_type(name string) bool {
+	return name in ['bool', 'int', 'u32']
+}
+
+// A separate scan rejects source forms which the expression parser can evaluate
+// or erase. It runs only for a function that actually has contract clauses.
+fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId) bool {
+	start := p.tok_pos
+	source := p.s.src[start..]
+	mut files := token.FileSet.new()
+	file := files.add_file(p.cur_file, source.len)
+	mut look := scanner.new_scanner(p.prefs, .skip_interpolation)
+	look.init(file, source)
+	mut names := {
+		'result':   true
+		'requires': true
+		'ensures':  true
+	}
+	for id in param_ids {
+		names[p.a.nodes[int(id)].value] = true
+	}
+	mut expect_cast_paren := false
+	for {
+		tok := look.scan()
+		if expect_cast_paren && tok != .lpar {
+			p.record_diagnostic('a contract type name must be followed by a scalar cast', start + look.pos)
+			return false
+		}
+		expect_cast_paren = false
+		if tok in [.lcbr, .eof] {
+			return true
+		}
+		if tok == .name {
+			if look.lit.starts_with('@') {
+				p.record_diagnostic('compile-time expressions are unsupported in function contracts', start + look.pos)
+				return false
+			}
+			if look.lit !in names {
+				if fn_contract_scalar_type(look.lit) {
+					expect_cast_paren = true
+				} else {
+					p.record_diagnostic('unsupported name `${look.lit}` in function contract; only parameters and `result` are available', start + look.pos)
+					return false
+				}
+			}
+			continue
+		}
+		if tok !in [.number, .key_true, .key_false, .lpar, .rpar, .semicolon, .comma, .plus, .minus,
+			.mul, .div, .mod, .amp, .pipe, .xor, .left_shift, .right_shift, .right_shift_unsigned,
+			.eq, .ne, .lt, .le, .gt, .ge, .not, .bit_not, .and, .logical_or] {
+			p.record_diagnostic('unsupported `${tok.str()}` in function contract; use pure scalar expressions', start + look.pos)
+			return false
+		}
+	}
+	return true
+}
+
+fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, ret_type string) []flat.NodeId {
+	mut result := []flat.NodeId{}
+	if !p.fn_contract_source_is_supported(param_ids) {
+		// Do not evaluate an unsupported compile-time expression while recovering.
+		for p.tok !in [.lcbr, .eof] {
+			p.next()
+		}
+		return result
+	}
+	p.begin_local_binding_scope()
+	defer {
+		p.end_local_binding_scope()
+	}
+	mut names := map[string]bool{}
+	for id in param_ids {
+		name := p.a.nodes[int(id)].value
+		names[name] = true
+		p.declare_local_binding(name)
+	}
+	p.declare_local_binding('result')
+	mut mode := ''
+	mut seen_ensures := false
+	for p.tok !in [.lcbr, .eof] {
+		mut start := p.tok_pos
+		if p.is_fn_contract_keyword() {
+			mode = p.lit
+			if mode == 'requires' && seen_ensures {
+				p.record_diagnostic('`requires` clauses must precede `ensures` clauses', start)
+			}
+			seen_ensures = seen_ensures || mode == 'ensures'
+			p.next()
+			for p.tok == .semicolon {
+				p.next()
+			}
+			if p.tok in [.comma, .lcbr, .eof] || p.is_fn_contract_keyword() {
+				p.record_diagnostic('`${mode}` requires a boolean expression', start)
+				continue
+			}
+		}
+		if mode.len == 0 {
+			p.record_diagnostic('expected `requires` or `ensures`', p.tok_pos)
+			break
+		}
+		if p.tok in [.semicolon, .comma] {
+			p.next()
+			continue
+		}
+		expr := p.expr(.lowest)
+		p.validate_fn_contract_expr(expr, names, mode == 'ensures', ret_type)
+		result << p.add_node(flat.Node{
+			kind:           .fn_contract
+			value:          mode
+			children_start: p.add_child(expr)
+			children_count: 1
+			pos:            p.span_to(start)
+		})
+		if p.tok !in [.semicolon, .comma, .lcbr, .eof] && !p.is_fn_contract_keyword() {
+			p.record_diagnostic('expected a newline or comma between function contract clauses', p.tok_pos)
+			for p.tok !in [.semicolon, .comma, .lcbr, .eof] && !p.is_fn_contract_keyword() {
+				p.next()
+			}
+		}
+		for p.tok in [.semicolon, .comma] {
+			p.next()
+		}
+	}
+	return result
+}
+
+fn (mut p Parser) validate_fn_contract_signature(param_ids []flat.NodeId, ret_type string, is_method bool, is_c_decl bool, is_generic bool, disabled bool, pos int) {
+	if is_method || is_c_decl || is_generic || disabled || p.pending_decl_attrs.len > 0 {
+		p.record_diagnostic('function contracts are unsupported on methods, generic, foreign, or attributed functions', pos)
+	}
+	if ret_type != 'void' && !fn_contract_scalar_type(ret_type) {
+		p.record_diagnostic('function contracts require a bool, int, u32, or void return type', pos)
+	}
+	if !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts && p.prefs.backend != 'c' {
+		p.record_diagnostic('function contracts are currently supported only by the C backend', pos)
+	}
+	for id in param_ids {
+		node := p.a.nodes[int(id)]
+		if node.kind != .param || node.is_mut || node.op != .none || node.children_count > 0
+			|| !fn_contract_scalar_type(node.typ_text()) || node.value.len == 0 || node.value == '_' {
+			p.record_diagnostic('function contracts require named immutable bool, int, or u32 parameters without defaults', node.pos.offset)
+		}
+		if node.value in ['result', 'requires', 'ensures'] {
+			p.record_diagnostic('`${node.value}` is reserved in a function with contracts', node.pos.offset)
+		}
+	}
+}
+
+fn (mut p Parser) validate_fn_contract_expr(id flat.NodeId, names map[string]bool, is_ensures bool, ret_type string) {
+	if int(id) < 0 || int(id) >= p.a.nodes.len {
+		return
+	}
+	node := p.a.nodes[int(id)]
+	mut supported := !node.is_mut
+	match node.kind {
+		.ident {
+			if node.value == 'result' {
+				if !is_ensures || ret_type == 'void' {
+					p.record_diagnostic('`result` is available only in `ensures` of a function returning a scalar value', node.pos.offset)
+				}
+			} else if node.value !in names {
+				p.record_diagnostic('function contracts can refer only to parameters and `result`', node.pos.offset)
+			}
+			supported = supported && node.children_count == 0
+		}
+		.int_literal, .bool_literal {
+			supported = supported && node.children_count == 0
+		}
+		.paren {
+			supported = supported && node.children_count == 1
+		}
+		.prefix {
+			supported = supported && node.children_count == 1
+				&& node.op in [.plus, .minus, .not, .bit_not]
+		}
+		.infix {
+			supported = supported && node.children_count == 2
+				&& node.op in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor, .left_shift,
+					.right_shift, .right_shift_unsigned, .eq, .ne, .lt, .le, .gt, .ge, .logical_and,
+					.logical_or]
+		}
+		.cast_expr {
+			supported = supported && node.children_count == 1
+				&& fn_contract_scalar_type(flat.source_type_name(node.source_value))
+		}
+		else { supported = false }
+	}
+	if !supported {
+		p.record_diagnostic('unsupported expression in function contract; use pure scalar expressions', node.pos.offset)
+		return
+	}
+	for child in p.a.children_of(&node) {
+		p.validate_fn_contract_expr(child, names, is_ensures, ret_type)
+	}
+}
+
+fn (mut p Parser) lower_fn_contract_expr(id flat.NodeId) flat.NodeId {
+	mut node := p.a.nodes[int(id)]
+	if node.kind == .ident && node.value == 'result' {
+		node.kind = .defer_result
+		node.value = ''
+		node.typ = 0
+		return p.add_node(node)
+	}
+	mut children := []flat.NodeId{cap: int(node.children_count)}
+	for child in p.a.children_of(&node) {
+		children << p.lower_fn_contract_expr(child)
+	}
+	node.children_start = p.add_children(children)
+	return p.add_node(node)
+}
+
+fn (mut p Parser) lower_fn_contracts(contracts []flat.NodeId) []flat.NodeId {
+	mut requirements := []flat.NodeId{}
+	mut postconditions := []flat.NodeId{}
+	for id in contracts {
+		clause := p.a.nodes[int(id)]
+		expr := p.lower_fn_contract_expr(p.a.child(&clause, 0))
+		message := p.add_node(flat.Node{
+			kind:  .string_literal
+			value: '${clause.value} contract failed'
+			pos:   clause.pos
+		})
+		assertion := p.add_node(flat.Node{
+			kind:           .assert_stmt
+			value:          flat.fn_contract_runtime_marker
+			children_start: p.add_children2(expr, message)
+			children_count: 2
+			pos:            clause.pos
+		})
+		if clause.value == 'requires' {
+			requirements << assertion
+		} else {
+			postconditions << assertion
+		}
+	}
+	mut statements := []flat.NodeId{}
+	// Registered first, this normal-return-only defer runs after all user defers.
+	if postconditions.len > 0 {
+		pos := p.a.nodes[int(postconditions[0])].pos
+		body := p.add_node(flat.Node{
+			kind:           .block
+			value:          flat.fn_contract_runtime_marker
+			children_start: p.add_children(postconditions)
+			children_count: flat.child_count(postconditions.len)
+			pos:            pos
+		})
+		statements << p.add_node(flat.Node{
+			kind:           .defer_stmt
+			value:          flat.fn_contract_runtime_marker
+			children_start: p.add_child(body)
+			children_count: 1
+			pos:            pos
+		})
+	}
+	statements << requirements
+	return statements
+}
