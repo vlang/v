@@ -12917,8 +12917,8 @@ fn (t &Transformer) escape_aggregate_address_sources(id flat.NodeId, amp_sources
 		}
 		.call {
 			if t.escape_call_is_allocation_helper(id, *node) {
-				// These allocation helpers copy from the address argument; the returned
-				// pointer cannot alias the source stack local.
+				// These calls return independent storage, so neither their arguments
+				// nor their reference receivers can escape through the result.
 				return []string{}
 			}
 			if !isnil(t.tc) && escape_call_result_is_scalar(t.tc.resolve_type(id)) {
@@ -13266,6 +13266,21 @@ fn (t &Transformer) escape_call_is_allocation_helper(id flat.NodeId, node flat.N
 	}
 	callee_id := t.a.child(&node, 0)
 	callee := t.a.nodes[int(callee_id)]
+	is_builder_str_call := (callee.kind == .selector && callee.value == 'str'
+		&& callee.children_count == 1 && node.children_count == 1)
+		|| (callee.kind == .ident && callee.value == 'strings.Builder.str'
+		&& node.children_count == 2)
+	if is_builder_str_call {
+		// Builder.str copies its buffer and does not retain the builder header.
+		// Require the checked standard-library method, not a user-defined str().
+		name := t.tc.resolved_call_name(id) or { return false }
+		if name != 'strings.Builder.str' {
+			return false
+		}
+		file := t.tc.fn_type_files[name] or { return false }
+		source := (t.a.cached_header_sources[file] or { file }).replace('\\', '/')
+		return source.starts_with('vlib/strings/') || source.contains('/vlib/strings/')
+	}
 	if callee.kind != .ident {
 		return false
 	}
