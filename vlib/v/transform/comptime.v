@@ -5619,12 +5619,16 @@ fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string,
 	attr_var := comptime_reflected_attributes_loop_var(node, var_name)
 	if attr_var.len > 0 {
 		// In `$for field in field.attributes` the attribute shadows the field in the body.
-		loop_id := if attr_var == var_name {
-			id
-		} else {
-			t.clone_field_subst_children(node, var_name, fm, inner_vars) or { return none }
+		if attr_var == var_name {
+			return t.unroll_reflected_attributes_loop(id, attr_var, fm.raw_attribute_data(), flat.source_type_name(fm.attribute_module_id), inner_vars)
 		}
-		return t.unroll_reflected_attributes_loop(loop_id, attr_var, fm.raw_attribute_data(), flat.source_type_name(fm.attribute_module_id), inner_vars)
+		// Select the attribute branches before substituting fields: field substitution
+		// can emit generic specializations, including calls in discarded branches.
+		// Conditions that also use the field stay deferred until that substitution.
+		mut attribute_inner_vars := inner_vars.clone()
+		attribute_inner_vars << var_name
+		unrolled := t.unroll_reflected_attributes_loop(id, attr_var, fm.raw_attribute_data(), flat.source_type_name(fm.attribute_module_id), attribute_inner_vars)
+		return t.clone_field_subst_scoped(unrolled, var_name, fm, inner_vars)
 	}
 	if comptime_for_declares_var(node, var_name) {
 		return t.clone_node_preserving_children_with_type(node, t.clone_field_subst_type(node, var_name, fm))
