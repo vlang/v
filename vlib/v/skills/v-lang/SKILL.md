@@ -67,10 +67,12 @@ fn read_port(path string) !int {
 }
 ```
 
-The `or { ... }` block either supplies a value of the unwrapped type, as in
-`or { 0 }`, or leaves with `return`, `break`, `continue` or `panic`; a `return`
-there follows the enclosing function's return type. `err` exists only in the
-block of a **result**. To pass an error up unchanged, write `x!`.
+The `or { ... }` block supplies a fallback value or leaves with `return`,
+`break`, `continue` or `panic`; a `return` there follows the enclosing function's
+return type. When assigning to an option, the fallback may be `none` or an
+optional value. See the executable example in `references/OPTION-RESULT.md`.
+`err` exists only in the block of a **result**. To pass an error up unchanged,
+write `x!`.
 
 **Default**: return `!T` for anything that touches the outside world, and `?T` for
 a lookup that is legitimately absent. Full detail, including how to propagate and

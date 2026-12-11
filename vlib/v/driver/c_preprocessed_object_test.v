@@ -87,7 +87,7 @@ fn test_c_objects_are_shared_by_flags_that_make_the_same_text_of_the_source() ! 
 		}
 		for _ in 0 .. 2 {
 			objects << compile_cached_c_source_object(source.all_before_last('.') + '.o', source,
-				'c', &plan, false, false, '', [], pref.host_target(), compiler, false, root, mut
+				'c', &plan, '', '', false, '', [], pref.host_target(), compiler, false, root, mut
 				stats)!
 		}
 	}

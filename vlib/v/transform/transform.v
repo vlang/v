@@ -8532,7 +8532,11 @@ fn (mut t Transformer) transform_string_interp_part(child_id flat.NodeId) flat.N
 	}
 	expr_node := t.a.nodes[int(expr_id)]
 	if typ == 0 && expr_node.kind == .call {
-		call_ret_source_id := t.get_call_return_type(expr_id, expr_node)
+		// Array methods keep a concrete element type even when their runtime
+		// helper is declared to return the erased `array` representation.
+		call_ret_source_id := t.array_call_type_name(expr_id, expr_node) or {
+			t.get_call_return_type(expr_id, expr_node)
+		}
 		call_ret_source_id_2 := call_ret_source_id
 
 		if call_ret_source_id != 0 && !t.generic_arg_is_unresolved(call_ret_source_id) {

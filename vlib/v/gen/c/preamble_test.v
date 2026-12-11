@@ -882,7 +882,7 @@ fn test_map_equality_fallback_does_not_infer_value_type_from_size() {
 fn test_builtin_heap_tracking_fallbacks_do_not_redefine_user_hooks() {
 	mut fallback := FlatGen.new()
 	fallback.heap_tracking_fallback_decls()
-	assert fallback.sb.str().contains('__attribute__((weak)) void vheap_alloc')
+	assert fallback.sb.str().contains('V_WEAK void vheap_alloc')
 
 	mut tracked := FlatGen.new()
 	tracked.set_track_heap(true)
@@ -1169,4 +1169,57 @@ fn test_unsupported_freestanding_thread_runtime_is_consistent_and_keeps_vinix() 
 	kernel.target = pref.target_from('vinix', 'amd64') or { panic(err) }
 	kernel.compile_defines = ['freestanding']
 	assert !kernel.unsupported_freestanding_threads()
+}
+
+fn test_preamble_defines_c23_null_pointer_macro() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	c_code := g.sb.str()
+	assert c_code.contains('#define V_NULL nullptr'), c_code
+	assert c_code.contains('#define V_NULL ((void*)0)'), c_code
+	assert c_code.contains('#define V_NULL 0'), c_code
+	assert c_code.contains('__cplusplus >= 201103L'), c_code
+	assert c_code.contains('__STDC_VERSION__ >= 202311L'), c_code
+}
+
+fn test_preamble_defines_version_keyed_compat_macros() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	c_code := g.sb.str()
+	assert c_code.contains('#define V_ALIGNOF(x) _Alignof(x)'), c_code
+	assert c_code.contains('#define V_ALIGNOF(x) alignof(x)'), c_code
+	assert c_code.contains('#define V_ALIGNOF(x) __alignof(x)'), c_code
+	assert c_code.contains('#define V_ALIGNOF(x) __alignof__(x)'), c_code
+	assert c_code.contains('__STDC_VERSION__ >= 201112L'), c_code
+	assert c_code.contains('#define inline'), c_code
+	assert c_code.contains('#define V_WEAK __attribute__((weak))'), c_code
+	assert c_code.contains('#define V_NOINLINE __attribute__((noinline))'), c_code
+	assert c_code.contains('#define V_WEAK') && c_code.contains('#define V_NOINLINE'), c_code
+}
+
+fn test_preamble_thread_local_macro_preserves_compiler_fallbacks() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	c_code := g.sb.str()
+	assert c_code.contains('#define V_THREAD_LOCAL thread_local'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL __declspec(thread)'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL _Thread_local'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL __thread'), c_code
+	assert c_code.contains('!defined(__TINYC__)'), c_code
+}
+
+fn test_alignment_macro_preserves_gnu_preferred_alignment() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	block := g.sb.str().all_after('#if !defined(V_ALIGNOF)').all_before('#if !defined(V_WEAK)')
+	assert block.index('#define V_ALIGNOF(x) __alignof__(x)')? < block.index('#define V_ALIGNOF(x) _Alignof(x)')?
+	assert block.contains('#if defined(__GNUC__) || defined(__clang__)'), block
 }

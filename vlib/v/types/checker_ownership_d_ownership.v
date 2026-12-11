@@ -261,6 +261,7 @@ mut:
 	sum_return_local_sources       map[string][]OwnershipDropEntry
 	sum_value_transfer_sources     map[int]string
 	sum_move_reads                 map[int]bool
+	assoc_move_reads               map[int]bool
 	sum_outer_store_local_sources  map[string][]OwnershipDropEntry
 	sum_local_heap_sources         map[string][]OwnershipDropEntry
 	sum_promoted_local_bindings    map[string]bool
@@ -376,6 +377,7 @@ fn new_ownership_state() &OwnershipState {
 		sum_return_local_sources:         map[string][]OwnershipDropEntry{}
 		sum_value_transfer_sources:       map[int]string{}
 		sum_move_reads:                   map[int]bool{}
+		assoc_move_reads:                 map[int]bool{}
 		sum_outer_store_local_sources:    map[string][]OwnershipDropEntry{}
 		sum_local_heap_sources:           map[string][]OwnershipDropEntry{}
 		sum_promoted_local_bindings:      map[string]bool{}
@@ -519,6 +521,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		sum_return_local_sources:         src.sum_return_local_sources
 		sum_value_transfer_sources:       src.sum_value_transfer_sources
 		sum_move_reads:                   map[int]bool{}
+		assoc_move_reads:                 map[int]bool{}
 		sum_outer_store_local_sources:    src.sum_outer_store_local_sources
 		sum_local_heap_sources:           src.sum_local_heap_sources
 		sum_promoted_local_bindings:      src.sum_promoted_local_bindings
@@ -685,6 +688,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.index_move_reads = src.index_move_reads.clone()
 	result.owned_sum_drop_reads = src.owned_sum_drop_reads.clone()
 	result.sum_move_reads = src.sum_move_reads.clone()
+	result.assoc_move_reads = src.assoc_move_reads.clone()
 	result.receiver_alias_clone_reads = src.receiver_alias_clone_reads.clone()
 	result.borrowed_projection_actions = src.borrowed_projection_actions.clone()
 	result.pointer_index_aliases = src.pointer_index_aliases.clone()
@@ -950,6 +954,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	}
 	for expr, moved in src.sum_move_reads {
 		if moved { dst.sum_move_reads[expr] = true }
+	}
+	for expr, moved in src.assoc_move_reads {
+		if moved { dst.assoc_move_reads[expr] = true }
 	}
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_propagations, src.drop_at_propagations)
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_loop_controls, src.drop_at_loop_controls)
@@ -9825,6 +9832,7 @@ fn (mut tc TypeChecker) ownership_mark_assoc_literal_fields_with_mode(lhs_name s
 		if base_name in st.owned_vars {
 			source_type := tc.ownership_type_for_var(base_name, init_type)
 			if tc.ownership_move_var_result(base_name, lhs_name, pos, false, '', true) {
+				st.assoc_move_reads[int(base_id)] = true
 				tc.ownership_mark_owned(lhs_name, source_type, pos)
 				marked = true
 			}
@@ -10598,6 +10606,7 @@ fn (mut tc TypeChecker) ownership_mark_fn_param_assoc_base_descendants(fn_name s
 		tc.ownership_reject_global_move(base_name, pos, fn_name, true)
 		type_name := tc.ownership_type_name_for_var(base_name)
 		if tc.ownership_move_var_result(base_name, fn_name, pos, true, fn_name, true) {
+			st.assoc_move_reads[int(base_id)] = true
 			tc.ownership_mark_call_param_owned(fn_name, param_idx, base_suffix, type_name)
 			marked = true
 		}
@@ -10836,6 +10845,7 @@ fn (mut tc TypeChecker) ownership_mark_return_assoc_base_descendants(fn_name str
 		tc.ownership_reject_global_move(base_name, pos, fn_name, true)
 		type_name := tc.ownership_type_name_for_var(base_name)
 		if tc.ownership_move_var_result(base_name, fn_name, pos, true, fn_name, false) {
+			st.assoc_move_reads[int(base_id)] = true
 			if base_suffix == '' {
 				st.mark_fn_return_owned(fn_name)
 				tc.ownership_add_fn_return_slot(fn_name, slot_idx)
@@ -13850,6 +13860,13 @@ fn (mut tc TypeChecker) ownership_mark_index_move_read_in(id flat.NodeId, name s
 	for i in 0 .. node.children_count {
 		tc.ownership_mark_index_move_read_in(tc.a.child(&node, i), name)
 	}
+}
+
+// ownership_assoc_base_moves_value reports whether a struct update consumes its whole base.
+// Inherited fields move into the result; lowering must release fields that are replaced.
+pub fn (tc &TypeChecker) ownership_assoc_base_moves_value(id flat.NodeId) bool {
+	return int(id) >= 0 && tc.ownership != unsafe { nil }
+		&& tc.ownership.assoc_move_reads[int(id)]
 }
 
 // ownership_index_read_moves_value reports whether ownership analysis consumed the

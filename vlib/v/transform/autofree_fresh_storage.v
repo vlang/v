@@ -90,7 +90,7 @@ fn (mut t Transformer) autofree_function_has_independent_storage(declaration fla
 fn (t &Transformer) autofree_independent_builtin_call(name string, typ u32) bool {
 	if typ != flat.source_type_string { return false }
 	module_name := if name in ['string.clone', 'string.clone_static', 'string.repeat', 'string.+',
-		'string.plus', 'string_concat_pair', 'string_plus_many'] {
+		'string.plus', 'string_plus_many'] {
 		'builtin'
 	} else if name in ['strings.repeat', 'strings.repeat_string'] {
 		'strings'

@@ -45,6 +45,24 @@ CI pins this through the environment rather than the command line:
 export VFLAGS='-cc gcc'
 ```
 
+### Language standards
+
+`-std=c99 -c-extensions=gnu` requests `gnu99`; an ISO-only override with no
+`-std` requests `c11`. `-cxx-std=c++20` selects the C++ helper dialect.
+`-strict-c` requests ISO mode and errors on a compiler downgrade. It does not
+imply full `-pedantic-errors` conformance.
+
+```bash
+v -std=c11 run main.v
+v -std=gnu11 -c-extensions=iso run main.v
+v -cxx-std=c++20 run main.v
+```
+
+The default C dialect is `gnu11`. Unknown standard values are rejected.
+`c_standard_flags_test.v` in the parent skills directory checks these
+preference and option-parsing claims. Full GNU fallback status is documented
+in `docs/gnu-extensions.md`.
+
 ### C flags
 
 `-cflags` goes to the compiler for every translation unit; `-ldflags` goes to the
