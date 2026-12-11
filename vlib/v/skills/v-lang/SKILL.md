@@ -139,10 +139,10 @@ fn serve(mut app App) {
 }
 ```
 
-A `mut` parameter or receiver is the caller's object, not a copy: the change
-reaches the caller. `mut` is only allowed on arrays, maps, structs, interfaces and
-pointers; return a new number instead of taking `mut n int`. Closures are the
-exception: a capture is a copy. See `references/MUTABILITY.md`.
+Changes to a `mut` parameter or receiver reach the caller. A parameter declared
+as `mut n int` is rejected. A generic `mut n T` can specialize to `int` and update
+the caller's variable. A closure capture is a copy. See `references/MUTABILITY.md`
+for examples of both parameter declarations.
 
 When `T` is inferred from a `fn (mut T)` callback, it is the callback parameter's
 value type. The reference used to pass the mutable parameter does not add a pointer
