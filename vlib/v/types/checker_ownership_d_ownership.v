@@ -63,6 +63,12 @@ struct OwnershipMovedConflict {
 	info MovedVar
 }
 
+// OwnershipAssocBaseMove is a struct update base that moved the owner `name`.
+struct OwnershipAssocBaseMove {
+	name    string
+	base_id flat.NodeId
+}
+
 struct OwnershipBorrowerSnapshot {
 	var_name string
 	borrow   BorrowInfo
@@ -286,7 +292,7 @@ mut:
 	deferred_aggregate_consumption map[int]int
 	index_move_reads               map[int]bool
 	moved_assoc_bases              map[int]bool
-	moved_assoc_base_names         map[string]flat.NodeId
+	moved_assoc_base_owners        map[string][]OwnershipAssocBaseMove
 	owned_sum_drop_reads           map[int]bool
 	receiver_alias_clone_reads     map[int]bool
 	borrowed_projection_actions    map[int]OwnershipBorrowedProjectionAction
@@ -402,7 +408,7 @@ fn new_ownership_state() &OwnershipState {
 		deferred_aggregate_consumption:   map[int]int{}
 		index_move_reads:                 map[int]bool{}
 		moved_assoc_bases:                map[int]bool{}
-		moved_assoc_base_names:           map[string]flat.NodeId{}
+		moved_assoc_base_owners:          map[string][]OwnershipAssocBaseMove{}
 		owned_sum_drop_reads:             map[int]bool{}
 		receiver_alias_clone_reads:       map[int]bool{}
 		borrowed_projection_actions:      map[int]OwnershipBorrowedProjectionAction{}
@@ -547,7 +553,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		deferred_aggregate_consumption:   map[int]int{}
 		index_move_reads:                 map[int]bool{}
 		moved_assoc_bases:                map[int]bool{}
-		moved_assoc_base_names:           map[string]flat.NodeId{}
+		moved_assoc_base_owners:          map[string][]OwnershipAssocBaseMove{}
 		owned_sum_drop_reads:             map[int]bool{}
 		receiver_alias_clone_reads:       map[int]bool{}
 		borrowed_projection_actions:      map[int]OwnershipBorrowedProjectionAction{}
@@ -690,7 +696,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.deferred_aggregate_consumption = src.deferred_aggregate_consumption.clone()
 	result.index_move_reads = src.index_move_reads.clone()
 	result.moved_assoc_bases = src.moved_assoc_bases.clone()
-	result.moved_assoc_base_names = src.moved_assoc_base_names.clone()
+	result.moved_assoc_base_owners = ownership_clone_assoc_base_moves(src.moved_assoc_base_owners)
 	result.owned_sum_drop_reads = src.owned_sum_drop_reads.clone()
 	result.sum_move_reads = src.sum_move_reads.clone()
 	result.receiver_alias_clone_reads = src.receiver_alias_clone_reads.clone()
@@ -13858,26 +13864,47 @@ fn (mut tc TypeChecker) ownership_note_moved_assoc_base(name string, base_id fla
 		}
 	}
 	st.moved_assoc_bases[int(base_id)] = true
-	st.moved_assoc_base_names[name] = base_id
+	// Every update that may have run is kept, for example one in each branch of an `if`.
+	st.moved_assoc_base_owners[ownership_assoc_base_owner_key(st.cur_fn, name)] << OwnershipAssocBaseMove{
+		name:    name
+		base_id: base_id
+	}
 }
 
-// ownership_keep_read_assoc_base_fields keeps the replaced fields of a struct update
-// base that is read after the update moved it. Autofree still allows such reads.
+fn ownership_assoc_base_owner_key(fn_name string, name string) string {
+	return '${fn_name}\x01${name.all_before('.').all_before('[')}'
+}
+
+fn ownership_clone_assoc_base_moves(src map[string][]OwnershipAssocBaseMove) map[string][]OwnershipAssocBaseMove {
+	mut cloned := map[string][]OwnershipAssocBaseMove{}
+	for key, moves in src {
+		cloned[key] = moves.clone()
+	}
+	return cloned
+}
+
+// ownership_keep_read_assoc_base_fields keeps the replaced fields of struct update
+// bases that are read after the update moved them. Autofree still allows such reads.
+// The read does not consult the moved state, which branch merges may have restored.
 fn (mut tc TypeChecker) ownership_keep_read_assoc_base_fields(id flat.NodeId) {
 	mut st := tc.ownership_state()
-	if st.moved_assoc_base_names.len == 0 {
+	if st.moved_assoc_base_owners.len == 0 {
 		return
 	}
 	name := tc.ownership_expr_ident_name(id)
 	if name.len == 0 {
 		return
 	}
-	moved := tc.ownership_moved_conflict(name) or { return }
-	base_id := st.moved_assoc_base_names[moved.name] or { return }
-	if base_id == id || tc.ownership_move_site_contains(moved.info.move_pos, id) {
+	moves := st.moved_assoc_base_owners[ownership_assoc_base_owner_key(st.cur_fn, name)] or {
 		return
 	}
-	st.moved_assoc_bases.delete(int(base_id))
+	for move in moves {
+		if move.base_id == id || tc.ownership_move_site_contains(move.base_id, id)
+			|| !ownership_storage_keys_overlap(name, move.name) {
+			continue
+		}
+		st.moved_assoc_bases.delete(int(move.base_id))
+	}
 }
 
 // ownership_assoc_moves_base reports whether the struct update with base `base_id`

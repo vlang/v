@@ -105,6 +105,37 @@ fn update_base_read_after(v int) int {
 	return *x.a.p + *y.a.p
 }
 
+fn update_base_later_value_reads_base(v int) string {
+	x := update_base_make(v)
+	y := UpdateBaseS{
+		...x
+		a: update_base_res(v + 10)
+		b: (*x.a.p).str()
+	}
+	// A later value reads the replaced `x.a`, so the update must not release it first.
+	assert update_base_frees == 0
+	return y.b
+}
+
+fn update_base_branches_read_after(v int, first bool) int {
+	x := update_base_make(v)
+	mut y := UpdateBaseS{}
+	if first {
+		y = UpdateBaseS{
+			...x
+			a: update_base_res(v + 10)
+		}
+	} else {
+		y = UpdateBaseS{
+			...x
+			a: update_base_res(v + 20)
+		}
+	}
+	// Either update may have run, and `x.a` is still read below.
+	assert update_base_frees == 0
+	return *x.a.p + *y.a.p
+}
+
 fn update_base_check_return() {
 	s := update_base_rename(2)
 	assert *s.a.p == 12
@@ -141,4 +172,16 @@ fn test_struct_update_stored_in_a_local_releases_the_replaced_field() {
 fn test_struct_update_keeps_fields_of_a_base_read_afterwards() {
 	update_base_frees = 0
 	assert update_base_read_after(5) == 20
+}
+
+fn test_struct_update_keeps_fields_read_by_later_values() {
+	update_base_frees = 0
+	assert update_base_later_value_reads_base(6) == '6'
+}
+
+fn test_struct_updates_in_branches_keep_fields_of_a_base_read_afterwards() {
+	update_base_frees = 0
+	assert update_base_branches_read_after(8, true) == 26
+	update_base_frees = 0
+	assert update_base_branches_read_after(8, false) == 36
 }

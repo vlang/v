@@ -1614,12 +1614,13 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 		prelude << t.make_decl_assign_typed(tmp_name, base, assoc_type)
 	}
 	// A base that moves into the result leaves the fields that the update replaces
-	// without an owner, so the update releases them. A value that reads the base
-	// may still share their storage.
+	// without an owner, so the update releases them. The values are evaluated one
+	// after another, so if any of them reads the base, the update keeps them all.
 	base_root := t.assoc_base_root_name(base_id)
 	drops_replaced_fields := !isnil(t.tc) && base_root.len > 0
 		&& !flat.source_type_shape(base_type).has(.pointer)
 		&& t.tc.ownership_assoc_moves_base(base_id)
+		&& !t.assoc_values_use_ident(node, base_root)
 
 	for i in 1 .. node.children_count {
 		field_id := t.a.child(&node, i)
@@ -1656,8 +1657,7 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 			value = t.clone_borrowed_storage_projection(value_id, value, field_type_source_id_3)
 		}
 		t.drain_pending(mut prelude)
-		if drops_replaced_fields && field_type_source_id_3 != 0
-			&& !t.expr_uses_ident(value_id, base_root) {
+		if drops_replaced_fields && field_type_source_id_3 != 0 {
 			t.append_owned_lvalue_drop_before_assign(t.make_selector(t.make_ident(tmp_name),
 				field.value, field_type_source_id_3), field_type_source_id_3, mut prelude)
 			prelude << t.make_assign_after_owned_drop(t.make_selector(t.make_ident(tmp_name),
@@ -1675,6 +1675,18 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	result := t.make_ident(tmp_name)
 	t.set_node_typ(int(result), assoc_type)
 	return result
+}
+
+// assoc_values_use_ident reports whether a field value of the struct update `node` reads `name`.
+fn (t &Transformer) assoc_values_use_ident(node flat.Node, name string) bool {
+	for i in 1 .. node.children_count {
+		field := t.a.child_node(&node, i)
+		if field.kind == .field_init && field.children_count > 0
+			&& t.expr_uses_ident(t.a.child(field, 0), name) {
+			return true
+		}
+	}
+	return false
 }
 
 // assoc_base_root_name returns the local that a struct update base reads from.
