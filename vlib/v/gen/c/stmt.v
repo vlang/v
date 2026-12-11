@@ -994,6 +994,11 @@ fn (mut g FlatGen) take_return_stmt_ownership_drops(node flat.Node, id flat.Node
 	}
 	mut combined := g.pending_return_scope_drops.clone()
 	for entry in entries {
+		// A reused scope entry and the return node's own entry can name the
+		// same local; it must be released once.
+		if combined.any(it.name == entry.name && it.type_name == entry.type_name) {
+			continue
+		}
 		combined << entry
 	}
 	g.pending_return_scope_drops = []types.OwnershipDropEntry{}

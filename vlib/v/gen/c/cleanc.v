@@ -1248,6 +1248,7 @@ mut:
 	ownership_scope_index          int
 	last_scope_drop_entries        []types.OwnershipDropEntry
 	reuse_scope_drops              bool
+	reuse_scope_entries            []types.OwnershipDropEntry
 	cur_return_drops               []types.OwnershipDropEntry
 	pending_return_scope_drops     []types.OwnershipDropEntry
 	expected_expr_type             types.Type = cgen_void_type

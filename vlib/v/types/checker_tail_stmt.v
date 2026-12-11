@@ -1957,6 +1957,10 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 				tc.ownership_mark_scope_node(branch_id)
 			}
 			for j in 0 .. n_conds {
+				$if ownership ? {
+					// Each variant checks the same body from the same state.
+					tc.ownership_begin_branch()
+				}
 				tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_base.clone()
 				tc.fn_context.pointer_binding_value_keys =
 					snapshot_pointer_binding_value_keys(pointer_alias_base)
@@ -1970,6 +1974,15 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 				tc.smartcasts = clone_smartcasts(saved_smartcasts)
 				tc.smartcasts[subject_key] = tc.parse_type(smartcast_type_source_id)
 				tc.push_scope()
+				$if ownership ? {
+					if j == 0 {
+						// One source block has one cleanup site; the C backend
+						// reuses it for the other lowered variants.
+						tc.ownership_mark_scope_node(branch_id)
+					} else {
+						tc.ownership_skip_scope_drops()
+					}
+				}
 				tc.check_statement_sequence(branch, n_conds, value_context)
 				tc.pop_scope()
 			}

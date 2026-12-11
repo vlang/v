@@ -3939,3 +3939,103 @@ fn main() {
 	// and emitted `(query).body` in the Delete/Select branch (undeclared).
 	assert res.exit_code == 0, res.output
 }
+
+// test_ownership_match_multi_type_arm_releases_owned_locals executes every
+// variant of a multi-type match arm and counts destructor runs. The reused
+// cleanup entries must release each variant's own locals exactly once on
+// ordinary exit, on early return, on `!` propagation, and through a nested
+// scope inside the arm.
+fn test_ownership_match_multi_type_arm_releases_owned_locals() {
+	v3_bin := ownership_compiler
+	name := 'match_multi_type_release'
+	compiled := run_ownership_check(v3_bin, name, "
+@[has_globals]
+module main
+
+__global releases int
+
+struct Tracked implements Drop {
+	id int
+}
+
+fn (mut value Tracked) drop() {
+	unsafe {
+		releases = releases * 10 + value.id
+	}
+}
+
+struct Add {
+	n int
+}
+
+struct Sub {
+	n int
+}
+
+struct Mul {
+	n int
+}
+
+type Stmt = Add | Mul | Sub
+
+fn checked(n int) !int {
+	if n < 0 {
+		return error('negative')
+	}
+	return n
+}
+
+fn run(stmt Stmt) !int {
+	match stmt {
+		Add, Sub {
+			local := Tracked{
+				id: 1
+			}
+			assert local.id == 1
+			if stmt is Add {
+				nested := Tracked{
+					id: 2
+				}
+				assert nested.id == 2
+			} else {
+				checked(-1)!
+				return 4
+			}
+			return 3
+		}
+		Mul {
+			other := Tracked{
+				id: 3
+			}
+			return other.id
+		}
+	}
+}
+
+fn main() {
+	unsafe {
+		releases = 0
+	}
+	println(run(Add{}) or { -1 })
+	println(unsafe { releases })
+	unsafe {
+		releases = 0
+	}
+	println(run(Sub{}) or { -1 })
+	println(unsafe { releases })
+	unsafe {
+		releases = 0
+	}
+	println(run(Mul{}) or { -1 })
+	println(unsafe { releases })
+}
+")
+	assert compiled.exit_code == 0, compiled.output
+	out := os.join_path(ownership_work_dir, name, 'out')
+	exe := if os.exists('${out}.exe') { '${out}.exe' } else { out }
+	executed := os.exec([exe])
+	assert executed.exit_code == 0, executed.output
+	// Add releases nested (2) then local (1); Sub releases local (1) while
+	// propagating the error; Mul releases other (3). Each runs exactly once.
+	assert executed.output.trim_space().split_into_lines() == ['3', '21', '-1', '1', '3', '3'], executed.output
+}

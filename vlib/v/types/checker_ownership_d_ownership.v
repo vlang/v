@@ -221,6 +221,9 @@ mut:
 	decl_order  []string
 	defer_stmts []flat.NodeId
 	scope_id    flat.NodeId = flat.NodeId(-1)
+	// skip_drops keeps a repeated check of one source block from consuming
+	// another scope-drop slot; the first check records the slot.
+	skip_drops bool
 }
 
 struct OwnershipState {
@@ -338,6 +341,7 @@ fn ownership_clone_scope_frames(frames []OwnershipScopeFrame) []OwnershipScopeFr
 			decl_order:  frame.decl_order.clone()
 			defer_stmts: frame.defer_stmts.clone()
 			scope_id:    frame.scope_id
+			skip_drops:  frame.skip_drops
 		}
 	}
 	return cloned
@@ -1300,6 +1304,18 @@ fn (mut tc TypeChecker) ownership_mark_scope_node(id flat.NodeId) {
 	}
 }
 
+// ownership_skip_scope_drops keeps a repeated check of one source block from
+// consuming another C codegen scope-drop slot.
+fn (mut tc TypeChecker) ownership_skip_scope_drops() {
+	if tc.ownership_checks_suppressed() {
+		return
+	}
+	mut st := tc.ownership_state()
+	if st.scope_frames.len > 0 {
+		st.scope_frames[st.scope_frames.len - 1].skip_drops = true
+	}
+}
+
 fn (mut tc TypeChecker) ownership_check_defer_stmt(id flat.NodeId, node flat.Node) {
 	if tc.ownership_effects_disabled() {
 		tc.check_defer_body_at_lexical_unsafe_context(id, node)
@@ -1485,6 +1501,9 @@ fn (mut tc TypeChecker) ownership_pop_scope() {
 }
 
 fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) {
+	if frame.skip_drops {
+		return
+	}
 	if int(frame.scope_id) < 0 || frame.cur_fn.len == 0 {
 		return
 	}
