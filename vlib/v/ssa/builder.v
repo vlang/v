@@ -1731,11 +1731,22 @@ fn (mut b Builder) initialize_global(index int, id flat.NodeId) {
 
 fn (mut b Builder) global_constant_type(id flat.NodeId) TypeID {
 	if b.tc != unsafe { nil } {
-		return b.ssa_type_from_checker_type(b.tc.resolve_type(id))
+		typ := b.tc.resolve_type(id)
+		if typ !is types.Unknown {
+			return b.ssa_type_from_checker_type(typ)
+		}
 	}
 	node := b.a.nodes[int(id)]
+	// Lowered, qualified const references may have no checker annotation.
+	// Resolve their initializer instead of converting an Unknown type to i64.
+	if expr := b.global_constant_expr(node) {
+		return b.global_constant_type(expr)
+	}
 	if node.kind == .cast_expr {
 		return b.resolve_type(node.source_value_id())
+	}
+	if b.tc != unsafe { nil } && node.typ != 0 && node.typ != flat.source_type_unknown {
+		return b.resolve_type(node.typ)
 	}
 	if node.kind == .float_literal {
 		return b.f64_type
