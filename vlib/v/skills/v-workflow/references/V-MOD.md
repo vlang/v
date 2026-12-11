@@ -36,16 +36,23 @@ For `import foo.bar`, in order:
 1. The project root, the folder holding the nearest `v.mod`: `foo/bar/` there.
    This includes packages installed with `v install --local`.
 2. `foo/bar/` beside the importing file.
-3. `vlib/` of the V source tree, for the standard library.
-4. Members declared by the nearest workspace root's `workspaces` list, matched
+3. Sibling modules beside the importing module inside the same project. An entry
+   module without a manifest or checkout boundary also checks its immediate siblings.
+   Thus testing `src/api` can import `src/config` just as building all of `src` can.
+4. `vlib/` of the V source tree, for the standard library.
+5. Members declared by the nearest workspace root's `workspaces` list, matched
    by their `v.mod` names. A declared member takes priority over an installed copy.
-5. The module directory: `~/.vmodules`, or the directories listed in `VMODULES`,
+6. The module directory: `~/.vmodules`, or the directories listed in `VMODULES`,
    which replaces `~/.vmodules` rather than adding to it. `v install` and `v link`
    put packages here.
-6. The parent folders of the importing file, so two sibling checkouts can import
+7. The parent folders of the importing file, so two sibling checkouts can import
    each other without being installed.
 
-That is the default. `-path` replaces steps 3 through 5 with its own `|`-separated
+`project_sibling_module_test.v` under `vlib/v/skills/` checks the sibling lookup with
+and without a project manifest. A manifest or project boundary at the entry module
+keeps separate projects in the later lookup steps.
+
+That is the default. `-path` replaces steps 4 through 6 with its own `|`-separated
 list, in which `@vlib` and `@vmodules` stand for the standard library and module
 directories. The virtual
 `modules/` directory is no longer searched; the compiler says so, and
