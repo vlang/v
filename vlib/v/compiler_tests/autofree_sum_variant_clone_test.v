@@ -174,8 +174,8 @@ fn test_autofree_clones_promoted_sum_variants() {
 	compiler := os.getenv('VTEST_CC')
 	compiler_flags := if compiler == '' { []string{} } else { ['-cc', compiler] }
 	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc',
-			'none', ...compiler_flags, ...mode, 'run', source])
+		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
+			...compiler_flags, ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert out.output.trim_space() == 'ok', '${mode}: ${out.output}'
 	}
@@ -188,16 +188,19 @@ fn test_autofree_rejects_uncloneable_borrowed_sum_copies() {
 	source := os.join_path(root, 'main.v')
 	output := os.join_path(root, 'program.c')
 	for typ in ['Sub', 'Data'] {
-		initializer := if typ == 'Sub' { 'Sub{plan: PlanImpl{}}' } else { 'Data(Sub{plan: PlanImpl{}})' }
+		initializer := if typ == 'Sub' {
+			'Sub{plan: PlanImpl{}}'
+		} else {
+			'Data(Sub{plan: PlanImpl{}})'
+		}
 		fixture := autofree_sum_uncloneable_source.replace('SOURCE_TYPE', typ).replace('INITIALIZER', initializer)
 		os.write_file(source, fixture)!
 		for mode in [['-no-parallel'], []string{}] {
-			out := os.exec([@VEXE, '-nocache', '-nocolor', '-autofree', '-gc', 'none',
-				...mode, '-o', output, source])
+			out := os.exec([@VEXE, '-nocache', '-nocolor', '-autofree', '-gc', 'none', ...mode,
+				'-o', output, source])
 			assert out.exit_code != 0, '${typ} ${mode}: ${out.output}'
 			assert out.output.contains('cannot copy borrowed `${typ}` value'), '${typ} ${mode}: ${out.output}'
-			assert out.output.contains('requires ownership destruction but has no compatible `clone()` method'),
-				'${typ} ${mode}: ${out.output}'
+			assert out.output.contains('requires ownership destruction but has no compatible `clone()` method'), '${typ} ${mode}: ${out.output}'
 		}
 	}
 }
