@@ -174,6 +174,91 @@ fn test_cached_module_resolution_prefers_declared_workspace_members() {
 		application, mut cache) == stdlib
 }
 
+fn test_project_module_lookup_stays_inside_the_project() {
+	root := os.join_path(os.vtmp_dir(), 'v3_project_import_scope_${tempname.unique_token()}')
+	defer { os.rmdir_all(root) or {} }
+	project := os.join_path(root, 'project')
+	local := os.join_path(project, 'math')
+	sub := os.join_path(project, 'sub')
+	dependency := os.join_path(root, 'project-installed', 'dep')
+	alias_dir := os.join_path(project, 'project_math_alias')
+	vroot := os.join_path(root, 'toolchain')
+	stdlib := os.join_path(vroot, 'vlib', 'math')
+	vlib_importer := os.join_path(vroot, 'vlib', 'example')
+	for dir in [local, sub, dependency, alias_dir, stdlib, vlib_importer] {
+		os.mkdir_all(dir)!
+	}
+	local_file := os.join_path(sub, 'app.v')
+	dep_file := os.join_path(dependency, 'dep.v')
+	vlib_file := os.join_path(vlib_importer, 'example.v')
+	os.write_file(local_file, 'module main\n')!
+	os.write_file(dep_file, 'module dep\n')!
+	os.write_file(vlib_file, 'module example\n')!
+	os.write_file(os.join_path(stdlib, 'math.v'), 'module math\n')!
+	os.write_file(os.join_path(local, 'math.v'), 'module math\n')!
+	os.write_file(os.join_path(alias_dir, 'alias.v'), "@[alias: '../math'] module project_math_alias\n")!
+
+	prefs := pref.Preferences{ vroot: vroot }
+	mut cache := map[string]V3ImportResolution{}
+	assert resolve_project_or_pref_module_path_cached(prefs, 'math', dep_file, project, mut cache) == stdlib
+	assert resolve_project_or_pref_module_path_cached(prefs, 'math', vlib_file, project, mut cache) == stdlib
+	assert resolve_project_or_pref_module_path_cached(prefs, 'math', local_file, project, mut cache) == local
+	assert resolve_project_or_pref_module_path_cached(prefs, 'math', '', project, mut cache) == local
+	outside_via_project := '${project}${os.path_separator}..${os.path_separator}project-installed${os.path_separator}dep${os.path_separator}dep.v'
+	assert resolve_project_or_pref_module_path_cached(prefs, 'math', outside_via_project,
+		project, mut cache) == stdlib
+	assert import_uses_explicit_module_alias(prefs, 'project_math_alias', local_file, project)
+	assert import_uses_explicit_module_alias(prefs, 'project_math_alias', '', project)
+	assert !import_uses_explicit_module_alias(prefs, 'project_math_alias', dep_file, project)
+	assert resolve_local_or_project_module_path(prefs, 'project_math_alias', 'project_math_alias',
+		local_file, project) == os.real_path(local)
+	assert resolve_local_or_project_module_path(prefs, 'project_math_alias', 'project_math_alias',
+		dep_file, project) == ''
+}
+
+fn test_external_dependency_imports_stdlib_despite_project_shadow() {
+	root := os.join_path(os.vtmp_dir(), 'v3_external_import_scope_${tempname.unique_token()}')
+	previous_modules := os.getenv_opt('VMODULES')
+	defer {
+		if value := previous_modules {
+			os.setenv('VMODULES', value, true)
+		} else {
+			os.unsetenv('VMODULES')
+		}
+		os.rmdir_all(root) or {}
+	}
+	project := os.join_path(root, 'project')
+	local := os.join_path(project, 'math')
+	sub := os.join_path(project, 'sub')
+	installed := os.join_path(root, 'installed')
+	dependency := os.join_path(installed, 'project_scope_dep')
+	for dir in [local, sub, dependency] {
+		os.mkdir_all(dir)!
+	}
+	os.write_file(os.join_path(project, 'v.mod'), "Module { name: 'project' }\n")!
+	os.write_file(os.join_path(dependency, 'v.mod'), "Module { name: 'project_scope_dep' }\n")!
+	os.write_file(os.join_path(dependency, 'dep.v'),
+		'module project_scope_dep\nimport math\npub fn finite() bool { return math.is_finite(1.0) }\n')!
+	os.write_file(os.join_path(local, 'math.v'),
+		'module math\npub fn custom_only() int { return 42 }\n')!
+	dep_main := os.join_path(project, 'main.v')
+	local_main := os.join_path(sub, 'main.v')
+	os.write_file(dep_main,
+		'import project_scope_dep\nfn main() { println(project_scope_dep.finite()) }\n')!
+	os.write_file(local_main, 'import math\nfn main() { println(math.custom_only()) }\n')!
+
+	os.setenv('VMODULES', installed, true)
+	for file, expected in {
+		dep_main:   'true'
+		local_main: '42'
+	} {
+		program := os.join_path(root, 'app')
+		result := os.exec([@VEXE, '-nocache', '-o', program, 'run', file])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == expected
+	}
+}
+
 fn test_declared_module_is_read_from_the_head_of_a_file() {
 	root := os.join_path(os.vtmp_dir(), 'v3_declared_module_${os.getpid()}')
 	os.rmdir_all(root) or {}
