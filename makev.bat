@@ -176,7 +176,14 @@ if !flag_local! NEQ 1 (
 )
 
 REM Teach pre-uint snapshots the new spelling without changing the download.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0cmd\tools\vc_compat_uint.ps1" -Source "%V_C_FILE%" -Destination "%vc_dir%\v_win_compat.c"
+REM Windows PowerShell runs the script; pwsh is used only when powershell is not on PATH.
+call :resolve_executable powershell
+if [!resolved_exe!] == [] call :resolve_executable pwsh
+if [!resolved_exe!] == [] (
+	echo  ^> Neither powershell nor pwsh was found on PATH; one is needed to prepare the vc snapshot
+	goto :error
+)
+"!resolved_exe!" -NoProfile -ExecutionPolicy Bypass -File "%~dp0cmd\tools\vc_compat_uint.ps1" -Source "%V_C_FILE%" -Destination "%vc_dir%\v_win_compat.c"
 if !ERRORLEVEL! NEQ 0 goto :error
 set "V_C_FILE=%vc_dir%\v_win_compat.c"
 
