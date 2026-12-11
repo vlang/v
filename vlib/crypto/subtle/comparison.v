@@ -9,7 +9,10 @@ pub fn constant_time_byte_eq(x u8, y u8) int {
 // constant_time_eq returns 1 when x == y.
 @[ignore_overflow]
 pub fn constant_time_eq(x int, y int) int {
-	return int((u64(u32(x ^ y)) - 1) >> 63)
+	n := u64(x ^ y)
+	// `n | -n` has its top bit set for every nonzero n, so this tests zero
+	// without a branch and without assuming the difference fits 63 bits.
+	return int((n | (u64(0) - n)) >> 63) ^ 1
 }
 
 // constant_time_select returns x when v == 1, and y when v == 0.
