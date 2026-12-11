@@ -417,6 +417,16 @@ fn test_autofree_rejects_unproven_multi_return_aliases() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	for name, program in {
+		'callback': r"fn forward(source string) (string, int) { return source, 0 }
+fn callback(source string) (string, int) { return source.clone(), 0 }
+fn use_callback(callback fn (string) (string, int)) {
+ source := 's'.repeat(3)
+ value, _ := callback(source)
+ assert value == 'sss'
+ assert source == 'sss'
+}
+fn main() { use_callback(forward) }
+"
 		'string': r"fn choose(source string, make_copy bool) (string, int) {
  if make_copy { return source.clone(), 0 }
  return source, 0
@@ -467,7 +477,7 @@ fn main() {
 			out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
 				'-autofree', '-gc', 'none', ...mode, '-o', os.join_path(root, 'main'), source])
 			assert out.exit_code != 0, '${name} ${mode}: ${out.output}'
-			assert out.output.contains('cannot infer independent ownership of this multi-return alias'), '${name} ${mode}: ${out.output}'
+			assert out.output.contains('cannot infer independent ownership'), '${name} ${mode}: ${out.output}'
 		}
 	}
 }

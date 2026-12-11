@@ -8927,6 +8927,15 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 	} else {
 		tc.ownership_unwrap_expr(rhs_id)
 	}
+	if track_slots && tc.valid_node_id(call_id) && tc.a.node(call_id).kind == .call
+		&& tc.resolved_call_name(call_id) == none {
+		for typ in rhs_type.types {
+			if tc.ownership_type_requires_destruction(typ) {
+				tc.record_error(.assignment_mismatch, 'cannot infer independent ownership of this multi-return call; use a resolved function for outputs that require destruction', rhs_id)
+				return
+			}
+		}
+	}
 	fn_name := tc.ownership_call_name(call_id)
 	owned_slots := tc.ownership_state().ownership_fn_return_slots[fn_name] or { []int{} }
 	return_param_slots := tc.ownership_state().ownership_fn_return_params[fn_name] or {
