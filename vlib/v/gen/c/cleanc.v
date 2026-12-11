@@ -16568,11 +16568,20 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 				}
 			}
 			.selector {
-				if node.value == 'len' && node.children_count > 0 {
+				if node.children_count > 0 {
 					base_id := g.a.child(node, 0)
 					base_node := g.a.node(base_id)
 					if g.const_ref_node_may_match_fixed_candidate(base_node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
-						g.mark_const_ref_descendants(mut scan.fixed_safe_refs, base_id)
+						if node.value == 'len' {
+							g.mark_const_ref_descendants(mut scan.fixed_safe_refs, base_id)
+						} else {
+							// Bulk array operations share a const node between `.data`
+							// and `.len`; the safe length use must not hide the header use.
+							scan.call_base_items << FixedStorageConstRefItem{
+								id: base_id
+								at: idx
+							}
+						}
 					}
 				}
 				if g.const_ref_node_may_match_fixed_candidate(node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
