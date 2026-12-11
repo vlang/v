@@ -20351,6 +20351,12 @@ fn (mut t Transformer) nil_pointer_address_value(id flat.NodeId, target_type_id 
 
 // is_ierror_type reports whether is ierror type applies in transform.
 fn (t &Transformer) is_ierror_type(name_id u32) bool {
+	// An alias can declare the required methods independently of its base.
+	declared_id := t.trim_pointer_type(name_id)
+	if !isnil(t.tc) && t.tc.type_aliases.contains(declared_id)
+		&& t.tc.named_type_compatible_with_ierror(declared_id) {
+		return true
+	}
 	clean_source_id_5 := t.trim_pointer_type(t.normalize_type_alias(name_id))
 	clean_comparison_type_id_6 := clean_source_id_5
 	if clean_comparison_type_id_6 in [flat.source_type_id('IError'),
