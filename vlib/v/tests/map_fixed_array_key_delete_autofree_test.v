@@ -14,7 +14,7 @@ fn (value &MapDeletedValue) free() {
 	unsafe { map_deleted_values += value.id }
 }
 
-type MapDeleteKey = [2]string
+type MapDeleteString = string
 
 fn test_delete_fixed_array_key_destroys_stored_value_once() {
 	unsafe { map_deleted_values = 0 }
@@ -36,9 +36,9 @@ fn test_delete_fixed_array_key_destroys_stored_value_once() {
 	assert unsafe { map_deleted_values } == 3
 }
 
-fn test_delete_aliased_fixed_array_key_preserves_the_lookup_key() {
-	key := MapDeleteKey(['first'.clone(), 'second'.clone()]!)
-	mut values := map[MapDeleteKey][]string{}
+fn test_delete_fixed_array_key_with_aliased_strings_preserves_the_lookup_key() {
+	key := [MapDeleteString('first'.clone()), MapDeleteString('second'.clone())]!
+	mut values := map[[2]MapDeleteString][]string{}
 	values[key] = ['stored'.repeat(2)]
 	assert values[key] == ['storedstored']
 	values.delete(key)
