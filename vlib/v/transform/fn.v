@@ -12271,7 +12271,11 @@ fn (mut t Transformer) make_compiler_default_clone_value(source flat.NodeId, typ
 	if t.type_is_union(clean_id) {
 		return source
 	}
-	if isnil(t.tc) || (!t.tc.named_type_implements_marker(clean_id, flat.source_type_id('IClone'))
+	// A sum type is cloned variant by variant (make_compiler_default_sum_clone_value), and
+	// each variant's clone repeats this check for its own payload. Checking the whole sum
+	// here would copy every variant shallowly when only one of them cannot be cloned.
+	is_sum := !isnil(t.tc) && t.is_sum_type_name(clean_id)
+	if isnil(t.tc) || (!is_sum && !t.tc.named_type_implements_marker(clean_id, flat.source_type_id('IClone'))
 		&& t.tc.ownership_default_clone_missing_method(t.tc.parse_type(clean_id)) != none) {
 		return source
 	}
@@ -12282,7 +12286,7 @@ fn (mut t Transformer) make_compiler_default_clone_value(source flat.NodeId, typ
 	defer {
 		t.default_clone_expansion_stack.delete_last()
 	}
-	if t.is_sum_type_name(clean_id) {
+	if is_sum {
 		// Call the shared clone helper rather than inlining the variant switch at every read
 		// site: a recursive sum type such as `toml.Any` would otherwise expand a large switch
 		// (one arm per variant, recursively) at each site and overflow the AST. The helper body

@@ -12647,7 +12647,8 @@ fn (mut tc TypeChecker) ownership_mark_from_return_param(lhs_name string, call_i
 	if tc.autofree_mode && arg_name.len > 0 {
 		return_type := tc.resolve_type(call_id)
 		if tc.ownership_type_requires_destruction(return_type)
-			&& tc.ownership_drop_target_for_type_name(return_type.source_type_id()) == none
+			&& (tc.ownership_drop_target_for_type_name(return_type.source_type_id()) == none
+				|| tc.ownership_custom_drops_have_clone(return_type))
 			&& tc.ownership_borrowed_copy_missing_clone(call_id, return_type) == none {
 			tc.ownership_state().borrowed_projection_actions[int(call_id)] = .clone_value
 			tc.ownership_mark_owned(lhs_name, return_type, pos)
@@ -14064,13 +14065,27 @@ fn (tc &TypeChecker) ownership_expr_is_owned_string_range(id flat.NodeId) bool {
 		&& !tc.ownership_string_range_is_borrowed(clean_id)
 }
 
+// ownership_custom_drops_have_clone reports whether every user-defined destructor that a
+// copy of `typ` would duplicate belongs to a type with its own `clone()`. Such a copy can be
+// cloned rather than sharing the resource that both copies would release. Strings, options
+// and results keep their own copy rules.
+fn (tc &TypeChecker) ownership_custom_drops_have_clone(typ Type) bool {
+	clean := unalias_type(typ)
+	if clean is String || clean is OptionType || clean is ResultType {
+		return false
+	}
+	mut seen := map[u64]bool{}
+	return tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) == none
+}
+
 // Implicit aggregate cleanup must not shorten a copied value's source lifetime.
 // Give each by-value binding its own builtin storage, using the existing clone lowering.
 fn (mut tc TypeChecker) ownership_clone_autofree_aggregate_alias(id flat.NodeId, typ Type) bool {
 	if !tc.autofree_mode || !tc.valid_node_id(id)
 		|| tc.a.node(tc.ownership_unwrap_expr(id)).kind != .ident
 		|| !tc.ownership_type_requires_destruction(typ)
-		|| tc.ownership_drop_target_for_type_name(typ.source_type_id()) != none
+		|| (tc.ownership_drop_target_for_type_name(typ.source_type_id()) != none
+			&& !tc.ownership_custom_drops_have_clone(typ))
 		|| tc.ownership_borrowed_copy_missing_clone(id, typ) != none {
 		return false
 	}
