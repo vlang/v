@@ -102,6 +102,53 @@ fn (t &Transformer) autofree_independent_builtin_call(name string, typ u32) bool
 	return source.starts_with('vlib/${module_name}/') || source.contains('/vlib/${module_name}/')
 }
 
+// A clone can still share pointers, callbacks or shared fields with its source.
+// Inspect every field before using a copied aggregate as an independence proof.
+fn (t &Transformer) autofree_clone_has_independent_storage(typ types.Type) bool {
+	if isnil(t.tc) { return false }
+	mut seen := map[u32]bool{}
+	return t.autofree_clone_storage_type_is_independent(typ, 0, mut seen)
+}
+
+fn (t &Transformer) autofree_clone_storage_type_is_independent(expected types.Type, depth int, mut seen map[u32]bool) bool {
+	if depth >= 64 { return false }
+	typ := types.unalias_type(expected)
+	match typ {
+		types.String, types.Primitive, types.Char, types.Rune, types.ISize, types.USize, types.Enum {
+			return true
+		}
+		types.Array {
+			return t.autofree_clone_storage_type_is_independent(*typ.elem_type, depth + 1, mut seen)
+		}
+		types.ArrayFixed {
+			return t.autofree_clone_storage_type_is_independent(*typ.elem_type, depth + 1, mut seen)
+		}
+		types.Map {
+			return t.autofree_clone_storage_type_is_independent(*typ.key_type, depth + 1, mut seen)
+				&& t.autofree_clone_storage_type_is_independent(*typ.value_type, depth + 1, mut seen)
+		}
+		types.Struct {
+			type_id := typ.source_type_id()
+			if flat.source_type_query(type_id).has(.c_prefix) || t.type_is_union(type_id)
+				|| t.generic_arg_is_unresolved(type_id) {
+				return false
+			}
+			if seen[type_id] { return true }
+			info := t.lookup_struct_info(type_id) or { return false }
+			seen[type_id] = true
+			for field in info.fields {
+				if t.tc.struct_field_is_shared(type_id, field.name) { return false }
+				field_type := t.lookup_struct_field_type(type_id, field.name) or { return false }
+				if !t.autofree_clone_storage_type_is_independent(*t.tc.parse_type(field_type), depth + 1, mut seen) {
+					return false
+				}
+			}
+			return true
+		}
+		else { return false }
+	}
+}
+
 fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, expected u32, visiting []flat.NodeId, depth int) bool {
 	if int(id) < 0 || int(id) >= t.a.nodes.len || depth >= 48 || expected == 0 {
 		return false
@@ -157,6 +204,15 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, ex
 			return true
 		}
 	}
+	if node.kind in [.ident, .selector, .index]
+		&& (typ is types.Array || typ is types.Map || typ is types.Struct)
+		&& t.borrowed_projection_clone_required(id, expected)
+		&& t.autofree_clone_has_independent_storage(*t.tc.parse_type(expected))
+		&& t.tc.ownership_default_clone_missing_method(t.tc.parse_type(expected)) == none {
+		// Checked aggregate copies are independent only without retained reference
+		// fields. Keep the original expected type when testing the clone.
+		return true
+	}
 	match node.kind {
 		.paren, .expr_stmt, .field_init {
 			return node.children_count == 1 && t.autofree_value_has_independent_storage(t.a.child(&node, 0), expected, visiting, depth + 1)
@@ -199,6 +255,27 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, ex
 		.struct_init {
 			if typ !is types.Struct || t.type_is_union(typ.source_type_id()) { return false }
 			return t.autofree_struct_has_independent_storage(node, typ.source_type_id(), visiting, depth + 1)
+		}
+		.assoc {
+			if typ !is types.Struct || t.type_is_union(typ.source_type_id())
+				|| node.children_count == 0 {
+				return false
+			}
+			base := t.a.child(&node, 0)
+			if types.unalias_type(t.tc.resolve_type(base)).source_type_id() != typ.source_type_id()
+				|| !t.autofree_value_has_independent_storage(base, expected, visiting, depth + 1) {
+				return false
+			}
+			for i in 1 .. node.children_count {
+				field := t.a.child_node(&node, i)
+				if field.kind != .field_init || field.children_count != 1 { return false }
+				field_type := t.lookup_struct_field_type(typ.source_type_id(), field.value) or { return false }
+				if t.tc.ownership_type_requires_destruction(t.tc.parse_type(field_type))
+					|| !t.autofree_value_has_independent_storage(t.a.child(field, 0), field_type, visiting, depth + 1) {
+					return false
+				}
+			}
+			return true
 		}
 		.block, .match_branch {
 			return node.children_count > 0 && t.autofree_value_has_independent_storage(t.a.child(&node, node.children_count - 1), expected, visiting, depth + 1)
