@@ -19,7 +19,7 @@ fn test_cached_tools_ignore_checkouts_above_the_cache() {
 	binary := os.join_path(cache, 'probe${exe_ext}')
 	build := cmdexec.run(@VEXE, ['-gc', 'none', '-d', 'v_cached_tool', '-o', binary, source])
 	assert build.exit_code == 0, build.output
-	assert detect_vroot_from(binary) == os.real_path(fake_root)
+	assert os.real_path(detect_vroot_from(binary)) == os.real_path(fake_root)
 	result := cmdexec.run_in(binary, [], outside)
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == os.real_path(@VMODROOT), result.output
