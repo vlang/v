@@ -1,0 +1,166 @@
+module verify
+
+import os
+
+fn width_solver() ?SolverConfig {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	executable := os.getenv(if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' })
+	if executable != '' { return SolverConfig{ kind: kind, executable: executable } }
+	path := os.find_abs_path_of_executable(kind.str()) or { return none }
+	return SolverConfig{ kind: kind, executable: path }
+}
+
+fn width_results(source string, bits int, config SolverConfig) ![]CheckResult {
+	program := generate('integer_widths.v', source, bits)!
+	mut results := []CheckResult{}
+	for obligation in program.obligations { results << check(obligation, config)! }
+	return results
+}
+
+fn test_all_integer_widths_use_signedness_and_range_safety() ! {
+	config := width_solver() or { return }
+	for typ in ['i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'int', 'uint', 'isize'] {
+		for bits in [32, 64] {
+			bounded := width_results('fn bounded(value ${typ}) ${typ}
+				requires value >= ${typ}(0) && value <= ${typ}(10)
+				ensures result == value + ${typ}(1)
+				{ return value + ${typ}(1) }', bits, config)!
+			assert bounded.all(it.status == .proved), '${typ}/${bits}: ${bounded}'
+			overflow := width_results('fn overflow(value ${typ}) ${typ} { return value + ${typ}(1) }', bits, config)!
+			assert overflow.any(it.status == .disproved && it.obligation.description.contains('addition')), '${typ}/${bits}'
+		}
+	}
+}
+
+fn test_narrow_integer_promotion_matches_c_backend_boundaries() ! {
+	config := width_solver() or { return }
+	results := width_results('fn promotion() {
+		a := u8(255)
+		b := u8(1)
+		assert a + b == 0
+		ordinary := ((a + b) | u8(0)) != 0
+		assert ordinary
+		assert ((a + b) | u8(0)) == 0
+		assert (((a + b) | u8(0)) != 0)
+		assert true && ((a + b) | u8(0)) != 0
+		assert ~a < 0
+		assert i64(~a) == i64(-256)
+		assert ~a < u16(1)
+		assert i64((~a) | u16(1)) == i64(-255)
+		assert (~a) == (u8(0) + u8(0))
+		assert (a + b) >> 1 == 0
+		assert (a + b) / b == 0
+		stored := ~u8(0)
+		assert stored == u8(255)
+		x := i8(-128)
+		assert -x > 0
+		assert i64(-x) == i64(128)
+		assert i8(-x) == i8(-128)
+	}', 64, config)!
+	assert results.filter(it.obligation.description.starts_with('assertion:')).all(it.status == .proved), '${results}'
+	assert results.any(it.status == .disproved && it.obligation.description.contains('addition'))
+	assert results.any(it.status == .disproved && it.obligation.description.contains('negation'))
+	assert results.any(it.status == .disproved && it.obligation.description.contains('cast to i8'))
+}
+
+fn test_native_execution_agrees_with_narrow_promotion_regressions() {
+	// Exercise the compiler as well as the matching SMT cases above. A codegen
+	// change at these boundaries must update the verifier's expression model.
+	a := u8(255)
+	b := u8(1)
+	assert a + b == 0
+	ordinary := ((a + b) | u8(0)) != 0
+	assert ordinary
+	assert ((a + b) | u8(0)) == 0
+	assert true && ((a + b) | u8(0)) != 0
+	assert ~a < 0
+	assert i64(~a) == i64(-256)
+	assert ~a < u16(1)
+	assert i64((~a) | u16(1)) == i64(-255)
+	assert (~a) == (u8(0) + u8(0))
+	assert (a + b) >> 1 == 0
+	assert (a + b) / b == 0
+	stored := ~u8(0)
+	assert stored == u8(255)
+	x := i8(-128)
+	assert -x > 0
+	assert i64(-x) == i64(128)
+	assert i8(-x) == i8(-128)
+	assert i8(-1) >>> 1 == u8(127)
+	large_count := 8
+	negative_count := -1
+	assert i8(-1) >> large_count == 0
+	assert i8(-1) >> negative_count == 0
+	assert native_promotion_contract(a) == a
+}
+
+fn native_promotion_contract(value u8) u8
+	ensures
+		(~value | u8(0)) < 0
+{
+	return value
+}
+
+fn test_assertion_capture_and_contract_expressions_use_their_runtime_boundaries() ! {
+	config := width_solver() or { return }
+	ordinary := width_results('fn f(value u8) { assert (~value | u8(0)) < 0 }', 64, config)!
+	assert ordinary.filter(it.obligation.description.starts_with('assertion:')).all(it.status == .disproved)
+	contract := width_results('fn f(value u8) u8
+		ensures (~value | u8(0)) < 0
+		{ return value }', 64, config)!
+	assert contract.all(it.status == .proved), '${contract}'
+}
+
+fn test_promoted_narrow_values_beside_hoisted_branches_require_storage() {
+	cases := [
+		'fn f(value u8, flag bool) bool { return (~value | u8(0)) < if flag { u8(1) } else { u8(2) } }',
+		'fn helper(a u16, b u8) u16 {return a}\nfn f(value u8, flag bool) u16 {return helper(~value, if flag {u8(1)} else {u8(2)})}',
+		'fn f(value u8, flag bool) {values := [u16(0), ~value, if flag {u8(1)} else {u8(2)}]; assert values.len == 3}',
+	]
+	for source in cases {
+		if _ := generate('narrow_branch.v', source, 64) {
+			assert false, source
+		}
+	}
+}
+
+fn test_shifts_preserve_totalized_machine_results_and_check_counts() ! {
+	config := width_solver() or { return }
+	for typ in ['i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'int', 'uint'] {
+		width := match typ {
+			'i8', 'u8' { 8 }
+			'i16', 'u16' { 16 }
+			'i32', 'u32' { 32 }
+			else { 64 }
+		}
+		valid := width_results('fn guarded(value ${typ}, count int) ${typ}
+			requires count >= 0 && count < ${width}
+			{ return value << count }', 64, config)!
+		assert valid.all(it.status == .proved), '${typ}: ${valid}'
+		invalid := width_results('fn shifts(value ${typ}, count int) {
+			if count < 0 || count >= ${width} { assert value >> count == ${typ}(0) }
+		}', 64, config)!
+		assert invalid.any(it.status == .disproved && it.obligation.description.contains('shift count'))
+		assert invalid.filter(it.obligation.description.starts_with('assertion:')).all(it.status == .proved)
+	}
+	logical := width_results('fn f(value i8) {
+		assert value >>> 1 <= u8(127)
+		mut shifted := value
+		shifted >>= 1
+		assert shifted == value >> 1
+	}', 64, config)!
+	assert logical.all(it.status == .proved), '${logical}'
+}
+
+fn test_widening_and_narrowing_casts_keep_values_and_report_lost_bits() ! {
+	config := width_solver() or { return }
+	results := width_results('fn widen(value u8) u64 ensures result == u64(value) { return u64(value) }
+		fn signed(value i8) i64 ensures result == i64(value) { return i64(value) }
+		fn narrow(value u64) u16 { return u16(value) }
+		fn literals() {
+			assert u64(18446744073709551615) > u64(9223372036854775807)
+			assert i64(-9223372036854775808) < i64(0)
+		}', 64, config)!
+	assert results.filter(it.obligation.function_name != 'narrow').all(it.status == .proved), '${results}'
+	assert results.any(it.status == .disproved && it.obligation.function_name == 'narrow')
+}

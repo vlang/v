@@ -4540,7 +4540,9 @@ fn (mut tc TypeChecker) check_assert_stmt(node flat.Node) {
 	// A condition that already has an error is not analysed: resolving its calls again would
 	// change the diagnostics.
 	if tc.errors.len == errors_before {
-		if effect_id, what := tc.assert_side_effect(condition_id, !tc.is_prod) {
+		if node.value == flat.fn_contract_runtime_marker {
+			tc.check_fn_contract(condition_id)
+		} else if effect_id, what := tc.assert_side_effect(condition_id, !tc.is_prod) {
 			tc.record_notice_at(.condition_mismatch, 'assert contains ${what}, which a `-prod` build drops together with the assert; bind the value first (`value := ...`) and assert on `value`', effect_id, tc.a.node(effect_id).pos)
 		}
 	}
