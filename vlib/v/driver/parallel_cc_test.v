@@ -13,7 +13,9 @@ fn v3_parallel_cc_test_compiler() string {
 }
 
 fn v3_parallel_cc_test_build(source string, output string, extra ...string) os.Result {
-	return v3_parallel_cc_test_compile(source, output, '-parallel-cc', '-showcc', ...extra)
+	mut flags := ['-parallel-cc', '-showcc']
+	flags << extra
+	return v3_parallel_cc_test_compile(source, output, ...flags)
 }
 
 fn v3_parallel_cc_test_compile(source string, output string, extra ...string) os.Result {
