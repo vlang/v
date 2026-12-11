@@ -10240,6 +10240,7 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 	tc.ownership_clone_escaping_string_view(expr_id)
 	if target_name != tc.ownership_expr_ident_name(id)
 		&& tc.ownership_clone_autofree_aggregate_alias(id, target_type, target_name.contains_any('.[')) {
+		tc.ownership_copy_sum_descendant_loans(target_name, tc.ownership_expr_ident_name(id), pos)
 		tc.ownership_mark_owned(target_name, target_type, pos)
 		return true
 	}
@@ -10339,6 +10340,36 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 		return true
 	}
 	return false
+}
+
+// A cloned aggregate still copies the pointers held by its sum fields. Keep the
+// loans of those descendants on the clone, so a shorter-lived pointee is still checked.
+fn (mut tc TypeChecker) ownership_copy_sum_descendant_loans(lhs_name string, rhs_name string, pos flat.NodeId) {
+	if lhs_name == '' || rhs_name == '' {
+		return
+	}
+	root := rhs_name.all_before('.').all_before('[')
+	root_type := tc.cur_scope.lookup_id(flat.source_type_id(root)) or { return }
+	source_type := tc.returned_receiver_projection_type(root_type, rhs_name[root.len..]) or { return }
+	mut loans := []OwnershipBorrowerSnapshot{}
+	for var_name, borrows in tc.ownership_state().borrowed_vars {
+		for borrow in borrows {
+			if borrow.borrower == rhs_name
+				|| !ownership_storage_key_is_descendant(borrow.borrower, rhs_name) {
+				continue
+			}
+			projected := tc.returned_receiver_projection_type(source_type, borrow.borrower[rhs_name.len..]) or { continue }
+			if tc.sum_escape_has_pointer_variant(projected) {
+				loans << OwnershipBorrowerSnapshot{
+					var_name: var_name
+					borrow:   borrow
+				}
+			}
+		}
+	}
+	for loan in loans {
+		tc.ownership_add_borrow(loan.var_name, lhs_name + loan.borrow.borrower[rhs_name.len..], pos, loan.borrow.is_mut)
+	}
 }
 
 fn (mut tc TypeChecker) ownership_alias_borrower(lhs_name string, rhs_name string, pos flat.NodeId) bool {
