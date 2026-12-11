@@ -46,6 +46,21 @@ fn test_project_checker_uses_loaded_bytes_for_roots_and_reachable_imports() ! {
 	check_project_sources(project)!
 }
 
+fn test_project_snapshot_excludes_other_backend_families() ! {
+	directory := os.join_path(os.vtmp_dir(), 'vverify_backend_family_${rand.uuid_v4()}')
+	os.mkdir_all(directory)!
+	defer { os.rmdir_all(directory) or {} }
+	os.write_file(os.join_path(directory, 'family.v'), 'module family\npub fn value() int { return 1 }')!
+	// The shared selector keeps this for a C build, but the C backend does not
+	// own it. Copying it into the snapshot used to turn its duplicate declaration
+	// into a builder error, while a normal build tolerates it for vlib sources.
+	os.write_file(os.join_path(directory, 'family.wasm.v'), 'module family\npub fn value() int { return 2 }')!
+	project := load_verification_project([directory])!
+	assert project.sources.len == 1
+	assert os.file_name(project.sources[0].file) == 'family.v'
+	check_project_sources(project)!
+}
+
 fn test_project_checker_does_not_accept_live_repairs_to_a_bad_snapshot() ! {
 	directory := os.join_path(os.vtmp_dir(), 'vverify_bad_snapshot_${rand.uuid_v4()}')
 	os.mkdir_all(directory)!

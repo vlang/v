@@ -12,6 +12,16 @@ struct VerificationProject {
 	import_directories map[string]string
 }
 
+// c_backend_source_files selects the sources the C backend's family owns.
+// The shared selector keeps another backend's qualified files (for example
+// `foo.wasm.v`), and a normal build tolerates their duplicate declarations
+// because vlib is not a project file. A verification snapshot copies every
+// selected file into the project directory, so such a duplicate would be
+// reported as a redefinition instead.
+fn c_backend_source_files(directory string, prefs &pref.Preferences) []string {
+	return pref.get_v_files_from_dir_for_backend_target(directory, []string{}, 'c', prefs.target).filter(!it.ends_with('.wasm.v') && !it.ends_with('.native.v'))
+}
+
 fn load_verification_project(paths []string) !VerificationProject {
 	mut prefs := pref.new_preferences()
 	mut pending := []string{}
@@ -37,7 +47,7 @@ fn load_verification_project(paths []string) !VerificationProject {
 	}
 	for path in paths {
 		directory := os.real_path(if os.is_dir(path) { path } else { os.dir(path) })
-		selected := pref.get_v_files_from_dir_for_backend_target(directory, []string{}, 'c', prefs.target)
+		selected := c_backend_source_files(directory, prefs)
 		if !os.is_dir(path) && os.real_path(path) !in selected {
 			return error('`${path}` is not selected by the host C backend; explicit inputs must be compatible non-test source files')
 		}
@@ -85,7 +95,7 @@ fn load_verification_project(paths []string) !VerificationProject {
 			aliases[imported.alias] = module_name
 			// Unused imports remain compiler context, without requesting their proofs.
 			if imported.functions.len == 0 { continue }
-			for input in pref.get_v_files_from_dir_for_backend_target(directory, []string{}, 'c', prefs.target) {
+			for input in c_backend_source_files(directory, prefs) {
 				dependency := os.real_path(input)
 				if dependency in file_modules { continue }
 				file_modules[dependency] = module_name
