@@ -724,7 +724,8 @@ fn executable_suffixes_for(exe_name string) []string {
 	if ext != '' && ext in executable_suffixes {
 		return ['']
 	}
-	return executable_suffixes
+	// Return a copy: callers own the array, and with -ownership they free it.
+	return executable_suffixes.clone()
 }
 
 fn find_abs_path_of_executable_in_path_env(exe_name string, env_path string) !string {
