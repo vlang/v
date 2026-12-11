@@ -316,16 +316,17 @@ pub enum TypeErrorKind {
 // CallInfo stores call info metadata used by types.
 pub struct CallInfo {
 pub:
-	name                 string
-	params               []Type
-	shared_params        []bool
-	return_type          Type
-	has_receiver         bool
-	is_variadic          bool
-	is_c_variadic        bool
-	params_known         bool
-	has_implicit_veb_ctx bool
-	arg_offset           int
+	name                       string
+	params                     []Type
+	shared_params              []bool
+	return_type                Type
+	has_receiver               bool
+	is_variadic                bool
+	is_c_variadic              bool
+	params_known               bool
+	has_implicit_veb_ctx       bool
+	is_unsafe_interface_method bool
+	arg_offset                 int
 }
 
 // OwnershipCallResultSource records how a call argument can flow into a result projection.
@@ -5893,6 +5894,15 @@ fn (mut tc TypeChecker) collect_deprecated_symbols_of(entries []i32) {
 				}
 				if info := deprecation_info_from_attrs(field.value, meta[1..]) {
 					tc.deprecated_symbols['${qname}.${field.value}'] = info
+				}
+			}
+		} else if node.kind == .interface_decl {
+			for i in 0 .. node.children_count {
+				field := tc.a.child_node(&node, i)
+				if field.flags & flat.node_flag_unsafe_interface_method != 0 {
+					name := '${qualify_decl_name_in_module(node.value, module_name)}.${field.value}'
+					tc.unsafe_fn_modules[name] << module_name
+					tc.note_unsafe_fn_name(name)
 				}
 			}
 		}
