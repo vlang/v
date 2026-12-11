@@ -192,22 +192,25 @@ fn (mut t Transformer) autofree_call_literal_value_is_fresh(id flat.NodeId, expe
 				|| t.autofree_call_literal_default_is_fresh(elem_type, depth + 1)
 		}
 		.map_init {
-			if typ !is types.Map || node.children_count % 2 != 0 {
-				return false
-			}
-			for i := 0; i < node.children_count; i += 2 {
-				if !t.autofree_call_literal_value_is_fresh(t.a.child(&node, i), *typ.key_type, depth + 1)
-					|| !t.autofree_call_literal_value_is_fresh(t.a.child(&node, i + 1), *typ.value_type, depth + 1) {
+			if typ is types.Map {
+				if node.children_count % 2 != 0 {
 					return false
 				}
+				for i := 0; i < node.children_count; i += 2 {
+					if !t.autofree_call_literal_value_is_fresh(t.a.child(&node, i), *typ.key_type, depth + 1)
+						|| !t.autofree_call_literal_value_is_fresh(t.a.child(&node, i + 1), *typ.value_type, depth + 1) {
+						return false
+					}
+				}
+				return true
 			}
-			return true
+			return false
 		}
 		.struct_init {
-			if typ !is types.Struct {
-				return false
+			if typ is types.Struct {
+				return t.autofree_call_literal_struct_is_fresh(node, typ, depth + 1)
 			}
-			return t.autofree_call_literal_struct_is_fresh(node, typ, depth + 1)
+			return false
 		}
 		else {
 			return t.autofree_call_arg_is_fresh(id)
