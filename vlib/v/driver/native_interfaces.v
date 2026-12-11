@@ -174,6 +174,15 @@ fn v3_native_interface_diagnostic_flags(flags []string) []string {
 	return result
 }
 
+// The dependency parser preserves the compiler's lookup spelling of each input.
+// Exclude the temporary probe by real path, not by its spelling: otherwise a
+// Windows slash change (or a redundant path component) leaves a deleted file
+// in every module's manifest. Keep the original spelling of the real headers.
+fn v3_native_interface_manifest_files(files []string, probe string) []string {
+	probe_real := os.real_path(probe)
+	return files.filter(os.real_path(it) != probe_real)
+}
+
 fn v3_native_interface_closure(a &flat.FlatAst, prefs &pref.Preferences, user_flags []string, compiler string, native_inputs &cgen.CacheNativeInputs) V3NativeInputClosure {
 	mut stats := CObjectCacheStats{}
 	return v3_native_interface_closure_cached(a, prefs, user_flags, compiler, native_inputs, '', mut
@@ -277,7 +286,7 @@ fn v3_native_interface_closure_cached(a &flat.FlatAst, prefs &pref.Preferences, 
 	if deps.used_fallback { return result }
 	// A fresh compiler manifest captures nested includes and current search-path
 	// choices. Every cached unit sees these interfaces, so all depend on it.
-	result.inputs['__v3_c_flags__'] << deps.files.filter(it != path)
+	result.inputs['__v3_c_flags__'] << v3_native_interface_manifest_files(deps.files, path)
 	result.unassignable = ''
 	return result
 }
