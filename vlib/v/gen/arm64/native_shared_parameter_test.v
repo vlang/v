@@ -16,6 +16,10 @@ mut:
     n int
     other int
 }
+type StateOrInt = State | int
+fn accept_sum(value shared StateOrInt) int {
+    rlock value { return 23 }
+}
 fn bump(state shared State) {
     lock state { state.n += 21 }
 }
@@ -43,6 +47,8 @@ fn main() {
     shared value := 4
     increment(shared value)
     if read(shared value) != 7 { C.exit(3) }
+    shared choice := StateOrInt(State{n: 1})
+    if accept_sum(shared choice) != 23 { C.exit(4) }
 }
 '
 	path := os.join_path(os.vtmp_dir(), 'arm64_shared_parameter_${os.getpid()}.v')
@@ -69,7 +75,8 @@ fn main() {
 				arch: 'arm64'
 			}
 		})
-		for name in ['bump', 'forward', 'snapshot', 'increment', 'read'] {
+		shared_functions := ['bump', 'forward', 'snapshot', 'increment', 'read', 'accept_sum']
+		for name in shared_functions {
 			functions := m.funcs.filter(it.name == name)
 			assert functions.len == 1, name
 			function := functions[0]
@@ -77,6 +84,25 @@ fn main() {
 			param_type := m.values[function.params[0]].typ
 			assert m.type_store.types[param_type].kind == .ptr_t, name
 		}
+		mut shared_calls := 0
+		for caller in m.funcs.filter(it.name in ['main', 'forward']) {
+			for block in caller.blocks {
+				for id in m.blocks[block].instrs {
+					instruction := m.instrs[m.values[id].index]
+					if instruction.op != .call || instruction.operands.len != 2 {
+						continue
+					}
+					callee := m.values[instruction.operands[0]].name
+					if callee !in shared_functions {
+						continue
+					}
+					function := m.funcs.filter(it.name == callee)[0]
+					assert m.values[instruction.operands[1]].typ == m.values[function.params[0]].typ, callee
+					shared_calls++
+				}
+			}
+		}
+		assert shared_calls == 7
 		if production {
 			optimize.optimize(mut m)
 		}

@@ -2391,6 +2391,9 @@ fn (mut b Builder) register_functions() {
 					if checked := b.checker_param_type(node.value, cur_module, param_idx) {
 						if checker_type_is_function(checked) {
 							param_type = b.ssa_type_from_checker_type(checked)
+							if flat.source_type_shape(child.typ).has(.shared_type) {
+								param_type = b.m.type_store.get_ptr(param_type)
+							}
 						}
 					}
 					param_types << param_type
@@ -9636,6 +9639,9 @@ fn (mut b Builder) build_function(node flat.Node, module_name string) {
 					&& b.source_is_sum_type(flat.source_type_name(checked.source_type_id())))
 					|| checker_type_is_function(checked) {
 					typ = b.ssa_type_from_checker_type(checked)
+					if flat.source_type_shape(child.typ).has(.shared_type) {
+						typ = b.m.type_store.get_ptr(typ)
+					}
 				}
 			}
 			param_val := b.m.add_value(.argument, typ, child.value_text(), b.m.funcs[func_id].params.len)
