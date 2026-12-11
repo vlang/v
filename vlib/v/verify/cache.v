@@ -186,16 +186,21 @@ fn (cache ProofCache) store_proof(executable string) ! {
 	// path length limit, and a key-sized name pushed it over.
 	temporary := os.join_path(cache.directory, '${rand.uuid_v4()}.tmp')
 	defer { os.rm(temporary) or {} }
-	mut file := os.open_file(temporary, 'wbx', 0o600)!
-	defer { file.close() }
-	record := cache.record()
-	if file.write_string(record)! != record.len {
-		return error('incomplete proof cache write')
-	}
-	file.close()
+	write_proof_record(temporary, cache.record())!
 	// A symlink or non-regular existing entry is never followed or overwritten.
 	if existing := os.lstat(cache.path()) {
 		if existing.get_filetype() != .regular { return }
 	}
 	os.rename(temporary, cache.path())!
+}
+
+// write_proof_record creates `path` exclusively and writes the exact record bytes.
+// Binary mode matters on Windows: text mode turns every newline into CRLF, and
+// contains_proof compares both the size and the bytes.
+fn write_proof_record(path string, record string) ! {
+	mut file := os.open_file(path, 'wbx', 0o600)!
+	defer { file.close() }
+	if file.write_string(record)! != record.len {
+		return error('incomplete proof cache write')
+	}
 }
