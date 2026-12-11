@@ -58,7 +58,7 @@ fn test_windows_c_compiler_target_inference_and_explicit_overrides() {
 		WindowsCTargetCase{
 			name: 'response_file'
 			arch: host_arch
-			args: ['-cflags', '@${response_file}']
+			args: ['-cflags', os.quoted_path('@' + response_file)]
 		},
 		WindowsCTargetCase{
 			name:         'unknown_target'
@@ -109,9 +109,29 @@ fn windows_c_target_source(arch string) string {
 
 fn write_windows_c_target_stub(root string, marker string, triple string) string {
 	$if windows {
-		path := os.join_path(root, 'gcc.bat')
-		os.write_file(path, '@echo off\r\nif "%1"=="-dumpmachine" (\r\n echo probe>"${marker}"\r\n echo ${triple}\r\n exit /b 0\r\n)\r\nexit /b 1\r\n') or {
-			panic(err)
+		path := os.join_path(root, 'gcc.exe')
+		os.write_file(os.join_path(root, 'target.txt'), triple) or { panic(err) }
+		if !os.is_file(path) {
+			source := os.join_path(root, 'mingw_probe_stub.v')
+			os.write_file(source, 'import os
+
+fn main() {
+	if os.args.len != 2 || os.args[1] != "-dumpmachine" {
+		exit(1)
+	}
+	root := os.dir(os.executable())
+	os.write_file(os.join_path(root, "probe.txt"), "probe") or { exit(1) }
+	triple := os.read_file(os.join_path(root, "target.txt")) or { exit(1) }
+	println(triple)
+}
+') or { panic(err) }
+			result := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-o', path, source],
+				'', {
+				'VFLAGS':  ''
+				'CFLAGS':  ''
+				'LDFLAGS': ''
+			})
+			assert result.exit_code == 0, result.output
 		}
 		return path
 	} $else {
