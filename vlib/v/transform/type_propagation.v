@@ -2209,6 +2209,14 @@ fn (t &Transformer) node_type_uncached(id flat.NodeId) u32 {
 		if name_id != 0 && name_id != flat.source_type_void && (name_id != flat.source_type_int
 			|| node.kind in [.ident, .int_literal, .infix, .prefix, .postfix, .paren, .selector,
 				.index, .call]) {
+			// The checker spells program types without `main.`. In a specialization
+			// declared by another module, resolving that spelling there would bind a
+			// homonym of the declaration module (`[]DispatchItem` as
+			// `[]getters.DispatchItem`), so lock the caller's types first.
+			if t.active_specialization_main_types.len > 0
+				&& t.cur_module !in ['', 'main', 'builtin'] {
+				name_id = t.lock_colliding_main_generic_type_text(name_id, t.cur_module)
+			}
 			return t.normalize_type_alias(name_id)
 		}
 	}

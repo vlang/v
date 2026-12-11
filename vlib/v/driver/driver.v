@@ -293,6 +293,12 @@ mut:
 	early_object_base string
 	early_program     string
 	early_scopes      V3InterfaceScopes
+	// auto_str_types maps the type of each auto-str helper that a cached module
+	// object of this build calls to a file of its module, see cache_module_auto_str_types.
+	auto_str_types map[string]string
+	// auto_str_helper_types maps the C name of each auto-str helper of the program
+	// to the spelling of its type, see auto_str_helper_types.
+	auto_str_helper_types map[string]string
 
 	source_selections []V3SourceSelection
 }
@@ -3762,7 +3768,7 @@ fn input_owns_builtin_bundle_module(input_file string, vroot string) bool {
 const compiler_pool_modules = ['v.astjson', 'v.astquery', 'v.diagserver', 'v.driver', 'v.errors',
 	'v.eval', 'v.fastcdriver', 'v.flat', 'v.fuzz', 'v.gen.amd64', 'v.gen.arm64', 'v.gen.c',
 	'v.gen.fastc', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.meta', 'v.mir', 'v.modulecache',
-	'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types', 'v.util', 'v.workers']
+	'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types', 'v.util', 'v.verify', 'v.workers']
 
 // inputs_use_compiler_pool reports whether one of the files `inputs` of the V source tree is a
 // part of one of the compiler_pool_modules, or imports one. Without this the build finds only
@@ -4086,10 +4092,11 @@ fn v3_include_directive_argument(line string) ?string {
 
 // Only generated C is inspected here. Includes stay with the C compiler; a
 // quoted native header may own state and therefore keeps the build in one unit.
-fn v3_parallel_c_declaration_header(prefix string, vroot string) (string, bool) {
+// An empty reason means that the declaration header can be shared across units.
+fn v3_parallel_c_declaration_header(prefix string, vroot string) (string, string) {
 	mut native_directives := strings.new_builder(1024)
 	mut in_native_directives := false
-	mut safe := true
+	mut reason := ''
 	for line in prefix.split_into_lines() {
 		trimmed := line.trim_space()
 		if trimmed == '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */' {
@@ -4108,19 +4115,22 @@ fn v3_parallel_c_declaration_header(prefix string, vroot string) (string, bool) 
 			poll_interface := '"' + c_include_path(os.join_path(vroot, 'vlib', 'os', 'fd_poll.h')) + '"'
 			// A Windows path can name them with `\` as well (`D:\v\vlib\os/fd_poll.h`).
 			normalized := argument.replace('\\', '/')
-			if !argument.starts_with('<') && normalized != guard && normalized != poll_interface {
-				safe = false
+			if reason.len == 0 && !argument.starts_with('<') && normalized != guard
+				&& normalized != poll_interface {
+				reason = 'native include ${argument} may contain shared state'
 			}
 		}
 		native_directives.writeln(line)
 	}
-	native_source := native_directives.str()
-	variables, complete := modulecache.c_source_static_variable_identifiers(native_source)
-	if !complete || modulecache.c_source_replicated_function_has_static_storage(native_source)
-		|| variables.keys().any(!it.starts_with('_v3_lit_') && !it.starts_with('_str_')) {
-		safe = false
+	if reason.len == 0 {
+		native_source := native_directives.str()
+		variables, complete := modulecache.c_source_static_variable_identifiers(native_source)
+		if !complete || modulecache.c_source_replicated_function_has_static_storage(native_source)
+			|| variables.keys().any(!it.starts_with('_v3_lit_') && !it.starts_with('_str_')) {
+			reason = 'native C declarations may contain shared state'
+		}
 	}
-	return modulecache.declaration_header(prefix), safe
+	return modulecache.declaration_header(prefix), reason
 }
 
 fn merge_v3_parallel_c_units(parts []string, max_units int) []string {
@@ -4334,7 +4344,7 @@ fn compile_v3_macos_linux_cross(c_compiler string, c_flag_plan &V3CCompilerFlagP
 	return cmdexec.run_in(linker, linker_args, build_dir)
 }
 
-fn compile_v3_parallel_c(source_path string, c_compiler string, c_flag_plan &V3CCompilerFlagPlan, large_c_flag_plan &V3CCompilerFlagPlan, native_support_inputs []string, cached_objects []string, cached_dev_dylib string, objective_c bool, build_dir string, output_name string, show_command bool, job_count int, unit_count int, is_shared bool, cache_objects bool, target pref.Target, vroot string, mut cache_stats CObjectCacheStats) os.Result {
+fn compile_v3_parallel_c(source_path string, c_compiler string, c_flag_plan &V3CCompilerFlagPlan, large_c_flag_plan &V3CCompilerFlagPlan, native_support_inputs []string, cached_objects []string, cached_dev_dylib string, objective_c bool, build_dir string, output_name string, show_command bool, silent bool, job_count int, unit_count int, is_shared bool, cache_objects bool, target pref.Target, vroot string, mut cache_stats CObjectCacheStats) os.Result {
 	source := os.read_file(source_path) or {
 		return os.Result{
 			exit_code: 1
@@ -4349,8 +4359,11 @@ fn compile_v3_parallel_c(source_path string, c_compiler string, c_flag_plan &V3C
 	}
 	header_name := 'v3_parallel_cc_${tempname.unique_token()}.h'
 	header_path := os.join_path_single(build_dir, header_name)
-	header, header_is_safe := v3_parallel_c_declaration_header(prefix, vroot)
-	if !header_is_safe {
+	header, reason := v3_parallel_c_declaration_header(prefix, vroot)
+	if reason.len > 0 {
+		if !silent {
+			eprintln('warning: -parallel-cc is falling back to a single C compilation unit: ${reason}')
+		}
 		return os.Result{
 			exit_code: v3_parallel_cc_monolithic_exit_code
 			output:    v3_parallel_cc_monolithic_message
@@ -8870,6 +8883,7 @@ fn clone_flat_ast_after_transform_from_scope(ast &flat.FlatAst, scope voidptr) &
 		resolved_source_paths:         ast.resolved_source_paths.clone()
 		cached_header_sources:         clone_string_string_map(ast.cached_header_sources)
 		cached_header_module_sources:  ast.cached_header_module_sources.clone()
+		cached_auto_str_types:         clone_string_string_map(ast.cached_auto_str_types)
 		source_paths_frozen:           ast.source_paths_frozen
 		template_call_sites:           ast.template_call_sites.clone()
 		template_actions:              clone_int_string_map(ast.template_actions)
@@ -11821,7 +11835,6 @@ pub fn run(args []string) {
 	mut parallel_transform := true
 	mut building_v := false
 	mut ownership_mode := false
-	mut meta_mode := false
 	mut meta_limit := u64(1_000_000)
 	mut verbose := false
 	mut show_timings := false
@@ -12103,12 +12116,6 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] in ['-strict', '-cstrict'] {
 			is_strict = true
-			i++
-		} else if args[i] in ['-meta', '--meta'] {
-			meta_mode = true
-			// Evaluation needs function bodies from every imported module. Cached declaration
-			// headers and runtime objects do not contain those bodies.
-			no_cache = true
 			i++
 		} else if args[i] == '-meta-limit' {
 			value := args[i + 1]
@@ -12551,10 +12558,6 @@ pub fn run(args []string) {
 			}
 			i++
 		}
-	}
-	if meta_mode && check_overflow {
-		eprintln('`-meta` does not support `-check-overflow`')
-		exit(1)
 	}
 	if backend == 'native' {
 		// Resolve after parsing so the last -arch applies in either flag order.
@@ -13280,14 +13283,8 @@ pub fn run(args []string) {
 	if tcc_dylib { retry_compilation = !tcc_dylib_no_retry }
 	mut prefs := pref.new_preferences()
 	is_vsh_input := input_file.ends_with('.vsh') || raw_vsh_tmp_prefix != ''
-	prefs.is_meta = meta_mode
 	prefs.meta_limit = meta_limit
-	if meta_mode {
-		$if !vmeta ? {
-			eprintln('`-meta` requires the optional vmeta compiler; use the primary `v` launcher')
-			exit(1)
-		}
-	}
+	prefs.check_overflow = check_overflow
 	if raw_vsh_tmp_prefix != '' {
 		prefs.raw_vsh_file = os.real_path(input_file)
 	}
@@ -14234,6 +14231,9 @@ pub fn run(args []string) {
 				} else {
 					files << builtin_header.header
 				}
+				if files.len > 0 {
+					cache_module_auto_str_types(mut cache_state, builtin_header, files[0])
+				}
 				loaded_cached_bundle = true
 			}
 		}
@@ -14509,6 +14509,17 @@ pub fn run(args []string) {
 	resolve_imports_parse_started_us := parse_timing.header_us + parse_timing.source_us
 	resolve_imports(mut a, mut p, prefs, user_files, !current_no_parallel, skip_closure_runtime,
 		check_overflow || check_casts, mut cache_state, mut parse_timing, mut implicit_imports, mut prepared_imports)
+	meta_mode := meta_has_possible_requests(a)
+	if meta_mode {
+		if served.from_server || prepared_imports.ready {
+			rerun_as_one_shot_check('compile-time execution needs a fresh check', served.question)
+		}
+		if cache_state.manager.enabled {
+			// Evaluation needs imported function bodies, which cached declarations omit.
+			trace_v3_cache_fallback('compile-time execution needs the original function bodies')
+			restart_v3_without_cache('')
+		}
+	}
 	if cache_state.manager.enabled {
 		// The AST knows the real paths of the files it listed.
 		for file in p.parsed_v_file_paths {
@@ -15367,6 +15378,7 @@ pub fn run(args []string) {
 		}
 	}
 	configure_type_checker(mut pre_tc, prefs, checker_config)
+	pre_tc.meta_enabled = meta_mode
 	pre_tc.logical_file_order = logical_file_order
 	mut used_fns := map[string]bool{}
 	mut program_used_fns := map[string]bool{}
@@ -15874,6 +15886,10 @@ pub fn run(args []string) {
 			return
 		}
 		if cache_state.manager.enabled {
+			// The transform requests the auto-str helpers that the cached objects call.
+			for name, file in cache_state.auto_str_types {
+				a.cached_auto_str_types[name] = file
+			}
 			const_init_order := cgen.module_const_init_order(a, pre_tc)
 			if !prepare_v3_cache_external_inputs(mut cache_state, &native_inputs,
 				&native_closure) {
@@ -17585,6 +17601,11 @@ pub fn run(args []string) {
 		// The completed translation unit is already on disk before the stage arena
 		// is released, allowing large tests to start Clang without retaining Cgen's
 		// multi-gigabyte scratch state.
+		if !cgen_cache_hit && cache_state.manager.enabled && cache_state.parsed_from_source.len > 0 {
+			// The headers of the modules that this build parses record the auto-str
+			// helpers that their objects call, by type.
+			cache_state.auto_str_helper_types = auto_str_helper_types(a)
+		}
 		if !cgen_cache_hit && scope_prealloc_cgen {
 			cgen_parse_cache_enabled := pre_tc.type_cache_parse_enabled()
 			cgen_scope := prealloc_scope_begin_for_v3()
@@ -19107,7 +19128,7 @@ pub fn run(args []string) {
 					is_shared)
 			} else if use_parallel_c_compilation && cached_program_main_object.len == 0
 				&& fallback_source == 'src.c' {
-				result = compile_v3_parallel_c(cc_src, c_compiler, &c_flag_plan, &large_c_flag_plan, native_support_inputs, cached_objects, cached_dev_dylib, needs_objective_c, cc_dir, cc_output_name, verbose || show_cc, parallel_c_job_count, parallel_c_unit_count, is_shared, building_v && is_bsd_host && is_prod && !no_cache && !is_shared, prefs.target, prefs.vroot, mut c_object_cache_stats)
+				result = compile_v3_parallel_c(cc_src, c_compiler, &c_flag_plan, &large_c_flag_plan, native_support_inputs, cached_objects, cached_dev_dylib, needs_objective_c, cc_dir, cc_output_name, verbose || show_cc, silent, parallel_c_job_count, parallel_c_unit_count, is_shared, building_v && is_bsd_host && is_prod && !no_cache && !is_shared, prefs.target, prefs.vroot, mut c_object_cache_stats)
 			} else {
 				mut cc_args := c_flag_plan.compiler_args(cc_output_name, compiler_inputs, [])
 				if effective_tcc {
@@ -19205,6 +19226,8 @@ pub fn run(args []string) {
 						regeneration_args << arg
 					}
 				}
+				flush_stdout()
+				flush_stderr()
 				$if windows {
 					exit_with_child_build(os.executable(), regeneration_args)
 				}
@@ -20413,7 +20436,9 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 				continue
 			}
 			if source_files := state.module_sources[module_name] {
-				state.manager.write_header(module_name, source_files, header)!
+				state.manager.write_header_with_auto_str_types(module_name, source_files,
+					header, cache_object_auto_str_types(split.modules[module_name] or { '' },
+						state.auto_str_helper_types))!
 			}
 		}
 		if bundle_reused {
@@ -20502,7 +20527,8 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 			prealloc_scope_free_for_v3(module_compile_scope)
 		}
 		if header := state.headers[module_name] {
-			state.manager.write_header(module_name, source_files, header)!
+			state.manager.write_header_with_auto_str_types(module_name, source_files, header,
+				cache_object_auto_str_types(body, state.auto_str_helper_types))!
 		}
 		if module_reused {
 			state.manager.write_reused_stamp(module_name, source_files, dependencies,
@@ -20551,6 +20577,7 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 // It returns the declaration header of `prefix` when it had to make it.
 fn cache_record_closure_dependencies(bodies map[string]string, prefix string, scope voidptr, mut state V3ModuleCacheState) ?string {
 	closure_module := cache_state_module_name(state, 'builtin.closure') or { return none }
+	closure_prefix := naming.c_name(closure_module) + '__'
 	mut declarations := ''
 	mut has_declarations := false
 	mut wrappers_mention_closure := false
@@ -20561,8 +20588,8 @@ fn cache_record_closure_dependencies(bodies map[string]string, prefix string, sc
 		}
 		// A reference to the closure module spells its prefix, and most code has none.
 		mut needs_closure := false
-		if body.contains('closure__') {
-			if _ := c_source_referenced_identifier_with_prefix(body, map[string]bool{}, 'closure__') {
+		if body.contains(closure_prefix) {
+			if _ := c_source_referenced_identifier_with_prefix(body, map[string]bool{}, closure_prefix) {
 				needs_closure = true
 			}
 		}
@@ -20571,7 +20598,7 @@ fn cache_record_closure_dependencies(bodies map[string]string, prefix string, sc
 				declarations = modulecache.declaration_header(prefix)
 				has_declarations = true
 				// The wrappers that a body keeps are some of these.
-				wrappers_mention_closure = v3_program_wrapper_items(declarations.split_into_lines()).any(it.text.contains('closure__'))
+				wrappers_mention_closure = v3_program_wrapper_items(declarations.split_into_lines()).any(it.text.contains(closure_prefix))
 			}
 			if wrappers_mention_closure {
 				retained := prune_foreign_program_wrappers(declarations, body)
@@ -20579,7 +20606,7 @@ fn cache_record_closure_dependencies(bodies map[string]string, prefix string, sc
 					if item.declares {
 						continue
 					}
-					if _ := c_source_referenced_identifier_with_prefix(item.text, map[string]bool{}, 'closure__') {
+					if _ := c_source_referenced_identifier_with_prefix(item.text, map[string]bool{}, closure_prefix) {
 						needs_closure = true
 						break
 					}
@@ -21153,6 +21180,72 @@ fn cache_module_calls_recover(mut state V3ModuleCacheState, calls_recover bool) 
 	if calls_recover {
 		state.calls_recover = true
 	}
+}
+
+// cache_module_auto_str_types records the auto-str helpers that the cached object of
+// the module of `entry` calls. The program unit defines them, see
+// modulecache.header_auto_str_types; `file` is the file that the module is parsed from.
+fn cache_module_auto_str_types(mut state V3ModuleCacheState, entry modulecache.Entry, file string) {
+	for name in modulecache.header_auto_str_types(entry) {
+		if name !in state.auto_str_types {
+			state.auto_str_types[name] = file
+		}
+	}
+}
+
+// cache_object_auto_str_types returns the types of the auto-str helpers that the
+// C of a module object calls, by `helper_types` (see auto_str_helper_types). They
+// are recorded with the header of the module, see cache_module_auto_str_types.
+fn cache_object_auto_str_types(body string, helper_types map[string]string) []string {
+	if helper_types.len == 0 || !body.contains('__v3_autostr_') {
+		return []string{}
+	}
+	mut seen := map[string]bool{}
+	mut names := []string{}
+	mut pos := 0
+	for {
+		at := body.index_after_('__v3_autostr_', pos)
+		if at < 0 {
+			break
+		}
+		mut end := at + '__v3_autostr_'.len
+		for end < body.len && (body[end].is_letter() || body[end].is_digit() || body[end] == `_`) {
+			end++
+		}
+		pos = end
+		if at > 0 && (body[at - 1].is_letter() || body[at - 1].is_digit() || body[at - 1] == `_`) {
+			continue
+		}
+		helper := body[at..end]
+		if seen[helper] {
+			continue
+		}
+		seen[helper] = true
+		if name := helper_types[helper] {
+			names << name
+		}
+	}
+	names.sort()
+	return names
+}
+
+// auto_str_helper_types maps the C name of each auto-str helper that the transform
+// synthesized to the spelling of its type: the type of the parameter of the helper.
+// Cgen can release the text of the synthesized nodes, so it is called before cgen.
+fn auto_str_helper_types(a &flat.FlatAst) map[string]string {
+	mut helper_types := map[string]string{}
+	for idx in 0 .. a.nodes.len {
+		node := unsafe { &a.nodes[idx] }
+		if node.kind != .fn_decl || node.children_count == 0
+			|| !node.value.starts_with('__v3_autostr_') || node.value in helper_types {
+			continue
+		}
+		param := a.child_node(node, 0)
+		if param.kind == .param && param.typ != 0 {
+			helper_types[node.value.clone()] = flat.source_type_name(param.typ).clone()
+		}
+	}
+	return helper_types
 }
 
 fn cache_state_module_name(state &V3ModuleCacheState, name string) ?string {
@@ -25425,7 +25518,7 @@ fn closure_import_node() flat.Node {
 		value: 'builtin.closure'
 		// This node is appended in the last user file's scope. A compiler-private
 		// alias prevents it from overwriting a user import named `closure`; generated
-		// runtime calls already use the resolved `closure.*` declaration keys.
+		// runtime calls use the resolved declaration identity.
 		typ:   flat.source_type_id(closure_runtime_import_alias)
 	}
 }
@@ -25522,6 +25615,7 @@ fn implicit_import_file_flags(a &flat.FlatAst, first int, end int) u8 {
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))
 				|| (node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.channel_type))
+				|| (node.kind == .ident && node.source_value != 0 && type_text_is_channel(node.source_value))
 				|| (node.kind == .infix && node.op == .arrow)
 				|| (node.kind == .prefix && node.op == .arrow)
 				|| (node.typ != 0 && type_text_is_channel(node.typ)) {
@@ -25617,6 +25711,7 @@ fn scan_implicit_imports(a &flat.FlatAst, end_node int, mut scan ImplicitImportS
 					&& type_text_has_shared_modifier(node.typ))
 				|| (node.kind == .decl_assign && decl_assign_value_is_shared(node.value))
 				|| (node.kind == .struct_init && flat.source_type_shape(node.source_value_id()).has(.channel_type))
+				|| (node.kind == .ident && node.source_value != 0 && type_text_is_channel(node.source_value))
 				|| (node.kind == .infix && node.op == .arrow)
 				|| (node.kind == .prefix && node.op == .arrow)
 				|| (node.typ != 0 && type_text_is_channel(node.typ)) {
@@ -29018,6 +29113,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 							} else {
 								cache_state.source_body_modules[cache_module] = true
 							}
+							if parse_files.len > 0 {
+								cache_module_auto_str_types(mut cache_state, header, parse_files[0])
+							}
 						} else {
 							// A bundle is rebuilt as a unit. If one interface is stale,
 							// restart with all bundle source bodies for the replacement object.
@@ -29051,6 +29149,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 							// sources still need their bodies parsed so diagnostics cannot
 							// depend on whether their module object is already warm.
 							cache_state.source_body_modules[cache_module] = true
+						}
+						if parse_files.len > 0 {
+							cache_module_auto_str_types(mut cache_state, cached, parse_files[0])
 						}
 						cache_state.objects[cache_module] = cached.object
 					} else {

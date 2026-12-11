@@ -1,0 +1,74 @@
+name: Net resolved address ownership
+
+on:
+  pull_request:
+    paths:
+      - 'vlib/net/address.c.v'
+      - 'vlib/net/util.v'
+      - 'vlib/net/resolve_allocations_test.c.v'
+      - 'vlib/net/testdata/resolve_heap_tracking.h'
+      - '.github/workflows/net_resolve_ownership_ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: net-resolve-ownership-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (GCC and Clang)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VJOBS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build V
+        id: build
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+          bootstrap-fallback: 'true'
+      - name: Rebuild compiler
+        run: ./v self
+      - name: Verify allocation lifetimes
+        run: |
+          for compiler in gcc clang; do
+            ./v -cc "$compiler" -autofree -gc none -d track_heap -nocache -silent vlib/net/resolve_allocations_test.c.v
+          done
+      - name: Run address and TCP regressions
+        run: |
+          for compiler in gcc clang; do
+            ./v -cc "$compiler" -silent vlib/net/address_test.c.v
+            ./v -cc "$compiler" -silent vlib/net/net_resolve_test.v
+            ./v -cc "$compiler" -silent vlib/net/tcp_test.v
+            ./v -cc "$compiler" -silent vlib/net/tcp_simple_client_server_test.v
+          done
+      - name: Inspect generated ownership cleanup after failure
+        if: failure() && steps.build.outcome == 'success'
+        run: |
+          ./v -cc gcc -autofree -gc none -d track_heap -nocache -o "$RUNNER_TEMP/net_resolve.c" vlib/net/resolve_allocations_test.c.v
+          python3 - "$RUNNER_TEMP/net_resolve.c" <<'PY'
+          import re
+          import sys
+          lines = open(sys.argv[1]).read().splitlines()
+          names = ('net__resolve_ipaddrs', 'net__split_address', 'net__resolve_addrs', 'net__resolve_addrs_fuzzy', 'net__dial_tcp', 'net__TcpListener__accept', 'net__TcpListener__accept_only', 'net__tcp_socket_from_handle', 'resolve_numeric_addresses', 'dial_resolved_address')
+          active = False
+          for line in lines:
+              if line and not line[0].isspace() and not line.endswith(';') and any(re.search(r'\b(?:main__)?' + re.escape(name) + r'\(', line) for name in names):
+                  active = True
+              if active:
+                  print(line)
+                  if line == '}':
+                      active = False
+          PY
+      - name: Verify formatting
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          ./v fmt -w vlib/net/address.c.v vlib/net/util.v vlib/net/resolve_allocations_test.c.v
+          git diff --exit-code

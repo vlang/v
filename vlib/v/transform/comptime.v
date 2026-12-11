@@ -1288,7 +1288,9 @@ fn (t &Transformer) comptime_reflection_source(source string, loop_id flat.NodeI
 }
 
 fn (t &Transformer) comptime_reflection_local_rhs(loop_id flat.NodeId, name string) ?flat.NodeId {
-	if int(loop_id) < 0 || int(loop_id) >= t.a.nodes.len {
+	// A local declared with `:=` has a bare name. Qualified type names, which
+	// reflected generic code mostly reads, cannot name one: skip the AST scans.
+	if int(loop_id) < 0 || int(loop_id) >= t.a.nodes.len || name.contains('.') {
 		return none
 	}
 	for idx in 0 .. t.a.nodes.len {

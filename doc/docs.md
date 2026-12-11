@@ -651,6 +651,16 @@ fn greet(
 Just like in Go and C, functions cannot be overloaded.
 This simplifies the code and improves maintainability and readability.
 
+### Function contracts
+
+Experimental `requires` and `ensures` clauses specify a function's preconditions and
+postconditions. Conditions use ordinary V scalar expressions; `result` refers to the returned
+value in a postcondition. Standard C-backend builds check contracts at runtime, and `-prod`
+erases their checks after type checking. `v verify` can prove contracts, assertions, and
+arithmetic safety for its supported subset. See
+[contracts and formal verification](formal_verification.md) for syntax, examples, supported
+types, and the distinction between runtime checks and proofs.
+
 ### Hoisting
 
 Functions can be used before their declaration:
@@ -1195,6 +1205,8 @@ for more information.
 
 Scientific float interpolation (`e`, `E`, `g`, or `G`) uses at least two exponent digits,
 without additional leading zeroes, including when a precision is specified.
+It prints NaN as `nan`, or `-nan` when its sign bit is set, and infinities as `inf` and
+`-inf` (upper case for `E` and `G`), with every C library.
 
 ```v
 x := 123.4567
@@ -2691,6 +2703,27 @@ match os {
 A match statement is a shorter way to write a sequence of `if - else` statements.
 When a matching branch is found, the following statement block will be run.
 The else branch will be run when no other branches match.
+
+The subject of `match` is a full expression; parentheses may enclose only part of it.
+Separate `match` from a parenthesized subject with whitespace. An adjacent `match(...)`
+calls a function named `match`.
+
+```v
+fn match() int {
+	return 18
+}
+
+fn main() {
+	a := 1
+	b := 2
+	result := match (a << 4) | b {
+		18 { 'ok' }
+		else { 'else' }
+	}
+	assert result == 'ok'
+	assert match() == 18
+}
+```
 
 ```v
 number := 2
@@ -6682,6 +6715,25 @@ The `try_push/pop()` methods will return immediately with one of the results
 the reason why not.
 These methods also work in generic functions with a `chan T`. Their arguments must match the
 channel's element storage type, and `try_pop(mut value)` requires mutable destination storage.
+For a channel of pointers, the destination can be a mutable pointer variable. A successful
+`try_pop` replaces that pointer; it does not overwrite the object it previously pointed to.
+The destination stays unchanged when the result is `.not_ready` or `.closed`.
+
+```v
+struct Item {
+	x int
+}
+
+ch := chan &Item{cap: 1}
+sent := &Item{ x: 7 }
+ch <- sent
+// A nil pointer is valid destination storage: try_pop writes the pointer itself.
+mut received := &Item(unsafe { nil })
+assert ch.try_pop(mut received) == .success
+assert voidptr(received) == voidptr(sent)
+assert received.x == 7
+```
+
 Arguments keep their active smartcasts, including when their address escapes.
 A sum-type channel requires storage of the full sum type when popping. A shared destination
 is writable inside its `lock` block. Pointer values can be pushed into a `chan voidptr`.
@@ -8899,9 +8951,8 @@ fn function() {
 // Calls to this function in enum expressions can be evaluated at compile time,
 // when all call arguments are compile-time constants. Integer parameters, casts, and
 // return values use their declared integer widths. Unsigned u64 shifts and division retain
-// their high bits. With -meta, calls in const initializers also run at compile time,
-// including ordinary control flow and composite results. Without -meta, const
-// initializers remain runtime calls.
+// their high bits. Calls in const initializers also run at compile time,
+// including ordinary control flow and composite results.
 @[comptime]
 fn make_mask(value u32, shift u32) u32 {
 	return value << shift
@@ -9141,10 +9192,10 @@ println('This program, was compiled at ${time.unix(@BUILD_TIMESTAMP.i64()).forma
 
 `$` is used as a prefix for compile time (also referred to as 'comptime') operations.
 
-The experimental `-meta` flag also enables `$comptime(expression)`, which executes ordinary V
-functions during compilation and embeds their results. The interpreter lives in a separate `vmeta`
-binary, built on demand. See [Compile-time execution](meta.md) for examples, supported values,
-evaluation limits, and the distinction from the reflection operations below.
+`$comptime(expression)` executes ordinary V functions during compilation and embeds their results.
+It is available in the regular compiler without an additional flag. See
+[Compile-time execution](meta.md) for examples, supported values, evaluation limits, and the
+distinction from the reflection operations below.
 
 Having built-in JSON support is nice, but V also allows you to create efficient
 serializers for any data format. V has compile time `if` and `for` constructs:
@@ -9283,9 +9334,8 @@ Symbolic arithmetic preserves integer storage widths and V operator grouping, in
 right shifts and zero results for negative or out-of-range shift counts. Powers and `@[comptime]`
 function calls in enum initializers must be evaluable by V at compile time; they cannot depend on
 C constants. Known calls are evaluated even when used beside a C constant in symbolic arithmetic.
-These enum helpers support straight-line integer declarations, plain assignments, and one final
-single-value return. Bodies containing control flow, other statements, or unevaluable locals are
-rejected instead of partially evaluated. Imported helpers resolve their constants and types in their
+These helpers use [compile-time execution](meta.md#functions-marked-comptime), so their bodies can
+use ordinary control flow. Imported helpers resolve their constants and types in their
 declaration file and module; their arguments are evaluated in the calling enum's context.
 Integer-to-enum cast warnings require every member's
 numeric value to be known to V; they are omitted for enums containing C-derived members.
@@ -11582,6 +11632,10 @@ Module-cache builds keep that runtime in the program prefix; cached objects use 
 Exports in builds without a V `main` also share one guarded runtime initializer across
 cached modules, including the backtrace stubs used on musl systems.
 Native headers that cannot safely share state across units use a single compilation unit.
+When `-parallel-cc` falls back for an opaque native include such as `#include "x.h"`,
+V prints a warning naming the include, even without `-showcc`. A `#flag -I` search path
+does not establish whether the header contains shared state. Use `-silent` to suppress
+the fallback warning.
 The Windows stack overflow reporter supports parallel C compilation.
 
 To select C23 with a compiler that supports it, use
@@ -11871,6 +11925,10 @@ is `DLL_PROCESS_DETACH`.
 Files marked `@[translated]` retain C storage rules: global declarations and writes through
 pointers do not require additional flags or `unsafe` blocks. These rules apply only to those files.
 Pointer-returning calls can also receive field assignments.
+Bodyless function declarations in translated files name C functions, including libc functions
+such as `ceil` and `memcpy`. Calls and function values preserve those C names. Functions with
+V bodies still receive collision-avoiding names when needed. A bodyless declaration of a function
+that the same module defines with a V body is a forward declaration of that V function.
 Pointers to `char`, `i8`, and `u8` of the same pointer depth are interchangeable in translated
 assignments, returns, function arguments, and other typed values. Ordinary V files retain their
 pointer type checks; calls to C functions also accept these character pointers.

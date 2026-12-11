@@ -38,3 +38,41 @@ pub fn (a &FlatAst) discard_replaced_storage(old_nodes voidptr, old_nodes_cap in
 		}
 	}
 }
+
+// The parent index of a tree (FlatAst.parents, its snapshots and the pages and
+// page table of a fork) bypasses V's allocator: the scoped arena of a worker
+// would release it when the tree outlives the worker. With the Boehm GC it is
+// collectable memory, so a tree that is dropped without free_parents releases
+// its index like its nodes; C memory would stay allocated. Otherwise it comes
+// from the C allocator, and free_parents releases it.
+
+// parent_storage_alloc allocates `size` bytes of parent entries, which hold no
+// pointers.
+fn parent_storage_alloc(size uint) voidptr {
+	$if gcboehm ? {
+		return C.GC_MALLOC_ATOMIC(size)
+	} $else {
+		return unsafe { C.malloc(size) }
+	}
+}
+
+// parent_page_table_alloc allocates a zeroed table of `count` page pointers.
+fn parent_page_table_alloc(count int) &voidptr {
+	$if gcboehm ? {
+		// The collector finds the pages through the table, so it is scanned.
+		return unsafe { &voidptr(C.GC_MALLOC(uint(count) * sizeof(voidptr))) }
+	} $else {
+		return unsafe { &voidptr(C.calloc(uint(count), sizeof(voidptr))) }
+	}
+}
+
+// parent_storage_free releases memory of parent_storage_alloc or
+// parent_page_table_alloc.
+@[unsafe]
+fn parent_storage_free(ptr voidptr) {
+	$if gcboehm ? {
+		C.GC_FREE(ptr)
+	} $else {
+		unsafe { C.free(ptr) }
+	}
+}

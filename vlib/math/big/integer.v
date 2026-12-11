@@ -44,11 +44,15 @@ fn (mut x Integer) free() {
 }
 
 fn (x Integer) clone() Integer {
-	return Integer{
-		digits:   x.digits.clone()
-		signum:   x.signum
-		is_const: false
+	mut result := Integer{
+		digits: []u64{len: x.digits.len}
+		signum: x.signum
 	}
+	// Copy into the result's private buffer without promoting the borrowed receiver.
+	for i, digit in x.digits {
+		unsafe { result.digits[i] = digit }
+	}
+	return result
 }
 
 // integer_from_int creates a new `big.Integer` from the given int value.
@@ -322,7 +326,7 @@ pub fn (augend Integer) + (addend Integer) Integer {
 	}
 	// Unequal signs
 	if augend.abs_cmp(addend) < 0 {
-		return augend.subtract(addend).neg()
+		return addend.subtract(augend)
 	} else {
 		return augend.subtract(addend)
 	}
@@ -346,14 +350,13 @@ pub fn (minuend Integer) - (subtrahend Integer) Integer {
 }
 
 fn (integer Integer) add(addend Integer) Integer {
-	a := integer.digits
-	b := addend.digits
-	mut storage := []u64{len: imax(a.len, b.len) + 1}
-	add_digit_array(a, b, mut storage)
-	return Integer{
+	mut result := Integer{
 		signum: integer.signum
-		digits: storage
+		digits: []u64{len: imax(integer.digits.len, addend.digits.len) + 1}
 	}
+	// Initialize the new result's private buffer before returning its immutable value.
+	unsafe { add_digit_array(integer.digits, addend.digits, mut result.digits) }
+	return result
 }
 
 fn (integer Integer) subtract(subtrahend Integer) Integer {
@@ -361,13 +364,19 @@ fn (integer Integer) subtract(subtrahend Integer) Integer {
 	if cmp == 0 {
 		return zero_int
 	}
-	a, b := if cmp > 0 { integer, subtrahend } else { subtrahend, integer }
-	mut storage := []u64{len: a.digits.len}
-	subtract_digit_array(a.digits, b.digits, mut storage)
-	return Integer{
-		signum: cmp * a.signum
-		digits: storage
+	mut result := Integer{
+		signum: if cmp > 0 { integer.signum } else { -subtrahend.signum }
+		digits: []u64{len: imax(integer.digits.len, subtrahend.digits.len)}
 	}
+	// Only the newly allocated result buffer is mutated here.
+	unsafe {
+		if cmp > 0 {
+			subtract_digit_array(integer.digits, subtrahend.digits, mut result.digits)
+		} else {
+			subtract_digit_array(subtrahend.digits, integer.digits, mut result.digits)
+		}
+	}
+	return result
 }
 
 // * returns the product of the integers `multiplicand` and `multiplier`.
@@ -383,12 +392,13 @@ pub fn (multiplicand Integer) * (multiplier Integer) Integer {
 		return multiplicand.clone()
 	}
 	// The final sign is the product of the signs
-	mut storage := []u64{len: multiplicand.digits.len + multiplier.digits.len}
-	multiply_digit_array(multiplicand.digits, multiplier.digits, mut storage)
-	return Integer{
+	mut result := Integer{
 		signum: multiplicand.signum * multiplier.signum
-		digits: storage
+		digits: []u64{len: multiplicand.digits.len + multiplier.digits.len}
 	}
+	// Only the newly allocated result buffer is mutated here.
+	unsafe { multiply_digit_array(multiplicand.digits, multiplier.digits, mut result.digits) }
+	return result
 }
 
 // div_mod_internal is an entirely unchecked (in terms of division by zero) method for division.
@@ -552,6 +562,7 @@ fn (a Integer) mask_bits(n u32) Integer {
 }
 
 // pow returns the integer `base` raised to the power of the u32 `exponent`.
+@[manualfree]
 pub fn (base Integer) pow(exponent u32) Integer {
 	if exponent == 0 {
 		return one_int
@@ -560,13 +571,24 @@ pub fn (base Integer) pow(exponent u32) Integer {
 		return base.clone()
 	}
 	mut n := exponent
-	mut x := base
+	mut x := base.clone()
 	mut y := one_int
+	// Each product owns its digits; release both the replaced and final temporaries.
+	defer {
+		unsafe {
+			x.free()
+			y.free()
+		}
+	}
 	for n > 1 {
 		if n & 1 == 1 {
-			y *= x
+			next_y := y * x
+			unsafe { y.free() }
+			y = next_y
 		}
-		x *= x
+		next_x := x * x
+		unsafe { x.free() }
+		x = next_x
 		n >>= 1
 	}
 	return x * y
@@ -925,6 +947,7 @@ fn general_str(quotient Integer, remainder Integer, radix int) string {
 }
 
 // str returns the decimal string representation of the integer `a`.
+// The returned decimal string owns independent storage; zero uses the static '0' literal.
 pub fn (integer Integer) str() string {
 	return integer.radix_str(u32(10))
 }

@@ -12,6 +12,27 @@ fn fastc_token_can_be_decl_name(tok token.Token) bool {
 	return tok == .name || (tok.is_keyword() && tok != .key_volatile)
 }
 
+// The independent fastc frontend must reject contracts until it implements their
+// runtime checks. A newline after the signature must not turn one into a stub.
+fn fastc_signature_has_contract(scan scanner.Scanner, current token.Token) bool {
+	if current == .name {
+		if scan.lit !in ['requires', 'ensures'] {
+			return false
+		}
+		mut lookahead := scan
+		return lookahead.scan() != .dot
+	}
+	if current != .semicolon {
+		return false
+	}
+	mut lookahead := scan
+	mut tok := lookahead.scan()
+	for tok == .semicolon {
+		tok = lookahead.scan()
+	}
+	return tok == .name && lookahead.lit in ['requires', 'ensures'] && lookahead.scan() != .dot
+}
+
 fn fastc_skip_attribute(mut scan scanner.Scanner) !token.Token {
 	mut tok := scan.scan()
 	mut depth := 1
@@ -616,6 +637,9 @@ fn collect_function_signatures_at(source string, source_offset int, path string,
 			}
 			tok = scan.scan()
 			mut return_type := flat.source_type_void
+			if fastc_signature_has_contract(scan, tok) {
+				return error('function contracts require the C backend; fastc cannot compile contracts in ${path}')
+			}
 			mut return_types := []u32{}
 			mut option_type := u32(0)
 			mut returned_function := FastcFunctionTypeInfo{}
@@ -657,6 +681,9 @@ fn collect_function_signatures_at(source string, source_offset int, path string,
 					return_type = return_type_source_id
 					tok = tok_scan_token_2_2
 				}
+			}
+			if fastc_signature_has_contract(scan, tok) {
+				return error('function contracts require the C backend; fastc cannot compile contracts in ${path}')
 			}
 			if tok != .lcbr && tok != .semicolon {
 				return error('fastc parser does not support function `${name}` body in ${path}')

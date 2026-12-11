@@ -2707,11 +2707,11 @@ fn (mut g FlatGen) interface_result_str_expr(base_type types.Type, expr string, 
 	return '((${expr}).ok ? ${ok} : ${failed})'
 }
 
-// interface_str_storage_c_type names the C type that an element, key or value is read back
-// as. A backed enum (and a fixed array of them) is stored in its backing type, which
-// `TypeChecker.c_type` does not know; reading it as an `int` reads past the element.
+// interface_str_storage_c_type names the emitted storage of an element, key or value.
+// The checker uses placeholder option/result payloads and spells backed enums as int;
+// reading those layouts instead of the concrete C types can misread or truncate values.
 fn (mut g FlatGen) interface_str_storage_c_type(typ types.Type) string {
-	return g.backed_enum_storage_c_type(typ) or { g.tc.c_type(typ) }
+	return g.value_c_type(typ)
 }
 
 fn (mut g FlatGen) interface_array_str_expr(arr types.Array, expr string, mut stack []InterfaceStringifyVisit) ?string {
@@ -2782,7 +2782,10 @@ fn (mut g FlatGen) interface_struct_str_expr(struct_name_id u32, expr string, mu
 	}))
 	mut body := '${ct} ${tmp} = ${expr}; string ${out} = ${g.interface_str_lit('${display_name}{\n')};'
 	for field in fields {
-		field_expr := '${tmp}.${c_field_name(field.name)}'
+		mut field_expr := '${tmp}.${c_field_name(field.name)}'
+		if g.tc.struct_field_is_shared(struct_name_id, field.name) {
+			field_expr += '->val'
+		}
 		field_clean_type := g.interface_unaliased_type(field.typ)
 		mut field_str := if field_clean_type.source_type_id() == struct_name_id {
 			g.interface_str_lit(empty_struct)
