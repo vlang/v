@@ -62,4 +62,9 @@ fn test_constant_time_less_or_eq() {
 	assert constant_time_less_or_eq(2, 1) == 0
 	assert constant_time_less_or_eq(3, 2) == 0
 	assert constant_time_less_or_eq(255, 3) == 0
+	// On 64-bit targets int is 64-bit, and a difference above 2^31 used to be
+	// mistaken for a negative one. The value stays in range on 32-bit targets.
+	large := int(1) << (8 * sizeof(int) - 2)
+	assert constant_time_less_or_eq(large, 0) == 0
+	assert constant_time_less_or_eq(large, large) == 1
 }

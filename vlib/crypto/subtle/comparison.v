@@ -49,7 +49,7 @@ pub fn constant_time_copy(v int, mut x []u8, y []u8) {
 // constant_time_less_or_eq returns 1 if x <= y, and 0 otherwise.
 // it is undefined when x or y are negative, or > (2^32 - 1)
 pub fn constant_time_less_or_eq(x int, y int) int {
-	x32 := int(x)
-	y32 := int(y)
-	return int(((x32 - y32 - 1) >> 31) & 1)
+	// The sign probe must use int's own width: int is 64-bit on 64-bit targets,
+	// so shifting by 31 read a value bit, not the sign.
+	return int(((i64(x) - i64(y) - 1) >> 63) & 1)
 }
