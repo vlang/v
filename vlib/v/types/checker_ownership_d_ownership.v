@@ -2453,11 +2453,13 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 		st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
 		return
 	}
-	// A field reached through a pointer or `mut` parameter belongs to its caller.
-	// Copy the wrapper's payload as for an ordinary borrowed field read, rather
-	// than moving it out and clearing the caller's option.
+	// An optional field reached through a pointer or `mut` parameter belongs to its
+	// caller. Copy the wrapper's payload as for an ordinary borrowed field read, rather
+	// than moving it out and clearing the caller's option. A map lookup guard through a
+	// borrowed alias (`if val := t[k]`) is not an option wrapper; it keeps the move check.
 	if source_name.len > 0 && tc.ownership_projection_reads_through_pointer(source_id)
-		&& tc.ownership_type_requires_destruction(typ) {
+		&& tc.ownership_type_requires_destruction(typ)
+		&& !tc.ownership_guard_source_is_map_lookup(source_id) {
 		action := tc.ownership_borrowed_projection_action(source_id, pos)
 		if action == .clone_value {
 			tc.ownership_mark_owned(name, typ, pos)
@@ -2500,6 +2502,20 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	}
 	st.owned_vars.delete(name)
 	st.owned_var_types.delete(name)
+}
+
+// ownership_guard_source_is_map_lookup reports whether the guard source `id` is a map
+// lookup (`t[k]`), which yields the stored value itself rather than an option wrapper.
+fn (tc &TypeChecker) ownership_guard_source_is_map_lookup(id flat.NodeId) bool {
+	source_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(source_id) {
+		return false
+	}
+	node := tc.a.nodes[int(source_id)]
+	if node.kind != .index || node.children_count == 0 {
+		return false
+	}
+	return unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0)))) is Map
 }
 
 // if_guard_opens_scope reports whether the transformer lowers the guard `cond_id` into a
