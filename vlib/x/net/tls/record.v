@@ -31,11 +31,12 @@ fn content_type_from_u8(b u8) !ContentType {
 // TLS 1.3 always writes 0x0303 (TLS 1.2) in the record header.
 const legacy_record_version = u16(0x0303) // TLS 1.2
 
-// Wire-size limits for a single record (RFC 8446 §5.2): a plaintext record carries
-// at most 2^14 bytes; the decrypted content is bounded by 2^14 plus the one inner
-// content-type byte, and a ciphertext record is capped at 2^14 + 256 bytes.
+// Wire-size limits for a single record (RFC 8446 §5.2): plaintext content carries
+// at most 2^14 bytes; TLSInnerPlaintext also includes the one inner content-type
+// byte and is bounded at 2^14 + 1 bytes (§5.4); ciphertext is capped at 2^14 + 256.
 const record_header_len = 5
 const max_plaintext_record_len = 16384 // 2^14 bytes
+const max_inner_plaintext_len = max_plaintext_record_len + 1
 const max_record_overhead = 256 // maximum ciphertext expansion (RFC 8446 §5.2)
 const max_ciphertext_record_len = max_plaintext_record_len + max_record_overhead
 

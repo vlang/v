@@ -221,6 +221,42 @@ fn test_decrypt_record_rejects_empty_inner_plaintext() ! {
 	assert false
 }
 
+// test_decrypt_record_bounds_full_inner_plaintext checks the §5.4 size limit
+// before content-type and zero-padding removal.
+fn test_decrypt_record_bounds_full_inner_plaintext() ! {
+	key := [u8(0x31), 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e,
+		0x3f, 0x40]
+	iv := [u8(0xc0), 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xcb]
+
+	for inner_len in [max_inner_plaintext_len, max_inner_plaintext_len + 1] {
+		gcm_dec := aes.new_aes_gcm(key)!
+		mut dec_state := new_tls_protection(gcm_dec, iv)!
+		gcm_rogue := aes.new_aes_gcm(key)!
+		mut inner_plaintext := []u8{len: inner_len}
+		inner_plaintext[0] = 0x41
+		inner_plaintext[1] = u8(ContentType.application_data)
+		ciphertext_len := inner_plaintext.len + gcm_rogue.overhead()
+		aad := record_aad(.application_data, legacy_record_version, ciphertext_len)
+		ciphertext := gcm_rogue.encrypt(inner_plaintext, dec_state.compute_nonce(0), aad)!
+		rec := Record{
+			content_type:   .application_data
+			legacy_version: legacy_record_version
+			payload:        ciphertext
+		}
+
+		if inner_len == max_inner_plaintext_len {
+			decrypted := dec_state.decrypt_record(rec)!
+			assert decrypted.plaintext == [u8(0x41)]
+		} else {
+			dec_state.decrypt_record(rec) or {
+				assert err.msg().contains('record_overflow')
+				return
+			}
+			assert false, 'oversized TLSInnerPlaintext must be rejected'
+		}
+	}
+}
+
 // test_record_seq_limit_backstops_sender checks that the protection state refuses
 // records past the 2^24 per-key limit (RFC 8446 §5.5).
 fn test_record_seq_limit_backstops_sender() ! {

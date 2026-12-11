@@ -140,6 +140,10 @@ fn (mut s TLSProtection) decrypt_record(rec Record) !DecryptedRecord {
 		zero_bytes(mut inner_plaintext)
 	}
 
+	if inner_plaintext.len > max_inner_plaintext_len {
+		return error('record: decrypted inner plaintext length ${inner_plaintext.len} exceeds maximum allowed ${max_inner_plaintext_len} (record_overflow)')
+	}
+
 	// Increment only on success: a bad tag is fatal anyway (RFC 8446 §6).
 	s.seq_num++
 

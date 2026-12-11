@@ -1211,10 +1211,10 @@ fn is_transport_error(msg string) bool {
 }
 
 // decrypt_failure_alert maps a decrypt_record error to the fatal alert the record
-// layer must surface: rekey exhaustion is record_overflow, a failed tag is
-// bad_record_mac, anything else is unexpected_message (RFC 8446 §5.5/§6).
+// layer must surface: record-size overflow or rekey exhaustion is record_overflow,
+// a failed tag is bad_record_mac, anything else is unexpected_message (§5.5/§6).
 fn decrypt_failure_alert(msg string) handshake.AlertDescription {
-	if msg.contains('sequence limit') {
+	if msg.contains('sequence limit') || msg.contains('record_overflow') {
 		return .record_overflow
 	}
 	if msg.contains('AEAD decryption failed') {

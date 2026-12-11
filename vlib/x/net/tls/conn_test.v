@@ -544,6 +544,7 @@ fn test_read_surfaces_fatal_on_empty_buffer() ! {
 // other failure (e.g. an uninitialized protection state) defaults to unexpected_message.
 fn test_decrypt_failure_alert_mapping() {
 	assert decrypt_failure_alert('record: sequence limit reached; rekey required (§5.5)') == handshake.AlertDescription.record_overflow
+	assert decrypt_failure_alert('record: decrypted inner plaintext exceeds maximum (record_overflow)') == handshake.AlertDescription.record_overflow
 	assert decrypt_failure_alert('record: AEAD decryption failed: bad tag') == handshake.AlertDescription.bad_record_mac
 	assert decrypt_failure_alert('record: TLS 1.3 protection not initialized') == handshake.AlertDescription.unexpected_message
 }
