@@ -183,3 +183,23 @@ int check_${alias_index}(void) {
 	run := os.exec([executable])
 	assert run.exit_code == 0, 'metadata ABI case ${run.exit_code} failed (native then fallback for each alias)\n${run.output}'
 }
+
+fn test_native_dependency_path_walk_stops_at_the_drive_root() {
+	$if windows {
+		assert native_parent('C:\\folder\\file') == 'C:\\folder'
+		assert native_parent('C:\\folder') == 'C:\\'
+		assert native_parent('C:/folder') == 'C:\\'
+		assert native_parent('C:\\') == 'C:\\'
+	} $else {
+		assert native_parent('/folder/file') == '/folder'
+		assert native_parent('/folder') == '/'
+		assert native_parent('/') == '/'
+	}
+	mut checked := map[string]bool{}
+	if native_path_unchanged(os.real_path(@FILE), max_i64, 0, mut checked) {
+		assert checked.len > 2
+		for path, _ in checked {
+			assert os.is_abs_path(path), path
+		}
+	}
+}

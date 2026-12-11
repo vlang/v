@@ -141,7 +141,7 @@ fn test_v3_parallel_cc_compiles_and_runs_a_split_c_fixture() {
 		}
 		mut stats := CObjectCacheStats{}
 		build := compile_v3_parallel_c(source, 'cc', &plan, &plan, []string{}, []string{}, '',
-			false, build_dir, output, false, false, 2, 2, false, false, pref.host_target(), @VEXEROOT, mut
+			'', false, build_dir, output, false, false, 2, 2, false, false, pref.host_target(), @VEXEROOT, mut
 			stats)
 		assert build.exit_code == 0, build.output
 		assert os.is_file(os.join_path(build_dir, 'unit_0.c'))

@@ -85,6 +85,18 @@ fn (m FileMetadata) changed_since(cutoff i64) bool {
 	return i64(m.ctime_seconds) * 1_000_000_000 + i64(m.ctime_nanoseconds) + precision >= cutoff
 }
 
+// native_parent returns the directory containing path, or path itself for a root.
+fn native_parent(path string) string {
+	parent := os.dir(path)
+	$if windows {
+		// C: is a drive's working directory, whereas C:\\ is its root.
+		if parent.len == 2 && parent[1] == `:` {
+			return parent + os.path_separator
+		}
+	}
+	return parent
+}
+
 fn native_path_unchanged(path string, cutoff i64, depth int, mut checked map[string]bool) bool {
 	if path in checked {
 		return true
@@ -92,7 +104,7 @@ fn native_path_unchanged(path string, cutoff i64, depth int, mut checked map[str
 	if depth >= 40 {
 		return false
 	}
-	parent := os.dir(path)
+	parent := native_parent(path)
 	if parent != path && !native_path_unchanged(parent, cutoff, depth, mut checked) {
 		return false
 	}
