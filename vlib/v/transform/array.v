@@ -8237,8 +8237,28 @@ fn (mut t Transformer) substitute_array_sort_vars(id flat.NodeId, a_expr flat.No
 	return t.substitute_array_sort_vars_named(id, 'a', 'b', a_expr, b_expr)
 }
 
+// array_sort_call_binds_placeholders distinguishes the builtin comparator scope
+// from ordinary methods and function fields named sort or sorted.
+fn (t &Transformer) array_sort_call_binds_placeholders(id flat.NodeId, node flat.Node) bool {
+	if node.kind != .call || node.children_count != 2 {
+		return false
+	}
+	callee := t.a.child_node(&node, 0)
+	if callee.kind != .selector || callee.children_count == 0
+		|| callee.value !in ['sort', 'sorted'] {
+		return false
+	}
+	if !isnil(t.tc) {
+		if resolved := t.tc.resolved_call_name(id) {
+			return resolved in ['array.sort', 'array.sorted']
+		}
+	}
+	receiver_type := t.trim_all_pointer_type(t.normalized_node_type(t.a.child(callee, 0)))
+	return flat.source_type_shape(receiver_type).has(.array_type) || t.is_fixed_array_type(receiver_type)
+}
+
 fn (mut t Transformer) substitute_array_sort_vars_named(id flat.NodeId, a_name string, b_name string, a_expr flat.NodeId, b_expr flat.NodeId) flat.NodeId {
-	if int(id) < 0 {
+	if int(id) < 0 || (a_name.len == 0 && b_name.len == 0) {
 		return id
 	}
 	node := t.a.nodes[int(id)]
@@ -8254,9 +8274,53 @@ fn (mut t Transformer) substitute_array_sort_vars_named(id flat.NodeId, a_name s
 	if node.children_count == 0 {
 		return id
 	}
+	mut body_a_name := a_name
+	mut body_b_name := b_name
+	if node.kind == .lambda_expr {
+		// Parameters bind names only in this lambda's body. The other outer
+		// comparator name can still be captured by the lambda.
+		for i in 0 .. node.children_count - 1 {
+			param := t.a.child_node(&node, i)
+			if param.value == body_a_name {
+				body_a_name = ''
+			}
+			if param.value == body_b_name {
+				body_b_name = ''
+			}
+		}
+	} else if node.kind == .fn_literal {
+		if !t.fn_literal_captures_name(id, a_name) {
+			body_a_name = ''
+		}
+		if !t.fn_literal_captures_name(id, b_name) {
+			body_b_name = ''
+		}
+	}
+	if body_a_name.len == 0 && body_b_name.len == 0 {
+		return id
+	}
+	nested_sort := t.array_sort_call_binds_placeholders(id, node)
 	mut children := []flat.NodeId{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
-		children << t.substitute_array_sort_vars_named(t.a.child(&node, i), a_name, b_name, a_expr, b_expr)
+		child_id := t.a.child(&node, i)
+		if node.kind == .lambda_expr && i < node.children_count - 1 {
+			children << child_id
+			continue
+		}
+		mut child_a_name := body_a_name
+		mut child_b_name := body_b_name
+		if nested_sort && i > 0 && t.a.nodes[int(child_id)].kind != .lambda_expr {
+			// The receiver still uses the outer bindings; an implicit nested
+			// comparator introduces its own a and b. Lambdas bind their parameters.
+			if child_a_name in ['a', 'b'] {
+				child_a_name = ''
+			}
+			if child_b_name in ['a', 'b'] {
+				child_b_name = ''
+			}
+		}
+		children << t.substitute_array_sort_vars_named(child_id, child_a_name, child_b_name,
+			a_expr, b_expr)
 	}
 	// A placeholder can inherit pointer access from an unrelated variable with
 	// the same name. Infer access again from the replacement array element.
