@@ -1,0 +1,168 @@
+import os
+import v.cmdexec
+import v.pref
+
+struct WindowsCTargetCase {
+	name         string
+	triple       string = 'i686-w64-mingw32'
+	arch         string
+	args         []string
+	cflags       string
+	expect_probe bool
+}
+
+// The FLAGS.md target guidance is checked without requiring a Windows SDK.
+fn test_windows_c_compiler_target_inference_and_explicit_overrides() {
+	root := os.join_path(os.vtmp_dir(), 'skill mingw target ${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	marker := os.join_path(root, 'probe.txt')
+	response_file := os.join_path(root, 'target.rsp')
+	os.write_file(response_file, '-m64\n')!
+	host_arch := pref.host_arch()
+	cases := [
+		WindowsCTargetCase{
+			name:         'i686'
+			arch:         'x86'
+			expect_probe: true
+		},
+		WindowsCTargetCase{
+			name:         'x86_64'
+			triple:       'x86_64-w64-mingw32'
+			arch:         'amd64'
+			expect_probe: true
+		},
+		WindowsCTargetCase{
+			name:         'aarch64'
+			triple:       'aarch64-w64-windows-gnu'
+			arch:         'arm64'
+			expect_probe: true
+		},
+		WindowsCTargetCase{
+			name: 'explicit_arch'
+			arch: 'amd64'
+			args: ['-arch', 'amd64']
+		},
+		WindowsCTargetCase{
+			name: 'cflags'
+			arch: host_arch
+			args: ['-cflags', '-m64']
+		},
+		WindowsCTargetCase{
+			name:   'environment'
+			arch:   host_arch
+			cflags: '--target=x86_64-w64-mingw32'
+		},
+		WindowsCTargetCase{
+			name: 'response_file'
+			arch: host_arch
+			args: ['-cflags', '@${response_file}']
+		},
+		WindowsCTargetCase{
+			name:         'unknown_target'
+			triple:       'unknown-w64-mingw32'
+			arch:         host_arch
+			expect_probe: true
+		},
+		WindowsCTargetCase{
+			name: 'portable'
+			args: ['-cross']
+		},
+	]
+	for tc in cases {
+		os.rm(marker) or {}
+		compiler := write_windows_c_target_stub(root, marker, tc.triple)
+		source := os.join_path(root, '${tc.name}.v')
+		output := os.join_path(root, '${tc.name}.c')
+		os.write_file(source, windows_c_target_source(tc.arch))!
+		result := cmdexec.run_in_merged_with_env(@VEXE, ['-os', 'windows', '-cc', compiler,
+			'-gc', 'none', ...tc.args, '-o', output, source], '', {
+			'VFLAGS':  ''
+			'CFLAGS':  tc.cflags
+			'LDFLAGS': ''
+		})
+		assert result.exit_code == 0, '${tc.name}: ${result.output}'
+		assert os.exists(marker) == tc.expect_probe, tc.name
+		if tc.name == 'i686' {
+			code := os.read_file(output)!
+			start := code.index('__inline multi_return_u64_u64 bits__div_64(') or {
+				panic('missing generated div_64 function')
+			}
+			tail := code[start..]
+			end := tail.index('\n}\n') or { panic('missing end of div_64 function') }
+			function := tail[..end + 3]
+			assert function.contains('bits__div_64_default('), function
+			assert !function.contains('__asm__'), function
+		}
+	}
+}
+
+fn windows_c_target_source(arch string) string {
+	mut source := 'import math.bits\n\nfn main() {\n'
+	if arch != '' {
+		source += '\t\$if !${arch} { \$compile_error("wrong target architecture") }\n'
+	}
+	return source + '\tq, r := bits.div_64(1, 0, 2)\n\tprintln(q)\n\tprintln(r)\n}\n'
+}
+
+fn write_windows_c_target_stub(root string, marker string, triple string) string {
+	$if windows {
+		path := os.join_path(root, 'gcc.bat')
+		os.write_file(path, '@echo off\r\nif "%1"=="-dumpmachine" (\r\n echo probe>"${marker}"\r\n echo ${triple}\r\n exit /b 0\r\n)\r\nexit /b 1\r\n') or {
+			panic(err)
+		}
+		return path
+	} $else {
+		path := os.join_path(root, 'gcc')
+		os.write_file(path, '#!/bin/sh\nif [ "\$1" = "-dumpmachine" ]; then\n echo probe > ${os.quoted_path(marker)}\n echo ${triple}\n exit 0\nfi\nexit 1\n') or {
+			panic(err)
+		}
+		os.chmod(path, 0o700) or { panic(err) }
+		return path
+	}
+}
+
+fn test_windows_x86_default_build_with_mingw_when_available() {
+	mut compiler := ''
+	for name in ['i686-w64-mingw32-gcc', 'gcc'] {
+		path := os.find_abs_path_of_executable(name) or { continue }
+		probe := cmdexec.run_with_timeout(path, ['-dumpmachine'], 5000)
+		triple := probe.output.trim_space()
+		if probe.exit_code == 0 && triple.all_before('-') in ['i386', 'i486', 'i586', 'i686']
+			&& (triple.ends_with('-mingw32') || triple.ends_with('-windows-gnu')) {
+			compiler = path
+			break
+		}
+	}
+	if compiler == '' {
+		eprintln('Skipping Windows x86 executable check: i686 MinGW GCC is not installed')
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'skill mingw executable ${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'divide.v')
+	output := os.join_path(root, 'divide.exe')
+	os.write_file(source, windows_c_target_source('x86'))!
+	// Exercise the user's default build twice, including GC and cache selection.
+	for _ in 0 .. 2 {
+		result := cmdexec.run_in_merged_with_env(@VEXE, ['-os', 'windows', '-cc', compiler,
+			'-o', output, source], '', {
+			'VFLAGS':  ''
+			'CFLAGS':  ''
+			'LDFLAGS': ''
+			'V3CACHE': os.join_path(root, 'cache')
+		})
+		assert result.exit_code == 0, result.output
+		exe := os.read_bytes(output)!
+		assert exe.len > 0x40 && exe[0] == 0x4d && exe[1] == 0x5a
+		pe := int(u32(exe[0x3c]) | (u32(exe[0x3d]) << 8) | (u32(exe[0x3e]) << 16) | (u32(exe[0x3f]) << 24))
+		assert pe + 6 <= exe.len
+		assert exe[pe..pe + 4] == [u8(0x50), 0x45, 0, 0]
+		assert u16(exe[pe + 4]) | (u16(exe[pe + 5]) << 8) == 0x14c
+	}
+}
