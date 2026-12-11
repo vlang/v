@@ -1,0 +1,73 @@
+name: Autofree call reassignment validation
+
+on:
+  push:
+    branches: [fix/autofree-call-reassignment-33498-validation]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: autofree-call-reassignment-33498-validation
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      VJOBS: '2'
+      VTEST_HIDE_OK: '1'
+      VTEST_FAIL_FAST: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build compiler from this branch
+        uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          symlink: 'false'
+      - name: Include ownership checking in the compiler
+        run: |
+          ./v -d ownership -gc none -prealloc -cc clang -cflags -O1 -o v_ownership cmd/v
+          mv v_ownership v
+          ./v -version
+      - name: Verify changed-file formatting
+        run: ./v fmt -verify vlib/v/transform/transform.v vlib/v/compiler_tests/autofree_self_reassign_call_test.v
+      - name: Run autofree and ownership regressions
+        run: |
+          ./v -silent test \
+            vlib/v/compiler_tests/autofree_self_reassign_call_test.v \
+            vlib/v/compiler_tests/ownership_self_reassign_call_codegen_test.v \
+            vlib/v/compiler_tests/autofree_generic_temporary_arg_test.v \
+            vlib/v/compiler_tests/autofree_owned_aggregate_cleanup_test.v \
+            vlib/v/compiler_tests/autofree_struct_compound_assign_test.v \
+            vlib/v/compiler_tests/autofree_string_compound_assign_test.v
+      - name: Check allocations with AddressSanitizer and LeakSanitizer
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          text = Path('vlib/v/compiler_tests/autofree_self_reassign_call_test.v').read_text()
+          source = text.split('const autofree_self_reassign_call_source = r"', 1)[1].split('"\n\nfn test_', 1)[0]
+          Path(os.environ['RUNNER_TEMP'], 'autofree_call_reassignment.v').write_text(source)
+          PY
+          ./v -b c -nocache -autofree -gc none -cc clang -cflags -fsanitize=address -g \
+            -o "$RUNNER_TEMP/autofree_call_reassignment" "$RUNNER_TEMP/autofree_call_reassignment.v"
+          ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/autofree_call_reassignment"
+      - name: Run compiler diagnostics
+        run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: Run C generator tests
+        run: ./v -silent test vlib/v/gen/c/
+      - name: Run compiler tests
+        run: ./v -silent test vlib/v/
+      - name: Report hardware counter availability
+        if: always()
+        run: |
+          if command -v perf >/dev/null 2>&1; then
+            perf stat -e instructions:u,cycles:u true 2>&1 || true
+          else
+            echo "Retired-instruction counters are unavailable on this runner."
+          fi
