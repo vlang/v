@@ -152,6 +152,42 @@ fn main() {
 }
 ```
 
+## Autofree temporary struct fields
+
+With `-autofree`, a cloneable aggregate copied from a local into a temporary struct
+uses the same independent-copy rules as a named struct literal. The local keeps
+its cleanup owner, including when the temporary is inside a branch that is not
+taken. A temporary receiver with independent storage is released after a method
+call that only reads it.
+
+```v
+struct Name {
+	s string
+}
+
+struct Entry {
+	name Name
+}
+
+fn (entry Entry) length() int {
+	return entry.name.s.len
+}
+
+fn use_name(with_entry bool) int {
+	name := Name{ s: 'x'.repeat(3) }
+	mut total := name.s.len
+	if with_entry {
+		total += Entry{ name: name }.length()
+	}
+	return total
+}
+
+fn main() {
+	assert use_name(false) == 3
+	assert use_name(true) == 6
+}
+```
+
 ## Autofree anonymous functions
 
 With `-autofree`, an anonymous function releases its owned local values when the call

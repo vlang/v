@@ -5388,8 +5388,13 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 				tc.check_node(value_id)
 			}
 			$if ownership ? {
-				if !tc.ownership_aggregate_consumption_deferred(id) {
-					tc.ownership_consume_expr(value_id, 'struct field', value_id)
+				if !tc.ownership_aggregate_consumption_deferred(id)
+					&& !tc.ownership_effects_disabled() {
+					// Temporary literals need the same independent field copies as named
+					// aggregates, so a conditional copy keeps the source's cleanup owner.
+					if !tc.ownership_clone_autofree_aggregate_alias(value_id, expected, true) {
+						tc.ownership_consume_expr(value_id, 'struct field', value_id)
+					}
 				}
 			}
 			if !tc.node_is_in_translated_file(value_id) && type_is_unsigned_integer(expected)
