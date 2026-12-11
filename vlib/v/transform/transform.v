@@ -5911,6 +5911,7 @@ fn (t &Transformer) ast_base_clone_with_storage(nodes []flat.Node, children []fl
 		contextual_anon_struct_types:  t.a.contextual_anon_struct_types
 		synthesized_anon_struct_types: t.a.synthesized_anon_struct_types
 		source_files:                  t.a.source_files
+		cached_header_sources:         t.a.cached_header_sources
 		template_call_sites:           t.a.template_call_sites
 		template_actions:              t.a.template_actions
 		source_buffers:                t.a.source_buffers
