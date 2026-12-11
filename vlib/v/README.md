@@ -138,6 +138,7 @@ and map iteration, so methods declared on the alias remain available.
 Match expressions retain the concrete return type of inferred generic calls in their arms,
 including imported struct values. Parentheses, `dump`, pointer dereferencing, and option/result
 unwrapping with `or` preserve that type. Arm order does not change the result's storage type.
+`dump` also preserves concrete types in sum type match arms and narrowing `if` branches.
 
 Inside `$for variant in T.variants`, a variant guard combined with `&&` retains its narrowed
 type for inferred generic calls in the then branch, including mutable sum type aliases.
