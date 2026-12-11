@@ -1,0 +1,6 @@
+vlib/v/checker/tests/with_check_option/shift_const_count_128_enum_typed_const.vv:9:19: error: shift count for type `u8` too large (maximum: 7 bits)
+    7 | 
+    8 | fn main() {
+    9 |     println(u8(1) << u64(Count.val))
+      |                      ~~~~~~~~~~~~~~
+   10 | }

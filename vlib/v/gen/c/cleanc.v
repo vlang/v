@@ -13817,52 +13817,14 @@ fn (g &FlatGen) enum_selector_base_name_uncached(name_id u32) ?u32 {
 	if name_id in g.tc.enum_names || name_id in g.tc.flag_enums {
 		return name_id
 	}
+	mut imported_id := u32(0)
 	if flat.source_type_shape(name_id).has(.dotted) {
 		syntax := flat.source_type_syntax(name_id)
 		if module_name := g.import_alias_module(flat.source_type_name(syntax.first_dot_prefix())) {
-			resolved_id := flat.source_type_composition_two(.qualified, flat.source_type_id(module_name), syntax.first_dot_suffix())
-			if resolved_id in g.tc.enum_names || resolved_id in g.tc.flag_enums {
-				return resolved_id
-			}
-			if target := g.enum_selector_alias_target(resolved_id) {
-				return target
-			}
+			imported_id = flat.source_type_composition_two(.qualified, flat.source_type_id(module_name), syntax.first_dot_suffix())
 		}
 	}
-	qualified_qname_id := g.tc.qualify_type_name(name_id)
-	if qualified_qname_id in g.tc.enum_names || qualified_qname_id in g.tc.flag_enums {
-		return qualified_qname_id
-	}
-	if target := g.enum_selector_alias_target(name_id) {
-		return target
-	}
-	if target := g.enum_selector_alias_target(qualified_qname_id) {
-		return target
-	}
-	if flat.source_type_shape(name_id).has(.dotted) || g.tc.cur_file.len == 0 {
-		return none
-	}
-	candidates := g.tc.file_selective_import_ids(g.tc.cur_file, name_id) or { return none }
-	for candidate in candidates {
-		if candidate in g.tc.enum_names || candidate in g.tc.flag_enums {
-			return candidate
-		}
-		if target := g.enum_selector_alias_target(candidate) {
-			return target
-		}
-	}
-	return none
-}
-
-fn (g &FlatGen) enum_selector_alias_target(name_id u32) ?u32 {
-	mut cur := name_id
-	for _ in 0 .. 16 {
-		target := g.tc.type_aliases.type_id(cur) or { return none }
-		if target == cur { return none }
-		if target in g.tc.enum_names || target in g.tc.flag_enums { return target }
-		cur = target
-	}
-	return none
+	return g.tc.enum_codegen_base_type(name_id, imported_id)
 }
 
 // expr_to_string converts expr to string data for c.

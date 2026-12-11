@@ -2228,55 +2228,24 @@ fn (mut g FlatGen) enum_decls() {
 							val++
 						}
 					} else {
-						mut field_names := map[string]bool{}
-						mut field_exprs := map[string]flat.NodeId{}
-						for i in 0 .. node.children_count {
-							f := g.a.child_node(node_ref, i)
-							field_names[f.value] = true
-							if f.children_count > 0 {
-								field_exprs[f.value] = g.a.child(f, 0)
-							}
-						}
-						mut field_values := map[string]i64{}
-						mut next_value := i64(0)
-						mut next_value_known := true
+						mut values := g.enum_initializer(cur_module, enum_name).members(node_ref)
 						mut next_value_expr := '0'
-						for i in 0 .. node.children_count {
-							f := g.a.child_node(node_ref, i)
-							mut value := next_value
-							mut value_known := next_value_known
-							mut value_expr := if next_value_known {
-								value.str()
+						for {
+							member := values.next() or { break }
+							f := member.field
+							value := member.value
+							value_expr := if known := value {
+								known.str()
+							} else if f.children_count > 0 {
+								expr_id := g.a.child(f, 0)
+								g.enum_field_expr_to_string_with_enum(expr_id, cur_module, enum_name, cn, values.field_names) or {
+									g.expr_to_string(expr_id)
+								}
 							} else {
 								next_value_expr
 							}
-							if f.children_count > 0 {
-								expr_id := g.a.child(f, 0)
-								mut resolving := map[string]bool{}
-								if enum_val := g.enum_field_expr_value_with_enum(expr_id, cur_module, enum_name, mut field_values, field_exprs, mut resolving) {
-									value = enum_val
-									value_known = true
-									value_expr = enum_val.str()
-								} else {
-									// Preserve expressions outside V's 32-bit `int` range so the C
-									// storage type can represent wide backed enum values without truncation.
-									value_known = false
-									value_expr = g.enum_field_expr_to_string_with_enum(expr_id, cur_module, enum_name, cn, field_names) or {
-										g.expr_to_string(expr_id)
-									}
-								}
-							}
-							if value_known {
-								field_values[f.value] = value
-							}
-							cfield := g.cname(f.value)
-							g.writeln('#define ${cn}__${cfield} ((${type_cn})(${value_expr}))')
-							if value_known {
-								next_value = value + 1
-								next_value_known = true
-								next_value_expr = next_value.str()
-							} else {
-								next_value_known = false
+							g.writeln('#define ${cn}__${g.cname(f.value)} ((${type_cn})(${value_expr}))')
+							if value == none {
 								next_value_expr = '(${value_expr}) + 1'
 							}
 						}
@@ -2703,7 +2672,7 @@ fn (g &FlatGen) enum_field_expr_value(id flat.NodeId) ?int {
 					left * right
 				}
 				.power {
-					int(enum_foldable_int_power(i64(left), i64(right)))
+					int(types.enum_initializer_int_power(i64(left), i64(right)))
 				}
 				.div {
 					if right == 0 {
@@ -2748,135 +2717,36 @@ fn (g &FlatGen) enum_field_expr_value(id flat.NodeId) ?int {
 	}
 }
 
-fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId, mut resolving map[string]bool) ?i64 {
-	if int(id) < 0 || int(id) >= g.a.nodes.len {
-		return none
-	}
-	node := g.a.nodes[int(id)]
-	match node.kind {
-		.int_literal {
-			return enum_foldable_int_literal(node.value)
-		}
-		.ident, .enum_val {
-			if ev := g.enum_decl_field_ref_value(node.value, enum_module, enum_name, mut field_values, field_exprs, mut resolving) {
-				return ev
-			}
-			lookup_module := if enum_module.len > 0 { enum_module } else { g.tc.cur_module }
-			return i64(g.tc.const_int_value_in_module(node.value, lookup_module, []string{})?)
-		}
-		.paren {
-			if node.children_count == 0 {
-				return none
-			}
-			return g.enum_field_expr_value_with_enum(g.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving)
-		}
-		.cast_expr {
-			if node.children_count == 0 {
-				return none
-			}
-			value := g.enum_field_expr_value_with_enum(g.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
-			return g.enum_comptime_integer_cast(value, node.source_value_id())
-		}
-		.call {
-			return g.enum_comptime_call_value(id, enum_module, enum_name, mut field_values, field_exprs, mut resolving)
-		}
-		.prefix {
-			if node.children_count == 0 {
-				return none
-			}
-			value := g.enum_field_expr_value_with_enum(g.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
-			return match node.op {
-				.plus { value }
-				.minus { -value }
-				.bit_not { ~value }
-				else { none }
-			}
-		}
-		.infix {
-			if node.children_count < 2 {
-				return none
-			}
-			mut left := g.enum_field_expr_value_with_enum(g.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
-			mut right := g.enum_field_expr_value_with_enum(g.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
-			if node.op in [.div, .mod] && !isnil(g.tc) {
-				typ := types.unalias_type(g.usable_expr_type(id)).source_type_id()
-				left = g.enum_comptime_integer_cast(left, typ)
-				right = g.enum_comptime_integer_cast(right, typ)
-			}
-			if (node.op == .div || node.op == .mod) && right == 0 {
-				return none
-			}
-			if (node.op == .left_shift || node.op == .right_shift
-				|| node.op == .right_shift_unsigned) && (right < 0 || right >= 64) {
-				return none
-			}
-			return match node.op {
-				.plus { left + right }
-				.minus { left - right }
-				.mul { left * right }
-				.power { enum_foldable_int_power(left, right) }
-				.div {
-					if isnil(g.tc) {
-						left / right
-					} else {
-						types.comptime_enum_integer_division(left, right, types.unalias_type(g.usable_expr_type(id)).source_type_id(), false)
-					}
-				}
-				.mod {
-					if isnil(g.tc) {
-						left % right
-					} else {
-						types.comptime_enum_integer_division(left, right, types.unalias_type(g.usable_expr_type(id)).source_type_id(), true)
-					}
-				}
-				.amp { left & right }
-				.pipe { left | right }
-				.xor { left ^ right }
-				.left_shift { i64(u64(left) << u64(right)) }
-				.right_shift {
-					typ := if isnil(g.tc) {
-						u32(0)
-					} else {
-						types.unalias_type(g.usable_expr_type(g.a.child(&node, 0))).source_type_id()
-					}
-					if typ in [flat.source_type_u64, flat.source_type_uint] {
-						i64(u64(left) >> right)
-					} else {
-						left >> right
-					}
-				}
-				.right_shift_unsigned {
-					if isnil(g.tc) {
-						i64(u64(left) >> u64(right))
-					} else {
-						types.comptime_enum_unsigned_right_shift(left, right, types.unalias_type(g.usable_expr_type(g.a.child(&node, 0))).source_type_id())
-					}
-				}
-				else { none }
-			}
-		}
-		.selector {
-			if field := g.enum_decl_selector_ref_field(id, enum_module, enum_name) {
-				return g.enum_decl_field_ref_value(field, enum_module, enum_name, mut field_values, field_exprs, mut resolving)
-			}
-			prefix := g.enum_decl_selector_base_text(g.a.child(&node, 0))
-			if enum_type := g.enum_decl_selector_type(prefix, enum_module) {
-				if !isnil(g.tc) {
-					return g.tc.comptime_enum_decl_field_value(enum_type, node.value)
-				}
-				if value := g.enum_value_for_type(enum_type, node.value) {
-					return i64(value)
-				}
-			}
-			return none
-		}
-		else {
-			return none
-		}
+fn (g &FlatGen) enum_initializer(enum_module string, enum_name u32) types.EnumInitializer {
+	return types.EnumInitializer{
+		a:           g.a
+		tc:          g.tc
+		context:     g
+		module_name: enum_module
+		enum_name:   enum_name
 	}
 }
 
-fn (g &FlatGen) enum_comptime_call_value(id flat.NodeId, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId, mut resolving map[string]bool) ?i64 {
+fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId, mut resolving map[string]bool) ?i64 {
+	return g.enum_initializer(enum_module, enum_name).value(id, mut field_values, field_exprs, mut resolving)
+}
+
+// enum_initializer_expr_type supplies the type for integer conversions: the checker's own lookup.
+pub fn (g &FlatGen) enum_initializer_expr_type(id flat.NodeId) ?u32 {
+	return g.tc.enum_initializer_expr_type(id)
+}
+
+// enum_initializer_selector_value resolves an initializer's reference to another enum.
+pub fn (g &FlatGen) enum_initializer_selector_value(prefix string, enum_module string, field string) ?i64 {
+	enum_type := g.enum_decl_selector_type(prefix, enum_module)?
+	if !isnil(g.tc) {
+		return g.tc.comptime_enum_decl_field_value(enum_type, field)
+	}
+	return i64(g.enum_value_for_type(enum_type, field)?)
+}
+
+// enum_comptime_call_value evaluates a compile-time helper used by an enum initializer.
+pub fn (g &FlatGen) enum_comptime_call_value(id flat.NodeId, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId, mut resolving map[string]bool) ?i64 {
 	if !isnil(g.tc) {
 		return g.tc.comptime_enum_call_value(id, enum_module, enum_name, mut field_values, field_exprs, mut resolving)
 	}
@@ -3119,7 +2989,7 @@ fn (g &FlatGen) enum_comptime_expr_value(id flat.NodeId, locals map[string]i64, 
 				.plus { left + right }
 				.minus { left - right }
 				.mul { left * right }
-				.power { enum_foldable_int_power(left, right) }
+				.power { types.enum_initializer_int_power(left, right) }
 				.div {
 					if isnil(g.tc) {
 						left / right
@@ -3174,30 +3044,6 @@ fn enum_foldable_int_literal(value string) ?i64 {
 	return types.comptime_enum_integer_literal(value)
 }
 
-@[ignore_overflow]
-fn enum_foldable_int_power(base i64, exponent i64) i64 {
-	mut exp := exponent
-	mut power := base
-	mut value := i64(1)
-	if exp < 0 {
-		if base == 0 {
-			return -1
-		}
-		if base != 1 && base != -1 {
-			return 0
-		}
-		return if exp & 1 != 0 { base } else { 1 }
-	}
-	for exp > 0 {
-		if exp & 1 != 0 {
-			value *= power
-		}
-		power *= power
-		exp >>= 1
-	}
-	return value
-}
-
 fn (mut g FlatGen) enum_field_expr_to_string_with_enum(id flat.NodeId, enum_module string, enum_name u32, enum_c_name string, field_names map[string]bool) ?string {
 	mut resolving := map[string]bool{}
 	return g.enum_field_expr_to_string_resolving(id, enum_module, enum_name, enum_c_name, field_names, false, mut resolving)
@@ -3227,7 +3073,7 @@ fn (mut g FlatGen) enum_field_expr_to_string_resolving(id flat.NodeId, enum_modu
 			return g.expr_to_string(id)
 		}
 		.selector {
-			if field := g.enum_decl_selector_ref_field(id, enum_module, enum_name) {
+			if field := types.enum_initializer_selector_field(g.a, id, enum_module, enum_name) {
 				if field in field_names {
 					if inline_refs {
 						return g.enum_symbolic_member_expr(flat.source_type_name(enum_name), field, mut resolving)
@@ -3236,7 +3082,7 @@ fn (mut g FlatGen) enum_field_expr_to_string_resolving(id flat.NodeId, enum_modu
 				}
 			}
 			if node.children_count > 0 {
-				prefix := g.enum_decl_selector_base_text(g.a.child(&node, 0))
+				prefix := types.enum_initializer_selector_base_text(g.a, g.a.child(&node, 0))
 				if target := g.enum_decl_selector_type(prefix, enum_module) {
 					return g.enum_symbolic_member_expr(flat.source_type_name(target), node.value, mut resolving)
 				}
@@ -3383,37 +3229,6 @@ fn (mut g FlatGen) enum_symbolic_member_expr(enum_name string, field_name string
 	return none
 }
 
-fn (g &FlatGen) enum_decl_field_ref_value(field_name string, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId, mut resolving map[string]bool) ?i64 {
-	if field_name in field_values {
-		return field_values[field_name]
-	}
-	expr_id := field_exprs[field_name] or { return none }
-	if resolving[field_name] {
-		return none
-	}
-	resolving[field_name] = true
-	maybe_val := g.enum_field_expr_value_with_enum(expr_id, enum_module, enum_name, mut field_values, field_exprs, mut resolving)
-	resolving.delete(field_name)
-	val := maybe_val?
-	field_values[field_name] = val
-	return val
-}
-
-fn (g &FlatGen) enum_decl_selector_ref_field(id flat.NodeId, enum_module string, enum_name u32) ?string {
-	if int(id) < 0 || int(id) >= g.a.nodes.len {
-		return none
-	}
-	node := g.a.nodes[int(id)]
-	if node.kind != .selector || node.children_count == 0 {
-		return none
-	}
-	prefix := g.enum_decl_selector_base_text(g.a.child(&node, 0))
-	if !enum_ref_prefix_matches(prefix, enum_module, flat.source_type_name(enum_name)) {
-		return none
-	}
-	return node.value
-}
-
 fn (g &FlatGen) enum_decl_selector_type(prefix string, enum_module string) ?u32 {
 	// A member in this declaration's module precedes a same-named main enum.
 	if !prefix.contains('.') && enum_module !in ['', 'main', 'builtin'] {
@@ -3423,45 +3238,6 @@ fn (g &FlatGen) enum_decl_selector_type(prefix string, enum_module string) ?u32 
 		}
 	}
 	return g.enum_selector_base_name(flat.source_type_id(prefix))
-}
-
-fn (g &FlatGen) enum_decl_selector_base_text(id flat.NodeId) string {
-	if int(id) < 0 || int(id) >= g.a.nodes.len {
-		return ''
-	}
-	node := g.a.nodes[int(id)]
-	match node.kind {
-		.ident {
-			return node.value_text()
-		}
-		.selector {
-			if node.children_count == 0 {
-				return node.value
-			}
-			base := g.enum_decl_selector_base_text(g.a.child(&node, 0))
-			if base.len == 0 {
-				return node.value
-			}
-			return '${base}.${node.value}'
-		}
-		else {
-			return ''
-		}
-	}
-}
-
-fn enum_ref_prefix_matches(prefix string, enum_module string, enum_name string) bool {
-	if prefix.len == 0 || enum_name.len == 0 {
-		return false
-	}
-	short := enum_name.all_after_last('.')
-	if prefix == enum_name || prefix == short {
-		return true
-	}
-	if enum_module.len > 0 && prefix == '${enum_module}.${short}' {
-		return true
-	}
-	return false
 }
 
 // type_alias_decls returns type alias decls data for FlatGen.

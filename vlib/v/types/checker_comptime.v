@@ -1449,54 +1449,28 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
 			if node.children_count < 2 {
 				return none
 			}
-			mut left := tc.comptime_static_enum_field_value(tc.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
-			mut right := tc.comptime_static_enum_field_value(tc.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
-			if node.op in [.div, .mod] {
-				typ := unalias_type(tc.comptime_enum_local_expr_type(id, map[string]Type{})).source_type_id()
-				left = comptime_enum_integer_cast(left, typ)
-				right = comptime_enum_integer_cast(right, typ)
+			left := tc.comptime_static_enum_field_value(tc.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
+			right := tc.comptime_static_enum_field_value(tc.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
+			if node.op == .power {
+				return i64(const_int_power(int(left), int(right)))
 			}
-			if (node.op == .div || node.op == .mod) && right == 0 {
-				return none
+			type_id := match node.op {
+				.div, .mod { id }
+				.right_shift, .right_shift_unsigned { tc.a.child(&node, 0) }
+				else { flat.NodeId(-1) }
 			}
-			if (node.op == .left_shift || node.op == .right_shift
-				|| node.op == .right_shift_unsigned) && (right < 0 || right >= 64) {
-				return none
+			typ := if int(type_id) >= 0 {
+				unalias_type(tc.comptime_enum_local_expr_type(type_id, map[string]Type{})).source_type_id()
+			} else {
+				u32(0)
 			}
-			return match node.op {
-				.plus { left + right }
-				.minus { left - right }
-				.mul { left * right }
-				.div {
-					comptime_enum_integer_division(left, right, unalias_type(tc.comptime_enum_local_expr_type(id, map[string]Type{})).source_type_id(), false)
-				}
-				.mod {
-					comptime_enum_integer_division(left, right, unalias_type(tc.comptime_enum_local_expr_type(id, map[string]Type{})).source_type_id(), true)
-				}
-				.left_shift { i64(u64(left) << right) }
-				.right_shift {
-					typ := unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(node, 0), map[string]Type{})).source_type_id()
-					if typ in [flat.source_type_u64, flat.source_type_uint] {
-						i64(u64(left) >> right)
-					} else {
-						left >> right
-					}
-				}
-				.right_shift_unsigned {
-					comptime_enum_unsigned_right_shift(left, right, unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(&node, 0), map[string]Type{})).source_type_id())
-				}
-				.amp { left & right }
-				.pipe { left | right }
-				.xor { left ^ right }
-				.power { i64(const_int_power(int(left), int(right))) }
-				else { none }
-			}
+			return enum_initializer_infix(node.op, left, right, typ)
 		}
 		.selector {
 			if field := tc.comptime_static_enum_selector_ref_field(id, enum_module, enum_name) {
 				return tc.comptime_static_enum_field_ref_value(field, enum_module, enum_name, mut field_values, field_exprs, mut resolving)
 			}
-			prefix := tc.comptime_static_enum_selector_base_text(tc.a.child(&node, 0))
+			prefix := enum_initializer_selector_base_text(tc.a, tc.a.child(&node, 0))
 			file := if source := tc.a.source_files[node.pos.id] { source.name } else { tc.cur_file }
 			qualified := if !prefix.contains('.') {
 				local_name := if enum_module !in ['', 'main', 'builtin'] {
@@ -1915,36 +1889,11 @@ fn (tc &TypeChecker) comptime_static_enum_selector_ref_field(id flat.NodeId, enu
 	if node.kind != .selector || node.children_count == 0 {
 		return none
 	}
-	prefix := tc.comptime_static_enum_selector_base_text(tc.a.child(&node, 0))
+	prefix := enum_initializer_selector_base_text(tc.a, tc.a.child(&node, 0))
 	if !comptime_static_enum_ref_prefix_matches(flat.source_type_id(prefix), flat.source_type_id(enum_module), enum_name) {
 		return none
 	}
 	return node.value
-}
-
-fn (tc &TypeChecker) comptime_static_enum_selector_base_text(id flat.NodeId) string {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return ''
-	}
-	node := tc.a.nodes[int(id)]
-	match node.kind {
-		.ident {
-			return node.value_text()
-		}
-		.selector {
-			if node.children_count == 0 {
-				return node.value_text()
-			}
-			base := tc.comptime_static_enum_selector_base_text(tc.a.child(&node, 0))
-			if base.len == 0 {
-				return node.value_text()
-			}
-			return '${base}.${node.value_text()}'
-		}
-		else {
-			return ''
-		}
-	}
 }
 
 fn comptime_static_enum_ref_prefix_matches(prefix u32, enum_module u32, enum_name u32) bool {
@@ -9856,14 +9805,9 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 		// left operand when a wider shift is intended; typed operands use their own width.
 		lhs_is_literal := lhs_node.kind == .int_literal
 		checked_bit_size := if lhs_is_literal { 64 } else { bit_size }
-		if !skip_inactive_compact_else && node.op != .right_shift_unsigned && bit_size > 0
-			&& rhs_node.kind == .int_literal {
-			if shift_count := v_int_literal_value(rhs_node.value) {
-				if shift_count >= checked_bit_size {
-					lhs_name := if lhs_is_literal { 'int literal' } else { lhs_type.name() }
-					tc.record_error_at(.assignment_mismatch, 'shift count for type `${lhs_name}` too large (maximum: ${checked_bit_size - 1} bits)', rhs_id, rhs_node.pos)
-				}
-			}
+		if !skip_inactive_compact_else && bit_size > 0 {
+			lhs_name := if lhs_is_literal { 'int literal' } else { lhs_type.name() }
+			tc.check_constant_shift_count(rhs_id, lhs_name, checked_bit_size)
 		}
 		if !skip_inactive_compact_else && node.op == .left_shift && lhs_node.kind == .ident
 			&& tc.ident_is_mutable_lvalue(lhs_node.value) && !type_is_unsigned_integer(lhs_type) {
@@ -10148,6 +10092,29 @@ fn is_voidptr_type(t Type) bool {
 fn voidptr_orders_with(t Type) bool {
 	return t is Pointer || t is Channel || t is Enum || ordered_integer(t)
 		|| (t is Primitive && t.props.has(.boolean))
+}
+
+// check_constant_shift_count reports a shift count known at compile time that is
+// negative, or not smaller than `bit_size`, the width of the shifted value.
+fn (mut tc TypeChecker) check_constant_shift_count(rhs_id flat.NodeId, type_name string, bit_size int) {
+	fn_id := flat.NodeId(tc.fn_context.node_id)
+	if tc.valid_node_id(fn_id) && tc.a.specialized_fn_nodes[int(fn_id)] {
+		return
+	}
+	shift_count := tc.constant_shift_count(rhs_id) or { return }
+	rhs_pos := tc.a.node(rhs_id).pos
+	if shift_count.negative {
+		tc.record_error_at(.assignment_mismatch, 'invalid negative shift count', rhs_id, rhs_pos)
+	} else if shift_count.bits >= u128(bit_size) {
+		tc.record_error_at(.assignment_mismatch, 'shift count for type `${type_name}` too large (maximum: ${bit_size - 1} bits)', rhs_id, rhs_pos)
+	}
+}
+
+// constant_shift_count returns a shift count that is known at compile time: an
+// integer literal, a constant, or an expression of those, like `-1` or `n * 2`.
+fn (tc &TypeChecker) constant_shift_count(id flat.NodeId) ?ShiftCountValue {
+	value := tc.shift_count_value(id, 0, false)?
+	return if value.low_64_only { none } else { value }
 }
 
 fn (tc &TypeChecker) integer_shift_bit_size(typ Type) int {
@@ -22349,6 +22316,14 @@ fn (mut tc TypeChecker) record_compound_assignment_operand_errors(op flat.Op, lh
 	}
 	if !lhs_supports && tc.assignment_types_compatible(rhs_id, rhs_type, lhs_type, op) {
 		return
+	}
+	if op in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign]
+		&& clean_lhs_type.is_integer() && rhs_is_integer
+		&& !tc.shift_is_in_inactive_compact_else(tc.direct_parent_id(lhs_id)) {
+		bit_size := tc.integer_shift_bit_size(lhs_type)
+		if bit_size > 0 {
+			tc.check_constant_shift_count(rhs_id, lhs_type.name(), bit_size)
+		}
 	}
 	rhs_supports := match op {
 		.plus_assign {

@@ -1,0 +1,124 @@
+import v.checker.tests.shift_const_values
+
+enum Wide as u128 {
+	ok  = 1
+	bad = u128(100)
+}
+
+struct Box {
+	bad Wide = .ok
+}
+
+struct TooBigBox {
+	too_big int = 1
+}
+
+const max_u8 = 4
+
+fn make_too_big_box() ?TooBigBox {
+	return TooBigBox{}
+}
+
+fn shift_by_branch_local[T](x T) T {
+	return x << $if T is u8 {
+		max_u16 := 1
+		max_u16
+	} $else {
+		0
+	}
+}
+
+fn main() {
+	_ = max_u8
+	box := Box{}
+	// Valid: each count is the value the program computes, below the left operand's width.
+	println(u64(1) << u64(box.bad))
+	println(u64(1) << u128(shift_const_values.large))
+	println(u8(1) << if true {
+		max_u16 := 1
+		max_u16
+	} else {
+		0
+	})
+	println(u8(1) << if true {
+		{
+			max_u16 := 1
+			max_u16
+		}
+	} else {
+		0
+	})
+	println(u64(1) << ((rune(0) - rune(1)) >> 28))
+	println(u64(1) << (u64(10) / (-2)))
+	println(u64(1) << ((-1) % u64(4)))
+	println(u64(1) << (i64(-1) % (u64(0) - u64(1))))
+	println(u64(1) << ((u64(0) - u64(2)) / i64(-2)))
+	// Power counts are left to run time, including through other expressions.
+	println(u64(1) << (u128(2) ** u128(64)))
+	println(u64(1) << (u64(3) ** u64(0x8000000000000004)))
+	println(u64(1) << (i64(3) ** i64(-1)))
+	println(u8(1) << (i8(-1) ** u8(255)))
+	println(u8(1) << (u8(2) ** (u8(250) + u8(10))))
+	println(i64(1) << ((u8(1) - u8(2)) ** i64(2)))
+	println(i64(1) << ((~u8(0)) ** i64(2)))
+	println(u8(1) << (u16(2) ** (u16(65535) + u16(4))))
+	println(u8(1) << (i8(3) ** ~u8(0)))
+	println(u64(1) << ((u8(16) * u8(16)) ** u64(1)))
+	println(i64(1) << ((i8(127) + i8(1)) ** i64(1)))
+	println(i64(1) << ((-i8(-128)) ** i64(1)))
+	// A wide parent or a cast can hide narrow arithmetic from a shallow guard.
+	println(i64(1) << ((i64(0) + (u8(1) - u8(2))) ** i64(2)))
+	println(i64(1) << (i64(u8(1) - u8(2)) ** i64(2)))
+	println(u8(1) << (u8(2) ** u8(u8(250) + u8(10))))
+	println(u8(1) << ((u8(2) ** (u8(250) + u8(10))) + u8(0)))
+	println(u8(1) << (u8(2) ** (u8(2) ** u8(4))))
+	println(u8(1) << -(i64(2) ** i64(3)))
+	println(u8(1) << ~(u8(2) ** u8(4)))
+	println(u8(1) << u8(u64(2) ** u64(4)))
+	println(u8(1) << (u8(2) ** wrapped_power_exponent))
+	println(u8(1) << stored_power_count)
+	println(u8(1) << chained_power_count)
+	println(u8(1) << (u8(2) ** (PlainPowerCount(250) + PlainPowerCount(10))))
+	println(u8(1) << (DeclaredPowerCount(2) ** DeclaredPowerCount(3)))
+	println(u8(1) << (u8(2) ** (DeclaredPowerCount(250) + DeclaredPowerCount(10))))
+	println(shift_by_power[u8](1))
+	mut power_shift := u8(1)
+	power_shift <<= u8(2) ** (u8(250) + u8(10))
+	power_shift >>= u8(2) ** (u8(250) + u8(10))
+	power_shift >>>= u8(2) ** (u8(250) + u8(10))
+	println(power_shift)
+	println(u8(1) >> (u8(2) ** (u8(250) + u8(10))))
+	println(u8(1) >>> (u8(2) ** (u8(250) + u8(10))))
+	for shift_const_values in [TooBigBox{}] {
+		println(u8(1) << shift_const_values.too_big)
+	}
+	if shift_const_values := make_too_big_box() {
+		println(u8(1) << shift_const_values.too_big)
+	}
+	println(shift_const_values.shift_by_own_max_u8[u8](1))
+	println(shift_by_branch_local[u8](1))
+	// Still reported: both branches are one expression.
+	println(u8(1) << if true { 9 } else { 0 })
+}
+
+const wrapped_power_exponent = u8(250) + u8(10)
+const stored_power_count = u8(2) ** (u8(250) + u8(10))
+const chained_power_count = stored_power_count
+
+type PlainPowerCount = u8
+
+type DeclaredPowerCount = u8
+
+fn (a DeclaredPowerCount) + (b DeclaredPowerCount) DeclaredPowerCount {
+	_ = b
+	return DeclaredPowerCount(0)
+}
+
+fn (a DeclaredPowerCount) ** (b DeclaredPowerCount) DeclaredPowerCount {
+	_ = b
+	return DeclaredPowerCount(0)
+}
+
+fn shift_by_power[T](x T) T {
+	return x << (u8(2) ** (u8(250) + u8(10)))
+}
