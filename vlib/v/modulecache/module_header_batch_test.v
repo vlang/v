@@ -25,6 +25,10 @@ pub fn value() int { return 7 }
 	os.write_file(third, 'module first
 const earlier = 2
 pub struct Marker { value int }
+pub interface Reader {
+\t@[unsafe]
+\tread() int
+}
 ')!
 	mut p := parser.Parser.new(pref.new_preferences())
 	mut a := p.parse_files([first, second, third])
@@ -43,6 +47,7 @@ pub struct Marker { value int }
 	assert headers['first'].contains('@[inline]')
 	assert headers['first'].contains('identity[T]')
 	assert headers['first'].contains('Marker')
+	assert headers['first'].contains('\t@[unsafe]\n\tread() int')
 	assert headers['first'].contains('import sync')
 	assert !headers['second'].contains('sync')
 	assert !headers['first'].contains('deprecated')
