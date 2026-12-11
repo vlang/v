@@ -19456,10 +19456,14 @@ fn (g &FlatGen) is_c_extern_fn_name_arg(arg_id flat.NodeId) bool {
 // read `void*`. That conflicts with the collector header wherever another module
 // includes it into the same unit, as fontstash does under `-gc boehm`.
 const c_extern_exact_decls = {
-	'GC_noop1_ptr': 'void GC_noop1_ptr(volatile void*);'
+	'GC_noop1_ptr':         'void GC_noop1_ptr(volatile void*);'
+	// The frame pointers themselves are const, not the memory they point to.
+	// A V &voidptr parameter cannot express that distinction.
+	'backtrace_symbols':    'char** backtrace_symbols(void* const* buffer, int size);'
+	'backtrace_symbols_fd': 'void backtrace_symbols_fd(void* const* buffer, int size, int fd);'
 	// The SDK declares pipe2's first argument as an int[2], not int*.
 	// Match it to avoid GCC -Warray-parameter errors when both declarations appear.
-	'pipe2':        'i32 pipe2(i32 fds[2], i32 flags);'
+	'pipe2':                'i32 pipe2(i32 fds[2], i32 flags);'
 }
 
 fn (mut g FlatGen) c_extern_decl_line(node flat.Node, cfn string) string {

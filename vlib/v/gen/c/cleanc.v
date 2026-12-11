@@ -21926,12 +21926,9 @@ fn (mut g FlatGen) gnu_objc_compatible_stdatomic_header() {
 // prototypes where it does not (musl, older toolchains). builtin declares
 // `fn C.backtrace` next to an unrelated `#include`, so nothing else can supply it.
 fn (mut g FlatGen) system_execinfo_declarations() {
-	// Musl builds provide the exported fallback implementations from
-	// builtin_backtraces_d_musl.c.v. Their V ABI uses `void **`, which is not
-	// compatible with the glibc-shaped `void *const *` prototypes below.
-	if 'musl' in g.compile_values {
-		return
-	}
+	// The weak fallbacks in musl_backtraces.c use the same C ABI. Portable C
+	// can be compiled against a different libc, so let the C preprocessor
+	// choose the native header or the fallback declarations even for -musl.
 	g.writeln('#if defined(__has_include) && !defined(__TINYC__)')
 	g.writeln('\t#if __has_include(<execinfo.h>) && !defined(_WIN32)')
 	g.writeln('\t\t#define __V_HAVE_EXECINFO_H 1')
@@ -21947,6 +21944,7 @@ fn (mut g FlatGen) system_execinfo_declarations() {
 // headerless_execinfo_declarations declares the backtrace API without reaching for
 // <execinfo.h>, for units that are generated without system headers.
 fn (mut g FlatGen) headerless_execinfo_declarations() {
+	g.collect_preserved_c_fns(['backtrace', 'backtrace_symbols', 'backtrace_symbols_fd'])
 	g.writeln('#if !defined(__V_HAVE_EXECINFO_H) && !defined(_WIN32)')
 	g.writeln('int backtrace(void** __array, int __size);')
 	g.writeln('char** backtrace_symbols(void* const* __array, int __size);')
