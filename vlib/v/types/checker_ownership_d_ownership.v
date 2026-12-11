@@ -231,6 +231,7 @@ mut:
 	borrowed_vars                    map[string][]BorrowInfo
 	ownership_fns                    map[string]bool
 	fresh_array_returns              map[string]bool // function and source file -> all returns are fresh arrays
+	fresh_string_returns             map[string]bool // function -> all returns are new strings or literals
 	ownership_fn_params              map[string]bool
 	ownership_fn_returns_param       map[string][]int
 	ownership_fn_array_headers       map[string][]int
@@ -355,6 +356,7 @@ fn new_ownership_state() &OwnershipState {
 		borrowed_vars:                    map[string][]BorrowInfo{}
 		ownership_fns:                    map[string]bool{}
 		fresh_array_returns:              map[string]bool{}
+		fresh_string_returns:             map[string]bool{}
 		ownership_fn_params:              map[string]bool{}
 		ownership_fn_returns_param:       map[string][]int{}
 		ownership_fn_array_headers:       map[string][]int{}
@@ -490,6 +492,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		borrowed_vars:                    map[string][]BorrowInfo{}
 		ownership_fns:                    src.ownership_fns
 		fresh_array_returns:              src.fresh_array_returns
+		fresh_string_returns:             src.fresh_string_returns
 		ownership_fn_params:              src.ownership_fn_params
 		ownership_fn_returns_param:       src.ownership_fn_returns_param
 		ownership_fn_array_headers:       src.ownership_fn_array_headers
@@ -570,6 +573,7 @@ fn (mut st OwnershipState) own_summaries() {
 	st.summaries_shared = false
 	st.ownership_fns = st.ownership_fns.clone()
 	st.fresh_array_returns = st.fresh_array_returns.clone()
+	st.fresh_string_returns = st.fresh_string_returns.clone()
 	st.ownership_fn_params = st.ownership_fn_params.clone()
 	st.ownership_fn_returns_param = ownership_clone_int_lists(st.ownership_fn_returns_param)
 	st.ownership_fn_array_headers = ownership_clone_int_lists(st.ownership_fn_array_headers)
@@ -924,6 +928,7 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	src := w.ownership
 	ownership_merge_bool_map(mut dst.ownership_fns, src.ownership_fns)
 	ownership_merge_bool_map(mut dst.fresh_array_returns, src.fresh_array_returns)
+	ownership_merge_bool_map(mut dst.fresh_string_returns, src.fresh_string_returns)
 	ownership_merge_bool_map(mut dst.ownership_fn_params, src.ownership_fn_params)
 	ownership_merge_int_lists(mut dst.ownership_fn_returns_param, src.ownership_fn_returns_param)
 	ownership_merge_int_lists(mut dst.ownership_fn_array_headers, src.ownership_fn_array_headers)
@@ -3458,6 +3463,9 @@ fn (mut tc TypeChecker) ownership_return_prescan_fn_state_count(name string) int
 	if st.fresh_array_returns['${name}\x01${decl_file}'] {
 		n++
 	}
+	if st.fresh_string_returns[name] {
+		n++
+	}
 	n += (st.ownership_fn_returns_param[name] or { []int{} }).len
 	n += (st.ownership_fn_array_headers[name] or { []int{} }).len
 	n += (st.ownership_fn_return_params[name] or { []OwnershipReturnParamSlot{} }).len
@@ -3534,6 +3542,13 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 			tc.ownership_add_fn_return_slot(fn_name, 0)
 		}
 	}
+	if tc.autofree_mode && tc.parse_type(fn_node.typ) is String {
+		has_return, all_fresh := tc.ownership_prescan_fresh_string_returns(fn_node)
+		if has_return && all_fresh {
+			st.own_summaries()
+			st.fresh_string_returns[fn_name] = true
+		}
+	}
 	st.cur_fn = saved_cur_fn
 	st.ownership_fn_value_vars = saved_fn_value_vars
 }
@@ -3565,6 +3580,74 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_returns(node flat.Node, lo
 		has_return = has_return || found
 	}
 	return has_return, true
+}
+
+// ownership_prescan_fresh_string_returns reports whether a function returns, and whether each
+// of its returns is a literal or a string that the return expression itself allocates: a
+// concatenation or an interpolation. A literal's free is a no-op, so such a result can be
+// released by a caller that only reads it.
+fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(node flat.Node) (bool, bool) {
+	if node.kind == .return_stmt {
+		if node.children_count != 1 {
+			return true, false
+		}
+		return true, tc.ownership_expr_is_fresh_string(tc.a.child(&node, 0))
+	}
+	mut has_return := false
+	for i in 0 .. node.children_count {
+		child := tc.a.child_node(&node, i)
+		if child.kind in [.fn_decl, .fn_literal, .lambda_expr, .defer_stmt] {
+			continue
+		}
+		found, fresh := tc.ownership_prescan_fresh_string_returns(*child)
+		if !fresh {
+			return true, false
+		}
+		has_return = has_return || found
+	}
+	return has_return, true
+}
+
+fn (mut tc TypeChecker) ownership_expr_is_fresh_string(id flat.NodeId) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		match node.kind {
+			.paren {
+				if node.children_count == 0 {
+					return false
+				}
+				cur = tc.a.child(node, 0)
+			}
+			.string_literal, .string_interp {
+				return true
+			}
+			.infix {
+				// The builtin concatenation always allocates. An overloaded `+` of a string
+				// alias, which can return an operand, has the alias as its result type.
+				return node.op == .plus && node.children_count == 2
+					&& tc.resolve_type(cur) is String
+			}
+			.call {
+				if tc.resolve_type(cur) !is String {
+					return false
+				}
+				// Resolving the callee records the dependency that rescans this function
+				// once the callee's summary changes.
+				if info := tc.ownership_prescan_call_info(*node, map[string]Type{}) {
+					if tc.ownership_state().fresh_string_returns[info.name] {
+						return true
+					}
+				}
+				return tc.ownership_prescan_builtin_fresh_string_call(*node, map[string]Type{})
+					|| tc.ownership_expr_creates_owned_value(cur)
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, local_types map[string]Type) bool {
@@ -3602,28 +3685,31 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 	if node.kind == .string_literal {
 		return true
 	}
-	if node.kind == .call {
-		if info := tc.ownership_prescan_call_info(*node, local_types) {
-			if info.name in ['string.clone', 'string.to_owned', 'string.repeat']
-				&& tc.ownership_fn_declared_in_builtin(info.name) {
-				return true
-			}
-		} else if node.children_count > 0 {
-			callee := tc.a.child_node(node, 0)
-			if callee.kind == .selector && callee.children_count > 0
-				&& callee.value in ['clone', 'to_owned', 'repeat'] {
-				recv_id := tc.a.child(callee, 0)
-				recv_type := local_types[tc.ownership_expr_ident_name(recv_id)] or {
-					tc.resolve_type(recv_id)
-				}
-				if recv_type is String && tc.ownership_fn_declared_in_builtin('string.${callee.value}') {
-					return true
-				}
-			}
-		}
+	if node.kind == .call && tc.ownership_prescan_builtin_fresh_string_call(*node, local_types) {
+		return true
 	}
 	typ := local_types[tc.ownership_expr_ident_name(id)] or { tc.resolve_type(id) }
 	return typ !is Unknown && !tc.ownership_type_requires_destruction(typ)
+}
+
+// ownership_prescan_builtin_fresh_string_call reports a call of a builtin string method that
+// returns a new allocation. Prescanning precedes the checks that record call results.
+fn (mut tc TypeChecker) ownership_prescan_builtin_fresh_string_call(node flat.Node, local_types map[string]Type) bool {
+	if info := tc.ownership_prescan_call_info(node, local_types) {
+		return info.name in ['string.clone', 'string.to_owned', 'string.repeat']
+			&& tc.ownership_fn_declared_in_builtin(info.name)
+	}
+	if node.children_count == 0 {
+		return false
+	}
+	callee := tc.a.child_node(&node, 0)
+	if callee.kind != .selector || callee.children_count == 0
+		|| callee.value !in ['clone', 'to_owned', 'repeat'] {
+		return false
+	}
+	recv_id := tc.a.child(callee, 0)
+	recv_type := local_types[tc.ownership_expr_ident_name(recv_id)] or { tc.resolve_type(recv_id) }
+	return recv_type is String && tc.ownership_fn_declared_in_builtin('string.${callee.value}')
 }
 
 // Only direct parameter-header returns guarantee that a synthetic slice argument
@@ -13366,6 +13452,16 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(fn_name string) bool {
 		&& st.ownership_fn_returns_param[name].len == 0
 		&& st.ownership_fn_return_params[name].len == 0
 		&& st.ownership_fn_return_param_descs[name].len == 0
+}
+
+// ownership_fn_returns_fresh_string reports whether every return of the function `fn_name`
+// is a literal or a string allocated by the return expression, such as a concatenation.
+// The result is then independent of the arguments and of any retained storage.
+pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(fn_name string) bool {
+	if tc.ownership == unsafe { nil } || fn_name == '' {
+		return false
+	}
+	return tc.ownership.fresh_string_returns[tc.fn_ownership_names[fn_name] or { fn_name }]
 }
 
 // A conditional string can be dropped when every value arm produces an allocation

@@ -141,6 +141,7 @@ fn (g &FlatGen) string_join_part_is_owned(id flat.NodeId) bool {
 		// Only the resolved callee can establish ownership of the returned buffer.
 		name := g.resolved_call_name(current) or { return false }
 		return g.tc.ownership_fn_returns_fresh_owned(name)
+			|| g.tc.ownership_fn_returns_fresh_string(name)
 	}
 	return false
 }

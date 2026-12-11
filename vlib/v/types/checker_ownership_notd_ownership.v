@@ -107,6 +107,11 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(_ string) bool {
 	return false
 }
 
+// ownership_fn_returns_fresh_string reports no fresh string returns without ownership checking.
+pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
+	return false
+}
+
 // ownership_assoc_base_moves_value reports no consumed struct-update bases without ownership checking.
 pub fn (tc &TypeChecker) ownership_assoc_base_moves_value(_ flat.NodeId) bool {
 	return false
