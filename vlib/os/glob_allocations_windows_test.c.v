@@ -2,11 +2,14 @@
 // On Windows `os.glob` converts each pattern to a UTF-16 buffer for `FindFirstFile`. Without a
 // collector a buffer that is not freed stays allocated, so the test counts the live blocks of the
 // size that buffer has, `(len + 1) * 2` bytes, around many calls.
+// A block counts only when it starts with the text that buffer holds, so a block of the same
+// size that holds something else, such as an error message, is not counted.
 import os
 
 #include "@VEXEROOT/vlib/os/testdata/rename_heap_tracking.h"
 
 fn C.rename_heap_watch(size u64)
+fn C.rename_heap_watch_text(ascii &char, size u64)
 fn C.rename_heap_live_count() int
 
 const calls = 100
@@ -25,20 +28,20 @@ fn test_glob_frees_the_buffer_of_its_pattern() ! {
 	missing := os.join_path(folder, 'a_missing_folder', '*.txt')
 	assert wide_size(matching) != wide_size(missing)
 	// The count sees a buffer: one `to_wide` of a pattern that long is one live block until freed.
-	C.rename_heap_watch(wide_size(matching))
+	C.rename_heap_watch_text(&char(matching.str), wide_size(matching))
 	probe := matching.to_wide()
 	assert C.rename_heap_live_count() == 1
 	unsafe { free(probe) }
 	assert C.rename_heap_live_count() == 0
 	// A pattern that matches reaches the listing, one in a missing folder the exit where
 	// `FindFirstFile` fails.
-	C.rename_heap_watch(wide_size(matching))
+	C.rename_heap_watch_text(&char(matching.str), wide_size(matching))
 	for _ in 0 .. calls {
 		found := os.glob(matching)!
 		assert found.len == 1
 	}
 	matched := C.rename_heap_live_count()
-	C.rename_heap_watch(wide_size(missing))
+	C.rename_heap_watch_text(&char(missing.str), wide_size(missing))
 	mut failures := 0
 	for _ in 0 .. calls {
 		os.glob(missing) or {

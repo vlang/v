@@ -1352,12 +1352,9 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	if application_name != '' {
 		application_name_ptr = application_name.to_wide()
 	}
-	// to_wide allocates a buffer that nothing else holds, so it is freed here.
-	defer {
-		if application_name_ptr != unsafe { nil } {
-			unsafe { free(application_name_ptr) }
-		}
-	}
+	// to_wide allocates a buffer that nothing else holds, so it is freed here. Without an
+	// application name the pointer stays nil, and `free` returns at once for nil.
+	defer { unsafe { free(application_name_ptr) } }
 	windows_avoid_long_temp_env()
 	create_process_ok := C.CreateProcessW(application_name_ptr, command_line_ptr, 0, 0, C.TRUE,
 		C.CREATE_NO_WINDOW, 0, 0, voidptr(&start_info), voidptr(&proc_info))

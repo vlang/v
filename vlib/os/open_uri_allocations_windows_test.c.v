@@ -2,6 +2,8 @@
 // On Windows `os.open_uri` converts the verb `open` and the uri to UTF-16 buffers for
 // `ShellExecuteW`. Without a collector a buffer that is not freed stays allocated, so the test
 // counts the live blocks of the size each buffer has, `(len + 1) * 2` bytes, around many calls.
+// A block counts only when it starts with the text that buffer holds, so a block of the same
+// size that holds something else, such as an error message, is not counted.
 // The uri names a file that does not exist, so no program is started: `ShellExecuteW` returns
 // an error, which `open_uri` does not report.
 import os
@@ -9,6 +11,7 @@ import os
 #include "@VEXEROOT/vlib/os/testdata/rename_heap_tracking.h"
 
 fn C.rename_heap_watch(size u64)
+fn C.rename_heap_watch_text(ascii &char, size u64)
 fn C.rename_heap_live_count() int
 
 const calls = 100
@@ -18,9 +21,9 @@ fn wide_size(p string) u64 {
 	return u64((p.len + 1) * 2)
 }
 
-// live_after_open_uri counts the live blocks of `size` bytes after `calls` calls with `uri`.
-fn live_after_open_uri(uri string, size u64) int {
-	C.rename_heap_watch(size)
+// live_after_open_uri counts the live UTF-16 copies of `text` after `calls` calls with `uri`.
+fn live_after_open_uri(uri string, text string) int {
+	C.rename_heap_watch_text(&char(text.str), wide_size(text))
 	for _ in 0 .. calls {
 		os.open_uri(uri) or { panic(err) }
 	}
@@ -34,12 +37,12 @@ fn test_open_uri_frees_the_buffers_of_its_verb_and_uri() {
 	assert !os.exists(uri)
 	assert wide_size(uri) != wide_size('open')
 	// The count sees a buffer: one `to_wide` of a text that long is one live block until freed.
-	C.rename_heap_watch(wide_size(uri))
+	C.rename_heap_watch_text(&char(uri.str), wide_size(uri))
 	probe := uri.to_wide()
 	assert C.rename_heap_live_count() == 1
 	unsafe { free(probe) }
 	assert C.rename_heap_live_count() == 0
-	uri_live := live_after_open_uri(uri, wide_size(uri))
-	verb_live := live_after_open_uri(uri, wide_size('open'))
+	uri_live := live_after_open_uri(uri, uri)
+	verb_live := live_after_open_uri(uri, 'open')
 	assert [uri_live, verb_live] == [0, 0], 'live buffers after: the uri, the verb'
 }
