@@ -48,14 +48,21 @@ static void rename_heap_watch(unsigned long long size) {
 }
 
 // rename_heap_watch_text starts counting live blocks of `size` bytes that start with the ASCII
-// text `ascii` as UTF-16, forgetting earlier ones. A text too long for the table, or longer than
-// `size` holds, counts nothing, which the caller's probe of a kept buffer then reports.
+// text `ascii` as UTF-16, forgetting earlier ones. A text it cannot match makes the count unknown
+// (-1), so the caller's assert fails rather than seeing no block: one too long for the table or
+// for `size`, or one with a byte that is not ASCII, such as a path in a temporary folder whose
+// name is not ASCII.
 static void rename_heap_watch_text(const char *ascii, unsigned long long size) {
     rename_heap_watch(size);
     int len = 0;
-    while (ascii[len]) len++;
-    if (len > RENAME_HEAP_TEXT_MAX || (unsigned long long)len * 2 > size) {
+    int ascii_only = 1;
+    while (ascii[len]) {
+        if ((unsigned char)ascii[len] >= 0x80) ascii_only = 0;
+        len++;
+    }
+    if (!ascii_only || len > RENAME_HEAP_TEXT_MAX || (unsigned long long)len * 2 > size) {
         rename_heap_size = 0;
+        rename_heap_overflow = 1;
         return;
     }
     for (int i = 0; i < len; i++) rename_heap_text[i] = (unsigned char)ascii[i];
@@ -63,7 +70,8 @@ static void rename_heap_watch_text(const char *ascii, unsigned long long size) {
 }
 
 // rename_heap_live_count gives the number of live blocks of the watched size, and with a text set
-// only those that start with it, or -1 when the table overflowed and the count is not known.
+// only those that start with it, or -1 when the count is not known: the table overflowed, or the
+// text cannot be matched.
 static int rename_heap_live_count(void) {
     if (rename_heap_overflow) return -1;
     int count = 0;

@@ -4,6 +4,7 @@ import os
 #include "@VEXEROOT/vlib/os/testdata/rename_heap_tracking.h"
 
 fn C.rename_heap_watch(size u64)
+fn C.rename_heap_watch_text(ascii &char, size u64)
 fn C.rename_heap_live_count() int
 
 fn test_mmap_releases_windows_path_buffers() ! {
@@ -13,8 +14,9 @@ fn test_mmap_releases_windows_path_buffers() ! {
 	defer { os.rm(path) or {} }
 	defer { C.rename_heap_watch(0) }
 
-	// ASCII paths use exactly (len + 1) * 2 bytes for their UTF-16 representation.
-	C.rename_heap_watch(u64((path.len + 1) * 2))
+	// ASCII paths use exactly (len + 1) * 2 bytes for their UTF-16 representation. A block counts
+	// only when it starts with the path, so an error message of the same size is not counted.
+	C.rename_heap_watch_text(&char(path.str), u64((path.len + 1) * 2))
 	probe := path.to_wide()
 	assert C.rename_heap_live_count() == 1
 	unsafe { free(probe) }
@@ -27,7 +29,7 @@ fn test_mmap_releases_windows_path_buffers() ! {
 		assert C.rename_heap_live_count() == 0
 	}
 
-	C.rename_heap_watch(u64((missing.len + 1) * 2))
+	C.rename_heap_watch_text(&char(missing.str), u64((missing.len + 1) * 2))
 	for _ in 0 .. 32 {
 		os.mmap_open(missing, .read_only) or {
 			assert os.is_not_exist(err)
