@@ -174,6 +174,10 @@ fn test_tcc_icon_build_embeds_the_icon_and_the_manifest() ! {
 // `-arch` and builds for its own machine, so the manifest object is built for that machine
 // too. An object for the `-arch` machine would make TinyCC fail and V fall back to GCC.
 fn test_tcc_build_with_another_arch_embeds_for_the_tcc_machine() ! {
+	if !os.is_file(os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')) {
+		eprintln('skipped: no bundled tcc')
+		return
+	}
 	root := manifest_test_root('v3_long_path_manifest_arch')!
 	defer {
 		os.rmdir_all(root) or {}
