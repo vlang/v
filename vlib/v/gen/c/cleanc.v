@@ -28972,6 +28972,11 @@ fn (g &FlatGen) string_plus_call_is_nested(_id flat.NodeId, node flat.Node) bool
 	if g.is_string_plus_call(lhs) || g.is_string_plus_call(rhs) {
 		return true
 	}
+	if g.autofree_string_join_parts()
+		&& (g.string_join_part_is_owned(g.a.child(&node, 1))
+			|| g.string_join_part_is_owned(g.a.child(&node, 2))) {
+		return true
+	}
 	if _ := g.interpolation_buffer_size(g.a.child(&node, 1), 0) {
 		return true
 	}
