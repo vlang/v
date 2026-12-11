@@ -1183,3 +1183,18 @@ fn test_openapi_handler_metadata_named_attribute_parsing() {
 		assert false, 'an empty named metadata method must be rejected'
 	}
 }
+
+fn test_openapi_operation_metadata_named_attribute_parsing() {
+	cases := [
+		['/x', 'post', 'veb.OpenApiSummary', "veb.OpenApiSummary_value: 'Hello'"],
+		['/x', 'post', 'veb.OpenApiOperationId', "veb.OpenApiOperationId_value: 'hello'"],
+		['/x', 'post', 'veb.OpenApiSummary', "veb.OpenApiSummary_value: 'Hello'",
+			'veb.OpenApiOperationId', "veb.OpenApiOperationId_value: 'hello'"],
+	]
+	for attributes in cases {
+		methods, path, host := parse_attrs('x', attributes)!
+		assert methods == [http.Method.post]
+		assert path == '/x'
+		assert host == ''
+	}
+}

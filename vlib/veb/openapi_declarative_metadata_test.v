@@ -360,6 +360,12 @@ fn (app &DeclarativeNamedMetadataController) empty(mut ctx DeclarativeTagContext
 	return ctx.text('empty')
 }
 
+@[OpenApiSummary(value: 'Named field summary'); OpenApiOperationId(value: 'namedFieldOperation')]
+@['/named-field'; post]
+fn (app &DeclarativeNamedMetadataController) named_field(mut ctx DeclarativeTagContext) Result {
+	return ctx.text('named field')
+}
+
 fn test_openapi_declarative_operation_metadata_overrides_generated_defaults() {
 	mut app := &DeclarativeNamedMetadataRoot{}
 	mut controller := &DeclarativeNamedMetadataController{}
@@ -374,6 +380,9 @@ fn test_openapi_declarative_operation_metadata_overrides_generated_defaults() {
 	empty := declarative_api_at(raw, 'paths', '/v1/empty', 'post')
 	assert declarative_api_at(empty, 'summary').str() == 'empty'
 	assert declarative_api_at(empty, 'operationId').str().contains('5fempty_5fpost')
+	named_field := declarative_api_at(raw, 'paths', '/v1/named-field', 'post')
+	assert declarative_api_at(named_field, 'summary').str() == 'Named field summary'
+	assert declarative_api_at(named_field, 'operationId').str() == 'namedFieldOperation'
 }
 
 struct DeclarativeDuplicateIdRoot {

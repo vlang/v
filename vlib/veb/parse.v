@@ -59,7 +59,12 @@ fn parse_attrs(name string, attrs []string) !([]http.Method, string, string) {
 			x.delete(i)
 			continue
 		}
-		if attribute_name in ['OpenApiSummary', 'OpenApiOperationId'] {
+		if attribute_name in [
+			'OpenApiSummary',
+			'OpenApiSummary_value',
+			'OpenApiOperationId',
+			'OpenApiOperationId_value',
+		] {
 			x.delete(i)
 			continue
 		}
