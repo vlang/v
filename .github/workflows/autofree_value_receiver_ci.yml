@@ -47,7 +47,15 @@ jobs:
         run: ./v -silent vlib/v/compiler_tests/autofree_value_receiver_cleanup_test.v
       - name: Check ownership return summaries
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: ./v -d ownership -silent vlib/v/types/checker_ownership_prescan_test.v
+        run: |
+          unit_dir="$(mktemp -d)"
+          trap 'rm -rf "$unit_dir"' EXIT
+          # Use the repository's compatibility bootstrap to compile the checker
+          # into its unit test without ownership-checking the checker itself.
+          sh cmd/tools/vc_compat.sh vc/v.c cc -DCUSTOM_DEFINE_v1_fallback \
+            -std=c99 -w -o "$unit_dir/vunit" -- -lm -lpthread
+          VROOT="$PWD" "$unit_dir/vunit" -gc none -path "$PWD/vlib" -enable-globals \
+            -d ownership -silent vlib/v/types/checker_ownership_prescan_test.v
       - name: Check receiver cleanup with AddressSanitizer and LeakSanitizer
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
