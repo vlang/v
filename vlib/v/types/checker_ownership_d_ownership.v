@@ -9590,6 +9590,10 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 		}
 		tc.ownership_reject_global_move(rhs_name, assign_id, lhs_name, false)
 		if rhs_name in st.owned_vars {
+			if tc.ownership_clone_autofree_owned_field_read(rhs_id, rhs_name, lhs_type) {
+				tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
+				return
+			}
 			descendants := tc.ownership_owned_descendant_names(rhs_name)
 			source_type := tc.ownership_type_for_var(rhs_name, lhs_type)
 			if tc.ownership_move_var_result(rhs_name, lhs_name, assign_id, false, '', true) {
@@ -11127,6 +11131,12 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 	}
 	name := tc.ownership_expr_ident_name(id)
 	if name.len > 0 {
+		if (name in tc.ownership_state().owned_vars
+			|| tc.ownership_owned_descendant_names(name).len > 0)
+			&& tc.ownership_clone_autofree_owned_field_read(expr_id, name, lhs_type) {
+			tc.ownership_mark_owned(lhs_name, tc.resolve_type(id), pos)
+			return true
+		}
 		if tc.ownership_collect_named_conditional_move_sources(name, mut moved_sources) {
 			return true
 		}
@@ -15073,6 +15083,74 @@ fn (tc &TypeChecker) ownership_cur_fn_is_manualfree() bool {
 	}
 	return tc.a.nodes[tc.cur_fn_node_id].skip_ownership_drops()
 		|| tc.declaration_has_attribute(flat.NodeId(tc.cur_fn_node_id), 'manualfree')
+}
+
+// Autofree's implicit aggregate cleanup releases every field of a live owner. Moving
+// an owned field out would leave that root drop and the destination releasing the same
+// storage, so give the destination an independent clone instead.
+fn (mut tc TypeChecker) ownership_clone_autofree_owned_field_read(id flat.NodeId, name string, target_type Type) bool {
+	if !tc.autofree_mode || !tc.valid_node_id(id) || !name.contains('.') {
+		return false
+	}
+	// A `@[manualfree]` body releases its locals itself; keep its field reads shallow.
+	if tc.ownership_cur_fn_is_manualfree() {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	if tc.a.node(clean_id).kind != .selector || tc.ownership_projection_reads_through_pointer(clean_id)
+		|| !tc.ownership_projection_has_implicit_drops(clean_id) {
+		return false
+	}
+	root := name.all_before('.').all_before('[')
+	st := tc.ownership_state()
+	if root == '' || root !in st.owned_vars || root in st.moved_vars
+		|| tc.ownership_live_drop_entry(root) == none {
+		return false
+	}
+	mut typ := tc.resolve_type(clean_id)
+	clean_typ := unalias_type(typ)
+	if clean_typ is OptionType {
+		// Only an `or` read that unwraps the payload is cloned; the lowering clones
+		// the success value, never the option wrapper itself.
+		if unalias_type(target_type) is OptionType {
+			return false
+		}
+		typ = *clean_typ.base_type
+	}
+	if !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_borrowed_copy_missing_clone(clean_id, typ) != none {
+		return false
+	}
+	mut st_mut := tc.ownership_state()
+	st_mut.borrowed_projection_actions[int(id)] = .clone_value
+	if clean_id != id {
+		st_mut.borrowed_projection_actions[int(clean_id)] = .clone_value
+	}
+	return true
+}
+
+// ownership_projection_has_implicit_drops reports whether every aggregate that the field
+// projection `id` reads from is released field by field. An explicit `drop()` decides
+// on its own which fields it releases.
+fn (tc &TypeChecker) ownership_projection_has_implicit_drops(id flat.NodeId) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.nodes[int(cur)]
+		if node.kind == .paren && node.children_count > 0 {
+			cur = tc.a.child(&node, 0)
+			continue
+		}
+		if node.kind !in [.selector, .index] || node.children_count == 0 {
+			return node.kind == .ident
+		}
+		base := tc.a.child(&node, 0)
+		base_type := unalias_type(tc.resolve_type(base))
+		if base_type is Struct && tc.ownership_type_has_explicit_drop(base_type.source_type_id()) {
+			return false
+		}
+		cur = base
+	}
+	return false
 }
 
 fn (tc &TypeChecker) ownership_expr_is_fixed_array_range(id flat.NodeId) bool {
