@@ -360,3 +360,108 @@ fn test_deterministic_duplex_network_with_loss_reordering_duplication_and_backpr
 	assert client.sender.in_flight == 0
 	assert server.sender.in_flight == 0
 }
+
+fn test_close_sends_fin_only_after_queued_data_is_sent() ! {
+	config := Config{ max_packet_size: 150, send_buffer: 4096 }
+	mut client, mut server := connected_pair(config, 2200)!
+	written := client.write([]u8{len: 600, init: 65}, 1000)!
+	assert written.outgoing.len == 2, 'window must admit two packets: ${written.outgoing.len}'
+	assert client.queued_len() == 340
+	fin_out := client.close(1100)!
+	assert fin_out.outgoing.len == 0, 'FIN must wait for the queued remainder'
+	ack2 := server.poll(written.outgoing[0], 1200)!
+	round2 := client.poll(ack2.outgoing[0], 1300)!
+	for datagram in round2.outgoing {
+		assert decode_packet(datagram)!.kind == .data, 'FIN sent before queued data drained'
+	}
+	ack3 := server.poll(written.outgoing[1], 1210)!
+	round3 := client.poll(ack3.outgoing[0], 1310)!
+	assert client.queued_len() == 0
+	mut data_seqs := []u16{}
+	for datagram in written.outgoing {
+		data_seqs << decode_packet(datagram)!.seq_nr
+	}
+	for datagram in round2.outgoing {
+		data_seqs << decode_packet(datagram)!.seq_nr
+	}
+	for datagram in round3.outgoing[..round3.outgoing.len - 1] {
+		packet := decode_packet(datagram)!
+		assert packet.kind == .data
+		data_seqs << packet.seq_nr
+	}
+	for i in 1 .. data_seqs.len {
+		assert data_seqs[i] == data_seqs[i - 1] + 1, 'DATA sequences must be contiguous'
+	}
+	fin := decode_packet(round3.outgoing[round3.outgoing.len - 1])!
+	assert fin.kind == .fin, 'FIN must be the last packet after queued data'
+	assert fin.seq_nr == data_seqs[data_seqs.len - 1] + 1
+	if _ := client.write([u8(122)], 1600) {
+		assert false, 'write after close accepted'
+	}
+}
+
+fn test_reply_delay_uses_wrapped_wire_timestamp() ! {
+	mut client := new_client(1000, Config{})!
+	mut server := new_server(2000, Config{})!
+	base := u64(700_000_000_000_000)
+	syn := client.start(base)!
+	assert syn.outgoing.len == 1
+	reply := server.poll(syn.outgoing[0], base + 1000)!
+	assert reply.outgoing.len == 1
+	state := decode_packet(reply.outgoing[0])!
+	assert state.timestamp_difference == u32(1000), 'wrapped delay: ${state.timestamp_difference}'
+	assert server.reply_delay == u32(1000)
+}
+
+fn test_syn_advertises_receive_window_and_server_writes_first() ! {
+	mut client := new_client(1500, Config{ receive_buffer: 12345 })!
+	mut server := new_server(2500, Config{ receive_buffer: 12345 })!
+	syn := client.start(1000)!
+	state_syn := decode_packet(syn.outgoing[0])!
+	assert state_syn.window_size == u32(12345), 'SYN window: ${state_syn.window_size}'
+	server.poll(syn.outgoing[0], 1100)!
+	assert server.sender.peer_window == u32(12345)
+	first := server.write('first'.bytes(), 1200)!
+	assert first.outgoing.len == 1, 'server-first write must emit immediately'
+}
+
+fn test_state_sack_reports_out_of_order_gap() ! {
+	mut client, mut server := connected_pair(Config{}, 600)!
+	w1 := client.write('aaa'.bytes(), 100)!
+	w2 := client.write('bbb'.bytes(), 110)!
+	w3 := client.write('ccc'.bytes(), 120)!
+	gap := server.poll(w3.outgoing[0], 200)!
+	assert gap.outgoing.len == 1
+	gap_state := decode_packet(gap.outgoing[0])!
+	assert gap_state.ack_nr == u16(1)
+	assert gap_state.selective_ack() == [u8(2), 0, 0, 0], 'SACK for seq 4'
+	first := server.poll(w1.outgoing[0], 210)!
+	first_state := decode_packet(first.outgoing[0])!
+	assert first_state.ack_nr == u16(2)
+	assert first_state.selective_ack() == [u8(1), 0, 0, 0], 'SACK must still mark seq 4'
+	fill := server.poll(w2.outgoing[0], 220)!
+	fill_state := decode_packet(fill.outgoing[0])!
+	assert fill_state.ack_nr == u16(4)
+	assert fill_state.selective_ack().len == 0
+	read := server.read(9, 230)!
+	assert read.data.bytestr() == 'aaabbbccc'
+}
+
+fn test_timeout_doubles_deadline_before_rescheduling() ! {
+	mut client, mut server := connected_pair(Config{}, 700)!
+	w := client.write('retry'.bytes(), 1300)!
+	assert w.outgoing.len == 1
+	deadline := w.next_timeout or { panic('no data timeout') }
+	base_timeout := client.sender.timeout
+	assert deadline == u64(1300) + base_timeout
+	to := client.tick(deadline)!
+	assert to.outgoing.len == 1
+	original := decode_packet(w.outgoing[0])!
+	resent := decode_packet(to.outgoing[0])!
+	assert resent.seq_nr == original.seq_nr
+	assert resent.payload == original.payload
+	assert client.sender.timeout == base_timeout * 2
+	assert client.sender.packet_size == 150
+	next := to.next_timeout or { panic('no rescheduled timeout') }
+	assert next == deadline + base_timeout * 2, 'next deadline must use doubled timeout: ${next}'
+}
