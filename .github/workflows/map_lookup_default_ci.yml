@@ -35,23 +35,31 @@ jobs:
           use-prebuilt: 'false'
           symlink: 'false'
       - name: Rebuild the compiler
+        id: rebuild
         run: ./v self
       - name: Verify formatting
-        run: ./v fmt -verify vlib/v/transform/map.v vlib/v/compiler_tests/autofree_map_lookup_default_test.v
+        run: |
+          ./v fmt -w vlib/v/transform/map.v vlib/v/compiler_tests/autofree_map_lookup_default_test.v
+          git diff --exit-code -- vlib/v/transform/map.v vlib/v/compiler_tests/autofree_map_lookup_default_test.v
       # Run this file explicitly: the broad CI suites currently skip autofree tests.
       - name: Check lookup allocations and lifetimes with Clang
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: ./v -silent vlib/v/compiler_tests/autofree_map_lookup_default_test.v
       - name: Check lookup allocations and lifetimes with GCC
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         env:
           VFLAGS: -cc gcc
         run: ./v -silent vlib/v/compiler_tests/autofree_map_lookup_default_test.v
       - name: Check fallback storage under AddressSanitizer
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         env:
           VFLAGS: -cc clang -g -cflags -fsanitize=address -cflags -fno-omit-frame-pointer
           # The heap tracker checks the lookup itself; map-literal leaks have separate coverage.
           ASAN_OPTIONS: halt_on_error=1:detect_stack_use_after_return=1:detect_leaks=0
         run: ./v -silent vlib/v/compiler_tests/autofree_map_lookup_default_test.v
       - name: Check compiler diagnostics
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: ./v -silent vlib/v/compiler_errors_test.v
       - name: Check map lowering and C generation
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
         run: ./v -silent test vlib/v/transform/ vlib/v/gen/c/
