@@ -180,3 +180,36 @@ fn test_generic_type_name_indexes_refresh_after_prepared_checker_replacement() {
 	t.prepare()
 	assert t.is_known_main_struct_type_name_id(flat.source_type_id('main.Local'))
 }
+
+fn test_comptime_struct_type_excludes_interface_c_struct_short_names() {
+	for prepared in [false, true] {
+		mut a := flat.FlatAst.new()
+		mut tc := types.TypeChecker.new(&a)
+		ierror := flat.source_type_id('IError')
+		c_ierror := flat.source_type_id('C.IError')
+		tc.interface_names[ierror] = true
+		tc.interface_names[flat.source_type_id('main.Reader')] = true
+		tc.structs[c_ierror] = []types.StructField{}
+		tc.structs[flat.source_type_id('C.Reader')] = []types.StructField{}
+		mut t := new_transformer(mut a, &tc, map[string]bool{})
+		if prepared {
+			t.build_generic_alias_name_index()
+		}
+		for name in ['IError', 'builtin.IError', 'Reader', 'main.Reader'] {
+			typ := flat.source_type_id(name)
+			assert !t.comptime_struct_type_known(typ), name
+			matches := t.comptime_type_matches_id(typ, comptime_type_group_struct) or {
+				panic('unresolved struct condition for ${name}')
+			}
+			assert !matches, name
+			meta := t.field_meta_for('value', typ, typ, 'main', false, FieldDeclMeta{})
+			assert !meta.is_struct, name
+		}
+		for name in ['C.IError', 'C.Reader'] {
+			typ := flat.source_type_id(name)
+			assert t.comptime_struct_type_known(typ), name
+			meta := t.field_meta_for('value', typ, typ, 'main', false, FieldDeclMeta{})
+			assert meta.is_struct, name
+		}
+	}
+}
