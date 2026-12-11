@@ -55,7 +55,7 @@ fn test_nested_module_does_not_shadow_stdlib_dependencies() ! {
 
 	// A module test imports encoding.binary rather than io directly. Qualify
 	// its initial module before seeding the names of already-parsed modules.
-	prefs.module_search_paths = []
+	prefs.module_search_paths = [vlib]
 	mut p := parser.Parser.new(prefs)
 	mut a := p.parse_files([reader])
 	imports := imports_from_files(mut a, [reader])
