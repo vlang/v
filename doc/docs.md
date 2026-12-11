@@ -4211,8 +4211,21 @@ e.g. `user = register(user)` (or `user.register()`) instead of `register(mut use
 Modifying arguments should only be done in performance-critical parts of your application
 to reduce allocations and copying.
 
-For this reason V doesn't allow the modification of arguments with primitive types (e.g. integers).
-Only more complex types such as arrays and maps may be modified.
+A parameter declared directly as `mut value string` or `mut value int` is rejected.
+A generic `mut value T` parameter can specialize to `string` or `int` and update
+the caller's variable.
+
+```v
+fn replace[T](mut value T, next T) {
+	value = next
+}
+
+fn main() {
+	mut value := 'original'
+	replace(mut value, 'updated')
+	assert value == 'updated'
+}
+```
 
 ### Variable number of arguments
 V supports functions that receive an arbitrary, variable amounts of arguments, denoted with the
