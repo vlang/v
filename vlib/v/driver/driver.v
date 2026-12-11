@@ -29924,7 +29924,8 @@ fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.P
 		if module_name.len == 0 || module_name in ['main', 'builtin'] || module_name.contains('.') {
 			continue
 		}
-		if module_name !in explicit_imports {
+		explicitly_imported := module_name in explicit_imports
+		if !explicitly_imported {
 			if module_name !in global_dirs {
 				global_dirs[module_name] = resolve_global_module_path(prefs, module_name, module_name)
 			}
@@ -29934,9 +29935,8 @@ fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.P
 				continue
 			}
 		}
-		identity := initial_module_path_identity(prefs, file_node.value, module_name) or {
-			continue
-		}
+		identity := initial_module_path_identity(prefs, file_node.value, module_name,
+			!explicitly_imported) or { continue }
 		for child_idx in 0 .. file_node.children_count {
 			child_id := int(a.child(&file_node, child_idx))
 			if child_id >= 0 && child_id < a.nodes.len && a.nodes[child_id].kind == .module_decl {
@@ -29947,7 +29947,13 @@ fn canonicalize_colliding_initial_module_nodes(mut a flat.FlatAst, prefs &pref.P
 	}
 }
 
-fn initial_module_path_identity(prefs &pref.Preferences, file string, module_name string) ?string {
+// initial_module_path_identity returns the module name that the location of
+// `file` under a module root implies. With `qualify_by_project`, a module at the
+// top of a project's sources is also qualified with the project name. That only
+// suits a module that collides with a global one: an explicit import of the short
+// name resolves to the same directory, and a second identity would load the same
+// files twice.
+fn initial_module_path_identity(prefs &pref.Preferences, file string, module_name string, qualify_by_project bool) ?string {
 	mut roots := []string{}
 	if prefs.module_search_paths.len > 0 {
 		roots << prefs.module_search_paths
@@ -29977,7 +29983,7 @@ fn initial_module_path_identity(prefs &pref.Preferences, file string, module_nam
 			return relative.replace('/', '.')
 		}
 	}
-	if project_root.len > 0 {
+	if qualify_by_project && project_root.len > 0 {
 		source_root := os.real_path(v3_directory_source_root(project_root)).replace('\\', '/').trim_right('/')
 		prefix := source_root + '/'
 		if file_dir.starts_with(prefix) {
@@ -30364,8 +30370,8 @@ fn resolve_local_or_project_module_path(prefs &pref.Preferences, mod_name string
 	// project root. Importer-local modules and explicit search paths still apply.
 	if project_root.len > 0
 		&& (importing_file.len == 0
-		|| !real_path_is_in_dir(import_dir_real_path(os.dir(importing_file)),
-			import_dir_real_path(os.join_path_single(prefs.vroot, 'vlib')))) {
+			|| !real_path_is_in_dir(import_dir_real_path(os.dir(importing_file)),
+				import_dir_real_path(os.join_path_single(prefs.vroot, 'vlib')))) {
 		if alias_path := resolve_local_module_alias_path(project_root, top_name, mod_name) {
 			return alias_path
 		}
