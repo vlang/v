@@ -22,6 +22,9 @@ exists. The error names the operation and the value that could not be found.
 
 `chunk(array, size)` returns an empty array when `size` is zero or negative.
 
+`uniq` collapses adjacent elements that compare equal with `==`. Floating-point NaNs compare
+unequal, so each input NaN appears once in the output.
+
 `is_sorted(array)` checks ascending order, allowing equal adjacent elements. Empty and
 single-element arrays are sorted. The element type must support ordering comparisons.
 `bisect_left(array, value)` and `bisect_right(array, value)` return insertion positions in an
