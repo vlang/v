@@ -437,6 +437,7 @@ class BatchExecutionTests(unittest.TestCase):
                     "exit /b !ERRORLEVEL!",
                     body,
                     routine("select_tcc_openlibm"),
+                    routine("resolve_executable"),
                     ":download_tcc",
                     '>>"download.txt" echo update existing checkout',
                     "exit /b 0",
