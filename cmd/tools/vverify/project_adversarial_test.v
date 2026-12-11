@@ -51,13 +51,33 @@ fn test_project_snapshot_excludes_other_backend_families() ! {
 	os.mkdir_all(directory)!
 	defer { os.rmdir_all(directory) or {} }
 	os.write_file(os.join_path(directory, 'family.v'), 'module family\npub fn value() int { return 1 }')!
-	// The shared selector keeps this for a C build, but the C backend does not
-	// own it. Copying it into the snapshot used to turn its duplicate declaration
-	// into a builder error, while a normal build tolerates it for vlib sources.
+	// The shared selector keeps these for a C build, but the C backend does not
+	// own them. Copying them into the snapshot used to turn their duplicate
+	// declarations into builder errors, while a normal build tolerates them for
+	// vlib sources.
 	os.write_file(os.join_path(directory, 'family.wasm.v'), 'module family\npub fn value() int { return 2 }')!
+	os.write_file(os.join_path(directory, 'family.native.v'), 'module family\npub fn value() int { return 3 }')!
 	project := load_verification_project([directory])!
 	assert project.sources.len == 1
 	assert os.file_name(project.sources[0].file) == 'family.v'
+	check_project_sources(project)!
+}
+
+fn test_project_snapshot_filters_imported_backend_families() ! {
+	directory := os.join_path(os.vtmp_dir(), 'vverify_family_import_${rand.uuid_v4()}')
+	os.mkdir_all(directory)!
+	defer { os.rmdir_all(directory) or {} }
+	app := os.join_path(directory, 'app')
+	library := os.join_path(app, 'limits')
+	os.mkdir_all(library)!
+	os.write_file(os.join_path(app, 'main.v'), 'module main\nimport limits\npub fn use() int { return limits.value() }')!
+	os.write_file(os.join_path(library, 'limits.v'), 'module limits\npub fn value() int { return 1 }')!
+	os.write_file(os.join_path(library, 'limits.c.v'), 'module limits\npub fn other() int { return 4 }')!
+	os.write_file(os.join_path(library, 'limits.wasm.v'), 'module limits\npub fn value() int { return 2 }')!
+	os.write_file(os.join_path(library, 'limits.native.v'), 'module limits\npub fn value() int { return 3 }')!
+	project := load_verification_project([app])!
+	names := project.sources.map(os.file_name(it.file))
+	assert names == ['main.v', 'limits.v', 'limits.c.v'], names.str()
 	check_project_sources(project)!
 }
 
