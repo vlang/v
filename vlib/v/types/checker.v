@@ -1653,6 +1653,10 @@ pub mut:
 	// fork_overlay is non-nil only on parallel-transform worker forks; see
 	// TransformForkOverlay and fork_for_parallel_transform.
 	fork_overlay &TransformForkOverlay = unsafe { nil }
+	// Dense expression slots below this boundary are shared with a transform
+	// fork's parent. Rechecked types stay in the fork's private sparse cache,
+	// because its interner can allocate inside a disposable arena.
+	fork_expr_type_base int = -1
 	// Immutable declaration indexes shared by checker workers. They are public, so
 	// the tests of other compiler modules can register declarations directly.
 	declaration_attributes map[int][]string
@@ -2093,6 +2097,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		cur_file:                              tc.cur_file
 		resolution_type_mode:                  tc.resolution_type_mode
 		trust_checked_expr_types:              tc.trust_checked_expr_types
+		fork_expr_type_base:                   tc.fork_expr_type_base
 		errors:                                []TypeError{}
 		notices:                               []TypeError{}
 		resolved_calls:                        tc.resolved_calls
@@ -2311,6 +2316,7 @@ const overlay_range_enabled = os.getenv('V3_NO_OVERLAY_RANGE') == ''
 // expr_type lookup on a freshly-created node id indexes a valid array.
 pub fn (tc &TypeChecker) fork_for_parallel_transform(ast &flat.FlatAst) &TypeChecker {
 	mut forked := tc.fork_program_view(ast, map[int][]SymbolId{})
+	forked.fork_expr_type_base = tc.expr_type_values.len
 	// Most transform workers only read signatures. Share the immutable base and
 	// clone it lazily if a worker actually synthesizes a declaration; eagerly
 	// cloning all maps for every scoped batch dominates self-host memory.
@@ -12184,6 +12190,11 @@ fn (tc &TypeChecker) in_check_range(idx int) bool {
 @[direct_array_access; inline]
 pub fn (tc &TypeChecker) invalidate_checked_expr_type(idx int) {
 	tc.invalidate_checked_type_id(idx)
+	// Rewritten nodes must also discard annotations owned by this fork.
+	if idx >= 0 && idx < tc.fork_expr_type_base && tc.sparse_expr_type_values.len > 0 {
+		mut wtc := unsafe { tc }
+		wtc.sparse_expr_type_values.delete(idx)
+	}
 	if idx >= 0 && idx < tc.expr_type_set.len && tc.expr_type_set[idx] {
 		mut wtc := unsafe { tc }
 		wtc.expr_type_set[idx] = false
@@ -12220,6 +12231,9 @@ fn (tc &TypeChecker) cached_expr_type(id flat.NodeId) ?Type {
 @[direct_array_access; inline]
 fn (tc &TypeChecker) cached_expr_type_ref(id flat.NodeId) &Type {
 	idx := int(id)
+	if idx < tc.fork_expr_type_base && tc.sparse_expr_type_values.len > 0 {
+		if typ := tc.sparse_expr_type_values[idx] { return new_type_reference(typ) }
+	}
 	if isnil(tc.storage_query_probe) && (!tc.parallel_check_sparse || tc.in_check_range(idx)) {
 		if idx >= 0 && idx < tc.expr_type_set.len && tc.expr_type_set[idx] {
 			return tc.expr_type_values[idx]
@@ -12975,6 +12989,11 @@ fn (mut tc TypeChecker) remember_expr_type(id flat.NodeId, typ Type) {
 	if should_cache_expr_type(kind, cached_typ) {
 		idx := int(id)
 		if !isnil(tc.storage_query_probe) {
+			tc.sparse_expr_type_values[idx] = cached_typ
+			return
+		}
+		if idx < tc.fork_expr_type_base {
+			// The shared prefix must never retain types from this fork's arena.
 			tc.sparse_expr_type_values[idx] = cached_typ
 			return
 		}
