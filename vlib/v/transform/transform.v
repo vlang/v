@@ -339,7 +339,10 @@ mut:
 	in_return_expr                      bool
 	expected_expr_node                  int = -1
 	expected_expr_type                  u32
-	in_selector_base                    bool
+	// The map index whose entry a `++`/`--` operand mutates (`m[k].field++`); its
+	// lookup inserts the default value for a missing key.
+	map_entry_lvalue_node int = -1
+	in_selector_base      bool
 	// Set while transforming the base of a bound-method-value selector, where a
 	// `first()`/`last()` accessor base must keep its copying semantics instead of being
 	// borrowed in place (see borrow_first_last_accessor / transform_selector_expr).
@@ -29201,6 +29204,23 @@ fn (mut t Transformer) transform_paren_expr(id flat.NodeId, node flat.Node) flat
 	})
 }
 
+// map_entry_lvalue_index returns the index node whose stored entry a field path
+// such as `m[k].a.b` writes through, or -1 when the path has no index root.
+fn (t &Transformer) map_entry_lvalue_index(id flat.NodeId) int {
+	mut cur := id
+	for int(cur) >= 0 {
+		node := t.a.nodes[int(cur)]
+		if node.kind == .index {
+			return int(cur)
+		}
+		if node.kind !in [.paren, .selector] || node.children_count == 0 {
+			break
+		}
+		cur = t.a.child(&node, 0)
+	}
+	return -1
+}
+
 // transform_postfix_expr transforms transform postfix expr data for transform.
 fn (mut t Transformer) transform_postfix_expr(id flat.NodeId, node flat.Node) flat.NodeId {
 	if node.children_count == 0 {
@@ -29248,6 +29268,12 @@ fn (mut t Transformer) transform_postfix_expr(id flat.NodeId, node flat.Node) fl
 			value = t.make_prefix(.mul, value)
 		}
 		t.make_paren(value)
+	} else if node.op in [.inc, .dec] {
+		prev_lvalue_node := t.map_entry_lvalue_node
+		t.map_entry_lvalue_node = t.map_entry_lvalue_index(child_id)
+		value := t.transform_expr(child_id)
+		t.map_entry_lvalue_node = prev_lvalue_node
+		value
 	} else {
 		t.transform_expr(child_id)
 	}
