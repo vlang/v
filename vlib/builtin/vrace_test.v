@@ -72,7 +72,7 @@ $if vrace ? {
 	fn test_vrace_unaligned_range_includes_its_last_word() {
 		vrace_reset()
 		mut storage := [3]u64{}
-		aligned := (u64(&storage) + 7) & ~u64(7)
+		aligned := (u64(unsafe { &storage }) + 7) & ~u64(7)
 		// No data is dereferenced: these are addresses inside storage.
 		vrace_writerange(voidptr(aligned + 7), 2)
 		t := spawn vrace_test_access(voidptr(aligned + 8), false)
