@@ -102,7 +102,7 @@ fn literals() {
  _, _ := literal_values()
 }
 fn field_values(p Payload) (string, string) {
- return p.name, p.name
+ return p.name.clone(), p.name.clone()
 }
 fn borrowed_fields(n int) {
  p := Payload{'x'.repeat(n)}
@@ -203,7 +203,47 @@ fn retained_fallback_view(n int) {
  _, name := option_view(false, n) or { Payload{'f'.repeat(n)}, 'g'.repeat(n) }
  assert name == 'ggg'
 }
+fn all_retained_fallback_view(ok bool, n int) {
+ owner, name := option_view(ok, n) or { Payload{'f'.repeat(n)}, 'g'.repeat(n) }
+ assert owner.name == if ok { 'vvv' } else { 'fff' }
+ assert name == if ok { 'vvv' } else { 'ggg' }
+}
+fn discarded_fallback_view(ok bool, n int) {
+ owner, _ := option_view(ok, n) or { Payload{'f'.repeat(n)}, 'g'.repeat(n) }
+ assert owner.name == if ok { 'vvv' } else { 'fff' }
+}
+fn independent_choice(source string, first bool) (string, int) {
+ if first { return source.clone(), 1 }
+ return source.clone(), 0
+}
+fn independent_choices(n int) {
+ source := 's'.repeat(n)
+ if n > 0 {
+  value, marker := independent_choice(source, true)
+  assert value == 'sss' && marker == 1
+ }
+ if n > 0 {
+  value, marker := independent_choice(source, false)
+  assert value == 'sss' && marker == 0
+ }
+ assert source == 'sss'
+}
 fn main() {
+ eprintln('BEGIN independent_choices')
+ independent_choices(3)
+ eprintln('END independent_choices')
+ eprintln('BEGIN all_retained_view_ok')
+ all_retained_fallback_view(true, 3)
+ eprintln('END all_retained_view_ok')
+ eprintln('BEGIN all_retained_view_none')
+ all_retained_fallback_view(false, 3)
+ eprintln('END all_retained_view_none')
+ eprintln('BEGIN discarded_view_ok')
+ discarded_fallback_view(true, 3)
+ eprintln('END discarded_view_ok')
+ eprintln('BEGIN discarded_view_none')
+ discarded_fallback_view(false, 3)
+ eprintln('END discarded_view_none')
  eprintln('BEGIN view_plain')
  retained_plain_view(3)
  eprintln('END view_plain')
@@ -296,12 +336,17 @@ fn test_autofree_multi_return_slot_cleanup() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, autofree_multi_return_source)!
 	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree', '-gc', 'none',
-			'-d', 'trace_free', ...mode, 'run', source])
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert !out.output.to_lower().contains('double free'), out.output
 		assert !out.output.to_lower().contains('double-free'), out.output
 		for region, expected in {
+			'independent_choices':     3
+			'all_retained_view_ok':    2
+			'all_retained_view_none':  2
+			'discarded_view_ok':       2
+			'discarded_view_none':     2
 			'view_plain':              2
 			'view_option':             2
 			'view_propagated':         2
@@ -345,8 +390,8 @@ fn test_autofree_rejects_ambiguous_temporary_tuple_owners() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, "fn choose(a string, b string, first bool) (string, string) {\n if first { return a, b }\n return b, a\n}\nfn main() {\n a, b := choose('a'.repeat(3), 'b'.repeat(3), true)\n assert a.len + b.len == 6\n}\n")!
 	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree', '-gc', 'none',
-			...mode, '-o', os.join_path(root, 'main'), source])
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', ...mode, '-o', os.join_path(root, 'main'), source])
 		assert out.exit_code != 0
 		assert out.output.contains('cannot infer ownership of ambiguous multi-return temporary aliases'), out.output
 	}
@@ -359,9 +404,70 @@ fn test_autofree_tuple_temporary_does_not_inherit_a_shadowed_function_contract()
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, "fn forward(s string) string { return s }\nfn callback(s string) string { return s.clone() }\nfn pair(a string, b string) (string, string) { return a, b }\nfn use_callback(callback fn (string) string) {\n original := 'owned'.clone()\n a, b := pair(callback(original), 'other'.clone())\n assert a == original\n assert b == 'other'\n}\nfn main() { use_callback(forward) }\n")!
 	for mode in [['-no-parallel'], []string{}] {
-		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree', '-gc', 'none',
-			...mode, '-o', os.join_path(root, 'main'), source])
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', ...mode, '-o', os.join_path(root, 'main'), source])
 		assert out.exit_code != 0
 		assert out.output.contains('cannot infer ownership of a multi-return temporary argument'), out.output
+	}
+}
+
+fn test_autofree_rejects_unproven_multi_return_aliases() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_multi_return_provenance_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	for name, program in {
+		'string': r"fn choose(source string, make_copy bool) (string, int) {
+ if make_copy { return source.clone(), 0 }
+ return source, 0
+}
+fn main() {
+ source := 's'.repeat(3)
+ for make_copy in [true, false] {
+  value, _ := choose(source, make_copy)
+  assert value == 'sss'
+ }
+ assert source == 'sss'
+}
+"
+		'struct': r"struct Payload { name string }
+fn choose(source Payload, make_copy bool) (Payload, int) {
+ if make_copy { return Payload{source.name.clone()}, 0 }
+ return source, 0
+}
+fn main() {
+ source := Payload{'s'.repeat(3)}
+ for make_copy in [true, false] {
+  value, _ := choose(source, make_copy)
+  assert value.name == 'sss'
+ }
+ assert source.name == 'sss'
+}
+"
+		'shadow': r"struct Payload { name string }
+fn choose(source Payload, make_copy bool) (Payload, int) {
+ if make_copy {
+  source := Payload{'fresh'.clone()}
+  return source, 0
+ }
+ return source, 0
+}
+fn main() {
+ source := Payload{'s'.repeat(3)}
+ for make_copy in [true, false] {
+  value, _ := choose(source, make_copy)
+  assert value.name.len > 0
+ }
+ assert source.name == 'sss'
+}
+"
+	} {
+		os.write_file(source, program)!
+		for mode in [['-no-parallel'], []string{}] {
+			out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
+				'-autofree', '-gc', 'none', ...mode, '-o', os.join_path(root, 'main'), source])
+			assert out.exit_code != 0, '${name} ${mode}: ${out.output}'
+			assert out.output.contains('cannot infer independent ownership of this multi-return alias'), '${name} ${mode}: ${out.output}'
+		}
 	}
 }

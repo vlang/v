@@ -157,6 +157,25 @@ fn main() {
 If temporary arguments have ambiguous return aliases, bind them to named locals
 before the multi-value declaration so their outputs can receive independent copies.
 
+If one return slot mixes fresh values with parameter aliases, make each branch return
+an independent copy. The declaration cannot otherwise select a single cleanup rule:
+
+```v
+fn choose_copy(source string, first bool) (string, int) {
+	if first {
+		return source.clone(), 1
+	}
+	return source.clone(), 0
+}
+
+fn main() {
+	source := 'sss'.clone()
+	value, marker := choose_copy(source, true)
+	assert value == 'sss' && marker == 1
+	assert source == 'sss'
+}
+```
+
 ## Autofree filter results
 
 With `-autofree`, the builtin array `.filter()` creates an owned result: a local result

@@ -8712,6 +8712,160 @@ fn (mut tc TypeChecker) ownership_multi_return_argument_is_retained(id flat.Node
 	return true
 }
 
+// Prove that every successful return of this slot forwards an unchanged whole
+// parameter. Unknown bodies and more complex forwarding stay conservative.
+fn (tc &TypeChecker) ownership_return_slot_is_plain_parameter_forward(call_id flat.NodeId, slot int) bool {
+	if slot < 0 {
+		return false
+	}
+	name := tc.resolved_call_name(tc.ownership_unwrap_expr(call_id)) or {
+		return false
+	}
+	decl_module := tc.fn_type_modules[name] or { tc.cur_module }
+	decl := tc.visible_mutation_fn_decl(name, decl_module) or { return false }
+	decl_id := flat.NodeId(decl.idx)
+	if !tc.valid_node_id(decl_id) {
+		return false
+	}
+	fn_node := tc.a.node(decl_id)
+	if fn_node.kind != .fn_decl {
+		return false
+	}
+	return_type := unalias_type(tc.fn_ret_types[name] or { return false })
+	allow_failure := return_type is OptionType || return_type is ResultType
+	payload := if return_type is OptionType {
+		unalias_type(return_type.base_type)
+	} else if return_type is ResultType {
+		unalias_type(return_type.base_type)
+	} else {
+		return_type
+	}
+	mut arity := 1
+	mut slot_type := payload
+	if payload is MultiReturn {
+		if slot >= payload.types.len {
+			return false
+		}
+		arity = payload.types.len
+		slot_type = unalias_type(payload.types[slot])
+	} else if slot != 0 {
+		return false
+	}
+	if slot_type is Unknown {
+		return false
+	}
+	mut param_count := 0
+	mut eligible_params := map[string]bool{}
+	for i in 0 .. fn_node.children_count {
+		param := tc.a.child_node(fn_node, i)
+		if param.kind != .param {
+			break
+		}
+		param_count++
+		if param.value.len == 0 || param.is_mut || param.op == .amp
+			|| tc.ownership_subtree_rebinds_parameter(decl_id, param.value) {
+			continue
+		}
+		// A single-value method can implicitly copy its value receiver on return.
+		// Such a result is not proof of a borrowed whole-parameter return.
+		if arity == 1 && i == 0 && fn_node.value.contains('.') {
+			continue
+		}
+		param_type := unalias_type(tc.parse_type(param.typ))
+		if param_type is Unknown {
+			continue
+		}
+		if semantic_types_equal(param_type, slot_type) {
+			eligible_params[param.value] = true
+		}
+	}
+	if eligible_params.len == 0 || param_count == int(fn_node.children_count) {
+		return false
+	}
+	mut found_return := false
+	for i in param_count .. int(fn_node.children_count) {
+		found, safe := tc.ownership_plain_forward_returns(tc.a.child(fn_node, i),
+			slot, arity, eligible_params, allow_failure)
+		if !safe {
+			return false
+		}
+		found_return = found_return || found
+	}
+	return found_return
+}
+
+// Return whether a successful value return was found and whether every visited
+// path stays within the conservative whole-parameter forwarding proof.
+fn (tc &TypeChecker) ownership_plain_forward_returns(id flat.NodeId, slot int, arity int, eligible_params map[string]bool, allow_failure bool) (bool, bool) {
+	if !tc.valid_node_id(id) {
+		return false, false
+	}
+	node := tc.a.node(id)
+	if node.kind == .return_stmt {
+		if allow_failure && node.children_count == 1 {
+			value_id := tc.ownership_unwrap_expr(tc.a.child(node, 0))
+			value := tc.a.node(value_id)
+			if value.kind == .none_expr {
+				return false, true
+			}
+			value_type := unalias_type(tc.resolve_type(value_id))
+			if value_type is Interface
+				&& value_type.source_type_id() in [
+					ownership_source_ierror,
+					ownership_source_builtin_ierror,
+				] {
+				return false, true
+			}
+		}
+		if int(node.children_count) != arity || slot < 0 || slot >= arity {
+			return true, false
+		}
+		value_id := tc.ownership_unwrap_expr(tc.a.child(node, slot))
+		value := tc.a.node(value_id)
+		if value.kind != .ident || !eligible_params[value.value] {
+			return true, false
+		}
+		// Other returned expressions are evaluated too. Keep calls or mutations
+		// in a sibling output from bypassing the conservative body proof.
+		for i in 0 .. node.children_count {
+			_, safe := tc.ownership_plain_forward_returns(tc.a.child(node, i),
+				slot, arity, eligible_params, allow_failure)
+			if !safe {
+				return true, false
+			}
+		}
+		return true, true
+	}
+	if node.kind in [
+		.fn_decl,
+		.fn_literal,
+		.lambda_expr,
+		.defer_stmt,
+		.assign,
+		.selector_assign,
+		.index_assign,
+		.call,
+	] {
+		return false, false
+	}
+	if node.kind == .block && node.value == 'unsafe' {
+		return false, false
+	}
+	if node.kind == .prefix && node.op == .amp {
+		return false, false
+	}
+	mut found_return := false
+	for i in 0 .. node.children_count {
+		found, safe := tc.ownership_plain_forward_returns(tc.a.child(node, i),
+			slot, arity, eligible_params, allow_failure)
+		if !safe {
+			return false, false
+		}
+		found_return = found_return || found
+	}
+	return found_return, true
+}
+
 // Report whether a returned slot aliases an argument, and whether it needs a copy.
 fn (mut tc TypeChecker) ownership_multi_return_alias_source(id flat.NodeId, index int) (bool, bool) {
 	call_id := tc.ownership_unwrap_expr(id)
@@ -8720,6 +8874,10 @@ fn (mut tc TypeChecker) ownership_multi_return_alias_source(id flat.NodeId, inde
 	if call.kind != .call { return false, false }
 	fn_name := tc.ownership_call_name(call_id)
 	sources := tc.ownership_multi_return_alias_sources(fn_name, index)
+	if sources.len > 0 && !tc.ownership_return_slot_is_plain_parameter_forward(call_id, index) {
+		tc.record_error(.assignment_mismatch, 'cannot infer independent ownership of this multi-return alias; return independent copies on every successful path', id)
+		return true, true
+	}
 	mut source_keys := map[string]bool{}
 	mut fresh := map[int]bool{}
 	for source in sources {
@@ -8894,16 +9052,23 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 			break
 		}
 	}
-	if !drops_owned_slot {
-		return
-	}
 	mut shared_slots := []int{}
 	for i, lhs_id in lhs_ids {
-		if i >= rhs_type.types.len || tc.ownership_lhs_name(lhs_id) == '_'
-			|| independent_slots[i] || !tc.ownership_type_requires_destruction(rhs_type.types[i]) {
+		if i >= rhs_type.types.len || independent_slots[i]
+			|| !tc.ownership_type_requires_destruction(rhs_type.types[i]) {
 			continue
 		}
-		if _ := tc.ownership_borrowed_copy_missing_clone(call_id, rhs_type.types[i]) {
+		// A fallback owner also needs an independent value on success, even for `_`.
+		needs_owner := fallback_owned_slots[i]
+		retained_view := drops_owned_slot && tc.ownership_lhs_name(lhs_id) != '_'
+		if !needs_owner && !retained_view {
+			continue
+		}
+		if bad_type := tc.ownership_borrowed_copy_missing_clone(call_id, rhs_type.types[i]) {
+			if needs_owner {
+				tc.record_error(.assignment_mismatch, 'cannot copy borrowed `${rhs_type.types[i].name()}` value: `${bad_type}` requires ownership destruction but has no compatible `clone()` method; implement `IClone` or use a pointer', rhs_id)
+				return
+			}
 			// Without a safe copy, keep discarded owners alive for their retained views.
 			for j, discarded_id in lhs_ids {
 				if tc.ownership_lhs_name(discarded_id) == '_' {
@@ -8915,15 +9080,17 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 		shared_slots << i
 	}
 	// Return summaries do not always identify views into another returned local.
-	// Copy those retained views before a discarded owning slot is destroyed.
+	// Copy them before a discarded owner is destroyed, or before joining an owned fallback.
 	for i in shared_slots {
 		clone_source := if wrapped { call_id } else { rhs_id }
 		tc.ownership_state().multi_return_clone_slots[ownership_multi_return_slot_key(clone_source, i)] = true
 		tc.ownership_state().multi_return_owned_slots[ownership_multi_return_slot_key(rhs_id, i)] = true
 		name := tc.ownership_lhs_name(lhs_ids[i])
-		tc.ownership_release_borrower(name)
-		tc.ownership_clear_descendant_state(name)
-		tc.ownership_mark_owned(name, rhs_type.types[i], assign_id)
+		if name != '_' {
+			tc.ownership_release_borrower(name)
+			tc.ownership_clear_descendant_state(name)
+			tc.ownership_mark_owned(name, rhs_type.types[i], assign_id)
+		}
 	}
 }
 
