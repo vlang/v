@@ -9,6 +9,7 @@ on:
       - 'vlib/v/types/checker_ownership_d_ownership.v'
       - 'vlib/v/types/checker_ownership_prescan_test.v'
       - 'vlib/v/compiler_tests/autofree_value_receiver_cleanup_test.v'
+      - 'vlib/v/compiler_tests/autofree_temporary_projection_test.v'
       - 'vlib/v/compiler_tests/testdata/autofree_value_receiver_cleanup.vv'
       - '.github/workflows/autofree_value_receiver_ci.yml'
   workflow_dispatch:
@@ -38,7 +39,7 @@ jobs:
         run: ./v self
       - name: Verify formatting
         run: |
-          ./v fmt -w vlib/v/transform/autofree_call_args.v vlib/v/transform/autofree_fresh_storage.v vlib/v/transform/transform.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/types/checker_ownership_prescan_test.v vlib/v/compiler_tests/autofree_value_receiver_cleanup_test.v
+          ./v fmt -w vlib/v/transform/autofree_call_args.v vlib/v/transform/autofree_fresh_storage.v vlib/v/transform/transform.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/types/checker_ownership_prescan_test.v vlib/v/compiler_tests/autofree_value_receiver_cleanup_test.v vlib/v/compiler_tests/autofree_temporary_projection_test.v
           git diff --exit-code
       # Generic test discovery excludes ownership/autofree tests. Invoke this
       # regression directly so its allocation checks run in both compiler modes.

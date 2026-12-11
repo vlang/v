@@ -516,8 +516,14 @@ fn (mut t Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter 
 			receiver = t.a.child(node, 1)
 		}
 		if int(receiver) >= 0 {
-			resolved := t.tc.resolved_call_name(id) or { return false }
-			if resolved != 'string.clone' { return false }
+			// A generic template can leave selector dispatch unresolved until its
+			// parameter has a concrete type. An exact String projection still names
+			// the builtin method below; an identifier can name a shadowing function.
+			if resolved := t.tc.resolved_call_name(id) {
+				if resolved != 'string.clone' { return false }
+			} else if callee.kind != .selector {
+				return false
+			}
 			if typ := t.autofree_param_projection_type(receiver, parameter, param_type) {
 				if typ is types.String {
 					file := t.tc.fn_type_files['string.clone'] or { '' }

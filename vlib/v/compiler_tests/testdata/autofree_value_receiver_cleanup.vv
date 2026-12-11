@@ -173,6 +173,27 @@ fn borrowed_receivers() {
 	}
 }
 
+struct LabelOwner {
+	value string
+}
+
+fn (mut owner LabelOwner) free() {
+	unsafe { owner.value.free() }
+}
+
+fn (owner LabelOwner) label() string {
+	return owner.value
+}
+
+fn fresh_label_owner() LabelOwner {
+	return LabelOwner{value: 'borrowed'.clone()}
+}
+
+fn copied_field_outlives_custom_receiver() {
+	value := fresh_label_owner().label()
+	assert value == 'borrowed'
+}
+
 fn main() {
 	C.interpolation_heap_start()
 	temporary_update_receivers()
@@ -198,5 +219,8 @@ fn main() {
 	C.interpolation_heap_start()
 	borrowed_receivers()
 	assert C.interpolation_heap_stop() == 0, 'borrowed receiver calls leaked'
+	C.interpolation_heap_start()
+	copied_field_outlives_custom_receiver()
+	assert C.interpolation_heap_stop() == 0, 'copied field result or its custom receiver leaked'
 	println('ok')
 }

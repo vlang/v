@@ -375,7 +375,8 @@ fn test_autofree_releases_temporary_projection_owners() {
 			'named':                     2
 			'borrowed':                  2
 			'mixed_global':              0
-			'mixed_parameter':           1
+			// Each returned row owns a cloned name and its array; the caller frees its name too.
+			'mixed_parameter':           5
 			'dynamic_callback':          2
 		} {
 			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
@@ -395,7 +396,9 @@ fn test_autofree_releases_temporary_projection_owners() {
 			assert parenthesized_allocations == plain_allocations, '${mode} ${kind}: ${out.output}'
 		}
 		borrowed_field_trace := out.output.all_after('BEGIN borrowed_method_field\n').all_before('END borrowed_method_field\n')
-		assert !borrowed_field_trace.contains('NAME OWNER DROP'), '${mode}: ${out.output}'
+		// label returns a checked string copy, so the temporary receiver can release its field.
+		assert borrowed_field_trace.count('NAME OWNER DROP') == 1, '${mode}: ${out.output}'
+		assert borrowed_field_trace.count('free ptr:') == 2, '${mode}: ${out.output}'
 		encoded_field_trace := out.output.all_after('BEGIN encoded_field\n').all_before('END encoded_field\n')
 		assert !encoded_field_trace.contains('ADDRESS OWNER DROP'), '${mode}: ${out.output}'
 		comparison_trace := out.output.all_after('BEGIN overloaded_comparison\n').all_before('END overloaded_comparison\n')
