@@ -67,10 +67,12 @@ fn read_port(path string) !int {
 }
 ```
 
-The `or { ... }` block either supplies a value of the unwrapped type, as in
-`or { 0 }`, or leaves with `return`, `break`, `continue` or `panic`; a `return`
-there follows the enclosing function's return type. `err` exists only in the
-block of a **result**. To pass an error up unchanged, write `x!`.
+The `or { ... }` block supplies a fallback value or leaves with `return`,
+`break`, `continue` or `panic`; a `return` there follows the enclosing function's
+return type. When assigning to an option, the fallback may be `none` or an
+optional value. See the executable example in `references/OPTION-RESULT.md`.
+`err` exists only in the block of a **result**. To pass an error up unchanged,
+write `x!`.
 
 **Default**: return `!T` for anything that touches the outside world, and `?T` for
 a lookup that is legitimately absent. Full detail, including how to propagate and
@@ -145,6 +147,22 @@ exception: a capture is a copy. See `references/MUTABILITY.md`.
 When `T` is inferred from a `fn (mut T)` callback, it is the callback parameter's
 value type. The reference used to pass the mutable parameter does not add a pointer
 to `T`. `generic_mut_callback_test.v` checks that the callback updates its caller.
+
+A callback declared to return `[]T` must return an array even when `T` still needs
+inference. Return `[value]`, or use `maps.to_array` for one value per map entry:
+
+```v failcompile
+import maps
+
+fn main() {
+	values := {
+		'a': 1
+	}
+	_ = maps.flat_map(values, fn (key string, value int) int {
+		return value
+	})
+}
+```
 
 ## Raw pointers passed to generic callbacks
 

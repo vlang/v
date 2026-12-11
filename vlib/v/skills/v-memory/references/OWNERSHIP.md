@@ -86,6 +86,32 @@ fn main() {
 Taking `s` rather than `&s` would move it into the function, and the caller would
 be unable to use it afterwards.
 
+An optional-field guard through a pointer or `mut` parameter copies its owning payload
+in ownership mode. The field stays present for later calls:
+
+```v
+struct Holder {
+mut:
+	name ?string
+}
+
+fn (mut holder Holder) has_name() bool {
+	mut found := false
+	if name := holder.name {
+		found = name.len > 0
+	}
+	return found
+}
+
+fn main() {
+	mut holder := Holder{
+		name: 'abc'.clone()
+	}
+	assert holder.has_name()
+	assert holder.has_name()
+}
+```
+
 ## Return value ownership
 
 A function that returns an owned value transfers it to the caller. A function that
@@ -106,10 +132,10 @@ fn shout(s &string) string {
 
 ## Autofree filter results
 
-The builtin array `.filter()` creates an owned result. With `-autofree`, a local result
+With `-autofree`, the builtin array `.filter()` creates an owned result: a local result
 is released at scope exit, while returning it transfers cleanup to the caller. The
 source array remains usable. Custom methods named `filter` keep their own ownership
-behavior.
+behavior. Plain `-ownership` does not track filter results.
 
 ```v
 fn small_values(values []int) []int {

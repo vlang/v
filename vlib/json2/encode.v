@@ -591,6 +591,8 @@ fn (mut encoder Encoder) encode_sumtype[T](val &T) {
 					} else {
 						encoder.encode_sumtype_option_payload(get_value_from_optional(variant_value))
 					}
+				} $else $if variant.typ.unaliased_typ is Null {
+					encoder.encode_null()
 				} $else $if variant.typ.unaliased_typ is time.Time {
 					// A `time.Time` alias variant (`type Timestamp = time.Time`) is a time too.
 					if T.name in ['x.json2.Any', 'json2.Any', 'Any'] {
@@ -642,7 +644,9 @@ fn (mut encoder Encoder) encode_sumtype[T](val &T) {
 // alias of one) as `{"_type":"Time","value":...}`, and a struct with its `_type`, also
 // as an element of a (nested or fixed size) array.
 fn (mut encoder Encoder) encode_sumtype_option_payload[P](payload P) {
-	$if P.unaliased_typ is time.Time {
+	$if P.unaliased_typ is Null {
+		encoder.encode_null()
+	} $else $if P.unaliased_typ is time.Time {
 		encoder.encode_sumtype_time_variant(time.Time(payload), 'Time')
 	} $else $if P.unaliased_typ is $struct {
 		encoder.encode_sumtype_struct_variant(payload, struct_variant_tag[P]())

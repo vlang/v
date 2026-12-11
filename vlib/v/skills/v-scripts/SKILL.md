@@ -34,6 +34,31 @@ scoped to the script, not to a `.v` file compiled beside it.
 Neither rule applies to a plain `.v` file. If a name resolves in a `.vsh` but not
 in a `.v` file, this is why.
 
+## Script variable scope
+
+Top-level executable statements share the implicit `main` function's local scope.
+Pass their values to a named function as arguments:
+
+```v compile
+fn identity(value int) int {
+	return value
+}
+
+value := 10
+assert identity(value) == 10
+```
+
+A named function cannot access a script local, even when its call follows the declaration:
+
+```v failcompile
+fn read_value() int {
+	return value
+}
+
+value := 10
+assert read_value() == value
+```
+
 ## Running and building scripts
 
 Running the file runs the script; there is no separate interpreter to install.

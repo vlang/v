@@ -101,6 +101,8 @@ fn share_preprocessed_c_object(cache_dir string, obj_path string, source_file st
 	if !modulecache.file_unchanged_since(source_file, started) {
 		return none
 	}
+	// Record the directories above the source before the preprocessor reads through them.
+	above := modulecache.path_identities(source_file)
 	base := os.join_path(cache_dir, 'preprocessed.tmp.${tempname.unique_token()}')
 	text, depfile, object := base + '.i', base + '.d', base + '.o' // not kept
 	defer {
@@ -131,6 +133,11 @@ fn share_preprocessed_c_object(cache_dir string, obj_path string, source_file st
 		}
 		signatures << signature
 	}
+	// If a directory is renamed into place or a symbolic link is pointed elsewhere, a different
+	// header with old times can be at the path that the preprocessor read.
+	if !modulecache.paths_unchanged_since(dependencies.files, started, above) {
+		return none
+	}
 	mut identity := flags.clone()
 	identity << ['preprocessed', c_preprocessed_signature(text)?]
 	cache_key := c_object_cache_name(obj_path, compiler, identity, [], target, false, mut stats)
@@ -150,6 +157,12 @@ fn share_preprocessed_c_object(cache_dir string, obj_path string, source_file st
 				stats.input_snapshot_races++
 				return none
 			}
+		}
+		// A header can also be swapped while the compiler runs and swapped back before the
+		// signatures are compared.
+		if !modulecache.paths_unchanged_since(dependencies.files, started, above) {
+			stats.input_snapshot_races++
+			return none
 		}
 		if dependencies.missing.any(os.exists(it)) {
 			return none

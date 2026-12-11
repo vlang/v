@@ -34,6 +34,12 @@ It returns an empty string when the standard input handle is invalid.
 
 See [memory-mapped files](mmap.md) for file mappings and safe use of their byte views.
 
+### File sizes
+
+`os.truncate(path, len)` preserves the first `len` bytes when shrinking an existing file.
+Extending a file preserves its contents and fills the added bytes with zeros.
+Passing its current size leaves its contents unchanged; a missing file returns an error.
+
 ### Path helpers
 
 Windows short-path expansion counts output capacity in UTF-16 characters and reports an

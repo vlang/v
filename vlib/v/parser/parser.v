@@ -1636,6 +1636,16 @@ fn (mut p Parser) top_level_stmt() flat.NodeId {
 			p.next()
 			return flat.empty_node
 		}
+		.lcbr {
+			id := p.stmt()
+			// Tell a written block apart from a compile-time-selected branch, which
+			// is flattened into the synthetic main and into the formatted file.
+			if int(id) >= 0 && int(id) < p.a.nodes.len && p.a.nodes[int(id)].kind == .block
+				&& p.a.nodes[int(id)].value == '' {
+				p.a.nodes[int(id)].value = flat.top_level_scope_block
+			}
+			return id
+		}
 		else {
 			return p.stmt()
 		}
@@ -7211,6 +7221,14 @@ fn (p &Parser) resolve_comptime_cached_values_mode(cond string, preserve_flags b
 				&& !(preserve_locals && p.is_local_binding(name)) {
 				if value := p.comptime_value(name) {
 					out.write_string(value)
+					continue
+				}
+				// `$if c_std == 'c11'` reads the effective C standard, which
+				// combines `-std` with `-c-extensions`. Quoting keeps it a scalar
+				// for the checker and transform passes that re-evaluate a deferred
+				// condition.
+				if name == 'c_std' {
+					out.write_string("'${pref.c_effective_standard(p.prefs.c_std, p.prefs.c_extensions)}'")
 					continue
 				}
 			}

@@ -42,11 +42,11 @@ pub:
 // Program contains proof conditions and explicit coverage gaps for selected source snapshots.
 pub struct Program {
 pub:
-	functions   int
+	functions int
 	// selected_functions excludes callees loaded only as dependencies.
 	selected_functions int
-	obligations []Obligation
-	skipped     []SkippedFunction
+	obligations        []Obligation
+	skipped            []SkippedFunction
 }
 
 enum Scalar {
@@ -175,9 +175,9 @@ pub fn generate(file string, source string, word_bits int) !Program {
 		g.function(g.functions[name])!
 	}
 	return Program{
-		functions:   g.functions.len
+		functions:          g.functions.len
 		selected_functions: g.functions.len
-		obligations: g.obligations
+		obligations:        g.obligations
 	}
 }
 

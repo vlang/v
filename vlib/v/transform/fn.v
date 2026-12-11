@@ -12271,8 +12271,9 @@ fn (mut t Transformer) make_compiler_default_clone_value(source flat.NodeId, typ
 	if t.type_is_union(clean_id) {
 		return source
 	}
-	// Borrowed values are checked before promotion to a sum. An unrelated variant
-	// without a clone must not suppress cloning the active, cloneable payload.
+	// A sum type is cloned variant by variant (make_compiler_default_sum_clone_value), and
+	// each variant's clone repeats this check for its own payload. Checking the whole sum
+	// here would copy every variant shallowly when only one of them cannot be cloned.
 	is_sum := !isnil(t.tc) && t.is_sum_type_name(clean_id)
 	if isnil(t.tc) || (!is_sum && !t.tc.named_type_implements_marker(clean_id, flat.source_type_id('IClone'))
 		&& t.tc.ownership_default_clone_missing_method(t.tc.parse_type(clean_id)) != none) {
@@ -18662,20 +18663,18 @@ fn (t &Transformer) raw_selector_field_type(id flat.NodeId) ?u32 {
 	// caller module. For example, `other.Holder.typ_text() Type` is `other.Type`, even when
 	// the importing module declares an unrelated `Type`.
 	if canonical_source_id := t.checker_struct_field_type_name(owner_type_id, node.value) {
-		if t.is_type_alias_name(t.trim_pointer_type(canonical_source_id)) {
+		owner_syntax := flat.source_type_syntax(owner_type_id)
+		// A generic field's raw spelling can name a parameter that shadows a
+		// declared type. Keep the checker's concrete substitution in that case.
+		if owner_syntax.generic_app_valid()
+			|| t.is_type_alias_name(t.trim_pointer_type(canonical_source_id)) {
 			return canonical_source_id
 		}
 		// The declaration's spelling names types through the owner's module, so
 		// another module would rebind a bare `[]Row` to its own (or a first-wins) `Row`.
 		// A struct declared in `main` has no module prefix, so it maps to `main`.
-		owner_syntax := flat.source_type_syntax(owner_type_id)
-		owner_name := if owner_syntax.generic_app_valid() {
-			owner_syntax.generic_app_base()
-		} else {
-			owner_type_id
-		}
-		owner_module := if flat.source_type_shape(owner_name).has(.dotted) {
-			flat.source_type_syntax(owner_name).qualifier()
+		owner_module := if flat.source_type_shape(owner_type_id).has(.dotted) {
+			owner_syntax.qualifier()
 		} else {
 			flat.source_type_id('main')
 		}

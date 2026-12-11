@@ -103,7 +103,46 @@ fn (mut g FlatGen) gen_string_join_parts(parts []flat.NodeId, interpolation bool
 	g.tmp_count++
 	g.write('({ string ${name}[${parts.len}]; ')
 	g.gen_interpolation_part_assignments(parts, name, interpolation)
-	g.write('string_plus_many(${parts.len}, ${name}); })')
+	if !g.autofree_string_join_parts() {
+		g.write('string_plus_many(${parts.len}, ${name}); })')
+		return
+	}
+	// The join copies every part. Keep the result alive while releasing only
+	// independent temporaries; named storage and borrowed call results survive.
+	g.write('string ${name}_result = string_plus_many(${parts.len}, ${name}); ')
+	for i, part in parts {
+		if g.string_join_part_is_owned(part) {
+			// Numeric conversions can use stack buffers marked as literals.
+			g.write('if (!${name}[${i}].is_lit) v_free(${name}[${i}].str); ')
+		}
+	}
+	g.write('${name}_result; })')
+}
+
+fn (g &FlatGen) autofree_string_join_parts() bool {
+	return !isnil(g.tc) && g.tc.autofree_enabled() && !g.cur_fn_manualfree
+}
+
+fn (g &FlatGen) string_join_part_is_owned(id flat.NodeId) bool {
+	mut current := id
+	for int(current) >= 0 && int(current) < g.a.nodes.len {
+		node := g.a.nodes[int(current)]
+		if node.kind in [.paren, .cast_expr] && node.children_count == 1 {
+			current = g.a.child(&node, 0)
+			continue
+		}
+		if node.kind == .string_interp || g.is_string_plus_call(node) {
+			return true
+		}
+		if node.kind != .call {
+			return false
+		}
+		// A function value can shadow a declaration with a fresh-return summary.
+		// Only the resolved callee can establish ownership of the returned buffer.
+		name := g.resolved_call_name(current) or { return false }
+		return g.tc.ownership_fn_returns_fresh_owned(name)
+	}
+	return false
 }
 
 fn (g &FlatGen) can_use_fixed_float_buffer() bool {

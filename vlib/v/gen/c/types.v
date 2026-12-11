@@ -2319,7 +2319,8 @@ fn (mut g FlatGen) enum_decls() {
 						}
 						field_values[f.value] = i64(val)
 						cfield := g.cname(f.value)
-						g.writeln('\t${cn}__${cfield} = ${1 << val},')
+						comma := if i + 1 < node.children_count { ',' } else { '' }
+						g.writeln('\t${cn}__${cfield} = ${1 << val}${comma}')
 						val++
 					}
 				} else {
@@ -2352,7 +2353,8 @@ fn (mut g FlatGen) enum_decls() {
 						if value_known {
 							field_values[f.value] = value
 						}
-						g.writeln('\t${cn}__${g.cname(f.value)} = ${value_expr},')
+						comma := if i + 1 < node.children_count { ',' } else { '' }
+						g.writeln('\t${cn}__${g.cname(f.value)} = ${value_expr}${comma}')
 						if value_known {
 							next_value = value + 1
 							next_value_known = true

@@ -216,6 +216,13 @@ println(s) // ok
 Replacing an owned value evaluates its replacement before destroying the previous value.
 This also applies when the local value has been moved to heap storage.
 
+An optional-field guard reached through a pointer or a `mut` parameter copies an owning
+payload. The caller keeps its option, so repeated calls can read the same field. The guard's
+binding owns the copy and releases it on scope exit, or transfers it when returned.
+A payload with custom destruction needs a compatible `clone()` method for this copy;
+otherwise the compiler reports the borrowed copy. Guards on directly owned local storage
+keep their move semantics.
+
 Pass `&variable` to borrow without moving. The original stays usable:
 
 ```v okfmt
@@ -632,9 +639,9 @@ With `-prealloc`, automatic cleanup runs destructors and leaves boxed storage to
 Under `-autofree`, an owned array or aggregate also releases its builtin storage and nested
 fields at scope exit, even when its type has no explicit `free()` method. Borrowed aliases
 leave cleanup with the binding that owns the storage.
-The builtin array `.filter()` creates an owned result, including copies of selected elements
-that need cleanup. A local filter result is released at scope exit; returning it transfers
-its cleanup to the caller. Filtering keeps the source array alive.
+Under `-autofree`, the builtin array `.filter()` creates an owned result, including copies of
+selected elements that need cleanup. A local filter result is released at scope exit; returning
+it transfers its cleanup to the caller. Filtering keeps the source array alive.
 A `break` or `continue` at the end of an `or`, `if`, or `match` value branch runs cleanup
 before the jump. Only locals whose declarations have been reached are cleaned up.
 

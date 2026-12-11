@@ -38,7 +38,7 @@ fn test_array_optimisation() {
 	p.wait()
 	p.close()
 
-	ending := '// THE END.'
+	ending := '/* THE END. */'
 	it_ends_properly := stdout.contains(ending)
 	if !it_ends_properly {
 		dump(stdout)

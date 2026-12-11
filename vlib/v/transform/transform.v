@@ -440,6 +440,8 @@ mut:
 	fixed_array_borrow_params       map[int][]bool
 	call_provenance_borrow_params   map[int][]bool
 	array_append_fresh_return_fns   map[int]bool
+	autofree_independent_return_fns map[int]bool
+	autofree_parameter_proofs       map[int][]AutofreeParamProof
 	preserve_call_provenance        bool
 	borrow_param_mentions           &BorrowParamMentions = unsafe { nil }
 	used_fns                        map[string]bool
@@ -3273,6 +3275,8 @@ fn (mut t Transformer) prepare() {
 		t.prepare_fixed_array_borrow_params()
 	}
 	t.prepare_array_append_fresh_return_fns()
+	t.prepare_autofree_independent_return_fns()
+	t.prepare_autofree_parameter_proofs()
 }
 
 fn (mut t Transformer) rebuild_embedded_fields_index() {
@@ -6411,6 +6415,8 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		fixed_array_borrow_params:              t.fixed_array_borrow_params
 		call_provenance_borrow_params:          t.call_provenance_borrow_params
 		array_append_fresh_return_fns:          t.array_append_fresh_return_fns
+		autofree_independent_return_fns:        t.autofree_independent_return_fns
+		autofree_parameter_proofs:              t.autofree_parameter_proofs
 		comptime_reflected_params:              t.comptime_reflected_params
 		// Function-body lowering records operator helpers as used. Each parallel
 		// worker therefore needs private map storage; sharing this map races on
@@ -8529,7 +8535,11 @@ fn (mut t Transformer) transform_string_interp_part(child_id flat.NodeId) flat.N
 	}
 	expr_node := t.a.nodes[int(expr_id)]
 	if typ == 0 && expr_node.kind == .call {
-		call_ret_source_id := t.get_call_return_type(expr_id, expr_node)
+		// Array methods keep a concrete element type even when their runtime
+		// helper is declared to return the erased `array` representation.
+		call_ret_source_id := t.array_call_type_name(expr_id, expr_node) or {
+			t.get_call_return_type(expr_id, expr_node)
+		}
 		call_ret_source_id_2 := call_ret_source_id
 
 		if call_ret_source_id != 0 && !t.generic_arg_is_unresolved(call_ret_source_id) {
@@ -20341,6 +20351,12 @@ fn (mut t Transformer) nil_pointer_address_value(id flat.NodeId, target_type_id 
 
 // is_ierror_type reports whether is ierror type applies in transform.
 fn (t &Transformer) is_ierror_type(name_id u32) bool {
+	// An alias can declare the required methods independently of its base.
+	declared_id := t.trim_pointer_type(name_id)
+	if !isnil(t.tc) && t.tc.type_aliases.contains(declared_id)
+		&& t.tc.named_type_compatible_with_ierror(declared_id) {
+		return true
+	}
 	clean_source_id_5 := t.trim_pointer_type(t.normalize_type_alias(name_id))
 	clean_comparison_type_id_6 := clean_source_id_5
 	if clean_comparison_type_id_6 in [flat.source_type_id('IError'),
@@ -24004,16 +24020,19 @@ fn (t &Transformer) comptime_struct_type_known(raw_id u32) bool {
 	} else {
 		t.refresh_checker_struct_type_name_index()
 	}
+	// A C representation such as C.IError can share an interface's short name.
 	for candidate_id in [clean_id, base_id] {
 		if candidate_id == 0 { continue }
 		short_id := flat.source_type_syntax(candidate_id).unqualified()
 		if prepared {
 			if t.generic_checker_struct_names[candidate_id] || t.generic_checker_struct_short_names[short_id] {
-				return true
+				return !t.is_interface_type(clean_id)
 			}
 			continue
 		}
-		if cache.struct_names[candidate_id] || cache.struct_short_names[short_id] { return true }
+		if cache.struct_names[candidate_id] || cache.struct_short_names[short_id] {
+			return !t.is_interface_type(clean_id)
+		}
 	}
 	return false
 }
@@ -25014,6 +25033,11 @@ fn (mut t Transformer) materialize_value_branch_operand_for_type(id flat.NodeId,
 
 // transform_infix_expr transforms transform infix expr data for transform.
 fn (mut t Transformer) transform_infix_expr(id flat.NodeId, node flat.Node) flat.NodeId {
+	if !isnil(t.tc) && t.tc.autofree_mode {
+		if value := t.lower_autofree_projection_comparison(id, node) {
+			return value
+		}
+	}
 	if node.children_count < 2 {
 		return id
 	}
@@ -25749,7 +25773,8 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 		// inside a compound expression (`1 + (match ...)`, `i64(match ...)`): lowering it still
 		// materializes the inner branch into pending_stmts, so an earlier operand must be
 		// stabilized to keep source order.
-		mut last_branch := if is_method && t.is_value_match_or_if_operand(recv_id) {
+		mut last_branch := if is_method && ((autofree_arg_types.len > 0 && autofree_arg_types[0] != 0)
+			|| t.is_value_match_or_if_operand(recv_id)) {
 			0
 		} else {
 			-1
@@ -25798,7 +25823,12 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 			mut changed := false
 			mut new_fn_id := original_fn_id
 			if is_method {
-				new_recv := if t.is_value_match_or_if_operand(recv_id) {
+				new_recv := if autofree_arg_types.len > 0 && autofree_arg_types[0] != 0 {
+					changed = true
+					t.materialize_autofree_projection_borrow(recv_id, mut autofree_arg_drops) or {
+						t.materialize_autofree_temporary(t.transform_expr(recv_id), autofree_arg_types[0], mut autofree_arg_drops)
+					}
+				} else if t.is_value_match_or_if_operand(recv_id) {
 					r := t.materialize_value_branch_operand(recv_id)
 					if r != recv_id {
 						changed = true
@@ -25878,7 +25908,10 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 				arg_id := t.a.child(&node, i)
 				arg := t.a.nodes[int(arg_id)]
 				na := if i < autofree_arg_types.len && autofree_arg_types[i] != 0 {
-					t.materialize_autofree_call_arg(t.transform_expr(arg_id), autofree_arg_types[i], mut autofree_arg_drops)
+					t.materialize_autofree_projection_borrow(arg_id, mut autofree_arg_drops) or {
+						shallow := t.autofree_call_array_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
+						t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(arg_id), autofree_arg_types[i], shallow, mut autofree_arg_drops)
+					}
 				} else if arg.kind == .field_init {
 					// Trailing params-struct fields are still individual call children here.
 					// Leave their internal ordering to transform_struct_fields after
@@ -27402,6 +27435,11 @@ fn (mut t Transformer) owned_method_receiver_clone_helper(site flat.NodeId, typ_
 fn (mut t Transformer) transform_selector_expr(id flat.NodeId, node flat.Node) flat.NodeId {
 	if node.children_count == 0 {
 		return id
+	}
+	if !isnil(t.tc) && t.tc.autofree_mode {
+		if value := t.lower_autofree_temporary_projection(id) {
+			return value
+		}
 	}
 	// Smartcast payload selectors are already fully lowered and carry a marker
 	// identifying the concrete variant. Reprocessing one such as `sum.i32`
@@ -29251,6 +29289,11 @@ fn (mut t Transformer) operand_hoists_value_branch(id flat.NodeId) bool {
 	}
 	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr] {
 		return false
+	}
+	if node.kind == .selector && !isnil(t.tc) && t.tc.autofree_mode {
+		if _ := t.autofree_temporary_projection_root(id) {
+			return true
+		}
 	}
 	if node.kind == .call && !isnil(t.tc) && t.tc.autofree_mode {
 		for typ in t.autofree_call_cleanup_types(id, node) {

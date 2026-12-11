@@ -1,0 +1,421 @@
+import os
+
+const autofree_temporary_projection_source = '@[has_globals]
+module main
+
+__global projection_shared string
+__global projection_compared string
+
+struct Row {
+ name string
+ vals []int
+}
+fn make_array(n int) []int { return []int{len: n, init: 7} }
+fn make_row(n int) Row {
+ return Row{name: "r".repeat(n), vals: make_array(n)}
+}
+fn (r Row) total() int { return r.name.len + r.vals.len }
+fn result_row(n int) !Row { return make_row(n) }
+fn option_row(n int) ?Row { return make_row(n) }
+fn result_array(n int) ![]int { return make_array(n) }
+fn option_array(n int) ?[]int { return make_array(n) }
+fn array_length() { assert make_array(3).len == 3 }
+fn receiver() { assert make_row(3).total() == 6 }
+fn nested_field() { assert make_row(3).name.len == 3 }
+fn compared_field() { assert make_row(3).name == "rrr" }
+struct ComparedValue { name string }
+fn (value ComparedValue) clone() ComparedValue {
+ return ComparedValue{name: value.name.clone()}
+}
+fn (value ComparedValue) == (other ComparedValue) bool {
+ unsafe { projection_compared = value.name }
+ return value.name == other.name
+}
+struct ComparedOwner { value ComparedValue }
+fn (mut owner ComparedOwner) free() {
+ eprintln("COMPARISON OWNER DROP")
+ unsafe { owner.value.name.free() }
+}
+fn make_compared_owner() ComparedOwner {
+ return ComparedOwner{value: ComparedValue{name: "compared".clone()}}
+}
+fn overloaded_comparison() {
+ assert make_compared_owner().value == ComparedValue{name: "compared"}
+ assert projection_compared == "compared"
+}
+fn string_length(value string) int { return value.len }
+fn borrowed_field_argument() {
+ assert string_length(make_row(3).name) == 3
+ eprintln(make_row(3).name)
+}
+fn cloned_field_receiver() {
+ name := make_row(3).name.clone()
+ assert name == "rrr"
+}
+fn kept_string() {
+ name := make_row(3).name
+ assert name == "rrr"
+}
+fn kept_array() {
+ mut values := make_row(3).vals
+ values[0] = 9
+ assert values.len == 3
+ assert values[0] == 9
+ assert values[1] == 7
+}
+fn kept_parenthesized_string() {
+ name := ((make_row(3).name))
+ assert name == "rrr"
+}
+fn kept_parenthesized_array() {
+ mut values := ((make_row(3).vals))
+ values[0] = 9
+ assert values.len == 3
+ assert values[0] == 9
+ assert values[1] == 7
+}
+fn propagated_result() !int {
+ return result_row(3)!.name.len + result_array(3)!.len
+}
+fn propagated_option() ?int {
+ return option_row(3)?.vals.len + option_array(3)?.len
+}
+fn kept_result() !int {
+ name := result_row(3)!.name
+ assert name == "rrr"
+ return name.len
+}
+fn kept_option() ?int {
+ values := option_row(3)?.vals
+ assert values[0] == 7
+ return values.len
+}
+fn unwrapped() {
+ assert propagated_result() or { panic(err) } == 6
+ assert propagated_option() or { panic("missing") } == 6
+}
+fn kept_unwrapped() {
+ assert kept_result() or { panic(err) } == 3
+ assert kept_option() or { panic("missing") } == 3
+}
+fn handled() {
+ assert (result_row(3) or { panic(err) }).name.len == 3
+ assert (option_row(3) or { panic("missing") }).vals.len == 3
+}
+fn result_receiver() !int { return result_row(3)!.total() }
+fn option_receiver() ?int { return option_row(3)?.total() }
+fn unwrapped_receivers() {
+ assert result_receiver() or { panic(err) } == 6
+ assert option_receiver() or { panic("missing") } == 6
+}
+fn left() int { eprintln("LEFT"); return 1 }
+fn right() Row { eprintln("RIGHT"); return make_row(3) }
+fn combine(a int, b int) int { return a + b }
+fn ordered() {
+ assert combine(left(), right().name.len) == 4
+ assert left() + right().total() == 7
+}
+fn loop_condition() {
+ mut iterations := 0
+ for make_row(3).name.len == 3 {
+  row := make_row(3)
+  assert row.name == "rrr"
+  iterations++
+  if iterations == 2 { break }
+ }
+ assert iterations == 2
+ for make_row(3).name.len == 0 {
+  row := make_row(3)
+  assert row.name == "rrr"
+  break
+ }
+}
+fn skipped(enabled bool) {
+ if enabled && right().name.len == 3 { assert false }
+ if !enabled || right().total() == 6 { return }
+ assert false
+}
+fn named() {
+ row := make_row(3)
+ assert row.name.len == 3
+ assert row.total() == 6
+ assert row.name == "rrr"
+}
+fn borrow(row Row) Row { return row }
+fn borrowed() {
+ row := make_row(3)
+ assert borrow(row).name.len == 3
+ assert borrow(row).total() == 6
+ assert row.name == "rrr"
+}
+fn mixed_global_row() Row {
+ return Row{name: projection_shared, vals: make_array(3)}
+}
+fn mixed_parameter_row(name string) Row {
+ return Row{name: name, vals: make_array(3)}
+}
+fn mixed_global() {
+ assert mixed_global_row().name.len == 6
+ assert mixed_global_row().total() == 9
+ assert projection_shared == "global"
+}
+fn mixed_parameter() {
+ name := "local".clone()
+ assert mixed_parameter_row(name).name.len == 5
+ assert mixed_parameter_row(name).total() == 8
+ assert name == "local"
+}
+fn project_callback(row Row) Row {
+ return Row{name: row.name.clone(), vals: row.vals.clone()}
+}
+fn dynamic_callback(project_callback fn (Row) Row) {
+ row := make_row(3)
+ assert project_callback(row).name.len == 3
+ assert project_callback(row).total() == 6
+ assert row.name == "rrr"
+ assert row.vals[0] == 7
+}
+struct NamedProbe { name string }
+fn (mut probe NamedProbe) free() {
+ eprintln("NAME OWNER DROP")
+ unsafe { probe.name.free() }
+}
+fn make_named_probe() NamedProbe { return NamedProbe{name: "borrowed".clone()} }
+fn (probe NamedProbe) label() string { return probe.name }
+fn borrowed_method_field() {
+ name := make_named_probe().label()
+ assert name == "borrowed"
+}
+struct Probe { live bool }
+fn (mut probe Probe) free() {
+ assert probe.live
+ eprintln("PROBE DROP")
+}
+fn make_probe() Probe { return Probe{live: true} }
+fn (probe Probe) read() bool { return probe.live }
+fn (probe Probe) read_arg(value bool) bool { return probe.live && value }
+fn (probe Probe) identity() Probe { return probe }
+fn probe_projection() { assert make_probe().live }
+fn probe_receiver() { assert make_probe().read() }
+fn result_argument(ok bool) !bool {
+ if !ok { return error("argument failed") }
+ return true
+}
+fn option_argument(ok bool) ?bool {
+ if !ok { return none }
+ return true
+}
+fn result_receiver_argument(ok bool) !bool {
+ return make_probe().read_arg(result_argument(ok)!)
+}
+fn option_receiver_argument(ok bool) ?bool {
+ return make_probe().read_arg(option_argument(ok)?)
+}
+fn receiver_arguments() {
+ assert result_receiver_argument(true) or { panic(err) }
+ assert option_receiver_argument(true) or { panic("missing") }
+ result_receiver_argument(false) or { assert err.msg() == "argument failed" }
+ option_receiver_argument(false) or { return }
+ assert false
+}
+struct EncodedProbe { address uint }
+fn (mut probe EncodedProbe) free() { eprintln("ADDRESS OWNER DROP") }
+fn make_encoded_probe() EncodedProbe { return EncodedProbe{address: 123} }
+fn encoded_field() {
+ address := make_encoded_probe().address
+ assert address == 123
+}
+@[manualfree]
+fn manual() {
+ assert make_probe().live
+ assert make_probe().read()
+}
+fn returned() {
+ probe := make_probe().identity()
+ assert probe.live
+ eprintln("RECEIVER ALIVE")
+}
+struct Holder { mut: probe Probe }
+fn (probe Probe) retain(mut holder Holder) {
+ unsafe { holder.probe = probe }
+}
+fn retained() {
+ mut holder := Holder{}
+ make_probe().retain(mut holder)
+ assert holder.probe.live
+ eprintln("RECEIVER ALIVE")
+}
+fn main() {
+ projection_shared = "global".clone()
+ eprintln("BEGIN array_length")
+ array_length()
+ eprintln("END array_length")
+ eprintln("BEGIN receiver")
+ receiver()
+ eprintln("END receiver")
+ eprintln("BEGIN nested_field")
+ nested_field()
+ eprintln("END nested_field")
+ eprintln("BEGIN compared_field")
+ compared_field()
+ eprintln("END compared_field")
+ eprintln("BEGIN overloaded_comparison")
+ overloaded_comparison()
+ eprintln("END overloaded_comparison")
+ eprintln("BEGIN borrowed_field_argument")
+ borrowed_field_argument()
+ eprintln("END borrowed_field_argument")
+ eprintln("BEGIN cloned_field_receiver")
+ cloned_field_receiver()
+ eprintln("END cloned_field_receiver")
+ eprintln("BEGIN kept_string")
+ kept_string()
+ eprintln("END kept_string")
+ eprintln("BEGIN kept_array")
+ kept_array()
+ eprintln("END kept_array")
+ eprintln("BEGIN kept_parenthesized_string")
+ kept_parenthesized_string()
+ eprintln("END kept_parenthesized_string")
+ eprintln("BEGIN kept_parenthesized_array")
+ kept_parenthesized_array()
+ eprintln("END kept_parenthesized_array")
+ eprintln("BEGIN unwrapped")
+ unwrapped()
+ eprintln("END unwrapped")
+ eprintln("BEGIN kept_unwrapped")
+ kept_unwrapped()
+ eprintln("END kept_unwrapped")
+ eprintln("BEGIN handled")
+ handled()
+ eprintln("END handled")
+ eprintln("BEGIN unwrapped_receivers")
+ unwrapped_receivers()
+ eprintln("END unwrapped_receivers")
+ eprintln("BEGIN ordered")
+ ordered()
+ eprintln("END ordered")
+ eprintln("BEGIN loop_condition")
+ loop_condition()
+ eprintln("END loop_condition")
+ eprintln("BEGIN skipped")
+ skipped(false)
+ eprintln("END skipped")
+ eprintln("BEGIN named")
+ named()
+ eprintln("END named")
+ eprintln("BEGIN borrowed")
+ borrowed()
+ eprintln("END borrowed")
+ eprintln("BEGIN mixed_global")
+ mixed_global()
+ eprintln("END mixed_global")
+ eprintln("BEGIN mixed_parameter")
+ mixed_parameter()
+ eprintln("END mixed_parameter")
+ eprintln("BEGIN dynamic_callback")
+ dynamic_callback(borrow)
+ eprintln("END dynamic_callback")
+ eprintln("BEGIN borrowed_method_field")
+ borrowed_method_field()
+ eprintln("END borrowed_method_field")
+ eprintln("BEGIN probe_projection")
+ probe_projection()
+ eprintln("END probe_projection")
+ eprintln("BEGIN probe_receiver")
+ probe_receiver()
+ eprintln("END probe_receiver")
+ eprintln("BEGIN receiver_arguments")
+ receiver_arguments()
+ eprintln("END receiver_arguments")
+ eprintln("BEGIN encoded_field")
+ encoded_field()
+ eprintln("END encoded_field")
+ eprintln("BEGIN manual")
+ manual()
+ eprintln("END manual")
+ eprintln("BEGIN returned")
+ returned()
+ eprintln("END returned")
+ eprintln("BEGIN retained")
+ retained()
+ eprintln("END retained")
+}
+'
+
+fn test_autofree_releases_temporary_projection_owners() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_temporary_projection_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_temporary_projection_source)!
+	for mode in [['-no-parallel'], []string{}] {
+		out := os.exec([@VEXE, '-no-retry-compilation', '-b', 'c', '-nocache', '-autofree', '-gc',
+			'none', '-d', 'trace_free', '-d', 'trace_malloc', ...mode, 'run', source])
+		assert out.exit_code == 0, '${mode}: ${out.output}'
+		assert !out.output.contains('double string.free() detected'), '${mode}: ${out.output}'
+		for region, expected in {
+			'array_length':              1
+			'receiver':                  2
+			'nested_field':              2
+			'compared_field':            2
+			'borrowed_field_argument':   4
+			'cloned_field_receiver':     3
+			'kept_string':               3
+			'kept_array':                3
+			'kept_parenthesized_string': 3
+			'kept_parenthesized_array':  3
+			'unwrapped':                 6
+			'kept_unwrapped':            6
+			'handled':                   4
+			'unwrapped_receivers':       4
+			'ordered':                   4
+			'loop_condition':            10
+			'skipped':                   0
+			'named':                     2
+			'borrowed':                  2
+			'mixed_global':              0
+			// Each returned row owns a cloned name and its array; the caller frees its name too.
+			'mixed_parameter':           5
+			'dynamic_callback':          2
+		} {
+			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
+			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'
+			if region == 'ordered' {
+				assert trace.count('LEFT\nRIGHT\n') == 2, '${mode}: ${out.output}'
+			}
+			if region == 'skipped' {
+				assert !trace.contains('RIGHT'), '${mode}: ${out.output}'
+			}
+		}
+		for kind in ['string', 'array'] {
+			plain := out.output.all_after('BEGIN kept_${kind}\n').all_before('END kept_${kind}\n')
+			parenthesized := out.output.all_after('BEGIN kept_parenthesized_${kind}\n').all_before('END kept_parenthesized_${kind}\n')
+			plain_allocations := plain.split_into_lines().filter(it.starts_with('malloc_noscan ') || it.starts_with('_v_')).len
+			parenthesized_allocations := parenthesized.split_into_lines().filter(it.starts_with('malloc_noscan ') || it.starts_with('_v_')).len
+			assert parenthesized_allocations == plain_allocations, '${mode} ${kind}: ${out.output}'
+		}
+		borrowed_field_trace := out.output.all_after('BEGIN borrowed_method_field\n').all_before('END borrowed_method_field\n')
+		// label returns a checked string copy, so the temporary receiver can release its field.
+		assert borrowed_field_trace.count('NAME OWNER DROP') == 1, '${mode}: ${out.output}'
+		assert borrowed_field_trace.count('free ptr:') == 2, '${mode}: ${out.output}'
+		encoded_field_trace := out.output.all_after('BEGIN encoded_field\n').all_before('END encoded_field\n')
+		assert !encoded_field_trace.contains('ADDRESS OWNER DROP'), '${mode}: ${out.output}'
+		comparison_trace := out.output.all_after('BEGIN overloaded_comparison\n').all_before('END overloaded_comparison\n')
+		assert !comparison_trace.contains('COMPARISON OWNER DROP'), '${mode}: ${out.output}'
+		for region, expected in {
+			'probe_projection':   1
+			'probe_receiver':     1
+			'receiver_arguments': 4
+			'manual':             0
+			'returned':           1
+			'retained':           1
+		} {
+			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
+			assert trace.count('PROBE DROP') == expected, '${mode} ${region}: ${out.output}'
+			if region in ['returned', 'retained'] {
+				assert trace.contains('RECEIVER ALIVE\nPROBE DROP'), '${mode}: ${out.output}'
+			}
+		}
+	}
+}

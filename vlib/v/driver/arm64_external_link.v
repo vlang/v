@@ -320,6 +320,7 @@ fn arm64_c_compiler(c_compiler string) string {
 fn arm64_c_side(opts Arm64CSideOptions) !Arm64CSide {
 	prefs := opts.prefs
 	compiler := arm64_c_compiler(opts.c_compiler)
+	assert_no_std_downgrade(prefs, compiler, prefs.no_std)
 	mut target_args := c_compiler_target_args(prefs.target, compiler, opts.compiler_explicit, '')!
 	mut flags := opts.user_c_flags.clone()
 	// The object says macOS 11.0, the first release for Apple silicon. Odin sets
@@ -331,6 +332,14 @@ fn arm64_c_side(opts Arm64CSideOptions) !Arm64CSide {
 	flags << cgen.cache_directive_flags(opts.a, prefs.vroot, prefs.target, prefs.compile_values)
 	support := native_c_support_source(opts.a, prefs.vroot, prefs.target, prefs.compile_values)
 	mut args := []string{}
+	selected_standard := c_native_standard_selection(prefs)
+	if selected_standard != '' {
+		standard := c_standard_flag_for_compiler(selected_standard, prefs.no_std, compiler,
+			prefs.error_c_std_downgrade, true)
+		if standard != '' {
+			args << standard
+		}
+	}
 	args << target_args
 	args << ['-w', '-fwrapv', '-fno-common']
 	args << opts.optimization_flags
@@ -343,7 +352,7 @@ fn arm64_c_side(opts Arm64CSideOptions) !Arm64CSide {
 	// `-fobjc-arc` and friends in the program's flags (sokol's Metal backend), or
 	// for Objective-C inputs (vlib/macos/objc_bridge.h, AppKit embedders).
 	mut objective_c := c_flags_need_objective_c(flags)
-		|| cgen.generated_c_unit_needs_objective_c(opts.a, prefs.vroot, flags, prefs.c99, prefs.ccompiler, prefs.target)
+		|| cgen.generated_c_unit_needs_objective_c(opts.a, prefs.vroot, flags, pref.c_std_is_strict(prefs.c_std, prefs.c_extensions), prefs.ccompiler, prefs.target)
 	if !objective_c && prefs.target.os == 'macos' {
 		// A header can be Objective-C on its own (vlib/macos/objc_bridge.h uses
 		// `__bridge` casts). Only the compiler can tell: when the unit does not
@@ -353,7 +362,7 @@ fn arm64_c_side(opts Arm64CSideOptions) !Arm64CSide {
 	}
 	if objective_c {
 		args << ['-x', 'objective-c']
-	} else {
+	} else if selected_standard == '' && !prefs.no_std {
 		args << '-std=gnu11'
 	}
 	return Arm64CSide{
@@ -565,11 +574,13 @@ fn arm64_c_side_is_objective_c(compiler string, args []string, text string, targ
 
 // Arm64LinkInputs holds what preparing the link inputs needs from the driver.
 struct Arm64LinkInputs {
-	environment_cflags []string
-	optimization_flags []string
-	target             pref.Target
-	c99                bool
-	no_std             bool
+	environment_cflags    []string
+	optimization_flags    []string
+	target                pref.Target
+	c_std                 string
+	cxx_std               string
+	error_c_std_downgrade bool
+	no_std                bool
 }
 
 // Arm64PreparedLink is the result of preparing the link inputs on a thread,
@@ -592,10 +603,13 @@ fn arm64_prepare_link_inputs(side Arm64CSide, inputs Arm64LinkInputs) Arm64Prepa
 	}
 	// Objects named by `#flag` (Boehm's gc.o, ...) are built from their adjacent
 	// sources with the program's compile flags.
-	mut stats := CObjectCacheStats{}
+	mut stats := CObjectCacheStats{
+		error_c_std_downgrade: inputs.error_c_std_downgrade
+	}
+	_ = c_native_standard_flag(inputs.c_std, inputs.no_std, side.compiler, mut stats)
 	mut c_inputs := Arm64CInputs{}
 	link_flags = prepare_c_flags_for_link(link_flags, inputs.environment_cflags, []string{},
-		inputs.optimization_flags, inputs.c99, inputs.no_std, '', side.target_args, inputs.target,
+		inputs.optimization_flags, inputs.c_std, inputs.cxx_std, inputs.no_std, '', side.target_args, inputs.target,
 		side.compiler, false, os.vtmp_dir(), mut stats) or {
 		return Arm64PreparedLink{
 			error: err.msg()
@@ -616,6 +630,13 @@ fn arm64_prepare_link_inputs(side Arm64CSide, inputs Arm64LinkInputs) Arm64Prepa
 fn arm64_compile_link_sources(flags []string, side Arm64CSide, inputs Arm64LinkInputs, mut c_inputs Arm64CInputs) []string {
 	mut result := []string{cap: flags.len}
 	mut args := side.target_args.clone()
+	if inputs.c_std != '' {
+		standard := c_standard_flag_for_compiler(inputs.c_std, inputs.no_std, side.compiler,
+			inputs.error_c_std_downgrade, false)
+		if standard != '' {
+			args << standard
+		}
+	}
 	args << ['-w', '-fwrapv', '-fno-common']
 	args << inputs.optimization_flags
 	args << inputs.environment_cflags

@@ -2471,8 +2471,16 @@ const owned_array_storage_expr_value = '__v3_owned_array_storage'
 // A sum conversion can acquire its payload before the outer storage hook runs.
 // Keep that fact on the expression so the same boundary does not clone it twice.
 fn (t &Transformer) is_owned_array_storage_value(value flat.NodeId) bool {
-	node := t.a.node(value)
-	return node.kind == .paren && node.value == owned_array_storage_expr_value
+	mut current := value
+	for int(current) >= 0 && int(current) < t.a.nodes.len {
+		node := t.a.node(current)
+		if node.kind != .paren { return false }
+		if node.value == owned_array_storage_expr_value { return true }
+		if node.children_count != 1 { return false }
+		// Source parentheses preserve the ownership of an already cloned child.
+		current = t.a.child(node, 0)
+	}
+	return false
 }
 
 fn (mut t Transformer) mark_owned_array_storage_value(value flat.NodeId, typ_id u32) flat.NodeId {
