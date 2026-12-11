@@ -17287,7 +17287,9 @@ fn (mut t Transformer) transform_assign_stmt(id flat.NodeId, node flat.Node) []f
 			&& !(lhs_node.kind == .ident && lhs_node.value_text() == '_')
 			&& t.tc.ownership_type_requires_destruction(lhs_type)
 			&& !t.tc.ownership_assignment_reinitializes_moved_value(id)
-			&& !t.tc.ownership_expr_moves_storage(rhs_id, lhs_id) {
+			&& (!t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
+				|| (t.tc.autofree_enabled() && t.borrowed_projection_clone_required(rhs_id, lhs_type_name))
+				|| t.autofree_call_returns_fresh_owned(rhs_id)) {
 			mut result := []flat.NodeId{}
 			t.drain_pending(mut result)
 			tmp_name := t.new_temp('drop_assign')
@@ -21682,6 +21684,29 @@ fn (mut t Transformer) try_expand_multi_return_decl(node flat.Node) ?[]flat.Node
 	return none
 }
 
+// autofree_call_returns_fresh_owned distinguishes borrowed call arguments from a
+// replacement that reuses their storage. Only resolved callees can prove this:
+// a function value may shadow a function with the same spelling.
+fn (t &Transformer) autofree_call_returns_fresh_owned(id flat.NodeId) bool {
+	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree {
+		return false
+	}
+	mut call_id := id
+	for int(call_id) >= 0 && int(call_id) < t.a.nodes.len {
+		node := t.a.node(call_id)
+		if node.kind == .paren && node.children_count == 1 {
+			call_id = t.a.child(node, 0)
+			continue
+		}
+		if node.kind != .call {
+			return false
+		}
+		name := t.tc.resolved_call_name(call_id) or { return false }
+		return t.tc.ownership_fn_returns_fresh_owned(name)
+	}
+	return false
+}
+
 // try_expand_multi_return_assign supports try expand multi return assign handling for Transformer.
 fn (mut t Transformer) try_expand_multi_return_assign(node flat.Node) ?[]flat.NodeId {
 	if node.kind != .assign || node.children_count < 3 || isnil(t.tc) {
@@ -21723,7 +21748,8 @@ fn (mut t Transformer) try_expand_multi_return_assign(node flat.Node) ?[]flat.No
 			field := t.make_selector(t.make_ident(tmp_name), field_name, field_type_id)
 			mut lvalue := t.transform_lvalue(lhs_id)
 			t.drain_pending(mut result)
-			if !t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
+			if (!t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
+				|| (!node.skip_ownership_drops() && t.autofree_call_returns_fresh_owned(rhs_id)))
 				&& t.tc.ownership_type_requires_destruction(field_type) {
 				lvalue = t.stabilize_transformed_lvalue_for_reuse(lvalue)
 				t.drain_pending(mut result)
@@ -21790,7 +21816,9 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node flat.Node) ?[]flat.Nod
 		for i in 0 .. lhs_count {
 			lhs_id := t.multi_assign_lhs_id(node, i)
 			for j in 0 .. rhs_count {
-				if t.tc.ownership_expr_moves_storage(t.multi_assign_rhs_id(node, j), lhs_id) {
+				rhs_id := t.multi_assign_rhs_id(node, j)
+				if t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
+					&& (node.skip_ownership_drops() || !t.autofree_call_returns_fresh_owned(rhs_id)) {
 					lhs_was_moved[i] = true
 					break
 				}
