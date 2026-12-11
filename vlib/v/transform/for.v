@@ -582,7 +582,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id flat.NodeId, node flat.Node) []fl
 	container_yields_ref := raw_iter_type_shape.has(.pointer) && !container_is_pointer_storage
 	body_ids := t.a.children_of(&node)[header_count..].clone()
 	source_is_owned_temporary := !raw_iter_type_shape.has(.pointer)
-		&& !t.expr_can_take_address(container_id)
+		&& t.expr_is_owned_temporary(container_id)
 		&& !t.for_in_container_is_borrowed_lock_value(container_id)
 	// Route a value `match`/`if` for-in container through value lowering (e.g.
 	// `for value in (match node { First { get_values(node)! } ... })`); otherwise the
@@ -1345,7 +1345,7 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 		}
 	}
 	source_is_owned_temporary := int(fixed_range_container) < 0
-		&& !source_container_shape.has(.pointer) && !t.expr_can_take_address(container_id)
+		&& !source_container_shape.has(.pointer) && t.expr_is_owned_temporary(container_id)
 	direct_map_index_container := node.op == .amp && container_node.kind == .index
 	container_has_smartcast := t.expr_has_smartcast(container_id)
 	mut container := if int(fixed_range_container) >= 0 {
