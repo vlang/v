@@ -269,6 +269,13 @@ Returning a mutable array parameter in a value-array sum variant creates an inde
 A selected pointer-array variant keeps borrowing the caller's storage. Option and Result wrappers
 preserve the successful payload's ownership and their existing none or error cleanup.
 
+With `-autofree`, copying a value sum without direct pointer variants from retained indexed
+storage gives the destination independent owned payloads. This includes a sum field of an array
+element used in an append or struct initializer. Nested borrowed pointer variants keep their
+identity; nested owned pointer variants receive a new box and recursively cloned contents.
+A potentially owned pointer to an uncloneable resource cannot be copied this way. Ordinary pointer
+fields remain references, and strict `-ownership` keeps its existing move policy.
+
 The following sum lifetime and cleanup checks apply with `-ownership` and `-autofree`, using
 `checker_sum_escape_d_ownership.v`. Autofree shares the escape analysis with ownership mode,
 but retains its compatibility copy policy instead of ownership's move policy. These are current

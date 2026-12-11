@@ -64,3 +64,184 @@ fn test_mut_array_replacement_survives_early_return_and_error() {
 	values << u64(99)
 	assert values.last() == 99
 }
+
+struct SumCopyAgg {
+	name string
+}
+
+struct SumCopyLit {
+	text string
+}
+
+type SumCopyPrim = &SumCopyAgg | SumCopyLit
+
+struct SumCopyNum {
+	op   string
+	prim SumCopyPrim
+}
+
+struct SumCopyNeg {
+	inner string
+}
+
+type SumCopyExpr = SumCopyNeg | SumCopyNum
+
+struct SumCopyDerived {
+	expr SumCopyExpr
+}
+
+fn sum_copy_operation_buffer(value &SumCopyExpr) voidptr {
+	if value is SumCopyNum {
+		return voidptr(value.op.str)
+	}
+	panic('expected numeric expression')
+}
+
+fn sum_copy_payload_buffer(value &SumCopyExpr) voidptr {
+	if value is SumCopyNum {
+		if value.prim is SumCopyLit {
+			return voidptr(value.prim.text.str)
+		}
+		if value.prim is &SumCopyAgg {
+			return voidptr(value.prim.name.str)
+		}
+	}
+	panic('expected numeric payload')
+}
+
+fn sum_copy_pointer(value &SumCopyExpr) &SumCopyAgg {
+	if value is SumCopyNum {
+		if value.prim is &SumCopyAgg {
+			return value.prim
+		}
+	}
+	panic('expected pointer payload')
+}
+
+fn assert_sum_copy_value(value &SumCopyExpr, n int) {
+	assert value is SumCopyNum
+	if value is SumCopyNum {
+		assert value.op == 'op'.repeat(n)
+		if value.prim is SumCopyLit {
+			assert value.prim.text == 'lit'.repeat(n)
+		} else if value.prim is &SumCopyAgg {
+			assert value.prim.name == 'box'.repeat(n)
+		} else {
+			assert false
+		}
+	}
+}
+
+fn replace_mut_array_with_indexed_sum_fields(mut values []SumCopyExpr, borrowed &SumCopyAgg, n int) {
+	values = []SumCopyExpr{cap: 3}
+	sources := [
+		SumCopyDerived{
+			expr: SumCopyExpr(SumCopyNum{'op'.repeat(n), SumCopyPrim(SumCopyLit{'lit'.repeat(n)})})
+		},
+		SumCopyDerived{
+			expr: SumCopyExpr(SumCopyNum{'op'.repeat(n), SumCopyPrim(&SumCopyAgg{'box'.repeat(n)})})
+		},
+		SumCopyDerived{
+			expr: SumCopyExpr(SumCopyNum{'op'.repeat(n), SumCopyPrim(borrowed)})
+		},
+	]
+	for i in 0 .. sources.len {
+		values << sources[i].expr
+		// Check independence while both owners are live, before either cleanup runs.
+		assert sum_copy_operation_buffer(&values[i]) != sum_copy_operation_buffer(&sources[i].expr)
+		assert_sum_copy_value(&sources[i].expr, n)
+	}
+	assert sum_copy_payload_buffer(&values[0]) != sum_copy_payload_buffer(&sources[0].expr)
+	assert voidptr(sum_copy_pointer(&values[1])) != voidptr(sum_copy_pointer(&sources[1].expr))
+	assert sum_copy_payload_buffer(&values[1]) != sum_copy_payload_buffer(&sources[1].expr)
+	assert voidptr(sum_copy_pointer(&values[2])) == voidptr(borrowed)
+	assert sum_copy_payload_buffer(&values[2]) == voidptr(borrowed.name.str)
+}
+
+fn test_mut_array_replacement_retains_copied_nested_sum_fields() {
+	mut values := []SumCopyExpr{}
+	for n in 1 .. 4 {
+		borrowed := SumCopyAgg{'box'.repeat(n)}
+		replace_mut_array_with_indexed_sum_fields(mut values, &borrowed, n)
+		assert values.len == 3
+		for i in 0 .. values.len {
+			assert_sum_copy_value(&values[i], n)
+		}
+		assert voidptr(sum_copy_pointer(&values[2])) == voidptr(&borrowed)
+		// Release this iteration's copies before their borrowed pointee leaves scope.
+		values = []SumCopyExpr{}
+		assert borrowed.name == 'box'.repeat(n)
+	}
+}
+
+fn sum_copy_index(mut calls int) int {
+	calls++
+	return 0
+}
+
+fn test_indexed_sum_fields_copy_into_map_arrays_and_struct_fields_once() {
+	sources := [
+		SumCopyDerived{
+			expr: SumCopyExpr(SumCopyNum{'op'.repeat(2), SumCopyPrim(SumCopyLit{'lit'.repeat(2)})})
+		},
+	]
+	{
+		mut calls := 0
+		mut groups := map[string][]SumCopyExpr{}
+		groups['values'] << sources[sum_copy_index(mut calls)].expr
+		assert calls == 1
+		assert sum_copy_payload_buffer(&groups['values'][0]) != sum_copy_payload_buffer(&sources[0].expr)
+		holder := SumCopyDerived{
+			expr: sources[sum_copy_index(mut calls)].expr
+		}
+		assert calls == 2
+		assert sum_copy_payload_buffer(&holder.expr) != sum_copy_payload_buffer(&sources[0].expr)
+		assert_sum_copy_value(&holder.expr, 2)
+		assert_sum_copy_value(&groups['values'][0], 2)
+	}
+	// The copied destinations can be destroyed before their still-readable source.
+	assert_sum_copy_value(&sources[0].expr, 2)
+}
+
+type SumCopyAggPointer = &SumCopyAgg
+
+type SumCopyAliasPrim = SumCopyAggPointer | SumCopyLit
+
+struct SumCopyAliasNum {
+	prim SumCopyAliasPrim
+}
+
+type SumCopyAliasExpr = SumCopyAliasNum | bool
+
+struct SumCopyAliasDerived {
+	expr SumCopyAliasExpr
+}
+
+fn sum_copy_alias_pointer(value &SumCopyAliasExpr) SumCopyAggPointer {
+	if value is SumCopyAliasNum {
+		if value.prim is SumCopyAggPointer {
+			return value.prim
+		}
+	}
+	panic('expected aliased pointer payload')
+}
+
+fn test_indexed_sum_owned_pointer_alias_copy_can_end_before_source() {
+	sources := [
+		SumCopyAliasDerived{
+			expr: SumCopyAliasExpr(SumCopyAliasNum{
+				prim: SumCopyAliasPrim(SumCopyAggPointer(&SumCopyAgg{'box'.repeat(2)}))
+			})
+		},
+	]
+	{
+		mut values := []SumCopyAliasExpr{}
+		values << sources[0].expr
+		original := sum_copy_alias_pointer(&sources[0].expr)
+		copied := sum_copy_alias_pointer(&values[0])
+		assert voidptr(copied) != voidptr(original)
+		assert voidptr(copied.name.str) != voidptr(original.name.str)
+		assert copied.name == 'box'.repeat(2)
+	}
+	assert sum_copy_alias_pointer(&sources[0].expr).name == 'box'.repeat(2)
+}

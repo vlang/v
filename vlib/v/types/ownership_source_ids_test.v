@@ -87,8 +87,8 @@ fn test_ownership_source_ids_keep_first_clone_failure_and_diagnostic_spelling() 
 				})
 			})
 		})
-		mut seen := map[u32]bool{}
-		assert tc.ownership_default_clone_missing_method_inner(typ, mut seen)? == key_id
+		mut seen := map[u64]bool{}
+		assert tc.ownership_default_clone_missing_method_inner(typ, false, mut seen)? == key_id
 		assert tc.ownership_default_clone_missing_method(typ)? == 'first.Resource[map[string]int]'
 	}
 }
@@ -137,5 +137,35 @@ fn test_ownership_source_ids_keep_global_and_descendant_metadata_defaults() {
 		assert params.len == 2
 		assert params[0].type_name == resource_id
 		assert params[1].type_name == flat.source_type_string
+	}
+}
+
+fn test_autofree_sum_pointer_clone_checks_pointee_resources() {
+	$if ownership ? {
+		mut a := flat.FlatAst.new()
+		mut tc := TypeChecker.new(&a)
+		tc.ownership = new_ownership_state()
+		tc.autofree_mode = true
+		resource_id := flat.source_type_id('CloneResource')
+		holder_id := flat.source_type_id('CloneHolder')
+		choice_id := flat.source_type_id('CloneChoice')
+		tc.structs[resource_id] = []StructField{}
+		tc.ownership.drop_structs[resource_id] = true
+		tc.structs[holder_id] = [StructField{
+			name: 'resource'
+			typ:  Type(Struct{ name_id: resource_id })
+		}]
+		// Visiting the value first must not suppress stricter validation of the box.
+		tc.sum_types.set(choice_id, ['CloneHolder', '&CloneHolder'])
+		assert tc.ownership_default_clone_missing_method(tc.parse_type(choice_id))? == 'CloneResource'
+		resource := Type(Struct{ name_id: resource_id })
+		tc.fn_ret_types['CloneResource.clone'] = &resource
+		tc.register_generated_fn_param_types('CloneResource.clone', [Type(Pointer{ base_type: &resource })])
+		assert tc.ownership_default_clone_missing_method(tc.parse_type(choice_id)) == none
+		// Strict ownership retains its existing borrowed-pointer clone policy.
+		tc.autofree_mode = false
+		tc.fn_ret_types.delete('CloneResource.clone')
+		tc.sum_types.set(choice_id, ['&CloneHolder', 'int'])
+		assert tc.ownership_default_clone_missing_method(tc.parse_type(choice_id)) == none
 	}
 }

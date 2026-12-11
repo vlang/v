@@ -1908,38 +1908,38 @@ pub fn (tc &TypeChecker) ownership_default_clone_missing_method(typ Type) ?strin
 	if tc.ownership == unsafe { nil } || !tc.ownership_type_requires_destruction(typ) {
 		return none
 	}
-	mut seen := map[u32]bool{}
-	bad_type_id := tc.ownership_default_clone_missing_method_inner(typ, mut seen) or { return none }
+	mut seen := map[u64]bool{}
+	bad_type_id := tc.ownership_default_clone_missing_method_inner(typ, false, mut seen) or { return none }
 	return flat.source_type_name(bad_type_id)
 }
 
-fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, mut seen map[u32]bool) ?u32 {
+fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, require_explicit_drop_clone bool, mut seen map[u64]bool) ?u32 {
 	match typ {
 		Alias {
 			// Compiler-default clone lowering normalizes aliases before recursive method
 			// dispatch, so only clone paths available on the underlying type are safe here.
-			return tc.ownership_default_clone_missing_method_inner(typ.base_type, mut seen)
+			return tc.ownership_default_clone_missing_method_inner(typ.base_type, require_explicit_drop_clone, mut seen)
 		}
 		OptionType {
-			return tc.ownership_default_clone_missing_method_inner(typ.base_type, mut seen)
+			return tc.ownership_default_clone_missing_method_inner(typ.base_type, require_explicit_drop_clone, mut seen)
 		}
 		ResultType {
-			if bad := tc.ownership_default_clone_missing_method_inner(typ.base_type, mut seen) {
+			if bad := tc.ownership_default_clone_missing_method_inner(typ.base_type, require_explicit_drop_clone, mut seen) {
 				return bad
 			}
 			return tc.ownership_default_clone_missing_ierror_method()
 		}
 		Array {
-			return tc.ownership_default_clone_missing_method_inner(typ.elem_type, mut seen)
+			return tc.ownership_default_clone_missing_method_inner(typ.elem_type, require_explicit_drop_clone, mut seen)
 		}
 		ArrayFixed {
-			return tc.ownership_default_clone_missing_method_inner(typ.elem_type, mut seen)
+			return tc.ownership_default_clone_missing_method_inner(typ.elem_type, require_explicit_drop_clone, mut seen)
 		}
 		Map {
-			if bad := tc.ownership_default_clone_missing_method_inner(typ.key_type, mut seen) {
+			if bad := tc.ownership_default_clone_missing_method_inner(typ.key_type, require_explicit_drop_clone, mut seen) {
 				return bad
 			}
-			return tc.ownership_default_clone_missing_method_inner(typ.value_type, mut seen)
+			return tc.ownership_default_clone_missing_method_inner(typ.value_type, require_explicit_drop_clone, mut seen)
 		}
 		Struct {
 			name_id := typ.source_type_id()
@@ -1951,19 +1951,22 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, mut 
 			// `Drop` is structurally cloneable whenever each of its owned fields is, matching
 			// V's ordinary value-copy semantics; requiring `IClone` for it would reject code
 			// that only ever copies such values.
-			if !tc.autofree_mode && !tc.named_type_implements_marker(name_id, ownership_source_iclone)
+			if (!tc.autofree_mode || require_explicit_drop_clone)
+				&& !tc.named_type_implements_marker(name_id, ownership_source_iclone)
 				&& tc.ownership_type_has_explicit_drop(name_id) {
 				return name_id
 			}
-			if seen[name_id] {
+			mut key := u64(name_id) << 1
+			if require_explicit_drop_clone { key++ }
+			if seen[key] {
 				return none
 			}
-			seen[name_id] = true
+			seen[key] = true
 			for field in tc.struct_fields_for_type(name_id) {
 				if !tc.ownership_type_requires_destruction(field.typ) {
 					continue
 				}
-				if bad := tc.ownership_default_clone_missing_method_inner(field.typ, mut seen) {
+				if bad := tc.ownership_default_clone_missing_method_inner(field.typ, require_explicit_drop_clone, mut seen) {
 					return bad
 				}
 			}
@@ -1974,21 +1977,33 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, mut 
 				return none
 			}
 			name_id := typ.source_type_id()
-			if seen[name_id] {
+			mut key := u64(name_id) << 1
+			if require_explicit_drop_clone { key++ }
+			if seen[key] {
 				return none
 			}
-			seen[name_id] = true
+			seen[key] = true
 			base := tc.sum_base_name(name_id)
 			for variant_source_id_2 in tc.sum_types.type_ids(base) or { return name_id } {
 				variant_source_id_5 := variant_source_id_2
 
 				concrete_source_id := tc.concrete_sum_variant_name(name_id, variant_source_id_5)
 
-				variant_type := tc.parse_type(concrete_source_id)
+				mut variant_type := tc.parse_type(concrete_source_id)
+				mut require_variant_clone := require_explicit_drop_clone
+				if tc.autofree_mode {
+					clean_variant := unalias_type(variant_type)
+					if clean_variant is Pointer {
+						// An owned sum pointer gets an independent box when copied.
+						// Its pointee must not duplicate a custom resource implicitly.
+						variant_type = clean_variant.base_type
+						require_variant_clone = true
+					}
+				}
 				if !tc.ownership_type_requires_destruction(variant_type) {
 					continue
 				}
-				if bad := tc.ownership_default_clone_missing_method_inner(variant_type, mut seen) {
+				if bad := tc.ownership_default_clone_missing_method_inner(variant_type, require_variant_clone, mut seen) {
 					return bad
 				}
 			}
@@ -13990,9 +14005,38 @@ fn (tc &TypeChecker) ownership_expr_is_smartcast_variant_ident(id flat.NodeId) b
 	return !semantic_types_equal(clean_declared, unalias_type(tc.resolve_type(id)))
 }
 
+// Autofree copies value sums out of retained indexed storage. Direct pointer sums keep
+// their existing transfer/borrow policy, and strict ownership still records moves.
+fn (tc &TypeChecker) ownership_autofree_indexed_sum_copy(id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || unalias_type(typ) !is SumType
+		|| tc.sum_escape_has_pointer_variant(typ) || tc.ownership_expr_ident_name(id).len == 0 {
+		return false
+	}
+	mut current := id
+	for tc.valid_node_id(current) {
+		node := tc.a.node(current)
+		if node.kind in [.paren, .cast_expr, .expr_stmt] && node.children_count > 0 {
+			current = tc.a.child(node, 0)
+			continue
+		}
+		if node.kind !in [.selector, .index] || node.children_count == 0 {
+			break
+		}
+		base := tc.a.child(node, 0)
+		if node.kind == .index && node.value != 'range' {
+			container := unalias_type(unwrap_all_pointers(tc.resolve_type(base)))
+			if container is Array || container is ArrayFixed || container is Map {
+				return true
+			}
+		}
+		current = base
+	}
+	return false
+}
+
 // ownership_expr_borrows_storage reports whether `id` reads storage another value keeps
-// owning and therefore cannot be moved. A field read of a directly-held value keeps its
-// Rust-like move semantics; cloneability is deliberately decided separately above.
+// owning and therefore cannot be moved. Autofree retains indexed value-sum sources;
+// other directly-held fields keep their move semantics. Cloneability is checked separately.
 fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 	if tc.ownership == unsafe { nil } {
 		return false
@@ -14027,13 +14071,15 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 	if !is_field && !is_slice && !is_index && !is_deref && !is_variant_cast && !is_smartcast_variant && !is_const_read {
 		return false
 	}
-	if !tc.ownership_type_requires_destruction(tc.resolve_type(clean_id)) {
+	typ := tc.resolve_type(clean_id)
+	if !tc.ownership_type_requires_destruction(typ) {
 		return false
 	}
 	if is_slice || is_deref || is_variant_cast || is_smartcast_variant || is_const_read {
 		return true
 	}
-	return tc.ownership_projection_reads_through_pointer(clean_id)
+	return tc.ownership_autofree_indexed_sum_copy(clean_id, typ)
+		|| tc.ownership_projection_reads_through_pointer(clean_id)
 }
 
 // ownership_expr_reads_const_storage reports whether an expression directly names a constant
