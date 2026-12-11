@@ -44,7 +44,7 @@ fn test_cli_rejects_unsupported_and_invalid_v_before_running_solver() {
 	path := os.join_path(directory, 'invalid.v')
 	os.write_file(path, 'fn check(x int) { for x > 0 { assert x > 0 } }')!
 	unsupported := verify_command(['--solver', 'no-such-verification-solver', path])
-	assert unsupported.exit_code == 2, unsupported.output
+	assert unsupported.exit_code == 3, unsupported.output
 	assert unsupported.output.contains('unsupported'), unsupported.output
 	assert !unsupported.output.contains('cannot find Z3'), unsupported.output
 	// This belongs to the modeled scalar syntax, but violates V's main signature.

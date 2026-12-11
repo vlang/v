@@ -13,13 +13,19 @@ pub enum SolverKind {
 	cvc5
 }
 
-// SolverConfig selects a solver backend, executable and time limit per invocation.
+// SolverConfig selects a solver backend, executable and limits per invocation.
 // An empty executable uses the selected backend's name on PATH.
 pub struct SolverConfig {
 pub:
 	kind       SolverKind
 	executable string
+	// Resource units are deterministic for a fixed solver build, not comparable across backends.
+	resource_limit u64 = 1_000_000
+	// timeout_ms is an emergency wall-clock watchdog, not the solver's proof budget.
 	timeout_ms int = 5000
+	// cache_dir opts into trusted local proof records. Leave empty to run every query.
+	// Anyone able to modify these records is part of the proof's trust boundary.
+	cache_dir string
 }
 
 // Status distinguishes a proof, a counterexample, and an inconclusive solver result.
@@ -35,6 +41,21 @@ pub:
 	obligation Obligation
 	status     Status = .unknown
 	detail     string
+	// cached is true only for an exact proof query reused from cache_dir.
+	cached bool
+}
+
+// Solver reuses solver identity work across obligations in one verification run.
+// Keep the solver installation stable for its lifetime. Observable executable or
+// environment changes invalidate its identity; a new session always rehashes bytes.
+pub struct Solver {
+	config     SolverConfig
+	executable string
+mut:
+	cache_directory string
+	cache_identity  string
+	cache_snapshot  os.Stat
+	cache_context   string
 }
 
 struct SolverOutput {
@@ -44,14 +65,26 @@ struct SolverOutput {
 	timed_out bool
 }
 
-// check asks the selected solver whether an obligation has a counterexample. Only a successful,
-// unambiguous `unsat` response is accepted as proof. A timeout remains unknown.
+// check evaluates an obligation using the selected solver. Proof obligations require
+// a successful, exact `unsat` response; precondition satisfiability requires `sat`.
+// Resource exhaustion and emergency watchdog timeouts remain unknown.
 // This result is conditional on Obligation.dependencies: callers must first prove
 // every obligation of those functions. check does not enforce dependency order.
-// The solver's answer is trusted; no independent proof-certificate checker is run.
+// The solver's answer and any explicitly enabled local cache are trusted; no
+// independent proof-certificate checker is run. Feasibility answers are not cached.
 pub fn check(obligation Obligation, config SolverConfig) !CheckResult {
+	mut solver := new_solver(config)!
+	return solver.check(obligation)
+}
+
+// new_solver validates the executable and limits for a reusable verification session.
+// Proof-cache identity is initialized lazily; feasibility queries are never cached.
+pub fn new_solver(config SolverConfig) !Solver {
 	if config.timeout_ms < 1 || config.timeout_ms > 3_600_000 {
 		return error('solver timeout must be between 1 and 3600000 milliseconds')
+	}
+	if config.resource_limit < 1 || config.resource_limit > u64(4294967295) {
+		return error('solver resource limit must be between 1 and 4294967295')
 	}
 	name := if config.executable == '' { config.kind.str() } else { config.executable }
 	label := if config.kind == .z3 { 'Z3' } else { 'cvc5' }
@@ -61,24 +94,61 @@ pub fn check(obligation Obligation, config SolverConfig) !CheckResult {
 	if !os.is_file(executable) || !os.is_executable(executable) {
 		return error('cannot find ${label} executable `${name}`: expected an executable file')
 	}
+	return Solver{ config: config, executable: executable }
+}
+
+// check evaluates an obligation with the session's configuration and proof cache.
+// As with the free check function, callers must enforce Obligation.dependencies.
+pub fn (mut solver Solver) check(obligation Obligation) !CheckResult {
+	if solver.executable == '' { return error('create a verification solver with new_solver') }
+	config := solver.config
+	executable := solver.executable
 	query := solver_query(obligation.smtlib, config)
+	cache := if obligation.kind == .proof && config.cache_dir != '' {
+		solver.proof_cache(query)!
+	} else {
+		ProofCache{}
+	}
+	if cache.contains_proof() {
+		return CheckResult{
+			obligation: obligation
+			status:     .proved
+			cached:     true
+			detail:     'reused an exact query from the trusted local proof cache'
+		}
+	}
 	output := run_solver(executable, query, config)!
 	if output.timed_out {
 		return CheckResult{
 			obligation: obligation
-			detail:     'solver timed out after ${config.timeout_ms} ms'
+			detail:     'solver emergency watchdog timed out after ${config.timeout_ms} ms'
 		}
 	}
 	status := parse_solver_status(output)!
-	if status != .disproved {
+	if status == .unknown {
 		return CheckResult{
 			obligation: obligation
-			status:     status
-			detail:     if status == .unknown {
-				'solver returned unknown (possibly its internal timeout)'
+			detail:     solver_unknown_detail(executable, query, config)
+		}
+	}
+	if obligation.kind == .precondition_satisfiable {
+		return CheckResult{
+			obligation: obligation
+			status:     if status == .disproved { .proved } else { .disproved }
+			detail:     if status == .proved {
+				"unsatisfiable requires clauses: no input can satisfy this function's preconditions"
 			} else {
 				''
 			}
+		}
+	}
+	if status == .proved {
+		// Do not publish if observable installation/environment changes occurred
+		// while the query was running. Fresh sessions always recompute identity.
+		cache.store_proof(executable) or {}
+		return CheckResult{
+			obligation: obligation
+			status:     .proved
 		}
 	}
 	if obligation.inputs.len == 0 {
@@ -125,16 +195,57 @@ pub fn check(obligation Obligation, config SolverConfig) !CheckResult {
 }
 
 fn solver_query(smtlib string, config SolverConfig) string {
-	// :timeout is a Z3 extension. cvc5 gets its limit through a literal argv option.
-	timeout := if config.kind == .z3 { '(set-option :timeout ${config.timeout_ms})\n' } else { '' }
-	return '(set-option :print-success false)\n(set-option :produce-models true)\n${timeout}${smtlib}\n'
+	// These work budgets avoid load-dependent solver timeouts. The process still
+	// has an external watchdog for bugs or operations with sparse resource checks.
+	limit := if config.kind == .z3 { '(set-option :rlimit ${config.resource_limit})\n' } else { '' }
+	return '(set-option :print-success false)\n(set-option :produce-models true)\n${limit}${smtlib}\n'
 }
 
 fn solver_arguments(path string, config SolverConfig) []string {
 	return match config.kind {
 		.z3 { ['-smt2', path] }
-		.cvc5 { ['--lang=smt2', '--tlimit-per=${config.timeout_ms}', path] }
+		.cvc5 { ['--lang=smt2', '--rlimit-per=${config.resource_limit}', path] }
 	}
+}
+
+fn solver_unknown_detail(executable string, query string, config SolverConfig) string {
+	// reason-unknown is only valid after unknown in cvc5. Replaying a bounded
+	// query here preserves the exact, single-answer proof protocol above.
+	output := run_solver(executable, query + '(get-info :reason-unknown)\n', config) or {
+		return 'solver returned unknown; could not retrieve its reason: ${err}'
+	}
+	if output.timed_out {
+		return 'solver returned unknown; retrieving its reason hit the emergency watchdog'
+	}
+	reason := parse_unknown_reason(output) or {
+		return 'solver returned unknown; could not read its reason: ${err}'
+	}
+	if reason in ['resourceout', 'max. resource limit exceeded', 'resource limit exceeded'] {
+		return 'solver resource limit exhausted (${config.resource_limit} ${config.kind} resource units)'
+	}
+	return 'solver returned unknown: ${reason}'
+}
+
+fn parse_unknown_reason(output SolverOutput) !string {
+	validate_solver_exit(output)!
+	response := output.stdout.trim_space()
+	if !response.starts_with('unknown\n') && !response.starts_with('unknown\r\n') {
+		return error('expected unknown before its explanation')
+	}
+	info := response.all_after('\n').trim_space()
+	if !info.starts_with('(:reason-unknown ') || !info.ends_with(')') {
+		return error('malformed reason-unknown response')
+	}
+	mut reason := info['(:reason-unknown '.len..info.len - 1].trim_space()
+	if reason.starts_with('"') && reason.ends_with('"') && reason.len >= 2 {
+		reason = reason[1..reason.len - 1]
+	} else if reason.contains_any(' \t') {
+		return error('malformed reason-unknown value')
+	}
+	if reason == '' || reason.contains_any('()"\r\n') {
+		return error('malformed reason-unknown value')
+	}
+	return reason
 }
 
 fn run_solver(executable string, query string, config SolverConfig) !SolverOutput {
@@ -145,8 +256,12 @@ fn run_solver(executable string, query string, config SolverConfig) !SolverOutpu
 	}
 	path := os.join_path(directory, 'query.smt2')
 	os.write_file(path, query)!
+	return run_solver_process(executable, solver_arguments(path, config), config)
+}
+
+fn run_solver_process(executable string, arguments []string, config SolverConfig) !SolverOutput {
 	mut process := os.new_process(executable)
-	process.set_args(solver_arguments(path, config))
+	process.set_args(arguments)
 	process.set_redirect_stdio()
 	// A stalled wrapper must not leave its child solver running after a timeout.
 	process.use_pgroup = true
@@ -313,14 +428,17 @@ fn (mut reader ModelReader) scalar(type_name string) !string {
 		return error('invalid bit-vector width in solver model')
 	}
 	expected_bits := match type_name {
-		'int', 'uint' { bits }
+		'int', 'uint', 'isize', 'usize' { bits }
 		'i8', 'u8' { 8 }
 		'i16', 'u16' { 16 }
 		'i32', 'u32' { 32 }
 		'i64', 'u64' { 64 }
 		else { return error('unsupported model type `${type_name}`') }
 	}
-	if bits != expected_bits || (type_name in ['int', 'uint'] && bits !in [32, 64]) {
+	if bits != expected_bits || (type_name in ['int', 'uint', 'isize', 'usize'] && bits !in [
+		32,
+		64,
+	]) {
 		return error('incorrect bit-vector width for `${type_name}`')
 	}
 	if type_name.starts_with('i') && (value & (u64(1) << (bits - 1))) != 0 {

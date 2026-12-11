@@ -202,6 +202,7 @@ mut:
 	pending_decl_attrs                []string
 	pending_decl_attr_kinds           []int
 	pending_decl_attr_sources         []string
+	pending_decl_has_non_plain_attrs  bool
 	in_for_container                  bool
 	in_select_branch_condition        int
 	in_match_branch_condition         int
@@ -336,9 +337,10 @@ struct ComptimeValueUndo {
 }
 
 struct ParsedFieldAttrs {
-	attrs   []string
-	kinds   []int
-	sources []string
+	attrs               []string
+	kinds               []int
+	sources             []string
+	has_non_plain_attrs bool
 }
 
 enum InlineAsmMnemonicState {
@@ -557,6 +559,7 @@ fn (mut p Parser) reset_file_state(path string) {
 	p.pending_decl_attrs.clear()
 	p.pending_decl_attr_kinds.clear()
 	p.pending_decl_attr_sources.clear()
+	p.pending_decl_has_non_plain_attrs = false
 	p.in_map_value = 0
 	p.comptime_local_values.clear()
 	p.comptime_value_undos.clear()
@@ -1660,6 +1663,7 @@ fn (mut p Parser) parse_decl_after_attrs() flat.NodeId {
 		p.pending_decl_attrs.clear()
 		p.pending_decl_attr_kinds.clear()
 		p.pending_decl_attr_sources.clear()
+		p.pending_decl_has_non_plain_attrs = false
 		if p.cur_decl_is_fn() {
 			p.disable_fn_body = true
 			res := p.top_level_stmt()
@@ -1708,6 +1712,7 @@ fn (mut p Parser) parse_pending_decl_attrs() {
 	p.pending_decl_attrs << parsed.attrs
 	p.pending_decl_attr_kinds << parsed.kinds
 	p.pending_decl_attr_sources << parsed.sources
+	p.pending_decl_has_non_plain_attrs = p.pending_decl_has_non_plain_attrs || parsed.has_non_plain_attrs
 }
 
 fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
@@ -1715,6 +1720,7 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 		p.pending_decl_attrs.clear()
 		p.pending_decl_attr_kinds.clear()
 		p.pending_decl_attr_sources.clear()
+		p.pending_decl_has_non_plain_attrs = false
 		return
 	}
 	mut id := decl_id
@@ -1747,6 +1753,7 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 	p.pending_decl_attrs.clear()
 	p.pending_decl_attr_kinds.clear()
 	p.pending_decl_attr_sources.clear()
+	p.pending_decl_has_non_plain_attrs = false
 }
 
 fn (mut p Parser) apply_decl_attr_flags(attrs []string) {
@@ -4621,6 +4628,7 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 	mut attrs := []string{}
 	mut kinds := []int{}
 	mut sources := []string{}
+	mut has_non_plain_attrs := false
 	mut deprecated_after_spans := []token.Pos{}
 	mut groups := 0
 	for p.tok == .attribute || p.tok == .lsbr {
@@ -4639,6 +4647,7 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			p.record_diagnostic_span('attributes cannot be empty', group_start, p.tok_end)
 		}
 		if p.tok == .key_if {
+			has_non_plain_attrs = true
 			p.next()
 			cond := p.parse_attribute_comptime_cond()
 			if p.prefs.is_fmt {
@@ -4710,6 +4719,7 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 				}
 			}
 			if p.tok == .lpar {
+				has_non_plain_attrs = true
 				attr_name := piece
 				track_call := is_name_piece && (flat.attribute_schema_name_candidate(attr_name)
 					|| attr_name == 'repeatable')
@@ -4835,9 +4845,10 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 		}
 	}
 	return ParsedFieldAttrs{
-		attrs:   attrs
-		kinds:   kinds
-		sources: sources
+		attrs:               attrs
+		kinds:               kinds
+		sources:             sources
+		has_non_plain_attrs: has_non_plain_attrs
 	}
 }
 
