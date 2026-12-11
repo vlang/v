@@ -8139,8 +8139,14 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 	}
 	if groups := tc.multi_expr_tail_value_groups(multi_value_source, lhs_ids.len, false) {
 		for group in groups {
-			for value_id in group {
-				_ = tc.ownership_borrowed_projection_action(value_id, assign_id)
+			for i, value_id in group {
+				action := tc.ownership_borrowed_projection_action(value_id, assign_id)
+				if action == .not_borrowed && tc.autofree_mode && i < lhs_ids.len
+					&& i < rhs_type.types.len && tc.a.node(lhs_ids[i]).kind == .ident
+					&& tc.ownership_lhs_name(lhs_ids[i]) != '_'
+					&& tc.ownership_type_is_owned(rhs_type.types[i]) {
+					tc.ownership_clone_retained_tuple_projection(value_id, lhs_ids, assign_id)
+				}
 			}
 		}
 	}
@@ -8191,6 +8197,35 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 			st.owned_var_types.delete(lhs_name)
 		}
 	}
+}
+
+// An owned tuple binding must not share a field with an aggregate that is still dropped.
+fn (mut tc TypeChecker) ownership_clone_retained_tuple_projection(id flat.NodeId, lhs_ids []flat.NodeId, pos flat.NodeId) {
+	name := tc.ownership_expr_ident_name(id)
+	if !name.contains_any('.[') {
+		return
+	}
+	root := name.all_before('.').all_before('[')
+	// Overlapping tuple assignments retain their existing move bookkeeping.
+	for lhs_id in lhs_ids {
+		if tc.ownership_lhs_name(lhs_id) == root {
+			return
+		}
+	}
+	if tc.ownership_live_drop_entry(root) == none {
+		return
+	}
+	typ := tc.resolve_type(id)
+	if !tc.ownership_type_requires_destruction(typ) {
+		return
+	}
+	mut action := OwnershipBorrowedProjectionAction.clone_value
+	if bad_type := tc.ownership_borrowed_copy_missing_clone(id, typ) {
+		tc.record_error(.assignment_mismatch, 'cannot copy borrowed `${typ.name()}` value: `${bad_type}` requires ownership destruction but has no compatible `clone()` method; implement `IClone` or use a pointer', pos)
+		action = .reject_copy
+	}
+	// Keep an option conversion as the clone boundary, so its payload is copied once.
+	tc.ownership_state().borrowed_projection_actions[int(id)] = action
 }
 
 fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type Type, rhs_type Type, op flat.Op, assign_id flat.NodeId) {
