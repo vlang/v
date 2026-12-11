@@ -639,6 +639,9 @@ With `-prealloc`, automatic cleanup runs destructors and leaves boxed storage to
 Under `-autofree`, an owned array or aggregate also releases its builtin storage and nested
 fields at scope exit, even when its type has no explicit `free()` method. Borrowed aliases
 leave cleanup with the binding that owns the storage.
+A string local that is copied into a local declared in a nested scope, including that local's
+array elements and struct fields, is cloned. The nested copy is released with its scope, and the
+source stays valid after the scope ends.
 Multi-value declarations retain cleanup for each returned slot, including successful
 option/result payloads. Discarded owned slots (`_`) are released after the call; borrowed
 slots are copied before becoming independent owners.

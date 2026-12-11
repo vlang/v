@@ -9521,7 +9521,8 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
-	if lhs_name != rhs_name && tc.ownership_clone_autofree_aggregate_alias(rhs_id, lhs_type, lhs_name.contains_any('.[')) {
+	if lhs_name != rhs_name && (tc.ownership_clone_autofree_aggregate_alias(rhs_id, lhs_type, lhs_name.contains_any('.['))
+		|| tc.ownership_clone_autofree_outer_scope_string(lhs_name, rhs_id, lhs_type)) {
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
@@ -10792,7 +10793,8 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 	}
 	tc.ownership_clone_escaping_string_view(expr_id)
 	if target_name != tc.ownership_expr_ident_name(id)
-		&& tc.ownership_clone_autofree_aggregate_alias(id, target_type, target_name.contains_any('.[')) {
+		&& (tc.ownership_clone_autofree_aggregate_alias(id, target_type, target_name.contains_any('.['))
+			|| tc.ownership_clone_autofree_outer_scope_string(target_name, id, target_type)) {
 		tc.ownership_copy_sum_descendant_loans(target_name, tc.ownership_expr_ident_name(id), pos)
 		tc.ownership_mark_owned(target_name, target_type, pos)
 		return true
@@ -15020,6 +15022,47 @@ fn (mut tc TypeChecker) ownership_clone_autofree_aggregate_alias(id flat.NodeId,
 	}
 	tc.ownership_state().borrowed_projection_actions[int(id)] = .clone_value
 	return true
+}
+
+// An -autofree copy keeps V's aliasing semantics, so moving an owned string from an
+// enclosing scope into storage declared in a nested scope would release the source
+// when that scope ends, while the source can still be read. Give such storage its own copy.
+fn (mut tc TypeChecker) ownership_clone_autofree_outer_scope_string(target_name string, id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || target_name == '' || !tc.valid_node_id(id)
+		|| unalias_type(typ) !is String || tc.ownership_cur_fn_is_manualfree() {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	node := tc.a.node(clean_id)
+	if node.kind != .ident || node.value == '' || node.value !in tc.ownership.owned_vars {
+		return false
+	}
+	root_end := target_name.index_any('.[')
+	target_root := if root_end > 0 { target_name[..root_end] } else { target_name }
+	source_frame := tc.ownership_decl_frame_index(node.value)
+	target_frame := tc.ownership_decl_frame_index(target_root)
+	if source_frame < 0 || target_frame <= source_frame {
+		return false
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	return true
+}
+
+// ownership_decl_frame_index returns the scope frame of the current function that
+// declares `name`, or -1 when no such frame exists.
+fn (tc &TypeChecker) ownership_decl_frame_index(name string) int {
+	st := tc.ownership
+	for i := st.scope_frames.len - 1; i >= 0; i-- {
+		if st.scope_frames[i].cur_fn != st.cur_fn {
+			break
+		}
+		if name in st.scope_frames[i].names {
+			return i
+		}
+	}
+	return -1
 }
 
 // ownership_cur_fn_is_manualfree reports whether the declaration being checked gets no
