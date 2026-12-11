@@ -291,6 +291,7 @@ mut:
 	pointer_index_aliases          map[string]string
 	borrowed_storage_clone_reads   map[int]bool
 	guard_move_reads               map[int]bool
+	guard_call_slots               map[int]OwnershipGuardCallSlots
 	skip_drop_before_assign        map[int]bool
 	autofree_guard_sources         map[string]string
 	scope_frames                   []OwnershipScopeFrame
@@ -403,6 +404,7 @@ fn new_ownership_state() &OwnershipState {
 		pointer_index_aliases:            map[string]string{}
 		borrowed_storage_clone_reads:     map[int]bool{}
 		guard_move_reads:                 map[int]bool{}
+		guard_call_slots:                 map[int]OwnershipGuardCallSlots{}
 		skip_drop_before_assign:          map[int]bool{}
 		scope_frames:                     []OwnershipScopeFrame{}
 		suppressed_checks:                0
@@ -545,6 +547,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		pointer_index_aliases:            map[string]string{}
 		borrowed_storage_clone_reads:     map[int]bool{}
 		guard_move_reads:                 map[int]bool{}
+		guard_call_slots:                 map[int]OwnershipGuardCallSlots{}
 		skip_drop_before_assign:          map[int]bool{}
 		scope_frames:                     []OwnershipScopeFrame{}
 		suppressed_checks:                0
@@ -686,6 +689,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.pointer_index_aliases = src.pointer_index_aliases.clone()
 	result.borrowed_storage_clone_reads = src.borrowed_storage_clone_reads.clone()
 	result.guard_move_reads = src.guard_move_reads.clone()
+	result.guard_call_slots = src.guard_call_slots.clone()
 	result.skip_drop_before_assign = src.skip_drop_before_assign.clone()
 	result.scope_frames = ownership_clone_scope_frames(src.scope_frames)
 	result.suppressed_checks = src.suppressed_checks
@@ -980,6 +984,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 		if moved {
 			dst.guard_move_reads[id] = true
 		}
+	}
+	for id, slots in src.guard_call_slots {
+		dst.guard_call_slots[id] = slots
 	}
 	for id, skip in src.skip_drop_before_assign {
 		if skip {
@@ -2445,6 +2452,108 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 	}
 	st.owned_vars.delete(name)
 	st.owned_var_types.delete(name)
+}
+
+// if_guard_opens_scope reports whether the transformer lowers the guard `cond_id` into a
+// block with its own cleanup scope (see make_block_prefix_scope_drops). A channel receive
+// guard is lowered into a plain block.
+fn (tc &TypeChecker) if_guard_opens_scope(cond_id flat.NodeId) bool {
+	if !tc.valid_node_id(cond_id) {
+		return false
+	}
+	cond := tc.a.node(cond_id)
+	if cond.kind != .decl_assign || cond.children_count < 2 {
+		return false
+	}
+	mut rhs := tc.a.child_node(cond, 1)
+	for rhs.kind == .paren && rhs.children_count > 0 {
+		rhs = tc.a.child_node(rhs, 0)
+	}
+	return rhs.kind != .prefix || rhs.op != .arrow
+}
+
+// OwnershipGuardCallSlots holds per-slot bit sets for a guard over a multi-value call.
+// `drops` are owned slots bound to `_`, which the transformer drops when the guard
+// succeeds. `clones` are named slots that may share storage with a dropped slot, as in
+// `return e, e.cat`, so the transformer binds them to copies.
+struct OwnershipGuardCallSlots {
+	drops  u64
+	clones u64
+}
+
+// ownership_note_guard_call_slots gives the bindings of an -autofree guard over a call
+// that returns several values the ownership of `a, b := f() or { ... }`. Only the guard's
+// temporary holds the payload otherwise, and it is never freed.
+fn (mut tc TypeChecker) ownership_note_guard_call_slots(cond_id flat.NodeId) {
+	if !tc.autofree_mode || tc.ownership_effects_disabled() || !tc.valid_node_id(cond_id) {
+		return
+	}
+	node := tc.a.nodes[int(cond_id)]
+	if node.kind != .decl_assign || node.children_count < 2 {
+		return
+	}
+	rhs_id := tc.a.child(&node, 1)
+	call_id := tc.ownership_unwrap_expr(rhs_id)
+	if !tc.valid_node_id(call_id) || tc.a.nodes[int(call_id)].kind != .call {
+		return
+	}
+	rhs_type := unalias_type(tc.resolve_type(rhs_id))
+	payload := if rhs_type is OptionType {
+		unalias_type(rhs_type.base_type)
+	} else if rhs_type is ResultType {
+		unalias_type(rhs_type.base_type)
+	} else {
+		return
+	}
+	if payload !is MultiReturn {
+		return
+	}
+	multi := payload as MultiReturn
+	lhs_ids := tc.if_guard_lhs_ids(node)
+	tc.ownership_after_multi_return_decl_assign(lhs_ids, rhs_id, multi, cond_id)
+	owned_slots := tc.ownership_state().ownership_fn_return_slots[tc.ownership_call_name(rhs_id)] or {
+		[]int{}
+	}
+	mut slots := OwnershipGuardCallSlots{}
+	mut shared_slots := []int{}
+	for i, lhs_id in lhs_ids {
+		if i >= 64 || i >= multi.types.len || !tc.ownership_type_requires_destruction(multi.types[i]) {
+			continue
+		}
+		name := tc.a.nodes[int(lhs_id)].value
+		if i in owned_slots || tc.ownership_type_is_owned(multi.types[i]) {
+			if name == '_' {
+				slots = OwnershipGuardCallSlots{
+					...slots
+					drops: slots.drops | (u64(1) << i)
+				}
+			}
+			continue
+		}
+		if name == '_' {
+			continue
+		}
+		// A slot that the callee does not own can be a view of another slot.
+		if _ := tc.ownership_borrowed_copy_missing_clone(rhs_id, multi.types[i]) {
+			// Without a copy, the dropped slots could free its storage.
+			return
+		}
+		slots = OwnershipGuardCallSlots{
+			...slots
+			clones: slots.clones | (u64(1) << i)
+		}
+		shared_slots << i
+	}
+	if slots.drops == 0 {
+		return
+	}
+	for i in shared_slots {
+		name := tc.a.nodes[int(lhs_ids[i])].value
+		tc.ownership_release_borrower(name)
+		tc.ownership_clear_descendant_state(name)
+		tc.ownership_mark_owned(name, multi.types[i], cond_id)
+	}
+	tc.ownership_state().guard_call_slots[int(cond_id)] = slots
 }
 
 // ownership_autofree_guard_source returns the owned source that the -autofree guard binding
@@ -14238,6 +14347,26 @@ fn (tc &TypeChecker) ownership_projection_reads_through_pointer(id flat.NodeId) 
 // materializing the moved wrapper so its storage cannot destroy the payload again.
 pub fn (tc &TypeChecker) ownership_guard_read_moves_value(id flat.NodeId) bool {
 	return int(id) >= 0 && tc.ownership != unsafe { nil } && tc.ownership.guard_move_reads[int(id)]
+}
+
+// ownership_guard_drops_blank_slot reports whether payload slot `slot` of the guard `id`
+// is owned but bound to `_`. The transformer drops such a slot when the guard succeeds.
+pub fn (tc &TypeChecker) ownership_guard_drops_blank_slot(id flat.NodeId, slot int) bool {
+	if int(id) < 0 || slot < 0 || slot >= 64 || tc.ownership == unsafe { nil } {
+		return false
+	}
+	slots := tc.ownership.guard_call_slots[int(id)] or { return false }
+	return slots.drops & (u64(1) << slot) != 0
+}
+
+// ownership_guard_clones_slot reports whether the binding of payload slot `slot` of the
+// guard `id` must copy its value, because a dropped `_` slot may share its storage.
+pub fn (tc &TypeChecker) ownership_guard_clones_slot(id flat.NodeId, slot int) bool {
+	if int(id) < 0 || slot < 0 || slot >= 64 || tc.ownership == unsafe { nil } {
+		return false
+	}
+	slots := tc.ownership.guard_call_slots[int(id)] or { return false }
+	return slots.clones & (u64(1) << slot) != 0
 }
 
 // ownership_assignment_reinitializes_moved_value reports whether the previous value

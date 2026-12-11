@@ -23523,7 +23523,9 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	}
 	tc.push_scope()
 	$if ownership ? {
-		if !then_uses_block_scope {
+		// The lowered option and result guards open their own cleanup scope, even when
+		// every value is bound to `_`.
+		if !then_uses_block_scope || tc.if_guard_opens_scope(cond_id) {
 			tc.ownership_mark_scope_node(then_id)
 		}
 	}
@@ -23537,6 +23539,9 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 			tc.prepare_mut_local_owner_write()
 			tc.fn_context.mut_local_owners[binding.name] = owner
 		}
+	}
+	$if ownership ? {
+		tc.ownership_note_guard_call_slots(cond_id)
 	}
 	tc.check_branch_node(then_id, value_context)
 	tc.pop_scope()
