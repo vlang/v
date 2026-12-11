@@ -148,6 +148,22 @@ When `T` is inferred from a `fn (mut T)` callback, it is the callback parameter'
 value type. The reference used to pass the mutable parameter does not add a pointer
 to `T`. `generic_mut_callback_test.v` checks that the callback updates its caller.
 
+A callback declared to return `[]T` must return an array even when `T` still needs
+inference. Return `[value]`, or use `maps.to_array` for one value per map entry:
+
+```v failcompile
+import maps
+
+fn main() {
+	values := {
+		'a': 1
+	}
+	_ = maps.flat_map(values, fn (key string, value int) int {
+		return value
+	})
+}
+```
+
 ## Raw pointers passed to generic callbacks
 
 `array.pointers()` requires `unsafe` and returns raw pointers. A callback taking `T`

@@ -16538,6 +16538,27 @@ fn fn_type_has_platform_int(t FnType) bool {
 	return false
 }
 
+// A callback returning []T still needs an array when T could not be inferred.
+// Treat only the unknown element as a wildcard, preserving every array dimension.
+fn generic_callback_array_return_mismatch(actual FnType, expected FnType) bool {
+	if !type_contains_unknown(expected.return_type) {
+		return false
+	}
+	mut actual_return := unalias_type(actual.return_type)
+	mut expected_return := unalias_type(expected.return_type)
+	for expected_return is Array {
+		if actual_return is Unknown {
+			return false
+		}
+		if actual_return !is Array {
+			return true
+		}
+		actual_return = unalias_type((actual_return as Array).elem_type)
+		expected_return = unalias_type(expected_return.elem_type)
+	}
+	return false
+}
+
 fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, info0 CallInfo) {
 	info := tc.builtin_copy_call_info(id, node, tc.call_info_with_inferred_receiver(node,
 		tc.specialized_plain_generic_call_info(node, info0)), true)
@@ -17653,6 +17674,18 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		} else {
 			0
 		})
+		if expected_value is FnType && actual_value is FnType
+			&& generic_callback_array_return_mismatch(actual_value, expected_value) {
+			mut expected_display := call_argument_type_name(expected)
+			if param_texts := tc.fn_param_type_texts.type_ids(info.name) {
+				if param_idx < param_texts.len
+					&& flat.source_type_syntax(param_texts[param_idx]).function_closed() {
+					expected_display = flat.source_type_name(tc.diagnostic_fn_type_id(param_texts[param_idx]))
+				}
+			}
+			tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${expected_display}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			continue
+		}
 		if info.name.starts_with('C.') && expected_value is ArrayFixed
 			&& (actual_value is Pointer || actual_value is Nil) {
 			// C adjusts fixed-array parameters to element pointers. The V array
