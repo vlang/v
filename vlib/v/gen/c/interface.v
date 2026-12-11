@@ -927,7 +927,7 @@ fn (g &FlatGen) ierror_method_return_matches(method string, ret &types.Type) boo
 
 fn (g &FlatGen) ierror_clean_type(typ types.Type) types.Type {
 	clean0 := types.unwrap_pointer(typ)
-	return unalias_type(clean0)
+	return *types.unalias_type(&clean0)
 }
 
 struct IErrorMethodCall {
