@@ -1,4 +1,3 @@
-// vtest vflags: -d vmeta
 module transform
 
 import os
@@ -24,6 +23,7 @@ fn main() {}
 	mut a := p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := types.TypeChecker.new(a)
+	tc.meta_enabled = true
 	tc.collect(a)
 	tc.check_semantics()
 	assert tc.errors.len == 0, tc.errors.str()

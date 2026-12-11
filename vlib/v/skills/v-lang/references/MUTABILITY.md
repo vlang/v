@@ -136,6 +136,24 @@ fn main() {
 }
 ```
 
+Replacing a `mut` array parameter also installs the new array in the caller's
+variable. The caller can keep reading and appending to it after the function
+returns, including with `-autofree`:
+
+```v
+fn replace(mut items []int) {
+	items = [7, 8]
+}
+
+fn main() {
+	mut items := [1, 2, 3]
+	replace(mut items)
+	assert items == [7, 8]
+	items << 9
+	assert items == [7, 8, 9]
+}
+```
+
 When the caller does not need its own collection changed, returning a new one is
 usually clearer than a `mut` parameter.
 

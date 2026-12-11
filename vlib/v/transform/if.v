@@ -1698,7 +1698,10 @@ fn (mut t Transformer) build_if_value_chain(if_id flat.NodeId, target_name strin
 		else_id := t.a.child(&if_node, 2)
 		else_node := t.a.nodes[int(else_id)]
 		if else_node.kind == .if_expr {
-			else_block = t.make_block(t.build_if_value_chain(else_id, target_name, target_type_id))
+			// The checker gives the nested chain's own branches their scope slots. This
+			// wrapper only holds the chain's prelude, so it must not take another one.
+			else_block = t.make_block_skip_scope_drops(t.build_if_value_chain(else_id,
+				target_name, target_type_id))
 		} else {
 			else_block = t.if_value_branch_block(else_id, target_name, target_type_id)
 		}
@@ -1808,7 +1811,12 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node flat.Node, target_name
 	mut else_children := []flat.NodeId{cap: int(t.a.nodes[int(else_block0)].children_count) + 1}
 	else_children << err_decls
 	else_children << t.a.children_of(&t.a.nodes[int(else_block0)])
-	else_block := t.make_block(else_children)
+	// An `else if` chain has no source block of its own; see build_if_value_chain.
+	else_block := if else_node.kind == .if_expr {
+		t.make_block_skip_scope_drops(else_children)
+	} else {
+		t.make_block(else_children)
+	}
 	result << t.make_if(ok_cond, then_block, else_block)
 	return result
 }
@@ -1846,7 +1854,7 @@ fn (mut t Transformer) build_map_index_if_value_guard_chain(if_node flat.Node, l
 	else_id := t.a.child(&if_node, 2)
 	else_node := t.a.nodes[int(else_id)]
 	else_block := if else_node.kind == .if_expr {
-		t.make_block(t.build_if_value_chain(else_id, target_name, target_type_id))
+		t.make_block_skip_scope_drops(t.build_if_value_chain(else_id, target_name, target_type_id))
 	} else {
 		t.if_value_branch_block(else_id, target_name, target_type_id)
 	}
@@ -1900,7 +1908,7 @@ fn (mut t Transformer) build_array_index_if_value_guard_chain(if_node flat.Node,
 	else_id := t.a.child(&if_node, 2)
 	else_node := t.a.nodes[int(else_id)]
 	else_block := if else_node.kind == .if_expr {
-		t.make_block(t.build_if_value_chain(else_id, target_name, target_type_id))
+		t.make_block_skip_scope_drops(t.build_if_value_chain(else_id, target_name, target_type_id))
 	} else {
 		t.if_value_branch_block(else_id, target_name, target_type_id)
 	}
@@ -1926,7 +1934,8 @@ fn (mut t Transformer) if_value_branch_block(branch_id flat.NodeId, target_name 
 	}
 	branch := t.a.nodes[int(branch_id)]
 	if branch.kind == .if_expr {
-		return t.make_block(t.build_if_value_chain(branch_id, target_name, target_type_id))
+		return t.make_block_skip_scope_drops(t.build_if_value_chain(branch_id, target_name,
+			target_type_id))
 	}
 	if branch.kind != .block {
 		mut result := []flat.NodeId{}

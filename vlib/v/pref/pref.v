@@ -47,6 +47,7 @@ pub mut:
 	ccompiler             string = 'gcc'
 	c99                   bool
 	force_bounds_checking bool
+	check_overflow        bool // require panic-on-overflow semantics for integer arithmetic
 	enable_globals        bool
 	vroot                 string = detect_vroot()
 	vexe                  string = detect_vexe()
@@ -59,7 +60,6 @@ pub mut:
 	is_debug              bool
 	is_test               bool // at least one compatible user test file is being compiled
 	is_fmt                bool // preserve source-only syntax needed by the V formatter
-	is_meta               bool // execute explicit compile-time V code in the optional vmeta compiler
 	meta_limit            u64 = 1_000_000 // maximum interpreter steps per compile-time expression
 	migrate_json2         bool // rewrite supported legacy json calls while formatting
 	is_livemain           bool
@@ -85,6 +85,9 @@ pub mut:
 	// explicit capability so guarded stdlib assembly selects its software path.
 	supports_inline_asm            bool
 	preserve_comptime_conditionals bool
+	// preserve_fn_contracts retains source clauses for verification tools. Normal
+	// compilation lowers them to assertions after validating their restricted scope.
+	preserve_fn_contracts bool
 	// exclude holds the `-exclude` glob patterns, already expanded for `@vroot`,
 	// `@vlib` and `@vmodules`. A source file whose path matches one of them is
 	// dropped from every directory listing, e.g. `-exclude @vlib/math/*.c.v`

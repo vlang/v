@@ -1,0 +1,54 @@
+Usage: v verify [options] file.v [file.v ...]
+
+Experimental verification of contracts, assertions, and scalar arithmetic
+safety. Proves requires/ensures interfaces, checks same-file calls against
+their contracts, and reports input values that violate a proof obligation.
+Arithmetic checks run even without annotations or assertions.
+
+Options:
+  --solver-kind KIND  z3 (default) or cvc5.
+  --solver PATH       Solver executable. Defaults to Z3_EXE or CVC5_EXE for
+                      the selected kind, then z3 or cvc5 on PATH.
+  --timeout-ms N      Time limit per solver invocation, in milliseconds.
+                      Default: 5000. Allowed range: 1 to 3600000.
+  --emit-smt FILE     Also write independent SMT-LIB queries to a new file.
+                      Existing files are never overwritten.
+  --help              Show command-line help.
+
+Supported: bool, host-width signed int, unsigned u32, immutable parameters,
+scalar locals, + - * / % & | ^, unary + - ~ !, comparisons, && and ||,
+value-preserving int/u32 casts, single-variable declarations and assignments,
+if/else, conditional values, blocks, returns, and assertions.
+
+Contracts use ordinary Boolean expressions after the function signature:
+  requires x < 100
+  ensures result == x + 1
+Newlines or commas separate conditions. result names the returned value only
+in ensures. Every normal return must satisfy all postconditions. Callees are
+verified before callers; failed or unknown callee proofs block dependents.
+
+Automatic checks cover integer overflow, division/remainder by zero, signed
+division overflow, and lossy casts. Proofs use machine-width bit-vectors.
+Ambiguous C-promoted integer constants are rejected; see the guide for details.
+
+Unsupported source is an error, including in unreachable or unused code.
+The subset excludes loops, recursive calls, methods, generics, heap values,
+arrays and indexing, other numeric types, shifts, imports, globals, constants,
+attributes, unsafe code, defer, and compile-time execution. No array-bounds,
+heap-safety, loop-invariant, old(), or decreases proof is claimed.
+
+All selected functions receive syntax and type checking before solving.
+Preconditions constrain a function's guarantee; callers outside the selected
+file must also satisfy them. This does not prove the compiler or a whole
+application. Solver results are trusted, without independent certificates.
+Runtime contracts require the C backend; -prod erases checks after checking
+their types. Normal compilation does not require a solver.
+
+Exit status:
+  0  All generated obligations proved and selected source checked.
+  1  At least one obligation disproved, unknown, timed out, or blocked.
+  2  Invalid input, unsupported code, type errors, or a solver/tool error.
+
+A scalar function may need no solver obligations. SMT output alone is not a
+proof; replayed caller queries also require successful callee obligations.
+See doc/formal_verification.md for examples, restrictions, and the proof model.

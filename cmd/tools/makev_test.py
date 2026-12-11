@@ -132,6 +132,20 @@ class BootstrapConfigurationTests(unittest.TestCase):
                     ), lines[select_at:link_at + 1])
                     self.assertIn(" %TCC_OPENLIBM% ", links[0])
 
+    def test_tcc_links_import_fma_like_vlib_math(self):
+        # vlib/math calls C99 fma, which TCC's MSVCRT and OpenLibm lack. V's own TCC
+        # builds import it from the Universal CRT through math's #flag, which these
+        # direct links of generated C do not see.
+        math_flags = (ROOT / "vlib" / "math" / "float_ops.c.v").read_text(encoding="utf-8")
+        self.assertIn("#flag windows @VEXEROOT/vlib/math/fma_windows_tcc.def", math_flags)
+        self.assertIn('set TCC_UCRT_IMPORTS="%~dp0vlib\\math\\fma_windows_tcc.def"\n', SOURCE)
+        for stage in ("bootstrap", "stage"):
+            with self.subTest(stage=stage):
+                links = [line for line in routine("build_" + stage + "_with_tcc").splitlines()
+                         if line.startswith('"!tcc_exe!" ')]
+                self.assertEqual(len(links), 1)
+                self.assertIn(" %TCC_OPENLIBM% %TCC_UCRT_IMPORTS% ", links[0])
+
     def test_msvc_fallbacks_build_the_next_stage(self):
         attempts = re.findall(
             r"call :build_msvc_stage (tcc|msvc|clang|gcc)\b", routine("msvc_strap")
@@ -459,6 +473,8 @@ class BatchExecutionTests(unittest.TestCase):
                     self.assertEqual(link.lower().count("openlibm.o"), 1 if present else 0, link)
                     if present:
                         self.assertIn(' "' + str(openlibm) + '" ', link)
+                    fma_imports = workdir / "vlib" / "math" / "fma_windows_tcc.def"
+                    self.assertEqual(link.count(' "' + str(fma_imports) + '" '), 1, link)
                     self.assertIn("-Wl,-stack=33554432", link)
                     self.assertNotIn("stale value", link)
 

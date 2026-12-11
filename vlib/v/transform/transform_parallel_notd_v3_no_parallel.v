@@ -2291,7 +2291,10 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 			t.call_param_types_decl_shared = true
 		}
 		scope := transform_worker_scope_begin(true)
-		mut wast := shared_region_view(t.a, base_nodes, t.a.nodes.cap, base_children, t.a.children.cap)
+		// The batch runs on this thread while this transformer is idle. Most
+		// batches never look up a parent, so the base index is built on demand.
+		mut wast := shared_region_view_lazy_parents(t.a, base_nodes, t.a.nodes.cap, base_children,
+			t.a.children.cap)
 		wast.specialized_fn_nodes = map[int]bool{}
 		mut wtc := t.tc.fork_for_parallel_transform(wast)
 		wtc.ensure_private_transform_signatures()
@@ -3642,6 +3645,26 @@ fn shared_transform_job_count(n_runtime_jobs int, n_items int, building_v bool) 
 // .nogrow turns a region overflow into a loud panic instead of a realloc that
 // would free the master's live block.
 fn shared_region_view(a &flat.FlatAst, nstart int, nend int, cstart int, cend int) &flat.FlatAst {
+	mut view := shared_region_view_without_parents(a, nstart, nend, cstart, cend)
+	unsafe {
+		mut master := a
+		master.fork_parents_to(mut view, nstart)
+	}
+	return view
+}
+
+// shared_region_view_lazy_parents is shared_region_view for a view that is used on
+// this thread while `a` is idle, so it can take the parent snapshot when it needs it.
+fn shared_region_view_lazy_parents(a &flat.FlatAst, nstart int, nend int, cstart int, cend int) &flat.FlatAst {
+	mut view := shared_region_view_without_parents(a, nstart, nend, cstart, cend)
+	unsafe {
+		mut master := a
+		master.fork_parents_lazily_to(mut view, nstart)
+	}
+	return view
+}
+
+fn shared_region_view_without_parents(a &flat.FlatAst, nstart int, nend int, cstart int, cend int) &flat.FlatAst {
 	mut nodes := []flat.Node{}
 	mut children := []flat.NodeId{}
 	unsafe {
@@ -3675,10 +3698,6 @@ fn shared_region_view(a &flat.FlatAst, nstart int, nend int, cstart int, cend in
 		specialized_fn_nodes:          a.specialized_fn_nodes.clone()
 		specialized_fn_modules:        a.specialized_fn_modules.clone()
 		specialized_fn_files:          a.specialized_fn_files.clone()
-	}
-	unsafe {
-		mut master := a
-		master.fork_parents_to(mut view, nstart)
 	}
 	return view
 }

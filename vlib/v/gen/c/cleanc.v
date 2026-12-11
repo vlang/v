@@ -1218,6 +1218,7 @@ mut:
 	cur_fn_ret_is_optional          bool
 	cur_fn_ret_base                 types.Type = cgen_void_type
 	defer_return_tmp_var            string
+	in_contract_return_cleanup      bool // emit postconditions only on ordinary returns
 	active_locks                    []ActiveLock
 	unsafe_depth                    int
 	loop_depth                      int
@@ -1271,6 +1272,7 @@ mut:
 	emitted_optional_types          map[string]bool
 	array_method_cache              map[string]string
 	array_method_receiver_cache     map[u64]map[string]string
+	array_method_names              &ArrayMethodNameIndex = unsafe { nil } // read-only once built
 	param_types_cache               map[string][]types.Type // (name|fallback) -> resolved param types
 	interface_receiver_cache        &TypeNameLookupCache          = unsafe { nil }
 	normalize_call_cache            &ContextStringLookupCache     = unsafe { nil }
@@ -4467,6 +4469,8 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	if g.tc.a == unsafe { nil } {
 		g.tc.collect(a)
 	}
+	// Built before any worker scope opens: the forks share it, read-only.
+	g.array_method_names = new_array_method_name_index(g.tc.fn_param_types)
 	if source := g.literal_output_program() {
 		// Literal output has no V allocations or runtime initialization. Avoid
 		// collecting builtin C flags, which would also link the unused collector.
@@ -5313,7 +5317,7 @@ fn (mut g FlatGen) gen_vinit() {
 		g.writeln('\t{ extern void _v_reflection_data_${i}(void); _v_reflection_data_${i}(); }')
 	}
 	if needs_closure_init {
-		g.writeln('\t${g.cname('closure.closure_init')}();')
+		g.writeln('\t${g.closure_runtime_fn_c_name('closure_init')}();')
 	}
 	g.writeln('}')
 	g.writeln('')
@@ -5966,6 +5970,9 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 	mut nonshared_fn_short_names := []string{cap: 1024}
 	mut nonshared_fn_modules := []string{cap: 1024}
 	mut fn_node_regs := []FnDeclNodeReg{cap: 16_384}
+	// Translated bodyless declarations; their C names are recorded after the loop,
+	// once every V definition is known.
+	mut translated_c_decls := []FnDeclNodeReg{}
 	mut nonshared_fn_file_ranks := []int{cap: 1024}
 	mut nonshared_fn_node_indexes := []int{cap: 1024}
 	mut canonical_shared_fn_short_names := map[string]bool{}
@@ -6155,6 +6162,15 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 			continue
 		}
 		if kind_id == 76 {
+			// Translated bodyless declarations use C symbols even without a `C.` prefix
+			// (see record_translated_c_decl_names).
+			if g.tc.translated_files[cur_file] && !g.tc.c_fn_decl_is_explicit_c(node) {
+				translated_c_decls << FnDeclNodeReg{
+					name:   node.value
+					module: cur_module
+					id:     flat.NodeId(node_idx)
+				}
+			}
 			continue
 		}
 		if kind_id == 62 {
@@ -6336,6 +6352,9 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 	if profile {
 		g.timing_profile('  [ttime]   ci decl loop     ${f64(cisub_sw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 		cisub_sw.restart()
+	}
+	if translated_c_decls.len > 0 {
+		g.record_translated_c_decl_names(translated_c_decls, fn_node_regs)
 	}
 	if defer_fn_signature_registrations {
 		// Either every used declaration was prepared in parallel, with its
@@ -7103,7 +7122,10 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 					'dragonfly', 'ios']
 					&& normalized_c_include_arg_path(include_arg) == root + '/vlib/os/fd_poll.h')
 		}
-		'os/mmap_nix.c.v' {
+		// The arm64 backend maps its code generation tables like `os` maps files. As an
+		// SDK header, it would compile a compiler with that backend against the system
+		// libc headers, and so in one C unit instead of in parallel ones.
+		'os/mmap_nix.c.v', 'v/gen/arm64/gen_tables_nix.c.v' {
 			return g.target.pointer_bits == 64 && g.target.os in ['macos', 'linux', 'android',
 				'termux', 'freebsd', 'openbsd', 'dragonfly']
 				&& include_arg == '<sys/mman.h>'
@@ -7117,7 +7139,7 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		'v/driver/native_object_cache.c.v' {
 			return normalized_c_include_arg_path(include_arg) == root + '/vlib/v/driver/native_object_cache.h'
 		}
-		'v/cmdexec/cmdexec_pipe.c.v' {
+		'v/cmdexec/cmdexec_pipe.c.v', 'v/eval/runtime_process.c.v' {
 			return include_arg == '<windows.h>'
 				|| (g.target.os in ['macos', 'linux', 'android', 'termux', 'freebsd', 'openbsd',
 					'dragonfly', 'ios']
@@ -7137,6 +7159,8 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		}
 		'v/gen/c/output_nix.c.v' { return include_arg == '<sys/uio.h>' }
 		'v/gen/fastc/unit_compile_nix.c.v' { return include_arg == '<signal.h>' }
+		'v/eval/runtime_dirs.c.v' { return include_arg in ['<dirent.h>', '<errno.h>'] }
+		'v/eval/runtime_os.c.v' { return include_arg in ['<errno.h>', '<stdio.h>'] }
 		'v/diagserver/diagserver_nix.c.v' {
 			return include_arg in ['<errno.h>', '<signal.h>', '<sys/file.h>', '<sys/wait.h>',
 				'<unistd.h>']
@@ -11782,7 +11806,7 @@ fn (g &FlatGen) ordered_startup_modules(module_to_init map[string]string) []stri
 	// No module imports the closure runtime, but any const initializer may create a
 	// closure (a method value or a capturing fn literal), which needs the runtime's
 	// own consts (`closure_size`, ...) to be set already.
-	g.visit_startup_module('closure', startup_modules, mut visiting, mut visited, mut result)
+	g.visit_startup_module(g.tc.closure_runtime_name('closure'), startup_modules, mut visiting, mut visited, mut result)
 	for mod, _ in g.module_imports {
 		if mod !in imported_modules {
 			g.visit_startup_module(mod, startup_modules, mut visiting, mut visited, mut result)
@@ -13487,6 +13511,33 @@ fn (mut g FlatGen) register_fn_decl_nodes(regs []FnDeclNodeReg, which int) {
 				g.register_fn_decl_node_by_module_short(reg.name, reg.module, reg.id)
 			}
 		}
+	}
+}
+
+// record_translated_c_decl_names keeps the C names of translated bodyless declarations,
+// such as libc's `ceil`, for calls and function values. The qualified spelling lets V
+// definitions in other modules keep their collision-avoiding names. A declaration of a
+// function that its own module defines with a V body is a C forward declaration (a
+// prototype before the definition): references keep the V function's C name, which
+// can be `main__f` or an `@[export]` name, instead of a symbol nothing defines.
+fn (mut g FlatGen) record_translated_c_decl_names(decls []FnDeclNodeReg, defined []FnDeclNodeReg) {
+	mut decl_names := map[string]bool{}
+	for decl in decls {
+		decl_names[decl.name] = true
+	}
+	mut v_bodies := map[string]bool{}
+	for reg in defined {
+		if reg.name in decl_names {
+			v_bodies['${reg.module}\x01${reg.name}'] = true
+		}
+	}
+	for decl in decls {
+		if v_bodies.len > 0 && '${decl.module}\x01${decl.name}' in v_bodies {
+			continue
+		}
+		qualified := qualify_name_in_module(decl.module, decl.name)
+		abi_name := g.c_decl_abi_names[qualified] or { decl.name }
+		g.c_decl_abi_names[qualified] = abi_name
 	}
 }
 
@@ -15763,6 +15814,20 @@ fn (mut g FlatGen) sizeof_selector_target(base string, fields []string) string {
 	mut expr := c_name(base)
 	mut cur := g.sizeof_selector_base_type(base)
 	for field in fields {
+		// Global sizeof operands bypass normal selector generation. Resolve promoted
+		// fields to their embedded storage before spelling the final member access.
+		if typ := cur {
+			if path := g.embedded_field_path_for_promoted_selector(cgen_unalias_unwrap_all_pointers(typ),
+				field) {
+				mut owner := typ
+				for embedded in path {
+					op := if unalias_type(owner) is types.Pointer { '->' } else { '.' }
+					expr += '${op}${g.cname(embedded.name)}'
+					owner = embedded.typ
+				}
+				cur = owner
+			}
+		}
 		mut arrow := false
 		mut field_name := c_field_name(field)
 		if typ := cur {
@@ -21217,8 +21282,18 @@ fn (mut g FlatGen) panic_recovery_preamble() {
 	g.writeln(if bare { '\tv_bare_unwind_buf buf;' } else { '\tjmp_buf buf;' })
 	g.writeln('} v_unwind_frame;')
 	if !bare {
+		// On x64, MinGW's setjmp() records __builtin_frame_address(0) as the target
+		// of an SEH unwind, and its longjmp() unwinds to it with RtlUnwindEx(). That
+		// raised STATUS_BAD_STACK (0xc0000028) for GCC builds. The landing pads run
+		// the deferred blocks, so the jump needs no unwind, as with _longjmp() on
+		// other systems. The nonlocal goto builtins of GCC and Clang only restore the
+		// frame and stack pointers and jump: a function that calls __builtin_setjmp()
+		// saves all callee-saved registers, xmm6-xmm15 included, in its prologue.
+		g.writeln('#if defined(__MINGW32__) && defined(__x86_64__) && defined(__GNUC__) && !defined(__TINYC__)')
+		g.writeln('#define v_unwind_setjmp(buf) __builtin_setjmp((void**)(buf))')
+		g.writeln('#define v_unwind_longjmp(buf) __builtin_longjmp((void**)(buf), 1)')
 		// `_setjmp` does not save the signal mask, which takes a system call.
-		g.writeln('#if defined(_WIN32)')
+		g.writeln('#elif defined(_WIN32)')
 		g.writeln('#define v_unwind_setjmp(buf) setjmp(buf)')
 		g.writeln('#define v_unwind_longjmp(buf) longjmp(buf, 1)')
 		g.writeln('#else')
@@ -24629,8 +24704,16 @@ fn (mut g FlatGen) map_equality_fallback_decls() {
 fn (mut g FlatGen) float_exponent_helpers() {
 	// Some Windows CRTs zero-pad exponents to three digits. Keep V's two-digit minimum.
 	g.writeln("static inline int v3_float_normalize_exponent(char* text, int n) { int digits = n; while (digits > 0 && text[digits - 1] >= '0' && text[digits - 1] <= '9') --digits; if (digits < 2 || (text[digits - 1] != '+' && text[digits - 1] != '-') || (text[digits - 2] != 'e' && text[digits - 2] != 'E')) return n; int first = digits; while (n - first > 2 && text[first] == '0') ++first; if (first > digits) { memmove(text + digits, text + first, (size_t)(n - first + 1)); n -= first - digits; } return n; }")
-	g.writeln('static inline string v3_f64_exp(double x, int precision, int upper) { char tmp[128]; int n = upper ? snprintf(tmp, sizeof(tmp), "%.*E", precision, x) : snprintf(tmp, sizeof(tmp), "%.*e", precision, x); if (n < 0) return v3_c_lit("", 0); if (n < (int)sizeof(tmp)) { n = v3_float_normalize_exponent(tmp, n); u8* out = malloc_noscan(n + 1); memcpy(out, tmp, n + 1); return (string){.str = out, .len = n, .is_lit = 0}; } u8* out = malloc_noscan(n + 1); if (upper) snprintf((char*)out, (size_t)n + 1, "%.*E", precision, x); else snprintf((char*)out, (size_t)n + 1, "%.*e", precision, x); n = v3_float_normalize_exponent((char*)out, n); return (string){.str = out, .len = n, .is_lit = 0}; }')
-	g.writeln('static inline string v3_f64_general(double x, int precision, int upper) { char tmp[128]; int n = upper ? snprintf(tmp, sizeof(tmp), "%.*G", precision, x) : snprintf(tmp, sizeof(tmp), "%.*g", precision, x); if (n < 0) return v3_c_lit("", 0); if (n < (int)sizeof(tmp)) { n = v3_float_normalize_exponent(tmp, n); u8* out = malloc_noscan(n + 1); memcpy(out, tmp, n + 1); return (string){.str = out, .len = n, .is_lit = 0}; } u8* out = malloc_noscan(n + 1); if (upper) snprintf((char*)out, (size_t)n + 1, "%.*G", precision, x); else snprintf((char*)out, (size_t)n + 1, "%.*g", precision, x); n = v3_float_normalize_exponent((char*)out, n); return (string){.str = out, .len = n, .is_lit = 0}; }')
+	// The C libraries disagree on non-finite values (`nan` for every NaN on macOS,
+	// `-nan(ind)`, `1.#INF`), so V spells them itself, with the sign bit as
+	// glibc and strconv.v_sprintf do.
+	g.writeln('static inline string v3_f64_nonfinite(double x, int upper) { if (x != x) return signbit(x) ? (upper ? v3_c_lit("-NAN", 4) : v3_c_lit("-nan", 4)) : (upper ? v3_c_lit("NAN", 3) : v3_c_lit("nan", 3)); if (x < 0) return upper ? v3_c_lit("-INF", 4) : v3_c_lit("-inf", 4); return upper ? v3_c_lit("INF", 3) : v3_c_lit("inf", 3); }')
+	g.writeln('static inline int v3_f64_snprintf(char* out, size_t size, double x, int precision, int upper, int general) { return general ? (upper ? snprintf(out, size, "%.*G", precision, x) : snprintf(out, size, "%.*g", precision, x)) : (upper ? snprintf(out, size, "%.*E", precision, x) : snprintf(out, size, "%.*e", precision, x)); }')
+	// The msvcrt of TinyCC on Windows returns -1, not the needed length, when the text
+	// does not fit; a precision-sized buffer holds any e or g conversion.
+	g.writeln('static inline string v3_f64_printf(double x, int precision, int upper, int general) { if (!isfinite(x)) return v3_f64_nonfinite(x, upper); char tmp[128]; int n = v3_f64_snprintf(tmp, sizeof(tmp), x, precision, upper, general); if (n >= 0 && n < (int)sizeof(tmp)) { n = v3_float_normalize_exponent(tmp, n); u8* out = malloc_noscan(n + 1); memcpy(out, tmp, n + 1); return (string){.str = out, .len = n, .is_lit = 0}; } int size = n >= 0 ? n + 1 : (precision > 0 ? precision : 0) + 32; u8* out = malloc_noscan(size); n = v3_f64_snprintf((char*)out, (size_t)size, x, precision, upper, general); if (n < 0 || n >= size) return v3_c_lit("", 0); n = v3_float_normalize_exponent((char*)out, n); return (string){.str = out, .len = n, .is_lit = 0}; }')
+	g.writeln('static inline string v3_f64_exp(double x, int precision, int upper) { return v3_f64_printf(x, precision, upper, 0); }')
+	g.writeln('static inline string v3_f64_general(double x, int precision, int upper) { return v3_f64_printf(x, precision, upper, 1); }')
 }
 
 // headerless_linux_rwlockattr_setkind_np continues the `#if` that stubs out
@@ -26648,7 +26731,7 @@ fn (g &FlatGen) c_namespace_global_c_name(raw_name string) string {
 		return raw_name
 	}
 	if module_name := g.global_modules[raw_name] {
-		if module_name != 'closure' {
+		if module_name != g.tc.closure_runtime_name('closure') {
 			return raw_name
 		}
 		qualified := qualify_name_in_module(module_name, raw_name)
@@ -26772,6 +26855,7 @@ fn (mut g FlatGen) emit_global_inits() {
 	// is set up only for a program that enters the runtime; without it the map runtime
 	// its fields default to may not be emitted at all.
 	skip_closure_runtime_globals := !g.needs_closure_runtime_state()
+	closure_module := g.tc.closure_runtime_name('closure')
 	for qname in g.global_init_order {
 		g.in_global_array_pointer_init = false
 		if qname in g.c_extern_global_names {
@@ -26785,7 +26869,7 @@ fn (mut g FlatGen) emit_global_inits() {
 		if qname in g.global_cinit_names {
 			continue
 		}
-		if skip_closure_runtime_globals && g.global_modules[qname] == 'closure'
+		if skip_closure_runtime_globals && g.global_modules[qname] == closure_module
 			&& is_builtin_closure_runtime_file(g.global_files[qname]) {
 			continue
 		}
