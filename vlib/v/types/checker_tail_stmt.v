@@ -16813,9 +16813,10 @@ fn (tc &TypeChecker) substitute_generic_type(typ Type, args_ids []u32, param_nam
 	}
 	if typ is Unknown {
 		if typ.placeholder != 0 {
-			mut idx := param_names.index(typ.placeholder)
-			if idx < 0 {
-				idx = generic_param_index(flat.source_type_name(typ.placeholder))
+			idx := if param_names.len > 0 {
+				param_names.index(typ.placeholder)
+			} else {
+				generic_param_index(flat.source_type_name(typ.placeholder))
 			}
 			if idx >= 0 && idx < args_ids.len {
 				return *tc.parse_type(trimmed_source_type_id(args_ids[idx]))

@@ -32,7 +32,7 @@ fn test_msvc_native_objects_fit_a_nested_build_directory() ! {
 	for index in 0 .. 2 {
 		source := os.join_path(root, 'psa_crypto_driver_wrappers_no_static_${index}.c')
 		os.write_file(source, 'int native_value_${index}(void) { return ${index}; }\n')!
-		object := compile_cached_c_source_object(source + '.o', source, 'c', &flags, false,
+		object := compile_cached_c_source_object(source + '.o', source, 'c', &flags, '', '',
 			false, '', [], pref.target_from('windows', 'amd64')!, compiler, false,
 			build_dir, mut stats)!
 		assert object.len < 260, object
@@ -55,7 +55,7 @@ fn test_msvc_native_objects_fit_a_nested_build_directory() ! {
 		source := os.join_path(root, 'export.c')
 		os.write_file(source, 'int exported_value(void) { return ${index}; }\n')!
 		mut export_stats := CObjectCacheStats{}
-		object := compile_cached_c_source_object(source + '.o', source, 'c', &flags, false,
+		object := compile_cached_c_source_object(source + '.o', source, 'c', &flags, '', '',
 			false, '', [], pref.target_from('windows', 'amd64')!, compiler, false, '', mut
 			export_stats)!
 		assert object !in exports, 'a later C-only export overwrote ${object}'
