@@ -1,0 +1,63 @@
+name: Autofree conditional move cleanup
+
+on:
+  pull_request:
+    paths:
+      - 'vlib/v/types/checker_ownership_d_ownership.v'
+      - 'vlib/v/compiler_tests/autofree_conditional_move_test.v'
+      - 'vlib/v/compiler_tests/testdata/autofree_conditional_move.vv'
+      - '.github/workflows/autofree_conditional_move_ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: autofree-conditional-move-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        id: build
+        with:
+          symlink: 'false'
+      - name: Rebuild compiler
+        run: ./v self
+      - name: Verify formatting
+        run: |
+          ./v fmt -w vlib/v/types/checker_ownership_d_ownership.v vlib/v/compiler_tests/autofree_conditional_move_test.v
+          git diff --exit-code
+      # Generic CI test discovery intentionally excludes ownership/autofree tests.
+      # Invoke this regression directly so its allocation checks run in both compiler modes.
+      - name: Check values moved on some paths
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ./v -silent vlib/v/compiler_tests/autofree_conditional_move_test.v
+      - name: Check values moved on some paths with AddressSanitizer and LeakSanitizer
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+        run: |
+          case_dir="$(mktemp -d)"
+          trap 'rm -rf "$case_dir"' EXIT
+          cp vlib/v/compiler_tests/testdata/autofree_conditional_move.vv "$case_dir/main.c.v"
+          run_case() {
+            ./v -cc clang -no-retry-compilation -nocache -autofree -gc none -d track_heap \
+              -cflags '-fsanitize=address -fno-omit-frame-pointer' -ldflags '-fsanitize=address' \
+              -o "$case_dir/program" "$@" run "$case_dir/main.c.v"
+          }
+          run_case -no-parallel
+          run_case
+      - name: Check related cleanup regressions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          ./v -silent vlib/v/compiler_tests/autofree_value_receiver_cleanup_test.v
+          ./v -silent vlib/v/compiler_tests/autofree_owned_aggregate_cleanup_test.v
+          ./v -silent vlib/v/compiler_tests/autofree_assoc_cleanup_test.v
+          ./v -silent vlib/v/compiler_tests/autofree_temporary_projection_test.v
