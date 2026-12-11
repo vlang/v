@@ -7,7 +7,7 @@ fn test_exec_from_module_os() {
 }
 
 fn test_execute_from_module_os() {
-	result := execute('"${@VEXE}" -version')
+	result := execute('${quoted_path(@VEXE)} -version')
 	assert result.exit_code == 0, result.output
 	assert result.output.starts_with('V '), result.output
 }
