@@ -19,7 +19,8 @@ fn pop_left_string() {
 	mut values := ["first".clone(), "second".clone()]
 	value := values.pop_left()
 	assert value == "first"
-	assert values == ["second"]
+	assert values.len == 1
+	assert values[0] == "second"
 }
 
 fn pop_struct() {
