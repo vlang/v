@@ -3,6 +3,8 @@ module transform
 import v.flat
 import v.types
 
+const propagation_return_value = '__v3_propagation_return'
+
 // ArrayIndexInfo stores array index info metadata used by transform.
 struct ArrayIndexInfo {
 	base_id        flat.NodeId
@@ -1655,7 +1657,12 @@ fn (mut t Transformer) make_none_return_stmt() flat.NodeId {
 
 fn (mut t Transformer) make_none_return_stmt_with_err_expr(err_expr flat.NodeId) flat.NodeId {
 	if !flat.source_type_shape(t.normalize_type_alias(t.cur_fn_ret_type)).has(.result_type) {
-		return t.make_none_return_stmt()
+		ret := t.make_none_return_stmt()
+		// The generated `none` returns before the surrounding initializer finishes.
+		// It must use the propagation snapshot rather than the next explicit return.
+		// Source-level return lowering replaces this marker with its source node id.
+		t.set_node_value(int(ret), propagation_return_value)
+		return ret
 	}
 	failure := if int(err_expr) >= 0 { err_expr } else { t.make_ierror_none() }
 	return t.make_return(t.make_optional_none_with_err(t.cur_fn_ret_type, failure),
