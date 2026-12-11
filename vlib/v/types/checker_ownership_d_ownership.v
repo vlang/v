@@ -11775,7 +11775,7 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		// A reference to caller storage does not transfer ownership of its fields.
 		if name.len > 0 && tc.current_fn_can_return_borrowed_mut_receiver(name) {
 			return_type := unalias_type(tc.fn_context.return_type)
-			payload := contextual_payload_type(return_type) or { return_type }
+			payload := contextual_payload_type(return_type) or { *return_type }
 			if unalias_type(payload) is Pointer {
 				continue
 			}

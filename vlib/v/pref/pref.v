@@ -457,8 +457,16 @@ fn target_build_time() time.Time {
 	return time.unix_nanosecond(source_date_epoch.i64(), 0)
 }
 
-// detect_vroot prefers the installed checkout and keeps the baked root for standalone compilers.
+// detect_vroot uses the build checkout for cached tools and the installed checkout for compilers.
 fn detect_vroot() string {
+	baked_root := @VMODROOT
+	$if v_cached_tool ? {
+		// A cache may be inside an unrelated checkout. Its ancestors are not
+		// the source tree that supplied this tool's compiler and standard library.
+		if baked_root.len > 0 {
+			return baked_root
+		}
+	}
 	executable := os.executable()
 	if executable.len > 0 {
 		vroot := detect_vroot_from(os.real_path(executable))
@@ -466,7 +474,6 @@ fn detect_vroot() string {
 			return vroot
 		}
 	}
-	baked_root := @VMODROOT
 	if baked_root.len > 0 {
 		return baked_root
 	}

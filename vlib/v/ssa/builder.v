@@ -1870,13 +1870,17 @@ fn (mut b Builder) global_constant_int(id flat.NodeId, depth int) i64 {
 			right_type := b.global_constant_type(right_id)
 			unsigned := b.is_unsigned_type(left_type) || b.is_unsigned_type(right_type)
 			if node.op in [.left_shift, .right_shift, .right_shift_unsigned] {
-				width := int_max(32, b.scalar_type_width(left_type))
+				width := b.scalar_type_width(if node.op == .right_shift_unsigned {
+					expr_type
+				} else {
+					left_type
+				})
 				if u64(right) >= u64(width) {
 					return 0
 				}
 				mut bits := u64(left)
-				if node.op == .right_shift_unsigned && b.scalar_type_width(left_type) < 32 {
-					bits &= (u64(1) << b.scalar_type_width(left_type)) - 1
+				if node.op == .right_shift_unsigned && width < 64 {
+					bits &= (u64(1) << width) - 1
 				}
 				shifted := if node.op == .left_shift {
 					i64(bits << u64(right))
@@ -10508,8 +10512,7 @@ fn (mut b Builder) build_assign(node flat.Node) {
 						addr
 					}
 					cur := b.emit1(.load, b.deref_type(target_addr), target_addr)
-					mut rhs_val := b.coerce_int_value(b.build_assign_rhs(lhs, rhs_id),
-						b.value_type(cur))
+					mut rhs_val := b.build_assign_rhs(lhs, rhs_id)
 					rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
 					result := b.build_compound_assign_value(node.op, cur, rhs_val,
 						b.checked_expr_type_name(lhs_id))
@@ -10537,7 +10540,7 @@ fn (mut b Builder) build_assign(node flat.Node) {
 			} else {
 				field_type := b.deref_type(addr)
 				cur := b.emit1(.load, field_type, addr)
-				mut rhs_val := b.coerce_int_value(b.build_assign_rhs(lhs, rhs_id), field_type)
+				mut rhs_val := b.build_assign_rhs(lhs, rhs_id)
 				rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
 				result := b.build_compound_assign_value(node.op, cur, rhs_val,
 					b.checked_expr_type_name(lhs_id))
@@ -13598,7 +13601,12 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 	if b.tc != unsafe { nil } {
 		lhs_literal := b.is_integer_literal_expr(lhs_id)
 		rhs_literal := b.is_integer_literal_expr(rhs_id)
-		if node.op in [.eq, .ne, .lt, .gt, .le, .ge] {
+		if node.op in [.left_shift, .right_shift, .right_shift_unsigned]
+			&& b.is_int_type(b.value_type(lhs)) && b.is_int_type(b.value_type(rhs)) {
+			// The left operand determines the shift width. The checker also gives
+			// `>>>` its unsigned type and keeps untyped literals at 32 bits.
+			lhs = b.coerce_numeric_value(lhs, b.global_constant_type(id))
+		} else if node.op in [.eq, .ne, .lt, .gt, .le, .ge] {
 			if lhs_literal && !rhs_literal {
 				lhs = b.coerce_comparison_literal(lhs_id, lhs, b.value_type(rhs))
 			} else if rhs_literal && !lhs_literal {
@@ -19788,6 +19796,46 @@ fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs 
 	}
 	if value := b.build_compound_operator_call(lhs_type_source_id, op, current, rhs) {
 		return value
+	}
+	if b.is_int_type(typ) && op in [.left_shift_assign, .right_shift_assign,
+		.right_shift_unsigned_assign] {
+		shift_type := if op == .right_shift_unsigned_assign {
+			b.m.type_store.get_uint(b.scalar_type_width(typ))
+		} else {
+			typ
+		}
+		left := b.coerce_numeric_value(current, shift_type)
+		// Keep the full count: narrowing 256 to u8 would turn an oversized shift
+		// into a shift by zero.
+		value := b.emit2(b.compound_to_op(op, shift_type), shift_type, left, rhs)
+		return b.coerce_numeric_value(value, typ)
+	}
+	rhs_type := b.value_type(rhs)
+	if (b.is_int_type(typ) || b.is_float_type(typ))
+		&& (b.is_int_type(rhs_type) || b.is_float_type(rhs_type)) {
+		mut common := typ
+		if b.is_float_type(typ) || b.is_float_type(rhs_type) {
+			common = if typ == b.f64_type || rhs_type == b.f64_type {
+				b.f64_type
+			} else {
+				b.f32_type
+			}
+		} else {
+			left_width := b.scalar_type_width(typ)
+			right_width := b.scalar_type_width(rhs_type)
+			width := int_max(32, int_max(left_width, right_width))
+			unsigned := (b.is_unsigned_type(typ) && left_width == width)
+				|| (b.is_unsigned_type(rhs_type) && right_width == width)
+			common = if unsigned {
+				b.m.type_store.get_uint(width)
+			} else {
+				b.m.type_store.get_int(width)
+			}
+		}
+		left := b.coerce_numeric_value(current, common)
+		right := b.coerce_numeric_value(rhs, common)
+		value := b.emit2(b.compound_to_op(op, common), common, left, right)
+		return b.coerce_numeric_value(value, typ)
 	}
 	return b.emit2(b.compound_to_op(op, typ), typ, current, rhs)
 }
