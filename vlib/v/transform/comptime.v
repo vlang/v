@@ -1956,6 +1956,11 @@ fn (mut t Transformer) clone_attribute_subst_children(node flat.Node, var_name s
 
 fn (mut t Transformer) clone_attribute_subst_children_with_value(node flat.Node, var_name string, attr AttributeMeta, inner_vars []string, value string, schemas []AttributeSchemaInfo) flat.NodeId {
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
+	narrowing := if node.kind == .comptime_if {
+		t.comptime_attribute_cond_narrowing(node.value, var_name, attr, schemas)
+	} else {
+		AttributeCondNarrowing{}
+	}
 	mut children := []flat.NodeId{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
@@ -1971,7 +1976,14 @@ fn (mut t Transformer) clone_attribute_subst_children_with_value(node flat.Node,
 				}
 			}
 		}
-		children << t.clone_attribute_subst_scoped(child_id, var_name, attr, child_inner_vars, schemas)
+		// A condition can retain an outer loop's metadata while still narrowing
+		// this attribute. Keep schema fields ahead of VAttribute fields in its branches.
+		branch_attr := if (i == 0 && narrowing.then_branch) || (i == 1 && narrowing.else_branch) {
+			attr.narrowed()
+		} else {
+			attr
+		}
+		children << t.clone_attribute_subst_scoped(child_id, var_name, branch_attr, child_inner_vars, schemas)
 	}
 	start := t.a.children.len
 	for child in children {

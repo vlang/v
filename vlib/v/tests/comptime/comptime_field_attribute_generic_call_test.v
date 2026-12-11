@@ -1,5 +1,7 @@
 @[attribute]
-struct GenericFieldSub {}
+struct GenericFieldSub {
+	name string
+}
 
 @[attribute]
 struct GenericFieldOther {}
@@ -15,7 +17,7 @@ fn (leaf GenericFieldLeaf) run() string {
 struct GenericFieldGroup {
 	x    int
 	tool GenericFieldTool @[GenericFieldOther]
-	leaf GenericFieldLeaf @[GenericFieldOther; GenericFieldSub]
+	leaf GenericFieldLeaf @[GenericFieldOther; GenericFieldSub: 'payload']
 }
 
 fn needs_attribute_run[T](value T) string {
@@ -51,7 +53,22 @@ fn walk_attribute_and_field[T](proto T) []string {
 	$for field in T.fields {
 		$for attr in field.attributes {
 			$if attr is GenericFieldSub && field.typ is GenericFieldLeaf {
-				result << needs_attribute_run(proto.$(field.name))
+				name := needs_attribute_run(proto.$(field.name))
+				result << '${attr.name}:${name}'
+			}
+		}
+	}
+	return result
+}
+
+fn walk_attribute_and_field_else[T](proto T) []string {
+	mut result := []string{}
+	$for field in T.fields {
+		$for attr in field.attributes {
+			$if attr !is GenericFieldSub || field.typ !is GenericFieldLeaf {
+			} $else {
+				name := needs_attribute_run(proto.$(field.name))
+				result << '${attr.name}:${name}'
 			}
 		}
 	}
@@ -61,5 +78,6 @@ fn walk_attribute_and_field[T](proto T) []string {
 fn test_generic_field_calls_only_in_matching_attribute_branches() {
 	assert walk_attribute_schema(GenericFieldGroup{}) == ['leaf']
 	assert walk_attribute_name(GenericFieldGroup{}) == ['leaf']
-	assert walk_attribute_and_field(GenericFieldGroup{}) == ['leaf']
+	assert walk_attribute_and_field(GenericFieldGroup{}) == ['payload:leaf']
+	assert walk_attribute_and_field_else(GenericFieldGroup{}) == ['payload:leaf']
 }
