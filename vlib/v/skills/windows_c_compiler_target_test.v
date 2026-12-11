@@ -87,7 +87,7 @@ fn test_windows_c_compiler_target_inference_and_explicit_overrides() {
 		assert os.exists(marker) == tc.expect_probe, tc.name
 		if tc.name == 'i686' {
 			code := os.read_file(output)!
-			start := code.index('__inline multi_return_u64_u64 bits__div_64(') or {
+			start := code.index('inline multi_return_u64_u64 bits__div_64(') or {
 				panic('missing generated div_64 function')
 			}
 			tail := code[start..]
