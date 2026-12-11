@@ -165,7 +165,7 @@ fn (cache ProofCache) contains_proof() bool {
 		if stat.uid != u32(os.geteuid()) || (stat.mode & 0o022) != 0 { return false }
 	}
 	// Read only the exact bounded record length; no parser defaults can mean proof.
-	mut file := os.open(cache.path()) or { return false }
+	mut file := os.open_file(cache.path(), 'rb') or { return false }
 	defer { file.close() }
 	mut buffer := []u8{len: cache.record().len + 1}
 	read := file.read(mut buffer) or { return false }
@@ -184,7 +184,7 @@ fn (cache ProofCache) store_proof(executable string) ! {
 	// a complete record atomically. Concurrent identical writers are harmless.
 	temporary := os.join_path(cache.directory, '${cache.key}.${rand.uuid_v4()}.tmp')
 	defer { os.rm(temporary) or {} }
-	mut file := os.open_file(temporary, 'wx', 0o600)!
+	mut file := os.open_file(temporary, 'wbx', 0o600)!
 	defer { file.close() }
 	record := cache.record()
 	if file.write_string(record)! != record.len {
