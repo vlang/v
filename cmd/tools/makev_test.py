@@ -28,6 +28,11 @@ def routine(name: str) -> str:
     return SOURCE[match.start():stop]
 
 
+def command_text(line: str) -> str:
+    # Programs found on PATH run through call, so a .cmd shim returns.
+    return line.lstrip().removeprefix("call ")
+
+
 class BootstrapConfigurationTests(unittest.TestCase):
     def test_bootstrap_prepares_a_temporary_uint_compatible_snapshot(self):
         build = routine("build")
@@ -46,7 +51,7 @@ class BootstrapConfigurationTests(unittest.TestCase):
             with self.subTest(compiler=compiler):
                 commands = [
                     line for line in routine("build_bootstrap_with_" + compiler).splitlines()
-                    if line.lstrip().startswith('"!' + compiler + '_exe!" ')
+                    if command_text(line).startswith('"!' + compiler + '_exe!" ')
                     and '"%V_C_FILE%"' in line
                 ]
                 self.assertEqual(len(commands), 1)
@@ -58,7 +63,7 @@ class BootstrapConfigurationTests(unittest.TestCase):
         # -B selects TCC's runtime, not the snapshot's V header search root.
         command = next(
             line for line in routine("build_bootstrap_with_tcc").splitlines()
-            if line.lstrip().startswith('"!tcc_exe!" ') and '"%V_C_FILE%"' in line
+            if command_text(line).startswith('"!tcc_exe!" ') and '"%V_C_FILE%"' in line
         )
         self.assertIn(' -I "%~dp0." ', command)
         # An unescaped trailing backslash before a closing Windows quote is
@@ -71,7 +76,7 @@ class BootstrapConfigurationTests(unittest.TestCase):
         # assertion rather than joining the compiler loop above.
         commands = [
             line for line in routine("build_bootstrap_with_msvc").splitlines()
-            if line.lstrip().startswith("cl ") and '"%V_C_FILE%"' in line
+            if command_text(line).startswith("cl ") and '"%V_C_FILE%"' in line
         ]
         self.assertEqual(len(commands), 1)
         self.assertIn("%VC_BOOTSTRAP_DEFINE%", commands[0])
@@ -115,7 +120,7 @@ class BootstrapConfigurationTests(unittest.TestCase):
                 with self.subTest(compiler=compiler, stage=stage):
                     body = routine("build_" + stage + "_with_" + compiler)
                     prefix = "cl " if compiler == "msvc" else '"!' + compiler + '_exe!" '
-                    links = [line for line in body.splitlines() if line.lstrip().startswith(prefix)
+                    links = [line for line in body.splitlines() if command_text(line).startswith(prefix)
                              and ('"%V_C_FILE%"' in line or '"%V_STAGE_C%"' in line)]
                     self.assertEqual(len(links), 1)
                     if compiler != "tcc":
@@ -155,7 +160,7 @@ class BootstrapConfigurationTests(unittest.TestCase):
     def test_clang_generation_matches_the_stage_compiler(self):
         commands = routine("build_stage_with_clang").splitlines()
         configure = next(line for line in commands if line.startswith("set stage_vflags="))
-        compile_c = next(line for line in commands if line.lstrip().startswith('"!clang_exe!" '))
+        compile_c = next(line for line in commands if command_text(line).startswith('"!clang_exe!" '))
         self.assertIn('!clang_vflags!', configure)
         self.assertIn('if !clang_msvc! EQU 1 set stage_vflags=-cc msvc', routine('build_stage_with_clang'))
         self.assertNotIn('--target=', compile_c)
@@ -175,27 +180,27 @@ class BootstrapConfigurationTests(unittest.TestCase):
         for label in ("build_bootstrap_with_clang", "build_stage_with_clang"):
             with self.subTest(label=label):
                 command = next(line.strip() for line in routine(label).splitlines()
-                               if line.lstrip().startswith('"!clang_cl_exe!" '))
+                               if command_text(line).startswith('"!clang_cl_exe!" '))
                 self.assertIn('/std:c11', command)
                 self.assertIn('/link /STACK:33554432', command)
                 self.assertIn('/DV_INT128_PORTABLE=1', command)
                 self.assertNotIn('-municode', command)
                 gnu_command = next(line.strip() for line in routine(label).splitlines()
-                                   if line.lstrip().startswith('"!clang_exe!" '))
+                                   if command_text(line).startswith('"!clang_exe!" '))
                 self.assertNotIn('V_INT128_PORTABLE', gnu_command)
         self.assertIn('set updated_vflags=!clang_vflags!', routine('clang_strap'))
 
     def test_directly_linked_stage_does_not_require_gc(self):
         generate = next(
             line for line in routine("generate_stage_c").splitlines()
-            if line.lstrip().startswith('"%V_BOOTSTRAP%" ')
+            if command_text(line).startswith('"%V_BOOTSTRAP%" ')
         )
         self.assertIn("-gc none", generate)
 
     def test_bootstrap_only_emits_c_and_never_spawns_a_stage_compiler(self):
         commands = [
             line for line in SOURCE.splitlines()
-            if line.lstrip().startswith('"%V_BOOTSTRAP%" ')
+            if command_text(line).startswith('"%V_BOOTSTRAP%" ')
         ]
         self.assertEqual(len(commands), 1)
         self.assertIn('-o "%V_STAGE_C%" cmd/v', commands[0])
@@ -211,7 +216,7 @@ class BootstrapConfigurationTests(unittest.TestCase):
                     "if !ERRORLEVEL! NEQ 0 exit /b !ERRORLEVEL!", body
                 )
                 prefix = "cl " if compiler == "msvc" else '"!' + compiler + '_exe!" '
-                link = next(line for line in body.splitlines() if line.lstrip().startswith(prefix))
+                link = next(line for line in body.splitlines() if command_text(line).startswith(prefix))
                 self.assertIn('"%V_STAGE_C%"', link)
                 self.assertIn('"%V_STAGE%"', link)
                 self.assertNotIn("%VC_BOOTSTRAP_DEFINE%", link)
@@ -302,7 +307,8 @@ class BatchExecutionTests(unittest.TestCase):
             clang.write_text('@echo off\necho x86_64-w64-windows-gnu\n', encoding="utf-8")
             lines = routine("build_bootstrap_with_clang").splitlines()
             for index, line in enumerate(lines):
-                if line.lstrip().startswith(('"!clang_exe!" ', '"!clang_cl_exe!" ')):
+                command = command_text(line)
+                if command.startswith(('"!clang_exe!" ', '"!clang_cl_exe!" ')):
                     lines[index] = "call :stub_compile"
             script = "\n".join([
                 "@echo off", "setlocal EnableExtensions EnableDelayedExpansion",
@@ -324,6 +330,70 @@ class BatchExecutionTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("target=x86_64-w64-windows-gnu", result.stdout)
             self.assertIn("mode=0", result.stdout)
+
+    def test_compilers_found_on_path_return_when_they_are_cmd_shims(self):
+        # clang, gcc and cl come from PATH and may be .cmd shims. A shim run
+        # without call ends the routine at once, skipping the rest of it: the
+        # cleanup after a link, and the message and --version after a failed
+        # Clang or GCC bootstrap. Each run of the compiler must come back.
+        with tempfile.TemporaryDirectory(prefix="makev compiler shims ") as directory:
+            workdir = Path(directory)
+            shim = workdir / "compiler shim" / "cc.cmd"
+            shim.parent.mkdir()
+            shim.write_bytes(
+                b"@echo off\r\n"
+                b'if "%~1" == "-dumpmachine" (echo x86_64-w64-windows-gnu& exit /b 0)\r\n'
+                b"echo ran compiler %1\r\n"
+                b"exit /b %STUB_EXIT%\r\n"
+            )
+            # MSVC's cl is run by name, so its shim is found on PATH (System32 keeps where).
+            shutil.copyfile(shim, shim.parent / "cl.cmd")
+            system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+            path = os.pathsep.join([str(shim.parent), system32])
+            for name, variable in (
+                ("build_bootstrap_with_clang", "clang_exe"),
+                ("build_stage_with_clang", "clang_exe"),
+                ("build_bootstrap_with_gcc", "gcc_exe"),
+                ("build_stage_with_gcc", "gcc_exe"),
+                ("build_bootstrap_with_msvc", "unused"),
+                ("build_stage_with_msvc", "unused"),
+            ):
+                script = "\n".join([
+                    "@echo off", "setlocal EnableExtensions EnableDelayedExpansion",
+                    'set "' + variable + "=" + str(shim) + '"',
+                    "set clang_msvc=0",
+                    "call :" + name,
+                    "echo returned rc=!ERRORLEVEL!",
+                    "exit /b 0",
+                    routine(name), routine("configure_clang_target"),
+                    ":resolve_executable", 'set "resolved_exe=!clang_exe!"', "exit /b 0",
+                    ":find_gcc_exe", "exit /b 0",
+                    ":generate_stage_c", "exit /b 0",
+                    ":try_delete", "echo cleaned up %~1", "exit /b 0",
+                ])
+                harness = workdir / "shim harness.bat"
+                harness.write_bytes(script.replace("\n", "\r\n").encode("utf-8"))
+                # Only a failed Clang or GCC bootstrap goes on to print the version.
+                prints_version = not name.startswith("build_stage") and not name.endswith("msvc")
+                cleans_up = not prints_version
+                for stub_exit, expected_rc, expected_runs in (
+                    (0, 0, 1),
+                    (3, 1 if prints_version else 3, 2 if prints_version else 1),
+                ):
+                    with self.subTest(routine=name, stub_exit=stub_exit):
+                        result = subprocess.run(
+                            [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", str(harness)],
+                            cwd=workdir,
+                            env=dict(os.environ, STUB_EXIT=str(stub_exit), PATH=path),
+                            capture_output=True, text=True, errors="replace",
+                            timeout=15, check=False,
+                        )
+                        output = result.stdout + result.stderr
+                        self.assertEqual(result.returncode, 0, output)
+                        self.assertIn("returned rc=" + str(expected_rc), output)
+                        self.assertEqual(output.count("ran compiler"), expected_runs, output)
+                        if cleans_up:
+                            self.assertIn("cleaned up", output)
 
     def test_clang_target_configuration_preserves_the_installed_runtime(self):
         with tempfile.TemporaryDirectory(prefix="makev clang target ") as directory:
@@ -660,7 +730,7 @@ int main(void) {
         lines = body.splitlines()
         replacements = {"generate": 0, "link": 0, "final": 0}
         for index, line in enumerate(lines):
-            command = line.lstrip()
+            command = command_text(line)
             if command.startswith('"%V_BOOTSTRAP%" '):
                 lines[index] = command.replace('"%V_BOOTSTRAP%"', "call :stub_generate", 1)
                 replacements["generate"] += 1
@@ -1370,7 +1440,7 @@ int main(void) {
         lines = body.splitlines()
         replaced = {"build": 0, "updated": 0, "run": 0}
         for index, line in enumerate(lines):
-            command = line.lstrip()
+            command = command_text(line)
             if command.startswith('"%V_STAGE%" ') or command.startswith('"%V_EXE%" '):
                 lines[index] = "call :stub_build " + command.split(" ", 1)[1]
                 replaced["build"] += 1
