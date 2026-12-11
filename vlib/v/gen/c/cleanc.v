@@ -29517,23 +29517,27 @@ fn (mut g FlatGen) gen_saturating_integer_infix(id flat.NodeId, node flat.Node, 
 	if g.expr_is_in_translated_file(id) && translated_integer_scalar_type(lhs_type)
 		&& translated_integer_scalar_type(rhs_type) {
 		result_type := unalias_type(g.usable_expr_type(id))
-		if result_type.is_integer() {
-			helper_type = if result_type.source_type_id() == flat.source_type_int {
-				g.tc.parse_type(flat.source_type_i32)
-			} else {
-				result_type
-			}
-			translated_ct = g.translated_numeric_c_type(id, result_type)
+		if !result_type.is_integer() {
+			return false
 		}
+		helper_type = if result_type.source_type_id() == flat.source_type_int {
+			g.tc.parse_type(flat.source_type_i32)
+		} else {
+			result_type
+		}
+		translated_ct = g.translated_numeric_c_type(id, result_type)
 	} else {
 		// Ordinary V integer promotion gives the expression its own type, which
 		// can differ from the left operand (e.g. `i8 + i16` is `i16`, and an
 		// untyped literal adopts the other operand's type). The helper must
 		// clamp to the expression's limits, not the left operand's.
 		result_type := unalias_type(g.usable_expr_type(id))
-		if result_type.is_integer() {
-			helper_type = result_type
+		if !result_type.is_integer() {
+			// An integer and a float make a float: `u64(3) * 0.5` is 1.5. An
+			// integer saturation helper would convert 0.5 to 0.
+			return false
 		}
+		helper_type = result_type
 	}
 	helper := g.integer_overflow_sat_helper(helper_type, node.op) or { return false }
 	g.write('${helper}(')
