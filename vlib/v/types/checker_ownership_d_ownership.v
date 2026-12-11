@@ -3926,10 +3926,16 @@ fn (mut tc TypeChecker) ownership_prescan_returns_in(fn_name string, id flat.Nod
 		return
 	}
 	if node.kind == .return_stmt {
+		// An owned local moves into the first slot that returns it, as in body checking.
+		// Later slots of `return name, name` share that storage instead of owning it too.
+		mut returned_locals := map[string]bool{}
 		for i in 0 .. node.children_count {
 			expr_id := tc.a.child(&node, i)
 			clean_expr_id := tc.ownership_unwrap_expr(expr_id)
 			expr_node := *tc.a.node(clean_expr_id)
+			if expr_node.kind == .ident && expr_node.value in returned_locals {
+				continue
+			}
 			if expr_node.kind == .fn_literal {
 				tc.ownership_prescan_returned_fn_literal(fn_name, clean_expr_id, expr_node)
 			}
@@ -3973,6 +3979,9 @@ fn (mut tc TypeChecker) ownership_prescan_returns_in(fn_name string, id flat.Nod
 				call_name := tc.ownership_prescan_return_call_name(expr_id, local_types)
 				for slot_idx in tc.ownership_return_slot_indices(expr_id, i, call_name) {
 					tc.ownership_add_fn_return_slot(fn_name, slot_idx)
+				}
+				if expr_node.kind == .ident && expr_owned {
+					returned_locals[expr_node.value] = true
 				}
 			}
 		}
