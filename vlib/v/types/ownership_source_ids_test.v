@@ -169,3 +169,58 @@ fn test_autofree_sum_pointer_clone_checks_pointee_resources() {
 		assert tc.ownership_default_clone_missing_method(tc.parse_type(choice_id)) == none
 	}
 }
+
+fn test_autofree_indexed_sum_copy_uses_concrete_generic_variants() {
+	$if ownership ? {
+		for index, spelling in ['IndexedChoice[string]', 'IndexedChoice[&string]',
+			'IndexedChoice[IndexedPointer]'] {
+			mut a := flat.FlatAst.new()
+			sources := a.add_val(.ident, 'sources')
+			zero := a.add_val(.int_literal, '0')
+			children := a.begin_children()
+			a.add_child(sources)
+			a.add_child(zero)
+			projection := a.add_node(flat.Node{
+				kind:           .index
+				children_start: children
+				children_count: 2
+			})
+			mut tc := TypeChecker.new(&a)
+			tc.ownership = new_ownership_state()
+			tc.autofree_mode = true
+			choice_id := flat.source_type_id('IndexedChoice')
+			tc.sum_types.set(choice_id, ['T', 'bool'])
+			tc.sum_generic_params[choice_id] = generic_param_ids(['T'])
+			tc.type_aliases.set(flat.source_type_id('IndexedPointer'), '&string')
+			typ := tc.parse_type(flat.source_type_id(spelling))
+			tc.cur_scope.insert_id(flat.source_type_id('sources'), 'sources', Type(Array{
+				elem_type: typ
+			}))
+			assert tc.ownership_autofree_indexed_sum_copy(projection, typ) == (index == 0)
+			tc.autofree_mode = false
+			assert !tc.ownership_autofree_indexed_sum_copy(projection, typ)
+		}
+	}
+}
+
+fn test_autofree_sum_pointer_clone_requires_a_known_pointee_layout() {
+	$if ownership ? {
+		for variant in ['voidptr', '&C.CloneOpaque'] {
+			mut a := flat.FlatAst.new()
+			mut tc := TypeChecker.new(&a)
+			tc.ownership = new_ownership_state()
+			tc.autofree_mode = true
+			tc.structs[flat.source_type_id('C.CloneOpaque')] = []StructField{}
+			choice_id := flat.source_type_id('OpaqueChoice')
+			tc.sum_types.set(choice_id, [variant, 'string'])
+			choice := tc.parse_type(choice_id)
+			assert tc.ownership_default_clone_missing_method(choice)? == 'OpaqueChoice'
+			// A handwritten method can define how to duplicate or borrow its payload.
+			tc.fn_ret_types['OpaqueChoice.clone'] = choice
+			tc.register_generated_fn_param_types('OpaqueChoice.clone', [
+				Type(Pointer{ base_type: choice }),
+			])
+			assert tc.ownership_default_clone_missing_method(choice) == none
+		}
+	}
+}

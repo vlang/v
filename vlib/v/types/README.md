@@ -273,8 +273,10 @@ With `-autofree`, copying a value sum without direct pointer variants from retai
 storage gives the destination independent owned payloads. This includes a sum field of an array
 element used in an append or struct initializer. Nested borrowed pointer variants keep their
 identity; nested owned pointer variants receive a new box and recursively cloned contents.
-A potentially owned pointer to an uncloneable resource cannot be copied this way. Ordinary pointer
-fields remain references, and strict `-ownership` keeps its existing move policy.
+A potentially owned pointer to an uncloneable resource cannot be copied this way. Sum variants
+with an erased or unknown C pointee layout need an explicit clone method on the enclosing type,
+even when a particular value is borrowed, because that type can also hold an owned allocation.
+Ordinary pointer fields remain references, and strict `-ownership` keeps its existing move policy.
 
 The following sum lifetime and cleanup checks apply with `-ownership` and `-autofree`, using
 `checker_sum_escape_d_ownership.v`. Autofree shares the escape analysis with ownership mode,

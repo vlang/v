@@ -12324,6 +12324,18 @@ fn (mut t Transformer) make_compiler_default_clone_value(source flat.NodeId, typ
 	return t.make_ident(tmp_name)
 }
 
+// compiler_default_clone_can_copy_pointee excludes pointers whose allocation has no
+// known layout. The checker requires an explicit clone method for sums containing them.
+fn (t &Transformer) compiler_default_clone_can_copy_pointee(typ types.Type) bool {
+	pointee := types.unalias_type(typ)
+	if pointee is types.Void || pointee is types.Unknown {
+		return false
+	}
+	return pointee !is types.Struct
+		|| !flat.source_type_query(pointee.source_type_id()).has(.c_prefix)
+		|| t.tc.struct_fields_for_type(pointee.source_type_id()).len > 0
+}
+
 fn (mut t Transformer) make_compiler_default_sum_clone_value(source flat.NodeId, sum_type_id u32) flat.NodeId {
 	// A generic sum instance (`Maybe[&Item]`) lists its declaration's variants (`T`);
 	// substitute them, or the clone names a `T` payload field the instance lacks.
@@ -12353,7 +12365,8 @@ fn (mut t Transformer) make_compiler_default_sum_clone_value(source flat.NodeId,
 		body << t.make_assign_without_ownership_drop(t.make_ident(out_name), wrapped)
 		if t.tc.autofree_enabled() {
 			variant_type := types.unalias_type(t.tc.parse_type(qvariant_source_id_2))
-			if variant_type is types.Pointer {
+			if variant_type is types.Pointer
+				&& t.compiler_default_clone_can_copy_pointee(variant_type.base_type) {
 				// A borrowed pointer keeps its identity. An owned pointer needs a new
 				// box and cloned fields before the source sum can be destroyed.
 				pointee_type := variant_type.base_type.source_type_id()

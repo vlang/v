@@ -1994,6 +1994,14 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, requ
 				if tc.autofree_mode {
 					clean_variant := unalias_type(variant_type)
 					if clean_variant is Pointer {
+						pointee := unalias_type(clean_variant.base_type)
+						if pointee is Void || pointee is Unknown
+							|| (pointee is Struct && flat.source_type_query(pointee.source_type_id()).has(.c_prefix)
+								&& tc.struct_fields_for_type(pointee.source_type_id()).len == 0) {
+							// An erased allocation has no known copy size. The sum needs
+							// an explicit clone method that defines its pointer policy.
+							return name_id
+						}
 						// An owned sum pointer gets an independent box when copied.
 						// Its pointee must not duplicate a custom resource implicitly.
 						variant_type = clean_variant.base_type
@@ -14008,9 +14016,16 @@ fn (tc &TypeChecker) ownership_expr_is_smartcast_variant_ident(id flat.NodeId) b
 // Autofree copies value sums out of retained indexed storage. Direct pointer sums keep
 // their existing transfer/borrow policy, and strict ownership still records moves.
 fn (tc &TypeChecker) ownership_autofree_indexed_sum_copy(id flat.NodeId, typ Type) bool {
-	if !tc.autofree_mode || unalias_type(typ) !is SumType
-		|| tc.sum_escape_has_pointer_variant(typ) || tc.ownership_expr_ident_name(id).len == 0 {
+	sum := unalias_type(typ)
+	if !tc.autofree_mode || sum !is SumType || tc.ownership_expr_ident_name(id).len == 0 {
 		return false
+	}
+	sum_name := sum.source_type_id()
+	for variant in tc.sum_types.type_ids(tc.sum_base_name(sum_name)) or { return false } {
+		concrete_variant := tc.concrete_sum_variant_name(sum_name, variant)
+		if unalias_type(tc.parse_type(concrete_variant)) is Pointer {
+			return false
+		}
 	}
 	mut current := id
 	for tc.valid_node_id(current) {
