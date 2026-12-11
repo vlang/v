@@ -51,12 +51,14 @@ jobs:
         run: |
           unit_dir="$(mktemp -d)"
           trap 'rm -rf "$unit_dir"' EXIT
-          # Use the repository's compatibility bootstrap to compile the checker
-          # into its unit test without ownership-checking the checker itself.
-          sh cmd/tools/vc_compat.sh vc/v.c cc -DCUSTOM_DEFINE_v1_fallback \
-            -std=c99 -w -o "$unit_dir/vunit" -- -lm -lpthread
-          VROOT="$PWD" "$unit_dir/vunit" -gc none -path "$PWD/vlib" -enable-globals \
-            -d ownership -silent vlib/v/types/checker_ownership_prescan_test.v
+          # Build the checker tests with the ordinary compiler's bootstrap path.
+          # Include the module sources explicitly: -file-list does not expand a
+          # listed test's adjacent sources. The test harness replaces entry main.
+          ./v -no-parallel -nocache -gc none -prealloc -d ownership -d test \
+            -d skip_fastc -d skip_arm64 -d skip_amd64 -d skip_x64 \
+            -d skip_wasm -d skip_eval -d skip_ssa -path "$PWD/vlib" -enable-globals \
+            -file-list "$PWD/vlib/v/types,$PWD/vlib/v/types/checker_ownership_prescan_test.v" \
+            -o "$unit_dir/prescan" run vlib/v/v.v
       - name: Check receiver cleanup with AddressSanitizer and LeakSanitizer
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
