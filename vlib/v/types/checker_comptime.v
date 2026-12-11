@@ -4540,7 +4540,9 @@ fn (mut tc TypeChecker) check_assert_stmt(node flat.Node) {
 	// A condition that already has an error is not analysed: resolving its calls again would
 	// change the diagnostics.
 	if tc.errors.len == errors_before {
-		if effect_id, what := tc.assert_side_effect(condition_id, !tc.is_prod) {
+		if node.value == flat.fn_contract_runtime_marker {
+			tc.check_fn_contract(condition_id)
+		} else if effect_id, what := tc.assert_side_effect(condition_id, !tc.is_prod) {
 			tc.record_notice_at(.condition_mismatch, 'assert contains ${what}, which a `-prod` build drops together with the assert; bind the value first (`value := ...`) and assert on `value`', effect_id, tc.a.node(effect_id).pos)
 		}
 	}
@@ -9275,6 +9277,10 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 	rhs_id := tc.a.child(&node, 1)
 	lhs_node := tc.a.node(lhs_id)
 	rhs_node := tc.a.node(rhs_id)
+	lhs_is_none := lhs_node.kind == .none_expr
+		|| (lhs_node.kind == .paren && tc.branch_tail_is_none_literal(lhs_id))
+	rhs_is_none := rhs_node.kind == .none_expr
+		|| (rhs_node.kind == .paren && tc.branch_tail_is_none_literal(rhs_id))
 	mut lhs_type := tc.infix_read_type(lhs_id)
 	mut rhs_type := tc.infix_read_type(rhs_id)
 	if node.op in [.eq, .ne] {
@@ -9360,7 +9366,7 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 			lhs_type = tc.resolve_expr(lhs_id, rhs_type)
 		}
 	}
-	if lhs_node.kind == .none_expr && rhs_node.kind == .none_expr {
+	if lhs_is_none && rhs_is_none {
 		op := infix_operator_name(node.op) or { '' }
 		tc.record_error_at(.condition_mismatch, 'invalid operator `${op}` to `none` and `none`', id, node.pos)
 		if node.op in [.left_shift, .right_shift, .right_shift_unsigned] {
@@ -9501,8 +9507,30 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 		}
 		return
 	}
-	if node.op in [.eq, .ne] && (lhs_node.kind == .none_expr
-		|| tc.a.node(rhs_id).kind == .none_expr || lhs_is_nil || rhs_is_nil) {
+	if node.op in [.eq, .ne] && (lhs_is_none || rhs_is_none) {
+		other_type := if lhs_is_none { rhs_type } else { lhs_type }
+		clean_other := unalias_type(other_type)
+		// A wrapped Result compares with `none` by its success, as before. A variable,
+		// field or element may read as its smartcast payload type (`if v[0] is Foo {
+		// assert v[0] != none }` with `v []?Sum`), so only reject other expressions.
+		mut other_id := if lhs_is_none { rhs_id } else { lhs_id }
+		for tc.valid_node_id(other_id) && tc.a.node(other_id).kind == .paren
+			&& tc.a.node(other_id).children_count > 0 {
+			other_id = tc.a.child(tc.a.node(other_id), 0)
+		}
+		other_kind := if tc.valid_node_id(other_id) {
+			tc.a.node(other_id).kind
+		} else {
+			flat.NodeKind.empty
+		}
+		if clean_other !is OptionType && clean_other !is ResultType && clean_other !is Unknown
+			&& other_kind !in [.ident, .selector, .index] {
+			op := infix_operator_name(node.op) or { '' }
+			tc.record_error_at(.condition_mismatch, 'cannot compare with `none` because `${other_type.name()}` is not an Option', id, tc.infix_operator_pos(node, op))
+		}
+		return
+	}
+	if node.op in [.eq, .ne] && (lhs_is_nil || rhs_is_nil) {
 		return
 	}
 	lhs_pointer_arithmetic := lhs_clean is Pointer && lhs_type.source_type_id() != flat.source_type_voidptr
@@ -13385,7 +13413,8 @@ fn (mut tc TypeChecker) check_sql_update_fields(id flat.NodeId, node flat.Node, 
 		}
 		for name in sql_update_assignment_fields(assignments) {
 			field := tc.sql_orm_update_source_field(table_name, name) or { continue }
-			if struct_field_has_attr(field, 'immutable') {
+			if struct_field_has_attr(field, 'immutable')
+				|| struct_field_has_attr(field, 'sql_insert_only') {
 				tc.record_sql_error_at(.assignment_mismatch, 'ORM: cannot update insert-only field `${table_name}.${field.value}` (@[immutable])', id,
 					tc.sql_expr_text_pos(source_node, name, 0, name.len))
 			} else if struct_field_has_attr(field, 'fkey') {

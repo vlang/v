@@ -1,0 +1,159 @@
+#include "@VEXEROOT/vlib/v/compiler_tests/testdata/autofree_map_interpolation_heap.h"
+
+fn C.interpolation_heap_start()
+fn C.interpolation_heap_stop() int
+
+struct MapRow {
+mut:
+	names map[string]string
+	count int
+}
+
+fn map_reference(rows map[string]MapRow, key string) int {
+	if key in rows {
+		// Borrow only an existing entry, as in the original lookup regression.
+		row := unsafe { &rows[key] }
+		return row.names.len
+	}
+	return 0
+}
+
+fn map_value(rows map[string]MapRow, key string) int {
+	if key in rows {
+		row := rows[key]
+		return row.names.len
+	}
+	return 0
+}
+
+fn map_identity(mut rows map[string]MapRow) {
+	mut first := unsafe { &rows['a'] }
+	second := unsafe { &rows['a'] }
+	assert first == second
+	first.names['x'] = 'changed'
+	assert second.names['x'] == 'changed'
+}
+
+fn inserted_map_default() {
+	mut rows := map[string]MapRow{}
+	if rows.len == 0 {
+		rows['new'].count = 1
+	}
+	mut stored := unsafe { &rows['new'] }
+	stored.names['x'] = 'kept'
+	assert rows['new'].count == 1
+	assert rows['new'].names['x'] == 'kept'
+}
+
+fn make_rows() map[string]MapRow {
+	mut rows := map[string]MapRow{}
+	mut names := map[string]string{}
+	names['x'] = 'y'
+	rows['a'] = MapRow{ names: names }
+	return rows
+}
+
+fn temporary_map_value(key string) {
+	mut row := make_rows()[key]
+	expected := if key == 'a' { 1 } else { 0 }
+	assert row.names.len == expected
+	row.names['retained'] = 'kept'
+	assert row.names.len == expected + 1
+	assert row.names['retained'] == 'kept'
+}
+
+struct Name {
+	a string
+	b string
+}
+
+fn (n Name) clone() Name {
+	return Name{
+		a: n.a.clone()
+		b: n.b.clone()
+	}
+}
+
+struct Column {
+	name Name
+}
+
+fn loop_all(columns []Column) int {
+	mut count := 0
+	for column in columns {
+		count += column.name.b.len
+	}
+	return count
+}
+
+fn loop_exits(columns []Column) int {
+	mut count := 0
+	for i, column in columns {
+		if i == 0 {
+			continue
+		}
+		count += column.name.b.len
+		break
+	}
+	return count
+}
+
+fn loop_return(columns []Column) int {
+	for column in columns {
+		return column.name.b.len
+	}
+	return 0
+}
+
+struct PlainColumn {
+	name      string
+	type_name string
+}
+
+fn plain_loop(columns []PlainColumn) int {
+	mut count := 0
+	for column in columns {
+		count += column.name.len + column.type_name.len
+	}
+	return count
+}
+
+fn main() {
+	// Measure the original guarded pointer lookup independently of setup.
+	mut rows := {
+		'a': MapRow{
+			names: {
+				'x': 'y'
+			}
+		}
+	}
+	C.interpolation_heap_start()
+	assert map_reference(rows, 'a') == 1
+	assert map_reference(rows, 'missing') == 0
+	assert C.interpolation_heap_stop() == 0
+	// These checks mutate caller-owned storage, which remains live until main
+	// exits. Complete moved-value lifetimes are measured in the helpers below.
+	assert map_value(rows, 'a') == 1
+	map_identity(mut rows)
+	assert rows['a'].names['x'] == 'changed'
+	assert map_value(rows, 'missing') == 0
+	assert rows.len == 1
+	C.interpolation_heap_start()
+	inserted_map_default()
+	temporary_map_value('a')
+	temporary_map_value('missing')
+	assert C.interpolation_heap_stop() == 0
+
+	columns := [Column{Name{'aa'.clone(), 'bb'.clone()}}, Column{Name{'cc'.clone(), 'dd'.clone()}},
+		Column{Name{'ee'.clone(), 'ff'.clone()}}]
+	plain := [PlainColumn{'aa'.clone(), 'bb'.clone()}]
+	C.interpolation_heap_start()
+	assert loop_all(columns) == 6
+	assert loop_exits(columns) == 2
+	assert loop_return(columns) == 2
+	assert plain_loop(plain) == 4
+	assert C.interpolation_heap_stop() == 0
+	assert columns[0].name.a == 'aa'
+	assert plain[0].name == 'aa'
+	println('ok')
+}

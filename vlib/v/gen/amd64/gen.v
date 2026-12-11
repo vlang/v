@@ -112,12 +112,16 @@ pub fn (g &Gen) validate_c_extern_calls() ! {
 		if value.typ > 0 && value.typ < g.m.type_store.types.len {
 			signature := g.m.type_store.types[value.typ]
 			if signature.kind == .func_t {
-				if function.is_variadic {
-					return error('amd64: C function addresses with variadic return conventions are not supported yet: ${function.name}')
+				return_type := g.m.type_store.types[signature.ret_type]
+				if function.is_variadic || return_type.kind == .float_t {
+					return error('amd64: C function addresses with variadic or floating-point return conventions are not supported yet: ${function.name}')
 				}
 				for param_type in signature.params {
 					if g.is_aggregate_type(param_type) {
 						return error('amd64: C aggregate arguments are not supported yet: ${function.name}')
+					}
+					if g.is_float_type(param_type) {
+						return error('amd64: C function addresses with floating-point arguments are not supported yet: ${function.name}')
 					}
 				}
 			}
@@ -1510,6 +1514,14 @@ fn (mut g Gen) gen_instr(val_id int) {
 				}
 				if !copied_aggregate {
 					g.load_val_to_reg(0, src_id)
+					if op == .bitcast && src_type_id > 0 && dest_type_id > 0 {
+						src_type := g.m.type_store.types[src_type_id]
+						dest_type := g.m.type_store.types[dest_type_id]
+						if src_type.kind == .int_t && dest_type.kind == .int_t
+							&& src_type.is_unsigned != dest_type.is_unsigned {
+							g.canonicalize_narrow_int(dest_type)
+						}
+					}
 					// For sext, sign-extend narrow source
 					if op == .sext {
 						src_typ_id := g.m.values[src_id].typ

@@ -35,6 +35,51 @@ fn test_amd64_backend_compiles_and_runs_a_program() {
 	}
 }
 
+fn test_amd64_inserted_static_inline_helpers_preserve_local_state() {
+	$if linux && amd64 {
+		root := os.join_path(os.vtmp_dir(), 'amd64_static_inline_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer {
+			os.rmdir_all(root) or {}
+		}
+		header := os.join_path(root, 'state.h')
+		source := os.join_path(root, 'main.v')
+		os.write_file(header, 'static inline int v3_amd64_static_next(void) {
+	static int state;
+	return ++state;
+}
+')!
+		os.write_file(source, '#insert "@DIR/state.h"
+
+fn C.v3_amd64_static_next() int
+fn C.exit(int)
+
+fn main() {
+	if C.v3_amd64_static_next() != 1 || C.v3_amd64_static_next() != 2 {
+		C.exit(1)
+	}
+}
+')!
+		mut compilers := ['']
+		if _ := os.find_abs_path_of_executable('clang') {
+			compilers << 'clang'
+		}
+		for compiler in compilers {
+			output := os.join_path(root, if compiler == '' { 'main' } else { 'main_${compiler}' })
+			mut args := [@VEXE, '-no-retry-compilation', '-gc', 'none', '-prod', '-b', 'amd64',
+				'-o', output]
+			if compiler != '' {
+				args << ['-cc', compiler]
+			}
+			args << source
+			compiled := exec_native(args)
+			assert compiled.exit_code == 0, compiled.output
+			ran := os.exec([output])
+			assert ran.exit_code == 0, ran.output
+		}
+	}
+}
+
 // The AMD64 backend must emit a runnable Linux ELF64 executable, not just
 // a relocatable object. The old x64 CLI spelling remains an alias.
 fn test_amd64_hello_world_is_linux_elf() {

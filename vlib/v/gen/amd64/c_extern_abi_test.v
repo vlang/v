@@ -125,8 +125,8 @@ fn assert_typed_c_reference(g &Gen, name string) {
 	assert false, 'source C function address must retain its signature: ${name}'
 }
 
-fn test_scalar_pointer_and_float_c_function_addresses_are_allowed() {
-	for name in ['scalar', 'pointer', 'strcmp', 'pow'] {
+fn test_scalar_pointer_and_narrow_c_function_addresses_are_allowed() {
+	for name in ['scalar', 'pointer', 'strcmp'] {
 		g := c_reference_fixture('callback := C.${name}\n_ = callback')
 		assert_typed_c_reference(g, name)
 		g.validate_c_extern_calls()!
@@ -147,7 +147,7 @@ fn test_c_aggregate_function_addresses_are_rejected_before_indirect_calls() {
 }
 
 fn test_unsupported_scalar_c_function_addresses_are_rejected() {
-	for name in ['printf'] {
+	for name in ['pow', 'printf'] {
 		g := c_reference_fixture('callback := C.${name}\n_ = callback')
 		assert_typed_c_reference(g, name)
 		g.validate_c_extern_calls() or {

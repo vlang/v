@@ -164,7 +164,7 @@ pub fn uses_manual_stdlib_c_headers(a &flat.FlatAst, tc &types.TypeChecker, pref
 	g.set_compile_defines(prefs.user_defines)
 	g.compiler_vroot = prefs.vroot
 	g.compile_values = prefs.compile_values
-	g.c99_mode = prefs.c99
+	g.c99_mode = pref.c_std_is_strict(prefs.c_std, prefs.c_extensions)
 	g.c_flags = cache_directive_flags(a, prefs.vroot, prefs.target, prefs.compile_values)
 	g.c_flags << initial_c_flags
 	if g.output_cross_c {
@@ -960,6 +960,9 @@ mut:
 	vlines                         bool
 	line_directive_paths           map[string]string
 	line_directive_fn_start        int
+	last_line_directive            string
+	last_line_directive_end        int
+	block_line_directive           string
 	coverage_files                 map[string]&CoverageInfo
 	coverage_counter_count         int
 	cache_program_files            map[string]bool
@@ -2369,10 +2372,10 @@ fn (mut g FlatGen) comptime_definitions() {
 		return
 	}
 	joined := g.compile_defines.join(',')
-	g.writeln('// V comptime_definitions:')
-	g.writeln('// V compile time defines by -d or -define flags:')
-	g.writeln('//     All custom defines      : ${joined}')
-	g.writeln('//     Turned ON custom defines: ${joined}')
+	g.writeln('/* V comptime_definitions: */')
+	g.writeln('/* V compile time defines by -d or -define flags: */')
+	g.writeln('/*     All custom defines      : ${joined} */')
+	g.writeln('/*     Turned ON custom defines: ${joined} */')
 	for name in g.compile_defines {
 		g.writeln('#define CUSTOM_DEFINE_${name}')
 	}
@@ -4698,7 +4701,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.sb = strings.new_builder(4096)
 	g.line_start = true
 	g.gen_fns_dispatch(effective_no_parallel)
-	g.writeln('// THE END.')
+	g.writeln('/* THE END. */')
 	g.timing_profile('  [ttime] cg fns dispatch    ${f64(cgsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	cgsw.restart()
 	if defer_parallel_support {
@@ -5030,6 +5033,251 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// Keep only the returned C string, not the builder's copied backing array.
 	unsafe { g.sb.free() }
 	return result
+}
+
+// c89_hoist_for_declarations moves a complete for initializer declaration into
+// a surrounding block. Reuse the C token scanner so punctuation in literals,
+// comments and preprocessor lines cannot affect loop or statement boundaries.
+fn c89_hoist_for_declarations(code string) string {
+	mut l := MsvcLowerer{
+		src:  code
+		toks: msvc_tokenize(code, 0, code.len)
+	}
+	l.match_idx = []int{len: l.toks.len, init: -1}
+	mut stack := []int{}
+	for k, tok in l.toks {
+		if tok.kind != .punct {
+			continue
+		}
+		t := l.text(k)
+		if t in ['(', '[', '{'] {
+			stack << k
+		} else if t in [')', ']', '}'] {
+			if stack.len == 0 {
+				return code
+			}
+			open := stack.pop()
+			if (l.is(open, '(') && t != ')') || (l.is(open, '[') && t != ']')
+				|| (l.is(open, '{') && t != '}') {
+				return code
+			}
+			l.match_idx[open] = k
+			l.match_idx[k] = open
+		}
+	}
+	if stack.len != 0 {
+		return code
+	}
+	mut replacements := map[int]string{}
+	mut skip_to := map[int]int{}
+	mut closings := map[int]int{}
+	for k, tok in l.toks {
+		if tok.kind != .ident || !l.is(k, 'for') || !l.is(k + 1, '(') {
+			continue
+		}
+		open := k + 1
+		close := l.match_idx[open]
+		semi := l.find_top_level(open + 1, close, ';')
+		if semi < 0 || !(l.text(open + 1) in msvc_decl_start_keywords
+			|| l.text(open + 1) in ['size_t', 'intptr_t', 'uintptr_t', 'ptrdiff_t', 'i8', 'i16',
+				'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'bool'])
+			|| !l.is_decl_stmt(open + 1, semi + 1) {
+			continue
+		}
+		body := close + 1
+		end := l.c89_statement_end(body)
+		if end <= body || end > l.toks.len {
+			return code
+		}
+		// GNU initializers can contain a statement expression with another loop.
+		// Rewrite that declaration before the outer initializer is copied as a unit.
+		decl := c89_hoist_for_declarations(code[l.toks[open].end..l.toks[semi].end].trim_space())
+		prefix := code[tok.pos..l.toks[open].end]
+		replacements[tok.pos] = '{ ${decl} ${prefix}'
+		skip_to[tok.pos] = l.toks[semi].pos
+		closings[l.toks[end - 1].end]++
+	}
+	if replacements.len == 0 {
+		return code
+	}
+	mut out := strings.new_builder(code.len + replacements.len * 8)
+	mut i := 0
+	for i <= code.len {
+		for _ in 0 .. closings[i] {
+			out.write_string(' }')
+		}
+		if i == code.len {
+			break
+		}
+		if replacement := replacements[i] {
+			out.write_string(replacement)
+			i = skip_to[i]
+			continue
+		}
+		out.write_byte(code[i])
+		i++
+	}
+	return out.str()
+}
+
+// c89_statement_end includes labels in the statement they introduce. The MSVC
+// lowerer's block-item walker intentionally treats labels as separate items.
+fn (l &MsvcLowerer) c89_statement_end(start int) int {
+	n := l.toks.len
+	mut i := start
+	for i < n && l.is_label_item(i) {
+		if !l.is(i, 'case') {
+			i += 2
+			continue
+		}
+		mut k := i + 1
+		mut ternary_depth := 0
+		for k < n {
+			if l.is(k, '(') || l.is(k, '[') || l.is(k, '{') {
+				k = l.match_idx[k] + 1
+				continue
+			}
+			if l.is(k, '?') {
+				ternary_depth++
+			} else if l.is(k, ':') {
+				if ternary_depth == 0 {
+					break
+				}
+				ternary_depth--
+			}
+			k++
+		}
+		if k >= n {
+			return -1
+		}
+		i = k + 1
+	}
+	if i >= n {
+		return -1
+	}
+	if l.is(i, '{') {
+		return l.match_idx[i] + 1
+	}
+	if l.toks[i].kind == .ident {
+		match l.text(i) {
+			'if' {
+				if !l.is(i + 1, '(') {
+					return -1
+				}
+				mut end := l.c89_statement_end(l.match_idx[i + 1] + 1)
+				if end < 0 {
+					return -1
+				}
+				if l.is(end, 'else') {
+					end = l.c89_statement_end(end + 1)
+				}
+				return end
+			}
+			'while', 'for', 'switch' {
+				if !l.is(i + 1, '(') {
+					return -1
+				}
+				return l.c89_statement_end(l.match_idx[i + 1] + 1)
+			}
+			'do' {
+				end := l.c89_statement_end(i + 1)
+				if end < 0 || !l.is(end, 'while') || !l.is(end + 1, '(') {
+					return -1
+				}
+				close := l.match_idx[end + 1]
+				return if l.is(close + 1, ';') { close + 2 } else { -1 }
+			}
+			else {
+				if l.is_macro_block_stmt(i) {
+					return l.c89_statement_end(l.match_idx[i + 1] + 1)
+				}
+			}
+		}
+	}
+	end := l.scan_to_semicolon(i)
+	return if end > i && l.is(end - 1, ';') { end } else { -1 }
+}
+
+// c89_convert_line_comments rewrites comments without changing quoted literals
+// or existing block comments. Escape embedded terminators in line-comment text.
+pub fn c89_convert_line_comments(code string) string {
+	mut out := strings.new_builder(code.len + 1024)
+	mut i := 0
+	for i < code.len {
+		if code[i] == `\"` || code[i] == `\'` {
+			end := msvc_skip_quoted(code, i, code.len)
+			out.write_string(code[i..end])
+			i = end
+			continue
+		}
+		if code[i] == `/` && i + 1 < code.len && code[i + 1] == `*` {
+			end := msvc_skip_block_comment(code, i, code.len)
+			out.write_string(code[i..end])
+			i = end
+			continue
+		}
+		if code[i] == `/` && i + 1 < code.len && code[i + 1] == `/` {
+			mut end := i + 2
+			for end < code.len {
+				if code[end] == `\\` && end + 1 < code.len && code[end + 1] == `\n` {
+					end += 2
+					continue
+				}
+				if code[end] == `\\` && end + 2 < code.len && code[end + 1] == `\r`
+					&& code[end + 2] == `\n` {
+					end += 3
+					continue
+				}
+				if code[end] == `\n` {
+					break
+				}
+				end++
+			}
+			comment := code[i + 2..end].replace('\\\r\n', '').replace('\\\n', '').trim_space().replace('*/', '* /')
+			out.write_string('/* ${comment} */')
+			i = end
+			continue
+		}
+		out.write_byte(code[i])
+		i++
+	}
+	return out.str()
+}
+
+// c89_unsupported_extension names a remaining GNU language construct in generated C.
+// Tokens in comments, quoted literals and preprocessor directives are not expressions.
+pub fn c89_unsupported_extension(code string) string {
+	toks := msvc_tokenize(code, 0, code.len)
+	for i, tok in toks {
+		text := code[tok.pos..tok.end]
+		if tok.kind == .ident && text in ['typeof', '__typeof', '__typeof__']
+			&& i + 1 < toks.len && code[toks[i + 1].pos..toks[i + 1].end] == '(' {
+			return text
+		}
+		if tok.kind == .punct && text == '(' && i + 1 < toks.len
+			&& code[toks[i + 1].pos..toks[i + 1].end] == '{' {
+			return 'statement expression'
+		}
+	}
+	return ''
+}
+
+// c89_compat_file normalizes comments, lowers ISO statement expressions and
+// hoists for-initializer declarations. Normalize comments before either scanner.
+// Source I/O errors are propagated so callers cannot compile a stale file.
+pub fn c89_compat_file(path string, c_std string) ! {
+	if pref.c_std_version(c_std) !in [89, 90] {
+		return
+	}
+	source := os.read_file(path)!
+	mut compatible := c89_convert_line_comments(source)
+	if pref.c_std_is_strict(c_std, '') {
+		compatible = msvc_compat_c_source(compatible)
+	}
+	compatible = c89_hoist_for_declarations(compatible)
+	if compatible != source {
+		os.write_file(path, compatible)!
+	}
 }
 
 const parallel_cc_unit_marker = '/* V3PARALLEL_CC_UNIT */'
@@ -7042,10 +7290,18 @@ fn vlib_relative_source_path(root string, source string) ?string {
 	if root.len == 0 {
 		return none
 	}
-	path := source.replace('\\', '/')
+	mut path := source.replace('\\', '/')
 	prefix := root + '/vlib/'
 	if path.starts_with(prefix) {
 		return path[prefix.len..]
+	}
+	// Tests inside a module pass its sibling sources relative to the working
+	// directory. Resolve those paths before deciding who owns their C bindings.
+	if !os.is_abs_path(source) {
+		path = os.real_path(source).replace('\\', '/')
+		if path.starts_with(prefix) {
+			return path[prefix.len..]
+		}
 	}
 	mut real_source := ''
 	mut idx := path.index_after_('/vlib/', 0)
@@ -16568,11 +16824,20 @@ fn (g &FlatGen) scan_fixed_storage_node_range(mut scan FixedStorageNodeScanArgs)
 				}
 			}
 			.selector {
-				if node.value == 'len' && node.children_count > 0 {
+				if node.children_count > 0 {
 					base_id := g.a.child(node, 0)
 					base_node := g.a.node(base_id)
 					if g.const_ref_node_may_match_fixed_candidate(base_node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
-						g.mark_const_ref_descendants(mut scan.fixed_safe_refs, base_id)
+						if node.value == 'len' {
+							g.mark_const_ref_descendants(mut scan.fixed_safe_refs, base_id)
+						} else {
+							// Bulk array operations share a const node between `.data`
+							// and `.len`; the safe length use must not hide the header use.
+							scan.call_base_items << FixedStorageConstRefItem{
+								id: base_id
+								at: idx
+							}
+						}
 					}
 				}
 				if g.const_ref_node_may_match_fixed_candidate(node, scan.fixed_candidate_idents, scan.fixed_candidate_shorts, scan.ident_filter, scan.short_filter, mut candidate_name_cache) {
@@ -17162,7 +17427,8 @@ fn (mut g FlatGen) const_expr_to_string(id flat.NodeId, seen []string) string {
 				// are constant expressions, so repeating the rhs in the clamp
 				// is side-effect free (statement expressions are not valid in
 				// static initializers).
-				ut, bits := g.unsigned_shift_type_parts(g.usable_expr_type(g.a.child(&node, 0)))
+				// Use the checked result width, including u32 for untyped literals.
+				ut, bits := g.unsigned_shift_type_parts(g.usable_expr_type(id))
 				'((u64)(${rhs}) >= ${bits} ? (${ut})0 : (${ut})((${ut})(${lhs}) >> (${rhs})))'
 			} else {
 				'(${lhs}) ${g.op_str(node.op)} (${rhs})'
@@ -19778,7 +20044,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			g.write('}')
 		}
 		.nil_literal {
-			g.write('NULL')
+			g.write('V_NULL')
 		}
 		.none_expr {
 			if g.is_ierror_type_name(g.expected_expr_type.source_type_id()) {
@@ -19804,12 +20070,20 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				// GNU statement expression. Keep it visible to returns/propagations in
 				// this block, then discard it before generating the enclosing function.
 				defer_start := g.defers.len
+				outer_block_line_directive := if g.line_directives {
+					g.begin_block_line_directives()
+				} else {
+					''
+				}
 				g.write('({')
 				for bi in 0 .. node.children_count - 1 {
 					g.gen_node(g.a.child(node, bi))
 				}
 				last_id := g.a.child(node, node.children_count - 1)
 				last := g.a.nodes[int(last_id)]
+				if g.line_directives {
+					g.end_block_line_directives(last, outer_block_line_directive)
+				}
 				if last.kind == .expr_stmt {
 					g.gen_expr(g.a.child(&last, 0))
 				} else if int(last.kind) >= int(flat.NodeKind.int_literal) && int(last.kind) <= int(flat.NodeKind.in_expr) {
@@ -21062,6 +21336,76 @@ fn (g &FlatGen) allows_coroutine_spawns() bool {
 }
 
 fn (mut g FlatGen) preamble() {
+	// Compatibility macros are emitted once and their bodies are chosen by the
+	// preprocessor according to the actual compiler and language mode.
+	// C23 has a first-class null pointer constant; older C uses a void pointer.
+	g.writeln('#if !defined(V_NULL)')
+	g.writeln('#if defined(__cplusplus) && __cplusplus >= 201103L')
+	g.writeln('#define V_NULL nullptr')
+	g.writeln('#elif defined(__cplusplus)')
+	g.writeln('#define V_NULL 0')
+	g.writeln('#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L')
+	g.writeln('#define V_NULL nullptr')
+	g.writeln('#else')
+	g.writeln('#define V_NULL ((void*)0)')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	// Preserve V's preferred alignment on GNU compilers. C11's ABI alignment
+	// can differ (for example for double on i386), so it is a fallback only.
+	g.writeln('#if !defined(V_ALIGNOF)')
+	g.writeln('#if defined(__GNUC__) || defined(__clang__)')
+	g.writeln('#define V_ALIGNOF(x) __alignof__(x)')
+	g.writeln('#elif defined(__cplusplus) && __cplusplus >= 201103L')
+	g.writeln('#define V_ALIGNOF(x) alignof(x)')
+	g.writeln('#elif defined(_MSC_VER)')
+	g.writeln('#define V_ALIGNOF(x) __alignof(x)')
+	g.writeln('#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L')
+	g.writeln('#define V_ALIGNOF(x) _Alignof(x)')
+	g.writeln('#else')
+	g.writeln('#define V_ALIGNOF(x) __alignof__(x)')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	// Weak symbols and noinline are compiler hints, never language features.
+	g.writeln('#if !defined(V_WEAK)')
+	g.writeln('#if defined(__GNUC__) || defined(__clang__)')
+	g.writeln('#define V_WEAK __attribute__((weak))')
+	g.writeln('#else')
+	g.writeln('#define V_WEAK')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	g.writeln('#if !defined(V_NOINLINE)')
+	g.writeln('#if defined(__GNUC__) || defined(__clang__)')
+	g.writeln('#define V_NOINLINE __attribute__((noinline))')
+	g.writeln('#else')
+	g.writeln('#define V_NOINLINE')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	// The profiler keeps its existing TinyCC fallback; capable compilers use TLS.
+	g.writeln('#if !defined(V_THREAD_LOCAL)')
+	g.writeln('#if defined(__cplusplus) && __cplusplus >= 201103L')
+	g.writeln('#define V_THREAD_LOCAL thread_local')
+	g.writeln('#elif defined(_MSC_VER)')
+	g.writeln('#define V_THREAD_LOCAL __declspec(thread)')
+	g.writeln('#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_THREADS__) && !defined(__TINYC__) && (!defined(__GNUC__) || __GNUC__ >= 5)')
+	g.writeln('#define V_THREAD_LOCAL _Thread_local')
+	g.writeln('#elif (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)')
+	g.writeln('#define V_THREAD_LOCAL __thread')
+	g.writeln('#else')
+	g.writeln('#define V_THREAD_LOCAL')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	// ISO C89 predates `inline`; GNU C89 accepts it as an extension.
+	g.writeln('#if !defined(__cplusplus) && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 199901L)')
+	g.writeln('#ifndef inline')
+	g.writeln('#if defined(__GNUC__) || defined(__clang__)')
+	g.writeln('#define inline __inline__')
+	g.writeln('#elif defined(_MSC_VER)')
+	g.writeln('#define inline __inline')
+	g.writeln('#else')
+	g.writeln('#define inline')
+	g.writeln('#endif')
+	g.writeln('#endif')
+	g.writeln('#endif')
 	use_system_libc := g.c_directives_use_system_libc()
 	if g.target_libc_headers || use_system_libc {
 		// The active system headers spell the fixed-width types, and every `fn C.xxx`
@@ -24632,8 +24976,10 @@ fn (mut g FlatGen) atomic_builtin_compat_decls() {
 	// ordering in those loops comes from the atomic ops, so a no-op is safe under tcc.
 	g.writeln('#ifdef __TINYC__')
 	g.writeln('static inline void cpu_relax(void) { }')
-	g.writeln('#else')
+	g.writeln('#elif defined(__GNUC__) || defined(__clang__)')
 	g.writeln('static inline void cpu_relax(void) { __asm__ __volatile__("" ::: "memory"); }')
+	g.writeln('#else')
+	g.writeln('static inline void cpu_relax(void) { }')
 	g.writeln('#endif')
 	if guard_windows_tcc || windows_msvc {
 		g.writeln('#endif')
@@ -24690,8 +25036,8 @@ fn (mut g FlatGen) heap_tracking_fallback_decls() {
 		g.writeln('static void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
 		g.writeln('static void vheap_free(void* p) { (void)p; }')
 	} else {
-		g.writeln('__attribute__((weak)) void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
-		g.writeln('__attribute__((weak)) void vheap_free(void* p) { (void)p; }')
+		g.writeln('V_WEAK void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
+		g.writeln('V_WEAK void vheap_free(void* p) { (void)p; }')
 	}
 }
 
@@ -24724,7 +25070,7 @@ fn (mut g FlatGen) float_exponent_helpers() {
 // links on both: glibc keeps writer-preferring rwlocks, musl skips the call.
 fn (mut g FlatGen) headerless_linux_rwlockattr_setkind_np() {
 	g.writeln('#elif defined(__linux__) && !defined(__ANDROID__) && !defined(CUSTOM_DEFINE_glibc)')
-	g.writeln(g.cpp_c_linkage('int pthread_rwlockattr_setkind_np(void* attr, int kind) __attribute__((weak));'))
+	g.writeln(g.cpp_c_linkage('V_WEAK int pthread_rwlockattr_setkind_np(void* attr, int kind);'))
 	g.writeln('static inline int v3_pthread_rwlockattr_setkind_np(void* attr, int kind) { int (*setkind)(void*, int) = pthread_rwlockattr_setkind_np; return setkind != 0 ? setkind(attr, kind) : 0; }')
 	g.writeln('#define pthread_rwlockattr_setkind_np(attr, kind) v3_pthread_rwlockattr_setkind_np((attr), (kind))')
 }
@@ -27047,12 +27393,12 @@ fn (g &FlatGen) global_fixed_array_pointer_alignment(fixed types.ArrayFixed) ?st
 	}
 	if elem is types.Struct {
 		ct := g.struct_decl_alignment_c_type(elem.source_type_id(), g.value_c_type(elem))
-		return '__alignof__(${ct})'
+		return 'V_ALIGNOF(${ct})'
 	}
 	if elem is types.OptionType || elem is types.ResultType {
-		return '__alignof__(${g.value_c_type(elem)})'
+		return 'V_ALIGNOF(${g.value_c_type(elem)})'
 	}
-	return '__alignof__(${g.value_c_type(fixed.elem_type)})'
+	return 'V_ALIGNOF(${g.value_c_type(fixed.elem_type)})'
 }
 
 fn (mut g FlatGen) global_fixed_array_fill_stmt(dst string, val_id flat.NodeId, fixed types.ArrayFixed) string {
@@ -28961,6 +29307,11 @@ fn (g &FlatGen) string_plus_call_is_nested(_id flat.NodeId, node flat.Node) bool
 	lhs := g.a.child_node(&node, 1)
 	rhs := g.a.child_node(&node, 2)
 	if g.is_string_plus_call(lhs) || g.is_string_plus_call(rhs) {
+		return true
+	}
+	if g.autofree_string_join_parts()
+		&& (g.string_join_part_is_owned(g.a.child(&node, 1))
+			|| g.string_join_part_is_owned(g.a.child(&node, 2))) {
 		return true
 	}
 	if _ := g.interpolation_buffer_size(g.a.child(&node, 1), 0) {

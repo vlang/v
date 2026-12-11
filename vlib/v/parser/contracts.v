@@ -10,7 +10,18 @@ fn (mut p Parser) is_fn_contract_keyword() bool {
 }
 
 fn fn_contract_scalar_type(name string) bool {
-	return name in ['bool', 'int', 'u32']
+	return name in ['bool', 'int', 'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64',
+		'u128', 'isize', 'usize', 'uint', 'f32', 'f64', 'rune', 'char']
+}
+
+fn fn_contract_value_type_syntax(name string) bool {
+	return name.len > 0 && name !in ['voidptr', 'charptr', 'byteptr', 'void']
+		&& !name.starts_with('?') && !name.starts_with('!') && !name.starts_with('&')
+		&& !name.starts_with('(') && !name.starts_with('fn ') && !name.starts_with('fn(')
+		&& !name.starts_with('chan ') && !name.starts_with('thread ') && name != 'thread'
+		&& !name.starts_with('shared ') && !name.starts_with('atomic ')
+		&& !name.starts_with('volatile ') && !name.starts_with('...')
+		&& !name.starts_with('C.')
 }
 
 // A separate scan rejects source forms which the expression parser can evaluate
@@ -20,7 +31,9 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId) bool 
 	source := p.s.src[start..]
 	mut files := token.FileSet.new()
 	file := files.add_file(p.cur_file, source.len)
-	mut look := scanner.new_scanner(p.prefs, .skip_interpolation)
+	// Scan interpolation tokens too: an embedded compile-time expression must
+	// not be hidden inside a string and evaluated before the purity check.
+	mut look := scanner.new_scanner(p.prefs, .normal)
 	look.init(file, source)
 	mut names := {
 		'result':   true
@@ -31,6 +44,7 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId) bool 
 		names[p.a.nodes[int(id)].value] = true
 	}
 	mut expect_cast_paren := false
+	mut after_dot := false
 	for {
 		tok := look.scan()
 		if expect_cast_paren && tok != .lpar {
@@ -41,11 +55,16 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId) bool 
 		if tok in [.lcbr, .eof] {
 			return true
 		}
+		if tok == .name && look.lit.starts_with('@') {
+			p.record_diagnostic('compile-time expressions are unsupported in function contracts', start + look.pos)
+			return false
+		}
+		if after_dot && (tok == .name || tok.is_keyword()) {
+			after_dot = false
+			continue
+		}
+		after_dot = tok == .dot
 		if tok == .name {
-			if look.lit.starts_with('@') {
-				p.record_diagnostic('compile-time expressions are unsupported in function contracts', start + look.pos)
-				return false
-			}
 			if look.lit !in names {
 				if fn_contract_scalar_type(look.lit) {
 					expect_cast_paren = true
@@ -56,10 +75,11 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId) bool 
 			}
 			continue
 		}
-		if tok !in [.number, .key_true, .key_false, .lpar, .rpar, .semicolon, .comma, .plus, .minus,
-			.mul, .div, .mod, .amp, .pipe, .xor, .left_shift, .right_shift, .right_shift_unsigned,
-			.eq, .ne, .lt, .le, .gt, .ge, .not, .bit_not, .and, .logical_or] {
-			p.record_diagnostic('unsupported `${tok.str()}` in function contract; use pure scalar expressions', start + look.pos)
+		if tok !in [.number, .string, .char, .key_true, .key_false, .lpar, .rpar, .lsbr, .rsbr,
+			.dot, .dotdot, .key_in, .not_in, .semicolon, .comma, .plus, .minus, .mul, .div, .mod,
+			.amp, .pipe, .xor, .left_shift, .right_shift, .right_shift_unsigned, .eq, .ne, .lt,
+			.le, .gt, .ge, .not, .bit_not, .and, .logical_or] {
+			p.record_diagnostic('unsupported `${tok.str()}` in function contract; use pure builtin value expressions', start + look.pos)
 			return false
 		}
 	}
@@ -136,11 +156,13 @@ fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, ret_type string) [
 }
 
 fn (mut p Parser) validate_fn_contract_signature(param_ids []flat.NodeId, ret_type string, is_method bool, is_c_decl bool, is_generic bool, disabled bool, pos int) {
-	if is_method || is_c_decl || is_generic || disabled || p.pending_decl_attrs.len > 0 {
-		p.record_diagnostic('function contracts are unsupported on methods, generic, foreign, or attributed functions', pos)
+	unsupported_attributes := p.pending_decl_has_non_plain_attrs
+		|| p.pending_decl_attrs.any(it != 'inline') || p.pending_decl_attr_kinds.any(it != 0)
+	if is_method || is_c_decl || is_generic || disabled || unsupported_attributes {
+		p.record_diagnostic('function contracts are unsupported on methods, generic, foreign, disabled, or attributed functions except `@[inline]`', pos)
 	}
-	if ret_type != 'void' && !fn_contract_scalar_type(ret_type) {
-		p.record_diagnostic('function contracts require a bool, int, u32, or void return type', pos)
+	if ret_type != 'void' && !fn_contract_value_type_syntax(ret_type) {
+		p.record_diagnostic('function contracts require an ordinary value or void return type; pointers, options, results, and multiple returns are unsupported', pos)
 	}
 	if !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts && p.prefs.backend != 'c' {
 		p.record_diagnostic('function contracts are currently supported only by the C backend', pos)
@@ -148,8 +170,8 @@ fn (mut p Parser) validate_fn_contract_signature(param_ids []flat.NodeId, ret_ty
 	for id in param_ids {
 		node := p.a.nodes[int(id)]
 		if node.kind != .param || node.is_mut || node.op != .none || node.children_count > 0
-			|| !fn_contract_scalar_type(node.typ_text()) || node.value.len == 0 || node.value == '_' {
-			p.record_diagnostic('function contracts require named immutable bool, int, or u32 parameters without defaults', node.pos.offset)
+			|| !fn_contract_value_type_syntax(node.typ_text()) || node.value.len == 0 || node.value == '_' {
+			p.record_diagnostic('function contracts require named immutable value parameters without defaults; pointers, options, results, and shared parameters are unsupported', node.pos.offset)
 		}
 		if node.value in ['result', 'requires', 'ensures'] {
 			p.record_diagnostic('`${node.value}` is reserved in a function with contracts', node.pos.offset)
@@ -167,15 +189,30 @@ fn (mut p Parser) validate_fn_contract_expr(id flat.NodeId, names map[string]boo
 		.ident {
 			if node.value == 'result' {
 				if !is_ensures || ret_type == 'void' {
-					p.record_diagnostic('`result` is available only in `ensures` of a function returning a scalar value', node.pos.offset)
+					p.record_diagnostic('`result` is available only in `ensures` of a function returning a value', node.pos.offset)
 				}
 			} else if node.value !in names {
 				p.record_diagnostic('function contracts can refer only to parameters and `result`', node.pos.offset)
 			}
 			supported = supported && node.children_count == 0
 		}
-		.int_literal, .bool_literal {
+		.int_literal, .float_literal, .bool_literal, .string_literal, .char_literal, .enum_val,
+		.empty {
 			supported = supported && node.children_count == 0
+		}
+		.selector {
+			supported = supported && node.children_count == 1 && node.value != '$'
+		}
+		.index {
+			supported = supported && node.op == .none
+				&& ((node.value == '' && node.children_count == 2)
+					|| (node.value == 'range' && node.children_count in [2, 3]))
+		}
+		.array_literal {
+			supported = supported && node.op == .none
+		}
+		.in_expr {
+			supported = supported && node.children_count == 2
 		}
 		.paren {
 			supported = supported && node.children_count == 1
@@ -197,7 +234,7 @@ fn (mut p Parser) validate_fn_contract_expr(id flat.NodeId, names map[string]boo
 		else { supported = false }
 	}
 	if !supported {
-		p.record_diagnostic('unsupported expression in function contract; use pure scalar expressions', node.pos.offset)
+		p.record_diagnostic('unsupported expression in function contract; use pure builtin value expressions; calls require an established purity guarantee', node.pos.offset)
 		return
 	}
 	for child in p.a.children_of(&node) {

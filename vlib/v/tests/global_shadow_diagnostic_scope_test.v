@@ -400,8 +400,8 @@ fn test_warm_owned_module_cache_reports_new_global_shadow() {
 		'VFLAGS':  ''
 		'V3CACHE': cache_dir
 	}
-	// Use the production cache path without optimizing C for this diagnostics test.
-	mut flags := ['-prod', '-no-prod-options', '-gc', 'none', ...shadow_host_flags()]
+	// Use a development build: `-prod` bypasses the V module-object cache.
+	mut flags := ['-gc', 'none', ...shadow_host_flags()]
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 			flags << ['-d', 'no_segfault_handler']

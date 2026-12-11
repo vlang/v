@@ -92,6 +92,16 @@ pub fn (tc &TypeChecker) ownership_type_requires_destruction(_ Type) bool {
 	return false
 }
 
+// ownership_multi_return_slot_is_owned reports no owned slots without ownership checking.
+pub fn (tc &TypeChecker) ownership_multi_return_slot_is_owned(_ flat.NodeId, _ int) bool {
+	return false
+}
+
+// ownership_multi_return_slot_needs_clone reports no copies without ownership checking.
+pub fn (tc &TypeChecker) ownership_multi_return_slot_needs_clone(_ flat.NodeId, _ int) bool {
+	return false
+}
+
 // ownership_expr_moves_storage reports no storage moves when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_expr_moves_storage(_ flat.NodeId, _ flat.NodeId) bool {
 	return false
@@ -99,6 +109,21 @@ pub fn (tc &TypeChecker) ownership_expr_moves_storage(_ flat.NodeId, _ flat.Node
 
 // ownership_expr_creates_owned_value reports no owned-value creation when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(_ flat.NodeId) bool {
+	return false
+}
+
+// ownership_fn_returns_fresh_owned reports no fresh owned returns without ownership checking.
+pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(_ string) bool {
+	return false
+}
+
+// ownership_fn_returns_fresh_string reports no fresh string returns without ownership checking.
+pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
+	return false
+}
+
+// ownership_assoc_base_moves_value reports no consumed struct-update bases without ownership checking.
+pub fn (tc &TypeChecker) ownership_assoc_base_moves_value(_ flat.NodeId) bool {
 	return false
 }
 
@@ -132,6 +157,16 @@ pub fn (tc &TypeChecker) note_generated_borrowed_projection_copy(_ flat.NodeId, 
 
 // ownership_expr_clones_borrowed_storage reports no clone metadata when ownership is disabled.
 pub fn (tc &TypeChecker) ownership_expr_clones_borrowed_storage(_ flat.NodeId) bool {
+	return false
+}
+
+// ownership_guard_drops_blank_slot reports no owned blank guard slots when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_guard_drops_blank_slot(_ flat.NodeId, _ int) bool {
+	return false
+}
+
+// ownership_guard_clones_slot reports no copied guard slots when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_guard_clones_slot(_ flat.NodeId, _ int) bool {
 	return false
 }
 

@@ -1002,6 +1002,16 @@ fn profile_option_consumes_value(args []string, idx int) bool {
 }
 
 fn find_vroot(executable string) ?string {
+	$if v_cached_tool ? {
+		// Optional compiler binaries live in the tool cache too. Dispatch their
+		// children from the same source tree instead of walking the cache path.
+		baked_root := @VMODROOT
+		if os.is_file(os.join_path(baked_root, 'GNUmakefile'))
+			&& os.is_dir(os.join_path(baked_root, 'vlib', 'v')) {
+			return baked_root
+		}
+		return none
+	}
 	mut current := if os.is_dir(executable) {
 		os.real_path(executable)
 	} else {

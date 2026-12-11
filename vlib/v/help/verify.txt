@@ -1,54 +1,68 @@
-Usage: v verify [options] file.v [file.v ...]
+Usage: v verify [options] file.v|directory [...]
 
-Experimental verification of contracts, assertions, and scalar arithmetic
-safety. Proves requires/ensures interfaces, checks same-file calls against
-their contracts, and reports input values that violate a proof obligation.
-Arithmetic checks run even without annotations or assertions.
+Experimental verification of contracts, assertions, arithmetic safety, and
+immutable array/string bounds. Checks supported functions in ordinary modules
+and reports skipped functions with reasons. Cross-file and imported public
+calls use verified callee contracts; skipped or failed callees block callers.
 
 Options:
   --solver-kind KIND  z3 (default) or cvc5.
   --solver PATH       Solver executable. Defaults to Z3_EXE or CVC5_EXE for
                       the selected kind, then z3 or cvc5 on PATH.
-  --timeout-ms N      Time limit per solver invocation, in milliseconds.
-                      Default: 5000. Allowed range: 1 to 3600000.
-  --emit-smt FILE     Also write independent SMT-LIB queries to a new file.
+  --resource-limit N  Deterministic work budget per query. Default: 1000000.
+                      Range: 1 to 4294967295. Units differ by solver/version.
+  --timeout-ms N      Emergency wall-clock watchdog, not the proof budget.
+                      Default: 60000. Range: 1 to 3600000 milliseconds.
+  --cache-dir DIR     Opt into trusted local caching of exact proved queries.
+                      Cache keys include solver identity, query, and limits.
+  --allow-skips       Permit success for a checked subset. Skips stay visible.
+                      An entirely skipped selection never succeeds.
+  --emit-smt FILE     Write independent queries with expected-answer comments.
                       Existing files are never overwritten.
   --help              Show command-line help.
 
-Supported: bool, host-width signed int, unsigned u32, immutable parameters,
-scalar locals, + - * / % & | ^, unary + - ~ !, comparisons, && and ||,
-value-preserving int/u32 casts, single-variable declarations and assignments,
-if/else, conditional values, blocks, returns, and assertions.
+Supported: bool, int, uint, isize, signed/unsigned 8/16/32/64-bit integers;
+immutable scalar arrays, numeric-length fixed arrays, strings; scalar locals,
+arithmetic and bitwise operations, shifts, comparisons, short-circuit logic,
+integer casts, if/else, early returns, assertions, lengths and indexed reads.
+Supported constant initializers are checked lazily in their defining module.
 
-Contracts use ordinary Boolean expressions after the function signature:
-  requires x < 100
-  ensures result == x + 1
+Contracts use Boolean expressions after the function signature:
+  requires index >= 0 && index < values.len
+  ensures result == values[index]
 Newlines or commas separate conditions. result names the returned value only
-in ensures. Every normal return must satisfy all postconditions. Callees are
-verified before callers; failed or unknown callee proofs block dependents.
+in ensures. Impossible requires clauses fail a separate satisfiability query;
+body and dependent proofs remain blocked when that query cannot succeed.
 
-Automatic checks cover integer overflow, division/remainder by zero, signed
-division overflow, and lossy casts. Proofs use machine-width bit-vectors.
-Ambiguous C-promoted integer constants are rejected; see the guide for details.
+Automatic checks cover overflow, division/remainder by zero, lossy casts,
+shift counts, and element bounds. Intentional wrapping/truncation can fail
+this safety policy. Bounds proofs do not remove runtime checks in builds.
 
-Unsupported source is an error, including in unreachable or unused code.
-The subset excludes loops, recursive calls, methods, generics, heap values,
-arrays and indexing, other numeric types, shifts, imports, globals, constants,
-attributes, unsafe code, defer, and compile-time execution. No array-bounds,
-heap-safety, loop-invariant, old(), or decreases proof is claimed.
+Unrelated imports, structs, and unsupported functions no longer reject an
+entire file. Unsupported function bodies, including unreachable code, are
+skipped together with callers. Loops, invariant/decreases clauses, old(),
+methods, mutable containers, heap reasoning, option/result types, generics,
+floating-point proofs, unsafe, and compile-time code remain unsupported.
+Conditional/duplicate backend declarations are skipped. Semantic compiler
+directives block proofs for the containing module.
 
-All selected functions receive syntax and type checking before solving.
-Preconditions constrain a function's guarantee; callers outside the selected
-file must also satisfy them. This does not prove the compiler or a whole
-application. Solver results are trusted, without independent certificates.
-Runtime contracts require the C backend; -prod erases checks after checking
-their types. Normal compilation does not require a solver.
+Directory inputs select host-compatible C sources; individual file inputs
+exclude unselected siblings and must also match that selection. Explicit test
+files and excluded platform/define suffixes are rejected. The compiler checks
+snapshots with the standard C backend. Modeled dependency sources are pinned
+too. Custom targets/defines and proofs for other backends are not exposed.
+
+Runtime C-backend contracts support more pure builtin value expressions,
+including struct fields, slices, and membership. Arbitrary function calls and
+overloaded operations still require an effect analysis. -prod erases runtime
+checks after type checking. Normal compilation needs no solver.
 
 Exit status:
-  0  All generated obligations proved and selected source checked.
-  1  At least one obligation disproved, unknown, timed out, or blocked.
-  2  Invalid input, unsupported code, type errors, or a solver/tool error.
+  0  Checked obligations succeeded; complete unless --allow-skips was explicit.
+  1  An obligation was disproved, unknown, exhausted its budget, or blocked.
+  2  Invalid input, malformed syntax, type errors, or a solver/tool error.
+  3  Partial coverage, or no functions checked, without a proof/tool failure.
 
-A scalar function may need no solver obligations. SMT output alone is not a
-proof; replayed caller queries also require successful callee obligations.
-See doc/formal_verification.md for examples, restrictions, and the proof model.
+The solver and optional local cache are trusted, without independent proof
+certificates. Replay expects unsat for proofs, sat for feasible preconditions;
+callee obligations must also succeed. See doc/formal_verification.md.

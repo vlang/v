@@ -2244,12 +2244,48 @@ fn (t &Transformer) array_append_clones_borrowed_value(source_id flat.NodeId, el
 			return false
 		}
 	}
+	// Autofree parameters, including value receivers, borrow the caller's storage.
+	// A field or element appended from one needs an owner independent of that storage.
+	if t.tc.autofree_enabled() && t.compiler_default_clone_type_needs_work(elem_type_id)
+		&& t.array_append_reads_parameter_projection(source_id) {
+		return true
+	}
 	// Ownership transfers a moved RHS directly; cloning it would leave the
 	// source and destination owning the same storage during reinitialization.
 	if t.tc.ownership_expr_moves_storage(source_id, source_id) {
 		return false
 	}
 	return t.compiler_default_clone_type_needs_work(elem_type_id)
+}
+
+// array_append_reads_parameter_projection identifies a field or element read from
+// a visible parameter, preserving the move behavior of locals that shadow its name.
+fn (t &Transformer) array_append_reads_parameter_projection(source_id flat.NodeId) bool {
+	mut id := t.unwrap_parens(source_id)
+	mut has_projection := false
+	for int(id) >= 0 && int(id) < t.a.nodes.len {
+		node := t.a.node(id)
+		match node.kind {
+			.selector, .index {
+				if node.children_count == 0 {
+					return false
+				}
+				has_projection = true
+				id = t.unwrap_parens(t.a.child(node, 0))
+			}
+			.ident {
+				if !has_projection {
+					return false
+				}
+				binding := t.local_binding_flags_before(node.value, id) or { return false }
+				return binding.is_param
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 fn (mut t Transformer) clone_borrowed_array_append_many_value(source_id flat.NodeId, value flat.NodeId, array_type_id u32, elem_type_id u32) (flat.NodeId, bool) {
@@ -2435,8 +2471,16 @@ const owned_array_storage_expr_value = '__v3_owned_array_storage'
 // A sum conversion can acquire its payload before the outer storage hook runs.
 // Keep that fact on the expression so the same boundary does not clone it twice.
 fn (t &Transformer) is_owned_array_storage_value(value flat.NodeId) bool {
-	node := t.a.node(value)
-	return node.kind == .paren && node.value == owned_array_storage_expr_value
+	mut current := value
+	for int(current) >= 0 && int(current) < t.a.nodes.len {
+		node := t.a.node(current)
+		if node.kind != .paren { return false }
+		if node.value == owned_array_storage_expr_value { return true }
+		if node.children_count != 1 { return false }
+		// Source parentheses preserve the ownership of an already cloned child.
+		current = t.a.child(node, 0)
+	}
+	return false
 }
 
 fn (mut t Transformer) mark_owned_array_storage_value(value flat.NodeId, typ_id u32) flat.NodeId {
@@ -8237,8 +8281,28 @@ fn (mut t Transformer) substitute_array_sort_vars(id flat.NodeId, a_expr flat.No
 	return t.substitute_array_sort_vars_named(id, 'a', 'b', a_expr, b_expr)
 }
 
+// array_sort_call_binds_placeholders distinguishes the builtin comparator scope
+// from ordinary methods and function fields named sort or sorted.
+fn (t &Transformer) array_sort_call_binds_placeholders(id flat.NodeId, node flat.Node) bool {
+	if node.kind != .call || node.children_count != 2 {
+		return false
+	}
+	callee := t.a.child_node(&node, 0)
+	if callee.kind != .selector || callee.children_count == 0
+		|| callee.value !in ['sort', 'sorted'] {
+		return false
+	}
+	if !isnil(t.tc) {
+		if resolved := t.tc.resolved_call_name(id) {
+			return resolved in ['array.sort', 'array.sorted']
+		}
+	}
+	receiver_type := t.trim_all_pointer_type(t.normalized_node_type(t.a.child(callee, 0)))
+	return flat.source_type_shape(receiver_type).has(.array_type) || t.is_fixed_array_type(receiver_type)
+}
+
 fn (mut t Transformer) substitute_array_sort_vars_named(id flat.NodeId, a_name string, b_name string, a_expr flat.NodeId, b_expr flat.NodeId) flat.NodeId {
-	if int(id) < 0 {
+	if int(id) < 0 || (a_name.len == 0 && b_name.len == 0) {
 		return id
 	}
 	node := t.a.nodes[int(id)]
@@ -8254,9 +8318,53 @@ fn (mut t Transformer) substitute_array_sort_vars_named(id flat.NodeId, a_name s
 	if node.children_count == 0 {
 		return id
 	}
+	mut body_a_name := a_name
+	mut body_b_name := b_name
+	if node.kind == .lambda_expr {
+		// Parameters bind names only in this lambda's body. The other outer
+		// comparator name can still be captured by the lambda.
+		for i in 0 .. node.children_count - 1 {
+			param := t.a.child_node(&node, i)
+			if param.value == body_a_name {
+				body_a_name = ''
+			}
+			if param.value == body_b_name {
+				body_b_name = ''
+			}
+		}
+	} else if node.kind == .fn_literal {
+		if !t.fn_literal_captures_name(id, a_name) {
+			body_a_name = ''
+		}
+		if !t.fn_literal_captures_name(id, b_name) {
+			body_b_name = ''
+		}
+	}
+	if body_a_name.len == 0 && body_b_name.len == 0 {
+		return id
+	}
+	nested_sort := t.array_sort_call_binds_placeholders(id, node)
 	mut children := []flat.NodeId{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
-		children << t.substitute_array_sort_vars_named(t.a.child(&node, i), a_name, b_name, a_expr, b_expr)
+		child_id := t.a.child(&node, i)
+		if node.kind == .lambda_expr && i < node.children_count - 1 {
+			children << child_id
+			continue
+		}
+		mut child_a_name := body_a_name
+		mut child_b_name := body_b_name
+		if nested_sort && i > 0 && t.a.nodes[int(child_id)].kind != .lambda_expr {
+			// The receiver still uses the outer bindings; an implicit nested
+			// comparator introduces its own a and b. Lambdas bind their parameters.
+			if child_a_name in ['a', 'b'] {
+				child_a_name = ''
+			}
+			if child_b_name in ['a', 'b'] {
+				child_b_name = ''
+			}
+		}
+		children << t.substitute_array_sort_vars_named(child_id, child_a_name, child_b_name,
+			a_expr, b_expr)
 	}
 	// A placeholder can inherit pointer access from an unrelated variable with
 	// the same name. Infer access again from the replacement array element.

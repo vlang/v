@@ -87,8 +87,8 @@ fn test_ownership_source_ids_keep_first_clone_failure_and_diagnostic_spelling() 
 				})
 			})
 		})
-		mut seen := map[u32]bool{}
-		assert tc.ownership_default_clone_missing_method_inner(typ, mut seen)? == key_id
+		mut seen := map[u64]bool{}
+		assert tc.ownership_default_clone_missing_method_inner(typ, false, mut seen)? == key_id
 		assert tc.ownership_default_clone_missing_method(typ)? == 'first.Resource[map[string]int]'
 	}
 }
@@ -137,5 +137,90 @@ fn test_ownership_source_ids_keep_global_and_descendant_metadata_defaults() {
 		assert params.len == 2
 		assert params[0].type_name == resource_id
 		assert params[1].type_name == flat.source_type_string
+	}
+}
+
+fn test_autofree_sum_pointer_clone_checks_pointee_resources() {
+	$if ownership ? {
+		mut a := flat.FlatAst.new()
+		mut tc := TypeChecker.new(&a)
+		tc.ownership = new_ownership_state()
+		tc.autofree_mode = true
+		resource_id := flat.source_type_id('CloneResource')
+		holder_id := flat.source_type_id('CloneHolder')
+		choice_id := flat.source_type_id('CloneChoice')
+		tc.structs[resource_id] = []StructField{}
+		tc.ownership.drop_structs[resource_id] = true
+		tc.structs[holder_id] = [StructField{
+			name: 'resource'
+			typ:  Type(Struct{ name_id: resource_id })
+		}]
+		// Visiting the value first must not suppress stricter validation of the box.
+		tc.sum_types.set(choice_id, ['CloneHolder', '&CloneHolder'])
+		assert tc.ownership_default_clone_missing_method(tc.parse_type(choice_id))? == 'CloneResource'
+		resource := Type(Struct{ name_id: resource_id })
+		tc.fn_ret_types['CloneResource.clone'] = &resource
+		tc.register_generated_fn_param_types('CloneResource.clone', [Type(Pointer{ base_type: &resource })])
+		assert tc.ownership_default_clone_missing_method(tc.parse_type(choice_id)) == none
+		// Strict ownership retains its existing borrowed-pointer clone policy.
+		tc.autofree_mode = false
+		tc.fn_ret_types.delete('CloneResource.clone')
+		tc.sum_types.set(choice_id, ['&CloneHolder', 'int'])
+		assert tc.ownership_default_clone_missing_method(tc.parse_type(choice_id)) == none
+	}
+}
+
+fn test_autofree_indexed_sum_copy_uses_concrete_generic_variants() {
+	$if ownership ? {
+		for index, spelling in ['IndexedChoice[string]', 'IndexedChoice[&string]',
+			'IndexedChoice[IndexedPointer]'] {
+			mut a := flat.FlatAst.new()
+			sources := a.add_val(.ident, 'sources')
+			zero := a.add_val(.int_literal, '0')
+			children := a.begin_children()
+			a.add_child(sources)
+			a.add_child(zero)
+			projection := a.add_node(flat.Node{
+				kind:           .index
+				children_start: children
+				children_count: 2
+			})
+			mut tc := TypeChecker.new(&a)
+			tc.ownership = new_ownership_state()
+			tc.autofree_mode = true
+			choice_id := flat.source_type_id('IndexedChoice')
+			tc.sum_types.set(choice_id, ['T', 'bool'])
+			tc.sum_generic_params[choice_id] = generic_param_ids(['T'])
+			tc.type_aliases.set(flat.source_type_id('IndexedPointer'), '&string')
+			typ := tc.parse_type(flat.source_type_id(spelling))
+			tc.cur_scope.insert_id(flat.source_type_id('sources'), 'sources', Type(Array{
+				elem_type: typ
+			}))
+			assert tc.ownership_autofree_indexed_sum_copy(projection, typ) == (index == 0)
+			tc.autofree_mode = false
+			assert !tc.ownership_autofree_indexed_sum_copy(projection, typ)
+		}
+	}
+}
+
+fn test_autofree_sum_pointer_clone_requires_a_known_pointee_layout() {
+	$if ownership ? {
+		for variant in ['voidptr', '&C.CloneOpaque'] {
+			mut a := flat.FlatAst.new()
+			mut tc := TypeChecker.new(&a)
+			tc.ownership = new_ownership_state()
+			tc.autofree_mode = true
+			tc.structs[flat.source_type_id('C.CloneOpaque')] = []StructField{}
+			choice_id := flat.source_type_id('OpaqueChoice')
+			tc.sum_types.set(choice_id, [variant, 'string'])
+			choice := tc.parse_type(choice_id)
+			assert tc.ownership_default_clone_missing_method(choice)? == 'OpaqueChoice'
+			// A handwritten method can define how to duplicate or borrow its payload.
+			tc.fn_ret_types['OpaqueChoice.clone'] = choice
+			tc.register_generated_fn_param_types('OpaqueChoice.clone', [
+				Type(Pointer{ base_type: choice }),
+			])
+			assert tc.ownership_default_clone_missing_method(choice) == none
+		}
 	}
 }

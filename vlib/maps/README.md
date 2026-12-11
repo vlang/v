@@ -2,6 +2,26 @@
 
 `maps` is a module that provides utility functions to make working with maps easier.
 
+`flat_map` requires its callback to return an array; it concatenates those arrays into one
+result. Return `[item]` to contribute one item, or use `to_array` when the callback returns
+a single value. A scalar-returning callback passed to `flat_map` is a type error.
+
+```v
+import maps
+
+fn main() {
+	values := {
+		'a': 2
+	}
+	assert maps.flat_map(values, fn (key string, value int) []int {
+		return [value, value * 10]
+	}) == [2, 20]
+	assert maps.to_array(values, fn (key string, value int) int {
+		return value * 10
+	}) == [20]
+}
+```
+
 `new_counter[T]()` creates a `Counter[T]` for builtin map key types.
 `inc(key)`, `dec(key)`, and `add_many(values)` change integer counts; missing keys read as zero
 through `get(key)`. Counts may be zero or negative, and `total()` sums all counts.

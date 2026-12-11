@@ -876,7 +876,8 @@ fn (mut t Transformer) explicit_generic_arg_is_known_type_id(arg_id u32, module_
 	if clean_id == 0 { return false }
 	shape := flat.source_type_shape(clean_id)
 	syntax := flat.source_type_syntax(clean_id)
-	if shape.has(.pointer) || shape.has(.optional) || shape.has(.result_type) || shape.has(.array_type) {
+	if shape.has(.pointer) || shape.has(.optional) || shape.has(.result_type) || shape.has(.array_type)
+		|| shape.has(.channel_type) {
 		return t.explicit_generic_arg_is_known_type_id(syntax.raw_base(), module_name)
 	}
 	if shape.has(.map_type) {
@@ -17180,7 +17181,7 @@ fn (t &Transformer) generic_arg_is_unresolved_uncached(arg_id u32) bool {
 	}
 	shape := flat.source_type_shape(clean_id)
 	if shape.has(.pointer) || shape.has(.optional) || shape.has(.variadic)
-		|| shape.has(.array_type) {
+		|| shape.has(.array_type) || shape.has(.channel_type) {
 		return t.generic_arg_is_unresolved(syntax.raw_base())
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() {

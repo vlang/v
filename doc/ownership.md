@@ -216,6 +216,13 @@ println(s) // ok
 Replacing an owned value evaluates its replacement before destroying the previous value.
 This also applies when the local value has been moved to heap storage.
 
+An optional-field guard reached through a pointer or a `mut` parameter copies an owning
+payload. The caller keeps its option, so repeated calls can read the same field. The guard's
+binding owns the copy and releases it on scope exit, or transfers it when returned.
+A payload with custom destruction needs a compatible `clone()` method for this copy;
+otherwise the compiler reports the borrowed copy. Guards on directly owned local storage
+keep their move semantics.
+
 Pass `&variable` to borrow without moving. The original stays usable:
 
 ```v okfmt
@@ -632,9 +639,22 @@ With `-prealloc`, automatic cleanup runs destructors and leaves boxed storage to
 Under `-autofree`, an owned array or aggregate also releases its builtin storage and nested
 fields at scope exit, even when its type has no explicit `free()` method. Borrowed aliases
 leave cleanup with the binding that owns the storage.
-The builtin array `.filter()` creates an owned result, including copies of selected elements
-that need cleanup. A local filter result is released at scope exit; returning it transfers
-its cleanup to the caller. Filtering keeps the source array alive.
+A string local that is copied into a local declared in a nested scope, including that local's
+array elements and struct fields, is cloned. The nested copy is released with its scope, and the
+source stays valid after the scope ends.
+Multi-value declarations retain cleanup for each returned slot, including successful
+option/result payloads. Discarded owned slots (`_`) are released after the call; borrowed
+slots are copied before becoming independent owners.
+If return analysis cannot distinguish the ownership sources of temporary aliases, bind those
+arguments to named locals first. Their retained owners then make independent output copies safe.
+Parameter aliases require a proof that every successful path forwards a whole, unchanged
+parameter. When that proof is unavailable, including mixed fresh and borrowed returns, the
+multi-value declaration is rejected under `-autofree`. Return independent copies on every path.
+Function-valued calls without a resolved ownership contract are rejected for outputs that need
+destruction; use a resolved function for those declarations.
+Under `-autofree`, the builtin array `.filter()` creates an owned result, including copies of
+selected elements that need cleanup. A local filter result is released at scope exit; returning
+it transfers its cleanup to the caller. Filtering keeps the source array alive.
 A `break` or `continue` at the end of an `or`, `if`, or `match` value branch runs cleanup
 before the jump. Only locals whose declarations have been reached are cleaned up.
 

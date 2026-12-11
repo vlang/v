@@ -71,15 +71,17 @@ fn driver_cli_executable(path string) string {
 	return path
 }
 
-// driver_cli_module_cache_args prepends to `args` a C compiler that builds through
-// the module cache. A Windows `-prod` build that names no `-cc` takes MSVC when a
-// Developer Command Prompt is set up, as in the MSVC CI job, and the module cache
-// does not compile with MSVC (only with TinyCC, Clang, GCC and MinGW), so a test of
-// that cache names the MinGW GCC there.
+// driver_cli_module_cache_args prepends to `args` a system C compiler that builds
+// through the module cache. `-prod` bypasses that cache, so the tests of it build
+// for development, and naming the compiler keeps them off the bundled TinyCC.
+// The module cache does not compile with MSVC (only with TinyCC, Clang, GCC and
+// MinGW), so on Windows they name the MinGW GCC.
 fn driver_cli_module_cache_args(args []string) []string {
 	mut result := []string{cap: args.len + 2}
 	$if windows {
 		result << ['-cc', 'gcc']
+	} $else {
+		result << ['-cc', 'cc']
 	}
 	result << args
 	return result
@@ -1154,20 +1156,20 @@ fn test_driver_no_skip_unused_bypasses_warm_cgen_cache() {
 	environment['V3CACHE'] = os.join_path(root, 'cache')
 
 	cold_output := os.join_path(root, 'cold')
-	cold := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-prod',
-		'-no-parallel', '-o', cold_output, source]), environment)
+	cold := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
+		'-o', cold_output, source]), environment)
 	assert cold.exit_code == 0, cold.output
 	assert !cold.output.contains('(cached)'), cold.output
 
 	warm_output := os.join_path(root, 'warm')
-	warm := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-prod',
-		'-no-parallel', '-o', warm_output, source]), environment)
+	warm := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
+		'-o', warm_output, source]), environment)
 	assert warm.exit_code == 0, warm.output
 	assert warm.output.contains('cgen (cached)'), warm.output
 
 	no_skip_output := os.join_path(root, 'no_skip')
-	no_skip := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-prod',
-		'-no-parallel', '-no-skip-unused', '-o', no_skip_output, source]), environment)
+	no_skip := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
+		'-no-skip-unused', '-o', no_skip_output, source]), environment)
 	assert no_skip.exit_code == 0, no_skip.output
 	assert !no_skip.output.contains('(cached)'), no_skip.output
 	no_skip_run := cmdexec.run(no_skip_output, [])
@@ -1214,7 +1216,7 @@ fn test_driver_user_native_header_bypasses_cgen_cache() {
 	system_source := os.join_path(root, 'system.v')
 	write_module_cache_file(root, 'system.v', 'module main\n\n#include <stddef.h>\n\nfn main() { println(42) }\n')
 	for attempt in 0 .. 2 {
-		system_args := driver_cli_module_cache_args(['-v', '-prod', '-no-parallel', '-o',
+		system_args := driver_cli_module_cache_args(['-v', '-no-parallel', '-o',
 			os.join_path(root, 'system_${attempt}'), system_source])
 		system := run_driver_with_environment(v3_bin, system_args, environment)
 		assert system.exit_code == 0, system.output
@@ -1229,8 +1231,8 @@ fn test_driver_user_native_header_bypasses_cgen_cache() {
 	for value in [41, 42] {
 		os.write_file(header, 'static inline int native_value(void) { return ${value}; }\n')!
 		output := os.join_path(root, 'user_${value}')
-		user := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-prod',
-			'-no-parallel', '-o', output, user_source]), environment)
+		user := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
+			'-o', output, user_source]), environment)
 		assert user.exit_code == 0, user.output
 		assert user.output.contains(bypass), user.output
 		assert !user.output.contains('(cached)'), user.output

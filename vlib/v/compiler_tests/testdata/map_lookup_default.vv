@@ -1,0 +1,172 @@
+#include "@VEXEROOT/vlib/v/compiler_tests/testdata/autofree_map_interpolation_heap.h"
+
+fn C.interpolation_heap_start()
+fn C.interpolation_heap_stop() int
+
+fn default_marker() int {
+	return 42
+}
+
+struct Entry {
+mut:
+	names  map[string]string
+	marker int = default_marker()
+}
+
+struct Nested {
+	inner Entry
+}
+
+struct Calls {
+mut:
+	source int
+	key    int
+}
+
+fn pointer_size(values map[string]Entry, key string) int {
+	if key in values {
+		// The existing entry stays in the map throughout this read.
+		value := unsafe { &values[key] }
+		return value.names.len
+	}
+	return 0
+}
+
+fn value_size(values map[string]Entry, key string) int {
+	if key in values {
+		value := values[key]
+		return value.names.len
+	}
+	return 0
+}
+
+fn generic_size[T](values map[string]T, key string) int {
+	value := values[key]
+	return value.names.len
+}
+
+fn nested_size(values map[string]Nested, key string) int {
+	value := values[key]
+	return value.inner.names.len
+}
+
+fn entry_address(values map[string]Entry, key string) &Entry {
+	// The caller owns the map and keeps its storage stable while using the pointer.
+	return unsafe { &values[key] }
+}
+
+fn source_once(values &map[string]Entry, mut calls Calls) &map[string]Entry {
+	calls.source++
+	return values
+}
+
+fn key_once(key string, mut calls Calls) string {
+	calls.key++
+	return key
+}
+
+fn check_single_evaluation(values &map[string]Entry) {
+	mut calls := Calls{}
+	value := unsafe { source_once(values, mut calls)[key_once('present', mut calls)] }
+	assert value.names.len == 1
+	assert calls.source == 1 && calls.key == 1
+	// Address-taking must evaluate the same source and key only once.
+	address := unsafe { &source_once(values, mut calls)[key_once('present', mut calls)] }
+	assert address.names.len == 1
+	assert calls.source == 2 && calls.key == 2
+}
+
+@[manualfree]
+fn check_missing(values map[string]Entry, nested map[string]Nested) {
+	mut value := values['missing']
+	assert value.names.len == 0
+	assert value.marker == 42
+	value.names['added'] = 'value'
+	assert value.names['added'] == 'value'
+	assert 'missing' !in values
+	// This fallback belongs to this lookup, so release its map explicitly.
+	unsafe { value.names.free() }
+
+	// Keep the fallback alive after the lookup's missing-key branch has finished.
+	mut address := unsafe { &values['missing-address'] }
+	assert address.names.len == 0
+	assert address.marker == 42
+	address.names['added'] = 'address'
+	assert address.names['added'] == 'address'
+	assert 'missing-address' !in values
+	unsafe { address.names.free() }
+
+	nested_value := nested['missing']
+	assert nested_value.inner.names.len == 0
+	assert nested_value.inner.marker == 42
+	unsafe { nested_value.inner.names.free() }
+}
+
+@[manualfree]
+fn main() {
+	mut values := {
+		'present': Entry{
+			names:  {
+				'x': 'y'
+			}
+			marker: 7
+		}
+	}
+	nested := {
+		'present': Nested{
+			inner: Entry{
+				names:  {
+					'x': 'y'
+				}
+				marker: 8
+			}
+		}
+	}
+	// Measure only the lookups, independently of map-literal cleanup.
+	C.interpolation_heap_start()
+	for _ in 0 .. 16 {
+		assert pointer_size(values, 'present') == 1
+	}
+	assert C.interpolation_heap_stop() == 0
+
+	C.interpolation_heap_start()
+	for _ in 0 .. 16 {
+		assert value_size(values, 'present') == 1
+	}
+	assert C.interpolation_heap_stop() == 0
+
+	C.interpolation_heap_start()
+	for _ in 0 .. 16 {
+		assert generic_size[Entry](values, 'present') == 1
+		assert nested_size(nested, 'present') == 1
+	}
+	assert C.interpolation_heap_stop() == 0
+
+	C.interpolation_heap_start()
+	mut address := entry_address(values, 'present')
+	address.marker = 9
+	stored := values['present'] or { panic('missing entry') }
+	assert stored.marker == 9
+	assert stored.names['x'] == 'y'
+	assert C.interpolation_heap_stop() == 0
+
+	C.interpolation_heap_start()
+	check_single_evaluation(&values)
+	assert C.interpolation_heap_stop() == 0
+
+	C.interpolation_heap_start()
+	check_missing(values, nested)
+	assert C.interpolation_heap_stop() == 0
+
+	// The setup owns these maps; none of the lookups may destroy their contents.
+	nested_stored := nested['present'] or { panic('missing nested entry') }
+	assert stored.names['x'] == 'y'
+	assert nested_stored.inner.names['x'] == 'y'
+	unsafe {
+		stored.names.free()
+		nested_stored.inner.names.free()
+		values.free()
+		nested.free()
+	}
+	println('ok')
+}

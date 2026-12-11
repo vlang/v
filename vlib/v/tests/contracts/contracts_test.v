@@ -31,6 +31,7 @@ ensures
 {
     return if a >= b { a } else { b }
 }
+
 fn counted(value int) int {
     println('evaluated')
     return value
@@ -52,6 +53,122 @@ fn main() {
 ", [])!
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == '4294967295\n4294967295\nevaluated\n42\n7'
+}
+
+fn test_contracts_support_immutable_arrays_strings_structs_and_value_returns() ! {
+	result := contract_runtime_probe('values', "struct Record {
+    name string
+    amount int
+}
+fn first(values []int) int
+requires values.len > 0
+ensures result == values[0]
+{ return values[0] }
+fn tail(values []int) []int
+requires values.len > 0
+ensures result == values[1..], result.len == values.len - 1
+{ return values[1..] }
+fn same_fixed(values [2]int) [2]int
+ensures result == values, result[..] == values[..]
+{ return values }
+fn suffix(value string) string
+requires value.len > 1
+ensures result == value[1..], result[0] == value[1]
+{ return value[1..] }
+fn is_member(value int, values []int) bool
+ensures result == (value in values)
+{ return value in values }
+fn greeting(value string) string
+ensures result == 'hello ' + value
+{ return 'hello ' + value }
+fn counted(value Record) Record {
+    println('struct evaluated')
+    return value
+}
+fn record(value Record) Record
+requires value.amount >= 0, value.name.len > 0
+ensures result == value, result.amount == value.amount, result.name == value.name
+{ return counted(value) }
+fn count(values map[string]int) int
+ensures result == values.len
+{ return values.len }
+fn wider(value u64) u64 ensures result == u64(value) { return value }
+fn fraction(value f64) f64 ensures result == value + f64(0) { return value }
+fn main() {
+    println(first([3, 5, 8]))
+    println(tail([3, 5, 8]))
+    println(same_fixed([7, 9]!)[1])
+    println(suffix('abc'))
+    println(is_member(5, [3, 5, 8]))
+    println(greeting('V'))
+    item := record(Record{name: 'item', amount: 7})
+    println(item.amount)
+    println(count({'one': 1, 'two': 2}))
+    println(wider(u64(9)))
+    println(fraction(1.5))
+}
+", [])!
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space() == '3\n[5, 8]\n9\nbc\ntrue\nhello V\nstruct evaluated\n7\n2\n9\n1.5'
+}
+
+fn test_contract_failure_does_not_invoke_a_user_formatter() ! {
+	result := contract_runtime_probe('formatter', "struct Record { value int }
+fn (value Record) str() string {
+    println('formatter reached')
+    return 'record'
+}
+fn same(a Record, b Record) requires a == b {}
+fn main() { same(Record{value: 1}, Record{value: 2}) }
+", [])!
+	assert result.exit_code != 0
+	assert result.output.contains('requires contract failed'), result.output
+	assert !result.output.contains('formatter reached'), result.output
+}
+
+fn test_contract_bounds_checks_remain_ordinary_runtime_checks() ! {
+	result := contract_runtime_probe('bounds', 'fn checked(values []int) requires values[1] == 1 {}
+fn main() { checked([1]) }
+', [])!
+	assert result.exit_code != 0
+	assert result.output.contains('index out of range'), result.output
+}
+
+fn test_production_erases_value_contract_evaluation() ! {
+	result := contract_runtime_probe('value_production', "fn checked(values []int, text string) string
+requires values[100] == 1, text[100..] == 'missing'
+ensures result == text + '!'
+{ return text }
+fn main() { println(checked([1], 'ok')) }
+", ['-prod'])!
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space() == 'ok', result.output
+}
+
+fn test_inline_contracts_check_both_clauses_and_are_erased_in_production() ! {
+	for value in [0, 1] {
+		for production in [false, true] {
+			flags := if production { ['-prod'] } else { []string{} }
+			result := contract_runtime_probe('inline_${value}_${production}', "@[inline]
+fn checked(value int) int
+requires value > 0
+ensures result > value
+{
+    println('body')
+    return value
+}
+fn main() { println(checked(${value})) }
+", flags)!
+			if production {
+				assert result.exit_code == 0, result.output
+				assert result.output.trim_space() == 'body\n${value}', result.output
+			} else {
+				assert result.exit_code != 0
+				clause := if value == 0 { 'requires' } else { 'ensures' }
+				assert result.output.contains('${clause} contract failed'), result.output
+			}
+		}
+	}
 }
 
 fn test_requires_runs_before_the_body() ! {
@@ -170,6 +287,68 @@ fn main() { println(checked(1)) }
 			})
 			assert checked.exit_code != 0, '${clause} was accepted with ${flags}'
 			assert checked.output.contains('error:'), checked.output
+		}
+	}
+}
+
+fn test_contracts_reject_implicit_user_calls_and_unsupported_semantic_types() ! {
+	cases := {
+		"struct Value { amount int }
+fn (a Value) == (b Value) bool { println('effect'); return a.amount == b.amount }
+fn checked(value Value) requires value == value {}
+":                                  'user-defined operators are unsupported'
+		"struct Value { amount int }
+fn (a Value) == (b Value) bool { println('effect'); return a.amount == b.amount }
+fn checked(values []Value) requires values == values {}
+":                             'user-defined operators are unsupported'
+		"struct Value { amount int }
+struct Wrapper { value Value }
+fn (a Value) == (b Value) bool { println('effect'); return a.amount == b.amount }
+fn checked(value Wrapper) requires value == value {}
+": 'user-defined operators are unsupported'
+		"struct Value { amount int }
+fn (a Value) == (b Value) bool { println('effect'); return a.amount == b.amount }
+fn checked(value Value, values []Value) requires value in values {}
+":                 'membership with user-defined equality is unsupported'
+		"type Count = int
+fn (a Count) + (b Count) Count { println('effect'); return Count(int(a) + int(b)) }
+fn checked(value Count) requires value + value == value {}
+":                                   'user-defined operators are unsupported'
+		"struct Values { items []int }
+fn (value Values) [] (index int) int { println('effect'); return value.items[index] }
+fn checked(value Values) requires value[0] == 1 {}
+":                            'user-defined index operators are unsupported'
+		"struct Values { items []int }
+fn (value Values) count() int { println('effect'); return value.items.len }
+fn checked(value Values) requires value.count() > 0 {}
+":                                  'calls require an established purity guarantee'
+		'type Handle = &int
+fn checked(value Handle) requires true {}
+':                                                                                                                                      'unsupported function contract parameter type'
+		'type Maybe = ?int
+fn checked(value Maybe) requires true {}
+':                                                                                                                                        'unsupported function contract parameter type'
+		'type Maybe = ?int
+fn checked(value int) Maybe ensures true { return value }
+':                                                                                                                       'unsupported function contract return type'
+		'fn checked(value map[string]int) requires value["key"] > 0 {}
+':                                                                                                                                     'builtin array and string indexing and slicing'
+	}
+	dir := os.join_path(os.vtmp_dir(), 'contract_purity_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'main.v')
+	for source, message in cases {
+		os.write_file(path, source + '\nfn main() {}\n')!
+		for flags in [([]string{}), ['-prod']] {
+			mut args := ['-nocache', '-check']
+			args << flags
+			args << path
+			checked := cmdexec.run_in_merged_with_env(contract_vexe, args, '', {
+				'VFLAGS': ''
+			})
+			assert checked.exit_code != 0, '${source} was accepted with ${flags}'
+			assert checked.output.contains(message), '${source}: ${checked.output}'
 		}
 	}
 }
