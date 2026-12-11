@@ -128,8 +128,12 @@ fn test_enum_method_dispatch() {
 // backed enum box in its backing type: an `int` read truncated a 64 bit value, and read
 // past the 1 byte box of an `as u8` enum.
 fn test_backed_enum_method_dispatch_reads_the_boxed_storage() {
+	assert sizeof(Small) == sizeof(u8)
+	assert Small.b.name() == 'small:b'
+	assert box_namer(Small.b).name() == 'small:b'
 	assert Namer(Wide.high).name() == 'wide:4294967298'
 	assert Namer(Wide.low).name() == 'wide:1'
+	assert box_namer(Wide.high).name() == 'wide:4294967298'
 	assert Namer(SmallAlias(Small.b)).name() == 'small-alias:200'
 	mut names := []string{}
 	for n in [Namer(Small.b), Wide.high, SmallAlias(Small.a)] {
