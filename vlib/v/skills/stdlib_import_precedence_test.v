@@ -29,6 +29,8 @@ fn test_stdlib_imports_ignore_application_submodule_names() ! {
 			'VMODULES':                            root
 			'V3CACHE':                             cache
 			'VTMP':                                vtmp
+			'V3_CACHE_FORCE_SOURCE':               ''
+			'V3_INTERNAL_CACHE_FORCE_SOURCE':      ''
 			'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE': '1'
 			'V3_DISABLE_UNCHANGED_BUILD_CACHE':    '1'
 		}
