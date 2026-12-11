@@ -23295,6 +23295,22 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 		return naming.c_name(t.name())
 	}
 	if t is Enum {
+		name_id := t.source_type_id()
+		if decl_index := tc.first_type_declaration_ids[name_id] {
+			decl := tc.a.nodes[decl_index]
+			backing_id := decl.enum_backing_type_id()
+			if decl.kind == .enum_decl && backing_id != 0
+				&& tc.c_type(tc.parse_type(backing_id)) !in ['int', 'i32'] {
+				// Value parameters, pointers and function types must use the same
+				// storage as the enum declaration, including narrow backing types.
+				name := t.name()
+				if !flat.source_type_shape(name_id).has(.dotted)
+					&& (tc.enum_modules[name_id] or { 'main' }) in ['', 'main'] {
+					return naming.c_name('main.${name}')
+				}
+				return naming.c_name(name)
+			}
+		}
 		return 'int'
 	}
 	if t is SumType {

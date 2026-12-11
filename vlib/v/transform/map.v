@@ -2355,7 +2355,9 @@ fn (mut t Transformer) lower_owned_map_index_move(source_id flat.NodeId, map_exp
 	result_name := t.new_temp('owned_index_map_value')
 	ptr := t.make_map_get_check_expr(map_expr, map_type_id, key_name)
 	t.pending_stmts << t.make_decl_assign_typed(ptr_name, ptr, flat.source_type_voidptr)
-	t.pending_stmts << t.make_decl_assign_typed(result_name, t.zero_value_for_type(value_type_id), value_type_id)
+	// A successful move replaces the result directly. Constructing its default
+	// first would lose any allocations made by nested map fields.
+	t.pending_stmts << t.make_staging_value_decl(result_name, value_type_id)
 	clean_value_type := if t.is_fixed_array_type(value_type_id) {
 		fixed_array_canonical_type(value_type_id)
 	} else {
@@ -2366,13 +2368,17 @@ fn (mut t Transformer) lower_owned_map_index_move(source_id flat.NodeId, map_exp
 		t.make_clear_map_ptr_value(ptr_name, value_type_id)]
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
 	body_block := t.make_block(body)
+	missing_block := t.make_block([
+		t.make_assign(t.make_ident(result_name), t.zero_value_for_type(value_type_id)),
+	])
 	start := t.a.children.len
 	t.a.children << cond
 	t.a.children << body_block
+	t.a.children << missing_block
 	t.pending_stmts << t.a.add_node(flat.Node{
 		kind:           .if_expr
 		children_start: start
-		children_count: 2
+		children_count: 3
 		flags:          flat.node_flag_skip_ownership_drops
 	})
 	if !map_type_shape_4.has(.pointer) && !t.expr_can_take_address(source_id) {
