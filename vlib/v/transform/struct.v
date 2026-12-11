@@ -1575,11 +1575,40 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 		}
 	}
 
+	cleanup_base := !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+		&& t.tc.ownership_assoc_base_moves_value(base_id)
+	mut drop_fields := map[string]bool{}
+	if cleanup_base {
+		// Decide which old fields survive in a replacement before lowering mutates the source AST.
+		base_key := t.expr_key(base_id)
+		for i in 1 .. node.children_count {
+			field := t.a.child_node(&node, i)
+			field_type := field_types[field.value] or { u32(0) }
+			if field.kind != .field_init || field.children_count == 0 || field_type == 0
+				|| !t.tc.ownership_type_requires_destruction(t.tc.parse_type(field_type)) {
+				continue
+			}
+			mut retained := false
+			for j in 1 .. node.children_count {
+				replacement := t.a.child_node(&node, j)
+				if replacement.kind == .field_init && replacement.children_count > 0
+					&& t.assoc_replacement_retains_field(t.a.child(replacement, 0),
+						'${base_key}.${field.value}') {
+					retained = true
+					break
+				}
+			}
+			if !retained {
+				drop_fields[field.value] = true
+			}
+		}
+	}
 	tmp_name := t.new_temp('assoc')
 	outer_pending := t.pending_stmts.clone()
 	t.pending_stmts.clear()
 
 	mut prelude := []flat.NodeId{}
+	mut replacements := []flat.NodeId{}
 	transformed_base := t.transform_expr(base_id)
 	transformed_base_type := t.node_type(transformed_base)
 	if !isnil(t.tc) && transformed_base_type != 0 {
@@ -1601,6 +1630,9 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	}
 	t.drain_pending(mut prelude)
 	if init_base := t.assoc_mapped_base_init(base, base_type, assoc_type, mut prelude) {
+		// A cross-type spread can leave target fields uninitialized until their overrides.
+		// Only a same-type moved base owns every field that can be replaced below.
+		drop_fields.clear()
 		// Every target field is copied or supplied explicitly. Do not evaluate
 		// defaults that the following assignments would overwrite.
 		prelude << t.make_staging_value_decl(tmp_name, assoc_type)
@@ -1649,9 +1681,22 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 			value = t.clone_borrowed_storage_projection(value_id, value, field_type_source_id_3)
 		}
 		t.drain_pending(mut prelude)
-		prelude << t.make_assign(t.make_selector(t.make_ident(tmp_name), field.value, field_type_source_id_3),
-			value)
+		lvalue := t.make_selector(t.make_ident(tmp_name), field.value, field_type_source_id_3)
+		if cleanup_base {
+			// A later field can still read an old field, or exit through an or-block.
+			// Finish every replacement before destroying or overwriting any old value.
+			value_name := t.new_temp('assoc_field')
+			prelude << t.make_decl_assign_typed(value_name, value, field_type_source_id_3)
+			if drop_fields[field.value] {
+				replacements << t.make_expr_stmt(t.make_call_typed('drop_owned', [lvalue],
+					flat.source_type_void))
+			}
+			replacements << t.make_assign_without_ownership_drop(lvalue, t.make_ident(value_name))
+		} else {
+			prelude << t.make_assign(lvalue, value)
+		}
 	}
+	prelude << replacements
 
 	t.pending_stmts = outer_pending
 	for stmt in prelude {
@@ -1660,6 +1705,35 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	result := t.make_ident(tmp_name)
 	t.set_node_typ(int(result), assoc_type)
 	return result
+}
+
+// assoc_replacement_retains_field keeps storage that a replacement can reuse, including
+// transfers nested in conditionals and aggregate literals. A proven independent copy ends
+// the search, so reading an old field to compute a fresh value does not retain the old owner.
+fn (t &Transformer) assoc_replacement_retains_field(id flat.NodeId, field_key string) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	if t.borrowed_projection_clone_required(id, t.node_type(id))
+		|| t.autofree_call_returns_fresh_owned(id) {
+		return false
+	}
+	node := t.a.nodes[int(id)]
+	if node.kind in [.string_literal, .string_interp] {
+		return false
+	}
+	key := t.expr_key(id)
+	if key.len > 0 {
+		return key == field_key || key.starts_with(field_key + '.')
+			|| key.starts_with(field_key + '[') || field_key.starts_with(key + '.')
+			|| field_key.starts_with(key + '[')
+	}
+	for i in 0 .. node.children_count {
+		if t.assoc_replacement_retains_field(t.a.child(&node, i), field_key) {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut t Transformer) assoc_mapped_base_init(base flat.NodeId, base_type_id u32, assoc_type_id u32, mut prelude []flat.NodeId) ?flat.NodeId {

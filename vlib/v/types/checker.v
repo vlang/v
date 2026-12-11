@@ -828,6 +828,7 @@ mut:
 	concrete_generic_receiver_specialization bool
 	mut_param_base_types                     map[string]Type
 	mut_param_owners                         map[string]ScopeBindingOwner
+	value_param_owners                       map[string]ScopeBindingOwner
 	mut_local_owners                         map[string]ScopeBindingOwner
 	closure_copy_owners                      map[string]ScopeBindingOwner
 	captured_interface_value_patterns        map[string]bool
@@ -884,6 +885,7 @@ fn (mut ctx FunctionCheckContext) reset_for_sibling_check() {
 	ctx.capturing_fn_literal_local_depth.clear()
 	ctx.mut_param_base_types.clear()
 	ctx.mut_param_owners.clear()
+	ctx.value_param_owners.clear()
 	if ctx.mut_local_owners_shared {
 		ctx.mut_local_owners = map[string]ScopeBindingOwner{}
 	} else {
@@ -953,6 +955,7 @@ fn clone_function_check_context(src FunctionCheckContext) FunctionCheckContext {
 		concrete_generic_receiver_specialization: src.concrete_generic_receiver_specialization
 		mut_param_base_types:                     src.mut_param_base_types.clone()
 		mut_param_owners:                         src.mut_param_owners.clone()
+		value_param_owners:                       src.value_param_owners.clone()
 		mut_local_owners:                         src.mut_local_owners.clone()
 		closure_copy_owners:                      src.closure_copy_owners.clone()
 		captured_interface_value_patterns:        src.captured_interface_value_patterns.clone()
@@ -1653,6 +1656,10 @@ pub mut:
 	// fork_overlay is non-nil only on parallel-transform worker forks; see
 	// TransformForkOverlay and fork_for_parallel_transform.
 	fork_overlay &TransformForkOverlay = unsafe { nil }
+	// Dense expression slots below this boundary are shared with a transform
+	// fork's parent. Rechecked types stay in the fork's private sparse cache,
+	// because its interner can allocate inside a disposable arena.
+	fork_expr_type_base int = -1
 	// Immutable declaration indexes shared by checker workers. They are public, so
 	// the tests of other compiler modules can register declarations directly.
 	declaration_attributes map[int][]string
@@ -2093,6 +2100,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		cur_file:                              tc.cur_file
 		resolution_type_mode:                  tc.resolution_type_mode
 		trust_checked_expr_types:              tc.trust_checked_expr_types
+		fork_expr_type_base:                   tc.fork_expr_type_base
 		errors:                                []TypeError{}
 		notices:                               []TypeError{}
 		resolved_calls:                        tc.resolved_calls
@@ -2311,6 +2319,7 @@ const overlay_range_enabled = os.getenv('V3_NO_OVERLAY_RANGE') == ''
 // expr_type lookup on a freshly-created node id indexes a valid array.
 pub fn (tc &TypeChecker) fork_for_parallel_transform(ast &flat.FlatAst) &TypeChecker {
 	mut forked := tc.fork_program_view(ast, map[int][]SymbolId{})
+	forked.fork_expr_type_base = tc.expr_type_values.len
 	// Most transform workers only read signatures. Share the immutable base and
 	// clone it lazily if a worker actually synthesizes a declaration; eagerly
 	// cloning all maps for every scoped batch dominates self-host memory.
@@ -9954,6 +9963,8 @@ fn (mut tc TypeChecker) insert_fn_param_binding(id flat.NodeId, p flat.Node) {
 			mut_param_base_type(typ)
 		}
 		tc.fn_context.mut_param_owners[p.value] = owner
+	} else {
+		tc.fn_context.value_param_owners[p.value] = owner
 	}
 	if param_source_type_is_shared(p.typ) {
 		tc.mark_shared_binding_owner(p.value, owner)
@@ -12184,6 +12195,11 @@ fn (tc &TypeChecker) in_check_range(idx int) bool {
 @[direct_array_access; inline]
 pub fn (tc &TypeChecker) invalidate_checked_expr_type(idx int) {
 	tc.invalidate_checked_type_id(idx)
+	// Rewritten nodes must also discard annotations owned by this fork.
+	if idx >= 0 && idx < tc.fork_expr_type_base && tc.sparse_expr_type_values.len > 0 {
+		mut wtc := unsafe { tc }
+		wtc.sparse_expr_type_values.delete(idx)
+	}
 	if idx >= 0 && idx < tc.expr_type_set.len && tc.expr_type_set[idx] {
 		mut wtc := unsafe { tc }
 		wtc.expr_type_set[idx] = false
@@ -12220,6 +12236,9 @@ fn (tc &TypeChecker) cached_expr_type(id flat.NodeId) ?Type {
 @[direct_array_access; inline]
 fn (tc &TypeChecker) cached_expr_type_ref(id flat.NodeId) &Type {
 	idx := int(id)
+	if idx < tc.fork_expr_type_base && tc.sparse_expr_type_values.len > 0 {
+		if typ := tc.sparse_expr_type_values[idx] { return new_type_reference(typ) }
+	}
 	if isnil(tc.storage_query_probe) && (!tc.parallel_check_sparse || tc.in_check_range(idx)) {
 		if idx >= 0 && idx < tc.expr_type_set.len && tc.expr_type_set[idx] {
 			return tc.expr_type_values[idx]
@@ -12975,6 +12994,11 @@ fn (mut tc TypeChecker) remember_expr_type(id flat.NodeId, typ Type) {
 	if should_cache_expr_type(kind, cached_typ) {
 		idx := int(id)
 		if !isnil(tc.storage_query_probe) {
+			tc.sparse_expr_type_values[idx] = cached_typ
+			return
+		}
+		if idx < tc.fork_expr_type_base {
+			// The shared prefix must never retain types from this fork's arena.
 			tc.sparse_expr_type_values[idx] = cached_typ
 			return
 		}
@@ -14581,6 +14605,9 @@ fn (mut tc TypeChecker) check_top_level_file_statements(node flat.Node) {
 	saved_return_type := tc.cur_fn_ret_type
 	tc.fn_context = new_function_check_context()
 	tc.cur_scope = tc.file_scope
+	// Top-level statements form the synthetic main, whose locals must not
+	// become bindings of named functions checked later in the file.
+	tc.push_scope()
 	tc.cur_fn_ret_type = builtin_void_type
 	mut reported_malformed_const_lines := map[int]bool{}
 	mut reported_unexpected_name_lines := map[int]bool{}
@@ -14615,6 +14642,7 @@ fn (mut tc TypeChecker) check_top_level_file_statements(node flat.Node) {
 		}
 	}
 	tc.record_unused_top_level_vars(node)
+	tc.pop_scope()
 	tc.fn_context = saved_fn_context
 	tc.cur_scope = saved_scope
 	tc.cur_fn_ret_type = saved_return_type
@@ -14626,7 +14654,7 @@ fn (mut tc TypeChecker) check_top_level_stmt_node(id flat.NodeId) {
 	}
 	node := tc.a.node(id)
 	// A compile-time-selected top-level branch is stored as a block, but its
-	// executable statements belong to the synthetic main's file scope. Flatten
+	// executable statements belong to the synthetic main's local scope. Flatten
 	// it here just as cgen does, while leaving declarations to their normal
 	// top-level declaration/body passes.
 	if node.kind in [.block, .comptime_if] {

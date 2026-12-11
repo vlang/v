@@ -7213,6 +7213,14 @@ fn (p &Parser) resolve_comptime_cached_values_mode(cond string, preserve_flags b
 					out.write_string(value)
 					continue
 				}
+				// `$if c_std == 'c11'` reads the effective C standard, which
+				// combines `-std` with `-c-extensions`. Quoting keeps it a scalar
+				// for the checker and transform passes that re-evaluate a deferred
+				// condition.
+				if name == 'c_std' {
+					out.write_string("'${pref.c_effective_standard(p.prefs.c_std, p.prefs.c_extensions)}'")
+					continue
+				}
 			}
 			out.write_string(name)
 			continue

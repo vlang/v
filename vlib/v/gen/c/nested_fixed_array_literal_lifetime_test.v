@@ -144,7 +144,7 @@ fn test_nested_fixed_array_literal_storage_outlives_its_statement_expression() {
 
 fn test_literal_iteration_uses_fixed_storage() {
 	generated := gcc_fixture_c()!
-	body := generated.all_after('__attribute__((noinline)) i64 sum_pair(')
+	body := generated.all_after('V_NOINLINE i64 sum_pair(')
 		.all_before('\n}')
 	assert body.contains('first') && body.contains('second')
 	assert !body.contains('new_array')

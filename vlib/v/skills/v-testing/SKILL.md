@@ -1,6 +1,6 @@
 ---
 name: v-testing
-description: Writing and running V tests - _test.v layout, test_ function naming, the assert builtin, fixtures and cleanup with os.vtmp_dir and defer, and the VTEST_ONLY and VTEST_ONLY_FN filters for a subset. Use when adding or changing a V test, when a test does not compile or does not run, when choosing what to assert, or when the suite is slow and only part of it is needed. Does not cover the rest of the build loop (see v-workflow), the option and result semantics a test has to assert (see v-lang), reading a project through the MCP server (see v-mcp), scripting in V (see v-scripts), or the wider command surface (see v-tools).
+description: Write, run, filter, and troubleshoot V tests, assertions, and fixtures.
 license: MIT
 ---
 
@@ -18,6 +18,7 @@ builtin.
   run, or does not fail the way it should.
 - `references/COVERAGE.md` - Read when measuring which lines and functions a run
   reached, or generating the tests that are missing.
+- [TESTS.md](../../../../TESTS.md) - See module batching and batch size settings.
 
 ## Quick Reference
 
