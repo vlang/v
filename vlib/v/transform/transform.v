@@ -17127,7 +17127,7 @@ fn (mut t Transformer) transform_assign_stmt(id flat.NodeId, node flat.Node) []f
 	}
 	// An operator declared on the target's type, including an alias of string,
 	// takes precedence over the string concatenation below.
-	if expanded := t.try_lower_struct_compound_assign(node) {
+	if expanded := t.try_lower_struct_compound_assign(id, node) {
 		return expanded
 	}
 	// string `s += x` on a plain ident -> `s = string__plus(s, x)` (only when detectable as string)
@@ -18502,7 +18502,7 @@ fn (t &Transformer) optional_selector_lvalue_source(id flat.NodeId) bool {
 	}
 }
 
-fn (mut t Transformer) try_lower_struct_compound_assign(node flat.Node) ?[]flat.NodeId {
+fn (mut t Transformer) try_lower_struct_compound_assign(id flat.NodeId, node flat.Node) ?[]flat.NodeId {
 	if node.kind !in [.assign, .selector_assign] || node.children_count != 2 {
 		return none
 	}
@@ -18543,6 +18543,22 @@ fn (mut t Transformer) try_lower_struct_compound_assign(node flat.Node) ?[]flat.
 		t.transform_lvalue(lhs_id)
 	}
 	call := t.make_call_typed(method_name, [read_lhs, rhs], lhs_type)
+	if lhs.kind == .ident && !isnil(t.tc) && t.tc.autofree_enabled()
+		&& !t.cur_fn_manualfree && !t.cur_fn_value_semantics && !node.skip_ownership_drops()
+		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_type))
+		&& t.tc.ownership_fn_returns_fresh_owned(method_name) {
+		mut result := []flat.NodeId{}
+		t.drain_pending(mut result)
+		// The operator still needs both operands, including when `a *= a`.
+		// Only independent results can outlive destruction of the old value.
+		value_name := t.new_temp('struct_compound_value')
+		result << t.make_decl_assign_typed(value_name, call, lhs_type)
+		if !t.tc.ownership_assignment_reinitializes_moved_value(id) {
+			t.append_owned_lvalue_drop_before_assign(read_lhs, lhs_type, mut result)
+		}
+		result << t.make_assign_after_owned_drop(write_lhs, t.make_ident(value_name))
+		return result
+	}
 	return [t.make_assign(write_lhs, call)]
 }
 

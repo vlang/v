@@ -102,6 +102,11 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(_ flat.NodeId) bool 
 	return false
 }
 
+// ownership_fn_returns_fresh_owned reports no fresh owned returns without ownership checking.
+pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(_ string) bool {
+	return false
+}
+
 // ownership_index_read_moves_value reports no moving index reads when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_index_read_moves_value(_ flat.NodeId) bool {
 	return false
