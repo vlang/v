@@ -59,7 +59,7 @@ pub mut:
 	// no_std suppresses V's language-standard switch for C and C++ units.
 	no_std bool
 	// c99 is a deprecated compatibility mirror; c_std and c_extensions own selection.
-	c99 bool
+	c99                   bool
 	force_bounds_checking bool
 	check_overflow        bool // require panic-on-overflow semantics for integer arithmetic
 	enable_globals        bool
@@ -297,7 +297,8 @@ pub fn new_preferences() &Preferences {
 // c_standard_values is the complete set of accepted -std values. ISO spellings
 // select strict C; GNU spellings select the same standard with GNU extensions.
 pub fn c_standard_values() []string {
-	return ['c89', 'c90', 'c99', 'c11', 'c17', 'c23', 'gnu89', 'gnu90', 'gnu99', 'gnu11', 'gnu17', 'gnu23']
+	return ['c89', 'c90', 'c99', 'c11', 'c17', 'c23', 'gnu89', 'gnu90', 'gnu99', 'gnu11', 'gnu17',
+		'gnu23']
 }
 
 // cxx_standard_values is the complete set of accepted -cxx-std values.
@@ -381,10 +382,11 @@ pub fn option_may_consume_value(option string) bool {
 		'-cov', '-coverage', '-profile-fns', '-run-only', '-exclude', '-file-list', '-test-runner',
 		'-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines', '-generate-c-project',
 		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
-		'-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std', '-c-extensions', '-cxx-std',
-		'-checker-match-exhaustive-cutoff-limit', '-o', '-output', '-b', '-backend', '-compile-backend',
-		'--compile-backend', '-path', '-bare-builtin-dir', '-custom-prelude', '-raw-vsh-tmp-prefix',
-		'-cmain', '-line-info', '-memory-limit', '--memory-limit']
+		'-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std',
+		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
+		'-b', '-backend', '-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir',
+		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
+		'--memory-limit']
 }
 
 fn two_digits(value int) string {

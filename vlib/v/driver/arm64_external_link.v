@@ -574,13 +574,13 @@ fn arm64_c_side_is_objective_c(compiler string, args []string, text string, targ
 
 // Arm64LinkInputs holds what preparing the link inputs needs from the driver.
 struct Arm64LinkInputs {
-	environment_cflags []string
-	optimization_flags []string
-	target             pref.Target
-	c_std              string
-	cxx_std            string
+	environment_cflags    []string
+	optimization_flags    []string
+	target                pref.Target
+	c_std                 string
+	cxx_std               string
 	error_c_std_downgrade bool
-	no_std             bool
+	no_std                bool
 }
 
 // Arm64PreparedLink is the result of preparing the link inputs on a thread,

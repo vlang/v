@@ -21,15 +21,14 @@ fn test_gcc_dependency_flag_keeps_the_language_suffix_and_overrides_canonicaliza
 			assert got.last() == '-fno-canonical-system-headers'
 		}
 	}
-	for banner in ['', 'some compiler 1.0', 'clang version 18.1.0',
-		'Apple clang version 18.1.0', 'tcc version 0.9.28',
-		'clang version 18.1.0\n' + gcc_dependency_test_banner] {
+	for banner in ['', 'some compiler 1.0', 'clang version 18.1.0', 'Apple clang version 18.1.0',
+		'tcc version 0.9.28', 'clang version 18.1.0\n' + gcc_dependency_test_banner] {
 		assert !c_object_version_is_gcc(banner)
 		assert c_object_dependency_path_args(['-x', 'c'], banner) == ['-x', 'c']
 	}
 	assert c_object_version_is_gcc(gcc_dependency_test_banner)
-	for name in ['cc', 'c++', 'gcc-13', 'x86_64-linux-gnu-gcc-13', 'arm-none-eabi-g++',
-		'gcc.exe', 'g++.exe', 'gcc-13.exe', 'x86_64-w64-mingw32-gcc.exe'] {
+	for name in ['cc', 'c++', 'gcc-13', 'x86_64-linux-gnu-gcc-13', 'arm-none-eabi-g++', 'gcc.exe',
+		'g++.exe', 'gcc-13.exe', 'x86_64-w64-mingw32-gcc.exe'] {
 		assert c_object_version_is_gcc(gcc_dependency_test_banner.replace('gcc (GCC)', name + ' (Vendor)'))
 	}
 	assert !c_object_version_is_gcc(gcc_dependency_test_banner.replace('gcc (GCC)', 'other (Vendor)'))
@@ -94,8 +93,8 @@ fn test_gcc_system_header_link_changes_invalidate_native_object_manifests() ! {
 					objects << object
 					assert stats.dependency_scan_fallbacks == 0
 					binary := os.join_path(root, 'program_' + tag)
-					built := cmdexec.run(compiler, ['-DEXPECTED=${expected}', main, object,
-						'-o', binary])
+					built := cmdexec.run(compiler, ['-DEXPECTED=${expected}', main, object, '-o',
+						binary])
 					assert built.exit_code == 0, built.output
 					ran := cmdexec.run(binary, [])
 					assert ran.exit_code == 0, '${tag}: expected header ${expected}\n${ran.output}'

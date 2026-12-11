@@ -42,8 +42,8 @@ fn test_c_standard_skill_flags_reach_the_compiler() {
 		assert result.exit_code != 0, result.output
 	}
 	output := os.join_path(root, 'main.c')
-	downgrade := cmdexec.run(@VEXE, ['-cc', 'tcc', '-std=c23',
-		'-error-c-std-downgrade', '-o', output, source])
+	downgrade := cmdexec.run(@VEXE, ['-cc', 'tcc', '-std=c23', '-error-c-std-downgrade', '-o',
+		output, source])
 	assert downgrade.exit_code != 0, downgrade.output
 	assert downgrade.output.contains('TinyCC compatibility policy maps requested C23 to C99'), downgrade.output
 }

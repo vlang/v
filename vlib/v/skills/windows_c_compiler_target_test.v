@@ -77,8 +77,8 @@ fn test_windows_c_compiler_target_inference_and_explicit_overrides() {
 		source := os.join_path(root, '${tc.name}.v')
 		output := os.join_path(root, '${tc.name}.c')
 		os.write_file(source, windows_c_target_source(tc.arch))!
-		result := cmdexec.run_in_merged_with_env(@VEXE, ['-os', 'windows', '-cc', compiler,
-			'-gc', 'none', ...tc.args, '-o', output, source], '', {
+		result := cmdexec.run_in_merged_with_env(@VEXE, ['-os', 'windows', '-cc', compiler, '-gc',
+			'none', ...tc.args, '-o', output, source], '', {
 			'VFLAGS':  ''
 			'CFLAGS':  tc.cflags
 			'LDFLAGS': ''
@@ -127,10 +127,10 @@ fn main() {
 ') or { panic(err) }
 			result := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-o', path, source],
 				'', {
-				'VFLAGS':  ''
-				'CFLAGS':  ''
-				'LDFLAGS': ''
-			})
+					'VFLAGS':  ''
+					'CFLAGS':  ''
+					'LDFLAGS': ''
+				})
 			assert result.exit_code == 0, result.output
 		}
 		return path
@@ -170,8 +170,8 @@ fn test_windows_x86_default_build_with_mingw_when_available() {
 	os.write_file(source, windows_c_target_source('x86'))!
 	// Exercise the user's default build twice, including GC and cache selection.
 	for _ in 0 .. 2 {
-		result := cmdexec.run_in_merged_with_env(@VEXE, ['-os', 'windows', '-cc', compiler,
-			'-o', output, source], '', {
+		result := cmdexec.run_in_merged_with_env(@VEXE, ['-os', 'windows', '-cc', compiler, '-o',
+			output, source], '', {
 			'VFLAGS':  ''
 			'CFLAGS':  ''
 			'LDFLAGS': ''

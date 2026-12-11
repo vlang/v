@@ -17,8 +17,8 @@ fn test_tinycc_depfile_requires_the_exact_output_and_complete_dependencies() ! {
 	// The target is literal, so drive letters and spaces must not be split.
 	for object in ['C:/cache with spaces/native.o', '/cache/native.o'] {
 		for newline in ['\n', '\r\n'] {
-			output := object + ': ' + '\\' + newline + '  ' + escaped_source
-				+ ' ' + escaped_header + newline
+			output := object + ': ' + '\\' + newline + '  ' + escaped_source +
+				' ' + escaped_header + newline
 			mut paths := map[string]string{}
 			deps := c_object_tinycc_depfile(output, object, source, mut paths)
 			assert !deps.used_fallback
@@ -27,8 +27,8 @@ fn test_tinycc_depfile_requires_the_exact_output_and_complete_dependencies() ! {
 			assert header in deps.files
 		}
 		mut paths := map[string]string{}
-		for output in ['', 'other.o: ' + escaped_source, object + ':',
-			object + ': ' + escaped_header, object + ': missing.c'] {
+		for output in ['', 'other.o: ' + escaped_source, object + ':', object + ': ' + escaped_header,
+			object + ': missing.c'] {
 			assert c_object_tinycc_depfile(output, object, source, mut paths).used_fallback
 		}
 	}

@@ -217,8 +217,8 @@ fn main() {
 		program := if manual { body.replace('fn main()', '@[manualfree]\nfn main()') } else { body }
 		os.write_file(source, program)!
 		flags := if manual { ['-autofree'] } else { []string{} }
-		compiled := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
-			'-gc', 'none', ...flags, '-o', output, source])
+		compiled := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
+			'none', ...flags, '-o', output, source])
 		assert compiled.exit_code == 0, compiled.output
 		generated := os.read_file(output)!
 		mut main_lines := []string{}

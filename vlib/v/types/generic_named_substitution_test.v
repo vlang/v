@@ -24,7 +24,7 @@ fn test_named_receiver_substitution_preserves_nested_method_parameters() {
 	tc := TypeChecker.new(&a)
 	method_type := generic_placeholder_type(flat.source_type_id('T'))
 	callback := Type(FnType{
-		params: [
+		params:      [
 			FnParam{
 				typ: tc.intern_type_reference(method_type)
 			},

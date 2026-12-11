@@ -135,8 +135,8 @@ fn test_c89_compat_normalizes_continued_comments_before_scanning() {
 	path := os.join_path(os.vtmp_dir(), 'v3_c89_comment_' + os.getpid().str() + '.c')
 	defer { os.rm(path) or {} }
 	for newline in ['\n', '\r\n'] {
-		source := '// comment ' + '\\' + newline
-			+ 'for (int i = 0; i < 1; i++)' + newline + 'real();'
+		source := '// comment ' + '\\' + newline +
+			'for (int i = 0; i < 1; i++)' + newline + 'real();'
 		for standard in ['c89', 'gnu89'] {
 			os.write_file(path, source)!
 			c89_compat_file(path, standard)!

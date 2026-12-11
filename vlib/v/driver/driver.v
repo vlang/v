@@ -634,7 +634,7 @@ mut:
 	compiler_versions             map[string]string
 	compiler_answers              map[string]os.Result
 	tinycc_compilers              map[string]bool
-	error_c_std_downgrade          bool
+	error_c_std_downgrade         bool
 	c_standard_diagnostics        map[string]bool
 	file_signatures               map[string]string
 	missing_candidates            map[string]bool
@@ -836,14 +836,14 @@ fn prebuild_c_link_objects(flags []string, start int, language string, plan &COb
 fn prebuild_c_link_object_worker(jobs []CLinkObjectJob, first int, step int, plan &CObjectFlagPlan, c_std string, cxx_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, c_compiler string, use_platform_non_c_compiler bool, uncached_dir string, known &CObjectCacheStats) CPrebuildWorkerResult {
 	mut result := CPrebuildWorkerResult{
 		stats: CObjectCacheStats{
-			compiler_versions: known.compiler_versions.clone()
-			vroot:             known.vroot
-			compiler_answers:  known.compiler_answers.clone()
-			tinycc_compilers:  known.tinycc_compilers.clone()
-			error_c_std_downgrade: known.error_c_std_downgrade
+			compiler_versions:      known.compiler_versions.clone()
+			vroot:                  known.vroot
+			compiler_answers:       known.compiler_answers.clone()
+			tinycc_compilers:       known.tinycc_compilers.clone()
+			error_c_std_downgrade:  known.error_c_std_downgrade
 			c_standard_diagnostics: known.c_standard_diagnostics.clone()
-			file_signatures:   known.file_signatures.clone()
-			real_paths:        known.real_paths.clone()
+			file_signatures:        known.file_signatures.clone()
+			real_paths:             known.real_paths.clone()
 		}
 	}
 	for j := first; j < jobs.len; j += step {
@@ -17422,7 +17422,7 @@ pub fn run(args []string) {
 					exit(1)
 				}
 				mut native_object_stats := CObjectCacheStats{
-					vroot: prefs.vroot
+					vroot:                 prefs.vroot
 					error_c_std_downgrade: prefs.error_c_std_downgrade
 				}
 				assert_no_std_downgrade(prefs, linker, no_std)
@@ -17499,14 +17499,14 @@ pub fn run(args []string) {
 		mut arm64_c_side_info := Arm64CSide{}
 		mut arm64_c_probes := Arm64CProbes{}
 		arm64_link_inputs := Arm64LinkInputs{
-			environment_cflags: environment_c_flags
-			optimization_flags: v3_prod_c_object_optimization_flags(is_prod, no_prod_options, false,
+			environment_cflags:    environment_c_flags
+			optimization_flags:    v3_prod_c_object_optimization_flags(is_prod, no_prod_options, false,
 				parallel_cc, false, c_opt_level)
-			target:             prefs.target
-			c_std:              c_native_standard_selection(prefs)
-			cxx_std:            prefs.cxx_std
+			target:                prefs.target
+			c_std:                 c_native_standard_selection(prefs)
+			cxx_std:               prefs.cxx_std
 			error_c_std_downgrade: prefs.error_c_std_downgrade
-			no_std:             no_std
+			no_std:                no_std
 		}
 		mut arm64_link_preparation := []thread Arm64PreparedLink{}
 		// Like cgo, read the C constants that the builder does not know from the

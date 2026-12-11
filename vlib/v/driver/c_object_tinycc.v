@@ -20,8 +20,7 @@ fn compile_tinycc_object_with_depfile(cache_dir string, obj_path string, source_
 		os.rm(depfile) or {}
 	}
 	started := time.utc()
-	result := cmdexec.run(compiler, [...args, '-MD', '-MF', depfile, '-o', object,
-		'-c', source_file])
+	result := cmdexec.run(compiler, [...args, '-MD', '-MF', depfile, '-o', object, '-c', source_file])
 	if result.exit_code != 0 {
 		return error('failed to build C object ${obj_path} from ${source_file}:\n${result.output}')
 	}

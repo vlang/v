@@ -13,8 +13,8 @@ fn test_msvc_cl_args_translate_an_executable_build() {
 }
 
 fn test_msvc_cl_object_args_translate_a_third_party_object_build() {
-	args := msvc_cl_object_args(['-w', '-DNDEBUG', '-x', 'c', '-o', 'C:/tmp/cJSON.obj',
-		'-c', 'C:/v/thirdparty/cJSON/cJSON.c'], 'windows')
+	args := msvc_cl_object_args(['-w', '-DNDEBUG', '-x', 'c', '-o', 'C:/tmp/cJSON.obj', '-c',
+		'C:/v/thirdparty/cJSON/cJSON.c'], 'windows')
 	assert args == ['/nologo', '/volatile:ms', '/bigobj', '/MD', '/w', '/DNDEBUG', '/c',
 		'/FoC:/tmp/cJSON.obj', 'C:/v/thirdparty/cJSON/cJSON.c']
 	debug := msvc_cl_object_args(['-g', '-o', 'C:/tmp/a.obj', '-c', 'C:/v/a.c'], 'windows')

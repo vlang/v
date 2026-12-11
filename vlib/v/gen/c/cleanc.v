@@ -5037,7 +5037,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 // comments and preprocessor lines cannot affect loop or statement boundaries.
 fn c89_hoist_for_declarations(code string) string {
 	mut l := MsvcLowerer{
-		src: code
+		src:  code
 		toks: msvc_tokenize(code, 0, code.len)
 	}
 	l.match_idx = []int{len: l.toks.len, init: -1}

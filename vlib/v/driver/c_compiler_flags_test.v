@@ -2900,8 +2900,8 @@ fn test_native_standard_policy_preserves_defaults_and_no_std() {
 
 fn test_codegen_standard_flags_keep_the_compile_command_override_order() {
 	user := ['-DHEADER_SETTING=1', '-std=gnu11']
-	assert c_codegen_initial_flags(user, '-std=c11', true) == ['-std=c11',
-		'-DHEADER_SETTING=1', '-std=gnu11']
+	assert c_codegen_initial_flags(user, '-std=c11', true) == ['-std=c11', '-DHEADER_SETTING=1',
+		'-std=gnu11']
 	assert c_codegen_initial_flags(user, '-std=gnu11', false) == user
 	assert c_codegen_initial_flags(user, '', true) == user
 }
