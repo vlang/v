@@ -25758,6 +25758,9 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 		} else {
 			-1
 		}
+		if is_method && autofree_arg_types.len > 0 && autofree_arg_types[0] != 0 {
+			last_branch = 0
+		}
 		if is_method && node.children_count > 1 && t.operand_writes_storage(recv_id) {
 			// Materialize a receiver that mutates storage before reading its arguments.
 			// The ordinary C call path otherwise leaves that order to the C compiler.
@@ -25802,7 +25805,11 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 			mut changed := false
 			mut new_fn_id := original_fn_id
 			if is_method {
-				new_recv := if t.is_value_match_or_if_operand(recv_id) {
+				new_recv := if autofree_arg_types.len > 0 && autofree_arg_types[0] != 0 {
+					changed = true
+					shallow := t.autofree_call_array_literal_borrows_elements(recv_id, t.tc.resolve_type(recv_id))
+					t.materialize_autofree_call_arg(t.transform_expr(recv_id), autofree_arg_types[0], shallow, mut autofree_arg_drops)
+				} else if t.is_value_match_or_if_operand(recv_id) {
 					r := t.materialize_value_branch_operand(recv_id)
 					if r != recv_id {
 						changed = true
@@ -25882,7 +25889,8 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 				arg_id := t.a.child(&node, i)
 				arg := t.a.nodes[int(arg_id)]
 				na := if i < autofree_arg_types.len && autofree_arg_types[i] != 0 {
-					t.materialize_autofree_call_arg(t.transform_expr(arg_id), autofree_arg_types[i], mut autofree_arg_drops)
+					shallow := t.autofree_call_array_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
+					t.materialize_autofree_call_arg(t.transform_expr(arg_id), autofree_arg_types[i], shallow, mut autofree_arg_drops)
 				} else if arg.kind == .field_init {
 					// Trailing params-struct fields are still individual call children here.
 					// Leave their internal ordering to transform_struct_fields after

@@ -48,6 +48,142 @@ fn test_ownership_prescan_reports_exhaustion_without_a_source_position() {
 	}
 }
 
+fn test_autofree_prescan_parameter_copy_preserves_wrapped_field_aliases() {
+	$if ownership ? {
+		for target in ['string', '?string', 'TextAlias'] {
+			mut a := flat.FlatAst.new()
+			param := a.add_node(flat.Node{
+				kind:  .param
+				value: 'text'
+				typ:   flat.source_type_string
+			})
+			value := a.add_val(.ident, 'text')
+			field_children := a.begin_children()
+			a.add_child(value)
+			field := a.add_node(flat.Node{
+				kind:           .field_init
+				value:          'text'
+				children_start: field_children
+				children_count: 1
+			})
+			init_children := a.begin_children()
+			a.add_child(field)
+			init := a.add_node(flat.Node{
+				kind:           .struct_init
+				value:          'Box'
+				children_start: init_children
+				children_count: 1
+			})
+			return_children := a.begin_children()
+			a.add_child(init)
+			returned := a.add_node(flat.Node{
+				kind:           .return_stmt
+				children_start: return_children
+				children_count: 1
+			})
+			fn_children := a.begin_children()
+			a.add_child(param)
+			a.add_child(returned)
+			fn_id := a.add_node(flat.Node{
+				kind:           .fn_decl
+				value:          'box'
+				typ:            flat.source_type_id('Box')
+				children_start: fn_children
+				children_count: 2
+			})
+			mut tc := TypeChecker.new(&a)
+			tc.autofree_mode = true
+			tc.top_level_idx = [i32(fn_id)]
+			tc.type_aliases.set(flat.source_type_id('TextAlias'), 'string')
+			tc.structs[flat.source_type_id('Box')] = [StructField{
+				name: 'text'
+				typ:  *tc.parse_type(flat.source_type_id(target))
+			}]
+			tc.fn_ret_types['box'] = *tc.parse_type(flat.source_type_id('Box'))
+			tc.ownership_prescan_fn_return_node('box', *a.node(fn_id), false)
+			aliases := tc.ownership_state().ownership_fn_return_param_descs['box'] or {
+				[]OwnershipReturnParamDescendant{}
+			}
+			copies := tc.ownership_state().ownership_fn_return_descs['box'] or {
+				[]OwnershipReturnDescendant{}
+			}
+			// Only the plain string field invokes the parameter-store clone. A
+			// wrapper or alias destination must retain its relation to the caller.
+			if target == 'string' {
+				assert aliases.len == 0
+				assert copies.len == 1
+				assert copies[0].slot_idx == 0
+				assert copies[0].suffix == '.text'
+				assert copies[0].type_name == flat.source_type_string
+			} else {
+				assert copies.len == 0
+				assert aliases.len == 1
+				assert aliases[0].param_idx == 0
+				assert aliases[0].slot_idx == 0
+				assert aliases[0].source_suffix == ''
+				assert aliases[0].target_suffix == '.text'
+			}
+		}
+	}
+}
+
+fn test_autofree_prescan_direct_receiver_copy_requires_exact_return_type() {
+	$if ownership ? {
+		for target in ['Cell', '?Cell', 'CellAlias'] {
+			mut a := flat.FlatAst.new()
+			param := a.add_node(flat.Node{
+				kind:  .param
+				value: 'cell'
+				typ:   flat.source_type_id('Cell')
+			})
+			value := a.add_val(.ident, 'cell')
+			return_children := a.begin_children()
+			a.add_child(value)
+			returned := a.add_node(flat.Node{
+				kind:           .return_stmt
+				children_start: return_children
+				children_count: 1
+			})
+			fn_children := a.begin_children()
+			a.add_child(param)
+			a.add_child(returned)
+			fn_id := a.add_node(flat.Node{
+				kind:           .fn_decl
+				value:          'Cell.keep'
+				typ:            flat.source_type_id(target)
+				children_start: fn_children
+				children_count: 2
+			})
+			mut tc := TypeChecker.new(&a)
+			tc.autofree_mode = true
+			tc.top_level_idx = [i32(fn_id)]
+			tc.type_aliases.set(flat.source_type_id('CellAlias'), 'Cell')
+			tc.structs[flat.source_type_id('Cell')] = [StructField{
+				name: 'text'
+				typ:  *tc.parse_type(flat.source_type_string)
+			}]
+			tc.fn_ret_types['Cell.keep'] = *tc.parse_type(flat.source_type_id(target))
+			tc.ownership_prescan_fn_return_node('Cell.keep', *a.node(fn_id), false)
+			return_sources := tc.ownership_state().ownership_fn_returns_param['Cell.keep'] or {
+				[]int{}
+			}
+			return_params := tc.ownership_state().ownership_fn_return_params['Cell.keep'] or {
+				[]OwnershipReturnParamSlot{}
+			}
+			if target == 'Cell' {
+				assert return_sources.len == 0
+				assert return_params.len == 0
+				assert 'Cell.keep' in tc.ownership_state().ownership_fns
+			} else {
+				assert return_sources == [0]
+				assert return_params.len == 1
+				assert return_params[0].param_idx == 0
+				assert return_params[0].slot_idx == 0
+			}
+		}
+	}
+}
+
 fn test_ownership_prescan_detached_mut_array_sum_return_summaries() {
 	$if ownership ? {
 		for index, target in ['Choice', 'Layer', 'Generic[int]', 'Choice', 'Choice', 'RefChoice',
