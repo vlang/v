@@ -2244,12 +2244,48 @@ fn (t &Transformer) array_append_clones_borrowed_value(source_id flat.NodeId, el
 			return false
 		}
 	}
+	// Autofree parameters, including value receivers, borrow the caller's storage.
+	// A field or element appended from one needs an owner independent of that storage.
+	if t.tc.autofree_enabled() && t.compiler_default_clone_type_needs_work(elem_type_id)
+		&& t.array_append_reads_parameter_projection(source_id) {
+		return true
+	}
 	// Ownership transfers a moved RHS directly; cloning it would leave the
 	// source and destination owning the same storage during reinitialization.
 	if t.tc.ownership_expr_moves_storage(source_id, source_id) {
 		return false
 	}
 	return t.compiler_default_clone_type_needs_work(elem_type_id)
+}
+
+// array_append_reads_parameter_projection identifies a field or element read from
+// a visible parameter, preserving the move behavior of locals that shadow its name.
+fn (t &Transformer) array_append_reads_parameter_projection(source_id flat.NodeId) bool {
+	mut id := t.unwrap_parens(source_id)
+	mut has_projection := false
+	for int(id) >= 0 && int(id) < t.a.nodes.len {
+		node := t.a.node(id)
+		match node.kind {
+			.selector, .index {
+				if node.children_count == 0 {
+					return false
+				}
+				has_projection = true
+				id = t.unwrap_parens(t.a.child(node, 0))
+			}
+			.ident {
+				if !has_projection {
+					return false
+				}
+				binding := t.local_binding_flags_before(node.value, id) or { return false }
+				return binding.is_param
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 fn (mut t Transformer) clone_borrowed_array_append_many_value(source_id flat.NodeId, value flat.NodeId, array_type_id u32, elem_type_id u32) (flat.NodeId, bool) {
