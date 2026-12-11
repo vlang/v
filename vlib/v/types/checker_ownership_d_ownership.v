@@ -11431,6 +11431,7 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 				return
 			}
 		}
+		tc.ownership_mark_returned_value_param_projection(expr_id)
 		is_string_view := tc.ownership_expr_is_string_view(expr_id)
 		tc.ownership_clone_escaping_string_view(expr_id)
 		// Return lowering also consumes the checker decision for borrowed projections.
@@ -14401,6 +14402,79 @@ fn (tc &TypeChecker) ownership_const_alias_target(key string) string {
 		}
 	}
 	return ''
+}
+
+// ownership_mark_returned_value_param_projection records a clone for a returned field or
+// element of a by-value parameter. Under autofree such a parameter is a shallow copy that
+// borrows the caller's storage, while the caller owns and drops the returned value.
+fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.NodeId) {
+	if !tc.autofree_mode {
+		return
+	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return
+	}
+	mut st := tc.ownership_state()
+	if int(id) in st.borrowed_projection_actions
+		|| int(clean_id) in st.borrowed_projection_actions {
+		return
+	}
+	if !tc.ownership_expr_projects_value_param(clean_id) {
+		return
+	}
+	typ := tc.resolve_type(clean_id)
+	if !tc.ownership_type_requires_destruction(typ) {
+		return
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(clean_id, typ) {
+		return
+	}
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+}
+
+// ownership_expr_projects_value_param reports whether `id` reads a field or element held
+// directly by a visible by-value parameter, rather than by an owned descendant or a local
+// that shadows the parameter's name.
+fn (tc &TypeChecker) ownership_expr_projects_value_param(id flat.NodeId) bool {
+	mut cur := id
+	mut has_projection := false
+	for tc.valid_node_id(cur) {
+		node := tc.a.nodes[int(cur)]
+		if node.kind == .paren && node.children_count > 0 {
+			cur = tc.a.child(&node, 0)
+			continue
+		}
+		if node.kind == .ident {
+			if !has_projection || node.value in tc.ownership.owned_vars {
+				return false
+			}
+			param_owner := tc.fn_context.value_param_owners[node.value] or { return false }
+			owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(node.value)) or {
+				return false
+			}
+			return voidptr(owner.scope) == voidptr(param_owner.scope)
+				&& owner.index == param_owner.index && owner.generation == param_owner.generation
+		}
+		is_field := node.kind == .selector && node.value.len > 0
+		is_index := node.kind == .index && node.value != 'range'
+		if (!is_field && !is_index) || node.children_count == 0 {
+			return false
+		}
+		name := tc.ownership_expr_ident_name(cur)
+		if name.len > 0 && name in tc.ownership.owned_vars {
+			return false
+		}
+		base := tc.a.child(&node, 0)
+		base_type := tc.resolve_type(base)
+		if unwrap_pointer(base_type) != base_type {
+			return false
+		}
+		has_projection = true
+		cur = base
+	}
+	return false
 }
 
 // ownership_projection_reads_through_pointer reports whether the field read at `id` projects
