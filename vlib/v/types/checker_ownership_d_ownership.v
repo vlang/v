@@ -296,6 +296,7 @@ mut:
 	skip_drop_before_assign        map[int]bool
 	autofree_guard_sources         map[string]string
 	autofree_closure_captures      map[string]bool
+	autofree_unsafe_aliases        map[string]bool
 	scope_frames                   []OwnershipScopeFrame
 	suppressed_checks              int
 	path_active                    bool
@@ -2315,6 +2316,7 @@ fn (mut tc TypeChecker) ownership_note_decl(name string) {
 	// A new local with the name of an earlier -autofree guard binding is not that binding.
 	st.autofree_guard_sources.delete('${st.cur_fn}\x01${name}')
 	st.autofree_closure_captures.delete('${st.cur_fn}\x01${name}')
+	st.autofree_unsafe_aliases.delete('${st.cur_fn}\x01${name}')
 	if st.scope_frames.len == 0 {
 		return
 	}
@@ -8241,8 +8243,48 @@ fn (mut tc TypeChecker) ownership_after_decl_assign(lhs_id flat.NodeId, rhs_id f
 		return
 	}
 	tc.ownership_assign_to_name(lhs_name, rhs_id, lhs_type, assign_id)
+	tc.ownership_note_autofree_unsafe_alias(lhs_id, lhs_name, rhs_id)
 	tc.ownership_prepare_string_compound_binding(lhs_id, rhs_id, lhs_type, assign_id)
 	tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
+}
+
+// ownership_note_autofree_unsafe_alias records a local that -autofree leaves non-owning
+// because it was set from `unsafe { storage }`, such as `mut keys := unsafe { o.keys }`.
+// The local shares the source's heap storage without a clone, so the source keeps it.
+// Assigning another value to the local must not free the shared storage either.
+fn (mut tc TypeChecker) ownership_note_autofree_unsafe_alias(lhs_id flat.NodeId, lhs_name string, rhs_id flat.NodeId) {
+	if !tc.autofree_mode || lhs_name.len == 0 || lhs_name.contains_any('.[')
+		|| tc.a.node(lhs_id).kind != .ident {
+		return
+	}
+	mut st := tc.ownership_state()
+	key := '${st.cur_fn}\x01${lhs_name}'
+	if lhs_name !in st.owned_vars && tc.ownership_expr_is_unsafe_storage_read(rhs_id) {
+		st.autofree_unsafe_aliases[key] = true
+	} else {
+		st.autofree_unsafe_aliases.delete(key)
+	}
+}
+
+// ownership_expr_is_unsafe_storage_read reports whether `id` is an `unsafe` block whose
+// value reads existing storage (a variable, field, element or dereference) instead of
+// producing a new value.
+fn (tc &TypeChecker) ownership_expr_is_unsafe_storage_read(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.nodes[int(clean_id)]
+	if node.kind != .block || node.value != 'unsafe' {
+		return false
+	}
+	tail_id := tc.ownership_unwrap_expr(tc.branch_tail_expr_id(clean_id))
+	if !tc.valid_node_id(tail_id) {
+		return false
+	}
+	tail := tc.a.nodes[int(tail_id)]
+	return tail.kind in [.ident, .selector, .index]
+		|| (tail.kind == .prefix && tail.op == .mul)
 }
 
 // A conditional `+=` needs a binding that is safe to drop on either path. Acquire
@@ -8456,6 +8498,13 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 				tc.ownership_state().skip_drop_before_assign[int(assign_id)] = true
 			}
 		}
+		// A local set from `unsafe { o.field }` shares storage the source still owns.
+		if tc.autofree_mode && tc.ownership_type_requires_destruction(lhs_type) {
+			mut st := tc.ownership_state()
+			if st.autofree_unsafe_aliases['${st.cur_fn}\x01${lhs_name}'] {
+				st.skip_drop_before_assign[int(assign_id)] = true
+			}
+		}
 		if moved := tc.ownership_moved_conflict(lhs_name) {
 			// Dynamic indexes collapse to `[*]`, so equal ownership names do not prove that
 			// the assignment targets the slot that was moved and cleared. Dropping a cleared
@@ -8481,6 +8530,7 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 	}
 	tc.ownership_check_reassign(lhs_name, assign_id)
 	tc.ownership_assign_to_name(lhs_name, rhs_id, assignment_type, assign_id)
+	tc.ownership_note_autofree_unsafe_alias(lhs_id, lhs_name, rhs_id)
 	tc.ownership_prepare_string_compound_binding(lhs_id, rhs_id, assignment_type, assign_id)
 	tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
 }
@@ -8570,6 +8620,7 @@ fn (mut tc TypeChecker) ownership_after_assign_pairs(lhs_ids []flat.NodeId, rhs_
 		tc.ownership_check_reassign(lhs_name, assign_id)
 		tc.ownership_commit_multi_assign_temp(temp_names[i], lhs_name, assign_id)
 		tc.ownership_track_fn_value_binding(lhs_name, rhs_ids[i])
+		tc.ownership_note_autofree_unsafe_alias(lhs_id, lhs_name, rhs_ids[i])
 		mut alias_st := tc.ownership_state()
 		if has_pointer_alias_target[i] {
 			alias_st.pointer_index_aliases[lhs_name] = pointer_alias_targets[i]
