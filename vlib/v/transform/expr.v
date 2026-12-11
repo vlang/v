@@ -3622,19 +3622,103 @@ const struct_eq_inline_field_limit = 16
 // nested comparisons inline repeated whole object graphs at every comparison:
 // one `==` on two references to a large struct produced megabytes of C.
 // Helpers are requested only by comparisons that are transformed, so a struct
-// that is never compared gets none. A comparison nested in an interface
-// comparison stays inline, because that expansion's cycle fallback only sees the
-// types visited by the current expansion. C and anonymous structs stay inline as
-// well: an anonymous struct nested in a C struct is an unnamed C struct, which a
-// helper over the V type cannot take.
+// that is never compared gets none. Interface comparisons stay inline only when
+// their cycle fallback needs the current expansion's visited interfaces. C and
+// anonymous structs stay inline as well: an anonymous struct nested in a C struct
+// is an unnamed C struct, which a helper over the V type cannot take.
 fn (mut t Transformer) make_struct_value_eq_expr(lhs flat.NodeId, rhs flat.NodeId, struct_type_id u32, seen []EqualityTypeVisit) ?flat.NodeId {
 	struct_type := t.lock_colliding_main_generic_type_text(struct_type_id, t.cur_module)
-	if seen.any(it.kind == .interface_type) || struct_eq_type_is_c_or_anonymous(struct_type)
-		|| t.struct_eq_is_flat(struct_type_id) {
+	if struct_eq_type_is_c_or_anonymous(struct_type) || t.struct_eq_is_flat(struct_type_id)
+		|| t.struct_eq_reaches_seen_interface(struct_type_id, seen) {
 		return t.make_struct_field_eq_expr_with_seen(lhs, rhs, struct_type_id, seen)
 	}
 	t.lookup_struct_info(struct_type) or { return none }
 	return t.make_recursive_struct_eq_expr(lhs, rhs, struct_type_id)
+}
+
+// struct_eq_reaches_seen_interface checks whether outlining a struct comparison
+// would lose an interface cycle cutoff. Walk types once instead of expanding
+// every implementer's fields along every path through an acyclic interface graph.
+fn (t &Transformer) struct_eq_reaches_seen_interface(struct_type_id u32, seen []EqualityTypeVisit) bool {
+	if !seen.any(it.kind == .interface_type) {
+		return false
+	}
+	mut pending := [struct_type_id]
+	mut visited := map[u32]bool{}
+	for pending.len > 0 {
+		typ := pending.pop()
+		if t.membership_type_is_pointer(typ) {
+			continue
+		}
+		clean := t.membership_container_type(typ)
+		if clean == 0 || clean in visited {
+			continue
+		}
+		visited[clean] = true
+		map_type := t.clean_map_type(clean)
+		if flat.source_type_shape(map_type).has(.map_type) {
+			_, value_type := t.map_type_parts(map_type)
+			pending << value_type
+			continue
+		}
+		if flat.source_type_shape(clean).has(.array_type) {
+			pending << flat.source_type_syntax(clean).raw_base()
+			continue
+		}
+		if t.is_fixed_array_type(clean) {
+			pending << fixed_array_elem_type(t.resolved_fixed_array_canonical_type(clean))
+			continue
+		}
+		if t.is_optional_type_name(clean) {
+			mut base := t.normalize_type_alias(t.optional_base_type(clean))
+			if flat.source_type_shape(base).has(.pointer) {
+				pointee := flat.source_type_syntax(base).raw_base()
+				// Optional struct pointers compare their payloads by value.
+				if t.struct_lookup_name(pointee) != 0 {
+					base = pointee
+				}
+			}
+			pending << base
+			continue
+		}
+		// Sum equality already crosses a helper boundary and resets `seen`.
+		if t.is_sum_type_name(clean) {
+			continue
+		}
+		iface := t.resolve_interface_type_name(clean)
+		if iface != 0 {
+			if EqualityTypeVisit{ typ: iface, kind: .interface_type } in seen {
+				return true
+			}
+			impl_names := if t.is_builtin_ierror_interface_name(iface) {
+				t.tc.ierror_impl_names()
+			} else {
+				t.interface_impl_index_for_transform(iface).names.ids
+			}
+			for impl in impl_names {
+				// Only boxed types participate in the emitted interface dispatch.
+				if t.interface_boxed_type_marked(iface, impl) {
+					pending << impl
+				}
+			}
+			continue
+		}
+		struct_name := t.struct_lookup_name(clean)
+		if struct_name == 0 {
+			continue
+		}
+		if _ := t.struct_operator_fn_name_any(struct_name, '==') {
+			continue
+		}
+		struct_type := t.lock_colliding_main_generic_type_text(struct_name, t.cur_module)
+		info := t.lookup_struct_info(struct_type) or { continue }
+		for field in info.fields {
+			pending << t.lookup_struct_field_type(struct_type, field.name) or {
+				if field.typ != 0 { field.typ } else { field.raw_typ }
+			}
+		}
+	}
+	return false
 }
 
 fn struct_eq_type_is_c_or_anonymous(struct_type u32) bool {
