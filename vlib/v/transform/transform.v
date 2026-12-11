@@ -17277,17 +17277,20 @@ fn (mut t Transformer) transform_assign_stmt(id flat.NodeId, node flat.Node) []f
 				}
 			}
 		}
-		// V1 autofree leaves aggregate field/index replacement shallow. In particular,
-		// parser token rotations rely on moving `prev = current; current = peek`
-		// without destroying `current` between those two assignments. Pointer sums
-		// carry an explicit runtime owner flag and must release their old allocation.
+		// V1 autofree leaves field replacement shallow. Parser token rotations rely
+		// on moving `prev = current; current = peek` without destroying `current`.
+		// Custom destructors also retain the old indexed-replacement behavior: a moved
+		// slot is zeroed, but a user destructor need not accept that empty value.
+		// Pointer sums carry an explicit runtime owner flag and release their allocation.
 		autofree_aggregate_lvalue := t.tc.autofree_enabled()
-			&& node.kind in [.selector_assign, .index_assign] && !pointer_sum_replacement
+			&& (node.kind == .selector_assign
+				|| (node.kind == .index_assign && t.tc.ownership_type_requires_drop(lhs_type)))
+			&& !pointer_sum_replacement
 		if !t.cur_fn_manualfree && !autofree_aggregate_lvalue
 			&& !(lhs_node.kind == .ident && lhs_node.value_text() == '_')
 			&& t.tc.ownership_type_requires_destruction(lhs_type)
 			&& !t.tc.ownership_assignment_reinitializes_moved_value(id)
-			&& !t.tc.ownership_expr_moves_storage(rhs_id, lhs_id) {
+			&& !t.assignment_reuses_owned_storage(node) {
 			mut result := []flat.NodeId{}
 			t.drain_pending(mut result)
 			tmp_name := t.new_temp('drop_assign')
@@ -17413,6 +17416,50 @@ fn (mut t Transformer) transform_assign_stmt(id flat.NodeId, node flat.Node) []f
 		}
 	}
 	return result
+}
+
+// assignment_reuses_owned_storage keeps retained fields alive while a replacement is
+// installed. Indexed moves clear their source, and borrowed indexed reads are cloned.
+fn (t &Transformer) assignment_reuses_owned_storage(node flat.Node) bool {
+	lhs_id := t.a.child(&node, 0)
+	rhs_id := t.a.child(&node, 1)
+	if t.tc.autofree_enabled() && node.kind == .index_assign {
+		return t.autofree_index_value_reuses_storage(rhs_id, lhs_id)
+	}
+	return t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
+}
+
+fn (t &Transformer) autofree_index_value_reuses_storage(id flat.NodeId, target_id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	node := t.a.nodes[int(id)]
+	if node.kind == .index && t.tc.ownership_index_read_moves_value(id) {
+		return false
+	}
+	if node.kind == .assoc && node.children_count > 0 {
+		// A struct update may keep shallow fields from its base. Only a recorded
+		// indexed move guarantees that the base storage was cleared before this drop.
+		base_id := t.unwrap_parens(t.a.child(&node, 0))
+		if !t.tc.ownership_index_read_moves_value(base_id) {
+			return true
+		}
+	}
+	if t.tc.ownership_expr_is_borrowed_projection(id)
+		|| t.tc.ownership_expr_clones_borrowed_storage(id) {
+		return false
+	}
+	if node.kind in [.struct_init, .assoc, .array_literal, .array_init, .field_init, .paren,
+		.cast_expr, .expr_stmt, .if_expr, .match_stmt, .match_branch, .or_expr, .block] {
+		for i in 0 .. node.children_count {
+			if t.autofree_index_value_reuses_storage(t.a.child(&node, i), target_id) {
+				return true
+			}
+		}
+		return false
+	}
+	return t.tc.ownership_type_requires_destruction(t.tc.resolve_type(id))
+		&& t.tc.ownership_expr_moves_storage(id, target_id)
 }
 
 // try_lower_discarded_spawn_assign lowers `_ := v` / `_ = v` when `v` can start a

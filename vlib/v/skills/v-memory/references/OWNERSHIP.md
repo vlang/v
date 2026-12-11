@@ -154,6 +154,40 @@ fn main() {
 }
 ```
 
+## Autofree array replacement
+
+With `-autofree`, replacing an owned array element with a fresh value releases its
+compiler-managed fields after evaluating the replacement. This applies to elements without
+custom destruction. The array releases its remaining elements and backing storage when its
+owner leaves scope.
+
+```v
+struct Column {
+	name string
+}
+
+fn main() {
+	mut columns := [Column{
+		name: 'old'.clone()
+	}]
+	columns[0] = Column{
+		name: 'new'.clone()
+	}
+	assert columns[0].name == 'new'
+}
+```
+
+For these elements, an indexed move clears its source slot, and a copied borrow receives
+independent storage before the old destination is released. Retaining an aggregate field from
+an array element clones that field while preserving the element's other fields. A retained
+custom resource needs a compatible `clone()` method or the explicit `IClone` structural opt-in.
+A struct update that retains fields from its base must preserve those fields during replacement.
+
+Indexed replacements involving custom destructors, including nested custom resources, retain
+their existing conservative behavior. This change does not fix their replacement leaks or make
+arbitrary indexed custom-resource moves safe. Functions marked `@[manualfree]` remain responsible
+for their own cleanup.
+
 ## Enabling the check in your own build
 
 ```bash

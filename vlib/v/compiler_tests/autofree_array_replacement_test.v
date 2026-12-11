@@ -1,0 +1,386 @@
+// vtest ownership
+import os
+
+const autofree_array_replacement_source = r"@[has_globals]
+module main
+
+__global dropped int
+
+struct Col {
+ name string
+ nn bool
+}
+struct Bundle {
+ value Col
+ sibling string
+}
+struct Tracked {
+ id int
+}
+struct CustomBundle {
+ value Tracked
+}
+struct Cloneable {
+ text string
+}
+struct CloneableBundle {
+ value Cloneable
+}
+fn (value Cloneable) clone() Cloneable {
+ return Cloneable{text: value.text.clone()}
+}
+fn (value &Cloneable) free() {
+ unsafe { value.text.free() }
+}
+struct Counter {
+mut:
+ calls int
+}
+fn (value &Tracked) free() {
+ assert value.id == 1 || value.id == 2
+ unsafe { dropped++ }
+}
+fn replacements(n int) {
+ mut cols := []Col{cap: n}
+ for i in 0 .. n {
+  cols << Col{name: 'c'.repeat(i + 1)}
+ }
+ eprintln('BEGIN replacements')
+ for i in 0 .. cols.len {
+  cols[i] = Col{name: 'x'.repeat(2), nn: true}
+ }
+ eprintln('END replacements')
+ for i in 0 .. cols.len {
+  assert cols[i].name == 'xx'
+  assert cols[i].nn
+ }
+}
+fn nested() {
+ mut rows := [['old'.clone()], ['previous'.clone()]]
+ eprintln('BEGIN nested')
+ for i in 0 .. rows.len {
+  rows[i] = ['new'.clone()]
+ }
+ eprintln('END nested')
+ assert rows[0][0] == 'new'
+ assert rows[1][0] == 'new'
+}
+fn fixed() {
+ mut cols := [Col{name: 'old'.clone()}]!
+ eprintln('BEGIN fixed')
+ cols[0] = Col{name: 'new'.clone(), nn: true}
+ eprintln('END fixed')
+ assert cols[0].name == 'new'
+ assert cols[0].nn
+}
+fn next_index(mut calls Counter) int {
+ calls.calls++
+ return 0
+}
+fn replacement(mut calls Counter) Col {
+ calls.calls++
+ return Col{name: 'new'.clone(), nn: true}
+}
+fn evaluated_once() {
+ mut cols := [Col{name: 'old'.clone()}]
+ mut indexes := Counter{}
+ mut values := Counter{}
+ eprintln('BEGIN evaluated_once')
+ cols[next_index(mut indexes)] = replacement(mut values)
+ eprintln('END evaluated_once')
+ assert indexes.calls == 1
+ assert values.calls == 1
+ assert cols[0].name == 'new'
+}
+fn assoc_update() {
+ mut cols := [Col{name: 'aa'.clone()}, Col{name: 'bbb'.clone()}]
+ for i in 0 .. cols.len {
+  cols[i] = Col{...cols[i], nn: true}
+ }
+ assert cols[0].name == 'aa'
+ assert cols[1].name == 'bbb'
+ assert cols[0].nn && cols[1].nn
+}
+fn retained_field(index int) {
+ mut cols := [Col{name: 'retained'.clone()}]
+ cols[index] = Col{name: cols[index].name, nn: true}
+ assert cols[index].name == 'retained'
+ assert cols[index].nn
+}
+fn conditional_field(index int, keep bool) {
+ mut cols := [Col{name: 'retained'.clone()}]
+ cols[index] = if keep {
+  Col{name: cols[index].name, nn: true}
+ } else {
+  Col{name: 'replacement'.clone(), nn: true}
+ }
+ assert cols[index].name == if keep { 'retained' } else { 'replacement' }
+ assert cols[index].nn
+}
+fn matched_field(index int, keep bool) {
+ mut cols := [Col{name: 'retained'.clone()}]
+ cols[index] = match keep {
+  true { Col{name: cols[index].name, nn: true} }
+  false { Col{name: 'replacement'.clone(), nn: true} }
+ }
+ assert cols[index].name == if keep { 'retained' } else { 'replacement' }
+ assert cols[index].nn
+}
+fn same_slot(index int) {
+ mut cols := [Col{name: 'same'.clone()}]
+ cols[index] = cols[index]
+ assert cols[index].name == 'same'
+}
+fn moved_slot(source int, target int) {
+ mut cols := [Col{name: 'kept'.clone()}, Col{name: 'old'.clone()}]
+ cols[target] = cols[source]
+ assert cols[target].name == 'kept'
+ cols[source] = Col{name: 'replacement'.clone()}
+ assert cols[source].name == 'replacement'
+ assert cols[target].name == 'kept'
+}
+fn static_moved_slot() {
+ mut cols := [Col{name: 'kept'.clone()}, Col{name: 'old'.clone()}]
+ cols[1] = cols[0]
+ assert cols[1].name == 'kept'
+ cols[0] = Col{name: 'replacement'.clone()}
+ assert cols[0].name == 'replacement'
+ assert cols[1].name == 'kept'
+}
+fn saved_static(target int) {
+ mut cols := [Bundle{value: Col{name: 'kept'.clone()}, sibling: 'kept sibling'.clone()},
+  Bundle{value: Col{name: 'old'.clone()}, sibling: 'old sibling'.clone()}]
+ saved := cols[0]
+ cols[target] = Bundle{value: Col{name: 'replacement'.clone()}, sibling: 'replacement sibling'.clone()}
+ assert saved.value.name == 'kept'
+ assert saved.sibling == 'kept sibling'
+ assert cols[target].value.name == 'replacement'
+ assert cols[target].sibling == 'replacement sibling'
+}
+fn saved_dynamic(source int, target int) {
+ mut cols := [Bundle{value: Col{name: 'kept'.clone()}, sibling: 'kept sibling'.clone()},
+  Bundle{value: Col{name: 'old'.clone()}, sibling: 'old sibling'.clone()}]
+ saved := cols[source]
+ cols[target] = Bundle{value: Col{name: 'replacement'.clone()}, sibling: 'replacement sibling'.clone()}
+ assert saved.value.name == 'kept'
+ assert saved.sibling == 'kept sibling'
+ assert cols[target].value.name == 'replacement'
+ assert cols[target].sibling == 'replacement sibling'
+}
+fn saved_field() {
+ mut cols := [Bundle{value: Col{name: 'kept'.clone()}, sibling: 'sibling'.clone()}]
+ saved := cols[0].value
+ assert cols[0].sibling == 'sibling'
+ cols[0] = Bundle{value: Col{name: 'replacement'.clone()}, sibling: 'new sibling'.clone()}
+ assert saved.name == 'kept'
+ assert cols[0].sibling == 'new sibling'
+}
+fn saved_fixed_field() {
+ mut cols := [Bundle{value: Col{name: 'kept'.clone()}, sibling: 'sibling'.clone()}]!
+ saved := cols[0].value
+ assert cols[0].sibling == 'sibling'
+ cols[0] = Bundle{value: Col{name: 'replacement'.clone()}, sibling: 'new sibling'.clone()}
+ assert saved.name == 'kept'
+ assert cols[0].sibling == 'new sibling'
+}
+fn copy_slot(mut cols []Col, source int, target int) {
+ cols[target] = cols[source]
+}
+fn borrowed_slots() {
+ mut cols := [Col{name: 'kept'.clone()}, Col{name: 'old'.clone()}]
+ copy_slot(mut cols, 0, 1)
+ assert cols[0].name == 'kept'
+ assert cols[1].name == 'kept'
+ assert cols[0].name.str != cols[1].name.str
+}
+fn borrowed_self() {
+ mut cols := [Col{name: 'kept'.clone()}]
+ copy_slot(mut cols, 0, 0)
+ assert cols[0].name == 'kept'
+}
+fn custom_destructor() {
+ mut values := [Tracked{1}]
+ values[0] = Tracked{2}
+ // Custom Drop replacement retains its existing conservative behavior.
+ assert unsafe { dropped } == 0
+}
+fn custom_same_slot(index int) {
+ mut values := [Tracked{1}]
+ values[index] = values[index]
+ assert values[index].id == 1
+}
+fn custom_nested_same_slot(index int) {
+ mut values := [CustomBundle{value: Tracked{1}}]
+ values[index] = values[index]
+ assert values[index].value.id == 1
+}
+fn cloned_custom_field() {
+ values := [CloneableBundle{value: Cloneable{text: 'resource'.clone()}}]
+ saved := values[0].value
+ assert saved.text == 'resource'
+ assert values[0].value.text == 'resource'
+ assert saved.text.str != values[0].value.text.str
+}
+@[manualfree]
+fn manual() {
+ mut cols := [Col{name: 'old'.clone()}]
+ old := cols[0]
+ eprintln('BEGIN manual')
+ cols[0] = Col{name: 'new'.clone()}
+ eprintln('END manual')
+ assert cols[0].name == 'new'
+ unsafe {
+  old.name.free()
+  cols.free()
+ }
+}
+fn main() {
+ replacements(3)
+ nested()
+ fixed()
+ evaluated_once()
+ manual()
+ eprintln('BEGIN assoc')
+ assoc_update()
+ eprintln('END assoc')
+ eprintln('BEGIN retained')
+ retained_field(0)
+ eprintln('END retained')
+ eprintln('BEGIN conditional')
+ conditional_field(0, true)
+ eprintln('END conditional')
+ eprintln('BEGIN conditional_fresh')
+ conditional_field(0, false)
+ eprintln('END conditional_fresh')
+ eprintln('BEGIN matched')
+ matched_field(0, true)
+ eprintln('END matched')
+ eprintln('BEGIN matched_fresh')
+ matched_field(0, false)
+ eprintln('END matched_fresh')
+ eprintln('BEGIN self')
+ same_slot(0)
+ eprintln('END self')
+ eprintln('BEGIN moved')
+ moved_slot(0, 1)
+ eprintln('END moved')
+ eprintln('BEGIN static_moved')
+ static_moved_slot()
+ eprintln('END static_moved')
+ eprintln('BEGIN saved_static_same')
+ saved_static(0)
+ eprintln('END saved_static_same')
+ eprintln('BEGIN saved_static_distinct')
+ saved_static(1)
+ eprintln('END saved_static_distinct')
+ eprintln('BEGIN saved_dynamic_same')
+ saved_dynamic(0, 0)
+ eprintln('END saved_dynamic_same')
+ eprintln('BEGIN saved_dynamic_distinct')
+ saved_dynamic(0, 1)
+ eprintln('END saved_dynamic_distinct')
+ eprintln('BEGIN saved_field')
+ saved_field()
+ eprintln('END saved_field')
+ eprintln('BEGIN saved_fixed_field')
+ saved_fixed_field()
+ eprintln('END saved_fixed_field')
+ eprintln('BEGIN borrowed')
+ borrowed_slots()
+ eprintln('END borrowed')
+ eprintln('BEGIN borrowed_self')
+ borrowed_self()
+ eprintln('END borrowed_self')
+ custom_destructor()
+ assert unsafe { dropped } == 1
+ custom_same_slot(0)
+ assert unsafe { dropped } == 2
+ custom_nested_same_slot(0)
+ assert unsafe { dropped } == 3
+ cloned_custom_field()
+}
+"
+
+const autofree_noncloneable_array_field_source = r"module main
+
+struct Resource {
+ id int
+}
+fn (value &Resource) free() {
+ assert value.id == 1
+}
+struct Container {
+ value Resource
+}
+fn main() {
+ values := [Container{value: Resource{1}}]
+ saved := values[0].value
+ assert saved.id == 1
+}
+"
+
+fn test_autofree_releases_replaced_array_elements() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_array_replacement_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_array_replacement_source)!
+	mut sanitizer_args := []string{}
+	if os.getenv('V_TEST_AUTOFREE_ARRAY_SANITIZE') == '1' {
+		sanitizer_args = ['-cc', 'clang', '-cflags', '-fsanitize=address -g -fno-omit-frame-pointer',
+			'-ldflags', '-fsanitize=address']
+	}
+	for mode in [['-no-parallel'], []string{}] {
+		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
+			'-d', 'trace_free', ...sanitizer_args, ...mode, 'run', source])
+		assert out.exit_code == 0, '${mode}: ${out.output}'
+		assert !out.output.contains('double string.free()'), out.output
+		for region, expected in {
+			'replacements':           3
+			'nested':                 4
+			'fixed':                  1
+			'evaluated_once':         1
+			'manual':                 0
+			'assoc':                  3
+			'retained':               3
+			'conditional':            3
+			'conditional_fresh':      3
+			'matched':                3
+			'matched_fresh':          3
+			'self':                   2
+			'moved':                  4
+			'static_moved':           4
+			'saved_static_same':      7
+			'saved_static_distinct':  7
+			'saved_dynamic_same':     7
+			'saved_dynamic_distinct': 7
+			'saved_field':            6
+			'saved_fixed_field':      5
+			'borrowed':               4
+			'borrowed_self':          3
+		} {
+			assert out.output.contains('BEGIN ${region}\n'), out.output
+			assert out.output.contains('END ${region}\n'), out.output
+			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
+			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'
+		}
+	}
+}
+
+fn test_autofree_rejects_noncloneable_array_field_copy() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_array_field_rejection_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	nested := autofree_noncloneable_array_field_source.replace('struct Container {\n value Resource\n}',
+		'struct Wrapper {\n value Resource\n}\nstruct Container {\n value Wrapper\n}').replace('Container{value: Resource{1}}',
+		'Container{value: Wrapper{value: Resource{1}}}').replace('saved.id', 'saved.value.id')
+	for fixture in [autofree_noncloneable_array_field_source, nested] {
+		os.write_file(source, fixture)!
+		out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-autofree', '-gc', 'none',
+			'-o', os.join_path(root, 'main'), source])
+		assert out.exit_code != 0, out.output
+		assert out.output.contains('cannot copy borrowed'), out.output
+		assert out.output.contains('has no compatible `clone()` method'), out.output
+	}
+}
