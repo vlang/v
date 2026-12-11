@@ -24044,15 +24044,23 @@ fn (t &Transformer) comptime_struct_type_known(raw_id u32) bool {
 		short_id := flat.source_type_syntax(candidate_id).unqualified()
 		if prepared {
 			if t.generic_checker_struct_names[candidate_id] || t.generic_checker_struct_short_names[short_id] {
-				return !t.is_interface_type(clean_id)
+				return !t.comptime_interface_type_known(clean_id)
 			}
 			continue
 		}
 		if cache.struct_names[candidate_id] || cache.struct_short_names[short_id] {
-			return !t.is_interface_type(clean_id)
+			return !t.comptime_interface_type_known(clean_id)
 		}
 	}
 	return false
+}
+
+// comptime_interface_type_known also resolves the explicit `main.` qualifier that
+// reflected main field types carry, including builtin names such as `main.IError`.
+fn (t &Transformer) comptime_interface_type_known(clean_id u32) bool {
+	if t.is_interface_type(clean_id) { return true }
+	return flat.source_type_query(clean_id).has(.main_prefix)
+		&& t.is_interface_type(flat.source_type_syntax(clean_id).main_base())
 }
 
 fn (t &Transformer) comptime_condition_actual_type(raw string) u32 {
