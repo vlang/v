@@ -57,11 +57,14 @@ jobs:
           VTEST_CFLAGS: '-fsanitize=address -fno-omit-frame-pointer -g'
           ASAN_OPTIONS: 'detect_leaks=1'
         run: ./v -cc ${{ matrix.compiler }} -silent vlib/v/compiler_tests/autofree_struct_compound_assign_test.v
-      - name: Verify cloning promoted sum variants
+      - name: Verify sum clone regression formatting
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          ./v -cc ${{ matrix.compiler }} -silent vlib/v/compiler_tests/autofree_sum_variant_clone_test.v
           ./v fmt -w vlib/v/transform/fn.v vlib/v/compiler_tests/autofree_sum_variant_clone_test.v
           git diff --exit-code -- vlib/v/transform/fn.v vlib/v/compiler_tests/autofree_sum_variant_clone_test.v
+      - name: Verify cloning promoted sum variants
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ./v -cc ${{ matrix.compiler }} -silent vlib/v/compiler_tests/autofree_sum_variant_clone_test.v
       - name: Verify borrowed parameter array appends
         run: ./v -cc ${{ matrix.compiler }} -silent vlib/v/compiler_tests/autofree_array_append_receiver_test.v
       - name: Verify mutable array caller ownership

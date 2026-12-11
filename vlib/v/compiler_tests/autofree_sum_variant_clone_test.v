@@ -56,11 +56,12 @@ fn (g Gen) compile() !Out {
 	}
 }
 
-fn (e Val) compile() !Out {
+// Explicit borrows keep this fixture on the clone path even without heap storage.
+fn (e &Val) compile() !Out {
 	op := if e.large { '' } else { 'VALUE ${e.literal()}' }
 	return Out{
 		op:   op
-		data: e
+		data: *e
 	}
 }
 
@@ -70,9 +71,9 @@ fn (s Spec) compile() !Out {
 	}
 }
 
-fn (d Derived) compile() !Out {
+fn (d &Derived) compile() !Out {
 	return Out{
-		data: d
+		data: *d
 	}
 }
 
