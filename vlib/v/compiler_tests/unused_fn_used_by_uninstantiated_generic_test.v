@@ -4,7 +4,8 @@
 // the instances a program asks for, so neither an explicit generic call such
 // as `helper_gen[T](v)` nor a fn passed as a value used to count as a use, and
 // the helpers were reported as unused (issue #33873). An explicit generic call
-// in an uncalled exported fn was not counted either.
+// in an uncalled exported fn was not counted either. A name that the generic
+// declares itself, a field, or a name in another module is no such use.
 //
 // This is not a checker/tests/modules fixture: those run as `-prod run` with the
 // module cache on, which does not show notices from imported modules.
@@ -66,6 +67,44 @@ pub fn plain_entry(v int) int {
 pub fn version() int {
 	return 1
 }
+
+// Names a generic declares itself, and fields, are not the private fns they spell.
+fn neg_local() {}
+
+fn neg_param() {}
+
+fn neg_loop() {}
+
+fn neg_field() {}
+
+// Only `main` names a `neg_cross`, which a private fn of `mylib` cannot be.
+fn neg_cross() {}
+
+pub struct S {
+pub:
+	neg_field int
+}
+
+pub fn local_gen[T](x T) T {
+	neg_local := 1
+	_ = neg_local
+	return x
+}
+
+pub fn param_gen[T](neg_param T) T {
+	return neg_param
+}
+
+pub fn loop_gen[T](x T) T {
+	for neg_loop in [1, 2] {
+		_ = neg_loop
+	}
+	return x
+}
+
+pub fn field_gen[T](s S, x T) int {
+	return s.neg_field
+}
 '
 
 const main_source = 'module main
@@ -74,8 +113,28 @@ import mylib
 
 fn truly_unused_main() {}
 
+const neg_cross = 3
+
+pub fn main_gen[T](x T) int {
+	return neg_cross
+}
+
+struct P {
+	m_name string
+}
+
+fn m_name() string {
+	return "x"
+}
+
+// An instantiated generic that reads a field named as a private fn.
+fn show[T](p P, x T) string {
+	return p.m_name
+}
+
 fn main() {
 	println(mylib.version())
+	println(show(P{"a"}, 1))
 }
 '
 
@@ -95,8 +154,11 @@ fn test_helpers_of_uninstantiated_generics_are_not_reported_as_unused() {
 	assert build.exit_code == 0, build.output
 	for res in [check, build] {
 		notices := res.output.split_into_lines().filter(it.contains('notice: unused function'))
-		assert notices.len == 2, res.output
-		assert res.output.contains('unused function: `truly_unused_lib`'), res.output
-		assert res.output.contains('unused function: `truly_unused_main`'), res.output
+		expected := ['truly_unused_lib', 'truly_unused_main', 'neg_local', 'neg_param', 'neg_loop',
+			'neg_field', 'neg_cross', 'm_name']
+		assert notices.len == expected.len, res.output
+		for name in expected {
+			assert res.output.contains('unused function: `${name}`'), res.output
+		}
 	}
 }
