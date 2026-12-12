@@ -26,7 +26,7 @@ fn fn_contract_value_type_syntax(name string) bool {
 
 // A separate scan rejects source forms which the expression parser can evaluate
 // or erase. It runs only for a function that actually has contract clauses.
-fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId) bool {
+fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId, end_token token.Token) bool {
 	start := p.tok_pos
 	source := p.s.src[start..]
 	mut files := token.FileSet.new()
@@ -52,7 +52,7 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId) bool 
 			return false
 		}
 		expect_cast_paren = false
-		if tok in [.lcbr, .eof] {
+		if tok == end_token || tok == .eof {
 			return true
 		}
 		if tok == .name && look.lit.starts_with('@') {
@@ -86,11 +86,11 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId) bool 
 	return true
 }
 
-fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, ret_type string) []flat.NodeId {
+fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, ret_type string, end_token token.Token) []flat.NodeId {
 	mut result := []flat.NodeId{}
-	if !p.fn_contract_source_is_supported(param_ids) {
+	if !p.fn_contract_source_is_supported(param_ids, end_token) {
 		// Do not evaluate an unsupported compile-time expression while recovering.
-		for p.tok !in [.lcbr, .eof] {
+		for p.tok != end_token && p.tok != .eof {
 			p.next()
 		}
 		return result
@@ -108,7 +108,7 @@ fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, ret_type string) [
 	p.declare_local_binding('result')
 	mut mode := ''
 	mut seen_ensures := false
-	for p.tok !in [.lcbr, .eof] {
+	for p.tok != end_token && p.tok != .eof {
 		mut start := p.tok_pos
 		if p.is_fn_contract_keyword() {
 			mode = p.lit
@@ -120,7 +120,7 @@ fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, ret_type string) [
 			for p.tok == .semicolon {
 				p.next()
 			}
-			if p.tok in [.comma, .lcbr, .eof] || p.is_fn_contract_keyword() {
+			if (p.tok in [.comma, .eof] || p.tok == end_token) || p.is_fn_contract_keyword() {
 				p.record_diagnostic('`${mode}` requires a boolean expression', start)
 				continue
 			}
@@ -142,9 +142,9 @@ fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, ret_type string) [
 			children_count: 1
 			pos:            p.span_to(start)
 		})
-		if p.tok !in [.semicolon, .comma, .lcbr, .eof] && !p.is_fn_contract_keyword() {
+		if p.tok !in [.semicolon, .comma, .eof] && p.tok != end_token && !p.is_fn_contract_keyword() {
 			p.record_diagnostic('expected a newline or comma between function contract clauses', p.tok_pos)
-			for p.tok !in [.semicolon, .comma, .lcbr, .eof] && !p.is_fn_contract_keyword() {
+			for p.tok !in [.semicolon, .comma, .eof] && p.tok != end_token && !p.is_fn_contract_keyword() {
 				p.next()
 			}
 		}
@@ -303,4 +303,171 @@ fn (mut p Parser) lower_fn_contracts(contracts []flat.NodeId) []flat.NodeId {
 	}
 	statements << requirements
 	return statements
+}
+
+// Named contracts are file-local templates. Their clauses are cloned into
+// each function before runtime lowering or static verification.
+struct NamedFnContract {
+	params   []flat.NodeId
+	ret_type string
+	clauses  []flat.NodeId
+}
+
+fn (mut p Parser) is_named_fn_contract_reference() bool {
+	return p.tok == .name && p.lit == 'satisfies' && p.peek() == .name
+}
+
+fn (mut p Parser) parse_named_fn_contract_decl() flat.NodeId {
+	start := p.tok_pos
+	p.next() // contextual 'contract'
+	name := p.expect_name()
+	if name.starts_with('@') || name == '' {
+		p.record_diagnostic('expected a named contract identifier', start)
+	}
+	if p.tok != .lpar {
+		p.record_diagnostic('expected a parameter list in named contract', p.tok_pos)
+		return flat.empty_node
+	}
+	p.next()
+	saved_default := p.seen_default_param_value
+	p.seen_default_param_value = false
+	defer {
+		p.seen_default_param_value = saved_default
+	}
+	mut params := []flat.NodeId{}
+	for p.tok !in [.rpar, .eof, .lcbr, .rcbr] {
+		offset := p.tok_pos
+		params << p.parse_param_group(false)
+		if p.tok_pos == offset && p.tok !in [.rpar, .eof] {
+			p.next()
+		}
+	}
+	param_list_end := p.tok_pos
+	if p.tok != .rpar {
+		p.record_diagnostic('expected closing parenthesis in named contract', p.tok_pos)
+		return flat.empty_node
+	}
+	p.next()
+	if p.tok == .semicolon && p.peek() == .lcbr {
+		p.next()
+	}
+	if p.tok != .lcbr {
+		p.record_diagnostic('expected a named contract body', p.tok_pos)
+		return flat.empty_node
+	}
+	p.next()
+	for p.tok == .semicolon {
+		p.next()
+	}
+	mut inputs := []flat.NodeId{}
+	mut ret_type := 'void'
+	mut names := map[string]bool{}
+	for i, id in params {
+		param := p.a.node(id)
+		if param.value in names {
+			p.record_diagnostic('duplicate named contract parameter', param.pos.offset)
+		}
+		names[param.value] = true
+		if param.value == 'result' {
+			if i != params.len - 1 || param.is_mut || param.op != .none
+				|| param.children_count != 0 || !fn_contract_value_type_syntax(param.typ_text()) {
+				p.record_diagnostic('named contract result must be the final immutable value parameter', param.pos.offset)
+			}
+			ret_type = param.typ_text()
+		} else {
+			inputs << id
+		}
+	}
+	p.validate_fn_contract_signature(inputs, ret_type, false, false, false, false, start)
+	clauses := p.parse_fn_contracts(inputs, ret_type, .rcbr)
+	if clauses.len == 0 {
+		p.record_diagnostic('named contracts require at least one clause', start)
+	}
+	if p.tok != .rcbr {
+		p.record_diagnostic('expected closing brace in named contract', p.tok_pos)
+		return flat.empty_node
+	}
+	p.next()
+	if name in p.named_fn_contracts {
+		p.record_diagnostic('duplicate named contract `${name}`', start)
+	} else {
+		p.named_fn_contracts[name] = NamedFnContract{
+			params:   inputs
+			ret_type: ret_type
+			clauses:  clauses
+		}
+	}
+	// The declaration is not executable and is not a function to verify.
+	// Only the formatter needs it in the file's declaration list.
+	if !p.prefs.is_fmt || p.prefs.preserve_fn_contracts {
+		return flat.empty_node
+	}
+	mut children := params.clone()
+	children << clauses
+	id := p.add_node(flat.Node{
+		kind:           .named_contract_decl
+		value:          name
+		children_start: p.add_children(children)
+		children_count: flat.child_count(children.len)
+		pos:            p.span_to(start)
+	})
+	p.record_formatter_param_list_end(id, param_list_end)
+	return id
+}
+
+fn (mut p Parser) clone_named_fn_contract(id flat.NodeId, bindings map[string]string) flat.NodeId {
+	mut node := p.a.nodes[int(id)]
+	if node.kind == .ident && node.value in bindings {
+		node.value = bindings[node.value]
+	}
+	mut children := []flat.NodeId{cap: int(node.children_count)}
+	for child in p.a.children_of(&node) {
+		children << p.clone_named_fn_contract(child, bindings)
+	}
+	node.children_start = p.add_children(children)
+	return p.add_node(node)
+}
+
+fn (mut p Parser) parse_named_fn_contract_reference(param_ids []flat.NodeId, ret_type string) []flat.NodeId {
+	start := p.tok_pos
+	p.next() // contextual 'satisfies'
+	name := p.expect_name()
+	span := p.span_to(start)
+	for p.tok == .semicolon {
+		p.next()
+	}
+	if p.tok != .lcbr {
+		p.record_diagnostic('expected function body after named contract; use one named contract per function', p.tok_pos)
+	}
+	if name !in p.named_fn_contracts {
+		p.record_diagnostic('unknown named contract `${name}`; declare it earlier in this file', start)
+		return []flat.NodeId{}
+	}
+	template := p.named_fn_contracts[name]
+	if template.ret_type != ret_type || template.params.len != param_ids.len {
+		p.record_diagnostic('named contract `${name}` does not match function signature', start)
+		return []flat.NodeId{}
+	}
+	mut bindings := map[string]string{}
+	for i, id in param_ids {
+		formal := p.a.node(template.params[i])
+		actual := p.a.node(id)
+		if formal.typ_text() != actual.typ_text() {
+			p.record_diagnostic('named contract `${name}` parameter type does not match function signature', start)
+			return []flat.NodeId{}
+		}
+		bindings[formal.value] = actual.value
+	}
+	if p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
+		return [p.add_node(flat.Node{
+			kind:  .fn_contract
+			value: 'satisfies ${name}'
+			pos:   span
+		})]
+	}
+	mut result := []flat.NodeId{cap: template.clauses.len}
+	for id in template.clauses {
+		result << p.clone_named_fn_contract(id, bindings)
+	}
+	return result
 }

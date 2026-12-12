@@ -16,11 +16,11 @@ fn fastc_token_can_be_decl_name(tok token.Token) bool {
 // runtime checks. A newline after the signature must not turn one into a stub.
 fn fastc_signature_has_contract(scan scanner.Scanner, current token.Token) bool {
 	if current == .name {
-		if scan.lit !in ['requires', 'ensures'] {
-			return false
-		}
 		mut lookahead := scan
-		return lookahead.scan() != .dot
+		if scan.lit == 'satisfies' {
+			return lookahead.scan() == .name
+		}
+		return scan.lit in ['requires', 'ensures'] && lookahead.scan() != .dot
 	}
 	if current != .semicolon {
 		return false
@@ -30,7 +30,7 @@ fn fastc_signature_has_contract(scan scanner.Scanner, current token.Token) bool 
 	for tok == .semicolon {
 		tok = lookahead.scan()
 	}
-	return tok == .name && lookahead.lit in ['requires', 'ensures'] && lookahead.scan() != .dot
+	return fastc_signature_has_contract(lookahead, tok)
 }
 
 fn fastc_skip_attribute(mut scan scanner.Scanner) !token.Token {
@@ -372,6 +372,12 @@ fn collect_function_signatures_at(source string, source_offset int, path string,
 			next_c_symbol = ''
 			previous_tok = .unknown
 			continue
+		}
+		if tok == .name && scan.lit == 'contract' && brace_depth == 0 {
+			mut lookahead := scan
+			if lookahead.scan() == .name {
+				return error('function contracts require the C backend; fastc cannot compile named contracts in ${path}')
+			}
 		}
 		if tok == .key_type && brace_depth == 0 {
 			mut alias_scan := scan

@@ -169,6 +169,8 @@ pub enum NodeKind as u8 {
 	// A source function contract clause. Verification and formatting preserve
 	// this node; ordinary compilation lowers it to checked runtime assertions.
 	fn_contract
+	// Formatter-only source declaration; named contracts are expanded at use sites.
+	named_contract_decl
 }
 
 // fn_contract_runtime_marker identifies compiler-generated contract checks.
