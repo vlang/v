@@ -110,6 +110,69 @@ fn (mut g FlatGen) gen_fixed_array_index(index_id flat.NodeId, len string) {
 	g.write(', ${len})')
 }
 
+fn (mut g FlatGen) string_index_helper(index_id flat.NodeId) string {
+	index_type := cgen_unalias_type(g.usable_expr_type(index_id))
+	return match index_type.source_type_id() {
+		flat.source_type_i64, flat.source_type_isize { 'string__at_i64' }
+		flat.source_type_u8, flat.source_type_u16, flat.source_type_u32, flat.source_type_u64,
+		cgen_uint_source_type {
+			'string__at_u64'
+		}
+		else { 'string__at' }
+	}
+}
+
+// gen_string_index_address retains bounds checks before taking the address of a byte.
+fn (mut g FlatGen) gen_string_index_address(id flat.NodeId) bool {
+	node := g.a.node(id)
+	if node.kind == .paren && node.children_count > 0 {
+		return g.gen_string_index_address(g.a.child(node, 0))
+	}
+	if node.kind != .index || node.value == 'range' || node.children_count != 2 {
+		return false
+	}
+	base_id := g.a.child(node, 0)
+	if unalias_type(g.usable_expr_type(base_id)) !is types.String {
+		return false
+	}
+	index_id := g.a.child(node, 1)
+	index_semantic_type := unalias_type(g.usable_expr_type(index_id))
+	wide_index := int128_signedness(index_semantic_type)
+	checked := !g.direct_array_access && g.unsafe_depth == 0
+		&& !(node.is_in_range_index() && !g.force_bounds_checking)
+	if !checked && wide_index == none {
+		g.write('&')
+		g.gen_expr(id)
+		return true
+	}
+	index_type := g.value_c_type(index_semantic_type)
+	base_tmp := g.tmp_name()
+	index_tmp := g.tmp_name()
+	// Evaluate both operands once, preserving the index width for the checked helper.
+	g.write('({ string ${base_tmp} = ')
+	g.gen_expr(base_id)
+	g.write('; ${index_type} ${index_tmp} = ')
+	g.gen_expr(index_id)
+	g.write('; ')
+	if signed := wide_index {
+		if checked && 'no_bounds_checking' !in g.compile_defines {
+			g.write('if (')
+			if signed {
+				g.write('__v_i128_lt(${index_tmp}, __v_i128_from_i64(0)) || ')
+			}
+			g.write('${int128_helper(signed, 'ge')}(${index_tmp}, ${int128_helper(signed, 'from_i64')}(${base_tmp}.len))) v_panic(_S("string index out of range")); ')
+		}
+		// The portable representation is a struct, so even unchecked indexing needs
+		// an explicit conversion. Checked indexes are known to fit the string length.
+		conversion := int128_helper(signed, if signed { 'to_i64' } else { 'to_u64' })
+		g.write('&${base_tmp}.str[${conversion}(${index_tmp})]; })')
+	} else {
+		helper := g.string_index_helper(index_id)
+		g.write('(void)${helper}(${base_tmp}, ${index_tmp}); &${base_tmp}.str[${index_tmp}]; })')
+	}
+	return true
+}
+
 fn (g &FlatGen) fixed_array_type_from_alias_text(type_name_id u32) ?types.ArrayFixed {
 	mut cur := if flat.source_type_shape(type_name_id).has(.padded) {
 		flat.source_type_syntax(type_name_id).trimmed()
