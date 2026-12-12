@@ -1,5 +1,7 @@
 module io
 
+import os
+
 // Eof error means that we reach the end of the stream.
 pub struct Eof {
 	Error
@@ -40,8 +42,8 @@ pub:
 	reader                Reader
 }
 
-// read_all reads all bytes from a reader until either a 0 length read
-// or if read_to_end_of_stream is true then the end of the stream (`none`).
+// read_all reads until Eof and returns any other read error.
+// A zero-length read also ends the stream unless read_to_end_of_stream is true.
 pub fn read_all(config ReadAllConfig) ![]u8 {
 	mut r := config.reader
 	read_till_eof := config.read_to_end_of_stream
@@ -49,7 +51,12 @@ pub fn read_all(config ReadAllConfig) ![]u8 {
 	mut b := []u8{len: read_all_len}
 	mut read := 0
 	for {
-		new_read := r.read(mut b[read..]) or { break }
+		new_read := r.read(mut b[read..]) or {
+			if err is Eof || err is os.Eof {
+				break
+			}
+			return err
+		}
 		if new_read < 0 {
 			return error('io.read_all: reader returned a negative read count (${new_read})')
 		}
