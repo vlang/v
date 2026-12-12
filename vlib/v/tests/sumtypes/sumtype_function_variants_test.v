@@ -1,3 +1,23 @@
+type FunString17799 = FnAlias17799 | string
+
+type FnAlias17799 = fn () string
+
+fn foo_bar_17799(foo FnAlias17799) string {
+	return foo()
+}
+
+fn test_sumtype_alias_fntype_smartcast() {
+	fs := FunString17799(FnAlias17799(fn () string {
+		return 'bar'
+	}))
+	assert foo_bar_17799(fs as FnAlias17799) == 'bar'
+	if fs is FnAlias17799 {
+		assert foo_bar_17799(fs) == 'bar'
+		return
+	}
+	assert false
+}
+
 type RecursiveFunctionSum = fn([]RecursiveFunctionSum) RecursiveFunctionSum | int
 
 fn recursive_function_sum_count(values []RecursiveFunctionSum) RecursiveFunctionSum {
@@ -19,4 +39,18 @@ fn test_recursive_function_variant_stores_projects_and_calls() {
 	} else {
 		assert false
 	}
+}
+
+type Expr = Fun | int
+
+struct Fun {
+	f fn (int) int
+}
+
+fn test_sumtype_with_struct_fn_field_call() {
+	f := Expr(0)
+	if f is Fun {
+		println((f as Fun).f(0))
+	}
+	assert true
 }

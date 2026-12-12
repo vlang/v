@@ -2274,14 +2274,12 @@ vlib/v/tests/sumtype_init_by_name_test.v
 vlib/v/tests/sumtypes/aggregate_is_nodetype_test.v
 vlib/v/tests/sumtypes/aggregate_with_struct_embed_test.v
 vlib/v/tests/sumtypes/alias_sumtype_match_test.v
-vlib/v/tests/sumtypes/alias_sumtype_smartcast_test.v
 vlib/v/tests/sumtypes/generic_sumtype_alias_match_regression_test.v
-vlib/v/tests/sumtypes/generic_sumtype_alias_regression_test.v
 vlib/v/tests/sumtypes/init_multiple_branches_test.v
 vlib/v/tests/sumtypes/json2_any_test.v
 vlib/v/tests/sumtypes/mut_receiver_of_sumtype_test.v
 vlib/v/tests/sumtypes/passing_sumtype_parameter_in_sumtype_matching_results_test.v
-vlib/v/tests/sumtypes/sumtype_alias_fntype_smartcast_test.v
+vlib/v/tests/sumtypes/sumtype_aliases_test.v
 vlib/v/tests/sumtypes/sumtype_arg_mutable_test.v
 vlib/v/tests/sumtypes/sumtype_array_methods_test.v
 vlib/v/tests/sumtypes/sumtype_array_to_vararg_struct_fn_test.v
@@ -2295,6 +2293,7 @@ vlib/v/tests/sumtypes/sumtype_cast_from_voidptr_test.v
 vlib/v/tests/sumtypes/sumtype_common_fields_test.v
 vlib/v/tests/sumtypes/sumtype_empty_struct_test.v
 vlib/v/tests/sumtypes/sumtype_equality_test.v
+vlib/v/tests/sumtypes/sumtype_function_variants_test.v
 vlib/v/tests/sumtypes/sumtype_generic_checking_test.v
 vlib/v/tests/sumtypes/sumtype_inherited_var_test.v
 vlib/v/tests/sumtypes/sumtype_init_literal_test.v
@@ -2302,9 +2301,9 @@ vlib/v/tests/sumtypes/sumtype_init_test.v
 vlib/v/tests/sumtypes/sumtype_literal_test.v
 vlib/v/tests/sumtypes/sumtype_map_set_test.v
 vlib/v/tests/sumtypes/sumtype_mutable_test.v
-vlib/v/tests/sumtypes/sumtype_nil_pointer_variant_test.v
 vlib/v/tests/sumtypes/sumtype_not_is_else_smartcast_test.v
 vlib/v/tests/sumtypes/sumtype_on_match_test.v
+vlib/v/tests/sumtypes/sumtype_pointer_variants_test.v
 vlib/v/tests/sumtypes/sumtype_ptr_arg_test.v
 vlib/v/tests/sumtypes/sumtype_ptr_ptr_test.v
 vlib/v/tests/sumtypes/sumtype_ptr_value_variant_lifetime_test.v
@@ -2318,7 +2317,6 @@ vlib/v/tests/sumtypes/sumtype_with_alias_fntype_test.v
 vlib/v/tests/sumtypes/sumtype_with_embedded_struct_of_option_field_test.v
 vlib/v/tests/sumtypes/sumtype_with_fntype_test.v
 vlib/v/tests/sumtypes/sumtype_with_reference_test.v
-vlib/v/tests/sumtypes/sumtype_with_struct_fn_field_call_test.v
 vlib/v/tests/sumtypes/voidptr_sumtype_test.v
 vlib/v/tests/supports__likely__test.v
 vlib/v/tests/tcc_arm64_atomic_fence_test.v
