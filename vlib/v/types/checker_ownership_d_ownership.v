@@ -12424,6 +12424,9 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		if tc.ownership_mark_return_from_array_element_method(st.cur_fn, i, expr_id, id) {
 			continue
 		}
+		if tc.autofree_mode {
+			tc.ownership_autofree_move_returned_call_args(expr_id, i, id)
+		}
 		if tc.autofree_mode && name.contains('.')
 			&& tc.ownership_type_requires_destruction(tc.resolve_type(expr_id))
 			&& !tc.sum_escape_has_pointer_variant(tc.resolve_type(expr_id)) {
@@ -12519,6 +12522,33 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 	}
 	tc.ownership_check_return_defers()
 	tc.ownership_state().path_active = false
+}
+
+// ownership_autofree_move_returned_call_args moves the owned local that `return error(message)`
+// or `return error_with_code(message, code)` stores in the returned error. Under `-autofree` a
+// call doesn't move its arguments, so without this the local would be dropped at the return
+// while the error still holds it. Only these builtins are certain to keep their argument as
+// it is: the return analysis only knows which arguments may flow into another function's
+// result, and moving all of them would leak the ones that don't (`choose(a, b)` returns only
+// one).
+fn (mut tc TypeChecker) ownership_autofree_move_returned_call_args(expr_id flat.NodeId, slot_idx int, pos flat.NodeId) {
+	if !tc.ownership_call_is_builtin_error_ctor(tc.ownership_unwrap_expr(expr_id), tc.cur_module) {
+		return
+	}
+	mut st := tc.ownership_state()
+	for arg_id in tc.ownership_call_result_source_args(expr_id) {
+		arg_name := tc.ownership_expr_ident_name(arg_id)
+		if arg_name.len == 0 || arg_name !in st.owned_vars {
+			continue
+		}
+		if !tc.ownership_move_var_result(arg_name, st.cur_fn, pos, true, st.cur_fn, false) {
+			continue
+		}
+		st.mark_fn_return_owned(st.cur_fn)
+		for return_slot in tc.ownership_return_slot_indices(expr_id, slot_idx, '') {
+			tc.ownership_add_fn_return_slot(st.cur_fn, return_slot)
+		}
+	}
 }
 
 fn (mut tc TypeChecker) ownership_record_propagation_drops() {
