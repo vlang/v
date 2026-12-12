@@ -348,12 +348,68 @@ pub fn rename(src string, dst string) ! {
 	} $else $if freestanding || syscalls {
 		e := bf_rename(src, rdst)
 		if e != 0 {
-			return error_with_code('failed to rename ${src} to ${dst}: errno ${e}', e)
+			return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(e)}',
+				e)
 		}
 	} $else {
 		ret := C.rename(&char(src.str), &char(rdst.str))
 		if ret != 0 {
 			return error_posix(msg: 'failed to rename ${src} to ${dst}')
+		}
+	}
+}
+
+// replace_file renames `src` to `dst` in one call, replacing a file or a link that is
+// already at `dst`. Unlike `rename`, it never moves `src` into a folder at `dst`: a file or a
+// link `src` over a folder is an error, and a folder `src` is as the list below says. It never
+// copies, so `src` and `dst` must be on the same volume: across volumes the code is `EXDEV`,
+// or on Windows `ERROR_NOT_SAME_DEVICE` (17), which `os.is_exist` takes for `EEXIST`. When it
+// fails, `src` and `dst` are left as they were, and the error carries the system's code
+// (`GetLastError` on Windows, `errno` elsewhere). In `-freestanding` and `-syscalls` builds that code is the Linux
+// number for the `errno`, as for every call there (macOS `ENOTEMPTY` arrives as 39).
+// Windows uses `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`; other systems use `rename(2)`,
+// which replaces `dst` atomically. The tests pin these differences on Windows, Linux and macOS;
+// cases they do not try may differ too:
+// - a link at `dst` is replaced, not followed, but Windows refuses a link to a folder;
+// - Windows refuses a read-only `dst` and a `dst` that is open (as `os.open_file` opens it),
+//   POSIX replaces both;
+// - a folder `src` replaces a file on Windows, and only an empty folder on POSIX;
+// - when `src` and `dst` are hard links to the same file, Windows removes `src`, while POSIX
+//   does nothing and reports success, so `src` is still there;
+// - a separator at the end of `dst` is dropped on Windows: a file at `dst` is replaced, and a
+//   missing `dst` is created. POSIX refuses it, with `ENOTDIR` when a file is at `dst`; when
+//   nothing is, Linux gives `ENOTDIR` and macOS `ENOENT`.
+pub fn replace_file(src string, dst string) ! {
+	$if windows {
+		w_src := src.replace('/', '\\').to_wide()
+		defer {
+			unsafe { free(w_src) }
+		}
+		w_dst := dst.replace('/', '\\').to_wide()
+		defer {
+			unsafe { free(w_dst) }
+		}
+		if C.v_os_move_file_ex_w(w_src, w_dst, movefile_replace_existing) == 0 {
+			// Read the code before any other call can change it.
+			code := int(C.GetLastError())
+			return error_win32(
+				msg:  'failed to replace ${dst} with ${src}: ${get_error_msg(code)}'
+				code: code
+			)
+		}
+	} $else $if freestanding || syscalls {
+		code := bf_rename(src, dst)
+		if code != 0 {
+			return error_with_code('failed to replace ${dst} with ${src}: ${posix_get_error_msg(code)}',
+				code)
+		}
+	} $else {
+		if C.rename(&char(src.str), &char(dst.str)) != 0 {
+			code := C.errno
+			return error_posix(
+				msg:  'failed to replace ${dst} with ${src}: ${posix_get_error_msg(code)}'
+				code: code
+			)
 		}
 	}
 }

@@ -7388,8 +7388,7 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		}
 		'os/os_stat_windows.c.v' { return include_arg == '<sys/stat.h>' }
 		'os/os_windows.c.v' { return include_arg in ['<process.h>', '<sys/utime.h>'] }
-		'os/password_windows.c.v', 'v/driver/windows_icon_windows.c.v',
-		'v/driver/replace_file_windows.c.v' {
+		'os/password_windows.c.v', 'v/driver/windows_icon_windows.c.v' {
 			return include_arg == '<windows.h>'
 		}
 		'v/driver/native_object_cache.c.v' {

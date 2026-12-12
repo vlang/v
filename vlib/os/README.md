@@ -304,9 +304,9 @@ On POSIX systems, the `os.*` functions report a C `errno` value. On Windows, the
 built on the C runtime (for example `os.stat`, `os.rm`, `os.read_file`, `os.open`,
 `os.create`, `os.write_file`, `os.chdir`, `os.truncate` and `os.rename`) report a C `errno`
 value too, while the ones built on the Win32 API (`os.mkdir`, `os.rmdir`, `os.ls`,
-`os.symlink` and `os.link`) report a Win32 error code. The `os.error_code_*` constants
-hold one of these codes for a condition, so prefer the predicates over comparing
-`err.code()` with them.
+`os.symlink`, `os.link` and `os.replace_file`) report a Win32 error code. The
+`os.error_code_*` constants hold one of these codes for a condition, so prefer the
+predicates over comparing `err.code()` with them.
 
 `os.utime`, `os.symlink` and `os.link` preserve the Windows API's error code when they fail,
 so duplicate targets and missing paths can be classified with these predicates.
@@ -449,13 +449,13 @@ raw `syscall0..syscall6` entries, and kernel errnos normalized to the Linux numb
 `-syscalls` uses the same layer in a libc-linked build. This covers the file and environment
 core: `open_file`, `open`, `create`, the standard files in `stdin`/`stdout`/`stderr`,
 `File.read/2` and the write/read/seek surface of `os.File`, `write_file`, `read_file`,
-`read_bytes`, `write_bytes`, `rename`, `truncate`, `mkdir`, `ls`, `rm`, `rmdir`, `chmod`,
-`stat`, `lstat`, `exists`, `is_file`, `is_dir`, `is_executable`, `is_writable`, `getwd`,
-`chdir`, `executable`, `getpid`, `getppid`, `uname`, `getenv`, and `environ`, plus the
-process calls `fork`, `execve` and `wait4`. Error strings come from an in-module errno table
-instead of `strerror(3)`, `last_error` reads the runtime's errno, and `sleep_ms` and the
-`os.fd_*` calls go through syscalls as well. On illumos, `wait4` follows its libc: it is
-emulated with `waitid` and fills only the approximate times in `rusage`.
+`read_bytes`, `write_bytes`, `rename`, `replace_file`, `truncate`, `mkdir`, `ls`, `rm`,
+`rmdir`, `chmod`, `stat`, `lstat`, `exists`, `is_file`, `is_dir`, `is_executable`,
+`is_writable`, `getwd`, `chdir`, `executable`, `getpid`, `getppid`, `uname`, `getenv`, and
+`environ`, plus the process calls `fork`, `execve` and `wait4`. Error strings come from an
+in-module errno table instead of `strerror(3)`, `last_error` reads the runtime's errno, and
+`sleep_ms` and the `os.fd_*` calls go through syscalls as well. On illumos, `wait4` follows its
+libc: it is emulated with `waitid` and fills only the approximate times in `rusage`.
 New files created by `create`, `write_file`, or `write_bytes` use mode `0666`, filtered by the
 process umask. Writing an existing file preserves its permission bits.
 
