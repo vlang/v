@@ -2304,9 +2304,6 @@ fn (mut tc TypeChecker) check_semantics_parallel() bool {
 	if !isnil(listed) {
 		check_worker_scope_free(listed.scope)
 	}
-	// Per-function check costs only schedule the parallel batches above.
-	unsafe { tc.fn_check_costs.free() }
-	tc.fn_check_costs = []i32{}
 	tc.cur_file = final_file
 	tc.cur_module = final_module
 	if !tc.valid_diagnostic_fast {
@@ -2363,6 +2360,7 @@ fn (mut tc TypeChecker) collect_parallel_check_items() []CheckWorkItem {
 	// which the parallel flow runs on the master while workers check bodies.
 	mut prev_tl := -1
 	mut in_cache_header := false
+	mut cost_cursor := FunctionCostCursor{}
 	for i in tc.top_level_idx {
 		node := tc.a.nodes[i]
 		match node.kind {
@@ -2387,11 +2385,8 @@ fn (mut tc TypeChecker) collect_parallel_check_items() []CheckWorkItem {
 					continue
 				}
 				span := i - prev_tl
-				cost := if i < tc.fn_check_costs.len && tc.fn_check_costs[i] > 0 {
-					tc.fn_check_costs[i]
-				} else {
-					span
-				}
+				estimate := cost_cursor.at(tc.source_index.functions, i).check
+				cost := if estimate > 0 { estimate } else { span }
 				items << CheckWorkItem{
 					fn_idx:   i
 					range_lo: prev_tl + 1

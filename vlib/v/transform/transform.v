@@ -654,6 +654,7 @@ mut:
 	parallel_monomorph_scan_nodes      []int
 	parallel_monomorph_scan_start      int
 	parallel_monomorph_scan_end        int
+	source_work                        &types.SourceWork = unsafe { nil }
 	fn_scan_costs                      []i32
 	fn_escape_scan_flags               []u8
 	literal_fn_decls                   []int
@@ -1954,6 +1955,11 @@ pub fn prepare_selfhost_transform(a &flat.FlatAst, tc &types.TypeChecker, enable
 	prep_tc := tc.fork_for_parallel_transform(a)
 	mut t := new_transformer_view(a, prep_tc, map[string]bool{})
 	configure_transformer(mut t, true, true, true, true, false, unsafe { nil })
+	if work := tc.source_work(a) {
+		// The prepared transformer outlives this helper thread. FastC does not
+		// promote the option guard's local copy when its address escapes.
+		t.source_work = &types.SourceWork{ ...work }
+	}
 	t.retain_prescan_scopes = true
 	t.closure_scan_beside_borrow_prescan = true
 	t.prepare_with_pre_scans()
@@ -5573,6 +5579,7 @@ fn (mut t Transformer) collect_interface_boxed_types_dispatch(want_parallel bool
 // and returns work items for the closure-free functions left to transform.
 fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) []FnWorkItem {
 	mut pure := []FnWorkItem{}
+	mut cost_cursor := types.FunctionCostCursor{}
 	mut literal_decl_idx := 0
 	scan_fn_literals := literal_decls.len > 0
 	// The checker's top-level index gives the exact subtree range of each fn
@@ -5640,7 +5647,13 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 			if t.fn_decl_has_unresolved_generics(node, t.cur_module) {
 				continue
 			}
-			scan_cost := if i < t.fn_scan_costs.len { t.fn_scan_costs[i] } else { 0 }
+			scan_cost := if !isnil(t.source_work) {
+				cost_cursor.at(t.source_work.functions, i).transform
+			} else if i < t.fn_scan_costs.len {
+				t.fn_scan_costs[i]
+			} else {
+				0
+			}
 			cost := if scan_cost > 0 {
 				scan_cost
 			} else if scan_fn_literals {
@@ -8967,11 +8980,6 @@ fn (t &Transformer) pointer_to_heap_attr_struct_type(typ_id u32) bool {
 	return t.tc.type_has_declaration_attribute(base_type, 'heap')
 }
 
-// The low bits of a closure-scan kind class hold the kind's span weight.
-const closure_scan_weight_mask = u8(0x0f)
-// closure_scan_special_kind marks the kinds the closure-return scan handles itself.
-const closure_scan_special_kind = u8(0x80)
-
 fn (mut t Transformer) collect_exclusive_closure_return_fns() {
 	if t.exclusive_closure_returns_done {
 		return
@@ -8989,36 +8997,20 @@ fn (mut t Transformer) collect_exclusive_closure_return_fns() {
 	mut literal_pending := false
 	mut span_cost := 0
 	t.literal_fn_decls = []int{cap: 64}
-	t.fn_scan_costs = []i32{len: t.a.nodes.len}
-	// Nearly every node only adds its weight to the span of its declaration: one
-	// table lookup by kind gives the weight and says whether the kind is one of
-	// the few the rest of the loop looks at.
-	mut kind_classes := [256]u8{}
-	for kind_id in 0 .. 256 {
-		kind := unsafe { flat.NodeKind(kind_id) }
-		weight := match kind {
-			.call, .struct_init { u8(8) }
-			.selector { u8(6) }
-			.assign, .decl_assign, .selector_assign, .index_assign { u8(5) }
-			.array_literal, .array_init, .map_init, .fn_literal, .lambda_expr, .string_interp {
-				u8(4)
-			}
-			.index, .if_expr, .match_stmt, .for_stmt, .for_in_stmt, .select_stmt { u8(3) }
-			.infix, .cast_expr, .as_expr, .or_expr, .return_stmt { u8(2) }
-			else { u8(1) }
-		}
-		special := kind in [.sql_expr, .fn_literal, .lambda_expr, .file, .module_decl, .struct_decl,
-			.type_decl, .interface_decl, .enum_decl, .import_decl, .const_decl, .global_decl, .fn_decl,
-			.c_fn_decl]
-		kind_classes[kind_id] = if special { weight | closure_scan_special_kind } else { weight }
+	if isnil(t.source_work) {
+		t.fn_scan_costs = []i32{len: t.a.nodes.len}
 	}
-	for idx in 0 .. t.a.nodes.len {
+	limit := if isnil(t.source_work) { t.a.nodes.len } else { t.source_work.events.len }
+	for pos in 0 .. limit {
+		idx := if isnil(t.source_work) { pos } else { t.source_work.events[pos] }
 		// The AST arena is unchanged during this scan.
 		node := unsafe { &t.a.nodes[idx] }
-		kind_class := kind_classes[int(node.kind)]
-		span_cost += int(kind_class & closure_scan_weight_mask)
-		if kind_class & closure_scan_special_kind == 0 {
-			continue
+		if isnil(t.source_work) {
+			kind_class := types.source_node_classes[int(node.kind)]
+			span_cost += int(kind_class & types.source_weight_mask)
+			if kind_class & types.source_event == 0 {
+				continue
+			}
 		}
 		if node.kind == .sql_expr {
 			t.sql_tracking_disabled = false
@@ -9030,7 +9022,7 @@ fn (mut t Transformer) collect_exclusive_closure_return_fns() {
 				t.literal_fn_decls << idx
 			}
 			literal_pending = false
-			t.fn_scan_costs[idx] = span_cost
+			if isnil(t.source_work) { t.fn_scan_costs[idx] = span_cost }
 		} else if node.kind in [.const_decl, .global_decl] {
 			literal_pending = false
 		}
@@ -23315,22 +23307,31 @@ fn (t &Transformer) local_binding_flags_before(name string, before flat.NodeId) 
 }
 
 fn (mut t Transformer) build_source_parent_index() {
-	t.source_parent_ids = []i32{len: t.a.nodes.len}
-	// -1 in every slot, in one memset rather than one store per node.
-	unsafe { C.memset(t.source_parent_ids.data, 0xff, uint(t.source_parent_ids.len) * sizeof(i32)) }
+	indexed := !isnil(t.source_work)
+	if indexed {
+		t.source_parent_ids = t.source_work.last_parents()
+	} else {
+		t.source_parent_ids = []i32{len: t.a.nodes.len}
+		// -1 in every slot, in one memset rather than one store per node.
+		unsafe { C.memset(t.source_parent_ids.data, 0xff, uint(t.source_parent_ids.len) * sizeof(i32)) }
+	}
 	mut decls := map[string][]int{}
 	mut fn_offsets := map[int][]int{}
 	mut if_exprs := map[int][]int{}
 	mut shared_names := map[string]bool{}
 	mut has_shared_decls := false
 	mut shared_fields := map[string]bool{}
-	for parent_id in 0 .. t.a.nodes.len {
+	limit := if indexed { t.source_work.metadata.len } else { t.a.nodes.len }
+	for pos in 0 .. limit {
+		parent_id := if indexed { t.source_work.metadata[pos] } else { pos }
 		// This scan does not modify the AST arena.
 		node := unsafe { &t.a.nodes[parent_id] }
-		for i in 0 .. node.children_count {
-			child_id := int(t.a.child(node, i))
-			if child_id >= 0 && child_id < t.source_parent_ids.len && child_id != parent_id {
-				t.source_parent_ids[child_id] = parent_id
+		if !indexed {
+			for i in 0 .. node.children_count {
+				child_id := int(t.a.child(node, i))
+				if child_id >= 0 && child_id < t.source_parent_ids.len && child_id != parent_id {
+					t.source_parent_ids[child_id] = parent_id
+				}
 			}
 		}
 		if node.kind == .fn_decl && node.pos.is_valid() {
