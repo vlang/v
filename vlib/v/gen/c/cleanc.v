@@ -20066,9 +20066,10 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				g.unsafe_depth = old_unsafe_depth
 			}
 			if node.children_count > 1 {
-				// Lowered collection expressions can introduce a lexical defer inside a
-				// GNU statement expression. Keep it visible to returns/propagations in
-				// this block, then discard it before generating the enclosing function.
+				// A defer in this GNU statement expression (written in a `$if` branch or
+				// an `unsafe {}` expression, or lowered from a collection expression)
+				// stays visible to returns/propagations in the block, and runs at the
+				// block end after its value is computed, as in a statement block.
 				defer_start := g.defers.len
 				outer_block_line_directive := if g.line_directives {
 					g.begin_block_line_directives()
@@ -20084,16 +20085,26 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				if g.line_directives {
 					g.end_block_line_directives(last, outer_block_line_directive)
 				}
+				mut value_id := flat.empty_node
+				mut value_suffix := ''
 				if last.kind == .expr_stmt {
-					g.gen_expr(g.a.child(&last, 0))
+					value_id = g.a.child(&last, 0)
 				} else if int(last.kind) >= int(flat.NodeKind.int_literal) && int(last.kind) <= int(flat.NodeKind.in_expr) {
 					// A bare expression value (lowered const initializers end the
 					// block with one); gen_node would emit nothing for it.
-					g.gen_expr(last_id)
-				} else {
-					g.gen_node(last_id)
+					value_id = last_id
 				}
-				g.write(';})')
+				if value_id == flat.empty_node {
+					g.gen_node(last_id)
+					g.gen_defers_from(defer_start)
+				} else if g.defers.len == defer_start {
+					g.gen_expr(value_id)
+				} else {
+					value_suffix = g.gen_block_expr_value_then_defers(value_id, defer_start) or {
+						panic('internal error: ${err}')
+					}
+				}
+				g.write(';})${value_suffix}')
 				g.trim_defers(defer_start)
 			} else if node.children_count > 0 {
 				last_id := g.a.child(node, 0)
