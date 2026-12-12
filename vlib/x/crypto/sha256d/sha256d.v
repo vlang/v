@@ -31,7 +31,8 @@ pub fn initial_state() [8]u32 {
 
 @[inline]
 fn rotr32(x u32, n u32) u32 {
-	return (x >> n) | (x << (32 - n))
+	s := n & 31
+	return (x >> s) | (x << ((32 - s) & 31))
 }
 
 // compress applies one 64-byte block to the hash state.
