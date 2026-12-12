@@ -133,6 +133,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.call(node, mut state)
 		}
 		.if_expr { return g.if_value(node, mut state) }
+		.match_stmt { return g.scalar_match(node, true, mut state) }
 		.selector { return g.sequence_length(node, mut state) }
 		.index { return g.sequence_index(node, mut state) }
 		.array_literal { return g.array_literal(node, false, mut state) }

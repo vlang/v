@@ -336,6 +336,9 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		.if_expr {
 			g.branch(node, mut state)!
 		}
+		.match_stmt {
+			g.scalar_match(node, false, mut state)!
+		}
 		.for_in_stmt {
 			g.range_loop(node, mut state)!
 		}
