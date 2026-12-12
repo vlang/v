@@ -565,7 +565,8 @@ argument, e.g. `v new abc`.
 
 <!--
 Note: There are several special keywords, which you can put after the code fences for v:
-compile, cgen, live, ignore, failcompile, okfmt, oksyntax, badsyntax, wip, nofmt
+compile, cgen, live, ignore, failcompile, okfmt, oksyntax, badsyntax, wip, nofmt, norun
+An example with an `assert` is run by the check, unless it is marked `norun`.
 For more details, do: `v check-md`
 -->
 
@@ -1032,7 +1033,7 @@ fn main() {
 	m := {
 		'a': wide
 	}
-	assert m.str().contains('100000000000000000000000ff')
+	assert m.str() == "{'a': 1267650600228229401496703205631}"
 }
 ```
 
@@ -2025,6 +2026,20 @@ the result of the code above will be the same. When both arrays are immutable,
 the slice reuses the parent array's memory because neither array can be changed.
 Make the slice in an `unsafe {}` block if you want to share mutable memory;
 otherwise use explicit cloning.
+
+```v
+mut a := [0, 1, 2, 3, 4, 5]
+mut b := a[2..4] // an implicit clone, since `a` and `b` are mutable
+b[0] = 7
+assert a == [0, 1, 2, 3, 4, 5]
+assert b == [7, 3]
+
+c := [0, 1, 2, 3, 4, 5]
+mut d := c[2..4] // an implicit clone too: the slice is mutable
+d[0] = 7
+assert c == [0, 1, 2, 3, 4, 5]
+assert d == [7, 3]
+```
 
 ##### Slices with negative indexes
 
@@ -10283,8 +10298,8 @@ println(qux)
 
 ```v
 struct Foo {
-	a int
-	b int
+	a i32
+	b i32
 }
 
 assert sizeof(Foo) == 8

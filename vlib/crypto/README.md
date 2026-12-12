@@ -57,7 +57,7 @@ RSA modulus. `crypto.rand.safe_prime(bits)` additionally requires `(p - 1) / 2` 
 and is considerably slower. Both functions use the operating system's cryptographically
 secure random source and can return an error.
 
-```v
+```v norun
 import crypto.rand
 
 fn main() {
