@@ -8861,6 +8861,10 @@ FFI lifetime contracts (`@[nonnull]`, `@[noescape]`, `@[len_of]`, `@[returns_own
 and V functions. Schemas are validated and call sites are checked where arguments are
 statically known. See [FFI lifetime contracts](ffi_lifetime.md).
 
+`@[nosuspend]` checks that a function's reachable code does not suspend: no `spawn`, channel
+operations, `select`, `lock`, or blocking calls such as `time.sleep` and `sync` waits.
+See [Suspension contracts](nosuspend.md) for conservative checks and foreign function contracts.
+
 An attribute is a compiler instruction specified inside `[]` right before a
 function/struct/enum declaration and applies only to the following declaration.
 Attributes with arguments support both `name: value` and call-style `name(value)` syntax.
