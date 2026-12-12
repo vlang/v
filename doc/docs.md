@@ -6111,6 +6111,8 @@ are checked in concrete instances.
 
 Generic method calls retain the declaring modules of their type arguments when selecting
 the concrete method, including methods returning Result or Option values.
+Unwrapping those values with `or` preserves the caller's type even when the generic function's
+module declares a different type with the same name.
 
 Omitted fields of a generic struct use their declared defaults, including in nested structs.
 This also applies through concrete generic aliases and imported structs; defaults use the
