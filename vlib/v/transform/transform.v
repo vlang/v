@@ -12569,6 +12569,12 @@ fn (mut t Transformer) mark_fixed_array_reference_argument_escapes(call_id flat.
 		return
 	}
 	call_name := t.call_name_for_node(call_id, call)
+	// A C function cannot make a V view of a fixed array, so passing `&local` to one
+	// (`C.stat(path, &st)`, whose struct has reserved array fields) keeps the local on
+	// the stack, as for any other C argument. Under `-gc none` the heap copy leaked.
+	if call_name.starts_with('C.') {
+		return
+	}
 	mut params := t.call_param_types_for_node(call_name, call)
 	mut concrete := false
 	if concrete_params := t.concrete_generic_call_param_types(call_id, call) {
