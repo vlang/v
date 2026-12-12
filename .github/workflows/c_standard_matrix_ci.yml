@@ -1,0 +1,55 @@
+name: C standard matrix
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: c-standard-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-v:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+        std: [c89, c90, c99, c11, c17, c23, gnu89, gnu99, gnu11, gnu17, gnu23]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build V with -std=${{ matrix.std }} using ${{ matrix.cc }}
+        run: |
+          ./v -cc ${{ matrix.cc }} -std ${{ matrix.std }} -gc none -o v_${{ matrix.std }}_${{ matrix.cc }} cmd/v
+      - name: Build and run a hello-world with the resulting compiler
+        run: |
+          printf 'module main\nfn main() { println("hi") }\n' > /tmp/v_std_hello.v
+          ./v_${{ matrix.std }}_${{ matrix.cc }} -cc ${{ matrix.cc }} -std ${{ matrix.std }} run /tmp/v_std_hello.v
+
+  strict-c89-build:
+    # Strict C89 is now expected to compile and link, not to report a
+    # diagnostic. -pedantic-errors compliance is tracked separately.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build V
+        run: ./v -gc none -o v_std_check cmd/v
+      - name: Build and run a strict C89 hello-world
+        run: |
+          printf 'module main\nfn main() { println("hi") }\n' > /tmp/v_std_strict.v
+          ./v_std_check -std c89 run /tmp/v_std_strict.v | grep -q hi
+
+  compiler-downgrade-tests:
+    # MSVC and TinyCC are not available on Linux runners; their spelling and
+    # downgrade paths are covered by unit tests here.
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run compiler standard flag tests
+        run: .\v.exe test vlib/v/driver/c_compiler_flags_test.v
