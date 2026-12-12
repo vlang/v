@@ -1737,9 +1737,8 @@ fn (mut t Transformer) mark_generic_call_settled(id int) {
 	t.generic_call_spec_settled.entries[id] = true
 }
 
-// Each transformer keeps its own recent signature answers. String records
-// retain GC allocations while pointer equality is used by the key. Scoped
-// workers discard the cache before their scratch arena is reused.
+// Calls to the same declaration can have separately allocated names.
+// Scoped workers discard the cache before their scratch arena is reused.
 struct CallParamTypesRecentCache {
 mut:
 	names  [128]string
@@ -1749,9 +1748,8 @@ mut:
 
 @[inline]
 fn (c &CallParamTypesRecentCache) get(name string) (i8, []types.Type) {
-	slot := var_type_index_cache_slot(name)
-	if c.states[slot] != 0 && unsafe { c.names[slot].str == name.str }
-		&& c.names[slot].len == name.len {
+	slot := resolved_name_cache_slot(name, 127)
+	if c.states[slot] != 0 && same_transform_text(c.names[slot], name) {
 		return c.states[slot], c.params[slot]
 	}
 	return 0, []types.Type{}
@@ -1766,7 +1764,7 @@ fn (mut t Transformer) cache_call_param_types(name string, params []types.Type, 
 		if isnil(t.call_param_types_recent) {
 			t.call_param_types_recent = &CallParamTypesRecentCache{}
 		}
-		slot := var_type_index_cache_slot(name)
+		slot := resolved_name_cache_slot(name, 127)
 		t.call_param_types_recent.names[slot] = name
 		t.call_param_types_recent.params[slot] = params
 		t.call_param_types_recent.states[slot] = state
@@ -9900,8 +9898,11 @@ fn (mut t Transformer) cached_escape_value_contains_fixed_array(value_type &type
 		t.escape_fixed_array_nominal_cache[value_type.source_type_id()] = contains
 		return contains
 	}
-	mut seen := map[u32]bool{}
-	return t.escape_value_contains_fixed_array(value_type, mut seen)
+	if value_type is types.Alias || value_type is types.OptionType || value_type is types.ResultType {
+		mut seen := map[u32]bool{}
+		return t.escape_value_contains_fixed_array(value_type, mut seen)
+	}
+	return value_type is types.ArrayFixed
 }
 
 // escape_call_args_contain_fixed_array checks the receiver and every argument
@@ -11759,18 +11760,15 @@ fn (mut t Transformer) mark_callback_method_value_receiver_escape(id flat.NodeId
 	}
 }
 
-fn (mut t Transformer) scan_escape_pointer_write(lhs flat.Node, rhs flat.Node, mut amp_ptrs map[string]bool, mut amp_sources map[string][]string, mut ptr_aliases map[string]string) {
-	if lhs.kind != .ident || lhs.value_text().len == 0 {
-		return
-	}
+fn (mut t Transformer) scan_escape_pointer_write(name string, rhs flat.Node, mut amp_ptrs map[string]bool, mut amp_sources map[string][]string, mut ptr_aliases map[string]string) {
 	if rhs.kind == .prefix && rhs.op == .amp && rhs.children_count > 0 {
 		sources := t.escape_explicit_address_sources(t.a.child(&rhs, 0), amp_sources, ptr_aliases)
 		if sources.len > 0 {
-			amp_ptrs[lhs.value_text()] = true
+			amp_ptrs[name] = true
 			for source_name in sources {
-				add_escape_amp_source(mut amp_sources, lhs.value_text(), source_name)
+				add_escape_amp_source(mut amp_sources, name, source_name)
 			}
-			ptr_aliases.delete(lhs.value_text())
+			ptr_aliases.delete(name)
 		}
 		return
 	}
@@ -11780,20 +11778,20 @@ fn (mut t Transformer) scan_escape_pointer_write(lhs flat.Node, rhs flat.Node, m
 		if cast_arg.kind == .prefix && cast_arg.op == .amp && cast_arg.children_count > 0 {
 			sources := t.escape_address_sources(t.a.child(&cast_arg, 0), amp_sources, ptr_aliases)
 			if sources.len > 0 {
-				amp_ptrs[lhs.value_text()] = true
+				amp_ptrs[name] = true
 				for source_name in sources {
-					add_escape_amp_source(mut amp_sources, lhs.value_text(), source_name)
+					add_escape_amp_source(mut amp_sources, name, source_name)
 				}
-				ptr_aliases.delete(lhs.value_text())
+				ptr_aliases.delete(name)
 			}
 		} else if cast_arg.kind == .ident && cast_arg.value_text().len > 0 {
 			sources := escape_alias_sources(cast_arg.value_text(), amp_sources, ptr_aliases)
 			if sources.len > 0 {
-				amp_ptrs[lhs.value_text()] = true
+				amp_ptrs[name] = true
 				for source in sources {
-					add_escape_amp_source(mut amp_sources, lhs.value_text(), source)
+					add_escape_amp_source(mut amp_sources, name, source)
 				}
-				ptr_aliases[lhs.value_text()] = cast_arg.value_text()
+				ptr_aliases[name] = cast_arg.value_text()
 			}
 		}
 		return
@@ -11801,7 +11799,7 @@ fn (mut t Transformer) scan_escape_pointer_write(lhs flat.Node, rhs flat.Node, m
 	if rhs.kind == .ident && rhs.value_text().len > 0 {
 		// `q := p` / `q = p` aliases an existing pointer; recorded so a returned alias still
 		// marks the underlying `p := &v` as escaping.
-		ptr_aliases[lhs.value_text()] = rhs.value_text()
+		ptr_aliases[name] = rhs.value_text()
 	}
 }
 
@@ -12018,14 +12016,10 @@ fn (mut t Transformer) scan_escape_pass_nonempty(id flat.NodeId, mut amp_ptrs ma
 	if node.kind in [.fn_literal, .lambda_expr, .fn_decl] {
 		return
 	}
-	// Value wrappers can occur anywhere in an initializer, including a struct field or
-	// collection element. Collect sources again after their local declarations are scanned.
-	mut assigned_value_names := []string{}
-	mut assigned_value_ids := []flat.NodeId{}
-	// Stores into existing variables, as (lhs, rhs) pairs. They are compared with the depths
-	// of their sources after the children are scanned, which records locals that the value
-	// declares itself (`saved = if ok { x := Node{}; Holder{&x} } else { ... }`).
-	mut stores := []flat.NodeId{}
+	// The first children are interleaved (lhs, rhs). Save only the counts
+	// across recursion since reflected loops can reallocate the AST.
+	mut pair_count := 0
+	mut store_count := 0
 	// The `or` block of a Result binds the error as `err`, only declared when the block is
 	// lowered. It is the block's local.
 	is_or_block := node.kind == .or_expr && node.children_count == 2
@@ -12035,76 +12029,54 @@ fn (mut t Transformer) scan_escape_pass_nonempty(id flat.NodeId, mut amp_ptrs ma
 		t.escape_decl_depths['err'] = t.escape_scope_depth + 1
 	}
 	if node.kind in [.decl_assign, .assign] && node.children_count >= 2 {
-		mut declared_names := []string{}
-		if node.kind == .decl_assign {
-			for lhs_id in t.multi_assign_lhs_ids(node) {
-				lhs := t.a.nodes[int(lhs_id)]
-				if lhs.kind == .ident && lhs.value_text().len > 0 && lhs.value_text() != '_' {
-					declared_names << lhs.value_text()
-				}
-			}
-		}
 		lhs_count := t.multi_assign_lhs_count(node)
-		rhs_count := t.multi_assign_rhs_count(node)
-		pair_count := if lhs_count < rhs_count { lhs_count } else { rhs_count }
+		rhs_count := int(node.children_count) - lhs_count
+		pair_count = int_min(lhs_count, rhs_count)
+		if node.kind == .decl_assign || node.op == .assign {
+			store_count = pair_count
+		}
 		for i in 0 .. pair_count {
-			lhs := t.a.nodes[int(t.multi_assign_lhs_id(node, i))]
-			rhs_id := t.multi_assign_rhs_id(node, i)
+			lhs := t.a.child_node(&node, 2 * i)
+			if lhs.kind != .ident || lhs.value_text().len == 0 {
+				continue
+			}
+			name := lhs.value_text()
+			rhs_id := t.a.child(&node, 2 * i + 1)
 			rhs := t.a.nodes[int(rhs_id)]
-			if node.kind == .decl_assign || (node.kind == .assign && node.op == .assign) {
-				stores << t.multi_assign_lhs_id(node, i)
-				stores << rhs_id
+			t.scan_escape_pointer_write(name, rhs, mut amp_ptrs, mut amp_sources, mut ptr_aliases)
+			clear := can_clear_interface_boxes && node.kind == .assign
+			if receiver := t.escape_method_value_receiver(rhs_id) {
+				method_value_receivers[name] = receiver
+			} else if clear {
+				method_value_receivers.delete(name)
 			}
-			mut lhs_marks_interface_box := false
-			t.scan_escape_pointer_write(lhs, rhs, mut amp_ptrs, mut amp_sources, mut ptr_aliases)
-			mut lhs_marks_method_value := false
-			if lhs.kind == .ident && lhs.value_text().len > 0 {
-				if receiver := t.escape_method_value_receiver(rhs_id) {
-					method_value_receivers[lhs.value_text()] = receiver
-					lhs_marks_method_value = true
-				}
+			captures := t.escape_fn_literal_capture_names(rhs_id)
+			if captures.len > 0 {
+				closure_capture_aliases[name] = captures
+			} else if clear {
+				closure_capture_aliases.delete(name)
 			}
-			if can_clear_interface_boxes && node.kind == .assign && lhs.kind == .ident
-				&& lhs.value_text().len > 0 && !lhs_marks_method_value {
-				method_value_receivers.delete(lhs.value_text())
+			if (rhs.kind == .ident && rhs.value_text().len > 0 && rhs.value_text() in interface_boxes)
+				|| t.interface_box_from_stack_pointer_source(rhs_id, amp_ptrs, ptr_aliases, local_stack_names) {
+				interface_boxes[name] = true
+			} else if clear {
+				interface_boxes.delete(name)
 			}
-			mut lhs_marks_closure_capture := false
-			if lhs.kind == .ident && lhs.value_text().len > 0 {
-				captures := t.escape_fn_literal_capture_names(rhs_id)
-				if captures.len > 0 {
-					closure_capture_aliases[lhs.value_text()] = captures
-					lhs_marks_closure_capture = true
-				}
-			}
-			if can_clear_interface_boxes && node.kind == .assign && lhs.kind == .ident
-				&& lhs.value_text().len > 0 && !lhs_marks_closure_capture {
-				closure_capture_aliases.delete(lhs.value_text())
-			}
-			if lhs.kind == .ident && lhs.value_text().len > 0 && rhs.kind == .ident && rhs.value_text().len > 0
-				&& rhs.value_text() in interface_boxes {
-				interface_boxes[lhs.value_text()] = true
-				lhs_marks_interface_box = true
-			} else if lhs.kind == .ident && lhs.value_text().len > 0
-				&& t.interface_box_from_stack_pointer_source(rhs_id, amp_ptrs, ptr_aliases, local_stack_names) {
-				interface_boxes[lhs.value_text()] = true
-				lhs_marks_interface_box = true
-			}
-			if can_clear_interface_boxes && node.kind == .assign && lhs.kind == .ident
-				&& lhs.value_text().len > 0 && !lhs_marks_interface_box {
-				interface_boxes.delete(lhs.value_text())
-			}
-			if lhs.kind == .ident && lhs.value_text().len > 0 {
-				for source_name in t.escape_aggregate_address_sources(rhs_id, amp_sources, ptr_aliases) {
-					add_escape_amp_source(mut amp_sources, lhs.value_text(), source_name)
-					amp_ptrs[lhs.value_text()] = true
-				}
-				assigned_value_names << lhs.value_text()
-				assigned_value_ids << rhs_id
+			for source_name in t.escape_aggregate_address_sources(rhs_id, amp_sources, ptr_aliases) {
+				add_escape_amp_source(mut amp_sources, name, source_name)
+				amp_ptrs[name] = true
 			}
 		}
-		for name in declared_names {
-			add_escape_local_stack_name(name, mut local_stack_names, mut local_stack_added)
-			t.escape_decl_depths[name] = t.escape_scope_depth
+		if node.kind == .decl_assign {
+			// Unpaired names follow the pairs when a single call returns several values.
+			for i in 0 .. lhs_count {
+				index := multi_assign_lhs_index(i, rhs_count)
+				lhs := t.a.child_node(&node, index)
+				if lhs.kind == .ident && lhs.value_text().len > 0 && lhs.value_text() != '_' {
+					add_escape_local_stack_name(lhs.value_text(), mut local_stack_names, mut local_stack_added)
+					t.escape_decl_depths[lhs.value_text()] = t.escape_scope_depth
+				}
+			}
 		}
 	}
 	if node.kind == .return_stmt {
@@ -12158,10 +12130,8 @@ fn (mut t Transformer) scan_escape_pass_nonempty(id flat.NodeId, mut amp_ptrs ma
 				t.escaping_amp_sources[source_name] = true
 			}
 		}
-		// Plain assignments, including each pair of a multi-assignment, are collected above.
 		if node.kind != .assign {
-			stores << lhs_id
-			stores << rhs_id
+			store_count = 1
 		}
 		if t.escape_index_assign_retains_value(lhs_id)
 			|| (node.kind == .selector_assign
@@ -12178,16 +12148,25 @@ fn (mut t Transformer) scan_escape_pass_nonempty(id flat.NodeId, mut amp_ptrs ma
 	for i in 0 .. node.children_count {
 		t.scan_escape_pass(t.a.child(&node, i), mut amp_ptrs, mut amp_sources, mut ptr_aliases, mut method_value_receivers, mut closure_capture_aliases, mut interface_boxes, mut returned, mut local_stack_names, mut local_stack_added, mut reference_backing_sources, can_clear_interface_boxes)
 	}
-	for k, name in assigned_value_names {
-		for source_name in t.escape_aggregate_address_sources(assigned_value_ids[k], amp_sources, ptr_aliases) {
+	// Initializers can declare addresses inside value wrappers. Collect their
+	// sources again before checking whether any store outlives those locals.
+	for i in 0 .. pair_count {
+		lhs := t.a.child_node(&node, 2 * i)
+		if lhs.kind != .ident || lhs.value_text().len == 0 {
+			continue
+		}
+		name := lhs.value_text()
+		rhs_id := t.a.child(&node, 2 * i + 1)
+		for source_name in t.escape_aggregate_address_sources(rhs_id, amp_sources, ptr_aliases) {
 			add_escape_amp_source(mut amp_sources, name, source_name)
 			amp_ptrs[name] = true
 		}
 	}
-	for i := 0; i + 1 < stores.len; i += 2 {
-		t.record_aggregate_address_write(stores[i], stores[i + 1], mut amp_ptrs, mut amp_sources,
-			ptr_aliases)
-		t.mark_outer_scope_address_store(stores[i], stores[i + 1], amp_sources, ptr_aliases)
+	for i in 0 .. store_count {
+		lhs_id := t.a.child(&node, 2 * i)
+		rhs_id := t.a.child(&node, 2 * i + 1)
+		t.record_aggregate_address_write(lhs_id, rhs_id, mut amp_ptrs, mut amp_sources, ptr_aliases)
+		t.mark_outer_scope_address_store(lhs_id, rhs_id, amp_sources, ptr_aliases)
 	}
 	if is_or_block {
 		t.restore_escape_decl_depth('err', previous_err_depth)
@@ -22034,10 +22013,13 @@ fn (t &Transformer) multi_assign_rhs_count(node flat.Node) int {
 	return if rhs_count > 0 { rhs_count } else { 0 }
 }
 
+@[inline]
+fn multi_assign_lhs_index(index int, rhs_count int) int {
+	return if index < rhs_count { index * 2 } else { rhs_count + index }
+}
+
 fn (t &Transformer) multi_assign_lhs_id(node flat.Node, index int) flat.NodeId {
-	rhs_count := t.multi_assign_rhs_count(node)
-	child_index := if index < rhs_count { index * 2 } else { rhs_count + index }
-	return t.a.child(&node, child_index)
+	return t.a.child(&node, multi_assign_lhs_index(index, t.multi_assign_rhs_count(node)))
 }
 
 fn (t &Transformer) multi_assign_rhs_id(node flat.Node, index int) flat.NodeId {
