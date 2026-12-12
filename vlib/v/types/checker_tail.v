@@ -10109,6 +10109,17 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 						return tc.enum_from_call_info(enum_name_source_id)
 					}
 				}
+				if fn_node.value == 'zero' && type_name_id in tc.flag_enums {
+					return CallInfo{
+						name:         ''
+						params:       []Type{}
+						return_type:  Type(Enum{
+							name_id: type_name_id
+							is_flag: true
+						})
+						params_known: true
+					}
+				}
 			}
 		}
 		if fn_typ := tc.selector_const_fn_type(fn_node) {
