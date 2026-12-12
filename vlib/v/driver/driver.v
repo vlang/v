@@ -14379,6 +14379,10 @@ pub fn run(args []string) {
 	program_cache_enabled := !cache_with_tcc && persistent_program_cache
 	mut cache_no_parallel_cgen := current_no_parallel
 	mut p := parser.Parser.new(prefs)
+	mut source_owner := track_parser_sources(p)
+	defer {
+		source_owner.release()
+	}
 	p.enable_import_diagnostics()
 	// A diagnostics server only asks of its sources whether they still hold what
 	// it read (see token.File.index_lines_with_quick_sum): builtin too.

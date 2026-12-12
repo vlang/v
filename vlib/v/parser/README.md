@@ -15,6 +15,11 @@ sibling declaration scans. `clear_preloaded_sources()` restores disk reads for t
 Parallel prepasses and full parses use the same preloaded text, including empty sources.
 Set `Parser.keep_source_texts` to keep parsed text in `FlatAst.source_texts`, keyed by file ID,
 after parser buffers are released. The checker can index import lines from these snapshots.
+`release_source_storage()` preserves these snapshots while dropping temporary parsing buffers.
+After the last consumer of the parser and its AST has finished, call `release_source_texts()`
+to release retained C-owned file buffers and clear the snapshots. Borrowed preloaded sources
+remain owned by the caller. The compiler driver performs this final cleanup on normal returns
+and on diagnostic exits.
 The compiler driver preloads module-validation reads only when the module cache is disabled;
 cache-enabled builds retain disk reads so parsing and cache signatures use the existing flow.
 
