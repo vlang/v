@@ -8542,12 +8542,25 @@ fn attribute_pieces_name_module(pieces []string, qualifier string, module_path s
 // nodes_of_files lists, in order, the indices of the nodes in each of `file_ids`.
 fn (tc &TypeChecker) nodes_of_files(file_ids []int) map[int][]int {
 	mut max_id := -1
-	for id in file_ids {
+	// Template files (`$veb.html(...)` / `$tmpl(...)`) are parsed into their own
+	// file IDs, but their nodes still belong to the host file that contains the
+	// template call: their call site is recorded in `template_call_sites`. Include
+	// them with the host file so imports used only inside a template are not
+	// reported as unused.
+	mut effective_ids := file_ids.clone()
+	for gen_id, call_site in tc.a.template_call_sites {
+		if call_site.id in file_ids {
+			if gen_id !in effective_ids {
+				effective_ids << gen_id
+			}
+		}
+	}
+	for id in effective_ids {
 		max_id = int_max(max_id, id)
 	}
 	mut slots := []int{len: max_id + 1, init: -1}
 	mut ids := []int{}
-	for id in file_ids {
+	for id in effective_ids {
 		if id >= 0 && slots[id] < 0 {
 			slots[id] = ids.len
 			ids << id
@@ -8560,9 +8573,20 @@ fn (tc &TypeChecker) nodes_of_files(file_ids []int) map[int][]int {
 			lists[slots[id]] << node_idx
 		}
 	}
+	// Fold each generated template file's nodes back onto the host file that
+	// owns the import.
 	mut nodes_by_file := map[int][]int{}
 	for i, id in ids {
-		nodes_by_file[id] = lists[i]
+		host_id := tc.a.template_call_sites[id].id
+		if host_id != 0 && id != host_id {
+			if host_id in nodes_by_file {
+				nodes_by_file[host_id] << lists[i]
+			} else {
+				nodes_by_file[id] = lists[i]
+			}
+		} else {
+			nodes_by_file[id] = lists[i]
+		}
 	}
 	return nodes_by_file
 }
@@ -8735,7 +8759,17 @@ fn (tc &TypeChecker) import_is_used(import_id flat.NodeId, import_node flat.Node
 	}
 	for idx in file_nodes {
 		node := tc.a.nodes[idx]
-		if idx == int(import_id) || node.kind == .import_decl || node.pos.id != import_node.pos.id {
+		// Template files (`$veb.html`/`$tmpl`) are parsed into their own file IDs,
+		// but their nodes still belong to the host file that contains the template
+		// call. Count them there so an import used only inside a template is not
+		// reported as unused.
+		mut same_file := node.pos.id == import_node.pos.id
+		if !same_file {
+			if host_pos := tc.a.template_call_sites[node.pos.id] {
+				same_file = host_pos.id == import_node.pos.id
+			}
+		}
+		if idx == int(import_id) || node.kind == .import_decl || !same_file {
 			continue
 		}
 		mut is_selective_import_child := false
