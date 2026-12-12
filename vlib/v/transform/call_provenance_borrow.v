@@ -363,14 +363,62 @@ fn (mut t Transformer) mark_call_provenance_argument_escapes(id flat.NodeId, cal
 		param_type := call_argument_param_type(param_types, index, variadic) or { types.Type(types.Unknown{}) }
 		implicit_reference := call_provenance_pointer_depth(param_type) >
 			call_provenance_pointer_depth(t.tc.resolve_type(argument))
-		if (actual.is_mut || implicit_reference)
-			&& !(t.call_provenance_storage_borrow_operand(argument, reference_backing_sources)
-				&& t.escape_call_storage_borrow(id, call).borrows(i)) {
-			for source in t.escape_address_sources(argument, amp_sources, ptr_aliases) {
-				t.escaping_amp_sources[source] = true
+		if !actual.is_mut && !implicit_reference {
+			continue
+		}
+		if t.call_provenance_storage_borrow_operand(argument, reference_backing_sources)
+			&& t.escape_call_storage_borrow(id, call).borrows(i) {
+			continue
+		}
+		if field_root := t.call_provenance_storage_borrow_field_root(argument, reference_backing_sources) {
+			if t.escape_call_storage_borrow(id, call).borrows(i) {
+				// `mut v.field` addresses storage inside the value local `v`, and the
+				// callee keeps no copy of that address. Only what `v` already refers to
+				// can still escape through the callee's effects.
+				for source in escape_alias_sources(field_root, amp_sources, ptr_aliases) {
+					t.escaping_amp_sources[source] = true
+				}
+				continue
 			}
 		}
+		for source in t.escape_address_sources(argument, amp_sources, ptr_aliases) {
+			t.escaping_amp_sources[source] = true
+		}
 	}
+}
+
+// call_provenance_storage_borrow_field_root returns `v` for an operand `v.a.b` that
+// projects struct fields held by value out of the value local `v`, so its address lies
+// inside `v`'s own storage. Pointer bases, indexes and loop bindings are rejected.
+fn (t &Transformer) call_provenance_storage_borrow_field_root(id flat.NodeId, reference_backing_sources map[string][]string) ?string {
+	if isnil(t.tc) {
+		return none
+	}
+	mut current := t.fixed_array_unwrap_arg(id)
+	if t.a.node(current).kind != .selector {
+		return none
+	}
+	for {
+		node := t.a.node(current)
+		if node.kind == .ident {
+			name := node.value_text()
+			if name.len == 0 || name in reference_backing_sources
+				|| escape_type_is_pointer(t.tc.resolve_type(current)) {
+				return none
+			}
+			return name
+		}
+		if node.kind != .selector || node.children_count == 0
+			|| t.method_value_has_pointer_receiver(current) {
+			return none
+		}
+		current = t.fixed_array_unwrap_arg(t.a.child(node, 0))
+		// A field reached through a pointer lies in the pointee, not in `v`.
+		if escape_type_is_pointer(t.tc.resolve_type(current)) {
+			return none
+		}
+	}
+	return none
 }
 
 // call_provenance_storage_borrow_operand excludes indirect values and loop bindings
