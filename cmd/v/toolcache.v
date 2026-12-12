@@ -1302,7 +1302,7 @@ const tool_cache_build_lock_wait = 30 * time.minute
 
 // tool_build_environment keeps target link inputs out of the host compiler bootstrap.
 fn tool_build_environment(optional_compiler bool) map[string]string {
-	mut environment := os.environ()
+	mut environment := unsafe { os.environ() }
 	// A tool build already has any VFLAGS it needs in its explicit arguments.
 	environment['VFLAGS'] = ''
 	if optional_compiler {
@@ -1464,7 +1464,7 @@ fn run_windows_cached_tool(executable string, tool_args []string) int {
 	mut process := os.new_process(executable)
 	process.set_args(tool_args)
 	if is_updater {
-		mut environment := os.environ()
+		mut environment := unsafe { os.environ() }
 		environment['VUP_DEFER_CACHE_WIPE'] = '1'
 		process.set_environment(environment)
 	}
