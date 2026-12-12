@@ -28,6 +28,64 @@ const toolcache_wipe_child_env = 'VTEST_TOOLCACHE_WIPE_CHILD'
 const toolcache_wipe_ready_env = 'VTEST_TOOLCACHE_WIPE_READY'
 const toolcache_lock_probe_env = 'VTEST_TOOLCACHE_LOCK_PROBE'
 
+// A release ships its tools built alongside the compiler. The launcher must
+// use such a binary instead of rebuilding the tool, but must ignore one left
+// over from an older build, which need not match the current sources.
+fn test_bundled_tool_binary_release_and_stale() {
+	base := os.join_path(os.vtmp_dir(), 'vls_bundled_${os.getpid()}_${time.now().unix_nano()}')
+	os.mkdir_all(os.join_path(base, 'cmd', 'tools')) or { panic(err) }
+	defer {
+		os.rmdir_all(base) or {}
+	}
+	compiler := os.join_path(base, 'v' + tool_exe_suffix())
+	tool := os.join_path(base, 'cmd', 'tools', 'vfmt' + tool_exe_suffix())
+	source := os.join_path(base, 'cmd', 'tools', 'vfmt.v')
+	os.write_file(compiler, 'compiler') or { panic(err) }
+	os.write_file(tool, 'tool') or { panic(err) }
+	os.write_file(source, 'fn main() {}\n') or { panic(err) }
+	$if !windows {
+		os.system('chmod +x "${tool}"')
+	}
+	now := time.now().unix()
+	os.utime(compiler, now - 10, now - 10) or { panic(err) }
+	os.utime(tool, now, now) or { panic(err) }
+	os.utime(source, now - 20, now - 20) or { panic(err) }
+	found := bundled_tool_binary(base, 'vfmt', source, compiler) or {
+		assert false, 'a release tool must be found'
+		return
+	}
+	assert found == tool, 'the bundled tool is used directly'
+	// Editing a tool source after packaging must invalidate the bundle even
+	// though the compiler timestamp did not change.
+	os.utime(source, now + 1, now + 1) or { panic(err) }
+	assert bundled_tool_binary(base, 'vfmt', source, compiler) == none, 'a bundle with newer sources is ignored'
+	os.utime(source, now - 20, now - 20) or { panic(err) }
+	os.utime(tool, now - 20, now - 20) or { panic(err) }
+	assert bundled_tool_binary(base, 'vfmt', source, compiler) == none, 'a stale bundled tool is ignored'
+	assert bundled_tool_binary(base, 'missing', source, compiler) == none, 'a missing tool is not found'
+	// access(X_OK) also accepts a directory on Unix; that must not be launched.
+	tool_dir := os.join_path(base, 'cmd', 'tools', 'vdoc')
+	os.mkdir_all(tool_dir)!
+	dir_source := os.join_path(tool_dir, 'main.v')
+	os.write_file(dir_source, 'fn main() {}\n')!
+	os.utime(compiler, now - 40, now - 40) or { panic(err) }
+	os.utime(tool_dir, now, now) or { panic(err) }
+	os.utime(dir_source, now - 20, now - 20) or { panic(err) }
+	assert bundled_tool_binary(base, 'vdoc', dir_source, compiler) == none, 'a directory is not a bundled tool'
+	// An explicit cache opt-out must bypass the bundle as well.
+	previous := os.getenv_opt(tool_cache_disable_env) or { '' }
+	os.setenv(tool_cache_disable_env, '1', true)
+	defer {
+		if previous == '' {
+			os.unsetenv(tool_cache_disable_env)
+		} else {
+			os.setenv(tool_cache_disable_env, previous, true)
+		}
+	}
+	os.utime(tool, now + 10, now + 10) or { panic(err) }
+	assert bundled_tool_binary(base, 'vfmt', source, compiler) == none, 'VTOOLS_NO_CACHE bypasses a bundle'
+}
+
 // Reuse the test executable for a bounded pruning probe. Reading a planted FIFO used to
 // block indefinitely while holding the tool's lock, so run that work in a child process.
 fn testsuite_begin() {
@@ -100,6 +158,20 @@ fn testsuite_begin() {
 		})
 		exit(0)
 	}
+}
+
+// The cached tool build tries `-prod` first so frequently invoked tools run
+// an optimized binary, and falls back to a plain build when production
+// compilation fails for the selected toolchain.
+fn test_prod_tool_build_args_appends_prod_once() {
+	plain := prod_tool_build_args(['-o', 'vfmt', 'cmd/tools/vfmt.v']) or {
+		assert false, 'a plain build should gain a production attempt'
+		return
+	}
+	assert plain.last() == '-prod', 'production is attempted first'
+	assert plain.count(it == '-prod') == 1, 'the flag is added exactly once'
+	with_prod := prod_tool_build_args(['-o', 'vfmt', '-prod', 'cmd/tools/vfmt.v'])
+	assert with_prod == none, 'an explicit -prod is not duplicated'
 }
 
 fn test_cached_tool_publishes_and_tracks_its_application_manifest() ! {

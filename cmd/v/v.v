@@ -637,48 +637,160 @@ fn find_external_tool_source(base string) ?string {
 	return none
 }
 
+// bundled_tool_binary returns the tool executable shipped next to the tool's
+// source in a release. Release archives build the tools alongside the
+// compiler, so such a binary is already compiled for this exact compiler and
+// needs neither the tool cache nor a self-hosted build at first use.
+//
+// A bundle is only reused when it still matches what it was built from: the
+// cache must be enabled, the candidate has to be a real file (access(X_OK)
+// also accepts a searchable directory), and none of the tool's sources may be
+// newer than the binary. A binary older than the compiler is ignored too: a
+// source checkout may keep one from a previous build.
+fn bundled_tool_binary(vroot string, tool_name string, tool_source string, compiler string) ?string {
+	if tool_cache_is_disabled() {
+		return none
+	}
+	binary := os.join_path(vroot, 'cmd', 'tools', tool_name + tool_exe_suffix())
+	if !os.is_file(binary) || !os.is_executable(binary) {
+		return none
+	}
+	binary_time := os.file_last_mod_unix(binary)
+	if binary_time < os.file_last_mod_unix(compiler) {
+		return none
+	}
+	for source in tool_key_sources(tool_source) {
+		if os.file_last_mod_unix(source) > binary_time {
+			return none
+		}
+	}
+	return binary
+}
+
 // launch_external_tool starts a `cmd/tools/` program, reusing the binary that was compiled
 // for a previous invocation whenever all of its sources are unchanged. Compiling a tool takes
 // seconds, while running one usually takes milliseconds, so tools that are invoked once per
-// file (`v fmt -verify`, `v vet`) are unusable without this.
+// file (`v fmt -verify`, `v vet`) are unusable without this. A tool bundled with a release
+// is used directly, since it was built for the very compiler that is launching it.
 fn launch_external_tool(vroot string, tool_name string, tool_source string, prefix_args []string, tool_args []string) {
+	if bundled := bundled_tool_binary(vroot, tool_name, tool_source, os.real_path(os.executable())) {
+		if tool_cache_is_verbose() {
+			eprintln('> using the bundled `${tool_name}` at `${bundled}`')
+		}
+		exec_cached_tool(bundled, tool_args)
+	}
 	compile_args := external_tool_compile_args(tool_name, prefix_args)
 	build_args := external_tool_build_args(tool_name, prefix_args)
 	if !tool_cache_is_disabled() {
 		vexe := os.real_path(os.executable())
-		if entry := tool_cache_entry(vexe, vroot, tool_name, tool_source, build_args) {
-			reason := tool_cache_stale_reason(entry)
-			if reason == '' {
-				if tool_cache_is_verbose() {
-					eprintln('> reusing the cached `${tool_name}` at `${entry.binary}`')
-				}
-				exec_cached_tool(entry.binary, tool_args)
-			}
-			// Install what the tool needs from outside vlib first: this can make a recorded
-			// `cannot import module` failure below stale, since it stamps the missing module.
-			install_external_tool_modules(tool_name, tool_source, compile_args)
-			if recorded := unbuildable_tool_failure(entry) {
-				// Rebuilding a tool that is already known to not compile would cost seconds on
-				// every single invocation, so report the recorded failure straight away instead.
-				eprintln(recorded.trim_space())
-				exit(1)
-			}
+		// A working plain build is reused before the production build is tried.
+		// A C-stage failure is deliberately not recorded as a source failure, so
+		// without this check a toolchain that consistently fails `-prod` would
+		// repeat that whole failing build on every invocation before reaching
+		// the plain binary it already has.
+		if plain := fresh_cached_tool_binary(vexe, vroot, tool_name, tool_source, build_args) {
 			if tool_cache_is_verbose() {
-				eprintln('> recompiling `${tool_name}`, because ${reason}')
+				eprintln('> reusing the cached `${tool_name}` at `${plain}`')
 			}
-			build_tool_binary(vexe, entry) or {
-				eprintln(err.msg().trim_space())
-				exit(1)
+			exec_cached_tool(plain, tool_args)
+		}
+		// A production binary runs every invocation faster for the cost of one
+		// slower build, so the cached build tries `-prod` first. Each variant
+		// has its own cache key, and a failed production build falls back to
+		// the plain one instead of failing the invocation.
+		if prod_args := prod_tool_build_args(build_args) {
+			if run_cached_tool_entry(vexe, vroot, tool_name, tool_source, compile_args, prod_args, tool_args, true) {
+				return
 			}
-			exec_cached_tool(entry.binary, tool_args)
-		} else {
-			if tool_cache_is_verbose() {
-				eprintln('> running `${tool_name}` from source, because ${err.msg()}')
-			}
+		}
+		if run_cached_tool_entry(vexe, vroot, tool_name, tool_source, compile_args, build_args, tool_args, false) {
+			return
 		}
 	}
 	install_external_tool_modules(tool_name, tool_source, compile_args)
 	exit(run_uncached_external_tool(os.executable(), tool_name, tool_source, build_args, tool_args))
+}
+
+// prod_tool_build_args returns the build arguments with `-prod` appended, or
+// none when a production build is not attempted: the caller already asked for
+// it, or TinyCC would build it. TinyCC still takes `-prod` without failing,
+// but its code generation does not use it, so attempting it would only slow
+// the one build that `-prod` is meant to speed up.
+fn prod_tool_build_args(build_args []string) ?[]string {
+	if '-prod' in build_args {
+		return none
+	}
+	mut prod_args := build_args.clone()
+	prod_args << '-prod'
+	if pref.tcc_with_prod_requested(prod_args) {
+		return none
+	}
+	return prod_args
+}
+
+// fresh_cached_tool_binary returns a plain cache binary whose recorded inputs
+// still match, or none when that entry has to be built or rebuilt. Keeping the
+// lookup separate from run_cached_tool_entry lets the launcher reuse a working
+// fallback before attempting a production build that may fail again.
+fn fresh_cached_tool_binary(vexe string, vroot string, tool_name string, tool_source string, build_args []string) ?string {
+	entry := tool_cache_entry(vexe, vroot, tool_name, tool_source, build_args) or {
+		return none
+	}
+	if tool_cache_stale_reason(entry) != '' {
+		return none
+	}
+	return entry.binary
+}
+
+// run_cached_tool_entry serves one cache entry: it reuses the binary when
+// fresh, else installs the tool's external modules, refuses a recorded
+// failure, builds, and execs. It never returns on success, since exec replaces
+// the process. False means the caller should try another entry: no usable
+// cache slot, a recorded failure, or a failed build. A failed production
+// build is one such case: the caller falls back to the plain entry.
+fn run_cached_tool_entry(vexe string, vroot string, tool_name string, tool_source string, compile_args []string, build_args []string, tool_args []string, is_prod_fallback bool) bool {
+	entry := tool_cache_entry(vexe, vroot, tool_name, tool_source, build_args) or {
+		if tool_cache_is_verbose() {
+			eprintln('> running `${tool_name}` from source, because ${err.msg()}')
+		}
+		return false
+	}
+	reason := tool_cache_stale_reason(entry)
+	if reason == '' {
+		if tool_cache_is_verbose() {
+			eprintln('> reusing the cached `${tool_name}` at `${entry.binary}`')
+		}
+		exec_cached_tool(entry.binary, tool_args)
+	}
+	// Install what the tool needs from outside vlib first: this can make a recorded
+	// `cannot import module` failure below stale, since it stamps the missing module.
+	install_external_tool_modules(tool_name, tool_source, compile_args)
+	if recorded := unbuildable_tool_failure(entry) {
+		if is_prod_fallback {
+			// A production build already known to fail for these sources is
+			// not an error: the plain build below may still succeed.
+			return false
+		}
+		// Rebuilding a tool that is already known to not compile would cost seconds on
+		// every single invocation, so report the recorded failure straight away instead.
+		eprintln(recorded.trim_space())
+		exit(1)
+	}
+	if tool_cache_is_verbose() {
+		eprintln('> recompiling `${tool_name}`, because ${reason}')
+	}
+	build_tool_binary(vexe, entry) or {
+		if is_prod_fallback {
+			if tool_cache_is_verbose() {
+				eprintln('> production build of `${tool_name}` failed, falling back: ${err.msg().trim_space()}')
+			}
+			return false
+		}
+		eprintln(err.msg().trim_space())
+		exit(1)
+	}
+	exec_cached_tool(entry.binary, tool_args)
+	return true
 }
 
 // run_uncached_external_tool keeps directory inputs from publishing a shared executable
