@@ -5468,10 +5468,8 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	target := tc.parse_type(node.source_value_id())
 	cast_child := tc.a.node(child_id)
 	if cast_child.kind == .empty {
-		tc.check_cast_without_argument(id, node, target)
-		return
-	}
-	if cast_child.kind in [.array_literal, .array_init]
+		// `Type()` has no value to check; it is reported below, after the target type.
+	} else if cast_child.kind in [.array_literal, .array_init]
 		&& array_like_elem_type(unalias_type(target)) != none {
 		tc.annotate_expected_expr(child_id, unalias_type(target))
 		tc.check_node_with_expected_context(child_id, unalias_type(target))
@@ -5601,6 +5599,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	if target is Alias && target.base_type is OptionType
 		&& !flat.source_type_shape(node.source_value_id()).has(.option_type) {
 		tc.record_error(.assignment_mismatch, 'alias to Option type requires to be used as Option type (?${node.value_text()}(...))', id)
+		return
+	}
+	if cast_child.kind == .empty {
+		tc.check_cast_without_argument(id, node, target)
 		return
 	}
 	actual := tc.resolve_type(child_id)

@@ -1019,6 +1019,16 @@ fn (mut p Parser) add(kind flat.NodeKind) flat.NodeId {
 	})
 }
 
+// cast_value_expr parses the value of a type cast after its `(`. `Type()` has no value:
+// the `)` stays for the caller, and the empty child is reported by the checker. Calling
+// `expr` there would consume the `)` and then the `)` of an enclosing call.
+fn (mut p Parser) cast_value_expr() flat.NodeId {
+	if p.tok == .rpar {
+		return p.add(flat.NodeKind.empty)
+	}
+	return p.expr(.lowest)
+}
+
 fn (mut p Parser) add_id(kind_id int) flat.NodeId {
 	return p.add_node(flat.Node{
 		kind: flat.node_kind_from_id(kind_id)
@@ -12195,7 +12205,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 			if lhs_node.kind == .index {
 				if full_name := p.generic_struct_init_type_name(lhs) {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					lhs = p.add_node(flat.Node{
 						kind:           .cast_expr
@@ -12212,7 +12222,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 				if base.kind == .ident && base.value != 'C' {
 					full_name := '${base.value}.${lhs_node.value}'
 					p.next() // skip (
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					lhs = p.add_node(flat.Node{
@@ -13552,7 +13562,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				// type cast: map[K]V(expr), as `?map[K]V(expr)` and `[]T(expr)`
 				if p.tok == .lpar {
 					p.next() // skip (
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.add_node(flat.Node{
@@ -13590,7 +13600,13 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					|| is_builtin_type(name) || p.is_generated_type_name(name)) {
 				local_type_name = p.canonical_integer_type(local_type_name, name_pos, name_end)
 				p.next() // skip (
-				inner := p.expr(.lowest)
+				if p.tok == .rpar && local_type_name in p.cur_fn_generic_params {
+					// The checker leaves generic bodies to their instances, which do not
+					// check casts, so `T()` is reported here.
+					p.record_diagnostic_span('type cast `${local_type_name}()` is missing its argument, use e.g. `${local_type_name}(x)`',
+						name_pos, p.tok_end)
+				}
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.add_node(flat.Node{
@@ -13650,7 +13666,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					p.next()
 					if p.tok == .lpar {
 						p.next()
-						inner := p.expr(.lowest)
+						inner := p.cast_value_expr()
 						p.check(.rpar)
 						cstart := p.add_child(inner)
 						return p.add_node(flat.Node{
@@ -13716,7 +13732,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				type_name := flat.source_type_composition_one(.pointer, name_id)
 				if p.tok == .lpar {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.add_node(flat.Node{
@@ -13782,7 +13798,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				}
 				if p.tok == .lpar && local_type_name != 0 {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.a.add_node(flat.Node{
@@ -13820,7 +13836,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				type_name := flat.source_type_composition_one(.pointer, base_type)
 				if p.tok == .lpar {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.add_node(flat.Node{
@@ -13910,7 +13926,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				type_name := parser_pointer_type_name(depth, p.pointer_type_base_name(p.lit))
 				p.next()
 				p.next()
-				inner := p.expr(.lowest)
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.add_node(flat.Node{
@@ -13990,7 +14006,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			type_name := '?${inner_type}'
 			if p.tok == .lpar {
 				p.next()
-				inner := p.expr(.lowest)
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.add_node(flat.Node{
@@ -13998,6 +14014,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					source_value:   flat.source_type_id(type_name)
 					children_start: cstart
 					children_count: 1
+					pos:            p.span_to(option_start)
 				})
 			}
 			if p.tok == .lcbr {
@@ -14299,7 +14316,7 @@ fn (mut p Parser) pointer_cast_expr_from_current_depth(depth int, start int) ?fl
 	type_like := base_type.starts_with('C.') || parser_name_can_start_pointer_type(short_type)
 	if type_like && type_name.len > depth && p.tok == .lpar {
 		p.next()
-		inner := p.expr(.lowest)
+		inner := p.cast_value_expr()
 		p.check(.rpar)
 		cstart := p.add_child(inner)
 		return p.add_node(flat.Node{
@@ -14407,7 +14424,7 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 			&& field_name[0] >= `A` && field_name[0] <= `Z` {
 			full_name := '${lhs_node.value}.${field_name}'
 			p.next() // skip (
-			inner := p.expr(.lowest)
+			inner := p.cast_value_expr()
 			p.check(.rpar)
 			cstart := p.add_child(inner)
 			return p.add_node_from(flat.Node{
@@ -15453,7 +15470,7 @@ fn (mut p Parser) array_literal() flat.NodeId {
 		p.inside_array_init_type_expr = was_inside_array_init_type_expr
 		if p.tok == .lpar {
 			p.next()
-			inner := p.expr(.lowest)
+			inner := p.cast_value_expr()
 			p.check(.rpar)
 			cstart := p.add_child(inner)
 			return p.add_node(flat.Node{
@@ -15514,7 +15531,7 @@ fn (mut p Parser) array_literal() flat.NodeId {
 			fixed_type := '[${size_str}]${elem_type}'
 			if p.tok == .lpar {
 				p.next()
-				inner := p.expr(.lowest)
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.a.add_node(flat.Node{

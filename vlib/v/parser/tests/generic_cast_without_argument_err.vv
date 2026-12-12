@@ -1,0 +1,11 @@
+struct Point {
+	x int
+}
+
+fn zero[T]() T {
+	return T()
+}
+
+fn main() {
+	println(zero[Point]())
+}

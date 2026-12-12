@@ -1,0 +1,7 @@
+vlib/v/parser/tests/generic_cast_without_argument_err.vv:6:9: error: type cast `T()` is missing its argument, use e.g. `T(x)`
+    4 | 
+    5 | fn zero[T]() T {
+    6 |     return T()
+      |            ~~~
+    7 | }
+    8 |

@@ -1,34 +1,69 @@
-vlib/v/checker/tests/cast_without_argument_err.vv:9:7: error: type cast `Point()` is missing its argument, use `Point{}` to create a struct
-    7 | 
-    8 | fn main() {
-    9 |     _ := Point()
+vlib/v/checker/tests/cast_without_argument_err.vv:19:7: error: type cast `Point()` is missing its argument, use `Point{}` to create a struct
+   17 | 
+   18 | fn main() {
+   19 |     _ := Point()
       |          ~~~~~~~
-   10 |     _ := PointAlias()
-   11 |     _ := Shape()
-vlib/v/checker/tests/cast_without_argument_err.vv:10:7: error: type cast `PointAlias()` is missing its argument, use `PointAlias{}` to create a struct
-    8 | fn main() {
-    9 |     _ := Point()
-   10 |     _ := PointAlias()
+   20 |     _ := PointAlias()
+   21 |     _ := Shape()
+vlib/v/checker/tests/cast_without_argument_err.vv:20:7: error: type cast `PointAlias()` is missing its argument, use `PointAlias{}` to create a struct
+   18 | fn main() {
+   19 |     _ := Point()
+   20 |     _ := PointAlias()
       |          ~~~~~~~~~~~~
-   11 |     _ := Shape()
-   12 |     _ := int()
-vlib/v/checker/tests/cast_without_argument_err.vv:11:7: error: type cast `Shape()` is missing its argument, use e.g. `Shape(x)`
-    9 |     _ := Point()
-   10 |     _ := PointAlias()
-   11 |     _ := Shape()
+   21 |     _ := Shape()
+   22 |     _ := int()
+vlib/v/checker/tests/cast_without_argument_err.vv:21:7: error: type cast `Shape()` is missing its argument, use e.g. `Shape(x)`
+   19 |     _ := Point()
+   20 |     _ := PointAlias()
+   21 |     _ := Shape()
       |          ~~~~~~~
-   12 |     _ := int()
-   13 |     _ := ?Point()
-vlib/v/checker/tests/cast_without_argument_err.vv:12:7: error: type cast `int()` is missing its argument, use e.g. `int(x)`
-   10 |     _ := PointAlias()
-   11 |     _ := Shape()
-   12 |     _ := int()
+   22 |     _ := int()
+   23 |     _ := ?Point()
+vlib/v/checker/tests/cast_without_argument_err.vv:22:7: error: type cast `int()` is missing its argument, use e.g. `int(x)`
+   20 |     _ := PointAlias()
+   21 |     _ := Shape()
+   22 |     _ := int()
       |          ~~~~~
-   13 |     _ := ?Point()
-   14 | }
-vlib/v/checker/tests/cast_without_argument_err.vv:13:15: error: type cast `?Point()` is missing its argument, use e.g. `?Point(x)`
-   11 |     _ := Shape()
-   12 |     _ := int()
-   13 |     _ := ?Point()
-      |                  ^
-   14 | }
+   23 |     _ := ?Point()
+   24 |     println(Point())
+vlib/v/checker/tests/cast_without_argument_err.vv:23:7: error: type cast `?Point()` is missing its argument, use e.g. `?Point(x)`
+   21 |     _ := Shape()
+   22 |     _ := int()
+   23 |     _ := ?Point()
+      |          ~~~~~~~~
+   24 |     println(Point())
+   25 |     _ := take(Point())
+vlib/v/checker/tests/cast_without_argument_err.vv:24:10: error: type cast `Point()` is missing its argument, use `Point{}` to create a struct
+   22 |     _ := int()
+   23 |     _ := ?Point()
+   24 |     println(Point())
+      |             ~~~~~~~
+   25 |     _ := take(Point())
+   26 |     _ := Holder{}.take(Point())
+vlib/v/checker/tests/cast_without_argument_err.vv:25:12: error: type cast `Point()` is missing its argument, use `Point{}` to create a struct
+   23 |     _ := ?Point()
+   24 |     println(Point())
+   25 |     _ := take(Point())
+      |               ~~~~~~~
+   26 |     _ := Holder{}.take(Point())
+   27 |     _ := (Point())
+vlib/v/checker/tests/cast_without_argument_err.vv:26:21: error: type cast `Point()` is missing its argument, use `Point{}` to create a struct
+   24 |     println(Point())
+   25 |     _ := take(Point())
+   26 |     _ := Holder{}.take(Point())
+      |                        ~~~~~~~
+   27 |     _ := (Point())
+   28 |     _ := Unknown()
+vlib/v/checker/tests/cast_without_argument_err.vv:27:8: error: type cast `Point()` is missing its argument, use `Point{}` to create a struct
+   25 |     _ := take(Point())
+   26 |     _ := Holder{}.take(Point())
+   27 |     _ := (Point())
+      |           ~~~~~~~
+   28 |     _ := Unknown()
+   29 | }
+vlib/v/checker/tests/cast_without_argument_err.vv:28:7: error: unknown type `Unknown`
+   26 |     _ := Holder{}.take(Point())
+   27 |     _ := (Point())
+   28 |     _ := Unknown()
+      |          ~~~~~~~~~
+   29 | }
