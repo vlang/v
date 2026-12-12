@@ -1,0 +1,81 @@
+name: AMD64 native semantic regression diagnostic
+on:
+  pull_request:
+    paths:
+      - .github/workflows/amd64_native_semantic_diagnostic.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: base
+            revision: c993716153acb226ab8cf0e5de6c291a5eaddf51
+          - role: candidate
+            revision: 12692aa00e8352d90f64fe3c87801b304a52764c
+          - role: current
+            revision: 988206437973ce5500b7013cebe6f3f8c2d53009
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+        with:
+          profile: full
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Build and run original native tests, then identify failing mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./v self
+          git rev-parse HEAD
+          ./v version
+          test "$(git hash-object vlib/v/gen/amd64/native_sum_guard_test.v)" = 6863906e9880cca6d6e999adaa06c1ff2f1ca043
+          test "$(git hash-object vlib/v/gen/amd64/native_type_identity_test.v)" = cf7bfc669b493b906c46bd2464bfab3a44e1d021
+          mkdir -p "$RUNNER_TEMP/native-logs"
+          failed=0
+          for fixture in native_sum_guard_test native_type_identity_test; do
+            set +e
+            ./v -silent "vlib/v/gen/amd64/$fixture.v" > "$RUNNER_TEMP/native-logs/$fixture.original.log" 2>&1
+            status=$?
+            set -e
+            cat "$RUNNER_TEMP/native-logs/$fixture.original.log"
+            printf 'ORIGINAL %s status=%s\n' "$fixture" "$status"
+            if [ "$status" != 0 ]; then failed=1; fi
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          for name in ('native_sum_guard_test', 'native_type_identity_test'):
+              p = Path('vlib/v/gen/amd64') / (name + '.v')
+              text = p.read_text()
+              anchor = 'result := os.exec([output])'
+              assert text.count(anchor) == 1
+              p.write_text(text.replace(anchor, anchor + "\n\t\t\teprintln('NATIVE_MODE building_v=\${building_v} exit=\${result.exit_code}')".replace('\\$', '$')))
+          PY
+          ./v fmt -w vlib/v/gen/amd64/native_sum_guard_test.v vlib/v/gen/amd64/native_type_identity_test.v
+          git diff > "$RUNNER_TEMP/native-logs/mode-trace.diff"
+          for fixture in native_sum_guard_test native_type_identity_test; do
+            set +e
+            ./v -silent "vlib/v/gen/amd64/$fixture.v" > "$RUNNER_TEMP/native-logs/$fixture.mode.log" 2>&1
+            status=$?
+            set -e
+            cat "$RUNNER_TEMP/native-logs/$fixture.mode.log"
+            printf 'INSTRUMENTED %s status=%s\n' "$fixture" "$status"
+            if [ "$status" != 0 ]; then failed=1; fi
+          done
+          git restore vlib/v/gen/amd64/native_sum_guard_test.v vlib/v/gen/amd64/native_type_identity_test.v
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-semantic-${{ matrix.role }}
+          path: ${{ runner.temp }}/native-logs
