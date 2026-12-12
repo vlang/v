@@ -1,11 +1,13 @@
 module module_cache_fixture
 
 import os
+import time
 
 // Helpers of the module_cache*_test.v files. Each of those is a test program of its own, so
 // that the test runner can run them at the same time.
 
 const module_cache_vlib_dir = os.dir(os.dir(os.dir(os.dir(@FILE))))
+const fixture_mtime = time.utc().unix() - 3600
 
 // module_cache_vtmp_path returns the temporary folder of this test program.
 pub fn module_cache_vtmp_path() string {
@@ -19,11 +21,15 @@ pub fn module_cache_compiler() string {
 	return @VEXE
 }
 
-// write_module_cache_file writes `source` to the file `relative_path` of the project `root`.
+// write_module_cache_file writes a fixture with a distinct timestamp that predates
+// the next build marker, including when an edit keeps the file size unchanged.
 pub fn write_module_cache_file(root string, relative_path string, source string) {
 	path := os.join_path(root, relative_path)
 	os.mkdir_all(os.dir(path)) or { panic(err) }
+	previous_mtime := os.file_last_mod_unix(path)
+	mtime := if previous_mtime >= fixture_mtime { previous_mtime + 1 } else { fixture_mtime }
 	os.write_file(path, source) or { panic(err) }
+	os.utime(path, mtime, mtime) or { panic(err) }
 }
 
 // create_module_cache_vroot makes `root` a V root whose standard library is the one of this tree.

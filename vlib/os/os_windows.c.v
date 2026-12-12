@@ -7,7 +7,7 @@ import encoding.utf8.validate
 #include <process.h>
 #include <winerror.h>
 
-// path_separator is the platform specific separator string, used between the folders, and filenames in a path. It is '/' on POSIX, and '\\' on Windows.
+// path_separator is the platform specific separator string, used between the folders and filenames in a path. It is '/' on POSIX, and '\\' on Windows.
 pub const path_separator = '\\'
 
 // path_delimiter is the platform specific delimiter string, used between the paths in environment variables like PATH. It is ':' on POSIX, and ';' on Windows.
@@ -29,6 +29,252 @@ fn C.GetShortPathNameW(&u16, &u16, u32) u32
 fn C.AddVectoredExceptionHandler(u32, voidptr) voidptr
 
 fn C._getpid() i32
+
+// The pinned TCC import library does not export SetFileInformationByHandle.
+// Use the real SDK calling convention when invoking the resolved address.
+#define v_os_set_file_info(address, handle, info_class, buffer, size) (((BOOL (WINAPI *)(HANDLE, int, LPVOID, DWORD))(address))((handle), (info_class), (buffer), (size)))
+
+fn C.v_os_set_file_info(address voidptr, handle voidptr, info_class int, buffer voidptr, size u32) i32
+
+// os.rmdir opens a directory the way RemoveDirectoryW does, through ntdll, whose functions are
+// looked up at run time too, so that no compiler needs an import library for them.
+#define v_os_nt_to_relative_name(address, dos_name, nt_name, relative) (((LONG (NTAPI *)(PCWSTR, PVOID, PVOID, PVOID))(address))((dos_name), (nt_name), NULL, (relative)))
+#define v_os_nt_release_relative_name(address, relative) (((VOID (NTAPI *)(PVOID))(address))((relative)))
+#define v_os_nt_free_name(address, nt_name) (((VOID (NTAPI *)(PVOID))(address))((nt_name)))
+#define v_os_nt_create_file(address, handle, access, attributes, io, share, disposition, options) (((LONG (NTAPI *)(PHANDLE, ACCESS_MASK, PVOID, PVOID, PVOID, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG))(address))((handle), (access), (attributes), (io), NULL, 0, (share), (disposition), (options), NULL, 0))
+
+fn C.v_os_nt_to_relative_name(address voidptr, dos_name &u16, nt_name voidptr, relative voidptr) i32
+fn C.v_os_nt_release_relative_name(address voidptr, relative voidptr)
+fn C.v_os_nt_free_name(address voidptr, nt_name voidptr)
+fn C.v_os_nt_create_file(address voidptr, handle voidptr, access u32, attributes voidptr, io voidptr, share u32, disposition u32, options u32) i32
+
+// RemoveNtCalls holds the ntdll functions os.rmdir opens a directory with.
+struct RemoveNtCalls {
+	to_relative_name voidptr // RtlDosPathNameToRelativeNtPathName_U_WithStatus
+	release_relative voidptr // RtlReleaseRelativeName
+	free_name        voidptr // RtlFreeUnicodeString
+	create_file      voidptr // NtCreateFile
+}
+
+fn remove_nt_calls() RemoveNtCalls {
+	ntdll := C.GetModuleHandleA(c'ntdll.dll')
+	if ntdll == 0 {
+		return RemoveNtCalls{}
+	}
+	return RemoveNtCalls{
+		to_relative_name: C.GetProcAddress(ntdll, c'RtlDosPathNameToRelativeNtPathName_U_WithStatus')
+		release_relative: C.GetProcAddress(ntdll, c'RtlReleaseRelativeName')
+		free_name:        C.GetProcAddress(ntdll, c'RtlFreeUnicodeString')
+		create_file:      C.GetProcAddress(ntdll, c'NtCreateFile')
+	}
+}
+
+fn (n RemoveNtCalls) found() bool {
+	return n.to_relative_name != unsafe { nil } && n.release_relative != unsafe { nil }
+		&& n.free_name != unsafe { nil } && n.create_file != unsafe { nil }
+}
+
+// RemoveNtName is UNICODE_STRING, RemoveRelativeName RTL_RELATIVE_NAME_U, RemoveObjectAttributes
+// OBJECT_ATTRIBUTES and RemoveIoStatus IO_STATUS_BLOCK.
+struct RemoveNtName {
+	length         u16
+	maximum_length u16
+	buffer         voidptr
+}
+
+struct RemoveRelativeName {
+	name                 RemoveNtName
+	containing_directory voidptr
+	cur_dir_ref          voidptr
+}
+
+struct RemoveObjectAttributes {
+mut:
+	length                      u32
+	root_directory              voidptr
+	object_name                 voidptr
+	attributes                  u32
+	security_descriptor         voidptr
+	security_quality_of_service voidptr
+}
+
+struct RemoveIoStatus {
+	status      voidptr
+	information uint
+}
+
+// SYNCHRONIZE, OBJ_CASE_INSENSITIVE and FILE_OPEN; the open options are FILE_DIRECTORY_FILE,
+// FILE_SYNCHRONOUS_IO_NONALERT, FILE_OPEN_FOR_BACKUP_INTENT and FILE_OPEN_REPARSE_POINT.
+const remove_access_synchronize = u32(0x00100000)
+const remove_name_case_insensitive = u32(0x40)
+const remove_disposition_open = u32(1)
+const remove_open_options = u32(0x1 | 0x20 | 0x4000 | 0x200000)
+
+// remove_open_directory opens the directory, or the directory link, at `wpath` itself, asking
+// `access`, as RemoveDirectoryW opens it: the same conversion of the path, a relative path
+// opened through the handle of the current directory, and the same open options, so that
+// anything that is not a directory (a file, a pipe, a device) is refused by the open itself and
+// never opened. It returns the handle, or nil when the conversion or the open is refused.
+fn remove_open_directory(nt RemoveNtCalls, wpath &u16, access u32) voidptr {
+	mut name := RemoveNtName{}
+	mut relative := RemoveRelativeName{}
+	if C.v_os_nt_to_relative_name(nt.to_relative_name, wpath, voidptr(&name), voidptr(&relative)) < 0 {
+		return unsafe { nil }
+	}
+	defer {
+		C.v_os_nt_release_relative_name(nt.release_relative, voidptr(&relative))
+		C.v_os_nt_free_name(nt.free_name, voidptr(&name))
+	}
+	mut attributes := RemoveObjectAttributes{
+		length:      u32(sizeof(RemoveObjectAttributes))
+		object_name: voidptr(&name)
+		attributes:  remove_name_case_insensitive
+	}
+	// The conversion gives a name relative to the current directory's handle when the path is
+	// relative to it; RemoveDirectoryW then opens that name from that handle.
+	if relative.name.length != 0 {
+		attributes.root_directory = relative.containing_directory
+		attributes.object_name = voidptr(&relative.name)
+	}
+	mut io := RemoveIoStatus{}
+	mut handle := unsafe { nil }
+	status := C.v_os_nt_create_file(nt.create_file, voidptr(&handle), access | remove_access_synchronize,
+		voidptr(&attributes), voidptr(&io), walk_share_all, remove_disposition_open, remove_open_options)
+	if status < 0 {
+		return unsafe { nil }
+	}
+	return handle
+}
+
+// remove_directory_by_name removes the directory at `path` with RemoveDirectoryW, as os.rmdir did
+// before it opened the directory itself, and returns its error.
+fn remove_directory_by_name(path string, wpath &u16) ! {
+	if !C.RemoveDirectoryW(wpath) {
+		code := int(C.GetLastError())
+		return error_win32(msg: 'Failed to remove "${path}"', code: code)
+	}
+}
+
+fn set_file_info_address() voidptr {
+	kernel32 := C.GetModuleHandleA(c'kernel32.dll')
+	if kernel32 == 0 {
+		return unsafe { nil }
+	}
+	return C.GetProcAddress(kernel32, c'SetFileInformationByHandle')
+}
+
+// RemoveBasicInfo is FILE_BASIC_INFO. A time of 0 leaves that time as it is.
+struct RemoveBasicInfo {
+mut:
+	creation_time    i64
+	last_access_time i64
+	last_write_time  i64
+	change_time      i64
+	attributes       u32
+}
+
+// DELETE, FILE_READ_ATTRIBUTES and FILE_WRITE_ATTRIBUTES: the rights a removal asks for.
+const remove_access_delete = u32(0x00010000)
+const remove_access_read_attributes = u32(0x80)
+const remove_access_write_attributes = u32(0x100)
+// FileBasicInfo sets the attributes, FileDispositionInfo marks the object for deletion.
+const remove_info_basic = 0
+const remove_info_disposition = 4
+// FileDispositionInfoEx, and its flags DELETE, POSIX_SEMANTICS and IGNORE_READONLY_ATTRIBUTE.
+const remove_info_disposition_ex = 21
+const remove_flag_delete = u32(0x1)
+const remove_flag_posix_semantics = u32(0x2)
+const remove_flag_ignore_read_only = u32(0x10)
+// ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED and ERROR_INVALID_FUNCTION: FileDispositionInfoEx
+// is not available. The same three make Rust's std fall back to FileDispositionInfo.
+const remove_errors_unsupported = [u32(87), 50, 1]
+// ERROR_DIRECTORY ("The directory name is invalid").
+const remove_error_not_directory = 267
+
+// remove_directory_windows removes the directory, or the directory link, at `path`.
+// It opens the object as RemoveDirectoryW does, the link itself when `path` is a link, so that
+// anything that is not a directory (a file, a pipe, a device) is refused by the open and never
+// opened, and it changes the directory only through that handle. It marks the directory for a
+// POSIX-style deletion that ignores the read-only flag, so no attribute changes. Where that kind
+// of deletion is not available, a read-only directory has that flag alone cleared before it is
+// marked for deletion, and the attributes are put back if marking fails.
+// When the path cannot be converted or the open is refused, for any reason, the path is handed to
+// RemoveDirectoryW, so the error, and the directory removed if any, are what it gives.
+// The removal completes when the handle is closed, on return.
+fn remove_directory_windows(path string, wpath &u16) ! {
+	set_info := set_file_info_address()
+	nt := remove_nt_calls()
+	if set_info == unsafe { nil } || !nt.found() {
+		// Windows before Vista: remove by name, without touching the attributes.
+		return remove_directory_by_name(path, wpath)
+	}
+	handle := remove_open_directory(nt, wpath, remove_access_delete | remove_access_read_attributes | remove_access_write_attributes)
+	if handle == unsafe { nil } {
+		// RemoveDirectoryW refuses the same paths for the same reasons and gives its own code; it
+		// asks fewer rights, so a directory whose attributes may not be written, and that is not
+		// read-only, is removed by it, as os.rmdir always did.
+		return remove_directory_by_name(path, wpath)
+	}
+	defer {
+		C.CloseHandle(handle)
+	}
+	// BY_HANDLE_FILE_INFORMATION starts with the attributes.
+	info := [13]u32{}
+	if C.GetFileInformationByHandle(handle, voidptr(&info[0])) == 0 {
+		code := int(C.GetLastError())
+		return error_win32(msg: 'Failed to remove "${path}"', code: code)
+	}
+	attrs := info[0]
+	// The open already refuses anything else; this keeps a file from being marked for deletion
+	// should that ever change.
+	if attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) == 0 {
+		return error_win32(msg: 'Failed to remove "${path}"', code: remove_error_not_directory)
+	}
+	// FILE_DISPOSITION_INFO_EX is one ULONG of flags. A POSIX-style delete takes the name out of
+	// its parent at once, even while another handle holds the directory open, as RemoveDirectoryW
+	// does; ignoring the read-only flag leaves the attributes as they are.
+	mut flags := remove_flag_delete | remove_flag_posix_semantics | remove_flag_ignore_read_only
+	// `-d v_os_force_disposition_fallback` asks for a class Windows does not have, which it refuses
+	// with ERROR_INVALID_PARAMETER: the tests use it to run the fallback below on NTFS.
+	ex_class := $if v_os_force_disposition_fallback ? { 9999 } $else { remove_info_disposition_ex }
+	// `-d v_os_force_disposition_code=N` skips that call and takes N as its error, so that the
+	// tests can give it the codes no local file system returns.
+	forced_code := u32($d('v_os_force_disposition_code', 0))
+	mut ex_code := forced_code
+	if forced_code == 0 {
+		if C.v_os_set_file_info(set_info, handle, ex_class, voidptr(&flags), 4) != 0 {
+			return
+		}
+		ex_code = C.GetLastError()
+	}
+	if ex_code !in remove_errors_unsupported {
+		return error_win32(msg: 'Failed to remove "${path}"', code: int(ex_code))
+	}
+	// FileDispositionInfoEx is refused as unsupported here: mark it the older way.
+	mut basic := RemoveBasicInfo{
+		attributes: attrs
+	}
+	mut changed := false
+	if attrs & u32(C.FILE_ATTRIBUTE_READONLY) != 0 {
+		basic.attributes = attrs & ~u32(C.FILE_ATTRIBUTE_READONLY)
+		if C.v_os_set_file_info(set_info, handle, remove_info_basic, voidptr(&basic), u32(sizeof(basic))) == 0 {
+			code := int(C.GetLastError())
+			return error_win32(msg: 'Failed to remove "${path}"', code: code)
+		}
+		changed = true
+	}
+	// FILE_DISPOSITION_INFO is one BOOLEAN: true marks the object for deletion.
+	mark := u8(1)
+	if C.v_os_set_file_info(set_info, handle, remove_info_disposition, voidptr(&mark), 1) == 0 {
+		// Read the error before any other API call can overwrite it.
+		code := int(C.GetLastError())
+		if changed {
+			basic.attributes = attrs
+			C.v_os_set_file_info(set_info, handle, remove_info_basic, voidptr(&basic), u32(sizeof(basic)))
+		}
+		return error_win32(msg: 'Failed to remove "${path}"', code: code)
+	}
+}
 
 // executable_suffixes are the extensions tried for a command name without one,
 // in the order of the default `PATHEXT` (`.COM;.EXE;.BAT;.CMD`), which is what
@@ -457,6 +703,8 @@ const walk_info_next = 10
 const walk_info_attribute_tag = 9
 // INVALID_FILE_ATTRIBUTES: what a look that failed gives in place of attributes.
 const walk_attributes_unknown = u32(0xFFFFFFFF)
+// ERROR_PATH_NOT_FOUND: what a look gives for a path a directory above which is gone.
+const walk_error_path_not_found = 3
 // Where FILE_ID_BOTH_DIR_INFO, one entry of such a listing, keeps what a walk reads.
 const walk_entry_attributes = 56
 const walk_entry_name_bytes = 60
@@ -468,6 +716,8 @@ struct WalkPending {
 	// listed_as_dir is what the listing of its folder said: a directory that is not a link.
 	// It can be out of date by the time the path is visited, see walk_list.
 	listed_as_dir bool
+	// listed_as_link is what the listing said as well: a link, to a directory or to a file.
+	listed_as_link bool
 }
 
 // WalkKind is what walk_list found a pending path to be.
@@ -510,7 +760,8 @@ fn walk_root(path string) WalkPending {
 // where a walk used to spend most of its time. That is also why an entry that was not listed
 // as a directory is not opened here.
 fn walk_list(pending WalkPending, mut remaining []WalkPending) WalkKind {
-	return walk_list_with(pending, mut remaining, 0, walk_info_first)
+	kind, _ := walk_list_with(pending, mut remaining, 0, walk_info_first)
+	return kind
 }
 
 // walk_attributes returns the file attributes of what `handle` has open, which was opened under
@@ -572,9 +823,10 @@ fn walk_list_handle(handle voidptr, path string, first_class int, mut remaining 
 			name := unsafe { string_from_wide2(&u16(entry + walk_entry_name), int(name_bytes / 2)) }
 			if name != '.' && name != '..' {
 				remaining << WalkPending{
-					path:          path + path_separator + name
-					listed_as_dir: (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) != 0
+					path:           path + path_separator + name
+					listed_as_dir:  (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) != 0
 						&& (attr & windows_file_attribute_reparse_point) == 0
+					listed_as_link: (attr & windows_file_attribute_reparse_point) != 0
 				}
 			}
 			if next == 0 {
@@ -587,24 +839,36 @@ fn walk_list_handle(handle voidptr, path string, first_class int, mut remaining 
 }
 
 // walk_list_by_name appends the entries of the directory `path` to `remaining` as
-// walk_list_handle does, and returns whether the directory could be listed. It finds the
-// directory by its name, as `ls` does and as a walk did before. walk_list_with uses it
-// only for a directory that walk_list_handle could not list.
-fn walk_list_by_name(path string, mut remaining []WalkPending) bool {
+// walk_list_handle does, each as `prefix` and its name. It returns 0 when the directory was
+// listed, and otherwise the code that the search for its entries failed with; nothing was added
+// then. `prefix` is the path with a separator after it; walk_ext passes the root as its
+// caller wrote it, which may end in a separator already. It finds the
+// directory by its name, as `ls` does and as a walk did before, so it lists what a link leads
+// to. walk_list_with uses it only for a directory that walk_list_handle could not list.
+// walk_ext and walk_dir use it for their root, which they read by its name as they did before.
+fn walk_list_by_name(path string, prefix string, mut remaining []WalkPending) int {
+	if path == '' {
+		// The pattern would be `\*`, the root of the current drive, as in walk_list_with.
+		// No caller passes it: each one leaves the empty path out before.
+		return walk_error_path_not_found
+	}
 	mut found := Win32finddata{}
 	wpattern := (path + path_separator + '*').to_wide()
 	search := C.FindFirstFile(wpattern, voidptr(&found))
+	// Read before the release, which is free to change it.
+	failed := if search == invalid_handle_value { int(C.GetLastError()) } else { 0 }
 	unsafe { free(wpattern) }
 	if search == invalid_handle_value {
-		return false
+		return failed
 	}
 	for {
 		name := unsafe { string_from_wide(&found.c_file_name[0]) }
 		if name != '.' && name != '..' {
 			remaining << WalkPending{
-				path:          path + path_separator + name
-				listed_as_dir: (found.dw_file_attributes & u32(C.FILE_ATTRIBUTE_DIRECTORY)) != 0
+				path:           prefix + name
+				listed_as_dir:  (found.dw_file_attributes & u32(C.FILE_ATTRIBUTE_DIRECTORY)) != 0
 					&& (found.dw_file_attributes & windows_file_attribute_reparse_point) == 0
+				listed_as_link: (found.dw_file_attributes & windows_file_attribute_reparse_point) != 0
 			}
 		}
 		if C.FindNextFile(search, voidptr(&found)) == 0 {
@@ -612,39 +876,65 @@ fn walk_list_by_name(path string, mut remaining []WalkPending) bool {
 		}
 	}
 	C.FindClose(search)
-	return true
+	return 0
 }
 
 // walk_list_with is walk_list, with the first way of asking what the directory is and the
 // first class of its listing given by the caller: see walk_attributes and walk_list_handle.
+fn walk_list_with(pending WalkPending, mut remaining []WalkPending, first_way int, first_class int) (WalkKind, int) {
+	return walk_list_with_name(pending, mut remaining, first_way, first_class, pending.path)
+}
+
+// walk_list_with_name is walk_list_with, with the path that it lists by name when the listing
+// through the handle fails given by the caller: walk_list_with passes `pending.path`, and a test
+// passes another path, to make that listing fail as well.
+// It returns, with what `pending` is, 0 when it listed `pending`, when it opened a link, and
+// when `pending` was not listed as a directory. Otherwise it returns the code of what failed,
+// read when it failed: the open, ERROR_DIRECTORY when what it opened or looked at is no
+// directory, or the listing that failed last. A path that could not be opened is looked up once
+// more, to tell a directory from a link and from what is no directory, but that look gives no
+// code of its own except ERROR_DIRECTORY. walk_dir reports the code, so the reason is never
+// that of a later look at what the path names by then.
 // What opened and does not say what it is, in any of the three ways, is listed through its
 // handle like a directory, and is one when that works: the handle was opened without following
 // a link, so this lists a link itself, which has no entries, and never what it leads to.
 // A directory that said it is no link and can not be listed through its handle is listed by
 // name while the handle is still open. That is the one place where a walk on Windows finds a
 // directory by its name again, as a walk does on other systems.
-fn walk_list_with(pending WalkPending, mut remaining []WalkPending, first_way int, first_class int) WalkKind {
+fn walk_list_with_name(pending WalkPending, mut remaining []WalkPending, first_way int, first_class int, by_name string) (WalkKind, int) {
+	mut failed := 0
 	if !pending.listed_as_dir || pending.path == '' {
 		// The empty path with a separator after it would be the root of the current drive.
 		// It is what is left of a root that was empty or only separators, which is not walked.
-		return .other
+		return .other, failed
 	}
 	wpath := (pending.path + path_separator).to_wide()
 	handle := C.CreateFileW(wpath, walk_access_list, walk_share_all, unsafe { nil }, u32(C.OPEN_EXISTING),
 		walk_open_flags, unsafe { nil })
 	if handle == invalid_handle_value {
+		failed = int(C.GetLastError())
 		// Nothing is listed, so nothing depends on this second look by name: it only tells a
 		// directory that may not be listed, which is passed over, from a link that may not be,
-		// and from a path that is gone or is no directory.
-		attr := C.GetFileAttributesW(wpath)
+		// and from a path that is gone or is no directory. The code stays that of the open, but
+		// for what is no directory, which gets the code `ls` gives.
 		unsafe { free(wpath) }
-		if attr == walk_attributes_unknown || (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) == 0 {
-			return .other
+		// A trailing separator prevents Windows from finding a regular file by name.
+		lookup_path := pending.path.to_wide()
+		attr := C.GetFileAttributesW(lookup_path)
+		unsafe { free(lookup_path) }
+		if attr == walk_attributes_unknown {
+			return .other, failed
+		}
+		if (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) == 0 {
+			failed = error_code_notdir
+			return .other, failed
 		}
 		if (attr & windows_file_attribute_reparse_point) != 0 {
-			return .link
+			// The code stays that of the open: what failed to open may have become a link only
+			// after the open, and walk_dir reports that it could not list it.
+			return .link, failed
 		}
-		return .entered
+		return .entered, failed
 	}
 	attr := walk_attributes(handle, wpath, first_way)
 	unsafe { free(wpath) }
@@ -653,24 +943,29 @@ fn walk_list_with(pending WalkPending, mut remaining []WalkPending, first_way in
 		// a FIFO open under a path that ends in a separator, and are neither entered nor a root.
 		if (attr & u32(C.FILE_ATTRIBUTE_DIRECTORY)) == 0 {
 			C.CloseHandle(handle)
-			return .other
+			failed = error_code_notdir
+			return .other, failed
 		}
 		if (attr & windows_file_attribute_reparse_point) != 0 {
 			C.CloseHandle(handle)
-			return .link
+			return .link, failed
 		}
 	}
 	first := remaining.len
-	mut listed := walk_list_handle(handle, pending.path, first_class, mut remaining)
-	if !listed && attr != walk_attributes_unknown {
-		// A listing by name follows a link, so it is only for what said that it is none.
-		listed = walk_list_by_name(pending.path, mut remaining)
+	listed := walk_list_handle(handle, pending.path, first_class, mut remaining)
+	if !listed {
+		failed = int(C.GetLastError())
+		if attr != walk_attributes_unknown {
+			// A listing by name follows a link, so it is only for what said that it is none.
+			// It is entered whether this works or not; failed says which.
+			failed = walk_list_by_name(by_name, by_name + path_separator, mut remaining)
+		}
 	}
 	C.CloseHandle(handle)
 	if attr == walk_attributes_unknown && !listed {
 		// It did not say what it is and could not be listed either, so nothing shows that it
 		// is a directory.
-		return .other
+		return .other, failed
 	}
 	mut lo := first
 	mut hi := remaining.len - 1
@@ -679,7 +974,7 @@ fn walk_list_with(pending WalkPending, mut remaining []WalkPending, first_way in
 		lo++
 		hi--
 	}
-	return .entered
+	return .entered, failed
 }
 
 // walk_windows is the implementation of `walk` on Windows.
@@ -710,6 +1005,98 @@ fn walk_with_context_windows(path string, context voidptr, fcb FnWalkContextCB) 
 		fcb(context, cur.path)
 		walk_list(cur, mut remaining)
 	}
+}
+
+// walk_ext_windows is the implementation of `walk_ext` on Windows. It adds to `out` what
+// impl_walk_ext adds, in the same order and with the same paths, except for a name that ends in
+// a space below the root: it is what the listing says it is, where impl_walk_ext looked it up
+// under the name without the space. So a directory `x ` is listed as itself, and a file `x `
+// beside a directory `x` is added, where impl_walk_ext took it for that directory.
+// The root is found by its name, as impl_walk_ext finds it: every spelling of it is read the
+// way it was, a root that is a link to a directory is listed, and the paths start with the
+// root as the caller wrote it. Below the root an entry is what the listing of its directory
+// said it is, and a directory is opened and listed as walk_list does it, so no entry is looked
+// up by name.
+fn walk_ext_windows(path string, ext string, mut out []string, opts WalkParams) {
+	if !is_dir(path) {
+		return
+	}
+	// One separator comes between the root and a name, also where the root ends in one.
+	prefix := if path.ends_with(path_separator) { path } else { path + path_separator }
+	mut remaining := []WalkPending{cap: 1000}
+	if walk_list_by_name(path, prefix, mut remaining) != 0 {
+		return
+	}
+	// Popping visits the entries in the order of the listing.
+	remaining.reverse_in_place()
+	for remaining.len > 0 {
+		cur := remaining.pop()
+		name := cur.path.all_after_last(path_separator)
+		if !opts.hidden && name.starts_with('.') {
+			continue
+		}
+		if walk_list(cur, mut remaining) == .entered {
+			continue
+		}
+		if name.ends_with(ext) {
+			out << cur.path
+		}
+	}
+}
+
+// walk_dir_children_windows returns the entries of the directory `cpath` for walk_dir, each
+// with what the listing says it is, in no order that walk_dir relies on: it sorts them.
+// `listed` says that `cpath` was itself listed as a directory. It is opened then without
+// following a link and listed through what was opened, as walk_list does it. A link to a
+// directory (it was replaced by one) that opens has no entries and no error, as a link is not
+// followed.
+// What can not be listed gives the reason walk_list_with found when the open or the listing
+// failed, and the path is not looked at again, so the reason is about what was opened:
+// - what Windows finds under its name is no directory: error_code_notdir (ERROR_DIRECTORY);
+// - ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND: error_code_noent (ERROR_FILE_NOT_FOUND);
+// - any other code: that code, of the open or the listing that failed.
+// The root of a walk was not listed. It is found by its name, as before.
+fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
+	mut found := []WalkPending{}
+	if listed {
+		// A link that opened has no entries and gives 0, so it is no error.
+		_, failed := walk_list_with(WalkPending{ path: cpath, listed_as_dir: true }, mut found,
+			0, walk_info_first)
+		if failed != 0 {
+			mut code := failed
+			if code == walk_error_path_not_found {
+				// ERROR_PATH_NOT_FOUND: Windows could not find the path. `ls` gives error_code_noent
+				// for every path it can not find, and so does walk_dir.
+				code = error_code_noent
+			}
+			return error_with_code('walk_dir could not list "${cpath}": ' + get_error_msg(code),
+				code)
+		}
+	} else if walk_list_by_name(cpath, cpath + path_separator, mut found) != 0 {
+		// It can not be listed with what each entry is. The names alone, or the reason.
+		names := ls(cpath)!
+		return names.map(WalkDirPending{
+			path: join_path_single(cpath, it)
+			name: it
+		})
+	}
+	mut children := []WalkDirPending{cap: found.len}
+	for entry in found {
+		name := entry.path.all_after_last(path_separator)
+		children << WalkDirPending{
+			path:   join_path_single(cpath, name)
+			name:   name
+			listed: true
+			typ:    if entry.listed_as_link {
+				FileType.symbolic_link
+			} else if entry.listed_as_dir {
+				FileType.directory
+			} else {
+				FileType.regular
+			}
+		}
+	}
+	return children
 }
 
 // mkdir creates a new directory with the specified path.
@@ -899,11 +1286,15 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	mut sa := SecurityAttributes{}
 	sa.n_length = sizeof(C.SECURITY_ATTRIBUTES)
 	sa.b_inherit_handle = true
+	// From here until this process has closed its copy of the pipe's write end, no
+	// other thread may create a child: it would inherit that end and hold it open.
+	v_os_execute_lock()
 	create_pipe_ok := C.CreatePipe(voidptr(&child_stdout_read), voidptr(&child_stdout_write),
 		voidptr(&sa), 0)
 	if !create_pipe_ok {
 		error_num := int(C.GetLastError())
 		error_msg := get_error_msg(error_num)
+		v_os_execute_unlock()
 		return Result{
 			exit_code: error_num
 			output:    'exec failed (CreatePipe): ${error_msg}'
@@ -918,6 +1309,9 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	if !set_handle_info_ok {
 		error_num := int(C.GetLastError())
 		error_msg := get_error_msg(error_num)
+		close_valid_handle(&child_stdout_read)
+		close_valid_handle(&child_stdout_write)
+		v_os_execute_unlock()
 		return Result{
 			exit_code: error_num
 			output:    'exec failed (SetHandleInformation): ${error_msg}'
@@ -952,12 +1346,16 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	if !create_process_ok {
 		error_num := int(C.GetLastError())
 		error_msg := get_error_msg(error_num)
+		close_valid_handle(&child_stdout_read)
+		close_valid_handle(&child_stdout_write)
+		v_os_execute_unlock()
 		return Result{
 			exit_code: error_num
 			output:    'exec failed (CreateProcess) with code ${error_num}: ${error_msg} cmd: ${display_cmd}'
 		}
 	}
 	close_valid_handle(&child_stdout_write)
+	v_os_execute_unlock()
 	buf := [4096]u8{}
 	mut read_data := strings.new_builder(1024)
 	for {

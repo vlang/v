@@ -117,75 +117,48 @@ fn test_fastc_aggregate_local_arguments_reject_coercions_and_special_storage() {
 	assert ordinary.render_selfhost_scalar_call_argument([FastcExpressionToken{ tok: .name, lit: 'record' }], flat.source_type_id('fixture__Record')) == none
 }
 
-fn test_fastc_aggregate_call_arguments_preserve_values_from_field_storage() {
+// A fixed-array view passed to a mut parameter must remain alive during the call.
+// Clang's scope instrumentation catches an address escaping a statement-expression block.
+fn test_fastc_fixed_array_mut_view_lifetime() {
 	$if !macos && !linux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_aggregate_arguments_${os.getpid()}')
+	clang := os.find_abs_path_of_executable('clang') or { return }
+	root := os.join_path(os.vtmp_dir(), 'fastc_fixed_view_lifetime_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-
-struct Record {
-mut:
-	count int
-	items []int
-	entries map[string]int
-}
-struct Holder {
-	record Record
-	items []Record
-	entries map[string]Record
-}
-fn read_record(value Record) int {
-	mut copy := value
-	copy.count += 10
-	return copy.count + copy.items[0] + copy.entries["entry"]
-}
-fn read_array(values []Record) int {
-	return read_record(values[0])
-}
-fn read_map(values map[string]Record) int {
-	return read_record(values["record"])
-}
-fn read_nested(values [][]Record) int {
-	return read_array(values[0])
-}
-fn from_reference(mut value Record) int {
-	return read_record(value)
-}
-fn main() {
-	holder := Holder{
-		record: Record{count: 2, items: [3], entries: {"entry": 5}}
-		items: [Record{count: 2, items: [3], entries: {"entry": 5}}]
-		entries: {"record": Record{count: 2, items: [3], entries: {"entry": 5}}}
+	source_path := os.join_path(root, 'main.c')
+	program := os.join_path(root, 'program')
+	flags := ['-O1', '-fno-omit-frame-pointer', '-fsanitize=address',
+		'-fsanitize-address-use-after-scope', source_path, '-o', program]
+	// Some Clang installations lack the sanitizer runtime. Probe it independently.
+	os.write_file(source_path, 'int main(void) { return 0; }') or { panic(err) }
+	available := cmdexec.run(clang, flags)
+	if available.exit_code != 0 {
+		return
 	}
-	mut record := holder.record
-	items := holder.items
-	entries := holder.entries
-	nested := [items]
-	assert read_record(record) == 20
-	assert read_array(items) == 20
-	assert read_map(entries) == 20
-	assert read_nested(nested) == 20
-	assert from_reference(mut record) == 20
-	assert record.count == 2
-	assert record.items[0] == 3
-	assert record.entries["entry"] == 5
+	probe := cmdexec.run(program, [])
+	if probe.exit_code != 0 {
+		return
+	}
+	view := fastc_fixed_array_view('Array', '2', 'sizeof(int)', 'data')
+	os.write_file(source_path, '#include <assert.h>
+typedef struct { void *data; int len; int cap; int element_size; } Array;
+__attribute__((noinline)) static void fill(Array *a) {
+	assert(a->len == 2 && a->element_size == sizeof(int));
+	((int *)a->data)[0] = 42;
+}
+int main(void) {
+	int data[2] = {1, 2};
+	fill(${view});
+	assert(data[0] == 42 && data[1] == 2);
+	return 0;
 }
 ') or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.backend = 'fastc'
-	prefs.ccompiler = 'clang'
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	c_source := generate_files([root], prefs) or { panic(err) }
-	c_path := os.join_path(root, 'main.c')
-	program := os.join_path(root, 'program')
-	os.write_file(c_path, c_source) or { panic(err) }
-	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-O2', '-o', program, c_path])
+	build := cmdexec.run(clang, flags)
 	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
+	run := cmdexec.run_in_merged_with_env(program, [], root, {
+		'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'
+	})
 	assert run.exit_code == 0, run.output
 }

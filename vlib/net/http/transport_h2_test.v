@@ -308,6 +308,10 @@ fn h2t_h1only_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 			}
 			sofar << buf[..n]
 		}
+		if sofar.bytestr().starts_with('GET /drop HTTP/1.1\r\n') {
+			conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\no') or {}
+			return
+		}
 		if s.hold_h1_responses {
 			s.h1_requests <- true
 			_ := <-s.h1_release
@@ -343,6 +347,30 @@ fn start_h2t_h1only_srv(mut s H2PoolSrv) !(int, &mbedtls.SSLListener, thread) {
 	})!
 	th := spawn h2t_h1only_srv_loop(mut s, mut listener)
 	return port, listener, th
+}
+
+fn test_h2_fallback_h1_does_not_replay_when_retries_are_disabled() ! {
+	mut server := &H2PoolSrv{}
+	port, mut listener, th := start_h2t_h1only_srv(mut server)!
+	defer { stop_h2_pool_srv(mut listener, th) }
+	mut transport := new_transport()
+	defer { transport.close_idle() }
+	req := prepare(
+		url:          'https://127.0.0.1:${port}/drop'
+		validate:     false
+		enable_http2: true
+		max_retries:  0
+	)!
+	assert transport.round_trip(req, .get, 'https', '127.0.0.1', port, '/warm', '', req.header)!.status_code == 200
+	key := transport_pool_key(req, 'https', '127.0.0.1', port)
+	raw := req.build_request_headers_opts(.get, '127.0.0.1', port, 443, '/drop', '', req.header,
+		false)!
+	transport.h2_use_h1_pool_or_dial(req, key, raw, .get, '127.0.0.1', port, '/drop', '',
+		req.header) or {
+		assert server.accept_count() == 1
+		return
+	}
+	assert false, 'expected the truncated HTTP/1.1 response to fail'
 }
 
 // Concurrent first requests to a fresh h1-only origin must not be
@@ -1447,23 +1475,9 @@ fn test_h2_pooled_transport_concurrent_read_write_close() {
 	}
 }
 
-// write() must not fail a stalled write against h2_pooled_io_timeout (50ms):
-// conn.write() (write_ptr in both TLS backends) reuses the SAME `duration`
-// field that set_read_timeout() configures for its own internal
-// WANT_READ/WANT_WRITE retry loop, so without widening it for the span of the
-// call, a peer that merely stops draining mid-write — still connected, not
-// closed — would fail almost immediately instead of getting the intended
-// h2_pooled_write_stall_limit (30s) budget (Codex P2, vlang/v#27643
-// pullrequestreview-4628439062, discussion 3522170277).
-//
-// The client socket is forced non-blocking and its send buffer shrunk so the
-// local kernel buffer (and the peer's un-drained TCP receive window) fill in
-// a few KB, deterministically, instead of the ~200KB+ a default-size, still
-// blocking socket needs (client sockets in this codebase are never switched
-// to non-blocking mode outside this test — see dial()/connect() in
-// vlib/net/mbedtls and vlib/net/openssl — so on a real pooled connection
-// mbedtls_ssl_write's own WANT_WRITE branch never fires in the first place;
-// forcing it here isolates the reused-duration defect on its own terms).
+// A stalled write uses the connection's write timeout, independently of the
+// short h2_pooled_io_timeout needed by the background reader. Shrink the send
+// buffer so backpressure occurs promptly while the peer stays connected.
 fn test_h2_pooled_transport_write_survives_stall_past_io_timeout() {
 	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0') or {
 		assert false, 'port: ${err}'
@@ -1522,13 +1536,8 @@ fn test_h2_pooled_transport_write_survives_stall_past_io_timeout() {
 		write_done <- true
 	}()
 
-	// On buggy code (write() reusing h2_pooled_io_timeout for its own
-	// internal retry budget) the write has always already failed by ~65ms —
-	// see the standalone repro this test is derived from — even though the
-	// connection is perfectly healthy and has not been closed. A comfortable
-	// multiple of that interval must still find the write in flight: that is
-	// only possible if it is retrying against something much longer than
-	// 50ms.
+	// A write still in progress after several read-poll intervals proves the
+	// short reader timeout has not replaced its separate write budget.
 	mut returned_early := false
 	select {
 		_ := <-write_done {

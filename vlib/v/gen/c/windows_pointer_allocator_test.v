@@ -1,14 +1,20 @@
 module main
 
 import os
+import v.cmdexec
+import v.util.vtest
 
-fn testsuite_begin() {
-	// The mock runtimes compile generated Windows functions with clang and expect the
-	// GCC-style C, not the `__declspec` spellings that `-cc msvc`, the VFLAGS of the
-	// MSVC CI jobs, writes; let these generations use the default compiler.
-	if os.getenv('VFLAGS').contains('msvc') {
-		os.unsetenv('VFLAGS')
+// run_windows_allocator_probe preserves the flags of the requested target compiler.
+fn run_windows_allocator_probe(compiler string, args []string) os.Result {
+	// The allocator mocks use the GCC-style C output.
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
 	}
+	return cmdexec.run_in_merged_with_env(compiler, args, '', environment)
 }
 
 fn allocator_test_c_function(generated string, signature string) string {
@@ -53,6 +59,12 @@ fn allocator_test_mock_runtime(declarations string) string {
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef V_NULL
+#define V_NULL ((void*)0)
+#endif
+#ifndef V_ALIGNOF
+#define V_ALIGNOF(x) __alignof__(x)
+#endif
 #define _WIN32 1
 #define _aligned_malloc mock_aligned_malloc
 #define _aligned_free mock_aligned_free
@@ -61,6 +73,14 @@ typedef unsigned int u32;
 typedef int64_t i64;
 typedef struct { void* _object; } IError;
 static IError builtin__none__, builtin__error_sentinel;
+// The allocator entry points ask the scoped arenas of the thread first
+// (vlib/builtin/arena_notd_no_builtin_arena.c.v). This program creates none.
+static u32 g_arena_hooks_ready;
+static u8* (*g_arena_alloc_hook)();
+static u8* (*g_arena_realloc_hook)();
+static bool (*g_arena_owns_hook)();
+#define atomic_load_u32(pointer) (*(pointer))
+#define _unlikely_(condition) (condition)
 ${declarations}
 static void* live[16];
 static void* bases[16];
@@ -132,20 +152,22 @@ fn main() {
 	release_c(foreign)
 }
 ')!
-	generated_result := os.exec([@VEXE, '-nocache', '-os', 'windows', '-gc', 'none', '-manualfree',
-		'-o', c_source, source])
+	generated_result := run_windows_allocator_probe(@VEXE, ['-nocache', '-os', 'windows', '-gc',
+		'none', '-manualfree', '-o', c_source, source])
 	assert generated_result.exit_code == 0, generated_result.output
 	generated := os.read_file(c_source)!
 	allocate := allocator_test_c_function(generated, 'u8* v_malloc(i64 n) {')
 	copy := allocator_test_c_function(generated, 'void* memdup(void* src, i64 sz) {')
 	deallocate := allocator_test_c_function(generated, 'void v_free(void* ptr) {')
+	free_impl := allocator_test_c_function(generated, 'void free_impl(void* ptr, bool use_prealloc) {')
 	assert allocate.contains('_aligned_malloc(n, 1)'), allocate
 	assert copy.contains('v_malloc(sz)'), copy
-	assert deallocate.contains('_aligned_free(ptr)'), deallocate
+	assert deallocate.contains('free_impl(ptr, true)'), deallocate
+	assert free_impl.contains('_aligned_free(ptr)'), free_impl
 	promoted := allocator_test_c_function(generated, 'main__Holder* promoted(void) {')
 	promoted_allocation := promoted.split_into_lines()[1].trim_space()
 	assert promoted_allocation.contains('v3_aligned_memdup('), promoted_allocation
-	assert promoted_allocation.contains('__alignof__(main__Holder)'), promoted_allocation
+	assert promoted_allocation.contains('V_ALIGNOF(main__Holder)'), promoted_allocation
 	// Run the emitted Windows allocator paths with CRT mocks that reject crossed
 	// allocation families, without requiring a Windows SDK on the test host.
 	mock_source := os.join_path(dir, 'allocator_mock.c')
@@ -156,6 +178,7 @@ typedef struct { main__NaturalCell values[2]; } main__NaturalHolder;
 ')}
 ${allocate}
 ${copy}
+${free_impl}
 ${deallocate}
 ${allocator_test_c_function(generated, 'static inline void* v3_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')}
 ${allocator_test_c_function(generated, 'static inline void v3_aligned_free(void* p) {')}
@@ -248,9 +271,10 @@ fn main() { implicit_aligned()
  implicit_generic_nested_aligned()
  implicit_generic_borrowed_wrapper(&seed) }
 ')!
-	// The launcher resolves -autofree through its shared ownership compiler.
-	result := os.exec([@VEXE, '-nocache', '-os', 'windows', '-gc', 'none', '-autofree', '-no-closures',
-		'-o', c_source, source])
+	compiler_cc := $if windows { os.find_abs_path_of_executable('gcc') or { cc } } $else { cc }
+	compiler := vtest.build_ownership_compiler(@VEXE, dir, compiler_cc)!
+	result := run_windows_allocator_probe(compiler, ['-nocache', '-os', 'windows', '-gc', 'none',
+		'-autofree', '-no-closures', '-o', c_source, source])
 	assert result.exit_code == 0, result.output
 	generated := os.read_file(c_source)!
 	root_helpers := ['AlignedValue', 'NaturalValue', 'AlignedValue', 'GenericAlignedValue_AlignedCell',
@@ -290,6 +314,7 @@ fn main() { implicit_aligned()
 	os.write_file(mock_source, '${allocator_test_mock_runtime(declarations)}
 ${allocator_test_c_function(generated, 'u8* v_malloc(i64 n) {')}
 ${allocator_test_c_function(generated, 'void* memdup(void* src, i64 sz) {')}
+${allocator_test_c_function(generated, 'void free_impl(void* ptr, bool use_prealloc) {')}
 ${allocator_test_c_function(generated, 'void v_free(void* ptr) {')}
 ${allocator_test_c_function(generated, 'static inline void* v3_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')}
 ${allocator_test_c_function(generated, 'static inline void v3_aligned_free(void* p) {')}

@@ -177,7 +177,10 @@ fn test_get_raw_stdin_reads_every_byte_until_eof() {
 	assert stdin_probe.feed('get_raw_stdin', '') == ''
 	assert stdin_probe.feed('get_raw_stdin', 'unterminated') == 'unterminated'
 	// The encoded output exceeds common pipe capacities and must drain before wait.
-	payload := '0123456789'.repeat(20_000) + '\x00tail'
+	block := '0123456789'.repeat(200)
+	mut parts := []string{len: 100, cap: 101, init: block}
+	parts << '\x00tail'
+	payload := parts.join('')
 	assert stdin_probe.feed('get_raw_stdin', payload) == payload
 }
 

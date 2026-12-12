@@ -1,27 +1,29 @@
 // vtest build: present_sqlite3?
+// vtest vflags: -w
+// LegacyInsertOnlyRecord deliberately keeps the deprecated `sql_insert_only` attribute.
 import db.sqlite
 import orm
 import time
 
 struct InsertOnlyAudit {
 mut:
-	creator string @[sql_insert_only; sql: 'created_by']
+	creator string @[immutable; sql: 'created_by']
 }
 
 struct InsertOnlyRecord {
 	InsertOnlyAudit
 mut:
-	id         int       @[primary; sql_insert_only]
-	created_at time.Time @[sql_insert_only]
-	note       ?string   @[sql_insert_only]
-	status     string    @[sql_insert_only; default: '`new`']
+	id         int       @[primary; immutable]
+	created_at time.Time @[immutable]
+	note       ?string   @[immutable]
+	status     string    @[immutable; default: '`new`']
 	name       string
 }
 
 struct InsertOnlyKey {
 mut:
-	id    int     @[primary; sql_insert_only]
-	value ?string @[sql_insert_only]
+	id    int     @[primary; immutable]
+	value ?string @[immutable]
 }
 
 fn test_insert_only_fields_allow_inserts_reads_filters_and_memory_mutation() {
@@ -205,8 +207,8 @@ fn test_upsert_inserts_protected_values_and_preserves_them_on_conflict() {
 
 struct InsertOnlyUpsertRecord {
 mut:
-	id      int    @[primary; sql_insert_only]
-	creator string @[sql_insert_only; sql: 'created_by']
+	id      int    @[primary; immutable]
+	creator string @[immutable; sql: 'created_by']
 	name    string
 }
 
@@ -242,7 +244,7 @@ fn test_empty_save_and_bulk_update_return_errors() {
 }
 
 struct InsertOnlySerialRecord {
-	id   int @[primary; sql: serial; sql_insert_only]
+	id   int @[primary; sql: serial; immutable]
 	name string
 }
 
@@ -263,8 +265,15 @@ fn test_insert_only_serial_primary_keys_are_generated() {
 struct InsertOnlyRenamedRecord {
 mut:
 	id      int    @[primary]
-	creator string @[sql_insert_only; sql: 'created_by']
+	creator string @[immutable; sql: 'created_by']
 	name    string @[sql: 'creator']
+}
+
+struct LegacyInsertOnlyRecord {
+mut:
+	id      int    @[primary]
+	creator string @[sql_insert_only; sql: 'created_by']
+	name    string
 }
 
 fn test_automatic_updates_match_insert_only_physical_columns() {
@@ -289,4 +298,26 @@ fn test_automatic_updates_match_insert_only_physical_columns() {
 	upserted := sql db { select from InsertOnlyRenamedRecord where id == 1 }!
 	assert upserted[0].creator == 'protected'
 	assert upserted[0].name == 'upsert'
+}
+
+fn test_sql_insert_only_alias_preserves_update_protection() {
+	mut db := sqlite.connect(':memory:')!
+	defer { db.close() or {} }
+	sql db { create table LegacyInsertOnlyRecord }!
+	mut record := LegacyInsertOnlyRecord{ id: 1, creator: 'protected', name: 'before' }
+	sql db { insert record into LegacyInsertOnlyRecord }!
+	record.creator = 'must not change'
+	record.name = 'saved'
+	orm.save(db, record)!
+	record.name = 'bulk'
+	orm.update_many(mut db, [record], 'id')!
+	mut query := orm.new_query[LegacyInsertOnlyRecord](db)
+	query.set('created_by=?,name=?', 'must not change', 'query')!.where('id = ?', 1)!.update() or {
+		assert err.msg().contains('insert-only field `LegacyInsertOnlyRecord.creator`')
+		rows := sql db { select from LegacyInsertOnlyRecord where id == 1 }!
+		assert rows[0].creator == 'protected'
+		assert rows[0].name == 'bulk'
+		return
+	}
+	assert false, 'sql_insert_only alias must keep update protection'
 }

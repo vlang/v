@@ -1,54 +1,186 @@
 import os
+import v.cmdexec
 
-const vexe = @VEXE
-const vtmp_folder = os.join_path(os.vtmp_dir(), 'division_by_zero_runtime_tests')
+const runtime_panic_program = r'import os
 
-@[markused]
-const turn_off_vcolors = os.setenv('VCOLORS', 'never', true)
-
-fn test_indirect_integer_division_by_zero_panics_in_v() {
-	output :=
-		compile_and_run_program('fn divide(a int, b int) int {\n\treturn a / b\n}\n\nfn main() {\n\tprintln(divide(1, 0))\n}\n', [])
-	assert_valid_panic_output(output, 'division by zero')
-}
-
-fn test_indirect_integer_modulo_by_zero_panics_in_v() {
-	output :=
-		compile_and_run_program('fn modulo(a int, b int) int {\n\treturn a % b\n}\n\nfn main() {\n\tprintln(modulo(3, 0))\n}\n', [])
-	assert_valid_panic_output(output, 'modulo by zero')
-}
-
-fn assert_valid_panic_output(output string, message string) {
-	normalized := output.replace('\r', '')
-	assert normalized.contains('V panic: ${message}'), normalized
-	assert !normalized.to_lower().contains('runtime error:'), normalized
-}
-
-fn test_debug_integer_division_by_zero_panics_in_v() {
-	output := compile_and_run_program('fn divide(a int, b int) int { return a / b }\nfn main() { println(divide(1, 0)) }\n', ['-g'])
-	assert_valid_panic_output(output, 'division by zero')
-}
-
-fn test_backtrace_returns_before_a_panic() {
-	output := compile_and_run_program("fn inner() { _ = print_backtrace_skipping_top_frames(0); panic('after backtrace') }\nfn main() { inner() }\n", [])
-	assert_valid_panic_output(output, 'after backtrace')
-}
-
-fn compile_and_run_program(source string, flags []string) string {
-	os.mkdir_all(vtmp_folder) or {}
-	defer {
-		os.rmdir_all(vtmp_folder) or {}
+fn inner(x int) int {
+	if x > 2 {
+		panic("boom ${x}")
 	}
-	source_path := os.join_path(vtmp_folder, 'division_by_zero_program.v')
-	exe_path := os.join_path(vtmp_folder, 'division_by_zero_test${exe_suffix()}')
-	os.write_file(source_path, source) or { panic(err) }
-	compilation := os.exec([vexe, ...flags, '-o', exe_path, source_path])
-	assert compilation.exit_code == 0, 'compilation failed: ${compilation.output}'
-	result := os.exec([exe_path])
-	assert result.exit_code != 0, 'program unexpectedly succeeded'
-	return result.output
+	return x
 }
 
-fn exe_suffix() string {
-	return if os.user_os() == 'windows' { '.exe' } else { '' }
+fn middle(x int) int {
+	return inner(x + 1)
+}
+
+fn divide(a int, b int) int {
+	return a / b
+}
+
+fn modulo(a int, b int) int {
+	return a % b
+}
+
+fn backtrace_then_panic() {
+	_ = print_backtrace_skipping_top_frames(0)
+	panic("after backtrace")
+}
+
+fn show() {
+	print_backtrace()
+}
+
+fn clear_for_scalar_store(mut values []i64) i64 {
+	values.clear()
+	return 42
+}
+
+fn check_scalar_array(mode string) {
+	mut values := []i64{len: 1, cap: 2}
+	if mode == "negative" || mode == "upper" {
+		index := if mode == "negative" { -1 } else { 1 }
+		values[index] = 42
+	} else if mode == "clear" {
+		values[0] = clear_for_scalar_store(mut values)
+	} else if mode == "nogrow" {
+		unsafe { values.flags.set(.nogrow) }
+		values << 1
+		values << 2
+	} else {
+		// A synthetic full header exercises the guard without allocating its capacity.
+		unsafe { values.len = max_int; values.cap = max_int }
+		values << 42
+	}
+}
+
+fn main() {
+	if os.args.len == 1 {
+		println(middle(2))
+		return
+	}
+	mode := os.args[1]
+	match mode {
+		"divide" { println(divide(1, 0)) }
+		"modulo" { println(modulo(3, 0)) }
+		"backtrace" { backtrace_then_panic() }
+		"show_backtrace" { show() }
+		"addr2line" {
+			eprintln("backtrace_addr2line_probe")
+			print_backtrace()
+		}
+		"negative", "upper", "clear", "nogrow", "overflow" { check_scalar_array(mode) }
+		else { panic("unknown panic probe") }
+	}
+}
+'
+
+fn test_runtime_panics_and_backtraces() ! {
+	root := os.join_path(os.vtmp_dir(), 'division_by_zero_runtime_tests_${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	bin_dir := os.join_path(root, 'bin')
+	run_dir := os.join_path(root, 'run')
+	os.mkdir_all(bin_dir)!
+	os.mkdir_all(run_dir)!
+	source_path := os.join_path(root, 'division_by_zero_program.v')
+	os.write_file(source_path, runtime_panic_program)!
+	environment := {
+		'VCOLORS': 'never'
+	}
+	messages := {
+		'divide':    'division by zero'
+		'modulo':    'modulo by zero'
+		'backtrace': 'after backtrace'
+	}
+	suffix := $if windows { '.exe' } $else { '' }
+	mut build_flags := []string{}
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// Use the shard's no-GC mode for both panic probes.
+			build_flags << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Keep the inferred define order to share the module cache.
+			build_flags << '-glibc'
+		}
+	}
+	for debug in [false, true] {
+		exe_path := if debug {
+			os.join_path(bin_dir, 'backtrace_addr2line_probe${suffix}')
+		} else {
+			os.join_path(root, 'division_by_zero_test${suffix}')
+		}
+		flags := if debug { ['-g'] } else { []string{} }
+		compilation := cmdexec.run_in_merged_with_env(@VEXE, [...flags, ...build_flags, '-o', exe_path,
+			source_path], '', environment)
+		assert compilation.exit_code == 0, 'compilation failed: ${compilation.output}'
+		modes := if debug { ['divide'] } else { ['divide', 'modulo', 'backtrace'] }
+		for mode in modes {
+			result := cmdexec.run_in_merged_with_env(exe_path, [mode], '', environment)
+			assert result.exit_code != 0, '${mode} unexpectedly succeeded'
+			normalized := result.output.replace('\r', '')
+			assert normalized.contains('V panic: ${messages[mode]}'), normalized
+			assert !normalized.to_lower().contains('runtime error:'), normalized
+		}
+		if debug {
+			check_backtrace_from_path(bin_dir, run_dir)!
+		} else {
+			check_scalar_array_panics(exe_path, environment)
+			check_panic_position_without_debug_info(exe_path, source_path, environment)
+		}
+	}
+}
+
+fn check_panic_position_without_debug_info(exe_path string, source_path string, environment map[string]string) {
+	result := cmdexec.run_in_merged_with_env(exe_path, [], '', environment)
+	assert result.exit_code == 1, result.output
+	lines := result.output.replace('\r', '').split_into_lines()
+	assert lines[0] == 'V panic: boom 3', result.output
+	assert lines[1] == '     at: ${source_path.replace('\\', '/')}:5 in main.inner()', result.output
+	$if macos {
+		// libSystem's backtrace() works for every C compiler, TinyCC included.
+		frames := lines.filter(it.ends_with('()') && !it.contains(' '))
+		assert frames == ['inner()', 'middle()', 'main()'], result.output
+		assert result.output.contains('(build with `-g` to see the .v line of every frame)'), result.output
+
+		caller := cmdexec.run_in_merged_with_env(exe_path, ['show_backtrace'], '', environment)
+		assert caller.exit_code == 0, caller.output
+		caller_frames := caller.output.split_into_lines().filter(it.ends_with('()')
+			&& !it.contains(' '))
+		assert caller_frames == ['show()', 'main()'], caller.output
+	}
+}
+
+fn check_scalar_array_panics(exe_path string, environment map[string]string) {
+	messages := {
+		'negative': 'array.set: index out of range'
+		'upper':    'array.set: index out of range'
+		'clear':    'array.set: index out of range'
+		'nogrow':   'array.ensure_cap: array with the flag'
+		'overflow': 'array.push: len bigger than max_int'
+	}
+	for mode, message in messages {
+		result := cmdexec.run_in_merged_with_env(exe_path, [mode], '', environment)
+		assert result.exit_code != 0, '${mode}: ${result.output}'
+		assert result.output.contains(message), '${mode}: ${result.output}'
+	}
+}
+
+fn check_backtrace_from_path(bin_dir string, run_dir string) ! {
+	old_path := os.getenv('PATH')
+	old_wd := os.getwd()
+	defer {
+		os.chdir(old_wd) or {}
+		os.setenv('PATH', old_path, true)
+	}
+	os.setenv('PATH', '${bin_dir}${os.path_delimiter}${old_path}', true)
+	os.chdir(run_dir)!
+	// Keep argv[0] bare and the working directory outside the executable's directory.
+	result := os.exec(['backtrace_addr2line_probe', 'addr2line'])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('backtrace_addr2line_probe'), result.output
+	assert !result.output.contains('addr2line:'), result.output
+	assert !result.output.contains('No such file'), result.output
 }

@@ -123,3 +123,36 @@ fn test_generics_chans_select() {
 	println(y)
 	assert true
 }
+
+// ListenerController stores listeners without the waiters used by EventController.
+pub struct ListenerController[T] {
+mut:
+	id        int
+	listeners map[int]EventListener[T]
+}
+
+fn (mut ec ListenerController[T]) generate_id() int {
+	return ec.id++
+}
+
+// emit calls the listener through the map values array.
+pub fn (mut ec ListenerController[T]) emit(e T, options EmitOptions) {
+	if ec.listeners.len == 1 {
+		f := ec.listeners.values()[0]
+		f(e) or {
+			if g := options.error_handler {
+				g(0, err)
+			}
+		}
+		return
+	}
+}
+
+fn test_generic_array_method_call_with_multi_types() {
+	foo := ListenerController[Foo]{}
+	println(foo)
+	assert foo.id == 0
+	bar := ListenerController[Bar]{}
+	println(bar)
+	assert bar.id == 0
+}

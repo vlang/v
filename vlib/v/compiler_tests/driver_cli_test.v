@@ -2,6 +2,7 @@ import os
 import time
 import v.cmdexec
 import v.compiler_tests.driver_signals
+import v.compiler_tests.module_cache_fixture { write_module_cache_file }
 import v.pref
 import v.util
 
@@ -70,15 +71,17 @@ fn driver_cli_executable(path string) string {
 	return path
 }
 
-// driver_cli_module_cache_args prepends to `args` a C compiler that builds through
-// the module cache. A Windows `-prod` build that names no `-cc` takes MSVC when a
-// Developer Command Prompt is set up, as in the MSVC CI job, and the module cache
-// does not compile with MSVC (only with TinyCC, Clang, GCC and MinGW), so a test of
-// that cache names the MinGW GCC there.
+// driver_cli_module_cache_args prepends to `args` a system C compiler that builds
+// through the module cache. `-prod` bypasses that cache, so the tests of it build
+// for development, and naming the compiler keeps them off the bundled TinyCC.
+// The module cache does not compile with MSVC (only with TinyCC, Clang, GCC and
+// MinGW), so on Windows they name the MinGW GCC.
 fn driver_cli_module_cache_args(args []string) []string {
 	mut result := []string{cap: args.len + 2}
 	$if windows {
 		result << ['-cc', 'gcc']
+	} $else {
+		result << ['-cc', 'cc']
 	}
 	result << args
 	return result
@@ -1146,28 +1149,27 @@ fn test_driver_no_skip_unused_bypasses_warm_cgen_cache() {
 	}
 	v3_bin := build_driver_cli_v3()
 	source := os.join_path(root, 'main.v')
-	os.mkdir_all(os.join_path(root, 'cached'))!
-	os.write_file(os.join_path(root, 'cached', 'cached.v'), 'module cached\n\npub fn value() int { return 40 }\n')!
-	os.write_file(source, 'module main\n\nimport cached\n\nfn identity[T](value T) T { return value }\n\nfn unused_value() int { return 7 }\n\nfn main() { println(identity(cached.value() + 2)) }\n')!
+	write_module_cache_file(root, 'cached/cached.v', 'module cached\n\npub fn value() int { return 40 }\n')
+	write_module_cache_file(root, 'main.v', 'module main\n\nimport cached\n\nfn identity[T](value T) T { return value }\n\nfn unused_value() int { return 7 }\n\nfn main() { println(identity(cached.value() + 2)) }\n')
 	mut environment := os.environ()
 	environment['VTMP'] = os.join_path(root, 'vtmp')
 	environment['V3CACHE'] = os.join_path(root, 'cache')
 
 	cold_output := os.join_path(root, 'cold')
-	cold := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-prod',
-		'-no-parallel', '-o', cold_output, source]), environment)
+	cold := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
+		'-o', cold_output, source]), environment)
 	assert cold.exit_code == 0, cold.output
 	assert !cold.output.contains('(cached)'), cold.output
 
 	warm_output := os.join_path(root, 'warm')
-	warm := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-prod',
-		'-no-parallel', '-o', warm_output, source]), environment)
+	warm := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
+		'-o', warm_output, source]), environment)
 	assert warm.exit_code == 0, warm.output
 	assert warm.output.contains('cgen (cached)'), warm.output
 
 	no_skip_output := os.join_path(root, 'no_skip')
-	no_skip := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-prod',
-		'-no-parallel', '-no-skip-unused', '-o', no_skip_output, source]), environment)
+	no_skip := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
+		'-no-skip-unused', '-o', no_skip_output, source]), environment)
 	assert no_skip.exit_code == 0, no_skip.output
 	assert !no_skip.output.contains('(cached)'), no_skip.output
 	no_skip_run := cmdexec.run(no_skip_output, [])
@@ -1212,9 +1214,9 @@ fn test_driver_user_native_header_bypasses_cgen_cache() {
 
 	// System headers are versioned with the platform and keep the cache.
 	system_source := os.join_path(root, 'system.v')
-	os.write_file(system_source, 'module main\n\n#include <stddef.h>\n\nfn main() { println(42) }\n')!
+	write_module_cache_file(root, 'system.v', 'module main\n\n#include <stddef.h>\n\nfn main() { println(42) }\n')
 	for attempt in 0 .. 2 {
-		system_args := driver_cli_module_cache_args(['-v', '-prod', '-no-parallel', '-o',
+		system_args := driver_cli_module_cache_args(['-v', '-no-parallel', '-o',
 			os.join_path(root, 'system_${attempt}'), system_source])
 		system := run_driver_with_environment(v3_bin, system_args, environment)
 		assert system.exit_code == 0, system.output
@@ -1229,8 +1231,8 @@ fn test_driver_user_native_header_bypasses_cgen_cache() {
 	for value in [41, 42] {
 		os.write_file(header, 'static inline int native_value(void) { return ${value}; }\n')!
 		output := os.join_path(root, 'user_${value}')
-		user := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-prod',
-			'-no-parallel', '-o', output, user_source]), environment)
+		user := run_driver_with_environment(v3_bin, driver_cli_module_cache_args(['-v', '-no-parallel',
+			'-o', output, user_source]), environment)
 		assert user.exit_code == 0, user.output
 		assert user.output.contains(bypass), user.output
 		assert !user.output.contains('(cached)'), user.output
@@ -2515,4 +2517,210 @@ pub fn value() int {
 	run := cmdexec.run(output, [])
 	assert run.exit_code == 0
 	assert run.output.trim_space() == '42'
+}
+
+fn test_driver_cli_cross_refusal_matrix() {
+	// P0 contract: every host x target combination has exactly one verdict:
+	// native binary, C-output only, or refusal with a toolchain hint. This pins
+	// the refusal side; the native side is covered by every other test here.
+	root := os.join_path(os.vtmp_dir(), 'v3_driver_refusal_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	v3_bin := build_driver_cli_v3()
+	source := os.join_path(root, 'hello.v')
+	os.write_file(source, "fn main() { println('ok') }\n") or { panic(err) }
+	output := os.join_path(root, 'hello_probe')
+	// Unknown OS/arch never reach the backend: target validation fails first.
+	assert_driver_cli_failure(v3_bin, ['-o', output, '-os', 'bogus', source],
+		'unsupported target OS `bogus`')
+	assert_driver_cli_failure(v3_bin, ['-o', output, '-arch', 'bogus', source],
+		'unsupported target architecture `bogus`')
+	native_os := os.user_os()
+	// A binary for a foreign OS refuses with a toolchain hint. `freebsd` is
+	// foreign on every host except native FreeBSD (a supported build platform
+	// where host == target links successfully): there `openbsd` is foreign
+	// instead. Unlike `-os windows`, neither hits the MinGW rewrite, and unlike
+	// macos->linux neither is a supported cross, so both always reach the
+	// refusal below.
+	foreign_os := if native_os == 'freebsd' { 'openbsd' } else { 'freebsd' }
+	assert_driver_cli_failure(v3_bin, ['-o', output, '-os', foreign_os, source],
+		'is not supported by the default C compiler')
+	// Same OS, foreign arch refuses the same way: only the host pair links
+	// (macOS is exempt: Apple dual-arch `-arch` pairs are supported).
+	foreign_arch := if pref.host_arch() == 'arm64' { 'amd64' } else { 'arm64' }
+	if native_os in ['windows', 'linux'] {
+		assert_driver_cli_failure(v3_bin, ['-o', output, '-os', native_os, '-arch', foreign_arch,
+			source], 'is not supported by the default C compiler')
+	}
+	// C output has no link step, so it never hits the toolchain refusal: both
+	// `-os cross` (portable snapshot) and a foreign `-os` emit C successfully.
+	// The content assert proves user code was emitted, not just an empty file.
+	for target in ['cross', foreign_os] {
+		c_output := os.join_path(root, 'hello_${target}.c')
+		c_compile := cmdexec.run(v3_bin, ['-o', c_output, '-os', target, source])
+		assert c_compile.exit_code == 0, c_compile.output
+		assert os.is_file(c_output)
+		assert os.read_file(c_output)!.contains('"ok"'), c_output
+	}
+}
+
+fn test_driver_cli_opt_level_flags() {
+	root := os.join_path(os.vtmp_dir(), 'v3_driver_opt_level_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	v3_bin := build_driver_cli_v3()
+	source := os.join_path(root, 'hello.v')
+	os.write_file(source, "fn main() { println('ok') }\n") or { panic(err) }
+	output := os.join_path(root, 'hello')
+	// Two different levels cannot both apply, so the driver refuses with a
+	// naming diagnostic instead of silently following "last wins". This fails
+	// during argument parsing, before any compiler runs.
+	assert_driver_cli_failure(v3_bin, ['-O2', '-O3', '-o', output, source],
+		'conflicting optimization levels')
+	assert_driver_cli_failure(v3_bin, ['-Os', '-O0', '-o', output, source],
+		'conflicting optimization levels')
+	assert_driver_cli_failure(v3_bin, ['-prod', '-Oz', '-O1', '-o', output, source],
+		'conflicting optimization levels')
+	// A level smuggled through -cflags conflicts the same way: two levels
+	// cannot both apply wherever they come from.
+	assert_driver_cli_failure(v3_bin, ['-O2', '-cflags', '-O3', '-o', output, source],
+		'conflicting optimization levels')
+	assert_driver_cli_failure(v3_bin, ['-cflags', '-O3', '-O2', '-o', output, source],
+		'conflicting optimization levels')
+	if false_exe := os.find_abs_path_of_executable('false') {
+		// Exercise the final C compiler command without needing runtime objects
+		// to be built by the deliberately failing compiler first.
+		check_opt_level := fn (v3_bin string, false_exe string, root string, source string, extra []string, want []string, unwanted []string) {
+			mut args := ['-showcc', '-cc', false_exe, '-o', os.join_path(root, 'opt_probe')]
+			args << extra
+			args << source
+			result := cmdexec.run(v3_bin, args)
+			assert result.exit_code != 0
+			// The C command itself must be on display: bare flag substrings
+			// also match driver diagnostics, which prove nothing was compiled.
+			plain_command := cmdexec.display(false_exe, ['-std=gnu11'])
+			feature_command := cmdexec.display(false_exe, ['-D_GNU_SOURCE', '-std=gnu11'])
+			assert result.output.contains(plain_command) || result.output.contains(feature_command), result.output
+			for flag in want {
+				assert result.output.contains(flag), result.output
+			}
+			for flag in unwanted {
+				assert !result.output.contains(flag), result.output
+			}
+		}
+		// An explicit level travels verbatim and never enables LTO on its own.
+		check_opt_level(v3_bin, false_exe, root, source, ['-O2'], ['-O2'], ['-O3', '-flto'])
+		check_opt_level(v3_bin, false_exe, root, source, ['-Os'], ['-Os'], ['-O3', '-flto'])
+		// Repeating the same level is accepted: only differing levels conflict.
+		check_opt_level(v3_bin, false_exe, root, source, ['-O2', '-O2'], ['-O2'], [
+			'-O3',
+			'-flto',
+		])
+		// With -prod the explicit level replaces the default but keeps the rest.
+		check_opt_level(v3_bin, false_exe, root, source, ['-prod', '-O1'], ['-O1', '-flto'], [
+			'-O3',
+			'-O2',
+		])
+		// -prod -no-prod-options drops the automatic flags but keeps the explicit level.
+		check_opt_level(v3_bin, false_exe, root, source, ['-prod', '-no-prod-options', '-Oz'],
+			['-Oz'], ['-O3', '-flto'])
+		// The same level through -cflags agrees with the explicit one: a real
+		// build succeeds. (showcc with a deliberately failing -cc cannot be
+		// used here: runtime objects under novel user flags miss the object
+		// cache and would be built with the failing compiler.)
+		mut same_output := os.join_path(root, 'opt_same')
+		$if windows {
+			same_output += '.exe'
+		}
+		same := cmdexec.run(v3_bin, ['-O2', '-cflags', '-O2', '-o', same_output, source])
+		assert same.exit_code == 0, same.output
+		assert os.is_file(same_output)
+		same_run := cmdexec.run(same_output, [])
+		assert same_run.exit_code == 0, same_run.output
+		assert same_run.output.trim_space() == 'ok'
+		// A CFLAGS-carried level composes the same way: differing refuses,
+		// agreeing reaches the C command.
+		mut cflags_conflict := os.environ()
+		cflags_conflict['CFLAGS'] = '-O3'
+		conflict := run_driver_with_environment(v3_bin, ['-O1', '-o', os.join_path(root,
+			'cflags_conflict'), source], cflags_conflict)
+		assert conflict.exit_code != 0, conflict.output
+		assert conflict.output.contains('conflicting optimization levels'), conflict.output
+		assert conflict.output.contains('(from CFLAGS)'), conflict.output
+		mut cflags_same := os.environ()
+		cflags_same['CFLAGS'] = '-O1'
+		mut agreed_output := os.join_path(root, 'cflags_same')
+		$if windows {
+			agreed_output += '.exe'
+		}
+		agreed := run_driver_with_environment(v3_bin, ['-O1', '-o', agreed_output, source],
+			cflags_same)
+		assert agreed.exit_code == 0, agreed.output
+		agreed_run := cmdexec.run(agreed_output, [])
+		assert agreed_run.exit_code == 0, agreed_run.output
+		assert agreed_run.output.trim_space() == 'ok'
+	}
+}
+
+fn test_driver_cli_opt_level_warmed_cache() {
+	$if windows {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'v3_driver_opt_warm_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	v3_bin := build_driver_cli_v3()
+	source := os.join_path(root, 'warm.v')
+	// NOTE: the warmed-cache fixture must be cache-eligible. A literal-only
+	// `println('ok')` program takes the minimal-literal-output fast path,
+	// which `cache_candidate_enabled` explicitly excludes, so it never
+	// creates/restores the program executable cache entry.
+	write_module_cache_file(root, 'warm.v', 'fn main() { a := [1, 2, 3]\n\tprintln(a.len) }\n')
+	cache := os.join_path(root, 'cache')
+	tmp := os.join_path(root, 'tmp')
+	os.mkdir_all(cache) or { panic(err) }
+	os.mkdir_all(tmp) or { panic(err) }
+	environment := {
+		'VFLAGS':                 ''
+		'VTMP':                   tmp
+		'V3CACHE':                cache
+		'V3_CACHE_TRACE':         '1'
+		'V_MACOS_V3_NO_FALLBACK': '1'
+	}
+	build := fn (v3_bin string, source string, output string, extra []string, environment map[string]string) os.Result {
+		mut args := []string{}
+		args << extra
+		args << ['-o', output, source]
+		return run_driver_with_environment(v3_bin, args, environment)
+	}
+	output0 := os.join_path(root, 'opt_warm_0')
+	output3 := os.join_path(root, 'opt_warm_3')
+	first0 := build(v3_bin, source, output0, ['-O0'], environment)
+	assert first0.exit_code == 0, first0.output
+	assert !first0.output.contains('V3 program executable restored'), first0.output
+	second0 := build(v3_bin, source, output0, ['-O0'], environment)
+	assert second0.exit_code == 0, second0.output
+	assert second0.output.contains('V3 program executable restored'), second0.output
+	// A warmed -O0 executable must not satisfy an -O3 build: the level is
+	// part of the executable identity, so this is a miss, not a restore.
+	first3 := build(v3_bin, source, output3, ['-O3'], environment)
+	assert first3.exit_code == 0, first3.output
+	assert !first3.output.contains('V3 program executable restored'), first3.output
+	second3 := build(v3_bin, source, output3, ['-O3'], environment)
+	assert second3.exit_code == 0, second3.output
+	assert second3.output.contains('V3 program executable restored'), second3.output
+	for output in [output0, output3] {
+		run := cmdexec.run(output, [])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '3', run.output
+	}
 }

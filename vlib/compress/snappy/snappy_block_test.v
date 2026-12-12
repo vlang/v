@@ -4,12 +4,33 @@ module snappy
 // Helpers
 // ---------------------------------------------------------------------------
 
+const block_test_input = block_test_byte_ramp(200_000)
+
+fn block_test_byte_ramp(size int) []u8 {
+	mut input := []u8{len: size}
+	block_len := if size < 256 { size } else { 256 }
+	for i in 0 .. block_len {
+		input[i] = u8(i)
+	}
+	// Use the first block as the source for the rest of the ramp.
+	for offset := block_len; offset < size; offset += block_len {
+		copy(mut input[offset..], input[..block_len])
+	}
+	return input
+}
+
 fn round_trip(label string, input []u8) ! {
 	compressed := compress(input)
+	defer {
+		// The round trip owns the compressed buffer even if decoding fails.
+		unsafe { compressed.free() }
+	}
 	decompressed := decompress(compressed)!
 	assert decompressed == input, '${label}: round-trip mismatch (input len=${input.len})'
 	bound := max_compressed_length(input.len)
 	assert compressed.len <= bound, '${label}: compressed size ${compressed.len} exceeds bound ${bound}'
+	// The decoded buffer belongs to this round trip.
+	unsafe { decompressed.free() }
 }
 
 // ---------------------------------------------------------------------------
@@ -21,11 +42,17 @@ fn test_empty() {
 }
 
 fn test_single_byte() {
-	round_trip('single byte', [u8(0x42)]) or { panic(err) }
+	input := [u8(0x42)]
+	round_trip('single byte', input) or { panic(err) }
+	// The round-trip helper borrows the input.
+	unsafe { input.free() }
 }
 
 fn test_two_bytes() {
-	round_trip('two bytes', [u8(0xde), 0xad]) or { panic(err) }
+	input := [u8(0xde), 0xad]
+	round_trip('two bytes', input) or { panic(err) }
+	// The test owns the input literal.
+	unsafe { input.free() }
 }
 
 fn test_all_zeros() {
@@ -36,11 +63,19 @@ fn test_all_zeros() {
 	assert decompressed == input, 'all-zeros round-trip failed'
 	// Should compress to much less than input.
 	assert compressed.len < input.len / 4, 'all-zeros should compress well'
+	// The test owns the input and both codec buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		input.free()
+	}
 }
 
 fn test_all_same_nonzero() {
 	input := []u8{len: 1024, init: u8(0xff)}
 	round_trip('all-0xff', input) or { panic(err) }
+	// The round-trip helper borrows the input.
+	unsafe { input.free() }
 }
 
 fn test_incompressible() {
@@ -52,19 +87,26 @@ fn test_incompressible() {
 		input[i] = u8(seed >> 24)
 	}
 	round_trip('pseudo-random', input) or { panic(err) }
+	// The test owns the pseudo-random input.
+	unsafe { input.free() }
 }
 
 fn test_repeated_pattern() {
 	// Short repeating pattern — exercises the copy back-reference paths.
 	pattern := 'abcdefgh'.bytes()
-	mut input := []u8{cap: pattern.len * 200}
-	for _ in 0 .. 200 {
-		input << pattern
-	}
+	input := pattern.repeat(200)
+	// The repeated input has its own copy of the pattern.
+	unsafe { pattern.free() }
 	compressed := compress(input)
 	decompressed := decompress(compressed) or { panic(err) }
 	assert decompressed == input, 'repeated-pattern round-trip failed'
 	assert compressed.len < input.len / 2, 'repeated pattern should compress well'
+	// The test owns the input and both codec buffers.
+	unsafe {
+		decompressed.free()
+		compressed.free()
+		input.free()
+	}
 }
 
 fn test_lorem_ipsum() {
@@ -75,25 +117,25 @@ fn test_lorem_ipsum() {
 		'reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla ' +
 		'pariatur. Excepteur sint occaecat cupidatat non proident, sunt in ' +
 		'culpa qui officia deserunt mollit anim id est laborum.'
-	mut input := []u8{cap: lorem.len * 50}
-	for _ in 0 .. 50 {
-		input << lorem.bytes()
-	}
+	input := lorem.bytes().repeat(50)
 	round_trip('lorem-ipsum-x50', input) or { panic(err) }
+	// The round-trip helper borrows the repeated input.
+	unsafe { input.free() }
 }
 
 fn test_multi_block() {
 	// Larger than one 64 KiB block to exercise the block-splitting path.
-	mut input := []u8{len: 200_000, init: u8(index & 0xff)}
-	round_trip('multi-block', input) or { panic(err) }
+	round_trip('multi-block', block_test_input) or { panic(err) }
 }
 
 fn test_max_compressed_length_bound() {
 	for n in [0, 1, 100, 1000, 65536, 200_000] {
 		bound := max_compressed_length(n)
-		mut input := []u8{len: n, init: u8(index & 0xff)}
+		input := block_test_input[..n]
 		compressed := compress(input)
 		assert compressed.len <= bound, 'max_compressed_length(${n})=${bound} exceeded by ${compressed.len}'
+		// Each iteration owns its compressed output.
+		unsafe { compressed.free() }
 	}
 }
 

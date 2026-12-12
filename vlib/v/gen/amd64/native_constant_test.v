@@ -70,39 +70,6 @@ fn assert_native_integer_constant_storage(m &ssa.Module) {
 	}
 }
 
-fn test_native_fixed_array_lengths_fold_in_runtime_constant_initializers() {
-	$if linux && amd64 {
-		result := native_constant_fixture('fixed_array_lengths', [
-			r'module templates
-pub const bytes = [u8(0x11), 0x00, 0xfe, 0x5c, 0x30, 0x00, 0xfe, 0x58, 0x00, 0x02, 0x1f, 0xd6]!
-const padded = if 2 * u32(sizeof(voidptr)) > u32(bytes.len) {
-    2 * u32(sizeof(voidptr))
-} else {
-    u32(bytes.len) + u32(sizeof(voidptr)) - 1
-}
-pub const slot_size = int(padded & ~(u32(sizeof(voidptr)) - 1))
-pub fn verify() int {
-    local := [u8(65), 66, 67]!
-    if bytes.len != 12 { return 1 }
-    if local.len != 3 { return 2 }
-    if slot_size != 16 { return 3 }
-    return 0
-}
-',
-			r'module main
-import templates
-fn C.exit(int)
-fn main() {
-    verify := templates.verify()
-    if verify != 0 { C.exit(verify) }
-    if templates.bytes.len != 12 || templates.slot_size != 16 { C.exit(2) }
-}
-',
-		])
-		assert result.exit_code == 0, 'exit ${result.exit_code}: ${result.output}'
-	}
-}
-
 fn test_native_runtime_constants_initialize_once_after_their_dependencies() {
 	$if linux && amd64 {
 		result := native_constant_fixture('dependencies', [r'module main

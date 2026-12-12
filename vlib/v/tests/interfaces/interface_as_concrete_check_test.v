@@ -116,15 +116,13 @@ fn run_child(executable string, args []string) (int, string) {
 	return code, output
 }
 
-// test_failed_as_panics runs the failing casts in a separate program, since they panic.
-fn test_failed_as_panics() {
-	dir := os.join_path(os.vtmp_dir(), 'interface_as_concrete_check_${os.getpid()}')
+// Build the cast probes together and run each panic in its own process.
+fn test_failed_interface_casts_panic() {
+	dir := os.join_path(os.vtmp_dir(), 'interface_cast_probes_${os.getpid()}')
 	os.mkdir_all(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
+	defer { os.rmdir_all(dir) or {} }
 	source := os.join_path(dir, 'main.v')
-	program := os.join_path(dir, 'interface_as_concrete_check')
+	program := os.join_path(dir, 'program' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, '
 import os
 
@@ -156,13 +154,13 @@ struct OtherError {
 	Error
 }
 
-fn fail() ! {
+fn fail_concrete() ! {
 	return OtherError{}
 }
 
-fn main() {
+fn check_concrete_cast(mode string) {
 	a := Animal(Dog{"rex"})
-	match os.args[1] {
+	match mode {
 		"value" {
 			c := a as Cat
 			println(c.lives)
@@ -171,8 +169,8 @@ fn main() {
 			c := a as &Cat
 			println(c.lives)
 		}
-		"error" {
-			fail() or {
+		"concrete_error" {
+			fail_concrete() or {
 				e := err as MyError
 				println(e.msg())
 			}
@@ -182,16 +180,157 @@ fn main() {
 		}
 	}
 }
+
+interface Namer {
+	name() string
+}
+
+interface Empty {}
+
+enum Color {
+	red
+}
+
+fn (c Color) name() string {
+	return "color"
+}
+
+struct EnumDog {}
+
+fn (d EnumDog) name() string {
+	return "dog"
+}
+
+fn check_enum_cast(mode string) {
+	match mode {
+		"enum" {
+			d := Namer(Color.red) as EnumDog
+			println(d)
+		}
+		"fixed" {
+			c := Empty([1, 2]!) as Color
+			println(c)
+		}
+		else {}
+	}
+}
+
+interface Named {
+	name() string
+}
+
+interface Sized {
+	size() int
+}
+
+interface Tagged {
+	tag() string
+}
+
+interface Counted {
+	count int
+}
+
+struct Plain {}
+
+fn (p Plain) name() string {
+	return "plain"
+}
+
+struct Box {}
+
+fn (b Box) name() string {
+	return "box"
+}
+
+fn (b Box) size() int {
+	return 5
+}
+
+struct Label {
+	count int
+}
+
+fn (l Label) tag() string {
+	return "label"
+}
+
+fn fail_interface() ! {
+	return error("plain")
+}
+
+fn check_interface_cast(mode string) {
+	x := Named(Plain{})
+	match mode {
+		"sized" {
+			s := x as Sized
+			println(s.size())
+		}
+		"tagged" {
+			t := x as Tagged
+			println(t.tag())
+		}
+		"counted" {
+			c := x as Counted
+			println(c.count)
+		}
+		"interface_error" {
+			fail_interface() or {
+				t := err as Tagged
+				println(t.tag())
+			}
+		}
+		else {
+			println("\${x is Sized} \${x is Tagged} \${x is Counted}")
+			println("\${Named(Box{}) is Sized} \${Named(Box{}) is Tagged}")
+		}
+	}
+}
+
+fn main() {
+	mode := os.args[1]
+	match mode {
+		"value", "pointer", "concrete_error", "ok" { check_concrete_cast(mode) }
+		"enum", "fixed" { check_enum_cast(mode) }
+		"sized", "tagged", "counted", "interface_error", "is" { check_interface_cast(mode) }
+		else { panic("unknown interface cast probe") }
+	}
+}
 ')!
-	code, output := run_child(@VEXE, ['-o', program, source])
+	mut flags := []string{}
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		msan_job := job == 'sanitize-memory-clang'
+		asan_job := job == 'sanitize-address-clang-without-gc'
+		if msan_job || asan_job {
+			flags << ['-gc', 'none']
+			// The panic probes check the message and exit status.
+			flags << ['-d', 'no_backtrace']
+			test_glibc := $if glibc ? { true } $else { false }
+			if msan_job || test_glibc {
+				// Keep the inferred define order to share the module cache.
+				flags << '-glibc'
+			}
+		}
+	}
+	code, output := run_child(@VEXE, [...flags, '-o', program, source])
 	assert code == 0, output
 	ok_code, ok_output := run_child(program, ['ok'])
 	assert ok_code == 0, ok_output
 	assert ok_output.trim_space() == 'rex'
+	is_code, is_output := run_child(program, ['is'])
+	assert is_code == 0, is_output
+	assert is_output.trim_space() == 'false false false\ntrue false'
 	for mode, message in {
-		'value':   'as cast: cannot cast `main.Dog` to `main.Cat`'
-		'pointer': 'as cast: cannot cast `main.Dog` to `main.Cat`'
-		'error':   'as cast: cannot cast `main.OtherError` to `main.MyError`'
+		'value':           'as cast: cannot cast `main.Dog` to `main.Cat`'
+		'pointer':         'as cast: cannot cast `main.Dog` to `main.Cat`'
+		'concrete_error':  'as cast: cannot cast `main.OtherError` to `main.MyError`'
+		'enum':            'as cast: cannot cast `main.Color` to `main.EnumDog`'
+		'fixed':           'as cast: cannot cast `[2]int` to `main.Color`'
+		'sized':           'as cast: cannot cast `main.Plain` to `main.Sized`'
+		'tagged':          'as cast: cannot cast `main.Plain` to `main.Tagged`'
+		'counted':         'as cast: cannot cast `main.Plain` to `main.Counted`'
+		'interface_error': 'as cast: cannot cast `MessageError` to `main.Tagged`'
 	} {
 		exit_code, panic_output := run_child(program, [mode])
 		assert exit_code != 0, '${mode}: ${panic_output}'

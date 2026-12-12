@@ -60,7 +60,7 @@ const sha256_vectors = [
 	},
 ]
 
-const million_a = 'a'.repeat(1_000_000)
+const million_a = u8(`a`).repeat(1_000_000)
 
 fn test_md5_hexhash() {
 	for v in md5_vectors {

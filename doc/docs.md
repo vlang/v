@@ -76,6 +76,141 @@ On Windows, the cached updater exits before its launcher wipes the caches,
 so the running executable does not block cleanup. Cleanup failures are returned
 by the launcher.
 
+`v wipe-cache` wipes a tool cache folder entry by entry, so that a tool being built alongside the
+wipe, or alongside `v up`, keeps its entry and its lock file, and does not make the cleanup fail.
+Everything else in `VTMP` is removed as before, the object files that a build in progress writes
+to `<VTMP>/v3_thirdparty_objs` included, so a build that still needs them can fail. What the wipe
+keeps for a build in progress, or because another account owns it (see below), does not fail the
+wipe; anything else that should go and stays does, and the wipe names it. A dry
+run fails too where a tool cache folder cannot be opened or looked into, or where the lock file of
+a tool cannot be used; whether something could be removed it cannot tell without removing it:
+
+* The entries of a tool that another process has locked at that moment (a build in progress)
+  stay, and the output names the tool. The wipe holds the build locks it takes until it is done
+  with the folder, so a build that starts meanwhile waits. When the system refuses the lock for
+  another reason, as where a file system has no locks, the entries stay too, for no build that is
+  known of, and fail the wipe, which names the lock file and the reason.
+* Lock files (`.<tool>.<user id>.toolcache.lock`) stay, whoever owns them, so a tool cache
+  folder stays after a wipe. A tool without a lock file gets one before its entries are removed.
+  A link or a folder with such a name is ordinary content.
+* A lock file that cannot be opened is set to mode 0600 (on Windows its read-only flag is
+  cleared), so that it can be locked again; when one still cannot be opened then, such as one
+  that another program holds open on Windows, the entries of its tool are kept and fail the wipe,
+  which names the file. Outside Windows this is done only where nobody else could swap the file
+  for a link: its folder is yours or root's, others cannot write to that folder or only with the
+  sticky bit, and the file is yours and has no other hard link. Run as root, the wipe repairs
+  another user's lock file only in a folder that no other account can write to, sticky bit or
+  not. Otherwise the file is left as it is, and the entries of its tool are kept and fail the
+  wipe, which names the file: those entries stay for no build. So do the entries of a tool whose
+  lock file cannot be made, or whose lock file's name is taken by something that is no regular
+  file and is not the wipe's to remove. A dry run assumes that a lock file can be made, and takes
+  one that cannot be opened as usable after setting its mode only when its mode (on Windows its
+  read-only flag) is what keeps it shut; a file system mounted read-only, or a file marked
+  immutable, it cannot tell from that.
+* Where no entry of a tool is there, a lock file of it that cannot be opened or locked keeps
+  nothing that should go, so it does not fail the wipe: the summary names the tool. It does fail
+  it where setting the lock file's mode fails, since builds could not lock it either, and where
+  the lock file alone keeps a folder V moved aside (see below) from being removed.
+* In a folder that is yours alone (you own it, and neither its group nor others can write to
+  it), everything else is removed, whoever owns it. In any other folder the wipe goes through,
+  only what you own is removed: what another account owns there stays, whatever its name, with
+  all that is in it, and does not fail the wipe; the output counts it, or names it. That holds in
+  a tool cache folder, where such items are guarded by build locks the wipe cannot take; at the
+  tool cache folders the wipe knows and the `.untrusted-*` names next to them (see below); and in
+  `VTMP`, `VCACHE` and `V3CACHE` and the folders in them that lead to a tool cache folder. It
+  does not hold inside a folder that the wipe removes whole, as it removes what a cache folder
+  holds besides tool cache folders: there it fails on what it cannot remove. Run as root, the
+  wipe removes what any user owns, and takes each entry under the build lock of the user who
+  built it. On Windows, where the ACL of a folder decides who can write to it, every folder counts
+  as yours alone. In a folder that others can write to without the sticky bit, which V never
+  builds in, another account can still swap a name for one of its own between the wipe's look at
+  the owner and the removal.
+* A folder V moved aside, `<folder>.untrusted-<seconds>-<pid>`, is wiped the same way. Nothing is
+  built in it any more, so once nothing in it is kept, the lock files the wipe holds are removed
+  too, and then the folder itself; when they cannot be removed, the wipe fails. A lock file of
+  another user stays there, and the folder with it, unless the wipe runs as root, which holds the
+  build locks of every user. Any other `<folder>.untrusted-*` folder is wiped like a tool cache
+  folder.
+* A folder V builds tools in (the one `VTOOLS_CACHE_DIR` names, or a default one) stays, even
+  when the wipe leaves it empty, and so do the folders on the way to one: a build makes them some
+  steps before it makes its lock file, and would fail on a folder removed in between. Any other
+  tool cache folder that the wipe leaves empty is removed.
+* A name the wipe cannot look at (when it runs out of file descriptors, for example) stays, and
+  the wipe fails: it could be a lock file that a build holds. On Windows so does a name that no
+  Windows path reaches, which WSL can make: Windows drops the dots and spaces at the end of a
+  name, so `tools.` reaches `tools`, and takes some names as devices, such as `nul`, which names
+  depending on its version. The wipe asks Windows which names those are. The tools pass fails on
+  such a name next to a tool cache folder, and a dry run fails on one where the real run would.
+  A folder whose listing the system ends with an error fails the wipe too. On Windows the listing
+  stops at such an error as if the folder ended there: what it did not list stays, and the wipe
+  fails only where the folder itself has to go.
+  A setting is taken as Windows takes it: `C:\cache\tools.` names `C:\cache\tools`.
+* A `VTOOLS_CACHE_DIR` that is a symbolic link is left as it is, and the wipe does not follow
+  it, also when it is written with a separator or `/.` at its end; the output says so. The wipe
+  follows no link at a place it wipes, since it cannot tell your own link from one that another
+  account put in a folder you share. On Windows it looks at each folder by its path and then
+  removes what is in it by path, so a link that someone swaps in for a folder in between is
+  followed; keep the cache folders where only you can write there. Set `VTOOLS_CACHE_DIR` to the
+  folder itself to have it wiped. Links in the folders above those places are followed, as
+  builds follow them: when the `VTMP` path is a link, `--tools` wipes the `tools` folder behind
+  it, where builds go too.
+* With `--dry-run` or `--verbose`, the list of tool cache candidates tells what a build would do
+  with each folder. Like a build, it looks through a link, and it finds out whether a folder can
+  be written to by making a file in it and removing it again.
+
+A tool cache folder inside another folder being wiped (`<VTMP>/tools`, or `VTOOLS_CACHE_DIR`
+when it points into `VTMP`, `VCACHE` or `V3CACHE`) gets the same treatment whether or not
+`--tools` is given, so `v wipe-cache --vtmp` also keeps the entries and lock files of running
+builds. This covers the tool cache folders the wipe knows: the one that its own
+`VTOOLS_CACHE_DIR` names, the default ones, and the `.untrusted-*` folders next to them. Outside
+Windows such a folder, or anything else at such a name, that belongs to another account and lies
+in a folder others can write to (`VTOOLS_CACHE_DIR=/tmp/vtools`, for example) is not one of
+them: V never moves another account's folder aside there, and anyone who can write there can
+put one. Every pass leaves it as it is, whatever its name, and the tools pass says so; run as
+root, the wipe takes it. A tool cache folder that only the `VTOOLS_CACHE_DIR` of another process
+names is removed with the folder it lies in. The folder a `VTOOLS_CACHE_DIR` link leads to is
+known too, since builds use it, also when a build moves the link aside during the wipe: when it
+lies inside `VTMP`, `VCACHE` or `V3CACHE`, the wipe of that folder comes to it without the link,
+and wipes it entry by entry like any tool cache folder. A folder is the same folder however a
+setting spells it: with `..` after a link (taken as the system takes it when the wipe starts),
+with a separator at its end, in another case on a file system that ignores case (as Windows and
+macOS do by default), and on Windows by its short name, or with dots or spaces at its end. On
+Windows a setting whose last name holds `*`, `?`, `<`, `>` or `"` names no
+folder, also none that a folder search would take it to match. A setting given as a
+relative path is taken from the folder the wipe is started from; on Windows, as Windows takes it,
+`C:cache` from the folder that is current on drive `C:`, and `\cache` from the root of the current
+drive. When that folder has no name (it
+was removed, or a folder above it may not be read), the wipe fails and says so. `v up` takes such
+a setting the same way before it enters the V folder, for its own builds and for the wipe it
+runs, and stops when the folder it was started from has no name. A wipe that is not asked to wipe
+the tool caches makes none of their folders, and needs none of them.
+
+Outside Windows, a build moves a default tool cache folder aside when it does not trust it (a
+symbolic link there included), and builds in a new folder at the same path. The wipe knows a tool
+cache folder by where it lies, works out where that is each time a pass comes to it, and decides
+what to do there from what it finds when it opens it. A place where such a folder lay earlier in
+the wipe stays known: when a link on the way to it goes, moved aside by a build or removed by
+the wipe itself, builds that went through the link still work in the folder it led to. So the
+build in such a new folder is kept whenever the folder appears, and so is a build in a tool
+cache folder the wipe knows inside it.
+A wipe that has opened the folder by then stays in the folder it opened, does not touch the new
+one, and says so. A new folder that appears after the wipe found a link there or nothing is left
+as it is for the rest of the wipe, with all that is in it, also at the place of a cache folder
+that holds a tool cache folder the wipe knows. So is anything
+else that appears at such a place inside a folder being wiped once the wipe removed what it found
+there; at the place of a cache folder itself, that fails the wipe. What is no folder and appears
+there before that removal goes with it. A folder that is to
+go stays, empty, when something appears in it and goes again while the wipe removes it, though
+the wipe says it was wiped; a later wipe removes it. A build that moves a folder aside in the
+moment between the wipe working out which tool cache folders lie in a folder and its removal of
+what else is there can still lose its entry and its lock file in a tool cache folder inside the
+one moved aside.
+
+Two wipes can run at the same time. Each reports what it did itself: a tool that one of them
+names as locked may be held by the other wipe, which then removes the entries the first one
+kept. Both succeed, except that on Windows one of them can now and then fail on a folder that the
+other is emptying at that moment, or has open; running the wipe again succeeds.
+
 `make` also warms the default test configuration's builtin module bundle, including
 `strings`, `strconv`, `hash` and `bits`. Compatible test builds reuse these objects
 when the program introduces new error types, retaining builtin error dispatch ID dependencies.
@@ -85,6 +220,11 @@ A missing object for another module rebuilds that module while retaining compati
 modules. Ignored local names remain stable when cached headers replace source files, so
 reparsed modules can reuse identical C objects. Compiler flags, source changes and dependency
 changes still invalidate the affected objects.
+
+`-prod` compiles imported V modules together with the program, bypassing the V module-object
+cache so the C optimizer can inline calls across modules, including builtin array access.
+This can increase compilation time compared with development builds. Native C support sources
+still use their separate object cache.
 
 The stateless native helper used by `os` for file-descriptor polling supports module caching
 and parallel C compilation. Its dependencies are tracked through C compiler manifests;
@@ -136,8 +276,58 @@ handled by the default compiler, and external tools are compiled with it first.
 
 External tools are cached under the user's V cache directory. Rebuilding a tool
 prunes stale builds while retaining fresh builds for other flags and checkouts.
+Cached tools use the compiler checkout they were built from, even when the cache
+directory is inside another V checkout. Moving the cache does not select a different `vlib`.
 Pruning accepts only regular metadata files opened without following symbolic
 links. On Unix, it also checks ownership before reading another cache entry.
+
+### Selecting the C standard
+
+Use `-std VALUE` or `-std=VALUE` to select the C dialect for generated code and C helper objects.
+Accepted values are `c89`, `c90`, `c99`, `c11`, `c17`, `c23` and their `gnu` equivalents
+(including `gnu90`). The default remains `gnu11`. Unknown values are errors.
+
+`-c-extensions=iso|gnu` overrides the extension mode independently. For example,
+`-std=c99 -c-extensions=gnu` selects `gnu99` for both the generated unit and native helpers;
+it does not upgrade the runtime to `gnu11`. With no `-std`, `-c-extensions=iso` selects `c11`.
+
+`-strict-c` combines `-c-extensions=iso` and `-error-c-std-downgrade`. It selects the ISO
+dialect and rejects a compiler downgrade. It does not imply `-pedantic-errors` or guarantee
+that every runtime, platform header or third-party library conforms to ISO C.
+
+For C89/C90, V moves for-loop declarations into blocks and converts line comments.
+ISO C89/C90 also use the existing statement-expression lowering pass. Remaining `typeof` or
+statement expressions in ordinary generated source produce a diagnostic; macro definitions
+are not checked. These builds use a complete generated
+translation unit rather than split cached modules. Full pedantic C89 support remains incomplete:
+V's 64-bit integers, mixed declarations and several other constructs require later standards
+or compiler extensions. See [GNU extension limits](../docs/gnu-extensions.md).
+
+Compiler versions differ in the standards they implement. GCC/Clang receive the selected spelling.
+MSVC uses its C11/C17 switches and warns when C23 is mapped to C17. TinyCC maps requested
+C11/C17/C23 to C99 under V's conservative compatibility policy, with a warning; this does not
+imply that newer TinyCC releases reject C11 flags. `-error-c-std-downgrade` makes the policy
+fallbacks errors.
+MSVC cannot select C89/C90/C99, and TinyCC cannot enforce C89/C90; those requests use their
+default language mode with a warning, or fail when downgrade errors are enabled.
+Selecting an ISO spelling does not make those compilers enforce every ISO rule.
+
+`-c99` is deprecated and maps to `-std=c99 -c-extensions=gnu`, with a warning.
+The internal macOS compatibility switch retains its existing C99 behavior.
+
+`-cxx-std` selects `c++11`, `c++14`, `c++17`, `c++20`, `c++23` or the corresponding
+`gnu++` spelling for C++ helper objects. Its default remains `gnu++17`.
+MSVC preserves its existing default C++ mode when no selection is supplied. Explicit selections
+currently support C++14, C++17 and C++20; unsupported selections are errors instead of ignored
+flags.
+The selected C and C++ standards and extension mode participate in build cache identities.
+
+The compile-time string query `$if c_std == 'c11' { ... }` reports the requested effective
+C dialect, after the extension override. A compiler-specific fallback is reported separately.
+FastC retains its existing dialect defaults and rejects these standard-selection flags.
+
+Raw `-cflags` remain C-toolchain options and may override a dialect switch; `-no-std` omits
+V's standard switch so a custom toolchain can use its own flags.
 
 Cached C builds preserve dependencies of reused modules and regenerate declarations
 and literals needed by changed program code, including fixed-array map keys.
@@ -148,11 +338,11 @@ source-file metadata while reusing eligible cached objects.
 Retries that reparse cached module sources preserve caller values for `V3_CACHE_FORCE_SOURCE`
 at compile time and when running the program.
 
-The experimental unchanged-build receipt cache is disabled by default. Set
-`V3_ENABLE_UNCHANGED_BUILD_CACHE=1` to opt in; `-nocache` and
-`V3_DISABLE_UNCHANGED_BUILD_CACHE=1` disable it. Its early executable restore does
-not yet track all compile-time environment, module-search, or native linker inputs.
-Keep it disabled when those inputs can change between builds.
+Set `V3_ENABLE_UNCHANGED_BUILD_CACHE=1` to enable the experimental build receipt.
+An eligible build with an explicit output can restore an executable when its recorded
+inputs are unchanged. The C compiler must report a single translation unit without headers;
+builds with headers or incomplete native input evidence use the normal build path.
+`-nocache` and `V3_DISABLE_UNCHANGED_BUILD_CACHE=1` disable the receipt.
 Parallel monomorphization also remains opt-in through `V3_PARALLEL_MONOMORPHIZE=1`
 while nested generic-interface dispatch is being validated.
 
@@ -417,6 +607,8 @@ For brevity, `fn main()` will be skipped in this tutorial.
 
 Scripts can print values returned by imported functions, including floating-point values,
 and interpolate them with the same formatting available inside an explicit `main` function.
+Variables declared in script statements are local to the implicit `main` function; named functions
+cannot access them unless they receive them as arguments.
 
 This means that a "hello world" program in V is as simple as
 
@@ -515,6 +707,16 @@ fn greet(
 
 Just like in Go and C, functions cannot be overloaded.
 This simplifies the code and improves maintainability and readability.
+
+### Function contracts
+
+Experimental `requires` and `ensures` clauses specify a function's preconditions and
+postconditions. Conditions use ordinary V scalar expressions; `result` refers to the returned
+value in a postcondition. Standard C-backend builds check contracts at runtime, and `-prod`
+erases their checks after type checking. `v verify` can prove contracts, assertions, and
+arithmetic safety for its supported subset. See
+[contracts and formal verification](formal_verification.md) for syntax, examples, supported
+types, and the distinction between runtime checks and proofs.
 
 ### Hoisting
 
@@ -1060,6 +1262,10 @@ for more information.
 
 Scientific float interpolation (`e`, `E`, `g`, or `G`) uses at least two exponent digits,
 without additional leading zeroes, including when a precision is specified.
+It prints NaN as `nan`, or `-nan` when its sign bit is set, and infinities as `inf` and
+`-inf` (upper case for `E` and `G`), with every C library.
+Finite values are the exact value of the float rounded half to even (`${1.25:.1e}` is
+`1.2e+00`), including with the Windows C library of TinyCC, which V does not use for them.
 
 ```v
 x := 123.4567
@@ -1201,6 +1407,8 @@ c := 0o173
 All of these will be assigned the same value, 123. They will all have type
 `int`, no matter what notation you used.
 
+Leading zeros do not make a literal octal, unlike in C: `010` is 10. Use the `0o` prefix for octal.
+
 V also supports writing numbers with `_` as separator:
 
 ```v
@@ -1258,10 +1466,16 @@ f2 := 456e+2 // 45600
 
 #### Checked integer arithmetic
 
-Integer arithmetic wraps on overflow, a shift by the bit width or more gives `0`,
+At runtime, integer arithmetic wraps on overflow, a shift by the bit width or more gives `0`,
 and a cast to a smaller integer type keeps the low bits.
 String interpolation preserves that integer width before formatting a wrapped result.
-Two opt-in flags turn these into runtime panics:
+
+Known excessive literal counts for `<<` and `>>` are rejected at compile time. For a direct
+integer-literal left operand, these operators reject literal counts of 64 or more. Use a wider left
+operand, such as `u128(1) << 100`, when a 128-bit shift is intended. These compile-time checks are
+separate from the runtime behavior of shifts whose counts are not known until the program runs.
+
+Two opt-in flags turn the runtime behaviors into panics:
 
 * `v -check-overflow` checks `+`, `-`, `*`, `++`, `--`, and `min / -1` and `min % -1`
   (with their compound forms like `-=`, `/=`). In code outside the standard library, it also
@@ -1280,6 +1494,14 @@ fn hash_step(h u32, b u8) u32 {
 	return (h ^ u32(b)) * 16777619 // wraps on purpose
 }
 ```
+
+For `+`, `-` and `*` on signed integer constants, the compiler gives a notice at compile time
+where it is sure that `-check-overflow` would stop the operation at run time, like
+`x := max_i64 + 1` or `return i8(100) * 2`. Like that check it uses the left operand's type,
+so `1 + i8(127)` is not reported. It reports only an expression that its statement always
+evaluates (not an arm of `if` or `match`, a loop body, a call argument or a constant's
+initializer), outside generic functions and functions tagged `@[ignore_overflow]`, and it does
+not find every such overflow. The program builds as before.
 
 ### Arrays
 
@@ -1652,6 +1874,8 @@ numbers.sort(a > b) // 3, 2, 1
 
 `sorted()` returns a sorted copy. Alias element types keep their overloaded `<` operator,
 including when the receiver is an array literal or a parenthesized array literal.
+Nested `sort()` and `sorted()` conditions each have their own `a` and `b` bindings.
+Lambda parameters also shadow matching names from an enclosing sorting condition.
 
 ```v
 struct User {
@@ -1704,6 +1928,7 @@ users.sort_with_compare(custom_sort_fn)
 
 Iteration over an array slice keeps the array's element type: iterating `[]string` yields
 strings, including when the containing function is reached through generic calls.
+The slice bounds in a `for ... in` loop are evaluated once, before the first iteration.
 
 A slice is a part of a parent array. Initially it refers to the elements
 between two indices separated by a `..` operator. The right-side index must
@@ -1838,6 +2063,10 @@ files := ['pippo.jpg', '01.bmp', '_v.txt', 'img_02.jpg', 'img_01.JPG']
 filtered := files.filter(it#[-4..].to_lower() == '.jpg').map(it.to_upper())
 // ['PIPPO.JPG', 'IMG_02.JPG', 'IMG_01.JPG']
 ```
+
+Each method in a chain receives the element type produced by the preceding
+method. For example, in `values.map(it.str()).filter(it != '')`, the filter
+receives strings even when `values` is a generic array.
 
 ### Fixed size arrays
 
@@ -2538,6 +2767,27 @@ A match statement is a shorter way to write a sequence of `if - else` statements
 When a matching branch is found, the following statement block will be run.
 The else branch will be run when no other branches match.
 
+The subject of `match` is a full expression; parentheses may enclose only part of it.
+Separate `match` from a parenthesized subject with whitespace. An adjacent `match(...)`
+calls a function named `match`.
+
+```v
+fn match() int {
+	return 18
+}
+
+fn main() {
+	a := 1
+	b := 2
+	result := match (a << 4) | b {
+		18 { 'ok' }
+		else { 'else' }
+	}
+	assert result == 'ok'
+	assert match() == 18
+}
+```
+
 ```v
 number := 2
 s := match number {
@@ -2890,6 +3140,7 @@ for i in 0 .. 5 {
 
 `low..high` means an *exclusive* range, which represents all values
 from `low` up to *but not including* `high`.
+The loop captures the initial value of `low` before evaluating `high`.
 
 > [!NOTE]
 > This exclusive range notation and zero-based indexing follow principles of
@@ -3323,6 +3574,7 @@ struct Foo {
 
 You can mark a struct field with the `[required]` [attribute](#attributes), to tell V that
 that field must be initialized when creating an instance of that struct.
+Required fields must also be supplied when using short struct arguments in function or method calls.
 
 This example will not compile, since the field `n` isn't explicitly initialized:
 
@@ -3963,8 +4215,21 @@ e.g. `user = register(user)` (or `user.register()`) instead of `register(mut use
 Modifying arguments should only be done in performance-critical parts of your application
 to reduce allocations and copying.
 
-For this reason V doesn't allow the modification of arguments with primitive types (e.g. integers).
-Only more complex types such as arrays and maps may be modified.
+A parameter declared directly as `mut value string` or `mut value int` is rejected.
+A generic `mut value T` parameter can specialize to `string` or `int` and update
+the caller's variable.
+
+```v
+fn replace[T](mut value T, next T) {
+	value = next
+}
+
+fn main() {
+	mut value := 'original'
+	replace(mut value, 'updated')
+	assert value == 'updated'
+}
+```
 
 ### Variable number of arguments
 V supports functions that receive an arbitrary, variable amounts of arguments, denoted with the
@@ -4061,6 +4326,11 @@ println(f(|x| x + 4)) // prints 14
 
 Function values passed to generic methods are checked by their parameter and return types.
 Parameter names and whitespace do not affect function type compatibility.
+
+Arguments to callbacks in generic functions must match the specialized parameter types.
+For example, `array.pointers()` returns `[]voidptr`, including for an array of `T` values.
+Call it inside an `unsafe` block, convert an element to `&T`, and dereference it before passing
+the value to a `fn (T) bool` callback. An `unsafe` block does not change a raw pointer's type.
 
 ### Closures
 
@@ -4737,6 +5007,12 @@ An importing module's same-named enum does not change that default, including in
 
 Enum match must be exhaustive or have an `else` branch.
 This ensures that if a new enum field is added, it's handled everywhere in the code.
+
+A public enum or sum type marked `@[non_exhaustive]` opts into an open
+contract: external modules must include an `else` branch even when all
+currently known variants are listed, so adding a variant is non-breaking
+for fallback consumers. The defining module keeps exhaustive matching
+without a fallback.
 
 Enum fields can re-use reserved keywords:
 
@@ -5577,6 +5853,10 @@ represent a value, or an error returned from a function.
 
 `Option` types are declared by prepending `?` to the type name: `?Type`.
 `Result` types use `!`: `!Type`.
+
+Compare an option with `none` before unwrapping it: `value == none` or `value != none`.
+After `call()?`, the expression has the payload type, so an expression such as
+`call()? == none` is a type error when the payload is not itself an option.
 
 ```v
 struct User {
@@ -6516,6 +6796,25 @@ The `try_push/pop()` methods will return immediately with one of the results
 the reason why not.
 These methods also work in generic functions with a `chan T`. Their arguments must match the
 channel's element storage type, and `try_pop(mut value)` requires mutable destination storage.
+For a channel of pointers, the destination can be a mutable pointer variable. A successful
+`try_pop` replaces that pointer; it does not overwrite the object it previously pointed to.
+The destination stays unchanged when the result is `.not_ready` or `.closed`.
+
+```v
+struct Item {
+	x int
+}
+
+ch := chan &Item{cap: 1}
+sent := &Item{ x: 7 }
+ch <- sent
+// A nil pointer is valid destination storage: try_pop writes the pointer itself.
+mut received := &Item(unsafe { nil })
+assert ch.try_pop(mut received) == .success
+assert voidptr(received) == voidptr(sent)
+assert received.x == 7
+```
+
 Arguments keep their active smartcasts, including when their address escapes.
 A sum-type channel requires storage of the full sum type when popping. A shared destination
 is writable inside its `lock` block. Pointer values can be pushed into a `chan voidptr`.
@@ -6534,6 +6833,10 @@ Data can be exchanged between a thread and the calling thread via a shared varia
 Such variables should be created as `shared` and passed to the thread as such, too.
 The underlying `struct` contains a hidden *mutex* that allows locking concurrent access
 using `rlock` for read-only and `lock` for read/write access.
+
+With Boehm GC and without `-prealloc`, shared storage and its referenced data remain reachable
+through shared aliases and running threads. Once no references remain, the storage is eligible
+for collection.
 
 Note: Shared variables must be structs, arrays or maps.
 
@@ -6626,6 +6929,45 @@ rlock m {
 	}
 }
 ```
+
+### Structured Concurrency with TaskGroup
+
+`sync.with_task_group` runs a callback that spawns concurrent tasks and joins
+every task before returning. Results follow submission order, regardless of
+completion order. Returning early from the callback still joins its tasks:
+
+```v
+import sync
+
+fn main() {
+	results := sync.with_task_group[int](fn (mut group sync.TaskGroup[int]) ! {
+		for i in 0 .. 4 {
+			id := i
+			group.spawn(fn [id] () !int {
+				return id * 10
+			})!
+		}
+	})!
+	println(results) // [0, 10, 20, 30]
+}
+```
+
+If the callback returns an error, the helper cancels the group, waits for
+every task to finish, and returns the callback error. That error takes
+precedence over child errors. Otherwise the first child error cancels the
+group and is returned after all tasks finish. The helper owns joining;
+calling `group.wait()` from its callback or tasks returns an error.
+
+Tasks observe cancellation through the group's `TaskContext`
+(`ctx := group.context()`, then `ctx.check_cancelled()!`). Cancellation is
+cooperative: tasks must finish or check their context for the scope to
+return. A scope does not interrupt a task that ignores cancellation.
+
+For manual lifetime management, `sync.new_task_group[T]()` creates a group
+whose owner must call `wait()` on every normal or error return path after
+spawning tasks. Dropping a group or calling `cancel()` alone does not join
+its tasks. A manual group is single-use: spawning after `wait` has started
+and waiting twice both return errors.
 
 ### Difference Between Channels and Shared Objects
 
@@ -6878,6 +7220,22 @@ Failure reports keep type names and string literals as written in the assertion.
 > All `assert` statements are *removed*, when you compile your program with the `-prod` flag,
 > except for those in `_test.v` files: `v -prod test` checks them too.
 
+Since `-prod` removes an assert together with its condition, a condition that changes state
+does not change it in that build. The compiler prints a notice for an assert that contains a
+channel receive, an assignment, an increment or a `wait()` call; when compiling with `-prod`,
+it also prints one for a call that modifies its receiver or takes a `mut` argument. Do the work
+in a statement of its own and assert on the result:
+
+```v
+ch := chan int{cap: 1}
+ch <- 1
+value := <-ch // not `assert <-ch == 1`
+assert value == 1
+```
+
+The operand of `typeof` and `sizeof` is only read for its type and is never evaluated, so
+`assert typeof(<-ch).name == 'int'` receives nothing in any build, and gets no notice.
+
 ### Asserts with an extra message
 
 This form of the `assert` statement, will print the extra message when it fails. Note that
@@ -7126,6 +7484,8 @@ memory manually. (See [attributes](#attributes)).
 > Autofree is still WIP. Until it stabilises and becomes the default, please
 > avoid using it. Right now allocations are handled by a minimal and well performing GC
 > until V's autofree engine is production ready.
+>
+> The intended semantics are recorded in `doc/autofree-semantics.md`.
 
 **Examples**
 
@@ -8040,6 +8400,16 @@ module in the module search path. That is the same trust that `v install` alread
 places in a module you chose to install, but it is worth knowing before running a
 name you did not install yourself.
 
+### Call tracing
+
+Use `v -trace-calls run file.v` to print function entries to standard error.
+`-trace-fns 'main.*'` restricts tracing to matching functions or modules.
+Mark a function or method with `@[no_trace]` to omit its entry even when explicitly selected.
+The attribute takes no arguments and does not change tracing of its callees, profiling, or coverage.
+Low-level functions called by the tracing runtime must also exclude tracing to avoid recursion.
+The runtime suppresses recursive entries while formatting its own output on targets with native
+thread-local support, and preserves native errno across trace output, including write failures.
+
 ### Profiling
 
 V has good support for profiling your programs: `v -profile profile.txt run file.v`.
@@ -8056,8 +8426,15 @@ The compiler supports profiling with its C backend. Other backends reject
 - `-profile-no-inline` omits functions marked `@[inline]` from the report.
 - `-d no_profile_startup` excludes calls made during module initialization.
 
-Use the selection options together with `-profile`. The generated profile file
-has lines with 5 columns:
+Use the selection options together with `-profile`.
+
+Mark a function or method with `@[no_profile]` to omit its profiling instrumentation.
+This also applies when `-profile-fns` names the function explicitly. Its callees retain their
+normal profiling behavior: the attribute is not transitive. Low-level clock helpers used by the
+profiler must all carry this attribute to avoid recursively reading the profiling clock.
+The attribute takes no arguments and has no effect when profiling is disabled.
+
+The generated profile file has lines with 5 columns:
 
 1. How many times a function was called.
 2. How much time in total a function took (in ms).
@@ -8479,6 +8856,11 @@ V has several attributes that modify the behavior of functions and structs.
 growing an existing mutable array parameter. `@[noalloc: strict]` also forbids that growth.
 See [Allocation contracts](noalloc.md) for conservative checks and foreign function contracts.
 
+FFI lifetime contracts (`@[nonnull]`, `@[noescape]`, `@[len_of]`, `@[returns_owned]`,
+`@[returns_borrowed]`) declare pointer, length, and ownership expectations for foreign
+and V functions. Schemas are validated and call sites are checked where arguments are
+statically known. See [FFI lifetime contracts](ffi_lifetime.md).
+
 An attribute is a compiler instruction specified inside `[]` right before a
 function/struct/enum declaration and applies only to the following declaration.
 Attributes with arguments support both `name: value` and call-style `name(value)` syntax.
@@ -8650,7 +9032,8 @@ fn function() {
 // Calls to this function in enum expressions can be evaluated at compile time,
 // when all call arguments are compile-time constants. Integer parameters, casts, and
 // return values use their declared integer widths. Unsigned u64 shifts and division retain
-// their high bits. Const initializers remain runtime calls.
+// their high bits. Calls in const initializers also run at compile time,
+// including ordinary control flow and composite results.
 @[comptime]
 fn make_mask(value u32, shift u32) u32 {
 	return value << shift
@@ -8890,6 +9273,11 @@ println('This program, was compiled at ${time.unix(@BUILD_TIMESTAMP.i64()).forma
 
 `$` is used as a prefix for compile time (also referred to as 'comptime') operations.
 
+`$comptime(expression)` executes ordinary V functions during compilation and embeds their results.
+It is available in the regular compiler without an additional flag. See
+[Compile-time execution](meta.md) for examples, supported values, evaluation limits, and the
+distinction from the reflection operations below.
+
 Having built-in JSON support is nice, but V also allows you to create efficient
 serializers for any data format. V has compile time `if` and `for` constructs:
 
@@ -9027,9 +9415,8 @@ Symbolic arithmetic preserves integer storage widths and V operator grouping, in
 right shifts and zero results for negative or out-of-range shift counts. Powers and `@[comptime]`
 function calls in enum initializers must be evaluable by V at compile time; they cannot depend on
 C constants. Known calls are evaluated even when used beside a C constant in symbolic arithmetic.
-These enum helpers support straight-line integer declarations, plain assignments, and one final
-single-value return. Bodies containing control flow, other statements, or unevaluable locals are
-rejected instead of partially evaluated. Imported helpers resolve their constants and types in their
+These helpers use [compile-time execution](meta.md#functions-marked-comptime), so their bodies can
+use ordinary control flow. Imported helpers resolve their constants and types in their
 declaration file and module; their arguments are evaluated in the calling enum's context.
 Integer-to-enum cast warnings require every member's
 numeric value to be known to V; they are omitted for enums containing C-derived members.
@@ -9268,9 +9655,9 @@ Paths could also use the compile time pseudo variables `@VEXEROOT`,
 logo := $embed_file('@VEXEROOT/examples/assets/logo.png')
 ```
 
-The whole content of the file is embedded only in `-prod` builds (and in portable
-`-os cross` C output). A normal development build stores just the file's path and
-the file is loaded from that path *the first time* your program calls
+The whole content of the file is embedded in `-prod` and `-freestanding` builds
+and in portable `-os cross` C output. A normal hosted development build stores just the
+file's path and the file is loaded from that path *the first time* your program calls
 `embedded_file.data()` at runtime. This keeps rebuilds cheap and lets you change
 the file in an external editor without recompiling your program.
 `embedded_file.len` is the size of the file when the program was compiled, until
@@ -9283,8 +9670,9 @@ anything you distribute.
 
 Embedding a file inside your executable, will increase its size, but
 it will make it more self contained and thus easier to distribute.
-When that happens (with `-prod`), `embedded_file.data()` will cause *no IO*,
+When that happens (with `-prod` or `-freestanding`), `embedded_file.data()` will cause *no IO*,
 and it will always return the same data.
+If a build requires embedding the bytes, a missing or unreadable file is a compile-time error.
 
 With `-prod`, a large embedded file is stored through the assembler's `.incbin`
 directive: V writes the bytes to a file, assembles a small `.S` source that
@@ -10882,6 +11270,8 @@ was passed. For AMD64, `-prod` enables SSA optimization, scalar register
 allocation, and optimized C helpers. Very large AMD64 modules may skip the global SSA pass to
 bound compiler memory. The ARM64 backend retains its existing optimization behavior.
 ARM64 executable linking is silent by default; use `-stats` to display compiler stage timings.
+ARM64 floating-point comparisons with NaN return false for `==`, `<`, `<=`, `>` and `>=`,
+and true for `!=`.
 ARM64 builds reject native source files included with `#include`, `#insert`, `#preinclude`, or
 `#postinclude`, because its linker cannot link those sources yet. Use the C backend for them.
 ARM64 resolves a fixed set of platform C constants. Other C constants produce an error;
@@ -10923,9 +11313,17 @@ Integer literals must fit in a single 64-bit limb; construct larger values with 
 bitwise operations.
 Use the C backend for the full set of 128-bit operations.
 
+ARM64 variable shifts return zero for negative counts or counts at or above the operand width.
+
 Currently there is no debugging support for binaries created by the native backends.
 
 ### Javascript Backend
+
+The V3 compatibility generator emits direct literal `println` and `JS.eval` statements in
+source order inside `main` or at script top level. It reports unsupported control flow
+before generating JavaScript. Constant and global initializers are limited to scalar and
+function literals. Calls in initializers and aggregate defaults produce a diagnostic.
+String literals in these calls use V escape sequences and must decode to valid UTF-8.
 
 To debug the generated Javascript output you can activate source maps:
 `v -b js -sourcemap hello.v -o hello.js`
@@ -11063,6 +11461,13 @@ For example, a WebGPU binding needs native declarations for `WGPURequestAdapterC
 `WGPUStringView`, and `WGPUFuture`, rather than separate V structs with those names.
 Keep the field types consistent with the header too: C `size_t` corresponds to V `uint`,
 while C `int` corresponds to V `i32`.
+
+Declare an anonymous member of a C struct, such as `struct { int channels; } playback;`,
+as an anonymous struct field: `playback struct { channels i32 }`. V gives that field the
+header's own type, so a copy of the member (`p := cfg.playback`), an assignment back to it,
+and a `struct { ... }` literal for it all compile, and a copy keeps the members that the
+V declaration leaves out. A named V struct is a different type from the header's anonymous
+one, so do not use it for such a member.
 
 **C. function redeclarations**
 The situation is similar for `C.` functions. If you are going to call just 1 function in a
@@ -11315,6 +11720,10 @@ Module-cache builds keep that runtime in the program prefix; cached objects use 
 Exports in builds without a V `main` also share one guarded runtime initializer across
 cached modules, including the backtrace stubs used on musl systems.
 Native headers that cannot safely share state across units use a single compilation unit.
+When `-parallel-cc` falls back for an opaque native include such as `#include "x.h"`,
+V prints a warning naming the include, even without `-showcc`. A `#flag -I` search path
+does not establish whether the header contains shared state. Use `-silent` to suppress
+the fallback warning.
 The Windows stack overflow reporter supports parallel C compilation.
 
 To select C23 with a compiler that supports it, use
@@ -11557,6 +11966,12 @@ fn foo() {
 }
 ```
 
+When the same module declares a matching `C.` function, the C backend uses that declaration
+for the export wrapper's ABI. A declaration in the exported V function's source file takes
+precedence over declarations in other files, regardless of declaration order. Otherwise the
+first matching declaration in that module is used. This lets an export state its exact native
+ABI beside its implementation while other files retain broader C-call declarations.
+
 The same `@[export]` attribute exposes a `__global` variable from a shared library,
 including builds that hide other symbols by default.
 
@@ -11598,6 +12013,10 @@ is `DLL_PROCESS_DETACH`.
 Files marked `@[translated]` retain C storage rules: global declarations and writes through
 pointers do not require additional flags or `unsafe` blocks. These rules apply only to those files.
 Pointer-returning calls can also receive field assignments.
+Bodyless function declarations in translated files name C functions, including libc functions
+such as `ceil` and `memcpy`. Calls and function values preserve those C names. Functions with
+V bodies still receive collision-avoiding names when needed. A bodyless declaration of a function
+that the same module defines with a V body is a forward declaration of that V function.
 Pointers to `char`, `i8`, and `u8` of the same pointer depth are interchangeable in translated
 assignments, returns, function arguments, and other typed values. Ordinary V files retain their
 pointer type checks; calls to C functions also accept these character pointers.
@@ -11948,6 +12367,11 @@ explicitly with `%k`, `%w` and related modifiers.
 The `raw` and `intel` modifiers affect GNU-style inline assembly emitted by the C backend. MSVC
 does not support this form of inline assembly on 64-bit targets, and individual instructions or
 constraints can still depend on the selected C compiler and target architecture.
+
+With the C backend, an `@[_naked]` function owns its complete machine ABI in inline
+assembly, including its prologue, epilogue, and return register. Such a function can return
+an integer or pointer through assembly without a V `return` statement. Clang requires a naked
+body to contain only assembly; ordinary V functions still require a V return path.
 
 When V builds a binary with `-cc msvc`, it stops with an error at the first inline assembly block
 that the program uses. Guard such a block with `$if !msvc`.

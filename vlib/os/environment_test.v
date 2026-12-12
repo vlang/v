@@ -53,6 +53,14 @@ fn test_getenv_empty_var() {
 	assert os.getenv('empty${key}') == '""'
 }
 
+fn test_setenv_without_overwrite_keeps_the_value_and_succeeds() {
+	name := 'V_TEST_SETENV_KEEP_${os.getpid()}'
+	defer { os.unsetenv(name) }
+	assert os.setenv(name, 'first', true) == 0
+	assert os.setenv(name, 'second', false) == 0
+	assert os.getenv(name) == 'first'
+}
+
 fn test_environ_non_ascii() {
 	os.setenv('Büro', 'gebäude', false)
 	assert os.getenv('Büro') == 'gebäude'

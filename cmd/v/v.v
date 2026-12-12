@@ -10,7 +10,7 @@ import v.help
 import v.pref
 import v.util
 
-const v_version = '0.5.2'
+const v_version = '0.5.3'
 const external_commands = [
 	'ast',
 	'bin2v',
@@ -79,6 +79,7 @@ const external_commands = [
 	'update',
 	'upgrade',
 	'vendor',
+	'verify',
 	'vet',
 	'vlib-docs',
 	'wasm',
@@ -98,7 +99,7 @@ fn main() {
 		unsafe { prealloc_keep_memory_at_exit() }
 	}
 	vexe := os.real_path(os.executable())
-	// Ownership helpers reset VEXE for their own tool dispatch, but module cache
+	// Optional helpers reset VEXE for their own tool dispatch, but module cache
 	// isolation must keep identifying the primary compiler that launched them.
 	primary := os.getenv('V3_PRIMARY_VEXE')
 	os.setenv('V3_PRIMARY_VEXE', if ownership_checker_is_compiled() && primary != '' {
@@ -188,7 +189,66 @@ fn main() {
 		&& !ownership_checker_is_compiled() {
 		launch_ownership_compiler(args)
 	}
+	$if macos || linux {
+		if standalone_pgo_requested(args, os.dir(vexe)) && build_profiled_standalone(vexe, args) {
+			return
+		}
+	}
 	driver.run(args)
+}
+
+// Only train the standalone compiler from the launcher's own tree. An ordinary
+// compilation must never execute a program merely because it is named v.v.
+fn standalone_pgo_requested(args []string, vroot string) bool {
+	if args.len < 4 || !args.last().ends_with('v.v') || '-prod' !in args {
+		return false
+	}
+	mut output := ''
+	mut i := 0
+	for i < args.len - 1 {
+		match args[i] {
+			'-prod', '-prealloc', '-nocache', '-silent' {}
+			'-gc', '-cc', '-o' {
+				if i + 1 >= args.len - 1 {
+					return false
+				}
+				value := args[i + 1]
+				if value == '' || value.starts_with('-') {
+					return false
+				}
+				if args[i] == '-gc' && value != 'none' {
+					return false
+				}
+				if args[i] == '-o' {
+					if output != '' || os.file_ext(value) != '' {
+						return false
+					}
+					output = value
+				}
+				i++
+			}
+			// This also excludes the helper's own -cflags builds and cross targets.
+			else { return false }
+		}
+		i++
+	}
+	return output != '' && os.real_path(args.last()) == os.join_path(vroot, 'vlib', 'v', 'v.v')
+}
+
+// Keep the caller's working directory and let the regular driver handle the
+// original request if the toolchain lacks PGO support or training fails.
+fn build_profiled_standalone(vexe string, args []string) bool {
+	mut helper := os.new_process(vexe)
+	defer { helper.close() }
+	helper.set_args(['self', '-v3-internal-standalone-pgo', ...args[..args.len - 1]])
+	mut environment := os.environ()
+	environment['VFLAGS'] = ''
+	helper.set_environment(environment)
+	code := driver.wait_for_run(mut helper) or { return false }
+	if code >= 128 {
+		exit(code)
+	}
+	return code == 0
 }
 
 // compiler_option_requested reports whether `option` is one of the compiler options, and not
@@ -355,12 +415,20 @@ fn launch_ownership_compiler(args []string) {
 		driver.run(args)
 		exit(0)
 	}
-	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', ownership_compiler_build_args, args)
+	launch_optional_compiler(vexe, vroot, 'v3_ownership', 'V3 ownership', ownership_compiler_build_args,
+		args)
 }
 
 // optional_compiler_build_args carries the launcher's own build mode into a delegated compiler.
+// A CI job (`github_job` is set) starts with an empty tool cache, and a test there may run
+// for only 300 s. A single-unit -prod build of the compiler takes longer than that, and a
+// killed build is not cached, so every later test would start it again. CI jobs therefore
+// build the helper without -prod, except the MemorySanitizer job, which keeps its recipe.
 fn optional_compiler_build_args(base_args []string, github_job string) []string {
 	$if prod {
+		if github_job != '' && github_job != 'sanitize-memory-clang' {
+			return base_args
+		}
 		mut args := base_args.clone()
 		args << '-prod'
 		if github_job == 'sanitize-memory-clang' {
@@ -531,7 +599,8 @@ fn export_vtest_build_environment(vroot string, prefix_args []string) {
 fn external_tool_runtime_args(command string, prefix_args []string, command_args []string) []string {
 	// These tools consume the same argv as their standalone executable. The launcher owns
 	// the subcommand name, so remove it here without guessing from user arguments.
-	if command in ['cover', 'diff', 'download', 'gret', 'repeat', 'retry', 'time', 'timeout', 'wasm'] {
+	if command in ['cover', 'diff', 'download', 'gret', 'repeat', 'retry', 'time', 'timeout', 'verify',
+		'wasm'] {
 		return command_args[1..].clone()
 	}
 	mut tool_args := []string{}
@@ -647,17 +716,19 @@ fn run_uncached_external_tool(vexe string, tool_name string, tool_source string,
 	}
 	mut tool := os.new_process(binary)
 	tool.set_args(tool_args)
-	tool.wait()
-	code := tool.code
-	tool.close()
-	return code
+	defer { tool.close() }
+	// The launcher must stay alive to delete the staged tool, including after cancellation.
+	return driver.wait_for_run(mut tool) or {
+		eprintln('cannot run `${tool_name}`: ${err.msg()}')
+		return 1
+	}
 }
 
-// install_external_tool_modules installs the modules from outside vlib that a tool imports,
-// like `markdown` for `vdoc`, right before the tool is compiled. A fresh V installation does
-// not have them yet, and compiling the tool without them fails with a confusing
-// `cannot import module` error. Sandboxed packaging has no network access, and must provide
-// such modules itself, just like it does for `v build-tools`.
+// install_external_tool_modules installs modules outside vlib, listed in a tool's `v.mod`
+// `dev_dependencies`, right before the tool is compiled. No bundled tool currently needs one;
+// when one does, compiling without it fails with a confusing `cannot import module` error.
+// Sandboxed packaging has no network access, and must provide such modules itself, just like
+// it does for `v build-tools`.
 fn install_external_tool_modules(tool_name string, tool_source string, compile_args []string) {
 	if os.getenv('VTEST_SANDBOXED_PACKAGING') != '' {
 		return
@@ -990,6 +1061,16 @@ fn profile_option_consumes_value(args []string, idx int) bool {
 }
 
 fn find_vroot(executable string) ?string {
+	$if v_cached_tool ? {
+		// Optional compiler binaries live in the tool cache too. Dispatch their
+		// children from the same source tree instead of walking the cache path.
+		baked_root := @VMODROOT
+		if os.is_file(os.join_path(baked_root, 'GNUmakefile'))
+			&& os.is_dir(os.join_path(baked_root, 'vlib', 'v')) {
+			return baked_root
+		}
+		return none
+	}
 	mut current := if os.is_dir(executable) {
 		os.real_path(executable)
 	} else {

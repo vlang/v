@@ -987,6 +987,26 @@ fn (g &Gen) stack_alloca_remaining(ptr_id int) ?int {
 	return none
 }
 
+fn (mut g Gen) gen_constant_shift(op ssa.OpCode, lhs_id int, count u64, width int, result_id int) {
+	if count >= u64(width) {
+		g.emit_mov_imm(8, 0)
+	} else {
+		lhs := Reg(g.load_val(lhs_id, 8))
+		amount := u32(count)
+		inst := match op {
+			.shl { asm_lsl_imm(8, lhs, amount) }
+			.ashr { asm_asr_imm(8, lhs, amount) }
+			.lshr { asm_lsr_imm(8, lhs, amount) }
+			else { panic('arm64: invalid integer shift ${op}') }
+		}
+		g.emit32(inst)
+		if op == .shl {
+			g.emit_wrap_to_width(8, g.m.values[result_id].typ)
+		}
+	}
+	g.store_val(8, result_id)
+}
+
 // gen_instr emits instr output for arm64.
 fn (mut g Gen) gen_instr(val_id int) {
 	g.current_instr_start = g.text_words.len
@@ -1143,8 +1163,27 @@ fn (mut g Gen) gen_instr(val_id int) {
 				g.gen_float_binop(fop, instr.operands[0], instr.operands[1], val_id)
 				return
 			}
+			mut check_shift_count := false
+			mut shift_width := 64
+			if instr.op in [.shl, .ashr, .lshr] {
+				narrow_width := g.narrow_int_width(val.typ)
+				if narrow_width != 0 {
+					shift_width = narrow_width
+				}
+				count := g.m.values[instr.operands[1]]
+				if count.kind == .constant {
+					g.gen_constant_shift(instr.op, instr.operands[0],
+						u64(parse_arm64_int(count.name)), shift_width, val_id)
+					return
+				}
+				check_shift_count = true
+			}
 			lhs_reg := g.load_val(instr.operands[0], 8)
 			rhs_reg := g.load_val(instr.operands[1], 9)
+			if check_shift_count {
+				// ARM64 masks the count. An unsigned comparison also rejects negative counts.
+				g.emit32(asm_cmp_imm(Reg(rhs_reg), u32(shift_width)))
+			}
 			match instr.op {
 				.add {
 					g.emit32(asm_add_reg(Reg(8), Reg(lhs_reg), Reg(rhs_reg)))
@@ -1189,6 +1228,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 				}
 				else {}
 			}
+			if check_shift_count {
+				g.emit32(asm_csel_lo_or_zero(Reg(8), Reg(8)))
+			}
 			if instr.op in [.add, .sub, .mul, .shl] {
 				// The ops run on the full x register; a narrower integer has to
 				// wrap at its own width before a shift, compare or index reads
@@ -1224,10 +1266,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 		}
 		.eq, .ne, .lt, .gt, .le, .ge, .ult, .ugt, .ule, .uge {
 			lhs_typ := g.m.values[instr.operands[0]].typ
-			if g.is_float_type(lhs_typ) {
-				// Float comparison: FCMP sets NZCV; the same condition codes used
-				// for signed integers give the expected ordered results (matching
-				// the v2 backend). Comparing at the operands' own width avoids
+			is_float := g.is_float_type(lhs_typ)
+			if is_float {
+				// Comparing at the operands' own width avoids
 				// widening two f32 values to f64 just to throw the difference away.
 				lhs_reg, rhs_reg := float_operand_regs(instr.operands[0], instr.operands[1])
 				if g.is_f32_type(lhs_typ) {
@@ -1248,12 +1289,14 @@ fn (mut g Gen) gen_instr(val_id int) {
 				rhs_reg := g.load_val(instr.operands[1], 9)
 				g.emit32(asm_cmp_reg(Reg(lhs_reg), Reg(rhs_reg)))
 			}
+			// FCMP sets C and V for unordered operands. LO and LS exclude
+			// that case, whereas the signed integer conditions LT and LE include it.
 			match instr.op {
 				.eq { g.emit32(asm_cset_eq(Reg(8))) }
 				.ne { g.emit32(asm_cset_ne(Reg(8))) }
-				.lt { g.emit32(asm_cset_lt(Reg(8))) }
+				.lt { g.emit32(if is_float { asm_cset_lo(Reg(8)) } else { asm_cset_lt(Reg(8)) }) }
 				.gt { g.emit32(asm_cset_gt(Reg(8))) }
-				.le { g.emit32(asm_cset_le(Reg(8))) }
+				.le { g.emit32(if is_float { asm_cset_ls(Reg(8)) } else { asm_cset_le(Reg(8)) }) }
 				.ge { g.emit32(asm_cset_ge(Reg(8))) }
 				.ult { g.emit32(asm_cset_lo(Reg(8))) }
 				.ugt { g.emit32(asm_cset_hi(Reg(8))) }

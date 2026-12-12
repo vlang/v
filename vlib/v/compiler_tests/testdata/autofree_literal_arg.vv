@@ -1,0 +1,187 @@
+#include "@VEXEROOT/vlib/v/compiler_tests/testdata/autofree_map_interpolation_heap.h"
+
+fn C.interpolation_heap_start()
+fn C.interpolation_heap_stop() int
+
+struct Func {
+	name  string
+	types []int
+}
+
+fn total(values []int) int {
+	return values.len
+}
+
+fn count(values map[string]string) int {
+	return values.len
+}
+
+fn types_of(value Func) int {
+	return value.types.len
+}
+
+fn run(n int) int {
+	return total([n, 2]) + count({
+		'a': 'b'
+	}) + count(map[string]string{}) + types_of(Func{
+		name:  'F'
+		types: [n, 7]
+	})
+}
+
+fn original_case() int {
+	mut result := 0
+	for i in 0 .. 3 {
+		result += run(i)
+	}
+	return result
+}
+
+fn nested_length(values [][]int) int {
+	return values.len
+}
+
+fn map_length(values map[string][]int) int {
+	return values.len
+}
+
+fn generic_length[T](values []T) int {
+	return values.len
+}
+
+fn nested_literals() {
+	assert nested_length([[1, 2], [3]]) == 2
+	assert map_length({
+		'values': [4, 5]
+	}) == 1
+	assert total([]int{len: 3, init: 7}) == 3
+	assert total([]int{len: 2}) == 2
+	assert total([]int{}) == 0
+	assert generic_length([1, 2, 3]) == 3
+	assert types_of(Func{
+		name:  'fresh'.clone()
+		types: [1, 2]
+	}) == 2
+}
+
+struct Defaults {
+	name  string = 'default'
+	types []int  = [4, 5]
+}
+
+struct NestedDefaults {
+	value Defaults
+}
+
+fn default_length(value Defaults) int {
+	return value.types.len
+}
+
+fn nested_default_length(value NestedDefaults) int {
+	return value.value.types.len
+}
+
+fn literal_defaults() {
+	assert types_of(Func{}) == 0
+	assert default_length(Defaults{}) == 2
+	assert nested_default_length(NestedDefaults{}) == 2
+}
+
+fn borrowed_fields() {
+	values := [1, 2]
+	name := 'borrowed'.clone()
+	assert types_of(Func{
+		name:  name
+		types: values
+	}) == 2
+	assert values[0] == 1 && values[1] == 2
+	assert name == 'borrowed'
+}
+
+fn identity(values []int) []int {
+	return values
+}
+
+fn returned_literal() {
+	values := identity([1, 2])
+	assert values[0] == 1 && values[1] == 2
+}
+
+struct Counter {
+mut:
+	value int
+}
+
+fn step(mut counter Counter) int {
+	counter.value++
+	return counter.value
+}
+
+fn combine(left int, right int) int {
+	return left * 10 + right
+}
+
+fn ordered_literals() {
+	mut counter := Counter{}
+	assert combine(step(mut counter), total([step(mut counter)])) == 11
+	assert counter.value == 2
+}
+
+fn skipped_literal(enabled bool) {
+	mut counter := Counter{}
+	if enabled && total([step(mut counter)]) > 0 {
+		assert false
+	}
+	assert counter.value == 0
+}
+
+struct Probe {
+	live bool
+}
+
+fn (mut value Probe) free() {
+	assert value.live
+	println('PROBE DROP')
+}
+
+fn read_probe(value Probe) bool {
+	return value.live
+}
+
+fn automatic_literal() {
+	assert read_probe(Probe{live: true})
+}
+
+@[manualfree]
+fn manual_literal() {
+	assert read_probe(Probe{live: true})
+}
+
+fn main() {
+	C.interpolation_heap_start()
+	result := original_case()
+	assert C.interpolation_heap_stop() == 0
+	assert result == 15
+	println(result)
+	C.interpolation_heap_start()
+	nested_literals()
+	assert C.interpolation_heap_stop() == 0
+	C.interpolation_heap_start()
+	literal_defaults()
+	assert C.interpolation_heap_stop() == 0
+	C.interpolation_heap_start()
+	borrowed_fields()
+	assert C.interpolation_heap_stop() == 0
+	C.interpolation_heap_start()
+	returned_literal()
+	assert C.interpolation_heap_stop() == 0
+	C.interpolation_heap_start()
+	ordered_literals()
+	assert C.interpolation_heap_stop() == 0
+	C.interpolation_heap_start()
+	skipped_literal(false)
+	assert C.interpolation_heap_stop() == 0
+	automatic_literal()
+	manual_literal()
+	println('ok')
+}

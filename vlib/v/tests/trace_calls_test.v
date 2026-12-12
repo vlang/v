@@ -21,7 +21,10 @@ fn test_trace_fns() {
 		'main main.main/0']
 	assert run_trace_fns(fpath, 'builtin').len > 3
 	assert run_trace_fns(fpath, 'main.*') == ['main main.main/0']
-	assert run_trace_fns(fpath, 'missing_function').len == 0
+	unmatched := run(fpath, '-trace-fns missing_function', 'trace_fns').output
+	lines := unmatched.split_into_lines()
+	assert 'hi' in lines, unmatched
+	assert !lines.any(it.starts_with('> trace ')), unmatched
 	eprintln('> `-trace-calls -trace-fns PATTERNS` works')
 	separator()
 }
@@ -36,7 +39,10 @@ fn test_tracing() {
 			eprintln('> skipping ${fpath}, because ${should_match_fpath} does not exist.')
 			continue
 		}
-		run_single_program(fpath, should_match_fpath, '', '64bit')
+		// test_trace_fns already checks the output of single_println on the host.
+		if os.file_name(fpath) != 'single_println.vv' {
+			run_single_program(fpath, should_match_fpath, '', '64bit')
+		}
 		if cdefs_h_32bit_exists && gcc_path != '' {
 			// try running the same programs, compiled in 32bit mode too, if gcc is available:
 			run_single_program(fpath, should_match_fpath, '-cc gcc -m32 -gc none', '32bit')
@@ -52,10 +58,22 @@ struct CmdOutput {
 	output string
 }
 
+fn trace_compiler_args(options []string) []string {
+	mut args := [vexe, ...options]
+	$if linux {
+		if '-m32' !in options && os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for the host builds.
+			args << ['-d', 'glibc']
+		}
+	}
+	return args
+}
+
 fn run(fpath string, compiler_opts string, label string) CmdOutput {
-	cmd := '${os.quoted_path(vexe)} ${compiler_opts} -no-skip-unused -trace-calls run ${os.quoted_path(fpath)}'
-	res := os.exec([vexe, ...(os.split_args(compiler_opts) or { panic(err) }), '-no-skip-unused',
-		'-trace-calls', 'run', fpath])
+	options := os.split_args(compiler_opts) or { panic(err) }
+	args := [...trace_compiler_args(options), '-no-skip-unused', '-trace-calls', 'run', fpath]
+	cmd := args.map(os.quoted_path(it)).join(' ')
+	res := os.exec(args)
 	if res.exit_code != 0 {
 		eprintln('> ${label} compilation output:\n${res.output}')
 		assert res.exit_code == 0, 'compilation of ${fpath} failed'
@@ -114,16 +132,34 @@ fn test_new_compiler_trace_calls_preserves_output_and_stack_base() {
 	stdout_file := os.join_path(dir, 'stdout.txt')
 	stderr_file := os.join_path(dir, 'stderr.txt')
 	profile_file := os.join_path(dir, 'profile.txt')
-	os.write_file(source, 'fn visit(n int) { if n > 0 { visit(n - 1) } }
-fn main() { visit(2) println("traced output") }
-')!
-	for flags in ['', '-no-parallel', '-prod', '-profile ${os.quoted_path(profile_file)}'] {
-		build := os.exec([vexe, ...(os.split_args(flags) or { panic(err) }), '-trace-calls', '-o',
-			binary, source])
+	program := 'fn visit(n int) { if n > 0 { visit(n - 1) } }
+fn main() {
+	visit(2)
+	println("traced output")
+'
+	os.write_file(source, program + '}\n')!
+	embed_source := os.join_path(dir, 'embedded.v')
+	os.write_file(os.join_path(dir, 'message.txt'), 'embedded output')!
+	// Exercise implicit embed imports in both development builds.
+	os.write_file(embed_source, program + '\tprintln(\$embed_file("message.txt").to_string())\n}\n')!
+	job := os.getenv('GITHUB_JOB')
+	compiler := trace_compiler_args([])
+	production_flags := if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+		// These shards check optimized stack frames without rebuilding Boehm GC.
+		'-prod -gc none'
+	} else {
+		'-prod'
+	}
+	for flags in ['', '-no-parallel', production_flags, '-profile ${os.quoted_path(profile_file)}'] {
+		with_embed := flags in ['', '-no-parallel']
+		build_source := if with_embed { embed_source } else { source }
+		expected := if with_embed { 'traced output\nembedded output' } else { 'traced output' }
+		build := os.exec([...compiler, ...(os.split_args(flags) or { panic(err) }), '-trace-calls',
+			'-o', binary, build_source])
 		assert build.exit_code == 0, build.output
 		result := trace_capture_files([binary], stdout_file, stderr_file, map[string]string{})
 		assert result.exit_code == 0, result.output
-		assert os.read_file(stdout_file)!.trim_space() == 'traced output'
+		assert os.read_file(stdout_file)!.trim_space() == expected
 		trace := os.read_file(stderr_file)!
 		assert trace.count('#          tid       ns      ssize name') == 1
 		assert trace.contains('C.main')
@@ -152,7 +188,7 @@ fn main() { visit(2) println("traced output") }
 		}
 	}
 	assert os.read_file(profile_file)!.contains('visit')
-	plain := os.exec([vexe, 'run', source])
+	plain := os.exec([...compiler, 'run', source])
 	assert plain.exit_code == 0, plain.output
 	assert plain.output.trim_space() == 'traced output'
 }
@@ -168,24 +204,6 @@ fn test_trace_calls_rejects_unsupported_backends() {
 		result := os.exec([vexe, '-b', '${backend}', '-trace-calls', 'examples/hello_world.v'])
 		assert result.exit_code != 0
 		assert result.output.contains('option `-trace-calls` is only supported by the C backend')
-	}
-}
-
-fn test_trace_calls_preserves_implicit_embed_imports() {
-	dir := os.join_path(os.temp_dir(), 'v_trace_embed_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	source := os.join_path(dir, 'embed.v')
-	os.write_file(os.join_path(dir, 'message.txt'), 'embedded output')!
-	os.write_file(source, 'fn main() { println(\$embed_file("message.txt").to_string()) }')!
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([vexe, ...(os.split_args(flags) or { panic(err) }), '-trace-calls',
-			'-trace-fns', 'main.main', 'run', source])
-		assert result.exit_code == 0, result.output
-		assert result.output.contains('main main.main/0')
-		assert result.output.contains('embedded output')
 	}
 }
 

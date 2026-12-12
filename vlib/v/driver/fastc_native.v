@@ -30,7 +30,7 @@ $if !skip_fastc ? {
 	// v3_fastc_native_compiler_version asks the native compiler for its version, the
 	// identity in every native manifest key. The driver asks while it generates C.
 	fn v3_fastc_native_compiler_version() string {
-		return c_object_compiler_version(v3_fastc_native_compiler, v3_fastc_native_compiler)
+		return c_object_compiler_version(v3_fastc_native_compiler)
 	}
 
 	fn compile_v3_fastc_tcc_generation(generation &fastc.GenerationResult, bin_file string, prefs &pref.Preferences, environment_flags []string, user_flags []string, link_flags []string, sdk string, is_debug bool, cache_enabled bool, keep_c bool, parallel_cc bool, native_compiler_version string, mut prestarted fastc.FastcPrestartedCUnits) V3FastCCompileResult {
@@ -436,7 +436,7 @@ $if !skip_fastc ? {
 		}
 		mut native_flags := v3_tcc_dylib_native_flags(flags)
 		if sdk != '' { native_flags << ['-isysroot', sdk] }
-		prepared := prepare_c_flags_for_link(native_flags, [], [], ['-O0'], true, false, '', [], prefs.target, '/usr/bin/clang', true, dir, mut validation.stats)!
+		prepared := prepare_c_flags_for_link(native_flags, [], [], ['-O0'], 'c99', 'c++17', false, '', [], prefs.target, '/usr/bin/clang', true, dir, mut validation.stats)!
 		link_flags := c_dylib_link_flags(prepared)
 		mut archives := c_dylib_named_static_archive_inputs(link_flags)
 		for archive in c_dylib_force_loaded_static_archive_inputs(link_flags) {

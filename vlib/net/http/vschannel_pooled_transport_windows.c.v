@@ -77,10 +77,8 @@ fn new_vschannel_pooled_transport(host string, port int, validate bool, alpn_pro
 }
 
 // set_timeouts (re)applies the pooled connection's socket-level read/write
-// timeouts and write()'s stall budget together. Unlike mbedTLS/OpenSSL (one
-// shared duration field reused for both directions' internal retry loop,
-// needing widen-then-restore around every write -- see h2_pooled_transport.v),
-// SO_RCVTIMEO/SO_SNDTIMEO are independent Winsock options that stay in effect
+// timeouts and write()'s stall budget together. SO_RCVTIMEO/SO_SNDTIMEO are
+// independent Winsock options that stay in effect
 // until changed again. Called once at dial time with the caller's intended
 // timeouts, and again by h2_dial_probe_vschannel when repurposing a probe
 // connection dialed for h2 (short poll reads, long write stall) for h1

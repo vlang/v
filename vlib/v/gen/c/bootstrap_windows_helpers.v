@@ -64,9 +64,10 @@ fn (mut g FlatGen) bootstrap_windows_runtime_helpers() {
 	// below as an enum when they are not; everything else here has no fallback,
 	// so it is kept beside the helpers that use it rather than in a system
 	// header the bootstrap never reads.
-	g.writeln('typedef enum { TokenUser = 1 } TOKEN_INFORMATION_CLASS;')
+	g.writeln('typedef enum { TokenUser = 1, TokenOwner = 4 } TOKEN_INFORMATION_CLASS;')
 	g.writeln('typedef struct _SID_AND_ATTRIBUTES { PSID Sid; DWORD Attributes; } SID_AND_ATTRIBUTES;')
 	g.writeln('typedef struct _TOKEN_USER { SID_AND_ATTRIBUTES User; } TOKEN_USER;')
+	g.writeln('typedef struct _TOKEN_OWNER { PSID Owner; } TOKEN_OWNER;')
 	g.writeln('typedef enum { AclSizeInformation = 2 } ACL_INFORMATION_CLASS;')
 	g.writeln('typedef struct _ACL_SIZE_INFORMATION { DWORD AceCount; DWORD AceBytesInUse; DWORD AceBytesFree; } ACL_SIZE_INFORMATION;')
 	g.writeln('typedef struct _ACE_HEADER { unsigned char AceType; unsigned char AceFlags; u16 AceSize; } ACE_HEADER;')
@@ -241,7 +242,11 @@ fn (mut g FlatGen) emit_bootstrap_windows_atomics() {
 	g.writeln('static inline bool atomic_compare_exchange_weak_u32(void* ptr, u32* expected, u32 desired) { return __atomic_compare_exchange_n((u32*)ptr, expected, desired, 0, 5, 5); }')
 	g.writeln('static inline bool atomic_compare_exchange_weak_u64(void* ptr, u64* expected, u64 desired) { return __atomic_compare_exchange_n((u64*)ptr, expected, desired, 0, 5, 5); }')
 	g.writeln('static inline bool atomic_compare_exchange_weak_ptr(void* ptr, void* expected, ptrdiff_t desired) { return __atomic_compare_exchange_n((void**)ptr, (void**)expected, (void*)desired, 1, 5, 5); }')
+	g.writeln('#if defined(__GNUC__) || defined(__clang__)')
 	g.writeln('static inline void cpu_relax(void) { __asm__ __volatile__("" ::: "memory"); }')
+	g.writeln('#else')
+	g.writeln('static inline void cpu_relax(void) { }')
+	g.writeln('#endif')
 	g.writeln('#endif')
 	g.writeln('#endif')
 }

@@ -234,8 +234,12 @@ pub fn (st Stat) get_mode() FileMode {
 
 // is_dir returns a `bool` indicating whether the given `path` is a directory.
 pub fn is_dir(path string) bool {
-	w_path := path.replace('/', '\\')
-	attr := C.GetFileAttributesW(w_path.to_wide())
+	w_path := path.replace('/', '\\').to_wide()
+	defer {
+		// to_wide allocates the UTF-16 buffer passed to GetFileAttributesW.
+		unsafe { free(w_path) }
+	}
+	attr := C.GetFileAttributesW(w_path)
 	if attr == u32(C.INVALID_FILE_ATTRIBUTES) {
 		return false
 	}
@@ -247,17 +251,26 @@ pub fn is_dir(path string) bool {
 
 // is_link returns a boolean indicating whether `path` is a link.
 // Warning: `is_link()` is known to cause a TOCTOU vulnerability when used incorrectly
-// (for more information: https://github.com/vlang/v/blob/master/vlib/os/README.md)
+// (for more information: https://github.com/vlang/v/blob/master/vlib/os/README.md).
 pub fn is_link(path string) bool {
-	path_ := path.replace('/', '\\')
-	attr := C.GetFileAttributesW(path_.to_wide())
+	w_path := path.replace('/', '\\').to_wide()
+	defer {
+		// to_wide allocates the UTF-16 buffer passed to GetFileAttributesW.
+		unsafe { free(w_path) }
+	}
+	attr := C.GetFileAttributesW(w_path)
 	return int(attr) != int(C.INVALID_FILE_ATTRIBUTES) && (attr & 0x400) != 0
 }
 
 // kind_of_existing_path identifies whether path is a file, directory, or link.
 fn kind_of_existing_path(path string) PathKind {
 	mut res := PathKind{}
-	attr := C.GetFileAttributesW(path.to_wide())
+	w_path := path.to_wide()
+	defer {
+		// to_wide allocates the UTF-16 buffer passed to GetFileAttributesW.
+		unsafe { free(w_path) }
+	}
+	attr := C.GetFileAttributesW(w_path)
 	if attr != u32(C.INVALID_FILE_ATTRIBUTES) {
 		if (int(attr) & C.FILE_ATTRIBUTE_NORMAL) != 0 {
 			res.is_file = true

@@ -745,7 +745,7 @@ pub fn (s string) i32() i32 {
 // Bare leading zeros remain decimal; use an explicit 0b, 0o, or 0x prefix for other bases.
 @[inline]
 pub fn (s string) int() int {
-	return int(strconv.common_parse_int(s, string_int_base(s), 32, false, false) or { 0 })
+	return int(strconv.common_parse_int(s, string_int_base(s), 0, false, false) or { 0 })
 }
 
 // i64 returns the value of the string as i64 `'1'.i64() == i64(1)`.
@@ -984,15 +984,17 @@ fn string_plus_many_general(data_len int, input_base &string) string {
 		len: new_len
 	}
 	mut offset := 0
-	unsafe {
-		for i := 0; i < data_len; i++ {
-			part := input_base[i]
-			part_len := if part.len > 0 { part.len } else { 0 }
-			if part_len > 0 {
-				vmemcpy_unchecked(res.str + offset, part.str, part_len)
-				offset += part_len
-			}
+	for i := 0; i < data_len; i++ {
+		// Like the length loop, read each part as an unsafe alias: -autofree copies a
+		// part declared inside an unsafe block before it is copied into the result.
+		part := unsafe { input_base[i] }
+		part_len := if part.len > 0 { part.len } else { 0 }
+		if part_len > 0 {
+			unsafe { vmemcpy_unchecked(res.str + offset, part.str, part_len) }
+			offset += part_len
 		}
+	}
+	unsafe {
 		res.str[new_len] = 0 // V strings are not null terminated, but just in case
 	}
 	return res
@@ -2712,7 +2714,7 @@ pub fn (c u8) is_alnum() bool {
 @[manualfree; unsafe]
 pub fn (s &string) free() {
 	$if prealloc {
-		return
+		if !prealloc_heap_active() { return }
 	}
 	if s.is_lit == -98761234 {
 		double_free_msg := unsafe { &u8(c'double string.free() detected\n') }
@@ -2918,6 +2920,7 @@ pub fn (s string) limit(max int) string {
 }
 
 // hash returns an integer hash of the string.
+@[ignore_overflow]
 pub fn (s string) hash() int {
 	mut h := u32(0)
 	if h == 0 && s.len > 0 {

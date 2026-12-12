@@ -892,6 +892,13 @@ fn (g &FlatGen) ierror_direct_method_name(concrete_id u32, method string) ?strin
 			return qdirect
 		}
 	}
+	if g.tc.type_aliases.contains(concrete_id) {
+		if inherited := g.tc.concrete_method_signature_key(concrete_id, method) {
+			if g.ierror_method_signature_matches(inherited, concrete_id, method) {
+				return inherited
+			}
+		}
+	}
 	return none
 }
 
@@ -920,7 +927,7 @@ fn (g &FlatGen) ierror_method_return_matches(method string, ret &types.Type) boo
 
 fn (g &FlatGen) ierror_clean_type(typ types.Type) types.Type {
 	clean0 := types.unwrap_pointer(typ)
-	return if clean0 is types.Alias { *clean0.base_type } else { clean0 }
+	return *types.unalias_type(&clean0)
 }
 
 struct IErrorMethodCall {
@@ -991,11 +998,11 @@ fn (g &FlatGen) type_can_box_as_ierror(concrete_id u32) bool {
 
 fn (g &FlatGen) ierror_concrete_name(t &types.Type) ?u32 {
 	clean := g.ierror_payload_concrete_type(t)
-	if clean !is types.Struct {
+	if clean !is types.Struct && clean !is types.Alias && clean !is types.Enum {
 		return none
 	}
 	iface_id := g.ierror_interface_name() or { return none }
-	name_id := (clean as types.Struct).source_type_id()
+	name_id := clean.source_type_id()
 	scoped_name_id := g.tc.resolve_ierror_payload_name(name_id)
 	if scoped_name_id != name_id && g.iface_type_id(iface_id, scoped_name_id) != 0 {
 		return scoped_name_id
@@ -1016,6 +1023,9 @@ fn (g &FlatGen) ierror_payload_concrete_type(t types.Type) types.Type {
 	for {
 		clean = types.unwrap_pointer(clean)
 		if clean is types.Alias {
+			if g.type_can_box_as_ierror(clean.source_type_id()) {
+				return clean
+			}
 			if seen[clean.source_type_id()] {
 				return clean
 			}
@@ -1225,7 +1235,7 @@ fn (g &FlatGen) ierror_pointer_payload_root_needs_heap_copy(root flat.Node) bool
 	if param_type := g.cur_param_types[root.value] {
 		return param_type !is types.Pointer
 	}
-	if local_type := g.tc.cur_scope.lookup(root.value) {
+	if local_type := g.tc.cur_scope.lookup_id(root.name_id()) {
 		if local_type is types.Pointer && g.ierror_local_pointer_is_owned(root.value) {
 			return true
 		}
@@ -2707,11 +2717,11 @@ fn (mut g FlatGen) interface_result_str_expr(base_type types.Type, expr string, 
 	return '((${expr}).ok ? ${ok} : ${failed})'
 }
 
-// interface_str_storage_c_type names the C type that an element, key or value is read back
-// as. A backed enum (and a fixed array of them) is stored in its backing type, which
-// `TypeChecker.c_type` does not know; reading it as an `int` reads past the element.
+// interface_str_storage_c_type names the emitted storage of an element, key or value.
+// The checker uses placeholder option/result payloads and spells backed enums as int;
+// reading those layouts instead of the concrete C types can misread or truncate values.
 fn (mut g FlatGen) interface_str_storage_c_type(typ types.Type) string {
-	return g.backed_enum_storage_c_type(typ) or { g.tc.c_type(typ) }
+	return g.value_c_type(typ)
 }
 
 fn (mut g FlatGen) interface_array_str_expr(arr types.Array, expr string, mut stack []InterfaceStringifyVisit) ?string {
@@ -2782,7 +2792,10 @@ fn (mut g FlatGen) interface_struct_str_expr(struct_name_id u32, expr string, mu
 	}))
 	mut body := '${ct} ${tmp} = ${expr}; string ${out} = ${g.interface_str_lit('${display_name}{\n')};'
 	for field in fields {
-		field_expr := '${tmp}.${c_field_name(field.name)}'
+		mut field_expr := '${tmp}.${c_field_name(field.name)}'
+		if g.tc.struct_field_is_shared(struct_name_id, field.name) {
+			field_expr += '->val'
+		}
 		field_clean_type := g.interface_unaliased_type(field.typ)
 		mut field_str := if field_clean_type.source_type_id() == struct_name_id {
 			g.interface_str_lit(empty_struct)

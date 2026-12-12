@@ -1,0 +1,188 @@
+name: Big integer arithmetic ownership
+
+on:
+  pull_request:
+    paths:
+      - 'vlib/math/big/**'
+      - 'vlib/v/types/checker_ownership_d_ownership.v'
+      - 'vlib/v/types/checker_ownership_notd_ownership.v'
+      - 'vlib/v/types/checker_tail_stmt.v'
+      - 'vlib/v/transform/**'
+      - 'vlib/v/compiler_tests/autofree_struct_compound_assign_test.v'
+      - 'vlib/v/compiler_tests/autofree_array_append_receiver_test.v'
+      - 'vlib/v/compiler_tests/autofree_sum_variant_clone_test.v'
+      - 'vlib/v/gen/c/stmt.v'
+      - 'vlib/v/skills/v-lang/references/MUTABILITY.md'
+      - 'vlib/v/tests/autofree_print_borrowed_bigint_str_test.v'
+      - 'vlib/v/tests/autofree_mut_array_replacement_test.v'
+      - 'vlib/v/tests/autofree_match_tuple_field_test.v'
+      - '.github/workflows/big_integer_ownership_ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: big-integer-ownership-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.compiler }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    env:
+      VJOBS: '2'
+      VTEST_CC: ${{ matrix.compiler }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build V
+        id: build
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+          bootstrap-fallback: 'true'
+      - name: Rebuild compiler
+        run: |
+          ./v self -o v_self
+          ./v_self version
+      - name: Verify overloaded compound assignment cleanup
+        env:
+          VTEST_CFLAGS: '-fsanitize=address -fno-omit-frame-pointer -g'
+          ASAN_OPTIONS: 'detect_leaks=1'
+        run: ./v -cc ${{ matrix.compiler }} -silent vlib/v/compiler_tests/autofree_struct_compound_assign_test.v
+      - name: Verify sum clone regression formatting
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          ./v fmt -w vlib/v/transform/fn.v vlib/v/compiler_tests/autofree_sum_variant_clone_test.v
+          git diff --exit-code -- vlib/v/transform/fn.v vlib/v/compiler_tests/autofree_sum_variant_clone_test.v
+      - name: Verify cloning promoted sum variants
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ./v -cc ${{ matrix.compiler }} -silent vlib/v/compiler_tests/autofree_sum_variant_clone_test.v
+      - name: Verify borrowed parameter array appends
+        run: ./v -cc ${{ matrix.compiler }} -silent vlib/v/compiler_tests/autofree_array_append_receiver_test.v
+      - name: Verify mutable array caller ownership
+        run: |
+          ./v -cc ${{ matrix.compiler }} -autofree -gc none -nocache -silent vlib/v/tests/autofree_mut_array_replacement_test.v
+      - name: Verify borrowed custom string printing
+        run: ./v -cc ${{ matrix.compiler }} -autofree -gc none -nocache -silent vlib/v/tests/autofree_print_borrowed_bigint_str_test.v
+      - name: Verify match tuple field ownership
+        run: ./v -cc ${{ matrix.compiler }} -autofree -gc none -nocache -silent vlib/v/tests/autofree_match_tuple_field_test.v
+      - name: Verify TinyCC ownership regressions
+        if: matrix.compiler == 'clang'
+        run: |
+          ./v -cc tcc -no-retry-compilation -autofree -gc none -nocache -silent vlib/v/tests/autofree_mut_array_replacement_test.v
+          ./v -cc tcc -no-retry-compilation -autofree -gc none -nocache -silent vlib/v/tests/autofree_print_borrowed_bigint_str_test.v
+          ./v -cc tcc -no-retry-compilation -autofree -gc none -nocache -silent vlib/v/tests/autofree_match_tuple_field_test.v
+      - name: Verify arithmetic and printing allocations
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          ./v -cc ${{ matrix.compiler }} -autofree -gc none -d track_heap -nocache -silent vlib/math/big/arithmetic_allocations_test.c.v
+      - name: Verify serial arithmetic and printing allocations
+        if: matrix.compiler == 'clang'
+        run: ./v -cc clang -no-parallel -autofree -gc none -d track_heap -nocache -silent vlib/math/big/arithmetic_allocations_test.c.v
+      - name: Verify arithmetic with default and cached metadata
+        run: |
+          ./v -cc ${{ matrix.compiler }} -autofree -gc none -d track_heap -silent vlib/math/big/arithmetic_allocations_test.c.v
+          ./v -cc ${{ matrix.compiler }} -autofree -gc none -d track_heap -silent vlib/math/big/arithmetic_allocations_test.c.v
+      - name: Run big integer suite
+        run: |
+          ./v -cc ${{ matrix.compiler }} -silent test vlib/math/big/
+      - name: Validate mutability skill examples
+        run: ./v check-md vlib/v/skills/v-lang/references/MUTABILITY.md
+      - name: Optimize the compiler for the full suite
+        id: optimize
+        if: matrix.compiler == 'clang'
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+      - name: Install native compiler-test dependencies
+        id: native_deps
+        if: matrix.compiler == 'clang'
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
+      - name: Validate compiler errors
+        if: always() && matrix.compiler == 'clang' && steps.optimize.outcome == 'success' && steps.native_deps.outcome == 'success'
+        run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: Validate checker scope
+        if: always() && matrix.compiler == 'clang' && steps.optimize.outcome == 'success' && steps.native_deps.outcome == 'success'
+        run: ./v -silent test vlib/v/types/
+      - name: Validate C generation scope
+        if: always() && matrix.compiler == 'clang' && steps.optimize.outcome == 'success' && steps.native_deps.outcome == 'success'
+        run: ./v -silent test vlib/v/gen/c/
+      - name: Validate full compiler suite
+        if: always() && matrix.compiler == 'clang' && steps.optimize.outcome == 'success' && steps.native_deps.outcome == 'success'
+        run: ./v -silent test vlib/v/
+      - name: Inspect generated mutable array cleanup after failure
+        if: failure() && steps.build.outcome == 'success'
+        run: |
+          ./v -cc ${{ matrix.compiler }} -autofree -gc none -nocache -o "$RUNNER_TEMP/mut_array.c" vlib/v/tests/autofree_mut_array_replacement_test.v
+          python3 - "$RUNNER_TEMP/mut_array.c" <<'PY'
+          import re
+          import sys
+          lines = open(sys.argv[1]).read().splitlines()
+          source = open('vlib/v/tests/autofree_mut_array_replacement_test.v').read()
+          names = ['main__' + name for name in re.findall(r'^fn\s+(\w+)\(', source, re.MULTILINE)]
+          active = False
+          for line in lines:
+              if line and not line[0].isspace() and not line.endswith(';') and any(re.search(r'\b' + re.escape(name) + r'\(', line) for name in names):
+                  active = True
+              if active:
+                  print(line)
+                  if line == '}':
+                      active = False
+          PY
+      - name: Inspect generated compound assignment cleanup after failure
+        if: failure() && steps.build.outcome == 'success'
+        run: |
+          python3 - "$RUNNER_TEMP/struct_compound.c.v" <<'PY'
+          import re
+          import sys
+          source = open('vlib/v/compiler_tests/autofree_struct_compound_assign_test.v').read()
+          fixture = re.search(r'const autofree_struct_compound_assign_source = r"(.*?)"', source, re.S).group(1)
+          open(sys.argv[1], 'w').write('#include "@VEXEROOT/vlib/math/big/testdata/arithmetic_heap_tracking.h"\n' + fixture)
+          PY
+          ./v -cc ${{ matrix.compiler }} -no-parallel -autofree -gc none -d track_heap -nocache -o "$RUNNER_TEMP/struct_compound.c" "$RUNNER_TEMP/struct_compound.c.v"
+          python3 - "$RUNNER_TEMP/struct_compound.c" <<'PY'
+          import re
+          import sys
+          active = False
+          for line in open(sys.argv[1]):
+              if line and not line[0].isspace() and not line.rstrip().endswith(';') and re.search(r'\b(?:__v3_internal_symbol_op_)?main__(?:.*Num.*|multiply\w*|add_repeatedly)\(', line):
+                  active = True
+              if active:
+                  print(line, end='')
+                  if line.rstrip() == '}':
+                      active = False
+          PY
+      - name: Inspect generated arithmetic ownership after failure
+        if: failure() && steps.build.outcome == 'success'
+        run: |
+          ./v -cc ${{ matrix.compiler }} -autofree -gc none -d track_heap -nocache -o "$RUNNER_TEMP/big_arithmetic.c" vlib/math/big/arithmetic_allocations_test.c.v
+          python3 - "$RUNNER_TEMP/big_arithmetic.c" <<'PY'
+          import re
+          import sys
+          lines = open(sys.argv[1]).read().splitlines()
+          selected = re.compile(r'\b(?:__v3_internal_symbol_op_)?big__(?:.*Integer.*(?:add|subtract|plus|minus|mul|pow|str|free|clone)|integer_from_i64|add_digit_array|subtract_digit_array|multiply_digit_array|decimal_write(?:_small)?|powers_preserve_the_base|add_without_printing|add_with_printing|print_zero_integer|add_unequal_digit_lengths|add_and_subtract_opposite_orders)\(')
+          active = False
+          for line in lines:
+              if line and not line[0].isspace() and not line.endswith(';') and selected.search(line):
+                  active = True
+              if active:
+                  print(line)
+                  if line == '}':
+                      active = False
+          PY
+      - name: Verify formatting
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          ./v fmt -w vlib/math/big/integer.v vlib/math/big/decimal.v vlib/math/big/arithmetic_allocations_test.c.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/types/checker_ownership_notd_ownership.v vlib/v/types/checker_tail_stmt.v vlib/v/transform/transform.v vlib/v/transform/array.v vlib/v/compiler_tests/autofree_struct_compound_assign_test.v vlib/v/compiler_tests/autofree_array_append_receiver_test.v vlib/v/gen/c/stmt.v vlib/v/tests/autofree_mut_array_replacement_test.v vlib/v/tests/autofree_print_borrowed_bigint_str_test.v vlib/v/tests/autofree_match_tuple_field_test.v
+          git diff --exit-code

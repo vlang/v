@@ -5259,10 +5259,10 @@ fn make_alias() &Bare {
 	assert param_body.contains('v3_aligned_memdup(&__esc_1,')
 	assert param_body.count('v3_aligned_memdup(') == 1
 	assert param_body.contains('sizeof(main__Bare)')
-	assert param_body.contains('__alignof__(main__Bare)')
+	assert param_body.contains('V_ALIGNOF(main__Bare)')
 	make_direct_body := c_fn_body(c_source, 'main__Bare* make_direct(void) {')
-	assert make_direct_body.contains('v3_aligned_memdup(&(main__Bare){.x = 5}, sizeof(main__Bare), __alignof__(main__Bare))'), make_direct_body
-	assert !c_source.contains('__alignof__(Bare)')
+	assert make_direct_body.contains('v3_aligned_memdup(&(main__Bare){.x = 5}, sizeof(main__Bare), V_ALIGNOF(main__Bare))'), make_direct_body
+	assert !c_source.contains('V_ALIGNOF(Bare)')
 	assert c_source.contains('v3_aligned_memdup(&__assoc_')
 	out := run_good(v3_bin, 'bare_aligned_attribute_cgen', source)
 	assert out == '29'
@@ -9771,9 +9771,8 @@ fn main() {
 // `gen_profile_fn_begin` is the only place that resets `profile_fn_active` and
 // `profile_fn_restore_enabled`; skipping the whole call for a naked function (as
 // above) left both fields holding whatever the PRECEDING profiled function left
-// them at. A non-void naked function still needs an explicit V `return` to
-// satisfy the checker's tail-return analysis (its own `asm` `ret` is invisible to
-// it), and that `return` goes through `gen_return_cleanup` in stmt.v, which calls
+// them at. An explicit V `return`, retained here to exercise this code-generation
+// path, goes through `gen_return_cleanup` in stmt.v, which calls
 // `gen_profile_fn_exit()` unconditionally -- not gated on naked-ness at all. With
 // a stale `profile_fn_active == true`, that emits cleanup referencing
 // `_PROF_FN_START`/`_PROF_PREV_MEASURED_TIME`, undeclared in this body because

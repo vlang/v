@@ -1,6 +1,6 @@
 ---
 name: v-lang
-description: The V language rules that make code which looks right fail to compile or behave wrongly - ?T versus !T, sum types and match exhaustiveness, mut receivers, module names matching directories, comptime $ forms, and explicit type conversion. Use when writing or reviewing any V code that uses an Option, a Result, a sum type, a match, generics, or a custom flag, and when a V compiler error names an option, a result, exhaustiveness, mutability, or a module. Does not cover the build and test loop (see v-workflow), writing tests (see v-testing), reading a V project through the MCP server (see v-mcp), scripting in V (see v-scripts), or the wider command surface (see v-tools).
+description: V language rules for options, results, sum types, mutability, generics, and comptime.
 license: MIT
 ---
 
@@ -9,6 +9,15 @@ license: MIT
 Most mistakes an agent makes in V are not algorithmic. They are these rules, and
 each one fails in a way that does not look like the mistake.
 
+The V language rules that make code which looks right fail to compile or behave wrongly - ?T
+versus !T, sum types and match exhaustiveness, mut receivers, module names matching directories,
+comptime $ forms, and explicit type conversion. Use when writing or reviewing any V code that
+uses an Option, a Result, a sum type, a match, generics, or a custom flag, and when a V compiler
+error names an option, a result, exhaustiveness, mutability, or a module. Does not cover the
+build and test loop (see v-workflow), writing tests (see v-testing), reading a V project through
+the MCP server (see v-mcp), scripting in V (see v-scripts), or the wider command surface (see
+v-tools).
+
 ## Resource Routing
 
 - `references/OPTION-RESULT.md` - Read when deciding whether a function returns
@@ -16,7 +25,7 @@ each one fails in a way that does not look like the mistake.
 - `references/SUMTYPES.md` - Read when modelling a closed set of states, or when
   `match` reports a non-exhaustive match.
 - `references/COMPTIME.md` - Read when a symbol only exists on some platforms, or
-  when reaching for reflection or `$embed_file`.
+  when reaching for reflection, `$embed_file`, or compile-time execution with `$comptime`.
 - `references/MUTABILITY.md` - Read when an assignment is rejected, or when a
   mutation to a field does not reach the caller.
 
@@ -26,12 +35,13 @@ each one fails in a way that does not look like the mistake.
 | --- | --- | --- |
 | A value that may be absent | `fn f() ?int` | `return 0` as a sentinel |
 | An operation that can fail | `fn f() !int` | `return -1` |
-| Unwrap, no default | `x or { return error('...') }` | `x or { 0 }` on a result |
-| Unwrap, with a default | `x or { 0 }` on an option | `x or { return }` on an option |
-| Branch on a closed set | `enum` + exhaustive `match` | a string constant |
-| Mutate an argument | `fn f(mut x T)` | `x = ...` silently failing |
-| Mutate the caller's struct | `fn (mut t &T)` | `fn (mut t T)` (a copy) |
-| Run code at compile time | `$if`, `$for` | a runtime `if` |
+| Propagate an error | `x!` in a function returning `!T` | `x or { panic(err) }` |
+| Unwrap, with a default | `x or { 0 }`, on an option or a result | a sentinel return |
+| Branch on a closed set | `enum` + a `match` on every variant | a string constant |
+| Mutate an argument | `fn f(mut x T)`, called as `f(mut x)` | `x = ...` on a plain one |
+| Mutate the receiver | `fn (mut t T)` | `fn (mut t &T)` (rejected) |
+| Select or repeat code at compile time | `$if`, `$for` | a runtime `if` |
+| Execute a V function at compile time | `$comptime(expression)` | an ordinary call |
 
 ## `?T` is not `!T`
 
@@ -57,9 +67,12 @@ fn read_port(path string) !int {
 }
 ```
 
-The rule that catches people: inside `or { ... }` on a **result**, the block must
-produce that result's error value, so it is `return error(...)` and not a bare
-`return`. On an **option**, `or { default }` supplies a value.
+The `or { ... }` block supplies a fallback value or leaves with `return`,
+`break`, `continue` or `panic`; a `return` there follows the enclosing function's
+return type. When assigning to an option, the fallback may be `none` or an
+optional value. See the executable example in `references/OPTION-RESULT.md`.
+`err` exists only in the block of a **result**. To pass an error up unchanged,
+write `x!`.
 
 **Default**: return `!T` for anything that touches the outside world, and `?T` for
 a lookup that is legitimately absent. Full detail, including how to propagate and
@@ -67,29 +80,35 @@ when a default is honest, in `references/OPTION-RESULT.md`.
 
 ## Sum types and match
 
-V enums plus `match` are the way to model a closed set. `match` over an enum is
-checked for exhaustiveness, which is the point: adding a variant turns every
-incomplete `match` into a compile error instead of a silent fallthrough.
+V enums and sum types plus `match` are the way to model a closed set. A `match`
+over a sum type is checked for exhaustiveness, which is the point: adding a
+variant turns every incomplete `match` into a compile error instead of a silent
+fallthrough. Plain (non-flag) enum matches whose conditions name enum variants
+are checked too: cover every declared value or add `else`.
 
-The diagnostic is exact: `non-exhaustive match expression without `else``. Two
-ways out — handle every variant, or add an `else` branch and accept that a new
-variant changes nothing.
+The diagnostic names what is missing: ``match must be exhaustive (add match
+branches for: `string` or `else {}` at the end)``. Two ways out — handle every
+variant, or add an `else` branch and accept that a new variant changes nothing.
 
 ```v ignore
 enum Status {
-    pending
-    running
-    done
-    failed
+	pending
+	running
+	done
+	failed
 }
 
 fn label(s Status) string {
-    return match s {
-        .pending { 'queued' }
-        .running { 'in progress' }
-        .done { 'finished' }
-        .failed { 'could not finish' }
-    }
+	return match s {
+		.pending { 'queued' }
+		.running { 'in progress' }
+		.done { 'finished' }
+		.failed { 'could not finish' }
+	}
+}
+
+fn main() {
+	assert label(.done) == 'finished'
 }
 ```
 
@@ -103,34 +122,128 @@ Function arguments are immutable. A receiver is immutable unless it is declared
 cause: the author assumed mutation was the default.
 
 ```v ignore
+struct App {
+mut:
+	port int // a field is assignable only in a `mut:` section
+}
+
 // Rejected: `app` is immutable.
 // fn serve(app App) { app.port = 8080 }
 
-// Accepted: the argument is mutable.
-fn serve(mut app App) { app.port = 8080 }
+// Rejected too: a pointer does not make it writable.
+// fn serve(app &App) { app.port = 8080 }
 
-// Accepted, and it reaches the caller: the receiver is a pointer.
-fn serve(app &App) { app.port = 8080 }
-
-// Accepted: the field itself is declared mutable.
-struct Server {
-mut:
-    port int
+// Accepted, and the caller sees the change: call it as `serve(mut app)`.
+fn serve(mut app App) {
+	app.port = 8080
 }
 ```
 
-`mut` on a **value** receiver mutates a copy, so the caller's struct is
-unchanged. `mut` on a **pointer** receiver mutates the caller's. That difference
-is silent at the call site, which is why `references/MUTABILITY.md` exists.
+Changes to a `mut` parameter or receiver reach the caller. A parameter declared
+as `mut n int` is rejected. A generic `mut n T` can specialize to `int` and update
+the caller's variable. A closure capture is a copy. See `references/MUTABILITY.md`
+for examples of both parameter declarations.
+
+When `T` is inferred from a `fn (mut T)` callback, it is the callback parameter's
+value type. The reference used to pass the mutable parameter does not add a pointer
+to `T`. `generic_mut_callback_test.v` checks that the callback updates its caller.
+
+A callback declared to return `[]T` must return an array even when `T` still needs
+inference. Return `[value]`, or use `maps.to_array` for one value per map entry:
+
+```v failcompile
+import maps
+
+fn main() {
+	values := {
+		'a': 1
+	}
+	_ = maps.flat_map(values, fn (key string, value int) int {
+		return value
+	})
+}
+```
+
+## Raw pointers passed to generic callbacks
+
+`array.pointers()` requires `unsafe` and returns raw pointers. A callback taking `T`
+needs a value of `T`: convert a pointer to `&T` and dereference it first.
+`generic_raw_pointer_callback_test.v` checks this example.
+
+```v ignore
+struct Item {
+	value int
+}
+
+fn any_value[T](values []T, pred fn (T) bool) bool {
+	for raw in unsafe { values.pointers() } {
+		typed := unsafe { &T(raw) }
+		if pred(*typed) {
+			return true
+		}
+	}
+	return false
+}
+
+assert any_value([Item{2}], fn (item Item) bool { return item.value == 2 })
+```
+
+Putting the array access in `unsafe` does not convert its `voidptr` elements to `T`.
+Passing an element directly to the callback is a type error when `T` is `Item`:
+
+```v failcompile
+struct Item {
+	value int
+}
+
+fn any_value[T](values []T, pred fn (T) bool) bool {
+	for raw in unsafe { values.pointers() } {
+		if pred(raw) {
+			return true
+		}
+	}
+	return false
+}
+
+assert any_value([Item{2}], fn (item Item) bool { return item.value == 2 })
+```
 
 ## Module names must match directories
 
-`module foo` must live in a directory named `foo`. A mismatch imports cleanly and
-then resolves to nothing, with no error pointing at the name. The `module` line
-carries no hierarchy — the directory nesting supplies it.
+`module foo` must live in a directory named `foo`. `import foo` of a directory
+whose files say `module bar` fails with *"bad module definition: ... imports
+module "foo" but ... is defined as module `bar`"*. The `module` line carries no
+hierarchy — the directory nesting supplies it.
 
-This is why a project built by `v new` has `src/main.v` with `module main` rather
-than `module src`.
+This is why a file named after a directory does not make a module: the
+directory does.
+
+## Generic methods and pointer fields
+
+A generic method can share the name of a `voidptr` field on its receiver.
+`slot.state` reads the field and `slot.state[State]()` calls the method.
+
+```v ignore
+struct State {
+	value int
+}
+
+struct Slot {
+	state voidptr
+}
+
+fn (slot &Slot) state[T]() &T {
+	// The caller uses the same type as the original pointer.
+	return unsafe { &T(slot.state) }
+}
+
+fn main() {
+	data := State{ value: 42 }
+	slot := Slot{ state: &data }
+	assert slot.state == voidptr(&data)
+	assert slot.state[State]().value == 42
+}
+```
 
 ## Comptime is `$`, and it excludes branches
 
@@ -150,12 +263,17 @@ $if linux {
 A runtime `if` that mentions a platform-specific symbol will not compile on the
 other platforms, because there is no exclusion. Available in `$if`: `windows`,
 `linux`, `macos`, `js`, `freebsd`, `android`, `debug`, `prod`, and your own
-`$d custom_flag ? { ... }` — note the `?`.
+`$if custom_flag ? { ... }`, enabled with `-d custom_flag` — note the `?`: without
+it, a build that does not pass the flag fails with `undefined ident`.
+`$d('name', default)` is different: it reads the value of `-d name=value`.
 
-## No implicit conversions
+## Numeric conversions
 
-`int` is 32 bit and `i64` is 64. `f64` and `int` do not mix. Nothing converts
-implicitly, which is deliberate: a silent narrowing is a bug you find later.
+An integer widens implicitly to a larger integer type, as in `i8 + i64`, and an
+integer mixes with a float in arithmetic. A float is never assigned to an integer
+implicitly: `int(x)` says where the fraction is dropped. `int` follows the
+pointer width with the C backend, so 64 bits on a 64-bit target; use `i32` or
+`i64` when the width matters, as in a file format or a protocol.
 
 Be explicit at the boundary, and prefer `strconv` over hand-rolled parsing.
 

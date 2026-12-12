@@ -4,6 +4,40 @@ import os
 import time
 import v.build_constraint
 
+fn test_scan_test_build_inputs_finds_only_possible_shared_compiler_users() {
+	root := os.join_path(os.vtmp_dir(), 'test_build_inputs_${os.getpid()}')
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or {} }
+	ordinary := os.join_path(root, 'ordinary_test.v')
+	builder := os.join_path(root, 'builder_test.v')
+	missing := os.join_path(root, 'missing_test.v')
+	os.write_file(ordinary, '// vtest build: present_python?\nfn test_ordinary() {}\n')!
+	os.write_file(builder, "// vtest build: linux\nconst entry = 'v.v'\n")!
+	files := [ordinary, missing, builder]
+	inputs := scan_test_build_inputs(files, find_shared_v3: true, remember_sources: true)
+	assert inputs.constraints == ['present_python?', 'linux']
+	assert inputs.shared_v3_candidates == [builder]
+	assert inputs.sources.len == 2
+	assert inputs.sources[ordinary].contains('test_ordinary')
+	assert missing !in inputs.sources
+	constraints_only := scan_test_build_inputs(files)
+	assert constraints_only.constraints == inputs.constraints
+	assert constraints_only.shared_v3_candidates.len == 0
+	assert constraints_only.sources.len == 0
+	reused := scan_test_build_inputs(files,
+		find_shared_v3:   true
+		remember_sources: true
+		sources:          {
+			ordinary: '// vtest build: present_node?\n'
+			builder:  ''
+		}
+	)
+	assert reused.constraints == ['present_node?']
+	assert reused.shared_v3_candidates.len == 0
+	assert reused.sources[builder] == ''
+	assert missing !in reused.sources
+}
+
 fn test_shared_v3_preparation_requires_two_unskipped_candidates() {
 	root := os.join_path(os.vtmp_dir(), 'shared_v3_builders_${os.getpid()}')
 	os.mkdir(root)!
@@ -338,14 +372,18 @@ fn test_run_timeout_kills_a_test_program_that_does_not_finish() {
 	$if windows {
 		return
 	}
-	old := os.getenv_opt('VTEST_RUN_TIMEOUT')
+	keys := ['VTEST_TIMEOUT', 'VTEST_RUN_TIMEOUT']
+	old := keys.map(os.getenv_opt(it))
 	defer {
-		if value := old {
-			os.setenv('VTEST_RUN_TIMEOUT', value, true)
-		} else {
-			os.unsetenv('VTEST_RUN_TIMEOUT')
+		for i, key in keys {
+			if value := old[i] {
+				os.setenv(key, value, true)
+			} else {
+				os.unsetenv(key)
+			}
 		}
 	}
+	os.unsetenv('VTEST_TIMEOUT')
 	mut ts := TestSession{
 		vexe: os.executable()
 	}
@@ -353,16 +391,19 @@ fn test_run_timeout_kills_a_test_program_that_does_not_finish() {
 		file:    'a_test.v'
 		flow_id: '0'
 	}
-	os.unsetenv('VTEST_RUN_TIMEOUT')
-	assert test_run_timeout() == 0
-	assert !test_timed_out(time.hour)
-	assert ts.exec_test(['sh', '-c', 'echo finished'], mtc).output == 'finished\n'
+	os.setenv('VTEST_RUN_TIMEOUT', '0', true)
+	ts.timeout_s = get_test_timeout_s()
+	assert ts.timeout_s == 0
+	finished, finished_timed_out := ts.exec_timed(['sh', '-c', 'echo finished'], {}, mtc)
+	assert !finished_timed_out
+	assert finished.output == 'finished\n'
 	os.setenv('VTEST_RUN_TIMEOUT', '1', true)
-	assert test_run_timeout() == time.second
-	assert test_timed_out(time.second)
-	assert !test_timed_out(time.millisecond)
+	ts.timeout_s = get_test_timeout_s()
+	assert ts.timeout_s == 1
 	sw := time.new_stopwatch()
-	result := ts.exec_test(['sh', '-c', 'echo started; sleep 100; echo finished'], mtc)
+	result, timed_out := ts.exec_timed(['sh', '-c', 'echo started; sleep 100; echo finished'], {},
+		mtc)
+	assert timed_out
 	assert sw.elapsed() < 60 * time.second
 	assert result.exit_code != 0
 	assert result.output.starts_with('started\n'), result.output

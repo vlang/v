@@ -360,6 +360,29 @@ fn test_arena_stack_top_is_thread_local_only_in_builtin() {
 	assert !g.global_is_thread_local('g_arena_top')
 }
 
+fn test_supported_freestanding_runtimes_keep_thread_local_globals() {
+	for target_os in ['linux', 'macos'] {
+		for arch in ['amd64', 'arm64'] {
+			mut g := FlatGen.new()
+			g.target = pref.target_from(target_os, arch) or { panic(err) }
+			g.compile_defines = ['freestanding']
+			for name in ['g_arena_top', 'g_autostr_addr_state', 'g_panic_state', 'bf_native_errno_cell',
+				'bf_last_errno_cell'] {
+				g.global_modules[name] = 'builtin'
+				assert g.global_is_thread_local(name)
+				g.global_modules[name] = 'main'
+				assert !g.global_is_thread_local(name)
+			}
+			assert g.global_is_thread_local('__anon_fn_1_capture')
+		}
+	}
+	mut unsupported := FlatGen.new()
+	unsupported.target = pref.target_from('freebsd', 'amd64') or { panic(err) }
+	unsupported.compile_defines = ['freestanding']
+	unsupported.global_modules['g_arena_top'] = 'builtin'
+	assert !unsupported.global_is_thread_local('g_arena_top')
+}
+
 fn test_manual_stdlib_headers_clear_fortified_memory_macros() {
 	headers := manual_stdlib_c_headers()
 	for name in ['memcpy', 'memmove', 'memset'] {
@@ -859,7 +882,7 @@ fn test_map_equality_fallback_does_not_infer_value_type_from_size() {
 fn test_builtin_heap_tracking_fallbacks_do_not_redefine_user_hooks() {
 	mut fallback := FlatGen.new()
 	fallback.heap_tracking_fallback_decls()
-	assert fallback.sb.str().contains('__attribute__((weak)) void vheap_alloc')
+	assert fallback.sb.str().contains('V_WEAK void vheap_alloc')
 
 	mut tracked := FlatGen.new()
 	tracked.set_track_heap(true)
@@ -1084,4 +1107,119 @@ fn test_x86_64_sdk_symbol_table_matches_the_installed_sdk() {
 	for name, symbol in sdk_symbols {
 		assert symbol in symbols, '${name}: ${symbols}'
 	}
+}
+
+fn test_freestanding_threads_use_canonical_kernel_runtime() {
+	for target in ['linux:amd64', 'linux:arm64', 'macos:amd64'] {
+		for preamble in ['system', 'headerless', 'target'] {
+			mut g := FlatGen.new()
+			parts := target.split(':')
+			g.target = pref.target_from(parts[0], parts[1]) or { panic(err) }
+			g.compile_defines = ['freestanding']
+			g.needs_thread_runtime = true
+			match preamble {
+				'system' { g.system_libc_preamble() }
+				'headerless' { g.headerless_thread_runtime() }
+				else { g.target_libc_thread_runtime() }
+			}
+			code := g.sb.str()
+			assert code.contains('v_bare_thread_create(start, arg,'), preamble
+			assert code.contains('v_bare_thread_join(thread.handle)'), preamble
+			assert code.contains('v_bare_thread_detach(thread.handle)'), preamble
+			assert !code.contains('pthread_create'), preamble
+			assert !code.contains('return (void*)0;'), preamble
+		}
+	}
+}
+
+fn test_freestanding_macos_arm_and_shared_host_keep_real_pthreads() {
+	for target in ['macos:amd64:shared', 'linux:amd64:shared', 'macos:arm64:standalone'] {
+		parts := target.split(':')
+		mut g := FlatGen.new()
+		g.target = pref.target_from(parts[0], parts[1]) or { panic(err) }
+		g.compile_defines = ['freestanding']
+		if parts[2] == 'shared' { g.compile_defines << 'v_bare_no_startup' }
+		g.needs_thread_runtime = true
+		g.system_libc_preamble()
+		code := g.sb.str()
+		assert code.contains('pthread_create(&result.handle,'), target
+		assert code.contains('pthread_join(thread.handle,'), target
+		assert !code.contains('v_bare_thread_create'), target
+	}
+}
+
+fn test_unsupported_freestanding_thread_runtime_is_consistent_and_keeps_vinix() {
+	for preamble in ['system', 'headerless', 'target'] {
+		for target in ['freebsd', 'linux'] {
+			mut g := FlatGen.new()
+			g.target = pref.target_from(target, if target == 'linux' { 'riscv64' } else { 'amd64' }) or { panic(err) }
+			g.compile_defines = ['freestanding']
+			g.needs_thread_runtime = true
+			match preamble {
+				'system' { g.system_libc_preamble() }
+				'headerless' { g.headerless_thread_runtime() }
+				else { g.target_libc_thread_runtime() }
+			}
+			code := g.sb.str()
+			assert code.contains('#error "V spawn is unsupported'), '${target}: ${preamble}'
+			assert !code.contains('pthread_create'), '${target}: ${preamble}'
+		}
+	}
+	mut kernel := FlatGen.new()
+	kernel.target = pref.target_from('vinix', 'amd64') or { panic(err) }
+	kernel.compile_defines = ['freestanding']
+	assert !kernel.unsupported_freestanding_threads()
+}
+
+fn test_preamble_defines_c23_null_pointer_macro() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	c_code := g.sb.str()
+	assert c_code.contains('#define V_NULL nullptr'), c_code
+	assert c_code.contains('#define V_NULL ((void*)0)'), c_code
+	assert c_code.contains('#define V_NULL 0'), c_code
+	assert c_code.contains('__cplusplus >= 201103L'), c_code
+	assert c_code.contains('__STDC_VERSION__ >= 202311L'), c_code
+}
+
+fn test_preamble_defines_version_keyed_compat_macros() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	c_code := g.sb.str()
+	assert c_code.contains('#define V_ALIGNOF(x) _Alignof(x)'), c_code
+	assert c_code.contains('#define V_ALIGNOF(x) alignof(x)'), c_code
+	assert c_code.contains('#define V_ALIGNOF(x) __alignof(x)'), c_code
+	assert c_code.contains('#define V_ALIGNOF(x) __alignof__(x)'), c_code
+	assert c_code.contains('__STDC_VERSION__ >= 201112L'), c_code
+	assert c_code.contains('#define inline'), c_code
+	assert c_code.contains('#define V_WEAK __attribute__((weak))'), c_code
+	assert c_code.contains('#define V_NOINLINE __attribute__((noinline))'), c_code
+	assert c_code.contains('#define V_WEAK') && c_code.contains('#define V_NOINLINE'), c_code
+}
+
+fn test_preamble_thread_local_macro_preserves_compiler_fallbacks() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	c_code := g.sb.str()
+	assert c_code.contains('#define V_THREAD_LOCAL thread_local'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL __declspec(thread)'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL _Thread_local'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL __thread'), c_code
+	assert c_code.contains('!defined(__TINYC__)'), c_code
+}
+
+fn test_alignment_macro_preserves_gnu_preferred_alignment() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	block := g.sb.str().all_after('#if !defined(V_ALIGNOF)').all_before('#if !defined(V_WEAK)')
+	assert block.index('#define V_ALIGNOF(x) __alignof__(x)')? < block.index('#define V_ALIGNOF(x) _Alignof(x)')?
+	assert block.contains('#if defined(__GNUC__) || defined(__clang__)'), block
 }

@@ -93,8 +93,7 @@ pub mut:
 	remote_addr string
 	user_ptr    voidptr
 	proxy       &HttpProxy = unsafe { nil }
-	// NOT implemented for ssl connections
-	// time = -1 for no timeout
+	// Read and write timeouts are independent on HTTP and HTTPS connections.
 	read_timeout  i64 = 30 * time.second
 	write_timeout i64 = 30 * time.second
 
@@ -104,7 +103,7 @@ pub mut:
 	cert_key                 string
 	in_memory_verification   bool // if true, verify, cert, and cert_key are read from memory, not from a file
 	allow_redirect           bool = true // whether to allow redirect
-	max_retries              int  = 5    // maximum number of retries required when an underlying socket error occurs
+	max_retries              int  = 5    // outer attempt limit, including the initial attempt; 0 makes one attempt without retrying
 	enable_http2             bool // opt in to HTTP/2 for HTTPS: advertise ALPN `h2, http/1.1` and use HTTP/2 if selected. HTTP/1.1 is the default. Ignored for plain http://. Progress callbacks and receive limits work on HTTP/2; on_progress fires per DATA frame payload.
 	enable_http3             bool // when true and the URL is https, use HTTP/3 (QUIC over UDP) for this request instead of the TCP-based HTTP/1.1/2 path. **Requires building with `-d http3`**: the QUIC/TLS/QPACK stack is compiled only on demand so ordinary net.http and veb builds do not pay its compile-time cost -- without the flag, an enable_http3 request fails fast with a "not compiled in" error. Opt-in only (default false) and, unlike enable_http2, never automatically probed: UDP has no fast-fail signal the way a closed TCP port does, so there is no automatic fallback to HTTP/1.1/2 if the h3 attempt fails or times out -- that decision is the caller's. Ignored for plain http://. req.cert/req.cert_key (mutual TLS) are not supported by this v1 HTTP/3 client; setting either alongside enable_http3 fails the request immediately rather than silently ignoring them. req.validate is also not honorable yet: net.quic's client TLS stack has no skip-verification mode at all (v1 limitation, unlike the h1/h2 ssl.SSLConn path), so certificate validation is always enforced regardless of this flag. **req.verify is effectively REQUIRED for HTTP/3 today**: net.quic's TLS 1.3 stack has no OS/default trust-store fallback of any kind (unlike the h1/h2 ssl.SSLConn path, which uses the platform's own trust store when req.verify is empty) -- leaving req.verify unset means every h3 request fails certificate verification against every real server, since there are no trust anchors to validate against at all. on_progress / on_progress_body / stop_copying_limit / stop_receiving_limit are not honored on the HTTP/3 path (see H3ClientRequest's own scope note).
 	disable_connection_reuse bool // opt out of the shared connection pool: open a fresh connection for this request, send `Connection: close`, and close the connection after the response (the pre-pooling behavior)
@@ -450,15 +449,15 @@ fn (req &Request) method_and_url_to_response(method Method, url urllib.URL, data
 			nport = 443
 		}
 	}
-	// println('fetch ${method}, ${scheme}, ${host_name}, ${nport}, ${path} ')
+	attempts := if req.max_retries > 1 { req.max_retries } else { 1 }
 	if req.proxy == unsafe { nil } && !req.disable_connection_reuse
 		&& (scheme == 'http' || scheme == 'https') {
 		// Default path: route through the shared connection-pooling Transport,
 		// which reuses keep-alive connections across requests to the same origin.
 		mut transport := default_transport()
-		for i in 0 .. req.max_retries {
+		for i in 0 .. attempts {
 			res := transport.round_trip(req, method, scheme, host_name, nport, path, data, header) or {
-				if i == req.max_retries - 1 || is_no_need_retry_error(err.code()) {
+				if i == attempts - 1 || is_no_need_retry_error(err.code()) {
 					return err
 				}
 				continue
@@ -467,11 +466,14 @@ fn (req &Request) method_and_url_to_response(method Method, url urllib.URL, data
 		}
 		return error('http.request.method_and_url_to_response: exhausted retries')
 	}
+	// Unlike the pooled transport, these paths do not distinguish pre-send
+	// errors from failures after the request may have reached the server.
+	unpooled_attempts := if transport_is_idempotent(method) { attempts } else { 1 }
 	if scheme == 'https' && req.proxy == unsafe { nil } {
 		// println('ssl_do( ${nport}, ${method}, ${host_name}, ${path} )')
-		for i in 0 .. req.max_retries {
+		for i in 0 .. unpooled_attempts {
 			res := req.ssl_do(nport, method, host_name, path, data, header) or {
-				if i == req.max_retries - 1 || is_no_need_retry_error(err.code()) {
+				if i == unpooled_attempts - 1 || is_no_need_retry_error(err.code()) {
 					return err
 				}
 				continue
@@ -480,9 +482,9 @@ fn (req &Request) method_and_url_to_response(method Method, url urllib.URL, data
 		}
 	} else if scheme == 'http' && req.proxy == unsafe { nil } {
 		// println('http_do( ${nport}, ${method}, ${host_name}, ${path} )')
-		for i in 0 .. req.max_retries {
+		for i in 0 .. unpooled_attempts {
 			res := req.http_do('${host_name}:${nport}', method, path, data, header) or {
-				if i == req.max_retries - 1 || is_no_need_retry_error(err.code()) {
+				if i == unpooled_attempts - 1 || is_no_need_retry_error(err.code()) {
 					return err
 				}
 				continue
@@ -490,9 +492,9 @@ fn (req &Request) method_and_url_to_response(method Method, url urllib.URL, data
 			return res
 		}
 	} else if req.proxy != unsafe { nil } {
-		for i in 0 .. req.max_retries {
+		for i in 0 .. unpooled_attempts {
 			res := req.proxy.http_do(url, method, path, req, data, header) or {
-				if i == req.max_retries - 1 || is_no_need_retry_error(err.code()) {
+				if i == unpooled_attempts - 1 || is_no_need_retry_error(err.code()) {
 					return err
 				}
 				continue
@@ -871,22 +873,31 @@ fn (req &Request) receive_all_data_from_cb_in_builder(mut content strings.Builde
 	mut status_code := -1
 	mut has_truncated_body := false
 	mut framed_complete := false
+	// The bytes read past any interim responses are this loop's first input.
+	pending, pending_eof := req.read_past_interim_responses(con, receive_chunk_cb, bp)!
+	mut pending_pos := 0
 	for {
 		readcounter++
-		len := receive_chunk_cb(con, bp, bufsize) or {
-			if err is io.Eof {
-				body_so_far := if headers_end >= 0 && old_len > body_pos {
-					old_len - body_pos
-				} else {
-					u64(0)
-				}
-				if !response_has_no_body(req.method, status_code) {
-					validate_received_response_completion(has_content_length, expected_size,
-						body_so_far, is_chunked_transfer, chunked_body_tracker.complete)!
-				}
-				break
+		mut len := 0
+		mut at_eof := false
+		if pending_pos < pending.len {
+			len = if pending.len - pending_pos < bufsize {
+				pending.len - pending_pos
+			} else {
+				bufsize
 			}
-			return err
+			unsafe { vmemcpy(bp, &pending[pending_pos], len) }
+			pending_pos += len
+		} else if pending_eof {
+			at_eof = true
+		} else {
+			len = receive_chunk_cb(con, bp, bufsize) or {
+				if err !is io.Eof {
+					return err
+				}
+				at_eof = true
+				0
+			}
 		}
 		$if debug_http ? {
 			eprintln('ssl_do, read ${readcounter:4d} | len: ${len}')
@@ -894,7 +905,7 @@ fn (req &Request) receive_all_data_from_cb_in_builder(mut content strings.Builde
 			eprintln(unsafe { tos(bp, len) })
 			eprintln('-'.repeat(20))
 		}
-		if len <= 0 {
+		if at_eof || len <= 0 {
 			body_so_far := if headers_end >= 0 && old_len > body_pos {
 				old_len - body_pos
 			} else {
@@ -1041,6 +1052,62 @@ fn (req &Request) receive_all_data_from_cb_in_builder(mut content strings.Builde
 		has_truncated_body:           has_truncated_body
 		reusable:                     framed_complete
 	}
+}
+
+// read_past_interim_responses reads the start of a response and drops the
+// interim (1xx) responses that may precede the final one, such as `100
+// Continue` or `103 Early Hints` (RFC 9110 §15.2). `101 Switching Protocols`
+// is final: it ends HTTP/1.1 on the connection. It returns the bytes read
+// after the last interim response, which begin the final response, and
+// whether the connection ended. Interim responses are not passed to the
+// progress callbacks; more than `stop_receiving_limit` bytes of them is an
+// error.
+fn (req &Request) read_past_interim_responses(con voidptr, receive_chunk_cb FnReceiveChunk, bp &u8) !([]u8, bool) {
+	mut buf := []u8{}
+	mut dropped := i64(0)
+	for {
+		if buf.len >= interim_status_prefix_len {
+			if !starts_with_interim_status(buf) {
+				return buf, false
+			}
+			head_end := buf.bytestr().index_(headers_body_boundary)
+			if head_end >= 0 {
+				head_len := head_end + headers_body_boundary.len
+				dropped += head_len
+				buf = buf[head_len..].clone()
+				continue
+			}
+		}
+		if req.stop_receiving_limit > 0 && dropped + buf.len > req.stop_receiving_limit {
+			return error('http.request: the interim responses exceed stop_receiving_limit')
+		}
+		len := receive_chunk_cb(con, bp, bufsize) or {
+			if err is io.Eof {
+				return buf, true
+			}
+			return err
+		}
+		if len <= 0 {
+			return buf, true
+		}
+		unsafe { buf.push_many(bp, len) }
+	}
+	return buf, false
+}
+
+// interim_status_prefix_len is the length of `HTTP/1.1 1xx`, enough of a
+// status line to tell an interim response.
+const interim_status_prefix_len = 12
+
+// starts_with_interim_status reports whether buf begins with the status line
+// of an interim response: `HTTP/1.x 1xx`, other than 101.
+fn starts_with_interim_status(buf []u8) bool {
+	if buf.len < interim_status_prefix_len || buf[..7].bytestr() != 'HTTP/1.'
+		|| !buf[7].is_digit() || buf[8] != ` ` || buf[9] != `1` || !buf[10].is_digit()
+		|| !buf[11].is_digit() {
+		return false
+	}
+	return !(buf[10] == `0` && buf[11] == `1`)
 }
 
 fn read_from_tcp_connection_cb(con voidptr, buf &u8, bufsize int) !int {

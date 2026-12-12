@@ -415,6 +415,10 @@ fn (mut t Transformer) external_map_tree_expansion_estimate(root flat.NodeId, lo
 			// A changed external index appends a replacement node and child span;
 			// semantic constant-map edges below do not account for those writes.
 			estimate += int(node.children_count) + 1
+			if node.needs_implicit_slice_clone() {
+				// The by-value clone adds a call, its callee, and a depth argument.
+				estimate += 4
+			}
 		}
 		if node.kind == .range {
 			// Changed external range bounds append a replacement node and child span.
@@ -1619,6 +1623,9 @@ fn (mut t Transformer) fn_span_map_expansion_estimate_uncached(lo int, hi int) i
 		// through const_expr_for_ident(). That edge is semantic and is not present
 		// in the parsed FlatAst, so account for it explicitly here.
 		if node.kind == .index && node.children_count > 0 {
+			if node.needs_implicit_slice_clone() {
+				estimate += 4
+			}
 			estimate += t.map_index_zero_value_expansion_estimate(node)
 			estimate += t.owned_array_index_zero_value_expansion_estimate(node, !isnil(t.tc)
 				&& t.tc.ownership_index_read_moves_value(flat.NodeId(idx)))
@@ -1942,9 +1949,17 @@ fn (mut t Transformer) make_map_get_expr(map_expr flat.NodeId, base_type_id u32,
 	return result
 }
 
-// make_map_lookup_value builds a map lookup and appends its setup. Map defaults
-// allocate their runtime header, so map-valued lookups construct one only for a missing key.
+// make_map_lookup_value builds a map lookup and appends its setup. Map and struct
+// defaults can allocate, so construct them only for a missing key.
 fn (mut t Transformer) make_map_lookup_value(map_expr flat.NodeId, base_type_id u32, key_name string, value_type_id u32, mut prelude []flat.NodeId) flat.NodeId {
+	return t.make_map_lookup(map_expr, base_type_id, key_name, value_type_id, false, mut
+		prelude)
+}
+
+// make_map_lookup builds a map lookup like make_map_lookup_value. With `insert_missing`,
+// a missing struct value is inserted, so writes through the result (`m[k].field++`)
+// update the stored entry.
+fn (mut t Transformer) make_map_lookup(map_expr flat.NodeId, base_type_id u32, key_name string, value_type_id u32, insert_missing bool, mut prelude []flat.NodeId) flat.NodeId {
 	if flat.source_type_shape(t.clean_map_type(value_type_id)).has(.map_type) {
 		ptr_name := t.new_temp('map_value_ptr')
 		prelude << t.make_decl_assign_typed(ptr_name, t.make_map_get_check_expr(map_expr, base_type_id, key_name), flat.source_type_voidptr)
@@ -1965,7 +1980,41 @@ fn (mut t Transformer) make_map_lookup_value(map_expr flat.NodeId, base_type_id 
 		return t.make_ident(result_name)
 	}
 	zero_name := t.new_temp('map_zero')
-	prelude << t.make_decl_assign_typed(zero_name, t.zero_value_for_type(value_type_id), value_type_id)
+	zero_value := t.zero_value_for_type(value_type_id)
+	// Interface zero values do not allocate, and a pointer cast to an interface
+	// would be lowered as boxing, so they keep the `map__get` fallback below.
+	if t.a.nodes[int(zero_value)].kind in [.struct_init, .block]
+		&& !t.is_interface_type(value_type_id) {
+		// Struct defaults can allocate map fields, including through nested structs.
+		// Keep the fallback in the enclosing scope for address-taking, but initialize
+		// it only on a miss. A hit must retain the address of the actual map entry.
+		zero_decl := t.make_stack_value_decl_assign_typed(zero_name, zero_value, value_type_id)
+		t.a.nodes[int(zero_decl)].value = zeroed_stack_value_decl_marker
+		prelude << zero_decl
+		ptr_name := t.new_temp('map_value_ptr')
+		prelude << t.make_decl_assign_typed(ptr_name, t.make_map_get_check_expr(map_expr,
+			base_type_id, key_name), flat.source_type_voidptr)
+		missing := t.make_infix(.eq, t.make_ident(ptr_name), t.a.add(.nil_literal))
+		fallback := if insert_missing {
+			t.make_call_typed('map__get_and_set', [
+				t.runtime_addr(map_expr, base_type_id),
+				t.make_prefix(.amp, t.make_ident(key_name)),
+				t.make_prefix(.amp, t.make_ident(zero_name)),
+			], flat.source_type_voidptr)
+		} else {
+			t.make_prefix(.amp, t.make_ident(zero_name))
+		}
+		initialize := t.make_block([
+			t.make_assign(t.make_ident(zero_name), zero_value),
+			t.make_assign(t.make_ident(ptr_name), fallback),
+		])
+		prelude << t.make_if_with_skip_ownership_drops(missing, initialize, t.make_empty())
+		pointer_type := flat.source_type_composition_one(.pointer, value_type_id)
+		result := t.make_prefix(.mul, t.make_cast(pointer_type, t.make_ident(ptr_name), pointer_type))
+		t.set_node_typ(int(result), value_type_id)
+		return result
+	}
+	prelude << t.make_decl_assign_typed(zero_name, zero_value, value_type_id)
 	return t.make_map_get_expr(map_expr, base_type_id, key_name, zero_name, value_type_id)
 }
 
@@ -2297,7 +2346,9 @@ fn (mut t Transformer) try_lower_map_index_expr(id flat.NodeId, node flat.Node) 
 		}
 		return result
 	}
-	value := t.make_map_lookup_value(map_expr, base_type_source_id, key_name, value_type_source_id_11, mut t.pending_stmts)
+	// The operand of `m[k].field++` writes to the entry, so a missing key inserts it.
+	value := t.make_map_lookup(map_expr, base_type_source_id, key_name, value_type_source_id_11,
+		int(id) == t.map_entry_lvalue_node, mut t.pending_stmts)
 	if cleanup_key || source_is_owned_temporary {
 		result_name := t.new_temp('map_index_value')
 		t.pending_stmts << t.make_decl_assign_typed(result_name, value, value_type_source_id_11)
@@ -2326,7 +2377,9 @@ fn (mut t Transformer) lower_owned_map_index_move(source_id flat.NodeId, map_exp
 	result_name := t.new_temp('owned_index_map_value')
 	ptr := t.make_map_get_check_expr(map_expr, map_type_id, key_name)
 	t.pending_stmts << t.make_decl_assign_typed(ptr_name, ptr, flat.source_type_voidptr)
-	t.pending_stmts << t.make_decl_assign_typed(result_name, t.zero_value_for_type(value_type_id), value_type_id)
+	// A successful move replaces the result directly. Constructing its default
+	// first would lose any allocations made by nested map fields.
+	t.pending_stmts << t.make_staging_value_decl(result_name, value_type_id)
 	clean_value_type := if t.is_fixed_array_type(value_type_id) {
 		fixed_array_canonical_type(value_type_id)
 	} else {
@@ -2337,13 +2390,17 @@ fn (mut t Transformer) lower_owned_map_index_move(source_id flat.NodeId, map_exp
 		t.make_clear_map_ptr_value(ptr_name, value_type_id)]
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
 	body_block := t.make_block(body)
+	missing_block := t.make_block([
+		t.make_assign(t.make_ident(result_name), t.zero_value_for_type(value_type_id)),
+	])
 	start := t.a.children.len
 	t.a.children << cond
 	t.a.children << body_block
+	t.a.children << missing_block
 	t.pending_stmts << t.a.add_node(flat.Node{
 		kind:           .if_expr
 		children_start: start
-		children_count: 2
+		children_count: 3
 		flags:          flat.node_flag_skip_ownership_drops
 	})
 	if !map_type_shape_4.has(.pointer) && !t.expr_can_take_address(source_id) {

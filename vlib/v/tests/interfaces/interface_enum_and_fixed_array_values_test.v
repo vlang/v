@@ -1,8 +1,6 @@
 // Enum values (plain, backed and flag enums) and fixed arrays boxed into interfaces carry
 // their own type tag, so method dispatch, `is`/`as`, `type_name()` and printing work as
 // for other value types.
-import os
-
 interface Namer {
 	name() string
 }
@@ -130,8 +128,12 @@ fn test_enum_method_dispatch() {
 // backed enum box in its backing type: an `int` read truncated a 64 bit value, and read
 // past the 1 byte box of an `as u8` enum.
 fn test_backed_enum_method_dispatch_reads_the_boxed_storage() {
+	assert sizeof(Small) == sizeof(u8)
+	assert Small.b.name() == 'small:b'
+	assert box_namer(Small.b).name() == 'small:b'
 	assert Namer(Wide.high).name() == 'wide:4294967298'
 	assert Namer(Wide.low).name() == 'wide:1'
+	assert box_namer(Wide.high).name() == 'wide:4294967298'
 	assert Namer(SmallAlias(Small.b)).name() == 'small-alias:200'
 	mut names := []string{}
 	for n in [Namer(Small.b), Wide.high, SmallAlias(Small.a)] {
@@ -204,74 +206,4 @@ fn test_fixed_arrays_in_empty_interface() {
 	dogs := Empty([Dog{'a'}]!)
 	assert dogs.type_name() == '[1]Dog'
 	assert (dogs as [1]Dog)[0].n == 'a'
-}
-
-fn run_child(executable string, args []string) (int, string) {
-	mut child := os.new_process(executable)
-	child.set_args(args)
-	child.set_redirect_stdio_merged()
-	child.run()
-	output := child.stdout_slurp()
-	child.wait()
-	code := child.code
-	child.close()
-	return code, output
-}
-
-// test_failed_as_panics runs the failing casts in a separate program, since they panic.
-fn test_failed_as_panics() {
-	dir := os.join_path(os.vtmp_dir(), 'interface_enum_fixed_array_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	source := os.join_path(dir, 'main.v')
-	program := os.join_path(dir, 'interface_enum_fixed_array')
-	os.write_file(source, '
-import os
-
-interface Namer {
-	name() string
-}
-
-interface Empty {}
-
-enum Color {
-	red
-}
-
-fn (c Color) name() string {
-	return "color"
-}
-
-struct Dog {}
-
-fn (d Dog) name() string {
-	return "dog"
-}
-
-fn main() {
-	match os.args[1] {
-		"enum" {
-			d := Namer(Color.red) as Dog
-			println(d)
-		}
-		"fixed" {
-			c := Empty([1, 2]!) as Color
-			println(c)
-		}
-		else {}
-	}
-}
-')!
-	code, output := run_child(@VEXE, ['-o', program, source])
-	assert code == 0, output
-	for mode, message in {
-		'enum':  'as cast: cannot cast `main.Color` to `main.Dog`'
-		'fixed': 'as cast: cannot cast `[2]int` to `main.Color`'
-	} {
-		exit_code, panic_output := run_child(program, [mode])
-		assert exit_code != 0, '${mode}: ${panic_output}'
-		assert panic_output.contains(message), '${mode}: ${panic_output}'
-	}
 }

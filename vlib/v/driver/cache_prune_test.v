@@ -101,6 +101,44 @@ fn test_cached_module_wrappers_without_closure_references_add_no_dependency() {
 	assert cache_dependency_modules(&state, ['plain']).len == 0
 }
 
+fn test_cached_closure_dependencies_use_the_resolved_runtime_identity() {
+	mut state := V3ModuleCacheState{
+		module_sources: {
+			'builtin.closure': ['/vlib/builtin/closure/closure.v']
+			'closure':         ['/project/closure/closure.v']
+		}
+		headers:        {
+			'builtin.closure': 'module closure\nfn closure_data()\n'
+			'closure':         'module closure\nfn sample()\n'
+		}
+	}
+	for name in ['direct', 'wrapped', 'user_body', 'user_wrapper', 'quoted'] {
+		state.module_sources[name] = ['/project/${name}/module.v']
+		state.headers[name] = 'module ${name}\nfn value()\n'
+	}
+	prefix := '${v3_program_wrappers_begin}
+static void runtime_wrapper(void) { builtin__closure__closure_data(); }
+static void user_wrapper(void) { closure__sample(); }
+${v3_program_wrappers_end}\n'
+	cache_record_closure_dependencies({
+		'direct':          'void direct__value() { builtin__closure__closure_data(); }'
+		'wrapped':         'void wrapped__value() { runtime_wrapper(); }'
+		'user_body':       'void user_body__value() { closure__sample(); }'
+		'user_wrapper':    'void user_wrapper__value() { user_wrapper(); }'
+		'quoted':          'void quoted__value() { puts("builtin__closure__fake"); /* builtin__closure__unused */ }'
+		'builtin.closure': 'void builtin__closure__closure_data() {}'
+	}, prefix, unsafe { nil }, mut state)
+	for name in ['direct', 'wrapped'] {
+		assert state.module_dependencies[name] == ['builtin.closure']
+		assert cache_dependency_modules(&state, [name]) == ['builtin.closure']
+		assert state.headers[name].contains('import builtin.closure as ${closure_runtime_import_alias}')
+	}
+	for name in ['closure', 'user_body', 'user_wrapper', 'quoted', 'builtin.closure'] {
+		assert name !in state.module_dependencies
+		assert !state.headers[name].contains('import builtin.closure')
+	}
+}
+
 fn test_cached_modules_keep_their_own_wrapper_closure_dependencies() {
 	mut state := V3ModuleCacheState{
 		module_sources: {
@@ -276,6 +314,36 @@ fn test_large_cold_cache_marker_is_scoped_to_the_input_set() {
 	assert first != with_list
 }
 
+fn test_large_cold_cache_marker_keeps_content_signatures_as_metadata_ages() {
+	root := os.join_path(os.vtmp_dir(), 'v3_large_cold_cache_no_metadata_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	name := 'V3_TEST_NO_FILE_METADATA'
+	previous := os.getenv_opt(name)
+	defer {
+		if value := previous {
+			os.setenv(name, value, true)
+		} else {
+			os.unsetenv(name)
+		}
+	}
+	source_path := os.join_path(root, 'main.v')
+	os.write_file(source_path, 'fn main() { println(1) }\n')!
+	os.utime(source_path, 1_650_000_000, 1_650_000_000)!
+	marker_path := v3_large_cold_cache_marker_path(os.join_path(root, 'cache'), source_path, [])
+
+	os.setenv(name, source_path, true)
+	assert write_v3_large_cold_cache_marker(marker_path, [source_path])
+	assert valid_v3_large_cold_cache_marker(marker_path)
+	os.unsetenv(name)
+	assert valid_v3_large_cold_cache_marker(marker_path)
+
+	os.write_file(source_path, 'fn main() { println(2) }\n')!
+	os.utime(source_path, 1_650_000_000, 1_650_000_000)!
+	assert !valid_v3_large_cold_cache_marker(marker_path)
+	assert !os.exists(marker_path)
+}
+
 fn test_whole_program_cache_is_not_persistent_for_test_inputs() {
 	old_v3cache := os.getenv('V3CACHE')
 	had_v3cache := 'V3CACHE' in os.environ()
@@ -352,6 +420,7 @@ fn test_inputs_that_use_the_compiler_pool() {
 	vlib := os.join_path(@VEXEROOT, 'vlib')
 	assert inputs_use_compiler_pool([os.join_path(vlib, 'v', 'v.v')])
 	assert inputs_use_compiler_pool([os.join_path(vlib, 'v', 'types', 'checker.v')])
+	assert inputs_use_compiler_pool([os.join_path(@VEXEROOT, 'cmd', 'tools', 'vverify', 'vverify.v')])
 	assert !inputs_use_compiler_pool([os.join_path(vlib, 'v', 'token', 'token.v')])
 	assert !inputs_use_compiler_pool([os.join_path(vlib, 'strings', 'builder_test.v')])
 	root := os.join_path(os.vtmp_dir(), 'compiler_pool_inputs_${os.getpid()}')

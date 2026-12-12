@@ -1,7 +1,6 @@
 module types
 
 import os
-import time
 import v.parser
 import v.pref
 
@@ -22,21 +21,16 @@ fn check_cached_header_source(source string, extension string, parallel bool, sc
 			os.unsetenv('VJOBS')
 		}
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3 header semantics ${os.getpid()}_${time.now().unix_nano()}')
-	os.mkdir(root)!
-	defer {
-		os.rmdir_all(root) or { panic(err) }
-	}
-	path := os.join_path(root, 'cached.${extension}')
+	path := 'cached.${extension}'
 	mut input := 'module cached\n' + source + '\n'
 	// Force the real parallel body-check path rather than its small-input fallback.
 	// These are definitions, even in a .vh file, so they must still be checked.
 	for i in 0 .. min_parallel_check_items + 8 {
 		input += 'pub fn padding_${i}(value int) int { return value }\n'
 	}
-	os.write_file(path, input)!
 	mut p := parser.Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
+	p.keep_source_texts = true
+	a := p.parse_text(path, input)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut prototypes := []string{}
 	mut definitions := []string{}

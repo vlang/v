@@ -4,6 +4,7 @@ import veb
 import net.http
 import time
 import os
+import strings
 
 const port = 13002
 
@@ -57,9 +58,7 @@ fn test_large_request_body() {
 	// veb reads a maximum of 4096KB per read cycle
 	// this test tests if veb is able to do multiple of these
 	// cycles and updates the response body each cycle
-	mut buf := []u8{len: veb.max_read * 10, init: `a`}
-
-	str := buf.bytestr()
+	str := strings.repeat(`a`, veb.max_read * 10)
 	mut x := http.post('${localserver}/post_request', str)!
 
 	assert x.body.len == veb.max_read * 10
@@ -68,9 +67,7 @@ fn test_large_request_body() {
 fn test_large_request_header() {
 	// same test as test_large_request_body, but then with a large header,
 	// which is parsed separately
-	mut buf := []u8{len: veb.max_read * 2, init: `a`}
-
-	str := buf.bytestr()
+	str := strings.repeat(`a`, veb.max_read * 2)
 	// make 1 header longer than vebs max read limit
 	mut x := http.fetch(http.FetchConfig{
 		url:    localserver
@@ -119,8 +116,7 @@ fn test_smaller_content_length() {
 }
 
 fn test_sendfile() {
-	mut buf := []u8{len: veb.max_write * 10, init: `a`}
-	os.write_file(tmp_file, buf.bytestr())!
+	os.write_file(tmp_file, strings.repeat(`a`, veb.max_write * 10))!
 
 	x := http.get('${localserver}/file')!
 
@@ -136,8 +132,7 @@ fn test_sendfile_large_payload() {
 	// 8 MiB is well above the typical SO_SNDBUF (~200 KiB on Linux),
 	// so a single sendfile() call cannot drain the whole file.
 	size := 8 * 1024 * 1024
-	mut buf := []u8{len: size, init: `b`}
-	os.write_file(tmp_file, buf.bytestr())!
+	os.write_file(tmp_file, strings.repeat(`b`, size))!
 
 	x := http.get('${localserver}/file')!
 

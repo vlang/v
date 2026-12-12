@@ -4,10 +4,11 @@ module os
 
 fn C.msync(addr voidptr, len uint, flags i32) i32
 
-// mmap_map_nix opens path, maps len bytes and closes the fd again (the
-// mapping survives a closed fd on POSIX). With create it creates/truncates
-// the file to len first.
-fn mmap_map_nix(path string, len u64, write bool, create bool) !voidptr {
+// mmap_map_nix opens path, maps the opened file and closes the fd again.
+// With create it creates/truncates the file to len first; otherwise the
+// mapping length comes from that fd, rather than a separate pathname lookup.
+@[manualfree]
+fn mmap_map_nix(path string, len u64, write bool, create bool) !(voidptr, u64) {
 	flags := if write { C.O_RDWR } else { C.O_RDONLY }
 	mut open_flags := flags
 	if create {
@@ -15,22 +16,49 @@ fn mmap_map_nix(path string, len u64, write bool, create bool) !voidptr {
 	}
 	fd := C.open(&char(path.str), open_flags | C.O_CLOEXEC, 0o644)
 	if fd == -1 {
-		return error('os: cannot open `${path}` for mapping')
+		return error_posix()
 	}
+	defer {
+		C.close(fd)
+	}
+	mut size := len
 	if create {
-		if C.ftruncate(fd, len) != 0 {
-			C.close(fd)
-			return error('os: cannot size `${path}` for mapping')
+		if C.ftruncate(fd, size) != 0 {
+			return error_posix()
 		}
+	} else {
+		// Own this C output buffer explicitly: taking a local struct's address
+		// can promote its storage, which also needs releasing under -gc none.
+		st := &C.stat{}
+		stat_result := C.fstat(fd, st)
+		stat_error := int(C.errno)
+		size = u64(st.st_size)
+		unsafe { free(st) }
+		if stat_result != 0 {
+			return error_with_code('os: cannot determine size of `${path}` for mapping', stat_error)
+		}
+		if size == 0 {
+			return error('os.mmap_open: cannot map empty file `${path}`')
+		}
+		mmap_check_length(size)!
 	}
 	prot := if write { C.PROT_READ | C.PROT_WRITE } else { C.PROT_READ }
 	// The mapping is managed by Mmap, which retains its address and length.
-	addr := unsafe { C.mmap(nil, uint(len), prot, C.MAP_SHARED, fd, 0) }
-	C.close(fd)
+	addr := unsafe { C.mmap(nil, uint(size), prot, C.MAP_SHARED, fd, 0) }
 	if addr == voidptr(C.MAP_FAILED) {
-		return error('os: mmap of `${path}` failed')
+		return error_posix()
 	}
-	return addr
+	return addr, size
+}
+
+// mmap_map_platform maps path and wraps the mapping (nix side). With create, the
+// file is created or truncated to len bytes; otherwise len is ignored.
+fn mmap_map_platform(path string, len u64, mode MmapMode, create bool) !&Mmap {
+	addr, size := mmap_map_nix(path, len, mode == .read_write, create)!
+	return &Mmap{
+		data: unsafe { addr.vbytes(int(size)) }
+		mode: mode
+	}
 }
 
 // mmap_unmap_nix releases a mapping.

@@ -1,7 +1,7 @@
-import json2
+import v.tests.testdata.generic_names
 
-// The program's `Decoder` has generic methods named like those of json2's `Decoder`;
-// json2's own calls of them used to get the program's specializations.
+// The program's `Decoder` has generic methods named like the module's `Decoder`.
+// The module's calls used to get the program's specializations.
 struct User {
 	name string
 }
@@ -30,8 +30,11 @@ fn decode[T]() T {
 fn test_generic_method_of_main_type_named_like_module_type() {
 	users := decode[Users]()
 	assert users.len == 1
-	value := json2.decode[json2.Any]('{"a":"a","b":1}') or { panic(err) }
-	assert value.str() == '{"a":"a","b":1}'
-	numbers := json2.decode[[]int]('[1, 2]') or { panic(err) }
+	value := generic_names.decode[generic_names.Decoded]('{"a":1,"b":2}') or { panic(err) }
+	assert value as map[string]int == {
+		'a': 1
+		'b': 2
+	}
+	numbers := generic_names.decode[[]int]('[1, 2]') or { panic(err) }
 	assert numbers == [1, 2]
 }

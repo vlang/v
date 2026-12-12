@@ -11,6 +11,10 @@ module flat
 // consumer of v3.flat could not link them.
 fn C.atomic_compare_exchange_strong_u32(voidptr, voidptr, u32) bool
 
+fn C.atomic_compare_exchange_strong_u64(voidptr, voidptr, u64) bool
+
+fn C.atomic_fetch_add_u32(voidptr, u32) u32
+
 fn C.atomic_store_u32(voidptr, u32)
 
 fn C.atomic_load_u32(voidptr) u32
@@ -102,6 +106,17 @@ fn node_payload_alloc_zeroed(n uint) voidptr {
 			unsafe { vmemset(ptr, 0, int(n)) }
 		}
 		return ptr
+	}
+}
+
+// node_payload_free releases storage of node_payload_alloc_zeroed that was
+// never published, such as the copy of a writer that lost a publication race.
+// Only C memory is released: otherwise the storage can come from an arena,
+// which owns it, and a GC never reclaims it either way.
+@[unsafe]
+fn node_payload_free(ptr voidptr) {
+	$if prealloc {
+		unsafe { C.free(ptr) }
 	}
 }
 

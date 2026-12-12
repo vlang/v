@@ -1,5 +1,6 @@
 module driver
 
+import os
 import v.pref
 
 fn test_batch_test_declarations_are_top_level_types_functions_and_globals() {
@@ -24,6 +25,54 @@ fn test_batch_test_renamed_source_keeps_fields_methods_and_defines() {
 	// `RENAMED` marks the names to rename; the other `helper`s name fields, methods and
 	// defines. Built at run time: a batch build prints the literal `vbatch2_helper` as `helper`.
 	template := "struct Box {\n\thelper int = RENAMED()\n}\n\ninterface Runner {\n\thelper() int\n}\n\nfn (b Box) helper() int {\n\treturn b.helper\n}\n\nfn RENAMED() int {\n\treturn 2\n}\n\nfn test_a() {\n\tb := Box{\n\t\thelper: RENAMED()\n\t}\n\t\$if helper ? {\n\t\tRENAMED()\n\t}\n\t\$if T is \$struct {\n\t\tRENAMED()\n\t}\n\t_ = '\${RENAMED()} helper'\n\tf := RENAMED\n}\n"
+	renamed := batch_value_prefix + '2_helper'
+	renames := {
+		'helper': renamed
+	}
+	source := template.replace('RENAMED', 'helper')
+	assert batch_test_renamed_source(source, renames, pref.new_preferences()) == template.replace('RENAMED',
+		renamed)
+}
+
+fn test_only_distinct_test_files_of_one_directory_share_a_compilation() ! {
+	root := os.join_path(os.vtmp_dir(), 'v_test_batch_input_selection_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	other := os.join_path(root, 'other')
+	os.mkdir_all(other)!
+	first := os.join_path(root, 'first_test.v')
+	second := os.join_path(root, 'second_test.v')
+	elsewhere := os.join_path(other, 'third_test.v')
+	plain := os.join_path(root, 'util.v')
+	for path in [first, second, elsewhere, plain] {
+		os.write_file(path, 'module util\n')!
+	}
+	assert v_test_batch_input_allowed(first, [], second)
+	assert !v_test_batch_input_allowed(first, [second], second)
+	assert !v_test_batch_input_allowed(first, [], first)
+	assert !v_test_batch_input_allowed(first, [], elsewhere)
+	assert !v_test_batch_input_allowed(first, [], plain)
+	assert !v_test_batch_input_allowed(plain, [], first)
+	assert !v_test_batch_input_allowed(first, [], os.join_path(root, 'missing_test.v'))
+}
+
+fn test_batch_test_renamed_source_distinguishes_option_unwrap_from_flags() {
+	template := 'struct Container { helper ?int }
+
+@[if helper?]
+fn RENAMED() ?int {
+	return 1
+}
+
+fn test_options() {
+	$if (helper ? || helper?) {
+		RENAMED := ?int(1)
+		assert RENAMED? == 1
+	}
+}
+'
 	renamed := batch_value_prefix + '2_helper'
 	renames := {
 		'helper': renamed

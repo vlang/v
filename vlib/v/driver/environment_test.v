@@ -483,49 +483,133 @@ fn test_v3_test_sqlite_present_uses_bundled_windows_source() {
 }
 
 fn test_v3_prod_c_optimization_flags_skip_lto_for_tcc() {
-	assert v3_prod_c_optimization_flags(true, false, false, false, false, false, false) == [
+	assert v3_prod_c_optimization_flags(true, false, false, false, false, false, false, '') == [
 		'-O3',
 		'-flto',
 	]
-	assert v3_prod_c_optimization_flags(true, false, false, false, true, false, false) == [
+	assert v3_prod_c_optimization_flags(true, false, false, false, true, false, false, '') == [
 		'-O2',
 		'-flto',
 	]
-	assert v3_prod_c_optimization_flags(true, false, false, false, true, true, false) == [
+	assert v3_prod_c_optimization_flags(true, false, false, false, true, true, false, '') == [
 		'-O2',
 		'-flto',
 		'-mllvm',
 		'-inline-threshold=75',
 	]
-	assert v3_prod_c_optimization_flags(true, false, false, false, false, false, true) == [
+	assert v3_prod_c_optimization_flags(true, false, false, false, false, false, true, '') == [
 		'-O3',
 	]
-	assert v3_prod_c_optimization_flags(true, false, true, false, false, false, false) == [
+	assert v3_prod_c_optimization_flags(true, false, true, false, false, false, false, '') == [
 		'-O3',
 	]
-	assert v3_prod_c_optimization_flags(true, false, false, true, false, false, false) == [
+	assert v3_prod_c_optimization_flags(true, false, false, true, false, false, false, '') == [
 		'-O3',
 	]
-	assert v3_prod_c_optimization_flags(false, false, false, false, false, false, false) == []
-	assert v3_prod_c_optimization_flags(true, true, false, false, false, false, false) == []
+	assert v3_prod_c_optimization_flags(false, false, false, false, false, false, false, '') == []
+	assert v3_prod_c_optimization_flags(true, true, false, false, false, false, false, '') == []
 	assert !v3_is_large_prod_c_unit(v3_large_prod_c_unit_threshold - 1)
 	assert v3_is_large_prod_c_unit(v3_large_prod_c_unit_threshold)
 }
 
+fn test_v3_prod_c_optimization_flags_explicit_level() {
+	// An explicit -O level is honored verbatim, without -prod and without -flto.
+	for level in ['0', '1', '2', '3', 's', 'z'] {
+		assert v3_prod_c_optimization_flags(false, false, false, false, false, false, false, level) == [
+			'-O' + level,
+		]
+	}
+	// With -prod the explicit level replaces the default but keeps -flto.
+	assert v3_prod_c_optimization_flags(true, false, false, false, false, false, false, '1') == [
+		'-O1',
+		'-flto',
+	]
+	// The large-TU carve-out applies only to the -prod default, never to an
+	// explicit level: the user asked for exactly this.
+	assert v3_prod_c_optimization_flags(true, false, false, false, true, true, false, '3') == [
+		'-O3',
+		'-flto',
+	]
+	// -no-prod-options drops the automatic flags but keeps the explicit level,
+	// and the -flto exclusions still apply to it.
+	assert v3_prod_c_optimization_flags(true, true, false, false, false, false, false, 's') == [
+		'-Os',
+	]
+	assert v3_prod_c_optimization_flags(true, false, true, false, false, false, false, '2') == [
+		'-O2',
+	]
+	assert v3_prod_c_optimization_flags(true, false, false, false, false, false, true, '2') == [
+		'-O2',
+	]
+}
+
+fn test_v3_c_flag_opt_level_reads_standalone_levels() {
+	// Only a standalone -O flag carries a level: prefixes, suffixes and
+	// -D values that merely mention one do not.
+	for level in ['0', '1', '2', '3', 's', 'z'] {
+		assert v3_c_flag_opt_level('-O' + level) == level
+	}
+	for not_a_level in ['', '-O', '-O4', '-Ofast', '-O2x', '-DNAME=-O2', '-o', '-g'] {
+		assert v3_c_flag_opt_level(not_a_level) == '', not_a_level
+	}
+}
+
 fn test_v3_prod_c_object_optimization_flags_keep_cached_objects_out_of_lto() {
-	assert v3_prod_c_object_optimization_flags(true, false, false, false, false) == [
+	assert v3_prod_c_object_optimization_flags(true, false, false, false, false, '') == [
 		'-O3',
 	]
-	assert v3_prod_c_object_optimization_flags(true, false, false, true, false) == [
+	assert v3_prod_c_object_optimization_flags(true, false, false, true, false, '') == [
 		'-O3',
 	]
-	assert v3_prod_c_object_optimization_flags(false, false, false, false, false) == []
-	assert v3_prod_c_object_optimization_flags(true, true, false, false, false) == []
+	assert v3_prod_c_object_optimization_flags(false, false, false, false, false, '') == []
+	assert v3_prod_c_object_optimization_flags(true, true, false, false, false, '') == []
+	assert v3_prod_c_object_optimization_flags(false, false, false, false, false, '2') == [
+		'-O2',
+	]
 }
 
 fn test_effective_c_compiler_name_detects_path_valued_tcc() {
-	target := pref.target_from('macos', 'amd64')!
-	assert effective_c_compiler_name('/opt/tcc/bin/tcc', target) == 'tinyc'
+	for target_os in ['macos', 'windows'] {
+		target := pref.target_from(target_os, 'amd64')!
+		for compiler in ['/opt/tcc/bin/tcc', '/opt/tcc/bin/tcc.exe', r'C:\tools\tcc.exe'] {
+			assert effective_c_compiler_name(compiler, target) == 'tinyc', compiler
+		}
+	}
+}
+
+fn test_effective_c_compiler_name_detects_tcc_with_windows_executable_suffix() {
+	$if windows {
+		root := os.join_path(os.vtmp_dir(), 'v3_effective_tcc_${os.getpid()}')
+		os.rmdir_all(root) or {}
+		os.mkdir_all(root)!
+		defer {
+			os.rmdir_all(root) or {}
+		}
+		tcc := os.join_path(root, 'tcc')
+		exe := tcc + '.exe'
+		target := pref.target_from('macos', 'amd64')!
+		assert os.find_abs_path_of_executable(tcc)! == tcc
+		assert effective_c_compiler_name(tcc, target) == 'tinyc'
+
+		// Use a real executable with a TinyCC basename without requiring a TinyCC install.
+		os.cp(@VEXE, exe)!
+		assert os.find_abs_path_of_executable(tcc)! == exe
+		old_path := os.getenv_opt('PATH')
+		defer {
+			if value := old_path {
+				os.setenv('PATH', value, true)
+			} else {
+				os.unsetenv('PATH')
+			}
+		}
+		os.setenv('PATH', root, true)
+		for target_os in ['macos', 'windows'] {
+			cross_target := pref.target_from(target_os, 'amd64')!
+			for compiler in ['tcc', 'tcc.exe', tcc, exe] {
+				assert effective_c_compiler_name(compiler, cross_target) == 'tinyc', compiler
+			}
+		}
+	}
 }
 
 fn test_v3_windows_batch_command_uses_windows_quoting() {

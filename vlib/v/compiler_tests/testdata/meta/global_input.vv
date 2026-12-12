@@ -1,0 +1,13 @@
+module main
+
+__global meta_global int
+
+fn read_global() int {
+	return meta_global
+}
+
+const result = $comptime(read_global()) // meta-error
+
+fn main() {
+	println(result)
+}

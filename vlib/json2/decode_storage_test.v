@@ -14,13 +14,21 @@ fn test_decode_scratch_storage_spills_and_releases_on_errors() {
 	}
 }
 
+fn repeated_json_array(value string, count int) string {
+	if count == 0 {
+		return '[]'
+	}
+	remaining := ',${value}'.repeat(count - 1)
+	return '[${value}${remaining}]'
+}
+
 fn test_flat_metadata_survives_growth_and_tracks_nested_spans() {
+	document_count := 2048
 	document := '{"name":"entry","items":[true,false,null]}'
-	documents := []string{len: 2048, init: document}
-	source := '[' + documents.join(',') + ']'
+	source := repeated_json_array(document, document_count)
 	mut decoder := Decoder{ json: source }
 	decoder.check_json_format()!
-	assert decoder.values_info.len == 1 + 8 * documents.len
+	assert decoder.values_info.len == 1 + 8 * document_count
 	assert decoder.values_info[0].length == source.len
 	assert decoder.values_info[1].length == document.len
 	assert decoder.next_value(1) == 9
@@ -46,8 +54,8 @@ fn test_flat_metadata_survives_growth_and_tracks_nested_spans() {
 	}
 	decoded := decode[Any](source)!
 	// Encoding sorts object names lexically; metadata still follows input order.
-	canonical := []string{len: documents.len, init: '{"items":[true,false,null],"name":"entry"}'}
-	assert encode(decoded) == '[' + canonical.join(',') + ']'
+	canonical := '{"items":[true,false,null],"name":"entry"}'
+	assert encode(decoded) == repeated_json_array(canonical, document_count)
 }
 
 fn test_flat_metadata_discriminator_skips_nested_values() {
@@ -106,7 +114,7 @@ fn test_integer_encoding_preserves_signed_and_unsigned_limits() {
 }
 
 fn test_decoded_array_supports_slices_after_growth() {
-	source := '[' + []string{len: 4096, init: '42'}.join(',') + ']'
+	source := repeated_json_array('42', 4096)
 	mut decoded := decode[[]Any](source)!
 	prefix := unsafe { decoded[..2] }
 	assert prefix.data == decoded.data

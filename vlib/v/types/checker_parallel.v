@@ -338,7 +338,7 @@ struct CollectIndexPrepArgs {
 	start int
 	end   int
 mut:
-	parent_chunk DirectParentChunk
+	parent_chunk NodeIndexChunk
 }
 
 struct CollectDeclarationIndexArgs {
@@ -358,8 +358,7 @@ fn collect_index_prep_thread(arg voidptr) voidptr {
 	}
 	match a.kind {
 		0 {
-			tc.init_direct_parent_range(a.start, a.end)
-			a.parent_chunk = tc.fill_direct_parent_edges_range(a.a, a.start, a.end)
+			a.parent_chunk = tc.fill_node_indexes_range(a.a, a.start, a.end, true)
 		}
 		1 {
 			scope := check_worker_scope_begin(true)
@@ -406,8 +405,7 @@ fn (mut tc TypeChecker) prepare_collect_index_parallel(a &flat.FlatAst) bool {
 	// The cache groups below reset the node-indexed arrays on pool lanes; the
 	// sparse fn-value store is cleared here, on the collecting thread.
 	tc.reset_sparse_fn_values()
-	// Each parent lane initializes its own node range of the index arrays.
-	tc.init_direct_parent_index_arrays(a, false)
+	tc.init_node_indexes(a)
 	parent_jobs := int_min(16, pool.size() + 1)
 	mut args := []CollectIndexPrepArgs{cap: parent_jobs + 4}
 	mut start := 0
@@ -488,16 +486,21 @@ fn (mut tc TypeChecker) prepare_collect_index_parallel(a &flat.FlatAst) bool {
 	pool.run(tasks)
 	for arg in args {
 		if arg.kind == 0 {
-			tc.merge_direct_parent_chunk(arg.parent_chunk)
+			tc.merge_node_index_chunk(arg.parent_chunk)
+		}
+	}
+	tc.publish_parsed_parents(a)
+	for arg in args {
+		if arg.kind == 0 {
 			// The parent walk already found these nodes; avoid streaming the whole
 			// AST again just to collect declaration attributes and builder bindings.
 			for idx in arg.parent_chunk.metadata_node_ids {
-				tc.collect_direct_parent_node_metadata(a, idx, a.node(flat.NodeId(idx)))
+				tc.collect_node_index_metadata(a, idx, a.node(flat.NodeId(idx)))
 			}
 		}
 	}
 	tc.preflight_index_nodes_len = a.nodes.len
-	tc.direct_parent_index_trusted = true
+	tc.node_indexes_trusted = true
 	return true
 }
 
@@ -1726,13 +1729,13 @@ fn check_chunk_thread(arg voidptr) voidptr {
 			if a.promote_to != unsafe { nil } {
 				// The bodies are merged into this worker's accumulator, and no later
 				// chunk writes their nodes: promote them while their nodes are at hand.
-				master.promote_check_chunk(chunk, mut a.promotion, a.scope)
+				master.promote_check_chunk_types(chunk, mut a.promotion)
 			}
 		}
 	} else if a.scope_enabled {
 		w.check_scoped_batches(*items, batch_limit)
 		if a.promote_to != unsafe { nil } {
-			master.promote_check_chunk(*items, mut a.promotion, a.scope)
+			master.promote_check_chunk_types(*items, mut a.promotion)
 		}
 	} else {
 		w.check_fn_items_serial(*items)
@@ -1740,23 +1743,8 @@ fn check_chunk_thread(arg voidptr) voidptr {
 	check_worker_scope_free(w.check_batch_scope)
 	w.check_batch_scope = unsafe { nil }
 	w.reuse_check_batch_scope = false
-	if a.promote_to != unsafe { nil } && !isnil(w.symbols) {
-		mut hashes := []u32{cap: w.symbols.names.len}
-		for name in w.symbols.names {
-			hashes << const_selector_hash(name)
-		}
-		a.promotion.symbol_hashes = hashes
-	}
 	check_worker_scope_leave(a.scope)
 	if a.promote_to != unsafe { nil } {
-		if a.promotion.names_pending {
-			// The names outlive the arena: they go to this thread's persistent one.
-			if a.dynamic_items == unsafe { nil } {
-				master.promote_check_chunk_call_names(*items)
-			} else {
-				master.promote_check_chunk_call_names(a.processed)
-			}
-		}
 		a.promotion.done = true
 	}
 	item_count := if a.dynamic_items == unsafe { nil } {
@@ -1984,6 +1972,9 @@ pub fn (mut tc TypeChecker) check_semantics_opt(want_parallel bool) bool {
 			return false
 		}
 	}
+	// Semantic workers and their generic-body forks inherit this completed scan.
+	// A negative answer must not rescan the program in every disposable fork.
+	tc.comptime_methods_loop_exists()
 	tc.timing_profile('  [ttime]   ck preflights    ${f64(pfsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	if !want_parallel || checker_serial_only() {
 		if tc.scope_parallel_check_workers {
@@ -2041,7 +2032,7 @@ fn (mut tc TypeChecker) check_semantics_scoped_serial() {
 	tc.discard_cascading_fn_redefinition_diagnostics()
 	tc.sort_parallel_check_errors()
 	tc.restore_type_cache_base()
-	tc.direct_parent_index_trusted = false
+	tc.node_indexes_trusted = false
 	tc.resolution_type_mode = true
 }
 
@@ -2064,7 +2055,7 @@ pub fn (mut tc TypeChecker) check_semantics_selected(selected map[string]bool) {
 		}
 	}
 	tc.check_fn_items_serial(selected_items)
-	tc.direct_parent_index_trusted = false
+	tc.node_indexes_trusted = false
 	tc.resolution_type_mode = true
 }
 
@@ -2123,7 +2114,7 @@ pub fn (mut tc TypeChecker) check_semantics_reachable(selected map[string]bool) 
 		prev_tl = i
 	}
 	tc.check_fn_items_serial(items)
-	tc.direct_parent_index_trusted = false
+	tc.node_indexes_trusted = false
 	tc.resolution_type_mode = true
 }
 
@@ -2326,7 +2317,7 @@ fn (mut tc TypeChecker) check_semantics_parallel() bool {
 	tc.restore_type_cache_base()
 	// Match the serial checker: only generated post-check type text may use the
 	// cross-module generic-argument fallback.
-	tc.direct_parent_index_trusted = false
+	tc.node_indexes_trusted = false
 	tc.resolution_type_mode = true
 	tc.timing_profile('  [ttime]   ck tail          ${f64(tailsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	return was_parallel
@@ -2922,19 +2913,6 @@ fn (mut tc TypeChecker) run_parallel_check(items []CheckWorkItem, bodies_only bo
 	mut mg_merge_ns := u64(0)
 	mut mg_left_types := 0
 	mut mg_left_nodes := 0
-	// The table that spares the merges most of their symbol lookups is scratch.
-	dedupe_scope := check_worker_scope_begin(promote_in_tasks)
-	mut symbol_dedupe := &CheckSymbolDedupe(unsafe { nil })
-	if promote_in_tasks {
-		mut n_symbols := 0
-		for arg in args {
-			if !isnil(arg.promotion) {
-				n_symbols += arg.promotion.symbol_hashes.len
-			}
-		}
-		symbol_dedupe = new_check_symbol_dedupe(n_symbols)
-	}
-	check_worker_scope_leave(dedupe_scope)
 	mut mg_result_calls := 0
 	if par_clone && !promote_in_tasks {
 		mg_t0 := time.sys_mono_now()
@@ -2984,12 +2962,7 @@ fn (mut tc TypeChecker) run_parallel_check(items []CheckWorkItem, bodies_only bo
 			mg_clone_ns += time.sys_mono_now() - mg_t0
 		}
 		mg_t1 := time.sys_mono_now()
-		if promoted {
-			tc.merge_parallel_check_worker_hashed(w, scoped, args[ci].promotion.symbol_hashes, mut
-				symbol_dedupe)
-		} else {
-			tc.merge_parallel_check_worker_scoped(w, scoped)
-		}
+		tc.merge_parallel_check_worker_scoped(w, scoped)
 		mg_merge_ns += time.sys_mono_now() - mg_t1
 		if scoped {
 			check_worker_scope_free(args[ci].scope)
@@ -3001,7 +2974,6 @@ fn (mut tc TypeChecker) run_parallel_check(items []CheckWorkItem, bodies_only bo
 	mg_merge_ms := f64(mg_merge_ns) / 1e6
 	tc.timing_profile('  [ttime]     ck mg clone    ${mg_clone_ms:7.2f} ms, merge ${mg_merge_ms:.2f} ms (left types: ${mg_left_types} of ${mg_left_nodes} nodes, result calls: ${mg_result_calls})')
 	tc.timing_profile('  [ttime]   ck merge         ${f64(rpsw2.elapsed().microseconds()) / 1000.0:7.2f} ms (cumulative)')
-	check_worker_scope_free(dedupe_scope)
 	check_worker_scope_free(setup_scope)
 	if bodies_only {
 		return any_started
@@ -4104,8 +4076,8 @@ fn restore_check_load_heap(mut order []int, loads []i64) {
 // discipline) into the shared node-indexed arrays, restoring the state the old
 // serial flow produced with direct writes.
 fn (mut tc TypeChecker) merge_own_sparse_caches() {
-	for idx, name in tc.sparse_resolved_call_names {
-		tc.resolved_call_names[idx] = cached_name(name)
+	for idx, sym in tc.sparse_resolved_calls {
+		tc.resolved_calls[idx] = sym
 		tc.resolved_call_set[idx] = true
 		tc.note_check_tail_write(idx)
 	}
@@ -4118,7 +4090,7 @@ fn (mut tc TypeChecker) merge_own_sparse_caches() {
 		tc.expr_type_set[idx] = true
 		tc.note_check_tail_write(idx)
 	}
-	tc.sparse_resolved_call_names.clear()
+	tc.sparse_resolved_calls.clear()
 	tc.sparse_statement_nodes.clear()
 	tc.sparse_expr_type_values.clear()
 	tc.sparse_checking_nodes.clear()
@@ -4188,8 +4160,11 @@ pub fn (mut tc TypeChecker) check_concrete_fn_semantics(fn_idx int, file string,
 // differently from the one it is used or cast as, as when `to_bytes([1, 2])`
 // returns `[]u8(a)` for an `a []int` (see is_container_layout_error), and an
 // `if x := a` guard whose `a` is declared neither as an option nor as a result,
-// as when `h(User{})` guards its `a T` (see is_concrete_if_guard_error). Every
-// other error and warning of the clone is dropped: checked before the clone is
+// as when `h(User{})` guards its `a T` (see is_concrete_if_guard_error). Assignments,
+// array literals and match values are retained when their operands are reliable
+// before lowering (see concrete_value_error_is_reliable). Every
+// other error of the clone is dropped, as are notices except for calls that
+// require an unsafe block: checked before the clone is
 // lowered, only these are reliable outside checker fixtures, where many valid
 // generic programs would fail. `args`
 // are source-spelling IDs of the types of the instance: the clone spells an
@@ -4198,14 +4173,7 @@ pub fn (mut tc TypeChecker) check_concrete_fn_semantics(fn_idx int, file string,
 pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file string, module_name string, args []u32) {
 	errors_start := tc.errors.len
 	notices_start := tc.notices.len
-	// The clone was appended after the parent index was built; without its edges
-	// every parent query of the check scans the whole tree.
-	if tc.concrete_parents_indexed == 0 {
-		tc.refresh_rewritten_parent_index(tc.a)
-	} else {
-		tc.index_rewritten_parents_after(tc.concrete_parents_indexed)
-	}
-	tc.concrete_parents_indexed = tc.a.nodes.len
+	tc.invalidate_lexical_parent_memo()
 	tc.concrete_guard_options = map[flat.NodeId]bool{}
 	tc.checking_concrete_members = true
 	tc.check_concrete_fn_semantics(fn_idx, file, module_name)
@@ -4217,9 +4185,15 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 			|| (is_concrete_return_error(err) && tc.operand_is_plain(err.node)
 				&& !tc.value_is_type_tested(err.node, fn_idx)
 				&& tc.locals_have_plain_initializers(err.node, fn_idx, 0))
-			|| (is_concrete_call_arg_error(err) && tc.call_arg_is_judged_in_clone(err, fn_idx))
+			|| ((is_concrete_call_arg_error(err) || tc.is_concrete_pointer_call_arg_error(err, fn_idx))
+				&& tc.call_arg_is_judged_in_clone(err, fn_idx))
+			|| is_concrete_immutability_error(err.msg)
+			|| (is_concrete_call_count_error(err.msg)
+				&& tc.clone_call_callee_has_checked_arity(err.node, fn_idx))
 			|| (is_concrete_if_guard_error(err.msg) && tc.operand_is_plain(err.node)
 				&& !tc.concrete_guard_options[err.node])
+			|| is_concrete_non_exhaustive_error(err)
+			|| tc.concrete_value_error_is_reliable(err, fn_idx)
 			|| tc.is_container_layout_error(err.msg)
 			|| tc.is_container_type_error(err.msg) {
 			kept << err
@@ -4227,7 +4201,19 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 	}
 	tc.errors.trim(errors_start)
 	tc.errors << kept
+	// Unsafe-call warnings follow the resolved declaration's annotation, rather
+	// than an inferred generic value type. Keep them once per source call.
+	mut unsafe_calls := []TypeError{}
+	for notice in tc.notices[notices_start..] {
+		if notice.kind == .call_arg_mismatch
+			&& notice.msg.ends_with('must be called from an `unsafe` block')
+			&& !tc.notices[..notices_start].any(it.file == notice.file && it.pos == notice.pos
+				&& it.msg == notice.msg) {
+			unsafe_calls << notice
+		}
+	}
 	tc.notices.trim(notices_start)
+	tc.notices << unsafe_calls
 	tc.concrete_guard_options = map[flat.NodeId]bool{}
 }
 
@@ -4312,6 +4298,200 @@ fn is_concrete_return_error(err TypeError) bool {
 fn is_concrete_call_arg_error(err TypeError) bool {
 	return err.kind == .call_arg_mismatch && err.msg.starts_with('cannot use `')
 		&& err.msg.contains(' in argument ') && !err.msg.contains('`voidptr`')
+}
+
+// is_concrete_pointer_call_arg_error distinguishes an actual raw pointer from
+// the voidptr fallback of an unresolved clone. A declared voidptr parameter or
+// an element of array.pointers() has that type independently of specialization.
+fn (tc &TypeChecker) is_concrete_pointer_call_arg_error(err TypeError, fn_idx int) bool {
+	if err.kind != .call_arg_mismatch || !err.msg.starts_with('cannot use `voidptr` as `')
+		|| !err.msg.contains(' in argument ') || !tc.valid_node_id(err.node) {
+		return false
+	}
+	mut value_id := err.node
+	for tc.a.node(value_id).kind == .paren && tc.a.node(value_id).children_count == 1 {
+		value_id = tc.a.child(tc.a.node(value_id), 0)
+	}
+	value := tc.a.node(value_id)
+	if value.kind != .ident {
+		return false
+	}
+	mut current := value_id
+	for _ in 0 .. 128 {
+		parent_id := tc.direct_parent_id(current)
+		if !tc.valid_node_id(parent_id) {
+			return false
+		}
+		parent := tc.a.node(parent_id)
+		if parent.kind == .for_in_stmt && parent.children_count >= 3 {
+			for i in 0 .. 2 {
+				binding := tc.a.child_node(parent, i)
+				if binding.kind == .ident && binding.value == value.value {
+					mut iterable := tc.a.child(parent, 2)
+					for {
+						expr := tc.a.node(iterable)
+						if expr.children_count != 1
+							|| !(expr.kind in [.paren, .expr_stmt]
+								|| (expr.kind == .block && expr.value == 'unsafe')) {
+							break
+						}
+						iterable = tc.a.child(expr, 0)
+					}
+					callee := tc.resolved_call_name(iterable) or { '' }
+					return callee == 'array.pointers'
+				}
+			}
+		}
+		if int(parent_id) == fn_idx || parent.kind in [.fn_decl, .fn_literal] {
+			for i in 0 .. parent.children_count {
+				param := tc.a.child_node(parent, i)
+				if param.kind == .param && param.value == value.value {
+					// The clone normalizes voidptr to &void. Consult the first
+					// declaration at this source position: a substituted generic
+					// parameter must not prove that an unresolved type is voidptr.
+					for original in tc.a.nodes[..fn_idx] {
+						if original.kind == .param && original.pos == param.pos
+							&& original.value == param.value {
+							return original.typ == flat.source_type_voidptr
+						}
+					}
+					return false
+				}
+			}
+			return false
+		}
+		current = parent_id
+	}
+	return false
+}
+
+// clone_call_callee_has_checked_arity reports whether the callee of the call
+// `call_id` in the clone `fn_idx` has the arity a count error judges: a
+// method, a function, or a function parameter. A local holding a capturing
+// closure does not: the clone counts its captures as parameters while the
+// call passes none, as `read()` does for `read := fn [model] [M]() string`.
+fn (tc &TypeChecker) clone_call_callee_has_checked_arity(call_id flat.NodeId, fn_idx int) bool {
+	if !tc.valid_node_id(call_id) || !tc.valid_node_id(flat.NodeId(fn_idx)) {
+		return false
+	}
+	call := tc.a.nodes[int(call_id)]
+	if call.children_count == 0 {
+		return false
+	}
+	mut callee_id := tc.a.child(&call, 0)
+	mut callee := tc.a.node(callee_id)
+	if callee.kind == .index && callee.children_count > 0 {
+		callee_id = tc.a.child(callee, 0)
+		callee = tc.a.node(callee_id)
+	}
+	if callee.kind == .selector {
+		return true
+	}
+	if callee.kind != .ident || callee.value.len == 0 {
+		return false
+	}
+	return !tc.clone_local_holds_capturing_closure(flat.NodeId(fn_idx), callee.value)
+}
+
+// clone_local_holds_capturing_closure reports whether the clone `fn_idx`
+// declares the local `name` with a capturing closure, `read := fn [x] ...`,
+// or with another local that holds one, `alias := read`. The clone counts the
+// captures of the closure as parameters while the call passes none, so either
+// spelling calls with fewer arguments than the clone sees.
+fn (tc &TypeChecker) clone_local_holds_capturing_closure(fn_idx flat.NodeId, name string) bool {
+	if !tc.valid_node_id(fn_idx) {
+		return false
+	}
+	mut direct := map[string]bool{}
+	mut alias_sources := map[string][]string{}
+	mut stack := [fn_idx]
+	for stack.len > 0 {
+		node := tc.a.node(stack.pop())
+		if (node.kind == .decl_assign || node.kind == .assign) && node.children_count == 2 {
+			lhs := tc.a.child_node(node, 0)
+			rhs := tc.a.child_node(node, 1)
+			if lhs.kind == .ident && lhs.value.len > 0 {
+				if tc.capturing_closure_value(rhs) {
+					direct[lhs.value] = true
+				} else {
+					mut current := rhs
+					for current.kind in [.paren, .cast_expr, .expr_stmt]
+						&& current.children_count > 0 {
+						current = tc.a.child_node(current, 0)
+					}
+					if current.kind == .ident && current.value.len > 0
+						&& current.value != lhs.value {
+						alias_sources[lhs.value] << current.value
+					}
+				}
+			}
+		}
+		for i in 0 .. node.children_count {
+			child := tc.a.child(node, i)
+			if tc.valid_node_id(child) {
+				stack << child
+			}
+		}
+	}
+	mut visited := map[string]bool{}
+	mut work := [name]
+	for work.len > 0 {
+		current_name := work.pop()
+		if current_name in visited {
+			continue
+		}
+		visited[current_name] = true
+		if current_name in direct {
+			return true
+		}
+		if sources := alias_sources[current_name] {
+			for source in sources {
+				if source !in visited {
+					work << source
+				}
+			}
+		}
+	}
+	return false
+}
+
+// capturing_closure_value reports whether `node` spells a capturing closure,
+// unwrapping what only groups it.
+fn (tc &TypeChecker) capturing_closure_value(node flat.Node) bool {
+	mut current := node
+	for current.kind in [.paren, .cast_expr, .expr_stmt] && current.children_count > 0 {
+		current = tc.a.child_node(&current, 0)
+	}
+	return tc.fn_literal_has_captures(current)
+}
+
+// is_concrete_immutability_error reports whether `msg` says that a value is
+// immutable. The `mut` markers that decide it are declared, not inferred, so
+// a clone judges them as its open body does.
+fn is_concrete_immutability_error(msg string) bool {
+	return msg.contains('is immutable, declare it with `mut`')
+}
+
+// is_concrete_call_count_error reports whether `msg` says that a call passes
+// another number of arguments than its callee takes. A signature fixes its
+// arity, so a clone judges the count as its open body does.
+fn is_concrete_call_count_error(msg string) bool {
+	if msg.starts_with('too many arguments in call to') {
+		return true
+	}
+	rest := msg.all_after('expected ')
+	if rest == msg {
+		return false
+	}
+	mut digits := 0
+	for digits < rest.len && rest[digits].is_digit() {
+		digits++
+	}
+	if digits == 0 {
+		return false
+	}
+	tail := rest[digits..]
+	return tail.starts_with(' argument, but got ') || tail.starts_with(' arguments, but got ')
 }
 
 // call_arg_is_judged_in_clone reports whether the clone `fn_idx` types the
@@ -4496,6 +4676,14 @@ fn (tc &TypeChecker) operator_operands_are_plain(id flat.NodeId) bool {
 // `if a != none { if v := a {} }` (see concrete_guard_options).
 fn is_concrete_if_guard_error(msg string) bool {
 	return msg == 'expression should either return an Option or a Result'
+}
+
+// is_concrete_non_exhaustive_error reports whether `err` requires an `else`
+// for a match on an external non-exhaustive enum or sum type. The clone types
+// a generic subject with its concrete type, so this contract diagnostic is
+// reliable for an instance and must survive the instance filter.
+fn is_concrete_non_exhaustive_error(err TypeError) bool {
+	return err.kind == .condition_mismatch && err.msg.starts_with('match on non-exhaustive `')
 }
 
 // operand_is_plain reports whether `id` is a name, a literal, or a field, a
@@ -4803,10 +4991,21 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 			return
 		}
 	}
-	if !fast_valid_build && module_name in ['', 'main'] && !node.value.contains('.') {
+	if !fast_valid_build && module_name in ['', 'main'] && !node.value.contains('.')
+		&& node.value != 'new_map' {
 		if visibility := tc.declaration_visibility['builtin.${node.value}'] {
 			if visibility.is_pub {
 				tc.record_error_at(.duplicate_decl, 'cannot redefine builtin public function `${node.value}`', flat.NodeId(fn_idx), tc.fn_declaration_diagnostic_pos(node))
+				return
+			}
+			// A private builtin function shares its bare C symbol with a same-named
+			// `main` function, so the user declaration would be silently replaced
+			// by the builtin body. Refuse it the way public names are refused.
+			// `new_map` is exempt: codegen renames a `main` `new_map` to
+			// `main__new_map` (see `qualified_fn_name_in_module_c`), so shadowing
+			// it is safe and relied upon by tests.
+			if visibility.kind == .fn_decl {
+				tc.record_error_at(.duplicate_decl, 'cannot redefine builtin private function `${node.value}`', flat.NodeId(fn_idx), tc.fn_declaration_diagnostic_pos(node))
 				return
 			}
 		}
@@ -4892,7 +5091,7 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 			}
 		}
 	}
-	if !fast_valid_build && !node.value.contains('.') && tc.has_active_import(node.value) {
+	if !fast_valid_build && !node.value.contains('.') && tc.has_explicit_import(node.value) {
 		tc.record_error_at(.duplicate_decl, 'duplicate of an import symbol `${node.value}`', flat.NodeId(fn_idx), tc.fn_declaration_diagnostic_pos(node))
 	}
 	for pi in 0 .. node.children_count {
@@ -4964,10 +5163,19 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 		// ordinary generic fallthrough.
 		has_deferred_generic_return := generic_params.len > 0
 			&& tc.fn_has_deferred_generic_return(node, generic_params)
-		if has_body && tc.fn_context.return_type !is Unknown
+		// The return type of an open generic declaration is unknown when it
+		// is, or names, a type parameter. Its spelling still tells a missing
+		// return: `T` is no `void`.
+		return_type_is_open_generic := generic_params.len > 0
+			&& tc.fn_context.return_type is Unknown && type_id_names_any(node.typ, generic_params)
+		// A naked function supplies its ABI return in assembly.
+		if has_body && !tc.declaration_has_attribute(flat.NodeId(fn_idx), '_naked')
+			&& (tc.fn_context.return_type !is Unknown || return_type_is_open_generic)
 			&& !type_allows_implicit_return(tc.fn_context.return_type)
 			&& !tc.fn_body_definitely_returns(node) && !is_disabled_stub
-			&& !has_deferred_generic_return && tc.should_diagnose(flat.NodeId(fn_idx)) {
+			&& !has_deferred_generic_return
+			&& !tc.fn_body_terminates_with_resolved_noreturn(node, flat.NodeId(fn_idx))
+			&& tc.should_diagnose(flat.NodeId(fn_idx)) {
 			message := 'missing return at end of function `${node.value.all_after_last('.')}`'
 			tc.record_error_at(.return_mismatch, message, flat.NodeId(fn_idx), tc.fn_declaration_diagnostic_pos(node))
 		}
@@ -5444,7 +5652,7 @@ fn (tc &TypeChecker) expr_calls_fn_with_duplicate_parameters(id flat.NodeId) boo
 	if node.kind == .call && node.children_count > 0 {
 		callee := tc.a.child_node(node, 0)
 		if callee.kind == .ident {
-			name := (tc.cached_resolved_call(id) or { callee.value }).all_after_last('.')
+			name := (tc.resolved_call_name(id) or { callee.value }).all_after_last('.')
 			if decl_index := tc.fn_decl_short_name_ids[name] {
 				decl := tc.a.node(flat.NodeId(decl_index))
 				mut names := map[string]bool{}
@@ -5693,7 +5901,9 @@ fn (tc &TypeChecker) expr_subtree_has_undefined_ident_error(id flat.NodeId) bool
 	for diagnostic in tc.errors {
 		if diagnostic.kind != .unknown_ident
 			|| (!diagnostic.msg.starts_with('undefined variable:')
-				&& !diagnostic.msg.starts_with('undefined ident:')) {
+				&& !diagnostic.msg.starts_with('undefined ident:')
+				&& !(diagnostic.msg.starts_with('module `')
+					&& diagnostic.msg.ends_with('is not a value'))) {
 			continue
 		}
 		if diagnostic.node == id {
@@ -6210,7 +6420,8 @@ fn sql_text_contains_ident(text string, name string) bool {
 }
 
 fn (mut tc TypeChecker) fn_has_deferred_generic_return(node flat.Node, generic_params map[u32]bool) bool {
-	if tc.type_contains_open_generic_placeholder(tc.fn_context.return_type) {
+	if tc.type_contains_open_generic_placeholder(tc.fn_context.return_type)
+		&& tc.fn_body_contains_return(node) {
 		return true
 	}
 	mut last_stmt := flat.empty_node
@@ -6240,6 +6451,60 @@ fn (mut tc TypeChecker) fn_has_deferred_generic_return(node flat.Node, generic_p
 		return false
 	}
 	return tc.stmt_is_terminal_void_propagation(last_stmt, mode)
+}
+
+// fn_body_contains_return reports whether the body of the function `node`
+// holds a `return` statement. Without one, no instantiation returns a value
+// either, so the missing return is reported for the declaration itself
+// instead of deferred to its instances.
+fn (tc &TypeChecker) fn_body_contains_return(node flat.Node) bool {
+	for i in 0 .. node.children_count {
+		child_id := tc.a.child(&node, i)
+		if tc.a.node(child_id).kind == .param {
+			continue
+		}
+		if tc.subtree_contains_return(child_id) {
+			return true
+		}
+	}
+	return false
+}
+
+// fn_body_terminates_with_resolved_noreturn reports whether the body of the
+// function `node` terminates without falling through once user-defined
+// `@[noreturn]` callees are resolved. The syntactic check that runs before it
+// only recognizes builtin `panic`/`exit`: an open generic body has not been
+// checked yet, so its resolved-call cache is empty and a `die()` tail call
+// looks like fallthrough. Resolving every call in the body first populates
+// that cache, and the existing syntactic check then judges the body exactly
+// as the checked body of a non-generic function does, including `if`/`match`
+// control flow whose every branch ends in such a call.
+fn (mut tc TypeChecker) fn_body_terminates_with_resolved_noreturn(node flat.Node, fn_id flat.NodeId) bool {
+	tc.precache_body_calls_for_termination(fn_id)
+	return tc.fn_body_definitely_returns(node)
+}
+
+// precache_body_calls_for_termination resolves every call under `fn_id` so a
+// later syntactic termination check sees user-defined `@[noreturn]` callees.
+// Only the resolved-call name cache is populated; no diagnostics are recorded.
+fn (mut tc TypeChecker) precache_body_calls_for_termination(fn_id flat.NodeId) {
+	if !tc.valid_node_id(fn_id) {
+		return
+	}
+	mut stack := [fn_id]
+	for stack.len > 0 {
+		id := stack.pop()
+		node := tc.a.node(id)
+		if node.kind == .call {
+			_ = tc.call_never_returns_resolving(id)
+		}
+		for i in 0 .. node.children_count {
+			child := tc.a.child(node, i)
+			if tc.valid_node_id(child) {
+				stack << child
+			}
+		}
+	}
 }
 
 fn (mut tc TypeChecker) stmt_is_generic_comptime_return(id flat.NodeId, generic_params map[u32]bool) bool {
@@ -6447,8 +6712,9 @@ fn (tc &TypeChecker) fork_for_parallel_check() &TypeChecker {
 	w.parallel_check_sparse = true
 	w.check_range_lo = -1
 	w.check_range_hi = -1
-	w.sparse_resolved_call_names = map[int]string{}
+	w.sparse_resolved_calls = map[int]SymbolId{}
 	w.sparse_resolved_fn_values = map[int]string{}
+	w.smartcast_call_operands = map[int]u32{}
 	w.sparse_statement_nodes = map[int]bool{}
 	w.sparse_expr_type_values = map[int]Type{}
 	w.sparse_checking_nodes = map[int]bool{}
@@ -6496,8 +6762,12 @@ fn (tc &TypeChecker) fork_for_parallel_check() &TypeChecker {
 		// tables pointing into freed storage. Scoped helpers therefore intern into
 		// private tables and promote their compact results during merge.
 		w.type_interner = new_type_interner()
-		w.symbols = new_symbol_interner()
 		w.type_cache.base = unsafe { nil }
+		$if ownership ? {
+			// The implementer list carries source spelling IDs, so the private
+			// semantic interner does not require rebuilding it for each batch.
+			w.share_ierror_impl_names_from(tc)
+		}
 		if !isnil(precomputed) {
 			// Only immutable semantic values cross the arena boundary. The full
 			// cache also contains TypeIds belonging to another private interner.
@@ -6545,31 +6815,6 @@ mut:
 	set    [4096]bool
 }
 
-// CheckNamePromotionCache maps a still-alive worker-arena name instance to
-// the single persistent CachedName already published for it. Resolved call
-// names repeat across thousands of nodes, so this avoids one string clone and
-// one box per node. Never retain it across arena frees.
-struct CheckNamePromotionCache {
-mut:
-	ptrs   [1024]voidptr
-	lens   [1024]int
-	values [1024]&CachedName
-}
-
-@[inline]
-fn promote_cached_name_value(name &CachedName, mut cache CheckNamePromotionCache) &CachedName {
-	value := name.value
-	slot := int((u64(voidptr(value.str)) >> 4) & 1023)
-	if cache.ptrs[slot] == voidptr(value.str) && cache.lens[slot] == value.len {
-		return cache.values[slot]
-	}
-	promoted := cached_name(value.clone())
-	cache.ptrs[slot] = voidptr(value.str)
-	cache.lens[slot] = value.len
-	cache.values[slot] = promoted
-	return promoted
-}
-
 @[direct_array_access; inline]
 fn (tc &TypeChecker) cached_check_type_promotion(typ &Type, mut cache CheckTypePromotionCache, promote_missing bool, frozen_interner bool) ?&Type {
 	// Slot selection stays shallow; structural verification below guards collisions
@@ -6603,8 +6848,8 @@ fn (tc &TypeChecker) probe_check_type_promotion(typ &Type, frozen_interner bool)
 }
 
 // check_clone_chunk_thread promotes one chunk's node-cache payloads out of
-// the (still alive) worker scopes: name clones land in the pool thread's
-// persistent arena, and expr types are rebound via a read-only interner probe.
+// the (still alive) worker scopes: resolved calls are global symbol ids and
+// need no promotion; expr types are rebound via a read-only interner probe.
 // Types the interner does not know yet are recorded and interned serially in
 // chunk order afterwards, so interner ids match the serial merge exactly.
 fn check_clone_chunk_thread(arg voidptr) voidptr {
@@ -6612,12 +6857,8 @@ fn check_clone_chunk_thread(arg voidptr) voidptr {
 	mut tc := unsafe { &TypeChecker(a.tc) }
 	items := unsafe { &[]CheckWorkItem(a.items_ptr) }
 	mut cache := CheckTypePromotionCache{}
-	mut names := CheckNamePromotionCache{}
 	for item in *items {
 		for idx in item.range_lo .. item.fn_idx + 1 {
-			if idx < tc.resolved_call_set.len && tc.resolved_call_set[idx] {
-				tc.resolved_call_names[idx] = promote_cached_name_value(tc.resolved_call_names[idx], mut names)
-			}
 			if idx < tc.expr_type_set.len && tc.expr_type_set[idx] {
 				if canonical := tc.cached_check_type_promotion(tc.expr_type_values[idx], mut cache, false, true) {
 					tc.expr_type_values[idx] = canonical
@@ -6649,14 +6890,8 @@ mut:
 	// The calls of the bodies that may return a Result (see
 	// call_may_return_result), in node order within each chunk.
 	result_calls []i32
-	// The hashes of the names of the worker's symbols (see CheckSymbolDedupe).
-	symbol_hashes []u32
-	// names_pending is set when a chunk's call names could not be given
-	// persistent storage right after the chunk: the task then promotes those of
-	// all its chunks at its end.
-	names_pending bool
-	missing       map[u64]i32
-	cache         CheckChunkPromotionCache
+	missing      map[u64]i32
+	cache        CheckChunkPromotionCache
 }
 
 // CheckChunkPromotionCache maps the worker's canonical types to what a probe of
@@ -6671,31 +6906,6 @@ mut:
 	ptrs   [16384]voidptr
 	values [16384]voidptr
 	misses [16384]i32
-}
-
-// promote_check_chunk promotes the node caches of the bodies `items`, which the
-// calling worker of a parallel check has checked and merged into its
-// accumulator, to `tc`, the master, which the worker may only read. `scope` is
-// the worker's arena, current at the call: what is left to the master is listed
-// in it, and the names go to the thread's persistent arena under it.
-fn (mut tc TypeChecker) promote_check_chunk(items []CheckWorkItem, mut p CheckChunkPromotion, scope voidptr) {
-	tc.promote_check_chunk_types(items, mut p)
-	if p.names_pending {
-		return
-	}
-	$if prealloc {
-		if scope != unsafe { nil } {
-			state := unsafe { prealloc_scope_suspend(scope) }
-			if state == unsafe { nil } {
-				p.names_pending = true
-				return
-			}
-			tc.promote_check_chunk_call_names(items)
-			unsafe { prealloc_scope_resume(scope, state) }
-			return
-		}
-	}
-	tc.promote_check_chunk_call_names(items)
 }
 
 // promote_check_chunk_types rebinds the expression types of the nodes of `items`
@@ -6740,21 +6950,6 @@ fn (mut tc TypeChecker) promote_check_chunk_types(items []CheckWorkItem, mut p C
 			if idx >= user_code_start && tc.a.nodes[idx].kind == .call
 				&& tc.call_may_return_result(idx) {
 				p.result_calls << i32(idx)
-			}
-		}
-	}
-}
-
-// promote_check_chunk_call_names gives the resolved call names of the nodes of
-// `items` storage in the current arena, as check_clone_chunk_thread does.
-@[direct_array_access]
-fn (mut tc TypeChecker) promote_check_chunk_call_names(items []CheckWorkItem) {
-	mut names := CheckNamePromotionCache{}
-	for item in items {
-		for idx in item.range_lo .. item.fn_idx + 1 {
-			if idx < tc.resolved_call_set.len && tc.resolved_call_set[idx] {
-				tc.resolved_call_names[idx] = promote_cached_name_value(tc.resolved_call_names[idx], mut
-					names)
 			}
 		}
 	}
@@ -6819,12 +7014,8 @@ fn par_check_clone_enabled() bool {
 @[direct_array_access]
 fn (mut tc TypeChecker) clone_parallel_worker_node_caches(items []CheckWorkItem) {
 	mut cache := CheckTypePromotionCache{}
-	mut names := CheckNamePromotionCache{}
 	for item in items {
 		for idx in item.range_lo .. item.fn_idx + 1 {
-			if idx < tc.resolved_call_set.len && tc.resolved_call_set[idx] {
-				tc.resolved_call_names[idx] = promote_cached_name_value(tc.resolved_call_names[idx], mut names)
-			}
 			if idx < tc.expr_type_set.len && tc.expr_type_set[idx] {
 				tc.expr_type_values[idx] = tc.cached_check_type_promotion(tc.expr_type_values[idx], mut cache, true, false) or {
 					tc.promote_check_type(*tc.expr_type_values[idx])
@@ -6874,74 +7065,6 @@ fn (mut tc TypeChecker) merge_parallel_check_worker(w &TypeChecker) {
 }
 
 fn (mut tc TypeChecker) merge_parallel_check_worker_scoped(w &TypeChecker, scoped bool) {
-	mut no_dedupe := &CheckSymbolDedupe(unsafe { nil })
-	tc.merge_parallel_check_worker_hashed(w, scoped, []u32{}, mut no_dedupe)
-}
-
-// CheckSymbolDedupe finds the id that the merge of an earlier worker of a
-// parallel check gave a symbol, by a hash of the name that the workers compute
-// for their own symbols before the pool joins. The workers intern into private
-// tables, so nearly every symbol reaches the master once per worker: a lookup
-// here replaces a locked interner probe that hashes the name again.
-@[heap]
-struct CheckSymbolDedupe {
-mut:
-	// (hash << 32) | id by open addressing; 0 is an empty slot.
-	slots []u64
-	used  int
-}
-
-// new_check_symbol_dedupe sizes the table for workers that bring `n_symbols`
-// symbols in all, most of them several times; it stops taking symbols when it
-// is half full.
-fn new_check_symbol_dedupe(n_symbols int) &CheckSymbolDedupe {
-	mut n_slots := 1024
-	for n_slots < n_symbols && n_slots < (1 << 22) {
-		n_slots <<= 1
-	}
-	return &CheckSymbolDedupe{
-		slots: []u64{len: n_slots}
-	}
-}
-
-@[direct_array_access; inline]
-fn (d &CheckSymbolDedupe) find(hash u32, name string, symbols &SymbolInterner) SymbolId {
-	mask := u32(d.slots.len - 1)
-	mut slot := hash & mask
-	for {
-		entry := d.slots[slot]
-		if entry == 0 {
-			return SymbolId(0)
-		}
-		if u32(entry >> 32) == hash {
-			id := u32(entry)
-			if symbols.names[int(id) - 1] == name {
-				return SymbolId(id)
-			}
-		}
-		slot = (slot + 1) & mask
-	}
-	return SymbolId(0)
-}
-
-@[direct_array_access; inline]
-fn (mut d CheckSymbolDedupe) add(hash u32, id SymbolId) {
-	if id == 0 || d.used * 2 >= d.slots.len {
-		return
-	}
-	mask := u32(d.slots.len - 1)
-	mut slot := hash & mask
-	for d.slots[slot] != 0 {
-		slot = (slot + 1) & mask
-	}
-	d.slots[slot] = (u64(hash) << 32) | u64(id)
-	d.used++
-}
-
-// merge_parallel_check_worker_hashed is merge_parallel_check_worker_scoped for a
-// worker whose symbols come with the hashes of their names, `hashes[i]` for the
-// worker's symbol `i` (see CheckSymbolDedupe).
-fn (mut tc TypeChecker) merge_parallel_check_worker_hashed(w &TypeChecker, scoped bool, hashes []u32, mut dedupe CheckSymbolDedupe) {
 	if w.item_marks.len > 0 {
 		if !isnil(tc.incremental) {
 			tc.incremental_capture(w, scoped)
@@ -6956,32 +7079,6 @@ fn (mut tc TypeChecker) merge_parallel_check_worker_hashed(w &TypeChecker, scope
 					notices: tc.notices.len + mark.notices
 					pending: tc.pending_ierror_errors.len + mark.pending
 				}
-			}
-		}
-	}
-	// Scoped checkers use a private symbol interner. Translate each distinct
-	// spelling once per worker, then replay dependency edges with O(1) ids; the
-	// old per-edge name+intern path repeated the same locked hash probes across
-	// thousands of call sites.
-	mut symbol_remap := []SymbolId{}
-	if scoped && !isnil(w.symbols) {
-		worker_symbols := unsafe { w.symbols }
-		symbol_remap = []SymbolId{len: worker_symbols.names.len + 1}
-		if !isnil(dedupe) && !isnil(tc.symbols) && hashes.len == worker_symbols.names.len {
-			// A symbol that an earlier worker brought has its id already; the others
-			// are interned in the order in which interning all of them adds them.
-			for index, name in worker_symbols.names {
-				mut id := dedupe.find(hashes[index], name, tc.symbols)
-				if id == 0 {
-					id, _ = tc.intern_scoped_symbol(name)
-					dedupe.add(hashes[index], id)
-				}
-				symbol_remap[index + 1] = id
-			}
-		} else {
-			for index, name in worker_symbols.names {
-				id, _ := tc.intern_scoped_symbol(name)
-				symbol_remap[index + 1] = id
 			}
 		}
 	}
@@ -7011,12 +7108,16 @@ fn (mut tc TypeChecker) merge_parallel_check_worker_hashed(w &TypeChecker, scope
 	$if ownership ? {
 		tc.ownership_merge_parallel_check_worker(w)
 	}
-	for idx, name in w.sparse_resolved_call_names {
-		owned_name := if scoped { name.clone() } else { name }
+	// Each fork owns its choices. Integer node ids and branch indices need
+	// no arena promotion, including choices checked in concrete clones.
+	for id, branch in w.meta_comptime_branches {
+		tc.meta_comptime_branches[id] = branch
+	}
+	for idx, sym in w.sparse_resolved_calls {
 		if tc.parallel_check_sparse {
-			tc.sparse_resolved_call_names[idx] = owned_name
+			tc.sparse_resolved_calls[idx] = sym
 		} else {
-			tc.resolved_call_names[idx] = cached_name(owned_name)
+			tc.resolved_calls[idx] = sym
 			tc.resolved_call_set[idx] = true
 			tc.note_check_tail_write(idx)
 		}
@@ -7025,6 +7126,9 @@ fn (mut tc TypeChecker) merge_parallel_check_worker_hashed(w &TypeChecker, scope
 		owned_name := if scoped { name.clone() } else { name }
 		tc.sparse_resolved_fn_values[idx] = owned_name
 		tc.record_sparse_fn_value_filter_key(idx)
+	}
+	for idx, name in w.smartcast_call_operands {
+		tc.smartcast_call_operands[idx] = name
 	}
 	for idx, _ in w.sparse_statement_nodes {
 		if tc.parallel_check_sparse {
@@ -7048,42 +7152,23 @@ fn (mut tc TypeChecker) merge_parallel_check_worker_hashed(w &TypeChecker, scope
 			tc.note_check_tail_write(idx)
 		}
 	}
+	// Symbols are global interner ids, so worker dependency edges need no
+	// translation; a scoped worker's lists only move out of its arena.
 	for fn_idx, dependencies in w.direct_dependencies_by_fn {
 		if fn_idx !in tc.direct_dependencies_by_fn {
-			if scoped {
-				mut owned := []SymbolId{cap: dependencies.len}
-				for dependency in dependencies {
-					dependency_index := int(dependency)
-					if dependency_index > 0 && dependency_index < symbol_remap.len {
-						owned << symbol_remap[dependency_index]
-					} else {
-						id, _ := tc.intern_scoped_symbol(w.symbol_name(dependency))
-						owned << id
-					}
+			if dependencies.len > 0 {
+				tc.direct_dependencies_by_fn[fn_idx] = if scoped {
+					dependencies.clone()
+				} else {
+					dependencies
 				}
-				if owned.len > 0 {
-					tc.direct_dependencies_by_fn[fn_idx] = owned
-				}
-			} else if dependencies.len > 0 {
-				tc.direct_dependencies_by_fn[fn_idx] = dependencies
 			}
 			continue
 		}
 		mut merged := tc.direct_dependencies_by_fn[fn_idx] or { []SymbolId{} }
 		for dependency in dependencies {
-			owned_dependency := if scoped {
-				dependency_index := int(dependency)
-				if dependency_index > 0 && dependency_index < symbol_remap.len {
-					symbol_remap[dependency_index]
-				} else {
-					id, _ := tc.intern_scoped_symbol(w.symbol_name(dependency))
-					id
-				}
-			} else {
-				dependency
-			}
-			if owned_dependency !in merged {
-				merged << owned_dependency
+			if dependency !in merged {
+				merged << dependency
 			}
 		}
 		if merged.len > 0 {

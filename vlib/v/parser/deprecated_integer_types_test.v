@@ -4,6 +4,14 @@ import v.flat
 import v.pref
 
 fn test_deprecated_integer_type_spellings_warn_at_each_type_token() {
+	modern := "struct Names { isize int; usize uint }
+fn main() {
+	isize := int(-1)
+	usize := uint(1)
+	_ = Names{isize: isize, usize: usize}
+	_ = 'isize usize'
+	// isize usize
+}"
 	sources := {
 		'fn identity[T](x T) T { return x }\nstruct Box[T] { value T }\nfn main() { _ = identity[Box[usize]](Box[usize]{}) }': 2
 		'type Old = isize':                                                                                                    1
@@ -15,12 +23,15 @@ fn test_deprecated_integer_type_spellings_warn_at_each_type_token() {
 		'fn main() { _ = [1]usize[1] }':                                                                                       1
 		'fn identity[T](x T) T { return x }
 fn main() { _ = identity[isize](0) }':                                             1
+		modern:                                                                                                                0
 	}
+	mut p := Parser.new(pref.new_preferences())
 	for source, count in sources {
-		mut p := Parser.new(pref.new_preferences())
+		start := p.diagnostics.len
 		p.parse_text('deprecated.v', source)
-		assert p.diagnostics.len == count, '${source}\n${p.diagnostics}'
-		for diagnostic in p.diagnostics {
+		assert p.diagnostics.len - start == count, '${source}\n${p.diagnostics[start..]}'
+		for i in start .. p.diagnostics.len {
+			diagnostic := p.diagnostics[i]
 			assert diagnostic.severity == 'warning:', diagnostic.str()
 			old := source[diagnostic.pos.offset..diagnostic.pos.end]
 			assert old in ['isize', 'usize'], old
@@ -40,19 +51,6 @@ fn test_deprecated_integer_types_compile_as_platform_integer_types() {
 	casts := a.nodes.filter(it.kind == .cast_expr)
 	assert casts.len == 1
 	assert casts[0].value_text() == 'uint'
-}
-
-fn test_modern_integer_types_and_ordinary_names_do_not_warn() {
-	mut p := Parser.new(pref.new_preferences())
-	p.parse_text('modern.v', "struct Names { isize int; usize uint }
-fn main() {
-	isize := int(-1)
-	usize := uint(1)
-	_ = Names{isize: isize, usize: usize}
-	_ = 'isize usize'
-	// isize usize
-}")
-	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
 
 fn test_formatter_preserves_deprecated_integer_spellings_without_warnings() {

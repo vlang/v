@@ -532,6 +532,13 @@ fn (g &Parser) render_embedded_map_reads(tokens []FastcExpressionToken) ?FastcRe
 		return none
 	}
 	source := g.render_raw_expression_tokens(rewritten) or { return none }
+	if rewritten[0].tok == .lpar && rewritten.last().tok == .rpar {
+		// A parenthesized method receiver can contain the map values that
+		// were just typed. Render the enclosing call before falling back to C.
+		if method := g.render_method_call_expression(rewritten, source) {
+			return method
+		}
+	}
 	return FastcRenderedExpression{
 		source: source
 		typ:    (g.infer_expression_type(tokens) or { u32(0) })
@@ -1079,9 +1086,8 @@ fn (g &Parser) render_empty_struct_initializer(c_type_source_id u32) string {
 		if field_default == '' {
 			continue
 		}
-		rendered_field := if g.c_global_static_initializer
-			&& fastc_fixed_array_element_type(field.typ) != none {
-			'.${fastc_c_identifier(field.name)}=${fastc_static_fixed_array_initializer(field_default)}'
+		rendered_field := if g.c_global_static_initializer {
+			'.${fastc_c_identifier(field.name)}=${fastc_struct_field_initializer(field.typ, field_default)}'
 		} else {
 			'.${fastc_c_identifier(field.name)}=(${field_default})'
 		}
@@ -2563,8 +2569,10 @@ fn (g &Parser) render_overloaded_binary_expression(tokens []FastcExpressionToken
 		if rendered := g.render_overloaded_binary_expression(right_tokens) {
 			right_special = rendered
 		}
-		guarded_shift := g.translated && tokens[operator_index].tok in [.left_shift, .right_shift,
-			.right_shift_unsigned]
+		// `>>>` has no C spelling, so it is always lowered as the C backend does: a guarded
+		// shift of the operand's unsigned form (`i64(u64(x) >>> n)` in v.eval).
+		guarded_shift := tokens[operator_index].tok == .right_shift_unsigned
+			|| (g.translated && tokens[operator_index].tok in [.left_shift, .right_shift])
 		// An operand that propagates a result (`a.m()! + 1`) is lowered on its own.
 		operand_propagates := (left_tokens.len > 1 && left_tokens.last().tok in [.not, .question]
 			&& !fastc_trailing_not_marks_fixed_array_literal(left_tokens))
@@ -5856,6 +5864,8 @@ fn (g &Parser) render_map_lookup_option_expression(tokens []FastcExpressionToken
 		needs_receiver_temp = true
 	} else if member := g.render_member_receiver(base_tokens) {
 		map_source = member
+		// A map field on a call result (`sheet().keyframes[name]`) is an rvalue.
+		needs_receiver_temp = base_tokens.any(it.tok == .lpar)
 	} else if call := g.render_missing_call_arguments(base_tokens) {
 		// A map produced by a call (`os.environ()[k]`) is an rvalue, so `&` needs a temp.
 		map_source = call.source
@@ -6737,6 +6747,11 @@ fn (g &Parser) render_method_receiver_expression(tokens []FastcExpressionToken) 
 		if call := g.render_missing_call_arguments(tokens) { return call }
 	}
 	receiver_type := g.infer_expression_type(tokens) or { return none }
+	if fastc_trim_pointer_type(g.underlying_alias_type(receiver_type)) == flat.source_type_string {
+		if concatenation := g.render_composed_string_concatenation(tokens) {
+			return concatenation
+		}
+	}
 	if tokens.len == 1 && tokens[0].has_source() {
 		// A pre-rendered synthetic receiver (e.g. an `or {}`-unwrap `({ ... })` used as
 		// `expr or { ... }.method()`) carries its full rendered form as its `source`;

@@ -27,21 +27,32 @@ const pairs = [
 	TestPair{'easure.', 'ZWFzdXJlLg=='},
 	TestPair{'asure.', 'YXN1cmUu'},
 	TestPair{'sure.', 'c3VyZS4='},
-]
+]!
 
 const man_pair = TestPair{'Man is distinguished, not only by his reason, but by this singular passion from other animals, which is a lust of the mind, that by a perseverance of delight in the continued and indefatigable generation of knowledge, exceeds the short vehemence of any carnal pleasure.', 'TWFuIGlzIGRpc3Rpbmd1aXNoZWQsIG5vdCBvbmx5IGJ5IGhpcyByZWFzb24sIGJ1dCBieSB0aGlzIHNpbmd1bGFyIHBhc3Npb24gZnJvbSBvdGhlciBhbmltYWxzLCB3aGljaCBpcyBhIGx1c3Qgb2YgdGhlIG1pbmQsIHRoYXQgYnkgYSBwZXJzZXZlcmFuY2Ugb2YgZGVsaWdodCBpbiB0aGUgY29udGludWVkIGFuZCBpbmRlZmF0aWdhYmxlIGdlbmVyYXRpb24gb2Yga25vd2xlZGdlLCBleGNlZWRzIHRoZSBzaG9ydCB2ZWhlbWVuY2Ugb2YgYW55IGNhcm5hbCBwbGVhc3VyZS4='}
 
+fn decoded_bytes_match(got []u8, expected string) bool {
+	if got.len != expected.len {
+		return false
+	}
+	if got.len == 0 {
+		return true
+	}
+	// The nonempty buffers have the same length, so the comparison stays within both.
+	return unsafe { vmemcmp(got.data, expected.str, got.len) == 0 }
+}
+
 fn test_decode() {
-	assert base64.decode(man_pair.encoded) == man_pair.decoded.bytes()
+	assert decoded_bytes_match(base64.decode(man_pair.encoded), man_pair.decoded)
 
 	// Test for incorrect padding.
-	assert base64.decode('aGk') == ''.bytes()
-	assert base64.decode('aGk=') == 'hi'.bytes()
-	assert base64.decode('aGk==') == ''.bytes()
+	assert base64.decode('aGk').len == 0
+	assert decoded_bytes_match(base64.decode('aGk='), 'hi')
+	assert base64.decode('aGk==').len == 0
 
 	for i, p in pairs {
 		got := base64.decode(p.encoded)
-		if got != p.decoded.bytes() {
+		if !decoded_bytes_match(got, p.decoded) {
 			eprintln('pairs[${i}]: expected = ${p.decoded}, got = ${got}')
 			assert false
 		}
@@ -101,7 +112,7 @@ fn test_url_encode_str() {
 
 fn test_url_decode() {
 	test := base64.url_decode('SGVsbG8gQmFzZTY0VXJsIGVuY29kaW5nIQ')
-	assert test == 'Hello Base64Url encoding!'.bytes()
+	assert decoded_bytes_match(test, 'Hello Base64Url encoding!')
 }
 
 fn test_url_decode_str() {
@@ -109,24 +120,25 @@ fn test_url_decode_str() {
 	assert test == 'Hello Base64Url encoding!'
 }
 
+const embedded_nul_data = [u8(`A`), 0, `C`]!
+
+// The byte APIs only read this view of the static fixture.
+const embedded_nul_bytes = unsafe { (&embedded_nul_data[0]).vbytes(embedded_nul_data.len) }
+
 fn test_encode_null_u8() {
-	assert base64.encode([u8(`A`), 0, `C`]) == 'QQBD'
+	assert base64.encode(embedded_nul_bytes) == 'QQBD'
 }
 
 fn test_encode_null_byte_str() {
-	// While this works, bytestr() does a memcpy
-	s := [u8(`A`), 0, `C`].bytestr()
-	assert base64.encode_str(s) == 'QQBD'
+	assert base64.encode_str('A\x00C') == 'QQBD'
 }
 
 fn test_decode_null_u8() {
-	assert base64.decode('QQBD') == [u8(`A`), 0, `C`]
+	assert base64.decode('QQBD') == embedded_nul_bytes
 }
 
 fn test_decode_null_byte_str() {
-	// While this works, bytestr() does a memcpy
-	s := [u8(`A`), 0, `C`].bytestr()
-	assert base64.decode_str('QQBD') == s
+	assert base64.decode_str('QQBD') == 'A\x00C'
 }
 
 fn test_decode_in_buffer_bytes() {
@@ -135,14 +147,113 @@ fn test_decode_in_buffer_bytes() {
 		TestPair{'fooba', 'Zm9vYmE='},
 		TestPair{'foobar', 'Zm9vYmFy'},
 	]
-	mut src_dec_buf := []u8{len: 8}
-	mut src_enc_buf := []u8{len: 8}
-	mut out_buf := []u8{len: 8}
+	out_buf := []u8{len: 8}
 
 	for p in rfc4648_pairs {
-		src_dec_buf = p.decoded.bytes()
-		src_enc_buf = p.encoded.bytes()
-		n := base64.decode_in_buffer_bytes(src_enc_buf, out_buf.data)
-		assert src_dec_buf == out_buf[..n]
+		n := base64.decode_in_buffer_bytes(p.encoded.bytes(), out_buf.data)
+		assert decoded_bytes_match(out_buf[..n], p.decoded)
+	}
+}
+
+// test_junk_characters_do_not_decode_as_alphabet_digits guards the `index`
+// table: the `,` entry used to behave exactly like `/` (digit 63) and `.`
+// exactly like `+` (digit 62), in no RFC 4648 alphabet. All bytes outside the
+// alphabets now follow the same lenient path (digit 0), while the URL
+// alphabet characters keep their meaning.
+fn test_junk_characters_do_not_decode_as_alphabet_digits() ! {
+	space := base64.decode_str('AAA ')
+	comma := base64.decode_str('AAA,')
+	dot := base64.decode_str('AAA.')
+	slash := base64.decode_str('AAA/')
+	plus := base64.decode_str('AAA+')
+	assert comma == space
+	assert dot == space
+	assert comma != slash
+	assert dot != plus
+	// URL alphabet characters are unchanged:
+	assert base64.decode_str('AAA-') == plus
+	assert base64.decode_str('AAA_') == slash
+}
+
+fn test_decode_strict_accepts_canonical_base64() {
+	for p in pairs {
+		assert decoded_bytes_match(base64.decode_strict(p.encoded)!, p.decoded)
+	}
+	input := []u8{len: 63, init: u8(index * 37 + 11)}
+	for n in 0 .. input.len + 1 {
+		data := input[..n]
+		assert base64.decode_strict(base64.encode(data))! == data
+	}
+}
+
+struct InvalidInput {
+	input  string
+	offset int
+}
+
+fn test_decode_strict_reports_the_offset_of_invalid_input() {
+	for invalid in [
+		InvalidInput{'!!!!', 0},
+		InvalidInput{'QUJ', 3},
+		InvalidInput{'QUJDR', 5},
+		InvalidInput{'Zm9v\n', 4},
+		InvalidInput{'Zm9 ', 3},
+		InvalidInput{'Zm9v\r\nZm9v', 4},
+		InvalidInput{'ab-_', 2},
+		InvalidInput{'QQ=A', 3},
+		InvalidInput{'=QQQ', 0},
+		InvalidInput{'====', 0},
+		InvalidInput{'Q===', 1},
+		InvalidInput{'Zm9vYmFy===', 8},
+		InvalidInput{'QQQ==', 4},
+		InvalidInput{'QQ=', 3},
+		InvalidInput{'Zh==', 1},
+		InvalidInput{'Zm9=', 2},
+		InvalidInput{'Zm\xc3\xa9', 2},
+		InvalidInput{'Zh==A', 1},
+		InvalidInput{'Zh=A', 1},
+	]! {
+		input, offset := invalid.input, invalid.offset
+		if decoded := base64.decode_strict(input) {
+			assert false, '`${input}` decoded as ${decoded}'
+		} else {
+			if err is base64.CorruptInputError {
+				assert err.offset == offset, '`${input}`'
+				assert err.msg() == 'base64: invalid input at byte ${offset}'
+			} else {
+				assert false, '`${input}`: ${err}'
+			}
+		}
+	}
+}
+
+fn test_decode_strict_rejects_what_decode_accepts_silently() {
+	assert decoded_bytes_match(base64.decode('!!!!'), '\x00\x00\x00')
+	assert decoded_bytes_match(base64.decode('Zh=='), 'f')
+	assert base64.decode_strict('!!!!') or { []u8{} } == []u8{}
+	assert base64.decode_strict('Zh==') or { []u8{} } == []u8{}
+}
+
+fn test_decode_strict_accepts_a_padded_group_only_if_it_is_canonical() {
+	alphabet := 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+	mut one_byte_group := [u8(`Q`), 0, `=`, `=`, 0]!
+	mut two_byte_group := [u8(`Q`), `Q`, 0, `=`, 0]!
+	for digit, c in alphabet {
+		one_byte_group[1] = c
+		two_byte_group[2] = c
+		// View the NUL-terminated buffers for the duration of each check.
+		one_byte := unsafe { tos(&one_byte_group[0], one_byte_group.len - 1) }
+		two_bytes := unsafe { tos(&two_byte_group[0], two_byte_group.len - 1) }
+		// One decoded byte leaves four unused bits; two bytes leave two.
+		assert_strict_padded_group(one_byte, digit % 16 == 0)
+		assert_strict_padded_group(two_bytes, digit % 4 == 0)
+	}
+}
+
+fn assert_strict_padded_group(group string, canonical bool) {
+	if _ := base64.decode_strict(group) {
+		assert canonical, group
+	} else {
+		assert !canonical, group
 	}
 }

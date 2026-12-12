@@ -1,10 +1,12 @@
 module modulecache
 
 import os
+import os.filelock
 import crypto.sha256
 import strings
 import v.flat
 import v.pref
+import v.scanner
 import v.tempname
 import v.types
 import v.util
@@ -13,7 +15,7 @@ import v.util.cache_refresh
 pub const builtin_bundle_imports = ['strconv', 'strings', 'hash', 'math.bits']
 pub const builtin_bundle_modules = ['builtin', 'strconv', 'strings', 'hash', 'bits', 'math.bits']
 
-const cache_format = 'v3-module-cache-58'
+const cache_format = 'v3-module-cache-60'
 const c_body_begin = '/* V3CACHE_BODY_BEGIN */'
 const c_body_end = '/* V3CACHE_BODY_END */'
 const c_module_prefix = '/* V3CACHE_MODULE '
@@ -273,6 +275,9 @@ pub struct Entry {
 	source_bodies       bool
 	source_bodies_known bool
 	calls_recover       bool
+	// auto_str_types lists the types of the auto-str helpers that the object of the
+	// module calls, see header_auto_str_types.
+	auto_str_types []string
 pub:
 	header         string
 	object         string
@@ -562,8 +567,8 @@ pub fn source_signature(source_files []string) string {
 // source_files_use_build_time_pseudo reports whether selected sources depend on build time.
 pub fn source_files_use_build_time_pseudo(source_files []string) bool {
 	for file in source_files {
-		source := os.read_file(file) or { continue }
-		if source_uses_pseudo(source, ['@BUILD_TIMESTAMP', '@BUILD_DATE', '@BUILD_TIME']) {
+		facts := source_file_facts(file) or { continue }
+		if facts.uses_build_pseudo {
 			return true
 		}
 	}
@@ -687,26 +692,21 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 		path := os.real_path(file)
 		hash = hash_bytes(hash, path.bytes())
 		hash = hash_bytes(hash, [u8(0)])
-		content := os.read_bytes(file) or { return SourceSignatureDetails{} }
-		digest := sha256.sum(content)
-		source_digests << digest[..].hex()
-		// The digest stands for the content, which need not be hashed again.
-		hash = hash_bytes(hash, digest)
+		// Reuse the digest and compile-time facts of an unchanged source file.
+		digest := file_sha256(path) or { return SourceSignatureDetails{} }
+		facts := source_file_facts(path) or { return SourceSignatureDetails{} }
+		source_digests << digest
+		hash = hash_bytes(hash, digest.bytes())
 		hash = hash_bytes(hash, [u8(0xff)])
-		source := content.bytestr()
-		declared_modules << declared_module_in_source(source)
-		if source_uses_pseudo(source, [
-			'@BUILD_TIMESTAMP',
-			'@BUILD_DATE',
-			'@BUILD_TIME',
-		]) {
+		declared_modules << facts.declared_module
+		if facts.uses_build_pseudo {
 			uses_build_pseudo = true
 		}
-		if source_uses_pseudo(source, ['@VHASH', '@VCURRENTHASH']) {
+		if facts.uses_version_pseudo {
 			uses_version_pseudo = true
 		}
-		uses_vmod_hash := source_uses_pseudo(source, ['@VMODHASH'])
-		if uses_vmod_hash || source_uses_pseudo(source, ['@VMODROOT', '@VMOD_FILE', '@VROOT']) {
+		uses_vmod_hash := facts.uses_vmod_hash
+		if uses_vmod_hash || facts.uses_vmod_root {
 			root, vmod_file := signature_vmod_root(file)
 			vmod_metadata := if vmod_file.len > 0 {
 				file_change_signature(vmod_file)
@@ -738,10 +738,10 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 				hash = hash_bytes(hash, [u8(0xff)])
 			}
 		}
-		for name in compile_time_env_names(source) {
+		for name in facts.env_names {
 			env_names[name] = true
 		}
-		for name in compile_time_pkgconfig_names(source) {
+		for name in facts.pkgconfig_names {
 			pkgconfig_names[name] = true
 		}
 	}
@@ -803,6 +803,96 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 		source_digests:   source_digests
 		declared_modules: declared_modules
 		cacheable:        cacheable
+	}
+}
+
+// SourceFileFacts are what a source file's text decides about the compile-time
+// inputs of a build besides the file itself: the pseudo variables it reads, the
+// environment variables its `$env` calls name and the packages it probes.
+struct SourceFileFacts {
+	declared_module     string
+	uses_build_pseudo   bool
+	uses_version_pseudo bool
+	uses_vmod_hash      bool
+	uses_vmod_root      bool
+	env_names           []string
+	pkgconfig_names     []string
+}
+
+// source_file_facts returns the facts of the file at `path`, remembered with its
+// content hashes (memoized_file_hash) so that an unchanged file is not read again.
+fn source_file_facts(path string) ?SourceFileFacts {
+	encoded := memoized_file_hash(path, source_file_facts_kind, source_file_facts_uncached)
+	if encoded.len == 0 {
+		return none
+	}
+	return decode_source_file_facts(encoded)
+}
+
+// source_file_facts_kind names the facts in the memo of file hashes; it changes
+// with their encoding (encode_source_fact_names).
+const source_file_facts_kind = 'facts3'
+
+fn source_file_facts_uncached(path string) string {
+	source := os.read_file(path) or { return '' }
+	mut flags := []u8{cap: 4}
+	for used in [
+		source_uses_pseudo(source, ['@BUILD_TIMESTAMP', '@BUILD_DATE', '@BUILD_TIME']),
+		source_uses_pseudo(source, ['@VHASH', '@VCURRENTHASH']),
+		source_uses_pseudo(source, ['@VMODHASH']),
+		source_uses_pseudo(source, ['@VMODROOT', '@VMOD_FILE', '@VROOT']),
+	] {
+		flags << if used { u8(`1`) } else { u8(`0`) }
+	}
+	return 'f${flags.bytestr()}|${encode_source_fact_names(compile_time_env_names(source))}|${encode_source_fact_names(compile_time_pkgconfig_names(source))}|${encode_source_fact_names([declared_module_in_source(source)])}'
+}
+
+// encode_source_fact_names writes each of `names` in hexadecimal, separated by
+// spaces: a name of `$env` can hold a space or a `|` (`$env('A B')`), and the facts
+// of a file stay one line of the memo.
+fn encode_source_fact_names(names []string) string {
+	return names.map(it.bytes().hex()).join(' ')
+}
+
+fn hex_digit_value(c u8) ?u8 {
+	return match c {
+		`0`...`9` { c - `0` }
+		`a`...`f` { c - `a` + 10 }
+		else { none }
+	}
+}
+
+// decode_source_fact_names reads the names of encode_source_fact_names.
+fn decode_source_fact_names(encoded string) ?[]string {
+	mut names := []string{}
+	for field in encoded.fields() {
+		if field.len % 2 != 0 {
+			return none
+		}
+		mut bytes := []u8{cap: field.len / 2}
+		for i := 0; i < field.len; i += 2 {
+			bytes << (hex_digit_value(field[i])? << 4) | hex_digit_value(field[i + 1])?
+		}
+		names << bytes.bytestr()
+	}
+	return names
+}
+
+fn decode_source_file_facts(encoded string) ?SourceFileFacts {
+	parts := encoded.split('|')
+	if parts.len != 4 || parts[0].len != 5 || parts[0][0] != `f` {
+		return none
+	}
+	flags := parts[0][1..]
+	modules := decode_source_fact_names(parts[3])?
+	return SourceFileFacts{
+		declared_module:     if modules.len > 0 { modules[0] } else { '' }
+		uses_build_pseudo:   flags[0] == `1`
+		uses_version_pseudo: flags[1] == `1`
+		uses_vmod_hash:      flags[2] == `1`
+		uses_vmod_root:      flags[3] == `1`
+		env_names:           decode_source_fact_names(parts[1])?
+		pkgconfig_names:     decode_source_fact_names(parts[2])?
 	}
 }
 
@@ -948,7 +1038,7 @@ fn signature_directive_mentions_pseudo(source string, start int, names []string)
 		pos++
 	}
 	directive := source[name_start..pos]
-	scan_quoted := directive in ['include', 'insert', 'flag']
+	scan_quoted := directive in ['include', 'insert', 'preinclude', 'postinclude', 'flag']
 	for pos < source.len && source[pos] != `\n` {
 		if pos + 1 < source.len && source[pos] == `/` && source[pos + 1] == `/` {
 			for pos < source.len && source[pos] != `\n` {
@@ -1024,6 +1114,27 @@ fn (m &Manager) source_signature(source_files []string) string {
 	return m.source_signature_details(source_files).signature
 }
 
+// sources_changed_during_build reports whether a source file may be newer than
+// what this build compiled. Stamps are written after compiling and sign the
+// sources as they are then, so publishing one would vouch for the edited file
+// with an artifact of its earlier version. Go fixes a build's view of a file once
+// (cache.FileHash) and Zig writes the digests taken in Manifest.hit; V's stamps
+// hash again, so they are not written at all.
+fn (m &Manager) sources_changed_during_build(source_files []string) bool {
+	if !build_is_marked() {
+		return false
+	}
+	for path in m.real_source_paths(source_files) {
+		if file_changed_during_build(path) {
+			if os.getenv('V3_CACHE_TRACE') != '' {
+				eprintln('  V3 module cache not published: ${path} changed during the build')
+			}
+			return true
+		}
+	}
+	return false
+}
+
 fn (m &Manager) cacheable_source_signature(source_files []string) ?string {
 	details := m.source_signature_details(source_files)
 	if !details.cacheable {
@@ -1037,8 +1148,17 @@ fn (m &Manager) source_signature_details(source_files []string) SourceSignatureD
 		m.build_pseudo_values, m.version_pseudo_values, m.pkg_probes, m.parsed_sources)
 }
 
-// cached_source_signature returns a content signature while using precise file
-// metadata to avoid rereading unchanged inputs on subsequent compiler runs.
+// cached_source_signature_with_build_values is cached_source_signature for a
+// build whose build-time pseudo variables (@BUILD_DATE, @BUILD_TIME,
+// @BUILD_TIMESTAMP) are `build_values`: the signature covers them when a source
+// reads one of them.
+pub fn cached_source_signature_with_build_values(cache_dir string, namespace string, source_files []string, build_values string) string {
+	return cached_source_signature_details_with_build_values(cache_dir, namespace, source_files,
+		build_values, '').signature
+}
+
+// cached_source_signature returns a content signature using file metadata to
+// avoid rereading unchanged inputs on subsequent compiler runs.
 pub fn cached_source_signature(cache_dir string, namespace string, source_files []string) string {
 	return cached_source_signature_details_with_build_values(cache_dir, namespace, source_files, '', '').signature
 }
@@ -1672,6 +1792,7 @@ pub fn (m &Manager) valid_entry_with_metadata_cache(module_name string, source_f
 		source_bodies:       flags.source_bodies
 		source_bodies_known: true
 		calls_recover:       flags.calls_recover
+		auto_str_types:      flags.auto_str_types
 		source_digests:      source_digest_map(m.real_source_paths(source_files), source_details.source_digests)
 	}
 }
@@ -1703,6 +1824,7 @@ pub fn (m &Manager) valid_header(module_name string, source_files []string) ?Ent
 		source_bodies:       flags.source_bodies
 		source_bodies_known: true
 		calls_recover:       flags.calls_recover
+		auto_str_types:      flags.auto_str_types
 		source_digests:      source_digest_map(m.real_source_paths(source_files), source_details.source_digests)
 	}
 }
@@ -1727,6 +1849,14 @@ pub fn header_calls_recover(entry Entry) bool {
 		return header_text_calls_recover(header)
 	}
 	return entry.calls_recover
+}
+
+// header_auto_str_types returns the types of the auto-str helpers that the object
+// of the module of a valid header calls. The program unit defines every auto-str
+// helper, and a build that reads the module from its header does not lower the
+// code that asks for them, so it learns them from here.
+pub fn header_auto_str_types(entry Entry) []string {
+	return entry.auto_str_types
 }
 
 // header_text_calls_recover is header_calls_recover for the text of a header.
@@ -1793,19 +1923,57 @@ pub fn (m &Manager) write_entry(module_name string, source_files []string, heade
 	}
 	entry := m.entry(module_name, source_files)
 	write_atomic(entry.header, header)!
+	if m.sources_changed_during_build(source_files) {
+		os.rm(entry.header_stamp) or {}
+		return entry
+	}
 	write_atomic(entry.header_stamp, header_entry_stamp(m.salt, m.source_signature(source_files), header))!
 	return entry
 }
 
 // write_header commits one declaration-only module header and its source stamp.
 pub fn (m &Manager) write_header(module_name string, source_files []string, header string) !Entry {
+	return m.write_header_with_auto_str_types(module_name, source_files, header, []string{})
+}
+
+// write_header_with_auto_str_types is write_header for a module whose object calls
+// the auto-str helpers of `auto_str_types`, which the stamp of the header records
+// (see header_auto_str_types).
+pub fn (m &Manager) write_header_with_auto_str_types(module_name string, source_files []string, header string, auto_str_types []string) !Entry {
 	if !m.ensure_dir() {
 		return error('v3 module cache directory is unavailable')
 	}
 	entry := m.entry(module_name, source_files)
 	write_atomic(entry.header, header)!
-	write_atomic(entry.header_stamp, header_entry_stamp(m.salt, m.source_signature(source_files), header))!
+	if m.sources_changed_during_build(source_files) {
+		os.rm(entry.header_stamp) or {}
+		return entry
+	}
+	write_atomic(entry.header_stamp, header_entry_stamp(m.salt, m.source_signature(source_files),
+		header) + auto_str_stamp_lines(auto_str_types))!
 	return entry
+}
+
+// auto_str_stamp_lines records the types of auto-str helpers in a header stamp,
+// one line for each, in a stable order.
+fn auto_str_stamp_lines(auto_str_types []string) string {
+	if auto_str_types.len == 0 {
+		return ''
+	}
+	mut sorted := auto_str_types.clone()
+	sorted.sort()
+	mut out := strings.new_builder(64 * sorted.len)
+	mut previous := ''
+	for name in sorted {
+		if name.len == 0 || name == previous || name.contains_any('\r\n') {
+			continue
+		}
+		previous = name
+		out.write_string(auto_str_stamp_prefix)
+		out.write_string(name)
+		out.write_u8(`\n`)
+	}
+	return out.str()
 }
 
 // valid_object_for_compile_signature reports whether the flag-specific object
@@ -1834,37 +2002,198 @@ pub fn (m &Manager) reusable_object(cache_name string, source_files []string, co
 }
 
 fn (m &Manager) object_for_compile_signature(cache_name string, source_files []string, compile_signature string, dependency_inputs map[string]string, trace bool, mut dependency_metadata map[string]string) ?Entry {
-	entry := m.object_entry(cache_name, source_files, compile_signature)
-	if !os.is_file(entry.object) || !os.is_file(entry.object_stamp) {
-		if trace {
-			cache_trace_module_miss(cache_name, 'no object for these C compilation flags and this generated C')
-		}
-		return none
-	}
-	stamp := os.read_file(entry.object_stamp) or { return none }
 	source_hash := m.cacheable_source_signature(source_files) or { return none }
-	if !object_stamp_valid_with_metadata_cache(m.dir, stamp, entry_stamp(m.salt, source_hash), mut
+	exact := m.object_variant_entry_for_key(cache_name, source_files, compile_signature,
+		object_variant_key(m.dir, source_hash, dependency_inputs))
+	mut reason := m.object_variant_miss(exact, source_hash, compile_signature, dependency_inputs, mut
 		dependency_metadata)
-	{
-		if trace {
-			cache_trace_module_miss(cache_name, 'object source or dependency changed')
+	if reason == '' {
+		return exact
+	}
+	// A previous build whose dependency map covers this build can serve it too.
+	keys := m.object_variant_keys(cache_name, source_files, compile_signature)
+	for i := keys.len - 1; i >= 0; i-- {
+		candidate := m.object_variant_entry_for_key(cache_name, source_files, compile_signature,
+			keys[i])
+		if candidate.object == exact.object {
+			continue
 		}
-		return none
+		miss := m.object_variant_miss(candidate, source_hash, compile_signature, dependency_inputs, mut
+			dependency_metadata)
+		if miss == '' {
+			return candidate
+		}
+		if reason == object_variant_missing {
+			reason = miss
+		}
+	}
+	if trace {
+		cache_trace_module_miss(cache_name, reason)
+	}
+	return none
+}
+
+const object_variant_missing = 'no object for these C compilation flags and this generated C'
+const max_object_variants = 16
+
+// object_variant_miss is the reason why `entry` cannot serve a build with these
+// sources, C compilation flags, and dependency inputs, or '' when it can.
+fn (m &Manager) object_variant_miss(entry Entry, source_hash string, compile_signature string, dependency_inputs map[string]string, mut dependency_metadata map[string]string) string {
+	if !os.is_file(entry.object) || !os.is_file(entry.object_stamp) {
+		return object_variant_missing
+	}
+	stamp := os.read_file(entry.object_stamp) or { return object_variant_missing }
+	if !object_stamp_valid_with_metadata_cache(m.dir, stamp, entry_stamp(m.salt, source_hash), mut
+		dependency_metadata) {
+		return 'object source or dependency changed'
 	}
 	expected := 'compile=${hash_text(compile_signature)}'
 	if !stamp.split_into_lines().any(it == expected) {
-		if trace {
-			cache_trace_module_miss(cache_name, 'object stamp names other C compilation flags')
-		}
-		return none
+		return 'object stamp names other C compilation flags'
 	}
 	if !object_stamp_dependencies_match(m.dir, stamp, dependency_inputs) {
-		if trace {
-			cache_trace_module_miss(cache_name, 'object was built against other dependency interfaces')
-		}
-		return none
+		return 'object was built against other dependency interfaces${object_stamp_dependency_mismatch(m.dir, stamp, dependency_inputs)}'
 	}
-	return entry
+	return ''
+}
+
+fn (m &Manager) object_variant_entry_for_key(module_name string, source_files []string, compile_signature string, key string) Entry {
+	entry := m.object_entry(module_name, source_files, compile_signature)
+	base := entry.object.all_before_last('.o')
+	return Entry{
+		header:       entry.header
+		object:       '${base}_${key}.o'
+		header_stamp: entry.header_stamp
+		object_stamp: '${base}_${key}.o.stamp'
+		c_source:     '${base}_${key}.c'
+	}
+}
+
+fn (m &Manager) object_variants_path(module_name string, source_files []string, compile_signature string) string {
+	return m.object_entry(module_name, source_files, compile_signature).object.all_before_last('.o') +
+		'.variants'
+}
+
+// object_variant_keys returns the dependency keys of the variants that builds
+// recorded for one generated C, oldest first.
+fn (m &Manager) object_variant_keys(module_name string, source_files []string, compile_signature string) []string {
+	content := os.read_file(m.object_variants_path(module_name, source_files, compile_signature)) or {
+		return []string{}
+	}
+	return content.split_into_lines().filter(it.len > 0 && !it.contains_any(' \t/\\'))
+}
+
+// record_object_variant updates the lookup index and marks old artifacts for
+// collection. An active compiler may still be about to link one of them.
+fn (m &Manager) record_object_variant(module_name string, source_files []string, compile_signature string, key string) ! {
+	mut index_lock := object_cache_lock(os.join_path(m.dir, 'object_variants.lock'), .exclusive)!
+	index_lock.acquire()!
+	defer { index_lock.release() }
+	mut keys := m.object_variant_keys(module_name, source_files, compile_signature).filter(it != key)
+	keys << key
+	retired := os.join_path(m.dir, 'retired_object_variants')
+	if keys.len > max_object_variants {
+		os.mkdir_all(retired)!
+		for evicted in keys[..keys.len - max_object_variants] {
+			entry := m.object_variant_entry_for_key(module_name, source_files, compile_signature,
+				evicted)
+			os.write_file(os.join_path(retired, os.file_name(entry.object)), '')!
+		}
+		keys = keys[keys.len - max_object_variants..].clone()
+	}
+	write_atomic(m.object_variants_path(module_name, source_files, compile_signature),
+		keys.join('\n') + '\n')!
+	entry := m.object_variant_entry_for_key(module_name, source_files, compile_signature, key)
+	os.rm(os.join_path(retired, os.file_name(entry.object))) or {}
+}
+
+fn object_cache_lock(path string, mode filelock.LockMode) !filelock.FileLock {
+	if !os.exists(path) {
+		os.write_file(path, '') or {
+			if !os.is_file(path) {
+				return err
+			}
+		}
+	}
+	return filelock.new_file(path, mode: mode)
+}
+
+// begin_object_cache_build acquires a shared lease on cached module artifacts.
+// Only a compiler that can acquire the exclusive lease may delete retired
+// objects, so paths handed to the linker remain valid throughout a build.
+pub fn (m &Manager) begin_object_cache_build() !filelock.FileLock {
+	if !m.ensure_dir() {
+		return error('v3 module cache directory is unavailable')
+	}
+	path := os.join_path(m.dir, 'object_cache_build.lock')
+	retired := os.join_path(m.dir, 'retired_object_variants')
+	if os.is_dir(retired) {
+		mut cleanup := object_cache_lock(path, .exclusive)!
+		if cleanup.try_acquire() {
+			m.collect_retired_object_variants(retired)
+			cleanup.release()
+		}
+	}
+	mut build := object_cache_lock(path, .shared)!
+	build.acquire()!
+	return build
+}
+
+fn (m &Manager) collect_retired_object_variants(retired string) {
+	names := os.ls(retired) or { return }
+	for name in names {
+		if !name.ends_with('.o') {
+			continue
+		}
+		stem := name.all_before_last('.o')
+		index := os.join_path(m.dir, stem.all_before_last('_') + '.variants')
+		key := stem.all_after_last('_')
+		// An interrupted publisher can leave a marker for an indexed object.
+		content := os.read_file(index) or { continue }
+		if key !in content.split_into_lines() {
+			object := os.join_path(m.dir, name)
+			os.rm(object) or { if os.exists(object) { continue } }
+			os.rm(object + '.stamp') or { if os.exists(object + '.stamp') { continue } }
+			source := os.join_path(m.dir, stem + '.c')
+			os.rm(source) or { if os.exists(source) { continue } }
+			m.retire_shared_object_copy(object)
+		}
+		os.rm(os.join_path(retired, name)) or {}
+	}
+	os.rmdir(retired) or {}
+}
+
+// The shared pool is an optional cache. Linked artifacts in other
+// configurations remain valid even if a concurrent lookup misses this copy.
+fn (m &Manager) retire_shared_object_copy(object string) {
+	marker := object + '.pool'
+	key := os.read_file(marker) or { return }
+	defer { os.rm(marker) or {} }
+	if key.len != 64 || !key.bytes().all(it.is_hex_digit()) {
+		return
+	}
+	base := os.join_path(os.dir(m.dir), '.shared_objects', key)
+	for extension in ['.o', '.c'] {
+		if info := os.stat(base + extension) {
+			if info.nlink > 1 {
+				return
+			}
+		}
+	}
+	os.rm(base + '.sha256') or {}
+	os.rm(base + '.o') or {}
+	os.rm(base + '.c') or {}
+}
+
+fn object_variant_key(dir string, source_hash string, dependency_inputs map[string]string) string {
+	// Use the same cache-relative names as object stamps. Two cache roots can
+	// hold identical compiler-generated interfaces for the same sources.
+	mut inputs := []string{cap: dependency_inputs.len}
+	for path, signature in dependency_inputs {
+		inputs << '${stamp_dependency_name(dir, path)}\x00${signature}\n'
+	}
+	inputs.sort()
+	return hash_text(source_hash + '\n' + hash_text(inputs.join('')))
 }
 
 // valid_cgen reports whether a whole-program C plan matches its program sources,
@@ -2018,6 +2347,9 @@ pub fn (m &Manager) write_cgen(source_files []string, generation_signature strin
 	os.rm(entry.prepared_stamp) or {}
 	write_atomic(entry.source, source)!
 	write_atomic(entry.metadata, metadata)!
+	if m.sources_changed_during_build(source_files) {
+		return entry
+	}
 	stamp := cgen_entry_stamp(m.dir, m.salt, m.source_signature(source_files), dependency_inputs, generation_signature)
 	write_atomic(entry.stamp, stamp)!
 	return entry
@@ -2342,6 +2674,9 @@ pub fn (m &Manager) write_program_executable(source_files []string, generation_s
 	if link_files.len != link_identities.len {
 		return error('the link inputs have no identities')
 	}
+	if m.sources_changed_during_build(source_files) {
+		return error('a source file changed during the build')
+	}
 	slot := m.program_executable_slot(source_files)
 	identity := m.program_executable_identity(source_files, generation_signature, dependency_inputs,
 		link_signature) or { return error('the program sources cannot be cached') }
@@ -2414,54 +2749,49 @@ fn program_executable_of_stamp(stamp string, slot string) string {
 	return '${slot}_${hash_text(stamp[..identity_end + 1])}.exe'
 }
 
+// object_publish_entry picks an artifact path before compilation, independent of
+// which other processes have already written an object or its stamp. Builds
+// that read different inputs cannot overwrite an object another build will link.
+pub fn (m &Manager) object_publish_entry(module_name string, source_files []string, compile_signature string, dependency_inputs map[string]string) Entry {
+	return m.object_variant_entry_for_key(module_name, source_files, compile_signature,
+		object_variant_key(m.dir, m.source_signature(source_files), dependency_inputs))
+}
+
 // write_stamp refreshes a cache stamp after the object and header are durable.
+// The object is the one of object_publish_entry for the same arguments.
 // dependency_inputs maps every transitive imported `.vh` and non-V input path
 // to the content signature that the object was compiled against.
 pub fn (m &Manager) write_stamp(module_name string, source_files []string, dependency_inputs map[string]string, compile_signature string) ! {
-	entry := m.entry(module_name, source_files)
-	object_entry := m.object_entry(module_name, source_files, compile_signature)
-	source_hash := m.source_signature(source_files)
-	inputs := m.with_recorded_dependencies(object_entry.object_stamp, source_hash, dependency_inputs, compile_signature)
-	stamp := object_entry_stamp(m.dir, m.salt, source_hash, inputs, compile_signature)
-	write_atomic(object_entry.object_stamp, stamp)!
-	write_atomic(entry.object_stamp, stamp)!
+	m.write_object_stamp(m.object_publish_entry(module_name, source_files, compile_signature,
+		dependency_inputs), module_name, source_files, dependency_inputs, compile_signature)!
 }
 
-// with_recorded_dependencies returns `dependency_inputs` with the inputs that the stamp at
-// `stamp_path` has for the same object besides them, when their contents are still those that it
-// names. Programs that share an object can see different inputs for it, as the interfaces of the
-// modules that the compiler imports for one of them. A stamp with those of the last program only
-// made the object unusable for the others, each of which built it again and replaced the stamp:
-// with two such programs, every build of either of them did. A change to any of the inputs still
-// makes the stamp stale.
-fn (m &Manager) with_recorded_dependencies(stamp_path string, source_hash string, dependency_inputs map[string]string, compile_signature string) map[string]string {
-	stamp := os.read_file(stamp_path) or { return dependency_inputs }
-	if !stamp.starts_with(entry_stamp(m.salt, source_hash)) {
-		return dependency_inputs
+// write_object_stamp is write_stamp for the object that a build published in
+// `object`, an entry of object_publish_entry.
+pub fn (m &Manager) write_object_stamp(object Entry, module_name string, source_files []string, dependency_inputs map[string]string, compile_signature string) ! {
+	entry := m.entry(module_name, source_files)
+	if m.sources_changed_during_build(source_files) {
+		os.rm(object.object_stamp) or {}
+		os.rm(entry.object_stamp) or {}
+		return
 	}
-	lines := stamp.split_into_lines()
-	if 'compile=${hash_text(compile_signature)}' !in lines {
-		return dependency_inputs
+	stamp := object_entry_stamp(m.dir, m.salt, m.source_signature(source_files), dependency_inputs, compile_signature)
+	write_atomic(object.object_stamp, stamp)!
+	write_atomic(entry.object_stamp, stamp)!
+	m.record_object_variant(module_name, source_files, compile_signature, object.object.all_before_last('.o').all_after_last('_'))!
+}
+
+// write_reused_stamp records, for a build that links an object which another
+// build published, the dependency inputs of its module. The stamp of that object
+// keeps the inputs it was built against: rewriting it with a smaller set would
+// keep the object from the programs it was built for.
+pub fn (m &Manager) write_reused_stamp(module_name string, source_files []string, dependency_inputs map[string]string, compile_signature string) ! {
+	if m.sources_changed_during_build(source_files) {
+		return
 	}
-	mut recorded := map[string]string{}
-	for line in lines {
-		if !line.starts_with('dependency=') {
-			continue
-		}
-		dependency := parse_object_stamp_dependency(m.dir, line) or { return dependency_inputs }
-		if dependency.path !in dependency_inputs
-			&& file_signature(dependency.path) == dependency.signature {
-			recorded[dependency.path] = dependency.signature
-		}
-	}
-	if recorded.len == 0 {
-		return dependency_inputs
-	}
-	mut inputs := dependency_inputs.clone()
-	for path, signature in recorded {
-		inputs[path] = signature
-	}
-	return inputs
+	entry := m.entry(module_name, source_files)
+	write_atomic(entry.object_stamp, object_entry_stamp(m.dir, m.salt, m.source_signature(source_files),
+		dependency_inputs, compile_signature))!
 }
 
 fn write_atomic(path string, content string) ! {
@@ -2487,15 +2817,46 @@ fn header_entry_stamp(salt string, source_hash string, header string) string {
 
 // HeaderStampFlags is what the stamp of a header says about its text.
 struct HeaderStampFlags {
-	source_bodies bool
-	calls_recover bool
+	source_bodies  bool
+	calls_recover  bool
+	auto_str_types []string
 }
+
+// auto_str_stamp_prefix starts a line of a header stamp that names the type of an
+// auto-str helper that the object of the module calls.
+const auto_str_stamp_prefix = 'auto_str='
 
 fn header_stamp_flags(stamp string, expected_entry string) ?HeaderStampFlags {
 	if !stamp.starts_with(expected_entry) {
 		return none
 	}
-	rest := stamp[expected_entry.len..]
+	// The two flag lines come first; the types of auto-str helpers follow them.
+	first_end := stamp.index_after_('\n', expected_entry.len)
+	if first_end < 0 {
+		return none
+	}
+	flags_end := stamp.index_after_('\n', first_end + 1)
+	if flags_end < 0 {
+		return none
+	}
+	mut flags := header_stamp_flag_lines(stamp[expected_entry.len..flags_end + 1])?
+	if flags_end + 1 < stamp.len {
+		mut auto_str_types := []string{}
+		for line in stamp[flags_end + 1..].split_into_lines() {
+			if !line.starts_with(auto_str_stamp_prefix) || line.len == auto_str_stamp_prefix.len {
+				return none
+			}
+			auto_str_types << line[auto_str_stamp_prefix.len..]
+		}
+		flags = HeaderStampFlags{
+			...flags
+			auto_str_types: auto_str_types
+		}
+	}
+	return flags
+}
+
+fn header_stamp_flag_lines(rest string) ?HeaderStampFlags {
 	if rest == 'source_bodies=0\nrecover=0\n' {
 		return HeaderStampFlags{}
 	}
@@ -2548,7 +2909,7 @@ fn object_entry_stamp(dir string, salt string, source_hash string, dependency_in
 	mut paths := dependency_inputs.keys()
 	paths.sort()
 	for path in paths {
-		out.writeln('dependency=${stamp_dependency_name(dir, path)}\t${dependency_inputs[path]}\t${file_metadata_signature(path)}')
+		out.writeln('dependency=${stamp_dependency_name(dir, path)}\t${dependency_inputs[path]}\t${file_metadata_signature_from_before_build(path)}')
 	}
 	return out.str()
 }
@@ -2687,6 +3048,29 @@ fn parse_object_stamp_dependency(dir string, line string) ?ObjectStampDependency
 	}
 }
 
+// object_stamp_dependency_mismatch names, for a cache trace, the first expected
+// dependency that the stamp lacks or records with another signature.
+fn object_stamp_dependency_mismatch(dir string, stamp string, expected map[string]string) string {
+	mut actual := map[string]string{}
+	for line in stamp.split_into_lines() {
+		if line.starts_with('dependency=') {
+			dependency := parse_object_stamp_dependency(dir, line) or { return ': malformed stamp' }
+			actual[dependency.path] = dependency.signature
+		}
+	}
+	mut paths := expected.keys()
+	paths.sort()
+	for path in paths {
+		if path !in actual {
+			return ': stamp lacks ${path}'
+		}
+		if actual[path] != expected[path] {
+			return ': ${path} has another signature'
+		}
+	}
+	return ''
+}
+
 // object_stamp_dependencies_match reports whether the stamp has each of the `expected` dependencies,
 // once and with the same signature. It can have others.
 @[direct_array_access]
@@ -2785,17 +3169,20 @@ pub fn header_signature(header string) string {
 }
 
 // file_signature returns a stable content signature for a cache input file.
-@[direct_array_access]
 pub fn file_signature(path string) string {
-	// A build asks for the signatures of the same native headers once per cached
-	// object that depends on them, so this loop is on a hot path: one read, and no
-	// bounds checks in a loop that stays within `data`.
+	return memoized_file_hash(path, 'fnv', file_signature_uncached)
+}
+
+// file_content_signature signs bytes already read by the compiler in the same
+// format as file_signature.
+pub fn file_content_signature(data []u8) string {
+	return hash_bytes(u64(1469598103934665603), data).hex()
+}
+
+// file_signature_uncached reads and signs the current file even if a memo is available.
+pub fn file_signature_uncached(path string) string {
 	data := os.read_bytes(path) or { return '' }
-	mut hash := u64(1469598103934665603)
-	for i in 0 .. data.len {
-		hash = (hash ^ u64(data[i])) * u64(1099511628211)
-	}
-	return hash.hex()
+	return file_content_signature(data)
 }
 
 fn sanitize_name(name string) string {
@@ -3457,7 +3844,7 @@ fn c_native_localize_function_definitions(source string) string {
 				continue
 			}
 			if last_code == `;` {
-				out.write_string(pending.str())
+				pending.transfer_to(mut out)
 			}
 			in_block_comment = next_comment
 			continue
@@ -3467,7 +3854,7 @@ fn c_native_localize_function_definitions(source string) string {
 		in_block_comment = next_comment
 	}
 	if pending.len > 0 {
-		out.write_string(pending.str())
+		pending.transfer_to(mut out)
 	}
 	return out.str()
 }
@@ -6203,18 +6590,50 @@ fn cached_declaration_attrs(a &flat.FlatAst) map[int]CachedDeclarationAttrs {
 }
 
 fn cached_declaration_attrs_text(data CachedDeclarationAttrs) string {
-	mut lines := []string{cap: data.attrs.len}
-	for i, raw_attr in data.attrs {
-		attr := cached_declaration_attr_source(raw_attr, if i < data.kinds.len {
-			data.kinds[i]
-		} else {
-			0
-		})
-		if attr.len > 0 {
-			lines << '@[${attr}]'
+	return cached_attribute_sources(data.attrs, data.kinds).map('@[${it}]').join('\n')
+}
+
+fn cached_attribute_sources(attrs []string, kinds []int) []string {
+	mut result := []string{cap: attrs.len}
+	mut i := 0
+	for i < attrs.len {
+		kind := if i < kinds.len { kinds[i] } else { 0 }
+		raw := attrs[i]
+		if kind & flat.attribute_kind_call != 0 {
+			base := raw.all_before(':').trim_space()
+			mut args := []string{}
+			if raw.contains(':') {
+				args << raw.all_after(':').trim_space()
+			}
+			end := flat.attribute_use_end(kinds, i)
+			for j in i + 1 .. end {
+				key := attrs[j].all_before(':').trim_space()[base.len + 1..]
+				value := attrs[j].all_after(':').trim_space()
+				args << if key.bytes().all(it.is_digit()) { value } else { '${key}: ${value}' }
+			}
+			result << '${base}(${args.join(', ')})'
+			i = end
+			continue
 		}
+		attr := cached_declaration_attr_source(raw, kind)
+		if attr.len > 0 {
+			result << attr
+		}
+		i++
 	}
-	return lines.join('\n')
+	return result
+}
+
+fn cached_field_attribute_sources(field &flat.Node, attrs []string) []string {
+	kinds_id := field.attribute_kinds_id()
+	if kinds_id == 0 || attrs.len == 0 {
+		return attrs
+	}
+	kinds := flat.source_type_name(kinds_id).split(',').map(it.int())
+	if !kinds.any(it & flat.attribute_kind_call != 0) {
+		return attrs
+	}
+	return cached_attribute_sources(attrs, kinds)
 }
 
 // declaration_text_attrs returns the attribute lines that start the source
@@ -6654,6 +7073,12 @@ fn cached_embedded_source_paths(source string, vroot string, source_file string,
 				out.write_string(edit.replacement)
 				last = edit.end
 				i = edit.end
+				continue
+			}
+		}
+		if c == `'` {
+			if end := scanner.lifetime_end_at(source, i) {
+				i = end
 				continue
 			}
 		}
@@ -7230,6 +7655,13 @@ fn source_value_declaration_end(source string, kind flat.NodeKind, start int) ?i
 			i += 2
 			continue
 		}
+		if c == `'` {
+			if end := scanner.lifetime_end_at(source, i) {
+				i = end
+				last_code = source[end - 1]
+				continue
+			}
+		}
 		if c in [`'`, `"`, `\``] {
 			quote = c
 			last_code = c
@@ -7322,6 +7754,12 @@ fn source_balanced_declaration_end(source string, start int, open u8, close u8) 
 			block_comment = true
 			i += 2
 			continue
+		}
+		if c == `'` {
+			if end := scanner.lifetime_end_at(source, i) {
+				i = end
+				continue
+			}
 		}
 		if c in [`'`, `"`, `\``] {
 			quote = c
@@ -7775,8 +8213,8 @@ fn decl_text(a &flat.FlatAst, tc &types.TypeChecker, module_name string, node fl
 }
 
 fn cached_directive_text(node flat.Node, vroot string, source_file string) string {
-	if node.value !in ['include', 'insert', 'flag', 'pkgconfig', 'define', 'undef', 'ifdef', 'ifndef',
-		'if', 'elif', 'else', 'endif', 'pragma', 'error', 'warning'] {
+	if node.value !in ['include', 'insert', 'preinclude', 'postinclude', 'flag', 'pkgconfig', 'define',
+		'undef', 'ifdef', 'ifndef', 'if', 'elif', 'else', 'endif', 'pragma', 'error', 'warning'] {
 		return ''
 	}
 	value := cached_directive_value(node.value, node.typ_text(), vroot, source_file)
@@ -7788,7 +8226,7 @@ fn cached_directive_value(directive string, value string, vroot string, source_f
 		return cached_resolve_flag_value(value, vroot, source_file)
 	}
 	result := cached_expand_pseudo_paths(value, vroot, source_file)
-	if directive in ['include', 'insert'] {
+	if directive in ['include', 'insert', 'preinclude', 'postinclude'] {
 		return cached_resolve_relative_include_path(result, source_file)
 	}
 	return result
@@ -8248,7 +8686,8 @@ fn struct_text(a &flat.FlatAst, node flat.Node, declaration_attrs []string, sour
 			section = wanted
 		}
 		if field_params.len > 1 {
-			out.writeln('\t@[${field_params[1..].join('; ')}]')
+			attrs := cached_field_attribute_sources(field, field_params[1..])
+			out.writeln('\t@[${attrs.join('; ')}]')
 		}
 		mut line := '\t${field.value}'
 		if field.typ != 0 && !flags.contains('e') {
@@ -8306,7 +8745,7 @@ fn global_text(a &flat.FlatAst, tc &types.TypeChecker, module_name string, node 
 
 fn cached_global_source_type_id(tc &types.TypeChecker, module_name string, name string) u32 {
 	for candidate in [name, '${module_name}.${name}', '${module_name.all_after_last('.')}.${name}'] {
-		if typ := tc.file_scope.lookup(candidate) {
+		if typ := tc.file_scope.lookup_id(flat.source_type_id(candidate)) {
 			source_id := typ.source_type_id()
 			if source_id in [flat.source_type_nil, flat.source_type_none, flat.source_type_unknown] {
 				return flat.source_type_voidptr
@@ -8437,7 +8876,7 @@ fn enum_text(a &flat.FlatAst, node flat.Node, declaration_attrs []string, source
 	out.writeln('${head} {')
 	for i in 0 .. node.children_count {
 		field := a.child_node(&node, i)
-		for attr in field.generic_params() {
+		for attr in cached_field_attribute_sources(field, field.generic_params()) {
 			out.writeln('\t@[${attr}]')
 		}
 		mut line := '\t${field.value}'

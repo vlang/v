@@ -102,6 +102,20 @@ fn test_vet_multifile_analysis_diagnostics() {
 	assert_vet_diagnostics(res.output, expected)
 }
 
+fn test_vet_line_diagnostics_with_mixed_line_endings() {
+	path := os.join_path(os.temp_dir(), 'vvet_line_endings_${os.getpid()}.v')
+	defer {
+		os.rm(path) or {}
+	}
+	os.write_file(path, 'module main\r\n\nfn main() {\r\n\tprintln(1) \r\r\n} ')!
+	result := os.exec([vet_exe, 'vet', '-nocolor', path])
+	assert result.exit_code == 1, result.output
+	assert_vet_diagnostics(result.output, [
+		'${path}:4: error: Looks like you have trailing whitespace.',
+		'${path}:6: error: Looks like you have trailing whitespace.',
+	])
+}
+
 fn assert_vet_diagnostics(output string, expected []string) {
 	assert !output.contains('\x00'), output
 	mut actual := output.replace('\r\n', '\n').trim_right('\n').split_into_lines()

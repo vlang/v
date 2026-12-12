@@ -4272,9 +4272,14 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		params << children[i]
 		i++
 	}
+	mut contracts := []flat.NodeId{}
+	for i < children.len && g.a.node(children[i]).kind == .fn_contract {
+		contracts << children[i]
+		i++
+	}
 	body := children[i..]
 	// A declaration's position starts at its name, after `pub fn (receiver) `.
-	is_inline := n.kind == .fn_decl && g.braced_body_is_inline(g.source_line_start(n.pos.offset),
+	is_inline := contracts.len == 0 && n.kind == .fn_decl && g.braced_body_is_inline(g.source_line_start(n.pos.offset),
 		body, g.a.formatter_node_ends[int(id)] or { n.pos.end })
 	g.emit_attrs(id)
 	if n.op == .arrow {
@@ -4349,8 +4354,27 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		g.writeln('')
 		return
 	}
+	if contracts.len > 0 {
+		g.writeln('')
+		base_indent := g.indent
+		mut mode := ''
+		for cid in contracts {
+			clause := g.a.node(cid)
+			if clause.value != mode {
+				g.indent = base_indent + 1
+				g.emit_comments_before(clause.pos.offset)
+				g.writeln(clause.value)
+				mode = clause.value
+			}
+			g.indent = base_indent + 2
+			g.emit_comments_before(clause.pos.offset)
+			g.expr(g.a.child(clause, 0))
+			g.writeln('')
+		}
+		g.indent = base_indent
+	}
 	formatter_end := g.a.formatter_node_ends[int(id)] or { n.pos.end }
-	if body.len == 0 && g.empty_braced_body_is_compact(n, formatter_end)
+	if contracts.len == 0 && body.len == 0 && g.empty_braced_body_is_compact(n, formatter_end)
 		&& !g.has_comment_between(n.pos.offset, formatter_end) {
 		g.writeln(' {}')
 		return
@@ -4359,7 +4383,7 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		g.writeln('')
 		return
 	}
-	g.writeln(' {')
+	g.writeln(if contracts.len > 0 { '{' } else { ' {' })
 	g.stmt_list_ids(body)
 	g.indent++
 	g.emit_comments_before(formatter_end)
@@ -4988,8 +5012,14 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 	for fid in fields {
 		f := g.a.node(fid)
 		g.emit_blank_line_between(previous, fid)
-		g.emit_comments_before(f.pos.offset)
-		g.source_end = int_max(g.source_end, f.pos.offset)
+		if f.is_mut && !cur_mut {
+			// Doc comments written below `mut:` belong to the member, so only the
+			// comments before the specifier itself are emitted ahead of it.
+			if spec_end := g.access_specifier_end(g.source_end, f.pos.offset) {
+				g.emit_comments_before(spec_end)
+				g.source_end = int_max(g.source_end, spec_end)
+			}
+		}
 		if f.is_mut != cur_mut {
 			if f.is_mut {
 				g.indent--
@@ -4998,6 +5028,8 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 			}
 			cur_mut = f.is_mut
 		}
+		g.emit_comments_before(f.pos.offset)
+		g.source_end = int_max(g.source_end, f.pos.offset)
 		mut suffix_width := 0
 		pads_comment := int(fid) in comment_align
 		if pads_comment {
@@ -5630,14 +5662,28 @@ fn (mut g Gen) emit_attrs(id flat.NodeId) {
 	if source := g.attr_sources[int(id)] {
 		groups := formatter_attribute_groups(source)
 		if groups.len > 0 {
+			parts_by_group := groups.map(formatter_attribute_parts(it))
+			mut schema_names := map[string]bool{}
+			mut has_repeated_schema := false
+			for parts in parts_by_group {
+				for part in parts {
+					name := part.all_before('(').all_before(':').trim_space()
+					if name.len == 0 || name[0] in [`'`, `"`]
+						|| !flat.attribute_schema_name_candidate(name) {
+						continue
+					}
+					short := name.all_after_last('.')
+					has_repeated_schema = has_repeated_schema || schema_names[short]
+					schema_names[short] = true
+				}
+			}
 			mut argument_groups := []string{}
 			mut bare_attrs := []string{}
-			for group in groups {
-				parts := formatter_attribute_parts(group)
+			for parts in parts_by_group {
 				if parts.len == 0 {
 					continue
 				}
-				if parts.all(is_bare_formatter_attribute(it)) {
+				if !has_repeated_schema && parts.all(is_bare_formatter_attribute(it)) {
 					bare_attrs << parts
 				} else {
 					argument_groups << parts.join('; ')

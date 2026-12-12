@@ -1,0 +1,13 @@
+module main
+
+import helper as source
+
+const imported_value = $comptime(source.fold(6))
+const annotated_value = source.annotated(3)
+
+fn main() {
+	assert imported_value == 91
+	assert annotated_value == 14
+	assert $comptime(source.label()) == 'module value'
+	println('meta imports ok')
+}

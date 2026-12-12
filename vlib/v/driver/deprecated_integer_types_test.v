@@ -3,6 +3,22 @@ module main
 import os
 import v.cmdexec
 
+fn deprecated_integer_runtime_flags() []string {
+	mut flags := []string{}
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			flags << ['-gc', 'none']
+		}
+		$if glibc ? {
+			if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+				flags << ['-d', 'glibc']
+			}
+		}
+	}
+	return flags
+}
+
 fn deprecated_integer_backend_args(backend string) []string {
 	if backend != 'fastc' {
 		return ['-b', backend]
@@ -58,32 +74,27 @@ fn main() {
 	assert y.str() == "1"
 }
 ') or { panic(err) }
-	for backend in ['c'] {
-		output := os.join_path(root, backend + '.c')
-		args := [...deprecated_integer_backend_args(backend), '-o', output, root]
-		built := cmdexec.run(@VEXE, args)
-		assert built.exit_code == 0, built.output
-		assert built.output.contains('`isize` is deprecated; use `int` instead'), built.output
-		assert built.output.contains('`usize` is deprecated; use `uint` instead'), built.output
-		assert built.output.contains('main.v:3:'), built.output
-		assert built.output.contains('main.v:4:'), built.output
-		$if macos || linux {
-			program := os.join_path(root, backend)
-			compiled := cmdexec.run(@VEXE, [
-				...deprecated_integer_backend_args(backend),
-				'-o',
-				program,
-				root,
-			])
-			assert compiled.exit_code == 0, compiled.output
-			ran := cmdexec.run(program, [])
-			assert ran.exit_code == 0, ran.output
-		}
-		strict := cmdexec.run(@VEXE, ['-W', ...args])
-		assert strict.exit_code != 0, strict.output
-		assert strict.output.contains('error: `isize` is deprecated; use `int` instead'), strict.output
-		assert strict.output.contains('error: `usize` is deprecated; use `uint` instead'), strict.output
+	output := os.join_path(root, 'out.c')
+	args := ['-b', 'c', '-o', output, root]
+	program := os.join_path(root, 'program')
+	built := $if macos || linux {
+		cmdexec.run(@VEXE, [...deprecated_integer_runtime_flags(), '-b', 'c', '-o', program, root])
+	} $else {
+		cmdexec.run(@VEXE, args)
 	}
+	assert built.exit_code == 0, built.output
+	assert built.output.contains('`isize` is deprecated; use `int` instead'), built.output
+	assert built.output.contains('`usize` is deprecated; use `uint` instead'), built.output
+	assert built.output.contains('main.v:3:'), built.output
+	assert built.output.contains('main.v:4:'), built.output
+	$if macos || linux {
+		ran := cmdexec.run(program, [])
+		assert ran.exit_code == 0, ran.output
+	}
+	strict := cmdexec.run(@VEXE, ['-W', ...args])
+	assert strict.exit_code != 0, strict.output
+	assert strict.output.contains('error: `isize` is deprecated; use `int` instead'), strict.output
+	assert strict.output.contains('error: `usize` is deprecated; use `uint` instead'), strict.output
 }
 
 fn test_fastc_cli_reports_replacement_for_deprecated_integer_types() {
@@ -132,7 +143,7 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-o', program, root])
+	built := cmdexec.run(@VEXE, [...deprecated_integer_runtime_flags(), '-o', program, root])
 	assert built.exit_code == 0, built.output
 	ran := cmdexec.run(program, [])
 	assert ran.exit_code == 0, ran.output
@@ -155,7 +166,8 @@ fn main() {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	built := cmdexec.run(@VEXE, ['-nocache', '-o', program, root])
+	built := cmdexec.run(@VEXE, [...deprecated_integer_runtime_flags(), '-nocache', '-o', program,
+		root])
 	assert built.exit_code == 0, built.output
 	assert !built.output.contains('is deprecated; use'), built.output
 	ran := cmdexec.run(program, [])

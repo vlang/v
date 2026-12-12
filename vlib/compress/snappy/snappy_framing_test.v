@@ -7,25 +7,60 @@ import io
 // Helpers
 // ---------------------------------------------------------------------------
 
+const framing_ramp = framing_byte_ramp(max_chunk_data_size * 3 + 100)
+
+fn framing_byte_ramp(size int) []u8 {
+	mut input := []u8{len: size}
+	block_len := if size < 256 { size } else { 256 }
+	for i in 0 .. block_len {
+		input[i] = u8(i)
+	}
+	// Use the first block as the source for the rest of the ramp.
+	for offset := block_len; offset < size; offset += block_len {
+		copy(mut input[offset..], input[..block_len])
+	}
+	return input
+}
+
 fn stream_round_trip(label string, input []u8) ! {
 	encoded := encode_stream(input)
+	defer {
+		// The round trip owns the encoded buffer even if decoding fails.
+		unsafe { encoded.free() }
+	}
 	decoded := decode_stream(encoded)!
 
 	assert decoded == input, '${label}: stream round-trip mismatch (len=${input.len})'
+	// The decoder returns an owned byte array.
+	unsafe { decoded.free() }
 }
 
-// drain_decoder closes dec and returns all decoded bytes accumulated so far.
-fn drain_decoder(mut dec StreamDecoder) []u8 {
+// drain_decoder closes dec and reads directly into a buffer of the expected length.
+fn drain_decoder(mut dec StreamDecoder, expected_len int) []u8 {
 	dec.close() or { panic(err) }
-	mut collected := []u8{}
-	mut chunk := []u8{len: 4096}
-	for {
+	mut collected := []u8{len: expected_len}
+	mut bytes_read := 0
+	for bytes_read < expected_len {
+		limit := bytes_read + 4096
+		end := if limit < expected_len { limit } else { expected_len }
+		// The decoder writes through this view without resizing the output buffer.
+		mut chunk := unsafe { collected[bytes_read..end] }
 		n := dec.read(mut chunk) or { break }
 		if n == 0 {
 			break
 		}
-		collected << chunk[..n]
+		bytes_read += n
 	}
+	if bytes_read == expected_len {
+		mut probe := []u8{len: 1}
+		extra := dec.read(mut probe) or { 0 }
+		// The helper owns the buffer used for the final read.
+		unsafe { probe.free() }
+		if extra != 0 {
+			panic('decoder produced more bytes than expected')
+		}
+	}
+	collected.trim(bytes_read)
 	return collected
 }
 
@@ -40,11 +75,14 @@ fn test_crc32c_empty() {
 
 fn test_crc32c_known_vector() {
 	// CRC32C("123456789") = 0xE3069283 — standard test vector.
-	assert crc32c('123456789'.bytes()) == u32(0xe3069283)
+	input := '123456789'.bytes()
+	assert crc32c(input) == u32(0xe3069283)
+	// The checksum function borrows the input.
+	unsafe { input.free() }
 }
 
 fn test_mask_unmask_roundtrip() {
-	for v in [u32(0), u32(1), u32(0xdeadbeef), u32(0xffffffff)] {
+	for v in [u32(0), u32(1), u32(0xdeadbeef), u32(0xffffffff)]! {
 		assert unmask_crc(mask_crc(v)) == v, 'mask/unmask failed for 0x${v:08x}'
 	}
 }
@@ -58,16 +96,24 @@ fn test_stream_empty() {
 }
 
 fn test_stream_single_byte() {
-	stream_round_trip('single byte', [u8(0x42)]) or { panic(err) }
+	input := [u8(0x42)]
+	stream_round_trip('single byte', input) or { panic(err) }
+	// The round-trip helper borrows the input.
+	unsafe { input.free() }
 }
 
 fn test_stream_small() {
-	stream_round_trip('hello world', 'Hello, World!'.bytes()) or { panic(err) }
+	input := 'Hello, World!'.bytes()
+	stream_round_trip('hello world', input) or { panic(err) }
+	// The test owns the bytes copied from the string.
+	unsafe { input.free() }
 }
 
 fn test_stream_compressible() {
 	input := []u8{len: 8192, init: u8(index % 7)}
 	stream_round_trip('compressible', input) or { panic(err) }
+	// The round-trip helper borrows the input.
+	unsafe { input.free() }
 }
 
 fn test_stream_incompressible() {
@@ -78,28 +124,35 @@ fn test_stream_incompressible() {
 		input[i] = u8(seed >> 24)
 	}
 	stream_round_trip('incompressible', input) or { panic(err) }
+	// The test owns the pseudo-random input.
+	unsafe { input.free() }
 }
 
 fn test_stream_exactly_one_block() {
 	// Exactly max_chunk_data_size bytes — exercises the boundary condition.
-	input := []u8{len: max_chunk_data_size, init: u8(index & 0xff)}
+	input := framing_ramp[..max_chunk_data_size]
 	stream_round_trip('one-full-block', input) or { panic(err) }
 }
 
 fn test_stream_multi_block() {
 	// Spans multiple 64 KiB blocks.
-	input := []u8{len: max_chunk_data_size * 3 + 100, init: u8(index & 0xff)}
-	stream_round_trip('multi-block', input) or { panic(err) }
+	stream_round_trip('multi-block', framing_ramp) or { panic(err) }
 }
 
 fn test_stream_identifier_present() {
 	// The encoded stream must start with the identifier chunk.
-	encoded := encode_stream('test'.bytes())
+	input := 'test'.bytes()
+	encoded := encode_stream(input)
 	assert encoded.len >= 10, 'stream too short to contain identifier'
 	assert encoded[0] == chunk_type_stream_id, 'first byte must be stream identifier type'
 	// The 6-byte magic must follow the 4-byte header.
 	magic := encoded[4..10]
 	assert magic == stream_identifier_magic, 'stream identifier magic mismatch'
+	// The test owns both buffers. The identifier slice borrows from encoded.
+	unsafe {
+		encoded.free()
+		input.free()
+	}
 }
 
 fn test_stream_crc_mismatch_detected() {
@@ -135,8 +188,9 @@ fn test_stream_unskippable_reserved_chunk() {
 }
 
 fn test_stream_padding_skipped() {
-	// Build a stream manually: identifier + padding + compressed data.
-	mut s := []u8{}
+	input := 'after padding'.bytes()
+	// The padding chunk and the data chunk's header and checksum each take eight bytes.
+	mut s := []u8{cap: stream_header.len + 16 + input.len}
 	// Stream identifier
 	s << chunk_type_stream_id
 	write_u24le(mut s, stream_identifier_magic.len)
@@ -144,14 +198,17 @@ fn test_stream_padding_skipped() {
 	// Padding chunk (type=0xfe, length=4, 4 zero bytes)
 	s << chunk_type_padding
 	write_u24le(mut s, 4)
-	s << [u8(0), 0, 0, 0]
-	// A real data chunk
-	inner := encode_stream('after padding'.bytes())
-	// Skip the inner identifier (first 10 bytes) and append the data chunk.
-	s << inner[10..]
+	write_u32le(mut s, 0)
+	write_data_chunk(mut s, input)
 
 	decoded := decode_stream(s) or { panic(err) }
-	assert decoded == 'after padding'.bytes(), 'padding chunk should be silently skipped'
+	assert decoded == input, 'padding chunk should be silently skipped'
+	// The test owns the input, padded stream, and decoded output.
+	unsafe {
+		decoded.free()
+		s.free()
+		input.free()
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -159,7 +216,7 @@ fn test_stream_padding_skipped() {
 // ---------------------------------------------------------------------------
 
 fn test_incremental_encoder_matches_oneshot() {
-	input := []u8{len: max_chunk_data_size + 500, init: u8(index & 0xff)}
+	input := framing_ramp[..max_chunk_data_size + 500]
 
 	// One-shot
 	oneshot := encode_stream(input)
@@ -176,6 +233,8 @@ fn test_incremental_encoder_matches_oneshot() {
 	incremental := enc.peek()
 
 	assert incremental == oneshot, 'incremental encoder output differs from one-shot'
+	// The test owns the buffer returned by encode_stream.
+	unsafe { oneshot.free() }
 }
 
 fn test_incremental_encoder_decodable() {
@@ -189,37 +248,58 @@ fn test_incremental_encoder_decodable() {
 
 	decoded := decode_stream(stream) or { panic(err) }
 	assert decoded == input, 'incremental encoder produced undecodable stream'
+	// The test owns the original input and decoded output.
+	unsafe {
+		decoded.free()
+		input.free()
+	}
 }
 
 fn test_incremental_encoder_write_after_close_errors() {
 	// write() on a closed encoder must return an error.
+	input := 'hello'.bytes()
+	after_close := 'world'.bytes()
+	defer {
+		// The test owns both input arrays through the rejected write.
+		unsafe {
+			input.free()
+			after_close.free()
+		}
+	}
 	mut enc := StreamEncoder{}
-	enc.write('hello'.bytes()) or { panic(err) }
+	enc.write(input) or { panic(err) }
 	enc.close()
-	enc.write('world'.bytes()) or { return } // expected error
+	enc.write(after_close) or { return } // expected error
 	panic('expected write on closed encoder to fail')
 }
 
 fn test_incremental_encoder_read_drains_output() {
 	// read() should drain bytes from the encoded output incrementally.
-	input := []u8{len: max_chunk_data_size + 100, init: u8(index & 0xff)}
+	input := framing_ramp[..max_chunk_data_size + 100]
 	mut enc := StreamEncoder{}
 	enc.write(input) or { panic(err) }
 	enc.close()
 
-	// Drain via read() in small pieces and reassemble.
-	mut collected := []u8{}
+	expected := encode_stream(input)
 	mut chunk := []u8{len: 256}
+	mut bytes_read := 0
+	mut matches := true
 	for {
 		n := enc.read(mut chunk) or { break }
 		if n == 0 {
 			break
 		}
-		collected << chunk[..n]
+		end := bytes_read + n
+		matches = matches && end <= expected.len && chunk[..n] == expected[bytes_read..end]
+		bytes_read = end
 	}
 
-	expected := encode_stream(input)
-	assert collected == expected, 'read() did not produce the same bytes as encode_stream'
+	assert matches && bytes_read == expected.len, 'read() did not produce the same bytes as encode_stream'
+	// The test owns the read buffer and the one-shot output.
+	unsafe {
+		chunk.free()
+		expected.free()
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -231,10 +311,17 @@ fn test_incremental_decoder_byte_by_byte() {
 	stream := encode_stream(input)
 
 	mut dec := StreamDecoder{}
-	for b in stream {
-		dec.write([b]) or { panic(err) }
+	for offset in 0 .. stream.len {
+		dec.write(stream[offset..offset + 1]) or { panic(err) }
 	}
-	assert drain_decoder(mut dec) == input, 'incremental decoder failed (byte-by-byte)'
+	decoded := drain_decoder(mut dec, input.len)
+	assert decoded == input, 'incremental decoder failed (byte-by-byte)'
+	// The test owns the original input, encoded stream, and collected output.
+	unsafe {
+		decoded.free()
+		stream.free()
+		input.free()
+	}
 }
 
 fn test_incremental_decoder_large_chunks() {
@@ -248,22 +335,38 @@ fn test_incremental_decoder_large_chunks() {
 		dec.write(stream[pos..end]) or { panic(err) }
 		pos = end
 	}
-	assert drain_decoder(mut dec) == input, 'incremental decoder failed (large chunks)'
+	decoded := drain_decoder(mut dec, input.len)
+	assert decoded == input, 'incremental decoder failed (large chunks)'
+	// The test owns the original input, encoded stream, and collected output.
+	unsafe {
+		decoded.free()
+		stream.free()
+		input.free()
+	}
 }
 
 fn test_incremental_decoder_read_drains_output() {
 	// A first read() call should return all decoded bytes; a second call on a
 	// closed decoder with no remaining output should return io.Eof.
-	stream := encode_stream('hello world'.bytes())
+	input := 'hello world'.bytes()
+	stream := encode_stream(input)
 	mut dec := StreamDecoder{}
 	dec.write(stream) or { panic(err) }
 	dec.close() or { panic(err) }
 
-	mut buf := []u8{len: 4096}
+	mut buf := []u8{len: input.len}
+	defer {
+		// The test owns these buffers through the final read.
+		unsafe {
+			buf.free()
+			stream.free()
+			input.free()
+		}
+	}
 
 	// First read — should yield the decoded payload.
 	n := dec.read(mut buf) or { panic(err) }
-	assert buf[..n] == 'hello world'.bytes(), 'first read should return decoded bytes'
+	assert buf[..n] == input, 'first read should return decoded bytes'
 
 	// Second read — decoder is closed and output is empty; expect Eof.
 	dec.read(mut buf) or {
@@ -275,7 +378,15 @@ fn test_incremental_decoder_read_drains_output() {
 
 fn test_incremental_decoder_write_after_close_errors() {
 	// write() on a closed decoder must return an error.
-	stream := encode_stream('hello'.bytes())
+	input := 'hello'.bytes()
+	stream := encode_stream(input)
+	defer {
+		// The test owns the payload and framing bytes through the rejected write.
+		unsafe {
+			input.free()
+			stream.free()
+		}
+	}
 	mut dec := StreamDecoder{}
 	dec.write(stream) or { panic(err) }
 	dec.close() or { panic(err) }

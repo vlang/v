@@ -2244,7 +2244,8 @@ fn test_appkit_macos_cgen_emits_record_and_literal_input_mapping() {
 	v1_exact := v1_typedef_indices.len == 1 && v1_struct_indices.len == 1
 		&& v1_prototype_indices.len == 1 && v1_definition_indices.len == 1
 		&& v1_mapping_line_count == 2
-	v3_exact := v3_typedef_indices.len == 2 && v3_struct_indices.len == 1
+	// The v3 backend emits each forward typedef once (C89 forbids redefining a typedef).
+	v3_exact := v3_typedef_indices.len == 1 && v3_struct_indices.len == 1
 		&& v3_prototype_indices.len == 1 && v3_definition_indices.len == 1
 		&& v3_mapping_line_count == 2
 	assert v1_exact != v3_exact
@@ -2263,10 +2264,9 @@ fn test_appkit_macos_cgen_emits_record_and_literal_input_mapping() {
 		assert v1_prototype_indices.len == 0
 		assert v1_definition_indices.len == 0
 		assert v1_mapping_line_count == 0
-		assert v3_typedef_indices[0] < v3_typedef_indices[1]
 		assert v3_prototype_indices[0] < v3_definition_indices[0]
 		assert v3_typedef_indices[0] < v3_prototype_indices[0]
-		assert v3_typedef_indices[1] < v3_prototype_indices[0]
+		assert v3_typedef_indices[0] < v3_struct_indices[0]
 		assert v3_struct_indices[0] < v3_definition_indices[0]
 	}
 }
