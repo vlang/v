@@ -9535,6 +9535,10 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
+	if lhs_name != rhs_name && tc.ownership_clone_autofree_inner_move(rhs_id, rhs_name) {
+		tc.ownership_mark_owned(lhs_name, tc.ownership_type_for_var(rhs_name, lhs_type), assign_id)
+		return
+	}
 	// A read from retained storage either becomes an independent clone or is rejected.
 	// Never let an uncloneable borrowed read fall through to move bookkeeping.
 	match tc.ownership_borrowed_projection_action(rhs_id, assign_id) {
@@ -10872,6 +10876,10 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 		}
 	}
 	if source_name.len > 0 && source_name in tc.ownership_state().owned_vars {
+		if source_name != target_name && tc.ownership_clone_autofree_inner_move(id, source_name) {
+			tc.ownership_mark_owned(target_name, tc.ownership_type_for_var(source_name, target_type), pos)
+			return true
+		}
 		tc.ownership_reject_global_move(source_name, pos, target_name, false)
 		descendants := tc.ownership_owned_descendant_names(source_name)
 		source_type := tc.ownership_type_for_var(source_name, target_type)
@@ -12747,7 +12755,52 @@ fn (mut tc TypeChecker) ownership_consume_expr(expr_id flat.NodeId, target strin
 		_ := tc.ownership_consume_owned_descendants(name, target, at)
 		return
 	}
+	if target != 'blank identifier' && tc.ownership_clone_autofree_inner_move(expr_id, name) {
+		return
+	}
 	tc.ownership_move_var(name, target, at, false, '', false)
+}
+
+// A local owned outside a branch or loop and moved inside it is moved on only some
+// paths, or more than once. The merged state cannot drop a value that only some
+// paths moved (it stays both owned and moved), and a second iteration would hand
+// out the same storage again. Under -autofree, give the consumer an independent
+// clone instead, so the source keeps its ordinary scope-exit drop on every path.
+fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name string) bool {
+	if !tc.autofree_mode || !tc.valid_node_id(id) {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .ident
+		|| tc.ownership_expr_ident_name(clean_id) != name {
+		return false
+	}
+	st := tc.ownership_state()
+	if name !in st.owned_vars {
+		return false
+	}
+	mut owned_outside := false
+	for group in st.branch_groups {
+		if group.base.cur_fn == st.cur_fn && name in group.base.owned_vars {
+			owned_outside = true
+			break
+		}
+	}
+	if !owned_outside {
+		return false
+	}
+	typ := tc.resolve_type(clean_id)
+	clean := unalias_type(typ)
+	if clean is OptionType || clean is ResultType || !tc.ownership_type_requires_destruction(typ)
+		|| (clean !is String && tc.ownership_drop_target_for_type_name(typ.source_type_id()) != none
+			&& !tc.ownership_custom_drops_have_clone(typ))
+		|| tc.ownership_borrowed_copy_missing_clone(clean_id, typ) != none {
+		return false
+	}
+	mut actions := tc.ownership_state()
+	actions.borrowed_projection_actions[int(id)] = .clone_value
+	actions.borrowed_projection_actions[int(clean_id)] = .clone_value
+	return true
 }
 
 fn (mut tc TypeChecker) ownership_consume_owned_descendants(source_prefix string, target string, at flat.NodeId) bool {

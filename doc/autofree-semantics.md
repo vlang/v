@@ -29,6 +29,9 @@ at the end of the owning value's lexical scope, on every exit path.
   source becomes moved and is no longer destroyed.
 * A field or index projection read from storage that remains live is a borrow,
   not a move. It must not be destroyed.
+* A local that is owned before a branch or loop and consumed inside it would be moved
+  on only some paths, or more than once. Its consumer receives an independent clone
+  instead, and the local is still destroyed at the end of its own scope on every path.
 * Scalars (`Copy` types) are trivially copied and never destroyed.
 
 ## Borrows and last use
