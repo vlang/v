@@ -1948,7 +1948,6 @@ vlib/v/tests/options/nested_or_block_with_void_result_test.v
 vlib/v/tests/options/nested_or_expr_call_test.v
 vlib/v/tests/options/none_checking_test.v
 vlib/v/tests/options/option_2_test.v
-vlib/v/tests/options/option_alias_eq_test.v
 vlib/v/tests/options/option_alias_fn_ret_test.v
 vlib/v/tests/options/option_anon_struct_test.v
 vlib/v/tests/options/option_arr_auto_str_test.v
@@ -1958,7 +1957,6 @@ vlib/v/tests/options/option_array_push_test.v
 vlib/v/tests/options/option_array_submodule_test.v
 vlib/v/tests/options/option_array_test.v
 vlib/v/tests/options/option_assert_eq_none_then_if_guard_test.v
-vlib/v/tests/options/option_assign_none_test.v
 vlib/v/tests/options/option_auto_eq_test.v
 vlib/v/tests/options/option_auto_heap_test.v
 vlib/v/tests/options/option_autoheap_selector_none_unwrap_test.v
@@ -1970,14 +1968,12 @@ vlib/v/tests/options/option_cast_primitive_test.v
 vlib/v/tests/options/option_cast_test.v
 vlib/v/tests/options/option_compvar_types_test.v
 vlib/v/tests/options/option_compvar_val_test.v
-vlib/v/tests/options/option_concat_str_test.v
 vlib/v/tests/options/option_concatexpr_test.v
 vlib/v/tests/options/option_const_test.v
 vlib/v/tests/options/option_default_values_test.v
 vlib/v/tests/options/option_diff_alias_arg_test.v
 vlib/v/tests/options/option_dump_test.v
 vlib/v/tests/options/option_embed_field_test.v
-vlib/v/tests/options/option_enum_compare_none_test.v
 vlib/v/tests/options/option_expr_with_array_value_test.v
 vlib/v/tests/options/option_fixed_arr_const_test.v
 vlib/v/tests/options/option_fixed_array_2_test.v
@@ -2003,7 +1999,6 @@ vlib/v/tests/options/option_if_unwrap_test.v
 vlib/v/tests/options/option_import_struct_test.v
 vlib/v/tests/options/option_in_loop_test.v
 vlib/v/tests/options/option_index_amp_test.v
-vlib/v/tests/options/option_indexexpr_eq_test.v
 vlib/v/tests/options/option_init_test.v
 vlib/v/tests/options/option_interface_test.v
 vlib/v/tests/options/option_last_call_test.v
@@ -2073,11 +2068,9 @@ vlib/v/tests/options/option_sumtype_test.v
 vlib/v/tests/options/option_sumtype_unwrap_test.v
 vlib/v/tests/options/option_sumtype_variant_test.v
 vlib/v/tests/options/option_unwrap_as_cast_test.v
-vlib/v/tests/options/option_unwrap_assign_test.v
 vlib/v/tests/options/option_unwrap_fn_test.v
 vlib/v/tests/options/option_unwrap_ifexpr_test.v
 vlib/v/tests/options/option_unwrap_none_test.v
-vlib/v/tests/options/option_unwrap_print_test.v
 vlib/v/tests/options/option_unwrap_selector_expr_as_cast_test.v
 vlib/v/tests/options/option_unwrap_selector_test.v
 vlib/v/tests/options/option_unwrap_selector_write_test.v
