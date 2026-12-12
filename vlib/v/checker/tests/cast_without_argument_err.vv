@@ -7,6 +7,10 @@ type Shape = Point | int
 
 struct Holder {}
 
+interface Getter[T] {
+	get() T
+}
+
 fn (h Holder) take(p Point) int {
 	return p.x
 }
@@ -26,4 +30,5 @@ fn main() {
 	_ := Holder{}.take(Point())
 	_ := (Point())
 	_ := Unknown()
+	_ := Getter()
 }

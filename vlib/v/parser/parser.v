@@ -1029,6 +1029,21 @@ fn (mut p Parser) cast_value_expr() flat.NodeId {
 	return p.expr(.lowest)
 }
 
+// is_receiver_generic_param reports whether `name` is a generic parameter of the
+// current method's receiver, e.g. `T` in `fn (b Box[T]) zero() T`.
+fn (p &Parser) is_receiver_generic_param(name string) bool {
+	bracket := p.cur_struct.index_u8(`[`)
+	if bracket < 0 {
+		return false
+	}
+	for arg in p.cur_struct[bracket + 1..].trim_right(']').split(',') {
+		if arg.trim_space() == name {
+			return true
+		}
+	}
+	return false
+}
+
 fn (mut p Parser) add_id(kind_id int) flat.NodeId {
 	return p.add_node(flat.Node{
 		kind: flat.node_kind_from_id(kind_id)
@@ -13600,7 +13615,8 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					|| is_builtin_type(name) || p.is_generated_type_name(name)) {
 				local_type_name = p.canonical_integer_type(local_type_name, name_pos, name_end)
 				p.next() // skip (
-				if p.tok == .rpar && local_type_name in p.cur_fn_generic_params {
+				if !p.prefs.is_fmt && p.tok == .rpar && (local_type_name in p.cur_fn_generic_params
+					|| p.is_receiver_generic_param(local_type_name)) {
 					// The checker leaves generic bodies to their instances, which do not
 					// check casts, so `T()` is reported here.
 					p.record_diagnostic_span('type cast `${local_type_name}()` is missing its argument, use e.g. `${local_type_name}(x)`',

@@ -5534,6 +5534,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 			tc.interface_generic_params[qualified] or { []u32{} }
 		}
 		if params.len > 0 {
+			if cast_child.kind == .empty {
+				tc.check_cast_without_argument(id, node, target)
+				return
+			}
 			actual := tc.resolve_type(child_id)
 			actual_name_id := method_type_name(unwrap_pointer(actual))
 			interface_name := if generic_name_id in tc.interface_names {

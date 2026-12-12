@@ -2,10 +2,19 @@ struct Point {
 	x int
 }
 
+struct Box[T] {
+	v T
+}
+
 fn zero[T]() T {
+	return T()
+}
+
+fn (b Box[T]) zero() T {
 	return T()
 }
 
 fn main() {
 	println(zero[Point]())
+	println(Box[Point]{}.zero())
 }
