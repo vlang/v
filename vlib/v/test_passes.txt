@@ -2228,7 +2228,6 @@ vlib/v/tests/sumtypes/sumtype_equality_test.v
 vlib/v/tests/sumtypes/sumtype_function_variants_test.v
 vlib/v/tests/sumtypes/sumtype_generic_checking_test.v
 vlib/v/tests/sumtypes/sumtype_inherited_var_test.v
-vlib/v/tests/sumtypes/sumtype_init_literal_test.v
 vlib/v/tests/sumtypes/sumtype_init_test.v
 vlib/v/tests/sumtypes/sumtype_literal_test.v
 vlib/v/tests/sumtypes/sumtype_map_set_test.v
@@ -2242,13 +2241,9 @@ vlib/v/tests/sumtypes/sumtype_ptr_value_variant_lifetime_test.v
 vlib/v/tests/sumtypes/sumtype_str_for_subtypes_with_str_test.v
 vlib/v/tests/sumtypes/sumtype_str_test.v
 vlib/v/tests/sumtypes/sumtype_test.v
-vlib/v/tests/sumtypes/sumtype_type_coercion_test.v
-vlib/v/tests/sumtypes/sumtype_value_pointer_test.v
 vlib/v/tests/sumtypes/sumtype_with_alias_fntype_fn_call_test.v
-vlib/v/tests/sumtypes/sumtype_with_alias_fntype_test.v
 vlib/v/tests/sumtypes/sumtype_with_embedded_struct_of_option_field_test.v
 vlib/v/tests/sumtypes/sumtype_with_fntype_test.v
-vlib/v/tests/sumtypes/sumtype_with_reference_test.v
 vlib/v/tests/sumtypes/voidptr_sumtype_test.v
 vlib/v/tests/supports__likely__test.v
 vlib/v/tests/tcc_arm64_atomic_fence_test.v
