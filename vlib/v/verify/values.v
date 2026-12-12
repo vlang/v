@@ -92,13 +92,19 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 fn (mut g Generator) value_branch(id flat.NodeId, mut state State) !Value {
 	node := g.a.node(id)
 	if node.kind == .if_expr { return g.if_value(node, mut state) }
+	if node.kind == .match_stmt { return g.scalar_match(node, true, mut state) }
 	if node.kind != .block || node.value != '' || node.children_count == 0 {
 		return g.failure(node, 'unsupported value branch')
 	}
-	children := g.a.children_of(node)
+	return g.value_statements(node, g.a.children_of(node), mut state)
+}
+
+fn (mut g Generator) value_statements(node &flat.Node, children []flat.NodeId, mut state State) !Value {
+	if children.len == 0 { return g.failure(node, 'empty value branch') }
 	g.statements(children[..children.len - 1], mut state)!
 	last := g.a.node(children.last())
 	if last.kind == .if_expr { return g.if_value(last, mut state) }
+	if last.kind == .match_stmt { return g.scalar_match(last, true, mut state) }
 	if last.kind != .expr_stmt || last.children_count != 1 {
 		return g.failure(last, 'value branch must end in a scalar expression')
 	}
