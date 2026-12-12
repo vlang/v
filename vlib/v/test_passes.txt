@@ -1295,7 +1295,6 @@ vlib/v/tests/fixed_array_update_embed_expr_test.v
 vlib/v/tests/fixed_array_update_expr_test.v
 vlib/v/tests/fn_field_ref_param_struct_init_test.v
 vlib/v/tests/fns/aliased_interface_methods_test.v
-vlib/v/tests/fns/aliased_static_method_test.v
 vlib/v/tests/fns/anon_c_keywords_closure_test.v
 vlib/v/tests/fns/anon_fn_call_test.v
 vlib/v/tests/fns/anon_fn_calls_test.v
@@ -1311,7 +1310,6 @@ vlib/v/tests/fns/anon_fn_returning_question_test.v
 vlib/v/tests/fns/anon_fn_test.v
 vlib/v/tests/fns/anon_fn_with_alias_args_test.v
 vlib/v/tests/fns/anon_fn_with_array_arguments_test.v
-vlib/v/tests/fns/anon_fn_with_nested_anon_fn_args_test.v
 vlib/v/tests/fns/anon_fn_with_option_test.v
 vlib/v/tests/fns/array_fixed_unresolved_ret_test.v
 vlib/v/tests/fns/builtin_fn_var_test.v
@@ -1397,7 +1395,6 @@ vlib/v/tests/fns/fn_with_opt_or_res_of_multi_return_test.v
 vlib/v/tests/fns/generic_closure_assignment_test.v
 vlib/v/tests/fns/generic_fn_order_issue_25889_test.v
 vlib/v/tests/fns/generic_fn_return_later_declared_generic_struct_test.v
-vlib/v/tests/fns/generic_static_method_call_test.v
 vlib/v/tests/fns/go_anon_fn_call_with_ref_arg_test.v
 vlib/v/tests/fns/go_anon_fn_variable_call_test.v
 vlib/v/tests/fns/go_array_wait_test.v
@@ -1422,7 +1419,6 @@ vlib/v/tests/fns/lambda_expr_with_mut_param_test.v
 vlib/v/tests/fns/lambda_expr_with_result_test.v
 vlib/v/tests/fns/lambda_generic_test.v
 vlib/v/tests/fns/map_index_call_test.v
-vlib/v/tests/fns/method_call_chained_multiline_test.v
 vlib/v/tests/fns/method_call_chained_test.v
 vlib/v/tests/fns/method_call_none_check_test.v
 vlib/v/tests/fns/method_call_on_aggregate_test.v
@@ -1435,7 +1431,6 @@ vlib/v/tests/fns/methods_on_interfaces_test.v
 vlib/v/tests/fns/multiline_fn_signature_omitted_comma_test.v
 vlib/v/tests/fns/mut_closure_fixed_array_thread_test.v
 vlib/v/tests/fns/optional_fn_selector_call_test.v
-vlib/v/tests/fns/param_fixed_array_const_test.v
 vlib/v/tests/fns/recursive_closure_assignment_test.v
 vlib/v/tests/fns/return_multi_aliased_fixed_array_test.v
 vlib/v/tests/fns/return_multi_fixed_arr_test.v
@@ -1443,8 +1438,8 @@ vlib/v/tests/fns/same_function_signature_nested_fn_test.v
 vlib/v/tests/fns/sort_fn_def_test.v
 vlib/v/tests/fns/static_call_on_match_test.v
 vlib/v/tests/fns/static_method_as_map_arg_test.v
+vlib/v/tests/fns/static_method_calls_test.v
 vlib/v/tests/fns/translated_variadic_test.v
-vlib/v/tests/fns/unused_fn_aliased_fixed_array_ret_test.v
 vlib/v/tests/fns/unused_fn_fixed_array_ret_test.v
 vlib/v/tests/fns/variadic_fn_chain_test.v
 vlib/v/tests/fns/variadic_interface_array_arg_test.v
