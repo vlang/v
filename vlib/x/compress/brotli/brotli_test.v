@@ -1,6 +1,6 @@
 module brotli
 
-import hash.huffman
+import compress.huffman
 import strings
 
 const abcd_fixture = 'ABCD'.repeat(4096).bytes()
