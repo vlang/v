@@ -319,7 +319,6 @@ fn indirect_high_pc_info(resolved u8, payload []u8) []u8 {
 	info << [u8(0), 0, 0, 0]
 	info << u8(8)
 	info << u8(1)
-	info << u8(form_indirect)
 	info << resolved
 	info << payload
 	info << u8(0)
