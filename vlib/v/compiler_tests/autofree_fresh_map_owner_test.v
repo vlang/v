@@ -90,6 +90,62 @@ fn main() {
 }
 "
 
+// The returned local can hold the caller's storage on some path, so it is not a new map.
+const autofree_reassigned_map_source = r"fn use_reassigned(mut src map[string]string) int {
+	a := if_reassigned(true, &src)
+	b := loop_reassigned(true, &src)
+	c := match_reassigned(1, &src)
+	d := param_reassigned(true, src)
+	return a.len + b.len + c.len + d.len
+}
+
+fn if_reassigned(b bool, p &map[string]string) map[string]string {
+	mut m := map[string]string{}
+	if b {
+		m = unsafe { *p }
+	}
+	return m
+}
+
+fn loop_reassigned(b bool, p &map[string]string) map[string]string {
+	mut m := map[string]string{}
+	for _ in 0 .. 1 {
+		if b {
+			m = unsafe { *p }
+			break
+		}
+	}
+	return m
+}
+
+fn match_reassigned(n int, p &map[string]string) map[string]string {
+	mut m := map[string]string{}
+	match n {
+		1 { m = unsafe { *p } }
+		else {}
+	}
+	return m
+}
+
+fn param_reassigned(b bool, p map[string]string) map[string]string {
+	mut m := map[string]string{}
+	if b {
+		m = unsafe { p }
+	}
+	return m
+}
+
+fn main() {
+	mut src := map[string]string{}
+	src['a'.repeat(2)] = 'b'.repeat(3)
+	assert use_reassigned(mut src) == 4
+	assert src['aa'] == 'bbb'
+	src['c'.repeat(2)] = 'd'.repeat(2)
+	assert src.len == 2
+	println('ok')
+}
+"
+
 fn trace_region(output string, region string) string {
 	return output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
 }
@@ -123,6 +179,31 @@ fn test_autofree_drops_fresh_map_owners() {
 	}
 }
 
+// A map local that some path sets from other storage is not a fresh return: the caller must
+// not drop it, and the source map stays usable afterwards.
+fn test_autofree_keeps_reassigned_map_returns_borrowed() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_reassigned_map_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_reassigned_map_source)!
+	for mode in [['-no-parallel'], []string{}] {
+		c_file := os.join_path(root, 'main.c')
+		gen := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', ...mode, '-o', c_file, source])
+		assert gen.exit_code == 0, '${mode}: ${gen.output}'
+		c_code := os.read_file(c_file)!
+		caller := c_code.all_after('main__use_reassigned(map* src) {').all_before('\n}\n')
+		for name in ['a', 'b', 'c', 'd'] {
+			assert !caller.contains('map__free(&(${name}))'), '${mode}: ${caller}'
+		}
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', ...mode, 'run', source])
+		assert out.exit_code == 0, '${mode}: ${out.output}'
+		assert out.output.contains('ok'), '${mode}: ${out.output}'
+	}
+}
+
 fn clone_through_pointer(src &map[string]int) map[string]int {
 	c := src.clone()
 	return c
@@ -138,5 +219,21 @@ fn test_map_clone_through_pointer_is_a_map() {
 	mut c := clone_through_pointer(p)
 	c['b'] = 2
 	assert c.len == 2
+	mut d := p.clone()
+	d['c'] = 3
+	assert d.len == 2
 	assert m.len == 1
+}
+
+// Only one reference level is dereferenced for the receiver, so `&&map` is rejected
+// instead of passing a `map**` to the clone.
+fn test_map_clone_through_double_pointer_is_rejected() {
+	root := os.join_path(os.vtmp_dir(), 'map_clone_double_pointer_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, "fn count(pp &&map[string]int) int {\n\tc := pp.clone()\n\treturn c.len\n}\n\nfn main() {\n\tm := {\n\t\t'a': 1\n\t}\n\tp := &m\n\tprintln(count(&p))\n}\n")!
+	out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-check', source])
+	assert out.exit_code != 0, out.output
+	assert out.output.contains('cannot clone a map through `&&map[string]int`: dereference it first'), out.output
 }

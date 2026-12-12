@@ -314,6 +314,7 @@ mut:
 	library_file_ids      map[int]bool // source file ids of checked value-semantics bodies
 	// prescan_map_returns tracks the returns of the -autofree map function being prescanned.
 	prescan_map_returns OwnershipPrescanMapReturns
+	prescan_map_locals  []string // map locals returned by the function being prescanned
 }
 
 fn ownership_clone_name_snapshots(names map[string]OwnershipNameSnapshot) map[string]OwnershipNameSnapshot {
@@ -3531,6 +3532,8 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 		}
 	}
 	saved_map_returns := st.prescan_map_returns
+	saved_map_locals := st.prescan_map_locals
+	st.prescan_map_locals = []string{}
 	st.prescan_map_returns = if tc.autofree_mode && unalias_type(tc.parse_type(fn_node.typ)) is Map {
 		.no_return
 	} else {
@@ -3548,6 +3551,25 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 		}
 	}
 	if st.prescan_map_returns == .all_fresh {
+		// A returned local is fresh only when the whole function keeps it the owner of a
+		// map literal (see ownership_prescan_map_local_stays_fresh).
+		check_locals: for name in st.prescan_map_locals {
+			mut declared := false
+			for i in 0 .. fn_node.children_count {
+				if !tc.ownership_prescan_map_local_stays_fresh(tc.a.child(&fn_node, i),
+					name, local_types, mut declared)
+				{
+					st.prescan_map_returns = .not_fresh
+					break check_locals
+				}
+			}
+			if !declared {
+				st.prescan_map_returns = .not_fresh
+				break
+			}
+		}
+	}
+	if st.prescan_map_returns == .all_fresh {
 		// Like a fresh array, a fresh map root owns its entries. Callers drop the whole map.
 		st.own_summaries()
 		st.fresh_array_returns['${fn_name}\x01${tc.ownership_fn_decl_file(fn_node)}'] = true
@@ -3555,6 +3577,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 		tc.ownership_add_fn_return_slot(fn_name, 0)
 	}
 	st.prescan_map_returns = saved_map_returns
+	st.prescan_map_locals = saved_map_locals
 	if return_params := st.ownership_fn_returns_param[fn_name] {
 		mut array_headers_only := true
 		for i in 0 .. fn_node.children_count {
@@ -3950,7 +3973,7 @@ fn (mut tc TypeChecker) ownership_prescan_returns_in(fn_name string, id flat.Nod
 		return
 	}
 	if node.kind == .return_stmt {
-		tc.ownership_prescan_note_map_return(node, param_names, owned_locals, local_types)
+		tc.ownership_prescan_note_map_return(node, param_names, local_types)
 		// An owned local moves into the first slot that returns it, as in body checking.
 		// Later slots of `return name, name` share that storage instead of owning it too.
 		mut returned_locals := map[string]bool{}
@@ -4066,9 +4089,9 @@ fn (mut tc TypeChecker) ownership_prescan_returns_in(fn_name string, id flat.Nod
 }
 
 // ownership_prescan_note_map_return records whether a return of the prescanned -autofree map
-// function gives the caller a new map: a map literal of fresh entries, or a local that still
-// owns its map (such as one set from a map literal), which autofree would otherwise drop.
-fn (mut tc TypeChecker) ownership_prescan_note_map_return(node flat.Node, param_names []string, owned_locals map[string]bool, local_types map[string]Type) {
+// function gives the caller a new map: a map literal of fresh entries, or a local that only
+// ever holds such literals, which autofree would otherwise drop at its scope exit.
+fn (mut tc TypeChecker) ownership_prescan_note_map_return(node flat.Node, param_names []string, local_types map[string]Type) {
 	mut st := tc.ownership_state()
 	if st.prescan_map_returns in [.not_tracked, .not_fresh] {
 		return
@@ -4078,18 +4101,91 @@ fn (mut tc TypeChecker) ownership_prescan_note_map_return(node flat.Node, param_
 		id := tc.ownership_unwrap_expr(tc.a.child(&node, 0))
 		expr := tc.a.node(id)
 		if expr.kind == .map_init {
-			fresh = true
-			for i in 0 .. expr.children_count {
-				if !tc.ownership_prescan_fresh_array_element(tc.a.child(expr, i), local_types) {
-					fresh = false
-					break
-				}
-			}
+			fresh = tc.ownership_prescan_fresh_map_literal(id, local_types)
 		} else if expr.kind == .ident {
-			fresh = expr.value in owned_locals && expr.value !in param_names
+			// Checked against the whole function once it is prescanned.
+			fresh = expr.value !in param_names
+			if fresh && expr.value !in st.prescan_map_locals {
+				st.prescan_map_locals << expr.value
+			}
 		}
 	}
 	st.prescan_map_returns = if fresh { .all_fresh } else { .not_fresh }
+}
+
+// ownership_prescan_fresh_map_literal reports whether `id` is a map literal whose keys and
+// values are all fresh, so the map it builds owns everything in it.
+fn (mut tc TypeChecker) ownership_prescan_fresh_map_literal(id flat.NodeId, local_types map[string]Type) bool {
+	expr := tc.a.node(tc.ownership_unwrap_expr(id))
+	if expr.kind != .map_init {
+		return false
+	}
+	for i in 0 .. expr.children_count {
+		if !tc.ownership_prescan_fresh_array_element(tc.a.child(expr, i), local_types) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_prescan_map_local_stays_fresh reports whether every use of the local `name` in
+// `id` keeps it the only owner of a map literal: each declaration or assignment gives it a
+// fresh map literal, and otherwise it is only returned alone, indexed, used as a receiver,
+// passed as a (borrowed) call argument, iterated or compared. Any other use, such as an
+// assignment from other storage on some path or a move into an aggregate, can leave the
+// returned map without its own storage, so the caller must not drop it. `declared` is set
+// once a declaration of `name` is seen.
+fn (mut tc TypeChecker) ownership_prescan_map_local_stays_fresh(id flat.NodeId, name string, local_types map[string]Type, mut declared bool) bool {
+	if !tc.valid_node_id(id) {
+		return true
+	}
+	node := tc.a.node(id)
+	for i in 0 .. node.children_count {
+		child_id := tc.a.child(node, i)
+		if !tc.valid_node_id(child_id) {
+			continue
+		}
+		child := tc.a.node(child_id)
+		if child.kind == .ident && child.value == name {
+			allowed := match node.kind {
+				.decl_assign, .assign {
+					i == 0 && node.children_count == 2
+						&& tc.ownership_prescan_fresh_map_literal(tc.a.child(node, 1), local_types)
+				}
+				.return_stmt {
+					node.children_count == 1
+				}
+				.index, .selector {
+					i == 0
+				}
+				.call, .for_in_stmt {
+					i > 0
+				}
+				.in_expr {
+					true
+				}
+				.infix {
+					node.op in [.eq, .ne]
+				}
+				else {
+					false
+				}
+			}
+			if !allowed {
+				return false
+			}
+			if node.kind == .decl_assign {
+				declared = true
+			}
+			continue
+		}
+		if !tc.ownership_prescan_map_local_stays_fresh(child_id, name, local_types, mut
+			declared)
+		{
+			return false
+		}
+	}
+	return true
 }
 
 fn (mut tc TypeChecker) ownership_prescan_returns_in_sequence(fn_name string, node flat.Node, body_start int, param_names []string, mut owned_locals map[string]bool, mut local_types map[string]Type) {
@@ -5740,13 +5836,7 @@ fn (mut tc TypeChecker) ownership_prescan_assign_literal_to_name(lhs_name string
 			tc.ownership_prescan_mark_storage_from_expr(target_name, value_id, mut owned_locals, mut local_types)
 		}
 		local_types[lhs_name] = tc.resolve_type(id)
-		// Autofree drops a map literal local at scope exit, so the local owns its storage.
-		// Returning it then transfers that storage to the caller.
-		if tc.autofree_mode {
-			owned_locals[lhs_name] = true
-		} else {
-			owned_locals.delete(lhs_name)
-		}
+		owned_locals.delete(lhs_name)
 		return true
 	}
 	if node.kind == .assoc {
