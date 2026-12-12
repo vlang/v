@@ -32,6 +32,7 @@ pub mut:
 	has_stdin_path   bool     // true after set_stdin_path is called
 	use_pgroup       bool     // when true, the process will create a new process group, enabling .signal_pgkill()
 	pgroup_fallback  bool     // Windows: use_pgroup was set but the child could not be put in a job object; .signal_pgkill() then reaches only the child itself and what shares its console group
+	use_setsid       bool     // Unix: when true, the child calls setsid() before exec: it leads a new session and a new process group (so .signal_pgkill() works, as with use_pgroup), without a controlling terminal. Ignored on Windows.
 	stdio_fd         [3]int   // the stdio file descriptors for the child process, used only by the nix implementation
 	wdata            voidptr  // the WProcess; used only by the windows implementation
 	create_no_window bool     // sets a value indicating whether to start the process in a new window, The default is false; used only by the windows implementation
