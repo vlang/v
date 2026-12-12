@@ -183,12 +183,31 @@ fn test_parallel_parse_keeps_each_text_under_the_id_of_its_file() {
 	}
 	kept.sort()
 	assert kept == files
+	// Keep the C allocation identities before release_source_storage transfers
+	// their ownership to the kept-text table and clears batch_source_buffers.
+	mut owned_sources := &BatchSources{
+		sources:  p.batch_source_buffers.clone()
+		borrowed: []bool{len: p.batch_source_buffers.len}
+	}
 	p.release_source_storage()
 	assert p.batch_source_buffers.len == 0
 	for file_id, text in p.a.source_texts {
 		file := p.a.source_files[file_id] or { panic('missing retained source ${file_id}') }
 		assert text == texts[file.name], file.name
 	}
+	// Release only known C buffers still owned by the table, after the final
+	// assertions. Borrowed/preloaded texts and V-allocated copies are not ours.
+	for i, source in owned_sources.sources {
+		owned_sources.borrowed[i] = true
+		for _, text in p.a.source_texts {
+			if text.str == source.str {
+				owned_sources.borrowed[i] = false
+				break
+			}
+		}
+	}
+	p.a.source_texts.clear()
+	owned_sources.release(0, owned_sources.sources.len)
 }
 
 // The parallel const prepasses scan the sources before the workers parse them.
