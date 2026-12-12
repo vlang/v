@@ -103,3 +103,10 @@ vlib/v/checker/tests/pointer_number_pointee_mismatch_err.vv:73:11: error: cannot
       |              ~~~~~~
    74 |     println(*as_u64(&small))
    75 |     if p := as_optional_u64(&small) {
+vlib/v/checker/tests/pointer_number_pointee_mismatch_err.vv:81:31: error: cannot use `&u8` as `&u64` in argument 1 to `C.v_fixture_read_u64`
+   79 |     // C calls also reject incompatible explicitly sized numeric pointees. Unsafe
+   80 |     // blocks, explicit casts, `voidptr` and numbers of the same size stay accepted.
+   81 |     println(C.v_fixture_read_u64(&small))
+      |                                  ~~~~~~
+   82 |     unsafe {
+   83 |         println(take_u64(&small))
