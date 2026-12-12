@@ -15288,6 +15288,15 @@ fn (mut p Parser) string_literal() flat.NodeId {
 	}
 	p.next()
 	if p.tok != .str_dollar {
+		if p.tok == .string && !p.is_translated && !p.prefs.is_fmt {
+			first_adjacent_pos := p.tok_pos
+			mut last_adjacent_end := p.tok_end
+			for p.tok == .string {
+				last_adjacent_end = p.tok_end
+				p.next()
+			}
+			p.record_diagnostic_span("adjacent string literals are not concatenated, use `+` to join strings, e.g. 'a' + 'b'", first_adjacent_pos, last_adjacent_end)
+		}
 		val := strip_quotes(lit)
 		return p.add_node(flat.Node{
 			kind:  .string_literal
@@ -15325,6 +15334,7 @@ fn (mut p Parser) string_interp(first_part string, quote u8, start_pos token.Pos
 			flags: first_part_flags
 		})
 	}
+	mut recovered_missing_rcbr := false
 	for p.tok == .str_dollar {
 		p.next() // skip $
 		p.check(.lcbr) // skip {
@@ -15347,6 +15357,7 @@ fn (mut p Parser) string_interp(first_part string, quote u8, start_pos token.Pos
 			p.s.str_parent_depths.clear()
 			p.has_peek = false
 			p.next()
+			recovered_missing_rcbr = true
 			break
 		}
 		mut part_id := expr_id
@@ -15389,6 +15400,16 @@ fn (mut p Parser) string_interp(first_part string, quote u8, start_pos token.Pos
 			}
 			// check for more interpolation after this string part
 		}
+	}
+
+	if !recovered_missing_rcbr && p.tok == .string && !p.is_translated && !p.prefs.is_fmt {
+		first_adjacent_pos := p.tok_pos
+		mut last_adjacent_end := p.tok_end
+		for p.tok == .string {
+			last_adjacent_end = p.tok_end
+			p.next()
+		}
+		p.record_diagnostic_span("adjacent string literals are not concatenated, use `+` to join strings, e.g. 'a' + 'b'", first_adjacent_pos, last_adjacent_end)
 	}
 
 	start := p.copy_pending_children(mark)
