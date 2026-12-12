@@ -21814,6 +21814,21 @@ fn (mut t Transformer) try_expand_multi_return_assign(node flat.Node) ?[]flat.No
 			field_name := 'arg${j}'
 			field_type_id := field_type.source_type_id()
 			field := t.make_selector(t.make_ident(tmp_name), field_name, field_type_id)
+			target_type := t.multi_assign_slot_target_type(lhs_id, lhs, field_type_id)
+			if t.assignment_sum_target(target_type) != 0 {
+				// Replace the declared sum storage just as a single assignment does,
+				// including variant wrapping, ownership and narrowing invalidation.
+				assignment := if node.skip_ownership_drops()
+					|| t.tc.ownership_expr_moves_storage(rhs_id, lhs_id) {
+					t.make_assign_without_ownership_drop(lhs_id, field)
+				} else {
+					t.make_assign(lhs_id, field)
+				}
+				statements := t.transform_assign_stmt(assignment, t.a.nodes[int(assignment)])
+				t.drain_pending(mut result)
+				result << statements
+				continue
+			}
 			mut lvalue := t.transform_lvalue(lhs_id)
 			t.drain_pending(mut result)
 			if (!t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
@@ -21824,7 +21839,6 @@ fn (mut t Transformer) try_expand_multi_return_assign(node flat.Node) ?[]flat.No
 				t.append_owned_lvalue_drop_before_assign(lvalue, field_type_id, mut result)
 			}
 			mut value := field
-			target_type := t.multi_assign_slot_target_type(lhs_id, lhs, field_type_id)
 			// A `[]Item` slot assigned to a `[]Named` (or `[]Shape`) target is converted
 			// element by element, as a single assignment or a forwarded return does.
 			if converted := t.transform_array_value_for_dynamic_target(field, target_type) {
@@ -21856,7 +21870,14 @@ fn (mut t Transformer) try_expand_multi_return_assign(node flat.Node) ?[]flat.No
 // multi-return assignment stores: a `mut` parameter or a local moved to the heap is
 // assigned through its pointer.
 fn (t &Transformer) multi_assign_slot_target_type(lhs_id flat.NodeId, lhs flat.Node, field_type_id u32) u32 {
-	target := t.lvalue_type(lhs_id)
+	mut target := if lhs.kind in [.ident, .selector] {
+		t.raw_expr_type_without_smartcast(lhs_id)
+	} else {
+		t.lvalue_type(lhs_id)
+	}
+	if target == 0 {
+		target = t.lvalue_type(lhs_id)
+	}
 	target_shape := flat.source_type_shape(target)
 	if lhs.kind == .ident && target_shape.has(.pointer) && !target_shape.has(.pointer_chain)
 		&& !flat.source_type_shape(field_type_id).has(.pointer)
