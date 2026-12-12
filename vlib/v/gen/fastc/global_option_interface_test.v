@@ -72,7 +72,7 @@ fn test_fastc_global_option_interface_assignment_runs() {
 	}
 	program := os.join_path(root, 'program')
 	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-enable-globals', '-gc', 'none',
-		'-nocache', '-cc', 'clang', '-o', program, root], '', {
+		'-nocache', '-o', program, root], '', {
 		'VFLAGS':  ''
 		'VOSARGS': ''
 	})
