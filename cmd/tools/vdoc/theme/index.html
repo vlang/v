@@ -5,16 +5,7 @@
 		<meta http-equiv="x-ua-compatible" content="IE=edge" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 		<title>{{ title }} | vdoc</title>
-		<link rel="preconnect" href="https://fonts.googleapis.com" />
-		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-		<link
-			href="https://fonts.googleapis.com/css2?family=Jost:wght@300;400;500;600;700&display=swap"
-			rel="stylesheet"
-		/>
-		<link
-			href="https://fonts.googleapis.com/css2?family=JetBrains+Mono&display=swap"
-			rel="stylesheet"
-		/>
+		<meta name="description" content="{{ description }}" />
 		<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
 		<link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png" />
 		<link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png" />
@@ -46,12 +37,33 @@
 							</div>
 							{{ menu_icon }}
 						</div>
-						<div id="search">
-							<input type="text" placeholder="Search... (beta)" autocomplete="off" />
-						</div>
+						<button
+							id="search-button"
+							class="search-button"
+							type="button"
+							aria-label="Search documentation"
+							aria-haspopup="dialog"
+							aria-expanded="false"
+						>
+							<svg
+								class="search-icon"
+								aria-hidden="true"
+								viewBox="0 0 24 24"
+								width="20"
+								height="20"
+								fill="none"
+								stroke="currentColor"
+								stroke-width="2"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+							>
+								<circle cx="11" cy="11" r="7"></circle>
+								<path d="m20 20-3.5-3.5"></path>
+							</svg>
+							<span>Search documentation</span>
+						</button>
 					</div>
 				</div>
-				<nav class="search hidden"></nav>
 				<nav class="content hidden">
 					<ul>
 						{{ toc_links }}
@@ -60,14 +72,42 @@
 			</header>
 			<div class="doc-scrollview" tabindex="-1" id="main-content">
 				<div class="doc-container">
+					{{ sidebar }}
 					<div class="doc-content">
 						{{ contents }}
+						<nav class="doc-pager" aria-label="Previous and next modules">{{ pager_links }}</nav>
 						<div class="footer">{{ footer_content }}</div>
 					</div>
 					{{ right_content }}
 				</div>
 			</div>
 		</div>
+		<div
+			id="search-dialog"
+			class="search-dialog"
+			role="dialog"
+			aria-modal="true"
+			aria-label="Search documentation"
+			hidden
+		>
+			<div class="search-panel">
+				<label class="sr-only" for="search-input">Search documentation</label>
+				<div class="search-input-row">
+					<input
+						id="search-input"
+						class="search-input"
+						type="text"
+						placeholder="Search documentation..."
+						autocomplete="off"
+					/>
+					<button class="search-close" type="button" aria-label="Close search">×</button>
+				</div>
+				<nav class="search" aria-live="polite"></nav>
+			</div>
+		</div>
+		<button id="back-to-top" class="back-to-top" type="button" aria-label="Back to top">
+			<span aria-hidden="true">↑</span>
+		</button>
 		{{ footer_assets }}
 		<script async src="search_index.js"></script>
 	</body>

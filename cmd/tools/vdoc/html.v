@@ -312,6 +312,14 @@ fn (vd &VDoc) gen_html(d doc.Doc) string {
 	}
 	result = result.replace('{{ title }}', d.head.name)
 	result = result.replace('{{ head_name }}', header_name)
+	mut description := d.head.merge_comments_without_examples().replace('\r\n', '\n')
+		.all_before('\n').trim_space()
+	if description.len > 160 {
+		description = description[..160]
+	}
+	result = result.replace('{{ description }}', html.escape(description))
+	result = result.replace('{{ sidebar }}', vd.gen_sidebar_html(d.head.name))
+	result = result.replace('{{ pager_links }}', vd.gen_pager_html(d.head.name))
 	result = result.replace('{{ light_icon }}', vd.assets['light_icon'])
 	result = result.replace('{{ dark_icon }}', vd.assets['dark_icon'])
 	result = result.replace('{{ menu_icon }}', vd.assets['menu_icon'])
@@ -412,6 +420,65 @@ fn (vd &VDoc) gen_modules_toc(active_doc string) string {
 		modules_toc.write_string('</li>\n')
 	}
 	return modules_toc.str()
+}
+
+// html_file_name returns the name of the HTML page of a module.
+fn (vd &VDoc) html_file_name(mod string) string {
+	return vd.get_file_name(mod, Output{ path: vd.cfg.output_path, typ: .html })
+}
+
+// sorted_doc_names returns the documented module names in a stable order.
+fn (vd &VDoc) sorted_doc_names() []string {
+	mut names := vd.docs.map(it.head.name)
+	if doc.should_sort {
+		names.sort()
+	}
+	return names
+}
+
+// gen_sidebar_html builds the module navigation, or nothing when there is only one module.
+fn (vd &VDoc) gen_sidebar_html(active_doc string) string {
+	names := vd.sorted_doc_names()
+	if names.len <= 1 {
+		return ''
+	}
+	mut sb := strings.new_builder(200)
+	sb.writeln('<aside class="doc-sidebar" aria-label="Documentation modules">')
+	for name in names {
+		active_attr := if name == active_doc {
+			' class="active" aria-current="page"'
+		} else {
+			''
+		}
+		sb.writeln('<a${active_attr} href="./${vd.html_file_name(name)}">${html.escape(name)}</a>')
+	}
+	sb.writeln('</aside>')
+	return sb.str()
+}
+
+// gen_pager_html builds the previous/next links between documented modules.
+fn (vd &VDoc) gen_pager_html(active_doc string) string {
+	names := vd.sorted_doc_names()
+	mut idx := -1
+	for i, name in names {
+		if name == active_doc {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return ''
+	}
+	mut sb := strings.new_builder(120)
+	if idx > 0 {
+		prev := names[idx - 1]
+		sb.writeln('<a class="prev" href="./${vd.html_file_name(prev)}">&larr; ${html.escape(prev)}</a>')
+	}
+	if idx < names.len - 1 {
+		next := names[idx + 1]
+		sb.writeln('<a class="next" href="./${vd.html_file_name(next)}">${html.escape(next)} &rarr;</a>')
+	}
+	return sb.str().trim_space()
 }
 
 fn get_repo_file_link(repo_url string, repo_branch string, file_name string) string {
@@ -795,6 +862,7 @@ fn prepare_markdown_for_html(text string) string {
 	lines := text.split_into_lines()
 	mut prepared := []string{cap: lines.len}
 	mut is_codeblock := false
+	mut admonition := ''
 	mut prev_line := ''
 	for i, line in lines {
 		trimmed := line.trim_space()
@@ -805,6 +873,31 @@ fn prepare_markdown_for_html(text string) string {
 			continue
 		}
 		if is_codeblock {
+			prepared << line
+			prev_line = line
+			continue
+		}
+		if trimmed.starts_with(':::') {
+			if admonition == '' {
+				spec := trimmed[3..].trim_space()
+				kind := admonition_kind(spec)
+				if kind != '' {
+					admonition = kind
+					prepared << '<div class="admonition ${kind}">'
+					prepared << '<p class="admonition-title">${admonition_title(kind, spec)}</p>'
+					prepared << ''
+					prev_line = ''
+					continue
+				}
+			} else if trimmed == ':::' {
+				prepared << ''
+				prepared << '</div>'
+				admonition = ''
+				prev_line = ''
+				continue
+			}
+		}
+		if admonition != '' {
 			prepared << line
 			prev_line = line
 			continue
@@ -823,6 +916,28 @@ fn prepare_markdown_for_html(text string) string {
 		prev_line = line
 	}
 	return prepared.join('\n')
+}
+
+// admonition_kind returns the supported admonition name in a `::: kind` marker.
+fn admonition_kind(spec string) string {
+	mut kind := spec
+	if idx := spec.index(' ') {
+		kind = spec[..idx]
+	}
+	kind = kind.to_lower()
+	return if kind in ['note', 'tip', 'info', 'warning', 'danger'] { kind } else { '' }
+}
+
+// admonition_title returns the escaped title of an admonition, using its kind by default.
+fn admonition_title(kind string, spec string) string {
+	mut title := ''
+	if idx := spec.index(' ') {
+		title = spec[idx + 1..].trim_space()
+	}
+	if title == '' {
+		title = kind.to_upper()
+	}
+	return html.escape(title)
 }
 
 fn line_continues_previous_block(prev_line string, line string) bool {
