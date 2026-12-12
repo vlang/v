@@ -13,6 +13,7 @@ import v.util
 const v_version = '0.5.3'
 const external_commands = [
 	'ast',
+	'audit',
 	'bin2v',
 	'bug',
 	'bug-report',
@@ -133,8 +134,8 @@ fn main() {
 	// Refuse the TinyCC and -prod combination before dispatch.
 	if command !in external_commands
 		&& command !in ['version', '-version', '--version', 'help', '-h', '--help', 'new', 'init',
-			'install', 'link', 'list', 'outdated', 'remove', 'registry', 'search', 'show', 'unlink',
-			'update', 'upgrade', 'vlib-docs', 'get', 'interpret']
+			'install', 'link', 'list', 'outdated', 'audit', 'remove', 'registry', 'search', 'show',
+			'unlink', 'update', 'upgrade', 'vlib-docs', 'get', 'interpret']
 		&& pref.tcc_with_prod_requested(compiler_args) {
 		eprintln('tcc is not allowed with -prod')
 		exit(1)
@@ -160,8 +161,8 @@ fn main() {
 		return
 	}
 	if command in external_commands
-		|| command in ['new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'remove',
-			'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
+		|| command in ['new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'audit',
+			'remove', 'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
 		if command == 'test' {
 			runs := project_test_runs(args, command_index)
 			if runs.len > 1 {
@@ -525,8 +526,8 @@ fn find_command(args []string) (int, string) {
 		}
 		if arg in external_commands
 			|| arg in ['version', '-version', '--version', 'help', '-h', '--help', 'get', 'interpret',
-				'new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'remove', 'registry',
-				'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
+				'new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'audit', 'remove',
+				'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
 			return i, arg
 		}
 		if !arg.starts_with('-') {
@@ -550,8 +551,8 @@ fn run_external_tool(args []string, command_index int, command string) {
 		'new', 'init' {
 			'vcreate'
 		}
-		'install', 'link', 'list', 'outdated', 'remove', 'registry', 'search', 'show', 'unlink',
-		'update', 'upgrade', 'why', 'vendor' {
+		'install', 'link', 'list', 'outdated', 'audit', 'remove', 'registry', 'search', 'show',
+		'unlink', 'update', 'upgrade', 'why', 'vendor' {
 			'vpm'
 		}
 		'vlib-docs' {

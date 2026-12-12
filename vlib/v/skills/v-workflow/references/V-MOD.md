@@ -74,6 +74,7 @@ repository.
 ```bash
 v list                 # what is installed
 v outdated             # what has a newer version
+v audit                # what matches a security advisory
 v upgrade              # update them
 v why <package>        # which dependency pulled it in
 v mod graph            # the dependency edges, offline

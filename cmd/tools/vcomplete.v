@@ -136,6 +136,7 @@ const auto_complete_commands = [
 	'update',
 	'upgrade',
 	'outdated',
+	'audit',
 	'list',
 	'remove',
 	'unlink',

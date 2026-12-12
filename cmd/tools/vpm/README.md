@@ -160,6 +160,30 @@ packages using the same columns;
 `Resolvable` there considers direct root requirements when available. Commit-based upgrade checks
 retain their previous behavior.
 
+## Auditing installed modules
+
+`v audit` matches installed module versions against a JSON advisory feed and
+prints one line per affected module. It exits 1 when anything matched and 0
+otherwise, so it can gate CI:
+
+```sh
+v audit                      # every installed module, against the registry feed
+v audit vsl markdown         # only these modules
+v audit --advisories advisories.json
+```
+
+Each entry names a module and a semantic-version range:
+
+```json
+[{"id": "V-2026-0001", "module": "vsl", "affected": ">=0.1.0 <0.1.50",
+  "severity": "high", "summary": "...", "url": "..."}]
+```
+
+`--advisories` takes a local path or an HTTP(S) URL; without it the configured
+registry's `/advisories.json` is used. The in-tree registry serves that route
+from `.vpm-registry/advisories.json`, answering with an empty array when the
+file is absent.
+
 ## Root metadata, release policy and vendoring
 
 Project commands include the root manifest's `dev_dependencies` alongside `dependencies`.

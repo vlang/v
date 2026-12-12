@@ -18,6 +18,7 @@ subcommand.
 v install <module>   # install a package
 v update             # update the installed packages
 v outdated           # which installed packages have a newer version
+v audit              # which installed packages match a security advisory
 v list               # what is installed
 v remove <module>    # remove a package
 v show <module>      # information about a package
@@ -82,6 +83,7 @@ there is seen without reinstalling. `v unlink` removes the symlink.
 v install <module>
 v update
 v outdated
+v audit
 v list
 v remove <module>
 v show <module>
