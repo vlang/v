@@ -4,6 +4,24 @@ import os
 import time
 import v.build_constraint
 
+fn test_details_preserve_directives_and_cache_settings() {
+	cases := {
+		'':                                                     TestDetails{}
+		'fn test_plain() {}':                                   TestDetails{}
+		' // vtest retry: 3':                                   TestDetails{}
+		"args := ['-nocache']":                                 TestDetails{ own_cache: true }
+		"os.getenv('V3CACHE')":                                 TestDetails{ own_cache: true }
+		'// vtest retry: 2\n// vtest retry: 4':                 TestDetails{ retry: 4 }
+		'// vtest flaky: true\r// vtest hide_retries':          TestDetails{ flaky: true, hide_retries: true }
+		'// vtest vflags: -w\n// vtest vflags:':                TestDetails{}
+		'\r\n// vtest build: linux\r\n\r// vtest build: macos': TestDetails{ vbuild: 'macos', vbuild_line: 4 }
+		'// vtest vflags: -nocache':                            TestDetails{ vflags: '-nocache', own_cache: true }
+	}
+	for source, expected in cases {
+		assert test_details_from_source(source) == expected, source
+	}
+}
+
 fn test_scan_test_build_inputs_finds_only_possible_shared_compiler_users() {
 	root := os.join_path(os.vtmp_dir(), 'test_build_inputs_${os.getpid()}')
 	os.mkdir(root)!

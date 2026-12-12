@@ -1968,7 +1968,7 @@ fn (ts &TestSession) shared_v3_compilers_to_build(files []string, need_plain boo
 			continue
 		}
 		if source.contains('// vtest build:') {
-			details := test_details_from_lines(source.split_into_lines())
+			details := test_details_from_source(source)
 			if details.vbuild != '' && !(ts.build_environment.eval(details.vbuild) or { false }) {
 				continue
 			}
@@ -2087,13 +2087,22 @@ pub fn get_test_details(file string) TestDetails {
 	if !os.is_file(file) {
 		return TestDetails{}
 	}
-	lines := os.read_lines(file) or { [] }
-	return test_details_from_lines(lines)
+	source := os.read_file(file) or { return TestDetails{} }
+	return test_details_from_source(source)
 }
 
-fn test_details_from_lines(lines []string) TestDetails {
-	mut res := TestDetails{}
-	for idx, line in lines {
+fn test_details_from_source(source string) TestDetails {
+	// Cache settings can occur in nested compiler commands even without vtest directives.
+	mut res := TestDetails{
+		own_cache: source.contains('-nocache') || source.contains('V3CACHE')
+	}
+	if !source.contains('// vtest ') {
+		return res
+	}
+	for idx, line in source.split_into_lines() {
+		if !line.starts_with('// vtest ') {
+			continue
+		}
 		if line.starts_with('// vtest retry:') {
 			res.retry = line.all_after(':').trim_space().int()
 		}
@@ -2109,9 +2118,6 @@ fn test_details_from_lines(lines []string) TestDetails {
 		}
 		if line.starts_with('// vtest hide_retries') {
 			res.hide_retries = true
-		}
-		if !res.own_cache && (line.contains('-nocache') || line.contains('V3CACHE')) {
-			res.own_cache = true
 		}
 	}
 	return res
@@ -2289,7 +2295,7 @@ fn scan_test_build_inputs(files []string, options TestBuildScanOptions) TestBuil
 			shared_v3_candidates << file
 		}
 		if options.find_autofree && test_file_starts_autofree_compiler(text) {
-			autofree_candidates[file] = test_details_from_lines(text.split_into_lines()).vbuild
+			autofree_candidates[file] = test_details_from_source(text).vbuild
 		}
 		if !text.contains('// vtest build:') {
 			continue
