@@ -134,6 +134,10 @@ fn (mut ctx Context) process_target(tfile string) ! {
 fn (mut ctx Context) process_counter_rows(mut reader csv.Reader, tfile string) ! {
 	for {
 		row := reader.read() or { break }
+		if row.len != 3 {
+			ctx.verbose('> skipping invalid counter row: expected 3 fields, got ${row.len}, csvfile: ${tfile}')
+			continue
+		}
 		mut cline := CounterLine{
 			meta:  row[0]
 			point: row[1].int()
