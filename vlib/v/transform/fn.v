@@ -3928,6 +3928,11 @@ fn (mut t Transformer) call_param_types_for_node(call_name string, node flat.Nod
 					return params
 				}
 			}
+			// A method of a generic interface instance (`Gen[int].draw`) is
+			// declared only on the open interface (`Gen[T].draw`).
+			if params := t.specialized_interface_method_call_param_types(node) {
+				return params
+			}
 			if params := t.fn_field_mut_optional_param_types(base_type, fn_node.value) {
 				return params
 			}
