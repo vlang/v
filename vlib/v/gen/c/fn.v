@@ -21127,6 +21127,9 @@ fn (mut g FlatGen) fn_ptr_type_key(typ types.FnType) string {
 // fn_ptr_signature_type normalizes fixed arrays and nested callbacks while preserving pointer depth.
 fn (mut g FlatGen) fn_ptr_signature_type(typ types.Type) ?string {
 	if slot_type := g.sum_pointer_slot_c_type(typ) { return slot_type }
+	// Function definitions already use this for backed enums; fn-pointer typedefs must
+	// use it too, or a u64 enum is spelled `int` and loses every bit above 32.
+	if wide_ct := g.wide_enum_signature_c_type(typ) { return wide_ct }
 	if typ is types.OptionType || typ is types.ResultType {
 		return g.optional_type_name(typ)
 	}
