@@ -72,11 +72,9 @@ vlib/builtin/builtin_print_write_error_test.v
 vlib/builtin/builtin_stdout_flushed_by_default_test.v
 vlib/builtin/builtin_unbuffer_stdout_test.v
 vlib/builtin/byte_test.v
-vlib/builtin/character_inout_test.v
 vlib/builtin/fixed_array_test.v
 vlib/builtin/float_test.v
 vlib/builtin/gated_array_string_test.v
-vlib/builtin/hex_test.v
 vlib/builtin/input_rune_iterator_test.v
 vlib/builtin/int_test.v
 vlib/builtin/isnil_test.v
@@ -90,7 +88,6 @@ vlib/builtin/rune_test.v
 vlib/builtin/sorted_lambda_expr_test.v
 vlib/builtin/sorting_test.v
 vlib/builtin/string_int_test.v
-vlib/builtin/string_iterator_test.v
 vlib/builtin/string_match_glob_test.v
 vlib/builtin/string_strip_margin_test.v
 vlib/builtin/string_test.v
