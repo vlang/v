@@ -1207,6 +1207,34 @@ fn test_check_reports_a_warning_without_counting_an_error() {
 	assert !answer.contains('"output"'), answer
 }
 
+// A program printing JSON is not a compiler diagnostic. The compiler envelope
+// (a supported severity plus a message) is what separates the two; without it
+// a successful `println('{"message":"ready"}')` became a fabricated error.
+fn test_parse_diagnostics_does_not_read_application_json_as_a_diagnostic() {
+	items := parse_diagnostics('{"message":"ready"}\n')
+	assert items.len == 0, items.len.str()
+	assert count_errors(items) == 0
+	// A real compiler diagnostic, including one without a position, is kept.
+	located := parse_diagnostics('{"file":"main.v","line":2,"col":5,"severity":"error","message":"boom"}\n')
+	assert located.len == 1, located.len.str()
+	assert located[0].kind == 'error'
+	assert located[0].message == 'boom'
+	without_position := parse_diagnostics('{"severity":"warning","message":"careful"}\n')
+	assert without_position.len == 1, without_position.len.str()
+	assert without_position[0].kind == 'warning'
+	assert !without_position[0].parsed()
+}
+
+// The agent envelope is opt-in for the tools that parse diagnostics. Adding it
+// to every compiler invocation makes a PATH-resolved utility receive a flag it
+// does not understand.
+fn test_run_compiler_does_not_add_the_agent_flag_to_every_invocation() {
+	ws := Workspace{ compiler: @VEXE, root: os.real_path(probe_root()!) }
+	run := run_compiler(&ws, ['version'])
+	assert run.command.contains('version'), run.command
+	assert !run.command.contains('-agent-errors'), run.command
+}
+
 fn test_diagnostic_json_carries_the_fields_a_reader_needs() {
 	parsed := json.decode[map[string]json.Any](Diagnostic{
 		path:    'main.v'

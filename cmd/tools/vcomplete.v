@@ -164,6 +164,7 @@ const auto_complete_flags = [
 	'-check-syntax',
 	'-check',
 	'-json-errors',
+	'-agent-errors',
 	'-?',
 	'-h',
 	'-help',

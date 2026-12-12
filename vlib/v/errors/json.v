@@ -51,6 +51,15 @@ pub fn json_located_message(kind string, message string, details []string, path 
 	write_json_location(mut out, path, line, column, line, column + 1)
 	out.write_string(',')
 	write_json_message(mut out, kind, message, details)
+	if agent_errors() {
+		code := agent_error_code(kind, message)
+		out.write_string(',"error_code":"${json_escape(code)}"')
+		out.write_string(',"context_snippet":"${json_escape(agent_context_snippet_for_path(path, line))}"')
+		out.write_string(',"explanation":"${json_escape(agent_explanation(code))}"')
+		out.write_string(',"suggested_fix":"${json_escape(agent_suggested_fix(code, message))}"')
+		out.write_string(',"doc_url":"https://github.com/vlang/v/blob/master/SKILL.md#${code}"')
+		out.write_string(',"location":{"file":"${json_escape(path)}","line":${line},"column":${column}}')
+	}
 	out.write_string('}')
 	return out.str()
 }
@@ -60,6 +69,15 @@ pub fn json_message(kind string, message string, details []string) string {
 	mut out := strings.new_builder(message.len + 64)
 	out.write_string('{')
 	write_json_message(mut out, kind, message, details)
+	if agent_errors() {
+		code := agent_error_code(kind, message)
+		out.write_string(',"error_code":"${json_escape(code)}"')
+		out.write_string(',"context_snippet":""')
+		out.write_string(',"explanation":"${json_escape(agent_explanation(code))}"')
+		out.write_string(',"suggested_fix":"${json_escape(agent_suggested_fix(code, message))}"')
+		out.write_string(',"doc_url":"https://github.com/vlang/v/blob/master/SKILL.md#${code}"')
+		out.write_string(',"location":{"file":"","line":0,"column":0}')
+	}
 	out.write_string('}')
 	return out.str()
 }
@@ -99,6 +117,15 @@ fn json_source_error(kind string, message string, details []string, file &token.
 	}
 	if has_call_sites {
 		out.write_string(']')
+	}
+	if agent_errors() {
+		code := agent_error_code(kind, message)
+		out.write_string(',"error_code":"${json_escape(code)}"')
+		out.write_string(',"context_snippet":"${json_escape(agent_context_snippet(file, pos))}"')
+		out.write_string(',"explanation":"${json_escape(agent_explanation(code))}"')
+		out.write_string(',"suggested_fix":"${json_escape(agent_suggested_fix(code, message))}"')
+		out.write_string(',"doc_url":"https://github.com/vlang/v/blob/master/SKILL.md#${code}"')
+		out.write_string(',"location":{"file":"${json_escape(relative_error_path(start.filename))}","line":${start.line},"column":${column}}')
 	}
 	out.write_string('}')
 	return out.str()
