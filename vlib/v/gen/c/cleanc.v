@@ -28999,8 +28999,15 @@ fn (g &FlatGen) write_fixed_array_integer_literal_cast(mut builder strings.Build
 }
 
 fn numeric_literal_c_text(node &flat.Node) string {
-	value := if node.value.contains_u8(`_`) { node.value.replace('_', '') } else { node.value }
+	mut value := if node.value.contains_u8(`_`) { node.value.replace('_', '') } else { node.value }
 	if node.kind == .int_literal {
+		if value.len > 1 && value[0] == `0` && value.bytes().all(it.is_digit()) {
+			// V reads leading zeros as decimal, C as octal.
+			value = value.trim_left('0')
+			if value == '' {
+				value = '0'
+			}
+		}
 		if parts := int128_literal_parts(value) {
 			// Wider than 64 bits: emit the halves, because a C decimal constant
 			// that large is silently reduced to its low 64 bits.
