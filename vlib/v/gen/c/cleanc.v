@@ -128,10 +128,18 @@ fn cgen_attr_name_view(raw string) string {
 	return unsafe { raw.substr_unsafe(start, end) }
 }
 
+fn c_function_like_macro_undefs() string {
+	mut result := '#ifdef sprintf\n#undef sprintf\n#endif\n#ifdef snprintf\n#undef snprintf\n#endif\n#ifdef vsnprintf\n#undef vsnprintf\n#endif\n'
+	for name in c_function_like_macro_decl_names() {
+		result += '#ifdef ${name}\n#undef ${name}\n#endif\n'
+	}
+	return result
+}
+
 fn manual_stdlib_c_headers() string {
 	// Some platform headers expose formatted I/O and memory functions as fortified
 	// macros. Undefine those macros before replaying V1's manual declarations.
-	return '#ifdef sprintf\n#undef sprintf\n#endif\n#ifdef snprintf\n#undef snprintf\n#endif\n#ifdef vsnprintf\n#undef vsnprintf\n#endif\n#ifdef memcpy\n#undef memcpy\n#endif\n#ifdef memmove\n#undef memmove\n#endif\n#ifdef memset\n#undef memset\n#endif\n' + manual_c_headers_source
+	return c_function_like_macro_undefs() + manual_c_headers_source
 }
 
 // manual_stdlib_c_headers_error reports why the embedded manual_stdlib_c_headers.h cannot be
@@ -21579,6 +21587,9 @@ fn (mut g FlatGen) preamble() {
 		g.writeln('#define V_MANUAL_STDLIB_HEADERS 1')
 		g.writeln('void abort(void);')
 		g.system_libc_headers()
+		// System headers can reintroduce fortified function-like macros after the
+		// embedded manual declarations above; clear them again before V prototypes.
+		g.write(c_function_like_macro_undefs())
 		// Define native wrappers before runtime prototypes and pthread redirects.
 		g.portable_native_runtime_helpers()
 		g.system_libc_preamble()
@@ -22612,6 +22623,12 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	g.writeln('#endif')
 	// This callback alias belongs to V, including when the target supplies libc headers.
 	g.writeln('typedef int (*qsort_callback_func)(const void*, const void*);')
+	// Fortified platform headers may turn standard memory functions into
+	// function-like macros. V's builtin runtime and C bindings use the function
+	// names directly, so remove those wrappers before emitting declarations or
+	// definitions. This is required for target-libc-header builds too: that
+	// branch returns before the headerless declaration path below.
+	g.write(c_function_like_macro_undefs())
 	if g.target_libc_headers {
 		if 'v_bare_system_environment' in g.compile_defines {
 			// POSIX exposes environ to applications, but the target headers may omit its declaration.
@@ -22640,11 +22657,6 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	g.writeln('typedef intptr_t ssize_t;')
 	g.writeln('#endif')
 	g.writeln('extern char** environ;')
-	for name in c_function_like_macro_decl_names() {
-		g.writeln('#ifdef ${name}')
-		g.writeln('#undef ${name}')
-		g.writeln('#endif')
-	}
 	g.writeln('#ifdef __APPLE__')
 	g.writeln('struct mach_header;')
 	g.writeln('#endif')
