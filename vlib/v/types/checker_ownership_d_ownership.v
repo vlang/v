@@ -3981,8 +3981,11 @@ fn (mut tc TypeChecker) ownership_expr_is_fresh_string(id flat.NodeId) bool {
 				}
 				cur = tc.a.child(node, 0)
 			}
-			.string_literal, .string_interp {
+			.string_literal {
 				return true
+			}
+			.string_interp {
+				return tc.ownership_string_interp_allocates(cur)
 			}
 			.infix {
 				// The builtin concatenation always allocates. An overloaded `+` of a string
@@ -4058,7 +4061,7 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 // returns a new allocation. Prescanning precedes the checks that record call results.
 fn (mut tc TypeChecker) ownership_prescan_builtin_fresh_string_call(node flat.Node, local_types map[string]Type) bool {
 	return tc.ownership_prescan_builtin_string_method_call(node, local_types, ['clone', 'to_owned',
-		'repeat'])
+		'repeat', 'to_upper', 'to_lower', 'to_upper_ascii', 'to_lower_ascii'])
 }
 
 // ownership_prescan_builtin_bytes_call reports a call of the builtin `string.bytes`, which
@@ -9058,8 +9061,10 @@ fn (mut tc TypeChecker) ownership_prepare_string_compound_binding(lhs_id flat.No
 		|| !tc.ownership_scope_has_string_compound_assign(flat.NodeId(tc.cur_fn_node_id), name) {
 		return
 	}
-	rhs := tc.a.node(tc.ownership_unwrap_expr(rhs_id))
-	if rhs.kind !in [.string_literal, .string_interp] && !tc.ownership_expr_creates_owned_value(rhs_id) {
+	rhs_value_id := tc.ownership_unwrap_expr(rhs_id)
+	if tc.a.node(rhs_value_id).kind != .string_literal
+		&& !tc.ownership_string_interp_allocates(rhs_value_id)
+		&& !tc.ownership_expr_creates_owned_value(rhs_id) {
 		tc.ownership_state().borrowed_projection_actions[int(rhs_id)] = .clone_value
 	}
 	tc.ownership_release_borrower(name)
@@ -14373,6 +14378,21 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(fn_name string) bool 
 	return tc.ownership.fresh_string_returns[tc.fn_ownership_names[fn_name] or { fn_name }]
 }
 
+// ownership_string_interp_allocates reports whether the interpolation `id` always builds a
+// new string. A single part lowers to the part itself: a borrowed string, or a `str()` result
+// that may return a field. Literal text that still holds `${` can be the nested `match`/`if`
+// form, which lowers to a branch value.
+pub fn (tc &TypeChecker) ownership_string_interp_allocates(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind != .string_interp || node.children_count < 2 { return false }
+	for i in 0 .. node.children_count {
+		part := tc.a.child_node(node, i)
+		if part.kind == .string_literal && part.value_text().contains('\${') { return false }
+	}
+	return true
+}
+
 // A conditional string can be dropped when every value arm produces an allocation
 // or a literal, whose free method is a no-op. A borrowed arm must retain its source.
 fn (tc &TypeChecker) ownership_fresh_string_conditional(id flat.NodeId) bool {
@@ -14389,7 +14409,8 @@ fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
 	if !tc.valid_node_id(clean_id) { return false }
 	node := tc.a.node(clean_id)
 	match node.kind {
-		.string_literal, .string_interp { return true }
+		.string_literal { return true }
+		.string_interp { return tc.ownership_string_interp_allocates(clean_id) }
 		.block {
 			return node.children_count > 0
 				&& tc.ownership_fresh_string_branch(tc.a.child(node, node.children_count - 1))
