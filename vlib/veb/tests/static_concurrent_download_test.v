@@ -8,9 +8,9 @@ import veb
 // Regression test for https://github.com/vlang/v/issues/32322: concurrent
 // downloads of a large static file were cut short once the whole transfer took
 // longer than the server timeout, even though every client kept reading.
-const port = 13322
-
 const exit_after = 60 * time.second
+
+const server_timeout_in_seconds = 2
 
 const static_dir = os.join_path(os.vtmp_dir(), 'veb_static_concurrent_download_${os.getpid()}')
 
@@ -18,12 +18,13 @@ const big_file_size = 16 * 1024 * 1024
 
 const nr_clients = 4
 
-// Each client reads at most chunk_size bytes per pause, so one download takes a
-// few seconds: longer than the 1 second server timeout, while every pause is
-// much shorter than it.
+// Each client has a small receive buffer and reads at most chunk_size bytes per
+// pause, so the server always waits for socket space, and one download takes
+// about 5 seconds: well over the server timeout, while every pause, and the time
+// a worker spends hashing the file for its ETag, stay well under it.
 const chunk_size = 64 * 1024
 
-const chunk_pause = 10 * time.millisecond
+const chunk_pause = 20 * time.millisecond
 
 pub struct App {
 	veb.StaticHandler
@@ -43,7 +44,7 @@ pub struct Context {
 	veb.Context
 }
 
-fn testsuite_begin() {
+fn start_server() !int {
 	spawn fn () {
 		time.sleep(exit_after)
 		assert false, 'timeout reached!'
@@ -57,8 +58,16 @@ fn testsuite_begin() {
 	os.write_file_array(os.join_path(static_dir, 'big.bin'), content)!
 	mut app := &App{}
 	app.handle_static(static_dir, true)!
-	spawn veb.run_at[App, Context](mut app, port: port, family: .ip, timeout_in_seconds: 1)
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := int(listener.addr()!.port()!)
+	listener.close()!
+	spawn veb.run_at[App, Context](mut app,
+		port:               port
+		family:             .ip
+		timeout_in_seconds: server_timeout_in_seconds
+	)
 	_ := <-app.started
+	return port
 }
 
 fn testsuite_end() {
@@ -70,11 +79,12 @@ struct DownloadResult {
 	content_length int // the announced Content-Length
 }
 
-fn slow_download() !DownloadResult {
+fn slow_download(port int) !DownloadResult {
 	mut conn := net.dial_tcp('127.0.0.1:${port}')!
 	defer {
 		conn.close() or {}
 	}
+	conn.sock.set_option_int(.receive_buf_size, chunk_size)!
 	conn.set_read_timeout(10 * time.second)
 	conn.write_string('GET /big.bin HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n')!
 	mut buf := []u8{len: chunk_size}
@@ -111,10 +121,11 @@ fn slow_download() !DownloadResult {
 	}
 }
 
-fn test_concurrent_slow_downloads_of_a_large_static_file_are_complete() {
+fn test_concurrent_slow_downloads_of_a_large_static_file_are_complete() ! {
+	port := start_server()!
 	mut threads := []thread !DownloadResult{}
 	for _ in 0 .. nr_clients {
-		threads << spawn slow_download()
+		threads << spawn slow_download(port)
 	}
 	for t in threads {
 		res := t.wait() or {

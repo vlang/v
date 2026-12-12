@@ -988,8 +988,12 @@ fn handle_accept_loop(mut w Worker) {
 
 // sweep_timeouts closes connections whose read/write deadline elapsed. Only runs
 // when something is parked, at most once per epoll wait timeout interval.
+// Deadlines are judged against `polled_at`, the time epoll_wait last returned, not
+// against the end of the batch: a slow handler (e.g. hashing a large static file)
+// can keep this thread busy while other peers keep reading, and their readiness
+// is only reported by the next epoll_wait.
 @[direct_array_access]
-fn sweep_timeouts(mut w Worker) {
+fn sweep_timeouts(mut w Worker, polled_at i64) {
 	if w.server.timeout_in_seconds <= 0 || w.parked == 0 {
 		return
 	}
@@ -1004,10 +1008,10 @@ fn sweep_timeouts(mut w Worker) {
 		if unsafe { cs == nil } {
 			continue
 		}
-		if cs.read_start_ns > 0 && now - cs.read_start_ns >= timeout_ns {
+		if cs.read_start_ns > 0 && polled_at - cs.read_start_ns >= timeout_ns {
 			C.send(fd, status_408_response.data, status_408_response.len, C.MSG_NOSIGNAL)
 			close_conn(mut w, fd)
-		} else if cs.write_start_ns > 0 && now - cs.write_start_ns >= timeout_ns {
+		} else if cs.write_start_ns > 0 && polled_at - cs.write_start_ns >= timeout_ns {
 			close_conn(mut w, fd)
 		}
 	}
@@ -1053,6 +1057,7 @@ fn process_events(server &Server, epoll_fd int, listen_fd int) {
 			}
 		}
 		num_events := C.epoll_wait(epoll_fd, &events[0], events.len, wait_ms)
+		polled_at := if server.timeout_in_seconds > 0 { i64(time.sys_mono_now()) } else { i64(0) }
 		if num_events < 0 {
 			if C.errno == C.EINTR {
 				continue
@@ -1110,7 +1115,7 @@ fn process_events(server &Server, epoll_fd int, listen_fd int) {
 				serve_conn(mut w, fd, mut cs)
 			}
 		}
-		sweep_timeouts(mut w)
+		sweep_timeouts(mut w, polled_at)
 	}
 }
 

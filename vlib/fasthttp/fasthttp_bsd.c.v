@@ -860,7 +860,7 @@ fn process_events(server &Server, kq int, listen_fd int) {
 		// against the end of this batch: a slow handler (e.g. hashing a large static
 		// file) can keep this thread busy while other peers keep reading, and their
 		// readiness is only reported by the next kevent call.
-		polled_at := i64(time.sys_mono_now())
+		polled_at := if server.timeout_in_seconds > 0 { i64(time.sys_mono_now()) } else { i64(0) }
 
 		for i := 0; i < nev; i++ {
 			event := events[i]
