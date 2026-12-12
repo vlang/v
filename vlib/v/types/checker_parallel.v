@@ -4252,6 +4252,10 @@ fn concrete_member_error_parts(msg string) ?(string, string) {
 	if quoted.len < 4 {
 		return none
 	}
+	if msg.starts_with('field `')
+		&& msg.contains(' does not exist or have the same type in these sumtype `') {
+		return quoted[3], quoted[1]
+	}
 	return quoted[1], quoted[3]
 }
 
@@ -4265,6 +4269,8 @@ fn is_concrete_member_error(msg string) bool {
 	return msg.contains(' has no property `') || msg.contains(' has no field named `')
 		|| msg.contains(' has no field or method `')
 		|| msg.starts_with('unknown method or field: `')
+		|| (msg.starts_with('field `')
+			&& msg.contains(' does not exist or have the same type in these sumtype `'))
 }
 
 // is_concrete_operator_error reports whether `msg` says that a concrete type
