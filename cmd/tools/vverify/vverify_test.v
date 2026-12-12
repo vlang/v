@@ -88,7 +88,7 @@ pub fn choose(x int, y int) int {
 	assert os.is_file(queries)
 	replayed := os.exec([solver, '-smt2', queries])
 	assert replayed.exit_code == 0, replayed.output
-	assert replayed.output.trim_space() == 'unsat\nunsat', replayed.output
+	assert replayed.output.replace('\r\n', '\n').trim_space() == 'unsat\nunsat', replayed.output
 	original := os.read_file(path)!
 	overwrite := verify_command(['--emit-smt', path, path])
 	assert overwrite.exit_code == 2, overwrite.output
