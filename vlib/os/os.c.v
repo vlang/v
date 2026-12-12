@@ -24,6 +24,21 @@ const openbsd_kern_proc_argv = i32(1)
 @[markused]
 pub const args = arguments()
 
+$if !gcboehm ?&& !vgc ?&& !prealloc {
+	fn cleanup() {
+		// These startup values own heap storage in builds without a collector.
+		unsafe {
+			wd_at_startup.free()
+			array(windows_temp_env_names).free()
+			array(executable_suffixes).free()
+			for arg in args {
+				arg.free()
+			}
+			array(args).free()
+		}
+	}
+}
+
 fn C.readdir(voidptr) &C.dirent
 
 fn C.readlink(pathname &char, buf &char, bufsiz uint) i32
