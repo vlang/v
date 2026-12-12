@@ -22,38 +22,35 @@ pub fn (mut h MinHeap[T]) pushpop(item T) !T {
 	if h.data.len == 0 || item <= h.data[0] {
 		return item
 	}
-	root := h.pop()!
-	h.insert(item)
-	return root
+	return h.replace(item)
 }
 
-// replace pops the smallest element and pushes item afterwards (the reverse
-// order of pushpop, matching Python's heapq.heapreplace).
+// replace swaps the root for item and returns the old root.
+// It returns an error when the heap is empty.
 pub fn (mut h MinHeap[T]) replace(item T) !T {
-	old := h.pop()!
-	h.insert(item)
+	old := h.peek()!
+	h.data[0] = item
+	h.sift_down(0)
 	return old
 }
 
 // sift_down restores the heap property below idx (Floyd's sift-down).
 fn (mut h MinHeap[T]) sift_down(idx int) {
+	item := h.data[idx]
 	mut parent := idx
-	for {
-		mut left := h.left_child(parent) or { return }
-		mut right := h.right_child(parent) or { left }
-		mut smallest := parent
-		if h.data[left] < h.data[smallest] {
-			smallest = left
+	for parent < h.data.len / 2 {
+		mut child := parent * 2 + 1
+		right := child + 1
+		if right < h.data.len && h.data[right] < h.data[child] {
+			child = right
 		}
-		if h.data[right] < h.data[smallest] {
-			smallest = right
+		if !(h.data[child] < item) {
+			break
 		}
-		if smallest == parent {
-			return
-		}
-		h.data[parent], h.data[smallest] = h.data[smallest], h.data[parent]
-		parent = smallest
+		h.data[parent] = h.data[child]
+		parent = child
 	}
+	h.data[parent] = item
 }
 
 // nlargest returns the n largest elements of items in descending order
