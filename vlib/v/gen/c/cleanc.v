@@ -1298,9 +1298,10 @@ mut:
 	import_type_cache               &ImportTypeCache              = unsafe { nil }
 	embedded_fields_by_type         map[u32][]types.StructField // source type ID -> its embedded fields (usually empty)
 	embedded_fields_lane            voidptr                     // helper thread building embedded_fields_by_type, see start_embedded_fields_lane
-	collect_overlap_done            bool                        // see apply_fn_signature_registrations: the post-collect tables and the literal numbering are built
-	iface_impls_lane                voidptr                     // helper thread answering the checker's implementer queries, see start_iface_impls_lane
-	param_types_by_short            map[string][]types.Type     // method short-name suffix -> param types (fallback index)
+	prepared_selection              &FnSelectionAttrs = unsafe { nil }
+	collect_overlap_done            bool                    // see apply_fn_signature_registrations: the post-collect tables and the literal numbering are built
+	iface_impls_lane                voidptr                 // helper thread answering the checker's implementer queries, see start_iface_impls_lane
+	param_types_by_short            map[string][]types.Type // method short-name suffix -> param types (fallback index)
 	generic_method_candidates       map[u32]map[string][]GenericMethodCandidate
 	spawn_wrapper_names             map[string]string
 	spawn_wrapper_defs              []string
@@ -4213,6 +4214,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.ast_string_literals_ready = false
 	g.ast_string_literals_interned = false
 	g.collect_overlap_done = false
+	g.prepared_selection = unsafe { nil }
 	g.iface_impls_lane = unsafe { nil }
 	g.early_iface_impls = unsafe { nil }
 	g.ast_string_literals_parsed = 0

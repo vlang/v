@@ -181,27 +181,18 @@ fn moved_fn_gen_candidates(candidates []FlatFnGenCandidate) []FlatFnGenCandidate
 }
 
 // own_fn_gen_candidates copies the candidates of a selection task out of its
-// scratch arena, with the names that the arena owns. A candidate's C name is
-// its preferred name.
+// scratch arena, with the names that the arena owns.
 @[direct_array_access]
 fn own_fn_gen_candidates(scratch voidptr, candidates []FlatFnGenCandidate) []FlatFnGenCandidate {
 	mut owned := []FlatFnGenCandidate{cap: candidates.len}
 	for i in 0 .. candidates.len {
 		candidate := unsafe { &candidates[i] }
-		preferred_name := own_cgen_string(scratch, candidate.preferred_name)
-		c_name := if candidate.item.c_name.str == candidate.preferred_name.str
-			&& candidate.item.c_name.len == candidate.preferred_name.len {
-			preferred_name
-		} else {
-			own_cgen_string(scratch, candidate.item.c_name)
-		}
 		owned << moved_flat_fn_gen_candidate(FlatFnGenCandidate{
-			preferred_name: preferred_name
-			item:           FlatFnGenItem{
+			item: FlatFnGenItem{
 				node_id:                   candidate.item.node_id
 				file:                      own_cgen_string(scratch, candidate.item.file)
 				module:                    own_cgen_string(scratch, candidate.item.module)
-				c_name:                    c_name
+				c_name:                    own_cgen_string(scratch, candidate.item.c_name)
 				is_program_specialization: candidate.item.is_program_specialization
 				is_program:                candidate.item.is_program
 				direct_array_access:       candidate.item.direct_array_access
@@ -1423,6 +1414,35 @@ fn flat_cgen_dynamic_thread(arg voidptr) voidptr {
 	return unsafe { nil }
 }
 
+// fn_range_contexts finds the file and module at each worker boundary.
+// Look back only as far as the preceding boundary, inheriting its context
+// when a large file spans multiple ranges.
+fn (g &FlatGen) fn_range_contexts(nodes []i32, jobs int, default_module string) ([]string, []string) {
+	mut files := []string{len: jobs}
+	mut modules := []string{len: jobs, init: default_module}
+	for job in 1 .. jobs {
+		files[job] = files[job - 1]
+		modules[job] = modules[job - 1]
+		mut found_module := false
+		start := nodes.len * (job - 1) / jobs
+		for pos := nodes.len * job / jobs - 1; pos >= start; pos-- {
+			node := g.a.nodes[nodes[pos]]
+			if node.kind == .file {
+				files[job] = node.value
+				if !found_module {
+					modules[job] = default_module
+				}
+				break
+			}
+			if node.kind == .module_decl && !found_module {
+				modules[job] = node.value
+				found_module = true
+			}
+		}
+	}
+	return files, modules
+}
+
 fn (mut g FlatGen) collect_fn_gen_candidates_parallel(direct_array_access_fns DirectArrayAccessFns, ignore_overflow_fns DirectArrayAccessFns, program_modules map[string]bool) []FlatFnGenCandidate {
 	nodes := g.top_level_nodes()
 	if isnil(g.a.worker_pool) || g.a.worker_pool.size() == 0 || nodes.len < 2048 {
@@ -1435,25 +1455,7 @@ fn (mut g FlatGen) collect_fn_gen_candidates_parallel(direct_array_access_fns Di
 	if n_jobs > nodes.len {
 		n_jobs = nodes.len
 	}
-	mut files := []string{len: n_jobs}
-	mut modules := []string{len: n_jobs}
-	mut boundary := 0
-	mut cur_file := ''
-	mut cur_module := ''
-	for pos in 0 .. nodes.len {
-		for boundary < n_jobs && pos == nodes.len * boundary / n_jobs {
-			files[boundary] = cur_file
-			modules[boundary] = cur_module
-			boundary++
-		}
-		node := g.a.nodes[nodes[pos]]
-		if node.kind == .file {
-			cur_file = node.value
-			cur_module = ''
-		} else if node.kind == .module_decl {
-			cur_module = node.value
-		}
-	}
+	files, modules := g.fn_range_contexts(nodes, n_jobs, '')
 	mut args := []FlatCgenSelectArgs{cap: n_jobs}
 	for job in 0 .. n_jobs {
 		args << FlatCgenSelectArgs{
@@ -1607,7 +1609,7 @@ fn (mut g FlatGen) apply_fn_signature_registrations(registration_lists [][]FnSig
 	// Signature groups and the three fn-decl node maps each fill their own maps.
 	n_tasks := fn_signature_registration_groups + 3
 	mut args := []FnSignatureRegistrationArgs{cap: n_tasks}
-	mut tasks := []workers.Task{cap: n_tasks + 2}
+	mut tasks := []workers.Task{cap: n_tasks + 3}
 	for group in 0 .. n_tasks {
 		args << FnSignatureRegistrationArgs{
 			g:                 voidptr(g)
@@ -1634,6 +1636,14 @@ fn (mut g FlatGen) apply_fn_signature_registrations(registration_lists [][]FnSig
 		g: voidptr(g)
 	}
 	if overlap {
+		// Without a program cache the attribute scan only reads the AST.
+		// Cached builds also memoize resolved paths and stay on the master.
+		if g.cache_program_files.len == 0 {
+			tasks << workers.Task{
+				run: collect_selection_attrs_thread
+				arg: voidptr(g)
+			}
+		}
 		tasks << workers.Task{
 			run: collect_overlap_literals_thread
 			arg: voidptr(literals)
@@ -1657,6 +1667,13 @@ fn (mut g FlatGen) apply_fn_signature_registrations(registration_lists [][]FnSig
 		g.ast_string_literals = []string{}
 		g.ast_string_literals_parsed = 0
 	}
+}
+
+fn collect_selection_attrs_thread(arg voidptr) voidptr {
+	mut g := unsafe { &FlatGen(arg) }
+	direct, overflow, _ := g.fn_gen_selection_info()
+	g.prepared_selection = &FnSelectionAttrs{direct, overflow}
+	return unsafe { nil }
 }
 
 // CollectOverlapLiterals is the literal numbering task that runs beside the
@@ -1791,30 +1808,7 @@ fn (mut g FlatGen) collect_gen_info_fn_preps(node_ids []i32, no_parallel bool, w
 	}
 	n_jobs := flat_cgen_job_count(g.a.worker_pool.size() + 1, node_ids.len,
 		g.flat_cgen_job_limit())
-	mut context_files := []string{len: n_jobs}
-	mut context_modules := []string{len: n_jobs}
-	mut cur_file := ''
-	mut cur_module := 'main'
-	mut boundary := 0
-	for pos in 0 .. node_ids.len {
-		for boundary < n_jobs && pos == node_ids.len * boundary / n_jobs {
-			context_files[boundary] = cur_file
-			context_modules[boundary] = cur_module
-			boundary++
-		}
-		node := g.a.nodes[node_ids[pos]]
-		if node.kind == .file {
-			cur_file = node.value
-			cur_module = 'main'
-		} else if node.kind == .module_decl {
-			cur_module = node.value
-		}
-	}
-	for boundary < n_jobs {
-		context_files[boundary] = cur_file
-		context_modules[boundary] = cur_module
-		boundary++
-	}
+	files, modules := g.fn_range_contexts(node_ids, n_jobs, 'main')
 	mut args := []CollectGenInfoFnPrepArgs{cap: n_jobs}
 	mut tasks := []workers.Task{cap: n_jobs}
 	for job in 0 .. n_jobs {
@@ -1823,8 +1817,8 @@ fn (mut g FlatGen) collect_gen_info_fn_preps(node_ids []i32, no_parallel bool, w
 			node_ids_ptr:  unsafe { voidptr(&node_ids) }
 			start:         node_ids.len * job / n_jobs
 			end:           node_ids.len * (job + 1) / n_jobs
-			file:          context_files[job]
-			module_name:   context_modules[job]
+			file:          files[job]
+			module_name:   modules[job]
 			registrations: with_registrations
 		}
 	}
