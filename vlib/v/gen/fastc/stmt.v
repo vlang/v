@@ -1915,7 +1915,7 @@ fn (mut g Parser) parse_simple_statement() ! {
 			// Outside the compiler's own sources the target's type is set only for a value that may
 			// hold enum shorthands (`x = .member`, `x = if c { .a } else { .b }`, a match, each also
 			// in parentheses); other assigned values keep reading without one.
-			// For an option local such a value names members of the option's value type.
+			// For an option local or global such a value names members of the option's value type.
 			value_may_hold_enum_shorthand := fastc_value_lead_needs_expected_type(g.value_lead_token())
 			if (g.selfhost || value_may_hold_enum_shorthand) && expected_type != 0 {
 				g.expected_expression_type = if expected_type == fastc_type_option && value_may_hold_enum_shorthand && target_option_value_type != 0 {
