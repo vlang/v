@@ -8,17 +8,22 @@ fn test_clear_csrf_token_uses_configured_cookie_name() {
 	mut user_context := veb.Context{}
 	ctx.clear_csrf_token(mut user_context)
 	cookies := user_context.res.cookies()
-	assert cookies.len == 1
+	assert cookies.len == 2
 	assert cookies[0].name == 'custom_csrf'
 	assert cookies[0].value == ''
+	assert cookies[1].name == 'custom_csrf_token'
+	assert cookies[1].value == ''
 }
 
 fn test_clear_csrf_token_expires_cookie() {
 	ctx := csrf.CsrfContext{}
 	mut user_context := veb.Context{}
 	ctx.clear_csrf_token(mut user_context)
-	cookie_header := user_context.res.header.get(.set_cookie) or { panic('missing Set-Cookie header') }
-	assert 'Max-Age=0' in cookie_header.split('; ')
+	cookie_headers := user_context.res.header.values(.set_cookie)
+	assert cookie_headers.len == 2
+	for cookie_header in cookie_headers {
+		assert 'Max-Age=0' in cookie_header.split('; ')
+	}
 }
 
 fn test_clear_csrf_token_uses_configured_cookie_path() {
@@ -29,7 +34,9 @@ fn test_clear_csrf_token_uses_configured_cookie_path() {
 		mut user_context := veb.Context{}
 		ctx.clear_csrf_token(mut user_context)
 		cookies := user_context.res.cookies()
-		assert cookies.len == 1
-		assert cookies[0].path == config.cookie_path
+		assert cookies.len == 2
+		for cookie in cookies {
+			assert cookie.path == config.cookie_path
+		}
 	}
 }

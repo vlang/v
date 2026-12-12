@@ -147,6 +147,13 @@ input into a veb HTML template without escaping or adding quotation marks.
 If the handler is not covered by `csrf.middleware`, assign `ctx.config = csrf_config`
 first so the generated cookie and token use the same configuration.
 
+If the request already carries a still valid token cookie pair, `set_token` returns
+that token unchanged instead of rotating it. Rendering a form in a second tab
+therefore does not invalidate a form that is already on screen. A token is only
+replaced when it is missing, expired, no longer matches the session, or does not
+match the signed cookie. To force a new token, for example after a login, call
+`clear_csrf_token` first.
+
 **Example:**
 
 ```v ignore
@@ -158,9 +165,10 @@ fn (app &App) index(mut ctx) veb.Result {
 
 ### Clearing the anti-CSRF token
 
-To clear the anti-CSRF cookie, call `clear_csrf_token` with the user context.
-The cookie expires immediately with `Max-Age=0`, using `ctx.config.cookie_name`
-and `ctx.config.cookie_path` to match the original cookie.
+To clear the anti-CSRF cookies, call `clear_csrf_token` with the user context.
+Both the signed cookie and the cookie holding the token expire immediately with
+`Max-Age=0`, using `ctx.config.cookie_name` and `ctx.config.cookie_path` to match
+the original cookies.
 
 **Example:**
 
@@ -183,6 +191,12 @@ an attacker would need to know both values in order to make a CSRF-attack succee
 is why is it important to **not leak the CSRF-token** via an url, or some other way. This is way
 by default the `HTTPOnly` flag on the cookie is set to true.
 See [client side CSRF][client-side-csrf] for more information.
+
+The token is also kept in an http-only companion cookie named `${cookie_name}_token`, so
+`set_token` can hand out the same token again for the lifetime of the cookie pair instead
+of replacing it on every call. Before reusing it, the token is checked against the signed
+cookie, its expiration time and the session id; a changed session or a tampered cookie
+causes a new token to be issued.
 
 This is a high level overview of the implementation.
 
