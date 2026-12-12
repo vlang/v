@@ -17655,6 +17655,8 @@ pub fn run(args []string) {
 				// The system linker brings the C side of the program, so the
 				// V-shipped C helpers are linked instead of SSA replacements.
 				use_native_c_sources: arm64_link_mode == .external || linux_links_process_capture
+				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
+				force_bounds_checks:  prefs.force_bounds_checking
 				c_constants:          arm64_ssa_c_constants
 				c_struct_layouts:     arm64_ssa_c_struct_layouts
 				target:               ssa.TargetData{
