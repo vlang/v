@@ -338,10 +338,7 @@ vlib/json2/tests/decode_option_field_test.v
 vlib/json2/tests/decode_string_test.v
 vlib/json2/tests/decode_struct_test.v
 vlib/json2/tests/decoder_test.v
-vlib/json2/tests/encode_anon_struct_test.v
-vlib/json2/tests/encode_array_of_references_test.v
-vlib/json2/tests/encode_embedded_structs_test.v
-vlib/json2/tests/encode_fixed_array_test.v
+vlib/json2/tests/encode_arrays_test.v
 vlib/json2/tests/encode_option_test.v
 vlib/json2/tests/encode_struct_skippable_fields_test.v
 vlib/json2/tests/encode_struct_test.v

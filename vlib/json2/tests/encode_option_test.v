@@ -11,7 +11,7 @@ type OptionElem = int | ?int
 
 type OptionName = ?string | int
 
-fn test_main() {
+fn test_encode_omits_absent_optional_string() {
 	res := json2.encode(JoseHeader{ alg: 'HS256' })
 	assert res == '{"alg":"HS256","typ":"JWT"}'
 }
@@ -35,4 +35,27 @@ fn test_option_values_outside_struct_fields() {
 		'a': ?int(1)
 		'b': none
 	}) == '{"a":1,"b":null}'
+}
+
+struct Disk {
+	dev  string
+	size ?struct {
+		value u64
+	}
+}
+
+fn test_encode_present_anonymous_struct() {
+	disk := Disk{
+		size: struct {
+			value: 123
+		}
+	}
+	disk_str := json2.encode[Disk](disk)
+	assert disk_str == '{"dev":"","size":{"value":123}}'
+}
+
+fn test_encode_absent_anonymous_struct() {
+	disk := Disk{}
+	disk_str := json2.encode[Disk](disk)
+	assert disk_str == '{"dev":""}'
 }
