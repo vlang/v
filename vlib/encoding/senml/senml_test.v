@@ -1,0 +1,155 @@
+module senml
+
+import math
+
+fn test_json_golden() ! {
+	p := Pack{
+		base_name: 'sensors/'
+		records:   [
+			Record{
+				name:  'temp'
+				unit:  'Cel'
+				value: 21.5
+			},
+			Record{
+				name:  'hum'
+				unit:  '%RH'
+				value: 40.0
+			},
+		]
+	}
+	assert p.encode_json()! == '[{"bn":"sensors/","n":"temp","u":"Cel","v":21.5},{"n":"hum","u":"%RH","v":40.0}]'
+}
+
+fn sample_pack() Pack {
+	return Pack{
+		base_time:    1_700_000_000
+		base_unit:    'Cel'
+		base_version: 10
+		records:      [
+			Record{
+				name:        'dev/temp'
+				time:        1.5
+				update_time: 2.5
+				value:       -3.25
+			},
+			Record{
+				name:         'dev/label'
+				time:         3
+				string_value: 'boiler'
+			},
+			Record{
+				name:       'dev/on'
+				bool_value: true
+			},
+			Record{
+				name:       'dev/blob'
+				data_value: [u8(0), 1, 2, 255]
+			},
+			Record{
+				name: 'dev/energy'
+				sum:  12.5
+			},
+		]
+	}
+}
+
+fn test_json_roundtrip() ! {
+	original := sample_pack()
+	decoded := decode_json(original.encode_json()!)!
+	assert decoded.base_time == original.base_time
+	assert decoded.base_unit == original.base_unit
+	assert decoded.base_version == original.base_version
+	assert decoded.records.len == original.records.len
+	assert decoded.records[0].name == 'dev/temp'
+	assert decoded.records[0].time == 1.5
+	assert decoded.records[0].update_time == 2.5
+	assert decoded.records[0].value or { 0 } == -3.25
+	assert decoded.records[1].string_value or { '' } == 'boiler'
+	assert decoded.records[2].bool_value or { false }
+	assert decoded.records[3].data_value or { [] } == [u8(0), 1, 2, 255]
+	assert decoded.records[4].sum or { 0 } == 12.5
+}
+
+fn test_json_data_value_is_base64() ! {
+	p := Pack{
+		records: [
+			Record{
+				data_value: [u8(0), 1, 2, 255]
+			},
+		]
+	}
+	assert p.encode_json()! == '[{"vd":"AAEC/w=="}]'
+}
+
+fn test_cbor_roundtrip() ! {
+	original := sample_pack()
+	bytes := original.encode_cbor()!
+	decoded := decode_cbor(bytes)!
+	assert decoded.base_time == original.base_time
+	assert decoded.base_unit == original.base_unit
+	assert decoded.base_version == original.base_version
+	assert decoded.records.len == original.records.len
+	assert decoded.records[0].value or { 0 } == -3.25
+	assert decoded.records[1].string_value or { '' } == 'boiler'
+	assert decoded.records[2].bool_value or { false }
+	assert decoded.records[3].data_value or { [] } == [u8(0), 1, 2, 255]
+	assert decoded.records[4].sum or { 0 } == 12.5
+}
+
+fn test_empty_pack() ! {
+	assert Pack{}.encode_json()! == '[]'
+	assert decode_json('[]')!.records.len == 0
+	assert decode_cbor(Pack{}.encode_cbor()!)!.records.len == 0
+}
+
+fn test_non_finite_is_rejected() {
+	bad := Pack{
+		records: [
+			Record{
+				value: math.inf(1)
+			},
+		]
+	}
+	if _ := bad.encode_json() {
+		assert false, 'infinity was encoded'
+	}
+	bad_nan := Pack{
+		records: [
+			Record{
+				value: math.nan()
+			},
+		]
+	}
+	if _ := bad_nan.encode_json() {
+		assert false, 'NaN was encoded'
+	}
+}
+
+fn test_json_rejects_unknown_field() {
+	if _ := decode_json('[{"zz":1}]') {
+		assert false, 'unknown field was accepted'
+	}
+}
+
+fn test_json_rejects_wrong_value_type() {
+	if _ := decode_json('[{"v":"text"}]') {
+		assert false, 'string value field was accepted'
+	}
+	if _ := decode_json('[{"n":1}]') {
+		assert false, 'numeric name was accepted'
+	}
+}
+
+fn test_cbor_rejects_non_array() {
+	// CBOR integer 1.
+	if _ := decode_cbor([u8(0x01)]) {
+		assert false, 'scalar CBOR was accepted'
+	}
+}
+
+fn test_invalid_json() {
+	if _ := decode_json('not json') {
+		assert false, 'invalid JSON was accepted'
+	}
+}
