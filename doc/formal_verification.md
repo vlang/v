@@ -236,7 +236,7 @@ options. This command does not enable `direct_array_access` or change ordinary b
 | Conversions | Supported integer casts, with value-preservation obligations |
 | Containers | Immutable `.len` and indexed reads, bounds checks, scalar literals |
 | Constants | Lazily checked supported scalar and array initializers |
-| Control flow | `if`/`else`, conditional values, blocks, early returns |
+| Control flow | `if`/`else`, conditional values, blocks, early returns, direct function-body `defer` |
 | Assertions | Ordinary `assert condition`, without an assertion message |
 
 `int` uses the host's 32-bit or 64-bit width; `u32` always uses 32 bits and unsigned ordering.
@@ -245,7 +245,7 @@ C backend; FastC, native backends, and alternative modes that change semantics a
 
 Functions using loops, recursion, methods, generics, function values, floating-point or 128-bit
 arithmetic, increment/decrement, multiple assignments, `match`, maps, structs, pointers,
-globals, concurrency, `defer`, unsafe code, or compile-time constructs are skipped. This also
+globals, concurrency, unsupported `defer` forms, unsafe code, or compile-time constructs are skipped. This also
 applies to unsupported code in unreachable branches. Unrelated declarations remain available
 to the compiler check. `inline`, `direct_array_access`, and `ignore_overflow` attributes are
 accepted without suppressing verification's bounds or overflow goals; other function attributes
@@ -261,6 +261,17 @@ Ordinary assertions also model operand captures used by C-backend failure diagno
 contract clauses evaluate their expressions directly. Some promoted narrow expressions mixed
 with conditional values are skipped because their temporary-storage boundaries are ambiguous.
 Use explicitly typed local variables to establish the intended width in these cases.
+
+### Function-body defer
+
+Ordinary `defer { ... }` declarations directly in a function body can use supported scalar
+statements and assertions. The verifier registers each declaration in source order and runs
+only the already registered blocks on each normal exit, in reverse order. A block observes the
+latest values of the locals visible at its declaration; the scalar return expression is captured
+before any deferred blocks run. Deferred assertions and safety checks precede postconditions.
+Unsupported constructs are still checked at registration on an unreachable path. Nested-scope
+and conditional `defer`, `defer(fn)`, deferred result access, and control transfers from deferred
+blocks are not modeled. This does not prove unwinding behavior on panic.
 
 Heap safety, loop invariants, `old(...)`, and `decreases` clauses are not yet implemented.
 These checks are not a whole-language guarantee against panics.
