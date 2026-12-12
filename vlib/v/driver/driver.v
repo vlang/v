@@ -422,7 +422,7 @@ fn tcc_atomic_arg(prefs &pref.Preferences, tcc_path string, tcc_includes string)
 		return ''
 	}
 	wrapv_flag := c_wrapv_flag(prefs.normalized_target_os())
-	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+	cache_dir := v3_object_cache_dir()
 	signature := modulecache.file_signature(atomic_s)
 	if signature.len == 0 {
 		return atomic_s
@@ -897,7 +897,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	}
 	object_flag_plan := c_object_flag_plan(flags, environment_c_flags, primary_compiler_flags,
 		optimization_flags, c_compiler)
-	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+	cache_dir := v3_object_cache_dir()
 	ensure_native_object_cache_dir(cache_dir)!
 	can_use_plan := v3_native_compiler_cacheable_in_root(c_compiler, stats.vroot)
 		&& !v3_c_link_plan_has_overrides(flags, false)
@@ -2031,7 +2031,7 @@ fn compile_v3_dev_dylib(prefix_object string, cached_objects []string, resolved_
 	for flag in link_flags {
 		clean := flag.trim(' \t\r\n"\'')
 		if (clean.ends_with('.a') || (c_flag_is_object_file(clean)
-			&& !clean.contains('/v3_thirdparty_objs/'))) && os.is_file(clean) {
+			&& !v3_is_object_cache_path(clean))) && os.is_file(clean) {
 			hash = c_hash_bytes(hash, os.real_path(clean).bytes())
 			hash = c_hash_bytes(hash, c_object_file_signature(clean, true, mut stats).bytes())
 		}
@@ -2455,7 +2455,7 @@ fn compile_c_object_with_manifest(obj_path string, source_file string, compiler 
 	cache_dir := if resolved_cache_dir != '' {
 		resolved_cache_dir
 	} else {
-		path := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+		path := v3_object_cache_dir()
 		ensure_native_object_cache_dir(path)!
 		os.real_path(path)
 	}
@@ -20006,6 +20006,46 @@ fn v3_is_tcc_compilation_failure(c_compiler string, output string) bool {
 	return false
 }
 
+// v3_object_cache_prefix names the driver-owned object cache. The hex suffix
+// tells driver artifacts apart from user files in an explicit V3CACHE root, the
+// same way v3_module_cache_<hex> roots are recognised.
+const v3_object_cache_prefix = 'v3_thirdparty_objs_'
+
+fn v3_is_owned_object_cache_name(name string) bool {
+	if !name.starts_with(v3_object_cache_prefix) {
+		return false
+	}
+	suffix := name[v3_object_cache_prefix.len..]
+	return suffix.len > 0 && suffix.bytes().all(it.is_hex_digit())
+}
+
+fn v3_is_object_cache_name(name string) bool {
+	return name == 'v3_thirdparty_objs' || v3_is_owned_object_cache_name(name)
+}
+
+fn v3_is_object_cache_path(path string) bool {
+	for part in path.replace('\\', '/').split('/') {
+		if v3_is_object_cache_name(part) {
+			return true
+		}
+	}
+	return false
+}
+
+// v3_object_cache_dir returns the root for cached third-party C objects.
+// Test sessions share V3CACHE, so keeping the object cache under it lets later
+// sessions reuse those objects instead of recompiling them. Without an explicit
+// V3CACHE the cache stays in VTMP, as before.
+fn v3_object_cache_dir() string {
+	if configured := os.getenv_opt('V3CACHE') {
+		if configured.len > 0 {
+			key := sha256.hexhash('v3_thirdparty_objs_v1')[..16]
+			return os.join_path(os.abs_path(configured), '${v3_object_cache_prefix}${key}')
+		}
+	}
+	return os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+}
+
 // v3_cache_artifact_dir_names are the fixed-name persistent caches a build links
 // artifacts out of. Module caches have a hexadecimal root key suffix.
 const v3_cache_artifact_dir_names = ['v3_thirdparty_objs', 'v3_fastc_unit_cache', 'v3_fastc_link_cache',
@@ -20027,6 +20067,9 @@ const v3_cache_recovery_env = 'V3_INTERNAL_CACHE_RECOVERY'
 
 fn v3_cache_artifact_dir_name(name string, include_fixed_caches bool) bool {
 	if include_fixed_caches && name in v3_cache_artifact_dir_names {
+		return true
+	}
+	if v3_is_owned_object_cache_name(name) {
 		return true
 	}
 	if !name.starts_with('v3_module_cache_') {
