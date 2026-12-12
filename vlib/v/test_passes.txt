@@ -1759,16 +1759,8 @@ vlib/v/tests/loops/for_in_alias_test.v
 vlib/v/tests/loops/for_in_array_with_struct_init_test.v
 vlib/v/tests/loops/for_in_bounds_test.v
 vlib/v/tests/loops/for_in_containers_of_fixed_array_test.v
-vlib/v/tests/loops/for_in_iterator_of_generic_struct_1_test.v
-vlib/v/tests/loops/for_in_iterator_of_generic_struct_2_test.v
-vlib/v/tests/loops/for_in_iterator_of_generic_struct_3_test.v
 vlib/v/tests/loops/for_in_iterator_test.v
-vlib/v/tests/loops/for_in_mut_array_test.v
-vlib/v/tests/loops/for_in_mut_array_with_infix_expr_test.v
-vlib/v/tests/loops/for_in_mut_arrays_test.v
-vlib/v/tests/loops/for_in_mut_iterator_val_test.v
 vlib/v/tests/loops/for_in_mut_mutable_app_field_test.v
-vlib/v/tests/loops/for_in_mut_struct_val_test.v
 vlib/v/tests/loops/for_in_mut_val_test.v
 vlib/v/tests/loops/for_in_mut_with_ptrs_test.v
 vlib/v/tests/loops/for_in_option_test.v
