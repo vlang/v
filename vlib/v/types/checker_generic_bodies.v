@@ -168,18 +168,34 @@ fn (mut tc TypeChecker) check_generic_fn_body(node flat.Node, fn_idx int, params
 // an unknown identifier of a statement that does not depend on the type
 // parameters: `arr` in `new_len := arr.len * n` is undefined whether `T` is
 // `int` or `string`.
+// Return arity is fixed by the declaration too. Concrete return types can be
+// checked here when the returned expression does not depend on a type parameter.
 fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx int, params map[u32]bool) {
 	open := tc.check_generic_fn_body_as(node, fn_idx, map[u32]u32{})
 	dependent := tc.type_param_dependent_names(node, params)
 	mut statements := map[int]bool{}
 	for err in open.errors {
 		if is_visibility_error(err.msg)
+			|| is_generic_return_arity_error(err)
+			|| (is_concrete_return_error(err) && !type_id_names_any(node.typ, params)
+				&& !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
+					statements))
 			|| (err.kind == .unknown_ident
 				&& !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
 					statements)) {
 			tc.errors << err
 		}
 	}
+}
+
+fn is_generic_return_arity_error(err TypeError) bool {
+	if err.kind != .return_mismatch {
+		return false
+	}
+	return err.msg == 'unexpected argument, current function does not return anything'
+		|| (err.msg.starts_with('expected ')
+			&& (err.msg.ends_with(' argument') || err.msg.ends_with(' arguments')
+				|| err.msg.contains(' argument, but got ') || err.msg.contains(' arguments, but got ')))
 }
 
 // is_visibility_error reports whether `msg` says that a module uses what is

@@ -3066,7 +3066,12 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 			} else {
 				'argument'
 			}
-			tc.record_error_at(.return_mismatch, 'expected `${expected.name()}` ${noun}', id, tc.noreturn_statement_diagnostic_pos(id))
+			mut expected_name := expected.name()
+			if tc.fn_context.generic_params.len > 0 && type_contains_unknown(expected)
+				&& tc.valid_node_id(flat.NodeId(tc.fn_context.node_id)) {
+				expected_name = tc.a.node(flat.NodeId(tc.fn_context.node_id)).typ_text()
+			}
+			tc.record_error_at(.return_mismatch, 'expected `${expected_name}` ${noun}', id, tc.noreturn_statement_diagnostic_pos(id))
 		}
 		return
 	}
