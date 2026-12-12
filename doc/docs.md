@@ -267,6 +267,78 @@ Both `0.4.12` and `v0.4.12` are accepted. The special aliases `latest` and
 V searches for `.vvmrc` from the target path upward and stops at repository and
 project boundaries such as `.git`, `.hg`, `.svn`, and `.v.mod.stop`.
 
+### Pinning a project
+
+Write the wanted version token into `.vvmrc`:
+
+```sh
+printf '0.4.12\n' > .vvmrc
+```
+
+Do not redirect `v --version`: it prints a banner such as `V 0.5.2 cb5b23e`,
+which the launcher would treat as an unknown version.
+
+The file holds a single version line (`0.4.12`; `v0.4.12` is also accepted).
+Keep it to that one line, with no comments, so that `vlang/setup-v` can read
+the same file. The pin applies to the folder that holds `.vvmrc` and all of
+its subfolders, for commands that compile, run or check V code (`v file.v`,
+`v run file.v`, `v -check file.v`). Commands that the launcher hands to a
+separate tool, such as `v fmt`, `v test`, `v vet`, `v doc` or `v repl`, do
+not read `.vvmrc` and use the current installation. Outside that scope the
+default V is used. The search stops at `.git`, `.hg`, `.svn`, and
+`.v.mod.stop`.
+
+When the pinned version is missing, `v` prints a warning naming the `.vvmrc`
+path and the requested version, then continues with the current compiler.
+Set `V_SKIP_VVMRC=1` to bypass the pin.
+
+### Installing and switching versions
+
+`v --version` prints the current compiler banner and returns; it does not
+install or select another compiler, and extra arguments are ignored. To use
+a pinned version, place a matching compiler where the lookup finds it: an
+executable named `<version>` or `v<version>` on `PATH`, `v<version>` under
+`/usr/local/bin`, `<version>/bin/v` under `/usr/lib/v`, or
+`<version>/bin/v` (`versions/<version>/bin/v`) under the directory named by
+`VVM_HOME` or `VVM_DIR`. Those variables are only consulted when explicitly
+set; no `~/.vvm` default is applied. Remove an installed version by deleting
+its directory.
+
+### GitHub Actions
+
+`vlang/setup-v` already works with the pin file, with no extra steps:
+
+```yaml
+- uses: vlang/setup-v@v1.7
+  with:
+    version-file: .vvmrc
+```
+
+setup-v reads the same pin file, fetches the requested revision, and builds
+it from source when no matching executable is present.
+
+### Docker
+
+Install the pinned version into the image at build time, not when the
+container starts.
+
+### Prebuilt binaries by platform
+
+Checked on 2026-10-28 for 0.4.12, 0.5.1 and 0.5.2:
+
+- Assets: `v_linux.zip`, `v_linux_arm64.zip`, `v_macos_arm64.zip`,
+  `v_macos_x86_64.zip` and `v_windows.zip` (x64 only).
+- Linux: glibc distributions only. The 0.5.2 x64 binary needs glibc 2.34
+  or newer (Debian 12+, Ubuntu 22.04+). Alpine / musl is not supported.
+- macOS: 0.5.1 and 0.5.2 need macOS 15.0 or newer. 0.4.12 needs 13.0 on
+  x86_64 and 14.0 on arm64.
+- Every other platform builds from source.
+
+### Migrating from `oldv`
+
+`doc/docs.md` previously documented `oldv --command`. Prefer the built-in
+`.vvmrc` workflow above; `oldv` remains available for historic checkouts.
+
 ## The default compiler
 
 On every native platform, the top-level `v` executable contains the default
