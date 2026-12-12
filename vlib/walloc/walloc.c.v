@@ -569,7 +569,7 @@ pub fn (mut w Walloc) calloc(size uint) voidptr {
 		// symbol would break the calloc path.
 		bytes := &u8(ptr)
 		for i in u32(0) .. size {
-			unsafe { bytes[i] = 0 }
+			bytes[i] = 0
 		}
 		return ptr
 	}
