@@ -15,12 +15,12 @@ fn test_sumtype_layout_detects_value_cycles() {
 	mut seen := map[u32]ValueLayoutState{}
 	seen[flat.source_type_id('Tree')] = .active
 	assert tc.value_type_has_cycle(branch, mut seen)
-	pointer := Type(Pointer{ base_type: &Type(tree) })
+	pointer := Type(Pointer{ base_type: unsafe { &Type(tree) } })
 	tc.structs[flat.source_type_id('Branch')] = [StructField{ name: 'child', typ: pointer }]
 	seen.clear()
 	seen[flat.source_type_id('Tree')] = .active
 	assert !tc.value_type_has_cycle(branch, mut seen)
-	array := Type(Array{ elem_type: &Type(tree) })
+	array := Type(Array{ elem_type: unsafe { &Type(tree) } })
 	tc.structs[flat.source_type_id('Branch')] = [StructField{ name: 'children', typ: array }]
 	seen.clear()
 	seen[flat.source_type_id('Tree')] = .active
@@ -99,12 +99,12 @@ fn test_sum_references_require_the_same_storage_type() {
 	tc.sum_types.set(flat.source_type_id('Value'), ['Item', 'int'])
 	item := Type(Struct{ name_id: flat.source_type_id('Item') })
 	sum := Type(SumType{ name_id: flat.source_type_id('Value') })
-	item_ref := Type(Pointer{ base_type: &Type(item) })
-	sum_ref := Type(Pointer{ base_type: &Type(sum) })
+	item_ref := Type(Pointer{ base_type: unsafe { &Type(item) } })
+	sum_ref := Type(Pointer{ base_type: unsafe { &Type(sum) } })
 	assert !tc.type_compatible(item_ref, sum_ref)
 	assert !tc.receiver_compatible(item_ref, sum_ref)
-	actual := Type(Array{ elem_type: &Type(item_ref) })
-	expected := Type(Array{ elem_type: &Type(sum_ref) })
+	actual := Type(Array{ elem_type: unsafe { &Type(item_ref) } })
+	expected := Type(Array{ elem_type: unsafe { &Type(sum_ref) } })
 	assert !tc.type_compatible(actual, expected)
 }
 

@@ -80,9 +80,9 @@ __VISIBILITY__fn (mut c C.Iterator) next() ?int {
 fn test_c_backed_alias_inherits_nearest_alias_method() {
 	mut tc := TypeChecker.new(&flat.FlatAst{})
 	base := Type(Struct{ name_id: flat.source_type_id('C.Counter') })
-	inner := Type(Alias{ name_id: flat.source_type_id('Base'), base_type: &Type(base) })
-	middle := Type(Alias{ name_id: flat.source_type_id('Middle'), base_type: &Type(inner) })
-	outer := Type(Alias{ name_id: flat.source_type_id('Wrapped'), base_type: &Type(middle) })
+	inner := Type(Alias{ name_id: flat.source_type_id('Base'), base_type: unsafe { &Type(base) } })
+	middle := Type(Alias{ name_id: flat.source_type_id('Middle'), base_type: unsafe { &Type(inner) } })
+	outer := Type(Alias{ name_id: flat.source_type_id('Wrapped'), base_type: unsafe { &Type(middle) } })
 	tc.fn_ret_types['C.Counter.read'] = Type(int_)
 	tc.fn_ret_types['Base.read'] = Type(int_)
 	tc.fn_ret_types['Middle.read'] = Type(int_)
@@ -91,7 +91,7 @@ fn test_c_backed_alias_inherits_nearest_alias_method() {
 	assert tc.c_struct_receiver_method_name(outer, 'read') or { '' } == 'Base.read'
 	tc.fn_ret_types['Wrapped.read'] = Type(int_)
 	assert tc.c_struct_receiver_method_name(outer, 'read') or { '' } == 'Wrapped.read'
-	assert tc.c_struct_receiver_method_name(Type(Pointer{ base_type: &Type(outer) }), 'read') or { '' } == 'Wrapped.read'
+	assert tc.c_struct_receiver_method_name(Type(Pointer{ base_type: unsafe { &Type(outer) } }), 'read') or { '' } == 'Wrapped.read'
 	tc.fn_ret_types.delete('Wrapped.read')
 	tc.fn_ret_types.delete('Base.read')
 	assert tc.c_struct_receiver_method_name(outer, 'read') or { '' } == 'C.Counter.read'
@@ -100,9 +100,9 @@ fn test_c_backed_alias_inherits_nearest_alias_method() {
 fn test_c_pointer_alias_inherits_methods_without_losing_pointer_eligibility() {
 	mut tc := TypeChecker.new(&flat.FlatAst{})
 	base := Type(Struct{ name_id: flat.source_type_id('C.Counter') })
-	pointer := Type(Pointer{ base_type: &Type(base) })
-	inner := Type(Alias{ name_id: flat.source_type_id('CounterRef'), base_type: &Type(pointer) })
-	outer := Type(Alias{ name_id: flat.source_type_id('OuterRef'), base_type: &Type(inner) })
+	pointer := Type(Pointer{ base_type: unsafe { &Type(base) } })
+	inner := Type(Alias{ name_id: flat.source_type_id('CounterRef'), base_type: unsafe { &Type(pointer) } })
+	outer := Type(Alias{ name_id: flat.source_type_id('OuterRef'), base_type: unsafe { &Type(inner) } })
 	tc.fn_ret_types['C.Counter.read'] = Type(int_)
 	assert tc.c_struct_receiver_method_name(outer, 'read') or { '' } == 'C.Counter.read'
 	tc.fn_ret_types['CounterRef.read'] = Type(int_)

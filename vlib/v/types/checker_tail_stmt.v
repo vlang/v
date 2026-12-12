@@ -17827,6 +17827,29 @@ fn method_type_name(t &Type) u32 {
 	return 0
 }
 
+// sum_specialization_matches reports whether two sum-type spellings denote the
+// same concrete specialization: the same base sum with matching generic
+// arguments. sum_base_name alone erases the arguments, so Maybe[Inner] and
+// Maybe[string] would compare equal.
+fn (tc &TypeChecker) sum_specialization_matches(a_id u32, b_id u32) bool {
+	if tc.sum_base_name(a_id) != tc.sum_base_name(b_id) {
+		return false
+	}
+	a := flat.source_type_syntax(a_id)
+	b := flat.source_type_syntax(b_id)
+	a_args := if a.application_valid() { a.application_args() } else { []u32{} }
+	b_args := if b.application_valid() { b.application_args() } else { []u32{} }
+	if a_args.len != b_args.len {
+		return false
+	}
+	for i, arg in a_args {
+		if !tc.generic_type_arg_matches(arg, b_args[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 fn (tc &TypeChecker) sum_base_name(sum_name_id u32) u32 {
 	shape := flat.source_type_shape(sum_name_id)
 	if shape.has(.bracketed) {
