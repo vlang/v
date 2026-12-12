@@ -186,7 +186,7 @@ fn (owner LabelOwner) label() string {
 }
 
 fn fresh_label_owner() LabelOwner {
-	return LabelOwner{value: 'borrowed'.clone()}
+	return LabelOwner{ value: 'borrowed'.clone() }
 }
 
 fn copied_field_outlives_custom_receiver() {

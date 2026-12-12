@@ -1,9 +1,9 @@
 import db.sqlite
 
 struct InsertOnlyUser {
-	id int @[primary]
+	id      int    @[primary]
 	creator string @[immutable]
-	name string
+	name    string
 }
 
 fn main() {

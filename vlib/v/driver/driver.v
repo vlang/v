@@ -3749,10 +3749,56 @@ struct Amd64NativeSupport {
 	flags  []string
 }
 
+fn amd64_native_local_symbols(compiler string, object string, candidates []string) ![]string {
+	if candidates.len == 0 {
+		return []string{}
+	}
+	nm := shim_tool(compiler, ['-print-prog-name=nm'])!
+	output := shim_tool(nm, ['--defined-only', '--format=posix', object])!
+	mut wanted := map[string]bool{}
+	for name in candidates {
+		wanted[name] = true
+	}
+	mut result := []string{}
+	for line in output.split_into_lines() {
+		fields := line.fields()
+		if fields.len >= 2 && fields[1] in ['t', 'w'] && wanted[fields[0]]
+			&& fields[0] !in result {
+			result << fields[0]
+		}
+	}
+	result.sort()
+	return result
+}
+
+fn amd64_native_undefined_symbols(compiler string, object string) !map[string]bool {
+	nm := shim_tool(compiler, ['-print-prog-name=nm'])!
+	output := shim_tool(nm, ['--undefined-only', '--format=posix', object])!
+	mut result := map[string]bool{}
+	for line in output.split_into_lines() {
+		fields := line.fields()
+		if fields.len >= 2 && fields[1] == 'U' {
+			result[fields[0]] = true
+		}
+	}
+	return result
+}
+
+fn amd64_native_support_source_with_refs(source string, names []string) string {
+	if names.len == 0 {
+		return source
+	}
+	mut text := source
+	for i, name in names {
+		text += '\n__attribute__((used)) static void *__v_amd64_bridge_ref_${i} = (void *)&${name};\n'
+	}
+	return text
+}
+
 // amd64_native_support_object exposes functions from C headers inserted by V
 // modules. The C backend includes those headers in its translation unit; the
 // native backend needs a small object with the same helper definitions.
-fn amd64_native_support_object(a &flat.FlatAst, prefs &pref.Preferences, user_c_flags []string, optimization_flags []string, c_compiler string) !Amd64NativeSupport {
+fn amd64_native_support_object(a &flat.FlatAst, prefs &pref.Preferences, user_c_flags []string, optimization_flags []string, c_compiler string, bridge_symbols []string, native_object string) !Amd64NativeSupport {
 	// native_c_support_source starts with `#include <stdint.h>`: inlined headers
 	// can use the fixed-width integer types without declaring them.
 	support := native_c_support_source(a, prefs.vroot, prefs.target, prefs.compile_values)
@@ -3778,6 +3824,41 @@ fn amd64_native_support_object(a &flat.FlatAst, prefs &pref.Preferences, user_c_
 	if standard != '' {
 		args << standard
 	}
+	mut compiler_stats := CObjectCacheStats{
+		vroot:                 prefs.vroot
+		error_c_std_downgrade: prefs.error_c_std_downgrade
+	}
+	_, compiler_version := c_object_compiler_identity(compiler, mut compiler_stats)
+	inline_emit_flag := if compiler_version.to_lower_ascii().contains('clang') {
+		'-femit-all-decls'
+	} else {
+		'-fkeep-inline-functions'
+	}
+	discovery_object := support_object + '.symbols'
+	defer {
+		os.rm(discovery_object) or {}
+	}
+	mut discovery_args := args.clone()
+	discovery_args << [inline_emit_flag, '-O0', '-c', support_source, '-o', discovery_object]
+	for dir in include_dirs {
+		discovery_args << '-I${dir}'
+	}
+	discovery_args << compile_flags
+	discovery := cmdexec.run(compiler, discovery_args)
+	if discovery.exit_code != 0 {
+		os.rm(support_source) or {}
+		os.rm(support_object) or {}
+		return error('amd64 native C support discovery failed:\n${discovery.output}')
+	}
+	local_bridge_symbols := amd64_native_local_symbols(compiler, discovery_object, bridge_symbols) or {
+		os.rm(support_source) or {}
+		os.rm(support_object) or {}
+		return error('amd64 native C support symbol discovery failed: ${err}')
+	}
+	if local_bridge_symbols.len > 0 {
+		os.write_file(support_source,
+			amd64_native_support_source_with_refs(source_text, local_bridge_symbols))!
+	}
 	args << optimization_flags
 	args << ['-c', support_source, '-o', support_object]
 	for dir in include_dirs {
@@ -3789,6 +3870,38 @@ fn amd64_native_support_object(a &flat.FlatAst, prefs &pref.Preferences, user_c_
 		os.rm(support_source) or {}
 		os.rm(support_object) or {}
 		return error('amd64 native C support failed:\n${result.output}')
+	}
+	undefined_symbols := amd64_native_undefined_symbols(compiler, native_object) or {
+		os.rm(support_source) or {}
+		os.rm(support_object) or {}
+		return error('amd64 native object symbol check failed: ${err}')
+	}
+	local_symbols := amd64_native_local_symbols(compiler, support_object, local_bridge_symbols) or {
+		os.rm(support_source) or {}
+		os.rm(support_object) or {}
+		return error('amd64 native C support symbol check failed: ${err}')
+	}
+	exported_symbols := local_symbols.filter(it in undefined_symbols)
+	if exported_symbols.len > 0 {
+		objcopy := shim_tool(compiler, ['-print-prog-name=objcopy']) or {
+			os.rm(support_source) or {}
+			os.rm(support_object) or {}
+			return error('amd64 native C support objcopy lookup failed: ${err}')
+		}
+		globalized := support_object + '.global'
+		mut objcopy_args := []string{}
+		for name in exported_symbols {
+			objcopy_args << '--globalize-symbol=${name}'
+		}
+		objcopy_args << [support_object, globalized]
+		objcopy_result := cmdexec.run(objcopy, objcopy_args)
+		if objcopy_result.exit_code != 0 {
+			os.rm(globalized) or {}
+			os.rm(support_source) or {}
+			os.rm(support_object) or {}
+			return error('amd64 native C support symbol export failed:\n${objcopy_result.output}')
+		}
+		os.mv(globalized, support_object)!
 	}
 	return Amd64NativeSupport{
 		source: support_source
@@ -17408,8 +17521,19 @@ pub fn run(args []string) {
 			}
 			amd64_object_optimization_flags := v3_prod_c_object_optimization_flags(is_prod,
 				no_prod_options, false, parallel_cc, false, c_opt_level)
+			mut native_bridge_symbols := []string{}
+			for function in m.funcs {
+				if function.is_c_extern {
+					name := function.name.trim_string_left('C.')
+					if name.len > 0 && arm64_is_c_identifier(name)
+						&& name !in native_bridge_symbols {
+						native_bridge_symbols << name
+					}
+				}
+			}
+			native_bridge_symbols.sort()
 			native_support := amd64_native_support_object(a, prefs, user_c_flags,
-				amd64_object_optimization_flags, c_compiler) or {
+				amd64_object_optimization_flags, c_compiler, native_bridge_symbols, obj_file) or {
 				os.rm(obj_file) or {}
 				eprintln(err.msg())
 				exit(1)

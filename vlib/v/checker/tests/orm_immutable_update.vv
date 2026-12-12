@@ -6,7 +6,7 @@ struct AuditFields {
 
 struct InsertOnlyUser {
 	AuditFields
-	id int @[primary; immutable]
+	id   int @[primary; immutable]
 	name string
 }
 

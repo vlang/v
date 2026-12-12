@@ -121,9 +121,11 @@ fn plain_loop(columns []PlainColumn) int {
 fn main() {
 	// Measure the original guarded pointer lookup independently of setup.
 	mut rows := {
-		'a': MapRow{ names: {
-			'x': 'y'
-		} }
+		'a': MapRow{
+			names: {
+				'x': 'y'
+			}
+		}
 	}
 	C.interpolation_heap_start()
 	assert map_reference(rows, 'a') == 1

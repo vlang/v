@@ -3,14 +3,18 @@ module main
 fn C.exit(int)
 fn C.puts(&u8) int
 fn C.free(voidptr)
+
 fn v3_aligned_memdup(src voidptr, size i64, alignment u64) voidptr { return unsafe { nil } }
+
 fn v3_heap_array(value []i64) &[]i64 { return unsafe { nil } }
+
 fn pointer_slots(data voidptr) &voidptr {
 	return unsafe { &voidptr(data) }
 }
 
 __global g_main_argc = int(0)
 __global g_main_argv = unsafe { nil }
+
 fn arguments() []string { return []string{} }
 
 fn check_aligned() {
@@ -59,19 +63,19 @@ fn main() {
 	args := arguments()
 	if args.len != 2 { C.exit(100) }
 	case_name := args[1]
-	if case_name == "aligned" {
+	if case_name == 'aligned' {
 		check_aligned()
-	} else if case_name == "array" {
+	} else if case_name == 'array' {
 		check_array()
-	} else if case_name == "pointers" {
+	} else if case_name == 'pointers' {
 		check_pointers()
-	} else if case_name == "all" {
+	} else if case_name == 'all' {
 		check_aligned()
-		C.puts(c"aligned")
+		C.puts(c'aligned')
 		check_array()
-		C.puts(c"array")
+		C.puts(c'array')
 		check_pointers()
-		C.puts(c"pointers")
+		C.puts(c'pointers')
 	} else {
 		C.exit(101)
 	}

@@ -95,11 +95,9 @@ fn test_native_execution_agrees_with_narrow_promotion_regressions() {
 }
 
 fn native_promotion_contract(value u8) u8
-	ensures
-		(~value | u8(0)) < 0
-{
-	return value
-}
+
+ensures(~value | u8(0)) < 0
+return value
 
 fn test_assertion_capture_and_contract_expressions_use_their_runtime_boundaries() ! {
 	config := width_solver() or { return }

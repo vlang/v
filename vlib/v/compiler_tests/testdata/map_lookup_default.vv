@@ -106,7 +106,7 @@ fn check_missing(values map[string]Entry, nested map[string]Nested) {
 fn main() {
 	mut values := {
 		'present': Entry{
-			names: {
+			names:  {
 				'x': 'y'
 			}
 			marker: 7
@@ -115,7 +115,7 @@ fn main() {
 	nested := {
 		'present': Nested{
 			inner: Entry{
-				names: {
+				names:  {
 					'x': 'y'
 				}
 				marker: 8

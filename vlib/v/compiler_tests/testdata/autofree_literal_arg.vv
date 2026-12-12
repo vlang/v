@@ -149,12 +149,12 @@ fn read_probe(value Probe) bool {
 }
 
 fn automatic_literal() {
-	assert read_probe(Probe{live: true})
+	assert read_probe(Probe{ live: true })
 }
 
 @[manualfree]
 fn manual_literal() {
-	assert read_probe(Probe{live: true})
+	assert read_probe(Probe{ live: true })
 }
 
 fn main() {
