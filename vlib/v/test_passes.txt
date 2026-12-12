@@ -775,9 +775,8 @@ vlib/v/tests/autofree_result_method_chain_test.v
 vlib/v/tests/backtrace_test.v
 vlib/v/tests/blank_ident_test.v
 vlib/v/tests/bool_cast_int_test.v
-vlib/v/tests/builtin_arrays/array_2d_append_empty_array_test.v
 vlib/v/tests/builtin_arrays/array_access_optimisation_test.v
-vlib/v/tests/builtin_arrays/array_append_map_with_or_expr_test.v
+vlib/v/tests/builtin_arrays/array_append_expressions_test.v
 vlib/v/tests/builtin_arrays/array_append_short_struct_test.v
 vlib/v/tests/builtin_arrays/array_as_interface_test.v
 vlib/v/tests/builtin_arrays/array_cast_test.v
@@ -795,7 +794,7 @@ vlib/v/tests/builtin_arrays/array_fixed_map_values_test.v
 vlib/v/tests/builtin_arrays/array_fixed_op_overload_test.v
 vlib/v/tests/builtin_arrays/array_fixed_ptr_test.v
 vlib/v/tests/builtin_arrays/array_fixed_struct_field_test.v
-vlib/v/tests/builtin_arrays/array_get_anon_fn_value_test.v
+vlib/v/tests/builtin_arrays/array_function_values_test.v
 vlib/v/tests/builtin_arrays/array_grow_cap_test.v
 vlib/v/tests/builtin_arrays/array_index_option_test.v
 vlib/v/tests/builtin_arrays/array_init_call_order_test.v
@@ -813,11 +812,7 @@ vlib/v/tests/builtin_arrays/array_map_ref_test.v
 vlib/v/tests/builtin_arrays/array_methods_test.v
 vlib/v/tests/builtin_arrays/array_nested_call_test.v
 vlib/v/tests/builtin_arrays/array_of_alias_op_overload_test.v
-vlib/v/tests/builtin_arrays/array_of_alias_pop_test.v
-vlib/v/tests/builtin_arrays/array_of_alias_slice_test.v
-vlib/v/tests/builtin_arrays/array_of_anon_fn_call_test.v
 vlib/v/tests/builtin_arrays/array_of_fixed_array_test.v
-vlib/v/tests/builtin_arrays/array_of_fns_index_call_with_direct_array_access_test.v
 vlib/v/tests/builtin_arrays/array_of_fns_index_call_with_embeded_array_call_test.v
 vlib/v/tests/builtin_arrays/array_of_functions_direct_call_test.v
 vlib/v/tests/builtin_arrays/array_of_interface_init_test.v
@@ -830,7 +825,6 @@ vlib/v/tests/builtin_arrays/array_of_ptrs_test.v
 vlib/v/tests/builtin_arrays/array_of_reference_sumtype_test.v
 vlib/v/tests/builtin_arrays/array_of_sumtype_append_aggregate_type_test.v
 vlib/v/tests/builtin_arrays/array_of_sumtype_append_alias_test.v
-vlib/v/tests/builtin_arrays/array_of_sumtype_append_array_of_sumtype_test.v
 vlib/v/tests/builtin_arrays/array_of_sumtype_append_literal_type_test.v
 vlib/v/tests/builtin_arrays/array_of_sumtype_init_test.v
 vlib/v/tests/builtin_arrays/array_of_sumtype_with_default_test.v
