@@ -498,6 +498,9 @@ fn main() {
 		pointer := &ReservedNode(values.data)
 		pointer[6] = ReservedNode{value: 17, text: "far"}
 		assert values.len == 0
+		// Spare capacity of `[]T{cap: n}` is uninitialized native memory (`-gc none`
+		// uses malloc), so write the slot before it is read through the header.
+		pointer[1] = ReservedNode{}
 		assert pointer[1].value == 0
 		mut header := array{data: pointer + 6, len: 1, cap: 1, element_size: sizeof(ReservedNode)}
 		set_first(mut header)
