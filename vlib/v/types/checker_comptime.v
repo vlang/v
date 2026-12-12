@@ -2781,8 +2781,16 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 	if node.kind == .array_init {
 		tc.check_missing_array_init_interface_type_args(id, node)
 		tc.check_array_init(id, node)
-		if unalias_type(tc.resolve_type(id)) is Array && tc.array_init_may_allocate(node) {
+		array_type := unalias_type(tc.resolve_type(id))
+		if array_type is Array && tc.array_init_may_allocate(node) {
 			tc.warn_alloc('array initialization', id, node.pos)
+		}
+		if array_type is Array || array_type is ArrayFixed {
+			// `[]datatypes.Set[S]{len: 1}` stores maps with a struct key.
+			mut seen := []u32{}
+			if key := tc.unsupported_struct_map_key(array_type, mut seen, 0) {
+				tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, node.pos)
+			}
 		}
 		$if ownership ? {
 			if !tc.ownership_aggregate_consumption_deferred(id) {
@@ -3110,9 +3118,11 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 			&& node.children_count == 0 {
 			tc.record_error_at(.unknown_type, 'cannot use Result type as map value type', id, node.pos)
 		}
-		if map_type is Map && unalias_type(map_type.key_type) is Struct {
-			if map_type.key_type.source_type_id() != comptime_source_type_any {
-				tc.record_error_at(.unknown_type, 'map key type `${map_type.key_type.name()}` not supported', id, node.pos)
+		if map_type is Map {
+			// The key, or a value such as `datatypes.Set[S]` that stores a map.
+			mut seen := []u32{}
+			if key := tc.unsupported_struct_map_key(map_type, mut seen, 0) {
+				tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, node.pos)
 			}
 		}
 		if !has_unhandled_result {

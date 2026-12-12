@@ -12864,6 +12864,11 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		})
 		t.validate_concrete_map_key(map_type)
 	}
+	if node.kind in [.struct_init, .array_init] && cloned_source_value != node.source_value_id() {
+		// `Set[T]{}` instantiated as `Set[S]{}` stores a `map[S]u8` field,
+		// and `[]Set[T]{len: 1}` stores such sets.
+		t.validate_concrete_struct_map_keys(cloned_source_value)
+	}
 	if node.kind in [.block, .index] {
 		nominal_type_source_id := t.generic_clone_decl_alias_type(clone_id)
 		if t.generic_type_text_contains_alias(nominal_type_source_id, t.cur_module) {
@@ -12916,13 +12921,31 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 
 fn (mut t Transformer) validate_concrete_map_key(map_type_id u32) {
 	if isnil(t.tc) { return }
-	key_type_source_id, _ := t.map_type_parts(map_type_id)
+	key_type_source_id, value_type_source_id := t.map_type_parts(map_type_id)
 
 	if t.generic_arg_is_unresolved(key_type_source_id) { return }
 	resolved_key := types.unalias_type(t.tc.parse_type(key_type_source_id))
 	if resolved_key is types.Struct && resolved_key.source_type_id() != semantic_map_key_any_type_id
 		&& (resolved_key.source_type_id() in t.tc.structs || resolved_key.source_type_id() in t.structs) {
 		t.record_monomorph_error('map key type `${resolved_key.name()}` not supported')
+		return
+	}
+	// A value such as `datatypes.Set[T]` with `T = S` stores a map with a struct key.
+	if value_type_source_id != 0 && !t.generic_arg_is_unresolved(value_type_source_id) {
+		if key := t.tc.unsupported_struct_map_key_in_type(value_type_source_id) {
+			t.record_monomorph_error('map key type `${key.name()}` not supported')
+		}
+	}
+}
+
+// validate_concrete_struct_map_keys rejects a specialized generic struct or
+// array literal whose type stores a map with a struct key.
+fn (mut t Transformer) validate_concrete_struct_map_keys(struct_type_id u32) {
+	if isnil(t.tc) || struct_type_id == 0 || t.generic_arg_is_unresolved(struct_type_id) {
+		return
+	}
+	if key := t.tc.unsupported_struct_map_key_in_type(struct_type_id) {
+		t.record_monomorph_error('map key type `${key.name()}` not supported')
 	}
 }
 
