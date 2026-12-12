@@ -9413,6 +9413,47 @@ fn (mut tc TypeChecker) ownership_multi_assign_temp_name(assign_id flat.NodeId, 
 	return '${tc.ownership_state().cur_fn}__multi_assign_${int(assign_id)}_${idx}'
 }
 
+// ownership_mark_autofree_borrowed_field_copy makes `a := b.f` copy the field under -autofree
+// when the function doesn't own `b`, such as a by-value parameter: the caller still owns
+// the field and frees it, so `a` must not take it over and drop it. A value that can't be
+// copied is only borrowed by `a`, which then drops nothing.
+fn (mut tc TypeChecker) ownership_mark_autofree_borrowed_field_copy(lhs_name string, rhs_name string, rhs_id flat.NodeId, assign_id flat.NodeId) bool {
+	if !rhs_name.contains('.') || rhs_name.starts_with('.') {
+		return false
+	}
+	root := rhs_name.all_before('.').all_before('[')
+	if root.len == 0 || root == lhs_name || !tc.name_has_local_binding(root)
+		|| tc.ident_is_global_binding(root) {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(rhs_id)
+	if !tc.valid_node_id(clean_id) || tc.a.nodes[int(clean_id)].kind != .selector {
+		return false
+	}
+	mut st := tc.ownership_state()
+	if root in st.owned_vars || rhs_name in st.owned_vars || root in st.moved_vars {
+		return false
+	}
+	typ := tc.resolve_type(clean_id)
+	if !tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	// A sum with a pointer variant carries an explicit runtime owner, which a copy moves.
+	mut seen := map[u32]bool{}
+	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
+		return false
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(clean_id, typ) {
+		st.owned_vars.delete(lhs_name)
+		st.owned_var_types.delete(lhs_name)
+		return true
+	}
+	st.borrowed_projection_actions[int(rhs_id)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	tc.ownership_mark_owned(lhs_name, typ, assign_id)
+	return true
+}
+
 fn (mut tc TypeChecker) ownership_commit_multi_assign_temp(temp_name string, lhs_name string, assign_id flat.NodeId) {
 	if temp_name == '' || lhs_name == '' {
 		return
@@ -9595,6 +9636,10 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 			// A read of a scalar copies its value even when the source is borrowed.
 			st.owned_vars.delete(lhs_name)
 			st.owned_var_types.delete(lhs_name)
+			return
+		}
+		if tc.autofree_mode
+			&& tc.ownership_mark_autofree_borrowed_field_copy(lhs_name, rhs_name, rhs_id, assign_id) {
 			return
 		}
 		tc.ownership_reject_global_move(rhs_name, assign_id, lhs_name, false)
