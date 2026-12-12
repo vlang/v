@@ -3640,122 +3640,126 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 // ownership_string_wraps_fresh_local_buffer reports whether `id` makes a string with
 // `vstring`, `vstring_with_len` or `tos`..`tos5` over a local that the function itself
 // fills with a new allocation. These constructors reuse the buffer instead of copying it,
-// so a buffer from a parameter, field, global, C call or pointer arithmetic stays borrowed.
+// so every other use of the local must be one that cannot keep the pointer: see
+// ownership_buffer_uses_are_local.
 fn (tc &TypeChecker) ownership_string_wraps_fresh_local_buffer(fn_node flat.Node, id flat.NodeId) bool {
-	call_id := tc.ownership_unwrap_unsafe_value(id)
-	if !tc.valid_node_id(call_id) {
-		return false
-	}
-	call := tc.a.node(call_id)
-	if call.kind != .call || call.children_count == 0 {
-		return false
-	}
-	callee := tc.a.child_node(call, 0)
-	mut buffer_id := flat.NodeId(-1)
-	if callee.kind == .selector && callee.children_count == 1
-		&& callee.value in ['vstring', 'vstring_with_len'] {
-		// The buffer check below only accepts `&u8`, `&char` and `voidptr` allocations,
-		// so this is the builtin method. Local types are not resolved during the prescan.
-		buffer_id = tc.a.child(callee, 0)
-	} else if callee.kind == .ident && call.children_count > 1
-		&& callee.value in ['tos', 'tos2', 'tos3', 'tos4', 'tos5'] {
-		resolved := tc.resolved_call_name(call_id) or { callee.value }
-		if resolved !in ['tos', 'tos2', 'tos3', 'tos4', 'tos5', 'builtin.${callee.value}']
-			|| !tc.ownership_fn_declared_in_builtin(callee.value) {
-			return false
-		}
-		buffer_id = tc.a.child(call, 1)
-	} else {
-		return false
-	}
-	buffer_ident_id := tc.ownership_unwrap_expr(buffer_id)
-	if !tc.valid_node_id(buffer_ident_id) {
-		return false
-	}
-	buffer := tc.a.node(buffer_ident_id)
-	if buffer.kind != .ident || buffer.value.len == 0 {
-		return false
-	}
+	buffer_id := tc.ownership_buffer_string_source(id) or { return false }
+	name := tc.a.node(buffer_id).value
 	mut decls := 0
 	for i in 0 .. fn_node.children_count {
 		child_id := tc.a.child(&fn_node, i)
-		child := tc.a.node(child_id)
-		if child.kind == .param {
-			if child.value == buffer.value {
+		if tc.a.node(child_id).kind == .param {
+			if tc.a.node(child_id).value == name {
 				return false
 			}
 			continue
 		}
-		if !tc.ownership_buffer_assigns_are_fresh(child_id, buffer.value, mut decls) {
+		if !tc.ownership_buffer_uses_are_local(child_id, name, mut decls) {
 			return false
 		}
 	}
 	return decls > 0
 }
 
-// ownership_buffer_assigns_are_fresh checks every write of `name` below `id`: each plain
-// or declaring assignment must store a new allocation or reallocate `name` itself, and
-// nothing may move, address or mutably pass the pointer. `decls` counts the declarations,
-// so a captured or global name is not accepted.
-fn (tc &TypeChecker) ownership_buffer_assigns_are_fresh(id flat.NodeId, name string, mut decls int) bool {
+// ownership_buffer_string_source returns the plain identifier that a builtin `vstring`,
+// `vstring_with_len` or `tos`..`tos5` call in `id` wraps.
+fn (tc &TypeChecker) ownership_buffer_string_source(id flat.NodeId) ?flat.NodeId {
+	call_id := tc.ownership_unwrap_unsafe_value(id)
+	if !tc.valid_node_id(call_id) {
+		return none
+	}
+	call := tc.a.node(call_id)
+	if call.kind != .call || call.children_count == 0 {
+		return none
+	}
+	callee := tc.a.child_node(call, 0)
+	mut buffer_id := flat.NodeId(-1)
+	if callee.kind == .selector && callee.children_count == 1
+		&& callee.value in ['vstring', 'vstring_with_len'] {
+		// The local must hold a `&u8`, `&char` or `voidptr` allocation, so this is the
+		// builtin method. Local types are not resolved during the prescan.
+		buffer_id = tc.a.child(callee, 0)
+	} else if callee.kind == .ident && call.children_count > 1
+		&& callee.value in ['tos', 'tos2', 'tos3', 'tos4', 'tos5'] {
+		if !tc.ownership_call_is_builtin(call_id, callee.value) {
+			return none
+		}
+		buffer_id = tc.a.child(call, 1)
+	} else {
+		return none
+	}
+	if !tc.valid_node_id(buffer_id) {
+		return none
+	}
+	buffer := tc.a.node(buffer_id)
+	if buffer.kind != .ident || buffer.value.len == 0 {
+		return none
+	}
+	return buffer_id
+}
+
+// ownership_buffer_uses_are_local checks every mention of `name` below `id` against an
+// allow-list of uses that cannot keep the pointer: a declaration or assignment of a new
+// allocation (counted in `decls`), a reallocation of itself, an element access `name[i]`,
+// pointer arithmetic passed to the builtin memory copy and fill functions, and the
+// string constructor of a `return`. Any other mention, including a different binding of
+// the same name or a closure capture, may alias the buffer.
+fn (tc &TypeChecker) ownership_buffer_uses_are_local(id flat.NodeId, name string, mut decls int) bool {
 	if !tc.valid_node_id(id) {
 		return true
 	}
 	node := tc.a.node(id)
 	match node.kind {
-		.fn_decl, .fn_literal, .lambda_expr {
-			return true
-		}
-		.ident {
-			// `f(mut buf)` can replace the pointer.
-			return !(node.is_mut && node.value == name)
-		}
-		.prefix, .postfix {
-			if node.op in [.amp, .inc, .dec] && node.children_count == 1
-				&& tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
-				return false
-			}
-		}
-		.field_init {
-			// Storing the pointer in another value would share the buffer with the string.
-			if node.children_count == 1 && tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
-				return false
-			}
-		}
-		.infix {
-			if node.op == .left_shift && node.children_count == 2
-				&& tc.ownership_expr_names_local(tc.a.child(node, 1), name) {
-				return false
-			}
-		}
-		.selector_assign, .index_assign {
-			if node.children_count == 2 && tc.ownership_expr_names_local(tc.a.child(node, 1), name) {
-				return false
-			}
+		.ident, .param {
+			return node.value != name
 		}
 		.decl_assign, .assign {
-			if node.children_count == 2 {
-				if tc.ownership_expr_names_local(tc.a.child(node, 1), name) {
+			if node.children_count == 2 && tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+				if node.kind == .assign && node.op != .assign {
 					return false
 				}
-				if tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
-					if node.kind == .assign && node.op != .assign {
-						return false
-					}
-					rhs_id := tc.a.child(node, 1)
-					if !tc.ownership_expr_is_fresh_buffer_allocation(rhs_id, name) {
-						return false
-					}
-					if node.kind == .decl_assign {
-						decls++
-					}
-					return tc.ownership_buffer_assigns_are_fresh(rhs_id, name, mut decls)
+				rhs_id := tc.a.child(node, 1)
+				if node.kind == .decl_assign {
+					decls++
 				}
-			} else {
-				// Multiple targets and multi-return assignments are not paired one to one.
-				for i in 0 .. node.children_count {
-					if tc.ownership_expr_names_local(tc.a.child(node, i), name) {
+				return tc.ownership_buffer_allocation_is_local(rhs_id, name, mut decls)
+			}
+		}
+		.index {
+			// `name[i]` reads or writes one byte. `&name[i]` is a prefix, rejected below.
+			if node.children_count == 2 && tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+				index_id := tc.a.child(node, 1)
+				if tc.valid_node_id(index_id) && tc.a.node(index_id).kind == .range {
+					return false
+				}
+				return tc.ownership_buffer_uses_are_local(index_id, name, mut decls)
+			}
+		}
+		.prefix {
+			if node.op == .amp && node.children_count == 1
+				&& tc.ownership_expr_mentions_name(tc.a.child(node, 0), name) {
+				return false
+			}
+		}
+		.call {
+			if tc.ownership_call_is_buffer_memory_op(id) {
+				for i in 1 .. node.children_count {
+					arg_id := tc.a.child(node, i)
+					if !tc.ownership_buffer_pointer_operand(arg_id, name, mut decls)
+						&& !tc.ownership_buffer_uses_are_local(arg_id, name, mut decls) {
 						return false
+					}
+				}
+				return true
+			}
+		}
+		.return_stmt {
+			if node.children_count == 1 {
+				expr_id := tc.a.child(node, 0)
+				if buffer_id := tc.ownership_buffer_string_source(expr_id) {
+					if tc.a.node(buffer_id).value == name {
+						return tc.ownership_buffer_uses_except(tc.ownership_unwrap_unsafe_value(expr_id),
+							buffer_id, name, mut decls)
 					}
 				}
 			}
@@ -3763,11 +3767,75 @@ fn (tc &TypeChecker) ownership_buffer_assigns_are_fresh(id flat.NodeId, name str
 		else {}
 	}
 	for i in 0 .. node.children_count {
-		if !tc.ownership_buffer_assigns_are_fresh(tc.a.child(node, i), name, mut decls) {
+		if !tc.ownership_buffer_uses_are_local(tc.a.child(node, i), name, mut decls) {
 			return false
 		}
 	}
 	return true
+}
+
+// ownership_buffer_uses_except checks the subtree `id` while allowing the node `allowed`.
+fn (tc &TypeChecker) ownership_buffer_uses_except(id flat.NodeId, allowed flat.NodeId, name string, mut decls int) bool {
+	if id == allowed || !tc.valid_node_id(id) {
+		return true
+	}
+	node := tc.a.node(id)
+	if node.kind in [.ident, .param] {
+		return node.value != name
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_buffer_uses_except(tc.a.child(node, i), allowed, name, mut decls) {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_buffer_pointer_operand reports whether `id` is `name`, a pointer cast of it,
+// or `name + offset`/`name - offset` whose offset does not mention the buffer.
+fn (tc &TypeChecker) ownership_buffer_pointer_operand(id flat.NodeId, name string, mut decls int) bool {
+	mut cur := tc.ownership_unwrap_unsafe_value(id)
+	for tc.valid_node_id(cur) && tc.a.node(cur).kind == .cast_expr
+		&& tc.a.node(cur).children_count == 1 {
+		cur = tc.ownership_unwrap_unsafe_value(tc.a.child(tc.a.node(cur), 0))
+	}
+	if !tc.valid_node_id(cur) {
+		return false
+	}
+	node := tc.a.node(cur)
+	if node.kind == .ident {
+		return node.value == name
+	}
+	if node.kind == .infix && node.op in [.plus, .minus] && node.children_count == 2 {
+		return tc.ownership_buffer_pointer_operand(tc.a.child(node, 0), name, mut decls)
+			&& !tc.ownership_expr_mentions_name(tc.a.child(node, 1), name)
+	}
+	return false
+}
+
+// ownership_call_is_buffer_memory_op reports builtin copy, fill and compare calls, which
+// read or write the bytes of their pointer arguments without keeping them.
+fn (tc &TypeChecker) ownership_call_is_buffer_memory_op(call_id flat.NodeId) bool {
+	call := tc.a.node(call_id)
+	if call.children_count == 0 {
+		return false
+	}
+	callee := tc.a.child_node(call, 0)
+	if callee.kind == .ident && callee.value in ['vmemcpy', 'vmemmove', 'vmemset', 'vmemcmp'] {
+		return tc.ownership_call_is_builtin(call_id, callee.value)
+	}
+	if callee.kind == .selector && callee.children_count == 1
+		&& callee.value in ['memcpy', 'memmove', 'memset', 'memcmp'] {
+		base := tc.a.child_node(callee, 0)
+		return base.kind == .ident && base.value == 'C'
+	}
+	return false
+}
+
+fn (tc &TypeChecker) ownership_call_is_builtin(call_id flat.NodeId, name string) bool {
+	// A module may declare its own function with a builtin name.
+	resolved := tc.resolved_call_name(call_id) or { name }
+	return resolved in [name, 'builtin.${name}'] && tc.ownership_fn_declared_in_builtin(name)
 }
 
 fn (tc &TypeChecker) ownership_expr_names_local(id flat.NodeId, name string) bool {
@@ -3779,7 +3847,25 @@ fn (tc &TypeChecker) ownership_expr_names_local(id flat.NodeId, name string) boo
 	return node.kind == .ident && node.value == name
 }
 
-fn (tc &TypeChecker) ownership_expr_is_fresh_buffer_allocation(id flat.NodeId, name string) bool {
+fn (tc &TypeChecker) ownership_expr_mentions_name(id flat.NodeId, name string) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind in [.ident, .param] && node.value == name {
+		return true
+	}
+	for i in 0 .. node.children_count {
+		if tc.ownership_expr_mentions_name(tc.a.child(node, i), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownership_buffer_allocation_is_local reports whether `id` stores a new builtin allocation,
+// or reallocates `name` itself, and whether its arguments keep the buffer local.
+fn (tc &TypeChecker) ownership_buffer_allocation_is_local(id flat.NodeId, name string, mut decls int) bool {
 	mut call_id := tc.ownership_unwrap_unsafe_value(id)
 	for tc.valid_node_id(call_id) && tc.a.node(call_id).kind == .cast_expr
 		&& tc.a.node(call_id).children_count == 1 {
@@ -3802,17 +3888,24 @@ fn (tc &TypeChecker) ownership_expr_is_fresh_buffer_allocation(id flat.NodeId, n
 	if callee.kind != .ident {
 		return false
 	}
+	mut first_arg := 1
 	if callee.value in ['v_realloc', 'realloc_data'] {
 		if !tc.ownership_expr_names_local(tc.a.child(call, 1), name) {
 			return false
 		}
+		first_arg = 2
 	} else if callee.value !in ['malloc', 'malloc_noscan', 'malloc_uninit', 'vcalloc', 'vcalloc_noscan'] {
 		return false
 	}
-	// A module may declare its own `malloc`, which can hand out shared storage.
-	resolved := tc.resolved_call_name(call_id) or { callee.value }
-	return resolved in [callee.value, 'builtin.${callee.value}']
-		&& tc.ownership_fn_declared_in_builtin(callee.value)
+	if !tc.ownership_call_is_builtin(call_id, callee.value) {
+		return false
+	}
+	for i in first_arg .. call.children_count {
+		if !tc.ownership_buffer_uses_are_local(tc.a.child(call, i), name, mut decls) {
+			return false
+		}
+	}
+	return true
 }
 
 // ownership_unwrap_unsafe_value looks through parentheses and `unsafe { expr }` blocks.
