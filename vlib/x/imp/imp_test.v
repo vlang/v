@@ -254,6 +254,180 @@ fn test_unknown_explicit_dep_is_rejected() {
 	assert !os.exists('log')
 }
 
+// test_depfile_discovered_inputs_invalidate_hash checks that an input named in
+// a depfile, and not declared in takes, defeats a hash flow's skip check.
+fn test_depfile_discovered_inputs_invalidate_hash() {
+	sandbox('depfile_hash')
+	os.write_file('src', '')!
+	os.write_file('header.h', 'a')!
+	mut c := new()
+	c.add_flow(
+		id:      'h'
+		takes:   ['src']
+		gives:   ['out']
+		depfile: 'out.d'
+		check:   .hash
+		flow:    fn (_ Flow) ! {
+			os.write_file('runs', (os.read_file('runs') or { '' }) + 'x')!
+			os.write_file('out', 'built')!
+			os.write_file('out.d', 'out: header.h \\\n  src')!
+		}
+	)
+	c.execute(['h'])!
+	c.execute(['h'])!
+	assert contents('runs') == 'x'
+	os.write_file('header.h', 'b')!
+	c.execute(['h'])!
+	assert contents('runs') == 'xx'
+}
+
+// test_depfile_escaped_space_in_hash_check checks that a real compiler-style
+// depfile keeps a spaced header name as one input.
+fn test_depfile_escaped_space_in_hash_check() {
+	sandbox('depfile_space')
+	os.write_file('src', '')!
+	os.write_file('header with space.h', 'a')!
+	mut c := new()
+	c.add_flow(
+		id:      'h'
+		takes:   ['src']
+		gives:   ['out']
+		depfile: 'out.d'
+		check:   .hash
+		flow:    fn (_ Flow) ! {
+			os.write_file('runs', (os.read_file('runs') or { '' }) + 'x')!
+			os.write_file('out', 'built')!
+			os.write_file('out.d', 'out: src header\\ with\\ space.h')!
+		}
+	)
+	c.execute(['h'])!
+	c.execute(['h'])!
+	assert contents('runs') == 'x'
+	os.write_file('header with space.h', 'b')!
+	c.execute(['h'])!
+	assert contents('runs') == 'xx'
+}
+
+// gcc_depfile is the `-MMD` output of GCC 16.1.0 (MSYS2) on Windows for a source
+// including `sub dir/a b.h`, `dollar$name.h`, `hash#name.h` and ten short
+// headers, wrapped over several lines. GCC escapes a space and a `#` with a
+// backslash, writes a `$` twice, continues a wrapped line with a backslash, and
+// ends its lines with CRLF.
+const gcc_depfile = 'many2.o: many2.c sub\\ dir/a\\ b.h dollar$$name.h hash\\#name.h \\\r\n long_header_1.h long_header_2.h long_header_3.h long_header_4.h \\\r\n long_header_5.h long_header_6.h long_header_7.h long_header_8.h \\\r\n long_header_9.h long_header_10.h\r\n'
+
+// test_parse_depfile_gcc_output checks a real compiler depfile, with its
+// escapes and continuations, against the paths it names.
+fn test_parse_depfile_gcc_output() {
+	sandbox('depfile_gcc')
+	os.write_file('out.d', gcc_depfile)!
+	paths := parse_depfile('out.d')!
+	assert paths == ['many2.c', 'sub dir/a b.h', 'dollar$name.h', 'hash#name.h', 'long_header_1.h',
+		'long_header_2.h', 'long_header_3.h', 'long_header_4.h', 'long_header_5.h', 'long_header_6.h',
+		'long_header_7.h', 'long_header_8.h', 'long_header_9.h', 'long_header_10.h']
+}
+
+// test_missing_depfile_state_forces_rebuild checks that losing the cached
+// discovered inputs makes an mtime flow rebuild instead of skipping, even when
+// its output is newer than its declared inputs.
+fn test_missing_depfile_state_forces_rebuild() {
+	sandbox('depfile_missing_state')
+	os.write_file('src', '')!
+	set_mtime('src', -100)
+	os.write_file('header.h', 'a')!
+	mut c := new()
+	c.add_flow(
+		id:      'build'
+		takes:   ['src']
+		gives:   ['out']
+		depfile: 'out.d'
+		flow:    fn (_ Flow) ! {
+			os.write_file('out', os.read_file('header.h') or { 'missing' })!
+			os.write_file('out.d', 'out: header.h')!
+		}
+	)
+	c.execute(['build'])!
+	assert contents('out') == 'a'
+	// the discovered input is known and the output is newer, so it skips
+	c.execute(['build'])!
+	assert contents('out') == 'a'
+	assert os.exists('.imp/deps/build')
+	os.rm('.imp/deps/build')!
+	os.write_file('header.h', 'b')!
+	c.execute(['build'])!
+	assert contents('out') == 'b'
+}
+
+// test_depfile_links_discovered_producers checks that a discovered input made
+// by another flow is linked on later runs, like Ninja depfiles.
+fn test_depfile_links_discovered_producers() {
+	sandbox('depfile_link')
+	os.write_file('src', '')!
+	mut c := new()
+	c.add_flow(
+		id:    'gen'
+		gives: ['header.h']
+		check: .none
+		flow:  fn (_ Flow) ! { os.write_file('header.h', 'v1')! }
+	)
+	c.add_flow(
+		id:      'build'
+		takes:   ['src']
+		gives:   ['out']
+		depfile: 'out.d'
+		check:   .none
+		flow:    fn (_ Flow) ! {
+			os.write_file('out', os.read_file('header.h') or { 'missing' })!
+			os.write_file('out.d', 'out: header.h')!
+		}
+	)
+	c.execute(['build'])!
+	// the first run cannot know the discovered input; the second can
+	os.rm('out')!
+	c.execute(['build'])!
+	assert contents('out') == 'v1'
+	// on the next pass, the discovered header makes gen a producer of build
+	mut next := new()
+	next.add_flow(
+		id:    'gen'
+		gives: ['header.h']
+		check: .none
+		flow:  fn (_ Flow) ! {
+			os.write_file('header.h', 'v2')!
+		}
+	)
+	next.add_flow(
+		id:      'build'
+		takes:   ['src']
+		gives:   ['out']
+		depfile: 'out.d'
+		check:   .none
+		flow:    fn (_ Flow) ! { os.write_file('out', os.read_file('header.h')!)! }
+	)
+	next.execute(['build'])!
+	assert contents('out') == 'v2'
+}
+
+// test_depfile_bad_file_fails checks that a depfile the tool failed to write
+// ends the build instead of silently caching nothing.
+fn test_depfile_bad_file_fails() {
+	sandbox('depfile_bad')
+	mut c := new()
+	c.add_flow(
+		id:      'h'
+		gives:   ['out']
+		depfile: 'missing.d'
+		check:   .none
+		flow:    fn (_ Flow) ! {
+			os.write_file('out', 'built')!
+		}
+	)
+	c.execute(['h']) or {
+		assert err.msg().contains('bad depfile')
+		return
+	}
+	assert false
+}
+
 // test_walks_do_not_follow_links checks that a link loop in an input directory
 // cannot trap the skip checks, which take a dangling link as an entry like any
 // other.
