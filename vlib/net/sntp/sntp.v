@@ -114,11 +114,19 @@ fn write_u64(mut out []u8, at int, n u64) {
 	write_u32(mut out, at + 4, u32(n))
 }
 
-fn read_u32(data []u8, at int) u32 {
+fn read_u32(data []u8, at int) u32
+	requires
+		at >= 0
+		at <= data.len - 4
+{
 	return u32(data[at]) << 24 | u32(data[at + 1]) << 16 | u32(data[at + 2]) << 8 | u32(data[at + 3])
 }
 
-fn read_u64(data []u8, at int) u64 {
+fn read_u64(data []u8, at int) u64
+	requires
+		at >= 0
+		at <= data.len - 8
+{
 	return u64(read_u32(data, at)) << 32 | u64(read_u32(data, at + 4))
 }
 
@@ -145,7 +153,7 @@ pub fn unix_micros_to_ntp(micros i64) u64 {
 	seconds := micros / 1_000_000 + ntp_epoch_offset
 	us := micros % 1_000_000
 	fraction := (us << 32) / 1_000_000
-	return u64(u32(seconds)) << 32 | u64(u32(fraction))
+	return u64(u32(seconds & i64(0xffff_ffff))) << 32 | u64(u32(fraction & i64(0xffff_ffff)))
 }
 
 // QueryOptions configures a query.
