@@ -3,12 +3,25 @@ import v.cmdexec
 
 const contract_vexe = os.getenv_opt('VEXE') or { @VEXE }
 
-fn contract_runtime_probe(name string, source string, flags []string) !os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'function_contract_${name}_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
+const contract_runtime_dir = os.join_path(os.vtmp_dir(), 'contract_runtime_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.mkdir(contract_runtime_dir) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(contract_runtime_dir) or {}
+}
+
+// Build on first use so a filtered run only compiles the modes it exercises.
+fn contract_program(name string, source string, flags []string) !string {
+	dir := os.join_path(contract_runtime_dir, name)
 	path := os.join_path(dir, 'main.v')
 	output := os.join_path(dir, 'program' + if os.user_os() == 'windows' { '.exe' } else { '' })
+	if os.is_file(output) {
+		return output
+	}
+	os.mkdir(dir)!
 	os.write_file(path, source)!
 	mut args := ['-gc', 'none']
 	args << flags
@@ -17,130 +30,45 @@ fn contract_runtime_probe(name string, source string, flags []string) !os.Result
 		'VFLAGS': ''
 	})
 	assert built.exit_code == 0, built.output
-	return cmdexec.run(output, [])
+	return output
+}
+
+// Each invocation gets its own process, including probes expected to panic.
+fn run_contract_case(name string, production bool) !os.Result {
+	mode := if production { 'production' } else { 'checked' }
+	flags := if production { ['-prod'] } else { []string{} }
+	program := contract_program(mode, $embed_file('testdata/runtime.vv').to_string(), flags)!
+	// Keep body and defer output ordered with contract failures on stderr.
+	return cmdexec.run_in_merged(program, [name], '')
 }
 
 fn test_contracts_preserve_u32_comparisons_and_evaluate_returns_once() ! {
-	result := contract_runtime_probe('scalar', "fn maximum(a u32, b u32) u32
-requires
-    a >= u32(0)
-ensures
-    result >= a
-    result >= b
-    result == a || result == b
-{
-    return if a >= b { a } else { b }
-}
-
-fn counted(value int) int {
-    println('evaluated')
-    return value
-}
-fn once(value int) int ensures result == value {
-    return counted(value)
-}
-fn saved(value int) int ensures result == value {
-    mut result := value
-    defer { result = value + 1 }
-    return result
-}
-fn main() {
-    println(maximum(u32(0xffffffff), u32(7)))
-    println(maximum(u32(8), u32(0xffffffff)))
-    println(once(42))
-    println(saved(7))
-}
-", [])!
+	result := run_contract_case('scalar', false)!
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == '4294967295\n4294967295\nevaluated\n42\n7'
 }
 
 fn test_contracts_support_immutable_arrays_strings_structs_and_value_returns() ! {
-	result := contract_runtime_probe('values', "struct Record {
-    name string
-    amount int
-}
-fn first(values []int) int
-requires values.len > 0
-ensures result == values[0]
-{ return values[0] }
-fn tail(values []int) []int
-requires values.len > 0
-ensures result == values[1..], result.len == values.len - 1
-{ return values[1..] }
-fn same_fixed(values [2]int) [2]int
-ensures result == values, result[..] == values[..]
-{ return values }
-fn suffix(value string) string
-requires value.len > 1
-ensures result == value[1..], result[0] == value[1]
-{ return value[1..] }
-fn is_member(value int, values []int) bool
-ensures result == (value in values)
-{ return value in values }
-fn greeting(value string) string
-ensures result == 'hello ' + value
-{ return 'hello ' + value }
-fn counted(value Record) Record {
-    println('struct evaluated')
-    return value
-}
-fn record(value Record) Record
-requires value.amount >= 0, value.name.len > 0
-ensures result == value, result.amount == value.amount, result.name == value.name
-{ return counted(value) }
-fn count(values map[string]int) int
-ensures result == values.len
-{ return values.len }
-fn wider(value u64) u64 ensures result == u64(value) { return value }
-fn fraction(value f64) f64 ensures result == value + f64(0) { return value }
-fn main() {
-    println(first([3, 5, 8]))
-    println(tail([3, 5, 8]))
-    println(same_fixed([7, 9]!)[1])
-    println(suffix('abc'))
-    println(is_member(5, [3, 5, 8]))
-    println(greeting('V'))
-    item := record(Record{name: 'item', amount: 7})
-    println(item.amount)
-    println(count({'one': 1, 'two': 2}))
-    println(wider(u64(9)))
-    println(fraction(1.5))
-}
-", [])!
+	result := run_contract_case('values', false)!
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == '3\n[5, 8]\n9\nbc\ntrue\nhello V\nstruct evaluated\n7\n2\n9\n1.5'
 }
 
 fn test_contract_failure_does_not_invoke_a_user_formatter() ! {
-	result := contract_runtime_probe('formatter', "struct Record { value int }
-fn (value Record) str() string {
-    println('formatter reached')
-    return 'record'
-}
-fn same(a Record, b Record) requires a == b {}
-fn main() { same(Record{value: 1}, Record{value: 2}) }
-", [])!
+	result := run_contract_case('formatter', false)!
 	assert result.exit_code != 0
 	assert result.output.contains('requires contract failed'), result.output
 	assert !result.output.contains('formatter reached'), result.output
 }
 
 fn test_contract_bounds_checks_remain_ordinary_runtime_checks() ! {
-	result := contract_runtime_probe('bounds', 'fn checked(values []int) requires values[1] == 1 {}
-fn main() { checked([1]) }
-', [])!
+	result := run_contract_case('bounds', false)!
 	assert result.exit_code != 0
 	assert result.output.contains('index out of range'), result.output
 }
 
 fn test_production_erases_value_contract_evaluation() ! {
-	result := contract_runtime_probe('value_production', "fn checked(values []int, text string) string
-requires values[100] == 1, text[100..] == 'missing'
-ensures result == text + '!'
-{ return text }
-fn main() { println(checked([1], 'ok')) }
-", ['-prod'])!
+	result := run_contract_case('value_production', true)!
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == 'ok', result.output
 }
@@ -148,17 +76,7 @@ fn main() { println(checked([1], 'ok')) }
 fn test_inline_contracts_check_both_clauses_and_are_erased_in_production() ! {
 	for value in [0, 1] {
 		for production in [false, true] {
-			flags := if production { ['-prod'] } else { []string{} }
-			result := contract_runtime_probe('inline_${value}_${production}', "@[inline]
-fn checked(value int) int
-requires value > 0
-ensures result > value
-{
-    println('body')
-    return value
-}
-fn main() { println(checked(${value})) }
-", flags)!
+			result := run_contract_case('inline_${value}', production)!
 			if production {
 				assert result.exit_code == 0, result.output
 				assert result.output.trim_space() == 'body\n${value}', result.output
@@ -172,15 +90,7 @@ fn main() { println(checked(${value})) }
 }
 
 fn test_requires_runs_before_the_body() ! {
-	result := contract_runtime_probe('requires', "fn positive(value int) int
-requires value > 0
-ensures result > 0
-{
-    println('body reached')
-    return value
-}
-fn main() { println(positive(0)) }
-", [])!
+	result := run_contract_case('requires', false)!
 	assert result.exit_code != 0
 	assert result.output.contains('requires contract failed'), result.output
 	assert !result.output.contains('body reached'), result.output
@@ -189,18 +99,7 @@ fn main() { println(positive(0)) }
 
 fn test_ensures_checks_early_returns_after_user_defers() ! {
 	for value in [0, 1] {
-		result := contract_runtime_probe('early_${value}', "fn bad(value int) int
-ensures result > value
-{
-    defer { println('outer defer') }
-    if value == 0 {
-        defer (fn) { println('inner defer') }
-        return value
-    }
-    return value
-}
-fn main() { println(bad(${value})) }
-", [])!
+		result := run_contract_case('early_${value}', false)!
 		assert result.exit_code != 0
 		assert result.output.contains('ensures contract failed'), result.output
 		outer := result.output.index('outer defer') or { panic(result.output) }
@@ -214,12 +113,8 @@ fn main() { println(bad(${value})) }
 }
 
 fn test_void_postconditions_cover_fallthrough_and_explicit_return() ! {
-	for body in ["println('body')", "println('body')\nreturn"] {
-		result := contract_runtime_probe('void', 'fn checked(ok bool) ensures ok {
-${body}
-}
-fn main() { checked(false) }
-', [])!
+	for name in ['void_fallthrough', 'void_return'] {
+		result := run_contract_case(name, false)!
 		assert result.exit_code != 0
 		assert result.output.contains('ensures contract failed'), result.output
 		body_pos := result.output.index('body') or { panic(result.output) }
@@ -230,7 +125,7 @@ fn main() { checked(false) }
 
 fn test_postconditions_do_not_run_during_panic_unwinding() ! {
 	// Keep recovery independent of panic frames enabled by cached modules.
-	result := contract_runtime_probe('panic', "fn interrupted(value int) int
+	program := contract_program('panic', "fn interrupted(value int) int
 ensures false
 {
     defer {
@@ -252,20 +147,13 @@ fn main() {
     println('after recovery')
 }
 ", ['-nocache'])!
+	result := cmdexec.run(program, [])
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == 'user cleanup\nrecovered: interrupted\nuser cleanup\nrecovered: interrupted\nafter recovery'
 }
 
 fn test_production_builds_erase_runtime_contract_checks() ! {
-	result := contract_runtime_probe('production', "fn unchecked(value int) int
-requires false
-ensures false
-{
-    defer { println('user defer') }
-    return value
-}
-fn main() { println(unchecked(7)) }
-", ['-prod'])!
+	result := run_contract_case('production', true)!
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == 'user defer\n7'
 }
