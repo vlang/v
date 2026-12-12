@@ -40,7 +40,7 @@ fn test_function_defer_solver_when_available() ! {
 		}
 	}
 	config := SolverConfig{
-		kind: kind
+		kind:       kind
 		executable: solver
 		timeout_ms: 5000
 	}
@@ -107,6 +107,38 @@ fn test_function_defer_solver_when_available() ! {
 		for obligation in combined.obligations {
 			assert check(obligation, config)!.status == .proved, obligation.description
 		}
+
+		// Every exit must snapshot the return value before the two defers run.
+		source := 'fn choose(stop bool) int
+			ensures !stop || result == 1
+			ensures stop || result == 3
+		{
+			mut total := 0
+			defer { assert total == 9 }
+			defer { total = 9 }
+			for i in 1 .. 3 {
+				total += i
+				match stop {
+					true { return total }
+					else {}
+				}
+			}
+			return total
+		}'
+		exits := generate_partial('exits.v', source, bits)!
+		assert exits.skipped.len == 0, exits.skipped.str()
+		assert exits.obligations.filter(it.description.starts_with('postcondition')).len == 6
+		assert exits.obligations.filter(it.description.starts_with('assertion:')).len == 3
+		for obligation in exits.obligations {
+			assert check(obligation, config)!.status == .proved, obligation.description
+		}
+		changed := generate_partial('changed.v', source.replace('total = 9', 'total += 8'), bits)!
+		assert changed.skipped.len == 0, changed.skipped.str()
+		checks := changed.obligations.filter(it.description.starts_with('assertion:'))
+		assert checks.len == 3
+		assert check(checks[0], config)!.status == .proved
+		assert check(checks[1], config)!.status == .proved
+		assert check(checks[2], config)!.status == .disproved
 
 		bad := generate('defer_bad.v', 'fn f() {
 			mut value := 0

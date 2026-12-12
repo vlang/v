@@ -43,7 +43,7 @@ fn test_scalar_match_solver_when_available() ! {
 		}
 	}
 	config := SolverConfig{
-		kind: kind
+		kind:       kind
 		executable: solver
 		timeout_ms: 5000
 	}
@@ -111,8 +111,7 @@ fn test_scalar_match_solver_when_available() ! {
 			}
 			assert value == 1
 		}', bits)!
-		result := check(bad.obligations.last(), config)!
-		assert result.status == .disproved
+		assert check(bad.obligations.last(), config)!.status == .disproved
 		early := generate('match_return.v', 'fn f(x int) int
 			ensures result == 1 || result == 2
 		{

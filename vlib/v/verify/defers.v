@@ -3,7 +3,7 @@ module verify
 import v.flat
 
 struct DeferredBlock {
-	body flat.NodeId
+	body  flat.NodeId
 	names []string
 }
 
@@ -24,7 +24,7 @@ fn (mut g Generator) register_defer(node &flat.Node, mut state State) ! {
 	}
 	g.validate_defer(body, state)!
 	g.deferred << DeferredBlock{
-		body: body
+		body:  body
 		names: state.bindings.keys()
 	}
 }
@@ -43,7 +43,7 @@ fn (mut g Generator) validate_defer(body flat.NodeId, state State) ! {
 	g.validating_defer = true
 	mut validation := State{
 		bindings: state.bindings.clone()
-		path: 'false'
+		path:     'false'
 	}
 	g.defer_body(body, mut validation) or {
 		g.validating_defer = false
@@ -81,7 +81,7 @@ fn (mut g Generator) defer_body(body flat.NodeId, mut state State) ! {
 fn (mut g Generator) run_defers(state State) !State {
 	mut after := State{
 		bindings: state.bindings.clone()
-		path: state.path
+		path:     state.path
 	}
 	for i := g.deferred.len - 1; i >= 0; i-- {
 		block := g.deferred[i]

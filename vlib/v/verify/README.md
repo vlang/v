@@ -22,6 +22,10 @@ counts only checked functions from the selection. Callers must report incomplete
 an empty or entirely skipped selection is not a successful verification result, even if a
 dependency was checked. The CLI uses exit status `3` for incomplete coverage.
 
+Only exclusive literal ranges such as `for i in 0 .. 4` can be unrolled. Project verification
+skips functions containing inclusive `...` loops and their callers. V rejects that syntax
+during ordinary compilation.
+
 Functions are checked under their `requires` clauses; `ensures` conditions bind `result` at
 each return. Calls prove preconditions and use the callee's postconditions.
 Obligations are emitted in callee-first order. An obligation's `dependencies` identify
@@ -50,7 +54,7 @@ Run the tests from the repository root:
 ```sh
 v test vlib/v/verify
 Z3_EXE=/path/to/z3 v test vlib/v/verify
-CVC5_EXE=/path/to/cvc5 v test vlib/v/verify
+VVERIFY_TEST_SOLVER=cvc5 CVC5_EXE=/path/to/cvc5 v test vlib/v/verify
 ```
 
 Generator and fake-solver tests require no solver installation. Real-solver tests print an

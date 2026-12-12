@@ -35,6 +35,22 @@ fn test_literal_range_loop_unsupported_forms_fail_closed() {
 	}
 }
 
+fn test_project_range_loop_rejects_inclusive_syntax() ! {
+	for bits in [32, 64] {
+		source := 'fn inclusive() { for i in 0 ... 1 { assert i == 0 } }
+			fn caller() { inclusive() }
+			fn exclusive() { for i in 0 .. 1 { assert i == 0 } }'
+		program := generate_partial('ranges.v', source, bits)!
+		assert program.functions == 1
+		assert program.skipped.len == 2
+		assert program.skipped.any(it.function_name == 'inclusive'
+			&& it.reason.contains('only exclusive range loops'))
+		assert program.skipped.any(it.function_name == 'caller')
+		assert program.obligations.len == 1
+		assert program.obligations[0].function_name == 'exclusive'
+	}
+}
+
 fn test_literal_range_loop_solver_when_available() ! {
 	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
 	executable := os.getenv(if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' })
@@ -47,7 +63,7 @@ fn test_literal_range_loop_solver_when_available() ! {
 		}
 	}
 	config := SolverConfig{
-		kind: kind
+		kind:       kind
 		executable: solver
 		timeout_ms: 5000
 	}
@@ -73,6 +89,15 @@ fn test_literal_range_loop_solver_when_available() ! {
 		}', bits)!
 		last := bad.obligations.last()
 		assert check(last, config)!.status == .disproved
+		// A discarded induction variable still leaves the postcondition to prove.
+		discard := generate_partial('discard.v', 'fn f() int ensures result == 0 {
+			for _ in 0 .. 1 {}
+			return min_int
+		}', bits)!
+		assert discard.skipped.len == 0
+		assert discard.obligations.len == 1
+		assert discard.obligations[0].description.starts_with('postcondition')
+		assert check(discard.obligations[0], config)!.status == .disproved
 		early := generate('range_return.v', 'fn f(flag bool) int {
 			for i in 1 .. 3 {
 				if flag { assert i == 1; return i }
@@ -119,10 +144,12 @@ fn test_range_loop_bindings_are_scoped_in_project_call_resolution() ! {
 	for bits in [32, 64] {
 		program := generate_sources([
 			SourceFile{
-				file: 'client/client.v'
+				file:        'client/client.v'
 				module_name: 'client'
-				imports: {'lim': 'limits'}
-				source: 'module client
+				imports:     {
+					'lim': 'limits'
+				}
+				source:      'module client
 					import limits as lim
 					fn value() int
 					ensures result == 1
@@ -139,10 +166,10 @@ fn test_range_loop_bindings_are_scoped_in_project_call_resolution() ! {
 					}'
 			}
 			SourceFile{
-				file: 'limits/lib.v'
-				module_name: 'limits'
+				file:          'limits/lib.v'
+				module_name:   'limits'
 				is_dependency: true
-				source: 'module limits
+				source:        'module limits
 					pub fn identity(x int) int
 					ensures result == x
 					{ return x }'
