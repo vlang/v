@@ -4412,6 +4412,9 @@ fn (mut g Gen) params(parent_id flat.NodeId, ids []flat.NodeId) {
 	g.indent++
 	parent := g.a.node(parent_id)
 	mut previous_end := parent.pos.offset
+	if parent.kind == .interface_field && parent.flags & flat.node_flag_unsafe_interface_method != 0 {
+		previous_end += (g.a.formatter_sources[int(parent_id)] or { '' }).len
+	}
 	for i, pid in ids {
 		p := g.a.node(pid)
 		line_break := g.source_has_line_break_between(previous_end, p.pos.offset)
@@ -5037,6 +5040,12 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 		}
 		if f.op == .dot {
 			// method
+			if f.flags & flat.node_flag_unsafe_interface_method != 0 {
+				g.writeln('@[unsafe]')
+				signature_start := f.pos.offset + (g.a.formatter_sources[int(fid)] or { '' }).len
+				g.emit_comments_before(signature_start)
+				g.source_end = int_max(g.source_end, signature_start)
+			}
 			g.write(f.value)
 			mgp := f.generic_params()
 			if mgp.len > 0 {
@@ -5081,7 +5090,11 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 // and 0 otherwise.
 fn (g &Gen) node_source_width(id flat.NodeId) int {
 	n := g.a.node(id)
-	if source := g.source_span(n.pos.offset, n.pos.end) {
+	mut start := n.pos.offset
+	if n.kind == .interface_field && n.flags & flat.node_flag_unsafe_interface_method != 0 {
+		start += (g.a.formatter_sources[int(id)] or { '' }).len
+	}
+	if source := g.source_span(start, n.pos.end) {
 		trimmed := source.trim_space()
 		if !trimmed.contains('\n') && !trimmed.contains('\r') {
 			return trimmed.len

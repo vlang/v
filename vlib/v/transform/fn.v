@@ -7439,8 +7439,14 @@ fn (mut t Transformer) wrap_string_conversion(expr flat.NodeId, typ_id u32) flat
 	iface_name := flat.source_type_name(iface_name_source_id)
 	if !is_ref && iface_name_source_id != 0 {
 		if 'str' in t.tc.interface_abstract_method_names(iface_name_source_id) {
-			value := t.stable_transformed_expr_for_reuse(expr, clean_type_id, 'iface_str')
 			method_name := '${iface_name}.str'
+			decl_key := t.tc.interface_method_signature_key(iface_name_source_id, 'str') or {
+				method_name
+			}
+			if t.tc.is_declared_unsafe_fn(decl_key) {
+				return t.lower_interface_auto_str(expr, iface_name_source_id)
+			}
+			value := t.stable_transformed_expr_for_reuse(expr, clean_type_id, 'iface_str')
 			t.mark_fn_used_name(method_name)
 			t.mark_interface_method_implementers_used(iface_name_source_id, 'str')
 			return t.make_call_typed(method_name, [t.make_prefix(.amp, value)], flat.source_type_string)
@@ -7456,7 +7462,7 @@ fn (mut t Transformer) wrap_string_conversion(expr flat.NodeId, typ_id u32) flat
 	if iface_name_source_id != 0 {
 		str_key := '${iface_name}.str'
 		known_str := t.fn_ret_types.contains(str_key) || (!isnil(t.tc) && str_key in t.tc.fn_ret_types)
-		if known_str {
+		if known_str && (isnil(t.tc) || !t.tc.is_declared_unsafe_fn(str_key)) {
 			return t.make_call_typed(str_key, [expr], flat.source_type_string)
 		}
 		return t.lower_interface_auto_str(expr, iface_name_source_id)
@@ -7679,8 +7685,11 @@ fn (mut t Transformer) lower_interface_auto_str_with_nil(expr flat.NodeId, iface
 			} else {
 				concrete_type
 			})
+			str_method := t.tc.concrete_method_signature_key(inner_type, 'str') or { '' }
 			wrapped := if t.stringify_type_at_circular_limit(inner_type) {
 				t.make_string_literal('<circular>')
+			} else if str_method != '' && t.tc.is_declared_unsafe_fn(str_method) {
+				t.make_string_literal('${display_name}(${flat.source_type_name(inner_type)}{})')
 			} else {
 				mut inner := if inner_type == flat.source_type_voidptr {
 					t.mark_fn_used_name('voidptr.str')

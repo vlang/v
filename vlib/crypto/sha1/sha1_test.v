@@ -11,7 +11,8 @@ fn test_digest_implements_hash() {
 	}
 	mut digest := get_digest()
 	assert digest.size() == sha1.size
-	digest.free()
+	// This test owns the digest and has finished using it.
+	unsafe { digest.free() }
 }
 
 fn test_crypto_sha1() {

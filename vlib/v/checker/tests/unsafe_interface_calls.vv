@@ -1,0 +1,33 @@
+interface Reader {
+	@[unsafe]
+	read() int
+}
+
+interface EmbeddedReader {
+	Reader
+}
+
+interface GenericReader[T] {
+	@[unsafe]
+	read() T
+}
+
+type ReaderAlias = Reader
+
+fn read_all(reader ReaderAlias, embedded EmbeddedReader, generic GenericReader[int]) {
+	println(reader.read())
+	println(embedded.read())
+	println(generic.read())
+	callback := reader.read
+	println(callback())
+}
+
+struct Device {}
+
+fn (d Device) read() int {
+	return 7
+}
+
+fn main() {
+	read_all(Device{}, Device{}, Device{})
+}

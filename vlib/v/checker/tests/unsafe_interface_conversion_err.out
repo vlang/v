@@ -1,0 +1,13 @@
+vlib/v/checker/tests/unsafe_interface_conversion_err.vv:26:10: error: `UnsafeReader` cannot implement method `read` of interface `Reader` with an `@[unsafe]` method
+   24 |     device := Device[int]{ reading: 7 }
+   25 |     reader := UnsafeReader(device)
+   26 |     consume(reader)
+      |             ~~~~~~
+   27 |     consume(device)
+   28 | }
+vlib/v/checker/tests/unsafe_interface_conversion_err.vv:27:10: error: `Device[int]` cannot implement method `read` of interface `Reader` with an `@[unsafe]` method
+   25 |     reader := UnsafeReader(device)
+   26 |     consume(reader)
+   27 |     consume(device)
+      |             ~~~~~~
+   28 | }

@@ -10,6 +10,8 @@ mut:
 	sum(b []u8) []u8
 	size() int
 	block_size() int
+	// Free the hash once it and any aliases are no longer in use.
+	@[unsafe]
 	free()
 	reset()
 	write(p []u8) !int

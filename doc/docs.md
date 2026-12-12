@@ -5265,6 +5265,10 @@ fn main() {
 #### Implement an interface
 
 A type implements an interface by implementing its methods and fields.
+An `@[unsafe]` implementation can only satisfy a method declared `@[unsafe]` in the interface.
+The checker applies the same unsafe-call rules through that interface as it does to a direct
+call to an `@[unsafe]` method. A safe implementation can satisfy either declaration.
+Automatic formatting of an interface value skips an `@[unsafe]` concrete `str()` method.
 Equivalent fixed array lengths in method signatures may use different constant expressions.
 Callback userdata parameters may use `voidptr` or a concrete pointer type.
 An interface field's default value may be a pointer to a type that implements the interface.
