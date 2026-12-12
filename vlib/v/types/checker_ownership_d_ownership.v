@@ -3576,7 +3576,11 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_returns(node flat.Node, lo
 			return true, false
 		}
 		id := tc.ownership_unwrap_expr(tc.a.child(&node, 0))
-		if tc.a.node(id).kind !in [.array_literal, .array_init] {
+		expr := tc.a.node(id)
+		if expr.kind == .call {
+			return true, tc.ownership_prescan_builtin_bytes_call(*expr, local_types)
+		}
+		if expr.kind !in [.array_literal, .array_init] {
 			return true, false
 		}
 		return true, tc.ownership_prescan_fresh_array_element(id, local_types)
@@ -3724,6 +3728,24 @@ fn (mut tc TypeChecker) ownership_prescan_builtin_fresh_string_call(node flat.No
 	recv_id := tc.a.child(callee, 0)
 	recv_type := local_types[tc.ownership_expr_ident_name(recv_id)] or { tc.resolve_type(recv_id) }
 	return recv_type is String && tc.ownership_fn_declared_in_builtin('string.${callee.value}')
+}
+
+// ownership_prescan_builtin_bytes_call reports a call of the builtin `string.bytes`, which
+// copies the receiver into a new array.
+fn (mut tc TypeChecker) ownership_prescan_builtin_bytes_call(node flat.Node, local_types map[string]Type) bool {
+	if info := tc.ownership_prescan_call_info(node, local_types) {
+		return info.name == 'string.bytes' && tc.ownership_fn_declared_in_builtin(info.name)
+	}
+	if node.children_count == 0 {
+		return false
+	}
+	callee := tc.a.child_node(&node, 0)
+	if callee.kind != .selector || callee.children_count == 0 || callee.value != 'bytes' {
+		return false
+	}
+	recv_id := tc.a.child(callee, 0)
+	recv_type := local_types[tc.ownership_expr_ident_name(recv_id)] or { tc.resolve_type(recv_id) }
+	return recv_type is String && tc.ownership_fn_declared_in_builtin('string.bytes')
 }
 
 // Only direct parameter-header returns guarantee that a synthetic slice argument
@@ -5480,7 +5502,7 @@ fn (mut tc TypeChecker) ownership_prescan_assign_for_owned_calls(node flat.Node,
 			owned_locals.delete(rhs_name)
 		}
 		if lhs_name.len > 0 && lhs_name != '_' {
-			local_types[lhs_name] = tc.resolve_type(rhs_id)
+			local_types[lhs_name] = tc.ownership_prescan_assigned_type(rhs_id, local_types)
 			tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
 			if rhs_name.len > 0 {
 				tc.ownership_prescan_transfer_owned_descendants(rhs_name, lhs_name, mut owned_locals, mut local_types)
@@ -5493,6 +5515,25 @@ fn (mut tc TypeChecker) ownership_prescan_assign_for_owned_calls(node flat.Node,
 		}
 		i += 2
 	}
+}
+
+// Bodies are not checked yet, so a call on a local receiver, such as `i.str()`, can still
+// resolve to Unknown. Autofree takes a string result from the callee's declaration, which
+// lets the return prescan recognize builtin string methods on the new local.
+fn (mut tc TypeChecker) ownership_prescan_assigned_type(rhs_id flat.NodeId, local_types map[string]Type) Type {
+	typ := tc.resolve_type(rhs_id)
+	if !tc.autofree_mode || typ !is Unknown {
+		return typ
+	}
+	node := tc.a.node(tc.ownership_unwrap_expr(rhs_id))
+	if node.kind != .call {
+		return typ
+	}
+	info := tc.ownership_prescan_call_info(*node, local_types) or { return typ }
+	if info.return_type is String {
+		return info.return_type
+	}
+	return typ
 }
 
 fn (mut tc TypeChecker) ownership_prescan_multi_return_assign_for_owned_calls(node flat.Node, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
@@ -13331,6 +13372,10 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 	// Autofree calls borrow their arguments. Copy a returned alias before treating
 	// the destination as an independent owner of the same storage.
 	if tc.autofree_mode {
+		if tc.ownership_builtin_fresh_copy_call(node, fn_name) {
+			tc.ownership_mark_owned(lhs_name, tc.resolve_type(call_id), pos)
+			return true
+		}
 		for param_idx in tc.ownership_state().ownership_fn_returns_param[fn_name] {
 			if tc.ownership_mark_from_return_param(lhs_name, call_id, node, fn_name, param_idx, pos) {
 				return true
@@ -13893,6 +13938,38 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 	clone_receiver := tc.ownership_clone_receiver_id(call_id)
 	return tc.valid_node_id(clone_receiver)
 		&& tc.ownership_type_requires_destruction(tc.resolve_type(call_id))
+}
+
+// The builtin `.str()` of a number, `bool` or `rune` builds its text in a new buffer, or
+// returns a literal whose free is a no-op, and `string.bytes()` copies the receiver into a new
+// array. Their unsafe buffer construction hides this from the return summaries.
+fn (tc &TypeChecker) ownership_builtin_fresh_copy_call_name(name string) bool {
+	if name == 'string.bytes' {
+		return tc.ownership_fn_declared_in_builtin(name)
+	}
+	if !name.ends_with('.str') {
+		return false
+	}
+	return name.all_before_last('.') in ['i8', 'i16', 'i32', 'int', 'i64', 'isize', 'u8', 'byte',
+		'u16', 'u32', 'u64', 'uint', 'f32', 'f64', 'rune', 'bool', 'int_literal', 'float_literal']
+		&& tc.ownership_fn_declared_in_builtin(name)
+}
+
+// Calls on primitive receivers can leave the method unresolved; name it by the receiver type.
+fn (tc &TypeChecker) ownership_builtin_fresh_copy_call(node flat.Node, fn_name string) bool {
+	if fn_name.contains('.') {
+		return tc.ownership_builtin_fresh_copy_call_name(fn_name)
+	}
+	if fn_name !in ['str', 'bytes'] || node.children_count == 0 {
+		return false
+	}
+	callee := tc.a.child_node(&node, 0)
+	if callee.kind != .selector || callee.children_count == 0 {
+		return false
+	}
+	type_name := resolve_type_name_for_method(tc.resolve_type(tc.a.child(callee, 0)))
+	return type_name != 0
+		&& tc.ownership_builtin_fresh_copy_call_name('${flat.source_type_name(type_name)}.${fn_name}')
 }
 
 // Removed array elements own their value independently of the shortened array.
