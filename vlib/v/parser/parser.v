@@ -4067,10 +4067,20 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 			continue
 		}
 		attr_start := p.span_start()
-		is_unsafe := p.tok == .attribute
-		if is_unsafe {
+		mut is_unsafe := false
+		if p.tok == .attribute {
 			p.next()
-			p.check(.key_unsafe)
+			if p.tok == .key_unsafe {
+				p.next()
+				is_unsafe = p.tok == .rsbr
+			}
+			if !is_unsafe {
+				for p.tok !in [.rsbr, .rcbr, .eof] && !p.current_token_is_newline_semicolon() {
+					p.next()
+				}
+				p.record_diagnostic_span('only `@[unsafe]` is supported before an interface method',
+					attr_start, if p.tok == .rsbr { p.tok_end } else { p.prev_tok_end })
+			}
 			p.check(.rsbr)
 			if p.tok == .semicolon {
 				p.next()

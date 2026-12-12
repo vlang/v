@@ -5122,11 +5122,23 @@ fn (mut g Gen) interface_comment_alignments(fields []flat.NodeId) map[int]int {
 			previous = flat.empty_node
 			continue
 		}
-		line := g.source_line(f.pos.offset)
+		mut line := g.source_line(f.pos.offset)
 		has_break := g.field_alignment_break(previous, fid)
 		if g.has_trailing_comment(f.pos.end) {
 			if f.op == .dot {
-				method_align.add_info(g.node_source_width(fid), line, has_break)
+				width := g.node_source_width(fid)
+				if f.flags & flat.node_flag_unsafe_interface_method != 0 {
+					// The formatter always puts the attribute on its own line. Start an
+					// alignment group at the signature even if the input put them together.
+					if width == 0 {
+						previous = fid
+						continue
+					}
+					line = g.source_line(f.pos.end)
+					method_align.add_new_info(width, line)
+				} else {
+					method_align.add_info(width, line, has_break)
+				}
 			} else {
 				width := if f.typ_text().len > 0 {
 					g.type_text(f.typ_text()).len

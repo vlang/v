@@ -5265,6 +5265,11 @@ An `@[unsafe]` implementation can only satisfy a method declared `@[unsafe]` in 
 The checker applies the same unsafe-call rules through that interface as it does to a direct
 call to an `@[unsafe]` method. A safe implementation can satisfy either declaration.
 Automatic formatting of an interface value skips an `@[unsafe]` concrete `str()` method.
+
+The `free()` methods on `hash.Hash`, `log.Logger`, and `rand.PRNG` are declared
+`@[unsafe]`. Call them inside an `unsafe` block once the value and any aliases
+to its state are no longer in use.
+
 Equivalent fixed array lengths in method signatures may use different constant expressions.
 Callback userdata parameters may use `voidptr` or a concrete pointer type.
 An interface field's default value may be a pointer to a type that implements the interface.
