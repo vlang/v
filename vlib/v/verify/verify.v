@@ -118,6 +118,8 @@ mut:
 	entry_bindings  map[string]Binding
 	in_contract     bool
 	assume_safety   bool
+	deferred        []DeferredBlock
+	in_defer        bool
 }
 
 // generate translates scalar contracts, assertions and safety checks into SMT-LIB queries.
@@ -348,6 +350,9 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 			}
 		}
 		.return_stmt {
+			if g.in_defer {
+				return g.failure(node, 'return inside a defer block is unsupported')
+			}
 			mut returned := Value{ typ: .void }
 			if g.return_type == .void {
 				if node.children_count != 0 {
