@@ -558,7 +558,7 @@ fn (mut t Transformer) fixed_array_call_uses_borrow(id flat.NodeId, node flat.No
 		receiver_borrows := offset == 1 && callee.kind == .selector && callee.children_count > 0
 			&& t.fixed_array_arg_hands_param_storage(t.a.child(callee, 0), param)
 			&& t.fixed_array_storage_arg_borrows(name, node, params, 0, t.a.child(callee, 0), mut dependencies)
-		if !receiver_borrows {
+		if !receiver_borrows && !t.borrow_param_dispatches_interface_method(name, callee, param) {
 			if !t.fixed_array_param_use_borrows(callee_id, param, false, mut dependencies) {
 				return false
 			}
@@ -603,6 +603,32 @@ fn (mut t Transformer) fixed_array_call_uses_borrow(id flat.NodeId, node flat.No
 		}
 	}
 	return true
+}
+
+// borrow_param_dispatches_interface_method reports whether `callee` calls a method
+// declared by an interface on the interface parameter `param` itself. Dispatch reads
+// the type tag and hands only the concrete object to the method, so the address of the
+// parameter's interface header does not outlive the call.
+fn (t &Transformer) borrow_param_dispatches_interface_method(name string, callee &flat.Node, param string) bool {
+	if callee.kind != .selector || callee.children_count != 1 || name == ''
+		|| name in t.call_param_types_decl_index {
+		return false
+	}
+	base_id := t.fixed_array_unwrap_arg(t.a.child(callee, 0))
+	base := t.a.node(base_id)
+	if base.kind != .ident || base.value != param {
+		return false
+	}
+	base_type := t.fixed_array_borrow_type(base_id) or { return false }
+	iface := types.unalias_type(types.unwrap_all_pointers(types.unalias_type(base_type)))
+	if iface !is types.Interface {
+		return false
+	}
+	iface_name_id := (iface as types.Interface).name_id
+	if _ := t.tc.interface_method_signature_key(iface_name_id, callee.value) {
+		return true
+	}
+	return false
 }
 
 // fixed_array_storage_arg_borrows: storage of the parameter, handed to callee parameter `index`,
