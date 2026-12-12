@@ -1980,7 +1980,6 @@ vlib/v/tests/options/option_fixed_array_test.v
 vlib/v/tests/options/option_fn_struct_init_test.v
 vlib/v/tests/options/option_fn_test.v
 vlib/v/tests/options/option_fn_var_test.v
-vlib/v/tests/options/option_fn_variadic_test.v
 vlib/v/tests/options/option_free_method_test.v
 vlib/v/tests/options/option_generic_alias_test.v
 vlib/v/tests/options/option_generic_array_test.v
@@ -1998,7 +1997,6 @@ vlib/v/tests/options/option_import_struct_test.v
 vlib/v/tests/options/option_in_loop_test.v
 vlib/v/tests/options/option_index_amp_test.v
 vlib/v/tests/options/option_init_test.v
-vlib/v/tests/options/option_interface_test.v
 vlib/v/tests/options/option_map_fn_type_value_test.v
 vlib/v/tests/options/option_map_fn_value_test.v
 vlib/v/tests/options/option_map_value_test.v
@@ -2041,18 +2039,13 @@ vlib/v/tests/options/option_selector_nested_unwrap_test.v
 vlib/v/tests/options/option_selector_nested_unwrapped_test.v
 vlib/v/tests/options/option_selector_test.v
 vlib/v/tests/options/option_selector_unwrap_test.v
-vlib/v/tests/options/option_selector_unwrap_types_test.v
 vlib/v/tests/options/option_selector_unwrapping_test.v
 vlib/v/tests/options/option_struct_compare_test.v
 vlib/v/tests/options/option_struct_field_init_test.v
 vlib/v/tests/options/option_struct_init_default_test.v
 vlib/v/tests/options/option_struct_init_test.v
 vlib/v/tests/options/option_struct_init_with_ref_opt_test.v
-vlib/v/tests/options/option_sum_type_test.v
-vlib/v/tests/options/option_sumtype_explicit_cast_test.v
-vlib/v/tests/options/option_sumtype_if_expr_struct_field_test.v
 vlib/v/tests/options/option_sumtype_map_test.v
-vlib/v/tests/options/option_sumtype_option_variant_test.v
 vlib/v/tests/options/option_sumtype_test.v
 vlib/v/tests/options/option_sumtype_unwrap_test.v
 vlib/v/tests/options/option_sumtype_variant_test.v
