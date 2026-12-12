@@ -83,4 +83,7 @@ fn test_vlibc_reaches_driver_without_full_compiler_dispatch() {
 			assert full_compiler_is_required(compiler_args_before_program(args)), args.str()
 		}
 	}
+	$if skip_ppc64le ? {
+		assert full_compiler_is_required(['-b', 'ppc64le', 'main.v'])
+	}
 }
