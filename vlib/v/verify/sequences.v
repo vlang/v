@@ -72,7 +72,7 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 	if value.typ == .record {
 		return g.field_value(node, value)
 	}
-	if node.value != 'len' || value.typ !in [.array, .text] {
+	if node.value != 'len' || value.typ !in [.array, .text, .dictionary] {
 		return g.failure(node, 'expected a struct field or array or string length')
 	}
 	return Value{ term: value.length, typ: .integer }
@@ -83,6 +83,10 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		return g.failure(node, 'only a single checked element index is supported')
 	}
 	value := g.expression(g.a.child(node, 0), mut state)!
+	if value.typ == .dictionary {
+		found := g.map_lookup(value, g.a.child(node, 1), mut state)!
+		return Value{ ...found, present: '' }
+	}
 	if value.typ !in [.array, .text] {
 		return g.failure(node, 'indexing requires an immutable array or string')
 	}

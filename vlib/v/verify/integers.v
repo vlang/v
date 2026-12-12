@@ -26,6 +26,7 @@ fn (typ Scalar) name() string {
 		.array { 'array' }
 		.text { 'string' }
 		.record { 'struct' }
+		.dictionary { 'map' }
 		.void { 'void' }
 	}
 }
