@@ -2736,6 +2736,17 @@ fn (g &FlatGen) fn_decl_attributes(node_id flat.NodeId) []string {
 	return []string{}
 }
 
+// fn_decl_section_c_attribute returns the `section("...")` C attribute of a
+// function, used by ISRs and vector tables that the linker must place at a
+// fixed address. MSVC has no equivalent, so it gets nothing.
+fn (g &FlatGen) fn_decl_section_c_attribute(node_id flat.NodeId) ?string {
+	if int(node_id) < 0 || g.ccompiler == 'msvc' {
+		return none
+	}
+	section := cgen_decl_attr_arg(g.fn_decl_attributes(node_id), 'section') or { return none }
+	return 'section("${c_escape(section)}")'
+}
+
 // GCC requires function definition attributes to precede the declarator.
 fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 	if int(node_id) < 0 || g.ccompiler == 'msvc' {
@@ -2749,6 +2760,9 @@ fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 			'_destructor' { c_attrs << 'destructor' }
 			else {}
 		}
+	}
+	if section := g.fn_decl_section_c_attribute(node_id) {
+		c_attrs << section
 	}
 	if c_attrs.len == 0 {
 		return ''
@@ -2784,17 +2798,18 @@ fn (g &FlatGen) fn_decl_noreturn_prefix(node_id flat.NodeId) string {
 	return ''
 }
 
-// A `@[_naked]` body is the whole function: the compiler must not wrap it in a
-// prologue and epilogue, or the hand-written `ret` returns through a frame it
-// never set up. Keep it separate from fn_decl_c_attribute so body generation
-// can detect naked functions. MSVC is left out: its `__declspec(naked)` is
-// x86-only, and it has no inline assembly for the body to begin with.
+// A `@[naked]` (or the older `@[_naked]`) body is the whole function: the
+// compiler must not wrap it in a prologue and epilogue, or the hand-written
+// `ret` returns through a frame it never set up. Keep it separate from
+// fn_decl_c_attribute so body generation can detect naked functions. MSVC is
+// left out: its `__declspec(naked)` is x86-only, and it has no inline assembly
+// for the body to begin with.
 fn (g &FlatGen) fn_decl_naked_prefix(node_id flat.NodeId) string {
 	if g.ccompiler == 'msvc' {
 		return ''
 	}
 	for raw_attr in g.fn_decl_attributes(node_id) {
-		if cgen_attr_name_view(raw_attr) == '_naked' {
+		if cgen_attr_name_view(raw_attr) in ['naked', '_naked'] {
 			return '__attribute__((naked)) '
 		}
 	}
@@ -17998,6 +18013,12 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 			if export_name == qfn {
 				g.write(g.exported_symbol_attribute())
 			}
+		}
+		// Keep the prototype consistent with the definition for firmware
+		// attributes; both are valid on a C declaration.
+		g.write(g.fn_decl_naked_prefix(item.node_id))
+		if section := g.fn_decl_section_c_attribute(item.node_id) {
+			g.write('__attribute__((${section})) ')
 		}
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')

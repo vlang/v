@@ -85,6 +85,55 @@ fn test_naked_attribute_is_emitted_for_every_c_compiler_but_msvc() {
 	assert g.fn_decl_naked_prefix(naked) == ''
 }
 
+fn test_public_naked_and_section_attributes_are_emitted() {
+	mut g := cgen_attribute_test_gen()
+	g.ccompiler = 'gcc'
+	pos := token.new_span(1, 20, 40)
+	isr := g.a.add_node(flat.Node{ kind: .fn_decl, value: 'isr', pos: pos })
+	g.decl_attrs[int(isr)] = ['naked', "section: '.text.isr'"]
+
+	// `naked` is the public spelling of the existing `_naked` attribute.
+	assert g.fn_decl_naked_prefix(isr) == '__attribute__((naked)) '
+	assert g.fn_decl_c_attribute(isr) == '__attribute__((section(".text.isr"))) '
+
+	// A bare `section` has no value to emit.
+	g.decl_attrs[int(isr)] = ['section']
+	assert g.fn_decl_c_attribute(isr) == ''
+
+	g.decl_attrs[int(isr)] = ['naked', "section: '.text.isr'"]
+	g.ccompiler = 'msvc'
+	assert g.fn_decl_naked_prefix(isr) == ''
+	assert g.fn_decl_c_attribute(isr) == ''
+}
+
+fn test_naked_and_section_attributes_in_generated_c() {
+	root := os.join_path(os.vtmp_dir(), 'cgen_embedded_attributes_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source_path := os.join_path(root, 'main.v')
+	c_path := os.join_path(root, 'main.c')
+	os.write_file(source_path, "@[naked; section: '.text.isr']
+fn isr() {
+}
+
+@[section: '.vectors']
+fn reset_handler() {
+}
+
+fn main() {
+	isr()
+	reset_handler()
+}
+")!
+	generated := cmdexec.run(@VEXE, ['-gc', 'none', '-cc', 'gcc', '-o', c_path, source_path])
+	assert generated.exit_code == 0, generated.output
+	c_source := os.read_file(c_path)!
+	// Both the prototype and the definition carry the attributes, naked first.
+	assert c_source.contains('__attribute__((naked)) __attribute__((section(".text.isr"))) void isr(void);')
+	assert c_source.contains('__attribute__((naked)) __attribute__((section(".text.isr"))) void isr(void) {')
+	assert c_source.contains('__attribute__((section(".vectors"))) void reset_handler(void) {')
+}
+
 fn test_constructor_and_destructor_attributes_precede_function_declarators() {
 	mut g := cgen_attribute_test_gen()
 	pos := token.new_span(1, 20, 40)
