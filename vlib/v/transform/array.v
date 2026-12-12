@@ -4381,14 +4381,11 @@ fn (mut t Transformer) lower_array_map_call(node flat.Node, fn_node flat.Node, b
 	mapped_borrows_elem := (opaque_mapper && !mapper_returns_owned)
 		|| (t.array_map_expr_references_ident(mapped_source, elem_name)
 			&& (isnil(t.tc) || !t.tc.ownership_expr_creates_owned_value(map_source_id)))
-	mapped_result_needs_clone := !isnil(t.tc)
+	autofree_map := !isnil(t.tc) && t.tc.autofree_mode
+	mapped_result_needs_clone := (autofree_map || mapped_borrows_elem) && !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(result_elem_type))
-		&& if t.tc.autofree_mode {
-			t.autofree_array_map_value_needs_clone(map_source_id, result_elem_type, opaque_mapper,
-				mapper_returns_owned, mapped_borrows_elem)
-		} else {
-			mapped_borrows_elem
-		}
+		&& (!autofree_map || t.autofree_array_map_value_needs_clone(map_source_id, result_elem_type,
+			opaque_mapper, mapper_returns_owned, mapped_borrows_elem))
 	if mapped_result_needs_clone {
 		// The checker reports the missing clone method. Do not leave a shallow mapped
 		// owner in the result while transforming the invalid program.

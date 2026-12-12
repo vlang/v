@@ -658,6 +658,9 @@ it transfers its cleanup to the caller. Filtering keeps the source array alive.
 The builtin array `.map()` result is owned the same way. A fresh mapped value, such as
 `it.str()` or an interpolation, is stored without a copy; any other value that needs cleanup,
 such as `it`, a field of `it`, or a captured local, is cloned into the result.
+Because an owned local array releases all of its elements, an element read from it that is
+returned or stored in another variable is copied, and `dst << src` with such a local appends
+copies of its elements.
 A `break` or `continue` at the end of an `or`, `if`, or `match` value branch runs cleanup
 before the jump. Only locals whose declarations have been reached are cleaned up.
 

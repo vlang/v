@@ -9603,7 +9603,10 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
-	if lhs_name != rhs_name && (tc.ownership_clone_autofree_aggregate_alias(rhs_id, lhs_type, lhs_name.contains_any('.['))
+	// A global outlives the call, so like a field it needs its own copy of a parameter.
+	if lhs_name != rhs_name && (tc.ownership_clone_autofree_aggregate_alias(rhs_id, lhs_type,
+		lhs_name.contains_any('.[') || (tc.autofree_mode
+			&& tc.ownership_autofree_name_outlives_fn(lhs_name)))
 		|| tc.ownership_clone_autofree_outer_scope_string(lhs_name, rhs_id, lhs_type)) {
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
@@ -10200,9 +10203,34 @@ fn (mut tc TypeChecker) ownership_mark_array_init_elements_with_mode(lhs_name st
 	return marked
 }
 
+// Autofree still releases an owned local array, with its elements, after `dst << src`
+// copies them. Append independent element clones instead of sharing them.
+fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat.NodeId, rhs_type Type) bool {
+	if !tc.autofree_mode || rhs_type !is Array {
+		return false
+	}
+	name := tc.ownership_expr_ident_name(elem_id)
+	if name.len == 0 || tc.a.node(tc.ownership_unwrap_expr(elem_id)).kind != .ident
+		|| name !in tc.ownership.owned_vars {
+		return false
+	}
+	array_type := rhs_type as Array
+	if !tc.ownership_type_requires_destruction(array_type.elem_type) {
+		return false
+	}
+	return tc.ownership_clone_autofree_aggregate_alias(elem_id, rhs_type, true)
+}
+
 fn (mut tc TypeChecker) ownership_mark_array_append_expr(array_id flat.NodeId, elem_id flat.NodeId, pos flat.NodeId) {
 	array_name := tc.ownership_expr_ident_name(array_id)
 	if array_name.len == 0 {
+		if tc.autofree_mode {
+			if rhs_type := tc.ownership_append_many_source_type(array_id, elem_id) {
+				if tc.ownership_clone_autofree_owned_array_append(elem_id, rhs_type) {
+					return
+				}
+			}
+		}
 		tc.ownership_consume_expr(elem_id, 'array append', pos)
 		return
 	}
@@ -10213,10 +10241,24 @@ fn (mut tc TypeChecker) ownership_mark_array_append_expr(array_id flat.NodeId, e
 	// array value. Distinguish those cases before deciding whether to transfer
 	// the RHS array itself or its elements.
 	if rhs_type is Array && !semantic_types_equal(rhs_type, elem_type) {
+		if tc.ownership_clone_autofree_owned_array_append(elem_id, rhs_type) {
+			return
+		}
 		tc.ownership_mark_array_append_array(array_name, elem_id, pos)
 		return
 	}
 	tc.ownership_mark_array_append_element(array_name, array_id, elem_id, pos)
+}
+
+// ownership_append_many_source_type returns the type of the right operand when `<<` appends
+// its elements rather than the array itself.
+fn (mut tc TypeChecker) ownership_append_many_source_type(array_id flat.NodeId, elem_id flat.NodeId) ?Type {
+	rhs_type := unwrap_pointer(tc.resolve_type(elem_id))
+	if rhs_type is Array
+		&& !semantic_types_equal(rhs_type, tc.ownership_array_append_elem_type(array_id, elem_id)) {
+		return rhs_type
+	}
+	return none
 }
 
 fn (mut tc TypeChecker) ownership_mark_array_append_element(array_name string, array_id flat.NodeId, elem_id flat.NodeId, pos flat.NodeId) {
@@ -15605,6 +15647,52 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 	return tc.ownership_autofree_indexed_sum_copy(clean_id, typ)
 		|| tc.ownership_autofree_temporary_projection_copy(clean_id, typ)
 		|| tc.ownership_projection_reads_through_pointer(clean_id)
+		|| tc.ownership_autofree_owned_array_element_read(clean_id, typ)
+}
+
+// Autofree releases an owned local array together with all of its elements, so a value
+// read from one of them cannot be moved out. Copy it, so that a returned or stored
+// element outlives the array. A type without a clone keeps the previous behavior.
+fn (tc &TypeChecker) ownership_autofree_owned_array_element_read(id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode {
+		return false
+	}
+	mut current := id
+	mut has_index := false
+	for _ in 0 .. 64 {
+		if !tc.valid_node_id(current) {
+			return false
+		}
+		node := tc.a.node(current)
+		match node.kind {
+			.paren, .selector {
+				if node.children_count == 0 {
+					return false
+				}
+				current = tc.a.child(node, 0)
+			}
+			.index {
+				if node.value == 'range' || node.children_count == 0 {
+					return false
+				}
+				base := tc.a.child(node, 0)
+				base_type := unalias_type(tc.resolve_type(base))
+				if base_type !is Array && base_type !is ArrayFixed {
+					return false
+				}
+				has_index = true
+				current = base
+			}
+			.ident {
+				return has_index && node.value in tc.ownership.owned_vars
+					&& tc.ownership_default_clone_missing_method(typ) == none
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 // ownership_expr_reads_const_storage reports whether an expression directly names a constant
