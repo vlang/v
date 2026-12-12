@@ -19507,6 +19507,9 @@ fn (mut t Transformer) transform_expr_for_type(id flat.NodeId, target_type_id u3
 			if expr := t.transform_interface_value_for_type(id, target_type_id, false) {
 				return expr
 			}
+			if expr := t.transform_ierror_struct_literal_for_type(id, node, target_type_id) {
+				return expr
+			}
 		}
 		if target_shape.has(.optional) && node.kind in [.array_init, .array_literal] {
 			optional_target_source_id_3 := t.qualify_optional_type(target_type_id)
