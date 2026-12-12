@@ -1,0 +1,187 @@
+module ssa
+
+import v.flat
+
+// Bounds checks of `a[i]` for arrays, strings and fixed arrays.
+//
+// The C backend checks an index in `array_get`/`array_set`, `string_at` and
+// `v_fixed_index`. Native code computes the element address inline, so the
+// builder emits the check itself: one unsigned compare of the index with the
+// length (which also rejects a negative index) and a branch to a cold block that
+// calls `__ssa_bounds_panic`. The checks are skipped where the C backend skips
+// them: `-no-bounds-checking`, `@[direct_array_access]` functions, `unsafe {}`
+// blocks, and reads the transform proved in range; `-force-bounds-checking`
+// keeps them in the last two cases.
+
+const bounds_panic_fn_name = '__ssa_bounds_panic'
+
+// IndexCheckKind selects the panic message of a failed bounds check.
+enum IndexCheckKind {
+	array_get
+	array_set
+	string_at
+	fixed_array
+}
+
+// register_bounds_panic_stub registers the cold panic helper of bounds checks.
+fn (mut b Builder) register_bounds_panic_stub() {
+	params := [b.i64_type, b.i64_type, b.i64_type]
+	if func_id := b.register_runtime_function(bounds_panic_fn_name, b.void_type, params) {
+		b.generate_bounds_panic_body(func_id)
+	}
+}
+
+// generate_bounds_panic_body emits `__ssa_bounds_panic(kind, index, len)`, which
+// panics with the message of the C backend's check selected by `kind`.
+fn (mut b Builder) generate_bounds_panic_body(func_id int) {
+	entry := b.m.add_block(func_id, 'entry')
+	kind := b.func_add_argument(func_id, b.i64_type, 'kind')
+	index := b.func_add_argument(func_id, b.i64_type, 'index')
+	length := b.func_add_argument(func_id, b.i64_type, 'len')
+	int_str_ref := b.m.add_value(.func_ref, b.str_type, 'int_str', b.runtime_fn_id('int_str'))
+	plus_ref := b.m.add_value(.func_ref, b.str_type, 'string__plus', b.runtime_fn_id('string__plus'))
+	panic_ref := b.m.add_value(.func_ref, b.void_type, 'panic', b.runtime_fn_id('panic'))
+	// Message parts of array__get, array__set, string__at and v_fixed_index.
+	parts := [
+		['array.get: index out of range (i,a.len):', ', ', ''],
+		['array.set: index out of range (i,a.len):', ', ', ''],
+		['string index out of range(idx,s.len):', ', ', ''],
+		['fixed array index out of range (index: ', ', len: ', ')'],
+	]
+	mut cur := entry
+	for i, part in parts {
+		mut message_block := cur
+		if i < parts.len - 1 {
+			message_block = b.m.add_block(func_id, 'bounds_panic_message')
+			next := b.m.add_block(func_id, 'bounds_panic_next')
+			kind_value := b.m.get_or_add_const(b.i64_type, '${i}')
+			is_kind := b.block_instr2(.eq, cur, b.i1_type, kind, kind_value)
+			b.block_instr3(.br, cur, b.void_type, is_kind, ValueID(message_block), ValueID(next))
+			cur = next
+		}
+		index_text := b.block_instr2(.call, message_block, b.str_type, int_str_ref, index)
+		len_text := b.block_instr2(.call, message_block, b.str_type, int_str_ref, length)
+		mut message := b.m.add_value(.string_literal, b.str_type, part[0], 0)
+		for piece in [index_text, b.m.add_value(.string_literal, b.str_type, part[1], 0), len_text] {
+			message = b.block_instr3(.call, message_block, b.str_type, plus_ref, message, piece)
+		}
+		if part[2].len > 0 {
+			suffix := b.m.add_value(.string_literal, b.str_type, part[2], 0)
+			message = b.block_instr3(.call, message_block, b.str_type, plus_ref, message, suffix)
+		}
+		b.block_instr2(.call, message_block, b.void_type, panic_ref, message)
+		b.block_instr0(.unreachable, message_block, b.void_type)
+	}
+}
+
+// fn_has_direct_array_access reports whether the declaration at `node_index`
+// has `@[direct_array_access]`, which `-force-bounds-checking` overrides. The
+// attribute node follows the declaration node.
+fn (b &Builder) fn_has_direct_array_access(node_index int) bool {
+	if b.force_bounds_checks || node_index + 1 >= b.a.nodes.len {
+		return false
+	}
+	attr := b.a.nodes[node_index + 1]
+	if attr.kind != .directive || !attr.value.starts_with('@attributes:') {
+		return false
+	}
+	for raw in attr.generic_params() {
+		if raw.trim_space() == 'direct_array_access' {
+			return true
+		}
+	}
+	return false
+}
+
+// index_needs_bounds_check reports whether the `.index` node `node` is checked.
+@[inline]
+fn (b &Builder) index_needs_bounds_check(node &flat.Node) bool {
+	if !b.bounds_checks || b.unsafe_depth > 0 {
+		return false
+	}
+	if b.force_bounds_checks {
+		return true
+	}
+	return !b.fn_direct_array_access && !node.is_in_range_index()
+}
+
+// take_index_check_kind returns the check kind of a dynamic array index and
+// clears the pending `array.set` mark, so that nested indexes report `array.get`.
+@[inline]
+fn (mut b Builder) take_index_check_kind() IndexCheckKind {
+	if b.index_store_pending {
+		b.index_store_pending = false
+		return .array_set
+	}
+	return .array_get
+}
+
+// emit_index_bounds_check branches to a panic when `index` is not below `length`.
+fn (mut b Builder) emit_index_bounds_check(index ValueID, length ValueID, kind IndexCheckKind) {
+	fn_id := b.runtime_fn_lookup(bounds_panic_fn_name) or { return }
+	index64 := b.coerce_int_value(index, b.i64_type)
+	length64 := b.coerce_int_value(length, b.i64_type)
+	out_of_range := b.emit2(.uge, b.i1_type, index64, length64)
+	fail := b.m.add_block(b.cur_func, 'bounds_fail')
+	ok := b.m.add_block(b.cur_func, 'bounds_ok')
+	b.emit3(.br, b.void_type, out_of_range, ValueID(fail), ValueID(ok))
+	b.cur_block = fail
+	fn_ref := b.m.add_value(.func_ref, b.void_type, bounds_panic_fn_name, fn_id)
+	kind_value := b.m.get_or_add_const(b.i64_type, '${int(kind)}')
+	b.emit4(.call, b.void_type, fn_ref, kind_value, index64, length64)
+	b.emit0(.unreachable, b.void_type)
+	b.cur_block = ok
+}
+
+// array_ptr_len loads the `len` of the array header at `array_ptr`.
+fn (mut b Builder) array_ptr_len(array_ptr ValueID) ValueID {
+	len_ptr := b.get_field_ptr(array_ptr, 'len')
+	return b.emit1(.zext, b.i64_type, b.block_load_native_int(b.cur_block, len_ptr))
+}
+
+// fixed_array_check_len returns the length of a fixed array type, or none when
+// it cannot be folded, in which case the index is left unchecked.
+fn (mut b Builder) fixed_array_check_len(type_name_id u32) ?ValueID {
+	text := b.resolved_fixed_array_len_text(type_name_id)?
+	if !b.is_decimal_int_text(text) {
+		return none
+	}
+	return b.m.get_or_add_const(b.i64_type, text)
+}
+
+// emit_fixed_array_bounds_check checks `index` against the length of a fixed
+// array; a literal index was already checked by the checker.
+fn (mut b Builder) emit_fixed_array_bounds_check(node &flat.Node, index ValueID, type_name_id u32) {
+	if !b.index_needs_bounds_check(node) || b.a.child_node(node, 1).kind == .int_literal {
+		return
+	}
+	length := b.fixed_array_check_len(type_name_id) or { return }
+	b.emit_index_bounds_check(index, length, .fixed_array)
+}
+
+// emit_array_value_bounds_check checks `index` against the `len` of the array
+// value `base`; other values, such as an untyped base, are left unchecked.
+fn (mut b Builder) emit_array_value_bounds_check(node &flat.Node, base ValueID, index ValueID, kind IndexCheckKind) {
+	if b.value_type(base) != b.array_type || !b.index_needs_bounds_check(node) {
+		return
+	}
+	length := b.load_struct_field_from_value(base, b.array_type, 'len')
+	b.emit_index_bounds_check(index, length, kind)
+}
+
+// const_array_literal_len returns the element count of the constant array
+// literal named by the identifier `id`.
+fn (mut b Builder) const_array_literal_len(id flat.NodeId) ValueID {
+	expr_id := b.lookup_const_expr(b.a.nodes[int(id)].value_text()) or { flat.NodeId(-1) }
+	count := if int(expr_id) >= 0 { b.a.nodes[int(expr_id)].children_count } else { 0 }
+	return b.m.get_or_add_const(b.i64_type, '${count}')
+}
+
+// build_index_lvalue_addr builds the address of an assignment target; a failed
+// bounds check of the `a[i]` of `a[i] = x` is reported as `array.set`.
+fn (mut b Builder) build_index_lvalue_addr(lhs_id flat.NodeId, lhs flat.Node, op flat.Op) ValueID {
+	b.index_store_pending = op == .assign && lhs.kind == .index
+	addr := b.build_lvalue_addr(lhs_id)
+	b.index_store_pending = false
+	return addr
+}
