@@ -7,7 +7,17 @@ fn C.rename_heap_watch(size u64)
 fn C.rename_heap_live_count() int
 
 fn test_mmap_release_frees_open_and_closed_wrappers() ! {
-	path := os.join_path(os.vtmp_dir(), 'mmap_wrapper_${os.getpid()}.bin')
+	dir := os.vtmp_dir()
+	name := 'mmap_wrapper_${os.getpid()}.bin'
+	path := os.join_path(dir, name)
+	// Without a GC, the test owns its strings; free them after the file is removed.
+	defer {
+		unsafe {
+			path.free()
+			name.free()
+			dir.free()
+		}
+	}
 	defer { os.rm(path) or {} }
 	C.rename_heap_watch(u64(sizeof(os.Mmap)))
 	defer { C.rename_heap_watch(0) }
@@ -43,7 +53,16 @@ fn test_separately_constructed_mmap_can_be_closed() {
 
 fn test_mmap_open_releases_posix_metadata() ! {
 	$if !windows {
-		path := os.join_path(os.vtmp_dir(), 'mmap_metadata_${os.getpid()}.bin')
+		dir := os.vtmp_dir()
+		name := 'mmap_metadata_${os.getpid()}.bin'
+		path := os.join_path(dir, name)
+		defer {
+			unsafe {
+				path.free()
+				name.free()
+				dir.free()
+			}
+		}
 		os.write_file(path, 'descriptor size')!
 		defer { os.rm(path) or {} }
 		C.rename_heap_watch(u64(sizeof(C.stat)))
