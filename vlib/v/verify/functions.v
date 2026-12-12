@@ -140,6 +140,8 @@ fn (mut g Generator) function(function Function) ! {
 	g.inputs = []Input{}
 	g.definitions = []string{}
 	g.next_symbol = 0
+	g.deferred = []DeferredBlock{}
+	g.in_defer = false
 	g.uses_arrays = false
 	g.constant_values = map[string]Value{}
 	g.constant_stack = []string{}
@@ -158,7 +160,13 @@ fn (mut g Generator) function(function Function) ! {
 		state.path = g.path_and(state.path, condition.term)
 	}
 	if function.requires.len > 0 { g.precondition_feasibility(node, state.path) }
-	g.statements(function.body, mut state)!
+	for id in function.body {
+		if int(id) >= 0 && int(id) < g.a.nodes.len && g.a.node(id).kind == .defer_stmt {
+			g.register_defer(g.a.node(id), mut state)!
+		} else {
+			g.statement(id, mut state)!
+		}
+	}
 	if g.return_type != .void && state.path != 'false' {
 		return g.failure(node, 'non-void function must return on every path')
 	}
@@ -185,9 +193,12 @@ fn (mut g Generator) contract_condition(clause_id flat.NodeId, mut state State, 
 }
 
 fn (mut g Generator) check_return(return_node &flat.Node, value Value, state State) ! {
+	// The scalar return value is already captured. User defers run before
+	// the postcondition, with the bindings visible at their declaration.
+	after := g.run_defers(state)!
 	mut post := State{
 		bindings: g.entry_bindings.clone()
-		path:     state.path
+		path:     after.path
 	}
 	if value.typ != .void { post.bindings['result'] = Binding{ value: g.stored_value(value) } }
 	for clause_id in g.ensures {

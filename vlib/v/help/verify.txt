@@ -24,7 +24,8 @@ Options:
 Supported: bool, int, uint, isize, signed/unsigned 8/16/32/64-bit integers;
 immutable scalar arrays, numeric-length fixed arrays, strings; scalar locals,
 arithmetic and bitwise operations, shifts, comparisons, short-circuit logic,
-integer casts, if/else, early returns, assertions, lengths and indexed reads.
+integer casts, if/else, early returns, direct function-body defer, assertions,
+lengths and indexed reads.
 Supported constant initializers are checked lazily in their defining module.
 
 Contracts use Boolean expressions after the function signature:
