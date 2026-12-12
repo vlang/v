@@ -2,9 +2,9 @@
 // On Windows `vpopen` converts its command and its mode to UTF-16 buffers for `_wpopen`. Without a
 // collector a buffer that is not freed stays allocated, so the test counts the live blocks of the
 // size each buffer has, `(len + 1) * 2` bytes, around many calls. `vpopen` is private, so the test
+// is in module os.
 // A block counts only when it starts with the text that buffer holds, so a block of the same
 // size that holds something else, such as an error message, is not counted.
-// is in module os.
 module os
 
 #include "@VEXEROOT/vlib/os/testdata/rename_heap_tracking.h"

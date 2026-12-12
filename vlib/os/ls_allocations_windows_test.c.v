@@ -7,12 +7,27 @@
 import os
 
 #include "@VEXEROOT/vlib/os/testdata/rename_heap_tracking.h"
+#define v_os_ls_test_handle_count(address, process, count) (((BOOL (WINAPI *)(HANDLE, PDWORD))(address))((process), (count)))
 
 fn C.rename_heap_watch(size u64)
 fn C.rename_heap_watch_text(ascii &char, size u64)
 fn C.rename_heap_live_count() int
+fn C.v_os_ls_test_handle_count(address voidptr, process voidptr, count &u32) i32
 
 const calls = 100
+
+// ls_test_handles is the number of handles this process holds.
+fn ls_test_handles() int {
+	// The bundled TCC import library omits GetProcessHandleCount, so it is looked up by name,
+	// as in walk_windows_test.c.v.
+	kernel32 := C.GetModuleHandleA(c'kernel32.dll')
+	assert kernel32 != 0
+	address := C.GetProcAddress(kernel32, c'GetProcessHandleCount')
+	assert address != unsafe { nil }
+	mut count := u32(0)
+	assert C.v_os_ls_test_handle_count(address, C.GetCurrentProcess(), &count) != 0
+	return int(count)
+}
 
 // wide_size is the size of the UTF-16 buffer that `to_wide` allocates for the ASCII path `p`.
 fn wide_size(p string) u64 {
@@ -37,5 +52,45 @@ fn test_ls_frees_the_buffer_of_its_pattern() ! {
 		assert names == ['a_regular_file_name']
 	}
 	listed := C.rename_heap_live_count()
-	assert listed == 0, 'live buffers after: a listed folder'
+	// A folder whose entries nobody may list is still a folder, so it reaches the exit where
+	// `FindFirstFile` fails (ERROR_ACCESS_DENIED). Its name has the length of `folder`.
+	unlistable := folder[..folder.len - 1] + 'u'
+	os.mkdir_all(unlistable)!
+	defer { os.rmdir_all(unlistable) or {} }
+	denied := os.exec(['icacls', unlistable, '/deny', '*S-1-1-0:(RD)'])
+	assert denied.exit_code == 0, denied.output
+	defer { os.exec(['icacls', unlistable, '/remove:d', '*S-1-1-0']) }
+	assert os.is_dir(unlistable)
+	unlistable_pattern := '${unlistable}\\*'
+	C.rename_heap_watch_text(&char(unlistable_pattern.str), wide_size(unlistable_pattern))
+	mut failures := 0
+	for _ in 0 .. calls {
+		os.ls(unlistable) or {
+			assert err.code() == 5, err.msg()
+			failures++
+			continue
+		}
+	}
+	failed := C.rename_heap_live_count()
+	assert failures == calls
+	assert [listed, failed] == [0, 0], 'live buffers after: a listed folder, an unlistable folder'
+}
+
+// `os.ls` opens a search with `FindFirstFile`. A search that is not closed again keeps a handle
+// open for the life of the process, and the names it returns do not show it.
+fn test_ls_closes_its_search_handle() ! {
+	folder := os.join_path(os.vtmp_dir(), 'ls_handles_${os.getpid()}')
+	os.mkdir_all(folder)!
+	defer { os.rmdir_all(folder) or {} }
+	os.write_file(os.join_path(folder, 'a_regular_file_name'), 'FILE CONTENT')!
+	// One listing first, so that whatever the first use of anything opens is open already.
+	os.ls(folder)!
+	before := ls_test_handles()
+	for _ in 0 .. calls {
+		names := os.ls(folder)!
+		assert names == ['a_regular_file_name']
+	}
+	// A search left open for each call would add `calls` handles.
+	grown := ls_test_handles() - before
+	assert grown < calls / 2, 'the process holds ${grown} more handles after ${calls} listings'
 }

@@ -1338,11 +1338,11 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 		dw_flags:     u32(C.STARTF_USESTDHANDLES)
 	}
 
-	command_line_wide := command_line_text.to_wide()
-	// to_wide allocates a buffer that nothing else holds, so it is freed here. The pointer below
-	// may move to the expanded copy, so the free uses this one.
+	mut command_line_ptr := command_line_text.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here. The pointer above
+	// may move to the expanded copy, so the free uses this copy of it.
+	command_line_wide := command_line_ptr
 	defer { unsafe { free(command_line_wide) } }
-	mut command_line_ptr := command_line_wide
 	mut expanded_command_line := [32768]u16{}
 	if expand_environment {
 		C.ExpandEnvironmentStringsW(command_line_ptr, voidptr(&expanded_command_line), 32768)
