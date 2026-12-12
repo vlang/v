@@ -13,6 +13,8 @@ import gg.testdata.multiwindow_probe_gate as gate
 
 fn C.rename_heap_watch(size u64)
 fn C.rename_heap_live_count() int
+fn C.GetEnvironmentStringsW() &u16
+fn C.FreeEnvironmentStringsW(block &u16) int
 
 const runs = 5
 const probe_name = 'V_WATCHDOG_ALLOCATIONS_PROBE'
@@ -29,8 +31,8 @@ fn take(mut taken map[u64]bool, s string) {
 }
 
 // padded returns `prefix`, at least 60 `x` characters, then `suffix`: the shortest such string
-// whose size and buffer size are not taken yet, and records both as used. A run also makes small
-// blocks of its own (106 bytes, 3 or 4 per run, were counted here), so the padding starts long.
+// whose size and buffer size are not taken yet, and records both as used. The 60 keeps every
+// watched size well above the small blocks a run also makes.
 fn padded(mut taken map[u64]bool, prefix string, suffix string) string {
 	for n in 60 .. 1000 {
 		s := prefix + 'x'.repeat(n) + suffix
@@ -40,6 +42,25 @@ fn padded(mut taken map[u64]bool, prefix string, suffix string) string {
 		}
 	}
 	panic('no free length after `${prefix}`')
+}
+
+// raw_environment_entry_lengths gives the length, in UTF-16 units, of every entry of this
+// process's environment block, as `os.environ()` reads it.
+fn raw_environment_entry_lengths() []int {
+	block := C.GetEnvironmentStringsW()
+	assert block != unsafe { nil }
+	mut lengths := []int{}
+	mut p := unsafe { block }
+	for unsafe { *p } != 0 {
+		mut len := 0
+		for unsafe { p[len] } != 0 {
+			len++
+		}
+		lengths << len
+		p = unsafe { p + len + 1 }
+	}
+	C.FreeEnvironmentStringsW(block)
+	return lengths
 }
 
 struct Fixture {
@@ -72,9 +93,15 @@ fn live_after_runs(f Fixture, size u64, with_work_folder bool) int {
 fn test_watchdog_frees_the_buffers_it_passes_to_create_process() {
 	root := os.join_path(os.real_path(os.vtmp_dir()), 'watchdog_allocations_${os.getpid()}')
 	start_file := os.join_path(root, 'start_gate')
-	// Each run makes a string, and a UTF-16 buffer, for every environment entry. Every watched
-	// buffer gets a length whose size no other of these blocks has, so the count sees only it.
+	// Each run reads this process's environment with `os.environ()`, which leaves a UTF-8 copy of
+	// `3 * len + 1` bytes of every raw entry of the block (hidden `=C:=...` entries included), and
+	// makes a string, and a UTF-16 buffer, for every entry it passes on. Every watched buffer gets a
+	// length whose size no other of these blocks has, so the count sees only it.
 	mut taken := map[u64]bool{}
+	for len in raw_environment_entry_lengths() {
+		taken[u64(3 * len + 1)] = true
+		taken[u64((len + 1) * 2)] = true
+	}
 	for name, value in os.environ() {
 		take(mut taken, name)
 		take(mut taken, value)
