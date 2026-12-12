@@ -254,6 +254,171 @@ fn test_unknown_explicit_dep_is_rejected() {
 	assert !os.exists('log')
 }
 
+// test_restat_keeps_downstream_up_to_date checks that a producer rewriting an
+// identical output does not force a downstream mtime flow to rebuild.
+fn test_restat_keeps_downstream_up_to_date() {
+	sandbox('restat')
+	os.write_file('src', '')!
+	set_mtime('src', -100)
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		gives:  ['mid']
+		restat: true
+		check:  .none
+		flow:   fn (_ Flow) ! {
+			os.write_file('mid', 'same')!
+		}
+	)
+	c.add_flow(id: 'build', takes: ['mid'], gives: ['out'], flow: record)
+	c.execute(['gen', 'build'])!
+	assert contents('log') == 'build '
+	set_mtime('mid', -100)
+	c.execute(['gen'])!
+	// gen rewrote the same content, so build still sees an up to date input
+	c.execute(['build'])!
+	assert contents('log') == 'build '
+}
+
+// test_restat_mtime_producer_skips_with_newer_input starts with an input newer
+// than the output, so restoring the output's mtime leaves the ordinary mtime
+// check stale. The successful-run record must still let the producer skip, and
+// the restored mtime must keep the downstream flow up to date as well.
+fn test_restat_mtime_producer_skips_with_newer_input() {
+	sandbox('restat_mtime_newer')
+	os.write_file('src', 'input')!
+	os.write_file('mid', 'gen')!
+	set_mtime('mid', -100)
+	set_mtime('src', 0)
+	mid_mtime := os.file_last_mod_unix('mid')
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		takes:  ['src']
+		gives:  ['mid']
+		restat: true
+		flow:   record
+	)
+	c.add_flow(id: 'build', takes: ['mid'], gives: ['out'], flow: record)
+	c.execute(['build'])!
+	assert contents('log') == 'gen build '
+	assert os.file_last_mod_unix('mid') == mid_mtime
+	// gen rewrote identical content and restored mid's old mtime: both gen and
+	// build must skip while nothing changed
+	c.execute(['build'])!
+	assert contents('log') == 'gen build '
+	assert os.file_last_mod_unix('mid') == mid_mtime
+	// a real input change is still noticed
+	os.write_file('src', 'changed')!
+	set_mtime('src', 10)
+	c.execute(['build'])!
+	assert contents('log') == 'gen build gen '
+}
+
+// test_restat_mtime_producer_becomes_up_to_date checks that restoring an
+// output's mtime does not make its own producer run on every invocation.
+fn test_restat_mtime_producer_becomes_up_to_date() {
+	sandbox('restat_mtime')
+	os.write_file('src', 'input')!
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		takes:  ['src']
+		gives:  ['mid']
+		restat: true
+		flow:   record
+	)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen '
+	// make src newer than mid, so the ordinary mtime check cannot skip
+	set_mtime('mid', -100)
+	set_mtime('src', 10)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen '
+	// gen rewrote identical content and restored mid's old mtime; the next
+	// invocation must skip even though src is still newer than mid
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen '
+	os.write_file('src', 'changed')!
+	set_mtime('src', 20)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen gen '
+}
+
+// test_restat_reruns_when_content_changes checks that a real change is not
+// hidden by restat.
+fn test_restat_reruns_when_content_changes() {
+	sandbox('restat_change')
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		gives:  ['mid']
+		restat: true
+		check:  .none
+		flow:   fn (_ Flow) ! {
+			os.write_file('mid', (os.read_file('mid') or { '' }) + 'x')!
+		}
+	)
+	c.add_flow(id: 'build', takes: ['mid'], gives: ['out'], flow: record)
+	c.execute(['gen', 'build'])!
+	c.execute(['gen'])!
+	c.execute(['build'])!
+	assert contents('log') == 'build build '
+}
+
+// test_restat_leaves_symlink_output_alone checks that an output that is
+// already a symlink is never snapshotted, so restat cannot reach through the
+// replacement link to retime its target.
+fn test_restat_leaves_symlink_output_alone() {
+	sandbox('restat_link')
+	os.write_file('target1', 'same')!
+	os.write_file('target2', 'same')!
+	set_mtime('target1', -100)
+	set_mtime('target2', -50)
+	before := os.file_last_mod_unix('target2')
+	os.symlink('target1', 'out')!
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		gives:  ['out']
+		restat: true
+		check:  .none
+		flow:   fn (_ Flow) ! {
+			os.rm('out')!
+			os.symlink('target2', 'out')!
+		}
+	)
+	c.execute(['gen'])!
+	assert os.is_link('out')
+	assert os.file_last_mod_unix('target2') == before
+}
+
+// test_restat_ignores_output_replaced_by_link checks that restat revalidates
+// the output before restoring: a regular file replaced by a symlink must not
+// retime the new target, even when the content matches.
+fn test_restat_ignores_output_replaced_by_link() {
+	sandbox('restat_replaced')
+	os.write_file('out', 'same')!
+	os.write_file('target2', 'same')!
+	set_mtime('out', -100)
+	set_mtime('target2', -50)
+	before := os.file_last_mod_unix('target2')
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		gives:  ['out']
+		restat: true
+		check:  .none
+		flow:   fn (_ Flow) ! {
+			os.rm('out')!
+			os.symlink('target2', 'out')!
+		}
+	)
+	c.execute(['gen'])!
+	assert os.is_link('out')
+	assert os.file_last_mod_unix('target2') == before
+}
+
 // test_walks_do_not_follow_links checks that a link loop in an input directory
 // cannot trap the skip checks, which take a dangling link as an entry like any
 // other.

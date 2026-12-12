@@ -2,6 +2,7 @@ module imp
 
 import hash
 import os
+import time
 
 // Check selects how a flow decides whether it can be skipped.
 pub enum Check {
@@ -70,17 +71,18 @@ pub fn system_args(args []string) ! {
 @[params]
 pub struct Flow {
 pub:
-	id    string @[required]
-	name  string // display name, derived from the id when unset
-	help  string
-	takes []string // input files and directories
-	deps  []Dep    // explicit dependencies, beyond those inferred from takes
-	gives []string // output files and directories
-	check Check = .mtime
-	pre   []FlowDep // hooks run before this flow
-	post  []FlowDep // hooks run after this flow
-	flags []Flag    // command line switches this flow reads with `flag`
-	flow  FlowFn @[required]
+	id     string @[required]
+	name   string // display name, derived from the id when unset
+	help   string
+	takes  []string // input files and directories
+	deps   []Dep    // explicit dependencies, beyond those inferred from takes
+	gives  []string // output files and directories
+	restat bool     // restore output mtimes when the body rewrote identical content
+	check  Check = .mtime
+	pre    []FlowDep // hooks run before this flow
+	post   []FlowDep // hooks run after this flow
+	flags  []Flag    // command line switches this flow reads with `flag`
+	flow   FlowFn @[required]
 mut:
 	enabled      []string // the flags set on the command line
 	script_flags []string // the ids declared with `Context.flag`
@@ -706,7 +708,9 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	// have just removed or rebuilt the outputs
 	digest := if f.check == .hash { c.digest(f) } else { '' }
 	skip := !os.exists(dirty_path(f)) && match f.check {
-		.mtime { !f.flags.any(it.id in c.enabled) && is_up_to_date(f) }
+		.mtime {
+			!f.flags.any(it.id in c.enabled) && (is_up_to_date(f) || (f.restat && restat_up_to_date(f)))
+		}
 		.hash { is_unchanged(f, digest) }
 		.none { false }
 	}
@@ -718,11 +722,16 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 		c.visit(hook.id, [], mut pass)!
 	}
 	println('>> ${f.display_name()}')
+	stamps := if f.restat { snapshot_outputs(f.gives) } else { []OutputStamp{} }
+	input_mtime := if f.restat && f.check == .mtime { newest_input_mtime(f) } else { 0 }
 	if f.check != .none {
 		// marked first, so that a failed or interrupted run, which may have left
 		// newer or partial outputs, is never mistaken for a good one
 		os.mkdir_all(os.dir(dirty_path(f)))!
 		os.write_file(dirty_path(f), '')!
+		if f.restat {
+			os.rm(restat_path(f)) or {}
+		}
 	}
 	runnable := Flow{
 		...f
@@ -735,6 +744,12 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 			return error('flow `${f.id}` did not produce `${path}`')
 		}
 	}
+	if f.restat {
+		restore_outputs(stamps)
+		if f.check == .mtime {
+			write_restat_stamp(f, input_mtime)
+		}
+	}
 	if f.check == .hash {
 		os.mkdir_all(os.dir(stamp_path(f)))!
 		os.write_file(stamp_path(f), digest)!
@@ -743,6 +758,107 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 		os.rm(dirty_path(f))!
 	}
 	return f.post.map(it.id)
+}
+
+// OutputStamp remembers a file's content and mtime so that restat can undo a
+// rewrite that did not actually change the file.
+struct OutputStamp {
+	path  string
+	mtime i64
+	hash  string
+}
+
+// snapshot_outputs records the files in `paths` that exist and are regular
+// files. Directories and symlinks are left to the flow that owns them: the
+// path itself is checked without following links, so a link target is never
+// read.
+fn snapshot_outputs(paths []string) []OutputStamp {
+	mut stamps := []OutputStamp{}
+	for path in paths {
+		if os.is_link(path) || !os.exists(path) || is_real_dir(path) {
+			continue
+		}
+		bytes := os.read_bytes(path) or { continue }
+		stamps << OutputStamp{
+			path:  path
+			mtime: os.file_last_mod_unix(path)
+			hash:  hash.sum64(bytes, 0).hex_full()
+		}
+	}
+	return stamps
+}
+
+// restore_outputs puts back the mtimes of files whose content is unchanged.
+// Downstream mtime flows then see no change and can still skip. Failure to set
+// a timestamp is not a build failure: the output itself is correct.
+fn restore_outputs(stamps []OutputStamp) {
+	now := int(time.now().unix())
+	for stamp in stamps {
+		// revalidated without following links: an output replaced by a
+		// symlink or a directory is no longer an eligible regular file, so
+		// its (possibly new) target must keep its own mtime.
+		if os.is_link(stamp.path) || is_real_dir(stamp.path) {
+			continue
+		}
+		bytes := os.read_bytes(stamp.path) or { continue }
+		if hash.sum64(bytes, 0).hex_full() != stamp.hash {
+			continue
+		}
+		os.utime(stamp.path, now, int(stamp.mtime)) or {}
+	}
+}
+
+// restat_path records a successful restat run of an mtime flow. Restoring an
+// output's mtime also restores the timestamp the producer's own skip check
+// reads, so without this record the producer runs again on every invocation
+// whenever an input was newer than the restored output. The record lets it
+// skip while downstream flows still see the old mtime.
+fn restat_path(f Flow) string {
+	return state_file('restat', f)
+}
+
+fn restat_output_hashes(f Flow) ?[]string {
+	mut hashes := []string{}
+	for path in f.gives {
+		if os.is_link(path) || is_real_dir(path) || !os.exists(path) {
+			return none
+		}
+		bytes := os.read_bytes(path) or { return none }
+		hashes << hash.sum64(bytes, 0).hex_full()
+	}
+	return hashes
+}
+
+fn write_restat_stamp(f Flow, input_mtime i64) {
+	hashes := restat_output_hashes(f) or { return }
+	mut lines := ['${input_mtime}']
+	lines << hashes
+	os.mkdir_all(os.dir(restat_path(f))) or {}
+	os.write_file(restat_path(f), lines.join('\n')) or {}
+}
+
+// restat_up_to_date accepts a skip for a restat flow whose restored mtimes are
+// older than its inputs. Both the newest input mtime and every output's content
+// must match the last successful run, so a changed input or output still runs.
+fn restat_up_to_date(f Flow) bool {
+	if f.gives.len == 0 || dep_inputs(f).any(!os.exists(it)) || f.gives.any(!os.exists(it)) {
+		return false
+	}
+	data := os.read_file(restat_path(f)) or { return false }
+	lines := data.split('\n')
+	if lines.len != 1 + f.gives.len {
+		return false
+	}
+	if lines[0].i64() != newest_input_mtime(f) {
+		return false
+	}
+	current := restat_output_hashes(f) or { return false }
+	for i, h in current {
+		if h != lines[i + 1] {
+			return false
+		}
+	}
+	return true
 }
 
 // stamp_dir holds the state of flows between runs, relative to the working
@@ -858,16 +974,23 @@ fn is_up_to_date(f Flow) bool {
 	if f.gives.len == 0 || dep_inputs(f).any(!os.exists(it)) || f.gives.any(!os.exists(it)) {
 		return false
 	}
-	excluded := excluded_keys(f)
 	mut oldest_output := max_i64
 	for path in f.gives {
 		oldest_output = min_i64_of(oldest_output, oldest_mtime(path))
 	}
-	mut newest_input := i64(0)
+	return newest_input_mtime(f) < oldest_output
+}
+
+// newest_input_mtime is the timestamp compared against outputs by the mtime
+// skip check. Restat records it so the producer can become up to date again
+// after its output mtime is restored.
+fn newest_input_mtime(f Flow) i64 {
+	excluded := excluded_keys(f)
+	mut newest := i64(0)
 	for path in dep_inputs(f) {
-		newest_input = max_i64_of(newest_input, newest_mtime(path, path_key(path), excluded))
+		newest = max_i64_of(newest, newest_mtime(path, path_key(path), excluded))
 	}
-	return newest_input < oldest_output
+	return newest
 }
 
 // max_i64 is the starting point when searching for an oldest mtime.
