@@ -3,6 +3,7 @@ module verify
 import v.flat
 
 struct Parameter {
+	record_name  string
 	node         flat.NodeId
 	name         string
 	typ          Scalar
@@ -11,15 +12,16 @@ struct Parameter {
 }
 
 struct Function {
-	node        flat.NodeId
-	name        string
-	file        string
-	parameters  []Parameter
-	result_type Scalar
-	requires    []flat.NodeId
-	ensures     []flat.NodeId
-	body        []flat.NodeId
-	calls       []string
+	result_record string
+	node          flat.NodeId
+	name          string
+	file          string
+	parameters    []Parameter
+	result_type   Scalar
+	requires      []flat.NodeId
+	ensures       []flat.NodeId
+	body          []flat.NodeId
+	calls         []string
 }
 
 fn (g &Generator) collect_function(id flat.NodeId) !Function {
@@ -37,13 +39,16 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		match child.kind {
 			.param {
 				if body.len > 0 || requires.len + ensures.len > 0 || child.is_mut
-					|| child.op != .none || child.children_count != 0 {
+					|| child.op !in [.none, .dot] || child.children_count != 0 {
 					return g.failure(child, 'unsupported parameter declaration')
 				}
 				if child.value == '_' || child.value in names {
 					return g.failure(child, 'unsupported or duplicate parameter `${child.value}`')
 				}
 				parameter := g.parameter(child_id)!
+				if child.op == .dot && (parameters.len != 0 || parameter.typ != .record) {
+					return g.failure(child, 'only immutable struct receivers are supported')
+				}
 				if parameter.typ == .void {
 					return g.failure(child, 'a parameter cannot have type void')
 				}
@@ -66,39 +71,25 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	if requires.len + ensures.len > 0 && 'result' in names {
 		return g.failure(node, '`result` is reserved for the postcondition return value')
 	}
-	mut calls := []string{}
-	g.collect_calls(id, mut calls)!
-	result_type := g.scalar(node, node.typ_text())!
+	result_record := g.record_type(node, node.typ_text())
+	result_type := if result_record != '' {
+		Scalar.record
+	} else {
+		g.scalar(node, node.typ_text())!
+	}
 	if result_type in [.array, .text] {
 		return g.failure(node, 'container return values are unsupported')
 	}
 	return Function{
-		node:        id
-		name:        node.value
-		parameters:  parameters
-		result_type: result_type
-		requires:    requires
-		ensures:     ensures
-		body:        body
-		calls:       calls
+		node:          id
+		name:          node.value
+		parameters:    parameters
+		result_type:   result_type
+		requires:      requires
+		ensures:       ensures
+		body:          body
+		result_record: result_record
 	}
-}
-
-fn (g &Generator) collect_calls(id flat.NodeId, mut calls []string) ! {
-	if id == flat.empty_node { return }
-	if int(id) < 0 || int(id) >= g.a.nodes.len { return error('invalid verification AST child') }
-	node := g.a.node(id)
-	if node.kind == .call {
-		if node.children_count < 1 { return g.failure(node, 'malformed call expression') }
-		callee := g.a.child_node(node, 0)
-		if callee.kind != .ident || callee.children_count != 0 || node.value_text() != '' {
-			return g.failure(node, 'only direct calls to resolved supported functions are supported')
-		}
-		if !scalar_cast_name(callee.value) && callee.value !in calls {
-			calls << callee.value
-		}
-	}
-	for child in g.a.children_of(node) { g.collect_calls(child, mut calls)! }
 }
 
 fn (mut g Generator) order_function(name string, mut colors map[string]int) ! {
@@ -136,6 +127,8 @@ fn (mut g Generator) function(function Function) ! {
 	node := g.a.node(function.node)
 	g.function_name = function.name
 	g.return_type = function.result_type
+	g.return_record = function.result_record
+	g.method_steps_left = max_method_steps
 	g.ensures = function.ensures
 	g.inputs = []Input{}
 	g.definitions = []string{}
@@ -196,7 +189,11 @@ fn (mut g Generator) contract_condition(clause_id flat.NodeId, mut state State, 
 }
 
 fn (mut g Generator) check_return(return_node &flat.Node, value Value, state State) ! {
-	// The scalar return value is already captured. User defers run before
+	if g.method_exit.active {
+		g.capture_method_exit(state.path, value)
+		return
+	}
+	// The return value is already captured. User defers run before
 	// the postcondition, with the bindings visible at their declaration.
 	after := g.run_defers(state)!
 	mut post := State{
@@ -221,36 +218,47 @@ fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 		return g.failure(node, 'calls inside constant initializers are unsupported')
 	}
 	callee := g.a.child_node(node, 0)
-	if callee.kind != .ident || node.value_text() != '' {
-		return g.failure(node, 'unsupported indirect or generic call')
-	}
-	if callee.value in state.bindings {
+	mut argument_ids := []flat.NodeId{}
+	mut target := callee.value
+	if callee.kind == .selector {
+		target = g.method_targets[int(g.a.child(node, 0))] or { return g.failure(node, 'unresolved method') }
+		argument_ids << g.a.child(callee, 0)
+	} else if callee.value in state.bindings {
 		return g.failure(node, 'calls through local bindings are unsupported')
 	}
-	function := g.functions[callee.value] or {
-		return g.failure(node, 'unknown function `${callee.value}`')
+	argument_ids << g.a.children_of(node)[1..]
+	function := g.functions[target] or {
+		return g.failure(node, 'unknown function `${target}`')
 	}
-	if node.children_count != function.parameters.len + 1 {
+	if argument_ids.len != function.parameters.len {
 		return g.failure(node, 'wrong argument count for `${function.name}`')
 	}
 	mut has_value_branch := false
-	for argument in g.a.children_of(node)[1..] {
+	for argument in argument_ids {
 		if g.contains_value_branch(argument) { has_value_branch = true }
+	}
+	if has_value_branch && function.parameters.any(it.typ == .record) {
+		return g.failure(node, 'struct arguments beside value branches require explicit local snapshots')
 	}
 	mut argument_bindings := map[string]Binding{}
 	for index, parameter in function.parameters {
-		value := g.expression(g.a.child(node, index + 1), mut state)!
+		value := g.expression(argument_ids[index], mut state)!
 		if has_value_branch && value.promoted {
 			return g.failure(node, 'promoted narrow call arguments beside value branches require explicit typed variables')
 		}
-		converted := g.coerce(node, value, parameter.typ, false)!
+		converted := g.convert_value(node, value, parameter.typ, parameter.record_name)!
 		if parameter.typ in [.array, .text] && (converted.element_type != parameter.element_type
 			|| (parameter.typ == .array && converted.fixed_length != parameter.fixed_length)) {
 			return g.failure(node, 'array argument shape does not match `${parameter.name}`')
 		}
-		argument_bindings[parameter.name] = Binding{ value: g.stored_value(converted) }
+		argument_bindings[parameter.name] = Binding{ value: converted }
 	}
 	mut contract := State{ bindings: argument_bindings, path: state.path }
+	if callee.kind == .selector && function.result_type != .void {
+		value := g.method_result(function, mut contract)!
+		state.path = contract.path
+		return value
+	}
 	for clause_id in function.requires {
 		clause := g.a.node(clause_id)
 		condition := g.contract_condition(clause_id, mut contract, false)!
@@ -259,7 +267,10 @@ fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 		contract.path = g.path_and(contract.path, condition.term)
 	}
 	mut result := Value{ typ: .void }
-	if function.result_type != .void {
+	if function.result_type == .record {
+		result = g.symbolic_record(function.result_record, 'result of ${function.name}')
+		contract.bindings['result'] = Binding{ value: result }
+	} else if function.result_type != .void {
 		symbol := 'c${g.next_symbol}'
 		g.next_symbol++
 		g.definitions << '(declare-fun ${symbol} () ${g.sort(function.result_type)})'

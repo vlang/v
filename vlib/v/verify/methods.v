@@ -1,0 +1,107 @@
+module verify
+
+import v.flat
+
+// Resolve after collecting all signatures so a receiver can be a forward call's result.
+// Translation checks the actual argument types again, including the receiver.
+fn (mut g Generator) resolve_calls(name string) ! {
+	function := g.functions[name]
+	mut locals := map[string]string{}
+	for param in function.parameters {
+		locals[param.name] = param.record_name
+	}
+	mut calls := []string{}
+	g.collect_calls(function.node, mut locals, mut calls)!
+	g.functions[name] = Function{ ...function, calls: calls }
+}
+
+fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string, mut calls []string) !string {
+	if id == flat.empty_node { return '' }
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return error('invalid verification AST child') }
+	node := g.a.node(id)
+	if node.kind == .ident { return locals[node.value] }
+	if node.kind == .paren && node.children_count == 1 {
+		return g.collect_calls(g.a.child(node, 0), mut locals, mut calls)
+	}
+	if node.kind == .decl_assign && node.children_count == 2 {
+		name := g.a.child_node(node, 0).value
+		locals[name] = g.collect_calls(g.a.child(node, 1), mut locals, mut calls)!
+		return ''
+	}
+	if node.kind == .call {
+		if node.children_count < 1 || node.value_text() != '' {
+			return g.failure(node, 'unsupported call expression')
+		}
+		callee := g.a.child_node(node, 0)
+		mut target := callee.value
+		if callee.kind == .selector && callee.children_count == 1 {
+			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls)!
+			if owner == '' { return g.failure(callee, 'unsupported method receiver') }
+			target = '${owner}.${callee.value}'
+			g.method_targets[int(g.a.child(node, 0))] = target
+		} else if callee.kind != .ident || callee.children_count != 0 {
+			return g.failure(node, 'unsupported indirect call')
+		}
+		if !scalar_cast_name(target) && target !in calls { calls << target }
+		for child in g.a.children_of(node)[1..] {
+			g.collect_calls(child, mut locals, mut calls)!
+		}
+		return g.functions[target].result_record
+	}
+	for child in g.a.children_of(node) {
+		g.collect_calls(child, mut locals, mut calls)!
+	}
+	if node.kind == .struct_init { return g.record_type(node, node.value_text()) }
+	return ''
+}
+
+// Bound expansion of branching call graphs even though recursion is rejected.
+const max_method_steps = 64
+
+struct MethodExit {
+	active bool
+	path   string = 'false'
+	value  Value
+}
+
+// V does not allow contracts on methods. Instantiate the body with its own
+// locals and collect guarded return values, keeping the caller's SSA namespace.
+fn (mut g Generator) method_result(function Function, mut state State) !Value {
+	if g.method_steps_left == 0 {
+		return g.failure(g.a.node(function.node), 'method expansion budget exceeded')
+	}
+	g.method_steps_left--
+	saved_exit := g.method_exit
+	saved_type := g.return_type
+	saved_record := g.return_record
+	saved_defer := g.in_defer
+	g.method_exit = MethodExit{ active: true }
+	g.return_type = function.result_type
+	g.return_record = function.result_record
+	g.in_defer = false
+	defer {
+		g.method_exit = saved_exit
+		g.return_type = saved_type
+		g.return_record = saved_record
+		g.in_defer = saved_defer
+	}
+	for id in function.body {
+		// The standalone method proof checks defers. They cannot change
+		// the returned snapshot or any caller binding in this subset.
+		if g.a.node(id).kind != .defer_stmt { g.statement(id, mut state)! }
+	}
+	state.path = g.method_exit.path
+	return g.method_exit.value
+}
+
+fn (mut g Generator) capture_method_exit(path string, value Value) {
+	previous := g.method_exit
+	result := if previous.path == 'false' {
+		value
+	} else if value.typ == .record {
+		g.merge_record(path, value, previous.value)
+	} else {
+		g.define('(ite ${path} ${value.term} ${previous.value.term})', value.typ)
+	}
+	g.method_exit = MethodExit{ active: true, path: g.path_or(previous.path, path), value: result }
+}

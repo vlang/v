@@ -213,7 +213,9 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		word_bits:  word_bits
 		node_files: node_files
 		sources:    source_texts
+		modules:    modules
 	}
+	g.collect_structs(false, attributes)!
 	for file, module_name in modules {
 		g.constant_scopes[file] = constants[module_name]
 	}
@@ -244,10 +246,6 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			failures[name] = 'foreign function body is unavailable'
 			continue
 		}
-		if original.value.contains('.') {
-			failures[name] = 'method verification is unsupported'
-			continue
-		}
 		mut unsupported_attribute := ''
 		for attr in attributes[int(id)] {
 			if attr !in ['inline', 'direct_array_access', 'ignore_overflow'] {
@@ -275,6 +273,9 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			continue
 		}
 		g.functions[name] = Function{ ...function, file: file }
+	}
+	for name in g.functions.keys() {
+		g.resolve_calls(name) or { failures[name] = err.msg() }
 	}
 	// A skipped body cannot establish a contract. Walk only the dependency closure
 	// of selected functions, and discard every partially emitted obligation.
