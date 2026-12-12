@@ -2578,6 +2578,9 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 	if node.kind != .fn_literal {
 		tc.check_node_inferred_type_witnesses(&node)
 	}
+	if node.kind == .range {
+		tc.check_range_expr_position(id, node)
+	}
 	if node.kind in [.break_stmt, .continue_stmt] {
 		tc.check_loop_control_statement(id, node)
 		return
@@ -3152,6 +3155,75 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 			tc.ownership_consume_expr(value_id, 'channel send', id)
 		}
 	}
+}
+
+// check_range_expr_position reports a range literal used where a value is
+// expected. A range is not a value: it only describes a span consumed by
+// `for in`, indexing/slicing, a `match` pattern or the right operand of `in`.
+fn (mut tc TypeChecker) check_range_expr_position(id flat.NodeId, node flat.Node) {
+	if tc.range_is_consumed_by_parent(id) {
+		return
+	}
+	if tc.errors.any(it.node == id && it.msg.starts_with('range expression cannot be used')) {
+		return
+	}
+	tc.record_error_at(.call_arg_mismatch, 'range expression cannot be used as a value; ranges are only valid in `for in` loops, indexing, `match` patterns and `in` checks', id, tc.range_expr_pos(node))
+}
+
+// range_expr_pos spans a range from its low to its high bound. A range node
+// built by the generic infix parser has no span of its own.
+fn (tc &TypeChecker) range_expr_pos(node flat.Node) token.Pos {
+	if node.children_count >= 2 {
+		low := tc.a.node(tc.a.child(&node, 0))
+		high := tc.a.node(tc.a.child(&node, 1))
+		if low.pos.id == high.pos.id && low.pos.is_valid() && high.pos.is_valid() {
+			return token.new_span(low.pos.id, low.pos.offset, high.pos.end)
+		}
+	}
+	if node.pos.is_valid() {
+		return node.pos
+	}
+	for i in 0 .. node.children_count {
+		child := tc.a.node(tc.a.child(&node, i))
+		if child.pos.is_valid() {
+			return child.pos
+		}
+	}
+	return node.pos
+}
+
+// range_is_consumed_by_parent reports whether the range node `id` sits where the
+// language consumes a range instead of a value. Parentheses are transparent, as
+// they are for the expression itself.
+fn (tc &TypeChecker) range_is_consumed_by_parent(id flat.NodeId) bool {
+	mut child_id := id
+	mut parent_id := tc.direct_parent_id(child_id)
+	for tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .paren {
+		child_id = parent_id
+		parent_id = tc.direct_parent_id(child_id)
+	}
+	if !tc.valid_node_id(parent_id) {
+		return false
+	}
+	parent := tc.a.node(parent_id)
+	child_index := tc.child_index_of(parent, child_id)
+	return match parent.kind {
+		.match_branch { true }
+		.in_expr { child_index == 1 }
+		.for_in_stmt { child_index == 2 }
+		.index { child_index > 0 }
+		else { false }
+	}
+}
+
+// child_index_of returns the position of `child` in `parent`'s child list, or -1.
+fn (tc &TypeChecker) child_index_of(parent flat.Node, child flat.NodeId) int {
+	for i in 0 .. parent.children_count {
+		if tc.a.child(&parent, i) == child {
+			return i
+		}
+	}
+	return -1
 }
 
 fn (tc &TypeChecker) array_expr_nesting_depth(id flat.NodeId) int {

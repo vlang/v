@@ -1,0 +1,14 @@
+vlib/v/checker/tests/range_as_value_err.vv:20:4: error: range expression cannot be used as a value; ranges are only valid in `for in` loops, indexing, `match` patterns and `in` checks
+   18 | 
+   19 | fn main() {
+   20 |     p(0..100)
+      |       ~~~~~~
+   21 |     x := 0..5
+   22 |     println(x)
+vlib/v/checker/tests/range_as_value_err.vv:21:7: error: range expression cannot be used as a value; ranges are only valid in `for in` loops, indexing, `match` patterns and `in` checks
+   19 | fn main() {
+   20 |     p(0..100)
+   21 |     x := 0..5
+      |          ~~~~
+   22 |     println(x)
+   23 | }

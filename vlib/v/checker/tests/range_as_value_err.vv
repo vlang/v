@@ -1,0 +1,23 @@
+fn p(items []int) {
+	println(items)
+}
+
+fn valid_ranges(items []int) {
+	for i in 0..3 {
+		println(i)
+	}
+	println(items[0..2])
+	if 1 in 0..3 {
+		println('in')
+	}
+	match 2 {
+		0...3 { println('match') }
+		else {}
+	}
+}
+
+fn main() {
+	p(0..100)
+	x := 0..5
+	println(x)
+}
