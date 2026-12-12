@@ -629,9 +629,112 @@ fn test_parse_anchor_and_alias_resolution() ! {
 	assert doc.value('list[1]').int() == 42
 }
 
-fn test_parse_unknown_alias_returns_null() ! {
-	doc := parse_text('a: *missing\n')!
-	assert doc.value('a') is Null
+fn test_parse_rejects_undefined_aliases() {
+	for src in ['*missing', 'copy: *missing', '- *missing', '[*missing]', '{copy: *missing}',
+		'copy: *missing\nbase: &missing 1'] {
+		if _ := parse_text(src) {
+			assert false, 'accepted undefined alias in ${src}'
+		} else {
+			assert err.msg() == "yaml: undefined alias '*missing'"
+		}
+	}
+}
+
+fn test_parse_resolves_aliases_inside_flow_collections() ! {
+	root := parse_text('[&n 7, *n]')!
+	assert root.value('[1]').int() == 7
+
+	doc := parse_text('base: &n 7\ncopy: [*n, &f {key: 8}, *f]\nlast: *f')!
+	assert doc.value('copy[0]').int() == 7
+	assert doc.value('copy[1].key').int() == 8
+	assert doc.value('copy[2].key').int() == 8
+	assert doc.value('last.key').int() == 8
+}
+
+fn test_flow_root_enforces_alias_expansion_depth() {
+	mut src := '[&a0 [0]'
+	for i in 1 .. max_nesting_depth {
+		src += ', &a${i} [*a${i - 1}]'
+	}
+	assert_nesting_error(src + ']', 'flow alias expansion')
+}
+
+fn test_parse_accepts_one_document_with_markers() ! {
+	doc := parse_text('# prefix\n--- # start\nname: app\n... # end\n\n# suffix\n')!
+	assert doc.value('name').string() == 'app'
+
+	inline_doc := parse_text('--- [1, 2]\n...\n')!
+	assert inline_doc.value('[0]').int() == 1
+	assert inline_doc.value('[1]').int() == 2
+
+	with_suffixes := parse_text('--- app\n... # first suffix\n...\n# end\n')!
+	assert with_suffixes.root.string() == 'app'
+
+	empty_doc := parse_text('---\n...\n')!
+	assert empty_doc.root is Null
+
+	folded := parse_text('message: >\n  alpha\n  ---\n  omega\n...\n')!
+	assert folded.value('message').string() == 'alpha --- omega\n'
+
+	plain := parse_text('alpha\n  ...\n  omega\n...\n')!
+	assert plain.root.string() == 'alpha ... omega'
+}
+
+fn test_parse_rejects_additional_documents() {
+	for src in ['left: 1\n--- # second document\nright: 2\n', 'left: 1\n--- right: 2', '- 1\n---\n- 2',
+		'[1]\n--- [2]', 'scalar\n---\nother', '---\n---'] {
+		if _ := parse_text(src) {
+			assert false, 'accepted a second document in ${src}'
+		} else {
+			assert err.msg() == 'yaml: multiple documents are not supported on line 2'
+		}
+	}
+}
+
+fn test_parse_rejects_content_after_document_end() {
+	for src in ['left: 1\n... # end\n# comment\nright: 2\n', 'left: 1\n...\n\n--- right: 2'] {
+		if _ := parse_text(src) {
+			assert false, 'accepted content after document end in ${src}'
+		} else {
+			assert err.msg() == 'yaml: unexpected content after document end on line 4'
+		}
+	}
+	if _ := parse_text('left: 1\n... right: 2') {
+		assert false, 'accepted content on the same line as the document end'
+	} else {
+		assert err.msg() == 'yaml: unexpected content after document end on line 2'
+	}
+}
+
+fn test_flow_collection_cannot_continue_across_document_markers() {
+	for src in ['[left,\n---\nright]', 'value: [left,\n...\nright]'] {
+		if _ := parse_text(src) {
+			assert false, 'accepted a document marker inside a flow collection'
+		} else {
+			assert err.msg() == 'yaml: unterminated flow collection'
+		}
+	}
+}
+
+fn test_parse_rejects_duplicate_mapping_keys() {
+	for src in ["key:\n'key': 2\n", '- key: 1\n  key: 2\n'] {
+		if _ := parse_text(src) {
+			assert false, 'accepted duplicate block key in ${src}'
+		} else {
+			assert err.msg() == "yaml: duplicate mapping key 'key' on line 2"
+		}
+	}
+	if _ := parse_text('{key: 1, "key": 2}') {
+		assert false, 'accepted duplicate flow key'
+	} else {
+		assert err.msg() == "yaml: duplicate mapping key 'key' in flow mapping"
+	}
+}
+
+fn test_parse_allows_repeated_keys_in_distinct_mappings() ! {
+	doc := parse_text('first: {same: 1}\nsecond: {same: 2}\n')!
+	assert doc.value('first.same').int() == 1
+	assert doc.value('second.same').int() == 2
 }
 
 fn test_parse_file_happy_path() ! {
