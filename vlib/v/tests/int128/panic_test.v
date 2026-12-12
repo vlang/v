@@ -49,7 +49,7 @@ const int128_panic_program = r'fn main() {
 '
 
 // Taking the addresses keeps these constants in C storage with static initializers.
-const int128_float_constants = 'import math
+const int128_float_constants = 'import math.bits
 
 const a = u128(7) * 0.5
 const b = 0.5 * i128(7)
@@ -61,11 +61,11 @@ type WideHalf = f64
 type WideRatio = WideHalf
 
 fn bits64(x &f64) u64 {
-	return math.f64_bits(*x)
+	return bits.f64_bits(*x)
 }
 
 fn bits32(x &f32) u32 {
-	return math.f32_bits(*x)
+	return bits.f32_bits(*x)
 }
 
 fn print_wide_float_constants() {
@@ -73,7 +73,7 @@ fn print_wide_float_constants() {
 	println(bits64(&b))
 	println(bits32(&c))
 	println(bits64(&d))
-	println(math.f64_bits(f64(e)))
+	println(bits.f64_bits(f64(e)))
 }
 '
 
