@@ -86,6 +86,7 @@ mut:
 pub struct Parser {
 	prefs &pref.Preferences
 mut:
+	named_fn_contracts           map[string]NamedFnContract
 	s                            scanner.Scanner
 	pending_children             []flat.NodeId
 	tok                          token.Token
@@ -529,6 +530,7 @@ fn (mut p Parser) reset_file_state(path string) {
 	p.type_declaration_context = 0
 	p.cur_file_id = p.next_file_id
 	p.next_file_id++
+	p.named_fn_contracts.clear()
 	p.file_type_names.clear()
 	p.file_type_names_indexed = p.a.nodes.len
 	p.tok_pos = 0
@@ -731,6 +733,14 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			}
 			if p.tok == .semicolon || p.lit == '' {
 				p.next()
+			}
+			continue
+		}
+		// Named contracts are declarations at direct file scope only.
+		if p.tok == .name && p.lit == 'contract' && p.peek() == .name {
+			id := p.parse_named_fn_contract_decl()
+			if int(id) >= 0 {
+				ids << id
 			}
 			continue
 		}
@@ -2230,7 +2240,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	// return type
 	mut ret_type := 'void'
 	ret_type_start := p.tok_pos
-	if p.can_start_type_name() && !p.is_fn_contract_keyword() {
+	if p.can_start_type_name() && !p.is_fn_contract_keyword() && !p.is_named_fn_contract_reference() {
 		ret_type = p.parse_type_name_bytes()
 		ret_type = p.validate_fn_return_type(ret_type, ret_type_start)
 		for generic_name in generic_params {
@@ -2250,12 +2260,16 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		}
 	}
 	if p.tok == .semicolon && (p.peek() == .lcbr || (p.peek() == .name
-		&& p.peek_lit in ['requires', 'ensures'])) {
+		&& p.peek_lit in ['requires', 'ensures', 'satisfies'])) {
 		p.next()
 	}
 	mut contract_ids := []flat.NodeId{}
-	if p.is_fn_contract_keyword() {
-		contract_ids = p.parse_fn_contracts(param_ids, ret_type)
+	if p.is_fn_contract_keyword() || p.is_named_fn_contract_reference() {
+		if p.is_named_fn_contract_reference() {
+			contract_ids = p.parse_named_fn_contract_reference(param_ids, ret_type)
+		} else {
+			contract_ids = p.parse_fn_contracts(param_ids, ret_type, .lcbr)
+		}
 		p.validate_fn_contract_signature(param_ids, ret_type, is_method, is_c_decl,
 			generic_params.len > 0, disable_body, name_pos)
 	}

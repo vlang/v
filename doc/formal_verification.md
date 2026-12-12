@@ -51,6 +51,45 @@ returns, default parameters, pointers, and option/result signatures are unsuppor
 The plain `@[inline]` attribute is accepted; other attributes on contracted functions are rejected.
 The static verifier's subset is narrower than the runtime contract language.
 
+### Reusable named contracts
+
+A named contract groups preconditions and postconditions into a file-local template.
+Declare it before its first use and attach it to a function with `satisfies`:
+
+```v
+contract bounded_step(x u32, result u32) {
+	requires
+		x < 100
+	ensures
+		result == x + 1
+}
+
+fn increment(value u32) u32
+	satisfies bounded_step
+{
+	return value + 1
+}
+
+fn successor(n u32) u32
+	satisfies bounded_step
+{
+	return increment(n)
+}
+```
+
+The optional final `result` parameter declares the return type; omit it for a void
+function. A function must have the same number and types of immutable value parameters,
+in order, and the same return type. Parameter names may differ: clauses bind by position.
+The template expands to fresh ordinary clauses for each function. Existing purity and
+type checks apply, as do runtime checks, production erasure and static call obligations.
+A declaration alone does not prove a function; each application is checked independently.
+
+This initial syntax supports one named contract per function, declared earlier in the
+same file. It does not yet support exported or cross-file templates, composition with
+other named or inline clauses, or forward references. Template expressions are
+type-checked when applied to a function. The names `contract` and `satisfies` are
+contextual, not reserved V keywords.
+
 ### Preconditions and calls
 
 ```v shared

@@ -201,3 +201,73 @@ fn identity(value ${alias}.Time) ${alias}.Time { return value }
 		}
 	}
 }
+
+fn test_named_contracts_expand_fresh_clauses_with_positional_bindings() {
+	source := 'contract bounded(x u32, result u32) {
+		requires x < 100
+		ensures result == x + 1
+	}
+	fn first(a u32) u32 satisfies bounded { return a + 1 }
+	fn second(b u32) u32
+		satisfies bounded
+	{ return b + 1 }'
+	for preserve in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.preserve_fn_contracts = preserve
+		mut p := Parser.new(prefs)
+		a := p.parse_text('named.v', source)
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		functions := a.nodes.filter(it.kind == .fn_decl)
+		assert functions.len == 2
+		assert a.nodes.all(it.kind != .named_contract_decl)
+		if preserve {
+			first := a.children_of(&functions[0])
+			second := a.children_of(&functions[1])
+			assert a.node(first[1]).kind == .fn_contract
+			assert a.node(second[1]).kind == .fn_contract
+			assert first[1] != second[1]
+			assert a.node(first[2]).value == 'ensures'
+			assert a.node(second[2]).value == 'ensures'
+			assert a.child_node(a.child_node(a.node(first[1]), 0), 0).value == 'a'
+			assert a.child_node(a.child_node(a.node(second[1]), 0), 0).value == 'b'
+		} else {
+			for function in functions {
+				children := a.children_of(&function)
+				assert a.node(children[1]).kind == .defer_stmt
+				assert a.node(children[2]).kind == .assert_stmt
+			}
+		}
+	}
+}
+
+fn test_named_contracts_reject_invalid_templates_and_signatures() {
+	cases := {
+		'contract rules(x int, result int) { ensures result == x } fn f(x u32) int satisfies rules { return 1 }': 'parameter type'
+		'contract rules(x int, result int) { ensures result == x } fn f(x int) u32 satisfies rules { return 1 }': 'does not match function signature'
+		'contract rules(x int, result int) { ensures result == x } fn f() int satisfies rules { return 1 }': 'does not match function signature'
+		'fn f(x int) int satisfies absent { return x }': 'unknown named contract'
+		'contract rules(x int) { requires x > 0 } contract rules(x int) { requires x > 1 }': 'duplicate named contract'
+		'contract rules(x int) {}': 'at least one clause'
+		'contract rules(x int) { ensures result > 0 }': '`result` is available only'
+		'contract rules(x int, result int) { requires result > 0 }': '`result` is available only'
+		'contract rules(x int, result int) { ensures helper(x) }': 'unsupported name'
+		'contract rules(x int, result int) { requires x > 0 ensures result == x } fn f(x int) int satisfies rules': 'expected function body'
+	}
+	for source, message in cases {
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('invalid_named.v', source)
+		assert p.diagnostics.any(it.message.contains(message)), '${source}: ${p.diagnostics}'
+	}
+}
+
+fn test_named_contracts_are_file_local_and_contextual() {
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('first.v', 'contract rules(x int) { requires x > 0 } fn f(x int) satisfies rules {}')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	p.parse_text('second.v', 'fn g(x int) satisfies rules {}')
+	assert p.diagnostics.any(it.message.contains('unknown named contract'))
+
+	mut ordinary := Parser.new(pref.new_preferences())
+	ordinary.parse_text('ordinary.v', 'fn contract(satisfies int) int { return satisfies } fn f() int { return contract(1) }')
+	assert ordinary.diagnostics.len == 0, ordinary.diagnostics.str()
+}

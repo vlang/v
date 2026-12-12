@@ -916,6 +916,9 @@ fn (mut g Gen) stmt(id flat.NodeId) {
 		.fn_decl, .c_fn_decl {
 			g.fn_decl(id)
 		}
+		.named_contract_decl {
+			g.named_contract_decl(id)
+		}
 		.struct_decl {
 			g.struct_decl(id)
 		}
@@ -4360,6 +4363,12 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		mut mode := ''
 		for cid in contracts {
 			clause := g.a.node(cid)
+			if clause.children_count == 0 && clause.value.starts_with('satisfies ') {
+				g.indent = base_indent + 1
+				g.emit_comments_before(clause.pos.offset)
+				g.writeln(clause.value)
+				continue
+			}
 			if clause.value != mode {
 				g.indent = base_indent + 1
 				g.emit_comments_before(clause.pos.offset)
@@ -6616,4 +6625,35 @@ fn select_branch_cond_count(value string) int {
 		value == '' { 1 }
 		else { 0 }
 	}
+}
+
+fn (mut g Gen) named_contract_decl(id flat.NodeId) {
+	n := g.a.node(id)
+	children := g.a.children_of(n)
+	mut i := 0
+	for i < children.len && g.a.node(children[i]).kind == .param {
+		i++
+	}
+	g.write('contract ${n.value}')
+	g.params(id, children[..i])
+	g.writeln(' {')
+	base_indent := g.indent
+	mut mode := ''
+	for cid in children[i..] {
+		clause := g.a.node(cid)
+		if clause.value != mode {
+			g.indent = base_indent + 1
+			g.emit_comments_before(clause.pos.offset)
+			g.writeln(clause.value)
+			mode = clause.value
+		}
+		g.indent = base_indent + 2
+		g.emit_comments_before(clause.pos.offset)
+		g.expr(g.a.child(clause, 0))
+		g.writeln('')
+	}
+	g.indent = base_indent + 1
+	g.emit_comments_before(n.pos.end)
+	g.indent = base_indent
+	g.writeln('}')
 }

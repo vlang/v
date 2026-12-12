@@ -367,3 +367,37 @@ fn test_production_contract() { assert unchecked(7) == 7 }
 	})
 	assert checked.exit_code == 0, checked.output
 }
+
+fn test_named_contract_runtime_checks_and_production_erasure() ! {
+	for input in [0, 1] {
+		for production in [false, true] {
+			source := 'contract positive(x int, result int) {
+				requires x > 0
+				ensures result > x
+			}
+			fn checked(value int) int satisfies positive { return value }
+			fn main() { println(checked(${input})) }'
+			flags := if production { ['-prod'] } else { []string{} }
+			result := contract_runtime_probe('named_${input}_${production}', source, flags)!
+			if production {
+				assert result.exit_code == 0, result.output
+				assert result.output.trim_space() == input.str()
+			} else {
+				assert result.exit_code != 0
+				assert result.output.contains(if input == 0 { 'requires contract failed' } else { 'ensures contract failed' }), result.output
+			}
+		}
+	}
+}
+
+fn test_named_contracts_reuse_array_bounds_with_distinct_parameter_names() ! {
+	source := 'contract nonempty(values []int, result int) {
+		requires values.len > 0
+		ensures result == values[0]
+	}
+	fn first(a []int) int satisfies nonempty { return a[0] }
+	fn head(b []int) int satisfies nonempty { return b[0] }
+	fn main() { assert first([3, 4]) == 3; assert head([7, 8]) == 7 }'
+	result := contract_runtime_probe('named_arrays', source, [])!
+	assert result.exit_code == 0, result.output
+}

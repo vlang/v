@@ -267,3 +267,38 @@ fn test_void_postconditions_and_explicit_cast_machine_values() ! {
 	assert casts.filter(it.status == .disproved).len == 1
 	assert casts.filter(it.status == .disproved)[0].obligation.description.contains('cast to u32')
 }
+
+fn test_named_contracts_generate_and_check_obligations_for_each_function() ! {
+	source := 'contract step(x u32, result u32) {
+		requires x < 100
+		ensures result == x + 1
+	}
+	fn next(value u32) u32 satisfies step { return value + 1 }
+	fn other(n u32) u32 satisfies step { return next(n) }
+	'
+	program := generate('named.v', source, 64)!
+	assert program.functions == 2
+	assert program.obligations.filter(it.kind == .precondition_satisfiable).len == 2
+	assert program.obligations.any(it.function_name == 'other' && it.dependencies == ['next'])
+	config := contract_solver() or { return }
+	for obligation in program.obligations {
+		assert check(obligation, config)!.status == .proved
+	}
+	bad := source.replace('return value + 1', 'return value')
+	failures := solve_contract_program(bad, 64, config)!
+	assert failures.any(it.status == .disproved && it.obligation.function_name == 'next'
+		&& it.obligation.description.contains('postcondition'))
+}
+
+fn test_named_contracts_are_preserved_in_project_verification() ! {
+	source := 'contract positive(x int, result int) {
+		requires x > 0
+		ensures result == x
+	}
+	fn identity(value int) int satisfies positive { return value }'
+	program := generate_partial('named_project.v', source, 64)!
+	assert program.functions == 1
+	assert program.skipped.len == 0
+	assert program.obligations.any(it.kind == .precondition_satisfiable)
+	assert program.obligations.any(it.description.contains('postcondition'))
+}

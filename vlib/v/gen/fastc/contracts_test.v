@@ -5,6 +5,9 @@ import v.pref
 
 fn test_fastc_rejects_contracts_instead_of_erasing_them() {
 	for source in [
+		'contract rules(x int, result int) { ensures result == x } fn identity(x int) int satisfies rules { return x }',
+		'fn identity(x int) int satisfies rules { return x }',
+		'fn positive(x int)\nsatisfies rules\n{}',
 		'fn identity(x int) int ensures result == x { return x }',
 		'fn identity(x int) int\nensures\nresult == x\n{ return x }',
 		'fn positive(x int) requires x > 0 {}',

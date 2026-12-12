@@ -70,3 +70,20 @@ fn identity(value ${alias}.Time) ${alias}.Time { return value }
 		assert format_contract_source('qualified_${alias}_again', formatted) == formatted
 	}
 }
+
+fn test_formatter_preserves_named_contract_and_reference() {
+	source := 'contract bounded(x u32,result u32) {
+		// Bound the input.
+		requires x<100
+		ensures result==x+1
+	}
+	fn next(value u32) u32 satisfies bounded {return value+1}'
+	formatted := format_contract_source('named', source)
+	assert formatted.contains('contract bounded(x u32, result u32) {')
+	assert formatted.contains('requires\n\t\tx < 100')
+	assert formatted.contains('ensures\n\t\tresult == x + 1')
+	assert formatted.contains('// Bound the input.')
+	assert formatted.contains('fn next(value u32) u32\n\tsatisfies bounded\n{')
+	assert contract_reparse_diagnostics(formatted) == 0
+	assert format_contract_source('named_again', formatted) == formatted
+}
