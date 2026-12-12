@@ -2250,8 +2250,6 @@ vlib/v/tests/sumtypes/aggregate_with_struct_embed_test.v
 vlib/v/tests/sumtypes/alias_sumtype_match_test.v
 vlib/v/tests/sumtypes/generic_sumtype_alias_match_regression_test.v
 vlib/v/tests/sumtypes/init_multiple_branches_test.v
-vlib/v/tests/sumtypes/json2_any_test.v
-vlib/v/tests/sumtypes/mut_receiver_of_sumtype_test.v
 vlib/v/tests/sumtypes/passing_sumtype_parameter_in_sumtype_matching_results_test.v
 vlib/v/tests/sumtypes/sumtype_aliases_test.v
 vlib/v/tests/sumtypes/sumtype_arg_mutable_test.v
@@ -2259,11 +2257,9 @@ vlib/v/tests/sumtypes/sumtype_array_methods_test.v
 vlib/v/tests/sumtypes/sumtype_array_to_vararg_struct_fn_test.v
 vlib/v/tests/sumtypes/sumtype_as_cast_1_test.v
 vlib/v/tests/sumtypes/sumtype_as_cast_2_test.v
-vlib/v/tests/sumtypes/sumtype_as_cast_fn_call_test.v
 vlib/v/tests/sumtypes/sumtype_assign_test.v
 vlib/v/tests/sumtypes/sumtype_calls_test.v
-vlib/v/tests/sumtypes/sumtype_cast_alias_test.v
-vlib/v/tests/sumtypes/sumtype_cast_from_voidptr_test.v
+vlib/v/tests/sumtypes/sumtype_cast_expressions_test.v
 vlib/v/tests/sumtypes/sumtype_common_fields_test.v
 vlib/v/tests/sumtypes/sumtype_empty_struct_test.v
 vlib/v/tests/sumtypes/sumtype_equality_test.v

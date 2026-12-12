@@ -1,5 +1,3 @@
-module main
-
 type AstNode = BoolCondition | Expression
 
 struct Expression {
@@ -27,4 +25,23 @@ fn test_sumtype_as_cast_of_fn_call() {
 	result := parse_simple_boolean_expr()
 	assert result.is_simple
 	assert (result.con_simple as Expression).value == 1
+}
+
+struct Number {}
+
+struct String {}
+
+struct Variable {}
+
+struct FunctionCall {}
+
+type Value = Number | String | Variable | FunctionCall
+type Statement = Value
+
+fn test_sumtype_cast_alias() {
+	s := Value(Statement(Value(Number{})))
+	assert '${s}' == 'Value(Number{})'
+
+	s2 := Statement(Value(Number{}))
+	assert '${s2}' == 'Statement(Value(Number{}))'
 }
