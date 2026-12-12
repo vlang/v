@@ -6210,7 +6210,9 @@ fn v3_cgen_cache_input(a &flat.FlatAst, state &V3ModuleCacheState, user_files []
 			dependencies['external:${module_name}:${path}'] = state.external_input_signatures[key] or {
 				modulecache.file_signature(path)
 			}
-			if digest := state.external_input_digests[os.real_path(path)] {
+			// The digests are keyed by the manifest's spelling of each input, which
+			// differs from its real path for SDK symlinks and MinGW `..` paths.
+			if digest := state.external_input_digests[path] {
 				dependencies['external-sha256:${module_name}:${path}'] = digest
 			}
 			dependencies['external-meta:${module_name}:${path}'] =
@@ -7614,10 +7616,12 @@ fn v3_sha256_hex_digest_is_valid(digest string) bool {
 	return digest.len == sha256.size * 2 && digest.bytes().all(it.is_hex_digit())
 }
 
+// v3_external_input_digests_complete reports whether every external input has a
+// SHA-256 digest under the spelling its manifest lists it with.
 fn v3_external_input_digests_complete(state &V3ModuleCacheState) bool {
 	for paths in state.module_external_inputs.values() {
 		for path in paths {
-			digest := state.external_input_digests[os.real_path(path)] or { return false }
+			digest := state.external_input_digests[path] or { return false }
 			if !v3_sha256_hex_digest_is_valid(digest) {
 				return false
 			}
@@ -7625,7 +7629,7 @@ fn v3_external_input_digests_complete(state &V3ModuleCacheState) bool {
 	}
 	for paths in state.module_native_roots.values() {
 		for path in paths {
-			digest := state.external_input_digests[os.real_path(path)] or { return false }
+			digest := state.external_input_digests[path] or { return false }
 			if !v3_sha256_hex_digest_is_valid(digest) {
 				return false
 			}

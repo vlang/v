@@ -77,6 +77,29 @@ fn test_native_interface_manifest_excludes_probe_by_real_path() ! {
 	]
 }
 
+// A compiler manifest can list a header under a spelling that is not its real
+// path (a macOS SDK symlink, a MinGW `..` path): its digest is found under that
+// spelling.
+fn test_external_input_digests_are_keyed_by_manifest_spelling() ! {
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'native_interface_digest_path_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	header := os.join_path(root, 'probe.h')
+	os.write_file(header, 'typedef int probe_value;\n')!
+	alias := root + os.path_separator + '.' + os.path_separator + 'probe.h'
+	spelling := $if windows { alias.replace('\\', '/') } $else { alias }
+	assert os.real_path(spelling) != spelling
+	closure := V3NativeInputClosure{
+		inputs: {
+			'__v3_c_flags__': [spelling]
+		}
+	}
+	mut state := V3ModuleCacheState{}
+	assert prepare_v3_cache_external_inputs(mut state, &cgen.CacheNativeInputs{}, &closure)
+	assert v3_external_input_digests_complete(&state)
+	assert state.external_input_digests[spelling] == v3_file_sha256_hex(header)?
+}
+
 fn test_native_interface_contract_requires_known_paths_and_complete_manifest() ! {
 	compiler := native_interface_test_compiler() or { return }
 	root := os.join_path(os.real_path(os.vtmp_dir()), 'native_interface_contract_${os.getpid()}')
