@@ -164,6 +164,12 @@ fn (mut g Generator) constant_value(node &flat.Node, name string) !Value {
 	key := int(id).str()
 	if value := g.constant_values[key] { return value }
 	if key in g.constant_stack { return g.failure(node, 'recursive constant initializer') }
+	if g.validating_defer && g.constant_stack.len == 0 {
+		g.validation_constants << DeferredConstant{
+			node: *node
+			name: name
+		}
+	}
 	initializer := g.a.node(id)
 	initializer_file := g.node_files[int(initializer.pos.id)] or { g.file }
 	source := g.sources[initializer_file] or { g.source }

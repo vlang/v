@@ -236,7 +236,7 @@ options. This command does not enable `direct_array_access` or change ordinary b
 | Conversions | Supported integer casts, with value-preservation obligations |
 | Containers | Immutable `.len` and indexed reads, bounds checks, scalar literals |
 | Constants | Lazily checked supported scalar and array initializers |
-| Control flow | `if`/`else`, conditional values, scalar literal `match`, blocks, early returns, bounded literal range loops |
+| Control flow | `if`/`else`, conditional values, scalar literal `match`, blocks, early returns, bounded literal range loops, direct function-body `defer` |
 | Assertions | Ordinary `assert condition`, without an assertion message |
 
 `int` uses the host's 32-bit or 64-bit width; `u32` always uses 32 bits and unsigned ordering.
@@ -245,8 +245,8 @@ C backend; FastC, native backends, and alternative modes that change semantics a
 
 Functions using unsupported loop forms, recursion, methods, generics, function values, floating-point or 128-bit
 arithmetic, increment/decrement, multiple assignments, unsupported `match` forms, maps, structs, pointers,
-globals, concurrency, `defer`, unsafe code, or compile-time constructs are skipped. This also
-applies to unsupported code in unreachable branches. Unrelated declarations remain available
+globals, concurrency, unsupported `defer` forms, unsafe code, or compile-time constructs are
+skipped. This also applies to unsupported code in unreachable branches. Unrelated declarations remain available
 to the compiler check. `inline`, `direct_array_access`, and `ignore_overflow` attributes are
 accepted without suppressing verification's bounds or overflow goals; other function attributes
 are skipped. C/compiler directives block verification of their containing module.
@@ -280,9 +280,21 @@ at least the lower bound. The iteration variable is immutable and scoped to the 
 The proof checks each iteration's assertions, arithmetic safety and updates to outer locals.
 A zero-iteration loop still has its body checked for unsupported syntax but contributes no
 reachable body effects. Nested ranges count toward a shared budget of 64 expanded iterations
-per function (an empty range consumes one step for validation); exceeding the budget skips
-the function rather than treating a prefix of the loop as a proof. `break`, `continue`,
+per function (an empty range consumes one step for validation). Expansion during deferred
+block validation and on each translated exit also counts toward this same budget. Exceeding
+the budget skips the function rather than treating a prefix of the loop as a proof. `break`, `continue`,
 symbolic range bounds, collection iteration and other `for` forms remain unsupported.
+
+### Function-body defer
+
+Ordinary `defer { ... }` declarations directly in a function body can use supported scalar
+statements and assertions. The verifier registers each declaration in source order and runs
+only the already registered blocks on each normal exit, in reverse order. A block observes the
+latest values of the locals visible at its declaration; the scalar return expression is captured
+before any deferred blocks run. Deferred assertions and safety checks precede postconditions.
+Unsupported constructs are still checked at registration on an unreachable path. Nested-scope
+and conditional `defer`, `defer(fn)`, deferred result access, and control transfers from deferred
+blocks are not modeled. This does not prove unwinding behavior on panic.
 
 Heap safety, loop invariants, `old(...)`, and `decreases` clauses are not yet implemented.
 These checks are not a whole-language guarantee against panics.

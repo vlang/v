@@ -1,0 +1,107 @@
+module verify
+
+import v.flat
+
+struct DeferredBlock {
+	body flat.NodeId
+	names []string
+}
+
+// Keep the reference's source location so constant lookup uses its original
+// defining scope, including references in imported function contracts.
+struct DeferredConstant {
+	node flat.Node
+	name string
+}
+
+fn (mut g Generator) register_defer(node &flat.Node, mut state State) ! {
+	if node.value != '' || node.children_count != 1 {
+		return g.failure(node, 'only ordinary direct function-body defer is supported')
+	}
+	body := g.a.child(node, 0)
+	if int(body) < 0 || int(body) >= g.a.nodes.len || g.a.node(body).kind != .block {
+		return g.failure(node, 'unsupported defer body')
+	}
+	g.validate_defer(body, state)!
+	g.deferred << DeferredBlock{
+		body: body
+		names: state.bindings.keys()
+	}
+}
+
+// Validate even unreachable declarations, but keep the scratch translation
+// out of the actual proof stream. In particular, never export unconstrained
+// call results or cache constant values that refer to discarded symbols.
+fn (mut g Generator) validate_defer(body flat.NodeId, state State) ! {
+	input_start := g.inputs.len
+	definition_start := g.definitions.len
+	obligation_start := g.obligations.len
+	saved_symbol := g.next_symbol
+	saved_arrays := g.uses_arrays
+	saved_constants := g.constant_values.clone()
+	g.validation_constants = []DeferredConstant{}
+	g.validating_defer = true
+	mut validation := State{
+		bindings: state.bindings.clone()
+		path: 'false'
+	}
+	g.defer_body(body, mut validation) or {
+		g.validating_defer = false
+		return err
+	}
+	g.validating_defer = false
+	g.inputs = g.inputs[..input_start].clone()
+	g.definitions = g.definitions[..definition_start].clone()
+	g.obligations = g.obligations[..obligation_start].clone()
+	g.next_symbol = saved_symbol
+	// Deliberately keep the range expansion budget consumed by validation:
+	// it limits all translation work, including scratch passes and exits.
+	g.uses_arrays = saved_arrays
+	g.constant_values = saved_constants.clone()
+
+	// Constant initializers are checked unconditionally, even for references
+	// in an unreachable defer. Replay only the new outermost constant lookups
+	// so their real definitions, safety obligations and cache entries survive.
+	constants := g.validation_constants.clone()
+	g.validation_constants = []DeferredConstant{}
+	for reference in constants {
+		g.constant_value(&reference.node, reference.name)!
+	}
+}
+
+fn (mut g Generator) defer_body(body flat.NodeId, mut state State) ! {
+	saved := g.in_defer
+	g.in_defer = true
+	defer {
+		g.in_defer = saved
+	}
+	g.statement(body, mut state)!
+}
+
+fn (mut g Generator) run_defers(state State) !State {
+	mut after := State{
+		bindings: state.bindings.clone()
+		path: state.path
+	}
+	for i := g.deferred.len - 1; i >= 0; i-- {
+		block := g.deferred[i]
+		// Later declarations and return-site branch locals are not visible
+		// in the lexical scope of an earlier defer.
+		mut visible := State{
+			path: after.path
+		}
+		for name in block.names {
+			visible.bindings[name] = after.bindings[name] or {
+				return g.failure(g.a.node(block.body), 'missing deferred binding ${name}')
+			}
+		}
+		g.defer_body(block.body, mut visible)!
+		for name in block.names {
+			after.bindings[name] = visible.bindings[name] or {
+				return g.failure(g.a.node(block.body), 'lost deferred binding ${name}')
+			}
+		}
+		after.path = visible.path
+	}
+	return after
+}
