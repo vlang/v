@@ -57,9 +57,7 @@ pub mut:
 	// error_c_std_downgrade promotes per-compiler standard downgrades to errors.
 	error_c_std_downgrade bool
 	// no_std suppresses V's language-standard switch for C and C++ units.
-	no_std bool
-	// c99 is a deprecated compatibility mirror; c_std and c_extensions own selection.
-	c99                   bool
+	no_std                bool
 	force_bounds_checking bool
 	check_overflow        bool // require panic-on-overflow semantics for integer arithmetic
 	enable_globals        bool

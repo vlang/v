@@ -13738,7 +13738,6 @@ pub fn run(args []string) {
 	prefs.error_c_std_downgrade = error_downgrade
 	prefs.no_std = no_std
 	c_object_cache_stats.error_c_std_downgrade = error_downgrade
-	prefs.c99 = pref.c_std_is_strict(prefs.c_std, prefs.c_extensions)
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.enable_globals = enable_globals_compat
