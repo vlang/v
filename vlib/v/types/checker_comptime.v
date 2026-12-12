@@ -17208,6 +17208,20 @@ fn (mut tc TypeChecker) check_storage_path_base_node(id flat.NodeId) {
 	tc.check_node(id)
 }
 
+// check_multi_return_decl_lhs_name_conflicts reports variables of a multi-return
+// declaration (`a, b := f()`) named like an imported module or the current module.
+// The per-variable loop of check_decl_assign, which does this for other declarations,
+// does not run for them.
+fn (mut tc TypeChecker) check_multi_return_decl_lhs_name_conflicts(node flat.Node) {
+	for lhs_id in tc.multi_assign_lhs_ids(node) {
+		lhs_node := tc.a.node(lhs_id)
+		if lhs_node.kind == .ident {
+			tc.check_import_symbol_conflict(lhs_id, lhs_node.value)
+			tc.check_module_name_conflict(lhs_id, lhs_node.value)
+		}
+	}
+}
+
 // check_decl_assign validates check decl assign state for types.
 fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 	if node.children_count == 0 {
@@ -17219,6 +17233,7 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if tc.check_multi_return_decl_assign(id, node) {
+		tc.check_multi_return_decl_lhs_name_conflicts(node)
 		return
 	}
 	if tc.check_multi_value_list_decl_assign(id, node) {
