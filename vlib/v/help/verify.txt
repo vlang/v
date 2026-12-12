@@ -35,7 +35,8 @@ Supported constant initializers are checked lazily in their defining module.
 Contracts use Boolean expressions after the function signature:
   requires index >= 0 && index < values.len
   ensures result == values[index]
-Newlines or commas separate conditions. result names the returned value only
+Newlines or commas separate conditions. result (or named scalar return slots)
+names the returned value only
 in ensures. Impossible requires clauses fail a separate satisfiability query;
 body and dependent proofs remain blocked when that query cannot succeed.
 

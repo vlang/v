@@ -11,7 +11,13 @@ struct Parameter {
 	fixed_length int = -1
 }
 
+struct ReturnBinding {
+	name string
+	typ  Scalar
+}
+
 struct Function {
+	return_bindings []ReturnBinding
 	result_record string
 	node          flat.NodeId
 	name          string
@@ -30,6 +36,7 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		return g.failure(node, 'unsupported function declaration')
 	}
 	mut parameters := []Parameter{}
+	mut return_bindings := []ReturnBinding{}
 	mut requires := []flat.NodeId{}
 	mut ensures := []flat.NodeId{}
 	mut body := []flat.NodeId{}
@@ -38,7 +45,7 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		child := g.a.node(child_id)
 		match child.kind {
 			.param {
-				if body.len > 0 || requires.len + ensures.len > 0 || child.is_mut
+				if body.len > 0 || requires.len + ensures.len + return_bindings.len > 0 || child.is_mut
 					|| child.op !in [.none, .dot] || child.children_count != 0 {
 					return g.failure(child, 'unsupported parameter declaration')
 				}
@@ -56,6 +63,25 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 				names[child.value] = true
 			}
 			.fn_contract {
+				if child.value == 'returns' {
+					if body.len > 0 || requires.len + ensures.len + return_bindings.len > 0
+						|| child.children_count < 2 {
+						return g.failure(child, 'unsupported named return declaration')
+					}
+					for rid in g.a.children_of(child) {
+						binding := g.a.node(rid)
+						if binding.kind != .ident || binding.value in names {
+							return g.failure(binding, 'duplicate or invalid named return binding')
+						}
+						typ := g.scalar(binding, binding.typ_text())!
+						if typ != .boolean && !typ.is_integer() {
+							return g.failure(binding, 'named return bindings require scalar types')
+						}
+						return_bindings << ReturnBinding{ name: binding.value, typ: typ }
+						names[binding.value] = true
+					}
+					continue
+				}
 				if body.len > 0 || child.children_count != 1 {
 					return g.failure(child, 'unsupported function contract')
 				}
@@ -72,7 +98,10 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		return g.failure(node, '`result` is reserved for the postcondition return value')
 	}
 	result_record := g.record_type(node, node.typ_text())
-	result_type := if result_record != '' {
+	result_type := if return_bindings.len > 0 {
+		// Named multiple returns are handled as independent scalar slots.
+		Scalar.void
+	} else if result_record != '' {
 		Scalar.record
 	} else {
 		g.scalar(node, node.typ_text())!
@@ -89,6 +118,7 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		ensures:       ensures
 		body:          body
 		result_record: result_record
+		return_bindings: return_bindings
 	}
 }
 
@@ -127,6 +157,7 @@ fn (mut g Generator) function(function Function) ! {
 	node := g.a.node(function.node)
 	g.function_name = function.name
 	g.return_type = function.result_type
+	g.return_bindings = function.return_bindings
 	g.return_record = function.result_record
 	g.method_steps_left = max_method_steps
 	g.ensures = function.ensures
@@ -163,10 +194,10 @@ fn (mut g Generator) function(function Function) ! {
 			g.statement(id, mut state)!
 		}
 	}
-	if g.return_type != .void && state.path != 'false' {
+	if (g.return_type != .void || g.return_bindings.len > 0) && state.path != 'false' {
 		return g.failure(node, 'non-void function must return on every path')
 	}
-	if g.return_type == .void && state.path != 'false' {
+	if g.return_type == .void && g.return_bindings.len == 0 && state.path != 'false' {
 		g.check_return(node, Value{ typ: .void }, state)!
 	}
 }
@@ -201,6 +232,32 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 		path:     after.path
 	}
 	if value.typ != .void { post.bindings['result'] = Binding{ value: g.stored_value(value) } }
+	g.check_postconditions(return_node, mut post)!
+}
+
+fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
+	if node.children_count != g.return_bindings.len {
+		return g.failure(node, 'named returns require one explicit expression per slot')
+	}
+	mut has_value_branch := false
+	for id in g.a.children_of(node) {
+		if g.contains_value_branch(id) { has_value_branch = true }
+	}
+	mut bindings := g.entry_bindings.clone()
+	for i, slot in g.return_bindings {
+		value := g.expression(g.a.child(node, i), mut state)!
+		if has_value_branch && value.promoted {
+			return g.failure(node, 'promoted narrow returns beside value branches require typed locals')
+		}
+		bindings[slot.name] = Binding{ value: g.convert_value(node, value, slot.typ, '')! }
+	}
+	// Capture every slot before running user defers.
+	after := g.run_defers(state)!
+	mut post := State{ bindings: bindings, path: after.path }
+	g.check_postconditions(node, mut post)!
+}
+
+fn (mut g Generator) check_postconditions(return_node &flat.Node, mut post State) ! {
 	for clause_id in g.ensures {
 		clause := g.a.node(clause_id)
 		condition := g.contract_condition(clause_id, mut post, false)!
@@ -213,6 +270,11 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 }
 
 fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
+	mut outputs := []Value{}
+	return g.call_with_results(node, mut state, false, mut outputs)
+}
+
+fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named bool, mut outputs []Value) !Value {
 	if g.in_contract { return g.failure(node, 'calls inside contract expressions are unsupported') }
 	if g.constant_stack.len > 0 {
 		return g.failure(node, 'calls inside constant initializers are unsupported')
@@ -229,6 +291,9 @@ fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 	argument_ids << g.a.children_of(node)[1..]
 	function := g.functions[target] or {
 		return g.failure(node, 'unknown function `${target}`')
+	}
+	if named != (function.return_bindings.len > 0) {
+		return g.failure(node, 'named multiple returns require direct destructuring of a contracted call')
 	}
 	if argument_ids.len != function.parameters.len {
 		return g.failure(node, 'wrong argument count for `${function.name}`')
@@ -267,7 +332,15 @@ fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 		contract.path = g.path_and(contract.path, condition.term)
 	}
 	mut result := Value{ typ: .void }
-	if function.result_type == .record {
+	if named {
+		line, column := source_position(g.source, node.pos.offset)
+		for slot in function.return_bindings {
+			value := g.fresh_scalar('result of ${function.name}.${slot.name} at ${line}:${column}',
+				slot.typ)
+			outputs << value
+			contract.bindings[slot.name] = Binding{ value: value }
+		}
+	} else if function.result_type == .record {
 		result = g.symbolic_record(function.result_record, 'result of ${function.name}')
 		contract.bindings['result'] = Binding{ value: result }
 	} else if function.result_type != .void {
