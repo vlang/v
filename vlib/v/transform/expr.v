@@ -1227,7 +1227,9 @@ fn (mut t Transformer) transform_pointer_value_struct_eq(node flat.Node, lhs_id 
 		t.set_node_typ(int(value), lhs_clean_source_id)
 		value
 	} else {
-		t.transform_expr(lhs_id)
+		// The right operand is a pointer that may be stored in a temp below. Store a
+		// left value that needs a temp first, so the operands keep left-to-right order.
+		t.stable_transformed_expr_for_reuse(t.transform_expr(lhs_id), lhs_type, 'eq_lhs')
 	}
 	rhs := if rhs_is_ptr {
 		ptr := t.struct_eq_pointer_operand(t.transform_expr(rhs_id), rhs_type, 'ptr_eq_rhs')
