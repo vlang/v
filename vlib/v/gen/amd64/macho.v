@@ -20,7 +20,7 @@ const x86_64_reloc_branch = 2
 pub struct MachOObject {
 pub mut:
 	text_data []u8
-	str_data  []u8 // __cstring
+	str_data  []u8 // string literals (__TEXT,__const)
 	data_data []u8
 
 	relocs      []RelocationInfoX64
@@ -128,12 +128,12 @@ pub fn (mut m MachOObject) write(path string) {
 	load_cmds_size := seg_cmd_size + symtab_cmd_size
 
 	text_len := m.text_data.len
-	cstring_len := m.str_data.len
+	const_len := m.str_data.len
 	data_len := m.data_data.len
 
 	text_off := header_size + load_cmds_size
-	cstring_off := text_off + text_len
-	data_off := cstring_off + cstring_len
+	const_off := text_off + text_len
+	data_off := const_off + const_len
 	reloc_off := data_off + data_len
 	sym_off := reloc_off + (m.relocs.len * 8)
 	sym_len := m.symbols.len * 16
@@ -157,9 +157,9 @@ pub fn (mut m MachOObject) write(path string) {
 		buf << 0
 	}
 	write_u64_le_x64(mut buf, 0)
-	write_u64_le_x64(mut buf, u64(text_len + cstring_len + data_len))
+	write_u64_le_x64(mut buf, u64(text_len + const_len + data_len))
 	write_u64_le_x64(mut buf, u64(text_off))
-	write_u64_le_x64(mut buf, u64(text_len + cstring_len + data_len))
+	write_u64_le_x64(mut buf, u64(text_len + const_len + data_len))
 	write_u32_le_x64(mut buf, 7)
 	write_u32_le_x64(mut buf, 7)
 	write_u32_le_x64(mut buf, u32(n_sects))
@@ -179,16 +179,16 @@ pub fn (mut m MachOObject) write(path string) {
 	write_u32_le_x64(mut buf, 0)
 	write_u32_le_x64(mut buf, 0)
 
-	// Section 2: __cstring
-	write_string_fixed_x64(mut buf, '__cstring', 16)
+	// Section 2: __const
+	write_string_fixed_x64(mut buf, '__const', 16)
 	write_string_fixed_x64(mut buf, '__TEXT', 16)
 	write_u64_le_x64(mut buf, u64(text_len))
-	write_u64_le_x64(mut buf, u64(cstring_len))
-	write_u32_le_x64(mut buf, u32(cstring_off))
+	write_u64_le_x64(mut buf, u64(const_len))
+	write_u32_le_x64(mut buf, u32(const_off))
 	write_u32_le_x64(mut buf, 0)
 	write_u32_le_x64(mut buf, 0)
 	write_u32_le_x64(mut buf, 0)
-	write_u32_le_x64(mut buf, 2)
+	write_u32_le_x64(mut buf, 0)
 	write_u32_le_x64(mut buf, 0)
 	write_u32_le_x64(mut buf, 0)
 	write_u32_le_x64(mut buf, 0)
@@ -196,7 +196,7 @@ pub fn (mut m MachOObject) write(path string) {
 	// Section 3: __data
 	write_string_fixed_x64(mut buf, '__data', 16)
 	write_string_fixed_x64(mut buf, '__DATA', 16)
-	write_u64_le_x64(mut buf, u64(text_len + cstring_len))
+	write_u64_le_x64(mut buf, u64(text_len + const_len))
 	write_u64_le_x64(mut buf, u64(data_len))
 	write_u32_le_x64(mut buf, u32(data_off))
 	write_u32_le_x64(mut buf, 3)
@@ -255,9 +255,9 @@ pub fn write_macho_from_elf(e &elf.ElfObject, path string) {
 	mo.data_data = e.data_data.clone()
 
 	// Mach-O section addresses in this object's layout: __text starts at 0,
-	// __cstring follows __text, and __data follows both.
+	// __const follows __text, and __data follows both.
 	text_len := u64(mo.text_data.len)
-	cstring_addr := text_len
+	const_addr := text_len
 	data_addr := text_len + u64(mo.str_data.len)
 
 	// Symbols: prepend leading underscore for Mach-O; map sections.
@@ -275,7 +275,7 @@ pub fn write_macho_from_elf(e &elf.ElfObject, path string) {
 			sect = 1
 		} else if sym.shndx == 3 {
 			sect = 2
-			value += cstring_addr
+			value += const_addr
 		} else if sym.shndx == 2 {
 			sect = 3
 			value += data_addr
