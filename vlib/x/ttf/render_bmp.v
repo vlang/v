@@ -94,6 +94,8 @@ pub fn (mut bmp BitMap) init_filler() {
 	if h < 1 {
 		return
 	}
+	// Reserve the rows together to avoid discarding intermediate backing buffers.
+	bmp.filler.ensure_cap(bmp.height)
 	for _ in 0 .. h {
 		bmp.filler << []int{len: 4}
 	}
@@ -475,6 +477,8 @@ pub fn (mut bmp BitMap) quadratic(in_x0 int, in_y0 int, in_x1 int, in_y1 int, in
 // get_chars_bbox returns all characters found in bounding box of string `in_string`.
 pub fn (mut bmp BitMap) get_chars_bbox(in_string string) []int {
 	mut res := []int{}
+	// The result has no aliases while it is being built.
+	unsafe { res.flags.set(.noslices) }
 	mut w := 0
 
 	mut space_cw, _ := bmp.tf.get_horizontal_metrics(u16(` `))
@@ -542,6 +546,8 @@ pub fn (mut bmp BitMap) get_chars_bbox(in_string string) []int {
 
 		i += c_len
 	}
+	// The caller may make aliases of the returned array.
+	unsafe { res.flags.clear(.noslices) }
 	return res
 }
 

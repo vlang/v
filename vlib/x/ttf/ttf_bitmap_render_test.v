@@ -23,6 +23,13 @@ fn load_font() ttf.TTF_File {
 	return tf
 }
 
+// free_test_font is registered before bitmap defers, so all bitmap borrows end first.
+// The fixed fixture owns its metadata; the embedded backing bytes are not freed here.
+fn free_test_font(tf &ttf.TTF_File) {
+	unsafe { tf.release_fixed_renderer_font_for_test() }
+}
+
+// new_bmp allocates a buffer owned by the calling test; the font is borrowed.
 fn new_bmp(tf &ttf.TTF_File, w int, h int) ttf.BitMap {
 	font_size := 20
 	device_dpi := 72
@@ -38,6 +45,22 @@ fn new_bmp(tf &ttf.TTF_File, w int, h int) ttf.BitMap {
 		width:    w
 		height:   h
 		style:    .filled
+	}
+}
+
+// free_test_bitmap releases the test-owned pixel buffer and renderer arrays.
+// The font is borrowed and may be shared by several bitmaps in the same test.
+fn free_test_bitmap(bmp &ttf.BitMap) {
+	unsafe {
+		for i in 0 .. bmp.filler.len {
+			bmp.filler[i].free()
+		}
+		bmp.filler.free()
+		bmp.tr_matrix.free()
+		bmp.ch_matrix.free()
+		if bmp.buf != nil {
+			free(bmp.buf)
+		}
 	}
 }
 
@@ -91,6 +114,9 @@ fn ink_rows(bmp ttf.BitMap) int {
 
 fn test_bit_map_defaults() {
 	bmp := ttf.BitMap{}
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	assert bmp.width == 1
 	assert bmp.height == 1
 	assert bmp.bp == 4
@@ -117,9 +143,29 @@ fn test_bit_map_defaults() {
 // clear and plot
 // ---------------------------------------------------------------------
 
+fn test_new_bitmap_starts_with_zero_coverage() {
+	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
+	bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
+	for i in 0 .. bmp.buf_size {
+		assert unsafe { *(bmp.buf + i) } == 0
+	}
+}
+
 fn test_clear_zeroes_the_whole_buffer() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.plot(0, 0, u32(0xFF))
 	bmp.plot(7, 3, u32(0xFF))
 	bmp.clear()
@@ -130,7 +176,13 @@ fn test_clear_zeroes_the_whole_buffer() {
 
 fn test_plot_writes_only_the_alpha_byte() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	assert bmp.plot(0, 0, u32(0xFFFFFFFF)) == true
 	// `plot` writes `u8(c & 0xFF)`, so the colour's other channels are lost.
 	assert px(bmp, 0, 0) == 0xFF
@@ -140,7 +192,13 @@ fn test_plot_writes_only_the_alpha_byte() {
 
 fn test_plot_rejects_coordinates_outside_the_buffer() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	assert bmp.plot(-1, 0, u32(0xFF)) == false
 	assert bmp.plot(8, 0, u32(0xFF)) == false
 	assert bmp.plot(0, -1, u32(0xFF)) == false
@@ -155,7 +213,13 @@ fn test_plot_rejects_coordinates_outside_the_buffer() {
 
 fn test_trf_txt_and_trf_ch_are_the_identity_by_default() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	p := ttf.Point{
 		x: 3
 		y: 5
@@ -170,7 +234,13 @@ fn test_trf_txt_and_trf_ch_are_the_identity_by_default() {
 
 fn test_set_pos_translates_the_text_transform() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.set_pos(10, 20)
 	// `set_pos` writes the translation into elements 6 and 7 only.
 	assert bmp.tr_matrix[6] == 10.0
@@ -185,7 +255,13 @@ fn test_set_pos_translates_the_text_transform() {
 
 fn test_set_rotation_writes_the_rotation_block() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.set_rotation(f32(0))
 	assert bmp.tr_matrix[0] == 1.0
 	assert bmp.tr_matrix[4] == 1.0
@@ -204,14 +280,25 @@ fn test_set_rotation_writes_the_rotation_block() {
 // The filler buffer
 // ---------------------------------------------------------------------
 
+@[manualfree]
 fn test_init_filler_grows_to_the_bitmap_height() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	assert bmp.filler.len == 4
 	// Each row starts as four zeroed ints, which is why the drawing code
 	// calls `clear_filler` before recording anything.
-	assert bmp.filler[0] == [0, 0, 0, 0]
+	expected := [0, 0, 0, 0]
+	defer {
+		unsafe { expected.free() }
+	}
+	assert bmp.filler[0] == expected
 	// Idempotent: the growth is computed against what is already there.
 	bmp.init_filler()
 	bmp.init_filler()
@@ -222,13 +309,24 @@ fn test_init_filler_grows_to_the_bitmap_height() {
 // checking its length, so either one panics on a bitmap that has not had
 // `init_filler` called on it yet. Every test below calls `init_filler` first.
 
+@[manualfree]
 fn test_fline_records_a_horizontal_span() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	bmp.clear_filler()
 	bmp.fline(1, 0, 5, 0, u32(0xFF))
-	assert bmp.filler[0] == [1, 5]
+	expected := [1, 5]
+	defer {
+		unsafe { expected.free() }
+	}
+	assert bmp.filler[0] == expected
 	// A span that runs off the bottom still stops at the bitmap height.
 	bmp.fline(1, 10, 1, 40, u32(0xFF))
 	assert bmp.filler.len == 4
@@ -236,7 +334,13 @@ fn test_fline_records_a_horizontal_span() {
 
 fn test_fline_ignores_a_span_beyond_the_right_edge() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	bmp.clear_filler()
 	// Both endpoints are past the width, so the bounds check returns early.
@@ -244,20 +348,37 @@ fn test_fline_ignores_a_span_beyond_the_right_edge() {
 	assert bmp.filler[0].len == 0
 }
 
+@[manualfree]
 fn test_fline_keeps_a_span_that_starts_off_screen() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	bmp.clear_filler()
 	// Only one endpoint is off-screen, so the span is still recorded and the
 	// clipping is left to `plot`.
 	bmp.fline(-5, 0, 3, 0, u32(0xFF))
-	assert bmp.filler[0] == [-5, 3]
+	expected := [-5, 3]
+	defer {
+		unsafe { expected.free() }
+	}
+	assert bmp.filler[0] == expected
 }
 
 fn test_exec_filler_fills_from_start_plus_one_to_end() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	bmp.clear_filler()
 	bmp.fline(1, 0, 5, 0, u32(0xFF))
@@ -275,12 +396,23 @@ fn test_exec_filler_fills_from_start_plus_one_to_end() {
 	assert inked_pixels(bmp) == 6
 }
 
+@[manualfree]
 fn test_exec_filler_sorts_the_span_before_filling() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	bmp.clear_filler()
-	bmp.filler[0] << [5, 1]
+	edges := [5, 1]
+	defer {
+		unsafe { edges.free() }
+	}
+	bmp.filler[0] << edges
 	bmp.exec_filler()
 	// `exec_filler` sorts the row first, so a recorded pair in either order
 	// produces the same fill.
@@ -291,22 +423,44 @@ fn test_exec_filler_sorts_the_span_before_filling() {
 	assert px(bmp, 5, 0) == 0
 }
 
+@[manualfree]
 fn test_exec_filler_skips_a_row_with_an_odd_number_of_edges() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	bmp.clear_filler()
-	bmp.filler[0] << [0, 3, 99]
+	edges := [0, 3, 99]
+	defer {
+		unsafe { edges.free() }
+	}
+	bmp.filler[0] << edges
 	bmp.exec_filler()
 	assert inked_pixels(bmp) == 0
 }
 
+@[manualfree]
 fn test_exec_filler_skips_a_span_whose_start_is_past_its_end() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	bmp.clear_filler()
-	bmp.filler[0] << [5, 5]
+	edges := [5, 5]
+	defer {
+		unsafe { edges.free() }
+	}
+	bmp.filler[0] << edges
 	bmp.exec_filler()
 	// startx is one past the recorded value and endx is the recorded value,
 	// so the pair is skipped rather than filled backwards.
@@ -319,7 +473,13 @@ fn test_exec_filler_skips_a_span_whose_start_is_past_its_end() {
 
 fn test_line_outline_writes_the_colour_byte_verbatim() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.style = .outline
 	bmp.line(1, 0, 4, 0, u32(0x7F))
 	assert px(bmp, 1, 0) == 0x7F
@@ -335,10 +495,19 @@ fn test_line_outline_writes_the_colour_byte_verbatim() {
 
 fn test_line_outline_is_symmetric_in_its_endpoints() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut fwd := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&fwd)
+	}
 	fwd.style = .outline
 	fwd.line(0, 0, 3, 3, u32(0x55))
 	mut rev := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&rev)
+	}
 	rev.style = .outline
 	rev.line(3, 3, 0, 0, u32(0x55))
 	for y in 0 .. 4 {
@@ -352,7 +521,13 @@ fn test_line_outline_is_symmetric_in_its_endpoints() {
 
 fn test_line_filled_antialiases_the_same_segment() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	// `.filled` is the default style: the aliased edge is drawn, then the
 	// span is recorded for the filler.
 	bmp.line(1, 0, 4, 0, u32(0x7F))
@@ -365,7 +540,13 @@ fn test_line_filled_antialiases_the_same_segment() {
 
 fn test_line_raw_only_records_the_filler_span() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.style = .raw
 	bmp.init_filler()
 	bmp.clear_filler()
@@ -379,7 +560,13 @@ fn test_line_raw_only_records_the_filler_span() {
 
 fn test_box_draws_four_edges() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.style = .outline
 	bmp.box(1, 1, 4, 2, u32(0x33))
 	for x in 1 .. 5 {
@@ -394,7 +581,13 @@ fn test_box_draws_four_edges() {
 
 fn test_quadratic_falls_back_to_a_line_for_a_flat_curve() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.style = .outline
 	// The bounding box of this curve is 20 by 0 pixels, and the code draws a
 	// straight line when either extent is 2 or less.
@@ -407,7 +600,13 @@ fn test_quadratic_falls_back_to_a_line_for_a_flat_curve() {
 
 fn test_quadratic_with_equal_endpoints_draws_one_pixel() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.style = .outline
 	bmp.quadratic(5, 1, 5, 1, 5, 1, u32(0x77))
 	assert inked_pixels(bmp) == 1
@@ -439,7 +638,13 @@ fn test_color_multiply_scales_every_channel_and_clamps() {
 
 fn test_format_texture_expands_coverage_into_rgba() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.plot(1, 1, u32(0x80))
 	bmp.plot(2, 1, u32(0x00))
 	bmp.color = u32(0x11223344)
@@ -456,36 +661,71 @@ fn test_format_texture_expands_coverage_into_rgba() {
 	assert unsafe { *(bmp.buf + (2 + 1 * 8) * 4 + 3) } == 0xDD
 }
 
+@[manualfree]
 fn test_get_raw_bytes_takes_one_byte_per_pixel() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.plot(3, 2, u32(0x9A))
 	raw := bmp.get_raw_bytes()
+	defer {
+		unsafe { raw.free() }
+	}
 	assert raw.len == bmp.buf_size / 4
 	assert raw.len == 8 * 4
 	assert raw[3 + 2 * 8] == 0x9A
 	assert raw[0] == 0
 }
 
+@[manualfree]
 fn test_save_as_ppm_writes_a_p3_header_and_every_pixel() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.clear()
 	bmp.color = u32(0x01020304)
 	bmp.bg_color = u32(0x0A0B0C0D)
 	path := os.join_path(os.vtmp_dir(), 'x_ttf_render_test_ppm.ppm_${os.getpid()}')
 	bmp.save_as_ppm(path)
 	text := os.read_file(path) or { panic('could not read the ppm back: ${err}') }
+	defer {
+		unsafe { text.free() }
+	}
 	lines := text.split('\n')
+	defer {
+		// split returns owned strings and an owned array.
+		unsafe { lines.free() }
+	}
 	assert lines[0] == 'P3'
 	assert lines[1] == '8 4'
 	assert lines[2] == '255'
 	// One triple of decimals per pixel, all on the fourth line.
-	values := lines[3].trim_space().split(' ')
+	pixels := lines[3].trim_space()
+	defer {
+		unsafe { pixels.free() }
+	}
+	values := pixels.split(' ')
+	defer {
+		unsafe { values.free() }
+	}
 	assert values.len == 8 * 4 * 3
 	// A cleared bitmap is all background, so every triple is the background
 	// colour: 0x0A, 0x0B, 0x0C.
-	assert values[0..6] == ['10', '11', '12', '10', '11', '12']
+	expected := ['10', '11', '12', '10', '11', '12']
+	defer {
+		unsafe { expected.free() }
+	}
+	assert values[0..6] == expected
 	assert lines.len == 4
 	// `save_as_ppm` formats a private copy and restores the coverage buffer,
 	// so the bitmap is untouched by the write.
@@ -495,15 +735,32 @@ fn test_save_as_ppm_writes_a_p3_header_and_every_pixel() {
 	os.rm(path) or {}
 }
 
+@[manualfree]
 fn test_save_raw_data_writes_the_same_bytes_as_get_raw_bytes() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 8, 4)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.plot(0, 0, u32(0x5A))
 	bmp.plot(7, 3, u32(0x11))
 	path := os.join_path(os.vtmp_dir(), 'x_ttf_render_test_raw.bin_${os.getpid()}')
+	defer {
+		unsafe { path.free() }
+	}
 	bmp.save_raw_data(path)
 	saved := os.read_bytes(path) or { panic('could not read the raw back: ${err}') }
-	assert saved == bmp.get_raw_bytes()
+	defer {
+		unsafe { saved.free() }
+	}
+	raw := bmp.get_raw_bytes()
+	defer {
+		unsafe { raw.free() }
+	}
+	assert saved == raw
 	assert saved.len == 32
 	os.rm(path) or {}
 }
@@ -514,7 +771,13 @@ fn test_save_raw_data_writes_the_same_bytes_as_get_raw_bytes() {
 
 fn test_get_bbox_of_an_empty_string_is_only_the_line_height() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	w, h := bmp.get_bbox('')
 	assert w == 0
 	// int(|2086 - (-579)| * 20/2048)
@@ -523,7 +786,13 @@ fn test_get_bbox_of_an_empty_string_is_only_the_line_height() {
 
 fn test_get_bbox_advances_by_the_glyph_width() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	one_w, one_h := bmp.get_bbox('A')
 	assert one_w == 16
 	assert one_h == 26
@@ -535,7 +804,13 @@ fn test_get_bbox_advances_by_the_glyph_width() {
 
 fn test_get_bbox_charges_a_space_for_a_missing_glyph() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	space_w, _ := bmp.get_bbox(' ')
 	// U+00E9 and U+263A are both absent from this font, and an unmapped code
 	// point costs the same advance as a space.
@@ -547,7 +822,13 @@ fn test_get_bbox_charges_a_space_for_a_missing_glyph() {
 
 fn test_get_chars_bbox_returns_width_and_height_per_character() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	// Two entries per character: the running width and the line height.
 	assert bmp.get_chars_bbox('AB') == [16, 26, 32, 26]
 	assert bmp.get_chars_bbox('').len == 0
@@ -555,7 +836,13 @@ fn test_get_chars_bbox_returns_width_and_height_per_character() {
 
 fn test_draw_text_returns_the_same_box_as_get_bbox() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	tw, th := bmp.draw_text('A')
 	bw, bh := bmp.get_bbox('A')
@@ -566,7 +853,13 @@ fn test_draw_text_returns_the_same_box_as_get_bbox() {
 
 fn test_draw_text_of_an_empty_string_draws_nothing() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	w, h := bmp.draw_text('')
 	assert w == 0
@@ -576,7 +869,13 @@ fn test_draw_text_of_an_empty_string_draws_nothing() {
 
 fn test_draw_glyph_returns_the_glyph_box() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	// Glyph 36 is `A`, whose box the table reader reports as (69, 1634).
 	x_min, x_max := bmp.draw_glyph(36)
@@ -587,7 +886,13 @@ fn test_draw_glyph_returns_the_glyph_box() {
 
 fn test_draw_glyph_returns_zero_for_an_invalid_glyph() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	// Glyph 200 is past the end of the table, so `read_glyph` hands back the
 	// zero Glyph and nothing is plotted.
@@ -603,7 +908,13 @@ fn test_draw_glyph_returns_zero_for_an_invalid_glyph() {
 
 fn test_get_justify_space_cw_spreads_the_shortfall() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 40)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	// (20 - 10) / 1 space / 5 px == 2.0
 	assert bmp.get_justify_space_cw('a b', 10, 20, 5) == 2.0
 	// No spaces in the text, so there is nothing to spread.
@@ -614,7 +925,13 @@ fn test_get_justify_space_cw_spreads_the_shortfall() {
 
 fn test_draw_text_block_restores_the_space_width() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	bmp.space_cw = 3.0
 	bmp.draw_text_block('A B', ttf.Text_block{
@@ -629,7 +946,13 @@ fn test_draw_text_block_restores_the_space_width() {
 
 fn test_draw_text_block_left_is_drawn_from_the_left_edge() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.align = .left
 	bmp.init_filler()
 	bmp.draw_text_block('A', ttf.Text_block{
@@ -647,7 +970,13 @@ fn test_draw_text_block_left_is_drawn_from_the_left_edge() {
 
 fn test_draw_text_block_center_and_right_offset_the_same_ink() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut left := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&left)
+	}
 	left.align = .left
 	left.init_filler()
 	left.draw_text_block('A', ttf.Text_block{
@@ -659,6 +988,9 @@ fn test_draw_text_block_center_and_right_offset_the_same_ink() {
 	left_lo, _ := ink_extent(left)
 
 	mut centre := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&centre)
+	}
 	centre.align = .center
 	centre.init_filler()
 	centre.draw_text_block('A', ttf.Text_block{
@@ -674,6 +1006,9 @@ fn test_draw_text_block_center_and_right_offset_the_same_ink() {
 	assert centre_hi == 57
 
 	mut right := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&right)
+	}
 	right.align = .right
 	right.init_filler()
 	right.draw_text_block('A', ttf.Text_block{
@@ -695,7 +1030,13 @@ fn test_draw_text_block_center_and_right_offset_the_same_ink() {
 
 fn test_draw_text_block_justify_aligns_from_the_left() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	// `.justify` is a text alignment value with no offset of its own, so it
 	// lays out exactly like `.left`.
 	bmp.align = .justify
@@ -714,7 +1055,13 @@ fn test_draw_text_block_justify_aligns_from_the_left() {
 
 fn test_draw_text_block_justify_spreads_spaces_to_fill_the_block() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut plain := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&plain)
+	}
 	plain.init_filler()
 	plain.draw_text_block('A A A', ttf.Text_block{
 		x: 0
@@ -726,6 +1073,9 @@ fn test_draw_text_block_justify_spreads_spaces_to_fill_the_block() {
 	_, plain_hi := ink_extent(plain)
 
 	mut justified := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&justified)
+	}
 	justified.justify = true
 	justified.init_filler()
 	justified.draw_text_block('A A A', ttf.Text_block{
@@ -746,8 +1096,14 @@ fn test_draw_text_block_justify_spreads_spaces_to_fill_the_block() {
 
 fn test_draw_text_block_wraps_only_when_cut_lines_is_set() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	line := 'AA AA AA AA AA AA AA AA AA AA AA AA AA AA'
 	mut cutting := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&cutting)
+	}
 	cutting.init_filler()
 	cutting.draw_text_block(line, ttf.Text_block{
 		x:         0
@@ -760,6 +1116,9 @@ fn test_draw_text_block_wraps_only_when_cut_lines_is_set() {
 	assert ink_rows(cutting) == 40
 
 	mut overflowing := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&overflowing)
+	}
 	overflowing.init_filler()
 	overflowing.draw_text_block(line, ttf.Text_block{
 		x:         0
@@ -774,7 +1133,13 @@ fn test_draw_text_block_wraps_only_when_cut_lines_is_set() {
 
 fn test_draw_text_block_splits_on_newlines() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	// Both lines fit the block, so they are drawn one under the other rather
 	// than wrapped.
@@ -789,7 +1154,13 @@ fn test_draw_text_block_splits_on_newlines() {
 
 fn test_draw_text_block_of_an_empty_string_draws_nothing() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	bmp.draw_text_block('', ttf.Text_block{
 		x: 0
@@ -802,7 +1173,13 @@ fn test_draw_text_block_of_an_empty_string_draws_nothing() {
 
 fn test_draw_text_block_drops_a_line_when_its_first_word_overflows() {
 	tf := load_font()
+	defer {
+		free_test_font(&tf)
+	}
 	mut bmp := new_bmp(&tf, 200, 60)
+	defer {
+		free_test_bitmap(&bmp)
+	}
 	bmp.init_filler()
 	// `AA` is 32 px wide on its own, which does not fit a 30 px block, so the
 	// cut loop runs down to c == 0 and draws nothing at all.
