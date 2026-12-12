@@ -1694,7 +1694,6 @@ vlib/v/tests/interface_generic_implements_test.v
 vlib/v/tests/interface_string_ref_arg_test.v
 vlib/v/tests/interfaces/append_struct_to_interface_array_test.v
 vlib/v/tests/interfaces/appending_to_mut_array_in_fn_param_test.v
-vlib/v/tests/interfaces/array_init_with_interface_test.v
 vlib/v/tests/interfaces/array_of_empty_interface_result_regression_test.v
 vlib/v/tests/interfaces/big_array_allocation_test.v
 vlib/v/tests/interfaces/empty_interface_ierror_or_block_test.v
@@ -1703,11 +1702,11 @@ vlib/v/tests/interfaces/empty_interface_test.v
 vlib/v/tests/interfaces/interface_arg_test.v
 vlib/v/tests/interfaces/interface_arr_auto_str_test.v
 vlib/v/tests/interfaces/interface_arr_for_mut_iter_index_test.v
-vlib/v/tests/interfaces/interface_arr_init_nested_short_syntax_test.v
-vlib/v/tests/interfaces/interface_arr_init_test.v
+vlib/v/tests/interfaces/interface_array_fields_test.v
 vlib/v/tests/interfaces/interface_array_implicit_conversion_test.v
 vlib/v/tests/interfaces/interface_array_init_test.v
 vlib/v/tests/interfaces/interface_array_methods_test.v
+vlib/v/tests/interfaces/interface_array_returns_test.v
 vlib/v/tests/interfaces/interface_as_cast_in_anon_fn_test.v
 vlib/v/tests/interfaces/interface_auto_str_gen_test.v
 vlib/v/tests/interfaces/interface_auto_str_test.v
@@ -1742,15 +1741,12 @@ vlib/v/tests/interfaces/interface_eq_methods_with_option_and_ref_test.v
 vlib/v/tests/interfaces/interface_equality_test.v
 vlib/v/tests/interfaces/interface_err_msg_print_test.v
 vlib/v/tests/interfaces/interface_fields_test.v
-vlib/v/tests/interfaces/interface_fields_typearray_test.v
-vlib/v/tests/interfaces/interface_fixed_array_ret_test.v
 vlib/v/tests/interfaces/interface_fn_return_array_of_interface_test.v
 vlib/v/tests/interfaces/interface_fn_return_with_struct_init_test.v
 vlib/v/tests/interfaces/interface_generic_multi_return_test.v
 vlib/v/tests/interfaces/interface_generic_pool_cast_multi_type_test.v
 vlib/v/tests/interfaces/interface_generic_test.v
 vlib/v/tests/interfaces/interface_implicit_str_method_test.v
-vlib/v/tests/interfaces/interface_int_test.v
 vlib/v/tests/interfaces/interface_match_smartcast_array_test.v
 vlib/v/tests/interfaces/interface_match_string_slice_regression_test.v
 vlib/v/tests/interfaces/interface_method_closure_test.v
