@@ -2018,8 +2018,6 @@ vlib/v/tests/options/option_mut_if_none_test.v
 vlib/v/tests/options/option_mut_param_test.v
 vlib/v/tests/options/option_nested_fixed_array_test.v
 vlib/v/tests/options/option_nested_selector_test.v
-vlib/v/tests/options/option_nested_selector_unwrap_test.v
-vlib/v/tests/options/option_nested_unwrapping_test.v
 vlib/v/tests/options/option_none_guard_return_unwrap_test.v
 vlib/v/tests/options/option_operator_overload_test.v
 vlib/v/tests/options/option_optional_param_test.v
@@ -2043,13 +2041,9 @@ vlib/v/tests/options/option_reference_params_test.v
 vlib/v/tests/options/option_result_interface_ret_test.v
 vlib/v/tests/options/option_ret_ptr_generic_test.v
 vlib/v/tests/options/option_return_fixed_arr_test.v
-vlib/v/tests/options/option_selector_assign_test.v
-vlib/v/tests/options/option_selector_cast_test.v
-vlib/v/tests/options/option_selector_fn_none_test.v
 vlib/v/tests/options/option_selector_interface_ptr_test.v
 vlib/v/tests/options/option_selector_nested_unwrap_test.v
 vlib/v/tests/options/option_selector_nested_unwrapped_test.v
-vlib/v/tests/options/option_selector_none_unwrap_test.v
 vlib/v/tests/options/option_selector_test.v
 vlib/v/tests/options/option_selector_unwrap_test.v
 vlib/v/tests/options/option_selector_unwrap_types_test.v
@@ -2074,7 +2068,6 @@ vlib/v/tests/options/option_unwrap_none_test.v
 vlib/v/tests/options/option_unwrap_selector_expr_as_cast_test.v
 vlib/v/tests/options/option_unwrap_selector_test.v
 vlib/v/tests/options/option_unwrap_selector_write_test.v
-vlib/v/tests/options/option_unwrap_test.v
 vlib/v/tests/options/option_unwrap_unwrap_or_generic_fn_test.v
 vlib/v/tests/options/option_unwrapped_arg_generic_opt_test.v
 vlib/v/tests/options/option_var_2_test.v
