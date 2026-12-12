@@ -29006,14 +29006,31 @@ fn numeric_literal_c_text(node &flat.Node) string {
 			// that large is silently reduced to its low 64 bits.
 			return '__v_u128_make(${parts.high}ULL, ${parts.low}ULL)'
 		}
-		if value.starts_with('0o') {
-			return '0${value[2..]}'
+		if value.len > 1 && value[0] == `0` {
+			if value[1] == `o` || value[1] == `O` {
+				return '0${value[2..]}'
+			}
+			if value[1].is_digit() {
+				// V reads `010` as decimal 10, but C reads a leading zero as octal.
+				return decimal_literal_c_text(value.trim_left('0'))
+			}
 		}
 		if decimal_literal_needs_unsigned_suffix(value) {
 			return '${value}ULL'
 		}
 	}
 	return value
+}
+
+// decimal_literal_c_text spells a decimal integer literal whose leading zeros were dropped.
+fn decimal_literal_c_text(digits string) string {
+	if digits.len == 0 {
+		return '0'
+	}
+	if decimal_literal_needs_unsigned_suffix(digits) {
+		return '${digits}ULL'
+	}
+	return digits
 }
 
 // decimal_literal_needs_unsigned_suffix reports whether a decimal integer literal is above the

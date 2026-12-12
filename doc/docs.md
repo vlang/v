@@ -1407,6 +1407,8 @@ c := 0o173
 All of these will be assigned the same value, 123. They will all have type
 `int`, no matter what notation you used.
 
+Leading zeros do not make a literal octal, unlike in C: `010` is 10. Use the `0o` prefix for octal.
+
 V also supports writing numbers with `_` as separator:
 
 ```v
