@@ -18590,6 +18590,12 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 		.select_stmt {
 			g.gen_select(id, node, true)
 		}
+		else { g.gen_operator_expr(id, node) }
+	}
+}
+
+fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
+	match node.kind {
 		.infix {
 			// A very long left-nested `||`/`&&` chain (e.g. from a big match condition or
 			// a `!in [...]` over many values) would recurse once per link and overflow the
@@ -19231,6 +19237,12 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			}
 			g.write(')')
 		}
+		else { g.gen_access_expr(id, node) }
+	}
+}
+
+fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+	match node.kind {
 		.selector {
 			if function_name := g.tc.resolved_fn_value_name(id) {
 				g.write(g.direct_call_name(function_name))
@@ -19902,6 +19914,12 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				}
 			}
 		}
+		else { g.gen_remaining_expr(id, node) }
+	}
+}
+
+fn (mut g FlatGen) gen_remaining_expr(id flat.NodeId, node &flat.Node) {
+	match node.kind {
 		.array_init {
 			target_type_id := g.generic_default_type_id(node.source_value_id())
 			raw_init_type := g.canonical_import_alias_type_in_file(target_type_id,

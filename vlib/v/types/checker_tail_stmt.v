@@ -21653,6 +21653,11 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 		&& call_type_annotation_is_placeholder(node.typ)) {
 		return *tc.parse_type(node.typ)
 	}
+	return tc.infer_unannotated_expr_type(id, node)
+}
+
+// Keep the large inference switch off the stack for annotated and cached expressions.
+fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node) Type {
 	match node.kind {
 		.int_literal {
 			return builtin_int_type
