@@ -16,3 +16,26 @@ fn test_bitops_work_with_type_aliases() {
 	x.set_id(5)
 	assert 'x: ${x}' == 'x: 127'
 }
+
+fn test_bool_assign_operator() {
+	mut flag := true
+	flag ||= false
+	assert flag == true
+
+	flag &&= false
+	assert flag == false
+}
+
+type Bool = bool
+
+fn test_alias_bool_assign_operator() {
+	mut flag := Bool(true)
+	flag = flag || false
+	assert flag == true
+
+	flag ||= false
+	assert flag == true
+
+	flag &&= false
+	assert flag == false
+}

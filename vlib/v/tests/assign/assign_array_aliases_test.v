@@ -36,3 +36,14 @@ fn test_array_alias_assign_without_clone() {
 	assert items.len == 2
 	assert holder.items.len == 1
 }
+
+fn test_assign_array_of_aliases() {
+	mut arr := [u8(1), 2, 3]
+	arr = [u8(4), 5, 6]
+
+	println(arr)
+	assert arr.len == 3
+	assert arr[0] == 4
+	assert arr[1] == 5
+	assert arr[2] == 6
+}
