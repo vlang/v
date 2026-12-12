@@ -93,7 +93,7 @@ fn new_channel_st(n u32, st u32) &Channel {
 	rsem := if n > 0 { u32(0) } else { 1 }
 	rbuf := if n > 0 { unsafe { malloc(int(n * st)) } } else { &u8(unsafe { nil }) }
 	sbuf := if n > 0 { vcalloc_noscan(int(n * 2)) } else { &u8(unsafe { nil }) }
-	mut ch := &Channel(unsafe { malloc(int(sizeof(Channel))) })
+	mut ch := &Channel(vcalloc(int(sizeof(Channel))))
 	unsafe {
 		ch.objsize = st
 		ch.cap = n
