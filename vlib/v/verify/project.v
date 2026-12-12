@@ -403,15 +403,6 @@ fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]boo
 	if int(id) < 0 || int(id) >= a.nodes.len { return }
 	node := a.node(id)
 	if node.kind == .param { names[node.value] = true }
-	if node.kind == .for_in_stmt && node.children_count >= 2 {
-		for i in 0 .. 2 {
-			binding_id := a.child(node, i)
-			if int(binding_id) >= 0 && int(binding_id) < a.nodes.len {
-				binding := a.node(binding_id)
-				if binding.kind == .ident && binding.value != '_' { names[binding.value] = true }
-			}
-		}
-	}
 	if node.kind == .decl_assign && node.children_count > 0 {
 		lhs_id := a.child(node, 0)
 		if int(lhs_id) >= 0 && int(lhs_id) < a.nodes.len {
@@ -449,6 +440,32 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 				}
 				a.nodes[int(callee_id)] = flat.Node{ ...callee, kind: .ident, value: name, children_count: 0 }
 			}
+		}
+	}
+	if node.kind == .for_in_stmt && node.value in ['3', '4'] {
+		header := node.value.int()
+		children := a.children_of(&node)
+		if children.len >= header {
+			// Range bindings are visible only in the body, not in the
+			// bounds or in statements before or after the loop.
+			mut body_locals := locals.clone()
+			for binding_id in children[..2] {
+				if int(binding_id) >= 0 && int(binding_id) < a.nodes.len {
+					binding := a.node(binding_id)
+					if binding.kind == .ident && binding.value != '_' {
+						body_locals[binding.value] = true
+					}
+				}
+			}
+			for child in children[2..header] {
+				resolve_call_targets(mut a, child, module_name, imports, declarations,
+					public_functions, locals)!
+			}
+			for child in children[header..] {
+				resolve_call_targets(mut a, child, module_name, imports, declarations,
+					public_functions, body_locals)!
+			}
+			return
 		}
 	}
 	for child in a.children_of(&node) {
