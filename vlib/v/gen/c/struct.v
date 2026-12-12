@@ -8420,7 +8420,10 @@ fn (mut g FlatGen) emit_soa_companion(struct_name string) {
 // struct_decl_field_c_name spells field `name` of the struct `struct_name` in its C body,
 // like field_c_name spells it in an access.
 fn (g &FlatGen) struct_decl_field_c_name(struct_name string, name string) string {
-	if g.c_anon_struct_ids.len > 0 && flat.source_type_id(struct_name) in g.c_anon_struct_ids {
+	// C aggregate members keep their external spelling, even when it is a name
+	// that system headers define as a macro (`s_addr`).
+	if struct_name.starts_with('C.') || (g.c_anon_struct_ids.len > 0
+		&& flat.source_type_id(struct_name) in g.c_anon_struct_ids) {
 		return if name.starts_with('@') { name[1..] } else { name }
 	}
 	return g.cname(name)
