@@ -10554,15 +10554,6 @@ expression is highly improbable. In the JS backend, that does nothing.
 - When the prediction can be wrong, as it might cause a performance penalty due to branch
 misprediction.
 
-**When to Use**
-
-- For production builds where you want to reduce the executable size and improve runtime
-performance.
-
-**When to Avoid**
-
-- Where it doesn't work for you.
-
 #### `-fast-math`
 
 This flag enables optimizations that disregard strict compliance with the IEEE standard for
