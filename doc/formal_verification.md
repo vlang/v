@@ -84,8 +84,9 @@ The verifier attempts every function in the selected files, including unused fun
 It resolves calls between selected files and through imported modules' public functions.
 Imported bodies are checked only when needed by a selected function. Callees are checked before
 callers; a skipped, disproved, or unknown callee cannot supply a trusted postcondition.
-Functions without postconditions return an unconstrained value to their callers. Recursive
-call graphs are skipped; termination measures are not implemented.
+Ordinary functions without postconditions return an unconstrained value to their callers.
+For immutable [struct methods](#struct-values-and-methods), the verifier uses the method body
+to compute the result. Recursive call graphs are skipped.
 
 A function's guarantee is conditional on its preconditions. Each function with `requires`
 gets an additional satisfiability query. `requires false` and contradictory clauses fail;
@@ -129,7 +130,7 @@ compilation does not require a solver.
 Pass a directory to select its host-compatible C-backend source files, or pass individual files
 to select only those files. Explicit files must also match the host C-backend selection; test
 files and excluded platform/define suffixes are rejected so the compiler cannot omit a proved
-source from its check. Unsupported declarations such as structs do not prevent independent
+source from its check. Unsupported declarations such as interfaces do not prevent independent
 functions from being checked. Unsupported functions are listed with source locations and
 reasons; callers of skipped functions are skipped too. Nothing from a partially translated
 function is retained as a proof. Top-level script execution is reported as an unverified entry;
@@ -225,7 +226,7 @@ options. This command does not enable `direct_array_access` or change ordinary b
 | --- | --- |
 | Files | Selected files or module directories, plus called imported functions |
 | Types | `bool`, `int`, `uint`, `isize`, signed and unsigned 8/16/32/64-bit integers |
-| Inputs | Immutable scalars, scalar arrays, numeric-length fixed arrays, strings |
+| Inputs | Immutable scalars, plain structs, scalar arrays, fixed arrays, strings |
 | Contracts | `requires`, `ensures`, implicit postcondition `result` |
 | Calls | Non-recursive functions across files; public contracts across modules |
 | Locals | Single-variable declarations, optional `mut`, assignments |
@@ -236,18 +237,22 @@ options. This command does not enable `direct_array_access` or change ordinary b
 | Conversions | Supported integer casts, with value-preservation obligations |
 | Containers | Immutable `.len` and indexed reads, bounds checks, scalar literals |
 | Constants | Lazily checked supported scalar and array initializers |
-| Control flow | `if`/`else`, conditional values, scalar literal `match`, blocks, early returns, bounded literal range loops, direct function-body `defer` |
+| Control flow | `if`/`else`, conditional values, scalar literal `match`, blocks, early returns |
+| Loops | Bounded literal ranges and conditional loops with explicit invariants |
+| Defer | Direct function-body `defer` |
+| Structs | Local scalar fields, named literals, copies, field updates and value receivers |
 | Assertions | Ordinary `assert condition`, without an assertion message |
 
 `int` uses the host's 32-bit or 64-bit width; `u32` always uses 32 bits and unsigned ordering.
 Cross-target verification is not exposed. The proof model and compiler check use the standard
 C backend; FastC, native backends, and alternative modes that change semantics are outside it.
 
-Functions using unsupported loop forms, recursion, methods, generics, function values, floating-point or 128-bit
-arithmetic, increment/decrement, multiple assignments, unsupported `match` forms, maps, structs, pointers,
-globals, concurrency, unsupported `defer` forms, unsafe code, or compile-time constructs are
-skipped. This also applies to unsupported code in unreachable branches. Unrelated declarations remain available
-to the compiler check. `inline`, `direct_array_access`, and `ignore_overflow` attributes are
+Functions using unsupported loop forms, recursion, generics, function values, floating-point
+or 128-bit arithmetic, increment/decrement, multiple assignments, unsupported `match` forms,
+maps, pointers, globals, concurrency, unsupported `defer` forms, unsafe code, or compile-time
+constructs are skipped. This also applies to unsupported code in unreachable branches.
+Unrelated declarations remain available to the compiler check.
+The `inline`, `direct_array_access`, and `ignore_overflow` attributes are
 accepted without suppressing verification's bounds or overflow goals; other function attributes
 are skipped. C/compiler directives block verification of their containing module.
 
@@ -282,21 +287,92 @@ A zero-iteration loop still has its body checked for unsupported syntax but cont
 reachable body effects. Nested ranges count toward a shared budget of 64 expanded iterations
 per function (an empty range consumes one step for validation). Expansion during deferred
 block validation and on each translated exit also counts toward this same budget. Exceeding
-the budget skips the function rather than treating a prefix of the loop as a proof. `break`, `continue`,
-symbolic range bounds, collection iteration and other `for` forms remain unsupported.
+the budget skips the function. Symbolic range bounds and collection iteration remain unsupported.
+
+### Conditional loops and invariants
+
+Start a `for condition` body with one or more assertions carrying the literal message
+`'invariant'`. For example, this function counts up to a symbolic limit.
+
+```v shared
+module properties
+
+pub fn count_to(limit int) int
+	requires
+		limit >= 0
+	ensures
+		result == limit
+{
+	mut i := 0
+	for i < limit {
+		assert i >= 0, 'invariant'
+		assert i <= limit, 'invariant'
+		i += 1
+	}
+	return i
+}
+```
+
+The verifier checks each invariant before testing the guard, even for zero iterations.
+It then gives every potentially modified local or field a fresh symbolic value. Assuming
+the invariants and the guard, it checks the body and proves the invariants again on each
+path that reaches the next iteration. Early returns must satisfy the function's contract.
+After the loop the invariants hold and the guard is false.
+
+At runtime these are ordinary assertions inside the body. Verification also checks the
+loop head on exit. It proves partial correctness and makes no termination claim. Calls in
+invariants, value branches in invariants or guards, `break` and `continue` are unsupported.
+
+### Struct values and methods
+
+```v shared
+module properties
+
+struct Reading {
+	value int
+	valid bool
+}
+
+fn (r Reading) or_default(fallback int) int {
+	if r.valid {
+		return r.value
+	}
+	return fallback
+}
+
+fn read(value int) int
+	ensures
+		result == value
+{
+	r := Reading{ value: value, valid: true }
+	return r.or_default(0)
+}
+```
+
+Plain structs with integer and Boolean fields can be parameters, results and local values.
+Named literals zero-initialize omitted fields. A copy keeps its own values when a mutable
+field of the original changes. Ordinary function contracts can read fields of parameters
+and `result`. The verifier skips custom field defaults, embedded or nested structs, aggregate
+comparisons and positional literals. Use a separate local for an `if` or `match` value
+in a field initializer or in a call that takes a struct.
+
+Methods take named immutable struct receivers. The verifier checks the method independently
+and expands value-returning calls with the actual receiver and arguments. A function can
+expand up to 64 such calls, including nested calls. Further expansion skips that function.
+Mutable, pointer and static receivers, recursion and contracts on methods remain unsupported.
 
 ### Function-body defer
 
 Ordinary `defer { ... }` declarations directly in a function body can use supported scalar
 statements and assertions. The verifier registers each declaration in source order and runs
 only the already registered blocks on each normal exit, in reverse order. A block observes the
-latest values of the locals visible at its declaration; the scalar return expression is captured
-before any deferred blocks run. Deferred assertions and safety checks precede postconditions.
+latest values of the locals visible at its declaration. The verifier captures the return value
+before running deferred blocks. Deferred assertions and safety checks precede postconditions.
 Unsupported constructs are still checked at registration on an unreachable path. Nested-scope
 and conditional `defer`, `defer(fn)`, deferred result access, and control transfers from deferred
 blocks are not modeled. This does not prove unwinding behavior on panic.
 
-Heap safety, loop invariants, `old(...)`, and `decreases` clauses are not yet implemented.
+Heap safety, `old(...)`, and `decreases` clauses are not yet implemented.
 These checks are not a whole-language guarantee against panics.
 
 ### Integer literal restrictions
