@@ -1057,7 +1057,8 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 		if test_path_enables_globals(abs_files[0]) {
 			argv << '-enable-globals'
 		}
-		batch_vflags := get_test_details(abs_files[0]).vflags
+		details := ts.unit_details[files[0]] or { get_test_details(abs_files[0]) }
+		batch_vflags := details.vflags
 		if batch_vflags != '' {
 			argv << os.split_args(batch_vflags) or { []string{} }
 		}

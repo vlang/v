@@ -22,6 +22,33 @@ fn test_details_preserve_directives_and_cache_settings() {
 	}
 }
 
+fn test_unit_details_use_only_the_first_file_of_each_planned_unit() {
+	mut ts := TestSession{}
+	mut files := []string{}
+	mut sources := map[string]string{}
+	for i in 0 .. 10 {
+		file := 'case_${i}_test.v'
+		files << file
+		sources[file] = '// vtest vflags: -w\n// vtest retry: ${i + 1}\n'
+	}
+	ts.plan_unit_details([files.join('\n')], sources)
+	assert ts.unit_details.len == 1
+	assert ts.unit_details[files[0]].vflags == '-w'
+	assert ts.unit_details[files[0]].retry == 1
+	ts.plan_unit_details(files, sources)
+	for i, file in files {
+		assert ts.unit_details[file].retry == i + 1
+	}
+	ts.plan_unit_details(files, {
+		files[1]: ''
+	})
+	assert ts.unit_details.len == 1
+	assert files[1] in ts.unit_details
+	assert ts.unit_details[files[1]] == TestDetails{}
+	ts.plan_unit_details(files, map[string]string{})
+	assert ts.unit_details.len == 0
+}
+
 fn test_scan_test_build_inputs_finds_only_possible_shared_compiler_users() {
 	root := os.join_path(os.vtmp_dir(), 'test_build_inputs_${os.getpid()}')
 	os.mkdir(root)!

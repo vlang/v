@@ -471,6 +471,7 @@ mut:
 	parent_vtmp_dir string
 	// Batch planning and workers use the same targets, including on retries.
 	resolved_paths map[string]string
+	unit_details   map[string]TestDetails
 	// Vet workers only read the paths and options recorded by tool_units before launch.
 	vet_batch_files map[string]VetBatchFile
 	// shared_v3_env holds the values that prepare_shared_v3 replaced.
@@ -1040,6 +1041,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 			)
 		}
 	}
+	ts.plan_unit_details(units, build_inputs.sources)
 	build_inputs.sources.clear()
 	ts.compiler_jobs = test_compiler_jobs(test_runner_cpus(runtime.nr_cpus()), njobs,
 		runtime.nr_jobs())
@@ -1058,6 +1060,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	// all the testing happens here:
 	pool_of_test_runners.work_on_pointers(unsafe { units.pointers() })
 	ts.resolved_paths.clear()
+	ts.unit_details.clear()
 
 	ts.benchmark_stop()
 	ts.append_message(.sentinel, '', MessageThreadContext{ flow_id: '-1' }) // send the sentinel
@@ -1277,7 +1280,7 @@ fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int
 	} else {
 		fname_without_extension
 	}
-	mut details := get_test_details(file)
+	mut details := ts.unit_details[item] or { get_test_details(file) }
 	if details.vflags != '' && !is_fmt {
 		cmd_options << os.split_args(details.vflags) or { panic(err) }
 	}
@@ -2086,6 +2089,21 @@ pub mut:
 	vbuild_line  int    // for more precise error reporting, if the `vbuild` expression is incorrect
 	vflags       string // custom compilation flags for the test (enables for example: `// vtest vflags: -w`, for tests that have known warnings, but should still pass with -W)
 	own_cache    bool   // the test passes its own `-nocache` or `V3CACHE` to the builds it runs
+}
+
+// Workers need the directives of a single test or the first file of a batch.
+// A retry that starts at another file reads its directives from disk.
+fn (mut ts TestSession) plan_unit_details(units []string, sources map[string]string) {
+	ts.unit_details.clear()
+	if sources.len == 0 {
+		return
+	}
+	for unit in units {
+		file := unit.all_before('\n')
+		if source := sources[file] {
+			ts.unit_details[file] = test_details_from_source(source)
+		}
+	}
 }
 
 // get_test_details reads the vtest directives in file.
