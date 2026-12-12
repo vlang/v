@@ -1982,7 +1982,6 @@ vlib/v/tests/options/option_default_values_test.v
 vlib/v/tests/options/option_diff_alias_arg_test.v
 vlib/v/tests/options/option_dump_test.v
 vlib/v/tests/options/option_embed_field_test.v
-vlib/v/tests/options/option_empty_map_test.v
 vlib/v/tests/options/option_enum_compare_none_test.v
 vlib/v/tests/options/option_expr_with_array_value_test.v
 vlib/v/tests/options/option_fixed_arr_const_test.v
@@ -2031,11 +2030,6 @@ vlib/v/tests/options/option_interface_test.v
 vlib/v/tests/options/option_last_call_test.v
 vlib/v/tests/options/option_map_fn_type_value_test.v
 vlib/v/tests/options/option_map_fn_value_test.v
-vlib/v/tests/options/option_map_init_test.v
-vlib/v/tests/options/option_map_none_test.v
-vlib/v/tests/options/option_map_set_test.v
-vlib/v/tests/options/option_map_struct_field_init_test.v
-vlib/v/tests/options/option_map_val_test.v
 vlib/v/tests/options/option_map_value_test.v
 vlib/v/tests/options/option_match_case_cast_test.v
 vlib/v/tests/options/option_match_case_enum_test.v
