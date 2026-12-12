@@ -85,18 +85,18 @@ fn test_call_site_tracing_keeps_v_functions_next_to_builtin_c_declarations() {
 		g.fn_decl_ret_types[fn_decl_module_key('main', 'abs')] = tc.intern_type_reference(types.Type(types.string_))
 		g.non_generic_fn_names_by_module[fn_decl_module_key('main', 'abs')] = true
 		abs := flat.Node{ kind: .ident, value: 'abs' }
-		assert g.trace_call_name(&abs, 'abs', 'abs', 'abs') or { '' } == 'abs'
-		assert g.trace_call_name(&abs, 'abs', 'C.abs', 'C.abs') == none
+		assert g.trace_call_name(&abs, 'abs', 'abs', 'abs', false) or { '' } == 'abs'
+		assert g.trace_call_name(&abs, 'abs', 'C.abs', 'C.abs', false) == none
 		// Actual V builtin functions still do not invoke the custom hooks.
 		g.fn_decl_ret_types[fn_decl_module_key('builtin', 'println')] = void_type
 		g.non_generic_fn_names_by_module[fn_decl_module_key('builtin', 'println')] = true
 		println_node := flat.Node{ kind: .ident, value: 'println' }
-		assert g.trace_call_name(&println_node, 'println', 'println', 'println') == none
+		assert g.trace_call_name(&println_node, 'println', 'println', 'println', false) == none
 		g.fn_decl_ret_types[fn_decl_module_key('builtin', 'int.str')] = tc.intern_type_reference(types.Type(types.string_))
 		g.non_generic_fn_names_by_module[fn_decl_module_key('builtin', 'int.str')] = true
 		method := flat.Node{ kind: .ident, value: 'int.str' }
-		assert g.trace_call_name(&method, 'int.str', 'int.str', 'int.str') == none
+		assert g.trace_call_name(&method, 'int.str', 'int.str', 'int.str', false) == none
 		tc.cur_module = hook_module
-		assert g.trace_call_name(&abs, 'abs', 'abs', 'abs') == none
+		assert g.trace_call_name(&abs, 'abs', 'abs', 'abs', false) == none
 	}
 }
