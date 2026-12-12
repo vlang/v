@@ -3,7 +3,6 @@ module websocket
 import net
 import log
 import time
-import rand
 
 pub struct ServerState {
 mut:
@@ -176,6 +175,13 @@ pub fn (mut s Server) handle_transport_handshake(transport ServerTransport, is_s
 }
 
 fn (mut s Server) handle_accepted_connection(conn &net.TcpConn, transport ?ServerTransport, is_ssl bool, key string) !&ServerClient {
+	// Generate the id first: this server owns an accepted transport, so a failure here must close it.
+	client_id := new_uuid_v4() or {
+		if mut t := transport {
+			t.close() or {}
+		}
+		return err
+	}
 	mut logger := &log.Log{}
 	logger.set_level(.debug)
 	mut c := &Client{
@@ -189,7 +195,7 @@ fn (mut s Server) handle_accepted_connection(conn &net.TcpConn, transport ?Serve
 			state: .open
 		}
 		last_pong_ut:      time.now().unix()
-		id:                rand.uuid_v4()
+		id:                client_id
 	}
 	defer {
 		if transport != none {
@@ -272,6 +278,11 @@ fn delete_client_cb(mut c Client, _code int, _reason string, mut sc ServerClient
 // accept_new_client creates a new client instance for client that connects to the socket
 fn (mut s Server) accept_new_client() !&Client {
 	mut new_conn := s.ls.accept()!
+	// Generate the id first: the accepted socket is closed here if entropy fails.
+	client_id := new_uuid_v4() or {
+		new_conn.close() or {}
+		return err
+	}
 	c := &Client{
 		is_server:         true
 		conn:              new_conn
@@ -281,7 +292,7 @@ fn (mut s Server) accept_new_client() !&Client {
 			state: .open
 		}
 		last_pong_ut:      time.now().unix()
-		id:                rand.uuid_v4()
+		id:                client_id
 	}
 	return c
 }
