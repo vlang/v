@@ -2157,7 +2157,12 @@ fn (mut t Transformer) transform_call_args(id flat.NodeId, node flat.Node) flat.
 			new_children << converted.value
 			mut_optional_value_writebacks << converted.writeback
 		} else {
+			outer_scoped_arg := t.call_scoped_iface_arg
+			if t.call_arg_iface_box_is_call_scoped(arg_node, param_type, call_name, node, param_idx) {
+				t.call_scoped_iface_arg = arg_id
+			}
 			new_children << t.transform_call_arg_for_named_param(arg_id, param_type, call_name)
+			t.call_scoped_iface_arg = outer_scoped_arg
 		}
 		i++
 	}
@@ -4862,6 +4867,20 @@ fn (mut t Transformer) transform_call_arg_for_param(arg_id flat.NodeId, param_ty
 	return result
 }
 
+// call_arg_iface_box_is_call_scoped reports whether an explicit `mut` argument for
+// the `mut` interface parameter `param_idx` of `call_name` can be boxed in an interface
+// header that lives only for the call. The callee's header summary must prove that the
+// header's address does not outlive the call, and a spawned call runs after the
+// caller's frame may be gone.
+fn (t &Transformer) call_arg_iface_box_is_call_scoped(arg_node flat.Node, param_type_id u32, call_name string, call flat.Node, param_idx int) bool {
+	if !arg_node.is_mut || t.in_spawn_expr || param_type_id == 0 || call_name == ''
+		|| !flat.source_type_shape(param_type_id).has(.pointer)
+		|| !t.is_interface_type(param_type_id) {
+		return false
+	}
+	return t.iface_header_call_param_borrows(call_name, call, param_idx)
+}
+
 // call_arg_is_undeclared_c_identifier reports whether the argument is `C.<name>`,
 // a C variable that V has no type for (see c_identifier_is_undeclared). A `mut`
 // argument names the object whose address its parameter takes.
@@ -5327,7 +5346,10 @@ fn (mut t Transformer) transform_call_arg_for_param_isolated(arg_id flat.NodeId,
 		// Explicit `mut` arguments must alias the caller's storage. Other value
 		// arguments are copied because the callee may retain the `&Interface`
 		// after this call (for example `log.set_logger(local_logger)`).
-		if boxed := t.transform_interface_value_for_type(arg_id, param_type_id, arg_node.is_mut) {
+		call_scoped := arg_node.is_mut && t.call_scoped_iface_arg == arg_id
+		if boxed := t.transform_interface_value_for_type_scoped(arg_id, param_type_id, arg_node.is_mut,
+			call_scoped)
+		{
 			return boxed
 		}
 	}
@@ -20045,7 +20067,13 @@ fn (mut t Transformer) transform_receiver_method_args_with_params(node flat.Node
 			i++
 			continue
 		}
-		args << t.clone_receiver_aliased_arg(recv_root, arg_id, t.transform_call_arg_for_param(arg_id, param_type), param_type)
+		outer_scoped_arg := t.call_scoped_iface_arg
+		if t.call_arg_iface_box_is_call_scoped(arg_node, param_type, method_name, node, param_idx) {
+			t.call_scoped_iface_arg = arg_id
+		}
+		arg_value := t.transform_call_arg_for_param(arg_id, param_type)
+		t.call_scoped_iface_arg = outer_scoped_arg
+		args << t.clone_receiver_aliased_arg(recv_root, arg_id, arg_value, param_type)
 		i++
 	}
 	if variadic_idx >= 0 && !variadic_tail_supplied && explicit_args == variadic_idx - param_offset {

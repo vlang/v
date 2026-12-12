@@ -2781,8 +2781,16 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 	if node.kind == .array_init {
 		tc.check_missing_array_init_interface_type_args(id, node)
 		tc.check_array_init(id, node)
-		if unalias_type(tc.resolve_type(id)) is Array && tc.array_init_may_allocate(node) {
+		array_type := unalias_type(tc.resolve_type(id))
+		if array_type is Array && tc.array_init_may_allocate(node) {
 			tc.warn_alloc('array initialization', id, node.pos)
+		}
+		if array_type is Array || array_type is ArrayFixed {
+			// `[]datatypes.Set[S]{len: 1}` stores maps with a struct key.
+			mut seen := []u32{}
+			if key := tc.unsupported_struct_map_key(array_type, mut seen, 0) {
+				tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, node.pos)
+			}
 		}
 		$if ownership ? {
 			if !tc.ownership_aggregate_consumption_deferred(id) {
@@ -3110,9 +3118,11 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 			&& node.children_count == 0 {
 			tc.record_error_at(.unknown_type, 'cannot use Result type as map value type', id, node.pos)
 		}
-		if map_type is Map && unalias_type(map_type.key_type) is Struct {
-			if map_type.key_type.source_type_id() != comptime_source_type_any {
-				tc.record_error_at(.unknown_type, 'map key type `${map_type.key_type.name()}` not supported', id, node.pos)
+		if map_type is Map {
+			// The key, or a value such as `datatypes.Set[S]` that stores a map.
+			mut seen := []u32{}
+			if key := tc.unsupported_struct_map_key(map_type, mut seen, 0) {
+				tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, node.pos)
 			}
 		}
 		if !has_unhandled_result {
@@ -5467,7 +5477,9 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	child_id := tc.a.child(&node, 0)
 	target := tc.parse_type(node.source_value_id())
 	cast_child := tc.a.node(child_id)
-	if cast_child.kind in [.array_literal, .array_init]
+	if cast_child.kind == .empty {
+		// `Type()` has no value to check; it is reported below, after the target type.
+	} else if cast_child.kind in [.array_literal, .array_init]
 		&& array_like_elem_type(unalias_type(target)) != none {
 		tc.annotate_expected_expr(child_id, unalias_type(target))
 		tc.check_node_with_expected_context(child_id, unalias_type(target))
@@ -5532,6 +5544,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 			tc.interface_generic_params[qualified] or { []u32{} }
 		}
 		if params.len > 0 {
+			if cast_child.kind == .empty {
+				tc.check_cast_without_argument(id, node, target)
+				return
+			}
 			actual := tc.resolve_type(child_id)
 			actual_name_id := method_type_name(unwrap_pointer(actual))
 			interface_name := if generic_name_id in tc.interface_names {
@@ -5597,6 +5613,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	if target is Alias && target.base_type is OptionType
 		&& !flat.source_type_shape(node.source_value_id()).has(.option_type) {
 		tc.record_error(.assignment_mismatch, 'alias to Option type requires to be used as Option type (?${node.value_text()}(...))', id)
+		return
+	}
+	if cast_child.kind == .empty {
+		tc.check_cast_without_argument(id, node, target)
 		return
 	}
 	actual := tc.resolve_type(child_id)
@@ -6915,6 +6935,20 @@ fn (tc &TypeChecker) source_enclosing_fn_has_generic_param(id flat.NodeId, name 
 		search_start = close + 1
 	}
 	return false
+}
+
+// check_cast_without_argument reports a type cast with empty parentheses, like `Struct()`
+// or `int()`. The parser recovers from the missing value with an empty child, which
+// code generation would otherwise lower to an invalid cast of `0`.
+fn (mut tc TypeChecker) check_cast_without_argument(id flat.NodeId, node flat.Node, target Type) {
+	type_name := if node.value_text().len > 0 { node.value_text() } else { target.name() }
+	hint := if struct_type_from_type(target) != none {
+		'use `${type_name}{}` to create a struct'
+	} else {
+		'use e.g. `${type_name}(x)`'
+	}
+	tc.record_error_at(.assignment_mismatch, 'type cast `${type_name}()` is missing its argument, ${hint}',
+		id, node.pos)
 }
 
 fn (mut tc TypeChecker) check_cast_to_string(id flat.NodeId, node flat.Node, child_id flat.NodeId, actual Type, target Type) bool {

@@ -236,17 +236,17 @@ options. This command does not enable `direct_array_access` or change ordinary b
 | Conversions | Supported integer casts, with value-preservation obligations |
 | Containers | Immutable `.len` and indexed reads, bounds checks, scalar literals |
 | Constants | Lazily checked supported scalar and array initializers |
-| Control flow | `if`/`else`, conditional values, blocks, early returns, direct function-body `defer` |
+| Control flow | `if`/`else`, conditional values, scalar literal `match`, blocks, early returns, bounded literal range loops, direct function-body `defer` |
 | Assertions | Ordinary `assert condition`, without an assertion message |
 
 `int` uses the host's 32-bit or 64-bit width; `u32` always uses 32 bits and unsigned ordering.
 Cross-target verification is not exposed. The proof model and compiler check use the standard
 C backend; FastC, native backends, and alternative modes that change semantics are outside it.
 
-Functions using loops, recursion, methods, generics, function values, floating-point or 128-bit
-arithmetic, increment/decrement, multiple assignments, `match`, maps, structs, pointers,
-globals, concurrency, unsupported `defer` forms, unsafe code, or compile-time constructs are skipped. This also
-applies to unsupported code in unreachable branches. Unrelated declarations remain available
+Functions using unsupported loop forms, recursion, methods, generics, function values, floating-point or 128-bit
+arithmetic, increment/decrement, multiple assignments, unsupported `match` forms, maps, structs, pointers,
+globals, concurrency, unsupported `defer` forms, unsafe code, or compile-time constructs are
+skipped. This also applies to unsupported code in unreachable branches. Unrelated declarations remain available
 to the compiler check. `inline`, `direct_array_access`, and `ignore_overflow` attributes are
 accepted without suppressing verification's bounds or overflow goals; other function attributes
 are skipped. C/compiler directives block verification of their containing module.
@@ -261,6 +261,29 @@ Ordinary assertions also model operand captures used by C-backend failure diagno
 contract clauses evaluate their expressions directly. Some promoted narrow expressions mixed
 with conditional values are skipped because their temporary-storage boundaries are ambiguous.
 Use explicitly typed local variables to establish the intended width in these cases.
+
+### Scalar matches
+
+In function bodies, `match` statements and value expressions can match an `int` or `bool`
+subject against literal values, with a final `else` arm. Integer patterns are restricted to
+unambiguous signed 32-bit magnitudes; comma-separated literals are supported. The subject is
+evaluated once and only the chosen arm's effects and obligations are reachable. A match value
+must have `int` or `bool` results of the same type in every arm. The verifier rejects ranges,
+nonliteral patterns, aggregate and sum-type patterns, matches without `else`, and matches with
+more than 64 arms. Unsupported syntax in any arm still skips the function.
+
+### Bounded range loops
+
+The verifier can exactly unroll `for i in 0 .. 4 { ... }` when both exclusive range bounds
+are nonnegative integer literal atoms no greater than 2147483647 and the upper bound is
+at least the lower bound. The iteration variable is immutable and scoped to the loop body.
+The proof checks each iteration's assertions, arithmetic safety and updates to outer locals.
+A zero-iteration loop still has its body checked for unsupported syntax but contributes no
+reachable body effects. Nested ranges count toward a shared budget of 64 expanded iterations
+per function (an empty range consumes one step for validation). Expansion during deferred
+block validation and on each translated exit also counts toward this same budget. Exceeding
+the budget skips the function rather than treating a prefix of the loop as a proof. `break`, `continue`,
+symbolic range bounds, collection iteration and other `for` forms remain unsupported.
 
 ### Function-body defer
 

@@ -54,6 +54,8 @@ fn (mut g Generator) validate_defer(body flat.NodeId, state State) ! {
 	g.definitions = g.definitions[..definition_start].clone()
 	g.obligations = g.obligations[..obligation_start].clone()
 	g.next_symbol = saved_symbol
+	// Deliberately keep the range expansion budget consumed by validation:
+	// it limits all translation work, including scratch passes and exits.
 	g.uses_arrays = saved_arrays
 	g.constant_values = saved_constants.clone()
 

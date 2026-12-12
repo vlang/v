@@ -91,6 +91,23 @@ fn test_function_defer_solver_when_available() ! {
 		assert result_call.status == .disproved
 		assert result_call.detail.contains('result of identity')
 
+		combined := generate('defer_range_match.v', 'fn f(flag bool) {
+			mut value := 0
+			defer {
+				for i in 0 .. 2 { value += i }
+				assert value == 1
+			}
+			value = match flag {
+				true { 1 }
+				else { 1 }
+			}
+			value = value - 1
+		}', bits)!
+		assert combined.obligations.filter(it.description.starts_with('assertion:')).len == 1
+		for obligation in combined.obligations {
+			assert check(obligation, config)!.status == .proved, obligation.description
+		}
+
 		bad := generate('defer_bad.v', 'fn f() {
 			mut value := 0
 			defer { assert value == 1 }
@@ -146,5 +163,32 @@ fn test_defer_validation_keeps_constant_initializer_checks() ! {
 		assert reachable[0].description.contains('element index is in bounds')
 		assert reachable[1].description.starts_with('assertion:')
 		assert reachable[1].smtlib.contains('(set-logic QF_AUFBV)')
+	}
+}
+
+fn test_defer_range_expansion_shares_function_budget() ! {
+	for bits in [32, 64] {
+		boundary := generate('defer_range_boundary.v', 'fn f() {
+			defer {
+				for i in 0 .. 32 { assert i >= 0 }
+			}
+		}', bits)!
+		assert boundary.functions == 1
+		// 32 validation steps and 32 execution steps; only execution
+		// contributes obligations.
+		assert boundary.obligations.len == 32
+		program := generate_partial('defer_range_over_budget.v', 'fn bad() {
+			assert true
+			defer {
+				for i in 0 .. 33 { assert i >= 0 }
+			}
+		}
+		fn good() { assert true }', bits)!
+		assert program.functions == 1
+		assert program.skipped.len == 1
+		assert program.skipped[0].function_name == 'bad'
+		assert program.skipped[0].reason.contains('expansion budget exceeded')
+		assert program.obligations.len == 1
+		assert program.obligations[0].function_name == 'good'
 	}
 }

@@ -236,8 +236,8 @@ const test_batch_suite_hooks = ['testsuite_begin', 'testsuite_end']
 
 // Native directives and exports affect the whole binary, including other files of
 // an internal test module. For example, a test's `#flag -D` can change a sibling's C code.
-const test_batch_native_markers = ['#flag', '#include', '#pkgconfig', '#define', '#undef', '@[export',
-	'@[noinit]', '@[console]', '@[windows_stdcall]']
+const test_batch_native_directives = ['#flag', '#include', '#pkgconfig', '#define', '#undef']
+const test_batch_native_attributes = ['@[export', '@[noinit]', '@[console]', '@[windows_stdcall]']
 
 struct TestBatchCandidate {
 	key    string
@@ -279,12 +279,13 @@ fn (batch &TestBatch) fits(candidate TestBatchCandidate) bool {
 		return false
 	}
 	for name in candidate.names {
-		if name in test_batch_suite_hooks || test_batch_renamed_type_name(name, candidate.names)
+		if name !in batch.names || name in test_batch_suite_hooks
+			|| test_batch_renamed_type_name(name, candidate.names)
 			|| test_batch_renamed_value_name(name, candidate.consts)
 			|| batch.renames_const_of(candidate, name) {
 			continue
 		}
-		if name in batch.names && !(name.starts_with('test_')
+		if !(name.starts_with('test_')
 			&& candidate.source.count(name) == 1 && source_mentions_word(candidate.source, name)) {
 			return false
 		}
@@ -377,7 +378,8 @@ fn test_batch_accepts_args(args []string) bool {
 // either a single file, or the files of one batch joined with newlines. A batch
 // takes the place of its first file in the order of `files`.
 fn (mut ts TestSession) test_units(files []string, input TestPlanningInputs) []string {
-	if ts.can_batch_tool_runs() {
+	ts.batch_tools = ts.can_batch_tool_runs()
+	if ts.batch_tools {
 		return ts.tool_units(files)
 	}
 	if !ts.can_batch_tests() {
@@ -484,7 +486,8 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 	// Process state can leak even when a test saves some of it and defers cleanup.
 	if test_batch_process_identifiers.any(source_mentions_word(source, it))
 		|| test_batch_excluded_markers.any(source_contains_marker(source, it))
-		|| test_batch_native_markers.any(source.contains(it)) {
+		|| (source.contains_u8(`#`) && test_batch_native_directives.any(source.contains(it)))
+		|| (source.contains_u8(`@`) && test_batch_native_attributes.any(source.contains(it))) {
 		return none
 	}
 	if !ts.test_batch_directives_allow(source) {
@@ -506,13 +509,15 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 		// A test that says `module main` is compiled with the other `main` sources of
 		// its directory, one without a module clause is not; their batches differ.
 		module_name = if module_name == 'main' { 'main with its directory' } else { 'main' }
-		group := vtest.test_import_group(source)
-		if group != '' {
-			module_name += '\nimports of the ${group}'
+		if source.contains('import ') {
+			group := vtest.test_import_group(source)
+			if group != '' {
+				module_name += '\nimports of the ${group}'
+			}
 		}
 	}
 	names := test_file_top_level_names(lines)
-	mut words := test_file_const_names(lines)
+	mut words := if source.contains('const') { test_file_const_names(lines) } else { []string{} }
 	// A type named with one capital letter is spelled like a generic parameter of
 	// another file (`struct T` and `fn f[T]()`), which then names the type.
 	words << names.filter(it.len == 1 && it[0].is_capital())
@@ -533,7 +538,11 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 		} +
 			'\nvflags ' + vflags +
 			if ts.adds_enable_globals(real_file) { '\nglobals' } else { '' } +
-			if test_file_retries(lines) { '\nretry' } else { '' }
+			if source.contains('// vtest retry:') && test_file_retries(lines) {
+				'\nretry'
+			} else {
+				''
+			}
 		names:       names
 		consts:      words
 		module_test: module_test
@@ -750,7 +759,10 @@ fn test_file_const_names(lines []string) []string {
 fn source_contains_marker(source string, marker string) bool {
 	mut start := 0
 	for {
-		idx := source.index_after(marker, start) or { return false }
+		idx := source.index_after_(marker, start)
+		if idx < 0 {
+			return false
+		}
 		if idx == 0 || !is_test_ident_char(source[idx - 1]) {
 			return true
 		}
@@ -764,7 +776,10 @@ fn source_contains_marker(source string, marker string) bool {
 fn source_mentions_word(source string, word string) bool {
 	mut start := 0
 	for {
-		idx := source.index_after(word, start) or { return false }
+		idx := source.index_after_(word, start)
+		if idx < 0 {
+			return false
+		}
 		before_ok := idx == 0 || !is_test_ident_char(source[idx - 1])
 		end := idx + word.len
 		after_ok := end >= source.len || !is_test_ident_char(source[end])
@@ -901,6 +916,9 @@ fn test_file_module(lines []string) string {
 	return ''
 }
 
+const test_declaration_keywords = ['fn ', 'const ', 'struct ', 'union ', 'enum ', 'type ', 'interface ',
+	'__global ']
+
 // test_file_top_level_names lists the declarations that would collide
 // with a declaration of the same name in another file of the module: functions
 // (methods as `Receiver.name`), constants, types and globals. Only declarations
@@ -925,12 +943,16 @@ fn test_file_top_level_names(lines []string) []string {
 			}
 			continue
 		}
+		// Only a declaration block can contribute an indented name.
+		if raw_line.len == 0 || (!raw_line[0].is_letter() && raw_line[0] != `_`) {
+			continue
+		}
 		mut line := raw_line
 		if line.starts_with('pub ') {
 			line = line[4..]
 		}
 		mut keyword := ''
-		for kw in ['fn ', 'const ', 'struct ', 'union ', 'enum ', 'type ', 'interface ', '__global '] {
+		for kw in test_declaration_keywords {
 			if line.starts_with(kw) {
 				keyword = kw
 				break
@@ -1013,7 +1035,7 @@ fn (ts &TestSession) test_label(file string) string {
 // run_test_batch compiles the test files `files` into one binary and runs it.
 // It retries oversized batches in smaller groups and isolates other failures per file.
 fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id int, mut tls_bench benchmark.Benchmark) voidptr {
-	abs_files := files.map(os.real_path(it))
+	abs_files := files.map(ts.resolved_test_path(it))
 	mtc := MessageThreadContext{
 		file:    abs_files[0]
 		flow_id: thread_id.str()
@@ -1030,13 +1052,13 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 	mut run_duration := time.Duration(0)
 	if _ := os.mkdir_all(folder) {
 		mut argv := ['-skip-running']
-		vargs := (os.split_args(ts.vargs) or { []string{} }).filter(it != '-silent')
-		argv << vargs
+		argv << ts.batch_args
 		// The files of a batch have the same `// vtest vflags:` (see test_file_vflags).
 		if test_path_enables_globals(abs_files[0]) {
 			argv << '-enable-globals'
 		}
-		batch_vflags := get_test_details(abs_files[0]).vflags
+		details := ts.unit_details[files[0]] or { get_test_details(abs_files[0]) }
+		batch_vflags := details.vflags
 		if batch_vflags != '' {
 			argv << os.split_args(batch_vflags) or { []string{} }
 		}
@@ -1211,7 +1233,7 @@ fn (ts &TestSession) tool_batch_paths(files []string) []string {
 
 fn (ts &TestSession) tool_batch_argv(leader string, abs_files []string) []string {
 	mut argv := [ts.vexe, '-skip-running']
-	argv << (os.split_args(ts.vargs) or { []string{} }).filter(it != '-silent')
+	argv << ts.batch_args
 	options := ts.vet_batch_files[leader]
 	if options.enable_globals {
 		argv << '-enable-globals'

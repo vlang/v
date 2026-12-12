@@ -140,6 +140,7 @@ fn (mut g Generator) function(function Function) ! {
 	g.inputs = []Input{}
 	g.definitions = []string{}
 	g.next_symbol = 0
+	g.range_steps_left = max_range_steps
 	g.deferred = []DeferredBlock{}
 	g.in_defer = false
 	g.validating_defer = false
