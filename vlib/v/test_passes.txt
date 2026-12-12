@@ -2122,7 +2122,6 @@ vlib/v/tests/sql_statement_inside_fn_call_test.v
 vlib/v/tests/static_vars_test.v
 vlib/v/tests/struct_init_field_call_or_block_test.v
 vlib/v/tests/structs/anon_struct_alias_type_decl_embed_test.v
-vlib/v/tests/structs/anon_struct_array_test.v
 vlib/v/tests/structs/anon_struct_assign_expr_test.v
 vlib/v/tests/structs/anon_struct_assign_test.v
 vlib/v/tests/structs/anon_struct_local_init_test.v
@@ -2184,7 +2183,6 @@ vlib/v/tests/structs/struct_field_init_with_generic_anon_fn_test.v
 vlib/v/tests/structs/struct_field_init_with_generic_fn_test.v
 vlib/v/tests/structs/struct_field_name_using_c_keyword_test.v
 vlib/v/tests/structs/struct_field_name_using_keyword_test.v
-vlib/v/tests/structs/struct_field_named_as_c_keyword_test.v
 vlib/v/tests/structs/struct_field_option_type_with_default_value_init_test.v
 vlib/v/tests/structs/struct_field_shared_test.v
 vlib/v/tests/structs/struct_fields_required_test.v
