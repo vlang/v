@@ -178,6 +178,20 @@ fn cache_test_store(cache ProofCache, executable string) bool {
 	return cache.contains_proof()
 }
 
+fn test_proof_cache_record_is_written_byte_exact() ! {
+	directory := cache_test_directory()!
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'record.proof')
+	record := '${proof_cache_schema}\nkey\nunsat\n'
+	write_proof_record(path, record)!
+	// On Windows a text-mode write would store CRLF and be three bytes longer.
+	assert os.file_size(path) == record.len
+	assert os.read_file(path)! == record
+	// Exclusive creation: a second write never truncates the published record.
+	write_proof_record(path, 'other') or {}
+	assert os.read_file(path)! == record
+}
+
 fn test_proof_cache_rejects_shared_writable_and_symlink_directories() ! {
 	$if windows {
 		return
