@@ -4154,7 +4154,9 @@ fn (mut t Transformer) lower_array_filter_call(node flat.Node, fn_node flat.Node
 	], flat.source_type_void)
 	then_body << t.make_expr_stmt(push_call)
 	then_block := t.make_block(then_body)
-	loop_body << t.make_if(predicate, then_block, t.make_empty())
+	// The generated branch is not a source scope; it must not take the scope-exit
+	// drops of the block that contains the filter call.
+	loop_body << t.make_if_with_skip_ownership_drops(predicate, then_block, t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, flat.Node{
 		flags: flat.node_flag_skip_ownership_drops
 	})
