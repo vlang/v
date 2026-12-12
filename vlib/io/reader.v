@@ -71,13 +71,13 @@ pub fn read_all(config ReadAllConfig) ![]u8 {
 	return b[..read]
 }
 
-// read_any reads any available bytes from a reader
-// (until the reader returns a read of 0 length).
+// read_any reads until the reader returns zero bytes.
+// Reader errors, including Eof, propagate unchanged.
 pub fn read_any(mut r Reader) ![]u8 {
 	mut b := []u8{len: read_all_len}
 	mut read := 0
 	for {
-		new_read := r.read(mut b[read..]) or { return error('none') }
+		new_read := r.read(mut b[read..])!
 		if new_read < 0 {
 			return error('io.read_any: reader returned a negative read count (${new_read})')
 		}

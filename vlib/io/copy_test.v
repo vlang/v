@@ -278,6 +278,15 @@ fn test_read_all_preserves_reader_error() {
 	}
 }
 
+fn test_read_any_preserves_reader_error() {
+	mut src := CopyErrorReader{}
+	if _ := read_any(mut src) {
+		assert false, 'reader error must propagate'
+	} else {
+		assert err.code() == 91
+	}
+}
+
 struct CopyErrorWriter {
 mut:
 	data []u8
