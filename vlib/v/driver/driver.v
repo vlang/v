@@ -21324,6 +21324,11 @@ fn prune_cached_native_function_prototypes(source string, state &V3ModuleCacheSt
 			}
 		}
 	}
+	if declared_functions.len == 0 && prune_of_no_native_prototypes_keeps(source) {
+		// With no native function declared, the walk below would copy every line
+		// of the whole program's declarations, once for each such module.
+		return source
+	}
 	mut out := strings.new_builder(source.len)
 	mut start := 0
 	for start < source.len {
@@ -21357,6 +21362,17 @@ fn prune_cached_native_function_prototypes(source string, state &V3ModuleCacheSt
 		start = next
 	}
 	return out.str()
+}
+
+// prune_of_no_native_prototypes_keeps tells whether prune_cached_native_function_prototypes
+// returns `source` as it is when no native function is declared: no cache guard is there to
+// resolve, and every line ends with `\n` already, the last one included.
+fn prune_of_no_native_prototypes_keeps(source string) bool {
+	if source.len == 0 {
+		return true
+	}
+	return source[source.len - 1] == `\n` && !source.contains_u8(`\r`)
+		&& !source.contains('#ifndef V3CACHE_PROGRAM_UNIT')
 }
 
 fn cached_native_function_prototype_name(line string) string {
