@@ -17,7 +17,10 @@ fn u64_bytes(n u64) []u8 {
 }
 
 // u32_from_bytes decodes a big-endian u32; data must be four bytes.
-fn u32_from_bytes(data []u8) u32 {
+fn u32_from_bytes(data []u8) u32
+	requires
+		data.len >= 4
+{
 	return u32(data[0]) << 24 | u32(data[1]) << 16 | u32(data[2]) << 8 | u32(data[3])
 }
 
