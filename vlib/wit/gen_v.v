@@ -209,11 +209,24 @@ pub fn (d WitDoc) to_v() string {
 	return out.join('\n')
 }
 
+// v_keywords are the words V reserves. WIT identifiers are unrestricted, so a
+// member named `mut` or `type` must be renamed before it becomes a V binding.
+const v_keywords = ['as', 'asm', 'assert', 'atomic', 'break', 'const', 'continue', 'defer',
+	'dump', 'else', 'enum', 'false', 'fn', 'for', '__global', 'go', 'goto', 'if', 'import', 'in',
+	'interface', 'is', 'isreftype', 'likely', 'lock', 'match', 'module', 'mut', 'nil', 'none',
+	'__offsetof', 'or', 'pub', 'return', 'rlock', 'select', 'shared', 'sizeof', 'spawn', 'static',
+	'struct', 'true', 'type', 'typeof', 'union', 'unlikely', 'unsafe', 'volatile']
+
 fn to_v_ident(s string) string {
 	mut r := s.replace('-', '_')
 	r = r.trim_left('%')
 	if r.len == 0 || (r[0] >= `0` && r[0] <= `9`) {
 		r = 'arg_' + r
+	}
+	// A keyword is not a legal binding name; `self` is the receiver inside the
+	// generated methods. Suffix with `_`, as V code does for such fields.
+	if r in v_keywords || r == 'self' {
+		r += '_'
 	}
 	return r
 }

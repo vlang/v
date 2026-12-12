@@ -61,6 +61,37 @@ fn test_wasi_fs_types_codegen_compiles() {
 	assert res.exit_code == 0, res.output
 }
 
+// WIT identifiers that are V keywords must be renamed in the generated
+// bindings: `mut` as a parameter name would be read as a modifier.
+fn test_keyword_identifiers_codegen_compiles() {
+	src := 'package review:keyword;
+
+interface api {
+	inspect: func(mut: u32, %type: string) -> u32;
+	record point {
+		mut: u32,
+		%type: string,
+	}
+	enum choice {
+		none,
+		%interface,
+	}
+}
+'
+	doc := parse(src) or { panic(err) }
+	validate(doc) or { panic(err) }
+	generated := doc.to_v()
+	assert generated.contains('pub fn inspect(mut_ u32, type_ string) u32')
+	assert generated.contains('mut_ u32')
+	assert generated.contains('type_ string')
+	assert generated.contains('none_')
+	assert generated.contains('interface_')
+	path := os.join_path(os.vtmp_dir(), 'wit_keyword_idents.v')
+	os.write_file(path, generated) or { panic(err) }
+	res := os.exec(['v', '-check', path])
+	assert res.exit_code == 0, res.output
+}
+
 fn test_validate_unknown_type() {
 	src := 'package p:q;
 
