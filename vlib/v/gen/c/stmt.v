@@ -3185,13 +3185,8 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 							g.gen_expr(ret_id)
 							g.writeln(';')
 						} else {
-							mut expr_value_type := expr_type
-							if expr_type is types.OptionType {
-								expr_value_type = expr_type.base_type
-							} else if expr_type is types.ResultType {
-								expr_value_type = expr_type.base_type
-							}
 							base_ct := g.value_c_type(base)
+							expr_value_type := g.return_payload_type(ret_id, expr_type, raw_expr_type, base_ct)
 							expr_ct := g.return_payload_compare_c_type(expr_value_type)
 							struct_init_ct := if ret_node.kind == .struct_init {
 								g.struct_init_c_type_name(ret_node.source_value_id())
@@ -5772,6 +5767,28 @@ fn (mut g FlatGen) gen_noreturn_default_return_stmt() {
 	g.writeln('return (${abi_ct}){0};')
 }
 
+// For a specialized field, the checker's field table can retain another
+// instantiation. If the checked expression and the emitted field both match
+// the result payload, prefer that type over the field table lookup.
+fn (mut g FlatGen) return_payload_type(id flat.NodeId, expr_type &types.Type, checked_type types.Type, base_ct string) types.Type {
+	if g.a.nodes[int(id)].kind == .selector
+		&& g.return_payload_compare_c_type(checked_type) == base_ct
+		&& g.return_payload_compare_c_type(*expr_type) != base_ct {
+		if declared := g.selector_declared_type(id) {
+			if g.return_payload_compare_c_type(declared) == base_ct {
+				return checked_type
+			}
+		}
+	}
+	if expr_type is types.OptionType {
+		return *expr_type.base_type
+	}
+	if expr_type is types.ResultType {
+		return *expr_type.base_type
+	}
+	return *expr_type
+}
+
 // return_payload_compare_c_type spells a return expression's type the way
 // `value_c_type` spells the optional's payload, so the two are comparable.
 // `c_type` leaves a function type as its raw `fn_ptr:<signature>` key, which
@@ -6281,13 +6298,8 @@ fn (mut g FlatGen) return_expr_string(node flat.Node, ret_id flat.NodeId, ret_no
 				|| g.optional_result_matches_base(decl_ret_type, base)) {
 			return g.expr_to_string(ret_id)
 		}
-		mut expr_value_type := expr_type
-		if expr_type is types.OptionType {
-			expr_value_type = expr_type.base_type
-		} else if expr_type is types.ResultType {
-			expr_value_type = expr_type.base_type
-		}
 		base_ct := g.value_c_type(base)
+		expr_value_type := g.return_payload_type(ret_id, expr_type, raw_expr_type, base_ct)
 		expr_ct := g.return_payload_compare_c_type(expr_value_type)
 		struct_init_ct := if ret_node.kind == .struct_init {
 			g.struct_init_c_type_name(ret_node.source_value_id())
