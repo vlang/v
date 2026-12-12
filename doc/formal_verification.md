@@ -236,7 +236,7 @@ options. This command does not enable `direct_array_access` or change ordinary b
 | Conversions | Supported integer casts, with value-preservation obligations |
 | Containers | Immutable `.len` and indexed reads, bounds checks, scalar literals |
 | Constants | Lazily checked supported scalar and array initializers |
-| Control flow | `if`/`else`, conditional values, blocks, early returns |
+| Control flow | `if`/`else`, conditional values, scalar literal `match`, blocks, early returns |
 | Assertions | Ordinary `assert condition`, without an assertion message |
 
 `int` uses the host's 32-bit or 64-bit width; `u32` always uses 32 bits and unsigned ordering.
@@ -244,7 +244,7 @@ Cross-target verification is not exposed. The proof model and compiler check use
 C backend; FastC, native backends, and alternative modes that change semantics are outside it.
 
 Functions using loops, recursion, methods, generics, function values, floating-point or 128-bit
-arithmetic, increment/decrement, multiple assignments, `match`, maps, structs, pointers,
+arithmetic, increment/decrement, multiple assignments, unsupported `match` forms, maps, structs, pointers,
 globals, concurrency, `defer`, unsafe code, or compile-time constructs are skipped. This also
 applies to unsupported code in unreachable branches. Unrelated declarations remain available
 to the compiler check. `inline`, `direct_array_access`, and `ignore_overflow` attributes are
@@ -261,6 +261,16 @@ Ordinary assertions also model operand captures used by C-backend failure diagno
 contract clauses evaluate their expressions directly. Some promoted narrow expressions mixed
 with conditional values are skipped because their temporary-storage boundaries are ambiguous.
 Use explicitly typed local variables to establish the intended width in these cases.
+
+### Scalar matches
+
+In function bodies, `match` statements and value expressions can match an `int` or `bool`
+subject against literal values, with a final `else` arm. Integer patterns are restricted to
+unambiguous signed 32-bit magnitudes; comma-separated literals are supported. The subject is
+evaluated once and only the chosen arm's effects and obligations are reachable. A match value
+must have `int` or `bool` results of the same type in every arm. The verifier rejects ranges,
+nonliteral patterns, aggregate and sum-type patterns, matches without `else`, and matches with
+more than 64 arms. Unsupported syntax in any arm still skips the function.
 
 Heap safety, loop invariants, `old(...)`, and `decreases` clauses are not yet implemented.
 These checks are not a whole-language guarantee against panics.
