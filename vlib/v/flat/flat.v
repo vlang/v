@@ -454,6 +454,19 @@ pub const node_flag_detached_spawn = u8(64)
 // including function values whose packed array type does not carry that metadata.
 pub const node_flag_variadic_call = u8(128)
 
+// top_level_scope_block is the value of a `{ ... }` block written at file level.
+// The parser also stores a compile-time-selected top-level branch as a block, but
+// only a written block opens its own scope in the synthetic main.
+pub const top_level_scope_block = 'top_level_scope'
+
+// opens_top_level_scope reports whether a block at file level is written source,
+// a plain or `unsafe` block, whose locals stay inside it instead of joining the
+// synthetic main's scope like a compile-time-selected branch.
+@[inline]
+pub fn (n &Node) opens_top_level_scope() bool {
+	return n.kind == .block && (n.value == top_level_scope_block || n.value == 'unsafe')
+}
+
 // node_flags packs rare node bools into Node.flags.
 @[inline]
 pub fn node_flags(skip_ownership_drops bool, is_static_type_method bool) u8 {

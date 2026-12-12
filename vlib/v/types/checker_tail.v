@@ -407,7 +407,7 @@ fn (tc &TypeChecker) node_source_contains(id flat.NodeId, needle string) bool {
 }
 
 fn (mut tc TypeChecker) check_import_symbol_conflict(id flat.NodeId, name string) {
-	if name == '' || name == '_' || !tc.has_active_import(name) {
+	if name == '' || name == '_' || !tc.has_explicit_import(name) {
 		return
 	}
 	tc.check_import_symbol_conflict_at(id, name, tc.node_value_diagnostic_pos(id))
@@ -419,7 +419,7 @@ fn (mut tc TypeChecker) check_import_symbol_conflict_at(id flat.NodeId, name str
 	if is_module_cache_header(tc.cur_file) {
 		return
 	}
-	if name == '' || name == '_' || !tc.has_active_import(name) {
+	if name == '' || name == '_' || !tc.has_explicit_import(name) {
 		return
 	}
 	tc.record_error_at(.duplicate_decl, 'duplicate of an import symbol `${name}`', id, pos)
@@ -16554,6 +16554,27 @@ fn fn_type_has_platform_int(t FnType) bool {
 	return false
 }
 
+// A callback returning []T still needs an array when T could not be inferred.
+// Treat only the unknown element as a wildcard, preserving every array dimension.
+fn generic_callback_array_return_mismatch(actual FnType, expected FnType) bool {
+	if !type_contains_unknown(expected.return_type) {
+		return false
+	}
+	mut actual_return := unalias_type(actual.return_type)
+	mut expected_return := unalias_type(expected.return_type)
+	for expected_return is Array {
+		if actual_return is Unknown {
+			return false
+		}
+		if actual_return !is Array {
+			return true
+		}
+		actual_return = unalias_type((actual_return as Array).elem_type)
+		expected_return = unalias_type(expected_return.elem_type)
+	}
+	return false
+}
+
 @[unsafe]
 fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, info0 CallInfo) {
 	info := tc.builtin_copy_call_info(id, node, tc.call_info_with_inferred_receiver(node,
@@ -16658,6 +16679,19 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 					|| clean_target is String || clean_target is Primitive {
 					tc.record_error(.call_arg_mismatch, 'cannot use `key: value` arguments as `${info.params[param_idx].name()}` in call to `${tc.call_display_name(node)}`', id)
 				}
+				if clean_target is Struct
+					&& (tc.has_required_fields || tc.required_fields_ast_nodes != tc.a.nodes.len) {
+					mut supplied_fields := map[string]bool{}
+					for i in first_field_arg_idx .. node.children_count {
+						field := tc.a.child_node(&node, i)
+						if field.kind == .field_init {
+							supplied_fields[field.value] = true
+						}
+					}
+					for missing in tc.missing_required_struct_fields(clean_target.source_type_id(), supplied_fields, []u32{}) {
+						tc.record_error_at(.assignment_mismatch, 'field `${missing}` must be initialized', tc.a.child(&node, first_field_arg_idx), tc.a.child_node(&node, first_field_arg_idx).pos)
+					}
+				}
 			}
 		}
 	}
@@ -16674,6 +16708,9 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				continue
 			}
 			param_struct := struct_type_from_type(unwrap_pointer(param)) or { continue }
+			for missing in tc.missing_required_struct_fields(param_struct.source_type_id(), map[string]bool{}, []u32{}) {
+				tc.record_error_at(.assignment_mismatch, 'field `${missing}` must be initialized', id, pos)
+			}
 			if _ := tc.private_type_declaration(param_struct.source_type_id()) {
 				inside_module := if tc.cur_module.len > 0 { tc.cur_module } else { 'main' }
 				display_name := tc.diagnostic_type_name(Type(param_struct))
@@ -17654,6 +17691,18 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		} else {
 			0
 		})
+		if expected_value is FnType && actual_value is FnType
+			&& generic_callback_array_return_mismatch(actual_value, expected_value) {
+			mut expected_display := call_argument_type_name(expected)
+			if param_texts := tc.fn_param_type_texts.type_ids(info.name) {
+				if param_idx < param_texts.len
+					&& flat.source_type_syntax(param_texts[param_idx]).function_closed() {
+					expected_display = flat.source_type_name(tc.diagnostic_fn_type_id(param_texts[param_idx]))
+				}
+			}
+			tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${expected_display}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			continue
+		}
 		if info.name.starts_with('C.') && expected_value is ArrayFixed
 			&& (actual_value is Pointer || actual_value is Nil) {
 			// C adjusts fixed-array parameters to element pointers. The V array
@@ -23540,7 +23589,9 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	}
 	tc.push_scope()
 	$if ownership ? {
-		if !then_uses_block_scope {
+		// The lowered option and result guards open their own cleanup scope, even when
+		// every value is bound to `_`.
+		if !then_uses_block_scope || tc.if_guard_opens_scope(cond_id) {
 			tc.ownership_mark_scope_node(then_id)
 		}
 	}
@@ -23554,6 +23605,9 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 			tc.prepare_mut_local_owner_write()
 			tc.fn_context.mut_local_owners[binding.name] = owner
 		}
+	}
+	$if ownership ? {
+		tc.ownership_note_guard_call_slots(cond_id)
 	}
 	tc.check_branch_node(then_id, value_context)
 	tc.pop_scope()

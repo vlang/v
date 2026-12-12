@@ -74,6 +74,32 @@ produces a compilation error. `meta_reference_test.v` checks this for an alias o
 `ios`, `js`, `wasm32`, `tinyc`, `gc_boehm`, `gcc`, `clang`, `msvc`, `tcc`,
 `debug`, `prod`, and their negations with `!`.
 
+## Struct type checks
+
+Use `$if T is $struct` to select a concrete struct value. A pointer to a struct and an
+interface value, including `IError`, do not match.
+
+```v
+struct Item {
+	x int
+}
+
+fn kind[T](value T) string {
+	$if T is $struct {
+		return 'struct'
+	} $else {
+		return 'other'
+	}
+}
+
+fn main() {
+	item := Item{1}
+	assert kind(item) == 'struct'
+	assert kind(&item) == 'other'
+	assert kind(IError(none)) == 'other'
+}
+```
+
 ## Custom flags
 
 A flag you define needs the `?`. Without it, `$if my_feature {` reads the name as

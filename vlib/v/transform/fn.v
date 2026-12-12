@@ -12273,7 +12273,11 @@ fn (mut t Transformer) make_compiler_default_clone_value(source flat.NodeId, typ
 	if t.type_is_union(clean_id) {
 		return source
 	}
-	if isnil(t.tc) || (!t.tc.named_type_implements_marker(clean_id, flat.source_type_id('IClone'))
+	// A sum type is cloned variant by variant (make_compiler_default_sum_clone_value), and
+	// each variant's clone repeats this check for its own payload. Checking the whole sum
+	// here would copy every variant shallowly when only one of them cannot be cloned.
+	is_sum := !isnil(t.tc) && t.is_sum_type_name(clean_id)
+	if isnil(t.tc) || (!is_sum && !t.tc.named_type_implements_marker(clean_id, flat.source_type_id('IClone'))
 		&& t.tc.ownership_default_clone_missing_method(t.tc.parse_type(clean_id)) != none) {
 		return source
 	}
@@ -12284,7 +12288,7 @@ fn (mut t Transformer) make_compiler_default_clone_value(source flat.NodeId, typ
 	defer {
 		t.default_clone_expansion_stack.delete_last()
 	}
-	if t.is_sum_type_name(clean_id) {
+	if is_sum {
 		// Call the shared clone helper rather than inlining the variant switch at every read
 		// site: a recursive sum type such as `toml.Any` would otherwise expand a large switch
 		// (one arm per variant, recursively) at each site and overflow the AST. The helper body
@@ -12326,6 +12330,18 @@ fn (mut t Transformer) make_compiler_default_clone_value(source flat.NodeId, typ
 	return t.make_ident(tmp_name)
 }
 
+// compiler_default_clone_can_copy_pointee excludes pointers whose allocation has no
+// known layout. The checker requires an explicit clone method for sums containing them.
+fn (t &Transformer) compiler_default_clone_can_copy_pointee(typ types.Type) bool {
+	pointee := types.unalias_type(typ)
+	if pointee is types.Void || pointee is types.Unknown {
+		return false
+	}
+	return pointee !is types.Struct
+		|| !flat.source_type_query(pointee.source_type_id()).has(.c_prefix)
+		|| t.tc.struct_fields_for_type(pointee.source_type_id()).len > 0
+}
+
 fn (mut t Transformer) make_compiler_default_sum_clone_value(source flat.NodeId, sum_type_id u32) flat.NodeId {
 	// A generic sum instance (`Maybe[&Item]`) lists its declaration's variants (`T`);
 	// substitute them, or the clone names a `T` payload field the instance lacks.
@@ -12353,6 +12369,29 @@ fn (mut t Transformer) make_compiler_default_sum_clone_value(source flat.NodeId,
 		t.pending_stmts = t.pending_stmts[..pending_start].clone()
 		wrapped := t.make_sum_literal(resolved_sum_source_id, qvariant_source_id_2, cloned_payload)
 		body << t.make_assign_without_ownership_drop(t.make_ident(out_name), wrapped)
+		if t.tc.autofree_enabled() {
+			variant_type := types.unalias_type(t.tc.parse_type(qvariant_source_id_2))
+			if variant_type is types.Pointer
+				&& t.compiler_default_clone_can_copy_pointee(variant_type.base_type) {
+				// A borrowed pointer keeps its identity. An owned pointer needs a new
+				// box and cloned fields before the source sum can be destroyed.
+				pointee_type := variant_type.base_type.source_type_id()
+				pointee := t.make_prefix(.mul, payload)
+				t.set_node_typ(int(pointee), pointee_type)
+				owned_start := t.pending_stmts.len
+				cloned_pointee := t.make_compiler_default_clone_value(pointee, pointee_type, true)
+				owned_pointer := t.heap_value(cloned_pointee, pointee_type)
+				owned_sum := t.make_sum_literal(resolved_sum_source_id, qvariant_source_id_2, owned_pointer)
+				mut owned_body := t.pending_stmts[owned_start..].clone()
+				t.pending_stmts = t.pending_stmts[..owned_start].clone()
+				owned_body << t.make_assign_without_ownership_drop(t.make_ident(out_name), owned_sum)
+				owns_pointer := t.make_infix(.ne, t.make_selector(stable_source,
+					'_pointer_variant_is_owned', flat.source_type_u32), t.make_int_literal(0))
+				nonnull := t.make_infix(.ne, payload, t.a.add(.nil_literal))
+				body << t.make_if_with_skip_ownership_drops(t.make_infix(.logical_and,
+					owns_pointer, nonnull), t.make_block_skip_scope_drops(owned_body), t.make_empty())
+			}
+		}
 		cond := t.make_sum_is_check(stable_source, sum_type_id, resolved_sum_source_id, qvariant_source_id_2)
 		t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block_skip_scope_drops(body), t.make_empty())
 	}
@@ -14256,14 +14295,15 @@ fn (mut t Transformer) append_owned_map_entries_drop_before_reset(map_expr flat.
 }
 
 // append_owned_map_entry_delete_with_drops snapshots ownership-bearing stored values,
-// removes the entry, and only then destroys the snapshots so key mutation cannot prevent
-// map__delete from finding the entry.
+// removes the entry, and only then destroys the snapshots not owned by its key callback.
 fn (mut t Transformer) append_owned_map_entry_delete_with_drops(map_expr flat.NodeId, map_type_id u32, key_name string, key_type_name_id u32, value_type_name_id u32) bool {
 	if isnil(t.tc) || t.cur_fn_value_semantics {
 		return false
 	}
-	clean_key_type := t.trimmed_type_id(t.normalize_type_alias(key_type_name_id))
-	key_requires_drop := clean_key_type != flat.source_type_string
+	// The runtime already frees keys through the callback selected at map allocation.
+	// Dropping a shallow snapshot again would double free string and fixed-array keys.
+	_, _, _, key_free_fn := t.map_callback_names_for_type(t.map_key_storage_type(key_type_name_id))
+	key_requires_drop := key_free_fn == 'map_free_nop'
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(key_type_name_id))
 	value_requires_drop :=
 		t.tc.ownership_type_requires_destruction(t.tc.parse_type(value_type_name_id))
@@ -18626,20 +18666,18 @@ fn (t &Transformer) raw_selector_field_type(id flat.NodeId) ?u32 {
 	// caller module. For example, `other.Holder.typ_text() Type` is `other.Type`, even when
 	// the importing module declares an unrelated `Type`.
 	if canonical_source_id := t.checker_struct_field_type_name(owner_type_id, node.value) {
-		if t.is_type_alias_name(t.trim_pointer_type(canonical_source_id)) {
+		owner_syntax := flat.source_type_syntax(owner_type_id)
+		// A generic field's raw spelling can name a parameter that shadows a
+		// declared type. Keep the checker's concrete substitution in that case.
+		if owner_syntax.generic_app_valid()
+			|| t.is_type_alias_name(t.trim_pointer_type(canonical_source_id)) {
 			return canonical_source_id
 		}
 		// The declaration's spelling names types through the owner's module, so
 		// another module would rebind a bare `[]Row` to its own (or a first-wins) `Row`.
 		// A struct declared in `main` has no module prefix, so it maps to `main`.
-		owner_syntax := flat.source_type_syntax(owner_type_id)
-		owner_name := if owner_syntax.generic_app_valid() {
-			owner_syntax.generic_app_base()
-		} else {
-			owner_type_id
-		}
-		owner_module := if flat.source_type_shape(owner_name).has(.dotted) {
-			flat.source_type_syntax(owner_name).qualifier()
+		owner_module := if flat.source_type_shape(owner_type_id).has(.dotted) {
+			owner_syntax.qualifier()
 		} else {
 			flat.source_type_id('main')
 		}

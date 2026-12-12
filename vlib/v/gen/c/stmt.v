@@ -15,6 +15,7 @@ const optional_success_return_value = '__optional_success_return'
 const transformed_return_value_prefix = '__transformed_return:'
 const transformed_direct_optional_forward_value_prefix = '__transformed_direct_optional_forward:'
 const ownership_propagation_sync_expr_value = '__v3_ownership_propagation_sync'
+const propagation_return_value = '__v3_propagation_return'
 const pending_loop_label_marker = '__v_pending_loop_label:'
 const skip_scope_drops_block_value = '__v3_skip_scope_drops'
 const prefix_scope_drops_block_value = '__v3_prefix_scope_drops'
@@ -978,6 +979,8 @@ fn (mut g FlatGen) take_return_stmt_ownership_drops(node flat.Node, id flat.Node
 	mut entries := []types.OwnershipDropEntry{}
 	if source_id := transformed_return_source_id(node.value) {
 		entries = g.take_transformed_return_ownership_drops(source_id)
+	} else if node.value == propagation_return_value {
+		entries = g.take_propagation_ownership_drops()
 	} else if node.typ == 0 {
 		entries = g.take_return_ownership_drops_for_node(id)
 	} else if !flat.source_type_shape(node.typ).has(.result_type) && !flat.source_type_shape(node.typ).has(.option_type) {
@@ -992,7 +995,15 @@ fn (mut g FlatGen) take_return_stmt_ownership_drops(node flat.Node, id flat.Node
 	if g.pending_return_scope_drops.len == 0 {
 		return entries
 	}
-	mut combined := g.pending_return_scope_drops.clone()
+	// A tail return also carries the drops of the branch scopes it leaves. The checker's
+	// snapshot for a source `return` already lists every live owner, including those
+	// scope locals, so only add the scope drops it does not name, or they are freed twice.
+	mut combined := []types.OwnershipDropEntry{}
+	for pending in g.pending_return_scope_drops {
+		if !entries.any(it.name == pending.name) {
+			combined << pending
+		}
+	}
 	for entry in entries {
 		combined << entry
 	}
@@ -3343,7 +3354,12 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 		.break_stmt {
 			g.gen_loop_control_copybacks(node.value)
 			defer_end := g.gen_branch_lock_cleanup(node.value)
-			g.gen_loop_control_cleanup(node.value, defer_end)
+			if node.skip_ownership_drops() {
+				// A generated condition break has no checker cleanup snapshot.
+				g.gen_loop_control_defers(node.value, defer_end)
+			} else {
+				g.gen_loop_control_cleanup(node.value, defer_end)
+			}
 			if node.value.len > 0 {
 				g.writeln('goto ${g.loop_control_c_label(node.value, false)};')
 			} else {
@@ -5978,7 +5994,7 @@ fn (g &FlatGen) heap_local_memdup_expr(source_expr string, base_type &types.Type
 	}
 	mut seen := map[u32]bool{}
 	if g.tc.requires_aligned_allocation(clean_base) || g.global_fixed_array_type_has_aligned_struct(clean_base, mut seen) {
-		return '(${base_ct}*)v3_aligned_memdup(${src}, sizeof(${base_ct}), __alignof__(${base_ct}))'
+		return '(${base_ct}*)v3_aligned_memdup(${src}, sizeof(${base_ct}), V_ALIGNOF(${base_ct}))'
 	}
 	return '(${base_ct}*)memdup(${src}, sizeof(${base_ct}))'
 }
@@ -7249,6 +7265,17 @@ fn autofree_fresh_string_fn(name string) bool {
 fn (mut g FlatGen) gen_autofree_discarded_owned_call(id flat.NodeId, node flat.Node) bool {
 	if !g.tc.autofree_mode || node.kind != .call {
 		return false
+	}
+	if node.children_count > 0 {
+		callee := g.a.child_node(&node, 0)
+		if callee.kind == .selector && callee.children_count > 0 {
+			receiver := types.unalias_type(types.unwrap_pointer(g.tc.resolve_type(g.a.child(callee, 0))))
+			// Flag enum operations lower to scalar expressions, not owned call results.
+			// A same-named free function must not turn them into result temporaries.
+			if receiver is types.Enum && g.is_flag_enum_method(callee) {
+				return false
+			}
+		}
 	}
 	typ := g.usable_expr_type(id)
 	if typ is types.Void || typ is types.Unknown || !g.tc.ownership_type_requires_destruction(typ) {

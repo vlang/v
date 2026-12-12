@@ -776,6 +776,10 @@ mut:
 	imports            map[string]string
 	imports_name_mask  u64
 	imports_mask_ready bool
+	// own_module_alias is the short name by which a file of the dotted module
+	// own_module names its own module (register_own_module_short_name).
+	own_module_alias string
+	own_module       string
 }
 
 // TransformForkOverlay holds the call/fn-value resolutions a parallel-transform
@@ -828,6 +832,7 @@ mut:
 	concrete_generic_receiver_specialization bool
 	mut_param_base_types                     map[string]Type
 	mut_param_owners                         map[string]ScopeBindingOwner
+	value_param_owners                       map[string]ScopeBindingOwner
 	mut_local_owners                         map[string]ScopeBindingOwner
 	closure_copy_owners                      map[string]ScopeBindingOwner
 	captured_interface_value_patterns        map[string]bool
@@ -884,6 +889,7 @@ fn (mut ctx FunctionCheckContext) reset_for_sibling_check() {
 	ctx.capturing_fn_literal_local_depth.clear()
 	ctx.mut_param_base_types.clear()
 	ctx.mut_param_owners.clear()
+	ctx.value_param_owners.clear()
 	if ctx.mut_local_owners_shared {
 		ctx.mut_local_owners = map[string]ScopeBindingOwner{}
 	} else {
@@ -953,6 +959,7 @@ fn clone_function_check_context(src FunctionCheckContext) FunctionCheckContext {
 		concrete_generic_receiver_specialization: src.concrete_generic_receiver_specialization
 		mut_param_base_types:                     src.mut_param_base_types.clone()
 		mut_param_owners:                         src.mut_param_owners.clone()
+		value_param_owners:                       src.value_param_owners.clone()
 		mut_local_owners:                         src.mut_local_owners.clone()
 		closure_copy_owners:                      src.closure_copy_owners.clone()
 		captured_interface_value_patterns:        src.captured_interface_value_patterns.clone()
@@ -1653,6 +1660,10 @@ pub mut:
 	// fork_overlay is non-nil only on parallel-transform worker forks; see
 	// TransformForkOverlay and fork_for_parallel_transform.
 	fork_overlay &TransformForkOverlay = unsafe { nil }
+	// Dense expression slots below this boundary are shared with a transform
+	// fork's parent. Rechecked types stay in the fork's private sparse cache,
+	// because its interner can allocate inside a disposable arena.
+	fork_expr_type_base int = -1
 	// Immutable declaration indexes shared by checker workers. They are public, so
 	// the tests of other compiler modules can register declarations directly.
 	declaration_attributes map[int][]string
@@ -2093,6 +2104,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		cur_file:                              tc.cur_file
 		resolution_type_mode:                  tc.resolution_type_mode
 		trust_checked_expr_types:              tc.trust_checked_expr_types
+		fork_expr_type_base:                   tc.fork_expr_type_base
 		errors:                                []TypeError{}
 		notices:                               []TypeError{}
 		resolved_calls:                        tc.resolved_calls
@@ -2311,6 +2323,7 @@ const overlay_range_enabled = os.getenv('V3_NO_OVERLAY_RANGE') == ''
 // expr_type lookup on a freshly-created node id indexes a valid array.
 pub fn (tc &TypeChecker) fork_for_parallel_transform(ast &flat.FlatAst) &TypeChecker {
 	mut forked := tc.fork_program_view(ast, map[int][]SymbolId{})
+	forked.fork_expr_type_base = tc.expr_type_values.len
 	// Most transform workers only read signatures. Share the immutable base and
 	// clone it lazily if a worker actually synthesizes a declaration; eagerly
 	// cloning all maps for every scoped batch dominates self-host memory.
@@ -5108,6 +5121,7 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 			}
 			.module_decl {
 				tc.enter_module(node.value)
+				tc.register_own_module_short_name(node.value)
 			}
 			.import_decl {
 				tc.imports[node.typ_text()] = node.value
@@ -8042,6 +8056,22 @@ fn (mut tc TypeChecker) register_file_import(alias string, module_name string) {
 	info.imports_name_mask |= scope_name_bit(alias)
 }
 
+// register_own_module_short_name lets a file of a module whose identity is its
+// dotted path (`wasm.runtime`, kept apart from a same-named global module) name
+// itself by its declared short name, as a module with an undotted identity can.
+// The name is not an import: an explicit import and a local binding of it take
+// precedence (resolve_own_module_alias).
+fn (mut tc TypeChecker) register_own_module_short_name(module_name string) {
+	if tc.cur_file.len == 0 || !module_name.contains('.') {
+		return
+	}
+	alias := short_name_view(module_name)
+	mut info := tc.file_import_info()
+	info.own_module_alias = alias
+	info.own_module = module_name
+	info.imports_name_mask |= scope_name_bit(alias)
+}
+
 // removed_json_module_message explains an unresolved `import json`: the cJSON based
 // `json` module was replaced by `json2`. vfmt migrates the usual calls, but leaves
 // files it cannot rewrite safely unchanged, so the manual replacements follow.
@@ -9162,7 +9192,22 @@ fn (tc &TypeChecker) resolve_import_alias(alias string) ?string {
 	if mod := info.imports[alias] {
 		return mod
 	}
-	return none
+	return tc.resolve_own_module_alias(info, alias)
+}
+
+// resolve_own_module_alias returns the dotted module of the current file when
+// `alias` is its short name, unless a local binding, constant or global of that
+// name hides it.
+fn (tc &TypeChecker) resolve_own_module_alias(info &FileImportInfo, alias string) ?string {
+	if info.own_module_alias.len == 0 || info.own_module_alias != alias
+		|| tc.ident_resolves_to_value(alias) {
+		return none
+	}
+	qualified := '${info.own_module}.${alias}'
+	if qualified in tc.const_types || qualified in tc.global_names {
+		return none
+	}
+	return info.own_module
 }
 
 fn (tc &TypeChecker) resolve_selective_import_symbol(name string) ?string {
@@ -9557,8 +9602,38 @@ fn (tc &TypeChecker) imported_type_short_name(typ_id u32) ?u32 {
 	return none
 }
 
-// has_active_import reports whether has active import applies in types.
+// has_active_import reports whether `alias` names a module in the current file:
+// an import, or the file's own dotted module by its short name.
 fn (tc &TypeChecker) has_active_import(alias string) bool {
+	info := tc.current_file_import_info()
+	if isnil(info) {
+		return false
+	}
+	if info.imports_mask_ready && info.imports_name_mask & scope_name_bit(alias) == 0 {
+		return false
+	}
+	if alias in info.imports {
+		return true
+	}
+	_ := tc.resolve_own_module_alias(info, alias) or { return false }
+	return true
+}
+
+// is_own_module_alias reports whether `alias` is the short name by which the
+// current file names its own dotted module (register_own_module_short_name).
+fn (tc &TypeChecker) is_own_module_alias(alias string) bool {
+	info := tc.current_file_import_info()
+	if isnil(info) {
+		return false
+	}
+	_ := tc.resolve_own_module_alias(info, alias) or { return false }
+	return true
+}
+
+// has_explicit_import reports whether the current file imports a module as
+// `alias`. Unlike has_active_import, a file's own short module name is not one:
+// declarations can reuse it, as in a module whose identity is not dotted.
+fn (tc &TypeChecker) has_explicit_import(alias string) bool {
 	info := tc.current_file_import_info()
 	if isnil(info) {
 		return false
@@ -9954,6 +10029,8 @@ fn (mut tc TypeChecker) insert_fn_param_binding(id flat.NodeId, p flat.Node) {
 			mut_param_base_type(typ)
 		}
 		tc.fn_context.mut_param_owners[p.value] = owner
+	} else {
+		tc.fn_context.value_param_owners[p.value] = owner
 	}
 	if param_source_type_is_shared(p.typ) {
 		tc.mark_shared_binding_owner(p.value, owner)
@@ -12184,6 +12261,11 @@ fn (tc &TypeChecker) in_check_range(idx int) bool {
 @[direct_array_access; inline]
 pub fn (tc &TypeChecker) invalidate_checked_expr_type(idx int) {
 	tc.invalidate_checked_type_id(idx)
+	// Rewritten nodes must also discard annotations owned by this fork.
+	if idx >= 0 && idx < tc.fork_expr_type_base && tc.sparse_expr_type_values.len > 0 {
+		mut wtc := unsafe { tc }
+		wtc.sparse_expr_type_values.delete(idx)
+	}
 	if idx >= 0 && idx < tc.expr_type_set.len && tc.expr_type_set[idx] {
 		mut wtc := unsafe { tc }
 		wtc.expr_type_set[idx] = false
@@ -12220,6 +12302,9 @@ fn (tc &TypeChecker) cached_expr_type(id flat.NodeId) ?Type {
 @[direct_array_access; inline; unsafe]
 fn (tc &TypeChecker) cached_expr_type_ref(id flat.NodeId) &Type {
 	idx := int(id)
+	if idx < tc.fork_expr_type_base && tc.sparse_expr_type_values.len > 0 {
+		if typ := tc.sparse_expr_type_values[idx] { return new_type_reference(typ) }
+	}
 	if isnil(tc.storage_query_probe) && (!tc.parallel_check_sparse || tc.in_check_range(idx)) {
 		if idx >= 0 && idx < tc.expr_type_set.len && tc.expr_type_set[idx] {
 			return tc.expr_type_values[idx]
@@ -12975,6 +13060,11 @@ fn (mut tc TypeChecker) remember_expr_type(id flat.NodeId, typ Type) {
 	if should_cache_expr_type(kind, cached_typ) {
 		idx := int(id)
 		if !isnil(tc.storage_query_probe) {
+			tc.sparse_expr_type_values[idx] = cached_typ
+			return
+		}
+		if idx < tc.fork_expr_type_base {
+			// The shared prefix must never retain types from this fork's arena.
 			tc.sparse_expr_type_values[idx] = cached_typ
 			return
 		}
@@ -14581,6 +14671,9 @@ fn (mut tc TypeChecker) check_top_level_file_statements(node flat.Node) {
 	saved_return_type := tc.cur_fn_ret_type
 	tc.fn_context = new_function_check_context()
 	tc.cur_scope = tc.file_scope
+	// Top-level statements form the synthetic main, whose locals must not
+	// become bindings of named functions checked later in the file.
+	tc.push_scope()
 	tc.cur_fn_ret_type = builtin_void_type
 	mut reported_malformed_const_lines := map[int]bool{}
 	mut reported_unexpected_name_lines := map[int]bool{}
@@ -14615,6 +14708,7 @@ fn (mut tc TypeChecker) check_top_level_file_statements(node flat.Node) {
 		}
 	}
 	tc.record_unused_top_level_vars(node)
+	tc.pop_scope()
 	tc.fn_context = saved_fn_context
 	tc.cur_scope = saved_scope
 	tc.cur_fn_ret_type = saved_return_type
@@ -14626,10 +14720,10 @@ fn (mut tc TypeChecker) check_top_level_stmt_node(id flat.NodeId) {
 	}
 	node := tc.a.node(id)
 	// A compile-time-selected top-level branch is stored as a block, but its
-	// executable statements belong to the synthetic main's file scope. Flatten
+	// executable statements belong to the synthetic main's local scope. Flatten
 	// it here just as cgen does, while leaving declarations to their normal
-	// top-level declaration/body passes.
-	if node.kind in [.block, .comptime_if] {
+	// top-level declaration/body passes. A written block keeps its own scope.
+	if node.kind in [.block, .comptime_if] && !node.opens_top_level_scope() {
 		for i in 0 .. node.children_count {
 			child_id := tc.a.child(node, i)
 			child := tc.a.node(child_id)
@@ -18402,7 +18496,8 @@ fn (tc &TypeChecker) unknown_type_module_qualifier(name string, node_id flat.Nod
 	}
 	module_name := outer_name.all_before_last('.')
 	if module_name == tc.cur_module || tc.current_file_import_path_for_alias(module_name) != none
-		|| tc.source_file_import_path_for_alias(module_name, node_id) != none {
+		|| tc.source_file_import_path_for_alias(module_name, node_id) != none
+		|| tc.is_own_module_alias(module_name) {
 		return none
 	}
 	return module_name
@@ -19438,6 +19533,7 @@ const builtin_attribute_names = [
 	'soa',
 	'spawn_stack',
 	'sql',
+	'sql_insert_only',
 	'sql_select',
 	'sql_type',
 	'str',
@@ -19891,12 +19987,20 @@ fn (mut tc TypeChecker) check_custom_attribute_uses() {
 
 fn (mut tc TypeChecker) check_targeted_builtin_attribute_uses(node_id flat.NodeId, node flat.Node, pieces []string, lo int, hi int) {
 	for piece in pieces {
-		if attribute_name_is(piece, 'immutable') {
-			pos := tc.attribute_use_pos(node, 'immutable', lo, hi)
+		if attribute_name_is(piece, 'immutable') || attribute_name_is(piece, 'sql_insert_only') {
+			attribute_name := if attribute_name_is(piece, 'sql_insert_only') {
+				'sql_insert_only'
+			} else {
+				'immutable'
+			}
+			pos := tc.attribute_use_pos(node, attribute_name, lo, hi)
+			if attribute_name == 'sql_insert_only' {
+				tc.record_warning_at(.assignment_mismatch, 'attribute `sql_insert_only` is deprecated; use `immutable` instead', node_id, pos)
+			}
 			if node.kind != .field_decl {
-				tc.record_error_at(.assignment_mismatch, 'attribute `immutable` can only be applied to struct fields', node_id, pos)
-			} else if piece != 'immutable' {
-				tc.record_error_at(.assignment_mismatch, 'attribute `immutable` does not accept arguments', node_id, pos)
+				tc.record_error_at(.assignment_mismatch, 'attribute `${attribute_name}` can only be applied to struct fields', node_id, pos)
+			} else if piece != attribute_name {
+				tc.record_error_at(.assignment_mismatch, 'attribute `${attribute_name}` does not accept arguments', node_id, pos)
 			}
 		} else if attribute_name_is(piece, 'no_profile') {
 			pos := tc.attribute_use_pos(node, 'no_profile', lo, hi)
@@ -21903,7 +22007,7 @@ fn (mut tc TypeChecker) check_const_field_values(node flat.Node) {
 			&& field.value != field.value.to_lower() {
 			tc.record_error_at(.duplicate_decl, 'const names cannot contain uppercase letters, use snake_case instead', field_id, tc.node_value_diagnostic_pos(field_id))
 		}
-		if tc.has_active_import(field.value) {
+		if tc.has_explicit_import(field.value) {
 			tc.record_error_at(.duplicate_decl, 'const `${field.value}` conflicts with imported module `${field.value}`', field_id, tc.node_value_diagnostic_pos(field_id))
 		}
 		expr_id := tc.a.child(field, 0)

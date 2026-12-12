@@ -1476,23 +1476,9 @@ fn test_h2_pooled_transport_concurrent_read_write_close() {
 	}
 }
 
-// write() must not fail a stalled write against h2_pooled_io_timeout (50ms):
-// conn.write() (write_ptr in both TLS backends) reuses the SAME `duration`
-// field that set_read_timeout() configures for its own internal
-// WANT_READ/WANT_WRITE retry loop, so without widening it for the span of the
-// call, a peer that merely stops draining mid-write — still connected, not
-// closed — would fail almost immediately instead of getting the intended
-// h2_pooled_write_stall_limit (30s) budget (Codex P2, vlang/v#27643
-// pullrequestreview-4628439062, discussion 3522170277).
-//
-// The client socket is forced non-blocking and its send buffer shrunk so the
-// local kernel buffer (and the peer's un-drained TCP receive window) fill in
-// a few KB, deterministically, instead of the ~200KB+ a default-size, still
-// blocking socket needs (client sockets in this codebase are never switched
-// to non-blocking mode outside this test — see dial()/connect() in
-// vlib/net/mbedtls and vlib/net/openssl — so on a real pooled connection
-// mbedtls_ssl_write's own WANT_WRITE branch never fires in the first place;
-// forcing it here isolates the reused-duration defect on its own terms).
+// A stalled write uses the connection's write timeout, independently of the
+// short h2_pooled_io_timeout needed by the background reader. Shrink the send
+// buffer so backpressure occurs promptly while the peer stays connected.
 fn test_h2_pooled_transport_write_survives_stall_past_io_timeout() {
 	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0') or {
 		assert false, 'port: ${err}'
@@ -1551,13 +1537,8 @@ fn test_h2_pooled_transport_write_survives_stall_past_io_timeout() {
 		write_done <- true
 	}()
 
-	// On buggy code (write() reusing h2_pooled_io_timeout for its own
-	// internal retry budget) the write has always already failed by ~65ms —
-	// see the standalone repro this test is derived from — even though the
-	// connection is perfectly healthy and has not been closed. A comfortable
-	// multiple of that interval must still find the write in flight: that is
-	// only possible if it is retrying against something much longer than
-	// 50ms.
+	// A write still in progress after several read-poll intervals proves the
+	// short reader timeout has not replaced its separate write budget.
 	mut returned_early := false
 	select {
 		_ := <-write_done {

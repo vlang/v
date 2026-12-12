@@ -41,15 +41,11 @@ fn through_autofree(input string) string {
 	return os.real_path(input)
 }
 
-fn main() {
-	require(os.args.len >= 3 && os.args.len % 2 == 1, 'expected path/oracle pairs')
-	for i := 1; i < os.args.len; i += 2 {
-		check_pair(os.args[i], os.args[i + 1])
-		require(through_autofree(os.args[i]) == os.args[i + 1], 'autofree result transfer')
-	}
-	// A NUL terminates the path at the kernel/C boundary, not the V string.
-	check_pair('\x00ignored', '\x00ignored')
-	check_pair(os.args[1] + '\x00ignored', os.args[2])
+// check_arena_resolution resolves paths while an arena serves the allocations.
+// It is manualfree: -autofree would release the arena-owned results at the end
+// of the function, after `scope.free()` already released their storage.
+@[manualfree]
+fn check_arena_resolution() {
 	mut scope := arena.new(chunk_size: 4096)
 	missing := os.args[1] + '/missing'
 	scope.push()
@@ -66,5 +62,22 @@ fn main() {
 	scope.free()
 	require(saved == os.args[2], 'result lost after leaving its allocation scope')
 	require(saved_failure == missing, 'failure clone lost after leaving its allocation scope')
+	unsafe {
+		saved.free()
+		saved_failure.free()
+		missing.free()
+	}
+}
+
+fn main() {
+	require(os.args.len >= 3 && os.args.len % 2 == 1, 'expected path/oracle pairs')
+	for i := 1; i < os.args.len; i += 2 {
+		check_pair(os.args[i], os.args[i + 1])
+		require(through_autofree(os.args[i]) == os.args[i + 1], 'autofree result transfer')
+	}
+	// A NUL terminates the path at the kernel/C boundary, not the V string.
+	check_pair('\x00ignored', '\x00ignored')
+	check_pair(os.args[1] + '\x00ignored', os.args[2])
+	check_arena_resolution()
 	println('freestanding real_path passed')
 }

@@ -28,7 +28,7 @@ fn v3_web_native_interface(path string, vroot string) bool {
 // shared native storage. Require their reviewed bytes and a compiler manifest.
 const windows_native_interface_digests = {
 	'vlib/builtin/core_windows.h':             'fc10573182f1bcb809b79a3e3296e36a6e83450228ab363bdf6fd093b74e645f'
-	'vlib/builtin/segfault_handler_windows.h': '7dd1bc51f0aa88168a366b163ea3eb11f4b81751f96e5e806b1ce6895dd2c4ce'
+	'vlib/builtin/segfault_handler_windows.h': 'ab174895ab54c5995c952e74064e6c90b8bb6578d001fd4caee6e938013506d8'
 	'vlib/time/ticks_windows_api.h':           '25ad27919b46ef25ca2bf40a0a4d538335f33b6f43e8ec0ccf26b02ca924211c'
 	'vlib/time/zoneinfo_windows.h':            '31da4392386db279350c4973b0ab42ae0434968ed23f78ace514296ba4731379'
 }
@@ -174,6 +174,15 @@ fn v3_native_interface_diagnostic_flags(flags []string) []string {
 	return result
 }
 
+// The dependency parser preserves the compiler's lookup spelling of each input.
+// Exclude the temporary probe by real path, not by its spelling: otherwise a
+// Windows slash change (or a redundant path component) leaves a deleted file
+// in every module's manifest. Keep the original spelling of the real headers.
+fn v3_native_interface_manifest_files(files []string, probe string) []string {
+	probe_real := os.real_path(probe)
+	return files.filter(os.real_path(it) != probe_real)
+}
+
 fn v3_native_interface_closure(a &flat.FlatAst, prefs &pref.Preferences, user_flags []string, compiler string, native_inputs &cgen.CacheNativeInputs) V3NativeInputClosure {
 	mut stats := CObjectCacheStats{}
 	return v3_native_interface_closure_cached(a, prefs, user_flags, compiler, native_inputs, '', mut
@@ -277,7 +286,7 @@ fn v3_native_interface_closure_cached(a &flat.FlatAst, prefs &pref.Preferences, 
 	if deps.used_fallback { return result }
 	// A fresh compiler manifest captures nested includes and current search-path
 	// choices. Every cached unit sees these interfaces, so all depend on it.
-	result.inputs['__v3_c_flags__'] << deps.files.filter(it != path)
+	result.inputs['__v3_c_flags__'] << v3_native_interface_manifest_files(deps.files, path)
 	result.unassignable = ''
 	return result
 }

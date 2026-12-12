@@ -139,13 +139,20 @@ fn main() {
 					current[path] = sha256.hexhash(os.read_file(path)!)
 				}
 			}
-			assert current.len > 0, 'no module objects in ${cache}: ${build.output}'
-			if warm {
-				assert build.output.contains('parsed .vh files'), build.output
+			if optimized {
+				// Production builds bypass the module cache: the exports and their
+				// macros are compiled with the program, cold and warm alike.
+				assert current.len == 0, 'module objects in ${cache}: ${build.output}'
 				assert !build.output.contains('Caching module macroapi'), build.output
-				assert current == objects, 'module objects changed in warm build'
 			} else {
-				objects = current.clone()
+				assert current.len > 0, 'no module objects in ${cache}: ${build.output}'
+				if warm {
+					assert build.output.contains('parsed .vh files'), build.output
+					assert !build.output.contains('Caching module macroapi'), build.output
+					assert current == objects, 'module objects changed in warm build'
+				} else {
+					objects = current.clone()
+				}
 			}
 			run := os.exec([binary])
 			assert run.exit_code == 0, run.output

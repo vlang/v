@@ -1,0 +1,203 @@
+module verify
+
+import strconv
+import v.flat
+import v.pref
+
+fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
+	node := g.a.node(node_id)
+	name := node.typ_text()
+	if name == 'string' {
+		return Parameter{ node: node_id, name: node.value, typ: .text, element_type: .unsigned8 }
+	}
+	if name.starts_with('[') {
+		end := name.index(']') or { return g.failure(node, 'invalid array parameter type') }
+		length_text := name[1..end]
+		mut fixed_length := -1
+		if length_text != '' {
+			length := strconv.parse_uint(length_text, 10, 31) or {
+				return g.failure(node, 'fixed array lengths must be nonnegative decimal constants')
+			}
+			fixed_length = int(length)
+		}
+		element := g.scalar(node, name[end + 1..])!
+		if !element.is_integer() && element != .boolean {
+			return g.failure(node, 'only immutable arrays of scalar elements are supported')
+		}
+		return Parameter{ node: node_id, name: node.value, typ: .array, element_type: element, fixed_length: fixed_length }
+	}
+	return Parameter{ node: node_id, name: node.value, typ: g.scalar(node, name)! }
+}
+
+fn (g &Generator) array_sort(element Scalar) string {
+	return '(Array (_ BitVec ${g.word_bits}) ${g.sort(element)})'
+}
+
+fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut state State) Value {
+	if parameter.typ !in [.array, .text] {
+		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: g.a.node(parameter.node).typ_text() }
+		g.definitions << '(declare-fun ${symbol} () ${g.sort(parameter.typ)})'
+		return Value{ term: symbol, typ: parameter.typ }
+	}
+	g.uses_arrays = true
+	g.definitions << '(declare-fun ${symbol} () ${g.array_sort(parameter.element_type)})'
+	mut length := '(_ bv${parameter.fixed_length} ${g.word_bits})'
+	if parameter.fixed_length < 0 {
+		length = '${symbol}_len'
+		g.definitions << '(declare-fun ${length} () ${g.sort(.integer)})'
+		g.inputs << Input{ name: '${parameter.name}.len', symbol: length, type_name: 'int' }
+		state.path = g.path_and(state.path, '(bvsge ${length} (_ bv0 ${g.word_bits}))')
+	}
+	return Value{
+		term:         symbol
+		typ:          parameter.typ
+		element_type: parameter.element_type
+		length:       length
+		fixed_length: parameter.fixed_length
+	}
+}
+
+fn (mut g Generator) sequence_length(node &flat.Node, mut state State) !Value {
+	if node.value != 'len' || node.children_count != 1 {
+		return g.failure(node, 'only array and string `.len` selectors are supported')
+	}
+	value := g.expression(g.a.child(node, 0), mut state)!
+	if value.typ !in [.array, .text] {
+		return g.failure(node, 'length requires an array or string')
+	}
+	return Value{ term: value.length, typ: .integer }
+}
+
+fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
+	if node.children_count != 2 || node.op != .none {
+		return g.failure(node, 'only a single checked element index is supported')
+	}
+	value := g.expression(g.a.child(node, 0), mut state)!
+	if value.typ !in [.array, .text] {
+		return g.failure(node, 'indexing requires an immutable array or string')
+	}
+	index := g.expression(g.a.child(node, 1), mut state)!
+	if !index.typ.is_integer() { return g.failure(node, 'an element index must be an integer') }
+	index_type := g.actual_type(index)
+	index64 := g.resize(index.term, index_type, .unsigned64)
+	length64 := g.resize(value.length, .integer, .unsigned64)
+	nonnegative := if index_type.is_unsigned() { 'true' } else { '(bvsge ${index64} (_ bv0 64))' }
+	bounds := '(and ${nonnegative} (bvult ${index64} ${length64}))'
+	g.safety(node, 'element index is in bounds', bounds, mut state)
+	// The select is only used under the checked bound, excluding SMT's otherwise
+	// unconstrained values outside the V container's allocated elements.
+	state.path = g.path_and(state.path, bounds)
+	index_bits := g.resize(index.term, index_type, .integer)
+	result := g.define('(select ${value.term} ${index_bits})', value.element_type)
+	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: value.element_type.name() }
+	return result
+}
+
+fn (mut g Generator) array_literal(node &flat.Node, fixed bool, mut state State) !Value {
+	if node.children_count == 0 {
+		return g.failure(node, 'empty inferred array literals require a supported element type')
+	}
+	mut values := []Value{}
+	mut has_value_branch := false
+	for child in g.a.children_of(node) {
+		if g.contains_value_branch(child) { has_value_branch = true }
+		values << g.expression(child, mut state)!
+	}
+	if has_value_branch && values.any(it.promoted) {
+		return g.failure(node, 'promoted narrow array elements beside value branches require explicit typed variables')
+	}
+	element := values[0].typ
+	if !element.is_integer() && element != .boolean {
+		return g.failure(node, 'array literals must contain scalar elements')
+	}
+	g.uses_arrays = true
+	symbol := 'a${g.next_symbol}'
+	g.next_symbol++
+	g.definitions << '(declare-fun ${symbol}_base () ${g.array_sort(element)})'
+	mut term := '${symbol}_base'
+	for index, value in values {
+		converted := g.stored_value(g.coerce(node, value, element, false)!)
+		term = '(store ${term} (_ bv${index} ${g.word_bits}) ${converted.term})'
+	}
+	g.definitions << '(define-fun ${symbol} () ${g.array_sort(element)} ${term})'
+	return Value{
+		term:         symbol
+		typ:          .array
+		element_type: element
+		length:       '(_ bv${values.len} ${g.word_bits})'
+		fixed_length: if fixed { values.len } else { -1 }
+	}
+}
+
+fn (mut g Generator) string_literal(node &flat.Node) !Value {
+	source := g.source_text(node)
+	if source.len == 0 || (source[0] != u8(39) && source[0] != u8(34)) {
+		return g.failure(node, 'prefixed string literals are unsupported')
+	}
+	if source.contains('\\') {
+		return g.failure(node, 'escaped string literals are unsupported; use a string parameter')
+	}
+	g.uses_arrays = true
+	symbol := 'a${g.next_symbol}'
+	g.next_symbol++
+	g.definitions << '(declare-fun ${symbol}_base () ${g.array_sort(.unsigned8)})'
+	mut term := '${symbol}_base'
+	for index, byte in node.value.bytes() {
+		term = '(store ${term} (_ bv${index} ${g.word_bits}) (_ bv${byte} 8))'
+	}
+	g.definitions << '(define-fun ${symbol} () ${g.array_sort(.unsigned8)} ${term})'
+	return Value{
+		term:         symbol
+		typ:          .text
+		element_type: .unsigned8
+		length:       '(_ bv${node.value.len} ${g.word_bits})'
+	}
+}
+
+fn (mut g Generator) constant_value(node &flat.Node, name string) !Value {
+	file := g.node_files[int(node.pos.id)] or { g.file }
+	scope := if file in g.constant_scopes { g.constant_scopes[file] } else { g.constants }
+	id := scope[name] or { return g.builtin_bound(node, name) }
+	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		return g.failure(node, 'constant/global declaration requires unsupported resolution')
+	}
+	key := int(id).str()
+	if value := g.constant_values[key] { return value }
+	if key in g.constant_stack { return g.failure(node, 'recursive constant initializer') }
+	initializer := g.a.node(id)
+	initializer_file := g.node_files[int(initializer.pos.id)] or { g.file }
+	source := g.sources[initializer_file] or { g.source }
+	function_preflight(initializer_file, source, initializer.pos.offset, initializer.pos.end, pref.new_preferences())!
+	g.constant_stack << key
+	defer { g.constant_stack.delete_last() }
+	mut constant_state := State{}
+	mut value := g.expression(id, mut constant_state)!
+	// The C backend materializes every byte constant, while other scalar
+	// constants can be macros or storage depending on address/field-name use.
+	// Reject promoted expressions whose value would differ at that boundary.
+	if value.typ == .unsigned8 { value = g.stored_value(value) }
+	if value.promoted {
+		return g.failure(initializer, 'promoted narrow constant initializers require an explicit cast')
+	}
+	g.constant_values[key] = value
+	return value
+}
+
+fn (g &Generator) builtin_bound(node &flat.Node, name string) !Value {
+	if !name.starts_with('min_') && !name.starts_with('max_') {
+		return g.failure(node, 'unknown variable or constant `${name}`')
+	}
+	type_name := name[4..]
+	if type_name !in ['int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64'] {
+		return g.failure(node, 'unknown builtin constant `${name}`')
+	}
+	typ := g.scalar(node, type_name)!
+	term := if name.starts_with('max_') {
+		'(_ bv${g.maximum(typ)} ${g.width(typ)})'
+	} else if typ.is_unsigned() {
+		'(_ bv0 ${g.width(typ)})'
+	} else {
+		g.minimum_bits(typ)
+	}
+	return Value{ term: term, typ: typ }
+}

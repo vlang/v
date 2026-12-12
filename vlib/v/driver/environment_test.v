@@ -569,8 +569,47 @@ fn test_v3_prod_c_object_optimization_flags_keep_cached_objects_out_of_lto() {
 }
 
 fn test_effective_c_compiler_name_detects_path_valued_tcc() {
-	target := pref.target_from('macos', 'amd64')!
-	assert effective_c_compiler_name('/opt/tcc/bin/tcc', target) == 'tinyc'
+	for target_os in ['macos', 'windows'] {
+		target := pref.target_from(target_os, 'amd64')!
+		for compiler in ['/opt/tcc/bin/tcc', '/opt/tcc/bin/tcc.exe', r'C:\tools\tcc.exe'] {
+			assert effective_c_compiler_name(compiler, target) == 'tinyc', compiler
+		}
+	}
+}
+
+fn test_effective_c_compiler_name_detects_tcc_with_windows_executable_suffix() {
+	$if windows {
+		root := os.join_path(os.vtmp_dir(), 'v3_effective_tcc_${os.getpid()}')
+		os.rmdir_all(root) or {}
+		os.mkdir_all(root)!
+		defer {
+			os.rmdir_all(root) or {}
+		}
+		tcc := os.join_path(root, 'tcc')
+		exe := tcc + '.exe'
+		target := pref.target_from('macos', 'amd64')!
+		assert os.find_abs_path_of_executable(tcc)! == tcc
+		assert effective_c_compiler_name(tcc, target) == 'tinyc'
+
+		// Use a real executable with a TinyCC basename without requiring a TinyCC install.
+		os.cp(@VEXE, exe)!
+		assert os.find_abs_path_of_executable(tcc)! == exe
+		old_path := os.getenv_opt('PATH')
+		defer {
+			if value := old_path {
+				os.setenv('PATH', value, true)
+			} else {
+				os.unsetenv('PATH')
+			}
+		}
+		os.setenv('PATH', root, true)
+		for target_os in ['macos', 'windows'] {
+			cross_target := pref.target_from(target_os, 'amd64')!
+			for compiler in ['tcc', 'tcc.exe', tcc, exe] {
+				assert effective_c_compiler_name(compiler, cross_target) == 'tinyc', compiler
+			}
+		}
+	}
 }
 
 fn test_v3_windows_batch_command_uses_windows_quoting() {

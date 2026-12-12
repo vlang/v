@@ -142,14 +142,16 @@ fn test_ownership_compilations_honour_vtools_no_cache() ! {
 	assert rejected.exit_code == 1, rejected.output
 	assert rejected.output.contains('use of moved value: `values`'), rejected.output
 	assert !rejected.output.contains('cannot find a writable cache'), rejected.output
+	rejected_leftovers := os.ls(vtmp)!.filter(it.starts_with(uncached_tool_stage_prefix))
+	assert rejected_leftovers == [], 'the rejected compilation left a temporary compiler in `${vtmp}`'
 	accepted := cmdexec.run_in_merged_with_env(launcher, ['-ownership', '-check', clean], root,
 		environment)
 	assert accepted.exit_code == 0, accepted.output
 	assert !accepted.output.contains('cannot find a writable cache'), accepted.output
 	// The compiler is built for the one compilation and removed again, and the tool cache is
 	// not touched.
-	leftovers := (os.ls(vtmp) or { [] }).filter(it.starts_with(uncached_tool_stage_prefix))
-	assert leftovers == [], 'the temporary ownership compiler was left in `${vtmp}`'
+	accepted_leftovers := os.ls(vtmp)!.filter(it.starts_with(uncached_tool_stage_prefix))
+	assert accepted_leftovers == [], 'the accepted compilation left a temporary compiler in `${vtmp}`'
 	assert !os.exists(os.join_path(xdg, 'v')), 'the tool cache must not be prepared'
 	assert !os.exists(os.join_path(vtmp, 'tools')), 'the tool cache must not be prepared'
 	assert !os.exists(os.join_path(home, '.vtools')), 'the tool cache must not be prepared'

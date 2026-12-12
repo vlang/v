@@ -17,6 +17,10 @@ const empty_bytearr = []u8{}
 pub struct ClientState {
 mut:
 	transport_closed bool
+	listener_active  bool
+	close_event_sent bool
+	close_code       int
+	close_reason     string
 pub mut:
 	state State = .closed // current state of connection
 }
@@ -51,6 +55,7 @@ mut:
 	open_callbacks    []OpenEventHandler    // all callbacks on_open
 	close_callbacks   []CloseEventHandler   // all callbacks on_close
 	write_lock        shared WriteLock
+	close_lock        shared WriteLock
 pub:
 	is_ssl        bool   // true if secure socket is used
 	uri           Uri    // uri of current connection
@@ -184,14 +189,21 @@ pub fn (mut ws Client) dispose() {
 
 // listen listens and processes incoming messages
 pub fn (mut ws Client) listen() ! {
+	lock ws.client_state {
+		if ws.client_state.listener_active {
+			return error('websocket listener is already running')
+		}
+		if ws.client_state.state != .open {
+			return
+		}
+		ws.client_state.listener_active = true
+	}
 	mut log_msg := 'Starting client listener, server(${ws.is_server})...'
 	ws.logger.info(log_msg)
 	unsafe { log_msg.free() }
 	defer {
 		ws.logger.info('Quit client listener, server(${ws.is_server})...')
-		if ws.get_state() == .open {
-			ws.close(1000, 'closed by client') or {}
-		}
+		ws.finish_close()
 	}
 	for ws.get_state() == .open {
 		msg := ws.read_next_message() or {
@@ -206,6 +218,7 @@ pub fn (mut ws Client) listen() ! {
 			}
 		}
 		if ws.get_state() in [.closed, .closing] {
+			unsafe { msg.free() }
 			return
 		}
 		ws.debug_log('got message: ${msg.opcode}')
@@ -244,9 +257,6 @@ pub fn (mut ws Client) listen() ! {
 			}
 			.close {
 				ws.debug_log('read: close')
-				defer {
-					ws.manage_clean_close()
-				}
 				if msg.payload.len > 0 {
 					if msg.payload.len == 1 {
 						ws.close(1002, 'close payload cannot be 1 byte')!
@@ -286,11 +296,6 @@ pub fn (mut ws Client) listen() ! {
 			}
 		}
 	}
-}
-
-// manage_clean_close closes connection in a clean websocket way
-fn (mut ws Client) manage_clean_close() {
-	ws.send_close_event(1000, 'closed by client')
 }
 
 // ping sends ping message to server
@@ -395,22 +400,45 @@ pub fn (mut ws Client) write_string(str string) !int {
 }
 
 // close closes the websocket connection. A positive code leaves at most 123 bytes for the reason.
-// An oversized reason returns an error and still shuts down, resets, and emits the close event.
+// With an active listener, close wakes it; the listener releases the socket and frame state.
+// Join the listener before reconnecting or disposing the client.
+// An oversized reason returns an error and still requests shutdown and a close event.
 pub fn (mut ws Client) close(code int, message string) ! {
 	ws.debug_log('sending close, ${code}, ${message}')
-	ws_state := ws.get_state()
-	if ws_state in [.closed, .closing] || !ws.has_socket() {
-		ws.debug_log('close: Websocket already closed (${ws_state}), ${message}, ${code}')
-		err_msg := 'Socket already closed: ${code}'
-		return error(err_msg)
-	}
+	mut finish_here := false
 	defer {
-		ws.shutdown_socket() or {}
-		ws.reset_state() or {}
-		ws.send_close_event(code, message)
+		if finish_here {
+			ws.finish_close()
+		}
 	}
-	ws.set_state(.closing)
-	// mut code32 := 0
+	// A listener that exits during the closing write waits until shutdown has
+	// been requested before releasing the descriptor or TLS context.
+	lock ws.close_lock {
+		ws_state := ws.get_state()
+		if ws_state in [.closed, .closing] || !ws.has_socket() {
+			return error('Socket already closed: ${code}')
+		}
+		finish_here = ws.record_close_request(code, message)
+		ws.send_close_frame(code, message) or {
+			ws.interrupt_read()
+			return err
+		}
+		ws.interrupt_read()
+	}
+}
+
+fn (mut ws Client) record_close_request(code int, message string) bool {
+	reason := message.clone()
+	lock ws.client_state {
+		ws.client_state.state = .closing
+		ws.client_state.close_code = code
+		unsafe { ws.client_state.close_reason.free() }
+		ws.client_state.close_reason = reason
+		return !ws.client_state.listener_active
+	}
+}
+
+fn (mut ws Client) send_close_frame(code int, message string) ! {
 	if code > 0 {
 		code_ := conv.hton16(u16(code))
 		message_len := message.len + 2
@@ -420,13 +448,53 @@ pub fn (mut ws Client) close(code int, message string) ! {
 		}
 		close_frame[0] = u8(code_ & 0xFF)
 		close_frame[1] = u8(code_ >> 8)
-		// code32 = (close_frame[0] << 8) + close_frame[1]
 		for i in 0 .. message.len {
 			close_frame[i + 2] = message[i]
 		}
 		ws.send_control_frame(.close, 'CLOSE', close_frame)!
 	} else {
 		ws.send_control_frame(.close, 'CLOSE', [])!
+	}
+}
+
+// finish_close runs after the sole reader has stopped touching the connection.
+// Without a listener, the close caller performs the same cleanup synchronously.
+fn (mut ws Client) finish_close() {
+	mut code := 0
+	mut reason := ''
+	lock ws.close_lock {
+		close_code, close_reason, notify := ws.listener_close_details()
+		if !notify {
+			return
+		}
+		code = close_code
+		reason = close_reason
+		ws.release_closed_socket()
+	}
+	ws.send_close_event(code, reason)
+}
+
+fn (mut ws Client) listener_close_details() (int, string, bool) {
+	lock ws.client_state {
+		ws.client_state.listener_active = false
+		if ws.client_state.close_event_sent {
+			return 0, '', false
+		}
+		if ws.client_state.state == .open {
+			ws.client_state.state = .closing
+			ws.client_state.close_code = 1006
+			unsafe { ws.client_state.close_reason.free() }
+			ws.client_state.close_reason = 'connection closed without a close frame'
+		}
+		return ws.client_state.close_code, ws.client_state.close_reason, true
+	}
+}
+
+fn (mut ws Client) release_closed_socket() {
+	// A pending writer must also finish before the descriptor can be reused.
+	lock ws.write_lock {
+		ws.shutdown_socket() or {}
+		ws.reset_state() or {}
 	}
 }
 
@@ -525,6 +593,10 @@ fn parse_uri(url string) !&Uri {
 // set_state sets current state of the websocket connection
 pub fn (mut ws Client) set_state(state State) {
 	lock ws.client_state {
+		if state == .connecting || (state == .open && ws.client_state.state != .open) {
+			ws.client_state.transport_closed = false
+			ws.client_state.close_event_sent = false
+		}
 		ws.client_state.state = state
 	}
 }
@@ -557,6 +629,8 @@ pub fn (mut ws Client) reset_state() ! {
 		}
 		ws.flags = []
 		ws.clear_fragments()
+		ws.read_start = 0
+		ws.read_end = 0
 	}
 }
 
@@ -577,6 +651,9 @@ pub fn (m &Message) free() {
 // free handles manual free memory of Client struct
 pub fn (c &Client) free() {
 	unsafe {
+		rlock c.client_state {
+			c.client_state.close_reason.free()
+		}
 		for fragment in c.fragments {
 			if fragment.data.len > 0 {
 				fragment.data.free()

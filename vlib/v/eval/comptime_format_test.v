@@ -37,12 +37,8 @@ fn test_comptime_formatted_integers_strings_and_dynamic_counts() {
 }
 
 fn test_comptime_formatted_floats_match_runtime() {
-	// The runtime e and g conversions use the C library. The msvcrt of TinyCC on
-	// Windows prints only 17 significant digits, then zeros, so longer ones differ.
-	mut exact_long_digits := true
-	$if windows && tinyc {
-		exact_long_digits = false
-	}
+	// The runtime e and g conversions use the C library, except the msvcrt of TinyCC
+	// on Windows, which rounds incorrectly; V formats them itself there.
 	for value in [0.0, -0.0, 1.25, -1.25, 9.95, 99.5, 0.1, 1e23, 1e-10, 1e-307, math.f64_from_bits(1),
 		math.inf(1), math.inf(-1), math.nan(), math.f64_from_bits(u64(0xfff8000000000000))] {
 		assert comptime_float_fixed(value, 0, false) == '${value:.0f}', value.str()
@@ -53,11 +49,9 @@ fn test_comptime_formatted_floats_match_runtime() {
 		assert comptime_float_scientific(value, 1, false) == '${value:.1e}', value.str()
 		assert comptime_float_scientific(value, 0, true) == '${value:.0g}', value.str()
 		assert comptime_float_scientific(value, 2, true) == '${value:.2g}', value.str()
-		if exact_long_digits || !math.is_finite(value) || value == 0 {
-			assert comptime_float_scientific(value, 20, false) == '${value:.20e}', value.str()
-			assert comptime_float_scientific(value, 200, false) == '${value:.200e}', value.str()
-			assert comptime_float_scientific(value, 20, true) == '${value:.20g}', value.str()
-		}
+		assert comptime_float_scientific(value, 20, false) == '${value:.20e}', value.str()
+		assert comptime_float_scientific(value, 200, false) == '${value:.200e}', value.str()
+		assert comptime_float_scientific(value, 20, true) == '${value:.20g}', value.str()
 	}
 	// Non-finite values are spelled the same with every C library.
 	negative_nan := math.f64_from_bits(u64(0xfff8000000000000))

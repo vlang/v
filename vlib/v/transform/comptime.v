@@ -1834,9 +1834,12 @@ fn comptime_attribute_schema_field_cond_value(field AttributeSchemaFieldInfo, ra
 			comptime_cond_string_literal(comptime_attr_unquote(raw))
 		}
 		.integer {
-			if value := strconv.parse_int(raw, 0, 64) {
+			// Without a `0b`, `0o` or `0x` prefix a V integer is decimal, so `010` is 10.
+			base := util.v_literal_parse_base(raw)
+			digits := if base == 10 && raw.contains('_') { raw.replace('_', '') } else { raw }
+			if value := strconv.parse_int(digits, base, 64) {
 				value.str()
-			} else if value := strconv.parse_uint(raw, 0, 64) {
+			} else if value := strconv.parse_uint(digits, base, 64) {
 				value.str()
 			} else {
 				raw
@@ -1958,6 +1961,11 @@ fn (mut t Transformer) clone_attribute_subst_children(node flat.Node, var_name s
 
 fn (mut t Transformer) clone_attribute_subst_children_with_value(node flat.Node, var_name string, attr AttributeMeta, inner_vars []string, value string, schemas []AttributeSchemaInfo) flat.NodeId {
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
+	narrowing := if node.kind == .comptime_if {
+		t.comptime_attribute_cond_narrowing(node.value, var_name, attr, schemas)
+	} else {
+		AttributeCondNarrowing{}
+	}
 	mut children := []flat.NodeId{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
@@ -1973,7 +1981,14 @@ fn (mut t Transformer) clone_attribute_subst_children_with_value(node flat.Node,
 				}
 			}
 		}
-		children << t.clone_attribute_subst_scoped(child_id, var_name, attr, child_inner_vars, schemas)
+		// A condition can retain an outer loop's metadata while still narrowing
+		// this attribute. Keep schema fields ahead of VAttribute fields in its branches.
+		branch_attr := if (i == 0 && narrowing.then_branch) || (i == 1 && narrowing.else_branch) {
+			attr.narrowed()
+		} else {
+			attr
+		}
+		children << t.clone_attribute_subst_scoped(child_id, var_name, branch_attr, child_inner_vars, schemas)
 	}
 	start := t.a.children.len
 	for child in children {
@@ -5622,12 +5637,16 @@ fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string,
 	attr_var := comptime_reflected_attributes_loop_var(node, var_name)
 	if attr_var.len > 0 {
 		// In `$for field in field.attributes` the attribute shadows the field in the body.
-		loop_id := if attr_var == var_name {
-			id
-		} else {
-			t.clone_field_subst_children(node, var_name, fm, inner_vars) or { return none }
+		if attr_var == var_name {
+			return t.unroll_reflected_attributes_loop(id, attr_var, fm.raw_attribute_data(), flat.source_type_name(fm.attribute_module_id), inner_vars)
 		}
-		return t.unroll_reflected_attributes_loop(loop_id, attr_var, fm.raw_attribute_data(), flat.source_type_name(fm.attribute_module_id), inner_vars)
+		// Select the attribute branches before substituting fields: field substitution
+		// can emit generic specializations, including calls in discarded branches.
+		// Conditions that also use the field stay deferred until that substitution.
+		mut attribute_inner_vars := inner_vars.clone()
+		attribute_inner_vars << var_name
+		unrolled := t.unroll_reflected_attributes_loop(id, attr_var, fm.raw_attribute_data(), flat.source_type_name(fm.attribute_module_id), attribute_inner_vars)
+		return t.clone_field_subst_scoped(unrolled, var_name, fm, inner_vars)
 	}
 	if comptime_for_declares_var(node, var_name) {
 		return t.clone_node_preserving_children_with_type(node, t.clone_field_subst_type(node, var_name, fm))

@@ -1,0 +1,226 @@
+#include "@VEXEROOT/vlib/v/compiler_tests/testdata/autofree_map_interpolation_heap.h"
+
+fn C.interpolation_heap_start()
+fn C.interpolation_heap_stop() int
+
+struct E {
+	op       string
+	args     []E
+	constant bool
+}
+
+fn new_e(op string, args []E) E {
+	return E{
+		op:   op
+		args: args
+	}
+}
+
+fn (e E) wrap() E {
+	if !e.constant {
+		return e
+	}
+	return E{
+		op:   'wrap'
+		args: [e]
+	}
+}
+
+fn make(op string) E {
+	a := new_e('a', [])
+	b := new_e('b', [])
+	return E{
+		...new_e(op, [a, b])
+		constant: op.len > 3
+	}.wrap()
+}
+
+fn make_named(op string) E {
+	a := new_e('a', [])
+	b := new_e('b', [])
+	e := E{
+		...new_e(op, [a, b])
+		constant: op.len > 3
+	}
+	return e.wrap()
+}
+
+fn fresh_e(n int) E {
+	return E{
+		op:       'x'.repeat(n)
+		args:     [new_e('a', []), new_e('b', [])]
+		constant: n > 3
+	}
+}
+
+fn check_result(e E, n int) {
+	if n > 3 {
+		assert e.op == 'wrap'
+		assert e.args.len == 1
+		assert e.args[0].op.len == n
+		assert e.args[0].op[0] == `x`
+		assert e.args[0].args.len == 2
+		assert e.args[0].args[0].op == 'a'
+		assert e.args[0].args[1].op == 'b'
+	} else {
+		assert e.op == 'xxx'
+		assert e.args.len == 2
+		assert e.args[0].op == 'a'
+		assert e.args[1].op == 'b'
+	}
+}
+
+fn temporary_update_receivers() {
+	for i in 0 .. 3 {
+		e := make('x'.repeat(i + 3))
+		check_result(e, i + 3)
+		println(e.args[0].op)
+	}
+}
+
+fn named_return_receivers() {
+	for i in 0 .. 3 {
+		e := make_named('x'.repeat(i + 3))
+		check_result(e, i + 3)
+	}
+}
+
+fn temporary_call_receivers() {
+	for i in 0 .. 3 {
+		e := fresh_e(i + 3).wrap()
+		check_result(e, i + 3)
+	}
+}
+
+fn named_arguments_outlive_results() {
+	for i in 0 .. 3 {
+		op := 'x'.repeat(i + 3)
+		{
+			e := make(op)
+			check_result(e, i + 3)
+		}
+		assert op.len == i + 3
+		assert op[0] == `x`
+		{
+			e := make_named(op)
+			check_result(e, i + 3)
+		}
+		assert op.len == i + 3
+		assert op[0] == `x`
+	}
+}
+
+fn chained_receivers() {
+	for i in 0 .. 3 {
+		e := fresh_e(i + 3).wrap().wrap()
+		check_result(e, i + 3)
+	}
+}
+
+struct Counter {
+mut:
+	value int
+}
+
+fn next_order(mut counter Counter) int {
+	counter.value++
+	return counter.value
+}
+
+fn ordered_e(mut counter Counter) E {
+	return E{
+		op: 'x'.repeat(next_order(mut counter))
+	}
+}
+
+fn (e E) ordered_read(order int) int {
+	return e.op.len * 10 + order
+}
+
+fn receiver_argument_order() {
+	mut counter := Counter{}
+	assert ordered_e(mut counter).ordered_read(next_order(mut counter)) == 12
+	assert counter.value == 2
+}
+
+fn repeated_named_receivers() {
+	for i in 0 .. 3 {
+		e := fresh_e(i + 3)
+		first := e.wrap()
+		second := e.wrap()
+		check_result(first, i + 3)
+		check_result(second, i + 3)
+		assert e.op.len == i + 3
+		assert e.args[0].op == 'a'
+		assert e.args[1].op == 'b'
+	}
+}
+
+fn wrap_borrowed(e &E, n int) {
+	first := e.wrap()
+	second := e.wrap()
+	check_result(first, n)
+	check_result(second, n)
+}
+
+fn borrowed_receivers() {
+	for i in 0 .. 3 {
+		e := fresh_e(i + 3)
+		wrap_borrowed(&e, i + 3)
+		assert e.op.len == i + 3
+		assert e.args[0].op == 'a'
+		assert e.args[1].op == 'b'
+	}
+}
+
+struct LabelOwner {
+	value string
+}
+
+fn (mut owner LabelOwner) free() {
+	unsafe { owner.value.free() }
+}
+
+fn (owner LabelOwner) label() string {
+	return owner.value
+}
+
+fn fresh_label_owner() LabelOwner {
+	return LabelOwner{value: 'borrowed'.clone()}
+}
+
+fn copied_field_outlives_custom_receiver() {
+	value := fresh_label_owner().label()
+	assert value == 'borrowed'
+}
+
+fn main() {
+	C.interpolation_heap_start()
+	temporary_update_receivers()
+	assert C.interpolation_heap_stop() == 0, 'temporary struct-update receivers leaked'
+	C.interpolation_heap_start()
+	named_return_receivers()
+	assert C.interpolation_heap_stop() == 0, 'named return receivers leaked'
+	C.interpolation_heap_start()
+	temporary_call_receivers()
+	assert C.interpolation_heap_stop() == 0, 'temporary call receivers leaked'
+	C.interpolation_heap_start()
+	named_arguments_outlive_results()
+	assert C.interpolation_heap_stop() == 0, 'named arguments or their call results leaked'
+	C.interpolation_heap_start()
+	chained_receivers()
+	assert C.interpolation_heap_stop() == 0, 'chained receivers leaked'
+	C.interpolation_heap_start()
+	receiver_argument_order()
+	assert C.interpolation_heap_stop() == 0, 'ordered receiver leaked'
+	C.interpolation_heap_start()
+	repeated_named_receivers()
+	assert C.interpolation_heap_stop() == 0, 'repeated named receivers leaked'
+	C.interpolation_heap_start()
+	borrowed_receivers()
+	assert C.interpolation_heap_stop() == 0, 'borrowed receiver calls leaked'
+	C.interpolation_heap_start()
+	copied_field_outlives_custom_receiver()
+	assert C.interpolation_heap_stop() == 0, 'copied field result or its custom receiver leaked'
+	println('ok')
+}

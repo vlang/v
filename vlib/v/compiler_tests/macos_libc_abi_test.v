@@ -58,6 +58,13 @@ fn macos_libc_definition(code string, name string) string {
 
 fn macos_libc_header(code string) string {
 	mut header := ''
+	// Generated bodies use the preamble's null pointer constant; carry over its
+	// exact definition instead of redefining it in the policy oracle.
+	null_marker := '#if !defined(V_NULL)\n'
+	null_end := '\n#endif\n#endif\n'
+	null_start := code.index(null_marker) or { panic('missing V_NULL definition') }
+	null_stop := code.index_after(null_end, null_start) or { panic('unterminated V_NULL definition') }
+	header += code[null_start..null_stop + null_end.len]
 	for line in code.split_into_lines() {
 		if line.starts_with('typedef void (*_fn_ptr_')
 			&& (line.ends_with(')(i32);') || line.ends_with(')(void);')) {

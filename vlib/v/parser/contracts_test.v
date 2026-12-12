@@ -72,6 +72,31 @@ fn test_function_contracts_accept_scalar_casts_boolean_operators_and_void() {
 	}
 }
 
+fn test_function_contracts_accept_builtin_value_expressions() {
+	for source in [
+		'fn first(values []int) int requires values.len > 0 ensures result == values[0] { return values[0] }',
+		'fn tail(values []int) []int requires values.len > 0 ensures result == values[1..] { return values[1..] }',
+		'fn fixed(values [3]int) [3]int ensures result[..] == values[..] { return values }',
+		'fn text(value string) string requires value.len > 0 ensures result[0] == value[0], result[..1] == value[..1] { return value }',
+		'fn text(value string) bool ensures result == (value == "hello" + " world") { return value == "hello world" }',
+		'fn field(value Item) Item requires value.amount >= 0 ensures result.amount == value.amount { return value }',
+		'fn member(value int, values []int) bool ensures result == (value in values), result == (value !in [3, 4]) { return value in values }',
+		'fn count(values map[string]int) int ensures result == values.len { return values.len }',
+		'fn byte(value u8) u8 ensures result == u8(value) { return value }',
+		'fn wide(value i64) i64 ensures result == i64(value) { return value }',
+		'fn decimal(value f64) f64 ensures result == value + f64(0.0) { return value }',
+		'fn color(value Color) Color ensures result == .red || result == value { return value }',
+	] {
+		for preserve in [false, true] {
+			mut prefs := pref.new_preferences()
+			prefs.preserve_fn_contracts = preserve
+			mut p := Parser.new(prefs)
+			p.parse_text('value_contract.v', source)
+			assert p.diagnostics.len == 0, '${source}: ${p.diagnostics}'
+		}
+	}
+}
+
 fn test_function_contract_words_remain_contextual() {
 	mut p := Parser.new(pref.new_preferences())
 	p.parse_text('contextual.v', 'fn requires(ensures int) int { result := ensures + 1; return result }
@@ -80,33 +105,59 @@ fn ensures(requires int) int { return requires }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
 
+fn test_function_contracts_allow_only_the_bare_inline_attribute() {
+	for source in [
+		'@[inline]\nfn f(value int) int requires value > 0 ensures result == value { return value }',
+		'@[if true]\nfn ordinary() {}\n@[inline]\nfn f(value int) int ensures result == value { return value }',
+	] {
+		for formatter in [false, true] {
+			mut prefs := pref.new_preferences()
+			prefs.is_fmt = formatter
+			prefs.preserve_fn_contracts = true
+			mut p := Parser.new(prefs)
+			p.parse_text('inline_contract.v', source)
+			assert p.diagnostics.len == 0, '${source}: ${p.diagnostics}'
+		}
+	}
+}
+
 fn test_function_contracts_reject_unsupported_scope_and_source_forms() {
 	cases := {
-		'fn f(a int) int requires result > 0 { return a }':                         '`result` is available only'
-		'fn f(a int) ensures result > a {}':                                        '`result` is available only'
-		'fn f(result int) int ensures result > 0 { return result }':                '`result` is reserved'
-		'fn f(mut a int) int ensures result > 0 { return a }':                      'named immutable'
-		'fn f(a []int) int ensures result > 0 { return 1 }':                        'named immutable'
-		'fn f(a &int) int ensures result > 0 { return 1 }':                         'named immutable'
-		'fn f(a int = 1) int ensures result > 0 { return a }':                      'default parameter values'
-		'fn f[T](a T) int ensures result > 0 { return 1 }':                         'unsupported on methods'
-		'fn (a int) f() int ensures result > 0 { return a }':                       'unsupported on methods'
-		'fn C.f(a int) int ensures result > 0':                                     'unsupported on methods'
-		'@[inline]\nfn f(a int) int ensures result > 0 { return a }':               'attributed functions'
-		'fn f(a int) []int ensures a > 0 { return [a] }':                           'return type'
-		'fn f(a int) int ensures result > 0 requires a > 0 { return a }':           'must precede'
-		'fn f(a int) int requires { return a }':                                    'requires a boolean expression'
-		'fn f(a int) int requires , { return a }':                                  'requires a boolean expression'
-		'fn f(a int) int ensures result > 0':                                       'require a function body'
-		'fn f(a int) int ensures result > global_value { return a }':               'unsupported name'
-		'fn f(a int) int ensures helper(a) { return a }':                           'unsupported name'
-		'fn f(a int) int ensures a(a) { return a }':                                'unsupported expression'
-		'fn f(a int) int ensures a++ > 0 { return a }':                             'pure scalar expressions'
-		'fn f(a int) int ensures &a == &a { return a }':                            'unsupported expression'
-		'fn f(a int) int ensures a.field > 0 { return a }':                         'pure scalar expressions'
-		'fn f(a int) int ensures \$if true { true } \$else { false } { return a }': 'pure scalar expressions'
-		'fn f(a int) int ensures @LINE == @LINE { return a }':                      'compile-time expressions'
-		'fn f(a int) int ensures unsafe { true } { return a }':                     'pure scalar expressions'
+		'fn f(a int) int requires result > 0 { return a }':                                   '`result` is available only'
+		'fn f(a int) ensures result > a {}':                                                  '`result` is available only'
+		'fn f(result int) int ensures result > 0 { return result }':                          '`result` is reserved'
+		'fn f(mut a int) int ensures result > 0 { return a }':                                'named immutable'
+		'fn f(a &int) int ensures result > 0 { return 1 }':                                   'named immutable'
+		'fn f(a ?int) int ensures result > 0 { return 1 }':                                   'named immutable'
+		'fn f(a chan int) int ensures result > 0 { return 1 }':                               'named immutable'
+		'fn f(a int = 1) int ensures result > 0 { return a }':                                'default parameter values'
+		'fn f[T](a T) int ensures result > 0 { return 1 }':                                   'unsupported on methods'
+		'fn (a int) f() int ensures result > 0 { return a }':                                 'unsupported on methods'
+		'fn C.f(a int) int ensures result > 0':                                               'unsupported on methods'
+		'@[export: "renamed"]\nfn f(a int) int ensures result > 0 { return a }':              'attributed functions'
+		'@[if true]\nfn f(a int) int ensures result > 0 { return a }':                        'attributed functions'
+		'@[if false]\nfn f(a int) int ensures result > 0 { return a }':                       'attributed functions'
+		'@[inline()]\nfn f(a int) int ensures result > 0 { return a }':                       'attributed functions'
+		'@["inline"]\nfn f(a int) int ensures result > 0 { return a }':                       'attributed functions'
+		'fn f(a int) ?int ensures a > 0 { return a }':                                        'return type'
+		'fn f(a int) !int ensures a > 0 { return a }':                                        'return type'
+		'fn f(a int) (int, int) ensures a > 0 { return a, a }':                               'return type'
+		'fn f(a int) int ensures result > 0 requires a > 0 { return a }':                     'must precede'
+		'fn f(a int) int requires { return a }':                                              'requires a boolean expression'
+		'fn f(a int) int requires , { return a }':                                            'requires a boolean expression'
+		'fn f(a int) int ensures result > 0':                                                 'require a function body'
+		'fn f(a int) int ensures result > global_value { return a }':                         'unsupported name'
+		'fn f(a int) int ensures helper(a) { return a }':                                     'unsupported name'
+		'fn f(a int) int ensures a(a) { return a }':                                          'unsupported expression'
+		'fn f(a int) int ensures a++ > 0 { return a }':                                       'pure builtin value expressions'
+		'fn f(a int) int ensures &a == &a { return a }':                                      'unsupported expression'
+		'fn f(a []int) int ensures a.contains(1) { return 1 }':                               'unsupported expression'
+		'fn f(a int) int ensures \$if true { true } \$else { false } { return a }':           'pure builtin value expressions'
+		'fn f(a int) int ensures @LINE == @LINE { return a }':                                'compile-time expressions'
+		'fn f(a int) int ensures a.@LINE == a.@LINE { return a }':                            'compile-time expressions'
+		'fn f(a int) int ensures unsafe { true } { return a }':                               'pure builtin value expressions'
+		'fn f(a string) string ensures "\${a}" == a { return a }':                            'pure builtin value expressions'
+		'fn f(a string) string ensures "\${\$if true { a } \$else { a }}" == a { return a }': 'pure builtin value expressions'
 	}
 	for source, message in cases {
 		for preserve in [false, true] {

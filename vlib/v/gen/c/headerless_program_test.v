@@ -285,10 +285,8 @@ fn main() {
 }
 
 fn assert_self_c_directory_bindings(code string) {
-	$if !windows {
-		assert code.starts_with('DIR* fdopendir(') || code.contains('\nDIR* fdopendir('), 'the CLI needs the pointer-returning POSIX fdopendir binding'
-		assert code.starts_with('DIR* opendir(') || code.contains('\nDIR* opendir('), 'the CLI needs the pointer-returning POSIX opendir binding'
-	}
+	assert code.starts_with('DIR* fdopendir(') || code.contains('\nDIR* fdopendir('), 'the CLI needs the pointer-returning POSIX fdopendir binding'
+	assert code.starts_with('DIR* opendir(') || code.contains('\nDIR* opendir('), 'the CLI needs the pointer-returning POSIX opendir binding'
 }
 
 fn assert_self_c_compiler_owned_includes(code string) {
@@ -325,17 +323,19 @@ fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 	c_file := os.join_path(root, 'v.c')
 	generate_headerless_self_c(c_file, ['-gc', 'none', '-prealloc', '-compile-backend', 'fastc'])!
 	native := os.read_file(c_file)!
-	assert_self_c_directory_bindings(native)
+	assert native.len > 0
 	// Windows host C is not headerless: builtin_windows.c.v and other Windows modules
 	// include CRT and SDK headers (io.h, fcntl.h, windows.h, ...), even with
 	// `-d no_segfault_handler`.
 	$if !windows {
+		assert_self_c_directory_bindings(native)
 		assert_self_c_compiler_owned_includes(native)
 	}
 
-	// The literal-output suite already exercises both spellings of portable C.
+	// On Windows explicitly target Linux so the strict portable-header contract
+	// is tested too, rather than applying it to the SDK-backed Windows snapshot.
 	// On Linux the compiler snapshot is also used by the target syntax checks.
-	portable_file := $if linux {
+	portable_file := $if linux || windows {
 		headerless_linux_bootstrap_c()!
 	} $else {
 		generate_headerless_self_c(c_file, ['-cross'])!
@@ -349,12 +349,24 @@ fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 	assert headerless.contains('#define CUSTOM_DEFINE_v3_headerless_bootstrap')
 	assert !headers.contains('#define CUSTOM_DEFINE_v3_headerless_bootstrap')
 	assert headers.contains('\n#include <stdint.h>\n')
-	// On a Windows host the portable snapshot targets Windows. Windows snapshots embed
-	// SDK-backed helpers (see `headerless_snapshot` in the driver), so they keep system
-	// `#include`s, each preceded by the TinyCC glibc feature probe.
-	$if !windows {
-		assert_self_c_compiler_owned_includes(headerless)
+	assert_self_c_compiler_owned_includes(headerless)
+}
+
+fn test_windows_self_c_compiles_to_object_with_native_headers() {
+	$if !windows || freestanding {
+		return
 	}
+	root := os.join_path(os.vtmp_dir(), 'windows_native_self_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	object_file := os.join_path(root, 'v.o')
+	// Keep the host compiler selection (including MSVC) from VFLAGS. The native
+	// CRT/SDK headers must compile; object output avoids unrelated link failures.
+	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none', '-prealloc',
+		'-compile-backend', 'fastc', '-no-retry-compilation', '-o', object_file,
+		os.join_path(@VEXEROOT, 'cmd', 'v')], '', map[string]string{})
+	assert compiled.exit_code == 0, compiled.output
+	assert os.is_file(object_file), compiled.output
 }
 
 struct HeaderlessSyntaxCheck {

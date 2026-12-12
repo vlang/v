@@ -202,6 +202,7 @@ mut:
 	pending_decl_attrs                []string
 	pending_decl_attr_kinds           []int
 	pending_decl_attr_sources         []string
+	pending_decl_has_non_plain_attrs  bool
 	in_for_container                  bool
 	in_select_branch_condition        int
 	in_match_branch_condition         int
@@ -224,8 +225,12 @@ mut:
 	anonymous_struct_types            AnonymousStructShapeCache
 	anonymous_union_types             AnonymousStructShapeCache
 	anonymous_struct_count            int
-	sql_query_data_aliases            map[string]bool
-	export_records                    []ExportRecord
+	// anonymous_aggregate_scope caches the name part that anonymous aggregates of
+	// anonymous_aggregate_scope_file get; see anonymous_aggregate_file_scope.
+	anonymous_aggregate_scope      string
+	anonymous_aggregate_scope_file string
+	sql_query_data_aliases         map[string]bool
+	export_records                 []ExportRecord
 	// The offsets of the `#line` directives of the file that are between statements, or in
 	// skipped code; report_misplaced_line_directives reports the others.
 	accepted_line_directives map[int]bool
@@ -336,9 +341,10 @@ struct ComptimeValueUndo {
 }
 
 struct ParsedFieldAttrs {
-	attrs   []string
-	kinds   []int
-	sources []string
+	attrs               []string
+	kinds               []int
+	sources             []string
+	has_non_plain_attrs bool
 }
 
 enum InlineAsmMnemonicState {
@@ -558,6 +564,7 @@ fn (mut p Parser) reset_file_state(path string) {
 	p.pending_decl_attrs.clear()
 	p.pending_decl_attr_kinds.clear()
 	p.pending_decl_attr_sources.clear()
+	p.pending_decl_has_non_plain_attrs = false
 	p.in_map_value = 0
 	p.comptime_local_values.clear()
 	p.comptime_value_undos.clear()
@@ -1634,6 +1641,16 @@ fn (mut p Parser) top_level_stmt() flat.NodeId {
 			p.next()
 			return flat.empty_node
 		}
+		.lcbr {
+			id := p.stmt()
+			// Tell a written block apart from a compile-time-selected branch, which
+			// is flattened into the synthetic main and into the formatted file.
+			if int(id) >= 0 && int(id) < p.a.nodes.len && p.a.nodes[int(id)].kind == .block
+				&& p.a.nodes[int(id)].value == '' {
+				p.a.nodes[int(id)].value = flat.top_level_scope_block
+			}
+			return id
+		}
 		else {
 			return p.stmt()
 		}
@@ -1661,6 +1678,7 @@ fn (mut p Parser) parse_decl_after_attrs() flat.NodeId {
 		p.pending_decl_attrs.clear()
 		p.pending_decl_attr_kinds.clear()
 		p.pending_decl_attr_sources.clear()
+		p.pending_decl_has_non_plain_attrs = false
 		if p.cur_decl_is_fn() {
 			p.disable_fn_body = true
 			res := p.top_level_stmt()
@@ -1709,6 +1727,7 @@ fn (mut p Parser) parse_pending_decl_attrs() {
 	p.pending_decl_attrs << parsed.attrs
 	p.pending_decl_attr_kinds << parsed.kinds
 	p.pending_decl_attr_sources << parsed.sources
+	p.pending_decl_has_non_plain_attrs = p.pending_decl_has_non_plain_attrs || parsed.has_non_plain_attrs
 }
 
 fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
@@ -1716,6 +1735,7 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 		p.pending_decl_attrs.clear()
 		p.pending_decl_attr_kinds.clear()
 		p.pending_decl_attr_sources.clear()
+		p.pending_decl_has_non_plain_attrs = false
 		return
 	}
 	mut id := decl_id
@@ -1748,6 +1768,7 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 	p.pending_decl_attrs.clear()
 	p.pending_decl_attr_kinds.clear()
 	p.pending_decl_attr_sources.clear()
+	p.pending_decl_has_non_plain_attrs = false
 }
 
 fn (mut p Parser) apply_decl_attr_flags(attrs []string) {
@@ -4622,6 +4643,7 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 	mut attrs := []string{}
 	mut kinds := []int{}
 	mut sources := []string{}
+	mut has_non_plain_attrs := false
 	mut deprecated_after_spans := []token.Pos{}
 	mut groups := 0
 	for p.tok == .attribute || p.tok == .lsbr {
@@ -4640,6 +4662,7 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			p.record_diagnostic_span('attributes cannot be empty', group_start, p.tok_end)
 		}
 		if p.tok == .key_if {
+			has_non_plain_attrs = true
 			p.next()
 			cond := p.parse_attribute_comptime_cond()
 			if p.prefs.is_fmt {
@@ -4711,6 +4734,7 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 				}
 			}
 			if p.tok == .lpar {
+				has_non_plain_attrs = true
 				attr_name := piece
 				track_call := is_name_piece && (flat.attribute_schema_name_candidate(attr_name)
 					|| attr_name == 'repeatable')
@@ -4836,9 +4860,10 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 		}
 	}
 	return ParsedFieldAttrs{
-		attrs:   attrs
-		kinds:   kinds
-		sources: sources
+		attrs:               attrs
+		kinds:               kinds
+		sources:             sources
+		has_non_plain_attrs: has_non_plain_attrs
 	}
 }
 
@@ -7203,6 +7228,14 @@ fn (p &Parser) resolve_comptime_cached_values_mode(cond string, preserve_flags b
 					out.write_string(value)
 					continue
 				}
+				// `$if c_std == 'c11'` reads the effective C standard, which
+				// combines `-std` with `-c-extensions`. Quoting keeps it a scalar
+				// for the checker and transform passes that re-evaluate a deferred
+				// condition.
+				if name == 'c_std' {
+					out.write_string("'${pref.c_effective_standard(p.prefs.c_std, p.prefs.c_extensions)}'")
+					continue
+				}
 			}
 			out.write_string(name)
 			continue
@@ -7416,8 +7449,8 @@ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
 			else { none }
 		}
 	}
-	a := strconv.parse_int(left, 0, 64) or { return none }
-	b := strconv.parse_int(right, 0, 64) or { return none }
+	a := comptime_int_literal_value(left) or { return none }
+	b := comptime_int_literal_value(right) or { return none }
 	return match node.op {
 		.eq { (a == b).str() }
 		.ne { (a != b).str() }
@@ -7427,6 +7460,14 @@ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
 		.ge { (a >= b).str() }
 		else { none }
 	}
+}
+
+// comptime_int_literal_value parses an integer literal of a comptime condition. Without a
+// `0b`, `0o` or `0x` prefix it is decimal, as in V, so `010` is 10 and not octal 8.
+fn comptime_int_literal_value(text string) ?i64 {
+	base := util.v_literal_parse_base(text)
+	digits := if base == 10 && text.contains('_') { text.replace('_', '') } else { text }
+	return strconv.parse_int(digits, base, 64) or { return none }
 }
 
 fn (p &Parser) comptime_string_call_value(node flat.Node, depth int) ?string {
@@ -13487,7 +13528,12 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				if p.tok == .lcbr {
 					return p.struct_init(flat.source_type_id(chan_type))
 				}
-				return p.add_node(flat.Node{ kind: .ident, source_value: flat.source_type_id(chan_type) })
+				// Span the whole type, so vfmt does not read the following token as its source.
+				return p.add_node(flat.Node{
+					kind:         .ident
+					source_value: flat.source_type_id(chan_type)
+					pos:          token.new_span(p.cur_file_id, name_pos, p.prev_tok_end)
+				})
 			}
 			// map init: map[K]V{} or map[K]V{k1: v1, ...}
 			if name == 'map' && p.tok == .lsbr {
@@ -18907,7 +18953,7 @@ fn (mut p Parser) parse_anonymous_aggregate_type(is_union bool) u32 {
 fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_names []string, field_types []u32, inferred bool, is_union bool, aggregate_start int) u32 {
 	p.anonymous_struct_count++
 	name_prefix := if is_union { 'AnonUnion' } else { 'AnonStruct' }
-	name := '${name_prefix}_${local_type_scope_part(p.cur_file)}_${p.anonymous_struct_count}'
+	name := '${name_prefix}_${p.anonymous_aggregate_file_scope()}_${p.anonymous_struct_count}'
 	name_id := flat.source_type_id(name)
 	p.a.synthesized_anon_struct_types[name_id] = true
 	if inferred {
@@ -18959,6 +19005,50 @@ fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_nam
 		}
 	}
 	return name_id
+}
+
+// anonymous_aggregate_file_scope returns the part of the generated names of the current file's
+// anonymous structs and unions that tells them apart from those of other files. It is the
+// file's path relative to the V root, the project root or the module search path that
+// contains it, so the generated C does not depend on where the sources are checked out. A
+// module's files share one directory, so its names stay unique; the C names add the module.
+fn (mut p Parser) anonymous_aggregate_file_scope() string {
+	if p.anonymous_aggregate_scope_file == p.cur_file && p.anonymous_aggregate_scope.len > 0 {
+		return p.anonymous_aggregate_scope
+	}
+	p.anonymous_aggregate_scope_file = p.cur_file
+	p.anonymous_aggregate_scope = local_type_scope_part(anonymous_aggregate_relative_path(p.cur_file,
+		p.prefs))
+	return p.anonymous_aggregate_scope
+}
+
+// anonymous_aggregate_relative_path returns `path` relative to the first root of `prefs`
+// that contains it, with `/` separators. A file under no root gets its file name and a
+// hash of its full path, as files of one module can be in different directories.
+fn anonymous_aggregate_relative_path(path string, prefs &pref.Preferences) string {
+	if path.len == 0 {
+		return path
+	}
+	real := os.real_path(path).replace('\\', '/')
+	mut roots := []string{cap: prefs.module_search_paths.len + 2}
+	roots << prefs.vroot
+	roots << prefs.module_resolution_root
+	roots << prefs.module_search_paths
+	for root in roots {
+		if root.len == 0 {
+			continue
+		}
+		clean_root := os.real_path(root).replace('\\', '/').trim_right('/')
+		if clean_root.len > 0 && real.len > clean_root.len + 1 && real.starts_with(clean_root)
+			&& real[clean_root.len] == `/` {
+			return real[clean_root.len + 1..]
+		}
+	}
+	mut hash := u32(2166136261)
+	for ch in real {
+		hash = (hash ^ u32(ch)) * 16777619
+	}
+	return '${os.file_name(real)}_${hash:08x}'
 }
 
 fn (p &Parser) current_local_type_scope() string {

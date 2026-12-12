@@ -87,7 +87,7 @@ fn test_c_typedef_aliases_are_preserved_for_x11_abi_shapes() {
 	assert compact.contains('NativeAtomactual_type'), c_code
 	assert compact.contains('NativeULongitem_count'), c_code
 	assert compact.contains('NativeULongbytes_after'), c_code
-	assert compact.contains('XLookupString(&event,NULL,0,&keysym,NULL);'), c_code
+	assert compact.contains('XLookupString(&event,V_NULL,0,&keysym,V_NULL);'), c_code
 	assert compact.contains('XSetWMProtocols(display,window,&protocols[0],1);'), c_code
 	// `actual_format` is a V `int` (i64) passed as a C `int *`, so it goes through a C `int`
 	// temporary that is copied back after the call (25f5ced70b, int -> i64).
