@@ -25,3 +25,30 @@ fn test_assign_fixed_array_values_to_option_fields() {
 	assert options.one_dimensional? == [u8(7), 8, 9, 10]!
 	assert options.two_dimensional? == [[u8(1), 2, 3]!, [u8(4), 5, 6]!]!
 }
+
+fn make_option() ?string {
+	return none
+}
+
+fn test_assign_option_of_array_index() {
+	arr := [make_option()]
+	unwrapped := arr[99] or { 'unknown' } // <- out of bounds access!
+	assert '${unwrapped}' == 'unknown'
+}
+
+struct Foo {
+mut:
+	bar ?fn (string) string
+}
+
+fn test_assign_option_of_struct_fntype_field() {
+	mut foo := Foo{}
+	foo.bar = fn (s string) string {
+		return s
+	}
+	if ff := foo.bar {
+		ret := ff('hello')
+		println(ret)
+		assert ret == 'hello'
+	}
+}
