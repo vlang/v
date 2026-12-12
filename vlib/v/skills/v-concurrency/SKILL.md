@@ -1,6 +1,6 @@
 ---
 name: v-concurrency
-description: V's concurrency primitives - spawn and its thread handles, shared values with lock and rlock, the sync module (channels, Mutex, RwMutex, WaitGroup, Once, select), atomics, and parallel.amap for parallel map and run. Use when writing code with threads, channels, locks, shared mutable state, a WaitGroup, or a race, and when reviewing V code that touches them. Covers how to wait for spawned work and why a detached spawn is a bug. Does not cover the mutability rules a lock protects (see v-lang), the build and test loop (see v-workflow), web servers (see v-veb), scripting a task in V (see v-scripts), or the wider command surface (see v-tools).
+description: V's concurrency primitives - spawn and its thread handles, shared values with lock and rlock, the sync module (channels, Mutex, RwMutex, WaitGroup, TaskGroup, Once, select), atomics, and parallel.amap for parallel map and run. Use when writing code with threads, channels, locks, shared mutable state, a WaitGroup, or a race, and when reviewing V code that touches them. Covers how to wait for spawned work and why a detached spawn is a bug. Does not cover the mutability rules a lock protects (see v-lang), the build and test loop (see v-workflow), web servers (see v-veb), scripting a task in V (see v-scripts), or the wider command surface (see v-tools).
 license: MIT
 ---
 
@@ -25,6 +25,7 @@ values and locks when the tasks have to talk to each other.
 | Process a slice, discard results | `parallel.run(items, worker)` |
 | A fixed number of independent tasks | `spawn f()`, then `.wait()` on the threads |
 | Tasks that return nothing to collect | `sync.WaitGroup` |
+| Tasks that return values, joined as a scope | `sync.TaskGroup[T]` |
 | Hand work to a pool | a channel plus a fixed set of consumers |
 | Share mutable state | a `shared` value with `lock` / `rlock`, or a `sync.Mutex` |
 | Initialise once, lazily | `sync.new_once()` |
@@ -115,6 +116,37 @@ The rules that matter:
 
 `wg.go(f)` does the `add(1)` and starts the thread, which calls `done()` when `f`
 returns.
+
+## Structured concurrency with TaskGroup
+
+`sync.TaskGroup[T]` runs closures concurrently, joins all of them, and returns
+their results in submission order. The first child error cancels the group, and
+`with_task_group` owns the join so a scope cannot forget it:
+
+```v ignore
+import sync
+
+fn square(n int) !int {
+	return n * n
+}
+
+fn main() {
+	values := sync.with_task_group[int](fn (mut group sync.TaskGroup[int]) ! {
+		for n in [1, 2, 3] {
+			group.spawn(fn [n] () !int {
+				return square(n)
+			})!
+		}
+	})!
+	assert values == [1, 4, 9]
+}
+```
+
+Spawning after `wait` has started is an error, and a group is single-use: wait
+once. Cancellation is cooperative - `group.context()` gives a `TaskContext`
+whose `check_cancelled()` returns an error once the group is cancelled, and a
+child that never checks still runs to completion. The first error is returned
+after every child has finished, so one slow sibling delays the error.
 
 ## Sharing state needs a lock
 
