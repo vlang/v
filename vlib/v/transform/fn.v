@@ -14762,7 +14762,8 @@ fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.Nod
 			// An immutable `.amp` parameter was inferred for a pipe lambda and retains
 			// the source language's auto-dereferenced value semantics. Adapted function
 			// literals preserve their source parameter operator instead.
-			if !param.is_mut && param.op != .amp && resolved_param_type_shape.has(.pointer) {
+			if !param.is_mut && param.op != .amp && !param.is_generic_value_param()
+				&& resolved_param_type_shape.has(.pointer) {
 				t.mark_var_as_ref_param(param.value)
 			}
 			if t.is_fixed_array_type(param.typ) {
