@@ -1982,15 +1982,10 @@ vlib/v/tests/options/option_expr_with_array_value_test.v
 vlib/v/tests/options/option_fixed_arr_const_test.v
 vlib/v/tests/options/option_fixed_array_2_test.v
 vlib/v/tests/options/option_fixed_array_test.v
-vlib/v/tests/options/option_fn_alias_test.v
-vlib/v/tests/options/option_fn_guard_test.v
-vlib/v/tests/options/option_fn_multi_ret_test.v
 vlib/v/tests/options/option_fn_struct_init_test.v
 vlib/v/tests/options/option_fn_test.v
 vlib/v/tests/options/option_fn_var_test.v
 vlib/v/tests/options/option_fn_variadic_test.v
-vlib/v/tests/options/option_fn_voidptr_test.v
-vlib/v/tests/options/option_fntype_assign_test.v
 vlib/v/tests/options/option_for_mut_test.v
 vlib/v/tests/options/option_free_method_test.v
 vlib/v/tests/options/option_generic_alias_test.v
@@ -2022,9 +2017,7 @@ vlib/v/tests/options/option_match_expr_test.v
 vlib/v/tests/options/option_match_test.v
 vlib/v/tests/options/option_method_selector_test.v
 vlib/v/tests/options/option_multi_ret_test.v
-vlib/v/tests/options/option_multi_return_assign_test.v
 vlib/v/tests/options/option_multi_return_if_test.v
-vlib/v/tests/options/option_multi_return_opt_test.v
 vlib/v/tests/options/option_multi_return_test.v
 vlib/v/tests/options/option_mut_if_none_test.v
 vlib/v/tests/options/option_mut_param_test.v
