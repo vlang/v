@@ -5001,6 +5001,11 @@ fn (t &Transformer) clean_map_type(typ_id u32) u32 {
 			clean = t.trimmed_type_id(t.trim_pointer_type(clean))
 			continue
 		}
+		if shape.has(.optional) || shape.has(.result_type) {
+			// `?map[K]V` / `!map[K]V` still carry a map literal's element types.
+			clean = t.optional_base_type(clean)
+			continue
+		}
 		break
 	}
 	return t.normalize_type_alias(clean)
