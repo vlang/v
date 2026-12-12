@@ -1,0 +1,28 @@
+## Description
+
+`veb.oauth` helps a `veb` application exchange an OAuth authorization code
+for an access token.
+
+- `Context{token_url, client_id, client_secret, redirect_uri, token_post_type}`
+  describes the OAuth provider. `get_token(code)` posts the code to
+  `token_url` and returns the response body (usually JSON containing the
+  access token), or an empty string when the request fails.
+- `Request{client_id, client_secret, code, state}` describes an incoming
+  callback request.
+- `TokenPostType` selects whether the token request is sent as `.form`
+  (the default) or `.json`.
+
+```v
+import veb.oauth
+
+fn main() {
+	ctx := oauth.Context{
+		token_url:     'https://oauth.example.com/token'
+		client_id:     'client-id'
+		client_secret: 'client-secret'
+		redirect_uri:  'http://localhost:8080/callback'
+	}
+	token := ctx.get_token('authorization-code')
+	println(token)
+}
+```

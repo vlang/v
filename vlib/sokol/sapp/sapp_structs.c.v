@@ -301,6 +301,7 @@ pub mut:
 
 pub type Event = C.sapp_event
 
+// str returns a short debug representation of the event.
 pub fn (e &Event) str() string {
 	return 'evt: frame_count=${e.frame_count}, type=${EventType(e.type)}'
 }

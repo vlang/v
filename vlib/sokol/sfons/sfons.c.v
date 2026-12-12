@@ -22,16 +22,19 @@ pub fn create(width int, height int, flags int) &fontstash.Context {
 	return C.sfons_create(&desc)
 }
 
+// destroy frees a Context created by create.
 @[inline]
 pub fn destroy(ctx &fontstash.Context) {
 	C.sfons_destroy(ctx)
 }
 
+// rgba packs 8-bit RGBA components into the u32 color format used by fontstash.
 @[inline]
 pub fn rgba(r u8, g u8, b u8, a u8) u32 {
 	return C.sfons_rgba(r, g, b, a)
 }
 
+// flush uploads pending text to the atlas and draws it through sokol_gfx.
 @[inline]
 pub fn flush(ctx &fontstash.Context) {
 	C.sfons_flush(ctx)
