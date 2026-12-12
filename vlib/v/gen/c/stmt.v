@@ -5117,7 +5117,7 @@ fn lower_c_inline_asm_operand(source string, arch string, aliases map[string]boo
 	if is_c_inline_asm_number(operand) {
 		return if is_directive {
 			operand
-		} else if arch in ['arm64', 'aarch64'] {
+		} else if arch in ['arm64', 'aarch64', 'arm32', 'arm', 'aarch32'] {
 			'#${operand}'
 		} else if is_c_inline_asm_x86_arch(arch) {
 			'\$${operand}'
@@ -5173,11 +5173,24 @@ fn c_inline_asm_local_label_reference(source string) ?string {
 }
 
 fn lower_c_inline_asm_address(source string, arch string, aliases map[string]bool, is_extended bool) string {
-	if arch in ['arm64', 'aarch64'] {
+	if arch in ['arm64', 'aarch64', 'arm32', 'arm', 'aarch32', 'sparc64'] {
 		return '[${lower_c_inline_asm_atoms(source.trim_space(), arch, aliases, is_extended)}]'
 	}
-	if !is_c_inline_asm_x86_arch(arch) && arch !in ['rv64', 'riscv64'] {
-		return '[${source}]'
+	if arch == 'loongarch64' {
+		parts := source.split('+')
+		base := lower_c_inline_asm_atoms(parts[0].trim_space(), arch, aliases, is_extended)
+		mut displacement := ''
+		for part in parts[1..] {
+			trimmed := part.trim_space()
+			if is_c_inline_asm_number(trimmed) {
+				displacement = trimmed
+			}
+		}
+		return '${base}, ${if displacement.len > 0 { displacement } else { '0' }}'
+	}
+	if !is_c_inline_asm_x86_arch(arch)
+		&& arch !in ['rv64', 'riscv64', 'ppc64', 'ppc64le', 's390x'] {
+		return '[${lower_c_inline_asm_atoms(source, arch, aliases, is_extended)}]'
 	}
 	parts := source.split('+')
 	if parts.len == 1 {
