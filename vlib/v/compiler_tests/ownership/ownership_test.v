@@ -463,6 +463,281 @@ fn main() {
 	}
 }
 
+fn test_ownership_reassigned_reference_releases_old_borrow() {
+	v3_bin := ownership_compiler
+	ok := run_ownership_check(v3_bin, 'reassign_ref_releases_borrow', "
+fn main() {
+	mut s := 's'.to_owned()
+	mut t := 't'.to_owned()
+	mut r := &s
+	r = &t
+	u := s
+	println(u)
+	_ = r
+}
+")
+	assert ok.exit_code == 0, ok.output
+
+	ok_block := run_ownership_check(v3_bin, 'block_borrow_released', "
+fn main() {
+	s := 'hello'.to_owned()
+	{
+		r := &s
+		_ = r
+	}
+	u := s
+	println(u)
+}
+")
+	assert ok_block.exit_code == 0, ok_block.output
+
+	fail_borrow_before_owned := run_ownership_check(v3_bin, 'borrow_before_owned_reassign', "
+fn main() {
+	mut s := ''
+	r := &s
+	s = 'hello'.to_owned()
+	t := s
+	_ = r
+	_ = t
+}
+")
+	assert fail_borrow_before_owned.exit_code != 0
+	assert fail_borrow_before_owned.output.contains('cannot assign to `s` because it is borrowed by `r`'), fail_borrow_before_owned.output
+
+	fail_paren_borrow := run_ownership_check(v3_bin, 'parenthesized_borrow_then_move', "
+fn main() {
+	s := 'hello'.to_owned()
+	r := (&s)
+	t := s
+	_ = r
+	_ = t
+}
+")
+	assert fail_paren_borrow.exit_code != 0
+	assert fail_paren_borrow.output.contains('cannot move `s` because it is borrowed by `r`'), fail_paren_borrow.output
+
+	fail_array_stored_borrow := run_ownership_check(v3_bin, 'array_stored_borrow_then_move', "
+fn main() {
+	s := 'hello'.to_owned()
+	arr := [&s]
+	t := s
+	_ = arr
+	_ = t
+}
+")
+	assert fail_array_stored_borrow.exit_code != 0
+	assert fail_array_stored_borrow.output.contains('cannot move `s` because it is borrowed by `arr[0]`'), fail_array_stored_borrow.output
+
+	fail_struct_stored_borrow := run_ownership_check(v3_bin, 'struct_stored_borrow_then_move', "
+struct Holder {
+	p &string
+}
+
+fn main() {
+	s := 'hello'.to_owned()
+	h := Holder{p: &s}
+	t := s
+	_ = h
+	_ = t
+}
+")
+	assert fail_struct_stored_borrow.exit_code != 0
+	assert fail_struct_stored_borrow.output.contains('cannot move `s` because it is borrowed by `h.p`'), fail_struct_stored_borrow.output
+
+	fail_alias := run_ownership_check(v3_bin, 'reference_alias_keeps_borrow', "
+fn main() {
+	s := 's'.to_owned()
+	other := 'other'.to_owned()
+	mut r := &s
+	r2 := r
+	r = &other
+	u := s
+	println(u)
+	_ = r2
+}
+")
+	assert fail_alias.exit_code != 0
+	assert fail_alias.output.contains('cannot move `s` because it is borrowed by `r2`'), fail_alias.output
+}
+
+fn test_ownership_dead_borrower_releases_borrow_on_reassign() {
+	v3_bin := ownership_compiler
+	// NLL-lite (see #32455): `s` is never read after `s.run()`, so its loan on
+	// `conn` is dead and the reassignment below must be accepted.
+	ok := run_autofree_check(v3_bin, 'dead_borrow_reassign', "
+struct Conn {
+mut:
+	name    string
+	in_work bool
+}
+
+struct Stmt {
+	c &Conn
+}
+
+fn (s Stmt) run() {
+	println(s.c.name)
+}
+
+fn start(mut conn Conn) {
+	s := Stmt{
+		c: &conn
+	}
+	s.run()
+	conn.in_work = false
+}
+
+fn main() {
+	mut conn := Conn{
+		name: 'x'
+	}
+	start(mut conn)
+}
+")
+	assert ok.exit_code == 0, ok.output
+
+	// A borrower that is read after the reassignment keeps the loan alive.
+	fail := run_autofree_check(v3_bin, 'live_borrow_reassign', "
+struct Conn {
+mut:
+	name    string
+	in_work bool
+}
+
+struct Stmt {
+	c &Conn
+}
+
+fn (s Stmt) run() {
+	println(s.c.name)
+}
+
+fn start(mut conn Conn) {
+	s := Stmt{
+		c: &conn
+	}
+	s.run()
+	conn.in_work = false
+	s.run()
+}
+
+fn main() {
+	mut conn := Conn{
+		name: 'x'
+	}
+	start(mut conn)
+}
+")
+	assert fail.exit_code != 0
+	assert fail.output.contains('cannot assign to `conn.in_work` because `conn` is borrowed by `s.c`'), fail.output
+}
+
+// test_ownership_dead_plus_live_borrow_still_rejects_on_reassign covers the
+// multi-borrow hole: releasing one dead loan must not accept the reassignment
+// while a second loan on the same place is still live.
+fn test_ownership_dead_plus_live_borrow_still_rejects_on_reassign() {
+	v3_bin := ownership_compiler
+	// Independent borrowers: `s` is dead after `s.run()`, but `t` is still
+	// live after the reassignment, so it must be rejected naming `t.c`.
+	fail := run_autofree_check(v3_bin, 'dead_plus_live_borrow_reassign', "
+struct Conn {
+mut:
+	name    string
+	in_work bool
+}
+
+struct Stmt {
+	c &Conn
+}
+
+fn (s Stmt) run() {
+	println(s.c.name)
+}
+
+fn start(mut conn Conn) {
+	s := Stmt{
+		c: &conn
+	}
+	t := Stmt{
+		c: &conn
+	}
+	s.run()
+	conn.in_work = false
+	t.run()
+}
+
+fn main() {
+	mut conn := Conn{
+		name: 'x'
+	}
+	start(mut conn)
+}
+")
+	assert fail.exit_code != 0
+	assert fail.output.contains('cannot assign to `conn.in_work` because `conn` is borrowed by `t.c`'), fail.output
+
+	// Copied borrower: `t := s` aliases the same loan, so the live use of `t`
+	// after the reassignment must still be rejected naming `t`.
+	fail_alias := run_ownership_check(v3_bin, 'dead_plus_live_borrow_reassign_alias', "
+struct Conn {
+mut:
+	name    string
+	in_work bool
+}
+
+fn main() {
+	mut conn := Conn{
+		name:    'x'
+		in_work: true
+	}
+	s := &conn
+	t := s
+	println(s.name)
+	conn.in_work = false
+	println(t.name)
+}
+")
+	assert fail_alias.exit_code != 0
+	assert fail_alias.output.contains('cannot assign to `conn.in_work` because `conn` is borrowed by `t`'), fail_alias.output
+
+	// Both borrowers dead: the reassignment stays accepted.
+	ok := run_autofree_check(v3_bin, 'dead_dead_borrow_reassign', "
+struct Conn {
+mut:
+	name    string
+	in_work bool
+}
+
+struct Stmt {
+	c &Conn
+}
+
+fn (s Stmt) run() {
+	println(s.c.name)
+}
+
+fn start(mut conn Conn) {
+	s := Stmt{
+		c: &conn
+	}
+	t := Stmt{
+		c: &conn
+	}
+	s.run()
+	t.run()
+	conn.in_work = false
+}
+
+fn main() {
+	mut conn := Conn{
+		name: 'x'
+	}
+	start(mut conn)
+}
+")
+	assert ok.exit_code == 0, ok.output
+}
+
 fn test_ownership_move_on_call_and_borrowed_call_ok() {
 	v3_bin := ownership_compiler
 
