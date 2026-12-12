@@ -38,3 +38,26 @@ fn main() {
 For plain archives, use `tar.read_tar_file(path, reader)!`.
 
 Look also in `examples` folder the `tar_gz_reader.v` program.
+
+### Safe Extraction
+
+`extract_tar_file` and `extract_tar_gz_file` write an archive below a destination directory
+with tar-slip protections: absolute paths, `..` components, paths that go through an existing
+symbolic link, Windows reserved device names and alternate data streams are rejected, and
+links, devices and FIFOs are skipped instead of created. Size and entry limits bound hostile
+archives.
+
+```v
+import archive.tar
+
+fn main() {
+	files := tar.extract_tar_file('archive.tar', 'out', tar.ExtractOptions{
+		max_total_size: 64 * 1024 * 1024
+		max_entries:    1000
+	})!
+	println(files)
+}
+```
+
+Use `tar.new_extractor` with `tar.read_tar_file` when you need the list of skipped
+entries or the extractor state afterwards.
