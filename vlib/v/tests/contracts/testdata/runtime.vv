@@ -1,5 +1,3 @@
-import os
-
 fn maximum(a u32, b u32) u32
 requires
 	a >= u32(0)
@@ -159,7 +157,7 @@ ensures false
 }
 
 fn main() {
-	match os.args[1] {
+	match arguments()[1] {
 		'scalar' { scalar() }
 		'values' { values() }
 		'formatter' { same(FormattedRecord{value: 1}, FormattedRecord{value: 2}) }
