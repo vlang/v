@@ -115,6 +115,7 @@ mut:
 	constant_stack       []string
 	function_name        string
 	return_type          Scalar
+	return_bindings      []ReturnBinding
 	return_record        string
 	method_exit          MethodExit
 	method_steps_left    int
@@ -383,6 +384,11 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 			if g.in_defer {
 				return g.failure(node, 'return inside a defer block is unsupported')
 			}
+			if g.return_bindings.len > 0 {
+				g.check_named_return(node, mut state)!
+				state.path = 'false'
+				return
+			}
 			mut returned := Value{ typ: .void }
 			if g.return_type == .void {
 				if node.children_count != 0 {
@@ -415,6 +421,12 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 }
 
 fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
+	count := node.value.int()
+	if node.kind == .decl_assign && count >= 2 && node.value == count.str()
+		&& node.children_count == count + 1 && g.a.child_node(node, 1).kind == .call {
+		g.destructure_named_call(node, count, mut state)!
+		return
+	}
 	if node.children_count != 2 || node.value != '' {
 		return g.failure(node, 'only single-variable assignments are supported')
 	}
@@ -596,5 +608,27 @@ fn (mut g Generator) obligation(node &flat.Node, description string, condition s
 			'\n(assert ${path})\n(assert (not ${condition}))\n(check-sat)\n'
 		inputs:        g.inputs.clone()
 		dependencies:  g.dependencies.clone()
+	}
+}
+
+fn (mut g Generator) destructure_named_call(node &flat.Node, count int, mut state State) ! {
+	mut outputs := []Value{}
+	g.call_with_results(g.a.child_node(node, 1), mut state, true, mut outputs)!
+	if outputs.len != count {
+		return g.failure(node, 'named return destructuring has the wrong number of bindings')
+	}
+	for i, value in outputs {
+		lhs := g.a.child_node(node, if i == 0 { 0 } else { i + 1 })
+		if lhs.kind != .ident {
+			return g.failure(lhs, 'named return destructuring requires local identifiers')
+		}
+		if lhs.value == '_' { continue }
+		if lhs.value in state.bindings {
+			return g.failure(lhs, 'variable `${lhs.value}` is already declared')
+		}
+		state.bindings[lhs.value] = Binding{
+			value:  value
+			is_mut: node.is_mut || lhs.is_mut
+		}
 	}
 }

@@ -59,6 +59,20 @@ fn test_recursion_and_sequence_proofs_with_solver() ! {
 	for bits in [32, 64] {
 		for source in [
 			recursive_count,
+			'fn pair(n int) (value int, positive bool)
+				requires n >= 0
+				ensures value == n
+				ensures positive == (n > 0)
+			{
+				if n == 0 { return 0, false }
+				previous, _ := pair(n - 1)
+				return previous + 1, true
+			}
+			fn caller() {
+				value, positive := pair(3)
+				assert value == 3
+				assert positive
+			}',
 			'fn down(flag bool, n u8) { if n > 0 { down(flag,n-1) } }',
 			'fn f(flag bool) {
 				mut items := []int{}
@@ -128,6 +142,14 @@ fn test_recursion_and_sequence_proofs_with_solver() ! {
 		}
 		bad := [
 			'fn f(n int) int ensures result == 0 { return f(n) }',
+			'fn pair(n int) (value int, positive bool)
+				requires n >= 0
+				ensures value == n
+				ensures positive == (n > 0)
+			{
+				previous, flag := pair(n)
+				return previous, flag
+			}',
 			'fn f(n int) { if n == 0 { f(n - 1) } }',
 			'fn f(n u32) { if n < 20 { f(n + 1) } }',
 			'fn f(n int) requires n > 0 { f(n - 1) }',

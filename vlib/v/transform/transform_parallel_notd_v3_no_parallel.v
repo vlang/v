@@ -4145,7 +4145,7 @@ struct BorrowPrescanArgs {
 	candidates voidptr // &[]BorrowCandidate
 	items      voidptr // &[]BorrowDeclItem
 	results    voidptr // &[]BorrowBodyResult
-	provenance voidptr // &[][]bool
+	provenance voidptr // &[]CallProvenanceDeclSummary
 	queue      chan int
 mut:
 	scope voidptr
@@ -4161,7 +4161,7 @@ fn borrow_prescan_thread(arg voidptr) voidptr {
 	candidates := unsafe { &[]BorrowCandidate(a.candidates) }
 	items := unsafe { &[]BorrowDeclItem(a.items) }
 	mut results := unsafe { &[]BorrowBodyResult(a.results) }
-	mut provenance := unsafe { &[][]bool(a.provenance) }
+	mut provenance := unsafe { &[]CallProvenanceDeclSummary(a.provenance) }
 	scope := transform_worker_scope_begin(true)
 	w.borrow_param_mentions = &BorrowParamMentions{}
 	for {
@@ -4247,7 +4247,7 @@ fn (mut t Transformer) prescan_fixed_array_borrow_bodies(candidates []BorrowCand
 	// helpers' own (see BorrowPrescan.release), not in the caller's.
 	master_scope := transform_worker_scope_begin(true)
 	mut results := []BorrowBodyResult{len: candidates.len}
-	mut provenance := [][]bool{len: items.len}
+	mut provenance := []CallProvenanceDeclSummary{len: items.len}
 	n_blocks := (items.len + borrow_prescan_block_items - 1) / borrow_prescan_block_items
 	queue := chan int{cap: n_blocks}
 	for block in 0 .. n_blocks {

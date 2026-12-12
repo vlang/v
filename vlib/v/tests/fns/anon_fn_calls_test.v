@@ -46,3 +46,21 @@ fn test_fix_issue_26498() {
 	]
 	assert count_messages(events)! == 3
 }
+
+struct TestA {
+	aa int
+}
+
+fn test_anonymous_functions_with_array_literals() {
+	func := fn () int {
+		arr := []TestA{}
+		return arr.len
+	}
+	assert func() == 0
+
+	func2 := fn () int {
+		arr := []TestA{}
+		return arr.len
+	}
+	assert func2() == 0
+}

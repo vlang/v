@@ -26,8 +26,8 @@ Only exclusive literal ranges such as `for i in 0 .. 4` can be unrolled. Project
 skips functions containing inclusive `...` loops and their callers. V rejects that syntax
 during ordinary compilation.
 
-Functions are checked under their `requires` clauses; `ensures` conditions bind `result` at
-each return. Calls prove preconditions and use the callee's postconditions.
+Functions are checked under their `requires` clauses; `ensures` conditions bind `result`
+or the named scalar return slots at each return. Calls prove preconditions and use the callee's postconditions.
 Direct recursive calls must decrease the first integer parameter and keep it nonnegative.
 They use the same function's postconditions by induction. A self-call does not add a circular
 dependency. The decrease and body obligations must all succeed.

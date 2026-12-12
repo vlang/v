@@ -2259,7 +2259,10 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	// return type
 	mut ret_type := 'void'
 	ret_type_start := p.tok_pos
-	if p.can_start_type_name() && !p.is_fn_contract_keyword() {
+	mut named_returns := []flat.NodeId{}
+	if p.is_named_contract_return_list() {
+		ret_type, named_returns = p.parse_named_contract_returns()
+	} else if p.can_start_type_name() && !p.is_fn_contract_keyword() {
 		ret_type = p.parse_type_name_bytes()
 		ret_type = p.validate_fn_return_type(ret_type, ret_type_start)
 		for generic_name in generic_params {
@@ -2284,9 +2287,26 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	}
 	mut contract_ids := []flat.NodeId{}
 	if p.is_fn_contract_keyword() {
-		contract_ids = p.parse_fn_contracts(param_ids, ret_type)
-		p.validate_fn_contract_signature(param_ids, ret_type, is_method, is_c_decl,
-			generic_params.len > 0, disable_body, name_pos)
+		contract_ids = p.parse_fn_contracts(param_ids, named_returns, ret_type)
+		p.validate_fn_contract_signature(param_ids, named_returns, ret_type, is_method,
+			is_c_decl, generic_params.len > 0, disable_body, name_pos)
+	}
+	if named_returns.len > 0 {
+		if !contract_ids.any(p.a.node(it).value == 'ensures') {
+			p.record_diagnostic('named return bindings require an `ensures` clause', ret_type_start)
+		}
+		if p.prefs.is_fmt || p.prefs.preserve_fn_contracts {
+			// Keep names for formatting and verification; the ABI uses only the types.
+			mut preserved := [p.add_node(flat.Node{
+				kind:           .fn_contract
+				value:          'returns'
+				children_start: p.add_children(named_returns)
+				children_count: flat.child_count(named_returns.len)
+				pos:            token.new_pos(p.cur_file_id, ret_type_start)
+			})]
+			preserved << contract_ids
+			contract_ids = preserved
+		}
 	}
 	if !p.prefs.is_fmt && p.tok == .lcbr && !p.seen_default_param_value
 		&& param_ids.any(p.a.node(it).kind == .param && p.a.node(it).typ == 0
@@ -2350,7 +2370,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	// body
 	mut body_ids := []flat.NodeId{}
 	if contract_ids.len > 0 && !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
-		body_ids << p.lower_fn_contracts(contract_ids)
+		body_ids << p.lower_fn_contracts(contract_ids, named_returns)
 	}
 	mut formatter_end := 0
 	prev_fn := p.cur_fn

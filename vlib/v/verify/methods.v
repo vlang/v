@@ -92,15 +92,18 @@ fn (mut g Generator) method_result(function Function, mut state State) !Value {
 	g.method_steps_left--
 	saved_exit := g.method_exit
 	saved_type := g.return_type
+	saved_bindings := g.return_bindings
 	saved_record := g.return_record
 	saved_defer := g.in_defer
 	g.method_exit = MethodExit{ active: true }
 	g.return_type = function.result_type
+	g.return_bindings = function.return_bindings
 	g.return_record = function.result_record
 	g.in_defer = false
 	defer {
 		g.method_exit = saved_exit
 		g.return_type = saved_type
+		g.return_bindings = saved_bindings
 		g.return_record = saved_record
 		g.in_defer = saved_defer
 	}
