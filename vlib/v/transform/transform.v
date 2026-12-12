@@ -25467,7 +25467,7 @@ fn (mut t Transformer) transform_infix_expr(id flat.NodeId, node flat.Node) flat
 // operators still require the type-specific dispatch, including aliases recovered
 // from the original element type of an indexed operand.
 fn (t &Transformer) checked_numeric_infix_can_skip_handlers(node flat.Node) bool {
-	if t.no_checked_numeric_infix || t.building_v || t.validating_generic_spec
+	if t.no_checked_numeric_infix || t.validating_generic_spec
 		|| t.cur_fn_is_generic || t.active_generic_params.len > 0
 		|| t.active_specialization_args.ids.len > 0 || t.smartcast_stack.len > 0 || isnil(t.tc)
 		|| node.children_count != 2 || node.op !in [.plus, .minus, .mul, .div, .mod, .eq, .ne,
@@ -25480,7 +25480,9 @@ fn (t &Transformer) checked_numeric_infix_can_skip_handlers(node flat.Node) bool
 	// operands the checker never typed. There the shortcut stays with the operands it
 	// did type as part of the concrete function being lowered: for those, nothing
 	// differs from a program without generics.
-	if !t.skip_generics && !(t.is_checked_item_source(lhs) && t.is_checked_item_source(rhs)) {
+	// A self-build can also synthesize nodes without specializing generics.
+	// Only use the shortcut inside the original checked function range.
+	if (t.building_v || !t.skip_generics) && !(t.is_checked_item_source(lhs) && t.is_checked_item_source(rhs)) {
 		return false
 	}
 	if !t.checked_numeric_infix_operand(lhs, node.op, true) {
