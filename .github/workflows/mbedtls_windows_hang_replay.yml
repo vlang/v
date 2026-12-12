@@ -1,0 +1,336 @@
+name: Diagnose Windows mbedTLS runtime stall
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mbedtls_windows_hang_replay.yml
+permissions:
+  contents: read
+jobs:
+  replay:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: 766ffe0e5c4f425523dcaa3d0bc7f62ef2f4e786
+            collector: default
+          - revision: 9a7809fca296b71b2230f065c305623f79183f70
+            collector: default
+          - revision: 9a7809fca296b71b2230f065c305623f79183f70
+            collector: no-gc
+          - revision: 9a7809fca296b71b2230f065c305623f79183f70
+            collector: bundled
+          - revision: 9a7809fca296b71b2230f065c305623f79183f70
+            collector: bundled-no-wrap
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      VTEST_FAIL_FAST: '1'
+      VJOBS: '4'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Prepare original compiler environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git rev-parse HEAD
+          if ((git rev-parse HEAD) -ne '${{ matrix.revision }}') { throw 'Unexpected revision' }
+          git hash-object vlib/net/mbedtls/mbedtls_concurrent_large_response_test.v vlib/net/http/transport_h2_test.v
+          .\.github\workflows\setup_windows_tool_cache.ps1
+          .\makev.bat -tcc
+          if ($LASTEXITCODE -ne 0) { throw "TCC bootstrap: $LASTEXITCODE" }
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: 'false'
+          symlink: 'false'
+          version: 'true'
+      - name: Apply and verify the existing PR 31546 source-build proposal in isolation
+        if: matrix.collector == 'bundled-no-wrap'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = 'vlib/builtin/builtin_d_gcboehm.c.v'
+          if ((git hash-object $file) -ne 'ab37ea3e548ba15ea2534564622856bbb8670b36') { throw 'Unexpected collector source' }
+          $source = [IO.File]::ReadAllText((Resolve-Path $file))
+          $prefix = "module builtin`n`n"
+          if (-not $source.StartsWith($prefix)) { throw 'Collector source anchor changed' }
+          $addition = @'
+          $if windows && !msvc {
+          	// On Windows GCC/TCC, Boehm's WRAP_MARK_SOME path calls signal() while the
+          	// world is stopped, which can deadlock with the C heap (#31518).
+          	#flag -DNO_WRAP_MARK_SOME=1
+          }
+          '@
+          $addition = $addition.Replace("`r`n", "`n") + "`n`n"
+          [IO.File]::WriteAllText((Resolve-Path $file), $prefix + $addition + $source.Substring($prefix.Length), [Text.UTF8Encoding]::new($false))
+          if ((git hash-object $file) -ne 'beb2aae0d07ce67974da5423ffab2df89b71ed1d') { throw 'Collector proposal hash mismatch' }
+          git diff -- $file
+          # V3's native-object helper does not print its compiler argv with
+          # -showcc. Require a compiler-enforced witness in the actual
+          # collector translation unit, plus a linked and executed V probe.
+          $out = Join-Path $env:RUNNER_TEMP 'mbedtls-replay'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $wrapper = 'vlib/builtin/gc_tinyc_windows.c'
+          if ((git hash-object $wrapper) -ne '9eeb3a58749b323145efed5d1e5396b9d576e772') { throw 'Unexpected collector wrapper' }
+          $guard = @'
+          #if !defined(NO_WRAP_MARK_SOME) || NO_WRAP_MARK_SOME != 1
+          #error V_CI_NO_WRAP_REQUIRED
+          #endif
+          #ifdef WRAP_MARK_SOME
+          #error V_CI_WRAP_STILL_ENABLED
+          #endif
+          #ifndef GC_THREADS
+          #error V_CI_GC_THREADS_REQUIRED
+          #endif
+          int v_ci_gc_no_wrap_probe(void) { GC_gcollect(); return 31546; }
+          '@
+          $originalWrapper = [IO.File]::ReadAllText((Resolve-Path $wrapper))
+          [IO.File]::WriteAllText((Resolve-Path $wrapper), $originalWrapper + [Environment]::NewLine + $guard + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+          git diff -- $wrapper
+          git hash-object $wrapper
+          $probe = Join-Path $out 'collector_probe.v'
+          @'
+          fn C.v_ci_gc_no_wrap_probe() int
+          fn main() {
+              assert C.v_ci_gc_no_wrap_probe() == 31546
+              println('collector no-wrap witness passed')
+          }
+          '@ | Set-Content -Encoding utf8 $probe
+          $env:VFLAGS = ''
+          $env:V3_CACHE_TRACE = '1'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $flags = @('-cc','tcc','-b','c','-gc','boehm_full_opt','-d','use_bundled_libgc','-no-retry-compilation','-showcc','-show-c-output')
+          $patched = [IO.File]::ReadAllText((Resolve-Path $file))
+          $baselineExe = Join-Path $out 'collector-baseline.exe'
+          $negativeLog = Join-Path $out 'collector-baseline.log'
+          try {
+            [IO.File]::WriteAllText((Resolve-Path $file), $source, [Text.UTF8Encoding]::new($false))
+            if ((git hash-object $file) -ne 'ab37ea3e548ba15ea2534564622856bbb8670b36') { throw 'Baseline collector hash mismatch' }
+            .\v.exe @flags -o $baselineExe $probe 2>&1 | Tee-Object -FilePath $negativeLog
+            $negativeExit = $LASTEXITCODE
+            if ($negativeExit -eq 0 -or -not (Select-String -Path $negativeLog -SimpleMatch 'V_CI_NO_WRAP_REQUIRED' -Quiet)) { throw "Missing expected real collector macro-negative control (exit $negativeExit)" }
+          } finally {
+            [IO.File]::WriteAllText((Resolve-Path $file), $patched, [Text.UTF8Encoding]::new($false))
+          }
+          if ((git hash-object $file) -ne 'beb2aae0d07ce67974da5423ffab2df89b71ed1d') { throw 'Restored proposal hash mismatch' }
+          $exe = Join-Path $out 'collector_probe.exe'
+          $log = Join-Path $out 'collector-build.log'
+          .\v.exe @flags -o $exe $probe 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled collector build or link witness failed' }
+          & $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Collector linked witness failed' }
+          # Keep the compile-time guard in this disposable checkout for every
+          # subsequent network build, so a missing flag cannot silently pass.
+          Remove-Item Env:V3_CACHE_TRACE -ErrorAction SilentlyContinue
+      - name: Isolate original test, record timed-out process tree
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'mbedtls-replay'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $exe = (Resolve-Path .\v.exe).Path
+          $fixture = 'vlib/net/mbedtls/mbedtls_concurrent_large_response_test.v'
+          $tests = @(
+            'test_https_large_bodies_can_be_processed_concurrently',
+            'test_https_request_timeout_closes_the_connection',
+            'test_https_chunked_body_is_returned_by_http_get_text'
+          )
+          function Save-Tree([int]$rootId, [string]$file) {
+            $all = @(Get-CimInstance Win32_Process)
+            $ids = [System.Collections.Generic.HashSet[int]]::new()
+            [void]$ids.Add($rootId)
+            do {
+              $changed = $false
+              foreach ($child in $all) {
+                if ($ids.Contains([int]$child.ParentProcessId)) {
+                  if ($ids.Add([int]$child.ProcessId)) { $changed = $true }
+                }
+              }
+            } while ($changed)
+            "Snapshot UTC: $([DateTime]::UtcNow.ToString('o'))" | Out-File $file -Append
+            $all | Where-Object { $ids.Contains([int]$_.ProcessId) } |
+              Select-Object Name, ProcessId, ParentProcessId, CommandLine |
+              Format-List | Out-File $file -Append
+            foreach ($id in $ids) {
+              $process = Get-Process -Id $id -ErrorAction SilentlyContinue
+              if ($null -eq $process) { continue }
+              $process | Select-Object Id, ProcessName, CPU, WorkingSet64, HandleCount |
+                Format-List | Out-File $file -Append
+              foreach ($thread in $process.Threads) {
+                try {
+                  $reason = if ($thread.ThreadState -eq 'Wait') { $thread.WaitReason } else { '-' }
+                  "$id thread=$($thread.Id) state=$($thread.ThreadState) reason=$reason cpu=$($thread.TotalProcessorTime)" |
+                    Out-File $file -Append
+                } catch {
+                  "Thread inspection unavailable: $_" | Out-File $file -Append
+                }
+              }
+              Get-NetTCPConnection -OwningProcess $id -ErrorAction SilentlyContinue |
+                Select-Object OwningProcess, LocalAddress, LocalPort, RemoteAddress, RemotePort, State |
+                Format-Table -AutoSize | Out-File $file -Append
+            }
+            return @($ids)
+          }
+          # Optional noninvasive debugger, after the original two snapshots.
+          # No debugger installation or symbol-server dependency is required.
+          function Save-Stacks([int[]]$ids, [string]$tag) {
+            $debugger = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Debuggers\x64\cdb.exe'
+            if (-not (Test-Path $debugger)) {
+              Write-Host 'Windows SDK cdb not installed; stack evidence unavailable'
+              return
+            }
+            # The same suspended-thread symptom also occurred in transport_h2_test.
+            # Select every surviving test executable in the isolated process tree,
+            # not a single fixture name. Do not attach to compiler/harness parents.
+            $targets = @($ids | Sort-Object -Unique | ForEach-Object {
+              Get-Process -Id $_ -ErrorAction SilentlyContinue
+            } | Where-Object { $_.ProcessName -match '_test$' })
+            Write-Host "Live test debugger targets: $($targets.Count)"
+            if ($targets.Count -eq 0) { Write-Host 'No surviving test executable for stack capture' }
+            foreach ($target in $targets) {
+              $id = $target.Id
+              Write-Host "Capturing stacks for $($target.ProcessName) PID $id"
+              $stackOut = Join-Path $out "$tag.$id.stack.stdout.txt"
+              $stackErr = Join-Path $out "$tag.$id.stack.stderr.txt"
+              try {
+                $sym = Join-Path $out 'symbols'
+                New-Item -ItemType Directory -Force $sym | Out-Null
+                $env:_NT_SYMBOL_PATH = $sym
+                $env:_NT_ALT_SYMBOL_PATH = $sym
+                $dbgArgs = @('-pv', '-p', "$id", '-c', '"lm; ~* kb; q"')
+                $dbg = Start-Process -FilePath $debugger -ArgumentList $dbgArgs -NoNewWindow -PassThru -RedirectStandardOutput $stackOut -RedirectStandardError $stackErr
+                if (-not $dbg.WaitForExit(30000)) {
+                  Stop-Process -Id $dbg.Id -Force -ErrorAction SilentlyContinue
+                  Write-Host "Debugger deadline for $id; stack evidence may be incomplete"
+                } else {
+                  $dbg.Refresh()
+                  Write-Host "Debugger exit for $id : $($dbg.ExitCode)"
+                }
+              } catch {
+                Write-Host "Debugger unavailable for $id : $_"
+              }
+            }
+          }
+          $collector = '${{ matrix.collector }}'
+          $failed = 0
+          if ($collector -eq 'default') {
+            foreach ($mode in @('tcc-native', 'tcc-mbedtls', 'gcc-native')) {
+              $cc = if ($mode -eq 'gcc-native') { 'gcc' } else { 'tcc' }
+              $env:VFLAGS = "-cc $cc -no-retry-compilation"
+              $flags = @('-cc', $cc, '-no-retry-compilation', '-stats')
+              if ($mode -eq 'tcc-mbedtls') { $flags += @('-d', 'no_vschannel') }
+              # Preserve a whole-file invocation in the original native TCC mode,
+              # then isolate every original assertion group in each backend mode.
+              $cases = $tests
+              if ($mode -eq 'tcc-native') { $cases = @('whole') + $tests }
+              foreach ($case in $cases) {
+                $tag = "$mode-$case"
+                $argsForV = $flags
+                if ($case -ne 'whole') { $argsForV += @('-run-only', $case) }
+                $argsForV += $fixture
+                $stdout = Join-Path $out "$tag.stdout.txt"
+                $stderr = Join-Path $out "$tag.stderr.txt"
+                Write-Host "START $tag $([DateTime]::UtcNow.ToString('o')) $argsForV"
+                $p = Start-Process -FilePath $exe -ArgumentList $argsForV -NoNewWindow -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+                if (-not $p.WaitForExit(180000)) {
+                  $failed++
+                  Write-Host "DIAGNOSTIC DEADLINE $tag (180 seconds, not a GitHub job timeout)"
+                  $snapshot = Join-Path $out "$tag.process.txt"
+                  $descendants = @()
+                  try {
+                    $descendants += @(Save-Tree $p.Id $snapshot)
+                    Start-Sleep -Seconds 10
+                    $descendants += @(Save-Tree $p.Id $snapshot)
+                    Save-Stacks $descendants $tag
+                  } catch {
+                    "Process snapshot failed: $_" | Out-File $snapshot -Append
+                  } finally {
+                    taskkill.exe /PID $p.Id /T /F 2>&1 | Out-File $snapshot -Append
+                    foreach ($childId in ($descendants | Sort-Object -Unique)) {
+                      Stop-Process -Id $childId -Force -ErrorAction SilentlyContinue
+                    }
+                  }
+                } else {
+                  $p.Refresh()
+                  Write-Host "END $tag exit=$($p.ExitCode) $([DateTime]::UtcNow.ToString('o'))"
+                  if ($p.ExitCode -ne 0) { $failed++ }
+                  $combined = (Get-Content $stdout -Raw) + (Get-Content $stderr -Raw)
+                  $expected = if ($case -eq 'whole') { $tests } else { @($case) }
+                  foreach ($name in $expected) {
+                    if ($combined -notmatch [regex]::Escape($name)) {
+                      Write-Host "Missing named test evidence: $name"
+                      $failed++
+                    }
+                  }
+                }
+                Get-Content $stdout, $stderr
+              }
+            }
+          }
+          # The isolated runs do not reproduce the original four-worker suite
+          # contention. Keep the original fixture unchanged and exercise it via
+          # the real test harness beside the other networking tests.
+          if ($failed -eq 0) {
+            $env:VFLAGS = '-cc tcc -no-retry-compilation'
+            $env:VJOBS = '4'
+            # Independent diagnostic controls only; default rows retain the
+            # original isolated cases, both rounds and every assertion.
+            if ($collector -eq 'no-gc') { $env:VFLAGS += ' -gc none' }
+            if ($collector -in @('bundled','bundled-no-wrap')) { $env:VFLAGS += ' -d use_bundled_libgc' }
+            Write-Host "COLLECTOR $collector VFLAGS=$env:VFLAGS"
+            git hash-object vlib/net/mbedtls/mbedtls_concurrent_large_response_test.v
+            if (Test-Path 'thirdparty/tcc/lib/libgc.a') {
+              Get-FileHash 'thirdparty/tcc/lib/libgc.a' -Algorithm SHA256
+            }
+            # Compare both rounds in every collector mode: the second default
+            # round reproduced the stall after a successful first round.
+            $rounds = 1..2
+            foreach ($round in $rounds) {
+              $tag = "tcc-net-harness-$collector-$round"
+              $stdout = Join-Path $out "$tag.stdout.txt"
+              $stderr = Join-Path $out "$tag.stderr.txt"
+              $argsForV = @('-stats', 'test', 'vlib/net/')
+              Write-Host "START $tag $([DateTime]::UtcNow.ToString('o')) $argsForV"
+              $p = Start-Process -FilePath $exe -ArgumentList $argsForV -NoNewWindow -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+              if (-not $p.WaitForExit(900000)) {
+                $failed++
+                Write-Host "DIAGNOSTIC DEADLINE $tag (900 seconds, not a GitHub job timeout)"
+                $snapshot = Join-Path $out "$tag.process.txt"
+                $descendants = @()
+                try {
+                  $descendants += @(Save-Tree $p.Id $snapshot)
+                  Start-Sleep -Seconds 10
+                  $descendants += @(Save-Tree $p.Id $snapshot)
+                  Save-Stacks $descendants $tag
+                } catch {
+                  "Process snapshot failed: $_" | Out-File $snapshot -Append
+                } finally {
+                  taskkill.exe /PID $p.Id /T /F 2>&1 | Out-File $snapshot -Append
+                  foreach ($childId in ($descendants | Sort-Object -Unique)) {
+                    Stop-Process -Id $childId -Force -ErrorAction SilentlyContinue
+                  }
+                }
+              } else {
+                $p.Refresh()
+                Write-Host "END $tag exit=$($p.ExitCode) $([DateTime]::UtcNow.ToString('o'))"
+                if ($p.ExitCode -ne 0) { $failed++ }
+                $combined = (Get-Content $stdout -Raw) + (Get-Content $stderr -Raw)
+                if ($combined -notmatch [regex]::Escape('mbedtls_concurrent_large_response_test.v')) {
+                  Write-Host 'Missing original fixture evidence in concurrent harness output'
+                  $failed++
+                }
+              }
+              Get-Content $stdout, $stderr
+              if ($failed -ne 0) { break }
+            }
+          }
+          if ($failed -ne 0) { throw "$failed failed or incomplete diagnostic cases" }
+      - name: Preserve diagnostics even after test failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mbedtls-replay-${{ matrix.revision }}-${{ matrix.collector }}
+          path: ${{ runner.temp }}/mbedtls-replay
+          if-no-files-found: warn
