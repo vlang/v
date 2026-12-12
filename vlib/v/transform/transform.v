@@ -441,6 +441,10 @@ mut:
 	call_param_types_index_ready    bool
 	call_param_types_prepared       bool
 	fixed_array_borrow_params       map[int][]bool
+	// iface_header_borrow_params holds the header-only summaries of `&Interface`
+	// parameters (see prepare_iface_header_borrow_params).
+	iface_header_borrow_params      map[int][]bool
+	borrow_iface_header_mode        bool
 	call_provenance_borrow_params   map[int][]bool
 	array_append_fresh_return_fns   map[int]bool
 	autofree_independent_return_fns map[int]bool
@@ -2246,6 +2250,7 @@ fn (mut t Transformer) release_finished_scratch() {
 			t.fn_ret_types.free()
 			t.call_param_types_decl_index.free()
 			t.fixed_array_borrow_params.free()
+			t.iface_header_borrow_params.free()
 			t.call_provenance_borrow_params.free()
 		}
 	}
@@ -6421,6 +6426,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		call_param_types_index_ready:           t.call_param_types_index_ready
 		call_param_types_prepared:              t.call_param_types_prepared
 		fixed_array_borrow_params:              t.fixed_array_borrow_params
+		iface_header_borrow_params:             t.iface_header_borrow_params
 		call_provenance_borrow_params:          t.call_provenance_borrow_params
 		array_append_fresh_return_fns:          t.array_append_fresh_return_fns
 		autofree_independent_return_fns:        t.autofree_independent_return_fns

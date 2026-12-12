@@ -42,11 +42,71 @@ fn (mut k Keeper) keep(mut c Counter) {
 
 @[noinline]
 fn overwrite_stack(seed int) int {
-	mut values := [64]int{}
+	mut values := [256]int{}
 	for i in 0 .. values.len {
 		values[i] = seed + i
 	}
 	return values[7]
+}
+
+// Leaky's method keeps its receiver. The interface header passed to `store_via_iface`
+// does not outlive the call, but the concrete object it points to does.
+struct Registry {
+mut:
+	last &Leaky = unsafe { nil }
+}
+
+struct Leaky {
+mut:
+	n   int
+	reg &Registry
+}
+
+fn (mut l Leaky) bump() {
+	l.n++
+	l.reg.last = l
+}
+
+fn store_via_iface(mut c Counter) {
+	c.bump()
+}
+
+fn forward_store(mut c Counter) {
+	store_via_iface(mut c)
+}
+
+fn (l &Leaky) value() int {
+	return l.n
+}
+
+@[noinline]
+fn store_local(mut reg Registry, n int) {
+	mut l := Leaky{
+		n:   n
+		reg: reg
+	}
+	store_via_iface(mut l)
+}
+
+@[noinline]
+fn forward_local(mut reg Registry, n int) {
+	mut l := Leaky{
+		n:   n
+		reg: reg
+	}
+	forward_store(mut l)
+}
+
+fn test_object_kept_by_a_dispatched_method_still_moves_to_the_heap() {
+	mut reg := &Registry{}
+	store_local(mut reg, 5)
+	assert overwrite_stack(9) == 16
+	reg.last.bump()
+	assert reg.last.n == 7
+	forward_local(mut reg, 40)
+	assert overwrite_stack(9) == 16
+	reg.last.bump()
+	assert reg.last.n == 42
 }
 
 fn test_call_scoped_interface_arguments_alias_the_concrete_value() {
@@ -92,7 +152,20 @@ fn bump_twice(mut c Counter) {
 	c.bump()
 }
 fn (mut k Keeper) keep(mut c Counter) { k.kept = c }
+struct Registry { mut: last &Leaky = unsafe { nil } }
+struct Leaky { mut: n int reg &Registry }
+fn (mut l Leaky) bump() {
+	l.n++
+	l.reg.last = l
+}
+fn store_via_iface(mut c Counter) { c.bump() }
+fn store_local(mut reg Registry) {
+	mut l := Leaky{ n: 1, reg: reg }
+	store_via_iface(mut l)
+}
 fn main() {
+	mut reg := &Registry{}
+	store_local(mut reg)
 	mut b := &Box{}
 	bump_twice(mut b)
 	mut k := Keeper{}
@@ -112,4 +185,11 @@ fn main() {
 	assert !scoped_call.contains('memdup'), scoped_call
 	retained_call := generated.all_after('\tKeeper__keep(').all_before('\n')
 	assert retained_call.contains('memdup'), retained_call
+	// The header of a call that dispatches to a method keeping its receiver is still
+	// call-scoped, but the local object behind it must be moved to the heap.
+	store_body := generated.all_after_last('void store_local(').all_before('\n}')
+	assert store_body.contains('main__Leaky* l ='), store_body
+	assert store_body.contains('memdup('), store_body
+	store_call := store_body.all_after('\tstore_via_iface(').all_before('\n')
+	assert store_call.contains('&((Counter){'), store_call
 }

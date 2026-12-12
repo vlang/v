@@ -4869,8 +4869,8 @@ fn (mut t Transformer) transform_call_arg_for_param(arg_id flat.NodeId, param_ty
 
 // call_arg_iface_box_is_call_scoped reports whether an explicit `mut` argument for
 // the `mut` interface parameter `param_idx` of `call_name` can be boxed in an interface
-// header that lives only for the call. The callee's borrow summary must prove that no
-// reference to the parameter outlives the call, and a spawned call runs after the
+// header that lives only for the call. The callee's header summary must prove that the
+// header's address does not outlive the call, and a spawned call runs after the
 // caller's frame may be gone.
 fn (t &Transformer) call_arg_iface_box_is_call_scoped(arg_node flat.Node, param_type_id u32, call_name string, call flat.Node, param_idx int) bool {
 	if !arg_node.is_mut || t.in_spawn_expr || param_type_id == 0 || call_name == ''
@@ -4878,7 +4878,7 @@ fn (t &Transformer) call_arg_iface_box_is_call_scoped(arg_node flat.Node, param_
 		|| !t.is_interface_type(param_type_id) {
 		return false
 	}
-	return t.fixed_array_call_param_borrows(call_name, call, param_idx)
+	return t.iface_header_call_param_borrows(call_name, call, param_idx)
 }
 
 // call_arg_is_undeclared_c_identifier reports whether the argument is `C.<name>`,
