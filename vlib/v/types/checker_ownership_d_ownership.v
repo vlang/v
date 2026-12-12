@@ -3654,7 +3654,7 @@ fn (tc &TypeChecker) ownership_string_wraps_fresh_local_buffer(fn_node flat.Node
 			}
 			continue
 		}
-		if !tc.ownership_buffer_uses_are_local(child_id, name, mut decls) {
+		if !tc.ownership_buffer_uses_are_local(child_id, name, true, mut decls) {
 			return false
 		}
 	}
@@ -3703,8 +3703,10 @@ fn (tc &TypeChecker) ownership_buffer_string_source(id flat.NodeId) ?flat.NodeId
 // allocation (counted in `decls`), a reallocation of itself, an element access `name[i]`,
 // pointer arithmetic passed to the builtin memory copy and fill functions, and the
 // string constructor of a `return`. Any other mention, including a different binding of
-// the same name or a closure capture, may alias the buffer.
-fn (tc &TypeChecker) ownership_buffer_uses_are_local(id flat.NodeId, name string, mut decls int) bool {
+// the same name or a closure capture, may alias the buffer. `stmt` is set when the value
+// of `id` is discarded: copy and fill calls return their destination, so they are only
+// accepted as statements.
+fn (tc &TypeChecker) ownership_buffer_uses_are_local(id flat.NodeId, name string, stmt bool, mut decls int) bool {
 	if !tc.valid_node_id(id) {
 		return true
 	}
@@ -3732,7 +3734,7 @@ fn (tc &TypeChecker) ownership_buffer_uses_are_local(id flat.NodeId, name string
 				if tc.valid_node_id(index_id) && tc.a.node(index_id).kind == .range {
 					return false
 				}
-				return tc.ownership_buffer_uses_are_local(index_id, name, mut decls)
+				return tc.ownership_buffer_uses_are_local(index_id, name, false, mut decls)
 			}
 		}
 		.prefix {
@@ -3742,11 +3744,14 @@ fn (tc &TypeChecker) ownership_buffer_uses_are_local(id flat.NodeId, name string
 			}
 		}
 		.call {
-			if tc.ownership_call_is_buffer_memory_op(id) {
+			if returns_pointer := tc.ownership_call_buffer_memory_op(id) {
+				if returns_pointer && !stmt {
+					return false
+				}
 				for i in 1 .. node.children_count {
 					arg_id := tc.a.child(node, i)
 					if !tc.ownership_buffer_pointer_operand(arg_id, name, mut decls)
-						&& !tc.ownership_buffer_uses_are_local(arg_id, name, mut decls) {
+						&& !tc.ownership_buffer_uses_are_local(arg_id, name, false, mut decls) {
 						return false
 					}
 				}
@@ -3767,11 +3772,45 @@ fn (tc &TypeChecker) ownership_buffer_uses_are_local(id flat.NodeId, name string
 		else {}
 	}
 	for i in 0 .. node.children_count {
-		if !tc.ownership_buffer_uses_are_local(tc.a.child(node, i), name, mut decls) {
+		child_stmt := tc.ownership_buffer_child_is_stmt(node, i, stmt)
+		if !tc.ownership_buffer_uses_are_local(tc.a.child(node, i), name, child_stmt, mut decls) {
 			return false
 		}
 	}
 	return true
+}
+
+// ownership_buffer_child_is_stmt reports whether child `i` of `node` is a statement whose
+// value is discarded. The last statement of a block or branch is the value of that block
+// when the block itself is used as a value, as in `x := unsafe { vmemset(buf, 0, n) }`.
+fn (tc &TypeChecker) ownership_buffer_child_is_stmt(node flat.Node, i int, stmt bool) bool {
+	last := i == int(node.children_count) - 1
+	match node.kind {
+		.block {
+			return !last || stmt
+		}
+		.expr_stmt {
+			return stmt
+		}
+		.if_expr, .match_stmt {
+			// The condition or subject is a value; the branches discard theirs as the
+			// whole expression does.
+			return i > 0 && stmt
+		}
+		.for_stmt {
+			return i >= 3
+		}
+		.for_in_stmt {
+			return i >= node.value.int()
+		}
+		.match_branch {
+			body_start := if node.value == 'else' { 0 } else { node.value.int() }
+			return i >= body_start && (!last || stmt)
+		}
+		else {
+			return false
+		}
+	}
 }
 
 // ownership_buffer_uses_except checks the subtree `id` while allowing the node `allowed`.
@@ -3813,23 +3852,27 @@ fn (tc &TypeChecker) ownership_buffer_pointer_operand(id flat.NodeId, name strin
 	return false
 }
 
-// ownership_call_is_buffer_memory_op reports builtin copy, fill and compare calls, which
-// read or write the bytes of their pointer arguments without keeping them.
-fn (tc &TypeChecker) ownership_call_is_buffer_memory_op(call_id flat.NodeId) bool {
+// ownership_call_buffer_memory_op recognizes builtin copy, fill and compare calls, which
+// read or write the bytes of their pointer arguments without keeping them. The result
+// reports whether the call returns its destination pointer.
+fn (tc &TypeChecker) ownership_call_buffer_memory_op(call_id flat.NodeId) ?bool {
 	call := tc.a.node(call_id)
 	if call.children_count == 0 {
-		return false
+		return none
 	}
 	callee := tc.a.child_node(call, 0)
-	if callee.kind == .ident && callee.value in ['vmemcpy', 'vmemmove', 'vmemset', 'vmemcmp'] {
-		return tc.ownership_call_is_builtin(call_id, callee.value)
+	if callee.kind == .ident && callee.value in ['vmemcpy', 'vmemmove', 'vmemset', 'vmemcmp']
+		&& tc.ownership_call_is_builtin(call_id, callee.value) {
+		return callee.value != 'vmemcmp'
 	}
 	if callee.kind == .selector && callee.children_count == 1
 		&& callee.value in ['memcpy', 'memmove', 'memset', 'memcmp'] {
 		base := tc.a.child_node(callee, 0)
-		return base.kind == .ident && base.value == 'C'
+		if base.kind == .ident && base.value == 'C' {
+			return callee.value != 'memcmp'
+		}
 	}
-	return false
+	return none
 }
 
 fn (tc &TypeChecker) ownership_call_is_builtin(call_id flat.NodeId, name string) bool {
@@ -3901,7 +3944,7 @@ fn (tc &TypeChecker) ownership_buffer_allocation_is_local(id flat.NodeId, name s
 		return false
 	}
 	for i in first_arg .. call.children_count {
-		if !tc.ownership_buffer_uses_are_local(tc.a.child(call, i), name, mut decls) {
+		if !tc.ownership_buffer_uses_are_local(tc.a.child(call, i), name, false, mut decls) {
 			return false
 		}
 	}

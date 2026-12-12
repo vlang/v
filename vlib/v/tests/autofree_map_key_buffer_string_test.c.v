@@ -104,6 +104,27 @@ fn (mut h PtrHolder) arithmetic_escape(n int) string {
 	return unsafe { buf.vstring_with_len(n) }
 }
 
+// The fill and copy functions return their destination, which can be kept.
+fn (mut h PtrHolder) fill_result_escape(n int) string {
+	mut buf := unsafe { malloc_noscan(n + 1) }
+	h.data = unsafe { vmemset(buf, `g`, n) }
+	unsafe {
+		buf[n] = 0
+	}
+	return unsafe { tos(buf, n) }
+}
+
+fn (mut h PtrHolder) copy_result_escape(n int) string {
+	mut buf := unsafe { malloc_noscan(n + 1) }
+	src := 'hhhhhhh'
+	p := unsafe { C.memcpy(buf, src.str, n) }
+	h.data = p
+	unsafe {
+		buf[n] = 0
+	}
+	return unsafe { buf.vstring_with_len(n) }
+}
+
 // A closure capture can keep the pointer after the function returns.
 fn (mut h PtrHolder) closure_escape(n int) string {
 	mut buf := unsafe { malloc_noscan(n + 1) }
@@ -172,7 +193,9 @@ fn set_ptr_holder_key(mut h PtrHolder, kind int) {
 		1 { m[h.call_escape(3)] = 1 }
 		2 { m[h.arithmetic_escape(3)] = 1 }
 		3 { m[h.closure_escape(3)] = 1 }
-		else { m[h.closure_baseline(3)] = 1 }
+		4 { m[h.closure_baseline(3)] = 1 }
+		5 { m[h.fill_result_escape(3)] = 1 }
+		else { m[h.copy_result_escape(3)] = 1 }
 	}
 	assert m.len == 1
 }
@@ -182,7 +205,7 @@ fn ptr_holder_live(kind int) int {
 	C.map_key_heap_start()
 	set_ptr_holder_key(mut h, kind)
 	live := C.map_key_heap_stop()
-	assert unsafe { tos(&u8(h.data), 3) } == ['aaa', 'bbb', 'ddd', 'fff', 'fff'][kind]
+	assert unsafe { tos(&u8(h.data), 3) } == ['aaa', 'bbb', 'ddd', 'fff', 'fff', 'ggg', 'hhh'][kind]
 	unsafe { free(h.data) }
 	return live
 }
@@ -220,7 +243,7 @@ fn sibling_binding_live() int {
 
 fn test_autofree_keeps_map_keys_over_escaped_buffers() {
 	// Only the buffer that the holder keeps stays live; freeing the key would release it.
-	for kind in 0 .. 3 {
+	for kind in [0, 1, 2, 5, 6] {
 		assert ptr_holder_live(kind) == 1, 'case ${kind}'
 	}
 	// The first closure sets up shared closure storage, so warm it up, then compare with
