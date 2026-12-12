@@ -6428,6 +6428,7 @@ fn test_json2_encode_keeps_independent_array_element_specializations() {
 	assert out == '42'
 }
 
+@[unsafe]
 fn test_json2_callback_field_keeps_declaring_module_and_pointer_depth() {
 	v3_bin := build_v3_review_transform()
 	out := run_good_project(v3_bin, 'json2_callback_field_module', {
@@ -10593,6 +10594,7 @@ fn make_items() []Item {
 	}]
 }
 
+@[unsafe]
 fn first_item() &Item {
 	_ := make_items().map(match true {
 		true {

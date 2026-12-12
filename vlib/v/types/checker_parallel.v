@@ -132,6 +132,7 @@ fn interface_impl_slice_thread(arg voidptr) voidptr {
 	return unsafe { nil }
 }
 
+@[unsafe]
 fn (mut tc TypeChecker) prepare_interface_impl_indexes_parallel(iface_names []u32) bool {
 	pool := checker_worker_pool(tc.a)
 	if iface_names.len < 8 || isnil(pool) {
@@ -303,6 +304,7 @@ fn (mut tc TypeChecker) collect_resolution_tail_beside_interface_memo(a &flat.Fl
 // valid_collected_interface_memo returns the method receiver index that a
 // lane built beside the end of collection, or nil when there is none or a
 // table it indexed has changed since.
+@[unsafe]
 fn (tc &TypeChecker) valid_collected_interface_memo() &InterfaceImplMemo {
 	if isnil(tc.collected_interface_memo)
 		|| tc.collected_interface_memo_keys[0] != tc.fn_param_types.len
@@ -349,6 +351,7 @@ struct CollectDeclarationIndexArgs {
 	file_modules map[string]string
 }
 
+@[unsafe]
 fn collect_index_prep_thread(arg voidptr) voidptr {
 	mut a := unsafe { &CollectIndexPrepArgs(arg) }
 	mut tc := unsafe { &TypeChecker(a.tc) }
@@ -373,6 +376,7 @@ fn collect_index_prep_thread(arg voidptr) voidptr {
 	return unsafe { nil }
 }
 
+@[unsafe]
 fn collect_declaration_index_thread(arg voidptr) voidptr {
 	a := unsafe { &CollectDeclarationIndexArgs(arg) }
 	mut tc := unsafe { &TypeChecker(a.tc) }
@@ -891,6 +895,7 @@ fn (mut tc TypeChecker) warm_pass2_decl(node flat.Node) {
 // private type caches and interners ("TypeIds stay local"), so the produced
 // Type values are plain data and the master's interner keeps its own
 // deterministic id order.
+@[unsafe]
 fn (mut tc TypeChecker) collect_pass2_fn_preps_parallel() ([]Pass2FnPrep, []voidptr) {
 	n := tc.top_level_idx.len
 	pool := checker_worker_pool(tc.a)
@@ -1298,6 +1303,7 @@ struct Pass2AncillaryArgs {
 	preps []Pass2FnPrep
 }
 
+@[unsafe]
 fn pass2_ancillary_thread(arg voidptr) voidptr {
 	a := unsafe { &Pass2AncillaryArgs(arg) }
 	mut tc := unsafe { &TypeChecker(a.tc) }
@@ -1329,6 +1335,7 @@ mut:
 	scope voidptr // the lane's arena, left for the collecting thread to release
 }
 
+@[unsafe]
 fn pass2_fn_prep_thread(arg voidptr) voidptr {
 	mut a := unsafe { &Pass2PrepArgs(arg) }
 	master := unsafe { &TypeChecker(a.tc) }
@@ -1460,6 +1467,7 @@ fn (mut p Pass2TypePromotion) promote_scoped(typ Type) Type {
 // Bootstrap compilers can still box Type variants. Taking the address after
 // narrowing finds that box as well as the payload of an inline tagged union.
 // Large immutable variants keep their payload behind an embedded reference.
+@[unsafe]
 fn type_payload_refers_to_scope(scope voidptr, typ &Type) bool {
 	if scope == unsafe { nil } {
 		return false
@@ -1509,6 +1517,7 @@ fn type_payload_refers_to_scope(scope voidptr, typ &Type) bool {
 
 // type_refers_to_scope inspects actual descriptor references and their metadata storage.
 // A descriptor outside the lane can still refer to its lists, strings or child types.
+@[unsafe]
 fn type_refers_to_scope(scope voidptr, typ &Type) bool {
 	if scope == unsafe { nil } {
 		return false
@@ -1598,6 +1607,7 @@ fn pass2_owned_string(scope voidptr, s string) string {
 
 // promote_pass2_fn_prep copies what a pass-2 lane computed for one function
 // out of the lane's arena, which is still mapped, into the current one.
+@[unsafe]
 fn promote_pass2_fn_prep(lane_prep Pass2FnPrep, mut types Pass2TypePromotion) Pass2FnPrep {
 	scope := lane_prep.scope
 	if scope == unsafe { nil } {
@@ -1661,6 +1671,7 @@ mut:
 	alive []bool
 }
 
+@[unsafe]
 fn unused_alive_scan_thread(arg voidptr) voidptr {
 	mut a := unsafe { &UnusedAliveScanArgs(arg) }
 	tc := unsafe { &TypeChecker(a.tc) }
@@ -1689,6 +1700,7 @@ mut:
 	promotion &CheckChunkPromotion = unsafe { nil }
 }
 
+@[unsafe]
 fn check_chunk_thread(arg voidptr) voidptr {
 	mut a := unsafe { &CheckChunkArgs(arg) }
 	cksw := time.new_stopwatch()
@@ -1760,6 +1772,7 @@ fn check_chunk_thread(arg voidptr) voidptr {
 // The receiver is a result accumulator; every batch uses a fresh checker fork,
 // then promotes only observable cache entries and diagnostics before its arena
 // is released.
+@[unsafe]
 fn (mut tc TypeChecker) check_scoped_batches(items []CheckWorkItem, batch_limit int) {
 	if items.len == 0 {
 		return
@@ -1808,6 +1821,7 @@ const check_batch_arena_keep_bytes = int(8) * 1024 * 1024
 // begin_check_batch_scope starts the arena of one check batch. A worker that
 // reuses its batch arena rewinds the previous batch's one: unmapping and
 // faulting in the arena again for every batch is slower than reusing it.
+@[unsafe]
 fn (mut tc TypeChecker) begin_check_batch_scope() voidptr {
 	$if prealloc {
 		if tc.reuse_check_batch_scope && tc.check_batch_scope != unsafe { nil } {
@@ -1824,6 +1838,7 @@ fn (mut tc TypeChecker) begin_check_batch_scope() voidptr {
 
 // end_check_batch_scope releases a batch arena once its results are merged, or
 // keeps it for the worker's next batch.
+@[unsafe]
 fn (mut tc TypeChecker) end_check_batch_scope(scope voidptr) {
 	if tc.reuse_check_batch_scope && scope != unsafe { nil } {
 		tc.check_batch_scope = scope
@@ -1844,6 +1859,7 @@ fn scoped_check_batch_count(n_items int, total_cost i64, batch_limit int) int {
 	return int_max(n, 1)
 }
 
+@[unsafe]
 fn check_worker_scope_begin(enabled bool) voidptr {
 	$if prealloc {
 		if enabled {
@@ -1853,6 +1869,7 @@ fn check_worker_scope_begin(enabled bool) voidptr {
 	return unsafe { nil }
 }
 
+@[unsafe]
 fn check_worker_scope_leave(scope voidptr) {
 	$if prealloc {
 		if scope != unsafe { nil } {
@@ -1861,6 +1878,7 @@ fn check_worker_scope_leave(scope voidptr) {
 	}
 }
 
+@[unsafe]
 fn check_worker_scope_free(scope voidptr) {
 	$if prealloc {
 		if scope != unsafe { nil } {
@@ -1889,6 +1907,7 @@ fn free_check_worker_scopes(pool &workers.Pool, scopes []voidptr) {
 	pool.run(tasks)
 }
 
+@[unsafe]
 fn check_worker_scope_free_thread(scope voidptr) voidptr {
 	check_worker_scope_free(scope)
 	return unsafe { nil }
@@ -1908,6 +1927,7 @@ fn checker_serial_only() bool {
 // checker_worker_pool returns the pool a checker pass may fan work out to. It is
 // nil when there is none, and in `v3_no_parallel` builds even when the driver
 // started one, so the pass takes its serial fallback.
+@[unsafe]
 fn checker_worker_pool(a &flat.FlatAst) &workers.Pool {
 	if isnil(a) || checker_serial_only() {
 		return unsafe { nil }
@@ -1918,6 +1938,7 @@ fn checker_worker_pool(a &flat.FlatAst) &workers.Pool {
 // ensure_checker_worker_pool returns the pool for the parallel semantic check,
 // starting one sized from VJOBS when the driver did not. It returns nil, and
 // starts nothing, in `v3_no_parallel` builds.
+@[unsafe]
 fn ensure_checker_worker_pool(mut a flat.FlatAst) &workers.Pool {
 	if checker_serial_only() {
 		return unsafe { nil }
@@ -2612,6 +2633,7 @@ fn (mut tc TypeChecker) check_top_level_declarations_filtered(do_values bool, al
 	}
 }
 
+@[unsafe]
 fn check_top_level_decl_signatures_thread(arg voidptr) voidptr {
 	mut tc := unsafe { &TypeChecker(arg) }
 	tc.check_top_level_declaration_signatures()
@@ -2629,6 +2651,7 @@ mut:
 	notices int
 }
 
+@[unsafe]
 fn check_top_level_decl_signatures_scoped_thread(arg voidptr) voidptr {
 	mut a := unsafe { &SignatureCheckArgs(arg) }
 	master := unsafe { &TypeChecker(a.master) }
@@ -2649,6 +2672,7 @@ fn check_top_level_decl_signatures_scoped_thread(arg voidptr) voidptr {
 // merge_scoped_signature_checks merges what the scoped signature checks found,
 // in the place of the master's own sparse cache writes, and releases their
 // arena.
+@[unsafe]
 fn (mut tc TypeChecker) merge_scoped_signature_checks(mut a SignatureCheckArgs) {
 	if a.checker == unsafe { nil } {
 		check_worker_scope_free(a.scope)
@@ -2688,6 +2712,7 @@ fn merged_scoped_diagnostics(fork []TypeError, master []TypeError, forked int) [
 // top-level declarations along with them, unless `bodies_only`: then it leaves
 // the diagnostics in the order the bodies reported them, after those already
 // found (see complete_incremental_check).
+@[unsafe]
 fn (mut tc TypeChecker) run_parallel_check(items []CheckWorkItem, bodies_only bool) bool {
 	mut ast := unsafe { tc.a }
 	pool := ensure_checker_worker_pool(mut ast)
@@ -4096,6 +4121,7 @@ fn (mut tc TypeChecker) merge_own_sparse_caches() {
 	tc.sparse_checking_nodes.clear()
 }
 
+@[unsafe]
 fn (mut tc TypeChecker) check_fn_items_serial(items []CheckWorkItem) {
 	if isnil(tc.body_resolve_memo) {
 		tc.body_resolve_memo = &BodyResolveMemo{}
@@ -6679,6 +6705,7 @@ fn (mut tc TypeChecker) restore_type_cache_base() {
 	}
 }
 
+@[unsafe]
 fn (tc &TypeChecker) fork_for_parallel_check() &TypeChecker {
 	mut w := tc.fork_program_view(tc.a, map[int][]SymbolId{})
 	// Semantic forks need their live ancestors' visited instances for recursive
@@ -6781,6 +6808,7 @@ fn (tc &TypeChecker) fork_for_parallel_check() &TypeChecker {
 // precomputed_check_cache returns the immutable indexes warmed before the
 // parallel region. Scoped forks can share these maps without also inheriting
 // the large, context-sensitive parse cache.
+@[unsafe]
 fn (tc &TypeChecker) precomputed_check_cache() &TypeCache {
 	if isnil(tc.type_cache) {
 		return unsafe { nil }
@@ -6852,6 +6880,7 @@ fn (tc &TypeChecker) probe_check_type_promotion(typ &Type, frozen_interner bool)
 // need no promotion; expr types are rebound via a read-only interner probe.
 // Types the interner does not know yet are recorded and interned serially in
 // chunk order afterwards, so interner ids match the serial merge exactly.
+@[unsafe]
 fn check_clone_chunk_thread(arg voidptr) voidptr {
 	mut a := unsafe { &CheckCloneChunkArgs(arg) }
 	mut tc := unsafe { &TypeChecker(a.tc) }
@@ -7288,6 +7317,7 @@ fn (mut tc TypeChecker) prepare_tail_decl_ids() {
 	cache.tail_decl_end = end
 }
 
+@[unsafe]
 fn tail_decl_scan_thread(arg voidptr) voidptr {
 	mut a := unsafe { &TailDeclScanArgs(arg) }
 	for i in a.start .. a.end {
@@ -7353,6 +7383,7 @@ fn walk_fn_names_thread(arg voidptr) voidptr {
 // those are returned, or nil when the walk is to list them itself. The tasks
 // only read the checker, which does nothing else until they join. Their arenas
 // are appended to `scopes` for the caller to free after the walk.
+@[unsafe]
 fn (mut tc TypeChecker) arm_walk_fn_short_names_listing_decls(mut scopes []voidptr) &SelectedFnDecls {
 	pool := checker_worker_pool(tc.a)
 	count := tc.fn_ret_types.len + tc.fn_param_types.len
@@ -7435,6 +7466,7 @@ mut:
 	reached_count int
 }
 
+@[unsafe]
 fn selected_fn_scan_thread(arg voidptr) voidptr {
 	mut a := unsafe { &SelectedFnScanArgs(arg) }
 	a.scope = check_worker_scope_begin(true)

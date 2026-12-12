@@ -241,7 +241,7 @@ fn build_profiled_standalone(vexe string, args []string) bool {
 	mut helper := os.new_process(vexe)
 	defer { helper.close() }
 	helper.set_args(['self', '-v3-internal-standalone-pgo', ...args[..args.len - 1]])
-	mut environment := os.environ()
+	mut environment := unsafe { os.environ() }
 	environment['VFLAGS'] = ''
 	helper.set_environment(environment)
 	code := driver.wait_for_run(mut helper) or { return false }
@@ -693,7 +693,7 @@ fn run_uncached_external_tool(vexe string, tool_name string, tool_source string,
 	binary := os.join_path(stage_dir, '${tool_name}${tool_exe_suffix()}')
 	mut build_args := compiler_build_args.clone()
 	build_args << ['-o', binary, tool_source]
-	mut environment := os.environ()
+	mut environment := unsafe { os.environ() }
 	// The prefix already includes VFLAGS. Keep the original environment for the tool,
 	// but do not prepend the flags twice or retry its build with another compiler.
 	environment['VFLAGS'] = ''

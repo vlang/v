@@ -17,7 +17,7 @@ fn _memory_panic(fname string, size int) {
 	// Note: do not use string interpolation here at all, since string interpolation itself allocates
 	eprint(fname)
 	eprint('(')
-	$if freestanding || vinix || v2_native_windows_pe_minimal ? {
+	$if freestanding || vinix || v2_native_windows_pe_minimal || builtin_write_buf_to_fd_should_use_c_write ? {
 		eprint('size') // TODO: use something more informative here
 	} $else {
 		C.fprintf(C.stderr, c'%p', voidptr(size))
@@ -453,7 +453,7 @@ fn checked_zero_allocation(ptr voidptr, n int) &u8 {
 // vcalloc dynamically allocates a zeroed `n` bytes block of memory on the heap.
 // vcalloc returns a `byteptr` pointing to the memory address of the allocated space.
 // vcalloc checks for negative values given in `n`.
-@[inline]
+@[inline; unsafe]
 pub fn vcalloc(n int) &u8 {
 	return vcalloc_impl(n, true)
 }
@@ -540,7 +540,7 @@ fn vcalloc_scoped_impl(n int, use_arena bool, use_prealloc bool, can_fail bool) 
 
 // special versions of the above that allocate memory which is not scanned
 // for pointers (but is collected) when the Boehm garbage collection is used
-@[inline]
+@[inline; unsafe]
 pub fn vcalloc_noscan(n int) &u8 {
 	$if trace_vcalloc ? {
 		total_m += n

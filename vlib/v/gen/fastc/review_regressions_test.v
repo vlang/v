@@ -2,6 +2,7 @@ module fastc
 
 import v.pref
 
+@[unsafe]
 fn test_fastc_function_field_nil_assignment_requires_unsafe() {
 	mut prefs := pref.new_preferences()
 	prefs.building_v = true
