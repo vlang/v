@@ -4131,9 +4131,9 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_map_literal(id flat.NodeId, loca
 // ownership_prescan_map_local_stays_fresh reports whether every use of the local `name` in
 // `id` keeps it the only owner of a map literal: each declaration or assignment gives it a
 // fresh map literal, and otherwise it is only returned alone, indexed, used as a receiver,
-// passed as a (borrowed) call argument, iterated or compared. Any other use, such as an
-// assignment from other storage on some path or a move into an aggregate, can leave the
-// returned map without its own storage, so the caller must not drop it. `declared` is set
+// iterated or compared. Any other use, such as an assignment from other storage on some
+// path, a move into an aggregate or a call argument (`keep.insert(0, m)` stores it), can
+// leave the returned map without its own storage, so the caller must not drop it. `declared` is set
 // once a declaration of `name` is seen.
 fn (mut tc TypeChecker) ownership_prescan_map_local_stays_fresh(id flat.NodeId, name string, local_types map[string]Type, mut declared bool) bool {
 	if !tc.valid_node_id(id) {
@@ -4158,7 +4158,7 @@ fn (mut tc TypeChecker) ownership_prescan_map_local_stays_fresh(id flat.NodeId, 
 				.index, .selector {
 					i == 0
 				}
-				.call, .for_in_stmt {
+				.for_in_stmt {
 					i > 0
 				}
 				.in_expr {

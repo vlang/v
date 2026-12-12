@@ -96,7 +96,29 @@ const autofree_reassigned_map_source = r"fn use_reassigned(mut src map[string]st
 	b := loop_reassigned(true, &src)
 	c := match_reassigned(1, &src)
 	d := param_reassigned(true, src)
-	return a.len + b.len + c.len + d.len
+	mut keep := []map[string]string{}
+	e := inserted(mut keep)
+	f := prepended(mut keep)
+	assert keep.len == 2
+	assert keep[0]['aa'] == 'bbb'
+	assert keep[1]['aa'] == 'bbb'
+	return a.len + b.len + c.len + d.len + e.len + f.len - 2
+}
+
+fn inserted(mut keep []map[string]string) map[string]string {
+	mut m := {
+		'a'.repeat(2): 'b'.repeat(3)
+	}
+	keep.insert(0, m)
+	return m
+}
+
+fn prepended(mut keep []map[string]string) map[string]string {
+	mut m := {
+		'a'.repeat(2): 'b'.repeat(3)
+	}
+	keep.prepend(m)
+	return m
 }
 
 fn if_reassigned(b bool, p &map[string]string) map[string]string {
@@ -179,8 +201,9 @@ fn test_autofree_drops_fresh_map_owners() {
 	}
 }
 
-// A map local that some path sets from other storage is not a fresh return: the caller must
-// not drop it, and the source map stays usable afterwards.
+// A map local that some path sets from other storage, or that a call can keep (such as
+// `keep.insert(0, m)`), is not a fresh return: the caller must not drop it, and the storage
+// stays usable afterwards.
 fn test_autofree_keeps_reassigned_map_returns_borrowed() {
 	root := os.join_path(os.vtmp_dir(), 'autofree_reassigned_map_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -194,7 +217,7 @@ fn test_autofree_keeps_reassigned_map_returns_borrowed() {
 		assert gen.exit_code == 0, '${mode}: ${gen.output}'
 		c_code := os.read_file(c_file)!
 		caller := c_code.all_after('main__use_reassigned(map* src) {').all_before('\n}\n')
-		for name in ['a', 'b', 'c', 'd'] {
+		for name in ['a', 'b', 'c', 'd', 'e', 'f'] {
 			assert !caller.contains('map__free(&(${name}))'), '${mode}: ${caller}'
 		}
 		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
@@ -226,7 +249,7 @@ fn test_map_clone_through_pointer_is_a_map() {
 }
 
 // Only one reference level is dereferenced for the receiver, so `&&map` is rejected
-// instead of passing a `map**` to the clone.
+// instead of passing a `map**` to `clone()` or `move()`.
 fn test_map_clone_through_double_pointer_is_rejected() {
 	root := os.join_path(os.vtmp_dir(), 'map_clone_double_pointer_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -236,4 +259,8 @@ fn test_map_clone_through_double_pointer_is_rejected() {
 	out := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-check', source])
 	assert out.exit_code != 0, out.output
 	assert out.output.contains('cannot clone a map through `&&map[string]int`: dereference it first'), out.output
+	os.write_file(source, "fn count(mut pp &&map[string]int) int {\n\tc := pp.move()\n\treturn c.len\n}\n\nfn main() {\n\tmut m := {\n\t\t'a': 1\n\t}\n\tmut p := &m\n\tprintln(count(mut &p))\n}\n")!
+	moved := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-check', source])
+	assert moved.exit_code != 0, moved.output
+	assert moved.output.contains('cannot move a map through `&&map[string]int`: dereference it first'), moved.output
 }

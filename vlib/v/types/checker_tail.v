@@ -10367,6 +10367,11 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			}
 		}
 		if clean_map := map_type_from_receiver(clean) {
+			if fn_node.value in ['clone', 'move'] && base_type is Pointer
+				&& base_type.base_type is Pointer {
+				// Only one reference level is dereferenced for the receiver.
+				tc.record_error(.call_arg_mismatch, 'cannot ${fn_node.value} a map through `${base_type.name()}`: dereference it first', id)
+			}
 			for mname in receiver_method_name_candidates(clean, fn_node.value, tc.cur_module) {
 				if checker_is_raw_collection_method_name(mname, 'map.') || mname !in tc.fn_ret_types {
 					continue
@@ -10378,10 +10383,6 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			}
 			match fn_node.value {
 				'clone' {
-					if base_type is Pointer && base_type.base_type is Pointer {
-						// Only one reference level is dereferenced for the receiver.
-						tc.record_error(.call_arg_mismatch, 'cannot clone a map through `${base_type.name()}`: dereference it first', id)
-					}
 					if bad_type := tc.ownership_default_clone_missing_method(clean_map.key_type) {
 						tc.record_error(.call_arg_mismatch, 'cannot clone map keys: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
 					}
