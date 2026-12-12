@@ -877,6 +877,13 @@ fn checker_signature_support_thread(arg voidptr) voidptr {
 	w.collect_checker_declaration_signature_types()
 	w.worker_scope = scope
 	cgen_worker_scope_leave(scope)
+	// This is a dedicated spawned thread. Its results belong to the detached
+	// scope; the otherwise-unused root arena created by scope_begin can go.
+	$if prealloc {
+		if scope != unsafe { nil } {
+			unsafe { prealloc_thread_cleanup() }
+		}
+	}
 	return unsafe { nil }
 }
 
@@ -934,6 +941,13 @@ fn optional_support_selection_thread(arg voidptr) voidptr {
 	w.timing_profile('  [ttime]       fs opt types   ${f64(osw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	w.worker_scope = scope
 	cgen_worker_scope_leave(scope)
+	// Both this scope and the metadata worker's scope have been transferred.
+	// Without a scope, published data still belongs to the root and must stay.
+	$if prealloc {
+		if scope != unsafe { nil } {
+			unsafe { prealloc_thread_cleanup() }
+		}
+	}
 	return unsafe { nil }
 }
 
