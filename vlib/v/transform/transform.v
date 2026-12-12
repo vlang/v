@@ -462,6 +462,7 @@ mut:
 	sum_eq_types                  map[string]SumEqRequest
 	sum_eq_synthesized            map[string]bool
 	sum_eq_helper_module          string
+	reuse_deref_operands          bool // struct equality reads `*p` operands in place
 	auto_str_types                map[u32]AutoStrRequest
 	auto_str_synthesized          map[u32]bool
 	auto_str_helper_module        string
