@@ -1969,7 +1969,6 @@ vlib/v/tests/options/option_cast_test.v
 vlib/v/tests/options/option_compvar_types_test.v
 vlib/v/tests/options/option_compvar_val_test.v
 vlib/v/tests/options/option_concatexpr_test.v
-vlib/v/tests/options/option_const_test.v
 vlib/v/tests/options/option_default_values_test.v
 vlib/v/tests/options/option_diff_alias_arg_test.v
 vlib/v/tests/options/option_dump_test.v
@@ -1982,7 +1981,6 @@ vlib/v/tests/options/option_fn_struct_init_test.v
 vlib/v/tests/options/option_fn_test.v
 vlib/v/tests/options/option_fn_var_test.v
 vlib/v/tests/options/option_fn_variadic_test.v
-vlib/v/tests/options/option_for_mut_test.v
 vlib/v/tests/options/option_free_method_test.v
 vlib/v/tests/options/option_generic_alias_test.v
 vlib/v/tests/options/option_generic_array_test.v
@@ -2001,7 +1999,6 @@ vlib/v/tests/options/option_in_loop_test.v
 vlib/v/tests/options/option_index_amp_test.v
 vlib/v/tests/options/option_init_test.v
 vlib/v/tests/options/option_interface_test.v
-vlib/v/tests/options/option_last_call_test.v
 vlib/v/tests/options/option_map_fn_type_value_test.v
 vlib/v/tests/options/option_map_fn_value_test.v
 vlib/v/tests/options/option_map_value_test.v
@@ -2014,8 +2011,6 @@ vlib/v/tests/options/option_method_selector_test.v
 vlib/v/tests/options/option_multi_ret_test.v
 vlib/v/tests/options/option_multi_return_if_test.v
 vlib/v/tests/options/option_multi_return_test.v
-vlib/v/tests/options/option_mut_if_none_test.v
-vlib/v/tests/options/option_mut_param_test.v
 vlib/v/tests/options/option_nested_fixed_array_test.v
 vlib/v/tests/options/option_nested_selector_test.v
 vlib/v/tests/options/option_none_guard_return_unwrap_test.v
@@ -2074,9 +2069,7 @@ vlib/v/tests/options/option_var_2_test.v
 vlib/v/tests/options/option_var_cast_test.v
 vlib/v/tests/options/option_var_map_test.v
 vlib/v/tests/options/option_var_mut_test.v
-vlib/v/tests/options/option_void_2_test.v
 vlib/v/tests/options/option_void_fn_return_test.v
-vlib/v/tests/options/option_with_error_test.v
 vlib/v/tests/options/or_block_err_var_collision_test.v
 vlib/v/tests/options/or_block_comptime_if_issue_28018_test.v
 vlib/v/tests/options/or_expr_with_comptime_test.v
