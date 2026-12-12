@@ -134,6 +134,19 @@ fn test_units_group_files_by_vflags_and_accept_ownership_markers() ! {
 	assert ts.test_units(paths) == ['${paths[0]}\n${paths[1]}', '${paths[2]}\n${paths[3]}', paths[4]]
 }
 
+fn test_worker_args_keep_quoted_values_and_refresh_between_runs() {
+	mut ts := TestSession{
+		vargs: '-silent -cc tcc -cflags "-DNAME=two words" -gc none'
+	}
+	ts.init()
+	assert ts.worker_args == ['-silent', '-cc', 'tcc', '-cflags', '-DNAME=two words', '-gc', 'none']
+	assert ts.batch_args == ['-cc', 'tcc', '-cflags', '-DNAME=two words', '-gc', 'none']
+	ts.vargs = '-w'
+	ts.init()
+	assert ts.worker_args == ['-w']
+	assert ts.batch_args == ['-w']
+}
+
 fn test_vflags_are_part_of_the_batch_key() {
 	assert test_file_vflags('fn test_a() {}\n') == ''
 	assert test_file_vflags('// vtest vflags: -w\nfn test_a() {}\n') == '-w'
@@ -285,6 +298,8 @@ fn test_units_keep_native_compiler_directives_apart() ! {
 		'd_test.v': 'module util\n#flag -I @VEXEROOT/mocks/a\n#flag -lm\nfn test_d() {}\n'
 		'e_test.v': 'module util\n#flag -DVTEST_FEATURE\nfn test_e() {}\n'
 		'f_test.v': 'module util\nfn test_f() {}\n'
+		'g_test.v': 'module util\n@[console]\nfn test_g() {}\n'
+		'h_test.v': 'module util\n@[noinit]\nstruct Example {}\nfn test_h() {}\n'
 	}
 	mut paths := []string{}
 	for name, source in files {
@@ -303,6 +318,8 @@ fn test_units_keep_native_compiler_directives_apart() ! {
 		paths[2],
 		paths[3],
 		paths[4],
+		paths[6],
+		paths[7],
 	]
 }
 
@@ -409,6 +426,7 @@ fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 		vexe:  @VEXE
 		vargs: '-silent vet'
 	}
+	vet.init()
 	assert vet.can_batch_tool_runs()
 	assert vet.tool_units(paths) == ['${paths[0]}\n${paths[2]}\n${paths[5]}',
 		'${paths[1]}\n${paths[3]}', paths[4]]
@@ -454,6 +472,7 @@ fn test_vet_batch_uses_the_resolved_target_that_supplied_its_flags() ! {
 			vexe:  @VEXE
 			vargs: '-silent vet'
 		}
+		vet.init()
 		assert vet.tool_units([link, first]) == ['${link}\n${first}']
 		os.rm(link)!
 		os.symlink(other, link)!
@@ -691,7 +710,12 @@ fn test_batching_reuses_resolved_paths_for_skipping_aliases() ! {
 		os.rm(alias)!
 		os.symlink(ordinary, alias)!
 		assert ts.test_units(files, sources: sources) == [files.join('\n')]
-		assert ts.test_units(files, sources: sources, resolved_paths: resolved_paths) == files
+		ts.resolved_paths = resolved_paths.clone()
+		assert ts.test_units(files, sources: sources, resolved_paths: ts.resolved_paths) == files
+		assert ts.resolved_test_path(alias) == skipped
+		assert ts.resolved_test_path(ordinary) == ordinary
+		ts.resolved_paths.clear()
+		assert ts.resolved_test_path(alias) == ordinary
 	}
 }
 

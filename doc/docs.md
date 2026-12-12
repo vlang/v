@@ -1407,6 +1407,8 @@ c := 0o173
 All of these will be assigned the same value, 123. They will all have type
 `int`, no matter what notation you used.
 
+Leading zeros do not make a literal octal, unlike in C: `010` is 10. Use the `0o` prefix for octal.
+
 V also supports writing numbers with `_` as separator:
 
 ```v
@@ -11459,6 +11461,13 @@ For example, a WebGPU binding needs native declarations for `WGPURequestAdapterC
 `WGPUStringView`, and `WGPUFuture`, rather than separate V structs with those names.
 Keep the field types consistent with the header too: C `size_t` corresponds to V `uint`,
 while C `int` corresponds to V `i32`.
+
+Declare an anonymous member of a C struct, such as `struct { int channels; } playback;`,
+as an anonymous struct field: `playback struct { channels i32 }`. V gives that field the
+header's own type, so a copy of the member (`p := cfg.playback`), an assignment back to it,
+and a `struct { ... }` literal for it all compile, and a copy keeps the members that the
+V declaration leaves out. A named V struct is a different type from the header's anonymous
+one, so do not use it for such a member.
 
 **C. function redeclarations**
 The situation is similar for `C.` functions. If you are going to call just 1 function in a

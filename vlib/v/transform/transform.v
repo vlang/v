@@ -441,6 +441,10 @@ mut:
 	call_param_types_index_ready    bool
 	call_param_types_prepared       bool
 	fixed_array_borrow_params       map[int][]bool
+	// iface_header_borrow_params holds the header-only summaries of `&Interface`
+	// parameters (see prepare_iface_header_borrow_params).
+	iface_header_borrow_params      map[int][]bool
+	borrow_iface_header_mode        bool
 	call_provenance_borrow_params   map[int][]bool
 	array_append_fresh_return_fns   map[int]bool
 	autofree_independent_return_fns map[int]bool
@@ -462,6 +466,7 @@ mut:
 	sum_eq_types                  map[string]SumEqRequest
 	sum_eq_synthesized            map[string]bool
 	sum_eq_helper_module          string
+	reuse_deref_operands          bool // struct equality reads `*p` operands in place
 	auto_str_types                map[u32]AutoStrRequest
 	auto_str_synthesized          map[u32]bool
 	auto_str_helper_module        string
@@ -687,6 +692,10 @@ mut:
 	appended_decls_from  int
 	appended_decls_until int
 	appended_decls       []int
+	// call_scoped_iface_arg is the explicit `mut` argument being lowered for a `mut`
+	// interface parameter whose callee does not keep the parameter's address, so a
+	// concrete value can be boxed in an interface header in the caller's frame.
+	call_scoped_iface_arg flat.NodeId = flat.empty_node
 	// used_fns_log records names newly inserted into used_fns while the
 	// late-used-fn-bodies pass runs, so that pass can tell "was this name
 	// already used before the current body's transform" without cloning the
@@ -2242,6 +2251,7 @@ fn (mut t Transformer) release_finished_scratch() {
 			t.fn_ret_types.free()
 			t.call_param_types_decl_index.free()
 			t.fixed_array_borrow_params.free()
+			t.iface_header_borrow_params.free()
 			t.call_provenance_borrow_params.free()
 		}
 	}
@@ -6417,6 +6427,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		call_param_types_index_ready:           t.call_param_types_index_ready
 		call_param_types_prepared:              t.call_param_types_prepared
 		fixed_array_borrow_params:              t.fixed_array_borrow_params
+		iface_header_borrow_params:             t.iface_header_borrow_params
 		call_provenance_borrow_params:          t.call_provenance_borrow_params
 		array_append_fresh_return_fns:          t.array_append_fresh_return_fns
 		autofree_independent_return_fns:        t.autofree_independent_return_fns
@@ -12569,6 +12580,12 @@ fn (mut t Transformer) mark_fixed_array_reference_argument_escapes(call_id flat.
 		return
 	}
 	call_name := t.call_name_for_node(call_id, call)
+	// A C function cannot make a V view of a fixed array, so passing `&local` to one
+	// (`C.stat(path, &st)`, whose struct has reserved array fields) keeps the local on
+	// the stack, as for any other C argument. Under `-gc none` the heap copy leaked.
+	if call_name.starts_with('C.') {
+		return
+	}
 	mut params := t.call_param_types_for_node(call_name, call)
 	mut concrete := false
 	if concrete_params := t.concrete_generic_call_param_types(call_id, call) {
@@ -28680,7 +28697,7 @@ fn (mut t Transformer) transform_prefix_expr(id flat.NodeId, node flat.Node) fla
 						} else {
 							flat.source_type_composition_one(.pointer, iface)
 						})
-						return t.heap_copy_interface_expr(boxed_value, iface, target_ptr_type)
+						return t.heap_copy_interface_expr(boxed_value, iface, target_ptr_type, false)
 					}
 				}
 				if boxed := t.transform_interface_value_for_type(cast_arg_id, flat.source_type_composition_one(.pointer, iface), false) {
@@ -29743,7 +29760,7 @@ fn (mut t Transformer) transform_cast_expr(id flat.NodeId, node flat.Node) flat.
 			&& !t.expr_is_nil_like(child_id) {
 			iface_value_type := flat.source_type_syntax(target_type_source_id).raw_base()
 			if boxed_value := t.transform_interface_value_for_type(child_id, iface_value_type, share_source) {
-				return t.heap_copy_interface_expr(boxed_value, iface_name_source_id_10, target_type_source_id)
+				return t.heap_copy_interface_expr(boxed_value, iface_name_source_id_10, target_type_source_id, false)
 			}
 		}
 		if boxed := t.transform_interface_value_for_type(t.a.child(&node, 0), node.source_value_id(), share_source) {

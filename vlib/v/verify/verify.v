@@ -118,6 +118,7 @@ mut:
 	entry_bindings  map[string]Binding
 	in_contract     bool
 	assume_safety   bool
+	range_steps_left int
 }
 
 // generate translates scalar contracts, assertions and safety checks into SMT-LIB queries.
@@ -337,6 +338,9 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		}
 		.match_stmt {
 			g.scalar_match(node, false, mut state)!
+		}
+		.for_in_stmt {
+			g.range_loop(node, mut state)!
 		}
 		.block {
 			if node.value != '' {

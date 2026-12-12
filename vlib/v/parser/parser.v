@@ -225,8 +225,12 @@ mut:
 	anonymous_struct_types            AnonymousStructShapeCache
 	anonymous_union_types             AnonymousStructShapeCache
 	anonymous_struct_count            int
-	sql_query_data_aliases            map[string]bool
-	export_records                    []ExportRecord
+	// anonymous_aggregate_scope caches the name part that anonymous aggregates of
+	// anonymous_aggregate_scope_file get; see anonymous_aggregate_file_scope.
+	anonymous_aggregate_scope      string
+	anonymous_aggregate_scope_file string
+	sql_query_data_aliases         map[string]bool
+	export_records                 []ExportRecord
 	// The offsets of the `#line` directives of the file that are between statements, or in
 	// skipped code; report_misplaced_line_directives reports the others.
 	accepted_line_directives map[int]bool
@@ -1013,6 +1017,31 @@ fn (mut p Parser) add(kind flat.NodeKind) flat.NodeId {
 	return p.add_node(flat.Node{
 		kind: kind
 	})
+}
+
+// cast_value_expr parses the value of a type cast after its `(`. `Type()` has no value:
+// the `)` stays for the caller, and the empty child is reported by the checker. Calling
+// `expr` there would consume the `)` and then the `)` of an enclosing call.
+fn (mut p Parser) cast_value_expr() flat.NodeId {
+	if p.tok == .rpar {
+		return p.add(flat.NodeKind.empty)
+	}
+	return p.expr(.lowest)
+}
+
+// is_receiver_generic_param reports whether `name` is a generic parameter of the
+// current method's receiver, e.g. `T` in `fn (b Box[T]) zero() T`.
+fn (p &Parser) is_receiver_generic_param(name string) bool {
+	bracket := p.cur_struct.index_u8(`[`)
+	if bracket < 0 {
+		return false
+	}
+	for arg in p.cur_struct[bracket + 1..].trim_right(']').split(',') {
+		if arg.trim_space() == name {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut p Parser) add_id(kind_id int) flat.NodeId {
@@ -7444,8 +7473,8 @@ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
 			else { none }
 		}
 	}
-	a := strconv.parse_int(left, 0, 64) or { return none }
-	b := strconv.parse_int(right, 0, 64) or { return none }
+	a := comptime_int_literal_value(left) or { return none }
+	b := comptime_int_literal_value(right) or { return none }
 	return match node.op {
 		.eq { (a == b).str() }
 		.ne { (a != b).str() }
@@ -7455,6 +7484,14 @@ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
 		.ge { (a >= b).str() }
 		else { none }
 	}
+}
+
+// comptime_int_literal_value parses an integer literal of a comptime condition. Without a
+// `0b`, `0o` or `0x` prefix it is decimal, as in V, so `010` is 10 and not octal 8.
+fn comptime_int_literal_value(text string) ?i64 {
+	base := util.v_literal_parse_base(text)
+	digits := if base == 10 && text.contains('_') { text.replace('_', '') } else { text }
+	return strconv.parse_int(digits, base, 64) or { return none }
 }
 
 fn (p &Parser) comptime_string_call_value(node flat.Node, depth int) ?string {
@@ -12183,7 +12220,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 			if lhs_node.kind == .index {
 				if full_name := p.generic_struct_init_type_name(lhs) {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					lhs = p.add_node(flat.Node{
 						kind:           .cast_expr
@@ -12200,7 +12237,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 				if base.kind == .ident && base.value != 'C' {
 					full_name := '${base.value}.${lhs_node.value}'
 					p.next() // skip (
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					lhs = p.add_node(flat.Node{
@@ -13540,7 +13577,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				// type cast: map[K]V(expr), as `?map[K]V(expr)` and `[]T(expr)`
 				if p.tok == .lpar {
 					p.next() // skip (
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.add_node(flat.Node{
@@ -13578,7 +13615,14 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					|| is_builtin_type(name) || p.is_generated_type_name(name)) {
 				local_type_name = p.canonical_integer_type(local_type_name, name_pos, name_end)
 				p.next() // skip (
-				inner := p.expr(.lowest)
+				if !p.prefs.is_fmt && p.tok == .rpar && (local_type_name in p.cur_fn_generic_params
+					|| p.is_receiver_generic_param(local_type_name)) {
+					// The checker leaves generic bodies to their instances, which do not
+					// check casts, so `T()` is reported here.
+					p.record_diagnostic_span('type cast `${local_type_name}()` is missing its argument, use e.g. `${local_type_name}(x)`',
+						name_pos, p.tok_end)
+				}
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.add_node(flat.Node{
@@ -13638,7 +13682,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					p.next()
 					if p.tok == .lpar {
 						p.next()
-						inner := p.expr(.lowest)
+						inner := p.cast_value_expr()
 						p.check(.rpar)
 						cstart := p.add_child(inner)
 						return p.add_node(flat.Node{
@@ -13704,7 +13748,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				type_name := flat.source_type_composition_one(.pointer, name_id)
 				if p.tok == .lpar {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.add_node(flat.Node{
@@ -13770,7 +13814,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				}
 				if p.tok == .lpar && local_type_name != 0 {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.a.add_node(flat.Node{
@@ -13808,7 +13852,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				type_name := flat.source_type_composition_one(.pointer, base_type)
 				if p.tok == .lpar {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.add_node(flat.Node{
@@ -13898,7 +13942,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				type_name := parser_pointer_type_name(depth, p.pointer_type_base_name(p.lit))
 				p.next()
 				p.next()
-				inner := p.expr(.lowest)
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.add_node(flat.Node{
@@ -13978,7 +14022,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			type_name := '?${inner_type}'
 			if p.tok == .lpar {
 				p.next()
-				inner := p.expr(.lowest)
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.add_node(flat.Node{
@@ -13986,6 +14030,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					source_value:   flat.source_type_id(type_name)
 					children_start: cstart
 					children_count: 1
+					pos:            p.span_to(option_start)
 				})
 			}
 			if p.tok == .lcbr {
@@ -14287,7 +14332,7 @@ fn (mut p Parser) pointer_cast_expr_from_current_depth(depth int, start int) ?fl
 	type_like := base_type.starts_with('C.') || parser_name_can_start_pointer_type(short_type)
 	if type_like && type_name.len > depth && p.tok == .lpar {
 		p.next()
-		inner := p.expr(.lowest)
+		inner := p.cast_value_expr()
 		p.check(.rpar)
 		cstart := p.add_child(inner)
 		return p.add_node(flat.Node{
@@ -14395,7 +14440,7 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 			&& field_name[0] >= `A` && field_name[0] <= `Z` {
 			full_name := '${lhs_node.value}.${field_name}'
 			p.next() // skip (
-			inner := p.expr(.lowest)
+			inner := p.cast_value_expr()
 			p.check(.rpar)
 			cstart := p.add_child(inner)
 			return p.add_node_from(flat.Node{
@@ -15441,7 +15486,7 @@ fn (mut p Parser) array_literal() flat.NodeId {
 		p.inside_array_init_type_expr = was_inside_array_init_type_expr
 		if p.tok == .lpar {
 			p.next()
-			inner := p.expr(.lowest)
+			inner := p.cast_value_expr()
 			p.check(.rpar)
 			cstart := p.add_child(inner)
 			return p.add_node(flat.Node{
@@ -15502,7 +15547,7 @@ fn (mut p Parser) array_literal() flat.NodeId {
 			fixed_type := '[${size_str}]${elem_type}'
 			if p.tok == .lpar {
 				p.next()
-				inner := p.expr(.lowest)
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.a.add_node(flat.Node{
@@ -18940,7 +18985,7 @@ fn (mut p Parser) parse_anonymous_aggregate_type(is_union bool) u32 {
 fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_names []string, field_types []u32, inferred bool, is_union bool, aggregate_start int) u32 {
 	p.anonymous_struct_count++
 	name_prefix := if is_union { 'AnonUnion' } else { 'AnonStruct' }
-	name := '${name_prefix}_${local_type_scope_part(p.cur_file)}_${p.anonymous_struct_count}'
+	name := '${name_prefix}_${p.anonymous_aggregate_file_scope()}_${p.anonymous_struct_count}'
 	name_id := flat.source_type_id(name)
 	p.a.synthesized_anon_struct_types[name_id] = true
 	if inferred {
@@ -18992,6 +19037,50 @@ fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_nam
 		}
 	}
 	return name_id
+}
+
+// anonymous_aggregate_file_scope returns the part of the generated names of the current file's
+// anonymous structs and unions that tells them apart from those of other files. It is the
+// file's path relative to the V root, the project root or the module search path that
+// contains it, so the generated C does not depend on where the sources are checked out. A
+// module's files share one directory, so its names stay unique; the C names add the module.
+fn (mut p Parser) anonymous_aggregate_file_scope() string {
+	if p.anonymous_aggregate_scope_file == p.cur_file && p.anonymous_aggregate_scope.len > 0 {
+		return p.anonymous_aggregate_scope
+	}
+	p.anonymous_aggregate_scope_file = p.cur_file
+	p.anonymous_aggregate_scope = local_type_scope_part(anonymous_aggregate_relative_path(p.cur_file,
+		p.prefs))
+	return p.anonymous_aggregate_scope
+}
+
+// anonymous_aggregate_relative_path returns `path` relative to the first root of `prefs`
+// that contains it, with `/` separators. A file under no root gets its file name and a
+// hash of its full path, as files of one module can be in different directories.
+fn anonymous_aggregate_relative_path(path string, prefs &pref.Preferences) string {
+	if path.len == 0 {
+		return path
+	}
+	real := os.real_path(path).replace('\\', '/')
+	mut roots := []string{cap: prefs.module_search_paths.len + 2}
+	roots << prefs.vroot
+	roots << prefs.module_resolution_root
+	roots << prefs.module_search_paths
+	for root in roots {
+		if root.len == 0 {
+			continue
+		}
+		clean_root := os.real_path(root).replace('\\', '/').trim_right('/')
+		if clean_root.len > 0 && real.len > clean_root.len + 1 && real.starts_with(clean_root)
+			&& real[clean_root.len] == `/` {
+			return real[clean_root.len + 1..]
+		}
+	}
+	mut hash := u32(2166136261)
+	for ch in real {
+		hash = (hash ^ u32(ch)) * 16777619
+	}
+	return '${os.file_name(real)}_${hash:08x}'
 }
 
 fn (p &Parser) current_local_type_scope() string {

@@ -124,6 +124,11 @@ int main(void) {
 }
 
 fn test_windows_tcc_float_printf_is_correctly_rounded() {
+	// The check compares the helpers against the host printf, and on Windows that
+	// is the msvcrt one the helpers replace (MinGW `cc` links it too).
+	$if windows {
+		return
+	}
 	cc := os.find_abs_path_of_executable('cc') or { return }
 	dir := os.join_path(os.vtmp_dir(), 'float_exact_printf_${os.getpid()}')
 	os.mkdir_all(dir)!
