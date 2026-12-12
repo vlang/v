@@ -1,10 +1,14 @@
 module http
 
 import compress.gzip
+import net
+import net.mbedtls
+import time
 
 // Tests for the HTTP/2 <-> net.http conversion glue (h2_client.v). The
 // request/response conversions are pure and need no socket; the end-to-end
-// fetch test is opt-in and network-dependent.
+// positive fetch test uses a loopback TLS server. Only the external-server
+// interoperability smoke test requires `-d network`.
 
 fn test_to_h2_request_pseudo_headers_and_body() {
 	req := Request{
@@ -127,21 +131,92 @@ fn test_h2_authority_omits_default_port() {
 	assert h2_authority('2001:db8::1', 8443) == '[2001:db8::1]:8443'
 }
 
-// End-to-end test against a real HTTP/2 server. Run with `-d network`,
-// e.g. `v -d network test vlib/net/http/h2_client_test.v`.
-fn test_http2_fetch_real_server() {
-	$if !network ? {
-		return
+const h2_fetch_body = 'local HTTP/2 response'
+
+struct H2FetchHandler {}
+
+fn (mut _ H2FetchHandler) handle(_ Request) Response {
+	return Response{ status_code: 200, body: h2_fetch_body }
+}
+
+// Use mbedTLS explicitly for the test server so it can also exercise an
+// OpenSSL or native Windows SChannel client.
+fn h2_fetch_loopback_server(mut listener mbedtls.SSLListener, protocols chan string) {
+	for _ in 0 .. 2 {
+		mut conn := listener.accept_with_timeout(5 * time.second) or {
+			protocols <- 'accept failed: ${err}'
+			return
+		}
+		conn.set_read_timeout(5 * time.second)
+		protocol := conn.negotiated_alpn()
+		protocols <- protocol
+		if protocol == 'h2' {
+			mut transport := H2Transport(conn)
+			mut handler := Handler(H2FetchHandler{})
+			serve_h2_conn(mut transport, mut handler, '127.0.0.1') or {}
+		} else {
+			mut request := ''
+			mut buf := []u8{len: 4096}
+			for !request.contains('\r\n\r\n') {
+				n := conn.read(mut buf) or { break }
+				if n == 0 { break }
+				request += buf[..n].bytestr()
+			}
+			conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: ${h2_fetch_body.len}\r\nConnection: close\r\n\r\n${h2_fetch_body}') or {}
+		}
+		conn.shutdown() or {}
 	}
-	// An ordinary HTTPS request stays on HTTP/1.1.
-	plain := get('https://www.google.com/')!
+}
+
+// A controlled origin must negotiate HTTP/2 and return a known 200 body.
+// Public servers can rate-limit CI, which says nothing about this contract.
+fn test_http2_fetch_local_server() ! {
+	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := port_listener.addr()!.port()!
+	port_listener.close()!
+	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
+		cert:                   $embed_file('../testdata/localhost_test_cert.pem').to_string()
+		cert_key:               $embed_file('../testdata/localhost_test_key.pem').to_string()
+		in_memory_verification: true
+		alpn_protocols:         ['h2', 'http/1.1']
+	})!
+	protocols := chan string{cap: 2}
+	server := spawn h2_fetch_loopback_server(mut listener, protocols)
+	defer {
+		close_idle_connections()
+		listener.shutdown() or {}
+		server.wait()
+	}
+	url := 'https://127.0.0.1:${port}/'
+	plain := fetch(url: url, validate: false, read_timeout: 5 * time.second)!
 	assert plain.version() == .v1_1
-	// Explicit opt-in negotiates HTTP/2 when the server supports it. On
-	// Windows this uses the SChannel ALPN + HTTP/2 path (vlang/v#27383).
-	resp := fetch(url: 'https://www.google.com/', enable_http2: true)!
+	assert plain.status_code == 200
+	assert plain.body == h2_fetch_body
+	plain_protocol := <-protocols
+	assert plain_protocol in ['', 'http/1.1'], plain_protocol
+	resp := fetch(url: url, validate: false, enable_http2: true, read_timeout: 5 * time.second)!
 	assert resp.version() == .v2_0
 	assert resp.status_code == 200
 	assert resp.body.len > 0
+	assert resp.body == h2_fetch_body
+	protocol := <-protocols
+	assert protocol == 'h2'
+}
+
+// Optional interoperability smoke: the remote origin controls its status.
+// The positive status/body contract is asserted against the local server above.
+fn test_http2_fetch_remote_server() ! {
+	$if !network ? {
+		return
+	}
+	plain := get('https://www.google.com/')!
+	assert plain.version() == .v1_1
+	resp := fetch(url: 'https://www.google.com/', enable_http2: true)!
+	assert resp.version() == .v2_0
+	server := resp.header.get(.server) or { '<absent>' }
+	retry_after := resp.header.get(.retry_after) or { '<absent>' }
+	via := resp.header.get(.via) or { '<absent>' }
+	eprintln('remote HTTP/2 smoke: status=${resp.status_code}, server=${server}, retry-after=${retry_after}, via=${via}, body=${resp.body.len} bytes')
 }
 
 fn test_to_h2_request_authority_from_host_header() {
