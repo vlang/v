@@ -26,8 +26,16 @@ v run main.v -- --verbose --input=x
 | `-g` | larger binary, V line numbers | whenever you will debug |
 | `-cg` | adds C line numbers too | when you need to step into the C |
 | `-prod` | slower build | release builds only |
+| `-O2` | slower C compile, faster program | tuning without `-prod` |
+| `-Os`, `-Oz` | smaller binary | when size is the constraint |
 | `-showcc` | prints the C command and post-link steps | when a C build or its output goes wrong |
 | `-keepc` | keeps the generated `.c` | when debugging codegen |
+
+`-O0` through `-O3`, `-Os` and `-Oz` pass an explicit C optimization level:
+`-O0` is the fastest C compile and the slowest program, and `-Os`/`-Oz` trade
+speed for size. Unlike `-prod`, an explicit level changes nothing else - no
+`$if prod` branches, no LTO unless `-prod` is also given - and with `-prod` it
+overrides the production default.
 
 `-prod` bypasses the V module-object cache so imported function bodies are available
 for cross-module inlining. Native C support objects keep their separate cache.

@@ -60,6 +60,25 @@ the lock, which is the check to run in CI; `--frozen` also never writes the file
 `v update` and `v remove` rewrite the entries of the packages they touch.
 `v install <module>` with a package name installs globally and records nothing.
 
+## Workspaces
+
+A root `v.mod` can declare members, and a member shares the root's install and
+lockfile:
+
+```v ignore
+Module {
+	name: 'root'
+	workspaces: ['packages/*', 'tools']
+}
+```
+
+Patterns are globs: missing directories are ignored, duplicates collapse, and
+the root is never its own member. From a member directory, `v install` without
+package names resolves to the workspace root, so every member uses one
+`v.mod.lock`; `v outdated` reports the root and every member together; and
+`dependency_overrides` merge, with the root winning a conflict. Imports also
+prefer a declared member over an installed copy of the same module name.
+
 ## Removing
 
 `v remove <module>` refuses two cases rather than guessing: a module outside the

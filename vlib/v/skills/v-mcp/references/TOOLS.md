@@ -135,6 +135,27 @@ that would otherwise read as a failed check.
 `conflicting declaration`. Read `output` when it is present: it is compiler output
 that no diagnostic accounts for.
 
+### `v_verify`
+
+Prove `requires`/`ensures` contracts, assertions and scalar arithmetic safety
+with an SMT solver. It starts the compiler and the solver, so it is slow, and it
+is read-only: it proves obligations about the project without editing it.
+
+```json
+{"path": "src", "solver_kind": "z3", "solver": "C:/tools/z3.exe",
+ "resource_limit": 1000000, "timeout_ms": 60000, "allow_skips": false}
+```
+
+Only `path` is required. The response carries `started`, `exit_code`, a `result`
+label (`proved`, `disproved`, `invalid` or `incomplete`), the parsed counts when
+the verifier printed its summary (`proved`, `disproved`, `unknown`,
+`functions_checked`, `skipped`, `cached`) and the verifier's `output`.
+
+Exit 0 means the generated obligations were proved, not that the function has a
+specification: a supported function with no contracts or risky arithmetic may
+generate none. Exit 3 is partial coverage; read the skip list in `output`. A
+missing solver is reported by the verifier as exit 2, not as a tool failure.
+
 ### `v_test_run`
 
 Run the tests of a file or directory and report what passed, what failed and what

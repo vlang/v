@@ -42,6 +42,8 @@ v-tools).
 | Mutate the receiver | `fn (mut t T)` | `fn (mut t &T)` (rejected) |
 | Select or repeat code at compile time | `$if`, `$for` | a runtime `if` |
 | Execute a V function at compile time | `$comptime(expression)` | an ordinary call |
+| State what a caller must supply | `requires` | a comment |
+| State what a function promises | `ensures` over `result` | a comment |
 
 ## `?T` is not `!T`
 
@@ -114,6 +116,11 @@ fn main() {
 
 Variants are shared: `type Job = Status | string` is a sum type, and a `match`
 over it must handle both sides. See `references/SUMTYPES.md`.
+
+A public enum or sum type marked `@[non_exhaustive]` opts into an open contract:
+code in other modules must add an `else` branch even when it lists every current
+variant, so the defining module can add one later without breaking them. Inside
+the defining module, matching stays exhaustive without a fallback.
 
 ## mut is not optional
 
@@ -266,6 +273,29 @@ other platforms, because there is no exclusion. Available in `$if`: `windows`,
 `$if custom_flag ? { ... }`, enabled with `-d custom_flag` — note the `?`: without
 it, a build that does not pass the flag fails with `undefined ident`.
 `$d('name', default)` is different: it reads the value of `-d name=value`.
+
+## Contracts are checked, and can be proved
+
+`requires` and `ensures` are clauses of a function signature, not statements in
+its body. They use ordinary V Boolean expressions, and `result` exists only in
+`ensures`:
+
+```v ignore
+fn successor(x u32) u32
+	requires
+		x < 100
+	ensures
+		result == x + 1
+{
+	return x + 1
+}
+```
+
+A normal build checks preconditions at entry and postconditions on return;
+`-prod` erases the checks after type checking. `v verify` proves them for every
+allowed input with an SMT solver. See [v-verify](../v-verify/SKILL.md) for the
+prover and its subset: a contract the checker accepts may still be outside what
+the verifier can prove.
 
 ## Numeric conversions
 

@@ -1,0 +1,137 @@
+# Contracts
+
+> `SKILL.md` says when to prove. This reference covers the syntax of a contract
+> and what each kind of build does with it.
+
+A contract is part of a function's signature: `requires` clauses are
+preconditions and `ensures` clauses are postconditions. Conditions are ordinary
+V Boolean expressions over the parameters and, in postconditions, `result`.
+
+## Declaring one
+
+```v
+fn maximum(a u32, b u32) u32
+	ensures
+		result >= a
+		result >= b
+		result == a || result == b
+{
+	if a >= b {
+		return a
+	}
+	return b
+}
+
+fn main() {
+	assert maximum(3, 5) == 5
+}
+```
+
+`result` is immutable and specification-only. It names the actual returned
+value; it is not a variable the body can read or assign. A postcondition applies
+to every normal return, early ones included, and the return expression is
+evaluated once.
+
+Put each condition on its own line, or separate them with commas. Both clause
+sections appear after the return type and before the body. Outside a contract,
+`requires`, `ensures` and `result` are ordinary names - which is why a contracted
+function may not have parameters with those names.
+
+The third clause above is what makes the contract a maximum: "at least as large
+as both" would also accept always returning the largest `u32`.
+
+## What a precondition buys
+
+```v
+fn successor(x u32) u32
+	requires
+		x < 100
+	ensures
+		result == x + 1
+{
+	return x + 1
+}
+
+fn successor_twice(x u32) u32
+	requires
+		x < 99
+	ensures
+		result == x + 2
+{
+	return successor(successor(x))
+}
+
+fn main() {
+	assert successor_twice(41) == 43
+}
+```
+
+When proving a body, the verifier assumes its preconditions. Every call must
+prove the callee's preconditions for the arguments it is given, and afterwards
+the callee's postconditions describe the returned value - the caller does not
+need the callee's body. That is why `successor_twice` can be proved from
+`successor`'s contract alone.
+
+A function's guarantee is conditional on its preconditions. Each function with
+`requires` also gets a satisfiability query: `requires false` or contradictory
+clauses fail, and body proofs are blocked when satisfiability is disproved or
+unknown.
+
+## What is supported
+
+Runtime contracts support ordinary functions with immutable value parameters
+and value or void returns, including arrays, strings, structs and numeric types.
+A void function has no `result` binding. Conditions may read parameters and, in
+postconditions, `result`. Builtin field access, lengths, indexing, slicing,
+comparisons, membership and scalar operators are supported.
+
+The checker rejects overloaded operators and custom indexing, including implicit
+calls inside aggregate equality. Function calls, interpolation, globals,
+compile-time execution and mutation are unsupported until an effect analysis can
+check them. Methods, generics, multiple returns, default parameters, pointers and
+option/result signatures are unsupported. `@[inline]` is accepted; other
+attributes on contracted functions are rejected.
+
+The static verifier's subset is narrower than the runtime language. See
+[SUBSET.md](SUBSET.md) before promising that a contract can be proved.
+
+## Runtime behavior
+
+In ordinary builds, preconditions run at entry and postconditions run on
+normal return. A failed condition is an assertion failure at the contract's
+source location. Postconditions run after user `defer` blocks, and not while
+unwinding a panic or when no normal return value exists.
+
+`-prod` builds still validate the expressions and types, then erase the checks.
+A condition therefore cannot do work the function needs: no macros, no proof
+mode, no mathematical integer types. Runtime contracts currently require the
+standard C backend; other backends reject them explicitly.
+
+The runtime body may use ordinary V beyond the verifier's subset. Compiling a
+contract never establishes a proof - run `v verify` for that.
+
+## Rejected forms
+
+A contract on a method is rejected, because methods are outside the contract
+subset:
+
+```v ignore
+struct Counter {
+mut:
+	value int
+}
+
+fn (mut c Counter) bump() int
+	ensures
+		result == c.value + 1
+{
+	c.value++
+	return c.value
+}
+
+fn main() {}
+```
+
+The same rule covers generics, multiple returns and pointer parameters. Move the
+contract to a free function with value parameters if a proof matters more than
+the receiver.

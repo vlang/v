@@ -41,6 +41,7 @@ through the resource URIs described in `references/TOOLS.md`.
 | Where is this used? | `v_references` |
 | What does this stdlib call take? | `v_stdlib_doc` |
 | Does it compile? | `v_check` |
+| Are its contracts provable? | `v_verify` |
 | Do the tests pass? | `v_test_run` |
 | What are this app's routes? | `v_veb_routes` |
 | Rename a symbol | `v_rename_symbol` |
@@ -56,6 +57,9 @@ through the resource URIs described in `references/TOOLS.md`.
 3. **`v_check` after every change.** It is the only authoritative answer to "does
    it compile", and it returns records with file, line and column.
 4. **`v_test_run`** for behaviour. `v_check` cannot catch a wrong result.
+5. **`v_verify`** when the code carries `requires`/`ensures` contracts or
+   arithmetic whose boundary matters. It proves obligations over every allowed
+   input; `v_check` only type-checks them.
 
 ## Prefer asking over reading
 
@@ -117,8 +121,9 @@ The server is the checker. Do not finish a change without it:
 {"name": "v_check", "arguments": {"path": "src/main.v"}}
 ```
 
-Then format what you touched with `v_format`, and run the tests with
-`v_test_run`. See [v-workflow](../v-workflow/SKILL.md) for the equivalent shell
+Then format what you touched with `v_format`, run the tests with
+`v_test_run`, and prove contracts with `v_verify` before claiming a boundary is
+safe. See [v-workflow](../v-workflow/SKILL.md) for the equivalent shell
 commands.
 
 ## Related Skills
@@ -128,5 +133,7 @@ commands.
 - **The build loop**: see [v-workflow](../v-workflow/SKILL.md) for `v.mod`,
   dependencies, flags and when `./v self` is required.
 - **Tests**: see [v-testing](../v-testing/SKILL.md) for what to assert.
+- **Proofs**: see [v-verify](../v-verify/SKILL.md) for contracts, solver setup
+  and what `v_verify`'s exit codes mean.
 - **Web apps**: see [v-veb](../v-veb/SKILL.md) for veb, and use `v_veb_routes` to
   read the routes of an app you have not opened.
