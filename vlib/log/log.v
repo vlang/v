@@ -41,6 +41,9 @@ mut:
 	local_time         bool // use local time or utc time in log
 	always_flush       bool // flush after every single .fatal(), .error(), .warn(), .info(), .debug() call
 	output_stream      io.Writer = stderr
+	// owns_output_stream is true while `output_stream` holds a box allocated by the Log itself
+	// (the default stderr stream), which `free()` and `set_output_stream()` release.
+	owns_output_stream bool = true
 pub mut:
 	output_file_name string // log output to this file
 }
@@ -83,7 +86,9 @@ pub fn (mut l Log) set_output_path(output_file_path string) {
 }
 
 // set_output_stream sets the output stream to write log e.g. stderr, stdout, etc.
+// The Log does not take ownership of `stream`; the caller keeps owning it.
 pub fn (mut l Log) set_output_stream(stream io.Writer) {
+	l.free_owned_output_stream()
 	l.output_stream = stream
 }
 
@@ -221,6 +226,7 @@ pub fn (mut f Log) free() {
 		f.ofile.close()
 		f.output_file_name.free()
 	}
+	f.free_owned_output_stream()
 }
 
 // time_format return a timestamp string in the pre-defined format
@@ -330,5 +336,7 @@ pub fn (l Log) get_local_time() bool {
 pub fn use_stdout() {
 	mut l := new_thread_safe_log()
 	l.set_output_stream(os.stdout())
+	// the os.stdout() box above was allocated here, and nobody else refers to it:
+	l.owns_output_stream = true
 	set_logger(l)
 }
