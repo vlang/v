@@ -84,12 +84,7 @@ fn main() {
 	}
 }
 ')!
-	portable_int128 := ['-d', 'v3_no_native_int128']
-	mut variations := [portable_int128, [...portable_int128, '-no-parallel']]
-	$if !windows {
-		// MSVC uses one-byte integer bool storage, without _Bool's conversion.
-		variations << ['-cflags', '-D_Bool=char']
-	}
+	mut portable_int128 := ['-d', 'v3_no_native_int128']
 	mut compiler := [@VEXE]
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
@@ -99,9 +94,16 @@ fn main() {
 			compiler << '-glibc'
 		}
 		if job == 'sanitize-memory-clang' {
-			// Assertion failures use panic without the segmentation fault handler.
 			compiler << ['-d', 'no_segfault_handler']
+			// The portable probes check exit status and messages, so omit backtrace data
+			// from the two executables compared byte for byte below.
+			portable_int128 << ['-d', 'no_backtrace']
 		}
+	}
+	mut variations := [portable_int128, [...portable_int128, '-no-parallel']]
+	$if !windows {
+		// MSVC uses one-byte integer bool storage, without _Bool's conversion.
+		variations << ['-cflags', '-D_Bool=char']
 	}
 	mut checked_portable_program := []u8{}
 	for flags in variations {
