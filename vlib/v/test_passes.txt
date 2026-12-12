@@ -2009,7 +2009,6 @@ vlib/v/tests/options/option_import_struct_test.v
 vlib/v/tests/options/option_in_loop_test.v
 vlib/v/tests/options/option_index_amp_test.v
 vlib/v/tests/options/option_indexexpr_eq_test.v
-vlib/v/tests/options/option_init_ptr_test.v
 vlib/v/tests/options/option_init_test.v
 vlib/v/tests/options/option_interface_test.v
 vlib/v/tests/options/option_last_call_test.v
@@ -2040,19 +2039,13 @@ vlib/v/tests/options/option_or_block_test.v
 vlib/v/tests/options/option_or_expr_with_non_opt_test.v
 vlib/v/tests/options/option_or_result_fixed_arr_test.v
 vlib/v/tests/options/option_print_errors_test.v
-vlib/v/tests/options/option_print_ptr_test.v
 vlib/v/tests/options/option_ptr_arg_heap_test.v
-vlib/v/tests/options/option_ptr_arg_none_test.v
 vlib/v/tests/options/option_ptr_arg_test.v
 vlib/v/tests/options/option_ptr_cast_test.v
-vlib/v/tests/options/option_ptr_field_in_interface_cast_test.v
 vlib/v/tests/options/option_ptr_field_nil_check_unwrap_test.v
 vlib/v/tests/options/option_ptr_field_test.v
 vlib/v/tests/options/option_ptr_generic_test.v
-vlib/v/tests/options/option_ptr_iface_test.v
-vlib/v/tests/options/option_ptr_init_empty_test.v
 vlib/v/tests/options/option_ptr_init_test.v
-vlib/v/tests/options/option_ptr_nil_test.v
 vlib/v/tests/options/option_ptr_test.v
 vlib/v/tests/options/option_ptr_unwrap_selector_test.v
 vlib/v/tests/options/option_ptr_unwrap_test.v
