@@ -65,6 +65,18 @@ does not retain or return its receiver's storage. Pointer results, potentially
 address-bearing scalar fields, unresolved function values, and unproven return
 paths keep their existing lifetimes. `@[manualfree]` disables this cleanup.
 
+A string function counts as returning a new string when each of its returns is a
+literal, a concatenation, an interpolation, a call to such a function, or
+`vstring`, `vstring_with_len` or `tos` over a local buffer that the function
+allocates itself with `malloc`, `malloc_noscan` or `vcalloc`. Apart from that
+return, the function may only index the buffer, reallocate it, and pass it or
+an offset of it to `vmemcpy`, `vmemmove`, `vmemset` (as statements whose result
+is discarded) or `vmemcmp`; any other use,
+including a closure capture or a second string over it, keeps the result
+borrowed. A new string is released after use, for example after it is cloned
+into a map as a key. A string made over any other pointer, such as a parameter,
+a field or a C string, stays borrowed.
+
 ## Cleanup at scope exit
 
 Destructors run in reverse declaration order, at the end of the declaring
