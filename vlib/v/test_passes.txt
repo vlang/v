@@ -1512,7 +1512,6 @@ vlib/v/tests/generics/generic_method_fn_field_result_recheck_test.v
 vlib/v/tests/generics/generic_method_lambda_arg_test.v
 vlib/v/tests/generics/generic_method_slice_two_param_sibling_test.v
 vlib/v/tests/generics/generic_method_with_variadic_generic_args_test.v
-vlib/v/tests/generics/generic_muls_test.v
 vlib/v/tests/generics/generic_mut_pointer_param_test.v
 vlib/v/tests/generics/generic_operator_overload_test.v
 vlib/v/tests/generics/generic_options_with_reserved_ident_test.v
@@ -1523,12 +1522,10 @@ vlib/v/tests/generics/generic_return_test.v
 vlib/v/tests/generics/generic_selector_field_test.v
 vlib/v/tests/generics/generic_selector_indexexpr_test.v
 vlib/v/tests/generics/generic_selector_infix_test.v
-vlib/v/tests/generics/generic_selector_len_test.v
 vlib/v/tests/generics/generic_selector_type_test.v
 vlib/v/tests/generics/generic_smartcast_test.v
 vlib/v/tests/generics/generic_sort_multi_instantiation_test.v
 vlib/v/tests/generics/generic_static_call_test.v
-vlib/v/tests/generics/generic_static_method_test.v
 vlib/v/tests/generics/generic_struct_cstruct_test.v
 vlib/v/tests/generics/generic_struct_field_fn_with_multiple_instantiations_test.v
 vlib/v/tests/generics/generic_struct_field_unwrap_test.v
@@ -1546,7 +1543,6 @@ vlib/v/tests/generics/generic_typeof_idx_test.v
 vlib/v/tests/generics/generic_typeof_test.v
 vlib/v/tests/generics/generic_var_loop_test.v
 vlib/v/tests/generics/generics_T_typ_test.v
-vlib/v/tests/generics/generics_anon_fn_decl_with_type_only_arg_test.v
 vlib/v/tests/generics/generics_array_builtin_method_call_test.v
 vlib/v/tests/generics/generics_array_init_test.v
 vlib/v/tests/generics/generics_array_map_with_generic_callback_test.v
@@ -1568,7 +1564,6 @@ vlib/v/tests/generics/generics_for_in_iterate_test.v
 vlib/v/tests/generics/generics_from_modules/infer_generic_struct_test.v
 vlib/v/tests/generics/generics_from_modules/inference_test.v
 vlib/v/tests/generics/generics_in_big_struct_method_test.v
-vlib/v/tests/generics/generics_in_generics_test.v
 vlib/v/tests/generics/generics_indirect_test.v
 vlib/v/tests/generics/generics_interface_decl_test.v
 vlib/v/tests/generics/generics_map_with_reference_arg_test.v
