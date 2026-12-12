@@ -125,6 +125,23 @@ fn main() {
 `is` tests a variant and narrows the value inside the branch, so `as` is rarely
 needed; `v as string` unwraps explicitly, and panics on the wrong variant.
 
+If an alias and its base type are declared as separate sum variants, `is` keeps
+them distinct, just like `match`:
+
+```v
+type Version = string
+type Value = Version | string
+
+fn is_version(value Value) bool {
+	return value is Version
+}
+
+fn main() {
+	assert !is_version(Value('plain'))
+	assert is_version(Value(Version('go1')))
+}
+```
+
 ## Enums are not strings
 
 An enum variant is `.running`, not `'running'`. Comparisons like
