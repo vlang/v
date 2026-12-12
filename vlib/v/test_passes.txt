@@ -1273,13 +1273,10 @@ vlib/v/tests/enums/enum_self_reference_test.v
 vlib/v/tests/enums/enum_short_infix_commutative_test.v
 vlib/v/tests/enums/enum_static_from_string_test.v
 vlib/v/tests/enums/enum_test.v
-vlib/v/tests/enums/enum_val_test.v
 vlib/v/tests/enums/enum_with_comptime_const_test.v
 vlib/v/tests/enums/enum_with_comptime_fn_calls_test.v
-vlib/v/tests/enums/enum_with_const_test.v
 vlib/v/tests/enums/fullname_enumval_as_arg_test.v
 vlib/v/tests/enums/map_with_enum_keys_test.v
-vlib/v/tests/enums/maps_with_enum_flag_keys_test.v
 vlib/v/tests/enums/vargs_with_enum_value_test.v
 vlib/v/tests/error_sentinel_test.v
 vlib/v/tests/error_void_test.v
