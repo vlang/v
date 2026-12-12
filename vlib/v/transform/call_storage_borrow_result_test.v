@@ -393,6 +393,20 @@ fn retain_loop_in_or() int {
  ok := relay_loop_in_or(h) or { return -1 }
  return if ok { 1 } else { 0 }
 }
+__global g_cols = &Cols(unsafe { nil })
+fn read_cols(p &Cols) !u8 { return u8(p.n) }
+fn nar(n int) !u8 {
+ if n < 0 { return error("n") }
+ return u8(n)
+}
+@[noinline]
+fn retain_alias_and_borrow() int {
+ _ = nar(1) or { 0 }
+ cols := Cols{n: 12}
+ q := &cols
+ g_cols = q
+ return read_cols(&cols) or { 1 }
+}
 fn clobber() int {
  mut a := [64]int{}
  for i in 0 .. 64 { a[i] = 1000 + i }
@@ -424,6 +438,9 @@ fn main() {
  assert retain_loop_in_or() == 1
  clobber()
  assert *g_loop_p == 77
+ assert retain_alias_and_borrow() == 12
+ clobber()
+ assert g_cols.n == 12
 }
 '
 
@@ -489,7 +506,7 @@ fn test_relayed_and_explicitly_borrowed_locals_stay_on_the_stack() {
 			assert !body.contains('memdup('), '${name}: ${body}'
 		}
 		for name in ['retain_chain', 'retain_method', 'retain_recursive', 'retain_address',
-			'retain_loop_in_if', 'retain_loop_in_or'] {
+			'retain_loop_in_if', 'retain_loop_in_or', 'retain_alias_and_borrow'] {
 			body := call_storage_borrow_result_function_body(generated, name)
 			assert body.contains('memdup('), '${name}: ${body}'
 		}

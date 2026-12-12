@@ -552,11 +552,14 @@ fn (mut t Transformer) mark_call_provenance_argument_escapes(id flat.NodeId, cal
 		// An explicit `&local` handed to a storage-borrowing parameter is the
 		// implicit reference below spelled out: the callee keeps no reference to
 		// the local, but pointers held inside it may still be retained.
+		// The frame must take the local's address nowhere else: an alias taken
+		// elsewhere (`q := &local`) may be stored where the scan cannot see it.
 		mut payload := argument
 		explicit := t.a.node(t.fixed_array_unwrap_arg(argument))
 		if explicit.kind == .prefix && explicit.op == .amp && explicit.children_count == 1
 			&& t.call_provenance_storage_borrow_operand(t.a.child(explicit, 0), reference_backing_sources)
-			&& t.escape_call_storage_borrow(id, call).borrows(i) {
+			&& t.escape_call_storage_borrow(id, call).borrows(i)
+			&& t.address_taken_only_as_call_argument(t.a.child(explicit, 0)) {
 			payload = t.a.child(explicit, 0)
 		}
 		for source in t.escape_aggregate_address_sources(payload, amp_sources, ptr_aliases) {
@@ -622,6 +625,56 @@ fn (t &Transformer) call_provenance_storage_borrow_field_root(id flat.NodeId, re
 		}
 	}
 	return none
+}
+
+// FrameAddressUses lists, for the frame being scanned for escapes, the locals
+// whose address is taken other than as a direct call argument. It is built on
+// first use: only an explicit `&local` argument to a borrowing call needs it.
+struct FrameAddressUses {
+	body_ids []flat.NodeId
+mut:
+	ready bool
+	other map[string]bool
+}
+
+// address_taken_only_as_call_argument reports whether every `&` of the local
+// named by `id`, or of storage inside it, is a direct call argument.
+fn (mut t Transformer) address_taken_only_as_call_argument(id flat.NodeId) bool {
+	if !t.frame_address_uses.ready {
+		mut other := map[string]bool{}
+		for body_id in t.frame_address_uses.body_ids {
+			t.collect_non_argument_addresses(body_id, false, mut other)
+		}
+		t.frame_address_uses.other = other
+		t.frame_address_uses.ready = true
+	}
+	return t.a.node(t.fixed_array_unwrap_arg(id)).value_text() !in t.frame_address_uses.other
+}
+
+// collect_non_argument_addresses records the root local of every `&local`,
+// `&local.field` or `&local[i]` that is not a direct call argument.
+fn (t &Transformer) collect_non_argument_addresses(id flat.NodeId, call_argument bool, mut other map[string]bool) {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return
+	}
+	node := t.a.node(id)
+	if node.kind in [.paren, .expr_stmt, .block] && node.children_count == 1 {
+		t.collect_non_argument_addresses(t.a.child(node, 0), call_argument, mut other)
+		return
+	}
+	if node.kind == .prefix && node.op == .amp && node.children_count == 1 && !call_argument {
+		mut root := t.fixed_array_unwrap_arg(t.a.child(node, 0))
+		for t.a.node(root).kind in [.selector, .index] && t.a.node(root).children_count > 0 {
+			root = t.fixed_array_unwrap_arg(t.a.child(t.a.node(root), 0))
+		}
+		if t.a.node(root).kind == .ident {
+			other[t.a.node(root).value_text()] = true
+		}
+	}
+	for i in 0 .. node.children_count {
+		t.collect_non_argument_addresses(t.a.child(node, i), node.kind == .call && i > 0, mut
+			other)
+	}
 }
 
 // call_provenance_storage_borrow_operand excludes indirect values and loop bindings
