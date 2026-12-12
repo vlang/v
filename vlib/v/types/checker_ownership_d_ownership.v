@@ -3557,10 +3557,17 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 		}
 	}
 	if tc.autofree_mode && tc.parse_type(fn_node.typ) is String {
-		has_return, all_fresh := tc.ownership_prescan_fresh_string_returns(fn_node)
+		has_return, all_fresh, wraps_buffer := tc.ownership_prescan_fresh_string_returns(fn_node,
+			fn_node)
 		if has_return && all_fresh {
 			st.own_summaries()
 			st.fresh_string_returns[fn_name] = true
+			// A string made over the function's own buffer takes that buffer without a
+			// visible allocation in the return, so the call summary records it here.
+			if wraps_buffer {
+				st.mark_fn_return_owned(fn_name)
+				tc.ownership_add_fn_return_slot(fn_name, 0)
+			}
 		}
 	}
 	st.cur_fn = saved_cur_fn
@@ -3599,27 +3606,226 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_returns(node flat.Node, lo
 // ownership_prescan_fresh_string_returns reports whether a function returns, and whether each
 // of its returns is a literal or a string that the return expression itself allocates: a
 // concatenation or an interpolation. A literal's free is a no-op, so such a result can be
-// released by a caller that only reads it.
-fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(node flat.Node) (bool, bool) {
+// released by a caller that only reads it. The third result reports a return that wraps a
+// buffer the function allocated itself (see ownership_string_wraps_fresh_local_buffer).
+fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node, node flat.Node) (bool, bool, bool) {
 	if node.kind == .return_stmt {
 		if node.children_count != 1 {
-			return true, false
+			return true, false, false
 		}
-		return true, tc.ownership_expr_is_fresh_string(tc.a.child(&node, 0))
+		expr_id := tc.a.child(&node, 0)
+		if tc.ownership_expr_is_fresh_string(expr_id) {
+			return true, true, false
+		}
+		wraps_buffer := tc.ownership_string_wraps_fresh_local_buffer(fn_node, expr_id)
+		return true, wraps_buffer, wraps_buffer
 	}
 	mut has_return := false
+	mut wraps_buffer := false
 	for i in 0 .. node.children_count {
 		child := tc.a.child_node(&node, i)
 		if child.kind in [.fn_decl, .fn_literal, .lambda_expr, .defer_stmt] {
 			continue
 		}
-		found, fresh := tc.ownership_prescan_fresh_string_returns(*child)
+		found, fresh, wraps := tc.ownership_prescan_fresh_string_returns(fn_node, *child)
 		if !fresh {
-			return true, false
+			return true, false, false
 		}
 		has_return = has_return || found
+		wraps_buffer = wraps_buffer || wraps
 	}
-	return has_return, true
+	return has_return, true, wraps_buffer
+}
+
+// ownership_string_wraps_fresh_local_buffer reports whether `id` makes a string with
+// `vstring`, `vstring_with_len` or `tos`..`tos5` over a local that the function itself
+// fills with a new allocation. These constructors reuse the buffer instead of copying it,
+// so a buffer from a parameter, field, global, C call or pointer arithmetic stays borrowed.
+fn (tc &TypeChecker) ownership_string_wraps_fresh_local_buffer(fn_node flat.Node, id flat.NodeId) bool {
+	call_id := tc.ownership_unwrap_unsafe_value(id)
+	if !tc.valid_node_id(call_id) {
+		return false
+	}
+	call := tc.a.node(call_id)
+	if call.kind != .call || call.children_count == 0 {
+		return false
+	}
+	callee := tc.a.child_node(call, 0)
+	mut buffer_id := flat.NodeId(-1)
+	if callee.kind == .selector && callee.children_count == 1
+		&& callee.value in ['vstring', 'vstring_with_len'] {
+		// The buffer check below only accepts `&u8`, `&char` and `voidptr` allocations,
+		// so this is the builtin method. Local types are not resolved during the prescan.
+		buffer_id = tc.a.child(callee, 0)
+	} else if callee.kind == .ident && call.children_count > 1
+		&& callee.value in ['tos', 'tos2', 'tos3', 'tos4', 'tos5'] {
+		resolved := tc.resolved_call_name(call_id) or { callee.value }
+		if resolved !in ['tos', 'tos2', 'tos3', 'tos4', 'tos5', 'builtin.${callee.value}']
+			|| !tc.ownership_fn_declared_in_builtin(callee.value) {
+			return false
+		}
+		buffer_id = tc.a.child(call, 1)
+	} else {
+		return false
+	}
+	buffer_ident_id := tc.ownership_unwrap_expr(buffer_id)
+	if !tc.valid_node_id(buffer_ident_id) {
+		return false
+	}
+	buffer := tc.a.node(buffer_ident_id)
+	if buffer.kind != .ident || buffer.value.len == 0 {
+		return false
+	}
+	mut decls := 0
+	for i in 0 .. fn_node.children_count {
+		child_id := tc.a.child(&fn_node, i)
+		child := tc.a.node(child_id)
+		if child.kind == .param {
+			if child.value == buffer.value {
+				return false
+			}
+			continue
+		}
+		if !tc.ownership_buffer_assigns_are_fresh(child_id, buffer.value, mut decls) {
+			return false
+		}
+	}
+	return decls > 0
+}
+
+// ownership_buffer_assigns_are_fresh checks every write of `name` below `id`: each plain
+// or declaring assignment must store a new allocation or reallocate `name` itself, and
+// nothing may move, address or mutably pass the pointer. `decls` counts the declarations,
+// so a captured or global name is not accepted.
+fn (tc &TypeChecker) ownership_buffer_assigns_are_fresh(id flat.NodeId, name string, mut decls int) bool {
+	if !tc.valid_node_id(id) {
+		return true
+	}
+	node := tc.a.node(id)
+	match node.kind {
+		.fn_decl, .fn_literal, .lambda_expr {
+			return true
+		}
+		.ident {
+			// `f(mut buf)` can replace the pointer.
+			return !(node.is_mut && node.value == name)
+		}
+		.prefix, .postfix {
+			if node.op in [.amp, .inc, .dec] && node.children_count == 1
+				&& tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+				return false
+			}
+		}
+		.field_init {
+			// Storing the pointer in another value would share the buffer with the string.
+			if node.children_count == 1 && tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+				return false
+			}
+		}
+		.infix {
+			if node.op == .left_shift && node.children_count == 2
+				&& tc.ownership_expr_names_local(tc.a.child(node, 1), name) {
+				return false
+			}
+		}
+		.selector_assign, .index_assign {
+			if node.children_count == 2 && tc.ownership_expr_names_local(tc.a.child(node, 1), name) {
+				return false
+			}
+		}
+		.decl_assign, .assign {
+			if node.children_count == 2 {
+				if tc.ownership_expr_names_local(tc.a.child(node, 1), name) {
+					return false
+				}
+				if tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+					if node.kind == .assign && node.op != .assign {
+						return false
+					}
+					rhs_id := tc.a.child(node, 1)
+					if !tc.ownership_expr_is_fresh_buffer_allocation(rhs_id, name) {
+						return false
+					}
+					if node.kind == .decl_assign {
+						decls++
+					}
+					return tc.ownership_buffer_assigns_are_fresh(rhs_id, name, mut decls)
+				}
+			} else {
+				// Multiple targets and multi-return assignments are not paired one to one.
+				for i in 0 .. node.children_count {
+					if tc.ownership_expr_names_local(tc.a.child(node, i), name) {
+						return false
+					}
+				}
+			}
+		}
+		else {}
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_buffer_assigns_are_fresh(tc.a.child(node, i), name, mut decls) {
+			return false
+		}
+	}
+	return true
+}
+
+fn (tc &TypeChecker) ownership_expr_names_local(id flat.NodeId, name string) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.node(clean_id)
+	return node.kind == .ident && node.value == name
+}
+
+fn (tc &TypeChecker) ownership_expr_is_fresh_buffer_allocation(id flat.NodeId, name string) bool {
+	mut call_id := tc.ownership_unwrap_unsafe_value(id)
+	for tc.valid_node_id(call_id) && tc.a.node(call_id).kind == .cast_expr
+		&& tc.a.node(call_id).children_count == 1 {
+		// `&u8(malloc(n))` keeps a character buffer; another pointer type can have
+		// its own `vstring` method.
+		cast := tc.a.node(call_id)
+		if pointer_builtin_receiver_type_id(tc.parse_type(cast.source_value_id())) == 0 {
+			return false
+		}
+		call_id = tc.ownership_unwrap_unsafe_value(tc.a.child(cast, 0))
+	}
+	if !tc.valid_node_id(call_id) {
+		return false
+	}
+	call := tc.a.node(call_id)
+	if call.kind != .call || call.children_count < 2 {
+		return false
+	}
+	callee := tc.a.child_node(call, 0)
+	if callee.kind != .ident {
+		return false
+	}
+	if callee.value in ['v_realloc', 'realloc_data'] {
+		if !tc.ownership_expr_names_local(tc.a.child(call, 1), name) {
+			return false
+		}
+	} else if callee.value !in ['malloc', 'malloc_noscan', 'malloc_uninit', 'vcalloc', 'vcalloc_noscan'] {
+		return false
+	}
+	// A module may declare its own `malloc`, which can hand out shared storage.
+	resolved := tc.resolved_call_name(call_id) or { callee.value }
+	return resolved in [callee.value, 'builtin.${callee.value}']
+		&& tc.ownership_fn_declared_in_builtin(callee.value)
+}
+
+// ownership_unwrap_unsafe_value looks through parentheses and `unsafe { expr }` blocks.
+fn (tc &TypeChecker) ownership_unwrap_unsafe_value(id flat.NodeId) flat.NodeId {
+	mut cur := tc.ownership_unwrap_expr(id)
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind != .block || node.value != 'unsafe' || node.children_count != 1 {
+			break
+		}
+		cur = tc.ownership_unwrap_expr(tc.a.child(node, 0))
+	}
+	return cur
 }
 
 fn (mut tc TypeChecker) ownership_expr_is_fresh_string(id flat.NodeId) bool {
