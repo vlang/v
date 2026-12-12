@@ -2052,7 +2052,6 @@ vlib/v/tests/pointers/addr_test.v
 vlib/v/tests/pointers/autogen_free_test.v
 vlib/v/tests/pointers/deref_mut_variable_in_if_expr_test.v
 vlib/v/tests/pointers/dereference_mut_interface_in_loop_test.v
-vlib/v/tests/pointers/double_ref_deref_test.v
 vlib/v/tests/pointers/generic_ref_arg_struct_init_value_test.v
 vlib/v/tests/pointers/heap_interface_test.v
 vlib/v/tests/pointers/heap_reference_test.v
@@ -2061,7 +2060,6 @@ vlib/v/tests/pointers/heap_struct_test.v
 vlib/v/tests/pointers/infix_expr_in_mut_receiver_method_test.v
 vlib/v/tests/pointers/isreftype_test.v
 vlib/v/tests/pointers/manual_free_stack_value_test.v
-vlib/v/tests/pointers/multi_ref_call_arg_test.v
 vlib/v/tests/pointers/offsetof_test.v
 vlib/v/tests/pointers/pointer_arithmetic_test.v
 vlib/v/tests/pointers/pointers_multilevel_casts_test.v
@@ -2072,12 +2070,8 @@ vlib/v/tests/pointers/ref_array_init_test.v
 vlib/v/tests/pointers/ref_callback_test.v
 vlib/v/tests/pointers/ref_return_test.v
 vlib/v/tests/pointers/ref_struct_test.v
+vlib/v/tests/pointers/reference_arguments_test.v
 vlib/v/tests/pointers/reference_return_test.v
-vlib/v/tests/pointers/reference_var_followed_block_expr_test.v
-vlib/v/tests/pointers/reference_variable_str_test.v
-vlib/v/tests/pointers/return_voidptr_test.v
-vlib/v/tests/pointers/selectorexpr_alias_to_ptr_test.v
-vlib/v/tests/pointers/vargs_reference_param_test.v
 vlib/v/tests/power_operator_test.v
 vlib/v/tests/prefix_expr_test.v
 vlib/v/tests/printing/dump_fns_test.v
