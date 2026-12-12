@@ -1,15 +1,14 @@
 import os
 
-const int128_panic_program = r'import os
-
-fn main() {
+const int128_panic_program = r'fn main() {
+	args := arguments()
 	$if int128_wide_float_fixture ? {
-		if os.args.len == 1 {
+		if args.len == 1 {
 			print_wide_float_constants()
 			return
 		}
 	}
-	match os.args[1] {
+	match args[1] {
 		"div0" {
 			a := u128(10)
 			b := u128(0)
