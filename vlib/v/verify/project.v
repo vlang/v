@@ -244,7 +244,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			failures[name] = 'foreign function body is unavailable'
 			continue
 		}
-		if original.value.contains('.') {
+		if original.value.contains('.') && (original.flags & flat.node_flag_inherited_spec_contract) == 0 {
 			failures[name] = 'method verification is unsupported'
 			continue
 		}

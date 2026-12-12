@@ -913,7 +913,7 @@ fn (mut g Gen) stmt(id flat.NodeId) {
 		.import_decl {
 			g.import_decl(id)
 		}
-		.fn_decl, .c_fn_decl {
+		.fn_decl, .c_fn_decl, .spec_fn_decl {
 			g.fn_decl(id)
 		}
 		.struct_decl {
@@ -4290,7 +4290,7 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		recv = params[0]
 		params = unsafe { params[1..] }
 	}
-	g.write('fn ')
+	g.write(if n.kind == .spec_fn_decl { 'spec fn ' } else { 'fn ' })
 	name := n.value
 	if int(recv) >= 0 {
 		rn := g.a.node(recv)
@@ -4995,7 +4995,8 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 	if n.op == .arrow {
 		g.write('pub ')
 	}
-	g.write('interface ${n.value}')
+	is_spec := (n.flags & flat.node_flag_spec_interface) != 0
+	g.write(if is_spec { 'spec interface ${n.value}' } else { 'interface ${n.value}' })
 	g.write_generic_params(n)
 	fields := g.a.children_of(n)
 	if fields.len == 0 && g.empty_braced_body_is_compact(n, n.pos.end)
@@ -5042,9 +5043,36 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 			if mgp.len > 0 {
 				g.write('[${mgp.join(', ')}]')
 			}
-			g.params(fid, g.a.children_of(f))
+			members := g.a.children_of(f)
+			mut parameter_count := 0
+			for parameter_count < members.len && g.a.node(members[parameter_count]).kind == .param {
+				parameter_count++
+			}
+			g.params(fid, members[..parameter_count])
 			if f.typ_text().len > 0 {
 				g.write(' ${g.type_text(f.typ_text())}')
+			}
+			if is_spec {
+				g.writeln(' {')
+				base_indent := g.indent
+				mut mode := ''
+				for cid in members[parameter_count..] {
+					clause := g.a.node(cid)
+					if clause.value != mode {
+						g.indent = base_indent + 1
+						g.emit_comments_before(clause.pos.offset)
+						g.writeln(clause.value)
+						mode = clause.value
+					}
+					g.indent = base_indent + 2
+					g.emit_comments_before(clause.pos.offset)
+					g.expr(g.a.child(clause, 0))
+					g.writeln('')
+				}
+				g.indent = base_indent + 1
+				g.emit_comments_before(f.pos.end)
+				g.indent = base_indent
+				g.write('}')
 			}
 			suffix_width = g.node_source_width(fid)
 		} else {

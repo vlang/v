@@ -32,10 +32,16 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	mut ensures := []flat.NodeId{}
 	mut body := []flat.NodeId{}
 	mut names := map[string]bool{}
+	mut ignored_receiver := ''
 	for child_id in g.a.children_of(node) {
 		child := g.a.node(child_id)
 		match child.kind {
 			.param {
+				if child.op == .dot && (node.flags & flat.node_flag_inherited_spec_contract) != 0
+					&& parameters.len == 0 && !child.is_mut && ignored_receiver == '' {
+					ignored_receiver = child.value
+					continue
+				}
 				if body.len > 0 || requires.len + ensures.len > 0 || child.is_mut
 					|| child.op != .none || child.children_count != 0 {
 					return g.failure(child, 'unsupported parameter declaration')
@@ -65,6 +71,13 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	}
 	if requires.len + ensures.len > 0 && 'result' in names {
 		return g.failure(node, '`result` is reserved for the postcondition return value')
+	}
+	if ignored_receiver != '' {
+		for child in body {
+			if g.mentions_receiver(child, ignored_receiver) {
+				return g.failure(node, 'inherited method verification currently requires a receiver-independent body')
+			}
+		}
 	}
 	mut calls := []string{}
 	g.collect_calls(id, mut calls)!
@@ -266,4 +279,14 @@ fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 	}
 	state.path = contract.path
 	return result
+}
+
+fn (g &Generator) mentions_receiver(id flat.NodeId, name string) bool {
+	if id == flat.empty_node || int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind == .ident && node.value == name { return true }
+	for child in g.a.children_of(node) {
+		if g.mentions_receiver(child, name) { return true }
+	}
+	return false
 }

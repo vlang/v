@@ -51,6 +51,81 @@ returns, default parameters, pointers, and option/result signatures are unsuppor
 The plain `@[inline]` attribute is accepted; other attributes on contracted functions are rejected.
 The static verifier's subset is narrower than the runtime contract language.
 
+### Reusable specification predicates
+
+A `spec fn` declares a Boolean expression for use in contracts, not a runtime
+function. Its body is a single pure return expression, and it is erased after
+expansion.
+
+```v
+spec fn bounded(x u32) bool {
+	return x < 100
+}
+
+spec fn successor_of(x u32, y u32) bool {
+	return y == x + 1
+}
+
+fn increment(value u32) u32
+	requires bounded(value)
+	ensures successor_of(value, result)
+{
+	return value + 1
+}
+```
+
+The first implementation supports earlier declarations in the same file only.
+Call arguments must be immutable contract parameters or the postcondition's
+`result`, with exactly the declared source types. This deliberately avoids
+duplicating computations or changing integer storage/promotion semantics.
+Predicates may refer to earlier predicates, not themselves, and cannot call
+ordinary functions. Expressions are type-checked when applied; unused
+predicates do not establish any proof. Calls outside contracts are not
+provided by these declarations.
+
+### Interface contract inheritance
+
+A `spec interface` is a private, nominal V interface whose method signatures
+carry contracts. Implementing structs explicitly name it with `implements`.
+The parser installs the same preconditions and postconditions in each concrete
+method; implementations cannot strengthen or replace them with local clauses.
+
+```v
+spec fn bounded(x u32) bool {
+	return x < 100
+}
+
+spec interface Stepper {
+	step(x u32) u32 {
+		requires
+			bounded(x)
+		ensures
+			result == x + 1
+	}
+}
+
+struct Counter implements Stepper {}
+
+fn (c Counter) step(value u32) u32 {
+	return value + 1
+}
+```
+
+Parameter names bind by position and types must match. Declare the interface,
+struct and direct methods in that order in the same file. Mutable or pointer
+receivers, generics, interface embedding, implicit structural implementation,
+and multiple inherited contracts for one method are not supported. Contract
+clauses refer only to explicit parameters and the result, not to the receiver.
+Runtime checks and production erasure are inherited in the same way as ordinary
+contracts. Module caching is disabled for these declarations until metadata can
+be preserved in declaration headers.
+
+Project-mode `v verify` can check inherited methods when their bodies do not
+refer to the receiver and otherwise meet the supported scalar subset.
+Receiver-dependent methods and calls through interface values are still skipped:
+the verifier does not assume the interface's contract at a dynamically
+dispatched call or claim whole-interface verification.
+
 ### Preconditions and calls
 
 ```v shared

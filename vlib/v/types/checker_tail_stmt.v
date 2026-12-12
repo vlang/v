@@ -13336,6 +13336,9 @@ fn interface_implements_interface_guarded(tc &TypeChecker, actual_name_id u32, e
 	if actual == expected {
 		return true
 	}
+	if expected in tc.spec_interface_files {
+		return false
+	}
 	guard_key := InterfaceSatisfactionPair{ actual: actual, expected: expected }
 	if guard_key in visited {
 		return false
@@ -13508,6 +13511,9 @@ pub fn (tc &TypeChecker) named_type_implements_interface(concrete_name_id u32, i
 // while assuming the pair would let any type with `clone() Self`, such as `string`,
 // implement `Cloner` through its covariant return, which cgen cannot dispatch.
 fn named_type_implements_interface_guarded(tc &TypeChecker, concrete_name_id u32, iface_name_id u32, visited []InterfaceSatisfactionPair) bool {
+	if !tc.spec_interface_accepts(concrete_name_id, iface_name_id) {
+		return false
+	}
 	if tc.interface_has_no_requirements(iface_name_id) {
 		return true
 	}

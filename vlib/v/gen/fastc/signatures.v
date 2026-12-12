@@ -373,6 +373,12 @@ fn collect_function_signatures_at(source string, source_offset int, path string,
 			previous_tok = .unknown
 			continue
 		}
+		if tok == .name && scan.lit == 'spec' && brace_depth == 0 {
+			mut lookahead := scan
+			if lookahead.scan() in [.key_fn, .key_interface] {
+				return error('specification contracts require the C backend in ${path}')
+			}
+		}
 		if tok == .key_type && brace_depth == 0 {
 			mut alias_scan := scan
 			if alias_scan.scan() == .name {

@@ -699,6 +699,9 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 		hash = hash_bytes(hash, digest.bytes())
 		hash = hash_bytes(hash, [u8(0xff)])
 		declared_modules << facts.declared_module
+		if facts.uses_spec_contracts {
+			cacheable = false
+		}
 		if facts.uses_build_pseudo {
 			uses_build_pseudo = true
 		}
@@ -815,6 +818,7 @@ struct SourceFileFacts {
 	uses_version_pseudo bool
 	uses_vmod_hash      bool
 	uses_vmod_root      bool
+	uses_spec_contracts bool
 	env_names           []string
 	pkgconfig_names     []string
 }
@@ -831,16 +835,17 @@ fn source_file_facts(path string) ?SourceFileFacts {
 
 // source_file_facts_kind names the facts in the memo of file hashes; it changes
 // with their encoding (encode_source_fact_names).
-const source_file_facts_kind = 'facts3'
+const source_file_facts_kind = 'facts4'
 
 fn source_file_facts_uncached(path string) string {
 	source := os.read_file(path) or { return '' }
-	mut flags := []u8{cap: 4}
+	mut flags := []u8{cap: 5}
 	for used in [
 		source_uses_pseudo(source, ['@BUILD_TIMESTAMP', '@BUILD_DATE', '@BUILD_TIME']),
 		source_uses_pseudo(source, ['@VHASH', '@VCURRENTHASH']),
 		source_uses_pseudo(source, ['@VMODHASH']),
 		source_uses_pseudo(source, ['@VMODROOT', '@VMOD_FILE', '@VROOT']),
+		source_contains_spec_contracts(source),
 	] {
 		flags << if used { u8(`1`) } else { u8(`0`) }
 	}
@@ -880,7 +885,7 @@ fn decode_source_fact_names(encoded string) ?[]string {
 
 fn decode_source_file_facts(encoded string) ?SourceFileFacts {
 	parts := encoded.split('|')
-	if parts.len != 4 || parts[0].len != 5 || parts[0][0] != `f` {
+	if parts.len != 4 || parts[0].len != 6 || parts[0][0] != `f` {
 		return none
 	}
 	flags := parts[0][1..]
@@ -891,6 +896,7 @@ fn decode_source_file_facts(encoded string) ?SourceFileFacts {
 		uses_version_pseudo: flags[1] == `1`
 		uses_vmod_hash:      flags[2] == `1`
 		uses_vmod_root:      flags[3] == `1`
+		uses_spec_contracts: flags[4] == `1`
 		env_names:           decode_source_fact_names(parts[1])?
 		pkgconfig_names:     decode_source_fact_names(parts[2])?
 	}
@@ -9257,4 +9263,26 @@ fn c_string_expr_text(value string) string {
 	if escaped { out.write_string('\\\\') }
 	out.write_u8(`"`)
 	return out.str()
+}
+
+// Conservative lexical detection: false positives merely disable caching.
+// Declaration-only cache headers cannot yet carry inherited contract metadata.
+fn source_contains_spec_contracts(source string) bool {
+	mut offset := 0
+	for offset < source.len {
+		index := source.index_after('spec', offset) or { return false }
+		offset = index + 4
+		if index > 0 && signature_name_char(source[index - 1]) {
+			continue
+		}
+		if offset >= source.len || signature_name_char(source[offset]) {
+			continue
+		}
+		next := skip_signature_space_and_comments(source, offset)
+		if next < source.len && (source[next..].starts_with('fn')
+			|| source[next..].starts_with('interface')) {
+			return true
+		}
+	}
+	return false
 }

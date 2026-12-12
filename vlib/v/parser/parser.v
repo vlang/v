@@ -86,6 +86,12 @@ mut:
 pub struct Parser {
 	prefs &pref.Preferences
 mut:
+	spec_predicates map[string]SpecPredicate
+	spec_interface_methods map[string][]SpecInterfaceMethod
+	spec_struct_interfaces map[string][]string
+	spec_struct_nodes map[string]flat.NodeId
+	spec_inherited_methods map[string]bool
+	parsing_spec_interface bool
 	s                            scanner.Scanner
 	pending_children             []flat.NodeId
 	tok                          token.Token
@@ -529,6 +535,12 @@ fn (mut p Parser) reset_file_state(path string) {
 	p.type_declaration_context = 0
 	p.cur_file_id = p.next_file_id
 	p.next_file_id++
+	p.spec_predicates.clear()
+	p.spec_interface_methods.clear()
+	p.spec_struct_interfaces.clear()
+	p.spec_struct_nodes.clear()
+	p.spec_inherited_methods.clear()
+	p.parsing_spec_interface = false
 	p.file_type_names.clear()
 	p.file_type_names_indexed = p.a.nodes.len
 	p.tok_pos = 0
@@ -734,6 +746,25 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			}
 			continue
 		}
+		if p.tok == .name && p.lit == 'spec' {
+			if p.peek() == .key_fn {
+				id := p.parse_spec_predicate()
+				if int(id) >= 0 { ids << id }
+				continue
+			}
+			if p.peek() == .key_interface {
+				start := p.tok_pos
+				p.next()
+				p.parsing_spec_interface = true
+				id := p.interface_decl()
+				p.parsing_spec_interface = false
+				if int(id) >= 0 {
+					p.a.nodes[int(id)].pos.offset = start
+					ids << id
+				}
+				continue
+			}
+		}
 		stmt_start := p.tok_pos
 		stmt_end := p.tok_end
 		if p.tok == .rcbr {
@@ -762,6 +793,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			continue
 		}
 		if int(id) >= 0 {
+			p.remember_spec_struct(id)
 			if p.cur_module !in ['', 'main'] {
 				ids << id
 				continue
@@ -772,6 +804,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			ids << id
 		}
 	}
+	p.finish_spec_interface_implementations()
 	p.report_script_statements_after_main(mut script_mode)
 	p.end_local_binding_scope()
 	if !p.prefs.is_fmt && p.is_vsh_path(path) {
@@ -2255,9 +2288,23 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	}
 	mut contract_ids := []flat.NodeId{}
 	if p.is_fn_contract_keyword() {
-		contract_ids = p.parse_fn_contracts(param_ids, ret_type)
+		contract_ids = p.parse_fn_contracts(param_ids, ret_type, .lcbr)
 		p.validate_fn_contract_signature(param_ids, ret_type, is_method, is_c_decl,
 			generic_params.len > 0, disable_body, name_pos)
+	}
+	mut inherited_contract := false
+	if p.spec_struct_interfaces.len > 0 && is_method {
+		inherited := p.inherited_spec_contract(name, param_ids, ret_type,
+			is_c_decl, generic_params.len > 0, disable_body, name_pos)
+		if inherited.len > 0 {
+			inherited_contract = true
+			if contract_ids.len > 0 {
+				p.record_diagnostic('inherited interface contracts cannot be combined with local method contracts', name_pos)
+			}
+			if !p.prefs.is_fmt || p.prefs.preserve_fn_contracts {
+				contract_ids << inherited
+			}
+		}
 	}
 	if !p.prefs.is_fmt && p.tok == .lcbr && !p.seen_default_param_value
 		&& param_ids.any(p.a.node(it).kind == .param && p.a.node(it).typ == 0
@@ -2415,7 +2462,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		} else {
 			0
 		})
-		flags:          flat.node_flags(false, is_static_type_method)
+		flags:          flat.node_flags(false, is_static_type_method) | (if inherited_contract { flat.node_flag_inherited_spec_contract } else { u8(0) })
 	})
 	if p.prefs.is_fmt && formatter_end > 0 {
 		p.a.formatter_node_ends[int(id)] = formatter_end
@@ -4025,6 +4072,7 @@ fn is_name_char(c u8) bool {
 }
 
 fn (mut p Parser) interface_decl() flat.NodeId {
+	is_spec := p.parsing_spec_interface
 	interface_start := p.span_start()
 	is_pub := p.pending_decl_pub
 	p.pending_decl_pub = false
@@ -4052,6 +4100,10 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 	p.check(.lcbr)
 	mut ids := []flat.NodeId{}
 	mut method_names := map[string]bool{}
+	mut spec_methods := []SpecInterfaceMethod{}
+	if is_spec && (is_pub || generic_params.len > 0 || p.pending_decl_attrs.len > 0) {
+		p.record_diagnostic('specification interfaces must be private, non-generic and unattributed', interface_start)
+	}
 	mut fields_are_mut := false
 	for p.tok != .rcbr && p.tok != .eof {
 		if p.tok == .key_mut {
@@ -4187,10 +4239,39 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 			param_list_end := p.tok_pos
 			p.check(.rpar) // skip )
 			mut ret_type := u32(0)
-			if p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof {
+			if p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof
+				&& !(is_spec && p.tok == .lcbr) {
 				ret_type = p.parse_type_name()
 			}
-			start := p.add_children(params)
+			mut clauses := []flat.NodeId{}
+			if is_spec {
+				if p.tok == .semicolon && p.peek() == .lcbr { p.next() }
+				if p.tok != .lcbr {
+					p.record_diagnostic('specification interface methods require a contract block', method_start)
+				} else {
+					ret := if ret_type == 0 { 'void' } else { flat.source_type_name(ret_type) }
+					p.validate_fn_contract_signature(params, ret, fields_are_mut, false,
+						method_generic_params.len > 0, false, method_start)
+					p.next()
+					for p.tok == .semicolon { p.next() }
+					clauses = p.parse_fn_contracts(params, ret, .rcbr)
+					if clauses.len == 0 {
+						p.record_diagnostic('specification interface method contract cannot be empty', method_start)
+					}
+					p.check(.rcbr)
+					spec_methods << SpecInterfaceMethod{
+						name: field_name
+						params: params.clone()
+						ret_type: ret
+						clauses: clauses.clone()
+					}
+				}
+			}
+			mut method_children := params.clone()
+			if is_spec && p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
+				method_children << clauses
+			}
+			start := p.add_children(method_children)
 			method_id := p.add_node(flat.Node{
 				kind:           .interface_field
 				op:             .dot
@@ -4199,12 +4280,13 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				typ:            ret_type
 				payload:        flat.node_payload(method_generic_params)
 				children_start: start
-				children_count: flat.child_count(params.len)
+				children_count: flat.child_count(method_children.len)
 				pos:            p.span_to(method_start)
 			})
 			ids << method_id
 			p.record_formatter_param_list_end(method_id, param_list_end)
 		} else if p.tok == .semicolon || p.tok == .rcbr {
+			if is_spec { p.record_diagnostic('specification interfaces cannot embed types or declare fields', method_start) }
 			// embedded type or field without explicit type
 			ids << p.add_node(flat.Node{
 				kind:   .interface_field
@@ -4213,6 +4295,7 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				pos:    p.span_to(method_start)
 			})
 		} else {
+			if is_spec { p.record_diagnostic('specification interfaces cannot declare fields', method_start) }
 			// field: name type
 			ftype := p.parse_struct_field_type()
 			ids << p.add_node(flat.Node{
@@ -4228,9 +4311,16 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 		}
 	}
 	p.check(.rcbr)
+	if is_spec {
+		if name in p.spec_interface_methods || spec_methods.len == 0 {
+			p.record_diagnostic('duplicate or empty specification interface', interface_start)
+		}
+		p.spec_interface_methods[name] = spec_methods
+	}
 	start := p.add_children(ids)
 	return p.add_node(flat.Node{
 		kind:           .interface_decl
+		flags:          if is_spec { flat.node_flag_spec_interface } else { u8(0) }
 		op:             if is_pub { .arrow } else { .none }
 		value:          name
 		payload:        flat.node_payload_with_constraint_ids(generic_params, named_constraints(generic_constraints))
