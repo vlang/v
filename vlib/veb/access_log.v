@@ -105,8 +105,10 @@ pub fn format_access_log(o AccessLogOptions, ctx &Context) string {
 // access_log_bytes is the size of the response body. File responses
 // (`ctx.file()`, static files sent in streaming mode) leave the body empty and
 // carry their size only in Content-Length, so that header wins when it is set.
+// After-middleware runs with the representation headers stashed, and
+// representation_header reads them through the stash.
 fn access_log_bytes(ctx &Context) i64 {
-	if value := ctx.res.header.get(.content_length) {
+	if value := ctx.representation_header(.content_length) {
 		if n := strconv.atoi64(value) {
 			if n >= 0 {
 				return n
