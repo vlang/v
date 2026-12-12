@@ -1010,6 +1010,15 @@ fn is_documentable(kind flat.NodeKind) bool {
 	return kind in [.const_decl, .enum_decl, .interface_decl, .struct_decl, .type_decl, .fn_decl]
 }
 
+// qualified_symbol_name is the name a symbol filter can use for a child declaration,
+// like `File.read` for the method `read` of the struct `File`.
+fn qualified_symbol_name(parent_name string, name string) string {
+	if parent_name == '' || parent_name == 'Constants' {
+		return name
+	}
+	return '${parent_name}.${name}'
+}
+
 fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path string) !DocNode {
 	node := a.node(id)
 	is_pub := node.op == .arrow
@@ -1042,11 +1051,22 @@ fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path 
 		}
 		else { return error('invalid node') }
 	}
-	included := name in d.filter_symbol_names || parent_name in d.filter_symbol_names
+	attributes := declaration_attributes(a, source, node)
+	content := declaration_content(a, source, id, attributes)
+	// A constant has no name of its own in the docs: the name it declares is in its content.
+	declared_name := if kind == .const_group {
+		child_key(DocNode{
+			kind:    .const_group
+			content: content
+		})
+	} else {
+		name
+	}
+	included := declared_name in d.filter_symbol_names || parent_name in d.filter_symbol_names
+		|| qualified_symbol_name(parent_name, declared_name) in d.filter_symbol_names
 	if d.filter_symbol_names.len > 0 && !included {
 		return error('filtered')
 	}
-	attributes := declaration_attributes(a, source, node)
 	mut attrs := map[string]string{}
 	mut tags := []string{}
 	for attribute in attributes {
@@ -1056,7 +1076,7 @@ fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path 
 	}
 	return DocNode{
 		name:        name
-		content:     declaration_content(a, source, id, attributes)
+		content:     content
 		pos:         doc_position(a, node.pos)
 		file_path:   path
 		kind:        kind
@@ -1556,14 +1576,38 @@ pub fn (mut d Doc) generate() ! {
 	}
 	d.group_platform_constants()
 	d.populate_scoped_contents(paths)
-	if d.filter_symbol_names.len > 0 && d.contents.len > 0 {
+	if d.filter_symbol_names.len > 0 {
+		available := d.filterable_symbol_names()
 		for filter_name in d.filter_symbol_names {
-			if filter_name !in d.contents {
+			if filter_name !in available {
 				return error('vdoc: `${filter_name}` symbol in module `${d.orig_mod_name}` not found')
 			}
 		}
 	}
 	d.time_generated = time.now()
+}
+
+// filterable_symbol_names lists the names a symbol filter can select: the name of a
+// top level declaration, and the short and qualified names of its children, like
+// `read` and `File.read` for a method of `File`.
+fn (d &Doc) filterable_symbol_names() []string {
+	mut names := []string{}
+	for name, node in d.contents {
+		if name !in names {
+			names << name
+		}
+		for child in node.children {
+			child_name := if child.kind == .const_group { child_key(child) } else { child.name }
+			if child_name !in names {
+				names << child_name
+			}
+			qualified := qualified_symbol_name(name, child_name)
+			if qualified !in names {
+				names << qualified
+			}
+		}
+	}
+	return names
 }
 
 // generate documents a file or directory.

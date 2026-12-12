@@ -282,6 +282,44 @@ pub fn foo() {}
 	assert mod_doc.contents['foo']!.comments.len == 0
 }
 
+fn test_generate_with_symbol_filter_resolves_methods_and_reports_unknown_symbols() {
+	mod_dir := os.join_path(os.vtmp_dir(), 'vdoc_symbol_filter_${os.getpid()}')
+	os.rmdir_all(mod_dir) or {}
+	os.mkdir_all(mod_dir)!
+	defer {
+		os.rmdir_all(mod_dir) or {}
+	}
+	os.write_file(os.join_path(mod_dir, 'main.v'), 'module symbol_filter
+
+pub struct File {
+pub mut:
+	fd int
+}
+
+// read reads from the file.
+pub fn (mut f File) read() int {
+	return f.fd
+}
+
+// top_level does something.
+pub fn top_level() {}
+
+pub const max_items = 10
+')!
+	qualified := doc.generate(mod_dir, true, true, .auto, 'File.read')!
+	assert 'File' in qualified.contents
+	assert qualified.contents['File'].children.map(it.name) == ['read']
+	short := doc.generate(mod_dir, true, true, .auto, 'read')!
+	assert short.contents['File'].children.map(it.name) == ['read']
+	// A constant is selected by the name it declares, not by the `Constants` group.
+	constant := doc.generate(mod_dir, true, true, .auto, 'max_items')!
+	assert 'Constants' in constant.contents
+	assert constant.contents['Constants'].children.len == 1
+	mut unknown_error := ''
+	doc.generate(mod_dir, true, true, .auto, 'File.missing') or { unknown_error = err.msg() }
+	assert unknown_error.contains('`File.missing` symbol in module `symbol_filter` not found')
+}
+
 fn test_generate_uses_only_sources_for_the_selected_platform() {
 	mod_dir := os.join_path(os.vtmp_dir(), 'vdoc_platform_files_${os.getpid()}')
 	os.rmdir_all(mod_dir) or {}
