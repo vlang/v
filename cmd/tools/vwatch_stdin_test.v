@@ -189,17 +189,17 @@ fn test_background_restore_does_not_reclaim_terminal() {
 	}
 }
 
-fn test_watch_run_forwards_terminal_input() {
-	check_run_forwards_terminal_input(true)
+fn test_watch_run_forwards_terminal_input() ! {
+	check_run_forwards_terminal_input(true)!
 }
 
-fn test_freebsd_run_forwards_terminal_input() {
+fn test_freebsd_run_forwards_terminal_input() ! {
 	$if freebsd {
-		check_run_forwards_terminal_input(false)
+		check_run_forwards_terminal_input(false)!
 	}
 }
 
-fn check_run_forwards_terminal_input(watch bool) {
+fn check_run_forwards_terminal_input(watch bool) ! {
 	$if windows {
 		return
 	} $else {
