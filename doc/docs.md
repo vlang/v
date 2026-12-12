@@ -10980,9 +10980,14 @@ libraries and include files for Windows and Linux. V will provide you with a lin
 ### Portable C output (`-os cross`)
 
 `-os cross` is not a platform. It asks for *portable* C,
-i.e. C that is not tied to one OS, architecture or C compiler, so that a single
-generated file can be compiled on any of them. It is how V's own bootstrap
-snapshot `vc/v.c` is produced, and it only makes sense with `-o file.c`:
+i.e. C that is not tied to one architecture or C compiler, so that a single
+generated file can be compiled on Unix-like systems such as Linux, macOS and
+FreeBSD. It still names some files of the V checkout that generated it (see
+below). Windows is not covered: files written for one OS, such as `x_nix.c.v`
+and `x_windows.c.v`, contribute only the generating host's variant, so Windows
+needs a file of its own; V's Windows snapshot is generated with `-cross` (below).
+It is how V's own bootstrap snapshot `vc/v.c` is produced, and it only makes
+sense with `-o file.c`:
 
 ```shell
 v -os cross -o /tmp/v.c cmd/v
@@ -11025,9 +11030,16 @@ everywhere_else();
 Conditions that do not depend on the target - `$if prealloc`, `$if debug`, `-d`
 values - are still resolved while generating, exactly as in an ordinary build.
 `#include`s written inside a `$if`, or carrying a target prefix such as
-`#include linux <sys/timerfd.h>`, are guarded the same way, and headers or C
-sources shipped alongside your code are embedded into the output instead of
-being referenced by a path that will not exist on the machine that compiles it.
+`#include linux <sys/timerfd.h>`, are guarded the same way.
+
+A quoted `#include` or an `#insert` in V source is not copied into the output.
+The local headers and C sources of your program, and those of the V modules it
+imports (for example `vlib/os/fd_poll.h` or `vlib/net/afunix.h`), are referenced
+by their absolute path on the machine that generated the file. The machine that compiles it needs
+those files at the same paths, and a link also needs the native objects and
+library flags, which `-generate-c-project` exports. V's published `vc/v.c` and
+`vc/v_win.c` are generated this way, then rewritten by `cmd/tools/gen_vc` to
+paths relative to a V checkout, and `make` compiles them inside one.
 
 What is *not* portable, and is therefore decided while generating, for the host
 V runs on:
