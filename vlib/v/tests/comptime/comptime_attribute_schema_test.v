@@ -159,6 +159,95 @@ fn test_attribute_schema_fields_override_metadata_only_when_narrowed() {
 	assert seen
 }
 
+@[attribute]
+struct TestDefaults {
+	path   string = '/default'
+	count  int    = 7
+	active bool   = true
+}
+
+@[TestDefaults]
+fn test_defaults_fn() {}
+
+fn test_attribute_schema_default_values() {
+	$for attr in test_defaults_fn.attributes {
+		$if attr is TestDefaults {
+			assert attr.path == '/default'
+			assert attr.count == 7
+			assert attr.active == true
+		}
+	}
+}
+
+const schema_default_count = 21
+const schema_default_path = '/const-path'
+const schema_default_path_alias = schema_default_path
+const schema_default_active = true
+
+enum SchemaDefaultMode {
+	alpha
+	beta
+	gamma
+}
+
+@[attribute]
+struct TestComputedDefaults {
+	sum     int               = 2 + 3
+	doubled int               = schema_default_count * 2
+	neg     int               = -schema_default_count
+	active  bool              = !false
+	flag    bool              = schema_default_active
+	path    string            = schema_default_path
+	aliased string            = schema_default_path_alias
+	direct  SchemaDefaultMode = .gamma
+	qual    SchemaDefaultMode = SchemaDefaultMode.alpha
+}
+
+@[TestComputedDefaults]
+fn test_computed_defaults_fn() {}
+
+fn test_attribute_schema_computed_default_values() {
+	$for attr in test_computed_defaults_fn.attributes {
+		$if attr is TestComputedDefaults {
+			assert attr.sum == 5
+			assert attr.doubled == 42
+			assert attr.neg == -21
+			assert attr.active == true
+			assert attr.flag == true
+			assert attr.path == '/const-path'
+			assert attr.aliased == '/const-path'
+			assert attr.direct == SchemaDefaultMode.gamma
+			assert attr.qual == SchemaDefaultMode.alpha
+		}
+	}
+}
+
+@[attribute]
+struct TestMethodSchema {
+	path string
+}
+
+fn (m TestMethodSchema) key() string {
+	return 'KEY:' + m.path
+}
+
+fn (m TestMethodSchema) with_prefix(p string) string {
+	return p + m.path
+}
+
+@[TestMethodSchema('/idx')]
+fn test_method_fn() {}
+
+fn test_attribute_schema_method_calls() {
+	$for attr in test_method_fn.attributes {
+		$if attr is TestMethodSchema {
+			assert attr.key() == 'KEY:/idx'
+			assert attr.with_prefix('/api') == '/api/idx'
+			assert attr.path == '/idx'
+		}
+	}
+}
+
 type SchemaPath = string
 type SchemaNumber = uint
 type SchemaBoolean = bool

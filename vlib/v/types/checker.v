@@ -19352,9 +19352,6 @@ fn (mut tc TypeChecker) check_attribute_schema_decl(node_id flat.NodeId, node fl
 			tc.record_error_at(.assignment_mismatch, 'attribute schema `${display}` cannot embed structs', field_id, tc.struct_field_declaration_pos(*field))
 			continue
 		}
-		if field.children_count > 0 {
-			tc.record_error_at(.assignment_mismatch, 'attribute schema field `${display}.${field.value}` cannot have a default value', field_id, tc.struct_field_declaration_pos(*field))
-		}
 		clean_field_type_id := trimmed_source_type_id(field_type_id)
 		if tc.attribute_field_kind(clean_field_type_id) == .unsupported {
 			tc.record_error_at(.assignment_mismatch, 'attribute schema field `${display}.${field.value}` must be a string, integer, bool, or enum, not `${flat.source_type_name(clean_field_type_id)}`', field_id, tc.struct_field_declaration_pos(*field))
@@ -19376,7 +19373,14 @@ fn (mut tc TypeChecker) check_attribute_schema_decl(node_id flat.NodeId, node fl
 struct AttributeSchemaField {
 	name string
 	// type_id is a source spelling ID, distinct from semantic TypeId.
-	type_id u32
+	type_id     u32
+	has_default bool
+	// default_value is the canonical raw literal for the field default,
+	// evaluated when the schemas are collected. Omitted arguments bind to
+	// it directly, so it already matches the attribute argument grammar:
+	// integers are folded to their decimal spelling, booleans to `true` or
+	// `false`, strings keep their quotes, and enums use the dot form.
+	default_value string
 }
 
 // AttributeSchema is a struct registered with `@[attribute]` whose uses are
@@ -19727,6 +19731,214 @@ fn (tc &TypeChecker) has_repeatable_attribute_marker(node_id flat.NodeId) bool {
 	return false
 }
 
+// attribute_schema_default_expectation names what a schema field default of
+// `kind` may be: the same literal grammar explicit attribute arguments use,
+// plus the deterministic folds the collector evaluates.
+fn attribute_schema_default_expectation(kind AttributeFieldKind) string {
+	return match kind {
+		.integer { 'must be an integer literal or a constant integer expression' }
+		.boolean { 'must be `true`, `false`, or a constant boolean expression' }
+		.string_ { 'must be a string literal or a string constant' }
+		.enum_ { 'must be an enum value like `.beta` or `Mode.beta`' }
+		else { 'must be a supported literal' }
+	}
+}
+
+// attribute_schema_default_raw evaluates a schema field default to the raw
+// literal the attribute argument grammar accepts, so an omitted argument
+// binds to the same value an explicit one would (vlang/rfcs#35). The root
+// token alone cannot represent every valid default: a unary or arithmetic
+// expression loses its operands, a constant keeps its name instead of its
+// value, and a qualified enum selector does not match the dot form. Anything
+// that cannot be represented returns none and the schema declaration is
+// rejected before code generation.
+fn (tc &TypeChecker) attribute_schema_default_raw(field AttributeSchemaField, default_id flat.NodeId, module string) ?string {
+	if !tc.valid_node_id(default_id) {
+		return none
+	}
+	kind := tc.attribute_field_kind(field.type_id)
+	node := tc.a.node(default_id)
+	match kind {
+		.integer {
+			if node.kind == .int_literal {
+				// Keep the spelling: it already compiles, including hex and
+				// values wider than the constant evaluator's int.
+				return node.value
+			}
+			return tc.const_int_expr(default_id, module, [])?.str()
+		}
+		.boolean {
+			return tc.attribute_schema_bool_default_raw(default_id, module)
+		}
+		.string_ {
+			if node.kind == .string_literal {
+				return node.value
+			}
+			if node.kind == .ident {
+				expr_id := tc.attribute_schema_const_initializer(node.value, module)?
+				init := tc.a.node(expr_id)
+				if init.kind == .string_literal {
+					return init.value
+				}
+			}
+			return none
+		}
+		.enum_ {
+			return tc.attribute_schema_enum_default_raw(field, default_id, module)
+		}
+		else {
+			return none
+		}
+	}
+}
+
+// attribute_schema_bool_default_raw folds a boolean schema field default to
+// `true` or `false`: literals, parenthesized and `!`-negated expressions,
+// constant comparisons, and boolean constants.
+fn (tc &TypeChecker) attribute_schema_bool_default_raw(default_id flat.NodeId, module string) ?string {
+	if !tc.valid_node_id(default_id) {
+		return none
+	}
+	node := tc.a.node(default_id)
+	if node.kind == .bool_literal {
+		return node.value
+	}
+	if node.kind == .paren && node.children_count > 0 {
+		return tc.attribute_schema_bool_default_raw(tc.a.child(node, 0), module)
+	}
+	if node.kind == .prefix && node.children_count > 0 && node.op == .not {
+		inner := tc.attribute_schema_bool_default_raw(tc.a.child(node, 0), module)?
+		if inner == 'true' {
+			return 'false'
+		}
+		if inner == 'false' {
+			return 'true'
+		}
+		return none
+	}
+	if node.kind == .ident {
+		expr_id := tc.attribute_schema_const_initializer(node.value, module)?
+		init := tc.a.node(expr_id)
+		if init.kind == .bool_literal {
+			return init.value
+		}
+		return none
+	}
+	if value := tc.constant_bool_value(default_id) {
+		return value.str()
+	}
+	return none
+}
+
+// attribute_schema_enum_default_raw normalizes an enum schema field default
+// to the dot form explicit arguments use: `.beta` stays as is, `Mode.beta`
+// drops its qualifier when it names the field's enum, and a bare `beta`
+// gains its dot when it is a value of the field's enum.
+fn (tc &TypeChecker) attribute_schema_enum_default_raw(field AttributeSchemaField, default_id flat.NodeId, module string) ?string {
+	if !tc.valid_node_id(default_id) {
+		return none
+	}
+	node := tc.a.node(default_id)
+	if node.kind == .enum_val {
+		return '.' + node.value
+	}
+	decl_id := tc.attribute_enum_decl(field.type_id, module) or { return none }
+	if node.kind == .ident {
+		if tc.attribute_enum_has_value(decl_id, node.value) {
+			return '.' + node.value
+		}
+		return none
+	}
+	if node.kind == .selector && node.children_count > 0 && node.value.len > 0 {
+		base := tc.a.child_node(node, 0)
+		if base.kind == .ident && tc.attribute_schema_enum_base_matches(field, decl_id, base.value)
+			&& tc.attribute_enum_has_value(decl_id, node.value) {
+			return '.' + node.value
+		}
+	}
+	return none
+}
+
+// attribute_schema_enum_base_matches reports whether a qualified enum
+// selector base names the field's enum, either as written on the field or
+// as declared.
+fn (tc &TypeChecker) attribute_schema_enum_base_matches(field AttributeSchemaField, decl_id flat.NodeId, base string) bool {
+	decl := tc.a.node(decl_id)
+	if base == decl.value || base == decl.value.all_after_last('.') {
+		return true
+	}
+	spell := flat.source_type_name(trimmed_source_type_id(field.type_id))
+	return base == spell || base == spell.all_after_last('.')
+}
+
+// attribute_schema_const_initializer resolves a constant name visible from
+// `module` to its defining initializer, following plain constant aliases.
+// Selectors must already be qualified as written; import aliases are not
+// resolved here.
+fn (tc &TypeChecker) attribute_schema_const_initializer(name string, module string) ?flat.NodeId {
+	mut current := name
+	mut seen := []string{}
+	for _ in 0 .. 4 {
+		if current in seen {
+			return none
+		}
+		seen << current
+		mut candidates := []string{}
+		if current.contains('.') {
+			candidates << current
+		} else {
+			if module !in ['', 'main', 'builtin'] {
+				candidates << '${module}.${current}'
+			}
+			if tc.bare_const_key_is_visible_in_module(current, module) {
+				candidates << current
+			}
+		}
+		mut aliased := false
+		for key in candidates {
+			if expr_id := tc.const_exprs[key] {
+				if !tc.valid_node_id(expr_id) {
+					return none
+				}
+				init := tc.a.node(expr_id)
+				if init.kind == .ident {
+					current = init.value
+					aliased = true
+					break
+				}
+				return expr_id
+			}
+		}
+		if !aliased {
+			return none
+		}
+	}
+	return none
+}
+
+// attribute_schema_field_default returns the canonical raw literal for a
+// schema field default, evaluated when the checker collected the schemas.
+// The transformer binds omitted arguments to it directly.
+pub fn (tc &TypeChecker) attribute_schema_field_default(schema_module string, schema_name string, field_name string) ?string {
+	schemas := tc.attribute_schemas[schema_name] or { return none }
+	want := if schema_module in ['', 'main'] { 'main' } else { schema_module }
+	for schema in schemas {
+		stored := if schema.module in ['', 'main'] { 'main' } else { schema.module }
+		if stored != want {
+			continue
+		}
+		for field in schema.fields {
+			if field.name == field_name {
+				if field.default_value.len == 0 {
+					return none
+				}
+				return field.default_value
+			}
+		}
+	}
+	return none
+}
+
 // collect_attribute_schemas registers every struct marked with `@[attribute]`
 // by short name. Several modules may declare the same name; uses resolve
 // V-strict in check_custom_attribute_uses.
@@ -19769,9 +19981,25 @@ fn (mut tc TypeChecker) collect_attribute_schemas() {
 					if source_field_decl_is_embed(field, type_id) {
 						continue
 					}
+					mut default_value := ''
+					if field.children_count > 0
+						&& tc.attribute_field_kind(trimmed_source_type_id(type_id)) != .unsupported {
+						default_id := tc.a.child(field, 0)
+						kind := tc.attribute_field_kind(trimmed_source_type_id(type_id))
+						default_value = tc.attribute_schema_default_raw(AttributeSchemaField{
+							name:    field.value
+							type_id: trimmed_source_type_id(type_id)
+						}, default_id, module) or {
+							tc.record_error_at(.assignment_mismatch, 'attribute schema `${short}` field `${field.value}` default ${attribute_schema_default_expectation(kind)}',
+								default_id, tc.a.node(default_id).pos)
+							''
+						}
+					}
 					schema.fields << AttributeSchemaField{
-						name:    field.value
-						type_id: trimmed_source_type_id(type_id)
+						name:          field.value
+						type_id:       trimmed_source_type_id(type_id)
+						has_default:   field.children_count > 0
+						default_value: default_value
 					}
 				}
 				for raw in tc.declaration_attributes[int(node_id)] {
@@ -20527,7 +20755,7 @@ fn (mut tc TypeChecker) check_attribute_use_args(node_id flat.NodeId, schema Att
 		}
 	}
 	for field in schema.fields {
-		if !bound[field.name] {
+		if !bound[field.name] && !field.has_default {
 			tc.record_error_at(.assignment_mismatch, 'attribute `${base}` is missing field `${field.name}`', node_id, pos)
 		}
 	}
@@ -23777,6 +24005,49 @@ fn (tc &TypeChecker) comptime_attribute_member_type_for_schemas(member string, n
 		return none
 	}
 	return *tc.parse_type(result)
+}
+
+fn (tc &TypeChecker) comptime_attribute_narrowed_method_type(member string) ?Type {
+	if isnil(tc.comptime_attr_narrow_state) {
+		return none
+	}
+	names := tc.comptime_attr_narrow_state.names
+	if names.len == 0 || '' in names {
+		return none
+	}
+	mut result := Type(Unknown{})
+	mut first := true
+	for name in names {
+		mut found := false
+		for schema in tc.attribute_schemas[name.all_after_last('.')] or { []AttributeSchema{} } {
+			if '${schema.module}.${schema.name}' != name {
+				continue
+			}
+			type_name := if schema.module in ['', 'main', 'builtin'] {
+				schema.name
+			} else {
+				'${schema.module}.${schema.name}'
+			}
+			type_id := flat.source_type_id(type_name)
+			if typ := tc.method_value_type(type_id, member) {
+				if first {
+					result = typ
+					first = false
+				} else if typ != result {
+					return none
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			return none
+		}
+	}
+	if first {
+		return none
+	}
+	return result
 }
 
 fn (tc &TypeChecker) fn_literal_directly_captures_ident(node flat.Node, var_name string) bool {
