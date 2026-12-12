@@ -13,12 +13,6 @@ mut:
 	_object voidptr
 }
 
-@[typedef]
-pub struct C.io__Writer {
-mut:
-	_object voidptr
-}
-
 // init will be called before the user's main program starts, to initialize the default logger
 fn init() {
 	default_logger = new_thread_safe_log()
@@ -44,19 +38,5 @@ fn free_logger(logger &Logger) {
 		free(pobject)
 		//
 		free(logger)
-	}
-}
-
-// free_owned_output_stream frees the boxed `output_stream`, when it was allocated by the Log itself.
-// Streams passed to `set_output_stream()` belong to the caller, and are not freed.
-fn (mut l Log) free_owned_output_stream() {
-	if !l.owns_output_stream {
-		return
-	}
-	l.owns_output_stream = false
-	unsafe {
-		// only the box is freed; the underlying stderr/stdout file descriptor stays open
-		pobject := &C.io__Writer(&l.output_stream)._object
-		free(pobject)
 	}
 }

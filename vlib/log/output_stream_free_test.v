@@ -1,11 +1,14 @@
 // vtest build: (linux || macos) && !sanitized_job?
 // vtest vflags: -gc none
 // Without a GC every allocation that is not freed explicitly is leaked, so the
-// growth of RSS shows whether `Log.free()` and `set_output_stream()` release the
-// boxed default `output_stream` (a heap copy of stderr) that each Log owns.
-// Each create/free cycle used to leak 24-32 bytes, see issue #33871.
+// growth of RSS shows whether a Log allocates anything for its default
+// `output_stream`, that `Log.free()` or `set_output_stream()` do not release.
+// Each create/free cycle used to leak a 24-32 byte heap copy of stderr, see
+// issue #33871. All loggers now share one stderr stream instead.
 module log
 
+import io
+import os
 import runtime
 
 const cycles = 200_000
@@ -74,22 +77,63 @@ fn test_set_output_stream_releases_the_default_output_stream() {
 	assert growth < max_growth, 'set_output_stream() leaked: RSS grew by ${growth} bytes'
 }
 
-fn test_a_stream_set_by_the_caller_is_not_freed_by_the_log() {
-	mut w := &NullWriter{}
-	mut l := &Log{}
-	assert l.owns_output_stream
-	l.set_output_stream(w)
-	assert !l.owns_output_stream
-	l.info('still owned by the caller')
-	unsafe { l.free() }
-	assert w.writes == 1
-	w.writes = 42
-	assert w.writes == 42
+// stream_object returns the address of the os.File that `w` writes to, or nil.
+fn stream_object(w io.Writer) voidptr {
+	if w is os.File {
+		return voidptr(&w)
+	}
+	return unsafe { nil }
 }
 
-fn test_use_stdout_logger_owns_its_stdout_box() {
+fn test_loggers_share_the_default_streams() {
+	a := Log{}
+	b := &ThreadSafeLog{}
+	assert stream_object(a.output_stream) == voidptr(stderr)
+	assert stream_object(b.output_stream) == voidptr(stderr)
 	use_stdout()
 	logger := unsafe { &ThreadSafeLog(default_logger) }
-	assert logger.owns_output_stream
+	assert stream_object(logger.output_stream) == voidptr(stdout)
 	set_logger(new_thread_safe_log())
+}
+
+fn test_copies_of_a_log_can_be_freed_and_used_independently() {
+	mut a := Log{}
+	a.set_level(.disabled)
+	mut b := a
+	unsafe {
+		a.free()
+		b.free()
+	}
+	mut w := &NullWriter{}
+	b.set_output_stream(w)
+	b.set_level(.info)
+	b.info('through the copy')
+	assert w.writes == 1
+	assert stream_object(a.output_stream) == voidptr(stderr)
+	unsafe { free(w) }
+}
+
+fn log_from_thread(mut x ThreadSafeLog, n int) {
+	for _ in 0 .. n {
+		x.info('x')
+	}
+}
+
+fn test_thread_safe_log_set_output_stream_while_another_thread_logs() {
+	n := 20_000
+	mut x := new_thread_safe_log()
+	x.set_level(.info)
+	mut w1 := &NullWriter{}
+	mut w2 := &NullWriter{}
+	x.set_output_stream(w1)
+	t := spawn log_from_thread(mut x, n)
+	for i in 0 .. 1000 {
+		x.set_output_stream(if i % 2 == 0 { w2 } else { w1 })
+	}
+	t.wait()
+	assert w1.writes + w2.writes == n
+	unsafe {
+		x.free()
+		free(x)
+	}
 }
