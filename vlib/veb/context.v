@@ -684,6 +684,17 @@ pub fn (mut ctx Context) redirect(url string, params RedirectParams) Result {
 pub fn (mut ctx Context) before_request() {
 }
 
+// teardown_request closes a routed request: it runs once, however the request
+// ends - a normal return, a middleware response, a 404, a 405, a panic, a
+// deferred response - after the after-middleware and, unless the handler took
+// the connection over, before the response is sent, so headers may still be
+// adjusted. A panic here is logged, not fatal. A static file registered on the
+// app and an unparsable request are answered before routing and run neither
+// hook; a controller's static files are served inside dispatch and run both. A
+// deferred callback runs after it, and a taken-over connection outlives it.
+pub fn (mut ctx Context) teardown_request() {
+}
+
 // returns a HTTP 404 response
 pub fn (mut ctx Context) not_found() Result {
 	ctx.res.set_status(.not_found)

@@ -543,6 +543,11 @@ mut:
 	before_request()
 }
 
+interface HasTeardownOnContext {
+mut:
+	teardown_request()
+}
+
 // Providers read live app configuration, including middleware added by a handler.
 // Only these small adapters depend on the controller type.
 struct RouteDispatch {
@@ -610,7 +615,18 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 	mut route := Route{}
 	mut middleware_has_sent_response := false
 	mut not_found := false
+	// Set once the request enters the routed pipeline: veb's own livereload
+	// endpoints answer before that and must not run the application's teardown.
+	mut routed := false
 
+	// Defers run in reverse order, so the teardown below runs last: after the
+	// response is prepared and even when finalizing it panics. It is called by
+	// name, not from a lease or callback list: it is static and typed by context.
+	defer {
+		if routed {
+			teardown_route[X](mut user_context, url.path)
+		}
+	}
 	defer {
 		// A panicking handler must not take the server down with it. Nothing between
 		// here and the accept loop recovers, so without this the process exits.
@@ -651,6 +667,7 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 	}
 
 	// first execute before_request
+	routed = true
 	$if X is HasBeforeRequestOnContext {
 		user_context.before_request()
 	}
@@ -826,6 +843,19 @@ struct RouteMatch {
 	route     Route
 	params    []string
 	from_data bool
+}
+
+// teardown_route runs `teardown_request` as the last step of `dispatch_route`;
+// its panic is logged, since nothing up to the accept loop recovers.
+fn teardown_route[X](mut user_context X, path string) {
+	defer {
+		if msg := recover() {
+			eprintln('[veb] teardown for route "${path}" panicked: ${msg}')
+		}
+	}
+	$if X is HasTeardownOnContext {
+		user_context.teardown_request()
+	}
 }
 
 // route_param_error checks one request value against the kind of handler
