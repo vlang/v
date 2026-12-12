@@ -3202,10 +3202,14 @@ fn hash_text(value string) string {
 	return hash_string(u64(1469598103934665603), value).hex()
 }
 
+// hash_bytes continues the hash `initial` over `bytes`, as hash_string does over
+// the bytes of a string. It indexes the array as that one indexes the string:
+// `for c in bytes` calls array_get for each byte, also with direct_array_access.
+@[direct_array_access]
 fn hash_bytes(initial u64, bytes []u8) u64 {
 	mut hash := initial
-	for c in bytes {
-		hash = (hash ^ u64(c)) * u64(1099511628211)
+	for i in 0 .. bytes.len {
+		hash = (hash ^ u64(bytes[i])) * u64(1099511628211)
 	}
 	return hash
 }
