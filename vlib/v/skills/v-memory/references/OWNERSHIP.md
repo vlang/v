@@ -198,6 +198,29 @@ fn main() {
 }
 ```
 
+## Autofree map results
+
+With `-autofree`, the builtin array `.map()` also creates an owned result that is released
+at scope exit or transferred by a return. A fresh mapped value, such as `it.str()`, is
+stored without a copy; a borrowed value, such as `it` or a field of `it`, is cloned. The
+source array remains usable.
+
+```v
+fn labels(values []int) []string {
+	return values.map(it.str())
+}
+
+fn main() {
+	source := [3, 11]
+	{
+		names := labels(source)
+		copies := names.map(it)
+		assert copies == ['3', '11']
+	}
+	assert source == [3, 11]
+}
+```
+
 ## Autofree temporary struct fields
 
 With `-autofree`, a cloneable aggregate copied from a local into a temporary struct
