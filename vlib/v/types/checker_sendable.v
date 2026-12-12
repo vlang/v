@@ -412,7 +412,7 @@ fn (mut tc TypeChecker) check_sendable_fn_literal_captures(literal_id flat.NodeI
 		if is_param {
 			continue
 		}
-		if capture_type := tc.cur_scope.lookup(cap.value) {
+		if capture_type := tc.cur_scope.lookup_id(flat.source_type_id(cap.value)) {
 			// Only `@[sendable]`-marked captures are checked; unmarked
 			// captures keep their existing behavior for compatibility.
 			if !tc.type_has_declaration_attribute(&capture_type, 'sendable') {
