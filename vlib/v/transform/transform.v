@@ -17372,6 +17372,19 @@ fn (mut t Transformer) transform_assign_stmt(id flat.NodeId, node flat.Node) []f
 				replace := t.make_call_typed('__v3_replace_pointer_sum', [lvalue,
 					t.make_ident(tmp_name)], flat.source_type_void)
 				result << t.make_expr_stmt(replace)
+			} else if replaced := t.self_update_replaced_fields(lhs_id, rhs_id, tmp_type) {
+				// The fields that `x = T{...x, field: value}` doesn't name move from the
+				// old value into the new one, so only the replaced fields are dropped.
+				for field_name in replaced {
+					field_type := t.tc.struct_field_type_name(tmp_type, field_name) or { continue }
+					if !t.tc.ownership_type_requires_destruction(t.tc.parse_type(field_type)) {
+						continue
+					}
+					field_lvalue := t.make_selector(lvalue, field_name, field_type)
+					drop_call := t.make_call_typed('drop_owned', [field_lvalue], flat.source_type_void)
+					result << t.make_expr_stmt(drop_call)
+				}
+				result << t.make_assign_after_owned_drop(lvalue, t.make_ident(tmp_name))
 			} else {
 				drop_call := t.make_call_typed('drop_owned', [lvalue], flat.source_type_void)
 				result << t.make_expr_stmt(drop_call)
@@ -34770,4 +34783,31 @@ fn (t &Transformer) should_rewrite_live_calls() bool {
 	return t.live_reload_runtime && t.cur_module == 'main'
 		&& !os.base(t.cur_file).starts_with('v3_live_reload_')
 		&& t.cur_fn_name !in t.live_metadata.fns && t.cur_fn_name !in t.live_metadata.methods
+}
+
+// self_update_replaced_fields returns the fields that a struct update assigned back to its
+// own base (`x = T{...x, field: value}`) replaces. A type with its own `free()` or `drop()`
+// is left out: that destructor releases the old value as a whole.
+fn (t &Transformer) self_update_replaced_fields(lhs_id flat.NodeId, rhs_id flat.NodeId, typ u32) ?[]string {
+	if t.tc.ownership_type_has_custom_drop(typ) {
+		return none
+	}
+	lhs := t.a.nodes[int(t.unwrap_parens(lhs_id))]
+	rhs := t.a.nodes[int(t.unwrap_parens(rhs_id))]
+	if lhs.kind != .ident || rhs.kind != .assoc || rhs.children_count == 0 {
+		return none
+	}
+	base := t.a.nodes[int(t.unwrap_parens(t.a.child(&rhs, 0)))]
+	if base.kind != .ident || base.value_text() != lhs.value_text() {
+		return none
+	}
+	mut fields := []string{cap: int(rhs.children_count) - 1}
+	for i in 1 .. rhs.children_count {
+		field := t.a.nodes[int(t.a.child(&rhs, i))]
+		if field.kind != .field_init || field.value_text() == '' {
+			return none
+		}
+		fields << field.value_text()
+	}
+	return fields
 }

@@ -1804,6 +1804,12 @@ pub fn (tc &TypeChecker) ownership_type_requires_drop(typ Type) bool {
 	return result
 }
 
+// ownership_type_has_custom_drop reports whether the type named `type_name_id` has its own
+// destructor (`free()` under -autofree, `drop()` otherwise), which drops the value as a whole.
+pub fn (tc &TypeChecker) ownership_type_has_custom_drop(type_name_id u32) bool {
+	return tc.ownership != unsafe { nil } && tc.ownership_type_has_explicit_drop(type_name_id)
+}
+
 // ownership_type_requires_destruction reports whether dropping `typ` must release either
 // builtin storage or a user-defined Drop value.
 pub fn (tc &TypeChecker) ownership_type_requires_destruction(typ Type) bool {
