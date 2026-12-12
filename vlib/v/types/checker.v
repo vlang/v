@@ -10672,6 +10672,7 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 	// node shards can run on the worker pool and OR-merge deterministically.
 	mut alive := []bool{len: candidates.len}
 	tc.scan_unused_candidate_references(fn_keys, const_keys, mut alive)
+	tc.mark_fns_named_in_generic_bodies(candidates, fn_keys, module_files, mut alive)
 	for cand_idx in 0 .. candidates.len {
 		if alive[cand_idx] {
 			candidates[cand_idx].alive = true
@@ -10680,6 +10681,76 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 	// A private declaration named in a `$if` branch this build does not take is
 	// used there (see used_in_skipped_comptime_branch).
 	return candidates.filter(!it.alive && !tc.used_in_skipped_comptime_branch(it, module_files))
+}
+
+// mark_fns_named_in_generic_bodies marks alive the function candidates that a
+// generic function or method names. A generic body is checked only for the
+// instances a program asks for, so what it names has no resolution for the
+// reference scan to find: neither a function passed as a value, as
+// `r.register(helper)` does, nor an explicit generic call, `helper[T](x)`,
+// whose callee is still an index expression. Yet a generic that is never
+// instantiated uses what it names, as an uncalled public function does. It
+// walks only the generic declarations of the modules with a function candidate
+// left, and only when one is left: a build without unused-function notices
+// pays one pass over the few candidates.
+fn (mut tc TypeChecker) mark_fns_named_in_generic_bodies(candidates []UnusedDeclCandidate, fn_keys map[string][]int, module_files map[string][]string, mut alive []bool) {
+	mut modules := map[string]bool{}
+	for cand_idx, cand in candidates {
+		if cand.is_fn && !alive[cand_idx] && !tc.used_in_skipped_comptime_branch(cand, module_files) {
+			modules[cand.file_module] = true
+		}
+	}
+	if modules.len == 0 {
+		return
+	}
+	saved_file := tc.cur_file
+	saved_module := tc.cur_module
+	mut in_module := false
+	mut stack := []flat.NodeId{}
+	for idx in tc.top_level_idx {
+		node := tc.a.nodes[idx]
+		if node.kind == .file {
+			tc.enter_file(node.value)
+			in_module = (if tc.cur_module.len > 0 { tc.cur_module } else { 'main' }) in modules
+			continue
+		}
+		if !in_module || node.kind != .fn_decl || tc.infer_decl_generic_param_ids(node).len == 0 {
+			continue
+		}
+		stack << flat.NodeId(idx)
+		for stack.len > 0 {
+			current := tc.a.node(stack.pop())
+			if current.kind in [.ident, .selector] && current.value.len > 0 {
+				mark_generic_body_named_fn(candidates, fn_keys, current.value, flat.NodeId(idx), mut
+					alive)
+				short_name := short_name_view(current.value)
+				if short_name.len != current.value.len {
+					mark_generic_body_named_fn(candidates, fn_keys, short_name, flat.NodeId(idx), mut
+						alive)
+				}
+			}
+			for i in 0 .. current.children_count {
+				child := tc.a.child(current, i)
+				if int(child) >= 0 && int(child) < tc.a.nodes.len {
+					stack << child
+				}
+			}
+		}
+	}
+	tc.cur_file = saved_file
+	tc.cur_module = saved_module
+}
+
+// mark_generic_body_named_fn marks alive the function candidates that `name`
+// spells, except the generic declaration `decl` that names itself.
+fn mark_generic_body_named_fn(candidates []UnusedDeclCandidate, fn_keys map[string][]int, name string, decl flat.NodeId, mut alive []bool) {
+	if hits := fn_keys[name] {
+		for cand_idx in hits {
+			if candidates[cand_idx].node_id != decl {
+				alive[cand_idx] = true
+			}
+		}
+	}
 }
 
 // used_in_skipped_comptime_branch reports whether a file of the candidate's own
