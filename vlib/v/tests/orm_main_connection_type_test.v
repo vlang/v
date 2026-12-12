@@ -1,0 +1,44 @@
+import os
+
+fn test_orm_preserves_main_connection_table_type() {
+	dir := os.join_path(os.vtmp_dir(), 'orm_main_connection_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	input := os.join_path(dir, 'main.v')
+	binary := os.join_path(dir, 'program' + $if windows { '.exe' } $else { '' })
+	// Compile a separate program so test batching cannot rename Connection.
+	os.write_file(input, 'import db.sqlite
+import orm
+
+struct Connection {
+	id   int @[primary; sql: serial]
+	name string
+}
+
+fn main() {
+	mut db := sqlite.connect(":memory:")!
+	defer { db.close() or {} }
+	sql db {
+		create table Connection
+	}!
+	record := Connection{name: "first"}
+	sql db {
+		insert record into Connection
+	}!
+	rows := sql db {
+		select from Connection
+	}!
+	assert rows.len == 1
+	assert rows[0].id == 1
+	assert rows[0].name == "first"
+	direct := orm.new_query[Connection](db).query()!
+	assert direct.len == 1
+	assert direct[0].id == 1
+	assert direct[0].name == "first"
+	println("ok")
+}
+')!
+	result := os.exec([@VEXE, '-nocache', '-o', binary, 'run', input])
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space() == 'ok', result.output
+}

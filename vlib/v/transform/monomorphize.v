@@ -15814,6 +15814,19 @@ fn (t &Transformer) type_short_name_has_non_main_owner(name_id u32) bool {
 			return true
 		}
 	}
+	if !isnil(t.tc) {
+		for candidate_id, _ in t.tc.interface_names {
+			syntax := flat.source_type_syntax(candidate_id)
+			if flat.source_type_shape(candidate_id).has(.dotted) && syntax.unqualified() == name_id
+				&& syntax.qualifier() !in [
+				u32(0),
+				generic_main_module_id,
+				flat.source_type_id('builtin'),
+			] {
+				return true
+			}
+		}
+	}
 	return false
 }
 

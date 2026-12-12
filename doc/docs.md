@@ -6179,7 +6179,8 @@ Editor hover and definition queries resolve generic type parameters within their
 A later declaration using a module type with the same name resolves to that module type.
 
 Generic calls keep the identity of caller types even when an imported module declares a type
-with the same short name.
+with the same short name. This includes imported interfaces: a program's `Connection` struct
+remains the table type in ORM queries even though `orm` declares a `Connection` interface.
 This also applies to iteration over a generic struct's `[]T` field: each loop variable
 keeps the concrete element type, including aliases, enums, interfaces, module names,
 and pointer modifiers.
