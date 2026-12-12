@@ -900,10 +900,14 @@ mut:
 	ast_string_literals_parsed    int  // how many leading ast_string_literals come from parsed nodes
 	referenced_c_struct_ids       map[u32]bool
 	referenced_c_struct_ids_ready bool
-	// c_anon_members maps each anonymous struct or union declared as a member of a
-	// header-backed C struct to that member; see collect_c_anon_members.
+	// c_anon_struct_ids holds the anonymous structs and unions declared in C structs,
+	// whose fields keep their C spelling. c_anon_members maps those that stand for a
+	// member of a header-backed C struct to that member; see collect_c_anon_members.
+	c_anon_struct_ids              map[u32]bool
 	c_anon_members                 map[u32]CAnonMember
+	c_anon_member_order            []u32
 	c_anon_members_ready           bool
+	emitting_c_anon_bodies         bool
 	c_struct_refs_handoff          &CStructRefsHandoff  = unsafe { nil } // set on a parallel interface scan worker
 	early_iface_impls              &EarlyInterfaceImpls = unsafe { nil } // the implementer lane's answers, for collect_interface_impls
 	embed_payload_node_ids         []i32 // `$embed_file` payload nodes, in AST order
@@ -4216,6 +4220,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.referenced_c_struct_ids = map[u32]bool{}
 	g.referenced_c_struct_ids_ready = false
 	g.c_anon_members = map[u32]CAnonMember{}
+	g.c_anon_member_order = []u32{}
 	g.c_anon_members_ready = false
 	g.embed_payload_node_ids = []i32{}
 	g.embed_payload_nodes_ready = false
@@ -4369,6 +4374,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.generic_fn_keys_by_cname.clear()
 	g.generic_fn_key_ordinal.clear()
 	g.struct_decl_infos.clear()
+	g.c_anon_struct_ids.clear()
 	g.struct_decl_short_infos.clear()
 	g.qualified_struct_c_types_by_suffix.clear()
 	g.qualified_struct_c_types_ready = false
@@ -4762,7 +4768,9 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 			g.multi_return_forward_decls()
 			g.fixed_array_early_typedefs()
 			g.fn_ptr_typedefs()
+			struct_decls_start := g.sb.len
 			g.struct_decls()
+			g.resolve_c_anon_member_markers(struct_decls_start, fn_code, '')
 			g.fixed_array_typedefs()
 			g.sum_pointer_slot_typedefs()
 			g.type_alias_decls_at_phase(false, true)
@@ -4833,7 +4841,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	if g.parallel_type_decls.len == 0 {
 		g.gen_translation_unit_prefix()
 	}
-	g.write_type_declaration_block()
+	g.write_type_declaration_block(fn_code, const_code)
 	if g.cache_split {
 		g.writeln('/* V3CACHE_SOURCE_DIRECTIVES_BEGIN */')
 	}
@@ -5464,7 +5472,13 @@ fn (mut g FlatGen) gen_type_declaration_block() {
 
 // write_type_declaration_block writes the precomputed parallel block when available,
 // then supplements it with function-pointer types discovered by body workers.
-fn (mut g FlatGen) write_type_declaration_block() {
+// `fn_code` and `const_code` are the generated bodies, which tell which anonymous members of
+// C structs the block declares; see resolve_c_anon_member_markers.
+fn (mut g FlatGen) write_type_declaration_block(fn_code string, const_code string) {
+	block_start := g.sb.len
+	defer {
+		g.resolve_c_anon_member_markers(block_start, fn_code, const_code)
+	}
 	if g.parallel_type_decls.len == 0 {
 		if !g.split_body_fn_ptr_types {
 			g.gen_type_declaration_block()
@@ -13953,6 +13967,11 @@ fn (mut g FlatGen) register_struct_decl_info_at(node_id int, name string, full_n
 		shared_fields: shared_fields
 	}
 	g.struct_decl_infos[info.full_name] = info
+	if is_anonymous_struct_type_name(info.full_name)
+		&& g.a.synthesized_anon_struct_types[flat.source_type_syntax(info.full_name).unqualified()]
+		&& c_anon_decl_type_id in flat.source_type_syntax(node.typ).plain_comma_parts() {
+		g.c_anon_struct_ids[info.full_name] = true
+	}
 	name_id := flat.source_type_id(name)
 	if name_id !in g.struct_decl_short_infos {
 		g.struct_decl_short_infos[name_id] = info

@@ -67,6 +67,28 @@ fn test_copy_an_anonymous_member_from_values_and_fields() {
 	assert ma.context_log_level(4) == 4
 }
 
+fn test_members_with_names_that_v_spells_differently() {
+	mut cfg := C.ma_device_config{}
+	cfg.kw.log = 4
+	cfg.kw.read.x = 5
+	assert cfg.kw.log == 4
+	assert cfg.kw.read.x == 5
+	kw := cfg.kw
+	assert kw.log == 4
+	read := cfg.kw.read
+	assert read.x == 5
+}
+
+fn test_array_and_pointer_members() {
+	mut cfg := C.ma_device_config{}
+	cfg.slots[1].z = 8
+	slot := cfg.slots[1]
+	assert slot.z == 8
+	slots := cfg.slots
+	assert slots[1].z == 8
+	assert cfg.extra == unsafe { nil }
+}
+
 fn test_initialize_an_anonymous_member() {
 	cfg := C.ma_device_config{
 		playback: struct {

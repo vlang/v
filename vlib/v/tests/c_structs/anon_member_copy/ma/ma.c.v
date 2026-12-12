@@ -26,6 +26,28 @@ pub mut:
 		pDeviceID &C.ma_device_id
 		channels  int
 	}
+	kw       struct {
+	pub mut:
+		log  i32
+		read struct {
+		pub mut:
+			x i32
+		}
+	}
+	slots    [2]struct {
+	pub mut:
+		z i32
+	}
+	extra    &struct {
+	pub mut:
+		w i32
+	}
+	// Only newer versions of the header have this member. Nothing uses it, so the
+	// generated C does not refer to it.
+	newer struct {
+	pub mut:
+		a i32
+	}
 }
 
 fn C.ma_device_id_value(id &C.ma_device_id) int

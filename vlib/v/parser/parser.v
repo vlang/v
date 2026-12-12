@@ -19014,7 +19014,8 @@ fn (mut p Parser) anonymous_aggregate_file_scope() string {
 }
 
 // anonymous_aggregate_relative_path returns `path` relative to the first root of `prefs`
-// that contains it, with `/` separators, or its file name when no root does.
+// that contains it, with `/` separators. A file under no root gets its file name and a
+// hash of its full path, as files of one module can be in different directories.
 fn anonymous_aggregate_relative_path(path string, prefs &pref.Preferences) string {
 	if path.len == 0 {
 		return path
@@ -19034,7 +19035,11 @@ fn anonymous_aggregate_relative_path(path string, prefs &pref.Preferences) strin
 			return real[clean_root.len + 1..]
 		}
 	}
-	return os.file_name(real)
+	mut hash := u32(2166136261)
+	for ch in real {
+		hash = (hash ^ u32(ch)) * 16777619
+	}
+	return '${os.file_name(real)}_${hash:08x}'
 }
 
 fn (p &Parser) current_local_type_scope() string {

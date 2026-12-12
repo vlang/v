@@ -20,6 +20,19 @@ typedef struct {
 		const ma_device_id* pDeviceID;
 		int channels;
 	} capture;
+	// Member names that V spells differently in its own declarations.
+	struct {
+		int log;
+		struct {
+			int x;
+		} read;
+	} kw;
+	struct {
+		int z;
+	} slots[2];
+	struct {
+		int w;
+	} *extra;
 } ma_device_config;
 
 typedef struct {
