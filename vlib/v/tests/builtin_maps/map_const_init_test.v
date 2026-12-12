@@ -1,13 +1,15 @@
+module main
+
 const alpha = 'a'
 const beta = 'b'
-const m = {
+const letter_names = {
 	alpha: 'Alpha'
 	beta:  'Beta'
 }
 
 fn test_const_keys() {
-	assert m[alpha] == 'Alpha'
-	assert m[beta] == 'Beta'
+	assert letter_names[alpha] == 'Alpha'
+	assert letter_names[beta] == 'Beta'
 }
 
 enum Enum {
@@ -15,15 +17,15 @@ enum Enum {
 	b
 }
 
-const m2 = {
+const enum_names = {
 	Enum.a.str(): 'first'
 	Enum.b.str(): 'second'
 }
 
 fn test_method_call() {
-	assert m2.keys() == ['a', 'b']
-	assert m2[Enum.a.str()] == 'first'
-	assert m2[Enum.b.str()] == 'second'
+	assert enum_names.keys() == ['a', 'b']
+	assert enum_names[Enum.a.str()] == 'first'
+	assert enum_names[Enum.b.str()] == 'second'
 }
 
 fn test_parenthesized_comparison_key() {
@@ -94,4 +96,57 @@ fn test_index_map_type_alias() {
 		'c': 'abc'
 	})
 	assert t['c'] == 'abc'
+}
+
+const base_map = {
+	'a': 4
+	'b': 5
+}
+
+fn test_map_init_with_update() {
+	foo := {
+		...base_map
+		'b': 88
+		'c': 99
+	}
+	assert base_map.keys() == ['a', 'b']
+	assert base_map['a'] == 4
+	assert base_map['b'] == 5
+	assert foo.keys() == ['a', 'b', 'c']
+	assert foo['a'] == 4
+	assert foo['b'] == 88
+	assert foo['c'] == 99
+
+	bar := {
+		...foo
+		'b': 6
+		'd': 7
+	}
+	assert base_map.keys() == ['a', 'b']
+	assert base_map['a'] == 4
+	assert base_map['b'] == 5
+	assert foo.keys() == ['a', 'b', 'c']
+	assert foo['a'] == 4
+	assert foo['b'] == 88
+	assert foo['c'] == 99
+	assert bar.keys() == ['a', 'b', 'c', 'd']
+	assert bar['a'] == 4
+	assert bar['b'] == 6
+	assert bar['c'] == 99
+	assert bar['d'] == 7
+}
+
+fn test_map_init_with_only_update() {
+	mut foo := {
+		...base_map
+	}
+	bar := {
+		...foo
+	}
+	foo['a'] = 99
+	foo['c'] = 99
+	assert bar.keys() == ['a', 'b']
+	assert bar['a'] == 4
+	assert bar['b'] == 5
+	assert bar == base_map
 }
