@@ -96,32 +96,32 @@ struct Generator {
 	a         &flat.FlatAst
 	word_bits int
 mut:
-	file            string
-	source          string
-	node_files      map[int]string
-	sources         map[string]string
-	uses_arrays     bool
-	constants       map[string]flat.NodeId
-	constant_scopes map[string]map[string]flat.NodeId
-	constant_values map[string]Value
-	constant_stack  []string
-	function_name   string
-	return_type     Scalar
-	inputs          []Input
-	definitions     []string
-	next_symbol     int
-	obligations     []Obligation
-	functions       map[string]Function
-	order           []string
-	dependencies    []string
-	ensures         []flat.NodeId
-	entry_bindings  map[string]Binding
-	in_contract     bool
-	assume_safety   bool
-	range_steps_left int
-	deferred        []DeferredBlock
-	in_defer        bool
-	validating_defer bool
+	file                 string
+	source               string
+	node_files           map[int]string
+	sources              map[string]string
+	uses_arrays          bool
+	constants            map[string]flat.NodeId
+	constant_scopes      map[string]map[string]flat.NodeId
+	constant_values      map[string]Value
+	constant_stack       []string
+	function_name        string
+	return_type          Scalar
+	inputs               []Input
+	definitions          []string
+	next_symbol          int
+	obligations          []Obligation
+	functions            map[string]Function
+	order                []string
+	dependencies         []string
+	ensures              []flat.NodeId
+	entry_bindings       map[string]Binding
+	in_contract          bool
+	assume_safety        bool
+	range_steps_left     int
+	deferred             []DeferredBlock
+	in_defer             bool
+	validating_defer     bool
 	validation_constants []DeferredConstant
 }
 
@@ -344,7 +344,7 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 			g.scalar_match(node, false, mut state)!
 		}
 		.for_in_stmt {
-			g.range_loop(node, mut state)!
+			g.range_loop(id, mut state)!
 		}
 		.block {
 			if node.value != '' {

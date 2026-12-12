@@ -3,9 +3,9 @@ module verify
 import v.flat
 
 struct MatchArm {
-	node flat.NodeId
+	node  flat.NodeId
 	guard string
-	body []flat.NodeId
+	body  []flat.NodeId
 }
 
 fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state State) !Value {
@@ -32,9 +32,9 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 				return g.failure(branch, 'match else arm must be last')
 			}
 			arms << MatchArm{
-				node: children[i]
+				node:  children[i]
 				guard: 'true'
-				body: parts
+				body:  parts
 			}
 			continue
 		}
@@ -50,9 +50,9 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 			guard = g.path_or(guard, equal.term)
 		}
 		arms << MatchArm{
-			node: children[i]
+			node:  children[i]
 			guard: guard
-			body: parts[count..]
+			body:  parts[count..]
 		}
 	}
 	return g.match_chain(node, arms, wants_value, mut state)
@@ -62,7 +62,7 @@ fn (g &Generator) match_literal(node &flat.Node, typ Scalar) !Value {
 	if typ == .boolean && node.kind == .bool_literal && node.value in ['true', 'false'] {
 		return Value{
 			term: node.value
-			typ: .boolean
+			typ:  .boolean
 		}
 	}
 	if typ != .integer {
@@ -89,17 +89,17 @@ fn (mut g Generator) match_chain(node &flat.Node, arms []MatchArm, wants_value b
 	condition := arms[0].guard
 	mut yes := State{
 		bindings: state.bindings.clone()
-		path: g.path_and(state.path, condition)
+		path:     g.path_and(state.path, condition)
 	}
 	mut no := State{
 		bindings: state.bindings.clone()
-		path: g.path_and(state.path, negate(condition))
+		path:     g.path_and(state.path, negate(condition))
 	}
 	left := g.match_arm(arms[0], wants_value, mut yes)!
 	right := g.match_chain(node, arms[1..], wants_value, mut no)!
 	g.merge_states(node, condition, yes, no, mut state)!
 	if !wants_value {
-		return Value{typ: .void}
+		return Value{ typ: .void }
 	}
 	if left.typ != right.typ || left.typ !in [.integer, .boolean] {
 		return g.failure(node, 'match value arms must have the same int or bool type')
@@ -109,7 +109,7 @@ fn (mut g Generator) match_chain(node &flat.Node, arms []MatchArm, wants_value b
 
 fn (mut g Generator) match_arm(arm MatchArm, wants_value bool, mut state State) !Value {
 	outer_names := state.bindings.keys()
-	mut value := Value{typ: .void}
+	mut value := Value{ typ: .void }
 	if wants_value {
 		value = g.value_statements(g.a.node(arm.node), arm.body, mut state)!
 		if value.typ !in [.integer, .boolean] {

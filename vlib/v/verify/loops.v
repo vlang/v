@@ -6,7 +6,13 @@ import v.flat
 // This is an expansion limit, not a bound on the behavior being proved.
 const max_range_steps = 64
 
-fn (mut g Generator) range_loop(node &flat.Node, mut state State) ! {
+fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
+	node := g.a.node(id)
+	// Project parsing uses formatter mode, which preserves inclusive syntax
+	// instead of reporting the normal parser error.
+	if g.a.formatter_sources[int(id)] == '...' {
+		return g.failure(node, 'only exclusive range loops are supported')
+	}
 	if node.op != .none || node.is_mut || node.value !in ['3', '4'] {
 		return g.failure(node, 'only immutable literal range loops are supported')
 	}
@@ -60,7 +66,7 @@ fn (mut g Generator) range_loop(node &flat.Node, mut state State) ! {
 		// Validate even unreachable bodies, without exporting their effects.
 		mut unreachable := State{
 			bindings: state.bindings.clone()
-			path: 'false'
+			path:     'false'
 		}
 		g.range_iteration(key, body, low.literal_integer, mut unreachable)!
 		return
@@ -76,7 +82,7 @@ fn (mut g Generator) range_iteration(key &flat.Node, body []flat.NodeId, index i
 		state.bindings[key.value] = Binding{
 			value: Value{
 				term: '(_ bv${index} ${g.word_bits})'
-				typ: .integer
+				typ:  .integer
 			}
 		}
 	}
