@@ -7436,6 +7436,7 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 			return include_arg in ['<errno.h>', '<signal.h>', '<sys/file.h>', '<sys/wait.h>',
 				'<unistd.h>']
 		}
+		'os/os_structs_sigaction_default.c.v' { return include_arg == '<signal.h>' }
 		'sync/sync_default.c.v' { return include_arg == '<semaphore.h>' }
 		'sync/sync_freebsd.c.v' {
 			return include_arg in ['<semaphore.h>', '<pthread_np.h>', '<errno.h>']
