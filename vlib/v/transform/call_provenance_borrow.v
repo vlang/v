@@ -72,37 +72,60 @@ fn (mut t Transformer) prepare_call_provenance_borrow_params(summarised int, ite
 
 // prove_call_provenance_pending proves the parameters whose only unproven uses
 // were calls into other summaries, once those summaries are proven. Recursion
-// leaves its parameters unproven: this is the least fixed point.
+// leaves its parameters unproven: this is the least fixed point. Each entry
+// counts its open dependencies on other pending entries, and proving an entry
+// releases the entries waiting for it, so every edge is visited once.
 fn (mut t Transformer) prove_call_provenance_pending(decls []int, pending []CallProvenancePending) {
-	mut proven := []bool{len: pending.len}
-	for {
-		mut changed := false
-		for j, entry in pending {
-			if proven[j] || !t.call_provenance_dependencies_proven(entry.dependencies) {
+	mut entry_of := map[u64]int{}
+	for j, entry in pending {
+		entry_of[call_provenance_param_key(decls[j], entry.index)] = j
+	}
+	mut dependents := [][]int{len: pending.len}
+	mut remaining := []int{len: pending.len}
+	mut queue := []int{}
+	for j, entry in pending {
+		for dependency in entry.dependencies {
+			if target := entry_of[call_provenance_param_key(dependency.decl, dependency.index)] {
+				dependents[target] << j
+				remaining[j]++
 				continue
 			}
-			proven[j] = true
-			changed = true
-			mut summary := t.call_provenance_borrow_params[decls[j]] or { continue }
-			if entry.index < summary.len {
-				summary[entry.index] = true
-				t.call_provenance_borrow_params[decls[j]] = summary
+			if !t.call_provenance_dependency_proven(dependency) {
+				// Neither proven nor pending: it never will be.
+				remaining[j] = -1
+				break
 			}
 		}
-		if !changed {
-			break
+		if remaining[j] == 0 {
+			queue << j
+		}
+	}
+	for qi := 0; qi < queue.len; qi++ {
+		j := queue[qi]
+		mut summary := t.call_provenance_borrow_params[decls[j]] or { continue }
+		if pending[j].index < summary.len {
+			summary[pending[j].index] = true
+			t.call_provenance_borrow_params[decls[j]] = summary
+		}
+		for dependent in dependents[j] {
+			if remaining[dependent] <= 0 {
+				continue
+			}
+			remaining[dependent]--
+			if remaining[dependent] == 0 {
+				queue << dependent
+			}
 		}
 	}
 }
 
-fn (t &Transformer) call_provenance_dependencies_proven(dependencies []BorrowParamRef) bool {
-	for dependency in dependencies {
-		summary := t.call_provenance_borrow_params[dependency.decl] or { return false }
-		if dependency.index < 0 || dependency.index >= summary.len || !summary[dependency.index] {
-			return false
-		}
-	}
-	return true
+fn call_provenance_param_key(decl int, index int) u64 {
+	return (u64(u32(decl)) << 32) | u64(u32(index))
+}
+
+fn (t &Transformer) call_provenance_dependency_proven(dependency BorrowParamRef) bool {
+	summary := t.call_provenance_borrow_params[dependency.decl] or { return false }
+	return dependency.index >= 0 && dependency.index < summary.len && summary[dependency.index]
 }
 
 // CallProvenancePending is a parameter that is proven once the callee
@@ -280,8 +303,11 @@ fn (mut t Transformer) scalar_result_return_is_pure(id flat.NodeId, param string
 	if node.kind == .call {
 		return t.scalar_result_call_consumes_param(id, param, mut dependencies)
 	}
+	// A loop binds aliases of the parameter's contents to names that later
+	// statements can store without mentioning the parameter again.
 	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .assign, .decl_assign, .selector_assign,
-		.index_assign, .lock_expr, .sql_expr, .asm_stmt, .string_interp, .dump_expr, .in_expr] {
+		.index_assign, .lock_expr, .sql_expr, .asm_stmt, .string_interp, .dump_expr, .in_expr,
+		.for_stmt, .for_in_stmt, .comptime_for] {
 		return false
 	}
 	if node.kind == .index && t.expr_is_overloaded_index_result(id) {
