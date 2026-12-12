@@ -4131,6 +4131,8 @@ struct V3CCompilerFlagOptions {
 	static_link            bool
 	// race marks a `-race` build, which ThreadSanitizer instruments.
 	race bool
+	// Native split builds of the compiler can use the host linker for ThinLTO.
+	parallel_selfhost bool
 }
 
 struct V3CCompilerFlagPlan {
@@ -5242,6 +5244,10 @@ fn v3_shared_exports_data_names(a &flat.FlatAst) []string {
 	return names
 }
 
+fn v3_has_explicit_lto_flag(flags []string) bool {
+	return flags.any(it == '-flto' || it.starts_with('-flto=') || it == '-fno-lto')
+}
+
 fn v3_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	omit_libc := options.no_system_libc || (options.is_freestanding && !options.freestanding_with_libc)
 	mut before_inputs := options.environment_c_flags.clone()
@@ -5267,6 +5273,17 @@ fn v3_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 		optimization_flags.filter(it != '-flto')
 	} else {
 		optimization_flags
+	}
+	// ThinLTO lets Clang inline hot compiler helpers across the generated C units.
+	// Honor explicit LTO flags from any of the compile or link flag sources.
+	if options.parallel_selfhost && options.parallel_cc && options.c_compiler == 'clang'
+		&& options.target_os == 'macos' && options.target_arch == 'arm64' && options.is_prod
+		&& !options.no_prod_options && !options.is_shared && !options.is_o && !omit_libc
+		&& !options.is_freestanding && !options.race
+		&& !v3_has_explicit_lto_flag(before_inputs)
+		&& !v3_has_explicit_lto_flag(options.dependencies)
+		&& !v3_has_explicit_lto_flag(options.link_ld_flags) {
+		before_inputs << '-flto=thin'
 	}
 	if options.pic_flag.len > 0 {
 		before_inputs << options.pic_flag
@@ -18562,6 +18579,8 @@ pub fn run(args []string) {
 			freestanding_with_libc: 'v_bare_libc' in prefs.user_defines
 			static_link:            'v_bare_static' in prefs.user_defines
 			race:                   race
+			parallel_selfhost:      cmd_v_build && use_parallel_c_compilation
+				&& host_target.os == target.os && host_target.arch == target.arch
 		}
 		c_flag_plan := v3_c_compiler_flag_plan(c_flag_options)
 		large_c_flag_options := V3CCompilerFlagOptions{

@@ -2798,6 +2798,34 @@ fn test_v3_explicit_opt_level_survives_no_prod_options() {
 	assert '-flto' !in plan.before_inputs, plan.before_inputs.str()
 }
 
+fn test_v3_parallel_selfhost_thin_lto() {
+	selfhost := V3CCompilerFlagOptions{
+		parallel_selfhost: true
+		parallel_cc:       true
+		c_compiler:        'clang'
+		target_os:         'macos'
+		target_arch:       'arm64'
+		is_prod:           true
+	}
+	plan := v3_c_compiler_flag_plan(selfhost)
+	assert '-flto=thin' in plan.before_inputs
+	for options in [
+		V3CCompilerFlagOptions{ ...selfhost, parallel_selfhost: false },
+		V3CCompilerFlagOptions{ ...selfhost, is_prod: false },
+		V3CCompilerFlagOptions{ ...selfhost, no_prod_options: true },
+		V3CCompilerFlagOptions{ ...selfhost, c_compiler: 'gcc' },
+		V3CCompilerFlagOptions{ ...selfhost, target_arch: 'amd64' },
+		V3CCompilerFlagOptions{ ...selfhost, is_o: true },
+		V3CCompilerFlagOptions{ ...selfhost, is_shared: true },
+		V3CCompilerFlagOptions{ ...selfhost, race: true },
+		V3CCompilerFlagOptions{ ...selfhost, environment_c_flags: ['-fno-lto'] },
+		V3CCompilerFlagOptions{ ...selfhost, dependencies: ['-flto=full'] },
+		V3CCompilerFlagOptions{ ...selfhost, link_ld_flags: ['-flto'] },
+	] {
+		assert '-flto=thin' !in v3_c_compiler_flag_plan(options).before_inputs
+	}
+}
+
 fn test_v3_explicit_opt_level_skips_flto_where_prod_does() {
 	// The -flto exclusions (shared objects, tcc) apply to explicit levels too:
 	// -O selects the level, it does not re-enable what -prod disables.
