@@ -41,6 +41,13 @@ typedef struct {
 	} log;
 } ma_context;
 
+// The V declaration has `m1`, `arr` and `ptr` too, which this version of the header lacks.
+typedef struct {
+	struct { int a; } m2; struct { int a; } m3; struct { int a; } m4; struct { int a; } m5;
+	struct { int a; } m6; struct { int a; } m7; struct { int a; } m8; struct { int a; } m9;
+	struct { int a; } m10; struct { int a; } m11; struct { int a; } m12;
+} ma_many;
+
 static int ma_device_id_value(const ma_device_id* id) {
 	return id ? id->id : -1;
 }

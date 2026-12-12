@@ -7310,7 +7310,7 @@ fn (mut g FlatGen) struct_decls() {
 		}
 	}
 	if g.program_body_only {
-		g.write_c_anon_member_marker(c_anon_typedefs_marker)
+		g.emit_c_anon_member_forward_decls()
 	}
 	for name in sum_names {
 		cn := g.cname(name)
@@ -7539,7 +7539,6 @@ fn (mut g FlatGen) struct_decls() {
 		}
 		g.emit_struct(name)
 	}
-	g.write_c_anon_member_marker(c_anon_bodies_marker)
 	if !incremental_support_only {
 		g.soa_companion_decls()
 		g.shared_struct_decls()
@@ -7656,7 +7655,7 @@ fn (mut g FlatGen) type_forward_decls() {
 		g.writeln('typedef ${tag} ${cn} ${cn};')
 	}
 	// After the loop, which also names the C structs that contain the members.
-	g.write_c_anon_member_marker(c_anon_typedefs_marker)
+	g.emit_c_anon_member_forward_decls()
 	sum_names := g.c_sum_decl_names()
 	for name in sum_names {
 		cn := g.cname(name)
@@ -7918,9 +7917,20 @@ fn (g &FlatGen) c_sum_decl_names() []string {
 // emit_struct emits emit struct output for c.
 fn (mut g FlatGen) emit_struct(name string) {
 	name_id := flat.source_type_id(name)
-	if g.c_anon_members.len > 0 && name_id in g.c_anon_members && !g.emitting_c_anon_bodies {
-		// resolve_c_anon_member_markers declares it, if anything uses it.
-		return
+	// A member type that the generated C uses is the C member's own type, see
+	// emit_c_anon_member_forward_decls; the others keep this body.
+	c_anon_guard := if g.c_anon_members.len > 0 && name_id in g.c_anon_members {
+		c_anon_typeof_macro(g.struct_cname(name))
+	} else {
+		''
+	}
+	if c_anon_guard.len > 0 {
+		g.writeln('#ifndef ${c_anon_guard}')
+	}
+	defer {
+		if c_anon_guard.len > 0 {
+			g.writeln('#endif')
+		}
 	}
 	old_module := g.tc.cur_module
 	g.tc.cur_module = g.fixed_array_typedef_type_module(name_id, old_module)
@@ -8407,7 +8417,6 @@ fn (mut g FlatGen) emit_soa_companion(struct_name string) {
 	g.writeln('')
 }
 
-// write_struct_field writes struct field output for c.
 // struct_decl_field_c_name spells field `name` of the struct `struct_name` in its C body,
 // like field_c_name spells it in an access.
 fn (g &FlatGen) struct_decl_field_c_name(struct_name string, name string) string {
@@ -8417,6 +8426,7 @@ fn (g &FlatGen) struct_decl_field_c_name(struct_name string, name string) string
 	return g.cname(name)
 }
 
+// write_struct_field writes struct field output for c.
 fn (mut g FlatGen) write_struct_field(_struct_name string, f types.StructField) {
 	field_cn := g.struct_decl_field_c_name(_struct_name, f.name)
 	qualifier := if f.is_volatile { 'volatile ' } else { '' }

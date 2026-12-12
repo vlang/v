@@ -907,7 +907,6 @@ mut:
 	c_anon_members                 map[u32]CAnonMember
 	c_anon_member_order            []u32
 	c_anon_members_ready           bool
-	emitting_c_anon_bodies         bool
 	c_struct_refs_handoff          &CStructRefsHandoff  = unsafe { nil } // set on a parallel interface scan worker
 	early_iface_impls              &EarlyInterfaceImpls = unsafe { nil } // the implementer lane's answers, for collect_interface_impls
 	embed_payload_node_ids         []i32 // `$embed_file` payload nodes, in AST order
@@ -4768,9 +4767,8 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 			g.multi_return_forward_decls()
 			g.fixed_array_early_typedefs()
 			g.fn_ptr_typedefs()
-			struct_decls_start := g.sb.len
+			g.write_c_anon_member_defines(fn_code, '')
 			g.struct_decls()
-			g.resolve_c_anon_member_markers(struct_decls_start, fn_code, '')
 			g.fixed_array_typedefs()
 			g.sum_pointer_slot_typedefs()
 			g.type_alias_decls_at_phase(false, true)
@@ -5473,12 +5471,9 @@ fn (mut g FlatGen) gen_type_declaration_block() {
 // write_type_declaration_block writes the precomputed parallel block when available,
 // then supplements it with function-pointer types discovered by body workers.
 // `fn_code` and `const_code` are the generated bodies, which tell which anonymous members of
-// C structs the block declares; see resolve_c_anon_member_markers.
+// C structs the block declares as the C member types; see write_c_anon_member_defines.
 fn (mut g FlatGen) write_type_declaration_block(fn_code string, const_code string) {
-	block_start := g.sb.len
-	defer {
-		g.resolve_c_anon_member_markers(block_start, fn_code, const_code)
-	}
+	g.write_c_anon_member_defines(fn_code, const_code)
 	if g.parallel_type_decls.len == 0 {
 		if !g.split_body_fn_ptr_types {
 			g.gen_type_declaration_block()

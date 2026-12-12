@@ -2,6 +2,14 @@
 import os
 import ma
 
+const base_config = C.ma_device_config{
+	playback: struct {
+		channels: 7
+	}
+}
+
+const base_playback = base_config.playback
+
 struct Holder {
 mut:
 	cfg C.ma_device_config
@@ -87,6 +95,15 @@ fn test_array_and_pointer_members() {
 	slots := cfg.slots
 	assert slots[1].z == 8
 	assert cfg.extra == unsafe { nil }
+}
+
+fn test_members_that_the_header_lacks() {
+	assert ma.many_m12(12) == 12
+}
+
+fn test_constants_and_globals_of_anonymous_member_types() {
+	assert base_playback.channels == 7
+	assert ma.global_capture_channels(2) == 2
 }
 
 fn test_initialize_an_anonymous_member() {

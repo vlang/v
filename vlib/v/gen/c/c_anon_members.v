@@ -3,13 +3,8 @@ module c
 import v.flat
 import v.types
 
-// The type declaration block holds these markers in place of the declarations of the
-// anonymous members of header-backed C structs. resolve_c_anon_member_markers replaces
-// them once the function bodies are known.
-const c_anon_typedefs_marker = '/* V3_C_ANON_MEMBER_TYPEDEFS */\n'
-const c_anon_bodies_marker = '/* V3_C_ANON_MEMBER_BODIES */\n'
 // MSVC has `__typeof__` in C only from Visual Studio 2022 17.9 on.
-const c_anon_old_msvc_condition = '#if defined(_MSC_VER) && !defined(__clang__) && _MSC_VER < 1939'
+const c_anon_old_msvc_condition = 'defined(_MSC_VER) && !defined(__clang__) && _MSC_VER < 1939'
 const c_anon_decl_type_id = flat.source_type_id('c_anon')
 
 // CAnonMember is the member of a header-backed C struct whose anonymous C type an
@@ -112,93 +107,136 @@ fn (g &FlatGen) c_anon_member_type(typ types.Type) u32 {
 	return 0
 }
 
-// write_c_anon_member_marker writes `marker` when the program has anonymous members of
-// header-backed C structs.
-fn (mut g FlatGen) write_c_anon_member_marker(marker string) {
-	if g.c_anon_members.len > 0 {
-		g.sb.write_string(marker)
-		g.line_start = true
+// c_anon_typeof_macro is the macro that write_c_anon_member_defines defines when the
+// member type `cn` is declared as the type of its C member.
+fn c_anon_typeof_macro(cn string) string {
+	return '${cn}_V3_TYPEOF'
+}
+
+// emit_c_anon_member_forward_decls declares the anonymous member types of header-backed C
+// structs, after the C structs have their names. A member type that the generated C uses
+// is the C member's type; the others keep a V-generated body, as a member that only
+// in-place accesses (`x.m.field`) use need not be in the header of this build, nor the
+// C struct either.
+fn (mut g FlatGen) emit_c_anon_member_forward_decls() {
+	for id in g.c_anon_member_order {
+		member := g.c_anon_members[id] or { continue }
+		cn := g.struct_cname(flat.source_type_name(id))
+		tag := if id in g.tc.unions { 'union' } else { 'struct' }
+		g.writeln('#ifdef ${c_anon_typeof_macro(cn)}')
+		g.writeln('typedef __typeof__(${member.value}) ${cn};')
+		g.writeln('#else')
+		g.writeln('typedef ${tag} ${cn} ${cn};')
+		g.writeln('#endif')
 	}
 }
 
-// resolve_c_anon_member_markers declares the anonymous members of header-backed C
-// structs at the markers that the type declaration block written to `g.sb` from
-// `block_start` on holds. A member is declared as the type of the C member,
-// `typedef __typeof__(...) Name;`, only when the generated C names it: in the block
-// itself, in the function bodies (`fn_code` and `g.fn_segs`) or in `const_code`. Declaring the others could
-// fail, as the header that has their C struct, or the member itself, need not be
-// available in this build; in-place accesses (`x.m.field`) do not name them.
-fn (mut g FlatGen) resolve_c_anon_member_markers(block_start int, fn_code string, const_code string) {
-	if block_start < 0 || block_start >= g.sb.len {
+// write_c_anon_member_defines defines, ahead of the type declaration block, the macros
+// that select the C member's own type for the anonymous member types of header-backed C
+// structs that the generated C uses: those `fn_code`, `g.fn_segs` or `const_code` name,
+// and those of globals. Copying such a member out, for example, names its type, while an
+// in-place access does not. The type declaration block does not count: its declarations
+// derived from struct fields, such as fixed-array typedefs, do not make a member used.
+fn (mut g FlatGen) write_c_anon_member_defines(fn_code string, const_code string) {
+	if g.c_anon_struct_ids.len == 0 {
 		return
 	}
-	// A view of the builder; it is read before the builder changes.
-	block := unsafe { tos(&u8(g.sb.data) + block_start, g.sb.len - block_start) }
-	typedefs_at := block.index(c_anon_typedefs_marker) or { return }
 	if !g.c_anon_members_ready {
-		// The declaration block came from a parallel task, which collected its own.
+		// The declaration block may come from a parallel task, which collected its own.
 		g.collect_c_anon_members(g.c_struct_decl_names())
 	}
-	mut used := map[u32]bool{}
-	for id in g.c_anon_member_order {
-		cn := g.struct_cname(flat.source_type_name(id))
-		if block.contains(cn) || fn_code.contains(cn) || const_code.contains(cn)
-			|| g.fn_segs.any(it.contains(cn)) {
-			used[id] = true
-		}
-	}
-	// The members of a used member's type are part of its fallback body.
-	for id in g.c_anon_member_order {
-		if !used[id] {
-			continue
-		}
-		for field in g.tc.structs[id] or { []types.StructField{} } {
-			member_id := g.c_anon_member_type(field.typ)
-			if member_id != 0 && member_id in g.c_anon_members {
-				used[member_id] = true
-			}
-		}
-	}
-	tail := g.sb.cut_to(block_start + typedefs_at)
-	g.line_start = true
-	if used.len > 0 {
-		g.writeln(c_anon_old_msvc_condition)
-		for id in g.c_anon_member_order {
-			if used[id] {
-				cn := g.struct_cname(flat.source_type_name(id))
-				tag := if id in g.tc.unions { 'union' } else { 'struct' }
-				g.writeln('typedef ${tag} ${cn} ${cn};')
-			}
-		}
-		g.writeln('#else')
-		for id in g.c_anon_member_order {
-			if used[id] {
-				cn := g.struct_cname(flat.source_type_name(id))
-				member := g.c_anon_members[id] or { continue }
-				g.writeln('typedef __typeof__(${member.value}) ${cn};')
-			}
-		}
-		g.writeln('#endif')
-	}
-	rest := tail[c_anon_typedefs_marker.len..]
-	bodies_at := rest.index(c_anon_bodies_marker) or {
-		g.sb.write_string(rest)
+	if g.c_anon_members.len == 0 {
 		return
 	}
-	g.sb.write_string(rest[..bodies_at])
-	g.line_start = true
-	if used.len > 0 {
-		g.writeln(c_anon_old_msvc_condition)
-		g.emitting_c_anon_bodies = true
-		// Nested members come later in the order, and are embedded by value.
-		for i := g.c_anon_member_order.len - 1; i >= 0; i-- {
-			id := g.c_anon_member_order[i]
-			if used[id] {
-				g.emit_struct(flat.source_type_name(id))
+	mut keys := map[string][]u32{}
+	for id in g.c_anon_member_order {
+		short := flat.source_type_name(flat.source_type_syntax(id).unqualified())
+		keys[short] << id
+	}
+	mut used := map[u32]bool{}
+	c_anon_member_uses(fn_code, keys, mut used)
+	c_anon_member_uses(const_code, keys, mut used)
+	for segment in g.fn_segs {
+		c_anon_member_uses(segment, keys, mut used)
+	}
+	for _, typ in g.global_types {
+		g.c_anon_member_type_uses(typ, mut used, 0)
+	}
+	if used.len == 0 {
+		return
+	}
+	g.writeln('#if !(${c_anon_old_msvc_condition})')
+	for id in g.c_anon_member_order {
+		if used[id] {
+			g.writeln('#define ${c_anon_typeof_macro(g.struct_cname(flat.source_type_name(id)))}')
+		}
+	}
+	g.writeln('#endif')
+}
+
+// c_anon_member_uses adds to `used` the member types in `keys`, by their unqualified
+// names, that whole C identifiers of `text` name, alone or within a derived name such as
+// `Array_fixed_<name>_4`. It makes a single pass over `text`: such names start with
+// `AnonStruct_` or `AnonUnion_` and end with `_<n>`, so `..._1` does not match `..._12`.
+fn c_anon_member_uses(text string, keys map[string][]u32, mut used map[u32]bool) {
+	mut pos := 0
+	for pos < text.len {
+		start := text.index_after_('Anon', pos)
+		if start < 0 {
+			return
+		}
+		mut end := start + 4
+		for end < text.len && (text[end].is_alnum() || text[end] == `_`) {
+			end++
+		}
+		pos = start + 4
+		// Try the longest name first: each candidate ends a `_<digits>` run.
+		mut stop := end
+		for stop > start + 4 {
+			if text[stop - 1].is_digit() && (stop == end || !text[stop].is_digit()) {
+				mut digits := stop - 1
+				for digits > start && text[digits - 1].is_digit() {
+					digits--
+				}
+				if text[digits - 1] == `_` {
+					// A view of `text`; the lookup does not keep it.
+					name := unsafe { tos(text.str + start, stop - start) }
+					if ids := keys[name] {
+						for id in ids {
+							used[id] = true
+						}
+						break
+					}
+				}
+				stop = digits
+			} else {
+				stop--
 			}
 		}
-		g.emitting_c_anon_bodies = false
-		g.writeln('#endif')
 	}
-	g.sb.write_string(rest[bodies_at + c_anon_bodies_marker.len..])
+}
+
+// c_anon_member_type_uses adds to `used` the member types in `g.c_anon_members` that a
+// value of type `typ` holds.
+fn (g &FlatGen) c_anon_member_type_uses(typ types.Type, mut used map[u32]bool, depth int) {
+	if depth > 8 {
+		return
+	}
+	match typ {
+		types.Struct {
+			if typ.name_id in g.c_anon_members {
+				used[typ.name_id] = true
+			}
+		}
+		types.Pointer, types.OptionType, types.ResultType, types.Alias {
+			g.c_anon_member_type_uses(typ.base_type, mut used, depth + 1)
+		}
+		types.Array, types.ArrayFixed {
+			g.c_anon_member_type_uses(typ.elem_type, mut used, depth + 1)
+		}
+		types.Map {
+			g.c_anon_member_type_uses(typ.value_type, mut used, depth + 1)
+		}
+		else {}
+	}
 }
