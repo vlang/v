@@ -416,6 +416,10 @@ pub type NotificationHandler = fn (ctx Context, method string, params string)
 // ResourceHandler handles `resources/read` for a registered resource URI.
 pub type ResourceHandler = fn (ctx Context, uri string) !ReadResourceResult
 
+// ResourceTemplateHandler serves a concrete URI that matched a registered
+// resource template, for resources that are not enumerated up front.
+pub type ResourceTemplateHandler = fn (ctx Context, uri string) !ReadResourceResult
+
 // PromptHandler handles `prompts/get` for a registered prompt.
 pub type PromptHandler = fn (ctx Context, arguments string) !GetPromptResult
 
@@ -803,17 +807,21 @@ mut:
 	skills                map[string]RegisteredSkill
 	skill_uris            []string
 	skill_dirs            map[string]bool
+	skill_file_digests    map[string]string
 	http_server           &http.Server = unsafe { nil }
 	tools                 map[string]RegisteredTool
 	tool_names            []string
 	resources             map[string]RegisteredResource
 	resource_uris         []string
 	resource_templates    map[string]ResourceTemplate
-	resource_template_ids []string
-	prompts               map[string]RegisteredPrompt
-	prompt_names          []string
-	completions           map[string]RegisteredCompletion
-	state                 shared ServerState
+	// resource_template_handlers serves URIs matched by a template instead of
+	// an enumerated resource.
+	resource_template_handlers map[string]ResourceTemplateHandler
+	resource_template_ids      []string
+	prompts                    map[string]RegisteredPrompt
+	prompt_names               []string
+	completions                map[string]RegisteredCompletion
+	state                      shared ServerState
 }
 
 // new_server constructs a new MCP server.
@@ -824,28 +832,30 @@ pub fn new_server(config ServerConfig) Server {
 		panic('mcp.new_server: protocol_version `${preferred_version}` is not listed in supported_versions (${supported_versions})')
 	}
 	return Server{
-		server_info:           normalize_server_info(config)
-		protocol_version:      preferred_version
-		supported_versions:    supported_versions
-		cache_ttl_ms:          config.cache_ttl_ms
-		cache_scope:           config.cache_scope
-		capabilities_override: config.capabilities.trim_space()
-		instructions:          config.instructions
-		http_path:             normalize_http_path(config.http_path)
-		max_stdio_frame_bytes: config.max_stdio_frame_bytes
-		allowed_origins:       config.allowed_origins.clone()
-		enable_logging:        config.enable_logging
-		enable_skills:         config.enable_skills
-		enable_directory_read: config.enable_directory_read
-		notification_handler:  config.notification_handler
-		tools:                 map[string]RegisteredTool{}
-		resources:             map[string]RegisteredResource{}
-		resource_templates:    map[string]ResourceTemplate{}
-		prompts:               map[string]RegisteredPrompt{}
-		completions:           map[string]RegisteredCompletion{}
-		skills:                map[string]RegisteredSkill{}
-		skill_dirs:            map[string]bool{}
-		state:                 ServerState{
+		server_info:                normalize_server_info(config)
+		protocol_version:           preferred_version
+		supported_versions:         supported_versions
+		cache_ttl_ms:               config.cache_ttl_ms
+		cache_scope:                config.cache_scope
+		capabilities_override:      config.capabilities.trim_space()
+		instructions:               config.instructions
+		http_path:                  normalize_http_path(config.http_path)
+		max_stdio_frame_bytes:      config.max_stdio_frame_bytes
+		allowed_origins:            config.allowed_origins.clone()
+		enable_logging:             config.enable_logging
+		enable_skills:              config.enable_skills
+		enable_directory_read:      config.enable_directory_read
+		notification_handler:       config.notification_handler
+		tools:                      map[string]RegisteredTool{}
+		resources:                  map[string]RegisteredResource{}
+		resource_templates:         map[string]ResourceTemplate{}
+		resource_template_handlers: map[string]ResourceTemplateHandler{}
+		prompts:                    map[string]RegisteredPrompt{}
+		completions:                map[string]RegisteredCompletion{}
+		skills:                     map[string]RegisteredSkill{}
+		skill_dirs:                 map[string]bool{}
+		skill_file_digests:         map[string]string{}
+		state:                      ServerState{
 			sessions:             map[string]Session{}
 			listen_subscriptions: map[string]ListenSubscription{}
 		}
@@ -903,6 +913,18 @@ pub fn (mut s Server) add_resource_template(template ResourceTemplate) ! {
 	s.resource_templates[template.uri_template] = template
 	s.resource_template_ids << template.uri_template
 	s.broadcast_notification('notifications/resources/list_changed', empty_object.str())
+}
+
+// add_resource_template_handler registers a resource template together with
+// the handler that serves the concrete URIs matching it. A URI that is not an
+// enumerated resource still reads through the template, so a filesystem that
+// creates files after registration stays readable.
+pub fn (mut s Server) add_resource_template_handler(template ResourceTemplate, handler ResourceTemplateHandler) ! {
+	if isnil(handler) {
+		return error('mcp.Server.add_resource_template_handler: nil handler')
+	}
+	s.add_resource_template(template)!
+	s.resource_template_handlers[template.uri_template] = handler
 }
 
 // add_prompt registers a prompt and its handler.
@@ -2286,6 +2308,12 @@ fn (mut s Server) handle_resources_read(req Request, ctx Context) !HandledReques
 	if skill_uri := s.skill_uri_for_resource(params.uri) {
 		return s.read_skill_resource(req, ctx, skill_uri, params.uri)
 	}
+	if template_handler := s.template_handler_for(params.uri) {
+		result := template_handler(ctx, params.uri) or { return err }
+		return HandledRequest{
+			response: response_with_json(req.id, encode_value(result))
+		}
+	}
 	return ProtocolError{
 		response_error: ResponseError{
 			code:    resource_not_found.code
@@ -2294,6 +2322,60 @@ fn (mut s Server) handle_resources_read(req Request, ctx Context) !HandledReques
 		}
 		request_id:     req.id
 	}
+}
+
+// template_handler_for returns the handler of the first registered template
+// that matches `uri`, in uri_template order.
+fn (s &Server) template_handler_for(uri string) ?ResourceTemplateHandler {
+	mut templates := s.resource_template_handlers.keys()
+	templates.sort()
+	for template in templates {
+		if uri_matches_template(template, uri) {
+			return s.resource_template_handlers[template]
+		}
+	}
+	return none
+}
+
+// uri_matches_template reports whether `uri` fills `template`. A `{name}`
+// expression matches one non-empty segment without `/`; a `{+name}` expression
+// matches anything, slashes included (RFC 6570 levels 1 and 2).
+fn uri_matches_template(template string, uri string) bool {
+	return match_template(template, 0, uri, 0)
+}
+
+fn match_template(template string, ti int, uri string, ui int) bool {
+	if ti >= template.len {
+		return ui >= uri.len
+	}
+	if template[ti] == `{` {
+		relative := template[ti..].index_u8(`}`)
+		if relative < 0 {
+			return false
+		}
+		end := ti + relative
+		allow_slash := ti + 1 < template.len && template[ti + 1] == `+`
+		for take := 1; ui + take <= uri.len; take++ {
+			part := uri[ui..ui + take]
+			if !allow_slash && part.contains('/') {
+				break
+			}
+			if match_template(template, end + 1, uri, ui + take) {
+				return true
+			}
+		}
+		return false
+	}
+	mut t := ti
+	mut u := ui
+	for t < template.len && template[t] != `{` {
+		if u >= uri.len || template[t] != uri[u] {
+			return false
+		}
+		t++
+		u++
+	}
+	return match_template(template, t, uri, u)
 }
 
 struct SetLevelParams {
@@ -2670,9 +2752,10 @@ fn (s &Server) capabilities_json(version string) string {
 	if s.completions.len != 0 {
 		parts << '"completions":{}'
 	}
-	if (s.enable_skills || s.enable_directory_read) && version == protocol_version_2026_07_28 {
+	if s.enable_skills && version == protocol_version_2026_07_28 {
 		// `extensions` only exists in the 2026-07-28 capabilities schema, and the
-		// Skills extension is specified against that revision.
+		// Skills extension is specified against that revision. Directory reads
+		// are a setting of the extension, so they are advertised only with it.
 		settings := if s.enable_directory_read { '{"directoryRead":true}' } else { '{}' }
 		parts << '"extensions":{"${skills_extension}":${settings}}'
 	}

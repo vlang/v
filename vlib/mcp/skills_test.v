@@ -495,3 +495,108 @@ fn test_client_skill_helpers() {
 	stateless_declared := stateless_client.extension(skills_extension) or { 'MISSING' }
 	assert stateless_declared == '{}', 'unexpected discovery extension: ${stateless_declared}'
 }
+
+fn test_nested_skill_registrations_may_share_files() {
+	parent := os.join_path(os.vtmp_dir(), 'mcp_nested_skill_${os.getpid()}')
+	os.rmdir_all(parent) or {}
+	defer {
+		os.rmdir_all(parent) or {}
+	}
+	child := os.join_path(parent, 'child')
+	os.mkdir_all(child)!
+	os.write_file(os.join_path(parent, 'SKILL.md'),
+		'---\nname: parent\ndescription: parent skill\n---\n')!
+	os.write_file(os.join_path(parent, 'shared.txt'), 'shared\n')!
+	os.write_file(os.join_path(child, 'SKILL.md'),
+		'---\nname: child\ndescription: child skill\n---\n')!
+	os.write_file(os.join_path(child, 'shared.txt'), 'shared\n')!
+	mut server := new_server(
+		name:          'skills-server'
+		version:       '1.0.0'
+		enable_skills: true
+	)
+	server.add_skill_dir('', parent)!
+	// The prefix puts the child's files at the paths the parent already
+	// projected; equal digests allow the overlap.
+	server.add_skill_dir('parent', child)!
+	skills_initialize(mut server)!
+	list := server.dispatch_message(new_request(2, 'skills/list', empty).encode(),
+		stdio_session_id, .stdio)!
+	result := decode_response(list.response)!.decode_result[ListSkillsResult]()!
+	assert result.skills.len == 2
+}
+
+fn test_empty_skill_directories_are_addressable() {
+	dir := os.join_path(os.vtmp_dir(), 'mcp_empty_skill_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	os.mkdir_all(os.join_path(dir, 'empty'))!
+	os.write_file(os.join_path(dir, 'SKILL.md'),
+		'---\nname: empty-skill\ndescription: has an empty directory\n---\n')!
+	mut server := new_server(
+		name:                  'skills-server'
+		version:               '1.0.0'
+		enable_skills:         true
+		enable_directory_read: true
+	)
+	server.add_skill_dir('', dir)!
+	skills_initialize(mut server)!
+	read := server.dispatch_message(new_request(2, 'resources/directory/read',
+		ReadResourceDirectoryParams{
+			uri: 'skill://empty-skill/empty'
+		}).encode(), stdio_session_id, .stdio)!
+	response := decode_response(read.response)!
+	assert response.error.code == 0, 'an empty directory must be a directory resource'
+	result := response.decode_result[ReadResourceDirectoryResult]()!
+	assert result.resources.len == 0
+}
+
+fn test_skill_manifest_refreshes_after_disk_edit() {
+	dir := skills_create_fixture()!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut server := new_server(
+		name:          'skills-server'
+		version:       '1.0.0'
+		enable_skills: true
+	)
+	server.add_skill_dir('', dir)!
+	skills_initialize(mut server)!
+	os.write_file(os.join_path(dir, 'references', 'FORMS.md'), '# Changed\n')!
+	os.write_file(os.join_path(dir, 'references', 'new.md'), '# New\n')!
+	get := server.dispatch_message(new_request(2, 'skills/get', GetSkillParams{
+		uri: 'skill://pdf-processing/SKILL.md'
+	}).encode(), stdio_session_id, .stdio)!
+	result := decode_response(get.response)!.decode_result[GetSkillResult]()!
+	resources := result.skill.resources_array() or { panic('resources must be the array form') }
+	mut changed := false
+	mut added := false
+	for resource in resources {
+		if resource.uri == 'skill://pdf-processing/references/FORMS.md' {
+			changed = resource.digest == 'sha256:${sha256.hexhash('# Changed\n')}'
+		}
+		if resource.uri == 'skill://pdf-processing/references/new.md' {
+			added = true
+		}
+	}
+	assert changed, 'an edited file kept its old digest'
+	assert added, 'a new file was not discovered'
+	read := server.dispatch_message(new_request(3, 'resources/read', ReadResourceParams{
+		uri: 'skill://pdf-processing/references/FORMS.md'
+	}).encode(), stdio_session_id, .stdio)!
+	read_result := decode_response(read.response)!.decode_result[ReadResourceResult]()!
+	assert read_result.contents[0].text == '# Changed\n'
+}
+
+fn test_extension_is_not_advertised_for_directory_reads_alone() {
+	mut server := new_server(
+		name:                  'directory-only'
+		version:               '1.0.0'
+		enable_directory_read: true
+	)
+	discover := skills_dispatch_2026(mut server, 2, 'server/discover', '')!
+	assert !discover.result.contains('io.modelcontextprotocol/skills'), discover.result
+}

@@ -108,7 +108,10 @@ pub fn (mut f FileSystem) register(mut server mcp.Server) ! {
 		})!
 	}
 	for template in f.resource_templates() {
-		server.add_resource_template(template)!
+		server.add_resource_template_handler(template, fn [filesystem] (_ mcp.Context,
+			uri string) !mcp.ReadResourceResult {
+			return filesystem.read_resource(uri)
+		})!
 	}
 }
 

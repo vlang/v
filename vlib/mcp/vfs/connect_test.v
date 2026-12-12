@@ -699,3 +699,56 @@ fn test_multi_server_parent_resource_routing() {
 	assert parent_a.bytestr() == 'parent from a'
 	assert counters_a.read_count('notes://team/docs') == 1
 }
+
+fn test_open_reports_the_fetched_size() {
+	counters := &FixtureCounters{
+		reads: map[string]int{}
+	}
+	mut server := new_fixture_server(counters)!
+	mounted := mount_fixture(&server, Config{})!
+	defer {
+		mounted.close()
+	}
+	// multi://blocks advertises no size.
+	assert mounted.stat('resources/multi/blocks')!.size() == 0
+	mut file := mounted.open('resources/multi/blocks')!
+	info := file.stat()!
+	file.close()
+	assert info.size() > 0, 'an open handle must report the snapshot it serves'
+	// The observed size stays on the tree after the handle closes.
+	assert mounted.stat('resources/multi/blocks')!.size() == info.size()
+}
+
+fn test_read_does_not_retain_resource_bytes_in_the_tree() {
+	counters := &FixtureCounters{
+		reads: map[string]int{}
+	}
+	mut server := new_fixture_server(counters)!
+	mounted := mount_fixture(&server, Config{})!
+	defer {
+		mounted.close()
+	}
+	_ := mounted.read_file('resources/notes/alpha')!
+	attr := mounted.resolve('resources/notes/alpha')!
+	node := mounted.tree.nodes[int(attr.ino) - 1]
+	assert node.entry.content.len == 0, 'the tree must not keep a second copy of the bytes'
+	assert node.entry.size == i64(fixture_alpha.len)
+}
+
+fn test_child_env_overlapping_keys_restore() {
+	key := 'VFS_TEST_OVERLAP_${os.getpid()}'
+	os.setenv(key, 'original', true)
+	defer {
+		os.unsetenv(key)
+	}
+	saved := apply_child_env(ServerSpec{
+		env:              {
+			key: 'child'
+		}
+		bearer_token_env: key
+	})
+	assert os.getenv(key) == '', 'the bearer variable must be hidden from the child'
+	assert saved[key] == 'original', 'the original value must be saved once'
+	restore_child_env(saved)
+	assert os.getenv(key) == 'original'
+}

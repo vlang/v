@@ -475,3 +475,23 @@ fn test_duplicate_server_names_are_rejected() {
 	}
 	assert false, 'duplicate server names should be rejected'
 }
+
+fn test_dynamic_skill_manifest_keeps_its_uri() {
+	catalog := Catalog{
+		server: 'fixture'
+		skills: [
+			SkillDesc{
+				uri:          'skill://dynamic'
+				manifest_uri: 'skill://dynamic/SKILL.md'
+				frontmatter:  '{"name":"dynamic","description":"Generated"}'
+				files:        []
+			},
+		]
+	}
+	tree := build([catalog], 0)!
+	skills_dir := tree.lookup(1, 'skills')!
+	dynamic_dir := tree.lookup(skills_dir.ino, 'dynamic')!
+	manifest := tree.lookup(dynamic_dir.ino, 'SKILL.md')!
+	node := tree.nodes[int(manifest.ino) - 1]
+	assert node.entry.attrs[attr_uri] or { '' } == 'skill://dynamic/SKILL.md'
+}

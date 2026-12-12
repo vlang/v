@@ -41,12 +41,15 @@ pub:
 }
 
 // SkillDesc is one advertised skill: its manifest frontmatter plus the files
-// that belong to it.
+// that belong to it. `uri` is the skill root directory; `manifest_uri` is the
+// SKILL.md resource the extension advertises, which a dynamic skill needs
+// because it has no file manifest to name it.
 pub struct SkillDesc {
 pub:
-	uri         string
-	frontmatter string
-	files       []SkillFileDesc
+	uri          string
+	manifest_uri string
+	frontmatter  string
+	files        []SkillFileDesc
 }
 
 // SkillFileDesc is one file of a skill, with the digest and size the server
