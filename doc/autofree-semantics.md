@@ -72,6 +72,10 @@ lexical scope. They run on normal exit, `return`, `break`, `continue`, and on
 failed `?`/`!` propagation. A failed propagation destroys only locals that were
 already initialized inside the scope where the failure occurred.
 
+A struct without a custom V `free()` method is cleaned up through its owning fields.
+The same applies to struct elements in an array, including an alias of that array.
+A native declaration such as `C.free` is not a destructor for a V struct named `C`.
+
 Nested blocks in deferred code keep their own cleanup scopes. A duplicated
 lowerings of one source arm (a multi-type `match` branch) share the source
 cleanup entries: each lowered variant frees the same locals, without adding new
