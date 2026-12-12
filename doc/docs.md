@@ -141,8 +141,12 @@ which the launcher would treat as an unknown version.
 The file holds a single version line (`0.4.12`; `v0.4.12` is also accepted).
 Keep it to that one line, with no comments, so that `vlang/setup-v` can read
 the same file. The pin applies to the folder that holds `.vvmrc` and all of
-its subfolders, for every `v` command. Outside that scope the default V is
-used. The search stops at `.git`, `.hg`, `.svn`, and `.v.mod.stop`.
+its subfolders, for commands that compile, run or check V code (`v file.v`,
+`v run file.v`, `v -check file.v`). Commands that the launcher hands to a
+separate tool, such as `v fmt`, `v test`, `v vet`, `v doc` or `v repl`, do
+not read `.vvmrc` and use the current installation. Outside that scope the
+default V is used. The search stops at `.git`, `.hg`, `.svn`, and
+`.v.mod.stop`.
 
 When the pinned version is missing, `v` prints a warning naming the `.vvmrc`
 path and the requested version, then continues with the current compiler.
