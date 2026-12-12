@@ -71,6 +71,39 @@ fn test_scalar_match_solver_when_available() ! {
 			result := check(obligation, config)!
 			assert result.status == .proved, obligation.description
 		}
+		boolean := generate('match_bool.v', 'fn f(flag bool) {
+			value := match flag {
+				true { false }
+				else { true }
+			}
+			assert value == !flag
+		}', bits)!
+		assert boolean.obligations.len == 1
+		assert check(boolean.obligations[0], config)!.status == .proved
+		bad_boolean := generate('match_bool_bad.v', 'fn f(flag bool) {
+			value := match flag {
+				true { false }
+				else { true }
+			}
+			assert value
+		}', bits)!
+		assert bad_boolean.obligations.len == 1
+		assert check(bad_boolean.obligations[0], config)!.status == .disproved
+		mutation := generate('match_mutation.v', 'fn f(x int) {
+			mut changed := 0
+			value := match x {
+				0 { changed = 1; 10 }
+				else { changed = 2; 20 }
+			}
+			assert x != 0 || value == 10
+			assert x == 0 || value == 20
+			assert x != 0 || changed == 1
+			assert x == 0 || changed == 2
+		}', bits)!
+		assert mutation.obligations.len == 4
+		for obligation in mutation.obligations {
+			assert check(obligation, config)!.status == .proved, obligation.description
+		}
 		bad := generate('match_bad.v', 'fn f(x int) {
 			value := match x {
 				0 { 1 }
@@ -94,5 +127,44 @@ fn test_scalar_match_solver_when_available() ! {
 			result := check(obligation, config)!
 			assert result.status == .proved, obligation.description
 		}
+	}
+}
+
+fn test_scalar_match_subject_call_is_evaluated_once() ! {
+	for bits in [32, 64] {
+		program := generate('match_call.v', 'fn subject(x int) int
+			ensures result == x
+			{ return x }
+			fn f(x int) {
+				value := match subject(x) {
+					0 { 10 }
+					1 { 20 }
+					else { 30 }
+				}
+				assert value >= 10
+			}', bits)!
+		assert program.functions == 2
+		assert program.obligations.len == 2
+		last := program.obligations.last()
+		assert last.function_name == 'f'
+		assert last.inputs.filter(it.name.starts_with('result of subject')).len == 1
+		assert 'subject' in last.dependencies
+	}
+}
+
+fn test_scalar_match_constant_initializer_is_rejected() ! {
+	for bits in [32, 64] {
+		program := generate_partial('match_constant.v', 'const selected = match 1 {
+				1 { 10 }
+				else { 20 }
+			}
+			fn bad() { assert selected == 10 }
+			fn good() { assert true }', bits)!
+		assert program.functions == 1, program.str()
+		assert program.skipped.len == 1
+		assert program.skipped[0].function_name == 'bad'
+		assert program.skipped[0].reason.contains('match inside constant initializers')
+		assert program.obligations.len == 1
+		assert program.obligations[0].function_name == 'good'
 	}
 }

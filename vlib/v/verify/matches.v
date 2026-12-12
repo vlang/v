@@ -9,6 +9,9 @@ struct MatchArm {
 }
 
 fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state State) !Value {
+	if g.constant_stack.len > 0 {
+		return g.failure(node, 'match inside constant initializers is unsupported')
+	}
 	if g.in_contract || node.is_mut || node.children_count < 2 || node.children_count > 65 {
 		return g.failure(node, 'unsupported scalar match (requires at most 64 arms and a final else)')
 	}
