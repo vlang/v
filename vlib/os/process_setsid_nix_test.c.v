@@ -82,11 +82,20 @@ fn test_posix_spawn_starts_a_use_setsid_child_on_linux() {
 	$if !linux {
 		return
 	}
-	// glibc and musl have POSIX_SPAWN_SETSID: the child does not need the fork path.
+	// glibc >= 2.26 and musl have POSIX_SPAWN_SETSID: the child does not need the fork path.
+	// An older libc refuses the request with -1, and run() forks instead (tested above).
 	mut p := new_process(find_abs_path_of_executable('true')!)
 	p.use_setsid = true
 	pid := p.unix_try_posix_spawn(p.unix_prepare_spawn(), [6]i32{})
-	assert pid > 0
 	mut status := 0
-	C.waitpid(pid, &status, 0)
+	if pid > 0 {
+		C.waitpid(pid, &status, 0)
+		return
+	}
+	assert pid == -1
+	// Only the session request was refused: the same spawn without it uses posix_spawn.
+	p.use_setsid = false
+	plain := p.unix_try_posix_spawn(p.unix_prepare_spawn(), [6]i32{})
+	assert plain > 0
+	C.waitpid(plain, &status, 0)
 }

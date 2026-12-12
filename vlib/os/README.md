@@ -260,6 +260,8 @@ which `process.signal_pgkill()` ends as a whole. On Unix, `process.use_setsid = 
 makes the child call `setsid()` before executing its program, like Go's
 `SysProcAttr.Setsid`: it leads a new session without a controlling terminal, and a new
 process group, so `signal_pgkill()` works as with `use_pgroup`, which it implies.
+The child creates its session itself, so a `signal_pgkill()` right after `run()` can
+miss it: first wait until the child is running, for example until it prints a ready line.
 On Windows `use_setsid` has no effect.
 
 The C backend supports `Process` with `-freestanding` and `-syscalls` on Linux
