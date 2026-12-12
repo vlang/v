@@ -1,0 +1,48 @@
+name: Cmdexec repair compiler validation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cmdexec_repair_compiler_validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify exact candidate files
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: 'false'
+          use-prebuilt: 'false'
+      - name: Install Objective-C compiler and GUI libraries
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install --quiet -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
+      - name: Rebuild candidate and verify formatting
+        id: build
+        run: |
+          set -euo pipefail
+          ./v -cc tcc self
+          ./v version
+          ./v fmt -verify vlib/v/cmdexec/cmdexec.v vlib/v/cmdexec/cmdexec_timeout_test.v
+          test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+      - name: Cmdexec module tests
+        run: ./v -cc gcc -silent test vlib/v/cmdexec/
+      - name: Compiler errors
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: Compiler test suite
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ./v -silent test vlib/v/

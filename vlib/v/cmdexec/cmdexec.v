@@ -333,6 +333,13 @@ fn run_in_mode_with_env_timed(program string, args []string, work_folder string,
 		}
 	}
 	process.run()
+	return collect_process(mut process, program, args, merge_output, timeout_ms, announce)
+}
+
+// collect_process drains an already-started process and owns its wait and close.
+// The caller owns bounded-run accounting from before launch until after collection.
+fn collect_process(mut process os.Process, program string, args []string, merge_output bool, timeout_ms i64, announce bool) (os.Result, bool) {
+	bounded := timeout_ms > 0
 	mut output := strings.new_builder(1024)
 	mut timed_out := false
 	mut cancelled := false

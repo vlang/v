@@ -4,6 +4,10 @@ import os
 import os.filelock
 import time
 
+#include <stdlib.h>
+
+fn C._Exit(code int)
+
 const timeout_direct_child_ms = i64(200)
 
 // assert_no_unreaped_child fails when the run that just finished left a child
@@ -36,13 +40,11 @@ fn test_run_with_timeout_kills_a_child_that_never_finishes() {
 }
 
 fn test_run_with_timeout_kills_a_child_that_keeps_writing() {
-	sw := time.new_stopwatch()
-	result := run_with_timeout(os.executable(), [timeout_pipe_probe, 'chatty', '', ''],
-		timeout_direct_child_ms)
-	elapsed := sw.elapsed().milliseconds()
+	marker := os.join_path(os.vtmp_dir(), 'v_cmdexec_busy_${os.getpid()}.marker')
+	result, elapsed := run_ready_timeout_probe('ready-chatty', marker, false, timeout_direct_child_ms)
 	assert result.exit_code != 0
 	assert elapsed >= timeout_direct_child_ms
-	assert elapsed < 60000, 'run_with_timeout waited ${elapsed}ms for a child that keeps writing'
+	assert elapsed < 2000, 'run_with_timeout waited ${elapsed}ms for a child that keeps writing'
 	assert result.output.contains('v-cmdexec-timeout-stream')
 	assert_no_unreaped_child('a timed out chatty child')
 }
@@ -97,6 +99,85 @@ fn wait_for_timeout_descendant(marker string, output string) {
 	writer_lock.release()
 }
 
+// A deadline probe needs a child that has actually entered the intended state.
+// Slow runner startup is separate from exercising the short pipe deadline.
+fn run_ready_timeout_probe(mode string, marker string, merge_output bool, timeout_ms i64) (os.Result, i64) {
+	for suffix in ['.ready', '.go'] {
+		os.rm(marker + suffix) or {}
+	}
+	defer {
+		for suffix in ['.ready', '.go'] {
+			os.rm(marker + suffix) or {}
+		}
+	}
+	program := os.executable()
+	args := [timeout_pipe_probe, mode, marker, '2500']
+	mut process := os.new_process(program)
+	process.set_args(args)
+	$if windows {
+		process.set_stdin_path('NUL')
+	} $else {
+		process.set_stdin_path('/dev/null')
+	}
+	process.use_pgroup = true
+	if merge_output {
+		process.set_redirect_stdio_merged()
+	} else {
+		process.set_redirect_stdio()
+	}
+	begin_bounded_run()
+	defer { end_bounded_run() }
+	assert bounded_runs_cancelled() == 0
+	process.run()
+	startup := time.new_stopwatch()
+	mut ready := false
+	for startup.elapsed() < 10 * time.second {
+		ready = os.exists(marker + '.ready')
+		$if windows {
+			if mode == 'ready-leader' && process.is_alive() {
+				ready = false
+			}
+		}
+		if ready {
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	mut released := mode == 'ready-chatty'
+	if ready && mode != 'ready-chatty' {
+		os.write_file(marker + '.go', '') or {
+			eprintln(err)
+		}
+		released = os.exists(marker + '.go')
+	}
+	// Always collect and close, including a failed readiness precondition.
+	sw := time.new_stopwatch()
+	result, timed_out := collect_process(mut process, program, args, merge_output, timeout_ms,
+		true)
+	elapsed := sw.elapsed().milliseconds()
+	assert timed_out, result.output
+	assert ready, 'child never reached ${mode} readiness'
+	assert released, 'failed to release ${mode} readiness gate'
+	return result, elapsed
+}
+
+// A blocked stdio write must not make a broken collector hang the test.
+fn ready_chatty_watchdog() {
+	time.sleep(15 * time.second)
+	C._Exit(91)
+}
+
+fn wait_for_probe_release(marker string) {
+	os.write_file(marker + '.ready', '') or { exit(3) }
+	sw := time.new_stopwatch()
+	for !os.exists(marker + '.go') {
+		if sw.elapsed() >= 12 * time.second {
+			exit(3)
+		}
+		time.sleep(time.millisecond)
+	}
+}
+
 // Reuse the test executable so these cases also run without a shell on Windows.
 // Every descendant is finite, even when testing an implementation that ignores
 // the deadline after its leader exits.
@@ -108,14 +189,15 @@ fn testsuite_begin() {
 		exit(2)
 	}
 	mode := os.args[2]
-	if mode in ['leader-success', 'leader-failure'] {
+	if mode in ['leader-success', 'leader-failure', 'ready-leader'] {
 		mut writer := os.new_process(os.executable())
-		writer.set_args([timeout_pipe_probe, 'writer', os.args[3], os.args[4]])
+		writer_mode := if mode == 'ready-leader' { 'ready-writer' } else { 'writer' }
+		writer.set_args([timeout_pipe_probe, writer_mode, os.args[3], os.args[4]])
 		// Inherit both output pipes and the leader's process group.
 		writer.run()
 		exit(if mode == 'leader-failure' { 7 } else { 0 })
 	}
-	if mode == 'writer' {
+	if mode in ['writer', 'ready-writer'] {
 		marker := os.args[3]
 		if marker != '' {
 			mut writer_lock := filelock.new(marker + '.lock')
@@ -123,6 +205,9 @@ fn testsuite_begin() {
 			// The OS releases the lock when the writer exits.
 			println(timeout_descendant_ready)
 			os.flush()
+		}
+		if mode == 'ready-writer' {
+			wait_for_probe_release(marker)
 		}
 		time.sleep(os.args[4].int() * time.millisecond)
 		if marker != '' {
@@ -143,15 +228,29 @@ fn testsuite_begin() {
 		eprintln('fast child stderr')
 		exit(os.args[4].int())
 	}
+	if mode == 'delayed-chatty' {
+		time.sleep(2500 * time.millisecond)
+		println('v-cmdexec-timeout-stream')
+		exit(0)
+	}
 	if mode == 'quiet' {
 		time.sleep(2500 * time.millisecond)
 		exit(0)
 	}
-	if mode == 'chatty' {
+	if mode in ['chatty', 'ready-chatty'] {
 		unbuffer_stdout()
+		if mode == 'ready-chatty' {
+			spawn ready_chatty_watchdog()
+			println('v-cmdexec-timeout-stream')
+			os.flush()
+			// Start writing before arming the parent deadline; do not wait on
+			// a second scheduling event before filling the pipe.
+			os.write_file(os.args[3] + '.ready', '') or { exit(3) }
+		}
 		sw := time.new_stopwatch()
+		write_duration := if mode == 'ready-chatty' { 12 * time.second } else { 2 * time.second }
 		// A regression that ignores busy pipes must still let the probe finish.
-		for sw.elapsed() < 2 * time.second {
+		for sw.elapsed() < write_duration {
 			println('v-cmdexec-timeout-stream')
 		}
 		exit(0)
@@ -181,16 +280,12 @@ fn test_run_with_timeout_keeps_deadline_after_an_early_leader_exit() {
 			os.rm(marker) or {}
 			os.rm(marker + '.lock') or {}
 		}
-		sw := time.new_stopwatch()
-		result := run_in_mode(os.executable(), [timeout_pipe_probe, 'leader-success', marker, '2500'], '', merge_output, 500)
-		elapsed := sw.elapsed().milliseconds()
+		result, elapsed := run_ready_timeout_probe('ready-leader', marker, merge_output, 500)
 		wait_for_timeout_descendant(marker, result.output)
 		assert result.exit_code != 0, result.output
 		assert elapsed < 2000, 'inherited pipes bypassed the 500ms deadline: ${elapsed}ms'
 		assert_no_unreaped_child('a timed out early-exiting leader')
-		$if !windows {
-			assert !os.exists(marker), 'the early leader exit prevented process-group cleanup'
-		}
+		assert !os.exists(marker), 'the early leader exit prevented process-group cleanup'
 	}
 }
 
@@ -212,6 +307,17 @@ fn test_run_with_timeout_does_not_confuse_empty_open_pipes_with_eof() {
 	assert result.exit_code != 0, result.output
 	assert sw.elapsed().milliseconds() >= timeout_direct_child_ms
 	assert_no_unreaped_child('a quiet native child')
+}
+
+fn test_run_with_timeout_does_not_wait_for_output_readiness() {
+	sw := time.new_stopwatch()
+	result := run_with_timeout(os.executable(), [timeout_pipe_probe, 'delayed-chatty', '', ''], timeout_direct_child_ms)
+	elapsed := sw.elapsed().milliseconds()
+	assert result.exit_code != 0, result.output
+	assert elapsed >= timeout_direct_child_ms
+	assert elapsed < 2000, 'startup bypassed the 200ms deadline: ${elapsed}ms'
+	assert !result.output.contains('v-cmdexec-timeout-stream'), result.output
+	assert_no_unreaped_child('a timed out not-yet-writing child')
 }
 
 fn test_run_in_with_timeout_drains_large_output_in_work_folder() ! {
