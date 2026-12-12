@@ -952,10 +952,8 @@ vlib/v/tests/c_shadowed_c_fn_call_test.v
 vlib/v/tests/c_struct_with_reserved_field_name_test.v
 vlib/v/tests/c_structs/cstruct_alias_test.v
 vlib/v/tests/c_structs/return_csize_test.v
-vlib/v/tests/casts/as_cast_already_smartcast_sumtype_test.v
 vlib/v/tests/casts/as_cast_is_expr_sumtype_fn_result_test.v
 vlib/v/tests/casts/as_cast_selector_test.v
-vlib/v/tests/casts/assert_as_cast_selector_test.v
 vlib/v/tests/casts/autocast_in_if_conds_1_test.v
 vlib/v/tests/casts/autocast_in_if_conds_2_test.v
 vlib/v/tests/casts/autocast_in_if_conds_3_test.v
@@ -964,14 +962,11 @@ vlib/v/tests/casts/autocast_in_if_conds_5_test.v
 vlib/v/tests/casts/cast_alias_to_generic_type_from_smartcast_test.v
 vlib/v/tests/casts/cast_comptime_test.v
 vlib/v/tests/casts/cast_f64_to_u64_boundary_test.v
-vlib/v/tests/casts/cast_fixed_array_to_ptr_ptr_test.v
-vlib/v/tests/casts/cast_in_index_of_ref_fixed_array_test.v
 vlib/v/tests/casts/cast_interface_to_impl_test.v
 vlib/v/tests/casts/cast_none_to_option_test.v
 vlib/v/tests/casts/cast_option_to_interface_test.v
 vlib/v/tests/casts/cast_string_rvalue_to_sumtype_test.v
-vlib/v/tests/casts/cast_sumtype_as_generic_test.v
-vlib/v/tests/casts/cast_sumtype_fixed_array_test.v
+vlib/v/tests/casts/cast_sumtype_test.v
 vlib/v/tests/casts/cast_to_alias_test.v
 vlib/v/tests/casts/cast_to_array_test.v
 vlib/v/tests/casts/cast_to_empty_interface_test.v
@@ -980,8 +975,7 @@ vlib/v/tests/casts/cast_to_interface_with_struct_field_default_test.v
 vlib/v/tests/casts/cast_to_u8_test.v
 vlib/v/tests/casts/cast_with_call_in_address_test.v
 vlib/v/tests/casts/conversions_test.v
-vlib/v/tests/casts/voidptr_to_u64_cast_a_test.v
-vlib/v/tests/casts/voidptr_to_u64_cast_b_test.v
+vlib/v/tests/casts/voidptr_to_u64_cast_test.v
 vlib/v/tests/chan_same_fn_name_test.v
 vlib/v/tests/char_literal_bytes_test.v
 vlib/v/tests/clash_var_fn_name_test.v
