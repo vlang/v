@@ -26,6 +26,8 @@ pub fn instructions(ws &Workspace) string {
 		'3. `v_check` after every change. It is the only authoritative answer to\n' +
 		'   "does it compile", and it returns records with file, line and column.\n' +
 		'4. `v_test_run` for behaviour. `v_check` will not catch a wrong result.\n' +
+		'5. `v_verify` when the code has contracts or an arithmetic boundary: it\n' +
+		'   proves what `v_check` only type-checks. It needs a solver.\n' +
 		'\n' +
 		'## Before guessing, ask\n' +
 		'\n' +
