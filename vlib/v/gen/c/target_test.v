@@ -61,6 +61,24 @@ fn test_c_directive_environment_macros_are_expanded() {
 	assert c_include_arg('"\$env(\'${name}\')/include/header.h"', '', '') == '"v3-sdk/include/header.h"'
 }
 
+fn test_c_directive_env_path_with_spaces_stays_a_single_argument() {
+	name := 'V3_C_DIRECTIVE_ENV_SPACED_TEST'
+	old_value := os.getenv(name)
+	was_set := name in os.environ()
+	defer {
+		if was_set {
+			os.setenv(name, old_value, true)
+		} else {
+			os.unsetenv(name)
+		}
+	}
+	value := os.join_path(os.vtmp_dir(), 'sdk with spaces')
+	os.setenv(name, value, true)
+
+	args := c_flag_args("-I\$env('${name}')/include -L\$env('${name}')/lib", '', '', pref.host_target())
+	assert args == ['-I${value}/include', '-L${value}/lib'], args.str()
+}
+
 fn test_c_flag_default_define_macros_stay_single_arguments() {
 	target := pref.host_target()
 	assert c_flag_args("-DNUMBER=\$d('N', 1234 ) ##", '', '', target) == [
