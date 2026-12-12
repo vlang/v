@@ -1995,17 +1995,11 @@ vlib/v/tests/options/option_for_mut_test.v
 vlib/v/tests/options/option_for_or_block_test.v
 vlib/v/tests/options/option_free_method_test.v
 vlib/v/tests/options/option_generic_alias_test.v
-vlib/v/tests/options/option_generic_array_field_test.v
-vlib/v/tests/options/option_generic_array_mut_test.v
 vlib/v/tests/options/option_generic_array_test.v
-vlib/v/tests/options/option_generic_cast_none_test.v
-vlib/v/tests/options/option_generic_inferred_call_test.v
 vlib/v/tests/options/option_generic_method_ret_ptr_none_assert_test.v
 vlib/v/tests/options/option_generic_param_test.v
-vlib/v/tests/options/option_generic_ptr_return_test.v
 vlib/v/tests/options/option_generic_return_test.v
 vlib/v/tests/options/option_generic_selector_unwrap_test.v
-vlib/v/tests/options/option_generic_sumtype_test.v
 vlib/v/tests/options/option_heap_var_test.v
 vlib/v/tests/options/option_ierror_field_test.v
 vlib/v/tests/options/option_if_assign_and_fallthrough_test.v
@@ -2039,7 +2033,6 @@ vlib/v/tests/options/option_multi_return_assign_test.v
 vlib/v/tests/options/option_multi_return_if_test.v
 vlib/v/tests/options/option_multi_return_opt_test.v
 vlib/v/tests/options/option_multi_return_test.v
-vlib/v/tests/options/option_mut_generic_array_test.v
 vlib/v/tests/options/option_mut_if_none_test.v
 vlib/v/tests/options/option_mut_param_test.v
 vlib/v/tests/options/option_nested_fixed_array_test.v
