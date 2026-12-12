@@ -70,3 +70,20 @@ fn identity(value ${alias}.Time) ${alias}.Time { return value }
 		assert format_contract_source('qualified_${alias}_again', formatted) == formatted
 	}
 }
+
+fn test_formatter_keeps_spec_predicate_and_interface_contract_syntax() {
+	source := 'spec fn bounded(x u32) bool {return x<100}
+	spec interface Stepper {
+		step(x u32) u32 {requires bounded(x) ensures result==x+1}
+	}
+	struct Counter implements Stepper {}
+	fn (c Counter) step(value u32) u32 {return value+1}'
+	formatted := format_contract_source('spec_interface', source)
+	assert formatted.contains('spec fn bounded(x u32) bool')
+	assert formatted.contains('spec interface Stepper')
+	assert formatted.contains('bounded(x)')
+	assert formatted.contains('result == x + 1')
+	assert formatted.count('ensures') == 1
+	assert contract_reparse_diagnostics(formatted) == 0
+	assert format_contract_source('spec_interface_again', formatted) == formatted
+}
