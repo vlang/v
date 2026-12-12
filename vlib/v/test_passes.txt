@@ -1628,11 +1628,11 @@ vlib/v/tests/generics/mixed_generic_and_concrete_fn_type_factories_regression_te
 vlib/v/tests/generics/simplemodule/importing_test.v
 vlib/v/tests/generics/multiple_generic_resolve_test.v
 vlib/v/tests/gg_import_check_test.v
-vlib/v/tests/global_fixed_arr_init_test.v
-vlib/v/tests/global_generic_sumtype_test.v
 vlib/v/tests/global_init_array_test.v
-vlib/v/tests/global_init_test.v
+vlib/v/tests/global_initializer_calls_test.v
+vlib/v/tests/global_option_and_sumtype_test.v
 vlib/v/tests/global_shadow_diagnostic_scope_test.v
+vlib/v/tests/global_struct_container_fields_init_test.v
 vlib/v/tests/goto_test.v
 vlib/v/tests/hyphenated_module_path_test.v
 vlib/v/tests/if_elseif_else_test.v
@@ -2247,7 +2247,6 @@ vlib/v/tests/sumtypes/sumtype_with_fntype_test.v
 vlib/v/tests/sumtypes/voidptr_sumtype_test.v
 vlib/v/tests/supports__likely__test.v
 vlib/v/tests/tcc_arm64_atomic_fence_test.v
-vlib/v/tests/test_global_init_test.v
 vlib/v/tests/testdata/failure_diagnostics_test.v
 vlib/v/tests/tmpl_dot_var_test.v
 vlib/v/tests/tmpl_escape_test.v

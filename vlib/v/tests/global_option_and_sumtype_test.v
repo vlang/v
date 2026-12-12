@@ -104,3 +104,16 @@ fn test_global_option_alias() {
 	global_alias_opt = global_alias_option_value(false)
 	assert global_alias_opt == none
 }
+
+__global queue2 Queue[Event]
+
+type Event = int | u32
+
+struct Queue[T] {
+mut:
+	data &T
+}
+
+fn test_global_generic_sumtype_pointer_default() {
+	assert queue2.data == unsafe { nil }
+}

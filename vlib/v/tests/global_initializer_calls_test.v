@@ -38,11 +38,22 @@ __global (
 	p GameObject
 )
 
-fn test_main() {
+fn test_global_fixed_array_field_initializers() {
 	println(p)
 	assert p.rot[0] == f32(1)
 	assert p.rot[15] == f32(1)
 
 	assert p.transform[0] == f32(1)
 	assert p.transform[15] == f32(1)
+}
+
+const initialized_value = my_init()
+
+fn my_init() int {
+	assert true
+	return 1
+}
+
+fn test_my_init() {
+	assert initialized_value == 1
 }
