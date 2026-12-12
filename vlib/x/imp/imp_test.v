@@ -254,6 +254,155 @@ fn test_unknown_explicit_dep_is_rejected() {
 	assert !os.exists('log')
 }
 
+// test_hash_flow_reruns_when_cmd_changes checks that a change in the declared
+// command identity invalidates a hash flow even when inputs are untouched.
+fn test_hash_flow_reruns_when_cmd_changes() {
+	sandbox('hash_cmd')
+	os.write_file('src', '')!
+	mut c := new()
+	c.add_flow(id: 'h', cmd: 'v1', takes: ['src'], gives: ['out'], check: .hash, flow: record)
+	c.execute(['h'])!
+	c.execute(['h'])!
+	assert contents('log') == 'h '
+	// the same id and inputs under a new build program with a different command
+	mut next := new()
+	next.add_flow(id: 'h', cmd: 'v2', takes: ['src'], gives: ['out'], check: .hash, flow: record)
+	next.execute(['h'])!
+	assert contents('log') == 'h h '
+}
+
+// test_hash_flow_reruns_when_tool_key_changes checks that recompiling the build
+// program invalidates a hash flow even when inputs are untouched.
+fn test_hash_flow_reruns_when_tool_key_changes() {
+	sandbox('hash_tool_key')
+	os.write_file('src', '')!
+	mut c := new()
+	c.add_flow(id: 'h', takes: ['src'], gives: ['out'], check: .hash, flow: record)
+	c.execute(['h'])!
+	c.execute(['h'])!
+	assert contents('log') == 'h '
+	c.tool_key = 'another build program'
+	c.execute(['h'])!
+	assert contents('log') == 'h h '
+}
+
+// test_mtime_flow_reruns_when_cmd_changes checks that the declared command
+// identity is part of an mtime flow's skip decision.
+fn test_mtime_flow_reruns_when_cmd_changes() {
+	sandbox('mtime_cmd')
+	os.write_file('src', '')!
+	os.write_file('out', '')!
+	set_mtime('src', -100)
+	set_mtime('out', -50)
+	mut c := new()
+	c.add_flow(id: 'f', cmd: 'v1', takes: ['src'], gives: ['out'], flow: record)
+	c.execute(['f'])!
+	c.execute(['f'])!
+	assert contents('log') == 'f '
+	mut next := new()
+	next.add_flow(id: 'f', cmd: 'v2', takes: ['src'], gives: ['out'], flow: record)
+	next.execute(['f'])!
+	assert contents('log') == 'f f '
+}
+
+// test_mtime_flow_reruns_when_tool_key_changes checks that recompiling the build
+// program invalidates an mtime flow whose outputs are otherwise up to date.
+fn test_mtime_flow_reruns_when_tool_key_changes() {
+	sandbox('mtime_tool_key')
+	os.write_file('src', '')!
+	os.write_file('out', '')!
+	set_mtime('src', -100)
+	set_mtime('out', -50)
+	mut c := new()
+	c.add_flow(id: 'f', takes: ['src'], gives: ['out'], flow: record)
+	c.execute(['f'])!
+	c.execute(['f'])!
+	assert contents('log') == 'f '
+	c.tool_key = 'another build program'
+	c.execute(['f'])!
+	assert contents('log') == 'f f '
+}
+
+const path_builder_name = $if windows { 'builder.exe' } $else { 'builder' }
+
+fn path_builder_source(value string) string {
+	return "module main
+
+import os
+import imp
+
+fn main() {
+	mut ctx := imp.new()
+	ctx.add_flow(
+		id: 'build'
+		gives: ['out']
+		flow: fn (_ imp.Flow) ! {
+			os.write_file('out', '${value}')!
+		}
+	)
+	ctx.flow()
+}
+"
+}
+
+// test_tool_found_through_path_is_recompiled checks that the identity of a
+// build program invoked by bare name through PATH still tracks its executable.
+fn test_tool_found_through_path_is_recompiled() {
+	root := sandbox('tool_path')
+	os.mkdir_all('bin')!
+	os.mkdir_all('proj')!
+	src := os.join_path(root, 'bin', 'builder.v')
+	exe := os.join_path(root, 'bin', path_builder_name)
+	// The compiler behind @VEXE may come from an older installation than the
+	// tree under test. Search this tree's vlib/x first, so the build program
+	// links the same imp module as the test itself.
+	module_path := os.join_path(@VEXEROOT, 'vlib', 'x') + '|@vlib|@vmodules'
+	first := 'A'.repeat(1)
+	second := 'B'.repeat(200)
+	os.write_file(src, path_builder_source(first))!
+	mut res := os.exec([@VEXE, '-path', module_path, '-o', exe, src])
+	assert res.exit_code == 0, res.output
+	os.chdir(os.join_path(root, 'proj'))!
+	old_path := os.getenv('PATH')
+	os.setenv('PATH', os.join_path(root, 'bin') + os.path_delimiter + old_path, true)
+	defer {
+		os.setenv('PATH', old_path, true)
+	}
+	run := fn () string {
+		result := os.exec([path_builder_name, 'build'])
+		assert result.exit_code == 0, result.output
+		return result.output.trim_space()
+	}
+	assert run() == '>> build'
+	assert contents('out') == first
+	os.write_file(src, path_builder_source(second))!
+	res = os.exec([@VEXE, '-path', module_path, '-o', exe, src])
+	assert res.exit_code == 0, res.output
+	assert run() == '>> build'
+	assert contents('out') == second
+}
+
+// test_tool_identity_distinguishes_same_size_same_second_files checks that
+// replacing a build program with another executable of the same size within
+// one whole second changes its identity. Size and second-resolution mtime are
+// equal here, so coarse metadata cannot invalidate a stale flow.
+fn test_tool_identity_distinguishes_same_size_same_second_files() {
+	root := sandbox('tool_identity_collision')
+	exe := os.join_path(root, 'builder.bin')
+	stamp := int(time.now().unix() - 100)
+	os.write_file(exe, 'A'.repeat(4096))!
+	os.utime(exe, stamp, stamp)!
+	first := tool_identity(exe)
+	assert first == tool_identity(exe)
+	// A rebuild replaces the same executable at the same path, with the same
+	// size and the same whole-second mtime, but different contents.
+	os.write_file(exe, 'B'.repeat(4096))!
+	os.utime(exe, stamp, stamp)!
+	assert os.file_size(exe) == 4096
+	assert os.file_last_mod_unix(exe) == stamp
+	assert first != tool_identity(exe), 'same-size/same-second replacement kept its identity'
+}
+
 // test_walks_do_not_follow_links checks that a link loop in an input directory
 // cannot trap the skip checks, which take a dangling link as an entry like any
 // other.
@@ -834,8 +983,12 @@ fn test_flag_of_another_flow_does_not_defeat_a_skip() {
 		flow:  noop
 	)
 	c.execute(['hashed'])!
+	// The identity stamp is mandatory on a flow's first run, so prime the
+	// mtime flow once before testing that another flow's flag leaves it skipped.
+	c.execute(['timed'])!
+	os.write_file('log', '')!
 	c.execute(['timed', 'hashed', '--fast'])!
-	assert contents('log') == 'hashed '
+	assert contents('log') == ''
 }
 
 // test_hash_flow_reruns_when_a_script_flag_changes checks that the flags of the
