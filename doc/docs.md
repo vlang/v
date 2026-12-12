@@ -2077,6 +2077,10 @@ V also supports arrays with fixed size. Unlike ordinary arrays, their
 length is constant. You cannot append elements to them, nor shrink them.
 You can only modify their elements in place.
 
+Assigning a fixed size array to a new variable copies its elements. For example, given an
+immutable `a` of type `[4]u16`, you can change `b[0]` after `mut b := a` without changing `a[0]`.
+Elements that contain references can still share the data they point to.
+
 Iteration preserves the complete element type, including pointers to generic structs.
 For example, iterating over `[2]&Box[string]` yields `&Box[string]` values.
 
