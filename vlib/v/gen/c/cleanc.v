@@ -981,6 +981,8 @@ mut:
 	// Worker snapshots inherit this immutable prefix from their parent generator.
 	str_lits_base_len int
 	global_types      map[string]types.Type
+	// Shared Windows images must release FLS callbacks before they are unloaded.
+	tinyc_windows_thread_local_slots []string
 	// Globals declared `volatile`. A kernel writes these where the hardware or
 	// the bootloader can see them, so the qualifier has to survive into the C.
 	global_volatile_names          map[string]bool
@@ -26570,6 +26572,9 @@ fn (mut g FlatGen) emit_tinyc_windows_thread_local_slot(cname string, ct string,
 }
 
 fn (mut g FlatGen) emit_tinyc_windows_thread_local_slot_initialized(cname string, ct string, dims string, initialize string) {
+	if g.is_shared && g.target.os == 'windows' {
+		g.tinyc_windows_thread_local_slots << cname
+	}
 	g.writeln('#if defined(__TINYC__) && defined(_WIN32)')
 	// TinyCC's bundled import library does not expose the Fls* symbols. Resolve
 	// them at runtime so Windows can still release each slot at thread exit.
@@ -26619,6 +26624,21 @@ fn (mut g FlatGen) emit_tinyc_windows_thread_local_slot_initialized(cname string
 		g.writeln('static ${ct} (*${cname}_slot(void))${dims} { ${cname}_key_init(); void* p = ${cname}_fls_get ? ${cname}_fls_get(${cname}_key) : TlsGetValue(${cname}_key); if (!p) { p = calloc(1, sizeof(*${cname}_slot())); ${initialize}if (${cname}_fls_set) ${cname}_fls_set(${cname}_key, p); else TlsSetValue(${cname}_key, p); } return p; }')
 	} else {
 		g.writeln('static ${ct}* ${cname}_slot(void) { ${cname}_key_init(); void* p = ${cname}_fls_get ? ${cname}_fls_get(${cname}_key) : TlsGetValue(${cname}_key); if (!p) { p = calloc(1, sizeof(${ct})); ${initialize}if (${cname}_fls_set) ${cname}_fls_set(${cname}_key, p); else TlsSetValue(${cname}_key, p); } return (${ct}*)p; }')
+	}
+	if g.is_shared && g.target.os == 'windows' {
+		g.writeln('static void ${cname}_slot_cleanup(void) {')
+		g.writeln('\tif (${cname}_key == 0xFFFFFFFF) { return; }')
+		g.writeln('\tDWORD key = ${cname}_key;')
+		g.writeln('\t${cname}_key = 0xFFFFFFFF;')
+		g.writeln('\tif (${cname}_fls_get) {')
+		g.writeln('\t\ttypedef BOOL (WINAPI *fls_free_fn)(DWORD);')
+		g.writeln('\t\tfls_free_fn fls_free = (fls_free_fn)GetProcAddress(GetModuleHandleA("kernel32.dll"), "FlsFree");')
+		g.writeln('\t\tif (fls_free) { fls_free(key); }')
+		g.writeln('\t} else {')
+		g.writeln('\t\tfree(TlsGetValue(key));')
+		g.writeln('\t\tTlsFree(key);')
+		g.writeln('\t}')
+		g.writeln('}')
 	}
 	g.writeln('#define ${cname} (*${cname}_slot())')
 	g.writeln('#elif defined(__TINYC__)')
@@ -26847,6 +26867,7 @@ fn (mut g FlatGen) emit_thread_local_storage(cname string, ct string, dims strin
 }
 
 fn (mut g FlatGen) global_decls() {
+	g.tinyc_windows_thread_local_slots.clear()
 	old_module := g.tc.cur_module
 	old_file := g.tc.cur_file
 	for name, typ in g.global_types {
@@ -26991,6 +27012,16 @@ fn (mut g FlatGen) global_decls() {
 			continue
 		}
 		g.writeln('${section_prefix}${vq}${ct} ${g.global_c_name(name)}${init};')
+	}
+	if g.is_shared && g.target.os == 'windows' {
+		// Emit this with the declarations: they may be generated on a worker.
+		g.writeln('#if defined(__TINYC__) && defined(_WIN32)')
+		g.writeln('static void _v_tinyc_windows_thread_local_cleanup(void) {')
+		for cname in g.tinyc_windows_thread_local_slots {
+			g.writeln('\t${cname}_slot_cleanup();')
+		}
+		g.writeln('}')
+		g.writeln('#endif')
 	}
 	g.tc.cur_module = old_module
 	g.tc.cur_file = old_file

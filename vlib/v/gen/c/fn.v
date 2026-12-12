@@ -1000,8 +1000,37 @@ fn (mut g FlatGen) gen_shared_runtime_callers() {
 	if g.coverage_dir.len > 0 {
 		g.writeln('\tv3_write_coverage_stats();')
 	}
+	if g.target.os == 'windows' {
+		// FlsFree invokes the destructors while their code still belongs to this image.
+		g.writeln('#if defined(__TINYC__)')
+		g.writeln('\t_v_tinyc_windows_thread_local_cleanup();')
+		g.writeln('#endif')
+	}
 	g.writeln('}')
 	g.writeln('')
+	if g.target.os == 'windows' && !g.has_exported_dll_main() {
+		g.writeln('BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {')
+		g.writeln('\t(void)instance;')
+		g.writeln('\tif (reason == DLL_PROCESS_ATTACH) {')
+		g.writeln('\t\t_vinit_caller();')
+		g.writeln('\t} else if (reason == DLL_PROCESS_DETACH && reserved == NULL) {')
+		// At process termination, other threads have already gone away and the
+		// image stays mapped. Run teardown only for an explicit FreeLibrary.
+		g.writeln('\t\t_vcleanup_caller();')
+		g.writeln('\t}')
+		g.writeln('\treturn TRUE;')
+		g.writeln('}')
+		g.writeln('')
+	}
+}
+
+fn (g &FlatGen) has_exported_dll_main() bool {
+	for _, name in g.a.export_fn_names {
+		if name == 'DllMain' {
+			return true
+		}
+	}
+	return false
 }
 
 fn (g &FlatGen) has_entry_main() bool {
