@@ -548,7 +548,9 @@ pub fn posix_get_error_msg(code int) string {
 		if ptr_text == 0 {
 			return ''
 		}
-		return unsafe { tos3(ptr_text) }
+		// strerror() returns a static buffer that a later call can overwrite, and that
+		// must not be freed with the error that keeps the message.
+		return unsafe { cstring_to_vstring(ptr_text) }
 	}
 }
 

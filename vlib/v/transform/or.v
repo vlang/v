@@ -2426,6 +2426,99 @@ fn (mut t Transformer) append_implicit_err_decl(mut stmts []flat.NodeId, err_exp
 	}
 }
 
+// or_body_drops_err reports whether an or block frees the error it handles under
+// -autofree. Nothing else frees it. The block must only read `err` in ways that don't
+// keep its storage: `err is T`, `err.code()`, and `err`, `err.msg()`, `err.str()` or a
+// field of `err` printed or put in an interpolation with other parts. Any other use
+// keeps the error alive, as before.
+fn (t &Transformer) or_body_drops_err(body_id flat.NodeId) bool {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || !t.has_ierror_interface() {
+		return false
+	}
+	return t.or_err_reads_only(body_id, false)
+}
+
+fn (t &Transformer) or_err_reads_only(id flat.NodeId, printed bool) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return true
+	}
+	node := t.a.nodes[int(id)]
+	match node.kind {
+		.ident {
+			return node.value != 'err' || printed
+		}
+		.is_expr {
+			for i in 0 .. node.children_count {
+				if !t.or_err_reads_only(t.a.child(&node, i), i == 0) {
+					return false
+				}
+			}
+			return true
+		}
+		.string_interp {
+			for i in 0 .. node.children_count {
+				if !t.or_err_reads_only(t.a.child(&node, i), node.children_count > 1) {
+					return false
+				}
+			}
+			return true
+		}
+		.selector {
+			if node.children_count > 0 {
+				return t.or_err_reads_only(t.a.child(&node, 0), printed)
+			}
+			return true
+		}
+		.call {
+			if node.children_count == 0 {
+				return true
+			}
+			callee := t.a.nodes[int(t.a.child(&node, 0))]
+			if callee.kind == .selector && callee.children_count > 0 {
+				receiver := t.a.nodes[int(t.a.child(&callee, 0))]
+				if receiver.kind == .ident && receiver.value == 'err' {
+					return node.children_count == 1
+						&& (callee.value == 'code' || (printed && callee.value in [
+							'msg',
+							'str',
+						]))
+				}
+			}
+			prints := callee.kind == .ident
+				&& callee.value in ['println', 'eprintln', 'print', 'eprint']
+			for i in 0 .. node.children_count {
+				if !t.or_err_reads_only(t.a.child(&node, i), prints && i > 0) {
+					return false
+				}
+			}
+			return true
+		}
+		else {
+			for i in 0 .. node.children_count {
+				if !t.or_err_reads_only(t.a.child(&node, i), false) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+}
+
+// make_err_drop_defer frees `err` on every exit of the or block, after a return
+// value that reads it has been built.
+fn (mut t Transformer) make_err_drop_defer() flat.NodeId {
+	drop_stmt := t.make_expr_stmt(t.make_call_typed('drop_owned', [t.make_ident('err')],
+		flat.source_type_void))
+	defer_body := t.make_block([drop_stmt])
+	defer_start := t.a.children.len
+	t.a.children << defer_body
+	return t.a.add_node(flat.Node{
+		kind:           .defer_stmt
+		children_start: defer_start
+		children_count: 1
+	})
+}
+
 // lower_or_body_to_stmts converts lower or body to stmts data for transform.
 fn (mut t Transformer) lower_or_body_to_stmts(body_id flat.NodeId, target_name string, target_type_id u32, mode string, err_source string) []flat.NodeId {
 	err_expr := if err_source != '' {
@@ -2714,6 +2807,9 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id flat.NodeId,
 	// Mirrors transform_if_guard_else_block.
 	err_scope := t.enter_implicit_err_scope(int(err_expr) >= 0)
 	t.append_implicit_err_decl(mut result, err_expr)
+	if int(err_expr) >= 0 && t.or_body_drops_err(body_id) {
+		result << t.make_err_drop_defer()
+	}
 	mut i := 0
 	for i < int(body.children_count) {
 		child_id := t.a.child(&body, i)
