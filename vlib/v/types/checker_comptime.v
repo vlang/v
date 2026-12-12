@@ -11068,6 +11068,10 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 	tc.check_array_elements_initialized(id, node)
 	tc.check_array_element_reference_fields(id, node)
 	declared_array_type := unalias_type(tc.parse_type(node.typ))
+	if array_type_has_void_element(declared_array_type) {
+		tc.record_error_at(.assignment_mismatch, 'invalid void array element type', id,
+			tc.array_init_head_pos(node))
+	}
 	init_elem_type := array_like_elem_type(declared_array_type)
 	for i in 0 .. node.children_count {
 		child_id := tc.a.child(&node, i)
@@ -11167,6 +11171,14 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 			tc.check_node(child_id)
 		}
 	}
+}
+
+fn array_type_has_void_element(typ Type) bool {
+	if elem := array_like_elem_type(typ) {
+		elem_type := unalias_type(elem)
+		return elem_type is Void || array_type_has_void_element(elem_type)
+	}
+	return false
 }
 
 fn (tc &TypeChecker) array_init_may_allocate(node flat.Node) bool {

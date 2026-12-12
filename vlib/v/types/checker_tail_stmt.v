@@ -4929,6 +4929,10 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if clean_parsed_init_type is Array || clean_parsed_init_type is ArrayFixed {
+		if array_type_has_void_element(clean_parsed_init_type) {
+			tc.record_error_at(.assignment_mismatch, 'invalid void array element type', id,
+				tc.array_init_head_pos(node))
+		}
 		elem_type := array_like_elem_type(clean_parsed_init_type) or { builtin_void_type }
 		init_expr_type := if is_optional_init {
 			Type(OptionType{
