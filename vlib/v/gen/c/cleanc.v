@@ -9786,14 +9786,24 @@ fn c_stdint_header_text() string {
 typedef signed char int8_t;
 typedef short int16_t;
 typedef int int32_t;
+#ifdef __INT64_TYPE__
+typedef __INT64_TYPE__ int64_t;
+#else
 typedef long long int64_t;
+#endif
 typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;
 typedef unsigned int uint32_t;
+#ifdef __UINT64_TYPE__
+typedef __UINT64_TYPE__ uint64_t;
+#else
 typedef unsigned long long uint64_t;
+#endif
 #ifndef _INTMAX_T
 #define _INTMAX_T
-#if defined(__APPLE__) && defined(__LP64__)
+#ifdef __INTMAX_TYPE__
+typedef __INTMAX_TYPE__ intmax_t;
+#elif defined(__APPLE__) && defined(__LP64__)
 typedef long intmax_t;
 #else
 typedef long long intmax_t;
@@ -9801,17 +9811,31 @@ typedef long long intmax_t;
 #endif
 #ifndef _UINTMAX_T
 #define _UINTMAX_T
-#if defined(__APPLE__) && defined(__LP64__)
+#ifdef __UINTMAX_TYPE__
+typedef __UINTMAX_TYPE__ uintmax_t;
+#elif defined(__APPLE__) && defined(__LP64__)
 typedef unsigned long uintmax_t;
 #else
 typedef unsigned long long uintmax_t;
 #endif
 #endif
 #ifndef INTMAX_MAX
+#if defined(__INTMAX_TYPE__) && defined(__INTMAX_MAX__)
+#define INTMAX_MAX __INTMAX_MAX__
+#elif defined(__APPLE__) && defined(__LP64__)
+#define INTMAX_MAX 9223372036854775807L
+#else
 #define INTMAX_MAX 9223372036854775807LL
 #endif
+#endif
 #ifndef UINTMAX_MAX
+#if defined(__UINTMAX_TYPE__) && defined(__UINTMAX_MAX__)
+#define UINTMAX_MAX __UINTMAX_MAX__
+#elif defined(__APPLE__) && defined(__LP64__)
+#define UINTMAX_MAX 18446744073709551615UL
+#else
 #define UINTMAX_MAX 18446744073709551615ULL
+#endif
 #endif
 #ifndef INT8_MIN
 #define INT8_MIN (-128)
@@ -9823,7 +9847,7 @@ typedef unsigned long long uintmax_t;
 #define INT32_MIN (-2147483647 - 1)
 #endif
 #ifndef INT64_MIN
-#define INT64_MIN (-9223372036854775807LL - 1)
+#define INT64_MIN (-INT64_MAX - 1)
 #endif
 #ifndef INT8_MAX
 #define INT8_MAX 127
@@ -9835,7 +9859,7 @@ typedef unsigned long long uintmax_t;
 #define INT32_MAX 2147483647
 #endif
 #ifndef INT64_MAX
-#define INT64_MAX 9223372036854775807LL
+#define INT64_MAX INT64_C(9223372036854775807)
 #endif
 #ifndef UINT8_MAX
 #define UINT8_MAX 255U
@@ -9847,7 +9871,7 @@ typedef unsigned long long uintmax_t;
 #define UINT32_MAX 4294967295U
 #endif
 #ifndef UINT64_MAX
-#define UINT64_MAX 18446744073709551615ULL
+#define UINT64_MAX UINT64_C(18446744073709551615)
 #endif
 #ifndef INT32_C
 #define INT32_C(c) c
@@ -9855,11 +9879,28 @@ typedef unsigned long long uintmax_t;
 #ifndef UINT32_C
 #define UINT32_C(c) c ## U
 #endif
+#define __V_STDINT_JOIN_(c, suffix) c ## suffix
+#define __V_STDINT_JOIN(c, suffix) __V_STDINT_JOIN_(c, suffix)
 #ifndef INT64_C
+#if defined(__INT64_TYPE__) && defined(__INT64_C)
+#define INT64_C(c) __INT64_C(c)
+#elif defined(__INT64_TYPE__) && defined(__INT64_C_SUFFIX__)
+#define INT64_C(c) __V_STDINT_JOIN(c, __INT64_C_SUFFIX__)
+#elif defined(__INT64_TYPE__) && defined(__TINYC__) && defined(__LP64__)
+/* TinyCC spells int64_t as long on LP64 but does not provide a literal macro. */
+#define INT64_C(c) c ## L
+#else
 #define INT64_C(c) c ## LL
 #endif
+#endif
 #ifndef UINT64_C
+#if defined(__UINT64_TYPE__) && defined(__UINT64_C)
+#define UINT64_C(c) __UINT64_C(c)
+#elif defined(__UINT64_TYPE__) && defined(__UINT64_C_SUFFIX__)
+#define UINT64_C(c) __V_STDINT_JOIN(c, __UINT64_C_SUFFIX__)
+#else
 #define UINT64_C(c) c ## ULL
+#endif
 #endif
 #endif'
 }
