@@ -545,3 +545,95 @@ fn test_comptime_method_attributes_are_structured() {
 	assert saw_endpoint
 	assert saw_no_attrs
 }
+@[attribute]
+struct TestArraySchema {
+	paths []string
+	nums  []int
+}
+
+@[TestArraySchema(paths: ['/a', '/b'], nums: [1, 2, 3])]
+fn test_array_schema_fn() {}
+
+fn test_attribute_schema_array_values() {
+	$for attr in test_array_schema_fn.attributes {
+		$if attr is TestArraySchema {
+			assert attr.paths.len == 2
+			assert attr.paths[0] == '/a'
+			assert attr.paths[1] == '/b'
+			assert attr.nums.len == 3
+			assert attr.nums[0] == 1
+			assert attr.nums[2] == 3
+		}
+	}
+}
+
+enum TestArrayEdgeMode {
+	read
+	write
+}
+
+@[attribute]
+struct TestArrayEdgesSchema {
+	tags  []string
+	empty []string
+	modes []TestArrayEdgeMode
+}
+
+@[TestArrayEdgesSchema(tags: ['a,b', 'c]d', 'it\'s', '[x]'], empty: [], modes: [.read, .write])]
+fn test_array_edges_schema_fn() {}
+
+fn test_attribute_schema_array_edge_values() {
+	mut seen := false
+	$for attr in test_array_edges_schema_fn.attributes {
+		$if attr is TestArrayEdgesSchema {
+			assert attr.tags == ['a,b', 'c]d', "it's", '[x]']
+			assert attr.empty.len == 0
+			assert attr.modes.len == 2
+			assert attr.modes[0] == TestArrayEdgeMode.read
+			assert attr.modes[1] == TestArrayEdgeMode.write
+			seen = true
+		}
+	}
+	assert seen
+}
+
+@[attribute]
+struct TestArrayCommentSchema {
+	flags []bool
+}
+
+/* enabled */
+@[TestArrayCommentSchema(flags: [true /* enabled */, false])]
+fn test_array_comment_schema_fn() {}
+
+fn test_attribute_schema_array_strips_comments() {
+	mut seen := false
+	$for attr in test_array_comment_schema_fn.attributes {
+		$if attr is TestArrayCommentSchema {
+			assert attr.flags == [true, false]
+			seen = true
+		}
+	}
+	assert seen
+}
+
+@[attribute]
+struct TestArrayRawSchema {
+	labels []string
+}
+
+@[TestArrayRawSchema(labels: [r'a\', 'b'])]
+fn test_array_raw_schema_fn() {}
+
+fn test_attribute_schema_array_honors_raw_strings() {
+	mut seen := false
+	$for attr in test_array_raw_schema_fn.attributes {
+		$if attr is TestArrayRawSchema {
+			assert attr.labels.len == 2
+			assert attr.labels[0] == 'a\\'
+			assert attr.labels[1] == 'b'
+			seen = true
+		}
+	}
+	assert seen
+}
