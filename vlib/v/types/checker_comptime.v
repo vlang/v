@@ -7316,17 +7316,24 @@ fn (tc &TypeChecker) implicit_int_literal_overflows(id flat.NodeId) bool {
 	if magnitude.len == 0 {
 		return false
 	}
-	value, parse_error := strconv.common_parse_uint2(magnitude, util.v_literal_parse_base(magnitude), 32)
+	// V's implicit `int` is the platform width (64 bits on 64-bit targets).
+	// Translated code follows C's 32-bit `int`, so keep the old range there.
+	mut bits := platform_int_bits()
+	if tc.node_is_in_translated_file(id) {
+		bits = 32
+	}
+	value, parse_error := strconv.common_parse_uint2(magnitude, util.v_literal_parse_base(magnitude), bits)
 	if parse_error == -3 {
 		return true
 	}
 	if parse_error != 0 {
 		return false
 	}
+	limit := u64(1) << u64(bits - 1)
 	if is_negative {
-		return value > u64(2_147_483_648)
+		return value > limit
 	}
-	return value > u64(2_147_483_647)
+	return value > limit - 1
 }
 
 struct IntegerTypeRange {
