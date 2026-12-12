@@ -304,7 +304,7 @@ fn borrow_candidate_of_param(candidates []BorrowCandidate, items []BorrowDeclIte
 struct BorrowPrescan {
 mut:
 	results    []BorrowBodyResult
-	provenance [][]bool
+	provenance []CallProvenanceDeclSummary
 	scopes     []voidptr
 }
 

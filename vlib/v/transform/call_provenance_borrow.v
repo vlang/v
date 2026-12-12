@@ -39,30 +39,94 @@ fn (t &Transformer) has_consumable_scalar_result(id flat.NodeId) bool {
 // An aggregate producer may return aliases: its caller still tracks that result.
 // A narrow scalar Result can discard them only after handling its error locally.
 // Storage-only borrow summaries cannot certify aliases held inside a value.
-fn (mut t Transformer) prepare_call_provenance_borrow_params(summarised int, items []BorrowDeclItem, prescanned [][]bool) {
+fn (mut t Transformer) prepare_call_provenance_borrow_params(summarised int, items []BorrowDeclItem, prescanned []CallProvenanceDeclSummary) {
 	if summarised > 0 {
 		for decl, summary in t.tc.transform_call_provenance_borrow_params {
 			t.call_provenance_borrow_params[decl] = summary
 		}
 	}
+	mut pending_decls := []int{}
+	mut pending := []CallProvenancePending{}
 	for i, item in items {
 		// A summary reads nothing but its own declaration, so the helper threads
 		// of the borrow prescan have made it already when they ran.
-		t.call_provenance_borrow_params[item.decl.idx] = if i < prescanned.len {
-			prescanned[i].clone()
-		} else {
-			t.call_provenance_decl_summary(item)
+		if i < prescanned.len {
+			t.call_provenance_borrow_params[item.decl.idx] = prescanned[i].borrows.clone()
+			for entry in prescanned[i].pending {
+				pending_decls << item.decl.idx
+				pending << entry
+			}
+			continue
+		}
+		summary := t.call_provenance_decl_summary(item)
+		t.call_provenance_borrow_params[item.decl.idx] = summary.borrows
+		for entry in summary.pending {
+			pending_decls << item.decl.idx
+			pending << entry
+		}
+	}
+	if pending.len > 0 {
+		t.prove_call_provenance_pending(pending_decls, pending)
+	}
+}
+
+// prove_call_provenance_pending proves the parameters whose only unproven uses
+// were calls into other summaries, once those summaries are proven. Recursion
+// leaves its parameters unproven: this is the least fixed point.
+fn (mut t Transformer) prove_call_provenance_pending(decls []int, pending []CallProvenancePending) {
+	mut proven := []bool{len: pending.len}
+	for {
+		mut changed := false
+		for j, entry in pending {
+			if proven[j] || !t.call_provenance_dependencies_proven(entry.dependencies) {
+				continue
+			}
+			proven[j] = true
+			changed = true
+			mut summary := t.call_provenance_borrow_params[decls[j]] or { continue }
+			if entry.index < summary.len {
+				summary[entry.index] = true
+				t.call_provenance_borrow_params[decls[j]] = summary
+			}
+		}
+		if !changed {
+			break
 		}
 	}
 }
 
+fn (t &Transformer) call_provenance_dependencies_proven(dependencies []BorrowParamRef) bool {
+	for dependency in dependencies {
+		summary := t.call_provenance_borrow_params[dependency.decl] or { return false }
+		if dependency.index < 0 || dependency.index >= summary.len || !summary[dependency.index] {
+			return false
+		}
+	}
+	return true
+}
+
+// CallProvenancePending is a parameter that is proven once the callee
+// parameters it is handed to are: its other uses are all proven already.
+struct CallProvenancePending {
+	index        int
+	dependencies []BorrowParamRef
+}
+
+// CallProvenanceDeclSummary is the call-provenance summary of one declaration.
+struct CallProvenanceDeclSummary {
+	borrows []bool
+	pending []CallProvenancePending
+}
+
 // call_provenance_decl_summary is the summary of one declaration: for each
 // parameter, whether its provenance cannot be retained through an effect.
-fn (mut t Transformer) call_provenance_decl_summary(item BorrowDeclItem) []bool {
+// Parameters handed to narrow Result calls wait for their callees' summaries.
+fn (mut t Transformer) call_provenance_decl_summary(item BorrowDeclItem) CallProvenanceDeclSummary {
 	fn_node := t.a.node(flat.NodeId(item.decl.idx))
 	ret := t.parse_decl_param_type(fn_node.typ, item.decl.module, item.decl.file)
 	returns_aliases := !scalar_result_is_narrow(ret)
 	mut summary := []bool{len: item.nparams}
+	mut pending := []CallProvenancePending{}
 	mut index := 0
 	for i in 0 .. fn_node.children_count {
 		param := t.a.child_node(fn_node, i)
@@ -75,21 +139,36 @@ fn (mut t Transformer) call_provenance_decl_summary(item BorrowDeclItem) []bool 
 		t.begin_borrow_param_mentions(BorrowCandidate{ decl: item.decl.idx, index: index, nparams: item.nparams, name: param.value }, fn_node)
 		mut has_body := false
 		mut proven := true
+		mut dependencies := []BorrowParamRef{}
 		for j in 0 .. fn_node.children_count {
 			body := t.a.child(fn_node, j)
 			if t.a.node(body).kind == .param {
 				continue
 			}
 			has_body = true
-			if !t.scalar_result_param_consumed(body, param.value, false, returns_aliases) {
+			if !t.scalar_result_param_consumed(body, param.value, false, returns_aliases, mut
+				dependencies)
+			{
 				proven = false
 				break
 			}
 		}
-		summary[index] = has_body && proven
+		if has_body && proven {
+			if dependencies.len == 0 {
+				summary[index] = true
+			} else {
+				pending << CallProvenancePending{
+					index:        index
+					dependencies: dependencies
+				}
+			}
+		}
 		index++
 	}
-	return summary
+	return CallProvenanceDeclSummary{
+		borrows: summary
+		pending: pending
+	}
 }
 
 fn scalar_result_is_narrow(typ types.Type) bool {
@@ -101,16 +180,17 @@ fn scalar_result_is_narrow(typ types.Type) bool {
 	return false
 }
 
-// This deliberately bounded proof does not follow aliases, calls or captures.
+// This deliberately bounded proof does not follow aliases or captures, and
+// follows a call only into a narrow Result callee whose summary it depends on.
 // A producer may return aliases through a pure expression; callers track their
 // provenance. Other uses only consume narrow reads or builtin container lengths.
-fn (t &Transformer) scalar_result_param_consumed(id flat.NodeId, param string, storage bool, returns_aliases bool) bool {
+fn (mut t Transformer) scalar_result_param_consumed(id flat.NodeId, param string, storage bool, returns_aliases bool, mut dependencies []BorrowParamRef) bool {
 	node := t.a.node(id)
 	if !t.fixed_array_expr_mentions_param(id, param) {
 		return true
 	}
 	if returns_aliases && node.kind == .return_stmt {
-		return t.scalar_result_return_is_pure(id, param)
+		return t.scalar_result_return_is_pure(id, param, mut dependencies)
 	}
 	if returns_aliases && node.kind == .postfix && node.op in [.inc, .dec]
 		&& node.children_count == 1 {
@@ -130,13 +210,16 @@ fn (t &Transformer) scalar_result_param_consumed(id flat.NodeId, param string, s
 	if node.kind == .infix {
 		typ := t.fixed_array_borrow_type(id) or { return false }
 		if escape_call_result_is_scalar(typ) && !escape_scalar_result_can_encode_address(typ) {
-			return t.scalar_result_return_is_pure(id, param)
+			return t.scalar_result_return_is_pure(id, param, mut dependencies)
 		}
 	}
 	if node.kind == .ident {
 		return node.value != param || storage
 	}
-	if node.kind == .call || node.kind == .as_expr || node.kind == .struct_init
+	if node.kind == .call {
+		return t.scalar_result_call_consumes_param(id, param, mut dependencies)
+	}
+	if node.kind == .as_expr || node.kind == .struct_init
 		|| node.kind == .assoc || node.kind == .array_literal || node.kind == .map_init {
 		return false
 	}
@@ -162,11 +245,11 @@ fn (t &Transformer) scalar_result_param_consumed(id flat.NodeId, param string, s
 				return false
 			}
 		}
-		if !t.scalar_result_param_consumed(t.a.child(node, 0), param, true, returns_aliases) {
+		if !t.scalar_result_param_consumed(t.a.child(node, 0), param, true, returns_aliases, mut dependencies) {
 			return false
 		}
 		for i in 1 .. node.children_count {
-			if !t.scalar_result_param_consumed(t.a.child(node, i), param, false, returns_aliases) {
+			if !t.scalar_result_param_consumed(t.a.child(node, i), param, false, returns_aliases, mut dependencies) {
 				return false
 			}
 		}
@@ -179,7 +262,7 @@ fn (t &Transformer) scalar_result_param_consumed(id flat.NodeId, param string, s
 		}
 	}
 	for i in 0 .. node.children_count {
-		if !t.scalar_result_param_consumed(t.a.child(node, i), param, false, returns_aliases) {
+		if !t.scalar_result_param_consumed(t.a.child(node, i), param, false, returns_aliases, mut dependencies) {
 			return false
 		}
 	}
@@ -187,15 +270,18 @@ fn (t &Transformer) scalar_result_param_consumed(id flat.NodeId, param string, s
 }
 
 // Returning a value exports provenance through the result, not through an
-// independent side effect. Reject calls, captures and overloaded operations.
-fn (t &Transformer) scalar_result_return_is_pure(id flat.NodeId, param string) bool {
+// independent side effect. Reject captures and overloaded operations, and calls
+// other than the narrow Result calls scalar_result_call_consumes_param accepts.
+fn (mut t Transformer) scalar_result_return_is_pure(id flat.NodeId, param string, mut dependencies []BorrowParamRef) bool {
 	if !t.fixed_array_expr_mentions_param(id, param) {
 		return true
 	}
 	node := t.a.node(id)
-	if node.kind in [.call, .fn_literal, .lambda_expr, .spawn_expr, .assign, .decl_assign,
-		.selector_assign, .index_assign, .lock_expr, .sql_expr, .asm_stmt, .string_interp, .dump_expr,
-		.in_expr] {
+	if node.kind == .call {
+		return t.scalar_result_call_consumes_param(id, param, mut dependencies)
+	}
+	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .assign, .decl_assign, .selector_assign,
+		.index_assign, .lock_expr, .sql_expr, .asm_stmt, .string_interp, .dump_expr, .in_expr] {
 		return false
 	}
 	if node.kind == .index && t.expr_is_overloaded_index_result(id) {
@@ -211,8 +297,89 @@ fn (t &Transformer) scalar_result_return_is_pure(id flat.NodeId, param string) b
 		}
 	}
 	for i in 0 .. node.children_count {
-		if !t.scalar_result_return_is_pure(t.a.child(node, i), param) {
+		if !t.scalar_result_return_is_pure(t.a.child(node, i), param, mut dependencies) {
 			return false
+		}
+	}
+	return true
+}
+
+// scalar_result_call_consumes_param accepts a direct call whose declared result
+// is a narrow scalar Result when every argument mentioning `param` is a pure
+// expression handed to a callee parameter. The success value cannot carry an
+// address, and the callee's own summary, recorded as a dependency, proves that
+// neither its effects nor its error retain the argument.
+fn (mut t Transformer) scalar_result_call_consumes_param(id flat.NodeId, param string, mut dependencies []BorrowParamRef) bool {
+	call := t.a.node(id)
+	if call.children_count == 0 {
+		return false
+	}
+	// Most calls do not return a narrow Result: reject them before resolving.
+	result := t.fixed_array_borrow_type(id) or { return false }
+	if !scalar_result_is_narrow(result) {
+		return false
+	}
+	callee_id := t.a.child(call, 0)
+	callee := t.a.node(callee_id)
+	if callee.kind == .ident {
+		if callee.value == param {
+			return false
+		}
+	} else if callee.kind != .selector || callee.children_count == 0 {
+		return false
+	}
+	name := t.call_name_for_node(id, *call)
+	// The reference also rules out local function values that shadow the name.
+	ref := t.fixed_array_call_param_ref(name, *call, 0) or { return false }
+	decl := t.call_param_types_decl_index[name] or { return false }
+	params := t.call_param_types_from_decl(name) or { return false }
+	if t.call_is_variadic_for_node(name, *call) {
+		return false
+	}
+	fn_node := t.a.node(flat.NodeId(decl.idx))
+	// The callee's summary was made for this declared result (see
+	// call_provenance_decl_summary); a generic `!T` can return its arguments.
+	if !scalar_result_is_narrow(t.parse_decl_param_type(fn_node.typ, decl.module, decl.file)) {
+		return false
+	}
+	offset := t.call_param_offset(name, *call, params)
+	if call.children_count - 1 + offset != params.len {
+		return false
+	}
+	mut first := 1
+	if callee.kind == .selector {
+		base := t.a.child(callee, 0)
+		if !t.callee_base_is_not_a_runtime_value(base) {
+			// Only a concrete struct method has the declaration's body. A function
+			// field or an interface method dispatches to an unknown body.
+			base_type := types.unalias_type(types.unwrap_all_pointers(types.unalias_type(t.tc.resolve_type(base))))
+			if offset != 1 || base_type !is types.Struct {
+				return false
+			}
+			if t.fixed_array_expr_mentions_param(base, param) {
+				if t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base))),
+					callee.value) {
+					return false
+				}
+				first = 0
+			}
+		}
+	}
+	for i in first .. call.children_count {
+		arg_id := if i == 0 { t.a.child(callee, 0) } else { t.a.child(call, i) }
+		if !t.fixed_array_expr_mentions_param(arg_id, param) {
+			continue
+		}
+		arg := t.a.node(arg_id)
+		if arg.is_mut || arg.kind == .field_init || t.call_arg_is_spread(arg_id) {
+			return false
+		}
+		if !t.scalar_result_return_is_pure(arg_id, param, mut dependencies) {
+			return false
+		}
+		dependencies << BorrowParamRef{
+			decl:  ref.decl
+			index: if i == 0 { 0 } else { i - 1 + offset }
 		}
 	}
 	return true
@@ -356,7 +523,17 @@ fn (mut t Transformer) mark_call_provenance_argument_escapes(id flat.NodeId, cal
 			continue
 		}
 		argument := t.a.child(&call, i)
-		for source in t.escape_aggregate_address_sources(argument, amp_sources, ptr_aliases) {
+		// An explicit `&local` handed to a storage-borrowing parameter is the
+		// implicit reference below spelled out: the callee keeps no reference to
+		// the local, but pointers held inside it may still be retained.
+		mut payload := argument
+		explicit := t.a.node(t.fixed_array_unwrap_arg(argument))
+		if explicit.kind == .prefix && explicit.op == .amp && explicit.children_count == 1
+			&& t.call_provenance_storage_borrow_operand(t.a.child(explicit, 0), reference_backing_sources)
+			&& t.escape_call_storage_borrow(id, call).borrows(i) {
+			payload = t.a.child(explicit, 0)
+		}
+		for source in t.escape_aggregate_address_sources(payload, amp_sources, ptr_aliases) {
 			t.escaping_amp_sources[source] = true
 		}
 		actual := t.a.node(argument)
