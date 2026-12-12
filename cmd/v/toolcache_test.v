@@ -8,6 +8,7 @@ import os.filelock
 import time
 import v.cmdexec
 import v.util
+import v.util.vprocessguard
 
 // The tests use the target's full errno definitions.
 $if !windows {
@@ -9296,4 +9297,55 @@ fn test_a_file_that_appears_at_a_cache_folder_before_its_removal_goes_with_it() 
 		assert output.contains('V cache folder ${vcache} was wiped.'), output
 		assert os.is_dir(vcache), output
 	})!
+}
+
+fn test_split_guard_options_strips_flags_from_either_slice() {
+	guard, prefix_rest, command_rest := split_guard_options(['-v'], ['--tools', '--kill-mcp'])!
+	assert guard.auto_kill && !guard.skip_check
+	assert prefix_rest == ['-v']
+	assert command_rest == ['--tools']
+}
+
+fn test_split_guard_options_rejects_conflicting_flags_across_slices() {
+	if _, _, _ := split_guard_options(['--no-mcp'], ['--kill-mcp']) {
+		assert false, 'expected conflict error'
+	} else {
+		assert err.msg().contains('cannot be used together'), err.msg()
+	}
+}
+
+fn test_split_guard_options_keeps_delimiter_remainder() {
+	guard, _, command_rest := split_guard_options([], ['--', '--kill-mcp'])!
+	assert !guard.auto_kill
+	assert !guard.skip_check
+	assert command_rest == ['--', '--kill-mcp']
+}
+
+fn test_rebuild_marker_lives_outside_wipe_targets() {
+	// The deferred wipe recreates vtmp_dir, so a marker inside it would not
+	// survive for the post-wipe pending_rebuild check.
+	assert !vprocessguard.path_in_roots(rebuild_marker_path(), [os.vtmp_dir()])
+}
+
+fn test_rebuild_request_round_trip_through_marker_file() {
+	previous := os.getenv_opt(vprocessguard.rebuild_marker_env)
+	defer {
+		if v := previous {
+			os.setenv(vprocessguard.rebuild_marker_env, v, true)
+		} else {
+			os.unsetenv(vprocessguard.rebuild_marker_env)
+		}
+	}
+	marker := os.join_path(os.temp_dir(), 'v-mcp-rebuild-test-${os.getpid()}')
+	os.rm(marker) or {}
+	defer {
+		os.rm(marker) or {}
+	}
+	os.setenv(vprocessguard.rebuild_marker_env, marker, true)
+	assert !vprocessguard.pending_rebuild()
+	vprocessguard.request_rebuild()
+	assert vprocessguard.pending_rebuild()
+	vprocessguard.clear_rebuild()
+	assert !vprocessguard.pending_rebuild()
+	assert !os.is_file(marker)
 }
