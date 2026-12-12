@@ -1310,6 +1310,8 @@ pub mut:
 	non_exhaustive_sums                   map[u32]bool
 	enum_modules                          map[u32]string
 	sum_modules                           map[u32]string
+	spec_interface_files                  map[u32]string
+	spec_contract_structs                 map[u32]bool
 	interface_names                       map[u32]bool
 	interface_generic_params              map[u32][]u32
 	interface_fields                      map[u32][]StructField
@@ -2043,6 +2045,8 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		non_exhaustive_sums:                   tc.non_exhaustive_sums
 		enum_modules:                          tc.enum_modules
 		sum_modules:                           tc.sum_modules
+		spec_interface_files:                  tc.spec_interface_files
+		spec_contract_structs:                 tc.spec_contract_structs
 		interface_names:                       tc.interface_names
 		interface_generic_params:              tc.interface_generic_params
 		interface_fields:                      tc.interface_fields
@@ -2481,6 +2485,8 @@ pub fn (mut tc TypeChecker) clone_transform_metadata_owned() {
 	tc.non_exhaustive_sums = tc.non_exhaustive_sums.clone()
 	tc.enum_modules = clone_owned_source_type_string_map(tc.enum_modules)
 	tc.sum_modules = clone_owned_source_type_string_map(tc.sum_modules)
+	tc.spec_interface_files = clone_owned_source_type_string_map(tc.spec_interface_files)
+	tc.spec_contract_structs = tc.spec_contract_structs.clone()
 	tc.interface_names = tc.interface_names.clone()
 	tc.interface_generic_params = clone_owned_id_list_map(tc.interface_generic_params)
 	tc.interface_fields = clone_owned_source_type_struct_field_map(tc.interface_fields)
@@ -5154,6 +5160,9 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 				}
 				tc.struct_modules[qname_id] = tc.cur_module
 				tc.struct_files[qname_id] = tc.cur_file
+				if (node.flags & flat.node_flag_spec_contract_struct) != 0 {
+					tc.spec_contract_structs[qname_id] = true
+				}
 				if node.generic_params().len > 0 {
 					param_ids := generic_param_ids(node.generic_params())
 					tc.struct_generic_params[qname_id] = param_ids
@@ -5259,6 +5268,9 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 			.interface_decl {
 				qname_id := tc.qualify_decl_name_id(node.source_value_id())
 				tc.interface_names[qname_id] = true
+				if (node.flags & flat.node_flag_spec_interface) != 0 {
+					tc.spec_interface_files[qname_id] = tc.cur_file
+				}
 				if node.generic_params().len > 0 {
 					param_ids := generic_param_ids(node.generic_params())
 					tc.interface_generic_params[qname_id] = param_ids
@@ -13838,6 +13850,14 @@ fn (mut tc TypeChecker) check_interface_reserved_parameter_names() {
 			continue
 		}
 		tc.check_interface_field_method_collisions(node)
+		if tc.spec_interface_files.len > 0 {
+			iface_id := tc.qualify_decl_name_id(node.source_value_id())
+			for embed in tc.interface_embeds.type_ids(iface_id) or { []u32{} } {
+				if tc.interface_metadata_name(embed) in tc.spec_interface_files {
+					tc.record_error_at(.assignment_mismatch, 'specification interfaces cannot be embedded', flat.NodeId(index), node.pos)
+				}
+			}
+		}
 		for i in 0 .. node.children_count {
 			field := tc.a.child_node(node, i)
 			if field.kind != .interface_field {

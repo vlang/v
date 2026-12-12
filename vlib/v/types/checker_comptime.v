@@ -6556,6 +6556,10 @@ fn (mut tc TypeChecker) record_interface_implementation_error_with_mut_receiver(
 	expected_name_id := tc.interface_metadata_name(expected.source_type_id())
 	expected_name := flat.source_type_name(expected_name_id)
 	expected_display := expected_name.all_after_last('.')
+	if !tc.spec_interface_accepts(actual_name_id, expected_name_id) {
+		tc.record_error_at(kind, 'specification interface requires an explicit same-file checked implementation', id, pos)
+		return true
+	}
 	mut missing_methods := false
 	for method in tc.interface_abstract_method_names(expected_name_id) {
 		expected_key := tc.interface_method_signature_key(expected_name_id, method) or {
