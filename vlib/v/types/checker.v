@@ -1578,6 +1578,8 @@ pub mut:
 	// Names newly inserted into selected_file_called_fns and not yet chased by
 	// the transitive closure in collect_selected_file_called_fns_transitively.
 	selected_file_worklist []string
+	// Only a parallel body scan records its declaration edges directly.
+	selected_edges &SelectedFnEdges = unsafe { nil }
 	// The last path segment of every function signature key, armed for the
 	// duration of a reachability walk (see walk_fn_value_decl_key).
 	walk_fn_short_names &WalkFnShortNames = unsafe { nil }
@@ -2763,11 +2765,25 @@ fn (mut tc TypeChecker) reset_node_cache_group(n int, group int) {
 }
 
 fn (mut tc TypeChecker) init_node_indexes(a &flat.FlatAst) {
+	tc.reserve_node_indexes(a)
+	tc.initialize_node_index_range(0, a.nodes.len)
+}
+
+fn (mut tc TypeChecker) reserve_node_indexes(a &flat.FlatAst) {
 	tc.invalidate_lexical_parent_memo()
 	tc.parsed_nodes_len = a.nodes.len
-	tc.parsed_parents = []flat.NodeId{len: a.nodes.len, init: flat.empty_node}
-	tc.value_used_nodes = []bool{len: a.nodes.len}
-	tc.fn_check_costs = if tc.building_v_fast { []i32{len: a.nodes.len} } else { []i32{} }
+	tc.parsed_parents = []flat.NodeId{cap: a.nodes.len}
+	tc.value_used_nodes = []bool{cap: a.nodes.len}
+	tc.fn_check_costs = []i32{cap: if tc.building_v_fast { a.nodes.len } else { 0 }}
+	// Each range is initialized before indexing its children. Cross-range
+	// edges are buffered until all ranges have finished.
+	unsafe {
+		tc.parsed_parents.grow_len(a.nodes.len)
+		tc.value_used_nodes.grow_len(a.nodes.len)
+		if tc.building_v_fast {
+			tc.fn_check_costs.grow_len(a.nodes.len)
+		}
+	}
 	tc.declaration_attributes = map[int][]string{}
 	tc.declaration_attribute_kinds = map[int]u32{}
 	tc.insert_include_dirs_by_file = map[string][]string{}
@@ -2780,6 +2796,18 @@ fn (mut tc TypeChecker) init_node_indexes(a &flat.FlatAst) {
 	tc.preflight_node_ids = []i32{}
 	tc.preflight_index_nodes_len = -1
 	tc.comptime_methods_scan_ast = unsafe { nil }
+}
+
+fn (mut tc TypeChecker) initialize_node_index_range(start int, end int) {
+	for i in start .. end {
+		tc.parsed_parents[i] = flat.empty_node
+		tc.value_used_nodes[i] = false
+	}
+	if tc.fn_check_costs.len > 0 {
+		for i in start .. end {
+			tc.fn_check_costs[i] = 0
+		}
+	}
 }
 
 struct ExternalNodeEdge {
@@ -15497,7 +15525,25 @@ fn selected_file_walk_skips_leaf(node &flat.Node) bool {
 		.char_literal, .string_literal, .nil_literal, .none_expr]
 }
 
+struct SelectedFnEdges {
+	decls &SelectedFnDecls
+mut:
+	seen       []int
+	generation int
+	callees    []i32
+}
+
 fn (mut tc TypeChecker) enqueue_selected_file_fn(name string) {
+	if !isnil(tc.selected_edges) {
+		mut edges := tc.selected_edges
+		if di := edges.decls.index[name] {
+			if edges.seen[di] != edges.generation {
+				edges.seen[di] = edges.generation
+				edges.callees << i32(di)
+			}
+			return
+		}
+	}
 	if name !in tc.selected_file_called_fns {
 		tc.selected_file_called_fns[name] = true
 		tc.selected_file_worklist << name
