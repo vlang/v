@@ -655,6 +655,9 @@ destruction; use a resolved function for those declarations.
 Under `-autofree`, the builtin array `.filter()` creates an owned result, including copies of
 selected elements that need cleanup. A local filter result is released at scope exit; returning
 it transfers its cleanup to the caller. Filtering keeps the source array alive.
+The builtin array `.map()` result is owned the same way. A fresh mapped value, such as
+`it.str()` or an interpolation, is stored without a copy; any other value that needs cleanup,
+such as `it`, a field of `it`, or a captured local, is cloned into the result.
 A `break` or `continue` at the end of an `or`, `if`, or `match` value branch runs cleanup
 before the jump. Only locals whose declarations have been reached are cleaned up.
 

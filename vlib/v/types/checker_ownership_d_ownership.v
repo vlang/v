@@ -6134,21 +6134,46 @@ fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeI
 	return tc.ownership_type_requires_destruction(tc.resolve_type(call_id))
 }
 
-// Filter is lowered to a new array rather than a declared function. Account for
-// that owner while return summaries are collected, before parameter scopes exist.
-fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_filter_call(id flat.NodeId, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
+// Filter and map are lowered to a new array rather than a declared function. Account
+// for that owner while return summaries are collected, before parameter scopes exist.
+fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_filter_or_map_call(id flat.NodeId, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
 	if !tc.autofree_mode {
 		return false
 	}
 	call_id := tc.ownership_unwrap_expr(id)
-	recv_id := tc.ownership_filter_receiver_id(call_id)
+	mut recv_id := tc.ownership_filter_receiver_id(call_id)
 	if !tc.valid_node_id(recv_id) {
-		return false
-	}
-	recv_name := tc.ownership_expr_ident_name(recv_id)
-	recv_type := local_types[recv_name] or { tc.resolve_type(recv_id) }
-	if !tc.ownership_type_uses_builtin_filter(recv_type) {
-		return false
+		recv_id = tc.ownership_array_method_receiver_id(call_id, 'map')
+		if !tc.valid_node_id(recv_id) {
+			return false
+		}
+		recv_type := local_types[tc.ownership_expr_ident_name(recv_id)] or {
+			tc.resolve_type(recv_id)
+		}
+		// Bodies may be prescanned before their expressions are resolved. Only a
+		// returned map result affects the summary, and it has the declared result type.
+		mut result_type := tc.resolve_type(call_id)
+		if result_type is Unknown {
+			declared := unalias_type(tc.fn_ret_types[tc.ownership_state().cur_fn] or {
+				result_type
+			})
+			result_type = if declared is OptionType {
+				declared.base_type
+			} else if declared is ResultType {
+				declared.base_type
+			} else {
+				declared
+			}
+		}
+		if !tc.ownership_map_call_is_owned(call_id, recv_type, result_type) {
+			return false
+		}
+	} else {
+		recv_name := tc.ownership_expr_ident_name(recv_id)
+		recv_type := local_types[recv_name] or { tc.resolve_type(recv_id) }
+		if !tc.ownership_type_uses_builtin_filter(recv_type) {
+			return false
+		}
 	}
 	_ = tc.ownership_prescan_expr_for_owned_calls(recv_id, mut owned_locals, mut local_types)
 	node := tc.a.nodes[int(call_id)]
@@ -6162,7 +6187,7 @@ fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, n
 	if tc.ownership_expr_is_to_owned_call(id) {
 		return true
 	}
-	if tc.ownership_prescan_expr_is_owned_filter_call(id, mut owned_locals, mut local_types) {
+	if tc.ownership_prescan_expr_is_owned_filter_or_map_call(id, mut owned_locals, mut local_types) {
 		return true
 	}
 	if tc.ownership_prescan_expr_is_owned_clone_call(id, mut owned_locals, mut local_types) {
@@ -13368,7 +13393,8 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 		return true
 	}
 	if tc.ownership_expr_is_owned_clone_call(call_id)
-		|| tc.ownership_expr_is_owned_filter_call(call_id) {
+		|| tc.ownership_expr_is_owned_filter_call(call_id)
+		|| tc.ownership_expr_is_owned_map_call(call_id) {
 		tc.ownership_mark_owned(lhs_name, tc.resolve_type(call_id), pos)
 		return true
 	}
@@ -13937,7 +13963,7 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 	}
 	if tc.ownership_expr_is_to_owned_call(id) || tc.ownership_expr_is_ownership_call(id)
 		|| tc.ownership_expr_is_owned_string_range(id)
-		|| tc.ownership_expr_is_owned_filter_call(id)
+		|| tc.ownership_expr_is_owned_filter_call(id) || tc.ownership_expr_is_owned_map_call(id)
 		|| (tc.autofree_mode && tc.ownership_expr_is_fixed_array_range(id)) {
 		return true
 	}
@@ -14319,13 +14345,50 @@ fn (tc &TypeChecker) ownership_expr_is_owned_filter_call(id flat.NodeId) bool {
 	return true
 }
 
+// A builtin map owns its new buffer. Its lowering pushes fresh mapped values directly
+// and clones every other value that needs destruction, so the elements are owned too.
+// An element type without a usable clone keeps the result untracked.
+fn (tc &TypeChecker) ownership_expr_is_owned_map_call(id flat.NodeId) bool {
+	if !tc.autofree_mode {
+		return false
+	}
+	call_id := tc.ownership_unwrap_expr(id)
+	recv_id := tc.ownership_array_method_receiver_id(call_id, 'map')
+	if !tc.valid_node_id(recv_id) {
+		return false
+	}
+	return tc.ownership_map_call_is_owned(call_id, tc.resolve_type(recv_id), tc.resolve_type(call_id))
+}
+
+fn (tc &TypeChecker) ownership_map_call_is_owned(call_id flat.NodeId, recv_type Type, result_type Type) bool {
+	if !tc.ownership_type_uses_builtin_array_method(recv_type, 'map') {
+		return false
+	}
+	if name := tc.resolved_call_name(call_id) {
+		if name != 'array.map' {
+			return false
+		}
+	}
+	clean := unalias_type(result_type)
+	elem_type := match clean {
+		Array { *clean.elem_type }
+		ArrayFixed { *clean.elem_type }
+		else { return false }
+	}
+	return tc.ownership_default_clone_missing_method(elem_type) == none
+}
+
 fn (tc &TypeChecker) ownership_type_uses_builtin_filter(recv_type Type) bool {
+	return tc.ownership_type_uses_builtin_array_method(recv_type, 'filter')
+}
+
+fn (tc &TypeChecker) ownership_type_uses_builtin_array_method(recv_type Type, method string) bool {
 	clean := unalias_and_unwrap_pointer_type(recv_type)
 	if clean !is Array && clean !is ArrayFixed {
 		return false
 	}
-	for name in receiver_method_name_candidates(unwrap_pointer(recv_type), 'filter', tc.cur_module) {
-		if name in tc.fn_ret_types && tc.method_can_be_called_on_receiver(recv_type, 'filter', name)
+	for name in receiver_method_name_candidates(unwrap_pointer(recv_type), method, tc.cur_module) {
+		if name in tc.fn_ret_types && tc.method_can_be_called_on_receiver(recv_type, method, name)
 			&& !tc.ownership_fn_declared_in_builtin(name) {
 			return false
 		}
@@ -14334,6 +14397,10 @@ fn (tc &TypeChecker) ownership_type_uses_builtin_filter(recv_type Type) bool {
 }
 
 fn (tc &TypeChecker) ownership_filter_receiver_id(id flat.NodeId) flat.NodeId {
+	return tc.ownership_array_method_receiver_id(id, 'filter')
+}
+
+fn (tc &TypeChecker) ownership_array_method_receiver_id(id flat.NodeId, method string) flat.NodeId {
 	call_id := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(call_id) {
 		return flat.empty_node
@@ -14343,7 +14410,7 @@ fn (tc &TypeChecker) ownership_filter_receiver_id(id flat.NodeId) flat.NodeId {
 		return flat.empty_node
 	}
 	callee := tc.a.child_node(node, 0)
-	if callee.kind != .selector || callee.value != 'filter' || callee.children_count == 0 {
+	if callee.kind != .selector || callee.value != method || callee.children_count == 0 {
 		return flat.empty_node
 	}
 	return tc.a.child(callee, 0)
