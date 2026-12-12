@@ -1,4 +1,4 @@
-fn a() {}
+fn fixed_first() {}
 
 fn b() {}
 
@@ -59,17 +59,17 @@ fn test_any_all_of_voidptrs() {
 }
 
 fn test_any_all_of_fns() {
-	fa := [a, b, c]!
+	fa := [fixed_first, b, c]!
 
 	assert fa.any(it == b)
 	assert fa.any(|x| x == b)
-	assert [a, b, c]!.any(it == b)
-	assert [a, b, c]!.any(|x| x == b)
+	assert [fixed_first, b, c]!.any(it == b)
+	assert [fixed_first, b, c]!.any(|x| x == b)
 
 	assert !fa.all(it == v)
 	assert !fa.all(|x| x == v)
-	assert ![a, b, c]!.all(it == v)
-	assert ![a, b, c]!.all(|x| x == v)
+	assert ![fixed_first, b, c]!.all(it == v)
+	assert ![fixed_first, b, c]!.all(|x| x == v)
 }
 
 fn test_contains_of_ints() {
@@ -112,16 +112,16 @@ fn test_contains_of_voidptrs() {
 }
 
 fn test_contains_of_fns() {
-	fa := [a, b, c]!
+	fa := [fixed_first, b, c]!
 	mut fi := fa.contains(b)
 	dump(fi)
 	assert fi
-	assert [a, b, c]!.contains(b)
+	assert [fixed_first, b, c]!.contains(b)
 
 	fi = fa.contains(v)
 	dump(fi)
 	assert !fi
-	assert ![a, b, c]!.contains(v)
+	assert ![fixed_first, b, c]!.contains(v)
 }
 
 fn test_index_of_ints() {
@@ -164,16 +164,16 @@ fn test_index_of_voidptrs() {
 }
 
 fn test_index_of_fns() {
-	fa := [a, b, c]!
+	fa := [fixed_first, b, c]!
 	mut fi := fa.index(b)
 	dump(fi)
 	assert fi == 1
-	assert [a, b, c]!.index(b) == 1
+	assert [fixed_first, b, c]!.index(b) == 1
 
 	fi = fa.index(v)
 	dump(fi)
 	assert fi == -1
-	assert [a, b, c]!.index(v) == -1
+	assert [fixed_first, b, c]!.index(v) == -1
 }
 
 fn test_fixed_array_map() {
