@@ -169,7 +169,7 @@ pub fn open(path string) !File {
 		/*
 	$if linux {
 		$if !android {
-			fd := C.syscall(sys_open, path.str, 511)
+			fd := int(C.syscall(sys_open, path.str, 511))
 			if fd == -1 {
 				return error('failed to open file "${path}"')
 			}
@@ -374,7 +374,7 @@ pub fn (mut f File) write(buf []u8) !int {
 	$if linux {
 		$if !android {
 			res := C.syscall(sys_write, f.fd, s.str, s.len)
-			return res
+			return int(res)
 		}
 	}
 	*/

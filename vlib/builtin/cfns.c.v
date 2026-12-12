@@ -328,7 +328,14 @@ fn C.WTERMSIG(status i32) i32
 @[trusted]
 fn C.isatty(fd i32) i32
 
-fn C.syscall(number i32, va ...voidptr) i32
+// libc declares `long syscall(long, ...)`. Keep the target's C long width:
+// a fixed i64 pushes an extra argument word on 32-bit targets, and reading
+// EDX as a high return word invents a value the libc function never writes.
+$if i386 || arm32 {
+	fn C.syscall(number i32, va ...voidptr) i32
+} $else {
+	fn C.syscall(number i64, va ...voidptr) i64
+}
 
 fn C.sysctl(name &i32, namelen u32, oldp voidptr, oldlenp voidptr, newp voidptr, newlen uint) i32
 
