@@ -19,6 +19,10 @@ fn two(id string, a ?string, b ?int, params Params) string {
 	return '${id} ${a or { 'none' }} ${b or { -1 }} ${params.key} ${params.count} ${params.mode}'
 }
 
+fn three(id string, a ?string, b ?int, c ?f64, params Params) string {
+	return '${id} ${a or { 'none' }} ${b or { -1 }} ${c or { -1.5 }} ${params.key} ${params.count} ${params.mode}'
+}
+
 fn by_ref(opt ?string, params &Params) string {
 	return '${opt or { 'none' }} ${params.key}'
 }
@@ -33,6 +37,14 @@ struct Receiver {
 
 fn (r Receiver) method(opt ?int, params Params) string {
 	return '${r.name} ${opt or { -1 }} ${params.key} ${params.count}'
+}
+
+fn (r Receiver) method_two(a ?string, b ?int, params Params) string {
+	return '${r.name} ${a or { 'none' }} ${b or { -1 }} ${params.key} ${params.count} ${params.mode}'
+}
+
+fn (r Receiver) method_three(a ?string, b ?int, c ?f64, params Params) string {
+	return '${r.name} ${a or { 'none' }} ${b or { -1 }} ${c or { -1.5 }} ${params.key} ${params.count} ${params.mode}'
 }
 
 fn test_named_params_arg_after_a_skipped_optional_arg() {
@@ -63,4 +75,18 @@ fn test_named_params_arg_after_a_skipped_optional_arg_in_other_call_forms() {
 	assert r.method(3, key: 'k') == 'r 3 k 7'
 	f := one
 	assert f('42', key: '0') == '42 [none] [0]'
+}
+
+fn test_explicit_optional_args_then_skipped_ones_then_several_named_params_args() {
+	assert two('x', 'a', key: 'k', count: 3, mode: .fast) == 'x a -1 k 3 fast'
+	assert two('x', none, 5, key: 'k', count: 3, mode: .fast) == 'x none 5 k 3 fast'
+	assert three('x', 'a', key: 'k', count: 3, mode: .fast) == 'x a -1 -1.5 k 3 fast'
+	assert three('x', none, 5, key: 'k', count: 3, mode: .fast) == 'x none 5 -1.5 k 3 fast'
+	assert three('x', 'a', 5, key: 'k', count: 3, mode: .fast) == 'x a 5 -1.5 k 3 fast'
+	r := Receiver{'r'}
+	assert r.method_two('a', key: 'k', count: 3, mode: .fast) == 'r a -1 k 3 fast'
+	assert r.method_two(none, 5, key: 'k', count: 3, mode: .fast) == 'r none 5 k 3 fast'
+	assert r.method_three('a', key: 'k', count: 3, mode: .fast) == 'r a -1 -1.5 k 3 fast'
+	assert r.method_three(none, 5, key: 'k', count: 3, mode: .fast) == 'r none 5 -1.5 k 3 fast'
+	assert r.method_three('a', 5, key: 'k', count: 3, mode: .fast) == 'r a 5 -1.5 k 3 fast'
 }

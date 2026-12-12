@@ -1,0 +1,17 @@
+vlib/v/checker/tests/params_struct_after_skipped_option_and_required_param_err.vv:19:10: error: expected 4 arguments, but got 2
+   17 | 
+   18 | fn main() {
+   19 |     println(call('42', key: 'k'))
+      |             ~~~~~~~~~~~~~~~~~~~~
+   20 |     r := Receiver{'r'}
+   21 |     println(r.method(key: 'k'))
+Details: have (string, string)
+         want (string, ?string, int, Params)
+vlib/v/checker/tests/params_struct_after_skipped_option_and_required_param_err.vv:21:12: error: expected 3 arguments, but got 1
+   19 |     println(call('42', key: 'k'))
+   20 |     r := Receiver{'r'}
+   21 |     println(r.method(key: 'k'))
+      |               ~~~~~~~~~~~~~~~~
+   22 | }
+Details: have (string)
+         want (?string, int, Params)
