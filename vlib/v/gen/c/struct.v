@@ -278,6 +278,27 @@ fn (mut g FlatGen) gen_pointer_value_struct_field(value_id flat.NodeId, expected
 	return false
 }
 
+// gen_c_static_struct_initializer marks only a direct value initializer, not
+// a struct expression nested in an address, cast, or other expression.
+fn (mut g FlatGen) gen_c_static_struct_initializer(id flat.NodeId, expected types.Type) bool {
+	if !g.static_c_initializer || g.ccompiler == 'cplusplus' || g.a.node(id).kind != .struct_init {
+		return false
+	}
+	want := unalias_type(expected)
+	if want !is types.Struct {
+		return false
+	}
+	actual := unalias_type(g.usable_expr_type(id))
+	if actual !is types.Struct || !g.type_names_match(actual, want) {
+		return false
+	}
+	old_id := g.static_struct_initializer_id
+	g.static_struct_initializer_id = int(id) + 1
+	g.gen_expr_with_expected_type(id, expected)
+	g.static_struct_initializer_id = old_id
+	return true
+}
+
 fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_name_id u32, field_name string, expected types.Type) {
 	if g.static_c_initializer {
 		if fixed := array_fixed_type(unalias_type(expected)) {
@@ -329,6 +350,9 @@ fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_
 		}
 	}
 	if g.gen_shared_field_expr_for_field(value_id, struct_name_id, field_name, expected) {
+		return
+	}
+	if g.static_c_initializer && g.gen_c_static_struct_initializer(value_id, expected) {
 		return
 	}
 	g.gen_struct_field_expr(value_id, expected)
@@ -983,7 +1007,13 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
 	if interface_fixed_fields.len > 0 {
 		g.write('({${name} ${interface_fixed_tmp} = ')
 	}
-	g.write('(${name}){')
+	if g.static_c_initializer && g.static_struct_initializer_id == int(id) + 1
+		&& effective_type is types.Struct && !is_optional_init
+		&& !g.is_interface_type_name(node.source_value_id()) {
+		g.write('{')
+	} else {
+		g.write('(${name}){')
+	}
 	mut allowed_fields := map[string]bool{}
 	if fields := g.struct_fields_for_type(lookup_name) {
 		for f in fields {
