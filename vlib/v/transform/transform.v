@@ -62,6 +62,9 @@ const optional_wrapper_access_marker = '__v3_optional_wrapper_access'
 const bound_method_array_index_marker = '__v3_bound_method_array_index'
 const array_accessor_index_marker = '__v3_array_accessor_index'
 const transformed_option_unwrap_access_marker = '__v3_transformed_option_unwrap_access'
+// transformed_interface_smartcast_access_marker marks the `_object` read built for an
+// interface smartcast, so transforming the lowered expression again keeps it as is.
+const transformed_interface_smartcast_access_marker = '__v3_transformed_interface_smartcast_access'
 // mut_optional_arg_marker marks the `&?&T` argument built for a `mut a ?T` parameter. The
 // `?T` view is stored separately as a numeric source type identity (mut_optional_arg_view_type).
 const mut_optional_arg_marker = '__v3_mut_optional_arg'
@@ -15089,7 +15092,8 @@ pub fn (mut t Transformer) transform_expr(id flat.NodeId) flat.NodeId {
 		}
 	}
 	if optional_wrapper_access_marker in node.generic_params()
-		|| transformed_option_unwrap_access_marker in node.generic_params() {
+		|| transformed_option_unwrap_access_marker in node.generic_params()
+		|| transformed_interface_smartcast_access_marker in node.generic_params() {
 		return id
 	}
 	if t.shared_map_read_locks.len > 0 && t.autolock_depth == 0 {
@@ -30914,6 +30918,9 @@ fn (mut t Transformer) apply_smartcast_contexts(base flat.NodeId, typ_id u32, co
 				flat.Op.dot
 			}
 			object := t.make_selector_op(current, '_object', flat.source_type_voidptr, field_op)
+			// Lowered strings, arrays and fixed arrays can transform this expression
+			// again; that must not smartcast the interface value a second time.
+			t.set_node_generic_params(int(object), [transformed_interface_smartcast_access_marker])
 			pointer_type := flat.source_type_composition_one(.pointer, qv)
 			cast := t.make_cast(pointer_type, object, pointer_type)
 			if pointer_target {
