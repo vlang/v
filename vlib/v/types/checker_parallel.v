@@ -2161,6 +2161,16 @@ fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_key
 						}
 					}
 				}
+			} else if callee.kind == .index {
+				// An explicit generic call, `helper[int](x)`, keeps its callee an index
+				// expression; the check resolved which function it calls.
+				if name := tc.resolved_call_name(flat.NodeId(i)) {
+					if hits := fn_keys[name] {
+						for cand_idx in hits {
+							alive[cand_idx] = true
+						}
+					}
+				}
 			}
 		}
 	}

@@ -10672,14 +10672,133 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 	// node shards can run on the worker pool and OR-merge deterministically.
 	mut alive := []bool{len: candidates.len}
 	tc.scan_unused_candidate_references(fn_keys, const_keys, mut alive)
+	// A private declaration named in a `$if` branch this build does not take is
+	// used there (see used_in_skipped_comptime_branch).
+	for cand_idx, cand in candidates {
+		if !alive[cand_idx] && tc.used_in_skipped_comptime_branch(cand, module_files) {
+			alive[cand_idx] = true
+		}
+	}
+	tc.mark_fns_named_in_generic_bodies(candidates, fn_keys, used_fns, mut alive)
 	for cand_idx in 0 .. candidates.len {
 		if alive[cand_idx] {
 			candidates[cand_idx].alive = true
 		}
 	}
-	// A private declaration named in a `$if` branch this build does not take is
-	// used there (see used_in_skipped_comptime_branch).
-	return candidates.filter(!it.alive && !tc.used_in_skipped_comptime_branch(it, module_files))
+	return candidates.filter(!it.alive)
+}
+
+// mark_fns_named_in_generic_bodies marks alive the function candidates that a
+// generic function or method which markused does not reach names. Such a body
+// is checked only for the instances a program asks for, so what it names has
+// no resolution for the reference scan to find: neither a function passed as a
+// value, as `r.register(helper)` does, nor an explicit generic call,
+// `helper[T](x)`, whose callee is still an index expression. Yet a generic that
+// is never instantiated uses what it names, as an uncalled public function
+// does. Without types, only a bare identifier that the body does not declare
+// itself (as a parameter, a `:=` variable or a loop variable) can name a
+// function, and only one of the generic's own module, since the candidates are
+// private. Selectors are field, method or module accesses, never a private
+// function of the same module. It walks only the generic declarations of the
+// modules with a function candidate left, and only when one is left: a build
+// without unused-function notices pays one pass over the few candidates.
+fn (mut tc TypeChecker) mark_fns_named_in_generic_bodies(candidates []UnusedDeclCandidate, fn_keys map[string][]int, used_fns map[string]bool, mut alive []bool) {
+	mut modules := map[string]bool{}
+	for cand_idx, cand in candidates {
+		if cand.is_fn && !alive[cand_idx] {
+			modules[cand.file_module] = true
+		}
+	}
+	if modules.len == 0 {
+		return
+	}
+	saved_file := tc.cur_file
+	saved_module := tc.cur_module
+	mut module_name := ''
+	mut file_module := ''
+	mut stack := []flat.NodeId{}
+	mut body := []flat.NodeId{}
+	mut locals := map[string]bool{}
+	for idx in tc.top_level_idx {
+		node := tc.a.nodes[idx]
+		if node.kind == .file {
+			tc.enter_file(node.value)
+			file_module = if tc.cur_module.len > 0 { tc.cur_module } else { 'main' }
+			continue
+		}
+		if node.kind == .module_decl {
+			module_name = node.value
+			continue
+		}
+		if file_module !in modules || node.kind != .fn_decl
+			|| tc.infer_decl_generic_param_ids(node).len == 0 {
+			continue
+		}
+		// What markused reaches, it followed into the instances.
+		qname := checker_qualified_fn_name(module_name, node.value)
+		if used_fns[node.value] || used_fns[qname] || used_fns[tc.cached_c_name(qname)] {
+			continue
+		}
+		body.clear()
+		locals.clear()
+		stack << flat.NodeId(idx)
+		for stack.len > 0 {
+			id := stack.pop()
+			current := tc.a.node(id)
+			body << id
+			match current.kind {
+				.param {
+					locals[current.value] = true
+				}
+				.decl_assign {
+					for lhs_id in tc.multi_assign_lhs_ids(*current) {
+						tc.add_generic_body_local(lhs_id, mut locals)
+					}
+				}
+				.for_in_stmt {
+					tc.add_generic_body_local(tc.a.child(current, 0), mut locals)
+					tc.add_generic_body_local(tc.a.child(current, 1), mut locals)
+				}
+				else {}
+			}
+			for i in 0 .. current.children_count {
+				child := tc.a.child(current, i)
+				if int(child) >= 0 && int(child) < tc.a.nodes.len {
+					stack << child
+				}
+			}
+		}
+		for id in body {
+			current := tc.a.node(id)
+			if current.kind != .ident || current.value.len == 0 || current.value in locals {
+				continue
+			}
+			if hits := fn_keys[current.value] {
+				for cand_idx in hits {
+					cand := candidates[cand_idx]
+					// A generic that names itself does not use itself.
+					if cand.is_fn && cand.file_module == file_module
+						&& cand.node_id != flat.NodeId(idx) {
+						alive[cand_idx] = true
+					}
+				}
+			}
+		}
+	}
+	tc.cur_file = saved_file
+	tc.cur_module = saved_module
+}
+
+// add_generic_body_local records the name that the declaration target `id`
+// (`x` or `mut x`) declares in a generic body.
+fn (tc &TypeChecker) add_generic_body_local(id flat.NodeId, mut locals map[string]bool) {
+	mut target := tc.a.node(id)
+	if target.kind == .prefix && target.children_count > 0 {
+		target = tc.a.child_node(target, 0)
+	}
+	if target.kind == .ident && target.value.len > 0 {
+		locals[target.value] = true
+	}
 }
 
 // used_in_skipped_comptime_branch reports whether a file of the candidate's own
