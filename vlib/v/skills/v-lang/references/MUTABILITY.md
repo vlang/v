@@ -66,6 +66,31 @@ fn main() {
 | `fn (mut t T)` | mutable; changes reach the caller's object |
 | `fn (mut t &T)` | rejected: use `(mut t T)` or `(t &T)` |
 
+Inherited generic `mut` methods also change an alias passed through a `mut` parameter.
+
+```v
+struct Counter {
+mut:
+	value int
+}
+
+type Count = Counter
+
+fn (mut c Counter) set[T](value T) {
+	c.value = int(value)
+}
+
+fn update(mut c Count) {
+	c.set(9)
+}
+
+fn main() {
+	mut c := Count{}
+	update(mut c)
+	assert c.value == 9
+}
+```
+
 ```v
 struct App {
 mut:

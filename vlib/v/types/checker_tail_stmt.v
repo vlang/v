@@ -17270,6 +17270,12 @@ pub fn (tc &TypeChecker) alias_method_value_receiver(id flat.NodeId) ?u32 {
 	if key_short_id != alias_short_id {
 		return none
 	}
+	// A same-named type in another module can own the inherited method. Its
+	// qualified declaration must not be mistaken for a method of this alias.
+	base_name := resolve_type_name_for_method(*alias.base_type)
+	if base_name != 0 && key.all_before_last('.') == flat.source_type_name(base_name) {
+		return none
+	}
 	return alias.source_type_id()
 }
 
