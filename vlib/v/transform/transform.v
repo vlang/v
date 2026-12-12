@@ -3600,7 +3600,13 @@ fn (t &Transformer) base_write_allowed(idx int) bool {
 }
 
 @[inline]
-fn (mut t Transformer) record_inplace_child_rewrite(slot int, child flat.NodeId) {
+fn (mut t Transformer) rewrite_child_slot(id flat.NodeId, slot int, child flat.NodeId) {
+	// An unchanged edge needs neither a parent update nor a relocation entry.
+	// Callers still invalidate the parent's type if the child changed in place.
+	if t.a.children[slot] == child {
+		return
+	}
+	t.a.set_child_slot(id, slot, child)
 	// Helper chunks append at temporary region offsets. Preserve the source-slot
 	// write so region relocation can shift its generated child id alongside the
 	// append block. The master chunk already appends at the final offset.
@@ -3626,8 +3632,7 @@ fn (mut t Transformer) rewrite_children_in_place(id flat.NodeId, children []flat
 	}
 	for i, child in children {
 		slot := int(node.children_start) + i
-		t.a.set_child_slot(id, slot, child)
-		t.record_inplace_child_rewrite(slot, child)
+		t.rewrite_child_slot(id, slot, child)
 	}
 	t.invalidate_node_type_memo(idx)
 	if !t.preserve_inplace_expr_types && !isnil(t.tc) {
@@ -3648,8 +3653,7 @@ fn (mut t Transformer) rewrite_one_child_in_place(id flat.NodeId, child flat.Nod
 	if node.children_count != 1 {
 		return false
 	}
-	t.a.set_child_slot(id, int(node.children_start), child)
-	t.record_inplace_child_rewrite(int(node.children_start), child)
+	t.rewrite_child_slot(id, int(node.children_start), child)
 	t.invalidate_node_type_memo(idx)
 	if !t.preserve_inplace_expr_types && !isnil(t.tc) {
 		t.tc.invalidate_checked_expr_type(idx)
@@ -3669,10 +3673,8 @@ fn (mut t Transformer) rewrite_two_children_in_place(id flat.NodeId, first flat.
 	if node.children_count != 2 {
 		return false
 	}
-	t.a.set_child_slot(id, int(node.children_start), first)
-	t.a.set_child_slot(id, int(node.children_start) + 1, second)
-	t.record_inplace_child_rewrite(int(node.children_start), first)
-	t.record_inplace_child_rewrite(int(node.children_start) + 1, second)
+	t.rewrite_child_slot(id, int(node.children_start), first)
+	t.rewrite_child_slot(id, int(node.children_start) + 1, second)
 	t.invalidate_node_type_memo(idx)
 	if !t.preserve_inplace_expr_types && !isnil(t.tc) {
 		t.tc.invalidate_checked_expr_type(idx)
