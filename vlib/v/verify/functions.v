@@ -142,6 +142,8 @@ fn (mut g Generator) function(function Function) ! {
 	g.next_symbol = 0
 	g.deferred = []DeferredBlock{}
 	g.in_defer = false
+	g.validating_defer = false
+	g.validation_constants = []DeferredConstant{}
 	g.uses_arrays = false
 	g.constant_values = map[string]Value{}
 	g.constant_stack = []string{}

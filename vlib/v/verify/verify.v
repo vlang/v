@@ -120,6 +120,8 @@ mut:
 	assume_safety   bool
 	deferred        []DeferredBlock
 	in_defer        bool
+	validating_defer bool
+	validation_constants []DeferredConstant
 }
 
 // generate translates scalar contracts, assertions and safety checks into SMT-LIB queries.
