@@ -10389,6 +10389,7 @@ fn (mut b Builder) build_multi_return_value(ret_type TypeID, node flat.Node) Val
 		if b.is_int_type(b.value_type(value)) && b.is_int_type(field_type) {
 			value = b.coerce_int_value(value, field_type)
 		}
+		value = b.fixed_array_value(value, field_type)
 		b.emit2(.store, b.void_type, value, field_ptr)
 	}
 	return b.emit1(.load, ret_type, alloca)
