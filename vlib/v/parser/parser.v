@@ -225,8 +225,12 @@ mut:
 	anonymous_struct_types            AnonymousStructShapeCache
 	anonymous_union_types             AnonymousStructShapeCache
 	anonymous_struct_count            int
-	sql_query_data_aliases            map[string]bool
-	export_records                    []ExportRecord
+	// anonymous_aggregate_scope caches the name part that anonymous aggregates of
+	// anonymous_aggregate_scope_file get; see anonymous_aggregate_file_scope.
+	anonymous_aggregate_scope      string
+	anonymous_aggregate_scope_file string
+	sql_query_data_aliases         map[string]bool
+	export_records                 []ExportRecord
 	// The offsets of the `#line` directives of the file that are between statements, or in
 	// skipped code; report_misplaced_line_directives reports the others.
 	accepted_line_directives map[int]bool
@@ -18940,7 +18944,7 @@ fn (mut p Parser) parse_anonymous_aggregate_type(is_union bool) u32 {
 fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_names []string, field_types []u32, inferred bool, is_union bool, aggregate_start int) u32 {
 	p.anonymous_struct_count++
 	name_prefix := if is_union { 'AnonUnion' } else { 'AnonStruct' }
-	name := '${name_prefix}_${local_type_scope_part(p.cur_file)}_${p.anonymous_struct_count}'
+	name := '${name_prefix}_${p.anonymous_aggregate_file_scope()}_${p.anonymous_struct_count}'
 	name_id := flat.source_type_id(name)
 	p.a.synthesized_anon_struct_types[name_id] = true
 	if inferred {
@@ -18992,6 +18996,45 @@ fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_nam
 		}
 	}
 	return name_id
+}
+
+// anonymous_aggregate_file_scope returns the part of the generated names of the current file's
+// anonymous structs and unions that tells them apart from those of other files. It is the
+// file's path relative to the V root, the project root or the module search path that
+// contains it, so the generated C does not depend on where the sources are checked out. A
+// module's files share one directory, so its names stay unique; the C names add the module.
+fn (mut p Parser) anonymous_aggregate_file_scope() string {
+	if p.anonymous_aggregate_scope_file == p.cur_file && p.anonymous_aggregate_scope.len > 0 {
+		return p.anonymous_aggregate_scope
+	}
+	p.anonymous_aggregate_scope_file = p.cur_file
+	p.anonymous_aggregate_scope = local_type_scope_part(anonymous_aggregate_relative_path(p.cur_file,
+		p.prefs))
+	return p.anonymous_aggregate_scope
+}
+
+// anonymous_aggregate_relative_path returns `path` relative to the first root of `prefs`
+// that contains it, with `/` separators, or its file name when no root does.
+fn anonymous_aggregate_relative_path(path string, prefs &pref.Preferences) string {
+	if path.len == 0 {
+		return path
+	}
+	real := os.real_path(path).replace('\\', '/')
+	mut roots := []string{cap: prefs.module_search_paths.len + 2}
+	roots << prefs.vroot
+	roots << prefs.module_resolution_root
+	roots << prefs.module_search_paths
+	for root in roots {
+		if root.len == 0 {
+			continue
+		}
+		clean_root := os.real_path(root).replace('\\', '/').trim_right('/')
+		if clean_root.len > 0 && real.len > clean_root.len + 1 && real.starts_with(clean_root)
+			&& real[clean_root.len] == `/` {
+			return real[clean_root.len + 1..]
+		}
+	}
+	return os.file_name(real)
 }
 
 fn (p &Parser) current_local_type_scope() string {

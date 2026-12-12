@@ -7273,8 +7273,15 @@ fn (mut g FlatGen) struct_decls() {
 	mut interface_names := g.interfaces.keys().filter(!g.interface_name_is_specialized(it)
 		&& (!incremental_support_only || !g.cached_support_has_c_type(g.cname(flat.source_type_name(it)))))
 	interface_names.sort_with_compare(compare_interface_source_type_ids)
+	if !g.c_anon_members_ready {
+		// Only the program-body-only path gets here without type_forward_decls().
+		g.collect_c_anon_members(g.c_struct_decl_names())
+	}
 	for name in struct_names {
 		if g.skip_builtin_struct(name) {
+			continue
+		}
+		if g.c_anon_members.len > 0 && flat.source_type_id(name) in g.c_anon_members {
 			continue
 		}
 		if !c_struct_needs_typedef(name) && flat.source_type_id(name) !in g.tc.c_typedef_structs {
@@ -7298,6 +7305,9 @@ fn (mut g FlatGen) struct_decls() {
 		if g.program_body_only {
 			g.writeln('typedef ${tag} ${cn} ${cn};')
 		}
+	}
+	if g.program_body_only {
+		g.emit_c_anon_member_typedefs()
 	}
 	for name in sum_names {
 		cn := g.cname(name)
@@ -7609,7 +7619,11 @@ fn (g &FlatGen) collect_flattened_map_type_alias(typ_id u32, mut names map[strin
 // type_forward_decls returns type forward decls data for FlatGen.
 fn (mut g FlatGen) type_forward_decls() {
 	struct_names := g.c_struct_decl_names()
+	g.collect_c_anon_members(struct_names)
 	for name in struct_names {
+		if g.c_anon_members.len > 0 && flat.source_type_id(name) in g.c_anon_members {
+			continue
+		}
 		if g.skip_builtin_struct(name) {
 			// Header-backed C tags need their compatibility alias before optional wrappers
 			// and other generated declarations can refer to the bare C name.
@@ -7637,6 +7651,8 @@ fn (mut g FlatGen) type_forward_decls() {
 		}
 		g.writeln('typedef ${tag} ${cn} ${cn};')
 	}
+	// After the loop, which also names the C structs that contain the members.
+	g.emit_c_anon_member_typedefs()
 	sum_names := g.c_sum_decl_names()
 	for name in sum_names {
 		cn := g.cname(name)
@@ -7659,6 +7675,97 @@ fn (mut g FlatGen) type_forward_decls() {
 		g.writeln('typedef array Array;')
 	}
 	g.writeln('')
+}
+
+// CAnonMember is the member of a header-backed C aggregate whose anonymous C type an
+// anonymous V struct or union stands for.
+struct CAnonMember {
+	owner_id u32    // the C struct, or the anonymous aggregate that contains the member
+	field    string // the C spelling of the member
+}
+
+// collect_c_anon_members finds the anonymous structs and unions declared as members of
+// header-backed C structs (`struct C.X { m struct { ... } }`), and those nested in them.
+// The header gives such a member an anonymous type of its own that no V-generated struct
+// is compatible with, so copying the member out (`p := x.m`) would not compile. These V
+// types name the member's C type instead, which also keeps the header's layout, with the
+// members that the V declaration leaves out. A C struct that V lays out itself, with no
+// header, keeps generated anonymous structs: its member has their type.
+// `names` are the struct declarations of the generated C, from c_struct_decl_names.
+fn (mut g FlatGen) collect_c_anon_members(names []string) {
+	if g.c_anon_members_ready {
+		return
+	}
+	g.c_anon_members_ready = true
+	mut owners := []u32{}
+	for name in names {
+		if !name.starts_with('C.') {
+			continue
+		}
+		owner_id := flat.source_type_id(name)
+		fields := g.tc.structs[owner_id] or { continue }
+		// Most C structs have no anonymous member; skip_builtin_struct can read a file.
+		if fields.any(it.typ is types.Struct && is_anonymous_struct_type_name(it.typ.name_id))
+			&& g.skip_builtin_struct(name) {
+			owners << owner_id
+		}
+	}
+	for i := 0; i < owners.len; i++ {
+		owner_id := owners[i]
+		fields := g.tc.structs[owner_id] or { continue }
+		owner := types.Type(types.Struct{
+			name_id: owner_id
+		})
+		for field in fields {
+			field_type := field.typ
+			if field_type !is types.Struct {
+				continue
+			}
+			member_id := (field_type as types.Struct).name_id
+			if !is_anonymous_struct_type_name(member_id) || member_id in g.c_anon_members
+				|| member_id !in g.tc.structs {
+				continue
+			}
+			g.c_anon_members[member_id] = CAnonMember{
+				owner_id: owner_id
+				field:    g.field_c_name(owner, field.name)
+			}
+			owners << member_id
+		}
+	}
+}
+
+// emit_c_anon_member_typedefs declares the anonymous aggregates that stand for members of
+// C structs, once the C structs have their names.
+fn (mut g FlatGen) emit_c_anon_member_typedefs() {
+	if g.c_anon_members.len == 0 {
+		return
+	}
+	mut ids := g.c_anon_members.keys()
+	ids.sort_with_compare(compare_reflection_source_type_ids)
+	mut emitted := map[u32]bool{}
+	for id in ids {
+		g.emit_c_anon_member_typedef(id, mut emitted)
+	}
+}
+
+// emit_c_anon_member_typedef declares the anonymous aggregate `name_id` as the type of the
+// C member it stands for, after the aggregate that contains that member.
+fn (mut g FlatGen) emit_c_anon_member_typedef(name_id u32, mut emitted map[u32]bool) {
+	if emitted[name_id] {
+		return
+	}
+	emitted[name_id] = true
+	member := g.c_anon_members[name_id] or { return }
+	if member.owner_id in g.c_anon_members {
+		g.emit_c_anon_member_typedef(member.owner_id, mut emitted)
+	}
+	owner_ct := g.struct_cname(flat.source_type_name(member.owner_id))
+	cn := g.struct_cname(flat.source_type_name(name_id))
+	if g.cached_support_has_c_type(cn) {
+		return
+	}
+	g.writeln('typedef __typeof__(((${owner_ct}*)0)->${member.field}) ${cn};')
 }
 
 fn (mut g FlatGen) c_struct_decl_names() []string {
@@ -7897,8 +8004,12 @@ fn (g &FlatGen) c_sum_decl_names() []string {
 
 // emit_struct emits emit struct output for c.
 fn (mut g FlatGen) emit_struct(name string) {
-	old_module := g.tc.cur_module
 	name_id := flat.source_type_id(name)
+	if g.c_anon_members.len > 0 && name_id in g.c_anon_members {
+		// type_forward_decls() already declared it as the C member's own type.
+		return
+	}
+	old_module := g.tc.cur_module
 	g.tc.cur_module = g.fixed_array_typedef_type_module(name_id, old_module)
 	if fields := g.tc.structs[name_id] {
 		pack := g.struct_decl_pack_for_name(name_id)

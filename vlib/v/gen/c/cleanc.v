@@ -887,19 +887,23 @@ fn (mut seen PreseedTypeSeen) insert(typ &types.Type) bool {
 // FlatGen emits flat gen output used by c.
 pub struct FlatGen {
 mut:
-	sb                             strings.Builder
-	indent                         int
-	a                              &flat.FlatAst    = unsafe { nil }
-	used_fns                       &map[string]bool = unsafe { nil }
-	used_fn_names                  []string
-	fn_gen_items                   []FlatFnGenItem
-	top_level_node_ids             []i32
-	ast_string_literals            []string
-	ast_string_literals_ready      bool
-	ast_string_literals_interned   bool // preintern_ast_string_literals already ran beside the interface scan
-	ast_string_literals_parsed     int  // how many leading ast_string_literals come from parsed nodes
-	referenced_c_struct_ids        map[u32]bool
-	referenced_c_struct_ids_ready  bool
+	sb                            strings.Builder
+	indent                        int
+	a                             &flat.FlatAst    = unsafe { nil }
+	used_fns                      &map[string]bool = unsafe { nil }
+	used_fn_names                 []string
+	fn_gen_items                  []FlatFnGenItem
+	top_level_node_ids            []i32
+	ast_string_literals           []string
+	ast_string_literals_ready     bool
+	ast_string_literals_interned  bool // preintern_ast_string_literals already ran beside the interface scan
+	ast_string_literals_parsed    int  // how many leading ast_string_literals come from parsed nodes
+	referenced_c_struct_ids       map[u32]bool
+	referenced_c_struct_ids_ready bool
+	// c_anon_members maps each anonymous struct or union declared as a member of a
+	// header-backed C struct to that member; see collect_c_anon_members.
+	c_anon_members                 map[u32]CAnonMember
+	c_anon_members_ready           bool
 	c_struct_refs_handoff          &CStructRefsHandoff  = unsafe { nil } // set on a parallel interface scan worker
 	early_iface_impls              &EarlyInterfaceImpls = unsafe { nil } // the implementer lane's answers, for collect_interface_impls
 	embed_payload_node_ids         []i32 // `$embed_file` payload nodes, in AST order
@@ -4211,6 +4215,8 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.ast_string_literals_parsed = 0
 	g.referenced_c_struct_ids = map[u32]bool{}
 	g.referenced_c_struct_ids_ready = false
+	g.c_anon_members = map[u32]CAnonMember{}
+	g.c_anon_members_ready = false
 	g.embed_payload_node_ids = []i32{}
 	g.embed_payload_nodes_ready = false
 	g.direct_array_access = false
