@@ -247,6 +247,10 @@ fn main() {
 
 ## Comptime is `$`, and it excludes branches
 
+A generic callback's return type can be `void`. An explicit `call[void]` creates a
+specialization, and `$if T is void` selects its branch without treating `void` as an
+unresolved type parameter. See `generic_void_callback_test.v` for an executable example.
+
 Anything starting with `$` runs while the compiler runs. The branches of an
 `$if` are **excluded entirely** on a platform that does not match, which is the
 only reason a platform-specific import inside one is safe.

@@ -17082,6 +17082,9 @@ fn (mut t Transformer) generic_args_name_scan_scope_params(args_ids []u32) bool 
 fn (t &Transformer) generic_args_have_placeholders(args_ids []u32) bool {
 	if t.skip_generics { return false }
 	for arg_id in args_ids {
+		// A callback can bind T to void. Here it is a concrete type argument,
+		// even though expression-type recovery also uses void for missing values.
+		if arg_id == flat.source_type_void { continue }
 		if inferred_type_id(arg_id) || t.generic_arg_is_unresolved(arg_id) { return true }
 	}
 	return false
