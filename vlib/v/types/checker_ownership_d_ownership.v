@@ -300,6 +300,7 @@ mut:
 	autofree_guard_sources         map[string]string
 	autofree_closure_captures      map[string]bool
 	autofree_unsafe_aliases        map[string]bool
+	autofree_static_locals         map[string]bool
 	scope_frames                   []OwnershipScopeFrame
 	suppressed_checks              int
 	path_active                    bool
@@ -2336,6 +2337,7 @@ fn (mut tc TypeChecker) ownership_note_decl(name string) {
 	st.autofree_guard_sources.delete('${st.cur_fn}\x01${name}')
 	st.autofree_closure_captures.delete('${st.cur_fn}\x01${name}')
 	st.autofree_unsafe_aliases.delete('${st.cur_fn}\x01${name}')
+	st.autofree_static_locals.delete('${st.cur_fn}\x01${name}')
 	if st.scope_frames.len == 0 {
 		return
 	}
@@ -3713,39 +3715,40 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 // ownership_prescan_builtin_fresh_string_call reports a call of a builtin string method that
 // returns a new allocation. Prescanning precedes the checks that record call results.
 fn (mut tc TypeChecker) ownership_prescan_builtin_fresh_string_call(node flat.Node, local_types map[string]Type) bool {
-	if info := tc.ownership_prescan_call_info(node, local_types) {
-		return info.name in ['string.clone', 'string.to_owned', 'string.repeat']
-			&& tc.ownership_fn_declared_in_builtin(info.name)
-	}
-	if node.children_count == 0 {
-		return false
-	}
-	callee := tc.a.child_node(&node, 0)
-	if callee.kind != .selector || callee.children_count == 0
-		|| callee.value !in ['clone', 'to_owned', 'repeat'] {
-		return false
-	}
-	recv_id := tc.a.child(callee, 0)
-	recv_type := local_types[tc.ownership_expr_ident_name(recv_id)] or { tc.resolve_type(recv_id) }
-	return recv_type is String && tc.ownership_fn_declared_in_builtin('string.${callee.value}')
+	return tc.ownership_prescan_builtin_string_method_call(node, local_types, ['clone', 'to_owned',
+		'repeat'])
 }
 
 // ownership_prescan_builtin_bytes_call reports a call of the builtin `string.bytes`, which
 // copies the receiver into a new array.
 fn (mut tc TypeChecker) ownership_prescan_builtin_bytes_call(node flat.Node, local_types map[string]Type) bool {
+	return tc.ownership_prescan_builtin_string_method_call(node, local_types, ['bytes'])
+}
+
+// ownership_prescan_builtin_string_method_call reports a call of one of the builtin `string`
+// `methods`, resolving the receiver from the prescanned local types when the call is unresolved.
+fn (mut tc TypeChecker) ownership_prescan_builtin_string_method_call(node flat.Node, local_types map[string]Type, methods []string) bool {
 	if info := tc.ownership_prescan_call_info(node, local_types) {
-		return info.name == 'string.bytes' && tc.ownership_fn_declared_in_builtin(info.name)
+		if !info.name.starts_with('string.') {
+			return false
+		}
+		for method in methods {
+			if info.name.len == 'string.'.len + method.len && info.name.ends_with(method) {
+				return tc.ownership_fn_declared_in_builtin(info.name)
+			}
+		}
+		return false
 	}
 	if node.children_count == 0 {
 		return false
 	}
 	callee := tc.a.child_node(&node, 0)
-	if callee.kind != .selector || callee.children_count == 0 || callee.value != 'bytes' {
+	if callee.kind != .selector || callee.children_count == 0 || callee.value !in methods {
 		return false
 	}
 	recv_id := tc.a.child(callee, 0)
 	recv_type := local_types[tc.ownership_expr_ident_name(recv_id)] or { tc.resolve_type(recv_id) }
-	return recv_type is String && tc.ownership_fn_declared_in_builtin('string.bytes')
+	return recv_type is String && tc.ownership_fn_declared_in_builtin('string.${callee.value}')
 }
 
 // Only direct parameter-header returns guarantee that a synthetic slice argument
@@ -8634,6 +8637,10 @@ fn (mut tc TypeChecker) ownership_after_decl_assign(lhs_id flat.NodeId, rhs_id f
 		}
 	}
 	tc.ownership_note_decl(lhs_name)
+	if tc.autofree_mode && tc.valid_node_id(assign_id) && tc.a.node(assign_id).value == 'static' {
+		mut static_st := tc.ownership_state()
+		static_st.autofree_static_locals['${static_st.cur_fn}\x01${lhs_name}'] = true
+	}
 	// Record `local := &(index [as T])` so a later self-referential store `index = local`
 	// (as `toml`'s array-of-tables append does) can skip destroying the storage it aliases.
 	mut alias_st := tc.ownership_state()
@@ -14699,6 +14706,10 @@ fn (mut tc TypeChecker) ownership_mark_owned_name(name string, type_name_id u32,
 	if tc.autofree_mode && tc.visible_mut_param_binding_owns_name(name) {
 		return
 	}
+	// A `__global` or a `static` local outlives the function, which must not drop its value.
+	if tc.autofree_mode && tc.ownership_autofree_name_outlives_fn(name) {
+		return
+	}
 	mut st := tc.ownership_state()
 	st.owned_vars[name] = pos
 	st.owned_var_types.set_id(name, if type_name_id != 0 {
@@ -14707,6 +14718,18 @@ fn (mut tc TypeChecker) ownership_mark_owned_name(name string, type_name_id u32,
 		flat.source_type_string
 	})
 	st.moved_vars.delete(name)
+}
+
+// ownership_autofree_name_outlives_fn reports whether the storage `name` (or its root, for a
+// field or element path) belongs to a `__global` or a `static` local of the current function.
+fn (mut tc TypeChecker) ownership_autofree_name_outlives_fn(name string) bool {
+	root_end := name.index_any('.[')
+	root := if root_end > 0 { name[..root_end] } else { name }
+	st := tc.ownership_state()
+	if st.autofree_static_locals.len > 0 && st.autofree_static_locals['${st.cur_fn}\x01${root}'] {
+		return true
+	}
+	return tc.global_names.len > 0 && tc.ident_is_global_binding(root)
 }
 
 fn (mut tc TypeChecker) ownership_type_name_for_var(name string) u32 {
