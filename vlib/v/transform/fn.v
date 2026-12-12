@@ -7261,6 +7261,14 @@ fn (t &Transformer) source_enum_elem_type(file string, spelling_id u32) u32 {
 	return spelling_id
 }
 
+// make_scalar_str_call calls the builtin formatter `name` and keeps it reachable. Markused
+// predicts formatters from checker types; an automatic aggregate formatter lowered here may
+// still reach a scalar formatter that it did not predict, which left `f64__str` undefined.
+fn (mut t Transformer) make_scalar_str_call(name string, args []flat.NodeId) flat.NodeId {
+	t.mark_fn_used_name(name)
+	return t.make_call_typed(name, args, flat.source_type_string)
+}
+
 // wrap_string_conversion transforms wrap string conversion data for transform.
 fn (mut t Transformer) wrap_string_conversion(expr flat.NodeId, typ_id u32) flat.NodeId {
 	mut clean_type_id := typ_id
@@ -7491,38 +7499,38 @@ fn (mut t Transformer) wrap_string_conversion(expr flat.NodeId, typ_id u32) flat
 	}
 	match clean_typ {
 		flat.source_type_bool {
-			return t.make_call_typed('bool.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('bool.str', [expr])
 		}
 		flat.source_type_u8, flat.source_type_u16, flat.source_type_u32, flat.source_type_uint {
 			// C integer promotion would pass an untruncated `int` into the u64
 			// param (`u8(255) + u8(1)` is 256 in C); cast back to the value
 			// type first so the arithmetic wraps at the V type's width.
 			truncated := t.make_cast(clean_type_id, expr, clean_type_id)
-			return t.make_call_typed('strconv__format_uint', [truncated, t.make_int_literal(10)], flat.source_type_string)
+			return t.make_scalar_str_call('strconv__format_uint', [truncated, t.make_int_literal(10)])
 		}
 		flat.source_type_u64 {
-			return t.make_call_typed('u64.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('u64.str', [expr])
 		}
 		transform_source_type_u128 {
-			return t.make_call_typed('u128.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('u128.str', [expr])
 		}
 		flat.source_type_int, transform_identity_int_literal {
-			return t.make_call_typed('int.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('int.str', [expr])
 		}
 		flat.source_type_i8 {
-			return t.make_call_typed('i8.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('i8.str', [expr])
 		}
 		flat.source_type_i16 {
-			return t.make_call_typed('i16.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('i16.str', [expr])
 		}
 		flat.source_type_i32 {
-			return t.make_call_typed('i32.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('i32.str', [expr])
 		}
 		flat.source_type_i64 {
-			return t.make_call_typed('i64.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('i64.str', [expr])
 		}
 		transform_source_type_i128 {
-			return t.make_call_typed('i128.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('i128.str', [expr])
 		}
 		flat.source_type_char {
 			return t.make_call_typed('v3_char_string', [
@@ -7530,13 +7538,13 @@ fn (mut t Transformer) wrap_string_conversion(expr flat.NodeId, typ_id u32) flat
 			], flat.source_type_string)
 		}
 		flat.source_type_isize {
-			return t.make_call_typed('strconv__format_int', [expr, t.make_int_literal(10)], flat.source_type_string)
+			return t.make_scalar_str_call('strconv__format_int', [expr, t.make_int_literal(10)])
 		}
 		flat.source_type_f32 {
-			return t.make_call_typed('f32.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('f32.str', [expr])
 		}
 		flat.source_type_f64, transform_identity_float_literal {
-			return t.make_call_typed('f64.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('f64.str', [expr])
 		}
 		else {
 			if clean_typ in t.enum_types
