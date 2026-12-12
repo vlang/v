@@ -259,6 +259,25 @@ fn test_copy_preserves_reader_errors() {
 	}
 }
 
+fn test_cp_preserves_reader_error() {
+	mut src := CopyErrorReader{}
+	mut dst := MemWriter{}
+	cp(mut src, mut dst) or {
+		assert err.code() == 91
+		assert dst.data.bytestr() == 'ab'
+		return
+	}
+	assert false, 'reader error must propagate'
+}
+
+fn test_read_all_preserves_reader_error() {
+	if _ := read_all(reader: CopyErrorReader{}) {
+		assert false, 'reader error must propagate'
+	} else {
+		assert err.code() == 91
+	}
+}
+
 struct CopyErrorWriter {
 mut:
 	data []u8

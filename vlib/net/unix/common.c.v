@@ -1,5 +1,6 @@
 module unix
 
+import io
 import time
 import net
 
@@ -161,5 +162,5 @@ fn wrap_read_result(result int) !int {
 	if result != 0 {
 		return result
 	}
-	return error('none')
+	return io.Eof{}
 }
