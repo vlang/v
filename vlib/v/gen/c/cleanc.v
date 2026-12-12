@@ -5413,7 +5413,7 @@ fn (mut g FlatGen) gen_global_declaration_block() {
 	g.emit_object_file_internal_linkage(true)
 	g.builtin_abi_decls()
 	g.test_failure_helpers()
-	g.global_decls()
+	g.global_decls_with_initializer_prototypes()
 	g.emit_cache_const_init_declarations()
 	if !g.profile_uses_v_report() { g.gen_profile_support() }
 	g.emit_coverage_support()
@@ -26745,6 +26745,8 @@ fn (mut g FlatGen) gen_c_static_initializer(id flat.NodeId, typ types.Type) {
 	g.static_c_initializer = true
 	if fixed := array_fixed_type(unalias_type(typ)) {
 		g.gen_c_static_fixed_array_initializer(id, fixed)
+	} else if g.a.node(id).kind == .string_literal && unalias_type(typ) is types.String {
+		g.write(g.const_initializer_to_string(id, []string{}))
 	} else {
 		g.gen_expr_with_expected_type(id, typ)
 	}
@@ -26844,6 +26846,42 @@ fn (mut g FlatGen) emit_thread_local_storage(cname string, ct string, dims strin
 	g.emit_tinyc_pthread_value_slot_initialized(cname, ct, dims, initialize)
 	init := if initializer == '' { '' } else { ' = ${initializer}' }
 	g.emit_thread_local_decl_after_tinyc('${prefix}${ct} ${cname}${dims}${init};')
+}
+
+// global_decls_with_initializer_prototypes declares functions used by C static
+// initializers before the globals. Inspect the generated declarations once, so
+// references introduced by nested field defaults retain their resolved names.
+fn (mut g FlatGen) global_decls_with_initializer_prototypes() {
+	if g.global_cinit_names.len == 0 {
+		g.global_decls()
+		return
+	}
+	start := g.sb.len
+	g.global_decls()
+	declarations := g.sb.cut_to(start)
+	old_module := g.tc.cur_module
+	old_file := g.tc.cur_file
+	old_refs := g.cache_decl_refs
+	old_demand := g.cache_decl_demand
+	g.cache_decl_refs = map[string]bool{}
+	g.cache_collect_declaration_refs(declarations)
+	mut items := []FlatFnGenItem{}
+	for item in g.ensure_fn_gen_items() {
+		if g.cache_decl_refs[item.c_name] {
+			items << item
+		}
+	}
+	mut forwarded := []string{}
+	g.forward_decl_items(items, mut forwarded)
+	g.cache_decl_demand = true
+	g.cached_header_forward_decls()
+	unsafe { g.cache_decl_refs.free() }
+	g.cache_decl_refs = old_refs
+	g.cache_decl_demand = old_demand
+	g.tc.cur_file = old_file
+	g.tc.cur_module = old_module
+	g.write(declarations)
+	unsafe { declarations.free() }
 }
 
 fn (mut g FlatGen) global_decls() {
