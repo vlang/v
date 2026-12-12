@@ -102,3 +102,41 @@ fn test_prefixed_and_float_literals_keep_their_meaning() {
 	assert 010.5 == 10.5
 	assert 01e2 == 100.0
 }
+
+const leading_zero_eight_chars = 'abcdefgh'
+const leading_zero_ten_chars = 'abcdefghij'
+
+@[attribute]
+struct LeadingZeroSchema {
+	kind int
+}
+
+@[LeadingZeroSchema(kind: 010)]
+fn leading_zero_schema_target() {}
+
+fn test_leading_zero_comptime_conditions_are_decimal() {
+	mut eight_matches := false
+	$if leading_zero_eight_chars.len == 010 {
+		eight_matches = true
+	}
+	assert !eight_matches
+	mut ten_matches := false
+	$if leading_zero_ten_chars.len == 010 {
+		ten_matches = true
+	}
+	assert ten_matches
+	mut ten_matches_separated := false
+	$if leading_zero_ten_chars.len == 0_10 {
+		ten_matches_separated = true
+	}
+	assert ten_matches_separated
+	mut schema_matches := false
+	$for attr in leading_zero_schema_target.attributes {
+		$if attr is LeadingZeroSchema {
+			$if attr.kind == 10 {
+				schema_matches = true
+			}
+		}
+	}
+	assert schema_matches
+}

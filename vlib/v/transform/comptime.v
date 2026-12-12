@@ -1832,9 +1832,12 @@ fn comptime_attribute_schema_field_cond_value(field AttributeSchemaFieldInfo, ra
 			comptime_cond_string_literal(comptime_attr_unquote(raw))
 		}
 		.integer {
-			if value := strconv.parse_int(raw, 0, 64) {
+			// Without a `0b`, `0o` or `0x` prefix a V integer is decimal, so `010` is 10.
+			base := util.v_literal_parse_base(raw)
+			digits := if base == 10 && raw.contains('_') { raw.replace('_', '') } else { raw }
+			if value := strconv.parse_int(digits, base, 64) {
 				value.str()
-			} else if value := strconv.parse_uint(raw, 0, 64) {
+			} else if value := strconv.parse_uint(digits, base, 64) {
 				value.str()
 			} else {
 				raw

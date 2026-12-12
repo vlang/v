@@ -7444,8 +7444,8 @@ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
 			else { none }
 		}
 	}
-	a := strconv.parse_int(left, 0, 64) or { return none }
-	b := strconv.parse_int(right, 0, 64) or { return none }
+	a := comptime_int_literal_value(left) or { return none }
+	b := comptime_int_literal_value(right) or { return none }
 	return match node.op {
 		.eq { (a == b).str() }
 		.ne { (a != b).str() }
@@ -7455,6 +7455,14 @@ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
 		.ge { (a >= b).str() }
 		else { none }
 	}
+}
+
+// comptime_int_literal_value parses an integer literal of a comptime condition. Without a
+// `0b`, `0o` or `0x` prefix it is decimal, as in V, so `010` is 10 and not octal 8.
+fn comptime_int_literal_value(text string) ?i64 {
+	base := util.v_literal_parse_base(text)
+	digits := if base == 10 && text.contains('_') { text.replace('_', '') } else { text }
+	return strconv.parse_int(digits, base, 64) or { return none }
 }
 
 fn (p &Parser) comptime_string_call_value(node flat.Node, depth int) ?string {
