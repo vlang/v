@@ -25529,12 +25529,6 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('static inline bool __v3_fixed_array_contains_u8(const u8* a, int len, u8 val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
 	g.writeln('static inline bool __v3_fixed_array_contains_int(const ${g.int_ct}* a, int len, ${g.int_ct} val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
 	g.writeln('static inline string Array_str(Array a) { if (a.element_size == 1) { u8* buf = (u8*)malloc((size_t)a.len + 1); if (a.len > 0) memcpy(buf, a.data, (size_t)a.len); buf[a.len] = 0; return (string){buf, a.len, 0}; } return (string){(u8*)"[]", 2, 1}; }')
-	g.writeln('#ifndef max_int')
-	g.writeln('#define max_int max_i32')
-	g.writeln('#endif')
-	g.writeln('#ifndef min_int')
-	g.writeln('#define min_int min_i32')
-	g.writeln('#endif')
 	g.writeln('')
 }
 
