@@ -12,7 +12,22 @@ fn (mut g Generator) resolve_calls(name string) ! {
 	}
 	mut calls := []string{}
 	g.collect_calls(function.node, mut locals, mut calls)!
-	g.functions[name] = Function{ ...function, calls: calls }
+	// A direct recursive edge uses induction within this function. Keep
+	// other edges in the graph so mutual cycles still fail ordering.
+	mut measure := ''
+	if name in calls {
+		for param in function.parameters {
+			if g.a.node(param.node).op == .dot { break }
+			if param.typ.is_integer() {
+				measure = param.name
+				break
+			}
+		}
+		if measure == '' {
+			return g.failure(g.a.node(function.node), 'recursion requires an ordinary function with an integer parameter')
+		}
+	}
+	g.functions[name] = Function{ ...function, calls: calls.filter(it != name), measure: measure }
 }
 
 fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string, mut calls []string) !string {
@@ -36,6 +51,10 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		mut target := callee.value
 		if callee.kind == .selector && callee.children_count == 1 {
 			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls)!
+			if owner == '' && callee.value == 'clone' && node.children_count == 1 {
+				// Translation checks that the receiver really is a dynamic array.
+				return ''
+			}
 			if owner == '' { return g.failure(callee, 'unsupported method receiver') }
 			target = '${owner}.${callee.value}'
 			g.method_targets[int(g.a.child(node, 0))] = target
@@ -55,7 +74,7 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 	return ''
 }
 
-// Bound expansion of branching call graphs even though recursion is rejected.
+// Bound expansion of branching call graphs even though recursive methods are rejected.
 const max_method_steps = 64
 
 struct MethodExit {

@@ -40,6 +40,11 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 				}
 			}
 			state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
+		} else if value.typ in [.array, .text] {
+			if writes[name] || writes['${name}[]'] {
+				fresh := g.loop_sequence(name, value, writes[name], mut state)
+				state.bindings[name] = Binding{ is_mut: true, value: fresh }
+			}
 		} else if writes[name] {
 			state.bindings[name] = Binding{ is_mut: true, value: g.fresh_scalar('loop ${name}', value.typ) }
 		}
@@ -87,6 +92,16 @@ fn (mut g Generator) loop_conditions(ids []flat.NodeId, phase string, mut state 
 fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 	if id == flat.empty_node { return }
 	node := g.a.node(id)
+	if node.kind == .index_assign && node.children_count == 2 {
+		index := g.a.child_node(node, 0)
+		if index.kind == .index && index.children_count == 2 {
+			writes['${g.a.child_node(index, 0).value}[]'] = true
+		}
+	}
+	if node.kind == .expr_stmt && node.children_count == 1 {
+		expr := g.a.child_node(node, 0)
+		if is_append(expr) { writes[g.a.child_node(expr, 0).value] = true }
+	}
 	if node.kind in [.assign, .selector_assign] && node.children_count == 2 {
 		lhs := g.a.child_node(node, 0)
 		if lhs.kind == .ident {

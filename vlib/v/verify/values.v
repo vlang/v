@@ -101,6 +101,9 @@ fn (mut g Generator) value_branch(id flat.NodeId, mut state State) !Value {
 
 fn (mut g Generator) value_statements(node &flat.Node, children []flat.NodeId, mut state State) !Value {
 	if children.len == 0 { return g.failure(node, 'empty value branch') }
+	saved := g.in_value_branch
+	g.in_value_branch = true
+	defer { g.in_value_branch = saved }
 	g.statements(children[..children.len - 1], mut state)!
 	last := g.a.node(children.last())
 	if last.kind == .if_expr { return g.if_value(last, mut state) }

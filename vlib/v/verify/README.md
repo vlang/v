@@ -1,7 +1,7 @@
 # verify
 
 `v.verify` generates and solves verification conditions for contracts, assertions,
-arithmetic safety, and immutable indexed reads in the experimental subset used by `v verify`.
+arithmetic safety, recursive descent, and indexed reads and writes in `v verify`.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,
@@ -28,6 +28,9 @@ during ordinary compilation.
 
 Functions are checked under their `requires` clauses; `ensures` conditions bind `result` at
 each return. Calls prove preconditions and use the callee's postconditions.
+Direct recursive calls must decrease the first integer parameter and keep it nonnegative.
+They use the same function's postconditions by induction. A self-call does not add a circular
+dependency. The decrease and body obligations must all succeed.
 Obligations are emitted in callee-first order. An obligation's `dependencies` identify
 functions whose checks must all succeed before a caller's proof can be accepted. An isolated
 caller query is conditional on those dependencies, not an unconditional verification result.
