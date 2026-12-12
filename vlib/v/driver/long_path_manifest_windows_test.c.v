@@ -173,8 +173,11 @@ fn test_tcc_icon_build_embeds_the_icon_and_the_manifest() ! {
 // test_tcc_build_with_another_arch_embeds_for_the_tcc_machine: the bundled TinyCC ignores
 // `-arch` and builds for its own machine, so the manifest object is built for that machine
 // too. An object for the `-arch` machine would make TinyCC fail and V fall back to GCC.
+// The bundled TinyCC is named by its path: for another `-arch`, `-cc tcc` is not the bundled
+// one, but the `tcc` on PATH, which only the TinyCC CI job has.
 fn test_tcc_build_with_another_arch_embeds_for_the_tcc_machine() ! {
-	if !os.is_file(os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')) {
+	tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
+	if !os.is_file(tcc) {
 		eprintln('skipped: no bundled tcc')
 		return
 	}
@@ -185,7 +188,7 @@ fn test_tcc_build_with_another_arch_embeds_for_the_tcc_machine() ! {
 	src := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
 	for arch in ['x86', 'arm64', 'rv64'] {
 		exe := os.join_path(root, 'hello_${arch}.exe')
-		res := cmdexec.run(@VEXE, ['-cc', 'tcc', '-arch', arch, '-o', exe, src])
+		res := cmdexec.run(@VEXE, ['-cc', tcc, '-arch', arch, '-o', exe, src])
 		assert res.exit_code == 0, res.output
 		assert !res.output.contains('falling back'), res.output
 		assert embeds_long_path_manifest(exe)!, arch
@@ -362,8 +365,10 @@ fn test_current_drive_rooted_output_gets_the_manifest() ! {
 	assert cmdexec.run(exe, []).output.contains('Hello, World!')
 }
 
-// test_gcc_build_removes_the_sidecar_of_an_earlier_build: MinGW links its own manifest, which
-// already declares longPathAware, so a sidecar with V's exact text is removed there as well.
+// test_gcc_build_removes_the_sidecar_of_an_earlier_build: V embeds no manifest in a GCC build.
+// A MinGW GCC that links a default manifest of its own makes Windows ignore the sidecar, so a
+// sidecar with V's exact text is removed there as well. One that links none (the MinGW-w64 GCC
+// of the GitHub Windows runners) keeps V's sidecar, which makes the executable longPathAware.
 fn test_gcc_build_removes_the_sidecar_of_an_earlier_build() ! {
 	os.find_abs_path_of_executable('gcc') or {
 		eprintln('skipped: no gcc')
@@ -378,8 +383,13 @@ fn test_gcc_build_removes_the_sidecar_of_an_earlier_build() ! {
 	os.write_file('${exe}.manifest', windows_long_path_manifest)!
 	res := cmdexec.run(@VEXE, ['-cc', 'gcc', '-o', exe, src])
 	assert res.exit_code == 0, res.output
-	assert windows_executable_has_manifest(exe)!
-	assert !os.exists('${exe}.manifest')
+	assert !embeds_long_path_manifest(exe)!
+	if windows_executable_has_manifest(exe)! {
+		assert !os.exists('${exe}.manifest')
+	} else {
+		assert os.read_file('${exe}.manifest')! == windows_long_path_manifest
+	}
+	assert cmdexec.run(exe, []).output.contains('Hello, World!')
 }
 
 // test_side_by_side_manifest_at_final_output_is_kept: a manifest of the user's own beside the
