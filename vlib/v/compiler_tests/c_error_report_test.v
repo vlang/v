@@ -57,3 +57,40 @@ fn test_final_c_compilation_failure_sends_a_report() {
 	assert report.c_error.contains('v_c_error_report_test_missing_header.h')
 	assert report.v_source == ''
 }
+
+fn test_linker_failure_reports_the_missing_symbol_without_paths() {
+	for cc_name in ['gcc', 'clang'] {
+		cc := os.find_abs_path_of_executable(cc_name) or { continue }
+		root := os.join_path(os.vtmp_dir(), 'v_private_linker_report_${tempname.unique_token()}')
+		os.mkdir(root)!
+		defer { os.rmdir_all(root) or {} }
+		source := os.join_path(root, 'main.c.v')
+		os.write_file(source, 'fn C.v_c_error_report_missing_symbol()
+fn main() {
+	unsafe { C.v_c_error_report_missing_symbol() }
+}
+')!
+		mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+		defer { listener.close() or {} }
+		listener.set_accept_timeout(110 * time.second)
+		url := 'http://127.0.0.1:${listener.addr()!.port()!}/bug-report'
+		receiver := spawn receive_c_error_report(mut listener)
+		args := ['-cc', cc, '-o', os.join_path(root, 'program'), source]
+		result, timed_out := cmdexec.run_merged_timed_with_env(@VEXE, args, 105_000, {
+			'V_C_ERROR_BUG_REPORT_URL':      url
+			'V_C_ERROR_BUG_REPORT_DISABLED': ''
+			'NO_PROXY':                      '127.0.0.1'
+			'no_proxy':                      '127.0.0.1'
+		}, false)
+		assert !timed_out, result.output
+		assert result.exit_code == 1, result.output
+		assert result.output.contains('Report id: test-report'), result.output
+		request := receiver.wait()!
+		report := json2.decode[ReceivedCErrorReport](request.data)!
+		assert report.c_error.contains('v_c_error_report_missing_symbol'), report.c_error
+		assert !report.c_error.contains('v_private_linker_report_'), report.c_error
+		assert !report.c_error.contains('linker command failed'), report.c_error
+		assert !report.c_error.contains('ld returned'), report.c_error
+		assert report.v_source == ''
+	}
+}
