@@ -6213,6 +6213,9 @@ provides `f64` context to untyped numeric literals; typed arguments still determ
 Nested generic calls preserve reference return types when passed directly to another generic
 call, including references stored as map values.
 
+A parameter declared as `[]T` still requires an array when its type argument is inferred.
+For `fn first[T](values []T) T`, `first([1, 2])` infers `T` as `int`, while `first(5)` is invalid.
+
 Generic variadic calls in a reflected field loop infer each scalar or array argument as one
 element. Spreading an array with `...` instead infers the variadic element type from its contents.
 For `fn accept[T](items ...T)`, both `accept(1, 2)` and `accept(...[1, 2])` infer `T` as `int`.

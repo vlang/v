@@ -17825,6 +17825,19 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		actual_pointer_depth, actual_pointer_base :=
 			type_pointer_depth_and_base(pointer_check_actual)
 		expected_pointer_depth, expected_pointer_base := type_pointer_depth_and_base(expected)
+		// An unresolved element type still requires an array. Inspect the pointee
+		// as well for `mut []T`, preserving fixed-array conversion and unknown values.
+		if expected_pointer_base is Array && type_contains_unknown(expected_pointer_base.elem_type)
+			&& actual_pointer_base !is Array && actual_pointer_base !is ArrayFixed
+			&& actual_pointer_base !is Unknown {
+			expected_name := if param := tc.visible_call_param_hinted(info, param_idx, mut param_hint) {
+				param.typ_text()
+			} else {
+				call_argument_type_name(expected)
+			}
+			tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${expected_name}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			continue
+		}
 		spawn_rvalue_address := expected_pointer_depth == actual_pointer_depth + 1
 			&& tc.call_is_direct_spawn_child(id)
 		mut pointer_value_arg := tc.pointer_value_compatible(actual, expected)
