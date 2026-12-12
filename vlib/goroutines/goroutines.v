@@ -167,6 +167,11 @@ pub mut:
 
 	// Shutdown
 	stopped bool
+
+	// Boehm GC cannot scan a fiber stack: while any goroutine runs on one,
+	// automatic collection is paused. Protected by atomic gc_fiber_depth.
+	gc_fiber_depth i32
+	gc_was_enabled bool
 }
 
 // GoroutineQueue is a simple linked-list queue of Goroutine's (matches Go's gQueue).
