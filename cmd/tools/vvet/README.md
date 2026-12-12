@@ -4,6 +4,9 @@
 `v vet directory/` applies the same checks to each V source file in the directory,
 including subdirectories, and reports their collected diagnostics.
 
+Documentation comments must immediately precede the function or its attributes.
+File headers and comments separated by blank lines do not document a function.
+
 Use `-F` for function-size notices, `-r` for repeated-expression notices, and `-I`
 for possible inlining notices. These options follow `vet`:
 
