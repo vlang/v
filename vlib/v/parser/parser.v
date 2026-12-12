@@ -113,6 +113,12 @@ mut:
 	cur_veb_ctx_name             string // source-level name of the active veb request context
 	veb_tmpl_counter             int    // monotonic id for unique `$veb.html`/`$tmpl` builder var names
 	has_veb_template             bool
+	generated_template_sources   []GeneratedTemplateSource
+	typed_template_names         map[string]string // typed-template key -> generated fn name, per file
+	typed_template_counter       int               // monotonic id for collision-free typed-template fn names
+	emitted_typed_templates      map[string]bool   // typed-template fns already emitted in this file
+	html_template_stack          []string          // active `@html`/`$html` typed templates, for cycle detection
+	in_generated_template        bool              // parsing generated template source, not a user file
 	pending_template_diagnostics []TemplateDiagnostic
 	may_have_local_types         bool
 	cur_struct                   string   // receiver type name of the current method, for `@STRUCT`
@@ -128,7 +134,8 @@ mut:
 	comptime_string_consts       map[string]bool
 	comptime_string_imports      map[string]string
 	comptime_local_values        map[string]string
-	imported_module_names        map[string]bool // import aliases in the current file; not captured by inlined template closures
+	imported_module_names        map[string]bool   // import aliases in the current file; not captured by inlined template closures
+	imported_module_aliases      map[string]string // import alias -> full module path, for alias-aware intrinsics
 	named_variant_import_types   map[u64]bool
 	named_variant_import_scans   map[string]bool
 	file_method_names            map[string]bool // qualified method names declared so far in the current file, for duplicate diagnostics
@@ -370,6 +377,9 @@ pub fn Parser.new(prefs &pref.Preferences) &Parser {
 		comptime_const_values:          map[string]string{}
 		comptime_local_values:          map[string]string{}
 		imported_module_names:          map[string]bool{}
+		imported_module_aliases:        map[string]string{}
+		typed_template_names:           map[string]string{}
+		emitted_typed_templates:        map[string]bool{}
 		file_method_names:              map[string]bool{}
 		local_binding_counts:           map[string]int{}
 		global_names:                   map[string]bool{}
@@ -569,6 +579,7 @@ fn (mut p Parser) reset_file_state(path string) {
 	p.comptime_value_undos.clear()
 	p.comptime_value_scopes.clear()
 	p.imported_module_names.clear()
+	p.imported_module_aliases.clear()
 	p.file_method_names.clear()
 	if !p.prefs.is_fmt && p.is_vsh_path(path) {
 		// V script mode: `os` is in scope from the first statement on, so the alias
@@ -649,6 +660,10 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 		p.a.source_texts[p.cur_file_id] = stable_src
 	}
 	p.has_veb_template = false
+	p.generated_template_sources.clear()
+	p.typed_template_names.clear()
+	p.emitted_typed_templates.clear()
+	p.html_template_stack.clear()
 	p.may_have_local_types = source_has_struct_or_union(stable_src)
 	p.unsupported_inline_asm_guards.clear()
 	if !p.prefs.supports_inline_asm && !p.supports_c_inline_asm_lowering()
@@ -785,6 +800,15 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 		}
 		if implicit_os_id := p.vsh_implicit_os_import(ids) {
 			ids << implicit_os_id
+		}
+	}
+	// Typed templates used anywhere in this file become top-level functions here, after
+	// the file body is parsed. Appending them to `ids` keeps them in the file node, so
+	// the checker and codegen see ordinary declarations.
+	if !p.prefs.is_fmt {
+		for decl in p.generated_template_sources {
+			ids << p.parse_top_level_from_source(decl.source, decl.template_path,
+				decl.call_pos, decl.source_lines, decl.mode, decl.helper, decl.signature)
 		}
 	}
 	start := p.add_children(ids)
@@ -4306,6 +4330,7 @@ fn (mut p Parser) import_stmt() flat.NodeId {
 	// an inlined template closure does not try to capture it as if it were a local.
 	if alias.len > 0 {
 		p.imported_module_names[alias] = true
+		p.imported_module_aliases[alias] = name
 	}
 	// selective import: import mod { sym1, sym2 }
 	if p.tok == .lcbr {
@@ -8638,10 +8663,13 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	// placeholder that `expand_veb_template_stmt` (called from parse_block_body)
 	// lowers into inline builder statements at the enclosing statement.
 	if p.tok == .name && p.lit == 'tmpl' {
-		return p.parse_veb_template_expr(false)
+		return p.parse_template_expr(.text)
+	}
+	if p.tok == .name && p.lit == 'html' {
+		return p.parse_template_expr(.html)
 	}
 	if p.tok == .name && p.lit == 'veb' && p.peek() == .dot {
-		return p.parse_veb_template_expr(true)
+		return p.parse_template_expr(.veb)
 	}
 	for p.tok != .semicolon && p.tok != .eof {
 		p.next()

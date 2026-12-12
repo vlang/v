@@ -1,0 +1,46 @@
+module main
+
+import x.templating.html
+
+struct Card {
+	name string
+}
+
+@[params]
+struct Opts {
+	title string
+}
+
+fn test_html_directive_renders_typed_partial() {
+	items := [Card{ name: '<x>' }, Card{ name: 'b' }]
+	out := $html('tmpl_html/list.html', items)
+	assert out.contains('<li>&lt;x&gt;</li>')
+	assert out.contains('<li>b</li>')
+}
+
+fn test_html_directive_inline() {
+	items := [Card{ name: '<x>' }]
+	out := $html('tmpl_html/list_inline.html', items)
+	assert out.trim_space() == '<ul><li>&lt;x&gt;</li>\n</ul>'
+}
+
+fn test_html_directive_in_untyped_parent() {
+	item := Card{ name: '<x>' }
+	out := $html('tmpl_html/untyped_parent_ok.html')
+	assert out.contains('<li>&lt;x&gt;</li>')
+}
+
+fn test_html_directive_path_requires_the_extension() {
+	// The path names the file exactly: `$html` and `@html` never append `.html`. The
+	// missing-extension diagnostic is covered by
+	// `vlib/v/parser/tests/tmpl_html_at_extension_hint_err.*`.
+	items := [Card{ name: '<x>' }]
+	out := $html('tmpl_html/list_ext.html', items)
+	assert out.contains('<li>&lt;x&gt;</li>')
+}
+
+fn test_html_directive_trailing_struct_args() {
+	items := [Card{ name: '<x>' }]
+	out := $html('tmpl_html/list_struct.html', items)
+	assert out.contains('<li title="T">&lt;x&gt;</li>')
+}

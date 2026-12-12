@@ -1,0 +1,7 @@
+module main
+
+import x.templating.html
+
+fn main() {
+	println($html('tmpl_html_not_found_err.html'))
+}

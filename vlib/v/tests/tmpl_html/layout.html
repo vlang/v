@@ -1,0 +1,6 @@
+@params page &Page, layout Layout
+<title>${layout.title}</title>
+<main>${layout.content}</main>
+@if sidebar := layout.sidebar
+<aside>${sidebar}</aside>
+@end

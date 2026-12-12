@@ -26,6 +26,13 @@ enum TmplState {
 	js     // <script>
 }
 
+// TmplMode selects how a template is rendered and what the generated value is.
+enum TmplMode {
+	text // $tmpl:     no escaping, returns string
+	veb  // $veb.html: @{} escaped, ${} raw, returns veb.Result
+	html // $html:     both escaped, returns <alias>.Html
+}
+
 fn (mut state TmplState) update(line string) {
 	trimmed_line := line.trim_space()
 	if is_html_open_tag('style', line) {
@@ -309,14 +316,20 @@ fn escape_bare_tmpl_dollar_interpolations(line string) string {
 }
 
 // escape_tmpl_comment_line prepares an HTML-comment template line for literal emission into a
-// generated `<bname>_parts << '...'` write. Like a normal text line it escapes bare `$name`
-// interpolations (via escape_bare_tmpl_dollar_interpolations) so the generated V source does not
-// treat them as string interpolation — `<!-- $schema -->` must render literally, not resolve a
-// variable — then escapes backslashes and single quotes for the string literal. `@{...}`/`${...}`
-// are left verbatim, matching a normal text line's handling. The literal-dollar marker is
-// finalized to `\$` after the backslash escaping so its backslash is not doubled.
-fn escape_tmpl_comment_line(line string) string {
-	return escape_bare_tmpl_dollar_interpolations(line).replace('\\', '\\\\').replace("'", "\\'").replace(tmpl_literal_dollar_marker, r'\$')
+// generated V string literal. `@`-interpolations are not expanded (a comment is text), but a
+// bare `$name` would still be a V interpolation, so it is marked literal before the line is
+// escaped. The literal-dollar marker is finalized to `\$` after the backslash escaping so its
+// backslash is not doubled. `$html` comments are fully literal; `$tmpl`/`$veb.html` keep the
+// legacy behavior.
+fn escape_tmpl_comment_line(line string, mode TmplMode) string {
+	if mode == .html {
+		// Comments are literal: no `${...}` interpolation, no `$$` escape. Escaping every
+		// dollar keeps `<!-- ${name} -->` from resolving a variable (and from breaking the
+		// generated V string when the expression contains quotes).
+		return line.replace('\\', '\\\\').replace("'", "\\'").replace('$', r'\$')
+	}
+	return escape_bare_tmpl_dollar_interpolations(line).replace('\\', '\\\\').replace("'",
+		"\\'").replace(tmpl_literal_dollar_marker, r'\$')
 }
 
 // tmpl_interp_format_split splits an `@{expr:fmt}` interpolation body at its
@@ -385,15 +398,15 @@ fn tmpl_format_is_string_safe(fmt string) bool {
 	return true
 }
 
-// tmpl_write_escaped_interpolation emits an escaped `${...}` interpolation for a
-// `$veb.html()` template, routing string values through `veb.filter_html`. A format
-// specifier is preserved: it stays outside the helper call for string-safe formats
-// (`veb.filter_html(expr):fmt`), and numeric/typed formats are emitted unescaped to
-// match v1, which only filters string interpolations.
-fn tmpl_write_escaped_interpolation(mut sb strings.Builder, content string) {
+// tmpl_write_escaped_interpolation emits an escaped `${...}` interpolation, routing the
+// value through `helper` (`veb.filter_html` or `<alias>.filter`). A format specifier is
+// preserved: it stays outside the helper call for string-safe formats
+// (`helper(expr):fmt`), and numeric/typed formats are emitted unescaped to match v1,
+// which only filters string interpolations.
+fn tmpl_write_escaped_interpolation(mut sb strings.Builder, content string, helper string) {
 	if expr, fmt := tmpl_interp_format_split(content) {
 		if tmpl_format_is_string_safe(fmt) {
-			sb.write_string('\${veb.filter_html(')
+			sb.write_string('\${${helper}(')
 			sb.write_string(expr)
 			sb.write_string('):')
 			sb.write_string(fmt)
@@ -405,19 +418,25 @@ fn tmpl_write_escaped_interpolation(mut sb strings.Builder, content string) {
 		}
 		return
 	}
-	sb.write_string('\${veb.filter_html(')
+	sb.write_string('\${${helper}(')
 	sb.write_string(content)
 	sb.write_string(')}')
 }
 
 // tmpl_line_content transforms one template line into the CONTENT of a single
 // `<bname>_parts << '<content>'` write (escaping quotes/backslashes and turning `@{expr}`
-// / `@ident` into `${expr}` interpolation). It does not include the wrapper. When
-// `escape` is set (a `$veb.html()` template), each interpolation is routed through
-// `veb.filter_html` so string values are HTML-escaped against injection.
-fn tmpl_line_content(line string, escape bool) string {
-	rewritten_line :=
-		escape_bare_tmpl_dollar_interpolations(rewrite_complex_template_at_expressions(line))
+// / `@ident` into `${expr}` interpolation). It does not include the wrapper. In
+// `.veb` mode only `@`-interpolations are routed through `helper`; in `.html` mode both
+// `$` and `@` are, so every value is escaped unless it is a trusted Html. `.text` mode
+// leaves both raw.
+fn tmpl_line_content(line string, mode TmplMode, helper string) string {
+	mut rewritten_line := line
+	if mode != .html {
+		// `$html` has no veb `@expr(...)` interpolation syntax: leave `@` text as
+		// written so a simple-state `.txt`/`.svg` template keeps `@html(...)` literal.
+		rewritten_line = rewrite_complex_template_at_expressions(rewritten_line)
+	}
+	rewritten_line = escape_bare_tmpl_dollar_interpolations(rewritten_line)
 	mut sb := strings.new_builder(rewritten_line.len + 16)
 	mut i := 0
 	for i < rewritten_line.len {
@@ -427,8 +446,24 @@ fn tmpl_line_content(line string, escape bool) string {
 			// before escaping the surrounding literal template text.
 			expr_end := find_tmpl_balanced_end(rewritten_line, i + 1, `{`, `}`)
 			if expr_end != -1 {
-				if ch == `@` && escape {
-					tmpl_write_escaped_interpolation(mut sb, rewritten_line[i + 2..expr_end - 1])
+				if mode == .html && ch == `@` {
+					// In `$html`, `@` is only the directive sigil. `@{...}` is the veb
+					// interpolation spelling; leave it as literal text (the template
+					// scanner reports it as an error) so `$html` has one value syntax.
+					sb.write_u8(`@`)
+					i++
+					continue
+				}
+				escaped := if mode == .html {
+					true
+				} else if mode == .veb {
+					ch == `@`
+				} else {
+					false
+				}
+				if escaped {
+					tmpl_write_escaped_interpolation(mut sb, rewritten_line[i + 2..expr_end - 1],
+						helper)
 				} else {
 					sb.write_u8(`$`)
 					sb.write_string(rewritten_line[i + 1..expr_end])
@@ -457,6 +492,11 @@ fn tmpl_line_content(line string, escape bool) string {
 				if i + 1 < rewritten_line.len {
 					next := rewritten_line[i + 1]
 					if next == `{` {
+						if mode == .html {
+							sb.write_u8(`@`)
+							i++
+							continue
+						}
 						sb.write_u8(`$`)
 						i++
 						continue
@@ -466,10 +506,16 @@ fn tmpl_line_content(line string, escape bool) string {
 						for end < rewritten_line.len && is_tmpl_ident_part(rewritten_line[end]) {
 							end++
 						}
-						if escape {
+						if mode == .html {
+							// Bare `@name` is veb shorthand, not `$html` syntax.
+							sb.write_u8(`@`)
+							i++
+							continue
+						}
+						if mode != .text {
 							// A bare `@ident` has no format specifier (it stops at the
 							// first non-identifier char), so wrap it directly.
-							sb.write_string('\${veb.filter_html(')
+							sb.write_string('\${${helper}(')
 							sb.write_string(rewritten_line[i + 1..end])
 							sb.write_string(')}')
 						} else {
@@ -487,7 +533,15 @@ fn tmpl_line_content(line string, escape bool) string {
 			}
 			`$` {
 				if i + 1 < rewritten_line.len && rewritten_line[i + 1] == `$` {
-					sb.write_string(r'\@')
+					if mode == .html {
+						// `$$` is the literal-dollar escape: `$${x}` renders `${x}`.
+						// The generated code is a V string literal, so the dollar itself
+						// must be escaped there; the following `{` is plain text.
+						sb.write_string(r'\$')
+					} else {
+						// Legacy `$tmpl`/`$veb.html` behavior.
+						sb.write_string(r'\@')
+					}
 					i += 2
 					continue
 				}
@@ -543,6 +597,7 @@ fn tmpl_name_is_keyword(name string) bool {
 struct TmplControlLine {
 	header              string
 	inline_body         string
+	inline_body_pos     int // offset of `inline_body` in the original line, -1 when absent
 	prefix              string
 	has_inline_body     bool
 	opens_brace_block   bool
@@ -552,48 +607,67 @@ struct TmplControlLine {
 struct TemplateControlSourceMap {
 	generated        string
 	inline_plain     string
-	inline_escaped   string
+	inline_mode      string
 	column_delta     int
 	directive_offset int
 	has_inline_body  bool
 }
 
+fn tmpl_trimmed_tail(line string, start int) (string, int) {
+	raw := line[start..]
+	trimmed := raw.trim_space()
+	if trimmed.len == 0 {
+		return '', line.len
+	}
+	lead := raw.index(trimmed) or { 0 }
+	return trimmed, start + lead
+}
+
 fn parse_tmpl_control_line(line string, directive string) TmplControlLine {
-	pos := tmpl_directive_pos(line, directive, []) or { return TmplControlLine{} }
-	remainder := line[pos + directive.len..].trim_space()
+	pos := tmpl_directive_pos(line, directive, []) or { return TmplControlLine{ inline_body_pos: -1 } }
+	remainder, remainder_pos := tmpl_trimmed_tail(line, pos + directive.len)
 	if remainder.len == 0 {
 		return TmplControlLine{
-			prefix: line[..pos]
+			prefix:          line[..pos]
+			inline_body_pos: -1
 		}
 	}
 	if remainder.ends_with('{') {
 		return TmplControlLine{
 			header:            remainder[..remainder.len - 1].trim_space()
 			prefix:            line[..pos]
+			inline_body_pos:   -1
 			opens_brace_block: true
 		}
 	}
 	if !remainder.ends_with('}') {
 		return TmplControlLine{
-			header: remainder
-			prefix: line[..pos]
+			header:          remainder
+			prefix:          line[..pos]
+			inline_body_pos: -1
 		}
 	}
 	close_pos := remainder.last_index('}') or {
 		return TmplControlLine{
-			header: remainder
-			prefix: line[..pos]
+			header:          remainder
+			prefix:          line[..pos]
+			inline_body_pos: -1
 		}
 	}
 	open_pos := remainder.index('{') or {
 		return TmplControlLine{
-			header: remainder
-			prefix: line[..pos]
+			header:          remainder
+			prefix:          line[..pos]
+			inline_body_pos: -1
 		}
 	}
+	body_raw := remainder[open_pos + 1..close_pos]
+	inline_body := body_raw.trim_space()
+	body_lead := if inline_body.len > 0 { body_raw.index(inline_body) or { 0 } } else { 0 }
 	return TmplControlLine{
 		header:              remainder[..open_pos].trim_space()
-		inline_body:         remainder[open_pos + 1..close_pos].trim_space()
+		inline_body:         inline_body
+		inline_body_pos:     remainder_pos + open_pos + 1 + body_lead
 		prefix:              line[..pos]
 		has_inline_body:     open_pos + 1 < close_pos
 		opens_brace_block:   true
@@ -602,12 +676,13 @@ fn parse_tmpl_control_line(line string, directive string) TmplControlLine {
 }
 
 fn parse_tmpl_else_line(line string) TmplControlLine {
-	pos := tmpl_directive_pos(line, '@else', []) or { return TmplControlLine{} }
-	remainder := line[pos + '@else'.len..].trim_space()
+	pos := tmpl_directive_pos(line, '@else', []) or { return TmplControlLine{ inline_body_pos: -1 } }
+	remainder, remainder_pos := tmpl_trimmed_tail(line, pos + '@else'.len)
 	if remainder.len == 0 {
 		return TmplControlLine{
-			header: 'else'
-			prefix: line[..pos]
+			header:          'else'
+			prefix:          line[..pos]
+			inline_body_pos: -1
 		}
 	}
 	if remainder.ends_with('{') {
@@ -615,31 +690,39 @@ fn parse_tmpl_else_line(line string) TmplControlLine {
 		return TmplControlLine{
 			header:            if suffix.len == 0 { 'else' } else { 'else ${suffix}' }
 			prefix:            line[..pos]
+			inline_body_pos:   -1
 			opens_brace_block: true
 		}
 	}
 	if !remainder.ends_with('}') {
 		return TmplControlLine{
-			header: if remainder.len == 0 { 'else' } else { 'else ${remainder}' }
-			prefix: line[..pos]
+			header:          if remainder.len == 0 { 'else' } else { 'else ${remainder}' }
+			prefix:          line[..pos]
+			inline_body_pos: -1
 		}
 	}
 	close_pos := remainder.last_index('}') or {
 		return TmplControlLine{
-			header: if remainder.len == 0 { 'else' } else { 'else ${remainder}' }
-			prefix: line[..pos]
+			header:          if remainder.len == 0 { 'else' } else { 'else ${remainder}' }
+			prefix:          line[..pos]
+			inline_body_pos: -1
 		}
 	}
 	open_pos := remainder.index('{') or {
 		return TmplControlLine{
-			header: if remainder.len == 0 { 'else' } else { 'else ${remainder}' }
-			prefix: line[..pos]
+			header:          if remainder.len == 0 { 'else' } else { 'else ${remainder}' }
+			prefix:          line[..pos]
+			inline_body_pos: -1
 		}
 	}
 	suffix := remainder[..open_pos].trim_space()
+	body_raw := remainder[open_pos + 1..close_pos]
+	inline_body := body_raw.trim_space()
+	body_lead := if inline_body.len > 0 { body_raw.index(inline_body) or { 0 } } else { 0 }
 	return TmplControlLine{
 		header:              if suffix.len == 0 { 'else' } else { 'else ${suffix}' }
-		inline_body:         remainder[open_pos + 1..close_pos].trim_space()
+		inline_body:         inline_body
+		inline_body_pos:     remainder_pos + open_pos + 1 + body_lead
 		prefix:              line[..pos]
 		has_inline_body:     open_pos + 1 < close_pos
 		opens_brace_block:   true
@@ -647,19 +730,19 @@ fn parse_tmpl_else_line(line string) TmplControlLine {
 	}
 }
 
-fn template_control_source_map(line string) ?TemplateControlSourceMap {
+fn template_control_source_map(line string, mode TmplMode, helper string) ?TemplateControlSourceMap {
 	if pos := line.index('@if ') {
 		control := parse_tmpl_control_line(line, '@if')
 		inline_source := control.prefix + control.inline_body
 		return TemplateControlSourceMap{
 			generated:        'if ${control.header} {'
 			inline_plain:     if control.has_inline_body {
-				tmpl_line_content(inline_source, false)
+				tmpl_line_content(inline_source, .text, '')
 			} else {
 				''
 			}
-			inline_escaped:   if control.has_inline_body {
-				tmpl_line_content(inline_source, true)
+			inline_mode:      if control.has_inline_body {
+				tmpl_line_content(inline_source, mode, helper)
 			} else {
 				''
 			}
@@ -674,12 +757,12 @@ fn template_control_source_map(line string) ?TemplateControlSourceMap {
 		return TemplateControlSourceMap{
 			generated:        'for ${control.header} {'
 			inline_plain:     if control.has_inline_body {
-				tmpl_line_content(inline_source, false)
+				tmpl_line_content(inline_source, .text, '')
 			} else {
 				''
 			}
-			inline_escaped:   if control.has_inline_body {
-				tmpl_line_content(inline_source, true)
+			inline_mode:      if control.has_inline_body {
+				tmpl_line_content(inline_source, mode, helper)
 			} else {
 				''
 			}
@@ -694,12 +777,12 @@ fn template_control_source_map(line string) ?TemplateControlSourceMap {
 		return TemplateControlSourceMap{
 			generated:        '} ${control.header} {'
 			inline_plain:     if control.has_inline_body {
-				tmpl_line_content(inline_source, false)
+				tmpl_line_content(inline_source, .text, '')
 			} else {
 				''
 			}
-			inline_escaped:   if control.has_inline_body {
-				tmpl_line_content(inline_source, true)
+			inline_mode:      if control.has_inline_body {
+				tmpl_line_content(inline_source, mode, helper)
 			} else {
 				''
 			}
@@ -723,6 +806,19 @@ struct TemplateSourceLine {
 	line int
 mut:
 	state TmplState
+}
+
+// GeneratedTemplateSource is a typed template function collected while parsing one file.
+// It is parsed at file scope once the file body is complete, so a template used inside a
+// function body still produces a top-level `fn`.
+struct GeneratedTemplateSource {
+	source        string
+	template_path string
+	call_pos      token.Pos
+	source_lines  []TemplateSourceLine
+	mode          TmplMode
+	helper        string
+	signature     TemplateSignature
 }
 
 struct TemplateDiagnostic {
@@ -915,14 +1011,40 @@ fn expand_veb_tr_shorthand(line string, ctx_name string) string {
 	return out
 }
 
+// TemplateOutput describes how a compiled template body emits its static text.
+// `parts` collects string chunks and joins them; a future `writer` mode can instead
+// write each chunk to an `io.Writer`, which is why the shape lives behind one struct.
+struct TemplateOutput {
+	str_start string
+	str_end   string
+	init      string
+	finish    string
+}
+
+// parts_template_output is the current output shape: collect chunks in `<bname>_parts`,
+// then bind `bname` to their join.
+fn parts_template_output(bname string) TemplateOutput {
+	parts_name := '${bname}_parts'
+	return TemplateOutput{
+		str_start: "\t${parts_name} << '"
+		str_end:   "'\n"
+		init:      'mut ${parts_name} := []string{}'
+		finish:    "${bname} := ${parts_name}.join('')"
+	}
+}
+
 // compile_template_file compiles the template at `template_file` into V source
 // that collects the rendered pieces in `<bname>_parts` and then declares
 // `bname := <bname>_parts.join('')`.
-// After the returned source runs, `bname` holds the rendered output. When `escape` is
-// set (a `$veb.html()` template), interpolated values are HTML-escaped via
-// `veb.filter_html`.
-fn (mut p Parser) compile_template_file(template_file string, bname string, escape bool) (string, []TemplateSourceLine) {
-	p.pending_template_diagnostics.clear()
+// After the returned source runs, `bname` holds the rendered output. `mode` selects the
+// escaping rule and `helper` is the function that escapes a value (`veb.filter_html` or
+// `<alias>.filter`).
+fn (mut p Parser) compile_template_file(template_file string, bname string, mode TmplMode, helper string) (string, []TemplateSourceLine) {
+	if mode != .html {
+		// Legacy `$tmpl`/`$veb.html` compilation starts with a clean diagnostic set;
+		// `$html` keeps the parent diagnostics so a nested `@html` can report its own.
+		p.pending_template_diagnostics.clear()
+	}
 	raw_lines := os.read_lines(template_file) or {
 		p.record_diagnostic('reading from template ${template_file} failed', p.tok_pos)
 		return "mut ${bname} := ''\n", []TemplateSourceLine{}
@@ -930,18 +1052,37 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, esca
 	root_path := os.real_path(template_file)
 	p.add_node(flat.veb_template_input_node(root_path))
 	mut lines := []TemplateSourceLine{cap: raw_lines.len}
+	mut params_line := 0
 	for line_index, line in raw_lines {
+		if mode == .html && is_template_params_line(line.trim_space()) {
+			// `@params` is the typed-template signature, not output. It is consumed by
+			// `parse_typed_template_call`; skip it so the body compiler never renders it.
+			// A template has exactly one signature; a second line would be silently
+			// ignored by `template_params` and leave its names undefined in the body.
+			if params_line > 0 {
+				p.pending_template_diagnostics << TemplateDiagnostic{
+					path:    root_path
+					line:    line_index + 1
+					start:   0
+					end:     line.len
+					message: 'template "${os.file_name(template_file)}" must declare `@params` only once'
+				}
+			} else {
+				params_line = line_index + 1
+			}
+			continue
+		}
 		lines << TemplateSourceLine{
 			text: line
 			path: root_path
 			line: line_index + 1
 		}
 	}
-	parts_name := '${bname}_parts'
-	tmpl_str_start := "\t${parts_name} << '"
-	tmpl_str_end := "'\n"
+	output := parts_template_output(bname)
+	tmpl_str_start := output.str_start
+	tmpl_str_end := output.str_end
 	mut source := strings.new_builder(1024)
-	source.writeln('mut ${parts_name} := []string{}')
+	source.writeln(output.init)
 	source.write_string(tmpl_str_start)
 
 	mut state := TmplState.simple
@@ -954,8 +1095,13 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, esca
 	mut seen_includes := map[string]bool{}
 	seen_includes[root_path] = true
 	for i := 0; i < lines.len; i++ {
-		line := lines[i].text
-		trimmed_line := line.trim_space()
+		mut line := lines[i].text
+		mut trimmed_line := line.trim_space()
+		if mode == .html && is_template_params_line(trimmed_line) {
+			// Also covers a stray `@params` in an included file: it is a signature, not
+			// output. Typed includes are rejected later; skipping keeps the body valid.
+			continue
+		}
 		if state != .simple {
 			state.update(line)
 		}
@@ -966,15 +1112,68 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, esca
 				if line.contains('-->') {
 					in_html_comment = false
 				}
-				source.writeln(escape_tmpl_comment_line(line))
+				source.writeln(escape_tmpl_comment_line(line, mode))
 				continue
 			}
 			if line.contains('<!--') {
 				if !line.contains('-->') {
 					in_html_comment = true
 				}
-				source.writeln(escape_tmpl_comment_line(line))
+				source.writeln(escape_tmpl_comment_line(line, mode))
 				continue
+			}
+		}
+		if mode == .html && line.contains('@include(') {
+			pos := line.index('@include(') or { 0 }
+			p.pending_template_diagnostics << TemplateDiagnostic{
+				path:    lines[i].path
+				line:    lines[i].line
+				start:   pos
+				end:     pos + '@include'.len
+				message: "`@include` is a line directive, not a call; write `@include 'path'` (or `@html('path', args)` for a typed partial)"
+			}
+			source.writeln(escape_tmpl_comment_line(line, mode))
+			continue
+		}
+		if mode == .html && line.contains('@include ') {
+			pos := line.index('@include ') or { 0 }
+			p.pending_template_diagnostics << TemplateDiagnostic{
+				path:    lines[i].path
+				line:    lines[i].line
+				start:   pos
+				end:     pos + '@include'.len
+				message: "`@include` is not available in `$html`; use `@html('path', args)` for typed partials"
+			}
+			source.writeln(escape_tmpl_comment_line(line, mode))
+			continue
+		}
+		if mode == .html {
+			nested_issues := nested_template_call_issues(line)
+			if nested_issues.len > 0 {
+				for issue in nested_issues {
+					p.pending_template_diagnostics << TemplateDiagnostic{
+						path:    lines[i].path
+						line:    lines[i].line
+						start:   issue.start
+						end:     issue.end
+						message: issue.message
+					}
+				}
+				// Emit the line literally so the broken `$html` call never reaches
+				// the generated V source (error recovery there is expensive).
+				source.writeln(escape_tmpl_comment_line(line, mode))
+				continue
+			}
+		}
+		if mode == .html && state == .html {
+			for issue in html_interpolation_issues(line) {
+				p.pending_template_diagnostics << TemplateDiagnostic{
+					path:    lines[i].path
+					line:    lines[i].line
+					start:   issue.start
+					end:     issue.end
+					message: issue.message
+				}
 			}
 		}
 		if line.contains('@include ') {
@@ -986,12 +1185,16 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, esca
 			i--
 			continue
 		}
+		if mode == .html && state == .html && line.contains('@html(') {
+			line = p.expand_html_template_calls(line, lines[i].path, lines[i].line, helper, true)
+			trimmed_line = line.trim_space()
+		}
 		// Keep an invalid keyword interpolation parseable here. The template parser
 		// reports both compatibility diagnostics after registering the template's
 		// real source file, avoiding an unbounded recovery loop in the generated V.
 		if state != .css && trimmed_line.starts_with('@import ') {
 			literal_line := line.replace_once('@import', '@@import')
-			source.writeln(tmpl_line_content(literal_line, escape))
+			source.writeln(tmpl_line_content(literal_line, mode, helper))
 			continue
 		}
 		if trimmed_line == '}' && brace_block_kinds.len > 0 && brace_block_kinds.last() == .control {
@@ -1007,7 +1210,7 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, esca
 			source.writeln('if ${control.header} {')
 			source.write_string(tmpl_str_start)
 			if control.has_inline_body {
-				source.writeln(tmpl_line_content(control.prefix + control.inline_body, escape))
+				source.writeln(tmpl_line_content(control.prefix + control.inline_body, mode, helper))
 			}
 			if control.closes_inline_block {
 				source.writeln(tmpl_str_end)
@@ -1033,7 +1236,7 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, esca
 			source.writeln('} ${control.header} {')
 			source.write_string(tmpl_str_start)
 			if control.has_inline_body {
-				source.writeln(tmpl_line_content(control.prefix + control.inline_body, escape))
+				source.writeln(tmpl_line_content(control.prefix + control.inline_body, mode, helper))
 			}
 			if control.closes_inline_block {
 				source.writeln(tmpl_str_end)
@@ -1051,7 +1254,7 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, esca
 			source.writeln('for ${control.header} {')
 			source.write_string(tmpl_str_start)
 			if control.has_inline_body {
-				source.writeln(tmpl_line_content(control.prefix + control.inline_body, escape))
+				source.writeln(tmpl_line_content(control.prefix + control.inline_body, mode, helper))
 			}
 			if control.closes_inline_block {
 				source.writeln(tmpl_str_end)
@@ -1063,10 +1266,10 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, esca
 			continue
 		}
 		if state == .simple {
-			source.writeln(tmpl_line_content(line, escape))
+			source.writeln(tmpl_line_content(line, mode, helper))
 			continue
 		}
-		if state != .simple {
+		if state != .simple && mode != .html {
 			if line.contains('@js ') {
 				pos := line.index('@js') or { continue }
 				source.write_string('<script src="')
@@ -1084,37 +1287,41 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, esca
 		}
 		match state {
 			.html {
-				line_t := line.trim_space()
-				if line_t.starts_with('span.') && line.ends_with('{') {
-					class := line.find_between('span.', '{').trim_space()
-					source.writeln('<span class="${class}">')
-					brace_block_kinds << .span
-					continue
-				} else if line_t.starts_with('.') && line.ends_with('{') {
-					class := line.find_between('.', '{').trim_space()
-					source.writeln('<div class="${class}">')
-					brace_block_kinds << .div
-					continue
-				} else if line_t.starts_with('#') && line.ends_with('{') {
-					class := line.find_between('#', '{').trim_space()
-					source.writeln('<div id="${class}">')
-					brace_block_kinds << .div
-					continue
-				} else if line_t == '}' {
-					if brace_block_kinds.len > 0 && brace_block_kinds.last() == .span {
-						source.writeln('</span>')
-						brace_block_kinds.delete_last()
-					} else {
-						source.writeln('</div>')
-						if brace_block_kinds.len > 0 && brace_block_kinds.last() == .div {
+				// `.class {`, `#id {` and `span.class {` are veb's tag sugar. `$html`
+				// keeps HTML literal, so it has no such shorthand.
+				if mode != .html {
+					line_t := line.trim_space()
+					if line_t.starts_with('span.') && line.ends_with('{') {
+						class := line.find_between('span.', '{').trim_space()
+						source.writeln('<span class="${class}">')
+						brace_block_kinds << .span
+						continue
+					} else if line_t.starts_with('.') && line.ends_with('{') {
+						class := line.find_between('.', '{').trim_space()
+						source.writeln('<div class="${class}">')
+						brace_block_kinds << .div
+						continue
+					} else if line_t.starts_with('#') && line.ends_with('{') {
+						class := line.find_between('#', '{').trim_space()
+						source.writeln('<div id="${class}">')
+						brace_block_kinds << .div
+						continue
+					} else if line_t == '}' {
+						if brace_block_kinds.len > 0 && brace_block_kinds.last() == .span {
+							source.writeln('</span>')
 							brace_block_kinds.delete_last()
+						} else {
+							source.writeln('</div>')
+							if brace_block_kinds.len > 0 && brace_block_kinds.last() == .div {
+								brace_block_kinds.delete_last()
+							}
 						}
+						continue
 					}
-					continue
 				}
 			}
 			.js {
-				source.writeln(tmpl_line_content(line, escape))
+				source.writeln(tmpl_line_content(line, mode, helper))
 				continue
 			}
 			.css {
@@ -1124,28 +1331,52 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, esca
 			else {}
 		}
 		// Only HTML text lines reach here (simple/js/css states are emitted and continue
-		// above), so expand veb's `%key` / `%raw key` translation shorthand before the
-		// line's `@`-interpolations are rendered, matching v1.
-		source.writeln(tmpl_line_content(expand_veb_tr_shorthand(line, p.veb_context_name()), escape))
+		// above). `%key` / `%raw key` is veb's translation shorthand; `$html` has no
+		// translation hook, so expand it only in `.veb` mode.
+		line_to_render := if mode == .veb {
+			expand_veb_tr_shorthand(line, p.veb_context_name())
+		} else {
+			line
+		}
+		source.writeln(tmpl_line_content(line_to_render, mode, helper))
 	}
 	source.writeln(tmpl_str_end)
-	source.writeln("${bname} := ${parts_name}.join('')")
+	source.writeln(output.finish)
 	return source.str(), lines
 }
 
-// parse_veb_template_expr consumes a `$tmpl('path')` or `$veb.html([...])` call
-// (the leading `$` is already consumed) and returns a `.veb_template` placeholder
-// node whose `value` is the resolved template file path and whose `typ` is
-// 'html' (for veb.html, yields a veb.Result) or 'tmpl' (yields a string).
-fn (mut p Parser) parse_veb_template_expr(is_html bool) flat.NodeId {
+// parse_template_expr consumes a `$tmpl('path')`, `$veb.html([...])` or `$html('path')`
+// call (the leading `$` is already consumed) and returns a `.veb_template` placeholder
+// node whose `value` is the resolved template file path and whose `typ` is 'tmpl',
+// 'veb' (yields a veb.Result) or 'html' (yields a trusted Html).
+fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 	call_start := int_max(0, p.span_start() - 1)
-	missing_veb_import := is_html && p.check_imports
-		&& !p.imported_module_names['veb']
-	if missing_veb_import {
-		p.record_diagnostic_span('`\$veb` cannot be used without importing veb', call_start,
-			call_start + 4)
+	mut helper := ''
+	mut missing_import := false
+	if mode == .veb {
+		missing_import = p.check_imports && !p.imported_module_names['veb']
+		if missing_import {
+			p.record_diagnostic_span('`\$veb` cannot be used without importing veb',
+				call_start, call_start + 4)
+		}
+	} else if mode == .html {
+		helper = p.template_module_alias()
+		if helper.len == 0 {
+			missing_import = true
+			if p.check_imports {
+				p.record_diagnostic_span('`\$html` cannot be used without importing x.templating.html',
+					call_start, call_start + 5)
+			}
+		} else {
+			// The generated `<alias>.filter(...)` / `<alias>.Html(...)` nodes are parsed
+			// into the separate `<veb-template>` file, so the checker's same-file scan
+			// cannot see them. Record the qualifier the way a skipped comptime branch is
+			// recorded, or the import is reported as unused.
+			p.a.comptime_skipped_qualifiers[flat.comptime_skipped_decl_key(p.cur_file,
+				helper)] = true
+		}
 	}
-	if is_html {
+	if mode == .veb {
 		p.next() // skip `veb`
 		p.check(.dot)
 		// Only `$veb.html(...)` lowers to a template. A mistyped or unrelated
@@ -1160,16 +1391,17 @@ fn (mut p Parser) parse_veb_template_expr(is_html bool) flat.NodeId {
 		}
 		p.next() // skip `html`
 	} else {
-		p.next() // skip `tmpl`
+		p.next() // skip `tmpl` or `html`
 	}
 	mut arg := ''
-	// `$tmpl(...)` / `$veb.html(...)` are call expressions; the `(...)` is what invokes
-	// the template. Without it there is no call to lower, so a bare `$veb.html` (no
-	// parentheses) must NOT fall through and resolve its empty argument to the valid
-	// no-arg handler-template lookup — that would render the handler template for an
-	// invalid comptime expression instead of diagnosing it. Require the call syntax and,
-	// when it is absent, fall back to the unknown-comptime handling (consume to the
-	// statement end and yield an empty string literal), exactly like `$veb.htm()` above.
+	// `$tmpl(...)` / `$veb.html(...)` / `$html(...)` are call expressions; the `(...)`
+	// is what invokes the template. Without it there is no call to lower, so a bare
+	// `$veb.html` (no parentheses) must NOT fall through and resolve its empty argument
+	// to the valid no-arg handler-template lookup — that would render the handler
+	// template for an invalid comptime expression instead of diagnosing it. Require the
+	// call syntax and, when it is absent, fall back to the unknown-comptime handling
+	// (consume to the statement end and yield an empty string literal), exactly like
+	// `$veb.htm()` above.
 	if p.tok != .lpar {
 		for p.tok != .semicolon && p.tok != .eof {
 			p.next()
@@ -1179,6 +1411,9 @@ fn (mut p Parser) parse_veb_template_expr(is_html bool) flat.NodeId {
 	p.next() // skip `(`
 	mut had_arg := false
 	mut arg_pos := token.Pos{}
+	mut args_src := ''
+	mut args_span_start := 0
+	mut args_span_end := 0
 	if p.tok != .rpar && p.tok != .eof && p.tok != .semicolon {
 		// The path may be a compile-time expression (a `const`, a local binding
 		// with a literal value, or a `+` concatenation of those), not just a raw
@@ -1188,11 +1423,51 @@ fn (mut p Parser) parse_veb_template_expr(is_html bool) flat.NodeId {
 		arg_pos = p.a.node(arg_id).pos
 		arg = p.resolve_tmpl_path_arg(arg_id)
 	}
+	if p.tok == .comma {
+		// Capture the remaining arguments verbatim. The typed-template call is re-parsed
+		// as an ordinary V call, so trailing struct literals (`title: ...`) and V's
+		// `@[params]` defaults are handled by the normal parser, not by `tmpl.v`.
+		args_start := p.tok_pos + 1
+		args_span_start = p.tok_pos
+		mut depth := 0
+		mut args_end := args_start
+		for p.tok != .eof && p.tok != .semicolon {
+			if p.tok == .lpar {
+				depth++
+			}
+			if p.tok == .rpar {
+				if depth == 0 {
+					args_end = p.tok_pos
+					break
+				}
+				depth--
+			}
+			p.next()
+		}
+		args_span_end = args_end
+		if args_end > args_start {
+			args_src = p.s.src[args_start..args_end].trim_space()
+		}
+	}
 	for p.tok != .rpar && p.tok != .eof && p.tok != .semicolon {
 		p.next()
 	}
 	if p.tok == .rpar {
 		p.next()
+	}
+	if p.in_generated_template {
+		call := match mode {
+			.veb { '\$veb.html' }
+			.html { '\$html' }
+			.text { '\$tmpl' }
+		}
+		message := if mode == .html {
+			'`${call}` cannot be used inside a template body; use `@html` for typed partials'
+		} else {
+			'`${call}` cannot be used inside a template body; use `@include` or call it from the handler'
+		}
+		p.record_diagnostic(message, call_start)
+		return p.add_val_id(5, '')
 	}
 	// An argument that is present but not a compile-time string (`$veb.html(runtime_path)`) is an
 	// unsupported dynamic path. Its unresolved '' must NOT reuse the no-arg sentinel, which
@@ -1203,19 +1478,33 @@ fn (mut p Parser) parse_veb_template_expr(is_html bool) flat.NodeId {
 	// and render '' instead of reporting the unsupported dynamic path. The empty literal is still
 	// returned so parsing can continue past the recorded error.
 	if had_arg && arg.len == 0 {
-		call := if is_html { '\$veb.html' } else { '\$tmpl' }
+		call := match mode {
+			.veb { '\$veb.html' }
+			.html { '\$html' }
+			.text { '\$tmpl' }
+		}
 		p.record_diagnostic('${call}() template path must be a compile-time string (a string literal, `const`, or a `+` of those); dynamic paths are not supported', p.tok_pos)
 		return p.add_val_id(5, '')
 	}
-	if missing_veb_import {
+	if missing_import {
 		return p.add_val_id(5, '')
 	}
-	path := p.resolve_veb_template_path(is_html, arg)
-	if !os.is_file(path) {
-		message := if is_html {
-			'veb HTML template "${path}" not found'
-		} else {
-			'template file "${arg}" not found'
+	mut path := ''
+	mut base_dir := ''
+	if mode == .html {
+		base_dir = os.dir(os.real_path(p.cur_file))
+		path = resolve_html_template_path_in(base_dir, arg) or { '' }
+	} else {
+		path = p.resolve_veb_template_path(mode == .veb, arg)
+	}
+	if path.len == 0 || !os.is_file(path) {
+		mut message := match mode {
+			.veb { 'veb HTML template "${path}" not found' }
+			.html { 'HTML template "${arg}" not found' }
+			.text { 'template file "${arg}" not found' }
+		}
+		if mode == .html && html_template_missing_extension(base_dir, arg) {
+			message += '; the path must include the file extension, did you mean "${arg}.html"?'
 		}
 		if had_arg && arg_pos.end >= arg_pos.offset {
 			p.record_diagnostic_span(message, arg_pos.offset, arg_pos.end)
@@ -1225,10 +1514,47 @@ fn (mut p Parser) parse_veb_template_expr(is_html bool) flat.NodeId {
 		return p.add_val_id(5, '')
 	}
 	p.has_veb_template = true
+	// Only `$html` has typed templates; `$tmpl`/`$veb.html` keep their legacy
+	// untyped behavior and do not consume `@params`.
+	if mode == .html {
+		params := template_params(path)
+		if args_src.len > 0 && params.text.len == 0 {
+			message := '`\$html` template "${arg}" has no `@params`; extra arguments are not supported'
+			if args_span_end > args_span_start {
+				p.record_diagnostic_span(message, args_span_start, args_span_end)
+			} else {
+				p.record_diagnostic(message, p.tok_pos)
+			}
+			return p.add_val_id(5, '')
+		}
+		if params.text.len > 0 {
+			if p.prefs.is_fmt {
+				// vfmt keeps the directive and its argument list verbatim. Lowering to the
+				// generated function call here would rewrite `$html('x', a)` into a call to
+				// a compiler-private function that does not exist in the source.
+				end := clamp_source_offset(p.prev_tok_end, p.s.src.len)
+				source := p.s.src[call_start..end]
+				id := p.a.add_node(flat.Node{
+					kind:  .ident
+					value: source
+					typ:   flat.source_type_id('__v3_formatter_raw')
+					pos:   token.new_span(p.cur_file_id, call_start, end)
+				})
+				p.a.formatter_sources[int(id)] = source
+				return id
+			}
+			return p.parse_typed_template_call(helper, path, params, args_src, call_start)
+		}
+	}
+	typ := match mode {
+		.veb { 'veb' }
+		.html { 'html' }
+		.text { 'tmpl' }
+	}
 	return p.add_node(flat.Node{
 		kind:  .veb_template
 		value: path
-		typ:   (if is_html { flat.source_type_id('html') } else { flat.source_type_id('tmpl') })
+		typ:   flat.source_type_id(typ)
 		pos:   p.span_to(call_start)
 	})
 }
@@ -1322,41 +1648,90 @@ fn (p &Parser) resolve_veb_template_path(is_html bool, arg string) string {
 	return direct
 }
 
-// parse_stmts_from_source parses `src` as a statement sequence using a temporary
-// sub-scanner, returning the parsed statement node ids. The parser's scanner and
-// token state are saved and restored around the call.
-fn (mut p Parser) parse_stmts_from_source(src string, template_path string, call_pos token.Pos, source_lines []TemplateSourceLine) []flat.NodeId {
+// TemplateParserState captures the parser's scanner and token state so a generated
+// source buffer can be parsed without disturbing the file currently being parsed.
+struct TemplateParserState {
+	s                     scanner.Scanner
+	file_id               int
+	tok                   token.Token
+	lit                   string
+	tok_pos               int
+	tok_end               int
+	prev_tok_end          int
+	peek_tok              token.Token
+	peek_lit              string
+	peek_pos              int
+	peek_end              int
+	has_peek              bool
+	in_generated_template bool
+}
+
+fn (p &Parser) save_template_parser_state() TemplateParserState {
+	return TemplateParserState{
+		s:                     p.s
+		file_id:               p.cur_file_id
+		tok:                   p.tok
+		lit:                   p.lit
+		tok_pos:               p.tok_pos
+		tok_end:               p.tok_end
+		prev_tok_end:          p.prev_tok_end
+		peek_tok:              p.peek_tok
+		peek_lit:              p.peek_lit
+		peek_pos:              p.peek_pos
+		peek_end:              p.peek_end
+		has_peek:              p.has_peek
+		in_generated_template: p.in_generated_template
+	}
+}
+
+fn (mut p Parser) restore_template_parser_state(state TemplateParserState) {
+	p.s = state.s
+	p.cur_file_id = state.file_id
+	p.tok = state.tok
+	p.lit = state.lit
+	p.tok_pos = state.tok_pos
+	p.tok_end = state.tok_end
+	p.prev_tok_end = state.prev_tok_end
+	p.peek_tok = state.peek_tok
+	p.peek_lit = state.peek_lit
+	p.peek_pos = state.peek_pos
+	p.peek_end = state.peek_end
+	p.has_peek = state.has_peek
+	p.in_generated_template = state.in_generated_template
+}
+
+// begin_generated_source registers `src` as a generated file named `name`, points the
+// scanner at it, and returns the file plus the node/diagnostic marks that
+// remap_template_source needs. The caller saves the parser state before calling it.
+fn (mut p Parser) begin_generated_source(src string, name string, call_pos token.Pos) (&token.File, string, int, int) {
 	// The AST owns every source buffer so zero-copy token views stay valid.
 	p.a.source_buffers << src
 	stable_src := p.a.source_buffers.last()
 	first_node := p.a.nodes.len
 	first_diagnostic := p.diagnostics.len
 	mut file_set := token.FileSet.new()
-	mut file := file_set.add_file('<veb-template>', stable_src.len)
+	mut file := file_set.add_file(name, stable_src.len)
 	file.index_lines(stable_src)
 	generated_file_id := p.next_file_id
 	p.next_file_id++
 	p.a.source_files[generated_file_id] = file
 	p.a.template_call_sites[generated_file_id] = token.new_pos(call_pos.id, call_pos.offset)
-
-	saved_s := p.s
-	saved_file_id := p.cur_file_id
-	saved_tok := p.tok
-	saved_lit := p.lit
-	saved_tok_pos := p.tok_pos
-	saved_tok_end := p.tok_end
-	saved_prev_tok_end := p.prev_tok_end
-	saved_peek_tok := p.peek_tok
-	saved_peek_lit := p.peek_lit
-	saved_peek_pos := p.peek_pos
-	saved_peek_end := p.peek_end
-	saved_has_peek := p.has_peek
-
 	p.s = scanner.new_scanner(p.prefs, .normal)
 	p.s.init(file, stable_src)
 	p.cur_file_id = generated_file_id
+	p.in_generated_template = true
 	p.has_peek = false
 	p.next()
+	return file, stable_src, first_node, first_diagnostic
+}
+
+// parse_stmts_from_source parses `src` as a statement sequence using a temporary
+// sub-scanner, returning the parsed statement node ids. The parser's scanner and
+// token state are saved and restored around the call.
+fn (mut p Parser) parse_stmts_from_source(src string, template_path string, call_pos token.Pos, source_lines []TemplateSourceLine, mode TmplMode, helper string) []flat.NodeId {
+	saved := p.save_template_parser_state()
+	file, stable_src, first_node, first_diagnostic := p.begin_generated_source(src,
+		'<veb-template>', call_pos)
 	// Isolate any bindings the re-parsed builder declares (e.g. its `mut <builder> := ''`)
 	// so they do not leak into the enclosing function's local-binding scope.
 	p.begin_local_binding_scope()
@@ -1372,24 +1747,37 @@ fn (mut p Parser) parse_stmts_from_source(src string, template_path string, call
 		}
 	}
 	p.end_local_binding_scope()
-	p.remap_template_source(first_node, first_diagnostic, file, stable_src, template_path, call_pos, source_lines)
-
-	p.s = saved_s
-	p.cur_file_id = saved_file_id
-	p.tok = saved_tok
-	p.lit = saved_lit
-	p.tok_pos = saved_tok_pos
-	p.tok_end = saved_tok_end
-	p.prev_tok_end = saved_prev_tok_end
-	p.peek_tok = saved_peek_tok
-	p.peek_lit = saved_peek_lit
-	p.peek_pos = saved_peek_pos
-	p.peek_end = saved_peek_end
-	p.has_peek = saved_has_peek
+	p.remap_template_source(first_node, first_diagnostic, file, stable_src, template_path, call_pos, source_lines, mode, helper, none)
+	p.restore_template_parser_state(saved)
 	return ids
 }
 
-fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, generated_file &token.File, generated_source string, template_path string, call_pos token.Pos, expanded_source_lines []TemplateSourceLine) {
+// parse_top_level_from_source parses `src` as top-level declarations using a temporary
+// sub-scanner, returning the parsed node ids. It is the file-scope counterpart of
+// parse_stmts_from_source, used to append generated typed-template functions.
+// `signature`, when present, maps the generated `fn ...(...)` line back to the template's
+// `@params` line.
+fn (mut p Parser) parse_top_level_from_source(src string, template_path string, call_pos token.Pos, source_lines []TemplateSourceLine, mode TmplMode, helper string, signature ?TemplateSignature) []flat.NodeId {
+	saved := p.save_template_parser_state()
+	file, stable_src, first_node, first_diagnostic := p.begin_generated_source(src,
+		'<template-fn>', call_pos)
+	mut ids := []flat.NodeId{}
+	for p.tok != .eof {
+		if p.tok == .semicolon {
+			p.next()
+			continue
+		}
+		id := p.top_level_stmt()
+		if int(id) >= 0 {
+			ids << id
+		}
+	}
+	p.remap_template_source(first_node, first_diagnostic, file, stable_src, template_path, call_pos, source_lines, mode, helper, signature)
+	p.restore_template_parser_state(saved)
+	return ids
+}
+
+fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, generated_file &token.File, generated_source string, template_path string, call_pos token.Pos, expanded_source_lines []TemplateSourceLine, mode TmplMode, helper string, signature ?TemplateSignature) {
 	root_path := os.real_path(template_path)
 	mut source_lines := expanded_source_lines.clone()
 	if source_lines.len == 0 {
@@ -1402,7 +1790,12 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 			}
 		}
 	}
-	action := p.template_action_name()
+	mut action := p.template_action_name()
+	if sig := signature {
+		if sig.action.len > 0 {
+			action = sig.action
+		}
+	}
 	mut source_paths := [root_path]
 	for source_line in source_lines {
 		if source_line.path !in source_paths {
@@ -1428,6 +1821,23 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 	}
 
 	generated_lines := generated_source.split_into_lines()
+	// The `@params` line is a signature, not output, so it is not part of the rendered
+	// body. Append it after the body lines to map the generated `fn ...(...)` line back to
+	// it: an error in the parameter list (a default value, an unknown type) then points at
+	// the template instead of at the generated function.
+	mut signature_index := -1
+	if sig := signature {
+		if registered := registered_sources[sig.path] {
+			if sig.line > 0 && sig.line <= registered.lines.len {
+				signature_index = source_lines.len
+				source_lines << TemplateSourceLine{
+					text: registered.lines[sig.line - 1]
+					path: sig.path
+					line: sig.line
+				}
+			}
+		}
+	}
 	mut source_line_map := []int{len: generated_lines.len, init: -1}
 	mut direct_map := []bool{len: generated_lines.len}
 	mut control_map := []bool{len: generated_lines.len}
@@ -1438,14 +1848,25 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 	// for each comparison made remapping quadratic in the template's length.
 	context_name := p.veb_context_name()
 	mut rendered_plain := []string{cap: source_lines.len}
-	mut rendered_escaped := []string{cap: source_lines.len}
+	mut rendered_mode := []string{cap: source_lines.len}
 	mut controls := []TemplateControlSourceMap{cap: source_lines.len}
 	mut has_control := []bool{cap: source_lines.len}
 	for source_line in source_lines {
-		expanded_template_line := expand_veb_tr_shorthand(source_line.text, context_name)
-		rendered_plain << tmpl_line_content(expanded_template_line, false)
-		rendered_escaped << tmpl_line_content(expanded_template_line, true)
-		if control := template_control_source_map(source_line.text) {
+		mut expanded_template_line := if mode == .veb {
+			expand_veb_tr_shorthand(source_line.text, context_name)
+		} else {
+			source_line.text
+		}
+		if mode == .html {
+			// `compile_template_file` lowers `@html(...)` before it renders the line, so
+			// the same expansion has to happen here. Without it a line with an `@html`
+			// call never matches its generated form and keeps the synthetic file name.
+			expanded_template_line = p.expand_html_template_calls(expanded_template_line,
+				source_line.path, source_line.line, helper, false)
+		}
+		rendered_plain << tmpl_line_content(expanded_template_line, .text, '')
+		rendered_mode << tmpl_line_content(expanded_template_line, mode, helper)
+		if control := template_control_source_map(source_line.text, mode, helper) {
 			controls << control
 			has_control << true
 		} else {
@@ -1457,9 +1878,9 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 	for generated_index, generated_line in generated_lines {
 		for template_index in template_search_start .. source_lines.len {
 			plain := rendered_plain[template_index]
-			escaped := rendered_escaped[template_index]
+			mode_rendered := rendered_mode[template_index]
 			matches_content := (plain.len > 0 && generated_line.contains(plain))
-				|| (escaped.len > 0 && generated_line.contains(escaped))
+				|| (mode_rendered.len > 0 && generated_line.contains(mode_rendered))
 			mut matches_control := false
 			mut matches_inline_body := false
 			mut column_delta := 0
@@ -1470,8 +1891,8 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 				matches_control = generated_line.trim_space() == control.generated
 				matches_inline_body = control.has_inline_body && ((control.inline_plain.len > 0
 					&& generated_line.contains(control.inline_plain))
-					|| (control.inline_escaped.len > 0
-						&& generated_line.contains(control.inline_escaped)))
+					|| (control.inline_mode.len > 0
+						&& generated_line.contains(control.inline_mode)))
 				column_delta = control.column_delta
 				directive_offset = control.directive_offset
 				control_has_inline_body = control.has_inline_body
@@ -1493,11 +1914,32 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 			}
 		}
 	}
+	if sig := signature {
+		if signature_index >= 0 {
+			source_line_map[0] = signature_index
+			direct_map[0] = true
+			// Reuse the control-line column shift: the parameter text starts at a different
+			// column in the generated signature than in the `@params` line.
+			control_map[0] = true
+			control_column_delta[0] = sig.template_column - sig.generated_column
+		}
+	}
+	// A generated line that matches no template line has no template location. For `$html`
+	// such a line is compiler-produced (the `_ = <fn>(...)` wrapper of a typed call, or an
+	// expanded `@html`), so its diagnostics point at the call site instead of at the
+	// synthetic `<veb-template>`/`<template-fn>` file, which means nothing to a user.
+	user_call_pos := if mode == .html { p.template_user_call_site(call_pos) } else { call_pos }
 	for index in first_node .. p.a.nodes.len {
 		node := p.a.nodes[index]
 		generated_position := generated_file.position(node.pos)
 		line_index := generated_position.line - 1
 		if line_index < 0 || line_index >= source_line_map.len || !direct_map[line_index] {
+			if mode == .html && user_call_pos.is_valid() {
+				p.a.nodes[index] = flat.Node{
+					...node
+					pos: template_call_span(user_call_pos, node.pos.end - node.pos.offset)
+				}
+			}
 			continue
 		}
 		source_line := source_lines[source_line_map[line_index]]
@@ -1513,6 +1955,10 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 		generated_position := generated_file.position(diagnostic.pos)
 		line_index := generated_position.line - 1
 		if line_index < 0 || line_index >= source_line_map.len || !direct_map[line_index] {
+			if mode == .html && user_call_pos.is_valid() {
+				p.diagnostics[index] = p.template_call_site_diagnostic(diagnostic,
+					user_call_pos)
+			}
 			continue
 		}
 		source_line := source_lines[source_line_map[line_index]]
@@ -1731,13 +2177,9 @@ fn (mut p Parser) expand_veb_template_stmt(stmt_id flat.NodeId) ?[]flat.NodeId {
 		child_id := p.a.child(&node, 0)
 		child := p.a.nodes[int(child_id)]
 		if child.kind == .veb_template {
-			bname, mut src, source_lines := p.veb_template_builder_source(child)
-			src += if child.typ_text() == 'html' {
-				'\nreturn ${p.veb_context_name()}.html(${bname})\n'
-			} else {
-				'\nreturn ${bname}\n'
-			}
-			ids := p.parse_stmts_from_source(src, child.value, child.pos, source_lines)
+			bname, mut src, source_lines, mode, helper := p.veb_template_builder_source(child)
+			src += '\nreturn ${p.template_value_expr(child, bname)}\n'
+			ids := p.parse_stmts_from_source(src, child.value, child.pos, source_lines, mode, helper)
 			if ids.len > 0 {
 				last := p.a.node(ids.last())
 				if last.kind == .return_stmt && last.children_count == 1 {
@@ -1770,14 +2212,10 @@ fn (mut p Parser) expand_veb_template_stmt(stmt_id flat.NodeId) ?[]flat.NodeId {
 			// (see mark_node_mut); re-emit `mut` so the reparsed binding is not
 			// lowered as an immutable local and reject later mutation of `x`.
 			mut_prefix := if node.kind == .decl_assign && node.is_mut { 'mut ' } else { '' }
-			bname, mut src, source_lines := p.veb_template_builder_source(rhs)
-			value_expr := if rhs.typ_text() == 'html' {
-				'${p.veb_context_name()}.html(${bname})'
-			} else {
-				bname
-			}
+			bname, mut src, source_lines, mode, helper := p.veb_template_builder_source(rhs)
+			value_expr := p.template_value_expr(rhs, bname)
 			src += '\n${mut_prefix}${lhs.value} ${bind_op} ${value_expr}\n'
-			return p.parse_stmts_from_source(src, rhs.value, rhs.pos, source_lines)
+			return p.parse_stmts_from_source(src, rhs.value, rhs.pos, source_lines, mode, helper)
 		}
 	}
 	// A declaration's LHS name is not in scope during its own initializer, so hide the
@@ -2031,10 +2469,10 @@ fn (mut p Parser) inline_lambda_body_templates(id flat.NodeId) {
 // short-circuit / conditional evaluation). The closure explicitly captures the locals
 // the template's interpolations reference, since v3 closures do not auto-capture.
 fn (mut p Parser) veb_template_iife_replacement(tmpl flat.Node) ?flat.NodeId {
-	bname, builder_src, source_lines := p.veb_template_builder_source(tmpl)
+	bname, builder_src, source_lines, mode, helper := p.veb_template_builder_source(tmpl)
 	// Parse the builder once to discover which names it references, so the closure can
 	// capture the locals among them (capturing a `const`/`fn` too is harmless).
-	builder_ids := p.parse_stmts_from_source(builder_src, tmpl.value, tmpl.pos, source_lines)
+	builder_ids := p.parse_stmts_from_source(builder_src, tmpl.value, tmpl.pos, source_lines, mode, helper)
 	mut declared := map[string]bool{}
 	declared[bname] = true
 	mut seen := map[string]bool{}
@@ -2044,17 +2482,21 @@ fn (mut p Parser) veb_template_iife_replacement(tmpl flat.Node) ?flat.NodeId {
 		p.collect_template_free_idents(bid, mut declared, mut seen, mut names, mut mut_names)
 	}
 	ctx_name := p.veb_context_name()
-	value_expr := if tmpl.typ_text() == 'html' { '${ctx_name}.html(${bname})' } else { bname }
-	ret_type := if tmpl.typ_text() == 'html' { 'veb.Result' } else { 'string' }
+	value_expr := p.template_value_expr(tmpl, bname)
+	ret_type := match mode {
+		.veb { 'veb.Result' }
+		.html { '${p.template_module_alias()}.Html' }
+		.text { 'string' }
+	}
 	mut captures := []string{}
-	if tmpl.typ_text() == 'html' {
-		// The html value expression calls the request context's `html` method, so the
+	if mode == .veb {
+		// The veb value expression calls the request context's `html` method, so the
 		// closure must capture that binding even when the template body never references
 		// it — and mutably, since `Context.html` has a mut receiver. Put it first.
 		captures << 'mut ${ctx_name}'
 	}
 	for name in names {
-		if tmpl.typ_text() == 'html' && name == ctx_name {
+		if mode == .veb && name == ctx_name {
 			continue
 		}
 		// A name used mutably (`@{fill(mut buf)}`) must be captured `mut`, or the
@@ -2063,7 +2505,7 @@ fn (mut p Parser) veb_template_iife_replacement(tmpl flat.Node) ?flat.NodeId {
 	}
 	cap_part := if captures.len > 0 { '[${captures.join(', ')}] ' } else { '' }
 	iife_src := '(fn ${cap_part}() ${ret_type} {\n${builder_src}\nreturn ${value_expr}\n}())'
-	return p.parse_veb_template_replacement_expr(iife_src, tmpl, source_lines)
+	return p.parse_veb_template_replacement_expr(iife_src, tmpl, source_lines, mode, helper)
 }
 
 // decl_assign_lhs_rhs_slots returns the child indices that hold the LHS declaration targets and
@@ -2333,8 +2775,8 @@ fn restore_template_declared(mut declared map[string]bool, outer_declared map[st
 // parse_veb_template_replacement_expr parses `src` as an expression (via a throwaway
 // `_ = <src>` assignment) and returns the RHS node id, used to substitute a rendered
 // template value in place of a `.veb_template` placeholder.
-fn (mut p Parser) parse_veb_template_replacement_expr(src string, tmpl flat.Node, source_lines []TemplateSourceLine) ?flat.NodeId {
-	stmts := p.parse_stmts_from_source('_ = ${src}\n', tmpl.value, tmpl.pos, source_lines)
+fn (mut p Parser) parse_veb_template_replacement_expr(src string, tmpl flat.Node, source_lines []TemplateSourceLine, mode TmplMode, helper string) ?flat.NodeId {
+	stmts := p.parse_stmts_from_source('_ = ${src}\n', tmpl.value, tmpl.pos, source_lines, mode, helper)
 	if stmts.len != 1 {
 		return none
 	}
@@ -2345,9 +2787,34 @@ fn (mut p Parser) parse_veb_template_replacement_expr(src string, tmpl flat.Node
 	return none
 }
 
-fn (mut p Parser) veb_template_builder_source(tmpl flat.Node) (string, string, []TemplateSourceLine) {
+fn (mut p Parser) veb_template_builder_source(tmpl flat.Node) (string, string, []TemplateSourceLine, TmplMode, string) {
 	bname := 'v3tmpl_${p.veb_tmpl_counter}'
 	p.veb_tmpl_counter++
-	source, source_lines := p.compile_template_file(tmpl.value, bname, tmpl.typ_text() == 'html')
-	return bname, source, source_lines
+	mode := template_mode_from_typ(tmpl.typ_text())
+	helper := match mode {
+		.veb { 'veb.filter_html' }
+		.html { '${p.template_module_alias()}.filter' }
+		.text { '' }
+	}
+	source, source_lines := p.compile_template_file(tmpl.value, bname, mode, helper)
+	return bname, source, source_lines, mode, helper
+}
+
+// template_mode_from_typ maps a `.veb_template` node's typ back to its mode.
+fn template_mode_from_typ(typ string) TmplMode {
+	return match typ {
+		'veb' { .veb }
+		'html' { .html }
+		else { .text }
+	}
+}
+
+// template_value_expr builds the V expression that turns the rendered builder into the
+// node's value: `ctx.html(b)`, `<alias>.Html(b)` or the plain string `b`.
+fn (p &Parser) template_value_expr(tmpl flat.Node, bname string) string {
+	return match tmpl.typ_text() {
+		'veb' { '${p.veb_context_name()}.html(${bname})' }
+		'html' { '${p.template_module_alias()}.Html(${bname})' }
+		else { bname }
+	}
 }

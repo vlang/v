@@ -115,8 +115,11 @@ You can also write (and all other for condition syntaxes that are allowed in V):
 
 ## include
 
-The include directive is for including other html files (which will be processed as well)
+The include directive is for including other text template files (which will be processed as well)
 and consists of two parts, the `@include` tag and a following `'<path>'` string.
+`@include` is a textual paste into the caller's scope; it is available in
+`$tmpl`/`$veb.html` only. `$html` rejects it: use `@html('path', args)` for typed
+partials.
 The path parameter is relative to the template file being called.
 
 ### Example for the folder structure of a project using templates:
@@ -136,8 +139,9 @@ Project root
 <div>@include 'header/base'</div>
 ```
 
-> Note that there shouldn't be a file suffix,
-> it is automatically appended and only allows `html` files.
+> If the suffix is omitted, `.html` is appended. Any text template extension can be
+> included. The path is resolved relative to the including template, with a fallback
+> to the nearest `templates/` root.
 
 
 ## js
@@ -155,13 +159,50 @@ where you can insert your src
 @js 'myscripts.js'
 ```
 
+`@js` and `@css` are `$tmpl`/veb conveniences. `$html` does not support them: write
+`<script src="...">` and `<link rel="stylesheet" href="...">` explicitly. `@import`
+is a CSS at-rule inside `<style>`, not a template include; use `@html(...)` for
+composition in `$html`, or `@include` in `$tmpl`/`$veb.html`.
+
 # Variables
 
 All variables, which are declared before the $tmpl can be used through the `@{my_var}` syntax.
 It's also possible to use properties of structs here like `@{my_struct.prop}`.
 
-Expressions in `@{...}` and `${...}` can contain single-quoted or double-quoted strings,
-including escaped quotes and nested braces. Each interpolation on a line is handled separately:
+`$html` uses `${my_var}` only. In `.html` templates, `@{my_var}`, `@(...)` and bare
+`@my_var` are veb syntax and are reported as errors there. In `$html`, a literal `@`
+is `@@` and a literal `$` is `$$`. HTML comments in `.html` templates, including
+multi-line comments, are literal: `${...}` and `@{...}` inside `<!-- ... -->` are not
+interpolated. `@endif` and `@endfor` are accepted as aliases of `@end`.
+
+A `.txt`/`.svg` file passed to `$html` is compiled in simple text mode: `${...}` is
+still escaped, but `@html(...)` is literal and the `@` diagnostics above do not run.
+For composition, use an `.html` template or inline the value as `html.Html`.
+
+`$html` keeps HTML literal: veb's tag sugar (`.class {`, `#id {`, `span.class {`) is
+not active there; those lines render as text. Use real tags in `$html`.
+
+`$html` and `@html` name the template file exactly, extension included
+(`$html('page.html')`, `@html('card.html', item)`); nothing is appended, and a path
+without one is reported with the intended name as a hint. Both resolve the path
+relative to the calling file (`$html`) or the including template (`@html`), then try
+that directory's `templates/` subdirectory, the nearest `templates/` root, and the
+nearest `v.mod` root. Template bodies and `@params` are compiled in
+the caller's file, so they see the caller's import aliases: a template that uses
+`html.raw`/`html.Html` needs the caller to import the module as `html`, or to use the
+same alias consistently. For shared templates, pass trusted values as params and keep
+one alias for the `html.Html` parameter type, or use a wrapper module. A nested
+`$html`/`$tmpl` call inside a template body (including `${...}`) is not supported; use
+`@html` for a typed partial (it is expanded before the generated V function is
+parsed). An optional `?html.Html` is trusted when present and renders as an empty
+string when `none`; `?string` is escaped and a `none`
+of any type renders as an empty string. `html.Html` and `veb.RawHtml` are distinct
+trust types: `$veb.html` trusts only `veb.RawHtml`, so an `html.raw(...)` value passed
+to `$veb.html` is escaped; convert explicitly when mixing the two primitives.
+
+In `$tmpl`/`$veb.html`, expressions in `@{...}` and `${...}` can contain single-quoted
+or double-quoted strings, including escaped quotes and nested braces; `$html` uses
+`${...}` only. Each interpolation on a line is handled separately:
 
 ```html
 <div>${name} ${greet('world')}</div>
@@ -172,3 +213,7 @@ including escaped quotes and nested braces. Each interpolation on a line is hand
 
 The `@` symbol starts a template directive. If you need to use `@` as a regular 
 character within a template, escape it by using a double `@` like this: `@@`.
+
+`$$` is a literal dollar: `$${name}` renders `${name}` instead of interpolating
+`name`. A `$` that is not followed by `{` is already literal, so `$5` needs no
+escaping; `$$5` also renders `$5`.

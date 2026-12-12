@@ -1,0 +1,6 @@
+@params items []string
+<ul>
+@for item in items
+@html('tmpl_html_after_call_card.html', item, 5)
+@end
+</ul>

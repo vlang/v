@@ -1,0 +1,6 @@
+vlib/v/parser/tests/tmpl_html_missing_err.vv:6:16: error: HTML template "tmpl_html_missing.html" not found
+    4 | 
+    5 | fn main() {
+    6 |     println($html('tmpl_html_missing.html'))
+      |                   ~~~~~~~~~~~~~~~~~~~~~~~~
+    7 | }

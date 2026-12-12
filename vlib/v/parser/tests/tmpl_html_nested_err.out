@@ -1,0 +1,4 @@
+vlib/v/parser/tests/tmpl_html_nested_err.html:2:6: error: `$html` inside an interpolation is not supported; use `@html` for typed partials
+    1 | @params x string
+    2 | <div>${$html('tmpl_html_nested_child.html', x)}</div>
+      |      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

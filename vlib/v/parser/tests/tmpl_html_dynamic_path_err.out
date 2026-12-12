@@ -1,0 +1,6 @@
+vlib/v/parser/tests/tmpl_html_dynamic_path_err.vv:8:21: error: $html() template path must be a compile-time string (a string literal, `const`, or a `+` of those); dynamic paths are not supported
+    6 | fn main() {
+    7 |     path := os.args[0]
+    8 |     println($html(path))
+      |                        ^
+    9 | }

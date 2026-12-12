@@ -1,0 +1,7 @@
+module main
+
+import x.templating.html
+
+fn main() {
+	println($html('tmpl_html_bare_at_err.html'))
+}

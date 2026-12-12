@@ -1129,6 +1129,16 @@ fn test_fmt_preserves_comptime_calls_and_pseudo_variables_with_v3() {
 	assert formatted.contains('println(@VEXE)'), formatted
 }
 
+fn test_fmt_preserves_html_directive_with_typed_args() {
+	tmpl_path := os.join_path(vfmt_test_tdir, 'html_directive_fmt.html')
+	os.write_file(tmpl_path, '@params name string\n<p>\${name}</p>\n')!
+	source := "import x.templating.html\n\nfn render(name string) html.Html {\n\treturn \$html('html_directive_fmt.html', name)\n}\n"
+	res, formatted := run_vfmt_write('html_directive', source, '')
+
+	assert res.exit_code == 0, res.output
+	assert formatted.contains("\$html('html_directive_fmt.html', name)"), formatted
+}
+
 fn test_fmt_preserves_comptime_method_shorthand_with_v3() {
 	source := 'struct Dummy {}\n\nfn (d Dummy) sample(x int) int {\n\treturn x + 1\n}\n\nfn main() {\n\t\$for method in Dummy.methods {\n\t\tDummy{}.\$method(1)\n\t}\n}\n'
 	res, formatted := run_vfmt_write('comptime_method_shorthand', source, '')

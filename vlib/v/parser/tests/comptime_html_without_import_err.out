@@ -1,0 +1,5 @@
+vlib/v/parser/tests/comptime_html_without_import_err.vv:2:2: error: `$html` cannot be used without importing x.templating.html
+    1 | fn main() {
+    2 |     $html('index.html')
+      |     ~~~~~
+    3 | }

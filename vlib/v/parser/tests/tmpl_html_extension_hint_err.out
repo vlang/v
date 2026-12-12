@@ -1,0 +1,6 @@
+vlib/v/parser/tests/tmpl_html_extension_hint_err.vv:4:16: error: HTML template "tmpl_html_after_call_card" not found; the path must include the file extension, did you mean "tmpl_html_after_call_card.html"?
+    2 | 
+    3 | fn main() {
+    4 |     println($html('tmpl_html_after_call_card', 'x'))
+      |                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    5 | }
