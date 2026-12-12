@@ -20725,6 +20725,7 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 	mut raw_declarations := ''
 	mut declarations := ''
 	mut has_declarations := false
+	mut wrapper_index := &V3ProgramWrapperIndex{}
 	scopes := parse_v3_interface_scopes(interface_impl_signature)
 	if resolve_flag_specific_cache_objects(mut state, tc.a, object_base, scopes) {
 		restart_v3_after_cache_invalidation(state.c_build_dir)
@@ -20823,6 +20824,8 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 				}
 				declarations = cache_source_without_cached_native_inputs(raw_declarations, state, false)
 				has_declarations = true
+				// Every module object without native inputs is compiled with this text.
+				wrapper_index = new_v3_program_wrapper_index(declarations)
 			}
 			bundle_compile_scope := prealloc_scope_begin_for_v3()
 			mut bundle_body := strings.new_builder(4096)
@@ -20837,7 +20840,7 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 			module_source := if bundle_native.has_native {
 				'#define V3CACHE_PROGRAM_UNIT 1\n' + prune_foreign_program_wrappers(bundle_native.source, bundle_code) + '#undef V3CACHE_PROGRAM_UNIT\n' + bundle_native.remaining_includes + bundle_code
 			} else {
-				prune_foreign_program_wrappers(declarations, bundle_code) + bundle_code
+				wrapper_index.without_lines(wrapper_index.foreign_lines(bundle_code)) + bundle_code
 			}
 			compiled := compile_v3_cached_object(state.object_compiler, bundle_entry, module_source, c_standard, opt_flag, pic_flag, warning_flags, generated_c_flags, objective_c, bundle_dependencies, state, 'builtin') or {
 				prealloc_scope_leave_for_v3(bundle_compile_scope)
@@ -20923,6 +20926,8 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 				}
 				declarations = cache_source_without_cached_native_inputs(raw_declarations, state, false)
 				has_declarations = true
+				// Every module object without native inputs is compiled with this text.
+				wrapper_index = new_v3_program_wrapper_index(declarations)
 			}
 			module_compile_scope := prealloc_scope_begin_for_v3()
 			module_declarations := prune_cached_native_function_prototypes(raw_declarations, state, [
@@ -20934,7 +20939,7 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 			module_source := if native.has_native {
 				'#define V3CACHE_PROGRAM_UNIT 1\n' + prune_foreign_program_wrappers(native.source, body) + '#undef V3CACHE_PROGRAM_UNIT\n' + native.remaining_includes + body
 			} else {
-				prune_foreign_program_wrappers(declarations, body) + body
+				wrapper_index.without_lines(wrapper_index.foreign_lines(body)) + body
 			}
 			compiled := compile_v3_cached_object(state.object_compiler, entry, module_source, c_standard, opt_flag, pic_flag, warning_flags, generated_c_flags, objective_c, dependencies, state, module_name) or {
 				prealloc_scope_leave_for_v3(module_compile_scope)
@@ -23142,16 +23147,47 @@ fn prune_foreign_program_wrappers(declarations string, body string) string {
 	if !declarations.contains(v3_program_wrappers_begin) {
 		return declarations
 	}
+	index := new_v3_program_wrapper_index(declarations)
+	return index.without_lines(index.foreign_lines(body))
+}
+
+// V3ProgramWrapperIndex is what prune_foreign_program_wrappers reads of the
+// declarations that the module objects of a build are compiled with, taken down
+// once: the text is the same for every module, and only the code that refers to
+// its wrappers is not.
+struct V3ProgramWrapperIndex {
+	declarations string
+	// The `static` functions of the wrapper sections, in the order of the text.
+	names []string
+	// The lines of each function, with those of its declarations ahead of it:
+	// what goes when no code refers to the function.
+	function_lines map[string][]int
+	texts          map[string]string
+	// The lines of `__v3_callback_identity` that know a wrapper, by wrapper.
+	identity_lines map[string][]int
+	// What the sections hold that stays in every object, and can refer to a wrapper.
+	retained string
+	// The offset of each line, and `declarations.len` last, when the lines of the
+	// text, each written with a newline, are the text. `lines` otherwise.
+	line_starts []int
+	lines       []string
+}
+
+// new_v3_program_wrapper_index indexes the wrapper sections of `declarations`.
+fn new_v3_program_wrapper_index(declarations string) &V3ProgramWrapperIndex {
+	if !declarations.contains(v3_program_wrappers_begin) {
+		return &V3ProgramWrapperIndex{
+			declarations: declarations
+		}
+	}
 	lines := declarations.split_into_lines()
 	items := v3_program_wrapper_items(lines)
 	mut functions := map[string]int{}
 	mut prototypes := map[string][]int{}
-	mut pending := map[string]bool{}
 	mut retained := strings.new_builder(128)
 	for i, item in items {
 		if item.function.len > 0 {
 			functions[item.function] = i
-			pending[item.function] = true
 		} else if !item.declares {
 			retained.writeln(item.text)
 		} else {
@@ -23161,12 +23197,72 @@ fn prune_foreign_program_wrappers(declarations string, body string) string {
 			}
 		}
 	}
-	if pending.len == 0 {
-		return declarations
+	mut names := []string{cap: functions.len}
+	mut function_lines := map[string][]int{}
+	mut texts := map[string]string{}
+	mut identity_lines := map[string][]int{}
+	for name, function in functions {
+		names << name
+		texts[name] = items[function].text
+		mut item_indexes := [function]
+		// The declaration of a function ahead of its definition goes with it.
+		item_indexes << prototypes[name]
+		mut dropped := []int{}
+		for item_index in item_indexes {
+			item := items[item_index]
+			for line in item.first_line .. item.first_line + item.lines {
+				dropped << line
+			}
+		}
+		function_lines[name] = dropped
+	}
+	if function := functions[v3_callback_identity_fn] {
+		item := items[function]
+		for line in item.first_line .. item.first_line + item.lines {
+			if lines[line].starts_with(v3_callback_identity_case) {
+				identity_lines[lines[line][v3_callback_identity_case.len..].all_before(')')] << line
+			}
+		}
+	}
+	// Offsets stand for lines only in a text that writing its lines back, each
+	// with a newline, leaves as it is.
+	normal := !declarations.contains_u8(`\r`) && declarations[declarations.len - 1] == `\n`
+	mut line_starts := []int{}
+	if normal {
+		line_starts = []int{cap: lines.len + 1}
+		mut offset := 0
+		for line in lines {
+			line_starts << offset
+			offset += line.len + 1
+		}
+		line_starts << offset
+	}
+	return &V3ProgramWrapperIndex{
+		declarations:   declarations
+		names:          names
+		function_lines: function_lines
+		texts:          texts
+		identity_lines: identity_lines
+		retained:       retained.str()
+		line_starts:    line_starts
+		lines:          if normal { []string{} } else { lines }
+	}
+}
+
+// foreign_lines returns the lines of the declarations that hold the wrappers
+// which `body`, the code of a module object, does not refer to: line numbers
+// from 0, ascending and distinct. The list is empty when every wrapper stays.
+fn (x &V3ProgramWrapperIndex) foreign_lines(body string) []int {
+	if x.names.len == 0 {
+		return []int{}
+	}
+	mut pending := map[string]bool{}
+	for name in x.names {
+		pending[name] = true
 	}
 	mut referring := [body]
-	if retained.len > 0 {
-		referring << retained.str()
+	if x.retained.len > 0 {
+		referring << x.retained
 	}
 	for pending.len > 0 {
 		mut added := strings.new_builder(256)
@@ -23179,7 +23275,7 @@ fn prune_foreign_program_wrappers(declarations string, body string) string {
 				pending.delete(name)
 				if name != v3_callback_identity_fn {
 					// The identity function names every wrapper; that is not a call.
-					added.writeln(items[functions[name]].text)
+					added.writeln(x.texts[name])
 				}
 			}
 		}
@@ -23190,36 +23286,52 @@ fn prune_foreign_program_wrappers(declarations string, body string) string {
 		referring = [added.str()]
 	}
 	if pending.len == 0 {
-		return declarations
+		return []int{}
 	}
-	mut dropped_lines := map[int]bool{}
+	mut dropped := []int{}
 	for name, _ in pending {
-		mut dropped_items := [functions[name]]
-		// The declaration of a function ahead of its definition goes with it.
-		dropped_items << prototypes[name]
-		for index in dropped_items {
-			item := items[index]
-			for line in item.first_line .. item.first_line + item.lines {
-				dropped_lines[line] = true
-			}
-		}
+		dropped << x.function_lines[name]
 	}
 	if v3_callback_identity_fn !in pending {
-		if index := functions[v3_callback_identity_fn] {
-			item := items[index]
-			for line in item.first_line .. item.first_line + item.lines {
-				if lines[line].starts_with(v3_callback_identity_case)
-					&& pending[lines[line][v3_callback_identity_case.len..].all_before(')')] {
-					dropped_lines[line] = true
-				}
-			}
+		for name, _ in pending {
+			dropped << x.identity_lines[name]
 		}
 	}
-	mut out := strings.new_builder(declarations.len)
-	for i, line in lines {
-		if !dropped_lines[i] {
+	// No two wrappers share a line, and the identity function stays here.
+	dropped.sort()
+	return dropped
+}
+
+// without_lines returns the declarations without their lines `dropped`, which
+// foreign_lines returned.
+@[direct_array_access]
+fn (x &V3ProgramWrapperIndex) without_lines(dropped []int) string {
+	if dropped.len == 0 {
+		return x.declarations
+	}
+	mut out := strings.new_builder(x.declarations.len)
+	if x.line_starts.len == 0 {
+		mut next := 0
+		for i, line in x.lines {
+			if next < dropped.len && dropped[next] == i {
+				next++
+				continue
+			}
 			out.writeln(line)
 		}
+		return out.str()
+	}
+	mut run_start := 0
+	for line in dropped {
+		if line > run_start {
+			// The kept lines between two dropped ones are adjacent bytes of the text.
+			unsafe { out.write_ptr(x.declarations.str + x.line_starts[run_start], x.line_starts[line] - x.line_starts[run_start]) }
+		}
+		run_start = line + 1
+	}
+	last := x.line_starts.len - 1
+	if last > run_start {
+		unsafe { out.write_ptr(x.declarations.str + x.line_starts[run_start], x.line_starts[last] - x.line_starts[run_start]) }
 	}
 	return out.str()
 }
