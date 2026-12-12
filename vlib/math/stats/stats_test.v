@@ -108,6 +108,21 @@ fn test_median() {
 	assert math.alike(o, 4)
 }
 
+fn test_median_numeric_limits() {
+	tiny := f64(5e-324)
+	assert stats.median([tiny, tiny]) == tiny
+	assert stats.median([math.max_f64, math.max_f64]) == math.max_f64
+	assert stats.median([-math.max_f64, -math.max_f64]) == -math.max_f64
+	assert stats.median([f32(math.max_f32), f32(math.max_f32)]) == f32(math.max_f32)
+
+	assert stats.median([i64(max_i64), max_i64]) == max_i64
+	assert stats.median([i64(min_i64), min_i64]) == min_i64
+	assert stats.median([u64(max_u64 - 1), max_u64]) == max_u64 - 1
+	assert stats.median([i64(min_i64), max_i64]) == 0
+	assert stats.median([-4, 1]) == -1
+	assert stats.median([-1, 4]) == 1
+}
+
 fn test_mode() {
 	// Tests were also verified on Wolfram Alpha
 	mut data := [2.7, 2.7, 4.45, 5.9, 10.0]
