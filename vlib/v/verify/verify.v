@@ -335,6 +335,9 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		.if_expr {
 			g.branch(node, mut state)!
 		}
+		.match_stmt {
+			g.scalar_match(node, false, mut state)!
+		}
 		.block {
 			if node.value != '' {
 				return g.failure(node, 'unsupported block `${node.value}`')
