@@ -6937,6 +6937,11 @@ fn substitute_comptime_condition_symbols(condition string, symbols flat.TypeText
 fn (tc &TypeChecker) instantiated_generic_decl_expr_type(id flat.NodeId, decl flat.Node, info CallInfo, instantiation GenericCompileErrorInstantiation) Type {
 	node := tc.a.node(id)
 	if node.kind == .ident {
+		// `a` and `b` in the callback of `sort`/`sorted` name the elements,
+		// not a parameter of the generic function that happens to share the name.
+		if dsl_type := tc.instantiated_sort_dsl_ident_type(id, decl, info, instantiation) {
+			return dsl_type
+		}
 		for i in 0 .. decl.children_count {
 			param := tc.a.child_node(&decl, i)
 			if param.kind == .param && param.value == node.value {
@@ -6946,6 +6951,41 @@ fn (tc &TypeChecker) instantiated_generic_decl_expr_type(id flat.NodeId, decl fl
 		}
 	}
 	return tc.substitute_generic_type(tc.resolve_type(id), instantiation.concrete_args.ids, instantiation.generic_params)
+}
+
+// instantiated_sort_dsl_ident_type is the type of `a` or `b` in the callback of
+// a `sort`/`sorted` call of an instantiated generic body: the element type of
+// the call's receiver, with the instance's type arguments substituted.
+fn (tc &TypeChecker) instantiated_sort_dsl_ident_type(id flat.NodeId, decl flat.Node, info CallInfo, instantiation GenericCompileErrorInstantiation) ?Type {
+	name := tc.a.node(id).value
+	if name !in ['a', 'b'] {
+		return none
+	}
+	mut current := id
+	mut parent_id := tc.direct_parent_id(current)
+	for tc.valid_node_id(parent_id) {
+		parent := tc.a.node(parent_id)
+		if parent.kind == .call {
+			dsl_name := tc.unresolved_array_dsl_call_name(parent)
+			in_call_argument := parent.children_count > 1 && current != tc.a.child(parent, 0)
+			if is_array_sort_dsl_call_name(dsl_name) && in_call_argument {
+				callee := tc.a.child_node(parent, 0)
+				if callee.kind == .selector && callee.children_count > 0 {
+					receiver_type := tc.instantiated_generic_decl_expr_type(tc.a.child(callee, 0),
+						decl, info, instantiation)
+					if arr := call_receiver_array_from_type(receiver_type) {
+						return *arr.elem_type
+					}
+				}
+			}
+		}
+		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] {
+			break
+		}
+		current = parent_id
+		parent_id = tc.direct_parent_id(current)
+	}
+	return none
 }
 
 fn (mut tc TypeChecker) check_instantiated_generic_as_casts(info CallInfo, instantiation GenericCompileErrorInstantiation) {
