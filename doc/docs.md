@@ -488,6 +488,7 @@ argument, e.g. `v new abc`.
     * [Stack and Heap](#stack-and-heap)
     * [Ownership](ownership.md)
 * [ORM](#orm)
+* [Dependency Injection](#dependency-injection)
 * [Writing documentation](#writing-documentation)
     * [Newlines in Documentation Comments](#newlines-in-documentation-comments)
 
@@ -7988,6 +7989,112 @@ instead of:
 ```v ignore
 import db.sqlite
 ```
+
+## Dependency Injection
+
+V ships a small dependency injection and service container in the `di`
+module, inspired by NestJS and Go's Fx/Dig/Wire. Services are registered
+by type or by named token, wired with `@[inject]` field attributes, and
+resolved with singleton, transient or request lifetimes, plus optional
+lifecycle hooks:
+
+```v
+import di
+
+struct Logger {
+pub mut:
+	prefix string = 'app'
+}
+
+struct UserService {
+pub mut:
+	logger &Logger @[inject]
+}
+
+fn main() {
+	mut c := di.new_container()
+	c.register[Logger](.singleton)!
+	c.register[UserService](.singleton)!
+	svc := c.resolve[UserService]()!
+	println(svc.logger.prefix) // app
+	c.dispose()!
+}
+```
+
+`register[T](lifetime)` registers `T` under its type name, derived with
+comptime metadata instead of runtime reflection. `register_named[T]`,
+`register_factory` and `use_instance` cover named bindings, manual
+factories and pre-built values such as test doubles.
+
+`@[inject]` resolves by field type name, `@[inject: 'token']` resolves
+by named token, while `@[inject: optional]` and `?&T` fields tolerate a
+missing provider. Only `&T` and `?&T` fields can be auto-wired.
+Interface fields cannot be rebuilt from a `voidptr`, so `inject` reports
+a guidance error for them; wire interfaces with an explicit factory:
+
+```v oksyntax
+c.register_factory('ctrl', .singleton, fn (mut cc di.Container) !voidptr {
+	mut ctrl := &Ctrl{}
+	ctrl.repo = cc.resolve_by_token[SqlRepo]('repo')!
+	return voidptr(ctrl)
+})!
+```
+
+Lifetimes:
+
+- `singleton`: one instance per container, shared with child scopes.
+- `transient`: a new instance on every resolve, never cached.
+- `request`: cached per scope (see below); behaves as transient on the root.
+
+`register[T]` also detects lifecycle interfaces with comptime checks:
+`on_init` runs after injection, `on_start` runs in `Container.start`,
+and `on_stop` runs in `Container.dispose` in reverse creation order:
+
+```v oksyntax
+pub interface Initializable {
+mut:
+	on_init() !
+}
+```
+
+Related services can be grouped into modules with visible exports and
+declared imports, then merged into one root container:
+
+```v oksyntax
+import di
+
+mut users := di.new_module('users')
+users.provide[UserService](.singleton)!
+users.export('UserService')!
+mut app := di.new_module('app')
+app.import_module('users')
+mut c := di.build_container([users, app])!
+```
+
+A resolution stack tracks the active chain, so dependency cycles fail
+with the full chain, e.g.
+`di: circular dependency detected: CycleA -> CycleB -> CycleA`.
+
+### Request scopes and veb
+
+`create_scope` returns a child container: singletons are shared with the
+parent, `request` instances are cached per scope, transients are never
+cached. A web server creates one scope per request, resolves its
+controllers from it, and disposes it afterwards. See `examples/veb/di/`
+for a runnable app:
+
+```v oksyntax
+mut scope := app.container.create_scope()
+defer {
+	scope.dispose() or {}
+}
+mut svc := scope.resolve[UserService]()!
+```
+
+`Container` performs no internal locking, so warm up singletons with
+`container.start()` before serving: handlers then only read the shared
+container, while `request` instances live and die inside their own scope.
+The full module documentation lives in `vlib/di/README.md`.
 
 ## Writing Documentation
 

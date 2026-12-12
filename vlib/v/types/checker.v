@@ -19483,6 +19483,7 @@ const builtin_attribute_names = [
 	'ignore_overflow',
 	'immutable',
 	'index',
+	'inject',
 	'inline',
 	'inner',
 	'json',
