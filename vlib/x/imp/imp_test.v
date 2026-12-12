@@ -254,6 +254,117 @@ fn test_unknown_explicit_dep_is_rejected() {
 	assert !os.exists('log')
 }
 
+// test_dry_run_plans_without_side_effects checks that -n reports the flows that
+// would run but creates no outputs and no state.
+fn test_dry_run_plans_without_side_effects() {
+	sandbox('dry_run')
+	os.write_file('src', '')!
+	mut c := new()
+	c.add_flow(id: 'build', takes: ['src'], gives: ['out'], flow: record)
+	c.execute(['-n', 'build'])!
+	assert !os.exists('out')
+	assert !os.exists('log')
+	assert !os.exists('.imp')
+	assert c.ran == 1 && c.skipped == 0 && c.failed == 0
+}
+
+// test_failed_pass_keeps_its_counts checks that an error does not discard the
+// progress of the pass that failed, including flows that already succeeded.
+fn test_failed_pass_keeps_its_counts() {
+	sandbox('failed_counts')
+	mut c := new()
+	c.add_flow(id: 'dep', check: .none, flow: noop)
+	c.add_flow(
+		id:    'fails'
+		check: .none
+		deps:  [Dep{ id: 'dep' }]
+		flow:  fn (_ Flow) ! { return error('boom') }
+	)
+	c.execute(['fails']) or {}
+	assert c.ran == 2 && c.skipped == 0 && c.failed == 1
+}
+
+// test_missing_output_keeps_its_counts covers the other failure path in run.
+fn test_missing_output_keeps_its_counts() {
+	sandbox('missing_counts')
+	mut c := new()
+	c.add_flow(id: 'build', check: .none, gives: ['out'], flow: noop)
+	c.execute(['build']) or {}
+	assert c.ran == 1 && c.skipped == 0 && c.failed == 1
+}
+
+// test_dry_run_does_not_skip_planned_consumer checks that a consumer of an
+// output a dry-run producer would update is planned too, even though its input
+// is still old on disk.
+fn test_dry_run_does_not_skip_planned_consumer() {
+	sandbox('dry_planned')
+	os.write_file('src', '')!
+	os.write_file('mid', '')!
+	os.write_file('out', '')!
+	set_mtime('src', -100)
+	set_mtime('mid', -50)
+	set_mtime('out', 0)
+	mut c := new()
+	c.add_flow(
+		id:    'generate'
+		takes: ['src']
+		gives: ['mid']
+		flags: [Flag{ id: 'force' }]
+		flow:  record
+	)
+	c.add_flow(id: 'build', takes: ['mid'], gives: ['out'], flow: record)
+	c.execute(['--force', '--dry-run', 'build'])!
+	assert c.ran == 2 && c.skipped == 0 && c.failed == 0
+	assert !os.exists('log')
+	assert !os.exists('.imp')
+}
+
+// test_dry_run_plans_auto_clean_removals checks that a dry run of the clean
+// flow records the targets it would delete, so a following flow cannot skip
+// outputs that the real run would remove.
+fn test_dry_run_plans_auto_clean_removals() {
+	sandbox('dry_clean')
+	os.write_file('src', '')!
+	os.write_file('out', '')!
+	set_mtime('src', -100)
+	set_mtime('out', 0)
+	mut c := new()
+	c.add_target('out')
+	c.add_auto_flow(.clean)
+	c.add_flow(id: 'build', takes: ['src'], gives: ['out'], flow: record)
+	c.resolve_auto_flows()
+	c.execute(['--dry-run', 'clean', 'build'])!
+	assert c.ran == 2 && c.skipped == 0 && c.failed == 0
+	assert os.exists('out')
+	assert !os.exists('log')
+}
+
+// test_verbose_and_summary_reports_counts checks that -v and -n add a summary
+// and that skipped flows are counted separately from those that ran.
+fn test_verbose_and_summary_reports_counts() {
+	sandbox('summary')
+	os.write_file('src', '')!
+	set_mtime('src', -100)
+	mut c := new()
+	c.add_flow(id: 'build', takes: ['src'], gives: ['out'], flow: record)
+	c.execute(['-v', 'build'])!
+	c.execute(['-v', 'build'])!
+	assert c.ran == 1 && c.skipped == 1
+}
+
+// test_dry_run_plans_all_hooks_of_a_non_skipped_flow checks that a dry run
+// visits both required and optional hooks, but writes no files at all.
+fn test_dry_run_plans_all_hooks_of_a_non_skipped_flow() {
+	sandbox('dry_hooks')
+	mut c := new()
+	c.add_flow(id: 'req', check: .none, flow: record)
+	c.add_flow(id: 'opt', check: .none, flow: record)
+	c.add_flow(id: 'build', check: .none, pre: [required('req'), hook('opt')], flow: record)
+	c.execute(['--dry-run', 'build'])!
+	assert !os.exists('log')
+	assert c.ran == 3
+}
+
 // test_walks_do_not_follow_links checks that a link loop in an input directory
 // cannot trap the skip checks, which take a dangling link as an entry like any
 // other.

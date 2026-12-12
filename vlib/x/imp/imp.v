@@ -84,6 +84,7 @@ pub:
 mut:
 	enabled      []string // the flags set on the command line
 	script_flags []string // the ids declared with `Context.flag`
+	removes      []string // files the flow deletes, so a dry run can plan them
 }
 
 // flag reports whether `--id` was given. Reading a flag declared neither by the
@@ -109,6 +110,12 @@ mut:
 	defaults []string
 	enabled  []string
 	flags    []Flag
+	planned  []string // outputs a dry run would update, carried between passes
+	dry_run  bool     // print the plan without running bodies or writing state
+	verbose  bool     // print each flow's inputs and outputs
+	ran      int
+	skipped  int
+	failed   int
 }
 
 // new returns an empty build context.
@@ -151,13 +158,25 @@ pub fn (mut c Context) default(ids []string) {
 
 // flow executes the flows named on the command line, or the defaults. Given
 // `help`, `-h` or `--help` first, it prints the flows and flags instead, unless
-// the script has a flow called help, which then runs. On failure it reports the
-// error and exits with status 1.
+// the script has a flow called help, which then runs. `-n`/`--dry-run` prints
+// the flows that would run without changing files, `-v`/`--verbose` shows each
+// flow's inputs and outputs, and either adds a summary. On failure it reports
+// the error and exits with status 1.
 pub fn (mut c Context) flow() {
 	c.resolve_auto_flows()
 	c.execute(os.args[1..]) or {
+		c.print_summary()
 		eprintln('imp: ${err.msg()}')
 		exit(1)
+	}
+	c.print_summary()
+}
+
+// print_summary reports what the build did, when the user asked for the extra
+// detail carried by dry-run or verbose mode.
+pub fn (c &Context) print_summary() {
+	if c.dry_run || c.verbose {
+		println('summary: ${c.ran} run, ${c.skipped} skipped, ${c.failed} failed')
 	}
 }
 
@@ -170,10 +189,11 @@ fn (mut c Context) resolve_auto_flows() {
 		match kind {
 			.clean {
 				c.add_flow(
-					id:    'clean'
-					help:  'delete the targets'
-					check: .none
-					flow:  fn [targets] (_ Flow) ! {
+					id:      'clean'
+					help:    'delete the targets'
+					check:   .none
+					removes: targets
+					flow:    fn [targets] (_ Flow) ! {
 						for target in targets {
 							remove(target)!
 						}
@@ -202,7 +222,16 @@ fn (mut c Context) resolve_auto_flows() {
 
 // execute parses the command line arguments and runs the flows they name.
 fn (mut c Context) execute(args []string) ! {
-	mut argv := args.clone()
+	mut argv := []string{}
+	for arg in args {
+		if arg in ['-n', '--dry-run'] {
+			c.dry_run = true
+		} else if arg in ['-v', '--verbose'] {
+			c.verbose = true
+		} else {
+			argv << arg
+		}
+	}
 	if argv.len > 0 && argv[0] in ['help', '-h', '--help'] {
 		if !c.flows.any(it.id == 'help') {
 			c.print_help()
@@ -229,10 +258,26 @@ fn (mut c Context) execute(args []string) ! {
 	c.validate()!
 	for id in ids {
 		// each requested flow is its own pass, so `clean run` rechecks build
-		mut pass := Pass{}
-		c.visit(id, [], mut pass)!
-		c.drain(mut pass)!
+		mut pass := Pass{ planned: c.planned.clone() }
+		c.visit(id, [], mut pass) or {
+			c.add_pass(&pass)
+			return err
+		}
+		c.drain(mut pass) or {
+			c.add_pass(&pass)
+			return err
+		}
+		c.add_pass(&pass)
 	}
+}
+
+// add_pass keeps the progress of a pass, including a failing one. Errors leave
+// the pass before its counters are folded in, so this is called on both paths.
+fn (mut c Context) add_pass(pass &Pass) {
+	c.ran += pass.ran
+	c.skipped += pass.skipped
+	c.failed += pass.failed
+	c.planned = pass.planned.clone()
 }
 
 // print_help lists the flows with their flags, then the script-level flags.
@@ -340,6 +385,13 @@ fn overlaps_any(path string, others []string) bool {
 fn paths_overlap(a string, b string) bool {
 	x, y := path_key(a), path_key(b)
 	return contains_path(x, y) || contains_path(y, x)
+}
+
+// plans_input reports whether a dry run has already scheduled an update to a
+// path this flow reads. The filesystem still shows the old file, so an ordinary
+// skip check would disagree with the real build.
+fn (pass &Pass) plans_input(path string) bool {
+	return pass.planned.any(paths_overlap(it, path))
 }
 
 // path_key is the absolute, normalised form of `path`, so that relative and
@@ -453,6 +505,10 @@ fn finish_after_work(steps []Step) []Step {
 // Pass is the progress of one requested flow and everything it pulls in.
 struct Pass {
 mut:
+	ran      int
+	skipped  int
+	failed   int
+	planned  []string // outputs a dry run would update, so consumers cannot skip
 	state    map[string]FlowState
 	stack    []string            // the active flows, outermost first
 	deferred map[string][][]Step // sequences waiting for the body of an active flow
@@ -705,19 +761,36 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	// checked here and not earlier: a required pre hook or a dependency may
 	// have just removed or rebuilt the outputs
 	digest := if f.check == .hash { c.digest(f) } else { '' }
-	skip := !os.exists(dirty_path(f)) && match f.check {
+	skip := !os.exists(dirty_path(f)) && !dep_inputs(f).any(pass.plans_input(it))
+		&& !f.gives.any(pass.plans_input(it)) && match f.check {
 		.mtime { !f.flags.any(it.id in c.enabled) && is_up_to_date(f) }
 		.hash { is_unchanged(f, digest) }
 		.none { false }
 	}
 	if skip {
 		println('>> ${f.display_name()} (skip)')
+		pass.skipped++
 		return f.post.filter(it.required).map(it.id)
 	}
 	for hook in f.pre.filter(!it.required) {
 		c.visit(hook.id, [], mut pass)!
 	}
+	if c.verbose {
+		eprintln('  takes: ${f.takes.join(', ')}')
+		eprintln('  gives: ${f.gives.join(', ')}')
+	}
+	if c.dry_run {
+		// report the plan, but leave the file system and all state untouched;
+		// consumers must still see the producer's planned output as stale
+		println('>> ${f.display_name()} (would run)')
+		pass.ran++
+		pass.planned << f.gives.clone()
+		// a flow that deletes its outputs must invalidate them for consumers too
+		pass.planned << f.removes.clone()
+		return f.post.map(it.id)
+	}
 	println('>> ${f.display_name()}')
+	pass.ran++
 	if f.check != .none {
 		// marked first, so that a failed or interrupted run, which may have left
 		// newer or partial outputs, is never mistaken for a good one
@@ -729,9 +802,13 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 		enabled:      c.enabled
 		script_flags: c.flags.map(it.id)
 	}
-	f.flow(runnable) or { return error('flow `${f.id}` failed: ${err.msg()}') }
+	f.flow(runnable) or {
+		pass.failed++
+		return error('flow `${f.id}` failed: ${err.msg()}')
+	}
 	for path in f.gives {
 		if !os.exists(path) {
+			pass.failed++
 			return error('flow `${f.id}` did not produce `${path}`')
 		}
 	}
