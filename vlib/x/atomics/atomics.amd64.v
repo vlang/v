@@ -771,3 +771,37 @@ pub fn or_u32(addr &u32, mask u32) u32 {
 	}
 	return old
 }
+
+// Ordered word primitives used by the generic API in ordering.v.
+// x86-64 has strong TSO memory ordering: the seq_cst instructions below also
+// satisfy relaxed, acquire, release and acq_rel, so all orderings use them.
+
+fn load_u32o(ptr &u32, order Ordering) u32 {
+	_ = order
+	return load_u32(ptr)
+}
+
+fn store_u32o(ptr &u32, val u32, order Ordering) {
+	_ = order
+	store_u32(ptr, val)
+}
+
+fn cas_u32o(ptr &u32, old u32, new u32, order Ordering) bool {
+	_ = order
+	return cas_u32(ptr, old, new)
+}
+
+fn load_u64o(ptr &u64, order Ordering) u64 {
+	_ = order
+	return load_u64(ptr)
+}
+
+fn store_u64o(ptr &u64, val u64, order Ordering) {
+	_ = order
+	store_u64(ptr, val)
+}
+
+fn cas_u64o(ptr &u64, old u64, new u64, order Ordering) bool {
+	_ = order
+	return cas_u64(ptr, old, new)
+}
