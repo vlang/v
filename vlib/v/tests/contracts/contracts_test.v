@@ -181,63 +181,78 @@ fn main() { println(checked(1)) }
 }
 
 fn test_contracts_reject_implicit_user_calls_and_unsupported_semantic_types() ! {
-	cases := {
-		"struct Value { amount int }
-fn (a Value) == (b Value) bool { println('effect'); return a.amount == b.amount }
-fn checked(value Value) requires value == value {}
-":                                  'user-defined operators are unsupported'
-		"struct Value { amount int }
-fn (a Value) == (b Value) bool { println('effect'); return a.amount == b.amount }
-fn checked(values []Value) requires values == values {}
-":                             'user-defined operators are unsupported'
-		"struct Value { amount int }
-struct Wrapper { value Value }
-fn (a Value) == (b Value) bool { println('effect'); return a.amount == b.amount }
-fn checked(value Wrapper) requires value == value {}
-": 'user-defined operators are unsupported'
-		"struct Value { amount int }
-fn (a Value) == (b Value) bool { println('effect'); return a.amount == b.amount }
-fn checked(value Value, values []Value) requires value in values {}
-":                 'membership with user-defined equality is unsupported'
-		"type Count = int
-fn (a Count) + (b Count) Count { println('effect'); return Count(int(a) + int(b)) }
-fn checked(value Count) requires value + value == value {}
-":                                   'user-defined operators are unsupported'
-		"struct Values { items []int }
-fn (value Values) [] (index int) int { println('effect'); return value.items[index] }
-fn checked(value Values) requires value[0] == 1 {}
-":                            'user-defined index operators are unsupported'
+	// A method call fails during parsing, before the other cases reach the checker.
+	check_contract_rejections({
 		"struct Values { items []int }
 fn (value Values) count() int { println('effect'); return value.items.len }
 fn checked(value Values) requires value.count() > 0 {}
-":                                  'calls require an established purity guarantee'
+": 'calls require an established purity guarantee'
+	})!
+	check_contract_rejections({
+		"struct ScalarValue { amount int }
+fn (a ScalarValue) == (b ScalarValue) bool { println('effect'); return a.amount == b.amount }
+fn check_scalar(value ScalarValue) requires value == value {}
+":                                       'user-defined operators are unsupported'
+		"struct ArrayValue { amount int }
+fn (a ArrayValue) == (b ArrayValue) bool { println('effect'); return a.amount == b.amount }
+fn check_array(values []ArrayValue) requires values == values {}
+":                                       'user-defined operators are unsupported'
+		"struct WrappedValue { amount int }
+struct Wrapper { value WrappedValue }
+fn (a WrappedValue) == (b WrappedValue) bool { println('effect'); return a.amount == b.amount }
+fn check_wrapper(value Wrapper) requires value == value {}
+": 'user-defined operators are unsupported'
+		"struct MemberValue { amount int }
+fn (a MemberValue) == (b MemberValue) bool { println('effect'); return a.amount == b.amount }
+fn check_membership(value MemberValue, values []MemberValue) requires value in values {}
+":            'membership with user-defined equality is unsupported'
+		"type Count = int
+fn (a Count) + (b Count) Count { println('effect'); return Count(int(a) + int(b)) }
+fn check_addition(value Count) requires value + value == value {}
+":                                                              'user-defined operators are unsupported'
+		"struct IndexedValues { items []int }
+fn (value IndexedValues) [] (index int) int { println('effect'); return value.items[index] }
+fn check_index(value IndexedValues) requires value[0] == 1 {}
+":                                     'user-defined index operators are unsupported'
 		'type Handle = &int
-fn checked(value Handle) requires true {}
-':                                                                                                                                      'unsupported function contract parameter type'
-		'type Maybe = ?int
-fn checked(value Maybe) requires true {}
-':                                                                                                                                        'unsupported function contract parameter type'
-		'type Maybe = ?int
-fn checked(value int) Maybe ensures true { return value }
-':                                                                                                                       'unsupported function contract return type'
-		'fn checked(value map[string]int) requires value["key"] > 0 {}
-':                                                                                                                                     'builtin array and string indexing and slicing'
-	}
+fn check_pointer(value Handle) requires true {}
+':                                                                                                                                                                  'unsupported function contract parameter type'
+		'type MaybeParam = ?int
+fn check_optional_param(value MaybeParam) requires true {}
+':                                                                                                                                                   'unsupported function contract parameter type'
+		'type MaybeResult = ?int
+fn check_optional_result(value int) MaybeResult ensures true { return value }
+':                                                                                                                               'unsupported function contract return type'
+		'fn check_map_index(value map[string]int) requires value["key"] > 0 {}
+':                                                                                                                                                               'builtin array and string indexing and slicing'
+	})!
+}
+
+fn check_contract_rejections(cases map[string]string) ! {
 	dir := os.join_path(os.vtmp_dir(), 'contract_purity_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	path := os.join_path(dir, 'main.v')
+	os.write_file(os.join_path(dir, 'main.v'), 'fn main() {}\n')!
+	// Keep a separate filename for each case, since several expect the same error.
+	mut expected := map[string]string{}
 	for source, message in cases {
-		os.write_file(path, source + '\nfn main() {}\n')!
-		for flags in [([]string{}), ['-prod']] {
-			mut args := ['-no-builtin', '-check']
-			args << flags
-			args << path
-			checked := cmdexec.run_in_merged_with_env(contract_vexe, args, '', {
-				'VFLAGS': ''
-			})
-			assert checked.exit_code != 0, '${source} was accepted with ${flags}'
-			assert checked.output.contains(message), '${source}: ${checked.output}'
+		file := 'case_${expected.len}.v'
+		os.write_file(os.join_path(dir, file), source)!
+		expected[file] = message
+	}
+	for flags in [([]string{}), ['-prod']] {
+		mut args := ['-no-builtin', '-check', '-message-limit', '100']
+		args << flags
+		args << dir
+		checked := cmdexec.run_in_merged_with_env(contract_vexe, args, '', {
+			'VFLAGS':  ''
+			'VCOLORS': 'never'
+		})
+		assert checked.exit_code == 1, checked.output
+		lines := checked.output.split_into_lines()
+		for file, message in expected {
+			assert lines.any(it.contains(file + ':') && it.contains(': error: ')
+				&& it.contains(message)), '${file} with ${flags}: ${checked.output}'
 		}
 	}
 }
