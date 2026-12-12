@@ -86,6 +86,32 @@ fn main() {
 Taking `s` rather than `&s` would move it into the function, and the caller would
 be unable to use it afterwards.
 
+An optional-field guard through a pointer or `mut` parameter copies its owning payload
+in ownership mode. The field stays present for later calls:
+
+```v
+struct Holder {
+mut:
+	name ?string
+}
+
+fn (mut holder Holder) has_name() bool {
+	mut found := false
+	if name := holder.name {
+		found = name.len > 0
+	}
+	return found
+}
+
+fn main() {
+	mut holder := Holder{
+		name: 'abc'.clone()
+	}
+	assert holder.has_name()
+	assert holder.has_name()
+}
+```
+
 ## Return value ownership
 
 A function that returns an owned value transfers it to the caller. A function that
@@ -101,6 +127,138 @@ fn take_and_return(s string) string {
 // Borrows the source and returns a new string.
 fn shout(s &string) string {
 	return s.to_upper()
+}
+```
+
+## Autofree multi-value declarations
+
+With `-autofree`, each owned output of a multi-value declaration keeps its cleanup
+through `or` blocks and `!` or `?` propagation. Discarded owned outputs are released;
+retained aliases are copied before an owning output can be discarded.
+The regression in `vlib/v/tests/autofree_multi_return_cleanup_test.v` checks cleanup
+for successful results, fallbacks, and aliases.
+
+```v
+struct Payload {
+	name string
+}
+
+fn values(n int) !(string, Payload, string) {
+	return 'a'.repeat(n), Payload{'b'.repeat(n)}, 'c'.repeat(n)
+}
+
+fn main() {
+	_, payload, last := values(3) or { return }
+	assert payload.name == 'bbb'
+	assert last == 'ccc'
+}
+```
+
+If temporary arguments have ambiguous return aliases, bind them to named locals
+before the multi-value declaration so their outputs can receive independent copies.
+
+If one return slot mixes fresh values with parameter aliases, make each branch return
+an independent copy. The declaration cannot otherwise select a single cleanup rule:
+
+```v
+fn choose_copy(source string, first bool) (string, int) {
+	if first {
+		return source.clone(), 1
+	}
+	return source.clone(), 0
+}
+
+fn main() {
+	source := 'sss'.clone()
+	value, marker := choose_copy(source, true)
+	assert value == 'sss' && marker == 1
+	assert source == 'sss'
+}
+```
+
+## Autofree filter results
+
+With `-autofree`, the builtin array `.filter()` creates an owned result: a local result
+is released at scope exit, while returning it transfers cleanup to the caller. The
+source array remains usable. Custom methods named `filter` keep their own ownership
+behavior. Plain `-ownership` does not track filter results.
+
+```v
+fn small_values(values []int) []int {
+	return values.filter(it < 10)
+}
+
+fn main() {
+	source := [3, 11, 1]
+	{
+		selected := small_values(source)
+		assert selected == [3, 1]
+	}
+	assert source == [3, 11, 1]
+}
+```
+
+## Autofree temporary struct fields
+
+With `-autofree`, a cloneable aggregate copied from a local into a temporary struct
+uses the same independent-copy rules as a named struct literal. The local keeps
+its cleanup owner, including when the temporary is inside a branch that is not
+taken. A temporary receiver with independent storage is released after a method
+call that only reads it.
+
+```v
+struct Name {
+	s string
+}
+
+struct Entry {
+	name Name
+}
+
+fn (entry Entry) length() int {
+	return entry.name.s.len
+}
+
+fn use_name(with_entry bool) int {
+	name := Name{ s: 'x'.repeat(3) }
+	mut total := name.s.len
+	if with_entry {
+		total += Entry{ name: name }.length()
+	}
+	return total
+}
+
+fn main() {
+	assert use_name(false) == 3
+	assert use_name(true) == 6
+}
+```
+
+## Autofree anonymous functions
+
+With `-autofree`, an anonymous function releases its owned local values when the call
+exits. This includes the fresh array and strings returned by `words` below. Captured
+values remain available to subsequent calls; returning a local transfers its value
+to the caller instead of destroying it inside the callback.
+
+```v
+fn words(n int) []string {
+	return ['a'.repeat(n), 'b'.repeat(n)]
+}
+
+fn main() {
+	n := 3
+	length := fn [n] () int {
+		values := words(n)
+		return values[0].len
+	}
+	assert length() == 3
+	assert length() == 3
+	produce := fn () []string {
+		values := words(2)
+		return values
+	}
+	assert produce()[1] == 'bb'
 }
 ```
 

@@ -1,5 +1,8 @@
 module sgl
 
+// This file emits sokol_gl.h, so its graphics dependency must precede it.
+import sokol.gfx as _
+
 #flag -I @VEXEROOT/thirdparty/sokol
 #flag -I @VEXEROOT/thirdparty/sokol/util
 

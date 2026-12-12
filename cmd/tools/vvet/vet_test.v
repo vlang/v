@@ -29,6 +29,28 @@ fn test_vet() {
 	assert fails == 0
 }
 
+fn test_vet_accepts_files_and_directories_and_reports_missing_paths() {
+	root := os.join_path(os.temp_dir(), 'vvet mixed paths ${os.getpid()}')
+	dir := os.join_path(root, 'nested')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	file := os.join_path(root, 'direct.vsh')
+	nested := os.join_path(dir, 'nested.v')
+	missing := os.join_path(root, 'missing.v')
+	os.write_file(file, 'module main\n')!
+	os.write_file(nested, 'module main\n')!
+
+	res := os.exec([os.getenv('VEXE'), 'vet', '-nocolor', '-v', file, missing, dir])
+	assert res.exit_code == 0, res.output
+	lines := res.output.split_into_lines()
+	assert lines.len == 4
+	assert 'File/folder ${missing} does not exist' in lines
+	assert lines.filter(it.starts_with('vetting ')) == ["vetting file '${file}'...",
+		"vetting folder: '${dir}' ...", "vetting file '${nested}'..."]
+}
+
 // test_builtin_inline_calls_from_other_modules verifies that unqualified calls
 // to a builtin function made from another module still contribute to its inline
 // threshold. Builtin declarations have a bare `fkey()` (e.g. `my_helper`), while

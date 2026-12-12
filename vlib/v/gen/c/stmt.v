@@ -15,6 +15,7 @@ const optional_success_return_value = '__optional_success_return'
 const transformed_return_value_prefix = '__transformed_return:'
 const transformed_direct_optional_forward_value_prefix = '__transformed_direct_optional_forward:'
 const ownership_propagation_sync_expr_value = '__v3_ownership_propagation_sync'
+const propagation_return_value = '__v3_propagation_return'
 const pending_loop_label_marker = '__v_pending_loop_label:'
 const skip_scope_drops_block_value = '__v3_skip_scope_drops'
 const prefix_scope_drops_block_value = '__v3_prefix_scope_drops'
@@ -661,7 +662,7 @@ fn (mut g FlatGen) gen_loop_control_defers(label string, defer_end int) {
 
 fn (mut g FlatGen) take_loop_control_ownership_drops() []types.OwnershipDropEntry {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_loop_control(fn_name, g.ownership_loop_control_index)
+	entries := g.tc.ownership_drop_entries_at_loop_control(fn_name, g.cur_fn_source_file, g.ownership_loop_control_index)
 	g.ownership_loop_control_index++
 	return entries
 }
@@ -870,6 +871,11 @@ fn (mut g FlatGen) gen_goto_lock_leaves(label string) bool {
 }
 
 fn (mut g FlatGen) gen_return_cleanup() {
+	was_contract_return := g.in_contract_return_cleanup
+	g.in_contract_return_cleanup = true
+	defer {
+		g.in_contract_return_cleanup = was_contract_return
+	}
 	g.gen_return_loop_control_copybacks()
 	g.gen_fn_exit_lock_leaves_and_defers()
 	g.gen_profile_fn_exit()
@@ -906,7 +912,7 @@ fn (mut g FlatGen) gen_current_return_ownership_drops() {
 fn (mut g FlatGen) take_return_ownership_drops_for_node(id flat.NodeId) []types.OwnershipDropEntry {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
 	positional := g.take_return_ownership_drops()
-	if g.tc.ownership_has_return_node(fn_name, id) {
+	if g.tc.ownership_has_return_node(fn_name, g.cur_fn_source_file, id) {
 		return g.take_return_node_ownership_drops(id)
 	}
 	return positional
@@ -914,7 +920,7 @@ fn (mut g FlatGen) take_return_ownership_drops_for_node(id flat.NodeId) []types.
 
 fn (mut g FlatGen) take_return_ownership_drops() []types.OwnershipDropEntry {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_return(fn_name, g.ownership_return_index)
+	entries := g.tc.ownership_drop_entries_at_return(fn_name, g.cur_fn_source_file, g.ownership_return_index)
 	g.ownership_return_index++
 	return entries
 }
@@ -941,7 +947,7 @@ fn return_node_is_direct_optional_forward(value string) bool {
 
 fn (mut g FlatGen) take_return_node_ownership_drops(id flat.NodeId) []types.OwnershipDropEntry {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	return g.tc.ownership_drop_entries_at_return_node(fn_name, id)
+	return g.tc.ownership_drop_entries_at_return_node(fn_name, g.cur_fn_source_file, id)
 }
 
 fn (mut g FlatGen) take_transformed_return_ownership_drops(source_id flat.NodeId) []types.OwnershipDropEntry {
@@ -963,7 +969,7 @@ fn (mut g FlatGen) gen_propagation_return_cleanup() {
 
 fn (mut g FlatGen) take_propagation_ownership_drops() []types.OwnershipDropEntry {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_propagation(fn_name, g.ownership_propagation_index)
+	entries := g.tc.ownership_drop_entries_at_propagation(fn_name, g.cur_fn_source_file, g.ownership_propagation_index)
 	g.ownership_propagation_index++
 	return entries
 }
@@ -972,6 +978,8 @@ fn (mut g FlatGen) take_return_stmt_ownership_drops(node flat.Node, id flat.Node
 	mut entries := []types.OwnershipDropEntry{}
 	if source_id := transformed_return_source_id(node.value) {
 		entries = g.take_transformed_return_ownership_drops(source_id)
+	} else if node.value == propagation_return_value {
+		entries = g.take_propagation_ownership_drops()
 	} else if node.typ == 0 {
 		entries = g.take_return_ownership_drops_for_node(id)
 	} else if !flat.source_type_shape(node.typ).has(.result_type) && !flat.source_type_shape(node.typ).has(.option_type) {
@@ -986,7 +994,15 @@ fn (mut g FlatGen) take_return_stmt_ownership_drops(node flat.Node, id flat.Node
 	if g.pending_return_scope_drops.len == 0 {
 		return entries
 	}
-	mut combined := g.pending_return_scope_drops.clone()
+	// A tail return also carries the drops of the branch scopes it leaves. The checker's
+	// snapshot for a source `return` already lists every live owner, including those
+	// scope locals, so only add the scope drops it does not name, or they are freed twice.
+	mut combined := []types.OwnershipDropEntry{}
+	for pending in g.pending_return_scope_drops {
+		if !entries.any(it.name == pending.name) {
+			combined << pending
+		}
+	}
 	for entry in entries {
 		combined << entry
 	}
@@ -1041,21 +1057,21 @@ fn (g &FlatGen) block_scope_drop_prefix_count(block flat.Node) int {
 
 fn (mut g FlatGen) take_scope_ownership_drops() []types.OwnershipDropEntry {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_scope_exit(fn_name, g.ownership_scope_index)
+	entries := g.tc.ownership_drop_entries_at_scope_exit(fn_name, g.cur_fn_source_file, g.ownership_scope_index)
 	g.ownership_scope_index++
 	return entries
 }
 
 fn (mut g FlatGen) gen_loop_control_ownership_drops() {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_loop_control(fn_name, g.ownership_loop_control_index)
+	entries := g.tc.ownership_drop_entries_at_loop_control(fn_name, g.cur_fn_source_file, g.ownership_loop_control_index)
 	g.ownership_loop_control_index++
 	g.gen_ownership_drops(entries)
 }
 
 fn (mut g FlatGen) gen_loop_iteration_ownership_drops() {
 	fn_name := qualify_name_in_module(g.tc.cur_module, g.cur_fn_name)
-	entries := g.tc.ownership_drop_entries_at_loop_iteration(fn_name, g.ownership_loop_iteration_index)
+	entries := g.tc.ownership_drop_entries_at_loop_iteration(fn_name, g.cur_fn_source_file, g.ownership_loop_iteration_index)
 	g.ownership_loop_iteration_index++
 	g.gen_ownership_drops(entries)
 }
@@ -1069,8 +1085,15 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 		typ := g.tc.parse_type(entry.type_name)
 		mut expr := cname
 		mut free_pointer_storage := false
+		mut optional_wrapper := entry.optional_wrapper
 		if local_ct := g.local_storage_c_type(entry.name) {
 			expected_ct := g.tc.c_type(typ)
+			// An option local that was given a plain value (`s = 'x'`) can be recorded
+			// with the value's type; its payload is dropped through the option.
+			if !optional_wrapper && local_ct.starts_with('__v_option_')
+				&& types.unalias_type(typ) !is types.OptionType {
+				optional_wrapper = true
+			}
 			local_depth := cgen_c_type_pointer_depth(local_ct)
 			expected_depth := cgen_c_type_pointer_depth(expected_ct)
 			if local_depth > expected_depth {
@@ -1084,7 +1107,7 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 			// through that slot without releasing the caller's backing storage.
 			expr = '*(${expr})'
 		}
-		if entry.optional_wrapper {
+		if optional_wrapper {
 			g.writeln('if ((${expr}).ok) {')
 			g.indent++
 			g.gen_ownership_drop_value(typ, '(${expr}).value', 0)
@@ -1237,7 +1260,8 @@ fn (mut g FlatGen) precompute_ownership_recursive_drop_helpers() {
 	}
 	// Storage acquisition also introduces synthetic drops after checking, including
 	// in ownership-only mode where the checker records no automatic cleanup sites.
-	mut visited := map[int]bool{}
+	// A dense flag per node: the walk visits every node of every function body.
+	mut visited := []bool{len: g.a.nodes.len}
 	for id in g.fn_decl_nodes_by_name.values() {
 		g.ownership_collect_synthetic_drop_types(id, mut drop_struct_names, mut visited)
 	}
@@ -1265,8 +1289,8 @@ fn (mut g FlatGen) precompute_ownership_recursive_drop_helpers() {
 	}
 }
 
-fn (g &FlatGen) ownership_collect_synthetic_drop_types(id flat.NodeId, mut names map[u32]bool, mut visited map[int]bool) {
-	if !g.valid_node_id(id) || visited[int(id)] { return }
+fn (g &FlatGen) ownership_collect_synthetic_drop_types(id flat.NodeId, mut names map[u32]bool, mut visited []bool) {
+	if !g.valid_node_id(id) || int(id) >= visited.len || visited[int(id)] { return }
 	visited[int(id)] = true
 	node := g.a.node(id)
 	if node.kind == .call && node.children_count == 2 && !node.pos.is_valid() {
@@ -1461,8 +1485,13 @@ fn (mut g FlatGen) gen_ownership_recursive_drop_helper_forward_decls() {
 	// Recursive drop helpers are emitted before const definitions and their
 	// generated Result/Option cleanup guards reference the process-wide IError
 	// sentinels. Declare those globals before the helper bodies.
-	g.writeln('extern IError builtin__none__;')
-	g.writeln('extern IError builtin__error_sentinel;')
+	// These are the first declarations of the helpers and sentinels, which an
+	// object file defines with internal linkage. Clang requires the attribute
+	// on the first declaration, so give these the linkage of their definitions.
+	g.emit_object_file_internal_linkage(true)
+	linkage_attr := g.object_file_variable_linkage()
+	g.writeln('${linkage_attr}extern IError builtin__none__;')
+	g.writeln('${linkage_attr}extern IError builtin__error_sentinel;')
 	representatives := g.ownership_recursive_drop_helper_types()
 	mut helper_names := representatives.keys()
 	helper_names.sort()
@@ -1470,6 +1499,7 @@ fn (mut g FlatGen) gen_ownership_recursive_drop_helper_forward_decls() {
 		type_name := representatives[helper_name]
 		g.writeln('static void ${helper_name}(${g.ownership_recursive_drop_helper_c_type(type_name)}* _value);')
 	}
+	g.emit_object_file_internal_linkage(false)
 	g.writeln('')
 }
 
@@ -1634,7 +1664,7 @@ fn (mut g FlatGen) gen_ownership_drop_value_inner(typ types.Type, expr string, d
 		}
 		types.FnType {
 			if g.detached_spawn_drop {
-				g.writeln('${g.cname('closure.closure_try_destroy')}((void*)(${expr}));')
+				g.writeln('${g.closure_runtime_fn_c_name('closure_try_destroy')}((void*)(${expr}));')
 			}
 		}
 		types.Array {
@@ -3298,7 +3328,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				g.fn_defers << id
 			} else {
 				body_id := g.a.child(&node, 0)
-				if g.cur_fn_panic_owner {
+				if g.cur_fn_panic_owner && node.value != flat.fn_contract_runtime_marker {
 					g.gen_block_defer_panic_frame(body_id)
 				}
 				g.defers << body_id
@@ -3322,7 +3352,12 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 		.break_stmt {
 			g.gen_loop_control_copybacks(node.value)
 			defer_end := g.gen_branch_lock_cleanup(node.value)
-			g.gen_loop_control_cleanup(node.value, defer_end)
+			if node.skip_ownership_drops() {
+				// A generated condition break has no checker cleanup snapshot.
+				g.gen_loop_control_defers(node.value, defer_end)
+			} else {
+				g.gen_loop_control_cleanup(node.value, defer_end)
+			}
 			if node.value.len > 0 {
 				g.writeln('goto ${g.loop_control_c_label(node.value, false)};')
 			} else {
@@ -3418,7 +3453,10 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				} else {
 					// A failed assert ends the current test. Release this function's locks
 					// like a `return` does, or a later test that locks them blocks forever.
+					was_contract_return := g.in_contract_return_cleanup
+					g.in_contract_return_cleanup = false
 					g.gen_fn_exit_lock_leaves_and_defers()
+					g.in_contract_return_cleanup = was_contract_return
 					g.writeln('extern void __v_test_fail_transfer(void);')
 					g.writeln('__v_test_fail_transfer();')
 				}
@@ -5954,7 +5992,7 @@ fn (g &FlatGen) heap_local_memdup_expr(source_expr string, base_type &types.Type
 	}
 	mut seen := map[u32]bool{}
 	if g.tc.requires_aligned_allocation(clean_base) || g.global_fixed_array_type_has_aligned_struct(clean_base, mut seen) {
-		return '(${base_ct}*)v3_aligned_memdup(${src}, sizeof(${base_ct}), __alignof__(${base_ct}))'
+		return '(${base_ct}*)v3_aligned_memdup(${src}, sizeof(${base_ct}), V_ALIGNOF(${base_ct}))'
 	}
 	return '(${base_ct}*)memdup(${src}, sizeof(${base_ct}))'
 }
@@ -7178,12 +7216,25 @@ fn (g &FlatGen) autofree_expr_is_fresh_string(id flat.NodeId) bool {
 			}
 			name := g.call_target_name(fn_id)
 			resolved := g.resolved_call_name(id) or { name }
-			return name == resolved && autofree_fresh_string_fn(name)
+			return name == resolved && (autofree_fresh_string_fn(name)
+				|| g.autofree_stdlib_fresh_string_fn(name))
 		}
 		else {
 			return false
 		}
 	}
+}
+
+// Integer.str returns the decimal bytestr copy, or the static zero literal.
+// Bind this existing fresh-result contract to the shipped declaration: a user
+// module may also declare a big.Integer.str method that returns borrowed text.
+fn (g &FlatGen) autofree_stdlib_fresh_string_fn(name string) bool {
+	if name !in ['big.Integer.str', 'math.big.Integer.str'] || g.compiler_vroot.len == 0 {
+		return false
+	}
+	declared_file := g.tc.fn_type_files[name] or { return false }
+	expected_file := os.join_path(g.compiler_vroot, 'vlib', 'math', 'big', 'integer.v')
+	return os.real_path(declared_file) == os.real_path(expected_file)
 }
 
 // autofree_fresh_string_fn reports whether the builtin `name` always returns a
@@ -7210,6 +7261,17 @@ fn autofree_fresh_string_fn(name string) bool {
 fn (mut g FlatGen) gen_autofree_discarded_owned_call(id flat.NodeId, node flat.Node) bool {
 	if !g.tc.autofree_mode || node.kind != .call {
 		return false
+	}
+	if node.children_count > 0 {
+		callee := g.a.child_node(&node, 0)
+		if callee.kind == .selector && callee.children_count > 0 {
+			receiver := types.unalias_type(types.unwrap_pointer(g.tc.resolve_type(g.a.child(callee, 0))))
+			// Flag enum operations lower to scalar expressions, not owned call results.
+			// A same-named free function must not turn them into result temporaries.
+			if receiver is types.Enum && g.is_flag_enum_method(callee) {
+				return false
+			}
+		}
 	}
 	typ := g.usable_expr_type(id)
 	if typ is types.Void || typ is types.Unknown || !g.tc.ownership_type_requires_destruction(typ) {

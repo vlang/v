@@ -96,11 +96,10 @@ fn (check ProgramInstanceCheck) finish_process() int {
 	if code != 0 {
 		return -1
 	}
-	if check.specialization_profile {
-		for line in output[start + instance_check_report_marker.len..].split_into_lines() {
-			if line.starts_with('${transform.specialization_profile_prefix} [diagnostic child] ') {
-				eprintln(line)
-			}
+	for line in output[start + instance_check_report_marker.len..].trim_left('\r\n').split_into_lines() {
+		if !line.starts_with('${transform.specialization_profile_prefix} [diagnostic child] ')
+			|| check.specialization_profile {
+			eprintln(line)
 		}
 	}
 	return 0
@@ -108,8 +107,9 @@ fn (check ProgramInstanceCheck) finish_process() int {
 
 // run_program_instance_check_child is what a compiler process started by
 // start_program_instance_check_process does where its build started it: it
-// checks the instances of the program's generics as a check does, prints the
-// errors after instance_check_report_marker and exits, 1 when there are errors.
+// checks the instances of the program's generics as a check does, prints their
+// new notices and errors after instance_check_report_marker, and exits, 1 when
+// there are errors. The parent reports notices from before specialization.
 @[noreturn]
 fn run_program_instance_check_child(mut a flat.FlatAst, mut tc types.TypeChecker, is_checker_fixture bool, fatal_errors bool, message_limit int, skip_notices bool) {
 	flush_stdout()
@@ -117,10 +117,14 @@ fn run_program_instance_check_child(mut a flat.FlatAst, mut tc types.TypeChecker
 	println(instance_check_report_marker)
 	flush_stdout()
 	tc.specialization_diagnostic_child = true
+	// The build warns about the allocations of the instances that it lowers.
+	// Lowered here again, they would be reported twice.
+	tc.warn_about_allocs = false
+	notices_start := tc.notices.len
 	check_concrete_generic_bodies_of_check(mut a, mut tc, os.getenv(instance_check_library_env) == '1')
 	code := if tc.errors.len > 0 { 1 } else { 0 }
-	if code == 1 {
-		print_type_diagnostics(a, []types.TypeError{}, tc.errors, is_checker_fixture, fatal_errors,
+	if code == 1 || tc.notices.len > notices_start {
+		print_type_diagnostics(a, tc.notices[notices_start..], tc.errors, is_checker_fixture, fatal_errors,
 			false, message_limit, skip_notices)
 	}
 	flush_stdout()

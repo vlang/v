@@ -4,6 +4,11 @@ import v.flat
 
 struct OwnershipState {}
 
+// ownership_fn_literal_cleanup_name returns no cleanup identity when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_fn_literal_cleanup_name(_ flat.NodeId, _ string, _ string) string {
+	return ''
+}
+
 pub struct OwnershipDropEntry {
 pub:
 	name             string
@@ -18,27 +23,27 @@ pub fn (entry &OwnershipDropEntry) type_name_text() string {
 }
 
 // ownership_drop_entries_at_return returns no destructor entries when ownership checking is disabled.
-pub fn (tc &TypeChecker) ownership_drop_entries_at_return(_ string, _ int) []OwnershipDropEntry {
+pub fn (tc &TypeChecker) ownership_drop_entries_at_return(_ string, _ string, _ int) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}
 }
 
 // ownership_drop_entries_at_return_node returns no destructor entries when ownership checking is disabled.
-pub fn (tc &TypeChecker) ownership_drop_entries_at_return_node(_ string, _ flat.NodeId) []OwnershipDropEntry {
+pub fn (tc &TypeChecker) ownership_drop_entries_at_return_node(_ string, _ string, _ flat.NodeId) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}
 }
 
 // ownership_drop_entries_at_propagation returns no destructor entries when ownership checking is disabled.
-pub fn (tc &TypeChecker) ownership_drop_entries_at_propagation(_ string, _ int) []OwnershipDropEntry {
+pub fn (tc &TypeChecker) ownership_drop_entries_at_propagation(_ string, _ string, _ int) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}
 }
 
 // ownership_drop_entries_at_loop_control returns no destructor entries when ownership checking is disabled.
-pub fn (tc &TypeChecker) ownership_drop_entries_at_loop_control(_ string, _ int) []OwnershipDropEntry {
+pub fn (tc &TypeChecker) ownership_drop_entries_at_loop_control(_ string, _ string, _ int) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}
 }
 
 // ownership_drop_entries_at_loop_iteration returns no destructor entries when ownership checking is disabled.
-pub fn (tc &TypeChecker) ownership_drop_entries_at_loop_iteration(_ string, _ int) []OwnershipDropEntry {
+pub fn (tc &TypeChecker) ownership_drop_entries_at_loop_iteration(_ string, _ string, _ int) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}
 }
 
@@ -48,12 +53,12 @@ pub fn (tc &TypeChecker) records_scope_drops() bool {
 	return false
 }
 
-pub fn (tc &TypeChecker) ownership_drop_entries_at_scope_exit(_ string, _ int) []OwnershipDropEntry {
+pub fn (tc &TypeChecker) ownership_drop_entries_at_scope_exit(_ string, _ string, _ int) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}
 }
 
 // ownership_drop_entries_at_fn_exit returns no destructor entries when ownership checking is disabled.
-pub fn (tc &TypeChecker) ownership_drop_entries_at_fn_exit(_ string) []OwnershipDropEntry {
+pub fn (tc &TypeChecker) ownership_drop_entries_at_fn_exit(_ string, _ string) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}
 }
 
@@ -73,7 +78,7 @@ pub fn (tc &TypeChecker) ownership_drop_value_type_names_by_fn() map[string][]u3
 }
 
 // ownership_has_return_node reports no recorded return-node cleanup when ownership checking is disabled.
-pub fn (tc &TypeChecker) ownership_has_return_node(_ string, _ flat.NodeId) bool {
+pub fn (tc &TypeChecker) ownership_has_return_node(_ string, _ string, _ flat.NodeId) bool {
 	return false
 }
 
@@ -87,6 +92,16 @@ pub fn (tc &TypeChecker) ownership_type_requires_destruction(_ Type) bool {
 	return false
 }
 
+// ownership_multi_return_slot_is_owned reports no owned slots without ownership checking.
+pub fn (tc &TypeChecker) ownership_multi_return_slot_is_owned(_ flat.NodeId, _ int) bool {
+	return false
+}
+
+// ownership_multi_return_slot_needs_clone reports no copies without ownership checking.
+pub fn (tc &TypeChecker) ownership_multi_return_slot_needs_clone(_ flat.NodeId, _ int) bool {
+	return false
+}
+
 // ownership_expr_moves_storage reports no storage moves when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_expr_moves_storage(_ flat.NodeId, _ flat.NodeId) bool {
 	return false
@@ -94,6 +109,21 @@ pub fn (tc &TypeChecker) ownership_expr_moves_storage(_ flat.NodeId, _ flat.Node
 
 // ownership_expr_creates_owned_value reports no owned-value creation when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(_ flat.NodeId) bool {
+	return false
+}
+
+// ownership_fn_returns_fresh_owned reports no fresh owned returns without ownership checking.
+pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(_ string) bool {
+	return false
+}
+
+// ownership_fn_returns_fresh_string reports no fresh string returns without ownership checking.
+pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
+	return false
+}
+
+// ownership_assoc_base_moves_value reports no consumed struct-update bases without ownership checking.
+pub fn (tc &TypeChecker) ownership_assoc_base_moves_value(_ flat.NodeId) bool {
 	return false
 }
 
@@ -127,6 +157,16 @@ pub fn (tc &TypeChecker) note_generated_borrowed_projection_copy(_ flat.NodeId, 
 
 // ownership_expr_clones_borrowed_storage reports no clone metadata when ownership is disabled.
 pub fn (tc &TypeChecker) ownership_expr_clones_borrowed_storage(_ flat.NodeId) bool {
+	return false
+}
+
+// ownership_guard_drops_blank_slot reports no owned blank guard slots when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_guard_drops_blank_slot(_ flat.NodeId, _ int) bool {
+	return false
+}
+
+// ownership_guard_clones_slot reports no copied guard slots when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_guard_clones_slot(_ flat.NodeId, _ int) bool {
 	return false
 }
 

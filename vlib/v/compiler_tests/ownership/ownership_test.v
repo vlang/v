@@ -3869,3 +3869,42 @@ fn main() {
 	run := os.exec([binary])
 	assert run.exit_code == 0, run.output
 }
+
+// The autofree cleanup of clone and filter results must not change what plain
+// `-ownership` accepts: neither result makes the parameter it is passed to an owner.
+fn test_ownership_ignores_autofree_clone_and_filter_results() {
+	v3_bin := ownership_compiler
+
+	clone_arg := run_ownership_check(v3_bin, 'clone_arg_keeps_param_borrowed', '
+fn decimal_end(text string, start int) int {
+	return start + text.len
+}
+
+fn capture(filename string) int {
+	first := decimal_end(filename, 0)
+	return decimal_end(filename, first)
+}
+
+fn main() {
+	source := "ab"
+	assert capture(source.clone()) == 4
+}
+')
+	assert clone_arg.exit_code == 0, clone_arg.output
+
+	filter_result := run_ownership_check(v3_bin, 'filter_result_is_not_moved', '
+fn count(ids ?[]u64) int {
+	values := ids or { return 0 }
+	return values.len
+}
+
+fn main() {
+	all := [u64(1), 2, 3]
+	missing := all.filter(it > 1)
+	first := count(missing)
+	second := count(missing)
+	assert first + second == 4
+}
+')
+	assert filter_result.exit_code == 0, filter_result.output
+}

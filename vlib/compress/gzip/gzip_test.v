@@ -58,14 +58,14 @@ fn must_decode_hex(s string) []u8 {
 
 // block_type_payloads returns raw DEFLATE payloads of 'abacabad' x 16, one per block type and
 // indexed by it: 0 stored, 1 fixed Huffman, 2 dynamic Huffman. The reference zlib made them.
-fn block_type_payloads() [3][]u8 {
-	mut stored := []u8{len: 5, cap: 5 + 128}
+fn block_type_payloads(plain []u8) [3][]u8 {
+	mut stored := []u8{len: 5 + plain.len}
 	// BFINAL=1, BTYPE=00, LEN=128, NLEN=~LEN.
 	stored[0] = 0x01
 	stored[1] = 0x80
 	stored[3] = 0x7f
 	stored[4] = 0xff
-	stored << block_type_plain.bytes()
+	copy(mut stored[5..], plain)
 	fixed := [u8(0x4b), 0x4c, 0x4a, 0x4c, 0x4e, 0x4c, 0x4a, 0x4c, 0x49, 0x1c, 0x20, 0x1a, 0x00]
 	dynamic := [u8(0x05), 0xc1, 0x01, 0x01, 0x00, 0x00, 0x08, 0xc3, 0xa0, 0xac, 0xcc, 0xf7, 0xcf,
 		0x20, 0xc8, 0xc9, 0xe4, 0x64, 0x72, 0x32, 0x39, 0x99, 0x9c, 0x4c, 0x4e, 0x26, 0x27, 0x93,
@@ -94,7 +94,7 @@ fn gzip_stream(payload []u8, plain []u8) []u8 {
 fn valid_streams() ![][]u8 {
 	// The checks only read the bytes borrowed from the constant string.
 	plain := unsafe { block_type_plain.str.vbytes(block_type_plain.len) }
-	payloads := block_type_payloads()
+	payloads := block_type_payloads(plain)
 	defer {
 		// Wrapping copies the payloads.
 		for payload in payloads {
@@ -131,8 +131,11 @@ fn valid_streams() ![][]u8 {
 		}
 		streams << os.read_bytes(sample_path)!
 	}
-	for good in streams {
-		assert decompress_error(good) == ''
+	for i, good in streams {
+		// The reference streams already had their decoded bytes checked above.
+		if i >= payloads.len {
+			assert decompress_error(good) == ''
+		}
 		assert callback_error(good) == ''
 	}
 	return streams
@@ -323,11 +326,17 @@ fn test_gzip_wrong_trailer_field_reports_its_mismatch() {
 }
 
 fn test_gzip_damaged_payload_is_reported_as_such_whatever_the_trailer() {
-	good := must_decode_hex('1f8b08000000000000fff348cdc9c95728cf2fca495104009519851b0c000000')
-	assert decompress(good)! == 'Hello world!'.bytes()
+	mut damaged := must_decode_hex('1f8b08000000000000fff348cdc9c95728cf2fca495104009519851b0c000000')
+	decoded := decompress(damaged)!
+	expected := 'Hello world!'.bytes()
+	assert decoded == expected
+	// Only the compressed stream is needed for the remaining checks.
+	unsafe {
+		decoded.free()
+		expected.free()
+	}
 	// Inverting the first payload byte turns the block header into the one of a dynamic
 	// Huffman block, and what follows is not a valid code length table.
-	mut damaged := good.clone()
 	damaged[10] ^= 0xff
 	payload_error := decompress_error(damaged)
 	assert payload_error != ''
@@ -337,11 +346,13 @@ fn test_gzip_damaged_payload_is_reported_as_such_whatever_the_trailer() {
 	// Nothing was decoded, so there is nothing to compare the trailer with:
 	// a wrong crc32 or int on top of that does not change the error.
 	for i in [damaged.len - 8, damaged.len - 4] {
-		mut both := damaged.clone()
-		both[i] ^= 0x01
-		assert decompress_error(both) == payload_error
-		assert callback_error(both) == payload_error
+		damaged[i] ^= 0x01
+		assert decompress_error(damaged) == payload_error
+		assert callback_error(damaged) == payload_error
+		damaged[i] ^= 0x01
 	}
+	// The test owns the stream decoded from the hex fixture.
+	unsafe { damaged.free() }
 }
 
 fn test_gzip_with_invalid_flags() {
@@ -528,20 +539,46 @@ fn test_gzip_multiple_members_with_optional_header() {
 }
 
 fn test_gzip_multiple_members_validate_each_trailer() {
-	first := compress('first'.bytes())!
-	mut second := compress('second'.bytes())!
-	second[second.len - 8] ^= 1
-	assert_decompress_error(join_gzip_members(first, second), 'invalid gzip stream: crc32 mismatch')!
-	second[second.len - 8] ^= 1
-	second[second.len - 4] ^= 1
-	assert_decompress_error(join_gzip_members(first, second), 'invalid gzip stream: size mismatch')!
+	first_input := 'first'.bytes()
+	second_input := 'second'.bytes()
+	first := compress(first_input)!
+	second := compress(second_input)!
+	mut joined := join_gzip_members(first, second)
+	defer {
+		// Compression and joining both return buffers owned by the test.
+		unsafe {
+			joined.free()
+			second.free()
+			first.free()
+			second_input.free()
+			first_input.free()
+		}
+	}
+	joined[joined.len - 8] ^= 1
+	assert_decompress_error(joined, 'invalid gzip stream: crc32 mismatch')!
+	joined[joined.len - 8] ^= 1
+	joined[joined.len - 4] ^= 1
+	assert_decompress_error(joined, 'invalid gzip stream: size mismatch')!
 }
 
 fn test_gzip_multiple_members_reject_partial_member() {
-	first := compress('first'.bytes())!
-	second := compress('second'.bytes())!
+	first_input := 'first'.bytes()
+	second_input := 'second'.bytes()
+	first := compress(first_input)!
+	second := compress(second_input)!
+	joined := join_gzip_members(first, second)
+	defer {
+		// The joined buffer is borrowed by every prefix checked below.
+		unsafe {
+			joined.free()
+			second.free()
+			first.free()
+			second_input.free()
+			first_input.free()
+		}
+	}
 	for length in 1 .. second.len {
-		if decoded := decompress(join_gzip_members(first, second[..length])) {
+		if decoded := decompress(joined[..first.len + length]) {
 			assert false, 'accepted truncated member of ${length} bytes: ${decoded}'
 		} else {
 			assert err.msg().len > 0

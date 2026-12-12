@@ -3,6 +3,7 @@ module c
 import os
 import v.flat
 import v.types
+import v.util.vtest
 
 fn test_sum_fixed_array_pointer_storage_and_addressable_projection() {
 	mut a := flat.FlatAst.new()
@@ -180,8 +181,10 @@ fn main() {
 			native_flags << ['-no-prod-options', '-cflags', '-O2']
 		}
 	}
+	ownership_compiler := vtest.build_ownership_compiler(@VEXE, dir, cc)!
 	for autofree in [false, true] {
-		mut args := [@VEXE, '-nocache', '-prod', '-cc', cc]
+		compiler := if autofree { ownership_compiler } else { @VEXE }
+		mut args := [compiler, '-nocache', '-prod', '-cc', cc]
 		if autofree { args << ['-gc', 'none', '-autofree'] }
 		args << [...native_flags, 'run', path]
 		result := os.exec(args)
@@ -232,18 +235,7 @@ fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
 	dir := os.join_path(os.vtmp_dir(), 'sum_fixed_pointer_owner_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	compiler := if os.getenv('VTOOLS_NO_CACHE').trim_space().to_lower() in ['1', 'true', 'yes',
-		'on'] {
-		// Build one private compiler for the suite when tool caching is disabled.
-		private_compiler := os.join_path(dir, 'v-ownership' + $if windows { '.exe' } $else { '' })
-		vlib := os.join_path(@VEXEROOT, 'vlib')
-		build := os.exec([@VEXE, '-b', 'c', '-cc', cc, '-gc', 'none', '-d', 'ownership', '-path',
-			vlib, '-o', private_compiler, os.join_path(vlib, 'v', 'v.v')])
-		assert build.exit_code == 0, build.output
-		private_compiler
-	} else {
-		@VEXE
-	}
+	compiler := vtest.build_ownership_compiler(@VEXE, dir, cc)!
 	source_dir := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'testdata', 'sumtype_fixed_array_pointer')
 	program := os.join_path(dir, 'probes' + $if windows { '.exe' } $else { '' })
 	libc_flags := sum_fixed_pointer_libc_flags()

@@ -32,10 +32,13 @@ pub mut:
 	author        string
 	backend       string
 	require_vprod bool
-	dependencies  []string
-	unknown       map[string][]string
-	catalog       map[string]string
-	workspaces    []string
+	// value_semantics marks a module written for V's value semantics. Ownership programs
+	// that import it check its bodies like the standard library's.
+	value_semantics bool
+	dependencies    []string
+	unknown         map[string][]string
+	catalog         map[string]string
+	workspaces      []string
 }
 
 struct Scanner {
@@ -254,12 +257,16 @@ fn (mut p Parser) parse() !Manifest {
 				if i + 1 >= tokens.len {
 					return error('${err_label} missing value for field "${field_name}"')
 				}
-				if field_name == 'require_vprod' {
+				if field_name in ['require_vprod', 'value_semantics'] {
 					value := tokens[i + 1]
 					if value.typ != .ident || value.val !in ['true', 'false'] {
-						return error('${err_label} value of field "require_vprod" must be a boolean, at line ${tok.line}')
+						return error('${err_label} value of field "${field_name}" must be a boolean, at line ${tok.line}')
 					}
-					mn.require_vprod = value.val == 'true'
+					if field_name == 'require_vprod' {
+						mn.require_vprod = value.val == 'true'
+					} else {
+						mn.value_semantics = value.val == 'true'
+					}
 					i += 2
 					continue
 				}

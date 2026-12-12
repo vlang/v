@@ -277,7 +277,10 @@ fn test_pack_break_rejects_no_open_indef() {
 	}
 }
 
-const nested_indef_array_wire = [u8(0x9f), 0x9f, 0xff, 0xff]
+const nested_indef_array_data = [u8(0x9f), 0x9f, 0xff, 0xff]!
+
+// The tests only read this view of the static byte array.
+const nested_indef_array_wire = unsafe { (&nested_indef_array_data[0]).vbytes(nested_indef_array_data.len) }
 
 fn test_indef_array_inside_indef_array_allowed() {
 	// Indef containers may freely nest; only indef text/bytes restrict
@@ -433,7 +436,10 @@ struct Foo {
 // fits, so re-encoding a Value tree in canonical mode is byte-stable.
 // ---------------------------------------------------------------------
 
-const canonical_half_one_wire = [u8(0xf9), 0x3c, 0x00]
+const canonical_half_one_data = [u8(0xf9), 0x3c, 0x00]!
+
+// The tests only read this view of the static byte array.
+const canonical_half_one_wire = unsafe { (&canonical_half_one_data[0]).vbytes(canonical_half_one_data.len) }
 const double_width_float = cbor.Value(cbor.FloatNum{ value: 1.0, bits: .double })
 
 fn test_canonical_overrides_float_bits_hint() {
@@ -572,7 +578,10 @@ fn test_encode_string_passes_invalid_utf8_when_validation_off() {
 // genuinely want partial parsing opt in via allow_trailing_bytes.
 // ---------------------------------------------------------------------
 
-const trailing_uint_pair = [u8(0x01), 0x02]
+const trailing_uint_pair_data = [u8(0x01), 0x02]!
+
+// The tests only read this view of the static byte array.
+const trailing_uint_pair = unsafe { (&trailing_uint_pair_data[0]).vbytes(trailing_uint_pair_data.len) }
 
 fn test_decode_rejects_trailing_bytes() {
 	// `01 02` = uint(1) followed by uint(2). The second item must
@@ -650,7 +659,10 @@ fn (mut r EofReader) read(mut buf []u8) !int {
 	return n
 }
 
-const single_uint_wire = [u8(0x01)]
+const single_uint_data = [u8(0x01)]!
+
+// The tests only read this view of the static byte array.
+const single_uint_wire = unsafe { (&single_uint_data[0]).vbytes(single_uint_data.len) }
 
 fn test_decode_from_unbounded_propagates_reader_error() {
 	// Same contract on the unbounded branch (no max_stream_bytes set):
@@ -684,7 +696,10 @@ fn test_decode_from_treats_eof_as_normal() {
 
 struct BadMarshaler {}
 
-const truncated_marshaler_text_wire = [u8(0x78), 0x64]
+const truncated_marshaler_text_data = [u8(0x78), 0x64]!
+
+// The tests only read this view of the static byte array.
+const truncated_marshaler_text_wire = unsafe { (&truncated_marshaler_text_data[0]).vbytes(truncated_marshaler_text_data.len) }
 
 // to_cbor returns a text header claiming 100 bytes with no payload.
 pub fn (b BadMarshaler) to_cbor() []u8 {
@@ -810,7 +825,10 @@ fn test_unpack_uint_rollback_on_truncated_arg() {
 	assert u.pos == 0, 'expected rollback to start, got pos=${u.pos}'
 }
 
-const truncated_tag_arg_wire = [u8(0xdb)]
+const truncated_tag_arg_data = [u8(0xdb)]!
+
+// The tests only read this view of the static byte array.
+const truncated_tag_arg_wire = unsafe { (&truncated_tag_arg_data[0]).vbytes(truncated_tag_arg_data.len) }
 
 fn test_unpack_tag_rollback_on_truncated_arg() {
 	mut u := cbor.new_unpacker(truncated_tag_arg_wire, cbor.DecodeOpts{ allow_trailing_bytes: true })

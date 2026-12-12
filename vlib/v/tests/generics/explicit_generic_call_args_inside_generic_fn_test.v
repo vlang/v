@@ -112,6 +112,30 @@ fn test_explicit_args_survive_when_another_param_is_inferable() {
 
 type AliasedInt = int
 
+fn (value AliasedInt) next_alias() AliasedInt {
+	return AliasedInt(int(value) + 1)
+}
+
+fn nested_alias_value[T](value T) T {
+	return value.next_alias()
+}
+
+fn explicit_alias_value[T](value T) T {
+	return value.next_alias()
+}
+
+fn nested_alias_call[T](value T) AliasedInt {
+	return explicit_alias_value[AliasedInt](nested_alias_value(value))
+}
+
+fn test_explicit_outer_call_keeps_nested_inferred_alias() {
+	// Both generic callees need the alias's method, including the nested call
+	// whose type argument is inferred inside the instantiated generic body.
+	actual := nested_alias_call(AliasedInt(40))
+	assert actual == AliasedInt(42)
+	assert typeof(actual).name == 'AliasedInt'
+}
+
 // Instantiating the caller with an alias makes this clone infer `AliasedInt` for `B`, which differs
 // from the `int` the explicit list fixed. That inference is not evidence against the list: the call
 // stays bound to `pick[string, int]`.

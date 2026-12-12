@@ -1661,7 +1661,8 @@ fn main() {
 fn test_generic_type_arguments_in_declarations_and_expressions_are_checked() {
 	// Each invalid application is reported where it is written.
 	// The corresponding uses of Box[User] are valid.
-	// Raise the message limit so all 23 errors are printed.
+	// Struct map keys are not supported either (`keyed`).
+	// Raise the message limit so all 24 errors are printed.
 	res := check_program('written_type_arguments', 'struct Box[T Named] {
 	item T
 }
@@ -1732,6 +1733,7 @@ fn main() {}
 		'10:8: ${int_without_name}',
 		'11:8: ${int_without_name}',
 		'16:2: ${int_without_name}',
+		'17:8: map key type `Box[int]` not supported',
 		'17:12: ${int_without_name}',
 		"18:11: `Box[User]` doesn't implement field `name` of interface `Named`",
 		'21:9: ${int_without_name}',

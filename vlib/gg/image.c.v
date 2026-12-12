@@ -84,7 +84,13 @@ pub fn (mut ctx Context) create_image(file string, cfg ImageConfig) !Image {
 	if gfx.is_valid() {
 		img.init_sokol_image()
 	}
-	ctx.image_cache << img
+	// Cache the fully initialized image: Image is a value type, so appending
+	// before init_sokol_image stores a copy whose simg is still empty. Draws
+	// look up the cached copy, so an image created after startup would never
+	// be drawn, and init_fn would create a second GPU image for the same file.
+	unsafe {
+		ctx.image_cache << img
+	}
 	return img
 }
 

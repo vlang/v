@@ -1,0 +1,76 @@
+module verify
+
+import v.flat
+
+fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return g.expression(id, mut state) }
+	node := g.a.node(id)
+	if node.kind != .infix || node.children_count != 2 || node.op !in [.eq, .ne, .lt, .le, .gt,
+		.ge] {
+		return g.expression(id, mut state)
+	}
+	left_id := g.a.child(node, 0)
+	right_id := g.a.child(node, 1)
+	if g.contains_value_branch(left_id) || g.contains_value_branch(right_id) {
+		return g.expression(id, mut state)
+	}
+	mut left := g.expression(left_id, mut state)!
+	mut right := g.expression(right_id, mut state)!
+	left_capture := !g.assertion_operand_pure(left_id)
+	right_capture := !g.assertion_operand_pure(right_id)
+	// Ordinary asserts snapshot operands for failure diagnostics using their V
+	// storage types. This boundary matters for C-promoted narrow expressions.
+	// Runtime contract clauses deliberately omit operand reporting and use the
+	// ordinary expression model instead (transform_assert_stmt).
+	if left_capture || (right_capture && !g.assertion_operand_constant(left_id)) {
+		left = g.stored_value(left)
+	}
+	if right_capture { right = g.stored_value(right) }
+	return g.binary(node, node.op, left, right, mut state)
+}
+
+fn (g &Generator) assertion_operand_pure(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	return match node.kind {
+		.ident, .int_literal, .bool_literal, .string_literal { true }
+		.selector, .paren, .cast_expr, .prefix {
+			node.children_count == 1 && g.assertion_operand_pure(g.a.child(node, 0))
+		}
+		.postfix {
+			node.op == .not && node.children_count == 1
+				&& g.a.child_node(node, 0).kind == .array_literal
+				&& g.assertion_operand_pure(g.a.child(node, 0))
+		}
+		.index, .array_literal {
+			mut pure := true
+			for child in g.a.children_of(node) {
+				if !g.assertion_operand_pure(child) { pure = false }
+			}
+			pure
+		}
+		else { false }
+	}
+}
+
+fn (g &Generator) assertion_operand_constant(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	return match node.kind {
+		.int_literal, .bool_literal, .string_literal { true }
+		.paren, .cast_expr, .prefix {
+			node.children_count == 1 && g.assertion_operand_constant(g.a.child(node, 0))
+		}
+		else { false }
+	}
+}
+
+fn (g &Generator) contains_value_branch(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind == .if_expr { return true }
+	for child in g.a.children_of(node) {
+		if g.contains_value_branch(child) { return true }
+	}
+	return false
+}
