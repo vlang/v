@@ -30,12 +30,12 @@ pub type RequestProgressBodyFn = fn (request &Request, chunk []u8, body_read_so_
 
 pub type RequestFinishFn = fn (request &Request, final_size u64) !
 
-// RequestBodyLimitError is returned when a declared Content-Length exceeds the configured limit.
+// RequestBodyLimitError is returned when a request body exceeds the configured limit.
 pub struct RequestBodyLimitError {
 	Error
 }
 
-// msg returns why a declared request body exceeds the configured limit.
+// msg returns why a request body exceeds the configured limit.
 pub fn (_ RequestBodyLimitError) msg() string {
 	return 'request body exceeds the configured limit'
 }
@@ -1141,7 +1141,8 @@ pub fn parse_request(mut reader io.BufferedReader) !Request {
 	return parse_request_with_body_limit(mut reader, default_max_http1_request_body_size)
 }
 
-// parse_request_with_body_limit parses a request with an explicit Content-Length body limit.
+// parse_request_with_body_limit parses a request with an explicit body limit.
+// The limit applies to Content-Length bodies and to decoded chunked bodies.
 // A limit of 0 allows any body size; a negative limit returns an error.
 pub fn parse_request_with_body_limit(mut reader io.BufferedReader, max_body_size int) !Request {
 	if max_body_size < 0 {
@@ -1165,11 +1166,28 @@ fn parse_request_with_body_limit_and_deadline(mut reader io.BufferedReader, max_
 }
 
 fn parse_request_body_with_limit(mut reader io.BufferedReader, mut request Request, max_body_size int) !Request {
-	if request.header.contains(.transfer_encoding) {
+	transfer_encoding_values := request.header.values(.transfer_encoding)
+	length_values := request.header.values(.content_length)
+	// RFC 9112 6.3: a message with both Transfer-Encoding and Content-Length
+	// has an ambiguous body length, which enables request smuggling.
+	if transfer_encoding_values.len > 0 && length_values.len > 0 {
 		return RequestFramingError{}
 	}
+	if transfer_encoding_values.len > 0 && request.version == .v1_0 {
+		// RFC 9112 6.1: a recipient of an HTTP/1.0 message with Transfer-Encoding
+		// must treat its framing as faulty.
+		return RequestFramingError{}
+	}
+	if transfer_encoding_values.len > 0 {
+		// Only the chunked transfer coding is supported, and it must be the
+		// final coding of the field list (RFC 9112 6.1).
+		if !transfer_encoding_ends_with_chunked(transfer_encoding_values) {
+			return RequestFramingError{}
+		}
+		request.data = read_chunked_request_body(mut reader, max_body_size)!
+		return request
+	}
 
-	length_values := request.header.values(.content_length)
 	mut body_size := -1
 	for value in length_values {
 		length := parse_request_content_length(value)!
@@ -1191,6 +1209,148 @@ fn parse_request_body_with_limit(mut reader io.BufferedReader, mut request Reque
 		request.data = body.bytestr()
 	}
 	return request
+}
+
+// max_chunked_request_line_size bounds one chunk-size or trailer line, so a
+// peer cannot force unbounded allocation while framing a chunked body.
+const max_chunked_request_line_size = 8 * 1024
+
+// max_chunked_request_trailer_size bounds all trailer fields of one chunked
+// request, mirroring the request head limit.
+const max_chunked_request_trailer_size = 64 * 1024
+
+// chunked_request_read_buffer_size is the fixed buffer used to copy chunk data,
+// so a declared chunk size never controls an allocation.
+const chunked_request_read_buffer_size = 4096
+
+// transfer_encoding_ends_with_chunked reports whether the combined
+// Transfer-Encoding field list ends with the chunked coding (RFC 9112 6.1).
+fn transfer_encoding_ends_with_chunked(values []string) bool {
+	mut last_coding := ''
+	for value in values {
+		for coding in value.split(',') {
+			trimmed := coding.trim(' \t').to_lower()
+			if trimmed != '' {
+				last_coding = trimmed
+			}
+		}
+	}
+	return last_coding == 'chunked'
+}
+
+// read_chunked_request_line reads one CRLF terminated line, rejecting a bare
+// LF or a line longer than max_len.
+fn read_chunked_request_line(mut reader io.BufferedReader, max_len int) !string {
+	mut line := []u8{}
+	mut ch := []u8{len: 1}
+	for {
+		n := reader.read(mut ch) or { return RequestFramingError{} }
+		if n <= 0 {
+			return RequestFramingError{}
+		}
+		if ch[0] == `\n` {
+			if line.len == 0 || line[line.len - 1] != `\r` {
+				return RequestFramingError{}
+			}
+			line.delete_last()
+			return line.bytestr()
+		}
+		if line.len >= max_len {
+			return RequestFramingError{}
+		}
+		line << ch[0]
+	}
+}
+
+// parse_chunked_request_chunk_size parses one hexadecimal chunk size, ignoring
+// chunk extensions, and rejects non-hex digits and integer overflow.
+fn parse_chunked_request_chunk_size(line string) !int {
+	size_text := line.all_before(';').trim(' \t')
+	if size_text.len == 0 {
+		return RequestFramingError{}
+	}
+	mut size := u64(0)
+	for ch in size_text {
+		if !ch.is_hex_digit() {
+			return RequestFramingError{}
+		}
+		mut digit := u64(ch - `0`)
+		if ch >= `a` {
+			digit = u64(ch - `a` + 10)
+		} else if ch >= `A` {
+			digit = u64(ch - `A` + 10)
+		}
+		if size > (u64(max_int) - digit) / 16 {
+			return RequestFramingError{}
+		}
+		size = size << 4 | digit
+	}
+	return int(size)
+}
+
+// read_chunked_request_bytes reads exactly `length` bytes into `body`.
+fn read_chunked_request_bytes(mut reader io.BufferedReader, length int, mut body strings.Builder) ! {
+	mut remaining := length
+	buffer_len := if length < chunked_request_read_buffer_size {
+		length
+	} else {
+		chunked_request_read_buffer_size
+	}
+	mut buffer := []u8{len: buffer_len}
+	for remaining > 0 {
+		read_length := if remaining < buffer.len { remaining } else { buffer.len }
+		n := reader.read(mut buffer[..read_length]) or { return RequestFramingError{} }
+		if n <= 0 {
+			return RequestFramingError{}
+		}
+		body.write(buffer[..n]) or { return RequestFramingError{} }
+		remaining -= n
+	}
+}
+
+// read_chunked_request_crlf requires the CRLF that terminates a chunk.
+fn read_chunked_request_crlf(mut reader io.BufferedReader) ! {
+	mut crlf := []u8{len: 2}
+	mut got := 0
+	for got < crlf.len {
+		n := reader.read(mut crlf[got..]) or { return RequestFramingError{} }
+		if n <= 0 {
+			return RequestFramingError{}
+		}
+		got += n
+	}
+	if crlf[0] != `\r` || crlf[1] != `\n` {
+		return RequestFramingError{}
+	}
+}
+
+// read_chunked_request_body decodes a chunked request body (RFC 9112 7.1).
+// `max_body_size` caps the decoded body; 0 means unlimited. Chunk data is
+// copied through a fixed buffer, so the declared size never drives allocation.
+fn read_chunked_request_body(mut reader io.BufferedReader, max_body_size int) !string {
+	mut body := strings.new_builder(1024)
+	mut trailer_size := 0
+	for {
+		size_line := read_chunked_request_line(mut reader, max_chunked_request_line_size)!
+		chunk_size := parse_chunked_request_chunk_size(size_line)!
+		if chunk_size == 0 {
+			for {
+				trailer := read_chunked_request_line(mut reader, max_chunked_request_line_size)!
+				if trailer == '' {
+					return body.str()
+				}
+				trailer_size += trailer.len + 2
+				if trailer_size > max_chunked_request_trailer_size {
+					return RequestFramingError{}
+				}
+			}
+		}
+		if max_body_size > 0 && chunk_size > max_body_size - body.len {
+			return RequestBodyLimitError{}
+		}
+		read_chunked_request_bytes(mut reader, chunk_size, mut body)!
+		read_chunked_request_crlf(mut reader)!
+	}
 }
 
 // RequestReadDeadlineSetter is implemented by stream connections that can
