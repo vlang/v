@@ -52,17 +52,18 @@ fn (mut g FlatGen) gen_live_declarations() {
 		name := g.fn_c_name_in_module(item.module, node.value)
 		ret := g.fn_return_type_name(g.fn_node_return_type(node, item.module))
 		params := g.live_function_parameters(node)
+		callconv := g.fn_node_callconv_prefix(node)
 		if 'livemain' in g.compile_defines {
-			g.writeln('${ret} no_impl_${name}(${params});')
-			g.writeln('static ${ret} (*impl_live_${name})(${params}) = no_impl_${name};')
+			g.writeln('${ret} ${callconv}no_impl_${name}(${params});')
+			g.writeln('static ${ret} (${callconv}*impl_live_${name})(${params}) = no_impl_${name};')
 			lookup := if g.target.os == 'windows' {
 				'GetProcAddress((HMODULE)live_lib, "impl_live_${name}")'
 			} else {
 				'dlsym(live_lib, "impl_live_${name}")'
 			}
-			bindings << '{ ${ret} (*symbol)(${params}) = (${ret} (*)(${params}))${lookup}; impl_live_${name} = symbol ? symbol : no_impl_${name}; }'
+			bindings << '{ ${ret} (${callconv}*symbol)(${params}) = (${ret} (${callconv}*)(${params}))${lookup}; impl_live_${name} = symbol ? symbol : no_impl_${name}; }'
 		} else {
-			g.writeln('${g.exported_symbol_attribute()}${ret} impl_live_${name}(${params});')
+			g.writeln('${g.exported_symbol_attribute()}${ret} ${callconv}impl_live_${name}(${params});')
 		}
 	}
 	g.tc.cur_module = old_module
@@ -85,6 +86,7 @@ fn (mut g FlatGen) gen_live_wrapper(node flat.Node, module_name string, name str
 	params := g.live_function_parameters(node)
 	args := g.export_wrapper_arg_names(node).join(', ')
 	g.write('${ret} ')
+	g.write(g.fn_node_callconv_prefix(node))
 	g.write_macro_safe_v_function_name(name)
 	g.writeln('(${params}) {')
 	g.writeln('v_live_lock();')

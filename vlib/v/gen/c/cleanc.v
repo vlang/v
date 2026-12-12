@@ -21560,13 +21560,19 @@ fn (mut g FlatGen) preamble() {
 	// Heap copies of `@[aligned]` structs ask for their alignment with GCC's spelling.
 	g.writeln('#define __alignof__(x) __alignof(x)')
 	g.writeln('#endif')
+	g.writeln('#ifndef VCALLCONV')
+	g.writeln('#if defined(_MSC_VER) && defined(_M_IX86)')
+	g.writeln('#define VCALLCONV(name) __##name')
+	g.writeln('#elif defined(__i386__) && (defined(__GNUC__) || defined(__TINYC__))')
+	g.writeln('#define VCALLCONV(name) __attribute__((name))')
+	g.writeln('#else')
+	g.writeln('#define VCALLCONV(name)')
+	g.writeln('#endif')
+	g.writeln('#endif')
 	if use_system_libc {
 		g.writeln('typedef char* charptr;')
 		g.writeln('typedef unsigned char* byteptr;')
 		g.writeln('typedef int (*qsort_callback_func)(const void*, const void*);')
-		g.writeln('#ifndef VCALLCONV')
-		g.writeln('#define VCALLCONV(x)')
-		g.writeln('#endif')
 		// TCC does not predefine __GLIBC__. Let glibc's feature header identify the
 		// active libc before V1's compatible manual stdio declarations choose between
 		// the glibc and musl stream qualifiers.

@@ -17780,7 +17780,8 @@ fn (tc &TypeChecker) fn_type_callconv(typ &Type) string {
 	return 'cdecl'
 }
 
-fn (tc &TypeChecker) type_alias_attribute_value(name_id u32, attribute string) ?string {
+// type_alias_attribute_value returns an attribute value from a type alias declaration.
+pub fn (tc &TypeChecker) type_alias_attribute_value(name_id u32, attribute string) ?string {
 	short_id := flat.source_type_syntax(name_id).unqualified()
 	indices := tc.type_declaration_ids[name_id] or {
 		tc.type_declaration_ids[short_id] or { return none }
@@ -23324,6 +23325,9 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 	}
 	if t is Alias {
 		alias_id := t.source_type_id()
+		if callconv := tc.type_alias_attribute_value(alias_id, 'callconv') {
+			return naming.fn_ptr_with_callconv(tc.c_type(t.base_type), callconv)
+		}
 		if tc.autofree_mode && t.source_type_id() in tc.type_alias_modules
 			&& tc.type_alias_modules[t.source_type_id()] in ['', 'main']
 			&& !flat.source_type_shape(alias_id).has(.dotted)

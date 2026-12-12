@@ -9117,6 +9117,9 @@ pub struct C.Foo {}
 // Used to add a custom calling convention to a function, available calling convention: stdcall, fastcall and cdecl.
 // This list also applies for type aliases (see below).
 // For C interop only.
+// V callback functions can use the same attribute. The C backend preserves it on
+// function prototypes, definitions, and callback typedefs on 32-bit x86 targets.
+// Targets with a single calling convention keep their native ABI.
 @[callconv: 'stdcall']
 fn C.DefWindowProc(hwnd int, msg int, lparam int, wparam int)
 

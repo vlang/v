@@ -1,0 +1,93 @@
+@[callconv: 'stdcall']
+type StdCallback = fn (u32) u32
+
+@[callconv: 'fastcall']
+type FastCallback = fn (u32) u32
+
+@[callconv: 'cdecl']
+type CdeclCallback = fn (u32) u32
+
+type DefaultCallback = fn (u32) u32
+
+type NestedCallback = fn (StdCallback) StdCallback
+
+@[callconv: 'stdcall']
+type IntCallback = fn (int) int
+
+struct CallbackHolder {
+	callback StdCallback @[required]
+}
+
+@[callconv: 'stdcall']
+fn std_callback(value u32) u32 {
+	return value + 1
+}
+
+@[callconv: 'fastcall']
+fn fast_callback(value u32) u32 {
+	return value + 2
+}
+
+@[callconv: 'cdecl']
+fn cdecl_callback(value u32) u32 {
+	return value + 3
+}
+
+fn default_callback(value u32) u32 {
+	return value + 4
+}
+
+@[callconv: 'stdcall']
+@[export: 'exported_std_callback']
+fn exported_callback(value u32) u32 {
+	return value + 5
+}
+
+fn identity_callback(callback StdCallback) StdCallback {
+	return callback
+}
+
+@[callconv: 'stdcall']
+fn int_callback(value int) int {
+	return value + 1
+}
+
+@[callconv: 'stdcall']
+@[c_extern]
+fn C.std_external(u32) u32
+
+@[callconv: 'fastcall']
+@[c_extern]
+fn C.fast_external(FastCallback) u32
+
+@[callconv: 'cdecl']
+@[c_extern]
+fn C.cdecl_external(u32) u32
+
+@[c_extern]
+fn C.int_external(IntCallback)
+
+fn main() {
+	std := StdCallback(voidptr(std_callback))
+	fast := FastCallback(voidptr(fast_callback))
+	cdecl := CdeclCallback(voidptr(cdecl_callback))
+	plain := DefaultCallback(default_callback)
+	inferred_std := std_callback
+	inferred_fast := fast_callback
+	holder := CallbackHolder{std}
+	nested := NestedCallback(identity_callback)
+	assert std(1) == 2
+	assert fast(1) == 3
+	assert cdecl(1) == 4
+	assert plain(1) == 5
+	assert inferred_std(1) == 2
+	assert inferred_fast(1) == 3
+	assert holder.callback(1) == 2
+	assert nested(std)(1) == 2
+	assert exported_callback(1) == 6
+	assert int_callback(1) == 2
+	C.std_external(1)
+	C.fast_external(fast)
+	C.cdecl_external(1)
+	C.int_external(int_callback)
+}
