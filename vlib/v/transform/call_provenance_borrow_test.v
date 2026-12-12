@@ -23,6 +23,7 @@ fn read_item(value &[2]u8) !i16 { return i16(value[0]) }
 fn (holder Holder) read_value() !i16 { return holder.value }
 fn read_alias(value &i16) !Success { return unsafe { *value != 0 } }
 fn forward(value &i16) !i16 { return read(value) }
+fn forward_retained(mut holder Holder, value &i16) !bool { return holder.retain(value) }
 fn alias(value &i16) !i16 { other := value; return unsafe { *other } }
 fn (mut holder Holder) retain(value &i16) !bool {
  holder.pointer = value
@@ -54,13 +55,15 @@ fn main() {}
 				summaries[node.value] = (t.call_provenance_borrow_params[i] or { []bool{} }).clone()
 			}
 		}
+		// `forward` hands its parameter only to `read`, whose summary is proven.
 		for name in ['read', 'read_length', 'read_item', 'Holder.read_value', 'read_alias',
-			'narrow_encoded'] {
+			'narrow_encoded', 'forward'] {
 			assert summaries[name] == [true], '${name}: ${summaries[name]}'
 		}
-		for name in ['forward', 'alias', 'alias_math'] {
+		for name in ['alias', 'alias_math'] {
 			assert summaries[name] == [false], '${name}: ${summaries[name]}'
 		}
+		assert summaries['forward_retained'] == [false, false]
 		assert summaries['Holder.retain'] == [false, false]
 		assert summaries['encoded'] == [true]
 		for scope in t.prescan_scopes {

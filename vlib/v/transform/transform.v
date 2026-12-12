@@ -450,6 +450,7 @@ mut:
 	autofree_independent_return_fns map[int]bool
 	autofree_parameter_proofs       map[int][]AutofreeParamProof
 	preserve_call_provenance        bool
+	frame_address_uses              FrameAddressUses
 	borrow_param_mentions           &BorrowParamMentions = unsafe { nil }
 	used_fns                        map[string]bool
 	used_fns_parent                 &map[string]bool = unsafe { nil }
@@ -9576,7 +9577,14 @@ fn (mut t Transformer) scan_escaping_amp_ptrs(body_ids []flat.NodeId) bool {
 			break
 		}
 	}
-	defer { t.preserve_call_provenance = previous_call_provenance }
+	previous_address_uses := t.frame_address_uses
+	t.frame_address_uses = FrameAddressUses{
+		body_ids: body_ids
+	}
+	defer {
+		t.preserve_call_provenance = previous_call_provenance
+		t.frame_address_uses = previous_address_uses
+	}
 	mut amp_ptrs := map[string]bool{}
 	mut amp_sources := map[string][]string{} // pointer `p` -> possible source locals `v`
 	mut ptr_aliases := map[string]string{} // copy `q := p` -> aliased pointer `p`
