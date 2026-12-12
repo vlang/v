@@ -33,10 +33,12 @@ fn test_mmap_release_frees_open_and_closed_wrappers() ! {
 }
 
 fn test_separately_constructed_mmap_can_be_closed() {
-	mut empty := os.Mmap{}
+	mut empty := &os.Mmap{}
 	empty.close()
 	empty.close()
 	assert empty.len() == 0
+	// Without a GC, the test owns the wrapper; release() is only for mmap_open/mmap_create.
+	unsafe { free(empty) }
 }
 
 fn test_mmap_open_releases_posix_metadata() ! {
