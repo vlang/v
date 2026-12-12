@@ -150,7 +150,7 @@ fn (mut tc TypeChecker) guarded_lock_identity_key(id flat.NodeId) string {
 	}
 	root := tc.guarded_lock_root_name(id)
 	if root.len > 0 {
-		if owner := tc.cur_scope.lookup_owner(root) {
+		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(root)) {
 			storage_key := owner.storage_key()
 			if storage_key.len > 0 {
 				return textual + '\x00' + storage_key
@@ -171,7 +171,7 @@ fn (mut tc TypeChecker) guarded_required_lock_key(base_id flat.NodeId, guard str
 	textual := '${base_textual}.${guard}'
 	root := tc.guarded_lock_root_name(base_id)
 	if root.len > 0 {
-		if owner := tc.cur_scope.lookup_owner(root) {
+		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(root)) {
 			storage_key := owner.storage_key()
 			if storage_key.len > 0 {
 				return textual + '\x00' + storage_key
@@ -478,7 +478,7 @@ fn (mut tc TypeChecker) seed_requires_lock_for_fn(fn_idx int, node flat.Node) {
 	}
 	textual := '${base_name}.${guard}'
 	mut key := textual
-	if owner := tc.cur_scope.lookup_owner(base_name) {
+	if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(base_name)) {
 		storage_key := owner.storage_key()
 		if storage_key.len > 0 {
 			key = textual + '\x00' + storage_key
