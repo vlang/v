@@ -955,6 +955,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 					rv_addi(rv_reg_t0, rv_reg_zero, 0)
 				}
 			})
+			g.normalize_int_result(rv_reg_t0, val.typ)
 			g.store_val(rv_reg_t0, val_id)
 		}
 		.fadd, .fsub, .fmul, .fdiv, .frem, .fptosi, .fptoui, .sitofp, .uitofp {
@@ -1221,6 +1222,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 		.neg {
 			src_reg := g.load_val(instr.operands[0], rv_reg_t0)
 			g.emit32(rv_sub(rv_reg_t0, rv_reg_zero, src_reg))
+			g.normalize_int_result(rv_reg_t0, val.typ)
 			g.store_val(rv_reg_t0, val_id)
 		}
 		.zext {
@@ -2464,6 +2466,29 @@ fn (g &Gen) is_signed_int_type(typ_id ssa.TypeID) bool {
 	}
 	typ := g.m.type_store.types[typ_id]
 	return typ.kind == .int_t && !typ.is_unsigned
+}
+
+// normalize_int_result narrows `reg` to the declared integer width of `typ_id`.
+// RV64 integer arithmetic always computes at 64 bits, so without this a u32
+// result keeps its carry out of bit 31 (0xffffffff + 1 stays 0x100000000)
+// while the C backend wraps at the declared width. Signed results are
+// sign-extended and unsigned ones zero-extended, the same canonical forms
+// that typed loads produce.
+fn (mut g Gen) normalize_int_result(reg int, typ_id ssa.TypeID) {
+	if typ_id <= 0 || typ_id >= g.m.type_store.types.len {
+		return
+	}
+	typ := g.m.type_store.types[typ_id]
+	if typ.kind != .int_t || typ.width <= 0 || typ.width >= 64 {
+		return
+	}
+	shamt := 64 - typ.width
+	g.emit32(rv_slli(reg, reg, shamt))
+	if typ.is_unsigned {
+		g.emit32(rv_srli(reg, reg, shamt))
+	} else {
+		g.emit32(rv_srai(reg, reg, shamt))
+	}
 }
 
 // is_float_type reports is float type handling for Gen.
