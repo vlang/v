@@ -135,3 +135,49 @@ fn test_visible_lookup_long_keys_and_c_linker_names_preserve_priority() {
 		assert c_decl.idx == 2
 	}
 }
+
+fn test_visible_lookup_source_name_precedes_lowered_static_alias() {
+	for other_module in ['', 'beta'] {
+		for source_first in [false, true] {
+			mut a := flat.FlatAst.new()
+			static_idx := int(a.add_val(.fn_decl, 'int@static@mutate'))
+			source_idx := int(a.add_val(.fn_decl, 'int__static__mutate'))
+			other_idx := int(a.add_val(.fn_decl, 'int__static__mutate'))
+			mut tc := TypeChecker.new(&a)
+			tc.set_fresh_type_cache(true)
+			if other_module != '' {
+				visible_lookup_register(mut tc, other_idx, other_module, 'int__static__mutate')
+			}
+			indices := if source_first {
+				[source_idx, static_idx]
+			} else {
+				[static_idx, source_idx]
+			}
+			for idx in indices {
+				name := a.nodes[idx].value
+				qname := checker_qualified_fn_name('alpha', name)
+				c_qname := tc.cached_c_name(qname)
+				c_name := tc.cached_c_name(name)
+				tc.register_visible_mutation_fn_decl_with_lowered(idx, 'alpha', qname, name,
+					c_qname, c_name)
+			}
+			for ready in [false, true] {
+				tc.visible_mutation_cache.decl_index_ready = ready
+				decl := tc.visible_mutation_fn_decl('int__static__mutate', 'alpha') or {
+					panic('missing source declaration')
+				}
+				assert decl.idx == source_idx
+				static_decl := tc.visible_mutation_fn_decl('int@static@mutate', 'alpha') or {
+					panic('missing static declaration')
+				}
+				assert static_decl.idx == static_idx
+				if other_module != '' {
+					other_decl := tc.visible_mutation_fn_decl('int__static__mutate', other_module) or {
+						panic('missing other module')
+					}
+					assert other_decl.idx == other_idx
+				}
+			}
+		}
+	}
+}

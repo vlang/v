@@ -215,6 +215,21 @@ fn test_cached_cname_classifier_preserves_special_names_and_bytes() {
 	}
 }
 
+fn test_cached_cname_reserves_static_method_names_in_private_overlays() {
+	mut base := &CNameCache{}
+	mut g := FlatGen{ c_name_cache: base }
+	for name in ['main.AppContainer@static@on_init', 'pkg__static__method', 'pkg.static.method',
+		'pkg__static.method', 'pkg.static__method', 'pkg._static_.method'] {
+		g.c_name_cache = base
+		expected := c_name(name)
+		assert g.cname(name) == expected, name
+		g.c_name_cache = &CNameCache{ base: &CNameCache{} }
+		assert g.cname(name.clone()) == expected, name
+		g.c_name_cache = &CNameCache{ base: base }
+		assert g.cname(name.clone()) == expected, name
+	}
+}
+
 fn test_cname_recent_cache_checks_content_and_reuses_equal_allocations() {
 	mut cache := CNameCache{}
 	name := 'pkg.first'
