@@ -472,6 +472,12 @@ fn decode_windows_captured_output(raw string) string {
 		if nulls * 4 < raw.len {
 			return raw
 		}
+		// A NUL-delimited UTF-8 stream (git -z, find -print0, ...) can legitimately
+		// have this many NULs. The recovery only applies when text-mode \r\n
+		// translation is visible in the bytes; without it the NULs are data.
+		if !raw.contains('\r\n') {
+			return raw
+		}
 		// Contains many null bytes - likely corrupted UTF-16LE.
 		// Strip null bytes and normalize \r\n to \n (text-mode artifacts).
 		mut cleaned := strings.new_builder(raw.len)
