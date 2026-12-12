@@ -29,3 +29,8 @@ fn test_parse_bool_rejects_everything_else() {
 		assert false, '`${s}` must not parse'
 	}
 }
+
+fn test_format_bool() {
+	assert format_bool(true) == 'true'
+	assert format_bool(false) == 'false'
+}
