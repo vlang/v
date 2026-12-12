@@ -100,11 +100,11 @@ the module cache root, unless `V3_TEST_ISOLATE_CACHE=1`.
 
 A module's internal tests (`_test.v` files that declare the module of their directory) spend most
 of their time compiling that module, and small `main` tests the fixed cost of a whole program.
-`v test` compiles the compatible internal tests of a module in one directory into a single
-binary and runs it once. Standalone test programs in the same directory share binaries of up to
-16 files by default. The compiler accepts several distinct `_test.v` and `_test.c.v` files of one
-directory in a command such as `v -skip-running -o bin a_test.v b_test.v` and adds the module's
-other sources once.
+By default, `v test` compiles up to 32 compatible internal test files of one module in one
+directory into each binary. Test programs with no module clause or an explicit `module main`
+use separate batches of up to 16 files each. The compiler accepts several distinct `_test.v` and
+`_test.c.v` files of one directory in a command such as `v -skip-running -o bin a_test.v b_test.v`
+and adds the module's other sources once.
 Files whose top-level names collide go to different batches; text in string literals does not
 count. Test functions may share a name, and so may types with their methods, functions, globals
 and top-level constants: in a batch the compiler renames those of later files, and the program
@@ -122,7 +122,7 @@ symbols also run on their own because those settings affect the whole binary.
 
 When a batch fails to compile or to run, its files run again one by one, so failures are reported
 for each file. Set `VTEST_MODULE_BATCH_SIZE` to limit the number of internal tests in a binary.
-An explicit `VTEST_BATCH_SIZE` sets the limit for standalone test programs and also for internal
+An explicit `VTEST_BATCH_SIZE` sets the limit for test programs and also for internal
 tests when `VTEST_MODULE_BATCH_SIZE` is unset. `VTEST_NO_BATCH=1` runs every file on its own.
 A batch compiles with a memory limit of 4096 MiB (`VTEST_BATCH_MEMORY_LIMIT`). An explicit
 compiler memory limit takes precedence, including one set by `// vtest vflags:`. When a larger

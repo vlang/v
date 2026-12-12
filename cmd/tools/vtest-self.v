@@ -60,9 +60,9 @@ struct SelfTestShardPlan {
 }
 
 // self_test_shards assigns `files`, every test file of the checkout below the tested
-// folders, to `count` shards. The runner can build the internal tests of one module
-// in one folder into a shared binary. Explicit limits on batch size split that group,
-// and standalone tests have a smaller default limit. Shards get whole chunks in
+// folders, to `count` shards. The runner batches internal tests by module
+// and directory. Tests with no module clause or an explicit `module main` use the
+// smaller program batch limit by default. Shards get whole chunks in
 // decreasing order of weight. The weight is normally the file count and includes
 // estimated runtime for instrumented tests. When sharing the autofree compiler, pin
 // its probes together and reserve the cost of building it once. All runners compute
@@ -102,7 +102,7 @@ fn self_test_shards(files []string, shard SelfTestShard, estimate_cost bool, sha
 		group := groups[key]
 		// The key ends with the declared module, which is empty for standalone tests.
 		key_module := key.all_after_last('\n')
-		chunk_size := if key_module == '' { main_chunk_size } else { module_chunk_size }
+		chunk_size := if key_module in ['', 'main'] { main_chunk_size } else { module_chunk_size }
 		for start := 0; start < group.len; start += chunk_size {
 			end := if start + chunk_size < group.len { start + chunk_size } else { group.len }
 			files_in_chunk := group[start..end]

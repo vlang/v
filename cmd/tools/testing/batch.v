@@ -13,8 +13,8 @@ import v.util.vtest
 // Most of the time of a module's internal test (a `_test.v` file that declares the
 // module it tests) is the compilation of the whole module, and a small `main` test
 // pays the fixed cost of a whole program (the runtime, the C compilation, the link).
-// The runner builds compatible internal tests of one directory and module into one
-// binary, and runs it once. Standalone tests are limited by `VTEST_BATCH_SIZE`.
+// By default a binary holds up to 32 compatible internal tests of one module
+// or 16 test programs from one directory.
 // Failed batches retry their files separately, with smaller groups tried first when
 // a large batch hits the compiler memory limit. `VTEST_NO_BATCH=1` turns batching off.
 const test_batch_size_env = 'VTEST_BATCH_SIZE'
@@ -23,6 +23,7 @@ const default_test_batch_size = 16
 // A batch of a module's internal tests compiles the whole module once. The limit
 // can be set for runners with less memory or to split a long-running suite.
 const test_module_batch_size_env = 'VTEST_MODULE_BATCH_SIZE'
+const default_test_module_batch_size = 32
 // A batch compiles several programs as one, and a combination can need far more
 // memory than any of its files alone (several empty interfaces in one program grow
 // cgen's memory steeply). It gets a limit of its own, so such a batch fails early
@@ -332,7 +333,7 @@ pub fn test_batch_size() int {
 
 // test_module_batch_size returns how many internal tests of one module the runner
 // builds into one binary at most: `VTEST_MODULE_BATCH_SIZE`, an explicit
-// `VTEST_BATCH_SIZE`, or `max_int` to allow a whole module by default.
+// `VTEST_BATCH_SIZE`, or 32 by default.
 pub fn test_module_batch_size() int {
 	value := os.getenv(test_module_batch_size_env)
 	if value != '' {
@@ -341,7 +342,7 @@ pub fn test_module_batch_size() int {
 	if os.getenv(test_batch_size_env) != '' {
 		return test_batch_size()
 	}
-	return max_int
+	return default_test_module_batch_size
 }
 
 // can_batch_tests reports whether this session compiles and runs plain test files,
@@ -503,9 +504,8 @@ fn (ts &TestSession) test_batch_candidate(file string, skipped map[string]bool, 
 	}
 	lines := source.split_into_lines()
 	mut module_name := test_file_module(lines)
-	module_test := module_name != ''
-	is_main := module_name in ['', 'main']
-	if is_main {
+	module_test := module_name !in ['', 'main']
+	if !module_test {
 		// A test that says `module main` is compiled with the other `main` sources of
 		// its directory, one without a module clause is not; their batches differ.
 		module_name = if module_name == 'main' { 'main with its directory' } else { 'main' }
