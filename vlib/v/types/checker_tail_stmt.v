@@ -1953,9 +1953,7 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 			&& subject_type is SumType
 			&& tc.match_branch_all_sum_type_patterns(subject_type, branch, n_conds) {
 			tc.record_multi_pattern_return_mismatch(subject_type, branch, n_conds, subject_key)
-			$if ownership ? {
-				tc.ownership_mark_scope_node(branch_id)
-			}
+			mut checked_variants := 0
 			for j in 0 .. n_conds {
 				tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_base.clone()
 				tc.fn_context.pointer_binding_value_keys =
@@ -1969,13 +1967,28 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 
 				tc.smartcasts = clone_smartcasts(saved_smartcasts)
 				tc.smartcasts[subject_key] = tc.parse_type(smartcast_type_source_id)
+				// cgen emits the arm once for each variant, so each variant is its own
+				// branch: it starts from the state before the match (not after an earlier
+				// variant returned), and its scope takes its own scope-drop slot.
+				$if ownership ? {
+					tc.ownership_begin_branch()
+				}
 				tc.push_scope()
+				$if ownership ? {
+					tc.ownership_mark_scope_node(branch_id)
+				}
 				tc.check_statement_sequence(branch, n_conds, value_context)
 				tc.pop_scope()
+				$if ownership ? {
+					tc.ownership_end_branch(branch_id)
+				}
+				checked_variants++
 			}
 			tc.smartcasts = saved_smartcasts
 			$if ownership ? {
-				tc.ownership_end_branch(branch_id)
+				if checked_variants == 0 {
+					tc.ownership_end_branch(branch_id)
+				}
 			}
 			if !tc.match_branch_definitely_returns(branch) {
 				unsafe_alias_paths << tc.fn_context.unsafe_reference_alias_owners.clone()
