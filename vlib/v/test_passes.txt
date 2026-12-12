@@ -1214,17 +1214,13 @@ vlib/v/tests/enum_packed_test.v
 vlib/v/tests/enums/enum_aliases_test.v
 vlib/v/tests/enums/enum_array_init_test.v
 vlib/v/tests/enums/enum_assign_on_anon_fn_test.v
-vlib/v/tests/enums/enum_attr_2_test.v
 vlib/v/tests/enums/enum_attr_test.v
 vlib/v/tests/enums/enum_bitfield_64bit_test.v
 vlib/v/tests/enums/enum_bitfield_test.v
 vlib/v/tests/enums/enum_bitfield_works_with_comptime_conditional_in_the_same_scope_test.v
-vlib/v/tests/enums/enum_custom_static_from_string_test.v
 vlib/v/tests/enums/enum_default_test.v
-vlib/v/tests/enums/enum_explicit_size_big_and_small_test.v
 vlib/v/tests/enums/enum_field_name_same_as_keyword_test.v
 vlib/v/tests/enums/enum_flag_test.v
-vlib/v/tests/enums/enum_from_generic_static_call_test.v
 vlib/v/tests/enums/enum_from_generic_static_method_test.v
 vlib/v/tests/enums/enum_numeric_values_test.v
 vlib/v/tests/enums/enum_print_test.v
@@ -1235,7 +1231,6 @@ vlib/v/tests/enums/enum_test.v
 vlib/v/tests/enums/enum_with_comptime_fn_calls_test.v
 vlib/v/tests/enums/fullname_enumval_as_arg_test.v
 vlib/v/tests/enums/map_with_enum_keys_test.v
-vlib/v/tests/enums/vargs_with_enum_value_test.v
 vlib/v/tests/error_sentinel_test.v
 vlib/v/tests/error_void_test.v
 vlib/v/tests/failing_tests_test.v

@@ -121,3 +121,27 @@ fn test_flag_enum_from_propagates_error() {
 fn test_custom_flag_enum_from_keeps_its_result_type() {
 	assert CustomTransFlags.from(2)! == 42
 }
+
+fn prompt_enum[T](s string) !T {
+	if x := T.from(s) {
+		return x
+	}
+	return error('fail')
+}
+
+enum EnumA {
+	a
+	b
+	c
+}
+
+enum EnumB {
+	x
+	y
+	z
+}
+
+fn test_generic_enum_from_string() {
+	assert prompt_enum[EnumA]('a')! == EnumA.a
+	assert prompt_enum[EnumB]('x')! == EnumB.x
+}
