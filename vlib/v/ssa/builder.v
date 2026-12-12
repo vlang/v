@@ -201,6 +201,10 @@ mut:
 	// Bounds checks of array, string and fixed array indexes (see bounds_check.v).
 	bounds_checks       bool
 	force_bounds_checks bool
+	// `@[direct_array_access]` declarations by node index and by source position;
+	// the position also covers the concrete copies of generic functions.
+	direct_array_access_nodes     map[int]bool
+	direct_array_access_positions map[u64]bool
 	// Per-function state: `@[direct_array_access]` and the `unsafe {}` nesting.
 	fn_direct_array_access bool
 	unsafe_depth           int
@@ -9266,6 +9270,12 @@ fn (mut b Builder) build_functions() {
 			cur_module = b.source_module_name(node)
 			continue
 		}
+		if node.kind == .directive {
+			if b.bounds_checks {
+				b.collect_direct_array_access(node)
+			}
+			continue
+		}
 		if node.kind == .fn_decl {
 			if file := b.a.source_files[node.pos.id] {
 				fn_name := ssa_fn_name_in_module(cur_module, node.value_text())
@@ -9653,7 +9663,7 @@ fn (mut b Builder) build_function(node_index int, module_name string) {
 		qualify_type_ref_name(node.typ, module_name)
 	}
 	b.reset_function_state()
-	b.fn_direct_array_access = b.bounds_checks && b.fn_has_direct_array_access(node_index)
+	b.fn_direct_array_access = b.bounds_checks && b.fn_has_direct_array_access(node_index, node)
 
 	entry := b.m.add_block(func_id, 'entry')
 	b.cur_block = entry
@@ -18220,10 +18230,10 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 	if node.children_count < 2 {
 		return b.m.get_or_add_const(b.i64_type, '0')
 	}
+	bounds_len := b.index_bounds_len(&node, base, base_typ)
 	index := b.build_expr(b.a.child(&node, 1))
 	if base_typ == b.str_type {
-		if b.index_needs_bounds_check(&node) {
-			length := b.load_struct_field_from_value(base, b.str_type, 'len')
+		if length := bounds_len {
 			b.emit_index_bounds_check(index, length, .string_at)
 		}
 		data := b.load_struct_field_from_value(base, b.str_type, 'str')
@@ -18241,7 +18251,7 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 		}
 	}
 	if fixed_elem_type_name := b.indexed_fixed_array_elem_type_name(base_id) {
-		b.emit_array_value_bounds_check(&node, base, index, .array_get)
+		b.emit_array_value_bounds_check(bounds_len, index, .array_get)
 		fn_ref := b.m.add_value(.func_ref, ptr_i8, 'array_get', b.runtime_fn_id('array_get'))
 		elem_ptr := b.emit3(.call, ptr_i8, fn_ref, base, index)
 		return b.emit1(.bitcast, b.resolve_type(fixed_elem_type_name), elem_ptr)
@@ -18269,7 +18279,7 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 			return b.emit1(.load, elem_type, elem_ptr)
 		}
 	}
-	b.emit_array_value_bounds_check(&node, base, index, .array_get)
+	b.emit_array_value_bounds_check(bounds_len, index, .array_get)
 	fn_ref := b.m.add_value(.func_ref, ptr_i8, 'array_get', b.runtime_fn_id('array_get'))
 	elem_ptr := b.emit3(.call, ptr_i8, fn_ref, base, index)
 	elem_type := b.index_elem_type(id, node)
@@ -18406,11 +18416,11 @@ fn (mut b Builder) build_index_addr(id flat.NodeId, node flat.Node) ValueID {
 		return elem_ptr
 	}
 	base := b.build_expr(base_id)
-	index := b.build_expr(b.a.child(&node, 1))
 	base_typ := b.value_type(base)
+	bounds_len := b.index_bounds_len(&node, base, base_typ)
+	index := b.build_expr(b.a.child(&node, 1))
 	if base_typ == b.str_type {
-		if b.index_needs_bounds_check(&node) {
-			length := b.load_struct_field_from_value(base, b.str_type, 'len')
+		if length := bounds_len {
 			b.emit_index_bounds_check(index, length, .string_at)
 		}
 		data := b.load_struct_field_from_value(base, b.str_type, 'str')
@@ -18444,7 +18454,7 @@ fn (mut b Builder) build_index_addr(id flat.NodeId, node flat.Node) ValueID {
 			return b.emit2(.add, base_typ, base, offset)
 		}
 	}
-	b.emit_array_value_bounds_check(&node, base, index, check_kind)
+	b.emit_array_value_bounds_check(bounds_len, index, check_kind)
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	fn_ref := b.m.add_value(.func_ref, ptr_i8, 'array_get', b.runtime_fn_id('array_get'))
 	elem_ptr := b.emit3(.call, ptr_i8, fn_ref, base, index)

@@ -74,23 +74,47 @@ fn (mut b Builder) generate_bounds_panic_body(func_id int) {
 	}
 }
 
-// fn_has_direct_array_access reports whether the declaration at `node_index`
-// has `@[direct_array_access]`, which `-force-bounds-checking` overrides. The
-// attribute node follows the declaration node.
-fn (b &Builder) fn_has_direct_array_access(node_index int) bool {
-	if b.force_bounds_checks || node_index + 1 >= b.a.nodes.len {
-		return false
+// collect_direct_array_access records the target of an `@attributes:` directive
+// that lists `direct_array_access`, the same way cgen's fn_gen_selection_info
+// does; `-force-bounds-checking` ignores the attribute.
+fn (mut b Builder) collect_direct_array_access(directive flat.Node) {
+	if b.force_bounds_checks || !directive.value.starts_with('@attributes:') {
+		return
 	}
-	attr := b.a.nodes[node_index + 1]
-	if attr.kind != .directive || !attr.value.starts_with('@attributes:') {
-		return false
-	}
-	for raw in attr.generic_params() {
+	mut found := false
+	for raw in directive.generic_params() {
 		if raw.trim_space() == 'direct_array_access' {
-			return true
+			found = true
+			break
 		}
 	}
-	return false
+	if !found {
+		return
+	}
+	target_idx := directive.value['@attributes:'.len..].int()
+	if target_idx < 0 || target_idx >= b.a.nodes.len {
+		return
+	}
+	b.direct_array_access_nodes[target_idx] = true
+	target := b.a.nodes[target_idx]
+	if target.pos.is_valid() {
+		b.direct_array_access_positions[fn_source_position_key(target)] = true
+	}
+}
+
+// fn_has_direct_array_access reports whether the declaration `node` at
+// `node_index` has `@[direct_array_access]`. Concrete copies of a generic
+// function keep the source position of the declaration that has the attribute.
+fn (b &Builder) fn_has_direct_array_access(node_index int, node flat.Node) bool {
+	if node.pos.is_valid() {
+		return b.direct_array_access_positions[fn_source_position_key(node)]
+	}
+	return b.direct_array_access_nodes[node_index]
+}
+
+@[inline]
+fn fn_source_position_key(node flat.Node) u64 {
+	return (u64(node.pos.id) << 32) | u64(node.pos.offset)
 }
 
 // index_needs_bounds_check reports whether the `.index` node `node` is checked.
@@ -133,7 +157,7 @@ fn (mut b Builder) emit_index_bounds_check(index ValueID, length ValueID, kind I
 	b.cur_block = ok
 }
 
-// array_ptr_len loads the `len` of the array header at `array_ptr`.
+// array_ptr_len loads the `len` of the array or string header at `array_ptr`.
 fn (mut b Builder) array_ptr_len(array_ptr ValueID) ValueID {
 	len_ptr := b.get_field_ptr(array_ptr, 'len')
 	return b.emit1(.zext, b.i64_type, b.block_load_native_int(b.cur_block, len_ptr))
@@ -159,14 +183,34 @@ fn (mut b Builder) emit_fixed_array_bounds_check(node &flat.Node, index ValueID,
 	b.emit_index_bounds_check(index, length, .fixed_array)
 }
 
-// emit_array_value_bounds_check checks `index` against the `len` of the array
-// value `base`; other values, such as an untyped base, are left unchecked.
-fn (mut b Builder) emit_array_value_bounds_check(node &flat.Node, base ValueID, index ValueID, kind IndexCheckKind) {
-	if b.value_type(base) != b.array_type || !b.index_needs_bounds_check(node) {
-		return
+// index_bounds_len returns the `len` of the array or string value `base` when
+// its index `node` is checked. It is read before the index is evaluated, from
+// the same snapshot as the value that the element is read from.
+fn (mut b Builder) index_bounds_len(node &flat.Node, base ValueID, base_typ TypeID) ?ValueID {
+	if (base_typ != b.array_type && base_typ != b.str_type) || !b.index_needs_bounds_check(node) {
+		return none
 	}
-	length := b.load_struct_field_from_value(base, b.array_type, 'len')
-	b.emit_index_bounds_check(index, length, kind)
+	// A value loaded by the last instruction still has its `len` in that storage:
+	// read the field from there instead of spilling the whole header to a slot.
+	value := b.m.values[base]
+	if value.kind == .instruction {
+		instr := b.m.instrs[value.index]
+		block := b.m.blocks[b.cur_block]
+		if instr.op == .load && instr.operands.len == 1 && block.instrs.len > 0
+			&& block.instrs.last() == base
+			&& b.value_type(instr.operands[0]) == b.m.type_store.get_ptr(base_typ) {
+			return b.array_ptr_len(instr.operands[0])
+		}
+	}
+	return b.load_struct_field_from_value(base, base_typ, 'len')
+}
+
+// emit_array_value_bounds_check checks `index` against `length`, the result of
+// index_bounds_len, when the index is checked.
+fn (mut b Builder) emit_array_value_bounds_check(length ?ValueID, index ValueID, kind IndexCheckKind) {
+	if len_value := length {
+		b.emit_index_bounds_check(index, len_value, kind)
+	}
 }
 
 // const_array_literal_len returns the element count of the constant array

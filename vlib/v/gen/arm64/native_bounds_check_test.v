@@ -23,6 +23,24 @@ fn direct_read(values []int, i int) int {
 	return values[i]
 }
 
+struct Holder[T] {
+	items []T
+}
+
+@[direct_array_access]
+fn generic_direct_read[T](values []T, i int) T {
+	return values[i]
+}
+
+@[direct_array_access]
+fn (h Holder[T]) direct_at(i int) T {
+	return h.items[i]
+}
+
+fn generic_read[T](values []T, i int) T {
+	return values[i]
+}
+
 fn mut_read(mut values []int, i int) int {
 	return values[i]
 }
@@ -57,6 +75,9 @@ fn main() {
 		"const" { println(const_values[i]) }
 		"unsafe" { x := unsafe { values[i] } println(x == 0 || x != 0) }
 		"direct" { x := direct_read(values, i) println(x == 0 || x != 0) }
+		"generic_direct" { x := generic_direct_read(values, i) println(x == 0 || x != 0) }
+		"generic_method_direct" { x := Holder[int]{ items: values }.direct_at(i) println(x == 0 || x != 0) }
+		"generic" { println(generic_read(values, i)) }
 		"range" { mut sum := 0 for j in 0 .. values.len { sum += values[j] } println(sum) }
 		else {}
 	}
@@ -125,6 +146,7 @@ fn test_native_index_out_of_range_panics() {
 			'fixed array index out of range (index: 7, len: 4)')
 		assert_bounds_panic(binary, 'string', 3, 'string index out of range(idx,s.len):3, 3')
 		assert_bounds_panic(binary, 'const', 5, '${get}5, 3')
+		assert_bounds_panic(binary, 'generic', 5, '${get}5, 3')
 
 		assert_bounds_ok(binary, 'read', 2, '30')
 		assert_bounds_ok(binary, 'write', 0, '[5, 20, 30]')
@@ -137,9 +159,15 @@ fn test_native_index_out_of_range_panics() {
 		// `unsafe {}` and `@[direct_array_access]` skip the check, as in the C backend.
 		assert_bounds_ok(binary, 'unsafe', 5, 'true')
 		assert_bounds_ok(binary, 'direct', 5, 'true')
+		// Concrete copies of generic functions and methods keep the attribute.
+		assert_bounds_ok(binary, 'generic_direct', 5, 'true')
+		assert_bounds_ok(binary, 'generic_method_direct', 5, 'true')
+		assert_bounds_ok(binary, 'generic', 1, '20')
 
 		forced := compile_bounds_check_program(root, 'forced', ['-force-bounds-checking'])
 		assert_bounds_panic(forced, 'direct', 5, '${get}5, 3')
+		assert_bounds_panic(forced, 'generic_direct', 5, '${get}5, 3')
+		assert_bounds_panic(forced, 'generic_method_direct', 5, '${get}5, 3')
 		assert_bounds_ok(forced, 'unsafe', 5, 'true')
 
 		unchecked := compile_bounds_check_program(root, 'unchecked', ['-no-bounds-checking'])
