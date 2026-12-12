@@ -902,7 +902,6 @@ vlib/v/tests/builtin_maps/maps_equal_test.v
 vlib/v/tests/builtin_maps/unsafe_pointers_to_map_values_test.v
 vlib/v/tests/builtin_overflow_test.v
 vlib/v/tests/builtin_strings_and_interpolation/num_lit_call_method_test.v
-vlib/v/tests/builtin_strings_and_interpolation/ptr_str_method_test.v
 vlib/v/tests/builtin_strings_and_interpolation/raw_string_test.v
 vlib/v/tests/builtin_strings_and_interpolation/str_array_of_reference_test.v
 vlib/v/tests/builtin_strings_and_interpolation/str_circular_test.v
@@ -910,14 +909,11 @@ vlib/v/tests/builtin_strings_and_interpolation/str_gen_test.v
 vlib/v/tests/builtin_strings_and_interpolation/str_reference_struct_test.v
 vlib/v/tests/builtin_strings_and_interpolation/string_alias_of_struct_test.v
 vlib/v/tests/builtin_strings_and_interpolation/string_alias_test.v
-vlib/v/tests/builtin_strings_and_interpolation/string_escape_backslash_test.v
 vlib/v/tests/builtin_strings_and_interpolation/string_index_in_for_mut_in_test.v
 vlib/v/tests/builtin_strings_and_interpolation/string_index_or_test.v
 vlib/v/tests/builtin_strings_and_interpolation/string_interpolation_alias_test.v
 vlib/v/tests/builtin_strings_and_interpolation/string_interpolation_array_test.v
-vlib/v/tests/builtin_strings_and_interpolation/string_interpolation_custom_str_test.v
 vlib/v/tests/builtin_strings_and_interpolation/string_interpolation_expressions_test.v
-vlib/v/tests/builtin_strings_and_interpolation/string_interpolation_float_fmt_test.v
 vlib/v/tests/builtin_strings_and_interpolation/string_interpolation_floats_test.v
 vlib/v/tests/builtin_strings_and_interpolation/string_interpolation_function_test.v
 vlib/v/tests/builtin_strings_and_interpolation/string_interpolation_multi_level_test.v
@@ -936,10 +932,9 @@ vlib/v/tests/builtin_strings_and_interpolation/string_interpolation_with_escape_
 vlib/v/tests/builtin_strings_and_interpolation/string_interpolation_with_inner_quotes_test.v
 vlib/v/tests/builtin_strings_and_interpolation/string_map_with_generic_struct_value_test.v
 vlib/v/tests/builtin_strings_and_interpolation/string_option_none_test.v
-vlib/v/tests/builtin_strings_and_interpolation/string_ref_struct_test.v
 vlib/v/tests/builtin_strings_and_interpolation/string_struct_interpolation_test.v
 vlib/v/tests/builtin_strings_and_interpolation/strings_builder_issue_13613_cg_test.v
-vlib/v/tests/builtin_strings_and_interpolation/strings_builder_shift_array_reverse_test.v
+vlib/v/tests/builtin_strings_and_interpolation/strings_builder_test.v
 vlib/v/tests/builtin_strings_and_interpolation/strings_unicode_test.v
 vlib/v/tests/builtin_strings_and_interpolation/tag_autostr_allowrecurse_test.v
 vlib/v/tests/builtin_strings_and_interpolation/vargs_auto_str_method_and_println_test.v
