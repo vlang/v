@@ -10384,10 +10384,11 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					if bad_type := tc.ownership_default_clone_missing_method(clean_map.value_type) {
 						tc.record_error(.call_arg_mismatch, 'cannot clone map values: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
 					}
+					// The clone is a map value, also for a `&map` receiver.
 					return CallInfo{
 						name:         ''
 						params:       tarr1(base_type)
-						return_type:  base_type
+						return_type:  clean
 						has_receiver: true
 						params_known: true
 					}
