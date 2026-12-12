@@ -173,7 +173,9 @@ fn handle(req fasthttp.HttpRequest, mut out []u8, ws voidptr, mut ctl fasthttp.R
 `ServerConfig` fields: `family` (`.ip` / `.ip6`), `port`,
 `max_request_buffer_size` (bounds the request head; an oversized head gets `431`),
 `max_request_body_size` (defaults to 64 MiB; set to `0` only to allow unlimited buffered
-request bodies), `timeout_in_seconds` (read/write deadlines; a stalled request gets `408`),
+request bodies), `timeout_in_seconds` (idle read/write deadlines; a stalled request gets `408`,
+and a response is closed once its client stops reading for that long, while a large body may
+take longer to send as long as the client keeps reading),
 `user_data` (an opaque pointer surfaced as `HttpRequest.user_data`), `handler` /
 `append_handler`, and `make_state`.
 

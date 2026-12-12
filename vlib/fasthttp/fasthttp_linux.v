@@ -519,13 +519,17 @@ fn flush_batch(mut w Worker, fd int, mut cs ConnState) FlushResult {
 	return .drained
 }
 
-// park_write arms the write deadline (once), subscribes the fd to EPOLLOUT so the
+// park_write (re)arms the write deadline, subscribes the fd to EPOLLOUT so the
 // unfinished batch resumes on the next writable edge, and keeps the response
-// counted as in-flight.
+// counted as in-flight. Each park restarts the deadline: the writable edge that
+// resumed the batch means the peer accepted more of the response, so the timeout
+// limits how long the peer stops reading, not the length of a large transfer.
 fn park_write(mut w Worker, fd int, mut cs ConnState) FlushResult {
-	if w.server.timeout_in_seconds > 0 && cs.write_start_ns == 0 {
+	if w.server.timeout_in_seconds > 0 {
+		if cs.write_start_ns == 0 {
+			w.parked++
+		}
 		cs.write_start_ns = time.sys_mono_now()
-		w.parked++
 	}
 	mark_active(mut w, mut cs)
 	// Pause reads while this response owns the wire. Re-enabling EPOLLIN after the
