@@ -728,7 +728,7 @@ vlib/v/tests/array_empty_no_alloc_test.v
 vlib/v/tests/array_fixed_filter_test.v
 vlib/v/tests/array_fixed_none_init_test.v
 vlib/v/tests/array_fixed_ternary_test.v
-vlib/v/tests/array_insert_array_fixed_test.v
+vlib/v/tests/array_insert_fixed_array_test.v
 vlib/v/tests/array_len_int_alias_test.v
 vlib/v/tests/array_of_alias_passed_to_alias_of_array_test.v
 vlib/v/tests/array_slice_buffer_mark_test.v
@@ -1293,13 +1293,11 @@ vlib/v/tests/filtering_tests/filtering_android_outside_termux_test.v
 vlib/v/tests/filtering_tests/filtering_macos_test.v
 vlib/v/tests/filtering_tests/filtering_nix_test.v
 vlib/v/tests/filtering_tests/filtering_windows_test.v
-vlib/v/tests/fixed_array_2_dims_embed_test.v
-vlib/v/tests/fixed_array_2_dims_init_test.v
+vlib/v/tests/fixed_array_2_dims_test.v
+vlib/v/tests/fixed_array_alias_ref_init_test.v
+vlib/v/tests/fixed_array_arguments_and_returns_test.v
 vlib/v/tests/fixed_array_expr_field_assign_test.v
-vlib/v/tests/fixed_array_init_with_init_test.v
-vlib/v/tests/fixed_array_init_with_option_array_test.v
-vlib/v/tests/fixed_array_multi_return_test.v
-vlib/v/tests/fixed_array_on_array_test.v
+vlib/v/tests/fixed_array_nested_init_test.v
 vlib/v/tests/fixed_array_update_c_struct_alias_test.v
 vlib/v/tests/fixed_array_update_embed_expr_test.v
 vlib/v/tests/fixed_array_update_expr_test.v
