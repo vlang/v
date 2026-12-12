@@ -410,6 +410,13 @@ fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]boo
 			lhs := a.node(lhs_id)
 			if lhs.kind == .ident { names[lhs.value] = true }
 		}
+		count := node.value.int()
+		if count >= 2 && node.value == count.str() && node.children_count == count + 1 {
+			for index in 2 .. count + 1 {
+				binding := a.child_node(node, index)
+				if binding.kind == .ident { names[binding.value] = true }
+			}
+		}
 	}
 	for child in a.children_of(node) { collect_local_names(a, child, mut names) }
 }

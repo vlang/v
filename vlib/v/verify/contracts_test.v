@@ -267,3 +267,38 @@ fn test_void_postconditions_and_explicit_cast_machine_values() ! {
 	assert casts.filter(it.status == .disproved).len == 1
 	assert casts.filter(it.status == .disproved)[0].obligation.description.contains('cast to u32')
 }
+
+fn test_named_returns_verify_each_slot_and_destructured_call() ! {
+	source := 'fn minmax(a u32, b u32) (lo u32, hi u32)
+	ensures lo <= hi
+	ensures (lo == a && hi == b) || (lo == b && hi == a)
+	{ if a > b { return b, a }; return a, b }
+	fn caller(a u32, b u32) {
+		lo, hi := minmax(a, b)
+		assert lo <= hi
+	}'
+	program := generate('named_returns.v', source, 64)!
+	assert program.functions == 2
+	assert program.obligations.len == 5
+	assert program.obligations.last().dependencies == ['minmax']
+	config := contract_solver() or { return }
+	for obligation in program.obligations {
+		assert check(obligation, config)!.status == .proved
+	}
+	wrong := source.replace('return b, a', 'return a, b')
+	results := solve_contract_program(wrong, 64, config)!
+	assert results.any(it.status == .disproved && it.obligation.function_name == 'minmax')
+}
+
+fn test_named_returns_support_heterogeneous_scalar_slots() ! {
+	source := 'fn sign(a int) (value int, positive bool)
+	ensures value == a
+	ensures positive == (a > 0)
+	{ return a, a > 0 }'
+	program := generate('mixed_returns.v', source, 64)!
+	assert program.obligations.len == 2
+	config := contract_solver() or { return }
+	for obligation in program.obligations {
+		assert check(obligation, config)!.status == .proved
+	}
+}

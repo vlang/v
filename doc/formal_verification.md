@@ -32,6 +32,35 @@ pub fn maximum(a u32, b u32) u32
 only in `ensures`; it does not create a variable in the body. A postcondition applies to every
 normal return, including early returns. The return expression is evaluated once.
 
+### Named multiple returns
+
+Name every return slot to reference it in a postcondition:
+
+```v shared
+module properties
+
+pub fn minmax(a u32, b u32) (lo u32, hi u32)
+	ensures
+		lo <= hi
+		(lo == a && hi == b) || (lo == b && hi == a)
+{
+	if a > b {
+		return b, a
+	}
+	return a, b
+}
+```
+
+Named return bindings are immutable and available only in `ensures`. They do not
+declare variables in the body, affect the return ABI, or allow implicit returns.
+Names must be distinct from each other and from parameters. Named slots currently
+require at least two bool or machine-integer types and an `ensures` clause. Use the
+binding names instead of the implicit `result` in these functions.
+
+The verifier supports explicit return expressions for each slot and direct
+destructuring declarations such as `lo, hi := minmax(a, b)`. Forwarding an entire
+multi-return value or returning a multi-value branch expression is not yet modeled.
+
 The third clause is necessary to specify a maximum: merely returning a value at least as large
 as both inputs would also allow always returning the largest `u32`.
 
@@ -46,8 +75,8 @@ binding. Conditions may read parameters and, in postconditions, `result`. Builti
 lengths, indexing, slicing, comparisons, membership, and scalar operators are supported.
 The checker rejects overloaded operators and custom indexing, including implicit calls inside
 aggregate equality. Function calls, interpolation, globals, compile-time execution, and mutation
-remain unsupported until they can be checked by an effect analysis. Methods, generics, multiple
-returns, default parameters, pointers, and option/result signatures are unsupported.
+remain unsupported until they can be checked by an effect analysis. Methods, generics, unnamed
+multiple returns, default parameters, pointers, and option/result signatures are unsupported.
 The plain `@[inline]` attribute is accepted; other attributes on contracted functions are rejected.
 The static verifier's subset is narrower than the runtime contract language.
 
@@ -227,9 +256,9 @@ options. This command does not enable `direct_array_access` or change ordinary b
 | Files | Selected files or module directories, plus called imported functions |
 | Types | `bool`, `int`, `uint`, `isize`, signed and unsigned 8/16/32/64-bit integers |
 | Inputs | Immutable scalars, plain structs, scalar arrays, fixed arrays, strings |
-| Contracts | `requires`, `ensures`, implicit postcondition `result` |
+| Contracts | `requires`, `ensures`, implicit `result` or named scalar return slots |
 | Calls | Non-recursive functions across files; public contracts across modules |
-| Locals | Single-variable declarations, optional `mut`, assignments |
+| Locals | Single-variable declarations, optional `mut`, assignments, named-return destructuring |
 | Arithmetic | `+`, `-`, `*`, `/`, `%`, unary `+` and `-` |
 | Bitwise operations | `&`, `\|`, `^`, unary `~`, `<<`, `>>`, `>>>` |
 | Comparisons | `==`, `!=`, `<`, `<=`, `>`, `>=` |
@@ -248,7 +277,7 @@ Cross-target verification is not exposed. The proof model and compiler check use
 C backend; FastC, native backends, and alternative modes that change semantics are outside it.
 
 Functions using unsupported loop forms, recursion, generics, function values, floating-point
-or 128-bit arithmetic, increment/decrement, multiple assignments, unsupported `match` forms,
+or 128-bit arithmetic, increment/decrement, other multiple assignments, unsupported `match` forms,
 maps, pointers, globals, concurrency, unsupported `defer` forms, unsafe code, or compile-time
 constructs are skipped. This also applies to unsupported code in unreachable branches.
 Unrelated declarations remain available to the compiler check.

@@ -263,3 +263,31 @@ fn test_production_contract() { assert unchecked(7) == 7 }
 	})
 	assert checked.exit_code == 0, checked.output
 }
+
+fn test_named_return_contracts_check_each_slot_after_defers() ! {
+	source := "fn ordered(a int, b int) (lo int, hi int)
+ensures lo <= hi
+{
+    defer { println('defer') }
+    return a, b
+}
+fn main() {
+    a, b := ordered(2, 1)
+    println(a + b)
+}
+"
+	for production in [false, true] {
+		name := if production { 'named_prod' } else { 'named_checked' }
+		flags := if production { ['-prod'] } else { []string{} }
+		program := contract_program(name, source, flags)!
+		result := cmdexec.run_in_merged(program, [], '')
+		if production {
+			assert result.exit_code == 0, result.output
+			assert result.output.trim_space() == 'defer\n3'
+		} else {
+			assert result.exit_code != 0
+			assert result.output.contains('ensures contract failed'), result.output
+			assert result.output.index('defer')! < result.output.index('ensures contract failed')!
+		}
+	}
+}

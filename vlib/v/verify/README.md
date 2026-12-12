@@ -26,7 +26,8 @@ Only exclusive literal ranges such as `for i in 0 .. 4` can be unrolled. Project
 skips functions containing inclusive `...` loops and their callers. V rejects that syntax
 during ordinary compilation.
 
-Functions are checked under their `requires` clauses; `ensures` conditions bind `result` at
+Functions are checked under their `requires` clauses; `ensures` conditions bind `result`
+or the named scalar return slots at
 each return. Calls prove preconditions and use the callee's postconditions.
 Obligations are emitted in callee-first order. An obligation's `dependencies` identify
 functions whose checks must all succeed before a caller's proof can be accepted. An isolated
