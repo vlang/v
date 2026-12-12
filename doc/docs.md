@@ -4308,6 +4308,9 @@ Lambda expressions in V are small anonymous functions, defined using
 the `|variables| expression` syntax. Note: this syntax is valid only inside calls to higher
 order functions.
 
+An array method's lambda parameter has its own scope. Reusing an enclosing local's name in
+`map`, `filter`, `any`, `all`, or `count` does not change that local's value or type.
+
 Here are some examples:
 ```v
 mut a := [1, 2, 3]
