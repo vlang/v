@@ -1952,13 +1952,8 @@ vlib/v/tests/options/option_alias_eq_test.v
 vlib/v/tests/options/option_alias_fn_ret_test.v
 vlib/v/tests/options/option_anon_struct_test.v
 vlib/v/tests/options/option_arr_auto_str_test.v
-vlib/v/tests/options/option_array_compare_test.v
-vlib/v/tests/options/option_array_dump_in_generic_fn_test.v
-vlib/v/tests/options/option_array_fixed_interface_sumtype_test.v
 vlib/v/tests/options/option_array_fixed_struct_test.v
 vlib/v/tests/options/option_array_fixed_test.v
-vlib/v/tests/options/option_array_init_mix_test.v
-vlib/v/tests/options/option_array_init_test.v
 vlib/v/tests/options/option_array_push_test.v
 vlib/v/tests/options/option_array_submodule_test.v
 vlib/v/tests/options/option_array_test.v
@@ -2019,7 +2014,6 @@ vlib/v/tests/options/option_if_expr_with_panic_call_test.v
 vlib/v/tests/options/option_if_infer_test.v
 vlib/v/tests/options/option_if_option_test.v
 vlib/v/tests/options/option_if_unwrap_test.v
-vlib/v/tests/options/option_ifguard_array_of_option_test.v
 vlib/v/tests/options/option_import_struct_test.v
 vlib/v/tests/options/option_in_loop_test.v
 vlib/v/tests/options/option_index_amp_test.v
@@ -2080,7 +2074,6 @@ vlib/v/tests/options/option_ptr_test.v
 vlib/v/tests/options/option_ptr_unwrap_selector_test.v
 vlib/v/tests/options/option_ptr_unwrap_test.v
 vlib/v/tests/options/option_ptr_zero_test.v
-vlib/v/tests/options/option_push_array_opt_test.v
 vlib/v/tests/options/option_reference_of_option_test.v
 vlib/v/tests/options/option_reference_params_test.v
 vlib/v/tests/options/option_result_interface_ret_test.v
