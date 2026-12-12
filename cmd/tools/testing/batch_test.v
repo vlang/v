@@ -134,6 +134,19 @@ fn test_units_group_files_by_vflags_and_accept_ownership_markers() ! {
 	assert ts.test_units(paths) == ['${paths[0]}\n${paths[1]}', '${paths[2]}\n${paths[3]}', paths[4]]
 }
 
+fn test_worker_args_keep_quoted_values_and_refresh_between_runs() {
+	mut ts := TestSession{
+		vargs: '-silent -cc tcc -cflags "-DNAME=two words" -gc none'
+	}
+	ts.init()
+	assert ts.worker_args == ['-silent', '-cc', 'tcc', '-cflags', '-DNAME=two words', '-gc', 'none']
+	assert ts.batch_args == ['-cc', 'tcc', '-cflags', '-DNAME=two words', '-gc', 'none']
+	ts.vargs = '-w'
+	ts.init()
+	assert ts.worker_args == ['-w']
+	assert ts.batch_args == ['-w']
+}
+
 fn test_vflags_are_part_of_the_batch_key() {
 	assert test_file_vflags('fn test_a() {}\n') == ''
 	assert test_file_vflags('// vtest vflags: -w\nfn test_a() {}\n') == '-w'
@@ -413,6 +426,7 @@ fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 		vexe:  @VEXE
 		vargs: '-silent vet'
 	}
+	vet.init()
 	assert vet.can_batch_tool_runs()
 	assert vet.tool_units(paths) == ['${paths[0]}\n${paths[2]}\n${paths[5]}',
 		'${paths[1]}\n${paths[3]}', paths[4]]
@@ -458,6 +472,7 @@ fn test_vet_batch_uses_the_resolved_target_that_supplied_its_flags() ! {
 			vexe:  @VEXE
 			vargs: '-silent vet'
 		}
+		vet.init()
 		assert vet.tool_units([link, first]) == ['${link}\n${first}']
 		os.rm(link)!
 		os.symlink(other, link)!

@@ -378,7 +378,8 @@ fn test_batch_accepts_args(args []string) bool {
 // either a single file, or the files of one batch joined with newlines. A batch
 // takes the place of its first file in the order of `files`.
 fn (mut ts TestSession) test_units(files []string, input TestPlanningInputs) []string {
-	if ts.can_batch_tool_runs() {
+	ts.batch_tools = ts.can_batch_tool_runs()
+	if ts.batch_tools {
 		return ts.tool_units(files)
 	}
 	if !ts.can_batch_tests() {
@@ -1051,8 +1052,7 @@ fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id
 	mut run_duration := time.Duration(0)
 	if _ := os.mkdir_all(folder) {
 		mut argv := ['-skip-running']
-		vargs := (os.split_args(ts.vargs) or { []string{} }).filter(it != '-silent')
-		argv << vargs
+		argv << ts.batch_args
 		// The files of a batch have the same `// vtest vflags:` (see test_file_vflags).
 		if test_path_enables_globals(abs_files[0]) {
 			argv << '-enable-globals'
@@ -1233,7 +1233,7 @@ fn (ts &TestSession) tool_batch_paths(files []string) []string {
 
 fn (ts &TestSession) tool_batch_argv(leader string, abs_files []string) []string {
 	mut argv := [ts.vexe, '-skip-running']
-	argv << (os.split_args(ts.vargs) or { []string{} }).filter(it != '-silent')
+	argv << ts.batch_args
 	options := ts.vet_batch_files[leader]
 	if options.enable_globals {
 		argv << '-enable-globals'

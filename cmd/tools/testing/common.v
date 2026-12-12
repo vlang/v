@@ -469,6 +469,10 @@ mut:
 	// The VTMP that the session replaced; it is restored when the session ends, so that a
 	// later session of the same process does not nest inside this one.
 	parent_vtmp_dir string
+	// Workers share the parsed session arguments. Single files append their own options to a copy.
+	worker_args []string
+	batch_args  []string
+	batch_tools bool
 	// Batch planning and workers use the same targets, including on retries.
 	resolved_paths map[string]string
 	unit_details   map[string]TestDetails
@@ -891,7 +895,9 @@ fn (mut ts TestSession) handle_test_runner_option() {
 	}
 }
 
+// init prepares the session arguments, file order and benchmark before workers start.
 pub fn (mut ts TestSession) init() {
+	ts.prepare_worker_args()
 	ts.files.sort()
 	ts.benchmark = benchmark.new_benchmark_no_cstep()
 }
@@ -1033,7 +1039,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 		njobs = units.len
 	}
 	if njobs > 1 {
-		units = if ts.can_batch_tool_runs() {
+		units = if ts.batch_tools {
 			ts.tool_units_largest_first(units)
 		} else {
 			test_units_longest_first(units, 'self_msan_compiler' in ts.custom_defines,
@@ -1184,6 +1190,11 @@ fn (mut ts TestSession) clean_up_interrupted_session() {
 	}
 }
 
+fn (mut ts TestSession) prepare_worker_args() {
+	ts.worker_args = os.split_args(ts.vargs) or { panic(err) }
+	ts.batch_args = ts.worker_args.filter(it != '-silent')
+}
+
 fn worker_trunner(mut p pool.PoolProcessor, idx int, thread_id int) voidptr {
 	mut ts := unsafe { &TestSession(p.get_shared_context()) }
 	if ts.fail_fast {
@@ -1202,7 +1213,7 @@ fn worker_trunner(mut p pool.PoolProcessor, idx int, thread_id int) voidptr {
 	tls_bench.njobs = ts.benchmark.njobs
 	item := p.get_item[string](idx)
 	if item.contains('\n') {
-		if ts.can_batch_tool_runs() {
+		if ts.batch_tools {
 			return ts.run_tool_batch(item.split('\n'), '${idx}_${thread_id}', thread_id, mut
 				tls_bench)
 		}
@@ -1220,7 +1231,7 @@ fn (ts &TestSession) resolved_test_path(file string) string {
 fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int, mut tls_bench benchmark.Benchmark) voidptr {
 	abs_path := ts.resolved_test_path(item)
 	mut relative_file := abs_path
-	mut cmd_options := os.split_args(ts.vargs) or { panic(err) }
+	mut cmd_options := ts.worker_args.clone()
 	mut run_js := false
 
 	is_fmt := ts.vargs.contains('fmt')
