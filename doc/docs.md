@@ -5212,6 +5212,10 @@ You can see the complete
 
 ### Interfaces
 
+An array boxed in an interface retains aliases in its element type. If `type Number = int`,
+a boxed `[]Number` satisfies `value is []Number` and the corresponding `match` branch.
+This also applies to nested arrays and fixed-size arrays.
+
 A mutable interface alias can use `mut value as OtherInterface` when its source is mutable.
 A narrowed interface value can be cast for an immediate scalar getter that only reads fields.
 Type tests joined by `||` do not narrow the value in the true branch; they do not require `mut`
