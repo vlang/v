@@ -14746,6 +14746,100 @@ fn (mut tc TypeChecker) ownership_mark_index_move_read(name string, pos flat.Nod
 	tc.ownership_mark_sum_move_read_in(pos, name)
 	if !name.contains('[') { return }
 	tc.ownership_mark_index_move_read_in(pos, name)
+	if tc.autofree_mode {
+		tc.ownership_reject_uncloneable_index_moves(pos, name)
+	}
+}
+
+// ownership_reject_uncloneable_index_moves reports a container element read that moves
+// the element out under -autofree when its type has its own `free()` and no `clone()`.
+// Moving clears the slot, so every later read of the container gets a zero value. A copy
+// of the fields isn't safe either: the copy and the element would release the same
+// resource. Only a `clone()` of the type can copy it.
+fn (mut tc TypeChecker) ownership_reject_uncloneable_index_moves(id flat.NodeId, name string) {
+	if !tc.valid_node_id(id) {
+		return
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind == .index && tc.ownership_index_read_moves_value(id)
+		&& tc.ownership_expr_ident_name(id) == name {
+		mut seen := map[u32]bool{}
+		if type_name := tc.ownership_type_drop_without_clone(tc.resolve_type(id), mut seen) {
+			elem_type := tc.resolve_type(id).name()
+			container := name.all_before('[')
+			tc.record_error(.assignment_mismatch, 'cannot read a `${elem_type}` out of `${container}` with -autofree: `${type_name}` has a `free()` method but no `clone()` method, so the read would empty the element in `${container}`; implement `clone()` for `${type_name}`', id)
+		}
+		return
+	}
+	for i in 0 .. node.children_count {
+		tc.ownership_reject_uncloneable_index_moves(tc.a.child(&node, i), name)
+	}
+}
+
+// ownership_type_drop_without_clone returns the first struct in a value, directly or
+// nested, that has its own `free()` method and no `clone()` method.
+// ownership_struct_has_direct_handle_field reports whether a struct has a field that may
+// name a resource (an integer, a pointer or a function), such as a file descriptor. A type
+// with its own free() and such a field moves out of its container instead, so only one of
+// them frees the resource.
+fn (tc &TypeChecker) ownership_struct_has_direct_handle_field(name_id u32) bool {
+	for field in tc.struct_fields_for_type(name_id) {
+		clean := unalias_type(field.typ)
+		match clean {
+			Pointer, ISize, USize, FnType {
+				return true
+			}
+			Primitive {
+				if clean.props.has(.integer) {
+					return true
+				}
+			}
+			else {}
+		}
+	}
+	return false
+}
+
+fn (tc &TypeChecker) ownership_type_drop_without_clone(typ Type, mut seen map[u32]bool) ?string {
+	match typ {
+		Alias, OptionType, ResultType {
+			return tc.ownership_type_drop_without_clone(typ.base_type, mut seen)
+		}
+		Array, ArrayFixed {
+			return tc.ownership_type_drop_without_clone(typ.elem_type, mut seen)
+		}
+		Map {
+			if bad := tc.ownership_type_drop_without_clone(typ.key_type, mut seen) {
+				return bad
+			}
+			return tc.ownership_type_drop_without_clone(typ.value_type, mut seen)
+		}
+		Struct {
+			name_id := typ.source_type_id()
+			if seen[name_id] || tc.ownership_type_has_clone_method(typ) {
+				return none
+			}
+			seen[name_id] = true
+			if tc.ownership_type_has_explicit_drop(name_id) {
+				if tc.ownership_struct_has_direct_handle_field(name_id) {
+					return none
+				}
+				return typ.name()
+			}
+			for field in tc.struct_fields_for_type(name_id) {
+				if !tc.ownership_type_requires_destruction(field.typ) {
+					continue
+				}
+				if bad := tc.ownership_type_drop_without_clone(field.typ, mut seen) {
+					return bad
+				}
+			}
+			return none
+		}
+		else {
+			return none
+		}
+	}
 }
 
 fn (mut tc TypeChecker) ownership_mark_sum_move_read_in(id flat.NodeId, name string) {
