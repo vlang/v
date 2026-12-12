@@ -159,25 +159,11 @@ fn test_production_builds_erase_runtime_contract_checks() ! {
 }
 
 fn test_production_builds_still_type_check_contracts() ! {
-	dir := os.join_path(os.vtmp_dir(), 'contract_type_check_${os.getpid()}')
-	os.mkdir_all(dir)!
-	defer { os.rmdir_all(dir) or {} }
-	path := os.join_path(dir, 'main.v')
-	for clause in ['requires value + 1', 'ensures result + 1', 'ensures result > true'] {
-		os.write_file(path, 'fn checked(value int) int ${clause} { return value }
-fn main() { println(checked(1)) }
-')!
-		for flags in [([]string{}), ['-prod']] {
-			mut args := ['-no-builtin', '-check']
-			args << flags
-			args << path
-			checked := cmdexec.run_in_merged_with_env(contract_vexe, args, '', {
-				'VFLAGS': ''
-			})
-			assert checked.exit_code != 0, '${clause} was accepted with ${flags}'
-			assert checked.output.contains('error:'), checked.output
-		}
-	}
+	check_contract_rejections({
+		'fn pre(value int) int requires value + 1 { return value }':        'only with `bool` expressions'
+		'fn post(value int) int ensures result + 1 { return value }':       'only with `bool` expressions'
+		'fn compare(value int) int ensures result > true { return value }': 'cannot use `bool`'
+	}, 'println(pre(1))', 'println(post(1))', 'println(compare(1))')!
 }
 
 fn test_contracts_reject_implicit_user_calls_and_unsupported_semantic_types() ! {
@@ -228,11 +214,11 @@ fn check_optional_result(value int) MaybeResult ensures true { return value }
 	})!
 }
 
-fn check_contract_rejections(cases map[string]string) ! {
+fn check_contract_rejections(cases map[string]string, calls ...string) ! {
 	dir := os.join_path(os.vtmp_dir(), 'contract_purity_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	os.write_file(os.join_path(dir, 'main.v'), 'fn main() {}\n')!
+	os.write_file(os.join_path(dir, 'main.v'), 'fn main() {\n${calls.join('\n')}\n}\n')!
 	// Keep a separate filename for each case, since several expect the same error.
 	mut expected := map[string]string{}
 	for source, message in cases {
@@ -241,7 +227,13 @@ fn check_contract_rejections(cases map[string]string) ! {
 		expected[file] = message
 	}
 	for flags in [([]string{}), ['-prod']] {
-		mut args := ['-no-builtin', '-check', '-message-limit', '100']
+		mut args := ['-no-builtin', '-check', '-n', '-message-limit', '100']
+		$if linux {
+			if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+				// The Ubuntu MSan shard uses glibc, so skip probing the host.
+				args << '-glibc'
+			}
+		}
 		args << flags
 		args << dir
 		checked := cmdexec.run_in_merged_with_env(contract_vexe, args, '', {
