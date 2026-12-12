@@ -105,14 +105,17 @@ fn test_watch_run_keeps_the_windows_manifest_after_reload() ! {
 	process.set_work_folder(vroot)
 	process.set_redirect_stdio()
 	process.use_pgroup = true
-	process.set_args(['watch', '-cc', 'tcc', 'run', source, marker])
+	process.set_args(['watch', '-cc', 'tcc', 'run', source, marker, 'longPathAware'])
 	mut errors := []string{}
 	for version in ['V1', 'V2'] {
 		write_watched_source(source, "module main
 import os
 fn main() {
-	manifest := os.read_file(os.executable() + '.manifest') or { panic(err) }
-	assert manifest.contains('longPathAware')
+	exe := os.executable()
+	// TinyCC builds embed the manifest, other builds may keep a sidecar. The needle is an
+	// argument, so no literal of the program can match it inside the executable.
+	manifest := os.read_file(exe + '.manifest') or { os.read_file(exe) or { panic(err) } }
+	assert manifest.contains(os.args[2])
 	os.write_file(os.args[1], '${version}') or { panic(err) }
 }
 ")!
