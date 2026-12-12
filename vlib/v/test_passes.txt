@@ -284,14 +284,9 @@ vlib/flag/flag_to_bool_test.v
 vlib/flag/flag_to_doc_test.v
 vlib/flag/flag_to_edge_case_1_test.v
 vlib/flag/flag_to_misc_test.v
-vlib/flag/flag_to_relaxed_test.v
-vlib/flag/flag_to_tail_bool_test.v
 vlib/flag/flag_to_tail_test.v
-vlib/flag/gnu_style_flags_test.v
 vlib/flag/go_flag_style_flags_test.v
-vlib/flag/posix_style_flags_test.v
-vlib/flag/quoted_xdoc_attr_test.v
-vlib/flag/v_flag_parser_style_flags_test.v
+vlib/flag/posix_gnu_style_flags_test.v
 vlib/flag/v_style_flags_test.v
 vlib/gg/color_test.v
 vlib/gg/draw_fns_api_test.v
