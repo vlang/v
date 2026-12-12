@@ -198,12 +198,14 @@ pub fn (mut v Vec2[T]) divide_scalar[U](scalar U) {
 // Utility
 //
 
-// magnitude returns the magnitude, also known as the length, of the vector.
+// magnitude returns the length of the vector, scaling extreme f32 and f64 components when needed.
 pub fn (v Vec2[T]) magnitude() T {
 	if v.x == 0 && v.y == 0 {
 		return T(0)
 	}
-	$if T is f64 {
+	$if T is $float && T !is $alias {
+		return T(vec2_float_norm(f64(v.x), f64(v.y)))
+	} $else $if T is f64 {
 		return math.sqrt((v.x * v.x) + (v.y * v.y))
 	} $else {
 		return T(math.sqrt(f64(v.x * v.x) + f64(v.y * v.y)))
@@ -340,13 +342,24 @@ pub fn (v Vec2[T]) eq_scalar[U](scalar U) bool {
 	return v.x == T(scalar) && v.y == scalar
 }
 
-// distance returns the distance to the vector `u`.
+// distance returns the Euclidean distance to `u`, scaling extreme f32 and f64 components when needed.
 pub fn (v Vec2[T]) distance(u Vec2[T]) T {
-	$if T is f64 {
+	$if T is $float && T !is $alias {
+		return T(vec2_float_norm(f64(v.x - u.x), f64(v.y - u.y)))
+	} $else $if T is f64 {
 		return math.sqrt((v.x - u.x) * (v.x - u.x) + (v.y - u.y) * (v.y - u.y))
 	} $else {
 		return T(math.sqrt(f64(v.x - u.x) * f64(v.x - u.x) + f64(v.y - u.y) * f64(v.y - u.y)))
 	}
+}
+
+fn vec2_float_norm(x f64, y f64) f64 {
+	squared := x * x + y * y
+	// Recompute with scaling when the squared norm is subnormal or overflowed.
+	if squared < 2.2250738585072014e-308 || math.is_inf(squared, 1) {
+		return math.hypot(x, y)
+	}
+	return math.sqrt(squared)
 }
 
 // manhattan_distance returns the Manhattan Distance to the vector `u`.

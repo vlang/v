@@ -1,5 +1,18 @@
-import math { close, is_nan, radians, tolerance, veryclose }
+import math { abs, close, is_nan, radians, tolerance, veryclose }
 import math.vec
+
+fn test_vec2_floating_lengths_at_extreme_scales() {
+	for scale in [1e300, 1e-300] {
+		value := vec.vec2(3 * scale, 4 * scale)
+		assert abs(value.magnitude() / (5 * scale) - 1) < 1e-14
+		assert abs(value.distance(vec.vec2(0.0, 0.0)) / (5 * scale) - 1) < 1e-14
+	}
+	for scale in [f32(1e20), f32(1e-30)] {
+		value := vec.vec2(f32(3) * scale, f32(4) * scale)
+		assert abs(f64(value.magnitude()) / (5 * f64(scale)) - 1) < 1e-6
+		assert abs(f64(value.distance(vec.vec2(f32(0), f32(0)))) / (5 * f64(scale)) - 1) < 1e-6
+	}
+}
 
 fn test_vec2_int() {
 	mut v1 := vec.vec2(0, 0)
