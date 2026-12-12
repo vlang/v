@@ -195,6 +195,8 @@ pub fn utf8_str_visible_length(s string) int {
 // NOTE: The ANSI string return is not null-terminated, then you can use `os.write_file_array` write an ANSI file.
 pub fn string_to_ansi_not_null_terminated(_str string) []u8 {
 	wstr := _str.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wstr) } }
 	mut ansi := wide_to_ansi(wstr)
 	if ansi.len > 0 {
 		unsafe { ansi.len-- } // remove tailing zero
