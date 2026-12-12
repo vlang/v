@@ -572,7 +572,6 @@ vlib/term/ui/input_nix_test.v
 vlib/term/ui/mouse_config_test.v
 vlib/term/ui/termios_nix_test.v
 vlib/term/ui/ui_test.v
-vlib/time/Y2K38_test.v
 vlib/time/chrono_test.v
 vlib/time/custom_format_test.v
 vlib/time/duration_test.v
@@ -583,11 +582,9 @@ vlib/time/parse_test.v
 vlib/time/relative_test.v
 vlib/time/stopwatch_internal_test.v
 vlib/time/stopwatch_test.v
-vlib/time/time_addition_test.v
+vlib/time/time_arithmetic_and_conversion_test.v
 vlib/time/time_format_test.v
 vlib/time/time_test.v
-vlib/time/unix_test.v
-vlib/time/utc_vs_local_time_test.v
 vlib/toml/scanner/scanner_test.v
 vlib/toml/tests/array_of_tables_1_level_test.v
 vlib/toml/tests/array_of_tables_2_level_test.v
