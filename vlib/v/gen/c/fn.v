@@ -7520,6 +7520,77 @@ fn (mut g FlatGen) gen_defers_from(start int) {
 	g.gen_defers_range(start, g.defers.len)
 }
 
+// gen_block_expr_value_then_defers ends a GNU statement expression whose block registered
+// defers from `defer_start`: it computes the value into a temporary, runs the defers, then
+// yields the temporary, so a defer can neither drop the value nor run before it. A fixed
+// array can be neither initialised from another array nor yielded by value, so it is
+// copied into the one member of a struct temporary; the caller then writes the returned
+// suffix (`.v`) after the closing `})` to read that member. A value whose type has no C
+// spelling cannot be held, so it is an error, returned before anything is written.
+fn (mut g FlatGen) gen_block_expr_value_then_defers(value_id flat.NodeId, defer_start int) !string {
+	if none_id := g.block_expr_none_value(value_id) {
+		// A `none` reads nothing and has no effect, so the defers may run before it. Its own
+		// type is the generic Option, not the one the context writes it as (`(?int, int)`
+		// writes `__v_option_i64`), so it gets no temporary. A nested block ending in `none`
+		// is run for its statements and defers first.
+		if none_id != value_id {
+			g.gen_expr(value_id)
+			g.writeln(';')
+		}
+		g.gen_defers_from(defer_start)
+		g.gen_expr(none_id)
+		return ''
+	}
+	value_type := g.usable_expr_type(value_id)
+	c_type := g.value_c_type(value_type)
+	if c_type == 'void' {
+		g.gen_expr(value_id)
+		g.writeln(';')
+		g.gen_defers_from(defer_start)
+		return ''
+	}
+	if c_type.len == 0 {
+		return error('no C type for the value of a block expression with a defer in ${g.cur_fn_name} (${g.cur_fn_source_file})')
+	}
+	if fixed := array_fixed_type(*value_type) {
+		holder := g.tmp_name()
+		g.write('struct { ${c_type} v; } ${holder}; memcpy(${holder}.v, ')
+		g.gen_fixed_array_copy_source(value_id, types.Type(fixed))
+		g.writeln(', sizeof(${holder}.v));')
+		g.gen_defers_from(defer_start)
+		g.write(holder)
+		return '.v'
+	}
+	tmp := g.tmp_name()
+	g.write('${c_type} ${tmp} = ')
+	g.gen_expr(value_id)
+	g.writeln(';')
+	g.gen_defers_from(defer_start)
+	g.write(tmp)
+	return ''
+}
+
+// block_expr_none_value returns the `none` that `id` yields, when `id` is a `none` or a
+// block whose last value is one, directly or through nested blocks.
+fn (g &FlatGen) block_expr_none_value(id flat.NodeId) ?flat.NodeId {
+	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		return none
+	}
+	node := g.a.nodes[int(id)]
+	if node.kind == .none_expr {
+		return id
+	}
+	if node.kind != .block || node.children_count == 0 {
+		return none
+	}
+	last_id := g.a.child(&node, node.children_count - 1)
+	last := g.a.nodes[int(last_id)]
+	if last.kind == .expr_stmt && last.children_count == 1 {
+		return g.block_expr_none_value(g.a.child(&last, 0))
+	}
+	return g.block_expr_none_value(last_id)
+}
+
 fn (mut g FlatGen) gen_defers_range(start int, end int) {
 	if g.defers.len == 0 {
 		return

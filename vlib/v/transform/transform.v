@@ -16201,6 +16201,9 @@ fn (mut t Transformer) transform_return_stmt(id flat.NodeId, node flat.Node) []f
 		return [t.make_empty()]
 	}
 	source_return_id := t.return_drop_source_id(id, node)
+	if lowered := t.return_block_ending_in_none(node, source_return_id) {
+		return lowered
+	}
 	if rewritten := t.return_or_result_tail_as_return(node, source_return_id) {
 		return t.transform_return_stmt(rewritten, t.a.nodes[int(rewritten)])
 	}
@@ -16253,6 +16256,70 @@ fn (mut t Transformer) transform_return_stmt(id flat.NodeId, node flat.Node) []f
 	})
 	t.mark_transformed_return(new_id, source_return_id)
 	return t.with_pending_before(new_id)
+}
+
+// return_block_ending_in_none lowers `return { stmts; none }` in a function returning an
+// Option, such as `return $if windows { defer { ... }; none } $else { ... }`, to a statement
+// block `{ stmts; return none }`. C generation writes a bare `none` value as `{.ok = false}`
+// and dropped the block's statements and defers with it. Every other block value is left
+// to the expression block, which runs its statements and defers.
+fn (mut t Transformer) return_block_ending_in_none(node flat.Node, source_return_id flat.NodeId) ?[]flat.NodeId {
+	if node.children_count != 1 || !t.is_optional_type_name(t.cur_fn_ret_type) {
+		return none
+	}
+	block_id := t.a.child(&node, 0)
+	if !t.block_ends_in_none(block_id) {
+		return none
+	}
+	return [t.lower_block_ending_in_none(block_id, source_return_id)]
+}
+
+// block_value_id is the value a block expression yields: its last child, unwrapped from
+// an expression statement.
+fn (t &Transformer) block_value_id(block flat.Node) flat.NodeId {
+	tail_id := t.a.child(&block, block.children_count - 1)
+	tail := t.a.nodes[int(tail_id)]
+	if tail.kind == .expr_stmt && tail.children_count == 1 {
+		return t.a.child(&tail, 0)
+	}
+	return tail_id
+}
+
+// block_ends_in_none reports whether `id` is a block of statements whose value is a bare
+// `none`, directly or through nested blocks (a `$if` inside a `$if` branch).
+fn (t &Transformer) block_ends_in_none(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	block := t.a.nodes[int(id)]
+	if block.kind != .block || block.children_count == 0 {
+		return false
+	}
+	value_id := t.block_value_id(block)
+	if block.children_count >= 2 && t.specialized_expr_is_none(value_id) {
+		return true
+	}
+	return t.block_ends_in_none(value_id)
+}
+
+// lower_block_ending_in_none builds `{ stmts; return none }` for a block that
+// block_ends_in_none accepted, with a nested block's statements in a block of their own.
+fn (mut t Transformer) lower_block_ending_in_none(block_id flat.NodeId, source_return_id flat.NodeId) flat.NodeId {
+	block := t.a.nodes[int(block_id)]
+	mut lead := []flat.NodeId{cap: int(block.children_count) - 1}
+	for i in 0 .. block.children_count - 1 {
+		lead << t.a.child(&block, i)
+	}
+	mut stmts := t.transform_stmts(lead)
+	value_id := t.block_value_id(block)
+	if t.block_ends_in_none(value_id) {
+		stmts << t.lower_block_ending_in_none(value_id, source_return_id)
+	} else {
+		ret := t.make_none_return_stmt()
+		t.mark_transformed_return(ret, source_return_id)
+		stmts << ret
+	}
+	return t.make_block(stmts)
 }
 
 // validate_specialized_return_wrapper reports a generic specialization that returns an
