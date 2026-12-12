@@ -33,9 +33,21 @@ fn boxed[T](item T) int {
 	return b.m.len
 }
 
+fn sets[T](item T) int {
+	a := []datatypes.Set[T]{len: 1}
+	return a.len
+}
+
+fn by_name[T](item T) int {
+	m := map[string]datatypes.Set[T]{}
+	return m.len
+}
+
 fn main() {
 	println(count([Point{ x: 12, y: 12 }, Point{ x: 12, y: 100 }]))
 	println(boxed(Point{}))
+	println(sets(Point{}))
+	println(by_name(Point{}))
 }
 ')!
 	output := os.join_path(root, 'out.c')
@@ -43,6 +55,21 @@ fn main() {
 	assert result.exit_code == 1, result.output
 	assert !os.exists(output), result.output
 	assert result.output.contains('map key type `Point` not supported'), result.output
+	// Each generic function above is rejected on its own.
+	for name in ['count', 'boxed', 'sets', 'by_name'] {
+		only := os.join_path(root, '${name}.v')
+		os.write_file(only, os.read_file(source)!.replace('\tprintln(', '\t// println(').replace('\t// println(${name}(',
+			'\tprintln(${name}('))!
+		res := os.execute('${os.quoted_path(@VEXE)} -o ${os.quoted_path(output)} ${os.quoted_path(only)}')
+		assert res.exit_code == 1, '${name}: ${res.output}'
+		assert res.output.contains('map key type `Point` not supported'), '${name}: ${res.output}'
+	}
+}
+
+fn sized_sets[T](item T) int {
+	a := []datatypes.Set[T]{len: 2}
+	m := map[string]datatypes.Set[T]{}
+	return a.len + m.len
 }
 
 enum Color {
@@ -66,4 +93,6 @@ fn test_generic_sets_keep_supported_key_types() {
 	assert set_size([Color.red, .blue, .red]) == 2
 	assert set_size([Num(1), Num(1)]) == 1
 	assert set_size([1.5, 2.5]) == 2
+	assert sized_sets(1) == 2
+	assert sized_sets('a') == 2
 }

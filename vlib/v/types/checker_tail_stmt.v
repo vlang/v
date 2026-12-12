@@ -5036,6 +5036,12 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 				tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, tc.type_diagnostic_pos_id(id, init_type_id))
 			}
 		}
+	} else if parsed_init_type is Alias {
+		// `type SetS = datatypes.Set[S]` hides the type arguments of `SetS{}`.
+		mut seen := []u32{}
+		if key := tc.unsupported_struct_map_key(clean_parsed_init_type, mut seen, 0) {
+			tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, tc.type_diagnostic_pos_id(id, init_type_id))
+		}
 	}
 	if !tc.is_contextual_anonymous_struct_literal(init_type_id)
 		&& (!tc.type_name_known(init_type_id) || (init_syntax.c_qualified()

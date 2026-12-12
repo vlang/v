@@ -25,6 +25,8 @@ struct Outer[T] {
 	items []Box[T]
 }
 
+type PointSet = datatypes.Set[Point]
+
 fn main() {
 	mut set := datatypes.Set[Point]{}
 	set.add(Point{ x: 12, y: 12 })
@@ -35,4 +37,11 @@ fn main() {
 	_ := Direct{}
 	_ := Nested{}
 	_ := Wrapped{}
+	mut aliased := PointSet{}
+	aliased.add(Point{ x: 1, y: 2 })
+	_ := []datatypes.Set[Point]{len: 1}
+	_ := [2]datatypes.Set[Point]{}
+	_ := map[string]datatypes.Set[Point]{}
+	_ := []datatypes.Set[int]{len: 1}
+	_ := map[string]datatypes.Set[int]{}
 }
