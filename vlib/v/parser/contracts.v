@@ -16,8 +16,8 @@ fn fn_contract_scalar_type(name string) bool {
 
 // Initially restrict named slots to the verifier's scalar machine types.
 fn fn_contract_named_scalar_type(name string) bool {
-	return name in ['bool', 'int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64',
-		'isize', 'usize', 'uint']
+	return name in ['bool', 'int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'isize',
+		'usize', 'uint']
 }
 
 fn (mut p Parser) is_named_contract_return_list() bool {

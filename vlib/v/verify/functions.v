@@ -18,16 +18,16 @@ struct ReturnBinding {
 
 struct Function {
 	return_bindings []ReturnBinding
-	result_record string
-	node          flat.NodeId
-	name          string
-	file          string
-	parameters    []Parameter
-	result_type   Scalar
-	requires      []flat.NodeId
-	ensures       []flat.NodeId
-	body          []flat.NodeId
-	calls         []string
+	result_record   string
+	node            flat.NodeId
+	name            string
+	file            string
+	parameters      []Parameter
+	result_type     Scalar
+	requires        []flat.NodeId
+	ensures         []flat.NodeId
+	body            []flat.NodeId
+	calls           []string
 }
 
 fn (g &Generator) collect_function(id flat.NodeId) !Function {
@@ -110,14 +110,14 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		return g.failure(node, 'container return values are unsupported')
 	}
 	return Function{
-		node:          id
-		name:          node.value
-		parameters:    parameters
-		result_type:   result_type
-		requires:      requires
-		ensures:       ensures
-		body:          body
-		result_record: result_record
+		node:            id
+		name:            node.value
+		parameters:      parameters
+		result_type:     result_type
+		requires:        requires
+		ensures:         ensures
+		body:            body
+		result_record:   result_record
 		return_bindings: return_bindings
 	}
 }

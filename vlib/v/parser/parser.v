@@ -2297,15 +2297,13 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		}
 		if p.prefs.is_fmt || p.prefs.preserve_fn_contracts {
 			// Keep names for formatting and verification; the ABI uses only the types.
-			mut preserved := [p.add_node(flat.Node{
+			contract_ids.insert(0, p.add_node(flat.Node{
 				kind:           .fn_contract
 				value:          'returns'
 				children_start: p.add_children(named_returns)
 				children_count: flat.child_count(named_returns.len)
 				pos:            token.new_pos(p.cur_file_id, ret_type_start)
-			})]
-			preserved << contract_ids
-			contract_ids = preserved
+			}))
 		}
 	}
 	if !p.prefs.is_fmt && p.tok == .lcbr && !p.seen_default_param_value

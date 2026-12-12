@@ -287,7 +287,9 @@ fn main() {
 		} else {
 			assert result.exit_code != 0
 			assert result.output.contains('ensures contract failed'), result.output
-			assert result.output.index('defer')! < result.output.index('ensures contract failed')!
+			defer_pos := result.output.index('defer') or { -1 }
+			failure_pos := result.output.index('ensures contract failed') or { -1 }
+			assert defer_pos >= 0 && defer_pos < failure_pos, result.output
 		}
 	}
 }
