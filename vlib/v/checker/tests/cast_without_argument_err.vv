@@ -1,0 +1,14 @@
+struct Point {
+	x int
+}
+
+type PointAlias = Point
+type Shape = Point | int
+
+fn main() {
+	_ := Point()
+	_ := PointAlias()
+	_ := Shape()
+	_ := int()
+	_ := ?Point()
+}

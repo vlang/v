@@ -1,0 +1,34 @@
+vlib/v/checker/tests/cast_without_argument_err.vv:9:7: error: type cast `Point()` is missing its argument, use `Point{}` to create a struct
+    7 | 
+    8 | fn main() {
+    9 |     _ := Point()
+      |          ~~~~~~~
+   10 |     _ := PointAlias()
+   11 |     _ := Shape()
+vlib/v/checker/tests/cast_without_argument_err.vv:10:7: error: type cast `PointAlias()` is missing its argument, use `PointAlias{}` to create a struct
+    8 | fn main() {
+    9 |     _ := Point()
+   10 |     _ := PointAlias()
+      |          ~~~~~~~~~~~~
+   11 |     _ := Shape()
+   12 |     _ := int()
+vlib/v/checker/tests/cast_without_argument_err.vv:11:7: error: type cast `Shape()` is missing its argument, use e.g. `Shape(x)`
+    9 |     _ := Point()
+   10 |     _ := PointAlias()
+   11 |     _ := Shape()
+      |          ~~~~~~~
+   12 |     _ := int()
+   13 |     _ := ?Point()
+vlib/v/checker/tests/cast_without_argument_err.vv:12:7: error: type cast `int()` is missing its argument, use e.g. `int(x)`
+   10 |     _ := PointAlias()
+   11 |     _ := Shape()
+   12 |     _ := int()
+      |          ~~~~~
+   13 |     _ := ?Point()
+   14 | }
+vlib/v/checker/tests/cast_without_argument_err.vv:13:15: error: type cast `?Point()` is missing its argument, use e.g. `?Point(x)`
+   11 |     _ := Shape()
+   12 |     _ := int()
+   13 |     _ := ?Point()
+      |                  ^
+   14 | }

@@ -5467,6 +5467,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	child_id := tc.a.child(&node, 0)
 	target := tc.parse_type(node.source_value_id())
 	cast_child := tc.a.node(child_id)
+	if cast_child.kind == .empty {
+		tc.check_cast_without_argument(id, node, target)
+		return
+	}
 	if cast_child.kind in [.array_literal, .array_init]
 		&& array_like_elem_type(unalias_type(target)) != none {
 		tc.annotate_expected_expr(child_id, unalias_type(target))
@@ -6915,6 +6919,20 @@ fn (tc &TypeChecker) source_enclosing_fn_has_generic_param(id flat.NodeId, name 
 		search_start = close + 1
 	}
 	return false
+}
+
+// check_cast_without_argument reports a type cast with empty parentheses, like `Struct()`
+// or `int()`. The parser recovers from the missing value with an empty child, which
+// code generation would otherwise lower to an invalid cast of `0`.
+fn (mut tc TypeChecker) check_cast_without_argument(id flat.NodeId, node flat.Node, target Type) {
+	type_name := if node.value_text().len > 0 { node.value_text() } else { target.name() }
+	hint := if struct_type_from_type(target) != none {
+		'use `${type_name}{}` to create a struct'
+	} else {
+		'use e.g. `${type_name}(x)`'
+	}
+	tc.record_error_at(.assignment_mismatch, 'type cast `${type_name}()` is missing its argument, ${hint}',
+		id, node.pos)
 }
 
 fn (mut tc TypeChecker) check_cast_to_string(id flat.NodeId, node flat.Node, child_id flat.NodeId, actual Type, target Type) bool {
