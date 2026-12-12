@@ -1034,7 +1034,7 @@ fn (ts &TestSession) test_label(file string) string {
 // run_test_batch compiles the test files `files` into one binary and runs it.
 // It retries oversized batches in smaller groups and isolates other failures per file.
 fn (mut ts TestSession) run_test_batch(files []string, test_id string, thread_id int, mut tls_bench benchmark.Benchmark) voidptr {
-	abs_files := files.map(os.real_path(it))
+	abs_files := files.map(ts.resolved_test_path(it))
 	mtc := MessageThreadContext{
 		file:    abs_files[0]
 		flow_id: thread_id.str()

@@ -695,7 +695,12 @@ fn test_batching_reuses_resolved_paths_for_skipping_aliases() ! {
 		os.rm(alias)!
 		os.symlink(ordinary, alias)!
 		assert ts.test_units(files, sources: sources) == [files.join('\n')]
-		assert ts.test_units(files, sources: sources, resolved_paths: resolved_paths) == files
+		ts.resolved_paths = resolved_paths.clone()
+		assert ts.test_units(files, sources: sources, resolved_paths: ts.resolved_paths) == files
+		assert ts.resolved_test_path(alias) == skipped
+		assert ts.resolved_test_path(ordinary) == ordinary
+		ts.resolved_paths.clear()
+		assert ts.resolved_test_path(alias) == ordinary
 	}
 }
 

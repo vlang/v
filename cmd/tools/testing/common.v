@@ -469,6 +469,8 @@ mut:
 	// The VTMP that the session replaced; it is restored when the session ends, so that a
 	// later session of the same process does not nest inside this one.
 	parent_vtmp_dir string
+	// Batch planning and workers use the same targets, including on retries.
+	resolved_paths map[string]string
 	// Vet workers only read the paths and options recorded by tool_units before launch.
 	vet_batch_files map[string]VetBatchFile
 	// shared_v3_env holds the values that prepare_shared_v3 replaced.
@@ -970,7 +972,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 
 	ts.init()
 	remember_paths := ts.can_batch_tests()
-	mut resolved_paths := map[string]string{}
+	ts.resolved_paths.clear()
 	mut remaining_files := []string{}
 	for dot_relative_file in ts.files {
 		if ts.build_tools && dot_relative_file.ends_with('_test.v') {
@@ -979,7 +981,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 		if ts.will_compile {
 			file := os.real_path(dot_relative_file)
 			if remember_paths {
-				resolved_paths[dot_relative_file] = file
+				ts.resolved_paths[dot_relative_file] = file
 			}
 			if !test_file_is_target_of(host_os, file) {
 				ts.skip_files << file
@@ -1008,7 +1010,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	if list_path := list {
 		ts.write_units(list_path, remaining_files,
 			sources:        build_inputs.sources
-			resolved_paths: resolved_paths
+			resolved_paths: ts.resolved_paths
 		) or {
 			eprintln('cannot write the test units to `${list_path}`: ${err}')
 			exit(1)
@@ -1023,9 +1025,8 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	// The pool works on units: a single file, or a batch of the tests of one module.
 	mut units := ts.test_units(remaining_files,
 		sources:        build_inputs.sources
-		resolved_paths: resolved_paths
+		resolved_paths: ts.resolved_paths
 	)
-	resolved_paths.clear()
 	mut njobs := test_runner_jobs(ts.will_compile)
 	if units.len < njobs {
 		njobs = units.len
@@ -1056,6 +1057,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 
 	// all the testing happens here:
 	pool_of_test_runners.work_on_pointers(unsafe { units.pointers() })
+	ts.resolved_paths.clear()
 
 	ts.benchmark_stop()
 	ts.append_message(.sentinel, '', MessageThreadContext{ flow_id: '-1' }) // send the sentinel
@@ -1207,9 +1209,13 @@ fn worker_trunner(mut p pool.PoolProcessor, idx int, thread_id int) voidptr {
 	return ts.run_test_file(item, '${idx}_${thread_id}', thread_id, mut tls_bench)
 }
 
+fn (ts &TestSession) resolved_test_path(file string) string {
+	return ts.resolved_paths[file] or { os.real_path(file) }
+}
+
 // run_test_file compiles and runs one test file, in the folder `test_id` of the session.
 fn (mut ts TestSession) run_test_file(item string, test_id string, thread_id int, mut tls_bench benchmark.Benchmark) voidptr {
-	abs_path := os.real_path(item)
+	abs_path := ts.resolved_test_path(item)
 	mut relative_file := abs_path
 	mut cmd_options := os.split_args(ts.vargs) or { panic(err) }
 	mut run_js := false
