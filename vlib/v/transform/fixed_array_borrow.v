@@ -408,6 +408,19 @@ fn (t &Transformer) fixed_array_mentioned_params(id flat.NodeId) u64 {
 }
 
 fn (t &Transformer) fixed_array_call_param_borrows(name string, call flat.Node, index int) bool {
+	if name in ['C.stat', 'C.lstat'] && call.children_count == 3 && index >= 0 && index < 2 {
+		callee := t.a.child_node(&call, 0)
+		if callee.kind == .selector && callee.children_count == 1 {
+			base := t.a.child_node(callee, 0)
+			if base.kind == .ident && base.value == 'C'
+				&& ((name == 'C.stat' && callee.value == 'stat')
+					|| (name == 'C.lstat' && callee.value == 'lstat')) {
+				// POSIX stat calls fill the caller's buffer without retaining either
+				// pointer. Inline padding arrays in C.stat do not make it escape.
+				return true
+			}
+		}
+	}
 	param := t.fixed_array_call_param_ref(name, call, index) or { return false }
 	return t.fixed_array_borrow_summary(param)
 }

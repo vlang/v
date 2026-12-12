@@ -758,3 +758,41 @@ fn test_fixed_array_reference_nominal_cache_caches_complete_negative_component()
 	assert !cached
 	assert !t.cached_escape_value_contains_fixed_array(right)
 }
+
+fn test_stat_storage_borrow_requires_an_exact_direct_c_call() {
+	for function in ['stat', 'lstat'] {
+		for mode in ['c', 'local', 'method', 'wrong_arity', 'wrong_resolved_name'] {
+			mut a := flat.FlatAst.new()
+			mut tc := types.TypeChecker.new(&a)
+			mut t := new_transformer(mut a, &tc, map[string]bool{})
+			base := t.make_ident(if mode == 'method' { 'value' } else { 'C' })
+			callee := if mode == 'local' {
+				t.make_ident(function)
+			} else {
+				t.make_selector(base, function, 0)
+			}
+			argument := t.make_prefix(.amp, t.make_ident('buffer'))
+			start := a.children.len
+			a.children << callee
+			for _ in 0 .. if mode == 'wrong_arity' { 1 } else { 2 } {
+				a.children << argument
+			}
+			call := a.add_node(flat.Node{
+				kind:           .call
+				children_start: start
+				children_count: a.children.len - start
+			})
+			name := match mode {
+				'local' { function }
+				'method' { 'File.${function}' }
+				'wrong_resolved_name' { 'C.other' }
+				else { 'C.${function}' }
+			}
+			for index in [-1, 0, 1, 2] {
+				expected := mode == 'c' && index >= 0 && index < 2
+				assert t.fixed_array_call_param_borrows(name, *a.node(call), index) == expected,
+					'${function}: ${mode}, parameter ${index}'
+			}
+		}
+	}
+}
