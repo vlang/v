@@ -5031,6 +5031,10 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		}
 		if params.len > 0 {
 			tc.check_generic_type_constraints(id, node.pos, generic_base_id, generic_args, TypeParamScope{})
+			mut seen := []u32{}
+			if key := tc.unsupported_struct_map_key(*parsed_init_type, mut seen, 0) {
+				tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, tc.type_diagnostic_pos_id(id, init_type_id))
+			}
 		}
 	}
 	if !tc.is_contextual_anonymous_struct_literal(init_type_id)
@@ -8542,6 +8546,60 @@ fn (mut tc TypeChecker) check_generic_fn_struct_init_type_args(node flat.Node) {
 			stack << tc.a.child(child, i)
 		}
 	}
+}
+
+// unsupported_struct_map_key returns the struct key of the first map in `typ`
+// that uses one, looking through containers and into the substituted fields of
+// generic struct instances: `Set[S]` stores `map[S]u8` without spelling it.
+// Struct keys are not supported, and C code generation would hash and compare
+// only the first bytes of such a key.
+fn (tc &TypeChecker) unsupported_struct_map_key(typ Type, mut seen []u32, depth int) ?Type {
+	if depth > 16 {
+		return none
+	}
+	clean := unalias_type(typ)
+	match clean {
+		Map {
+			key := unalias_type(clean.key_type)
+			if key is Struct && clean.key_type.source_type_id() != comptime_source_type_any {
+				return *clean.key_type
+			}
+			return tc.unsupported_struct_map_key(clean.value_type, mut seen, depth + 1)
+		}
+		Array {
+			return tc.unsupported_struct_map_key(clean.elem_type, mut seen, depth + 1)
+		}
+		ArrayFixed {
+			return tc.unsupported_struct_map_key(clean.elem_type, mut seen, depth + 1)
+		}
+		OptionType {
+			return tc.unsupported_struct_map_key(clean.base_type, mut seen, depth + 1)
+		}
+		Struct {
+			// Only generic instances can hide a map key that their own
+			// declaration did not check.
+			if !flat.source_type_syntax(clean.name_id).application_valid()
+				|| clean.name_id in seen {
+				return none
+			}
+			seen << clean.name_id
+			for field in tc.struct_fields_for_init(clean.name_id) {
+				if key := tc.unsupported_struct_map_key(field.typ, mut seen, depth + 1) {
+					return key
+				}
+			}
+		}
+		else {}
+	}
+	return none
+}
+
+// unsupported_struct_map_key_in_type returns the struct key of the first map
+// stored by the type spelled `type_id`, including the substituted fields of a
+// generic struct instance such as `datatypes.Set[S]`.
+pub fn (tc &TypeChecker) unsupported_struct_map_key_in_type(type_id u32) ?Type {
+	mut seen := []u32{}
+	return tc.unsupported_struct_map_key(*tc.parse_type(type_id), mut seen, 0)
 }
 
 fn (mut tc TypeChecker) check_generic_struct_init_type_args(id flat.NodeId, node flat.Node) {

@@ -16677,6 +16677,12 @@ fn (mut tc TypeChecker) check_decl_type_strings(node_id flat.NodeId, node flat.N
 				&& unalias_type(field_type.value_type) is ResultType {
 				tc.record_error_at(.unknown_type, 'cannot use Result type as map value type', child_id, tc.struct_field_type_pos(child))
 			}
+			if child.kind == .field_decl {
+				mut seen := []u32{}
+				if key := tc.unsupported_struct_map_key(field_type, mut seen, 0) {
+					tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', child_id, tc.struct_field_type_pos(child))
+				}
+			}
 		}
 		if node.kind == .type_decl && child.source_value_id() != 0 {
 			tc.check_type_string_for_unsupported_generics(child.source_value_id(), child_id, generic_params)

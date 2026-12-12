@@ -1,0 +1,42 @@
+vlib/v/checker/tests/map_struct_key_in_struct_type_err.vv:9:4: error: map key type `Point` not supported
+    7 | 
+    8 | struct Direct {
+    9 |     m map[Point]int
+      |       ~~~~~~~~~~~~~
+   10 | }
+   11 |
+vlib/v/checker/tests/map_struct_key_in_struct_type_err.vv:13:4: error: map key type `Point` not supported
+   11 | 
+   12 | struct Nested {
+   13 |     m []map[string]map[Point]int
+      |       ~~~~~~~~~~~~~~~~~~~~~~~~~~
+   14 | }
+   15 |
+vlib/v/checker/tests/map_struct_key_in_struct_type_err.vv:17:4: error: map key type `Point` not supported
+   15 | 
+   16 | struct Wrapped {
+   17 |     s datatypes.Set[Point]
+      |       ~~~~~~~~~~~~~~~~~~~~
+   18 | }
+   19 |
+vlib/v/checker/tests/map_struct_key_in_struct_type_err.vv:29:13: error: map key type `Point` not supported
+   27 | 
+   28 | fn main() {
+   29 |     mut set := datatypes.Set[Point]{}
+      |                ~~~~~~~~~~~~~~~~~~~~
+   30 |     set.add(Point{ x: 12, y: 12 })
+   31 |     _ := Box[Point]{}
+vlib/v/checker/tests/map_struct_key_in_struct_type_err.vv:31:7: error: map key type `Point` not supported
+   29 |     mut set := datatypes.Set[Point]{}
+   30 |     set.add(Point{ x: 12, y: 12 })
+   31 |     _ := Box[Point]{}
+      |          ~~~~~~~~~~
+   32 |     _ := Outer[Point]{}
+   33 |     _ := Box[int]{}
+vlib/v/checker/tests/map_struct_key_in_struct_type_err.vv:32:7: error: map key type `Point` not supported
+   30 |     set.add(Point{ x: 12, y: 12 })
+   31 |     _ := Box[Point]{}
+   32 |     _ := Outer[Point]{}
+      |          ~~~~~~~~~~~~
+   33 |     _ := Box[int]{}
+   34 |     _ := datatypes.Set[string]{}
