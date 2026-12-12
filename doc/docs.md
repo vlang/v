@@ -1264,6 +1264,8 @@ Scientific float interpolation (`e`, `E`, `g`, or `G`) uses at least two exponen
 without additional leading zeroes, including when a precision is specified.
 It prints NaN as `nan`, or `-nan` when its sign bit is set, and infinities as `inf` and
 `-inf` (upper case for `E` and `G`), with every C library.
+Finite values are the exact value of the float rounded half to even (`${1.25:.1e}` is
+`1.2e+00`), including with the Windows C library of TinyCC, which V does not use for them.
 
 ```v
 x := 123.4567

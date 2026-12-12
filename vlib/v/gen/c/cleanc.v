@@ -25044,6 +25044,106 @@ fn (mut g FlatGen) map_equality_fallback_decls() {
 	g.writeln('static inline bool v3_map_map_eq(map a, map b) { if (a.data->count != b.data->count) return false; for (int i = 0; i < a.data->key_values.len; ++i) { if (a.data->key_values.deletes != 0 && a.data->key_values.all_deleted != 0 && a.data->key_values.all_deleted[i] != 0) continue; void* ak = (void*)(a.data->key_values.keys + i * a.data->key_values.key_bytes); if (!map__exists(&b, ak)) return false; void* av = (void*)(a.data->key_values.values + i * a.data->key_values.value_bytes); void* bv = map__get(&b, ak, av); if (!v3_map_value_eq(av, bv, a.data->value_bytes)) return false; } return true; }')
 }
 
+// uses_msvcrt_float_printf reports whether the program's printf comes from msvcrt,
+// the C library of TinyCC on Windows. It rounds the exact value of a double half away
+// from zero (`%.1e` of 1.25 is `1.3e+00`) and prints only 17 significant digits.
+fn (g &FlatGen) uses_msvcrt_float_printf() bool {
+	return g.target.os == 'windows' && !g.output_cross_c
+		&& (g.ccompiler == 'tinyc' || g.ccompiler.to_lower().contains('tcc'))
+}
+
+// float_exact_snprintf_helpers replace the C library's finite `%.*e`/`%.*g` where it is
+// not correctly rounded, so that e and g interpolation print the same text as with glibc:
+// the exact decimal value of the double, rounded half to even. Like strconv's
+// exact_float_decimal_digits, they multiply the binary significand by powers of two or
+// five in base-1e9 limbs; every finite double has at most 767 significant digits.
+const float_exact_snprintf_helpers = '
+static int v3_f64_exact_digits(double x, char* digits, int* exponent) {
+	union { double f; u64 u; } bits;
+	bits.f = x;
+	int biased = (int)((bits.u >> 52) & 0x7ff);
+	u64 mantissa = bits.u & 0x000fffffffffffffULL;
+	int binary = -1074;
+	if (biased != 0) { mantissa |= (u64)1 << 52; binary = biased - 1075; }
+	if (mantissa == 0) { digits[0] = 48; *exponent = 0; return 1; }
+	while (binary < 0 && (mantissa & 1) == 0) { mantissa >>= 1; ++binary; }
+	u32 limbs[90];
+	int count = 0;
+	while (mantissa > 0) { limbs[count++] = (u32)(mantissa % 1000000000); mantissa /= 1000000000; }
+	int remaining = binary < 0 ? -binary : binary;
+	while (remaining > 0) {
+		int chunk = binary < 0 ? (remaining > 12 ? 12 : remaining) : (remaining > 29 ? 29 : remaining);
+		u64 multiplier = 1;
+		for (int i = 0; i < chunk; ++i) multiplier *= binary < 0 ? 5 : 2;
+		u64 carry = 0;
+		for (int i = 0; i < count; ++i) {
+			u64 product = (u64)limbs[i] * multiplier + carry;
+			limbs[i] = (u32)(product % 1000000000);
+			carry = product / 1000000000;
+		}
+		while (carry > 0) { limbs[count++] = (u32)(carry % 1000000000); carry /= 1000000000; }
+		remaining -= chunk;
+	}
+	int n = 0;
+	for (int i = count - 1; i >= 0; --i) {
+		char part[9];
+		u32 limb = limbs[i];
+		for (int j = 8; j >= 0; --j) { part[j] = (char)(48 + limb % 10); limb /= 10; }
+		int first = 0;
+		if (i == count - 1) while (first < 8 && part[first] == 48) ++first;
+		for (int j = first; j < 9; ++j) digits[n++] = part[j];
+	}
+	*exponent = n - 1 + (binary < 0 ? binary : 0);
+	return n;
+}
+static inline void v3_f64_exact_put(char* out, size_t size, int* len, char c) {
+	if ((size_t)*len + 1 < size) out[*len] = c;
+	++*len;
+}
+static inline char v3_f64_exact_digit(const char* digits, int n, int i) {
+	return i >= 0 && i < n ? digits[i] : (char)48;
+}
+static int v3_f64_snprintf(char* out, size_t size, double x, int precision, int upper, int general) {
+	char digits[800];
+	int exponent = 0;
+	int n = v3_f64_exact_digits(fabs(x), digits, &exponent);
+	if (precision < 0) precision = 6;
+	int significant = general ? (precision > 0 ? precision : 1) : precision + 1;
+	if (significant < n) {
+		char next = digits[significant];
+		int sticky = 0;
+		for (int i = significant + 1; i < n && !sticky; ++i) sticky = digits[i] != 48;
+		n = significant;
+		if (next > 53 || (next == 53 && (sticky || ((digits[n - 1] - 48) & 1)))) {
+			int i = n - 1;
+			while (i >= 0 && digits[i] == 57) digits[i--] = 48;
+			if (i >= 0) ++digits[i];
+			else { digits[0] = 49; ++exponent; }
+		}
+	}
+	int fixed = general && exponent >= -4 && exponent < significant;
+	int base = fixed ? exponent : 0;
+	int fraction = general ? significant - 1 - base : precision;
+	if (general) while (fraction > 0 && v3_f64_exact_digit(digits, n, base + fraction) == 48) --fraction;
+	int len = 0;
+	if (signbit(x)) v3_f64_exact_put(out, size, &len, 45);
+	if (base < 0) v3_f64_exact_put(out, size, &len, 48);
+	for (int i = 0; i <= base; ++i) v3_f64_exact_put(out, size, &len, v3_f64_exact_digit(digits, n, i));
+	if (fraction > 0) v3_f64_exact_put(out, size, &len, 46);
+	for (int i = 1; i <= fraction; ++i) v3_f64_exact_put(out, size, &len, v3_f64_exact_digit(digits, n, base + i));
+	if (!fixed) {
+		v3_f64_exact_put(out, size, &len, upper ? 69 : 101);
+		v3_f64_exact_put(out, size, &len, exponent < 0 ? 45 : 43);
+		int power = exponent < 0 ? -exponent : exponent;
+		if (power >= 100) v3_f64_exact_put(out, size, &len, (char)(48 + power / 100));
+		v3_f64_exact_put(out, size, &len, (char)(48 + power / 10 % 10));
+		v3_f64_exact_put(out, size, &len, (char)(48 + power % 10));
+	}
+	if (size > 0) out[(size_t)len < size ? (size_t)len : size - 1] = 0;
+	return len;
+}
+'
+
 // float_exponent_helpers emits precision formatters with portable exponent padding.
 fn (mut g FlatGen) float_exponent_helpers() {
 	// Some Windows CRTs zero-pad exponents to three digits. Keep V's two-digit minimum.
@@ -25052,7 +25152,11 @@ fn (mut g FlatGen) float_exponent_helpers() {
 	// `-nan(ind)`, `1.#INF`), so V spells them itself, with the sign bit as
 	// glibc and strconv.v_sprintf do.
 	g.writeln('static inline string v3_f64_nonfinite(double x, int upper) { if (x != x) return signbit(x) ? (upper ? v3_c_lit("-NAN", 4) : v3_c_lit("-nan", 4)) : (upper ? v3_c_lit("NAN", 3) : v3_c_lit("nan", 3)); if (x < 0) return upper ? v3_c_lit("-INF", 4) : v3_c_lit("-inf", 4); return upper ? v3_c_lit("INF", 3) : v3_c_lit("inf", 3); }')
-	g.writeln('static inline int v3_f64_snprintf(char* out, size_t size, double x, int precision, int upper, int general) { return general ? (upper ? snprintf(out, size, "%.*G", precision, x) : snprintf(out, size, "%.*g", precision, x)) : (upper ? snprintf(out, size, "%.*E", precision, x) : snprintf(out, size, "%.*e", precision, x)); }')
+	if g.uses_msvcrt_float_printf() {
+		g.write(float_exact_snprintf_helpers)
+	} else {
+		g.writeln('static inline int v3_f64_snprintf(char* out, size_t size, double x, int precision, int upper, int general) { return general ? (upper ? snprintf(out, size, "%.*G", precision, x) : snprintf(out, size, "%.*g", precision, x)) : (upper ? snprintf(out, size, "%.*E", precision, x) : snprintf(out, size, "%.*e", precision, x)); }')
+	}
 	// The msvcrt of TinyCC on Windows returns -1, not the needed length, when the text
 	// does not fit; a precision-sized buffer holds any e or g conversion.
 	g.writeln('static inline string v3_f64_printf(double x, int precision, int upper, int general) { if (!isfinite(x)) return v3_f64_nonfinite(x, upper); char tmp[128]; int n = v3_f64_snprintf(tmp, sizeof(tmp), x, precision, upper, general); if (n >= 0 && n < (int)sizeof(tmp)) { n = v3_float_normalize_exponent(tmp, n); u8* out = malloc_noscan(n + 1); memcpy(out, tmp, n + 1); return (string){.str = out, .len = n, .is_lit = 0}; } int size = n >= 0 ? n + 1 : (precision > 0 ? precision : 0) + 32; u8* out = malloc_noscan(size); n = v3_f64_snprintf((char*)out, (size_t)size, x, precision, upper, general); if (n < 0 || n >= size) return v3_c_lit("", 0); n = v3_float_normalize_exponent((char*)out, n); return (string){.str = out, .len = n, .is_lit = 0}; }')
