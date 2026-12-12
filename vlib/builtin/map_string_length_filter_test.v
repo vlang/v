@@ -367,7 +367,7 @@ fn test_map_string_length_filter_seeds_only_live_provided_dense_keys() {
 		assert values.data.string_first_bits == u64(1) | (u64(1) << 56) | (u64(1) << 57)
 		assert values.data.rejects_string_key(&keys[1])
 		values.data.count = 3
-		values.data.rehash()
+		values.data.rehash(sizeof(u32) * (init_capicity + extra_metas_inc))
 		for i, key in keys {
 			assert_length_filter_read(&values, key, if i == 1 { -1 } else { i })
 		}
