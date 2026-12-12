@@ -3394,6 +3394,13 @@ fn c_error_report_diagnostic(output string) string {
 }
 
 fn report_c_compiler_error(build_dir string, c_file string, target pref.Target, compiler string, output string, is_test bool) {
+	missing_headers := c_error_missing_headers(output)
+	if missing_headers.len > 0 {
+		for header in missing_headers {
+			eprintln(c_error_missing_header_hint(header, target.os))
+		}
+		return
+	}
 	url := c_error_report_url(is_test)
 	if url == '' {
 		return
