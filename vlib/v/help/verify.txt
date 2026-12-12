@@ -24,7 +24,8 @@ Options:
 Supported: bool, int, uint, isize, signed/unsigned 8/16/32/64-bit integers;
 immutable scalar arrays, numeric-length fixed arrays, strings; scalar locals,
 arithmetic and bitwise operations, shifts, comparisons, short-circuit logic,
-integer casts, if/else, early returns, assertions, lengths and indexed reads.
+integer casts, if/else, early returns, bounded literal range loops, assertions,
+lengths and indexed reads.
 Supported constant initializers are checked lazily in their defining module.
 
 Contracts use Boolean expressions after the function signature:
@@ -40,7 +41,8 @@ this safety policy. Bounds proofs do not remove runtime checks in builds.
 
 Unrelated imports, structs, and unsupported functions no longer reject an
 entire file. Unsupported function bodies, including unreachable code, are
-skipped together with callers. Loops, invariant/decreases clauses, old(),
+skipped together with callers. Only literal ranges within a 64-step expansion
+budget are modeled. Other loops, invariant/decreases clauses, old(),
 methods, mutable containers, heap reasoning, option/result types, generics,
 floating-point proofs, unsafe, and compile-time code remain unsupported.
 Conditional/duplicate backend declarations are skipped. Semantic compiler

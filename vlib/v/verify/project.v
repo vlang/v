@@ -403,6 +403,15 @@ fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]boo
 	if int(id) < 0 || int(id) >= a.nodes.len { return }
 	node := a.node(id)
 	if node.kind == .param { names[node.value] = true }
+	if node.kind == .for_in_stmt && node.children_count >= 2 {
+		for i in 0 .. 2 {
+			binding_id := a.child(node, i)
+			if int(binding_id) >= 0 && int(binding_id) < a.nodes.len {
+				binding := a.node(binding_id)
+				if binding.kind == .ident && binding.value != '_' { names[binding.value] = true }
+			}
+		}
+	}
 	if node.kind == .decl_assign && node.children_count > 0 {
 		lhs_id := a.child(node, 0)
 		if int(lhs_id) >= 0 && int(lhs_id) < a.nodes.len {

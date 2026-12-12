@@ -140,6 +140,7 @@ fn (mut g Generator) function(function Function) ! {
 	g.inputs = []Input{}
 	g.definitions = []string{}
 	g.next_symbol = 0
+	g.range_steps_left = max_range_steps
 	g.uses_arrays = false
 	g.constant_values = map[string]Value{}
 	g.constant_stack = []string{}
