@@ -15133,12 +15133,19 @@ pub fn (tc &TypeChecker) concrete_generic_method_signature_candidates(concrete_n
 		return []string{}
 	}
 	short_args := generic_type_args_short_for_signature(syntax.application_args())
+	registered_args := generic_type_registered_args_for_signature(syntax.application_args())
 	suffix := generic_type_suffix_for_signature(syntax.application_args())
 	base := flat.source_type_name(syntax.application_base())
 	short_base := flat.source_type_name(flat.source_type_syntax(syntax.application_base()).unqualified())
 	mut candidates := []string{}
 	for receiver in [base, short_base] {
 		candidates << '${receiver}[${short_args}].${method}'
+		// Specializations are registered with compound arguments flattened and
+		// plain named ones as written, as in `m.Box[Array_int, m__P_Array_int_int].get`
+		// or `m.Box[m__P_int_int, int].get`; `short_args` spells a nested generic
+		// argument `m.P_int_int`. Try the registered spelling before the
+		// `_`-joined one: the method is emitted under this name.
+		candidates << '${receiver}[${registered_args.join(', ')}].${method}'
 		candidates << '${receiver}_${suffix}.${method}'
 		candidates << tc.cached_c_name('${receiver}[${short_args}].${method}')
 		candidates << tc.cached_c_name('${receiver}_${suffix}.${method}')
@@ -15158,9 +15165,35 @@ fn generic_type_args_short_for_signature(args []u32) string {
 fn generic_type_suffix_for_signature(args []u32) string {
 	mut parts := []string{cap: args.len}
 	for arg in args {
-		parts << naming.c_name(generic_type_arg_short_for_signature(arg).replace('[]', 'Array_').replace('&', 'ptr_'))
+		parts << naming.c_name(generic_type_arg_c_spelling(arg))
 	}
 	return parts.join('_')
+}
+
+// generic_type_registered_args_for_signature spells each argument the way
+// specializations are registered, as in `m.Box[Array_int, m__P_Array_int_int]`
+// or `m.Box[m__P_int_int, m.Expr]`: a compound argument (an array, pointer,
+// map, option, result or generic application) is flattened with its dots
+// lowered; a plain named type such as `int` or `m.Expr` keeps its V spelling.
+fn generic_type_registered_args_for_signature(args []u32) []string {
+	mut parts := []string{cap: args.len}
+	for arg in args {
+		spelling := generic_type_arg_c_spelling(arg)
+		parts << if generic_type_arg_is_plain(arg) { spelling } else { naming.sanitize(spelling) }
+	}
+	return parts
+}
+
+fn generic_type_arg_is_plain(arg u32) bool {
+	clean_id := trimmed_source_type_id(arg)
+	shape := flat.source_type_shape(clean_id)
+	return !shape.has(.array_type) && !shape.has(.pointer) && !shape.has(.map_type)
+		&& !shape.has(.option_type) && !shape.has(.result_type)
+		&& !flat.source_type_syntax(clean_id).application_valid()
+}
+
+fn generic_type_arg_c_spelling(arg u32) string {
+	return generic_type_arg_short_for_signature(arg).replace('[]', 'Array_').replace('&', 'ptr_')
 }
 
 fn generic_type_arg_short_for_signature(type_arg_id u32) string {
