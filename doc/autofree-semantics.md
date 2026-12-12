@@ -29,6 +29,9 @@ at the end of the owning value's lexical scope, on every exit path.
   source becomes moved and is no longer destroyed.
 * A field or index projection read from storage that remains live is a borrow,
   not a move. It must not be destroyed.
+* A copy through a pointer, such as `c := unsafe { *p }` for a `&map`, shares
+  the pointee's buffers, so it is a borrow too. To release a map handed over by
+  pointer, call `unsafe { p.free() }`; it leaves an empty map for the owner.
 * Scalars (`Copy` types) are trivially copied and never destroyed.
 
 ## Borrows and last use

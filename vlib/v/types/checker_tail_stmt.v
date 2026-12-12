@@ -22088,7 +22088,8 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 				}
 				if clean_type is Map {
 					if fn_node.value in ['clone', 'move'] {
-						return base_type
+						// Both return the map itself, also for a `&map` receiver.
+						return clean_type
 					}
 					if fn_node.value in ['delete', 'clear', 'free'] {
 						return builtin_void_type

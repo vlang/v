@@ -18193,7 +18193,8 @@ fn (tc &TypeChecker) receiver_builtin_name(id flat.NodeId) ?string {
 	if callee.kind != .selector || callee.children_count == 0 {
 		return none
 	}
-	receiver := unalias_type(tc.resolve_type(tc.a.child(callee, 0)))
+	// A `&map` or `&[]T` receiver names the same builtin method as the value.
+	receiver := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(callee, 0))))
 	mut qualified := ''
 	if receiver is Map {
 		qualified = 'map.${callee.value}'
