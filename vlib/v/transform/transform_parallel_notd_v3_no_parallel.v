@@ -457,6 +457,7 @@ fn receiver_suffix_index_thread(mut build ReceiverSuffixIndexBuild) {
 // start_receiver_suffix_index builds the receiver-method suffix index: at once,
 // or for a compiler build on a helper thread that only reads the signature
 // tables, which the caller must not change before finish_receiver_suffix_index.
+@[unsafe]
 fn (mut t Transformer) start_receiver_suffix_index() &ReceiverSuffixIndexBuild {
 	if !t.receiver_suffix_index_beside_prepare {
 		t.rebuild_receiver_method_suffix_index()
