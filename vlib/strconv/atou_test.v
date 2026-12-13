@@ -94,7 +94,7 @@ fn test_atou8() {
 		StrU8{'00000006', 6},
 		StrU8{'+0_0_0_0_0_0_0_6', 6},
 		StrU8{'255', 255}, // max u8
-	]
+	]!
 
 	// Check that extracted int value matches its string.
 	for v in ok {
@@ -136,7 +136,7 @@ fn test_atou16() {
 		StrU16{'+0_0_0_0_0_0_0_6', 6},
 		StrU16{'+3_2_7_6_8', 32768},
 		StrU16{'65535', 65535}, // max u16
-	]
+	]!
 
 	// Check that extracted int value matches its string.
 	for v in ok {
@@ -181,7 +181,7 @@ fn test_atou() {
 		StrU32{'+0_0_0_0_0_0_0_6', 6},
 		StrU32{'2147483647', 2147483647},
 		StrU32{'+4294967295', 4294967295}, // max u32 bits
-	]
+	]!
 
 	// Check that extracted int value matches its string.
 	for v in ok {
@@ -225,7 +225,7 @@ fn test_atou32() {
 		StrU32{'+0_0_0_0_0_0_0_6', 6},
 		StrU32{'2147483647', 2147483647},
 		StrU32{'+4294967295', 4294967295}, // max u32 bits
-	]
+	]!
 
 	// Check that extracted int value matches its string.
 	for v in ok {
@@ -269,7 +269,7 @@ fn test_atou64() {
 		StrU64{'+0_0_0_0_0_0_0_6', 6},
 		StrU64{'2147483647', 2147483647},
 		StrU64{'+18446744073709551615', 18446744073709551615}, // max u64 bits
-	]
+	]!
 
 	// Check that extracted int value matches its string.
 	for v in ok {
