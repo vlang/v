@@ -117,13 +117,12 @@ struct FlatFnGenItem {
 	direct_array_access       bool
 	ignore_overflow           bool
 mut:
-	cost              int
-	skip_prelude_scan bool
+	cost    int
+	prelude FnPreludePlan
 }
 
 struct FlatFnGenCandidate {
-	preferred_name string
-	item           FlatFnGenItem
+	item FlatFnGenItem
 }
 
 // The moved_flat_fn_gen_* helpers return their argument: pushing a call result
@@ -220,40 +219,19 @@ fn (mut g FlatGen) collect_fn_gen_items() []FlatFnGenItem {
 		nodes := g.top_level_nodes()
 		g.collect_fn_gen_candidates_range(nodes, 0, nodes.len, '', '', direct_array_access_fns, ignore_overflow_fns, program_modules)
 	}
-	// One entry per preferred name; each candidate keeps the index of its entry,
-	// so the selection pass below needs no name lookups.
-	mut preferred_index := map[string]int{}
-	preferred_index.reserve(u32(candidates.len))
-	mut preferred_fns := []PreferredFlatFnCandidate{cap: candidates.len}
-	mut candidate_preferred := []int{len: candidates.len}
-	for ci, candidate in candidates {
-		pi := preferred_index[candidate.preferred_name] or {
-			preferred_index[candidate.preferred_name] = preferred_fns.len
-			preferred_fns << PreferredFlatFnCandidate{}
-			preferred_fns.len - 1
-		}
-		candidate_preferred[ci] = pi
-		mut preferred := unsafe { &preferred_fns[pi] }
-		if candidate.item.is_program_specialization {
-			preferred.has_program_specialization = true
-		}
-		rank := c_backend_fn_file_rank(candidate.item.file)
-		if preferred.node_id < 0 || rank > preferred.rank || (rank == preferred.rank
-			&& preferred.has_program_specialization && !preferred.preferred_is_specialization) {
-			preferred.node_id = int(candidate.item.node_id)
-			preferred.rank = rank
-			preferred.preferred_is_specialization = preferred.has_program_specialization
-		}
+	// Sorting by C name groups competing declarations in source order. Keep
+	// only their destinations so preparation still runs in declaration order.
+	mut keys := []FlatFnGenItemSortKey{cap: candidates.len}
+	for i, candidate in candidates {
+		keys << moved_flat_fn_gen_sort_key(FlatFnGenItemSortKey{
+			c_name: candidate.item.c_name
+			idx:    i
+		})
 	}
-	mut items := []FlatFnGenItem{cap: candidates.len}
-	// Dedup the selected C names within this pass only. This used to be the
-	// generator-wide `emitted_fns` field, which new_parallel_worker_config handed
-	// to every forked cgen worker; since the map header became pointer sized that
-	// sharing is a true alias rather than a private header copy, so an entry a
-	// worker added would make this pass drop the function instead of selecting it.
-	// Every candidate's C name is its preferred name, so the flag lives with the
-	// preferred entry.
-	mut emitted := []bool{len: preferred_fns.len}
+	sorted_keys := g.sorted_fn_gen_item_keys(keys)
+	mut destinations := []FnGenDestination{len: candidates.len}
+	count := select_fn_gen_destinations(candidates, sorted_keys, mut destinations)
+	mut items := []FlatFnGenItem{len: count}
 	mut prep_stack := []flat.NodeId{cap: 256}
 	mut prep_type_text_cache := map[u32]bool{}
 	// In parallel-prep mode the exact-cost pass (or its serial fallback) also
@@ -268,18 +246,13 @@ fn (mut g FlatGen) collect_fn_gen_items() []FlatFnGenItem {
 		g.preseed_type_seen = &PreseedTypeSeen{}
 	}
 	for ci, candidate in candidates {
-		pi := candidate_preferred[ci]
-		preferred := preferred_fns[pi]
-		if preferred.node_id != int(candidate.item.node_id) {
+		dest := destinations[ci]
+		if dest.index == 0 {
 			continue
 		}
 		item := candidate.item
 		qfn := item.c_name
 		if qfn.len > 0 {
-			if emitted[pi] {
-				continue
-			}
-			emitted[pi] = true
 			node := g.a.nodes[int(item.node_id)]
 			if node.value.contains('[') && node.value.contains('].') {
 				qualified := if item.module !in ['', 'main', 'builtin']
@@ -309,43 +282,73 @@ fn (mut g FlatGen) collect_fn_gen_items() []FlatFnGenItem {
 		} else {
 			flat_fn_gen_item_cost(g.a, item.node_id)
 		}
-		items << moved_flat_fn_gen_item(FlatFnGenItem{
+		items[dest.index - 1] = moved_flat_fn_gen_item(FlatFnGenItem{
 			node_id:                   item.node_id
 			file:                      item.file
 			module:                    item.module
 			c_name:                    item.c_name
 			cost:                      cost
-			is_program_specialization: preferred.has_program_specialization
+			is_program_specialization: dest.specialization
 			is_program:                item.is_program
 			direct_array_access:       item.direct_array_access
 			ignore_overflow:           item.ignore_overflow
 		})
 	}
-	// Sort compact (name, index) keys instead of moving whole items through every
-	// merge pass, then permute the items once, in place. The sort is stable, so
-	// equal names keep their selection order exactly as when sorting the items.
-	mut keys := []FlatFnGenItemSortKey{cap: items.len}
-	for i, item in items {
-		keys << moved_flat_fn_gen_sort_key(FlatFnGenItemSortKey{
-			c_name: item.c_name
-			idx:    i
-		})
-	}
-	sorted_keys := g.sorted_fn_gen_item_keys(keys)
-	mut unsorted := items.clone()
-	for i, key in sorted_keys {
-		items[i] = unsorted[key.idx]
-	}
-	// The candidate list, the unsorted copy and the key lists are spent, but the
-	// arena they are in can stay until cgen is done: give their pages back.
+	// Only the list storage is temporary. The names belong to longer-lived arenas.
 	unsafe {
 		candidates.free()
-		unsorted.free()
 		keys.free()
-		preferred_fns.free()
-		candidate_preferred.free()
+		destinations.free()
 	}
 	return items
+}
+
+struct FnGenDestination {
+	index          int // one-based, zero for a discarded declaration
+	specialization bool
+}
+
+fn select_fn_gen_destinations(candidates []FlatFnGenCandidate, keys []FlatFnGenItemSortKey, mut destinations []FnGenDestination) int {
+	mut count := 0
+	mut start := 0
+	for start < keys.len {
+		first := keys[start]
+		mut end := start + 1
+		for end < keys.len && keys[end].c_name == first.c_name {
+			end++
+		}
+		if end == start + 1 {
+			count++
+			destinations[first.idx] = FnGenDestination{count, candidates[first.idx].item.is_program_specialization}
+		} else {
+			mut preferred := PreferredFlatFnCandidate{}
+			for pos in start .. end {
+				item := candidates[keys[pos].idx].item
+				if item.is_program_specialization {
+					preferred.has_program_specialization = true
+				}
+				rank := c_backend_fn_file_rank(item.file)
+				if preferred.node_id < 0 || rank > preferred.rank || (rank == preferred.rank
+					&& preferred.has_program_specialization && !preferred.preferred_is_specialization) {
+					preferred.node_id = int(item.node_id)
+					preferred.rank = rank
+					preferred.preferred_is_specialization = preferred.has_program_specialization
+				}
+			}
+			for pos in start .. end {
+				idx := keys[pos].idx
+				if int(candidates[idx].item.node_id) == preferred.node_id {
+					count++
+					destinations[idx] = FnGenDestination{count, preferred.has_program_specialization}
+					if first.c_name.len > 0 {
+						break
+					}
+				}
+			}
+		}
+		start = end
+	}
+	return count
 }
 
 struct FlatFnGenItemSortKey {
@@ -409,8 +412,7 @@ fn (mut g FlatGen) collect_fn_gen_candidates_range(nodes []i32, start int, end i
 		}
 		preferred_name := g.fn_c_name_in_module_known(item_module, node.value, qfn)
 		candidates << moved_flat_fn_gen_candidate(FlatFnGenCandidate{
-			preferred_name: preferred_name
-			item:           FlatFnGenItem{
+			item: FlatFnGenItem{
 				node_id:                   flat.NodeId(i)
 				file:                      item_file
 				module:                    item_module
@@ -427,7 +429,15 @@ fn (mut g FlatGen) collect_fn_gen_candidates_range(nodes []i32, start int, end i
 	return candidates
 }
 
+struct FnSelectionAttrs {
+	direct   DirectArrayAccessFns
+	overflow DirectArrayAccessFns
+}
+
 fn (g &FlatGen) fn_gen_selection_info() (DirectArrayAccessFns, DirectArrayAccessFns, map[string]bool) {
+	if !isnil(g.prepared_selection) && g.cache_program_files.len == 0 {
+		return g.prepared_selection.direct, g.prepared_selection.overflow, map[string]bool{}
+	}
 	mut direct_node_ids := map[int]bool{}
 	mut direct_source_positions := map[u64]bool{}
 	mut overflow_node_ids := map[int]bool{}
@@ -438,14 +448,16 @@ fn (g &FlatGen) fn_gen_selection_info() (DirectArrayAccessFns, DirectArrayAccess
 	// Resolving a path is a syscall per file; there is nothing to match when no
 	// program files are cached, and each file is resolved once for both passes.
 	mut program_file_flags := map[string]bool{}
-	for directive_idx in g.top_level_nodes() {
-		directive := g.a.nodes[directive_idx]
-		if directive.kind == .file {
-			scan_file_is_program = g.file_is_cache_program_file(directive.value, mut program_file_flags)
-			continue
-		}
-		if directive.kind == .module_decl && !scan_file_is_program {
-			non_program_modules[directive.value] = true
+	if g.cache_program_files.len > 0 {
+		for directive_idx in g.top_level_nodes() {
+			directive := g.a.nodes[directive_idx]
+			if directive.kind == .file {
+				scan_file_is_program = g.file_is_cache_program_file(directive.value, mut program_file_flags)
+				continue
+			}
+			if directive.kind == .module_decl && !scan_file_is_program {
+				non_program_modules[directive.value] = true
+			}
 		}
 	}
 	mut cur_file_is_program := false
@@ -664,7 +676,7 @@ fn (mut g FlatGen) gen_fn_items(items []FlatFnGenItem) {
 		old_cur_fn_is_specialized := g.cur_fn_is_specialized
 		g.cur_fn_is_specialized = g.a.specialized_fn_nodes[int(item.node_id)]
 			|| g.is_program_specialization_fn_node(node, int(item.node_id), item.module)
-		g.gen_fn_in_module(item.node_id, node, item.module, item.skip_prelude_scan)
+		g.gen_fn_in_module(item.node_id, node, item.module, item.prelude)
 		g.cur_fn_is_specialized = old_cur_fn_is_specialized
 		g.user_code_checks = old_user_code_checks
 		g.ignore_overflow = old_ignore_overflow
@@ -1860,7 +1872,8 @@ fn (g &FlatGen) main_runtime_shadow_fn_c_name(module_name string, name string) ?
 	}
 	// System headers define these names as macros. Keep main__near etc. available to V.
 	if name in ['main.near', 'main.far', 'main.pascal', 'main.cdecl', 'main.small', 'main.hyper',
-		'main.h_addr', 'main.s6_addr'] {
+		'main.h_addr', 'main.s6_addr', 'main.s_addr', 'main.s_host', 'main.s_net', 'main.s_imp',
+		'main.s_impno', 'main.s_lh'] {
 		return '__v3_internal_symbol_macro_${name[5..]}'
 	}
 	if module_name !in ['', 'main'] || name.starts_with('C.') {
@@ -1869,7 +1882,8 @@ fn (g &FlatGen) main_runtime_shadow_fn_c_name(module_name string, name string) ?
 	if name in ['sync', 'syncfs'] {
 		return '__v3_internal_symbol_libc_${name}'
 	}
-	if name in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'h_addr', 's6_addr'] {
+	if name in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'h_addr', 's6_addr', 's_addr',
+		's_host', 's_net', 's_imp', 's_impno', 's_lh'] {
 		return '__v3_internal_symbol_macro_${name}'
 	}
 	mut c_type_name := false
@@ -2715,7 +2729,7 @@ fn qualify_name_in_module(module_name string, name string) string {
 // gen_fn emits fn output for c.
 fn (mut g FlatGen) gen_fn(node flat.Node) {
 	g.reset_body_name_memo()
-	g.gen_fn_in_module(flat.empty_node, node, g.tc.cur_module, false)
+	g.gen_fn_in_module(flat.empty_node, node, g.tc.cur_module, FnPreludePlan{})
 }
 
 fn (g &FlatGen) fn_decl_attributes(node_id flat.NodeId) []string {
@@ -2766,7 +2780,7 @@ fn (g &FlatGen) fn_decl_inlining_prefix(node_id flat.NodeId) string {
 			return if g.ccompiler == 'msvc' {
 				'__declspec(noinline) '
 			} else {
-				'__attribute__((noinline)) '
+				'V_NOINLINE '
 			}
 		}
 		inline_hint = inline_hint || attr == 'inline'
@@ -5930,7 +5944,7 @@ fn (g &FlatGen) print_fn_selector_matches(c_name string, module_name string, sou
 }
 
 // gen_fn_in_module emits fn in module output for c.
-fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_name string, skip_prelude_scan bool) {
+fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_name string, prelude FnPreludePlan) {
 	g.tc.cur_module = module_name
 	g.cur_fn_name = node.value
 	g.cur_fn_source_file = if source_file := g.a.source_files[node.pos.id] {
@@ -5957,11 +5971,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.emitted_loop_break_labels.clear()
 	g.goto_label_c_names.clear()
 	g.goto_label_count = 0
-	mut prelude_scan := if skip_prelude_scan {
-		FnPreludeScan{}
-	} else {
-		g.collect_fn_prelude_scan(node)
-	}
+	mut prelude_scan := g.fn_prelude_scan(node, prelude)
 	g.goto_label_lock_scopes = prelude_scan.goto_label_lock_scopes.move()
 	g.cur_c_fn_calls = prelude_scan.c_fn_calls.move()
 	g.pending_loop_label = ''
@@ -6765,7 +6775,8 @@ fn (mut g FlatGen) gen_top_level_main_stmt(id flat.NodeId) {
 		return
 	}
 	node := g.a.nodes[int(id)]
-	if node.kind in [.block, .comptime_if] {
+	// Compile-time-selected branches join main's scope; written blocks keep theirs.
+	if node.kind in [.block, .comptime_if] && !node.opens_top_level_scope() {
 		for i in 0 .. node.children_count {
 			child_id := g.a.child(&node, i)
 			if g.cgen_is_top_level_stmt(child_id) {
@@ -8622,7 +8633,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	if fn_node.kind == .ident && fn_name == '__alignof__' && node.children_count == 2 {
 		arg := g.a.child_node(node, 1)
 		if arg.kind == .sizeof_expr && arg.children_count == 0 {
-			g.write('__alignof__(${g.sizeof_target(arg.source_value_id())})')
+			g.write('V_ALIGNOF(${g.sizeof_target(arg.source_value_id())})')
 			return
 		}
 	}
@@ -10191,7 +10202,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 					pt := param_types[arg_idx]
 					ct := g.tc.c_type(types.unwrap_pointer(pt))
 					if g.c_typedef_nil_call(arg_id) {
-						g.write('NULL')
+						g.write('V_NULL')
 					} else {
 						g.write('&((${ct}[]){')
 						g.gen_expr_with_expected_type(arg_id, types.unwrap_pointer(pt))
@@ -17520,7 +17531,7 @@ fn (mut g FlatGen) gen_addressed_rvalue_arg(child_id flat.NodeId, pt types.Type)
 		return false
 	}
 	if g.c_typedef_nil_call(child_id) {
-		g.write('NULL')
+		g.write('V_NULL')
 		return true
 	}
 	ct := g.tc.c_type(types.unwrap_pointer(pt))
@@ -18298,7 +18309,7 @@ fn (mut g FlatGen) c_extern_forward_decls() {
 			g.writeln('#ifndef __APPLE__')
 			g.writeln(line)
 			g.writeln('#endif')
-		} else if g.headerless_compiler_bootstrap() && name in c_winapi_extern_symbols {
+		} else if g.headerless_compiler_bootstrap() && c_is_winapi_calling_convention_symbol(name) {
 			// The portable snapshot defines SDK types such as DWORD only for Windows,
 			// and calls the Win32 API only from `$if windows` code, which is
 			// `#if defined(_WIN32)` there.
@@ -18580,10 +18591,15 @@ fn (g &FlatGen) should_emit_c_extern_decl(cfn string) bool {
 		return false
 	}
 	if g.target.os == 'windows' && g.c_directives_use_system_libc()
-		&& cfn in c_winapi_extern_symbols && !cfn.starts_with('Sym')
-		&& cfn !in ['BCryptGenRandom', 'WSAAddressToStringA'] {
+		&& ((cfn in c_winapi_extern_symbols && !cfn.starts_with('Sym') && cfn != 'BCryptGenRandom')
+			|| cfn in c_windows_h_inline_symbols) {
 		// The headed Windows preamble loads windows.h. Its exact SDK types own
 		// these declarations, even when a bodyless V view lives in another file.
+		return false
+	}
+	// Only some units include winsock2.h; the others still need V's prototype.
+	if g.target.os == 'windows' && cfn in c_winsock2_extern_symbols
+		&& g.c_directives_use_system_libc() && g.c_unit_includes_winsock2() {
 		return false
 	}
 	// Compiler builtins (`__atomic_fetch_add`, `__builtin_expect`, `__sync_*`)
@@ -19462,10 +19478,14 @@ fn (g &FlatGen) is_c_extern_fn_name_arg(arg_id flat.NodeId) bool {
 // read `void*`. That conflicts with the collector header wherever another module
 // includes it into the same unit, as fontstash does under `-gc boehm`.
 const c_extern_exact_decls = {
-	'GC_noop1_ptr': 'void GC_noop1_ptr(volatile void*);'
+	'GC_noop1_ptr':         'void GC_noop1_ptr(volatile void*);'
+	// The frame pointers themselves are const, not the memory they point to.
+	// A V &voidptr parameter cannot express that distinction.
+	'backtrace_symbols':    'char** backtrace_symbols(void* const* buffer, int size);'
+	'backtrace_symbols_fd': 'void backtrace_symbols_fd(void* const* buffer, int size, int fd);'
 	// The SDK declares pipe2's first argument as an int[2], not int*.
 	// Match it to avoid GCC -Warray-parameter errors when both declarations appear.
-	'pipe2':        'i32 pipe2(i32 fds[2], i32 flags);'
+	'pipe2':                'i32 pipe2(i32 fds[2], i32 flags);'
 }
 
 fn (mut g FlatGen) c_extern_decl_line(node flat.Node, cfn string) string {
@@ -19577,7 +19597,7 @@ const c_darwin_x64_sdk_symbols = {
 // Windows target only. Anywhere else a `fn C.Sleep` is a C function of the program
 // itself, and `WINAPI` is not even defined.
 fn (g &FlatGen) c_extern_calling_convention(cfn string) string {
-	if g.target.os == 'windows' && cfn in c_winapi_extern_symbols {
+	if g.target.os == 'windows' && c_is_winapi_calling_convention_symbol(cfn) {
 		return 'WINAPI'
 	}
 	return ''
@@ -19609,8 +19629,17 @@ fn c_winapi_wide_export_name(cfn string) string {
 		'CreateDirectory' {
 			return 'CreateDirectoryW'
 		}
+		'CreateEvent' {
+			return 'CreateEventW'
+		}
 		'CreateFile' {
 			return 'CreateFileW'
+		}
+		'CreateMutex' {
+			return 'CreateMutexW'
+		}
+		'CreateSemaphore' {
+			return 'CreateSemaphoreW'
 		}
 		'CreateWindowEx' {
 			return 'CreateWindowExW'
@@ -19666,12 +19695,26 @@ fn c_winapi_wide_export_name(cfn string) string {
 		'WriteConsole' {
 			return 'WriteConsoleW'
 		}
+		'lstrlen' {
+			return 'lstrlenW'
+		}
 		else {
 			return cfn
 		}
 	}
 }
 
+// c_winapi_extern_symbols are the exported WINAPI functions that V code may declare
+// as `fn C.Name`. On a Windows target, <windows.h> declares them with its exact SDK
+// types, so V writes no prototype of its own when the unit includes it (except the
+// dbghelp and bcrypt names in should_emit_c_extern_decl). Without
+// that header, V writes the prototype with WINAPI and a BOOL result instead of bool.
+// Generic A/W names also need their wide export in c_winapi_wide_export_name.
+// c_extern_winapi_windows_h_test.v checks with MinGW that every Win32 API declared
+// in vlib and by <windows.h> is listed. A name belongs here only if TinyCC's bundled
+// headers (tccbin thirdparty-windows-*, _WIN32_WINNT 0x502) declare it as well;
+// otherwise it goes to c_winapi_unlisted_symbols. GetTickCount64 is such a name:
+// TinyCC's winbase.h hides it below _WIN32_WINNT 0x0600.
 const c_winapi_extern_symbols = {
 	'AcquireSRWLockExclusive':         true
 	'AcquireSRWLockShared':            true
@@ -19700,36 +19743,60 @@ const c_winapi_extern_symbols = {
 	'UpdateResourceW':                 true
 	'VirtualQuery':                    true
 	'AddVectoredExceptionHandler':     true
+	'AdjustWindowRectEx':              true
 	'CaptureStackBackTrace':           true
 	'CloseClipboard':                  true
 	'CloseHandle':                     true
+	'ConnectNamedPipe':                true
+	'ConvertFiberToThread':            true
+	'ConvertThreadToFiber':            true
 	'CopyFile':                        true
 	'CopyFileW':                       true
 	'CreateDirectory':                 true
 	'CreateDirectoryW':                true
+	'CreateEvent':                     true
+	'CreateEventW':                    true
+	'CreateFiber':                     true
 	'CreateFile':                      true
+	'CreateFileMappingW':              true
 	'CreateFileW':                     true
 	'CreateHardLinkW':                 true
+	'CreateIoCompletionPort':          true
+	'CreateMutex':                     true
+	'CreateMutexW':                    true
+	'CreateNamedPipeW':                true
 	'CreatePipe':                      true
 	'CreateProcessW':                  true
+	'CreateSemaphore':                 true
+	'CreateSemaphoreW':                true
 	'CreateSymbolicLinkW':             true
 	'CreateThread':                    true
 	'CreateWindowEx':                  true
 	'CreateWindowExW':                 true
 	'DefWindowProc':                   true
 	'DefWindowProcW':                  true
+	'DeleteFiber':                     true
 	'DeleteFileW':                     true
 	'DestroyWindow':                   true
+	'DisconnectNamedPipe':             true
 	'EmptyClipboard':                  true
+	'ExitProcess':                     true
 	'ExpandEnvironmentStringsW':       true
 	'FindClose':                       true
+	'FindCloseChangeNotification':     true
+	'FindFirstChangeNotificationW':    true
 	'FindFirstFile':                   true
 	'FindFirstFileW':                  true
 	'FindNextFile':                    true
 	'FindNextFileW':                   true
+	'FindResourceW':                   true
+	'FlushFileBuffers':                true
+	'FlushViewOfFile':                 true
 	'FormatMessageW':                  true
 	'FreeEnvironmentStringsW':         true
+	'FreeLibrary':                     true
 	'GenerateConsoleCtrlEvent':        true
+	'GetACP':                          true
 	'GetClipboardData':                true
 	'GetClipboardOwner':               true
 	'GetCommandLine':                  true
@@ -19739,14 +19806,18 @@ const c_winapi_extern_symbols = {
 	'GetConsoleScreenBufferInfo':      true
 	'GetCurrentDirectoryW':            true
 	'GetCurrentProcess':               true
+	'GetCurrentProcessId':             true
 	'GetCurrentThreadId':              true
 	'GetEnvironmentStringsW':          true
+	'GetEnvironmentVariableW':         true
 	'GetExitCodeProcess':              true
 	'GetFinalPathNameByHandleW':       true
 	'GetFileAttributesW':              true
 	'GetFileInformationByHandle':      true
 	'GetFileSizeEx':                   true
 	'GetFileType':                     true
+	'GetFocus':                        true
+	'GetForegroundWindow':             true
 	'GetFullPathName':                 true
 	'GetFullPathNameW':                true
 	'GetLastError':                    true
@@ -19756,15 +19827,20 @@ const c_winapi_extern_symbols = {
 	'GetModuleFileNameW':              true
 	'GetModuleHandleA':                true
 	'GetNumberOfConsoleInputEvents':   true
+	'GetOEMCP':                        true
 	'GetProcAddress':                  true
 	'GetProcessHeap':                  true
+	'GetQueuedCompletionStatus':       true
 	'GetShortPathNameW':               true
 	'GetStdHandle':                    true
+	'GetSystemMetrics':                true
 	'GetSystemTimeAsFileTime':         true
 	'GetTempFileNameW':                true
 	'GetTempPathW':                    true
 	'GetTickCount':                    true
 	'GetUserNameW':                    true
+	'GetWindowLongW':                  true
+	'GetWindowRect':                   true
 	'GlobalAlloc':                     true
 	'GlobalFree':                      true
 	'GlobalLock':                      true
@@ -19773,14 +19849,21 @@ const c_winapi_extern_symbols = {
 	'HeapFree':                        true
 	'InitializeConditionVariable':     true
 	'IsDebuggerPresent':               true
+	'IsProcessorFeaturePresent':       true
 	'LoadLibrary':                     true
+	'LoadLibraryExW':                  true
 	'LoadLibraryW':                    true
 	'LocalFree':                       true
+	'lstrlen':                         true
+	'lstrlenW':                        true
+	'MapViewOfFile':                   true
 	'MoveFileExW':                     true
 	'MoveFileW':                       true
 	'MultiByteToWideChar':             true
 	'OpenClipboard':                   true
+	'OpenProcess':                     true
 	'PeekNamedPipe':                   true
+	'PostQueuedCompletionStatus':      true
 	'ReadConsole':                     true
 	'ReadConsoleInput':                true
 	'ReadConsoleW':                    true
@@ -19794,9 +19877,13 @@ const c_winapi_extern_symbols = {
 	'RegSetValueExW':                  true
 	'RegisterClassEx':                 true
 	'RegisterClassExW':                true
+	'ReleaseMutex':                    true
+	'ReleaseSemaphore':                true
 	'RemoveDirectory':                 true
 	'RemoveDirectoryW':                true
+	'ResumeThread':                    true
 	'ScrollConsoleScreenBuffer':       true
+	'SendMessageW':                    true
 	'SetClipboardData':                true
 	'SetConsoleCursorPosition':        true
 	'SetConsoleMode':                  true
@@ -19804,15 +19891,22 @@ const c_winapi_extern_symbols = {
 	'SetConsoleTitleW':                true
 	'SetCurrentDirectoryW':            true
 	'SetEndOfFile':                    true
+	'SetEnvironmentVariableW':         true
+	'SetEvent':                        true
 	'SetFileAttributesW':              true
 	'SetFilePointerEx':                true
+	'SetFocus':                        true
+	'SetForegroundWindow':             true
 	'SetHandleInformation':            true
 	'SetLastError':                    true
 	'SetUnhandledExceptionFilter':     true
+	'SetWindowLongW':                  true
+	'SetWindowPos':                    true
 	'Sleep':                           true
 	'SleepConditionVariableSRW':       true
 	'SendMessageTimeout':              true
 	'SendMessageTimeoutW':             true
+	'SwitchToFiber':                   true
 	'SymCleanup':                      true
 	'SymFromAddr':                     true
 	'SymGetLineFromAddr64':            true
@@ -19825,15 +19919,66 @@ const c_winapi_extern_symbols = {
 	'TlsSetValue':                     true
 	'TryAcquireSRWLockExclusive':      true
 	'TryAcquireSRWLockShared':         true
+	'UnmapViewOfFile':                 true
 	'VirtualAlloc':                    true
 	'VirtualFree':                     true
 	'VirtualProtect':                  true
-	'WSAAddressToStringA':             true
+	'WideCharToMultiByte':             true
 	'WaitForSingleObject':             true
 	'WakeConditionVariable':           true
 	'WriteConsole':                    true
 	'WriteConsoleW':                   true
 	'WriteFile':                       true
+}
+
+// c_winsock2_extern_symbols are the WSAAPI (WINAPI) exports of ws2_32 that vlib
+// declares. Unlike windows.h, winsock2.h is not part of every Windows unit, so V
+// leaves them to it only when the unit includes it (see c_unit_includes_winsock2).
+const c_winsock2_extern_symbols = {
+	'WSAAddressToStringA': true
+	'WSAGetLastError':     true
+	'WSAIoctl':            true
+	'WSARecv':             true
+	'WSASend':             true
+	'WSASocketW':          true
+	'WSAStartup':          true
+}
+
+// c_winapi_unlisted_symbols are WINAPI exports that keep V's prototype even under
+// windows.h, because a supported SDK header can omit them (see GetTickCount64 above).
+// Their prototype still needs the WINAPI calling convention.
+const c_winapi_unlisted_symbols = {
+	'GetTickCount64': true
+}
+
+// c_is_winapi_calling_convention_symbol reports whether V's prototype of `cfn`
+// uses WINAPI on a Windows target.
+fn c_is_winapi_calling_convention_symbol(cfn string) bool {
+	return cfn in c_winapi_extern_symbols || cfn in c_winsock2_extern_symbols
+		|| cfn in c_winapi_unlisted_symbols
+}
+
+// c_unit_includes_winsock2 reports whether the unit includes winsock2.h without a
+// condition, so that it declares the c_winsock2_extern_symbols.
+fn (g &FlatGen) c_unit_includes_winsock2() bool {
+	directives := g.ordered_c_directives(false)
+	for i, directive in directives {
+		if c_preserved_directive_includes(directive, c_winsock2_headers)
+			&& c_lifted_include_is_unconditional(directives, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// c_windows_h_inline_symbols are functions that <windows.h> supplies as macros,
+// intrinsics or inline bodies rather than WINAPI exports. A V prototype conflicts
+// with them under the header, and without it no WINAPI calling convention applies.
+const c_windows_h_inline_symbols = {
+	'GetCurrentFiber':     true
+	'InterlockedExchange': true
+	'MAKELANGID':          true
+	'YieldProcessor':      true
 }
 
 fn (mut g FlatGen) c_extern_decl_params(node flat.Node) string {

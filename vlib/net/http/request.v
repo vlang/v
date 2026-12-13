@@ -93,8 +93,7 @@ pub mut:
 	remote_addr string
 	user_ptr    voidptr
 	proxy       &HttpProxy = unsafe { nil }
-	// NOT implemented for ssl connections
-	// time = -1 for no timeout
+	// Read and write timeouts are independent on HTTP and HTTPS connections.
 	read_timeout  i64 = 30 * time.second
 	write_timeout i64 = 30 * time.second
 

@@ -4,7 +4,7 @@
 // before the float arithmetic; the same file runs natively and portably. A C
 // compiler that cannot build the portable form must not be retried with
 // another one, which would build the native form instead.
-import math
+import math.bits
 
 type WideHalf = f64
 type WideHalf32 = f32
@@ -48,9 +48,9 @@ fn check_wide_float[T, U](x T, half U, expected_type string) {
 	assert reverse_product == 3.5
 	assert quotient == 14.0
 	if expected_type == 'f32' {
-		assert math.f32_bits(f32(reverse_quotient)) == math.f32_bits(f32(0.5) / f32(7))
+		assert bits.f32_bits(f32(reverse_quotient)) == bits.f32_bits(f32(0.5) / f32(7))
 	} else {
-		assert math.f64_bits(f64(reverse_quotient)) == math.f64_bits(0.5 / f64(7))
+		assert bits.f64_bits(f64(reverse_quotient)) == bits.f64_bits(0.5 / f64(7))
 	}
 }
 
@@ -128,7 +128,7 @@ fn test_wide_casts_to_float_aliases() {
 	// An alias of an alias reaches the generator as an alias.
 	assert f64(WideRatio(x)) == 7.0
 	assert f32(WideRatio32(s)) == f32(-7.0)
-	assert math.f32_bits(f32(WideRatio32((u128(1) << 60) + (u128(1) << 36) + u128(1)))) == u32(0x5d800001)
+	assert bits.f32_bits(f32(WideRatio32((u128(1) << 60) + (u128(1) << 36) + u128(1)))) == u32(0x5d800001)
 	// Expected-type contexts (returns, call arguments, struct fields) must not elide the conversion.
 	assert f64(wide_return_ratio(x)) == 7.0
 	assert f32(wide_return_ratio32(s)) == f32(-7.0)
@@ -166,10 +166,10 @@ fn test_wide_operand_is_converted_once() {
 	// converts a native 128-bit operand: once, here to the nearest f32.
 	x := (u128(1) << 60) + (u128(1) << 36) + u128(1)
 	zero := f32(0)
-	assert math.f32_bits(x + zero) == u32(0x5d800001)
-	assert math.f32_bits(zero + x) == u32(0x5d800001)
-	assert math.f32_bits(x * f32(0.5)) == u32(0x5d000001)
-	assert math.f32_bits(wide_midpoint_f32) == u32(0x5d800001)
+	assert bits.f32_bits(x + zero) == u32(0x5d800001)
+	assert bits.f32_bits(zero + x) == u32(0x5d800001)
+	assert bits.f32_bits(x * f32(0.5)) == u32(0x5d000001)
+	assert bits.f32_bits(wide_midpoint_f32) == u32(0x5d800001)
 	// The largest u128 is infinity as an f32, before it is halved.
-	assert math.f32_bits(~u128(0) * f32(0.5)) == u32(0x7f800000)
+	assert bits.f32_bits(~u128(0) * f32(0.5)) == u32(0x7f800000)
 }

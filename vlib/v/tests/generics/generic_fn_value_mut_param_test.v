@@ -17,6 +17,10 @@ fn reset[T](mut a T) {
 	a = T{}
 }
 
+fn replace[T](mut value T, next T) {
+	value = next
+}
+
 fn bump[T](mut a T, by int) {
 	a.x += by
 }
@@ -27,6 +31,16 @@ fn (s Setter) set[T](mut a T) {
 
 fn (s Setter) clear[T](mut a ?T) {
 	a = none
+}
+
+fn test_generic_mut_scalar_specializations_update_the_caller() {
+	mut text := 'original'
+	replace(mut text, 'updated')
+	assert text == 'updated'
+
+	mut number := 1
+	replace[int](mut number, 2)
+	assert number == 2
 }
 
 fn test_generic_fn_values() {
