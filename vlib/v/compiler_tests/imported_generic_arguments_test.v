@@ -1,6 +1,38 @@
 import os
 import v.tempname
 
+fn test_generic_struct_literal_with_qualified_type_argument() {
+	root := os.join_path(os.vtmp_dir(), 'v3_generic_struct_literal_qualified_type_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(os.join_path(root, 'record')) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'record', 'record.v'), 'module record
+
+pub struct Collection {}
+') or { panic(err) }
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+
+import record
+
+struct List[T] {
+	items []T
+}
+
+fn collection_list() !List[record.Collection] {
+	return List[record.Collection]{}
+}
+
+fn main() {
+	list := collection_list()!
+	assert list.items.len == 0
+}
+') or { panic(err) }
+	result := os.exec([@VEXE, '-nocache', 'run', root])
+	assert result.exit_code == 0, result.output
+}
+
 fn test_selective_import_generic_argument_resolution() {
 	dir := os.join_path(os.vtmp_dir(), 'v3_selective_generic_args_${tempname.unique_token()}')
 	os.mkdir(dir)!
