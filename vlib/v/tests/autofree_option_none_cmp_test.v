@@ -84,3 +84,26 @@ fn test_autofree_option_none_cmp_keeps_evaluation_order() {
 	assert n == 0
 	assert unsafe { freed_none_cmp } == 4 + 1 + (3 + 2 + 1)
 }
+
+fn borrow_none_cmp(value NoneCmpExt) ?NoneCmpExt {
+	return value
+}
+
+fn test_autofree_option_none_cmp_preserves_borrowed_payload() {
+	reset_freed_none_cmp()
+	value := NoneCmpExt{7}
+	assert borrow_none_cmp(value) != none
+	assert unsafe { freed_none_cmp } == 0
+	assert value.n == 7
+}
+
+@[manualfree]
+fn manual_none_cmp() bool {
+	return find_none_cmp(9) != none
+}
+
+fn test_manualfree_option_none_cmp_leaves_cleanup_to_caller() {
+	reset_freed_none_cmp()
+	assert manual_none_cmp()
+	assert unsafe { freed_none_cmp } == 0
+}

@@ -19,6 +19,19 @@ fn result_row(n int) !Row { return make_row(n) }
 fn option_row(n int) ?Row { return make_row(n) }
 fn result_array(n int) ![]int { return make_array(n) }
 fn option_array(n int) ?[]int { return make_array(n) }
+struct GenericRow[T] { values []T }
+fn make_generic_row[T]() GenericRow[T] {
+ return GenericRow[T]{values: []T{len: 2}}
+}
+fn (row GenericRow[T]) size() int { return row.values.len }
+fn borrow_generic_row[T](row GenericRow[T]) GenericRow[T] { return row }
+fn generic_temporary() {
+ assert make_generic_row[int]().values.len == 2
+ assert make_generic_row[int]().size() == 2
+ row := GenericRow[int]{values: [1, 2]}
+ assert borrow_generic_row[int](row).values.len == 2
+ assert row.values[1] == 2
+}
 fn array_length() { assert make_array(3).len == 3 }
 fn receiver() { assert make_row(3).total() == 6 }
 fn nested_field() { assert make_row(3).name.len == 3 }
@@ -255,6 +268,9 @@ fn retained() {
 }
 fn main() {
  projection_shared = "global".clone()
+ eprintln("BEGIN generic_temporary")
+ generic_temporary()
+ eprintln("END generic_temporary")
  eprintln("BEGIN array_length")
  array_length()
  eprintln("END array_length")
@@ -366,6 +382,7 @@ fn test_autofree_releases_temporary_projection_owners() {
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert !out.output.contains('double string.free() detected'), '${mode}: ${out.output}'
 		for region, expected in {
+			'generic_temporary':         3
 			'array_length':              1
 			'receiver':                  2
 			'nested_field':              2

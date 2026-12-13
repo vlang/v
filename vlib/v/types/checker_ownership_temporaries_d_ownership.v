@@ -224,7 +224,7 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 		}
 		.call {
 			if visiting.len == 0 {
-				return tc.ownership_fresh_argument(id, false) && tc.ownership_call_result_source_args(id).len == 0
+				return tc.ownership_fresh_argument(id, OwnershipTemporaryCallSpec{}) && tc.ownership_call_result_source_args(id).len == 0
 			}
 			return tc.ownership_independent_call_storage(id, visiting)
 		}
@@ -277,7 +277,7 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 			}
 			base := tc.a.child(&node, 0)
 			if visiting.len == 0 && tc.a.node(tc.ownership_unwrap_expr(base)).kind == .call
-				&& !tc.ownership_temporary_call_is_fresh(base) {
+				&& !tc.ownership_temporary_call_is_fresh(base, OwnershipTemporaryCallSpec{}) {
 				return false
 			}
 			if unalias_type(tc.resolve_type(base)).source_type_id() != typ.source_type_id()
@@ -861,14 +861,18 @@ pub fn (tc &TypeChecker) ownership_discarded_call_is_owned(id flat.NodeId, name 
 		|| st.ownership_fn_return_param_descs[key].len > 0 {
 		return false
 	}
-	// A struct may own only a subset of its fields. Its recursive destructor
-	// is safe only with the same whole-result proof as a temporary receiver.
-	if unalias_type(tc.resolve_type(id)) !is Struct
+	// A struct or a wrapped payload may own only a subset of its fields.
+	// Require the same whole-result proof as a temporary receiver.
+	checked := tc.resolve_type(id)
+	result := unalias_type(checked)
+	if result !is Struct && result !is OptionType && result !is ResultType
 		&& (tc.ownership_fn_returns_fresh_string(name) || tc.ownership_fn_returns_fresh_owned(name)
 			|| tc.ownership_builtin_fresh_copy_call_name(name)) {
 		return true
 	}
 	decl := tc.visible_mutation_fn_decl(name, '') or { return false }
+	key_result := ownership_temporary_generic_result_key(flat.NodeId(decl.idx), checked.source_type_id())
+	if proof := st.temporary_generic_results[key_result] { return proof }
 	return st.temporary_summaries[decl.idx].independent_result
 }
 

@@ -231,9 +231,9 @@ fn main() {
 ## Autofree map results
 
 With `-autofree`, the builtin array `.map()` also creates an owned result that is released
-at scope exit or transferred by a return. A fresh mapped value, such as `it.str()`, is
-stored without a copy. Borrowed values, including a single interpolated string, are
-cloned into the result. The source array remains usable.
+at scope exit or transferred by a return. Fresh values from `it.str()` on integers and
+`it.bytes()` on strings are stored without another copy. Borrowed values, including
+a single interpolated string, are cloned into the result. The source array remains usable.
 
 ```v
 fn labels(values []int) []string {
@@ -246,6 +246,8 @@ fn main() {
 		names := labels(source)
 		copies := names.map(it)
 		assert copies == ['3', '11']
+		bytes := names.map(it.bytes())
+		assert bytes[1] == [u8(49), 49]
 		word := 'hello'.clone()
 		repeated := names.map('${word}')
 		assert repeated == ['hello', 'hello']

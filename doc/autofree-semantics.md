@@ -58,15 +58,19 @@ Before lowering, the ownership checker records which parameters only borrow thei
 arguments and which functions return independent storage. It distinguishes a fresh
 array buffer from independent elements. Lowering uses these facts for temporary
 arguments, projections, and bulk appends. A discarded call that returns a borrowed
-argument leaves cleanup with its owner.
+argument leaves cleanup with its owner. A comparison with `none` uses the same
+rule for the option payload. It releases a fresh payload after testing the flag
+and leaves a borrowed payload alive.
 
 A call result that is proven to own independent storage is materialized before
 a field read or a method call that only borrows its receiver. The temporary is
-destroyed after the read or call. A chain such as `make_row().name.len` reads
-the final scalar before destroying the row; it does not copy the intermediate
-string. Builtin string and scalar comparisons can borrow a selected field until
-the comparison finishes. Overloaded and aggregate comparisons keep their existing
-lifetimes unless their operands acquire independent storage.
+destroyed after the read or call. For a generic factory, the checker evaluates
+the fields of each concrete result type separately. A chain such as
+`make_row().name.len` reads the final scalar before destroying the row, without
+copying the intermediate string. Builtin string and scalar comparisons can borrow
+a selected field until the comparison finishes. Overloaded and aggregate
+comparisons keep their existing lifetimes unless their operands acquire
+independent storage.
 
 A retained field, such as `name := make_row().name`, receives an independent
 clone before the temporary row is destroyed. The retained value then follows
