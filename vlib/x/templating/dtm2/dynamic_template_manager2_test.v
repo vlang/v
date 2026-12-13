@@ -19,9 +19,6 @@ fn testsuite_begin() {
 	outside_path := dtm2_outside_template_path()
 	os.rm(outside_path) or {}
 	os.write_file(outside_path, '<p>@title outside</p>')!
-	os.write_file(os.join_path(root, 'page.html'), '<main>@title @body @missing</main>')!
-	os.write_file(os.join_path(root, 'invalid.css'), 'body { color: red; }')!
-	os.write_file(os.join_path(root, 'raw.txt'), 'Raw: @body')!
 	os.write_file(os.join_path(root, 'with_include.html'),
 		'<header>@include "partials/nav"</header><main>@title</main>')!
 	os.write_file(os.join_path(root, 'partials', 'nav.html'), '<nav>@title</nav>')!
@@ -31,11 +28,6 @@ fn testsuite_begin() {
 	os.write_file(os.join_path(root, 'reload.html'), '<p>@title</p>')!
 	os.write_file(os.join_path(root, 'pinned.html'), '<em>@title</em>')!
 	os.write_file(os.join_path(root, 'path_alias.html'), '<section>@title</section>')!
-	os.write_file(os.join_path(root, 'prefix.html'), '<p>@unknown</p>')!
-	os.write_file(os.join_path(root, 'recursive.html'), '@include "recursive"')!
-	os.write_file(os.join_path(root, 'compress.html'), '<div>\n <span>@title</span>\n</div>')!
-	os.write_file(os.join_path(root, 'empty.html'), '')!
-	os.write_file(os.join_path(root, 'feed.xml'), '<feed><title>@title</title></feed>')!
 	os.write_file(os.join_path(root, 'custom.page'), '<article>@title</article>')!
 	os.write_file(os.join_path(root, 'custom.note'), 'Note: @body')!
 	os.write_file(os.join_path(root, 'override.html'), '<div>\n @title\n</div>')!
@@ -56,6 +48,13 @@ fn testsuite_end() {
 	os.rm(dtm2_outside_template_path()) or {}
 }
 
+fn new_fixture_manager(compress_html bool) &Manager {
+	return initialize(
+		template_dir:  os.join_path(@DIR, 'testdata')
+		compress_html: compress_html
+	)
+}
+
 fn new_test_manager(compress_html bool) &Manager {
 	return initialize(
 		template_dir:  dtm2_test_root()
@@ -64,7 +63,7 @@ fn new_test_manager(compress_html bool) &Manager {
 }
 
 fn test_render_placeholders_escape_and_preserve_missing() {
-	mut manager := new_test_manager(false)
+	mut manager := new_fixture_manager(false)
 	placeholders := {
 		'title': 'Hello'
 		'body':  '<script>alert(1)</script>'
@@ -87,7 +86,7 @@ fn test_include_and_compiled_template_registry() {
 }
 
 fn test_include_html_suffix_keeps_only_allowed_tags() {
-	mut manager := new_test_manager(false)
+	mut manager := new_fixture_manager(false)
 	placeholders := {
 		'body_#includehtml': '<thead><tr><td>safe</td></tr></thead><script>bad</script>'
 		'title':             'HTML'
@@ -98,7 +97,7 @@ fn test_include_html_suffix_keeps_only_allowed_tags() {
 }
 
 fn test_text_mode_always_escapes_html() {
-	mut manager := new_test_manager(false)
+	mut manager := new_fixture_manager(false)
 	placeholders := {
 		'body_#includehtml': '<span>text</span>'
 	}
@@ -290,7 +289,7 @@ fn test_include_path_cannot_escape_template_dir() {
 }
 
 fn test_custom_missing_placeholder_prefix() {
-	mut manager := new_test_manager(false)
+	mut manager := new_fixture_manager(false)
 	placeholders := map[string]string{}
 	rendered := manager.expand('prefix.html',
 		placeholders:               &placeholders
@@ -300,7 +299,7 @@ fn test_custom_missing_placeholder_prefix() {
 }
 
 fn test_recursive_include_returns_internal_server_error() {
-	mut manager := new_test_manager(false)
+	mut manager := new_fixture_manager(false)
 	placeholders := map[string]string{}
 	rendered := manager.expand('recursive.html', placeholders: &placeholders)
 	assert rendered == internal_server_error
@@ -308,7 +307,7 @@ fn test_recursive_include_returns_internal_server_error() {
 }
 
 fn test_html_compression_is_deterministic() {
-	mut manager := new_test_manager(true)
+	mut manager := new_fixture_manager(true)
 	placeholders := {
 		'title': 'Compact'
 	}
@@ -317,14 +316,14 @@ fn test_html_compression_is_deterministic() {
 }
 
 fn test_empty_template_renders_empty() {
-	mut manager := new_test_manager(false)
+	mut manager := new_fixture_manager(false)
 	placeholders := map[string]string{}
 	rendered := manager.expand('empty.html', placeholders: &placeholders)
 	assert rendered == ''
 }
 
 fn test_xml_template_uses_html_rendering_mode() {
-	mut manager := new_test_manager(false)
+	mut manager := new_fixture_manager(false)
 	placeholders := {
 		'title': '<escaped>'
 	}
@@ -411,7 +410,7 @@ fn test_invalid_json_extension_entries_are_ignored() {
 }
 
 fn test_missing_template_returns_internal_server_error() {
-	mut manager := new_test_manager(false)
+	mut manager := new_fixture_manager(false)
 	placeholders := map[string]string{}
 	rendered := manager.expand('missing.html', placeholders: &placeholders)
 	assert rendered == internal_server_error
@@ -419,7 +418,7 @@ fn test_missing_template_returns_internal_server_error() {
 }
 
 fn test_invalid_template_extension_returns_internal_server_error() {
-	mut manager := new_test_manager(false)
+	mut manager := new_fixture_manager(false)
 	placeholders := map[string]string{}
 	rendered := manager.expand('invalid.css', placeholders: &placeholders)
 	assert rendered == internal_server_error
