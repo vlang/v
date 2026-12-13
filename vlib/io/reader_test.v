@@ -17,7 +17,7 @@ fn (mut b Buf) read(mut buf []u8) !int {
 }
 
 fn test_read_all() {
-	data := '123'.repeat(10).bytes()
+	data := '123123123123123123123123123123'.bytes()
 	res := read_all(reader: Buf{ bytes: data }) or {
 		assert false
 		''.bytes()
@@ -137,7 +137,7 @@ fn check_all_lines(line string) {
 
 fn test_leftover() {
 	text := 'This is a test\r\nNice try!'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() })
+	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
 	_ := r.read_line() or {
 		assert false
 		panic('bad')
@@ -167,7 +167,7 @@ fn test_read_line_strips_crlf_across_buffer_fills() {
 
 fn test_totalread_read() {
 	text := 'Some testing text'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() })
+	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
 
 	mut buf := []u8{len: text.len}
 	total := r.read(mut buf) or {
@@ -183,7 +183,7 @@ fn test_buffered_reader_retries_zero_length_reads() {
 	s := ZeroThenDataReader{
 		source: Buf{ bytes: data }
 	}
-	mut r := new_buffered_reader(reader: s, retries: 2)
+	mut r := new_buffered_reader(reader: s, cap: 32, retries: 2)
 	mut buf := []u8{len: data.len}
 	total := r.read(mut buf) or {
 		assert false
@@ -227,7 +227,7 @@ fn test_read_any_errors_on_negative_read_count() {
 
 fn test_totalread_readline() {
 	text := 'Some testing text\nmore_enters'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() })
+	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
 
 	_ := r.read_line() or {
 		assert false
@@ -243,7 +243,7 @@ fn test_totalread_readline() {
 
 fn test_read_line_until_zero_terminated() {
 	text := 'This is a test\0Nice try!\0'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() })
+	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
 	line1 := r.read_line(delim: `\0`) or {
 		assert false
 		panic('bad')
