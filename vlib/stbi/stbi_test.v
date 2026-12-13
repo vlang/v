@@ -17,6 +17,7 @@ fn testsuite_end() {
 fn test_stbi_read_write() {
 	println('Source path: ${logo_path}')
 	d_s := stbi.load(logo_path) or { panic(err) }
+	defer { d_s.free() }
 	println('Image source data:\n ${d_s}')
 
 	out_path := os.join_path(tfolder, 'test.png')
@@ -26,6 +27,7 @@ fn test_stbi_read_write() {
 	}
 
 	d_d := stbi.load(out_path) or { panic(err) }
+	defer { d_d.free() }
 	println('Image dest data:\n ${d_d}')
 
 	assert d_s.width == d_d.width
@@ -48,11 +50,13 @@ fn test_stbi_read_write() {
 fn test_stbi_resize() {
 	println('Source path: ${logo_path}')
 	d_s := stbi.load(logo_path) or { panic(err) }
+	defer { d_s.free() }
 	println('Image source data:\n ${d_s}')
 
 	new_width, new_height := 100, 100
 
 	d_r := stbi.resize_uint8(d_s, new_width, new_height) or { panic(err) }
+	defer { d_r.free() }
 	assert d_r.original_nr_channels == 4
 	println('Resized Image source data:\n ${d_s}')
 
@@ -63,6 +67,7 @@ fn test_stbi_resize() {
 	}
 
 	d_d := stbi.load(out_path) or { panic(err) }
+	defer { d_d.free() }
 	println('Image dest data:\n ${d_d}')
 
 	assert d_d.width == new_width
@@ -74,18 +79,22 @@ fn test_stbi_resize() {
 
 fn test_load_image_with_channels_different_than_4() {
 	img := stbi.load(background_path)!
+	defer { img.free() }
 	assert img.nr_channels == 4, 'by default, stbi.load should convert images to 4 channels'
 	assert img.original_nr_channels == 3, 'the default, should not affect the img.original_nr_channels field; it should be based solely on the original image data on disk'
 
 	img_resized := stbi.resize_uint8(img, 128, 128)!
+	defer { img_resized.free() }
 	assert img_resized.nr_channels == 4
 	assert img_resized.original_nr_channels == 3
 
 	img3 := stbi.load(background_path, desired_channels: 0)!
+	defer { img3.free() }
 	assert img3.nr_channels == 3, 'stbi.load, with desired_channels: 0, should return an image, without any conversion. the nr_channels should be determined by the image data'
 	assert img.original_nr_channels == 3, 'the default, should not affect the img.original_nr_channels field; it should be based solely on the original image data on disk'
 
 	img3_resized := stbi.resize_uint8(img3, 128, 128)!
+	defer { img3_resized.free() }
 	assert img3_resized.nr_channels == 3
 	assert img3_resized.original_nr_channels == 3
 }
@@ -94,10 +103,12 @@ fn test_load_image_from_memory_with_channels_different_than_4() {
 	background_bytes := os.read_bytes(background_path)!
 
 	img := stbi.load_from_memory(background_bytes.data, background_bytes.len)!
+	defer { img.free() }
 	assert img.nr_channels == 4, 'by default, stbi.load_from_memory should convert images to 4 channels'
 	assert img.original_nr_channels == 3, 'the default should preserve the original channel count as metadata'
 
 	img3 := stbi.load_from_memory(background_bytes.data, background_bytes.len, desired_channels: 0)!
+	defer { img3.free() }
 	assert img3.nr_channels == 3, 'load_from_memory should preserve the source channel count when desired_channels is 0'
 	assert img3.original_nr_channels == 3
 }
@@ -105,7 +116,9 @@ fn test_load_image_from_memory_with_channels_different_than_4() {
 fn test_load_from_file_matches_memory_decode() {
 	background_bytes := os.read_bytes(background_path)!
 	img_from_file := stbi.load(background_path)!
+	defer { img_from_file.free() }
 	img_from_memory := stbi.load_from_memory(background_bytes.data, background_bytes.len)!
+	defer { img_from_memory.free() }
 	assert img_from_file.width == img_from_memory.width
 	assert img_from_file.height == img_from_memory.height
 	assert img_from_file.nr_channels == img_from_memory.nr_channels
@@ -117,6 +130,7 @@ fn test_info_from_memory() {
 	bytes := os.read_bytes(logo_path) or { panic(err) }
 	info := stbi.info_from_memory(bytes.data, bytes.len) or { panic(err) }
 	loaded := stbi.load(logo_path) or { panic(err) }
+	defer { loaded.free() }
 	assert info.width == loaded.width
 	assert info.height == loaded.height
 	// The header names what the file holds, not the layout `load` converts to.
@@ -132,6 +146,7 @@ fn test_info_from_memory_reads_a_three_channel_file() {
 	bytes := os.read_bytes(background_path) or { panic(err) }
 	info := stbi.info_from_memory(bytes.data, bytes.len) or { panic(err) }
 	loaded := stbi.load(background_path) or { panic(err) }
+	defer { loaded.free() }
 	assert info.nr_channels == loaded.original_nr_channels
 	assert info.nr_channels != loaded.nr_channels
 	assert info.width == loaded.width

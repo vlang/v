@@ -26,6 +26,7 @@ fn unused_helper() {}
 	os.write_file(main_file, 'import errors\nfn main() { _ := errors.TestError{} }\n')!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_files([builtin_file, error_file, main_file])
+	defer { a.free_parents() }
 	mut tc := types.TypeChecker.new(a)
 	tc.collect(a)
 	tc.check_semantics()
@@ -48,6 +49,7 @@ fn test_all_functions_keeps_generic_calls_outside_literal_main() {
 	os.write_file(main_file, 'fn main() { println("literal") }\n')!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_files([builtin_file, main_file])
+	defer { a.free_parents() }
 	mut tc := types.TypeChecker.new(a)
 	tc.collect(a)
 	tc.diagnostic_files[main_file] = true
@@ -2586,5 +2588,24 @@ fn test_inference_name_copy_keeps_nested_and_sibling_loop_scopes_private() {
 		assert ident_types.value(int(sibling_use)) == 'Sibling'
 		assert ident_types.value(int(after)) == 'Before'
 		assert ident_types.value(int(after_sibling)) == ''
+	}
+}
+
+fn test_precollect_schedules_the_body_before_each_declaration() {
+	$if !v3_no_parallel ? {
+		mut a := flat.FlatAst.new()
+		a.add(.ident)
+		first := a.add(.fn_decl)
+		a.add(.call)
+		second := a.add(.fn_decl)
+		last := a.add(.fn_decl)
+		mut tc := types.TypeChecker.new(&a)
+		tc.building_v_fast = true
+		tc.refresh_node_indexes(&a)
+		work := tc.source_work(&a) or { panic('missing source work') }
+		ids := [int(first), int(second), int(last)]
+		order, starts := markused_precollect_pieces(&a, ids, work.functions)
+		assert order == [1, 0, 2]
+		assert starts == [0, 1, 2, 3]
 	}
 }

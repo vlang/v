@@ -735,6 +735,12 @@ fn (t &Transformer) resolve_selector_type_uncached(node flat.Node) u32 {
 	}
 	base_type_source_id := t.resolve_expr_type(base_id)
 	if base_type_source_id == 0 {
+		if base_node.kind == .ident && t.is_import_alias_ident(base_id) {
+			// A module-qualified name is a namespace member, not a field of an
+			// unknown value: a struct field that happens to share the name must
+			// not decide its type.
+			return u32(0)
+		}
 		if ftyp_source_id := t.lookup_unique_field_type(field_name) {
 			return ftyp_source_id
 		}
@@ -1225,6 +1231,13 @@ fn (t &Transformer) normalize_field_type(typ_id u32, owner_type_id u32) u32 {
 fn (t &Transformer) normalize_field_type_with_owner_substitution(typ_id u32, owner_type_id u32, allow_owner_substitution bool) u32 {
 	if typ_id == 0 { return typ_id }
 	shape := flat.source_type_shape(typ_id)
+	if shape.has(.bare_generic) && !isnil(t.tc) {
+		if params := t.tc.struct_generic_params[owner_type_id] {
+			// A template's own parameters shadow aliases and structs with the
+			// same name until the field is specialized with concrete arguments.
+			if typ_id in params { return typ_id }
+		}
+	}
 	syntax := flat.source_type_syntax(typ_id)
 	if shape.has(.mutable_type) || shape.has(.shared_type) || shape.has(.atomic_type) || shape.has(.pointer) || shape.has(.array_type) {
 		kind := if shape.has(.mutable_type) {
@@ -2209,6 +2222,14 @@ fn (t &Transformer) node_type_uncached(id flat.NodeId) u32 {
 		if name_id != 0 && name_id != flat.source_type_void && (name_id != flat.source_type_int
 			|| node.kind in [.ident, .int_literal, .infix, .prefix, .postfix, .paren, .selector,
 				.index, .call]) {
+			// The checker spells program types without `main.`. In a specialization
+			// declared by another module, resolving that spelling there would bind a
+			// homonym of the declaration module (`[]DispatchItem` as
+			// `[]getters.DispatchItem`), so lock the caller's types first.
+			if t.active_specialization_main_types.len > 0
+				&& t.cur_module !in ['', 'main', 'builtin'] {
+				name_id = t.lock_colliding_main_generic_type_text(name_id, t.cur_module)
+			}
 			return t.normalize_type_alias(name_id)
 		}
 	}

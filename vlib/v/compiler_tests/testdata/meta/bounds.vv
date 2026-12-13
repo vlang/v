@@ -1,0 +1,29 @@
+module main
+
+fn meta_length(n int) int {
+	mut result := 1
+	for _ in 0 .. n {
+		result *= 2
+	}
+	return result
+}
+
+const meta_size = $comptime(meta_length(3))
+
+struct MetaBuffer {
+	data [meta_size]u8
+}
+
+enum MetaSize {
+	computed = $comptime(meta_length(4))
+	next
+}
+
+fn main() {
+	values := [meta_size]int{}
+	assert values.len == 8
+	assert MetaBuffer{}.data.len == 8
+	assert int(MetaSize.computed) == 16
+	assert int(MetaSize.next) == 17
+	println('meta bounds ok')
+}

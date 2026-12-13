@@ -2062,6 +2062,26 @@ fn serve_stdio_lines(mut server Server, lines chan string, mut capture StdioCapt
 	}
 }
 
+fn test_stdio_server_reports_one_oversized_frame_and_resumes() {
+	mut server := new_server(name: 'bounded', version: '1', max_stdio_frame_bytes: 512)
+	lines := chan string{cap: 4}
+	lines <- 'x'.repeat(4096)
+	lines <- 'x'.repeat(4096)
+	lines <- 'x\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"${protocol_version}","capabilities":{},"clientInfo":{"name":"c","version":"0"}}}\r\n'
+	lines.close()
+	mut capture := &StdioCapture{}
+	serve_stdio_lines(mut server, lines, mut capture)
+
+	replies := capture.output.split_into_lines()
+	assert replies.len == 2
+	rejected := decode_response(replies[0])!
+	assert rejected.id == 'null'
+	assert rejected.error.code == invalid_request.code
+	assert rejected.error.message == 'mcp.stdio: frame exceeds 512 bytes'
+	assert decode_response(replies[1])!.id == '1'
+	assert decode_response(replies[1])!.error.code == 0
+}
+
 fn test_stdio_notification_handler_asks_for_roots_without_waiting_for_the_client() {
 	roots := chan string{cap: 1}
 	mut server_value := new_server(

@@ -5,6 +5,7 @@
 import os
 import v.cmdexec
 
+// Write the fixture markers to stderr alongside the assertion diagnostics.
 const child_source = '@[has_globals]
 module main
 
@@ -32,7 +33,7 @@ fn test_fail_in_rlock() {
 fn test_fail_in_two_locks_with_defer() {
 	lock a; rlock b {
 		defer {
-			println("deferred in lock")
+			eprintln("deferred in lock")
 		}
 		a.n++
 		assert a.n == 100
@@ -85,7 +86,7 @@ fn test_locks_again() {
 		b.n++
 	}
 	rlock a, b {
-		println("relocked \${a.n} \${b.n}")
+		eprintln("relocked \${a.n} \${b.n}")
 	}
 }
 '
@@ -99,8 +100,15 @@ fn test_failed_assert_releases_the_locks_of_its_function() {
 	source := os.join_path(root, 'locks_test.v')
 	program := os.join_path(root, 'locks_test' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, child_source)!
-	build := cmdexec.run_with_timeout(@VEXE, ['-no-retry-compilation', '-o', program, source],
-		300_000)
+	// Run the child suite independently of the outer test's function filter.
+	mut flags := ['-no-retry-compilation', '-run-only', 'test_*']
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// Match the Ubuntu shard's GC mode and libc.
+			flags << ['-gc', 'none', '-glibc']
+		}
+	}
+	build := cmdexec.run_with_timeout(@VEXE, [...flags, '-o', program, source], 300_000)
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run_with_timeout(program, []string{}, 30_000)
 	output := run.output.replace('\r\n', '\n')

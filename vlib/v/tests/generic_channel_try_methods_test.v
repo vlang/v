@@ -20,6 +20,8 @@ fn pop_address[T](ch chan T, mut value T) bool {
 
 type ChannelNumber = int
 
+type ChannelPointer = &int
+
 struct ChannelHolder[T] {
 mut:
 	value T
@@ -76,6 +78,30 @@ fn test_generic_channel_try_alias_and_pointer_storage() {
 	mut storage := &destination
 	assert pop_into(pointers, mut storage)
 	assert destination == &pointed
+	// Reset the pointer so each form must replace its slot without dereferencing it.
+	assert put(pointers, &pointed)
+	destination = unsafe { nil }
+	assert pointers.try_pop(mut destination) == .success
+	assert destination == &pointed
+	assert put(pointers, &pointed)
+	destination = unsafe { nil }
+	assert pop_into(pointers, mut destination)
+	assert destination == &pointed
+	assert put(pointers, &pointed)
+	destination = unsafe { nil }
+	assert pop_address(pointers, mut destination)
+	assert destination == &pointed
+	mut other := 42
+	pop_field_and_index(pointers, &pointed, &other)
+	assert pointed == 23
+	assert other == 42
+	aliases := chan ChannelPointer{cap: 1}
+	sent_alias := ChannelPointer(&pointed)
+	assert voidptr(sent_alias) == voidptr(&pointed)
+	assert put(aliases, sent_alias)
+	mut alias_destination := ChannelPointer(unsafe { nil })
+	assert pop_into(aliases, mut alias_destination)
+	assert voidptr(alias_destination) == voidptr(sent_alias)
 }
 
 type CustomTryChannel = chan int

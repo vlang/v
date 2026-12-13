@@ -187,3 +187,27 @@ fn main() {
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 	}
 }
+
+fn test_ownership_sum_promotes_a_local_behind_a_pointer_alias_variant() {
+	root := os.join_path(os.vtmp_dir(), 'ownership_sum_pointer_alias_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, '
+struct Cell { value int }
+type CellPtr = &Cell
+type Choice = CellPtr | int
+fn make_choice() Choice {
+	cell := Cell{value: 42}
+	return Choice(CellPtr(&cell))
+}
+fn main() {
+	choice := make_choice()
+	assert (choice as CellPtr).value == 42
+}
+')!
+	for mode in [['-no-parallel'], []string{}] {
+		out := run_interface_sum_escape_fixture(source, [...mode, 'run'])
+		assert out.exit_code == 0, '${mode}: ${out.output}'
+	}
+}

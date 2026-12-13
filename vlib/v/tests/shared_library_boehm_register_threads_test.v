@@ -1,5 +1,5 @@
 import os
-import rand
+import v.tempname
 
 const vexe = @VEXE
 
@@ -11,7 +11,7 @@ const vexe = @VEXE
 // JNI threads, C# tasks, ...) that later enter V code cause libgc to abort
 // with `"Collecting from unknown thread"` on the first collection.
 fn test_shared_library_boehm_emits_allow_register_threads() {
-	workdir := os.join_path(os.vtmp_dir(), 'v_shared_gc_threads_${rand.ulid()}')
+	workdir := os.join_path(os.vtmp_dir(), 'v_shared_gc_threads_${tempname.unique_token()}')
 	os.mkdir_all(workdir) or { panic(err) }
 	defer {
 		os.rmdir_all(workdir) or {}

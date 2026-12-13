@@ -124,8 +124,6 @@ fn test_failed_interface_casts_panic() {
 	source := os.join_path(dir, 'main.v')
 	program := os.join_path(dir, 'program' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, '
-import os
-
 interface Animal {
 	name() string
 }
@@ -288,7 +286,7 @@ fn check_interface_cast(mode string) {
 }
 
 fn main() {
-	mode := os.args[1]
+	mode := arguments()[1]
 	match mode {
 		"value", "pointer", "concrete_error", "ok" { check_concrete_cast(mode) }
 		"enum", "fixed" { check_enum_cast(mode) }
@@ -297,7 +295,23 @@ fn main() {
 	}
 }
 ')!
-	code, output := run_child(@VEXE, ['-o', program, source])
+	mut flags := []string{}
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		msan_job := job == 'sanitize-memory-clang'
+		asan_job := job == 'sanitize-address-clang-without-gc'
+		if msan_job || asan_job {
+			flags << ['-gc', 'none']
+			// The panic probes check the message and exit status.
+			flags << ['-d', 'no_backtrace']
+			test_glibc := $if glibc ? { true } $else { false }
+			if msan_job || test_glibc {
+				// Keep the inferred define order to share the module cache.
+				flags << '-glibc'
+			}
+		}
+	}
+	code, output := run_child(@VEXE, [...flags, '-o', program, source])
 	assert code == 0, output
 	ok_code, ok_output := run_child(program, ['ok'])
 	assert ok_code == 0, ok_output

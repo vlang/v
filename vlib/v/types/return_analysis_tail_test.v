@@ -15,6 +15,7 @@ fn explicit_return() int { panic := fn (_ string) {}; panic("stop"); return 7 }
 ')!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_file(path)
+	defer { a.free_parents() }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := TypeChecker.new(a)
 	tc.collect(a)

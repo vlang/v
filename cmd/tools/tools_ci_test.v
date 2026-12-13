@@ -135,7 +135,8 @@ fn tools_ci_expected_commands(job string, compiler string, suite string, shard i
 	}
 	commands << ['uname -a', 'git config --global --add safe.directory .']
 	if job == 'tools-openbsd' {
-		commands << 'ulimit -d 6291456'
+		// The 12 GiB Clang guests get a larger per-process data limit.
+		commands << if compiler == 'clang' { 'ulimit -d 8388608' } else { 'ulimit -d 6291456' }
 	}
 	// The jobs install the compiler that another job built, and never build V.
 	commands << ['gmake latest_vc latest_tcc', 'install -m 755 tools-compiler/v v',

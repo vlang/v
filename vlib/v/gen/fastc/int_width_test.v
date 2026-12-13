@@ -8,6 +8,16 @@ import v.pref
 const fastc_value_lowering_root = os.join_path(os.vtmp_dir(),
 	'fastc_value_lowering_${os.getpid()}_${time.now().unix_nano()}')
 
+// These probes compute and print results using only local state.
+const fastc_value_lowering_combined_cases = ['map_alias', 'map_compound_assignment',
+	'mut_reference_index', 'pointer_index_method', 'struct_array_defaults', 'unsafe_block_value',
+	'enum_smartcast_comparison', 'guard_copy', 'member_smartcast_assignment', 'member_smartcast_value',
+	'negated_propagation', 'generic_multi_return_call', 'int_width', 'multi_return_component_type',
+	'operator_method_name_collision', 'slice_call_receiver', 'sum_type_print', 'option_payload_type',
+	'escape_bytes', 'embed_member_chain']
+
+const fastc_value_lowering_marker = '__fastc_value_lowering_case__:'
+
 fn testsuite_end() {
 	os.rmdir_all(fastc_value_lowering_root) or {}
 }
@@ -48,6 +58,9 @@ fn fastc_value_lowering_program() !string {
 	os.write_file(os.join_path(root, 'util', 'util.v'), fastc_value_lowering_util_source)!
 	os.write_file(os.join_path(root, 'sum_type_print.v'), printing)!
 	mut branches := ['"sum_type_print" { check_sum_type_print() }']
+	mut calls := {
+		'sum_type_print': 'check_sum_type_print()'
+	}
 	for name, fixture in cases {
 		// Isolate the probe's declarations, including types with the same name.
 		probe := 'probe_${name}'
@@ -61,8 +74,19 @@ fn fastc_value_lowering_program() !string {
 			'\npub fn exercise() {')
 		os.write_file(os.join_path(probe_dir, '${probe}.v'), source)!
 		imports << 'import ${probe}'
-		branches << '"${name}" { ${probe}.exercise() }'
+		call := '${probe}.exercise()'
+		calls[name] = call
+		branches << '"${name}" { ${call} }'
 	}
+	mut combined := ['"local_cases" {']
+	for name in fastc_value_lowering_combined_cases {
+		call := calls[name] or { return error('missing FastC lowering probe ${name}') }
+		combined << 'println("${fastc_value_lowering_marker}${name}")'
+		combined << call
+	}
+	combined << 'println("${fastc_value_lowering_marker}end")'
+	combined << '}'
+	branches << combined.join('\n')
 	source := 'module main
 ${imports.join('\n')}
 
@@ -95,7 +119,41 @@ fn main() {
 
 fn run_fastc_value_lowering_case(name string) os.Result {
 	program := fastc_value_lowering_program() or { panic(err) }
-	// Each probe starts with fresh runtime state.
+	if os.getenv('VTEST_ONLY_FN') == '' {
+		index := fastc_value_lowering_combined_cases.index(name)
+		if index >= 0 {
+			return fastc_combined_value_lowering_output(program, index)
+		}
+	}
+	return run_fastc_value_lowering_program(program, name)
+}
+
+fn fastc_combined_value_lowering_output(program string, index int) os.Result {
+	output_path := os.join_path(fastc_value_lowering_root, 'local_cases.out')
+	if !os.is_file(output_path) {
+		run := run_fastc_value_lowering_program(program, 'local_cases')
+		if run.exit_code != 0 {
+			return run
+		}
+		assert run.output.starts_with('${fastc_value_lowering_marker}${fastc_value_lowering_combined_cases[0]}\n'), run.output
+		assert run.output.ends_with('${fastc_value_lowering_marker}end\n'), run.output
+		os.write_file(output_path, run.output) or { panic(err) }
+	}
+	output := os.read_file(output_path) or { panic(err) }
+	name := fastc_value_lowering_combined_cases[index]
+	marker := '${fastc_value_lowering_marker}${name}\n'
+	begin := output.index(marker) or { panic('missing output for ${name}: ${output}') }
+	start := begin + marker.len
+	next := fastc_value_lowering_combined_cases[index + 1] or { 'end' }
+	end := output.index_after('${fastc_value_lowering_marker}${next}\n', start) or {
+		panic('missing end of output for ${name}: ${output}')
+	}
+	return os.Result{
+		output: output[start..end]
+	}
+}
+
+fn run_fastc_value_lowering_program(program string, name string) os.Result {
 	return cmdexec.run_in_merged_with_env(program, [], '', {
 		'FASTC_VALUE_LOWERING_CASE': name
 	})
