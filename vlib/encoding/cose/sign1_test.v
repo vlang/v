@@ -15,7 +15,8 @@ const eddsa_d_hex = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031ca
 const eddsa_x_hex = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
 const eddsa_d = hex.decode(eddsa_d_hex)!
 const eddsa_x = hex.decode(eddsa_x_hex)!
-const eddsa_sig01_message = 'D28445A201270300A10442313154546869732069732074686520636F6E74656E742E58407142FD2FF96D56DB85BEE905A76BA1D0B7321A95C8C4D3607C5781932B7AFB8711497DFA751BF40B58B3BCC32300B1487F3DB34085EEF013BF08F4A44D6FEF0D'
+const eddsa_sig01_message_hex = 'D28445A201270300A10442313154546869732069732074686520636F6E74656E742E58407142FD2FF96D56DB85BEE905A76BA1D0B7321A95C8C4D3607C5781932B7AFB8711497DFA751BF40B58B3BCC32300B1487F3DB34085EEF013BF08F4A44D6FEF0D'
+const eddsa_sig01_message = hex.decode(eddsa_sig01_message_hex)!
 
 // ECDSA ecdsa-sig-01 from cose-wg/Examples.
 const ecdsa_p256_x_b64u = 'usWxHK2PmfnHKwXPS54m0kTcGJ90UiglWiGahtagnv8'
@@ -27,7 +28,7 @@ const ecdsa_p256_d = base64.url_decode(ecdsa_p256_d_b64u)
 const ecdsa_sig01_message = 'D28445A201260300A10442313154546869732069732074686520636F6E74656E742E58406520BBAF2081D7E0ED0F95F76EB0733D667005F7467CEC4B87B9381A6BA1EDE8E00DF29F32A37230F39A842A54821FDD223092819D7728EFB9D3A0080B75380B'
 const key_bound_unprotected_alg_message = 'D28440A201260442313154546869732069732074686520636F6E74656E742E584087DB0D2E5571843B78AC33ECB2830DF7B6E0A4D5B7376DE336B23C591C90C425317E56127FBE04370097CE347087B233BF722B64072BEB4486BDA4031D27244F'
 
-const sample_text = 'This is the content.'
+const sample_payload = 'This is the content.'.bytes()
 
 fn sign1_unchecked(payload []u8, key Key, protected Headers, unprotected Headers) ![]u8 {
 	body_protected := protected.encode_protected()!
@@ -51,47 +52,46 @@ fn test_sign1_eddsa_matches_reference_vector() {
 	hp.content_type_int = u64(0)
 	mut hu := Headers{}
 	hu.kid = '11'.bytes()
-	got := sign1(sample_text.bytes(), key, protected: hp, unprotected: hu)!
-	want := hex.decode(eddsa_sig01_message)!
-	assert got == want
+	got := sign1(sample_payload, key, protected: hp, unprotected: hu)!
+	assert got == eddsa_sig01_message
 }
 
 fn test_verify1_accepts_reference_eddsa_message() {
 	pub_key := Key.okp_public(.ed25519, eddsa_x)
-	msg := hex.decode(eddsa_sig01_message)!
-	payload := verify1(msg, pub_key)!
-	assert payload == sample_text.bytes()
+	payload := verify1(eddsa_sig01_message, pub_key)!
+	assert payload == sample_payload
 }
 
 fn test_verify1_accepts_reference_ecdsa_p256_message() {
 	pub_key := Key.ec2_public(.p_256, ecdsa_p256_x, ecdsa_p256_y)
 	msg := hex.decode(ecdsa_sig01_message)!
 	payload := verify1(msg, pub_key)!
-	assert payload == sample_text.bytes()
+	assert payload == sample_payload
 }
 
 fn test_verify1_accepts_key_bound_unprotected_algorithm() {
 	mut key := Key.ec2_public(.p_256, ecdsa_p256_x, ecdsa_p256_y)
 	key.alg = .es256
 	payload := verify1(hex.decode(key_bound_unprotected_alg_message)!, key)!
-	assert payload == sample_text.bytes()
+	assert payload == sample_payload
 }
 
 fn test_sign1_ecdsa_p256_roundtrip() {
+	payload := 'hello'.bytes()
 	priv_key := Key.ec2_private(.p_256, ecdsa_p256_x, ecdsa_p256_y, ecdsa_p256_d)
 	pub_key := Key.ec2_public(.p_256, ecdsa_p256_x, ecdsa_p256_y)
 	mut hp := Headers{}
 	hp.algorithm = .es256
 	mut hu := Headers{}
 	hu.kid = '11'.bytes()
-	signed := sign1('hello'.bytes(), priv_key, protected: hp, unprotected: hu)!
+	signed := sign1(payload, priv_key, protected: hp, unprotected: hu)!
 	got := verify1(signed, pub_key)!
-	assert got == 'hello'.bytes()
+	assert got == payload
 }
 
 fn test_verify1_rejects_tampered_payload() {
 	pub_key := Key.okp_public(.ed25519, eddsa_x)
-	mut msg := hex.decode(eddsa_sig01_message)!
+	mut msg := eddsa_sig01_message.clone()
 	// Find the last byte of the payload bstr and flip a bit. The payload
 	// "This is the content." (20 bytes) starts after the unprotected
 	// map. We flip the first content byte by scanning for the bstr
@@ -116,8 +116,7 @@ fn test_verify1_rejects_wrong_key() {
 	// message — it must fail.
 	wrong_x := []u8{len: 32, init: 0}
 	pub_key := Key.okp_public(.ed25519, wrong_x)
-	msg := hex.decode(eddsa_sig01_message)!
-	if _ := verify1(msg, pub_key) {
+	if _ := verify1(eddsa_sig01_message, pub_key) {
 		assert false, 'wrong key must not verify'
 	} else {
 		assert err is VerificationFailed
@@ -239,54 +238,58 @@ fn test_sign1_decode_preserves_text_algorithm() {
 }
 
 fn test_sign1_external_aad_changes_signature() {
+	payload := 'payload'.bytes()
 	key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	a := sign1('payload'.bytes(), key, protected: hp)!
-	b := sign1('payload'.bytes(), key, protected: hp, external_aad: 'context'.bytes())!
+	a := sign1(payload, key, protected: hp)!
+	b := sign1(payload, key, protected: hp, external_aad: 'context'.bytes())!
 	assert a != b
 }
 
 fn test_sign1_detached_payload_omits_payload_in_message() {
+	detached := 'remote payload'.bytes()
 	priv_key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
 	pub_key := Key.okp_public(.ed25519, eddsa_x)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	signed := sign1([]u8{}, priv_key,
 		protected:        hp
-		detached_payload: 'remote payload'.bytes()
+		detached_payload: detached
 	)!
 	// The encoded message must contain a CBOR null where the payload
 	// would normally be. Decode and check.
 	msg := Sign1Message.decode(signed)!
 	assert msg.payload == none
 	// Verifier needs the detached bytes back.
-	got := verify1(signed, pub_key, detached_payload: 'remote payload'.bytes())!
-	assert got == 'remote payload'.bytes()
+	got := verify1(signed, pub_key, detached_payload: detached)!
+	assert got == detached
 }
 
 fn test_verify1_rejects_detached_override_of_attached_payload() {
+	attached := 'attached'.bytes()
+	other := 'other'.bytes()
 	priv_key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
 	pub_key := Key.okp_public(.ed25519, eddsa_x)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	signed := sign1('attached'.bytes(), priv_key, protected: hp)!
-	if _ := verify1(signed, pub_key, detached_payload: 'other'.bytes()) {
+	signed := sign1(attached, priv_key, protected: hp)!
+	if _ := verify1(signed, pub_key, detached_payload: other) {
 		assert false, 'detached input must not override an attached payload'
 	} else {
 		assert err.msg().contains('cannot be used when the message contains an attached payload')
 	}
 	msg := Sign1Message.decode(signed)!
-	if _ := msg.verify(pub_key, 'other'.bytes(), []u8{}) {
+	if _ := msg.verify(pub_key, other, []u8{}) {
 		assert false, 'low-level verification must not override an attached payload'
 	} else {
 		assert err.msg().contains('does not match the attached message payload')
 	}
 	mut unsigned := Sign1Message{
 		protected: hp
-		payload:   'attached'.bytes()
+		payload:   attached
 	}
-	if _ := unsigned.sign(priv_key, 'other'.bytes(), []u8{}) {
+	if _ := unsigned.sign(priv_key, other, []u8{}) {
 		assert false, 'low-level signing must not override an attached payload'
 	} else {
 		assert err.msg().contains('does not match the attached message payload')
