@@ -1735,7 +1735,7 @@ vlib/v/tests/nested_if_return_test.v
 vlib/v/tests/nested_map_index_test.v
 vlib/v/tests/nested_map_of_fn_call_test.v
 vlib/v/tests/nested_map_test.v
-vlib/v/tests/nested_multiline_comments_test.v
+vlib/v/tests/nested_multiline_comments_and_or_blocks_test.v
 vlib/v/tests/nested_or_in_assign_decl_test.v
 vlib/v/tests/comptime/config_module_fields/net_http_external_types_test.v
 vlib/v/tests/old_generic_scanner_test.v
@@ -1952,7 +1952,6 @@ vlib/v/tests/reserved_keywords_as_struct_field_test.v
 vlib/v/tests/reserved_keywords_can_be_escaped_with_at_test.v
 vlib/v/tests/reserved_keywords_if_guard_test.v
 vlib/v/tests/resolve_generic_2_test.v
-vlib/v/tests/result_call_or_block_with_stmts_test.v
 vlib/v/tests/result_with_index_expr_test.v
 vlib/v/tests/results_multi_return_test.v
 vlib/v/tests/results_test.v
