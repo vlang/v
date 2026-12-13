@@ -164,7 +164,19 @@ fn main() {
 }
 '
 
-const fastc_self_build_dispatch_source = 'module main
+const fastc_self_build_cases = ['allocated_name', 'c_binding', 'untabled_function', 'undotted_key',
+	'reference_result']
+const fastc_self_build_marker = '__fastc_self_build_case__:'
+
+fn fastc_self_build_dispatch() string {
+	mut branches := []string{cap: fastc_self_build_cases.len}
+	mut calls := []string{cap: fastc_self_build_cases.len * 2}
+	for name in fastc_self_build_cases {
+		branches << '\tif C.strcmp(selected, c"${name}") == 0 { check_${name}(); return }'
+		calls << '\t\tprintln("${fastc_self_build_marker}${name}")'
+		calls << '\t\tcheck_${name}()'
+	}
+	return 'module main
 
 fn C.getenv(const_name &char) &char
 fn C.strcmp(const_left &char, const_right &char) i32
@@ -173,14 +185,16 @@ fn C.exit(i32)
 fn main() {
 	selected := unsafe { C.getenv(c"FASTC_SELF_BUILD_CASE") }
 	if selected == unsafe { nil } { C.exit(2) }
-	if C.strcmp(selected, c"allocated_name") == 0 { check_allocated_name(); return }
-	if C.strcmp(selected, c"c_binding") == 0 { check_c_binding(); return }
-	if C.strcmp(selected, c"untabled_function") == 0 { check_untabled_function(); return }
-	if C.strcmp(selected, c"undotted_key") == 0 { check_undotted_key(); return }
-	if C.strcmp(selected, c"reference_result") == 0 { check_reference_result(); return }
+${branches.join('\n')}
+	if C.strcmp(selected, c"all_cases") == 0 {
+${calls.join('\n')}
+		println("${fastc_self_build_marker}end")
+		return
+	}
 	C.exit(2)
 }
 '
+}
 
 const fastc_self_build_batch_root = os.join_path(os.vtmp_dir(),
 	'fastc_self_build_batch_${os.getpid()}_${time.now().unix_nano()}')
@@ -194,7 +208,7 @@ fn fastc_assert_self_build_case(name string, expected []string) {
 	programs := [os.join_path(root, 'program_0'), os.join_path(root, 'program_1')]
 	if !programs.all(os.is_executable(it)) {
 		os.mkdir_all(root) or { panic(err) }
-		fastc_write_self_build_fixture(root, fastc_self_build_dispatch_source, {
+		fastc_write_self_build_fixture(root, fastc_self_build_dispatch(), {
 			'mathgeom/mathgeom.v': fastc_name_collision_module
 			'types.v':             '@[generated]
 module main
@@ -209,8 +223,27 @@ fn (p point) compute_score() int { return p.n }
 		})
 		fastc_compile_self_build_programs(root, fastc_self_build_c_sources(root))
 	}
-	output := fastc_run_self_build_programs(programs, name)
+	output := if os.getenv('VTEST_ONLY_FN') != '' {
+		fastc_run_self_build_programs(programs, name)
+	} else {
+		fastc_self_build_case_output(programs, name)
+	}
 	assert output.trim_space().split_into_lines() == expected
+}
+
+fn fastc_self_build_case_output(programs []string, name string) string {
+	output_path := os.join_path(fastc_self_build_batch_root, 'cases.out')
+	if !os.is_file(output_path) {
+		// Each header mode runs the same independent probes and reports their own output.
+		output := fastc_run_self_build_programs(programs, 'all_cases')
+		assert output.ends_with('${fastc_self_build_marker}end\n'), output
+		os.write_file(output_path, output) or { panic(err) }
+	}
+	output := os.read_file(output_path) or { panic(err) }
+	_, case_output := output.split_once('${fastc_self_build_marker}${name}\n') or {
+		panic('missing FastC self-build case ${name}: ${output}')
+	}
+	return case_output.all_before(fastc_self_build_marker)
 }
 
 // fastc_assert_collision_renamed checks that `source`, the latest generation, moved the

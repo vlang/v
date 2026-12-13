@@ -208,9 +208,18 @@ fn satisfies(ver string, rng string) bool {
 	return semver.from(ver) or { panic('cannot parse version "${ver}"') }.satisfies(rng)
 }
 
+fn corpus_version(mut versions map[string]semver.Version, raw string) semver.Version {
+	return versions[raw] or {
+		version := semver.from(raw) or { panic('cannot parse version "${raw}"') }
+		versions[raw] = version
+		version
+	}
+}
+
 fn test_corpus_agrees_with_the_ranges_grammar() {
+	mut versions := map[string]semver.Version{}
 	for c in conforming {
-		actual := satisfies(c.ver, c.rng)
+		actual := corpus_version(mut versions, c.ver).satisfies(c.rng)
 		assert actual == c.satisfies, '${c.ver} vs "${c.rng}": want ${c.satisfies}, got ${actual}. ${c.note}'
 	}
 }
@@ -225,8 +234,9 @@ fn test_corpus_records_known_divergences() {
 }
 
 fn test_corpus_rejects_out_of_grammar_ranges() {
+	mut versions := map[string]semver.Version{}
 	for c in rejected {
-		actual := satisfies(c.ver, c.rng)
+		actual := corpus_version(mut versions, c.ver).satisfies(c.rng)
 		assert actual == c.satisfies, '${c.ver} vs "${c.rng}": want ${c.satisfies}, got ${actual}. ${c.note}'
 	}
 }
@@ -237,14 +247,15 @@ fn test_corpus_rejects_out_of_grammar_ranges() {
 // such as a space between an operator and its version (`>= 1.0.0`); the limitation
 // is a property of the signature, so it is pinned here.
 fn test_an_unreadable_range_is_reported_as_no_match() {
+	version := semver.build(1, 2, 3)
 	// each of these is outside the grammar, and each reports the same way
 	for bad in ['>=', '>=1.0.0 <', 'not-a-range', '^a', '1.2.3 - '] {
-		assert satisfies('1.2.3', bad) == false, bad
+		assert !version.satisfies(bad), bad
 	}
 	// node-semver reads this as `>=1.0.0`, so true; here it is unreadable, so false
 	assert satisfies('1.5.0', '>= 1.0.0') == false
 	// and a well formed range beside them still answers
-	assert satisfies('1.2.3', '>=1.0.0 <2.0.0')
+	assert version.satisfies('>=1.0.0 <2.0.0')
 }
 
 // A prerelease sorts below the release it precedes, and every ordering operator

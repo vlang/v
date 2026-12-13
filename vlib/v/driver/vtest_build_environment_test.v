@@ -163,7 +163,7 @@ fn test_custom_environment_facts_and_defines_are_kept() {
 
 fn test_prod_build_facts_distinguish_implicit_and_explicit_tcc() {
 	bundled_tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
-	if !v3_usable_tcc_compiler(bundled_tcc) {
+	if !v3_usable_tcc_compiler(bundled_tcc, @VEXEROOT) {
 		eprintln('> skipping: no usable bundled tcc at ${bundled_tcc}')
 		return
 	}

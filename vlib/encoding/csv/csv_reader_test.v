@@ -299,11 +299,24 @@ fn test_csv_string() {
 	csvr.dispose_csv_reader()
 }
 
+fn assert_large_first_cell(mut reader csv.RandomAccessReader, want string) ! {
+	cell := reader.get_cell(x: 0, y: 0)!
+	assert cell == want
+	// These nonempty fixtures return an owned copy of the cell.
+	unsafe { cell.free() }
+}
+
 fn test_random_access_large_cells() {
 	file_path := os.join_path(os.temp_dir(), 'test_csv_large_cell.csv')
-	large_cell := 'left${'Q'.repeat(70_000)}right'
-	csv_text := '"${large_cell}",tail\r\n'
+	cell_body := u8(`Q`).repeat(70_000)
+	large_cell := 'left${cell_body}right'
+	// Interpolation copies the body into the new string.
+	unsafe { cell_body.free() }
+	quoted_cell := '"${large_cell}"'
+	csv_text := quoted_cell + ',tail\r\n'
 	os.write_file(file_path, csv_text)!
+	// The reader uses the written file.
+	unsafe { csv_text.free() }
 
 	for mem_buf_size in [16, 64 * 1024] {
 		for quote_remove in [false, true] {
@@ -313,27 +326,42 @@ fn test_random_access_large_cells() {
 				end_line_len: csv.endline_crlf_len
 				quote_remove: quote_remove
 			)!
-			want := if quote_remove { large_cell } else { '"${large_cell}"' }
-			assert csvr.get_cell(x: 0, y: 0)! == want
+			want := if quote_remove { large_cell } else { quoted_cell }
+			assert_large_first_cell(mut csvr, want)!
 			csvr.dispose_csv_reader()
 		}
+	}
+	// Both window sizes have finished comparing these expected strings.
+	unsafe {
+		large_cell.free()
+		quoted_cell.free()
 	}
 	os.rm(file_path)!
 
 	// The cell ends at the read window boundary; quote trimming must not
 	// inspect the exclusive end offset.
 	boundary_cell := 'B'.repeat(64 * 1024 - 2)
-	os.write_file(file_path, '"${boundary_cell}",tail\n')!
+	boundary_text := '"${boundary_cell}",tail\n'
+	os.write_file(file_path, boundary_text)!
+	// The synchronous write has finished using the source.
+	unsafe { boundary_text.free() }
 	mut boundary_reader := csv.csv_reader(file_path: file_path, quote_remove: true)!
-	assert boundary_reader.get_cell(x: 0, y: 0)! == boundary_cell
+	assert_large_first_cell(mut boundary_reader, boundary_cell)!
+	// The expected cell is a separate allocation from the reader source.
+	unsafe { boundary_cell.free() }
 	boundary_reader.dispose_csv_reader()
 	os.rm(file_path)!
 
-	ram_cell := 'R'.repeat(70_000)
-	mut ram_reader := csv.csv_reader_from_string('"${ram_cell}",tail\n')!
+	ram_cell := u8(`R`).repeat(70_000)
+	ram_text := '"${ram_cell}",tail\n'
+	mut ram_reader := csv.csv_reader_from_string(ram_text)!
 	ram_reader.quote_remove = true
-	assert ram_reader.get_cell(x: 0, y: 0)! == ram_cell
+	assert_large_first_cell(mut ram_reader, ram_cell)!
+	// Only ram_text is borrowed by the reader.
+	unsafe { ram_cell.free() }
 	ram_reader.dispose_csv_reader()
+	// The RAM reader borrows this string through the read.
+	unsafe { ram_text.free() }
 }
 
 fn test_coherence() {
@@ -341,38 +369,59 @@ fn test_coherence() {
 	columns := 1000
 	cell_count := u64(rows * columns)
 	file_path_str := os.join_path(os.temp_dir(), 'test_csv.csv')
-	mut f := os.open_file(file_path_str, 'w')!
-	// A cell contains at most six digits and one delimiter.
-	mut b := strings.new_builder(rows * columns * 7)
-	mut value := u64(0)
-	for _ in 0 .. rows {
-		for col in 0 .. columns {
-			if col > 0 {
-				b.write_u8(`,`)
-			}
-			b.write_u_decimal(value)
-			value++
+	{
+		mut f := os.open_file(file_path_str, 'w')!
+		defer {
+			f.close()
 		}
-		b.write_string('\n')
+		// A cell contains at most six digits and one delimiter.
+		mut b := strings.new_builder(rows * columns * 7)
+		defer {
+			// The reader uses the file once the write is complete.
+			unsafe { b.free() }
+		}
+		mut value := u64(0)
+		for _ in 0 .. rows {
+			for col in 0 .. columns {
+				if col > 0 {
+					b.write_u8(`,`)
+				}
+				b.write_u_decimal(value)
+				value++
+			}
+			b.write_string('\n')
+		}
+		// The synchronous write borrows the builder's bytes.
+		unsafe { f.write_full_buffer(b.data, uint(b.len))! }
 	}
-	f.write_string(b.str())!
-	f.close()
 
 	// The large file crosses many default read windows. Smaller fixtures
 	// exercise tiny windows and cells that span a window boundary.
-	mut csvr := csv.csv_reader(file_path: file_path_str)!
+	mut csvr := csv.csv_reader(file_path: file_path_str, create_map_csv: false)!
+	// Reserve one slot per row and one for the final working row.
+	csvr.csv_map = [][]i64{cap: rows + 1}
+	csvr.map_csv()!
 
 	assert csvr.csv_map.len == rows
 	mut sum := u64(0)
 	for row_index in 0 .. csvr.csv_map.len {
-		row := csvr.get_row(row_index)!
+		mut row := csvr.get_row(row_index)!
 		assert row.len == columns
 		for x in row {
 			sum += u64(x.int())
 		}
+		// The numbered fixture has only nonempty cells with owned strings.
+		unsafe { row.free() }
 	}
 
 	csvr.dispose_csv_reader()
+	// This reader owns the map and has finished using each row's offsets.
+	unsafe {
+		for offsets in csvr.csv_map {
+			offsets.free()
+		}
+		csvr.csv_map.free()
+	}
 
 	// remove the temp file
 	os.rm(file_path_str)!
@@ -393,11 +442,23 @@ fn create_csv(file_path string, size int) !i64 {
 		f.close()
 	}
 	mut b := strings.new_builder(size * 64)
+	defer {
+		// The builder is only used to write this fixture.
+		unsafe { b.free() }
+	}
 	b.writeln('pippo,count,count1,pera,sempronio,float')
 	for i in 0 .. size {
-		b.writeln('${rand.int()}, ${i}, 3, "txt1${i}", "txt2${i}", ${f32(rand.u32()) / 1000.0}')
+		random_int := rand.int()
+		float_text := (f32(rand.u32()) / 1000.0).str()
+		line := '${random_int}, ${i}, 3, "txt1${i}", "txt2${i}", ${float_text}'
+		// Interpolation copies the float text into the row.
+		unsafe { float_text.free() }
+		b.writeln(line)
+		// The builder has copied this row into its buffer.
+		unsafe { line.free() }
 	}
-	f.write_string(b.str())!
+	// The synchronous write borrows the builder's bytes.
+	unsafe { f.write_full_buffer(b.data, uint(b.len))! }
 	return i64(size) * (size - 1) / 2
 }
 
@@ -406,6 +467,7 @@ fn read_lines(id int, csvr csv.RandomAccessReader, mut data [][]csv.CellValue, s
 	unsafe {
 		for count, col_elem in csvr.header_list {
 			// println("Check: ${col_elem}")
+			// Numeric cells and their trimmed copies are owned by the worker.
 			match col_elem.htype {
 				.string {
 					// println('id:${id} String here')
@@ -420,18 +482,26 @@ fn read_lines(id int, csvr csv.RandomAccessReader, mut data [][]csv.CellValue, s
 					// println('id:${id} Int here')
 					for row_index in start_row .. end_row {
 						// println("int ${count},${row_index}")
-						data[count][row_index - 1] = csvr.get_cell(x: count, y: row_index) or {
+						cell := csvr.get_cell(x: count, y: row_index) or {
 							panic('Int get_cell failed')
-						}.trim_space().int()
+						}
+						trimmed_cell := cell.trim_space()
+						data[count][row_index - 1] = trimmed_cell.int()
+						trimmed_cell.free()
+						cell.free()
 					}
 				}
 				.f32 {
 					// println('id:${id} f32 here')
 					for row_index in start_row .. end_row {
 						// println("f32 ${count},${row_index}")
-						data[count][row_index - 1] = csvr.get_cell(x: count, y: row_index) or {
+						cell := csvr.get_cell(x: count, y: row_index) or {
 							panic('F32 get_cell failed')
-						}.trim_space().f32()
+						}
+						trimmed_cell := cell.trim_space()
+						data[count][row_index - 1] = trimmed_cell.f32()
+						trimmed_cell.free()
+						cell.free()
 					}
 				}
 			}
@@ -451,8 +521,14 @@ fn test_multithreading() {
 
 	mut csvr := []csv.RandomAccessReader{}
 
-	// init first csv reader
-	csvr << csv.csv_reader(file_path: file_path_str, mem_buf_size: mem_buf_size)!
+	csvr << csv.csv_reader(
+		file_path:      file_path_str
+		mem_buf_size:   mem_buf_size
+		create_map_csv: false
+	)!
+	// Reserve space for the header, data rows, and the final working row.
+	csvr[0].csv_map = [][]i64{cap: size + 2}
+	csvr[0].map_csv()!
 	csvr[0].build_header_dict(csv.GetHeaderConf{})!
 
 	// init other csv readers using the first reader configuration
@@ -466,12 +542,13 @@ fn test_multithreading() {
 		csvr << tmp_csvr
 	}
 
-	// read the data from the csv file
-	mut data := [][]csv.CellValue{}
-
+	// Allocate one result column per header before starting the workers.
 	n_rows := csvr[0].csv_map.len
-	unsafe {
-		data = [][]csv.CellValue{len: csvr[0].header_list.len, init: []csv.CellValue{len: n_rows}}
+	n_columns := csvr[0].header_list.len
+	mut data := [][]csv.CellValue{cap: n_columns}
+	for _ in 0 .. n_columns {
+		// Workers populate each used slot before it is read.
+		data << unsafe { []csv.CellValue{len: n_rows} }
 	}
 	step := n_rows / slices
 	mut start := 1
@@ -497,6 +574,31 @@ fn test_multithreading() {
 	}
 
 	assert ck_count == res_count, 'check on csv file failed!'
+
+	// The first reader owns the shared offsets and headers.
+	unsafe {
+		for offsets in csvr[0].csv_map {
+			offsets.free()
+		}
+		csvr[0].csv_map.free()
+		for header in csvr[0].header_list {
+			header.label.free()
+		}
+		csvr[0].header_list.free()
+		csvr[0].header_map.free()
+	}
+
+	// The result columns and their populated strings belong to this test.
+	for column in data {
+		for row_index in 0 .. n_rows - 1 {
+			cell := column[row_index]
+			if cell is string {
+				unsafe { cell.free() }
+			}
+		}
+		unsafe { column.free() }
+	}
+	unsafe { data.free() }
 
 	// remove the temp file
 	os.rm(file_path_str)!

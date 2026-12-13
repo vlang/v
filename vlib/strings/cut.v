@@ -33,3 +33,14 @@ pub fn cut_suffix(s string, suffix string) (string, bool) {
 	}
 	return s, false
 }
+
+// cut_last slices s around the last instance of sep, returning the text before
+// and after sep. The found result reports whether sep appears in s. If sep does
+// not appear, cut_last returns s, "", false. Mirrors Go's strings.CutLast.
+// An empty sep matches at the end, returning s, "", true.
+pub fn cut_last(s string, sep string) (string, string, bool) {
+	if idx := s.last_index(sep) {
+		return s[..idx], s[idx + sep.len..], true
+	}
+	return s, '', false
+}

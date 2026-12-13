@@ -108,12 +108,15 @@ fn (mut tc TypeChecker) check_const_int_overflow(id flat.NodeId, node flat.Node)
 	// for a file is kept. The standard library and its tests rely on wrapping arithmetic.
 	if tc.cur_file != tc.const_overflow_file {
 		tc.const_overflow_file = tc.cur_file
-		path := os.real_path(tc.cur_file).replace('\\', '/')
-		vlib := os.real_path(os.join_path(tc.compiler_vroot, 'vlib')).replace('\\', '/') + '/'
+		path := tc.a.real_source_path(tc.cur_file).replace('\\', '/')
 		in_vlib := if tc.compiler_vroot == '' {
 			path.contains('/vlib/')
 		} else {
-			path.starts_with(vlib)
+			if tc.const_overflow_vlib.len == 0 {
+				tc.const_overflow_vlib = os.real_path(os.join_path(tc.compiler_vroot, 'vlib')).replace('\\',
+					'/') + '/'
+			}
+			path.starts_with(tc.const_overflow_vlib)
 		}
 		tc.const_overflow_skip = in_vlib
 			&& (tc.cur_module != 'main' || tc.cur_file.ends_with('_test.v'))

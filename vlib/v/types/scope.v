@@ -83,9 +83,6 @@ fn (s &Scope) own_binding_index(id u32) int {
 	if s.ids.len <= scope_linear_names {
 		return s.scan_own_binding_index(id)
 	}
-	$if ownership ? {
-		return s.scan_own_binding_index(id)
-	}
 	if i := s.name_indexes[id] {
 		return i
 	}
@@ -192,7 +189,12 @@ fn (s &Scope) binding_scope(id u32, stop &Scope) (&Scope, int) {
 
 // contains_id reports whether this scope or a parent binds the name `id`.
 pub fn (s &Scope) contains_id(id u32) bool {
-	_, i := s.binding_scope(id, unsafe { nil })
+	return s.contains_before_id(id, unsafe { nil })
+}
+
+// contains_before_id reports whether a scope below stop binds the given name.
+pub fn (s &Scope) contains_before_id(id u32, stop &Scope) bool {
+	_, i := s.binding_scope(id, stop)
 	return i >= 0
 }
 
@@ -428,14 +430,12 @@ pub fn (mut s Scope) insert_with_owner_id(id u32, name string, typ Type) ScopeBi
 	s.types << typ
 	s.name_mask |= scope_id_bit(id)
 	index := s.ids.len - 1
-	$if !ownership ? {
-		if index == scope_linear_names {
-			for i, bound in s.ids {
-				s.name_indexes[bound] = i
-			}
-		} else if index > scope_linear_names {
-			s.name_indexes[id] = index
+	if index == scope_linear_names {
+		for i, bound in s.ids {
+			s.name_indexes[bound] = i
 		}
+	} else if index > scope_linear_names {
+		s.name_indexes[id] = index
 	}
 	s.remember_fast_binding(id, index)
 	mut generation := 0

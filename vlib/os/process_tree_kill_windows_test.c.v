@@ -19,7 +19,7 @@ fn C.OpenProcess(desired_access u32, inherit_handle bool, process_id u32) voidpt
 const process_query_limited_information = u32(0x1000)
 const system_ping_exe = r'C:\Windows\System32\PING.EXE'
 const ping_name = 'vtreekill${getpid()}.exe'
-const ping_exe = join_path(vtmp_dir(), ping_name)
+const ping_exe = join_path_single(vtmp_dir(), ping_name)
 const cmd_exe = r'C:\Windows\System32\cmd.exe'
 
 // process_alive reports whether the process `pid` exists and has not ended.

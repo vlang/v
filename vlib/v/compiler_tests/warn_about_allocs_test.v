@@ -616,3 +616,49 @@ fn main() {
 	assert result.exit_code == 0, result.output
 	assert !result.output.contains('allocation ('), result.output
 }
+
+fn test_warn_about_allocs_reports_promoted_value_parameter_at_declaration() {
+	root := os.join_path(os.vtmp_dir(), 'v3_warn_value_param_${tempname.unique_token()}')
+	os.mkdir(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	// Request C output only. The unknown foreign body forces a conservative
+	// summary through bridge, while read_edge proves a scalar-only borrow.
+	os.write_file(source, 'struct Edges {
+	values [16]u8
+}
+
+fn C.consume_edge(p &u8) int
+fn bridge(p &Edges) int { return C.consume_edge(&p.values[0]) }
+fn read_edge(p &Edges) int { return int(p.values[0]) }
+fn forward_copy(edges Edges) int { return bridge(&edges) }
+fn read_copy(edges Edges) int { return read_edge(&edges) }
+
+fn main() {
+	println(forward_copy(Edges{}) + read_copy(Edges{}))
+}
+')!
+	output := os.join_path(root, 'main.c')
+	message := 'allocation (by-value parameter moved to the heap)'
+	plain := compile_warn_allocs(['-silent', '-nocache', '-o', output, source])
+	assert plain.exit_code == 0, plain.output
+	assert !plain.output.contains(message), plain.output
+	for parallel in [true, false] {
+		mut args := ['-silent', '-nocache', '-warn-about-allocs', '-o', output, source]
+		if !parallel {
+			args.prepend('-no-parallel')
+		}
+		warned := compile_warn_allocs(args)
+		assert warned.exit_code == 0, warned.output
+		assert warned.output.count(message) == 1, warned.output
+		assert warned.output.contains('main.v:8:17: warning: ${message}'), warned.output
+		c := os.read_file(output)!
+		assert c.contains('memdup(&__esc_') && c.contains('sizeof(main__Edges)')
+	}
+	as_errors := compile_warn_allocs(['-silent', '-nocache', '-W', '-warn-about-allocs', '-o',
+		output, source])
+	assert as_errors.exit_code != 0, as_errors.output
+	assert as_errors.output.contains('error: ${message}'), as_errors.output
+}

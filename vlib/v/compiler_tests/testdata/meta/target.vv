@@ -1,0 +1,13 @@
+module main
+
+fn meta_pointer_size(expected int) int {
+	actual := int(sizeof(voidptr))
+	assert actual == expected
+	return actual
+}
+
+const target_pointer_size = $comptime(meta_pointer_size($d('meta_pointer_bytes', 8)))
+
+fn main() {
+	assert target_pointer_size == int(sizeof(voidptr))
+}

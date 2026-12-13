@@ -1,6 +1,17 @@
-module types
-
 import os
+
+fn flag_mutator_fixture_compiler_args() []string {
+	mut args := [@VEXE, '-no-retry-compilation']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << ['-d', 'glibc']
+			}
+		}
+	}
+	return args
+}
 
 const unsafe_flag_declarations = '@[flag]
 enum Mode {
@@ -56,7 +67,7 @@ fn main() {
 	change_optional() or { panic("unexpected none") }
 }
 ')!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-cc', @CCOMPILER, 'run', source])
+	result := os.exec([...flag_mutator_fixture_compiler_args(), '-cc', @CCOMPILER, 'run', source])
 	assert result.exit_code == 0, result.output
 }
 
@@ -123,7 +134,8 @@ fn check_imported_optional() { change_imported_optional() or {} }
 	calls := expected.keys().map('check_${it}()')
 	os.write_file(os.join_path(root, 'main.v'), unsafe_flag_declarations +
 		'\nfn main() { ${calls.join('; ')} }\n')!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-message-limit', '10000', '-check', root])
+	result := os.exec([...flag_mutator_fixture_compiler_args(), '-message-limit', '10000', '-check',
+		root])
 	assert result.exit_code != 0, result.output
 	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 	for name, method in expected {
@@ -150,6 +162,6 @@ fn main() {
 	assert flags.constant_flags.has(.b)
 }
 ')!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-cc', @CCOMPILER, 'run', root])
+	result := os.exec([...flag_mutator_fixture_compiler_args(), '-cc', @CCOMPILER, 'run', root])
 	assert result.exit_code == 0, result.output
 }

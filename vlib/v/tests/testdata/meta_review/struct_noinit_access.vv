@@ -1,0 +1,9 @@
+module main
+
+import sample
+
+const guard = $comptime(sample.GuardedData{value: 1}) // meta-error
+
+fn main() {
+	println(guard.value)
+}

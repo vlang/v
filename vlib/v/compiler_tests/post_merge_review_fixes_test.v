@@ -5259,10 +5259,10 @@ fn make_alias() &Bare {
 	assert param_body.contains('v3_aligned_memdup(&__esc_1,')
 	assert param_body.count('v3_aligned_memdup(') == 1
 	assert param_body.contains('sizeof(main__Bare)')
-	assert param_body.contains('__alignof__(main__Bare)')
+	assert param_body.contains('V_ALIGNOF(main__Bare)')
 	make_direct_body := c_fn_body(c_source, 'main__Bare* make_direct(void) {')
-	assert make_direct_body.contains('v3_aligned_memdup(&(main__Bare){.x = 5}, sizeof(main__Bare), __alignof__(main__Bare))'), make_direct_body
-	assert !c_source.contains('__alignof__(Bare)')
+	assert make_direct_body.contains('v3_aligned_memdup(&(main__Bare){.x = 5}, sizeof(main__Bare), V_ALIGNOF(main__Bare))'), make_direct_body
+	assert !c_source.contains('V_ALIGNOF(Bare)')
 	assert c_source.contains('v3_aligned_memdup(&__assoc_')
 	out := run_good(v3_bin, 'bare_aligned_attribute_cgen', source)
 	assert out == '29'
@@ -6004,7 +6004,7 @@ fn main() {
 }
 ', '7'},
 		ReviewRuntimeCase{'interface_pointer_voidptr_cast_escape_hatch', 'interface Sink {\n\tput()\n}\n\nfn main() {\n\tp := unsafe { voidptr(0) }\n\t_ := &Sink(p)\n\tprintln("ok")\n}\n', 'ok'},
-		ReviewRuntimeCase{'interface_pointer_nil_cast', "interface Sink {\n\tput()\n}\n\ntype SinkAlias = Sink\n\nfn main() {\n\t_ := Sink(nil)\n\t_ := &Sink(nil)\n\t_ := &SinkAlias(nil)\n\tprintln('ok')\n}\n", 'ok'},
+		ReviewRuntimeCase{'interface_pointer_nil_cast', "interface Sink {\n\tput()\n}\n\ntype SinkAlias = Sink\n\nfn main() {\n\t_ := Sink(nil)\n\t_ := &Sink(unsafe { nil })\n\t_ := unsafe { &SinkAlias(nil) }\n\tprintln('ok')\n}\n", 'ok'},
 		ReviewRuntimeCase{'interface_pointer_nil_argument', "interface Item {\n\tname string\n}\n\nfn take(item &Item) {\n\tassert item == unsafe { nil }\n}\n\nfn main() {\n\tvalue := unsafe { nil }\n\ttake(value)\n\ttake(unsafe { nil })\n\tprintln('ok')\n}\n", 'ok'},
 		ReviewRuntimeCase{'v_voidptr_auto_address', 'const voidptr_const_value = 9
 

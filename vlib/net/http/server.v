@@ -90,6 +90,12 @@ pub mut:
 // listen_and_serve listens on `s.addr`, or uses an explicitly supplied TCP listener, and
 // uses `s.parse_and_respond` to handle requests on incoming connections with `s.handler`.
 pub fn (mut s Server) listen_and_serve() {
+	s.listen_and_serve_with_head_observer(unsafe { nil })
+}
+
+// The private observer is called only in test builds, after the worker installs
+// its request-head deadline. Production listeners use the same path with nil.
+fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string)) {
 	if s.max_http1_request_body_size < 0 {
 		eprintln('invalid max_http1_request_body_size `${s.max_http1_request_body_size}`, it should be 0 (unlimited) or a positive number of bytes')
 		return
@@ -130,7 +136,7 @@ pub fn (mut s Server) listen_and_serve() {
 	mut ws := []thread{cap: s.worker_num}
 	for wid in 0 .. s.worker_num {
 		ws << new_handler_worker(wid, ch, s.handler, s.max_keep_alive_requests, s.enable_http2,
-			s.max_http1_request_body_size, s.read_header_timeout)
+			s.max_http1_request_body_size, s.read_header_timeout, head_observer)
 	}
 
 	if s.show_startup_message {
@@ -224,11 +230,12 @@ struct HandlerWorker {
 	enable_http2                bool
 	max_http1_request_body_size int
 	read_header_timeout         time.Duration
+	head_observer               fn (string) = unsafe { nil }
 pub mut:
 	handler Handler
 }
 
-fn new_handler_worker(wid int, ch chan &net.TcpConn, handler Handler, max_keep_alive_requests int, enable_http2 bool, max_http1_request_body_size int, read_header_timeout time.Duration) thread {
+fn new_handler_worker(wid int, ch chan &net.TcpConn, handler Handler, max_keep_alive_requests int, enable_http2 bool, max_http1_request_body_size int, read_header_timeout time.Duration, head_observer fn (string)) thread {
 	mut w := &HandlerWorker{
 		id:                          wid
 		ch:                          ch
@@ -237,6 +244,7 @@ fn new_handler_worker(wid int, ch chan &net.TcpConn, handler Handler, max_keep_a
 		enable_http2:                enable_http2
 		max_http1_request_body_size: max_http1_request_body_size
 		read_header_timeout:         read_header_timeout
+		head_observer:               head_observer
 	}
 	return spawn w.process_requests()
 }
@@ -273,6 +281,11 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 	mut deadline := request_head_deadline(w.read_header_timeout)
 	if w.enable_http2 {
 		conn.set_read_deadline(deadline)
+		$if test {
+			if w.head_observer != unsafe { nil } {
+				w.head_observer(remote_addr)
+			}
+		}
 		if try_serve_h2c(mut reader, mut conn, mut w.handler, remote_addr) {
 			return
 		}

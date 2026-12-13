@@ -7,6 +7,7 @@ module fasthttp
 // They drive the internal serve_conn / flush / pooling paths directly over a real
 // socketpair, so no listener or port is needed.
 import os
+import strings
 import time
 
 fn C.socketpair(domain i32, typ i32, protocol i32, sockets &i32) i32
@@ -392,7 +393,7 @@ fn test_pipelined_request_behind_file_response_is_served() ! {
 fn test_blocked_file_response_stays_a_pipeline_boundary() ! {
 	file_size := 2 * 1024 * 1024
 	tmp := os.join_path(os.vtmp_dir(), 'fasthttp_blocked_pipe_file_test.txt')
-	os.write_file(tmp, 'x'.repeat(file_size))!
+	os.write_file(tmp, strings.repeat(`x`, file_size))!
 	defer {
 		os.rm(tmp) or {}
 	}
@@ -437,15 +438,16 @@ fn test_blocked_file_response_stays_a_pipeline_boundary() ! {
 	assert cs.file_fd != -1
 	assert cs.read_buf.len > 0
 
-	mut response := ''
+	mut response_chunks := []string{}
 	for _ in 0 .. 64 {
-		response += recv_available(client_fd)
+		response_chunks << recv_available(client_fd)
 		if handled.n == 2 && !has_pending_response(cs) {
 			break
 		}
 		handle_writable(mut w, server_fd)
 	}
-	response += recv_available(client_fd)
+	response_chunks << recv_available(client_fd)
+	response := response_chunks.join('')
 	assert handled.n == 2
 	assert response.count('HTTP/1.1 200 OK') == 2, response[..if response.len < 512 {
 		response.len
@@ -675,7 +677,7 @@ fn test_conn_state_is_pooled_with_buffers_retained() ! {
 }
 
 fn test_consumed_large_read_buffer_preserves_pipelined_request() {
-	consumed := 'x'.repeat(128 * 1024)
+	consumed := strings.repeat(`x`, 128 * 1024)
 	pending := 'GET /next HTTP/1.1\r\nHost: x\r\n\r\n'
 	mut cs := ConnState{
 		read_buf: (consumed + pending).bytes()
@@ -853,12 +855,42 @@ fn test_timeout_sweep_is_throttled_across_ready_batches() ! {
 	// Stay throttled even if the scheduler delays the next call on a loaded runner.
 	w.last_timeout_sweep_ns = time.sys_mono_now() + time.hour
 	previous_sweep := w.last_timeout_sweep_ns
-	sweep_timeouts(mut w)
+	sweep_timeouts(mut w, i64(time.sys_mono_now()))
 	assert w.last_timeout_sweep_ns == previous_sweep
 	assert unsafe { w.conns[sockets[0]] != nil }
 	w.last_timeout_sweep_ns = 0
-	sweep_timeouts(mut w)
+	sweep_timeouts(mut w, i64(time.sys_mono_now()))
 	assert w.last_timeout_sweep_ns > 0
+	assert unsafe { w.conns[sockets[0]] == nil }
+	assert w.parked == 0
+}
+
+fn test_timeout_sweep_judges_write_deadlines_at_poll_time() ! {
+	server := new_server(ServerConfig{
+		family:             .ip
+		port:               0
+		handler:            regression_handler
+		timeout_in_seconds: 1
+	})!
+	epoll_fd := C.epoll_create1(0)
+	assert epoll_fd >= 0
+	defer { C.close(epoll_fd) }
+	mut sockets := [2]i32{}
+	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
+	defer { C.close(sockets[1]) }
+	mut w := new_regression_worker(server, epoll_fd)
+	mut cs := state_for(mut w, sockets[0])
+	parked_at := i64(time.sys_mono_now()) - i64(2 * time.second)
+	cs.write_start_ns = parked_at
+	w.parked++
+	// Another request's handler kept the worker busy past the deadline, but
+	// epoll_wait returned before it expired: the parked peer may have drained its
+	// socket meanwhile, and only the next epoll_wait can report that.
+	sweep_timeouts(mut w, parked_at + i64(500 * time.millisecond))
+	assert w.last_timeout_sweep_ns > 0
+	assert unsafe { w.conns[sockets[0]] != nil }
+	w.last_timeout_sweep_ns = 0
+	sweep_timeouts(mut w, i64(time.sys_mono_now()))
 	assert unsafe { w.conns[sockets[0]] == nil }
 	assert w.parked == 0
 }

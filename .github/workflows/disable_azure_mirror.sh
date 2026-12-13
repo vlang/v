@@ -107,6 +107,42 @@ if [ "$mode" = --try-regional-download ] || [ "$mode" = --try-regional-update ];
     exit 0
 fi
 
+# The ubuntu-26.04 runner image 20261207 has an empty ubuntu.sources, so apt knows no
+# Ubuntu archive and every package is missing. Restore the deb822 sources of the image.
+restore_ubuntu_sources() {
+    local id codename src uris security_uris
+    local file="$apt_root/sources.list.d/ubuntu.sources"
+    local os_release="${V_CI_OS_RELEASE:-/etc/os-release}"
+    id=$(. "$os_release" 2>/dev/null && echo "${ID:-}") || true
+    codename=$(. "$os_release" 2>/dev/null && echo "${VERSION_CODENAME:-}") || true
+    [ "$id" = ubuntu ] && [ -n "$codename" ] && [ -f "$file" ] || return 0
+    # apt-mirrors.txt only lists mirrors; a source has to refer to it.
+    for src in "${sources[@]+"${sources[@]}"}"; do
+        [ "$src" = "$mirrors" ] && continue
+        if awk '{ sub(/#.*/, "") } /ubuntu[.]com\/ubuntu|mirror[+]file:/ { found = 1 }
+            END { exit !found }' "$src"; then
+            return 0
+        fi
+    done
+    if [ -f "$mirrors" ]; then
+        uris='mirror+file:/etc/apt/apt-mirrors.txt'
+        security_uris="$uris"
+    else
+        uris='http://archive.ubuntu.com/ubuntu/'
+        security_uris='http://security.ubuntu.com/ubuntu/'
+    fi
+    echo "RESTORE APT SOURCE: $file"
+    as_root mkdir -p "$apt_root/sources.list.d"
+    printf '%s\n' 'Types: deb' "URIs: $uris" \
+        "Suites: $codename $codename-updates $codename-backports" \
+        'Components: main universe restricted multiverse' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' '' \
+        'Types: deb' "URIs: $security_uris" "Suites: $codename-security" \
+        'Components: main universe restricted multiverse' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' | as_root tee "$file" >/dev/null
+}
+restore_ubuntu_sources
+
 resolves() {
     local status
     if timeout --kill-after=1s 5s getent ahosts "$1" >/dev/null 2>&1; then

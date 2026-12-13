@@ -2,7 +2,6 @@ import os
 import time
 import v.cmdexec
 
-// Each probe runs in a fresh process so its globals start in their initial state.
 const fastc_storage_probe_root = os.join_path(os.vtmp_dir(),
 	'fastc_storage_probe_${os.getpid()}_${time.now().unix_nano()}')
 
@@ -32,7 +31,23 @@ fn main() {
 		os.write_file(os.join_path(root, '${name}.v'), source)!
 		dispatch += '		"${name}" { check_${name}() }\n'
 	}
-	dispatch += '		else { panic("unknown FastC storage case") }\n	}\n}\n'
+	// The optimized probes use disjoint state. Run the registry probe last
+	// because it stores a reference to its local node.
+	dispatch += '
+		"optimized_cases" {
+			check_map_mutation()
+			println("map_mutation")
+			check_fixed_arrays()
+			println("fixed_arrays")
+			check_postfix()
+			println("postfix")
+			check_global_assignment()
+			println("global_assignment")
+		}
+		else { panic("unknown FastC storage case") }
+	}
+}
+'
 	os.write_file(os.join_path(root, 'main.v'), dispatch)!
 	generated := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-nocache',
 		'-no-prealloc', '-no-parallel', '-d', 'no_backtrace', '-cc', 'clang', '-enable-globals',
@@ -64,11 +79,22 @@ fn fastc_storage_probe_program(optimized bool) !string {
 }
 
 fn run_fastc_storage_probe(name string) ! {
-	program := fastc_storage_probe_program(name != 'option_void_callback')!
+	optimized := name != 'option_void_callback'
+	program := fastc_storage_probe_program(optimized)!
+	batch := optimized && os.getenv('VTEST_ONLY_FN') == ''
+	completion := '${program}.passed'
+	if batch && os.is_file(completion) {
+		return
+	}
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
-		'FASTC_STORAGE_CASE': name
+		'FASTC_STORAGE_CASE': if batch { 'optimized_cases' } else { name }
 	})
 	assert run.exit_code == 0, '${name}: ${run.output}'
+	if batch {
+		assert run.output.split_into_lines() == ['map_mutation', 'fixed_arrays', 'postfix',
+			'global_assignment'], run.output
+		os.write_file(completion, '')!
+	}
 }
 
 const fastc_storage_registry = r'module registry

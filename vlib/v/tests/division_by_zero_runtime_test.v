@@ -1,7 +1,7 @@
 import os
 import v.cmdexec
 
-const runtime_panic_program = r'import os
+const runtime_panic_program = r'module main
 
 fn inner(x int) int {
 	if x > 2 {
@@ -55,11 +55,12 @@ fn check_scalar_array(mode string) {
 }
 
 fn main() {
-	if os.args.len == 1 {
+	args := arguments()
+	if args.len == 1 {
 		println(middle(2))
 		return
 	}
-	mode := os.args[1]
+	mode := args[1]
 	match mode {
 		"divide" { println(divide(1, 0)) }
 		"modulo" { println(modulo(3, 0)) }
@@ -93,6 +94,19 @@ fn test_runtime_panics_and_backtraces() ! {
 		'backtrace': 'after backtrace'
 	}
 	suffix := $if windows { '.exe' } $else { '' }
+	mut build_flags := []string{}
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// Use the shard's no-GC mode for both panic probes.
+			build_flags << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Keep the inferred define order to share the module cache.
+			build_flags << '-glibc'
+		}
+	}
 	for debug in [false, true] {
 		exe_path := if debug {
 			os.join_path(bin_dir, 'backtrace_addr2line_probe${suffix}')
@@ -100,8 +114,8 @@ fn test_runtime_panics_and_backtraces() ! {
 			os.join_path(root, 'division_by_zero_test${suffix}')
 		}
 		flags := if debug { ['-g'] } else { []string{} }
-		compilation := cmdexec.run_in_merged_with_env(@VEXE, [...flags, '-o', exe_path, source_path],
-			'', environment)
+		compilation := cmdexec.run_in_merged_with_env(@VEXE, [...flags, ...build_flags, '-o', exe_path,
+			source_path], '', environment)
 		assert compilation.exit_code == 0, 'compilation failed: ${compilation.output}'
 		modes := if debug { ['divide'] } else { ['divide', 'modulo', 'backtrace'] }
 		for mode in modes {
