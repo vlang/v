@@ -231,7 +231,7 @@ vlib/encoding/cbor/tests/hardening_test.v
 vlib/encoding/cbor/tests/rfc8949_appendix_a_test.v
 vlib/encoding/cbor/tests/security_test.v
 vlib/encoding/cbor/tests/smoke_test.v
-vlib/encoding/cbor/tests/time_test.v
+vlib/encoding/cbor/tests/embed_struct_and_time_test.v
 vlib/encoding/cbor/tests/upstream_appendix_a_test.v
 vlib/encoding/csv/csv_reader_eol_test.v
 vlib/encoding/csv/csv_reader_test.v
@@ -244,7 +244,6 @@ vlib/encoding/iconv/iconv_test.v
 vlib/encoding/leb128/leb128_test.v
 vlib/encoding/txtar/txtar_test.v
 vlib/encoding/utf8/east_asian/east_asian_width_test.v
-vlib/encoding/utf8/utf8_is_punct_test.v
 vlib/encoding/utf8/utf8_util_test.v
 vlib/encoding/utf8/validate/encoding_utf8_test.v
 vlib/encoding/vorbis/vorbis_test.v
@@ -458,7 +457,7 @@ vlib/net/websocket/websocket_proxy_test.v
 vlib/net/websocket/websocket_test.v
 vlib/os/cmdline/cmdline_test.v
 vlib/os/command_test.v
-vlib/os/dir_expansions_test.v
+vlib/os/dir_expansions_and_executable_path_test.v
 vlib/os/environment_test.v
 vlib/os/file_buffering_test.v
 vlib/os/file_le_be_test.v
@@ -534,11 +533,10 @@ vlib/sync/channel_select_fifo_test.v
 vlib/sync/channel_select_test.v
 vlib/sync/channel_send_test.v
 vlib/sync/channel_try_test.v
-vlib/sync/cond_test.v
+vlib/sync/cond_and_once_with_param_test.v
 vlib/sync/many_times_test.v
 vlib/sync/mutex_test.v
 vlib/sync/once_test.v
-vlib/sync/once_with_param_test.v
 vlib/sync/pool/pool_test.v
 vlib/sync/rwmutex_test.v
 vlib/sync/select_close_test.v
@@ -2288,7 +2286,7 @@ vlib/veb/tests/persistent_connection_test.v
 vlib/veb/tests/static_handler_test.v
 vlib/veb/tests/veb_app_test.v
 vlib/veb/tests/veb_test.v
-vlib/veb/tr_test.v
+vlib/veb/static_host_handler_and_tr_test.v
 vlib/wasm/tests/arith_test.v
 vlib/wasm/tests/block_test.v
 vlib/wasm/tests/call_test.v
