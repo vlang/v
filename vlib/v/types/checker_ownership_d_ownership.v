@@ -10494,7 +10494,14 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 			return
 		}
 		.clone_value, .owned_value {
-			tc.ownership_mark_owned(lhs_name, tc.resolve_type(rhs_id), assign_id)
+			// The drop uses the storage's type: a Cat stored into an Animal owns
+			// the wrapper, not a bare Cat field layout.
+			storage_type := if unalias_type(lhs_type) is SumType {
+				lhs_type
+			} else {
+				tc.resolve_type(rhs_id)
+			}
+			tc.ownership_mark_owned(lhs_name, storage_type, assign_id)
 			return
 		}
 		.reject_copy {
