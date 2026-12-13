@@ -2276,7 +2276,16 @@ fn (s string) trim_chars(cutset string, mode TrimMode) string {
 
 @[direct_array_access]
 fn (s string) trim_runes(cutset string, mode TrimMode) string {
-	s_runes := s.runes()
+	// Decode like `runes()`, but keep where each rune starts, so the result can be cut
+	// from `s` itself: rebuilding it from runes would turn invalid UTF-8 into U+FFFD.
+	mut s_runes := []rune{cap: s.len}
+	mut starts := []int{cap: s.len}
+	for i := 0; i < s.len; {
+		r, char_len := utf8_decode_rune(unsafe { &s.str[i] }, s.len - i)
+		s_runes << r
+		starts << i
+		i += if char_len > 0 { char_len } else { 1 }
+	}
 	cs_runes := cutset.runes()
 	mut pos_left := 0
 	mut pos_right := s_runes.len - 1
@@ -2305,7 +2314,8 @@ fn (s string) trim_runes(cutset string, mode TrimMode) string {
 			return ''
 		}
 	}
-	return s_runes[pos_left..pos_right + 1].string()
+	end := if pos_right + 1 < starts.len { starts[pos_right + 1] } else { s.len }
+	return s.substr(starts[pos_left], end)
 }
 
 // trim_left strips any of the characters given in `cutset` from the left of the string.
