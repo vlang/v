@@ -122,7 +122,7 @@ fn main() {
 }
 
 fn test_specialized_struct_spreads_reject_invalid_overrides_and_sources() {
-	result := check_program('generic_spread_errors', '
+	source := '
 struct Config {
 	name string
 	count int
@@ -144,11 +144,17 @@ fn main() {
 	_ = bad_count(Config{})
 	_ = bad_base[Config](Wrong{})
 }
-')
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('unknown field `missing`'), result.output
-	assert result.output.contains('cannot assign to field `count`: expected `int`, not `string`'), result.output
-	assert result.output.contains('struct `Wrong` is not compatible with struct `Config`'), result.output
+'
+	checked := check_program('generic_spread_errors', source)
+	built := build_program_with_env('generic_spread_errors', source, [
+		'V_CHECK_INSTANCES_IN_BUILD=0',
+	])
+	for result in [checked, built] {
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('unknown field `missing`'), result.output
+		assert result.output.contains('cannot assign to field `count`: expected `int`, not `string`'), result.output
+		assert result.output.contains('struct `Wrong` is not compatible with struct `Config`'), result.output
+	}
 }
 
 fn test_specialized_struct_literals_preserve_defaults_spreads_and_options() {
