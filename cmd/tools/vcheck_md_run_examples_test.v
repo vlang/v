@@ -101,3 +101,14 @@ fn test_an_example_runs_with_an_empty_stdin() {
 		[], {})
 	assert res.exit_code == 0, res.output
 }
+
+fn test_inline_assert_in_unformatted_example_runs() {
+	res := check('inline_assert', '```v nofmt\nfn main() { assert false }\n```\n', [], {})
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('failed when it was run'), res.output
+}
+
+fn test_assert_in_comments_and_strings_does_not_run_an_example() {
+	res := check('text_only', "```v nofmt\n/*\nassert false\n*/\nprintln('text\nassert false\n')\nexit(3)\n```\n", [], {})
+	assert res.exit_code == 0, res.output
+}

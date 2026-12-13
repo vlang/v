@@ -9,6 +9,9 @@ import rand
 import term
 import time
 import v.help
+import v.pref
+import v.scanner
+import v.token
 import v.cmdexec
 import regex
 
@@ -675,9 +678,23 @@ fn silent_cmdexecute(cmd string) int {
 	return res.exit_code
 }
 
-// example_has_assert tells whether an example states something that only running it can check.
-fn example_has_assert(lines []string) bool {
-	return lines.any(it.trim_space().starts_with('assert '))
+// example_has_assert skips comments and string contents, including multiline text.
+fn example_has_assert(source string) bool {
+	if !source.contains('assert') {
+		return false
+	}
+	mut files := token.FileSet.new()
+	file := files.add_file('example.v', source.len)
+	mut scan := scanner.new_scanner(pref.new_preferences(), .normal)
+	scan.init(file, source)
+	for {
+		match scan.scan() {
+			.key_assert { return true }
+			.eof { return false }
+			else {}
+		}
+	}
+	return false
 }
 
 // run_example runs a compiled example in the folder of the check, with an empty stdin, and
@@ -710,7 +727,7 @@ fn (mut f MDFile) check_examples() {
 		os.write_file(vfile, vcontent) or { panic(err) }
 		mut acommands := e.command.fields()
 		nofmt := 'nofmt' in acommands
-		should_run := !compile_only && 'norun' !in acommands && example_has_assert(e.text)
+		should_run := !compile_only && 'norun' !in acommands
 		for command in acommands {
 			if command in example_modifiers {
 				// they change how the other keywords are checked, and are no check themselves
@@ -737,7 +754,7 @@ fn (mut f MDFile) check_examples() {
 						f.errors++
 						continue
 					}
-					if should_run {
+					if should_run && example_has_assert(vcontent) {
 						// The example makes a claim with `assert`; a claim that is only
 						// compiled can stop being true without anyone noticing.
 						if !os.exists(efile) {
