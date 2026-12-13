@@ -2,9 +2,13 @@ import os
 
 fn test_comptime_type_conditions_preserve_local_and_parameter_types() {
 	directory := os.join_path(os.vtmp_dir(), 'comptime_local_type_${os.getpid()}')
-	os.mkdir_all(directory) or { panic(err) }
+	os.mkdir_all(os.join_path(directory, 'nums')) or { panic(err) }
 	defer { os.rmdir_all(directory) or {} }
+	os.write_file(os.join_path(directory, 'nums', 'nums.v'), 'module nums\npub struct Number {\npub:\n width f64\n}\n') or {
+		panic(err)
+	}
 	main_path := os.join_path(directory, 'main.v')
+	module_path := [directory, '@vlib', '@vmodules'].join(os.path_delimiter)
 	// Every case is a function of one program, so a `$compile_error` in any of them fails it.
 	mut declarations := []string{}
 	mut calls := []string{}
@@ -60,11 +64,44 @@ fn check_mut_parameters() {
 }
 '
 	calls << 'check_mut_parameters()'
-	os.write_file(main_path, 'module main\n${declarations.join('\n')}\nfn main() {\n${calls.join('\n')}\n}\n') or {
+	declarations << 'struct IifeApp {
+mut:
+	count int
+}
+fn check_parenthesized_call() {
+	mut app := &IifeApp{count: 12}
+	value := ((fn [mut app] (offset int) f64 {
+		app.count += offset
+		return nums.Number{width: app.count}.width
+	}))(3)
+	assert value == 15.0
+	assert app.count == 15
+}
+'
+	calls << 'check_parenthesized_call()'
+	os.write_file(main_path, 'module main\nimport nums\n${declarations.join('\n')}\nfn main() {\n${calls.join('\n')}\n}\n') or {
 		panic(err)
 	}
-	checked := os.exec([@VEXE, '-b', 'c', '-check', main_path])
+	mut compiler := [@VEXE]
+	mut run_flags := ['-b', 'c', '-path', module_path]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		msan := job == 'sanitize-memory-clang'
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if msan || asan_glibc {
+			// Match host inference's define order so the builds share the module cache.
+			compiler << '-glibc'
+		}
+		if msan {
+			// Use the cacheable default C backend and find nums beside main.v.
+			run_flags = ['-gc', 'none']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			run_flags << ['-gc', 'none']
+		}
+	}
+	checked := os.exec([...compiler, '-b', 'c', '-no-builtin', '-check', '-path', module_path,
+		main_path])
 	assert checked.exit_code == 0, checked.output
-	result := os.exec([@VEXE, '-b', 'c', 'run', main_path])
+	result := os.exec([...compiler, ...run_flags, 'run', main_path])
 	assert result.exit_code == 0, result.output
 }

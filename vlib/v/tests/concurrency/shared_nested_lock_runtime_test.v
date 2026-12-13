@@ -1,8 +1,8 @@
 import os
 import time
 
-const source_run_poll_interval = 50 * time.millisecond
-const source_run_timeout_ticks = 600
+const source_run_poll_interval = 5 * time.millisecond
+const source_run_timeout = 30 * time.second
 
 struct SourceRunResult {
 	code   int
@@ -17,10 +17,9 @@ fn run_lock_probe(executable_path string, mode string) !SourceRunResult {
 	// descendant cannot keep stdout_slurp() waiting for EOF.
 	p.use_pgroup = true
 	p.run()
-	mut timeout_ticks := 0
-	for p.is_alive() && timeout_ticks < source_run_timeout_ticks {
+	watch := time.new_stopwatch()
+	for p.is_alive() && watch.elapsed() < source_run_timeout {
 		time.sleep(source_run_poll_interval)
-		timeout_ticks++
 	}
 	if p.is_alive() {
 		p.signal_pgkill()
@@ -129,8 +128,15 @@ fn test_shared_lock_runtime() ! {
 	source_path := os.join_path(base_dir, 'main.v')
 	executable_path := os.join_path(base_dir, 'program' + $if windows { '.exe' } $else { '' })
 	os.write_file(source_path, shared_lock_program)!
+	mut flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// Share the shard's no-GC module cache for these lock probes.
+			flags << ['-gc', 'none', '-glibc']
+		}
+	}
 	// Compile before starting the watchdog for either child.
-	compiled := os.exec([@VEXE, '-o', executable_path, source_path])
+	compiled := os.exec([@VEXE, ...flags, '-o', executable_path, source_path])
 	assert compiled.exit_code == 0, compiled.output
 
 	$if !windows {

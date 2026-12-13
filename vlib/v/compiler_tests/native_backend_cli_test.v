@@ -3,7 +3,10 @@ module main
 import os
 import v.cmdexec
 import v.pref
+import v.util.vtest.native_fixture
 
+const native_backend_cli_compiler = os.join_path(@VEXEROOT, 'native_backend_cli_v_${os.getpid()}' +
+	$if windows { '.exe' } $else { '' })
 const native_backend_aliases = [
 	['-native'],
 	['-b', 'native'],
@@ -11,6 +14,15 @@ const native_backend_aliases = [
 	['-b=native'],
 	['-backend=native'],
 ]
+
+fn testsuite_begin() {
+	// The CLI probes both native backends and tools that find resources beside V.
+	native_fixture.build('amd64,arm64', @VEXE, native_backend_cli_compiler)
+}
+
+fn testsuite_end() {
+	os.rm(native_backend_cli_compiler) or {}
+}
 
 fn native_backend_cli_can_run() bool {
 	$if linux && amd64 {
@@ -23,7 +35,7 @@ fn native_backend_cli_can_run() bool {
 }
 
 fn run_native_backend_cli(args []string, root string, vflags string) os.Result {
-	return cmdexec.run_in_merged_with_env(@VEXE, args, root, {
+	return cmdexec.run_in_merged_with_env(native_backend_cli_compiler, args, root, {
 		'VFLAGS': vflags
 	})
 }
