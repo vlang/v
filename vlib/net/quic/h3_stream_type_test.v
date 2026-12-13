@@ -13,8 +13,8 @@ fn test_classify_h3_unidirectional_stream_type_known_kinds() {
 }
 
 fn test_parse_h3_unidirectional_stream_header_control() {
-	buf := [u8(0x00)]
-	header := parse_h3_unidirectional_stream_header(buf) or { panic('expected a decoded header') }
+	buf := [u8(0x00)]!
+	header := parse_h3_unidirectional_stream_header(buf[..]) or { panic('expected a decoded header') }
 	assert header.kind == .control
 	assert header.raw_type == 0x00
 	assert header.push_id == none
@@ -42,8 +42,8 @@ fn test_parse_h3_unidirectional_stream_header_push_id_at_varint_max() {
 }
 
 fn test_parse_h3_unidirectional_stream_header_reserved() {
-	buf := [u8(0x21)]
-	header := parse_h3_unidirectional_stream_header(buf) or { panic('expected a decoded header') }
+	buf := [u8(0x21)]!
+	header := parse_h3_unidirectional_stream_header(buf[..]) or { panic('expected a decoded header') }
 	assert header.kind == .reserved
 }
 
@@ -65,16 +65,15 @@ fn test_parse_h3_unidirectional_stream_header_returns_none_on_empty_buffer() {
 fn test_parse_h3_unidirectional_stream_header_returns_none_on_partial_type_varint() {
 	// 0xC0-prefixed first byte declares an 8-byte varint -- one byte alone
 	// is not enough, and this must be "wait for more", not an error.
-	buf := [u8(0xC0)]
-	assert h3_header_is_none(buf)
+	buf := [u8(0xC0)]!
+	assert h3_header_is_none(buf[..])
 }
 
 fn test_parse_h3_unidirectional_stream_header_returns_none_on_partial_push_id() {
 	// Stream Type byte (push, 1 byte) present, but the Push ID varint's
 	// declared length exceeds what's buffered so far.
-	mut buf := [u8(h3_push_stream_type)]
-	buf << u8(0x40) // 2-byte varint prefix, second byte missing
-	assert h3_header_is_none(buf)
+	buf := [u8(h3_push_stream_type), 0x40]! // 2-byte varint prefix, second byte missing
+	assert h3_header_is_none(buf[..])
 }
 
 fn test_parse_h3_unidirectional_stream_header_incremental_feed_byte_by_byte() {
