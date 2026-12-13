@@ -29,6 +29,7 @@ const ecdsa_sig01_message = 'D28445A201260300A1044231315454686973206973207468652
 const key_bound_unprotected_alg_message = 'D28440A201260442313154546869732069732074686520636F6E74656E742E584087DB0D2E5571843B78AC33ECB2830DF7B6E0A4D5B7376DE336B23C591C90C425317E56127FBE04370097CE347087B233BF722B64072BEB4486BDA4031D27244F'
 
 const sample_payload = 'This is the content.'.bytes()
+const test_payload = 'payload'.bytes()
 
 fn sign1_unchecked(payload []u8, key Key, protected Headers, unprotected Headers) ![]u8 {
 	body_protected := protected.encode_protected()!
@@ -132,7 +133,7 @@ fn test_verify1_rejects_unknown_critical_label() {
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	hp.critical = [i64(99)]
-	signed := sign1_unchecked('payload'.bytes(), priv_key, hp, Headers{})!
+	signed := sign1_unchecked(test_payload, priv_key, hp, Headers{})!
 	if _ := verify1(signed, pub_key) {
 		assert false, 'must reject unknown crit label'
 	} else {
@@ -149,9 +150,9 @@ fn test_verify1_accepts_known_critical_label() {
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	hp.critical = [i64(1)]
-	signed := sign1('payload'.bytes(), priv_key, protected: hp)!
+	signed := sign1(test_payload, priv_key, protected: hp)!
 	got := verify1(signed, pub_key)!
-	assert got == 'payload'.bytes()
+	assert got == test_payload
 }
 
 fn test_verify1_rejects_critical_in_unprotected_header() {
@@ -161,7 +162,7 @@ fn test_verify1_rejects_critical_in_unprotected_header() {
 	hp.algorithm = .eddsa
 	mut hu := Headers{}
 	hu.critical = [i64(1)]
-	signed := sign1_unchecked('payload'.bytes(), priv_key, hp, hu)!
+	signed := sign1_unchecked(test_payload, priv_key, hp, hu)!
 	if _ := verify1(signed, pub_key) {
 		assert false, 'crit in unprotected headers must be rejected'
 	} else {
@@ -178,7 +179,7 @@ fn test_verify1_rejects_critical_label_missing_from_protected_header() {
 	hp.critical = [i64(4)]
 	mut hu := Headers{}
 	hu.kid = 'kid-1'.bytes()
-	signed := sign1_unchecked('payload'.bytes(), priv_key, hp, hu)!
+	signed := sign1_unchecked(test_payload, priv_key, hp, hu)!
 	if _ := verify1(signed, pub_key) {
 		assert false, 'crit labels must be present in protected headers'
 	} else {
@@ -194,7 +195,7 @@ fn test_sign1_rejects_key_alg_mismatch() {
 	key.alg = .es256 // wrong intent for an OKP key
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	if _ := sign1('payload'.bytes(), key, protected: hp) {
+	if _ := sign1(test_payload, key, protected: hp) {
 		assert false, 'must reject alg mismatch'
 	} else {
 		assert err is AlgorithmMismatch
@@ -213,7 +214,7 @@ fn test_sign1_rejects_invalid_header_buckets_on_creation() {
 			critical: [i64(1)]
 		},
 	] {
-		if _ := sign1('payload'.bytes(), key,
+		if _ := sign1(test_payload, key,
 			protected:   protected
 			unprotected: unprotected
 		) {
@@ -238,12 +239,11 @@ fn test_sign1_decode_preserves_text_algorithm() {
 }
 
 fn test_sign1_external_aad_changes_signature() {
-	payload := 'payload'.bytes()
 	key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	a := sign1(payload, key, protected: hp)!
-	b := sign1(payload, key, protected: hp, external_aad: 'context'.bytes())!
+	a := sign1(test_payload, key, protected: hp)!
+	b := sign1(test_payload, key, protected: hp, external_aad: 'context'.bytes())!
 	assert a != b
 }
 
@@ -301,11 +301,11 @@ fn test_sign1_untagged_roundtrip() {
 	pub_key := Key.okp_public(.ed25519, eddsa_x)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	signed := sign1('payload'.bytes(), priv_key, protected: hp, untagged: true)!
+	signed := sign1(test_payload, priv_key, protected: hp, untagged: true)!
 	// First byte must be 0x84 (array(4)), not 0xD2 (tag 18).
 	assert signed[0] == 0x84
 	got := verify1(signed, pub_key)!
-	assert got == 'payload'.bytes()
+	assert got == test_payload
 }
 
 fn test_sign1_enforces_key_operations() {
@@ -313,13 +313,13 @@ fn test_sign1_enforces_key_operations() {
 	signing_key.key_ops = [.verify]
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	if _ := sign1('payload'.bytes(), signing_key, protected: hp) {
+	if _ := sign1(test_payload, signing_key, protected: hp) {
 		assert false, 'key_ops without sign must reject signing'
 	} else {
 		assert err.msg().contains('key_ops')
 	}
 
-	signed := sign1('payload'.bytes(), Key.okp_private(.ed25519, eddsa_x, eddsa_d), protected: hp)!
+	signed := sign1(test_payload, Key.okp_private(.ed25519, eddsa_x, eddsa_d), protected: hp)!
 	mut verification_key := Key.okp_public(.ed25519, eddsa_x)
 	verification_key.key_ops = [.sign]
 	if _ := verify1(signed, verification_key) {
@@ -356,10 +356,10 @@ fn test_sign1_derives_public_key_when_private_okp_x_is_absent() {
 	key := Key.decode(decoded.encode()!)!
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	signed := sign1('payload'.bytes(), key, protected: hp)!
+	signed := sign1(test_payload, key, protected: hp)!
 	public_key := Key.okp_public(.ed25519, eddsa_x)
-	assert verify1(signed, public_key)! == 'payload'.bytes()
-	assert verify1(signed, key)! == 'payload'.bytes()
+	assert verify1(signed, public_key)! == test_payload
+	assert verify1(signed, key)! == test_payload
 }
 
 fn test_sign1_rejects_ec_public_coordinates_mismatching_scalar() {
