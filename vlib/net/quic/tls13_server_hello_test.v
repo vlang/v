@@ -257,7 +257,8 @@ fn test_parse_extension_list_rejects_duplicate_extension() {
 }
 
 fn test_parse_extension_list_rejects_truncated_header() {
-	parse_extension_list([u8(0x00), 0x2b, 0x00]) or {
+	body := [u8(0x00), 0x2b, 0x00]!
+	parse_extension_list(body[..]) or {
 		assert err.msg().contains('truncated')
 		return
 	}
@@ -265,7 +266,8 @@ fn test_parse_extension_list_rejects_truncated_header() {
 }
 
 fn test_parse_extension_list_rejects_length_exceeding_buffer() {
-	parse_extension_list([u8(0x00), 0x2b, 0x00, 0x05, 0x01]) or {
+	body := [u8(0x00), 0x2b, 0x00, 0x05, 0x01]!
+	parse_extension_list(body[..]) or {
 		assert err.msg().contains('exceeding')
 		return
 	}
@@ -273,8 +275,8 @@ fn test_parse_extension_list_rejects_length_exceeding_buffer() {
 }
 
 fn test_parse_encrypted_extensions_empty() {
-	body := [u8(0x00), 0x00]
-	extensions := parse_encrypted_extensions(body)!
+	body := [u8(0x00), 0x00]!
+	extensions := parse_encrypted_extensions(body[..])!
 	assert extensions.len == 0
 }
 
@@ -293,10 +295,14 @@ fn test_parse_encrypted_extensions_with_quic_transport_parameters() {
 	assert decoded.max_idle_timeout? == 30000
 }
 
+// A four-byte list containing one extension with no data.
+fn build_test_single_empty_extension(typ u16) [6]u8 {
+	return [u8(0), 4, u8(typ >> 8), u8(typ), 0, 0]!
+}
+
 fn test_parse_encrypted_extensions_rejects_early_data() {
-	ext := encode_extension(ext_early_data, []u8{}) or { panic(err) }
-	body := build_test_u16_vector(ext)
-	parse_encrypted_extensions(body) or {
+	body := build_test_single_empty_extension(ext_early_data)
+	parse_encrypted_extensions(body[..]) or {
 		assert err.msg().contains('early_data')
 		return
 	}
@@ -311,7 +317,8 @@ fn test_parse_encrypted_extensions_rejects_early_data() {
 // per-message table, illegal in EncryptedExtensions regardless of what was
 // offered -- passed through unrejected.
 fn test_parse_encrypted_extensions_rejects_key_share() {
-	ext := encode_extension(ext_key_share, [u8(0), 0x17, 0, 0]) or { panic(err) }
+	data := [u8(0), 0x17, 0, 0]!
+	ext := encode_extension(ext_key_share, data[..]) or { panic(err) }
 	body := build_test_u16_vector(ext)
 	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('0x0033') // ext_key_share == 0x33
@@ -323,9 +330,8 @@ fn test_parse_encrypted_extensions_rejects_key_share() {
 }
 
 fn test_parse_encrypted_extensions_accepts_empty_server_name() {
-	ext := encode_extension(ext_server_name, []u8{}) or { panic(err) }
-	body := build_test_u16_vector(ext)
-	extensions := parse_encrypted_extensions(body)!
+	body := build_test_single_empty_extension(ext_server_name)
+	extensions := parse_encrypted_extensions(body[..])!
 	found := find_extension(extensions, ext_server_name) or {
 		panic('expected server_name to be present')
 	}
@@ -341,7 +347,8 @@ fn test_parse_encrypted_extensions_accepts_empty_server_name() {
 // empty."), but this was never validated -- a malformed non-empty payload
 // passed through silently.
 fn test_parse_encrypted_extensions_rejects_nonempty_server_name() {
-	ext := encode_extension(ext_server_name, [u8(1), 2, 3]) or { panic(err) }
+	data := [u8(1), 2, 3]!
+	ext := encode_extension(ext_server_name, data[..]) or { panic(err) }
 	body := build_test_u16_vector(ext)
 	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('server_name')
@@ -352,8 +359,8 @@ fn test_parse_encrypted_extensions_rejects_nonempty_server_name() {
 }
 
 fn test_parse_encrypted_extensions_accepts_wellformed_supported_groups() {
-	ext := encode_extension(ext_supported_groups, [u8(0), 2, u8(named_group_secp256r1 >> 8),
-		u8(named_group_secp256r1)]) or { panic(err) }
+	data := [u8(0), 2, u8(named_group_secp256r1 >> 8), u8(named_group_secp256r1)]!
+	ext := encode_extension(ext_supported_groups, data[..]) or { panic(err) }
 	body := build_test_u16_vector(ext)
 	extensions := parse_encrypted_extensions(body)!
 	found := find_extension(extensions, ext_supported_groups) or {
@@ -371,7 +378,8 @@ fn test_parse_encrypted_extensions_accepts_wellformed_supported_groups() {
 // present previously parsed successfully into an opaque, never-consumed
 // extension.
 fn test_parse_encrypted_extensions_rejects_malformed_supported_groups() {
-	ext := encode_extension(ext_supported_groups, [u8(0), 2, 0xAA]) or { panic(err) }
+	data := [u8(0), 2, 0xAA]!
+	ext := encode_extension(ext_supported_groups, data[..]) or { panic(err) }
 	body := build_test_u16_vector(ext)
 	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('supported_groups')
@@ -382,7 +390,8 @@ fn test_parse_encrypted_extensions_rejects_malformed_supported_groups() {
 }
 
 fn test_parse_encrypted_extensions_rejects_length_mismatch() {
-	parse_encrypted_extensions([u8(0x00), 0x05]) or {
+	body := [u8(0x00), 0x05]!
+	parse_encrypted_extensions(body[..]) or {
 		assert err.msg().contains('does not match')
 		return
 	}
