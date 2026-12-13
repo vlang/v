@@ -20,7 +20,12 @@ fn test_create_temp_file() {
 		assert !seen[path]
 		seen[path] = true
 		paths << path
-		f.write_string('content ${i}')!
+		expected := 'content ${i}'
+		f.write_string(expected)!
+		f.seek(0, .start)!
+		mut bytes := []u8{len: expected.len}
+		assert f.read(mut bytes)! == expected.len
+		assert bytes.bytestr() == expected
 		f.close()
 	}
 	for i, path in paths {

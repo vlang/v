@@ -16,21 +16,21 @@ import crypto.rand
 // truncated. The file is not removed automatically: close the handle and
 // remove the path when it is no longer needed.
 pub fn create_temp_file(dir string) !(string, File) {
-	base := if dir == '' { temp_dir() } else { dir }
-	if !is_dir(base) {
-		return error('os.create_temp_file: `${base}` is not a directory')
+	directory := if dir == '' { temp_dir() } else { dir }
+	if !is_dir(directory) {
+		return error('os.create_temp_file: `${directory}` is not a directory')
 	}
 	for _ in 0 .. 100 {
 		suffix := rand.bytes(16)!.hex()
-		path := join_path(base, 'v_tmp_${suffix}')
-		file := open_file(path, 'wx', 0o600) or {
+		path := join_path(directory, 'v_tmp_${suffix}')
+		file := open_file(path, 'wx+b', 0o600) or {
 			if exists(path) {
 				// A name collision: draw another name.
 				continue
 			}
-			return error('os.create_temp_file: cannot create a file in `${base}`: ${err}')
+			return error('os.create_temp_file: cannot create a file in `${directory}`: ${err}')
 		}
 		return path, file
 	}
-	return error('os.create_temp_file: cannot create a unique file in `${base}`')
+	return error('os.create_temp_file: cannot create a unique file in `${directory}`')
 }
