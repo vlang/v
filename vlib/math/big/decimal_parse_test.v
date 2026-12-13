@@ -3,13 +3,17 @@ module big
 fn test_decimal_parse_boundaries() {
 	ten := integer_from_int(10)
 	prefixes := ['', '+', '-']!
+	mut previous_size := 0
+	mut next_magnitude := one_int
 	for size in [1, 2, 8, 9, 10, 17, 18, 19, 20, 99, 100, 143, 144, 145, 287, 288, 289, 575, 576,
 		577, 1000, 1151, 1152, 1153, 2000, 10_000, 16_383, 16_384, 16_385, 18_432, 18_433]! {
 		// Use powers of ten as the reference for these patterned inputs.
 		zeros := '0'.repeat(size)
 		power := '1' + zeros[1..]
-		magnitude := ten.pow(u32(size - 1))
-		next_magnitude := magnitude * ten
+		// Adjacent sizes share a power of ten.
+		magnitude := if size == previous_size + 1 { next_magnitude } else { ten.pow(u32(size - 1)) }
+		next_magnitude = magnitude * ten
+		previous_size = size
 		magnitudes := [zero_int, next_magnitude - one_int, magnitude, next_magnitude + one_int]!
 		first_prefix := if size < 10_000 { 0 } else { 2 }
 		for i, text in [zeros, '9'.repeat(size), power, power + '1']! {
