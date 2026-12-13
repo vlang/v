@@ -4,14 +4,13 @@ module c
 import v.flat
 import v.types
 
-#define v_cgen_has_prealloc_root() (g_memory_block != 0)
-
-fn C.v_cgen_has_prealloc_root() bool
+// Read the TLS slot without calling a helper that could allocate a new root.
+#define V_CGEN_HAS_PREALLOC_ROOT (g_memory_block != 0)
 
 fn probe_checker_signature_thread(arg voidptr) bool {
 	_ = checker_signature_support_thread(arg)
 	$if prealloc {
-		return !C.v_cgen_has_prealloc_root()
+		return C.V_CGEN_HAS_PREALLOC_ROOT == 0
 	}
 	return true
 }
@@ -19,7 +18,7 @@ fn probe_checker_signature_thread(arg voidptr) bool {
 fn probe_optional_selection_thread(arg voidptr) bool {
 	_ = optional_support_selection_thread(arg)
 	$if prealloc {
-		return !C.v_cgen_has_prealloc_root()
+		return C.V_CGEN_HAS_PREALLOC_ROOT == 0
 	}
 	return true
 }
@@ -34,7 +33,7 @@ fn probe_unscoped_signature_thread(arg voidptr) {
 	a := unsafe { &UnscopedSignatureProbe(arg) }
 	_ = checker_signature_support_thread(a.worker)
 	$if prealloc {
-		a.ready <- C.v_cgen_has_prealloc_root()
+		a.ready <- (C.V_CGEN_HAS_PREALLOC_ROOT != 0)
 		_ = <-a.release
 		// The consumer has read the unscoped results and no longer needs them.
 		unsafe { prealloc_thread_cleanup() }
