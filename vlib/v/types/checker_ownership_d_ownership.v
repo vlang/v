@@ -14380,12 +14380,21 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(fn_name string) bool 
 
 // ownership_string_interp_allocates reports whether the interpolation `id` always builds a
 // new string. A single part lowers to the part itself: a borrowed string, or a `str()` result
-// that may return a field. Literal text that still holds `${` can be the nested `match`/`if`
-// form, which lowers to a branch value.
+// that may return a field. Only the builtin `str()` of a number, `bool` or `rune` makes a single
+// part new storage (or a literal, whose free is a no-op). Literal text that still holds `${`
+// can be the nested `match`/`if` form, which lowers to a branch value.
 pub fn (tc &TypeChecker) ownership_string_interp_allocates(id flat.NodeId) bool {
 	if !tc.valid_node_id(id) { return false }
 	node := tc.a.node(id)
-	if node.kind != .string_interp || node.children_count < 2 { return false }
+	if node.kind != .string_interp || node.children_count == 0 { return false }
+	if node.children_count == 1 {
+		part_id := tc.a.child(node, 0)
+		if tc.a.node(part_id).kind in [.string_literal, .directive] { return false }
+		// An alias keeps its own type here, so its `str()` method is not mistaken for the builtin.
+		part_type := tc.resolve_type(part_id)
+		return part_type is Primitive || part_type is Rune || part_type is ISize
+			|| part_type is USize
+	}
 	for i in 0 .. node.children_count {
 		part := tc.a.child_node(node, i)
 		if part.kind == .string_literal && part.value_text().contains('\${') { return false }

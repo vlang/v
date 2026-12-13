@@ -72,6 +72,12 @@ fn grow(s string, n int) string {
 	return acc
 }
 
+fn numbered(n int) int {
+	mut w := "\${n + 1000}"
+	w += "!"
+	return w.len
+}
+
 fn main() {
 	x := "ab".repeat(f("x".repeat(2)))
 	mut n := 0
@@ -113,6 +119,10 @@ fn main() {
 	n += fails(g(x)) or { err.msg().len }
 	z := "\${same(x)}?"
 	eprintln("END kept")
+	eprintln("BEGIN number")
+	n += f("\${n}")
+	n += numbered(n)
+	eprintln("END number")
 	eprintln("BEGIN grow")
 	w := grow(x, 1)
 	eprintln("END grow")
@@ -152,10 +162,41 @@ fn test_autofree_frees_fresh_call_result_args() {
 			'loop':       2
 			'copied':     3
 			'kept':       0
+			'number':     3
 			'grow':       1
 		} {
 			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
 			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'
 		}
 	}
+}
+
+const autofree_call_result_assert_source = 'fn g(s string) string {
+	return s + "!"
+}
+
+fn f(s string) int {
+	return s.len
+}
+
+fn main() {
+	x := "ab".repeat(f("x".repeat(2)))
+	assert f(g(x)) == 99
+}
+'
+
+// The call result of a failed assert operand is kept in its own temporary, so the
+// assert still reports it after the fresh argument was released.
+fn test_autofree_assert_reports_call_result_with_fresh_args() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_call_result_assert_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_call_result_assert_source)!
+	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+		'-gc', 'none', 'run', source])
+	assert out.exit_code != 0, out.output
+	assert out.output.contains('assert f(g(x)) == 99'), out.output
+	assert out.output.contains('left value: f(g(x)) = 5'), out.output
+	assert out.output.contains('right value: 99'), out.output
 }

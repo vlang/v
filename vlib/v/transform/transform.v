@@ -307,6 +307,7 @@ mut:
 	mut_value_ident_nodes               map[int]bool
 	ordering_snapshot_names             map[string]bool
 	assert_watch                        AssertOperandWatch
+	assert_operand_scan                 bool // operand_hoists_value_branch ignores autofree argument temps
 	pointer_value_lvalues               map[string]bool
 	pointer_value_rvalues               map[string]bool
 	fixed_array_value_rvalues           map[string]bool
@@ -24870,9 +24871,15 @@ fn (mut t Transformer) assert_reports_operands(cond flat.Node) bool {
 		|| cond.op !in [.eq, .ne, .lt, .gt, .le, .ge] {
 		return false
 	}
-	// Value `if`/`match` operands are materialized into their own temps.
-	return !t.operand_hoists_value_branch(t.a.child(&cond, 0))
-		&& !t.operand_hoists_value_branch(t.a.child(&cond, 1))
+	// Value `if`/`match` operands are materialized into their own temps. Autofree argument
+	// temps are not: the call result is kept in its own temp, which stays readable after the
+	// arguments are released, because the callee only reads them.
+	saved_scan := t.assert_operand_scan
+	t.assert_operand_scan = true
+	hoists := t.operand_hoists_value_branch(t.a.child(&cond, 0))
+		|| t.operand_hoists_value_branch(t.a.child(&cond, 1))
+	t.assert_operand_scan = saved_scan
+	return !hoists
 }
 
 // transform_watched_assert_operand transforms an operand of the assert comparison
@@ -29396,7 +29403,7 @@ fn (mut t Transformer) operand_hoists_value_branch(id flat.NodeId) bool {
 			return true
 		}
 	}
-	if node.kind == .call && !isnil(t.tc) && t.tc.autofree_mode {
+	if node.kind == .call && !t.assert_operand_scan && !isnil(t.tc) && t.tc.autofree_mode {
 		for typ in t.autofree_call_cleanup_types(id, node) {
 			if typ != 0 {
 				return true
