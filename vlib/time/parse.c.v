@@ -240,9 +240,10 @@ pub fn parse_rfc3339(s string) !Time {
 		false
 	}
 
-	if is_date {
-		year, month, day = check_and_extract_date(s)!
+	if !is_date {
+		return error('invalid date part of RFC 3339: expected YYYY-MM-DD')
 	}
+	year, month, day = check_and_extract_date(s)!
 	if s.len <= date_format_buffer.len {
 		return error('date-time too short to parse')
 	}
