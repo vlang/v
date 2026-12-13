@@ -491,8 +491,15 @@ fn test_save_raw_data_writes_the_same_bytes_as_get_raw_bytes() {
 // Layout: get_bbox, get_chars_bbox, draw_text, draw_glyph
 // ---------------------------------------------------------------------
 
+// Layout updates the previous glyph index in each kerning table.
+fn font_for_layout_tests() TTF_File {
+	mut tf := font_for_glyph_tests()
+	tf.kern = bitmap_font.kern.clone()
+	return tf
+}
+
 fn test_get_bbox_of_an_empty_string_is_only_the_line_height() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 40)
 	w, h := bmp.get_bbox('')
 	assert w == 0
@@ -501,7 +508,7 @@ fn test_get_bbox_of_an_empty_string_is_only_the_line_height() {
 }
 
 fn test_get_bbox_advances_by_the_glyph_width() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 40)
 	one_w, one_h := bmp.get_bbox('A')
 	assert one_w == 16
@@ -513,7 +520,7 @@ fn test_get_bbox_advances_by_the_glyph_width() {
 }
 
 fn test_get_bbox_charges_a_space_for_a_missing_glyph() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 40)
 	space_w, _ := bmp.get_bbox(' ')
 	// U+00E9 and U+263A are both absent from this font, and an unmapped code
@@ -525,7 +532,7 @@ fn test_get_bbox_charges_a_space_for_a_missing_glyph() {
 }
 
 fn test_get_chars_bbox_returns_width_and_height_per_character() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 40)
 	// Two entries per character: the running width and the line height.
 	assert bmp.get_chars_bbox('AB') == [16, 26, 32, 26]
@@ -533,7 +540,7 @@ fn test_get_chars_bbox_returns_width_and_height_per_character() {
 }
 
 fn test_draw_text_returns_the_same_box_as_get_bbox() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 40)
 	bmp.init_filler()
 	tw, th := bmp.draw_text('A')
@@ -544,7 +551,7 @@ fn test_draw_text_returns_the_same_box_as_get_bbox() {
 }
 
 fn test_draw_text_of_an_empty_string_draws_nothing() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 40)
 	bmp.init_filler()
 	w, h := bmp.draw_text('')
@@ -554,7 +561,7 @@ fn test_draw_text_of_an_empty_string_draws_nothing() {
 }
 
 fn test_draw_glyph_returns_the_glyph_box() {
-	tf := load_font()
+	tf := font_for_glyph_tests()
 	mut bmp := new_bmp(&tf, 200, 60)
 	bmp.init_filler()
 	// Glyph 36 is `A`, whose box the table reader reports as (69, 1634).
@@ -565,7 +572,7 @@ fn test_draw_glyph_returns_the_glyph_box() {
 }
 
 fn test_draw_glyph_returns_zero_for_an_invalid_glyph() {
-	tf := load_font()
+	tf := font_for_glyph_tests()
 	mut bmp := new_bmp(&tf, 200, 60)
 	bmp.init_filler()
 	// Glyph 200 is past the end of the table, so `read_glyph` hands back the
@@ -581,8 +588,7 @@ fn test_draw_glyph_returns_zero_for_an_invalid_glyph() {
 // ---------------------------------------------------------------------
 
 fn test_get_justify_space_cw_spreads_the_shortfall() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 200, 40)
+	mut bmp := new_bmp(&bitmap_font, 200, 40)
 	// (20 - 10) / 1 space / 5 px == 2.0
 	assert bmp.get_justify_space_cw('a b', 10, 20, 5) == 2.0
 	// No spaces in the text, so there is nothing to spread.
@@ -592,7 +598,7 @@ fn test_get_justify_space_cw_spreads_the_shortfall() {
 }
 
 fn test_draw_text_block_restores_the_space_width() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 60)
 	bmp.init_filler()
 	bmp.space_cw = 3.0
