@@ -25,8 +25,8 @@ These are:
                Formatting is verified.
   live         Compile hot reload examples with the ´-live´ flag set
                and verify formatting.
-  meta         Compile examples that use `$comptime(...)` with the
-               `-meta` flag set and verify formatting.
+  meta         Compile examples that use `$comptime(...)` and verify formatting.
+               Kept for compatibility; ordinary examples also support `$comptime(...)`.
   ignore       Ignore the example, useful for examples that just use
                the syntax highlighting
   failcompile  Known failing compilation. Useful for examples

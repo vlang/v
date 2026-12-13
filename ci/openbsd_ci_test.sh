@@ -44,6 +44,7 @@ case "$*" in
     'test vlib/v/slow_tests/assembly') record test_inline_assembly ;;
     '-silent test-self')
         [ "$VTEST_JUST_ESSENTIAL" = 1 ] || exit 93
+        [ "$VTEST_RUN_TIMEOUT" = 1800 ] || exit 95
         record run_essential_tests ;;
     '-silent test cmd/tools/vwatch_stdin_test.v') record test_vwatch_stdin ;;
     '-W build-examples') record build_examples ;;

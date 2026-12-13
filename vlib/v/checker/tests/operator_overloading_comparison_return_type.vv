@@ -1,0 +1,20 @@
+struct Token {
+	n int
+}
+
+fn (a Token) == (b Token) int {
+	return a.n - b.n
+}
+
+type Truth = bool
+
+fn (a Token) < (b Token) Truth {
+	return Truth(a.n < b.n)
+}
+
+fn main() {
+	a := Token{n: 2}
+	b := Token{n: 5}
+	println(a == b)
+	println(a < b)
+}

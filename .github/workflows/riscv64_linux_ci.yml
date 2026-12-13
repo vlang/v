@@ -126,6 +126,10 @@ jobs:
             export VFLAGS="-no-retry-compilation -cc cc"
             # Installing runs the compiler on riscv64 first (`v -version`).
             V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=install sh .github/workflows/prepare_v.sh
+            # Under QEMU, vlib/builtin/gc_weak_reference_test.v alone builds 12 programs with
+            # the system gcc, half of them with -prod and the bundled libgc, which takes longer
+            # than the 300 s default limit of one test. Like s390x, allow 30 minutes.
+            export VTEST_RUN_TIMEOUT=1800
             # V3 is the default compiler on Linux. Keep bootstrap fallback-compatible,
             # then make ordinary test compilation fail instead of silently retrying V1.
             ./v test vlib/builtin vlib/os vlib/encoding/binary
