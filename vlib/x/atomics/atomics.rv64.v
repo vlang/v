@@ -3,6 +3,7 @@ module atomics
 // Ordered 32/64-bit word primitives for RISC-V 64 with the A extension.
 // Relaxed orderings emit no fences; acquire/release/acq_rel use the `.aqrl`
 // LR/SC variants; seq_cst additionally uses `fence rw,rw`.
+// Non-relaxed stores provide at least release ordering, including .acq_rel.
 // All pointers must be naturally aligned.
 
 fn load_u32o(ptr &u32, order Ordering) u32 {
@@ -38,14 +39,11 @@ fn store_u32o(ptr &u32, val u32, order Ordering) {
 	asm volatile rv64 {
 		li t0, 4
 		beq o, t0, '1f'
-		li t0, 2
-		beq o, t0, '2f'
+		beqz o, '3f'
+		fence rw, w
 		j '3f'
 		1:
 		fence rw, rw
-		j '3f'
-		2:
-		fence rw, w
 		3:
 		sw val, (ptr)
 		; ; r (ptr)
@@ -126,14 +124,11 @@ fn store_u64o(ptr &u64, val u64, order Ordering) {
 	asm volatile rv64 {
 		li t0, 4
 		beq o, t0, '1f'
-		li t0, 2
-		beq o, t0, '2f'
+		beqz o, '3f'
+		fence rw, w
 		j '3f'
 		1:
 		fence rw, rw
-		j '3f'
-		2:
-		fence rw, w
 		3:
 		sd val, (ptr)
 		; ; r (ptr)

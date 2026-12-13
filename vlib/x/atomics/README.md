@@ -53,7 +53,8 @@ _ = atomics.or_(&value, 0x10, .relaxed) // `or` is a V keyword
 The values are `.relaxed`, `.acquire`, `.release`, `.acq_rel` and `.seq_cst`. Providing a stronger
 ordering than requested is permitted by the memory model: x86 and the C fallback use seq_cst
 instructions for every ordering, and the native non-x86 paths add full barriers for seq_cst while
-relaxed omits them. Dedicated weaker fast paths can be added in later PRs.
+relaxed omits them. On RV64, every non-relaxed store includes a release fence or a stronger
+barrier, including stores using `.acq_rel`.
 
 All pointers must be naturally aligned. The legacy amd64/i386 functions still panic on
 misalignment; the generic API documents the requirement.
