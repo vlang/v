@@ -1653,6 +1653,9 @@ fn (mut t Transformer) array_lvalue_value(value flat.NodeId, typ_id u32) flat.No
 fn (mut t Transformer) detach_owned_array_slice_for_mutation(array_value flat.NodeId, array_type_id u32, changes flat.NodeId) {
 	elem_type := flat.source_type_syntax(array_type_id).raw_base()
 	if !t.owned_array_slice_detach_needed(elem_type) { return }
+	// The lvalue can be a nested selector through a sumtype element, whose type
+	// annotation is unresolved; the append destination's type is the answer.
+	t.set_node_typ(int(array_value), array_type_id)
 	is_slice := t.make_method_call(array_value, 'is_slice_view', []flat.NodeId{})
 	t.set_node_typ(int(is_slice), flat.source_type_bool)
 	t.mark_fn_used('array.is_slice_view')
