@@ -2,13 +2,13 @@ module main
 
 import sample
 
-const value = $comptime(sample.make())
+const struct_value = $comptime(sample.make())
 const private_value = $comptime(sample.make_private())
 const guarded_value = $comptime(sample.make_guarded())
 const bundle = $comptime(sample.make_bundle())
 
 fn main() {
-	assert value.value == 42
+	assert struct_value.value == 42
 	assert private_value.read() == 43
 	assert guarded_value.value == 44
 	assert bundle.first.value == 42

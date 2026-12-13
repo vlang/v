@@ -6,12 +6,9 @@ $if vrace ? {
 	#include <windows.h>
 
 	fn C.InterlockedExchange(target voidptr, value i32) i32
-	fn C.GetCurrentThreadId() u32
-	fn C.YieldProcessor()
 
 	fn vrace_lock() {
 		for C.InterlockedExchange(voidptr(&vrace_state), 1) != 0 {
-			C.YieldProcessor()
 		}
 	}
 

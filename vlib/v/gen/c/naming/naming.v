@@ -141,6 +141,14 @@ const reserved_words = {
 	// define these as object-like member-access macros (`h_addr_list[0]`, etc.).
 	'h_addr':   true
 	's6_addr':  true
+	// Windows <inaddr.h> (via <winsock.h>/<winsock2.h>) defines these `struct in_addr`
+	// member-access macros (`s_imp` is `S_un.S_un_w.s_w2`, etc.).
+	's_addr':   true
+	's_host':   true
+	's_net':    true
+	's_imp':    true
+	's_impno':  true
+	's_lh':     true
 	// GNU C modes predefine these as macros (`linux` on Linux, `unix` on Unix).
 	'unix':     true
 	'linux':    true
@@ -262,7 +270,8 @@ pub fn c_name(name string) string {
 	// The collision sets contain only short names; longer identifiers cannot match.
 	if (n.len <= max_c_collision_name_len && (n in reserved_words || n in libc_collisions))
 		|| is_string_literal_symbol(n) {
-		if n in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'h_addr', 's6_addr'] {
+		if n in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'h_addr', 's6_addr',
+			's_addr', 's_host', 's_net', 's_imp', 's_impno', 's_lh'] {
 			return '${internal_symbol_c_prefix}macro_${n}'
 		}
 		if name.contains('@') {

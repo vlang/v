@@ -34,17 +34,25 @@ fn (mut g FlatGen) write_fn_line_directive(node flat.Node) {
 		return
 	}
 	g.line_directive_fn_start = if node.pos.is_valid() { int(node.pos.offset) } else { 0 }
+	g.block_line_directive = ''
 	g.write_line_directive(node)
 }
 
 // write_line_directive points the C line of the statement or function `node` to its V
 // source line. Type declarations inside a function body generate no code there.
+// Inside a statement expression, a lowered statement without a V position keeps the
+// line of the V statement that contains the expression.
 fn (mut g FlatGen) write_line_directive(node flat.Node) {
 	if !g.line_directives || g.cur_fn_name.len == 0
 		|| node.kind in [.struct_decl, .type_decl, .enum_decl, .interface_decl, .c_fn_decl] {
 		return
 	}
-	position := g.a.source_position(g.statement_start_pos(node)) or { return }
+	position := g.a.source_position(g.statement_start_pos(node)) or {
+		if g.block_line_directive.len > 0 {
+			g.write_line_directive_text(g.block_line_directive)
+		}
+		return
+	}
 	mut path := g.line_directive_paths[position.filename] or { '' }
 	if path.len == 0 {
 		path = c_escape(os.real_path(position.filename).replace('\\', '/'))
@@ -94,45 +102,37 @@ fn (mut g FlatGen) end_fn_line_directives() {
 	}
 }
 
-// write_line_directive_text writes a preprocessor directive on a line of its own.
+// write_line_directive_text writes a preprocessor directive on a line of its own,
+// unless it would repeat the directive that the C code currently ends with.
 fn (mut g FlatGen) write_line_directive_text(directive string) {
+	if g.sb.len == g.last_line_directive_end && directive == g.last_line_directive {
+		return
+	}
 	if g.sb.len > 0 && g.sb[g.sb.len - 1] != `\n` {
 		g.sb.write_string('\n')
 	}
 	g.sb.write_string(directive)
 	g.sb.write_string('\n')
 	g.line_start = true
+	g.last_line_directive = directive
+	g.last_line_directive_end = g.sb.len
 }
 
-// gen_vrace_write emits a V-native race barrier for an assignment target.
-// Only storage that the normal expression path treats as an lvalue is reported;
-// taking the address of a C temporary would describe the wrong object.
-fn (mut g FlatGen) gen_vrace_write(id flat.NodeId) bool {
-	if !g.vrace || g.cur_fn_name.starts_with('vrace_') || !g.race_header_read_is_lvalue(id) {
-		return false
-	}
-	g.write('vrace_write((void*)(&(')
-	g.gen_expr(id)
-	g.write(')));')
-	return true
+// begin_block_line_directives makes the lowered statements of a statement expression keep
+// the V line that is active where the expression starts. They can span several C lines,
+// which would otherwise attribute them, and the value, to later V lines, even to lines of
+// another function. It returns the previous state for end_block_line_directives.
+fn (mut g FlatGen) begin_block_line_directives() string {
+	previous := g.block_line_directive
+	g.block_line_directive = g.last_line_directive
+	return previous
 }
 
-// vrace_read_is_lvalue reports whether `&(expr)` is valid C for this node. It is
-// conservative: a wrong `true` does not compile, a wrong `false` only skips a read hook.
-fn (mut g FlatGen) vrace_read_is_lvalue(node flat.Node) bool {
-	return match node.kind {
-		.ident { true }
-		.prefix { node.op == .mul }
-		.selector, .paren {
-			node.children_count > 0
-				&& g.vrace_read_is_lvalue(g.a.nodes[int(g.a.child(&node, 0))])
-		}
-		.index {
-			node.value != 'range' && node.children_count > 0
-				&& g.vrace_read_is_lvalue(g.a.nodes[int(g.a.child(&node, 0))])
-		}
-		else { false }
-	}
+// end_block_line_directives points the value of a statement expression to its V line,
+// or to the line of the enclosing statement when it has no position of its own.
+fn (mut g FlatGen) end_block_line_directives(value flat.Node, previous string) {
+	g.write_line_directive(value)
+	g.block_line_directive = previous
 }
 
 fn (mut g FlatGen) gen_race_string_read(id flat.NodeId) bool {
@@ -202,16 +202,33 @@ fn (mut g FlatGen) race_header_read_is_lvalue(id flat.NodeId) bool {
 	}
 }
 
+// gen_vrace_access reports stable global storage. Never replay an index, call,
+// or dereference to compute the address of an assignment target.
+fn (mut g FlatGen) gen_vrace_access(id flat.NodeId, write bool) {
+	if g.tc.cur_module in ['builtin', 'sync'] {
+		return
+	}
+	mut base := g.a.nodes[int(id)]
+	for base.kind in [.selector, .paren] && base.children_count > 0 {
+		base = g.a.nodes[int(g.a.child(&base, 0))]
+	}
+	if base.kind != .ident || base.value == '_' || g.selector_base_is_local_value(base.value)
+		|| g.current_module_global_type_for_ident(base.value) == none {
+		return
+	}
+	hook := if write { 'vrace_writerange' } else { 'vrace_readrange' }
+	expr := g.expr_to_string(id)
+	g.writeln('${hook}((void*)&(${expr}), sizeof(${expr}));')
+}
+
 // gen_race_blank_read generates `_ = expr` in a race build. Like Go, V reads the value of
 // `expr`, but the C compiler does not load a struct for `(void)(expr)`, and drops a value
 // that is computed without side effects, like `c.n + 1`: a race on what `expr` reads would
 // go unreported. Copying the value to a volatile variable keeps it, and its loads.
 fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
-	if !g.race && !g.vrace {
+	if !g.race {
 		return false
 	}
-	// The V-native detector takes the same shape of hook as ThreadSanitizer.
-	read_hook := if g.race { '__tsan_read_range' } else { 'vrace_readrange' }
 	rhs := g.a.nodes[int(rhs_id)]
 	mut typ := *g.usable_expr_type(rhs_id)
 	// The value of a `mut` parameter, also in parentheses, is behind the pointer that C passes.
@@ -234,7 +251,7 @@ fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
 		// as a fixed array parameter is a pointer in C.
 		elem_c_type, dims := g.fixed_array_decl_parts(fixed)
 		if inner.kind in [.ident, .selector, .index, .prefix] {
-			g.write('${read_hook}((void*)(${deref}')
+			g.write('__tsan_read_range((void*)(${deref}')
 			g.gen_expr(rhs_id)
 			g.writeln('), sizeof(${elem_c_type}${dims}));')
 			return true
@@ -243,7 +260,7 @@ fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
 		// build would drop with its loads: copy it into an array that the race detector reads.
 		g.write('{ ${elem_c_type} __race_blank_read${dims}; memmove(__race_blank_read, ')
 		g.gen_fixed_array_copy_source(rhs_id, typ)
-		g.writeln(', sizeof(__race_blank_read)); ${read_hook}((void*)__race_blank_read, sizeof(__race_blank_read)); }')
+		g.writeln(', sizeof(__race_blank_read)); __tsan_read_range((void*)__race_blank_read, sizeof(__race_blank_read)); }')
 		return true
 	}
 	if g.tc.c_type(typ) in ['', 'void'] {
@@ -251,23 +268,8 @@ fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
 	}
 	// Race builds need clang or gcc, which both deduce the type with `__auto_type`. The copy
 	// is volatile, as an optimized build (`-prod`) would drop an unused copy, and its load.
-	// The V-native detector also runs under MSVC, which has no `__auto_type`.
-	if g.race {
-		g.write('{ volatile __auto_type __race_blank_read = ${deref}(')
-		g.gen_expr(rhs_id)
-		g.writeln('); (void)__race_blank_read; }')
-	} else if g.vrace_read_is_lvalue(inner) {
-		// The V-native detector has to see the original storage: the C compiler
-		// instruments the load of the initializer in a TSan build, but vrace
-		// only knows the addresses it is given. Taking the address once also
-		// evaluates a side-effecting index only once.
-		g.write('{ ${g.tc.c_type(typ)}* __vrace_read = &(${deref}')
-		g.gen_expr(rhs_id)
-		g.writeln('); ${read_hook}((void*)__vrace_read, sizeof(*__vrace_read)); }')
-	} else {
-		g.write('{ volatile ${g.tc.c_type(typ)} __race_blank_read = ${deref}(')
-		g.gen_expr(rhs_id)
-		g.writeln('); (void)__race_blank_read; }')
-	}
+	g.write('{ volatile __auto_type __race_blank_read = ${deref}(')
+	g.gen_expr(rhs_id)
+	g.writeln('); (void)__race_blank_read; }')
 	return true
 }

@@ -593,7 +593,7 @@ jobs:
           git config --global --add safe.directory .
           printf "VFLAGS = %s\n" "$VFLAGS"
           # Match the per-process data limit to the memory of each guest.
-          if [ "${{ matrix.cc }}" = clang ]; then
+          if [ "$VFLAGS" = "-cc clang" ]; then
             ulimit -d 8388608
           else
             ulimit -d 6291456

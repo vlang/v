@@ -1,99 +1,97 @@
-# V-native race detector (experimental)
+# V-native race detector foundation
 
-Tracking issue: https://github.com/vlang/v/issues/33387
+Tracking issue: [#33387](https://github.com/vlang/v/issues/33387).
 
-`vrace` is an opt-in race detector implemented in V. It is the foundation for
-making `-race` available on platforms without a ThreadSanitizer runtime,
-notably `windows/amd64`. It is **not** wired into `-race` yet.
+The experimental `-d vrace` runtime records memory accesses in V. The C backend reports
+simple and compound assignments and blank reads (`_ = value`) of globals in the current
+module and their fields. Other accesses still require explicit hooks. Ordinary `-race` builds
+continue to use ThreadSanitizer.
 
-## Status
+## Run the runtime tests
 
-Phases 1 and part of 2 of the plan in the tracking issue: the runtime and its
-API exist behind `-d vrace`, and the C backend emits a write barrier for each
-V assignment with an addressable left-hand side. Read barriers and the other
-backends are not done yet. Existing `-race` builds are unchanged and still use
-ThreadSanitizer.
+```sh
+./v -d vrace -gc none test vlib/builtin/vrace_test.v vlib/v/skills/vrace_access_test.v
+```
 
-## Why a V detector
+The builtin tests annotate accesses from separate threads. They assert a report for conflicting
+accesses, no report for two reads, and silence after an explicit release/acquire handoff.
+They also cover unaligned ranges, adjacent synchronization tokens, suppression, retired thread
+identities and capacity exhaustion. Hook calls describe accesses; they do not read or write the
+pointed-to data, so these tests do not need undefined concurrent C memory accesses.
 
-V's current `-race` builds depend on the C compiler's `-fsanitize=thread`
-instrumentation and a TSan runtime. Clang does not ship a TSan runtime for
-Windows; Go works there only with its own runtime. A detector written in V can
-be built wherever V itself can be built.
+The access tests use a real join before reading a worker’s global. The detector has no
+implicit join edge, so the conflicting accesses exercise the automatic hooks without a real
+data race. The tests also check channel, mutex, semaphore and wait group handoffs.
+
+The platform adapters use `GetCurrentThreadId` and `InterlockedExchange` on Windows, and
+`pthread_self` with atomic builtins on Unix. The initial target is the C backend on Windows and
+Unix systems with those primitives. No third-party race runtime is added.
 
 ## API
 
-The module `builtin` exposes these functions when compiled with `-d vrace`:
+The following builtin functions are available only with `-d vrace`.
 
-- `vrace_read(addr voidptr)` / `vrace_write(addr voidptr)`
-- `vrace_readrange(addr voidptr, len int)` / `vrace_writerange(addr voidptr, len int)`
-- `vrace_acquire(addr voidptr)` / `vrace_release(addr voidptr)`
-- `vrace_disable()` / `vrace_enable()`
-- `vrace_report_count()` for tests
+| Function | Effect |
+| --- | --- |
+| `vrace_read(addr)`, `vrace_write(addr)` | Record the aligned word containing addr. |
+| `vrace_readrange(addr, len)`, `vrace_writerange(addr, len)` | Record overlapping words. |
+| `vrace_release(token)` | Accumulate this thread's clock on the exact token address. |
+| `vrace_acquire(token)` | Merge the clock published on that token into this thread's clock. |
+| `vrace_thread_exit()` | Retire the current thread identity without reusing its clock slot. |
+| `vrace_disable()`, `vrace_enable()` | Toggle reports process-wide; keep history. |
+| `vrace_report_count()` | Read the number of reports since reset. |
+| `vrace_capacity_exceeded()` | Check whether the fixed thread capacity has been exceeded. |
+| `vrace_reset()` | Clear all state when no annotated worker or hook is running. |
 
-The names deliberately differ from `builtin.raceacquire` and friends so both
-runtimes can coexist until the switch-over phase.
+A range of zero or negative length does nothing. Suppression is a Boolean state, not a nesting
+counter. Reset also clears suppression and the report count.
 
-## Algorithm
+Use actual synchronization to arrange the transfer, then place release/acquire annotations on
+the same token to describe its happens-before relationship. An annotation does not implement a
+mutex, channel or memory fence for application data. Different token addresses remain distinct
+even when they occupy the same aligned word.
 
-Each thread has a vector clock, indexed by a slot assigned on first use. The
-detector keeps a bounded table of shadow entries keyed by aligned address. An
-entry stores the clock of the last write and of the last read.
+Call `vrace_thread_exit()` before each annotated worker returns. Thread starters do not call it
+automatically in this foundation. Without that call, operating-system thread-ID reuse can hide
+races by inheriting the previous lifetime's identity.
 
-- A read is a race if the last write does not happen-before the reader's clock.
-- A write is a race if either the last write or the last read does not
-  happen-before the writer's clock.
-- `vrace_release(addr)` merges the calling thread's clock into `addr`'s
-  release clock; `vrace_acquire(addr)` merges it back into the caller. This is
-  how V's channels, locks and semaphores describe happens-before.
+## Algorithm and limits
 
-Reports are printed to stderr and counted; detection does not abort the
-program, so one run can find several races.
+Each thread has a vector clock. A read conflicts with previous writes not ordered before it; a
+write conflicts with unordered reads or writes. Read and write histories accumulate vector
+clocks. Release clocks accumulate too. All detector state, including suppression and report
+counts, is protected by a single spinlock. Reporting happens after releasing that lock.
 
-## Limits
+This foundation deliberately has fixed limits:
 
-- The 4096-entry shadow and 1024-entry release tables are direct-mapped:
-  addresses that collide on the index overwrite each other, so history can be
-  lost and a race missed. There is no replacement policy.
-- At most 64 thread slots are tracked (a larger clock array makes V emit a
-  multi-megabyte stack temporary during global initialisation). Later threads
-  reuse a slot, and an OS thread ID can be reused after a thread exits, which
-  can hide or invent a
-  happens-before edge. This makes the detector unsuitable as a production
-  replacement until slots can be reclaimed safely.
-- Reports and the disable flag are process-wide, not per-thread.
-- Channels, WaitGroup, Mutex/RwMutex and Semaphore now publish/acquire
-  V-native happens-before edges, so ordinary handoffs are not reported as
-  races. The remaining sync primitives are not integrated yet, so they can
-  still produce false positives. That work is required before phase 4.
-- The native (assembly) backends do not emit barriers: `-b native` can build a
-  `-d vrace` program, but it is not instrumented, so only explicit
-  `vrace_*` calls are checked there.
-- Only addresses that V explicitly reports are checked. The C backend currently
-  emits write barriers for simple assignments; reads, compound assignments and
-  non-C backends still need barriers, so some user races remain invisible.
-- The detector is not a drop-in replacement for TSan yet and is not enabled by
-  `-race`.
+- Up to 64 thread lifetimes can be tracked between resets. A retired slot is never reassigned
+  while its history remains in shadow or release entries. New untracked threads are ignored
+  after capacity exhaustion, and `vrace_capacity_exceeded()` becomes true. Check that flag before
+  treating a quiet run as useful evidence.
+- The shadow table has 16,384 entries with two possible slots per address. When both are occupied,
+  replacement can lose history. The 1,024-entry release table is direct-mapped; collisions can
+  lose synchronization history and therefore also cause false reports.
+- Memory accesses share an eight-byte shadow word. Disjoint byte accesses within one word may
+  be reported as conflicting. Range traversal includes partial first and last words.
+- Automatic hooks skip indexes, dereferences and calls so that instrumentation cannot
+  repeat a side effect. They also skip the builtin and sync modules. Use explicit hooks for
+  ordinary expression reads, other storage and other backends.
+- Channel transfers, blocking lock operations, semaphore post/wait and WaitGroup completion
+  supply synchronization hooks. Try and timed operations, spawn, join, atomics, allocation and
+  deallocation lack full coverage. Shared synchronization tokens can hide independent races.
+- Reusing memory addresses without retiring their history can cause false reports. Reset is a
+  test-isolation operation requiring quiescence, not a concurrent allocation hook.
+- Reports and suppression are process-wide. The runtime prints reports and continues; it does
+  not change the program's exit status.
+- Every access takes a global lock and compares fixed-size clocks. This is a runtime foundation,
+  not a claim of production overhead or complete race detection.
 
-## Platform support
+## Remaining phases
 
-Thread identity and the global lock use small C ABI declarations from V:
+1. Extend C-backend barriers and synchronization, allocation and thread-lifecycle hooks,
+   without evaluating user expressions twice or instrumenting the detector itself.
+2. Add equivalent instrumentation to the other backends as address information becomes available.
+3. Address bounded-history and thread-identity limits, then switch `-race` deliberately and run
+   platform regression suites, including Windows.
 
-- Windows: `GetCurrentThreadId` and `InterlockedExchange`.
-- Linux/macOS/BSD: `pthread_self` and an atomic compare-and-swap builtin.
-
-No third-party C library is added.
-
-## Phases
-
-1. Runtime foundation (this change).
-2. Compiler barriers for the C backend, replacing `-fsanitize=thread` there.
-3. Barriers for the remaining backends.
-4. Switch `-race` to the V runtime on all platforms, update the target
-   checks and diagnostics, and run the race suite in Windows CI.
-
-## Testing
-
-`v -d vrace test vlib/builtin/` runs the detector's own tests. The tests
-create a deliberate race, assert that it is reported, then repeat with a
-release/acquire handoff and assert that no report is produced.
+Do not enable the incomplete runtime through `-race` solely because it builds on a new platform.

@@ -113,8 +113,8 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	mut builds := [][]string{}
 	for mode in ['-ownership', '-autofree'] {
 		for prod in [false, true] {
-			// Windows caches native objects only with bundled TinyCC, which
-			// rejects -prod. Still exercise the production dispatch with GCC.
+			// Bundled TinyCC rejects -prod, so exercise the Windows production
+			// dispatch with GCC.
 			cc := $if windows { if prod { 'gcc' } else { 'tcc' } } $else { 'cc' }
 			mut args := ['-cc', cc, '-gc', 'none', mode]
 			if sanitizer_glibc { args << '-glibc' }
@@ -131,8 +131,11 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 			assert helper != primary && helper.contains('v3_ownership') && os.is_file(helper), cold.output
 			matching := cache_refresh.collect(cache_vroot, primary)!.filter(it.module == name
 				&& mode in it.args && ('-prod' in it.args) == prod)
-			if mode == '-autofree' || $if windows { prod } $else { false } {
-				// Autofree and Windows production use monolithic builds.
+			if mode == '-autofree' || prod || $if windows { true } $else { false } {
+				// Autofree builds are monolithic. Production builds bypass the module
+				// cache so that the C optimizer can inline imported bodies. Windows
+				// builds cache no module objects: the bundled TinyCC caches them only
+				// on Linux and macOS, and MinGW gcc is outside the native cache contract.
 				assert matching.len == 0
 			} else {
 				assert matching.len > 0, 'missing cache records from ${mode} (prod=${prod}): ${cold.output}'
@@ -142,7 +145,8 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 		}
 	}
 	requests := cache_refresh.collect(cache_vroot, primary)!.filter(it.module == name)
-	expected_requests := $if windows { 1 } $else { 2 }
+	// Only the development -ownership build caches the module.
+	expected_requests := $if windows { 0 } $else { 1 }
 	assert requests.len == expected_requests, requests.str()
 	os.write_file(source, 'module ${name}\npub fn value() int { return 2 }\n')!
 	cache_refresh.refresh(primary, requests)!
@@ -1255,10 +1259,12 @@ pub fn describe(s Square) string {
 
 // header_of_source returns the header of the module `name` whose only file has
 // the text `source`.
-fn header_of_source(root string, name string, source string) string {
+fn header_of_source(root string, name string, source string, user_defines ...string) string {
 	path := os.join_path(root, '${name}.v')
 	os.write_file(path, source) or { panic(err) }
-	mut p := parser.Parser.new(pref.new_preferences())
+	mut prefs := pref.new_preferences()
+	prefs.user_defines << user_defines
+	mut p := parser.Parser.new(prefs)
 	a := p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	tc := vtypes.TypeChecker.new(a)
@@ -1279,11 +1285,13 @@ pub fn borrow_value['a, T](value &'a T) &'a T {
 pub fn later[T](value T) T {
 	return value
 }
-")
+", 'ownership')
 	assert header.contains('return value\n}\n\npub fn later[T]'), header
 	path := os.join_path(root, 'borrow.vh')
 	os.write_file(path, header)!
-	mut p := parser.Parser.new(pref.new_preferences())
+	mut prefs := pref.new_preferences()
+	prefs.user_defines << 'ownership'
+	mut p := parser.Parser.new(prefs)
 	_ = p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
