@@ -1,4 +1,4 @@
-module strings
+import strings { center, pad_left, pad_right, zfill }
 
 fn test_pad_left() {
 	assert pad_left('abc', 6, ' ') == '   abc'
