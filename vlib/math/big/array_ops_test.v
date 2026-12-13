@@ -22,91 +22,91 @@ fn test_add_digit_array_does_not_allocate() {
 }
 
 fn test_add_digit_array_01() {
-	a := [u64(1), 1, 1]
-	b := [u64(1), 1, 1]
+	a := [u64(1), 1, 1]!
+	b := [u64(1), 1, 1]!
 	mut c := []u64{len: 4}
-	add_digit_array(a, b, mut c)
+	add_digit_array(a[..], b[..], mut c)
 
 	assert c == [u64(2), 2, 2]
 }
 
 fn test_add_digit_array_02() {
-	a := [u64(1), u64(1) << (digit_bits - 1), 1]
-	b := [u64(1), u64(1) << (digit_bits - 1), 1]
+	a := [u64(1), u64(1) << (digit_bits - 1), 1]!
+	b := [u64(1), u64(1) << (digit_bits - 1), 1]!
 	mut c := []u64{len: 4}
-	add_digit_array(a, b, mut c)
+	add_digit_array(a[..], b[..], mut c)
 
 	assert c == [u64(2), 0, 3]
 }
 
 fn test_add_digit_array_03() {
-	a := [u64(1), (u64(1) << (digit_bits - 1)) + u64(34), 1]
-	b := [u64(242), u64(1) << (digit_bits - 1), 1]
+	a := [u64(1), (u64(1) << (digit_bits - 1)) + u64(34), 1]!
+	b := [u64(242), u64(1) << (digit_bits - 1), 1]!
 	mut c := []u64{len: 4}
-	add_digit_array(a, b, mut c)
+	add_digit_array(a[..], b[..], mut c)
 
 	assert c == [u64(243), 34, 3]
 }
 
 fn test_add_digit_array_04() {
-	a := [u64(0)]
-	b := [u64(1), 3, 4]
+	a := [u64(0)]!
+	b := [u64(1), 3, 4]!
 	mut c := []u64{len: 4}
-	add_digit_array(a, b, mut c)
+	add_digit_array(a[..], b[..], mut c)
 
 	assert c == [u64(1), 3, 4]
 }
 
 fn test_add_digit_array_05() {
-	a := [u64(1), 3, 4]
-	b := [u64(0)]
+	a := [u64(1), 3, 4]!
+	b := [u64(0)]!
 	mut c := []u64{len: 4}
-	add_digit_array(a, b, mut c)
+	add_digit_array(a[..], b[..], mut c)
 
 	assert c == [u64(1), 3, 4]
 }
 
 fn test_add_digit_array_06() {
-	a := [u64(46), 13, 462, 13]
-	b := [u64(1), 3, 4]
+	a := [u64(46), 13, 462, 13]!
+	b := [u64(1), 3, 4]!
 	mut c := []u64{len: 5}
-	add_digit_array(a, b, mut c)
+	add_digit_array(a[..], b[..], mut c)
 
 	assert c == [u64(47), 16, 466, 13]
 }
 
 fn test_subtract_digit_array_01() {
-	a := [u64(2), 2, 2, 2, 2]
-	b := [u64(1), 1, 2, 1, 1]
+	a := [u64(2), 2, 2, 2, 2]!
+	b := [u64(1), 1, 2, 1, 1]!
 	mut c := []u64{len: a.len}
-	subtract_digit_array(a, b, mut c)
+	subtract_digit_array(a[..], b[..], mut c)
 
 	assert c == [u64(1), 1, 0, 1, 1]
 }
 
 fn test_subtract_digit_array_02() {
-	a := [u64(0), 0, 0, 0, 1]
-	b := [u64(0), 0, 1]
+	a := [u64(0), 0, 0, 0, 1]!
+	b := [u64(0), 0, 1]!
 	mut c := []u64{len: a.len}
-	subtract_digit_array(a, b, mut c)
+	subtract_digit_array(a[..], b[..], mut c)
 
 	assert c == [u64(0), 0, u64(-1) & max_digit, u64(-1) & max_digit]
 }
 
 fn test_subtract_digit_array_03() {
-	a := [u64(0), 0, 0, 0, 1, 13]
-	b := [u64(0), 0, 1]
+	a := [u64(0), 0, 0, 0, 1, 13]!
+	b := [u64(0), 0, 1]!
 	mut c := []u64{len: a.len}
-	subtract_digit_array(a, b, mut c)
+	subtract_digit_array(a[..], b[..], mut c)
 
 	assert c == [u64(0), 0, u64(-1) & max_digit, u64(-1) & max_digit, 0, 13]
 }
 
 fn test_subtract_digit_array_04() {
-	a := [u64(0x2), 0x4, 0x5, 0x3]
-	b := [u64(0x0), 0x0, 0x5, 0x3]
+	a := [u64(0x2), 0x4, 0x5, 0x3]!
+	b := [u64(0x0), 0x0, 0x5, 0x3]!
 	mut c := []u64{len: a.len}
-	subtract_digit_array(a, b, mut c)
+	subtract_digit_array(a[..], b[..], mut c)
 	assert c == [u64(0x2), 0x4]
 }
 
