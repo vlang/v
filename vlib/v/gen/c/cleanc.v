@@ -1810,9 +1810,10 @@ fn (g &FlatGen) local_storage_owner(name string) ?types.ScopeBindingOwner {
 	if g.tc == unsafe { nil } || g.tc.cur_scope == unsafe { nil } {
 		return none
 	}
-	owner := g.tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return none }
+	name_id := flat.source_type_existing_id(name)?
+	owner := g.tc.cur_scope.lookup_owner_id(name_id)?
 	$if ownership ? {
-		if !g.tc.cur_scope.nearest_binding_owned_by_id(flat.source_type_id(name), owner) {
+		if !g.tc.cur_scope.nearest_binding_owned_by_id(name_id, owner) {
 			return none
 		}
 	}
@@ -5038,16 +5039,19 @@ fn (mut g FlatGen) write_parallel_cc_unit_marker() {
 fn (mut g FlatGen) gen_pre_body_support_declarations() {
 	g.gen_live_declarations()
 	g.fixed_array_map_key_forward_decls()
-	support_start := g.sb.len
-	g.fixed_array_map_key_definitions()
-	g.gen_ownership_recursive_drop_helpers()
-	if g.cache_decl_demand {
-		// Support helpers can be the only callers of cached builtin functions.
-		// Select and emit those prototypes before the helper definitions.
+	if g.fixed_array_map_key_types.len > 0 || g.recursive_drop_helpers.len > 0 {
+		// Generate helpers in the current module context. Their calls can be the
+		// only uses of cached functions, whose prototypes must come first.
+		support_start := g.sb.len
+		g.fixed_array_map_key_definitions()
+		g.gen_ownership_recursive_drop_helpers()
 		support := g.sb.cut_to(support_start)
-		g.cache_collect_declaration_refs(support)
+		if g.cache_decl_demand {
+			g.cache_collect_declaration_refs(support)
+		}
 		g.cached_header_forward_decls()
 		g.write(support)
+		unsafe { support.free() }
 	} else {
 		g.cached_header_forward_decls()
 	}
@@ -15804,22 +15808,11 @@ fn (mut g FlatGen) sizeof_selector_field_type(owner ?types.Type, field string) ?
 }
 
 fn (g &FlatGen) cur_scope_has_local_name(name string) bool {
-	mut scope := g.tc.cur_scope
-	for scope != unsafe { nil } && voidptr(scope) != voidptr(g.tc.file_scope) {
-		$if !ownership ? {
-			if scope.binds_own_id(flat.source_type_id(name)) {
-				return true
-			}
-		} $else {
-			for existing in scope.names {
-				if existing == name {
-					return true
-				}
-			}
-		}
-		scope = scope.parent
+	if voidptr(g.tc.cur_scope) == voidptr(g.tc.file_scope) {
+		return false
 	}
-	return false
+	name_id := flat.source_type_existing_id(name) or { return false }
+	return g.tc.cur_scope.contains_before_id(name_id, g.tc.file_scope)
 }
 
 // ident_is_local_binding reports whether an unqualified ident names a param or
@@ -27995,6 +27988,11 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 		}))
 	} else if g.is_const_expr(val_id) {
 		g.const_expr_to_string(val_id, []string{})
+	} else if val_node.kind == .struct_init && v_type is types.Struct
+		&& flat.source_type_syntax(v_type.source_type_id()).application_valid() {
+		// A runtime initializer must construct the same generic instance as the
+		// constant's declaration, even when another module has the same short name.
+		g.expr_to_string_with_expected_type(val_id, v_type)
 	} else {
 		g.expr_to_string(val_id)
 	}

@@ -1,7 +1,7 @@
 import os
 
-const cleanup_path = os.join_path(os.vtmp_dir(), 'v_assert_failed_defer_cleanup_test.txt')
-const deferred_file_close_path = os.join_path(os.vtmp_dir(),
+const cleanup_path = os.join_path(artifact_dir(), 'v_assert_failed_defer_cleanup_test.txt')
+const deferred_file_close_path = os.join_path(artifact_dir(),
 	'v_assert_failed_deferred_file_close_test.txt')
 
 fn deferred_file_close_line(i int) string {
@@ -69,6 +69,7 @@ fn test_example_2() {
 fn testsuite_begin() {
 	os.rm(cleanup_path) or {}
 	os.rm(deferred_file_close_path) or {}
+	append_hook_log('testsuite_begin')
 }
 
 fn test_scoped_defer_cleanup_runs_on_assert_failure() {
@@ -90,4 +91,41 @@ fn test_deferred_file_close_flushes_on_assert_failure() {
 		f.writeln(deferred_file_close_line(i))!
 	}
 	assert false
+}
+
+fn append_hook_log(entry string) {
+	path := os.getenv('V_FAILURE_DIAGNOSTICS_HOOK_LOG')
+	if path == '' {
+		return
+	}
+	mut file := os.open_append(path) or { panic(err) }
+	defer { file.close() }
+	file.writeln(entry) or { panic(err) }
+}
+
+fn before_each() {
+	append_hook_log('before_each')
+}
+
+fn after_each() {
+	append_hook_log('after_each')
+}
+
+fn test_hook_order_one() {
+	append_hook_log('test_hook_order_one')
+}
+
+fn test_hook_order_two() {
+	append_hook_log('test_hook_order_two')
+}
+
+fn testsuite_end() {
+	append_hook_log('testsuite_end')
+}
+
+fn artifact_dir() string {
+	// The child test runs in a temporary session that the runner removes on exit.
+	// The parent needs to read these artifacts after that cleanup.
+	dir := os.getenv('V_FAILURE_DIAGNOSTICS_DIR')
+	return if dir.len > 0 { dir } else { os.vtmp_dir() }
 }

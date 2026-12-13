@@ -1,5 +1,6 @@
 import crypto.sha256
 import os
+import v.compiler_tests.module_cache_fixture { write_module_cache_file }
 
 fn test_export_function_declarators_preserve_sdk_macros() ! {
 	$if windows {
@@ -78,10 +79,9 @@ fn test_cached_exports_keep_macros_in_c_clients_and_bypass_them_in_v() ! {
 	}
 	cc := os.find_abs_path_of_executable('clang') or { return }
 	work := os.join_path(os.vtmp_dir(), 'cached_function_macros_${os.getpid()}')
-	os.mkdir_all(os.join_path(work, 'macroapi'))!
 	defer { os.rmdir_all(work) or {} }
-	os.write_file(os.join_path(work, 'v.mod'), "Module { name: 'cached_function_macros' }\n")!
-	os.write_file(os.join_path(work, 'macroapi', 'api.v'), "@[has_globals]
+	write_module_cache_file(work, 'v.mod', "Module { name: 'cached_function_macros' }\n")
+	write_module_cache_file(work, 'macroapi/api.v', "@[has_globals]
 module macroapi
 fn C.macroapi__natural(value f64) f64
 fn C.sdk_cached_renamed(value f64) f64
@@ -95,9 +95,9 @@ pub fn consume() f64 { return C.macroapi__natural(1) + C.sdk_cached_renamed(2) }
 pub fn natural(value f64) f64 { return value + 30 }
 @[export: 'sdk_cached_renamed']
 pub fn implementation(value f64) f64 { return value + 40 }
-")!
+")
 	source := os.join_path(work, 'main.c.v')
-	os.write_file(source, 'import macroapi
+	write_module_cache_file(work, 'main.c.v', 'import macroapi
 fn main() {
  assert macroapi.through_v() == 77
  assert macroapi.macro_calls() == 0
@@ -105,7 +105,7 @@ fn main() {
  assert macroapi.macro_calls() == 2
  println("cached macro-safe exports passed")
 }
-')!
+')
 	// Header-native inputs intentionally disable the Clang module cache. These
 	// equivalent function-like defines are tracked in its compiler-flag key.
 	macros := '-Dmacroapi__natural(x)=(sdk_cached_tick(),(macroapi__natural)(x)) -Dsdk_cached_renamed(x)=(sdk_cached_tick(),(sdk_cached_renamed)(x))'

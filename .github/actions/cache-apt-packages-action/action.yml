@@ -22,9 +22,6 @@ runs:
     - name: Configure apt mirrors and download retries
       shell: bash
       run: bash .github/workflows/disable_azure_mirror.sh
-    # The cache action only refreshes the package lists under `act`. With the runner
-    # image's stale lists, a cache miss fetched superseded versions, got 404s for some,
-    # and saved an entry with no packages, which every later job restored as a hit.
     - name: Refresh apt package lists
       shell: bash
       run: bash .github/workflows/refresh_apt_package_lists.sh
@@ -63,25 +60,52 @@ runs:
             ;;
         esac
         echo "packages=$packages" >> "$GITHUB_OUTPUT"
-    - uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
-      id: apt-cache
-      with:
-        # 1.1 replaces the empty 1.0 entries that stale package lists produced.
-        version: 1.1-${{ inputs.profile }}
-        packages: ${{ steps.package-profile.outputs.packages }}
-    # A cache entry that was saved without its package archives restores nothing, and
-    # its missing manifest leaves the list of installed packages empty. Install the
-    # profile from the apt repositories then, instead of running without it.
-    - name: Install the packages that the cache did not restore
-      if: steps.apt-cache.outputs.all-package-version-list == ''
+    - name: Identify the archives selected by APT
+      id: apt-plan
       shell: bash
       env:
         PACKAGES: ${{ steps.package-profile.outputs.packages }}
+        PROFILE: ${{ inputs.profile }}
       run: |
         set -euo pipefail
-        echo "The apt cache restored no packages; installing: $PACKAGES"
-        sudo apt-get update
-        sudo apt-get install -y $PACKAGES
-    - name: Install common packages
-      run: echo "done installing ${{ inputs.profile }} apt packages"
+        cache="$RUNNER_TEMP/v-apt-$PROFILE"
+        mkdir -p "$cache/archives"
+        read -r -a packages <<< "$PACKAGES"
+        # Cache only downloads and verify them against the current signed package lists.
+        if LC_ALL=C apt-get -qq -y --print-uris -o Acquire::ForceHash=SHA256 \
+          -o "Dir::Cache::archives=$cache/archives" install "${packages[@]}" |
+          awk '
+            {
+              hash = $4
+              if (NF != 4 || $2 !~ /^[a-zA-Z0-9][a-zA-Z0-9_.+%~:-]*\.deb$/ ||
+                  sub(/^SHA256:/, "", hash) != 1 || length(hash) != 64 || hash !~ /^[0-9a-f]+$/) exit 1
+              print hash "  " $2
+            }
+          ' | LC_ALL=C sort -u > "$cache/manifest" && [ -s "$cache/manifest" ]; then
+          . /etc/os-release
+          manifest_key=$(sha256sum < "$cache/manifest")
+          echo "key=v-apt-debs-v1-$ID-$VERSION_ID-$RUNNER_ARCH-$PROFILE-${manifest_key%% *}" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Cache APT downloads
+      if: steps.apt-plan.outputs.key != ''
+      uses: actions/cache@v6
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/v-apt-${{ inputs.profile }}/archives/*.deb
+        key: ${{ steps.apt-plan.outputs.key }}
+    - name: Install the requested packages with APT
       shell: bash
+      env:
+        PACKAGES: ${{ steps.package-profile.outputs.packages }}
+        PROFILE: ${{ inputs.profile }}
+        CACHE_KEY: ${{ steps.apt-plan.outputs.key }}
+      run: |
+        set -euo pipefail
+        options=(-y)
+        if [ -n "$CACHE_KEY" ]; then
+          cache="$RUNNER_TEMP/v-apt-$PROFILE"
+          python3 "$GITHUB_ACTION_PATH/../cache-msan-apt/prune_archives.py" "$cache"
+          options+=(-o "Dir::Cache::archives=$cache/archives" -o APT::Keep-Downloaded-Packages=true)
+        fi
+        read -r -a packages <<< "$PACKAGES"
+        sudo env DEBIAN_FRONTEND=noninteractive apt-get install "${options[@]}" "${packages[@]}"

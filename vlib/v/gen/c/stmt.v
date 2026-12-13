@@ -1069,8 +1069,15 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 		typ := g.tc.parse_type(entry.type_name)
 		mut expr := cname
 		mut free_pointer_storage := false
+		mut optional_wrapper := entry.optional_wrapper
 		if local_ct := g.local_storage_c_type(entry.name) {
 			expected_ct := g.tc.c_type(typ)
+			// An option local that was given a plain value (`s = 'x'`) can be recorded
+			// with the value's type; its payload is dropped through the option.
+			if !optional_wrapper && local_ct.starts_with('__v_option_')
+				&& types.unalias_type(typ) !is types.OptionType {
+				optional_wrapper = true
+			}
 			local_depth := cgen_c_type_pointer_depth(local_ct)
 			expected_depth := cgen_c_type_pointer_depth(expected_ct)
 			if local_depth > expected_depth {
@@ -1084,7 +1091,7 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 			// through that slot without releasing the caller's backing storage.
 			expr = '*(${expr})'
 		}
-		if entry.optional_wrapper {
+		if optional_wrapper {
 			g.writeln('if ((${expr}).ok) {')
 			g.indent++
 			g.gen_ownership_drop_value(typ, '(${expr}).value', 0)
@@ -5783,7 +5790,8 @@ fn (g &FlatGen) local_ident_type(name string) ?types.Type {
 	}
 	// The nearest binding below the file scope is the one a full lookup finds
 	// once such a local exists; search that part of the chain only once.
-	if typ := g.tc.cur_scope.lookup_before_id(flat.source_type_id(name), g.tc.file_scope) {
+	name_id := flat.source_type_existing_id(name)?
+	if typ := g.tc.cur_scope.lookup_before_id(name_id, g.tc.file_scope) {
 		if typ !is types.Void {
 			return typ
 		}
@@ -7408,8 +7416,10 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type 
 				}
 			}
 		}
-		if typ := g.generated_variant_access_type(id) {
-			return g.tc.intern_type_reference(typ)
+		if node.kind in [.selector, .prefix, .paren] {
+			if typ := g.generated_variant_access_type(id) {
+				return g.tc.intern_type_reference(typ)
+			}
 		}
 		if node.kind in [.expr_stmt, .paren] && node.children_count > 0 {
 			return g.usable_expr_type(g.a.child(node, 0))
@@ -7420,11 +7430,13 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type 
 		if node.kind == .lock_expr {
 			return g.tc.expr_type_reference(id) or { g.tc.intern_type_reference(g.lock_expr_result_type(*node)) }
 		}
-		if node.kind in [.as_expr, .cast_expr] && node.source_value_id() != 0 {
+		if node.kind in [.as_expr, .cast_expr] {
 			target_id := node.source_value_id()
-			target_type := g.canonical_import_alias_type_in_file(target_id, g.node_source_file(node))
-			if !decl_annotation_is_unusable(target_type, target_id) {
-				return g.tc.intern_type_reference(target_type)
+			if target_id != 0 {
+				target_type := g.canonical_import_alias_type_in_file(target_id, g.node_source_file(node))
+				if !decl_annotation_is_unusable(target_type, target_id) {
+					return g.tc.intern_type_reference(target_type)
+				}
 			}
 		}
 		if node.kind == .fn_literal || node.kind == .lambda_expr {
@@ -7453,7 +7465,8 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type 
 			// lowered annotation can name a different view (`&[3]int` for storage
 			// declared as `int*`), so indexing must not switch to that view.
 			// Reannotation can also retain the type of a same-named guard local.
-			if !g.ident_is_local_binding(node.value) {
+			is_local := g.cur_scope_has_local_name(node.value)
+			if !is_local {
 				if typ := g.global_type_for_ident(node.value) {
 					return g.tc.intern_type_reference(typ)
 				}
@@ -7481,8 +7494,10 @@ fn (g &FlatGen) usable_expr_type_reference_uncached(id flat.NodeId) &types.Type 
 					return g.tc.intern_type_reference(typ)
 				}
 			}
-			if typ := g.global_type_for_ident(node.value) {
-				return g.tc.intern_type_reference(typ)
+			if is_local {
+				if typ := g.global_type_for_ident(node.value) {
+					return g.tc.intern_type_reference(typ)
+				}
 			}
 			if typ := g.const_ident_type(node.value) {
 				return g.tc.intern_type_reference(typ)

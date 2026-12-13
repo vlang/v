@@ -1086,9 +1086,8 @@ fn (g &Parser) render_empty_struct_initializer(c_type_source_id u32) string {
 		if field_default == '' {
 			continue
 		}
-		rendered_field := if g.c_global_static_initializer
-			&& fastc_fixed_array_element_type(field.typ) != none {
-			'.${fastc_c_identifier(field.name)}=${fastc_static_fixed_array_initializer(field_default)}'
+		rendered_field := if g.c_global_static_initializer {
+			'.${fastc_c_identifier(field.name)}=${fastc_struct_field_initializer(field.typ, field_default)}'
 		} else {
 			'.${fastc_c_identifier(field.name)}=(${field_default})'
 		}

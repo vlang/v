@@ -1,4 +1,5 @@
 import os
+import v.cmdexec
 
 const vexe = os.getenv('VEXE')
 
@@ -44,12 +45,32 @@ fn test_failed_assert_in_after_each_leaves_no_panic_frames() {
 	src := os.join_path(dir, 'hook_test.v')
 	os.write_file(src, hook_test_source)!
 	exe := os.join_path(dir, 'hook_test')
-	compile := os.exec([vexe, '-b', 'c', '-o', exe, '${src}'])
+	job := os.getenv('GITHUB_JOB')
+	msan := $if linux { job == 'sanitize-memory-clang' } $else { false }
+	// The Linux MemorySanitizer shard can cache the fixture with the default C backend.
+	mut build_flags := if msan { ['-skip-running'] } else { ['-b', 'c', '-skip-running'] }
+	$if linux {
+		// This fixture checks the panic message and deferred cleanup.
+		build_flags << ['-d', 'no_backtrace']
+		asan := job == 'sanitize-address-clang-without-gc'
+		if msan || asan {
+			build_flags << ['-gc', 'none']
+		}
+		asan_glibc := $if glibc ? { asan } $else { false }
+		if msan || asan_glibc {
+			// Keep the inferred define order to share the module cache.
+			build_flags << '-glibc'
+		}
+	}
+	// Build both fixture tests for the explicit run below.
+	compile := cmdexec.run_in_merged_with_env(vexe, [...build_flags, '-o', exe, src], '', {
+		'VTEST_ONLY_FN': ''
+	})
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([exe])
 	assert run.exit_code == 1, run.output
 	assert run.output.contains('after_each fails'), run.output
-	assert run.output.contains('cleanup'), run.output
+	assert 'cleanup' in run.output.split_into_lines(), run.output
 	assert run.output.contains('V panic: boom'), run.output
 	assert !run.output.contains('after_each cleanup'), run.output
 }
