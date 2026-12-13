@@ -1,5 +1,18 @@
 import strings
 
+fn test_levenshtein_distance_with_unequal_operand_lengths() {
+	short := 'abcdefgh'
+	long := short.repeat(64)
+	assert strings.levenshtein_distance(long, short) == long.len - short.len
+	assert strings.levenshtein_distance(short, long) == long.len - short.len
+}
+
+fn test_dice_coefficient_counts_utf8_byte_pairs() {
+	expected := f32(4) / 7
+	assert strings.dice_coefficient('éaéa', 'aé') == expected
+	assert strings.dice_coefficient('aé', 'éaéa') == expected
+}
+
 // The similarity scores return f32, so the expected literals carry only the
 // precision an f32 can represent.
 fn test_levenshtein_distance_percentage_identical_strings_score_one() {

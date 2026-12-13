@@ -433,7 +433,7 @@ fn decoder_for_text(val string, params DecoderOptions) !Decoder {
 		strict:      params.strict
 		values_info: []ValueInfo{cap: value_count_bound(val)}
 	}
-	decoder.check_json_format() or {
+	decoder.check_root_json_format() or {
 		unsafe { decoder.values_info.free() }
 		return err
 	}
@@ -505,7 +505,7 @@ pub fn decode_reuse[T](val string, mut buffer DecodeBuffer, params DecoderOption
 		unsafe { decoder.source_values_info.free() }
 	}
 	decoder.values_info.clear()
-	decoder.check_json_format()!
+	decoder.check_root_json_format()!
 	return decoder.decode_root[T]()
 }
 

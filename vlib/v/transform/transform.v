@@ -427,6 +427,19 @@ mut:
 	comptime_method_index_nodes            int
 	comptime_method_index_module           string
 	comptime_method_index_file             string
+	// Declaration node of the function whose body is being transformed.
+	cur_fn_decl_idx int = -1
+	// First declaration per reflection name, kept with the method index, so
+	// an attributes loop does not scan the arena to find its declaration.
+	comptime_decl_first_by_name  map[string]int
+	comptime_decl_first_by_local map[string]int
+	comptime_decl_modules        map[int]string
+	// A batch worker reads the index of its idle parent for the nodes below
+	// comptime_index_parent_nodes and indexes only the nodes after them.
+	comptime_index_parent        &Transformer = unsafe { nil }
+	comptime_index_parent_nodes  int
+	comptime_index_parent_module string
+	comptime_index_parent_file   string
 	// Mutable schema metadata belongs to this worker and is absent until a
 	// declaration actually uses `@[attribute]`. Forks start with a nil registry.
 	comptime_attribute_schema_state &ComptimeAttributeSchemaState = unsafe { nil }
@@ -13693,6 +13706,9 @@ fn (mut t Transformer) heap_fixed_array_view_params(fn_node flat.Node, param_typ
 		if !t.is_fixed_array_type(typ_source_id) && !t.heapable_value_type(typ_source_id_8) {
 			continue
 		}
+		// Entry statements bypass ordinary declaration lowering. Report this copy
+		// at the original parameter before replacing it with its ABI name.
+		t.warn_alloc(param, param_id, param.pos, 'by-value parameter moved to the heap')
 		abi_name := t.new_temp(if t.is_fixed_array_type(typ_source_id) {
 			'fixed_array_value_param'
 		} else {
@@ -13759,6 +13775,9 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 		t.transformed_fns[fn_idx] = true
 	}
 	t.cur_fn_name = fn_node.value
+	outer_fn_decl_idx := t.cur_fn_decl_idx
+	t.cur_fn_decl_idx = fn_idx
+	defer { t.cur_fn_decl_idx = outer_fn_decl_idx }
 	old_fn_literal_owner := t.fn_literal_owner
 	old_fn_literal_count := t.fn_literal_count
 	t.fn_literal_owner = if t.cur_module in ['', 'main'] { '' } else { fn_node.value }
@@ -16197,6 +16216,9 @@ fn (mut t Transformer) transform_return_stmt(id flat.NodeId, node flat.Node) []f
 		return [t.make_empty()]
 	}
 	source_return_id := t.return_drop_source_id(id, node)
+	if lowered := t.return_block_ending_in_none(node, source_return_id) {
+		return lowered
+	}
 	if rewritten := t.return_or_result_tail_as_return(node, source_return_id) {
 		return t.transform_return_stmt(rewritten, t.a.nodes[int(rewritten)])
 	}
@@ -16249,6 +16271,70 @@ fn (mut t Transformer) transform_return_stmt(id flat.NodeId, node flat.Node) []f
 	})
 	t.mark_transformed_return(new_id, source_return_id)
 	return t.with_pending_before(new_id)
+}
+
+// return_block_ending_in_none lowers `return { stmts; none }` in a function returning an
+// Option, such as `return $if windows { defer { ... }; none } $else { ... }`, to a statement
+// block `{ stmts; return none }`. C generation writes a bare `none` value as `{.ok = false}`
+// and dropped the block's statements and defers with it. Every other block value is left
+// to the expression block, which runs its statements and defers.
+fn (mut t Transformer) return_block_ending_in_none(node flat.Node, source_return_id flat.NodeId) ?[]flat.NodeId {
+	if node.children_count != 1 || !t.is_optional_type_name(t.cur_fn_ret_type) {
+		return none
+	}
+	block_id := t.a.child(&node, 0)
+	if !t.block_ends_in_none(block_id) {
+		return none
+	}
+	return [t.lower_block_ending_in_none(block_id, source_return_id)]
+}
+
+// block_value_id is the value a block expression yields: its last child, unwrapped from
+// an expression statement.
+fn (t &Transformer) block_value_id(block flat.Node) flat.NodeId {
+	tail_id := t.a.child(&block, block.children_count - 1)
+	tail := t.a.nodes[int(tail_id)]
+	if tail.kind == .expr_stmt && tail.children_count == 1 {
+		return t.a.child(&tail, 0)
+	}
+	return tail_id
+}
+
+// block_ends_in_none reports whether `id` is a block of statements whose value is a bare
+// `none`, directly or through nested blocks (a `$if` inside a `$if` branch).
+fn (t &Transformer) block_ends_in_none(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	block := t.a.nodes[int(id)]
+	if block.kind != .block || block.children_count == 0 {
+		return false
+	}
+	value_id := t.block_value_id(block)
+	if block.children_count >= 2 && t.specialized_expr_is_none(value_id) {
+		return true
+	}
+	return t.block_ends_in_none(value_id)
+}
+
+// lower_block_ending_in_none builds `{ stmts; return none }` for a block that
+// block_ends_in_none accepted, with a nested block's statements in a block of their own.
+fn (mut t Transformer) lower_block_ending_in_none(block_id flat.NodeId, source_return_id flat.NodeId) flat.NodeId {
+	block := t.a.nodes[int(block_id)]
+	mut lead := []flat.NodeId{cap: int(block.children_count) - 1}
+	for i in 0 .. block.children_count - 1 {
+		lead << t.a.child(&block, i)
+	}
+	mut stmts := t.transform_stmts(lead)
+	value_id := t.block_value_id(block)
+	if t.block_ends_in_none(value_id) {
+		stmts << t.lower_block_ending_in_none(value_id, source_return_id)
+	} else {
+		ret := t.make_none_return_stmt()
+		t.mark_transformed_return(ret, source_return_id)
+		stmts << ret
+	}
+	return t.make_block(stmts)
 }
 
 // validate_specialized_return_wrapper reports a generic specialization that returns an
@@ -21810,6 +21896,21 @@ fn (mut t Transformer) try_expand_multi_return_assign(node flat.Node) ?[]flat.No
 			field_name := 'arg${j}'
 			field_type_id := field_type.source_type_id()
 			field := t.make_selector(t.make_ident(tmp_name), field_name, field_type_id)
+			target_type := t.multi_assign_slot_target_type(lhs_id, lhs, field_type_id)
+			if t.assignment_sum_target(target_type) != 0 {
+				// Replace the declared sum storage just as a single assignment does,
+				// including variant wrapping, ownership and narrowing invalidation.
+				assignment := if node.skip_ownership_drops()
+					|| t.tc.ownership_expr_moves_storage(rhs_id, lhs_id) {
+					t.make_assign_without_ownership_drop(lhs_id, field)
+				} else {
+					t.make_assign(lhs_id, field)
+				}
+				statements := t.transform_assign_stmt(assignment, t.a.nodes[int(assignment)])
+				t.drain_pending(mut result)
+				result << statements
+				continue
+			}
 			mut lvalue := t.transform_lvalue(lhs_id)
 			t.drain_pending(mut result)
 			if (!t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
@@ -21820,7 +21921,6 @@ fn (mut t Transformer) try_expand_multi_return_assign(node flat.Node) ?[]flat.No
 				t.append_owned_lvalue_drop_before_assign(lvalue, field_type_id, mut result)
 			}
 			mut value := field
-			target_type := t.multi_assign_slot_target_type(lhs_id, lhs, field_type_id)
 			// A `[]Item` slot assigned to a `[]Named` (or `[]Shape`) target is converted
 			// element by element, as a single assignment or a forwarded return does.
 			if converted := t.transform_array_value_for_dynamic_target(field, target_type) {
@@ -21852,7 +21952,14 @@ fn (mut t Transformer) try_expand_multi_return_assign(node flat.Node) ?[]flat.No
 // multi-return assignment stores: a `mut` parameter or a local moved to the heap is
 // assigned through its pointer.
 fn (t &Transformer) multi_assign_slot_target_type(lhs_id flat.NodeId, lhs flat.Node, field_type_id u32) u32 {
-	target := t.lvalue_type(lhs_id)
+	mut target := if lhs.kind in [.ident, .selector] {
+		t.raw_expr_type_without_smartcast(lhs_id)
+	} else {
+		t.lvalue_type(lhs_id)
+	}
+	if target == 0 {
+		target = t.lvalue_type(lhs_id)
+	}
 	target_shape := flat.source_type_shape(target)
 	if lhs.kind == .ident && target_shape.has(.pointer) && !target_shape.has(.pointer_chain)
 		&& !flat.source_type_shape(field_type_id).has(.pointer)

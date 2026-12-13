@@ -67,13 +67,20 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		locals[name] = g.collect_calls(g.a.child(node, 1), mut locals, mut calls, mut generic_calls)!
 		return ''
 	}
+	if node.kind == .comptime_if {
+		// Branches the host target cannot compile are not part of the program.
+		for branch in g.comptime_live_branches(id)! {
+			g.collect_calls(branch, mut locals, mut calls, mut generic_calls)!
+		}
+		return ''
+	}
 	if node.kind == .call {
 		if node.children_count < 1 || node.value_text() != '' {
 			return g.failure(node, 'unsupported call expression')
 		}
 		callee := g.a.child_node(node, 0)
 		mut target := callee.value
-		if g.is_abs_call(callee) {
+		if _ := g.c_builtin_call(callee) {
 			for child in g.a.children_of(node)[1..] {
 				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 			}
@@ -100,6 +107,22 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		}
 		if target == 'error' && target !in g.functions && target !in locals && is_literal_error(g.a, node) {
 			return ''
+		}
+		if g.is_builtin_panic(node, callee.value in locals) {
+			for child in g.a.children_of(node)[1..] {
+				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+			}
+			return ''
+		}
+		if members := g.override_groups[target] {
+			// Every target-specific declaration must be checked before its use.
+			for member in members {
+				if member !in calls { calls << member }
+			}
+			for child in g.a.children_of(node)[1..] {
+				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+			}
+			return g.functions[members[0]].result_record
 		}
 		if callee.kind != .index && g.functions[target].template_name != '' {
 			return g.failure(node, 'generic calls require an explicit scalar type argument')

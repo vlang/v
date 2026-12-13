@@ -8703,6 +8703,9 @@ fn (mut p FastArm64Parser) parse_selector(value FastArm64Value) !FastArm64Value 
 			p.program.instr3(.br, p.cur_block, p.program.void_type, shorter, ssa.ValueID(trim_array), ssa.ValueID(trim_done))
 			p.mark_terminated(p.cur_block)
 			p.cur_block = trim_array
+			zero := p.program.m.get_or_add_const(p.program.i32_type, '0')
+			negative := p.program.instr2(.lt, p.cur_block, p.program.i1_type, length.id, zero)
+			p.guard_array_bounds(negative, 'array_trim')
 			p.emit_array_detach_if_slice(array_slot, length.id, 'array_trim')
 			p.program.instr2(.store, p.cur_block, p.program.void_type, length.id, length_ptr)
 			p.program.instr1(.jmp, p.cur_block, p.program.void_type, ssa.ValueID(trim_done))
@@ -10195,16 +10198,7 @@ fn (mut p FastArm64Parser) checked_array_index(index FastArm64Value, length ssa.
 	length64 := p.program.instr1(.zext, p.cur_block, p.program.i64_type, length)
 	past_end := p.program.instr2(.uge, p.cur_block, p.program.i1_type, index64, length64)
 	invalid := p.program.instr2(.or_, p.cur_block, p.program.i1_type, below_start, past_end)
-	invalid_block := p.program.m.add_block(p.func_id, '${label}_invalid')
-	valid_block := p.program.m.add_block(p.func_id, '${label}_valid')
-	p.program.instr3(.br, p.cur_block, p.program.void_type, invalid, ssa.ValueID(invalid_block), ssa.ValueID(valid_block))
-	p.mark_terminated(p.cur_block)
-	exit_ref := p.program.m.add_value(.func_ref, p.program.void_type, 'exit', p.program.fn_ids['exit'])
-	exit_code := p.program.m.get_or_add_const(p.program.i32_type, '1')
-	p.program.m.add_instr(.call, invalid_block, p.program.void_type, [exit_ref, exit_code])
-	p.program.instr0(.unreachable, invalid_block, p.program.void_type)
-	p.mark_terminated(invalid_block)
-	p.cur_block = valid_block
+	p.guard_array_bounds(invalid, label)
 	return index64
 }
 
@@ -10230,6 +10224,11 @@ fn (mut p FastArm64Parser) checked_array_slice_bounds(start FastArm64Value, end 
 	invalid_end := p.program.instr2(.or_, p.cur_block, p.program.i1_type, end_negative, end_before_start)
 	invalid_range := p.program.instr2(.or_, p.cur_block, p.program.i1_type, invalid_start, invalid_end)
 	invalid := p.program.instr2(.or_, p.cur_block, p.program.i1_type, invalid_range, end_past_length)
+	p.guard_array_bounds(invalid, label)
+	return start64, end64
+}
+
+fn (mut p FastArm64Parser) guard_array_bounds(invalid ssa.ValueID, label string) {
 	invalid_block := p.program.m.add_block(p.func_id, '${label}_invalid')
 	valid_block := p.program.m.add_block(p.func_id, '${label}_valid')
 	p.program.instr3(.br, p.cur_block, p.program.void_type, invalid, ssa.ValueID(invalid_block), ssa.ValueID(valid_block))
@@ -10240,7 +10239,6 @@ fn (mut p FastArm64Parser) checked_array_slice_bounds(start FastArm64Value, end 
 	p.program.instr0(.unreachable, invalid_block, p.program.void_type)
 	p.mark_terminated(invalid_block)
 	p.cur_block = valid_block
-	return start64, end64
 }
 
 fn (mut p FastArm64Parser) parse_map_literal() !FastArm64Value {

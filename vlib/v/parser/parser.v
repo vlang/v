@@ -171,6 +171,8 @@ mut:
 	// C-allocated batch texts retained by unscoped parse chunks until source
 	// storage can be released after parsing and comptime declaration resolution.
 	batch_source_buffers []string
+	// C-owned sources that outlive parsing because source_texts still borrows them.
+	retained_source_buffers []string
 	// The files that the caller expects in the batch after the next one, and the
 	// parse of such files that the batch before this one did ahead of time (see
 	// speculate_next_batch).
@@ -458,7 +460,9 @@ pub fn (mut p Parser) release_source_storage() {
 		}
 	}
 	for src in p.batch_source_buffers {
-		if u64(voidptr(src.str)) !in kept_buffers {
+		if u64(voidptr(src.str)) in kept_buffers {
+			p.retained_source_buffers << borrowed_source(src)
+		} else {
 			unsafe { C.free(src.str) }
 		}
 	}
@@ -5100,7 +5104,7 @@ fn (mut p Parser) record_unknown_bare_comptime_flag(cond string, cond_start int)
 		}
 	}
 	p.record_diagnostic_span('undefined ident: `${name}`', cond_start, cond_start + name.len)
-	p.record_diagnostic_span('unknown var: `${name}`', cond_start, cond_start + name.len)
+	p.record_diagnostic_span('unknown var: `${name}` (pass `-d ${name}` to define a custom compile-time flag, or use `\$if ${name} ?` to allow it to be absent)', cond_start, cond_start + name.len)
 }
 
 fn (p &Parser) known_bare_comptime_flag(name string) bool {
