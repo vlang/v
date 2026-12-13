@@ -3,6 +3,9 @@ module verify
 import v.flat
 
 fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
+	saved := g.in_induction
+	g.in_induction = true
+	defer { g.in_induction = saved }
 	parts := g.a.children_of(node)
 	if parts.len < 4 || node.value != '' || g.a.node(parts[0]).kind != .empty
 		|| g.a.node(parts[1]).kind == .empty || g.a.node(parts[2]).kind != .empty

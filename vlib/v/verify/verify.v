@@ -65,10 +65,18 @@ enum Scalar {
 	array
 	text
 	record
+	reference
+	channel
+	worker
 	void
 }
 
 struct Value {
+	target          string
+	head            string
+	capacity        string
+	joined          string
+	completion      string
 	record_name     string
 	fields          map[string]string
 	term            string
@@ -106,6 +114,8 @@ mut:
 	modules              map[string]string
 	structs              map[string]map[string]StructField
 	method_targets       map[int]string
+	in_induction         bool
+	in_value_branch      bool
 	uses_arrays          bool
 	constants            map[string]flat.NodeId
 	constant_scopes      map[string]map[string]flat.NodeId
@@ -400,6 +410,13 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 			state.path = 'false'
 		}
 		.expr_stmt {
+			if node.children_count == 1 {
+				expr := g.a.child_node(node, 0)
+				if expr.kind == .infix && expr.op == .arrow {
+					g.channel_send(expr, mut state)!
+					return
+				}
+			}
 			if node.children_count != 1 || g.a.child_node(node, 0).kind != .call {
 				return g.failure(node, 'unsupported expression statement')
 			}
@@ -429,11 +446,14 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	if lhs.kind != .ident || lhs.value == '_' {
 		return g.failure(lhs, 'assignment requires a local variable')
 	}
-	value := g.expression(g.a.child(node, 1), mut state)!
+	value := g.assignment_value(node, mut state)!
 	if value.typ == .void { return g.failure(node, 'cannot assign a void expression') }
 	if node.kind == .decl_assign {
 		if lhs.value in state.bindings {
 			return g.failure(lhs, 'variable `${lhs.value}` is already declared')
+		}
+		if value.typ in [.channel, .worker] && (node.is_mut || lhs.is_mut) {
+			return g.failure(node, 'channel and thread handles require immutable bindings')
 		}
 		if value.typ in [.array, .text] && (node.is_mut || lhs.is_mut) {
 			return g.failure(node, 'mutable arrays and strings are unsupported')
@@ -449,6 +469,9 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	}
 	if !previous.is_mut {
 		return g.failure(lhs, 'cannot assign to immutable variable `${lhs.value}`')
+	}
+	if previous.value.typ == .reference {
+		return g.failure(node, 'reference rebinding is unsupported')
 	}
 	if previous.value.typ == .record {
 		if node.op != .assign || value.record_name != previous.value.record_name {
@@ -518,7 +541,12 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 	for name, original in state.bindings.clone() {
 		left := yes.bindings[name] or { return g.failure(node, 'lost branch binding `${name}`') }
 		right := no.bindings[name] or { return g.failure(node, 'lost branch binding `${name}`') }
-		value := if original.value.typ == .record {
+		value := if original.value.typ == .channel {
+			g.merge_channel(condition, left.value, right.value)
+		} else if original.value.typ == .worker {
+			joined := g.merge_term(condition, left.value.joined, right.value.joined, .boolean)
+			Value{ ...original.value, joined: joined }
+		} else if original.value.typ == .record {
 			g.merge_record(condition, left.value, right.value)
 		} else if left.value.term == right.value.term {
 			left.value
@@ -590,7 +618,7 @@ fn (mut g Generator) obligation(node &flat.Node, description string, condition s
 
 fn (mut g Generator) destructure_named_call(node &flat.Node, count int, mut state State) ! {
 	mut outputs := []Value{}
-	g.call_with_results(g.a.child_node(node, 1), mut state, true, mut outputs)!
+	g.call_with_results(g.a.child_node(node, 1), mut state, true, false, mut outputs)!
 	if outputs.len != count {
 		return g.failure(node, 'named return destructuring has the wrong number of bindings')
 	}

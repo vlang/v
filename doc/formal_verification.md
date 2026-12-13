@@ -114,8 +114,9 @@ It resolves calls between selected files and through imported modules' public fu
 Imported bodies are checked only when needed by a selected function. Callees are checked before
 callers; a skipped, disproved, or unknown callee cannot supply a trusted postcondition.
 Ordinary functions without postconditions return an unconstrained value to their callers.
-For immutable [struct methods](#struct-values-and-methods), the verifier uses the method body
-to compute the result. Recursive call graphs are skipped.
+For immutable [struct methods](#struct-values-and-methods), functions with read-only references
+and workers without contracts, the verifier uses the body to compute the result.
+Recursive call graphs are skipped.
 
 A function's guarantee is conditional on its preconditions. Each function with `requires`
 gets an additional satisfiability query. `requires false` and contradictory clauses fail;
@@ -270,6 +271,8 @@ options. This command does not enable `direct_array_access` or change ordinary b
 | Loops | Bounded literal ranges and conditional loops with explicit invariants |
 | Defer | Direct function-body `defer` |
 | Structs | Local scalar fields, named literals, copies, field updates and value receivers |
+| References | Local addresses, read-only parameters, dereferences and plain struct allocations |
+| Concurrency | Private buffered scalar channels and isolated scalar workers |
 | Assertions | Ordinary `assert condition`, without an assertion message |
 
 `int` uses the host's 32-bit or 64-bit width; `u32` always uses 32 bits and unsigned ordering.
@@ -278,8 +281,8 @@ C backend; FastC, native backends, and alternative modes that change semantics a
 
 Functions using unsupported loop forms, recursion, generics, function values, floating-point
 or 128-bit arithmetic, increment/decrement, other multiple assignments, unsupported `match` forms,
-maps, pointers, globals, concurrency, unsupported `defer` forms, unsafe code, or compile-time
-constructs are skipped. This also applies to unsupported code in unreachable branches.
+maps, globals, shared memory, unsupported `defer` forms, unsafe code, or compile-time constructs
+are skipped. This also applies to unsupported code in unreachable branches.
 Unrelated declarations remain available to the compiler check.
 The `inline`, `direct_array_access`, and `ignore_overflow` attributes are
 accepted without suppressing verification's bounds or overflow goals; other function attributes
@@ -386,9 +389,80 @@ comparisons and positional literals. Use a separate local for an `if` or `match`
 in a field initializer or in a call that takes a struct.
 
 Methods take named immutable struct receivers. The verifier checks the method independently
-and expands value-returning calls with the actual receiver and arguments. A function can
-expand up to 64 such calls, including nested calls. Further expansion skips that function.
+and expands value-returning calls with the actual receiver and arguments. Each function can
+expand up to 64 calls, including nested calls. This budget also covers calls returning values
+from functions with reference parameters and workers without contracts. Further expansion
+skips the function.
 Mutable, pointer and static receivers, recursion and contracts on methods remain unsupported.
+
+### References and local heap objects
+
+A local reference to an integer, Boolean or plain struct reads the current value of its target.
+Each `&Cell{...}` creates a distinct object. Copying a reference creates an alias, while copying
+`*p` snapshots the value. Writes through a mutable struct reference update its mutable fields
+for all aliases, including across branches and in deferred assertions.
+
+```v shared
+module properties
+
+struct Cell {
+mut:
+	value int
+}
+
+fn read_cell(p &Cell) int {
+	return p.value
+}
+
+fn check_alias(n int) {
+	mut p := &Cell{ value: n }
+	alias := p
+	copy := *p
+	p.value = 4
+	assert read_cell(alias) == 4
+	assert copy.value == n
+}
+```
+
+Reference parameters assume live, non-null, read-only targets. Pass an explicit reference to
+a function without contracts or named returns. The model assumes successful allocation and
+skips escaping or nested references, rebinding, pointer comparisons, raw writes through `*p`,
+manual deallocation and pointer arithmetic. It does not prove general memory safety.
+
+### Private channels and isolated workers
+
+```v shared
+module properties
+
+fn echo(x int) int {
+	return x
+}
+
+fn round_trip(n int) {
+	ch := chan int{cap: 1}
+	ch <- n
+	x := <-ch
+	t := spawn echo(x)
+	y := t.wait()
+	assert y == n
+}
+```
+
+A private channel holds integer or Boolean values in FIFO order. Give it a positive literal
+capacity with buffer sizes that fit a signed 32-bit byte count. The verifier tracks `.len`
+and `.cap` and checks for space on each send and data on each receive. A possible full send
+or empty receive fails verification.
+
+A named `spawn` takes a snapshot of scalar arguments to a direct function with a scalar result.
+The verifier checks preconditions at launch and makes the result available at `.wait()`.
+A second wait on the same path fails verification. Bind the channel and worker handles to
+immutable locals. Use receives and waits as the entire right side of a local declaration or
+assignment. Invariant loops and value branches cannot perform channel operations, spawn, wait
+or write through references.
+
+The verifier skips handle aliases, channel passing, `close`, `select`, shared state and detached
+spawns. It assumes successful worker creation and makes no guarantee about scheduling,
+termination, races or deadlocks between threads.
 
 ### Function-body defer
 
@@ -401,7 +475,7 @@ Unsupported constructs are still checked at registration on an unreachable path.
 and conditional `defer`, `defer(fn)`, deferred result access, and control transfers from deferred
 blocks are not modeled. This does not prove unwinding behavior on panic.
 
-Heap safety, `old(...)`, and `decreases` clauses are not yet implemented.
+`old(...)` and `decreases` clauses are not yet implemented.
 These checks are not a whole-language guarantee against panics.
 
 ### Integer literal restrictions

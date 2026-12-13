@@ -5,6 +5,10 @@ fn (typ Scalar) is_integer() bool {
 		.unsigned16, .unsigned64, .native_unsigned, .size_integer]
 }
 
+fn (typ Scalar) is_scalar() bool {
+	return typ == .boolean || typ.is_integer()
+}
+
 fn (typ Scalar) is_unsigned() bool {
 	return typ in [.unsigned, .unsigned8, .unsigned16, .unsigned64, .native_unsigned]
 }
@@ -26,6 +30,9 @@ fn (typ Scalar) name() string {
 		.array { 'array' }
 		.text { 'string' }
 		.record { 'struct' }
+		.reference { 'reference' }
+		.channel { 'channel' }
+		.worker { 'thread' }
 		.void { 'void' }
 	}
 }

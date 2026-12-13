@@ -7,6 +7,14 @@ import v.pref
 fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 	node := g.a.node(node_id)
 	name := node.typ_text()
+	if name.starts_with('&') {
+		record := g.record_type(node, name[1..])
+		element := if record != '' { Scalar.record } else { g.scalar(node, name[1..])! }
+		if element != .record && !element.is_scalar() {
+			return g.failure(node, 'unsupported reference parameter')
+		}
+		return Parameter{ node: node_id, name: node.value, typ: .reference, element_type: element, record_name: record }
+	}
 	record_name := g.record_type(node, name)
 	if record_name != '' {
 		return Parameter{ node: node_id, name: node.value, typ: .record, record_name: record_name }
@@ -38,6 +46,14 @@ fn (g &Generator) array_sort(element Scalar) string {
 }
 
 fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut state State) Value {
+	if parameter.typ == .reference {
+		value := if parameter.element_type == .record {
+			g.symbolic_record(parameter.record_name, parameter.name)
+		} else {
+			g.fresh_scalar('*${parameter.name}', parameter.element_type)
+		}
+		return bind_reference(parameter, value, mut state.bindings)
+	}
 	if parameter.typ == .record {
 		return g.symbolic_record(parameter.record_name, parameter.name)
 	}
@@ -69,6 +85,21 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 		return g.failure(node, 'unsupported selector')
 	}
 	value := g.expression(g.a.child(node, 0), mut state)!
+	if value.typ == .reference {
+		target := g.dereference(node, value, state)!
+		if target.typ != .record { return g.failure(node, 'expected a struct reference') }
+		return g.field_value(node, target)
+	}
+	if value.typ == .channel && node.value in ['len', 'cap'] {
+		return Value{
+			typ:  .integer
+			term: if node.value == 'len' {
+				value.length
+			} else {
+				value.capacity
+			}
+		}
+	}
 	if value.typ == .record {
 		return g.field_value(node, value)
 	}

@@ -135,3 +135,41 @@ fn test_project_cli_checks_struct_methods_and_loop_invariants() {
 	assert failure.output.contains('loop invariant preservation:'), failure.output
 	assert failure.output.contains('loop counter.value ='), failure.output
 }
+
+fn test_project_cli_checks_heap_aliases_channel_capacity_and_wait() {
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'resources.v')
+	source := 'struct Cell {
+	mut:
+		value int
+	}
+	fn echo(x int) int { return x }
+	fn check(n int) {
+		mut a := &Cell{value: n}
+		alias := a
+		a.value = 4
+		c := chan int{cap: 1}
+		c <- alias.value
+		x := <-c
+		t := spawn echo(x)
+		y := t.wait()
+		assert y == 4
+	}'
+	for kind in ['z3', 'cvc5'] {
+		env_name := if kind == 'z3' { 'Z3_EXE' } else { 'CVC5_EXE' }
+		solver := os.find_abs_path_of_executable(os.getenv_opt(env_name) or { kind }) or { continue }
+		args := ['--solver-kind', kind, '--solver', solver, path]
+		os.write_file(path, source)!
+		proof := project_verify(args)
+		assert proof.exit_code == 0, proof.output
+		assert proof.output.contains('2 functions checked; 0 skipped'), proof.output
+		assert proof.output.contains('proved channel receive has data'), proof.output
+		assert proof.output.contains('proved thread has not been joined'), proof.output
+		os.write_file(path, source.replace('c <- alias.value', 'c <- alias.value\n c <- n'))!
+		failure := project_verify(args)
+		assert failure.exit_code == 1, failure.output
+		assert failure.output.contains('channel send has space'), failure.output
+		assert failure.output.contains('can fail in `check`'), failure.output
+	}
+}

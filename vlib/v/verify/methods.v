@@ -36,6 +36,10 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		mut target := callee.value
 		if callee.kind == .selector && callee.children_count == 1 {
 			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls)!
+			if owner == '' && callee.value == 'wait' && node.children_count == 1 {
+				// The assignment translator checks the handle and consumes it.
+				return ''
+			}
 			if owner == '' { return g.failure(callee, 'unsupported method receiver') }
 			target = '${owner}.${callee.value}'
 			g.method_targets[int(g.a.child(node, 0))] = target
@@ -64,11 +68,11 @@ struct MethodExit {
 	value  Value
 }
 
-// V does not allow contracts on methods. Instantiate the body with its own
+// Expand methods, reference readers and uncontracted workers with their own
 // locals and collect guarded return values, keeping the caller's SSA namespace.
 fn (mut g Generator) method_result(function Function, mut state State) !Value {
 	if g.method_steps_left == 0 {
-		return g.failure(g.a.node(function.node), 'method expansion budget exceeded')
+		return g.failure(g.a.node(function.node), 'call expansion budget exceeded')
 	}
 	g.method_steps_left--
 	saved_exit := g.method_exit
@@ -89,7 +93,7 @@ fn (mut g Generator) method_result(function Function, mut state State) !Value {
 		g.in_defer = saved_defer
 	}
 	for id in function.body {
-		// The standalone method proof checks defers. They cannot change
+		// The standalone body proof checks defers. They cannot change
 		// the returned snapshot or any caller binding in this subset.
 		if g.a.node(id).kind != .defer_stmt { g.statement(id, mut state)! }
 	}

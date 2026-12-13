@@ -48,6 +48,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				return g.integer_literal(child, true)
 			}
 			value := g.expression(g.a.child(node, 0), mut state)!
+			if node.op == .mul && value.typ == .reference {
+				return g.dereference(node, value, state)
+			}
 			if node.op == .not && value.typ == .boolean {
 				return g.define('(not ${value.term})', .boolean)
 			}
@@ -211,7 +214,7 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	if left.typ == .void || right.typ == .void {
 		return g.failure(node, 'void expressions cannot be operands')
 	}
-	if left.typ in [.array, .text, .record] || right.typ in [.array, .text, .record] {
+	if !left.typ.is_scalar() || !right.typ.is_scalar() {
 		return g.failure(node, 'container comparisons and operators are unsupported')
 	}
 	if op in [.eq, .ne, .lt, .le, .gt, .ge] {
