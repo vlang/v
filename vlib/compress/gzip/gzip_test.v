@@ -12,6 +12,7 @@ const test_fname = u8(0b0000_1000)
 const test_fcomment = u8(0b0001_0000)
 const samples_folder = os.join_path(os.dir(@FILE), 'samples')
 const hello_input = 'Hello world!'.bytes()
+const hello_gzip = compress(hello_input) or { panic(err) }
 const block_type_plain = 'abacabad'.repeat(16)
 
 fn test_gzip() {
@@ -183,7 +184,7 @@ fn test_gzip_invalid_compression() {
 }
 
 fn test_gzip_with_ftext() {
-	mut compressed := compress(hello_input)!
+	mut compressed := hello_gzip.clone()
 	compressed[3] |= test_ftext
 	decompressed := decompress(compressed)!
 	assert decompressed == hello_input
@@ -195,7 +196,7 @@ fn test_gzip_with_ftext() {
 }
 
 fn test_gzip_with_fname() {
-	mut compressed := compress(hello_input)!
+	mut compressed := hello_gzip.clone()
 	compressed[3] |= test_fname
 	compressed.insert(10, [u8(`h`), `i`, 0])
 	decompressed := decompress(compressed)!
@@ -208,7 +209,7 @@ fn test_gzip_with_fname() {
 }
 
 fn test_gzip_with_fcomment() {
-	mut compressed := compress(hello_input)!
+	mut compressed := hello_gzip.clone()
 	compressed[3] |= test_fcomment
 	compressed.insert(10, [u8(`h`), `i`, 0])
 	decompressed := decompress(compressed)!
@@ -221,7 +222,7 @@ fn test_gzip_with_fcomment() {
 }
 
 fn test_gzip_with_fname_fcomment() {
-	mut compressed := compress(hello_input)!
+	mut compressed := hello_gzip.clone()
 	compressed[3] |= (test_fname | test_fcomment)
 	compressed.insert(10, [u8(`h`), `i`, 0, `h`, `i`, 0])
 	decompressed := decompress(compressed)!
@@ -234,7 +235,7 @@ fn test_gzip_with_fname_fcomment() {
 }
 
 fn test_gzip_with_fextra() {
-	mut compressed := compress(hello_input)!
+	mut compressed := hello_gzip.clone()
 	compressed[3] |= test_fextra
 	// XLEN is 2-byte little-endian value
 	xlen := u16(2)
@@ -249,7 +250,7 @@ fn test_gzip_with_fextra() {
 }
 
 fn test_gzip_with_hcrc() {
-	mut compressed := compress(hello_input)!
+	mut compressed := hello_gzip.clone()
 	compressed[3] |= test_fhcrc
 	// FHCRC is 2-byte CRC-16 (low 16 bits of CRC32) in little-endian format
 	checksum := crc32.sum(compressed[..10])
@@ -265,7 +266,7 @@ fn test_gzip_with_hcrc() {
 }
 
 fn test_gzip_with_invalid_hcrc() {
-	mut compressed := compress(hello_input)!
+	mut compressed := hello_gzip.clone()
 	compressed[3] |= test_fhcrc
 	// FHCRC is 2-byte CRC-16 (low 16 bits of CRC32) in little-endian format
 	checksum := crc32.sum(compressed[..10])
@@ -275,13 +276,13 @@ fn test_gzip_with_invalid_hcrc() {
 }
 
 fn test_gzip_with_invalid_checksum() {
-	mut compressed := compress(hello_input)!
+	mut compressed := hello_gzip.clone()
 	compressed[compressed.len - 5] += 1
 	assert_decompress_error(compressed, 'invalid gzip stream: crc32 mismatch')!
 }
 
 fn test_gzip_with_invalid_length() {
-	mut compressed := compress(hello_input)!
+	mut compressed := hello_gzip.clone()
 	compressed[compressed.len - 1] += 1
 	assert_decompress_error(compressed, 'invalid gzip stream: size mismatch')!
 }
@@ -341,8 +342,7 @@ fn test_gzip_damaged_payload_is_reported_as_such_whatever_the_trailer() {
 }
 
 fn test_gzip_with_invalid_flags() {
-	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
+	mut compressed := hello_gzip.clone()
 	compressed[3] |= 0b1000_0000
 	assert_decompress_error(compressed, 'invalid gzip stream: reserved flags set')!
 }
