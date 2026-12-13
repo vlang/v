@@ -1842,7 +1842,8 @@ There are further built-in methods for arrays:
 * `a.insert(i, [3, 4, 5])` inserts several elements
 * `a.prepend(val)` inserts a value at the beginning, equivalent to `a.insert(0, val)`
 * `a.prepend(arr)` inserts elements of array `arr` at the beginning
-* `a.trim(new_len)` truncates the length (if `new_length < a.len`, otherwise does nothing)
+* `a.trim(new_len)` shortens the array to `new_len` elements. It panics for negative lengths
+  and does nothing if `new_len >= a.len`.
 * `a.clear()` empties the array without changing `cap` (equivalent to `a.trim(0)`)
 * `a.delete_many(start, size)` removes `size` consecutive elements from index `start`,
   preserving order. On the C backend, it reuses the backing buffer and keeps capacity when
