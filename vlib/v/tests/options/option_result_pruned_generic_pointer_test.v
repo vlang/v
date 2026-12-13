@@ -57,7 +57,21 @@ fn check_${scope}() {
 	binary := os.join_path(root, 'optional_pointers')
 	c_file := '${binary}.c'
 	mut args := ['-b', 'c', '-cc', @CCOMPILER, '-cstrict', '-nocache', '-no-retry-compilation']
-	// C-only and native builds must use the same libc settings.
+	$if linux {
+		// vtest-self removes VFLAGS before running tests. Keep the GC mode of the
+		// Ubuntu musl job: its system libgc and the prebuilt TCC archive target glibc.
+		if os.getenv('V_CI_UBUNTU_MUSL') != '' {
+			args << ['-gc', 'none', '-d', 'use_bundled_libgc']
+		}
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			args << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' {
+			args << ['-d', 'no_segfault_handler']
+		}
+	}
+	// C-only and native builds must use the same libc and GC settings.
 	$if linux && glibc ? {
 		args << '-glibc'
 	} $else $if linux && musl ? {

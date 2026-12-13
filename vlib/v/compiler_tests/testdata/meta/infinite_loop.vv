@@ -1,0 +1,12 @@
+module main
+
+fn meta_endless_loop() int {
+	for {}
+	return 0
+}
+
+const result = $comptime(meta_endless_loop()) // meta-error
+
+fn main() {
+	println(result)
+}

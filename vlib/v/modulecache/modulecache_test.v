@@ -3,6 +3,7 @@ module modulecache
 import os
 import time
 import crypto.sha256
+import v.cmdexec
 import v.flat
 import v.parser
 import v.pref
@@ -34,19 +35,20 @@ fn test_delegated_compilers_share_the_primary_isolated_cache() {
 }
 
 fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
-	primary := os.real_path(@VEXE)
-	vroot := os.dir(primary)
+	vroot := os.real_path(@VEXEROOT)
 	// The isolated cache adds two directory hashes and temporary object names.
 	// Use the system temp folder to keep those paths outside the nested test session.
 	root := os.join_path(os.temp_dir(), 'v3own_${os.getpid()}')
-	name := 'vup_own_${os.getpid()}'
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'tests_o_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(module_root)!
 	os.mkdir_all(root)!
+	views := ['vlib', 'thirdparty']
 	previous := os.environ()
 	variables := ['V3CACHE', 'VTMP', 'V3_TEST_ISOLATE_CACHE', 'VEXE', 'V3_PRIMARY_VEXE', 'VFLAGS',
 		'CFLAGS', 'LDFLAGS', 'V3_CACHE_REFRESH', 'V3_CACHE_REFRESH_ENTRY',
-		'V3_CACHE_REFRESH_PROJECT_FLAGS', 'V_SKIP_VVMRC']
+		'V3_CACHE_REFRESH_PROJECT_FLAGS', 'V_SKIP_VVMRC', 'VTOOLS_CACHE_DIR']
 	defer {
 		for variable in variables {
 			if variable in previous {
@@ -55,13 +57,40 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 				os.unsetenv(variable)
 			}
 		}
+		// Remove the directory links before cleaning up the fixture.
+		for directory in views {
+			link := os.join_path(root, directory)
+			if os.is_link(link) { os.rm(link) or {} }
+		}
 		os.rmdir_all(module_root) or {}
 		os.rmdir_all(root) or {}
 	}
+	// Refresh finds modules and bundled TinyCC beside the launcher. Link their
+	// directories into the fixture so the private launcher can stay outside the checkout.
+	mut staged := true
+	for directory in views {
+		os.symlink(os.join_path(vroot, directory), os.join_path(root, directory)) or {
+			staged = false
+			break
+		}
+	}
+	mut primary := os.real_path(@VEXE)
+	if staged {
+		// Keep the on-demand ownership compiler build in non-production mode.
+		primary = os.join_path(os.real_path(root), 'v' + $if windows { '.exe' } $else { '' })
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-d', 'skip_fastc', '-o',
+			primary, os.join_path(vroot, 'cmd', 'v')], vroot, {
+			'VFLAGS': ''
+		})
+		assert build.exit_code == 0, build.output
+	}
+	cache_vroot := if staged { os.real_path(root) } else { vroot }
 	os.unsetenv('V3CACHE')
 	os.setenv('VTMP', root, true)
 	os.setenv('V3_TEST_ISOLATE_CACHE', '1', true)
 	os.setenv('VEXE', primary, true)
+	// Avoid queuing the fixture's compiler behind other test workers.
+	os.setenv('VTOOLS_CACHE_DIR', os.join_path(root, 'tools'), true)
 	// A fresh primary invocation must replace an unrelated parent's identity,
 	// and its ownership helper must retain that replacement after exec.
 	os.setenv('V3_PRIMARY_VEXE', os.join_path(root, 'stale-parent'), true)
@@ -75,39 +104,57 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	entry := os.join_path(root, 'main.v')
 	os.write_file(entry, 'import ${name}\nfn main() { println(${name}.value())\n' +
 		'println(\$env("VEXE"))\nprintln(\$env("V3_PRIMARY_VEXE")) }\n')!
+	sanitizer_glibc := $if linux && glibc ? {
+		os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang']
+	} $else {
+		false
+	}
+	program := os.join_path(root, 'program' + $if windows { '.exe' } $else { '' })
 	mut builds := [][]string{}
 	for mode in ['-ownership', '-autofree'] {
 		for prod in [false, true] {
-			mut args := ['-cc', 'cc', '-gc', 'none', mode]
-			if prod { args << '-prod' }
-			args << ['-o', os.join_path(root, 'program'), 'run', entry]
+			// Bundled TinyCC rejects -prod, so exercise the Windows production
+			// dispatch with GCC.
+			cc := $if windows { if prod { 'gcc' } else { 'tcc' } } $else { 'cc' }
+			mut args := ['-cc', cc, '-gc', 'none', mode]
+			if sanitizer_glibc { args << '-glibc' }
+			if prod {
+				// Exercise production cache records without optimizing the fixture.
+				args << ['-prod', '-no-prod-options', '-cflags', '-O0']
+			}
+			args << ['-o', program, 'run', entry]
 			cold := os.exec([primary, ...args])
 			assert cold.exit_code == 0, cold.output
 			lines := cold.output.trim_space().split_into_lines()
 			assert lines.len >= 3 && lines.last() == primary, cold.output
 			helper := lines[lines.len - 2]
 			assert helper != primary && helper.contains('v3_ownership') && os.is_file(helper), cold.output
-			matching := cache_refresh.collect(vroot, primary)!.filter(it.module == name
+			matching := cache_refresh.collect(cache_vroot, primary)!.filter(it.module == name
 				&& mode in it.args && ('-prod' in it.args) == prod)
-			if mode == '-autofree' {
-				// Autofree keeps full local metadata in a monolithic build.
+			if mode == '-autofree' || prod || $if windows { true } $else { false } {
+				// Autofree builds are monolithic. Production builds bypass the module
+				// cache so that the C optimizer can inline imported bodies. Windows
+				// builds cache no module objects: the bundled TinyCC caches them only
+				// on Linux and macOS, and MinGW gcc is outside the native cache contract.
 				assert matching.len == 0
 			} else {
-				assert matching.len > 0
+				assert matching.len > 0, 'missing cache records from ${mode} (prod=${prod}): ${cold.output}'
 			}
-			assert cache_refresh.collect(vroot, helper)!.len == 0
+			assert cache_refresh.collect(cache_vroot, helper)!.len == 0
 			builds << args
 		}
 	}
-	requests := cache_refresh.collect(vroot, primary)!.filter(it.module == name)
-	assert requests.len == builds.filter('-ownership' in it).len, requests.str()
+	requests := cache_refresh.collect(cache_vroot, primary)!.filter(it.module == name)
+	// Only the development -ownership build caches the module.
+	expected_requests := $if windows { 0 } $else { 1 }
+	assert requests.len == expected_requests, requests.str()
 	os.write_file(source, 'module ${name}\npub fn value() int { return 2 }\n')!
 	cache_refresh.refresh(primary, requests)!
 	for args in builds {
 		warm := os.exec([primary, ...args[..args.len - 2], '-show-timings', entry])
 		assert warm.exit_code == 0, warm.output
 		assert !warm.output.contains('Caching module '), warm.output
-		run := os.exec([os.join_path(root, 'program')])
+		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		lines := run.output.trim_space().split_into_lines()
 		assert lines.len == 3 && lines[0] == '2' && lines.last() == primary, run.output
@@ -1212,10 +1259,12 @@ pub fn describe(s Square) string {
 
 // header_of_source returns the header of the module `name` whose only file has
 // the text `source`.
-fn header_of_source(root string, name string, source string) string {
+fn header_of_source(root string, name string, source string, user_defines ...string) string {
 	path := os.join_path(root, '${name}.v')
 	os.write_file(path, source) or { panic(err) }
-	mut p := parser.Parser.new(pref.new_preferences())
+	mut prefs := pref.new_preferences()
+	prefs.user_defines << user_defines
+	mut p := parser.Parser.new(prefs)
 	a := p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	tc := vtypes.TypeChecker.new(a)
@@ -1236,11 +1285,13 @@ pub fn borrow_value['a, T](value &'a T) &'a T {
 pub fn later[T](value T) T {
 	return value
 }
-")
+", 'ownership')
 	assert header.contains('return value\n}\n\npub fn later[T]'), header
 	path := os.join_path(root, 'borrow.vh')
 	os.write_file(path, header)!
-	mut p := parser.Parser.new(pref.new_preferences())
+	mut prefs := pref.new_preferences()
+	prefs.user_defines << 'ownership'
+	mut p := parser.Parser.new(prefs)
 	_ = p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
@@ -1329,6 +1380,7 @@ pub const cast_width = i64(3)
 	os.write_file(path, header)!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_file(path)
+	defer { a.free_parents() }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := vtypes.TypeChecker.new(a)
 	tc.collect(a)

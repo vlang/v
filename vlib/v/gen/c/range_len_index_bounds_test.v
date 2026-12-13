@@ -166,8 +166,8 @@ fn test_force_bounds_checking_keeps_range_len_loop_checks() {
 	assert range_len_index_body(generated, 'string_count').contains('string__at')
 }
 
-fn test_range_len_loop_lambda_shadowing_keeps_bounds_checks() {
-	root := os.join_path(os.vtmp_dir(), 'range_len_lambda_shadowing_${os.getpid()}')
+fn test_lambda_shadowing_and_string_indexes_keep_bounds_checks() {
+	root := os.join_path(os.vtmp_dir(), 'checked_index_runtime_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
@@ -223,6 +223,7 @@ fn string_filter_base(s string) {
 }
 
 fn main() {
+	s := 'abc'
 	match os.args[1] {
 		'array_map_index' { array_map_index([41]) }
 		'array_filter_index' { array_filter_index([41]) }
@@ -232,12 +233,29 @@ fn main() {
 		'string_filter_index' { string_filter_index('x') }
 		'string_map_base' { string_map_base('x') }
 		'string_filter_base' { string_filter_base('x') }
+		'past_end' { println(s[int(3)]) }
+		'negative' { println(s[int(-1)]) }
+		'wide_signed' { println(s[i64(4294967296)]) }
+		'wide_unsigned' { println(s[u64(18446744073709551615)]) }
 		else { panic('unknown case') }
 	}
 	println('missing bounds check')
 }
 ")!
-	compiled := os.exec([@VEXE, '-gc', 'none', '-no-retry-compilation', '-o', output, path])
+	mut flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			// The probes check the bounds error and exit status.
+			flags << ['-d', 'no_backtrace']
+			$if glibc ? {
+				flags << '-glibc'
+			}
+		}
+	}
+	// Use MinGW gcc on Windows, where clang usually targets the MSVC ABI.
+	cc := $if windows { 'gcc' } $else { 'clang' }
+	compiled := os.exec([@VEXE, '-cc', cc, '-gc', 'none', '-no-retry-compilation', ...flags, '-o',
+		output, path])
 	assert compiled.exit_code == 0, compiled.output
 	for kind in ['array', 'string'] {
 		panic_text := if kind == 'array' {
@@ -255,4 +273,29 @@ fn main() {
 			}
 		}
 	}
+	for name in ['past_end', 'negative', 'wide_signed', 'wide_unsigned'] {
+		result := os.exec([output, name])
+		assert result.exit_code != 0, '${name}: ${result.output}'
+		assert result.output.contains('string index out of range'), '${name}: ${result.output}'
+		assert !result.output.contains('missing bounds check'), '${name}: ${result.output}'
+	}
+}
+
+fn test_string_index_without_bounds_checking() {
+	root := os.join_path(os.vtmp_dir(), 'unchecked_string_index_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'fn main() { s := "abc"; i := 3; assert s[i] == 0 }')!
+	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
+	// programs with, so use the MinGW gcc there.
+	cc := $if windows { 'gcc' } $else { 'clang' }
+	mut compiler := [@VEXE, '-cc', cc, '-gc', 'none', '-no-retry-compilation']
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			compiler << '-glibc'
+		}
+	}
+	result := os.exec([...compiler, '-no-bounds-checking', 'run', source])
+	assert result.exit_code == 0, result.output
 }

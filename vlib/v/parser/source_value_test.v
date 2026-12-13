@@ -40,10 +40,12 @@ _ = __offsetof(Item, field)
 }
 
 fn test_parser_type_only_generic_arguments_keep_their_original_ids() {
+	name := 'argument.v'
+	mut p := Parser.new(pref.new_preferences())
+	mut files := token.FileSet.new()
 	for spelling in ['int', '?Item', '&&Item', '[3]int', 'Item[int]'] {
-		mut p := Parser.new(pref.new_preferences())
-		mut files := token.FileSet.new()
-		file := files.add_file('argument.v', spelling.len)
+		file := files.add_file(name, spelling.len)
+		p.reset_file_state(name)
 		p.s.init(file, spelling)
 		p.next()
 		id := p.parse_comptime_type_arg()

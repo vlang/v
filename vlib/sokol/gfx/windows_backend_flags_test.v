@@ -215,10 +215,10 @@ fn test_windows_sokol_backend_flags_are_exclusive_in_declaration() {
 	expected := [
 		'$if windows {',
 		'\t$if sokol_d3d11 ? {',
-		'\t\t#flag windows -DSOKOL_D3D11',
+		'\t\t#flag windows -DSOKOL_D3D11 -USOKOL_GLCORE -USOKOL_GLES3 -USOKOL_METAL -USOKOL_VULKAN -USOKOL_WGPU',
 		'\t\t#flag windows -ld3d11 -ldxgi',
 		'\t} $else {',
-		'\t\t#flag windows -DSOKOL_GLCORE',
+		'\t\t#flag windows -DSOKOL_GLCORE -USOKOL_D3D11 -USOKOL_GLES3 -USOKOL_METAL -USOKOL_VULKAN -USOKOL_WGPU',
 		'\t\t#flag windows -lopengl32',
 		'\t}',
 	].join('\n')

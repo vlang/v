@@ -59,10 +59,9 @@ fn test_native_allocation_fixtures() {
 		output := os.join_path(dir, 'program')
 		os.cp(os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'testdata', 'native_allocation.vv'), path)!
 		build_native_allocation_fixture(path, output, false)
-		for name in ['aligned', 'array', 'pointers'] {
-			result := os.exec([output, name])
-			assert result.exit_code == 0, 'fixture ${name}: ${result.exit_code}: ${result.output}'
-		}
+		result := os.exec([output, 'all'])
+		assert result.exit_code == 0, result.output
+		assert result.output.split_into_lines() == ['aligned', 'array', 'pointers'], result.output
 	}
 }
 

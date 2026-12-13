@@ -155,6 +155,8 @@ fn bootstrap_windows_acl_source() string {
 	// https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/winnt.h
 	mut assertions := ''
 	for name, value in {
+		'TokenUser':                               1
+		'TokenOwner':                              4
 		'AclSizeInformation':                      2
 		'WinCreatorOwnerSid':                      3
 		'WinLocalSystemSid':                       22

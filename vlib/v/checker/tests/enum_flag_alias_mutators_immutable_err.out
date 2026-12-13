@@ -1,0 +1,49 @@
+vlib/v/checker/tests/enum_flag_alias_mutators_immutable_err.vv:18:2: error: flag enum method `set` requires a mutable receiver
+   16 |     // The mutators of a flag enum need a mutable receiver, also through an alias.
+   17 |     p := PermAlias(Perm.read)
+   18 |     p.set(.write)
+      |     ~~~~~~~~~~~~~
+   19 |     p.clear(.read)
+   20 |     p.toggle(.write)
+vlib/v/checker/tests/enum_flag_alias_mutators_immutable_err.vv:19:2: error: flag enum method `clear` requires a mutable receiver
+   17 |     p := PermAlias(Perm.read)
+   18 |     p.set(.write)
+   19 |     p.clear(.read)
+      |     ~~~~~~~~~~~~~~
+   20 |     p.toggle(.write)
+   21 |     p.set_all()
+vlib/v/checker/tests/enum_flag_alias_mutators_immutable_err.vv:20:2: error: flag enum method `toggle` requires a mutable receiver
+   18 |     p.set(.write)
+   19 |     p.clear(.read)
+   20 |     p.toggle(.write)
+      |     ~~~~~~~~~~~~~~~~
+   21 |     p.set_all()
+   22 |     p.clear_all()
+vlib/v/checker/tests/enum_flag_alias_mutators_immutable_err.vv:21:2: error: flag enum method `set_all` requires a mutable receiver
+   19 |     p.clear(.read)
+   20 |     p.toggle(.write)
+   21 |     p.set_all()
+      |     ~~~~~~~~~~~
+   22 |     p.clear_all()
+   23 |     h := Holder{
+vlib/v/checker/tests/enum_flag_alias_mutators_immutable_err.vv:22:2: error: flag enum method `clear_all` requires a mutable receiver
+   20 |     p.toggle(.write)
+   21 |     p.set_all()
+   22 |     p.clear_all()
+      |     ~~~~~~~~~~~~~
+   23 |     h := Holder{
+   24 |         p: .read
+vlib/v/checker/tests/enum_flag_alias_mutators_immutable_err.vv:26:2: error: flag enum method `set` requires a mutable receiver
+   24 |         p: .read
+   25 |     }
+   26 |     h.p.set(.write)
+      |     ~~~~~~~~~~~~~~~
+   27 |     q := PermAlias2(Perm.read)
+   28 |     q.set(.write)
+vlib/v/checker/tests/enum_flag_alias_mutators_immutable_err.vv:28:2: error: flag enum method `set` requires a mutable receiver
+   26 |     h.p.set(.write)
+   27 |     q := PermAlias2(Perm.read)
+   28 |     q.set(.write)
+      |     ~~~~~~~~~~~~~
+   29 |     println(p.has(.read))
+   30 | }

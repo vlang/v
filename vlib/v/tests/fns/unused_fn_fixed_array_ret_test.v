@@ -1,3 +1,5 @@
+module main
+
 // Test that unused functions returning fixed arrays of custom structs
 // don't cause C compilation errors when skip_unused is enabled.
 // Related to: functions returning [N]CustomStruct where the function is never called.
@@ -33,5 +35,18 @@ pub fn make_quad_vertices(x f32, y f32, w f32, h f32) [4]QuadVertex {
 fn test_unused_fn_fixed_array_ret() {
 	// The test passes if compilation succeeds.
 	// make_quad_vertices is intentionally not called.
+	assert true
+}
+
+type V4 = [4]f32
+type M4 = [4]V4
+
+fn unused_make_matrix() M4 {
+	mut c := M4{}
+	c[0][0] = f32(1.234)
+	return c
+}
+
+fn test_unused_fn_aliased_fixed_array_ret() {
 	assert true
 }

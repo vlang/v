@@ -75,7 +75,7 @@ fn test_memory_limit_cli_validation_and_guard() {
 			unlimited := cmdexec.run(@VEXE, ['-silent', option, value, '-o', output, source])
 			assert unlimited.exit_code == 0, unlimited.output
 		}
-		formatted := cmdexec.run(@VEXE, [option, '1G', 'fmt', '-verify', source])
+		formatted := cmdexec.run(@VEXE, [option, '1G', 'fmt', '-verify', '-inprocess', source])
 		assert formatted.exit_code == 0, formatted.output
 	}
 }
