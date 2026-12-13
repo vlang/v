@@ -140,11 +140,10 @@ fn test_newline_and_tab_escapes_are_not_supported() {
 // space is not a space here.
 fn test_space_metachar_is_the_ascii_space_set() {
 	spaces := [' ', '\t', '\n', '\r', '\v', '\f']
+	mut re := regex.regex_opt(r'^\s+$') or { panic(err) }
 	for ch in spaces {
-		mut re := regex.regex_opt(r'^\s+$') or { panic(err) }
 		assert re.matches_string(ch), 'expected "${ch.bytes()}" to be a space'
 	}
-	mut re := regex.regex_opt(r'^\s+$') or { panic(err) }
 	assert !re.matches_string('\u00a0')
 	assert !re.matches_string('x')
 }

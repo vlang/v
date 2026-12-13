@@ -14,19 +14,27 @@ permissions:
 
 jobs:
   riscv64_linux:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
     # The host should always be Linux
     runs-on: ubuntu-24.04
-    # The native bootstrap takes about 50 minutes under QEMU; leave time for
-    # the builtin/os/binary, assembly and closure tests that follow it.
+    # Leave time for the builtin/os/binary, assembly and closure tests under QEMU.
     timeout-minutes: 180
     name: Build on ubuntu-24.04 riscv64
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Cross-compile the bootstrap snapshot
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q -y
+          sudo apt-get install -q -y gcc-riscv64-linux-gnu
+          mkdir -p "$RUNNER_TEMP/cross-gcc"
+          ln -sf "$(command -v riscv64-linux-gnu-gcc)" "$RUNNER_TEMP/cross-gcc/gcc"
+          sh .github/workflows/bootstrap_emulated.sh snapshot riscv64
+          file ./v1
       - uses: uraimo/run-on-arch-action@1e2c619f81e6d8609845ea1d2f443a778df1ac68 # v3
-        name: Bootstrap and generate the optimized compiler
+        name: Generate the bootstrap compiler on riscv64
         with:
           arch: riscv64
           distro: ubuntu24.04
@@ -49,8 +57,30 @@ jobs:
             ls -la
             export LDFLAGS="-latomic"
             export VFLAGS="-gc none -no-retry-compilation -cc cc"
-            # The compiler that the snapshot builds; `generate` builds the optimized one with it.
-            make BOOTSTRAP_STAGES=2
+            sh .github/workflows/bootstrap_emulated.sh generate riscv64
+      - name: Cross-compile the bootstrap compiler
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" .
+          PATH="$RUNNER_TEMP/cross-gcc:$PATH" make --no-print-directory -C vbootstrap.project
+          file vbootstrap.project/v
+      - uses: uraimo/run-on-arch-action@1e2c619f81e6d8609845ea1d2f443a778df1ac68 # v3
+        name: Generate the optimized compiler on riscv64
+        with:
+          arch: riscv64
+          distro: ubuntu24.04
+          base_image: --platform=linux/riscv64 riscv64/ubuntu:24.04
+          githubToken: ${{ github.token }}
+          shell: /bin/bash
+          install: |
+            apt-get update -q -y
+            apt-get install -q -y make gcc git file coreutils binutils
+          run: |
+            set -euo pipefail
+            git config --global --add safe.directory "$(pwd -P)"
+            export LDFLAGS="-latomic"
+            export VFLAGS="-gc none -no-retry-compilation -cc cc"
+            sh .github/workflows/bootstrap_emulated.sh install riscv64
             file ./v
             ls -la ./v
             # The explicit system-compiler fallback has no prebuilt GC archive.
@@ -76,10 +106,6 @@ jobs:
         run: |
           set -euo pipefail
           sudo chown -R "$(id -u):$(id -g)" .
-          sudo apt-get update -q -y
-          sudo apt-get install -q -y gcc-riscv64-linux-gnu
-          mkdir -p "$RUNNER_TEMP/cross-gcc"
-          ln -sf "$(command -v riscv64-linux-gnu-gcc)" "$RUNNER_TEMP/cross-gcc/gcc"
           PATH="$RUNNER_TEMP/cross-gcc:$PATH" make --no-print-directory -C vprod.project
           file vprod.project/v
       - uses: uraimo/run-on-arch-action@1e2c619f81e6d8609845ea1d2f443a778df1ac68 # v3

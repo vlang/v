@@ -90,10 +90,23 @@ fn main() {
 		// MSVC uses one-byte integer bool storage, without _Bool's conversion.
 		variations << ['-cflags', '-D_Bool=char']
 	}
+	mut compiler := [@VEXE]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Keep the inferred define order to share the module cache.
+			compiler << '-glibc'
+		}
+		if job == 'sanitize-memory-clang' {
+			// Assertion failures use panic without the segmentation fault handler.
+			compiler << ['-d', 'no_segfault_handler']
+		}
+	}
 	mut checked_portable_program := []u8{}
 	for flags in variations {
-		built := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', @CCOMPILER, ...flags,
-			'-o', program, source])
+		built := os.exec([...compiler, '-no-retry-compilation', '-gc', 'none', '-cc', @CCOMPILER,
+			...flags, '-o', program, source])
 		assert built.exit_code == 0, built.output
 		uses_portable_int128 := 'v3_no_native_int128' in flags
 		program_bytes := if uses_portable_int128 { os.read_bytes(program)! } else { []u8{} }

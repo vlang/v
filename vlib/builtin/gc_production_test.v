@@ -5,9 +5,10 @@ const production_gc_dir = os.join_path(os.vtmp_dir(), 'gc_production_${os.getpid
 const production_gc_probe = os.join_path(production_gc_dir, 'gc_probe')
 
 fn build_production_gc_probe(program string, extra_flags []string) {
-	fixture := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'gc_production.c.v')
-	build := os.exec([@VEXE, '-prod', '-cc', 'cc', '-gc', 'boehm', '-d', 'use_bundled_libgc',
-		...extra_flags, '-o', program, fixture])
+	fixture := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'gc_production')
+	// Keep the nested production builds in a cache separate from the test runner's.
+	build := os.exec(['env', 'V3CACHE=${production_gc_dir}', @VEXE, '-prod', '-cc', 'cc', '-gc',
+		'boehm', '-d', 'use_bundled_libgc', ...extra_flags, '-o', program, fixture])
 	assert build.exit_code == 0, build.output
 }
 
@@ -34,6 +35,12 @@ fn test_forked_child_of_a_multi_threaded_program_can_collect() {
 
 fn test_production_bundled_gc_returns_free_pages() {
 	result := os.exec([production_gc_probe, 'unmap'])
+	assert result.exit_code == 0, result.output
+}
+
+// A production build may retain live pointers in misaligned stack slots (#30995).
+fn test_production_bundled_gc_scans_misaligned_stack_slots() {
+	result := os.exec([production_gc_probe, 'misaligned-stack'])
 	assert result.exit_code == 0, result.output
 }
 

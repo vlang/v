@@ -7,6 +7,7 @@ module fasthttp
 // They drive the internal serve_conn / flush / pooling paths directly over a real
 // socketpair, so no listener or port is needed.
 import os
+import strings
 import time
 
 fn C.socketpair(domain i32, typ i32, protocol i32, sockets &i32) i32
@@ -392,7 +393,7 @@ fn test_pipelined_request_behind_file_response_is_served() ! {
 fn test_blocked_file_response_stays_a_pipeline_boundary() ! {
 	file_size := 2 * 1024 * 1024
 	tmp := os.join_path(os.vtmp_dir(), 'fasthttp_blocked_pipe_file_test.txt')
-	os.write_file(tmp, 'x'.repeat(file_size))!
+	os.write_file(tmp, strings.repeat(`x`, file_size))!
 	defer {
 		os.rm(tmp) or {}
 	}
@@ -437,15 +438,16 @@ fn test_blocked_file_response_stays_a_pipeline_boundary() ! {
 	assert cs.file_fd != -1
 	assert cs.read_buf.len > 0
 
-	mut response := ''
+	mut response_chunks := []string{}
 	for _ in 0 .. 64 {
-		response += recv_available(client_fd)
+		response_chunks << recv_available(client_fd)
 		if handled.n == 2 && !has_pending_response(cs) {
 			break
 		}
 		handle_writable(mut w, server_fd)
 	}
-	response += recv_available(client_fd)
+	response_chunks << recv_available(client_fd)
+	response := response_chunks.join('')
 	assert handled.n == 2
 	assert response.count('HTTP/1.1 200 OK') == 2, response[..if response.len < 512 {
 		response.len
@@ -675,7 +677,7 @@ fn test_conn_state_is_pooled_with_buffers_retained() ! {
 }
 
 fn test_consumed_large_read_buffer_preserves_pipelined_request() {
-	consumed := 'x'.repeat(128 * 1024)
+	consumed := strings.repeat(`x`, 128 * 1024)
 	pending := 'GET /next HTTP/1.1\r\nHost: x\r\n\r\n'
 	mut cs := ConnState{
 		read_buf: (consumed + pending).bytes()

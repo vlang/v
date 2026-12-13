@@ -129,6 +129,11 @@ Additional checks by scope:
 
 ## Debugging and performance
 
+- Put temporary benchmark checkouts, binaries, generated C, toolchains, and caches in a
+  per-job directory under `${TMPDIR:-/tmp}` outside the Git directory. Reuse one checkout and
+  output path across trials when the protocol permits. On completion, preserve the raw samples,
+  input hashes, and reproduction commands with the result, then remove the job's generated scratch
+  and clean, merged worktrees through Git. Keep worktrees with local changes.
 - Keep generated C with `./v -keepc -cg run file.v`; use `-g` for V lines, `-showcc` for the C
   command, and `-show-c-output` for C diagnostics. Use `-printfn main__main -o file.c` to isolate
   a function.

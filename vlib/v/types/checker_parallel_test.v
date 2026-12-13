@@ -429,10 +429,12 @@ fn test_parent_index_ranges_preserve_cross_range_edges_and_function_costs() {
 	split.building_v_fast = true
 	split.init_node_indexes(&a)
 	// Visit the later range first to exercise the replay of cross-range edges.
-	later := split.fill_node_indexes_range(&a, 3, a.nodes.len)
-	earlier := split.fill_node_indexes_range(&a, 0, 3)
+	later := split.fill_node_indexes_range(&a, 3, a.nodes.len, true)
+	earlier := split.fill_node_indexes_range(&a, 0, 3, true)
 	split.merge_node_index_chunk(earlier)
 	split.merge_node_index_chunk(later)
+	split.publish_parsed_parents(&a)
+	assert split.parsed_parents == serial.parsed_parents
 	assert a.parent(flat.NodeId(5)) == flat.NodeId(1)
 	assert split.value_used_nodes == serial.value_used_nodes
 	assert split.fn_check_costs == serial.fn_check_costs
@@ -498,7 +500,7 @@ fn test_parent_metadata_replay_matches_full_scan() {
 	mut split := TypeChecker.new(a)
 	split.init_node_indexes(a)
 	for part in 0 .. 3 {
-		chunk := split.fill_node_indexes_range(a, a.nodes.len * part / 3, a.nodes.len * (part + 1) / 3)
+		chunk := split.fill_node_indexes_range(a, a.nodes.len * part / 3, a.nodes.len * (part + 1) / 3, false)
 		for idx in chunk.metadata_node_ids {
 			split.collect_node_index_metadata(a, idx, a.node(flat.NodeId(idx)))
 		}

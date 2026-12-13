@@ -27,12 +27,20 @@ pub fn args_quote_paths(args []string) string {
 }
 
 // find_all_v_files resolves V files below the supplied files and directories.
+// Each directory contributes its `.v` files before its `.vsh` files.
 pub fn find_all_v_files(roots []string) ![]string {
 	mut files := []string{}
 	for file in roots {
 		if os.is_dir(file) {
-			files << os.walk_ext(file, '.v')
-			files << os.walk_ext(file, '.vsh')
+			mut scripts := []string{}
+			for entry in os.walk_ext(file, '') {
+				if entry.ends_with('.v') {
+					files << entry
+				} else if entry.ends_with('.vsh') {
+					scripts << entry
+				}
+			}
+			files << scripts
 			continue
 		}
 		if !file.ends_with('.v') && !file.ends_with('.vv') && !file.ends_with('.vsh') {

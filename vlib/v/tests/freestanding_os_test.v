@@ -128,7 +128,8 @@ fn test_freestanding_os_program_runs_without_libc() {
 			compilers << cc
 		}
 	}
-	$if (linux || macos) && amd64 {
+	// freestanding_tls_test.v covers the TinyCC rejection on Linux.
+	$if macos && amd64 {
 		if os.is_file(os.join_path(os.dir(vexe), 'thirdparty', 'tcc', 'tcc.exe')) {
 			rejected := os.exec([vexe, '-nocache', '-freestanding', '-cc', 'tcc', '-o',
 				os.join_path(root, 'main_tcc'), source])
@@ -136,12 +137,24 @@ fn test_freestanding_os_program_runs_without_libc() {
 			assert rejected.output.contains('-freestanding requires a C compiler with native TLS support'), rejected.output
 		}
 	}
+	asan_job := $if linux { os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' } $else { false }
+	asan_flags := $if linux && glibc ? {
+		if asan_job { ['-glibc'] } else { []string{} }
+	} $else {
+		[]string{}
+	}
+	inherited_clang := c_compiler_choices.inherits_sanitizer_clang()
 	mut default_cc := ''
 	mut default_exe := ''
 	for cc in compilers {
 		name := if cc == '' { 'default' } else { cc }
 		reused := c_compiler_choices.matches_default(default_cc, cc)
-		exe := if reused { default_exe } else { build_freestanding(root, source, name, cc)! }
+			|| (inherited_clang && default_cc == 'clang' && cc == 'clang')
+		exe := if reused {
+			default_exe
+		} else {
+			build_freestanding(root, source, name, cc, ...asan_flags)!
+		}
 		if !reused {
 			run := os.exec([exe, 'first', 'second'])
 			assert run.exit_code == 0, '${name}: ${run.output}'
@@ -180,11 +193,15 @@ fn test_freestanding_program_runs_without_libc() {
 	assert_freestanding_runtime(os.exec([exe, 'first', 'second']), 'default')
 }
 
-fn build_freestanding(root string, source string, name string, cc string) !string {
+fn build_freestanding(root string, source string, name string, cc string, flags ...string) !string {
 	exe := os.join_path(root, 'main_${name}')
-	mut args := [vexe, '-nocache', '-freestanding']
+	mut args := [vexe, '-nocache', '-freestanding', ...flags]
 	$if linux {
 		args << ['-ldflags', '-static']
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// Use the Ubuntu shard's host libc define for the compiler probes.
+			args << '-glibc'
+		}
 	}
 	if cc != '' {
 		args << ['-cc', cc]

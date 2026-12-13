@@ -33,6 +33,16 @@ pub fn (mode Mode) label() string {
 }
 '
 
+fn run_receiver_scope_check(root string, flags []string) os.Result {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		}
+	}
+	return os.exec([...args, ...flags, '-check', root])
+}
+
 fn check_non_local_receiver(name string, source string, flags []string) os.Result {
 	root := os.join_path(os.vtmp_dir(), 'non_local_receiver_${name}_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'foreign')) or { panic(err) }
@@ -46,7 +56,7 @@ fn check_non_local_receiver(name string, source string, flags []string) os.Resul
 		panic(err)
 	}
 	os.write_file(os.join_path(root, 'main.v'), source) or { panic(err) }
-	return os.exec([@VEXE, ...flags, '-check', root])
+	return run_receiver_scope_check(root, flags)
 }
 
 // check_non_local_receiver_cases checks every source, a `main` file that imports `foreign`,
@@ -77,7 +87,7 @@ fn check_non_local_receiver_cases(name string, sources []string, flags []string)
 	os.write_file(os.join_path(root, 'main.v'), '${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n') or {
 		panic(err)
 	}
-	result := os.exec([@VEXE, ...flags, '-message-limit', '10000', '-check', root])
+	result := run_receiver_scope_check(root, [...flags, '-message-limit', '10000'])
 	lines := result.output.split_into_lines().filter(it.contains(': error: '))
 	mut diagnostics := [][]string{len: sources.len}
 	for i in 0 .. sources.len {
@@ -286,7 +296,7 @@ fn main() {
 }
 ') or { panic(err) }
 		for flags in [[]string{}, ['-no-parallel'], ['-prod']] {
-			result := os.exec([@VEXE, ...flags, '-check', root])
+			result := run_receiver_scope_check(root, flags)
 			assert result.exit_code == 0, result.output
 		}
 	}

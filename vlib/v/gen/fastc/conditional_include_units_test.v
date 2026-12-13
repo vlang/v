@@ -79,12 +79,22 @@ fn C.getenv(&char) &char
 fn main() {
 	selected := unsafe { C.getenv(c"FASTC_CONDITIONAL_INCLUDE_CASE") }
 	if selected == unsafe { nil } { panic("missing test case") }
-	match unsafe { cstring_to_vstring(selected) } {
-		"conditional_macro" { assert helper() == 42 }
-		"implementation_owner" { assert implementation_value() == 42 }
-		"spread_result" { check_spread_result() }
-		else { panic("unknown test case") }
+	name := unsafe { cstring_to_vstring(selected) }
+	all_probes := name == "all_probes"
+	if name == "conditional_macro" || all_probes {
+		if all_probes { println("conditional_macro") }
+		assert helper() == 42
+		if !all_probes { return }
 	}
+	if name == "implementation_owner" || all_probes {
+		if all_probes { println("implementation_owner") }
+		assert implementation_value() == 42
+		if !all_probes { return }
+	}
+	if name != "spread_result" && !all_probes { panic("unknown test case") }
+	if all_probes { println("spread_result") }
+	check_spread_result()
+	if all_probes { println("end") }
 }
 ')!
 	// Use multiple workers so that an implementation included by more than one unit fails to link.
@@ -98,6 +108,21 @@ fn main() {
 
 fn run_fastc_conditional_include_case(name string) ! {
 	program := fastc_conditional_include_program()!
+	$if macos || linux {
+		if os.getenv('VTEST_ONLY_FN') == '' {
+			completed := program + '.passed'
+			if !os.is_file(completed) {
+				run := cmdexec.run_in_merged_with_env(program, [], '', {
+					'FASTC_CONDITIONAL_INCLUDE_CASE': 'all_probes'
+				})
+				assert run.exit_code == 0, run.output
+				assert run.output.split_into_lines() == ['conditional_macro', 'implementation_owner',
+					'spread_result', 'end'], run.output
+				os.write_file(completed, '')!
+			}
+			return
+		}
+	}
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
 		'FASTC_CONDITIONAL_INCLUDE_CASE': name
 	})

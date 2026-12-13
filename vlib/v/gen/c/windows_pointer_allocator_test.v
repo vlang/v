@@ -2,9 +2,10 @@ module main
 
 import os
 import v.cmdexec
+import v.util.vtest
 
 // run_windows_allocator_probe preserves the flags of the requested target compiler.
-fn run_windows_allocator_probe(args []string) os.Result {
+fn run_windows_allocator_probe(compiler string, args []string) os.Result {
 	// The allocator mocks use the GCC-style C output.
 	environment := if os.getenv('VFLAGS').contains('msvc') {
 		{
@@ -13,7 +14,7 @@ fn run_windows_allocator_probe(args []string) os.Result {
 	} else {
 		map[string]string{}
 	}
-	return cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
+	return cmdexec.run_in_merged_with_env(compiler, args, '', environment)
 }
 
 fn allocator_test_c_function(generated string, signature string) string {
@@ -145,8 +146,8 @@ fn main() {
 	release_c(foreign)
 }
 ')!
-	generated_result := run_windows_allocator_probe(['-nocache', '-os', 'windows', '-gc', 'none',
-		'-manualfree', '-o', c_source, source])
+	generated_result := run_windows_allocator_probe(@VEXE, ['-nocache', '-os', 'windows', '-gc',
+		'none', '-manualfree', '-o', c_source, source])
 	assert generated_result.exit_code == 0, generated_result.output
 	generated := os.read_file(c_source)!
 	allocate := allocator_test_c_function(generated, 'u8* v_malloc(i64 n) {')
@@ -264,9 +265,10 @@ fn main() { implicit_aligned()
  implicit_generic_nested_aligned()
  implicit_generic_borrowed_wrapper(&seed) }
 ')!
-	// The launcher resolves -autofree through its shared ownership compiler.
-	result := run_windows_allocator_probe(['-nocache', '-os', 'windows', '-gc', 'none', '-autofree',
-		'-no-closures', '-o', c_source, source])
+	compiler_cc := $if windows { os.find_abs_path_of_executable('gcc') or { cc } } $else { cc }
+	compiler := vtest.build_ownership_compiler(@VEXE, dir, compiler_cc)!
+	result := run_windows_allocator_probe(compiler, ['-nocache', '-os', 'windows', '-gc', 'none',
+		'-autofree', '-no-closures', '-o', c_source, source])
 	assert result.exit_code == 0, result.output
 	generated := os.read_file(c_source)!
 	root_helpers := ['AlignedValue', 'NaturalValue', 'AlignedValue', 'GenericAlignedValue_AlignedCell',

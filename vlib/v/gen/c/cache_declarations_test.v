@@ -293,23 +293,25 @@ fn test_cache_map_key_helpers_follow_their_builtin_prototypes() {
 	})
 	mut tc := types.TypeChecker.new(&a)
 	tc.fn_ret_types['fast_string_eq'] = types.bool_
-	mut g := FlatGen.new()
-	g.a = &a
-	g.tc = &tc
-	g.top_level_node_ids = [int(file_id), int(module_id), int(fn_id)]
-	g.cache_decl_demand = true
-	g.fixed_array_map_key_types['Array_fixed_string_2'] = types.ArrayFixed{
-		elem_type: types.Type(types.string_)
-		len:       2
+	for demand in [false, true] {
+		mut g := FlatGen.new()
+		g.a = &a
+		g.tc = &tc
+		g.top_level_node_ids = [int(file_id), int(module_id), int(fn_id)]
+		g.cache_decl_demand = demand
+		g.fixed_array_map_key_types['Array_fixed_string_2'] = types.ArrayFixed{
+			elem_type: types.Type(types.string_)
+			len:       2
+		}
+		g.gen_pre_body_support_declarations()
+		source := g.sb.str()
+		prototype := source.index('bool fast_string_eq(') or { panic(source) }
+		definition := source.index('static u64 Array_fixed_string_2_map_key_hash(void* pkey) {') or {
+			panic(source)
+		}
+		assert prototype < definition, source
+		assert source.contains('fast_string_eq((*left)[i], (*right)[i])'), source
 	}
-	g.gen_pre_body_support_declarations()
-	source := g.sb.str()
-	prototype := source.index('bool fast_string_eq(') or { panic(source) }
-	definition := source.index('static u64 Array_fixed_string_2_map_key_hash(void* pkey) {') or {
-		panic(source)
-	}
-	assert prototype < definition, source
-	assert source.contains('fast_string_eq((*left)[i], (*right)[i])'), source
 }
 
 fn test_cache_signature_collection_omits_unused_function_payloads() {
