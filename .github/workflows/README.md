@@ -91,6 +91,10 @@ warms the module cache with the optimized compiler and verifies that it can rebu
 If the parallel build fails, the producer exports a C project and compiles it after V exits to
 reduce peak memory. If the producer fails, those jobs fail.
 
+The Linux bootstrap producer uses the same three-worker parallel production build and
+`-O2` shared test drivers. Its bootstrap chains, update checks, production self-check and
+formatting checks still run before it publishes the compiler.
+
 Each producer uploads a seven-day artifact named `vprod-<platform>-<full-commit-sha>`.
 It contains `<full-commit-sha>-<platform>` and its `.sha256` checksum. The setup action
 uses these artifacts within the same workflow run and verifies their checksum,
@@ -149,13 +153,17 @@ checksums. The four Clang AddressSanitizer shards without GC use the regular sha
 to instrument the full `test-self vlib` suite. They can start alongside the instrumented
 compiler builds and refresh the APT lists while setting up the compiler and bundled TCC.
 
-Alpine/musl, non-Termux Android, BSD and other CPU architectures build natively. The QEMU
-riscv64 and s390x jobs bootstrap and generate the optimized compiler's C in their container (with
-the compiler that the snapshot builds, `make BOOTSTRAP_STAGES=2`: the build of the compiler with
-itself, which `make` ends with otherwise, takes ten minutes there), then compile that C on the x86
-host with Ubuntu's cross gcc (the same gcc and glibc releases as the container): a native
-`gcc -O2` of it takes 45-70 minutes under emulation. Bootstrap, update, prebuilt-release and
-compiler-under-test checks retain their specific build recipes; ordinary tests use the optimized
+Alpine/musl, non-Termux Android and BSD build natively. The QEMU riscv64 and s390x jobs
+cross-compile the VC snapshot on the x86 host, then execute it in the target container to
+export the bootstrap compiler's C project. The host builds that project with Ubuntu's cross
+GCC; the resulting compiler runs in the target container and exports the optimized compiler's
+C project for the same host compiler. The host and container use matching Ubuntu releases.
+V source processing, compiler version checks and all tests still execute on the target, and
+tests still invoke its native C compiler. This avoids running the bootstrap C compilers under
+QEMU as well as the final optimized C build. `bootstrap_emulated.sh` rejects the wrong target
+architecture or cross compiler, and RISC-V retains its atomic link flags and bundled collector.
+Bootstrap, update, prebuilt-release and compiler-under-test checks retain their specific build
+recipes; ordinary tests use the optimized
 driver. Instrumented compiler builds retain their sanitizer flags and add `-prod`. Compiler
 self-build checks use separate executables or restore the optimized driver afterward. Setup still
 provisions TCC, libgc and bootstrap sources.
@@ -168,13 +176,17 @@ and macOS producers of the compilers build it too, as `<sha>-<platform>-shared-v
 (`build_test_compilers.sh`). The setup action installs both and names them in
 `V3_TEST_UNIT_SHARED_V3`, `V3_TEST_UNIT_SHARED_V3_OWNERSHIP` and `V3_TEST_UNIT_V3_SRC`, so that
 `v test` sessions and the unit job use them instead of building V; each unit shard receives a
-private copy. Windows sessions still build their own. The unit job also builds
-the modules that nearly every unit test compiles, builtin first, once with
+private copy. Windows sessions still build their own. Compiler unit tests use four runner
+groups, each with four workers, for sixteen disjoint shards. The counts are fixed across
+runners, and whole test-binary batches stay together. A failed group does not cancel the
+others. Each job compiles the harness once and runs it directly so its compiler does not remain
+resident during testing. It builds the modules that nearly every unit test compiles, builtin first,
+with
 `test_all.vsh --prepare-unit-cache`; `V3_TEST_UNIT_CACHE` hands that module cache to the shards,
-and every batch starts from a copy of it. With `--claims dir` the shards take the batches from one
-list, those with the most tests that start programs first, instead of a fixed part each; a shard
-fails if another one listed other tests, or if nobody took a batch. Local runs can select another
-optimizing C compiler with `V3_TEST_PROD_COMPILER_CC`.
+and every batch starts from a copy of it. These jobs use static `--shard i/16` selection;
+`--claims` requires a shared filesystem and would ignore that selection. A standalone
+Compiler CI dispatch builds and installs its own shared test drivers before running the shards.
+Local runs can select another optimizing C compiler with `V3_TEST_PROD_COMPILER_CC`.
 The portability producer builds both shared test compilers at Clang `-O2` in V production mode.
 
 Changes to shared compiler setup or the bootstrap workflow select all suites in both lanes, even
@@ -324,15 +336,22 @@ Workflows for FreeBSD, OpenBSD, Termux, `riscv64`, `s390x`, and similar lanes of
 depend on hosted runner behavior plus containers, VMs, or emulation layers. Treat their
 runner image as part of the tested environment.
 
-FreeBSD CI example builds run two at a time, as on OpenBSD. They had one worker while two builds
+FreeBSD CI example builds run two at a time. They had one worker while two builds
 could exhaust the memory of the 8 GiB VM; two of the largest examples, with their C compilers and
 the CI script's compiler processes, now need under 4 GiB.
+
+OpenBSD keeps one test worker. Its Clang VM has 12 GiB of memory and an 8 GiB process data
+limit; the smaller guest exhausted swap during example and compiler builds. Both OpenBSD
+lanes compile their task script once and execute it directly, including its child tasks,
+so the V compilers that launch scripts do not retain their arenas during the workloads.
+All tasks still run after a failure, and the final status lists every failed task.
 
 Portable compiler snapshots keep signal masks in aligned opaque storage, so the
 OpenBSD bootstrap does not need the native SDK's `sigset_t` typedef.
 
-When changing these workflows, prefer small PRs and keep `workflow_dispatch` available
-with the `master` job condition so maintainers can rerun the lane directly.
+When changing these workflows, keep `workflow_dispatch` available so maintainers can rerun
+the lane directly. OpenBSD, s390x, RISC-V, Compiler CI and the Linux/macOS/Windows bootstrap
+jobs also allow explicit dispatches on feature branches for validation before merging.
 
 ### Updating runner images
 

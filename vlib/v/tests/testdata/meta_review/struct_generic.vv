@@ -9,13 +9,13 @@ fn make() Box[u64] {
 	return Box[u64]{value: u64(0xffffffffffffffff), items: [u64(0x8000000000000000)]}
 }
 
-const value = $comptime(make())
+const generic_value = $comptime(make())
 const imported = $comptime(sample.make_generic())
 
 fn main() {
-	assert value == make()
-	assert value.value == u64(0xffffffffffffffff)
-	assert value.items[0] == u64(0x8000000000000000)
+	assert generic_value == make()
+	assert generic_value.value == u64(0xffffffffffffffff)
+	assert generic_value.items[0] == u64(0x8000000000000000)
 	assert imported.value == u64(0xffffffffffffffff)
 	assert imported.items[0] == u64(0x8000000000000000)
 	println('generic meta structs ok')
