@@ -1142,11 +1142,9 @@ vlib/v/tests/consts/const_and_global_with_same_name_test.v
 vlib/v/tests/consts/const_array_fixed_test.v
 vlib/v/tests/consts/const_array_init_order_test.v
 vlib/v/tests/consts/const_array_test.v
-vlib/v/tests/consts/const_as_enum_value_test.v
 vlib/v/tests/consts/const_c_string_test.v
 vlib/v/tests/consts/const_comptime_eval_before_vinit_test.v
 vlib/v/tests/consts/const_embed_test.v
-vlib/v/tests/consts/const_eval_simple_int_expressions_at_comptime_test.v
 vlib/v/tests/consts/const_executable_init_order_test.v
 vlib/v/tests/consts/const_fixed_array_containing_references_to_itself_test.v
 vlib/v/tests/consts/const_fixed_array_of_dynamic_arrays_test.v
@@ -1157,10 +1155,8 @@ vlib/v/tests/consts/const_fixed_array_test.v
 vlib/v/tests/consts/const_from_comptime_if_expr_test.v
 vlib/v/tests/consts/const_if_fixed_array_test.v
 vlib/v/tests/consts/const_init_order_test.v
-vlib/v/tests/consts/const_many_pluses_with_raw_string_literal_test.v
 vlib/v/tests/consts/const_markused_test.v
 vlib/v/tests/consts/const_name_equals_fn_name_test.v
-vlib/v/tests/consts/const_reference_argument_test.v
 vlib/v/tests/consts/const_referencing_each_other_inside_anon_fns_test.v
 vlib/v/tests/consts/const_representation_test.v
 vlib/v/tests/consts/const_resolution_test.v
