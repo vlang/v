@@ -1,0 +1,43 @@
+module main
+import callbacks
+#include "@DIR/native.h"
+type Word = u64
+type PairCallback = fn (voidptr, u64) (Word, u64)
+fn C.native_context_pointer() voidptr
+fn C.native_context_read(context voidptr) u64
+fn C.native_invoke_pair(callback voidptr, context voidptr, argument u64, index u64) u64
+fn make_pair(context voidptr, argument u64) (Word, u64) {
+	return Word(C.native_context_read(context) ^ argument), u64(0xfedcba9876543210) ^ argument
+}
+fn small_pair(context voidptr, argument u64) (Word, u64) {
+	_ = context
+	_ = argument
+	return 0, 22
+}
+fn invoke_typed(callback fn (voidptr, u64) (Word, u64), context voidptr, argument u64) (Word, u64) {
+	return callback(context, argument)
+}
+fn check_native(callback voidptr, context voidptr, argument u64) {
+	assert C.native_invoke_pair(callback, context, argument, 0) == (C.native_context_read(context) ^ argument)
+	assert C.native_invoke_pair(callback, context, argument, 1) == (u64(0xfedcba9876543210) ^ argument)
+}
+fn main() {
+	context := C.native_context_pointer()
+	argument := u64(0x0102030405060708)
+	expected_first := C.native_context_read(context) ^ argument
+	expected_second := u64(0xfedcba9876543210) ^ argument
+	first, second := make_pair(context, argument)
+	assert first == Word(expected_first) && second == expected_second, "direct V tuple call"
+	callback := PairCallback(make_pair)
+	callback_first, callback_second := callback(context, argument)
+	assert callback_first == Word(expected_first) && callback_second == expected_second, "typed V tuple callback"
+	inline_first, inline_second := invoke_typed(make_pair, context, argument)
+	assert inline_first == Word(expected_first) && inline_second == expected_second, "inline V tuple callback parameter"
+	qualified_first, qualified_second := callbacks.pair(context, argument)
+	assert qualified_first == callbacks.Word(expected_first) && qualified_second == expected_second
+	check_native(voidptr(make_pair), context, argument)
+	check_native(voidptr(callbacks.pair), context, argument)
+	check_native(voidptr(callbacks.native_only), context, argument)
+	assert C.native_invoke_pair(voidptr(small_pair), context, argument, 0) == 0, "small tuple first value"
+	assert C.native_invoke_pair(voidptr(small_pair), context, argument, 1) == 22, "small tuple second value"
+}

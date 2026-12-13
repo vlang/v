@@ -11,6 +11,7 @@ fn testsuite_begin() {
 }
 
 fn testsuite_end() {
+	restore_original_path()
 	os.chdir(os.wd_at_startup) or {}
 	os.rmdir_all(tfolder) or {}
 }
@@ -94,6 +95,13 @@ fn restore_original_path() {
 }
 
 fn prepend_to_original_path(to_prepend string) {
-	new_path := to_prepend + os.path_delimiter + original_path
+	// Empty entries, like `.`, search the current directory on POSIX. Keep
+	// that behavior explicit in this test instead of inheriting it from PATH.
+	paths := original_path.split(os.path_delimiter).filter(it != '' && it != '.')
+	new_path := if paths.len == 0 {
+		to_prepend
+	} else {
+		to_prepend + os.path_delimiter + paths.join(os.path_delimiter)
+	}
 	os.setenv('PATH', new_path, true)
 }

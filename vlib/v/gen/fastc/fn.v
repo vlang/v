@@ -404,7 +404,10 @@ fn fastc_pkgconfig_flags(raw string) ![]string {
 	if args.len == 0 {
 		return error('fastc parser requires a package name after `#pkgconfig`')
 	}
-	result := cmdexec.run('pkg-config', args)
+	// Native directive resolution can run after FastC has reserved a large
+	// source graph. Use the lightweight POSIX spawn path instead of forking
+	// the compiler's address space just to query package flags.
+	result := os.exec(['pkg-config', ...args])
 	if result.exit_code != 0 {
 		return error('fastc parser cannot resolve `#pkgconfig ${raw}`: ${result.output.trim_space()}')
 	}
@@ -568,6 +571,7 @@ fn (mut g Parser) skip_attribute() !bool {
 	mut condition_value := true
 	mut at_item_start := true
 	mut has_noalloc := false
+	mut has_ffi := false
 	for depth > 0 {
 		if g.tok == .eof {
 			return g.unsupported('unfinished attribute')
@@ -589,6 +593,10 @@ fn (mut g Parser) skip_attribute() !bool {
 		}
 		if depth == 1 && at_item_start && g.tok == .name && g.lit == 'noalloc' {
 			has_noalloc = true
+		}
+		if depth == 1 && at_item_start && g.tok == .name
+			&& g.lit in ['nonnull', 'noescape', 'len_of', 'returns_owned', 'returns_borrowed'] {
+			has_ffi = true
 		}
 		if depth == 1 && at_item_start && g.tok == .key_unsafe {
 			// `@[unsafe]` marks the whole function body as an unsafe region.
@@ -619,6 +627,21 @@ fn (mut g Parser) skip_attribute() !bool {
 		}
 		if next != .key_fn || look.scan() != .name || look.lit != 'C' || look.scan() != .dot {
 			return g.unsupported('@[noalloc] contracts; use the C backend')
+		}
+	}
+	if has_ffi {
+		// FastC emits C without the FFI lifetime checker. Only foreign
+		// declarations may carry trusted contracts on this backend.
+		mut look := g.s
+		mut next := g.tok
+		for next == .semicolon || next == .attribute {
+			next = if next == .attribute { fastc_skip_attribute(mut look)! } else { look.scan() }
+		}
+		if next in [.key_pub, .key_static] {
+			next = look.scan()
+		}
+		if next != .key_fn || look.scan() != .name || look.lit != 'C' || look.scan() != .dot {
+			return g.unsupported('@[ffi] contracts; use the C backend')
 		}
 	}
 	return if has_condition { condition_value } else { true }
@@ -967,6 +990,9 @@ fn (mut g Parser) parse_function(enabled bool) ! {
 	}
 	g.expect(.lpar)!
 	params << g.parse_parameters(function_key, params.len)!
+	if fastc_signature_has_contract(g.s, g.tok) {
+		return g.unsupported('function contracts; use the C backend')
+	}
 	mut return_type := flat.source_type_void
 	mut return_types := []u32{}
 	mut return_types_are_functions := []bool{}
@@ -989,6 +1015,9 @@ fn (mut g Parser) parse_function(enabled bool) ! {
 		} else {
 			return_type = g.parse_type()!
 		}
+	}
+	if fastc_signature_has_contract(g.s, g.tok) {
+		return g.unsupported('function contracts; use the C backend')
 	}
 	return_type_is_function := g.pending_fn_pointer
 	is_program_main := !is_static_method && receiver_type == 0 && g.module_name in ['', 'main']

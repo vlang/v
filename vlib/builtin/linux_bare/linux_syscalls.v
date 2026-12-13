@@ -230,6 +230,7 @@ $if arm64 {
 	const sys_nr_write = u64(64)
 	const sys_nr_openat = u64(56)
 	const sys_nr_close = u64(57)
+	const sys_nr_mprotect = u64(226)
 	const sys_nr_mmap = u64(222)
 	const sys_nr_munmap = u64(215)
 	const sys_nr_mremap = u64(216)
@@ -238,9 +239,10 @@ $if arm64 {
 	const sys_nr_madvise = u64(233)
 	const sys_nr_getpid = u64(172)
 	const sys_nr_clone = u64(220)
+	const sys_nr_futex = u64(98)
 	const sys_nr_dup3 = u64(24)
 	const sys_nr_execve = u64(221)
-	const sys_nr_exit = u64(93)
+	const sys_nr_exit_group = u64(94)
 	const sys_nr_getuid = u64(174)
 	const sys_nr_waitid = u64(95)
 } $else {
@@ -248,6 +250,7 @@ $if arm64 {
 	const sys_nr_write = u64(1)
 	const sys_nr_open = u64(2)
 	const sys_nr_close = u64(3)
+	const sys_nr_mprotect = u64(10)
 	const sys_nr_mmap = u64(9)
 	const sys_nr_munmap = u64(11)
 	const sys_nr_mremap = u64(25)
@@ -255,16 +258,23 @@ $if arm64 {
 	const sys_nr_sched_yield = u64(24)
 	const sys_nr_madvise = u64(28)
 	const sys_nr_getpid = u64(39)
+	const sys_nr_futex = u64(202)
 	const sys_nr_fork = u64(57)
 	const sys_nr_vfork = u64(58)
 	const sys_nr_dup2 = u64(33)
 	const sys_nr_execve = u64(59)
-	const sys_nr_exit = u64(60)
+	const sys_nr_exit_group = u64(231)
 	const sys_nr_getuid = u64(102)
 	const sys_nr_waitid = u64(247)
 }
 
 $if !i386 {
+	// All runtime modes share the raw futex ABI, including hosted vlibc.
+	fn bf_futex_raw(address voidptr, operation int, value u32, timeout voidptr, second voidptr, third u32) i64 {
+		return i64(sys_call6(sys_nr_futex, u64(address), u64(operation), u64(value),
+			u64(timeout), u64(second), u64(third)))
+	}
+
 	fn split_int_errno(rc_in u64) (i64, Errno) {
 		rc := i64(rc_in)
 		if rc < 0 {
@@ -367,7 +377,7 @@ $if !i386 {
 
 	@[noreturn]
 	fn sys_exit(ec int) {
-		sys_call1(sys_nr_exit, u64(ec))
+		sys_call1(sys_nr_exit_group, u64(ec))
 		for {}
 	}
 
@@ -392,6 +402,7 @@ $if !i386 {
 	// memory through its arguments, hence `memory` and `volatile`. On arm64 the
 	// arguments go through x0-x5 and the number through x8; inputs cannot be
 	// allocated to clobbered registers, so moving them there in order is safe.
+	@[no_profile; no_trace]
 	fn sys_call0(scn u64) u64 {
 		mut res := u64(-i64(38)) // -ENOSYS, overwritten by the syscall on amd64 and arm64
 		$if amd64 {
@@ -418,6 +429,7 @@ $if !i386 {
 		return res
 	}
 
+	@[no_profile; no_trace]
 	fn sys_call1(scn u64, arg1 u64) u64 {
 		mut res := u64(-i64(38)) // -ENOSYS, overwritten by the syscall on amd64 and arm64
 		$if amd64 {
@@ -447,6 +459,7 @@ $if !i386 {
 		return res
 	}
 
+	@[no_profile; no_trace]
 	fn sys_call2(scn u64, arg1 u64, arg2 u64) u64 {
 		mut res := u64(-i64(38)) // -ENOSYS, overwritten by the syscall on amd64 and arm64
 		$if amd64 {
@@ -480,6 +493,7 @@ $if !i386 {
 		return res
 	}
 
+	@[no_profile; no_trace]
 	fn sys_call3(scn u64, arg1 u64, arg2 u64, arg3 u64) u64 {
 		mut res := u64(-i64(38)) // -ENOSYS, overwritten by the syscall on amd64 and arm64
 		$if amd64 {
@@ -517,6 +531,7 @@ $if !i386 {
 		return res
 	}
 
+	@[no_profile; no_trace]
 	fn sys_call4(scn u64, arg1 u64, arg2 u64, arg3 u64, arg4 u64) u64 {
 		mut res := u64(-i64(38)) // -ENOSYS, overwritten by the syscall on amd64 and arm64
 		$if amd64 {
@@ -560,6 +575,7 @@ $if !i386 {
 		return res
 	}
 
+	@[no_profile; no_trace]
 	fn sys_call5(scn u64, arg1 u64, arg2 u64, arg3 u64, arg4 u64, arg5 u64) u64 {
 		mut res := u64(-i64(38)) // -ENOSYS, overwritten by the syscall on amd64 and arm64
 		$if amd64 {
@@ -609,6 +625,7 @@ $if !i386 {
 		return res
 	}
 
+	@[no_profile; no_trace]
 	fn sys_call6(scn u64, arg1 u64, arg2 u64, arg3 u64, arg4 u64, arg5 i64, arg6 u64) u64 {
 		mut res := u64(-i64(38)) // -ENOSYS, overwritten by the syscall on amd64 and arm64
 		$if amd64 {
@@ -664,7 +681,7 @@ $if !i386 {
 		return res
 	}
 
-	$if freestanding {
+	$if freestanding && !v_bare_no_startup ? {
 		// _start is the process entry point: the kernel leaves argc at the stack
 		// pointer, followed by the argv array. It calls `main(argc, argv)` and exits
 		// with its result. A top-level asm block lands in whatever section the C
@@ -676,11 +693,21 @@ $if !i386 {
 				.globl _start
 				_start:
 				xor rbp, rbp
-				mov rdi, [rsp]
-				lea rsi, [rsp + 8]
+					mov r12, rsp
+					mov r13, rdx
+					mov rdi, rsp
+					call v_bare_tls_init
+					mov rdi, [r12]
+					lea rsi, [r12 + 8]
+					mov rdx, r13
+					call v_bare_run_initializers
+					mov rdi, [r12]
+					lea rsi, [r12 + 8]
 				call main
-				mov rdi, rax
-				mov rax, 60
+				mov r12, rax
+				call v_bare_run_finalizers
+				mov rdi, r12
+				mov rax, 231
 				syscall
 				.popsection
 			}
@@ -691,10 +718,21 @@ $if !i386 {
 				_start:
 				mov x29, 0
 				mov x30, 0
-				ldr x0, [sp]
-				add x1, sp, 8
+					mov x19, sp
+					mov x20, x0
+					mov x0, sp
+					bl v_bare_tls_init
+					ldr x0, [x19]
+					add x1, x19, 8
+					mov x2, x20
+					bl v_bare_run_initializers
+					ldr x0, [x19]
+					add x1, x19, 8
 				bl main
-				mov x8, 93
+				mov x19, x0
+				bl v_bare_run_finalizers
+				mov x0, x19
+				mov x8, 94
 				svc 0
 				.popsection
 			}

@@ -1,5 +1,5 @@
 // vtest vflags: -w
-import json2
+import v.tests.testdata.generic_method_values
 
 pub struct NotificationMessage[T] {
 pub:
@@ -9,15 +9,18 @@ pub:
 
 struct Abc {}
 
+// notification_at constructs a notification from the empty fixture.
 pub fn (x &Abc) notification_at[T]() !NotificationMessage[T] {
-	return json2.decode[NotificationMessage[T]]('{}')
+	return generic_method_values.default_value[NotificationMessage[T]]('{}')
 }
 
 pub fn (x &Abc) generic_method[T](method_name string) !NotificationMessage[T] {
 	return x.notification_at[T]()
 }
 
-struct Res {}
+struct Res {
+	id int = 42
+}
 
 pub fn (mut x Abc) diagnostics() !Res {
 	got := x.generic_method[Res]('xyz')!
@@ -26,8 +29,8 @@ pub fn (mut x Abc) diagnostics() !Res {
 
 fn test_generic_method_returning_option() {
 	mut a := Abc{}
-	a.diagnostics()!
-	assert true
+	got := a.diagnostics()!
+	assert got.id == 42
 }
 
 interface Component {

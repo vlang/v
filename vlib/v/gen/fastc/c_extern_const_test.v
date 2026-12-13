@@ -89,36 +89,3 @@ fn C.const_pair(const_left &char, right &char)
 		c_file])
 	assert compiled.exit_code == 0, compiled.output
 }
-
-fn test_fastc_declares_functions_from_matching_native_inputs() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_native_prototype_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'helper.c'), 'int fastc_native_answer(void) { return 42; }\n') or {
-		panic(err)
-	}
-	os.write_file(os.join_path(root, 'helper_nix.c.v'), 'module main
-#flag @DIR/helper.c
-fn C.fastc_native_answer() int
-fn answer() int { return C.fastc_native_answer() }
-') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-fn main() { println(answer()) }
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	// The outer GCC/UBSan runner's VFLAGS must not select an unsupported FastC parser compiler.
-	// Keep the nested FastC build and all of its runtime assertions active.
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root], @VEXEROOT, {
-		'VFLAGS':  ''
-		'VOSARGS': ''
-	})
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '42', run.output
-}

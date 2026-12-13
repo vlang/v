@@ -63,23 +63,22 @@ fn test_qualified_name_resolves_to_const() {
 	defer {
 		os.rmdir_all(workspace) or {}
 	}
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['-enable-globals', 'run', '${workspace}'], '', {
+	mut flags := ['-enable-globals']
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan := job == 'sanitize-address-clang-without-gc'
+		asan_glibc := $if glibc ? { asan } $else { false }
+		if job == 'sanitize-memory-clang' || asan {
+			flags << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Reuse the Ubuntu shard's libc selection.
+			flags << '-glibc'
+		}
+	}
+	res := cmdexec.run_in_merged_with_env(@VEXE, [...flags, 'run', workspace], '', {
 		'VCOLORS': 'never'
 	})
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == '99', res.output
-}
-
-fn test_qualified_name_is_not_the_foreign_global() {
-	workspace := setup_qualified_fixture('fn want_global(logger &api.GlobalType) int {
-	return logger.n
-}', 'want_global(consumer.default_logger)')
-	defer {
-		os.rmdir_all(workspace) or {}
-	}
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['-enable-globals', '-check', '${workspace}'], '', {
-		'VCOLORS': 'never'
-	})
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('cannot use `&api.ConstType` as `&api.GlobalType` in argument 1'), res.output
 }

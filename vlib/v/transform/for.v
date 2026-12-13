@@ -132,8 +132,14 @@ fn (mut t Transformer) transform_for_body(id flat.NodeId, node flat.Node) []flat
 			guarded_body << stmt
 		}
 		not_cond := t.make_prefix(.not, t.make_paren(new_cond))
-		break_block := t.make_block([t.a.add(.break_stmt)])
-		guarded_body << t.make_if(not_cond, break_block, t.make_block([]flat.NodeId{}))
+		// The condition guard has no source scope or loop-control cleanup site.
+		// Its break still runs any defers registered by the condition prelude.
+		condition_break := t.a.add_node(flat.Node{
+			kind:  .break_stmt
+			flags: flat.node_flags(true, false)
+		})
+		break_block := t.make_block_skip_scope_drops([condition_break])
+		guarded_body << t.make_if_with_skip_ownership_drops(not_cond, break_block, t.make_empty())
 		for stmt in new_body {
 			guarded_body << stmt
 		}
@@ -222,7 +228,7 @@ fn (mut t Transformer) unsigned_inclusive_for_post_body(cond_id flat.NodeId, pos
 fn (t &Transformer) for_loop_var_unsigned_type(name string) u32 {
 	mut typ := t.var_type(name)
 	if typ == 0 && !isnil(t.tc) {
-		if current := t.tc.cur_scope.lookup(name) {
+		if current := t.tc.cur_scope.lookup_id(flat.source_type_id(name)) {
 			typ = current.source_type_id()
 		}
 	}
@@ -1027,7 +1033,9 @@ fn (t &Transformer) iterator_for_in_info(iter_type_id u32) ?IteratorForInInfo {
 		&& !for_iter_type_has_generic_placeholder(clean) && info.name.contains('.') {
 		method_syntax := flat.source_type_syntax(flat.source_type_id(info.name))
 		receiver := flat.source_type_syntax(method_syntax.qualifier())
-		mut concrete_receiver := clean
+		// Keep the declaring module from the resolved method. The iterator's
+		// source spelling can be unqualified inside that module.
+		mut concrete_receiver := method_syntax.qualifier()
 		if receiver.generic_app_valid() && syntax.generic_app_args().len > 0 {
 			mut parts := [receiver.generic_app_base()]
 			parts << syntax.generic_app_args()
@@ -1056,26 +1064,24 @@ fn (mut t Transformer) lower_range_for_in(id flat.NodeId, node flat.Node, key_id
 	}
 	range_type_source_id := t.range_loop_var_type_name(low_id)
 
-	// Route value `match`/`if` range bounds through value lowering (e.g.
-	// `for i in (match node { First { lower_first(node)! } ... }) .. 10`); otherwise a
-	// propagating branch tail is lowered in a value-less statement context and emits an
-	// empty expression. `transform_value_operand` materializes such a bound into a value
-	// temp (stable for reuse in the loop condition); non-branch bounds keep
-	// `stable_expr_for_reuse`. The low bound is evaluated before the high bound: if the high
-	// bound hoists a value branch whose prelude can mutate a syntactically stable low bound
-	// (`for i in low .. (match node { First { change_low(mut low)! } ... })`), snapshot the
-	// low bound's source-order value so the loop initializer reads it before that prelude.
-	low := if t.is_value_match_or_if_operand(low_id) {
+	// Lower `match`/`if` bounds as values so propagating branch tails produce a value.
+	mut low := if t.is_value_match_or_if_operand(low_id) {
 		t.transform_value_operand(low_id)
-	} else if t.operand_hoists_value_branch(high_id) && t.operand_needs_ordering_snapshot(low_id) {
-		t.snapshot_expr_for_reuse(low_id)
 	} else {
 		t.stable_expr_for_reuse(low_id)
 	}
+	high_prelude_start := t.pending_stmts.len
 	high := if t.is_value_match_or_if_operand(high_id) {
 		t.transform_value_operand(high_id)
 	} else {
 		t.stable_expr_for_reuse(high_id)
+	}
+	// Hoisted upper-bound code can change the storage read by the lower bound.
+	if t.pending_stmts.len > high_prelude_start && t.operand_needs_ordering_snapshot(low) {
+		low_name := t.new_temp('range_low')
+		capture := t.make_decl_assign_typed(low_name, low, range_type_source_id)
+		t.pending_stmts.insert(high_prelude_start, capture)
+		low = t.make_ident(low_name)
 	}
 	escaping_value := t.guard_value_needs_heap_storage(key.value, range_type_source_id)
 	loop_name := if escaping_value {
@@ -1352,6 +1358,12 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 	container_has_smartcast := t.expr_has_smartcast(container_id)
 	mut container := if int(fixed_range_container) >= 0 {
 		fixed_range_container
+	} else if t.is_range_index_expr(t.unwrap_parens(container_id)) {
+		// Capture the slice before the loop so the body cannot change its bounds.
+		slice := t.transform_expr(container_id)
+		tmp_name := t.new_temp('for_container')
+		t.pending_stmts << t.make_decl_assign_typed(tmp_name, slice, iter_type_id)
+		t.make_ident(tmp_name)
 	} else if direct_map_index_container {
 		if flat.source_type_shape(flat.source_type_syntax(source_container_type_source_id_2).source_wrapper_base()).has(.array_type) {
 			t.stabilize_original_lvalue_receiver(container_id) or { container_id }
@@ -1400,8 +1412,16 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 		// An active option/sum smartcast has already selected the collection payload.
 		// Only add the implicit optional guard when `container` is still the wrapper.
 		if payload_type == iter_type_id && !container_has_smartcast {
-			optional_container = container
-			container = t.make_selector(container, 'value', iter_type_id)
+			if view_param := t.unwrapped_mut_optional_view_param(container_id) {
+				// A `mut ?T` parameter stores `?&T`. Iterate through the caller's
+				// payload so both reads and `for mut` writes use its actual storage.
+				optional_container = t.mut_optional_view_storage(view_param)
+				container = t.make_prefix(.mul, t.mut_optional_view_payload_ref(view_param))
+				t.set_node_typ(int(container), view_param.payload)
+			} else {
+				optional_container = container
+				container = t.make_selector(container, 'value', iter_type_id)
+			}
 		}
 	}
 	container_type_source_id := t.comptime_normalize_type_alias_chain(t.node_type(container))
@@ -1522,7 +1542,14 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 		t.make_selector(container, 'len', flat.source_type_int)
 	}
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
-	cond := t.make_infix(.lt, t.make_ident(idx_name), len_expr)
+	index_cond := t.make_infix(.lt, t.make_ident(idx_name), len_expr)
+	// The body can clear an optional container. Recheck it before reading the
+	// next length, especially when a mutable option stores a payload pointer.
+	cond := if int(optional_container) >= 0 {
+		t.make_infix(.logical_and, t.make_selector(optional_container, 'ok', flat.source_type_bool), index_cond)
+	} else {
+		index_cond
+	}
 	post := t.make_expr_stmt(t.make_postfix(t.make_ident(idx_name), .inc))
 	mut elem_expr := if elem_needs_ref && flat.source_type_shape(actual_iter_type).has(.array_type) {
 		t.array_get_ptr(container, t.make_ident(idx_name), elem_type)

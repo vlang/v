@@ -59,7 +59,19 @@ pub fn call_api() {
 	main_mod += '\tprintln("ok")\n}\n'
 	write_file(os.join_path(tmp, 'main.v'), main_mod)
 
-	res := cmdexec.run_in_merged(@VEXE, ['run', '.'], tmp)
+	mut flags := []string{}
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan := job == 'sanitize-address-clang-without-gc'
+		asan_glibc := $if glibc ? { asan } $else { false }
+		if job == 'sanitize-memory-clang' || asan {
+			flags << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			flags << '-glibc'
+		}
+	}
+	res := cmdexec.run_in_merged(@VEXE, [...flags, 'run', '.'], tmp)
 
 	assert res.exit_code == 0, 'compilation failed:\n${res.output}'
 	assert res.output.trim_space() == 'ok'
