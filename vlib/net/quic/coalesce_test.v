@@ -61,14 +61,11 @@ fn test_split_coalesced_datagram_single_initial_packet() {
 	// server's own small, non-ack-eliciting Initial is legitimate; a prior
 	// round's unconditional size check broke exactly that case, Codex P2,
 	// pullrequestreview-4843018164).
-	raw := coalesced_capture_bytes
-	all_packets := split_coalesced_datagram(raw)!
-	single := all_packets[0].bytes
-
-	packets := split_coalesced_datagram(single)!
+	initial_len := 167 // First packet length verified by the full capture test above.
+	packets := split_coalesced_datagram(coalesced_capture_bytes[..initial_len])!
 	assert packets.len == 1
 	assert packets[0].form == .long
-	assert packets[0].bytes.len == single.len
+	assert packets[0].bytes.len == initial_len
 }
 
 // Version Negotiation with eight-byte connection IDs and one supported version (v1).
@@ -85,6 +82,27 @@ const coalesced_initial_header = QuicLongHeader{
 
 const coalesced_initial_body = [u8(0), 0] // packet number and one payload byte
 
+const coalesced_initial_packet = build_coalesced_initial(coalesced_initial_header, coalesced_initial_body) or { panic(err) }
+
+// The header claims 1000 bytes but only three follow.
+const coalesced_truncated_packet = build_coalesced_initial(QuicLongHeader{
+	...coalesced_initial_header
+	length: 1000
+}, [u8(1), 2, 3]) or { panic(err) }
+
+fn build_coalesced_initial(header QuicLongHeader, body []u8) ![]u8 {
+	mut packet := encode_long_header(header, 0, 0)!
+	packet << body
+	return packet
+}
+
+fn initial_with_tail(tail []u8) []u8 {
+	mut buf := []u8{cap: coalesced_initial_packet.len + tail.len}
+	buf << coalesced_initial_packet
+	buf << tail
+	return buf
+}
+
 fn test_split_coalesced_datagram_stops_at_version_negotiation() {
 	vn := coalesced_vn_packet
 
@@ -94,7 +112,7 @@ fn test_split_coalesced_datagram_stops_at_version_negotiation() {
 }
 
 fn test_split_coalesced_datagram_stops_at_short_header() {
-	mut buf := []u8{}
+	mut buf := []u8{cap: 1 + 8 + 30}
 	buf << u8(0x40) // short header, fixed bit set, form bit clear
 	buf << []u8{len: 8, init: 0xcc} // dcid
 	buf << []u8{len: 30, init: 0x11} // "packet number + payload"
@@ -111,14 +129,7 @@ fn test_split_coalesced_datagram_discards_packet_claiming_length_exceeding_buffe
 	// discarded, not a reason to fail the whole datagram -- here it's the
 	// only thing in the datagram, so the result is an empty (not erroring)
 	// packet list.
-	h := QuicLongHeader{
-		...coalesced_initial_header
-		length: 1000 // claims far more than actually follows
-	}
-	mut buf := encode_long_header(h, 0, 0)!
-	buf << [u8(0x01), 0x02, 0x03] // a few bytes, nowhere near 1000
-
-	packets := split_coalesced_datagram(buf)!
+	packets := split_coalesced_datagram(coalesced_truncated_packet)!
 	assert packets.len == 0
 }
 
@@ -127,22 +138,12 @@ fn test_split_coalesced_datagram_keeps_valid_leading_packet_despite_trailing_len
 	// real leading Initial packet followed by "invalid packet" padding
 	// (here, a Length field claiming more than remains) must still yield
 	// the leading packet, not lose it to a whole-datagram error.
-	h := coalesced_initial_header
-	mut buf := encode_long_header(h, 0, 0)!
-	buf << coalesced_initial_body
-
-	bad_h := QuicLongHeader{
-		...coalesced_initial_header
-		length: 1000
-	}
-	mut bad_buf := encode_long_header(bad_h, 0, 0)!
-	bad_buf << [u8(0x01), 0x02, 0x03]
-	buf << bad_buf
+	buf := initial_with_tail(coalesced_truncated_packet)
 
 	packets := split_coalesced_datagram(buf)!
 	assert packets.len == 1
 	long_header, _ := parse_long_header(packets[0].bytes)!
-	assert long_header.dcid == h.dcid
+	assert long_header.dcid == coalesced_initial_header.dcid
 }
 
 fn test_split_coalesced_datagram_discards_non_v1_version_with_retry_shaped_type_bits() {
@@ -153,9 +154,9 @@ fn test_split_coalesced_datagram_discards_non_v1_version_with_retry_shaped_type_
 	// real Retry packet (which would consume the rest of the datagram and
 	// hide any real packets coalesced after it).
 	// Long header with v1 Retry bits and an unsupported nonzero version.
-	buf := [u8(0x80 | 0x40 | 0x30), 0xaa, 0xbb, 0xcc, 0xdd]
+	buf := [u8(0x80 | 0x40 | 0x30), 0xaa, 0xbb, 0xcc, 0xdd]!
 
-	packets := split_coalesced_datagram(buf)!
+	packets := split_coalesced_datagram(buf[..])!
 	assert packets.len == 0
 }
 
@@ -166,16 +167,13 @@ fn test_split_coalesced_datagram_keeps_valid_leading_packet_despite_trailing_gar
 	// packet followed by bytes that fail to parse as a legitimate next
 	// packet (here, an unsupported version) must still be returned, not
 	// lost to a whole-datagram error.
-	h := coalesced_initial_header
-	mut buf := encode_long_header(h, 0, 0)!
-	buf << coalesced_initial_body
-	buf << [u8(0x80 | 0x40), 0xde, 0xad, 0xbe, 0xef] // form+fixed bit set, bogus non-v1 version
+	buf := initial_with_tail([u8(0x80 | 0x40), 0xde, 0xad, 0xbe, 0xef])
 
 	packets := split_coalesced_datagram(buf)!
 	assert packets.len == 1
 	long_header, _ := parse_long_header(packets[0].bytes)!
 	assert long_header.typ == .initial
-	assert long_header.dcid == h.dcid
+	assert long_header.dcid == coalesced_initial_header.dcid
 }
 
 fn test_split_coalesced_datagram_rejects_version_negotiation_after_another_packet() {
@@ -184,11 +182,7 @@ fn test_split_coalesced_datagram_rejects_version_negotiation_after_another_packe
 	// containing a real (small) Initial packet followed by VN-shaped bytes
 	// cannot come from a compliant sender -- reject it rather than treating
 	// the tail as a genuine VN packet.
-	h := coalesced_initial_header
-	mut buf := encode_long_header(h, 0, 0)!
-	buf << coalesced_initial_body
-
-	buf << coalesced_vn_packet
+	buf := initial_with_tail(coalesced_vn_packet)
 
 	split_coalesced_datagram(buf) or {
 		assert err.msg().contains('coalesced after another packet')
@@ -201,10 +195,6 @@ fn test_split_coalesced_datagram_rejects_retry_after_another_packet() {
 	// RFC 9000 §12.2's coalescing prohibition covers Retry AND VN
 	// symmetrically -- a real (small) Initial packet followed by
 	// Retry-shaped bytes cannot come from a compliant sender either.
-	h := coalesced_initial_header
-	mut buf := encode_long_header(h, 0, 0)!
-	buf << coalesced_initial_body
-
 	retry_h := QuicLongHeader{
 		typ:     .retry
 		version: quic_v1
@@ -215,7 +205,7 @@ fn test_split_coalesced_datagram_rejects_retry_after_another_packet() {
 	mut retry_buf := encode_long_header(retry_h, 0, 0)!
 	retry_buf << 'sometoken'.bytes()
 	retry_buf << []u8{len: 16} // fake integrity tag, irrelevant to this check
-	buf << retry_buf
+	buf := initial_with_tail(retry_buf)
 
 	split_coalesced_datagram(buf) or {
 		assert err.msg().contains('coalesced after another packet')
@@ -234,18 +224,15 @@ fn test_split_coalesced_datagram_ignores_packet_with_mismatched_dcid() {
 		...coalesced_initial_header
 		dcid: [u8(1), 1, 1, 1, 1, 1, 1, 1]
 	}
-	mut first_packet := encode_long_header(h1, 0, 0)!
-	first_packet << coalesced_initial_body
-	mut buf := first_packet.clone()
-
 	h2 := QuicLongHeader{
 		...coalesced_initial_header
 		dcid: [u8(2), 2, 2, 2, 2, 2, 2, 2] // different connection
 	}
-	mut buf2 := encode_long_header(h2, 0, 0)!
-	buf2 << coalesced_initial_body
-	buf << buf2
-
+	first_packet := build_coalesced_initial(h1, coalesced_initial_body)!
+	second_packet := build_coalesced_initial(h2, coalesced_initial_body)!
+	mut buf := []u8{cap: 2 * first_packet.len + second_packet.len}
+	buf << first_packet
+	buf << second_packet
 	buf << first_packet // back to the first connection
 
 	packets := split_coalesced_datagram(buf)!
@@ -258,10 +245,10 @@ fn test_split_coalesced_datagram_ignores_packet_with_mismatched_dcid() {
 }
 
 fn test_pad_initial_payload_pads_to_minimum() {
-	payload := []u8{len: 50, init: 0x42}
-	padded := pad_initial_payload(payload, 20, 16) // header(20) + payload(50) + tag(16) = 86
+	payload := [50]u8{init: 0x42}
+	padded := pad_initial_payload(payload[..], 20, 16) // header(20) + payload(50) + tag(16) = 86
 	assert padded.len == min_initial_datagram_size - 20 - 16
-	assert padded[..50] == payload
+	assert padded[..50] == payload[..]
 	assert padded[50] == 0
 
 	// Already at/above the minimum once header+tag are accounted for: no-op.
