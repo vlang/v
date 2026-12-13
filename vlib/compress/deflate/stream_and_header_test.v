@@ -580,14 +580,28 @@ fn assert_raw_roundtrip(data []u8) ! {
 	unsafe { res.decoded.free() }
 }
 
+const stream_formats = [CompressFormat.zlib, .gzip, .raw_deflate]
+
+fn compress_test_stream(data []u8, format CompressFormat) []u8 {
+	return compress(data, format: format) or { panic(err) }
+}
+
+// Join the independent encoders before any test releases the shared input.
+fn compress_test_streams(data []u8) [][]u8 {
+	mut jobs := []thread []u8{cap: stream_formats.len}
+	for format in stream_formats {
+		jobs << spawn compress_test_stream(data, format)
+	}
+	return jobs.wait()
+}
+
 fn test_roundtrip_incompressible_data() {
 	data := noise_bytes(64 * 1024)
 	defer {
 		// All format checks share this generated input.
 		unsafe { data.free() }
 	}
-	for fmt in [CompressFormat.zlib, .gzip, .raw_deflate] {
-		c := compress(data, format: fmt)!
+	for c in compress_test_streams(data) {
 		defer {
 			// Each format produces its own compressed buffer.
 			unsafe { c.free() }
@@ -609,8 +623,7 @@ fn test_roundtrip_highly_compressible_data() {
 		// All format checks share this generated input.
 		unsafe { data.free() }
 	}
-	for fmt in [CompressFormat.zlib, .gzip, .raw_deflate] {
-		c := compress(data, format: fmt)!
+	for c in compress_test_streams(data) {
 		defer {
 			// Each format produces its own compressed buffer.
 			unsafe { c.free() }
@@ -624,18 +637,7 @@ fn test_roundtrip_highly_compressible_data() {
 }
 
 fn test_decompress_routes_by_magic_bytes() {
-	data := repeat_byte_block('same payload', 4)
-	z := compress(data)!
-	g := compress(data, format: .gzip)!
-	magic := z[..2]
-	defer {
-		// The test owns the input and both streams.
-		unsafe {
-			g.free()
-			z.free()
-			data.free()
-		}
-	}
+	magic := [u8(0x78), 0x9c]
 	decompress(magic) or {
 		assert err.msg() == 'invalid zlib stream: too short'
 		return
@@ -644,16 +646,7 @@ fn test_decompress_routes_by_magic_bytes() {
 }
 
 fn test_decompress_rejects_two_byte_gzip_magic() {
-	data := repeat_byte_block('same payload', 4)
-	g := compress(data, format: .gzip)!
-	magic := g[..2]
-	defer {
-		// The test owns the input and stream.
-		unsafe {
-			g.free()
-			data.free()
-		}
-	}
+	magic := [u8(0x1f), 0x8b]
 	decompress(magic) or {
 		assert err.msg() == 'invalid gzip stream: too short'
 		return
@@ -668,8 +661,7 @@ fn test_decompress_with_callback() {
 		// All format checks share this generated input.
 		unsafe { data.free() }
 	}
-	for format in [CompressFormat.zlib, .gzip, .raw_deflate] {
-		stream := compress(data, format: format)!
+	for i, stream in compress_test_streams(data) {
 		defer {
 			// Both callbacks borrow this stream during decompression.
 			unsafe { stream.free() }
@@ -678,7 +670,7 @@ fn test_decompress_with_callback() {
 		n := decompress_with_callback(stream, count_chunk, &acc)!
 		assert n == data.len
 		assert acc.total == data.len
-		if format == .gzip {
+		if stream_formats[i] == .gzip {
 			assert acc.chunks == 2
 		}
 

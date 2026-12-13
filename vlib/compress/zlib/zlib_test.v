@@ -100,8 +100,17 @@ fn test_zlib_roundtrip_binary() {
 	}
 }
 
+fn repeated_bytes(pattern string, count int) []u8 {
+	mut data := []u8{len: pattern.len * count}
+	mut filled := copy(mut data, pattern)
+	for filled < data.len {
+		filled += copy(mut data[filled..], data[..filled])
+	}
+	return data
+}
+
 fn test_zlib_roundtrip_large() {
-	data := 'abcdefgh'.repeat(10).bytes().repeat(100)
+	data := repeated_bytes('abcdefgh', 1_000)
 	compressed := compress(data)!
 	assert compressed.len < data.len
 	decompressed := decompress(compressed)!
@@ -145,7 +154,7 @@ fn test_zlib_invalid_truncated_payload() {
 }
 
 fn test_zlib_invalid_inserted_bytes_before_adler() {
-	enc := compress('zlib edge-case regression'.repeat(5).bytes())!
+	enc := compress('zlib edge-case regression'.bytes().repeat(5))!
 	mut bad := []u8{cap: enc.len + 1}
 	bad << enc[..enc.len - 4]
 	bad << u8(0x7f)
@@ -154,13 +163,13 @@ fn test_zlib_invalid_inserted_bytes_before_adler() {
 }
 
 fn test_zlib_wrong_adler32_alone_is_an_adler32_mismatch() {
-	plain := 'abacabad'.repeat(16).bytes()
+	plain := 'abacabad'.bytes().repeat(16)
 	for btype, payload in block_type_payloads(plain) {
 		assert (payload[0] >> 1) & 3 == btype
-		mut stream := zlib_stream(payload, plain)
+		stream := zlib_stream(payload, plain)
 		decoded := decompress(stream)!
 		assert decoded == plain
-		assert_adler32_bit_flips(mut stream)
+		assert_adler32_bit_flips(stream)
 		// This case owns the wrapped stream, its payload, and the decoded output.
 		unsafe {
 			decoded.free()
@@ -169,11 +178,11 @@ fn test_zlib_wrong_adler32_alone_is_an_adler32_mismatch() {
 		}
 	}
 	// Check compressor output for the empty input, short inputs, and more than one callback chunk.
-	data := 'abcdefghij'.repeat(40).bytes().repeat(100)
+	data := repeated_bytes('abcdefghij', 4_000)
 	for size in [0, 1, 12, 40_000] {
-		mut stream := compress(data[..size])!
+		stream := compress(data[..size])!
 		assert decompress_error(stream) == ''
-		assert_adler32_bit_flips(mut stream)
+		assert_adler32_bit_flips(stream)
 		// This case owns the compressed stream.
 		unsafe { stream.free() }
 	}
@@ -184,40 +193,59 @@ fn test_zlib_wrong_adler32_alone_is_an_adler32_mismatch() {
 	}
 }
 
-// assert_adler32_bit_flips checks the callback's valid stream and every single-bit checksum change.
-fn assert_adler32_bit_flips(mut stream []u8) {
+struct AdlerErrors {
+	decoded  string
+	callback string
+}
+
+fn check_adler_byte(input []u8, i int) []AdlerErrors {
+	mut stream := input.clone()
+	defer {
+		// Each worker owns its mutated copy.
+		unsafe { stream.free() }
+	}
+	mut errors := []AdlerErrors{len: 8}
+	for bit in 0 .. 8 {
+		stream[i] = input[i] ^ (u8(1) << bit)
+		errors[bit] = AdlerErrors{decompress_error(stream), callback_error(stream)}
+	}
+	return errors
+}
+
+// Check each checksum byte independently, then assert in byte and bit order.
+fn assert_adler32_bit_flips(stream []u8) {
 	assert callback_error(stream) == ''
+	mut jobs := []thread []AdlerErrors{cap: 4}
 	for i in stream.len - 4 .. stream.len {
-		original := stream[i]
-		for bit in 0 .. 8 {
-			stream[i] = original ^ (u8(1) << bit)
-			assert decompress_error(stream) == 'invalid zlib stream: adler32 mismatch'
-			assert callback_error(stream) == 'invalid zlib stream: adler32 mismatch'
+		jobs << spawn check_adler_byte(stream, i)
+	}
+	for byte, results in jobs.wait() {
+		for bit, result in results {
+			assert result.decoded == 'invalid zlib stream: adler32 mismatch', 'byte ${byte}, bit ${bit}'
+			assert result.callback == 'invalid zlib stream: adler32 mismatch', 'byte ${byte}, bit ${bit}'
 		}
-		stream[i] = original
 	}
 }
 
 fn test_zlib_damaged_payload_is_reported_as_such_whatever_the_adler32() {
-	good := must_decode_hex('789cf348cdc9c95728cf2fca495104001d09045e')
-	assert decompress(good)! == 'Hello world!'.bytes()
+	mut stream := must_decode_hex('789cf348cdc9c95728cf2fca495104001d09045e')
+	assert decompress(stream)! == 'Hello world!'.bytes()
 	// Inverting the first payload byte turns the block header into the one of a dynamic
 	// Huffman block, and what follows is not a valid code length table.
-	mut damaged := good.clone()
-	damaged[2] ^= 0xff
-	payload_error := decompress_error(damaged)
+	stream[2] ^= 0xff
+	payload_error := decompress_error(stream)
 	assert payload_error != ''
 	assert payload_error != 'invalid zlib stream: adler32 mismatch'
-	assert callback_error(damaged) == payload_error
+	assert callback_error(stream) == payload_error
 	// Nothing was decoded, so there is nothing to compare the adler32 with:
 	// a wrong adler32 on top of that does not change the error.
-	damaged[damaged.len - 1] ^= 0x01
-	assert decompress_error(damaged) == payload_error
-	assert callback_error(damaged) == payload_error
+	stream[stream.len - 1] ^= 0x01
+	assert decompress_error(stream) == payload_error
+	assert callback_error(stream) == payload_error
 }
 
 fn test_zlib_decompress_callback() {
-	uncompressed := '321323'.repeat(100).bytes().repeat(100)
+	uncompressed := repeated_bytes('321323', 10_000)
 	input_len := uncompressed.len
 	gz := compress(uncompressed)!
 	// Only the compressed buffer is needed during callback decoding.
