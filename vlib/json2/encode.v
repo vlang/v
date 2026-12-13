@@ -672,6 +672,10 @@ fn (mut encoder Encoder) encode_object_key(is_first bool, key string) bool {
 }
 
 fn (mut encoder Encoder) encode_sumtype_struct_variant[T](val T, variant_name string) {
+	$if T.unaliased_typ is Null {
+		encoder.encode_null()
+		return
+	}
 	$for field in T.fields {
 		$if field.is_embed {
 			unsafe { encoder.encode_sumtype_struct_variant_with_embeds(val, variant_name) }

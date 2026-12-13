@@ -440,6 +440,8 @@ fn main() {
 
 `json2` has a separate `Null` type for differentiating an undefined value and a null value.
 To verify that the field you're accessing is a `Null`, use `[typ] is json2.Null`.
+`json2.Null` encodes as `null`, including when it is a variant of a user-defined sum type.
+An optional sum-type field set to `json2.Null` is included as `null`; an unset field is omitted.
 
 ```v ignore
 fn (mut p Person) from_json(f json2.Any) {
