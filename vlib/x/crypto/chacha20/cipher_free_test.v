@@ -1,5 +1,6 @@
+module chacha20
+
 import encoding.hex
-import x.crypto.chacha20
 
 // Coverage for Cipher.free(), the only public method of chacha20 that
 // chacha_test.v, xchacha_test.v, chacha_64bitctr_test.v and stream_test.v never
@@ -40,8 +41,8 @@ fn x_nonce() []u8 {
 
 // keystream_xor is the fresh-instance path the tests compare against, since a
 // reused instance continues its keystream.
-fn keystream_xor(key []u8, nonce []u8, msg []u8, opt chacha20.Options) ![]u8 {
-	mut c := chacha20.new_cipher(key, nonce, opt)!
+fn keystream_xor(key []u8, nonce []u8, msg []u8, opt Options) ![]u8 {
+	mut c := new_cipher(key, nonce, opt)!
 	mut dst := []u8{len: msg.len}
 	c.xor_key_stream(mut dst, msg)
 	unsafe { c.free() }
@@ -54,8 +55,8 @@ fn test_chacha20_cipher_free_does_not_disturb_a_sibling() ! {
 	msg := rfc8439_msg()
 
 	for _ in 0 .. 8 {
-		mut a := chacha20.new_cipher(key, nonce)!
-		mut b := chacha20.new_cipher(key, nonce)!
+		mut a := new_cipher(key, nonce)!
+		mut b := new_cipher(key, nonce)!
 
 		mut dst_a := []u8{len: msg.len}
 		a.xor_key_stream(mut dst_a, msg)
@@ -78,17 +79,17 @@ fn test_chacha20_cipher_free_then_reuse_agrees() ! {
 	nonce := rfc8439_nonce()!
 	msg := rfc8439_msg()
 
-	oneshot := chacha20.encrypt(key, nonce, msg)!
+	oneshot := encrypt(key, nonce, msg)!
 
 	for i in 0 .. 6 {
-		mut c := chacha20.new_cipher(key, nonce)!
+		mut c := new_cipher(key, nonce)!
 		mut dst := []u8{len: msg.len}
 		c.xor_key_stream(mut dst, msg)
 		unsafe { c.free() }
 
 		// A fresh instance is unaffected by the freed one, and the oneshot
 		// agrees with both, so a free does not perturb any shared state.
-		mut again := chacha20.new_cipher(key, nonce)!
+		mut again := new_cipher(key, nonce)!
 		mut dst2 := []u8{len: msg.len}
 		again.xor_key_stream(mut dst2, msg)
 		unsafe { again.free() }
@@ -115,13 +116,13 @@ fn test_chacha20_cipher_free_all_variants() ! {
 	assert extended != standard, 'extended and standard variants agreed'
 
 	for i in 0 .. 6 {
-		mut c := chacha20.new_cipher(key, xn, use_64bit_counter: true)!
+		mut c := new_cipher(key, xn, use_64bit_counter: true)!
 		mut dst := []u8{len: msg.len}
 		c.xor_key_stream(mut dst, msg)
 		unsafe { c.free() }
 		assert dst == wide, 'iteration ${i}: 64-bit counter variant drifted'
 
-		mut d := chacha20.new_cipher(key, xn)!
+		mut d := new_cipher(key, xn)!
 		mut dst2 := []u8{len: msg.len}
 		d.xor_key_stream(mut dst2, msg)
 		unsafe { d.free() }
@@ -134,10 +135,10 @@ fn test_chacha20_cipher_free_all_variants() ! {
 fn test_chacha20_cipher_free_unused() {
 	key := rfc8439_key()!
 
-	mut c := chacha20.new_cipher(key, rfc8439_nonce()!) or { panic(err) }
+	mut c := new_cipher(key, rfc8439_nonce()!) or { panic(err) }
 	unsafe { c.free() }
 
-	mut d := chacha20.new_cipher(key, x_nonce(), use_64bit_counter: true) or { panic(err) }
+	mut d := new_cipher(key, x_nonce(), use_64bit_counter: true) or { panic(err) }
 	unsafe { d.free() }
 }
 
@@ -155,7 +156,7 @@ fn test_chacha20_cipher_free_unused() {
 // tested for from outside, and it is stated rather than papered over.
 fn test_chacha20_cipher_free_needs_unsafe() {
 	key := rfc8439_key()!
-	mut c := chacha20.new_cipher(key, rfc8439_nonce()!) or { panic(err) }
+	mut c := new_cipher(key, rfc8439_nonce()!) or { panic(err) }
 	unsafe {
 		c.free()
 	}

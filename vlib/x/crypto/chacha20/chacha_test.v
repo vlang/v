@@ -1,13 +1,14 @@
+module chacha20
+
 import rand
 import encoding.hex
-import x.crypto.chacha20
 
 // test for chacha20.State exposed api. The test material was taken from
 // Test Vector for the ChaCha20 Block Function ch 2.3.2. from RFC 8439 doc.
 // See https://datatracker.ietf.org/doc/html/rfc8439#section-2.3.2
 fn test_chacha20_state() ! {
 	// ChaCha state with the key setup.
-	s := chacha20.State([u32(0x61707865), 0x3320646e, 0x79622d32, 0x6b206574, 0x03020100, 0x07060504,
+	s := State([u32(0x61707865), 0x3320646e, 0x79622d32, 0x6b206574, 0x03020100, 0x07060504,
 		0x0b0a0908, 0x0f0e0d0c, 0x13121110, 0x17161514, 0x1b1a1918, 0x1f1e1d1c, 0x00000001, 0x09000000,
 		0x4a000000, 0x00000000]!)
 
@@ -18,9 +19,9 @@ fn test_chacha20_state() ! {
 	}
 	// After running 20 rounds (10 column rounds interleaved with 10 "diagonal rounds"),
 	// the ChaCha state looks like this:
-	expected := chacha20.State([u32(0x837778ab), 0xe238d763, 0xa67ae21e, 0x5950bb2f, 0xc4f2d0c7,
-		0xfc62bb2f, 0x8fa018fc, 0x3f5ec7b7, 0x335271c2, 0xf29489f3, 0xeabda8fc, 0x82e46ebd, 0xd19c12b4,
-		0xb04e16de, 0x9e83d0cb, 0x4e3c50a2]!)
+	expected := State([u32(0x837778ab), 0xe238d763, 0xa67ae21e, 0x5950bb2f, 0xc4f2d0c7, 0xfc62bb2f,
+		0x8fa018fc, 0x3f5ec7b7, 0x335271c2, 0xf29489f3, 0xeabda8fc, 0x82e46ebd, 0xd19c12b4, 0xb04e16de,
+		0x9e83d0cb, 0x4e3c50a2]!)
 
 	// test .qround call
 	ws.qround(10)
@@ -40,7 +41,7 @@ fn test_xchacha20_cipher_with_64_counter() ! {
 	key := rand.bytes(32)!
 	// create 24-bytes nonce
 	xnonce := rand.bytes(24)!
-	mut c := chacha20.new_cipher(key, xnonce, use_64bit_counter: true)!
+	mut c := new_cipher(key, xnonce, use_64bit_counter: true)!
 
 	// set counter value above 32-bit limit, to mark it support for 64-bit.
 	// `max_u32 + 1` is a `u32` sum that wraps to 0, so widen before adding.
@@ -56,9 +57,9 @@ fn test_chacha20_block_function() ! {
 	for val in blocks_testcases {
 		key_bytes := hex.decode(val.key)!
 		nonce_bytes := hex.decode(val.nonce)!
-		mut cs := chacha20.new_cipher(key_bytes, nonce_bytes)!
+		mut cs := new_cipher(key_bytes, nonce_bytes)!
 		cs.set_counter(val.counter)
-		mut block := []u8{len: chacha20.block_size}
+		mut block := []u8{len: block_size}
 		cs.xor_key_stream(mut block, block)
 		exp_bytes := hex.decode(val.output)!
 
@@ -73,8 +74,8 @@ fn test_chacha20_simple_block_function() ! {
 	nonce := '000000090000004a00000000'
 	nonce_bytes := hex.decode(nonce)!
 
-	mut block := []u8{len: chacha20.block_size}
-	mut cs := chacha20.new_cipher(key_bytes, nonce_bytes)!
+	mut block := []u8{len: block_size}
+	mut cs := new_cipher(key_bytes, nonce_bytes)!
 	cs.set_counter(1)
 	cs.xor_key_stream(mut block, block)
 
@@ -91,8 +92,8 @@ fn test_chacha20_onetime_poly1305_key_generation() ! {
 		nonce := hex.decode(v.nonce)!
 
 		otk := hex.decode(v.otk)!
-		mut c := chacha20.new_cipher(key, nonce)!
-		mut out := []u8{len: chacha20.key_size}
+		mut c := new_cipher(key, nonce)!
+		mut out := []u8{len: key_size}
 		c.xor_key_stream(mut out, out)
 
 		assert out == otk
@@ -110,7 +111,7 @@ fn test_xor_key_stream_consecutive() {
 		101]
 	decoded_data_two := [u8(0), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
-	mut c := chacha20.new_cipher(key, nonce)!
+	mut c := new_cipher(key, nonce)!
 	mut dst := []u8{len: encoded_data_one.len}
 	c.xor_key_stream(mut dst, encoded_data_one)
 	assert dst == decoded_data_one
@@ -134,7 +135,7 @@ fn test_for_more_consecutive_xor_key_stream() {
 		147, 148, 101, 220, 185, 120, 234, 58, 144, 173, 3, 218, 193, 130]
 	nonce := [u8(153), 221, 244, 134, 99, 135, 243, 247, 169, 121, 69, 54]
 
-	mut cipher := chacha20.new_cipher(key, nonce)!
+	mut cipher := new_cipher(key, nonce)!
 	for i := 0; i < encoded_data.len; i++ {
 		p := encoded_data[i]
 		e := expected_data[i]
@@ -151,7 +152,7 @@ fn test_chacha20_cipher_plain_encrypt() ! {
 		nonce_bytes := hex.decode(c.nonce)!
 		plaintext_bytes := hex.decode(c.input)!
 
-		output := chacha20.encrypt(key_bytes, nonce_bytes, plaintext_bytes)!
+		output := encrypt(key_bytes, nonce_bytes, plaintext_bytes)!
 		expected := hex.decode(c.output)!
 		assert output == expected
 	}
@@ -164,7 +165,7 @@ fn test_chacha20_cipher_plain_decrypt() ! {
 		nonce_bytes := hex.decode(c.nonce)!
 		input_bytes := hex.decode(c.input)!
 		output_bytes := hex.decode(c.output)!
-		input := chacha20.decrypt(key_bytes, nonce_bytes, output_bytes)!
+		input := decrypt(key_bytes, nonce_bytes, output_bytes)!
 
 		assert input == input_bytes
 	}
@@ -176,7 +177,7 @@ fn test_chacha20_cipher_encrypt_with_xor_keystream() ! {
 		nonce_bytes := hex.decode(c.nonce)!
 		plaintext_bytes := hex.decode(c.plaintext)!
 
-		mut cs := chacha20.new_cipher(key_bytes, nonce_bytes)!
+		mut cs := new_cipher(key_bytes, nonce_bytes)!
 		cs.set_counter(c.counter)
 
 		mut output := []u8{len: plaintext_bytes.len}
@@ -193,7 +194,7 @@ fn test_chacha20_cipher_decrypt_with_xor_keystream() ! {
 		nonce_bytes := hex.decode(c.nonce)!
 
 		ciphertext := hex.decode(c.output)!
-		mut cs := chacha20.new_cipher(key_bytes, nonce_bytes)!
+		mut cs := new_cipher(key_bytes, nonce_bytes)!
 		cs.set_counter(c.counter)
 
 		mut output := []u8{len: ciphertext.len}
@@ -208,7 +209,7 @@ fn test_chacha20_no_overlap_xor_key_stream() ! {
 	for i, t in xorkeystream_testcases {
 		key := hex.decode(t.key)!
 		nonce := hex.decode(t.nonce)!
-		mut cs := chacha20.new_cipher(key, nonce)!
+		mut cs := new_cipher(key, nonce)!
 
 		input := hex.decode(t.input)!
 		mut output := []u8{len: input.len}
