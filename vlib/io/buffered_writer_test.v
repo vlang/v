@@ -13,13 +13,8 @@ pub mut:
 
 // implement io.Writer
 fn (mut aw ArrayWriter) write(buf []u8) !int {
-	len := buf.len
-	mut res := 0
-	for i := 0; i < len; i++ {
-		aw.result << buf[i]
-		res++
-	}
-	return res
+	aw.result << buf
+	return buf.len
 }
 
 struct ChunkedArrayWriter {
@@ -33,9 +28,7 @@ fn (mut cw ChunkedArrayWriter) write(buf []u8) !int {
 		return 0
 	}
 	n := if buf.len < cw.chunk { buf.len } else { cw.chunk }
-	for i := 0; i < n; i++ {
-		cw.result << buf[i]
-	}
+	cw.result << buf[..n]
 	return n
 }
 
@@ -54,9 +47,7 @@ fn (mut fw FailOnceChunkedWriter) write(buf []u8) !int {
 	}
 	fw.writes++
 	n := if buf.len < fw.chunk { buf.len } else { fw.chunk }
-	for i := 0; i < n; i++ {
-		fw.result << buf[i]
-	}
+	fw.result << buf[..n]
 	return n
 }
 
