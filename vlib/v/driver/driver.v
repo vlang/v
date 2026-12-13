@@ -16178,7 +16178,6 @@ pub fn run(args []string) {
 			pre_tc.meta_preserve_generics = true
 			meta_monomorphized = check_concrete_generic_bodies_of_check(mut a, mut pre_tc, true)
 			pre_tc.meta_preserve_generics = false
-			erase_meta_library_instances(mut a, &pre_tc)
 			if pre_tc.errors.len > 0 {
 				print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture,
 					fatal_errors, check_only, message_limit, skip_notices)
@@ -16190,6 +16189,9 @@ pub fn run(args []string) {
 					fatal_errors, check_only, message_limit, skip_notices)
 				exit(1)
 			}
+			// Evaluation above calls these instances by the names the check gave them;
+			// only the runtime program needs them lowered.
+			erase_meta_library_instances(mut a, &pre_tc)
 			if !is_repl && !pre_tc.valid_diagnostic_fast {
 				// A function used to compute a value is used source code, even though
 				// its execution is absent from the runtime dependency graph.

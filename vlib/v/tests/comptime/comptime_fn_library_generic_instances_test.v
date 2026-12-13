@@ -34,3 +34,8 @@ fn test_library_generic_comptime_loops_and_matches() {
 	decoded := json2.decode[json2.Any]('{"a":[1,"x",null,true]}')!
 	assert decoded.str() == '{"a":[1,"x",null,true]}'
 }
+
+fn test_comptime_evaluates_a_library_generic_instance() {
+	// The check renames the call to the instance before evaluation runs it.
+	assert $comptime(arrays.bisect_left([1, 3], 2)) == 1
+}
