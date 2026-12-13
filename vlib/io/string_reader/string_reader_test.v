@@ -2,6 +2,8 @@ module string_reader
 
 import io
 
+const expected_digits = '12345'.bytes()
+
 struct Buf {
 pub:
 	bytes []u8
@@ -180,10 +182,10 @@ fn test_read_from_source_read_via_reader_interface() {
 
 fn test_from_string_read_byte_one_by_one() {
 	mut reader := StringReader.new(source: 'test')
-	assert reader.read_bytes(1)![0].ascii_str() == 't'
-	assert reader.read_bytes(1)![0].ascii_str() == 'e'
-	assert reader.read_bytes(1)![0].ascii_str() == 's'
-	assert reader.read_bytes(1)![0].ascii_str() == 't'
+	assert reader.read_bytes(1)![0] == `t`
+	assert reader.read_bytes(1)![0] == `e`
+	assert reader.read_bytes(1)![0] == `s`
+	assert reader.read_bytes(1)![0] == `t`
 
 	if _ := reader.read_all(false) {
 		assert false, 'should return Eof'
@@ -269,16 +271,16 @@ fn test_fill_buffer_until_many() {
 fn test_read_all_bytes_false() {
 	mut reader := chunked_string_reader('12345')
 	defer { free_chunked_reader(mut reader) }
-	assert reader.read_all_bytes(false)! == [u8(49), 50]
-	assert reader.read_all_bytes(false)! == [u8(51), 52]
-	assert reader.read_all_bytes(false)! == [u8(53)]
+	assert reader.read_all_bytes(false)! == expected_digits[..2]
+	assert reader.read_all_bytes(false)! == expected_digits[2..4]
+	assert reader.read_all_bytes(false)! == expected_digits[4..]
 }
 
 fn test_read_all_bytes_true() {
 	mut reader := chunked_string_reader('12345')
 	defer { free_chunked_reader(mut reader) }
-	assert reader.read_all_bytes(false)! == [u8(49), 50]
-	assert reader.read_all_bytes(true)! == [u8(51), 52, 53]
+	assert reader.read_all_bytes(false)! == expected_digits[..2]
+	assert reader.read_all_bytes(true)! == expected_digits[2..]
 }
 
 fn test_read_all_false() {
@@ -299,19 +301,19 @@ fn test_read_all_true() {
 fn test_read_bytes_1() {
 	mut reader := digit_reader(8)
 	defer { free_chunked_reader(mut reader) }
-	assert reader.read_bytes(1)! == [u8(49)]
-	assert reader.read_bytes(2)! == [u8(50), 51]
-	assert reader.read_bytes(2)! == [u8(52), 53]
+	assert reader.read_bytes(1)! == expected_digits[..1]
+	assert reader.read_bytes(2)! == expected_digits[1..3]
+	assert reader.read_bytes(2)! == expected_digits[3..]
 	assert reader.read_bytes(2) or { [u8(255)] } == [u8(255)]
 }
 
 fn test_read_bytes_many() {
 	mut reader := digit_reader(8)
 	defer { free_chunked_reader(mut reader) }
-	assert reader.read_bytes(1)! == [u8(49)]
+	assert reader.read_bytes(1)! == expected_digits[..1]
 	assert reader.builder.len == 1
 	assert reader.offset == 1
-	assert reader.read_bytes(123)! == [u8(50), 51, 52, 53]
+	assert reader.read_bytes(123)! == expected_digits[1..]
 	assert reader.builder.len == 5
 	assert reader.offset == 5
 }
@@ -331,10 +333,10 @@ fn test_read() {
 	mut o5 := []u8{len: 5}
 	mut res := reader.read(mut o1)!
 	assert res == 1
-	assert o1[..res] == [u8(49)]
+	assert o1[..res] == expected_digits[..1]
 	res = reader.read(mut o5)!
 	assert res == 4
-	assert o5[..res] == [u8(50), 51, 52, 53]
+	assert o5[..res] == expected_digits[1..]
 }
 
 fn test_read_many() {
@@ -343,10 +345,10 @@ fn test_read_many() {
 	mut o4 := []u8{len: 4}
 	mut res := reader.read(mut o4)!
 	assert res == 4
-	assert o4[..res] == [u8(49), 50, 51, 52]
+	assert o4[..res] == expected_digits[..4]
 	res = reader.read(mut o4)!
 	assert res == 1
-	assert o4[..res] == [u8(53)]
+	assert o4[..res] == expected_digits[4..]
 	res = reader.read(mut o4) or { -1 }
 	assert res == -1
 	assert o4 == [u8(53), 50, 51, 52]
