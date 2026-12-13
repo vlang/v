@@ -3,6 +3,8 @@ import os
 
 const validation_fixture_root = os.join_path(os.vtmp_dir(), 'szip_validation_${os.getpid()}_fixtures')
 
+const validation_payload = 'archive contents'.repeat(20).bytes()
+
 fn testsuite_begin() {
 	if os.exists(validation_fixture_root) {
 		os.rmdir_all(validation_fixture_root) or { panic(err) }
@@ -17,7 +19,7 @@ fn testsuite_end() {
 fn validation_archive(path string, name string, level szip.CompressionLevel) {
 	mut z := szip.open(path, level, .write) or { panic(err) }
 	z.open_entry(name) or { panic(err) }
-	z.write_entry('archive contents'.repeat(20).bytes()) or { panic(err) }
+	z.write_entry(validation_payload) or { panic(err) }
 	z.close()
 }
 
@@ -65,7 +67,7 @@ fn test_deflated_entries_validate_and_roundtrip() {
 	z.open_entry('entry.txt')!
 	mut data := []u8{len: int(z.size())}
 	assert z.read_entry_buf(data.data, data.len)! == data.len
-	assert data.bytestr() == 'archive contents'.repeat(20)
+	assert data == validation_payload
 }
 
 fn test_extraction_rejects_non_relative_names_and_existing_links() {
@@ -108,7 +110,8 @@ fn test_chunked_writes_duplicates_names_and_append_preserve_entries() {
 	path := os.join_path(validation_fixture_root, 'chunks.zip')
 	mut z := szip.open(path, .best_compression, .write)!
 	z.open_entry('sub\\Entry.txt')!
-	z.write_entry('first'.repeat(50).bytes())!
+	first := 'first'.repeat(50)
+	z.write_entry(first.bytes())!
 	z.write_entry([]u8{})!
 	z.write_entry('second'.bytes())!
 	z.open_entry('empty.txt')!
@@ -124,7 +127,7 @@ fn test_chunked_writes_duplicates_names_and_append_preserve_entries() {
 	assert r.name() == 'sub/Entry.txt'
 	mut bytes := []u8{len: int(r.size())}
 	assert r.read_entry_buf(bytes.data, bytes.len)! == bytes.len
-	assert bytes.bytestr() == 'first'.repeat(50) + 'second'
+	assert bytes.bytestr() == first + 'second'
 	r.open_entry_by_index(1)!
 	assert r.size() == 0
 	assert r.read_entry_buf(unsafe { nil }, 0)! == 0
@@ -140,30 +143,38 @@ fn validation_set_u32(mut bytes []u8, pos int, value int) {
 	}
 }
 
+// Keep the source archive unchanged. Each caller gets its own bytes to patch.
+fn utf8_archive_bytes() ![]u8 {
+	path := os.join_path(validation_fixture_root, 'utf8.zip')
+	if !os.exists(path) {
+		validation_archive(path, 'résumé/東京.txt', .no_compression)
+	}
+	return os.read_bytes(path)
+}
+
 fn test_entries_with_data_descriptors_roundtrip() {
 	path := os.join_path(validation_fixture_root, 'descriptor.zip')
-	validation_archive(path, 'résumé/東京.txt', .no_compression)
-	original := os.read_bytes(path)!
+	original := utf8_archive_bytes()!
 	central := validation_u32(original, original.len - 6)
-	for signature in [false, true] {
-		mut descriptor := []u8{}
-		if signature { descriptor << [u8(0x50), 0x4b, 0x07, 0x08] }
-		descriptor << original[14..26]
-		mut bytes := original[..central].clone()
-		bytes << descriptor
+	for signature in [false, true]! {
+		mut bytes := []u8{cap: original.len + 16}
+		bytes << original[..central]
+		if signature { bytes << [u8(0x50), 0x4b, 0x07, 0x08] }
+		bytes << original[14..26]
+		new_central := bytes.len
 		bytes << original[central..]
 		bytes[6] |= 8
 		bytes[7] |= 8
 		for i in 14 .. 26 { bytes[i] = 0 }
-		bytes[central + descriptor.len + 8] |= 8
-		bytes[central + descriptor.len + 9] |= 8
-		validation_set_u32(mut bytes, bytes.len - 6, central + descriptor.len)
+		bytes[new_central + 8] |= 8
+		bytes[new_central + 9] |= 8
+		validation_set_u32(mut bytes, bytes.len - 6, new_central)
 		os.write_file_array(path, bytes)!
 		mut z := szip.open(path, .no_compression, .read_only)!
 		z.open_entry('résumé/東京.txt')!
 		mut contents := []u8{len: int(z.size())}
 		z.read_entry_buf(contents.data, contents.len)!
-		assert contents.bytestr() == 'archive contents'.repeat(20)
+		assert contents == validation_payload
 		z.close()
 		mut appended := szip.open(path, .no_compression, .append)!
 		appended.open_entry('added.txt')!
@@ -178,7 +189,7 @@ fn test_entries_with_data_descriptors_roundtrip() {
 		defer { reader.close() }
 		reader.open_entry('résumé/東京.txt')!
 		reader.read_entry_buf(contents.data, contents.len)!
-		assert contents.bytestr() == 'archive contents'.repeat(20)
+		assert contents == validation_payload
 	}
 }
 
@@ -187,9 +198,7 @@ fn validation_u16(data []u8, pos int) u16 {
 }
 
 fn test_written_utf8_names_are_marked_in_both_headers() {
-	path := os.join_path(validation_fixture_root, 'utf8_write.zip')
-	validation_archive(path, 'résumé/東京.txt', .no_compression)
-	bytes := os.read_bytes(path)!
+	bytes := utf8_archive_bytes()!
 	central := validation_u32(bytes, bytes.len - 6)
 	// ZIP readers decode names as CP437 unless general-purpose flag bit 11 is set.
 	assert validation_u16(bytes, 6) & 0x0800 != 0
@@ -198,10 +207,10 @@ fn test_written_utf8_names_are_marked_in_both_headers() {
 
 fn test_append_preserves_existing_name_encoding() {
 	path := os.join_path(validation_fixture_root, 'utf8_append.zip')
-	for utf8 in [false, true] {
-		validation_archive(path, 'résumé/東京.txt', .no_compression)
-		mut original := os.read_bytes(path)!
-		central := validation_u32(original, original.len - 6)
+	source := utf8_archive_bytes()!
+	central := validation_u32(source, source.len - 6)
+	for utf8 in [false, true]! {
+		mut original := source.clone()
 		// Simulate an external archive, including legacy CP437 names kept as raw bytes.
 		original[6] = 0
 		original[central + 8] = 0
