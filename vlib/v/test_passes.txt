@@ -893,8 +893,7 @@ vlib/v/tests/builtin_strings_and_interpolation/vargs_auto_str_method_and_println
 vlib/v/tests/c_const_u8_test.c.v
 vlib/v/tests/c_shadowed_c_fn_call_test.v
 vlib/v/tests/c_struct_with_reserved_field_name_test.v
-vlib/v/tests/c_structs/cstruct_alias_test.v
-vlib/v/tests/c_structs/return_csize_test.v
+vlib/v/tests/c_structs/cstruct_alias_returns_test.c.v
 vlib/v/tests/casts/cast_comptime_test.v
 vlib/v/tests/casts/cast_f64_to_u64_boundary_test.v
 vlib/v/tests/casts/cast_interface_to_impl_test.v
