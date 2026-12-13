@@ -1,5 +1,10 @@
 module io
 
+fn copy_fixture_bytes(text string) []u8 {
+	// The reader and assertions only read these static strings.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 struct MemReader {
 mut:
 	data     []u8
@@ -39,23 +44,23 @@ fn (mut w MemWriter) write(buf []u8) !int {
 }
 
 fn test_copy() {
-	mut src := MemReader{ data: 'hello world'.bytes() }
+	mut src := MemReader{ data: copy_fixture_bytes('hello world') }
 	mut dst := MemWriter{}
 	n := copy(mut dst, mut src)!
 	assert n == 11
-	assert dst.data.bytestr() == 'hello world'
+	assert dst.data == copy_fixture_bytes('hello world')
 }
 
 fn test_copy_n() {
-	mut src := MemReader{ data: 'hello world'.bytes() }
+	mut src := MemReader{ data: copy_fixture_bytes('hello world') }
 	mut dst := MemWriter{}
 	n := copy_n(mut dst, mut src, 5)!
 	assert n == 5
-	assert dst.data.bytestr() == 'hello'
+	assert dst.data == copy_fixture_bytes('hello')
 }
 
 fn test_copy_n_unexpected_eof() {
-	mut src := MemReader{ data: 'hi'.bytes() }
+	mut src := MemReader{ data: copy_fixture_bytes('hi') }
 	mut dst := MemWriter{}
 	if _ := copy_n(mut dst, mut src, 5) {
 		assert false
@@ -65,11 +70,11 @@ fn test_copy_n_unexpected_eof() {
 }
 
 fn test_copy_buffer() {
-	mut src := MemReader{ data: 'abc'.bytes() }
+	mut src := MemReader{ data: copy_fixture_bytes('abc') }
 	mut dst := MemWriter{}
 	n := copy_buffer(mut dst, mut src, mut []u8{len: 2})!
 	assert n == 3
-	assert dst.data.bytestr() == 'abc'
+	assert dst.data == copy_fixture_bytes('abc')
 }
 
 // Exercise the default, bounded and caller-buffered entry points with the same
@@ -87,12 +92,12 @@ fn run_copy_variant(variant int, mut dst Writer, mut src Reader) !i64 {
 
 fn test_copy_short_reads_and_writes() {
 	for variant in 0 .. 3 {
-		mut src := MemReader{ data: 'abcdef'.bytes(), max_read: 3 }
+		mut src := MemReader{ data: copy_fixture_bytes('abcdef'), max_read: 3 }
 		mut dst := MemWriter{ max_write: 2 }
 		n := run_copy_variant(variant, mut dst, mut src)!
 		expected := if variant == 1 { 'abcd' } else { 'abcdef' }
 		assert n == expected.len
-		assert dst.data.bytestr() == expected
+		assert dst.data == copy_fixture_bytes(expected)
 		assert src.pos == expected.len
 		assert dst.writes > 1
 	}
@@ -115,8 +120,8 @@ fn test_copy_n_multiple_buffers_and_source_remainder() {
 }
 
 fn test_copy_n_nonpositive_is_noop() {
-	for n in [i64(0), -1] {
-		mut src := MemReader{ data: 'abc'.bytes() }
+	for n in [i64(0), -1]! {
+		mut src := MemReader{ data: copy_fixture_bytes('abc') }
 		mut dst := MemWriter{}
 		assert copy_n(mut dst, mut src, n)! == 0
 		assert src.reads == 0
@@ -135,18 +140,18 @@ fn test_copy_empty_source() {
 }
 
 fn test_copy_buffer_default_and_reuse() {
-	mut src := MemReader{ data: 'abc'.bytes() }
+	mut src := MemReader{ data: copy_fixture_bytes('abc') }
 	mut dst := MemWriter{}
 	mut buf := []u8{}
 	assert copy_buffer(mut dst, mut src, mut buf)! == 3
 	assert buf.len == 32 * 1024
-	assert dst.data.bytestr() == 'abc'
-	mut short_src := MemReader{ data: 'abcdef'.bytes() }
+	assert dst.data == copy_fixture_bytes('abc')
+	mut short_src := MemReader{ data: copy_fixture_bytes('abcdef') }
 	mut short_dst := MemWriter{}
 	mut short_buf := []u8{len: 2}
 	assert copy_buffer(mut short_dst, mut short_src, mut short_buf)! == 6
 	assert short_buf.len == 2
-	assert short_dst.data.bytestr() == 'abcdef'
+	assert short_dst.data == copy_fixture_bytes('abcdef')
 }
 
 struct CopyCountReader {
@@ -215,8 +220,8 @@ fn (mut w CopyCountWriter) write(_buf []u8) !int {
 
 fn test_copy_rejects_invalid_write_counts() {
 	for variant in 0 .. 3 {
-		for count in [-1, 0, 5] {
-			mut src := MemReader{ data: 'abcd'.bytes() }
+		for count in [-1, 0, 5]! {
+			mut src := MemReader{ data: copy_fixture_bytes('abcd') }
 			mut dst := CopyCountWriter{ count: count }
 			if _ := run_copy_variant(variant, mut dst, mut src) {
 				assert false, 'invalid write count must fail'
@@ -274,7 +279,7 @@ fn (mut w CopyErrorWriter) write(buf []u8) !int {
 
 fn test_copy_preserves_writer_errors_after_partial_write() {
 	for variant in 0 .. 3 {
-		mut src := MemReader{ data: 'abcdef'.bytes() }
+		mut src := MemReader{ data: copy_fixture_bytes('abcdef') }
 		mut dst := CopyErrorWriter{}
 		if _ := run_copy_variant(variant, mut dst, mut src) {
 			assert false, 'writer error must propagate'
@@ -282,7 +287,7 @@ fn test_copy_preserves_writer_errors_after_partial_write() {
 			assert err.msg() == 'copy writer failure'
 			assert err.code() == 92
 		}
-		assert dst.data.bytestr() == 'a'
+		assert dst.data == copy_fixture_bytes('a')
 	}
 }
 
@@ -294,7 +299,7 @@ fn (mut w CopyEofWriter) write(_buf []u8) !int {
 
 fn test_copy_writer_eof_is_an_error() {
 	for variant in 0 .. 3 {
-		mut src := MemReader{ data: 'abcdef'.bytes() }
+		mut src := MemReader{ data: copy_fixture_bytes('abcdef') }
 		mut dst := CopyEofWriter{}
 		if _ := run_copy_variant(variant, mut dst, mut src) {
 			assert false, 'only reader Eof can complete a copy'
