@@ -18,3 +18,14 @@ pub fn separated() {}
 
 // This adjacent comment omits the function name.
 pub fn misplaced() {}
+
+// legacy documents a deprecated function.
+@[deprecated: 'use the new
+function instead']
+pub fn legacy() {}
+
+// stacked has both a multiline attribute and a single-line attribute.
+@[deprecated: 'use an alternative
+for this function']
+@[inline]
+pub fn stacked() {}
