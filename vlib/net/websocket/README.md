@@ -14,6 +14,10 @@ A server's `on_connect` callback runs before its handshake response is written. 
 `on_attached` or `on_attached_ref` to push frames after the handshake response has been written
 and the client's callbacks have been registered.
 
+When a peer sends a close frame, `listen()` invokes the close callbacks once with the peer's
+status code and reason. A disconnected stream without a close frame reports code 1006
+(abnormal closure) locally; that reserved code is never sent to the peer.
+
 ## Explicit write batching
 
 Opening handshakes reject empty input and malformed header lines with an error.
