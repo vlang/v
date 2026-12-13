@@ -2,6 +2,8 @@ module os
 
 fn C.setpgid(pid i32, pgid i32) i32
 
+fn C.setsid() i32
+
 // The posix_spawn calls are in a C object of their own: an `#include <spawn.h>` in this file
 // would put V's whole platform header block into every program that imports `os`.
 // The bundled Linux sysroot used for cross-compilation has no <spawn.h>.
@@ -10,7 +12,7 @@ $if !freestanding && !syscalls && !cross_compile ? {
 }
 
 @[c_extern]
-fn C.v_os_posix_spawn(exe &char, argv &&char, envp &&char, use_pgroup i32, stdin_path &char, redirect i32, stdin_fd i32, out_fd i32, err_fd i32, close_fds &i32, n_close i32) i32
+fn C.v_os_posix_spawn(exe &char, argv &&char, envp &&char, use_pgroup i32, use_setsid i32, stdin_path &char, redirect i32, stdin_fd i32, out_fd i32, err_fd i32, close_fds &i32, n_close i32) i32
 
 // glibc hides pipe2 without GNU feature macros, even when unistd.h is included.
 // Set this for the entire Linux C translation unit, including C2V projects.
@@ -263,7 +265,7 @@ fn (p &Process) unix_try_posix_spawn(plan UnixSpawnPlan, pipeset [6]i32) int {
 			$if !vlibc ? {
 				$if !cross ?&& !cross_compile ? {
 					child = C.v_os_posix_spawn(&char(plan.exe.str), plan.argv.data, plan.envp.data,
-						if p.use_pgroup { 1 } else { 0 }, stdin_path, if p.use_stdio_ctl {
+						if p.use_pgroup { 1 } else { 0 }, if p.use_setsid { 1 } else { 0 }, stdin_path, if p.use_stdio_ctl {
 							1
 						} else {
 							0
@@ -387,7 +389,12 @@ fn (mut p Process) unix_spawn_process_libc(start_stopped bool) int {
 	// (which would run the parent's atexit handlers and flush its buffered
 	// stdio a second time). Use _exit() instead.
 	//
-	if p.use_pgroup {
+	if p.use_setsid {
+		// A new session also makes the child the leader of a new process group, so
+		// use_pgroup needs nothing more; setpgid() would fail for a session leader.
+		// setsid() fails only for a process group leader, which a fresh child is not.
+		C.setsid()
+	} else if p.use_pgroup {
 		C.setpgid(0, 0)
 	}
 	if start_stopped {

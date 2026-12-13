@@ -30,36 +30,24 @@ fn vpm_install(query []string) {
 		// Case: `v install` was run in a directory of another V-module to install its dependencies
 		// - without additional module arguments. Inside a workspace this resolves to the
 		// workspace root, so members share one install and one lockfile.
-		root_dir, manifest := current_project()
+		root_dir := current_project_root()
 		if root_dir == '' {
-			// current_project() folds a v.mod parse failure into "no project". Re-read
-			// the manifest here, so a broken manifest reports a parse error while a
-			// directory without any project still reports the missing module.
-			project_root := current_project_root()
-			if project_root != '' {
-				vmod_path := os.join_path(project_root, 'v.mod')
-				vmod.from_file(vmod_path) or {
-					// Keep the local `./v.mod` diagnostic from #30750; a workspace
-					// root is outside the working directory, so name it explicitly.
-					// The parser detail stays in the message: vpm_error only prints
-					// details in verbose mode.
-					if os.real_path(project_root) == os.real_path(os.getwd()) {
-						vpm_error('failed to read `./v.mod`: ${err.msg()}')
-					} else {
-						vpm_error('failed to read `${vmod_path}`: ${err.msg()}')
-					}
-					exit(1)
-				}
-			}
 			vpm_error('specify at least one module for installation.',
 				details: 'example: `v install publisher.package` or `v install https://github.com/owner/repository`'
 			)
 			exit(2)
 		}
-		if os.real_path(root_dir) == os.real_path(os.getwd()) {
+		is_local_project := root_dir == os.real_path(os.getwd())
+		if is_local_project {
 			println('Detected v.mod file inside the project directory. Using it...')
 		} else {
 			println('Detected workspace root at `${root_dir}`. Using it...')
+		}
+		path := os.join_path(root_dir, 'v.mod')
+		manifest := vmod.from_file(path) or {
+			label := if is_local_project { './v.mod' } else { path }
+			vpm_error('failed to read `${label}`: ${err.msg()}')
+			exit(1)
 		}
 		project_deps_for_manifest(root_dir, manifest) or {
 			vpm_error(err.msg())

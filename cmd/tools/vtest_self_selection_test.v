@@ -121,8 +121,12 @@ fn test_test_self_shards_keep_the_tests_of_a_folder_together() {
 		dir := os.join_path(root, 'suite', folder)
 		os.mkdir_all(dir)!
 		for name in names {
-			// Give two folders the same source marker as tests that invoke V.
-			cost_marker := if name in ['a1', 'd1'] { 'const compiler = @VEXE\n' } else { '' }
+			// Model nested autofree builds without launching them in this selection test.
+			cost_marker := if name in ['a1', 'd1'] {
+				"fn compile_probe() { _ = os.exec([@VEXE, '-autofree', 'probe.v']) }\n"
+			} else {
+				''
+			}
 			os.write_file(os.join_path(dir, '${name}_test.v'),
 				"import os\n${cost_marker}fn test_${name}() { os.write_file(os.join_path('${literal_markers}', '${name}_' + os.getenv('VTEST_SELF_SHARD_INDEX')), '')! }\n")!
 		}
@@ -190,6 +194,11 @@ fn test_test_self_shards_keep_the_tests_of_a_folder_together() {
 				assert planned[name] == planned[names[0]], '${names}: ${planned}'
 			}
 		}
-		assert planned['a1'] != planned['d1'], '${mode}: ${planned}'
+		if '-msan-compiler' in mode {
+			assert planned['a1'] == planned['d1'], '${mode}: ${planned}'
+			assert planned['b1'] != planned['a1'], '${mode}: ${planned}'
+		} else {
+			assert planned['a1'] != planned['d1'], '${mode}: ${planned}'
+		}
 	}
 }

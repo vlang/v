@@ -3,6 +3,8 @@ module transform
 import v.flat
 import v.types
 
+const propagation_return_value = '__v3_propagation_return'
+
 // ArrayIndexInfo stores array index info metadata used by transform.
 struct ArrayIndexInfo {
 	base_id        flat.NodeId
@@ -1316,8 +1318,9 @@ fn (t &Transformer) canonical_or_expr_types(expr_type_id u32) (u32, u32) {
 	base_id = t.normalize_or_expr_value_type(base_id)
 	// Resolve import aliases and nested generic arguments in the payload. The
 	// optional wrapper and its lowered value temporary must use one canonical
-	// spelling (`json2.Any`, not the source alias `json.Any`).
-	if !isnil(t.tc) {
+	// spelling (`json2.Any`, not the source alias `json.Any`). A caller's explicit
+	// `main.` qualification must survive lowering inside an imported generic.
+	if !isnil(t.tc) && !t.or_expr_type_has_main_lock(base_id) {
 		resolved := t.tc.parse_resolution_type(base_id)
 		if resolved !is types.Unknown && resolved !is types.Void {
 			base_id = resolved.source_type_id()
@@ -1350,6 +1353,11 @@ fn (t &Transformer) call_declared_return_type_text(id flat.NodeId) ?u32 {
 	return none
 }
 
+fn (t &Transformer) or_expr_type_has_main_lock(typ_id u32) bool {
+	return flat.source_type_syntax(typ_id).main_unlocked() != typ_id
+		&& !t.ident_is_import_alias('main')
+}
+
 fn (t &Transformer) normalize_or_expr_value_type(typ_id u32) u32 {
 	shape := flat.source_type_shape(typ_id)
 	// Container types must be decomposed before generic applications, which mistake
@@ -1363,6 +1371,29 @@ fn (t &Transformer) normalize_or_expr_value_type(typ_id u32) u32 {
 		return flat.source_type_composition_one(kind, t.normalize_or_expr_value_type(flat.source_type_syntax(typ_id).raw_base()))
 	}
 	syntax := flat.source_type_syntax(typ_id)
+	// Resolve sibling components independently before retaining caller provenance.
+	if t.or_expr_type_has_main_lock(typ_id) {
+		if shape.has(.leading_bracket) && syntax.first_bracket_closed() {
+			return flat.source_type_composition_two(.concat, syntax.first_bracket_prefix(), t.normalize_or_expr_value_type(syntax.first_bracket_base()))
+		}
+		if (shape.has(.function_compact) || shape.has(.function_spaced)) && syntax.function_closed() {
+			mut parts := []u32{cap: syntax.function_params().len + 1}
+			for param in syntax.function_params() {
+				param_syntax := flat.source_type_syntax(param)
+				param_type := t.normalize_or_expr_value_type(param_syntax.legacy_parameter_type())
+				parts << if param_syntax.parameter_is_mut() {
+					flat.source_type_composition_one(.mutable_parameter, param_type)
+				} else {
+					param_type
+				}
+			}
+			if syntax.function_result() != 0 {
+				parts << t.normalize_or_expr_value_type(syntax.function_result())
+				return flat.source_type_composition(.function_type_spaced, parts)
+			}
+			return flat.source_type_composition(.void_function_type_spaced, parts)
+		}
+	}
 	if shape.has(.map_type) && syntax.bracket_closed() {
 		return flat.source_type_composition_two(.map, t.normalize_or_expr_value_type(syntax.bracket_raw_inner()), t.normalize_or_expr_value_type(syntax.raw_base()))
 	}
@@ -1377,8 +1408,19 @@ fn (t &Transformer) normalize_or_expr_value_type(typ_id u32) u32 {
 			return flat.source_type_composition_two(.map, t.normalize_or_expr_value_type(key_type), t.normalize_or_expr_value_type(value_type))
 		}
 	}
-	if !syntax.generic_app_valid() { return t.normalize_type_alias(typ_id) }
-	mut normalized_base := t.normalize_type_alias(syntax.generic_app_base())
+	if !syntax.generic_app_valid() {
+		return if t.or_expr_type_has_main_lock(typ_id) {
+			typ_id
+		} else {
+			t.normalize_type_alias(typ_id)
+		}
+	}
+	base_id := syntax.generic_app_base()
+	mut normalized_base := if t.or_expr_type_has_main_lock(base_id) {
+		base_id
+	} else {
+		t.normalize_type_alias(base_id)
+	}
 	// Imported generic structs have both a qualified declaration entry and a
 	// short convenience entry. The latter is sufficient for field lookup but is
 	// not a valid C type outside its declaring module (`QueryBuilder_User` versus
@@ -1601,7 +1643,14 @@ fn (mut t Transformer) zero_value_for_type(typ_id u32) flat.NodeId {
 	if default_sum := t.make_default_sum_value(clean) {
 		return default_sum
 	}
-	return t.make_struct_init(clean)
+	init := t.make_struct_init(clean)
+	mut visited := map[u32]bool{}
+	if t.struct_defaults_need_lowering(clean, mut visited) {
+		// A missing map key can require the same field-default lowering as an
+		// explicit struct literal. Keep any setup inside the default expression.
+		return t.transform_const_expr_no_pending(init)
+	}
+	return init
 }
 
 // make_panic_stmt builds make panic stmt data for transform.
@@ -1648,7 +1697,12 @@ fn (mut t Transformer) make_none_return_stmt() flat.NodeId {
 
 fn (mut t Transformer) make_none_return_stmt_with_err_expr(err_expr flat.NodeId) flat.NodeId {
 	if !flat.source_type_shape(t.normalize_type_alias(t.cur_fn_ret_type)).has(.result_type) {
-		return t.make_none_return_stmt()
+		ret := t.make_none_return_stmt()
+		// The generated `none` returns before the surrounding initializer finishes.
+		// It must use the propagation snapshot rather than the next explicit return.
+		// Source-level return lowering replaces this marker with its source node id.
+		t.set_node_value(int(ret), propagation_return_value)
+		return ret
 	}
 	failure := if int(err_expr) >= 0 { err_expr } else { t.make_ierror_none() }
 	return t.make_return(t.make_optional_none_with_err(t.cur_fn_ret_type, failure),
@@ -1801,22 +1855,51 @@ fn (mut t Transformer) lower_or_expr_to_temp(id flat.NodeId, node flat.Node) fla
 		t.pending_stmts << t.make_if(not_ok, inplace_else, t.make_empty())
 		return t.make_selector(t.make_ident(inplace_name), 'value', storage_value_type)
 	}
-	prelude << t.make_staging_value_decl(val_tmp, storage_value_type)
+	mut result_type := storage_value_type
+	if node.value !in ['?', '!'] && flat.source_type_shape(node.typ).has(.option_type) {
+		optional_target := t.qualify_optional_type(node.typ)
+		body_type := t.stmt_value_type(body_id)
+		if (t.or_body_is_none(body_id) || body_type == flat.source_type_none
+			|| t.is_optional_type_name(body_type))
+			&& t.normalize_type_alias(t.optional_base_type(optional_target)) == t.normalize_type_alias(storage_value_type) {
+			// The fallback belongs to the assignment's option, so keep an option
+			// temporary instead of propagating `none` from the enclosing function.
+			result_type = optional_target
+		}
+	}
+	prelude << t.make_staging_value_decl(val_tmp, result_type)
 
 	opt_ident := t.make_ident(opt_tmp)
 	ok_cond := t.make_selector(opt_ident, 'ok', flat.source_type_bool)
 	value_expr := t.make_selector(t.make_ident(opt_tmp), 'value', storage_value_type)
-	then_value := t.clone_borrowed_storage_projection(expr_id, value_expr, storage_value_type)
+	payload := t.clone_borrowed_storage_projection(expr_id, value_expr, storage_value_type)
+	then_value := if result_type != storage_value_type {
+		t.make_optional_some(payload, result_type)
+	} else {
+		payload
+	}
 	mut then_stmts := []flat.NodeId{}
 	t.drain_pending(mut then_stmts)
+	if !isnil(t.tc) {
+		if field_types := t.multi_return_types_for_expr(expr_id, 0) {
+			for i, field_type in field_types {
+				if !t.tc.ownership_multi_return_slot_needs_clone(expr_id, i) { continue }
+				type_id := field_type.source_type_id()
+				field := t.make_selector(value_expr, 'arg${i}', type_id)
+				cloned := t.make_compiler_default_borrowed_clone_value(field, type_id, true)
+				t.drain_pending(mut then_stmts)
+				then_stmts << t.make_assign_without_ownership_drop(field, cloned)
+			}
+		}
+	}
 	then_assign := t.make_assign(t.make_ident(val_tmp), then_value)
 	then_stmts << then_assign
 	then_block := t.make_block_skip_scope_drops(then_stmts)
 	else_stmts := if multi_types := t.multi_return_types_for_expr(expr_id, 0) {
-		t.lower_or_body_to_multi_return_stmts(body_id, val_tmp, storage_value_type, multi_types,
+		t.lower_or_body_to_multi_return_stmts(body_id, val_tmp, result_type, multi_types,
 			node.value, opt_tmp)
 	} else {
-		t.lower_or_body_to_stmts(body_id, val_tmp, storage_value_type, node.value, opt_tmp)
+		t.lower_or_body_to_stmts(body_id, val_tmp, result_type, node.value, opt_tmp)
 	}
 	else_block := t.make_or_else_block(node.value, else_stmts)
 	if_stmt := t.make_if(ok_cond, then_block, else_block)
@@ -2635,7 +2718,8 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id flat.NodeId,
 		if body.kind == .comptime_if && target_name != '' {
 			return [t.lower_or_comptime_if_value(body, target_name, target_type_id)]
 		}
-		if body.kind == .none_expr && t.is_optional_type_name(t.cur_fn_ret_type) {
+		if body.kind == .none_expr && !t.is_optional_type_name(target_type_id)
+			&& t.is_optional_type_name(t.cur_fn_ret_type) {
 			return [t.make_none_return_stmt()]
 		}
 		if body.kind == .call && t.is_noreturn_call(body_id) {
@@ -2714,7 +2798,8 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id flat.NodeId,
 			} else if inner.kind == .call && t.is_error_call(inner)
 				&& t.is_optional_type_name(t.cur_fn_ret_type) {
 				result << t.make_return(inner_id, t.cur_fn_ret_type)
-			} else if inner.kind == .none_expr && t.is_optional_type_name(t.cur_fn_ret_type) {
+			} else if inner.kind == .none_expr && !t.is_optional_type_name(target_type_id)
+				&& t.is_optional_type_name(t.cur_fn_ret_type) {
 				result << t.make_none_return_stmt()
 			} else if t.is_optional_type_name(t.cur_fn_ret_type)
 				&& t.return_expr_is_propagated_err(inner_id, target_type_id) {

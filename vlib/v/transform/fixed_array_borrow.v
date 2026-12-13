@@ -233,6 +233,7 @@ fn (mut t Transformer) prepare_fixed_array_borrow_params() {
 		}
 	}
 	t.prepare_times.fixed_point = f64(sw.elapsed().microseconds()) / 1000.0
+	t.prepare_iface_header_borrow_params(candidates, items, decl_items)
 	sw.restart()
 	t.prepare_call_provenance_borrow_params(summarised, items, prescanned.provenance)
 	prescanned.release()
@@ -303,7 +304,7 @@ fn borrow_candidate_of_param(candidates []BorrowCandidate, items []BorrowDeclIte
 struct BorrowPrescan {
 mut:
 	results    []BorrowBodyResult
-	provenance [][]bool
+	provenance []CallProvenanceDeclSummary
 	scopes     []voidptr
 }
 
@@ -558,7 +559,8 @@ fn (mut t Transformer) fixed_array_call_uses_borrow(id flat.NodeId, node flat.No
 		receiver_borrows := offset == 1 && callee.kind == .selector && callee.children_count > 0
 			&& t.fixed_array_arg_hands_param_storage(t.a.child(callee, 0), param)
 			&& t.fixed_array_storage_arg_borrows(name, node, params, 0, t.a.child(callee, 0), mut dependencies)
-		if !receiver_borrows {
+		if !receiver_borrows && !(t.borrow_iface_header_mode
+			&& t.borrow_param_dispatches_interface_method(name, callee, param)) {
 			if !t.fixed_array_param_use_borrows(callee_id, param, false, mut dependencies) {
 				return false
 			}
@@ -603,6 +605,122 @@ fn (mut t Transformer) fixed_array_call_uses_borrow(id flat.NodeId, node flat.No
 		}
 	}
 	return true
+}
+
+// prepare_iface_header_borrow_params summarises, for each `&Interface` parameter, whether
+// the address of the interface header it points to outlives the call. This is weaker than
+// the shared summary: dispatching an interface method on the parameter hands only the
+// concrete object to the method, which may keep it, so the header borrows while the object
+// escapes. Only call-scoped interface boxing reads it (see call_arg_iface_box_is_call_scoped);
+// the caller's escape analysis for the object keeps using fixed_array_borrow_params.
+fn (mut t Transformer) prepare_iface_header_borrow_params(candidates []BorrowCandidate, items []BorrowDeclItem, decl_items map[int]int) {
+	mut header := []int{}
+	for item in items {
+		if item.cand_end <= item.cand_start {
+			continue
+		}
+		params := t.call_param_types_decl_cache[item.decl.idx] or {
+			t.call_param_types_from_decl(item.name) or { continue }
+		}
+		for i in item.cand_start .. item.cand_end {
+			c := candidates[i]
+			if c.index >= params.len || !escape_type_is_interface(params[c.index])
+				|| t.proven_fixed_array_borrow_summary(BorrowParamRef{ decl: c.decl, index: c.index }) {
+				continue
+			}
+			header << i
+		}
+	}
+	if header.len == 0 {
+		return
+	}
+	// The same least fixed point as prepare_fixed_array_borrow_params, over the header
+	// candidates only. A dependency borrows when the shared summary or this one proves it.
+	mut slot := map[int]int{}
+	for hi, ci in header {
+		slot[ci] = hi
+	}
+	mut dependents := [][]int{len: header.len}
+	mut remaining := []int{len: header.len, init: -1}
+	mut queue := []int{}
+	t.borrow_iface_header_mode = true
+	for hi, ci in header {
+		mut dependencies := []BorrowParamRef{}
+		if !t.fixed_array_param_body_borrows(candidates[ci], mut dependencies) {
+			continue
+		}
+		remaining[hi] = 0
+		for dependency in dependencies {
+			if t.proven_fixed_array_borrow_summary(dependency) {
+				continue
+			}
+			target := slot[borrow_candidate_of_param(candidates, items, decl_items, dependency)] or {
+				remaining[hi] = -1
+				break
+			}
+			dependents[target] << hi
+			remaining[hi]++
+		}
+		if remaining[hi] == 0 {
+			queue << hi
+		}
+	}
+	t.borrow_iface_header_mode = false
+	mut qi := 0
+	for qi < queue.len {
+		proven_idx := queue[qi]
+		qi++
+		proven := candidates[header[proven_idx]]
+		mut summary := t.iface_header_borrow_params[proven.decl] or { []bool{len: proven.nparams} }
+		summary[proven.index] = true
+		t.iface_header_borrow_params[proven.decl] = summary
+		for dependent in dependents[proven_idx] {
+			if remaining[dependent] <= 0 {
+				continue
+			}
+			remaining[dependent]--
+			if remaining[dependent] == 0 {
+				queue << dependent
+			}
+		}
+	}
+}
+
+// iface_header_call_param_borrows reports whether the interface header passed to
+// parameter `index` of `name` is not kept after the call.
+fn (t &Transformer) iface_header_call_param_borrows(name string, call flat.Node, index int) bool {
+	param := t.fixed_array_call_param_ref(name, call, index) or { return false }
+	if t.proven_fixed_array_borrow_summary(param) {
+		return true
+	}
+	summary := t.iface_header_borrow_params[param.decl] or { return false }
+	return param.index >= 0 && param.index < summary.len && summary[param.index]
+}
+
+// borrow_param_dispatches_interface_method reports whether `callee` calls a method
+// declared by an interface on the interface parameter `param` itself. Dispatch reads
+// the type tag and hands only the concrete object to the method, so the address of the
+// parameter's interface header does not outlive the call (the object's can).
+fn (t &Transformer) borrow_param_dispatches_interface_method(name string, callee &flat.Node, param string) bool {
+	if callee.kind != .selector || callee.children_count != 1 || name == ''
+		|| name in t.call_param_types_decl_index {
+		return false
+	}
+	base_id := t.fixed_array_unwrap_arg(t.a.child(callee, 0))
+	base := t.a.node(base_id)
+	if base.kind != .ident || base.value != param {
+		return false
+	}
+	base_type := t.fixed_array_borrow_type(base_id) or { return false }
+	iface := types.unalias_type(types.unwrap_all_pointers(types.unalias_type(base_type)))
+	if iface !is types.Interface {
+		return false
+	}
+	iface_name_id := (iface as types.Interface).name_id
+	if _ := t.tc.interface_method_signature_key(iface_name_id, callee.value) {
+		return true
+	}
+	return false
 }
 
 // fixed_array_storage_arg_borrows: storage of the parameter, handed to callee parameter `index`,
