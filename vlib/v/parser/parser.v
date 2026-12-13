@@ -4113,6 +4113,26 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 			p.next()
 			continue
 		}
+		attr_start := p.span_start()
+		mut is_unsafe := false
+		if p.tok == .attribute {
+			p.next()
+			if p.tok == .key_unsafe {
+				p.next()
+				is_unsafe = p.tok == .rsbr
+			}
+			if !is_unsafe {
+				for p.tok !in [.rsbr, .rcbr, .eof] && !p.current_token_is_newline_semicolon() {
+					p.next()
+				}
+				p.record_diagnostic_span('only `@[unsafe]` is supported before an interface method',
+					attr_start, if p.tok == .rsbr { p.tok_end } else { p.prev_tok_end })
+			}
+			p.check(.rsbr)
+			if p.tok == .semicolon {
+				p.next()
+			}
+		}
 		method_start := p.span_start()
 		mut field_name := p.expect_name_or_keyword()
 		for p.tok == .dot {
@@ -4141,6 +4161,10 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 		}
 		if p.tok != .lpar && method_generic_params.len > 0 {
 			field_name += '[${method_generic_params.join(', ')}]'
+		}
+		if is_unsafe && p.tok != .lpar {
+			p.record_diagnostic_span('`@[unsafe]` applies to interface methods', attr_start,
+				method_start)
 		}
 		if p.tok == .lpar {
 			if !p.prefs.is_fmt && method_names[field_name] {
@@ -4242,15 +4266,19 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				kind:           .interface_field
 				op:             .dot
 				is_mut:         fields_are_mut
+				flags:          if is_unsafe { flat.node_flag_unsafe_interface_method } else { 0 }
 				value:          field_name
 				typ:            ret_type
 				payload:        flat.node_payload(method_generic_params)
 				children_start: start
 				children_count: flat.child_count(params.len)
-				pos:            p.span_to(method_start)
+				pos:            p.span_to(attr_start)
 			})
 			ids << method_id
 			p.record_formatter_param_list_end(method_id, param_list_end)
+			if is_unsafe && p.prefs.is_fmt {
+				p.a.formatter_sources[int(method_id)] = p.s.src[attr_start..method_start].clone()
+			}
 		} else if p.tok == .semicolon || p.tok == .rcbr {
 			// embedded type or field without explicit type
 			ids << p.add_node(flat.Node{
