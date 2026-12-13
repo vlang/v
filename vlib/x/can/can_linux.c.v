@@ -60,7 +60,7 @@ const ifnamsiz = 16
 // Bus is an open SocketCAN connection.
 pub struct Bus {
 mut:
-	fd int
+	fd int = -1
 }
 
 // can_last_error wraps the last libc error with a can-specific context.

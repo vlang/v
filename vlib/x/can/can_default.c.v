@@ -10,7 +10,7 @@ const unsupported_msg = 'can: only Linux SocketCAN is supported'
 // type still exists, so importing code compiles, but open always fails.
 pub struct Bus {
 mut:
-	fd int
+	fd int = -1
 }
 
 // open connects to the CAN interface `ifname` (for example 'can0').

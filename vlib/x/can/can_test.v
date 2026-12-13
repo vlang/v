@@ -117,3 +117,8 @@ fn test_validate_rejects_long_payload() {
 		assert err.msg().contains('classic CAN limit')
 	}
 }
+
+fn test_unopened_bus_has_no_descriptor() {
+	bus := Bus{}
+	assert bus.fd == -1
+}
