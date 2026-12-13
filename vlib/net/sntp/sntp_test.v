@@ -136,3 +136,31 @@ fn test_query_rejects_reply_for_another_request() ! {
 fn test_ntp_pre_epoch_fraction() {
 	assert ntp_to_unix_micros(unix_micros_to_ntp(-500_000), 0) == -500_000
 }
+
+fn serve_from_two_ports(mut conn net.UdpConn) ! {
+	defer { conn.close() or {} }
+	mut other := net.listen_udp('127.0.0.1:0')!
+	defer { other.close() or {} }
+	mut buf := []u8{len: 48}
+	n, addr := conn.read(mut buf)!
+	request := decode(buf[..n])!
+	mut reply := Packet{
+		mode:               .server
+		stratum:            2
+		origin_timestamp:   request.transmit_timestamp
+		receive_timestamp:  request.transmit_timestamp
+		transmit_timestamp: request.transmit_timestamp
+	}
+	other.write_to(addr, reply.encode())!
+	reply.stratum = 1
+	conn.write_to(addr, reply.encode())!
+}
+
+fn test_query_only_accepts_the_configured_endpoint() ! {
+	mut server := net.listen_udp('127.0.0.1:0')!
+	port := server.sock.address()!.str().all_after_last(':').int()
+	t := spawn serve_from_two_ports(mut server)
+	result := query(server: '127.0.0.1', port: port, timeout: 2 * time.second)!
+	t.wait()!
+	assert result.stratum == 1
+}

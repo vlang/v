@@ -185,7 +185,7 @@ pub:
 }
 
 // query exchanges one packet with an SNTP server and computes the clock
-// offset and round-trip delay. Only server replies that echo the request timestamp
+// offset and round-trip delay. Only replies from the queried endpoint that echo the timestamp
 // and provide usable receive and transmit timestamps can supply a time sample.
 pub fn query(opts QueryOptions) !Result {
 	if opts.port <= 0 || opts.port > 65535 {
@@ -195,7 +195,8 @@ pub fn query(opts QueryOptions) !Result {
 	defer {
 		conn.close() or {}
 	}
-	conn.set_read_timeout(opts.timeout)
+	remote := conn.sock.remote() or { return error('sntp: no remote address') }
+	expected := remote.str()
 	conn.set_write_timeout(opts.timeout)
 	t1 := time.now().unix_micro()
 	request := Packet{
@@ -205,7 +206,15 @@ pub fn query(opts QueryOptions) !Result {
 	}
 	conn.write(request.encode())!
 	mut buf := []u8{len: 68}
-	n, _ := conn.read(mut buf)!
+	conn.set_read_deadline(time.now().add(opts.timeout))
+	mut n := 0
+	for {
+		size, from := conn.read(mut buf)!
+		if from.str() == expected {
+			n = size
+			break
+		}
+	}
 	t4 := time.now().unix_micro()
 	if n < 48 {
 		return error('sntp: short response (${n} bytes)')

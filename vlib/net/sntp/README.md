@@ -16,5 +16,6 @@ println('server time: ${result.server_time}')
 ```
 
 `Result.offset` is the server clock minus the local clock, so
-`time.now().add(result.offset)` is the corrected local time. The query handles
+`time.now().add(result.offset)` is the corrected local time. The client ignores datagrams from other
+addresses or ports. The query handles
 the NTP era wrap in 2036 and reports kiss-o'-death codes as errors.
