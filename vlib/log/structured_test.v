@@ -1,6 +1,7 @@
+module log
+
 import json2
 import os
-import log
 import rand
 
 fn slog_setup() (string, string) {
@@ -12,7 +13,7 @@ fn slog_setup() (string, string) {
 
 fn test_structured_json_fields() {
 	lfolder, lpath := slog_setup()
-	mut l := log.new_thread_safe_log()
+	mut l := new_thread_safe_log()
 	l.set_level(.debug)
 	l.set_full_logpath(lpath)
 	l.info_with('request done', {
@@ -35,7 +36,7 @@ fn test_structured_json_fields() {
 
 fn test_structured_stable_field_order() {
 	lfolder, lpath := slog_setup()
-	mut l := log.new_thread_safe_log()
+	mut l := new_thread_safe_log()
 	l.set_full_logpath(lpath)
 	l.warn_with('m', {
 		'zeta':  '1'
@@ -52,7 +53,7 @@ fn test_structured_stable_field_order() {
 
 fn test_structured_escapes_values() {
 	lfolder, lpath := slog_setup()
-	mut l := log.new_thread_safe_log()
+	mut l := new_thread_safe_log()
 	l.set_full_logpath(lpath)
 	l.error_with('say "hi" \\ path', {
 		'key': 'v"a\\l'
@@ -68,7 +69,7 @@ fn test_structured_escapes_values() {
 
 fn test_structured_respects_level() {
 	lfolder, lpath := slog_setup()
-	mut l := log.new_thread_safe_log()
+	mut l := new_thread_safe_log()
 	l.set_level(.warn)
 	l.set_full_logpath(lpath)
 	l.info_with('hidden', {
@@ -87,7 +88,7 @@ fn test_structured_respects_level() {
 
 fn test_plain_text_mode_unchanged() {
 	lfolder, lpath := slog_setup()
-	mut l := log.new_thread_safe_log()
+	mut l := new_thread_safe_log()
 	l.set_full_logpath(lpath)
 	l.info('plain message')
 	l.flush()
@@ -102,7 +103,7 @@ fn test_plain_text_mode_unchanged() {
 fn test_structured_control_characters_and_reserved_keys() {
 	lfolder, lpath := slog_setup()
 	defer { os.rmdir_all(lfolder) or {} }
-	mut l := log.new_thread_safe_log()
+	mut l := new_thread_safe_log()
 	l.set_full_logpath(lpath)
 	controls := []u8{len: 32, init: u8(index)}.bytestr()
 	l.info_with(controls, {
@@ -124,7 +125,7 @@ fn test_structured_control_characters_and_reserved_keys() {
 fn test_structured_thread_safe_records() {
 	lfolder, lpath := slog_setup()
 	defer { os.rmdir_all(lfolder) or {} }
-	mut l := log.new_thread_safe_log()
+	mut l := new_thread_safe_log()
 	l.set_full_logpath(lpath)
 	mut tasks := []thread{}
 	for worker in 0 .. 4 {

@@ -9,26 +9,27 @@
 // are written as `0xRRGGBBAA`; `plot` stores only the low byte, so a plotted
 // colour `0x000000AB` leaves `0xAB` in the buffer. Every expected byte below
 // was read off the running library.
+module ttf
+
 import math
 import os
-import x.ttf
 
 const fixture_bytes = $embed_file('ttf_test_data.bin')
 
-fn load_font() ttf.TTF_File {
-	mut tf := ttf.TTF_File{}
+fn load_font() TTF_File {
+	mut tf := TTF_File{}
 	mut bytes := fixture_bytes
 	tf.buf = unsafe { bytes.data().vbytes(fixture_bytes.len) }
 	tf.init()
 	return tf
 }
 
-fn new_bmp(tf &ttf.TTF_File, w int, h int) ttf.BitMap {
+fn new_bmp(tf &TTF_File, w int, h int) BitMap {
 	font_size := 20
 	device_dpi := 72
 	// 20 pt at 72 dpi against a 2048 unit em: 20/2048 exactly.
 	scale := f32(font_size * device_dpi) / f32(72 * int(tf.units_per_em))
-	return ttf.BitMap{
+	return BitMap{
 		tf:       unsafe { tf }
 		// The checks count inked pixels, so the buffer must start blank: malloc only
 		// returns zeroed memory when the GC allocates it, not with `-gc none`.
@@ -42,11 +43,11 @@ fn new_bmp(tf &ttf.TTF_File, w int, h int) ttf.BitMap {
 }
 
 // px returns the single byte `plot` writes for the pixel at `x`, `y`.
-fn px(bmp ttf.BitMap, x int, y int) u8 {
+fn px(bmp BitMap, x int, y int) u8 {
 	return unsafe { *(bmp.buf + (x + y * bmp.width) * bmp.bp) }
 }
 
-fn inked_pixels(bmp ttf.BitMap) int {
+fn inked_pixels(bmp BitMap) int {
 	mut n := 0
 	for i in 0 .. bmp.buf_size / bmp.bp {
 		if unsafe { *(bmp.buf + i * bmp.bp) } > 0 {
@@ -56,7 +57,7 @@ fn inked_pixels(bmp ttf.BitMap) int {
 	return n
 }
 
-fn ink_extent(bmp ttf.BitMap) (int, int) {
+fn ink_extent(bmp BitMap) (int, int) {
 	mut lo := -1
 	mut hi := -1
 	for y in 0 .. bmp.height {
@@ -72,7 +73,7 @@ fn ink_extent(bmp ttf.BitMap) (int, int) {
 	return lo, hi
 }
 
-fn ink_rows(bmp ttf.BitMap) int {
+fn ink_rows(bmp BitMap) int {
 	mut n := 0
 	for y in 0 .. bmp.height {
 		for x in 0 .. bmp.width {
@@ -90,7 +91,7 @@ fn ink_rows(bmp ttf.BitMap) int {
 // ---------------------------------------------------------------------
 
 fn test_bit_map_defaults() {
-	bmp := ttf.BitMap{}
+	bmp := BitMap{}
 	assert bmp.width == 1
 	assert bmp.height == 1
 	assert bmp.bp == 4
@@ -156,7 +157,7 @@ fn test_plot_rejects_coordinates_outside_the_buffer() {
 fn test_trf_txt_and_trf_ch_are_the_identity_by_default() {
 	tf := load_font()
 	bmp := new_bmp(&tf, 8, 4)
-	p := ttf.Point{
+	p := Point{
 		x: 3
 		y: 5
 	}
@@ -175,7 +176,7 @@ fn test_set_pos_translates_the_text_transform() {
 	// `set_pos` writes the translation into elements 6 and 7 only.
 	assert bmp.tr_matrix[6] == 10.0
 	assert bmp.tr_matrix[7] == 20.0
-	x, y := bmp.trf_txt(&ttf.Point{
+	x, y := bmp.trf_txt(&Point{
 		x: 3
 		y: 5
 	})
@@ -420,17 +421,17 @@ fn test_quadratic_with_equal_endpoints_draws_one_pixel() {
 
 fn test_color_multiply_alpha_scales_the_alpha_byte() {
 	// Only the low byte is read, and the result is a plain integer product.
-	assert ttf.color_multiply_alpha(u32(0xFF0000FF), f32(0.5)) == 0x7F
-	assert ttf.color_multiply_alpha(u32(0x00000080), f32(0.5)) == 0x40
-	assert ttf.color_multiply_alpha(u32(0x00000000), f32(2.0)) == 0
+	assert color_multiply_alpha(u32(0xFF0000FF), f32(0.5)) == 0x7F
+	assert color_multiply_alpha(u32(0x00000080), f32(0.5)) == 0x40
+	assert color_multiply_alpha(u32(0x00000000), f32(2.0)) == 0
 }
 
 fn test_color_multiply_scales_every_channel_and_clamps() {
 	// 0xFF * 0.5 is 0x7F on each channel.
-	assert ttf.color_multiply(u32(0xFF0000FF), f32(0.5)) == 0x7F00007F
-	assert ttf.color_multiply(u32(0x00000000), f32(0.5)) == 0
+	assert color_multiply(u32(0xFF0000FF), f32(0.5)) == 0x7F00007F
+	assert color_multiply(u32(0x00000000), f32(0.5)) == 0
 	// A level above 1 saturates rather than overflowing.
-	assert ttf.color_multiply(u32(0x80808080), f32(2.0)) == 0xFFFFFFFF
+	assert color_multiply(u32(0x80808080), f32(2.0)) == 0xFFFFFFFF
 }
 
 // ---------------------------------------------------------------------
@@ -617,7 +618,7 @@ fn test_draw_text_block_restores_the_space_width() {
 	mut bmp := new_bmp(&tf, 200, 60)
 	bmp.init_filler()
 	bmp.space_cw = 3.0
-	bmp.draw_text_block('A B', ttf.Text_block{
+	bmp.draw_text_block('A B', Text_block{
 		x: 0
 		y: 0
 		w: 100
@@ -632,7 +633,7 @@ fn test_draw_text_block_left_is_drawn_from_the_left_edge() {
 	mut bmp := new_bmp(&tf, 200, 60)
 	bmp.align = .left
 	bmp.init_filler()
-	bmp.draw_text_block('A', ttf.Text_block{
+	bmp.draw_text_block('A', Text_block{
 		x: 0
 		y: 0
 		w: 100
@@ -650,7 +651,7 @@ fn test_draw_text_block_center_and_right_offset_the_same_ink() {
 	mut left := new_bmp(&tf, 200, 60)
 	left.align = .left
 	left.init_filler()
-	left.draw_text_block('A', ttf.Text_block{
+	left.draw_text_block('A', Text_block{
 		x: 0
 		y: 0
 		w: 100
@@ -661,7 +662,7 @@ fn test_draw_text_block_center_and_right_offset_the_same_ink() {
 	mut centre := new_bmp(&tf, 200, 60)
 	centre.align = .center
 	centre.init_filler()
-	centre.draw_text_block('A', ttf.Text_block{
+	centre.draw_text_block('A', Text_block{
 		x: 0
 		y: 0
 		w: 100
@@ -676,7 +677,7 @@ fn test_draw_text_block_center_and_right_offset_the_same_ink() {
 	mut right := new_bmp(&tf, 200, 60)
 	right.align = .right
 	right.init_filler()
-	right.draw_text_block('A', ttf.Text_block{
+	right.draw_text_block('A', Text_block{
 		x: 0
 		y: 0
 		w: 100
@@ -701,7 +702,7 @@ fn test_draw_text_block_justify_aligns_from_the_left() {
 	bmp.align = .justify
 	bmp.justify = true
 	bmp.init_filler()
-	bmp.draw_text_block('A', ttf.Text_block{
+	bmp.draw_text_block('A', Text_block{
 		x: 0
 		y: 0
 		w: 100
@@ -716,7 +717,7 @@ fn test_draw_text_block_justify_spreads_spaces_to_fill_the_block() {
 	tf := load_font()
 	mut plain := new_bmp(&tf, 200, 60)
 	plain.init_filler()
-	plain.draw_text_block('A A A', ttf.Text_block{
+	plain.draw_text_block('A A A', Text_block{
 		x: 0
 		y: 0
 		w: 100
@@ -728,7 +729,7 @@ fn test_draw_text_block_justify_spreads_spaces_to_fill_the_block() {
 	mut justified := new_bmp(&tf, 200, 60)
 	justified.justify = true
 	justified.init_filler()
-	justified.draw_text_block('A A A', ttf.Text_block{
+	justified.draw_text_block('A A A', Text_block{
 		x: 0
 		y: 0
 		w: 100
@@ -749,7 +750,7 @@ fn test_draw_text_block_wraps_only_when_cut_lines_is_set() {
 	line := 'AA AA AA AA AA AA AA AA AA AA AA AA AA AA'
 	mut cutting := new_bmp(&tf, 200, 60)
 	cutting.init_filler()
-	cutting.draw_text_block(line, ttf.Text_block{
+	cutting.draw_text_block(line, Text_block{
 		x:         0
 		y:         0
 		w:         300
@@ -761,7 +762,7 @@ fn test_draw_text_block_wraps_only_when_cut_lines_is_set() {
 
 	mut overflowing := new_bmp(&tf, 200, 60)
 	overflowing.init_filler()
-	overflowing.draw_text_block(line, ttf.Text_block{
+	overflowing.draw_text_block(line, Text_block{
 		x:         0
 		y:         0
 		w:         300
@@ -778,7 +779,7 @@ fn test_draw_text_block_splits_on_newlines() {
 	bmp.init_filler()
 	// Both lines fit the block, so they are drawn one under the other rather
 	// than wrapped.
-	bmp.draw_text_block('A\nB', ttf.Text_block{
+	bmp.draw_text_block('A\nB', Text_block{
 		x: 0
 		y: 0
 		w: 100
@@ -791,7 +792,7 @@ fn test_draw_text_block_of_an_empty_string_draws_nothing() {
 	tf := load_font()
 	mut bmp := new_bmp(&tf, 200, 60)
 	bmp.init_filler()
-	bmp.draw_text_block('', ttf.Text_block{
+	bmp.draw_text_block('', Text_block{
 		x: 0
 		y: 0
 		w: 100
@@ -806,7 +807,7 @@ fn test_draw_text_block_drops_a_line_when_its_first_word_overflows() {
 	bmp.init_filler()
 	// `AA` is 32 px wide on its own, which does not fit a 30 px block, so the
 	// cut loop runs down to c == 0 and draws nothing at all.
-	bmp.draw_text_block('AA AA AA', ttf.Text_block{
+	bmp.draw_text_block('AA AA AA', Text_block{
 		x:         0
 		y:         0
 		w:         30

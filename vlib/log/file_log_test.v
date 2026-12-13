@@ -1,11 +1,12 @@
+module log
+
 import os
-import log
 import rand
 
 fn test_reopen() {
 	if os.user_os() == 'windows' && os.getenv('SKIP_TEST_REOPEN') == '' {
 		eprintln('skip renaming and reopening a log file on windows')
-		exit(0)
+		return
 	}
 	lfolder := os.join_path(os.vtmp_dir(), rand.ulid())
 	lpath1 := os.join_path(lfolder, 'current.log')
@@ -13,7 +14,7 @@ fn test_reopen() {
 	os.mkdir_all(lfolder)!
 
 	dump(lfolder)
-	mut l := log.new_thread_safe_log()
+	mut l := new_thread_safe_log()
 	l.set_level(.debug)
 	l.set_full_logpath(lpath1)
 	l.warn('one warning')
@@ -26,7 +27,6 @@ fn test_reopen() {
 	l.warn('third warning')
 	l.flush()
 	l.close()
-	// os.system('ls -la ${lpath1} ${lpath2}')
 	lcontent1 := os.read_file(lpath1)!
 	lcontent2 := os.read_file(lpath2)!
 	assert lcontent1.len > 0
@@ -43,7 +43,6 @@ fn test_reopen() {
 }
 
 fn test_set_always_flush() {
-	log.set_level(.debug)
 	lfolder := os.join_path(os.vtmp_dir(), rand.ulid())
 	lpath1 := os.join_path(lfolder, 'current.log')
 	os.mkdir_all(lfolder)!
@@ -51,7 +50,7 @@ fn test_set_always_flush() {
 		os.rmdir_all(lfolder) or {}
 	}
 	dump(lfolder)
-	mut l := log.Log{}
+	mut l := Log{}
 	l.set_level(.info)
 	l.set_full_logpath(lpath1)
 	l.set_always_flush(true)

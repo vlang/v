@@ -2,9 +2,10 @@
 // Use of this source code is governed by an MIT license
 // that can be found in the LICENSE file.
 //
+module ascon
+
 import arrays
 import encoding.hex
-import x.crypto.ascon
 
 struct CxofTest {
 	count int
@@ -20,11 +21,11 @@ fn test_cxof128() ! {
 		z := hex.decode(item.z)!
 		md := hex.decode(item.md)!
 
-		out := ascon.cxof128_64(msg, z)!
+		out := cxof128_64(msg, z)!
 		assert md == out
 
 		// With Xof128Digest opaque
-		mut cx := ascon.new_cxof128(ascon.default_xof_size, z)!
+		mut cx := new_cxof128(default_xof_size, z)!
 		md0 := cx.sum(msg)
 		assert md0 == md
 
@@ -150,7 +151,7 @@ fn test_cxof128_read_partial_blocks() ! {
 		cs := hex.decode(item.z)!
 		md := hex.decode(item.md)!
 		for size in [1, 3, 7, 8, 9] {
-			mut x := ascon.new_cxof128(64, cs)!
+			mut x := new_cxof128(64, cs)!
 			x.write(msg)!
 			mut empty := []u8{}
 			assert x.read(mut empty)! == 0
