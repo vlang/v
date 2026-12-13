@@ -3,64 +3,57 @@ module arrays
 const one_to_three = [1, 2, 3]
 const one_to_five = [1, 2, 3, 4, 5]
 const one_to_six = [1, 2, 3, 4, 5, 6]
+const extrema_ints = [8, 2, 6, 4]
+const extrema_floats = [f32(5.1), 3.1, 1.1, 9.1]
+const extrema_bytes = [u8(4), 9, 3, 1]
+const sorted_with_duplicates = [1, 3, 3, 4, 5, 6, 7, 8, 10]
+const two_zeros = [4, 5, 0, 7, 0, 9]
 
 fn test_min() {
-	a := [8, 2, 6, 4]
-	mut ri := min(a)!
+	mut ri := min(extrema_ints)!
 	assert ri == 2
-	ri = min(a[2..])!
+	ri = min(extrema_ints[2..])!
 	assert ri == 4
-	b := [f32(5.1), 3.1, 1.1, 9.1]
-	mut rf := min(b)!
+	mut rf := min(extrema_floats)!
 	assert rf == f32(1.1)
-	rf = min(b[..2])!
+	rf = min(extrema_floats[..2])!
 	assert rf == f32(3.1)
-	c := [u8(4), 9, 3, 1]
-	mut rb := min(c)!
+	mut rb := min(extrema_bytes)!
 	assert rb == u8(1)
-	rb = min(c[..3])!
+	rb = min(extrema_bytes[..3])!
 	assert rb == u8(3)
 }
 
 fn test_max() {
-	a := [8, 2, 6, 4]
-	mut ri := max(a)!
+	mut ri := max(extrema_ints)!
 	assert ri == 8
-	ri = max(a[1..])!
+	ri = max(extrema_ints[1..])!
 	assert ri == 6
-	b := [f32(5.1), 3.1, 1.1, 9.1]
-	mut rf := max(b)!
+	mut rf := max(extrema_floats)!
 	assert rf == f32(9.1)
-	rf = max(b[..3])!
+	rf = max(extrema_floats[..3])!
 	assert rf == f32(5.1)
-	c := [u8(4), 9, 3, 1]
-	mut rb := max(c)!
+	mut rb := max(extrema_bytes)!
 	assert rb == u8(9)
-	rb = max(c[2..])!
+	rb = max(extrema_bytes[2..])!
 	assert rb == u8(3)
 }
 
 fn test_idx_min() {
-	a := [8, 2, 6, 4]
-	ri := idx_min(a)!
+	ri := idx_min(extrema_ints)!
 	assert ri == 1
-	b := [f32(5.1), 3.1, 1.1, 9.1]
-	rf := idx_min(b)!
+	rf := idx_min(extrema_floats)!
 	assert rf == 2
-	c := [u8(4), 9, 3, 1]
-	rb := idx_min(c)!
+	rb := idx_min(extrema_bytes)!
 	assert rb == 3
 }
 
 fn test_idx_max() {
-	a := [8, 2, 6, 4]
-	ri := idx_max(a)!
+	ri := idx_max(extrema_ints)!
 	assert ri == 0
-	b := [f32(5.1), 3.1, 1.1, 9.1]
-	rf := idx_max(b)!
+	rf := idx_max(extrema_floats)!
 	assert rf == 3
-	c := [u8(4), 9, 3, 1]
-	rb := idx_max(c)!
+	rb := idx_max(extrema_bytes)!
 	assert rb == 1
 }
 
@@ -133,8 +126,7 @@ fn test_array_flat_map_indexed() {
 }
 
 fn test_map_indexed() {
-	a := [1, 2, 3]
-	assert map_indexed[int, int](a, fn (i int, e int) int {
+	assert map_indexed[int, int](one_to_three, fn (i int, e int) int {
 		return i + e * e
 	}) == [1, 5, 11]
 }
@@ -313,9 +305,8 @@ fn test_concat_string() {
 }
 
 fn test_binary_search() {
-	a := [1, 3, 3, 4, 5, 6, 7, 8, 10]
-	assert binary_search(a, 3)! == 1
-	if _ := binary_search(a, 0) {
+	assert binary_search(sorted_with_duplicates, 3)! == 1
+	if _ := binary_search(sorted_with_duplicates, 0) {
 		assert false, '0 is not in the array, binary_search should have failed'
 	} else {
 		// the message must not be empty, so `or { panic(err.msg()) }` is useful
@@ -324,17 +315,15 @@ fn test_binary_search() {
 }
 
 fn test_lower_bound() {
-	a := [1, 3, 3, 4, 5, 6, 7, 8, 10]
 	b := []int{}
-	c := [1, 2, 3]
-	assert lower_bound(a, 2)! == 3
-	assert lower_bound(c, 3)! == 3
+	assert lower_bound(sorted_with_duplicates, 2)! == 3
+	assert lower_bound(one_to_three, 3)! == 3
 	if _ := lower_bound(b, 4) {
 		assert false, 'lower_bound on an empty array should have failed'
 	} else {
 		assert err.msg() == '.lower_bound called on an empty array'
 	}
-	if _ := lower_bound(c, 4) {
+	if _ := lower_bound(one_to_three, 4) {
 		assert false, 'no element is >= 4 in [1, 2, 3], lower_bound should have failed'
 	} else {
 		assert err.msg() == '.lower_bound: no element >= 4'
@@ -342,21 +331,19 @@ fn test_lower_bound() {
 }
 
 fn test_upper_bound() {
-	a := [1, 3, 3, 4, 5, 6, 7, 8, 10]
 	b := []int{}
-	c := [1, 2, 3]
-	assert upper_bound(a, 9)! == 8
+	assert upper_bound(sorted_with_duplicates, 9)! == 8
 	if _ := upper_bound(b, 4) {
 		assert false, 'upper_bound on an empty array should have failed'
 	} else {
 		assert err.msg() == '.upper_bound called on an empty array'
 	}
-	if _ := upper_bound(c, 0) {
+	if _ := upper_bound(one_to_three, 0) {
 		assert false, 'no element is <= 0 in [1, 2, 3], upper_bound should have failed'
 	} else {
 		assert err.msg() == '.upper_bound: no element <= 0'
 	}
-	assert upper_bound(c, 2)! == 2
+	assert upper_bound(one_to_three, 2)! == 2
 }
 
 fn test_rotate_right() {
@@ -480,16 +467,16 @@ fn test_array_append_empty_struct() {
 fn test_index_of_first() {
 	// vfmt off
 	assert index_of_first([1], fn (idx int, x int) bool { return x == 0 }) == -1
-	assert index_of_first([4, 5, 0, 7, 0, 9], fn (idx int, x int) bool { return x == 0 }) == 2
-	assert index_of_first([4, 5, 0, 7, 0, 9], fn (idx int, x int) bool { return x == 4 }) == 0
+	assert index_of_first(two_zeros, fn (idx int, x int) bool { return x == 0 }) == 2
+	assert index_of_first(two_zeros, fn (idx int, x int) bool { return x == 4 }) == 0
 	// vfmt on
 }
 
 fn test_index_of_last() {
 	// vfmt off
 	assert index_of_last([1], fn (idx int, x int) bool { return x == 0 }) == -1
-	assert index_of_last([4, 5, 0, 7, 0, 9], fn (idx int, x int) bool { return x == 0 }) == 4
-	assert index_of_last([4, 5, 0, 7, 0, 9], fn (idx int, x int) bool { return x == 4 }) == 0
+	assert index_of_last(two_zeros, fn (idx int, x int) bool { return x == 0 }) == 4
+	assert index_of_last(two_zeros, fn (idx int, x int) bool { return x == 4 }) == 0
 	// vfmt on
 }
 
