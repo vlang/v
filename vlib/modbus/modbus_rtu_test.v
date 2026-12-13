@@ -150,3 +150,14 @@ fn test_rtu_client_timeout_and_close() ! {
 	client.close()!
 	assert fake.closed
 }
+
+fn test_rtu_broadcast_read_never_writes() ! {
+	mut fake := &FakeLink{}
+	mut client := new_rtu_client_from_link(fake, 0)!
+	client.read_holding_registers(1, 1) or {
+		assert err.msg().contains('broadcast')
+		assert fake.written.len == 0
+		return
+	}
+	assert false
+}

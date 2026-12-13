@@ -39,7 +39,7 @@ client.close()!
 
 `RtuClient` has the same operations as `TcpClient`. Unit id 0 is a broadcast:
 write requests are sent without waiting for a response, and reads on a
-broadcast fail. Exception responses become errors, like the TCP client.
+broadcast fail before sending a frame. Exception responses become errors, like the TCP client.
 `read_timeout` in the port config bounds each response read; when it is zero,
 `modbus.default_timeout` (5 s) is used.
 

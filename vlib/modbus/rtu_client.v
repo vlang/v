@@ -143,6 +143,10 @@ pub fn (mut c RtuClient) close() ! {
 // code. Unit id 0 broadcasts: the frame is sent and no response is awaited.
 fn (mut c RtuClient) request(pdu []u8) ![]u8 {
 	validate_request_pdu(pdu)!
+	if c.unit_id == 0 && pdu[0] in [fc_read_coils, fc_read_discrete_inputs, fc_read_holding_registers,
+		fc_read_input_registers] {
+		return error('modbus: broadcast reads are not supported')
+	}
 	c.link.write_frame(build_rtu_frame(c.unit_id, pdu))!
 	if c.unit_id == 0 {
 		return []u8{}
