@@ -76,12 +76,12 @@ fn test_page_size_and_is_main_thread() {
 fn test_path_predicates_on_a_blank_directory() {
 	root := os.join_path(os.vtmp_dir(), 'os_path_helpers_tests_${os.getpid()}')
 	os.rmdir_all(root) or {}
-	os.mkdir_all(root) or { panic(err) }
+	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	empty := os.join_path(root, 'empty')
-	os.mkdir_all(empty) or { panic(err) }
+	os.mkdir(empty) or { panic(err) }
 	missing := os.join_path(root, 'missing')
 	file := os.join_path(root, 'file.txt')
 	os.write_file(file, 'x')!
