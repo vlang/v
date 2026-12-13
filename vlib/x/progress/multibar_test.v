@@ -171,7 +171,7 @@ fn test_many_bars_still_finish() ! {
 		width: 50
 		delay: ms(5)
 	}, fn (mut mb MultiBar, _ string) {
-		mut bars := []&Bar{}
+		mut bars := []&Bar{cap: 30}
 		for i in 0 .. 30 {
 			bars << mb.add_bar(10, BarOptions{ text: 'b${i} ', on_end: 'END${i}' })
 		}
@@ -188,6 +188,13 @@ fn test_many_bars_still_finish() ! {
 	}
 }
 
+fn wait_for_clock_tick() {
+	tick := time.sys_mono_now()
+	for time.sys_mono_now() == tick {
+		time.sleep(100 * time.microsecond)
+	}
+}
+
 fn test_bars_finishing_in_one_frame_print_in_completion_order() ! {
 	out := run_group_to_file('order', MultiBarOptions{
 		delay: ms(5)
@@ -198,10 +205,7 @@ fn test_bars_finishing_in_one_frame_print_in_completion_order() ! {
 		// registered second completes first. Wait for the clock to tick so the
 		// two completion times are certainly different.
 		second_registered.inc()
-		t := time.sys_mono_now()
-		for time.sys_mono_now() == t {
-			time.sleep(100 * time.microsecond)
-		}
+		wait_for_clock_tick()
 		first_registered.inc()
 		mb.start()
 		mb.wait()
@@ -217,17 +221,18 @@ fn test_bars_finishing_in_one_frame_print_in_completion_order() ! {
 fn test_spinner_is_driven_like_a_bar() ! {
 	out := run_group_to_file('spin_life', MultiBarOptions{
 		delay: ms(5)
-	}, fn (mut mb MultiBar, _ string) {
+	}, fn (mut mb MultiBar, path string) {
 		mut sp := mb.add_spinner(SpinnerOptions{ on_end: 'SPIN-DONE' })
 		assert !sp.is_done()
 		sp.start()
-		time.sleep(ms(30))
+		sp.println('spinner started')
+		wait_for_output(path, 'spinner started')
 		assert !sp.is_done() // unlike a bar, nothing finishes it but finish()
 		sp.finish()
 		assert sp.is_done()
 		sp.wait() // returns once the final frame is drawn
 		e := sp.elapsed()
-		time.sleep(ms(20))
+		wait_for_clock_tick()
 		assert sp.elapsed() == e // frozen
 		assert e > 0
 	})!
@@ -239,6 +244,22 @@ fn waiter(mut mb MultiBar, mut flag stdatomic.AtomicVal[i64]) {
 	flag.store(1)
 }
 
+fn wait_for_join(mut mb MultiBar) {
+	deadline := time.sys_mono_now() + u64(20 * time.second)
+	for {
+		mb.mu.lock()
+		joined := mb.joined
+		mb.mu.unlock()
+		if joined {
+			return
+		}
+		if time.sys_mono_now() >= deadline {
+			panic('wait() did not start joining the render thread')
+		}
+		time.sleep(ms(1))
+	}
+}
+
 fn test_wait_blocks_until_the_spinner_is_finished() ! {
 	out := run_group_to_file('spin_wait', MultiBarOptions{
 		delay: ms(5)
@@ -248,9 +269,13 @@ fn test_wait_blocks_until_the_spinner_is_finished() ! {
 		mb.start()
 		mut flag := stdatomic.new_atomic(i64(0))
 		t := spawn waiter(mut mb, mut flag)
+		// Let wait() enter the join before giving the renderer a completed bar.
+		wait_for_join(mut mb)
 		b.add(2) // the bar is complete, the spinner is not
 		wait_for_output(path, 'BAR-DONE')
-		time.sleep(ms(50))
+		// Observe another frame with only the spinner left.
+		mb.println('still waiting')
+		wait_for_output(path, 'still waiting')
 		assert flag.load() == 0 // wait() is still blocked on the spinner
 		sp.finish()
 		t.wait()

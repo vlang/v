@@ -47,12 +47,15 @@ fn test_si_and_iec_prefix_lists() {
 }
 
 fn test_unit_presets() {
-	assert RateUnit.items() == RateUnit{}
-	assert RateUnit.items().unit == 'it'
-	assert RateUnit.bytes().unit == 'B'
-	assert RateUnit.bytes().prefixes.base == 1000.0
-	assert RateUnit.bytes_iec().unit == 'B'
-	assert RateUnit.bytes_iec().prefixes.base == 1024.0
+	items := RateUnit.items()
+	bytes := RateUnit.bytes()
+	iec := RateUnit.bytes_iec()
+	assert items == RateUnit{}
+	assert items.unit == 'it'
+	assert bytes.unit == 'B'
+	assert bytes.prefixes.base == 1000.0
+	assert iec.unit == 'B'
+	assert iec.prefixes.base == 1024.0
 }
 
 fn test_fmt_rate_bytes_si() {

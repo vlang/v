@@ -26,8 +26,9 @@ fn test_spinner_bad_options_fall_back() {
 		frames:   []string{}
 		interval: 0
 	})
-	assert s.render(ms(0), false, 80) == spinner_dots()[0]
-	assert s.render(ms(80), false, 80) == spinner_dots()[1]
+	defaults := spinner_dots()
+	assert s.render(ms(0), false, 80) == defaults[0]
+	assert s.render(ms(80), false, 80) == defaults[1]
 }
 
 fn test_spinner_layout_text_and_time() {
@@ -112,13 +113,13 @@ fn test_spinner_shortens_text_but_keeps_frame_and_time() {
 }
 
 fn test_spinner_never_reaches_last_column() {
-	for width in [2, 3, 5, 8, 12, 20, 40, 80] {
-		for set in [spinner_dots(), spinner_set(54), spinner_set(52), spinner_moon()] {
-			mut s := Spinner.new(SpinnerOptions{
-				frames:       set
-				text:         'some fairly long text here '
-				show_elapsed: true
-			})
+	for set in [spinner_dots(), spinner_set(54), spinner_set(52), spinner_moon()] {
+		mut s := Spinner.new(SpinnerOptions{
+			frames:       set
+			text:         'some fairly long text here '
+			show_elapsed: true
+		})
+		for width in [2, 3, 5, 8, 12, 20, 40, 80] {
 			for t in [0, 90, 180, 1000] {
 				line := s.render(ms(t), false, width)
 				assert term.printable_len(line) <= width - 1
@@ -138,8 +139,9 @@ fn test_spinner_normalises_trailing_spaces_in_frames() {
 		frames: spinner_moon()
 		text:   'x'
 	})
-	assert moon.render(ms(0), false, 80).ends_with(' x')
-	assert !moon.render(ms(0), false, 80).contains('  ')
+	line := moon.render(ms(0), false, 80)
+	assert line.ends_with(' x')
+	assert !line.contains('  ')
 	// a frame that is only spaces still animates (blank), at the same width
 	mut dots := Spinner.new(SpinnerOptions{
 		frames: spinner_ellipsis()
