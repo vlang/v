@@ -1,25 +1,29 @@
 module quic
 
+const stream_hello = 'hello'.bytes()
+const stream_world = 'world'.bytes()
+const stream_hello_world = 'helloworld'.bytes()
+
 fn test_stream_reassembler_in_order() {
 	mut r := new_stream_reassembler()
-	r.add(0, 'hello'.bytes())!
-	r.add(5, 'world'.bytes())!
+	r.add(0, stream_hello)!
+	r.add(5, stream_world)!
 	assert r.data().bytestr() == 'helloworld'
 	assert r.consumed_len() == 10
 }
 
 fn test_stream_reassembler_out_of_order() {
 	mut r := new_stream_reassembler()
-	r.add(5, 'world'.bytes())!
+	r.add(5, stream_world)!
 	assert r.consumed_len() == 0
-	r.add(0, 'hello'.bytes())!
+	r.add(0, stream_hello)!
 	assert r.data().bytestr() == 'helloworld'
 }
 
 fn test_stream_reassembler_tolerates_identical_overlap() {
 	mut r := new_stream_reassembler()
-	r.add(0, 'hello'.bytes())!
-	r.add(0, 'hello'.bytes())!
+	r.add(0, stream_hello)!
+	r.add(0, stream_hello)!
 	assert r.data().bytestr() == 'hello'
 	r.add(3, 'lo world'.bytes())!
 	assert r.data().bytestr() == 'hello world'
@@ -27,7 +31,7 @@ fn test_stream_reassembler_tolerates_identical_overlap() {
 
 fn test_stream_reassembler_rejects_mismatched_overlap() {
 	mut r := new_stream_reassembler()
-	r.add(0, 'hello'.bytes())!
+	r.add(0, stream_hello)!
 	r.add(3, 'XX world'.bytes()) or {
 		assert err.msg().contains('retransmission mismatch')
 		return
@@ -48,7 +52,7 @@ fn test_stream_reassembler_rejects_mismatch_between_two_pending_fragments() {
 
 fn test_stream_reassembler_discard_frees_held_window_and_preserves_consumed_len() {
 	mut r := new_stream_reassembler()
-	r.add(0, 'helloworld'.bytes())!
+	r.add(0, stream_hello_world)!
 	r.discard(5)!
 	assert r.data().bytestr() == 'world'
 	assert r.consumed_len() == 10 // unchanged -- discard doesn't un-receive data
@@ -56,7 +60,7 @@ fn test_stream_reassembler_discard_frees_held_window_and_preserves_consumed_len(
 
 fn test_stream_reassembler_discard_is_idempotent_for_a_stale_base() {
 	mut r := new_stream_reassembler()
-	r.add(0, 'helloworld'.bytes())!
+	r.add(0, stream_hello_world)!
 	r.discard(5)!
 	r.discard(5)! // same value again
 	r.discard(2)! // an OLDER value -- also a no-op, not a regression
@@ -65,7 +69,7 @@ fn test_stream_reassembler_discard_is_idempotent_for_a_stale_base() {
 
 fn test_stream_reassembler_discard_rejects_base_beyond_consumed_len() {
 	mut r := new_stream_reassembler()
-	r.add(0, 'hello'.bytes())!
+	r.add(0, stream_hello)!
 	r.discard(10) or {
 		assert err.msg().contains('exceeds consumed_len')
 		return
@@ -75,18 +79,18 @@ fn test_stream_reassembler_discard_rejects_base_beyond_consumed_len() {
 
 fn test_stream_reassembler_tolerates_retransmission_of_already_discarded_data() {
 	mut r := new_stream_reassembler()
-	r.add(0, 'helloworld'.bytes())!
+	r.add(0, stream_hello_world)!
 	r.discard(5)!
 	// A retransmission of "hello" (now entirely below base_offset) must be
 	// tolerated silently -- there's nothing left to validate it against,
 	// and a compliant peer retransmitting already-consumed bytes is normal.
-	r.add(0, 'hello'.bytes())!
+	r.add(0, stream_hello)!
 	assert r.data().bytestr() == 'world'
 }
 
 fn test_stream_reassembler_validates_retransmission_straddling_the_discard_boundary() {
 	mut r := new_stream_reassembler()
-	r.add(0, 'helloworld'.bytes())!
+	r.add(0, stream_hello_world)!
 	r.discard(5)!
 	// "hello" + "wor" -- the "hello" prefix is below base_offset (skipped),
 	// "wor" straddles into the still-held window and must still be
@@ -142,10 +146,11 @@ fn test_stream_reassembler_supports_streams_larger_than_the_buffering_limit() {
 
 fn test_stream_reassembler_rejects_too_many_pending_fragments() {
 	mut r := new_stream_reassembler()
+	fragment := [u8(0x42)]
 	mut last_err_seen := false
 	for i in 0 .. max_stream_pending_fragments + 10 {
 		offset := u64(2 + i * 2)
-		r.add(offset, [u8(0x42)]) or {
+		r.add(offset, fragment) or {
 			assert err.msg().contains('too many out-of-order fragments')
 			last_err_seen = true
 			break
