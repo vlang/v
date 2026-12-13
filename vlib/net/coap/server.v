@@ -2,11 +2,17 @@ module coap
 
 import net
 import sync
+import time
 
 // Handler answers one CoAP request. Return a message with code_empty to send
 // nothing (or an empty ACK for a confirmable request). Responses are
 // piggybacked: the handler must not keep the request for a later reply.
 pub type Handler = fn (request Message, addr net.Addr) Message
+
+struct CachedReply {
+	data    []u8
+	expires time.Time
+}
 
 // Server is a CoAP server over one UDP socket.
 pub struct Server {
@@ -18,7 +24,7 @@ mut:
 	mu      &sync.Mutex  = unsafe { nil }
 	stopped bool
 	next_id u16
-	seen    map[string][]u8
+	seen    map[string]CachedReply
 }
 
 // new_server binds address (`host:port`, port 0 for an ephemeral one) and
@@ -30,7 +36,7 @@ pub fn new_server(address string, handler Handler) !&Server {
 		conn:    conn
 		handler: handler
 		mu:      &sync.Mutex{}
-		seen:    map[string][]u8{}
+		seen:    map[string]CachedReply{}
 	}
 }
 
@@ -41,7 +47,7 @@ pub fn (s &Server) local_addr() !net.Addr {
 
 // serve handles requests until stop is called or the socket fails.
 pub fn (mut s Server) serve() ! {
-	mut buf := []u8{len: 1500}
+	mut buf := []u8{len: 65535}
 	for {
 		s.mu.lock()
 		stopped := s.stopped
@@ -53,6 +59,9 @@ pub fn (mut s Server) serve() ! {
 			s.mu.lock()
 			stopped_now := s.stopped
 			s.mu.unlock()
+			if err.code() == net.err_timed_out_code && !stopped_now {
+				continue
+			}
 			if stopped_now {
 				return
 			}
@@ -62,14 +71,18 @@ pub fn (mut s Server) serve() ! {
 			continue
 		}
 		request := decode(buf[..n]) or { continue }
-		if request.msg_type == .ack || request.msg_type == .rst {
+		if request.msg_type in [.ack, .rst] || !is_request(request.code) {
 			continue
 		}
 		key := '${addr.str()}#${request.message_id}'
 		if cached := s.seen[key] {
 			// A retransmission gets the cached response again.
-			s.conn.write_to(addr, cached)!
-			continue
+			if time.now() < cached.expires {
+				if cached.data.len > 0 {
+					s.conn.write_to(addr, cached.data)!
+				}
+				continue
+			}
 		}
 		reply := s.handler(request, addr)
 		mut outgoing := reply
@@ -82,20 +95,26 @@ pub fn (mut s Server) serve() ! {
 			s.next_id = if s.next_id == 0xffff { u16(1) } else { s.next_id + 1 }
 			outgoing.message_id = s.next_id
 		}
+		mut encoded := []u8{}
 		if outgoing.code != code_empty {
-			encoded := outgoing.encode()!
-			s.conn.write_to(addr, encoded)!
-			if s.seen.len > 1024 {
-				s.seen.clear()
-			}
-			s.seen[key] = encoded
+			encoded = outgoing.encode()!
 		} else if request.msg_type == .con {
 			ack := Message{
-				msg_type:   MessageType.ack
-				code:       code_empty
+				msg_type:   .ack
 				message_id: request.message_id
 			}
-			s.conn.write_to(addr, ack.encode()!)!
+			encoded = ack.encode()!
+		}
+		if encoded.len > 0 {
+			s.conn.write_to(addr, encoded)!
+		}
+		if s.seen.len >= 1024 {
+			s.seen.clear()
+		}
+		// Default EXCHANGE_LIFETIME from RFC 7252 section 4.8.2.
+		s.seen[key] = CachedReply{
+			data:    encoded
+			expires: time.now().add(247 * time.second)
 		}
 	}
 }

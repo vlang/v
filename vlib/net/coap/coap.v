@@ -124,7 +124,7 @@ pub fn make_code(class u8, detail u8) u8 {
 	return (class & 0x07) << 5 | (detail & 0x1f)
 }
 
-// code_class returns the class of a code, 0 for requests and 2-5 for responses.
+// code_class returns the class of a code, 0 for requests and 2, 4 or 5 for responses.
 pub fn code_class(code u8) u8 {
 	return code >> 5
 }
@@ -146,7 +146,7 @@ pub fn is_request(code u8) bool {
 
 // is_response reports whether code is a response code.
 pub fn is_response(code u8) bool {
-	return code_class(code) >= 2
+	return code_class(code) in [2, 4, 5]
 }
 
 // u16_bytes returns n in network byte order.
@@ -244,6 +244,10 @@ fn option_nibble(n int) (u8, []u8) {
 
 // encode serialises the message. Options must be in ascending number order.
 pub fn (m Message) encode() ![]u8 {
+	if (m.code == code_empty && (m.token.len != 0 || m.options.len != 0 || m.payload.len != 0))
+		|| (m.msg_type == .rst && m.code != code_empty) {
+		return error('coap: malformed empty message or reset')
+	}
 	if m.token.len > 8 {
 		return err_bad_token_length
 	}
@@ -254,7 +258,7 @@ pub fn (m Message) encode() ![]u8 {
 	out << m.token
 	mut last := u16(0)
 	for opt in m.options {
-		if opt.number < last {
+		if opt.number < last || opt.value.len > 269 + 0xffff {
 			return err_bad_option
 		}
 		delta := int(opt.number - last)
@@ -290,6 +294,10 @@ pub fn decode(data []u8) !Message {
 		else { MessageType.rst }
 	}
 	token_len := int(data[0] & 0x0f)
+	if (data[1] == code_empty && (token_len != 0 || data.len != 4))
+		|| (msg_type == .rst && data[1] != code_empty) {
+		return error('coap: malformed empty message or reset')
+	}
 	if token_len > 8 {
 		return err_bad_token_length
 	}
@@ -325,8 +333,11 @@ pub fn decode(data []u8) !Message {
 		pos = after_delta
 		length, after_length := decode_option_ext(data, pos, length_nibble)!
 		pos = after_length
+		if delta > 0xffff - int(option_number) {
+			return err_bad_option
+		}
 		option_number += u16(delta)
-		if pos + length > data.len {
+		if length > data.len - pos {
 			return err_short_message
 		}
 		message.options << Option{

@@ -90,6 +90,9 @@ pub fn (mut c Client) request(method u8, path string, opts RequestOptions) !Mess
 		payload:    opts.payload
 	}
 	encoded := request.encode()!
+	remote := c.conn.sock.remote() or { return error('coap: no remote address') }
+	expected := remote.str()
+	mut buf := []u8{len: 65535}
 	mut wait := c.options.timeout
 	mut attempt := 0
 	mut acked := false
@@ -101,40 +104,39 @@ pub fn (mut c Client) request(method u8, path string, opts RequestOptions) !Mess
 				break
 			}
 			c.conn.set_read_deadline(deadline)
-			mut buf := []u8{len: 1500}
-			n, _ := c.conn.read(mut buf) or { break }
-			resp := decode(buf[..n]) or { continue }
-			if resp.token != token {
+			n, from := c.conn.read(mut buf) or { break }
+			if from.str() != expected {
 				continue
 			}
-			match resp.msg_type {
-				.rst {
+			resp := decode(buf[..n]) or { continue }
+			// Empty acknowledgements and resets carry no token (RFC 7252 section 4.4).
+			if resp.msg_type in [.ack, .rst] {
+				if resp.message_id != request.message_id || acked {
+					continue
+				}
+				if resp.msg_type == .rst {
 					return err_reset
 				}
-				.ack {
-					if resp.code == code_empty {
-						// The server acknowledged separately; its response
-						// arrives as its own CON message.
-						acked = true
-						deadline = time.now().add(wait * 2)
-						continue
-					}
-					return resp
+				if !opts.confirmable {
+					continue
 				}
-				.con {
-					// A separate response must be acknowledged.
-					ack := Message{
-						msg_type:   MessageType.ack
-						code:       code_empty
-						message_id: resp.message_id
-					}
-					c.conn.write(ack.encode()!) or {}
-					return resp
-				}
-				.non {
-					return resp
+				if resp.code == code_empty {
+					acked = true
+					deadline = time.now().add(wait * 2)
+					continue
 				}
 			}
+			if !is_response(resp.code) || resp.token != token {
+				continue
+			}
+			if resp.msg_type == .con {
+				ack := Message{
+					msg_type:   .ack
+					message_id: resp.message_id
+				}
+				c.conn.write(ack.encode()!)!
+			}
+			return resp
 		}
 		if acked || !opts.confirmable || attempt >= c.options.max_retransmit {
 			return err_no_response

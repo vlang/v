@@ -45,5 +45,6 @@ server.serve()!
 The server answers confirmable requests with a piggybacked ACK, deduplicates
 retransmissions, and caches responses. The client retransmits confirmable
 requests with exponential backoff and accepts both piggybacked and separate
-responses. Block-wise transfer and observe are not implemented yet; their
+responses. It matches empty ACKs and resets by peer and message ID, and matches
+responses by peer and token. Block-wise transfer and observe are not implemented yet; their
 option numbers are defined.
