@@ -1,4 +1,4 @@
-import net.ftp
+module ftp
 
 fn check_for_network(tname string) ? {
 	_ = tname
@@ -9,7 +9,7 @@ fn check_for_network(tname string) ? {
 }
 
 fn run_ftp_client_test(server string) ! {
-	mut zftp := ftp.new()
+	mut zftp := new()
 	defer { zftp.close() or {} }
 	connect_result := zftp.connect(server)!
 	assert connect_result
@@ -34,7 +34,7 @@ fn test_ftp_client() {
 }
 
 fn run_ftp_get_test(server string) ! {
-	mut zftp := ftp.new()
+	mut zftp := new()
 	defer { zftp.close() or {} }
 	connect_result := zftp.connect(server)!
 	assert connect_result

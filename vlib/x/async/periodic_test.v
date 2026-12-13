@@ -1,13 +1,14 @@
+module async
+
 import context
 import time
-import x.async as xasync
 
 fn test_every_runs_at_least_one_iteration() {
-	parent_ctx, cancel := xasync.with_cancel()
+	parent_ctx, cancel := with_cancel()
 	ran := chan bool{cap: 1}
 	result := chan string{cap: 1}
 	worker := spawn fn [parent_ctx, ran, result] () {
-		xasync.every(parent_ctx, 5 * time.millisecond, fn [ran] (mut ctx context.Context) ! {
+		every(parent_ctx, 5 * time.millisecond, fn [ran] (mut ctx context.Context) ! {
 			_ = ctx
 			ran <- true
 		}) or {
@@ -38,12 +39,12 @@ fn test_every_runs_at_least_one_iteration() {
 }
 
 fn test_every_stops_on_cancellation() {
-	parent_ctx, cancel := xasync.with_cancel()
+	parent_ctx, cancel := with_cancel()
 	entered := chan bool{cap: 1}
 	result := chan string{cap: 1}
 	worker := spawn fn [parent_ctx, entered, result] () {
 		entered <- true
-		xasync.every(parent_ctx, 1 * time.second, fn (mut ctx context.Context) ! {
+		every(parent_ctx, 1 * time.second, fn (mut ctx context.Context) ! {
 			_ = ctx
 		}) or {
 			result <- err.msg()
@@ -73,9 +74,9 @@ fn test_every_stops_on_cancellation() {
 }
 
 fn test_every_returns_immediately_when_parent_is_already_canceled() {
-	parent_ctx, cancel := xasync.with_cancel()
+	parent_ctx, cancel := with_cancel()
 	cancel()
-	xasync.every(parent_ctx, 1 * time.second, fn (mut ctx context.Context) ! {
+	every(parent_ctx, 1 * time.second, fn (mut ctx context.Context) ! {
 		_ = ctx
 	}) or {
 		assert err.msg() == 'context canceled'
@@ -85,10 +86,10 @@ fn test_every_returns_immediately_when_parent_is_already_canceled() {
 }
 
 fn test_every_returns_iteration_error() {
-	parent_ctx, cancel := xasync.with_cancel()
+	parent_ctx, cancel := with_cancel()
 	result := chan string{cap: 1}
 	worker := spawn fn [parent_ctx, result] () {
-		xasync.every(parent_ctx, 5 * time.millisecond, fn (mut ctx context.Context) ! {
+		every(parent_ctx, 5 * time.millisecond, fn (mut ctx context.Context) ! {
 			_ = ctx
 			return error('periodic failed')
 		}) or {
@@ -111,7 +112,7 @@ fn test_every_returns_iteration_error() {
 }
 
 fn test_every_rejects_zero_interval() {
-	xasync.every(context.background(), 0 * time.millisecond, fn (mut ctx context.Context) ! {
+	every(context.background(), 0 * time.millisecond, fn (mut ctx context.Context) ! {
 		_ = ctx
 	}) or {
 		assert err.msg() == 'async: interval must be positive'
@@ -121,7 +122,7 @@ fn test_every_rejects_zero_interval() {
 }
 
 fn test_every_rejects_negative_interval() {
-	xasync.every(context.background(), -1 * time.millisecond, fn (mut ctx context.Context) ! {
+	every(context.background(), -1 * time.millisecond, fn (mut ctx context.Context) ! {
 		_ = ctx
 	}) or {
 		assert err.msg() == 'async: interval must be positive'
@@ -131,8 +132,8 @@ fn test_every_rejects_negative_interval() {
 }
 
 fn test_every_rejects_nil_job() {
-	nil_job := unsafe { xasync.JobFn(nil) }
-	xasync.every(context.background(), 1 * time.second, nil_job) or {
+	nil_job := unsafe { JobFn(nil) }
+	every(context.background(), 1 * time.second, nil_job) or {
 		assert err.msg() == 'async: job function is nil'
 		return
 	}
@@ -140,7 +141,7 @@ fn test_every_rejects_nil_job() {
 }
 
 fn test_every_does_not_overlap_iterations() {
-	parent_ctx, cancel := xasync.with_cancel()
+	parent_ctx, cancel := with_cancel()
 	active := chan bool{cap: 1}
 	active <- true
 	entered := chan bool{cap: 2}
@@ -148,7 +149,7 @@ fn test_every_does_not_overlap_iterations() {
 	overlap := chan bool{cap: 1}
 	result := chan string{cap: 1}
 	worker := spawn fn [parent_ctx, active, entered, release, overlap, result] () {
-		xasync.every(parent_ctx, 5 * time.millisecond, fn [active, entered, release, overlap] (mut ctx context.Context) ! {
+		every(parent_ctx, 5 * time.millisecond, fn [active, entered, release, overlap] (mut ctx context.Context) ! {
 			select {
 				_ := <-active {
 				}
@@ -207,7 +208,7 @@ fn test_every_does_not_overlap_iterations() {
 }
 
 fn test_start_every_rejects_invalid_interval() {
-	xasync.start_every(context.background(), 0 * time.millisecond, fn (mut ctx context.Context) ! {
+	start_every(context.background(), 0 * time.millisecond, fn (mut ctx context.Context) ! {
 		_ = ctx
 	}) or {
 		assert err.msg() == 'async: interval must be positive'
@@ -217,7 +218,7 @@ fn test_start_every_rejects_invalid_interval() {
 }
 
 fn test_start_every_rejects_negative_interval() {
-	xasync.start_every(context.background(), -1 * time.millisecond, fn (mut ctx context.Context) ! {
+	start_every(context.background(), -1 * time.millisecond, fn (mut ctx context.Context) ! {
 		_ = ctx
 	}) or {
 		assert err.msg() == 'async: interval must be positive'
@@ -227,8 +228,8 @@ fn test_start_every_rejects_negative_interval() {
 }
 
 fn test_start_every_rejects_nil_job() {
-	nil_job := unsafe { xasync.JobFn(nil) }
-	xasync.start_every(context.background(), 1 * time.second, nil_job) or {
+	nil_job := unsafe { JobFn(nil) }
+	start_every(context.background(), 1 * time.second, nil_job) or {
 		assert err.msg() == 'async: job function is nil'
 		return
 	}
@@ -236,9 +237,9 @@ fn test_start_every_rejects_nil_job() {
 }
 
 fn test_start_every_returns_immediately_when_parent_is_already_canceled() {
-	parent_ctx, cancel := xasync.with_cancel()
+	parent_ctx, cancel := with_cancel()
 	cancel()
-	xasync.start_every(parent_ctx, 1 * time.second, fn (mut ctx context.Context) ! {
+	start_every(parent_ctx, 1 * time.second, fn (mut ctx context.Context) ! {
 		_ = ctx
 	}) or {
 		assert err.msg() == 'context canceled'
@@ -249,7 +250,7 @@ fn test_start_every_returns_immediately_when_parent_is_already_canceled() {
 
 fn test_periodic_handle_stop_before_first_iteration() {
 	ran := chan bool{cap: 1}
-	mut handle := xasync.start_every(context.background(), 1 * time.second, fn [ran] (mut ctx context.Context) ! {
+	mut handle := start_every(context.background(), 1 * time.second, fn [ran] (mut ctx context.Context) ! {
 		_ = ctx
 		ran <- true
 	})!
@@ -266,7 +267,7 @@ fn test_periodic_handle_stop_before_first_iteration() {
 
 fn test_periodic_handle_stop_between_ticks() {
 	ticks := chan bool{cap: 1}
-	mut handle := xasync.start_every(context.background(), 5 * time.millisecond, fn [ticks] (mut ctx context.Context) ! {
+	mut handle := start_every(context.background(), 5 * time.millisecond, fn [ticks] (mut ctx context.Context) ! {
 		_ = ctx
 		// A blocking send would stall the loop, and so wait(), once ticks queue up.
 		select {
@@ -293,7 +294,7 @@ fn test_periodic_handle_stop_during_long_job_waits_for_job_to_return() {
 	entered := chan bool{cap: 1}
 	release := chan bool{cap: 1}
 	waited := chan bool{cap: 1}
-	mut handle := xasync.start_every(context.background(), 5 * time.millisecond, fn [entered, release] (mut ctx context.Context) ! {
+	mut handle := start_every(context.background(), 5 * time.millisecond, fn [entered, release] (mut ctx context.Context) ! {
 		_ = ctx
 		entered <- true
 		_ := <-release
@@ -315,7 +316,7 @@ fn test_periodic_handle_stop_during_long_job_waits_for_job_to_return() {
 }
 
 fn test_periodic_handle_wait_returns_job_error() {
-	mut handle := xasync.start_every(context.background(), 5 * time.millisecond, fn (mut ctx context.Context) ! {
+	mut handle := start_every(context.background(), 5 * time.millisecond, fn (mut ctx context.Context) ! {
 		_ = ctx
 		return error('periodic handle failed')
 	})!
@@ -329,7 +330,7 @@ fn test_periodic_handle_wait_returns_job_error() {
 fn test_periodic_handle_wait_returns_job_context_canceled_error_after_stop() {
 	entered := chan bool{cap: 1}
 	release := chan bool{cap: 1}
-	mut handle := xasync.start_every(context.background(), 5 * time.millisecond, fn [entered, release] (mut ctx context.Context) ! {
+	mut handle := start_every(context.background(), 5 * time.millisecond, fn [entered, release] (mut ctx context.Context) ! {
 		_ = ctx
 		entered <- true
 		_ := <-release
@@ -346,8 +347,8 @@ fn test_periodic_handle_wait_returns_job_context_canceled_error_after_stop() {
 }
 
 fn test_periodic_handle_wait_returns_parent_cancellation() {
-	parent_ctx, cancel := xasync.with_cancel()
-	mut handle := xasync.start_every(parent_ctx, 1 * time.second, fn (mut ctx context.Context) ! {
+	parent_ctx, cancel := with_cancel()
+	mut handle := start_every(parent_ctx, 1 * time.second, fn (mut ctx context.Context) ! {
 		_ = ctx
 	})!
 	cancel()
@@ -359,8 +360,8 @@ fn test_periodic_handle_wait_returns_parent_cancellation() {
 }
 
 fn test_periodic_handle_stop_after_parent_cancel_keeps_parent_error() {
-	parent_ctx, cancel := xasync.with_cancel()
-	mut handle := xasync.start_every(parent_ctx, 1 * time.second, fn (mut ctx context.Context) ! {
+	parent_ctx, cancel := with_cancel()
+	mut handle := start_every(parent_ctx, 1 * time.second, fn (mut ctx context.Context) ! {
 		_ = ctx
 	})!
 	cancel()
@@ -378,7 +379,7 @@ fn test_periodic_handle_does_not_overlap_iterations() {
 	entered := chan bool{cap: 2}
 	release := chan bool{cap: 2}
 	overlap := chan bool{cap: 1}
-	mut handle := xasync.start_every(context.background(), 5 * time.millisecond, fn [active, entered, release, overlap] (mut ctx context.Context) ! {
+	mut handle := start_every(context.background(), 5 * time.millisecond, fn [active, entered, release, overlap] (mut ctx context.Context) ! {
 		select {
 			_ := <-active {
 			}
@@ -413,7 +414,7 @@ fn test_periodic_handle_does_not_overlap_iterations() {
 }
 
 fn test_periodic_handle_double_stop_and_wait() {
-	mut handle := xasync.start_every(context.background(), 1 * time.second, fn (mut ctx context.Context) ! {
+	mut handle := start_every(context.background(), 1 * time.second, fn (mut ctx context.Context) ! {
 		_ = ctx
 	})!
 	handle.stop()
