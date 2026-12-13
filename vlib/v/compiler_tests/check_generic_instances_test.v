@@ -54,6 +54,104 @@ fn main() {
 	assert valid.exit_code == 0, valid.output
 }
 
+fn test_specialized_struct_literals_check_fields_like_concrete_literals() {
+	source := '
+struct Config {
+	name string @[required]
+	count int = 42
+}
+
+struct Holder[T] {
+	value T
+}
+
+struct Reference {
+	value &int
+}
+
+fn partial[T]() T {
+	return T{count: 9}
+}
+
+fn typo[T]() T {
+	return T{name: "ok", missing: 1}
+}
+
+fn duplicate[T]() T {
+	return T{name: "a", name: "b"}
+}
+
+fn mismatch[T](value int) T {
+	return T{name: value}
+}
+
+fn wrap[T]() Holder[T] {
+	return Holder[T]{}
+}
+
+fn optional[T]() ?T {
+	return ?T{}
+}
+
+fn generic_default[T]() T {
+	return T{}
+}
+
+fn main() {
+	_ = partial[Config]()
+	_ = typo[Config]()
+	_ = duplicate[Config]()
+	_ = mismatch[Config](1)
+	_ = wrap[Config]()
+	_ = optional[Config]()
+	_ = generic_default[Reference]()
+}
+'
+	checked := check_program('struct_literal_parity', source)
+	built := build_program_with_env('struct_literal_parity', source, [
+		'V_CHECK_INSTANCES_IN_BUILD=0',
+	])
+	for result in [checked, built] {
+		assert result.exit_code != 0, result.output
+		assert result.output.count('field `Config.name` must be initialized') == 3, result.output
+		assert result.output.contains('unknown field `missing`'), result.output
+		assert result.output.contains('field `name` initialized more than once'), result.output
+		assert result.output.contains('cannot assign to field `name`: expected `string`, not `int`'), result.output
+		assert result.output.contains('reference field `Reference.value` must be initialized'), result.output
+	}
+}
+
+fn test_specialized_struct_literals_preserve_defaults_spreads_and_options() {
+	result := compile_generic_program('struct_literal_values', '
+struct Config {
+	name string @[required]
+	count int = 42
+}
+
+fn config[T](name string) T {
+	return T{name: name}
+}
+
+fn with_count[T](base T, count int) T {
+	return T{...base, count: count}
+}
+
+fn optional[T]() ?T {
+	return ?T{}
+}
+
+fn main() {
+	base := config[Config]("name")
+	assert base.count == 42
+	updated := with_count(base, 9)
+	assert updated.name == base.name
+	assert updated.count == 9
+	assert optional[User]() == none
+}
+', ['run'])
+	assert result.exit_code == 0, result.output
+}
+
 fn compile_generic_program(name string, source string, flags []string) os.Result {
 	dir := os.join_path(os.vtmp_dir(), 'v3_check_generic_instances_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }

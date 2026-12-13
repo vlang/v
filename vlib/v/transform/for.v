@@ -1766,6 +1766,18 @@ fn (mut t Transformer) detect_for_in_type(node flat.Node) u32 {
 			}
 		}
 		if iter_node.kind == .call {
+			// A local callback's declared return type retains the caller's type names
+			// during specialization, including an explicit main-module type lock.
+			callee := t.a.child_node(&iter_node, 0)
+			if callee.kind == .ident {
+				if raw_return := fn_type_return_type_text(t.raw_var_type(callee.value)) {
+					payload := for_iter_payload_type(t.normalize_type_alias(raw_return))
+					if for_iter_type_is_container(payload) && !for_iter_type_has_generic_placeholder(payload) {
+						t.set_node_typ(int(iter_id), raw_return)
+						return payload
+					}
+				}
+			}
 			concrete_call_type_source_id := t.normalize_type_alias(t.concrete_generic_call_return_type(iter_id,
 				iter_node))
 			concrete_payload := for_iter_payload_type(concrete_call_type_source_id)

@@ -343,13 +343,9 @@ fn test_required_fields_reject_null() {
 	assert json2.decode[RequiredName]('{"name":"x"}')!.name == 'x'
 }
 
-fn test_nested_null_supplies_no_required_fields() {
+fn test_nested_null_uses_default_struct_value() {
 	assert json2.decode[NestedRequiredName]('{"inner":{"name":"x"}}')!.inner.name == 'x'
-	json2.decode[NestedRequiredName]('{"inner":null}') or {
-		assert err.msg().contains('missing required field `name`')
-		return
-	}
-	assert false, 'the nested value supplied no required fields'
+	assert json2.decode[NestedRequiredName]('{"inner":null}')!.inner.name == ''
 }
 
 type OptionVariant = ?int | string

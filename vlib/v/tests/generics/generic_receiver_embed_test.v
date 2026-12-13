@@ -40,7 +40,7 @@ mut:
 }
 
 fn (mut self SystemManager) add_system[T]() &T {
-	mut t := T{}
+	mut t := $zero(T)
 	self.system_array[typeof[T]().name] = t
 	return &t
 }

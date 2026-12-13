@@ -12518,8 +12518,7 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		}
 	)
 	// The parser stores `?T{}` on struct_init.value while leaving typ empty. Give
-	// the clone its concrete optional type so the empty-literal handling below can
-	// mark it as a present zero value, matching generic `?T{}` semantics.
+	// the clone its concrete optional type before lowering the literal.
 	if node.kind == .struct_init && cloned_typ == 0 && t.is_optional_type_name(node.source_value_id()) {
 		cloned_typ = t.resolve_substituted_type_text(t.subst_type(node.source_value_id(), args_ids))
 	}
@@ -12748,6 +12747,7 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 	has_source_value := node.source_value != 0 || node.kind in [.struct_init, .assoc, .cast_expr,
 		.as_expr, .is_expr, .map_init, .array_init, .array_literal, .sizeof_expr, .typeof_expr,
 		.offsetof_expr]
+	specialized_struct_type := t.specialized_struct_literal_type(node, args_ids)
 	if t.cloning_comptime_for_depth > 0 {
 		// Inside a `$for` body: clone verbatim, no generic-call retargeting.
 		mut comptime_source_value := if has_source_value {
@@ -12784,9 +12784,9 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		if cloned_call_args.len > 0 {
 			cloned_node.set_call_type_args(cloned_call_args)
 		}
-		if node.kind == .struct_init && node.children_count == 0
-			&& node.value_text() in t.active_generic_params {
-			cloned_node.flags |= flat.node_flag_deferred_generic_init
+		if specialized_struct_type != 0 {
+			cloned_node.set_source_value_id(specialized_struct_type)
+			cloned_node.flags |= flat.node_flag_specialized_struct_init | flat.node_flag_deferred_generic_init
 		}
 		clone_id := t.a.add_node(cloned_node)
 		if node.kind == .ident && t.mut_param_values[node.value_text()] {
@@ -12796,6 +12796,7 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		return clone_id
 	}
 	if node.kind == .struct_init && children.len == 0 && t.is_optional_type_name(cloned_typ)
+		&& specialized_struct_type == 0
 		&& (node.value_text() == '__v_option' || t.is_optional_type_name(node.source_value_id())) {
 		children << t.make_sum_literal_field('ok', t.make_bool_literal(true), flat.source_type_bool)
 	}
@@ -12886,6 +12887,13 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		is_mut:         node.is_mut
 		flags:          flat.clone_node_flags(node, false)
 	}
+	if specialized_struct_type != 0 {
+		cloned_node.flags |= flat.node_flag_specialized_struct_init
+		if node.kind == .assoc {
+			cloned_node.set_source_value_id(specialized_struct_type)
+			cloned_node.flags |= flat.node_flag_deferred_generic_init
+		}
+	}
 	if cloned_call_args.len > 0 {
 		cloned_node.set_call_type_args(cloned_call_args)
 	}
@@ -12910,9 +12918,8 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		// and `[]Set[T]{len: 1}` stores such sets.
 		t.validate_concrete_struct_map_keys(cloned_source_value)
 	}
-	if node.kind == .struct_init && node.children_count == 0
-		&& node.value_text() in t.active_generic_params && !isnil(t.tc) {
-		t.tc.check_empty_generic_struct_init(clone_id, cloned_source_value)
+	if node.kind == .struct_init && specialized_struct_type != 0 {
+		t.tc.check_specialized_struct_init(clone_id, cloned_node, specialized_struct_type, 0)
 	}
 	if node.kind in [.block, .index] {
 		nominal_type_source_id := t.generic_clone_decl_alias_type(clone_id)
@@ -12981,6 +12988,33 @@ fn (mut t Transformer) validate_concrete_map_key(map_type_id u32) {
 			t.record_monomorph_error('map key type `${key.name()}` not supported')
 		}
 	}
+}
+
+fn (mut t Transformer) specialized_struct_literal_type(node flat.Node, args []u32) u32 {
+	if node.kind !in [.struct_init, .assoc] || isnil(t.tc) {
+		return 0
+	}
+	source := node.source_value_id()
+	if !generic_id_contains_param(source, t.active_generic_params) {
+		return 0
+	}
+	concrete := t.lock_colliding_main_substitution_type_text(source, t.subst_type(source, args),
+		t.cur_module, t.active_generic_params)
+	is_optional := t.is_optional_type_name(concrete)
+	mut payload := if is_optional {
+		t.optional_base_type(concrete)
+	} else {
+		concrete
+	}
+	syntax := flat.source_type_syntax(payload)
+	if syntax.generic_app_valid() {
+		base := t.qualify_decl_module_generic_base_id(syntax.generic_app_base(), t.cur_module)
+		payload = flat.source_type_composition_two(.concat, base, syntax.bracket_from())
+	}
+	if types.unalias_type(t.tc.parse_type(payload)) !is types.Struct {
+		return 0
+	}
+	return if is_optional { flat.source_type_composition_one(.option, payload) } else { payload }
 }
 
 // validate_concrete_struct_map_keys rejects a specialized generic struct or

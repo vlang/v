@@ -444,8 +444,8 @@ pub const node_flag_implicit_slice_clone = u8(16)
 // node_flag_literal_interpolation_text marks a string literal whose source token
 // contained `${...}` as literal text (for example, `\${name}` or a raw string).
 pub const node_flag_literal_interpolation_text = u8(32)
-// node_flag_deferred_generic_init marks a `T{}` whose check awaits comptime unrolling.
-pub const node_flag_deferred_generic_init = u8(32)
+// node_flag_specialized_struct_init marks a literal whose struct type was bound by specialization.
+pub const node_flag_specialized_struct_init = u8(32)
 // node_flag_implicit_result_error_decl marks a synthesized Result error declaration.
 pub const node_flag_implicit_result_error_decl = u8(32)
 // node_flag_result_error_message marks a generated call that reads a panic message from a Result.
@@ -453,6 +453,8 @@ pub const node_flag_result_error_message = u8(32)
 // node_flag_detached_spawn marks a `spawn` whose thread handle is discarded, so the
 // backend starts its thread detached (see Node.is_detached_spawn()).
 pub const node_flag_detached_spawn = u8(64)
+// node_flag_deferred_generic_init defers the struct field checks until the literal is lowered.
+pub const node_flag_deferred_generic_init = u8(64)
 // node_flag_variadic_call preserves the checker's V variadic call selection,
 // including function values whose packed array type does not carry that metadata.
 pub const node_flag_variadic_call = u8(128)

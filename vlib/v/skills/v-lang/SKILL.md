@@ -166,7 +166,7 @@ fn main() {
 
 ## Required fields in generic literals
 
-An empty `T{}` must satisfy the required fields of the concrete struct type.
+A generic struct literal must satisfy the required fields of the concrete struct type.
 Code that intentionally needs a default value before populating those fields can use `$zero(T)`.
 
 ```v failcompile

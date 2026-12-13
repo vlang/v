@@ -3586,7 +3586,8 @@ This example will not compile, since the field `n` isn't explicitly initialized:
 _ = Foo{}
 ```
 
-An empty generic literal `T{}` follows the same rule when `T` is a struct.
+A generic struct literal follows the same initialization rules after its type arguments
+are resolved. This includes literals using a type parameter directly, such as `T{}`.
 Use `$zero(T)` when generic code needs a default value to populate explicitly, for
 example while decoding data. It applies the struct's field defaults without checking
 whether required fields were supplied.

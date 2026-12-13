@@ -95,7 +95,7 @@ pub:
 	// Strict mode also rejects `null` for a value that is not an option. By default,
 	// like in the removed `json` module, `null` is the zero value of a number, bool,
 	// string, enum or time, an empty array or map, and a nested struct with its
-	// default field values if it has no required fields.
+	// default field values.
 	strict bool
 }
 
@@ -1300,15 +1300,7 @@ fn (mut decoder Decoder) decode_value[T](mut val T) ! {
 				decoder.decode_struct_fields(mut val, struct_info)!
 			} else if struct_info.value_kind == .null && !decoder.strict
 				&& decoder.current_idx != 0 {
-				// A nested `null` supplies no fields. Allow defaults for non-required fields.
-				$for field in T.fields {
-					if field.attrs.contains('required') {
-						decoder.decode_error('missing required field `${field.name}`')!
-					}
-					$if field.is_embed {
-						check_required_struct_fields(mut decoder, val.$(field.name), [], '')!
-					}
-				}
+				// In lenient mode a nested `null` uses the struct's field defaults.
 				val = $zero(T)
 				decoder.current_idx++
 			} else {
