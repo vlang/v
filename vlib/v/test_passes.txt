@@ -3,8 +3,7 @@
 .github/workflows/make_sure_ci_run_with_64bit_compiler_test.v
 cmd/tools/vbugreport/c_error_storage_test.v
 cmd/tools/vbugreport/report_test.v
-cmd/tools/vshare/api_test.v
-cmd/tools/vshare/clipboard_test.v
+cmd/tools/vshare/api_and_clipboard_test.v
 cmd/tools/translate_test.v
 cmd/tools/vbump_test.v
 cmd/tools/vcheck_test.v
@@ -18,7 +17,6 @@ cmd/tools/vcover/testdata/example2/runtime_condition_test.v
 cmd/tools/vcover/testdata/simple/t1_test.v
 cmd/tools/vcover/testdata/simple/t2_test.v
 cmd/tools/vcreate/vcreate_init_test.v
-cmd/tools/vcreate/vcreate_new_test.v
 cmd/tools/vdoc/document/doc_private_fn_test.v
 cmd/tools/vdoc/document/doc_test.v
 cmd/tools/vdoc/document/get_parent_mod_issue_14224_test.v
