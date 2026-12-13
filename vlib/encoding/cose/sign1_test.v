@@ -21,6 +21,9 @@ const eddsa_sig01_message = 'D28445A201270300A1044231315454686973206973207468652
 const ecdsa_p256_x_b64u = 'usWxHK2PmfnHKwXPS54m0kTcGJ90UiglWiGahtagnv8'
 const ecdsa_p256_y_b64u = 'IBOL-C3BttVivg-lSreASjpkttcsz-1rb7btKLv8EX4'
 const ecdsa_p256_d_b64u = 'V8kgd2ZBRuh2dgyVINBUqpPDr7BOMGcF22CQMIUHtNM'
+const ecdsa_p256_x = base64.url_decode(ecdsa_p256_x_b64u)
+const ecdsa_p256_y = base64.url_decode(ecdsa_p256_y_b64u)
+const ecdsa_p256_d = base64.url_decode(ecdsa_p256_d_b64u)
 const ecdsa_sig01_message = 'D28445A201260300A10442313154546869732069732074686520636F6E74656E742E58406520BBAF2081D7E0ED0F95F76EB0733D667005F7467CEC4B87B9381A6BA1EDE8E00DF29F32A37230F39A842A54821FDD223092819D7728EFB9D3A0080B75380B'
 const key_bound_unprotected_alg_message = 'D28440A201260442313154546869732069732074686520636F6E74656E742E584087DB0D2E5571843B78AC33ECB2830DF7B6E0A4D5B7376DE336B23C591C90C425317E56127FBE04370097CE347087B233BF722B64072BEB4486BDA4031D27244F'
 
@@ -42,9 +45,7 @@ fn sign1_unchecked(payload []u8, key Key, protected Headers, unprotected Headers
 
 fn test_sign1_eddsa_matches_reference_vector() {
 	// EdDSA is deterministic, so we can match the reference bytes-exact.
-	d := hex.decode(eddsa_d_hex)!
-	x := hex.decode(eddsa_x_hex)!
-	key := Key.okp_private(.ed25519, x, d)
+	key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	hp.content_type_int = u64(0)
@@ -56,37 +57,29 @@ fn test_sign1_eddsa_matches_reference_vector() {
 }
 
 fn test_verify1_accepts_reference_eddsa_message() {
-	x := hex.decode(eddsa_x_hex)!
-	pub_key := Key.okp_public(.ed25519, x)
+	pub_key := Key.okp_public(.ed25519, eddsa_x)
 	msg := hex.decode(eddsa_sig01_message)!
 	payload := verify1(msg, pub_key)!
 	assert payload == sample_text.bytes()
 }
 
 fn test_verify1_accepts_reference_ecdsa_p256_message() {
-	x := base64.url_decode(ecdsa_p256_x_b64u)
-	y := base64.url_decode(ecdsa_p256_y_b64u)
-	pub_key := Key.ec2_public(.p_256, x, y)
+	pub_key := Key.ec2_public(.p_256, ecdsa_p256_x, ecdsa_p256_y)
 	msg := hex.decode(ecdsa_sig01_message)!
 	payload := verify1(msg, pub_key)!
 	assert payload == sample_text.bytes()
 }
 
 fn test_verify1_accepts_key_bound_unprotected_algorithm() {
-	x := base64.url_decode(ecdsa_p256_x_b64u)
-	y := base64.url_decode(ecdsa_p256_y_b64u)
-	mut key := Key.ec2_public(.p_256, x, y)
+	mut key := Key.ec2_public(.p_256, ecdsa_p256_x, ecdsa_p256_y)
 	key.alg = .es256
 	payload := verify1(hex.decode(key_bound_unprotected_alg_message)!, key)!
 	assert payload == sample_text.bytes()
 }
 
 fn test_sign1_ecdsa_p256_roundtrip() {
-	x := base64.url_decode(ecdsa_p256_x_b64u)
-	y := base64.url_decode(ecdsa_p256_y_b64u)
-	d := base64.url_decode(ecdsa_p256_d_b64u)
-	priv_key := Key.ec2_private(.p_256, x, y, d)
-	pub_key := Key.ec2_public(.p_256, x, y)
+	priv_key := Key.ec2_private(.p_256, ecdsa_p256_x, ecdsa_p256_y, ecdsa_p256_d)
+	pub_key := Key.ec2_public(.p_256, ecdsa_p256_x, ecdsa_p256_y)
 	mut hp := Headers{}
 	hp.algorithm = .es256
 	mut hu := Headers{}
@@ -97,8 +90,7 @@ fn test_sign1_ecdsa_p256_roundtrip() {
 }
 
 fn test_verify1_rejects_tampered_payload() {
-	x := hex.decode(eddsa_x_hex)!
-	pub_key := Key.okp_public(.ed25519, x)
+	pub_key := Key.okp_public(.ed25519, eddsa_x)
 	mut msg := hex.decode(eddsa_sig01_message)!
 	// Find the last byte of the payload bstr and flip a bit. The payload
 	// "This is the content." (20 bytes) starts after the unprotected
@@ -274,18 +266,18 @@ fn test_sign1_detached_payload_omits_payload_in_message() {
 }
 
 fn test_verify1_rejects_detached_override_of_attached_payload() {
-	d := hex.decode(eddsa_d_hex)!
-	x := hex.decode(eddsa_x_hex)!
+	priv_key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
+	pub_key := Key.okp_public(.ed25519, eddsa_x)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	signed := sign1('attached'.bytes(), Key.okp_private(.ed25519, x, d), protected: hp)!
-	if _ := verify1(signed, Key.okp_public(.ed25519, x), detached_payload: 'other'.bytes()) {
+	signed := sign1('attached'.bytes(), priv_key, protected: hp)!
+	if _ := verify1(signed, pub_key, detached_payload: 'other'.bytes()) {
 		assert false, 'detached input must not override an attached payload'
 	} else {
 		assert err.msg().contains('cannot be used when the message contains an attached payload')
 	}
 	msg := Sign1Message.decode(signed)!
-	if _ := msg.verify(Key.okp_public(.ed25519, x), 'other'.bytes(), []u8{}) {
+	if _ := msg.verify(pub_key, 'other'.bytes(), []u8{}) {
 		assert false, 'low-level verification must not override an attached payload'
 	} else {
 		assert err.msg().contains('does not match the attached message payload')
@@ -294,7 +286,7 @@ fn test_verify1_rejects_detached_override_of_attached_payload() {
 		protected: hp
 		payload:   'attached'.bytes()
 	}
-	if _ := unsigned.sign(Key.okp_private(.ed25519, x, d), 'other'.bytes(), []u8{}) {
+	if _ := unsigned.sign(priv_key, 'other'.bytes(), []u8{}) {
 		assert false, 'low-level signing must not override an attached payload'
 	} else {
 		assert err.msg().contains('does not match the attached message payload')
@@ -335,8 +327,7 @@ fn test_sign1_enforces_key_operations() {
 }
 
 fn test_sign1_rejects_ed25519_public_key_mismatching_seed() {
-	d := hex.decode(eddsa_d_hex)!
-	key := Key.okp_private(.ed25519, []u8{len: 32}, d)
+	key := Key.okp_private(.ed25519, []u8{len: 32}, eddsa_d)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	if _ := key.encode() {
@@ -363,17 +354,15 @@ fn test_sign1_derives_public_key_when_private_okp_x_is_absent() {
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	signed := sign1('payload'.bytes(), key, protected: hp)!
-	public_key := Key.okp_public(.ed25519, hex.decode(eddsa_x_hex)!)
+	public_key := Key.okp_public(.ed25519, eddsa_x)
 	assert verify1(signed, public_key)! == 'payload'.bytes()
 	assert verify1(signed, key)! == 'payload'.bytes()
 }
 
 fn test_sign1_rejects_ec_public_coordinates_mismatching_scalar() {
-	mut x := base64.url_decode(ecdsa_p256_x_b64u)
-	y := base64.url_decode(ecdsa_p256_y_b64u)
-	d := base64.url_decode(ecdsa_p256_d_b64u)
+	mut x := ecdsa_p256_x.clone()
 	x[0] ^= 1
-	key := Key.ec2_private(.p_256, x, y, d)
+	key := Key.ec2_private(.p_256, x, ecdsa_p256_y, ecdsa_p256_d)
 	mut hp := Headers{}
 	hp.algorithm = .es256
 	if _ := sign1('payload'.bytes(), key, protected: hp) {
