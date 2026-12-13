@@ -2651,6 +2651,9 @@ fn (g &FlatGen) interface_method_call_cname(method_key string) string {
 fn (mut g FlatGen) interface_custom_str_expr(type_name_id u32, typ types.Type, expr string) ?string {
 	type_name := flat.source_type_name(type_name_id)
 	method_key := g.tc.concrete_method_signature_key(type_name_id, 'str') or { return none }
+	if g.tc.is_declared_unsafe_fn(method_key) {
+		return none
+	}
 	if typ is types.Alias {
 		direct_key := '${type_name}.str'
 		qualified_key := '${flat.source_type_name(g.tc.qualify_type_name(type_name_id))}.str'

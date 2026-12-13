@@ -5588,7 +5588,8 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		if tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id)
 			&& !tc.current_fn_declared_unsafe()
 			&& !tc.node_is_in_translated_file(id)
-			&& (tc.is_declared_unsafe_fn(info.name) || tc.is_builtin_unsafe_c_call(node, info.name))
+			&& (info.is_unsafe_interface_method || tc.is_declared_unsafe_fn(info.name)
+				|| tc.is_builtin_unsafe_c_call(node, info.name))
 			&& info.name !in ['map.delete', 'builtin.map.delete'] && !calls_safe_array_repeat {
 			if info.has_receiver && callee.kind == .selector {
 				method_name := info.name.trim_string_left('main.')
@@ -5830,7 +5831,8 @@ fn os_raw_io_unsupported_type_message(path string, type_name string) string {
 	return 'contains field `${path}` of type `${type_name}`'
 }
 
-fn (tc &TypeChecker) is_declared_unsafe_fn(name string) bool {
+// is_declared_unsafe_fn reports whether the resolved declaration requires `unsafe`.
+pub fn (tc &TypeChecker) is_declared_unsafe_fn(name string) bool {
 	if tc.unsafe_fn_bloom.excludes(name, u64(tc.unsafe_fn_modules.len)) {
 		return false
 	}

@@ -709,6 +709,21 @@ fn test_system_libc_preamble_uses_system_pointer_types() {
 	assert !c_code.contains('typedef __UINTPTR_TYPE__ uintptr_t;')
 }
 
+fn test_preamble_clears_fortified_macros_after_system_and_target_headers() {
+	for target_headers in [false, true] {
+		mut g := FlatGen.new()
+		g.set_target_libc_headers(target_headers)
+		g.add_c_directive('main', '#include <stdint.h>', false)
+		g.preamble()
+		c_code := g.sb.str()
+		header := c_code.last_index('#include <string.h>') or { panic('missing string header') }
+		for name in ['memcpy', 'memmove', 'memset', 'snprintf'] {
+			undef := c_code.last_index('#undef ${name}') or { panic('missing undef for ${name}') }
+			assert undef > header, 'target_headers=${target_headers}, name=${name}'
+		}
+	}
+}
+
 fn test_target_libc_preamble_emits_only_thread_type_for_type_only_usage() {
 	mut g := FlatGen.new()
 	g.set_target_libc_headers(true)

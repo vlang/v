@@ -26,7 +26,8 @@ fn test_proof_cache_rejects_corrupt_truncated_and_foreign_records() ! {
 	cache := ProofCache{ directory: directory, key: proof_cache_key('query', 'identity', SolverConfig{}) }
 	assert !cache.contains_proof()
 	for record in ['', 'unsat', 'unsat\n', '${proof_cache_schema}\n${cache.key}\nsat\n',
-		'${proof_cache_schema}\nwrong-key\nunsat\n', cache.record() + 'garbage', cache.record()[..10]] {
+		'${proof_cache_schema}\nwrong-key\nunsat\n', cache.record() + 'garbage', cache.record()[..10],
+		cache.record().replace('unsat', 'UNSAT')] {
 		os.write_file(cache.path(), record)!
 		assert !cache.contains_proof(), record
 	}
@@ -42,6 +43,136 @@ fn test_proof_cache_rejects_corrupt_truncated_and_foreign_records() ! {
 		os.symlink(other, cache.path())!
 		assert !cache.contains_proof()
 	}
+}
+
+fn test_proof_cache_stores_the_exact_record_bytes_on_every_platform() ! {
+	// store_proof only stats the solver, so any regular file stands in for it.
+	directory := cache_test_directory()!
+	defer { os.rmdir_all(directory) or {} }
+	executable := os.join_path(directory, 'solver')
+	os.write_file(executable, 'stand-in solver')!
+	cache := ProofCache{
+		directory: directory
+		key:       proof_cache_key('query', 'identity', SolverConfig{})
+		snapshot:  os.stat(executable)!
+		context:   solver_cache_context()
+	}
+	cache.store_proof(executable)!
+	// Text-mode writes on Windows would turn each record newline into CRLF.
+	assert os.read_bytes(cache.path())! == cache.record().bytes()
+	assert cache.contains_proof()
+}
+
+fn test_proof_cache_replaces_an_invalid_regular_record() ! {
+	directory := cache_test_directory()!
+	defer { os.rmdir_all(directory) or {} }
+	executable := os.join_path(directory, 'solver')
+	os.write_file(executable, 'stand-in solver')!
+	cache := ProofCache{
+		directory: directory
+		key:       proof_cache_key('query', 'identity', SolverConfig{})
+		snapshot:  os.stat(executable)!
+		context:   solver_cache_context()
+	}
+	// Older Windows builds wrote the record in text mode, with CRLF line endings.
+	for stale in [cache.record().replace('\n', '\r\n'), cache.record()[..10]] {
+		os.write_file(cache.path(), stale)!
+		assert !cache.contains_proof()
+		// One writer: on Windows a replace fails while another handle reads the file,
+		// and a later store of the same proof tries again.
+		cache.store_proof(executable)!
+		assert cache.contains_proof()
+		assert os.read_bytes(cache.path())! == cache.record().bytes()
+		assert os.ls(directory)!.len == 2
+	}
+}
+
+fn test_proof_cache_leaves_a_valid_record_in_place() ! {
+	directory := cache_test_directory()!
+	defer { os.rmdir_all(directory) or {} }
+	executable := os.join_path(directory, 'solver')
+	os.write_file(executable, 'stand-in solver')!
+	cache := ProofCache{
+		directory: directory
+		key:       proof_cache_key('query', 'identity', SolverConfig{})
+		snapshot:  os.stat(executable)!
+		context:   solver_cache_context()
+	}
+	cache.store_proof(executable)!
+	// A replaced record would carry the time of the second store, not this one.
+	os.utime(cache.path(), 1_000_000_000, 1_000_000_000)!
+	cache.store_proof(executable)!
+	assert os.file_last_mod_unix(cache.path()) == 1_000_000_000
+	assert os.ls(directory)!.len == 2
+}
+
+fn test_proof_cache_rejects_a_hard_linked_record() ! {
+	directory := cache_test_directory()!
+	defer { os.rmdir_all(directory) or {} }
+	cache := ProofCache{ directory: directory, key: proof_cache_key('query', 'identity', SolverConfig{}) }
+	os.write_file(cache.path(), cache.record())!
+	assert cache.contains_proof()
+	// A second name lets another path change the record behind the cache.
+	os.link(cache.path(), os.join_path(directory, 'second name'))!
+	assert !cache.contains_proof()
+}
+
+fn test_proof_cache_rejects_a_record_owned_by_another_account() ! {
+	$if windows {
+		return
+	}
+	// Only root can give a file to another account; CI containers often run as root.
+	if os.geteuid() != 0 {
+		eprintln('skipped: needs root to create a file owned by another account')
+		return
+	}
+	directory := cache_test_directory()!
+	defer { os.rmdir_all(directory) or {} }
+	cache := ProofCache{ directory: directory, key: proof_cache_key('query', 'identity', SolverConfig{}) }
+	os.write_file(cache.path(), cache.record())!
+	os.chmod(cache.path(), 0o600)!
+	assert cache.contains_proof()
+	os.chown(cache.path(), 65534, 65534)!
+	assert !cache.contains_proof()
+}
+
+fn test_proof_cache_refuses_to_store_under_a_changed_solver_context() ! {
+	directory := cache_test_directory()!
+	defer { os.rmdir_all(directory) or {} }
+	executable := os.join_path(directory, 'solver')
+	os.write_file(executable, 'stand-in solver')!
+	cache := ProofCache{
+		directory: directory
+		key:       proof_cache_key('query', 'identity', SolverConfig{})
+		snapshot:  os.stat(executable)!
+		context:   solver_cache_context() + ' changed'
+	}
+	cache.store_proof(executable) or {
+		assert err.msg().contains('solver identity changed')
+		assert !os.exists(cache.path())
+		return
+	}
+	assert false, 'store_proof accepted a changed solver context'
+}
+
+fn test_proof_cache_leaves_a_directory_at_the_record_path() ! {
+	directory := cache_test_directory()!
+	defer { os.rmdir_all(directory) or {} }
+	executable := os.join_path(directory, 'solver')
+	os.write_file(executable, 'stand-in solver')!
+	cache := ProofCache{
+		directory: directory
+		key:       proof_cache_key('query', 'identity', SolverConfig{})
+		snapshot:  os.stat(executable)!
+		context:   solver_cache_context()
+	}
+	os.mkdir(cache.path())!
+	cache.store_proof(executable)!
+	assert os.is_dir(cache.path())
+	// `os.rename` moves a file into a directory that holds the target name.
+	assert os.ls(cache.path())!.len == 0
+	assert !cache.contains_proof()
+	assert os.ls(directory)!.len == 2
 }
 
 fn cache_test_solver(directory string) !string {
@@ -176,6 +307,20 @@ fn test_proof_cache_publishes_complete_records_and_ignores_abandoned_temporaries
 fn cache_test_store(cache ProofCache, executable string) bool {
 	cache.store_proof(executable) or { return cache.contains_proof() }
 	return cache.contains_proof()
+}
+
+fn test_proof_cache_record_is_written_byte_exact() ! {
+	directory := cache_test_directory()!
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'record.proof')
+	record := '${proof_cache_schema}\nkey\nunsat\n'
+	write_proof_record(path, record)!
+	// On Windows a text-mode write would store CRLF and be three bytes longer.
+	assert os.file_size(path) == record.len
+	assert os.read_file(path)! == record
+	// Exclusive creation: a second write never truncates the published record.
+	write_proof_record(path, 'other') or {}
+	assert os.read_file(path)! == record
 }
 
 fn test_proof_cache_rejects_shared_writable_and_symlink_directories() ! {
