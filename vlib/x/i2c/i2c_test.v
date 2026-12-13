@@ -148,3 +148,14 @@ fn test_close_unopened_bus() {
 		}
 	}
 }
+
+fn test_incomplete_transfer() ! {
+	check_transfer_count(2, 2)!
+	for count in [0, 1] {
+		check_transfer_count(count, 2) or {
+			assert err.msg().contains('incomplete transfer')
+			continue
+		}
+		assert false
+	}
+}

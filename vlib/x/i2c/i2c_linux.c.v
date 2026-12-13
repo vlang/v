@@ -76,9 +76,11 @@ pub fn (mut b Bus) transfer(address u8, write []u8, read_len int) ![]u8 {
 		msgs:  msgs_ptr
 		nmsgs: u32(nmsgs)
 	}
-	if C.ioctl(i32(b.fd), C.I2C_RDWR, voidptr(&data)) < 0 {
+	completed := C.ioctl(i32(b.fd), C.I2C_RDWR, voidptr(&data))
+	if completed < 0 {
 		return error('i2c: transfer to 0x${address:02x} failed: ${os.posix_get_error_msg(int(C.errno))}')
 	}
+	check_transfer_count(int(completed), nmsgs)!
 	return read_buf
 }
 

@@ -70,3 +70,9 @@ pub fn (mut b Bus) write_reg(address u8, reg u8, data []u8) ! {
 	payload << data
 	b.transfer(address, payload, 0)!
 }
+
+fn check_transfer_count(completed int, expected int) ! {
+	if completed != expected {
+		return error('i2c: incomplete transfer: completed ${completed} of ${expected} messages')
+	}
+}
