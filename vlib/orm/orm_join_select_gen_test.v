@@ -8,13 +8,16 @@
 import orm
 
 // select_users is the smallest config that produces a column list.
-fn select_users() orm.SelectConfig {
-	return orm.SelectConfig{
-		table:  orm.Table{
-			name: 'user'
-		}
-		fields: ['id', 'name']
+const select_users = orm.SelectConfig{
+	table:  orm.Table{
+		name: 'user'
 	}
+	fields: ['id', 'name']
+}
+
+const where_name_equals = orm.QueryData{
+	fields: ['name']
+	kinds:  [.eq]
 }
 
 // joined adds a single JOIN to `cfg` and returns the generated statement.
@@ -39,25 +42,25 @@ fn test_join_every_kind_renders_its_own_keyword() {
 	// Measured: `JoinType.to_str()` decides the keyword, and the ON clause
 	// always quotes the table, the left column, the right table and the right
 	// column, whatever the join kind.
-	assert joined(select_users(), .inner, 'post', 'id', 'user_id', '') == "SELECT 'id', 'name' FROM 'user' INNER JOIN 'post' ON 'user'.'id' = 'post'.'user_id';"
-	assert joined(select_users(), .left, 'post', 'id', 'user_id', '') == "SELECT 'id', 'name' FROM 'user' LEFT JOIN 'post' ON 'user'.'id' = 'post'.'user_id';"
-	assert joined(select_users(), .right, 'post', 'id', 'user_id', '') == "SELECT 'id', 'name' FROM 'user' RIGHT JOIN 'post' ON 'user'.'id' = 'post'.'user_id';"
-	assert joined(select_users(), .full_outer, 'tag', 'id', 'user_id', '') == "SELECT 'id', 'name' FROM 'user' FULL OUTER JOIN 'tag' ON 'user'.'id' = 'tag'.'user_id';"
+	assert joined(select_users, .inner, 'post', 'id', 'user_id', '') == "SELECT 'id', 'name' FROM 'user' INNER JOIN 'post' ON 'user'.'id' = 'post'.'user_id';"
+	assert joined(select_users, .left, 'post', 'id', 'user_id', '') == "SELECT 'id', 'name' FROM 'user' LEFT JOIN 'post' ON 'user'.'id' = 'post'.'user_id';"
+	assert joined(select_users, .right, 'post', 'id', 'user_id', '') == "SELECT 'id', 'name' FROM 'user' RIGHT JOIN 'post' ON 'user'.'id' = 'post'.'user_id';"
+	assert joined(select_users, .full_outer, 'tag', 'id', 'user_id', '') == "SELECT 'id', 'name' FROM 'user' FULL OUTER JOIN 'tag' ON 'user'.'id' = 'tag'.'user_id';"
 }
 
 fn test_join_without_an_explicit_left_table_uses_the_config_table() {
 	// Measured: an empty `on_left_table` falls back to `cfg.table.name`, so the
 	// joined table is resolved against the table being selected from.
-	assert joined(select_users(), .inner, 'post', 'id', 'user_id', '') == "SELECT 'id', 'name' FROM 'user' INNER JOIN 'post' ON 'user'.'id' = 'post'.'user_id';"
+	assert joined(select_users, .inner, 'post', 'id', 'user_id', '') == "SELECT 'id', 'name' FROM 'user' INNER JOIN 'post' ON 'user'.'id' = 'post'.'user_id';"
 }
 
 fn test_join_with_an_explicit_left_table_uses_the_name_it_was_given() {
-	assert joined(select_users(), .left, 'post', 'id', 'user_id', 'account') == "SELECT 'id', 'name' FROM 'user' LEFT JOIN 'post' ON 'account'.'id' = 'post'.'user_id';"
+	assert joined(select_users, .left, 'post', 'id', 'user_id', 'account') == "SELECT 'id', 'name' FROM 'user' LEFT JOIN 'post' ON 'account'.'id' = 'post'.'user_id';"
 }
 
 fn test_join_is_emitted_between_the_from_and_the_where() {
 	cfg := orm.SelectConfig{
-		...select_users()
+		...select_users
 		has_where: true
 		has_order: true
 		order:     'name'
@@ -72,16 +75,13 @@ fn test_join_is_emitted_between_the_from_and_the_where() {
 			},
 		]
 	}
-	query := orm.orm_select_gen(cfg, "'", true, '?', 0, orm.QueryData{
-		fields: ['name']
-		kinds:  [.eq]
-	})
+	query := orm.orm_select_gen(cfg, "'", true, '?', 0, where_name_equals)
 	assert query == "SELECT 'id', 'name' FROM 'user' INNER JOIN 'post' ON 'user'.'id' = 'post'.'user_id' WHERE 'name' = ?0 ORDER BY 'name' ASC;"
 }
 
 fn test_two_joins_are_emitted_in_order() {
 	cfg := orm.SelectConfig{
-		...select_users()
+		...select_users
 		joins: [
 			orm.JoinConfig{
 				kind:         .inner
@@ -110,7 +110,7 @@ fn test_two_joins_are_emitted_in_order() {
 
 fn test_join_quote_character_is_shared_with_the_rest_of_the_query() {
 	cfg := orm.SelectConfig{
-		...select_users()
+		...select_users
 		joins: [
 			orm.JoinConfig{
 				kind:         .left
@@ -213,7 +213,7 @@ fn test_asc_order_renders_the_asc_keyword() {
 	// column; the pair of a real column and the default direction is what the
 	// chained callers actually generate.
 	query := orm.orm_select_gen(orm.SelectConfig{
-		...select_users()
+		...select_users
 		has_order:  true
 		order:      'name'
 		order_type: .asc
@@ -223,7 +223,7 @@ fn test_asc_order_renders_the_asc_keyword() {
 
 fn test_desc_order_renders_the_desc_keyword_for_a_named_column() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		...select_users()
+		...select_users
 		has_order:  true
 		order:      'name'
 		order_type: .desc
@@ -233,7 +233,7 @@ fn test_desc_order_renders_the_desc_keyword_for_a_named_column() {
 
 fn test_order_column_may_be_table_qualified() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		...select_users()
+		...select_users
 		has_order:  true
 		order:      'post::v_orm_table::created_at'
 		order_type: .asc
@@ -246,14 +246,11 @@ fn test_placeholders_without_numbering() {
 	// offset share one shape, which is what the drivers that bind by position
 	// need.
 	query := orm.orm_select_gen(orm.SelectConfig{
-		...select_users()
+		...select_users
 		has_where:  true
 		has_limit:  true
 		has_offset: true
-	}, "'", false, '?', 0, orm.QueryData{
-		fields: ['name']
-		kinds:  [.eq]
-	})
+	}, "'", false, '?', 0, where_name_equals)
 	assert query == "SELECT 'id', 'name' FROM 'user' WHERE 'name' = ? LIMIT ? OFFSET ?;"
 }
 
