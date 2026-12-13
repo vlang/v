@@ -74,6 +74,16 @@ fn test_if_range_holds() {
 
 // ---------- send_file integration tests (in-process) ----------
 
+const conditional_read_path = os.join_path(os.vtmp_dir(), 'veb_conditional_read_${os.getpid()}.txt')
+
+fn testsuite_begin() {
+	os.write_file(conditional_read_path, '0123456789abcde')!
+}
+
+fn testsuite_end() {
+	os.rm(conditional_read_path) or {}
+}
+
 fn conditional_fixture() string {
 	path := os.join_path(os.temp_dir(), 'veb_conditional_test_fixture.txt')
 	os.write_file(path, '0123456789abcde') or { panic(err) }
@@ -159,8 +169,7 @@ fn test_static_takeover_head_has_no_body() {
 }
 
 fn test_static_if_none_match_combines_repeated_fields() {
-	path := conditional_fixture()
-	defer { os.rm(path) or {} }
+	path := conditional_read_path
 	first := conditional_send_file(path, {}, false)
 	etag := first.res.header.get(.etag) or { panic('missing etag') }
 	for takeover in [false, true] {
@@ -185,8 +194,7 @@ fn test_static_if_none_match_combines_repeated_fields() {
 }
 
 fn test_static_empty_if_none_match_still_overrides_modified_since() {
-	path := conditional_fixture()
-	defer { os.rm(path) or {} }
+	path := conditional_read_path
 	future := time.unix(os.file_last_mod_unix(path) + 3600).http_header_string()
 	for takeover in [false, true] {
 		for method in [http.Method.get, .head] {
@@ -209,10 +217,7 @@ fn test_static_empty_if_none_match_still_overrides_modified_since() {
 }
 
 fn test_static_uncompressed_carries_validators() {
-	path := conditional_fixture()
-	defer {
-		os.rm(path) or {}
-	}
+	path := conditional_read_path
 	ctx := conditional_send_file(path, {}, false)
 	assert ctx.res.status_code == 200
 	assert ctx.return_type == .file
@@ -224,10 +229,7 @@ fn test_static_uncompressed_carries_validators() {
 }
 
 fn test_static_if_none_match_returns_304() {
-	path := conditional_fixture()
-	defer {
-		os.rm(path) or {}
-	}
+	path := conditional_read_path
 	first := conditional_send_file(path, {}, false)
 	etag := first.res.header.get(.etag) or { panic('missing etag') }
 	ctx := conditional_send_file(path, {
@@ -240,10 +242,7 @@ fn test_static_if_none_match_returns_304() {
 }
 
 fn test_static_if_modified_since_returns_304() {
-	path := conditional_fixture()
-	defer {
-		os.rm(path) or {}
-	}
+	path := conditional_read_path
 	first := conditional_send_file(path, {}, false)
 	last_modified := first.res.header.get(.last_modified) or { panic('missing last-modified') }
 	ctx := conditional_send_file(path, {
@@ -253,10 +252,7 @@ fn test_static_if_modified_since_returns_304() {
 }
 
 fn test_static_stale_validators_serve_full_body() {
-	path := conditional_fixture()
-	defer {
-		os.rm(path) or {}
-	}
+	path := conditional_read_path
 	ctx := conditional_send_file(path, {
 		'If-None-Match':     '"0-0"'
 		'If-Modified-Since': 'Tue, 01 Jan 1980 00:00:00 GMT'
@@ -271,10 +267,7 @@ fn test_static_stale_validators_serve_full_body() {
 }
 
 fn test_static_takeover_range_returns_206() {
-	path := conditional_fixture()
-	defer {
-		os.rm(path) or {}
-	}
+	path := conditional_read_path
 	ctx := conditional_send_file(path, {
 		'Range': 'bytes=0-3'
 	}, true)
@@ -291,10 +284,7 @@ fn test_static_takeover_range_returns_206() {
 }
 
 fn test_static_unsatisfiable_range_returns_416() {
-	path := conditional_fixture()
-	defer {
-		os.rm(path) or {}
-	}
+	path := conditional_read_path
 	ctx := conditional_send_file(path, {
 		'Range': 'bytes=99-'
 	}, true)
@@ -303,10 +293,7 @@ fn test_static_unsatisfiable_range_returns_416() {
 }
 
 fn test_static_range_falls_back_to_200_when_unsupported() {
-	path := conditional_fixture()
-	defer {
-		os.rm(path) or {}
-	}
+	path := conditional_read_path
 	// Streaming transports have no offset support: full body, still legal.
 	full := conditional_send_file(path, {
 		'Range': 'bytes=0-3'
@@ -338,8 +325,7 @@ fn test_static_etag_changes_for_same_size_and_mtime_rewrite() {
 }
 
 fn test_static_if_range_requires_exact_strong_validator() {
-	path := conditional_fixture()
-	defer { os.rm(path) or {} }
+	path := conditional_read_path
 	first := conditional_send_file(path, {}, false)
 	tag := first.res.header.get(.etag) or { panic('missing etag') }
 	for invalid in ['W/' + tag, tag + ', "other"', '*', 'Wed, 21 Oct 2099 07:28:00 GMT'] {
