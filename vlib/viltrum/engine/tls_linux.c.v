@@ -122,9 +122,12 @@ fn new_tls_server(o TlsOptions, logs bool, h2 bool) !&TlsServer {
 	return s
 }
 
-// free releases what new_tls_server set up. cold: the startup check only; workers
-// keep theirs for the life of the process.
+// free releases the listener after all of its connections have closed.
 fn (mut s TlsServer) free() {
+	s.gcm.release()
+	for mut p in s.old {
+		p.free()
+	}
 	if !isnil(s.pair) {
 		s.pair.free()
 	}
