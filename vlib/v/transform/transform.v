@@ -2891,6 +2891,9 @@ pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, t
 	t.collect_interface_boxed_types()
 	t.refresh_interface_impl_indexes_for_boxed_types()
 	t.seed_cached_monomorph_specs(cached_specs)
+	if !t.only_collects_diagnostics() {
+		t.request_meta_library_instances()
+	}
 	t.monomorph_profile('mono wrapper prepare: ${time.ticks() - debug_started} ms')
 	base_node_count := t.a.nodes.len
 	mut late_log_start := t.used_fns_log.len

@@ -16178,6 +16178,7 @@ pub fn run(args []string) {
 			pre_tc.meta_preserve_generics = true
 			meta_monomorphized = check_concrete_generic_bodies_of_check(mut a, mut pre_tc, true)
 			pre_tc.meta_preserve_generics = false
+			erase_meta_library_instances(mut a, &pre_tc)
 			if pre_tc.errors.len > 0 {
 				print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture,
 					fatal_errors, check_only, message_limit, skip_notices)

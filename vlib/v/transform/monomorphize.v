@@ -984,6 +984,20 @@ fn (mut t Transformer) prepare_meta_retained_specializations() {
 	}
 }
 
+// request_meta_library_instances specializes the library instances that the check
+// before compile-time execution cloned without lowering their bodies. That check already
+// renamed the calls of the program to them, so no call is left to request them.
+fn (mut t Transformer) request_meta_library_instances() {
+	if isnil(t.tc) || t.tc.meta_library_instances.len == 0 {
+		return
+	}
+	decls := t.cached_generic_fn_decls()
+	for instance in t.tc.meta_library_instances {
+		decl := decls[instance.decl_key] or { continue }
+		t.request_generic_fn_specialization(decl, instance.args)
+	}
+}
+
 // mark_meta_retained_specializations_transformed keeps the transform stage away from the
 // instances that compile-time execution kept: checking them before evaluation already
 // lowered their bodies, and monomorphization reuses them as they are. Lowering one again
@@ -5173,6 +5187,15 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		started := t.specialization_profile.start()
 		t.transform_specialized_fn_body(clone_id, specialization_nodes_start, decl.module, decl.file, generic_params, concrete_args_source_ids, decl.node.value, validate_return)
 		t.specialization_profile.record(.specialized_body_lowering, started)
+	} else if preserve_generic_source {
+		// The check before compile-time execution keeps its instances for code
+		// generation. The build specializes this one again, lowering its body.
+		mut mtc := unsafe { &types.TypeChecker(voidptr(t.tc)) }
+		mtc.meta_library_instances << types.MetaLibraryInstance{
+			node:     int(clone_id)
+			decl_key: decl.key.clone()
+			args:     concrete_args_source_ids.clone()
+		}
 	}
 	was_boxed_types_frozen := t.interface_boxed_types_frozen
 	t.interface_boxed_types_frozen = false

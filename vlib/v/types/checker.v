@@ -1180,6 +1180,16 @@ mut:
 	after   string
 }
 
+// MetaLibraryInstance is an instance of a library generic that the check before
+// compile-time execution cloned without lowering its body. The build erases the clone
+// and specializes the generic again, as it does without compile-time execution.
+pub struct MetaLibraryInstance {
+pub:
+	node     int    // the clone, which the build erases
+	decl_key string // the generic declaration
+	args     []u32  // the canonical type arguments
+}
+
 // TypeChecker represents type checker data used by types.
 @[heap]
 pub struct TypeChecker {
@@ -1415,6 +1425,9 @@ pub mut:
 	// transform_borrow_handover_unused says that no monomorphization stage follows
 	// the transform stage, so the summaries above have no reader.
 	transform_borrow_handover_unused bool
+	// The instances of library generics that the check before compile-time execution
+	// cloned without lowering their bodies (see transform.request_meta_library_instances).
+	meta_library_instances []MetaLibraryInstance
 	// Methods used as *values* (`recv.method` passed as a callback), recorded per enclosing
 	// function during semantic checking — which has full scope/type info, runs before
 	// markused, and (unlike a call) routes a value-context selector through check_selector.
