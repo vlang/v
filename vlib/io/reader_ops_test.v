@@ -2,30 +2,25 @@ module io
 
 import os
 
-// ChunkReader serves its chunks one read at a time and then reports Eof, so
-// combinators can be tested over short reads without a real stream.
+// ChunkReader stops at split_at when a test needs a short read before EOF.
 struct ChunkReader {
-	chunks []string
+	data     string
+	split_at int
 mut:
-	index  int
 	offset int
 }
 
 fn (mut c ChunkReader) read(mut buf []u8) !int {
-	if c.index == c.chunks.len {
+	if c.offset == c.data.len {
 		return Eof{}
 	}
-	chunk := c.chunks[c.index]
-	remaining := chunk.len - c.offset
+	end := if c.offset < c.split_at { c.split_at } else { c.data.len }
+	remaining := end - c.offset
 	n := if buf.len < remaining { buf.len } else { remaining }
 	for i in 0 .. n {
-		buf[i] = chunk[c.offset + i]
+		buf[i] = c.data[c.offset + i]
 	}
 	c.offset += n
-	if c.offset == chunk.len {
-		c.index++
-		c.offset = 0
-	}
 	return n
 }
 
@@ -47,7 +42,7 @@ fn drain(mut r Reader) []u8 {
 
 fn test_limited_reader() {
 	mut cr := ChunkReader{
-		chunks: ['abcdefghij']
+		data: 'abcdefghij'
 	}
 	mut l := limited_reader(cr, 4)
 	assert drain(mut l) == 'abcd'.bytes()
@@ -68,7 +63,7 @@ fn test_tee_reader_mirrors() {
 		os.rm(path) or {}
 	}
 	cr := &ChunkReader{
-		chunks: ['hi']
+		data: 'hi'
 	}
 	tr := tee_reader(cr, w)
 	assert drain(mut Reader(tr)) == 'hi'.bytes()
@@ -78,10 +73,10 @@ fn test_tee_reader_mirrors() {
 
 fn test_multi_reader_concatenates() {
 	mut c1 := &ChunkReader{
-		chunks: ['ab']
+		data: 'ab'
 	}
 	mut c2 := &ChunkReader{
-		chunks: ['cd']
+		data: 'cd'
 	}
 	mut m := multi_reader([Reader(c1), Reader(c2)])
 	assert drain(mut Reader(m)) == 'abcd'.bytes()
@@ -96,7 +91,7 @@ fn test_multi_reader_concatenates() {
 
 fn test_section_reader_window() {
 	mut cr := ChunkReader{
-		chunks: ['abcdefghij']
+		data: 'abcdefghij'
 	}
 	mut s := section_reader(cr, 5)
 	assert drain(mut Reader(s)) == 'abcde'.bytes()
@@ -110,7 +105,8 @@ fn test_section_reader_window() {
 
 fn test_read_byte_and_full() {
 	mut c := ChunkReader{
-		chunks: ['x', 'yz']
+		data:     'xyz'
+		split_at: 1
 	}
 	assert read_byte(mut Reader(c))! == `x`
 	assert read_byte(mut Reader(c))! == `y`
@@ -131,7 +127,7 @@ fn test_read_byte_and_full() {
 
 fn test_buffered_read_byte_and_unread() {
 	mut cr := ChunkReader{
-		chunks: ['hey']
+		data: 'hey'
 	}
 	mut br := new_buffered_reader(reader: cr, cap: 8)
 	defer {
@@ -185,8 +181,8 @@ fn (mut r OpsRecoveringReader) read(mut buf []u8) !int {
 }
 
 fn test_reader_combinators_preserve_buffer_length() {
-	mut limited := limited_reader(&ChunkReader{ chunks: ['abcd'] }, 2)
-	mut section := section_reader(&ChunkReader{ chunks: ['abcd'] }, 2)
+	mut limited := limited_reader(&ChunkReader{ data: 'abcd' }, 2)
+	mut section := section_reader(&ChunkReader{ data: 'abcd' }, 2)
 	mut buf := []u8{len: 8, init: `x`}
 	assert limited.read(mut buf)! == 2
 	assert buf.len == 8
@@ -197,7 +193,7 @@ fn test_reader_combinators_preserve_buffer_length() {
 }
 
 fn test_multi_reader_propagates_errors_and_preserves_zero_reads() {
-	mut multi := multi_reader([Reader(&OpsRecoveringReader{}), Reader(&ChunkReader{ chunks: ['b'] })])
+	mut multi := multi_reader([Reader(&OpsRecoveringReader{}), Reader(&ChunkReader{ data: 'b' })])
 	mut buf := []u8{len: 4}
 	if _ := multi.read(mut buf) {
 		assert false, 'non-EOF reader errors must surface'
@@ -212,7 +208,7 @@ fn test_multi_reader_propagates_errors_and_preserves_zero_reads() {
 }
 
 fn test_tee_reader_rejects_short_writes() {
-	mut tee := tee_reader(&ChunkReader{ chunks: ['abc'] }, &OpsShortWriter{})
+	mut tee := tee_reader(&ChunkReader{ data: 'abc' }, &OpsShortWriter{})
 	mut buf := []u8{len: 4}
 	if _ := tee.read(mut buf) {
 		assert false, 'a short write must surface'
@@ -258,7 +254,7 @@ fn test_reader_combinators_reject_invalid_counts() {
 }
 
 fn test_buffered_unread_byte_tracks_last_operation() {
-	mut br := new_buffered_reader(reader: &ChunkReader{ chunks: ['abcdef'] }, cap: 8)
+	mut br := new_buffered_reader(reader: &ChunkReader{ data: 'abcdef' }, cap: 8)
 	defer { br.free() }
 	assert br.read_byte()! == `a`
 	assert br.total_read == 1
