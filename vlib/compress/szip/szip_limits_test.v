@@ -44,8 +44,10 @@ fn put_u32(mut data []u8, pos int, v u32) {
 	data[pos + 3] = u8(v >> 24)
 }
 
+const bomb_path = os.join_path(limits_fixture_root, 'bomb.zip')
+
 fn bomb_archive() string {
-	path := os.join_path(limits_fixture_root, 'bomb.zip')
+	path := bomb_path
 	if !os.exists(path) {
 		write_archive(path, .default_compression, {
 			'readme.txt': 'hello'.bytes()
@@ -73,14 +75,18 @@ fn test_raised_limits_read_the_same_entry() {
 	path := bomb_archive()
 	mut z := szip.open_with_limits(path, .no_compression, .read_only, max_ratio: 5000.0)!
 	defer { z.close() }
-	assert read_named(mut z, 'zeros.bin')!.len == 4 << 20
+	z.open_entry('zeros.bin')!
+	assert z.read_entry_bytes()!.len == 4 << 20
+	z.close_entry()
 }
 
 fn test_an_entry_larger_than_its_header_says_is_rejected_while_decompressing() {
 	path := os.join_path(limits_fixture_root, 'liar.zip')
-	write_archive(path, .default_compression, {
-		'data.txt': 'abc'.bytes().repeat(100_000)
-	})
+	mut w := szip.open(path, .default_compression, .write)!
+	w.open_entry('data.txt')!
+	w.write_entry('abc'.bytes().repeat(100_000))!
+	w.close_entry()
+	w.close()
 	mut bytes := os.read_bytes(path)!
 	// Claim 1000 bytes in both the local header and the central directory.
 	put_u32(mut bytes, 22, 1000)
@@ -111,13 +117,24 @@ fn test_entry_count_and_total_size_are_bounded() {
 	}
 	mut z := szip.open_with_limits(path, .no_compression, .read_only, max_total_size: 2500)!
 	defer { z.close() }
-	read_named(mut z, 'a.txt')!
-	read_named(mut z, 'b.txt')!
-	read_named(mut z, 'c.txt') or {
+	buf := []u8{len: 1000}
+	for name in ['a.txt', 'b.txt']! {
+		z.open_entry(name)!
+		z.read_entry_buf(buf.data, buf.len)!
+		z.close_entry()
+	}
+	z.open_entry('c.txt')!
+	z.read_entry_buf(buf.data, buf.len) or {
 		assert err.msg().contains('max_total_size')
 		return
 	}
 	assert false, 'reading past max_total_size was allowed'
+}
+
+// Each worker owns its writer. Open archives serially to generate temporary names.
+fn finish_archive(mut z szip.Zip) {
+	z.close_entry()
+	z.close()
 }
 
 fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
@@ -136,11 +153,9 @@ fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
 	whole_writer.open_entry('data.txt')!
 	whole_writer.entries[whole_writer.current].modified = entry_time
 	whole_writer.write_entry(data)!
-	whole_writer.close_entry()
-	whole_writer.close()
-
 	chunked := os.join_path(limits_fixture_root, 'chunked.zip')
 	mut z := szip.open(chunked, .default_compression, .write)!
+	whole_job := spawn finish_archive(mut whole_writer)
 	z.open_entry('data.txt')!
 	z.entries[z.current].modified = entry_time
 	mut i := 0
@@ -151,6 +166,7 @@ fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
 	}
 	z.close_entry()
 	z.close()
+	whole_job.wait()
 	{
 		// The comparison only borrows the owned file buffers.
 		chunked_bytes := os.read_bytes(chunked)!
@@ -187,16 +203,23 @@ fn test_the_compression_level_is_honoured() {
 			data.free()
 		}
 	}
-	mut sizes := map[string]u64{}
+	mut jobs := []thread{cap: 3}
+	mut paths := map[string]string{}
 	for name, level in {
 		'stored':  szip.CompressionLevel.no_compression
 		'fastest': .best_speed
 		'best':    .best_compression
 	} {
 		path := os.join_path(limits_fixture_root, '${name}.zip')
-		write_archive(path, level, {
-			'data.txt': data
-		})
+		paths[name] = path
+		mut writer := szip.open(path, level, .write)!
+		writer.open_entry('data.txt')!
+		writer.write_entry(data)!
+		jobs << spawn finish_archive(mut writer)
+	}
+	jobs.wait()
+	mut sizes := map[string]u64{}
+	for name, path in paths {
 		sizes[name] = os.file_size(path)
 		mut z := szip.open(path, .no_compression, .read_only)!
 		z.open_entry('data.txt')!

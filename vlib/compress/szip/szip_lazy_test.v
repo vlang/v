@@ -4,12 +4,8 @@ import os
 // open_lazy lists entries without decoding any of them, and decodes
 // correctly on demand when an entry is actually read.
 fn test_open_lazy_lists_and_reads() ! {
-	root := os.join_path(os.temp_dir(), 'szip_lazy_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	zip_path := os.join_path(root, 'lazy.zip')
+	zip_path := os.join_path(os.vtmp_dir(), 'szip_lazy_${os.getpid()}.zip')
+	defer { os.rm(zip_path) or {} }
 	mut z := szip.open(zip_path, .default_compression, .write)!
 	z.open_entry('a.txt')!
 	z.write_entry('hello'.bytes())!
