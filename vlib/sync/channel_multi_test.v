@@ -3,7 +3,6 @@ fn do_rec(ch chan int, resch chan i64) {
 	for _ in 0 .. 2000 {
 		sum += <-ch
 	}
-	println(sum)
 	resch <- sum
 }
 
