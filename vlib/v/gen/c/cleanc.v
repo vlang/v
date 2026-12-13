@@ -893,6 +893,7 @@ mut:
 	used_fns                      &map[string]bool = unsafe { nil }
 	used_fn_names                 []string
 	fn_gen_items                  []FlatFnGenItem
+	fn_prelude_nodes              []flat.NodeId
 	top_level_node_ids            []i32
 	ast_string_literals           []string
 	ast_string_literals_ready     bool

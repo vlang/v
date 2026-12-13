@@ -117,8 +117,8 @@ struct FlatFnGenItem {
 	direct_array_access       bool
 	ignore_overflow           bool
 mut:
-	cost              int
-	skip_prelude_scan bool
+	cost    int
+	prelude FnPreludePlan
 }
 
 struct FlatFnGenCandidate {
@@ -676,7 +676,7 @@ fn (mut g FlatGen) gen_fn_items(items []FlatFnGenItem) {
 		old_cur_fn_is_specialized := g.cur_fn_is_specialized
 		g.cur_fn_is_specialized = g.a.specialized_fn_nodes[int(item.node_id)]
 			|| g.is_program_specialization_fn_node(node, int(item.node_id), item.module)
-		g.gen_fn_in_module(item.node_id, node, item.module, item.skip_prelude_scan)
+		g.gen_fn_in_module(item.node_id, node, item.module, item.prelude)
 		g.cur_fn_is_specialized = old_cur_fn_is_specialized
 		g.user_code_checks = old_user_code_checks
 		g.ignore_overflow = old_ignore_overflow
@@ -2729,7 +2729,7 @@ fn qualify_name_in_module(module_name string, name string) string {
 // gen_fn emits fn output for c.
 fn (mut g FlatGen) gen_fn(node flat.Node) {
 	g.reset_body_name_memo()
-	g.gen_fn_in_module(flat.empty_node, node, g.tc.cur_module, false)
+	g.gen_fn_in_module(flat.empty_node, node, g.tc.cur_module, FnPreludePlan{})
 }
 
 fn (g &FlatGen) fn_decl_attributes(node_id flat.NodeId) []string {
@@ -5944,7 +5944,7 @@ fn (g &FlatGen) print_fn_selector_matches(c_name string, module_name string, sou
 }
 
 // gen_fn_in_module emits fn in module output for c.
-fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_name string, skip_prelude_scan bool) {
+fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_name string, prelude FnPreludePlan) {
 	g.tc.cur_module = module_name
 	g.cur_fn_name = node.value
 	g.cur_fn_source_file = if source_file := g.a.source_files[node.pos.id] {
@@ -5971,11 +5971,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.emitted_loop_break_labels.clear()
 	g.goto_label_c_names.clear()
 	g.goto_label_count = 0
-	mut prelude_scan := if skip_prelude_scan {
-		FnPreludeScan{}
-	} else {
-		g.collect_fn_prelude_scan(node)
-	}
+	mut prelude_scan := g.fn_prelude_scan(node, prelude)
 	g.goto_label_lock_scopes = prelude_scan.goto_label_lock_scopes.move()
 	g.cur_c_fn_calls = prelude_scan.c_fn_calls.move()
 	g.pending_loop_label = ''

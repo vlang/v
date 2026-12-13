@@ -55,9 +55,10 @@ struct FlatCgenCostArgs {
 	g         voidptr // &FlatGen, non-nil in fused prep mode (read-only access)
 	windows   bool    // Windows target, for the scan that runs without a FlatGen
 mut:
-	refs  map[string]bool
-	cands []FlatCgenPrepCandidate
-	scope voidptr // disposable arena holding refs/cands until the master replays them
+	refs          map[string]bool
+	cands         []FlatCgenPrepCandidate
+	prelude_nodes []flat.NodeId
+	scope         voidptr // disposable arena holding refs/cands until the master replays them
 }
 
 struct FlatCgenDynamicArgs {
@@ -198,7 +199,7 @@ fn own_fn_gen_candidates(scratch voidptr, candidates []FlatFnGenCandidate) []Fla
 				direct_array_access:       candidate.item.direct_array_access
 				ignore_overflow:           candidate.item.ignore_overflow
 				cost:                      candidate.item.cost
-				skip_prelude_scan:         candidate.item.skip_prelude_scan
+				prelude:                   candidate.item.prelude
 			}
 		})
 	}
@@ -554,9 +555,9 @@ fn flat_cgen_cost_range(mut a FlatCgenCostArgs) {
 					cur_module = item_module
 					text_cache.generation++
 				}
-				cost, needs_prelude_scan := exact_flat_fn_gen_item_cost_and_prep(g, items[idx].node_id, idx, mut a.refs, mut stack, mut a.cands, mut text_cache, mut type_seen, mut resolved_call_cache)
+				cost, plan := exact_flat_fn_gen_item_cost_and_prep(g, items[idx].node_id, idx, mut a.refs, mut stack, mut a.cands, mut text_cache, mut type_seen, mut resolved_call_cache, mut a.prelude_nodes)
 				items[idx].cost = cost
-				items[idx].skip_prelude_scan = !needs_prelude_scan
+				items[idx].prelude = plan
 			}
 		}
 		return
@@ -565,7 +566,7 @@ fn flat_cgen_cost_range(mut a FlatCgenCostArgs) {
 		unsafe {
 			cost, needs_prelude_scan := exact_flat_fn_gen_item_cost(a.a, items[idx].node_id, a.windows, mut a.refs, mut stack)
 			items[idx].cost = cost
-			items[idx].skip_prelude_scan = !needs_prelude_scan
+			items[idx].prelude = FnPreludePlan{ ready: !needs_prelude_scan }
 		}
 	}
 	return
@@ -1980,6 +1981,7 @@ fn (mut g FlatGen) refine_fn_item_costs(no_parallel bool, reserve_worker bool) {
 		for arg in args {
 			n_cands += arg.cands.len
 		}
+		g.join_fn_preludes(args)
 		g.replay_prep_candidates(args)
 		g.timing_profile('  [ttime]     cg replay      ${f64(rpsw.elapsed().microseconds()) / 1000.0:7.2f} ms (cands: ${n_cands})')
 		g.prep_costs_pending = false
@@ -1987,6 +1989,29 @@ fn (mut g FlatGen) refine_fn_item_costs(no_parallel bool, reserve_worker bool) {
 	g.prep_externs_pending = false
 	for arg in args {
 		cgen_worker_scope_free(arg.scope)
+	}
+}
+
+// Copy the sparse lists out of the disposable cost arenas before releasing
+// them. Only nonempty ranges need their offsets rebased.
+fn (mut g FlatGen) join_fn_preludes(args []FlatCgenCostArgs) {
+	mut total := 0
+	for arg in args {
+		total += arg.prelude_nodes.len
+	}
+	g.fn_prelude_nodes = []flat.NodeId{cap: total}
+	for arg in args {
+		if arg.prelude_nodes.len == 0 {
+			continue
+		}
+		base := g.fn_prelude_nodes.len
+		g.fn_prelude_nodes << arg.prelude_nodes
+		for i in arg.start .. arg.end {
+			if g.fn_gen_items[i].prelude.end > g.fn_gen_items[i].prelude.start {
+				g.fn_gen_items[i].prelude.start += base
+				g.fn_gen_items[i].prelude.end += base
+			}
+		}
 	}
 }
 
@@ -3468,6 +3493,8 @@ struct FlatCgenPrepCandidate {
 
 struct ResolvedCallTypeCache {
 mut:
+	// Canonical checker references without nested fn types, local to this cost task.
+	non_fn  [4096]voidptr
 	ptrs    [4096]voidptr
 	lens    [4096]int
 	indexes [4096]u32
@@ -3482,10 +3509,18 @@ mut:
 // and checker access is read-only (nothing writes the dense expr caches during
 // cgen; every remember_expr_type caller is a mut check-phase path).
 @[direct_array_access]
-fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_idx int, mut c_extern_refs map[string]bool, mut stack []flat.NodeId, mut cands []FlatCgenPrepCandidate, mut text_cache PrepTypTextCache, mut type_seen PreseedTypeSeen, mut resolved_call_cache ResolvedCallTypeCache) (int, bool) {
+fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_idx int, mut c_extern_refs map[string]bool, mut stack []flat.NodeId, mut cands []FlatCgenPrepCandidate, mut text_cache PrepTypTextCache, mut type_seen PreseedTypeSeen, mut resolved_call_cache ResolvedCallTypeCache, mut prelude_nodes []flat.NodeId) (int, FnPreludePlan) {
 	a := g.a
 	mut cost := 0
-	mut needs_prelude_scan := false
+	prelude_start := prelude_nodes.len
+	mut full_scan := false
+	mut suppressed_depth := -1
+	tc := g.tc
+	dense_end := if tc.expr_type_values.len < tc.expr_type_set.len {
+		tc.expr_type_values.len
+	} else {
+		tc.expr_type_set.len
+	}
 	// `stack` is a reusable buffer: `top` is the live depth, entries below the
 	// array length are overwritten in place and only a deeper tree appends, so no
 	// per-node push/pop bookkeeping runs. The visiting order is unchanged.
@@ -3505,10 +3540,21 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 		}
 		node := unsafe { &a.nodes[idx] }
 		cost += flat_cgen_node_cost(node.kind)
-		if node.kind == .lock_expr || node.kind == .label_stmt
-			|| (node.kind == .defer_stmt && node.value == 'function')
-			|| c_call_needs_prelude_scan(a, node) {
-			needs_prelude_scan = true
+		// The stack holds pending siblings. After a nested function or function
+		// defer, ignore calls and defers until those siblings resume. Labels
+		// need the complete lock stack, even inside suppressed subtrees.
+		if node.kind in [.label_stmt, .lock_expr] {
+			full_scan = true
+		} else if top < suppressed_depth || suppressed_depth < 0 {
+			suppressed_depth = -1
+			if node.kind == .defer_stmt && node.value == 'function' {
+				prelude_nodes << id
+				suppressed_depth = top
+			} else if id != node_id && node.kind in [.fn_decl, .c_fn_decl, .fn_literal] {
+				suppressed_depth = top
+			} else if c_call_needs_prelude_scan(a, node) {
+				prelude_nodes << id
+			}
 		}
 		if node.kind == .selector && node.children_count > 0 && node.value.len > 0 {
 			base_id := a.children[node.children_start]
@@ -3539,14 +3585,23 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 				}
 			}
 		}
-		if expr_type := g.parallel_cached_expr_type_with_cache(id, node, mut resolved_call_cache) {
-			// preseed_parallel_fn_ptr_type registers nothing for a value without a
-			// nested fn type, which is most checked expression types; skip hashing them.
-			if type_may_hold_fn_type(expr_type) && type_seen.insert(expr_type) {
-				cands << FlatCgenPrepCandidate{
-					is_expr:  true
-					typ:      expr_type
-					item_idx: item_idx
+		// Most nodes have no cached type or share a canonical leaf. Keep those
+		// paths out of the optional return and name lookup for resolved calls.
+		sparse := tc.parallel_check_sparse && (idx < tc.check_range_lo || idx > tc.check_range_hi)
+		if !sparse && idx < dense_end && tc.expr_type_set[idx] {
+			typ := tc.expr_type_values[idx]
+			slot := int((u64(voidptr(typ)) >> 4) & 4095)
+			if resolved_call_cache.non_fn[slot] != voidptr(typ) {
+				if !type_may_hold_fn_type(*typ) {
+					resolved_call_cache.non_fn[slot] = voidptr(typ)
+				} else if type_seen.insert(typ) {
+					cands << FlatCgenPrepCandidate{ is_expr: true, typ: *typ, item_idx: item_idx }
+				}
+			}
+		} else if sparse || node.kind == .call {
+			if typ := g.parallel_call_or_sparse_type(id, node, sparse, mut resolved_call_cache) {
+				if type_may_hold_fn_type(typ) && type_seen.insert(typ) {
+					cands << FlatCgenPrepCandidate{ is_expr: true, typ: typ, item_idx: item_idx }
 				}
 			}
 		}
@@ -3562,17 +3617,18 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 			}
 		}
 	}
-	return cost, needs_prelude_scan
+	if full_scan {
+		prelude_nodes.trim(prelude_start)
+		return cost, FnPreludePlan{}
+	}
+	return cost, FnPreludePlan{ ready: true, start: prelude_start, end: prelude_nodes.len }
 }
 
 @[direct_array_access]
-fn (g &FlatGen) parallel_cached_expr_type_with_cache(id flat.NodeId, node &flat.Node, mut cache ResolvedCallTypeCache) ?types.Type {
+fn (g &FlatGen) parallel_call_or_sparse_type(id flat.NodeId, node &flat.Node, sparse bool, mut cache ResolvedCallTypeCache) ?types.Type {
 	idx := int(id)
-	if idx < 0 {
-		return none
-	}
 	mut name := ''
-	if g.tc.parallel_check_sparse && (idx < g.tc.check_range_lo || idx > g.tc.check_range_hi) {
+	if sparse {
 		// Same answer as parallel_cached_expr_type; the call's declared return
 		// type goes through the name-keyed cache below like a parsed call's.
 		if g.tc.sparse_expr_type_values.len != 0 {
@@ -3585,10 +3641,6 @@ fn (g &FlatGen) parallel_cached_expr_type_with_cache(id flat.NodeId, node &flat.
 		}
 		name = g.resolved_call_name(id) or { return none }
 	} else {
-		if idx < g.tc.expr_type_set.len && idx < g.tc.expr_type_values.len
-			&& g.tc.expr_type_set[idx] {
-			return *g.tc.expr_type_values[idx]
-		}
 		if node.kind != .call || idx >= g.tc.resolved_call_set.len
 			|| idx >= g.tc.resolved_calls.len || !g.tc.resolved_call_set[idx] {
 			return none
@@ -3902,6 +3954,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		used_fns:                           g.used_fns
 		used_fn_names:                      g.used_fn_names
 		fn_gen_items:                       g.fn_gen_items
+		fn_prelude_nodes:                   g.fn_prelude_nodes
 		top_level_node_ids:                 g.top_level_node_ids
 		type_metadata_node_ids:             g.type_metadata_node_ids
 		type_metadata_nodes_ready:          g.type_metadata_nodes_ready
