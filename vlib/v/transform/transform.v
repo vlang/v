@@ -307,6 +307,7 @@ mut:
 	mut_value_ident_nodes               map[int]bool
 	ordering_snapshot_names             map[string]bool
 	assert_watch                        AssertOperandWatch
+	assert_operand_scan                 bool // operand_hoists_value_branch ignores autofree argument temps
 	pointer_value_lvalues               map[string]bool
 	pointer_value_rvalues               map[string]bool
 	fixed_array_value_rvalues           map[string]bool
@@ -24878,9 +24879,15 @@ fn (mut t Transformer) assert_reports_operands(cond flat.Node) bool {
 		|| cond.op !in [.eq, .ne, .lt, .gt, .le, .ge] {
 		return false
 	}
-	// Value `if`/`match` operands are materialized into their own temps.
-	return !t.operand_hoists_value_branch(t.a.child(&cond, 0))
-		&& !t.operand_hoists_value_branch(t.a.child(&cond, 1))
+	// Value `if`/`match` operands are materialized into their own temps. Autofree argument
+	// temps are not: the call result is kept in its own temp, which stays readable after the
+	// arguments are released, because the callee only reads them.
+	saved_scan := t.assert_operand_scan
+	t.assert_operand_scan = true
+	hoists := t.operand_hoists_value_branch(t.a.child(&cond, 0))
+		|| t.operand_hoists_value_branch(t.a.child(&cond, 1))
+	t.assert_operand_scan = saved_scan
+	return !hoists
 }
 
 // transform_watched_assert_operand transforms an operand of the assert comparison
@@ -24896,12 +24903,27 @@ fn (mut t Transformer) transform_watched_assert_operand(id flat.NodeId, target_t
 	// Keep scalar folding disabled while lowering the operands, without watching them twice.
 	saved_ids := t.assert_watch.ids
 	t.assert_watch.ids = [-1, -1]!
-	result := if target_type_id == u32(0) {
+	pending_start := t.pending_stmts.len
+	mut result := if target_type_id == u32(0) {
 		t.transform_expr(id)
 	} else {
 		t.transform_expr_for_type(id, target_type_id)
 	}
 	t.assert_watch.ids = saved_ids
+	// A left call operand whose arguments were hoisted (autofree argument temps) is lowered
+	// again with the comparison, into a new node that a failed assert can not find. Its
+	// prelude already runs before the condition, so keep the call's value in a temp too.
+	if side == 0 && t.pending_stmts.len > pending_start && !isnil(t.tc) && t.tc.autofree_mode
+		&& int(result) >= 0 && t.a.nodes[int(result)].kind == .call {
+		typ := t.node_type(result)
+		if typ !in [u32(0), flat.source_type_void, flat.source_type_unknown] {
+			name := t.new_temp('assert_operand')
+			t.set_var_type(name, typ)
+			t.pending_stmts << t.make_decl_assign_typed(name, result, typ)
+			result = t.make_ident(name)
+			t.set_node_typ(int(result), typ)
+		}
+	}
 	t.assert_watch.results[side] = int(result)
 	return result
 }
@@ -29404,7 +29426,7 @@ fn (mut t Transformer) operand_hoists_value_branch(id flat.NodeId) bool {
 			return true
 		}
 	}
-	if node.kind == .call && !isnil(t.tc) && t.tc.autofree_mode {
+	if node.kind == .call && !t.assert_operand_scan && !isnil(t.tc) && t.tc.autofree_mode {
 		for typ in t.autofree_call_cleanup_types(id, node) {
 			if typ != 0 {
 				return true

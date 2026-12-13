@@ -68,8 +68,26 @@ does not retain or return its receiver's storage. Pointer results, potentially
 address-bearing scalar fields, unresolved function values, and unproven return
 paths keep their existing lifetimes. `@[manualfree]` disables this cleanup.
 
+A new string passed straight to a call, as in `f(g(x))` or `f(a + b)`, is
+released after the call when the callee only reads that parameter or stores a
+copy of it. A new string is a concatenation, an interpolation of more than one
+part or of a single number, `bool`, `rune` or pointer (also through a type alias
+without its own `str()`), or the result of a function that returns a new string
+(below). The callee
+may read the parameter's length, concatenate or interpolate it, call `clone`,
+`repeat`, `to_upper` or `to_lower` on it, or forward it to a function with the
+same property. A parameter that is returned, captured by a closure, kept in an
+error, or passed as `mut`, by reference, to a variadic or interface parameter,
+or to a `spawn` call keeps its existing lifetime. An interpolation of a single
+string lowers to that string, and a single value of another type, including an
+alias with its own `str()`, lowers to its `str()` result, which may be borrowed,
+so neither is a new string. A failed
+`assert` still reports an operand call with such arguments: its result is kept
+in a temporary that outlives the released arguments.
+
 A string function counts as returning a new string when each of its returns is a
-literal, a concatenation, an interpolation, a call to such a function, or
+literal, a concatenation, a new-string interpolation as above, `clone`,
+`repeat`, `to_upper` or `to_lower` of a string, a call to such a function, or
 `vstring`, `vstring_with_len` or `tos` over a local buffer that the function
 allocates itself with `malloc`, `malloc_noscan` or `vcalloc`. Apart from that
 return, the function may only index the buffer, reallocate it, and pass it or
