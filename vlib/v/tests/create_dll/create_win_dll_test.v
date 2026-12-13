@@ -24,12 +24,16 @@ fn run_test(cc_used string) {
 	args << ['-o', 'create_win_' + '${cc_used}' + '.dll', '-shared', 'create_win_dll.c.v']
 	assert os.system_args(args) == 0
 	assert os.exists('create_win_${cc_used}.dll')
-	handle := dl.open('create_win_${cc_used}.dll', 0)
-	assert handle != 0
-	test := Func(dl.sym(handle, 'Tatltuae'))
-	assert test() == 42
-	assert test() != 666
-	// dl.close(handle)  // works for gcc, clang and msvc but crashes with tcc
+	// Every unload must remove FLS callbacks before the image is unmapped.
+	// A stale callback otherwise crashes this test process during its exit.
+	for _ in 0 .. 3 {
+		handle := dl.open('create_win_${cc_used}.dll', 0)
+		assert handle != 0
+		test := Func(dl.sym(handle, 'Tatltuae'))
+		assert test() == 42
+		assert test() != 666
+		assert dl.close(handle)
+	}
 }
 
 fn test_create_and_dllmain() {
