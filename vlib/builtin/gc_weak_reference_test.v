@@ -41,7 +41,7 @@ fn test_gc_weak_reference_failure_does_not_publish_or_explicitly_free_cell() {
 		for optimized in [false, true] {
 			exe := os.join_path(work, 'fault_${optimized}')
 			mut command := [@VEXE, '-no-retry-compilation', '-cc', 'cc', '-gc', 'boehm', '-d',
-				'dynamic_boehm']
+				'use_bundled_libgc']
 			if optimized { command << '-prod' }
 			command << ['-o', exe, fixture]
 			weak_checked(command)

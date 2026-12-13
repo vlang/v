@@ -253,8 +253,8 @@ fn write_project(dir string, c Case) !string {
 fn recover_compiler_args() []string {
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// Use the shard's no-GC mode for the panic and recovery probes.
-			return [vexe, '-d', 'glibc', '-gc', 'none']
+			// These probes exercise explicit panics and recovery.
+			return [vexe, '-d', 'glibc', '-gc', 'none', '-d', 'no_segfault_handler']
 		}
 	}
 	return [vexe]
@@ -464,9 +464,11 @@ fn test_coverage_and_test_runs_keep_the_default_behavior() {
 
 fn run_recover_test(args []string) os.Result {
 	// The generated fixtures have their own file and function names.
+	// The directory probe needs both intentionally failing tests to run.
 	return cmdexec.run_in_merged_with_env(args[0], args[1..], '', {
-		'VTEST_ONLY':    ''
-		'VTEST_ONLY_FN': ''
+		'VTEST_ONLY':      ''
+		'VTEST_ONLY_FN':   ''
+		'VTEST_FAIL_FAST': ''
 	})
 }
 

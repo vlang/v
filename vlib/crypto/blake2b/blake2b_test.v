@@ -1,7 +1,6 @@
 module main
 
 import crypto.blake2b
-import encoding.hex
 
 struct TestVector {
 	length int // message length in bytes
@@ -2572,14 +2571,34 @@ const vectors = [
 	},
 ]
 
+// Compare with the published lowercase hex without allocating a formatted digest.
+fn digest_matches_hex(digest []u8, expected string) bool {
+	if expected.len != 2 * digest.len {
+		return false
+	}
+	digits := '0123456789abcdef'
+	// The digest and expected indices are bounded by their lengths. Both nibbles fit in digits.
+	data := unsafe { &u8(digest.data) }
+	for i in 0 .. digest.len {
+		b := unsafe { data[i] }
+		matches := unsafe {
+			expected.str[2 * i] == digits.str[b >> 4] && expected.str[2 * i + 1] == digits.str[b & 0x0f]
+		}
+		if !matches {
+			return false
+		}
+	}
+	return true
+}
+
 fn test_all_vectors() {
 	// The published vectors use prefixes of the same ascending byte sequence.
 	sequence := []u8{len: 256, init: u8(index)}
 	key_bytes := sequence[..64]
+	empty_key := []u8{}
 	for v in vectors {
 		input := sequence[..v.length]
-		key := if v.keyed { key_bytes } else { []u8{} }
-		output := hex.decode(v.output)!
+		key := if v.keyed { key_bytes } else { empty_key }
 
 		mut d := if key.len == 0 {
 			blake2b.new512() or {
@@ -2600,6 +2619,6 @@ fn test_all_vectors() {
 
 		hash := d.checksum()
 
-		assert hash == output, 'input: ${input.hex()} key: ${key.hex()}'
+		assert digest_matches_hex(hash, v.output), 'input: ${input.hex()} key: ${key.hex()} expected: ${v.output} got: ${hash.hex()}'
 	}
 }

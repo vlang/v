@@ -109,9 +109,11 @@ fn test_helpers() {
 }
 
 fn test_rune_len_invalid_values_use_one_replacement_unit() {
-	for r in [rune(0xD800), 0xDFFF, 0x110000, 0x80000000, 0xFFFFFFFF] {
+	for r in [rune(0xD800), 0xDFFF, 0x110000, 0x80000000, 0xFFFFFFFF]! {
 		assert !is_valid_rune(r)
-		assert encode_rune(r) == [u16(0xFFFD)]
+		units := encode_rune(r)
+		assert units.len == 1
+		assert units[0] == 0xFFFD
 		assert rune_len(r) == 1
 	}
 }
@@ -205,6 +207,6 @@ fn test_empty_bytes_and_bom_preservation() {
 }
 
 fn test_encode_replaces_malformed_utf8() {
-	text := [u8(0xFF), 0x61, 0xED, 0xA0, 0x80].bytestr()
+	text := '\xffa\xed\xa0\x80'
 	assert encode(text) == [u16(0xFFFD), 0x61, 0xFFFD, 0xFFFD, 0xFFFD]
 }

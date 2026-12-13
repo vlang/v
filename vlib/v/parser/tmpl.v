@@ -422,6 +422,21 @@ fn tmpl_line_content(line string, escape bool) string {
 	mut i := 0
 	for i < rewritten_line.len {
 		ch := rewritten_line[i]
+		if ch in [`$`, `@`] && i + 1 < rewritten_line.len && rewritten_line[i + 1] == `{` {
+			// Interpolation bodies are V expressions. Preserve their strings and escapes
+			// before escaping the surrounding literal template text.
+			expr_end := find_tmpl_balanced_end(rewritten_line, i + 1, `{`, `}`)
+			if expr_end != -1 {
+				if ch == `@` && escape {
+					tmpl_write_escaped_interpolation(mut sb, rewritten_line[i + 2..expr_end - 1])
+				} else {
+					sb.write_u8(`$`)
+					sb.write_string(rewritten_line[i + 1..expr_end])
+				}
+				i = expr_end
+				continue
+			}
+		}
 		match ch {
 			`\\` {
 				sb.write_string('\\\\')
@@ -442,14 +457,6 @@ fn tmpl_line_content(line string, escape bool) string {
 				if i + 1 < rewritten_line.len {
 					next := rewritten_line[i + 1]
 					if next == `{` {
-						if escape {
-							expr_end := find_tmpl_balanced_end(rewritten_line, i + 1, `{`, `}`)
-							if expr_end != -1 {
-								tmpl_write_escaped_interpolation(mut sb, rewritten_line[i + 2..expr_end - 1])
-								i = expr_end
-								continue
-							}
-						}
 						sb.write_u8(`$`)
 						i++
 						continue
@@ -492,10 +499,6 @@ fn tmpl_line_content(line string, escape bool) string {
 	}
 	mut rline := sb.str()
 	rline = normalize_keyword_template_interpolations(rline)
-	comptime_call_str := rline.find_between('\${', '}')
-	if comptime_call_str.contains("\\'") {
-		rline = rline.replace(comptime_call_str, comptime_call_str.replace("\\'", r"'"))
-	}
 	// A bare literal `$` in the template becomes `\$` inside the generated string
 	// literal so it is not treated as interpolation.
 	rline = rline.replace(tmpl_literal_dollar_marker, r'\$')

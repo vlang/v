@@ -167,7 +167,7 @@ pub fn (mut app App) ci_runs(mut ctx Context) veb.Result {
 		'<html><body><p>Settings</p></body></html>\n')!
 	// Parsing expands the templates and reports missing files.
 	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
-	args := project_compiler_args(['-path', module_path, '-check-syntax', '.'])
+	args := project_compiler_args(['-no-builtin', '-path', module_path, '-check-syntax', '.'])
 	res := cmdexec.run_in_merged_with_env(@VEXE, args, root, project_probe_env)
 	assert res.exit_code == 0, res.output
 }
@@ -416,7 +416,10 @@ fn test_custom_print_and_enum_match_compile_with_no_builtin() {
 		os.rm(source_path) or {}
 		os.rm(output_path) or {}
 	}
-	_ = vrun_ok('-check -no-builtin', source_path)
+	// Keep standalone checker coverage in the other jobs. Generating C also checks the source.
+	if os.getenv('GITHUB_JOB') != 'sanitize-memory-clang' {
+		_ = vrun_ok('-check -no-builtin', source_path)
+	}
 	_ = vrun_ok('-o ${os.quoted_path(output_path)} -no-builtin', source_path)
 	assert os.exists(output_path)
 }

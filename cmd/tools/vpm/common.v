@@ -456,25 +456,21 @@ fn get_all_modules_for_search_from_server(server_url string) ![]string {
 }
 
 fn extract_modules_from_search_response(s string) []string {
+	package_prefix := '/packages/'
 	mut read_len := 0
 	mut modules := []string{}
 	for read_len < s.len {
-		mut start_token := '<a class="package-card__title hover:underline cursor-pointer" href="/packages/'
-		end_token := '">'
-		// get the start index of the module entry
-		mut start_index := s.index_after(start_token, read_len) or { -1 }
-		if start_index == -1 {
-			break
+		start := s.index_after('<a ', read_len) or { break }
+		end := s.index_after('>', start) or { break }
+		read_len = end + 1
+		anchor := s[start..end]
+		path := anchor.find_between(' href="', '"')
+		if path.len <= package_prefix.len || !path.starts_with(package_prefix) {
+			continue
 		}
-		start_index += start_token.len
-
-		// get the index of the end of module entry
-		end_index := s.index_after(end_token, start_index) or { break }
-		m := s[start_index..end_index]
-		modules << m
-		read_len = end_index
-		if read_len >= s.len {
-			break
+		classes := anchor.find_between(' class="', '"').split_any(' \t\r\n')
+		if 'package-card__title' in classes {
+			modules << path[package_prefix.len..]
 		}
 	}
 	return modules

@@ -74,6 +74,7 @@ struct FieldMeta {
 	is_pub              bool
 	attr_kinds          u32
 	attribute_module_id u32
+	attribute_file_id   int
 	attrs               []string
 	indirections        int
 }
@@ -86,13 +87,15 @@ struct EnumValueMeta {
 	attrs               []string
 	enum_name           u32
 	attribute_module_id u32
+	attribute_file_id   int
 }
 
 // raw_attribute_data decodes field attribute kinds only for a reflection consumer.
 fn (fm &FieldMeta) raw_attribute_data() RawAttributeData {
 	return RawAttributeData{
-		attrs: fm.attrs
-		kinds: comptime_attribute_kinds(fm.attr_kinds, fm.attrs.len)
+		attrs:   fm.attrs
+		kinds:   comptime_attribute_kinds(fm.attr_kinds, fm.attrs.len)
+		file_id: fm.attribute_file_id
 	}
 }
 
@@ -105,8 +108,9 @@ fn (fm &FieldMeta) attribute_metas() []AttributeMeta {
 // raw_attribute_data decodes enum attribute kinds only for a reflection consumer.
 fn (item &EnumValueMeta) raw_attribute_data() RawAttributeData {
 	return RawAttributeData{
-		attrs: item.attrs
-		kinds: comptime_attribute_kinds(item.attr_kinds, item.attrs.len)
+		attrs:   item.attrs
+		kinds:   comptime_attribute_kinds(item.attr_kinds, item.attrs.len)
+		file_id: item.attribute_file_id
 	}
 }
 
@@ -222,11 +226,13 @@ mut:
 }
 
 struct RawAttributeData {
-	attrs []string
-	kinds []int
+	attrs   []string
+	kinds   []int
+	file_id int
 }
 
 struct EnumDeclFieldValue {
+	file_id    int
 	name       string
 	expr_id    flat.NodeId
 	attrs      []string
@@ -725,7 +731,7 @@ fn (mut t Transformer) expand_comptime_for(id flat.NodeId, node flat.Node) []fla
 fn (mut t Transformer) expand_comptime_for_attributes(var_name string, source string, body_stmts []flat.NodeId, loop_id flat.NodeId) []flat.NodeId {
 	mut out := []flat.NodeId{}
 	schemas := t.comptime_attribute_schemas()
-	for attr in t.comptime_attribute_instances(source, loop_id, schemas) {
+	for attr in t.comptime_decl_attribute_instances(source, loop_id, schemas) {
 		mut cloned := []flat.NodeId{cap: body_stmts.len}
 		for sid in body_stmts {
 			cloned << t.clone_attribute_subst(sid, var_name, attr, schemas)
@@ -755,7 +761,7 @@ fn comptime_reflected_attributes_loop_var(node flat.Node, var_name string) strin
 fn (mut t Transformer) unroll_reflected_attributes_loop(loop_id flat.NodeId, attr_var string, data RawAttributeData, decl_module string, inner_vars []string) flat.NodeId {
 	t.ignore_comptime_for_subtree(loop_id)
 	schemas := t.comptime_attribute_schemas()
-	attrs := comptime_attribute_instances_from_raw(data, decl_module, schemas)
+	attrs := t.comptime_attribute_instances(data, decl_module, schemas)
 	loop := t.a.nodes[int(loop_id)]
 	body := t.a.nodes[int(t.a.child(&loop, 0))]
 	body_stmts := t.a.children_of(&body).clone()
@@ -777,10 +783,49 @@ fn (mut t Transformer) comptime_attribute_metas(source string, loop_id flat.Node
 
 // comptime_attribute_decl finds the reflected declaration of an attributes
 // loop, returning its node index and module.
-fn (t &Transformer) comptime_attribute_decl(source string, loop_id flat.NodeId) ?(int, string) {
+fn (mut t Transformer) comptime_attribute_decl(source string, loop_id flat.NodeId) ?(int, string) {
 	raw_name := t.comptime_reflection_source(source, loop_id)
 	name := t.comptime_resolve_selective_import_reflection_source(raw_name)
 	lookup_name := if name.starts_with('main.') { name['main.'.len..] } else { name }
+	// The first declaration in arena order that matches by reflection name,
+	// or by its bare name in the current module.
+	t.ensure_comptime_method_index()
+	best := t.comptime_first_decl_named(name, lookup_name, '${t.cur_module}\x01${lookup_name}')
+	if best < 0 || best >= t.a.nodes.len {
+		return none
+	}
+	module_name := t.comptime_decl_module(best)
+	if t.comptime_attribute_decl_matches(best, module_name, name, lookup_name) {
+		return best, module_name
+	}
+	// The indexed node was rewritten after it was indexed, for example an
+	// erased generic declaration: find the first declaration that matches now.
+	return t.comptime_attribute_decl_scan(name, lookup_name)
+}
+
+// comptime_attribute_decl_matches reports whether the node is a declaration
+// that an attributes loop over `name` reflects.
+fn (t &Transformer) comptime_attribute_decl_matches(idx int, module_name string, name string, lookup_name string) bool {
+	// This read-only check keeps the borrowed AST node valid.
+	node := unsafe { &t.a.nodes[idx] }
+	if node.kind !in [.fn_decl, .struct_decl, .enum_decl, .interface_decl, .type_decl] {
+		return false
+	}
+	if module_name == t.cur_module && node.value == lookup_name {
+		return true
+	}
+	qualified := if module_name.len > 0 && module_name !in ['main', 'builtin'] {
+		'${module_name}.${node.value}'
+	} else {
+		node.value
+	}
+	reflection_name := qualified.replace('@static@', '.')
+	return reflection_name == name || reflection_name == lookup_name
+}
+
+// comptime_attribute_decl_scan finds the declaration without the index, by
+// reading every node.
+fn (t &Transformer) comptime_attribute_decl_scan(name string, lookup_name string) ?(int, string) {
 	mut module_name := ''
 	for idx in 0 .. t.a.nodes.len {
 		// This read-only scan keeps the borrowed AST node valid.
@@ -793,21 +838,111 @@ fn (t &Transformer) comptime_attribute_decl(source string, loop_id flat.NodeId) 
 			module_name = node.value
 			continue
 		}
-		if node.kind !in [.fn_decl, .struct_decl, .enum_decl, .interface_decl, .type_decl] {
-			continue
-		}
-		qualified := if module_name.len > 0 && module_name !in ['main', 'builtin'] {
-			'${module_name}.${node.value}'
-		} else {
-			node.value
-		}
-		reflection_name := qualified.replace('@static@', '.')
-		if reflection_name == name || reflection_name == lookup_name
-			|| (module_name == t.cur_module && node.value == lookup_name) {
+		if t.comptime_attribute_decl_matches(idx, module_name, name, lookup_name) {
 			return idx, module_name
 		}
 	}
 	return none
+}
+
+// comptime_first_decl_named returns the first indexed declaration with one of
+// the two reflection names or the module-local key, or -1.
+fn (t &Transformer) comptime_first_decl_named(name string, lookup_name string, local_key string) int {
+	if !isnil(t.comptime_index_parent) {
+		// The parent indexed the nodes before this transformer's own.
+		inherited := t.comptime_index_parent.comptime_first_decl_named(name, lookup_name,
+			local_key)
+		if inherited >= 0 {
+			return inherited
+		}
+	}
+	mut best := -1
+	if idx := t.comptime_decl_first_by_name[name] {
+		best = idx
+	}
+	if idx := t.comptime_decl_first_by_name[lookup_name] {
+		if best < 0 || idx < best {
+			best = idx
+		}
+	}
+	if idx := t.comptime_decl_first_by_local[local_key] {
+		if best < 0 || idx < best {
+			best = idx
+		}
+	}
+	return best
+}
+
+fn (t &Transformer) comptime_decl_module(node_id int) string {
+	if !isnil(t.comptime_index_parent) && node_id < t.comptime_index_parent_nodes {
+		return t.comptime_index_parent.comptime_decl_module(node_id)
+	}
+	return t.comptime_decl_modules[node_id]
+}
+
+// comptime_raw_attribute_node returns the attributes directive of a declaration.
+fn (t &Transformer) comptime_raw_attribute_node(target int) ?int {
+	if !isnil(t.comptime_index_parent) {
+		if inherited := t.comptime_index_parent.comptime_raw_attribute_node(target) {
+			return inherited
+		}
+	}
+	if attribute_id := t.comptime_raw_attribute_nodes[target] {
+		return attribute_id
+	}
+	return none
+}
+
+// comptime_method_decls_for returns the indexed methods of a receiver in
+// declaration order.
+fn (t &Transformer) comptime_method_decls_for(receiver u32) []ComptimeMethodDecl {
+	own := t.comptime_method_decls[receiver] or { []ComptimeMethodDecl{} }
+	if isnil(t.comptime_index_parent) {
+		return own
+	}
+	inherited := t.comptime_index_parent.comptime_method_decls_for(receiver)
+	if own.len == 0 {
+		return inherited
+	}
+	if inherited.len == 0 {
+		return own
+	}
+	mut decls := []ComptimeMethodDecl{cap: inherited.len + own.len}
+	decls << inherited
+	decls << own
+	return decls
+}
+
+// inherit_comptime_method_index lets a batch worker read the reflection index
+// of its parent for the nodes the parent has indexed, so the worker indexes
+// only the nodes that it appends. The parent must stay idle, with its index
+// unchanged, while the worker lives.
+fn (mut t Transformer) inherit_comptime_method_index(parent &Transformer) {
+	if isnil(parent) || parent.comptime_method_index_nodes > t.a.nodes.len
+		|| t.comptime_method_index_nodes != 0 {
+		return
+	}
+	t.comptime_index_parent = unsafe { parent }
+	t.comptime_index_parent_nodes = parent.comptime_method_index_nodes
+	t.comptime_index_parent_module = parent.comptime_method_index_module
+	t.comptime_index_parent_file = parent.comptime_method_index_file
+	t.restart_comptime_method_index_after_parent()
+}
+
+// restart_comptime_method_index_after_parent positions this transformer's
+// index right after the nodes that its parent indexed.
+fn (mut t Transformer) restart_comptime_method_index_after_parent() {
+	t.comptime_method_index_nodes = t.comptime_index_parent_nodes
+	t.comptime_method_index_module = t.comptime_index_parent_module
+	t.comptime_method_index_file = t.comptime_index_parent_file
+	t.comptime_attribute_schema_state = unsafe { nil }
+	inherited := t.comptime_index_parent.comptime_attribute_schema_state
+	if !isnil(inherited) {
+		// The schema cache is rebuilt with this transformer's checker.
+		t.comptime_attribute_schema_state = &ComptimeAttributeSchemaState{
+			decls: inherited.decls.clone()
+		}
+	}
 }
 
 // comptime_attribute_schemas returns the structs marked with `@[attribute]`
@@ -927,67 +1062,54 @@ fn comptime_attribute_piece_named(raw string, name string) bool {
 	return true
 }
 
-// comptime_attribute_instances groups the reflected declaration's raw pieces
+// comptime_decl_attribute_instances groups the reflected declaration's raw pieces
 // into one instance per attribute use. A piece group whose base resolves to a
 // registered schema becomes that schema struct; every other piece keeps the
 // legacy `VAttribute` view. With no schemas registered the result matches
 // `comptime_attribute_metas` exactly.
-fn (mut t Transformer) comptime_attribute_instances(source string, loop_id flat.NodeId, schemas []AttributeSchemaInfo) []AttributeMeta {
+fn (mut t Transformer) comptime_decl_attribute_instances(source string, loop_id flat.NodeId, schemas []AttributeSchemaInfo) []AttributeMeta {
 	decl_idx, decl_module := t.comptime_attribute_decl(source, loop_id) or {
 		return []AttributeMeta{}
 	}
 	data := t.comptime_node_raw_attribute_data(decl_idx)
-	return comptime_attribute_instances_from_raw(data, decl_module, schemas)
+	return t.comptime_attribute_instances(data, decl_module, schemas)
 }
 
-// comptime_attribute_instances_from_raw materializes declaration, field, and enum-value
+// comptime_attribute_instances materializes declaration, field, and enum-value
 // attributes in the module where they were written, preserving their exact raw kinds.
-fn comptime_attribute_instances_from_raw(data RawAttributeData, decl_module string, schemas []AttributeSchemaInfo) []AttributeMeta {
+fn (t &Transformer) comptime_attribute_instances(data RawAttributeData, decl_module string, schemas []AttributeSchemaInfo) []AttributeMeta {
 	if schemas.len == 0 {
 		return comptime_attribute_metas_from_raw(data.attrs, data.kinds)
 	}
 	mut out := []AttributeMeta{}
-	mut consumed := []bool{len: data.attrs.len}
-	for i in 0 .. data.attrs.len {
-		if consumed[i] {
-			continue
-		}
+	mut i := 0
+	for i < data.attrs.len {
 		base := data.attrs[i].all_before(':').trim_space()
-		whole_string := i < data.kinds.len && data.kinds[i] >= 0
-			&& data.kinds[i] & flat.attribute_kind_no_arg != 0
-		if schema := comptime_attribute_use_schema(base, decl_module, schemas) {
-			if whole_string {
-				consumed[i] = true
-				out << comptime_attribute_metas_from_raw([data.attrs[i]], [data.kinds[i]])
-				continue
+		kind := if i < data.kinds.len { data.kinds[i] } else { -1 }
+		whole_string := kind >= 0 && kind & flat.attribute_kind_no_arg != 0
+		if !whole_string && flat.attribute_schema_name_candidate(base) {
+			resolved := if base.contains('.') && !isnil(t.tc) {
+				file := t.a.source_files[data.file_id] or { &token.File{} }
+				flat.source_type_name(t.tc.resolve_imported_type_text_in_file(flat.source_type_id(base), file.name))
+			} else {
+				base
 			}
-			mut use_idx := []int{}
-			for j in i .. data.attrs.len {
-				if consumed[j] || (j < data.kinds.len && data.kinds[j] >= 0
-					&& data.kinds[j] & flat.attribute_kind_no_arg != 0) {
+			if schema := comptime_attribute_use_schema(resolved, decl_module, schemas) {
+				end := flat.attribute_use_end(data.kinds, i)
+				mut indices := []int{cap: end - i}
+				for j in i .. end {
+					indices << j
+				}
+				if instance := comptime_attribute_schema_instance(base, schema, data, indices) {
+					out << instance
+					i = end
 					continue
 				}
-				piece_base := data.attrs[j].all_before(':').trim_space()
-				if piece_base == base || piece_base.starts_with(base + '_') {
-					use_idx << j
-				}
+				// The checker reports an invalid schema use. Keep its legacy metadata.
 			}
-			if inst := comptime_attribute_schema_instance(base, schema, data, use_idx) {
-				for j in use_idx {
-					consumed[j] = true
-				}
-				out << inst
-				continue
-			}
-			// A use the checker rejects (unknown field, arity) stays legacy:
-			// the checker reports it; the transform must not crash on it.
 		}
-		consumed[i] = true
-		single_attrs := [data.attrs[i]]
-		single_kinds := if i < data.kinds.len { [data.kinds[i]] } else { []int{} }
-		for meta in comptime_attribute_metas_from_raw(single_attrs, single_kinds) {
-			out << meta
-		}
+		out << comptime_attribute_metas_from_raw([data.attrs[i]], [kind])
+		i++
 	}
 	return out
 }
@@ -1295,8 +1417,26 @@ fn (t &Transformer) comptime_reflection_source(source string, loop_id flat.NodeI
 }
 
 fn (t &Transformer) comptime_reflection_local_rhs(loop_id flat.NodeId, name string) ?flat.NodeId {
-	if int(loop_id) < 0 || int(loop_id) >= t.a.nodes.len {
+	// A local declared with `:=` has a bare name. Qualified type names, which
+	// reflected generic code mostly reads, cannot name one: skip the AST scans.
+	if int(loop_id) < 0 || int(loop_id) >= t.a.nodes.len || name.contains('.') {
 		return none
+	}
+	// The body that is being transformed belongs to a known declaration: look
+	// there before scanning the arena for a function of that name.
+	hint := t.cur_fn_decl_idx
+	if t.cur_fn_name.len > 0 && hint >= 0 && hint < t.a.nodes.len {
+		// This read-only check keeps the borrowed AST node valid.
+		hinted := unsafe { &t.a.nodes[hint] }
+		if hinted.kind == .fn_decl && hinted.value == t.cur_fn_name {
+			found, rhs_id := t.comptime_reflection_local_rhs_in_fn(hint, loop_id, name)
+			if found {
+				if rhs_id != flat.empty_node {
+					return rhs_id
+				}
+				return none
+			}
+		}
 	}
 	for idx in 0 .. t.a.nodes.len {
 		// This read-only scan keeps the borrowed AST node valid.
@@ -1304,27 +1444,12 @@ fn (t &Transformer) comptime_reflection_local_rhs(loop_id flat.NodeId, name stri
 		if node.kind != .fn_decl || (t.cur_fn_name.len > 0 && node.value != t.cur_fn_name) {
 			continue
 		}
-		mut path := []flat.NodeId{}
-		if !t.comptime_reflection_node_path(flat.NodeId(idx), loop_id, mut path) {
+		if idx == hint && t.cur_fn_name.len > 0 {
 			continue
 		}
-		mut rhs_id := flat.empty_node
-		for depth in 0 .. path.len - 1 {
-			scope := t.a.nodes[int(path[depth])]
-			if scope.kind !in [.fn_decl, .block, .for_stmt, .for_in_stmt, .match_branch,
-				.select_branch] {
-				continue
-			}
-			child_on_path := path[depth + 1]
-			for i in 0 .. scope.children_count {
-				child_id := t.a.child(&scope, i)
-				if child_id == child_on_path {
-					break
-				}
-				if candidate := t.comptime_reflection_decl_rhs(child_id, name) {
-					rhs_id = candidate
-				}
-			}
+		found, rhs_id := t.comptime_reflection_local_rhs_in_fn(idx, loop_id, name)
+		if !found {
+			continue
 		}
 		if rhs_id != flat.empty_node {
 			return rhs_id
@@ -1332,6 +1457,34 @@ fn (t &Transformer) comptime_reflection_local_rhs(loop_id flat.NodeId, name stri
 		return none
 	}
 	return none
+}
+
+// comptime_reflection_local_rhs_in_fn reports whether the function at `fn_idx`
+// contains the loop, and the initializer of the last declaration of `name`
+// that precedes the loop in its enclosing scopes (empty_node when there is none).
+fn (t &Transformer) comptime_reflection_local_rhs_in_fn(fn_idx int, loop_id flat.NodeId, name string) (bool, flat.NodeId) {
+	mut path := []flat.NodeId{}
+	if !t.comptime_reflection_node_path(flat.NodeId(fn_idx), loop_id, mut path) {
+		return false, flat.empty_node
+	}
+	mut rhs_id := flat.empty_node
+	for depth in 0 .. path.len - 1 {
+		scope := t.a.nodes[int(path[depth])]
+		if scope.kind !in [.fn_decl, .block, .for_stmt, .for_in_stmt, .match_branch, .select_branch] {
+			continue
+		}
+		child_on_path := path[depth + 1]
+		for i in 0 .. scope.children_count {
+			child_id := t.a.child(&scope, i)
+			if child_id == child_on_path {
+				break
+			}
+			if candidate := t.comptime_reflection_decl_rhs(child_id, name) {
+				rhs_id = candidate
+			}
+		}
+	}
+	return true, rhs_id
 }
 
 fn (t &Transformer) comptime_reflection_node_path(id flat.NodeId, target flat.NodeId, mut path []flat.NodeId) bool {
@@ -1384,15 +1537,41 @@ fn (mut t Transformer) ensure_comptime_method_index() {
 		t.comptime_method_decls.clear()
 		t.comptime_raw_attribute_nodes.clear()
 		t.comptime_method_metas_cache.clear()
-		t.comptime_method_index_nodes = 0
-		t.comptime_method_index_module = ''
-		t.comptime_method_index_file = ''
-		t.comptime_attribute_schema_state = unsafe { nil }
+		t.comptime_decl_first_by_name.clear()
+		t.comptime_decl_first_by_local.clear()
+		t.comptime_decl_modules.clear()
+		if !isnil(t.comptime_index_parent) && t.comptime_index_parent_nodes <= t.a.nodes.len {
+			t.restart_comptime_method_index_after_parent()
+		} else {
+			t.comptime_index_parent = unsafe { nil }
+			t.comptime_index_parent_nodes = 0
+			t.comptime_method_index_nodes = 0
+			t.comptime_method_index_module = ''
+			t.comptime_method_index_file = ''
+			t.comptime_attribute_schema_state = unsafe { nil }
+		}
 	}
 	mut changed := false
 	for node_id in t.comptime_method_index_nodes .. t.a.nodes.len {
 		// Index construction only reads the AST and cannot invalidate this borrow.
 		node := unsafe { &t.a.nodes[node_id] }
+		if node.kind in [.fn_decl, .struct_decl, .enum_decl, .interface_decl, .type_decl] {
+			module_name := t.comptime_method_index_module
+			qualified := if module_name.len > 0 && module_name !in ['main', 'builtin'] {
+				'${module_name}.${node.value}'
+			} else {
+				node.value
+			}
+			reflection_name := qualified.replace('@static@', '.')
+			if reflection_name !in t.comptime_decl_first_by_name {
+				t.comptime_decl_first_by_name[reflection_name] = node_id
+			}
+			local_key := '${module_name}\x01${node.value}'
+			if local_key !in t.comptime_decl_first_by_local {
+				t.comptime_decl_first_by_local[local_key] = node_id
+			}
+			t.comptime_decl_modules[node_id] = module_name
+		}
 		if node.kind == .file {
 			t.comptime_method_index_module = ''
 			t.comptime_method_index_file = node.value
@@ -1400,7 +1579,7 @@ fn (mut t Transformer) ensure_comptime_method_index() {
 			t.comptime_method_index_module = node.value
 		} else if node.kind == .directive && node.value.starts_with('@attributes:') {
 			target := node.value['@attributes:'.len..].int()
-			if node.value == '@attributes:${target}' && target !in t.comptime_raw_attribute_nodes {
+			if node.value == '@attributes:${target}' && t.comptime_raw_attribute_node(target) == none {
 				t.comptime_raw_attribute_nodes[target] = node_id
 				changed = true
 				if target >= 0 && target < t.a.nodes.len && t.a.nodes[target].kind == .struct_decl {
@@ -1440,11 +1619,12 @@ fn (mut t Transformer) ensure_comptime_method_index() {
 
 fn (mut t Transformer) comptime_node_raw_attribute_data(node_id int) RawAttributeData {
 	t.ensure_comptime_method_index()
-	attribute_id := t.comptime_raw_attribute_nodes[node_id] or { return RawAttributeData{} }
+	attribute_id := t.comptime_raw_attribute_node(node_id) or { return RawAttributeData{} }
 	node := t.a.node(flat.NodeId(attribute_id))
 	return RawAttributeData{
-		attrs: node.generic_params().clone()
-		kinds: if node.typ != 0 {
+		attrs:   node.generic_params().clone()
+		file_id: t.a.nodes[node_id].pos.id
+		kinds:   if node.typ != 0 {
 			node.typ_text().split(',').map(it.int())
 		} else {
 			[]int{}
@@ -1740,41 +1920,10 @@ fn (t &Transformer) comptime_attribute_is_test_value(rhs string, attr AttributeM
 			return none
 		}
 	}
-	short := clean.all_after_last('.')
-	qualifier := if clean.contains('.') { clean.all_before_last('.') } else { '' }
-	mut target_module := ''
-	mut known := false
-	for schema in schemas {
-		if schema.name != short {
-			continue
-		}
-		if qualifier.len > 0 {
-			if schema.module == qualifier {
-				known = true
-				target_module = schema.module
-			}
-			continue
-		}
-		if comptime_attribute_modules_compatible(schema.module, t.cur_module) {
-			known = true
-			if target_module == '' {
-				target_module = schema.module
-			}
-		}
-	}
-	if !known {
-		return none
-	}
-	if isnil(attr.schema) {
-		return false
-	}
-	if attr.schema.name != short {
-		return false
-	}
-	if qualifier.len > 0 {
-		return attr.schema.module == target_module
-	}
-	return comptime_attribute_modules_compatible(attr.schema.module, t.cur_module)
+	resolved := flat.source_type_name(t.resolve_type_text_import_aliases(flat.source_type_id(clean)))
+	schema := comptime_attribute_use_schema(resolved, t.cur_module, schemas) or { return none }
+	return !isnil(attr.schema) && attr.schema.name == schema.name
+		&& comptime_attribute_modules_compatible(attr.schema.module, schema.module)
 }
 
 // clone_attribute_schema_field lowers `attr.field` for a grouped schema use to
@@ -1867,9 +2016,12 @@ fn comptime_attribute_schema_field_cond_value(field AttributeSchemaFieldInfo, ra
 			comptime_cond_string_literal(comptime_attr_unquote(raw))
 		}
 		.integer {
-			if value := strconv.parse_int(raw, 0, 64) {
+			// Without a `0b`, `0o` or `0x` prefix a V integer is decimal, so `010` is 10.
+			base := util.v_literal_parse_base(raw)
+			digits := if base == 10 && raw.contains('_') { raw.replace('_', '') } else { raw }
+			if value := strconv.parse_int(digits, base, 64) {
 				value.str()
-			} else if value := strconv.parse_uint(raw, 0, 64) {
+			} else if value := strconv.parse_uint(digits, base, 64) {
 				value.str()
 			} else {
 				raw
@@ -1991,6 +2143,11 @@ fn (mut t Transformer) clone_attribute_subst_children(node flat.Node, var_name s
 
 fn (mut t Transformer) clone_attribute_subst_children_with_value(node flat.Node, var_name string, attr AttributeMeta, inner_vars []string, value string, schemas []AttributeSchemaInfo) flat.NodeId {
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
+	narrowing := if node.kind == .comptime_if {
+		t.comptime_attribute_cond_narrowing(node.value, var_name, attr, schemas)
+	} else {
+		AttributeCondNarrowing{}
+	}
 	mut children := []flat.NodeId{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
@@ -2006,7 +2163,14 @@ fn (mut t Transformer) clone_attribute_subst_children_with_value(node flat.Node,
 				}
 			}
 		}
-		children << t.clone_attribute_subst_scoped(child_id, var_name, attr, child_inner_vars, schemas)
+		// A condition can retain an outer loop's metadata while still narrowing
+		// this attribute. Keep schema fields ahead of VAttribute fields in its branches.
+		branch_attr := if (i == 0 && narrowing.then_branch) || (i == 1 && narrowing.else_branch) {
+			attr.narrowed()
+		} else {
+			attr
+		}
+		children << t.clone_attribute_subst_scoped(child_id, var_name, branch_attr, child_inner_vars, schemas)
 	}
 	start := t.a.children.len
 	for child in children {
@@ -2490,9 +2654,9 @@ fn (mut t Transformer) comptime_method_metas(base_type_id u32) []MethodMeta {
 	mut decls := []ComptimeMethodDecl{}
 	requested_receiver := comptime_method_receiver_name(requested_source_id, requested_module)
 	normalized_receiver := comptime_method_receiver_name(normalized_id, requested_module)
-	decls << t.comptime_method_decls[requested_receiver] or { []ComptimeMethodDecl{} }
+	decls << t.comptime_method_decls_for(requested_receiver)
 	if normalized_receiver != requested_receiver {
-		decls << t.comptime_method_decls[normalized_receiver] or { []ComptimeMethodDecl{} }
+		decls << t.comptime_method_decls_for(normalized_receiver)
 		// Alias and base methods retain their original declaration order.
 		decls.sort(a.id < b.id)
 	}
@@ -3723,6 +3887,7 @@ fn (t &Transformer) enum_decl_value_metas(enum_name_id u32) []EnumValueMeta {
 				expr_id:    expr_id
 				attrs:      f.generic_params().clone()
 				attr_kinds: f.attribute_kinds_id()
+				file_id:    f.pos.id
 			}
 			if int(expr_id) >= 0 {
 				field_exprs[f.value] = expr_id
@@ -3772,6 +3937,7 @@ fn (t &Transformer) enum_decl_value_metas(enum_name_id u32) []EnumValueMeta {
 				}
 				attrs:               f.attrs.clone()
 				attr_kinds:          f.attr_kinds
+				attribute_file_id:   f.file_id
 				attribute_module_id: if f.attrs.len > 0 {
 					flat.source_type_id(cur_mod)
 				} else {
@@ -5037,6 +5203,7 @@ struct FieldDeclMeta {
 	is_pub     bool
 	attr_kinds u32 // see flat.Node.attribute_kinds_id
 	attrs      []string
+	file_id    int
 }
 
 // comptime_field_metas derives FieldData for every field of the concrete struct type.
@@ -5217,6 +5384,7 @@ fn field_decl_meta(field flat.Node) FieldDeclMeta {
 		is_pub:     flags.contains('p')
 		attrs:      params[1..].clone()
 		attr_kinds: field.attribute_kinds_id()
+		file_id:    field.pos.id
 	}
 }
 
@@ -5377,6 +5545,7 @@ fn (t &Transformer) field_meta_for(name string, ftyp_id u32, resolved_typ_id u32
 		is_pub:              extra.is_pub
 		attrs:               extra.attrs
 		attr_kinds:          extra.attr_kinds
+		attribute_file_id:   extra.file_id
 		attribute_module_id: if extra.attrs.len > 0 {
 			flat.source_type_id(decl_module)
 		} else {
@@ -5648,20 +5817,17 @@ fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string,
 	}
 	attr_var := comptime_reflected_attributes_loop_var(node, var_name)
 	if attr_var.len > 0 {
-		// Select the attribute iterations before substituting the field: cloning
-		// a field-dependent call can already request a generic specialization.
-		// Empty loops and unselected attribute branches must not request one.
-		attribute_vars := if attr_var == var_name {
-			inner_vars
-		} else {
-			[...inner_vars, var_name]
-		}
-		body_id := t.unroll_reflected_attributes_loop(id, attr_var, fm.raw_attribute_data(), flat.source_type_name(fm.attribute_module_id), attribute_vars)
 		// In `$for field in field.attributes` the attribute shadows the field in the body.
 		if attr_var == var_name {
-			return body_id
+			return t.unroll_reflected_attributes_loop(id, attr_var, fm.raw_attribute_data(), flat.source_type_name(fm.attribute_module_id), inner_vars)
 		}
-		return t.clone_field_subst_scoped(body_id, var_name, fm, inner_vars)
+		// Select the attribute branches before substituting fields: field substitution
+		// can emit generic specializations, including calls in discarded branches.
+		// Conditions that also use the field stay deferred until that substitution.
+		mut attribute_inner_vars := inner_vars.clone()
+		attribute_inner_vars << var_name
+		unrolled := t.unroll_reflected_attributes_loop(id, attr_var, fm.raw_attribute_data(), flat.source_type_name(fm.attribute_module_id), attribute_inner_vars)
+		return t.clone_field_subst_scoped(unrolled, var_name, fm, inner_vars)
 	}
 	if comptime_for_declares_var(node, var_name) {
 		return t.clone_node_preserving_children_with_type(node, t.clone_field_subst_type(node, var_name, fm))

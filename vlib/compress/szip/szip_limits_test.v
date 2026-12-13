@@ -1,5 +1,6 @@
 import compress.szip
 import os
+import time
 
 fn limits_root(name string) string {
 	path := os.join_path(os.vtmp_dir(), 'szip_limits_${os.getpid()}_${name}')
@@ -119,14 +120,28 @@ fn test_entry_count_and_total_size_are_bounded() {
 fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
 	root := limits_root('chunks')
 	defer { os.rmdir_all(root) or {} }
-	data := 'chunked contents\n'.repeat(20_000).bytes()
+	line := 'chunked contents\n'.bytes()
+	data := line.repeat(20_000)
+	// The repeated fixture owns its buffer.
+	unsafe { line.free() }
+	defer {
+		// Both write paths and the read-back check share this owned input.
+		unsafe { data.free() }
+	}
+	// Both archives need the same entry timestamp for the byte comparison.
+	entry_time := time.unix(1_600_000_001)
 	whole := os.join_path(root, 'whole.zip')
-	write_archive(whole, .default_compression, {
-		'data.txt': data
-	})
+	mut whole_writer := szip.open(whole, .default_compression, .write)!
+	whole_writer.open_entry('data.txt')!
+	whole_writer.entries[whole_writer.current].modified = entry_time
+	whole_writer.write_entry(data)!
+	whole_writer.close_entry()
+	whole_writer.close()
+
 	chunked := os.join_path(root, 'chunked.zip')
 	mut z := szip.open(chunked, .default_compression, .write)!
 	z.open_entry('data.txt')!
+	z.entries[z.current].modified = entry_time
 	mut i := 0
 	for i < data.len {
 		end := if i + 4096 > data.len { data.len } else { i + 4096 }
@@ -135,20 +150,43 @@ fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
 	}
 	z.close_entry()
 	z.close()
-	assert os.read_bytes(chunked)! == os.read_bytes(whole)!
+	{
+		// The comparison only borrows the owned file buffers.
+		chunked_bytes := os.read_bytes(chunked)!
+		defer { unsafe { chunked_bytes.free() } }
+		whole_bytes := os.read_bytes(whole)!
+		defer { unsafe { whole_bytes.free() } }
+		assert chunked_bytes == whole_bytes
+	}
 	mut r := szip.open(chunked, .no_compression, .read_only)!
 	defer { r.close() }
-	assert read_named(mut r, 'data.txt')! == data
+	r.open_entry('data.txt')!
+	buf := []u8{len: int(r.size())}
+	defer {
+		// This test owns the buffer filled by read_entry_buf.
+		unsafe { buf.free() }
+	}
+	n := r.read_entry_buf(buf.data, buf.len)!
+	r.close_entry()
+	assert buf[..n] == data
 }
 
 fn test_the_compression_level_is_honoured() {
 	root := limits_root('levels')
 	defer { os.rmdir_all(root) or {} }
-	mut data := []u8{cap: 200_000}
+	mut data := []u8{len: 200_000}
 	mut state := u32(1)
-	for data.len < 200_000 {
+	for i in 0 .. data.len {
 		state = state * 1103515245 + 12345
-		data << 'abcdefghijklmnop'[int(state >> 16) % 16]
+		data[i] = 'abcdefghijklmnop'[int(state >> 16) % 16]
+	}
+	buf := []u8{len: data.len}
+	defer {
+		// The input and read buffer belong to this test.
+		unsafe {
+			buf.free()
+			data.free()
+		}
 	}
 	mut sizes := map[string]u64{}
 	for name, level in {
@@ -162,7 +200,13 @@ fn test_the_compression_level_is_honoured() {
 		})
 		sizes[name] = os.file_size(path)
 		mut z := szip.open(path, .no_compression, .read_only)!
-		assert read_named(mut z, 'data.txt')! == data
+		z.open_entry('data.txt')!
+		entry := buf[..int(z.size())]
+		// Clear the reused buffer so a partial read cannot match old bytes.
+		unsafe { vmemset(entry.data, 0, entry.len) }
+		n := z.read_entry_buf(entry.data, entry.len)!
+		z.close_entry()
+		assert entry[..n] == data
 		z.close()
 	}
 	assert sizes['stored'] > u64(data.len)
