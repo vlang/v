@@ -8880,6 +8880,10 @@ function/struct/enum declaration and applies only to the following declaration.
 Attributes with arguments support both `name: value` and call-style `name(value)` syntax.
 Call-style attributes can also use named arguments.
 
+On struct fields and enum values, `v fmt` preserves call-style attributes such as
+`@[json(name: 'user_name')]`, even when the attribute has no schema. If the input already uses
+separate attributes such as `@[json; json_name: 'user_name']`, the formatter keeps them separate.
+
 The C backend emits `@[_constructor]` and `@[_destructor]` as GNU function attributes before the
 function declarator, so definitions compile with GCC and Clang. When supported by the C compiler,
 these hooks run before `main` and after it returns. They must not depend on V's runtime being
