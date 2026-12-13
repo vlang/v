@@ -1,18 +1,21 @@
 module websocket
 
 fn test_frame_unmask_all_alignments_lengths_and_masks() {
+	alignment_count := 16
+	max_size := 256
+	trailing_bytes := 16
+	pattern := []u8{len: alignment_count - 1 + max_size + trailing_bytes, init: u8(index % 256)}
 	mut seed := u64(47631)
-	for alignment in 0 .. 16 {
-		for size in 0 .. 257 {
-			mut mask := []u8{len: 4}
+	mut mask := []u8{len: 4}
+	for alignment in 0 .. alignment_count {
+		for size in 0 .. max_size + 1 {
 			for i in 0 .. 4 {
 				seed = seed * u64(6364136223846793005) + 1
 				mask[i] = u8(seed >> 32)
 			}
-			mut buffer := []u8{len: alignment + size + 16, init: u8(index % 256)}
-			original := buffer.clone()
-			mut expected := buffer[alignment..alignment + size].clone()
-			for i in 0 .. size { expected[i] ^= mask[i % 4] }
+			original := pattern[..alignment + size + trailing_bytes]
+			mut buffer := original.clone()
+			expected := []u8{len: size, init: pattern[alignment + index] ^ mask[index % 4]}
 			mut payload := unsafe { buffer[alignment..alignment + size] }
 			frame_unmask(mut payload, mask)
 			assert payload == expected
@@ -25,14 +28,19 @@ fn test_frame_unmask_all_alignments_lengths_and_masks() {
 }
 
 fn test_frame_unmask_large_boundaries_and_known_masks() {
+	sizes := [511, 512, 513, 1023, 1024, 1025, 4095, 4096, 4097, 65535, 65536, 65537]
+	alignment_count := 8
+	trailing_bytes := 16
+	pattern := []u8{len: sizes.last() + alignment_count - 1 + trailing_bytes, init: u8(index % 251)}
 	for mask in [[u8(0), 0, 0, 0], [u8(255), 255, 255, 255], [u8(0), 255, 0, 255],
 		[u8(0x37), 0xfa, 0x21, 0x3d]] {
-		for alignment in 0 .. 8 {
-			for size in [511, 512, 513, 1023, 1024, 1025, 4095, 4096, 4097, 65535, 65536, 65537] {
-				mut buffer := []u8{len: alignment + size + 16, init: u8(index % 251)}
-				original := buffer.clone()
-				mut expected := buffer[alignment..alignment + size].clone()
-				for i in 0 .. size { expected[i] ^= mask[i % 4] }
+		for alignment in 0 .. alignment_count {
+			// The shorter cases use prefixes of the largest expected payload.
+			expected_bytes := []u8{len: sizes.last(), init: pattern[alignment + index] ^ mask[index % 4]}
+			for size in sizes {
+				original := pattern[..alignment + size + trailing_bytes]
+				mut buffer := original.clone()
+				expected := expected_bytes[..size]
 				mut payload := unsafe { buffer[alignment..alignment + size] }
 				frame_unmask(mut payload, mask)
 				assert payload == expected

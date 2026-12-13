@@ -43,18 +43,14 @@ fn test_native_lowered_runtime_fixtures() {
 			mut g := Gen.new(m)
 			g.gen()
 			g.write_and_link(output)
-			for name in ['map_array', 'mut_container', 'optional_pointer', 'tuple_option',
-				'pointer_array', 'closure'] {
-				result := if name == 'closure' {
-					os.exec(['env', 'MallocScribble=1', output, name])
-				} else {
-					os.exec([output, name])
-				}
-				assert result.exit_code == 0, 'fixture ${name}, building_v=${building_v}: ${result.exit_code}: ${result.output}'
-				if name == 'closure' {
-					assert result.output.contains('parent survived spawn'), result.output
-				}
-			}
+			result := os.exec([output, 'local_cases'])
+			assert result.exit_code == 0, 'building_v=${building_v}: ${result.exit_code}: ${result.output}'
+			assert result.output.split_into_lines() == ['map_array', 'mut_container', 'optional_pointer',
+				'tuple_option', 'pointer_array', 'end'], result.output
+
+			closure := os.exec(['env', 'MallocScribble=1', output, 'closure'])
+			assert closure.exit_code == 0, 'closure, building_v=${building_v}: ${closure.exit_code}: ${closure.output}'
+			assert closure.output.contains('parent survived spawn'), closure.output
 		}
 	}
 }

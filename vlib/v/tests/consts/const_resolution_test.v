@@ -1,11 +1,11 @@
-// vtest build: !musl? // gx now transitively imports sokol, and that needs GL/gl.h, which is not installed on the musl CIs
-import gg
+import v.tests.testdata.c_interop
 
-const left = gg.HorizontalAlign.left
+const playing = c_interop.Playback.playing
 
 fn test_main() {
-	align := left
-	assert dump(align.str()) == 'left'
-	assert dump(gg.HorizontalAlign.left) == gg.HorizontalAlign.left
-	assert gg.HorizontalAlign.left.str() == 'left'
+	state := playing
+	assert dump(state.str()) == 'playing'
+	assert dump(c_interop.Playback.playing) == c_interop.Playback.playing
+	assert c_interop.Playback.playing.str() == 'playing'
+	assert int(state) == 2
 }

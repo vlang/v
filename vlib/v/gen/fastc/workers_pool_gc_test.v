@@ -1,5 +1,3 @@
-module fastc
-
 import os
 import time
 import v.cmdexec
@@ -69,18 +67,11 @@ fn test_fastc_preinclude_headers_precede_the_gc_thread_redirects() {
 	$if !macos && !linux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_preinclude_gc_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	write_fastc_gc_preinclude_source(root, source, 'main')
 	for gc in ['boehm', 'none'] {
 		c_source := if gc == 'boehm' {
 			fastc_shared_boehm_header_c()
 		} else {
-			fastc_preinclude_build(root, source, gc, false)
+			fastc_no_gc_preinclude_c()
 		}
 		pre := c_source.index('early_pre.h"') or { -1 }
 		inc := c_source.index('plain_inc.h"') or { -1 }
@@ -132,13 +123,6 @@ fn test_fastc_preincludes_keep_their_order_and_carry_no_mark() {
 	$if !macos && !linux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_preinclude_order_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'sub')) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	write_fastc_preinclude_order_source(root, source, 'main')
 	c_source := fastc_shared_boehm_header_c()
 	assert !c_source.contains('v:preinclude'), 'a #preinclude line carries a mark in the C output'
 	a := c_source.index('a_pre.h"') or { -1 }
@@ -151,7 +135,18 @@ fn test_fastc_preincludes_keep_their_order_and_carry_no_mark() {
 	assert b < redirect, 'a #preinclude after a closed #ifdef block follows the GC redirects'
 	assert sub < redirect, 'the #preinclude of an imported module follows the GC redirects'
 	assert redirect < inc, 'the #include header precedes the GC redirects'
-	assert fastc_preinclude_build(root, source, 'none', true) == '10'
+	$if macos {
+		root := os.join_path(fastc_boehm_header_root, 'order_only')
+		os.mkdir_all(os.join_path(root, 'sub')) or { panic(err) }
+		source := os.join_path(root, 'main.v')
+		write_fastc_preinclude_order_source(root, source, 'main')
+		assert fastc_preinclude_build(root, source, 'none', true) == '10'
+	} $else {
+		program := fastc_shared_no_gc_header_program()
+		ran := cmdexec.run_in_merged(program, [], os.dir(program))
+		assert ran.exit_code == 0, ran.output
+		assert ran.output.trim_space() == '3\n10', ran.output
+	}
 }
 
 // An Objective-C file named by `#preinclude` is compiled apart by the TinyCC bridge, as on base,
@@ -267,6 +262,41 @@ fn fastc_shared_boehm_header_c() string {
 		assert built.exit_code == 0, built.output
 	}
 	return os.read_file(c_file) or { panic(err) }
+}
+
+fn fastc_no_gc_preinclude_c() string {
+	$if macos {
+		// Keep C emission separate from the runtime probe that TinyCC links.
+		root := os.join_path(fastc_boehm_header_root, 'gc_order_only')
+		os.mkdir_all(root) or { panic(err) }
+		source := os.join_path(root, 'main.v')
+		write_fastc_gc_preinclude_source(root, source, 'main')
+		return fastc_preinclude_build(root, source, 'none', false)
+	} $else {
+		program := fastc_shared_no_gc_header_program()
+		return os.read_file(program + '.c') or { panic(err) }
+	}
+}
+
+fn fastc_shared_no_gc_header_program() string {
+	root := os.join_path(fastc_boehm_header_root, 'no_gc')
+	program := os.join_path(root, 'program')
+	if !os.is_executable(program) {
+		os.mkdir_all(os.join_path(root, 'sub')) or { panic(err) }
+		write_fastc_gc_preinclude_source(root, os.join_path(root, 'gc_preinclude.v'), 'check_gc_preinclude')
+		write_fastc_preinclude_order_source(root, os.join_path(root, 'preinclude_order.v'),
+			'check_preinclude_order')
+		os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() {\n\tcheck_gc_preinclude()\n\tcheck_preinclude_order()\n}\n') or {
+			panic(err)
+		}
+		built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-d', 'fastc_real_builtin',
+			'-gc', 'none', '-nocache', '-keepc', '-o', program, root], root, {
+			'VFLAGS':  ''
+			'VOSARGS': ''
+		})
+		assert built.exit_code == 0, built.output
+	}
+	return program
 }
 
 fn write_fastc_gc_preinclude_source(root string, source string, entry string) {

@@ -43,6 +43,7 @@ fn check_generic_interface_dispatch() {
 	defer {
 		unsafe { values.free() }
 	}
+	// Check storage too, since the wrong element type can leave the values readable.
 	assert values.element_size == int(sizeof(DispatchItem))
 	assert values[0].id == 7 && values[1].id == 9
 	module_values := getters.read_array[getters.DispatchItem](ModuleArrayGetter{

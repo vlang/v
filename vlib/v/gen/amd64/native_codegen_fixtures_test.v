@@ -8,7 +8,10 @@ import v.ssa
 import v.transform
 import v.types
 
+const native_codegen_probe_marker = '__amd64_codegen_probe__:'
+
 const native_codegen_prelude = 'fn C.exit(int)
+fn C.puts(&char) int
 __global g_main_argc = int(0)
 __global g_main_argv = unsafe { nil }
 fn arguments() []string { return []string{} }
@@ -21,14 +24,15 @@ fn test_native_default_preferences_lowered_fixtures() {
 		defer { os.rmdir_all(dir) or {} }
 		source := native_codegen_fixture_source('amd64_codegen_lowered.vv') +
 			native_codegen_shared_cases('native_map_index.vv')
-		cases := ['pointer_array', 'mut_pointer', 'const_map', 'payload_table', 'fixed_array_lengths',
-			'many_keys', 'collisions']
+		// The payload probe exits directly. Keep each lowered probe in its own process.
+		groups := ['pointer_array', 'mut_pointer', 'const_map', 'payload_table', 'fixed_array_lengths',
+			'many_keys', 'collisions'].map([it])
 		m := build_native_codegen_fixtures(dir, source, [
 			native_codegen_payload_source(),
 			native_codegen_fixture_source('amd64_codegen_templates.vv'),
-		], cases,
+		], groups,
 			pref.new_preferences(), true)!
-		run_native_codegen_cases(m, os.join_path(dir, 'program'), cases)
+		run_native_codegen_cases(m, os.join_path(dir, 'program'), groups)
 	}
 }
 
@@ -52,8 +56,8 @@ fn test_native_amd64_preferences_lowered_fixtures() {
 			atoi.all_after('pub fn common_parse_uint2').all_before('// parse_uint is like')
 		mut preferences := pref.new_preferences()
 		preferences.backend = 'amd64'
-		cases := ['integer_limits', 'large_struct', 'parse_uint', 'string_branches', 'pointer_staging']
-		m := build_native_codegen_fixtures(dir, source, [builtin_source, strconv_source], cases,
+		groups := [['integer_limits', 'large_struct', 'parse_uint', 'string_branches', 'pointer_staging']]
+		m := build_native_codegen_fixtures(dir, source, [builtin_source, strconv_source], groups,
 			preferences, true)!
 		constructors := m.funcs.filter(it.name == 'create')
 		assert constructors.len == 1
@@ -72,7 +76,7 @@ fn test_native_amd64_preferences_lowered_fixtures() {
 			}
 		}
 		assert unsigned_division
-		run_native_codegen_cases(m, os.join_path(dir, 'program'), cases)
+		run_native_codegen_cases(m, os.join_path(dir, 'program'), groups)
 	}
 }
 
@@ -84,10 +88,15 @@ fn test_native_untransformed_fixtures() {
 		source := native_codegen_fixture_source('amd64_codegen_format.vv') +
 			native_codegen_shared_cases('native_map_format.vv') +
 			native_codegen_shared_cases('native_string_format.vv')
-		cases := ['fixed_array', 'pieces', 'maps', 'zero_padding', 'string_formatting',
-			'float_formatting', 'float_strings', 'characters', 'constant_interpolation']
-		m := build_native_codegen_fixtures(dir, source, [], cases, pref.new_preferences(), false)!
-		run_native_codegen_cases(m, os.join_path(dir, 'program'), cases)
+		// Give the map probes fresh process state. Formatting uses local values.
+		groups := [
+			['fixed_array', 'zero_padding', 'string_formatting', 'float_formatting', 'float_strings',
+				'characters', 'constant_interpolation'],
+			['pieces'],
+			['maps'],
+		]
+		m := build_native_codegen_fixtures(dir, source, [], groups, pref.new_preferences(), false)!
+		run_native_codegen_cases(m, os.join_path(dir, 'program'), groups)
 	}
 }
 
@@ -105,12 +114,22 @@ fn native_codegen_shared_cases(name string) string {
 	return '\n' + source + '\n'
 }
 
-fn build_native_codegen_fixtures(dir string, source string, modules []string, cases []string, preferences &pref.Preferences, lower bool) !&ssa.Module {
+fn build_native_codegen_fixtures(dir string, source string, modules []string, groups [][]string, preferences &pref.Preferences, lower bool) !&ssa.Module {
 	mut dispatch := strings.new_builder(1024)
 	dispatch.writeln(native_codegen_prelude)
 	dispatch.writeln('fn main() {\n    args := arguments()\n    if args.len != 2 { C.exit(100) }')
-	for name in cases {
-		dispatch.writeln('    if args[1] == "${name}" { check_${name}() return }')
+	for group in groups {
+		dispatch.writeln('    if args[1] == "${group[0]}" {')
+		for name in group {
+			if group.len > 1 {
+				dispatch.writeln('        C.puts(c"${native_codegen_probe_marker}${name}")')
+			}
+			dispatch.writeln('        check_${name}()')
+		}
+		if group.len > 1 {
+			dispatch.writeln('        C.puts(c"${native_codegen_probe_marker}end")')
+		}
+		dispatch.writeln('        return\n    }')
 	}
 	dispatch.writeln('    C.exit(101)\n}')
 	mut paths := []string{cap: modules.len + 1}
@@ -135,13 +154,17 @@ fn build_native_codegen_fixtures(dir string, source string, modules []string, ca
 	return ssa.build_with_used(a, map[string]bool{}, tc)
 }
 
-fn run_native_codegen_cases(m &ssa.Module, output string, cases []string) {
+fn run_native_codegen_cases(m &ssa.Module, output string, groups [][]string) {
 	mut g := Gen.new(m)
 	g.gen()
 	g.write_and_link(output)
-	for name in cases {
-		result := os.exec([output, name])
-		assert result.exit_code == 0, 'fixture ${name}: ${result.exit_code}: ${result.output}'
+	for group in groups {
+		result := os.exec([output, group[0]])
+		assert result.exit_code == 0, 'fixtures ${group}: ${result.exit_code}: ${result.output}'
+		if group.len > 1 {
+			started := result.output.split_into_lines().filter(it.starts_with(native_codegen_probe_marker)).map(it.all_after(native_codegen_probe_marker))
+			assert started == [...group, 'end'], result.output
+		}
 	}
 }
 

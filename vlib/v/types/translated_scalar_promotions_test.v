@@ -2,6 +2,24 @@ module main
 
 import os
 
+fn run_translated_scalar_compiler(args []string) os.Result {
+	mut command := [@VEXE]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			command << ['-gc', 'none']
+			$if glibc ? {
+				if job == 'sanitize-memory-clang' {
+					command << ['-d', 'glibc']
+				} else {
+					command << '-glibc'
+				}
+			}
+		}
+	}
+	return os.exec([...command, ...args])
+}
+
 fn test_translated_static_globals_use_c_int_width() {
 	root := os.join_path(os.vtmp_dir(), 'v3_translated_static_globals_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -70,9 +88,8 @@ fn main() {
 	}
 }
 ')!
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-enable-globals',
-			'run', root])
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := run_translated_scalar_compiler([...flags, '-enable-globals', 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -126,7 +143,7 @@ fn test_translated_and_ordinary_operands_keep_scalar_diagnostics() {
 		...write_scalar_diagnostic_cases(root, 'translated', '@[translated]\nmodule main\nfn translated() {}', translated)!,
 	]
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, ...flags, '-check', root])
+		result := run_translated_scalar_compiler([...flags, '-check', root])
 		assert result.exit_code != 0, result.output
 		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 		for case in expected {
@@ -155,7 +172,7 @@ fn main() {
  }
 }
 ')!
-	result := os.exec([@VEXE, 'run', root])
+	result := run_translated_scalar_compiler(['run', root])
 	assert result.exit_code == 0, result.output
 }
 
@@ -194,7 +211,7 @@ fn ordinary_postfix() {
  }
 }
 ')!
-	result := os.exec([@VEXE, '-check-overflow', '-o', exe, root])
+	result := run_translated_scalar_compiler(['-check-overflow', '-o', exe, root])
 	assert result.exit_code == 0, result.output
 	return exe
 }

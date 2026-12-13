@@ -3,6 +3,7 @@ module main
 import prepared
 
 fn C.exit(int)
+fn C.puts(&char) int
 fn C.malloc(uint) voidptr
 fn C.memcpy(voidptr, voidptr, uint) voidptr
 fn array_new(element_size int, len int, cap int) []int { return []int{} }
@@ -181,20 +182,20 @@ fn check_closure() {
 fn main() {
 	args := arguments()
 	if args.len != 2 { C.exit(100) }
-	case_name := args[1]
-	if case_name == "map_array" {
-		check_map_array()
-	} else if case_name == "mut_container" {
-		check_mut_container()
-	} else if case_name == "optional_pointer" {
-		check_optional_pointer()
-	} else if case_name == "tuple_option" {
-		check_tuple_option()
-	} else if case_name == "pointer_array" {
-		check_pointer_array()
-	} else if case_name == "closure" {
+	if args[1] == "closure" {
 		check_closure()
-	} else {
-		C.exit(101)
+		return
 	}
+	if args[1] != "local_cases" { C.exit(101) }
+	C.puts(c"map_array")
+	check_map_array()
+	C.puts(c"mut_container")
+	check_mut_container()
+	C.puts(c"optional_pointer")
+	check_optional_pointer()
+	C.puts(c"tuple_option")
+	check_tuple_option()
+	C.puts(c"pointer_array")
+	check_pointer_array()
+	C.puts(c"end")
 }

@@ -18,6 +18,7 @@ fn test_for_post_assignments_and_exits_preserve_control_flow_and_cleanup() ! {
 	binary := os.join_path(root, 'post_assignments')
 	c_file := '${binary}.c'
 	assignment_output := assignments.map('${it} ok').join('\n') + '\n'
+	job := os.getenv('GITHUB_JOB')
 	for autofree in [false, true] {
 		declarations := if autofree { value_jump_declarations } else { '' }
 		loops := if autofree { value_jumps } else { '' }
@@ -42,6 +43,20 @@ fn test_for_post_assignments_and_exits_preserve_control_flow_and_cleanup() ! {
 					args << '-glibc'
 				} $else $if linux && musl ? {
 					args << '-musl'
+				}
+			} else {
+				$if linux {
+					asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+					if job == 'sanitize-memory-clang' || asan_glibc {
+						// Keep the host module cache key for both native builds.
+						args << '-glibc'
+					}
+				}
+			}
+			$if linux {
+				if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+					// These probes exercise control flow and cleanup.
+					args << ['-d', 'no_segfault_handler']
 				}
 			}
 			if serial { args << '-no-parallel' }

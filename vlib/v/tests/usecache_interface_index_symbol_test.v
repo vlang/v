@@ -21,12 +21,18 @@ fn build_and_run_with_usecache(name string, source string) string {
 	source_path := os.join_path(tmp_dir, '${name}.v')
 	binary_path := os.join_path(tmp_dir, name)
 	os.write_file(source_path, source) or { panic(err) }
-	gc_flags := if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-		['-gc', 'none']
+	probe_flags := if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang',
+		'sanitize-address-clang-without-gc'] {
+		$if linux {
+			// Keep the inferred define order to share the module cache.
+			['-gc', 'none', '-glibc']
+		} $else {
+			['-gc', 'none']
+		}
 	} else {
 		[]string{}
 	}
-	build := os.exec([vexe, ...gc_flags, '-o', binary_path, source_path])
+	build := os.exec([vexe, ...probe_flags, '-o', binary_path, source_path])
 	assert build.exit_code == 0, build.output
 	assert os.is_file(binary_path)
 	run := os.exec([binary_path])

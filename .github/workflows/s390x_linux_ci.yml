@@ -14,18 +14,27 @@ permissions:
 
 jobs:
   s390x_linux:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
     # The host should always be Linux
     runs-on: ubuntu-22.04
-    # Embedding the Linux-default V3 compiler makes both bootstrap stages slow under QEMU.
+    # Keep room for the native runtime tests under QEMU.
     timeout-minutes: 120
     name: Build on ubuntu-22.04 s390x
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Cross-compile the bootstrap snapshot
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q -y
+          sudo apt-get install -q -y gcc-s390x-linux-gnu
+          mkdir -p "$RUNNER_TEMP/cross-gcc"
+          ln -sf "$(command -v s390x-linux-gnu-gcc)" "$RUNNER_TEMP/cross-gcc/gcc"
+          sh .github/workflows/bootstrap_emulated.sh snapshot s390x
+          file ./v1
       - uses: uraimo/run-on-arch-action@1e2c619f81e6d8609845ea1d2f443a778df1ac68 # v3
-        name: Bootstrap and generate the optimized compiler
+        name: Generate the bootstrap compiler on s390x
         with:
           arch: s390x
           distro: ubuntu22.04
@@ -38,6 +47,7 @@ jobs:
             apt-get update -q -y
             apt-get install -q -y make gcc git file coreutils binutils
           run: |
+            set -euo pipefail
             # The checkout belongs to the host runner, not the container's root user.
             # Scope Git's ownership exception to this mounted repository only.
             git config --global --add safe.directory "$(pwd -P)"
@@ -45,8 +55,28 @@ jobs:
             make --version
             gcc --version
             ls -la
-            # The compiler that the snapshot builds; `generate` builds the optimized one with it.
-            make BOOTSTRAP_STAGES=2
+            sh .github/workflows/bootstrap_emulated.sh generate s390x
+      - name: Cross-compile the bootstrap compiler
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" .
+          PATH="$RUNNER_TEMP/cross-gcc:$PATH" make --no-print-directory -C vbootstrap.project
+          file vbootstrap.project/v
+      - uses: uraimo/run-on-arch-action@1e2c619f81e6d8609845ea1d2f443a778df1ac68 # v3
+        name: Generate the optimized compiler on s390x
+        with:
+          arch: s390x
+          distro: ubuntu22.04
+          base_image: --platform=linux/s390x s390x/ubuntu:22.04
+          githubToken: ${{ github.token }}
+          shell: /bin/bash
+          install: |
+            apt-get update -q -y
+            apt-get install -q -y make gcc git file coreutils binutils
+          run: |
+            set -euo pipefail
+            git config --global --add safe.directory "$(pwd -P)"
+            sh .github/workflows/bootstrap_emulated.sh install s390x
             file ./v
             ls -la ./v
             V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=generate sh .github/workflows/prepare_v.sh
@@ -57,10 +87,6 @@ jobs:
         run: |
           set -euo pipefail
           sudo chown -R "$(id -u):$(id -g)" .
-          sudo apt-get update -q -y
-          sudo apt-get install -q -y gcc-s390x-linux-gnu
-          mkdir -p "$RUNNER_TEMP/cross-gcc"
-          ln -sf "$(command -v s390x-linux-gnu-gcc)" "$RUNNER_TEMP/cross-gcc/gcc"
           PATH="$RUNNER_TEMP/cross-gcc:$PATH" make --no-print-directory -C vprod.project
           file vprod.project/v
       - uses: uraimo/run-on-arch-action@1e2c619f81e6d8609845ea1d2f443a778df1ac68 # v3

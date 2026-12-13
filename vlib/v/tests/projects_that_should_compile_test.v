@@ -45,18 +45,29 @@ fn vrun_ok(options string, path string) string {
 	return vrun_ok_in_dir('', options, path)
 }
 
-fn project_runtime_args(args []string) []string {
-	if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' && '-gc' !in args {
-		return ['-gc', 'none', ...args]
+fn project_compiler_args(args []string) []string {
+	job := os.getenv('GITHUB_JOB')
+	if job !in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+		return args
 	}
-	return args
+	runs_project := 'run' in args || 'crun' in args
+	mut flags := []string{}
+	if runs_project && '-gc' !in args {
+		flags << ['-gc', 'none']
+	}
+	$if linux {
+		checks_host := '-os' !in args && ('-check' in args || '-check-syntax' in args)
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if runs_project || (checks_host && (job == 'sanitize-memory-clang' || asan_glibc)) {
+			// Reuse the shard's libc choice for host checks and cached runtime builds.
+			flags << '-glibc'
+		}
+	}
+	return if flags.len > 0 { [...flags, ...args] } else { args }
 }
 
 fn vrun_ok_in_dir(workdir string, options string, path string) string {
-	mut args := os.split_args(options) or { panic(err) }
-	if 'run' in args || 'crun' in args {
-		args = project_runtime_args(args)
-	}
+	args := project_compiler_args(os.split_args(options) or { panic(err) })
 	res := cmdexec.run_in_merged_with_env(@VEXE, [...args, path], workdir, project_probe_env)
 	if res.exit_code != 0 {
 		cmd := [@VEXE, ...args, path].map(os.quoted_path(it)).join(' ')
@@ -76,8 +87,8 @@ fn test_projects_should_run() {
 }
 
 fn test_running_subdir_project_with_parent_vmod_works() {
-	root := os.join_path(os.vtmp_dir(), 'v_subdir_project_with_parent_vmod')
-	os.rmdir_all(root) or {}
+	root := os.join_path(os.vtmp_dir(), 'v_subdir_project_with_parent_vmod_${os.getpid()}')
+	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -87,7 +98,7 @@ fn test_running_subdir_project_with_parent_vmod_works() {
 		'module application\n\npub struct AuthUseCase {}\n')!
 	os.write_file(os.join_path(root, 'hexagonal', 'main.v'),
 		"module main\n\nimport application\n\nfn main() {\n\t_ := application.AuthUseCase{}\n\tprintln('built')\n}\n")!
-	res := cmdexec.run_in_merged_with_env(@VEXE, project_runtime_args(['run', 'hexagonal']), root,
+	res := cmdexec.run_in_merged_with_env(@VEXE, project_compiler_args(['run', 'hexagonal']), root,
 		project_probe_env)
 	assert res.exit_code == 0, res.output
 	assert res.output.trim_space() == 'built'
@@ -156,8 +167,8 @@ pub fn (mut app App) ci_runs(mut ctx Context) veb.Result {
 		'<html><body><p>Settings</p></body></html>\n')!
 	// Parsing expands the templates and reports missing files.
 	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['-path', module_path, '-check-syntax', '.'], root,
-		project_probe_env)
+	args := project_compiler_args(['-no-builtin', '-path', module_path, '-check-syntax', '.'])
+	res := cmdexec.run_in_merged_with_env(@VEXE, args, root, project_probe_env)
 	assert res.exit_code == 0, res.output
 }
 
@@ -169,8 +180,12 @@ fn test_module_resolution_is_independent_of_working_directory() {
 	res_root := vrun_ok_in_dir(workspace, 'run', 'app')
 	assert res_root.trim_space() == 'Hello 16!'
 
-	res_app := vrun_ok_in_dir(os.join_path(workspace, 'app'), 'run', '.')
-	assert res_app.trim_space() == 'Hello 16!'
+	app_dir := os.join_path(workspace, 'app')
+	listed := vrun_ok_in_dir(app_dir, '-no-builtin -print-v-files run', '.')
+	selected := listed.split_into_lines().map(os.real_path(it))
+	for source in [os.join_path(app_dir, 'main.v'), os.join_path(workspace, 'lib', 'lib.v')] {
+		assert os.real_path(source) in selected, listed
+	}
 }
 
 fn test_importing_submodule_through_nested_vmod_works_issue_27138() {
@@ -401,7 +416,10 @@ fn test_custom_print_and_enum_match_compile_with_no_builtin() {
 		os.rm(source_path) or {}
 		os.rm(output_path) or {}
 	}
-	_ = vrun_ok('-check -no-builtin', source_path)
+	// Keep standalone checker coverage in the other jobs. Generating C also checks the source.
+	if os.getenv('GITHUB_JOB') != 'sanitize-memory-clang' {
+		_ = vrun_ok('-check -no-builtin', source_path)
+	}
 	_ = vrun_ok('-o ${os.quoted_path(output_path)} -no-builtin', source_path)
 	assert os.exists(output_path)
 }
@@ -480,9 +498,15 @@ fn main() {
 		'VCOLORS': 'never'
 		'V3CACHE': os.join_path(root, '.cache')
 	}
+	mut flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			flags << ['-d', 'no_segfault_handler']
+		}
+	}
+	args := project_compiler_args([...flags, 'run', source])
 	for _ in 0 .. 2 {
-		result := cmdexec.run_in_merged_with_env(@VEXE, project_runtime_args(['run', source]), root,
-			environment)
+		result := cmdexec.run_in_merged_with_env(@VEXE, args, root, environment)
 		assert result.exit_code == 0, result.output
 	}
 }

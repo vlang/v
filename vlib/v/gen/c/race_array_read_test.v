@@ -259,7 +259,16 @@ fn test_race_array_value_reads_preserve_arguments() ! {
 	os.mkdir_all(root)!
 	source := os.join_path(root, 'array_runtime.v')
 	os.write_file(source, race_array_read_probe)!
-	ran := cmdexec.run(@VEXE, ['-nocache', '-cc', 'cc', '-no-retry-compilation', 'run', source])
+	mut args := ['-nocache', '-cc', 'cc', '-no-retry-compilation']
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << '-glibc'
+			}
+		}
+	}
+	ran := cmdexec.run(@VEXE, [...args, 'run', source])
 	assert ran.exit_code == 0, ran.output
 }
 
