@@ -9,7 +9,7 @@ import time
 pub struct CertificateOptions {
 	CsrOptions
 pub mut:
-	// serial is the positive certificate serial number; random when empty.
+	// serial is a positive integer of at most 20 DER content octets, random when empty.
 	serial []u8
 	// not_before defaults to now, not_after to one year after not_before.
 	not_before time.Time
@@ -57,6 +57,11 @@ pub fn create_self_signed_certificate(opts CertificateOptions, signer Signer) !C
 	if serial.all(it == 0) {
 		return error('x509: serial must be a positive integer')
 	}
+	// Count the DER sign octet too (RFC 5280 section 4.1.2.2).
+	encoded_serial := encode_integer(serial)
+	if encoded_serial.len > 22 {
+		return error('x509: serial exceeds 20 DER content octets')
+	}
 	not_before := if opts.not_before.is_zero() { time.now() } else { opts.not_before }
 	not_after := if opts.not_after.is_zero() { not_before.add_days(365) } else { opts.not_after }
 	if not_before.unix() >= not_after.unix() {
@@ -76,7 +81,7 @@ pub fn create_self_signed_certificate(opts CertificateOptions, signer Signer) !C
 	algorithm := signer.encode_signature_algorithm()!
 	tbs := encode_tlv(tag_seq, concat_bytes([
 		encode_tlv(tag_ctx0, encode_integer([u8(2)])), // version 3
-		encode_integer(serial),
+		encoded_serial,
 		algorithm,
 		subject,
 		encode_sequence([encode_time(not_before), encode_time(not_after)]),

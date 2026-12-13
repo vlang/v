@@ -60,3 +60,6 @@ fn main() {
 	println(request.to_pem())
 }
 ```
+
+A supplied certificate serial number must be positive and fit in 20 DER content octets,
+including the leading zero required when the most significant bit is set.

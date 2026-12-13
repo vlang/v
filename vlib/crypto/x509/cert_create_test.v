@@ -194,3 +194,22 @@ fn test_certificate_errors() {
 		assert false
 	}
 }
+
+fn test_certificate_serial_limit_counts_sign_padding() ! {
+	signer := cert_test_signer()!
+	mut opts := CertificateOptions{
+		CsrOptions: CsrOptions{ common_name: 'serial.example.com' }
+		serial:     []u8{len: 20, init: u8(0x7f)}
+	}
+	assert create_self_signed_certificate(opts, signer)!.serial.len == 20
+	opts.serial[0] = 0x80
+	if _ := create_self_signed_certificate(opts, signer) {
+		assert false, 'DER sign padding made the serial exceed 20 octets'
+	}
+	opts.serial = []u8{len: 21, init: u8(1)}
+	if _ := create_self_signed_certificate(opts, signer) {
+		assert false, 'oversized serial accepted'
+	}
+	opts.serial[0] = 0
+	assert create_self_signed_certificate(opts, signer)!.serial.len == 20
+}
