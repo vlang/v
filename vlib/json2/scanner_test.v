@@ -109,104 +109,54 @@ fn test_str_missing_closing_bracket() {
 	assert tok.lit.bytestr() == 'missing double quotes in string closing'
 }
 
-fn test_int() {
-	mut sc := Scanner{
-		text: '10'.bytes()
-	}
+fn check_number_token(input string, kind TokenKind, length int) {
+	// The scanner only reads these static literals and the view stays local.
+	expected := unsafe { input.str.vbytes(input.len) }
+	mut sc := new_scanner_from_bytes(expected)
 	tok := sc.scan()
-	assert tok.kind == .int
-	assert tok.lit.len == 2
-	assert tok.lit.bytestr() == '10'
+	assert tok.kind == kind, input
+	assert tok.lit.len == length, input
+	assert tok.lit == expected, input
+}
+
+fn test_int() {
+	check_number_token('10', .int, 2)
 }
 
 fn test_int_negative() {
-	mut sc := Scanner{
-		text: '-10'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .int
-	assert tok.lit.len == 3
-	assert tok.lit.bytestr() == '-10'
+	check_number_token('-10', .int, 3)
 }
 
 fn test_float() {
-	mut sc := Scanner{
-		text: '123.400'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .float
-	assert tok.lit.len == 7
-	assert tok.lit.bytestr() == '123.400'
+	check_number_token('123.400', .float, 7)
 }
 
 fn test_float_negative() {
-	mut sc := Scanner{
-		text: '-123.400'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .float
-	assert tok.lit.len == 8
-	assert tok.lit.bytestr() == '-123.400'
+	check_number_token('-123.400', .float, 8)
 }
 
 fn test_int_exp() {
-	mut sc := Scanner{
-		text: '1E22'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .int
-	assert tok.lit.len == 4
-	assert tok.lit.bytestr() == '1E22'
+	check_number_token('1E22', .int, 4)
 }
 
 fn test_int_exp_negative() {
-	mut sc := Scanner{
-		text: '1E-2'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .int
-	assert tok.lit.len == 4
-	assert tok.lit.bytestr() == '1E-2'
+	check_number_token('1E-2', .int, 4)
 }
 
 fn test_int_exp_positive() {
-	mut sc := Scanner{
-		text: '1E+2'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .int
-	assert tok.lit.len == 4
-	assert tok.lit.bytestr() == '1E+2'
+	check_number_token('1E+2', .int, 4)
 }
 
 fn test_float_exp() {
-	mut sc := Scanner{
-		text: '123.456e78'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .float
-	assert tok.lit.len == 10
-	assert tok.lit.bytestr() == '123.456e78'
+	check_number_token('123.456e78', .float, 10)
 }
 
 fn test_float_exp_negative() {
-	mut sc := Scanner{
-		text: '20.56e-5'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .float
-	assert tok.lit.len == 8
-	assert tok.lit.bytestr() == '20.56e-5'
+	check_number_token('20.56e-5', .float, 8)
 }
 
 fn test_float_exp_positive() {
-	mut sc := Scanner{
-		text: '20.56e+5'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .float
-	assert tok.lit.len == 8
-	assert tok.lit.bytestr() == '20.56e+5'
+	check_number_token('20.56e+5', .float, 8)
 }
 
 fn test_number_with_space() {
