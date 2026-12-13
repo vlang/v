@@ -23,9 +23,10 @@ fn test_decode_prefixed_int_with_continuation() {
 fn test_encode_decode_prefixed_int_roundtrip_various_widths_and_values() {
 	values := [u64(0), 1, 30, 31, 32, 100, 1000, 1_000_000, qpack_max_prefixed_int]
 	widths := [2, 3, 4, 5, 6, 7, 8]
+	mut out := []u8{cap: 10} // One prefix byte and up to nine continuation bytes.
 	for w in widths {
 		for v in values {
-			mut out := []u8{}
+			out.clear()
 			encode_prefixed_int(mut out, v, w, 0)
 			decoded, consumed := decode_prefixed_int(out, w) or {
 				panic('prefix_bits=${w} value=${v}: ${err}')
@@ -45,7 +46,8 @@ fn test_encode_prefixed_int_preserves_high_bits() {
 fn test_decode_prefixed_int_rejects_value_beyond_implementation_limit() {
 	// A pathologically long continuation sequence that would decode past
 	// qpack_max_prefixed_int (2^62-1) must be rejected, not wrapped.
-	mut buf := [u8(0x1f)] // 5-bit prefix, max_prefix=31, forces continuation
+	mut buf := []u8{cap: 12}
+	buf << u8(0x1f) // 5-bit prefix, max_prefix=31, forces continuation
 	for _ in 0 .. 10 {
 		buf << 0xff // continuation bit set, near-max payload byte
 	}
@@ -71,8 +73,9 @@ fn test_encode_decode_prefixed_string_roundtrip_raw_and_huffman() {
 	// A short, punctuation-heavy string that Huffman-codes LONGER than raw
 	// (forcing the raw path) and a plain-lowercase string Huffman codes well.
 	strs := ['', 'a', 'www.example.com', '!!!===+++', 'the quick brown fox']
+	mut out := []u8{}
 	for s in strs {
-		mut out := []u8{}
+		out.clear()
 		encode_prefixed_string(mut out, s, 7, 0)
 		decoded, _, consumed := decode_prefixed_string(out, 7) or { panic('"${s}": ${err}') }
 		assert decoded == s
@@ -81,7 +84,7 @@ fn test_encode_decode_prefixed_string_roundtrip_raw_and_huffman() {
 }
 
 fn test_decode_prefixed_string_huffman_flag_set_correctly() {
-	mut out := []u8{}
+	mut out := []u8{cap: 11}
 	// Lowercase ASCII Huffman-codes shorter than raw for any string of
 	// reasonable length -- assert the H bit reflects that choice.
 	encode_prefixed_string(mut out, 'aaaaaaaaaa', 7, 0)
@@ -91,7 +94,7 @@ fn test_decode_prefixed_string_huffman_flag_set_correctly() {
 }
 
 fn test_decode_prefixed_string_rejects_oversized_declared_length() {
-	mut out := []u8{}
+	mut out := []u8{cap: 4}
 	encode_prefixed_int(mut out, u64(qpack_max_string_literal_len) + 1, 7, 0)
 	if _, _, _ := decode_prefixed_string(out, 7) {
 		assert false, 'expected an implementation-limit error'
