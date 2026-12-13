@@ -10405,6 +10405,17 @@ fn (mut tc TypeChecker) ownership_commit_multi_assign_temp(temp_name string, lhs
 	}
 }
 
+// ownership_pointer_is_stored_by_value reports whether a `&source` RHS is
+// assigned to storage of a plain value type. The assignment copies the pointee,
+// so the destination owns the copy and keeps no loan on the source.
+fn (tc &TypeChecker) ownership_pointer_is_stored_by_value(rhs_id flat.NodeId, lhs_type Type) bool {
+	if unalias_type(tc.resolve_type(rhs_id)) !is Pointer {
+		return false
+	}
+	clean := unalias_type(lhs_type)
+	return clean !is Pointer && clean !is SumType && clean !is Interface
+}
+
 fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.NodeId, lhs_type Type, assign_id flat.NodeId) {
 	if source := tc.ownership_borrowed_alias_source(lhs_name, true) {
 		tc.ownership_consume_expr(rhs_id, source, assign_id)
@@ -10438,6 +10449,12 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 	if tc.ownership_mark_sum_borrow(lhs_name, rhs_id, lhs_type, assign_id) { return }
 	if tc.ownership_expr_is_borrow(rhs_id) {
 		if tc.ownership_sum_value_creates_owner(rhs_id, lhs_type) {
+			tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
+			return
+		}
+		if tc.ownership_pointer_is_stored_by_value(rhs_id, lhs_type) {
+			// `&source` assigned to plain value storage copies the pointee, so the
+			// destination owns the copy and keeps no loan on the source.
 			tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 			return
 		}
