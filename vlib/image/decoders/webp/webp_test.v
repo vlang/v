@@ -56,6 +56,10 @@ fn check_golden(name string) ! {
 		// The fixture bytes belong to this comparison.
 		unsafe { data.free() }
 	}
+	check_golden_data(name, data)!
+}
+
+fn check_golden_data(name string, data []u8) ! {
 	want := read_golden(name, 'rgba')!
 	defer {
 		// The reference pixels belong to this comparison.
@@ -79,6 +83,9 @@ fn check_golden(name string) ! {
 // Lossless (VP8L) fixtures
 // ============================================================================
 
+const solid_input = read_golden('lossless_solid_8', 'webp') or { panic(err) }
+const solid_vp8l_chunk = vp8l_chunk_of(solid_input) or { panic('no VP8L chunk in lossless_solid_8') }
+
 fn test_lossless_rgb() ! {
 	check_golden('lossless_rgb_8')!
 }
@@ -88,7 +95,7 @@ fn test_lossless_rgba() ! {
 }
 
 fn test_lossless_solid() ! {
-	check_golden('lossless_solid_8')!
+	check_golden_data('lossless_solid_8', solid_input)!
 }
 
 fn test_lossless_noise() ! {
@@ -606,8 +613,7 @@ fn read_le32(b []u8) int {
 }
 
 // vp8l_chunk_of extracts the VP8L chunk (header + payload) from a golden.
-fn vp8l_chunk_of(name string) ![]u8 {
-	data := read_golden(name, 'webp')!
+fn vp8l_chunk_of(data []u8) ?[]u8 {
 	mut pos := 12
 	for pos + 8 <= data.len {
 		size := read_le32(data[pos + 4..pos + 8])
@@ -616,7 +622,7 @@ fn vp8l_chunk_of(name string) ![]u8 {
 		}
 		pos += 8 + size + (size % 2)
 	}
-	return error('no VP8L chunk in ${name}')
+	return none
 }
 
 const animated_canvas_8x8_chunk = chunk_bytes('VP8X', vp8x_bytes(0x02, 8, 8))
@@ -637,7 +643,7 @@ fn test_malformed_anim_duplicate_anim() ! {
 		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
 		standard_anim_chunk,
-		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, vp8l_chunk_of('lossless_solid_8')!)),
+		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, solid_vp8l_chunk)),
 	])
 	expect_fail(data, 'duplicate anim')!
 }
@@ -681,7 +687,7 @@ fn test_malformed_anim_image_outside_anmf() ! {
 	data := riff_wrap('WEBP', [
 		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
-		vp8l_chunk_of('lossless_solid_8')!,
+		solid_vp8l_chunk,
 	])
 	expect_fail(data, 'image outside anmf')!
 }
@@ -715,14 +721,14 @@ fn test_malformed_anim_size_mismatch() ! {
 	data := riff_wrap('WEBP', [
 		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
-		chunk_bytes('ANMF', anmf_payload(0, 0, 4, 4, 100, 0, vp8l_chunk_of('lossless_solid_8')!)),
+		chunk_bytes('ANMF', anmf_payload(0, 0, 4, 4, 100, 0, solid_vp8l_chunk)),
 	])
 	expect_fail(data, 'anmf size mismatch')!
 }
 
 fn test_malformed_anim_alph_with_vp8l() ! {
 	mut inner := chunk_bytes('ALPH', [u8(0), 0, 0, 0])
-	inner << vp8l_chunk_of('lossless_solid_8')!
+	inner << solid_vp8l_chunk
 	data := riff_wrap('WEBP', [
 		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
@@ -885,7 +891,7 @@ fn test_metadata_of_a_file_with_exif() ! {
 }
 
 fn test_metadata_of_a_file_without_metadata() ! {
-	meta := decode_metadata(read_golden('lossless_solid_8', 'webp')!)!
+	meta := decode_metadata(solid_input)!
 	assert meta.icc_profile.len == 0
 	assert meta.exif.len == 0
 	assert meta.xmp.len == 0
@@ -899,7 +905,7 @@ fn test_metadata_returns_each_chunk_as_raw_bytes() ! {
 	data := riff_wrap('WEBP', [
 		chunk_bytes('VP8X', vp8x_bytes(0x2c, 8, 8)),
 		chunk_bytes('ICCP', icc),
-		vp8l_chunk_of('lossless_solid_8')!,
+		solid_vp8l_chunk,
 		chunk_bytes('EXIF', exif),
 		chunk_bytes('XMP ', xmp),
 	])
@@ -914,7 +920,7 @@ fn test_metadata_returns_each_chunk_as_raw_bytes() ! {
 fn test_metadata_keeps_the_first_chunk_of_each_kind() ! {
 	data := riff_wrap('WEBP', [
 		chunk_bytes('VP8X', vp8x_bytes(0x0c, 8, 8)),
-		vp8l_chunk_of('lossless_solid_8')!,
+		solid_vp8l_chunk,
 		chunk_bytes('EXIF', []u8{}),
 		chunk_bytes('EXIF', [u8(1)]),
 		chunk_bytes('XMP ', [u8(2)]),
@@ -929,7 +935,7 @@ fn test_metadata_keeps_the_first_chunk_of_each_kind() ! {
 fn test_metadata_is_a_copy_of_the_input() ! {
 	mut data := riff_wrap('WEBP', [
 		chunk_bytes('VP8X', vp8x_bytes(0x08, 8, 8)),
-		vp8l_chunk_of('lossless_solid_8')!,
+		solid_vp8l_chunk,
 		chunk_bytes('EXIF', [u8(1), 2, 3, 4]),
 	])
 	meta := decode_metadata(data)!
@@ -955,7 +961,7 @@ fn test_metadata_of_an_animation() ! {
 	data := riff_wrap('WEBP', [
 		chunk_bytes('VP8X', vp8x_bytes(0x0a, 8, 8)),
 		chunk_bytes('ANIM', anim_payload(0xFFFFFFFF, 0)),
-		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, vp8l_chunk_of('lossless_solid_8')!)),
+		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, solid_vp8l_chunk)),
 		chunk_bytes('EXIF', [u8(5), 6]),
 	])
 	meta := decode_metadata(data)!
