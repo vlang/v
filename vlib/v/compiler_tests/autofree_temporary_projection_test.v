@@ -200,6 +200,11 @@ fn (probe Probe) read_arg(value bool) bool { return probe.live && value }
 fn (probe Probe) identity() Probe { return probe }
 fn probe_projection() { assert make_probe().live }
 fn probe_receiver() { assert make_probe().read() }
+fn make_generic_probe[T](value T) Probe { return Probe{live: true} }
+fn generic_probe_temporaries() {
+ assert make_generic_probe[int](1).live
+ assert make_generic_probe(true).read()
+}
 fn result_argument(ok bool) !bool {
  if !ok { return error("argument failed") }
  return true
@@ -328,6 +333,9 @@ fn main() {
  eprintln("BEGIN probe_receiver")
  probe_receiver()
  eprintln("END probe_receiver")
+ eprintln("BEGIN generic_probe_temporaries")
+ generic_probe_temporaries()
+ eprintln("END generic_probe_temporaries")
  eprintln("BEGIN receiver_arguments")
  receiver_arguments()
  eprintln("END receiver_arguments")
@@ -407,12 +415,13 @@ fn test_autofree_releases_temporary_projection_owners() {
 		comparison_trace := out.output.all_after('BEGIN overloaded_comparison\n').all_before('END overloaded_comparison\n')
 		assert !comparison_trace.contains('COMPARISON OWNER DROP'), '${mode}: ${out.output}'
 		for region, expected in {
-			'probe_projection':   1
-			'probe_receiver':     1
-			'receiver_arguments': 4
-			'manual':             0
-			'returned':           1
-			'retained':           1
+			'probe_projection':          1
+			'probe_receiver':            1
+			'generic_probe_temporaries': 2
+			'receiver_arguments':        4
+			'manual':                    0
+			'returned':                  1
+			'retained':                  1
 		} {
 			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
 			assert trace.count('PROBE DROP') == expected, '${mode} ${region}: ${out.output}'

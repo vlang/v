@@ -5,6 +5,7 @@ import v.flat
 
 struct OwnershipTemporarySummary {
 mut:
+	result_type        u32
 	independent_result bool
 	fresh_array_buffer bool
 	parameters         []OwnershipParameterProof
@@ -21,6 +22,7 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 	if isnil(tc.ownership) || !tc.autofree_mode { return }
 	tc.ownership.temporaries_ready = false
 	tc.ownership.temporary_summaries = map[int]OwnershipTemporarySummary{}
+	tc.ownership.temporary_generic_results = map[u64]bool{}
 	for name, params in tc.fn_param_types {
 		decl := tc.visible_mutation_fn_decl(name, '') or { continue }
 		if decl.idx in tc.ownership.temporary_summaries { continue }
@@ -29,7 +31,8 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 		if result := tc.fn_ret_types[name] {
 			if tc.ownership_type_requires_destruction(result)
 				&& !tc.type_text_has_generic_placeholder(result.source_type_id()) {
-				summary.independent_result, summary.fresh_array_buffer = tc.ownership_return_storage(id, result.source_type_id(), []flat.NodeId{})
+				summary.result_type = result.source_type_id()
+				summary.independent_result, summary.fresh_array_buffer = tc.ownership_return_storage(id, summary.result_type, []flat.NodeId{})
 			}
 		}
 		for i, typ in params {
@@ -45,7 +48,34 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 		}
 		tc.ownership.temporary_summaries[decl.idx] = summary
 	}
+	// A generic declaration can have a concrete return type at a checked call
+	// even when the signature still contains a placeholder. Save these proofs
+	// while the source bodies are intact, rather than inspecting lowered bodies.
+	for i, node in tc.a.nodes {
+		if node.kind != .call { continue }
+		id := flat.NodeId(i)
+		name := tc.resolved_call_name(id) or { continue }
+		if tc.fn_generic_params[name].len == 0 { continue }
+		decl := tc.visible_mutation_fn_decl(name, '') or { continue }
+		result := tc.cached_expr_type(id) or { continue }
+		typ := result.source_type_id()
+		if typ == 0 || tc.type_text_has_generic_placeholder(typ)
+			|| !tc.ownership_type_requires_destruction(result) {
+			continue
+		}
+		if summary := tc.ownership.temporary_summaries[decl.idx] {
+			if summary.result_type == typ { continue }
+		}
+		key := ownership_temporary_generic_result_key(flat.NodeId(decl.idx), typ)
+		if key in tc.ownership.temporary_generic_results { continue }
+		independent, _ := tc.ownership_return_storage(flat.NodeId(decl.idx), typ, []flat.NodeId{})
+		tc.ownership.temporary_generic_results[key] = independent
+	}
 	tc.ownership.temporaries_ready = true
+}
+
+fn ownership_temporary_generic_result_key(decl flat.NodeId, typ u32) u64 {
+	return (u64(decl) << 32) | u64(typ)
 }
 
 // A partial ownership summary can name just one field. Require independent storage
@@ -91,6 +121,8 @@ fn (mut tc TypeChecker) ownership_independent_call_storage(id flat.NodeId, visit
 		return true
 	}
 	decl := tc.visible_mutation_fn_decl(name, '') or { return false }
+	key := ownership_temporary_generic_result_key(flat.NodeId(decl.idx), tc.resolve_type(id).source_type_id())
+	if proof := tc.ownership.temporary_generic_results[key] { return proof }
 	if proof := tc.ownership.temporary_summaries[decl.idx] { return proof.independent_result }
 	// Recurse only during summary construction, while all bodies are intact.
 	if tc.ownership.temporaries_ready || visiting.len == 0 { return false }
@@ -599,7 +631,7 @@ fn ownership_scalar_cannot_retain_storage(typ Type) bool {
 
 // ownership_temporary_call_is_fresh requires a complete, independent result.
 // A fallback must exit or create its own owner.
-pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId) bool {
+pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, spec OwnershipTemporaryCallSpec) bool {
 	mut source := id
 	for tc.valid_node_id(source) {
 		node := tc.a.node(source)
@@ -617,6 +649,9 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId) bo
 			continue
 		}
 		if node.kind != .call { return false }
+		if spec.name != '' && spec.call == source {
+			return tc.ownership_specialized_temporary_call_is_fresh(source, spec)
+		}
 		name := tc.resolved_call_name(source) or { return false }
 		return (tc.ownership_fn_returns_fresh_owned(name)
 			|| tc.ownership_expr_creates_owned_value(source)
@@ -627,6 +662,32 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId) bo
 	return false
 }
 
+// The transformer supplies the exact specialization identity, never an inferred
+// name for an unresolved function value. Prefer the checked, immutable facts.
+// A specialization discovered during lowering may use an intact generic template
+// just as the borrowing query does; a rewritten template is not evidence.
+fn (mut tc TypeChecker) ownership_specialized_temporary_call_is_fresh(id flat.NodeId, spec OwnershipTemporaryCallSpec) bool {
+	if isnil(tc.ownership) || !tc.valid_node_id(spec.template) || spec.result_type == 0
+		|| tc.type_text_has_generic_placeholder(spec.result_type)
+		|| !tc.ownership_type_requires_destruction(tc.parse_type(spec.result_type))
+		|| tc.ownership_call_result_source_args(id).len > 0 {
+		return false
+	}
+	name := tc.resolved_call_name(id) or { spec.name }
+	if !tc.ownership_fn_returns_fresh_owned(name) && !tc.ownership_fn_returns_fresh_string(name)
+		&& !tc.ownership_expr_creates_owned_value(id) {
+		return false
+	}
+	if summary := tc.ownership.temporary_summaries[int(spec.template)] {
+		if summary.result_type == spec.result_type { return summary.independent_result }
+	}
+	key := ownership_temporary_generic_result_key(spec.template, spec.result_type)
+	if proof := tc.ownership.temporary_generic_results[key] { return proof }
+	if !spec.template_intact { return false }
+	independent, _ := tc.ownership_return_storage(spec.template, spec.result_type, []flat.NodeId{})
+	return independent
+}
+
 fn (mut tc TypeChecker) ownership_temporary_fallback_is_fresh(id flat.NodeId) bool {
 	if !tc.valid_node_id(id) { return false }
 	node := tc.a.node(id)
@@ -634,12 +695,12 @@ fn (mut tc TypeChecker) ownership_temporary_fallback_is_fresh(id flat.NodeId) bo
 		return tc.ownership_temporary_fallback_is_fresh(tc.a.child(node, node.children_count - 1))
 	}
 	if node.kind == .string_literal { return true }
-	return tc.ownership_temporary_call_is_fresh(id)
+	return tc.ownership_temporary_call_is_fresh(id, OwnershipTemporaryCallSpec{})
 }
 
 // ownership_fresh_argument reports whether a temporary can own the argument's storage.
 // A dynamic function value can shadow a declaration with a fresh-return summary.
-pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, specialized bool) bool {
+pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec OwnershipTemporaryCallSpec) bool {
 	mut source := id
 	for tc.valid_node_id(source) {
 		node := tc.a.node(source)
@@ -651,11 +712,15 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, specialized
 			return tc.ownership_value_has_independent_storage(id, tc.resolve_type(id).source_type_id(), []flat.NodeId{}, 0)
 		}
 		if node.kind == .call {
-			if tc.resolved_call_name(source) == none && !specialized {
+			if spec.name != '' && spec.call == source {
+				// A generic result needs the same whole-result proof as a receiver.
+				return tc.ownership_temporary_call_is_fresh(source, spec)
+			}
+			if tc.resolved_call_name(source) == none {
 				return tc.ownership_autofree_array_removal(source)
 			}
 			if unalias_type(tc.resolve_type(source)) is Struct {
-				return tc.ownership_temporary_call_is_fresh(source)
+				return tc.ownership_temporary_call_is_fresh(source, OwnershipTemporaryCallSpec{})
 			}
 		}
 		break
@@ -745,8 +810,8 @@ pub fn (mut tc TypeChecker) ownership_mapped_value_is_fresh(id flat.NodeId, inpu
 		return true
 	}
 	if node.kind != .call { return tc.ownership_expr_creates_owned_value(source) }
-	// The implicit map variable may lack a checked receiver type until lowering.
-	// Resolve it from the array element, never from a same-named free function.
+	// Primitive str conversions are compiler intrinsics and may not have a
+	// source declaration recorded (for example, literal receiver types).
 	if node.children_count == 1 {
 		callee := tc.a.child_node(node, 0)
 		if callee.kind == .selector && callee.value == 'str' && callee.children_count == 1 {
@@ -757,10 +822,26 @@ pub fn (mut tc TypeChecker) ownership_mapped_value_is_fresh(id flat.NodeId, inpu
 			}
 		}
 	}
-	if tc.resolved_call_name(source) == none {
-		return tc.ownership_builtin_fresh_copy_call(*node, '')
+	if name := tc.resolved_call_name(source) {
+		if tc.ownership_call_result_source_args(source).len > 0 { return false }
+		if tc.ownership_builtin_fresh_copy_call_name(name) { return true }
+	} else {
+		// The implicit map variable may lack a checked receiver type until
+		// lowering. Resolve only builtin copying methods from the source
+		// element type, never a same-named free function or custom method.
+		if node.children_count != 1 { return false }
+		callee := tc.a.child_node(node, 0)
+		if callee.kind != .selector || callee.children_count != 1
+			|| callee.value !in ['str', 'bytes'] {
+			return false
+		}
+		receiver := tc.a.child_node(callee, 0)
+		if receiver.kind == .ident && receiver.value == 'it' {
+			name := '${flat.source_type_name(input)}.${callee.value}'
+			return tc.ownership_builtin_fresh_copy_call_name(name)
+		}
+		return tc.ownership_builtin_fresh_copy_call(*node, callee.value)
 	}
-	if tc.ownership_call_result_source_args(source).len > 0 { return false }
 	if unalias_type(tc.resolve_type(source)) is Struct {
 		return tc.ownership_independent_call_storage(source, []flat.NodeId{})
 	}
@@ -793,7 +874,7 @@ pub fn (tc &TypeChecker) ownership_discarded_call_is_owned(id flat.NodeId, name 
 
 // ownership_temporary_projection_root identifies an independent owner that can be
 // released after a projection is read or cloned.
-pub fn (mut tc TypeChecker) ownership_temporary_projection_root(id flat.NodeId) ?flat.NodeId {
+pub fn (mut tc TypeChecker) ownership_temporary_projection_root(id flat.NodeId, spec OwnershipTemporaryCallSpec) ?flat.NodeId {
 	mut source := id
 	mut has_field := false
 	for tc.valid_node_id(source) {
@@ -809,7 +890,7 @@ pub fn (mut tc TypeChecker) ownership_temporary_projection_root(id flat.NodeId) 
 		}
 		break
 	}
-	if !has_field || !tc.ownership_temporary_call_is_fresh(source) {
+	if !has_field || !tc.ownership_temporary_call_is_fresh(source, spec) {
 		return none
 	}
 	owner_type := unalias_type(tc.resolve_type(source))

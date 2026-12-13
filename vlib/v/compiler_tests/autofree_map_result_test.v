@@ -52,6 +52,12 @@ fn interpolated_borrow(nums []int, word string) {
 	assert got.len == 3 && got[0] == 'borrowed' && got[2] == 'borrowed'
 }
 
+fn mapped_bytes(words []string) {
+	got := words.map(it.bytes())
+	assert got.len == 2
+	assert got[0].len == 2 && got[0][0] == 97 && got[1][1] == 100
+}
+
 fn lengths(nums []int) int {
 	sizes := nums.map(it.str()).map(it.len)
 	return sizes.len
@@ -76,6 +82,9 @@ fn main() {
 	eprintln('BEGIN passthrough')
 	passthrough(words)
 	eprintln('END passthrough')
+	eprintln('BEGIN mapped_bytes')
+	mapped_bytes(words)
+	eprintln('END mapped_bytes')
 	people := [Person{'ann'.clone()}, Person{'bob'.clone()}]
 	eprintln('BEGIN fields')
 	fields(people)
@@ -133,6 +142,7 @@ fn test_autofree_releases_map_results_and_fresh_mapped_values() {
 			'interpolated':        4
 			'borrowed':            3
 			'passthrough':         3
+			'mapped_bytes':        3
 			'fields':              3
 			'captured':            4
 			'interpolated_borrow': 4

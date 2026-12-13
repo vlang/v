@@ -236,12 +236,12 @@ pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(_ string, _ int, 
 }
 
 // ownership_temporary_call_is_fresh requires ownership analysis.
-pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(_ flat.NodeId) bool {
+pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(_ flat.NodeId, _ OwnershipTemporaryCallSpec) bool {
 	return false
 }
 
 // ownership_fresh_argument requires ownership analysis.
-pub fn (mut tc TypeChecker) ownership_fresh_argument(_ flat.NodeId, _ bool) bool {
+pub fn (mut tc TypeChecker) ownership_fresh_argument(_ flat.NodeId, _ OwnershipTemporaryCallSpec) bool {
 	return false
 }
 
@@ -271,6 +271,6 @@ pub fn (tc &TypeChecker) ownership_discarded_call_is_owned(_ flat.NodeId, _ stri
 }
 
 // ownership_temporary_projection_root requires ownership analysis.
-pub fn (mut tc TypeChecker) ownership_temporary_projection_root(_ flat.NodeId) ?flat.NodeId {
+pub fn (mut tc TypeChecker) ownership_temporary_projection_root(_ flat.NodeId, _ OwnershipTemporaryCallSpec) ?flat.NodeId {
 	return none
 }

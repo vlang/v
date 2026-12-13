@@ -43,7 +43,7 @@ fn (mut t Transformer) autofree_call_arg_types(id flat.NodeId, call flat.Node, n
 		if params[param_index] is types.Pointer || arg_type is types.Unknown
 			|| arg_type.source_type_id() != params[param_index].source_type_id()
 			|| !t.tc.ownership_type_requires_destruction(arg_type)
-			|| (!t.tc.ownership_fresh_argument(arg, int(arg) in t.generic_call_spec_cache)
+			|| (!t.tc.ownership_fresh_argument(arg, t.autofree_generic_return_spec(arg, false))
 				&& !t.tc.ownership_call_array_literal_borrows_elements(arg, arg_type)
 				&& t.autofree_temporary_projection_root(arg) == none)
 			|| t.tc.ownership_call_result_source_args(arg).len > 0 {
@@ -75,7 +75,7 @@ fn (mut t Transformer) autofree_call_receiver_type(id flat.NodeId, call flat.Nod
 		|| receiver_type.source_type_id() != param_type.source_type_id()
 		|| !t.tc.ownership_type_requires_destruction(receiver_type)
 		|| t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(receiver_type.source_type_id())), selector.value)
-		|| (!t.tc.ownership_temporary_call_is_fresh(receiver)
+		|| (!t.tc.ownership_temporary_call_is_fresh(receiver, t.autofree_generic_return_spec(receiver, false))
 			&& !(receiver_node.kind in [.struct_init, .assoc]
 				&& t.tc.ownership_independent_literal(receiver, receiver_type.source_type_id()))
 			&& t.autofree_temporary_projection_root(receiver) == none)
@@ -83,6 +83,35 @@ fn (mut t Transformer) autofree_call_receiver_type(id flat.NodeId, call flat.Nod
 		return 0
 	}
 	return receiver_type.source_type_id()
+}
+
+// Supply the exact specialization and its concrete result type to the checker.
+// Only walk expression wrappers here; the ownership checker proves independence.
+fn (mut t Transformer) autofree_generic_return_spec(id flat.NodeId, projection bool) types.OwnershipTemporaryCallSpec {
+	mut source := id
+	for int(source) >= 0 && int(source) < t.a.nodes.len {
+		node := t.a.node(source)
+		if node.children_count > 0 && (node.kind in [.paren, .expr_stmt, .cast_expr, .or_expr]
+			|| (projection && node.kind == .selector && node.children_count == 1)) {
+			source = t.a.child(node, 0)
+			continue
+		}
+		if node.kind != .call { break }
+		result_type := t.concrete_generic_call_return_type(source, *node)
+		if result_type == 0 { break }
+		spec := t.generic_call_spec_cache[int(source)] or { break }
+		decls := t.cached_generic_fn_decls()
+		decl := decls[spec.decl_key] or { break }
+		if int(decl.id) < 0 { break }
+		return types.OwnershipTemporaryCallSpec{
+			call:            source
+			name:            spec.decl_key
+			template:        decl.id
+			result_type:     result_type
+			template_intact: int(decl.id) >= t.transformed_fns.len || !t.transformed_fns[int(decl.id)]
+		}
+	}
+	return types.OwnershipTemporaryCallSpec{}
 }
 
 // Resolve generic syntax here. The ownership checker decides whether the

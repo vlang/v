@@ -235,6 +235,7 @@ struct OwnershipState {
 mut:
 	// Completed before lowering and shared read-only by code generation forks.
 	temporary_summaries              map[int]OwnershipTemporarySummary
+	temporary_generic_results        map[u64]bool
 	temporaries_ready                bool
 	owned_vars                       map[string]flat.NodeId
 	owned_var_types                  flat.TypeTextBindings

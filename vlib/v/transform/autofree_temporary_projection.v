@@ -9,7 +9,7 @@ fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.
 	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr {
 		return none
 	}
-	root := t.tc.ownership_temporary_projection_root(id) or { return none }
+	root := t.tc.ownership_temporary_projection_root(id, t.autofree_generic_return_spec(id, true)) or { return none }
 	value := types.unalias_type(t.tc.resolve_type(id))
 	if t.tc.ownership_type_requires_destruction(value)
 		&& !t.compiler_default_clone_type_needs_work(value.source_type_id()) {
