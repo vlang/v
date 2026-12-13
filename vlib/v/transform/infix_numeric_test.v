@@ -141,6 +141,15 @@ fn test_checked_numeric_infix_in_generic_programs_requires_checked_item_operands
 	t.item_range_lo = 0
 	t.item_range_hi = checked_nodes - 1
 	assert t.checked_numeric_infix_can_skip_handlers(a.nodes[infix_id])
+	// A self-build may skip handlers only for the original checked range,
+	// including when generic specialization is disabled.
+	t.building_v = true
+	t.skip_generics = true
+	assert t.checked_numeric_infix_can_skip_handlers(a.nodes[infix_id])
+	t.item_range_lo = checked_nodes
+	assert !t.checked_numeric_infix_can_skip_handlers(a.nodes[infix_id])
+	t.building_v = false
+	t.skip_generics = false
 	// The operands belong to another function.
 	t.item_range_lo = checked_nodes
 	t.item_range_hi = checked_nodes

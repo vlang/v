@@ -19,14 +19,16 @@ struct AppendRecord {
 
 fn append_matches[T](value T, options EncoderOptions) {
 	expected := encode(value, options)
-	mut output := 'prefix:'.bytes()
+	prefix := 'prefix:'
+	expected_len := prefix.len + expected.len
+	mut output := prefix.bytes()
 	encode_append(value, mut output, options)
-	assert output.bytestr() == 'prefix:' + expected
 	retained := output.bytestr()
+	assert retained.len == expected_len && retained.starts_with(prefix) && retained.ends_with(expected)
 	output.clear()
 	encode_append(value, mut output, options)
-	assert output.bytestr() == expected
-	assert retained == 'prefix:' + expected
+	assert append_output_matches(output, expected)
+	assert retained.len == expected_len && retained.starts_with(prefix) && retained.ends_with(expected)
 }
 
 fn test_encode_append_preserves_options_and_values() {
@@ -53,20 +55,46 @@ fn test_encode_append_preserves_options_and_values() {
 	append_matches(null, EncoderOptions{})
 }
 
+fn append_output_matches(output []u8, expected string) bool {
+	if output.len != expected.len {
+		return false
+	}
+	// The matching lengths bound the read from both buffers.
+	return output.len == 0 || unsafe { vmemcmp(output.data, expected.str, output.len) == 0 }
+}
+
+fn append_output_matches_parts(output []u8, parts []string) bool {
+	mut offset := 0
+	for part in parts {
+		if part.len > output.len - offset {
+			return false
+		}
+		// Compare the bounded range without taking a slice of the buffer before appending again.
+		if part.len > 0 && unsafe { vmemcmp(&u8(output.data) + offset, part.str, part.len) != 0 } {
+			return false
+		}
+		offset += part.len
+	}
+	return offset == output.len
+}
+
 fn test_encode_append_reuses_capacity_and_grows_without_corrupting_prefix() {
 	mut output := []u8{cap: 32768}
 	initial := output.data
 	for i in 0 .. 100 {
 		output.clear()
 		encode_append('message ${i}', mut output)
-		assert output.bytestr() == encode('message ${i}')
+		assert append_output_matches(output, encode('message ${i}'))
 		assert output.data == initial
 	}
 	output.clear()
-	output << 'kept:'.bytes()
-	large := 'é😀"\\'.repeat(10000)
+	prefix := 'kept:'
+	output << prefix.bytes()
+	block := 'é😀"\\'.repeat(100)
+	large := block.repeat(100)
 	encode_append(large, mut output, escape_unicode: true)
-	assert output.bytestr() == 'kept:' + encode(large, escape_unicode: true)
+	expected := encode(large, escape_unicode: true)
+	assert append_output_matches_parts(output, [prefix, expected])
 	encode_append(42, mut output)
-	assert output.bytestr() == 'kept:' + encode(large, escape_unicode: true) + '42'
+	assert append_output_matches_parts(output, [prefix, expected, '42'])
 }

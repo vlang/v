@@ -158,3 +158,46 @@ fn test_cut_preserves_binary_content() {
 	assert has_suffix
 	assert without_suffix.bytes() == [u8(0xff)]
 }
+
+fn test_cut_last() {
+	b, a, f := cut_last('a=b', '=')
+	assert f && b == 'a' && a == 'b'
+	b2, a2, f2 := cut_last('a=b=c', '=')
+	assert f2 && b2 == 'a=b' && a2 == 'c'
+	b3, a3, f3 := cut_last('nope', '=')
+	assert !f3 && b3 == 'nope' && a3 == ''
+	// An empty separator matches at the end, unlike cut:
+	b4, a4, f4 := cut_last('abc', '')
+	assert f4 && b4 == 'abc' && a4 == ''
+	b5, a5, f5 := cut_last('', '')
+	assert f5 && b5 == '' && a5 == ''
+	b6, a6, f6 := cut_last('', '=')
+	assert !f6 && b6 == '' && a6 == ''
+	// Separator at the start or the end:
+	b7, a7, f7 := cut_last('=abc', '=')
+	assert f7 && b7 == '' && a7 == 'abc'
+	b8, a8, f8 := cut_last('abc=', '=')
+	assert f8 && b8 == 'abc' && a8 == ''
+	// Only the last occurrence is cut:
+	b9, a9, f9 := cut_last('x.y.z', '.')
+	assert f9 && b9 == 'x.y' && a9 == 'z'
+}
+
+fn test_cut_last_unicode() {
+	b, a, f := cut_last('café=rest', '=')
+	assert f && b == 'café' && a == 'rest'
+	b2, a2, f2 := cut_last('hello—world', '—')
+	assert f2 && b2 == 'hello' && a2 == 'world'
+	b3, a3, f3 := cut_last('αβγ—δε', '—')
+	assert f3 && b3 == 'αβγ' && a3 == 'δε'
+	b4, a4, f4 := cut_last('αβγδε', '—')
+	assert !f4 && b4 == 'αβγδε' && a4 == ''
+}
+
+fn test_cut_last_preserves_binary_content() {
+	s := [u8(0xff), 0, 0xfe].bytestr()
+	before, after, found := cut_last(s, '\x00')
+	assert found
+	assert before.bytes() == [u8(0xff)]
+	assert after.bytes() == [u8(0xfe)]
+}

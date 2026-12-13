@@ -58,10 +58,22 @@ struct CmdOutput {
 	output string
 }
 
+fn trace_compiler_args(options []string) []string {
+	mut args := [vexe, ...options]
+	$if linux {
+		if '-m32' !in options && os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for the host builds.
+			args << ['-d', 'glibc']
+		}
+	}
+	return args
+}
+
 fn run(fpath string, compiler_opts string, label string) CmdOutput {
-	cmd := '${os.quoted_path(vexe)} ${compiler_opts} -no-skip-unused -trace-calls run ${os.quoted_path(fpath)}'
-	res := os.exec([vexe, ...(os.split_args(compiler_opts) or { panic(err) }), '-no-skip-unused',
-		'-trace-calls', 'run', fpath])
+	options := os.split_args(compiler_opts) or { panic(err) }
+	args := [...trace_compiler_args(options), '-no-skip-unused', '-trace-calls', 'run', fpath]
+	cmd := args.map(os.quoted_path(it)).join(' ')
+	res := os.exec(args)
 	if res.exit_code != 0 {
 		eprintln('> ${label} compilation output:\n${res.output}')
 		assert res.exit_code == 0, 'compilation of ${fpath} failed'
@@ -130,12 +142,20 @@ fn main() {
 	os.write_file(os.join_path(dir, 'message.txt'), 'embedded output')!
 	// Exercise implicit embed imports in both development builds.
 	os.write_file(embed_source, program + '\tprintln(\$embed_file("message.txt").to_string())\n}\n')!
-	for flags in ['', '-no-parallel', '-prod', '-profile ${os.quoted_path(profile_file)}'] {
+	job := os.getenv('GITHUB_JOB')
+	compiler := trace_compiler_args([])
+	production_flags := if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+		// These shards check optimized stack frames without rebuilding Boehm GC.
+		'-prod -gc none'
+	} else {
+		'-prod'
+	}
+	for flags in ['', '-no-parallel', production_flags, '-profile ${os.quoted_path(profile_file)}'] {
 		with_embed := flags in ['', '-no-parallel']
 		build_source := if with_embed { embed_source } else { source }
 		expected := if with_embed { 'traced output\nembedded output' } else { 'traced output' }
-		build := os.exec([vexe, ...(os.split_args(flags) or { panic(err) }), '-trace-calls', '-o',
-			binary, build_source])
+		build := os.exec([...compiler, ...(os.split_args(flags) or { panic(err) }), '-trace-calls',
+			'-o', binary, build_source])
 		assert build.exit_code == 0, build.output
 		result := trace_capture_files([binary], stdout_file, stderr_file, map[string]string{})
 		assert result.exit_code == 0, result.output
@@ -168,7 +188,7 @@ fn main() {
 		}
 	}
 	assert os.read_file(profile_file)!.contains('visit')
-	plain := os.exec([vexe, 'run', source])
+	plain := os.exec([...compiler, 'run', source])
 	assert plain.exit_code == 0, plain.output
 	assert plain.output.trim_space() == 'traced output'
 }

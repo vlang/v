@@ -1,5 +1,3 @@
-module types
-
 import os
 
 fn test_enum_append_context_rejects_incompatible_branches() {

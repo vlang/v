@@ -2,6 +2,19 @@ module main
 
 import os
 
+fn function_value_fixture_compiler_args() []string {
+	mut args := [@VEXE, '-b', 'c']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << ['-d', 'glibc']
+			}
+		}
+	}
+	return args
+}
+
 fn test_own_module_function_values_work_in_assignments_arguments_and_closures() {
 	directory := os.join_path(os.vtmp_dir(), 'own_module_function_values_${os.getpid()}')
 	os.mkdir_all(os.join_path(directory, 'local'))!
@@ -78,9 +91,10 @@ fn main() {
 }
 ')!
 	program := os.join_path(directory, 'program' + $if windows { '.exe' } $else { '' })
-	checked := os.exec([@VEXE, '-b', 'c', '-check', directory])
+	compiler := function_value_fixture_compiler_args()
+	checked := os.exec([...compiler, '-check', directory])
 	assert checked.exit_code == 0, checked.output
-	built := os.exec([@VEXE, '-b', 'c', '-o', program, directory])
+	built := os.exec([...compiler, '-o', program, directory])
 	assert built.exit_code == 0, built.output
 	result := os.exec([program])
 	assert result.exit_code == 0, result.output
@@ -103,8 +117,9 @@ callback("unexpected builtin")
 ')!
 	os.write_file(os.join_path(directory, 'main.v'), 'module main\nfn main() { check_absent(); check_builtin() }\n')!
 	program := os.join_path(directory, 'program' + $if windows { '.exe' } $else { '' })
+	compiler := function_value_fixture_compiler_args()
 	for flags in [[]string{}, ['-check']] {
-		result := os.exec([@VEXE, '-b', 'c', ...flags, '-o', program, directory])
+		result := os.exec([...compiler, ...flags, '-o', program, directory])
 		assert result.exit_code != 0, result.output
 		errors := result.output.split_into_lines().filter(it.contains(': error: '))
 		assert errors.any(it.contains('absent.v:3:') && it.all_after(': error: ').contains('absent')), result.output
@@ -118,6 +133,7 @@ fn test_own_module_global_precedes_function_value() {
 	defer { os.rmdir_all(directory) or {} }
 	main_file := os.join_path(directory, 'main.v')
 	os.write_file(main_file, 'module main\nimport local\nfn main() { assert local.result() == 17 }\n')!
+	compiler := function_value_fixture_compiler_args()
 	for declaration in ['__global callback int = 17', '@[c_extern]\n__global callback int'] {
 		os.write_file(os.join_path(directory, 'local', 'local.v'), 'module local
 ${declaration}
@@ -127,7 +143,7 @@ pub fn result() int {
     return value
 }
 ')!
-		result := os.exec([@VEXE, '-b', 'c', '-enable-globals', '-check', main_file])
+		result := os.exec([...compiler, '-enable-globals', '-check', main_file])
 		assert result.exit_code == 0, result.output
 	}
 }

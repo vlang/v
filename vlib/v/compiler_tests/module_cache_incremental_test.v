@@ -229,24 +229,7 @@ pub fn label(value string) string {
 	return value
 }
 ')
-	// Give the C compiler a duplicate type definition on the first attempt
-	// after the edit. The recovery build disables incremental restoration.
 	real_cc := os.find_abs_path_of_executable('cc') or { panic('system cc not found') }
-	cc_wrapper := os.join_path(root, 'cc')
-	write_module_cache_file(root, 'cc', '#!/bin/sh
-if [ "\$V3_TEST_REJECT_RESTORED_BODY" = 1 ] && [ "\$V3_CACHE_DISABLE_INCREMENTAL" != 1 ]; then
-	for input do
-		case "\$input" in
-			*/program_main_*.c.tmp.*)
-				printf "\\nstruct v3_recovery_probe { int value; };\\nstruct v3_recovery_probe { int value; };\\n" >> "\$input" || exit 1
-				break
-				;;
-		esac
-	done
-fi
-exec ${os.quoted_path(real_cc)} "\$@"
-')
-	os.chmod(cc_wrapper, 0o700) or { panic(err) }
 
 	cache_dir := os.join_path(root, 'cache')
 	main_file := os.join_path(root, 'main.v')
@@ -265,10 +248,22 @@ fn main() {
 }
 ")
 		reject := word == 'second'
+		if reject {
+			// Keep the C toolchain cacheable and put the duplicate type in the
+			// stored main body, which stays unchanged across edits to label.
+			bodies := os.walk_ext(cache_dir, '.c').filter(it.ends_with('.incremental.body.c'))
+			assert bodies.len == 1, bodies.str()
+			body := os.read_file(bodies[0]) or { panic(err) }
+			main_definitions := body.split_into_lines().filter(it.starts_with('int main(')
+				&& it.ends_with('{'))
+			assert main_definitions.len == 1, body
+			main_definition := main_definitions[0]
+			rejected := main_definition + '\nstruct v3_recovery_probe { int value; };\nstruct v3_recovery_probe { int value; };'
+			os.write_file(bodies[0], body.replace_once(main_definition, rejected)) or { panic(err) }
+		}
 		compiled := os.exec(['env', 'VFLAGS=', 'V3CACHE=${cache_dir}', 'V3_CACHE_TRACE=1',
-			'V3_CACHE_DISABLE_INCREMENTAL=', 'V3_TEST_REJECT_RESTORED_BODY=${int(reject)}', v3_bin,
-			'-no-retry-compilation', '-gc', 'none', '-cc', cc_wrapper, '-show-timings',
-			'-enable-globals', '-o', output, main_file])
+			'V3_CACHE_DISABLE_INCREMENTAL=', v3_bin, '-no-retry-compilation', '-gc', 'none', '-cc',
+			real_cc, '-show-timings', '-enable-globals', '-o', output, main_file])
 		assert compiled.exit_code == 0, compiled.output
 		assert compiled.output.count('the C compiler rejected the program main restored by the incremental cache') == int(reject), compiled.output
 		assert run_module_cache_binary(output) == word

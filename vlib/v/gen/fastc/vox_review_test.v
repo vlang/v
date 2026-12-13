@@ -1,12 +1,9 @@
-module fastc
-
 import os
 import time
 import v.cmdexec
 
-// fastc_vox_review_run_modules builds and runs every `module main` source as a module of one
-// program, its `main` renamed to `exercise`.
-fn fastc_vox_review_run_modules(name string, sources map[string]string) {
+// fastc_vox_review_modules gives each plain probe its own module.
+fn fastc_vox_review_modules(sources map[string]string) map[string]string {
 	mut files := map[string]string{}
 	mut imports := []string{cap: sources.len}
 	mut calls := []string{cap: sources.len}
@@ -16,17 +13,20 @@ fn fastc_vox_review_run_modules(name string, sources map[string]string) {
 		imports << 'import ${case_name}'
 		calls << '\t${case_name}.exercise()'
 	}
-	files['main.v'] = 'module main\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n'
-	fastc_vox_review_run_files(name, files)
-}
-
-fn fastc_vox_review_run_files(name string, files map[string]string) {
-	$if macos || linux {
-		root := os.join_path(os.vtmp_dir(), 'fastc_vox_review_${name}_${os.getpid()}')
-		defer { os.rmdir_all(root) or {} }
-		write_fastc_vox_review_files(root, files)
-		run_fastc_vox_review_modes(root, '')
+	// Keep the optional bounds case in main so that entries()! still propagates there.
+	files['main.c.v'] = 'module main\n${imports.join('\n')}\n\nfn C.getenv(&char) &char\n\n' +
+		fastc_vox_optional_bounds_source.replace_once('fn main() {', 'fn main() {
+	selected := unsafe { C.getenv(c"FASTC_VOX_NATIVE_CASE") }
+	if selected == unsafe { nil } { panic("missing Vox review probe") }
+	probe := unsafe { cstring_to_vstring(selected) }
+	if probe == "all" {
+		check_native_review_case("native_all")
+	} else if probe != "plain" {
+		check_native_review_case(probe)
+		return
 	}
+${calls.join('\n')}')
+	return files
 }
 
 fn write_fastc_vox_review_files(root string, files map[string]string) {
@@ -68,9 +68,8 @@ fn run_fastc_vox_review_modes(root string, probe string) {
 	}
 }
 
-fn test_fastc_vox_review_plain_v_cases() {
-	// Plain V cases share one build per mode as modules of one program.
-	fastc_vox_review_run_modules('plain_v_cases', {
+fn fastc_vox_review_plain_files() map[string]string {
+	return fastc_vox_review_modules({
 		'indexed_matches':    r'module main
 struct Left { value int }
 struct Right { value int }
@@ -246,11 +245,7 @@ fn main() {
 	})
 }
 
-// `entries()!` propagates only from `main`, so this case keeps a program of its own.
-fn test_fastc_vox_review_optional_elements_keep_missing_index_fallback() {
-	fastc_vox_review_run_files('optional_bounds', {
-		'main.c.v': r'module main
-type Recursive = []Recursive | int
+const fastc_vox_optional_bounds_source = r'type Recursive = []Recursive | int
 fn entries() ![]Recursive { return [Recursive(42)] }
 fn missing_index(mut calls []int) int { calls << 1; return 5 }
 fn main() {
@@ -275,69 +270,73 @@ fn main() {
 	}
 }
 '
-	})
-}
 
-const fastc_vox_native_review_root = os.join_path(os.vtmp_dir(),
-	'fastc_vox_native_review_${os.getpid()}_${time.now().unix_nano()}')
+const fastc_vox_review_root = os.join_path(os.vtmp_dir(),
+	'fastc_vox_review_${os.getpid()}_${time.now().unix_nano()}')
 
 fn testsuite_end() {
-	os.rmdir_all(fastc_vox_native_review_root) or {}
+	os.rmdir_all(fastc_vox_review_root) or {}
 }
 
-fn run_fastc_vox_native_review_case(probe string) {
-	$if macos || linux {
-		root := fastc_vox_native_review_root
-		if !os.is_file(os.join_path(root, 'v.mod')) {
-			write_fastc_vox_review_files(root, {
-				'main.c.v':                 r'module main
-fn C.getenv(&char) &char
-fn main() {
-	selected := unsafe { C.getenv(c"FASTC_VOX_NATIVE_CASE") }
-	if selected == unsafe { nil } { panic("missing Vox native probe") }
-	match unsafe { cstring_to_vstring(selected) } {
-		"cross_file_macros" { check_cross_file_macros() }
+fn prepare_fastc_vox_review_project(root string) {
+	if os.is_file(os.join_path(root, 'v.mod')) {
+		return
+	}
+	mut files := fastc_vox_review_plain_files()
+	native := {
+		'native_dispatch.v':        r'module main
+fn check_native_review_case(probe string) {
+	match probe {
+		"native_macros" {
+			check_cross_file_macros()
+			check_native_macros()
+		}
 		"following_header" { check_following_header() }
 		"header_macro_default" { check_header_macro_default() }
-		"native_macros" { check_native_macros() }
+		"native_all" {
+			check_following_header()
+			check_header_macro_default()
+			check_cross_file_macros()
+			check_native_macros()
+		}
 		else { panic("unknown Vox native probe") }
 	}
 }
 '
-				'a.c.v':                    r'module main
+		'a.c.v':                    r'module main
 #define NATIVE_ANSWER 7
 #include "@VMODROOT/a.m"
 #undef NATIVE_ANSWER
 fn C.answer_a() i32
 '
-				'b.c.v':                    r'module main
+		'b.c.v':                    r'module main
 #define NATIVE_ANSWER 9
 #include "@VMODROOT/b.m"
 #undef NATIVE_ANSWER
 fn C.answer_b() i32
 '
-				'a.m':                      'static int answer_a(void) { return NATIVE_ANSWER; }\n'
-				'b.m':                      'static int answer_b(void) { return NATIVE_ANSWER; }\n'
-				'cross_file_macros.v':      'module main\nfn check_cross_file_macros() { assert C.answer_a() == 7; assert C.answer_b() == 9 }\n'
-				'following_header.c.v':     r'module main
+		'a.m':                      'static int answer_a(void) { return NATIVE_ANSWER; }\n'
+		'b.m':                      'static int answer_b(void) { return NATIVE_ANSWER; }\n'
+		'cross_file_macros.v':      'module main\nfn check_cross_file_macros() { assert C.answer_a() == 7; assert C.answer_b() == 9 }\n'
+		'following_header.c.v':     r'module main
 #include "@VMODROOT/following.m"
 #include "@VMODROOT/following_types.h"
 struct FollowingNativeBox { value C.FollowingNativeNumber }
 fn C.following_answer() i32
 fn check_following_header() { assert sizeof(FollowingNativeBox) > 0; assert C.following_answer() == 7 }
 '
-				'following.m':              'static int following_answer(void) { return 7; }\n'
-				'following_types.h':        'typedef struct FollowingNativeNumber { int value; } FollowingNativeNumber;\n'
-				'header_macro_default.c.v': r'module main
+		'following.m':              'static int following_answer(void) { return 7; }\n'
+		'following_types.h':        'typedef struct FollowingNativeNumber { int value; } FollowingNativeNumber;\n'
+		'header_macro_default.c.v': r'module main
 #include "@VMODROOT/default_answer.h"
 #include "@VMODROOT/default_answer.m"
 #undef DEFAULT_NATIVE_ANSWER
 fn C.default_answer() i32
 fn check_header_macro_default() { assert C.default_answer() == 7 }
 '
-				'default_answer.h':         '#define DEFAULT_NATIVE_ANSWER 7\n'
-				'default_answer.m':         'static int default_answer(void) { return DEFAULT_NATIVE_ANSWER; }\n'
-				'native_macros.c.v':        r'module main
+		'default_answer.h':         '#define DEFAULT_NATIVE_ANSWER 7\n'
+		'default_answer.m':         'static int default_answer(void) { return DEFAULT_NATIVE_ANSWER; }\n'
+		'native_macros.c.v':        r'module main
 #define NATIVE_ANSWER 7
 #define NATIVE_FUNCTION native_seven
 #include "@VMODROOT/native_macros.m"
@@ -356,9 +355,9 @@ fn check_native_macros() {
 	assert native_box_value() == 7
 }
 '
-				'native_macros.m':          'static int NATIVE_FUNCTION(string value) { return NATIVE_ANSWER + value.len; }\n'
-				'types.h':                  'typedef int NativeNumber;\n'
-				'types.c.v':                r'module main
+		'native_macros.m':          'static int NATIVE_FUNCTION(string value) { return NATIVE_ANSWER + value.len; }\n'
+		'types.h':                  'typedef int NativeNumber;\n'
+		'types.c.v':                r'module main
 #include "@VMODROOT/types.h"
 struct NativeBox { value C.NativeNumber }
 fn native_box_value() int {
@@ -366,24 +365,41 @@ fn native_box_value() int {
 	return int(box.value)
 }
 '
-			})
+	}
+	for name, source in native {
+		files[name] = source
+	}
+	write_fastc_vox_review_files(root, files)
+}
+
+fn test_fastc_vox_review_plain_v_cases() {
+	run_fastc_vox_review_case('plain')
+}
+
+fn run_fastc_vox_review_case(probe string) {
+	$if macos || linux {
+		root := fastc_vox_review_root
+		prepare_fastc_vox_review_project(root)
+		if os.getenv('VTEST_ONLY_FN') != '' {
+			run_fastc_vox_review_modes(root, probe)
+			return
 		}
-		run_fastc_vox_review_modes(root, probe)
+		completed := os.join_path(root, 'all.ok')
+		if !os.is_file(completed) {
+			run_fastc_vox_review_modes(root, 'all')
+			os.write_file(completed, '') or { panic(err) }
+		}
 	}
 }
 
-fn test_fastc_vox_review_native_includes_keep_cross_file_macro_context() {
-	run_fastc_vox_native_review_case('cross_file_macros')
-}
-
 fn test_fastc_vox_review_headers_after_native_includes_define_field_types() {
-	run_fastc_vox_native_review_case('following_header')
+	run_fastc_vox_review_case('following_header')
 }
 
 fn test_fastc_vox_review_header_macro_defaults_survive_relocation() {
-	run_fastc_vox_native_review_case('header_macro_default')
+	run_fastc_vox_review_case('header_macro_default')
 }
 
 fn test_fastc_vox_review_native_includes_keep_macro_context() {
-	run_fastc_vox_native_review_case('native_macros')
+	run_fastc_vox_review_case('native_macros')
 }

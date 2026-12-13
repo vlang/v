@@ -1,26 +1,12 @@
 module parser
 
-import os
 import v.pref
-
-fn parse_diagnostics(name string, src string, is_fmt bool) []Diagnostic {
-	path := os.join_path(os.vtmp_dir(), 'v3_fn_decl_inside_fn_${name}_${os.getpid()}.v')
-	os.write_file(path, src) or { panic(err) }
-	defer {
-		os.rm(path) or {}
-	}
-	mut prefs := pref.new_preferences()
-	prefs.is_fmt = is_fmt
-	mut p := Parser.new(prefs)
-	p.parse_file(path)
-	return p.diagnostics
-}
 
 // Anonymous functions used as statements start with `fn (` like a method
 // declaration does; none of them may be taken for a declaration that is missing
 // the `}` of the enclosing function.
-fn test_anonymous_function_statements_are_not_declarations() {
-	src := 'fn pair() (int, int) {
+fn test_function_body_distinguishes_function_literals_from_declarations() {
+	anonymous := 'fn pair() (int, int) {
 	return 1, 2
 }
 
@@ -44,14 +30,7 @@ fn main() {
 	fn [y] () {}()
 }
 '
-	for is_fmt in [false, true] {
-		diagnostics := parse_diagnostics('anon_${is_fmt}', src, is_fmt)
-		assert diagnostics.len == 0, 'is_fmt: ${is_fmt}, ${diagnostics}'
-	}
-}
-
-fn test_declarations_inside_a_function_report_the_missing_brace_once() {
-	src := 'struct Foo {}
+	declaration := 'struct Foo {}
 
 fn (f Foo) helper(x int) int {
 	if x > 0 {
@@ -67,16 +46,7 @@ pub fn third() int {
 	return 3
 }
 '
-	for is_fmt in [false, true] {
-		diagnostics := parse_diagnostics('decl_${is_fmt}', src, is_fmt)
-		assert diagnostics.len == 1, 'is_fmt: ${is_fmt}, ${diagnostics}'
-		assert diagnostics[0].message == 'unexpected function declaration, expecting `}` to close function `Foo.helper`'
-		assert diagnostics[0].line == 9
-	}
-}
-
-fn test_operator_overload_after_a_missing_brace_is_reported_once() {
-	src := 'struct V2 {
+	operator_overload := 'struct V2 {
 	x int
 }
 
@@ -95,9 +65,20 @@ fn main() {
 }
 '
 	for is_fmt in [false, true] {
-		diagnostics := parse_diagnostics('op_${is_fmt}', src, is_fmt)
-		assert diagnostics.len == 1, 'is_fmt: ${is_fmt}, ${diagnostics}'
-		assert diagnostics[0].message == 'unexpected function declaration, expecting `}` to close function `helper`'
-		assert diagnostics[0].line == 11
+		mut prefs := pref.new_preferences()
+		prefs.is_fmt = is_fmt
+		mut p := Parser.new(prefs)
+		p.parse_text('v3_fn_decl_inside_fn_anon_${is_fmt}.v', anonymous)
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+
+		p.parse_text('v3_fn_decl_inside_fn_decl_${is_fmt}.v', declaration)
+		assert p.diagnostics.len == 1, p.diagnostics.str()
+		assert p.diagnostics[0].message == 'unexpected function declaration, expecting `}` to close function `Foo.helper`'
+		assert p.diagnostics[0].line == 9
+
+		p.parse_text('v3_fn_decl_inside_fn_op_${is_fmt}.v', operator_overload)
+		assert p.diagnostics.len == 2, p.diagnostics.str()
+		assert p.diagnostics[1].message == 'unexpected function declaration, expecting `}` to close function `helper`'
+		assert p.diagnostics[1].line == 11
 	}
 }

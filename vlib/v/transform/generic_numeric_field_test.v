@@ -1,5 +1,3 @@
-module transform
-
 import os
 import time
 
@@ -71,16 +69,18 @@ fn write_generic_numeric_runtime_project(root string) ! {
 	}
 	os.write_file(os.join_path(root, 'run.v'), 'module main\nimport os\n${imports.join('\n')}
 fn main() {
-	match os.args[1] {
-		${branches.join('\n\t\t')}
-		else { panic("unknown generic numeric fixture") }
+	for name in os.args[1..] {
+		match name {
+			${branches.join('\n\t\t\t')}
+			else { panic("unknown generic numeric fixture") }
+		}
 	}
 }
 ')!
 	os.write_file(os.join_path(root, 'check.v'), 'module main\n${check_imports.join('\n')}\nfn main() {\n\t${checks.join('\n\t')}\n}\n')!
 }
 
-fn run_generic_numeric_runtime_case(name string) ! {
+fn run_generic_numeric_runtime_cases(names ...string) ! {
 	root := generic_numeric_batch_root
 	suffix := $if windows { '.exe' } $else { '' }
 	program := os.join_path(root, 'program' + suffix)
@@ -88,7 +88,7 @@ fn run_generic_numeric_runtime_case(name string) ! {
 	if !os.is_file(os.join_path(root, 'check.v')) {
 		write_generic_numeric_runtime_project(root)!
 	}
-	if name in generic_numeric_checked_cases && !os.is_file(checked) {
+	if !os.is_file(checked) && names.any(it in generic_numeric_checked_cases) {
 		check := compile_generic_numeric_fixture(os.join_path(root, 'check.v'),
 			os.join_path(root, 'checked_program' + suffix), true)
 		assert check.exit_code == 0, check.output
@@ -100,8 +100,8 @@ fn run_generic_numeric_runtime_case(name string) ! {
 		assert build.exit_code == 0, build.output
 		os.mv(pending, program)!
 	}
-	run := os.exec([program, name])
-	assert run.exit_code == 0, '${name}: ${run.output}'
+	run := os.exec([program, ...names])
+	assert run.exit_code == 0, '${names}: ${run.output}'
 }
 
 struct GenericNumericRejection {
@@ -244,8 +244,8 @@ fn main() {
 	assert trace.values == [2]
 }'
 
-fn test_generic_numeric_fields_keep_valid_integer_float_and_alias_values() {
-	run_generic_numeric_runtime_case('scalar_values') or { panic(err) }
+fn test_generic_numeric_fields_convert_valid_values_and_references() ! {
+	run_generic_numeric_runtime_cases('scalar_values', 'imported_alias', 'translated', 'references')!
 }
 
 fn test_numeric_field_errors_remain_separate_across_generic_instances() ! {
@@ -303,9 +303,8 @@ fn generic_numeric_imported_alias_rejections() []GenericNumericRejection {
 	return programs
 }
 
-fn test_imported_numeric_alias_fields_validate_generic_values() ! {
+fn test_imported_numeric_alias_fields_reject_incompatible_values() ! {
 	check_generic_numeric_rejections(generic_numeric_imported_alias_rejections())!
-	run_generic_numeric_runtime_case('imported_alias')!
 }
 
 fn generic_numeric_method_source(value_type string, value string, verification string) string {
@@ -378,8 +377,8 @@ fn main() {
     assert called.values == [2]
 }'
 
-fn test_struct_initializers_and_call_arguments_evaluate_before_later_or_preludes() {
-	run_generic_numeric_runtime_case('evaluation_order') or { panic(err) }
+fn test_generic_initializers_and_calls_keep_evaluation_order_with_or_blocks() ! {
+	run_generic_numeric_runtime_cases('evaluation_order', 'generic_callees', 'runtime_callees')!
 }
 
 const generic_numeric_receiver_state = 'module state
@@ -403,8 +402,8 @@ fn main() {
     assert counter.value == 2
 }'
 
-fn test_imported_generic_mutable_receivers_keep_identity_before_or_arguments() {
-	run_generic_numeric_runtime_case('mutable_receiver') or { panic(err) }
+fn test_imported_generic_mutable_receivers_keep_identity_before_or_arguments() ! {
+	run_generic_numeric_runtime_cases('mutable_receiver')!
 }
 
 const generic_numeric_translated_source = '@[translated]
@@ -435,8 +434,7 @@ fn generic_numeric_translated_rejection() GenericNumericRejection {
 	}
 }
 
-fn test_translated_generic_numeric_fields_keep_source_conversion_rules() ! {
-	run_generic_numeric_runtime_case('translated')!
+fn test_translated_generic_numeric_fields_reject_incompatible_values() ! {
 	check_generic_numeric_rejections([generic_numeric_translated_rejection()])!
 }
 
@@ -452,10 +450,6 @@ fn main() {
     assert users.len == 1
     assert users[0].name == \'Ada\'
 }'
-
-fn test_explicit_generic_callees_keep_type_arguments_before_fallible_arguments() {
-	run_generic_numeric_runtime_case('generic_callees') or { panic(err) }
-}
 
 const generic_numeric_runtime_callees_source = 'module main
 struct Trace { mut: steps []int callbacks []fn (int) int }
@@ -481,10 +475,6 @@ fn main() {
     assert indexed.callbacks[0](5) == 25
 }'
 
-fn test_function_array_callees_keep_runtime_order_before_fallible_arguments() {
-	run_generic_numeric_runtime_case('runtime_callees') or { panic(err) }
-}
-
 const generic_numeric_references_source = 'module main
 type Count = int
 type Measure = f64
@@ -500,10 +490,6 @@ fn main() {
     assert number(alias_value).width == 7
     assert fraction(fraction_value).width == 1.25
 }'
-
-fn test_generic_numeric_fields_auto_dereference_matching_reference_values() {
-	run_generic_numeric_runtime_case('references') or { panic(err) }
-}
 
 fn generic_numeric_reference_rejections() []GenericNumericRejection {
 	mut programs := []GenericNumericRejection{}

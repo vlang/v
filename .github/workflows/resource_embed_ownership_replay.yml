@@ -65,7 +65,7 @@ jobs:
           cp "$osfile" "$RUNNER_TEMP/fixed-os.v"
           cp "$embedfile" "$RUNNER_TEMP/fixed-embed.v"
           trap 'cp "$RUNNER_TEMP/fixed-os.v" "$osfile"; cp "$RUNNER_TEMP/fixed-embed.v" "$embedfile"' EXIT
-          test "$(git hash-object "$osfile")" = 43ed4a25068bb9e757d17cdc6904693dea46fdb9
+          test "$(git hash-object "$osfile")" = cdd0f793308ca55991fa967b6e55c49a2266620c
           test "$(git hash-object "$embedfile")" = 289640314e9fbc749391fd0f19088787633c04a0
           git show 2fe13336879620aafbb8fb25e27dbcd861b28832:"$osfile" > "$osfile"
           test "$(git hash-object "$osfile")" = de15dcc61c171091191f9bdf2344c53fdfefdc4d
@@ -98,7 +98,7 @@ jobs:
           fixture=vlib/os/real_path_ownership_test.v
           cp "$pathfile" "$RUNNER_TEMP/fixed-realpath.v"
           trap 'cp "$RUNNER_TEMP/fixed-realpath.v" "$pathfile"' EXIT
-          test "$(git hash-object "$pathfile")" = 87e1268fff148788f560e84bc5f3d62fc444d288
+          test "$(git hash-object "$pathfile")" = 8df77b735e314db3a0fc48f9c47080c3c4a94a23
           test "$(git hash-object "$fixture")" = c6bcb381c41dbab92a2f57269c39a497f8cf44b8
           git show 2fe13336879620aafbb8fb25e27dbcd861b28832:"$pathfile" > "$pathfile"
           test "$(git hash-object "$pathfile")" = b53488d8f672767409c712b76a5811a4bc4b0e46
@@ -123,7 +123,7 @@ jobs:
           fixture=vlib/os/join_path_single_ownership_test.v
           cp "$osfile" "$RUNNER_TEMP/fixed-join-os.v"
           trap 'cp "$RUNNER_TEMP/fixed-join-os.v" "$osfile"' EXIT
-          test "$(git hash-object "$osfile")" = 43ed4a25068bb9e757d17cdc6904693dea46fdb9
+          test "$(git hash-object "$osfile")" = cdd0f793308ca55991fa967b6e55c49a2266620c
           test "$(git hash-object "$fixture")" = 90a74bd292efdda0db6b03ba12987e168bee94ed
           git show 7e34abf4c4f5690914c3e2d9a621a525d549f921:"$osfile" > "$osfile"
           test "$(git hash-object "$osfile")" = ec97d76e558f2deb96dc9cf47258216819aff3f9
