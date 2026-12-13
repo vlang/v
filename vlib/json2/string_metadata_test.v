@@ -21,7 +21,7 @@ fn test_string_metadata_roundtrips_boundaries_unicode_and_escape_positions() ! {
 	for size in [0, 1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 255, 1023, 1024, 4096] {
 		plain := 'x'.repeat(size)
 		for special in ['', '"', '\\', '\x00\b\f\n\r\t', 'é😀', '/'] {
-			for text in [special + plain, plain + special, plain + special + plain] {
+			for text in [special + plain, plain + special, plain + special + plain]! {
 				for escape_unicode in [false, true] {
 					wire := ' \t' + encode(text, escape_unicode: escape_unicode)
 					assert decode[string](wire)! == text, 'size ${size}'
