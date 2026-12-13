@@ -143,7 +143,7 @@ fn test_decode_rune_empty_and_invalid_consumption() {
 	empty_rune, empty_len := decode_rune([]u16{})
 	assert empty_rune == rune(0xFFFD)
 	assert empty_len == 0
-	for units in [[u16(0xD800)], [u16(0xDC00), 0x61], [u16(0xD800), 0x61]] {
+	for units in [[u16(0xD800)], [u16(0xDC00), 0x61], [u16(0xD800), 0x61]]! {
 		r, n := decode_rune(units)
 		assert r == rune(0xFFFD)
 		assert n == 1
@@ -177,7 +177,7 @@ fn test_decode_strict_reports_code_unit_index() {
 fn test_byte_decoders_replace_surrogates_and_reject_odd_lengths() {
 	assert decode_le([u8(0), 0xD8, 0x61, 0])! == '\uFFFDa'
 	assert decode_be([u8(0xDC), 0, 0, 0x61])! == '\uFFFDa'
-	for bytes in [[u8(0)], [u8(0), 0, 0]] {
+	for bytes in [[u8(0)], [u8(0), 0, 0]]! {
 		if _ := decode_le(bytes) {
 			assert false
 		} else {

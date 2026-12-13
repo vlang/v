@@ -36,7 +36,7 @@ fn test_alphabets_map_names_each_builtin_alphabet() {
 }
 
 fn test_new_alphabet_rejects_a_length_other_than_58() ! {
-	for s in ['a'.repeat(57), 'a'.repeat(59)] {
+	for s in ['a'.repeat(57), 'a'.repeat(59)]! {
 		if _ := new_alphabet(s) {
 			return error('new_alphabet accepted a ${s.len} character alphabet')
 		} else {

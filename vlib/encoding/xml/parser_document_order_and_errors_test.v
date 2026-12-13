@@ -197,7 +197,7 @@ fn test_unterminated_document_error_has_a_message() {
 
 fn test_every_truncated_document_has_an_error_message() {
 	body := '<!-- a -->\n<!DOCTYPE r [\n  <!ELEMENT r (e)>\n  <!ENTITY w "x">\n]>\n<r k="v" j=\'w\'>\n  text\n  <!-- c -->\n  <![CDATA[d]]>\n  <e k="v"/>\n  <e>&w;</e>\n</r>'
-	for document in [body, '<?xml version="1.0" encoding="UTF-8"?>\n' + body, '\xEF\xBB\xBF' + body] {
+	for document in [body, '<?xml version="1.0" encoding="UTF-8"?>\n' + body, '\xEF\xBB\xBF' + body]! {
 		XMLDocument.from_string(document) or {
 			assert false, 'the complete document has to parse: ${err.msg()}'
 			return
@@ -271,7 +271,7 @@ fn test_inline_markup_result_must_consume_input_and_end_within_the_source() {
 	assert consumed == source.len
 	assert document.root.children == [XMLNodeContents('text'), XMLNodeContents(XMLComment{'work'}),
 		XMLNodeContents(' done')]
-	for advance in [1, source.len + 1] {
+	for advance in [1, source.len + 1]! {
 		bad_handler := fn [advance] (_ string, start int) !XMLInlineMarkupResult {
 			return XMLInlineMarkupResult{ node: XMLComment{'work'}, end: start + advance }
 		}

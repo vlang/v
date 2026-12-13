@@ -71,8 +71,7 @@ fn test_fails() ! {
 
 fn test_decode_rejects_non_ascii_input() {
 	// a byte above 127 is just a malformed digit, so it errors like one
-	mut input := 'ab'.bytes()
-	input << 0xff
+	input := [u8(`a`), `b`, 0xff]
 	if z := decode_bytes(input) {
 		assert false, 'decode_bytes accepted a non-ASCII digit: ${z}'
 	} else {

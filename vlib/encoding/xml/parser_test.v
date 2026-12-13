@@ -346,7 +346,7 @@ fn test_doctype_entities_and_significant_whitespace_roundtrip_together() {
 	assert doc.root.attributes['a'] == '&'
 	assert doc.root.children == [XMLNodeContents(' a '), XMLComment{ text: 'c' }, ' ',
 		XMLNode{ name: 'c' }, '\t\n\r']
-	for rendered in [doc.str(), doc.pretty_str('\t')] {
+	for rendered in [doc.str(), doc.pretty_str('\t')]! {
 		reparsed := XMLDocument.from_string(rendered)!
 		assert reparsed.doctype == doc.doctype
 		assert reparsed.root == doc.root
