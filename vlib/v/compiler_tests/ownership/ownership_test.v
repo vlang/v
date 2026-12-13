@@ -3926,9 +3926,16 @@ fn main() {
 }
 ")
 	assert build.exit_code == 0, build.output
-	// TODO: this should exit 0; today the copied `test.value` drop frees the
-	// string still owned by `e`, so the second call crashes with heap corruption.
-	assert run.exit_code != 0, run.output
+	// #32453 is not fixed at this head: #32561 carries the fix and the same
+	// fixture asserting success. Until it lands, the copied `test.value` drop
+	// frees the string still owned by `e`, so the program must die from the
+	// corruption - a normal error exit would not prove the repro. Once fixed,
+	// the fixture must print the expected lines and exit 0.
+	if run.exit_code == 0 {
+		assert run.output == 'true\ntrue\nhellohello\n', run.output
+	} else {
+		assert run.exit_code < 0 || run.exit_code > 2, 'expected a memory-corruption crash, got exit ${run.exit_code}: ${run.output}'
+	}
 }
 
 // The autofree cleanup of clone and filter results must not change what plain
