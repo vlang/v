@@ -4,6 +4,14 @@ const retry_original_dcid = [u8(0xaa), 0xbb, 0xcc]
 const retry_original_scid = [u8(1), 2]
 const retry_new_scid = [u8(3), 4]
 const retry_test_token = 'tok'.bytes()
+const retry_tag_dcid = [u8(1), 2, 3, 4]
+const retry_tag_payload = [u8(5), 6, 7]
+const retry_parse_header = QuicLongHeader{
+	version: quic_v1
+	dcid:    [u8(1), 2]
+	scid:    [u8(3), 4]
+}
+const retry_dummy_dcid = [u8(99)]
 const retry_short_packet = [u8(1), 2, 3]
 
 fn build_test_retry_packet(dcid []u8, scid []u8, token []u8, original_dcid []u8) ![]u8 {
@@ -22,13 +30,13 @@ fn build_test_retry_packet(dcid []u8, scid []u8, token []u8, original_dcid []u8)
 }
 
 fn test_compute_retry_integrity_tag_is_16_bytes() {
-	tag := compute_retry_integrity_tag([u8(1), 2, 3, 4], [u8(5), 6, 7])!
+	tag := compute_retry_integrity_tag(retry_tag_dcid, retry_tag_payload)!
 	assert tag.len == retry_integrity_tag_len
 }
 
 fn test_compute_retry_integrity_tag_is_deterministic() {
-	tag1 := compute_retry_integrity_tag([u8(1), 2, 3, 4], [u8(5), 6, 7])!
-	tag2 := compute_retry_integrity_tag([u8(1), 2, 3, 4], [u8(5), 6, 7])!
+	tag1 := compute_retry_integrity_tag(retry_tag_dcid, retry_tag_payload)!
+	tag2 := compute_retry_integrity_tag(retry_tag_dcid, retry_tag_payload)!
 	assert tag1 == tag2
 }
 
@@ -91,15 +99,12 @@ fn test_retry_packet_rejects_wrong_original_dcid() {
 
 fn test_parse_retry_packet_rejects_non_retry_type() {
 	h := QuicLongHeader{
-		typ:     .initial
-		version: quic_v1
-		dcid:    [u8(1), 2]
-		scid:    [u8(3), 4]
-		token:   []u8{}
-		length:  20
+		...retry_parse_header
+		typ:    .initial
+		length: 20
 	}
 	buf := encode_long_header(h, 0, 0)!
-	parse_retry_packet(buf, [u8(99)], retry_original_scid) or {
+	parse_retry_packet(buf, retry_dummy_dcid, retry_original_scid) or {
 		assert err.msg().contains('not a Retry packet')
 		return
 	}
@@ -109,15 +114,12 @@ fn test_parse_retry_packet_rejects_non_retry_type() {
 fn test_parse_retry_packet_rejects_truncated_packet() {
 	original_scid := retry_original_scid
 	h := QuicLongHeader{
-		typ:     .retry
-		version: quic_v1
-		dcid:    original_scid
-		scid:    [u8(3), 4]
-		token:   []u8{}
+		...retry_parse_header
+		typ: .retry
 	}
 	mut buf := encode_long_header(h, 0, 0)!
 	buf << retry_short_packet // far fewer than the required 16-byte tag
-	parse_retry_packet(buf, [u8(99)], original_scid) or {
+	parse_retry_packet(buf, retry_dummy_dcid, original_scid) or {
 		assert err.msg().contains('missing')
 		return
 	}
