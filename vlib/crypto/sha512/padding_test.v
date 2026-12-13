@@ -26,19 +26,19 @@ fn test_checksum_into_with_large_cumulative_length() {
 				out.free()
 			}
 		}
-		// Seed the cumulative counter to exercise large streams without hashing gigabytes.
-		for base in [(u64(1) << 31) - u64(chunk), u64(1) << 31, u64(1) << 32, u64(1) << 40]! {
-			for remainder in 0 .. chunk {
-				data := input[..remainder]
-				message_len := base + u64(remainder)
+		for remainder in 0 .. chunk {
+			data := input[..remainder]
+			// Build the reference message without using the digest's padding code or state.
+			padded_len := if remainder + 1 + 16 <= chunk { chunk } else { 2 * chunk }
+			// Borrow the workspace for this case and clear its previous padding.
+			mut padded := unsafe { workspace[..padded_len] }
+			unsafe { padded.reset() }
+			copy(mut padded, data)
+			padded[remainder] = 0x80
 
-				// Build the reference message without using the digest's padding code or state.
-				padded_len := if remainder + 1 + 16 <= chunk { chunk } else { 2 * chunk }
-				// Borrow the workspace for this case and clear its previous padding.
-				mut padded := unsafe { workspace[..padded_len] }
-				unsafe { padded.reset() }
-				copy(mut padded, data)
-				padded[remainder] = 0x80
+			// Seed the cumulative counter to exercise large streams without hashing gigabytes.
+			for base in [(u64(1) << 31) - u64(chunk), u64(1) << 31, u64(1) << 32, u64(1) << 40]! {
+				message_len := base + u64(remainder)
 				binary.big_endian_put_u64_end(mut padded, message_len << 3)
 
 				digest.reset()
