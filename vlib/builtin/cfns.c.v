@@ -509,13 +509,13 @@ fn C.CreateDirectory(const_path &u16, security_attributes voidptr) bool
 fn C.BCryptGenRandom(voidptr, voidptr, u32, u32) i32
 
 // win synchronization
-fn C.CreateMutex(i32, bool, &u8) voidptr
+fn C.CreateMutex(i32, bool, &u16) voidptr
 
 fn C.WaitForSingleObject(voidptr, i32) i32
 
 fn C.ReleaseMutex(voidptr) bool
 
-fn C.CreateEvent(i32, bool, bool, &u8) voidptr
+fn C.CreateEvent(i32, bool, bool, &u16) voidptr
 
 fn C.SetEvent(voidptr) i32
 

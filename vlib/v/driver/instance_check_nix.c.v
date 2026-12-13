@@ -46,6 +46,9 @@ fn start_program_instance_check(mut a flat.FlatAst, mut tc types.TypeChecker, ar
 		// The parent's workers stayed in the parent: the child's pools start their own.
 		workers.note_fork()
 		tc.specialization_diagnostic_child = true
+		// The build warns about the allocations of the instances that it lowers.
+		// Lowered here again, they would be reported twice.
+		tc.warn_about_allocs = false
 		notices_start := tc.notices.len
 		check_concrete_generic_bodies_of_check(mut a, mut tc, true)
 		code := if tc.errors.len > 0 { 1 } else { 0 }

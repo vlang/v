@@ -117,6 +117,9 @@ fn run_program_instance_check_child(mut a flat.FlatAst, mut tc types.TypeChecker
 	println(instance_check_report_marker)
 	flush_stdout()
 	tc.specialization_diagnostic_child = true
+	// The build warns about the allocations of the instances that it lowers.
+	// Lowered here again, they would be reported twice.
+	tc.warn_about_allocs = false
 	notices_start := tc.notices.len
 	check_concrete_generic_bodies_of_check(mut a, mut tc, os.getenv(instance_check_library_env) == '1')
 	code := if tc.errors.len > 0 { 1 } else { 0 }

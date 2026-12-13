@@ -585,7 +585,7 @@ fn test_body_only_fn_ptr_typedefs_follow_the_type_declarations() {
 	g.used_fn_ptr_types['fn_ptr:i64|i64'] = true
 	g.fn_ptr_types['fn_ptr:int|int'] = '_fn_ptr_decl'
 	g.fn_ptr_types['fn_ptr:i64|i64'] = '_fn_ptr_body'
-	g.write_type_declaration_block()
+	g.write_type_declaration_block('', '')
 	out := g.sb.str()
 	decl := out.index('_fn_ptr_decl') or { -1 }
 	body := out.index('_fn_ptr_body') or { -1 }
@@ -776,7 +776,7 @@ fn test_parallel_type_declarations_include_body_discovered_fn_ptr_types() {
 	encoded := 'fn_ptr:int|int'
 	name := g.resolve_fn_ptr_type(encoded)
 
-	g.write_type_declaration_block()
+	g.write_type_declaration_block('', '')
 	source := g.sb.str()
 	precomputed_idx := source.index('/* precomputed type declarations */') or { -1 }
 	typedef_idx := source.index('typedef int (*${name})(int);') or { -1 }
