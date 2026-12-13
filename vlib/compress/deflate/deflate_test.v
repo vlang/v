@@ -70,29 +70,26 @@ struct TrailerErrors {
 	callback string
 }
 
-// Each worker flips one trailer field in its own copy of the stream.
-fn collect_trailer_errors(stream []u8, start int) []TrailerErrors {
+// Each worker flips the eight bits of one trailer byte in its own copy.
+fn collect_trailer_errors(stream []u8, i int) []TrailerErrors {
 	mut data := stream.clone()
 	defer {
 		// The mutations are local to this worker.
 		unsafe { data.free() }
 	}
-	mut results := []TrailerErrors{len: 32}
-	for i in start .. start + 4 {
-		original := data[i]
-		for bit in 0 .. 8 {
-			data[i] = original ^ (u8(1) << bit)
-			decoded_error := if _ := decompress(data) { '' } else { err.msg() }
-			callback_error := if _ := decompress_with_callback(data, fn (chunk []u8, _ voidptr) int {
-				return chunk.len
-			}, voidptr(0)) {
-				''
-			} else {
-				err.msg()
-			}
-			results[(i - start) * 8 + bit] = TrailerErrors{decoded_error, callback_error}
+	mut results := []TrailerErrors{len: 8}
+	original := data[i]
+	for bit in 0 .. 8 {
+		data[i] = original ^ (u8(1) << bit)
+		decoded_error := if _ := decompress(data) { '' } else { err.msg() }
+		callback_error := if _ := decompress_with_callback(data, fn (chunk []u8, _ voidptr) int {
+			return chunk.len
+		}, voidptr(0)) {
+			''
+		} else {
+			err.msg()
 		}
-		data[i] = original
+		results[bit] = TrailerErrors{decoded_error, callback_error}
 	}
 	return results
 }
@@ -126,12 +123,18 @@ fn assert_checksum_errors(payload []u8, plain []u8) ! {
 	unsafe { gzip_chunked.free() }
 
 	// Decode independent mutations concurrently, then check them on the test thread.
-	adler := spawn collect_trailer_errors(z, z.len - 4)
-	crc := spawn collect_trailer_errors(gz, gz.len - 8)
-	size := spawn collect_trailer_errors(gz, gz.len - 4)
-	assert_trailer_errors(adler.wait(), 'invalid zlib stream: adler32 mismatch')
-	assert_trailer_errors(crc.wait(), 'invalid gzip stream: crc32 mismatch')
-	assert_trailer_errors(size.wait(), 'invalid gzip stream: size mismatch')
+	mut jobs := []thread []TrailerErrors{cap: 12}
+	for i in z.len - 4 .. z.len {
+		jobs << spawn collect_trailer_errors(z, i)
+	}
+	for i in gz.len - 8 .. gz.len {
+		jobs << spawn collect_trailer_errors(gz, i)
+	}
+	reasons := ['invalid zlib stream: adler32 mismatch', 'invalid gzip stream: crc32 mismatch',
+		'invalid gzip stream: size mismatch']!
+	for i, results in jobs.wait() {
+		assert_trailer_errors(results, reasons[i / 4])
+	}
 	// The helper owns both wrapped streams.
 	unsafe {
 		z.free()
@@ -153,8 +156,18 @@ fn test_zlib_roundtrip() {
 	}
 }
 
+// repeated_bytes doubles the initialized prefix until the input is full.
+fn repeated_bytes(pattern string, count int) []u8 {
+	mut data := []u8{len: pattern.len * count}
+	mut filled := copy(mut data, pattern)
+	for filled < data.len {
+		filled += copy(mut data[filled..], data[..filled])
+	}
+	return data
+}
+
 fn test_gzip_roundtrip() {
-	data := 'Hello gzip!'.bytes().repeat(10)
+	data := repeated_bytes('Hello gzip!', 10)
 	compressed := compress(data, format: .gzip)!
 	assert compressed[0] == 0x1f && compressed[1] == 0x8b // gzip magic
 	decoded := decompress(compressed)!
@@ -168,7 +181,7 @@ fn test_gzip_roundtrip() {
 }
 
 fn test_raw_deflate_roundtrip() {
-	data := 'raw deflate'.bytes().repeat(20)
+	data := repeated_bytes('raw deflate', 20)
 	raw := compress(data, format: .raw_deflate)!
 	decoded := decompress(raw)! // auto-detected as raw
 	assert decoded == data
@@ -180,7 +193,7 @@ fn test_raw_deflate_roundtrip() {
 }
 
 fn test_decompress_auto_detects_all_formats() {
-	data := 'multi-format detection test'.bytes().repeat(5)
+	data := repeated_bytes('multi-format detection test', 5)
 	// The test owns its input, the wrapped streams, and the decoded buffers.
 	zlib_encoded := compress(data)!
 	zlib_decoded := decompress(zlib_encoded)!
@@ -207,7 +220,7 @@ fn test_decompress_auto_detects_all_formats() {
 }
 
 fn test_wrapper_helpers_match_unified_api() {
-	data := 'wrapper compatibility'.bytes().repeat(8)
+	data := repeated_bytes('wrapper compatibility', 8)
 	// The test owns the input and the zlib and gzip streams.
 	zlib_default := compress(data)!
 	zlib_explicit := compress(data, format: .zlib)!
@@ -230,7 +243,7 @@ fn test_wrapper_helpers_match_unified_api() {
 }
 
 fn test_roundtrip_repeated() {
-	data := 'abcabc'.bytes().repeat(100)
+	data := repeated_bytes('abcabc', 100)
 	compressed := compress(data)!
 	assert compressed.len < data.len
 	decoded := decompress(compressed)!
@@ -253,7 +266,7 @@ fn test_bad_compression_method_fails() {
 }
 
 fn test_corrupt_checksum_fails() {
-	data := 'hello world'.bytes().repeat(10)
+	data := repeated_bytes('hello world', 10)
 	mut enc := compress(data)!
 	defer {
 		// The test owns the input and encoded buffer.
@@ -280,7 +293,7 @@ fn test_truncated_zlib_payload_fails() {
 }
 
 fn test_zlib_inserted_bytes_before_adler_fails() {
-	data := 'zlib injected trailer bytes'.bytes().repeat(4)
+	data := repeated_bytes('zlib injected trailer bytes', 4)
 	enc := compress(data)!
 	mut bad := []u8{cap: enc.len + 2}
 	bad << enc[..enc.len - 4]
@@ -302,7 +315,7 @@ fn test_zlib_inserted_bytes_before_adler_fails() {
 }
 
 fn test_gzip_inserted_bytes_before_trailer_fails() {
-	data := 'gzip injected trailer bytes'.bytes().repeat(4)
+	data := repeated_bytes('gzip injected trailer bytes', 4)
 	enc := compress(data, format: .gzip)!
 	mut bad := []u8{cap: enc.len + 1}
 	bad << enc[..enc.len - 8]
@@ -324,7 +337,7 @@ fn test_gzip_inserted_bytes_before_trailer_fails() {
 }
 
 fn test_wrong_checksum_alone_reports_the_checksum() {
-	plain := 'abacabad'.repeat(16).bytes()
+	plain := repeated_bytes('abacabad', 16)
 	// every block type in one payload, the Huffman blocks made by the reference zlib:
 	// dynamic Huffman for plain[..64], followed by the empty stored block of a sync flush
 	mut payload := must_decode_hex('04c10101000008c3a0acccf7cf20c8c9e464723239999c4c4e262793933d000000ffff')
@@ -341,7 +354,7 @@ fn test_wrong_checksum_alone_reports_the_checksum() {
 		plain.free()
 	}
 	// compress() output: the empty input, and more than one callback chunk
-	for data in [[]u8{}, 'abcdefghij'.repeat(4_000).bytes()] {
+	for data in [[]u8{}, repeated_bytes('abcdefghij', 4_000)] {
 		assert_checksum_errors(compress_raw(data)!, data)!
 		// This iteration owns the uncompressed input.
 		unsafe { data.free() }
