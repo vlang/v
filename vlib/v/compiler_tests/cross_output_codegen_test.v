@@ -192,6 +192,34 @@ fn main() {
 	assert run.output.replace('\r\n', '\n').trim_space() == '42\n43\nportable\n44\n7\ngeneric', run.output
 }
 
+fn test_cross_output_compiles_the_closure_runtime_map_helpers() {
+	// `closure_runtime_state` constructs `Closure{}`, whose map fields cgen initializes
+	// with map runtime calls that no source call names. A program that only prints a
+	// literal skips ordinary runtime detection, so those helpers were removed as unused
+	// and the portable C did not compile.
+	c_code := cross_generate_with('-os cross -gc none', 'closure_state_map_runtime',
+		"module main\n\nfn main() {\n\tprintln('Hello, World!')\n}\n")
+	assert c_code.contains('closure__closure_runtime_state'), 'the closure runtime state is missing'
+	bundled_tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
+	use_tcc := os.user_os() != 'macos' && os.is_file(bundled_tcc)
+		&& os.is_executable(bundled_tcc) && os.exec([bundled_tcc, '-v']).exit_code == 0
+	cc := if use_tcc {
+		bundled_tcc
+	} else {
+		os.find_abs_path_of_executable('cc') or {
+			eprintln('skipping portable C closure runtime test: no usable native C compiler (cc not found)')
+			return
+		}
+	}
+	dir := os.join_path(os.vtmp_dir(), 'v3_cross_closure_map_runtime_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	c_path := os.join_path(dir, 'out.c')
+	os.write_file(c_path, c_code)!
+	compiled := cmdexec.run(cc, ['-w', '-c', c_path, '-o', os.join_path(dir, 'out.o')])
+	assert compiled.exit_code == 0, compiled.output
+}
+
 fn test_cross_output_suppresses_inactive_deferred_warnings() {
 	source := '
 fn fallible() !int {

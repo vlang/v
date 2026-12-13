@@ -1197,6 +1197,20 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	// otherwise-unused specialization to be transformed/emitted.
 	mut uses_generics := enqueue_initializer_calls(a, seed_collector, fn_decls, fn_decl_lists, mut used, mut
 		queue, false)
+	// `closure_runtime_state` constructs `Closure{}`, whose map fields cgen initializes
+	// with map runtime calls that no source call names. A trivial-literal program skips
+	// ordinary runtime detection, so keep the map runtime the state needs whenever its
+	// initializer is retained.
+	mut retains_closure_state := false
+	for name, _ in used {
+		if name.ends_with('closure_runtime_state') {
+			retains_closure_state = true
+			break
+		}
+	}
+	if retains_closure_state {
+		enqueue_map_runtime_roots(fn_decls, fn_decl_lists, a, mut used, mut queue)
+	}
 	uses_generics = enqueue_top_level_calls(a, seed_collector, fn_decls, fn_decl_lists, has_entry_main, mut
 		used, mut queue, uses_generics)
 	// Interface method values and other roots can enter the queue as abstract
@@ -2540,14 +2554,22 @@ fn enqueue_implicit_global_container_roots(a &flat.FlatAst, tc &types.TypeChecke
 			queue)
 	}
 	if needs_map {
-		for helper in ['new_map', 'map_hash_string', 'map_eq_string', 'map_clone_string',
-			'map_free_string', 'map_hash_int_1', 'map_hash_int_2', 'map_hash_int_4', 'map_hash_int_8',
-			'map_hash_int_16', 'map_eq_int_1', 'map_eq_int_2', 'map_eq_int_4', 'map_eq_int_8',
-			'map_eq_int_16', 'map_clone_int_1', 'map_clone_int_2', 'map_clone_int_4', 'map_clone_int_8',
-			'map_clone_int_16', 'map_free_nop'] {
-			enqueue_initializer_callee(helper, 'builtin', fn_decls, fn_decl_lists, a, mut used, mut
-				queue)
-		}
+		enqueue_map_runtime_roots(fn_decls, fn_decl_lists, a, mut used, mut queue)
+	}
+}
+
+// map_runtime_global_seeds is the map runtime that a map field default initializer can
+// name: the constructor, every integer hash/equality/clone width (int_w is 4 or 8
+// bytes by architecture), string helpers, and the no-op free of a non-reference value.
+const map_runtime_global_seeds = ['new_map', 'map_hash_string', 'map_eq_string', 'map_clone_string',
+	'map_free_string', 'map_hash_int_1', 'map_hash_int_2', 'map_hash_int_4', 'map_hash_int_8',
+	'map_hash_int_16', 'map_eq_int_1', 'map_eq_int_2', 'map_eq_int_4', 'map_eq_int_8', 'map_eq_int_16',
+	'map_clone_int_1', 'map_clone_int_2', 'map_clone_int_4', 'map_clone_int_8', 'map_clone_int_16',
+	'map_free_nop']
+
+fn enqueue_map_runtime_roots(fn_decls map[string]FnDeclInfo, fn_decl_lists map[string][]FnDeclInfo, a &flat.FlatAst, mut used map[string]bool, mut queue []string) {
+	for helper in map_runtime_global_seeds {
+		enqueue_initializer_callee(helper, 'builtin', fn_decls, fn_decl_lists, a, mut used, mut queue)
 	}
 }
 
