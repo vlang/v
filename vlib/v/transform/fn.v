@@ -3974,13 +3974,23 @@ fn (t &Transformer) local_fn_value_callee_type(node flat.Node) ?types.FnType {
 	if fn_node.kind != .ident || fn_node.value.contains('.') {
 		return none
 	}
-	for local_type in [t.raw_var_type(fn_node.value), t.var_type(fn_node.value)] {
-		if local_type == 0 {
-			continue
-		}
-		if fn_type := transform_fn_type(t.tc.parse_type(local_type)) {
+	return t.local_fn_type(fn_node.value)
+}
+
+// A raw alias can carry the callback signature even when the live type differs.
+fn (t &Transformer) local_fn_type(name string) ?types.FnType {
+	i := t.var_type_index(name)
+	if i < 0 {
+		return none
+	}
+	binding := t.var_types[i]
+	if binding.raw_typ != 0 && binding.raw_typ != binding.typ {
+		if fn_type := transform_fn_type(t.tc.parse_type(binding.raw_typ)) {
 			return fn_type
 		}
+	}
+	if binding.typ != 0 {
+		return transform_fn_type(t.tc.parse_type(binding.typ))
 	}
 	return none
 }
@@ -3991,18 +4001,8 @@ fn (t &Transformer) call_callee_fn_type(fn_id flat.NodeId) ?types.FnType {
 	}
 	node := t.a.nodes[int(fn_id)]
 	if node.kind == .ident {
-		for candidate in 0 .. 2 {
-			local_type := if candidate == 0 {
-				t.raw_var_type(node.value)
-			} else {
-				t.var_type(node.value)
-			}
-			if local_type == 0 {
-				continue
-			}
-			if fn_type := transform_fn_type(t.tc.parse_type(local_type)) {
-				return fn_type
-			}
+		if fn_type := t.local_fn_type(node.value) {
+			return fn_type
 		}
 	}
 	if node.kind == .index && t.index_callee_is_value_index(node) {
@@ -7469,8 +7469,14 @@ fn (mut t Transformer) wrap_string_conversion(expr flat.NodeId, typ_id u32) flat
 	iface_name := flat.source_type_name(iface_name_source_id)
 	if !is_ref && iface_name_source_id != 0 {
 		if 'str' in t.tc.interface_abstract_method_names(iface_name_source_id) {
-			value := t.stable_transformed_expr_for_reuse(expr, clean_type_id, 'iface_str')
 			method_name := '${iface_name}.str'
+			decl_key := t.tc.interface_method_signature_key(iface_name_source_id, 'str') or {
+				method_name
+			}
+			if t.tc.is_declared_unsafe_fn(decl_key) {
+				return t.lower_interface_auto_str(expr, iface_name_source_id)
+			}
+			value := t.stable_transformed_expr_for_reuse(expr, clean_type_id, 'iface_str')
 			t.mark_fn_used_name(method_name)
 			t.mark_interface_method_implementers_used(iface_name_source_id, 'str')
 			return t.make_call_typed(method_name, [t.make_prefix(.amp, value)], flat.source_type_string)
@@ -7486,7 +7492,7 @@ fn (mut t Transformer) wrap_string_conversion(expr flat.NodeId, typ_id u32) flat
 	if iface_name_source_id != 0 {
 		str_key := '${iface_name}.str'
 		known_str := t.fn_ret_types.contains(str_key) || (!isnil(t.tc) && str_key in t.tc.fn_ret_types)
-		if known_str {
+		if known_str && (isnil(t.tc) || !t.tc.is_declared_unsafe_fn(str_key)) {
 			return t.make_call_typed(str_key, [expr], flat.source_type_string)
 		}
 		return t.lower_interface_auto_str(expr, iface_name_source_id)
@@ -7709,8 +7715,11 @@ fn (mut t Transformer) lower_interface_auto_str_with_nil(expr flat.NodeId, iface
 			} else {
 				concrete_type
 			})
+			str_method := t.tc.concrete_method_signature_key(inner_type, 'str') or { '' }
 			wrapped := if t.stringify_type_at_circular_limit(inner_type) {
 				t.make_string_literal('<circular>')
+			} else if str_method != '' && t.tc.is_declared_unsafe_fn(str_method) {
+				t.make_string_literal('${display_name}(${flat.source_type_name(inner_type)}{})')
 			} else {
 				mut inner := if inner_type == flat.source_type_voidptr {
 					t.mark_fn_used_name('voidptr.str')
@@ -20528,6 +20537,16 @@ fn (mut t Transformer) is_method_call(node flat.Node) bool {
 	return fn_node.kind == .selector
 }
 
+fn (t &Transformer) specialized_fn_return_type(name string) ?u32 {
+	if !t.tc.specialized_generic_fns[name] {
+		return none
+	}
+	if ret := t.fn_ret_types.type_id(name) {
+		return ret
+	}
+	return t.checker_fn_return_type_name(name)
+}
+
 // get_call_return_type looks up the return type for a resolved call.
 // Handles both checker-resolved calls and transform-time name resolution.
 fn (t &Transformer) get_call_return_type(id flat.NodeId, node flat.Node) u32 {
@@ -20575,27 +20594,18 @@ fn (t &Transformer) get_call_return_type(id flat.NodeId, node flat.Node) u32 {
 				}
 			}
 		}
-		if fn_node.kind == .ident && (t.var_type(fn_node.value)) == 0 {
-			qualified_name := if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] && !fn_node.value.contains('.') {
-				'${t.cur_module}.${fn_node.value}'
-			} else {
-				fn_node.value
-			}
-			for name in [fn_node.value, qualified_name] {
-				if !isnil(t.tc) && t.tc.specialized_generic_fns[name] {
-					if ret_source_id := t.fn_ret_types.type_id(name) {
-						return t.call_return_type_name(ret_source_id, node)
-					}
-					if ret_source_id := t.checker_fn_return_type_name(name) {
-						return t.call_return_type_name(ret_source_id, node)
+		if fn_node.kind == .ident && t.var_type(fn_node.value) == 0 {
+			if !isnil(t.tc) && t.tc.specialized_generic_fns.len > 0 {
+				if ret := t.specialized_fn_return_type(fn_node.value) {
+					return t.call_return_type_name(ret, node)
+				}
+				if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin']
+					&& !fn_node.value.contains('.') {
+					if ret := t.specialized_fn_return_type('${t.cur_module}.${fn_node.value}') {
+						return t.call_return_type_name(ret, node)
 					}
 				}
 			}
-		}
-	}
-	if node.children_count > 0 {
-		fn_node := t.a.node(t.a.child(&node, 0))
-		if fn_node.kind == .ident && (t.var_type(fn_node.value)) == 0 {
 			if ret_source_id := t.local_fn_decl_return_type(fn_node.value) {
 				return t.call_return_type_name(ret_source_id, node)
 			}
@@ -20611,10 +20621,6 @@ fn (t &Transformer) get_call_return_type(id flat.NodeId, node flat.Node) u32 {
 
 			if local_type_source_id != 0 {
 				if ret_source_id := t.local_fn_value_return_type_from_type(local_type_source_id) {
-					return t.call_return_type_name(ret_source_id, node)
-				}
-			} else {
-				if ret_source_id := t.local_fn_decl_return_type(fn_node.value) {
 					return t.call_return_type_name(ret_source_id, node)
 				}
 			}

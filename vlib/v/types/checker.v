@@ -316,16 +316,17 @@ pub enum TypeErrorKind {
 // CallInfo stores call info metadata used by types.
 pub struct CallInfo {
 pub:
-	name                 string
-	params               []Type
-	shared_params        []bool
-	return_type          Type
-	has_receiver         bool
-	is_variadic          bool
-	is_c_variadic        bool
-	params_known         bool
-	has_implicit_veb_ctx bool
-	arg_offset           int
+	name                       string
+	params                     []Type
+	shared_params              []bool
+	return_type                Type
+	has_receiver               bool
+	is_variadic                bool
+	is_c_variadic              bool
+	params_known               bool
+	has_implicit_veb_ctx       bool
+	is_unsafe_interface_method bool
+	arg_offset                 int
 }
 
 // OwnershipCallResultSource records how a call argument can flow into a result projection.
@@ -1578,6 +1579,8 @@ pub mut:
 	// Names newly inserted into selected_file_called_fns and not yet chased by
 	// the transitive closure in collect_selected_file_called_fns_transitively.
 	selected_file_worklist []string
+	// Only a parallel body scan records its declaration edges directly.
+	selected_edges &SelectedFnEdges = unsafe { nil }
 	// The last path segment of every function signature key, armed for the
 	// duration of a reachability walk (see walk_fn_value_decl_key).
 	walk_fn_short_names &WalkFnShortNames = unsafe { nil }
@@ -1715,7 +1718,7 @@ mut:
 	preflight_node_ids        []i32
 	preflight_index_nodes_len int = -1
 	value_used_nodes          []bool
-	fn_check_costs            []i32
+	source_index              SourceWork
 	node_indexes_trusted      bool
 	has_goto_nodes            bool
 	// Memo of comptime_methods_loop_exists for the AST at comptime_methods_scan_ast.
@@ -2172,6 +2175,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		synthetic_top_level_type_ids:          tc.synthetic_top_level_type_ids
 		parsed_nodes_len:                      tc.parsed_nodes_len
 		parsed_parents:                        tc.parsed_parents
+		source_index:                          tc.source_index
 		value_used_nodes:                      tc.value_used_nodes
 		node_indexes_trusted:                  tc.node_indexes_trusted
 		preflight_node_ids:                    tc.preflight_node_ids
@@ -2763,11 +2767,22 @@ fn (mut tc TypeChecker) reset_node_cache_group(n int, group int) {
 }
 
 fn (mut tc TypeChecker) init_node_indexes(a &flat.FlatAst) {
+	tc.reserve_node_indexes(a)
+	tc.initialize_node_index_range(0, a.nodes.len)
+}
+
+fn (mut tc TypeChecker) reserve_node_indexes(a &flat.FlatAst) {
 	tc.invalidate_lexical_parent_memo()
 	tc.parsed_nodes_len = a.nodes.len
-	tc.parsed_parents = []flat.NodeId{len: a.nodes.len, init: flat.empty_node}
-	tc.value_used_nodes = []bool{len: a.nodes.len}
-	tc.fn_check_costs = if tc.building_v_fast { []i32{len: a.nodes.len} } else { []i32{} }
+	tc.parsed_parents = []flat.NodeId{cap: a.nodes.len}
+	tc.value_used_nodes = []bool{cap: a.nodes.len}
+	tc.source_index = SourceWork{}
+	// Each range is initialized before indexing its children. Cross-range
+	// edges are buffered until all ranges have finished.
+	unsafe {
+		tc.parsed_parents.grow_len(a.nodes.len)
+		tc.value_used_nodes.grow_len(a.nodes.len)
+	}
 	tc.declaration_attributes = map[int][]string{}
 	tc.declaration_attribute_kinds = map[int]u32{}
 	tc.insert_include_dirs_by_file = map[string][]string{}
@@ -2782,6 +2797,13 @@ fn (mut tc TypeChecker) init_node_indexes(a &flat.FlatAst) {
 	tc.comptime_methods_scan_ast = unsafe { nil }
 }
 
+fn (mut tc TypeChecker) initialize_node_index_range(start int, end int) {
+	for i in start .. end {
+		tc.parsed_parents[i] = flat.empty_node
+		tc.value_used_nodes[i] = false
+	}
+}
+
 struct ExternalNodeEdge {
 	child  flat.NodeId
 	parent flat.NodeId
@@ -2789,6 +2811,7 @@ struct ExternalNodeEdge {
 
 struct NodeIndexChunk {
 mut:
+	work                SourceWork
 	external_edges      []ExternalNodeEdge
 	external_value_uses []flat.NodeId
 	preflight_node_ids  []i32
@@ -2823,7 +2846,13 @@ fn (tc &TypeChecker) decl_assign_binds_strings_builder(a &flat.FlatAst, node &fl
 fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end int, collect_parents bool) NodeIndexChunk {
 	mut chunk := NodeIndexChunk{}
 	mut fn_cost := 0
-	profile_fn_costs := tc.fn_check_costs.len > 0
+	mut transform_cost := 0
+	profile_fn_costs := tc.building_v_fast && collect_parents
+	if profile_fn_costs {
+		chunk.work.functions = []FunctionCost{cap: (end - start) / 96}
+		chunk.work.events = []i32{cap: (end - start) / 64}
+		chunk.work.metadata = []i32{cap: (end - start) / 12}
+	}
 	for parent_idx in start .. end {
 		node := a.node(flat.NodeId(parent_idx))
 		// Only the few declarations that bind a builder have metadata to replay;
@@ -2850,6 +2879,27 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 				else { 0 }
 			}
 			fn_cost += node_cost
+			class := source_node_classes[int(node.kind)]
+			transform_cost += int(class & source_weight_mask)
+			if class & source_event != 0 {
+				chunk.work.events << parent_idx
+			}
+			if class & source_metadata != 0 {
+				chunk.work.metadata << parent_idx
+			}
+			if node.kind == .struct_init && node.source_value_id() in [
+				flat.source_type_id('struct'),
+				flat.source_type_id('union'),
+			] {
+				chunk.work.has_anonymous = true
+			}
+			if node.kind == .fn_decl {
+				chunk.work.functions << FunctionCost{parent_idx, fn_cost, transform_cost}
+			}
+			if class & source_boundary != 0 {
+				fn_cost = 0
+				transform_cost = 0
+			}
 		}
 		if node.kind == .goto_stmt {
 			chunk.has_goto_nodes = true
@@ -2878,28 +2928,37 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 				}
 				continue
 			}
-			if index_parents && parent_idx != idx && tc.parsed_parents[idx] == flat.empty_node {
-				tc.parsed_parents[idx] = flat.NodeId(parent_idx)
+			if index_parents && parent_idx != idx {
+				if tc.parsed_parents[idx] == flat.empty_node {
+					tc.parsed_parents[idx] = flat.NodeId(parent_idx)
+				} else if profile_fn_costs {
+					chunk.work.extra_parents << ExternalNodeEdge{child, flat.NodeId(parent_idx)}
+				}
 			}
 			if value_used {
 				tc.value_used_nodes[idx] = true
 			}
-		}
-		if node.kind == .fn_decl && parent_idx < tc.fn_check_costs.len {
-			tc.fn_check_costs[parent_idx] = fn_cost
-		}
-		if profile_fn_costs && node.kind in [.file, .module_decl, .struct_decl, .type_decl,
-			.interface_decl, .enum_decl, .import_decl, .const_decl, .global_decl, .fn_decl, .c_fn_decl] {
-			fn_cost = 0
 		}
 	}
 	return chunk
 }
 
 fn (mut tc TypeChecker) merge_node_index_chunk(chunk NodeIndexChunk) {
+	if tc.building_v_fast {
+		tc.source_index.functions << chunk.work.functions
+		tc.source_index.metadata << chunk.work.metadata
+		tc.source_index.events << chunk.work.events
+		tc.source_index.extra_parents << chunk.work.extra_parents
+		tc.source_index.has_anonymous = tc.source_index.has_anonymous || chunk.work.has_anonymous
+	}
 	for edge in chunk.external_edges {
 		idx := int(edge.child)
 		parent := tc.parsed_parents[idx]
+		if tc.building_v_fast && parent != flat.empty_node {
+			// Keep the later edge even if this range owns the earlier one.
+			later := if edge.parent > parent { edge.parent } else { parent }
+			tc.source_index.extra_parents << ExternalNodeEdge{edge.child, later}
+		}
 		if parent == flat.empty_node || edge.parent < parent {
 			tc.parsed_parents[idx] = edge.parent
 		}
@@ -2912,9 +2971,17 @@ fn (mut tc TypeChecker) merge_node_index_chunk(chunk NodeIndexChunk) {
 	tc.has_goto_nodes = tc.has_goto_nodes || chunk.has_goto_nodes
 }
 
-fn (tc &TypeChecker) publish_parsed_parents(a &flat.FlatAst) {
+fn (mut tc TypeChecker) publish_parsed_parents(a &flat.FlatAst) {
 	mut tree := unsafe { a }
 	tree.install_parent_index(tc.parsed_parents)
+	if tc.building_v_fast {
+		tc.source_index = SourceWork{
+			...tc.source_index
+			nodes:   a.nodes.data
+			version: a.parents_version
+			parents: tc.parsed_parents
+		}
+	}
 }
 
 // preflight_nodes reuses the parsed-tree scan while the node indexes are valid.
@@ -3041,6 +3108,7 @@ pub fn (mut tc TypeChecker) reuse_node_indexes_for_unchanged_ast(a &flat.FlatAst
 // invalidate_node_indexes stops trusting the node indexes, as after a rewrite
 // of the tree.
 pub fn (mut tc TypeChecker) invalidate_node_indexes() {
+	tc.source_index = SourceWork{}
 	tc.invalidate_lexical_parent_memo()
 	tc.node_indexes_trusted = false
 }
@@ -5893,6 +5961,15 @@ fn (mut tc TypeChecker) collect_deprecated_symbols_of(entries []i32) {
 				}
 				if info := deprecation_info_from_attrs(field.value, meta[1..]) {
 					tc.deprecated_symbols['${qname}.${field.value}'] = info
+				}
+			}
+		} else if node.kind == .interface_decl {
+			for i in 0 .. node.children_count {
+				field := tc.a.child_node(&node, i)
+				if field.flags & flat.node_flag_unsafe_interface_method != 0 {
+					name := '${qualify_decl_name_in_module(node.value, module_name)}.${field.value}'
+					tc.unsafe_fn_modules[name] << module_name
+					tc.note_unsafe_fn_name(name)
 				}
 			}
 		}
@@ -15497,7 +15574,25 @@ fn selected_file_walk_skips_leaf(node &flat.Node) bool {
 		.char_literal, .string_literal, .nil_literal, .none_expr]
 }
 
+struct SelectedFnEdges {
+	decls &SelectedFnDecls
+mut:
+	seen       []int
+	generation int
+	callees    []i32
+}
+
 fn (mut tc TypeChecker) enqueue_selected_file_fn(name string) {
+	if !isnil(tc.selected_edges) {
+		mut edges := tc.selected_edges
+		if di := edges.decls.index[name] {
+			if edges.seen[di] != edges.generation {
+				edges.seen[di] = edges.generation
+				edges.callees << i32(di)
+			}
+			return
+		}
+	}
 	if name !in tc.selected_file_called_fns {
 		tc.selected_file_called_fns[name] = true
 		tc.selected_file_worklist << name

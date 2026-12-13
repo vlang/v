@@ -8225,6 +8225,13 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 	clean_recv := unwrap_all_pointers(base_type)
 	selector_is_method_value := tc.expr_is_method_value(id)
 		&& !tc.ident_is_call_callee_or_generic_base(id)
+	if selector_is_method_value && tc.unsafe_depth == 0 && !tc.selector_is_call_callee(id)
+		&& !tc.expr_is_inside_unsafe_block(id) && !tc.current_fn_declared_unsafe()
+		&& !tc.node_is_in_translated_file(id) {
+		if method_name := tc.unsafe_interface_method_value(clean_recv, node.value) {
+			tc.record_warning_at(.call_arg_mismatch, 'method `${method_name}` must be referenced from an `unsafe` block', id, tc.node_value_diagnostic_pos(id))
+		}
+	}
 	// Selectors see through every pointer layer (`pp.field` with `pp` of type `&&Box`),
 	// so the visibility checks use the receiver without any of them.
 	visibility_recv := unwrap_all_pointers(base_type)
@@ -16420,13 +16427,31 @@ fn (tc &TypeChecker) interface_receiver_method_call_info(iface_name_id u32, meth
 	}
 	call_name := '${flat.source_type_name(iface_name_id)}.${method}'
 	return CallInfo{
-		name:          call_name
-		params:        params
-		shared_params: tc.fn_shared_params[decl_key] or { []bool{} }
-		return_type:   return_type
-		has_receiver:  true
-		params_known:  true
+		name:                       call_name
+		params:                     params
+		shared_params:              tc.fn_shared_params[decl_key] or { []bool{} }
+		return_type:                return_type
+		has_receiver:               true
+		params_known:               true
+		is_unsafe_interface_method: tc.is_declared_unsafe_fn(decl_key)
 	}
+}
+
+fn (tc &TypeChecker) unsafe_interface_method_value(receiver Type, method string) ?string {
+	base := unalias_type(receiver)
+	if base is Interface {
+		if receiver is Alias {
+			if key := tc.alias_method_value_decl_key(receiver, method) {
+				return if tc.is_declared_unsafe_fn(key) { key } else { none }
+			}
+		}
+		if info := tc.interface_receiver_method_call_info(base.source_type_id(), method) {
+			if info.is_unsafe_interface_method {
+				return info.name
+			}
+		}
+	}
+	return none
 }
 
 // interface_field_list supports interface field list handling for TypeChecker.
@@ -17518,6 +17543,9 @@ fn (tc &TypeChecker) method_signature_compatible(actual_key string, expected_key
 }
 
 fn method_signature_compatible_guarded(tc &TypeChecker, actual_key string, expected_key string, visited []InterfaceSatisfactionPair) bool {
+	if tc.is_declared_unsafe_fn(actual_key) && !tc.is_declared_unsafe_fn(expected_key) {
+		return false
+	}
 	actual_params := tc.fn_param_types[actual_key] or { return false }
 	expected_params := tc.fn_param_types[expected_key] or { return false }
 	if actual_params.len != expected_params.len {
@@ -17583,6 +17611,9 @@ fn (tc &TypeChecker) method_signature_compatible_for_interface(actual_key string
 }
 
 fn method_signature_compatible_for_interface_guarded(tc &TypeChecker, actual_key string, expected_key string, iface_name_id u32, visited []InterfaceSatisfactionPair) bool {
+	if tc.is_declared_unsafe_fn(actual_key) && !tc.is_declared_unsafe_fn(expected_key) {
+		return false
+	}
 	actual_params := tc.fn_param_types[actual_key] or { return false }
 	expected_params, expected_ret := tc.specialized_interface_method_signature(iface_name_id, expected_key)
 	if actual_params.len != expected_params.len {
@@ -17605,6 +17636,9 @@ fn method_signature_compatible_for_interface_guarded(tc &TypeChecker, actual_key
 }
 
 fn (tc &TypeChecker) method_call_info_signature_compatible(actual CallInfo, expected_key string) bool {
+	if tc.is_declared_unsafe_fn(actual.name) && !tc.is_declared_unsafe_fn(expected_key) {
+		return false
+	}
 	expected_params := tc.fn_param_types[expected_key] or { return false }
 	if actual.params.len != expected_params.len {
 		return false
@@ -17624,6 +17658,9 @@ fn (tc &TypeChecker) method_call_info_signature_compatible_for_interface(actual 
 }
 
 fn method_call_info_signature_compatible_for_interface_guarded(tc &TypeChecker, actual CallInfo, expected_key string, iface_name_id u32, visited []InterfaceSatisfactionPair) bool {
+	if tc.is_declared_unsafe_fn(actual.name) && !tc.is_declared_unsafe_fn(expected_key) {
+		return false
+	}
 	expected_params, expected_ret := tc.specialized_interface_method_signature(iface_name_id, expected_key)
 	if actual.params.len != expected_params.len {
 		return false
@@ -21294,42 +21331,51 @@ fn (tc &TypeChecker) resolve_type_slow(id flat.NodeId) Type {
 			return tc.widen_mixed_integer_expr_type(id, typ)
 		}
 	}
-	// Literal types are fixed here after checked/probed types have had precedence.
-	// Return them before allocating or probing the per-body semantic memo.
-	if int(id) >= 0 && int(id) < tc.a.nodes.len {
-		node := tc.a.node(id)
-		match node.kind {
-			.int_literal {
-				if tc.translated_files.len == 0 { return builtin_int_type }
-			}
-			.float_literal { return builtin_f64_type }
-			.bool_literal { return builtin_bool_type }
-			.char_literal {
-				if !node.value.starts_with('c:') { return builtin_rune_type }
-			}
-			.string_literal {
-				if node.children_count != 1
-					|| node.value !in ['__v3_comptime_zero', '__v3_comptime_new'] {
-					return builtin_string_type
-				}
-			}
-			.string_interp { return builtin_string_type }
-			.sizeof_expr, .offsetof_expr { return builtin_u32_type }
-			.nil_literal { return builtin_voidptr_type }
-			.none_expr { return Type(OptionType{}) }
-			else {}
-		}
+	return tc.resolve_type_after_probe(id, tc.body_resolve_memo)
+}
+
+fn (tc &TypeChecker) resolve_type_uncached(id flat.NodeId) Type {
+	return tc.resolve_type_after_probe(id, unsafe { nil })
+}
+
+// Check fixed literals once, after checked and probed types have had
+// precedence. Only the remaining expressions need a body memo lookup.
+@[direct_array_access; inline]
+fn (tc &TypeChecker) resolve_type_after_probe(id flat.NodeId, memo &BodyResolveMemo) Type {
+	if int(id) < 0 || int(id) >= tc.a.nodes.len {
+		return unknown_type('missing node')
 	}
-	memo := tc.body_resolve_memo
+	node := tc.a.node(id)
+	match node.kind {
+		.int_literal {
+			if tc.translated_files.len == 0 { return builtin_int_type }
+		}
+		.float_literal { return builtin_f64_type }
+		.bool_literal { return builtin_bool_type }
+		.char_literal {
+			if !node.value.starts_with('c:') { return builtin_rune_type }
+		}
+		.string_literal {
+			if node.children_count != 1
+				|| node.value !in ['__v3_comptime_zero', '__v3_comptime_new'] {
+				return builtin_string_type
+			}
+		}
+		.string_interp { return builtin_string_type }
+		.sizeof_expr, .offsetof_expr { return builtin_u32_type }
+		.nil_literal { return builtin_voidptr_type }
+		.none_expr { return Type(OptionType{}) }
+		else {}
+	}
 	idx := int(id)
 	if isnil(memo) || !memo.active || idx < memo.lo || idx > memo.hi {
-		return tc.resolve_type_uncached(id)
+		return tc.resolve_type_nonliteral(id)
 	}
 	mi := idx - memo.lo
 	if memo.filled[mi] == memo.type_generation {
 		return tc.widen_mixed_integer_expr_type(id, memo.types[mi])
 	}
-	typ := tc.resolve_type_uncached(id)
+	typ := tc.resolve_type_nonliteral(id)
 	// Unknowns can be provisional (cycle guards, generic placeholders that a
 	// later registration resolves); never memoize them, including when they are
 	// nested inside a collection or wrapper.
@@ -21430,36 +21476,6 @@ fn (tc &TypeChecker) widen_mixed_integer_infix_type(id flat.NodeId, typ &Type) T
 		}
 	}
 	return *typ
-}
-
-@[direct_array_access; inline]
-fn (tc &TypeChecker) resolve_type_uncached(id flat.NodeId) Type {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return unknown_type('missing node')
-	}
-	node := tc.a.node(id)
-	match node.kind {
-		.int_literal {
-			if tc.translated_files.len == 0 { return builtin_int_type }
-		}
-		.float_literal { return builtin_f64_type }
-		.bool_literal { return builtin_bool_type }
-		.char_literal {
-			if !node.value.starts_with('c:') { return builtin_rune_type }
-		}
-		.string_literal {
-			if node.children_count != 1
-				|| node.value !in ['__v3_comptime_zero', '__v3_comptime_new'] {
-				return builtin_string_type
-			}
-		}
-		.string_interp { return builtin_string_type }
-		.sizeof_expr, .offsetof_expr { return builtin_u32_type }
-		.nil_literal { return builtin_voidptr_type }
-		.none_expr { return Type(OptionType{}) }
-		else {}
-	}
-	return tc.resolve_type_nonliteral(id)
 }
 
 @[direct_array_access]
@@ -21674,6 +21690,11 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 		&& call_type_annotation_is_placeholder(node.typ)) {
 		return *tc.parse_type(node.typ)
 	}
+	return tc.infer_unannotated_expr_type(id, node)
+}
+
+// Keep the large inference switch off the stack for annotated and cached expressions.
+fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node) Type {
 	match node.kind {
 		.int_literal {
 			return builtin_int_type

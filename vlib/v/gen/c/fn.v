@@ -117,13 +117,12 @@ struct FlatFnGenItem {
 	direct_array_access       bool
 	ignore_overflow           bool
 mut:
-	cost              int
-	skip_prelude_scan bool
+	cost    int
+	prelude FnPreludePlan
 }
 
 struct FlatFnGenCandidate {
-	preferred_name string
-	item           FlatFnGenItem
+	item FlatFnGenItem
 }
 
 // The moved_flat_fn_gen_* helpers return their argument: pushing a call result
@@ -220,40 +219,19 @@ fn (mut g FlatGen) collect_fn_gen_items() []FlatFnGenItem {
 		nodes := g.top_level_nodes()
 		g.collect_fn_gen_candidates_range(nodes, 0, nodes.len, '', '', direct_array_access_fns, ignore_overflow_fns, program_modules)
 	}
-	// One entry per preferred name; each candidate keeps the index of its entry,
-	// so the selection pass below needs no name lookups.
-	mut preferred_index := map[string]int{}
-	preferred_index.reserve(u32(candidates.len))
-	mut preferred_fns := []PreferredFlatFnCandidate{cap: candidates.len}
-	mut candidate_preferred := []int{len: candidates.len}
-	for ci, candidate in candidates {
-		pi := preferred_index[candidate.preferred_name] or {
-			preferred_index[candidate.preferred_name] = preferred_fns.len
-			preferred_fns << PreferredFlatFnCandidate{}
-			preferred_fns.len - 1
-		}
-		candidate_preferred[ci] = pi
-		mut preferred := unsafe { &preferred_fns[pi] }
-		if candidate.item.is_program_specialization {
-			preferred.has_program_specialization = true
-		}
-		rank := c_backend_fn_file_rank(candidate.item.file)
-		if preferred.node_id < 0 || rank > preferred.rank || (rank == preferred.rank
-			&& preferred.has_program_specialization && !preferred.preferred_is_specialization) {
-			preferred.node_id = int(candidate.item.node_id)
-			preferred.rank = rank
-			preferred.preferred_is_specialization = preferred.has_program_specialization
-		}
+	// Sorting by C name groups competing declarations in source order. Keep
+	// only their destinations so preparation still runs in declaration order.
+	mut keys := []FlatFnGenItemSortKey{cap: candidates.len}
+	for i, candidate in candidates {
+		keys << moved_flat_fn_gen_sort_key(FlatFnGenItemSortKey{
+			c_name: candidate.item.c_name
+			idx:    i
+		})
 	}
-	mut items := []FlatFnGenItem{cap: candidates.len}
-	// Dedup the selected C names within this pass only. This used to be the
-	// generator-wide `emitted_fns` field, which new_parallel_worker_config handed
-	// to every forked cgen worker; since the map header became pointer sized that
-	// sharing is a true alias rather than a private header copy, so an entry a
-	// worker added would make this pass drop the function instead of selecting it.
-	// Every candidate's C name is its preferred name, so the flag lives with the
-	// preferred entry.
-	mut emitted := []bool{len: preferred_fns.len}
+	sorted_keys := g.sorted_fn_gen_item_keys(keys)
+	mut destinations := []FnGenDestination{len: candidates.len}
+	count := select_fn_gen_destinations(candidates, sorted_keys, mut destinations)
+	mut items := []FlatFnGenItem{len: count}
 	mut prep_stack := []flat.NodeId{cap: 256}
 	mut prep_type_text_cache := map[u32]bool{}
 	// In parallel-prep mode the exact-cost pass (or its serial fallback) also
@@ -268,18 +246,13 @@ fn (mut g FlatGen) collect_fn_gen_items() []FlatFnGenItem {
 		g.preseed_type_seen = &PreseedTypeSeen{}
 	}
 	for ci, candidate in candidates {
-		pi := candidate_preferred[ci]
-		preferred := preferred_fns[pi]
-		if preferred.node_id != int(candidate.item.node_id) {
+		dest := destinations[ci]
+		if dest.index == 0 {
 			continue
 		}
 		item := candidate.item
 		qfn := item.c_name
 		if qfn.len > 0 {
-			if emitted[pi] {
-				continue
-			}
-			emitted[pi] = true
 			node := g.a.nodes[int(item.node_id)]
 			if node.value.contains('[') && node.value.contains('].') {
 				qualified := if item.module !in ['', 'main', 'builtin']
@@ -309,43 +282,73 @@ fn (mut g FlatGen) collect_fn_gen_items() []FlatFnGenItem {
 		} else {
 			flat_fn_gen_item_cost(g.a, item.node_id)
 		}
-		items << moved_flat_fn_gen_item(FlatFnGenItem{
+		items[dest.index - 1] = moved_flat_fn_gen_item(FlatFnGenItem{
 			node_id:                   item.node_id
 			file:                      item.file
 			module:                    item.module
 			c_name:                    item.c_name
 			cost:                      cost
-			is_program_specialization: preferred.has_program_specialization
+			is_program_specialization: dest.specialization
 			is_program:                item.is_program
 			direct_array_access:       item.direct_array_access
 			ignore_overflow:           item.ignore_overflow
 		})
 	}
-	// Sort compact (name, index) keys instead of moving whole items through every
-	// merge pass, then permute the items once, in place. The sort is stable, so
-	// equal names keep their selection order exactly as when sorting the items.
-	mut keys := []FlatFnGenItemSortKey{cap: items.len}
-	for i, item in items {
-		keys << moved_flat_fn_gen_sort_key(FlatFnGenItemSortKey{
-			c_name: item.c_name
-			idx:    i
-		})
-	}
-	sorted_keys := g.sorted_fn_gen_item_keys(keys)
-	mut unsorted := items.clone()
-	for i, key in sorted_keys {
-		items[i] = unsorted[key.idx]
-	}
-	// The candidate list, the unsorted copy and the key lists are spent, but the
-	// arena they are in can stay until cgen is done: give their pages back.
+	// Only the list storage is temporary. The names belong to longer-lived arenas.
 	unsafe {
 		candidates.free()
-		unsorted.free()
 		keys.free()
-		preferred_fns.free()
-		candidate_preferred.free()
+		destinations.free()
 	}
 	return items
+}
+
+struct FnGenDestination {
+	index          int // one-based, zero for a discarded declaration
+	specialization bool
+}
+
+fn select_fn_gen_destinations(candidates []FlatFnGenCandidate, keys []FlatFnGenItemSortKey, mut destinations []FnGenDestination) int {
+	mut count := 0
+	mut start := 0
+	for start < keys.len {
+		first := keys[start]
+		mut end := start + 1
+		for end < keys.len && keys[end].c_name == first.c_name {
+			end++
+		}
+		if end == start + 1 {
+			count++
+			destinations[first.idx] = FnGenDestination{count, candidates[first.idx].item.is_program_specialization}
+		} else {
+			mut preferred := PreferredFlatFnCandidate{}
+			for pos in start .. end {
+				item := candidates[keys[pos].idx].item
+				if item.is_program_specialization {
+					preferred.has_program_specialization = true
+				}
+				rank := c_backend_fn_file_rank(item.file)
+				if preferred.node_id < 0 || rank > preferred.rank || (rank == preferred.rank
+					&& preferred.has_program_specialization && !preferred.preferred_is_specialization) {
+					preferred.node_id = int(item.node_id)
+					preferred.rank = rank
+					preferred.preferred_is_specialization = preferred.has_program_specialization
+				}
+			}
+			for pos in start .. end {
+				idx := keys[pos].idx
+				if int(candidates[idx].item.node_id) == preferred.node_id {
+					count++
+					destinations[idx] = FnGenDestination{count, preferred.has_program_specialization}
+					if first.c_name.len > 0 {
+						break
+					}
+				}
+			}
+		}
+		start = end
+	}
+	return count
 }
 
 struct FlatFnGenItemSortKey {
@@ -409,8 +412,7 @@ fn (mut g FlatGen) collect_fn_gen_candidates_range(nodes []i32, start int, end i
 		}
 		preferred_name := g.fn_c_name_in_module_known(item_module, node.value, qfn)
 		candidates << moved_flat_fn_gen_candidate(FlatFnGenCandidate{
-			preferred_name: preferred_name
-			item:           FlatFnGenItem{
+			item: FlatFnGenItem{
 				node_id:                   flat.NodeId(i)
 				file:                      item_file
 				module:                    item_module
@@ -427,7 +429,15 @@ fn (mut g FlatGen) collect_fn_gen_candidates_range(nodes []i32, start int, end i
 	return candidates
 }
 
+struct FnSelectionAttrs {
+	direct   DirectArrayAccessFns
+	overflow DirectArrayAccessFns
+}
+
 fn (g &FlatGen) fn_gen_selection_info() (DirectArrayAccessFns, DirectArrayAccessFns, map[string]bool) {
+	if !isnil(g.prepared_selection) && g.cache_program_files.len == 0 {
+		return g.prepared_selection.direct, g.prepared_selection.overflow, map[string]bool{}
+	}
 	mut direct_node_ids := map[int]bool{}
 	mut direct_source_positions := map[u64]bool{}
 	mut overflow_node_ids := map[int]bool{}
@@ -438,14 +448,16 @@ fn (g &FlatGen) fn_gen_selection_info() (DirectArrayAccessFns, DirectArrayAccess
 	// Resolving a path is a syscall per file; there is nothing to match when no
 	// program files are cached, and each file is resolved once for both passes.
 	mut program_file_flags := map[string]bool{}
-	for directive_idx in g.top_level_nodes() {
-		directive := g.a.nodes[directive_idx]
-		if directive.kind == .file {
-			scan_file_is_program = g.file_is_cache_program_file(directive.value, mut program_file_flags)
-			continue
-		}
-		if directive.kind == .module_decl && !scan_file_is_program {
-			non_program_modules[directive.value] = true
+	if g.cache_program_files.len > 0 {
+		for directive_idx in g.top_level_nodes() {
+			directive := g.a.nodes[directive_idx]
+			if directive.kind == .file {
+				scan_file_is_program = g.file_is_cache_program_file(directive.value, mut program_file_flags)
+				continue
+			}
+			if directive.kind == .module_decl && !scan_file_is_program {
+				non_program_modules[directive.value] = true
+			}
 		}
 	}
 	mut cur_file_is_program := false
@@ -664,7 +676,7 @@ fn (mut g FlatGen) gen_fn_items(items []FlatFnGenItem) {
 		old_cur_fn_is_specialized := g.cur_fn_is_specialized
 		g.cur_fn_is_specialized = g.a.specialized_fn_nodes[int(item.node_id)]
 			|| g.is_program_specialization_fn_node(node, int(item.node_id), item.module)
-		g.gen_fn_in_module(item.node_id, node, item.module, item.skip_prelude_scan)
+		g.gen_fn_in_module(item.node_id, node, item.module, item.prelude)
 		g.cur_fn_is_specialized = old_cur_fn_is_specialized
 		g.user_code_checks = old_user_code_checks
 		g.ignore_overflow = old_ignore_overflow
@@ -2717,7 +2729,7 @@ fn qualify_name_in_module(module_name string, name string) string {
 // gen_fn emits fn output for c.
 fn (mut g FlatGen) gen_fn(node flat.Node) {
 	g.reset_body_name_memo()
-	g.gen_fn_in_module(flat.empty_node, node, g.tc.cur_module, false)
+	g.gen_fn_in_module(flat.empty_node, node, g.tc.cur_module, FnPreludePlan{})
 }
 
 fn (g &FlatGen) fn_decl_attributes(node_id flat.NodeId) []string {
@@ -5932,7 +5944,7 @@ fn (g &FlatGen) print_fn_selector_matches(c_name string, module_name string, sou
 }
 
 // gen_fn_in_module emits fn in module output for c.
-fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_name string, skip_prelude_scan bool) {
+fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_name string, prelude FnPreludePlan) {
 	g.tc.cur_module = module_name
 	g.cur_fn_name = node.value
 	g.cur_fn_source_file = if source_file := g.a.source_files[node.pos.id] {
@@ -5959,11 +5971,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.emitted_loop_break_labels.clear()
 	g.goto_label_c_names.clear()
 	g.goto_label_count = 0
-	mut prelude_scan := if skip_prelude_scan {
-		FnPreludeScan{}
-	} else {
-		g.collect_fn_prelude_scan(node)
-	}
+	mut prelude_scan := g.fn_prelude_scan(node, prelude)
 	g.goto_label_lock_scopes = prelude_scan.goto_label_lock_scopes.move()
 	g.cur_c_fn_calls = prelude_scan.c_fn_calls.move()
 	g.pending_loop_label = ''
