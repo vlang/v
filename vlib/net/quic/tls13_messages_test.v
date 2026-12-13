@@ -19,7 +19,7 @@ fn test_handshake_type_from_u8_accepts_all_known_types() {
 fn test_handshake_type_from_u8_rejects_tls12_reserved_values() {
 	// RFC 8446 §B.3: these are TLS-1.2-era wire values that a TLS 1.3
 	// peer must never send; they are not valid-but-unused variants.
-	reserved := [u8(0), 3, 6, 12, 14, 16, 21, 22, 23]
+	reserved := [u8(0), 3, 6, 12, 14, 16, 21, 22, 23]!
 	for b in reserved {
 		handshake_type_from_u8(b) or {
 			assert err.msg().contains('unknown')
@@ -60,7 +60,7 @@ fn test_parse_handshake_message_only_consumes_one_message() {
 	// byte count so the caller can advance correctly.
 	first := encode_handshake_message(.server_hello, [u8(1), 2, 3])!
 	second := encode_handshake_message(.finished, [u8(9), 9])!
-	mut combined := []u8{}
+	mut combined := []u8{cap: first.len + second.len}
 	combined << first
 	combined << second
 
@@ -69,8 +69,7 @@ fn test_parse_handshake_message_only_consumes_one_message() {
 	assert parsed.typ == .server_hello
 	assert parsed.body == [u8(1), 2, 3]
 
-	rest := combined[consumed..].clone()
-	parsed2, consumed2 := parse_handshake_message(rest)!
+	parsed2, consumed2 := parse_handshake_message(combined[consumed..])!
 	assert consumed2 == second.len
 	assert parsed2.typ == .finished
 	assert parsed2.body == [u8(9), 9]
@@ -115,42 +114,38 @@ fn test_encode_handshake_message_accepts_maximum_length_body() {
 // tls13_keyschedule_test.v, extended with EncryptedExtensions/Certificate/
 // CertificateVerify bytes and the server's Finished PRK/expanded/finished
 // fields. All extracted programmatically from the raw RFC text.
-const rfc8448_server_hs_traffic_finished = 'b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38'
-const rfc8448_transcript_hash_ch_thru_certverify = 'edb7725fa7a3473b031ec8ef65a2485493900138a2b91291407d7951a06110ed'
+const rfc8448_server_hs_traffic_finished_hex = 'b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38'
+const rfc8448_transcript_hash_ch_thru_certverify_hex = 'edb7725fa7a3473b031ec8ef65a2485493900138a2b91291407d7951a06110ed'
 const rfc8448_finished_key = '008d3b66f816ea559f96b537e885c31fc068bf492c652f01f288a1d8cdc19fc8'
-const rfc8448_server_verify_data = '9b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718'
+const rfc8448_server_verify_data_hex = '9b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718'
 const rfc8448_client_hs_traffic_finished = 'b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21'
 // Duplicated locally (rather than referenced from tls13_keyschedule_test.v)
 // deliberately -- each _test.v file should be self-contained regardless of
 // how V's test runner scopes cross-test-file symbol visibility.
 const rfc8448_transcript_hash_ch_sh_local = '860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8'
 
+const server_finished_secret = hex.decode(rfc8448_server_hs_traffic_finished_hex)!
+const cert_verify_hash = hex.decode(rfc8448_transcript_hash_ch_thru_certverify_hex)!
+const server_verify_data = hex.decode(rfc8448_server_verify_data_hex)!
+
 fn test_compute_finished_verify_data_finished_key_matches_rfc8448_vector() {
-	base_secret := hex.decode(rfc8448_server_hs_traffic_finished)!
-	finished_key := derive_secret(base_secret, 'finished', []u8{})!
+	finished_key := derive_secret(server_finished_secret, 'finished', []u8{})!
 	assert finished_key == hex.decode(rfc8448_finished_key)!
 }
 
 fn test_compute_finished_verify_data_matches_rfc8448_vector() {
-	base_secret := hex.decode(rfc8448_server_hs_traffic_finished)!
-	transcript_hash := hex.decode(rfc8448_transcript_hash_ch_thru_certverify)!
-	verify_data := compute_finished_verify_data(base_secret, transcript_hash)!
-	assert verify_data == hex.decode(rfc8448_server_verify_data)!
+	verify_data := compute_finished_verify_data(server_finished_secret, cert_verify_hash)!
+	assert verify_data == server_verify_data
 }
 
 fn test_verify_finished_accepts_correct_verify_data() {
-	base_secret := hex.decode(rfc8448_server_hs_traffic_finished)!
-	transcript_hash := hex.decode(rfc8448_transcript_hash_ch_thru_certverify)!
-	peer_verify_data := hex.decode(rfc8448_server_verify_data)!
-	assert verify_finished(base_secret, transcript_hash, peer_verify_data)!
+	assert verify_finished(server_finished_secret, cert_verify_hash, server_verify_data)!
 }
 
 fn test_verify_finished_rejects_tampered_verify_data() {
-	base_secret := hex.decode(rfc8448_server_hs_traffic_finished)!
-	transcript_hash := hex.decode(rfc8448_transcript_hash_ch_thru_certverify)!
-	mut tampered := hex.decode(rfc8448_server_verify_data)!
+	mut tampered := server_verify_data.clone()
 	tampered[0] ^= 0xff
-	assert verify_finished(base_secret, transcript_hash, tampered)! == false
+	assert verify_finished(server_finished_secret, cert_verify_hash, tampered)! == false
 }
 
 fn test_verify_finished_rejects_wrong_base_secret() {
@@ -158,9 +153,7 @@ fn test_verify_finished_rejects_wrong_base_secret() {
 	// required -- a real implementation bug this must catch, not just a
 	// deliberately-tampered MAC.
 	wrong_secret := hex.decode(rfc8448_client_hs_traffic_finished)!
-	transcript_hash := hex.decode(rfc8448_transcript_hash_ch_thru_certverify)!
-	peer_verify_data := hex.decode(rfc8448_server_verify_data)!
-	assert verify_finished(wrong_secret, transcript_hash, peer_verify_data)! == false
+	assert verify_finished(wrong_secret, cert_verify_hash, server_verify_data)! == false
 }
 
 fn test_verify_finished_rejects_stale_transcript_hash() {
@@ -168,8 +161,6 @@ fn test_verify_finished_rejects_stale_transcript_hash() {
 	// ClientHello...ServerHello, before Certificate/CertificateVerify were
 	// folded in) must not validate -- this is the "correct transcript
 	// checkpoint" edge case the plan calls out explicitly.
-	base_secret := hex.decode(rfc8448_server_hs_traffic_finished)!
 	stale_transcript_hash := hex.decode(rfc8448_transcript_hash_ch_sh_local)!
-	peer_verify_data := hex.decode(rfc8448_server_verify_data)!
-	assert verify_finished(base_secret, stale_transcript_hash, peer_verify_data)! == false
+	assert verify_finished(server_finished_secret, stale_transcript_hash, server_verify_data)! == false
 }
