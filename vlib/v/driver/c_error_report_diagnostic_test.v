@@ -45,3 +45,12 @@ fn test_c_error_report_preserves_primary_compiler_and_lld_errors() {
 	assert c_error_report_diagnostic('/private/source.c:1:10: fatal error: missing.h: No such file or directory') == 'fatal error: missing.h: No such file or directory'
 	assert c_error_report_diagnostic('ld.lld: error: undefined symbol: missing_symbol\n>>> referenced by /private/source.c:4') == 'error: undefined symbol: missing_symbol'
 }
+
+fn test_c_error_report_filters_prefixed_linker_causes() {
+	for cause in ['ld.lld: error: undefined symbol: /private/project/secret',
+		"ld: error: undefined reference to `/private/project/secret'",
+		'ld.lld: error: cannot find -l/private/project/lib',
+		'ld.lld: error: undefined symbol: ' + 'x'.repeat(1025)] {
+		assert c_error_report_diagnostic(cause + '\nclang: error: linker command failed with exit code 1') == ''
+	}
+}

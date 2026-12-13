@@ -3147,7 +3147,7 @@ fn c_error_report_url(is_test bool) string {
 fn c_error_report_diagnostic(output string) string {
 	// Keep the primary diagnostic and leave the source excerpt printed below it local.
 	mut apple_undefined_symbols := false
-	for line in output.split_into_lines() {
+	lines: for line in output.split_into_lines() {
 		trimmed := line.trim_space()
 		if trimmed.starts_with('Undefined symbols for architecture ') {
 			apple_undefined_symbols = true
@@ -3159,17 +3159,24 @@ fn c_error_report_diagnostic(output string) string {
 				if diagnostic != '' {
 					return diagnostic
 				}
+				continue
 			}
 		}
 		// GNU ld does not prefix unresolved symbols or missing libraries with `error:`.
 		// Retain only the message after the location, never the object/source path.
-		for marker in ['undefined reference to ', 'cannot find -l', 'library not found for -l'] {
+		for marker in ['undefined reference to ', 'undefined symbol: ', 'cannot find -l',
+			'library not found for -l', 'unable to find library -l'] {
 			if offset := trimmed.index(marker) {
-				if (offset == 0 || trimmed[..offset].ends_with(': ')) && !trimmed.contains('|') {
+				if offset == 0 || trimmed[..offset].ends_with(': ') {
+					if trimmed.contains('|') {
+						continue lines
+					}
 					diagnostic := c_error_report_linker_message(trimmed[offset..])
 					if diagnostic != '' {
 						return diagnostic
 					}
+					// Do not let the generic error extractor return a rejected linker message.
+					continue lines
 				}
 			}
 		}
