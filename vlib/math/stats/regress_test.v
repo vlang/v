@@ -1,6 +1,5 @@
-module stats
-
 import math
+import math.stats { correlation, linear_regression, multimode, new_normal_dist, quantiles }
 
 fn test_correlation() {
 	assert math.abs(correlation([1.0, 2.0, 3.0], [2.0, 4.0, 6.0]) - 1.0) < 1e-15

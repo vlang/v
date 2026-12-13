@@ -1,5 +1,4 @@
-module szip
-
+import compress.szip { open_lazy, zip_files }
 import os
 import time
 

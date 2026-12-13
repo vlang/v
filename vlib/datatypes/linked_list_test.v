@@ -1,4 +1,4 @@
-module datatypes
+import datatypes { LinkedList }
 
 fn test_is_empty() {
 	mut list := LinkedList[int]{}

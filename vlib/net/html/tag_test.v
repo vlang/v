@@ -2,7 +2,7 @@ module html
 
 import strings
 
-const html = '<!doctype html>
+const tag_document = '<!doctype html>
 <html>
 <head></head>
 <body>
@@ -29,7 +29,7 @@ const html = '<!doctype html>
 </html>'
 
 fn test_search_tag_by_type() {
-	mut dom := parse(html)
+	mut dom := parse(tag_document)
 	tag := dom.get_tags(name: 'body')[0]
 	assert tag.get_tag('div')?.attributes['id'] == '1st'
 	assert tag.get_tag_by_attribute('href')?.content == 'V'
@@ -38,7 +38,7 @@ fn test_search_tag_by_type() {
 }
 
 fn test_search_tags_by_type() {
-	mut dom := parse(html)
+	mut dom := parse(tag_document)
 	tag := dom.get_tags_by_attribute_value('id', '2nd')[0]
 	assert tag.get_tags('div').len == 5
 	assert tag.get_tags_by_attribute('href')[2].content == 'vpm'

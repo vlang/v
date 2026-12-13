@@ -2,7 +2,7 @@ import regex
 import rand
 import strings
 
-const debug = true // true for debug println
+const print_debug_info = true
 
 /******************************************************************************
 *
@@ -470,7 +470,7 @@ fn test_regex() {
 	// check capturing groups
 	for c, to in cgroups_test_suite {
 		// debug print
-		if debug {
+		if print_debug_info {
 			println('${c} [${to.src}] [q${to.q}] (${to.s}, ${to.e})')
 		}
 
@@ -483,11 +483,11 @@ fn test_regex() {
 		if to.cgn.len > 0 {
 			re.group_csave_flag = true
 			// re.group_csave = [-1].repeat(3*20+1)
-			if debug {
+			if print_debug_info {
 				println('continuous save')
 			}
 		} else {
-			if debug {
+			if print_debug_info {
 				println('NO continuous save')
 			}
 		}
@@ -551,7 +551,7 @@ fn test_regex() {
 	// check find_all
 	for c, to in find_all_test_suite {
 		// debug print
-		if debug {
+		if print_debug_info {
 			println('#${c} [${to.src}] q[${to.q}] (${to.res}, ${to.res_str})')
 		}
 
@@ -565,7 +565,7 @@ fn test_regex() {
 		res := re.find_all(to.src)
 		if res != to.res {
 			eprintln('err: find_all !!')
-			if debug {
+			if print_debug_info {
 				println('#${c} exp: ${to.res} calculated: ${res}')
 			}
 			assert false
@@ -574,7 +574,7 @@ fn test_regex() {
 		res_str := re.find_all_str(to.src)
 		if res_str != to.res_str {
 			eprintln('err: find_all_str !!')
-			if debug {
+			if print_debug_info {
 				println('#${c} exp: ${to.res_str} calculated: ${res_str}')
 			}
 			assert false
@@ -584,7 +584,7 @@ fn test_regex() {
 	// check split
 	for c, to in split_test_suite {
 		// debug print
-		if debug {
+		if print_debug_info {
 			println('#${c} [${to.src}] q[${to.q}] (${to.res})')
 		}
 
@@ -598,7 +598,7 @@ fn test_regex() {
 		res := re.split(to.src)
 		if res != to.res {
 			eprintln('err: split !!')
-			if debug {
+			if print_debug_info {
 				println('#${c} exp: ${to.res} calculated: ${res}')
 			}
 			assert false
@@ -608,7 +608,7 @@ fn test_regex() {
 	// check replace
 	for c, to in match_test_suite_replace {
 		// debug print
-		if debug {
+		if print_debug_info {
 			println('#${c} [${to.src}] q[${to.q}] ${to.r}')
 		}
 
@@ -629,7 +629,7 @@ fn test_regex() {
 	// check replace simple
 	for c, to in match_test_suite_replace_simple {
 		// debug print
-		if debug {
+		if print_debug_info {
 			println('#${c} [${to.src}] q[${to.q}] ${to.r}')
 		}
 
@@ -650,7 +650,7 @@ fn test_regex() {
 	// check match and find
 	for c, to in match_test_suite {
 		// debug print
-		if debug {
+		if print_debug_info {
 			println('#${c} [${to.src}] q[${to.q}] ${to.s} ${to.e}')
 		}
 
@@ -718,7 +718,7 @@ fn test_regex() {
 		}
 	}
 
-	if debug {
+	if print_debug_info {
 		println('DONE!')
 	}
 }
@@ -825,7 +825,7 @@ fn test_regex_func_replace() {
 	}
 
 	result := re.replace_by_fn(txt1, my_repl)
-	if debug {
+	if print_debug_info {
 		eprintln(result)
 		eprintln(txt2)
 	}
