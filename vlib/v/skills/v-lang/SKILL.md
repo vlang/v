@@ -183,6 +183,24 @@ fn main() {
 }
 ```
 
+For a struct type, `?T{}` is `none`. Return `$zero(T)` as `?T` to create a present
+option containing the default value, including declared field defaults:
+
+```v
+struct Config {
+	count int = 42
+}
+
+fn present_default[T]() ?T {
+	return $zero(T)
+}
+
+fn main() {
+	value := present_default[Config]() or { panic('missing value') }
+	assert value.count == 42
+}
+```
+
 ## Raw pointers passed to generic callbacks
 
 `array.pointers()` requires `unsafe` and returns raw pointers. A callback taking `T`

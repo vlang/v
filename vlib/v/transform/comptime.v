@@ -35,6 +35,14 @@ const comptime_type_group_interface = flat.source_type_id('\$interface')
 const comptime_clone_syntax_flags = flat.node_flag_freed_assignment |
 	flat.node_flag_literal_interpolation_text
 
+fn comptime_clone_flags(node flat.Node) u8 {
+	mut flags := node.flags & comptime_clone_syntax_flags
+	if node.kind in [.struct_init, .assoc] {
+		flags |= node.flags & flat.node_flag_deferred_generic_init
+	}
+	return flags
+}
+
 // vmod_root supports vmod root handling for Transformer.
 fn (t &Transformer) vmod_root() string {
 	mut dir := if t.cur_file.len > 0 { os.dir(t.cur_file) } else { os.getwd() }
@@ -2001,7 +2009,7 @@ fn (mut t Transformer) clone_attribute_subst_children_with_value(node flat.Node,
 		typ:            node.typ
 		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
 		is_mut:         node.is_mut
-		flags:          node.flags & comptime_clone_syntax_flags
+		flags:          comptime_clone_flags(node)
 		children_start: start
 		children_count: flat.child_count(children.len)
 	})
@@ -2266,7 +2274,7 @@ fn (mut t Transformer) clone_param_subst_children_with_value(node flat.Node, var
 		typ:            node.typ
 		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
 		is_mut:         node.is_mut
-		flags:          node.flags & comptime_clone_syntax_flags
+		flags:          comptime_clone_flags(node)
 		children_start: start
 		children_count: flat.child_count(children.len)
 	})
@@ -3280,7 +3288,7 @@ fn (mut t Transformer) clone_method_subst_children_with_value(node flat.Node, va
 		typ:            typ
 		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
 		is_mut:         node.is_mut
-		flags:          node.flags & comptime_clone_syntax_flags
+		flags:          comptime_clone_flags(node)
 		children_start: start
 		children_count: flat.child_count(children.len)
 	})
@@ -4092,7 +4100,7 @@ fn (mut t Transformer) clone_value_subst_scoped(id flat.NodeId, var_name string,
 		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
 		typ:            node.typ
 		is_mut:         node.is_mut
-		flags:          node.flags & comptime_clone_syntax_flags
+		flags:          comptime_clone_flags(node)
 		children_start: start
 		children_count: flat.child_count(children.len)
 	})
@@ -4734,7 +4742,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id flat.NodeId, var_na
 		payload:        cloned_metadata.payload
 		typ:            typ
 		is_mut:         node.is_mut
-		flags:          node.flags & comptime_clone_syntax_flags
+		flags:          comptime_clone_flags(node)
 		children_start: start
 		children_count: flat.child_count(children.len)
 	})
@@ -4918,7 +4926,7 @@ fn (mut t Transformer) clone_node_preserving_children_with_type(node flat.Node, 
 		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
 		typ:            typ_id
 		is_mut:         node.is_mut
-		flags:          node.flags & comptime_clone_syntax_flags
+		flags:          comptime_clone_flags(node)
 		children_start: start
 		children_count: node.children_count
 	})
@@ -5768,7 +5776,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string,
 			payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
 			typ:            node.typ
 			is_mut:         node.is_mut
-			flags:          node.flags & comptime_clone_syntax_flags
+			flags:          comptime_clone_flags(node)
 			children_start: start
 			children_count: flat.child_count(children.len)
 		})
@@ -6287,7 +6295,7 @@ fn (mut t Transformer) clone_field_subst_children_with_value(node flat.Node, var
 		payload:        cloned_metadata.payload
 		typ:            typ
 		is_mut:         node.is_mut
-		flags:          node.flags & comptime_clone_syntax_flags
+		flags:          comptime_clone_flags(node)
 		children_start: start
 		children_count: flat.child_count(children.len)
 	})

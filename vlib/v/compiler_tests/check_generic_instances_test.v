@@ -176,6 +176,10 @@ fn optional[T]() ?T {
 	return ?T{}
 }
 
+fn present_default[T]() ?T {
+	return $zero(T)
+}
+
 fn main() {
 	base := config[Config]("name")
 	assert base.count == 42
@@ -183,9 +187,52 @@ fn main() {
 	assert updated.name == base.name
 	assert updated.count == 9
 	assert optional[User]() == none
+	present := present_default[Config]() or { panic("missing value") }
+	assert present.count == 42
 }
 ', ['run'])
 	assert result.exit_code == 0, result.output
+}
+
+fn test_specialized_literals_in_comptime_for_and_callback_iteration() {
+	valid := '
+struct Item { count int }
+fn make[T]() T {
+	\u0024for field in T.fields { return T{count: 3} }
+	return T{count: 0}
+}
+fn sum[T](items []T) int {
+	get := fn [items] [T] () []T { return items }
+	mut total := 0
+	for item in get() { total += item.count }
+	return total
+}
+fn main() { assert sum([make[Item]()]) == 3 }
+'
+	result := compile_generic_program('deferred_literal_callback', valid, ['run'])
+	assert result.exit_code == 0, result.output
+	invalid := '
+struct Item { count int }
+fn make[T]() T {
+	\u0024for field in T.fields { return T{missing: 3} }
+	return T{count: 0}
+}
+fn main() { _ = make[Item]() }
+'
+	bad := build_program_with_env('deferred_literal_invalid', invalid, [
+		'V_CHECK_INSTANCES_IN_BUILD=0',
+	])
+	assert bad.exit_code != 0, bad.output
+	assert bad.output.contains('unknown field `missing`'), bad.output
+	bad_callback := check_program('callback_iteration_invalid', '
+fn each[T](items []T) {
+	get := fn [items] [T] () []T { return items.len }
+	for item in get() { println(item) }
+}
+fn main() { each([1]) }
+')
+	assert bad_callback.exit_code != 0, bad_callback.output
+	assert bad_callback.output.contains('cannot use `int` as type `[]int`'), bad_callback.output
 }
 
 fn compile_generic_program(name string, source string, flags []string) os.Result {
