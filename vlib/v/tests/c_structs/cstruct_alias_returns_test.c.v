@@ -1,5 +1,6 @@
 #insert "@VMODROOT/cstruct_alias.h"
 #include "@VMODROOT/csize.h"
+#include "@VMODROOT/iterator.h"
 
 @[typedef]
 pub struct C.Camera3D {
@@ -43,4 +44,25 @@ fn test_return_csize() {
 	assert true
 	println(get_csize())
 	assert true
+}
+
+struct C.MyCStruct {
+mut:
+	x int
+}
+
+fn (mut self C.MyCStruct) next() ?int {
+	if self.x >= 10 {
+		return none
+	}
+	self.x++
+	return self.x
+}
+
+fn test_iterating_over_cstructs() {
+	iter := C.MyCStruct{}
+	for x in iter {
+		println(x)
+		assert true
+	}
 }
