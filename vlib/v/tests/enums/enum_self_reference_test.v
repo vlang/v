@@ -29,3 +29,24 @@ fn test_enum_value_expression_refers_to_an_earlier_field() {
 	assert int(Offset.plus) == 102
 	assert int(Offset.next) == 103
 }
+
+enum Foo {
+	a = c
+	b = 1
+	c = 2
+}
+
+const c = 0
+
+fn test_enum_with_const() {
+	mut foo := Foo.c
+	foo = .a
+	ret := match foo {
+		.a { 'a' }
+		.b { 'b' }
+		.c { 'c' }
+	}
+
+	println(ret)
+	assert ret == 'a'
+}
