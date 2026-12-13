@@ -107,7 +107,7 @@ pub fn detect(data []u8) Kind {
 	if has_at(data, 0, 'MZ'.bytes()) && data.len >= 64 {
 		pe_offset := int(u32(data[0x3c]) | u32(data[0x3d]) << 8 | u32(data[0x3e]) << 16 |
 			u32(data[0x3f]) << 24)
-		if pe_offset >= 0 && pe_offset + 4 <= data.len && has_at(data, pe_offset, 'PE\x00\x00'.bytes()) {
+		if has_at(data, pe_offset, 'PE\x00\x00'.bytes()) {
 			return .pe
 		}
 	}
@@ -201,7 +201,7 @@ pub fn detect_file(path string) !Kind {
 // has_at reports whether `needle` occurs in `data` at `offset`, without
 // panicking on short input.
 fn has_at(data []u8, offset int, needle []u8) bool {
-	if offset < 0 || needle.len == 0 || offset + needle.len > data.len {
+	if offset < 0 || needle.len == 0 || offset > data.len - needle.len {
 		return false
 	}
 	for i, c in needle {

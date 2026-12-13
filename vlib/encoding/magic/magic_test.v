@@ -91,3 +91,7 @@ fn test_detect_file() {
 	}
 	assert detect_file(path)! == .elf
 }
+
+fn test_large_signature_offset_is_out_of_range() {
+	assert !has_at('abcd'.bytes(), max_int - 1, 'xyz'.bytes())
+}
