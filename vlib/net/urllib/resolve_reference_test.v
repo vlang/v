@@ -58,3 +58,9 @@ fn test_empty_query_reference_replaces_the_base_query() {
 	assert resolve('http://a/b/c/d;p?q', '?') == 'http://a/b/c/d;p?'
 	assert resolve('http://a/b/c/d;p?q#f', '?#s') == 'http://a/b/c/d;p?#s'
 }
+
+fn test_inherit_explicitly_empty_query() {
+	assert resolve('http://a/b?', '#s') == 'http://a/b?#s'
+	assert resolve('http://a/b?', '') == 'http://a/b?'
+	assert resolve('http://a/b?', 'c') == 'http://a/c'
+}

@@ -939,7 +939,8 @@ pub fn (u &URL) parse(ref string) !URL {
 }
 
 // resolve_reference resolves a URI reference to an absolute URI from
-// an absolute base URI u, per RFC 3986 Section 5.2. The URI reference
+// an absolute base URI u, per RFC 3986 Section 5.2. A reference without a path
+// or query inherits the base query. A bare `?` sets an empty query. The URI reference
 // may be relative or absolute. resolve_reference always returns a new
 // URL instance, even if the returned URL is identical to either the
 // base or reference. If ref is an absolute URL, then resolve_reference
@@ -964,6 +965,7 @@ pub fn (u &URL) resolve_reference(ref &URL) !URL {
 		return url
 	}
 	if ref.path == '' && !ref.force_query && ref.raw_query == '' {
+		url.force_query = u.force_query
 		url.raw_query = u.raw_query
 		if ref.fragment == '' {
 			url.fragment = u.fragment
