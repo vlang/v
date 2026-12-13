@@ -12,7 +12,7 @@ fn test_checksum_into_with_large_cumulative_length() {
 			workspace.free()
 		}
 	}
-	for is224 in [false, true] {
+	for is224 in [false, true]! {
 		mut digest := if is224 { new224() } else { new() }
 		mut reference := if is224 { new224() } else { new() }
 		digest_len := digest.size()
@@ -26,7 +26,7 @@ fn test_checksum_into_with_large_cumulative_length() {
 			}
 		}
 		// Seed the cumulative counter to exercise large streams without hashing gigabytes.
-		for base in [(u64(1) << 31) - u64(chunk), u64(1) << 31, u64(1) << 32, u64(1) << 40] {
+		for base in [(u64(1) << 31) - u64(chunk), u64(1) << 31, u64(1) << 32, u64(1) << 40]! {
 			for remainder in 0 .. chunk {
 				data := input[..remainder]
 				message_len := base + u64(remainder)
@@ -50,7 +50,7 @@ fn test_checksum_into_with_large_cumulative_length() {
 				digest.checksum_into(mut out)
 				assert digest.h == reference.h, 'base=${base} remainder=${remainder} is224=${is224}'
 				assert digest.nx == 0
-				assert out[digest_len..] == [u8(0xaa), 0xaa, 0xaa]
+				assert out.len == digest_len + 3 && out[digest_len] == 0xaa && out[digest_len + 1] == 0xaa && out[digest_len + 2] == 0xaa
 			}
 		}
 	}
