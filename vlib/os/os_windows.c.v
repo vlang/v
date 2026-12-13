@@ -676,7 +676,7 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 	}
 	mut find_file_data := Win32finddata{}
 	wpattern := pattern.replace('/', '\\').to_wide()
-	h_find_files := C.FindFirstFile(wpattern, voidptr(&find_file_data))
+	h_find_files := C.FindFirstFileW(wpattern, voidptr(&find_file_data))
 
 	defer {
 		C.FindClose(h_find_files)
@@ -817,14 +817,14 @@ pub fn ls(path string) ![]string {
 	mut path_files := '${path}\\*'
 	// NOTE:TODO: once we have a way to convert utf16 wide character to utf8
 	// we should use FindFirstFileW and FindNextFileW
-	mut h_find_files := C.FindFirstFile(path_files.to_wide(), voidptr(&find_file_data))
+	mut h_find_files := C.FindFirstFileW(path_files.to_wide(), voidptr(&find_file_data))
 	// Measure the actual search pattern: `path` plus `\*` can reach past
 	// MAX_PATH while `path` alone stays below it (258/259-unit dirs).
 	if h_find_files == invalid_handle_value && windows_needs_extended_path(path_files) {
 		// Retry through the extended-length form, which plain Win32 calls
 		// cannot resolve past MAX_PATH when long paths are disabled in the OS.
 		path_files = windows_extended_path(path) + '\\*'
-		h_find_files = C.FindFirstFile(path_files.to_wide(), voidptr(&find_file_data))
+		h_find_files = C.FindFirstFileW(path_files.to_wide(), voidptr(&find_file_data))
 	}
 	// Handle cases where files cannot be opened. for example:"System Volume Information"
 	if h_find_files == invalid_handle_value {
@@ -1026,7 +1026,7 @@ fn walk_list_by_name(path string, prefix string, mut remaining []WalkPending) in
 	}
 	mut found := Win32finddata{}
 	wpattern := (path + path_separator + '*').to_wide()
-	search := C.FindFirstFile(wpattern, voidptr(&found))
+	search := C.FindFirstFileW(wpattern, voidptr(&found))
 	// Read before the release, which is free to change it.
 	failed := if search == invalid_handle_value { int(C.GetLastError()) } else { 0 }
 	unsafe { free(wpattern) }
