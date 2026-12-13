@@ -231,9 +231,11 @@ fn test_prefix_decoder_uses_flat_table() {
 fn test_quality_and_window_select_periodic_strategy() {
 	pattern := []u8{len: 120, init: u8((index * 37 + index / 7) & 63)}
 	data := pattern.repeat(4)
+	high_job := spawn compress(data, quality: 11, window_size: 24)
+	small_job := spawn compress(data, quality: 11, window_size: 16)
 	low_effort := compress(data, quality: 1, window_size: 16)!
-	high_effort := compress(data, quality: 11, window_size: 24)!
-	small_window := compress(data, quality: 11, window_size: 16)!
+	high_effort := high_job.wait()!
+	small_window := small_job.wait()!
 	assert decompress(low_effort)! == data
 	assert decompress(high_effort)! == data
 	assert decompress(small_window)! == data
@@ -242,20 +244,20 @@ fn test_quality_and_window_select_periodic_strategy() {
 }
 
 fn test_cost_based_lz_roundtrip() {
-	suffix := 'cost-based Brotli parser '.bytes()
-	mut data := []u8{len: 4096, cap: 4096 + 128 * suffix.len, init: u8((index * 29 + index / 11) & 255)}
-	for _ in 0 .. 128 {
-		data << suffix
+	suffix := 'cost-based Brotli parser '
+	mut data := []u8{len: 4096 + 128 * suffix.len}
+	for i in 0 .. 4096 {
+		data[i] = u8((i * 29 + i / 11) & 255)
 	}
+	fill_pattern(mut data[4096..], suffix)
 	compressed := compress(data, quality: 8, window_size: 16)!
 	assert decompress(compressed)! == data
 	assert compressed.len < data.len
 }
 
 fn test_concatenated_decompression() {
-	first := compress('first stream'.bytes())!
+	mut combined := compress('first stream'.bytes())!
 	second := compress('second stream'.bytes())!
-	mut combined := first.clone()
 	combined << second
 	assert decompress(combined, concatenated: true)! == 'first streamsecond stream'.bytes()
 	if _ := decompress(combined) {
@@ -272,7 +274,7 @@ fn compress_window_cases(data []u8, window_size int) ![][]u8 {
 }
 
 fn test_quality_and_window_dispatch_roundtrip() {
-	data := 'quality and window dispatch '.repeat(64).bytes()
+	data := repeated_input('quality and window dispatch ', 64)
 	windows := [16, 17, 22, 24]
 	mut jobs := []thread ![][]u8{cap: windows.len}
 	for window_size in windows {
@@ -867,7 +869,9 @@ fn test_lz_matches_respect_window_limit() {
 		data[index] = value
 		data[65520 + index] = value
 	}
+	job := spawn compress(data, quality: 5, window_size: 16)
 	commands := parse_lz_commands(data, 16, 5, [16, 15, 11, 4])
+	compressed := job.wait()!
 	mut found_match := false
 	for command in commands {
 		assert command.distance <= lz_max_distance(16)
@@ -876,7 +880,7 @@ fn test_lz_matches_respect_window_limit() {
 		}
 	}
 	assert found_match
-	assert decompress(compress(data, quality: 5, window_size: 16)!)! == data
+	assert decompress(compressed)! == data
 }
 
 fn test_lz_matches_use_large_window_distance() {
@@ -888,9 +892,11 @@ fn test_lz_matches_use_large_window_distance() {
 		data[index] = value
 		data[marker_offset + index] = value
 	}
+	job := spawn compress(data, quality: 5, window_size: 22)
 	commands := parse_lz_commands(data, 22, 5, [16, 15, 11, 4])
+	compressed := job.wait()!
 	assert commands.any(it.copy_len == marker.len && it.distance == marker_offset)
-	assert decompress(compress(data, quality: 5, window_size: 22)!)! == data
+	assert decompress(compressed)! == data
 }
 
 fn test_lz_dp_prices_copy_length_code_boundaries() {
@@ -910,8 +916,12 @@ fn test_lz_dp_prices_copy_length_code_boundaries() {
 
 fn test_specialized_periodic_run_needs_a_long_period() {
 	assert !has_specialized_periodic_run(abcd_fixture, 96)
-	mut data := 'header'.bytes()
-	data << []u8{len: 40, init: u8(index * 7 + 1)}.repeat(3)
+	header := 'header'
+	mut data := []u8{len: header.len + 3 * 40}
+	copy(mut data, header.bytes())
+	for i in 0 .. 3 * 40 {
+		data[header.len + i] = u8((i % 40) * 7 + 1)
+	}
 	assert has_specialized_periodic_run(data, 96)
 	assert !has_specialized_periodic_run(data, 39)
 }
@@ -924,15 +934,16 @@ fn test_stable_fixture_size_and_roundtrip() {
 }
 
 fn test_json_like_quality_five_size_and_roundtrip() {
+	// The item number and active flag repeat together every 62 rows.
+	mut tails := []string{cap: 62}
+	for i in 0 .. 62 {
+		tails << ',"name":"item-${i % 31}","active":${i % 2 == 0}}\n'
+	}
 	mut builder := strings.new_builder(96 * 1024)
 	for index in 0 .. 2048 {
 		builder.write_string('{"id":')
 		builder.write_u_decimal(u64(index))
-		builder.write_string(',"name":"item-')
-		builder.write_u_decimal(u64(index % 31))
-		builder.write_string('","active":')
-		builder.write_string(if index % 2 == 0 { 'true' } else { 'false' })
-		builder.writeln('}')
+		builder.write_string(tails[index % tails.len])
 	}
 	// Transfer the completed buffer without copying it or using the builder again.
 	data := unsafe { builder.reuse_as_plain_u8_array() }
@@ -1115,7 +1126,7 @@ fn test_zero_skip_then_data_roundtrip() {
 fn test_metadata_block_large_skip_is_skipped() {
 	skip_len := 300
 	skip := []u8{len: skip_len, init: u8((index * 19 + 11) & 0xff)}
-	mut w := BitWriter{}
+	mut w := BitWriter{ out: []u8{cap: skip_len + 8} }
 	w.write_bit(0) // WBITS = 16
 	write_metadata_skip_block(mut w, skip_len, false)
 	w.write_bytes(skip)
@@ -1231,10 +1242,7 @@ fn test_multi_block_uncompressed_roundtrip() {
 	w.write_bit(0) // WBITS = 16
 	write_uncompressed_meta_block(mut w, blocks[0], false)
 	write_uncompressed_meta_block(mut w, blocks[1], true)
-	mut want := []u8{}
-	want << blocks[0]
-	want << blocks[1]
-	assert decompress(w.finish())! == want
+	assert decompress(w.finish())! == 'hello world'.bytes()
 }
 
 fn test_meta_block_length_roundtrip() {
