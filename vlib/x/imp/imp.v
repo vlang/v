@@ -723,7 +723,8 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	}
 	println('>> ${f.display_name()}')
 	stamps := if f.restat { snapshot_outputs(f.gives) } else { []OutputStamp{} }
-	input_mtime := if f.restat && f.check == .mtime { newest_input_mtime(f) } else { 0 }
+	// taken before the body, which may rewrite its own inputs
+	input_identity := if f.restat && f.check == .mtime { inputs_digest(f) } else { '' }
 	if f.check != .none {
 		// marked first, so that a failed or interrupted run, which may have left
 		// newer or partial outputs, is never mistaken for a good one
@@ -747,7 +748,7 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	if f.restat {
 		restore_outputs(stamps)
 		if f.check == .mtime {
-			write_restat_stamp(f, input_mtime)
+			write_restat_stamp(f, input_identity)
 		}
 	}
 	if f.check == .hash {
@@ -829,16 +830,16 @@ fn restat_output_hashes(f Flow) ?[]string {
 	return hashes
 }
 
-fn write_restat_stamp(f Flow, input_mtime i64) {
+fn write_restat_stamp(f Flow, input_identity string) {
 	hashes := restat_output_hashes(f) or { return }
-	mut lines := ['${input_mtime}']
+	mut lines := [input_identity]
 	lines << hashes
 	os.mkdir_all(os.dir(restat_path(f))) or {}
 	os.write_file(restat_path(f), lines.join('\n')) or {}
 }
 
 // restat_up_to_date accepts a skip for a restat flow whose restored mtimes are
-// older than its inputs. Both the newest input mtime and every output's content
+// older than its inputs. Both the input identity and every output's content
 // must match the last successful run, so a changed input or output still runs.
 fn restat_up_to_date(f Flow) bool {
 	if f.gives.len == 0 || dep_inputs(f).any(!os.exists(it)) || f.gives.any(!os.exists(it)) {
@@ -849,7 +850,7 @@ fn restat_up_to_date(f Flow) bool {
 	if lines.len != 1 + f.gives.len {
 		return false
 	}
-	if lines[0].i64() != newest_input_mtime(f) {
+	if lines[0] != inputs_digest(f) {
 		return false
 	}
 	current := restat_output_hashes(f) or { return false }
@@ -915,16 +916,31 @@ fn excluded_keys(f Flow) []string {
 	return keys
 }
 
-// digest identifies the inputs of a flow and the flags that can affect it.
-// wyhash is not cryptographic, but it only has to notice changes, and is fast
-// enough for inputs of hundreds of megabytes.
-fn (c &Context) digest(f Flow) string {
+// input_lines identifies the inputs of `f` for a skip record: a line for each
+// path, with the content of a file and the entries of a directory. The lines
+// are sorted, so the order the flow declares its inputs in does not matter.
+fn input_lines(f Flow) []string {
 	mut lines := []string{}
 	excluded := excluded_keys(f)
 	for path in dep_inputs(f) {
 		hash_path(path, path_key(path), excluded, mut lines)
 	}
 	lines.sort()
+	return lines
+}
+
+// inputs_digest identifies the inputs of `f` alone. restat records it instead
+// of an mtime: a same-second rewrite, or a change to an input that is not the
+// newest one, leaves the newest mtime as it was.
+fn inputs_digest(f Flow) string {
+	return hash.sum64_string(input_lines(f).join('\n'), 0).hex_full()
+}
+
+// digest identifies the inputs of a flow and the flags that can affect it.
+// wyhash is not cryptographic, but it only has to notice changes, and is fast
+// enough for inputs of hundreds of megabytes.
+fn (c &Context) digest(f Flow) string {
+	mut lines := input_lines(f)
 	mut flags := c.enabled.filter(fn [c, f] (id string) bool {
 		return f.flags.any(it.id == id) || c.flags.any(it.id == id)
 	})

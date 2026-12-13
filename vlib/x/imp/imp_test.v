@@ -315,6 +315,62 @@ fn test_restat_mtime_producer_skips_with_newer_input() {
 	assert contents('log') == 'gen build gen '
 }
 
+// test_restat_mtime_producer_reruns_when_same_second_input_changes checks that
+// a rewrite keeping the input's mtime is noticed: the successful-run record
+// identifies the inputs themselves, not only their newest mtime.
+fn test_restat_mtime_producer_reruns_when_same_second_input_changes() {
+	sandbox('restat_mtime_same_second')
+	os.write_file('src', 'one')!
+	os.write_file('mid', 'gen')!
+	set_mtime('mid', -100)
+	set_mtime('src', 0)
+	mid_mtime := os.file_last_mod_unix('mid')
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		takes:  ['src']
+		gives:  ['mid']
+		restat: true
+		flow:   record
+	)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen '
+	// same mtime, different content: mtimes cannot tell, the record must
+	os.write_file('src', 'two')!
+	set_mtime('src', 0)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen '
+	assert os.file_last_mod_unix('mid') == mid_mtime
+}
+
+// test_restat_mtime_producer_reruns_when_a_non_newest_input_changes checks that
+// an input which is not the newest one still invalidates the record when its
+// content changes and the newest mtime stays the same.
+fn test_restat_mtime_producer_reruns_when_a_non_newest_input_changes() {
+	sandbox('restat_mtime_non_newest')
+	os.write_file('old', 'one')!
+	os.write_file('new', 'newest')!
+	os.write_file('mid', 'gen')!
+	set_mtime('mid', -100)
+	set_mtime('old', -50)
+	set_mtime('new', 0)
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		takes:  ['old', 'new']
+		gives:  ['mid']
+		restat: true
+		flow:   record
+	)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen '
+	// `old` changes while `new` keeps the newest mtime
+	os.write_file('old', 'two')!
+	set_mtime('old', -50)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen '
+}
+
 // test_restat_mtime_producer_becomes_up_to_date checks that restoring an
 // output's mtime does not make its own producer run on every invocation.
 fn test_restat_mtime_producer_becomes_up_to_date() {
@@ -330,7 +386,8 @@ fn test_restat_mtime_producer_becomes_up_to_date() {
 	)
 	c.execute(['gen'])!
 	assert contents('log') == 'gen '
-	// make src newer than mid, so the ordinary mtime check cannot skip
+	// make src newer than mid and change it, so the ordinary mtime check cannot skip
+	os.write_file('src', 'changed')!
 	set_mtime('mid', -100)
 	set_mtime('src', 10)
 	c.execute(['gen'])!
@@ -339,7 +396,7 @@ fn test_restat_mtime_producer_becomes_up_to_date() {
 	// invocation must skip even though src is still newer than mid
 	c.execute(['gen'])!
 	assert contents('log') == 'gen gen '
-	os.write_file('src', 'changed')!
+	os.write_file('src', 'changed again')!
 	set_mtime('src', 20)
 	c.execute(['gen'])!
 	assert contents('log') == 'gen gen gen '
