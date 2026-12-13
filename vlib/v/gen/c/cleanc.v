@@ -9588,8 +9588,8 @@ typedef unsigned long long uintmax_t;
 #define INT64_C(c) __INT64_C(c)
 #elif defined(__INT64_TYPE__) && defined(__INT64_C_SUFFIX__)
 #define INT64_C(c) __V_STDINT_JOIN(c, __INT64_C_SUFFIX__)
-#elif defined(__INT64_TYPE__) && defined(__TINYC__) && defined(__LP64__)
-/* TinyCC spells int64_t as long on LP64 but does not provide a literal macro. */
+#elif defined(__INT64_TYPE__) && defined(__TINYC__) && defined(__LP64__) && !defined(__APPLE__)
+/* LP64 TinyCC uses long except on Darwin, where int64_t is long long. */
 #define INT64_C(c) c ## L
 #else
 #define INT64_C(c) c ## LL
