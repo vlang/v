@@ -42,14 +42,14 @@ fn test_read_basic() {
 
 fn test_empty() {
 	data := []u8{}
-	mut br := new_array_buffered_reader(data)
+	mut br := new_array_buffered_reader(data, 32)
 	mut res := []u8{len: 16}
 	br.read(mut res) or { assert err is Eof }
 }
 
 fn test_peek_basic() {
 	data := rand.bytes(16)!
-	mut br := new_array_buffered_reader(data)
+	mut br := new_array_buffered_reader(data, 32)
 	mut p := br.peek(4)!
 	for i, _ in p {
 		assert data[i] == p[i]
@@ -66,7 +66,7 @@ fn test_peek_basic() {
 
 fn test_peek_does_not_advance_offset() {
 	data := rand.bytes(16)!
-	mut br := new_array_buffered_reader(data)
+	mut br := new_array_buffered_reader(data, 32)
 	p := br.peek(8)!
 	for i, _ in p {
 		assert data[i] == p[i]
@@ -127,7 +127,7 @@ fn test_peek_reaches_eof() {
 
 fn test_peek_too_many_bytes() {
 	data := rand.bytes(8)!
-	mut br := new_array_buffered_reader(data)
+	mut br := new_array_buffered_reader(data, 32)
 	mut p := br.peek(16)!
 	assert p.len == 8
 	for i, _ in p {
@@ -137,7 +137,7 @@ fn test_peek_too_many_bytes() {
 
 fn test_peek_repeated() {
 	data := rand.bytes(8)!
-	mut br := new_array_buffered_reader(data)
+	mut br := new_array_buffered_reader(data, 32)
 	for j := 0; j < 8; j++ {
 		mut p := br.peek(6)!
 		assert p.len == 6
@@ -156,7 +156,7 @@ fn test_peek_repeated() {
 
 fn test_peek_zero_and_negative() {
 	data := rand.bytes(8)!
-	mut br := new_array_buffered_reader(data)
+	mut br := new_array_buffered_reader(data, 32)
 	p := br.peek(0)!
 	assert p.len == 0
 	br.peek(-1) or { assert true }
@@ -164,7 +164,7 @@ fn test_peek_zero_and_negative() {
 
 fn test_peek_does_not_advance_total_read() {
 	data := rand.bytes(8)!
-	mut br := new_array_buffered_reader(data)
+	mut br := new_array_buffered_reader(data, 32)
 	br.peek(4)!
 	assert br.total_read == 0
 	mut res := []u8{len: 4}
@@ -205,7 +205,7 @@ fn (mut r OneByteReader) read(mut buf []u8) !int {
 
 fn test_peek_zero_bytes() {
 	data := rand.bytes(4)!
-	mut br := new_one_byte_buffered_reader(data)
+	mut br := new_one_byte_buffered_reader(data, 32)
 	mut p := br.peek(0)!
 	assert p.len == 0
 
@@ -221,7 +221,7 @@ fn test_peek_zero_bytes() {
 
 fn test_read_refills_buffer() {
 	data := 'abc'.bytes()
-	mut br := new_one_byte_buffered_reader(data)
+	mut br := new_one_byte_buffered_reader(data, 32)
 	mut res := []u8{len: 4}
 	// read refills the empty buffer from the underlying reader with a single
 	// fill, then returns what that fill produced. The OneByteReader yields one
@@ -236,7 +236,7 @@ fn test_read_refills_buffer() {
 
 fn test_peek_refills_buffer() {
 	data := 'abc'.bytes()
-	mut br := new_one_byte_buffered_reader(data)
+	mut br := new_one_byte_buffered_reader(data, 32)
 	p := br.peek(4)!
 	assert p.len == 3
 
