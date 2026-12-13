@@ -250,8 +250,7 @@ fn test_fline_keeps_a_span_that_starts_off_screen() {
 }
 
 fn test_exec_filler_fills_from_start_plus_one_to_end() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.init_filler()
 	bmp.clear_filler()
 	bmp.fline(1, 0, 5, 0, u32(0xFF))
@@ -270,8 +269,7 @@ fn test_exec_filler_fills_from_start_plus_one_to_end() {
 }
 
 fn test_exec_filler_sorts_the_span_before_filling() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.init_filler()
 	bmp.clear_filler()
 	bmp.filler[0] << [5, 1]
@@ -286,8 +284,7 @@ fn test_exec_filler_sorts_the_span_before_filling() {
 }
 
 fn test_exec_filler_skips_a_row_with_an_odd_number_of_edges() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.init_filler()
 	bmp.clear_filler()
 	bmp.filler[0] << [0, 3, 99]
@@ -296,8 +293,7 @@ fn test_exec_filler_skips_a_row_with_an_odd_number_of_edges() {
 }
 
 fn test_exec_filler_skips_a_span_whose_start_is_past_its_end() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.init_filler()
 	bmp.clear_filler()
 	bmp.filler[0] << [5, 5]
@@ -312,8 +308,7 @@ fn test_exec_filler_skips_a_span_whose_start_is_past_its_end() {
 // ---------------------------------------------------------------------
 
 fn test_line_outline_writes_the_colour_byte_verbatim() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.style = .outline
 	bmp.line(1, 0, 4, 0, u32(0x7F))
 	assert px(bmp, 1, 0) == 0x7F
@@ -328,11 +323,10 @@ fn test_line_outline_writes_the_colour_byte_verbatim() {
 }
 
 fn test_line_outline_is_symmetric_in_its_endpoints() {
-	tf := load_font()
-	mut fwd := new_bmp(&tf, 8, 4)
+	mut fwd := new_bmp(&bitmap_font, 8, 4)
 	fwd.style = .outline
 	fwd.line(0, 0, 3, 3, u32(0x55))
-	mut rev := new_bmp(&tf, 8, 4)
+	mut rev := new_bmp(&bitmap_font, 8, 4)
 	rev.style = .outline
 	rev.line(3, 3, 0, 0, u32(0x55))
 	for y in 0 .. 4 {
@@ -345,8 +339,7 @@ fn test_line_outline_is_symmetric_in_its_endpoints() {
 }
 
 fn test_line_filled_antialiases_the_same_segment() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	// `.filled` is the default style: the aliased edge is drawn, then the
 	// span is recorded for the filler.
 	bmp.line(1, 0, 4, 0, u32(0x7F))
@@ -358,8 +351,7 @@ fn test_line_filled_antialiases_the_same_segment() {
 }
 
 fn test_line_raw_only_records_the_filler_span() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.style = .raw
 	bmp.init_filler()
 	bmp.clear_filler()
@@ -372,8 +364,7 @@ fn test_line_raw_only_records_the_filler_span() {
 }
 
 fn test_box_draws_four_edges() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.style = .outline
 	bmp.box(1, 1, 4, 2, u32(0x33))
 	for x in 1 .. 5 {
@@ -387,8 +378,7 @@ fn test_box_draws_four_edges() {
 }
 
 fn test_quadratic_falls_back_to_a_line_for_a_flat_curve() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.style = .outline
 	// The bounding box of this curve is 20 by 0 pixels, and the code draws a
 	// straight line when either extent is 2 or less.
