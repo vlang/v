@@ -26323,6 +26323,9 @@ fn transform_is_anonymous_struct_name(name_id u32) bool {
 
 // transform_struct_init transforms transform struct init data for transform.
 fn (mut t Transformer) transform_struct_init(id flat.NodeId, node flat.Node) flat.NodeId {
+	if node.flags & flat.node_flag_deferred_generic_init != 0 && !isnil(t.tc) {
+		t.tc.check_empty_generic_struct_init(id, node.typ)
+	}
 	if node.value_text() in ['struct', 'union'] || transform_is_anonymous_struct_name(node.source_value_id()) {
 		mut concrete_type := t.raw_checker_node_type(id)
 		if !transform_is_anonymous_struct_name(concrete_type) && t.expected_expr_node == int(id)

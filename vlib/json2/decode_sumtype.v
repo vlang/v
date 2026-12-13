@@ -118,7 +118,7 @@ fn (mut decoder Decoder) check_element_type_valid[T](element T, value_idx int) b
 }
 
 fn (mut decoder Decoder) check_option_element_valid[P](_ ?P, value_idx int) bool {
-	return decoder.check_element_type_valid(P{}, value_idx)
+	return decoder.check_element_type_valid(default_value[P](), value_idx)
 }
 
 // is_empty_object reports whether the value at `value_idx` is an object without
@@ -133,7 +133,7 @@ fn (decoder &Decoder) is_empty_object(value_idx int) bool {
 }
 
 fn get_array_element_type[T](_arr []T) T {
-	return T{}
+	return default_value[T]()
 }
 
 fn (mut decoder Decoder) check_array_type_valid[T](arr []T, value_idx int) bool {
@@ -142,7 +142,7 @@ fn (mut decoder Decoder) check_array_type_valid[T](arr []T, value_idx int) bool 
 }
 
 fn get_map_element_type[U, V](_m map[U]V) V {
-	return V{}
+	return default_value[V]()
 }
 
 fn (mut decoder Decoder) check_map_type_valid[T](m T, value_idx int) bool {

@@ -26,6 +26,34 @@ fn build_program(name string, source string) os.Result {
 	return compile_generic_program(name, source, [])
 }
 
+fn test_required_fields_in_empty_generic_struct_literals() {
+	source := '
+struct Config {
+	name string @[required]
+	count int = 42
+}
+
+fn make_default[T]() T {
+	return T{}
+}
+
+fn main() {
+	assert make_default[User]().name == ""
+	assert make_default[Config]().count == 42
+}
+'
+	checked := check_program('missing_required_generic_field', source)
+	built := build_program_with_env('missing_required_generic_field', source, [
+		'V_CHECK_INSTANCES_IN_BUILD=0',
+	])
+	for result in [checked, built] {
+		assert result.exit_code != 0, result.output
+		assert result.output.contains('field `Config.name` must be initialized'), result.output
+	}
+	valid := build_program('explicit_generic_zero', source.replace('return T{}', 'return $zero(T)'))
+	assert valid.exit_code == 0, valid.output
+}
+
 fn compile_generic_program(name string, source string, flags []string) os.Result {
 	dir := os.join_path(os.vtmp_dir(), 'v3_check_generic_instances_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }

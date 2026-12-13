@@ -12784,6 +12784,10 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		if cloned_call_args.len > 0 {
 			cloned_node.set_call_type_args(cloned_call_args)
 		}
+		if node.kind == .struct_init && node.children_count == 0
+			&& node.value_text() in t.active_generic_params {
+			cloned_node.flags |= flat.node_flag_deferred_generic_init
+		}
 		clone_id := t.a.add_node(cloned_node)
 		if node.kind == .ident && t.mut_param_values[node.value_text()] {
 			t.mut_value_ident_nodes[int(clone_id)] = true
@@ -12905,6 +12909,10 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		// `Set[T]{}` instantiated as `Set[S]{}` stores a `map[S]u8` field,
 		// and `[]Set[T]{len: 1}` stores such sets.
 		t.validate_concrete_struct_map_keys(cloned_source_value)
+	}
+	if node.kind == .struct_init && node.children_count == 0
+		&& node.value_text() in t.active_generic_params && !isnil(t.tc) {
+		t.tc.check_empty_generic_struct_init(clone_id, cloned_source_value)
 	}
 	if node.kind in [.block, .index] {
 		nominal_type_source_id := t.generic_clone_decl_alias_type(clone_id)

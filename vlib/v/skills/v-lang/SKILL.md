@@ -164,6 +164,25 @@ fn main() {
 }
 ```
 
+## Required fields in generic literals
+
+An empty `T{}` must satisfy the required fields of the concrete struct type.
+Code that intentionally needs a default value before populating those fields can use `$zero(T)`.
+
+```v failcompile
+struct Config {
+	name string @[required]
+}
+
+fn make_default[T]() T {
+	return T{}
+}
+
+fn main() {
+	_ = make_default[Config]()
+}
+```
+
 ## Raw pointers passed to generic callbacks
 
 `array.pointers()` requires `unsafe` and returns raw pointers. A callback taking `T`

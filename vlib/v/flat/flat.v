@@ -444,6 +444,8 @@ pub const node_flag_implicit_slice_clone = u8(16)
 // node_flag_literal_interpolation_text marks a string literal whose source token
 // contained `${...}` as literal text (for example, `\${name}` or a raw string).
 pub const node_flag_literal_interpolation_text = u8(32)
+// node_flag_deferred_generic_init marks a `T{}` whose check awaits comptime unrolling.
+pub const node_flag_deferred_generic_init = u8(32)
 // node_flag_implicit_result_error_decl marks a synthesized Result error declaration.
 pub const node_flag_implicit_result_error_decl = u8(32)
 // node_flag_result_error_message marks a generated call that reads a panic message from a Result.

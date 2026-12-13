@@ -3586,6 +3586,11 @@ This example will not compile, since the field `n` isn't explicitly initialized:
 _ = Foo{}
 ```
 
+An empty generic literal `T{}` follows the same rule when `T` is a struct.
+Use `$zero(T)` when generic code needs a default value to populate explicitly, for
+example while decoding data. It applies the struct's field defaults without checking
+whether required fields were supplied.
+
 <a id='short-struct-initialization-syntax'></a>
 
 ### Short struct literal syntax

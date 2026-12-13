@@ -6918,6 +6918,20 @@ fn (tc &TypeChecker) missing_reference_struct_fields(struct_name_id u32, supplie
 	return missing
 }
 
+// check_empty_generic_struct_init validates an empty literal after its type parameter is bound.
+pub fn (mut tc TypeChecker) check_empty_generic_struct_init(id flat.NodeId, typ u32) {
+	if !tc.has_required_fields {
+		return
+	}
+	concrete := unalias_type(tc.parse_type(typ))
+	if concrete is Struct {
+		node := tc.a.node(id)
+		for missing in tc.missing_required_struct_fields(concrete.source_type_id(), map[string]bool{}, []u32{}) {
+			tc.record_transform_error(id, tc.struct_init_head_pos(*node), 'field `${missing}` must be initialized')
+		}
+	}
+}
+
 fn (tc &TypeChecker) missing_required_struct_fields(struct_name_id u32, supplied map[string]bool, path_ids []u32) []string {
 	if !tc.has_required_fields && tc.required_fields_ast_nodes == tc.a.nodes.len {
 		return []string{}

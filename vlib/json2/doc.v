@@ -59,7 +59,7 @@ pub fn (d Doc) decode[T]() !T {
 // into its field is silently skipped instead of reported, so a partially
 // matching document still fills in what it can.
 pub fn (d Doc) reflect[T]() T {
-	mut out := T{}
+	mut out := default_value[T]()
 	reflect_into(d.root, mut out, d.params)
 	return out
 }

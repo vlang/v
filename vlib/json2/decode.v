@@ -95,7 +95,7 @@ pub:
 	// Strict mode also rejects `null` for a value that is not an option. By default,
 	// like in the removed `json` module, `null` is the zero value of a number, bool,
 	// string, enum or time, an empty array or map, and a nested struct with its
-	// default field values.
+	// default field values if it has no required fields.
 	strict bool
 }
 
@@ -509,9 +509,20 @@ pub fn decode_reuse[T](val string, mut buffer DecodeBuffer, params DecoderOption
 	return decoder.decode_root[T]()
 }
 
+// default_value prepares a value for reflection or decoding. The decoder validates
+// required fields against the input while populating the struct.
+@[inline]
+fn default_value[T]() T {
+	$if T.unaliased_typ is $struct {
+		return $zero(T)
+	} $else {
+		return T{}
+	}
+}
+
 @[inline]
 fn (mut decoder Decoder) decode_root[T]() !T {
-	mut result := T{}
+	mut result := default_value[T]()
 	$if T.unaliased_typ is $array_dynamic {
 		result.clear()
 		decoder.decode_array(mut result)!
@@ -562,7 +573,7 @@ fn (mut decoder Decoder) decode_option_payload[P](_ ?P) !P {
 	$if P is $pointer {
 		return decoder.decode_array_element(P{})!
 	} $else {
-		mut payload := P{}
+		mut payload := default_value[P]()
 		decoder.decode_value(mut payload)!
 		return payload
 	}
@@ -1289,10 +1300,16 @@ fn (mut decoder Decoder) decode_value[T](mut val T) ! {
 				decoder.decode_struct_fields(mut val, struct_info)!
 			} else if struct_info.value_kind == .null && !decoder.strict
 				&& decoder.current_idx != 0 {
-				// Outside of strict mode a nested `null` is the struct with its default
-				// field values, like in the removed `json` module, which rejected a
-				// `null` root.
-				val = T{}
+				// A nested `null` supplies no fields. Allow defaults for non-required fields.
+				$for field in T.fields {
+					if field.attrs.contains('required') {
+						decoder.decode_error('missing required field `${field.name}`')!
+					}
+					$if field.is_embed {
+						check_required_struct_fields(mut decoder, val.$(field.name), [], '')!
+					}
+				}
+				val = $zero(T)
 				decoder.current_idx++
 			} else {
 				decoder.decode_error('Expected object, but got ${struct_info.value_kind}')!
@@ -1513,7 +1530,7 @@ fn (mut decoder Decoder) decode_array[T](mut val []T) ! {
 				decoded << decoder.decode_option_payload(T(none))!
 			}
 		} $else {
-			mut element := T{}
+			mut element := default_value[T]()
 			decoder.decode_element[T](mut element)!
 			decoded << element
 		}
@@ -1736,7 +1753,7 @@ fn (mut decoder Decoder) decode_map[K, V](mut val map[K]V) ! {
 			}
 			continue
 		}
-		mut map_value := V{}
+		mut map_value := default_value[V]()
 		decoder.decode_element[V](mut map_value)!
 		$if V.unaliased_typ is $map {
 			val[key] = map_value.move()
