@@ -220,11 +220,7 @@ fn test_compress_options() {
 fn test_prefix_decoder_uses_flat_table() {
 	decoder := build_prefix_decoder([1, 1])!
 	assert decoder.flat.len == 2
-	mut writer := BitWriter{}
-	writer.write_bit(1)
-	mut reader := BitReader{
-		data: writer.finish()
-	}
+	mut reader := BitReader{ data: [u8(1)] }
 	assert reader.read_prefix_symbol(decoder)! == 1
 }
 
@@ -332,11 +328,8 @@ fn test_decompress_rejects_compressed_meta_block() {
 }
 
 fn test_decompress_rejects_large_window_stream() {
-	mut w := BitWriter{}
-	w.write_bit(1) // not WBITS=16
-	w.write_bits(0, 3) // n == 0
-	w.write_bits(1, 3) // n2 == 1 => large window
-	if _ := decompress(w.finish()) {
+	// Read least significant bit first: 1, n = 0, n2 = 1 selects a large window.
+	if _ := decompress([u8(0b001_000_1)]) {
 		assert false
 	}
 }
@@ -770,11 +763,15 @@ fn test_small_alphabet_strategy_selected_when_smaller() {
 	assert decompress(compressed)! == data
 }
 
-fn test_decompress_rejects_invalid_meta_block_length_nibble() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+fn new_last_block_writer() BitWriter {
+	mut w := new_small_stream_writer()
 	w.write_bit(1) // ISLAST
-	w.write_bit(0) // not last-empty
+	w.write_bit(0) // ISLASTEMPTY
+	return w
+}
+
+fn test_decompress_rejects_invalid_meta_block_length_nibble() {
+	mut w := new_last_block_writer()
 	w.write_bits(1, 2) // MNIBBLES = 5
 	w.write_bits(0x2345, 16)
 	w.write_bits(0, 4) // invalid final nibble for 5 nibbles
@@ -784,10 +781,7 @@ fn test_decompress_rejects_invalid_meta_block_length_nibble() {
 }
 
 fn test_decompress_rejects_truncated_meta_block_length() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
-	w.write_bit(1) // ISLAST
-	w.write_bit(0) // not last-empty
+	mut w := new_last_block_writer()
 	w.write_bits(2, 2) // MNIBBLES = 6
 	w.write_bits(0x1234, 16) // truncated length bits
 	if _ := decompress(w.finish()) {
@@ -947,7 +941,7 @@ fn test_short_input_compares_uncompressed_candidate() {
 }
 
 fn test_simple_prefix_code_three_symbols() {
-	mut w := BitWriter{}
+	mut w := BitWriter{ out: []u8{cap: 2} }
 	w.write_bits(1, 2)
 	w.write_bits(2, 2)
 	w.write_bits(5, 3)
@@ -963,7 +957,7 @@ fn test_simple_prefix_code_three_symbols() {
 }
 
 fn test_simple_prefix_code_four_symbols_tree_select() {
-	mut w := BitWriter{}
+	mut w := BitWriter{ out: []u8{cap: 3} }
 	w.write_bits(1, 2)
 	w.write_bits(3, 2)
 	w.write_bits(6, 3)
@@ -1131,10 +1125,7 @@ fn test_metadata_block_then_data_roundtrip() {
 }
 
 fn test_metadata_block_rejects_reserved_bit() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
-	w.write_bit(1) // ISLAST
-	w.write_bit(0) // not last-empty
+	mut w := new_last_block_writer()
 	w.write_bits(3, 2) // MNIBBLES = 0 => metadata block
 	w.write_bit(1) // reserved (invalid)
 	w.write_bits(0, 2) // MSKIPBYTES = 0
@@ -1153,10 +1144,7 @@ fn test_metadata_block_rejects_truncated_skip_payload() {
 }
 
 fn test_metadata_block_rejects_huge_skip_payload() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
-	w.write_bit(1) // ISLAST
-	w.write_bit(0) // not last-empty
+	mut w := new_last_block_writer()
 	w.write_bits(3, 2) // MNIBBLES = 0 => metadata block
 	w.write_bit(0) // reserved
 	w.write_bits(3, 2) // MSKIPBYTES = 3
@@ -1201,10 +1189,7 @@ fn test_last_uncompressed_meta_block_rejects_non_zero_padding() {
 }
 
 fn test_last_uncompressed_meta_block_rejects_truncated_payload() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
-	w.write_bit(1) // ISLAST
-	w.write_bit(0) // not last-empty
+	mut w := new_last_block_writer()
 	w.write_bits(0, 2) // MNIBBLES = 4
 	write_meta_block_length(mut w, 5, 4) // mlen = 5
 	w.write_bit(1) // ISUNCOMPRESSED
@@ -1255,12 +1240,8 @@ fn test_meta_block_length_roundtrip() {
 }
 
 fn test_meta_block_length_rejects_trailing_zero_nibble() {
-	mut w := BitWriter{}
-	w.write_bits(0x2345, 16)
-	w.write_bits(0, 4)
-	mut br := BitReader{
-		data: w.finish()
-	}
+	// The low four nibbles encode 0x2345, followed by an invalid zero nibble.
+	mut br := BitReader{ data: [u8(0x45), 0x23, 0] }
 	if _ := read_meta_block_length(mut br, 5) {
 		assert false
 	}
