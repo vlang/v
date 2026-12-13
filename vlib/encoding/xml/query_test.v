@@ -1,5 +1,3 @@
-module main
-
 import encoding.xml
 
 const sample_document = '

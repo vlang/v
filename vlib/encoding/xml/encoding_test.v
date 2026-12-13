@@ -1,5 +1,3 @@
-module main
-
 import encoding.xml
 
 fn test_node() {
