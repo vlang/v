@@ -921,7 +921,8 @@ fn resolve_path(base string, ref string) string {
 		// Add final slash to the joined path.
 		dst << ''
 	}
-	return '/' + dst.join('/').trim_left('/')
+	joined := dst.join('/')
+	return if joined.starts_with('/') { joined } else { '/' + joined }
 }
 
 // is_abs reports whether the URL is absolute.
