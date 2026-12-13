@@ -37,7 +37,7 @@ const walk_root_name = 'os_error_and_dir_param_tests_${os.getpid()}'
 fn walk_root() string {
 	root := os.join_path(os.vtmp_dir(), walk_root_name)
 	os.rmdir_all(root) or {}
-	os.mkdir_all(root) or { panic(err) }
+	os.mkdir(root) or { panic(err) }
 	return root
 }
 
@@ -99,7 +99,7 @@ fn test_cache_dir_honours_the_xdg_environment_variable() {
 		os.rmdir_all(root) or {}
 	}
 	override := os.join_path(root, 'cache-home')
-	os.mkdir_all(override) or { panic(err) }
+	os.mkdir(override) or { panic(err) }
 	os.setenv('XDG_CACHE_HOME', override, true)
 	defer {
 		os.unsetenv('XDG_CACHE_HOME')
@@ -167,7 +167,8 @@ fn test_walk_with_context_reports_every_entry_of_a_tree() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	os.mkdir_all(os.join_path(root, 'sub', 'deep')) or { panic(err) }
+	os.mkdir(os.join_path(root, 'sub'))!
+	os.mkdir(os.join_path(root, 'sub', 'deep'))!
 	os.write_file(os.join_path(root, 'top.txt'), 't') or { panic(err) }
 	os.write_file(os.join_path(root, 'sub', 'middle.txt'), 'm') or { panic(err) }
 	os.write_file(os.join_path(root, 'sub', 'deep', 'leaf.txt'), 'l') or { panic(err) }
