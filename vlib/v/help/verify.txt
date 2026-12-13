@@ -27,12 +27,15 @@ arithmetic and bitwise operations, shifts, comparisons, short-circuit logic,
 integer casts, if/else, scalar literal match, early returns, bounded literal
 range loops, direct function-body defer, assertions, lengths and indexed reads.
 Plain structs support integer and Boolean fields, named literals, copies,
-mutable field updates and immutable receiver methods. Local references track
-aliases of scalars and plain structs, including fresh &Cell{} allocations.
-Private buffered scalar channels check send space and receive availability.
-Isolated scalar workers support named spawn and a single wait per path.
-Methods, read-only reference functions and workers without contracts share
-a limit of 64 value-returning expansions per function. Conditional loops use leading
+mutable field updates and immutable receiver methods. Local maps support int
+or literal string keys, scalar values, membership, reads and up to 64 writes
+including initial entries. Scalar Option and Result calls support if bindings,
+or blocks and matching propagation. Local references track aliases of scalars
+and plain structs, including fresh &Cell{} allocations. Private buffered scalar
+channels check send space and receive availability. Isolated scalar workers
+support named spawn and a single wait per path. Methods, fallible calls,
+read-only reference functions and workers without contracts share a limit of
+64 value-returning expansions per function. Conditional loops use leading
 assertions such as assert i <= limit, 'invariant' to prove entry and preservation.
 Supported constant initializers are checked lazily in their defining module.
 
@@ -53,7 +56,7 @@ entire file. Unsupported function bodies, including unreachable code, are
 skipped together with callers. Literal ranges share a 64-step expansion
 budget. Loop termination, break, continue, decreases clauses, old(),
 mutable receivers, mutable arrays and strings, escaping pointers, shared
-channels, manual memory management, option/result types, generics,
+channels, manual memory management, generics,
 floating-point proofs, unsafe, and compile-time code remain unsupported.
 Conditional/duplicate backend declarations are skipped. Semantic compiler
 directives block proofs for the containing module.

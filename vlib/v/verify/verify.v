@@ -68,15 +68,20 @@ enum Scalar {
 	reference
 	channel
 	worker
+	dictionary
 	void
 }
 
 struct Value {
-	target          string
-	head            string
-	capacity        string
-	joined          string
-	completion      string
+	target     string
+	head       string
+	capacity   string
+	joined     string
+	completion string
+	// Set only while transferring a fallible call or lookup to its handler.
+	present         string
+	entries         []MapEntry
+	key_type        Scalar
 	record_name     string
 	fields          map[string]string
 	term            string
@@ -122,11 +127,12 @@ mut:
 	constant_values      map[string]Value
 	constant_stack       []string
 	function_name        string
+	return_mode          string
 	return_type          Scalar
 	return_bindings      []ReturnBinding
 	return_record        string
-	method_exit          MethodExit
-	method_steps_left    int
+	inline_exit          InlineExit
+	inline_steps_left    int
 	inputs               []Input
 	definitions          []string
 	next_symbol          int
@@ -345,6 +351,7 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	}
 	node := g.a.node(id)
 	match node.kind {
+		.index_assign { g.map_assignment(node, mut state)! }
 		.decl_assign, .assign, .selector_assign {
 			g.assignment(node, mut state)!
 		}
@@ -388,6 +395,11 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		.return_stmt {
 			if g.in_defer {
 				return g.failure(node, 'return inside a defer block is unsupported')
+			}
+			if g.return_mode != '' {
+				g.fallible_return(node, mut state)!
+				state.path = 'false'
+				return
 			}
 			if g.return_bindings.len > 0 {
 				g.check_named_return(node, mut state)!
@@ -455,6 +467,9 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		if value.typ in [.channel, .worker] && (node.is_mut || lhs.is_mut) {
 			return g.failure(node, 'channel and thread handles require immutable bindings')
 		}
+		if value.typ == .dictionary && g.a.child_node(node, 1).kind != .map_init {
+			return g.failure(node, 'map aliases are unsupported')
+		}
 		if value.typ in [.array, .text] && (node.is_mut || lhs.is_mut) {
 			return g.failure(node, 'mutable arrays and strings are unsupported')
 		}
@@ -472,6 +487,9 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	}
 	if previous.value.typ == .reference {
 		return g.failure(node, 'reference rebinding is unsupported')
+	}
+	if previous.value.typ == .dictionary {
+		return g.failure(node, 'whole map assignment is unsupported')
 	}
 	if previous.value.typ == .record {
 		if node.op != .assign || value.record_name != previous.value.record_name {
@@ -516,7 +534,22 @@ fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 	if node.children_count !in [2, 3] {
 		return g.failure(node, 'unsupported conditional')
 	}
-	condition := g.expression(g.a.child(node, 0), mut state)!
+	guard := g.a.child_node(node, 0)
+	mut name := ''
+	mut payload := Value{}
+	mut condition := Value{}
+	if guard.kind == .decl_assign && guard.children_count == 2 && guard.value == '' {
+		lhs := g.a.child_node(guard, 0)
+		name = lhs.value
+		if lhs.kind != .ident || name in state.bindings || name in ['_', ''] || lhs.is_mut || guard.is_mut {
+			return g.failure(guard, 'expected one fresh immutable guard binding')
+		}
+		outcome := g.outcome(g.a.child(guard, 1), mut state)!
+		condition = Value{ typ: .boolean, term: outcome.present }
+		payload = Value{ ...outcome, present: '' }
+	} else {
+		condition = g.expression(g.a.child(node, 0), mut state)!
+	}
 	if condition.typ != .boolean {
 		return g.failure(node, 'if condition must have type bool')
 	}
@@ -524,12 +557,14 @@ fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 		bindings: state.bindings.clone()
 		path:     g.path_and(state.path, condition.term)
 	}
+	if name != '' { yes.bindings[name] = Binding{ value: payload } }
 	g.statement(g.a.child(node, 1), mut yes)!
 	mut no := State{
 		bindings: state.bindings.clone()
 		path:     g.path_and(state.path, negate(condition.term))
 	}
 	if node.children_count == 3 {
+		if name != '' { g.reject_error_access(g.a.child(node, 2))! }
 		g.statement(g.a.child(node, 2), mut no)!
 	}
 	g.merge_states(node, condition.term, yes, no, mut state)!
@@ -541,7 +576,9 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 	for name, original in state.bindings.clone() {
 		left := yes.bindings[name] or { return g.failure(node, 'lost branch binding `${name}`') }
 		right := no.bindings[name] or { return g.failure(node, 'lost branch binding `${name}`') }
-		value := if original.value.typ == .channel {
+		value := if original.value.typ == .dictionary {
+			g.merge_map(node, condition, original.value, left.value, right.value)!
+		} else if original.value.typ == .channel {
 			g.merge_channel(condition, left.value, right.value)
 		} else if original.value.typ == .worker {
 			joined := g.merge_term(condition, left.value.joined, right.value.joined, .boolean)

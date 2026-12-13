@@ -35,6 +35,9 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 	for name, binding in state.bindings.clone() {
 		if !binding.is_mut { continue }
 		value := binding.value
+		if value.typ == .dictionary && writes[name] {
+			return g.failure(node, 'map mutation in an invariant loop is unsupported')
+		}
 		if value.typ == .record {
 			mut fields := value.fields.clone()
 			for key, field in g.structs[value.record_name] {
@@ -90,6 +93,12 @@ fn (mut g Generator) loop_conditions(ids []flat.NodeId, phase string, mut state 
 fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 	if id == flat.empty_node { return }
 	node := g.a.node(id)
+	if node.kind == .index_assign && node.children_count == 2 {
+		index := g.a.child_node(node, 0)
+		if index.kind == .index && index.children_count == 2 {
+			writes[g.a.child_node(index, 0).value] = true
+		}
+	}
 	if node.kind in [.assign, .selector_assign] && node.children_count == 2 {
 		lhs := g.a.child_node(node, 0)
 		if lhs.kind == .ident {

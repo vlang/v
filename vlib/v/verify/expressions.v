@@ -139,6 +139,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.match_stmt { return g.scalar_match(node, true, mut state) }
 		.selector { return g.selector(node, mut state) }
 		.struct_init { return g.struct_literal(node, mut state) }
+		.or_expr { return g.handle_outcome(node, mut state) }
+		.map_init { return g.map_literal(node, mut state) }
+		.in_expr { return g.map_contains(node, mut state) }
 		.index { return g.sequence_index(node, mut state) }
 		.array_literal { return g.array_literal(node, false, mut state) }
 		.postfix {

@@ -250,6 +250,49 @@ Successful bounds proofs do not currently remove runtime checks. Such an optimiz
 a compiler-integrated proof artifact tied to the exact source, dependencies, target, and build
 options. This command does not enable `direct_array_access` or change ordinary build output.
 
+### Local maps and fallible calls
+
+```v shared
+module properties
+
+pub fn find(key int) ?int {
+	values := {
+		1: 7
+	}
+	value := values[key] or { return none }
+	return value
+}
+
+pub fn require_value(key int) !int {
+	value := find(key) or { return error('missing') }
+	return value
+}
+
+pub fn check(key int) {
+	value := require_value(key) or { 0 }
+	assert key != 1 || value == 7
+	assert key == 1 || value == 0
+}
+```
+
+An ordinary missing-key read yields zero or `false`. A guarded lookup such as
+`if value := values[key] { ... }` or a lookup with `or` tests presence, so a stored zero
+still takes the success path. The verifier tracks `in`, `!in`, `.len`, indexed reads and
+writes, including overwrites through equal symbolic integer keys.
+
+Start with a map literal or an empty typed map. Keys must be `int` expressions or unescaped
+string literals. Values must be integers or Booleans. Each local map supports up to 64
+entries and writes combined, counting both sides of a branch and unrolled iterations.
+Aliases, deletion, map parameters, whole-map assignments and updates to outer maps in
+invariant loops are unsupported.
+
+Functions returning `?T` or `!T` can return an integer or Boolean payload. They can also
+return `none` or `error('message')`, respectively. Handle a direct call with an `if` binding,
+an `or` block containing one fallback expression or return, or a matching `?` or `!` inside
+another fallible function. Only the failure path evaluates the fallback. Propagation checks
+deferred assertions on the failure exit. The verifier skips error inspection, fallible
+parameters and contracts on fallible functions.
+
 ## Supported verification subset
 
 | Area | Supported |
@@ -266,6 +309,8 @@ options. This command does not enable `direct_array_access` or change ordinary b
 | Boolean operations | `!`, `&&`, `\|\|`, including short-circuit guards |
 | Conversions | Supported integer casts, with value-preservation obligations |
 | Containers | Immutable `.len` and indexed reads, bounds checks, scalar literals |
+| Maps | Local scalar values, int or literal string keys, membership, reads and writes |
+| Options and results | Scalar payloads, guarded calls, fallback expressions and propagation |
 | Constants | Lazily checked supported scalar and array initializers |
 | Control flow | `if`/`else`, conditional values, scalar literal `match`, blocks, early returns |
 | Loops | Bounded literal ranges and conditional loops with explicit invariants |
@@ -281,7 +326,7 @@ C backend; FastC, native backends, and alternative modes that change semantics a
 
 Functions using unsupported loop forms, recursion, generics, function values, floating-point
 or 128-bit arithmetic, increment/decrement, other multiple assignments, unsupported `match` forms,
-maps, globals, shared memory, unsupported `defer` forms, unsafe code, or compile-time constructs
+globals, shared memory, unsupported `defer` forms, unsafe code, or compile-time constructs
 are skipped. This also applies to unsupported code in unreachable branches.
 Unrelated declarations remain available to the compiler check.
 The `inline`, `direct_array_access`, and `ignore_overflow` attributes are
@@ -389,10 +434,10 @@ comparisons and positional literals. Use a separate local for an `if` or `match`
 in a field initializer or in a call that takes a struct.
 
 Methods take named immutable struct receivers. The verifier checks the method independently
-and expands value-returning calls with the actual receiver and arguments. Each function can
-expand up to 64 calls, including nested calls. This budget also covers calls returning values
-from functions with reference parameters and workers without contracts. Further expansion
-skips the function.
+and expands value-returning calls with the actual receiver and arguments. A function can
+expand up to 64 method and fallible calls combined, including nested calls. This budget also
+covers calls returning values from functions with reference parameters and workers without
+contracts. Further expansion skips that function.
 Mutable, pointer and static receivers, recursion and contracts on methods remain unsupported.
 
 ### References and local heap objects

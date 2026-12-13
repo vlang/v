@@ -1,10 +1,16 @@
 # verify
 
 `v.verify` generates and solves verification conditions for contracts, assertions,
-arithmetic safety, immutable indexed reads, private channel operations and worker waits in
-the experimental subset used by `v verify`. Local references track updates to the same scalar
-or struct object. The model assumes live read-only reference inputs, successful allocation
-and isolated workers. It does not verify general heap lifetimes or thread scheduling.
+arithmetic safety, indexed reads, local maps, scalar Option and Result calls, private channel
+operations and worker waits in the experimental subset used by `v verify`.
+
+Map lookups track presence separately from the value. The verifier expands fallible callees
+with the actual arguments and checks handlers under the corresponding success or failure
+condition. Local references track updates to the same scalar or struct object. The model
+assumes live read-only reference inputs, successful allocation and isolated workers. It does
+not verify general heap lifetimes or thread scheduling. Fallible calls, read-only reference
+functions and workers without contracts share a 64-call expansion limit with value-returning
+methods.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,

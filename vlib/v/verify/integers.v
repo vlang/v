@@ -33,6 +33,7 @@ fn (typ Scalar) name() string {
 		.reference { 'reference' }
 		.channel { 'channel' }
 		.worker { 'thread' }
+		.dictionary { 'map' }
 		.void { 'void' }
 	}
 }
