@@ -150,12 +150,10 @@ fn test_decode_qpack_encoder_instruction_propagates_oversized_integer_error() {
 	// Set Dynamic Table Capacity: pattern '001', 5-bit prefix forcing
 	// continuation, with enough continuation bytes to exceed
 	// qpack_max_prefixed_int -- genuinely malformed, not truncated.
-	mut buf := [u8(0x3f)] // 5-bit prefix, max_prefix=31, forces continuation
-	for _ in 0 .. 10 {
-		buf << 0xff
-	}
-	buf << 0x7f
-	if _ := decode_qpack_encoder_instruction(buf) {
+	mut buf := [12]u8{init: 0xff} // ten continuation bytes between prefix and terminator
+	buf[0] = 0x3f
+	buf[11] = 0x7f
+	if _ := decode_qpack_encoder_instruction(buf[..]) {
 		assert false, 'expected a propagated error for an over-limit integer'
 	} else {
 		assert err.msg().contains('exceeds implementation limit')
