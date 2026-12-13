@@ -877,10 +877,11 @@ pub fn (mut m map) reserve(n u32) {
 }
 
 // reserve_growth_fits reports whether the metadata table can still double
-// from `index`: the table's byte size is a u32, so its slot count is bounded
-// by max_u32 / sizeof(u32).
+// from `index`: its byte size must fit both the u32 intermediate of
+// `meta_bytes` and the signed int accepted by map_allocate_metas.
 fn (m &VMapData) reserve_growth_fits(index u32) bool {
-	max_slots := u64(max_u32) / u64(sizeof(u32))
+	max_meta_bytes := if u64(max_int) < u64(max_u32) { u64(max_int) } else { u64(max_u32) }
+	max_slots := max_meta_bytes / u64(sizeof(u32))
 	return u64(index) * 2 + 4 + u64(m.extra_metas) <= max_slots
 }
 

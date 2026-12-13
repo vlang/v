@@ -648,11 +648,25 @@ fn (mut m map) reserve_metas(meta_bytes u32) {
 	}
 }
 
+// reserve_growth_fits reports whether the metadata table can still double
+// from `index`: its byte size must fit both the u32 intermediate of
+// `meta_bytes` and the signed int accepted by the allocator.
+fn (m &map) reserve_growth_fits(index u32) bool {
+	max_meta_bytes := if u64(max_int) < u64(max_u32) { u64(max_int) } else { u64(max_u32) }
+	max_slots := max_meta_bytes / u64(sizeof(u32))
+	return u64(index) * 2 + 4 + u64(m.extra_metas) <= max_slots
+}
+
 // reserve ensures that the map can store at least `n` entries without rehashing.
 pub fn (mut m map) reserve(n u32) {
 	if m.len == 0 {
 		old_index := m.even_index
 		for u64(n) * 5 > u64(m.even_index) * 2 {
+			// Without this guard the even index wraps at 0xfffffffe and the
+			// loop never reaches the allocation below.
+			if !m.reserve_growth_fits(m.even_index) {
+				panic('map.reserve: the metadata table cannot hold ${n} entries')
+			}
 			m.even_index = ((m.even_index + 2) << 1) - 2
 			if m.cached_hashbits == 0 {
 				m.shift += max_cached_hashbits
@@ -672,6 +686,9 @@ pub fn (mut m map) reserve(n u32) {
 		}
 	} else {
 		for u64(n) * 5 > u64(m.even_index) * 2 {
+			if !m.reserve_growth_fits(m.even_index) {
+				panic('map.reserve: the metadata table cannot hold ${n} entries')
+			}
 			m.expand()
 		}
 	}
