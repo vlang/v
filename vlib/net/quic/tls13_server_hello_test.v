@@ -77,7 +77,7 @@ fn build_test_key_share_server_entry(group u16, key_exchange []u8) []u8 {
 fn test_parse_server_hello_detects_hello_retry_request() {
 	// KeyShareHelloRetryRequest: just a NamedGroup, no key_exchange data.
 	ks_ext := encode_extension(ext_key_share, [u8(0x00), 0x17]) or { panic(err) }
-	body := build_test_server_hello(hello_retry_request_random[..].clone(), ks_ext, []u8{})
+	body := build_test_server_hello(hello_retry_request_random[..], ks_ext, []u8{})
 
 	result := parse_server_hello(body)!
 	match result {
@@ -108,7 +108,7 @@ fn test_parse_server_hello_hello_retry_request_cookie_only() {
 	cookie_value := [u8(9), 8, 7, 6, 5]
 	cookie_data := build_test_u16_vector(cookie_value)
 	cookie_ext := encode_extension(ext_cookie, cookie_data) or { panic(err) }
-	body := build_test_server_hello(hello_retry_request_random[..].clone(), []u8{}, cookie_ext)
+	body := build_test_server_hello(hello_retry_request_random[..], []u8{}, cookie_ext)
 
 	result := parse_server_hello(body)!
 	match result {
@@ -128,7 +128,7 @@ fn test_parse_server_hello_hello_retry_request_with_cookie() {
 	cookie_value := [u8(1), 2, 3, 4, 5]
 	cookie_data := build_test_u16_vector(cookie_value)
 	cookie_ext := encode_extension(ext_cookie, cookie_data) or { panic(err) }
-	body := build_test_server_hello(hello_retry_request_random[..].clone(), ks_ext, cookie_ext)
+	body := build_test_server_hello(hello_retry_request_random[..], ks_ext, cookie_ext)
 
 	result := parse_server_hello(body)!
 	match result {
@@ -142,11 +142,22 @@ fn test_parse_server_hello_hello_retry_request_with_cookie() {
 	}
 }
 
+const test_supported_versions_ext = encode_extension(ext_supported_versions, [
+	u8(tls_version_1_3 >> 8),
+	u8(tls_version_1_3),
+])!
+
+// Start with the legacy version and a zeroed 32-byte random. The fixed fields
+// through the extensions length take 40 bytes with an empty session ID.
+fn build_test_server_hello_prefix(version u16, variable_len int) []u8 {
+	mut body := []u8{len: 34, cap: 40 + variable_len}
+	body[0] = u8(version >> 8)
+	body[1] = u8(version)
+	return body
+}
+
 fn test_parse_server_hello_rejects_wrong_legacy_version() {
-	mut body := []u8{}
-	body << u8(0x03)
-	body << u8(0x04) // wrong: must be 0x0303
-	body << []u8{len: 32}
+	mut body := build_test_server_hello_prefix(0x0304, 0) // wrong: must be 0x0303
 	body << u8(0)
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
@@ -162,25 +173,17 @@ fn test_parse_server_hello_rejects_wrong_legacy_version() {
 
 fn test_parse_server_hello_rejects_nonempty_session_id_echo() {
 	ks_ext := encode_extension(ext_key_share, [u8(0x00), 0x17, 0x00, 0x01, 0x00]) or { panic(err) }
-	mut body := []u8{}
-	body << u8(0x03)
-	body << u8(0x03)
-	body << []u8{len: 32}
+	extensions_len := ks_ext.len + test_supported_versions_ext.len
+	mut body := build_test_server_hello_prefix(0x0303, 1 + extensions_len)
 	body << u8(1) // non-empty session id echo -- always wrong, we never send one
 	body << u8(0xaa)
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
 	body << u8(0)
-	mut sv := []u8{}
-	sv << u8(tls_version_1_3 >> 8)
-	sv << u8(tls_version_1_3)
-	sv_ext := encode_extension(ext_supported_versions, sv) or { panic(err) }
-	mut extensions := []u8{}
-	extensions << ks_ext
-	extensions << sv_ext
-	body << u8(extensions.len >> 8)
-	body << u8(extensions.len)
-	body << extensions
+	body << u8(extensions_len >> 8)
+	body << u8(extensions_len)
+	body << ks_ext
+	body << test_supported_versions_ext
 	parse_server_hello(body) or {
 		assert err.msg().contains('legacy_session_id_echo')
 		return
@@ -190,24 +193,16 @@ fn test_parse_server_hello_rejects_nonempty_session_id_echo() {
 
 fn test_parse_server_hello_rejects_nonzero_compression_method() {
 	ks_ext := build_test_key_share_server_entry(0x0017, []u8{len: 65})
-	mut body := []u8{}
-	body << u8(0x03)
-	body << u8(0x03)
-	body << []u8{len: 32}
+	extensions_len := ks_ext.len + test_supported_versions_ext.len
+	mut body := build_test_server_hello_prefix(0x0303, extensions_len)
 	body << u8(0)
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
 	body << u8(1) // wrong: must be 0
-	mut sv := []u8{}
-	sv << u8(tls_version_1_3 >> 8)
-	sv << u8(tls_version_1_3)
-	sv_ext := encode_extension(ext_supported_versions, sv) or { panic(err) }
-	mut extensions := []u8{}
-	extensions << ks_ext
-	extensions << sv_ext
-	body << u8(extensions.len >> 8)
-	body << u8(extensions.len)
-	body << extensions
+	body << u8(extensions_len >> 8)
+	body << u8(extensions_len)
+	body << ks_ext
+	body << test_supported_versions_ext
 	parse_server_hello(body) or {
 		assert err.msg().contains('legacy_compression_method')
 		return
@@ -217,10 +212,7 @@ fn test_parse_server_hello_rejects_nonzero_compression_method() {
 
 fn test_parse_server_hello_rejects_missing_supported_versions() {
 	ks_ext := build_test_key_share_server_entry(0x0017, []u8{len: 65})
-	mut body := []u8{}
-	body << u8(0x03)
-	body << u8(0x03)
-	body << []u8{len: 32}
+	mut body := build_test_server_hello_prefix(0x0303, ks_ext.len)
 	body << u8(0)
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
@@ -236,21 +228,14 @@ fn test_parse_server_hello_rejects_missing_supported_versions() {
 }
 
 fn test_parse_server_hello_rejects_missing_key_share() {
-	mut sv := []u8{}
-	sv << u8(tls_version_1_3 >> 8)
-	sv << u8(tls_version_1_3)
-	sv_ext := encode_extension(ext_supported_versions, sv) or { panic(err) }
-	mut body := []u8{}
-	body << u8(0x03)
-	body << u8(0x03)
-	body << []u8{len: 32}
+	mut body := build_test_server_hello_prefix(0x0303, test_supported_versions_ext.len)
 	body << u8(0)
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
 	body << u8(0)
-	body << u8(sv_ext.len >> 8)
-	body << u8(sv_ext.len)
-	body << sv_ext
+	body << u8(test_supported_versions_ext.len >> 8)
+	body << u8(test_supported_versions_ext.len)
+	body << test_supported_versions_ext
 	parse_server_hello(body) or {
 		assert err.msg().contains('key_share')
 		return
@@ -262,24 +247,16 @@ fn test_parse_server_hello_rejects_empty_key_exchange() {
 	// group=0017, key_exchange_len=0000, no key_exchange bytes -- violates
 	// RFC 8446 §4.2.8's opaque key_exchange<1..2^16-1> minimum.
 	ks_ext := encode_extension(ext_key_share, [u8(0x00), 0x17, 0x00, 0x00]) or { panic(err) }
-	mut sv := []u8{}
-	sv << u8(tls_version_1_3 >> 8)
-	sv << u8(tls_version_1_3)
-	sv_ext := encode_extension(ext_supported_versions, sv) or { panic(err) }
-	mut body := []u8{}
-	body << u8(0x03)
-	body << u8(0x03)
-	body << []u8{len: 32}
+	extensions_len := ks_ext.len + test_supported_versions_ext.len
+	mut body := build_test_server_hello_prefix(0x0303, extensions_len)
 	body << u8(0)
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
 	body << u8(0)
-	mut extensions := []u8{}
-	extensions << ks_ext
-	extensions << sv_ext
-	body << u8(extensions.len >> 8)
-	body << u8(extensions.len)
-	body << extensions
+	body << u8(extensions_len >> 8)
+	body << u8(extensions_len)
+	body << ks_ext
+	body << test_supported_versions_ext
 	parse_server_hello(body) or {
 		assert err.msg().contains('must not be empty')
 		return
@@ -460,7 +437,7 @@ fn test_parse_server_hello_rejects_unsolicited_alpn() {
 fn test_parse_server_hello_hello_retry_request_rejects_unsolicited_extension() {
 	ks_ext := encode_extension(ext_key_share, [u8(0x00), 0x17]) or { panic(err) }
 	alpn_ext := encode_extension(ext_alpn, [u8(0), 3, 2, u8(`h`), u8(`3`)]) or { panic(err) }
-	body := build_test_server_hello(hello_retry_request_random[..].clone(), ks_ext, alpn_ext)
+	body := build_test_server_hello(hello_retry_request_random[..], ks_ext, alpn_ext)
 	parse_server_hello(body) or {
 		assert err.msg().contains('HelloRetryRequest')
 		assert err.code() == int(tls_alert_to_quic_error(.unsupported_extension))
