@@ -36,6 +36,19 @@ fn (mut r TwoByteReader) read(mut buf []u8) !int {
 	return min
 }
 
+fn chunked_string_reader(data string) StringReader {
+	// Each refill reserves io.read_all_len bytes after the data already read.
+	return StringReader.new(
+		reader:       &TwoByteReader{ data: data }
+		initial_size: io.read_all_len + data.len
+	)
+}
+
+fn free_chunked_reader(mut reader StringReader) {
+	// The test owns the builder and no returned data escapes the test.
+	unsafe { reader.free() }
+}
+
 fn read_from_reader_interface(mut r io.Reader, mut buf []u8) !int {
 	return r.read(mut buf)
 }
@@ -257,39 +270,31 @@ fn test_fill_buffer_until_many() {
 }
 
 fn test_read_all_bytes_false() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := chunked_string_reader('12345')
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_all_bytes(false)! == [u8(49), 50]
 	assert reader.read_all_bytes(false)! == [u8(51), 52]
 	assert reader.read_all_bytes(false)! == [u8(53)]
 }
 
 fn test_read_all_bytes_true() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := chunked_string_reader('12345')
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_all_bytes(false)! == [u8(49), 50]
 	assert reader.read_all_bytes(true)! == [u8(51), 52, 53]
 }
 
 fn test_read_all_false() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := chunked_string_reader('12345')
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_all(false)! == '12'
 	assert reader.read_all(false)! == '34'
 	assert reader.read_all(false)! == '5'
 }
 
 fn test_read_all_true() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := chunked_string_reader('12345')
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_all(false)! == '12'
 	assert reader.read_all(true)! == '345'
 }
@@ -361,57 +366,45 @@ fn test_read_many() {
 }
 
 fn test_read_line_2() {
-	mut two := TwoByteReader{
-		data: '12345\n67890'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := chunked_string_reader('12345\n67890')
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_line()! == '12345'
 	assert reader.read_line()! == '67890'
 }
 
 fn test_read_line_3() {
-	mut two := TwoByteReader{
-		data: '12345\t67890'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := chunked_string_reader('12345\t67890')
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_line(delim: `\t`)! == '12345'
 	assert reader.read_line()! == '67890'
 }
 
 fn test_read_line_4() {
-	mut two := TwoByteReader{
-		data: '12345\t67890'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := chunked_string_reader('12345\t67890')
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_line(delim: `\t`)! == '12345'
 	assert reader.read_line(delim: `\t`)! == '67890'
 }
 
 fn test_read_line_5() {
-	mut two := TwoByteReader{
-		data: '\n12345\n67890'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := chunked_string_reader('\n12345\n67890')
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_line()! == ''
 	assert reader.read_line()! == '12345'
 	assert reader.read_line()! == '67890'
 }
 
 fn test_read_line_6() {
-	mut two := TwoByteReader{
-		data: '\r\n12345\r\n67890'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := chunked_string_reader('\r\n12345\r\n67890')
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_line()! == ''
 	assert reader.read_line()! == '12345'
 	assert reader.read_line()! == '67890'
 }
 
 fn test_read_line_7() {
-	mut two := TwoByteReader{
-		data: '1234567890'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := chunked_string_reader('1234567890')
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_line(delim: `6`)! == '12345'
 	assert reader.read_line(delim: `6`)! == '7890'
 	assert reader.read_line() or { '777' } == '777'
