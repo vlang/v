@@ -5259,10 +5259,10 @@ fn make_alias() &Bare {
 	assert param_body.contains('v3_aligned_memdup(&__esc_1,')
 	assert param_body.count('v3_aligned_memdup(') == 1
 	assert param_body.contains('sizeof(main__Bare)')
-	assert param_body.contains('__alignof__(main__Bare)')
+	assert param_body.contains('V_ALIGNOF(main__Bare)')
 	make_direct_body := c_fn_body(c_source, 'main__Bare* make_direct(void) {')
-	assert make_direct_body.contains('v3_aligned_memdup(&(main__Bare){.x = 5}, sizeof(main__Bare), __alignof__(main__Bare))'), make_direct_body
-	assert !c_source.contains('__alignof__(Bare)')
+	assert make_direct_body.contains('v3_aligned_memdup(&(main__Bare){.x = 5}, sizeof(main__Bare), V_ALIGNOF(main__Bare))'), make_direct_body
+	assert !c_source.contains('V_ALIGNOF(Bare)')
 	assert c_source.contains('v3_aligned_memdup(&__assoc_')
 	out := run_good(v3_bin, 'bare_aligned_attribute_cgen', source)
 	assert out == '29'

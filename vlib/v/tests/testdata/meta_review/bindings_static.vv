@@ -1,7 +1,7 @@
 module main
 
 const it = 100
-const value = 'module constant'
+const selected_value = 'module constant'
 
 struct Methods {}
 
@@ -31,9 +31,9 @@ fn main() {
 	ch := chan u16{cap: 1}
 	ch <- u16(7)
 	select {
-		value := <-ch {
-			assert $comptime(int(sizeof(value))) == int(sizeof(u16))
-			assert value == 7
+		selected_value := <-ch {
+			assert $comptime(int(sizeof(selected_value))) == int(sizeof(u16))
+			assert selected_value == 7
 		}
 	}
 	println('static meta bindings ok')

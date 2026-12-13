@@ -37,6 +37,13 @@ fn cached_export_objects(cache string) map[string]string {
 	return objects
 }
 
+fn write_cached_export_fixture(path string, content string) ! {
+	os.write_file(path, content)!
+	// The immutable cache inputs must predate the compiler's build-start marker.
+	mtime := os.file_last_mod_unix(path) - 5
+	os.utime(path, mtime, mtime)!
+}
+
 fn test_cached_export_initialization_is_independent_of_main_shape() {
 	// These hosts support the module object cache with both their default
 	// TinyCC backend and GCC/Clang. MSVC and Windows TinyCC do not use it.
@@ -46,8 +53,8 @@ fn test_cached_export_initialization_is_independent_of_main_shape() {
 	root := os.join_path(os.vtmp_dir(), 'cached_export_init_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'exportprobe'))!
 	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'cached_export_init' }\n")!
-	os.write_file(os.join_path(root, 'exportprobe', 'probe.v'), "module exportprobe
+	write_cached_export_fixture(os.join_path(root, 'v.mod'), "Module { name: 'cached_export_init' }\n")!
+	write_cached_export_fixture(os.join_path(root, 'exportprobe', 'probe.v'), "module exportprobe
 import os
 
 fn init() {
@@ -79,8 +86,8 @@ assert C.cached_export_argc() == 3
 assert C.cached_export_argc() == 3
 println(os.args[1..].join(','))
 "
-	os.write_file(os.join_path(root, 'implicit.c.v'), prefix + body)!
-	os.write_file(os.join_path(root, 'explicit.c.v'), prefix + 'fn main() {\n' + body + '}\n')!
+	write_cached_export_fixture(os.join_path(root, 'implicit.c.v'), prefix + body)!
+	write_cached_export_fixture(os.join_path(root, 'explicit.c.v'), prefix + 'fn main() {\n' + body + '}\n')!
 
 	// Exercise actual module objects with the caller's compiler. Inherited
 	// source-only flags and raw C flags would disable this cache configuration.
@@ -129,8 +136,8 @@ fn test_cached_naked_export_has_no_runtime_initialization_call() {
 	root := os.join_path(os.vtmp_dir(), 'cached_naked_export_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'exportprobe'))!
 	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'cached_naked_export' }\n")!
-	os.write_file(os.join_path(root, 'exportprobe', 'probe.v'), "module exportprobe
+	write_cached_export_fixture(os.join_path(root, 'v.mod'), "Module { name: 'cached_naked_export' }\n")!
+	write_cached_export_fixture(os.join_path(root, 'exportprobe', 'probe.v'), "module exportprobe
 
 @[export: 'cached_naked_value']
 pub fn value() int {
@@ -138,7 +145,7 @@ pub fn value() int {
 }
 ")!
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, "import exportprobe
+	write_cached_export_fixture(source, "import exportprobe
 
 @[_naked; export: 'naked_probe']
 fn naked_probe() {
