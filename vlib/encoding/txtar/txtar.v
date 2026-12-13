@@ -64,7 +64,8 @@ fn find_file_marker(data string) (string, string, string) {
 	return '', '', ''
 }
 
-// is_marker checks whether the data begins with a file marker line.
+// is_marker checks whether the data begins with a file marker line,
+// `-- name --`, which may end with \n or \r\n.
 // If so, it returns the name from the line, and the data after the line.
 // Otherwise it returns name == "".
 fn is_marker(data string) (string, string) {
@@ -76,6 +77,10 @@ fn is_marker(data string) (string, string) {
 	i := data.index_u8(`\n`)
 	if i >= 0 {
 		ndata, after = data[..i], data[i + 1..]
+		if ndata.ends_with('\r') {
+			// a marker line may end with \r\n
+			ndata = ndata[..ndata.len - 1]
+		}
 	}
 	if !(ndata.ends_with(mend) && ndata.len >= mstart.len + mend.len) {
 		return '', ''
