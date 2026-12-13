@@ -192,3 +192,17 @@ fn test_short_identity_rejected() ! {
 	short := bech32_encode(bech32_hrp_identity, convert_bits([]u8{len: 16}, 8, 5, true)!).to_upper()
 	assert identity_to_recipient_fails(short)
 }
+
+fn test_scrypt_work_factor_respects_buffer_limit() ! {
+	assert parse_work_factor('20')! == 20
+	for factor in [21, 22] {
+		if _ := parse_work_factor(factor.str()) {
+			assert false, 'accepted a work factor that exceeds the scrypt buffer limit'
+		}
+		if _ := encrypt_with_passphrase_work_factor([], 'example', factor) {
+			assert false, 'accepted an unsupported work factor'
+		} else {
+			assert err.msg().contains('work factor')
+		}
+	}
+}

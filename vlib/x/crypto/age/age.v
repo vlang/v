@@ -36,8 +36,9 @@ const scrypt_salt_size = 16
 const default_work_factor = 18
 
 // max_work_factor is the largest scrypt log2(N) accepted when decrypting.
-// It bounds the memory a crafted file can make the process allocate.
-const max_work_factor = 22
+// With r = 8, scrypt needs 1024 * 2^factor bytes. A factor of 21
+// exceeds crypto.scrypt's signed array size limit.
+const max_work_factor = 20
 
 // zero_nonce is the fixed all-zero 12-byte ChaCha20-Poly1305 nonce used to
 // wrap the file key.
@@ -320,7 +321,7 @@ pub fn encrypt_with_passphrase(plaintext []u8, passphrase string) ![]u8 {
 
 // encrypt_with_passphrase_work_factor encrypts plaintext with a passphrase,
 // using 2^work_factor as the scrypt N parameter. work_factor must be between
-// 1 and 22.
+// 1 and 20.
 pub fn encrypt_with_passphrase_work_factor(plaintext []u8, passphrase string, work_factor int) ![]u8 {
 	file_key := rand.bytes(file_key_size)!
 	salt := rand.bytes(scrypt_salt_size)!

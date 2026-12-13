@@ -49,7 +49,8 @@ fn main() {
 ```
 
 `encrypt_with_passphrase` uses a scrypt work factor of 2^18. Use
-`encrypt_with_passphrase_work_factor` to choose another value between 1 and 22.
+`encrypt_with_passphrase_work_factor` to choose another value between 1 and 20.
+The default requires 256 MiB of scrypt working memory. The maximum requires 1 GiB.
 
 ## Errors
 
