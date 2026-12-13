@@ -613,7 +613,7 @@ fn test_draw_text_block_restores_the_space_width() {
 }
 
 fn test_draw_text_block_left_is_drawn_from_the_left_edge() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 60)
 	bmp.align = .left
 	bmp.init_filler()
@@ -631,7 +631,7 @@ fn test_draw_text_block_left_is_drawn_from_the_left_edge() {
 }
 
 fn test_draw_text_block_center_and_right_offset_the_same_ink() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut left := new_bmp(&tf, 200, 60)
 	left.align = .left
 	left.init_filler()
@@ -679,7 +679,7 @@ fn test_draw_text_block_center_and_right_offset_the_same_ink() {
 }
 
 fn test_draw_text_block_justify_aligns_from_the_left() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 60)
 	// `.justify` is a text alignment value with no offset of its own, so it
 	// lays out exactly like `.left`.
@@ -698,7 +698,7 @@ fn test_draw_text_block_justify_aligns_from_the_left() {
 }
 
 fn test_draw_text_block_justify_spreads_spaces_to_fill_the_block() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut plain := new_bmp(&tf, 200, 60)
 	plain.init_filler()
 	plain.draw_text_block('A A A', Text_block{
@@ -730,7 +730,7 @@ fn test_draw_text_block_justify_spreads_spaces_to_fill_the_block() {
 }
 
 fn test_draw_text_block_wraps_only_when_cut_lines_is_set() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	line := 'AA AA AA AA AA AA AA AA AA AA AA AA AA AA'
 	mut cutting := new_bmp(&tf, 200, 60)
 	cutting.init_filler()
@@ -758,7 +758,7 @@ fn test_draw_text_block_wraps_only_when_cut_lines_is_set() {
 }
 
 fn test_draw_text_block_splits_on_newlines() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 60)
 	bmp.init_filler()
 	// Both lines fit the block, so they are drawn one under the other rather
@@ -773,7 +773,7 @@ fn test_draw_text_block_splits_on_newlines() {
 }
 
 fn test_draw_text_block_of_an_empty_string_draws_nothing() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 60)
 	bmp.init_filler()
 	bmp.draw_text_block('', Text_block{
@@ -786,7 +786,7 @@ fn test_draw_text_block_of_an_empty_string_draws_nothing() {
 }
 
 fn test_draw_text_block_drops_a_line_when_its_first_word_overflows() {
-	tf := load_font()
+	tf := font_for_layout_tests()
 	mut bmp := new_bmp(&tf, 200, 60)
 	bmp.init_filler()
 	// `AA` is 32 px wide on its own, which does not fit a 30 px block, so the
@@ -1105,7 +1105,8 @@ fn test_kern_table_is_loaded() {
 }
 
 fn test_next_kern_returns_zero_without_a_pair() {
-	mut tf := load_font()
+	mut tf := bitmap_font
+	tf.kern = bitmap_font.kern.clone()
 	// This font's kern table has no pair for the glyphs of `A` and `V`, so
 	// every lookup returns (0, 0) and the sum does too.
 	x1, y1 := tf.next_kern(1)
@@ -1120,7 +1121,8 @@ fn test_next_kern_returns_zero_without_a_pair() {
 }
 
 fn test_reset_kern_keeps_next_kern_usable() {
-	mut tf := load_font()
+	mut tf := bitmap_font
+	tf.kern = bitmap_font.kern.clone()
 	tf.next_kern(36)
 	tf.reset_kern()
 	x, y := tf.next_kern(36)
