@@ -128,12 +128,16 @@ fn matched_field(index int, keep bool) {
 }
 fn same_slot(index int) {
  mut cols := [Col{name: 'same'.clone()}]
+ before := usize(cols[index].name.str)
  cols[index] = cols[index]
+ assert usize(cols[index].name.str) != before
  assert cols[index].name == 'same'
 }
 fn moved_slot(source int, target int) {
  mut cols := [Col{name: 'kept'.clone()}, Col{name: 'old'.clone()}]
  cols[target] = cols[source]
+ assert cols[source].name == 'kept'
+ assert cols[source].name.str != cols[target].name.str
  assert cols[target].name == 'kept'
  cols[source] = Col{name: 'replacement'.clone()}
  assert cols[source].name == 'replacement'
@@ -142,6 +146,8 @@ fn moved_slot(source int, target int) {
 fn static_moved_slot() {
  mut cols := [Col{name: 'kept'.clone()}, Col{name: 'old'.clone()}]
  cols[1] = cols[0]
+ assert cols[0].name == 'kept'
+ assert cols[0].name.str != cols[1].name.str
  assert cols[1].name == 'kept'
  cols[0] = Col{name: 'replacement'.clone()}
  assert cols[0].name == 'replacement'
@@ -151,6 +157,8 @@ fn saved_static(target int) {
  mut cols := [Bundle{value: Col{name: 'kept'.clone()}, sibling: 'kept sibling'.clone()},
   Bundle{value: Col{name: 'old'.clone()}, sibling: 'old sibling'.clone()}]
  saved := cols[0]
+ assert saved.value.name.str != cols[0].value.name.str
+ assert saved.sibling.str != cols[0].sibling.str
  cols[target] = Bundle{value: Col{name: 'replacement'.clone()}, sibling: 'replacement sibling'.clone()}
  assert saved.value.name == 'kept'
  assert saved.sibling == 'kept sibling'
@@ -161,6 +169,8 @@ fn saved_dynamic(source int, target int) {
  mut cols := [Bundle{value: Col{name: 'kept'.clone()}, sibling: 'kept sibling'.clone()},
   Bundle{value: Col{name: 'old'.clone()}, sibling: 'old sibling'.clone()}]
  saved := cols[source]
+ assert saved.value.name.str != cols[source].value.name.str
+ assert saved.sibling.str != cols[source].sibling.str
  cols[target] = Bundle{value: Col{name: 'replacement'.clone()}, sibling: 'replacement sibling'.clone()}
  assert saved.value.name == 'kept'
  assert saved.sibling == 'kept sibling'
@@ -335,6 +345,8 @@ fn test_autofree_releases_replaced_array_elements() {
 			'-d', 'trace_free', ...sanitizer_args, ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert !out.output.contains('double string.free()'), out.output
+		// Reads from owned arrays clone each string. Count those copies as well
+		// as the original elements, replacements and dynamic array backing store.
 		for region, expected in {
 			'replacements':           3
 			'nested':                 4
@@ -347,13 +359,13 @@ fn test_autofree_releases_replaced_array_elements() {
 			'conditional_fresh':      3
 			'matched':                3
 			'matched_fresh':          3
-			'self':                   2
-			'moved':                  4
-			'static_moved':           4
-			'saved_static_same':      7
-			'saved_static_distinct':  7
-			'saved_dynamic_same':     7
-			'saved_dynamic_distinct': 7
+			'self':                   3
+			'moved':                  5
+			'static_moved':           5
+			'saved_static_same':      9
+			'saved_static_distinct':  9
+			'saved_dynamic_same':     9
+			'saved_dynamic_distinct': 9
 			'saved_field':            6
 			'saved_fixed_field':      5
 			'borrowed':               4

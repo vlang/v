@@ -83,6 +83,36 @@ fn iteration_result() []int {
 ', '[5, 103, 10, 28, 585, 5, 103, 28, 585, 5, 3]\n')
 }
 
+fn test_eval_iteration_observes_index_only_growth_and_shortened_sources() {
+	review_iteration_matches_native('
+fn iteration_result() []int {
+	mut growing := [1, 2, 3]
+	mut last_index := -1
+	for i, _ in growing {
+		if growing.len < 6 { growing << 0 }
+		last_index = i
+	}
+	mut shortened_array := [1, 2, 3, 4]
+	mut array_turns := 0
+	for _ in shortened_array { shortened_array = [7, 8]; array_turns++ }
+	mut emptied_array := [1, 2, 3]
+	mut empty_array_turns := 0
+	for _ in emptied_array { emptied_array = []int{}; empty_array_turns++ }
+	mut shortened_text := "abcd"
+	mut string_turns := 0
+	for _ in shortened_text { shortened_text = "xy"; string_turns++ }
+	mut emptied_text := "abc"
+	mut empty_string_turns := 0
+	for _ in emptied_text { emptied_text = ""; empty_string_turns++ }
+	mut end := 5
+	mut range_turns := 0
+	for _ in 0 .. end { end = 2; range_turns++ }
+	return [last_index, array_turns, empty_array_turns, string_turns, empty_string_turns,
+		range_turns]
+}
+', '[5, 2, 1, 2, 1, 2]\n')
+}
+
 fn test_eval_iteration_captures_calls_slices_and_effectful_lvalues_once() {
 	review_iteration_matches_native('
 struct IterationCounter {

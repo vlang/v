@@ -1,0 +1,14 @@
+vlib/v/checker/tests/unsafe_interface_implementation_err.vv:14:12: error: `&Device` cannot implement method `read` of interface `Reader` with an `@[unsafe]` method
+   12 | fn main() {
+   13 |     device := &Device{}
+   14 |     reader := Reader(device)
+      |               ~~~~~~~~~~~~~~
+   15 |     println(reader.read())
+   16 | }
+vlib/v/checker/tests/unsafe_interface_implementation_err.vv:14:12: error: `&Device` does not implement interface `Reader`, cannot cast `&Device` to interface `Reader`
+   12 | fn main() {
+   13 |     device := &Device{}
+   14 |     reader := Reader(device)
+      |               ~~~~~~~~~~~~~~
+   15 |     println(reader.read())
+   16 | }
