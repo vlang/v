@@ -65,7 +65,7 @@ fn (mut w StreamBitWriter) finish() []u8 {
 // fixed_huffman_stream builds a raw DEFLATE stream from fixed-Huffman
 // lit/len symbols. Each entry is `[symbol, distance_symbol]`, with -1 meaning
 // the symbol is a literal that carries no distance code.
-fn fixed_huffman_stream(pairs [][]int) []u8 {
+fn fixed_huffman_stream(pairs [][2]int) []u8 {
 	mut w := StreamBitWriter{}
 	w.write(1, 1) // BFINAL
 	w.write(1, 2) // BTYPE=01, fixed Huffman
@@ -255,13 +255,8 @@ fn test_decompress_raw_with_consumed_counts_input_bytes() {
 
 fn test_manual_fixed_huffman_stream_roundtrip() {
 	// 'A' followed by a length 3 / distance 1 match repeats it three more times.
-	pairs := [[0x41, -1], [257, 0]]
-	stream := fixed_huffman_stream(pairs)
-	// The writer has finished reading the test-owned symbol pairs.
-	for pair in pairs {
-		unsafe { pair.free() }
-	}
-	unsafe { pairs.free() }
+	pairs := [[0x41, -1]!, [257, 0]!]!
+	stream := fixed_huffman_stream(pairs[..])
 	expected_encoded := [u8(0x73), 0x04, 0x02, 0x00]
 	assert stream == expected_encoded
 	res := decompress_raw_with_consumed(stream)!
@@ -278,8 +273,8 @@ fn test_manual_fixed_huffman_stream_roundtrip() {
 }
 
 fn test_inflate_rejects_bad_stored_block_length() {
-	bad := [u8(0x01), 0x03, 0x00, 0x00, 0x00, `a`, `b`, `c`]
-	decompress(bad) or {
+	bad := [u8(0x01), 0x03, 0x00, 0x00, 0x00, `a`, `b`, `c`]!
+	decompress(bad[..]) or {
 		assert err.msg() == 'inflate: bad stored block length'
 		return
 	}
@@ -295,8 +290,8 @@ fn test_inflate_rejects_reserved_block_type() {
 }
 
 fn test_inflate_rejects_truncated_stored_block() {
-	truncated := [u8(0x01), 0x05, 0x00, 0xfa, 0xff, 0x61]
-	decompress(truncated) or {
+	truncated := [u8(0x01), 0x05, 0x00, 0xfa, 0xff, 0x61]!
+	decompress(truncated[..]) or {
 		assert err.msg() == 'inflate: unexpected end of stream'
 		return
 	}
@@ -305,7 +300,8 @@ fn test_inflate_rejects_truncated_stored_block() {
 
 fn test_inflate_rejects_distance_past_output_start() {
 	// A length/distance pair emitted before any literal exists.
-	stream := fixed_huffman_stream([[257, 0]])
+	pairs := [[257, 0]!]!
+	stream := fixed_huffman_stream(pairs[..])
 	assert stream == [u8(0x03), 0x02, 0x00]
 	decompress(stream) or {
 		assert err.msg() == 'inflate: distance past output start'
@@ -317,7 +313,8 @@ fn test_inflate_rejects_distance_past_output_start() {
 fn test_inflate_rejects_invalid_length_symbol() {
 	// Symbol 286 has no RFC 1951 meaning, although it is a valid code point in
 	// the fixed lit/len tree.
-	stream := fixed_huffman_stream([[286, -1]])
+	pairs := [[286, -1]!]!
+	stream := fixed_huffman_stream(pairs[..])
 	assert stream == [u8(0x1b), 0x03, 0x00]
 	decompress(stream) or {
 		assert err.msg() == 'inflate: invalid length symbol 286'
@@ -341,13 +338,13 @@ fn test_validate_zlib_header_reports_payload_start() {
 
 fn test_validate_zlib_header_rejects_preset_dictionary() {
 	// 0x78bb satisfies (CMF*256+FLG) % 31 == 0 while setting FDICT.
-	preset := [u8(0x78), 0xbb, 0x03, 0x00, 0x00, 0x00, 0x01]
-	if _ := validate_zlib_header(preset) {
+	preset := [u8(0x78), 0xbb, 0x03, 0x00, 0x00, 0x00, 0x01]!
+	if _ := validate_zlib_header(preset[..]) {
 		assert false, 'header should reject a preset dictionary'
 	} else {
 		assert err.msg() == 'invalid zlib stream: preset dictionary not supported'
 	}
-	decompress(preset) or {
+	decompress(preset[..]) or {
 		assert err.msg() == 'invalid zlib stream: preset dictionary not supported'
 		return
 	}
@@ -355,15 +352,15 @@ fn test_validate_zlib_header_rejects_preset_dictionary() {
 }
 
 fn test_validate_zlib_header_rejects_malformed_headers() {
-	for data in [[]u8{}, [u8(0x78)]] {
+	for data in [[]u8{}, [u8(0x78)]]! {
 		if _ := validate_zlib_header(data) {
 			assert false, 'truncated header must be rejected'
 		} else {
 			assert err.msg() == 'invalid zlib stream: too short'
 		}
 	}
-	for i, data in [[u8(0x79), 0x9c], [u8(0x78), 0x9d]] {
-		if _ := validate_zlib_header(data) {
+	for i, data in [[u8(0x79), 0x9c]!, [u8(0x78), 0x9d]!]! {
+		if _ := validate_zlib_header(data[..]) {
 			assert false, 'malformed header must be rejected'
 		} else {
 			expected := ['unsupported compression method', 'bad header checksum'][i]
@@ -374,8 +371,8 @@ fn test_validate_zlib_header_rejects_malformed_headers() {
 
 fn test_validate_zlib_header_rejects_cinfo_above_7() {
 	// Both headers have a valid FCHECK, so validation must reject CINFO.
-	for data in [[u8(0x88), 0x1c], [u8(0xf8), 0x00]] {
-		if _ := validate_zlib_header(data) {
+	for data in [[u8(0x88), 0x1c]!, [u8(0xf8), 0x00]!]! {
+		if _ := validate_zlib_header(data[..]) {
 			assert false, 'invalid CINFO must be rejected: ${data}'
 		} else {
 			assert err.msg() == 'invalid zlib stream: invalid compression info'
@@ -637,8 +634,8 @@ fn test_roundtrip_highly_compressible_data() {
 }
 
 fn test_decompress_routes_by_magic_bytes() {
-	magic := [u8(0x78), 0x9c]
-	decompress(magic) or {
+	magic := [u8(0x78), 0x9c]!
+	decompress(magic[..]) or {
 		assert err.msg() == 'invalid zlib stream: too short'
 		return
 	}
@@ -646,8 +643,8 @@ fn test_decompress_routes_by_magic_bytes() {
 }
 
 fn test_decompress_rejects_two_byte_gzip_magic() {
-	magic := [u8(0x1f), 0x8b]
-	decompress(magic) or {
+	magic := [u8(0x1f), 0x8b]!
+	decompress(magic[..]) or {
 		assert err.msg() == 'invalid gzip stream: too short'
 		return
 	}
