@@ -456,9 +456,9 @@ vlib/net/utils_test.v
 vlib/net/websocket/websocket_proxy_test.v
 vlib/net/websocket/websocket_test.v
 vlib/os/cmdline/cmdline_test.v
-vlib/os/command_test.v
 vlib/os/dir_expansions_and_executable_path_test.v
 vlib/os/environment_test.v
+vlib/os/execute_legacy_test.v
 vlib/os/file_buffering_test.v
 vlib/os/file_le_be_test.v
 vlib/os/file_test.v
