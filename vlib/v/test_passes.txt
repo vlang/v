@@ -1040,7 +1040,6 @@ vlib/v/tests/conditions/ifs/if_cond_with_option_test.v
 vlib/v/tests/conditions/ifs/if_expr_nested_with_option_result_test.v
 vlib/v/tests/conditions/ifs/if_expr_of_multi_stmts_test.v
 vlib/v/tests/conditions/ifs/if_expr_of_option_test.v
-vlib/v/tests/conditions/ifs/if_expr_return_closure_with_locals_test.v
 vlib/v/tests/conditions/ifs/if_expr_with_array_call_test.v
 vlib/v/tests/conditions/ifs/if_expr_with_compound_conds_1_test.v
 vlib/v/tests/conditions/ifs/if_expr_with_compound_conds_2_test.v
@@ -1137,8 +1136,8 @@ vlib/v/tests/consts/const_array_init_order_test.v
 vlib/v/tests/consts/const_array_test.v
 vlib/v/tests/consts/const_c_string_test.v
 vlib/v/tests/consts/const_comptime_eval_before_vinit_test.v
+vlib/v/tests/consts/const_control_char_rune_test.v
 vlib/v/tests/consts/const_embed_test.v
-vlib/v/tests/consts/const_executable_init_order_test.v
 vlib/v/tests/consts/const_fixed_array_containing_references_to_itself_test.v
 vlib/v/tests/consts/const_fixed_array_of_dynamic_arrays_test.v
 vlib/v/tests/consts/const_fixed_array_of_string_value_msvc_test.v
@@ -1589,6 +1588,7 @@ vlib/v/tests/interfaces/interface_as_cast_in_anon_fn_test.v
 vlib/v/tests/interfaces/interface_auto_str_gen_test.v
 vlib/v/tests/interfaces/interface_auto_str_test.v
 vlib/v/tests/interfaces/interface_bound_mut_method_value_issue_26986_test.v
+vlib/v/tests/interfaces/interface_casts_and_uninitialized_fields_test.v
 vlib/v/tests/interfaces/interface_closure_test.v
 vlib/v/tests/interfaces/interface_deep_embedded_fields_regression_test.v
 vlib/v/tests/interfaces/interface_edge_cases/array_of_interfaces_test.v
@@ -1646,7 +1646,6 @@ vlib/v/tests/interfaces/interface_struct_embedding_test.v
 vlib/v/tests/interfaces/interface_struct_test.v
 vlib/v/tests/interfaces/interface_test.v
 vlib/v/tests/interfaces/interface_to_ptr_interface_as_cast_test.v
-vlib/v/tests/interfaces/interface_uninitialized_field_str_test.v
 vlib/v/tests/interfaces/interface_value_semantics_test.v
 vlib/v/tests/interfaces/interface_var_selector_test.v
 vlib/v/tests/interfaces/interface_var_test.v
@@ -1847,8 +1846,8 @@ vlib/v/tests/options/option_selector_test.v
 vlib/v/tests/options/option_selector_unwrap_test.v
 vlib/v/tests/options/option_selector_unwrapping_test.v
 vlib/v/tests/options/option_struct_compare_test.v
+vlib/v/tests/options/option_struct_defaults_and_generic_pointers_test.v
 vlib/v/tests/options/option_struct_field_init_test.v
-vlib/v/tests/options/option_struct_init_default_test.v
 vlib/v/tests/options/option_struct_init_test.v
 vlib/v/tests/options/option_struct_init_with_ref_opt_test.v
 vlib/v/tests/options/option_sumtype_map_test.v
