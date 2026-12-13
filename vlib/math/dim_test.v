@@ -15,7 +15,7 @@ fn test_dim_negative_and_fractional_values() {
 }
 
 fn test_dim_nan_in_either_operand() {
-	for value in [f64(0), 1.0, -1.0, inf(1), inf(-1), nan()] {
+	for value in [f64(0), 1.0, -1.0, inf(1), inf(-1), nan()]! {
 		assert is_nan(dim(nan(), value))
 		assert is_nan(dim(value, nan()))
 	}
@@ -34,8 +34,8 @@ fn test_dim_infinities() {
 
 fn test_dim_zero_is_positive() {
 	negative_zero := copysign(0.0, -1.0)
-	for x in [f64(0), negative_zero] {
-		for y in [f64(0), negative_zero] {
+	for x in [f64(0), negative_zero]! {
+		for y in [f64(0), negative_zero]! {
 			result := dim(x, y)
 			assert result == 0
 			assert !signbit(result)

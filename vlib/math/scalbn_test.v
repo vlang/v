@@ -3,8 +3,8 @@ module math
 // scalbn(x, n) is x * 2**n, and ldexp is documented as exactly that, so the two must
 // agree bit for bit for every exponent in the normal range.
 fn test_scalbn_matches_ldexp() {
-	for n in [-1074, -1000, -1022, -1023, -100, -52, -1, 0, 1, 52, 100, 1000, 1022, 1023] {
-		for x in [f64(1.0), -1.0, 1.5, -2.75, 0.5, 3.0] {
+	for n in [-1074, -1000, -1022, -1023, -100, -52, -1, 0, 1, 52, 100, 1000, 1022, 1023]! {
+		for x in [f64(1.0), -1.0, 1.5, -2.75, 0.5, 3.0]! {
 			assert scalbn(x, n) == ldexp(x, n)
 		}
 	}
@@ -19,7 +19,7 @@ fn test_scalbn_scales_by_exact_powers_of_two() {
 	assert scalbn(1.0, -10) == 0.0009765625
 	assert scalbn(1.0, 52) == 4.503599627370496e+15
 	assert scalbn(1.0, -52) == pow(2.0, -52.0)
-	for n in [-60, -20, -1, 0, 1, 20, 60] {
+	for n in [-60, -20, -1, 0, 1, 20, 60]! {
 		assert scalbn(1.0, n) == pow(2.0, f64(n))
 		assert scalbn(scalbn(1.0, n), -n) == 1.0
 	}
@@ -28,8 +28,8 @@ fn test_scalbn_scales_by_exact_powers_of_two() {
 	assert scalbn(-2.5, -4) == -0.15625
 	assert scalbn(-1.0, 3) == -8.0
 	assert scalbn(3.0, -1) == 1.5
-	for n in [-40, -3, 0, 5, 40] {
-		for x in [f64(1.25), 3.5, -7.75, 0.1] {
+	for n in [-40, -3, 0, 5, 40]! {
+		for x in [f64(1.25), 3.5, -7.75, 0.1]! {
 			assert scalbn(x, n) == x * pow(2.0, f64(n))
 		}
 	}
@@ -78,14 +78,14 @@ fn test_scalbn_zero_and_infinity_pass_through() {
 // frexp and scalbn are inverse operations: f == frac * 2**exp, so scalbn of the
 // decomposition must rebuild f exactly for normals and subnormals alike.
 fn test_scalbn_inverts_frexp() {
-	for x in [f64(1.0), -1.0, 0.5, 1.5, -12.75, 1024.0, 1e-300, 1e300, max_f64] {
+	for x in [f64(1.0), -1.0, 0.5, 1.5, -12.75, 1024.0, 1e-300, 1e300, max_f64]! {
 		frac, exp := frexp(x)
 		assert abs(frac) >= 0.5
 		assert abs(frac) < 1.0
 		assert scalbn(frac, exp) == x
 	}
 	// Zero and the infinities decompose to themselves with exponent 0.
-	for x in [f64(0.0), -0.0, inf(1), inf(-1)] {
+	for x in [f64(0.0), -0.0, inf(1), inf(-1)]! {
 		frac, exp := frexp(x)
 		assert frac == x
 		assert exp == 0
