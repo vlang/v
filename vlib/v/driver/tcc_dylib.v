@@ -42,7 +42,7 @@ fn v3_tcc_dylib_native_closure(a &flat.FlatAst, prefs &pref.Preferences, user_fl
 	}
 	mut args := c_object_compile_flags(flags)
 	language := cache_probe_language(cgen.cache_native_inputs_language(a, prefs.vroot, flags,
-		prefs.c99, prefs.ccompiler, prefs.target), flags)
+		pref.c_std_is_strict(prefs.c_std, prefs.c_extensions), prefs.ccompiler, prefs.target), flags)
 	args << ['-x', language]
 	deps := c_object_dependencies(compiler, args, path)
 	if deps.used_fallback {

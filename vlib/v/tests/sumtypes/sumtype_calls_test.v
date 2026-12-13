@@ -65,13 +65,24 @@ fn test_sum_types() {
 	handle_decl_expr(DeclExprA{})
 }
 
-/*
-#define ExprType_BoolExpr 0
-#define ExprType_BinExpr 1
-#define ExprType_UnaryExpr 2
+struct Empty {}
 
-struct Expr {
-	int   typ;
-	void* obj;
+struct Node[T] {
+	value T
+	next  &Chain[T]
 }
-*/
+
+type Chain[T] = Empty | Node[T]
+
+fn get[T](chain Chain[T]) T {
+	return match chain {
+		Empty { 0 }
+		Node[T] { chain.value }
+	}
+}
+
+fn test_generic_chain_argument_coercion() {
+	end := Chain[f64](Empty{})
+	chain := Node{0.2, &end}
+	assert get(chain) == 0.2
+}
