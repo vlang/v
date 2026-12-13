@@ -16957,32 +16957,19 @@ fn (mut g FlatGen) gen_flag_enum_zero_call(id flat.NodeId, fn_node flat.Node, no
 	if fn_node.kind != .selector || fn_node.value != 'zero' || node.children_count != 1 {
 		return false
 	}
-	base := g.a.child_node(&fn_node, 0)
-	if base.kind != .ident && base.kind != .selector {
+	base_id := g.a.child(&fn_node, 0)
+	base := g.a.nodes[int(base_id)]
+	if base.kind == .ident && g.selector_base_is_value(base.value) {
 		return false
 	}
-	if g.selector_base_is_value(base.value)
-		|| g.selector_call_resolves_to_user_fn(id, base.source_value_id(), fn_node.value) {
+	// Check static methods on the resolved enum. A local type with the same
+	// short name can declare its own zero() without affecting mod.Enum.zero().
+	enum_name := g.enum_from_selector_base_name(base_id) or { return false }
+	if enum_name !in g.tc.flag_enums
+		|| g.selector_call_resolves_to_user_fn(id, enum_name, fn_node.value) {
 		return false
 	}
-	// A module-qualified selector (`mod.Enum.zero()`) must resolve through its
-	// module prefix first: the short name alone can match an unrelated enum in
-	// the caller's module and select the wrong type (or miss the lowering).
-	mut enum_name := g.enum_selector_base_name(base.source_value_id())
-	if base.kind == .selector && base.children_count > 0 {
-		inner := g.a.child_node(base, 0)
-		mod_name := g.import_alias_module(inner.value_text()) or { inner.value_text() }
-		qualified := flat.source_type_composition_two(.qualified, flat.source_type_id(mod_name),
-			flat.source_type_id(base.value_text()))
-		if qualified_name := g.enum_selector_base_name(qualified) {
-			enum_name = qualified_name
-		}
-	}
-	resolved_enum := enum_name or { return false }
-	if resolved_enum !in g.tc.flag_enums {
-		return false
-	}
-	typ := g.tc.parse_type(resolved_enum)
+	typ := g.tc.parse_type(enum_name)
 	g.write('((${g.tc.c_type(typ)})0)')
 	return true
 }

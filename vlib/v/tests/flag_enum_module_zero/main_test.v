@@ -20,3 +20,17 @@ fn test_flag_enum_zero_with_local_same_named_enum() {
 	assert (perms.Perm.zero() | perms.Perm.read).str() == 'Perm{.read}'
 	assert Perm.other.str() == 'other'
 }
+
+enum Access {
+	other
+}
+
+fn Access.zero() int {
+	return 47
+}
+
+fn test_module_zero_with_local_static_method() {
+	assert Access.zero() == 47
+	assert perms.Access.zero().str() == 'Access{}'
+	assert (perms.Access.zero() | perms.Access.write).str() == 'Access{.write}'
+}
