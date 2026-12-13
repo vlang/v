@@ -1,5 +1,7 @@
 module brotli
 
+const trailing_test_input = 'a'.repeat(131072).bytes()
+
 fn new_callback_test_input() []u8 {
 	seed := 'abcdefghij'.bytes()
 	input := seed.repeat(10_000)
@@ -69,9 +71,7 @@ fn test_decompress_with_callback_propagates_decode_errors() {
 }
 
 fn test_decompress_with_callback_early_stop_skips_trailing_validation() {
-	plain := 'a'.repeat(131072).bytes()
-	compressed := compress(plain)!
-	mut trailing := compressed.clone()
+	mut trailing := compress(trailing_test_input)!
 	trailing << u8(0xff)
 	mut calls := 0
 	mut ref := &calls
@@ -86,9 +86,7 @@ fn test_decompress_with_callback_early_stop_skips_trailing_validation() {
 }
 
 fn test_decompress_with_callback_trailing_errors_after_delivery() {
-	plain := 'a'.repeat(131072).bytes()
-	compressed := compress(plain)!
-	mut trailing := compressed.clone()
+	mut trailing := compress(trailing_test_input)!
 	trailing << u8(0xff)
 	mut calls := 0
 	mut ref := &calls

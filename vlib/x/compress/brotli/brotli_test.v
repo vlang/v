@@ -1,5 +1,6 @@
 module brotli
 
+import arrays
 import hash.huffman
 import strings
 
@@ -79,40 +80,43 @@ fn write_metadata_skip_block(mut w BitWriter, skip_len int, is_last bool) {
 }
 
 fn roundtrip_test_byte_pattern(size int, multiplier int, bias int) []u8 {
-	block_size := 16 * 256
-	block_len := if size < block_size { size } else { block_size }
-	block := []u8{len: block_len, init: u8((index * multiplier + bias) & 0xff)}
-	if size <= block_len {
-		return block
-	}
+	// The low byte repeats every 256 positions.
 	mut data := []u8{len: size}
-	for offset := 0; offset < size; offset += block.len {
-		copy(mut data[offset..], block)
+	mut filled := if size < 256 { size } else { 256 }
+	for i in 0 .. filled {
+		data[i] = u8((i * multiplier + bias) & 0xff)
 	}
-	// The returned array contains its own copy of the repeated bytes.
-	unsafe { block.free() }
+	// Keep the source of each copy small enough to stay in cache.
+	for filled < size {
+		chunk := if filled < 16384 { filled } else { 16384 }
+		filled += copy(mut data[filled..], data[..chunk])
+	}
 	return data
 }
 
-fn check_byte_pattern_roundtrip(size int, multiplier int, bias int) ! {
-	data := roundtrip_test_byte_pattern(size, multiplier, bias)
+fn check_byte_pattern_roundtrips(sizes []int, multiplier int, bias int) ! {
+	// Each size uses a prefix of the same pattern.
+	input := roundtrip_test_byte_pattern(arrays.max(sizes)!, multiplier, bias)
 	defer {
-		// The generated input belongs to this round trip.
-		unsafe { data.free() }
+		// All round trips have finished borrowing the generated input.
+		unsafe { input.free() }
 	}
-	compressed := compress(data)!
-	decompressed := decompress(compressed)!
-	assert decompressed == data
-	// The decoder returns an independent buffer.
-	unsafe { decompressed.free() }
+	for size in sizes {
+		data := input[..size]
+		compressed := compress(data)!
+		decompressed := decompress(compressed)!
+		assert decompressed == data
+		// The decoder returns an independent buffer.
+		unsafe { decompressed.free() }
+	}
 }
 
 fn test_trivial_roundtrip_very_large_uncompressed_block() {
-	check_byte_pattern_roundtrip((1 << 24) + 7, 23, 9)!
+	check_byte_pattern_roundtrips([(1 << 24) + 7], 23, 9)!
 }
 
 fn test_trivial_roundtrip_stress_sizes() {
-	for size in [
+	check_byte_pattern_roundtrips([
 		0,
 		1,
 		2,
@@ -136,9 +140,7 @@ fn test_trivial_roundtrip_stress_sizes() {
 		(1 << 20) - 1,
 		1 << 20,
 		(1 << 20) + 1,
-	] {
-		check_byte_pattern_roundtrip(size, 37, 5)!
-	}
+	], 37, 5)!
 }
 
 fn test_compress_options() {
@@ -198,11 +200,11 @@ fn test_quality_and_window_select_periodic_strategy() {
 }
 
 fn test_cost_based_lz_roundtrip() {
-	mut data := []u8{}
-	for index in 0 .. 4096 {
-		data << u8((index * 29 + index / 11) & 255)
+	suffix := 'cost-based Brotli parser '.bytes()
+	mut data := []u8{len: 4096, cap: 4096 + 128 * suffix.len, init: u8((index * 29 + index / 11) & 255)}
+	for _ in 0 .. 128 {
+		data << suffix
 	}
-	data << 'cost-based Brotli parser '.repeat(128).bytes()
 	compressed := compress(data, quality: 8, window_size: 16)!
 	assert decompress(compressed)! == data
 	assert compressed.len < data.len
@@ -219,13 +221,25 @@ fn test_concatenated_decompression() {
 	}
 }
 
+fn compress_window_cases(data []u8, window_size int) ![][]u8 {
+	mut cases := [][]u8{cap: 3}
+	for quality in [0, 5, 11] {
+		cases << compress(data, quality: quality, window_size: window_size)!
+	}
+	return cases
+}
+
 fn test_quality_and_window_dispatch_roundtrip() {
-	data := ('quality and window dispatch '.repeat(64)).bytes()
-	for window_size in [16, 17, 22, 24] {
-		for quality in [0, 5, 11] {
-			compressed := compress(data, quality: quality, window_size: window_size)!
+	data := 'quality and window dispatch '.repeat(64).bytes()
+	windows := [16, 17, 22, 24]
+	mut jobs := []thread ![][]u8{cap: windows.len}
+	for window_size in windows {
+		jobs << spawn compress_window_cases(data, window_size)
+	}
+	for i, job in jobs {
+		for compressed in job.wait()! {
 			mut reader := BitReader{ data: compressed }
-			assert decode_window_bits(mut reader)! == window_size
+			assert decode_window_bits(mut reader)! == windows[i]
 			assert decompress(compressed)! == data
 		}
 	}
@@ -259,9 +273,7 @@ fn test_dictionary_transform_lengths_match_output() {
 }
 
 fn test_trivial_roundtrip_exact_block_boundaries() {
-	for size in [trivial_block_size, 1 << 20, 1 << 24] {
-		check_byte_pattern_roundtrip(size, 13, 7)!
-	}
+	check_byte_pattern_roundtrips([trivial_block_size, 1 << 20, 1 << 24], 13, 7)!
 }
 
 fn test_decompress_rejects_compressed_meta_block() {
@@ -607,7 +619,7 @@ fn test_four_byte_pattern_compressed_meta_block_roundtrip() {
 }
 
 fn test_trivial_roundtrip_chunked() {
-	check_byte_pattern_roundtrip(trivial_block_size + 17, 31, 0)!
+	check_byte_pattern_roundtrips([trivial_block_size + 17], 31, 0)!
 }
 
 fn test_quality_five_random_block_boundary_roundtrip() {
@@ -640,7 +652,7 @@ fn test_trivial_roundtrip_empty_stream() {
 }
 
 fn test_trivial_roundtrip_large_uncompressed_block() {
-	check_byte_pattern_roundtrip((1 << 20) + 1, 17, 3)!
+	check_byte_pattern_roundtrips([(1 << 20) + 1], 17, 3)!
 }
 
 fn test_trivial_roundtrip_repeated_byte_prefers_compressed() {
@@ -810,7 +822,7 @@ fn test_huffman_empty_and_single_symbol_trees() {
 
 fn test_lz_matches_respect_window_limit() {
 	marker := 'window-limit-marker'.bytes()
-	mut data := []u8{len: 65540, init: u8((index * 37 + 11) & 255)}
+	mut data := roundtrip_test_byte_pattern(65540, 37, 11)
 	for index, value in marker {
 		data[index] = value
 		data[65520 + index] = value
