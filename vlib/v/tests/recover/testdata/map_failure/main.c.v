@@ -112,6 +112,15 @@ fn check_collision_growth() {
 }
 
 fn main() {
+	args := arguments()
+	if args.len > 1 {
+		match args[1] {
+			'persistent' { check_persistent_denial() }
+			'checked-zero' { check_zero_denial() }
+			else { check_delete_recovery(args[1]) }
+		}
+		return
+	}
 	mut keys := []string{}
 	for i in 0 .. 80 {
 		keys << 'map-key-${i}'

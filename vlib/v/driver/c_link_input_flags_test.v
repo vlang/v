@@ -85,6 +85,16 @@ fn test_dependency_reordering_preserves_explicit_native_source_languages() {
 	]
 }
 
+fn link_fixture_compiler_args(compiler string) []string {
+	mut args := ['-nocache', '-gc', 'none', '-cc', compiler]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			args << ['-d', 'glibc']
+		}
+	}
+	return args
+}
+
 fn test_imported_library_resolves_symbols_from_later_native_object() {
 	compiler := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'cc' }) or {
 		return
@@ -117,8 +127,8 @@ fn test_imported_library_resolves_symbols_from_later_native_object() {
 	output := os.join_path(root, 'main' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, 'import archive\nimport consumer\nfn main() {\n assert archive.marker() == 41\n assert consumer.answer() == 42\n}\n')!
 	vexe := @VEXE
-	built := cmdexec.run(vexe, ['-nocache', '-gc', 'none', '-cc', compiler, '-showcc', '-o', output,
-		source])
+	args := link_fixture_compiler_args(compiler)
+	built := cmdexec.run(vexe, [...args, '-showcc', '-o', output, source])
 	assert built.exit_code == 0, built.output
 	// Native inputs use canonical paths, including through macOS /tmp symlinks.
 	// Normalize Windows separators too, since #flag joins @DIR with `/`.
@@ -251,10 +261,11 @@ fn test_trailing_native_language_reaches_sources_passed_through_ldflags() {
 	os.write_file(cpp_source, 'template<int N> int answer() { return N; }\nextern "C" int template_answer(void) { return answer<42>(); }\n')!
 	os.write_file(c_source, 'int class(void) { return 42; }\n')!
 	vexe := @VEXE
+	args := link_fixture_compiler_args(compiler)
 	for flags in [['-x c++', cpp_source], ['-xc++', cpp_source], ['-x c++ -x none', c_source],
 		['-xc++ -xnone', c_source]] {
-		built := cmdexec.run(vexe, ['-no-std', '-nocache', '-gc', 'none', '-cc', compiler, '-cflags',
-			flags[0], '-ldflags', os.quoted_path(flags[1]), '-o', output, source])
+		built := cmdexec.run(vexe, ['-no-std', ...args, '-cflags', flags[0], '-ldflags',
+			os.quoted_path(flags[1]), '-o', output, source])
 		assert built.exit_code == 0, built.output
 		ran := cmdexec.run(output, [])
 		assert ran.exit_code == 0, ran.output
@@ -384,25 +395,70 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	for option in c_link_operand_options() {
 		flags << [option, operand]
 	}
-	stats := CObjectCacheStats{
+	mut stats := CObjectCacheStats{
 		requests:       1
 		direct_objects: 1
+	}
+	// Include enough absent candidates to exercise the parallel manifest check.
+	include_dir := os.join_path(root, 'includes')
+	os.mkdir(include_dir)!
+	for i in 0 .. 64 {
+		stats.missing_candidates[os.join_path(include_dir, 'unselected_${i}.h')] = true
 	}
 	write_c_link_plan(manifest, flags, stats)!
 	payload := os.read_file(manifest)!
 	assert payload.split_into_lines().filter(it.starts_with('object=')) == ['object=${object}']
+	assert !payload.contains('absent_directory=${include_dir}')
+	assert payload.split_into_lines().filter(it.starts_with('missing=')).len == 64
 	mut read_stats := CObjectCacheStats{}
 	plan := valid_c_link_plan(manifest, mut read_stats) or { panic('invalid link manifest') }
 	assert plan.flags == flags
 	assert plan.requests == 1
 	assert plan.direct_objects == 1
+	mut without_receipt := CObjectCacheStats{ retain_link_plan_dependencies: false }
+	assert valid_c_link_plan(manifest, mut without_receipt) != none
+	assert without_receipt.missing_candidates.len == 0
+	newly_selected := os.join_path(include_dir, 'unselected_32.h')
+	os.write_file(newly_selected, 'new header in earlier search directory')!
+	assert valid_c_link_plan(manifest, mut without_receipt) == none
+	assert valid_c_link_plan(manifest, mut read_stats) == none
+	os.rm(newly_selected)!
 	// A file used only as an option operand must not become a required object.
 	os.rm(operand)!
 	assert valid_c_link_plan(manifest, mut read_stats) != none
-	os.write_file(manifest, payload.replace('v3-c-link-plan-v7', 'v3-c-link-plan-v6'))!
+	os.write_file(manifest, payload.replace(c_link_plan_manifest_format, 'format=v3-c-link-plan-v8'))!
 	assert valid_c_link_plan(manifest, mut read_stats) == none
 	os.write_file(manifest, payload)!
 	os.rm(object)!
+	assert valid_c_link_plan(manifest, mut read_stats) == none
+}
+
+fn test_link_plan_checks_dangling_candidates_when_their_targets_appear() {
+	$if windows {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'v link absent candidates ${os.getpid()}_${time.now().unix_nano()}')
+	include_dir := os.join_path(root, 'includes')
+	other_dir := os.join_path(root, 'other')
+	os.mkdir_all(include_dir)!
+	os.mkdir(other_dir)!
+	defer { os.rmdir_all(root) or {} }
+	object := os.join_path(root, 'real.o')
+	manifest := os.join_path(root, 'link.manifest')
+	target := os.join_path(other_dir, 'header.h')
+	link := os.join_path(include_dir, 'link.h')
+	os.write_file(object, 'real input')!
+	os.symlink(target, link)!
+	mut stats := CObjectCacheStats{ requests: 1, direct_objects: 1 }
+	for i in 0 .. 8 {
+		stats.missing_candidates[os.join_path(include_dir, 'unselected_${i}.h')] = true
+	}
+	stats.missing_candidates[link] = true
+	write_c_link_plan(manifest, [object], stats)!
+	assert os.read_file(manifest)!.contains('missing=${link}')
+	mut read_stats := CObjectCacheStats{}
+	assert valid_c_link_plan(manifest, mut read_stats) != none
+	os.write_file(target, 'selected header')!
 	assert valid_c_link_plan(manifest, mut read_stats) == none
 }
 
@@ -418,6 +474,8 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 	flags := ['-D', 'VALUE=not_an_object.o', '-include', 'not_a_source.mm', '-Xlinker', '-x',
 		'-Iinclude.mm', object, '-L', 'not_an_object.obj']
 	assert !v3_c_link_plan_has_overrides(flags)
+	assert !v3_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object])
+	assert v3_c_link_plan_has_overrides(['-x'])
 	assert v3_c_link_plan_has_overrides(['-x', 'c++', object])
 	mut stats := CObjectCacheStats{}
 	target := pref.host_target()

@@ -1,6 +1,7 @@
 module main
 
 fn C.exit(int)
+fn C.puts(&u8) int
 fn C.free(voidptr)
 fn v3_aligned_memdup(src voidptr, size i64, alignment u64) voidptr { return unsafe { nil } }
 fn v3_heap_array(value []i64) &[]i64 { return unsafe { nil } }
@@ -64,6 +65,13 @@ fn main() {
 		check_array()
 	} else if case_name == "pointers" {
 		check_pointers()
+	} else if case_name == "all" {
+		check_aligned()
+		C.puts(c"aligned")
+		check_array()
+		C.puts(c"array")
+		check_pointers()
+		C.puts(c"pointers")
 	} else {
 		C.exit(101)
 	}

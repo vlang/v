@@ -2,6 +2,9 @@ The `has_modern_openssl` test build constraint requires OpenSSL 3.5.0 or newer.
 The runner reads the version number from the second word of `openssl version` output.
 Prerelease suffixes use the same numeric version threshold as direct compiler test runs.
 
+The runner discovers `// vtest build:` directives and probes runtime dependencies for
+compiler sessions. Vet and format sessions check source files regardless of those directives.
+
 Tool subprocess helpers accept literal argument arrays through `TestSession.exec`,
 `TestSession.system_args`, and `build_v_args_failed`. Pass each path and option as
 a separate element. The command string versions are deprecated with migration hints.
@@ -25,7 +28,13 @@ and C compiler without inheriting the outer test runner's options.
 When MemorySanitizer instruments the compiler or the test programs, `v test-self`
 balances whole test chunks across shards using the same source-based cost estimates
 that order tests within a shard. Tests that launch other programs or build with
-`-prod` count for more than small tests.
+`-prod` count for more than small tests. In the instrumented compiler suite, each unit also
+counts the cost of compiling large network or compiler imports once. Tests that invoke V
+with `-autofree` share one shard. The scheduler starts a short probe early to build the
+ownership compiler for the group.
+
+Parallel vet and format sessions start batches with more source bytes first.
+The runner reads file sizes from filesystem metadata for this ordering.
 
 Concurrent test compilations share the available CPUs, including Linux cgroup CPU quotas.
 Each compiler receives a process-local `VJOBS` limit: available CPUs divided by test workers,

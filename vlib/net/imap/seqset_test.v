@@ -14,8 +14,9 @@ fn test_a_large_run_stays_short_on_the_wire() {
 	for i in u32(1) .. 50001 {
 		all << i
 	}
-	assert seq_set(all).str() == '1:50000'
-	assert seq_set(all).len() == 1
+	set := seq_set(all)
+	assert set.str() == '1:50000'
+	assert set.len() == 1
 }
 
 fn test_duplicates_and_overlaps_fold_together() {

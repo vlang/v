@@ -42,7 +42,8 @@ fn test_concurrent_batches_never_interleave_frames() ! {
 	mut sender, mut receiver := batch_pair(true)!
 	mut writers := []thread{}
 	for i in 0 .. 4 {
-		messages := [Message{ opcode: .binary_frame, payload: []u8{len: 131072, init: u8(i)} }]
+		block := []u8{len: 4096, init: u8(i)}
+		messages := [Message{ opcode: .binary_frame, payload: block.repeat(32) }]
 		writers << spawn assert_send_batch(mut sender, messages)
 	}
 	mut seen := []u8{}

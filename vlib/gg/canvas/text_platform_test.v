@@ -1,3 +1,5 @@
+// vtest build: !macos && !linux
+
 module canvas
 
 fn test_unsupported_text_platform_returns_errors_without_drawing() {

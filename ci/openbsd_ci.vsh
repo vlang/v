@@ -167,4 +167,21 @@ if common.is_github_job {
 	os.setenv('VJOBS', '1', true)
 }
 
-common.run(all_tasks)
+if os.args.len > 1 && os.args[1] == 'all' {
+	// Reuse this executable instead of keeping a V compiler process alive while
+	// each task runs. The workflow also builds this script before starting it.
+	mut failed_tasks := []string{}
+	for name in all_tasks.keys() {
+		status := os.system_args([os.executable(), name])
+		if status != 0 {
+			eprintln('FAILED ${name} (exit ${status})')
+			failed_tasks << name
+		}
+	}
+	if failed_tasks.len > 0 {
+		eprintln('${failed_tasks.len} task(s) failed: ${failed_tasks}')
+		exit(1)
+	}
+} else {
+	common.run(all_tasks)
+}

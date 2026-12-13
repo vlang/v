@@ -104,11 +104,8 @@ mut:
 }
 
 fn verify_one(name string, src string, mut rep SpanReport) {
-	path := os.join_path(os.temp_dir(), 'v3_span_verify_${name}_${os.getpid()}.v')
-	os.write_file(path, src) or { panic(err) }
 	mut p := Parser.new(pref.new_preferences())
-	ast := p.parse_file(path)
-	os.rm(path) or {}
+	ast := p.parse_text('v3_span_verify_${name}.v', src)
 	for node in ast.nodes {
 		if node.kind == .empty {
 			continue

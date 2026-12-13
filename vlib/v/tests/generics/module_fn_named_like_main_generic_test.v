@@ -1,9 +1,9 @@
-import json2
+import v.tests.testdata.generic_names
 
 type Value = bool | voidptr
 
-// `os`, which json2 imports, has `create(path string)` and calls it by its bare
-// name. That call must not ask for `create[string]` of this program.
+// The fixture calls its `create(name string)` by its bare name. That call
+// must not ask for this program's `create[string]`.
 fn create[T](val T) Value {
 	$if T is bool {
 		return Value(val)
@@ -14,6 +14,6 @@ fn create[T](val T) Value {
 }
 
 fn test_module_call_named_like_a_main_generic_does_not_specialize_it() {
-	_ := json2.Any(1)
+	assert generic_names.create_item('test') == 'TEST'
 	assert create(true) == Value(true)
 }

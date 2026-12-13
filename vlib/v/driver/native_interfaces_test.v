@@ -358,10 +358,10 @@ fn test_compiler_native_interfaces_keep_the_module_cache() ! {
 		}
 	}
 	prefs := pref.Preferences{ vroot: root, target: pref.host_target() }
-	if compiler := os.find_abs_path_of_executable('clang') {
+	if compiler := native_interface_test_compiler() {
 		closure := v3_native_interface_closure(&a, &prefs, [], compiler, &inputs)
-		assert closure.unassignable == ''
-		assert os.real_path(header) in closure.inputs['__v3_c_flags__']
+		assert closure.unassignable == '', closure.unassignable
+		assert native_interface_manifest_input(&closure, header) != ''
 	}
 	// TinyCC cannot diagnose date/time macros: an edited header keeps the fallback
 	// before any native tool runs.

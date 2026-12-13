@@ -100,9 +100,12 @@ fn test_copy_short_reads_and_writes() {
 
 fn test_copy_n_multiple_buffers_and_source_remainder() {
 	data := []u8{len: 32 * 1024 + 5, init: u8(index % 251)}
-	mut src := MemReader{ data: data }
-	mut dst := MemWriter{ max_write: 11 }
 	n := data.len - 2
+	mut src := MemReader{ data: data }
+	mut dst := MemWriter{
+		data:      []u8{cap: n}
+		max_write: 11
+	}
 	assert copy_n(mut dst, mut src, n)! == n
 	assert dst.data == data[..n]
 	assert src.pos == n

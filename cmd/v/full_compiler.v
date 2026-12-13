@@ -94,6 +94,9 @@ fn launch_full_compiler(args []string) {
 	if ownership_checker_is_compiled() || ownership_compiler_is_required(compiler_args_before_program(args)) {
 		build_args << ['-d', 'ownership']
 	}
+	if meta_compiler_is_compiled() || meta_compiler_is_required(compiler_args_before_program(args)) {
+		build_args << ['-d', 'vmeta']
+	}
 	// The child merges VFLAGS itself. Forwarding the already merged arguments would
 	// apply options such as -cflags twice and change the requested compilation.
 	launch_optional_compiler(vexe, vroot, 'v3_full', 'full V3', build_args, os.args[1..])

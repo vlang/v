@@ -192,7 +192,12 @@ fn (s &Scope) binding_scope(id u32, stop &Scope) (&Scope, int) {
 
 // contains_id reports whether this scope or a parent binds the name `id`.
 pub fn (s &Scope) contains_id(id u32) bool {
-	_, i := s.binding_scope(id, unsafe { nil })
+	return s.contains_before_id(id, unsafe { nil })
+}
+
+// contains_before_id reports whether a scope below stop binds the given name.
+pub fn (s &Scope) contains_before_id(id u32, stop &Scope) bool {
+	_, i := s.binding_scope(id, stop)
 	return i >= 0
 }
 
