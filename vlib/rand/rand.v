@@ -13,6 +13,7 @@ import time
 // PRNG is a common interface for all PRNGs that can be used seamlessly with the rand modules's API.
 // It defines all the methods that a PRNG (in the vlib or custom made) must
 // implement in order to ensure that _all_ functions can be used with the generator.
+// Call `free()` only when the generator and any aliases to its state are no longer in use.
 pub interface PRNG {
 mut:
 	seed(seed_data []u32)
@@ -21,6 +22,7 @@ mut:
 	u32() u32
 	u64() u64
 	block_size() int
+	@[unsafe]
 	free()
 }
 

@@ -1893,6 +1893,13 @@ fn (mut g Parser) parse_simple_statement() ! {
 			} else {
 				u32(0)
 			}
+			// The wrapped value type of an option target. A `__global` is not a local, so it
+			// keeps its payload type (`?Clipboard` -> `Clipboard`) in the global option table.
+			target_option_value_type := if is_global && expected_type == fastc_type_option {
+				g.global_option_types.type_id(global_key) or { u32(0) }
+			} else {
+				statement_local.option_value_type
+			}
 			g.next()
 			if operator == .assign && g.tok == .name && g.lit == 'sql' && 'sql' !in g.locals {
 				mut sql_lookahead := g.s
@@ -1908,11 +1915,11 @@ fn (mut g Parser) parse_simple_statement() ! {
 			// Outside the compiler's own sources the target's type is set only for a value that may
 			// hold enum shorthands (`x = .member`, `x = if c { .a } else { .b }`, a match, each also
 			// in parentheses); other assigned values keep reading without one.
-			// For an option local such a value names members of the option's value type.
+			// For an option local or global such a value names members of the option's value type.
 			value_may_hold_enum_shorthand := fastc_value_lead_needs_expected_type(g.value_lead_token())
 			if (g.selfhost || value_may_hold_enum_shorthand) && expected_type != 0 {
-				g.expected_expression_type = if expected_type == fastc_type_option && value_may_hold_enum_shorthand && statement_local.option_value_type != 0 {
-					statement_local.option_value_type
+				g.expected_expression_type = if expected_type == fastc_type_option && value_may_hold_enum_shorthand && target_option_value_type != 0 {
+					target_option_value_type
 				} else {
 					expected_type
 				}
@@ -2011,11 +2018,11 @@ fn (mut g Parser) parse_simple_statement() ! {
 				fastc_type_result,
 			] && actual_type !in [fastc_type_option, fastc_type_result] && fastc_typed_option_payload(actual_type) == none {
 				if fastc_trim_pointer_type(actual_type) == fastc_type_ierror
-					&& fastc_trim_pointer_type(statement_local.option_value_type) != fastc_type_ierror {
+					&& fastc_trim_pointer_type(target_option_value_type) != fastc_type_ierror {
 					assigned_value = '(__v_result){.err=${value}, .state=1}'
 				} else {
-					payload_type := if statement_local.option_value_type != u32(0) {
-						statement_local.option_value_type
+					payload_type := if target_option_value_type != u32(0) {
+						target_option_value_type
 					} else {
 						fastc_normalize_inferred_type(actual_type)
 					}

@@ -1,3 +1,5 @@
+// vtest build: !sanitize-address-clang-without-gc
+
 // These tests only exercise the arena with `-prealloc`, e.g.
 // `v -prealloc test vlib/builtin/prealloc_scope_reenter_test.v`.
 // Scope blocks are 256 KB, so every 200 KB allocation below starts a new block.

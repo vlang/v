@@ -16,11 +16,21 @@ fn test_details_name_the_source_of_a_cached_declaration() {
 		'VFLAGS':  ''
 		'V3CACHE': cache
 	}
+	mut args := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << ['-d', 'glibc']
+			}
+		}
+	}
 	warm := os.join_path(root, 'warm.v')
 	os.write_file(warm, 'fn main() {\n\tprintln(os_args_len())\n}\n\nfn os_args_len() int {\n\treturn 1\n}\n') or {
 		panic(err)
 	}
-	warm_build := cmdexec.run_in_merged_with_env(@VEXE, ['-o', os.join_path(root, 'warm'), warm],
+	warm_build := cmdexec.run_in_merged_with_env(@VEXE, [...args, '-o', os.join_path(root, 'warm'),
+		warm],
 		@VEXEROOT, environment)
 	assert warm_build.exit_code == 0, warm_build.output
 	if !os.walk_ext(cache, '.vh').any(os.file_name(it).starts_with('builtin_')) {
@@ -29,7 +39,8 @@ fn test_details_name_the_source_of_a_cached_declaration() {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'struct Option {}\n\nfn main() {\n\tprintln(1)\n}\n') or { panic(err) }
-	result := cmdexec.run_in_merged_with_env(@VEXE, ['-o', os.join_path(root, 'main'), source],
+	result := cmdexec.run_in_merged_with_env(@VEXE, [...args, '-o', os.join_path(root, 'main'),
+		source],
 		@VEXEROOT, environment)
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('cannot register struct `Option`'), result.output

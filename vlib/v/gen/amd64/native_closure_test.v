@@ -3,14 +3,6 @@ module amd64
 import os
 import v.util.vtest.native_fixture
 
-$if linux && amd64 {
-	import v.parser
-	import v.pref
-	import v.ssa
-	import v.transform
-	import v.types
-}
-
 fn test_native_capturing_closures_preserve_context_and_call_abi() {
 	$if !linux || !amd64 {
 		return

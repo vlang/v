@@ -21,8 +21,16 @@ fn check_golden(name string) ! {
 	jpg := os.read_bytes(golden_path(name, 'jpg')) or {
 		return error('missing fixture ${name}.jpg')
 	}
+	defer {
+		// The fixture read owns the compressed input.
+		unsafe { jpg.free() }
+	}
 	want := os.read_bytes(golden_path(name, 'rgba')) or {
 		return error('missing golden ${name}.rgba')
+	}
+	defer {
+		// The reference pixels belong to this comparison.
+		unsafe { want.free() }
 	}
 	txt := os.read_file(golden_path(name, 'txt')) or {
 		return error('missing meta ${name}.txt')
@@ -33,11 +41,18 @@ fn check_golden(name string) ! {
 	got := decode(jpg) or {
 		return error('decode failed for ${name}: ${err}')
 	}
+	defer {
+		// The decoder returns a pixel buffer owned by this comparison.
+		unsafe { got.rgba.free() }
+	}
 	if got.width != w || got.height != h {
 		return error('${name}: size mismatch got ${got.width}x${got.height} want ${w}x${h}')
 	}
 	if got.rgba.len != want.len {
 		return error('${name}: len mismatch got ${got.rgba.len} want ${want.len}')
+	}
+	if got.rgba == want {
+		return
 	}
 	for i in 0 .. want.len {
 		if got.rgba[i] != want[i] {

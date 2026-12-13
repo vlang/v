@@ -1,19 +1,25 @@
 module big
 
 fn test_decimal_parse_boundaries() {
+	ten := integer_from_int(10)
+	prefixes := ['', '+', '-']!
 	for size in [1, 2, 8, 9, 10, 17, 18, 19, 20, 99, 100, 143, 144, 145, 287, 288, 289, 575, 576,
-		577, 1000, 1151, 1152, 1153, 2000, 10_000, 16_383, 16_384, 16_385, 18_432, 18_433] {
-		// The old parser is quadratic, so long texts are checked with one sign only.
-		prefixes := if size < 10_000 { ['', '+', '-'] } else { ['-'] }
-		for text in ['0'.repeat(size), '9'.repeat(size), '1' + '0'.repeat(size - 1),
-			'1' + '0'.repeat(size - 1) + '1'] {
-			for prefix in prefixes {
+		577, 1000, 1151, 1152, 1153, 2000, 10_000, 16_383, 16_384, 16_385, 18_432, 18_433]! {
+		// Use powers of ten as the reference for these patterned inputs.
+		power := '1' + '0'.repeat(size - 1)
+		magnitude := ten.pow(u32(size - 1))
+		next_magnitude := magnitude * ten
+		magnitudes := [zero_int, next_magnitude - one_int, magnitude, next_magnitude + one_int]!
+		first_prefix := if size < 10_000 { 0 } else { 2 }
+		for i, text in ['0'.repeat(size), '9'.repeat(size), power, power + '1']! {
+			for j in first_prefix .. prefixes.len {
+				prefix := prefixes[j]
 				input := prefix + text
-				old := integer_from_regular_string(input, 10)
+				expected := if prefix == '-' { magnitudes[i].neg() } else { magnitudes[i] }
 				value := integer_from_string(input)!
-				assert value == old
-				assert value.is_const == old.is_const
-				assert integer_from_radix(input, 10)! == old
+				assert value == expected
+				assert !value.is_const
+				assert integer_from_radix(input, 10)! == expected
 			}
 		}
 	}
@@ -41,8 +47,9 @@ fn test_decimal_parse_random() {
 			text[i] = u8(seed % 10) + `0`
 		}
 		input := text.bytestr()
-		assert integer_from_string(input)! == integer_from_regular_string(input, 10)
-		assert integer_from_string(input)!.str() == input.trim_left('0')
+		value := integer_from_string(input)!
+		assert value == integer_from_regular_string(input, 10)
+		assert value.str() == input.trim_left('0')
 	}
 }
 
@@ -72,14 +79,16 @@ fn test_decimal_parse_validation() {
 }
 
 fn test_decimal_parse_validation_after_long_prefix() {
-	for sign in ['', '+', '-'] {
-		prefix := sign + '0'.repeat(1000)
-		for suffix, expected in {
-			'_A': 'math.big: Invalid character 95'
-			'/0': 'math.big: Invalid character 47'
-			':0': 'math.big: Invalid character 58'
-			'A_': 'math.big: Invalid character 97 for base 10'
-		} {
+	zeros := '0'.repeat(1000)
+	cases := {
+		'_A': 'math.big: Invalid character 95'
+		'/0': 'math.big: Invalid character 47'
+		':0': 'math.big: Invalid character 58'
+		'A_': 'math.big: Invalid character 97 for base 10'
+	}
+	for sign in ['', '+', '-']! {
+		prefix := sign + zeros
+		for suffix, expected in cases {
 			input := prefix + suffix
 			if _ := integer_from_string(input) {
 				assert false

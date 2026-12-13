@@ -47,6 +47,7 @@ $if (freestanding || syscalls) && !i386 {
 		const bf_nr_dup3 = u64(24)
 		const bf_nr_kill = u64(129)
 		const bf_nr_setpgid = u64(154)
+		const bf_nr_setsid = u64(157)
 		const bf_nr_exit_group = u64(94)
 	} $else {
 		const bf_nr_read = u64(0)
@@ -80,6 +81,7 @@ $if (freestanding || syscalls) && !i386 {
 		const bf_nr_dup3 = u64(292)
 		const bf_nr_kill = u64(62)
 		const bf_nr_setpgid = u64(109)
+		const bf_nr_setsid = u64(112)
 		const bf_nr_exit_group = u64(231)
 	}
 
@@ -420,6 +422,13 @@ $if (freestanding || syscalls) && !i386 {
 	@[no_profile; no_trace]
 	pub fn bf_setpgid(pid int, pgid int) int {
 		_, err := bf_split_int(sys_call2(bf_nr_setpgid, u64(i64(pid)), u64(i64(pgid))))
+		return err
+	}
+
+	// bf_setsid starts a new session led by the caller and returns zero or a normalized errno.
+	@[no_profile; no_trace]
+	pub fn bf_setsid() int {
+		_, err := bf_split_int(sys_call0(bf_nr_setsid))
 		return err
 	}
 
