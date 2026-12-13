@@ -15,6 +15,8 @@ import encoding.hex
 // so a file borrowing constants from a sibling could not be run alone.
 const nc_eddsa_d_hex = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 const nc_eddsa_x_hex = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
+const nc_eddsa_d = hex.decode(nc_eddsa_d_hex)!
+const nc_eddsa_x = hex.decode(nc_eddsa_x_hex)!
 const nc_text = 'This is the content.'
 
 // A protected bucket holding {1: -8 (EdDSA), 3: 0 (content type)} with
@@ -57,10 +59,8 @@ fn build_mac0_with_protected(raw []u8, payload []u8, key Key) ![]u8 {
 }
 
 fn test_verify1_accepts_non_canonically_encoded_protected_header() {
-	d := hex.decode(nc_eddsa_d_hex)!
-	x := hex.decode(nc_eddsa_x_hex)!
-	priv := Key.okp_private(.ed25519, x, d)
-	pub_key := Key.okp_public(.ed25519, x)
+	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
+	pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
 	payload := nc_text.bytes()
 
 	msg := build_sign1_with_protected(nc_sign1_protected, payload, priv)!
@@ -78,10 +78,8 @@ fn test_verify_mac0_accepts_non_canonically_encoded_protected_header() {
 }
 
 fn test_verification_rejects_mutated_decoded_protected_headers() {
-	d := hex.decode(nc_eddsa_d_hex)!
-	x := hex.decode(nc_eddsa_x_hex)!
-	priv := Key.okp_private(.ed25519, x, d)
-	pub_key := Key.okp_public(.ed25519, x)
+	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
+	pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
 	payload := nc_text.bytes()
 	mut signed := Sign1Message.decode(build_sign1_with_protected(nc_sign1_protected,
 		payload, priv)!)!
@@ -114,9 +112,7 @@ fn test_verification_rejects_mutated_decoded_protected_headers() {
 }
 
 fn test_sign1_decode_encode_round_trips_non_canonical_protected_bytes() {
-	d := hex.decode(nc_eddsa_d_hex)!
-	x := hex.decode(nc_eddsa_x_hex)!
-	priv := Key.okp_private(.ed25519, x, d)
+	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
 	payload := nc_text.bytes()
 
 	msg := build_sign1_with_protected(nc_sign1_protected, payload, priv)!
@@ -143,10 +139,8 @@ fn test_mac0_decode_encode_round_trips_non_canonical_protected_bytes() {
 }
 
 fn test_sign1_resigning_drops_the_decoded_protected_bytes() {
-	d := hex.decode(nc_eddsa_d_hex)!
-	x := hex.decode(nc_eddsa_x_hex)!
-	priv := Key.okp_private(.ed25519, x, d)
-	pub_key := Key.okp_public(.ed25519, x)
+	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
+	pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
 	payload := nc_text.bytes()
 
 	msg := build_sign1_with_protected(nc_sign1_protected, payload, priv)!
@@ -179,9 +173,7 @@ fn test_mac0_recomputing_drops_the_decoded_protected_bytes() {
 }
 
 fn test_resigning_validates_current_header_presence() {
-	d := hex.decode(nc_eddsa_d_hex)!
-	x := hex.decode(nc_eddsa_x_hex)!
-	key := Key.okp_private(.ed25519, x, d)
+	key := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
 	payload := nc_text.bytes()
 	mut decoded := Sign1Message.decode(build_sign1_with_protected(nc_sign1_protected,
 		payload, key)!)!
@@ -195,10 +187,8 @@ fn test_resigning_validates_current_header_presence() {
 }
 
 fn test_failed_signing_and_macing_preserve_received_protected_bytes() {
-	d := hex.decode(nc_eddsa_d_hex)!
-	x := hex.decode(nc_eddsa_x_hex)!
-	priv := Key.okp_private(.ed25519, x, d)
-	pub_key := Key.okp_public(.ed25519, x)
+	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
+	pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
 	payload := nc_text.bytes()
 	sign1_bytes := build_sign1_with_protected(nc_sign1_protected, payload, priv)!
 	mut signed := Sign1Message.decode(sign1_bytes)!
@@ -221,9 +211,7 @@ fn test_failed_signing_and_macing_preserve_received_protected_bytes() {
 }
 
 fn test_messages_built_in_memory_still_use_canonical_protected_bytes() {
-	d := hex.decode(nc_eddsa_d_hex)!
-	x := hex.decode(nc_eddsa_x_hex)!
-	priv := Key.okp_private(.ed25519, x, d)
+	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	hp.content_type_int = u64(0)
@@ -258,10 +246,8 @@ fn sign1_with_split_protected(structure_protected []u8, wire_protected []u8, pay
 }
 
 fn test_empty_protected_bucket_keeps_its_spelling_but_not_its_bytes() {
-	d := hex.decode(nc_eddsa_d_hex)!
-	x := hex.decode(nc_eddsa_x_hex)!
-	priv := Key.okp_private(.ed25519, x, d)
-	mut pub_key := Key.okp_public(.ed25519, x)
+	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
+	mut pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
 	pub_key.alg = .eddsa
 	payload := nc_text.bytes()
 
@@ -297,10 +283,8 @@ fn test_empty_protected_bucket_keeps_its_spelling_but_not_its_bytes() {
 const nc_body_protected = [u8(0xa2), 0x04, 0x41, 0x6b, 0x03, 0x00]
 
 fn test_sign_uses_the_received_protected_bytes_for_body_and_signer() {
-	d := hex.decode(nc_eddsa_d_hex)!
-	x := hex.decode(nc_eddsa_x_hex)!
-	priv := Key.okp_private(.ed25519, x, d)
-	pub_key := Key.okp_public(.ed25519, x)
+	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
+	pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
 	payload := nc_text.bytes()
 
 	// COSE_Sign feeds both the body and the per-signer bucket into the
@@ -412,10 +396,8 @@ fn test_mac0_empty_protected_bucket_uses_a_zero_length_structure() {
 }
 
 fn test_sign_empty_protected_buckets_use_zero_length_structures() {
-	d := hex.decode(nc_eddsa_d_hex)!
-	x := hex.decode(nc_eddsa_x_hex)!
-	priv := Key.okp_private(.ed25519, x, d)
-	mut pub_key := Key.okp_public(.ed25519, x)
+	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
+	mut pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
 	pub_key.alg = .eddsa
 	payload := nc_text.bytes()
 
