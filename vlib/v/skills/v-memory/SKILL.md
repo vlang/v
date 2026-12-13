@@ -66,9 +66,9 @@ Use `@[allocator]` for an allocating function and choose an `arena.Allocator` at
 point. Direct calls inside another annotated function forward its allocator implicitly.
 Build with `-explicit-alloc` to check application functions that lack a context, including
 buffer growth and allocations inside callees. Keep argument construction inside the context
-as well; arguments are evaluated before the called function selects its allocator.
+as well. Arguments are evaluated before the called function selects its allocator.
 
-```v
+```v compile
 import arena
 
 @[allocator]
@@ -86,7 +86,7 @@ fn main() {
 }
 ```
 
-An annotated function requires an allocator even without the strict flag:
+An annotated function requires an allocator even without the strict flag.
 
 ```v failcompile
 import arena
