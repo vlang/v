@@ -2,7 +2,7 @@
 
 V function contracts describe what a caller must supply and what a function promises to return.
 `requires` clauses are preconditions; `ensures` clauses are postconditions. The clauses use
-ordinary V Boolean expressions and machine integer types.
+ordinary V Boolean expressions and supported value types.
 
 Ordinary C-backend builds check contracts at runtime. `-prod` removes the checks after type
 checking. `v verify` proves contracts, assertions, and scalar arithmetic safety for every input
@@ -114,8 +114,9 @@ It resolves calls between selected files and through imported modules' public fu
 Imported bodies are checked only when needed by a selected function. Callees are checked before
 callers; a skipped, disproved, or unknown callee cannot supply a trusted postcondition.
 Ordinary functions without postconditions return an unconstrained value to their callers.
-For immutable [struct methods](#struct-values-and-methods), the verifier uses the method body
-to compute the result. Direct recursion uses the induction rule below.
+For immutable [struct methods](#struct-values-and-methods), explicit scalar specializations
+and functions that read interface fields, the verifier expands the body to compute the
+result. Direct recursion uses the induction rule below.
 
 A function's guarantee is conditional on its preconditions. Each function with `requires`
 gets an additional satisfiability query. `requires false` and contradictory clauses fail;
@@ -191,7 +192,7 @@ compilation does not require a solver.
 Pass a directory to select its host-compatible C-backend source files, or pass individual files
 to select only those files. Explicit files must also match the host C-backend selection; test
 files and excluded platform/define suffixes are rejected so the compiler cannot omit a proved
-source from its check. Unsupported declarations such as interfaces do not prevent independent
+source from its check. Unsupported declarations such as unions do not prevent independent
 functions from being checked. Unsupported functions are listed with source locations and
 reasons; callers of skipped functions are skipped too. Nothing from a partially translated
 function is retained as a proof. Top-level script execution is reported as an unverified entry;
@@ -394,7 +395,9 @@ The command stops at C source generation without running the user program.
 | Area | Supported |
 | --- | --- |
 | Files | Selected files or module directories, plus called imported functions |
-| Types | `bool`, `int`, `uint`, `isize`, signed and unsigned 8/16/32/64-bit integers |
+| Types | `bool`, `int`, `uint`, `isize`, 8/16/32/64-bit integers, `f32`, `f64` |
+| Generics | One explicit scalar type argument, scalar arguments and result |
+| Interfaces | Read-only fields and statically resolved zero-argument methods |
 | Inputs | Immutable scalars, plain structs, scalar arrays, fixed arrays, strings |
 | Contracts | `requires`, `ensures`, implicit `result` or named scalar return slots |
 | Calls | Direct recursion, cross-file calls and public contracts across modules |
@@ -421,8 +424,8 @@ The command stops at C source generation without running the user program.
 Cross-target verification is not exposed. The proof model and compiler check use the standard
 C backend; FastC, native backends, and alternative modes that change semantics are outside it.
 
-Functions using unsupported loop forms, generics, function values, floating-point
-or 128-bit arithmetic, increment/decrement, other multiple assignments, unsupported `match` forms,
+Functions using unsupported loop forms, mutual recursion, function values, 128-bit arithmetic,
+increment/decrement, other multiple assignments, unsupported `match` forms,
 pointers, globals, concurrency, unsupported `defer` forms, unsafe code, or other compile-time
 constructs are skipped. This also applies to unsupported code in unreachable branches.
 Unrelated declarations remain available to the compiler check.
@@ -564,9 +567,67 @@ in a field initializer or in a call that takes a struct.
 
 Methods take named immutable struct receivers. The verifier checks the method independently
 and expands value-returning calls with the actual receiver and arguments. A function can
-expand up to 64 method and fallible calls combined, including nested calls. Further expansion
-skips that function.
+expand up to 64 calls across methods, fallible calls, generic specializations and interface
+consumers, including nested calls. Further expansion skips that function.
 Mutable, pointer and static receivers, recursion and contracts on methods remain unsupported.
+
+### Scalar generics and interfaces
+
+```v shared
+module properties
+
+interface Getter {
+	get() int
+}
+
+struct Counter {
+	value int
+}
+
+fn (c Counter) get() int {
+	return c.value
+}
+
+fn identity[T](x T) T {
+	return x
+}
+
+pub fn check_counter(n int) {
+	c := Counter{ value: n }
+	view := Getter(c)
+	assert identity[int](view.get()) == n
+	assert identity[f64](0.5) + 0.25 == 0.75
+}
+```
+
+A generic function needs one type parameter used directly by a parameter. Use explicit
+calls such as `identity[int](n)`. The verifier checks every requested specialization over
+all inputs of that type. All specializations share one dependency, so failure of any one
+blocks callers. This provides no guarantee for types absent from the checked calls.
+Inferred calls, unused templates, generic contracts and aggregate types are unsupported.
+
+A parameter can use a local interface containing only immutable integer and Boolean fields.
+Its body is checked for arbitrary values of those fields. For an interface with methods,
+convert a struct literal or immutable struct variable explicitly, as in `Getter(c)` above.
+The concrete receiver must be known. Methods must take no additional arguments and return
+an integer or Boolean. Interface returns, mutable bindings, embedded interfaces, dynamic
+dispatch through parameters and contracts on interface consumers are unsupported.
+
+### Floating-point arithmetic
+
+The verifier models `f32` and `f64` using IEEE 754 binary32 and binary64 with round-to-nearest,
+ties-to-even. It supports unary minus, `+`, `-`, `*`, `/`, comparisons and explicit conversions
+between these formats. Binary operands must have the same type. Decimal literals use `f64`
+and accept up to 15 digits in total with a decimal point and no exponent. Use `f32(0.5)`
+for a binary32 value.
+
+Both signs of zero compare equal. NaN compares unequal to itself, so `assert x == x` can
+fail for a floating-point parameter. Counterexamples include the input bit pattern.
+Division must exclude both signs of zero. Infinity and NaN are possible results. The
+verifier assumes separate rounded operations and does not model fused operations,
+fast-math optimizations, other rounding modes or integer/float conversions.
+Symbolic multiplication can exhaust the default solver budget. If a query returns
+`unknown`, retry with a larger budget such as `--resource-limit 20000000`.
 
 ### Function-body defer
 

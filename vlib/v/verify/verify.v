@@ -62,6 +62,9 @@ enum Scalar {
 	unsigned64
 	native_unsigned
 	size_integer
+	float32
+	float64
+	type_parameter
 	array
 	text
 	record
@@ -70,6 +73,7 @@ enum Scalar {
 }
 
 struct Value {
+	interface_name string
 	// Set only while transferring a fallible call or lookup to its handler.
 	present         string
 	entries         []MapEntry
@@ -113,6 +117,9 @@ mut:
 	abs_modules          map[string]bool
 	structs              map[string]map[string]StructField
 	method_targets       map[int]string
+	uses_floats          bool
+	generic_types        map[string][]Scalar
+	interfaces           map[string]map[string]Scalar
 	in_value_branch      bool
 	uses_arrays          bool
 	constants            map[string]flat.NodeId
@@ -177,7 +184,7 @@ pub fn generate(file string, source string, word_bits int) !Program {
 		for id in a.children_of(file_node) {
 			node := a.node(id)
 			match node.kind {
-				.module_decl, .struct_decl {}
+				.module_decl, .struct_decl, .interface_decl {}
 				.c_fn_decl {
 					if id != abs_decl {
 						return g.failure(node, 'unsupported C declaration')
@@ -206,6 +213,7 @@ pub fn generate(file string, source string, word_bits int) !Program {
 	for name in g.functions.keys() {
 		g.order_function(name, mut colors)!
 	}
+	g.collect_generic_types()
 	for name in g.order {
 		g.function(g.functions[name])!
 	}
@@ -296,6 +304,8 @@ fn (g &Generator) node_source(node &flat.Node) (string, string) {
 fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 	return match name {
 		'bool' { Scalar.boolean }
+		'f32' { Scalar.float32 }
+		'f64' { Scalar.float64 }
 		'int' { Scalar.integer }
 		'u32' { Scalar.unsigned }
 		'i8' { Scalar.signed8 }
@@ -316,6 +326,7 @@ fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 }
 
 fn (g &Generator) sort(typ Scalar) string {
+	if typ.is_float() { return '(_ FloatingPoint ${typ.fp_format()})' }
 	return if typ == .boolean { 'Bool' } else { '(_ BitVec ${g.width(typ)})' }
 }
 
@@ -323,8 +334,8 @@ fn (g &Generator) width(typ Scalar) int {
 	return match typ {
 		.signed8, .unsigned8 { 8 }
 		.signed16, .unsigned16 { 16 }
-		.signed32, .unsigned { 32 }
-		.signed64, .unsigned64 { 64 }
+		.signed32, .unsigned, .float32 { 32 }
+		.signed64, .unsigned64, .float64 { 64 }
 		else { g.word_bits }
 	}
 }
@@ -470,6 +481,9 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	if node.kind == .decl_assign {
 		if lhs.value in state.bindings {
 			return g.failure(lhs, 'variable `${lhs.value}` is already declared')
+		}
+		if (value.interface_name != '' || value.record_name in g.interfaces) && (node.is_mut || lhs.is_mut) {
+			return g.failure(lhs, 'mutable interface bindings are unsupported')
 		}
 		if value.typ == .dictionary && g.a.child_node(node, 1).kind != .map_init {
 			return g.failure(node, 'map aliases are unsupported')
@@ -649,7 +663,7 @@ fn (g &Generator) source_text(node &flat.Node) string {
 fn (mut g Generator) obligation(node &flat.Node, description string, condition string, path string) {
 	file, source := g.node_source(node)
 	line, column := source_position(source, node.pos.offset)
-	logic := if g.uses_arrays { 'QF_AUFBV' } else { 'QF_BV' }
+	logic := g.logic()
 	g.obligations << Obligation{
 		function_name: g.function_name
 		file:          file

@@ -4,6 +4,14 @@ import strconv
 import v.flat
 
 fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar, mut state State) !Value {
+	if target.is_float() {
+		value := g.expression(operand_id, mut state)!
+		if !value.typ.is_float() {
+			return g.failure(node, 'float casts require a floating-point operand')
+		}
+		if target == value.typ { return value }
+		return g.define('((_ to_fp ${target.fp_format()}) RNE ${value.term})', target)
+	}
 	if !target.is_integer() {
 		return g.failure(node, 'only integer casts are supported')
 	}

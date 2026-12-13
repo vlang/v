@@ -8,6 +8,11 @@ Map lookups track presence separately from the value. The verifier expands falli
 with the actual arguments and checks handlers under the corresponding success or failure
 condition. Fallible calls share a 64-call expansion limit with value-returning methods.
 
+Explicit scalar generic specializations are checked over all inputs, with a shared dependency
+for each declaration. Field-only interface parameters use symbolic fields. Calls through
+interface methods require a concrete immutable receiver. Floating-point queries use IEEE 754
+operators and report counterexamples with the original input bits.
+
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,
 limitations, and solver configuration.

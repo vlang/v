@@ -34,8 +34,14 @@ Plain structs support integer and Boolean fields, named literals, copies,
 mutable field updates and immutable receiver methods. Local maps support int
 or literal string keys, scalar values, membership, reads and up to 64 writes
 including initial entries. Scalar Option and Result calls support if bindings,
-or blocks and matching propagation. Fallible calls and value-returning methods
-share a 64-call expansion limit per function. Conditional loops use leading
+or blocks and matching propagation. Use one explicit scalar type argument for
+generic calls. Interfaces support immutable int or bool fields and
+zero-argument methods on known concrete receivers. Methods, fallible calls,
+generic calls and functions with interface parameters share a 64-call
+expansion limit per function. Floating-point proofs cover same-type f32 and
+f64 arithmetic, comparisons and conversions between the two formats. Decimal
+literals use f64 with up to 15 digits and no exponent. Both signs of zero are
+excluded as divisors. NaN and infinity are modeled. Conditional loops use leading
 assertions such as assert i <= limit, 'invariant' to prove entry and preservation.
 Direct recursive calls must decrease the first integer parameter and keep
 it nonnegative. Mutable local arrays support indexed writes, dynamic array
@@ -54,7 +60,7 @@ names the returned value only
 in ensures. Impossible requires clauses fail a separate satisfiability query;
 body and dependent proofs remain blocked when that query cannot succeed.
 
-Automatic checks cover overflow, division/remainder by zero, lossy casts,
+Automatic checks cover integer overflow, zero divisors, lossy integer casts,
 shift counts, and element bounds. Intentional wrapping/truncation can fail
 this safety policy. Bounds proofs do not remove runtime checks in builds.
 
@@ -63,8 +69,8 @@ entire file. Unsupported function bodies, including unreachable code, are
 skipped together with callers. Literal ranges share a 64-step expansion
 budget. Loop termination, break, continue, decreases clauses, old(),
 mutable receivers, shared mutable arrays, mutual recursion, heap reasoning,
-generics, floating-point proofs, unsafe, and other compile-time code remain
-unsupported.
+inferred generic calls, dynamic dispatch through interface parameters, unsafe,
+and other compile-time code remain unsupported.
 Conditional/duplicate backend declarations are skipped. Semantic compiler
 directives block proofs for the containing module.
 

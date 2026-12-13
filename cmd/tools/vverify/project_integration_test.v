@@ -136,6 +136,34 @@ fn test_project_cli_checks_struct_methods_and_loop_invariants() {
 	assert failure.output.contains('loop counter.value ='), failure.output
 }
 
+fn test_explicit_specializations_and_interface_method_dispatch() {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	source := 'interface Getter { get() int }
+		struct Counter { value int }
+		fn (c Counter) get() int { return c.value }
+		fn identity[T](x T) T { return x }
+		fn check(n int) {
+			c := Counter{value:n}
+			view := Getter(c)
+			assert identity[int](view.get()) == n
+			assert identity[f64](0.5) + 0.25 == 0.75
+		}'
+	path := os.join_path(directory, 'types.v')
+	os.write_file(path, source)!
+	valid := project_verify(['--solver', solver, path])
+	assert valid.exit_code == 0, valid.output
+	assert valid.output.contains('3 functions checked; 0 skipped'), valid.output
+	// The int instance succeeds. The f64 instance fails on NaN, even though the
+	// only call here uses a finite input. The caller cannot rely on the body.
+	os.write_file(path, source.replace('return x', 'assert x == x; return x'))!
+	failed := project_verify(['--solver', solver, path])
+	assert failed.exit_code == 1, failed.output
+	assert failed.output.contains('can fail in `identity`'), failed.output
+	assert failed.output.contains('depends on unproved contracts in `identity`'), failed.output
+}
+
 fn test_recursive_descent_guards_sequence_caller() {
 	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
 	directory := project_test_directory()

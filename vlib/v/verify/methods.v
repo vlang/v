@@ -11,7 +11,8 @@ fn (mut g Generator) resolve_calls(name string) ! {
 		locals[param.name] = param.record_name
 	}
 	mut calls := []string{}
-	g.collect_calls(function.node, mut locals, mut calls)!
+	mut generic_calls := map[string][]Scalar{}
+	g.collect_calls(function.node, mut locals, mut calls, mut generic_calls)!
 	// A direct recursive edge uses induction within this function. Keep
 	// other edges in the graph so mutual cycles still fail ordering.
 	mut measure := ''
@@ -27,20 +28,28 @@ fn (mut g Generator) resolve_calls(name string) ! {
 			return g.failure(g.a.node(function.node), 'recursion requires an ordinary function with an integer parameter')
 		}
 	}
-	g.functions[name] = Function{ ...function, calls: calls.filter(it != name), measure: measure }
+	g.functions[name] = Function{
+		...function
+		calls:         calls.filter(it != name)
+		generic_calls: generic_calls
+		measure:       measure
+	}
 }
 
-fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string, mut calls []string) !string {
+fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string, mut calls []string, mut generic_calls map[string][]Scalar) !string {
 	if id == flat.empty_node { return '' }
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return error('invalid verification AST child') }
 	node := g.a.node(id)
 	if node.kind == .ident { return locals[node.value] }
 	if node.kind == .paren && node.children_count == 1 {
-		return g.collect_calls(g.a.child(node, 0), mut locals, mut calls)
+		return g.collect_calls(g.a.child(node, 0), mut locals, mut calls, mut generic_calls)
+	}
+	if node.kind == .cast_expr && node.children_count == 1 && g.record_type(node, node.value_text()) in g.interfaces {
+		return g.collect_calls(g.a.child(node, 0), mut locals, mut calls, mut generic_calls)
 	}
 	if node.kind == .decl_assign && node.children_count == 2 {
 		name := g.a.child_node(node, 0).value
-		locals[name] = g.collect_calls(g.a.child(node, 1), mut locals, mut calls)!
+		locals[name] = g.collect_calls(g.a.child(node, 1), mut locals, mut calls, mut generic_calls)!
 		return ''
 	}
 	if node.kind == .call {
@@ -51,12 +60,16 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		mut target := callee.value
 		if g.is_abs_call(callee) {
 			for child in g.a.children_of(node)[1..] {
-				g.collect_calls(child, mut locals, mut calls)!
+				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 			}
 			return ''
 		}
-		if callee.kind == .selector && callee.children_count == 1 {
-			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls)!
+		if callee.kind == .index {
+			name, typ := g.generic_target(callee)!
+			target = name
+			if typ !in generic_calls[name] { generic_calls[name] << typ }
+		} else if callee.kind == .selector && callee.children_count == 1 {
+			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls, mut generic_calls)!
 			if owner == '' && callee.value == 'clone' && node.children_count == 1 {
 				// Translation checks that the receiver really is a dynamic array.
 				return ''
@@ -70,14 +83,17 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		if target == 'error' && target !in g.functions && target !in locals && is_literal_error(g.a, node) {
 			return ''
 		}
+		if callee.kind != .index && g.functions[target].template_name != '' {
+			return g.failure(node, 'generic calls require an explicit scalar type argument')
+		}
 		if !scalar_cast_name(target) && target !in calls { calls << target }
 		for child in g.a.children_of(node)[1..] {
-			g.collect_calls(child, mut locals, mut calls)!
+			g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 		}
 		return g.functions[target].result_record
 	}
 	for child in g.a.children_of(node) {
-		g.collect_calls(child, mut locals, mut calls)!
+		g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 	}
 	if node.kind == .struct_init { return g.record_type(node, node.value_text()) }
 	return ''
@@ -92,8 +108,8 @@ struct InlineExit {
 	value  Value
 }
 
-// For methods and fallible functions, instantiate the body with its own
-// locals and collect guarded return values, keeping the caller's SSA namespace.
+// Expand methods, fallible functions, scalar specializations and interface consumers with
+// their own locals and collect guarded return values, keeping the caller's SSA namespace.
 fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 	if g.inline_steps_left == 0 {
 		return g.failure(g.a.node(function.node), 'call expansion budget exceeded')
@@ -123,7 +139,7 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.in_defer = saved_defer
 	}
 	for id in function.body {
-		// The standalone function proof checks defers. They cannot change
+		// The standalone body proof checks defers. They cannot change
 		// the returned snapshot or any caller binding in this subset.
 		if g.a.node(id).kind != .defer_stmt { g.statement(id, mut state)! }
 	}

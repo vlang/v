@@ -12,6 +12,9 @@ fn (typ Scalar) is_unsigned() bool {
 fn (typ Scalar) name() string {
 	return match typ {
 		.boolean { 'bool' }
+		.float32 { 'f32' }
+		.float64 { 'f64' }
+		.type_parameter { 'type parameter' }
 		.integer { 'int' }
 		.unsigned { 'u32' }
 		.signed8 { 'i8' }
