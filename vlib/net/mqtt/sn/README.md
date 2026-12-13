@@ -59,7 +59,7 @@ topic_id := client.register('site/boiler/temperature')!
 client.subscribe('site/boiler/temperature', .at_least_once)!
 client.publish(topic_id, '21.5'.bytes(), .at_least_once, false)!
 client.ping()!
-client.unsubscribe(topic_id)!
+client.unsubscribe_topic('site/boiler/temperature')!
 client.disconnect()!
 client.close()!
 ```

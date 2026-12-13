@@ -365,7 +365,19 @@ pub fn (mut c Client) publish(topic_id u16, payload []u8, qos mqtt.QoS, retain b
 	}
 }
 
-// unsubscribe cancels the subscription for topic_id.
+// unsubscribe_topic cancels a normal subscription using its original topic filter.
+pub fn (mut c Client) unsubscribe_topic(topic string) ! {
+	c.require_connected()!
+	msg_id := c.next_id()
+	c.send(Unsubscribe{
+		flags:      Flags{ topic_id_type: .normal }
+		msg_id:     msg_id
+		topic_name: topic
+	})!
+	c.wait_unsuback(msg_id)!
+}
+
+// unsubscribe cancels a subscription to a predefined topic ID.
 pub fn (mut c Client) unsubscribe(topic_id u16) ! {
 	c.require_connected()!
 	msg_id := c.next_id()
@@ -376,6 +388,10 @@ pub fn (mut c Client) unsubscribe(topic_id u16) ! {
 		msg_id:   msg_id
 		topic_id: topic_id
 	})!
+	c.wait_unsuback(msg_id)!
+}
+
+fn (mut c Client) wait_unsuback(msg_id u16) ! {
 	reply := c.wait_for(.unsuback)!
 	ack := reply as UnsubAck
 	if ack.msg_id != msg_id {

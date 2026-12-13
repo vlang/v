@@ -29,6 +29,7 @@ fn gateway_send(mut gw net.UdpConn, to net.Addr, msg Message) ! {
 // It also pushes a QoS 1 PUBLISH to the client before answering PINGREQ, which
 // exercises the client's message handler.
 fn run_gateway(mut gw net.UdpConn, topic_id u16) {
+	mut normal_unsubscribed := false
 	for _ in 0 .. 32 {
 		mut buf := []u8{len: 2048}
 		n, from := gw.read(mut buf) or { return }
@@ -84,6 +85,14 @@ fn run_gateway(mut gw net.UdpConn, topic_id u16) {
 			}
 			PubAck {}
 			Unsubscribe {
+				if !normal_unsubscribed {
+					normal_unsubscribed = true
+					if msg.flags.topic_id_type != .normal || msg.topic_name != 'test/topic' {
+						return
+					}
+				} else if msg.flags.topic_id_type != .predefined || msg.topic_id != topic_id {
+					return
+				}
 				gateway_send(mut gw, from, Message(UnsubAck{
 					msg_id: msg.msg_id
 				})) or { return }
@@ -122,6 +131,7 @@ fn test_client_against_fake_gateway() {
 	assert sub_topic_id == 42
 	client.publish(topic_id, 'payload'.bytes(), .at_least_once, false)!
 	client.ping()!
+	client.unsubscribe_topic('test/topic')!
 	client.unsubscribe(topic_id)!
 	client.disconnect()!
 	assert !client.is_connected()
