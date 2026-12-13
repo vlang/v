@@ -59,10 +59,11 @@ mut:
 	// active_conns tracks the connections workers are currently serving,
 	// keyed by socket handle, so shutdown can abort them.
 	active_conns map[int]&net.TcpConn
-	// conn_mu guards active_conns.
+	// conn_mu guards active_conns and the closed-state registration check.
 	conn_mu &sync.Mutex = sync.new_mutex()
-	// push_mu serializes the accept loop's channel push against shutdown's
-	// channel close, so no send can race the close.
+	// push_mu serializes the accept loop's non-blocking channel push against
+	// shutdown's channel close, so no push is ever in flight during the
+	// close. The push never blocks while holding it.
 	push_mu &sync.Mutex = sync.new_mutex()
 pub mut:
 	addr         string        = ':${default_server_port}'
@@ -178,17 +179,33 @@ fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string))
 		}
 		conn.set_read_timeout(s.read_timeout)
 		conn.set_write_timeout(s.write_timeout)
-		// Re-check under the push mutex: shutdown sets the state before it
-		// closes the worker channel, so a connection accepted during that
-		// window is dropped here instead of racing the close.
-		s.push_mu.lock()
-		if s.state != .running {
+		// Push without ever blocking while holding push_mu: shutdown takes
+		// the same mutex to close the channel, so a full queue can never
+		// delay it. The state is re-checked under the mutex, so a connection
+		// accepted just before the close is dropped here instead.
+		mut queued := false
+		for s.state == .running {
+			s.push_mu.lock()
+			if s.state != .running {
+				s.push_mu.unlock()
+				break
+			}
+			res := s.worker_ch.try_push(conn)
 			s.push_mu.unlock()
+			if res == .success {
+				queued = true
+				break
+			}
+			if res == .closed {
+				break
+			}
+			// Every worker slot is busy: wait for one to drain the queue.
+			time.sleep(1 * time.millisecond)
+		}
+		if !queued {
 			conn.close() or {}
 			break
 		}
-		s.worker_ch <- conn
-		s.push_mu.unlock()
 	}
 	if s.state == .stopped {
 		s.close()
@@ -220,13 +237,14 @@ pub fn (mut s Server) close() {
 }
 
 // shutdown closes the listener, aborts every accepted connection, and waits
-// for the accept loop's workers to finish, so no request — including one
-// sent on an already-accepted keep-alive connection — is served after it
-// returns. Unlike close, which only closes the listener, a shut down server
-// is fully idle: workers parked in a keep-alive read observe the closed
-// socket and return, idle workers leave on the closed worker channel, and
-// any connection pushed just before that close is aborted by the final
-// sweep below. Calling shutdown on a server that never listened is safe.
+// for the workers to finish, so no request - including one sent on an
+// already-accepted keep-alive connection - is served after it returns.
+// Unlike close, which only closes the listener, a shut down server is fully
+// idle: workers parked in a keep-alive read observe the closed socket and
+// return, queued connections are drained and closed without being served,
+// and idle workers leave on the closed worker channel. Calling shutdown on a
+// server that never listened is safe, and a server can be listened on again
+// afterwards.
 pub fn (mut s Server) shutdown() {
 	s.state = .closed
 	if s.listener_opened {
@@ -234,34 +252,51 @@ pub fn (mut s Server) shutdown() {
 		s.listener.sock.handle = -1
 		s.listener_opened = false
 	}
-	// Abort in-flight and idle keep-alive connections; workers parked in a
-	// read observe the closed socket and return to the pool.
+	// Abort in-flight and idle keep-alive connections. register_conn checks
+	// the same closed state under conn_mu, so a connection is either in this
+	// snapshot or its worker refuses to serve it.
 	s.close_active_conns()
-	// Serialize with the accept loop: it re-checks the state under the same
-	// mutex before pushing, so no send can race the close below.
+	// Closing the worker channel wakes idle workers and fails the accept
+	// loop's push. The accept loop never blocks while holding push_mu, so
+	// shutdown cannot wait for a full queue.
 	s.push_mu.lock()
-	if s.worker_threads.len > 0 {
+	workers := s.worker_threads
+	s.worker_threads = []thread{}
+	if workers.len > 0 {
 		s.worker_ch.close()
 	}
 	s.push_mu.unlock()
-	for wt in s.worker_threads {
+	for wt in workers {
 		wt.wait()
 	}
-	// A connection pushed just before the channel closed is drained by its
-	// worker above; anything left was never picked up, so abort it here.
-	s.close_active_conns()
+	if workers.len > 0 {
+		// Workers drain queued connections before leaving; anything left
+		// here was never picked up by a worker.
+		for {
+			conn := <-s.worker_ch or { break }
+			conn.close() or {}
+		}
+	}
 }
 
-// register_conn tracks a connection its worker is about to serve.
-fn (mut s Server) register_conn(conn &net.TcpConn) {
+// register_conn tracks a connection its worker is about to serve. It returns
+// false once the server is closed: shutdown takes its abort snapshot under
+// the same mutex, so a connection is either registered before the snapshot
+// (and aborted by it) or refused here (and closed by the worker without
+// being served).
+fn (mut s Server) register_conn(conn &net.TcpConn) bool {
 	s.conn_mu.lock()
 	defer {
 		s.conn_mu.unlock()
+	}
+	if s.state != .running {
+		return false
 	}
 	if s.active_conns.len == 0 {
 		s.active_conns = map[int]&net.TcpConn{}
 	}
 	s.active_conns[conn.handle] = conn
+	return true
 }
 
 // unregister_conn stops tracking a connection its worker finished serving.
@@ -361,7 +396,12 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 		eprintln('set_sock() failed: ${err}')
 		return
 	}
-	w.server.register_conn(&conn)
+	if !w.server.register_conn(&conn) {
+		// The server was shut down after this connection was queued: close
+		// it without serving it.
+		conn.close() or {}
+		return
+	}
 	defer {
 		w.server.unregister_conn(conn.handle)
 	}
