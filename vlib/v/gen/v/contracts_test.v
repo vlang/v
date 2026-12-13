@@ -71,6 +71,14 @@ fn identity(value ${alias}.Time) ${alias}.Time { return value }
 	}
 }
 
+fn test_formatter_preserves_named_contract_returns() {
+	source := 'fn minmax(a u32,b u32) (lo u32,hi u32) ensures lo<=hi { return a,b }'
+	formatted := format_contract_source('named_returns', source)
+	assert formatted.contains('fn minmax(a u32, b u32) (lo u32, hi u32)\n\tensures\n\t\tlo <= hi')
+	assert contract_reparse_diagnostics(formatted) == 0
+	assert format_contract_source('named_returns_again', formatted) == formatted
+}
+
 fn test_formatter_keeps_spec_predicate_and_interface_contract_syntax() {
 	source := 'spec fn bounded(x u32) bool {return x<100}
 	spec interface Stepper {

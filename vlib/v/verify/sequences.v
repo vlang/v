@@ -7,6 +7,24 @@ import v.pref
 fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 	node := g.a.node(node_id)
 	name := node.typ_text()
+	if name.starts_with('&') {
+		record := g.record_type(node, name[1..])
+		element := if record != '' { Scalar.record } else { g.scalar(node, name[1..])! }
+		if record in g.interfaces {
+			return g.failure(node, 'unsupported reference parameter')
+		}
+		if element != .record && !element.is_scalar() {
+			return g.failure(node, 'unsupported reference parameter')
+		}
+		return Parameter{ node: node_id, name: node.value, typ: .reference, element_type: element, record_name: record }
+	}
+	record_name := g.record_type(node, name)
+	if record_name != '' {
+		if record_name in g.interfaces && (node.op == .dot || g.interfaces[record_name].len > 0) {
+			return g.failure(node, 'interface parameters require immutable fields only')
+		}
+		return Parameter{ node: node_id, name: node.value, typ: .record, record_name: record_name }
+	}
 	if name == 'string' {
 		return Parameter{ node: node_id, name: node.value, typ: .text, element_type: .unsigned8 }
 	}
@@ -34,8 +52,22 @@ fn (g &Generator) array_sort(element Scalar) string {
 }
 
 fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut state State) Value {
+	if parameter.typ == .reference {
+		value := if parameter.element_type == .record {
+			g.symbolic_record(parameter.record_name, parameter.name)
+		} else {
+			g.fresh_scalar('*${parameter.name}', parameter.element_type)
+		}
+		return bind_reference(parameter, value, mut state.bindings)
+	}
+	if parameter.typ.is_float() { return g.fresh_scalar(parameter.name, parameter.typ) }
+	if parameter.typ == .record {
+		return g.symbolic_record(parameter.record_name, parameter.name)
+	}
 	if parameter.typ !in [.array, .text] {
-		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: g.a.node(parameter.node).typ_text() }
+		declared := g.a.node(parameter.node).typ_text()
+		type_name := if declared == 'usize' { declared } else { parameter.typ.name() }
+		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: type_name }
 		g.definitions << '(declare-fun ${symbol} () ${g.sort(parameter.typ)})'
 		return Value{ term: symbol, typ: parameter.typ }
 	}
@@ -57,13 +89,31 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 	}
 }
 
-fn (mut g Generator) sequence_length(node &flat.Node, mut state State) !Value {
-	if node.value != 'len' || node.children_count != 1 {
-		return g.failure(node, 'only array and string `.len` selectors are supported')
+fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
+	if node.children_count != 1 {
+		return g.failure(node, 'unsupported selector')
 	}
 	value := g.expression(g.a.child(node, 0), mut state)!
-	if value.typ !in [.array, .text] {
-		return g.failure(node, 'length requires an array or string')
+	if value.typ == .reference {
+		target := g.dereference(node, value, state)!
+		if target.typ != .record { return g.failure(node, 'expected a struct reference') }
+		return g.field_value(node, target)
+	}
+	if value.typ == .channel && node.value in ['len', 'cap'] {
+		return Value{
+			typ:  .integer
+			term: if node.value == 'len' {
+				value.length
+			} else {
+				value.capacity
+			}
+		}
+	}
+	if value.typ == .record {
+		return g.field_value(node, value)
+	}
+	if node.value != 'len' || value.typ !in [.array, .text, .dictionary] {
+		return g.failure(node, 'expected a struct field or array or string length')
 	}
 	return Value{ term: value.length, typ: .integer }
 }
@@ -73,9 +123,18 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		return g.failure(node, 'only a single checked element index is supported')
 	}
 	value := g.expression(g.a.child(node, 0), mut state)!
-	if value.typ !in [.array, .text] {
-		return g.failure(node, 'indexing requires an immutable array or string')
+	if value.typ == .dictionary {
+		found := g.map_lookup(value, g.a.child(node, 1), mut state)!
+		return Value{ ...found, present: '' }
 	}
+	if value.typ !in [.array, .text] {
+		return g.failure(node, 'indexing requires an array or string')
+	}
+	index_bits := g.checked_index(node, value, mut state)!
+	return g.read_element(node, value, index_bits)
+}
+
+fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State) !string {
 	index := g.expression(g.a.child(node, 1), mut state)!
 	if !index.typ.is_integer() { return g.failure(node, 'an element index must be an integer') }
 	index_type := g.actual_type(index)
@@ -87,8 +146,11 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	// The select is only used under the checked bound, excluding SMT's otherwise
 	// unconstrained values outside the V container's allocated elements.
 	state.path = g.path_and(state.path, bounds)
-	index_bits := g.resize(index.term, index_type, .integer)
-	result := g.define('(select ${value.term} ${index_bits})', value.element_type)
+	return g.resize(index.term, index_type, .integer)
+}
+
+fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits string) Value {
+	result := g.define(value.element_at(index_bits), value.element_type)
 	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: value.element_type.name() }
 	return result
 }
@@ -151,6 +213,7 @@ fn (mut g Generator) string_literal(node &flat.Node) !Value {
 		typ:          .text
 		element_type: .unsigned8
 		length:       '(_ bv${node.value.len} ${g.word_bits})'
+		fixed_length: node.value.len
 	}
 }
 
@@ -164,6 +227,12 @@ fn (mut g Generator) constant_value(node &flat.Node, name string) !Value {
 	key := int(id).str()
 	if value := g.constant_values[key] { return value }
 	if key in g.constant_stack { return g.failure(node, 'recursive constant initializer') }
+	if g.validating_defer && g.constant_stack.len == 0 {
+		g.validation_constants << DeferredConstant{
+			node: *node
+			name: name
+		}
+	}
 	initializer := g.a.node(id)
 	initializer_file := g.node_files[int(initializer.pos.id)] or { g.file }
 	source := g.sources[initializer_file] or { g.source }

@@ -202,6 +202,45 @@ fn identity(value ${alias}.Time) ${alias}.Time { return value }
 	}
 }
 
+fn test_named_contract_returns_preserve_and_lower_slots() {
+	source := 'fn minmax(a u32, b u32) (lo u32, hi u32)
+	ensures lo <= hi
+	{ if a > b { return b, a }; return a, b }'
+	for preserve in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.preserve_fn_contracts = preserve
+		mut p := Parser.new(prefs)
+		a := p.parse_text('named_returns.v', source)
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		function := a.nodes.filter(it.kind == .fn_decl)[0]
+		assert function.typ_text() == '(u32, u32)'
+		if preserve {
+			binding := a.child_node(&function, 2)
+			assert binding.kind == .fn_contract && binding.value == 'returns'
+			assert a.child_node(binding, 0).value == 'lo'
+			assert a.child_node(binding, 1).value == 'hi'
+		} else {
+			assert a.nodes.any(it.kind == .defer_result && it.value == '0')
+			assert a.nodes.any(it.kind == .defer_result && it.value == '1')
+		}
+	}
+}
+
+fn test_named_contract_return_scope_rejections() {
+	for source in [
+		'fn f(a int) (a int, hi int) ensures hi >= a { return a, a }',
+		'fn f() (lo int, lo int) ensures lo >= 0 { return 0, 0 }',
+		'fn f() (lo int, hi int) requires lo >= 0 ensures hi >= 0 { return 0, 0 }',
+		'fn f() (lo int, hi int) ensures result >= 0 { return 0, 0 }',
+		'fn f() (lo int, hi int) { return 0, 0 }',
+		'fn f() (lo int, hi string) ensures lo >= 0 { return 0, "" }',
+	] {
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('bad_named_return.v', source)
+		assert p.diagnostics.len > 0, source
+	}
+}
+
 fn test_reusable_specification_predicates_expand_in_contracts() {
 	source := 'spec fn bounded(x u32) bool { return x < 100 }
 	spec fn same(a u32, b u32) bool { return a == b }

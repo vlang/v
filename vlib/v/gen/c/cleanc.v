@@ -887,19 +887,27 @@ fn (mut seen PreseedTypeSeen) insert(typ &types.Type) bool {
 // FlatGen emits flat gen output used by c.
 pub struct FlatGen {
 mut:
-	sb                             strings.Builder
-	indent                         int
-	a                              &flat.FlatAst    = unsafe { nil }
-	used_fns                       &map[string]bool = unsafe { nil }
-	used_fn_names                  []string
-	fn_gen_items                   []FlatFnGenItem
-	top_level_node_ids             []i32
-	ast_string_literals            []string
-	ast_string_literals_ready      bool
-	ast_string_literals_interned   bool // preintern_ast_string_literals already ran beside the interface scan
-	ast_string_literals_parsed     int  // how many leading ast_string_literals come from parsed nodes
-	referenced_c_struct_ids        map[u32]bool
-	referenced_c_struct_ids_ready  bool
+	sb                            strings.Builder
+	indent                        int
+	a                             &flat.FlatAst    = unsafe { nil }
+	used_fns                      &map[string]bool = unsafe { nil }
+	used_fn_names                 []string
+	fn_gen_items                  []FlatFnGenItem
+	fn_prelude_nodes              []flat.NodeId
+	top_level_node_ids            []i32
+	ast_string_literals           []string
+	ast_string_literals_ready     bool
+	ast_string_literals_interned  bool // preintern_ast_string_literals already ran beside the interface scan
+	ast_string_literals_parsed    int  // how many leading ast_string_literals come from parsed nodes
+	referenced_c_struct_ids       map[u32]bool
+	referenced_c_struct_ids_ready bool
+	// c_anon_struct_ids holds the anonymous structs and unions declared in C structs,
+	// whose fields keep their C spelling. c_anon_members maps those that stand for a
+	// member of a header-backed C struct to that member; see collect_c_anon_members.
+	c_anon_struct_ids              map[u32]bool
+	c_anon_members                 map[u32]CAnonMember
+	c_anon_member_order            []u32
+	c_anon_members_ready           bool
 	c_struct_refs_handoff          &CStructRefsHandoff  = unsafe { nil } // set on a parallel interface scan worker
 	early_iface_impls              &EarlyInterfaceImpls = unsafe { nil } // the implementer lane's answers, for collect_interface_impls
 	embed_payload_node_ids         []i32 // `$embed_file` payload nodes, in AST order
@@ -1291,9 +1299,10 @@ mut:
 	import_type_cache               &ImportTypeCache              = unsafe { nil }
 	embedded_fields_by_type         map[u32][]types.StructField // source type ID -> its embedded fields (usually empty)
 	embedded_fields_lane            voidptr                     // helper thread building embedded_fields_by_type, see start_embedded_fields_lane
-	collect_overlap_done            bool                        // see apply_fn_signature_registrations: the post-collect tables and the literal numbering are built
-	iface_impls_lane                voidptr                     // helper thread answering the checker's implementer queries, see start_iface_impls_lane
-	param_types_by_short            map[string][]types.Type     // method short-name suffix -> param types (fallback index)
+	prepared_selection              &FnSelectionAttrs = unsafe { nil }
+	collect_overlap_done            bool                    // see apply_fn_signature_registrations: the post-collect tables and the literal numbering are built
+	iface_impls_lane                voidptr                 // helper thread answering the checker's implementer queries, see start_iface_impls_lane
+	param_types_by_short            map[string][]types.Type // method short-name suffix -> param types (fallback index)
 	generic_method_candidates       map[u32]map[string][]GenericMethodCandidate
 	spawn_wrapper_names             map[string]string
 	spawn_wrapper_defs              []string
@@ -4206,11 +4215,15 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.ast_string_literals_ready = false
 	g.ast_string_literals_interned = false
 	g.collect_overlap_done = false
+	g.prepared_selection = unsafe { nil }
 	g.iface_impls_lane = unsafe { nil }
 	g.early_iface_impls = unsafe { nil }
 	g.ast_string_literals_parsed = 0
 	g.referenced_c_struct_ids = map[u32]bool{}
 	g.referenced_c_struct_ids_ready = false
+	g.c_anon_members = map[u32]CAnonMember{}
+	g.c_anon_member_order = []u32{}
+	g.c_anon_members_ready = false
 	g.embed_payload_node_ids = []i32{}
 	g.embed_payload_nodes_ready = false
 	g.direct_array_access = false
@@ -4363,6 +4376,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.generic_fn_keys_by_cname.clear()
 	g.generic_fn_key_ordinal.clear()
 	g.struct_decl_infos.clear()
+	g.c_anon_struct_ids.clear()
 	g.struct_decl_short_infos.clear()
 	g.qualified_struct_c_types_by_suffix.clear()
 	g.qualified_struct_c_types_ready = false
@@ -4756,6 +4770,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 			g.multi_return_forward_decls()
 			g.fixed_array_early_typedefs()
 			g.fn_ptr_typedefs()
+			g.write_c_anon_member_defines(fn_code, '')
 			g.struct_decls()
 			g.fixed_array_typedefs()
 			g.sum_pointer_slot_typedefs()
@@ -4827,7 +4842,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	if g.parallel_type_decls.len == 0 {
 		g.gen_translation_unit_prefix()
 	}
-	g.write_type_declaration_block()
+	g.write_type_declaration_block(fn_code, const_code)
 	if g.cache_split {
 		g.writeln('/* V3CACHE_SOURCE_DIRECTIVES_BEGIN */')
 	}
@@ -5458,7 +5473,10 @@ fn (mut g FlatGen) gen_type_declaration_block() {
 
 // write_type_declaration_block writes the precomputed parallel block when available,
 // then supplements it with function-pointer types discovered by body workers.
-fn (mut g FlatGen) write_type_declaration_block() {
+// `fn_code` and `const_code` are the generated bodies, which tell which anonymous members of
+// C structs the block declares as the C member types; see write_c_anon_member_defines.
+fn (mut g FlatGen) write_type_declaration_block(fn_code string, const_code string) {
+	g.write_c_anon_member_defines(fn_code, const_code)
 	if g.parallel_type_decls.len == 0 {
 		if !g.split_body_fn_ptr_types {
 			g.gen_type_declaration_block()
@@ -13947,6 +13965,11 @@ fn (mut g FlatGen) register_struct_decl_info_at(node_id int, name string, full_n
 		shared_fields: shared_fields
 	}
 	g.struct_decl_infos[info.full_name] = info
+	if is_anonymous_struct_type_name(info.full_name)
+		&& g.a.synthesized_anon_struct_types[flat.source_type_syntax(info.full_name).unqualified()]
+		&& c_anon_decl_type_id in flat.source_type_syntax(node.typ).plain_comma_parts() {
+		g.c_anon_struct_ids[info.full_name] = true
+	}
 	name_id := flat.source_type_id(name)
 	if name_id !in g.struct_decl_short_infos {
 		g.struct_decl_short_infos[name_id] = info
@@ -18568,6 +18591,12 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 		.select_stmt {
 			g.gen_select(id, node, true)
 		}
+		else { g.gen_operator_expr(id, node) }
+	}
+}
+
+fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
+	match node.kind {
 		.infix {
 			// A very long left-nested `||`/`&&` chain (e.g. from a big match condition or
 			// a `!in [...]` over many values) would recurse once per link and overflow the
@@ -19209,6 +19238,12 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			}
 			g.write(')')
 		}
+		else { g.gen_access_expr(id, node) }
+	}
+}
+
+fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+	match node.kind {
 		.selector {
 			if function_name := g.tc.resolved_fn_value_name(id) {
 				g.write(g.direct_call_name(function_name))
@@ -19880,6 +19915,12 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				}
 			}
 		}
+		else { g.gen_remaining_expr(id, node) }
+	}
+}
+
+fn (mut g FlatGen) gen_remaining_expr(id flat.NodeId, node &flat.Node) {
+	match node.kind {
 		.array_init {
 			target_type_id := g.generic_default_type_id(node.source_value_id())
 			raw_init_type := g.canonical_import_alias_type_in_file(target_type_id,

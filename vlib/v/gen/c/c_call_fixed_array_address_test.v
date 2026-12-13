@@ -68,7 +68,8 @@ fn test_address_of_fixed_array_struct_passed_to_c_stays_on_the_stack() {
 	v_body := generated_body(generated, 'u8 view_with_v(void)')
 	assert v_body.contains('memdup('), v_body
 	stat_body := generated_body(generated, '__v_result_os__Stat os__stat(string path)')
-	assert stat_body.contains('struct stat s = '), stat_body
+	stat_local := $if windows { 'struct __stat64 s = ' } $else { 'struct stat s = ' }
+	assert stat_body.contains(stat_local), stat_body
 	assert !stat_body.contains('memdup('), stat_body
 	exe := os.join_path(root, 'probe')
 	built := os.exec([@VEXE, '-gc', 'none', '-o', exe, source])

@@ -1360,6 +1360,14 @@ fn collect_interface_method_signatures(source string, path string, header FastcS
 				tok = scan.scan()
 				continue
 			}
+			if tok == .attribute {
+				// The bootstrap scanner only needs the method signature for dispatch.
+				if scan.scan() != .key_unsafe || scan.scan() != .rsbr {
+					return error('fastc parser only supports `@[unsafe]` before an interface method in ${path}')
+				}
+				tok = scan.scan()
+				continue
+			}
 			if tok == .key_mut {
 				members_are_mutable = true
 				tok = scan.scan()

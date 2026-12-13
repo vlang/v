@@ -4273,8 +4273,14 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		i++
 	}
 	mut contracts := []flat.NodeId{}
+	mut named_returns := []flat.NodeId{}
 	for i < children.len && g.a.node(children[i]).kind == .fn_contract {
-		contracts << children[i]
+		clause := g.a.node(children[i])
+		if clause.value == 'returns' {
+			named_returns = g.a.children_of(clause)
+		} else {
+			contracts << children[i]
+		}
 		i++
 	}
 	body := children[i..]
@@ -4347,7 +4353,17 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 	}
 	g.write_generic_params(n)
 	g.params(id, params)
-	if n.typ_text().len > 0 && n.typ_text() != 'void' {
+	if named_returns.len > 0 {
+		g.write(' (')
+		for j, rid in named_returns {
+			if j > 0 {
+				g.write(', ')
+			}
+			binding := g.a.node(rid)
+			g.write('${binding.value} ${g.type_text(binding.typ_text())}')
+		}
+		g.write(')')
+	} else if n.typ_text().len > 0 && n.typ_text() != 'void' {
 		g.write(' ${g.type_text(n.typ_text())}')
 	}
 	if n.kind == .c_fn_decl {
@@ -4412,6 +4428,9 @@ fn (mut g Gen) params(parent_id flat.NodeId, ids []flat.NodeId) {
 	g.indent++
 	parent := g.a.node(parent_id)
 	mut previous_end := parent.pos.offset
+	if parent.kind == .interface_field && parent.flags & flat.node_flag_unsafe_interface_method != 0 {
+		previous_end += (g.a.formatter_sources[int(parent_id)] or { '' }).len
+	}
 	for i, pid in ids {
 		p := g.a.node(pid)
 		line_break := g.source_has_line_break_between(previous_end, p.pos.offset)
@@ -5038,6 +5057,12 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 		}
 		if f.op == .dot {
 			// method
+			if f.flags & flat.node_flag_unsafe_interface_method != 0 {
+				g.writeln('@[unsafe]')
+				signature_start := f.pos.offset + (g.a.formatter_sources[int(fid)] or { '' }).len
+				g.emit_comments_before(signature_start)
+				g.source_end = int_max(g.source_end, signature_start)
+			}
 			g.write(f.value)
 			mgp := f.generic_params()
 			if mgp.len > 0 {
@@ -5109,7 +5134,11 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 // and 0 otherwise.
 fn (g &Gen) node_source_width(id flat.NodeId) int {
 	n := g.a.node(id)
-	if source := g.source_span(n.pos.offset, n.pos.end) {
+	mut start := n.pos.offset
+	if n.kind == .interface_field && n.flags & flat.node_flag_unsafe_interface_method != 0 {
+		start += (g.a.formatter_sources[int(id)] or { '' }).len
+	}
+	if source := g.source_span(start, n.pos.end) {
 		trimmed := source.trim_space()
 		if !trimmed.contains('\n') && !trimmed.contains('\r') {
 			return trimmed.len
@@ -5137,11 +5166,23 @@ fn (mut g Gen) interface_comment_alignments(fields []flat.NodeId) map[int]int {
 			previous = flat.empty_node
 			continue
 		}
-		line := g.source_line(f.pos.offset)
+		mut line := g.source_line(f.pos.offset)
 		has_break := g.field_alignment_break(previous, fid)
 		if g.has_trailing_comment(f.pos.end) {
 			if f.op == .dot {
-				method_align.add_info(g.node_source_width(fid), line, has_break)
+				width := g.node_source_width(fid)
+				if f.flags & flat.node_flag_unsafe_interface_method != 0 {
+					// The formatter always puts the attribute on its own line. Start an
+					// alignment group at the signature even if the input put them together.
+					if width == 0 {
+						previous = fid
+						continue
+					}
+					line = g.source_line(f.pos.end)
+					method_align.add_new_info(width, line)
+				} else {
+					method_align.add_info(width, line, has_break)
+				}
 			} else {
 				width := if f.typ_text().len > 0 {
 					g.type_text(f.typ_text()).len

@@ -173,9 +173,19 @@ fn (mut t VSchannelPooledTransport) write(buf []u8) !int {
 	n := C.vschannel_write(&t.ctx, &char(buf.data), buf.len)
 	t.io_mu.unlock()
 	if n < 0 {
-		return error('http: vschannel_write failed')
+		return vschannel_write_error(&t.ctx)
 	}
 	return n
+}
+
+// vschannel_write_error describes a failed vschannel_write on `ctx`. A send that
+// ran past the socket's SO_SNDTIMEO (vschannel_set_io_timeouts) reports a timeout,
+// as the other TLS backends do for their write timeout.
+fn vschannel_write_error(ctx &C.TlsContext) IError {
+	if C.vschannel_last_error(ctx) == int(net.WsaError.wsaetimedout) {
+		return error_with_code('http: vschannel write timed out', net.err_timed_out_code)
+	}
+	return error('http: vschannel_write failed')
 }
 
 // close tears the underlying SChannel connection down, holding io_mu across
