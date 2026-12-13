@@ -6,6 +6,9 @@ import encoding.base64
 import net.mbedtls
 import time
 
+const conn_client_message = 'hello from client'.bytes()
+const conn_server_message = 'hello from server'.bytes()
+
 // Duplicated locally (rather than referenced from any other _test.v file)
 // deliberately, per this module's own established convention -- each
 // _test.v file is its own independent compilation unit (confirmed the hard
@@ -498,7 +501,7 @@ fn test_stream_write_read_round_trip_over_fake_transport() {
 	stream_id := c.open_stream(true)!
 	assert stream_id == 0 // first client-initiated bidi stream id, RFC 9000 §2.1
 
-	c.write_stream(stream_id, 'hello from client'.bytes(), true)!
+	c.write_stream(stream_id, conn_client_message, true)!
 	result := c.poll(none, now)!
 	assert result.outgoing.len > 0
 	now += 10
@@ -520,7 +523,7 @@ fn test_stream_write_read_round_trip_over_fake_transport() {
 	// --- Fake server replies with STREAM data on the same bidi stream ---
 	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
 	server_app_keys := read_keys.current_keys
-	reply_frame := encode_stream_frame(stream_id, 0, 'hello from server'.bytes(), true, true)!
+	reply_frame := encode_stream_frame(stream_id, 0, conn_server_message, true, true)!
 	reply_datagram := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), reply_frame, server_app_keys, false)!
 	result2 := c.poll(reply_datagram.bytes, now)!
 	assert result2.events.len == 0, result2.events.str()
@@ -809,9 +812,7 @@ fn test_client_follows_server_initiated_key_update() {
 	server_gen1_secret := derive_updated_secret(server_gen0_secret)!
 	server_gen1_keys := derive_updated_packet_protection_keys(server_gen1_secret, server_gen0_hp)!
 
-	mut ping_payload := [u8(frame_type_ping)]
-	ping_payload << [u8(0), 0, 0, 0]
-	incoming := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ping_payload, server_gen1_keys, true)!
+	incoming := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_test_ping, server_gen1_keys, true)!
 	result := c.poll(incoming.bytes, now)!
 	assert result.events.len == 0
 
@@ -1067,9 +1068,7 @@ fn test_discarded_initial_keys_reject_further_packets() {
 	// packet number plus a 16-byte sample after it -- a bare 1-byte PING
 	// frame's resulting packet is a few bytes too short, so pad with
 	// PADDING frames (0x00, RFC 9000 §19.1 -- legal anywhere).
-	mut ping_payload := [u8(frame_type_ping)]
-	ping_payload << [u8(0), 0, 0, 0]
-	stale_datagram := build_fake_long_header_packet(.initial, c.scid, server_initial_scid, 5, ping_payload, c.initial_keys_server)!
+	stale_datagram := build_fake_long_header_packet(.initial, c.scid, server_initial_scid, 5, ack_test_ping, c.initial_keys_server)!
 	result := c.poll(stale_datagram.bytes, now)!
 	assert result.events.len == 0
 	assert c.initial_received.is_empty()
@@ -1093,9 +1092,7 @@ fn test_discarded_handshake_keys_reject_further_packets() {
 	// packet number plus a 16-byte sample after it -- a bare 1-byte PING
 	// frame's resulting packet is a few bytes too short, so pad with
 	// PADDING frames (0x00, RFC 9000 §19.1 -- legal anywhere).
-	mut ping_payload := [u8(frame_type_ping)]
-	ping_payload << [u8(0), 0, 0, 0]
-	stale_datagram := build_fake_long_header_packet(.handshake, c.scid, server_initial_scid, 5, ping_payload, hs_keys_server)!
+	stale_datagram := build_fake_long_header_packet(.handshake, c.scid, server_initial_scid, 5, ack_test_ping, hs_keys_server)!
 	result := c.poll(stale_datagram.bytes, now)!
 	assert result.events.len == 0
 	assert c.handshake_received.is_empty()
@@ -1132,9 +1129,7 @@ fn test_wrong_destination_cid_rejected_on_long_header() {
 	// producing a false pass/fail signal unrelated to the DCID check.
 	wrong_dcid := [u8(0xde), 0xad, 0xbe, 0xef]
 	attacker_scid := [u8(0x99), 0x99, 0x99, 0x99]
-	mut forged_payload := [u8(frame_type_ping)]
-	forged_payload << [u8(0), 0, 0, 0]
-	forged_datagram := build_fake_long_header_packet(.initial, wrong_dcid, attacker_scid, 0, forged_payload, c.initial_keys_server)!
+	forged_datagram := build_fake_long_header_packet(.initial, wrong_dcid, attacker_scid, 0, ack_test_ping, c.initial_keys_server)!
 	result := c.poll(forged_datagram.bytes, u64(10))!
 	assert result.events.len == 0
 	assert c.peer_scid.len == 0
@@ -1227,9 +1222,7 @@ fn test_wrong_source_cid_rejected_after_peer_scid_established() {
 	// separate destination-CID check), but a DIFFERENT scid than the one
 	// just established above.
 	forged_scid := [u8(0x99), 0x99, 0x99, 0x99]
-	mut forged_payload := [u8(frame_type_ping)]
-	forged_payload << [u8(0), 0, 0, 0]
-	forged_datagram := build_fake_long_header_packet(.initial, c.scid, forged_scid, 1, forged_payload, c.initial_keys_server)!
+	forged_datagram := build_fake_long_header_packet(.initial, c.scid, forged_scid, 1, ack_test_ping, c.initial_keys_server)!
 	result2 := c.poll(forged_datagram.bytes, u64(20))!
 	assert result2.events.len == 0
 	assert c.peer_scid == real_server_scid
@@ -1313,7 +1306,8 @@ fn test_write_stream_on_auto_created_sibling_stream_is_not_stuck() {
 	// Stream 1 (an auto-created sibling, never itself named in any frame)
 	// is a real bidi stream from the client's perspective -- writing to it
 	// must eventually reach the wire, not silently vanish.
-	c.write_stream(1, 'sibling data'.bytes(), true)!
+	sibling_data := 'sibling data'.bytes()
+	c.write_stream(1, sibling_data, true)!
 	result2 := c.poll(none, now)!
 	write_keys := c.app_write_keys or { panic('unreachable: established asserts this') }
 	mut found_sibling_stream_frame := false
@@ -1322,7 +1316,7 @@ fn test_write_stream_on_auto_created_sibling_stream_is_not_stuck() {
 		for f in frames {
 			if f is StreamFrame {
 				if f.stream_id == 1 {
-					assert f.data == 'sibling data'.bytes()
+					assert f.data == sibling_data
 					assert f.fin
 					found_sibling_stream_frame = true
 				}
@@ -1380,14 +1374,14 @@ fn test_peer_stream_opened_never_fires_for_a_locally_opened_stream() {
 		c.handshake.free()
 	}
 	stream_id := c.open_stream(true)!
-	c.write_stream(stream_id, 'hello from client'.bytes(), true)!
+	c.write_stream(stream_id, conn_client_message, true)!
 	opened := c.poll(none, now)!
 	assert opened.events.len == 0, opened.events.str()
 	now += 10
 
 	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
 	server_app_keys := read_keys.current_keys
-	reply_frame := encode_stream_frame(stream_id, 0, 'hello from server'.bytes(), true, true)!
+	reply_frame := encode_stream_frame(stream_id, 0, conn_server_message, true, true)!
 	reply_datagram := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), reply_frame, server_app_keys, false)!
 	replied := c.poll(reply_datagram.bytes, now)!
 	assert replied.events.len == 0, replied.events.str()
@@ -2128,7 +2122,7 @@ fn test_path_response_datagram_is_padded_and_sent_once() {
 		}
 	}
 	assert found
-	ping := cid_test_send(mut c, [u8(frame_type_ping), 0, 0, 0, 0], now)!
+	ping := cid_test_send(mut c, ack_test_ping, now)!
 	again := cid_test_sent_frames(mut c, ping)!
 	assert !again.any(it is PathResponseFrame), 'PATH_RESPONSE sent twice'
 }
@@ -2150,7 +2144,7 @@ fn test_retire_prior_to_retires_before_counting_toward_limit() {
 	frames := cid_test_sent_frames(mut c, result)!
 	assert frames.any(it is RetireConnectionIdFrame
 		&& (it as RetireConnectionIdFrame).sequence_number == 0), frames.str()
-	ping := cid_test_send(mut c, [u8(frame_type_ping), 0, 0, 0, 0], now)!
+	ping := cid_test_send(mut c, ack_test_ping, now)!
 	again := cid_test_sent_frames(mut c, ping)!
 	assert !again.any(it is RetireConnectionIdFrame), 'RETIRE_CONNECTION_ID sent twice'
 }
