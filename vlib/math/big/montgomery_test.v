@@ -38,7 +38,7 @@ const test_moduli = [
 // The product of a digit and its inverse wraps on purpose; only its low digit_bits bits count.
 @[ignore_overflow]
 fn test_mod_inv_digit() {
-	for d in [u64(1), 3, 5, 7, 9, 12345, 987654321, max_digit] {
+	for d in [u64(1), 3, 5, 7, 9, 12345, 987654321, max_digit]! {
 		assert (d * mod_inv_digit(d)) & max_digit == 1, 'inverse of ${d}'
 	}
 }
@@ -64,7 +64,7 @@ fn test_rr_is_r_squared() {
 }
 
 fn test_to_mont_and_back() {
-	inputs := ['0', '1', '2', '123456789012345678901234567890']
+	inputs := ['0', '1', '2', '123456789012345678901234567890']!
 	values := inputs.map(parse(it))
 	for fixture in test_moduli {
 		m := fixture.modulus
@@ -121,7 +121,7 @@ fn test_big_mod_pow_against_known_values() {
 
 fn test_big_mod_pow_matches_mod_pow() {
 	base := parse('123456789012345678901234567890')
-	exponents := [u64(2), 3, 17, 65537, 4294967311, (u64(1) << digit_bits) + 65537]
+	exponents := [u64(2), 3, 17, 65537, 4294967311, (u64(1) << digit_bits) + 65537]!
 	big_exponents := exponents.map(integer_from_u64(it))
 	for fixture in test_moduli {
 		m := fixture.modulus
@@ -152,7 +152,7 @@ fn test_fermat_little_theorem() {
 	for ps in primes {
 		p := parse(ps)
 		e := p - one_int
-		for a in [u64(2), 3, 5, 12345] {
+		for a in [u64(2), 3, 5, 12345]! {
 			assert integer_from_u64(a).big_mod_pow(e, p)! == one_int, '${ps} ${a}'
 		}
 	}
