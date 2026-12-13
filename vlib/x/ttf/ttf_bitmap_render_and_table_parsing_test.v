@@ -24,7 +24,7 @@ fn load_font() TTF_File {
 	return tf
 }
 
-// Bitmap primitives leave the font untouched. Text layout needs its own kerning state.
+// Bitmap and table tests share this font. Text layout needs its own kerning state.
 const bitmap_font = load_font()
 
 fn new_bmp(tf &TTF_File, w int, h int) BitMap {
@@ -821,7 +821,7 @@ fn test_draw_text_block_drops_a_line_when_its_first_word_overflows() {
 // ---------------------------------------------------------------------
 
 fn test_init_reads_every_table_the_font_declares() {
-	tf := load_font()
+	tf := bitmap_font
 	// Measured: this fixture declares 12 tables and the offsets, not the
 	// reader, decide which ones exist.
 	for tag in ['OS/2', 'cmap', 'gasp', 'glyf', 'head', 'hhea', 'hmtx', 'kern', 'loca', 'maxp',
@@ -831,7 +831,10 @@ fn test_init_reads_every_table_the_font_declares() {
 }
 
 fn test_init_sets_length_from_maxp() {
-	mut tf := load_font()
+	// glyph_count temporarily moves the file cursor.
+	mut tf := TTF_File{
+		...bitmap_font
+	}
 	// `init` assigns `tf.length = tf.glyph_count()`; assert both, and that
 	// they agree, rather than trusting the assignment.
 	assert tf.glyph_count() == 112
@@ -839,7 +842,7 @@ fn test_init_sets_length_from_maxp() {
 }
 
 fn test_init_fills_the_head_table() {
-	tf := load_font()
+	tf := bitmap_font
 	assert tf.magic_number == 0x5f0f3cf5
 	assert tf.units_per_em == 2048
 	assert tf.version == 1.0
@@ -856,7 +859,7 @@ fn test_init_fills_the_head_table() {
 }
 
 fn test_init_reads_the_name_table() {
-	tf := load_font()
+	tf := bitmap_font
 	assert tf.font_family == 'Qarmic sans'
 	assert tf.font_sub_family == 'Normal'
 	assert tf.full_name == 'Qarmic sans'
@@ -864,13 +867,13 @@ fn test_init_reads_the_name_table() {
 }
 
 fn test_init_converts_mac_dates_to_unix() {
-	tf := load_font()
+	tf := bitmap_font
 	assert tf.created == 1206541801
 	assert tf.modified == 1241022015
 }
 
 fn test_init_reads_the_hhea_table() {
-	tf := load_font()
+	tf := bitmap_font
 	assert tf.ascent == 2353
 	assert tf.descent == -579
 	assert tf.line_gap == 0
@@ -886,7 +889,7 @@ fn test_init_reads_the_hhea_table() {
 }
 
 fn test_init_reads_the_panose_bytes() {
-	tf := load_font()
+	tf := bitmap_font
 	// `panose_array` is 12 bytes: a 16-bit family class followed by the
 	// 10-byte PANOSE classification.
 	assert tf.panose_array.len == 12
@@ -894,7 +897,7 @@ fn test_init_reads_the_panose_bytes() {
 }
 
 fn test_init_finds_one_cmap() {
-	tf := load_font()
+	tf := bitmap_font
 	// The reader only keeps subtables whose platform is 3 with a specific id
 	// of 0 or 1, so this font's other, if any, are dropped.
 	assert tf.cmaps.len == 1
@@ -1078,7 +1081,7 @@ fn test_get_ttf_widths_is_filled_for_every_letter() {
 // ---------------------------------------------------------------------
 
 fn test_kern_table_is_loaded() {
-	tf := load_font()
+	tf := bitmap_font
 	// `init` runs `read_kern_table`, which appends one entry per format-0
 	// subtable. The count is a property of the font, not of the reader.
 	assert tf.kern.len == 1
@@ -1113,7 +1116,7 @@ fn test_reset_kern_keeps_next_kern_usable() {
 // ---------------------------------------------------------------------
 
 fn test_get_info_string_reports_the_parsed_fields() {
-	tf := load_font()
+	tf := bitmap_font
 	info := tf.get_info_string()
 	assert info.contains('font_family     : Qarmic sans')
 	assert info.contains('font_sub_family : Normal')
