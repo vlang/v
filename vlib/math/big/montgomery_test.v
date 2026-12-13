@@ -77,12 +77,14 @@ fn test_to_mont_and_back() {
 }
 
 fn test_mont_mul_is_multiplication() {
+	a := parse('123456789012345678901234567890')
+	b := parse('987654321098765432109876543210')
 	for fixture in test_moduli {
 		m := fixture.modulus
 		ctx := fixture.context
 		r := r_of(m)
-		x := parse('123456789012345678901234567890') % m
-		y := parse('987654321098765432109876543210') % m
+		x := a % m
+		y := b % m
 		got := x.to_mont(ctx).mont_mul(y.to_mont(ctx), ctx)
 		assert got == ((x * y) % m * r) % m, fixture.decimal
 	}
@@ -115,10 +117,11 @@ fn test_big_mod_pow_against_known_values() {
 }
 
 fn test_big_mod_pow_matches_mod_pow() {
+	base := parse('123456789012345678901234567890')
 	exponents := [u64(2), 3, 17, 65537, 4294967311, (u64(1) << digit_bits) + 65537]
 	for fixture in test_moduli {
 		m := fixture.modulus
-		b := parse('123456789012345678901234567890') % m
+		b := base % m
 		for e in exponents {
 			assert b.big_mod_pow(integer_from_u64(e), m)! == b.mod_pow(e, m), '${fixture.decimal} ${e}'
 		}

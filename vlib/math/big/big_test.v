@@ -1024,9 +1024,8 @@ fn test_get_bit() {
 		'0000000000000000000000000000000000000000010000', '1110010', '0001001']
 	for value in values {
 		a := big.integer_from_radix(value, 2) or { panic('Could not read binary') }
-		bits := []bool{len: value.len, init: value[value.len - 1 - index] == `1`}
 		for i in 0 .. value.len {
-			assert a.get_bit(i) == bits[i]
+			assert a.get_bit(i) == (value[value.len - 1 - i] == `1`)
 		}
 	}
 }

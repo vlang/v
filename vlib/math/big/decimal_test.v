@@ -1,28 +1,32 @@
 module big
 
-fn check_decimal(value Integer) {
-	old := if value.signum == 0 { '0' } else { value.general_radix_str(10) }
-	assert value.str() == old
-	assert value.radix_str(10) == old
-	assert (integer_from_string(old) or { panic(err) }) == value
+// Format the magnitude once, then check both signs against the same digits.
+fn check_decimal_pair(value Integer) {
+	expected := if value.signum == 0 { '0' } else { value.general_radix_str(10) }
+	check_decimal_text(value, expected)
+	check_decimal_text(value.neg(), if value.signum == 0 { '0' } else { '-' + expected })
+}
+
+fn check_decimal_text(value Integer, expected string) {
+	assert value.str() == expected
+	assert value.radix_str(10) == expected
+	assert (integer_from_string(expected) or { panic(err) }) == value
 }
 
 fn test_decimal_boundaries() {
-	check_decimal(zero_int)
+	check_decimal_text(zero_int, '0')
 	ten := integer_from_int(10)
 	for exp in [0, 1, 8, 9, 10, 17, 18, 19, 20, 99, 100, 143, 144, 145, 287, 288, 289, 575, 576,
 		577, 1000, 1151, 1152, 1153, 2000, 10_000]! {
 		power := ten.pow(u32(exp))
 		for value in [power - one_int, power, power + one_int]! {
-			check_decimal(value)
-			check_decimal(value.neg())
+			check_decimal_pair(value)
 		}
 	}
 	for limbs in [1, 2, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 69, 70, 71, 359, 360, 361, 554]! {
 		power := one_int.left_shift(u32(limbs * digit_bits))
 		for value in [power - one_int, power, power + one_int]! {
-			check_decimal(value)
-			check_decimal(value.neg())
+			check_decimal_pair(value)
 		}
 	}
 }
@@ -50,8 +54,7 @@ fn test_decimal_random() {
 				digits[i] = seed & max_digit
 			}
 			digits[limbs - 1] |= 1
-			check_decimal(Integer{ digits: digits, signum: 1 })
-			check_decimal(Integer{ digits: digits, signum: -1 })
+			check_decimal_pair(Integer{ digits: digits, signum: 1 })
 		}
 	}
 }
@@ -79,7 +82,8 @@ fn test_decimal_split_boundaries() {
 			for quotient in [q - one_int, q, q + one_int]! {
 				multiple := quotient * power
 				for remainder in remainders {
-					check_decimal(multiple + remainder)
+					value := multiple + remainder
+					check_decimal_text(value, value.general_radix_str(10))
 				}
 			}
 		}

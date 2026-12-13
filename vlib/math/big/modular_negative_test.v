@@ -1,17 +1,19 @@
 import math.big
 
 fn test_modular_powers_negative_bases() {
+	small := []big.Integer{len: 20, init: big.integer_from_int(index)}
 	for value in -40 .. 0 {
 		base := big.integer_from_int(value)
 		for modulus in 1 .. 20 {
-			m := big.integer_from_int(modulus)
+			m := small[modulus]
+			negative_m := m.neg()
 			mut expected := 1 % modulus
 			for exponent in 0 .. 12 {
-				want := big.integer_from_int(expected)
+				want := small[expected]
 				assert base.mod_pow(u64(exponent), m) == want
-				assert base.mod_pow(u64(exponent), m.neg()) == want
-				assert base.big_mod_pow(big.integer_from_int(exponent), m)! == want
-				assert base.big_mod_pow(big.integer_from_int(exponent), m.neg())! == want
+				assert base.mod_pow(u64(exponent), negative_m) == want
+				assert base.big_mod_pow(small[exponent], m)! == want
+				assert base.big_mod_pow(small[exponent], negative_m)! == want
 				expected = ((expected * value) % modulus + modulus) % modulus
 			}
 		}
@@ -58,10 +60,11 @@ fn test_modular_powers_large_bases_power_of_two_moduli() {
 			expected := (residue.mod_pow(u64(0xffffffffffffffff), m) * residue * residue) % m
 			// The exponent is odd, so (-base)^e == -(base^e).
 			expected_neg := expected.neg().mod_euclid(m)
-			for modulus in [m, m.neg()] {
+			negative_base := base.neg()
+			for modulus in [m, m.neg()]! {
 				got := base.big_mod_pow(exponent, modulus)!
 				assert got == expected, '${bits} ${value}: ${got} != ${expected}'
-				got_neg := base.neg().big_mod_pow(exponent, modulus)!
+				got_neg := negative_base.big_mod_pow(exponent, modulus)!
 				assert got_neg == expected_neg, '${bits} -${value}: ${got_neg} != ${expected_neg}'
 			}
 		}
