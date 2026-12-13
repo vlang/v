@@ -47,13 +47,23 @@ import factory
 	os.write_file(os.join_path(root, 'factory', 'factory.v'), factory_source) or { panic(err) }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, main_source + main_body + '}\n') or { panic(err) }
+	mut compiler := [@VEXE]
+	job := os.getenv('GITHUB_JOB')
+	if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+		compiler << ['-gc', 'none']
+	}
+	$if linux {
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Match host inference's define order so the builds share the module cache.
+			compiler << '-glibc'
+		}
+	}
+	app := os.join_path(root, 'app')
 	for flags in [['-b', 'c', '-nocache'], []string{}] {
-		mut args := [@VEXE]
-		args << flags
-		args << ['-o', os.join_path(root, 'app'), source]
-		compiled := os.exec(args)
+		compiled := os.exec([...compiler, ...flags, '-o', app, source])
 		assert compiled.exit_code == 0, compiled.output
-		run := os.exec([os.join_path(root, 'app')])
+		run := os.exec([app])
 		assert run.exit_code == 0, run.output
 	}
 }

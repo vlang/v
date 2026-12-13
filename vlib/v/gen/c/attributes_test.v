@@ -37,8 +37,8 @@ fn test_noinline_attribute_is_preserved_for_generic_specialization() {
 
 	assert g.fn_decl_c_attribute(template_id) == ''
 	assert g.fn_decl_c_attribute(specialization_id) == ''
-	assert g.fn_decl_inlining_prefix(template_id) == '__attribute__((noinline)) '
-	assert g.fn_decl_inlining_prefix(specialization_id) == '__attribute__((noinline)) '
+	assert g.fn_decl_inlining_prefix(template_id) == 'V_NOINLINE '
+	assert g.fn_decl_inlining_prefix(specialization_id) == 'V_NOINLINE '
 
 	g.ccompiler = 'msvc'
 	assert g.fn_decl_c_attribute(specialization_id) == ''
@@ -113,7 +113,8 @@ fn test_exported_constructor_and_destructor_compile_and_run() {
 	os.mkdir_all(module_dir)!
 	defer { os.rmdir_all(root) or {} }
 	source_path := os.join_path(root, 'main.v')
-	c_path := os.join_path(root, 'main.c')
+	program := os.join_path(root, 'program')
+	c_path := '${program}.c'
 	os.write_file(source_path, 'import policyhost
 fn main() { policyhost.run() }
 ')!
@@ -127,17 +128,22 @@ pub fn run() { C.puts(c'main') }
 ")!
 	// Name a GCC-style compiler: `-cc msvc`, which the MSVC CI jobs pass in VFLAGS,
 	// writes no lifecycle attributes.
-	generated := cmdexec.run(@VEXE, ['-gc', 'none', '-cc', 'gcc', '-o', c_path, source_path])
-	assert generated.exit_code == 0, generated.output
+	compiler := os.find_abs_path_of_executable('gcc') or {
+		os.find_abs_path_of_executable('clang') or { '' }
+	}
+	result := if compiler.len > 0 {
+		cmdexec.run(@VEXE, ['-gc', 'none', '-cc', compiler, '-b', 'c', '-o', program, 'run',
+			source_path])
+	} else {
+		cmdexec.run(@VEXE, ['-gc', 'none', '-cc', 'gcc', '-o', c_path, source_path])
+	}
+	assert result.exit_code == 0, result.output
 	source := os.read_file(c_path)!
 	assert source.contains('__attribute__((constructor)) void policyhost__remember_caller_environment(void) {')
 	assert source.contains('__attribute__((destructor)) void policyhost__release_caller_environment(void) {')
 	assert !source.contains('(void) __attribute__((constructor)) {')
 	assert !source.contains('(void) __attribute__((destructor)) {')
-	compiler := os.find_abs_path_of_executable('gcc') or {
-		os.find_abs_path_of_executable('clang') or { return }
+	if compiler.len > 0 {
+		assert result.output == 'constructor\nmain\ndestructor\n'
 	}
-	executed := cmdexec.run(@VEXE, ['-gc', 'none', '-cc', compiler, 'run', source_path])
-	assert executed.exit_code == 0, executed.output
-	assert executed.output == 'constructor\nmain\ndestructor\n'
 }

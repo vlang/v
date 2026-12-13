@@ -108,9 +108,12 @@ fn main() {
 ')!
 	// Cached cross builds also link native helper objects; the embedded installer
 	// must not export a second copy of the native signal-handler symbol.
+	cache := os.join_path(root, 'cache')
 	for _ in 0 .. 2 {
-		cached := cmdexec.run('env', ['V3CACHE=${os.join_path(root, 'cache')}', @VEXE, '-cc', cc,
-			'-gc', 'none', '-prealloc', '-os', 'cross', 'run', source])
+		cached := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', cc, '-gc', 'none', '-prealloc',
+			'-os', 'cross', 'run', source], '', {
+			'V3CACHE': cache
+		})
 		assert cached.exit_code == 0, cached.output
 		assert cached.output.trim_space() == 'portable', cached.output
 	}
@@ -264,9 +267,23 @@ fn test_directory_test_runner_declares_hidden_string_comparisons() ! {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'sample_test.v'), 'fn test_sample() { assert 6 * 7 == 42 }\n')!
-	ran := cmdexec.run(@VEXE, ['-cc', cc, '-nocache', '-stats', 'test', root])
+	mut args := ['-cc', cc, '-nocache', '-stats']
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << '-glibc'
+			}
+		}
+	}
+	// The generated directory has its own test file and function names.
+	ran := cmdexec.run_in_merged_with_env(@VEXE, [...args, 'test', root], '', {
+		'VTEST_ONLY':    ''
+		'VTEST_ONLY_FN': ''
+	})
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.contains('1 passed'), ran.output
+	assert ran.output.contains('1 assert | main.test_sample()'), ran.output
 }
 
 fn test_portable_gc_helper_preserves_linux_header_linkage() ! {

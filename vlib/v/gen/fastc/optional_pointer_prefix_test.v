@@ -8,6 +8,16 @@ import v.pref
 const fastc_flow_probe_root = os.join_path(os.vtmp_dir(),
 	'fastc_flow_probe_${os.getpid()}_${time.now().unix_nano()}')
 
+const fastc_flow_probe_marker = '__fastc_flow_probe__:'
+
+fn fastc_flow_local_cases(explicit_clang bool) []string {
+	if explicit_clang {
+		return ['call_type_test', 'unsafe_or_scope', 'capture_comment_closers',
+			'translated_constant_division', 'escaped_identifier']
+	}
+	return ['optional_sum_fallback', 'trailing_call_comma', 'selected_branch']
+}
+
 fn testsuite_end() {
 	os.rmdir_all(fastc_flow_probe_root) or {}
 }
@@ -42,7 +52,8 @@ fn fastc_flow_probe_program(explicit_clang bool) !string {
 		os.write_file(os.join_path(models, 'models.v'), fastc_flow_optional_pointer_prefix_models)!
 	}
 	mut imports := []string{cap: cases.len}
-	mut branches := []string{cap: cases.len}
+	mut branches := []string{}
+	mut calls := map[string]string{}
 	for name, fixture in cases {
 		probe := 'probe_${name}'
 		probe_dir := os.join_path(root, probe)
@@ -52,8 +63,50 @@ fn fastc_flow_probe_program(explicit_clang bool) !string {
 			'\npub fn exercise() {')
 		os.write_file(os.join_path(probe_dir, 'probe.v'), source)!
 		imports << 'import ${probe}'
-		branches << 'if name == "${name}" {\n        ${probe}.exercise()\n        return\n    }'
+		calls[name] = '${probe}.exercise()'
 	}
+	mut escaped_declarations := ''
+	if explicit_clang {
+		for name, fixture in {
+			'translated_constant_division': $embed_file('testdata/oracle_translated_division.vv').to_string()
+			'capture_comment_closers':      $embed_file('testdata/capture_comment_closers.vv').to_string()
+		} {
+			os.write_file(os.join_path(root, '${name}.v'),
+				fixture.replace_once('fn main()', 'fn check_${name}()'))!
+			calls[name] = 'check_${name}()'
+		}
+		// Keep the @FN assertion in the real entry function.
+		escaped := $embed_file('testdata/escaped_identifier.vv').to_string()
+		escaped_declarations = escaped.all_after('module main
+').all_before('
+fn main() {')
+		body := escaped.all_after('
+fn main() {
+').all_before_last('
+}')
+		calls['escaped_identifier'] = body
+	} else {
+		selected := $embed_file('testdata/oracle_selected_branch.vv').to_string()
+		os.write_file(os.join_path(root, 'selected_branch.v'),
+			selected.replace_once('fn main()', 'fn check_selected_branch()'))!
+		calls['selected_branch'] = 'check_selected_branch()'
+	}
+	if explicit_clang {
+		// The thread gate starts fresh for this probe.
+		branches << 'if name == "spawn_parameter_escape" {
+			probe_spawn_parameter_escape.exercise()
+			return
+		}'
+	}
+	for name in fastc_flow_local_cases(explicit_clang) {
+		call := calls[name] or { panic('missing FastC flow probe ${name}') }
+		branches << 'if name == "${name}" || all_local {
+			if all_local { println("${fastc_flow_probe_marker}${name}") }
+			${call}
+			if !all_local { return }
+		}'
+	}
+	branches << 'if all_local { println("${fastc_flow_probe_marker}end"); return }'
 	// These probes exercise control flow in the actual entry function.
 	entry_name := if explicit_clang {
 		'assert_fallback_boundary'
@@ -68,6 +121,7 @@ fn fastc_flow_probe_program(explicit_clang bool) !string {
 	main_start := '\nfn main() {\n'
 	source := 'module main
 ${imports.join('\n')}
+${escaped_declarations}
 ${entry_source.all_after('module main\n').all_before(main_start)}
 
 fn C.getenv(&char) &char
@@ -76,6 +130,7 @@ fn main() {
     selected := unsafe { C.getenv(c"FASTC_FLOW_PROBE") }
     if selected == unsafe { nil } { panic("missing FastC control-flow probe") }
     name := unsafe { cstring_to_vstring(selected) }
+    all_local := name == "local_cases"
     ${branches.join('\n    ')}
     if name != "${entry_name}" { panic("unknown FastC control-flow probe") }
 ' + entry_source.all_after(main_start)
@@ -99,10 +154,36 @@ fn main() {
 
 fn run_fastc_flow_probe(name string, explicit_clang bool, args []string) os.Result {
 	program := fastc_flow_probe_program(explicit_clang) or { panic(err) }
-	// Dispatch through the environment so each fresh process sees its original arguments.
-	return cmdexec.run_in_merged_with_env(program, args, '', {
-		'FASTC_FLOW_PROBE': name
-	})
+	probes := fastc_flow_local_cases(explicit_clang)
+	index := probes.index(name)
+	if index < 0 || args.len > 0 || os.getenv('VTEST_ONLY_FN') != '' {
+		return cmdexec.run_in_merged_with_env(program, args, '', {
+			'FASTC_FLOW_PROBE': name
+		})
+	}
+	output_path := program + '.out'
+	if !os.is_file(output_path) {
+		run := cmdexec.run_in_merged_with_env(program, [], '', {
+			'FASTC_FLOW_PROBE': 'local_cases'
+		})
+		if run.exit_code != 0 {
+			return run
+		}
+		assert run.output.starts_with('${fastc_flow_probe_marker}${probes[0]}\n'), run.output
+		assert run.output.ends_with('${fastc_flow_probe_marker}end\n'), run.output
+		os.write_file(output_path, run.output) or { panic(err) }
+	}
+	output := os.read_file(output_path) or { panic(err) }
+	marker := '${fastc_flow_probe_marker}${name}\n'
+	begin := output.index(marker) or { panic('missing output for ${name}: ${output}') }
+	start := begin + marker.len
+	next := probes[index + 1] or { 'end' }
+	end := output.index_after('${fastc_flow_probe_marker}${next}\n', start) or {
+		panic('missing end of output for ${name}: ${output}')
+	}
+	return os.Result{
+		output: output[start..end]
+	}
 }
 
 const fastc_flow_optional_pointer_prefix_source = r'module main
@@ -431,4 +512,57 @@ fn test_fastc_unsafe_map_or_return_keeps_enclosing_block_scopes() {
 	failed := run_fastc_flow_probe('unsafe_or_scope', true, ['missing'])
 	assert failed.exit_code != 0, failed.output
 	assert failed.output.contains('missing child absent'), failed.output
+}
+
+fn test_fastc_escaped_keyword_fields_and_locals_preserve_pseudo_values() {
+	$if macos || linux {
+		run := run_fastc_flow_probe('escaped_identifier', true, [])
+		assert run.exit_code == 0, run.output
+		mut prefs := pref.new_preferences()
+		prefs.vroot = @VEXEROOT
+		prefs.building_v = true
+		prefs.backend = 'fastc'
+		prefs.ccompiler = 'clang'
+		prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
+		mut unsupported := ''
+		_ := generate('module main\nfn main() { println(@UNKNOWN) }', 'unknown_pseudo.v', prefs) or {
+			unsupported = err.msg()
+			''
+		}
+		assert unsupported.contains('compile-time pseudo value `@UNKNOWN`'), unsupported
+	}
+}
+
+fn test_fastc_selected_comptime_branch_skips_later_type_resolution() {
+	$if macos || linux {
+		run := run_fastc_flow_probe('selected_branch', false, [])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'selected branch\n'
+		mut prefs := pref.new_preferences()
+		prefs.vroot = @VEXEROOT
+		prefs.building_v = true
+		prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
+		mut message := ''
+		_ := generate('module main\nfn main() { $if i32 is string {} $else $if i32 is MissingType {} }', 'active_type.v', prefs) or {
+			message = err.msg()
+			''
+		}
+		assert message.contains('undeclared type `MissingType`'), message
+	}
+}
+
+fn test_fastc_capture_comment_closing_idioms_compile_and_run() {
+	$if macos || linux {
+		run := run_fastc_flow_probe('capture_comment_closers', true, [])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'capture comment closures work', run.output
+	}
+}
+
+fn test_fastc_translated_positive_constant_division_matches_ordinary_c() {
+	$if macos || linux {
+		run := run_fastc_flow_probe('translated_constant_division', true, [])
+		assert run.exit_code == 0, run.output
+		assert run.output == 'translated constant division works\n', run.output
+	}
 }

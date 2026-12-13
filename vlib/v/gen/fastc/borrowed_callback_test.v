@@ -9,10 +9,11 @@ const fastc_callback_probe_root = os.join_path(os.vtmp_dir(),
 	'fastc_callback_probe_${os.getpid()}_${time.now().unix_nano()}')
 
 struct FastcCallbackProbe {
-	name    string
-	source  string
-	in_main bool
-	files   map[string]string
+	name      string
+	source    string
+	in_main   bool
+	files     map[string]string
+	c_support string
 }
 
 fn testsuite_end() {
@@ -36,6 +37,26 @@ fn fastc_callback_probes(enable_globals bool) []FastcCallbackProbe {
 				in_main: true
 			},
 			FastcCallbackProbe{
+				name:      'abi_layout'
+				source:    $embed_file('testdata/declaration_abi/layout.vv').to_string().replace('SECTION', $if macos { '__DATA,__fastc' } $else { '.fastc' })
+				in_main:   true
+				c_support: fastc_abi_layout_support()
+			},
+			FastcCallbackProbe{
+				name:      'abi_global_callbacks'
+				source:    $embed_file('testdata/declaration_abi/global_callbacks.vv').to_string()
+				in_main:   true
+				c_support: $embed_file('testdata/declaration_abi/global_callbacks.c').to_string()
+			},
+			FastcCallbackProbe{
+				name:    'abi_global_iteration'
+				source:  $embed_file('testdata/declaration_abi/global_iteration.vv').to_string()
+				in_main: true
+				files:   {
+					'iteration_registry/registry.v': $embed_file('testdata/declaration_abi/iteration_registry.vv').to_string()
+				}
+			},
+			FastcCallbackProbe{
 				name:   'returned_callback'
 				source: fastc_callback_returned_callback_source
 				files:  {
@@ -46,9 +67,26 @@ fn fastc_callback_probes(enable_globals bool) []FastcCallbackProbe {
 	}
 	return [
 		FastcCallbackProbe{
-			name:   'borrowed_callback'
-			source: fastc_callback_borrowed_callback_source
-			files:  {
+			name:      'abi_exports'
+			source:    $embed_file('testdata/declaration_abi/exports.vv').to_string()
+			in_main:   true
+			c_support: $embed_file('testdata/declaration_abi/exports.c').to_string()
+		},
+		FastcCallbackProbe{
+			name:      'abi_volatile_field'
+			source:    $embed_file('testdata/declaration_abi/volatile_field.vv').to_string()
+			in_main:   true
+			c_support: $embed_file('testdata/declaration_abi/volatile_field.c').to_string().replace('SECRET_TYPE', fastc_c_declared_type_name(fastc_type_key('main', 'SecretByte')))
+		},
+		FastcCallbackProbe{
+			name:   'abi_composite_order'
+			source: $embed_file('testdata/declaration_abi/composite_order.vv').to_string()
+		},
+		FastcCallbackProbe{
+			name:      'borrowed_callback'
+			source:    fastc_callback_borrowed_callback_source
+			c_support: fastc_callback_borrowed_callback_c
+			files:     {
 				'callbacks/callbacks.v': fastc_callback_borrowed_callback_callbacks
 			}
 		},
@@ -87,19 +125,22 @@ fn fastc_callback_probe_program(enable_globals bool) !string {
 	probes := fastc_callback_probes(enable_globals)
 	mut imports := []string{cap: probes.len}
 	mut branches := []string{cap: probes.len}
+	mut calls := []string{cap: probes.len}
+	mut support := []string{}
 	for probe in probes {
+		support << probe.c_support
 		for relative, contents in probe.files {
 			path := os.join_path(root, relative)
 			os.mkdir_all(os.dir(path))!
 			os.write_file(path, contents)!
 		}
 		assert probe.source.contains('\nfn main() {'), probe.name
-		if probe.in_main {
+		call := if probe.in_main {
 			// Keep main-module global lookup and the has_globals declaration under test.
 			entry := 'check_${probe.name}'
 			source := probe.source.replace_once('\nfn main() {', '\nfn ${entry}() {')
 			os.write_file(os.join_path(root, '${probe.name}.v'), source)!
-			branches << '"${probe.name}" { ${entry}() }'
+			'${entry}()'
 		} else {
 			mod_name := 'probe_${probe.name}'
 			mod_dir := os.join_path(root, mod_name)
@@ -108,9 +149,15 @@ fn fastc_callback_probe_program(enable_globals bool) !string {
 				.replace_once('\nfn main() {', '\npub fn exercise() {')
 			os.write_file(os.join_path(mod_dir, '${mod_name}.v'), src)!
 			imports << 'import ${mod_name}'
-			branches << '"${probe.name}" { ${mod_name}.exercise() }'
+			'${mod_name}.exercise()'
+		}
+		branches << '"${probe.name}" { ${call} }'
+		// The interface test runs a normal case and a separate failing process.
+		if probe.name != 'interface_storage' {
+			calls << '${call}\nprintln("checked ${probe.name}")'
 		}
 	}
+	branches << '"successful_cases" {\n${calls.join('\n')}\n}'
 	source := 'module main
 ${imports.join('\n')}
 
@@ -135,9 +182,8 @@ fn main() {
 	prefs.ccompiler = 'clang'
 	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
 	c_source := generate_files([root], prefs)!
-	support := if enable_globals { '' } else { fastc_callback_borrowed_callback_c }
 	c_path := os.join_path(root, 'main.c')
-	os.write_file(c_path, c_source + support)!
+	os.write_file(c_path, c_source + support.join('\n'))!
 	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-Werror=incompatible-pointer-types',
 		'-o', program, c_path])
 	assert build.exit_code == 0, build.output
@@ -146,9 +192,28 @@ fn main() {
 
 fn run_fastc_callback_probe(name string, enable_globals bool, env map[string]string) os.Result {
 	program := fastc_callback_probe_program(enable_globals) or { panic(err) }
+	if os.getenv('VTEST_ONLY_FN') != '' || name == 'interface_storage' || env.len > 0 {
+		return run_fastc_callback_program(program, name, env)
+	}
+	// Each successful probe uses its own globals and native state.
+	output_path := '${program}.cases.out'
+	if !os.is_file(output_path) {
+		run := run_fastc_callback_program(program, 'successful_cases', {})
+		if run.exit_code != 0 {
+			return run
+		}
+		os.write_file(output_path, run.output) or { panic(err) }
+	}
+	output := os.read_file(output_path) or { panic(err) }
+	assert 'checked ${name}' in output.split_into_lines(), output
+	return os.Result{
+		output: output
+	}
+}
+
+fn run_fastc_callback_program(program string, name string, env map[string]string) os.Result {
 	mut environment := env.clone()
 	environment['FASTC_CALLBACK_PROBE'] = name
-	// Each probe gets fresh module globals and native state.
 	return cmdexec.run_in_merged_with_env(program, [], os.dir(program), environment)
 }
 
@@ -801,4 +866,74 @@ fn test_fastc_returned_callbacks_preserve_arguments_and_optional_results() {
 	}
 	run := run_fastc_callback_probe('returned_callback', true, {})
 	assert run.exit_code == 0, run.output
+}
+
+fn fastc_abi_layout_support() string {
+	fastc_set_compact_v3_type_names(true)
+	packet_type := fastc_c_declared_type_name(fastc_type_key('main', 'Packet'))
+	cacheline_type := fastc_c_declared_type_name(fastc_type_key('main', 'Cacheline'))
+	fastc_set_compact_v3_type_names(false)
+	return $embed_file('testdata/declaration_abi/layout.c').to_string().replace('PACKET_TYPE', packet_type)
+		.replace('CACHELINE_TYPE', cacheline_type)
+}
+
+fn fastc_callback_probe_c(enable_globals bool) string {
+	program := fastc_callback_probe_program(enable_globals) or { panic(err) }
+	return os.read_file(os.join_path(os.dir(program), 'main.c')) or { panic(err) }
+}
+
+fn test_fastc_exports_preserve_c_integer_abi_and_internal_v_width() {
+	$if macos || linux {
+		run := run_fastc_callback_probe('abi_exports', false, {})
+		assert run.exit_code == 0, run.output
+	}
+}
+
+fn test_fastc_cinit_grouped_volatile_exports_and_struct_layout() {
+	$if macos || linux {
+		source := fastc_callback_probe_c(true)
+		section := $if macos { '__DATA,__fastc' } $else { '.fastc' }
+		fastc_set_compact_v3_type_names(true)
+		request_type := fastc_c_declared_type_name(fastc_type_key('main', 'Request'))
+		fastc_set_compact_v3_type_names(false)
+		assert source.contains('section("${section}")'), source
+		assert source.contains('volatile ${request_type} boot_request'), source
+		assert !source.contains('\tboot_request = '), source
+		assert !source.contains('\trequest_magic = '), source
+		run := run_fastc_callback_probe('abi_layout', true, {})
+		assert run.exit_code == 0, run.output
+	}
+}
+
+fn test_fastc_grouped_global_function_pointers_preserve_option_results() {
+	$if macos || linux {
+		source := fastc_callback_probe_c(true)
+		assert source.contains('Option (*volatile abi_callback)'), source
+		assert source.contains('Option (*volatile boot_callback)'), source
+		run := run_fastc_callback_probe('abi_global_callbacks', true, {})
+		assert run.exit_code == 0, run.output
+	}
+}
+
+fn test_fastc_volatile_struct_fields_keep_qualified_storage() {
+	$if macos || linux {
+		source := fastc_callback_probe_c(false)
+		assert source.contains('volatile u8 value;'), source
+		run := run_fastc_callback_probe('abi_volatile_field', false, {})
+		assert run.exit_code == 0, run.output
+	}
+}
+
+fn test_fastc_generated_interface_and_packed_struct_dependencies_compile() {
+	$if macos || linux {
+		run := run_fastc_callback_probe('abi_composite_order', false, {})
+		assert run.exit_code == 0, run.output
+	}
+}
+
+fn test_fastc_global_array_iteration_mutations_reach_original_storage() {
+	$if macos || linux {
+		run := run_fastc_callback_probe('abi_global_iteration', true, {})
+		assert run.exit_code == 0, run.output
+	}
 }

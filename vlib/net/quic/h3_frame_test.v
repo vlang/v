@@ -386,3 +386,103 @@ fn test_h3_frame_decoder_settings_split_across_pushes_mid_payload() {
 		}
 	}
 }
+
+// request_reader_stream is HEADERS, a grease frame, DATA 'abc', an unknown
+// type with an 8-byte type varint and no payload, an empty DATA frame,
+// and DATA 'de'.
+fn request_reader_stream() ![]u8 {
+	mut s := encode_headers_frame([u8(0), 0, 0xd9])!
+	s << encode_varint(u64(0x21))!
+	s << encode_varint(u64(5))!
+	s << [u8(9), 9, 9, 9, 9]
+	s << encode_data_frame('abc'.bytes())!
+	s << [u8(0xc0), 0, 0, 0, 0, 0, 0x12, 0x34] // type 0x1234 as an 8-byte varint
+	s << encode_varint(u64(0))!
+	s << encode_data_frame([]u8{})!
+	s << encode_data_frame('de'.bytes())!
+	return s
+}
+
+// read_request_stream feeds `stream` to a reader `step` bytes at a time and
+// returns (HEADERS count, DATA frame starts, DATA bytes, largest held).
+fn read_request_stream(stream []u8, step int) !(int, int, []u8, int) {
+	mut r := new_h3_request_stream_reader()
+	mut headers := 0
+	mut starts := 0
+	mut data := []u8{}
+	mut most := 0
+	mut i := 0
+	for i < stream.len {
+		end := if i + step < stream.len { i + step } else { stream.len }
+		r.push(stream[i..end])
+		i = end
+		if r.pending_len() > most {
+			most = r.pending_len()
+		}
+		for {
+			item := r.next()!
+			if !item.has_item {
+				break
+			}
+			if item.is_data {
+				if item.data_start {
+					starts++
+				}
+				data << item.data
+			} else if item.frame is HeadersFrame {
+				headers++
+			}
+		}
+	}
+	assert r.at_frame_boundary()
+	return headers, starts, data, most
+}
+
+fn test_h3_request_stream_reader_gives_the_same_frames_for_every_split() {
+	stream := request_reader_stream()!
+	for step in [stream.len, 1, 2, 3, 7] {
+		headers, starts, data, most := read_request_stream(stream, step)!
+		assert headers == 1, 'step ${step}'
+		assert starts == 3, 'step ${step}'
+		assert data == 'abcde'.bytes(), 'step ${step}'
+		if step == 1 {
+			// One byte at a time, only a frame header or the HEADERS payload is held.
+			assert most <= 9, 'held ${most} bytes'
+		}
+	}
+}
+
+fn test_h3_request_stream_reader_refuses_control_frame_types_at_once() {
+	for frame_type in [h3_frame_settings, h3_frame_goaway, h3_frame_cancel_push, h3_frame_max_push_id,
+		u64(0x02), u64(0x06), u64(0x08), u64(0x09)] {
+		mut r := new_h3_request_stream_reader()
+		r.push(encode_varint(frame_type)!)
+		r.push(encode_varint(u64(1000))!)
+		if _ := r.next() {
+			assert false, 'type 0x${frame_type.hex()} was accepted'
+		} else {
+			assert err.code() == int(H3ErrorCode.frame_unexpected), 'type 0x${frame_type.hex()}'
+		}
+	}
+}
+
+// The bound is one megabyte, HTTP/2's bound on a received header block;
+// the test writes the number, so a changed constant fails it.
+fn test_h3_request_stream_reader_bounds_headers_and_push_promise() {
+	limit := u64(1024 * 1024)
+	for frame_type in [h3_frame_headers, h3_frame_push_promise] {
+		mut r := new_h3_request_stream_reader()
+		r.push(encode_varint(frame_type)!)
+		r.push(encode_varint(limit + 1)!)
+		if _ := r.next() {
+			assert false, 'type 0x${frame_type.hex()} above the limit was accepted'
+		} else {
+			assert err.code() == int(H3ErrorCode.excessive_load)
+		}
+		mut ok := new_h3_request_stream_reader()
+		ok.push(encode_varint(frame_type)!)
+		ok.push(encode_varint(limit)!)
+		item := ok.next()!
+		assert !item.has_item, 'a frame at the limit waits for its payload'
+	}
+}

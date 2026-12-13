@@ -32,6 +32,7 @@ fn build_fastc_integer_cases() string {
 	}
 	mut imports := []string{cap: isolated.len}
 	mut branches := []string{}
+	mut batch := []string{}
 	for name, fixture in isolated {
 		module_dir := os.join_path(root, name)
 		os.mkdir_all(module_dir) or { panic(err) }
@@ -39,7 +40,9 @@ fn build_fastc_integer_cases() string {
 			'\npub fn check_${name}() {')
 		os.write_file(os.join_path(module_dir, '${name}.v'), source) or { panic(err) }
 		imports << 'import ${name}'
-		branches << '"${name}" { ${name}.check_${name}() }'
+		call := '${name}.check_${name}()'
+		branches << '"${name}" { ${call} }'
+		batch << 'println("${name}")\n${call}'
 	}
 	mut cases := {
 		'inactive_generics': fastc_integer_inactive_generics_source
@@ -54,7 +57,9 @@ fn build_fastc_integer_cases() string {
 	for name, fixture in cases {
 		source := fixture.replace_once('\nfn main() {', '\nfn check_${name}() {')
 		os.write_file(os.join_path(root, '${name}.v'), source) or { panic(err) }
-		branches << '"${name}" { check_${name}() }'
+		call := 'check_${name}()'
+		branches << '"${name}" { ${call} }'
+		batch << 'println("${name}")\n${call}'
 	}
 	dispatch := 'module main
 ${imports.join('\n')}
@@ -66,6 +71,9 @@ fn main() {
 	if selected == unsafe { nil } { panic("missing FastC integer case") }
 	match unsafe { cstring_to_vstring(selected) } {
 		${branches.join('\n')}
+		"all" {
+			${batch.join('\n')}
+		}
 		else { panic("unknown FastC integer case") }
 	}
 }
@@ -78,9 +86,25 @@ fn main() {
 }
 
 fn run_fastc_integer_case(name string) os.Result {
-	return cmdexec.run_in_merged_with_env(build_fastc_integer_cases(), [], '', {
-		'FASTC_INTEGER_CASE': name
+	program := build_fastc_integer_cases()
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		return cmdexec.run_in_merged_with_env(program, [], '', {
+			'FASTC_INTEGER_CASE': name
+		})
+	}
+	completed := os.join_path(fastc_integer_batch_root, 'all_cases.out')
+	if os.is_file(completed) {
+		return os.Result{
+			output: os.read_file(completed) or { panic(err) }
+		}
+	}
+	ran := cmdexec.run_in_merged_with_env(program, [], '', {
+		'FASTC_INTEGER_CASE': 'all'
 	})
+	if ran.exit_code == 0 {
+		os.write_file(completed, ran.output) or { panic(err) }
+	}
+	return ran
 }
 
 fn test_removed_integer_types_are_rejected_by_the_single_source_api() {

@@ -12,6 +12,15 @@ fn testsuite_end() {
 	os.rmdir_all(fastc_header_probe_root) or {}
 }
 
+// The shared cases have separate C storage. The other three use local values.
+fn fastc_header_probe_cases(target_headers bool) []string {
+	common := ['pointer_array_search', 'pointer_cast_bits', 'string_append_clone']
+	if target_headers {
+		return common
+	}
+	return [...common, 'expression_dispatch', 'volatile_local', 'pre_rendered_fallback']
+}
+
 fn fastc_header_probe_program(target_headers bool) !string {
 	root := os.join_path(fastc_header_probe_root, 'headers_${target_headers}')
 	program := os.join_path(root, 'program')
@@ -26,10 +35,16 @@ fn fastc_header_probe_program(target_headers bool) !string {
 	// The expression probe originally used the default header mode.
 	if !target_headers {
 		cases['expression_dispatch'] = fastc_header_expression_dispatch_source
+		cases['volatile_local'] = $embed_file('testdata/shared_hosted/volatile_local.vv').to_string()
+		cases['pre_rendered_fallback'] = $embed_file('testdata/shared_hosted/pre_rendered_fallback.vv').to_string()
 	}
 	headers := {
 		'pointer_array_search': fastc_header_pointer_array_search_header
 		'pointer_cast_bits':    fastc_header_pointer_cast_bits_header
+		'volatile_local':       FastcProbeHeader{
+			name:   'volatile_qualifiers.h'
+			source: $embed_file('testdata/shared_hosted/volatile_qualifiers.h').to_string()
+		}
 		'string_append_clone':  fastc_header_string_append_clone_header
 	}
 	mut imports := []string{cap: cases.len}
@@ -48,6 +63,11 @@ fn fastc_header_probe_program(target_headers bool) !string {
 		imports << 'import ${probe}'
 		branches << '"${name}" { ${probe}.exercise() }'
 	}
+	mut batch := '"all_probes" {\n'
+	for name in fastc_header_probe_cases(target_headers) {
+		batch += 'println("${name}")\nprobe_${name}.exercise()\n'
+	}
+	branches << batch + 'println("end")\n}'
 	source := 'module main
 ${imports.join('\n')}
 
@@ -73,7 +93,11 @@ fn main() {
 	c_source := generate_files([root], prefs)!
 	c_path := os.join_path(root, 'main.c')
 	os.write_file(c_path, c_source)!
-	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-O2', '-o', program, c_path])
+	mut flags := ['-std=gnu11', '-pthread', '-O2']
+	if !target_headers {
+		flags << '-Werror=incompatible-pointer-types'
+	}
+	build := cmdexec.run('cc', [...flags, '-o', program, c_path])
 	assert build.exit_code == 0, 'target headers ${target_headers}: ${build.output}'
 	return program
 }
@@ -85,10 +109,26 @@ struct FastcProbeHeader {
 
 fn run_fastc_header_probe(name string, target_headers bool) os.Result {
 	program := fastc_header_probe_program(target_headers) or { panic(err) }
-	// Run each probe in its own process so the fixture keeps fresh C state.
-	return cmdexec.run_in_merged_with_env(program, [], '', {
-		'FASTC_HEADER_PROBE': name
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		return cmdexec.run_in_merged_with_env(program, [], '', {
+			'FASTC_HEADER_PROBE': name
+		})
+	}
+	completed := program + '.passed'
+	if os.is_file(completed) {
+		return os.Result{}
+	}
+	run := cmdexec.run_in_merged_with_env(program, [], '', {
+		'FASTC_HEADER_PROBE': 'all_probes'
 	})
+	if run.exit_code == 0 {
+		assert run.output.split_into_lines() == [
+			...fastc_header_probe_cases(target_headers),
+			'end',
+		], run.output
+		os.write_file(completed, '') or { panic(err) }
+	}
+	return run
 }
 
 const fastc_header_expression_dispatch_source = r'module main
@@ -458,5 +498,19 @@ fn test_fastc_string_appends_share_storage_and_preserve_bulk_semantics() {
 	for target_headers in [false, true] {
 		run := run_fastc_header_probe('string_append_clone', target_headers)
 		assert run.exit_code == 0, 'target headers ${target_headers}: ${run.output}'
+	}
+}
+
+fn test_fastc_volatile_locals_preserve_scalar_and_mmio_pointer_qualifiers() {
+	$if macos || linux {
+		run := run_fastc_header_probe('volatile_local', false)
+		assert run.exit_code == 0, run.output
+	}
+}
+
+fn test_fastc_pre_rendered_fallbacks_borrow_values_with_stable_storage() {
+	$if macos || linux {
+		run := run_fastc_header_probe('pre_rendered_fallback', false)
+		assert run.exit_code == 0, run.output
 	}
 }

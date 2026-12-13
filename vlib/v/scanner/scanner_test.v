@@ -27,12 +27,11 @@ fn test_immediate_invalid_radix_digits() {
 		'0o8': 'this octal number has unsuitable digit `8`'
 		'0xG': 'this hexadecimal number has unsuitable digit `G`'
 	}
+	mut files := token.FileSet.new()
+	mut scanner := new_scanner(&pref.Preferences{}, .normal)
 	for source, expected_message in cases {
-		mut files := token.FileSet.new()
 		mut file := files.add_file('invalid_radix.v', source.len)
 		file.index_lines(source)
-		preferences := &pref.Preferences{}
-		mut scanner := new_scanner(preferences, .normal)
 		scanner.init(file, source)
 
 		assert scanner.scan() == .number
@@ -72,12 +71,11 @@ fn test_malformed_exponent_suffixes_are_unsuitable_digits() {
 		'2Ea':    'this number has unsuitable digit `a`'
 		'2e+foo': 'this number has unsuitable digit `f`'
 	}
+	mut files := token.FileSet.new()
+	mut scanner := new_scanner(&pref.Preferences{}, .normal)
 	for source, expected_message in cases {
-		mut files := token.FileSet.new()
 		mut file := files.add_file('malformed_exponent.v', source.len)
 		file.index_lines(source)
-		preferences := &pref.Preferences{}
-		mut scanner := new_scanner(preferences, .normal)
 		scanner.init(file, source)
 
 		assert scanner.scan() == .number
@@ -92,11 +90,8 @@ fn test_malformed_exponent_suffixes_are_unsuitable_digits() {
 		}
 	}
 
-	mut files := token.FileSet.new()
 	mut file := files.add_file('missing_exponent.v', 2)
 	file.index_lines('2E')
-	preferences := &pref.Preferences{}
-	mut scanner := new_scanner(preferences, .normal)
 	scanner.init(file, '2E')
 	assert scanner.scan() == .number
 	assert scanner.diagnostics.len == 1
@@ -104,18 +99,17 @@ fn test_malformed_exponent_suffixes_are_unsuitable_digits() {
 	assert scanner.diagnostics[0].offset == 1
 }
 
-fn test_invalid_unicode_scalar_escapes_are_reported() {
+fn test_invalid_string_escapes_are_reported() {
 	cases := {
 		r"'\uD8FF'":     r'invalid unicode point `\uD8FF`'
 		r"'\U0000D8FF'": r'invalid unicode point `\U0000D8FF`'
 		r"'\U00110000'": r'invalid unicode point `\U00110000`'
 	}
+	mut files := token.FileSet.new()
+	mut scanner := new_scanner(&pref.Preferences{}, .normal)
 	for source, expected_message in cases {
-		mut files := token.FileSet.new()
 		mut file := files.add_file('invalid_unicode.v', source.len)
 		file.index_lines(source)
-		preferences := &pref.Preferences{}
-		mut scanner := new_scanner(preferences, .normal)
 		scanner.init(file, source)
 
 		for scanner.scan() != .eof {
@@ -124,15 +118,10 @@ fn test_invalid_unicode_scalar_escapes_are_reported() {
 		assert scanner.diagnostics[0].message == expected_message
 		assert scanner.diagnostics[0].offset == source.len - 1
 	}
-}
 
-fn test_unknown_string_escape_is_reported() {
 	source := r"'\_'"
-	mut files := token.FileSet.new()
 	mut file := files.add_file('unknown_escape.v', source.len)
 	file.index_lines(source)
-	preferences := &pref.Preferences{}
-	mut scanner := new_scanner(preferences, .normal)
 	scanner.init(file, source)
 
 	assert scanner.scan() == .string
@@ -191,20 +180,25 @@ fn test_leading_dot_float_inserts_semicolon() {
 
 fn char_literal_diagnostics(source string) []string {
 	mut files := token.FileSet.new()
+	mut scanner := new_scanner(&pref.Preferences{}, .normal)
+	scan_char_literal(source, mut files, mut scanner)
+	return scanner.diagnostics.map(it.message)
+}
+
+fn scan_char_literal(source string, mut files token.FileSet, mut scanner Scanner) {
 	mut file := files.add_file('char_literal.v', source.len)
 	file.index_lines(source)
-	preferences := &pref.Preferences{}
-	mut scanner := new_scanner(preferences, .normal)
 	scanner.init(file, source)
 	for scanner.scan() != .eof {
 	}
-	return scanner.diagnostics.map(it.message)
 }
 
 // A character literal holds one character however it is spelled: a three-digit octal
 // escape is one byte, and the byte escapes of one UTF-8 sequence are one character, the
 // same as in a string.
 fn test_char_literal_escapes_that_spell_one_character_are_accepted() {
+	mut files := token.FileSet.new()
+	mut scanner := new_scanner(&pref.Preferences{}, .normal)
 	for source in [
 		r'`\141`',
 		r'`\x61`',
@@ -217,7 +211,8 @@ fn test_char_literal_escapes_that_spell_one_character_are_accepted() {
 		r'`\342\x98\205`',
 		r'`\xf0\x9f\x9a\x80`',
 	] {
-		assert char_literal_diagnostics(source) == [], source
+		scan_char_literal(source, mut files, mut scanner)
+		assert scanner.diagnostics.len == 0, '${source}: ${scanner.diagnostics}'
 	}
 }
 
@@ -321,6 +316,47 @@ fn test_line_directives_are_recorded_only_when_enabled() {
 	}
 }
 
+fn test_lifetimes_are_not_scanned_without_ownership() {
+	source := "fn borrow['a](value &'a int) &'a int { return value }"
+	for defines in [[]string{}, ['unrelated_define']] {
+		for mode in [Mode.normal, .scan_comments, .skip_interpolation] {
+			mut files := token.FileSet.new()
+			mut file := files.add_file('lifetimes_without_ownership.v', source.len)
+			file.index_lines(source)
+			mut lexer := new_scanner(&pref.Preferences{ user_defines: defines }, mode)
+			lexer.init(file, source)
+			for {
+				tok := lexer.scan()
+				assert tok != .lifetime, lexer.lit
+				if tok == .eof {
+					break
+				}
+			}
+		}
+	}
+}
+
+fn test_formatter_scans_named_lifetimes() {
+	source := "fn borrow['a](value &'a int) &'a int { return value }"
+	mut files := token.FileSet.new()
+	mut file := files.add_file('lifetimes_for_formatter.v', source.len)
+	file.index_lines(source)
+	mut lexer := new_scanner(&pref.Preferences{ is_fmt: true }, .scan_comments)
+	lexer.init(file, source)
+	mut lifetimes := []string{}
+	for {
+		tok := lexer.scan()
+		if tok == .lifetime {
+			lifetimes << lexer.lit
+		}
+		if tok == .eof {
+			break
+		}
+	}
+	assert lexer.diagnostics.len == 0, lexer.diagnostics.str()
+	assert lifetimes == ["'a", "'a", "'a"]
+}
+
 fn test_named_lifetimes_and_quoted_strings() {
 	source := "fn (buffer &'a Buffer) read['a, 'b, T]() &'a T { return &buffer.value }\n" +
 		"fn (mut buffer 'long Buffer) write['long]() {}\n" +
@@ -328,7 +364,7 @@ fn test_named_lifetimes_and_quoted_strings() {
 	mut files := token.FileSet.new()
 	mut file := files.add_file('lifetime.v', source.len)
 	file.index_lines(source)
-	mut scanner := new_scanner(&pref.Preferences{}, .normal)
+	mut scanner := new_scanner(&pref.Preferences{ user_defines: ['ownership'] }, .normal)
 	scanner.init(file, source)
 	mut lifetimes := []string{}
 	mut literals := []string{}
@@ -350,14 +386,16 @@ fn test_named_lifetimes_and_quoted_strings() {
 }
 
 fn test_named_lifetimes_before_same_line_literals() {
+	mut files := token.FileSet.new()
+	mut lexer := new_scanner(&pref.Preferences{ user_defines: ['ownership'] }, .normal)
+	expected := ["'a", "'a", "'a"]
+	mut lifetimes := []string{cap: expected.len}
 	for literal in ["'!'", "']'", "')'", "'.x'", "'[]'", "'] + x'", "''", "'$'", "'\\\\'", "'\${1}'"] {
 		source := "fn show['a](value &'a int) &'a int { println(${literal}); return value }"
-		mut files := token.FileSet.new()
 		mut file := files.add_file('lifetime_before_literal.v', source.len)
 		file.index_lines(source)
-		mut lexer := new_scanner(&pref.Preferences{}, .normal)
 		lexer.init(file, source)
-		mut lifetimes := []string{}
+		lifetimes.clear()
 		for {
 			tok := lexer.scan()
 			if tok == .lifetime {
@@ -368,7 +406,7 @@ fn test_named_lifetimes_before_same_line_literals() {
 			}
 		}
 		assert lexer.diagnostics.len == 0, '${source}: ${lexer.diagnostics}'
-		assert lifetimes == ["'a", "'a", "'a"], '${source}: ${lifetimes}'
+		assert lifetimes == expected, '${source}: ${lifetimes}'
 	}
 }
 
@@ -386,7 +424,7 @@ fn test_named_lifetimes_allow_comments() {
 			mut files := token.FileSet.new()
 			mut file := files.add_file('lifetime_comments.v', source.len)
 			file.index_lines(source)
-			mut lexer := new_scanner(&pref.Preferences{}, mode)
+			mut lexer := new_scanner(&pref.Preferences{ user_defines: ['ownership'] }, mode)
 			lexer.init(file, source)
 			mut lifetimes := []string{}
 			for {
@@ -405,7 +443,7 @@ fn test_named_lifetimes_allow_comments() {
 }
 
 fn test_lifetime_like_string_expressions_remain_strings() {
-	for source in ["m['a]\n b']", "Foo['a]\n b']", "m['a,\n b']", "m['a](x)']",
+	sources := ["m['a]\n b']", "Foo['a]\n b']", "m['a,\n b']", "m['a](x)']",
 		"m['a]() string { return ']", "m['a] /* comment */\n b']", "m['a, b'.to_upper()]",
 		"m['a, b'[..]]", "m['a, b'[0..2]]", "m['a, b' + if cond { 'x' } else { 'y' }]",
 		"m['a] \${other['x']}']", "p := &'hello\nworld'", "p := &'a int { code }'[0..]",
@@ -422,20 +460,23 @@ fn test_lifetime_like_string_expressions_remain_strings() {
 		"if m['a, b'] {\n defer {\n println('x')\n }\n println(1)\n}",
 		"for x in m['x]'] {\n for y in x {\n println(y)\n }\n}",
 		"if m['a] b'] {\n for y in x {\n println(y)\n }\n}",
-		"match m['a, b'] {\n 1 { println('one') }\n else {}\n}", "foo(m['a, b'], fn () {\n for {}\n})"] {
-		mut files := token.FileSet.new()
-		mut file := files.add_file('lifetime_like_strings.v', source.len)
-		file.index_lines(source)
-		mut lexer := new_scanner(&pref.Preferences{}, .normal)
-		lexer.init(file, source)
-		for {
-			tok := lexer.scan()
-			assert tok != .lifetime, '${source}: ${lexer.lit}'
-			if tok == .eof {
-				break
+		"match m['a, b'] {\n 1 { println('one') }\n else {}\n}", "foo(m['a, b'], fn () {\n for {}\n})"]
+	for defines in [[]string{}, ['ownership']] {
+		for source in sources {
+			mut files := token.FileSet.new()
+			mut file := files.add_file('lifetime_like_strings.v', source.len)
+			file.index_lines(source)
+			mut lexer := new_scanner(&pref.Preferences{ user_defines: defines }, .normal)
+			lexer.init(file, source)
+			for {
+				tok := lexer.scan()
+				assert tok != .lifetime, '${source}: ${lexer.lit}'
+				if tok == .eof {
+					break
+				}
 			}
+			assert lexer.diagnostics.len == 0, '${source}: ${lexer.diagnostics}'
 		}
-		assert lexer.diagnostics.len == 0, '${source}: ${lexer.diagnostics}'
 	}
 }
 
@@ -457,7 +498,7 @@ fn test_named_lifetimes_in_expressions() {
 		mut files := token.FileSet.new()
 		mut file := files.add_file('lifetime_in_expression.v', source.len)
 		file.index_lines(source)
-		mut lexer := new_scanner(&pref.Preferences{}, .normal)
+		mut lexer := new_scanner(&pref.Preferences{ user_defines: ['ownership'] }, .normal)
 		lexer.init(file, source)
 		mut lifetimes := []string{}
 		for {
@@ -478,7 +519,7 @@ fn test_quoted_key_can_contain_a_lifetime_expression() {
 	mut files := token.FileSet.new()
 	mut file := files.add_file('string_and_lifetime.v', source.len)
 	file.index_lines(source)
-	mut lexer := new_scanner(&pref.Preferences{}, .normal)
+	mut lexer := new_scanner(&pref.Preferences{ user_defines: ['ownership'] }, .normal)
 	lexer.init(file, source)
 	mut lifetimes := []string{}
 	mut literals := []string{}
