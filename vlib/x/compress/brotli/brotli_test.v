@@ -321,8 +321,7 @@ fn test_trivial_roundtrip_exact_block_boundaries() {
 }
 
 fn test_decompress_rejects_compressed_meta_block() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	w.write_bit(1) // ISLAST
 	w.write_bit(0) // not last-empty
 	w.write_bits(0, 2) // MNIBBLES = 4
@@ -349,22 +348,22 @@ fn test_decompress_rejects_non_trivial_streams() {
 }
 
 fn test_last_empty_meta_block_rejects_non_zero_padding() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	w.write_bit(1) // ISLAST
 	w.write_bit(1) // ISLASTEMPTY
-	w.write_bytes([u8(1)])
+	w.align_byte()
+	w.write_bits(1, 8)
 	if _ := decompress(w.finish()) {
 		assert false
 	}
 }
 
 fn test_last_empty_meta_block_rejects_extra_zero_byte() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	w.write_bit(1) // ISLAST
 	w.write_bit(1) // ISLASTEMPTY
-	w.write_bytes([u8(0)])
+	w.align_byte()
+	w.write_bits(0, 8)
 	if _ := decompress(w.finish()) {
 		assert false
 	}
@@ -372,8 +371,7 @@ fn test_last_empty_meta_block_rejects_extra_zero_byte() {
 
 fn test_minimal_compressed_meta_block_roundtrip() {
 	data := []u8{len: 8, init: 0}
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	mut recent_distances := [16, 15, 11, 4]
 	pattern := [u8(0)]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
@@ -397,8 +395,7 @@ fn test_implicit_distance_copy_compressed_meta_block_roundtrip() {
 	implicit_cmd := cmd_lut(implicit.cmd_sym)
 	mlen := 1 + 2 + implicit.insert_len + implicit.copy_len
 	data := []u8{len: mlen, init: u8(0x2a)}
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	w.write_bit(1) // ISLAST
 	w.write_bit(0) // not last-empty
 	mnibbles := meta_block_nibbles(data.len)
@@ -444,9 +441,8 @@ fn test_implicit_distance_copy_compressed_meta_block_roundtrip() {
 fn test_implicit_distance_copy_across_compressed_metablocks() {
 	implicit := find_implicit_distance_copy_case(0) or { panic(err.msg()) }
 	second_len := implicit.insert_len + implicit.copy_len
-	mut w := BitWriter{}
+	mut w := new_small_stream_writer()
 	mut recent_distances := [16, 15, 11, 4]
-	w.write_bit(0) // WBITS = 16
 	pattern := [u8(0x5a)]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
 	cmd_sym := find_copy_cmd_symbol(pattern.len, 3 - pattern.len) or { panic(err.msg()) }
@@ -483,8 +479,7 @@ fn test_implicit_distance_copy_across_compressed_metablocks() {
 
 fn test_ndirect_distance_code_roundtrip() {
 	data := []u8{len: 8, init: u8(0x5a)}
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	w.write_bit(1) // ISLAST
 	w.write_bit(0) // not last-empty
 	w.write_bits(0, 2) // MNIBBLES = 4
@@ -509,8 +504,7 @@ fn test_ndirect_distance_code_roundtrip() {
 
 fn test_nonzero_literal_context_mode_roundtrip() {
 	data := []u8{len: 8, init: u8(0x5a)}
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	w.write_bit(1) // ISLAST
 	w.write_bit(0) // not last-empty
 	w.write_bits(0, 2) // MNIBBLES = 4
@@ -546,8 +540,7 @@ fn test_utf8_literal_context_lead_byte_boundaries() {
 
 fn test_short_distance_symbol_roundtrip() {
 	data := []u8{len: 8, init: u8(0x5a)}
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	w.write_bit(1) // ISLAST
 	w.write_bit(0) // not last-empty
 	w.write_bits(0, 2) // MNIBBLES = 4
@@ -602,15 +595,14 @@ fn test_repeated_byte_compressed_meta_block_single_byte_roundtrip() {
 }
 
 fn test_decompress_rejects_invalid_copy_distance() {
-	mut w := BitWriter{}
+	mut w := new_small_stream_writer()
 	mut recent_distances := [16, 15, 11, 4]
-	w.write_bit(0) // WBITS = 16
 	pattern := [u8(0x5a)]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
 	cmd_sym := find_copy_cmd_symbol(pattern.len, 12 - pattern.len)!
 	write_periodic_pattern_compressed_meta_block_with_symbols_and_cmd(mut w, pattern, 12, true,
 		lit_symbols, cmd_sym, mut recent_distances)!
-	mut bad := w.finish().clone()
+	mut bad := w.finish()
 	if bad.len > 0 {
 		bad[bad.len - 1] = 0xff
 	}
