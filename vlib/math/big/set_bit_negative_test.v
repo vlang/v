@@ -22,3 +22,18 @@ fn test_set_bit_on_a_negative_integer_matches_the_magnitude_rule() {
 	b.set_bit(1, true)
 	assert b == big.integer_from_int(-7)
 }
+
+fn test_clearing_highest_bit_normalizes_magnitude_and_zero() {
+	for value in [-2, 2] {
+		original := big.integer_from_int(value)
+		mut a := big.integer_from_int(value)
+		a.set_bit(177, true)
+		a.set_bit(177, false)
+		assert a == original
+		assert a.bit_len() == original.bit_len()
+		a.set_bit(1, false)
+		assert a == big.zero_int
+		a.set_bit(3, true)
+		assert a == big.integer_from_int(8)
+	}
+}
