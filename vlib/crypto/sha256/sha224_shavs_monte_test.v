@@ -4,7 +4,8 @@
 //
 // For SHA224, the test vectors come from:
 //     SHA224Monte.rsp
-import crypto.sha256
+module sha256
+
 import encoding.hex
 
 const seed = 'ed2b70d575d9d0b4196ae84a03eed940057ea89cdd729b95b7d4e6a5'
@@ -528,7 +529,7 @@ fn test_monte_messages() {
 	copy(mut latest, initial_seed)
 	// The message now owns a copy of the initial seed.
 	unsafe { initial_seed.free() }
-	mut digest := sha256.new224()
+	mut digest := new224()
 	defer {
 		// The test owns the digest state and message buffer.
 		unsafe {

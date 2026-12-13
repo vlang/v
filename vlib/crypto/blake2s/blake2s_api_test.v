@@ -7,9 +7,8 @@
 // confirmed against CPython 3.13's hashlib.blake2s, an independent RFC 7693
 // implementation, so the table is a cross-implementation check rather than a
 // recording of this compiler's output.
-module main
+module blake2s
 
-import crypto.blake2s
 import encoding.hex
 
 const abc_input = 'abc'
@@ -40,58 +39,58 @@ struct BoundaryVector {
 
 const unkeyed_vectors = [
 	UnkeyedVector{
-		size:   blake2s.size256
+		size:   size256
 		input:  ''
 		output: '69217a3079908094e11121d042354a7c1f55b6482ca1a51e1b250dfd1ed0eef9'
 	},
 	// RFC 7693 Appendix A.
 	UnkeyedVector{
-		size:   blake2s.size256
+		size:   size256
 		input:  '616263'
 		output: '508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982'
 	},
 	UnkeyedVector{
-		size:   blake2s.size224
+		size:   size224
 		input:  '616263'
 		output: '0b033fc226df7abde29f67a05d3dc62cf271ef3dfea4d387407fbd55'
 	},
 	UnkeyedVector{
-		size:   blake2s.size160
+		size:   size160
 		input:  '616263'
 		output: '5ae3b99be29b01834c3b508521ede60438f8de17'
 	},
 	UnkeyedVector{
-		size:   blake2s.size128
+		size:   size128
 		input:  '616263'
 		output: 'aa4938119b1dc7b87cbad0ffd200d0ae'
 	},
 	UnkeyedVector{
-		size:   blake2s.size256
+		size:   size256
 		input:  '00'
 		output: 'e34d74dbaf4ff4c6abd871cc220451d2ea2648846c7757fbaac82fe51ad64bea'
 	},
 	UnkeyedVector{
-		size:   blake2s.size256
+		size:   size256
 		input:  '0001020304050607'
 		output: 'c7e887b546623635e93e0495598f1726821996c2377705b93a1f636f872bfa2d'
 	},
 	UnkeyedVector{
-		size:   blake2s.size256
+		size:   size256
 		input:  '54686520717569636b2062726f776e20666f78206a756d7073206f76657220746865206c617a7920646f67'
 		output: '606beeec743ccbeff6cbcdf5d5302aa855c256c29b88c8ed331ea1a6bf3c8812'
 	},
 	UnkeyedVector{
-		size:   blake2s.size224
+		size:   size224
 		input:  '54686520717569636b2062726f776e20666f78206a756d7073206f76657220746865206c617a7920646f67'
 		output: 'e4e5cb6c7cae41982b397bf7b7d2d9d1949823ae78435326e8db4912'
 	},
 	UnkeyedVector{
-		size:   blake2s.size160
+		size:   size160
 		input:  '54686520717569636b2062726f776e20666f78206a756d7073206f76657220746865206c617a7920646f67'
 		output: '5a604fec9713c369e84b0ed68daed7d7504ef240'
 	},
 	UnkeyedVector{
-		size:   blake2s.size128
+		size:   size128
 		input:  '54686520717569636b2062726f776e20666f78206a756d7073206f76657220746865206c617a7920646f67'
 		output: '96fd07258925748a0d2fb1c8a1167a73'
 	},
@@ -99,85 +98,85 @@ const unkeyed_vectors = [
 
 const keyed_vectors = [
 	KeyedVector{
-		size:   blake2s.size256
+		size:   size256
 		input:  '616263'
 		key:    '6b'
 		output: 'b34bf0a0fd9106b51f4067e3b0e35e4dd53de2073d06d55e2db96786a2bbdc79'
 	},
 	KeyedVector{
-		size:   blake2s.size224
+		size:   size224
 		input:  '616263'
 		key:    '6b'
 		output: '57987259db58a3d9085d9a71dc4c3f8a50711b282900d1f1ce279bad'
 	},
 	KeyedVector{
-		size:   blake2s.size160
+		size:   size160
 		input:  '616263'
 		key:    '6b'
 		output: '8a598b6c353f80828a44668da0f6d0a082f9bf5e'
 	},
 	KeyedVector{
-		size:   blake2s.size128
+		size:   size128
 		input:  '616263'
 		key:    '6b'
 		output: 'f335237426ff5582d0c607ef240684b5'
 	},
 	KeyedVector{
-		size:   blake2s.size256
+		size:   size256
 		input:  '616263'
 		key:    '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
 		output: 'a281f725754969a702f6fe36fc591b7def866e4b70173ece402fc01c064d6b65'
 	},
 	KeyedVector{
-		size:   blake2s.size224
+		size:   size224
 		input:  '616263'
 		key:    '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
 		output: '68d9475f85fbe4cc53eba9b10c318cdd3b063150f3d7418ec0ffd5be'
 	},
 	KeyedVector{
-		size:   blake2s.size160
+		size:   size160
 		input:  '616263'
 		key:    '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
 		output: '3a2bef77b62bbf673ccf403ad0f8d2110e3147b9'
 	},
 	KeyedVector{
-		size:   blake2s.size128
+		size:   size128
 		input:  '616263'
 		key:    '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
 		output: '61ba5f165c194692e09d12520cc4c74a'
 	},
 	KeyedVector{
-		size:   blake2s.size256
+		size:   size256
 		input:  ''
 		key:    '6b'
 		output: 'e4db13614567e4ed83bed1b46d4d51717081c2eaf18d4b71fd85d487b9572929'
 	},
 	KeyedVector{
-		size:   blake2s.size128
+		size:   size128
 		input:  ''
 		key:    '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'
 		output: '9536f9b267655743dee97b8a670f9f53'
 	},
 	KeyedVector{
-		size:   blake2s.size256
+		size:   size256
 		input:  '54686520717569636b2062726f776e20666f78206a756d7073206f76657220746865206c617a7920646f67'
 		key:    '6b6579'
 		output: 'eec94d00b8c9d214636adfad587bc9c75f271d7a64d9639ef2e959f94da468e6'
 	},
 	KeyedVector{
-		size:   blake2s.size224
+		size:   size224
 		input:  '54686520717569636b2062726f776e20666f78206a756d7073206f76657220746865206c617a7920646f67'
 		key:    '6b6579'
 		output: 'e15c7bd304eeb5c610257c7a2804c8dd55be18f64ac2093bcb0da12c'
 	},
 	KeyedVector{
-		size:   blake2s.size160
+		size:   size160
 		input:  '54686520717569636b2062726f776e20666f78206a756d7073206f76657220746865206c617a7920646f67'
 		key:    '6b6579'
 		output: 'b232657c51a5783677064dbe373fc04a0e608c16'
 	},
 	KeyedVector{
-		size:   blake2s.size128
+		size:   size128
 		input:  '54686520717569636b2062726f776e20666f78206a756d7073206f76657220746865206c617a7920646f67'
 		key:    '6b6579'
 		output: 'f7e1470b0b9afb58dcbafccb1b8b8530'
@@ -235,30 +234,30 @@ fn decode_hex(s string) []u8 {
 
 fn sum_with_size(data []u8, size int) []u8 {
 	return match size {
-		blake2s.size128 { blake2s.sum128(data) }
-		blake2s.size160 { blake2s.sum160(data) }
-		blake2s.size224 { blake2s.sum224(data) }
-		blake2s.size256 { blake2s.sum256(data) }
+		size128 { sum128(data) }
+		size160 { sum160(data) }
+		size224 { sum224(data) }
+		size256 { sum256(data) }
 		else { panic('unexpected digest size ${size}') }
 	}
 }
 
 fn pmac_with_size(data []u8, key []u8, size int) []u8 {
 	return match size {
-		blake2s.size128 { blake2s.pmac128(data, key) }
-		blake2s.size160 { blake2s.pmac160(data, key) }
-		blake2s.size224 { blake2s.pmac224(data, key) }
-		blake2s.size256 { blake2s.pmac256(data, key) }
+		size128 { pmac128(data, key) }
+		size160 { pmac160(data, key) }
+		size224 { pmac224(data, key) }
+		size256 { pmac256(data, key) }
 		else { panic('unexpected digest size ${size}') }
 	}
 }
 
-fn digest_with_size(key []u8, size int) !&blake2s.Digest {
+fn digest_with_size(key []u8, size int) !&Digest {
 	return match size {
-		blake2s.size128 { blake2s.new_pmac128(key)! }
-		blake2s.size160 { blake2s.new_pmac160(key)! }
-		blake2s.size224 { blake2s.new_pmac224(key)! }
-		blake2s.size256 { blake2s.new_pmac256(key)! }
+		size128 { new_pmac128(key)! }
+		size160 { new_pmac160(key)! }
+		size224 { new_pmac224(key)! }
+		size256 { new_pmac256(key)! }
 		else { panic('unexpected digest size ${size}') }
 	}
 }
@@ -282,8 +281,8 @@ fn test_keyed_vectors() {
 fn test_block_boundary_lengths() {
 	input := pattern(boundary_vectors.last().len)
 	for v in boundary_vectors {
-		got := blake2s.sum256(input[..v.len])
-		assert got.len == blake2s.size256
+		got := sum256(input[..v.len])
+		assert got.len == size256
 		assert got.hex() == v.output, 'length ${v.len}'
 	}
 }
@@ -291,7 +290,7 @@ fn test_block_boundary_lengths() {
 fn test_multi_block_input() {
 	// 100000 bytes exercises the streaming loop well past the last block flush.
 	big := []u8{len: 100_000, init: u8(index)}
-	got := blake2s.sum256(big)
+	got := sum256(big)
 	assert got.hex() == '306171e0afc389321a65792391173662539d7a859bf19ab0f7c4b500edd42b48'
 }
 
@@ -299,10 +298,10 @@ fn test_named_digest_constructors_match_sum() {
 	for v in unkeyed_vectors {
 		data := decode_hex(v.input)
 		mut d := match v.size {
-			blake2s.size128 { blake2s.new128()! }
-			blake2s.size160 { blake2s.new160()! }
-			blake2s.size224 { blake2s.new224()! }
-			blake2s.size256 { blake2s.new256()! }
+			size128 { new128()! }
+			size160 { new160()! }
+			size224 { new224()! }
+			size256 { new256()! }
 			else { panic('unexpected digest size ${v.size}') }
 		}
 		d.write(data)!
@@ -321,16 +320,16 @@ fn test_named_keyed_digest_constructors_match_pmac() {
 }
 
 fn test_new_digest_matches_named_constructors() {
-	for size in [blake2s.size128, blake2s.size160, blake2s.size224, blake2s.size256]! {
+	for size in [size128, size160, size224, size256]! {
 		mut named := match size {
-			blake2s.size128 { blake2s.new128()! }
-			blake2s.size160 { blake2s.new160()! }
-			blake2s.size224 { blake2s.new224()! }
-			else { blake2s.new256()! }
+			size128 { new128()! }
+			size160 { new160()! }
+			size224 { new224()! }
+			else { new256()! }
 		}
 		named.write(abc_bytes)!
 
-		mut generic := blake2s.new_digest(u8(size), empty_bytes)!
+		mut generic := new_digest(u8(size), empty_bytes)!
 		generic.write(abc_bytes)!
 
 		want := named.checksum()
@@ -343,32 +342,32 @@ fn test_new_digest_matches_named_constructors() {
 fn test_new_digest_matches_keyed_constructors() {
 	abc := 'abc'.bytes()
 	key := decode_hex('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f')
-	for size in [blake2s.size128, blake2s.size160, blake2s.size224, blake2s.size256] {
-		mut generic := blake2s.new_digest(u8(size), key)!
+	for size in [size128, size160, size224, size256] {
+		mut generic := new_digest(u8(size), key)!
 		generic.write(abc)!
 		assert generic.checksum() == pmac_with_size(abc, key, size), 'digest size ${size}'
 	}
 }
 
 fn test_new_digest_accepts_every_size_1_to_32() {
-	for size in 1 .. blake2s.size256 + 1 {
-		mut d := blake2s.new_digest(u8(size), empty_bytes)!
+	for size in 1 .. size256 + 1 {
+		mut d := new_digest(u8(size), empty_bytes)!
 		d.write(abc_bytes)!
 		assert d.checksum().len == size, 'digest size ${size}'
 	}
-	mut one := blake2s.new_digest(1, empty_bytes)!
+	mut one := new_digest(1, empty_bytes)!
 	one.write(abc_bytes)!
 	assert one.checksum() == [u8(0x0d)]
 }
 
 fn test_new_digest_rejects_out_of_range_hash_size() {
-	if _ := blake2s.new_digest(0, []u8{}) {
+	if _ := new_digest(0, []u8{}) {
 		assert false, 'hash size 0 was accepted'
 	} else {
 		assert err.msg() == 'Hash size 0 must be between 1 and 32'
 	}
 
-	blake2s.new_digest(33, []u8{}) or {
+	new_digest(33, []u8{}) or {
 		assert err.msg() == 'Hash size 33 must be between 1 and 32'
 		return
 	}
@@ -376,7 +375,7 @@ fn test_new_digest_rejects_out_of_range_hash_size() {
 }
 
 fn test_new_digest_rejects_oversized_key() {
-	blake2s.new_digest(blake2s.size256, []u8{len: 33}) or {
+	new_digest(size256, []u8{len: 33}) or {
 		assert err.msg() == 'Key size 33 must be between 0 and 32'
 		return
 	}
@@ -386,49 +385,49 @@ fn test_new_digest_rejects_oversized_key() {
 fn test_empty_key_is_the_same_as_no_key() {
 	for v in unkeyed_vectors {
 		data := decode_hex(v.input)
-		want := sum_with_size(data, blake2s.size256)
-		keyed := blake2s.pmac256(data, empty_bytes)
+		want := sum_with_size(data, size256)
+		keyed := pmac256(data, empty_bytes)
 		assert keyed == want, 'input ${v.input}'
 
-		mut d := blake2s.new_pmac256(empty_bytes)!
+		mut d := new_pmac256(empty_bytes)!
 		d.write(data)!
 		assert d.checksum() == want, 'input ${v.input}'
 	}
 }
 
 fn test_streaming_writes_match_one_shot() {
-	mut repeated := blake2s.new256()!
+	mut repeated := new256()!
 	for _ in 0 .. 3 {
 		repeated.write(abc_bytes)!
 	}
 	joined := 'abcabcabc'
 	// The one-shot hash reads the concatenated fixture without modifying it.
 	joined_bytes := unsafe { joined.str.vbytes(joined.len) }
-	assert repeated.checksum() == blake2s.sum256(joined_bytes)
+	assert repeated.checksum() == sum256(joined_bytes)
 
-	mut byte_at_a_time := blake2s.new256()!
+	mut byte_at_a_time := new256()!
 	for i in 0 .. abc_bytes.len {
 		byte_at_a_time.write(abc_bytes[i..i + 1])!
 	}
-	assert byte_at_a_time.checksum() == blake2s.sum256(abc_bytes)
+	assert byte_at_a_time.checksum() == sum256(abc_bytes)
 
 	// Across a block boundary, in irregular chunks.
 	big := pattern(200)
-	mut chunked := blake2s.new256()!
+	mut chunked := new256()!
 	for start := 0; start < big.len; start += 37 {
 		end := if start + 37 < big.len { start + 37 } else { big.len }
 		chunked.write(big[start..end])!
 	}
-	assert chunked.checksum() == blake2s.sum256(big)
+	assert chunked.checksum() == sum256(big)
 
 	// A zero length write is a no-op, not an extra empty block.
-	mut nothing := blake2s.new256()!
+	mut nothing := new256()!
 	nothing.write(empty_bytes)!
-	assert nothing.checksum() == blake2s.sum256(empty_bytes)
+	assert nothing.checksum() == sum256(empty_bytes)
 }
 
 fn test_keyed_digest_pads_the_key_to_one_block() {
-	mut d := blake2s.new_pmac256([u8(1), 2, 3])!
+	mut d := new_pmac256([u8(1), 2, 3])!
 	s := d.str()
 	// A short key occupies the start of a full 64 byte block, zero padded.
 	assert s.contains('input_buffer.len: 64')
@@ -436,12 +435,12 @@ fn test_keyed_digest_pads_the_key_to_one_block() {
 	assert s.contains('hash_size: 32')
 
 	// A full length key still lands in exactly one block.
-	mut full := blake2s.new_pmac256(decode_hex('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'))!
+	mut full := new_pmac256(decode_hex('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'))!
 	assert full.str().contains('input_buffer.len: 64')
 }
 
 fn test_digest_str() {
-	fresh := blake2s.new256()!
+	fresh := new256()!
 	s := fresh.str()
 	assert s.starts_with('&blake2s.Digest{')
 	assert s.ends_with('}')
@@ -452,7 +451,7 @@ fn test_digest_str() {
 	// h[0] is IV[0] with the parameter block XORed in: 0x01010000 ^ digest_length.
 	assert s.contains('h: [0x000000006b08e647,')
 
-	mut written := blake2s.new256()!
+	mut written := new256()!
 	written.write('abc'.bytes())!
 	w := written.str()
 	assert w.contains('input_buffer: [97, 98, 99]')
@@ -465,39 +464,39 @@ fn test_truncated_digests_are_not_prefixes() {
 	// The digest length is part of the BLAKE2s parameter block, so a shorter
 	// digest is a different hash, not a truncation of the longer one.
 	abc := 'abc'.bytes()
-	full := blake2s.sum256(abc)
-	assert blake2s.sum224(abc) != full[..blake2s.size224]
-	assert blake2s.sum160(abc) != full[..blake2s.size160]
-	assert blake2s.sum128(abc) != full[..blake2s.size128]
+	full := sum256(abc)
+	assert sum224(abc) != full[..size224]
+	assert sum160(abc) != full[..size160]
+	assert sum128(abc) != full[..size128]
 }
 
 fn test_checksum_is_idempotent_and_keeps_streaming() {
-	mut d := blake2s.new256()!
+	mut d := new256()!
 	d.write('abc'.bytes())!
 	first := d.checksum()
-	assert first == blake2s.sum256('abc'.bytes())
+	assert first == sum256('abc'.bytes())
 	assert d.checksum() == first
 	d.write('def'.bytes())!
-	assert d.checksum() == blake2s.sum256('abcdef'.bytes())
+	assert d.checksum() == sum256('abcdef'.bytes())
 }
 
 fn test_checksum_is_repeatable_and_allows_more_writes() {
 	for size in [0, 1, 63, 64, 65, 128] {
 		input := []u8{len: size, init: u8(index)}
-		mut digest := blake2s.new256()!
+		mut digest := new256()!
 		digest.write(input)!
-		expected := blake2s.sum256(input)
+		expected := sum256(input)
 		assert digest.checksum() == expected
 		assert digest.checksum() == expected
 		digest.write('extra'.bytes())!
 		mut combined := input.clone()
 		combined << 'extra'.bytes()
-		assert digest.checksum() == blake2s.sum256(combined)
+		assert digest.checksum() == sum256(combined)
 	}
 }
 
 fn test_keyed_checksum_is_repeatable() {
-	mut digest := blake2s.new_pmac256('secret'.bytes())!
+	mut digest := new_pmac256('secret'.bytes())!
 	digest.write('message'.bytes())!
 	first := digest.checksum()
 	assert first.len == 32

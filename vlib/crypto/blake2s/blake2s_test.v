@@ -1,6 +1,4 @@
-module main
-
-import crypto.blake2s
+module blake2s
 
 struct TestVector {
 	length int // message length in bytes
@@ -2601,12 +2599,12 @@ fn test_all_vectors() {
 		key := if v.keyed { key_bytes } else { empty_key }
 
 		mut d := if key.len == 0 {
-			blake2s.new256() or {
+			new256() or {
 				assert false, 'unable to create new 256 bit hash digest: ${err}'
 				return
 			}
 		} else {
-			blake2s.new_pmac256(key) or {
+			new_pmac256(key) or {
 				assert false, 'unable to create new 256 bit pmac digest: ${err}'
 				return
 			}
