@@ -1,4 +1,4 @@
-module pem
+import crypto.pem { decode, decode_only }
 
 // https://github.com/vlang/v/issues/30691
 // The type on the END line was never compared with the type on the BEGIN line.

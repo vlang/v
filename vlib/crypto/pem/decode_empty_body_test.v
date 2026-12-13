@@ -1,4 +1,4 @@
-module pem
+import crypto.pem { Block, decode, decode_only }
 
 // https://github.com/vlang/v/issues/30690
 // A block with an empty body could not be decoded, not even the encoder's own output.

@@ -1,4 +1,4 @@
-module pem
+import crypto.pem { Block, EncodeConfig, decode, decode_only }
 
 // example PEM structures from the RFC
 fn test_decode_rfc1421() {

@@ -1,4 +1,4 @@
-module pem
+import crypto.pem { Block, decode, decode_only }
 
 // https://github.com/vlang/v/issues/30689
 // parse_headers used to stop one line early, so the last header line was dropped.
