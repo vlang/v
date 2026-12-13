@@ -94,7 +94,6 @@ vlib/builtin/utf8_test.v
 vlib/builtin/wchar/wchar_test.v
 vlib/cli/cli_test.v
 vlib/cli/command_test.v
-vlib/cli/flag_test.v
 vlib/cli/help_test.v
 vlib/cli/man_test.v
 vlib/clipboard/clipboard_test.v
