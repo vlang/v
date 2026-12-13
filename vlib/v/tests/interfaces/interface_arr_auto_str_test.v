@@ -13,7 +13,7 @@ fn (f Foobar) str() string {
 	return 'foobar'
 }
 
-fn test_main() {
+fn test_interface_array_auto_str() {
 	assert Result[Interface]{}.str() == 'Result[Interface]{
     data: []
 }'
@@ -22,4 +22,11 @@ fn test_main() {
 	}.str() == 'Result[Foobar]{
     data: [foobar]
 }'
+}
+
+interface Values {}
+
+fn test_interface_array_init_with_index() {
+	a := []Values{len: 4, init: Values(index)}
+	assert '${a}' == '[Values(0), Values(1), Values(2), Values(3)]'
 }

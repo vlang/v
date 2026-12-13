@@ -116,7 +116,12 @@ fn test_macos_v_startup_helpers_on_linux() ! {
 
 fn assert_macos_startup_oracle(c_source string, signatures []MacosStartupCSignature, root string, clang string) ! {
 	lines := c_source.split_into_lines()
-	mut declarations := ''
+	// Generated bodies use the preamble's null pointer constant; carry over its
+	// exact definition instead of redefining it in the oracle.
+	null_marker := '#if !defined(V_NULL)\n'
+	assert c_source.contains(null_marker)
+	mut declarations := null_marker + macos_startup_c_section(c_source, null_marker,
+		'\n#endif\n#endif\n') + '\n#endif\n#endif\n'
 	struct_names := ['BareMacProgramVars', 'BareMacTlsImage', 'BareMacTlvDescriptor', 'BareMacExitEntry']
 	for name in struct_names { declarations += 'typedef struct ${name} ${name};\n' }
 	for line in lines {

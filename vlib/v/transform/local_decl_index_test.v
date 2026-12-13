@@ -132,3 +132,42 @@ fn test_monomorph_job_limit_keeps_eight_workers_for_large_programs() {
 		assert monomorph_job_limit(12, 500_000, 0) == 8
 	}
 }
+
+fn test_source_work_matches_transform_scans() {
+	mut a := flat.FlatAst.new()
+	a.add_val(.module_decl, 'main')
+	a.add(.fn_literal)
+	a.add(.const_decl)
+	a.add_val(.fn_decl, 'plain')
+	a.add(.sql_expr)
+	a.add(.lambda_expr)
+	lhs := a.add_val(.ident, 'local')
+	rhs := a.add(.int_literal)
+	start := a.begin_children()
+	a.add_child(lhs)
+	a.add_child(rhs)
+	a.add_node(flat.Node{ kind: .decl_assign, children_start: start, children_count: 2 })
+	a.add_node(flat.Node{ kind: .if_expr, children_start: start, children_count: 2 })
+	a.add_node(flat.Node{ kind: .fn_decl, value: 'nested', pos: token.new_pos(1, 20) })
+	mut tc := types.TypeChecker.new(&a)
+	tc.building_v_fast = true
+	tc.refresh_node_indexes(&a)
+	work := tc.source_work(&a) or { panic('missing source work') }
+	mut indexed := new_transformer(mut a, tc, map[string]bool{})
+	indexed.source_work = &work
+	indexed.build_source_parent_index()
+	indexed.collect_exclusive_closure_return_fns()
+	mut scanned := new_transformer(mut a, tc, map[string]bool{})
+	scanned.build_source_parent_index()
+	scanned.collect_exclusive_closure_return_fns()
+	assert indexed.source_parent_ids == scanned.source_parent_ids
+	assert indexed.local_decl_nodes_by_name == scanned.local_decl_nodes_by_name
+	assert indexed.fn_decl_offsets_by_file == scanned.fn_decl_offsets_by_file
+	assert indexed.if_expr_nodes_by_file == scanned.if_expr_nodes_by_file
+	assert indexed.literal_fn_decls == [10]
+	assert indexed.literal_fn_decls == scanned.literal_fn_decls
+	assert !indexed.sql_tracking_disabled
+	for cost in work.functions {
+		assert cost.transform == scanned.fn_scan_costs[cost.id]
+	}
+}
