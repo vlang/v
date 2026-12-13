@@ -64,7 +64,10 @@ fn new_vschannel_pooled_transport(host string, port int, validate bool, alpn_pro
 		wire := alpn_wire(alpn_protocols)
 		C.vschannel_set_alpn(&t.ctx, &char(wire.data), wire.len)
 	}
-	if C.vschannel_h2_connect(&t.ctx, port, host.to_wide()) != 0 {
+	wide_host := host.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wide_host) } }
+	if C.vschannel_h2_connect(&t.ctx, port, wide_host) != 0 {
 		err_code := C.vschannel_last_error(&t.ctx)
 		C.vschannel_cleanup(&t.ctx)
 		if err_code != 0 {

@@ -40,7 +40,15 @@ dependency was checked. The CLI uses exit status `3` for incomplete coverage.
 The model supports scalar `sizeof` at comparison, cast and local declaration boundaries.
 A unique declaration of `fn C.abs(x i32) i32` in a `.c.v` file enables the standard C
 absolute value model. The caller must ensure the linked symbol implements that model.
-Each call emits a safety check excluding the most negative 32-bit integer.
+Each call emits a safety check excluding the most negative 32-bit integer. Unique exact
+declarations of the GCC/Clang `__builtin_clz`, `__builtin_ctz` and `__builtin_popcount`
+builtins (and their `ll` variants) are modeled too; `clz` and `ctz` calls require a nonzero
+argument. Other C prototypes are not counted as functions; calls to them skip the caller.
+
+Statement `$if` chains are evaluated for the host C target. Flags the target does not decide,
+such as the C compiler or `-d` defines, become free Boolean atoms, so every allowed branch is
+checked. Declarations of one function in a file family such as `bits.v`, `bits.c.v` and
+`bits.arm64.v` are each checked and reported as `name@file`; calls depend on all of them.
 
 `prepare_c_translation(file, source)` models one unsigned bitwise function. Type-check
 the same snapshot and pass the complete function printed by the standard C backend

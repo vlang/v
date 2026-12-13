@@ -57,9 +57,14 @@ Names must be distinct from each other and from parameters. Named slots currentl
 require at least two bool or machine-integer types and an `ensures` clause. Use the
 binding names instead of the implicit `result` in these functions.
 
-The verifier supports explicit return expressions for each slot and direct
-destructuring declarations such as `lo, hi := minmax(a, b)`. Forwarding an entire
-multi-return value or returning a multi-value branch expression is not yet modeled.
+The verifier supports explicit return expressions for each slot, forwarding a call with
+the same slots (`return minmax(a, b)`), and direct destructuring declarations such as
+`lo, hi := minmax(a, b)` or `_, hi := minmax(a, b)`. Returning a multi-value branch
+expression is not yet modeled.
+
+Unnamed multiple returns such as `(u64, u64)` are verified too, and their slots may also
+be `f32` or `f64`. Contracts cannot name these slots, so a caller learns nothing about
+the returned values beyond their types.
 
 The third clause is necessary to specify a maximum: merely returning a value at least as large
 as both inputs would also allow always returning the largest `u32`.
@@ -272,8 +277,11 @@ source from its check. Unsupported declarations such as unions do not prevent in
 functions from being checked. Unsupported functions are listed with source locations and
 reasons; callers of skipped functions are skipped too. Nothing from a partially translated
 function is retained as a proof. Top-level script execution is reported as an unverified entry;
-imported modules containing it cannot supply verified contracts. Conditional and duplicate
-backend declarations remain skipped.
+imported modules containing it cannot supply verified contracts. Top-level conditional
+declarations and duplicate declarations remain skipped. See [target-specific
+code](#target-specific-code) for `$if` statements and declarations that differ by file suffix.
+C function prototypes such as `fn C.puts(s &char) int` have no V body and are not counted as
+functions; a call to one that the verifier does not model skips its caller.
 
 The V compiler type-checks snapshots of the same selected source bytes and modeled dependency
 files. Individual file inputs do not include unselected siblings. Import resolution uses the
@@ -477,21 +485,23 @@ The command stops at C source generation without running the user program.
 | Inputs | Immutable scalars, plain structs, scalar arrays, fixed arrays, strings |
 | Contracts | `requires`, `ensures`, implicit `result` or named scalar return slots |
 | Calls | Direct recursion, cross-file calls and public contracts across modules |
-| Locals | Single-variable declarations, optional `mut`, assignments, named-return destructuring |
+| Locals | Declarations, optional `mut`, assignments, `++`/`--`, multiple-return destructuring |
 | Arithmetic | `+`, `-`, `*`, `/`, `%`, unary `+` and `-` |
 | Bitwise operations | `&`, `\|`, `^`, unary `~`, `<<`, `>>`, `>>>` |
 | Comparisons | `==`, `!=`, `<`, `<=`, `>`, `>=` |
 | Boolean operations | `!`, `&&`, `\|\|`, including short-circuit guards |
-| Conversions | Supported integer casts, with value-preservation obligations |
+| Conversions | Integer casts with value-preservation obligations, `bool` to integer |
 | Containers | Bounds checks, scalar arrays, local updates, appends and string concatenation |
 | Maps | Local scalar values, int or literal string keys, membership, reads and writes |
 | Options and results | Scalar payloads, guarded calls, fallback expressions and propagation |
 | Constants | Lazily checked supported scalar and array initializers |
-| Compile time | Scalar type sizes in comparisons, casts and local declarations |
-| C interoperability | Explicitly declared standard C `abs` with an `i32` argument and result |
+| Compile time | Type sizes, statement `$if` for the host target, target-specific files |
+| C interoperability | Standard C `abs` and GCC/Clang `clz`, `ctz` and `popcount` builtins |
+| Inline assembly | AArch64 `mul`, `umulh`, `adds` and `adc` on 64-bit registers |
+| Unsafe code | Same-size scalar reinterpretation `*unsafe { &T(&x) }` |
 | C translation | Optional equivalence check for a single unsigned bitwise function |
-| Control flow | `if`/`else`, conditional values, scalar literal `match`, blocks, early returns |
-| Loops | Bounded literal ranges and conditional loops with explicit invariants |
+| Control flow | `if`/`else`, conditional values, scalar literal `match`, blocks, returns, `panic` |
+| Loops | Literal ranges, invariant loops, expanded conditional loops with `break`/`continue` |
 | Defer | Direct function-body `defer` |
 | Structs | Local scalar fields, named literals, copies, field updates and value receivers |
 | References | Local addresses, read-only parameters, dereferences and plain struct allocations |
@@ -503,9 +513,9 @@ Cross-target verification is not exposed. The proof model and compiler check use
 C backend; FastC, native backends, and alternative modes that change semantics are outside it.
 
 Functions using unsupported loop forms, mutual recursion, function values, 128-bit arithmetic,
-increment/decrement, other multiple assignments, unsupported `match` forms,
-globals, shared memory, unsupported `defer` forms, unsafe code, or other compile-time
-constructs are skipped. This also applies to unsupported code in unreachable branches.
+other multiple assignments, unsupported `match` forms, globals, shared memory, unsupported
+`defer` forms, other unsafe code or assembly, or other compile-time constructs are skipped.
+This also applies to unsupported code in unreachable branches.
 Unrelated declarations remain available to the compiler check.
 The `inline`, `direct_array_access`, and `ignore_overflow` attributes are
 accepted without suppressing verification's bounds or overflow goals; other function attributes
@@ -578,6 +588,44 @@ At runtime these are ordinary assertions inside the body. Verification also chec
 loop head on exit. It proves partial correctness and makes no termination claim. Calls in
 invariants, value branches in invariants or guards, `break` and `continue` are unsupported.
 
+### Conditional loops without invariants
+
+A `for condition` loop without leading invariants is expanded instead. Each of at most eight
+iterations evaluates the guard and runs the body on the paths where it holds. Paths that
+leave by a false guard or an unlabelled `break` merge after the loop, and `continue` joins
+the next guard test. A separate goal, `loop exits within 8 iterations`, proves that the guard
+is false after the last expansion, so the expansion covers every execution.
+
+```v shared
+module properties
+
+pub fn halvings(a u32) u32 {
+	mut q := a
+	mut n := u32(0)
+	for q > 0 {
+		q >>= 1
+		n++
+		if n == 3 {
+			break
+		}
+	}
+	assert n <= 3
+	return n
+}
+```
+
+Without the `break`, a large `a` needs up to 32 iterations and the exit goal fails with a
+counterexample; add invariants to such a loop. Expanded iterations share the function's
+64-step budget with literal ranges. Labelled jumps and jumps out of range or invariant loops
+are unsupported. `x++` and `x--` on a mutable integer local check overflow like `x += 1`.
+
+### Panics
+
+A call of the builtin `panic(message)` ends its path. The message is evaluated, but no defer
+or postcondition runs after it, since the program terminates. An explicit panic is a specified
+outcome, not a safety goal; use a precondition to prove that it is unreachable. Implicit
+panics, such as an out-of-bounds index, remain proof obligations.
+
 ### Scalar sizes and C absolute value
 
 Use `sizeof(T)` for a supported integer type or `bool` directly in a comparison, integer cast
@@ -609,6 +657,41 @@ It checks that each argument differs from `min_i32` because its positive magnitu
 not fit. Removing the guard above produces a counterexample. The foreign declaration
 supplies a trusted model and is excluded from the count of verified functions. Other C
 calls, calls in contracts and custom implementations are outside this model.
+
+The GCC and Clang bit-counting builtins are modeled the same way. Declare them exactly as
+`fn C.__builtin_clz(x u32) i32`, `__builtin_ctz` with the same types, `__builtin_popcount`
+with the same types, or the `ll` variants with a `u64` argument. The verifier checks that the
+argument of a `clz` or `ctz` call is nonzero, because those results are undefined for zero.
+
+## Target-specific code
+
+The verifier models the standard C backend on the host. A statement `$if` chain in a function
+body is evaluated for that target before translation. Operating-system and endianness flags
+are decided by the host. A host architecture flag can still be false, because the compiler
+disables it around assembly that the selected C compiler cannot build; other architectures
+are false. `msvc` and `mingw` are false except on Windows, and `native` is false.
+
+Other flags, such as `tinyc`, `clang`, `debug`, `prod` and `-d` defines, are not decided by
+the proof. Each becomes a free Boolean, so every branch it allows must verify, and the
+result holds for every C compiler and define. Branches that the host target cannot compile
+are not translated. Compile-time comparisons and `$if` value expressions are unsupported.
+
+The compiler accepts one declaration of a function per file of a family that differs only by
+a backend or architecture suffix, such as `bits.v`, `bits.c.v` and `bits.arm64.v` in the
+same module. The verifier checks each declaration separately and reports it as `name@file`.
+A call depends on every declaration, so its proof holds whichever one the build selects.
+The declarations must have the same parameters, result types and contract text.
+
+An `asm arm64` block is modeled on arm64 hosts when it uses only `mul`, `umulh`, `adds` and
+`adc` on its operands or `xzr`, inputs with the `r` constraint and outputs with `=&r`, which
+never share a register with an input. Every output must be written before it is read, and
+only the `cc` clobber is accepted. Other assembly is unsupported.
+
+The only supported unsafe form is a same-size reinterpretation of a local fixed-width scalar,
+`*unsafe { &u32(&f) }`, as in `math.bits.f32_bits`. Reading float bits gives the unique
+encoding of a non-NaN value and an arbitrary NaN encoding for NaN. The model trusts the C
+compiler to keep the bytes of this pointer reinterpretation, which ISO C strict aliasing does
+not guarantee.
 
 ### Struct values and methods
 
@@ -696,15 +779,16 @@ dispatch through parameters and contracts on interface consumers are unsupported
 
 The verifier models `f32` and `f64` using IEEE 754 binary32 and binary64 with round-to-nearest,
 ties-to-even. It supports unary minus, `+`, `-`, `*`, `/`, comparisons and explicit conversions
-between these formats. Binary operands must have the same type. Decimal literals use `f64`
-and accept up to 15 digits in total with a decimal point and no exponent. Use `f32(0.5)`
-for a binary32 value.
+between these formats. Binary operands must have the same floating-point type; an integer
+operand is converted to it first, as in C. Decimal literals use `f64`. Literals with an
+exponent or more than 15 digits are rounded once from their exact rational value. Use
+`f32(0.5)` for a binary32 value.
 
 Both signs of zero compare equal. NaN compares unequal to itself, so `assert x == x` can
 fail for a floating-point parameter. Counterexamples include the input bit pattern.
 Division must exclude both signs of zero. Infinity and NaN are possible results. The
 verifier assumes separate rounded operations and does not model fused operations,
-fast-math optimizations, other rounding modes or integer/float conversions.
+fast-math optimizations, other rounding modes or explicit integer/float casts.
 Symbolic multiplication can exhaust the default solver budget. If a query returns
 `unknown`, retry with a larger budget such as `--resource-limit 20000000`.
 
@@ -810,6 +894,10 @@ On a 64-bit target, untyped literal-only `+`, `-`, and `*` require operands and 
 fit a signed 32-bit integer. Negating a composed literal expression has the same restriction.
 On a 32-bit target, literal-only arithmetic is rejected because its C representation may widen
 surrounding expressions. Bind wide operands to named, typed locals before using arithmetic.
+
+A comparison such as `y >= 1 << 8` with a typed operand is supported when the composed
+literal's value fits that type, because the C backend compares it by its exact value.
+Arithmetic that mixes a composed literal with a narrower typed operand still needs a cast.
 
 ## Solver results and trust
 

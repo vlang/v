@@ -48,6 +48,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.op == .minus && child.kind == .int_literal {
 				return g.integer_literal(child, true)
 			}
+			if name, target := g.reinterpretation(node, state) {
+				return g.bit_cast(node, name, target, mut state)
+			}
 			value := g.expression(g.a.child(node, 0), mut state)!
 			if node.op == .mul && value.typ == .reference {
 				return g.dereference(node, value, state)
@@ -141,7 +144,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		}
 		.call {
 			callee := g.a.child_node(node, 0)
-			if g.is_abs_call(callee) { return g.c_abs(node, mut state) }
+			if builtin := g.c_builtin_call(callee) { return g.c_builtin(node, builtin, mut state) }
 			if callee.kind == .ident && scalar_cast_name(callee.value) && node.children_count == 2 {
 				return g.cast(node, g.a.child(node, 1), g.scalar(callee, callee.value)!, mut state)
 			}
@@ -243,6 +246,15 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	if op in [.eq, .ne, .lt, .le, .gt, .ge] {
 		if left.arithmetic_root { left = g.stored_value(left) }
 		if right.arithmetic_root { right = g.stored_value(right) }
+	}
+	if op in [.eq, .ne, .lt, .le, .gt, .ge] && left.typ != right.typ {
+		// The C backend compares an untyped constant expression by its exact
+		// value, so a composed literal that fits the other operand's type
+		// compares like an atom. Arithmetic still requires an explicit cast.
+		if left.is_literal && right.typ.is_integer() { left = Value{ ...left, literal_atom: true } }
+		if right.is_literal && left.typ.is_integer() {
+			right = Value{ ...right, literal_atom: true }
+		}
 	}
 	if left.typ != right.typ {
 		if left.is_literal && right.typ.is_integer() {

@@ -122,11 +122,14 @@ mut:
 	node_files           map[int]string
 	sources              map[string]string
 	modules              map[string]string
-	abs_modules          map[string]bool
+	c_builtins           map[string]map[string]bool
+	override_groups      map[string][]string
+	loop_frames          []LoopFrame
 	structs              map[string]map[string]StructField
 	method_targets       map[int]string
 	in_induction         bool
 	uses_floats          bool
+	uses_reals           bool
 	generic_types        map[string][]Scalar
 	interfaces           map[string]map[string]Scalar
 	in_value_branch      bool
@@ -187,7 +190,7 @@ pub fn generate(file string, source string, word_bits int) !Program {
 		word_bits: word_bits
 	}
 	g.collect_structs(true, map[int][]string{})!
-	abs_decl := g.standard_abs_decl()
+	c_decls := g.standard_c_decls()
 	for raw_id in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw_id))
 		for id in a.children_of(file_node) {
@@ -195,10 +198,10 @@ pub fn generate(file string, source string, word_bits int) !Program {
 			match node.kind {
 				.module_decl, .struct_decl, .interface_decl {}
 				.c_fn_decl {
-					if id != abs_decl {
+					builtin := c_decls[int(id)] or {
 						return g.failure(node, 'unsupported C declaration')
 					}
-					g.abs_modules[''] = true
+					g.c_builtins[''][builtin] = true
 				}
 				.fn_decl {
 					if node.value in g.functions {
@@ -400,8 +403,17 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		.match_stmt {
 			g.scalar_match(node, false, mut state)!
 		}
+		.comptime_if {
+			g.comptime_branch(node, mut state)!
+		}
 		.for_stmt {
 			g.invariant_loop(node, mut state)!
+		}
+		.break_stmt, .continue_stmt {
+			g.loop_jump(node, mut state)!
+		}
+		.asm_stmt {
+			g.inline_asm(node, mut state)!
 		}
 		.for_in_stmt {
 			g.range_loop(id, mut state)!
@@ -458,9 +470,18 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 					g.append_element(expr, mut state)!
 					return
 				}
+				if expr.kind == .postfix && expr.op in [.inc, .dec] {
+					g.increment(expr, mut state)!
+					return
+				}
 			}
 			if node.children_count != 1 || g.a.child_node(node, 0).kind != .call {
 				return g.failure(node, 'unsupported expression statement')
+			}
+			call := g.a.child_node(node, 0)
+			if g.is_builtin_panic(call, 'panic' in state.bindings) {
+				g.builtin_panic(call, mut state)!
+				return
 			}
 			g.expression(g.a.child(node, 0), mut state)!
 		}
