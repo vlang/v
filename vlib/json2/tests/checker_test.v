@@ -105,6 +105,30 @@ fn test_check_json_format() {
 			'error': 'Syntax: invalid value. Unexpected character after number end'
 		},
 		{
+			'json':  'null}'
+			'error': 'Syntax: invalid value. Unexpected character after null end'
+		},
+		{
+			'json':  'true, []]'
+			'error': 'Syntax: invalid value. Unexpected character after boolean end'
+		},
+		{
+			'json':  '1}0'
+			'error': 'Syntax: invalid value. Unexpected character after number end'
+		},
+		{
+			'json':  '"a":'
+			'error': 'Syntax: invalid value. Unexpected character after string end'
+		},
+		{
+			'json':  '[1] ]'
+			'error': 'Syntax: invalid value. Unexpected character after array end'
+		},
+		{
+			'json':  '{"a": 1}}'
+			'error': 'Syntax: invalid value. Unexpected character after object end'
+		},
+		{
 			'json':  '[1, 2, g3]'
 			'error': 'Syntax: unknown value kind'
 		},

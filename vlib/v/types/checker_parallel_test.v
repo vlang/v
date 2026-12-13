@@ -447,7 +447,11 @@ fn test_parent_index_ranges_preserve_cross_range_edges_and_function_costs() {
 	assert split.parsed_parents == serial.parsed_parents
 	assert a.parent(flat.NodeId(5)) == flat.NodeId(1)
 	assert split.value_used_nodes == serial.value_used_nodes
-	assert split.fn_check_costs == serial.fn_check_costs
+	assert split.source_index.functions == serial.source_index.functions
+	assert split.source_index.events == serial.source_index.events
+	assert split.source_index.metadata == serial.source_index.metadata
+	assert split.source_index.last_parents() == serial.source_index.last_parents()
+	assert split.source_index.last_parents()[5] == 6
 	assert split.preflight_node_ids == serial.preflight_node_ids
 	assert split.synthetic_top_level_type_ids == serial.synthetic_top_level_type_ids
 	assert split.has_goto_nodes == serial.has_goto_nodes
@@ -1089,4 +1093,43 @@ fn test_parsed_parents_survive_wrapping_a_node_in_place() {
 	assert tc.direct_parent_id(value) == wrapper
 	// Lexical narrowing still walks the tree that was checked.
 	assert tc.parsed_parent_id(value) == statement
+}
+
+fn test_source_work_lifetime_and_costs() {
+	mut a := flat.FlatAst.new()
+	a.add(.module_decl)
+	a.add(.call)
+	a.add(.fn_decl)
+	a.add(.param)
+	a.add_val(.struct_init, 'struct')
+	a.add(.fn_decl)
+	mut tc := TypeChecker.new(&a)
+	tc.build_node_indexes(&a)
+	if _ := tc.source_work(&a) {
+		assert false
+	}
+	tc.building_v_fast = true
+	tc.build_node_indexes(&a)
+	work := tc.source_work(&a) or { panic('missing source work') }
+	assert work.has_anonymous
+	assert work.functions == [FunctionCost{2, 10, 9}, FunctionCost{5, 3, 10}]
+	assert work.events == [i32(0), 2, 5]
+	assert work.metadata == [i32(2), 3, 5]
+	mut cursor := FunctionCostCursor{}
+	assert cursor.at(work.functions, 4).check == 0
+	assert cursor.at(work.functions, 5).transform == 10
+	a.set_node(flat.NodeId(1), flat.Node{ kind: .ident })
+	if _ := tc.source_work(&a) {
+		assert false
+	}
+	tc.build_node_indexes(&a)
+	tc.invalidate_node_indexes()
+	if _ := tc.source_work(&a) {
+		assert false
+	}
+	tc.build_node_indexes(&a)
+	a.add(.ident)
+	if _ := tc.source_work(&a) {
+		assert false
+	}
 }
