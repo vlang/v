@@ -5284,17 +5284,6 @@ fn (mut e Eval) maybe_call_os_builtin(fn_name string, args []Value) !MaybeValue 
 				value: os_result_value(os.exec(command))
 			}
 		}
-		'execute' {
-			cmd := e.expect_string_arg(args, 0)!
-			return MaybeValue{
-				found: true
-				value: os_result_value(os.exec(if os.user_os() == 'windows' {
-					['cmd.exe', '/d', '/s', '/c', cmd]
-				} else {
-					['sh', '-c', cmd]
-				}))
-			}
-		}
 		'user_os' {
 			return MaybeValue{
 				found: true

@@ -473,3 +473,40 @@ fn main() {
 	assert o_uconst.kind == .ok, o_uconst.message
 	assert e.stdout() == ':\n'
 }
+
+fn test_execute_adapters_preserve_shell_results() {
+	mut e := create()
+	ctx := ExecutionContext{ capture_output: true }
+	success := parse_os_adapter_snippet("
+fn main() {
+	r := os.execute_opt('echo ok') or { panic(err.msg()) }
+	println(r.output.trim_space())
+}
+")
+	assert e.run_checked(success, ctx).kind == .ok
+	assert e.stdout() == 'ok\n'
+	cmd := if os.user_os() == 'windows' { 'echo one && echo two' } else { 'echo failure; exit 7' }
+	code := if os.user_os() == 'windows' { -1 } else { 7 }
+	opt := parse_os_adapter_snippet("
+fn main() {
+	println(os.execute('${cmd}').exit_code)
+	_ := os.execute_opt('${cmd}') or {
+		println('rejected')
+		return
+	}
+}
+")
+	assert e.run_checked(opt, ctx).kind == .ok
+	assert e.stdout() == '${code}\nrejected\n'
+	for name in ['execute_or_exit', 'execute_or_panic'] {
+		a := parse_os_adapter_snippet("fn main() { _ := os.${name}('${cmd}') }")
+		outcome := e.run_checked(a, ctx)
+		if name == 'execute_or_exit' {
+			assert outcome.kind == .exited
+		} else {
+			assert outcome.kind == .panic_
+		}
+		assert outcome.exit_code == 1
+		assert e.stderr().contains('failed   code: ${code}')
+	}
+}

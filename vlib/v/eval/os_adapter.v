@@ -422,35 +422,16 @@ fn (mut e Eval) maybe_call_os_shell_adapter(fn_name string, args []Value) !Maybe
 			}
 			return found_val(os_result_value(res))
 		}
-		'execute_opt' {
+		'execute', 'execute_opt', 'execute_or_exit', 'execute_or_panic' {
 			expect_os_argc(fn_name, args, 1, 1)!
 			cmd := expect_os_string(fn_name, args, 0)!
-			res := os.exec_opt(shell_command_argv(cmd)) or {
-				return found_val(eval_err_result(err))
+			res := $if windows {
+				// These legacy APIs must use the same command validation as compiled scripts.
+				os.execute(cmd)
+			} $else {
+				os.exec(shell_command_argv(cmd))
 			}
-			return found_val(eval_ok_result(os_result_value(res)))
-		}
-		'execute_or_exit' {
-			expect_os_argc(fn_name, args, 1, 1)!
-			cmd := expect_os_string(fn_name, args, 0)!
-			res := os.exec(shell_command_argv(cmd))
-			if res.exit_code != 0 {
-				e.write_stderr('failed    cmd: ${cmd}\nfailed   code: ${res.exit_code}\n${res.output}\n')
-				return IError(ExitSignalError{
-					code: 1
-				})
-			}
-			return found_val(os_result_value(res))
-		}
-		'execute_or_panic' {
-			expect_os_argc(fn_name, args, 1, 1)!
-			cmd := expect_os_string(fn_name, args, 0)!
-			res := os.exec(shell_command_argv(cmd))
-			if res.exit_code != 0 {
-				e.write_stderr('failed    cmd: ${cmd}\nfailed   code: ${res.exit_code}\n')
-				return script_panic(res.output)
-			}
-			return found_val(os_result_value(res))
+			return e.execute_shell_result(fn_name, cmd, res)
 		}
 		'raw_execute' {
 			expect_os_argc(fn_name, args, 1, 1)!
@@ -649,6 +630,26 @@ fn expect_os_param_int(fn_name string, field string, val Value) !i64 {
 		return error('v.eval: os.${fn_name} param `${field}` expects integer')
 	}
 	return val as i64
+}
+
+// Keep exit and panic inside the interpreter, even when the native shell
+// runner rejects a command before launching a process.
+fn (mut e Eval) execute_shell_result(name string, cmd string, res os.Result) !MaybeValue {
+	if name == 'execute_opt' {
+		if res.exit_code != 0 {
+			return found_val(eval_err_result(error(res.output)))
+		}
+		return found_val(eval_ok_result(os_result_value(res)))
+	}
+	if name == 'execute' || res.exit_code == 0 {
+		return found_val(os_result_value(res))
+	}
+	e.write_stderr('failed    cmd: ${cmd}\nfailed   code: ${res.exit_code}\n')
+	if name == 'execute_or_exit' {
+		e.write_stderr('${res.output}\n')
+		return IError(ExitSignalError{ code: 1 })
+	}
+	return script_panic(res.output)
 }
 
 fn shell_command_argv(cmd string) []string {
