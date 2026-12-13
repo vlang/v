@@ -2,11 +2,12 @@ import math.big
 
 fn test_modular_powers_negative_bases() {
 	small := []big.Integer{len: 20, init: big.integer_from_int(index)}
+	negative := small.map(it.neg())
 	for value in -40 .. 0 {
 		base := big.integer_from_int(value)
 		for modulus in 1 .. 20 {
 			m := small[modulus]
-			negative_m := m.neg()
+			negative_m := negative[modulus]
 			mut expected := 1 % modulus
 			for exponent in 0 .. 12 {
 				want := small[expected]
@@ -25,7 +26,8 @@ fn test_modular_powers_negative_base_large_exponents() {
 	// Odd, power-of-two and other even moduli exercise every windowed algorithm.
 	for modulus in [97, 128, 100] {
 		m := big.integer_from_int(modulus)
-		for value in [-3, -1, -97, -128] {
+		negative_m := m.neg()
+		for value in [-3, -1, -97, -128]! {
 			base := big.integer_from_int(value)
 			mut e := u64(0xffffffffffffffff)
 			mut x := ((value % modulus) + modulus) % modulus
@@ -41,7 +43,7 @@ fn test_modular_powers_negative_base_large_exponents() {
 			expected = (expected * value * value) % modulus
 			want := big.integer_from_int(expected)
 			assert base.big_mod_pow(exponent, m)! == want
-			assert base.big_mod_pow(exponent, m.neg())! == want
+			assert base.big_mod_pow(exponent, negative_m)! == want
 		}
 	}
 }
@@ -51,16 +53,16 @@ fn test_modular_powers_large_bases_power_of_two_moduli() {
 	// The high bits do not affect a power-of-two remainder. Keep the base much
 	// larger than the modulus to exercise the mask-based reduction for both signs.
 	high := big.one_int.left_shift(600000)
-	for bits in [u32(7), 60, 61, 120] {
-		m := big.one_int.left_shift(bits)
-		for value in [0, 1, 3, 127, 128] {
-			residue := big.integer_from_int(value)
-			base := high + residue
+	for value in [0, 1, 3, 127, 128]! {
+		residue := big.integer_from_int(value)
+		base := high + residue
+		negative_base := base.neg()
+		for bits in [u32(7), 60, 61, 120]! {
+			m := big.one_int.left_shift(bits)
 			// 2^64 + 1 = (2^64 - 1) + 2, with the reference reduced before powering.
 			expected := (residue.mod_pow(u64(0xffffffffffffffff), m) * residue * residue) % m
 			// The exponent is odd, so (-base)^e == -(base^e).
 			expected_neg := expected.neg().mod_euclid(m)
-			negative_base := base.neg()
 			for modulus in [m, m.neg()]! {
 				got := base.big_mod_pow(exponent, modulus)!
 				assert got == expected, '${bits} ${value}: ${got} != ${expected}'
@@ -96,11 +98,13 @@ fn test_big_mod_pow_even_moduli_with_wide_power_of_two_factors() {
 	// odd residue is the larger one, their difference must be negated modulo 2^k with all
 	// k bits, also when the difference fits in fewer digits than 2^k.
 	exponents := [big.one_int.left_shift(60), big.one_int.left_shift(64) + big.one_int]
+	odd_factors := [big.integer_from_int(3), big.integer_from_int(97),
+		big.integer_from_string('1152921504606846977')!]!
 	for k in [u32(61), 99, 120, 121] {
 		m2 := big.one_int.left_shift(k)
-		for m1 in [big.integer_from_int(3), big.integer_from_int(97),
-			big.integer_from_string('1152921504606846977')!] {
+		for m1 in odd_factors {
 			m := m1 * m2
+			negative_m := m.neg()
 			for value in [-10, -3, -2, 2, 3, 6, 10] {
 				base := big.integer_from_int(value)
 				for exponent in exponents {
@@ -108,7 +112,7 @@ fn test_big_mod_pow_even_moduli_with_wide_power_of_two_factors() {
 					assert r >= big.zero_int && r < m
 					assert r.mod_euclid(m1) == base.big_mod_pow(exponent, m1)!
 					assert r.mod_euclid(m2) == base.big_mod_pow(exponent, m2)!
-					assert base.big_mod_pow(exponent, m.neg())! == r
+					assert base.big_mod_pow(exponent, negative_m)! == r
 				}
 			}
 		}

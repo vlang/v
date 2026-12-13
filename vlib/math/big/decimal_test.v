@@ -3,6 +3,10 @@ module big
 // Format the magnitude once, then check both signs against the same digits.
 fn check_decimal_pair(value Integer) {
 	expected := if value.signum == 0 { '0' } else { value.general_radix_str(10) }
+	check_decimal_pair_text(value, expected)
+}
+
+fn check_decimal_pair_text(value Integer, expected string) {
 	check_decimal_text(value, expected)
 	check_decimal_text(value.neg(), if value.signum == 0 { '0' } else { '-' + expected })
 }
@@ -19,9 +23,11 @@ fn test_decimal_boundaries() {
 	for exp in [0, 1, 8, 9, 10, 17, 18, 19, 20, 99, 100, 143, 144, 145, 287, 288, 289, 575, 576,
 		577, 1000, 1151, 1152, 1153, 2000, 10_000]! {
 		power := ten.pow(u32(exp))
-		for value in [power - one_int, power, power + one_int]! {
-			check_decimal_pair(value)
-		}
+		// The three decimal strings follow directly from the exponent.
+		zeros := '0'.repeat(exp)
+		check_decimal_pair_text(power - one_int, if exp == 0 { '0' } else { '9'.repeat(exp) })
+		check_decimal_pair_text(power, '1' + zeros)
+		check_decimal_pair_text(power + one_int, if exp == 0 { '2' } else { '1' + zeros[1..] + '1' })
 	}
 	for limbs in [1, 2, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 69, 70, 71, 359, 360, 361, 554]! {
 		power := one_int.left_shift(u32(limbs * digit_bits))
@@ -77,13 +83,17 @@ fn test_decimal_split_boundaries() {
 	for exp in [144, 288, 576, 1152, 2304]! {
 		power := ten.pow(u32(exp))
 		remainders := [zero_int, one_int, power - one_int]!
+		// Multiplication by 10^exp leaves exactly exp digits for the remainder.
+		zeros := '0'.repeat(exp)
+		suffixes := [zeros, zeros[1..] + '1', '9'.repeat(exp)]!
 		for limbs in [1, 2, power.digits.len - 1, power.digits.len]! {
 			q := one_int.left_shift(u32(limbs * digit_bits))
 			for quotient in [q - one_int, q, q + one_int]! {
 				multiple := quotient * power
-				for remainder in remainders {
+				prefix := quotient.general_radix_str(10)
+				for i, remainder in remainders {
 					value := multiple + remainder
-					check_decimal_text(value, value.general_radix_str(10))
+					check_decimal_text(value, prefix + suffixes[i])
 				}
 			}
 		}

@@ -45,12 +45,13 @@ fn test_mod_inv_digit() {
 
 fn test_n0inv_makes_low_digit_vanish() {
 	base := one_int.left_shift(u32(digit_bits))
+	expected := base - one_int
 	for fixture in test_moduli {
 		m := fixture.modulus
 		ctx := fixture.context
 		// n * n0inv == -1 (mod base) is what cancels the low digit during
 		// reduction.
-		assert (m * integer_from_u64(ctx.n0inv)) % base == base - one_int, fixture.decimal
+		assert (m * integer_from_u64(ctx.n0inv)) % base == expected, fixture.decimal
 	}
 }
 
@@ -63,12 +64,14 @@ fn test_rr_is_r_squared() {
 }
 
 fn test_to_mont_and_back() {
+	inputs := ['0', '1', '2', '123456789012345678901234567890']
+	values := inputs.map(parse(it))
 	for fixture in test_moduli {
 		m := fixture.modulus
 		ctx := fixture.context
 		r := r_of(m)
-		for xs in ['0', '1', '2', '123456789012345678901234567890'] {
-			x := parse(xs) % m
+		for i, xs in inputs {
+			x := values[i] % m
 			xm := x.to_mont(ctx)
 			assert xm == (x * r) % m, '${fixture.decimal} ${xs}'
 			assert xm.from_mont(ctx) == x, '${fixture.decimal} ${xs}'
@@ -119,11 +122,12 @@ fn test_big_mod_pow_against_known_values() {
 fn test_big_mod_pow_matches_mod_pow() {
 	base := parse('123456789012345678901234567890')
 	exponents := [u64(2), 3, 17, 65537, 4294967311, (u64(1) << digit_bits) + 65537]
+	big_exponents := exponents.map(integer_from_u64(it))
 	for fixture in test_moduli {
 		m := fixture.modulus
 		b := base % m
-		for e in exponents {
-			assert b.big_mod_pow(integer_from_u64(e), m)! == b.mod_pow(e, m), '${fixture.decimal} ${e}'
+		for i, e in exponents {
+			assert b.big_mod_pow(big_exponents[i], m)! == b.mod_pow(e, m), '${fixture.decimal} ${e}'
 		}
 	}
 }
