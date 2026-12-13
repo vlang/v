@@ -2,6 +2,16 @@ module main
 
 import os
 
+fn static_method_compiler_args() []string {
+	mut args := [@VEXE, '-no-retry-compilation']
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		}
+	}
+	return args
+}
+
 fn static_instance_method_project(name string) !string {
 	root := os.join_path(os.vtmp_dir(), '${name}_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -77,7 +87,7 @@ fn ${case_name}() {
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() { ${calls.join('; ')} }\n')!
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, '-no-retry-compilation', ...run_flags, ...flags, 'run', root])
+		result := os.exec([...static_method_compiler_args(), ...run_flags, ...flags, 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -85,27 +95,44 @@ fn ${case_name}() {
 fn test_static_and_instance_method_privacy_remain_independent() {
 	root := static_instance_method_project('static_instance_method_private')!
 	defer { os.rmdir_all(root) or {} }
+	mut calls := []string{cap: 4}
+	mut expected := map[string]string{}
 	for static_first in [false, true] {
+		order := if static_first { 'static_first' } else { 'instance_first' }
 		for static_public in [false, true] {
-			write_static_instance_methods(root, static_first, static_public, 0)!
+			member := if static_public { 'instance' } else { 'static' }
+			case := '${order}_${member}'
+			write_static_instance_methods(os.join_path(root, case), static_first, static_public,
+				0)!
 			body := if static_public {
 				'println(components.MyComponent{}.draw("private"))'
 			} else {
 				'println(components.MyComponent.draw(10, "private"))'
 			}
-			os.write_file(os.join_path(root, 'main.v'), 'module main
-import src.components
-fn main() {
+			os.write_file(os.join_path(root, 'case_${case}.v'), 'module main
+import ${case}.src.components
+fn check_${case}() {
 	${body}
 }
 ')!
-			for flags in [[]string{}, ['-no-parallel']] {
-				result := os.exec([@VEXE, '-no-retry-compilation', ...flags, '-check', root])
-				assert result.exit_code != 0, result.output
-				kind := if static_public { 'method' } else { 'function' }
-				assert result.output.contains('error: ${kind} `'), result.output
-				assert result.output.contains('components.MyComponent.draw` is private'), result.output
-			}
+			calls << 'check_${case}()'
+			expected[case] = if static_public { 'method' } else { 'function' }
+		}
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'fn main() { ${calls.join('; ')} }\n')!
+	mut compiler := static_method_compiler_args()
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
+		}
+	}
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([...compiler, ...flags, '-check', root])
+		assert result.exit_code != 0, result.output
+		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+		for case, kind in expected {
+			assert diagnostics.any(it.contains('case_${case}.v:') && it.contains('error: ${kind} `')
+				&& it.contains('components.MyComponent.draw` is private')), '${case}: ${result.output}'
 		}
 	}
 }

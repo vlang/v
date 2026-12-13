@@ -3,6 +3,19 @@ module main
 import os
 import time
 
+fn private_return_check_args() []string {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			args << '-glibc'
+		}
+	}
+	return args
+}
+
 struct PrivateReturnCase {
 	name     string
 	provider string
@@ -10,6 +23,22 @@ struct PrivateReturnCase {
 }
 
 const private_return_cases = [
+	PrivateReturnCase{
+		name:     'fields'
+		provider: 'module opaque
+struct PrivateFieldRecord {
+ secret int
+pub:
+ value int
+}
+pub fn make_record() PrivateFieldRecord { return PrivateFieldRecord{secret: 1, value: 2} }
+'
+		body:     '
+ value := opaque.make_record()
+ println(value.secret)
+ _ := opaque.PrivateFieldRecord{}
+'
+	},
 	PrivateReturnCase{
 		name:     'missing_str'
 		provider: 'module opaque\nstruct Record { secret int }\npub fn make_record() Record { return Record{secret: 7} }\n'
@@ -101,7 +130,8 @@ fn private_return_diagnostics() ![]string {
 			calls << '${name}()'
 		}
 		os.write_file(os.join_path(root, 'main.v'), 'fn main() { ${calls.join('; ')} }\n')!
-		result := os.exec([@VEXE, '-message-limit', '10000', '-check', root])
+		result := os.exec([...private_return_check_args(), '-message-limit', '10000', '-check',
+			root])
 		assert result.exit_code != 0, result.output
 		os.write_file(diagnostics, result.output)!
 	}
@@ -115,55 +145,36 @@ fn assert_private_return_diagnostic(name string, message string) ! {
 }
 
 fn test_private_return_type_still_hides_private_fields_and_its_name() {
-	root := os.join_path(os.vtmp_dir(), 'v3_private_return_fields_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'opaque'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'opaque', 'opaque.v'), 'module opaque
-struct Record {
- secret int
-pub:
- value int
+	diagnostics := private_return_diagnostics()!
+	assert diagnostics.any(it.contains('case_fields.v:4:') && it.contains(': error: ')
+		&& it.contains('PrivateFieldRecord` was declared as private')), diagnostics.join('\n')
+	assert diagnostics.any(it.contains('case_fields.v:5:') && it.contains(': error: ')
+		&& it.contains('fields.opaque.PrivateFieldRecord` is private')), diagnostics.join('\n')
 }
 
-pub fn make_record() Record { return Record{secret: 1, value: 2} }
-')!
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, 'import opaque
-fn main() {
- value := opaque.make_record()
- println(value.secret)
- _ := opaque.Record{}
-}
-')!
-	result := os.exec([@VEXE, '-check', path])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('private'), result.output
-	assert result.output.contains('value.secret'), result.output
-	assert result.output.contains('opaque.Record'), result.output
-}
-
-fn test_private_return_type_requires_explicit_str() {
+fn test_private_return_type_and_embedded_str_visibility() {
 	assert_private_return_diagnostic('missing_str', 'cannot stringify private type')!
 	assert_private_return_diagnostic('private_str', 'str` is private')!
 	root := os.join_path(os.vtmp_dir(), 'v3_private_return_str_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'opaque'))!
 	defer { os.rmdir_all(root) or {} }
-	module_path := os.join_path(root, 'opaque', 'opaque.v')
-	os.write_file(module_path, 'module opaque\nstruct Record { secret int }\npub fn make_record() Record { return Record{secret: 7} }\npub fn (r Record) str() string { return "record" }\n')!
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, 'import opaque\nfn main() { println(opaque.make_record().str()) }\n')!
-	result_with_method := os.exec([@VEXE, '-check', path])
-	assert result_with_method.exit_code == 0, result_with_method.output
-}
+	os.write_file(os.join_path(root, 'opaque', 'opaque.v'), 'module opaque
+struct Record { secret int }
+pub fn make_record() Record { return Record{secret: 7} }
+pub fn (r Record) str() string { return "record" }
 
-fn test_public_outer_implicit_str_over_embedded_private_str() {
-	root := os.join_path(os.vtmp_dir(), 'v3_embedded_private_str_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'opaque'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'opaque', 'opaque.v'), 'module opaque\nstruct Inner {}\nfn (i Inner) str() string { return "inner" }\npub struct Outer { Inner }\n')!
+struct Inner {}
+fn (i Inner) str() string { return "inner" }
+pub struct Outer { Inner }
+')!
 	path := os.join_path(root, 'main.v')
-	os.write_file(path, 'import opaque\nfn main() { println(opaque.Outer{}.str()) }\n')!
-	result := os.exec([@VEXE, '-check', path])
+	os.write_file(path, 'import opaque
+fn main() {
+ println(opaque.make_record().str())
+ println(opaque.Outer{}.str())
+}
+')!
+	result := os.exec([...private_return_check_args(), '-check', path])
 	assert result.exit_code == 0, result.output
 }
 

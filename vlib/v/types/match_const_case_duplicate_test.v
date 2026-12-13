@@ -23,31 +23,30 @@ fn main() { println(classify(10)) }
 	assert result.exit_code == 0, result.output
 }
 
-fn test_repeated_const_case_is_rejected() {
-	result := check_match_source('repeated', 'const lf_char = 0x0A
-fn classify(c u32) int {
+fn test_repeated_const_and_overlapping_literal_cases_are_rejected() {
+	result := check_match_source('repeated_and_range', 'const lf_char = 0x0A
+fn classify_const(c u32) int {
  return match c {
   lf_char { 1 }
   lf_char { 2 }
   else { 3 }
  }
 }
-fn main() { println(classify(10)) }
-')
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('match case `lf_char` is handled more than once'), result.output
-}
-
-fn test_literal_case_inside_a_later_range_is_rejected() {
-	result := check_match_source('literal_range', 'fn classify(c u32) int {
+fn classify_literal(c u32) int {
  return match c {
   0x0A { 1 }
   0...0x1F { 2 }
   else { 3 }
  }
 }
-fn main() { println(classify(10)) }
+fn main() {
+ println(classify_const(10))
+ println(classify_literal(10))
+}
 ')
 	assert result.exit_code != 0, result.output
-	assert result.output.contains('match case `10` is handled more than once'), result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+	for case in ['lf_char', '10'] {
+		assert diagnostics.any(it.contains('match case `${case}` is handled more than once')), result.output
+	}
 }

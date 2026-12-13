@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   bootstrap-v:
-    if: github.ref == 'refs/heads/master' && inputs.platform != 'termux'
+    if: (github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch') && inputs.platform != 'termux'
     strategy:
       # Select runners before scheduling the matrix; a step-level condition
       # would still reserve macOS/Windows runners for Linux-only bootstrap.
@@ -258,6 +258,11 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
+          # Use the bounded parallel build already used by the portability producer.
+          # prepare_v.sh retains its exported-project fallback if that build fails.
+          if [ "$RUNNER_OS" = Linux ]; then
+            export V_CI_VPROD_PARALLEL_CC=1 VJOBS=3
+          fi
           V_CI_SOURCE_BUILD=1 sh .github/workflows/prepare_v.sh
           ./v run examples/hello_world.v
           ./v -o vprod-selfcheck cmd/v
@@ -279,7 +284,12 @@ jobs:
           asset="$sha-$VPROD_PLATFORM"
           mkdir -p vprod-artifacts
           cp v "vprod-artifacts/$asset"
-          sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset"
+          # Match the portability lane's optimized test drivers on Linux.
+          flags=()
+          if [ "$VPROD_PLATFORM" = linux-x64 ]; then
+            flags=(-cflags -O2)
+          fi
+          sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset" "${flags[@]}"
           cd vprod-artifacts
           shasum -a 256 "$asset" > "$asset.sha256"
       - name: Prepare private Windows tool cache
