@@ -52,13 +52,34 @@ fn test_big_sb() {
 		sb2.write_string('+')
 	}
 	s := sb.str()
-	lines := s.split_into_lines()
-	assert lines.len == maxn
-	assert lines[0] == '0'
-	assert lines[1] == '1'
-	assert lines[777] == '777'
-	assert lines[98765] == '98765'
-	println(sb2.len)
+	// Scan the line boundaries without allocating a string for every number.
+	mut start := 0
+	mut line := 0
+	for i, ch in s {
+		if ch != `\n` {
+			continue
+		}
+		match line {
+			0 {
+				assert s[start..i] == '0'
+			}
+			1 {
+				assert s[start..i] == '1'
+			}
+			777 {
+				assert s[start..i] == '777'
+			}
+			98765 {
+				assert s[start..i] == '98765'
+			}
+			else {}
+		}
+		start = i + 1
+		line++
+	}
+	assert line == maxn
+	assert start == s.len
+	assert !s.contains_u8(`\r`)
 	assert sb2.len == maxn
 }
 
@@ -431,7 +452,7 @@ const indent_test_data = [
 
 // vfmt on
 
-fn test_indent() {
+fn test_builder_indent() {
 	for t in indent_test_data {
 		mut sb := strings.new_builder(256)
 		sb.indent(t.input, t.param)

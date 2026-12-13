@@ -5,10 +5,7 @@ fn test_builder_append_copy_boundaries() {
 		mut b := strings.new_builder(initial_cap)
 		mut expected := []u8{}
 		for size in [0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 63, 64, 65] {
-			mut payload := []u8{cap: size}
-			for i in 0 .. size {
-				payload << u8(i)
-			}
+			payload := []u8{len: size, init: u8(index)}
 			b.write_string(payload.bytestr())
 			expected << payload
 			unsafe { b.write_ptr(payload.data, payload.len) }

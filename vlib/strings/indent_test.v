@@ -1,4 +1,4 @@
-module strings
+import strings { indent }
 
 fn test_indent() {
 	assert indent('a\nb', '> ', false) == '> a\n> b'

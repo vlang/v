@@ -45,7 +45,7 @@ fn test_go_back() {
 		CutCase{-1, '', 'abcde'},
 		CutCase{-99, '', 'abcde'},
 		CutCase{min_int, '', 'abcde'},
-	]
+	]!
 	for c in cases {
 		mut b := new_abcde()
 		b.go_back(c.arg)
@@ -54,7 +54,7 @@ fn test_go_back() {
 	}
 }
 
-fn test_cut_last() {
+fn test_builder_cut_last() {
 	cases := [
 		CutCase{0, '', 'abcde'},
 		CutCase{2, 'de', 'abc'},
@@ -66,7 +66,7 @@ fn test_cut_last() {
 		CutCase{-1, '', 'abcde'},
 		CutCase{-99, '', 'abcde'},
 		CutCase{min_int, '', 'abcde'},
-	]
+	]!
 	for c in cases {
 		mut b := new_abcde()
 		cut := b.cut_last(c.arg)
@@ -89,7 +89,7 @@ fn test_cut_to() {
 		CutCase{-1, 'abcde', ''},
 		CutCase{-99, 'abcde', ''},
 		CutCase{min_int, 'abcde', ''},
-	]
+	]!
 	for c in cases {
 		mut b := new_abcde()
 		cut := b.cut_to(c.arg)
@@ -112,7 +112,7 @@ fn test_go_back_to() {
 		CutCase{-1, '', ''},
 		CutCase{-99, '', ''},
 		CutCase{min_int, '', ''},
-	]
+	]!
 	for c in cases {
 		mut b := new_abcde()
 		b.go_back_to(c.arg)
@@ -159,7 +159,7 @@ fn test_spart() {
 		PartCase{-1, -1, ''},
 		PartCase{0, min_int, ''},
 		PartCase{-1, min_int, ''},
-	]
+	]!
 	for c in cases {
 		mut b := new_abcde()
 		res := b.spart(c.start, c.n)

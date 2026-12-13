@@ -1,4 +1,4 @@
-module strings
+import strings { cut, cut_last, cut_prefix, cut_suffix }
 
 fn test_cut() {
 	before, after, found := cut('a=b', '=')
