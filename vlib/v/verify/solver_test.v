@@ -65,6 +65,11 @@ fn test_counterexample_accepts_windows_line_endings() ! {
 		stdout: 'sat\r\n((p0 #x00000005)\r\n (p1 true))\r\n'
 	}, inputs)!
 	assert model == 'counterexample:\n  count = 5 (u32)\n  enabled = true (bool)'
+	// A lone CR separates atoms like any other line break; it never joins them.
+	lone := parse_counterexample(SolverOutput{
+		stdout: 'sat\r((p0\r#x00000005)\r(p1\rtrue))\r'
+	}, inputs)!
+	assert lone == model
 }
 
 fn test_counterexample_preserves_unsigned_u32_values_from_both_solvers() ! {
@@ -96,7 +101,8 @@ fn test_counterexample_rejects_wrong_or_extra_values() {
 	inputs := [Input{ name: 'x', symbol: 'p0', type_name: 'int' }]
 	for response in ['sat\n((p1 #x00000000))', 'sat\n((p0 true))', 'sat\n((p0 #x00))',
 		'sat\n((p0 #x00000000))\nunsat', 'sat\n((p0 #x00000000) (p1 false))',
-		'sat\n((p0 (_ bv4294967296 32)))', 'unknown', 'sat\n((p0 #xzzzzzzzz))'] {
+		'sat\n((p0 (_ bv4294967296 32)))', 'unknown', 'sat\n((p0 #xzzzzzzzz))',
+		'sat\r\n((p0 #x0000\r0000))\r\n'] {
 		parse_counterexample(SolverOutput{ stdout: response }, inputs) or { continue }
 		assert false, 'accepted malformed model `${response}`'
 	}
