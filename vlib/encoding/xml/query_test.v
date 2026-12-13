@@ -1,4 +1,4 @@
-import encoding.xml
+module xml
 
 const sample_document = '
 <root>
@@ -21,7 +21,7 @@ const sample_document = '
 '
 
 fn test_querying() ! {
-	doc := xml.XMLDocument.from_string(sample_document)!
+	doc := XMLDocument.from_string(sample_document)!
 
 	assert doc.root.name == 'root'
 	assert doc.root.children.len == 3

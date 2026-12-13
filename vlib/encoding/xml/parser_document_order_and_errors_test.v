@@ -1,17 +1,17 @@
-import encoding.xml
+module xml
 
 // parse_error returns the message of the error that parsing `source` fails with.
 fn parse_error(source string) string {
-	xml.XMLDocument.from_string(source) or { return err.msg() }
+	XMLDocument.from_string(source) or { return err.msg() }
 	return 'parsed without an error'
 }
 
 fn attributes_of(source string) !map[string]string {
-	return xml.XMLDocument.from_string(source)!.root.attributes
+	return XMLDocument.from_string(source)!.root.attributes
 }
 
-fn children_of(source string) ![]xml.XMLNodeContents {
-	return xml.XMLDocument.from_string(source)!.root.children
+fn children_of(source string) ![]XMLNodeContents {
+	return XMLDocument.from_string(source)!.root.children
 }
 
 fn test_attribute_without_a_value_is_an_error() {
@@ -68,14 +68,14 @@ fn test_attribute_value_keeps_the_other_kind_of_quote() ! {
 }
 
 fn test_text_before_a_comment_or_cdata_keeps_the_document_order() ! {
-	comment := xml.XMLNodeContents(xml.XMLComment{
+	comment := XMLNodeContents(XMLComment{
 		text: ' c '
 	})
-	cdata := xml.XMLNodeContents(xml.XMLCData{
+	cdata := XMLNodeContents(XMLCData{
 		text: 'q'
 	})
-	x, y, z := xml.XMLNodeContents('x'), xml.XMLNodeContents('y'), xml.XMLNodeContents('z')
-	node := xml.XMLNodeContents(xml.XMLNode{
+	x, y, z := XMLNodeContents('x'), XMLNodeContents('y'), XMLNodeContents('z')
+	node := XMLNodeContents(XMLNode{
 		name: 'a'
 	})
 
@@ -87,24 +87,24 @@ fn test_text_before_a_comment_or_cdata_keeps_the_document_order() ! {
 	assert children_of('<r>x<!-- c -->y<![CDATA[q]]>z</r>')! == [x, comment, y, cdata, z]
 	assert children_of('<r>x<a/>y<!-- c -->z</r>')! == [x, node, y, comment, z]
 	assert children_of('<r>l1\r\nl2<!-- c -->l3\r\nl4</r>')! == [
-		xml.XMLNodeContents('l1\nl2'),
+		XMLNodeContents('l1\nl2'),
 		comment,
-		xml.XMLNodeContents('l3\nl4'),
+		XMLNodeContents('l3\nl4'),
 	]
 	// Element boundaries trim text; separators around a comment remain in the text run.
-	assert children_of('<r> x <!-- c --> y </r>')! == [xml.XMLNodeContents('x '), comment,
-		xml.XMLNodeContents(' y')]
+	assert children_of('<r> x <!-- c --> y </r>')! == [XMLNodeContents('x '), comment,
+		XMLNodeContents(' y')]
 	assert children_of('<r> x <a/> y </r>')! == [x, node, y]
 }
 
 fn test_whitespace_around_a_comment_or_cdata_is_not_a_child() ! {
-	comment := xml.XMLNodeContents(xml.XMLComment{
+	comment := XMLNodeContents(XMLComment{
 		text: ' c '
 	})
-	cdata := xml.XMLNodeContents(xml.XMLCData{
+	cdata := XMLNodeContents(XMLCData{
 		text: 'q'
 	})
-	node := xml.XMLNodeContents(xml.XMLNode{
+	node := XMLNodeContents(XMLNode{
 		name: 'a'
 	})
 	assert children_of('<r>\n  <!-- c -->\n  <a/>\n</r>')! == [comment, node]
@@ -113,7 +113,7 @@ fn test_whitespace_around_a_comment_or_cdata_is_not_a_child() ! {
 	assert children_of('<r>\n  <!-- c -->\n  <!-- c -->\n  text\n  <!-- c -->\n</r>')! == [
 		comment,
 		comment,
-		xml.XMLNodeContents('text'),
+		XMLNodeContents('text'),
 		comment,
 	]
 	assert children_of('<r>y<!-- c --></r>')! == children_of('<r>\n  y\n  <!-- c -->\n</r>')!
@@ -121,11 +121,11 @@ fn test_whitespace_around_a_comment_or_cdata_is_not_a_child() ! {
 
 fn test_comments_before_the_root_without_an_xml_declaration() ! {
 	// The comment was read as the tag of the root node.
-	doc := xml.XMLDocument.from_string('<!-- hello --><r/>')!
-	assert doc.comments == [xml.XMLComment{
+	doc := XMLDocument.from_string('<!-- hello --><r/>')!
+	assert doc.comments == [XMLComment{
 		text: ' hello '
 	}]
-	assert doc.root == xml.XMLNode{
+	assert doc.root == XMLNode{
 		name: 'r'
 	}
 	assert doc.version == '1.0'
@@ -138,9 +138,9 @@ fn test_comments_before_the_root_without_an_xml_declaration() ! {
 		'<!-- a --><!-- b --><r k="v">text</r>',
 		'\n<!-- a -->\r\n\t<!-- b -->\n<r>\n  <!-- c -->\n  <a/>\n</r>\n',
 	] {
-		assert xml.XMLDocument.from_string(rest)! == xml.XMLDocument.from_string(declaration + rest)!
+		assert XMLDocument.from_string(rest)! == XMLDocument.from_string(declaration + rest)!
 	}
-	two := xml.XMLDocument.from_string('\xEF\xBB\xBF<!-- a -->\n<!-- b -->\n<r/>')!
+	two := XMLDocument.from_string('\xEF\xBB\xBF<!-- a -->\n<!-- b -->\n<r/>')!
 	assert two.comments.map(it.text) == [' a ', ' b ']
 }
 
@@ -150,10 +150,10 @@ fn test_doctype_before_the_root_without_an_xml_declaration() ! {
 		'<!DOCTYPE note [<!ELEMENT note (#PCDATA)>]><note/>',
 		'<!-- a -->\n<!DOCTYPE note [\n  <!ENTITY w "x">\n]>\n<!-- b -->\n<note>text</note>',
 	] {
-		doc := xml.XMLDocument.from_string(rest)!
+		doc := XMLDocument.from_string(rest)!
 		assert doc.doctype.name == 'note'
 		assert doc.root.name == 'note'
-		assert doc == xml.XMLDocument.from_string(declaration + rest)!
+		assert doc == XMLDocument.from_string(declaration + rest)!
 	}
 	// The errors are the ones that the same prolog has after a declaration.
 	for rest in [
@@ -198,13 +198,13 @@ fn test_unterminated_document_error_has_a_message() {
 fn test_every_truncated_document_has_an_error_message() {
 	body := '<!-- a -->\n<!DOCTYPE r [\n  <!ELEMENT r (e)>\n  <!ENTITY w "x">\n]>\n<r k="v" j=\'w\'>\n  text\n  <!-- c -->\n  <![CDATA[d]]>\n  <e k="v"/>\n  <e>&w;</e>\n</r>'
 	for document in [body, '<?xml version="1.0" encoding="UTF-8"?>\n' + body, '\xEF\xBB\xBF' + body] {
-		xml.XMLDocument.from_string(document) or {
+		XMLDocument.from_string(document) or {
 			assert false, 'the complete document has to parse: ${err.msg()}'
 			return
 		}
 		for end in 0 .. document.len {
 			truncated := document[..end]
-			if _ := xml.XMLDocument.from_string(truncated) {
+			if _ := XMLDocument.from_string(truncated) {
 				assert false, 'parsed a truncated document: `${truncated}`'
 			} else {
 				assert err.msg() != '', 'no error message for: `${truncated}`'
@@ -252,30 +252,30 @@ fn test_attribute_assignment_without_a_complete_value_is_an_error() {
 
 fn test_string_parser_reports_the_end_of_the_document_and_preserves_text_on_request() {
 	source := '<r>  a\r\nb  </r> trailing'
-	document, consumed := xml.XMLDocument.from_string_with_consumed(source, preserve_text: true)!
-	assert document.root.children == [xml.XMLNodeContents('  a\r\nb  ')]
+	document, consumed := XMLDocument.from_string_with_consumed(source, preserve_text: true)!
+	assert document.root.children == [XMLNodeContents('  a\r\nb  ')]
 	assert source[consumed..] == ' trailing'
-	assert xml.XMLDocument.from_string(source)!.root.children == [xml.XMLNodeContents('a\nb')]
+	assert XMLDocument.from_string(source)!.root.children == [XMLNodeContents('a\nb')]
 }
 
 fn test_inline_markup_result_must_consume_input_and_end_within_the_source() {
 	source := '<r>text<?work?> done</r>'
-	handler := fn (input string, start int) !xml.XMLInlineMarkupResult {
+	handler := fn (input string, start int) !XMLInlineMarkupResult {
 		assert input[start..start + 8] == '<?work?>'
-		return xml.XMLInlineMarkupResult{ node: xml.XMLComment{'work'}, end: start + 8 }
+		return XMLInlineMarkupResult{ node: XMLComment{'work'}, end: start + 8 }
 	}
-	document, consumed := xml.XMLDocument.from_string_with_consumed(source,
+	document, consumed := XMLDocument.from_string_with_consumed(source,
 		preserve_text: true
 		inline_markup: handler
 	)!
 	assert consumed == source.len
-	assert document.root.children == [xml.XMLNodeContents('text'),
-		xml.XMLNodeContents(xml.XMLComment{'work'}), xml.XMLNodeContents(' done')]
+	assert document.root.children == [XMLNodeContents('text'), XMLNodeContents(XMLComment{'work'}),
+		XMLNodeContents(' done')]
 	for advance in [1, source.len + 1] {
-		bad_handler := fn [advance] (_ string, start int) !xml.XMLInlineMarkupResult {
-			return xml.XMLInlineMarkupResult{ node: xml.XMLComment{'work'}, end: start + advance }
+		bad_handler := fn [advance] (_ string, start int) !XMLInlineMarkupResult {
+			return XMLInlineMarkupResult{ node: XMLComment{'work'}, end: start + advance }
 		}
-		if _, _ := xml.XMLDocument.from_string_with_consumed(source,
+		if _, _ := XMLDocument.from_string_with_consumed(source,
 			preserve_text: true
 			inline_markup: bad_handler
 		) {
@@ -286,7 +286,7 @@ fn test_inline_markup_result_must_consume_input_and_end_within_the_source() {
 
 fn test_string_parser_borrows_only_plain_attribute_values_on_request() {
 	source := '<root a="borrowed" b="x&amp;y" c="café"><item a="nested"/></root>'
-	document, consumed := xml.XMLDocument.from_string_with_consumed(source, borrow_text: true)!
+	document, consumed := XMLDocument.from_string_with_consumed(source, borrow_text: true)!
 	assert consumed == source.len
 	assert document.version == '1.0'
 	assert document.encoding == 'UTF-8'
@@ -296,13 +296,13 @@ fn test_string_parser_borrows_only_plain_attribute_values_on_request() {
 	assert document.root.attributes['c'] or { '' } == 'café'
 
 	plain := document.root.attributes['a'] or { panic('missing root attribute') }
-	item := document.root.children[0] as xml.XMLNode
+	item := document.root.children[0] as XMLNode
 	nested := item.attributes['a'] or { panic('missing nested attribute') }
 	assert voidptr(plain.str) == voidptr(source.substr_unsafe(9, 17).str)
 	nested_start := source.index('nested') or { panic('missing nested attribute in fixture') }
 	assert voidptr(nested.str) == voidptr(source.substr_unsafe(nested_start, nested_start + 6).str)
 
-	owned := xml.XMLDocument.from_string(source)!.root.attributes['a'] or { panic('missing owned attribute') }
+	owned := XMLDocument.from_string(source)!.root.attributes['a'] or { panic('missing owned attribute') }
 	assert owned == plain
 	assert voidptr(owned.str) != voidptr(plain.str)
 }

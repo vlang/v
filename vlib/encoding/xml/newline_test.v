@@ -1,7 +1,7 @@
-import encoding.xml
+module xml
 
 fn test_newline() {
-	doc := xml.XMLDocument.from_string('<?xml version="1.0" encoding="UTF-8"?>
+	doc := XMLDocument.from_string('<?xml version="1.0" encoding="UTF-8"?>
 <feed\r\nattr="value">
 	<title>Test</title>
 </feed>
