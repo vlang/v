@@ -217,6 +217,16 @@ fn test_scalar_fast_paths_are_shared_across_statements() {
 	body := scalar_array_body(generated, 'repeated_scalars')
 	assert body.count('__v3_internal_symbol_scalar_push(') == 32, body
 	assert body.count('__v3_internal_symbol_scalar_store(') == 32, body
+	// MSVC lowering finds statement boundaries before macro expansion. A
+	// missing terminator can hoist the next expression out of its scope.
+	mut statements := 0
+	for line in body.split_into_lines() {
+		if line.contains('__v3_internal_symbol_scalar_') {
+			assert line.trim_space().ends_with(');'), line
+			statements++
+		}
+	}
+	assert statements == 64
 	assert !body.contains('->cap'), body
 	assert !body.contains('->data'), body
 	// Keep the repeated operations compact instead of copying each fast-path block.

@@ -1999,16 +1999,16 @@ fn array_elem_can_use_scalar_store(elem_type types.Type) bool {
 fn (mut g FlatGen) scalar_array_helpers() {
 	push_base := '__v3_internal_symbol_scalar_push_base_##N'
 	push_value := '__v3_internal_symbol_scalar_push_value_##N'
-	g.write('#define __v3_internal_symbol_scalar_push(T, N, A, V) { Array* ${push_base} = (A); T ${push_value} = (V); ')
+	g.write('#define __v3_internal_symbol_scalar_push(T, N, A, V) do { Array* ${push_base} = (A); T ${push_value} = (V); ')
 	// len < cap also proves that incrementing the signed native-int len cannot overflow.
 	g.write('if (${push_base}->len >= 0 && ${push_base}->len < ${push_base}->cap && !(${push_base}->flags & ArrayFlags__is_slice)) { ')
 	g.write('((T*)${push_base}->data)[${push_base}->len] = ${push_value}; ${push_base}->len++; ')
-	g.writeln('} else { array_push(${push_base}, &${push_value}); } }')
+	g.writeln('} else { array_push(${push_base}, &${push_value}); } } while (0)')
 
 	store_base := '__v3_internal_symbol_scalar_store_base_##N'
 	store_index := '__v3_internal_symbol_scalar_store_index_##N'
 	store_value := '__v3_internal_symbol_scalar_store_value_##N'
-	g.write('#define __v3_internal_symbol_scalar_store(T, N, A, I, V) { Array* ${store_base} = (A); int ${store_index} = (I); T ${store_value} = (V); ')
+	g.write('#define __v3_internal_symbol_scalar_store(T, N, A, I, V) do { Array* ${store_base} = (A); int ${store_index} = (I); T ${store_value} = (V); ')
 	// The RHS may change both the buffer and the length. Resolve the bounds and
 	// the destination only after it has finished, exactly as array__set does.
 	if 'no_bounds_checking' !in g.compile_defines {
@@ -2018,7 +2018,7 @@ fn (mut g FlatGen) scalar_array_helpers() {
 	if 'no_bounds_checking' !in g.compile_defines {
 		g.write('} else { array__set(${store_base}, ${store_index}, &${store_value}); } ')
 	}
-	g.writeln('}')
+	g.writeln('} while (0)')
 }
 
 // gen_scalar_array_elem_store keeps the checked store's evaluation order while
@@ -2041,7 +2041,7 @@ fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Ar
 	g.gen_expr(idx_id)
 	g.write('), (')
 	g.gen_expr_with_expected_type(g.a.child(&node, 1), arr_type.elem_type)
-	g.writeln('))')
+	g.writeln('));')
 	return true
 }
 
@@ -2105,7 +2105,7 @@ fn (mut g FlatGen) gen_scalar_array_push_call_stmt(id flat.NodeId, node flat.Nod
 	g.gen_expr(array_id)
 	g.write('), (')
 	g.gen_expr_with_expected_type(scalar_id, arr.elem_type)
-	g.writeln('))')
+	g.writeln('));')
 	return true
 }
 
