@@ -2099,6 +2099,26 @@ fn (mut g FlatGen) gen_scalar_array_push_call_stmt(id flat.NodeId, node flat.Nod
 	return true
 }
 
+// Both array store paths cache the receiver. Use the operator signature for
+// both operands so reference parameters also work with a temporary RHS.
+fn (mut g FlatGen) gen_array_compound_operator(method_name string, lhs string, elem_type &types.Type, rhs_id flat.NodeId) {
+	params := g.param_types_for(method_name, method_name)
+	g.write('${g.cname(method_name)}(')
+	if params.len > 0 && unalias_type(params[0]) is types.Pointer
+		&& unalias_type(elem_type) !is types.Pointer {
+		g.write('&(${lhs})')
+	} else {
+		g.write(lhs)
+	}
+	g.write(', ')
+	if params.len > 1 && unalias_type(params[1]) is types.Pointer {
+		g.gen_arg_for_expected_type(rhs_id, params[1])
+	} else {
+		g.gen_expr_with_expected_type(rhs_id, elem_type)
+	}
+	g.write(')')
+}
+
 // gen_direct_array_elem_store writes an element store that goes straight through
 // the array data pointer, the same way an element load does, and reports whether
 // it could. Every operator takes the value lowering the bounds-checked store
@@ -2159,9 +2179,9 @@ fn (mut g FlatGen) gen_direct_array_elem_store(node flat.Node, arr_type types.Ar
 		}
 	}
 	if method_name := g.assign_struct_operator_method(elem_type, node.op) {
-		g.write('${value_text} = ${g.cname(method_name)}(${value_text}, ')
-		g.gen_expr_with_expected_type(rhs_id, elem_type)
-		g.writeln('); ${lhs_text} = ${value_text}; }')
+		g.write('${value_text} = ')
+		g.gen_array_compound_operator(method_name, value_text, elem_type, rhs_id)
+		g.writeln('; ${lhs_text} = ${value_text}; }')
 		return true
 	}
 	if assign_op == .power {
@@ -2336,17 +2356,8 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 				// An element type that overloads the operator calls its method, the
 				// way a compound assignment on any other lvalue does.
 				lhs_text := '*(${c_elem}*)array_get(*_a${tmp}, _i${tmp})'
-				params := g.param_types_for(method_name, method_name)
-				g.write('${g.cname(method_name)}(')
-				if params.len > 0 && unalias_type(params[0]) is types.Pointer
-					&& unalias_type(arr_type.elem_type) !is types.Pointer {
-					g.write('&(${lhs_text})')
-				} else {
-					g.write(lhs_text)
-				}
-				g.write(', ')
-				g.gen_expr_with_expected_type(g.a.child(&node, 1), arr_type.elem_type)
-				g.write(')')
+				g.gen_array_compound_operator(method_name, lhs_text, arr_type.elem_type,
+					g.a.child(&node, 1))
 			} else if node.op == .power_assign {
 				lhs_text := '*(${c_elem}*)array_get(*_a${tmp}, _i${tmp})'
 				g.gen_power_expr_from_lhs_text(lhs_text, g.a.child(&node, 1), arr_type.elem_type)
