@@ -390,8 +390,7 @@ fn test_quadratic_falls_back_to_a_line_for_a_flat_curve() {
 }
 
 fn test_quadratic_with_equal_endpoints_draws_one_pixel() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.style = .outline
 	bmp.quadratic(5, 1, 5, 1, 5, 1, u32(0x77))
 	assert inked_pixels(bmp) == 1
@@ -422,8 +421,7 @@ fn test_color_multiply_scales_every_channel_and_clamps() {
 // ---------------------------------------------------------------------
 
 fn test_format_texture_expands_coverage_into_rgba() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.plot(1, 1, u32(0x80))
 	bmp.plot(2, 1, u32(0x00))
 	bmp.color = u32(0x11223344)
@@ -441,8 +439,7 @@ fn test_format_texture_expands_coverage_into_rgba() {
 }
 
 fn test_get_raw_bytes_takes_one_byte_per_pixel() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.plot(3, 2, u32(0x9A))
 	raw := bmp.get_raw_bytes()
 	assert raw.len == bmp.buf_size / 4
@@ -452,8 +449,7 @@ fn test_get_raw_bytes_takes_one_byte_per_pixel() {
 }
 
 fn test_save_as_ppm_writes_a_p3_header_and_every_pixel() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.clear()
 	bmp.color = u32(0x01020304)
 	bmp.bg_color = u32(0x0A0B0C0D)
@@ -480,8 +476,7 @@ fn test_save_as_ppm_writes_a_p3_header_and_every_pixel() {
 }
 
 fn test_save_raw_data_writes_the_same_bytes_as_get_raw_bytes() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.plot(0, 0, u32(0x5A))
 	bmp.plot(7, 3, u32(0x11))
 	path := os.join_path(os.vtmp_dir(), 'x_ttf_render_test_raw.bin_${os.getpid()}')
@@ -968,7 +963,10 @@ fn test_read_glyph_caches_the_result() {
 }
 
 fn test_read_glyph_marks_an_empty_glyph_invalid() {
-	mut tf := load_font()
+	mut tf := TTF_File{
+		...bitmap_font
+		glyph_cache: map[int]Glyph{}
+	}
 	// Glyph 3 is the space: `loca` gives equal offsets for it, so the reader
 	// returns the zero Glyph.
 	g := tf.read_glyph(3)
@@ -989,7 +987,7 @@ fn test_read_glyph_dim_matches_read_glyph_box() {
 }
 
 fn test_read_glyph_dim_is_zero_for_an_empty_glyph() {
-	mut tf := load_font()
+	mut tf := bitmap_font
 	// Glyph 3 has no outline, so its offset is 0 and the reader returns
 	// zeros rather than reading the `glyf` table header.
 	x_min, x_max, y_min, y_max := tf.read_glyph_dim(3)
@@ -1000,7 +998,7 @@ fn test_read_glyph_dim_is_zero_for_an_empty_glyph() {
 }
 
 fn test_read_glyph_dim_is_zero_outside_the_glyph_table() {
-	mut tf := load_font()
+	mut tf := bitmap_font
 	// Glyph 112 is one past the last glyph, so the offset lands beyond the
 	// end of `glyf` and the guard returns zeros.
 	x_min, x_max, y_min, y_max := tf.read_glyph_dim(112)
@@ -1015,7 +1013,7 @@ fn test_read_glyph_dim_is_zero_outside_the_glyph_table() {
 // ---------------------------------------------------------------------
 
 fn test_get_horizontal_metrics_reads_a_long_entry() {
-	mut tf := load_font()
+	mut tf := bitmap_font
 	// `num_of_long_hor_metrics` is 112, so every glyph below it has a full
 	// advance width and left side bearing.
 	aw, lsb := tf.get_horizontal_metrics(0)
@@ -1030,7 +1028,7 @@ fn test_get_horizontal_metrics_reads_a_long_entry() {
 }
 
 fn test_get_horizontal_metrics_falls_back_to_the_last_long_entry() {
-	mut tf := load_font()
+	mut tf := bitmap_font
 	// Glyph 200 is past the 112 long entries: the advance width comes from
 	// the final long entry and the left side bearing from the short array.
 	aw, lsb := tf.get_horizontal_metrics(200)
