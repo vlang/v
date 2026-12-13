@@ -801,15 +801,6 @@ fn (s &Scanner) lifetime_name_end() ?int {
 	left := s.lifetime_before(start)
 	right := s.lifetime_after(end)
 	if left < 0 || right >= src.len { return none }
-	// `&&` is both the logical operator and a double-reference type prefix.
-	// Only the logical form ends the token before a string: a lifetime after a
-	// reference prefix stays one, even when whitespace or a comment separates it
-	// from the ampersands. Require an operator continuation, so a later
-	// apostrophe cannot make the apparent string swallow a parameter list.
-	if src[left] == `&` && left > 0 && src[left - 1] == `&`
-		&& s.lifetime_closed_string(false, true) {
-		return none
-	}
 	opening := if src[left] in [`[`, `,`] { s.lifetime_generic_opening(left) } else { -1 }
 	generic := opening >= 0 && src[right] in [`,`, `]`]
 	mut_parameter := s.lifetime_after_mut_parameter(left)
@@ -821,7 +812,8 @@ fn (s &Scanner) lifetime_name_end() ?int {
 		|| (reference && (mut_parameter || s.lifetime_reference_type(left))) {
 		return end
 	}
-	if s.lifetime_closed_string(generic, false) { return none }
+	double_amp := src[left] == `&` && left > 0 && src[left - 1] == `&`
+	if s.lifetime_closed_string(generic, double_amp) { return none }
 	return end
 }
 
@@ -1040,27 +1032,16 @@ fn (s &Scanner) lifetime_reference_type(left int) bool {
 			opening = s.lifetime_before(opening)
 		}
 		if opening < 0 { return false }
-		mut owner := s.lifetime_before(opening)
-		if owner >= 0 && s.src[owner] == `]` {
-			depth = 1
-			owner = s.lifetime_before(owner)
-			for owner >= 0 {
-				if s.src[owner] == `]` {
-					depth++
-				} else if s.src[owner] == `[` {
-					depth--
-				}
-				if depth == 0 { break }
-				owner = s.lifetime_before(owner)
-			}
-			return owner >= 0 && s.lifetime_declaration_generic(owner)
-		}
-		word, _ := s.lifetime_word_before(owner)
-		return word == 'fn' || s.lifetime_declaration_generic(opening)
+		return s.lifetime_parameter_list(opening)
 	}
-	name, _ := s.lifetime_word_before(prev)
-	if name.len > 0 && token.Token.from_string_tinyv(name) == .name { return true }
-	if s.src[prev] !in [`(`, `,`] { return false }
+	name, start := s.lifetime_word_before(prev)
+	if name.len > 0 && token.Token.from_string_tinyv(name) == .name {
+		// In `p && 'a ...`, p may also be the left operand of logical AND.
+		// Confirm the parameter list before giving a lifetime priority over a string.
+		if s.src[left] != `&` || left == 0 || s.src[left - 1] != `&` { return true }
+		prev = s.lifetime_before(start)
+	}
+	if prev < 0 || s.src[prev] !in [`(`, `,`] { return false }
 	// C declarations and function types may have unnamed parameters.
 	mut depth := 0
 	for prev >= 0 {
@@ -1069,9 +1050,7 @@ fn (s &Scanner) lifetime_reference_type(left int) bool {
 			depth++
 		} else if c == `(` {
 			if depth == 0 {
-				before := s.lifetime_before(prev)
-				word, _ := s.lifetime_word_before(before)
-				return word == 'fn' || s.lifetime_declaration_generic(prev)
+				return s.lifetime_parameter_list(prev)
 			}
 			depth--
 		} else if depth == 0 && c in [`{`, `}`, `;`] {
@@ -1080,6 +1059,26 @@ fn (s &Scanner) lifetime_reference_type(left int) bool {
 		prev = s.lifetime_before(prev)
 	}
 	return false
+}
+
+fn (s &Scanner) lifetime_parameter_list(opening int) bool {
+	mut owner := s.lifetime_before(opening)
+	if owner >= 0 && s.src[owner] == `]` {
+		mut depth := 1
+		owner = s.lifetime_before(owner)
+		for owner >= 0 {
+			if s.src[owner] == `]` {
+				depth++
+			} else if s.src[owner] == `[` {
+				depth--
+			}
+			if depth == 0 { break }
+			owner = s.lifetime_before(owner)
+		}
+		return owner >= 0 && s.lifetime_declaration_generic(owner)
+	}
+	word, _ := s.lifetime_word_before(owner)
+	return word == 'fn' || s.lifetime_declaration_generic(opening)
 }
 
 fn (s &Scanner) lifetime_after_mut_parameter(left int) bool {

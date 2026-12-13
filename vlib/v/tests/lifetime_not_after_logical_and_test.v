@@ -39,6 +39,27 @@ fn deref_comment_apostrophe['a](p &&'a int /* ' annotation */) int {
 	return unsafe { **p }
 }
 
+// A later quote can even be followed by a valid expression operator or terminator.
+fn deref_operator['a](p &&'a int) int {
+	text := ' + annotation'
+	assert text.len == 13
+	return deref(p)
+}
+
+fn deref_comment_operator['a](p &&'a int /* ' + annotation */) int {
+	return deref(p)
+}
+
+fn deref_terminator['a](offset int, p &&'a int) int {
+	text := ';'
+	assert text.len == 1
+	return deref(p) + offset
+}
+
+fn accepts(ok bool) bool {
+	return ok
+}
+
 fn main() {
 	p := ['a b', 'c d']
 	ok := 'a b' in p && 'c d' in p
@@ -50,6 +71,12 @@ fn main() {
 	assert deref_commented(&pointer) == 7
 	assert deref_later_apostrophe(&pointer) == 7
 	assert deref_comment_apostrophe(&pointer) == 7
+	assert deref_operator(&pointer) == 7
+	assert deref_comment_operator(&pointer) == 7
+	assert deref_terminator(0, &pointer) == 7
+	enabled := true
+	assert accepts(enabled && 'c d' in p)
+	assert p.len > 0 && 'c d' in p
 }
 ")!
 	result := os.exec([@VEXE, '-d', 'ownership', 'run', path])
