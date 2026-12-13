@@ -13,6 +13,10 @@ fn next(i int) !int {
 	return i
 }
 
+fn on_empty(i int) {
+	next(i) or {}
+}
+
 fn on_break() int {
 	mut n := 0
 	for i in 0 .. 10 {
@@ -74,6 +78,7 @@ fn on_alone(i int) string {
 }
 
 fn main() {
+	on_empty(5)
 	mut errs := []IError{}
 	println(on_break() + on_value(5) + on_is(5) + on_print(5) + on_store(5, mut errs))
 	println(on_wrap(5) or { 0 })
@@ -111,7 +116,7 @@ fn test_or_block_frees_an_error_it_only_reads() {
 	res := os.exec([@VEXE, '-autofree', '-gc', 'none', '-o', out, source])
 	assert res.exit_code == 0, res.output
 	code := os.read_file(out)!
-	for name in ['on_break', 'on_value', 'on_is', 'on_print', 'on_wrap'] {
+	for name in ['on_empty', 'on_break', 'on_value', 'on_is', 'on_print', 'on_wrap'] {
 		assert fn_body(code, name).contains('_object_is_boxed = false'), name
 	}
 	for name in ['on_return', 'on_store', 'on_field', 'on_alone'] {
