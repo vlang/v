@@ -22,43 +22,16 @@ mut:
 // mmap_open maps the whole file at path. Missing and empty files are errors
 // (use mmap_create for those). The length is read from the opened file.
 pub fn mmap_open(path string, mode MmapMode) !&Mmap {
-	write := mode == .read_write
-	$if windows {
-		addr, size, mapping, file_handle := mmap_map_windows(path, 0, write, false)!
-		return &Mmap{
-			data:        unsafe { addr.vbytes(int(size)) }
-			mode:        mode
-			mapping:     mapping
-			file_handle: file_handle
-		}
-	} $else {
-		addr, size := mmap_map_nix(path, 0, write, false)!
-		return &Mmap{
-			data: unsafe { addr.vbytes(int(size)) }
-			mode: mode
-		}
-	}
+	// The platform files own the mapping calls: a portable `-cross` build keeps
+	// both branches of a `$if windows`, but compiles only the host's platform file.
+	return mmap_map_platform(path, 0, mode, false)!
 }
 
 // mmap_create creates (or truncates) path to len bytes and maps it read-write,
 // zero-filled. len must be positive.
 pub fn mmap_create(path string, len u64) !&Mmap {
 	mmap_check_length(len)!
-	$if windows {
-		addr, _, mapping, file_handle := mmap_map_windows(path, len, true, true)!
-		return &Mmap{
-			data:        unsafe { addr.vbytes(int(len)) }
-			mode:        .read_write
-			mapping:     mapping
-			file_handle: file_handle
-		}
-	} $else {
-		addr, _ := mmap_map_nix(path, len, true, true)!
-		return &Mmap{
-			data: unsafe { addr.vbytes(int(len)) }
-			mode: .read_write
-		}
-	}
+	return mmap_map_platform(path, len, .read_write, true)!
 }
 
 // bytes returns the mapped region as a zero-copy byte view.

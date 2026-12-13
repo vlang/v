@@ -19,3 +19,11 @@ fn test_const_fixed_array_of_dynamic_arrays() {
 	assert aliased_migrations[0][0] == 'alpha'
 	assert aliased_migrations[1][0] == 'beta'
 }
+
+const f = [u8(0), 1, 2]!
+
+const ff = [[u8(1), 2, 3]!, [u8(5), 4, 3]!, f]!
+
+fn test_nested_fixed_array_with_const_element() {
+	assert ff == [[u8(1), 2, 3]!, [u8(5), 4, 3]!, [u8(0), 1, 2]!]!
+}

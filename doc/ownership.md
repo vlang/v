@@ -216,6 +216,13 @@ println(s) // ok
 Replacing an owned value evaluates its replacement before destroying the previous value.
 This also applies when the local value has been moved to heap storage.
 
+An optional-field guard reached through a pointer or a `mut` parameter copies an owning
+payload. The caller keeps its option, so repeated calls can read the same field. The guard's
+binding owns the copy and releases it on scope exit, or transfers it when returned.
+A payload with custom destruction needs a compatible `clone()` method for this copy;
+otherwise the compiler reports the borrowed copy. Guards on directly owned local storage
+keep their move semantics.
+
 Pass `&variable` to borrow without moving. The original stays usable:
 
 ```v okfmt
@@ -340,6 +347,17 @@ rule unless the method borrows it. Use an `&Request` parameter or an `&Request` 
 borrow a request when it must remain available for another call. An independent owned copy
 requires clone support: declare `Request implements IClone` for compiler-default cloning, or
 define a custom `clone()` method. The plain `Request` above has no `.clone()` method.
+
+An owning struct or array local is destroyed when it leaves scope, like an owned string,
+including on early returns, `break`, and `continue`. Scope cleanup skips every field that the
+function uses as a value anywhere in its body: a field passed to a function, returned,
+assigned, stored in a struct or array, pushed, or whose address is stored, belongs to its new
+owner, for example `read_name(request.name)` or `name := request.name`. The other fields are
+still released. Fields read in place, such as `request.name.len`, comparisons, interpolations
+with literal text or several parts, and `string` method calls, do not prevent their release.
+An interpolation of a single field, such as `'${request.name}'`, is that field itself. An
+array local whose element is used as a value is not released at scope exit. Parameters keep
+their previous cleanup.
 
 ### Struct ownership markers
 
@@ -632,6 +650,28 @@ With `-prealloc`, automatic cleanup runs destructors and leaves boxed storage to
 Under `-autofree`, an owned array or aggregate also releases its builtin storage and nested
 fields at scope exit, even when its type has no explicit `free()` method. Borrowed aliases
 leave cleanup with the binding that owns the storage.
+A string local that is copied into a local declared in a nested scope, including that local's
+array elements and struct fields, is cloned. The nested copy is released with its scope, and the
+source stays valid after the scope ends.
+Multi-value declarations retain cleanup for each returned slot, including successful
+option/result payloads. Discarded owned slots (`_`) are released after the call; borrowed
+slots are copied before becoming independent owners.
+If return analysis cannot distinguish the ownership sources of temporary aliases, bind those
+arguments to named locals first. Their retained owners then make independent output copies safe.
+Parameter aliases require a proof that every successful path forwards a whole, unchanged
+parameter. When that proof is unavailable, including mixed fresh and borrowed returns, the
+multi-value declaration is rejected under `-autofree`. Return independent copies on every path.
+Function-valued calls without a resolved ownership contract are rejected for outputs that need
+destruction; use a resolved function for those declarations.
+Under `-autofree`, the builtin array `.filter()` creates an owned result, including copies of
+selected elements that need cleanup. A local filter result is released at scope exit; returning
+it transfers its cleanup to the caller. Filtering keeps the source array alive.
+The builtin array `.map()` result is owned the same way. A fresh mapped value, such as
+`it.str()` or an interpolation, is stored without a copy; any other value that needs cleanup,
+such as `it`, a field of `it`, or a captured local, is cloned into the result.
+Because an owned local array releases all of its elements, an element read from it that is
+returned or stored in another variable is copied, and `dst << src` with such a local appends
+copies of its elements.
 A `break` or `continue` at the end of an `or`, `if`, or `match` value branch runs cleanup
 before the jump. Only locals whose declarations have been reached are cleaned up.
 

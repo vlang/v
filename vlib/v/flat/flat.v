@@ -166,7 +166,13 @@ pub enum NodeKind as u8 {
 	// A `$dbg;` statement. Keep new node kinds at the end because the hot phase
 	// dispatchers use stable numeric ids for the older kinds.
 	debugger_stmt
+	// A source function contract clause. Verification and formatting preserve
+	// this node; ordinary compilation lowers it to checked runtime assertions.
+	fn_contract
 }
+
+// fn_contract_runtime_marker identifies compiler-generated contract checks.
+pub const fn_contract_runtime_marker = '__v_fn_contract'
 
 // Op lists op values used by flat.
 pub enum Op as u8 {
@@ -414,6 +420,8 @@ pub const node_flag_static_type_method = u8(2)
 pub const node_flag_embed_payload = u8(4)
 // node_flag_freed_assignment marks an assignment annotated with `@[freed]`.
 pub const node_flag_freed_assignment = u8(8)
+// node_flag_unsafe_interface_method marks an interface method declared `@[unsafe]`.
+pub const node_flag_unsafe_interface_method = u8(8)
 // node_flag_borrowed_map_key marks a generated read-only map iteration whose
 // key cannot escape. The bit is shared with the assignment-only flag above.
 pub const node_flag_borrowed_map_key = u8(8)
@@ -446,6 +454,19 @@ pub const node_flag_detached_spawn = u8(64)
 // node_flag_variadic_call preserves the checker's V variadic call selection,
 // including function values whose packed array type does not carry that metadata.
 pub const node_flag_variadic_call = u8(128)
+
+// top_level_scope_block is the value of a `{ ... }` block written at file level.
+// The parser also stores a compile-time-selected top-level branch as a block, but
+// only a written block opens its own scope in the synthetic main.
+pub const top_level_scope_block = 'top_level_scope'
+
+// opens_top_level_scope reports whether a block at file level is written source,
+// a plain or `unsafe` block, whose locals stay inside it instead of joining the
+// synthetic main's scope like a compile-time-selected branch.
+@[inline]
+pub fn (n &Node) opens_top_level_scope() bool {
+	return n.kind == .block && (n.value == top_level_scope_block || n.value == 'unsafe')
+}
 
 // node_flags packs rare node bools into Node.flags.
 @[inline]
@@ -1918,7 +1939,7 @@ pub fn (mut a FlatAst) fork_parents_to(mut worker FlatAst, own_start int) {
 	}
 	worker.reset_parents()
 	worker.parents_fork = a.parents_snapshot
-	// This C-allocated buffer has no V array allocation header.
+	// parent_storage gives this buffer no V array allocation header.
 	unsafe { worker.parents_fork.len = int_min(own_start, a.parents_snapshot.len) }
 	worker.parents_fork_rewritten = a.parents_rewritten
 	worker.parents_fork_own = own_start
@@ -2026,10 +2047,10 @@ fn (mut a FlatAst) grow_parent_pages(n int) {
 	}
 	new_cap := int_max(count, old_cap + old_cap / 2)
 	unsafe {
-		grown := &voidptr(C.calloc(uint(new_cap), sizeof(voidptr)))
+		grown := parent_page_table_alloc(new_cap)
 		if old_cap > 0 {
 			vmemcpy(grown, a.parent_pages, old_cap * int(sizeof(voidptr)))
-			C.free(a.parent_pages)
+			parent_storage_free(a.parent_pages)
 		}
 		a.parent_pages = grown
 	}
@@ -2040,15 +2061,14 @@ fn (mut a FlatAst) free_parent_pages() {
 	if a.parent_page_capacity == 0 {
 		return
 	}
-	// Both the pages and the table come from the C allocator.
 	unsafe {
 		for i in 0 .. a.parent_page_capacity {
 			page := a.parent_pages[i]
 			if page != nil {
-				C.free(page)
+				parent_storage_free(page)
 			}
 		}
-		C.free(a.parent_pages)
+		parent_storage_free(a.parent_pages)
 		a.parent_pages = nil
 	}
 	a.parent_page_capacity = 0
@@ -2075,14 +2095,13 @@ fn (mut a FlatAst) index_parent_range(from int, to int) {
 	}
 }
 
-// The storage of the parent index comes from the C allocator: a worker's
-// scoped arena would release it when the tree outlives the worker, and nothing
-// in it points to managed memory.
+// parent_storage returns storage for `n` parent entries that outlives the
+// arena of the calling worker (see parent_storage_alloc).
 fn parent_storage(n int) []NodeId {
 	mut storage := []NodeId{}
 	if n > 0 {
 		unsafe {
-			storage.data = C.malloc(uint(n) * sizeof(NodeId))
+			storage.data = parent_storage_alloc(uint(n) * sizeof(NodeId))
 			storage.cap = n
 			storage.len = n
 			storage.flags.set(.nofree)
@@ -2094,7 +2113,7 @@ fn parent_storage(n int) []NodeId {
 @[unsafe]
 fn free_parent_storage(mut storage []NodeId) {
 	if storage.cap > 0 {
-		unsafe { C.free(storage.data) }
+		unsafe { parent_storage_free(storage.data) }
 	}
 	storage = []NodeId{}
 }

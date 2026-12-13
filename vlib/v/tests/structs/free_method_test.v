@@ -1,5 +1,3 @@
-module main
-
 pub struct Opt {
 	test ?Test
 }

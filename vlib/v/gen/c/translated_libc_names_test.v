@@ -95,3 +95,76 @@ fn main() {
 	result := os.exec([@VEXE, '-no-retry-compilation', '-cc', cc, 'run', source])
 	assert result.exit_code == 0, result.output
 }
+
+fn test_translated_forward_declarations_keep_v_definition_names() {
+	cc := translated_libc_compiler()
+	if cc == '' {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'translated_forward_decls_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	// The shape of c2v's chocolate-doom output: info.c declares `void A_Fall();`,
+	// p_enemy.c prototypes its functions before defining them, and the `states`
+	// table stores them as function values.
+	os.write_file(os.join_path(root, 'info.v'), '@[translated]
+module main
+@[c_extern]
+fn a_fall()
+type Actionf_v = fn ()
+union Actionf_t {
+	acv Actionf_v
+}
+struct State_t {
+	tics   i32
+	action Actionf_t
+}
+struct Mobj_t {
+	flags i32
+}
+')!
+	os.write_file(os.join_path(root, 'p_enemy.v'), '@[translated]
+module main
+fn a_fall(actor &Mobj_t)
+fn a_look(actor &Mobj_t)
+@[export: "A_Fall"]
+@[markused]
+fn a_fall(actor &Mobj_t) {
+	actor.flags = 42
+}
+fn a_look(actor &Mobj_t) {
+	actor.flags = 7
+}
+')!
+	os.write_file(os.join_path(root, 'globals.v'), '@[translated]
+module main
+type C2vFn_1 = fn ()
+type C2vFn_mobj = fn (&Mobj_t)
+@[markused]
+@[export: "states"]
+@[weak] __global states = [State_t{
+	tics: 1
+	action: Actionf_t{
+		acv: C2vFn_1(voidptr(a_fall))
+	}
+}, State_t{
+	tics: 2
+	action: Actionf_t{
+		acv: C2vFn_1(voidptr(a_look))
+	}
+}]!
+fn main() {
+	mut m := Mobj_t{}
+	fall := C2vFn_mobj(voidptr(states[0].action.acv))
+	fall(&m)
+	assert m.flags == 42
+	look := C2vFn_mobj(voidptr(states[1].action.acv))
+	look(&m)
+	assert m.flags == 7
+	println("ok")
+}
+')!
+	result := os.exec([@VEXE, '-no-retry-compilation', '-cc', cc, '-translated', 'run', root])
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space().ends_with('ok'), result.output
+}
