@@ -57,6 +57,9 @@ jobs:
           make local=1
           VFLAGS= sh cmd/tools/build_vprod.sh ./v ./vnew clang
       - name: Validate schemas, fixtures, and pure control-plane models
+        env:
+          # bootstrap_contract_test.v builds V from the pinned VC snapshot three times.
+          VTEST_TIMEOUT: '600'
         run: |
           ./vnew -silent test thirdparty/tccbin_automation/tests/
           ./vnew run thirdparty/tccbin_automation/bin/cmd contract

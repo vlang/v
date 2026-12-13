@@ -52,6 +52,17 @@ fn wait_for_workers(baseline int) {
 	require_lifecycle(false, 'context workers retained: ${threads}, baseline ${baseline}')
 }
 
+fn stack_guard_mappings() int {
+	maps := os.read_file('/proc/self/maps') or { panic(err) }
+	mut count := 0
+	for line in maps.split_into_lines() {
+		fields := line.fields()
+		// A freestanding worker protects an anonymous page below its stack.
+		if fields.len == 5 && fields[1] == '---p' && fields[4] == '0' { count++ }
+	}
+	return count
+}
+
 fn wait_for_cancel(mut ctx context.Context) {
 	done := ctx.done()
 	if done.closed { return }
@@ -98,14 +109,18 @@ fn main() {
 	baseline, _ := process_status()
 	repeat_cancellation(8)
 	wait_for_workers(baseline)
+	guards := $if context_lifecycle_qemu ? { 0 } $else { stack_guard_mappings() }
 	_, before := process_status()
 	repeat_cancellation(128)
 	wait_for_workers(baseline)
 	threads, after := process_status()
 	$if !context_lifecycle_qemu ? {
-		// Allow ordinary heap/page-pool growth, but not a retained stack per
-		// canceled context. Native bare threads own and unmap their own stacks.
-		require_lifecycle(after <= before + 32 * 1024 * 1024, 'retained worker mappings: ${before} -> ${after}')
+		require_lifecycle(stack_guard_mappings() == guards, 'retained worker stack guards')
+		// Prealloc frees its worker blocks into dlmalloc, which can keep large
+		// free regions mapped for reuse. Guard pages measure the stacks directly.
+		$if !prealloc {
+			require_lifecycle(after <= before + 32 * 1024 * 1024, 'retained worker mappings: ${before} -> ${after}')
+		}
 	}
 	mut bg := context.background()
 	for _ in 0 .. 4 {
@@ -118,7 +133,10 @@ fn main() {
 	wait_for_workers(baseline)
 	_, final_bytes := process_status()
 	$if !context_lifecycle_qemu ? {
-		require_lifecycle(final_bytes <= before + 32 * 1024 * 1024, 'retained deadline mappings: ${before} -> ${final_bytes}')
+		require_lifecycle(stack_guard_mappings() == guards, 'retained deadline stack guards')
+		$if !prealloc {
+			require_lifecycle(final_bytes <= before + 32 * 1024 * 1024, 'retained deadline mappings: ${before} -> ${final_bytes}')
+		}
 	}
 	// Parent.err() is user code and can allocate an error on its worker.
 	// That value must survive the temporary select storage and worker exit.

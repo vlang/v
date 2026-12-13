@@ -1,6 +1,26 @@
 // vtest build: !do_not_test ?
 module big
 
+fn test_add_digit_array_does_not_allocate() {
+	$if prealloc {
+		$if prealloc_stats ? {
+			a := [u64(9), max_digit, max_digit, max_digit]
+			b := [u64(8), 1]
+			mut ab := []u64{len: 4}
+			mut ba := []u64{len: 4}
+			before := prealloc_stats_snapshot()
+			add_digit_array(a[1..], b[1..], mut ab)
+			add_digit_array(b[1..], a[1..], mut ba)
+			after := prealloc_stats_snapshot()
+			assert after.allocation_count == before.allocation_count
+			assert ab == [u64(0), 0, 0, 1]
+			assert ba == ab
+			assert a == [u64(9), max_digit, max_digit, max_digit]
+			assert b == [u64(8), 1]
+		}
+	}
+}
+
 fn test_add_digit_array_01() {
 	a := [u64(1), 1, 1]
 	b := [u64(1), 1, 1]

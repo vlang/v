@@ -1,4 +1,5 @@
 import os
+import time
 import v.cmdexec
 
 // An unchanged program can reuse an executable only when all native inputs are
@@ -73,6 +74,21 @@ fn new_project(name string) string {
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	return root
+}
+
+const fixture_mtime = time.utc().unix() - 3600
+
+// Keep V source fixtures older than the build marker. Each rewrite still has
+// a distinct modification time, including same-size edits.
+fn write_cache_fixture_source(path string, content string) ! {
+	previous_mtime := os.file_last_mod_unix(path)
+	mtime := if previous_mtime >= fixture_mtime {
+		previous_mtime + 1
+	} else {
+		fixture_mtime
+	}
+	os.write_file(path, content)!
+	os.utime(path, mtime, mtime)!
 }
 
 // cache_dir returns the module cache of the builds with `flags`.
@@ -226,7 +242,7 @@ fn default_cache_builds_with_tcc() bool {
 	}
 	root := new_project('probe')
 	probe := os.join_path(root, 'probe.v')
-	os.write_file(probe, 'fn main() {}\n') or { panic(err) }
+	write_cache_fixture_source(probe, 'fn main() {}\n') or { panic(err) }
 	saved := pin_module_cache(cache_dir([]string{}))
 	defer {
 		for env in saved {
@@ -249,12 +265,11 @@ fn cache_modes(try_default bool) [][]string {
 	return modes
 }
 
-const program = 'import strconv
-import time
+const program = 'import encoding.hex
 
 fn main() {
-	n := strconv.atoi("41") or { 0 }
-	assert time.now().unix() > 0
+	bytes := hex.decode("29") or { [u8(0)] }
+	n := int(bytes[0])
 	println(n + 1)
 }
 '
@@ -273,7 +288,7 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 			}
 		}
 		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, program)!
+		write_cache_fixture_source(main_file, program)!
 		kept_for_others := cached_executables(flags).len
 		// The linked and restored copies must both honor the caller's umask.
 		mut with_umask := ['/bin/sh', '-c', 'umask 077 && exec "$0" "$@"', @VEXE]
@@ -291,7 +306,7 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		assert run_built(root, 'cold') == '42'
 
 		// Re-saving the same source and changing the output path preserve the cache hit.
-		os.write_file(main_file, program)!
+		write_cache_fixture_source(main_file, program)!
 		same_path := os.join_path(root, 'same')
 		same := os.exec([...with_umask, same_path, main_file])
 		assert same.exit_code == 0, same.output
@@ -311,7 +326,7 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		}
 
 		// Another declaration: the program is built, and its executable replaces the old one.
-		os.write_file(main_file, program.replace('println(n + 1)', 'println(twice(n + 1))') +
+		write_cache_fixture_source(main_file, program.replace('println(n + 1)', 'println(twice(n + 1))') +
 			'\nfn twice(n int) int {\n\treturn n * 2\n}\n')!
 		changed := build(root, flags, main_file, 'changed')
 		assert_rebuilt(changed)
@@ -322,7 +337,7 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		}
 
 		// Back to the first text: one executable is kept for a program, the last one.
-		os.write_file(main_file, program)!
+		write_cache_fixture_source(main_file, program)!
 		back := build(root, flags, main_file, 'back')
 		assert_rebuilt(back)
 		assert run_built(root, 'back') == '42'
@@ -385,8 +400,8 @@ fn assert_executable_cache_input_changes(root string, flags []string, main_file 
 		assert native_headers_prevent_reuse(combined), combined
 	}
 
-	// Remove an input of the plain build and check that it links again.
-	objects := os.walk_ext(cache_dir(flags), '.o').filter(os.file_name(it).starts_with('time_'))
+	// Remove the object for the program's hex import and check that it links again.
+	objects := os.walk_ext(cache_dir(flags), '.o').filter(os.file_name(it).starts_with('hex_'))
 	assert objects.len > 0
 	for object in objects {
 		os.rm(object)!
@@ -435,9 +450,9 @@ fn test_run_restores_the_executable_and_keeps_its_exit_code() {
 		os.setenv('VMODULES', modules, true)
 		os.mkdir_all(os.join_path(modules, 'exeanswer'))!
 		module_file := os.join_path(modules, 'exeanswer', 'exeanswer.v')
-		os.write_file(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 42\n}\n')!
+		write_cache_fixture_source(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 42\n}\n')!
 		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, 'import exeanswer
+		write_cache_fixture_source(main_file, 'import exeanswer
 
 fn main() {
 	unused := 5
@@ -509,7 +524,7 @@ fn main() {
 
 fn assert_module_edits_rebuild_the_program(root string, flags []string, main_file string, module_file string) ! {
 	// The body of a function of the module changes while its interface stays the same.
-	os.write_file(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 43\n}\n')!
+	write_cache_fixture_source(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 43\n}\n')!
 	changed := build(root, flags, main_file, 'changed')
 	assert !restored(changed), changed
 	assert run_built(root, 'changed') == 'done\n43'
@@ -518,7 +533,7 @@ fn assert_module_edits_rebuild_the_program(root string, flags []string, main_fil
 		assert run_built(root, 'changed_again') == 'done\n43'
 	}
 
-	os.write_file(os.join_path(os.dir(module_file), 'more.v'), 'module exeanswer\n\nfn init() {\n\tprintln("more")\n}\n')!
+	write_cache_fixture_source(os.join_path(os.dir(module_file), 'more.v'), 'module exeanswer\n\nfn init() {\n\tprintln("more")\n}\n')!
 	more := build(root, flags, main_file, 'more')
 	assert !restored(more), more
 	assert run_built(root, 'more') == 'more\ndone\n43'
@@ -550,7 +565,7 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 		}
 	}
 	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, answer_program)!
+	write_cache_fixture_source(main_file, answer_program)!
 
 	direct := os.join_path(root, 'direct_library', 'libanswer.a')
 	direct_option := '-Wl,${direct}'
@@ -567,7 +582,7 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	make_answer_library(searched_archive, 51)
 	make_test_library(forwarded, 'forwarded_answer', 71)
 	searched_file := os.join_path(root, 'searched.v')
-	os.write_file(searched_file, 'fn C.answer() int
+	write_cache_fixture_source(searched_file, 'fn C.answer() int
 fn C.forwarded_answer() int
 
 fn main() {
@@ -611,7 +626,7 @@ fn main() {
 	// executable is kept of such a link, and follows its library.
 	$if macos {
 		forwarded_file := os.join_path(root, 'forwarded.v')
-		os.write_file(forwarded_file, answer_program.replace('answer()', 'forwarded_answer()'))!
+		write_cache_fixture_source(forwarded_file, answer_program.replace('answer()', 'forwarded_answer()'))!
 		mut with_unlisted := answer_flags.clone()
 		with_unlisted << ['-ldflags', '-Wl,-no_order_inits -L${os.dir(forwarded)} -lforwarded']
 		assert_rebuilt(build(root, with_unlisted, forwarded_file, 'unlisted'))
@@ -849,7 +864,7 @@ fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
 		os.write_file(os.join_path(nested_dir, outer), '#include "${inner}"\n')!
 		os.write_file(os.join_path(later, inner), 'static inline int nested_answer(void) { return 1; }\n')!
 		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, '#include <${name}>
+		write_cache_fixture_source(main_file, '#include <${name}>
 #include <nested/${outer}>
 
 fn C.header_answer() int
@@ -904,7 +919,7 @@ fn main() {
 		// A header that asks for the time of the compilation makes another program
 		// each time it is compiled: no executable is kept of it.
 		os.write_file(os.join_path(later, name), 'static inline const char *header_answer(void) { return __DATE__ " " __TIME__; }\n')!
-		os.write_file(main_file, '#include <${name}>\n\nfn C.header_answer() &char\n\nfn main() {\n\tprintln(unsafe { cstring_to_vstring(C.header_answer()) })\n}\n')!
+		write_cache_fixture_source(main_file, '#include <${name}>\n\nfn C.header_answer() &char\n\nfn main() {\n\tprintln(unsafe { cstring_to_vstring(C.header_answer()) })\n}\n')!
 		os.rm(os.join_path(first, name))!
 		timed := build(root, flags, main_file, 'timed')
 		assert run_built(root, 'timed').len == 'Jan  1 2026 00:00:00'.len

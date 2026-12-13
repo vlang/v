@@ -1,0 +1,20 @@
+vlib/v/checker/tests/unsafe_interface_attribute_err.vv:2:2: error: only `@[unsafe]` is supported before an interface method
+    1 | interface Reader {
+    2 |     @[deprecated]
+      |     ~~~~~~~~~~~~~
+    3 |     read() int
+    4 |     @[unsafe; deprecated]
+vlib/v/checker/tests/unsafe_interface_attribute_err.vv:4:2: error: only `@[unsafe]` is supported before an interface method
+    2 |     @[deprecated]
+    3 |     read() int
+    4 |     @[unsafe; deprecated]
+      |     ~~~~~~~~~~~~~~~~~~~~~
+    5 |     reset()
+    6 |     @[unsafe]
+vlib/v/checker/tests/unsafe_interface_attribute_err.vv:6:2: error: `@[unsafe]` applies to interface methods
+    4 |     @[unsafe; deprecated]
+    5 |     reset()
+    6 |     @[unsafe]
+      |     ~~~~~~~~~
+    7 |     value int
+    8 | }

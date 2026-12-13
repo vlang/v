@@ -29,7 +29,8 @@ fn (mut t Transformer) transform_if_guard_wrapper_source(rhs_id flat.NodeId, rhs
 			return source, t.make_assign_without_ownership_drop(source, t.make_optional_none(rhs_type_id))
 		}
 	}
-	return t.transform_optional_wrapper_expr(rhs_id), flat.empty_node
+	wrapper := t.transform_optional_wrapper_expr(rhs_id)
+	return t.clone_borrowed_projection(rhs_id, wrapper, rhs_type_id), flat.empty_node
 }
 
 fn (mut t Transformer) if_guard_source_clear_stmts(clear_id flat.NodeId) []flat.NodeId {
@@ -51,6 +52,37 @@ fn (mut t Transformer) make_guard_value_decls(name string, value flat.NodeId, va
 		return t.heap_escaping_value_decl(name, value_type_id, value_type_id, value, false)
 	}
 	return [t.make_decl_assign_typed(name, value, value_type_id)]
+}
+
+// append_guard_slot_decls binds the named slots of the multi-value payload in the guard
+// temporary `tmp_name`. Under -autofree, owned slots bound to `_` are dropped, and named
+// slots that can share storage with them are bound to copies (see the checker's
+// ownership_note_guard_call_slots).
+fn (mut t Transformer) append_guard_slot_decls(cond_id flat.NodeId, rhs_id flat.NodeId, lhs_ids []flat.NodeId, tmp_name string, value_type_source_id u32, mut value_decls []flat.NodeId, mut binding_names []string, mut blank_drops []flat.NodeId) {
+	rhs_types := t.multi_return_types_for_expr(rhs_id, lhs_ids.len) or { return }
+	guard_slots := !isnil(t.tc) && !t.cur_fn_manualfree
+	for i, lhs_item_id in lhs_ids {
+		lhs_item := t.a.nodes[int(lhs_item_id)]
+		is_blank := lhs_item.kind != .ident || lhs_item.value == '_'
+		drops_slot := is_blank && guard_slots && t.tc.ownership_guard_drops_blank_slot(cond_id, i)
+		if is_blank && !drops_slot {
+			continue
+		}
+		field_type := rhs_types[i].source_type_id()
+		payload := t.make_selector(t.make_ident(tmp_name), 'value', value_type_source_id)
+		mut field := t.make_selector(payload, 'arg${i}', field_type)
+		if drops_slot {
+			// Nothing else frees an owned payload slot that is bound to `_`.
+			t.append_owned_lvalue_drop_before_assign(field, field_type, mut blank_drops)
+			continue
+		}
+		if guard_slots && t.tc.ownership_guard_clones_slot(cond_id, i) {
+			field = t.make_compiler_default_borrowed_clone_value(field, field_type, true)
+			t.drain_pending(mut value_decls)
+		}
+		value_decls << t.make_guard_value_decls(lhs_item.value, field, field_type)
+		binding_names << lhs_item.value
+	}
 }
 
 fn (mut t Transformer) preserve_guard_binding_mutability(guard flat.Node, decls []flat.NodeId) {
@@ -422,20 +454,10 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node flat.Node, tail GuardR
 	}
 	mut value_decls := []flat.NodeId{}
 	mut binding_names := []string{}
+	mut blank_drops := []flat.NodeId{}
 	if lhs_ids.len > 1 {
-		if rhs_types := t.multi_return_types_for_expr(rhs_id, lhs_ids.len) {
-			for i, lhs_item_id in lhs_ids {
-				lhs_item := t.a.nodes[int(lhs_item_id)]
-				if lhs_item.kind != .ident || lhs_item.value == '_' {
-					continue
-				}
-				field_type := rhs_types[i].source_type_id()
-				payload := t.make_selector(t.make_ident(tmp_name), 'value', value_type_source_id)
-				field := t.make_selector(payload, 'arg${i}', field_type)
-				value_decls << t.make_guard_value_decls(lhs_item.value, field, field_type)
-				binding_names << lhs_item.value
-			}
-		}
+		t.append_guard_slot_decls(cond_id, rhs_id, lhs_ids, tmp_name, value_type_source_id, mut
+			value_decls, mut binding_names, mut blank_drops)
 	}
 	if value_decls.len == 0 && lhs.is_mut && lhs_ids.len == 1 && lhs.value != '_' {
 		if payload_ref := t.mut_optional_param_payload_ref(rhs_id, value_type_source_id) {
@@ -452,6 +474,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node flat.Node, tail GuardR
 	mut then_children := []flat.NodeId{}
 	t.preserve_guard_binding_mutability(node, value_decls)
 	then_children << value_decls
+	then_children << blank_drops
 	then_children << t.guard_branch_stmts(then_id, guard_assignment_tail(tail, binding_names))
 	then_block := t.make_block_prefix_scope_drops(then_children)
 	then_invalidated := t.reset_guard_smartcasts(smartcasts)
@@ -1539,7 +1562,7 @@ fn (t &Transformer) node_type_with_smartcasts(id flat.NodeId, contexts []Smartca
 			}
 			return t.node_type(id)
 		}
-		.paren {
+		.paren, .dump_expr {
 			if node.children_count > 0 {
 				return t.node_type_with_smartcasts(t.a.child(&node, 0), contexts)
 			}
@@ -1698,7 +1721,10 @@ fn (mut t Transformer) build_if_value_chain(if_id flat.NodeId, target_name strin
 		else_id := t.a.child(&if_node, 2)
 		else_node := t.a.nodes[int(else_id)]
 		if else_node.kind == .if_expr {
-			else_block = t.make_block(t.build_if_value_chain(else_id, target_name, target_type_id))
+			// The checker gives the nested chain's own branches their scope slots. This
+			// wrapper only holds the chain's prelude, so it must not take another one.
+			else_block = t.make_block_skip_scope_drops(t.build_if_value_chain(else_id,
+				target_name, target_type_id))
 		} else {
 			else_block = t.if_value_branch_block(else_id, target_name, target_type_id)
 		}
@@ -1761,19 +1787,11 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node flat.Node, target_name
 	saved_var_types := t.var_types.clone()
 	saved_heaped_state := t.save_heaped_local_state()
 	mut value_decls := []flat.NodeId{}
+	mut blank_drops := []flat.NodeId{}
 	if lhs_ids.len > 1 {
-		if rhs_types := t.multi_return_types_for_expr(rhs_id, lhs_ids.len) {
-			for i, lhs_item_id in lhs_ids {
-				lhs_item := t.a.nodes[int(lhs_item_id)]
-				if lhs_item.kind != .ident || lhs_item.value == '_' {
-					continue
-				}
-				field_type := rhs_types[i].source_type_id()
-				payload := t.make_selector(t.make_ident(tmp_name), 'value', value_type_source_id)
-				field := t.make_selector(payload, 'arg${i}', field_type)
-				value_decls << t.make_guard_value_decls(lhs_item.value, field, field_type)
-			}
-		}
+		mut binding_names := []string{}
+		t.append_guard_slot_decls(cond_id, rhs_id, lhs_ids, tmp_name, value_type_source_id, mut
+			value_decls, mut binding_names, mut blank_drops)
 	}
 	if value_decls.len == 0 && lhs.is_mut && lhs_ids.len == 1 && lhs.value != '_' {
 		// As in the statement form (try_expand_if_guard_with_tail).
@@ -1787,8 +1805,10 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node flat.Node, target_name
 	t.preserve_guard_binding_mutability(if_node, value_decls)
 	then_id := t.a.child(&if_node, 1)
 	then_block0 := t.if_value_branch_block(then_id, target_name, target_type_id)
-	mut then_children := []flat.NodeId{cap: int(t.a.nodes[int(then_block0)].children_count) + value_decls.len}
+	mut then_children := []flat.NodeId{cap: int(t.a.nodes[int(then_block0)].children_count) +
+		value_decls.len + blank_drops.len}
 	then_children << value_decls
+	then_children << blank_drops
 	then_children << t.a.children_of(&t.a.nodes[int(then_block0)])
 	then_block := t.make_block_prefix_scope_drops(then_children)
 	t.restore_var_types(saved_var_types)
@@ -1808,7 +1828,12 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node flat.Node, target_name
 	mut else_children := []flat.NodeId{cap: int(t.a.nodes[int(else_block0)].children_count) + 1}
 	else_children << err_decls
 	else_children << t.a.children_of(&t.a.nodes[int(else_block0)])
-	else_block := t.make_block(else_children)
+	// An `else if` chain has no source block of its own; see build_if_value_chain.
+	else_block := if else_node.kind == .if_expr {
+		t.make_block_skip_scope_drops(else_children)
+	} else {
+		t.make_block(else_children)
+	}
 	result << t.make_if(ok_cond, then_block, else_block)
 	return result
 }
@@ -1846,7 +1871,7 @@ fn (mut t Transformer) build_map_index_if_value_guard_chain(if_node flat.Node, l
 	else_id := t.a.child(&if_node, 2)
 	else_node := t.a.nodes[int(else_id)]
 	else_block := if else_node.kind == .if_expr {
-		t.make_block(t.build_if_value_chain(else_id, target_name, target_type_id))
+		t.make_block_skip_scope_drops(t.build_if_value_chain(else_id, target_name, target_type_id))
 	} else {
 		t.if_value_branch_block(else_id, target_name, target_type_id)
 	}
@@ -1900,7 +1925,7 @@ fn (mut t Transformer) build_array_index_if_value_guard_chain(if_node flat.Node,
 	else_id := t.a.child(&if_node, 2)
 	else_node := t.a.nodes[int(else_id)]
 	else_block := if else_node.kind == .if_expr {
-		t.make_block(t.build_if_value_chain(else_id, target_name, target_type_id))
+		t.make_block_skip_scope_drops(t.build_if_value_chain(else_id, target_name, target_type_id))
 	} else {
 		t.if_value_branch_block(else_id, target_name, target_type_id)
 	}
@@ -1926,7 +1951,8 @@ fn (mut t Transformer) if_value_branch_block(branch_id flat.NodeId, target_name 
 	}
 	branch := t.a.nodes[int(branch_id)]
 	if branch.kind == .if_expr {
-		return t.make_block(t.build_if_value_chain(branch_id, target_name, target_type_id))
+		return t.make_block_skip_scope_drops(t.build_if_value_chain(branch_id, target_name,
+			target_type_id))
 	}
 	if branch.kind != .block {
 		mut result := []flat.NodeId{}

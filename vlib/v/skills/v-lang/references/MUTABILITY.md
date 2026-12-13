@@ -28,8 +28,8 @@ fn main() {
 A `mut` parameter is passed by reference: the caller sees every change. The
 caller's variable must itself be declared `mut`.
 
-`mut` is only allowed for arrays, maps, structs, interfaces, pointers and their
-aliases. A number cannot be a `mut` parameter; return the new value instead:
+Arrays, maps, structs, interfaces, pointers, and their aliases can be declared as
+`mut` parameters. A parameter declared directly as `mut n int` is rejected.
 
 ```v failcompile
 fn bump(mut n int) {
@@ -39,6 +39,21 @@ fn bump(mut n int) {
 fn main() {
 	mut x := 1
 	bump(mut x)
+}
+```
+
+A generic `mut n T` parameter can specialize to `int` and update the caller's
+variable.
+
+```v
+fn replace[T](mut n T, next T) {
+	n = next
+}
+
+fn main() {
+	mut x := 1
+	replace(mut x, 2)
+	assert x == 2
 }
 ```
 
@@ -133,6 +148,24 @@ fn main() {
 	fill(mut items, mut seen)
 	assert items == [9, 2, 3, 4]
 	assert seen.len == 2
+}
+```
+
+Replacing a `mut` array parameter also installs the new array in the caller's
+variable. The caller can keep reading and appending to it after the function
+returns, including with `-autofree`:
+
+```v
+fn replace(mut items []int) {
+	items = [7, 8]
+}
+
+fn main() {
+	mut items := [1, 2, 3]
+	replace(mut items)
+	assert items == [7, 8]
+	items << 9
+	assert items == [7, 8, 9]
 }
 ```
 

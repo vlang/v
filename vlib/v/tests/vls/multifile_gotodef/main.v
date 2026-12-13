@@ -6,17 +6,17 @@ fn main() {
 		name:  'test'
 	}
 	val := obj.get_value()
-	println(val)
+	_ = val
 
 	field_val := obj.value
-	println(field_val)
+	_ = field_val
 
 	e := MyEnum.first
-	println(e)
+	_ = e
 
 	match e {
 		.second {
-			println('second')
+			_ = 'second'
 		}
 		else {}
 	}
