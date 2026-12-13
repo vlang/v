@@ -109,6 +109,17 @@ fn node_payload_alloc_zeroed(n uint) voidptr {
 	}
 }
 
+// node_payload_free releases storage of node_payload_alloc_zeroed that was
+// never published, such as the copy of a writer that lost a publication race.
+// Only C memory is released: otherwise the storage can come from an arena,
+// which owns it, and a GC never reclaims it either way.
+@[unsafe]
+fn node_payload_free(ptr voidptr) {
+	$if prealloc {
+		unsafe { C.free(ptr) }
+	}
+}
+
 // node_payload_new_table allocates the zeroed payload table, or nil.
 fn node_payload_new_table() &NodePayloadTable {
 	return unsafe { &NodePayloadTable(node_payload_alloc_zeroed(sizeof(NodePayloadTable))) }

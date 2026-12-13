@@ -213,14 +213,19 @@ fn test_scan_escape_sequences() {
 fn test_scan_rejects_decimal_digit_escapes() {
 	for quote in ['"', "'"] {
 		for digit in 0 .. 10 {
-			for escape in [if digit == 0 { '\\00' } else { '\\' + digit.str() }, '\\0' + digit.str()] {
-				mut s := new_json5_scanner(quote + escape + quote)
+			digit_escape := if digit == 0 {
+				'${quote}\\00${quote}'
+			} else {
+				'${quote}\\${digit}${quote}'
+			}
+			for source in [digit_escape, '${quote}\\0${digit}${quote}']! {
+				mut s := new_json5_scanner(source)
 				s.next() or {
 					assert err is JsonScanError
 					assert err.msg().contains('digit')
 					continue
 				}
-				assert false, 'expected digit escape ${escape} to fail'
+				assert false, 'expected digit escape in ${source} to fail'
 			}
 		}
 		mut s := new_json5_scanner(quote + '\\0q\\x31\\u0032' + quote)

@@ -1143,6 +1143,11 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	mut in_cg := 0
 	mut not_in_cg := 0
 	mut total_callees := 0
+	closure_module := seed_tc.closure_runtime_name('closure')
+	closure_init_name := seed_tc.closure_runtime_name('closure.closure_init')
+	closure_ensure_name := seed_tc.closure_runtime_name('closure.closure_ensure_initialized')
+	closure_init_c_name := markused_c_name(closure_init_name)
+	closure_ensure_c_name := markused_c_name(closure_ensure_name)
 	needs_closure_runtime := if reachable_runtime_helpers {
 		markused_has_closure_runtime_import(a)
 	} else if use_prepared && prepared.needs_closure_runtime {
@@ -1178,9 +1183,9 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		enqueue_detected_runtime_helpers(a, seed_tc, mut used, mut queue)
 	}
 	if !trivial_literal_output && needs_closure_runtime {
-		enqueue('closure.closure_init', mut used, mut queue)
-		enqueue('closure.closure_create_with_data', mut used, mut queue)
-		enqueue('closure.closure_try_destroy', mut used, mut queue)
+		enqueue(seed_tc.closure_runtime_name('closure.closure_init'), mut used, mut queue)
+		enqueue(seed_tc.closure_runtime_name('closure.closure_create_with_data'), mut used, mut queue)
+		enqueue(seed_tc.closure_runtime_name('closure.closure_try_destroy'), mut used, mut queue)
 	}
 	if !trivial_literal_output {
 		enqueue_function_value_selectors(a, seed_collector, fn_decls, has_entry_main, mut used, mut queue)
@@ -1432,12 +1437,12 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		// The runtime state is needed by every entry point of the closure runtime, not only
 		// by `closure_init`: the `closure.Lifetime` API reaches it without any closure.
 		if reachable_runtime_helpers && !reachable_helper_scan.closure_globals_scanned
-			&& name in ['closure.closure_init', 'closure__closure_init',
-				'closure.closure_ensure_initialized', 'closure__closure_ensure_initialized'] {
+			&& (name == closure_init_name || name == closure_init_c_name
+				|| name == closure_ensure_name || name == closure_ensure_c_name) {
 			reachable_helper_scan.closure_globals_scanned = true
 			if reachable_helper_scan.deferred_closure_nodes.len > 0 {
 				reachable_helper_scan.enqueue_nodes(a, tc, reachable_helper_scan.deferred_closure_nodes,
-					[]bool{}, 'closure', map[string]string{}, mut used, mut queue)
+					[]bool{}, closure_module, map[string]string{}, mut used, mut queue)
 			}
 		}
 		if reachable_runtime_helpers && !reachable_helper_scan.map_runtime_enqueued
@@ -1489,9 +1494,9 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 			// the checker per enclosing function) are reachable too -- mark them so they
 			// survive pruning (cgen emits a wrapper that calls them).
 			if mvs := tc.method_values_by_fn[node_key] {
-				enqueue('closure.closure_init', mut used, mut queue)
-				enqueue('closure.closure_create_with_data', mut used, mut queue)
-				enqueue('closure.closure_try_destroy', mut used, mut queue)
+				enqueue(seed_tc.closure_runtime_name('closure.closure_init'), mut used, mut queue)
+				enqueue(seed_tc.closure_runtime_name('closure.closure_create_with_data'), mut used, mut queue)
+				enqueue(seed_tc.closure_runtime_name('closure.closure_try_destroy'), mut used, mut queue)
 				for mkey in mvs {
 					enqueue(mkey, mut used, mut queue)
 					lowered_mv := markused_c_name(mkey)
@@ -1806,6 +1811,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 							enqueue('${flat.source_type_name(iface_name)}.${method}', mut used, mut queue)
 						}
 						if impls := iface_impls[recv] {
+							mut implicit_str_seen := map[u32]bool{}
 							for impl in impls {
 								impl_method := tc.concrete_method_signature_key(impl, method) or {
 									'${flat.source_type_name(impl)}.${method}'
@@ -1816,7 +1822,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 									enqueue(short_impl, mut used, mut queue)
 								}
 								if recv_iface != 0 {
-									enqueue_implicit_interface_str_helpers_for_impl(recv_iface, method, impl, tc, mut used, mut queue)
+									enqueue_implicit_interface_str_helpers_for_impl(recv_iface, method, impl, tc, mut used, mut queue, mut implicit_str_seen)
 								}
 							}
 						}
@@ -1993,6 +1999,7 @@ fn enqueue_used_interface_dispatch_implementers(tc &types.TypeChecker, mut used 
 		}
 		for i in used_methods {
 			method_name := group.methods[i].name
+			mut implicit_str_seen := map[u32]bool{}
 			for impl in impls {
 				for alias in interface_implementer_method_aliases(impl, method_name, tc) {
 					if enqueue(alias, mut used, mut queue) {
@@ -2000,7 +2007,7 @@ fn enqueue_used_interface_dispatch_implementers(tc &types.TypeChecker, mut used 
 					}
 				}
 				enqueue_implicit_interface_str_helpers_for_impl(group.name_id, method_name,
-					impl, tc, mut used, mut queue)
+					impl, tc, mut used, mut queue, mut implicit_str_seen)
 			}
 			scan.processed[group.methods[i].key] = true
 			group.methods[i].done = true
@@ -3784,7 +3791,7 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 				scan.closure_runtime_enqueued = true
 				for helper in ['closure.closure_init', 'closure.closure_create_with_data',
 					'closure.closure_try_destroy'] {
-					enqueue(helper, mut used, mut queue)
+					enqueue(tc.closure_runtime_name(helper), mut used, mut queue)
 				}
 			}
 		}
@@ -3914,6 +3921,13 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 			.select_stmt {
 				scan.needs_channel_helpers = true
 				scan.needs_channel_select_helpers = true
+			}
+			.ident {
+				// Generic type arguments keep their spelling in source_value, without node.typ.
+				if !scan.needs_channel_helpers && node.source_value != 0
+					&& markused_type_text_is_channel(node.source_value) {
+					scan.needs_channel_helpers = true
+				}
 			}
 			.struct_init {
 				if flat.source_type_shape(node.source_value_id()).has(.channel_type) {
@@ -4177,7 +4191,7 @@ fn markused_is_builtin_closure_global(a &flat.FlatAst, tc &types.TypeChecker, no
 		return false
 	}
 	file := a.source_files[node.pos.id] or { return false }
-	return tc.file_modules[file.name] == 'closure'
+	return tc.file_modules[file.name] == tc.closure_runtime_name('closure')
 		&& os.dir(file.name).replace('\\', '/').ends_with('vlib/builtin/closure')
 }
 
@@ -4833,6 +4847,7 @@ fn enqueue_stringified_type_dependencies(typ types.Type, cur_module string, tc &
 
 fn enqueue_interface_str_methods(iface_name_id u32, tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
 	enqueue('${flat.source_type_name(iface_name_id)}.str', mut used, mut queue)
+	mut implicit_str_seen := map[u32]bool{}
 	for impl in markused_interface_impl_names(iface_name_id, tc) {
 		impl_name := flat.source_type_name(impl)
 		method := '${impl_name}.str'
@@ -4845,11 +4860,13 @@ fn enqueue_interface_str_methods(iface_name_id u32, tc &types.TypeChecker, mut u
 		if short != method {
 			enqueue(short, mut used, mut queue)
 		}
-		enqueue_implicit_interface_str_helpers_for_impl(iface_name_id, 'str', impl, tc, mut used, mut queue)
+		enqueue_implicit_interface_str_helpers_for_impl(iface_name_id, 'str', impl, tc, mut used, mut queue, mut implicit_str_seen)
 	}
 }
 
-fn enqueue_implicit_interface_str_helpers_for_impl(iface_name_id u32, method string, impl_id u32, tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
+// Implementers in one dispatch batch share a fixed type graph. Visit their common
+// dependencies once, keeping the visited set local to this batch.
+fn enqueue_implicit_interface_str_helpers_for_impl(iface_name_id u32, method string, impl_id u32, tc &types.TypeChecker, mut used map[string]bool, mut queue []string, mut seen map[u32]bool) {
 	if method != 'str' || !markused_interface_method_is_plain_str(iface_name_id, tc) {
 		return
 	}
@@ -4857,12 +4874,7 @@ fn enqueue_implicit_interface_str_helpers_for_impl(iface_name_id u32, method str
 	if method_key in tc.fn_param_types || markused_c_name(method_key) in tc.fn_param_types {
 		return
 	}
-	enqueue_implicit_interface_str_helpers(tc.parse_type(impl_id), tc, mut used, mut queue)
-}
-
-fn enqueue_implicit_interface_str_helpers(typ types.Type, tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
-	mut seen := map[u32]bool{}
-	enqueue_implicit_interface_str_helpers_inner(typ, tc, mut used, mut queue, mut seen)
+	enqueue_implicit_interface_str_helpers_inner(tc.parse_type(impl_id), tc, mut used, mut queue, mut seen)
 }
 
 fn markused_interface_method_is_plain_str(iface_name_id u32, tc &types.TypeChecker) bool {

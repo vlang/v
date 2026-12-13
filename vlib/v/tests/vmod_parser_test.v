@@ -69,3 +69,23 @@ fn test_require_vprod_manifest_field() {
 		assert false, 'accepted require_vprod: ${invalid}'
 	}
 }
+
+fn test_value_semantics_manifest_field() {
+	library := vmod.decode("Module { name: 'ui2', value_semantics: true }")!
+	assert library.value_semantics
+	assert library.name == 'ui2'
+	assert vmod.decode(vmod.encode(library))!.value_semantics
+
+	disabled := vmod.decode('Module { value_semantics: false }')!
+	assert !disabled.value_semantics
+	assert !vmod.decode('Module {}')!.value_semantics
+	assert !vmod.encode(disabled).contains('value_semantics')
+
+	for invalid in ["'true'", '1', '[]'] {
+		vmod.decode('Module { value_semantics: ${invalid} }') or {
+			assert err.msg().contains('value of field "value_semantics" must be a boolean')
+			continue
+		}
+		assert false, 'accepted value_semantics: ${invalid}'
+	}
+}
