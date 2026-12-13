@@ -109,10 +109,12 @@ fn handshake_test_write(mut sender net.TcpConn, wire []u8) ! {
 // over 1 KiB. Reading must not stop early and leave header bytes to the frame
 // parser, which would reject them as a frame with reserved bits set.
 fn test_read_handshake_str_reads_requests_longer_than_1_kib() ! {
-	mut padding := ''
+	line_value := 'a'.repeat(60)
+	mut lines := []string{cap: 30}
 	for i in 0 .. 30 {
-		padding += 'X-Padding-${i}: ${'a'.repeat(60)}\r\n'
+		lines << 'X-Padding-${i}: ${line_value}\r\n'
 	}
+	padding := lines.join('')
 	request := 'GET /?token=abc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${padding}\r\n'
 	assert request.len > 2048
 	payload := 'hello'.bytes()

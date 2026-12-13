@@ -5,9 +5,9 @@ import io
 import time
 
 fn header_test_frame(payload []u8, masked bool, opcode u8) []u8 {
-	mut wire := [opcode]
-	unsafe { wire.flags.set(.noslices) }
-	defer { unsafe { wire.flags.clear(.noslices) } }
+	// Allow for the largest masked header.
+	mut wire := []u8{cap: payload.len + 14}
+	wire << opcode
 	mask_bit := if masked { u8(0x80) } else { u8(0) }
 	if payload.len < 126 {
 		wire << (u8(payload.len) | mask_bit)
@@ -19,12 +19,14 @@ fn header_test_frame(payload []u8, masked bool, opcode u8) []u8 {
 			wire << u8(u64(payload.len) >> shift)
 		}
 	}
-	key := [u8(0x37), 0xfa, 0x21, 0x80]
-	if masked {
-		wire << key
+	if !masked {
+		wire << payload
+		return wire
 	}
+	key := [u8(0x37), 0xfa, 0x21, 0x80]
+	wire << key
 	for i, byte in payload {
-		wire << if masked { byte ^ key[i % 4] } else { byte }
+		wire << byte ^ key[i % 4]
 	}
 	return wire
 }
@@ -130,12 +132,13 @@ fn header_test_write(mut sender net.TcpConn, frames [][]u8, split_headers bool) 
 
 fn test_header_reads_with_split_and_coalesced_frames() ! {
 	lengths := [0, 1, 124, 125, 126, 127, 255, 256, 65535, 65536, 0, 1]
+	mut expected := [][]u8{cap: lengths.len}
+	for length in lengths {
+		expected << []u8{len: length, init: u8((index * 31 + 7) % 251)}
+	}
 	for masked in [false, true] {
-		mut expected := [][]u8{}
-		mut frames := [][]u8{}
-		for length in lengths {
-			payload := []u8{len: length, init: u8((index * 31 + 7) % 251)}
-			expected << payload
+		mut frames := [][]u8{cap: lengths.len}
+		for payload in expected {
 			frames << header_test_frame(payload, masked, 0x82)
 		}
 		for split_headers in [false, true] {
@@ -255,12 +258,12 @@ fn test_reader_rejects_declared_oversize_before_payload_and_sends_1009() ! {
 }
 
 fn test_reader_releases_payload_buffer_when_peer_closes_mid_frame() ! {
+	limit := 1024 * 1024
+	mut wire := header_test_declared_frame(limit, true, 0x82)
+	wire << u8(0)
 	for _ in 0 .. 8 {
 		mut client, mut sender := header_test_pair(true)!
-		client.max_message_bytes = 1024 * 1024
-		header := header_test_declared_frame(client.max_message_bytes, true, 0x82)
-		mut wire := header.clone()
-		wire << u8(0)
+		client.max_message_bytes = limit
 		assert sender.write(wire)! == wire.len
 		sender.close()!
 		mut failed := false
@@ -352,10 +355,14 @@ fn test_reader_limits_fragmented_message_and_allows_interleaved_control() ! {
 fn test_reader_keeps_empty_fragment_metadata_bounded() ! {
 	mut client, mut sender := header_test_pair(true)!
 	client.max_message_bytes = 1
-	mut frames := [header_test_frame([]u8{}, true, 0x01), header_test_frame([]u8{}, true, 0x89)]
+	ping_frame := header_test_frame([]u8{}, true, 0x89)
+	continuation := header_test_frame([]u8{}, true, 0x00)
+	mut frames := [][]u8{cap: 3 + 2 * 256}
+	frames << header_test_frame([]u8{}, true, 0x01)
+	frames << ping_frame
 	for _ in 0 .. 256 {
-		frames << header_test_frame([]u8{}, true, 0x00)
-		frames << header_test_frame([]u8{}, true, 0x89)
+		frames << continuation
+		frames << ping_frame
 	}
 	frames << header_test_frame([]u8{}, true, 0x80)
 	mut writer := spawn header_test_write(mut sender, frames, false)
@@ -395,11 +402,10 @@ fn test_reader_preserves_many_grown_fragment_messages() ! {
 	mut frames := [][]u8{cap: 256 * 3}
 	for i in 0 .. 256 {
 		first := []u8{len: 2, init: u8(i)}
-		middle := [u8(i)]
-		last := [u8(i)]
+		single := first[..1]
 		frames << header_test_frame(first, true, 0x02)
-		frames << header_test_frame(middle, true, 0x00)
-		frames << header_test_frame(last, true, 0x80)
+		frames << header_test_frame(single, true, 0x00)
+		frames << header_test_frame(single, true, 0x80)
 		unsafe { first.free() }
 	}
 	mut writer := spawn header_test_write(mut sender, frames, false)
