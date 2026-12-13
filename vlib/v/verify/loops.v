@@ -62,6 +62,8 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 	}
 	g.range_steps_left -= int(cost)
 	body := children[header..]
+	g.loop_frames << LoopFrame{}
+	defer { g.loop_frames.delete_last() }
 	if count == 0 {
 		// Validate even unreachable bodies, without exporting their effects.
 		mut unreachable := State{

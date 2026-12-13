@@ -26,6 +26,11 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 		}
 	}
 	value := g.size_or_value(operand_id, mut state)!
+	if value.typ == .boolean {
+		// C converts a Boolean to 0 or 1.
+		width := g.width(target)
+		return g.define('(ite ${value.term} (_ bv1 ${width}) (_ bv0 ${width}))', target)
+	}
 	if !value.typ.is_integer() {
 		return g.failure(node, 'integer casts require an integer operand')
 	}

@@ -11,9 +11,10 @@ fn test_actual_math_bits_functions_generate_width_and_bounds_proofs() ! {
 	}
 	program := generate_sources(sources, 64)!
 	assert program.functions > 0
-	assert program.skipped.len > 0
-	// Check original, unmodified library bodies. The remainder is explicitly
-	// partial: multi-return and foreign/platform implementations are not claimed.
+	// Every function of the portable implementation is translated, including
+	// multiple returns, panics and expanded loops.
+	assert program.skipped.len == 0, '${program.skipped}'
+	// Check original, unmodified library bodies.
 	names := ['math.bits.reverse_bytes_16', 'math.bits.ones_count_8_default', 'math.bits.len_8']
 	for name in names {
 		assert !program.skipped.any(it.function_name == name), '${program.skipped}'
