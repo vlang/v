@@ -1,7 +1,7 @@
 import arrays
 
-fn sorted_copy(a []int) []int {
-	mut c := a.clone()
+fn sorted_copy(values []int) []int {
+	mut c := values.clone()
 	c.sort()
 	return c
 }
