@@ -1,10 +1,7 @@
 import os
 
 const tfolder = os.join_path(os.real_path(os.vtmp_dir()), 'filepath_tests')
-// original_path is PATH with only its absolute entries. find_abs_path_of_executable reads any
-// other entry (empty, `.`, a relative folder) against the current directory, so with one the
-// asserts that expect `none` would find the files of the folder the test is in (#33320).
-const original_path = os.getenv('PATH').split(os.path_delimiter).filter(os.is_abs_path(it)).join(os.path_delimiter)
+const original_path = os.getenv('PATH')
 
 fn testsuite_begin() {
 	eprintln('testsuite_begin, tfolder = ${tfolder}')
@@ -14,6 +11,7 @@ fn testsuite_begin() {
 }
 
 fn testsuite_end() {
+	restore_original_path()
 	os.chdir(os.wd_at_startup) or {}
 	os.rmdir_all(tfolder) or {}
 }
@@ -97,6 +95,13 @@ fn restore_original_path() {
 }
 
 fn prepend_to_original_path(to_prepend string) {
-	new_path := to_prepend + os.path_delimiter + original_path
+	// Relative entries depend on the working directory. A trailing separator
+	// would add it back when there are no absolute entries left.
+	paths := original_path.split(os.path_delimiter).filter(os.is_abs_path(it))
+	new_path := if paths.len == 0 {
+		to_prepend
+	} else {
+		to_prepend + os.path_delimiter + paths.join(os.path_delimiter)
+	}
 	os.setenv('PATH', new_path, true)
 }
