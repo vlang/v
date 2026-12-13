@@ -77,7 +77,7 @@ mut:
 	keep_alive    time.Duration
 	will          ?Will
 	generation    int
-	subscriptions map[string]QoS
+	subscriptions map[string]Subscription
 	outgoing      map[u16]Publish
 	incoming      map[u16]Publish
 	next_id       u16
@@ -87,6 +87,7 @@ mut:
 
 // RouteTarget is one subscriber that matched a published topic.
 struct RouteTarget {
+	retain    bool
 	client_id string
 	qos       QoS
 }
@@ -283,7 +284,7 @@ fn (mut b Broker) open_session(guard &ConnHandle, options ConnectOptions) !&Clie
 		keep_alive:    options.keep_alive
 		will:          options.will
 		generation:    b.generations
-		subscriptions: map[string]QoS{}
+		subscriptions: map[string]Subscription{}
 		outgoing:      map[u16]Publish{}
 		incoming:      map[u16]Publish{}
 		last_seen:     time.now()
@@ -296,7 +297,7 @@ fn (mut b Broker) open_session(guard &ConnHandle, options ConnectOptions) !&Clie
 		old_guard.close()
 		old.outbox.close()
 		if w := old.will {
-			b.publish_will(w)
+			b.publish_will(client_id, w)
 		}
 	}
 	return session
@@ -324,13 +325,13 @@ fn (mut b Broker) close_session(client_id string, generation int, clean bool) {
 	s.outbox.close()
 	b.mu.unlock()
 	if w := will {
-		b.publish_will(w)
+		b.publish_will(client_id, w)
 	}
 }
 
 // publish_will routes a will message as if its owner had published it.
-fn (mut b Broker) publish_will(w Will) {
-	b.accept_message(Publish{
+fn (mut b Broker) publish_will(client_id string, w Will) {
+	b.accept_message(client_id, Publish{
 		topic:   w.topic
 		payload: w.payload
 		qos:     w.qos
@@ -374,7 +375,7 @@ fn (mut b Broker) force_close(client_id string, generation int) {
 }
 
 // accept_message stores a retained message and routes it to subscribers.
-fn (mut b Broker) accept_message(p Publish) {
+fn (mut b Broker) accept_message(client_id string, p Publish) {
 	if p.retain {
 		b.mu.lock()
 		if p.payload.len == 0 {
@@ -388,12 +389,12 @@ fn (mut b Broker) accept_message(p Publish) {
 		}
 		b.mu.unlock()
 	}
-	b.route_message(p)
+	b.route_message(client_id, p)
 }
 
 // route_message delivers p to every matching subscription, once per client,
 // at the highest granted QoS capped by the message QoS.
-fn (mut b Broker) route_message(p Publish) {
+fn (mut b Broker) route_message(publisher string, p Publish) {
 	mut targets := []RouteTarget{}
 	b.mu.lock()
 	for id in b.clients.keys() {
@@ -403,9 +404,15 @@ fn (mut b Broker) route_message(p Publish) {
 		}
 		mut granted := QoS.at_most_once
 		mut matched := false
-		for filter, qos in s.subscriptions {
+		mut retain := false
+		for filter, sub in s.subscriptions {
+			if sub.no_local && id == publisher {
+				continue
+			}
 			if filter_matches(filter, p.topic) {
 				matched = true
+				retain = retain || (p.retain && sub.retain_as_published)
+				qos := sub.qos
 				if int(qos) > int(granted) {
 					granted = qos
 				}
@@ -413,6 +420,7 @@ fn (mut b Broker) route_message(p Publish) {
 		}
 		if matched {
 			targets << RouteTarget{
+				retain:    retain
 				client_id: id
 				qos:       lower_qos(p.qos, granted)
 			}
@@ -420,7 +428,7 @@ fn (mut b Broker) route_message(p Publish) {
 	}
 	b.mu.unlock()
 	for t in targets {
-		b.deliver_to(t.client_id, p, t.qos, false)
+		b.deliver_to(t.client_id, p, t.qos, t.retain)
 	}
 }
 
@@ -613,10 +621,10 @@ fn (mut b Broker) handle_publish(client_id string, generation int, p Publish) {
 	}
 	match p.qos {
 		.at_most_once {
-			b.accept_message(p)
+			b.accept_message(client_id, p)
 		}
 		.at_least_once {
-			b.accept_message(p)
+			b.accept_message(client_id, p)
 			b.send_packet(client_id, generation, Packet(PubAck{
 				packet_id: p.packet_id
 			}))
@@ -643,7 +651,7 @@ fn (mut b Broker) handle_publish(client_id string, generation int, p Publish) {
 // handle_pubrel completes an inbound QoS 2 publish and routes it.
 fn (mut b Broker) handle_pubrel(client_id string, generation int, p PubRel) {
 	if msg := b.take_incoming(client_id, generation, p.packet_id) {
-		b.accept_message(msg)
+		b.accept_message(client_id, msg)
 	}
 }
 
@@ -724,7 +732,7 @@ fn (mut b Broker) handle_subscribe(client_id string, generation int, p Subscribe
 			continue
 		}
 		existed := sub.filter in s.subscriptions
-		s.subscriptions[sub.filter] = sub.qos
+		s.subscriptions[sub.filter] = sub
 		codes << u8(sub.qos)
 		send_retained := if s.version == .v5_0 {
 			sub.retain_handling == 0 || (sub.retain_handling == 1 && !existed)

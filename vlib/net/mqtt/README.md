@@ -53,6 +53,7 @@ listen address, `max_clients` and the per-client `max_queued` packet buffer.
 The broker implements CONNECT/CONNACK (a second connection with the same
 client id replaces the first), SUBSCRIBE/UNSUBSCRIBE with `+` and `#`
 wildcards (`$`-prefixed topics are not matched by a leading wildcard),
+MQTT 5 No Local and Retain As Published subscription options,
 PUBLISH routing at the granted QoS (QoS 0, 1 and 2 in both directions),
 retained messages (a zero-length payload clears them), last will publication
 and keep-alive timeouts (1.5x the keep-alive). `retained(topic)` exposes the

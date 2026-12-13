@@ -261,8 +261,9 @@ fn test_broker_v5_client() ! {
 			keep_alive: 30 * time.second
 		}
 	})!
-	ack := sub.subscribe_topics(['v5/topic'], .at_least_once)!
+	ack := sub.subscribe([Subscription{ filter: 'v5/topic', qos: .at_least_once, no_local: true }])!
 	assert ack.reason_codes == [u8(1)]
+	sub.publish_string('v5/topic', 'local', .at_least_once, false)!
 	publisher.publish_string('v5/topic', 'five', .at_least_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'v5/topic'
