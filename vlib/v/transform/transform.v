@@ -12819,6 +12819,24 @@ fn (t &Transformer) escape_append_target_is_array(lhs_id flat.NodeId) bool {
 	return flat.source_type_shape(t.clean_array_append_lhs_type(typ)).has(.array_type)
 }
 
+// index_assign_calls_overloaded_setter reports whether `container[index] = value`
+// is lowered to a user `[]=` method. The method's own body stores the value and
+// drops the old one, so the caller must not drop the getter's temporary result.
+fn (t &Transformer) index_assign_calls_overloaded_setter(lhs_id flat.NodeId) bool {
+	if isnil(t.tc) || int(lhs_id) < 0 || int(lhs_id) >= t.a.nodes.len {
+		return false
+	}
+	lhs := t.a.nodes[int(lhs_id)]
+	if lhs.kind != .index || lhs.children_count == 0 || lhs.value == 'range' {
+		return false
+	}
+	base_type_id := t.lvalue_type(t.a.child(&lhs, 0))
+	if base_type_id == 0 {
+		return false
+	}
+	return t.tc.index_overload_call_info(t.tc.parse_type(base_type_id), true) != none
+}
+
 fn (t &Transformer) escape_index_assign_retains_value(lhs_id flat.NodeId) bool {
 	if int(lhs_id) < 0 || int(lhs_id) >= t.a.nodes.len {
 		return false
@@ -17405,6 +17423,7 @@ fn (mut t Transformer) transform_assign_stmt(id flat.NodeId, node flat.Node) []f
 		autofree_aggregate_lvalue := t.tc.autofree_enabled()
 			&& node.kind in [.selector_assign, .index_assign] && !pointer_sum_replacement
 		if !t.cur_fn_manualfree && !autofree_aggregate_lvalue
+			&& !t.index_assign_calls_overloaded_setter(lhs_id)
 			&& !(lhs_node.kind == .ident && lhs_node.value_text() == '_')
 			&& t.tc.ownership_type_requires_destruction(lhs_type)
 			&& !t.tc.ownership_assignment_reinitializes_moved_value(id)
