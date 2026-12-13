@@ -27,19 +27,31 @@ fn run_parallel_cgen_compiler(compiler string, jobs string, args []string) os.Re
 	})
 }
 
-fn build_parallel_prod_v3() string {
+fn parallel_cgen_cc_args() []string {
+	for cc in ['clang', 'gcc'] {
+		if path := os.find_abs_path_of_executable(cc) {
+			return ['-cc', path]
+		}
+	}
+	return []
+}
+
+fn build_parallel_v3() string {
 	// The runner may already have an optimized, preallocating build of this driver.
 	shared_v3 := os.getenv('V3_TEST_UNIT_SHARED_V3')
 	if os.getenv('V3_TEST_PROD_COMPILER') == '1' && os.is_file(shared_v3) && os.is_executable(shared_v3)
 		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(parallel_v3_src) {
 		return os.real_path(shared_v3)
 	}
-	bin := os.join_path(parallel_cgen_fixture_dir, 'production' + parallel_exe_suffix)
+	bin := os.join_path(parallel_cgen_fixture_dir, 'compiler' + parallel_exe_suffix)
 	if os.is_executable(bin) {
 		return bin
 	}
+	// A compiler that TinyCC built has no parallel specialization on some targets. An optimized
+	// build is not worth it here: it takes longer than the programs compiled with it.
 	build := run_parallel_cgen_compiler(@VEXE, os.getenv('VJOBS'), ['-gc', 'none', '-prealloc',
-		'-prod', '-path', '${parallel_vlib_dir}' + '|@vlib|@vmodules', '-o', bin, parallel_v3_src])
+		...parallel_cgen_cc_args(), '-path', '${parallel_vlib_dir}' + '|@vlib|@vmodules', '-o',
+		bin, parallel_v3_src])
 	if build.exit_code != 0 {
 		os.rm(bin) or {}
 	}
@@ -431,7 +443,7 @@ fn test_parallel_transform_lowers_top_level_stmts_without_main_once() {
 }
 
 fn test_prealloc_keeps_parallel_transform_enabled() {
-	v3_bin := build_parallel_prod_v3()
+	v3_bin := build_parallel_v3()
 	main_path := write_parallel_module_init_project('parallel_prealloc_cgen_${os.getpid()}')
 	c_out := os.join_path(parallel_cgen_fixture_dir, 'v3_parallel_prealloc_transform_${os.getpid()}.c')
 	compile := run_parallel_cgen_compiler(v3_bin, '2', ['-show-timings', '-enable-globals', '-nocache',
@@ -450,7 +462,7 @@ fn test_prealloc_keeps_parallel_transform_enabled() {
 }
 
 fn test_parallel_transform_generates_v3_c_with_vjobs_4_and_12() {
-	v3_bin := build_parallel_prod_v3()
+	v3_bin := build_parallel_v3()
 	c_out_4 := os.join_path(parallel_cgen_fixture_dir, 'v3_parallel_selfhost_out_4_${os.getpid()}.c')
 	os.rm(c_out_4) or {}
 	cgen_4 :=
@@ -480,7 +492,7 @@ fn test_parallel_transform_generates_v3_c_with_vjobs_4_and_12() {
 }
 
 fn test_no_parallel_directory_selfhost_retains_parallel_support() {
-	v3_bin := build_parallel_prod_v3()
+	v3_bin := build_parallel_v3()
 	bin_out := os.join_path(parallel_cgen_fixture_dir, 'v3_no_parallel_dir_selfhost_out_${os.getpid()}')
 	os.rm(bin_out) or {}
 	os.rm(bin_out + '.c') or {}

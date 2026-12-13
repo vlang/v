@@ -1,6 +1,13 @@
 module amd64
 
 import os
+import v.util.vtest.native_fixture
+
+const amd64_generic_compiler = os.join_path(os.vtmp_dir(), 'amd64_generic_compiler_${os.getpid()}')
+
+fn testsuite_end() {
+	os.rm(amd64_generic_compiler) or {}
+}
 
 fn test_native_generic_binary_search_tree() {
 	$if linux && amd64 {
@@ -11,7 +18,7 @@ fn test_native_generic_binary_search_tree() {
 			mut command := [@VEXE, '-b', 'amd64', '-o', output]
 			command << flags
 			command << source
-			compiled := os.exec(command)
+			compiled := native_fixture.run('amd64', @VEXE, amd64_generic_compiler, command)
 			assert compiled.exit_code == 0, compiled.output
 			result := os.exec([output])
 			assert result.exit_code == 0, result.output
@@ -45,7 +52,8 @@ fn main() {
 }
 ')!
 		for flags in [[]string{}, ['-prod']] {
-			built := os.exec([@VEXE, '-b', 'amd64', ...flags, '-o', output, source])
+			built := native_fixture.run('amd64', @VEXE, amd64_generic_compiler,
+				[@VEXE, '-b', 'amd64', ...flags, '-o', output, source])
 			assert built.exit_code == 0, built.output
 			run := os.exec([output])
 			assert run.exit_code == 0, run.output

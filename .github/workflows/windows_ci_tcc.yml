@@ -194,6 +194,8 @@ jobs:
             'vlib/v/modulecache/file_metadata.c'
             'cmd/v/toolcache_windows_helpers.c'
             'vlib/sync/thread_helper.c'
+            # TCC's runtime lacks fma; vlib/math imports it from the UCRT with this .def.
+            'vlib/math/fma_windows_tcc.def'
           )
           $direct_libraries = @('-ldbghelp', '-lws2_32', '-lbcrypt', '-ladvapi32')
           if (Test-Path .\thirdparty\tcc\lib\openlibm.o) {
@@ -276,7 +278,13 @@ jobs:
       - name: Test v binaries
         id: test_v_binaries
         if: ${{ success() && !cancelled() && steps.test_v_js.outcome == 'success' }}
-        run: v build-vbinaries
+        # Only the debug builds use TinyCC. `v build-vbinaries` would make the three -prod
+        # builds with MinGW GCC, ~25 minutes that gcc-windows already spends on the same.
+        run: |
+          v -o v_g -g cmd/v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          v -o v_cg -cg cmd/v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build examples
         id: build_examples
         if: ${{ success() && !cancelled() && steps.test_v_binaries.outcome == 'success' }}

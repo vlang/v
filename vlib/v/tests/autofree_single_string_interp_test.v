@@ -230,3 +230,15 @@ fn test_map_keys() {
 	assert found
 	assert s == 'abab!'
 }
+
+fn initialized_array(base string) []string {
+	s := base.repeat(2)
+	return []string{len: 2, init: '${s}'}
+}
+
+fn test_array_init_owns_each_interpolation() {
+	a := initialized_array('ab')
+	churn(4)
+	assert a == ['abab', 'abab']
+	assert a[0].str != a[1].str
+}

@@ -7,6 +7,7 @@ module main
 
 import mcp
 import os
+import v.skills
 
 // help_root is where `v help <topic>` finds its topics.
 fn help_root(ws &Workspace) string {
@@ -72,6 +73,17 @@ fn register_resources(mut server mcp.Server, ws &Workspace) ! {
 		description:  'An installed help topic from `resources/list`, for example `v://help/test`.'
 		mime_type:    'text/plain'
 	})!
+
+	register_skills(mut server, ws)!
+}
+
+// register_skills publishes the skills bundled with this compiler through the
+// MCP Skills extension, so a host can discover them with `skills/list` and read
+// them as `skill://<name>/...` resources.
+fn register_skills(mut server mcp.Server, ws &Workspace) ! {
+	for skill in skills.catalog(ws.vroot) {
+		server.add_skill_dir('', skill.directory)!
+	}
 }
 
 // version_resource_handler serves the compiler version.

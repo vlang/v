@@ -50,8 +50,10 @@ fn test_direct_array_access_survives_generic_specialization() {
 	}
 
 	v3_bin := os.join_path(root, 'v3')
+	// The plain build, which the test runner serves with its shared compiler: compiler builds
+	// use `-prealloc` by default.
 	build :=
-		os.exec([@VEXE, '-prealloc', '-path', '${direct_array_access_vlib_dir}' + '|@vlib|@vmodules',
+		os.exec([@VEXE, '-gc', 'none', '-path', '${direct_array_access_vlib_dir}' + '|@vlib|@vmodules',
 			'-o', v3_bin, '${direct_array_access_v3_dir}' + '/v.v'])
 	assert build.exit_code == 0, build.output
 
