@@ -6,6 +6,7 @@ import v.flat
 import v.parser
 import v.pref
 import v.types
+import v.util
 
 fn target_matches_host(t pref.Target, host pref.Target) bool {
 	return (t.os == '' || t.os == host.os) && (t.arch == '' || t.arch == host.arch)
@@ -75,6 +76,22 @@ fn collect_checker_diagnostics(a &flat.FlatAst, items []types.TypeError, user_fi
 		}, item.msg}
 	}
 	return out
+}
+
+// Script entries can be nested below a v.mod. As in the driver, check the
+// project before accepting a module from the configured or bundled roots.
+fn script_module_path(prefs &pref.Preferences, mod string, importer string, project string) string {
+	if project != '' {
+		if alias := pref.resolve_module_alias_path(project, mod) {
+			return alias
+		}
+		dir := os.join_path(project, mod.replace('.', os.path_separator))
+		if os.is_dir(dir) && pref.get_v_files_from_dir_for_backend_target(dir, []string{}, 'c',
+			prefs.target).len > 0 {
+			return dir
+		}
+	}
+	return prefs.get_module_path(mod, importer)
 }
 
 // prepare validates, parses, resolves, type-checks, and preflight-checks input for v.eval.
@@ -162,6 +179,7 @@ pub fn prepare(input SourceInput, config ProgramConfig) PrepareResult {
 		return invalid_prog(scan_errs, mut timings, total_sw)
 	}
 	imp_sw := time.new_stopwatch()
+	project := util.nearest_vmod_root(base_dir) or { '' }
 	mut missing_diags, mut import_reasons, mut needs_os := []ScriptDiagnostic{}, []FallbackReason{}, effective_vsh
 	for node in scan_p.a.nodes {
 		if node.kind != .import_decl || node.value == 'builtin' {
@@ -172,7 +190,7 @@ pub fn prepare(input SourceInput, config ProgramConfig) PrepareResult {
 		if sp := scan_p.a.source_position(node.pos) {
 			line, col = sp.line, sp.column
 		}
-		resolved := prefs.get_module_path(mod, importing_path)
+		resolved := script_module_path(prefs, mod, importing_path, project)
 		if resolved.len == 0 {
 			missing_diags << ScriptDiagnostic{fname, line, col, 'error', 'cannot find module `${mod}`'}
 		} else if mod != 'os' {
@@ -184,7 +202,7 @@ pub fn prepare(input SourceInput, config ProgramConfig) PrepareResult {
 		}
 	}
 	if effective_vsh && missing_diags.len == 0 && import_reasons.len == 0 {
-		os_dir := prefs.get_module_path('os', importing_path)
+		os_dir := script_module_path(prefs, 'os', importing_path, project)
 		if os_dir.len == 0 {
 			import_reasons << FallbackReason{'unadapted_module', fname, 1, 'module `os` unavailable'}
 		} else if !is_canonical_vlib_dir(vroot, os_dir, 'os') {

@@ -347,6 +347,22 @@ fn test_prepare_refuses_config_env_target_files_shadow_os_and_unadapted_modules(
 	})
 	assert r_sh_vsh is CompileRequired
 	assert (r_sh_vsh as CompileRequired).reasons[0].kind == 'shadowed_os_module'
+	// The project also shadows the adapter for scripts in a subdirectory.
+	os.write_file(os.join_path(tmp, 'v.mod'), "Module {\n	name: 'shadow'\n}\n")!
+	scripts := os.join_path(tmp, 'scripts')
+	os.mkdir_all(scripts)!
+	for entry in ['nested.v', 'nested.vsh'] {
+		src := if entry.ends_with('.vsh') {
+			'println(os.base("/a/b"))\n'
+		} else {
+			'import os\nfn main() { println(os.base("/a/b")) }\n'
+		}
+		path := os.join_path(scripts, entry)
+		os.write_file(path, src)!
+		nested := prepare(SourceInput{ source: src, canonical_path: path }, ProgramConfig{ vroot: vroot })
+		assert nested is CompileRequired
+		assert (nested as CompileRequired).reasons[0].kind == 'shadowed_os_module'
+	}
 	// Valid program rejected by AST/type preflight returns CompileRequired with semantically_checked == true.
 	r_pf := prepare(SourceInput{
 		source:       'fn main() {\n\tmut a := [1]\n\tb := a\n\ta[0] = 2\n\tprintln(b[0])\n}\n'
