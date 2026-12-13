@@ -14,6 +14,8 @@ pub:
 	name             string
 	type_name        u32
 	optional_wrapper bool
+	moved_paths      []string
+	escaped_paths    []string
 }
 
 // type_name_text resolves the indexed type spelling of a cleanup entry.

@@ -3417,7 +3417,7 @@ pub fn (s string) snake_to_camel() string {
 		return ''
 	}
 	if s.len == 1 {
-		return s
+		return s.clone()
 	}
 	mut need_upper := true
 	mut upper_c := `_`
@@ -3552,7 +3552,7 @@ pub fn (s string) lpad(value string, times int) string {
 pub fn (s string) rfill(value rune, max_len int) string {
 	if max_len <= 0 { return s.clone() }
 	len := s.runes().len
-	if len >= max_len { return s }
+	if len >= max_len { return s.clone() }
 	return s + value.str().repeat(max_len - len)
 }
 
@@ -3561,6 +3561,6 @@ pub fn (s string) rfill(value rune, max_len int) string {
 pub fn (s string) lfill(value rune, max_len int) string {
 	if max_len <= 0 { return s.clone() }
 	len := s.runes().len
-	if len >= max_len { return s }
+	if len >= max_len { return s.clone() }
 	return value.str().repeat(max_len - len) + s
 }
