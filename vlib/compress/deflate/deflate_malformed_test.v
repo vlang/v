@@ -183,6 +183,10 @@ const cl_order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 
 // code of 4 bits.
 const plain_cl = []int{len: 19, init: if index < 16 { 4 } else { 0 }}
 
+// With equal lengths, each plain_cl code is the symbol itself. Reverse its
+// four bits because Bits.put writes the low bit first.
+const plain_cl_codes = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]!
+
 // header starts a final dynamic block (RFC 1951 §3.2.7) that announces `hlit`
 // literal/length and `hdist` distance code lengths, written with the code length
 // code `cl`. The code lengths, and then the data, are up to the caller.
@@ -204,10 +208,10 @@ fn header(hlit int, hdist int, cl []int) Bits {
 fn dynamic_block(litlen []int, dist []int) Bits {
 	mut b := header(litlen.len, dist.len, plain_cl)
 	for l in litlen {
-		b.code(plain_cl, l)
+		b.put(plain_cl_codes[l], 4)
 	}
 	for l in dist {
-		b.code(plain_cl, l)
+		b.put(plain_cl_codes[l], 4)
 	}
 	return b
 }
