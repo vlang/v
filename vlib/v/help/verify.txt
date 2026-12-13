@@ -27,15 +27,17 @@ arithmetic and bitwise operations, shifts, comparisons, short-circuit logic,
 integer casts, if/else, scalar literal match, early returns, bounded literal
 range loops, direct function-body defer, assertions, lengths and indexed reads.
 Plain structs support integer and Boolean fields, named literals, copies,
-mutable field updates and immutable receiver methods. Use one explicit scalar
-type argument for generic calls. Interfaces support immutable int or bool
-fields and zero-argument methods on known concrete receivers. Methods,
+mutable field updates and immutable receiver methods. Local maps support int
+or literal string keys, scalar values, membership, reads and up to 64 writes
+including initial entries. Scalar Option and Result calls support if bindings,
+or blocks and matching propagation. Use one explicit scalar type argument for
+generic calls. Interfaces support immutable int or bool fields and
+zero-argument methods on known concrete receivers. Methods, fallible calls,
 generic calls and functions with interface parameters share a 64-call
 expansion limit per function. Floating-point proofs cover same-type f32 and
 f64 arithmetic, comparisons and conversions between the two formats. Decimal
 literals use f64 with up to 15 digits and no exponent. Both signs of zero are
-excluded as divisors. NaN and infinity are modeled.
-Conditional loops use leading
+excluded as divisors. NaN and infinity are modeled. Conditional loops use leading
 assertions such as assert i <= limit, 'invariant' to prove entry and preservation.
 Supported constant initializers are checked lazily in their defining module.
 
@@ -55,9 +57,9 @@ Unrelated imports, structs, and unsupported functions no longer reject an
 entire file. Unsupported function bodies, including unreachable code, are
 skipped together with callers. Literal ranges share a 64-step expansion
 budget. Loop termination, break, continue, decreases clauses, old(),
-mutable receivers, mutable containers, heap reasoning, option/result types,
-inferred generic calls, dynamic dispatch through interface parameters,
-unsafe, and compile-time code remain unsupported.
+mutable receivers, mutable arrays and strings, heap reasoning, inferred
+generic calls, dynamic dispatch through interface parameters, unsafe, and
+compile-time code remain unsupported.
 Conditional/duplicate backend declarations are skipped. Semantic compiler
 directives block proofs for the containing module.
 

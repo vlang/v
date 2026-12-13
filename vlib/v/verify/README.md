@@ -1,7 +1,11 @@
 # verify
 
 `v.verify` generates and solves verification conditions for contracts, assertions,
-arithmetic safety, and immutable indexed reads in the experimental subset used by `v verify`.
+arithmetic safety, indexed reads, local maps and scalar Option and Result calls in `v verify`.
+
+Map lookups track presence separately from the value. The verifier expands fallible callees
+with the actual arguments and checks handlers under the corresponding success or failure
+condition. Fallible calls share a 64-call expansion limit with value-returning methods.
 
 Explicit scalar generic specializations are checked over all inputs, with a shared dependency
 for each declaration. Field-only interface parameters use symbolic fields. Calls through
