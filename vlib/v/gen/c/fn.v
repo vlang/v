@@ -18294,7 +18294,7 @@ fn (mut g FlatGen) c_extern_forward_decls() {
 			g.writeln('#ifndef __APPLE__')
 			g.writeln(line)
 			g.writeln('#endif')
-		} else if g.headerless_compiler_bootstrap() && name in c_winapi_extern_symbols {
+		} else if g.headerless_compiler_bootstrap() && c_is_winapi_calling_convention_symbol(name) {
 			// The portable snapshot defines SDK types such as DWORD only for Windows,
 			// and calls the Win32 API only from `$if windows` code, which is
 			// `#if defined(_WIN32)` there.
@@ -18576,10 +18576,15 @@ fn (g &FlatGen) should_emit_c_extern_decl(cfn string) bool {
 		return false
 	}
 	if g.target.os == 'windows' && g.c_directives_use_system_libc()
-		&& cfn in c_winapi_extern_symbols && !cfn.starts_with('Sym')
-		&& cfn !in ['BCryptGenRandom', 'WSAAddressToStringA'] {
+		&& ((cfn in c_winapi_extern_symbols && !cfn.starts_with('Sym') && cfn != 'BCryptGenRandom')
+			|| cfn in c_windows_h_inline_symbols) {
 		// The headed Windows preamble loads windows.h. Its exact SDK types own
 		// these declarations, even when a bodyless V view lives in another file.
+		return false
+	}
+	// Only some units include winsock2.h; the others still need V's prototype.
+	if g.target.os == 'windows' && cfn in c_winsock2_extern_symbols
+		&& g.c_directives_use_system_libc() && g.c_unit_includes_winsock2() {
 		return false
 	}
 	// Compiler builtins (`__atomic_fetch_add`, `__builtin_expect`, `__sync_*`)
@@ -19577,7 +19582,7 @@ const c_darwin_x64_sdk_symbols = {
 // Windows target only. Anywhere else a `fn C.Sleep` is a C function of the program
 // itself, and `WINAPI` is not even defined.
 fn (g &FlatGen) c_extern_calling_convention(cfn string) string {
-	if g.target.os == 'windows' && cfn in c_winapi_extern_symbols {
+	if g.target.os == 'windows' && c_is_winapi_calling_convention_symbol(cfn) {
 		return 'WINAPI'
 	}
 	return ''
@@ -19609,8 +19614,17 @@ fn c_winapi_wide_export_name(cfn string) string {
 		'CreateDirectory' {
 			return 'CreateDirectoryW'
 		}
+		'CreateEvent' {
+			return 'CreateEventW'
+		}
 		'CreateFile' {
 			return 'CreateFileW'
+		}
+		'CreateMutex' {
+			return 'CreateMutexW'
+		}
+		'CreateSemaphore' {
+			return 'CreateSemaphoreW'
 		}
 		'CreateWindowEx' {
 			return 'CreateWindowExW'
@@ -19666,12 +19680,26 @@ fn c_winapi_wide_export_name(cfn string) string {
 		'WriteConsole' {
 			return 'WriteConsoleW'
 		}
+		'lstrlen' {
+			return 'lstrlenW'
+		}
 		else {
 			return cfn
 		}
 	}
 }
 
+// c_winapi_extern_symbols are the exported WINAPI functions that V code may declare
+// as `fn C.Name`. On a Windows target, <windows.h> declares them with its exact SDK
+// types, so V writes no prototype of its own when the unit includes it (except the
+// dbghelp and bcrypt names in should_emit_c_extern_decl). Without
+// that header, V writes the prototype with WINAPI and a BOOL result instead of bool.
+// Generic A/W names also need their wide export in c_winapi_wide_export_name.
+// c_extern_winapi_windows_h_test.v checks with MinGW that every Win32 API declared
+// in vlib and by <windows.h> is listed. A name belongs here only if TinyCC's bundled
+// headers (tccbin thirdparty-windows-*, _WIN32_WINNT 0x502) declare it as well;
+// otherwise it goes to c_winapi_unlisted_symbols. GetTickCount64 is such a name:
+// TinyCC's winbase.h hides it below _WIN32_WINNT 0x0600.
 const c_winapi_extern_symbols = {
 	'AcquireSRWLockExclusive':         true
 	'AcquireSRWLockShared':            true
@@ -19700,36 +19728,60 @@ const c_winapi_extern_symbols = {
 	'UpdateResourceW':                 true
 	'VirtualQuery':                    true
 	'AddVectoredExceptionHandler':     true
+	'AdjustWindowRectEx':              true
 	'CaptureStackBackTrace':           true
 	'CloseClipboard':                  true
 	'CloseHandle':                     true
+	'ConnectNamedPipe':                true
+	'ConvertFiberToThread':            true
+	'ConvertThreadToFiber':            true
 	'CopyFile':                        true
 	'CopyFileW':                       true
 	'CreateDirectory':                 true
 	'CreateDirectoryW':                true
+	'CreateEvent':                     true
+	'CreateEventW':                    true
+	'CreateFiber':                     true
 	'CreateFile':                      true
+	'CreateFileMappingW':              true
 	'CreateFileW':                     true
 	'CreateHardLinkW':                 true
+	'CreateIoCompletionPort':          true
+	'CreateMutex':                     true
+	'CreateMutexW':                    true
+	'CreateNamedPipeW':                true
 	'CreatePipe':                      true
 	'CreateProcessW':                  true
+	'CreateSemaphore':                 true
+	'CreateSemaphoreW':                true
 	'CreateSymbolicLinkW':             true
 	'CreateThread':                    true
 	'CreateWindowEx':                  true
 	'CreateWindowExW':                 true
 	'DefWindowProc':                   true
 	'DefWindowProcW':                  true
+	'DeleteFiber':                     true
 	'DeleteFileW':                     true
 	'DestroyWindow':                   true
+	'DisconnectNamedPipe':             true
 	'EmptyClipboard':                  true
+	'ExitProcess':                     true
 	'ExpandEnvironmentStringsW':       true
 	'FindClose':                       true
+	'FindCloseChangeNotification':     true
+	'FindFirstChangeNotificationW':    true
 	'FindFirstFile':                   true
 	'FindFirstFileW':                  true
 	'FindNextFile':                    true
 	'FindNextFileW':                   true
+	'FindResourceW':                   true
+	'FlushFileBuffers':                true
+	'FlushViewOfFile':                 true
 	'FormatMessageW':                  true
 	'FreeEnvironmentStringsW':         true
+	'FreeLibrary':                     true
 	'GenerateConsoleCtrlEvent':        true
+	'GetACP':                          true
 	'GetClipboardData':                true
 	'GetClipboardOwner':               true
 	'GetCommandLine':                  true
@@ -19739,14 +19791,18 @@ const c_winapi_extern_symbols = {
 	'GetConsoleScreenBufferInfo':      true
 	'GetCurrentDirectoryW':            true
 	'GetCurrentProcess':               true
+	'GetCurrentProcessId':             true
 	'GetCurrentThreadId':              true
 	'GetEnvironmentStringsW':          true
+	'GetEnvironmentVariableW':         true
 	'GetExitCodeProcess':              true
 	'GetFinalPathNameByHandleW':       true
 	'GetFileAttributesW':              true
 	'GetFileInformationByHandle':      true
 	'GetFileSizeEx':                   true
 	'GetFileType':                     true
+	'GetFocus':                        true
+	'GetForegroundWindow':             true
 	'GetFullPathName':                 true
 	'GetFullPathNameW':                true
 	'GetLastError':                    true
@@ -19756,15 +19812,20 @@ const c_winapi_extern_symbols = {
 	'GetModuleFileNameW':              true
 	'GetModuleHandleA':                true
 	'GetNumberOfConsoleInputEvents':   true
+	'GetOEMCP':                        true
 	'GetProcAddress':                  true
 	'GetProcessHeap':                  true
+	'GetQueuedCompletionStatus':       true
 	'GetShortPathNameW':               true
 	'GetStdHandle':                    true
+	'GetSystemMetrics':                true
 	'GetSystemTimeAsFileTime':         true
 	'GetTempFileNameW':                true
 	'GetTempPathW':                    true
 	'GetTickCount':                    true
 	'GetUserNameW':                    true
+	'GetWindowLongW':                  true
+	'GetWindowRect':                   true
 	'GlobalAlloc':                     true
 	'GlobalFree':                      true
 	'GlobalLock':                      true
@@ -19773,14 +19834,21 @@ const c_winapi_extern_symbols = {
 	'HeapFree':                        true
 	'InitializeConditionVariable':     true
 	'IsDebuggerPresent':               true
+	'IsProcessorFeaturePresent':       true
 	'LoadLibrary':                     true
+	'LoadLibraryExW':                  true
 	'LoadLibraryW':                    true
 	'LocalFree':                       true
+	'lstrlen':                         true
+	'lstrlenW':                        true
+	'MapViewOfFile':                   true
 	'MoveFileExW':                     true
 	'MoveFileW':                       true
 	'MultiByteToWideChar':             true
 	'OpenClipboard':                   true
+	'OpenProcess':                     true
 	'PeekNamedPipe':                   true
+	'PostQueuedCompletionStatus':      true
 	'ReadConsole':                     true
 	'ReadConsoleInput':                true
 	'ReadConsoleW':                    true
@@ -19794,9 +19862,13 @@ const c_winapi_extern_symbols = {
 	'RegSetValueExW':                  true
 	'RegisterClassEx':                 true
 	'RegisterClassExW':                true
+	'ReleaseMutex':                    true
+	'ReleaseSemaphore':                true
 	'RemoveDirectory':                 true
 	'RemoveDirectoryW':                true
+	'ResumeThread':                    true
 	'ScrollConsoleScreenBuffer':       true
+	'SendMessageW':                    true
 	'SetClipboardData':                true
 	'SetConsoleCursorPosition':        true
 	'SetConsoleMode':                  true
@@ -19804,15 +19876,22 @@ const c_winapi_extern_symbols = {
 	'SetConsoleTitleW':                true
 	'SetCurrentDirectoryW':            true
 	'SetEndOfFile':                    true
+	'SetEnvironmentVariableW':         true
+	'SetEvent':                        true
 	'SetFileAttributesW':              true
 	'SetFilePointerEx':                true
+	'SetFocus':                        true
+	'SetForegroundWindow':             true
 	'SetHandleInformation':            true
 	'SetLastError':                    true
 	'SetUnhandledExceptionFilter':     true
+	'SetWindowLongW':                  true
+	'SetWindowPos':                    true
 	'Sleep':                           true
 	'SleepConditionVariableSRW':       true
 	'SendMessageTimeout':              true
 	'SendMessageTimeoutW':             true
+	'SwitchToFiber':                   true
 	'SymCleanup':                      true
 	'SymFromAddr':                     true
 	'SymGetLineFromAddr64':            true
@@ -19825,15 +19904,66 @@ const c_winapi_extern_symbols = {
 	'TlsSetValue':                     true
 	'TryAcquireSRWLockExclusive':      true
 	'TryAcquireSRWLockShared':         true
+	'UnmapViewOfFile':                 true
 	'VirtualAlloc':                    true
 	'VirtualFree':                     true
 	'VirtualProtect':                  true
-	'WSAAddressToStringA':             true
+	'WideCharToMultiByte':             true
 	'WaitForSingleObject':             true
 	'WakeConditionVariable':           true
 	'WriteConsole':                    true
 	'WriteConsoleW':                   true
 	'WriteFile':                       true
+}
+
+// c_winsock2_extern_symbols are the WSAAPI (WINAPI) exports of ws2_32 that vlib
+// declares. Unlike windows.h, winsock2.h is not part of every Windows unit, so V
+// leaves them to it only when the unit includes it (see c_unit_includes_winsock2).
+const c_winsock2_extern_symbols = {
+	'WSAAddressToStringA': true
+	'WSAGetLastError':     true
+	'WSAIoctl':            true
+	'WSARecv':             true
+	'WSASend':             true
+	'WSASocketW':          true
+	'WSAStartup':          true
+}
+
+// c_winapi_unlisted_symbols are WINAPI exports that keep V's prototype even under
+// windows.h, because a supported SDK header can omit them (see GetTickCount64 above).
+// Their prototype still needs the WINAPI calling convention.
+const c_winapi_unlisted_symbols = {
+	'GetTickCount64': true
+}
+
+// c_is_winapi_calling_convention_symbol reports whether V's prototype of `cfn`
+// uses WINAPI on a Windows target.
+fn c_is_winapi_calling_convention_symbol(cfn string) bool {
+	return cfn in c_winapi_extern_symbols || cfn in c_winsock2_extern_symbols
+		|| cfn in c_winapi_unlisted_symbols
+}
+
+// c_unit_includes_winsock2 reports whether the unit includes winsock2.h without a
+// condition, so that it declares the c_winsock2_extern_symbols.
+fn (g &FlatGen) c_unit_includes_winsock2() bool {
+	directives := g.ordered_c_directives(false)
+	for i, directive in directives {
+		if c_preserved_directive_includes(directive, c_winsock2_headers)
+			&& c_lifted_include_is_unconditional(directives, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// c_windows_h_inline_symbols are functions that <windows.h> supplies as macros,
+// intrinsics or inline bodies rather than WINAPI exports. A V prototype conflicts
+// with them under the header, and without it no WINAPI calling convention applies.
+const c_windows_h_inline_symbols = {
+	'GetCurrentFiber':     true
+	'InterlockedExchange': true
+	'MAKELANGID':          true
+	'YieldProcessor':      true
 }
 
 fn (mut g FlatGen) c_extern_decl_params(node flat.Node) string {

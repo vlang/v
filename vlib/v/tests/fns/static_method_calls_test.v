@@ -1,3 +1,17 @@
+module main
+
+struct MyStruct {}
+
+fn MyStruct.new() {}
+
+type MyAlias = MyStruct
+
+fn test_aliased_static_method() {
+	MyStruct.new()
+	MyAlias.new()
+	assert true
+}
+
 struct Parser {
 mut:
 	data []u8
@@ -28,7 +42,7 @@ fn TestB.parse(mut p Parser) !TestB {
 	}
 }
 
-fn test_main() {
+fn test_static_method_on_generic_type_parameter() {
 	data := []u8{len: 5, init: u8(5)}
 	mut p := Parser{
 		data: data

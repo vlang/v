@@ -348,6 +348,17 @@ borrow a request when it must remain available for another call. An independent 
 requires clone support: declare `Request implements IClone` for compiler-default cloning, or
 define a custom `clone()` method. The plain `Request` above has no `.clone()` method.
 
+An owning struct or array local is destroyed when it leaves scope, like an owned string,
+including on early returns, `break`, and `continue`. Scope cleanup skips every field that the
+function uses as a value anywhere in its body: a field passed to a function, returned,
+assigned, stored in a struct or array, pushed, or whose address is stored, belongs to its new
+owner, for example `read_name(request.name)` or `name := request.name`. The other fields are
+still released. Fields read in place, such as `request.name.len`, comparisons, interpolations
+with literal text or several parts, and `string` method calls, do not prevent their release.
+An interpolation of a single field, such as `'${request.name}'`, is that field itself. An
+array local whose element is used as a value is not released at scope exit. Parameters keep
+their previous cleanup.
+
 ### Struct ownership markers
 
 The `Owned`, `Copy`, and `Drop` markers can appear in a struct's `implements` list in
@@ -655,6 +666,12 @@ destruction; use a resolved function for those declarations.
 Under `-autofree`, the builtin array `.filter()` creates an owned result, including copies of
 selected elements that need cleanup. A local filter result is released at scope exit; returning
 it transfers its cleanup to the caller. Filtering keeps the source array alive.
+The builtin array `.map()` result is owned the same way. A fresh mapped value, such as
+`it.str()` or an interpolation, is stored without a copy; any other value that needs cleanup,
+such as `it`, a field of `it`, or a captured local, is cloned into the result.
+Because an owned local array releases all of its elements, an element read from it that is
+returned or stored in another variable is copied, and `dst << src` with such a local appends
+copies of its elements.
 A `break` or `continue` at the end of an `or`, `if`, or `match` value branch runs cleanup
 before the jump. Only locals whose declarations have been reached are cleaned up.
 
