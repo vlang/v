@@ -1,6 +1,7 @@
 module parser
 
 import os
+import strings
 import v.pref
 import v.workers
 
@@ -162,8 +163,7 @@ fn test_parallel_parse_keeps_each_text_under_the_id_of_its_file() {
 			''
 		}
 		path := os.join_path(root, '${file_index}.v')
-		text := 'module main\n\n' + template + padding +
-			'fn kept_text_${file_index}() int { return ${file_index} }\n'
+		text := 'module main\n\n${template}${padding}fn kept_text_${file_index}() int { return ${file_index} }\n'
 		os.write_file(path, text)!
 		files << path
 		texts[path] = text
@@ -206,15 +206,21 @@ fn test_parallel_const_prepasses_scan_the_preloaded_sources() {
 		"\$if chosen == 'yes' { fn selected() string { return 'yes' } } \$else { fn selected() string { return 'no' } }\n",
 		'fn main() { println(selected()) }\n',
 	]
-	on_disk := "const chosen = 'no'\n"
+	disk_override := "module main\nconst chosen = 'no'\n"
+	source_size := 40_000
+	mut padded := strings.new_builder(source_size + 1)
 	mut paths := []string{}
 	mut sources := []string{}
 	for i, content in contents {
 		path := os.join_path(root, '${i}.v')
-		module_content := 'module main\n' + content
-		source := module_content + '\n'.repeat(40000 - module_content.len)
-		disk_content := if i == 1 { 'module main\n' + on_disk } else { module_content }
-		os.write_file(path, disk_content + '\n'.repeat(40000 - disk_content.len))!
+		padded.write_string2('module main\n', content)
+		padded.write_repeated_rune(`\n`, source_size - padded.len)
+		source := padded.str()
+		if i == 1 {
+			padded.write_string(disk_override)
+			padded.write_repeated_rune(`\n`, source_size - padded.len)
+			os.write_file(path, padded.str())!
+		}
 		paths << path
 		sources << source
 	}

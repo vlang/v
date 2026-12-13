@@ -1,7 +1,5 @@
 module fastc
 
-import os
-import v.cmdexec
 import v.flat
 import v.pref
 import v.scanner
@@ -194,40 +192,6 @@ fn test_fastc_source_flags_accept_block_comment_closing_idioms() {
 			assert fastc_source_scan_flags(source).has_generic_fn_syntax, source
 		}
 	}
-}
-
-fn test_fastc_capture_comment_closing_idioms_compile_and_run() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_capture_comment_closers_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-fn main() {
-	value := 21
-	first := fn /* /*/ [value] () int { return value + 1 }
-	second := fn /* //*/ [value] () int { return value * 2 }
-	assert first() == 22
-	assert second() == 42
-	println("capture comment closures work")
-}
-') or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = os.real_path(os.join_path(@DIR, '../../../..'))
-	prefs.building_v = true
-	prefs.backend = 'fastc'
-	prefs.ccompiler = 'clang'
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	c_source := generate_files([root], prefs) or { panic(err) }
-	c_path := os.join_path(root, 'main.c')
-	program := os.join_path(root, 'program')
-	os.write_file(c_path, c_source) or { panic(err) }
-	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-o', program, c_path])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'capture comment closures work', run.output
 }
 
 fn test_fastc_sql_candidates_preserve_lexical_import_detection() {

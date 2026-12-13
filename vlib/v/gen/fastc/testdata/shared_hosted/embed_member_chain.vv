@@ -1,0 +1,17 @@
+module main
+
+fn chained() string {
+	text := $embed_file("payload.txt").to_string()
+		.replace("alpha", "one")
+		.replace("gamma\n", "three")
+	return text
+}
+
+fn main() {
+	assert chained() == "one beta\nthree"
+	same_line := $embed_file("payload.txt").to_string().replace("beta", "two")
+	assert same_line == "alpha two\ngamma\n"
+	plain := $embed_file("payload.txt").to_string()
+	assert plain.len == 17
+	println("ok")
+}
