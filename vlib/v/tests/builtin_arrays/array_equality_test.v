@@ -127,3 +127,60 @@ fn test_float_array_equality_slices_of_generic_method_results() {
 	assert [1.0, 2.0] == box.to_array()[1..3]
 	assert box.to_array()[0..2] == other.to_array()[0..2]
 }
+
+fn same_bytes(mut a []u8, mut b []u8) bool {
+	return a == b
+}
+
+fn different_bytes(mut a []u8, mut b []u8) bool {
+	return a != b
+}
+
+fn same_ints_against_value(a []int, mut b []int) bool {
+	return a == b
+}
+
+fn same_strings(mut a []string, mut b []string) bool {
+	return a == b
+}
+
+fn same_nested(mut a [][]int, mut b [][]int) bool {
+	return a == b
+}
+
+fn test_mut_array_parameter_equality_compares_elements() {
+	mut empty1 := []u8{}
+	mut empty2 := []u8{}
+	assert same_bytes(mut empty1, mut empty2)
+	assert !different_bytes(mut empty1, mut empty2)
+
+	mut bytes1 := [u8(1), 2, 3]
+	mut bytes2 := [u8(1), 2, 3]
+	mut bytes3 := [u8(1), 2, 4]
+	assert same_bytes(mut bytes1, mut bytes2)
+	assert !same_bytes(mut bytes1, mut bytes3)
+	assert different_bytes(mut bytes1, mut bytes3)
+
+	mut ints := [1, 2, 3]
+	assert same_ints_against_value([1, 2, 3], mut ints)
+	assert !same_ints_against_value([1, 2], mut ints)
+
+	mut words1 := ['a', 'b']
+	mut words2 := ['a', 'b']
+	mut words3 := ['a', 'c']
+	assert same_strings(mut words1, mut words2)
+	assert !same_strings(mut words1, mut words3)
+
+	mut nested1 := [[1, 2], [3]]
+	mut nested2 := [[1, 2], [3]]
+	mut nested3 := [[1, 2], [4]]
+	assert same_nested(mut nested1, mut nested2)
+	assert !same_nested(mut nested1, mut nested3)
+}
+
+fn test_array_address_operands_still_compare_addresses() {
+	mut a := [1]
+	mut b := [1]
+	assert &a != &b
+	assert &a == &a
+}

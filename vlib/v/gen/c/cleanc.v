@@ -21017,7 +21017,8 @@ fn (mut g FlatGen) gen_array_infix_eq(node flat.Node, lhs_id flat.NodeId, rhs_id
 	if node.op !in [.eq, .ne] {
 		return false
 	}
-	if lhs_type is types.Pointer || rhs_type is types.Pointer {
+	if !g.array_eq_operand_supported(lhs_id, lhs_type)
+		|| !g.array_eq_operand_supported(rhs_id, rhs_type) {
 		return false
 	}
 	if g.gen_fixed_array_infix_eq(node, lhs_id, rhs_id, lhs_type, rhs_type) {
@@ -21088,6 +21089,25 @@ fn array_equality_depth_from_elem_type(elem_type types.Type) int {
 		return 1 + array_equality_depth_from_elem_type(clean.elem_type)
 	}
 	return 1
+}
+
+// array_eq_operand_supported accepts every array value, and a pointer operand
+// only when it is the storage of a `mut a []T` parameter. Such a parameter is a
+// semantic array behind a pointer, so `a == b` must compare the arrays. Other
+// pointer operands (`&m1 == &m2`, `&[]T` parameters, pointer aliases) keep
+// comparing addresses.
+fn (g &FlatGen) array_eq_operand_supported(id flat.NodeId, typ types.Type) bool {
+	if typ !is types.Pointer {
+		return true
+	}
+	if array_like_type(typ.base_type) == none {
+		return false
+	}
+	node := g.a.nodes[int(id)]
+	if node.kind != .ident {
+		return false
+	}
+	return g.current_param_is_mut(node.value) && !g.current_param_is_mut_pointer(node.value)
 }
 
 fn (g &FlatGen) array_equality_literal_elem_type(id flat.NodeId) ?types.Type {
