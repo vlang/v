@@ -4300,7 +4300,7 @@ fn large_write_join(frames []StreamFrame, stream_id u64, offset u64, fin bool) !
 // RFC 9000 §14.2: without path MTU discovery a sender "SHOULD NOT send
 // datagrams larger than the smallest allowed maximum datagram size". A large
 // write goes out in chunks that each fit 1200 bytes and fill it to within the
-// packet number's spare bytes, whatever the connection ID and offset lengths.
+// bytes reserved for packet number and connection ID growth.
 fn test_large_write_is_sent_in_datagrams_that_fit() {
 	for dcid_len in [0, 8, 20] {
 		// 64, 16384 and 1 << 30 are the first offsets with a 2-, 4- and 8-byte varint.
@@ -4321,8 +4321,9 @@ fn test_large_write_is_sent_in_datagrams_that_fit() {
 			// Every datagram but the last carries a full chunk.
 			sizes := result.outgoing.filter(it.bytes.len > 100).map(it.bytes.len)
 			assert sizes.len == frames.len
+			growth := if dcid_len == 0 { 0 } else { quic_v1_max_cid_len - dcid_len }
 			for i, size in sizes[..sizes.len - 1] {
-				assert size >= int(max_datagram_size) - pn_max_length, 'dcid ${dcid_len} offset ${start}: datagram ${i} has ${size} bytes'
+				assert size >= int(max_datagram_size) - pn_max_length - growth, 'dcid ${dcid_len} offset ${start}: datagram ${i} has ${size} bytes'
 			}
 			assert c.pending_stream_write.len == 0
 		}
@@ -4916,4 +4917,49 @@ fn test_max_stream_data_for_a_send_only_stream_is_obsolete() {
 		id:    id
 		limit: window.advertised_limit()
 	})
+}
+
+fn test_stop_sending_discards_the_unsent_suffix() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer { c.handshake.free() }
+	id := c.open_stream(true)!
+	c.write_stream(id, large_write_data(5000), true)!
+	c.congestion_control.congestion_window = c.congestion_control.bytes_in_flight + max_datagram_size
+	first := large_write_streams(mut c, c.poll(none, now)!)!
+	assert first.len == 1
+	assert !first[0].fin
+	c.handle_stop_sending_frame(StopSendingFrame{ stream_id: id, error_code: 7 })
+	c.congestion_control.congestion_window += 10 * max_datagram_size
+	result := c.poll(none, now)!
+	assert large_write_streams(mut c, result)!.len == 0
+	assert id !in c.pending_stream_write
+	assert result.outgoing.len == 1
+	keys := c.app_write_keys or { panic('missing keys') }
+	frames := conn_test_decrypt_one_rtt(result.outgoing[0].bytes, c.dcid.len, keys)!
+	reset := frames[0] as ResetStreamFrame
+	assert reset.final_size == u64(first[0].data.len)
+}
+
+fn test_full_stream_frame_still_fits_after_dcid_growth() {
+	for probe in [false, true] {
+		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+		defer { c.handshake.free() }
+		c.dcid = [u8(1)]
+		id := c.open_stream(true)!
+		c.write_stream(id, large_write_data(5000), true)!
+		c.congestion_control.congestion_window = c.congestion_control.bytes_in_flight + max_datagram_size
+		first := large_write_streams(mut c, c.poll(none, now)!)!
+		assert first.len == 1
+		c.dcid = []u8{len: quic_v1_max_cid_len, init: 0xd0}
+		mut result := PollResult{}
+		if probe {
+			c.send_pto_probe(.application_data, now, mut result)!
+		} else {
+			pn := ack_test_largest_sent_pn(c)
+			c.app_sent_frames.on_lost([SentPacketInfo{ packet_number: pn }])
+			c.congestion_control.congestion_window += 2 * max_datagram_size
+			c.drain_lost_frames(.application_data, now, mut result)!
+		}
+		assert large_write_streams(mut c, result)! == first
+	}
 }

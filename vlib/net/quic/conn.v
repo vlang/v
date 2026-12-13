@@ -1362,6 +1362,8 @@ fn (mut c QuicConn) handle_stop_sending_frame(frame StopSendingFrame) {
 		|| stream.send.state == .reset_sent {
 		return
 	}
+	// A partially drained write must stop at the final size reported by RESET_STREAM.
+	c.pending_stream_write.delete(frame.stream_id)
 	stream.send.mark_reset_sent(frame.error_code)
 	c.pending_stream_reset[frame.stream_id] = frame.error_code
 }
@@ -1678,13 +1680,13 @@ fn (mut c QuicConn) drain_pending_stream_writes(now u64, mut result PollResult) 
 	}
 }
 
-// stream_chunk_room is the most stream data one 1-RTT packet of this
-// connection carries in a STREAM frame of `stream_id` at `offset` without its
-// datagram exceeding max_datagram_size: the frame type, the stream ID, the
-// offset and a two-byte length (a chunk is under 16384 bytes) come out of it.
+// stream_chunk_room leaves room to retransmit the same encoded frame after
+// switching to a longer destination ID. A zero-length ID cannot be replaced.
+// The two-byte length covers any chunk under 16384 bytes.
 fn (c &QuicConn) stream_chunk_room(stream_id u64, offset u64) !int {
 	frame_overhead := 1 + varint_len(stream_id)! + varint_len(offset)! + 2
-	return int(max_datagram_size) - c.one_rtt_datagram_bound(0) - frame_overhead
+	cid_growth := if c.dcid.len == 0 { 0 } else { quic_v1_max_cid_len - c.dcid.len }
+	return int(max_datagram_size) - c.one_rtt_datagram_bound(0) - cid_growth - frame_overhead
 }
 
 // one_rtt_datagram_bound is the largest datagram build_one_rtt_packet makes
