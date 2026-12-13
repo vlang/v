@@ -1,0 +1,127 @@
+name: C standard matrix
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: c-standard-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-v:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Use versions that accept the final c23 and gnu23 spellings.
+        cc: [gcc-14, clang-18]
+        std: [c99, c11, c17, c23, gnu99, gnu11, gnu17, gnu23]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: false
+      - name: Build V and run a program with the selected dialect
+        env:
+          CC: ${{ matrix.cc }}
+          STD: ${{ matrix.std }}
+        run: |
+          set -euo pipefail
+          ./v -cc "$CC" -std "$STD" -gc none -o v_std cmd/v
+          printf 'module main\nfn main() { println("hi") }\n' > "$RUNNER_TEMP/hello.v"
+          output=$(./v_std -cc "$CC" -std "$STD" -gc none run "$RUNNER_TEMP/hello.v")
+          test "$output" = hi
+
+  # The compiler and native helpers still contain C99 loop declarations.
+  # Exercise GNU89 on an executable without those dependencies.
+  older-dialects:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc-14, clang-18]
+        std: [gnu89]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: false
+      - name: Build and run a program in the selected dialect
+        env:
+          CC: ${{ matrix.cc }}
+          STD: ${{ matrix.std }}
+        run: |
+          set -euo pipefail
+          printf 'module main\nfn main() { println("hi") }\n' > "$RUNNER_TEMP/hello.v"
+          output=$(./v -cc "$CC" -std "$STD" -gc none run "$RUNNER_TEMP/hello.v")
+          test "$output" = hi
+      - name: Check self-compilation or the known C89 blocker
+        env:
+          CC: ${{ matrix.cc }}
+          STD: ${{ matrix.std }}
+        run: |
+          set -euo pipefail
+          if ./v -cc "$CC" -std "$STD" -gc none -o v_older cmd/v >build.log 2>&1; then
+            output=$(./v_older -cc "$CC" -std "$STD" -gc none run "$RUNNER_TEMP/hello.v")
+            test "$output" = hi
+          else
+            cat build.log
+            if [[ "$STD" == gnu89 && "$CC" == gcc-* ]]; then
+              grep -Fq 'posix_spawn_nix.c' build.log
+              grep -Fq 'loop initial declarations are only allowed in C99' build.log
+            elif [[ "$STD" == gnu89 ]]; then
+              grep -Fq "error: redefinition of 'i'" build.log
+              grep -Fq 'v3_indent_multiline' build.log
+            else
+              grep -Fq 'C89 output still requires GNU statement expression' build.log
+              grep -Fq 'select a newer standard or use -c-extensions=gnu' build.log
+            fi
+            echo "::warning::Self-compilation blocked for $CC -std=$STD (see #33342)"
+          fi
+
+  strict-c89-diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: false
+      - name: Check the strict C89 diagnostic on the compiler
+        run: |
+          set -euo pipefail
+          if ./v -cc gcc -std c89 -gc none -o v_c89 cmd/v >build.log 2>&1; then
+            ./v_c89 -cc gcc -std c89 -gc none run examples/hello_world.v
+          else
+            cat build.log
+            grep -Fq 'C89 output still requires GNU statement expression' build.log
+            grep -Fq 'select a newer standard or use -c-extensions=gnu' build.log
+          fi
+
+  compiler-downgrade-tests:
+    # The master Linux lane has no Windows bootstrap. The flag plan tests
+    # simulate MSVC and TinyCC and can also run on the Linux compiler.
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'windows-2022' || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: false
+      - name: Run compiler standard flag tests
+        shell: bash
+        run: ./v vlib/v/driver/c_compiler_flags_test.v
