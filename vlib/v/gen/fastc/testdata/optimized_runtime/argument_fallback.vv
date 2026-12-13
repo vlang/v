@@ -1,0 +1,19 @@
+module main
+struct Record {
+	next &Record = unsafe { nil }
+	value int
+}
+fn read_int(value int) int { return value }
+fn read_pointer(value &Record) int { return value.value }
+fn read_bool(value bool) bool { return value }
+fn read_string(value string) string { return value }
+fn main() {
+	tail := &Record{value: 9}
+	head := &Record{next: tail, value: 5}
+	assert read_pointer(head.next) == 9
+	assert read_int(head.next.value) == 9
+	assert read_int(head.next.value + head.value) == 14
+	assert read_int(head.next.value & 7) == 1
+	assert read_bool(head.value > 3)
+	assert read_string("literal") == "literal"
+}

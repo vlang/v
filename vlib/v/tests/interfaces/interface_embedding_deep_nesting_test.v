@@ -413,3 +413,79 @@ fn test_deep_nested_interface_embeddings() {
 	dump(i)
 	assert i.m999() == 999
 }
+
+// Declare Re before its embedded interfaces and Fe after them to check both
+// declaration orders for the same diamond-shaped hierarchy.
+interface Re {
+	DiamondLeft
+	DiamondRight
+	m_ie() int
+}
+
+interface DiamondLeft {
+	DiamondBase
+	m1() int
+}
+
+interface DiamondRight {
+	DiamondBase
+	m2() int
+}
+
+interface DiamondBase {
+	m0() int
+}
+
+interface Fe {
+	DiamondLeft
+	DiamondRight
+	m_ie() int
+}
+
+struct StructIE {
+	x int = 456
+}
+
+fn (s StructIE) m0() int {
+	println(@METHOD)
+	return 0
+}
+
+fn (s StructIE) m1() int {
+	println(@METHOD)
+	return 1
+}
+
+fn (s StructIE) m2() int {
+	println(@METHOD)
+	return 2
+}
+
+fn (s StructIE) m_ie() int {
+	println(@METHOD)
+	return 3
+}
+
+fn test_ie_recursive_forward() {
+	i := Fe(StructIE{})
+	eprintln(i)
+	assert 0 == i.m0()
+	assert 1 == i.m1()
+	assert 2 == i.m2()
+	assert 3 == i.m_ie()
+	if i is StructIE {
+		assert i.x == 456
+	}
+}
+
+fn test_ie_recursive_backward() {
+	i := Re(StructIE{})
+	eprintln(i)
+	assert 0 == i.m0()
+	assert 1 == i.m1()
+	assert 2 == i.m2()
+	assert 3 == i.m_ie()
+	if i is StructIE {
+		assert i.x == 456
+	}
+}

@@ -180,8 +180,8 @@ fn create_server_socket(addr net.Addr) !int {
 
 	set_blocking(server_fd, false)
 
-	// Enable SO_REUSEADDR and SO_REUSEPORT
-	opt := 1
+	// Enable SO_REUSEADDR and SO_REUSEPORT. The option is a C `int`.
+	opt := i32(1)
 	if C.setsockopt(server_fd, C.SOL_SOCKET, C.SO_REUSEADDR, &opt, sizeof(opt)) < 0 {
 		eprintln(@LOCATION)
 		C.perror(c'setsockopt SO_REUSEADDR failed')
@@ -519,13 +519,17 @@ fn flush_batch(mut w Worker, fd int, mut cs ConnState) FlushResult {
 	return .drained
 }
 
-// park_write arms the write deadline (once), subscribes the fd to EPOLLOUT so the
+// park_write (re)arms the write deadline, subscribes the fd to EPOLLOUT so the
 // unfinished batch resumes on the next writable edge, and keeps the response
-// counted as in-flight.
+// counted as in-flight. Each park restarts the deadline: the writable edge that
+// resumed the batch means the peer accepted more of the response, so the timeout
+// limits how long the peer stops reading, not the length of a large transfer.
 fn park_write(mut w Worker, fd int, mut cs ConnState) FlushResult {
-	if w.server.timeout_in_seconds > 0 && cs.write_start_ns == 0 {
+	if w.server.timeout_in_seconds > 0 {
+		if cs.write_start_ns == 0 {
+			w.parked++
+		}
 		cs.write_start_ns = time.sys_mono_now()
-		w.parked++
 	}
 	mark_active(mut w, mut cs)
 	// Pause reads while this response owns the wire. Re-enabling EPOLLIN after the
@@ -971,7 +975,7 @@ fn handle_accept_loop(mut w Worker) {
 			break
 		}
 		// Enable TCP_NODELAY for lower latency.
-		opt := 1
+		opt := i32(1)
 		C.setsockopt(client_fd, C.IPPROTO_TCP, C.TCP_NODELAY, &opt, sizeof(opt))
 		if add_fd_to_epoll(w.epoll_fd, client_fd, u32(C.EPOLLIN | C.EPOLLET)) == -1 {
 			close_socket(client_fd)
@@ -984,8 +988,12 @@ fn handle_accept_loop(mut w Worker) {
 
 // sweep_timeouts closes connections whose read/write deadline elapsed. Only runs
 // when something is parked, at most once per epoll wait timeout interval.
+// Deadlines are judged against `polled_at`, the time epoll_wait last returned, not
+// against the end of the batch: a slow handler (e.g. hashing a large static file)
+// can keep this thread busy while other peers keep reading, and their readiness
+// is only reported by the next epoll_wait.
 @[direct_array_access]
-fn sweep_timeouts(mut w Worker) {
+fn sweep_timeouts(mut w Worker, polled_at i64) {
 	if w.server.timeout_in_seconds <= 0 || w.parked == 0 {
 		return
 	}
@@ -1000,10 +1008,10 @@ fn sweep_timeouts(mut w Worker) {
 		if unsafe { cs == nil } {
 			continue
 		}
-		if cs.read_start_ns > 0 && now - cs.read_start_ns >= timeout_ns {
+		if cs.read_start_ns > 0 && polled_at - cs.read_start_ns >= timeout_ns {
 			C.send(fd, status_408_response.data, status_408_response.len, C.MSG_NOSIGNAL)
 			close_conn(mut w, fd)
-		} else if cs.write_start_ns > 0 && now - cs.write_start_ns >= timeout_ns {
+		} else if cs.write_start_ns > 0 && polled_at - cs.write_start_ns >= timeout_ns {
 			close_conn(mut w, fd)
 		}
 	}
@@ -1049,6 +1057,7 @@ fn process_events(server &Server, epoll_fd int, listen_fd int) {
 			}
 		}
 		num_events := C.epoll_wait(epoll_fd, &events[0], events.len, wait_ms)
+		polled_at := if server.timeout_in_seconds > 0 { i64(time.sys_mono_now()) } else { i64(0) }
 		if num_events < 0 {
 			if C.errno == C.EINTR {
 				continue
@@ -1106,7 +1115,7 @@ fn process_events(server &Server, epoll_fd int, listen_fd int) {
 				serve_conn(mut w, fd, mut cs)
 			}
 		}
-		sweep_timeouts(mut w)
+		sweep_timeouts(mut w, polled_at)
 	}
 }
 

@@ -18,20 +18,19 @@ checksum=0e9483900e92cd5de8fd48d16bf9200145a61f7fd5be542a5ac81d8a9516eb9c
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/v-msan-sqlite.XXXXXX")
 trap 'rm -rf "$build_dir"' EXIT
 archive="sqlite-autoconf-$version.tar.gz"
-curl --fail --location --output "$build_dir/$archive" \
-  "https://www.sqlite.org/2026/$archive"
-printf '%s  %s\n' "$checksum" "$build_dir/$archive" | sha256sum --check
+bash "$(dirname "$0")/fetch_msan_source.sh" sqlite "$checksum" \
+  "https://www.sqlite.org/2026/$archive" "$build_dir/$archive"
 tar -xzf "$build_dir/$archive" -C "$build_dir"
 cd "$build_dir/sqlite-autoconf-$version"
 
 # Configure probes describe the host ABI. Instrument only the library so that
 # configure does not need to execute MemorySanitizer probe programs.
 cc=${CC:-clang}
-CC="$cc" CFLAGS='-O1 -g -fno-omit-frame-pointer' ./configure \
+CC="$cc" CFLAGS='-O1 -gline-tables-only -fno-omit-frame-pointer' ./configure \
   --prefix="$prefix" --disable-readline --disable-static --soname=legacy
-msan_cflags='-O1 -g -fno-omit-frame-pointer -fsanitize=memory'
-make -j2 libsqlite3.so CFLAGS="$msan_cflags" LDFLAGS='-fsanitize=memory'
-make install-dll install-headers install-pc \
+# Skip optimization passes for the instrumented SQLite test library.
+msan_cflags='-O0 -gline-tables-only -fno-omit-frame-pointer -fsanitize=memory'
+MAKEFLAGS="${MAKEFLAGS:--j2}" make install-dll install-headers install-pc \
   CFLAGS="$msan_cflags" LDFLAGS='-fsanitize=memory'
 
 # Select the instrumented library only for programs linked through pkg-config.

@@ -49,3 +49,43 @@ fn test_decode_with_comptime_vmod_file() {
 	assert mod.repo_url == 'https://github.com/vlang/v'
 	assert mod.license == 'MIT'
 }
+
+fn test_require_vprod_manifest_field() {
+	required := vmod.decode("Module { require_vprod: true, name: 'app' }")!
+	assert required.require_vprod
+	assert required.name == 'app'
+	assert vmod.decode(vmod.encode(required))!.require_vprod
+
+	disabled := vmod.decode('Module { require_vprod: false }')!
+	assert !disabled.require_vprod
+	assert !vmod.decode('Module {}')!.require_vprod
+	assert !vmod.encode(disabled).contains('require_vprod')
+
+	for invalid in ["'true'", '1', 'yes', '[]'] {
+		vmod.decode('Module { require_vprod: ${invalid} }') or {
+			assert err.msg().contains('value of field "require_vprod" must be a boolean')
+			continue
+		}
+		assert false, 'accepted require_vprod: ${invalid}'
+	}
+}
+
+fn test_value_semantics_manifest_field() {
+	library := vmod.decode("Module { name: 'ui2', value_semantics: true }")!
+	assert library.value_semantics
+	assert library.name == 'ui2'
+	assert vmod.decode(vmod.encode(library))!.value_semantics
+
+	disabled := vmod.decode('Module { value_semantics: false }')!
+	assert !disabled.value_semantics
+	assert !vmod.decode('Module {}')!.value_semantics
+	assert !vmod.encode(disabled).contains('value_semantics')
+
+	for invalid in ["'true'", '1', '[]'] {
+		vmod.decode('Module { value_semantics: ${invalid} }') or {
+			assert err.msg().contains('value of field "value_semantics" must be a boolean')
+			continue
+		}
+		assert false, 'accepted value_semantics: ${invalid}'
+	}
+}

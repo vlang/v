@@ -1,0 +1,112 @@
+module main
+
+import flat
+import templates
+
+fn C.malloc(uint) voidptr
+fn memdup(source voidptr, size i64) voidptr {
+    destination := C.malloc(uint(size))
+    return C.memcpy(destination, source, uint(size))
+}
+fn check_pointer_array() {
+    mut first := u8(65)
+    mut second := u8(66)
+    mut arguments := []&char{cap: 1}
+    arguments << &char(&first)
+    arguments << &char(&second)
+    arguments << &char(unsafe { nil })
+    if arguments.len != 3 { C.exit(1) }
+    if arguments[0] != &char(&first) || arguments[1] != &char(&second) { C.exit(2) }
+    if arguments[2] != &char(unsafe { nil }) { C.exit(3) }
+    if unsafe { *arguments[0] } != char(65) || unsafe { *arguments[1] } != char(66) { C.exit(4) }
+    mut environment := []voidptr{cap: 1}
+    original := voidptr(&first)
+    environment << original
+    environment << voidptr(unsafe { nil })
+    if environment.len != 2 || environment[0] != original { C.exit(5) }
+    if environment[1] != voidptr(unsafe { nil }) { C.exit(6) }
+    mut copied := voidptr(unsafe { nil })
+    C.memcpy(&copied, &original, sizeof(voidptr))
+    if copied != original { C.exit(7) }
+    pointers := {"first": original}
+    if pointers["first"] != original { C.exit(8) }
+    if pointers["missing"] != voidptr(unsafe { nil }) { C.exit(9) }
+}
+
+fn write(code u32, mut buffer &u8) int {
+    unsafe {
+        buffer[0] = u8(code)
+        buffer[1] = 0
+    }
+    return 1
+}
+fn forward(code u32, mut buffer &u8) int {
+    length := write(code, mut buffer)
+    unsafe { buffer[length] = 0 }
+    return length
+}
+fn replace(mut buffer &u8, replacement &u8) {
+    buffer = replacement
+}
+fn increment(mut value int) { value++ }
+fn check_mut_pointer() {
+    mut first := [8]u8{}
+    mut second := [8]u8{}
+    mut pointer := &first[0]
+    if forward(65, mut pointer) != 1 { C.exit(1) }
+    if first[0] != 65 || first[1] != 0 || pointer != &first[0] { C.exit(2) }
+    replace(mut pointer, &second[0])
+    if pointer != &second[0] { C.exit(3) }
+    if forward(66, mut pointer) != 1 { C.exit(4) }
+    if second[0] != 66 || first[0] != 65 { C.exit(5) }
+    mut value := 9
+    increment(mut value)
+    if value != 10 { C.exit(6) }
+}
+
+struct Profile { first i64 second i64 }
+const reserved = {"i8": true, "array": true, "available": false}
+const profile = Profile{first: 17, second: 23}
+const number = i64(71)
+fn contains(name string) bool { return name in reserved }
+fn total(value &Profile) i64 { return value.first + value.second }
+fn make_profile() Profile { return Profile{first: 31, second: 37} }
+fn check_const_map() {
+    for i := 0; i < 100; i++ {
+        if !contains("i8") || !contains("array") || !contains("available") { C.exit(1) }
+        if contains("missing") || "missing" in reserved { C.exit(2) }
+        if !reserved["i8"] { C.exit(3) }
+        if reserved["available"] { C.exit(9) }
+        if reserved["missing"] { C.exit(10) }
+    }
+    keys := reserved.keys()
+    if keys.len != 3 || "i8" !in keys || "array" !in keys || "available" !in keys { C.exit(4) }
+    if total(&profile) != 40 { C.exit(5) }
+    number_address := &number
+    if unsafe { *number_address } != 71 { C.exit(11) }
+    created := &make_profile()
+    if total(created) != 68 { C.exit(6) }
+    mut local := i64(41)
+    address := &(local)
+    unsafe { *address = 43 }
+    if local != 43 { C.exit(7) }
+    mut other := i64(47)
+    mut pointer := &local
+    pointer_address := &(pointer)
+    unsafe { *pointer_address = &other }
+    if pointer != &other || unsafe { *pointer } != 47 { C.exit(8) }
+}
+
+fn C.alarm(u32) u32
+const node_payload_max_chunks = 2
+
+fn check_payload_table() {
+    C.alarm(10)
+    C.exit(flat.verify())
+}
+
+fn check_fixed_array_lengths() {
+    verify := templates.verify()
+    if verify != 0 { C.exit(verify) }
+    if templates.bytes.len != 12 || templates.slot_size != 16 { C.exit(2) }
+}

@@ -1,6 +1,5 @@
 module types
 
-import os
 import v.parser
 import v.pref
 
@@ -33,12 +32,12 @@ fn test_integer_queries_preserve_call_types_and_diagnostics() {
 		'fn accept(a u8, b i8) {}\nfn main() { accept(256, 128); accept(-1, -129) }',
 	]
 	for index, source in cases {
+		path := 'call_integer_query_${index}.v'
+		input := 'module main\n' + source + '\n'
 		for scoped in [false, true] {
 			for trusted in [false, true] {
-				path := os.join_path(os.vtmp_dir(), 'call_integer_query_${index}.v')
-				os.write_file(path, 'module main\n' + source + '\n')!
 				mut p := parser.Parser.new(pref.new_preferences())
-				a := p.parse_file(path)
+				a := p.parse_text(path, input)
 				assert p.diagnostics.len == 0, '${index}: ${p.diagnostics}'
 				mut tc := TypeChecker.new(a)
 				tc.scope_parallel_check_workers = scoped
@@ -46,7 +45,6 @@ fn test_integer_queries_preserve_call_types_and_diagnostics() {
 				_ = tc.check_semantics_opt(false)
 				tc.trust_checked_expr_types = trusted
 				tc.annotate_types()
-				os.rm(path) or {}
 				expected_errors := [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 3, 1, 0, 1, 0, 2, 0,
 					0, 0, 0, 0, 1]
 				assert tc.errors.len == expected_errors[index], '${index}: ${tc.errors}'

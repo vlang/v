@@ -577,7 +577,7 @@ fn (c &Checker) check_quoted_escapes(q ast.Quoted) ! {
 				// Long type Unicode (\UXXXXXXXX) is a maximum of 10 chars: '\' + 'U' + 8 hex characters
 				// we pass in 10 characters from the `u`/`U` which is the longest possible sequence
 				// of 9 chars plus one extra.
-				if s.remaining() >= 10 {
+				if s.remaining() >= 11 {
 					pos := s.state().pos
 					c.check_unicode_escape(s.text[pos..pos + 11]) or {
 						st := s.state()

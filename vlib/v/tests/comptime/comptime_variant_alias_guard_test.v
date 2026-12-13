@@ -100,27 +100,42 @@ fn test_variant_guard_still_rejects_invalid_concrete_returns() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
-	source := 'type Choice = i32 | string
-fn extract[T](value T) i32 {
-	\$for variant in T.variants {
+	source := r'type Choice = i32 | string
+fn extract_literal[T](value T) i32 {
+	$for variant in T.variants {
 		if value is variant {
-			\$if variant.typ is VARIANT_TYPE {
-				RETURN_BODY
+			$if variant.typ is i32 {
+				return "bad"
 			}
 		}
 	}
 	return -1
 }
-fn main() { _ = extract(Choice(i32(42))) }
+fn extract_alias[T](value T) i32 {
+	$for variant in T.variants {
+		if value is variant {
+			$if variant.typ is string {
+				local := value
+				alias := local
+				return alias
+			}
+		}
+	}
+	return -1
+}
+fn main() {
+	_ = extract_literal(Choice(i32(42)))
+	_ = extract_alias(Choice(i32(42)))
+}
 '
-	for variant_type, body in {
-		'i32':    'return "bad"'
-		'string': 'local := value\n\t\t\t\talias := local\n\t\t\t\treturn alias'
-	} {
-		os.write_file(path, source.replace('VARIANT_TYPE', variant_type).replace('RETURN_BODY', body))!
-		result := os.exec([@VEXE, '-o', os.join_path(root, 'main.c'), path])
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('cannot use `string` as type `i32` in return argument'), result.output
+	os.write_file(path, source)!
+	result := os.exec([@VEXE, '-no-builtin', '-check', path])
+	assert result.exit_code == 1, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains('error: cannot use `string` as type `i32` in return argument'))
+	for statement in ['return "bad"', 'return alias'] {
+		offset := source.index(statement) or { panic('missing ${statement} in the fixture') }
+		line := source[..offset].count('\n') + 1
+		assert diagnostics.any(it.contains('main.v:${line}:')), result.output
 	}
 }
 

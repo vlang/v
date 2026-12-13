@@ -4,15 +4,6 @@ import os
 import time
 import v.cmdexec
 
-fn testsuite_begin() {
-	// This file checks Windows C with the MinGW gcc, which rejects the MSVC flavor
-	// (intrinsics, CRT linkage) that `-cc msvc`, the VFLAGS of the MSVC CI jobs,
-	// writes; let these generations use the default compiler.
-	if os.getenv('VFLAGS').contains('msvc') {
-		os.unsetenv('VFLAGS')
-	}
-}
-
 fn test_windows_file_and_console_outputs_match_sdk_pointer_types() ! {
 	cc_name := $if windows { 'gcc' } $else { 'x86_64-w64-mingw32-gcc' }
 	cc := os.find_abs_path_of_executable(cc_name) or { return }
@@ -21,10 +12,18 @@ fn test_windows_file_and_console_outputs_match_sdk_pointer_types() ! {
 	defer { os.rmdir_all(root) or {} }
 	v_args := ['-gc', 'none', '-nocache', '-os', 'windows', '-arch', 'amd64']
 	cc_args := ['-std=gnu11', '-Werror=incompatible-pointer-types', '-fsyntax-only']
+	// MinGW checks the generated C with its own SDK and CRT.
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
+	}
 	// vmcp also captures compiler output through ReadFile.
 	vmcp_c := os.join_path(root, 'vmcp.c')
-	vmcp := cmdexec.run(@VEXE, [...v_args, '-o', vmcp_c,
-		os.join_path(@VEXEROOT, 'cmd', 'tools', 'vmcp')])
+	vmcp := cmdexec.run_in_merged_with_env(@VEXE, [...v_args, '-o', vmcp_c,
+		os.join_path(@VEXEROOT, 'cmd', 'tools', 'vmcp')], '', environment)
 	assert vmcp.exit_code == 0, vmcp.output
 	vmcp_checked := os.exec([cc, ...cc_args, '-I',
 		os.join_path(@VEXEROOT, 'thirdparty', 'mbedtls', 'include'), '-I',
@@ -58,7 +57,7 @@ fn main() {
 	fifo.close()
 }
 ')!
-	compiled := cmdexec.run(@VEXE, [...v_args, '-o', generated, source])
+	compiled := cmdexec.run_in_merged_with_env(@VEXE, [...v_args, '-o', generated, source], '', environment)
 	assert compiled.exit_code == 0, compiled.output
 	checked := os.exec([cc, ...cc_args, generated])
 	assert checked.exit_code == 0, checked.output

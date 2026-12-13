@@ -25,13 +25,28 @@ fn test_invalid_archive_metadata_and_payload_return_errors() {
 	validation_archive(path, 'entry.txt', .no_compression)
 	original := os.read_bytes(path)!
 	central := validation_u32(original, original.len - 6)
-	// Independently damage the record count, name bounds, local header, and payload.
-	for pos in [original.len - 12, central + 28, 0, 30 + 'entry.txt'.len] {
+	// Damage to the central directory, the record count or the name bounds, is
+	// reported when the archive is opened.
+	for pos in [original.len - 12, central + 28] {
 		mut bytes := original.clone()
 		bytes[pos] ^= 0xff
 		os.write_file_array(path, bytes)!
 		mut rejected := false
 		szip.open(path, .no_compression, .read_only) or { rejected = true }
+		assert rejected, 'invalid archive byte at ${pos} was accepted'
+	}
+	// Entries are only read when asked for, so damage to the local header or
+	// the payload is reported when the entry is read.
+	payload_start := 30 + int(validation_u16(original, 26)) + int(validation_u16(original, 28))
+	for pos in [0, payload_start] {
+		mut bytes := original.clone()
+		bytes[pos] ^= 0xff
+		os.write_file_array(path, bytes)!
+		mut z := szip.open(path, .no_compression, .read_only)!
+		z.open_entry('entry.txt')!
+		mut rejected := false
+		z.read_entry() or { rejected = true }
+		z.close()
 		assert rejected, 'invalid archive byte at ${pos} was accepted'
 	}
 }
@@ -163,6 +178,7 @@ fn test_entries_with_data_descriptors_roundtrip() {
 		assert validation_u16(flushed, 6) == 0x0800
 		assert validation_u16(flushed, flushed_central + 8) == 0x0800
 		mut reader := szip.open(path, .no_compression, .read_only)!
+		defer { reader.close() }
 		reader.open_entry('résumé/東京.txt')!
 		reader.read_entry_buf(contents.data, contents.len)!
 		assert contents.bytestr() == 'archive contents'.repeat(20)
@@ -214,6 +230,7 @@ fn test_append_preserves_existing_name_encoding() {
 		assert validation_u16(bytes, new_central + 8) == expected
 		assert bytes[30..30 + 'résumé/東京.txt'.len] == original[30..30 + 'résumé/東京.txt'.len]
 		mut reader := szip.open(path, .no_compression, .read_only)!
+		defer { reader.close() }
 		reader.open_entry('new.txt')!
 		mut contents := []u8{len: int(reader.size())}
 		reader.read_entry_buf(contents.data, contents.len)!

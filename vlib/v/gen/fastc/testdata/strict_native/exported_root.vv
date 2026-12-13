@@ -1,0 +1,5 @@
+module main
+import helper
+@[export: "native_api"]
+pub fn entry() i32 { return helper.step() }
+fn main() {}

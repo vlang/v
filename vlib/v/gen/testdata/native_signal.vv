@@ -1,0 +1,59 @@
+module main
+
+$if macos {
+struct C.stack_t {
+    ss_sp voidptr
+    ss_size uint
+    ss_flags int
+}
+} $else {
+struct C.stack_t {
+    ss_sp voidptr
+    ss_flags int
+    ss_size uint
+}
+}
+fn C.exit(int)
+fn C.sigaltstack(voidptr, &C.stack_t) int
+fn C.raise(int) int
+fn C.v_install_segfault_handler(voidptr, voidptr)
+fn fallback(signal int) {
+    if signal != 11 { C.exit(1) }
+    mut stack := C.stack_t{}
+    if C.sigaltstack(unsafe { nil }, &stack) != 0 { C.exit(2) }
+    if stack.ss_flags & 1 == 0 { C.exit(3) }
+    C.exit(77)
+}
+fn C.signal(int, voidptr) voidptr
+fn existing(signal int) { C.exit(78) }
+fn unexpected_fallback(signal int) { C.exit(1) }
+
+__global g_main_argc = int(0)
+__global g_main_argv = unsafe { nil }
+fn arguments() []string { return []string{} }
+
+fn check_alternate() {
+    C.v_install_segfault_handler(voidptr(fallback), unsafe { nil })
+    C.raise(11)
+    C.exit(4)
+}
+
+fn check_preserve() {
+    C.signal(11, voidptr(existing))
+    C.v_install_segfault_handler(voidptr(unexpected_fallback), unsafe { nil })
+    C.raise(11)
+    C.exit(2)
+}
+
+fn main() {
+	args := arguments()
+	if args.len != 2 { C.exit(100) }
+	case_name := args[1]
+	if case_name == "alternate" {
+		check_alternate()
+	} else if case_name == "preserve" {
+		check_preserve()
+	} else {
+		C.exit(101)
+	}
+}

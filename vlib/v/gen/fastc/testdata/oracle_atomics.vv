@@ -1,0 +1,16 @@
+module atomics
+#include "@DIR/atomic_host.h"
+fn C.vinix_add64(voidptr, u64) u64
+fn C.vinix_cas64(voidptr, u64, u64) u64
+fn C.vinix_add32(voidptr, u32) u32
+fn C.vinix_cas32(voidptr, u32, u32) u32
+pub fn inc[T](mut value T) T {
+	if sizeof(T) == 4 { return unsafe { T(C.vinix_add32(voidptr(value), 1)) } }
+	return unsafe { T(C.vinix_add64(voidptr(value), 1)) }
+}
+pub fn cas[T](mut value T, expected T, desired T) bool {
+	if sizeof(T) == 4 {
+		return unsafe { C.vinix_cas32(voidptr(value), u32(expected), u32(desired)) == u32(expected) }
+	}
+	return unsafe { C.vinix_cas64(voidptr(value), u64(expected), u64(desired)) == u64(expected) }
+}

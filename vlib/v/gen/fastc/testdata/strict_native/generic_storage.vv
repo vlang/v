@@ -1,0 +1,18 @@
+module storage
+pub struct Charge {
+pub mut:
+    bytes u64
+}
+pub fn reserve[T](mut values []T, mut charge Charge, required int) ? {
+    if required < 0 { return none }
+    element_bytes := u64(sizeof(T))
+    charge.bytes += u64(required) * element_bytes
+    values.ensure_cap(required)
+}
+pub struct Cache {
+pub mut:
+    charge Charge
+}
+pub fn (mut cache Cache) reserve[T](mut values []T, required int) ? {
+    reserve(mut values, mut cache.charge, required)?
+}

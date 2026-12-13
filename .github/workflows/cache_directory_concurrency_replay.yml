@@ -1,0 +1,67 @@
+name: Cache directory concurrency native replay
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cache_directory_concurrency_replay.yml'
+      - 'vlib/v/modulecache/cache_directory_concurrency_test.v'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 7d16695871dc61b773a9c77afe5edc1dfe1adf1a
+          persist-credentials: false
+      - name: Build exact candidate
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = 7d16695871dc61b773a9c77afe5edc1dfe1adf1a
+          test "$(git hash-object vlib/os/os.v)" = de15dcc61c171091191f9bdf2344c53fdfefdc4d
+          test "$(git hash-object vlib/v/modulecache/cache_directory_concurrency_test.v)" = 174db2db25c7f9b131352fd94d50a6693cc7f555
+          make
+          ./v -version
+          ./v fmt -verify vlib/v/modulecache/cache_directory_concurrency_test.v
+      - name: Reproduce old directory race and verify corrected cache publication
+        env:
+          CC_ROLE: ${{ matrix.cc }}
+        run: |
+          set -euxo pipefail
+          trap 'git restore -- vlib/os/os.v' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("vlib/os/os.v")
+          s = p.read_text()
+          old = "\t\t\tif is_dir(p) {\n\t\t\t\tcontinue\n\t\t\t}\n"
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, "", 1))
+          PY
+          ./v -cc "$CC_ROLE" -prod -stats -skip-running -o "$RUNNER_TEMP/cache-old" vlib/v/modulecache/cache_directory_concurrency_test.v
+          reproduced=0
+          for i in $(seq 1 10); do
+            set +e
+            "$RUNNER_TEMP/cache-old" > "$RUNNER_TEMP/old-$i.log" 2>&1
+            status=$?
+            set -e
+            cat "$RUNNER_TEMP/old-$i.log"
+            if [ "$status" -ne 0 ]; then
+              grep -F 'v3 module cache directory is unavailable' "$RUNNER_TEMP/old-$i.log"
+              reproduced=1
+              break
+            fi
+          done
+          test "$reproduced" = 1
+          git restore -- vlib/os/os.v
+          test "$(git hash-object vlib/os/os.v)" = de15dcc61c171091191f9bdf2344c53fdfefdc4d
+          ./v -cc "$CC_ROLE" -prod -stats vlib/v/modulecache/cache_directory_concurrency_test.v
+          ./v -cc "$CC_ROLE" -prod -stats vlib/os/mkdir_params_test.v
+          ./v -cc "$CC_ROLE" -silent test vlib/v/modulecache/

@@ -2351,7 +2351,8 @@ fn main() {
 	assert set_check >= 0, set_body
 	assert set_default > set_check, set_body
 	set_guard := set_body[set_check..set_default]
-	assert set_guard.contains('?') || set_guard.contains('if (!') || set_guard.contains('== NULL)'), set_body
+	assert set_guard.contains('?') || set_guard.contains('if (!') || set_guard.contains('== NULL)')
+		|| set_guard.contains('== V_NULL)'), set_body
 }
 
 fn test_recursive_interface_auto_str_uses_helper() {
@@ -6365,7 +6366,9 @@ fn test_json2_reflected_fields_keep_independent_decoder_specializations() {
 	// Each field is decoded by the helper specialized for its own type.
 	assert c_code.contains('json2__Decoder_string__decode_struct_field(decoder, &val->lang'), c_code
 	assert c_code.contains('json2__Decoder_Result__decode_struct_field(decoder, &val->result'), c_code
-	assert c_code.contains('json2__Decoder_Result__decode_value(decoder, target)'), c_code
+	// The inlined decode wrapper forwards the reflected field directly.
+	body := c_fn_body(c_code, '__v_result json2__Decoder_Result__decode_struct_field(json2__Decoder* decoder, main__Result* field, bool is_raw, bool is_required, string field_name) {')
+	assert body.contains('json2__Decoder_Result__decode_value(decoder, field)'), body
 }
 
 fn test_json2_main_and_imported_type_homonyms() {

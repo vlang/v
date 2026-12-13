@@ -12,6 +12,10 @@ fn testsuite_begin() {
 	match os.args[2] {
 		'server' { serve_stdio_listen_probe() or { panic(err) } }
 		'client' { run_stdio_listen_probe() or { panic(err) } }
+		'oversized' {
+			println('x'.repeat(12 * 1024))
+			println('{"jsonrpc":"2.0","method":"ping"}')
+		}
 		else { panic('expected server or client mode') }
 	}
 	exit(0)
@@ -131,20 +135,19 @@ fn test_parse_sse_messages_reads_json_rpc_events() {
 }
 
 fn test_stdio_messages_handle_partial_reads() {
-	payload := new_notification('notifications/initialized', empty).encode()
-	frame := encode_stdio_message(payload)
-	assert frame.ends_with('\n')
-	mut buffer := frame[..frame.len - 1]
-
-	try_extract_stdio_message(buffer) or { assert err.msg() == NoFrameError{}.msg() }
-
-	buffer += frame[frame.len - 1..]
-	extracted := try_extract_stdio_message(buffer)!
-	buffer = extracted.remaining
-	message := extracted.message
-
-	assert buffer == ''
-	assert decode_notification(message)!.method == 'notifications/initialized'
+	first := new_notification('first', empty).encode()
+	second := new_notification('second', empty).encode()
+	third := new_notification('third', empty).encode()
+	mut framer := new_stdio_framer(first.len + 1)
+	framer.chunk = '${first}\r'.bytes()
+	assert framer.next()! == ''
+	framer.chunk = '\n${second}\n${third[..12]}'.bytes()
+	assert framer.next()! == first
+	assert framer.next()! == second
+	assert framer.next()! == ''
+	framer.chunk = '${third[12..]}\n'.bytes()
+	assert framer.next()! == third
+	assert framer.next()! == ''
 }
 
 fn test_stdio_messages_strip_embedded_newlines() {
@@ -154,14 +157,69 @@ fn test_stdio_messages_strip_embedded_newlines() {
 }
 
 fn test_stdio_messages_skip_blank_lines() {
-	first := encode_stdio_message(new_notification('a', empty).encode())
-	second := encode_stdio_message(new_notification('b', empty).encode())
-	buffer := first + '\n\n' + second
+	payload := new_notification('ping', empty).encode()
+	mut framer := new_stdio_framer(0)
+	framer.chunk = '\n'.repeat(100_000).bytes()
+	assert framer.next()! == ''
+	framer.chunk = ' \t \r\n \t'.bytes()
+	assert framer.next()! == ''
+	assert framer.pending.len == 0
+	framer.chunk = '\n \t${payload} \t\r\n'.bytes()
+	assert framer.next()! == payload
+	assert framer.next()! == ''
+}
 
-	frame_a := try_extract_stdio_message(buffer)!
-	assert decode_notification(frame_a.message)!.method == 'a'
-	frame_b := try_extract_stdio_message(frame_a.remaining)!
-	assert decode_notification(frame_b.message)!.method == 'b'
+fn test_stdio_messages_accept_a_large_frame_at_the_byte_limit() {
+	payload := '{"jsonrpc":"2.0","method":"ping","params":{"padding":"${'x'.repeat(256 * 1024)}"}}'
+	mut framer := new_stdio_framer(payload.len)
+	for start := 0; start < payload.len; start += 4096 {
+		end := if start + 4096 < payload.len { start + 4096 } else { payload.len }
+		framer.chunk = payload[start..end].bytes()
+		assert framer.next()! == ''
+	}
+	framer.chunk = '\n'.bytes()
+	assert framer.next()! == payload
+}
+
+fn test_stdio_messages_count_whitespace_and_discard_oversized_frames() {
+	mut framer := new_stdio_framer(64)
+	framer.chunk = 'x'.repeat(64).bytes()
+	assert framer.next()! == ''
+	framer.chunk = ' '.bytes()
+	framer.next() or { assert err.code() == invalid_request.code }
+	assert framer.pending.len == 0
+	capacity := framer.pending.cap
+	for _ in 0 .. 64 {
+		framer.chunk = 'x'.repeat(4096).bytes()
+		assert framer.next()! == ''
+		assert framer.pending.cap == capacity
+	}
+	framer.chunk = '\r\n{}\n'.bytes()
+	assert framer.next()! == '{}'
+
+	mut whitespace := new_stdio_framer(4)
+	whitespace.chunk = ' \t \t'.bytes()
+	assert whitespace.next()! == ''
+	assert whitespace.pending.len == 0
+	whitespace.chunk = ' \n{}\n'.bytes()
+	whitespace.next() or { assert err.code() == invalid_request.code }
+	assert whitespace.next()! == '{}'
+}
+
+fn test_stdio_process_rejects_an_oversized_frame_and_reads_the_next_frame() {
+	mut client := connect_stdio(os.executable(), [stdio_listen_probe, 'oversized'],
+		max_stdio_frame_bytes: 64
+	)!
+	defer {
+		client.close()
+	}
+	message := client.transport.receive() or {
+		assert err.code() == invalid_request.code
+		assert err.msg() == 'mcp.stdio: frame exceeds 64 bytes'
+		''
+	}
+	assert message == ''
+	assert decode_notification(client.transport.receive()!)!.method == 'ping'
 }
 
 fn test_close_delegates_to_the_transport() {

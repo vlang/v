@@ -18,6 +18,9 @@ fn test_tcc_native_epoll_headers_preserve_kernel_event_layout() ! {
 	defer { os.rmdir_all(dir) or {} }
 	configuration := os.join_path(dir, 'features.h')
 	os.write_file(configuration, '#define _GNU_SOURCE 1\n')!
+	mut sources := []string{}
+	mut declarations := []string{}
+	mut calls := []string{}
 	for mode in ['plain', 'preinclude', 'lifted_define', 'guarded_define'] {
 		mut g := FlatGen.new()
 		g.a = &flat.FlatAst{}
@@ -41,7 +44,8 @@ fn test_tcc_native_epoll_headers_preserve_kernel_event_layout() ! {
 		source := os.join_path(dir, '${mode}.c')
 		// Two ready events expose both data-field alignment and array stride. Keep
 		// the high bits nonzero so a truncated or shifted connection ID cannot pass.
-		os.write_file(source, g.sb.str() + '
+		prefix := if mode == 'plain' { '' } else { '#define EXPECT_GNU 1\n' }
+		os.write_file(source, prefix + g.sb.str() + '
 #include <assert.h>
 #include <stdint.h>
 #include <unistd.h>
@@ -50,7 +54,7 @@ fn test_tcc_native_epoll_headers_preserve_kernel_event_layout() ! {
 #error libc features were selected before the configuration macros
 #endif
 
-int main(void) {
+int check_${mode}(void) {
 	const uint64_t keys[2] = {UINT64_C(0x0123456789abcdef), UINT64_C(0xfedcba9876543210)};
 	int ep = epoll_create1(EPOLL_CLOEXEC);
 	int fds[2] = {eventfd(1, EFD_CLOEXEC | EFD_NONBLOCK), eventfd(1, EFD_CLOEXEC | EFD_NONBLOCK)};
@@ -76,14 +80,16 @@ int main(void) {
 	return 0;
 }
 ')!
-		mut args := []string{}
-		if mode != 'plain' {
-			args << '-DEXPECT_GNU'
-		}
-		args << ['-run', source]
-		result := cmdexec.run(tcc, args)
-		assert result.exit_code == 0, '${mode}: ${result.output}'
+		sources << source
+		declarations << 'int check_${mode}(void);'
+		calls << '	if (check_${mode}() != 0) return 1;'
 	}
+	// Keep feature defines and includes local to each input file.
+	dispatch := os.join_path(dir, 'main.c')
+	os.write_file(dispatch, '${declarations.join('\n')}\nint main(void) {\n${calls.join('\n')}\n\treturn 0;\n}\n')!
+	// TinyCC treats the arguments after the file following -run as program arguments.
+	result := cmdexec.run(tcc, [...sources, '-run', dispatch])
+	assert result.exit_code == 0, result.output
 }
 
 fn test_tcc_target_owned_headers_do_not_require_host_libc_headers() ! {

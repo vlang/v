@@ -395,6 +395,8 @@ fn (mut t Transformer) mark_sql_db_methods(db_id flat.NodeId) {
 	if typ == flat.source_type_id('orm.Connection') {
 		receiver_types << 'sqlite.DB'
 		receiver_types << 'db.sqlite.DB'
+		receiver_types << 'mssql.Connection'
+		receiver_types << 'db.mssql.Connection'
 	}
 	for receiver_type in receiver_types {
 		for method in ['create', 'insert', 'select', 'update', 'delete', 'drop', 'last_id'] {
@@ -2252,7 +2254,22 @@ fn (mut t Transformer) sql_runtime_table_name(table_name_id u32) string {
 		}
 	}
 	base := sql_table_base_name(table_name_id)
-	return flat.source_type_name(flat.source_type_syntax(base).unqualified()).to_lower()
+	name := flat.source_type_name(flat.source_type_syntax(base).unqualified())
+	if t.a.batch_renamed_types {
+		return sql_name_without_batch_suffix(name).to_lower()
+	}
+	return name.to_lower()
+}
+
+// sql_name_without_batch_suffix returns `Foo` for `FooVbatch2`, the name of a type `Foo` of the
+// second file of a test batch. The C backend removes such marks from the strings of a program,
+// but does not find them in a name in lower case.
+fn sql_name_without_batch_suffix(name string) string {
+	number := name.all_after_last('Vbatch')
+	if number.len == 0 || number.len == name.len || !number.bytes().all(it.is_digit()) {
+		return name
+	}
+	return name[..name.len - number.len - 'Vbatch'.len]
 }
 
 fn trim_attr_arg_text(arg string) string {
@@ -3800,9 +3817,9 @@ fn (t &Transformer) sql_root_value_type_name(value_name string) u32 {
 	}
 	mut typ := t.var_type(bound_name)
 	if typ == 0 && !isnil(t.tc) {
-		if current := t.tc.cur_scope.lookup(bound_name) {
+		if current := t.tc.cur_scope.lookup_id(flat.source_type_id(bound_name)) {
 			typ = current.source_type_id()
-		} else if file := t.tc.file_scope.lookup(bound_name) {
+		} else if file := t.tc.file_scope.lookup_id(flat.source_type_id(bound_name)) {
 			typ = file.source_type_id()
 		}
 	}

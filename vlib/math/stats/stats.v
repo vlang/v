@@ -93,42 +93,80 @@ pub fn median[T](sorted_data []T) T {
 	}
 }
 
-// mode calculates the highest occurring value of the given input array
+// mode returns the most frequent value, taking the first occurrence if values tie.
 // Based on
 // https://www.mathsisfun.com/data/central-measures.html
 pub fn mode[T](data []T) T {
 	if data.len == 0 {
 		return T(0)
 	}
-	mut freqs := []int{}
-	for v in data {
-		freqs << freq(data, v)
-	}
-	mut max_idx := 0
-	for i := 0; i < freqs.len; i++ {
-		if freqs[i] > freqs[max_idx] {
-			max_idx = i
+	$if !wasm32 {
+		$if T is $int && T !is $alias {
+			// Small inputs are cheaper to scan than to build a frequency map for.
+			if data.len >= 256 {
+				return mode_integer(data)
+			}
 		}
 	}
-	return data[max_idx]
+	mut most_frequent := data[0]
+	mut best_count := 0
+	for value in data {
+		count := freq(data, value)
+		if count > best_count {
+			most_frequent = value
+			best_count = count
+		}
+	}
+	return most_frequent
 }
 
-// rms, Root Mean Square, calculates the sqrt of the mean of the squares of the given input array
-// Based on
-// https://en.wikipedia.org/wiki/Root_mean_square
+fn mode_integer[T](data []T) T {
+	mut counts := map[T]int{}
+	mut best_count := 0
+	for value in data {
+		count := counts[value] + 1
+		counts[value] = count
+		if count > best_count {
+			best_count = count
+		}
+	}
+	for value in data {
+		if counts[value] == best_count {
+			return value
+		}
+	}
+	return data[0]
+}
+
+// rms returns the root mean square of the data. Empty data returns zero.
+// Floating-point inputs are scaled before squaring to handle extreme magnitudes.
 pub fn rms[T](data []T) T {
 	if data.len == 0 {
 		return T(0)
 	}
 
-	$if T is f64 {
-		mut sum := f64(0)
-		for v in data {
-			sum += math.pow(v, 2)
+	$if T is $float {
+		mut scale := f64(0)
+		for value in data {
+			magnitude := math.abs(f64(value))
+			if math.is_nan(magnitude) {
+				return T(magnitude)
+			}
+			if magnitude > scale {
+				scale = magnitude
+			}
 		}
-		return math.sqrt(sum / data.len)
+		if scale == 0 || math.is_inf(scale, 1) {
+			return T(scale)
+		}
+		mut sum := f64(0)
+		for value in data {
+			scaled := f64(value) / scale
+			sum += scaled * scaled
+		}
+		return T(scale * math.sqrt(sum / data.len))
 	} $else {
-		// use f32 for f32/int/...
+		// Preserve the conversion and rounding for integer inputs.
 		mut sum := f32(0)
 		for v in data {
 			sum += math.powf(f32(v), 2)
@@ -414,13 +452,15 @@ pub fn range[T](data []T) T {
 	return hi - lo
 }
 
-// covariance calculates directional association between datasets
-// positive value denotes variables move in same direction and negative denotes variables move in opposite directions
+// covariance calculates the population covariance of paired observations.
+// If the datasets differ in length, only the entries paired by index are used.
+// It returns zero when there are no pairs.
 @[inline]
 pub fn covariance[T](data1 []T, data2 []T) T {
-	mean1 := mean[T](data1)
-	mean2 := mean[T](data2)
-	return covariance_mean[T](data1, data2, mean1, mean2)
+	count := math.min(data1.len, data2.len)
+	paired1 := data1[..count]
+	paired2 := data2[..count]
+	return covariance_mean[T](paired1, paired2, mean[T](paired1), mean[T](paired2))
 }
 
 // covariance_mean computes the covariance of a dataset with means provided
@@ -522,10 +562,13 @@ pub fn skew_mean_stddev[T](data []T, mean T, sd T) T {
 	return total
 }
 
-// quantile calculates quantile points
-// for more reference
-// https://en.wikipedia.org/wiki/Quantile
+// quantile calculates the quantile at fraction f in ascending sorted data.
+// The fraction must be in [0, 1]. For a valid fraction, empty data returns T(0).
+// See https://en.wikipedia.org/wiki/Quantile.
 pub fn quantile[T](sorted_data []T, f T) !T {
+	if !(f >= T(0) && f <= T(1)) {
+		return error('index out of range')
+	}
 	if sorted_data.len == 0 {
 		return T(0)
 	}

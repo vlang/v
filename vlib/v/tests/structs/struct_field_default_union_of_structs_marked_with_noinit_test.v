@@ -1,5 +1,3 @@
-module main
-
 import structs_with_noinit
 
 enum RenderableKind {

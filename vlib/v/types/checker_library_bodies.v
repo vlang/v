@@ -59,10 +59,11 @@ const library_fn_implicit_names = ['str', 'free', 'next', 'msg', 'code', 'init',
 // ordinary reachability builds, markused selects concrete closure helpers from the
 // reached function literals and method values instead.
 //
+// The closure runtime is selected separately by its resolved module identity.
 // `builtin`, `strings` and `strconv` are in every program, which calls a part of
 // them. Of those, the check takes what the program names, and what markused keeps
 // on its own for the arrays, maps, strings and errors of a program: `seeded_fns`.
-const library_runtime_modules = ['closure', 'sync', 'stdatomic', 'embed_file', 'overflow', 'debug']
+const library_runtime_modules = ['sync', 'stdatomic', 'embed_file', 'overflow', 'debug']
 
 struct LibraryFnBody {
 	fn_idx     int
@@ -95,6 +96,7 @@ fn (mut tc TypeChecker) library_fns_reachable_by_name(seeded_fns []string, follo
 	mut queue := []int{cap: 4096}
 	// The ranges of the nodes that are checked whatever the program reaches.
 	mut root_ranges := []LibraryFnBody{cap: 1024}
+	closure_module := tc.closure_runtime_name('closure')
 	saved_file := tc.cur_file
 	saved_module := tc.cur_module
 	tc.cur_module = ''
@@ -139,7 +141,7 @@ fn (mut tc TypeChecker) library_fns_reachable_by_name(seeded_fns []string, follo
 				// The reachability frontier checks concrete closure helpers before
 				// collecting their body dependencies. Other modes keep all runtime bodies.
 				runtime_root := tc.cur_module in library_runtime_modules
-					&& !(defer_implicit_methods && tc.cur_module == 'closure')
+					|| (!defer_implicit_methods && tc.cur_module == closure_module)
 				is_root := !is_library || runtime_root
 					|| wide_integer_stringifier
 					|| short_name.starts_with('__v_top_level_compile_error_')
@@ -465,9 +467,9 @@ fn (mut tc TypeChecker) check_library_body_items(items []CheckWorkItem, parallel
 	}
 	saved_file := tc.cur_file
 	saved_module := tc.cur_module
-	saved_trusted := tc.direct_parent_index_trusted
+	saved_trusted := tc.node_indexes_trusted
 	if !saved_trusted {
-		tc.reuse_direct_parent_index_for_unchanged_ast(tc.a)
+		tc.reuse_node_indexes_for_unchanged_ast(tc.a)
 	}
 	tc.resolution_type_mode = false
 	tc.install_type_cache_overlay()
@@ -496,7 +498,7 @@ fn (mut tc TypeChecker) check_library_body_items(items []CheckWorkItem, parallel
 	}
 	tc.library_sorted_notice_count = tc.notices.len
 	tc.restore_type_cache_base()
-	tc.direct_parent_index_trusted = saved_trusted
+	tc.node_indexes_trusted = saved_trusted
 	tc.resolution_type_mode = true
 	tc.cur_file = saved_file
 	tc.cur_module = saved_module

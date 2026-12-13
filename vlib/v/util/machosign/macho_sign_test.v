@@ -1,3 +1,5 @@
+// vtest build: macos
+
 module machosign
 
 import os

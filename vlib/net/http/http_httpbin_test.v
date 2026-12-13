@@ -1,3 +1,5 @@
+// vtest build: network?
+
 // vtest retry: 3
 module http
 

@@ -1,6 +1,6 @@
 module main
 
-import encoding.csv
+import fixtures.csv
 import genstream as gs
 import lib
 
@@ -19,7 +19,8 @@ fn (mut c Counter) next() ?int {
 }
 
 fn main() {
-	mut rows := csv.new_reader('a,b\n')
+	check_local_alias()
+	mut rows := csv.new_reader(['a', 'b'])
 	println(rows.read() or { []string{} })
 	mut c := Counter{
 		max: 3

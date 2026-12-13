@@ -1,0 +1,24 @@
+module main
+#include "@DIR/volatile_qualifiers.h"
+struct Registers {
+mut:
+	status u32
+	command u32
+}
+fn C.mmio_is_volatile(value &Registers) bool
+fn C.scalar_is_volatile(value &i64) bool
+fn main() {
+	plain := &Registers{ status: 3 }
+	mut volatile regs := plain
+	assert C.mmio_is_volatile(regs)
+	assert !C.mmio_is_volatile(plain)
+	regs.status = 42
+	regs.command |= 8
+	assert plain.status == 42 && plain.command == 8
+	mut volatile word := i64(1) << 40
+	assert C.scalar_is_volatile(&word)
+	word += 2
+	assert word == (i64(1) << 40) + 2
+	ordinary := i64(7)
+	assert !C.scalar_is_volatile(&ordinary)
+}

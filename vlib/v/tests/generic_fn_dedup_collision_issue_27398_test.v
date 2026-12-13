@@ -1,4 +1,5 @@
 import os
+import v.cmdexec
 
 fn write_file(path string, content string) {
 	os.write_file(path, content) or { panic(err) }
@@ -58,12 +59,19 @@ pub fn call_api() {
 	main_mod += '\tprintln("ok")\n}\n'
 	write_file(os.join_path(tmp, 'main.v'), main_mod)
 
-	old_wd := os.getwd()
-	os.chdir(tmp) or { panic(err) }
-	defer {
-		os.chdir(old_wd) or { panic(err) }
+	mut flags := []string{}
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan := job == 'sanitize-address-clang-without-gc'
+		asan_glibc := $if glibc ? { asan } $else { false }
+		if job == 'sanitize-memory-clang' || asan {
+			flags << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			flags << '-glibc'
+		}
 	}
-	res := os.exec([@VEXE, 'run', '.'])
+	res := cmdexec.run_in_merged(@VEXE, [...flags, 'run', '.'], tmp)
 
 	assert res.exit_code == 0, 'compilation failed:\n${res.output}'
 	assert res.output.trim_space() == 'ok'

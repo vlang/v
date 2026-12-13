@@ -1,0 +1,9 @@
+module listed
+
+pub fn marker() int {
+	return 1
+}
+
+pub fn only_listed() int {
+	return 2
+}

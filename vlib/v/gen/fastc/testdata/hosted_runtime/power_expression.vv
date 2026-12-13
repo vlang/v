@@ -1,0 +1,68 @@
+module main
+
+const kilo = 2 ** 10
+
+const half = 1.5 ** 2
+
+const dims = 2 ** 2
+
+struct Holder {
+mut:
+	n   int
+	f   f64
+	arr []int
+}
+
+fn cube(x int) int {
+	return x ** 3
+}
+
+fn main() {
+	a := 3
+	b := 2
+	println(a ** b)
+	println(2 ** 3 ** 2)
+	println(-a ** 2)
+	println(a * b ** 2 + 1)
+	println((a + 1) ** (b + 1))
+	println(a ** -1)
+	println(1 ** -1)
+	println(0 ** -1)
+	println(u8(2) ** 9)
+	println(i8(2) ** 7)
+	println(u64(3) ** 40)
+	println(2.0 ** 0.5)
+	println(f32(1.5) ** 2)
+	println(kilo)
+	println(half)
+	fixed := [dims]int{}
+	println(fixed.len)
+	if a ** b > 8 {
+		println(cube(a ** 1))
+	}
+	println([a ** 2, 2 ** a])
+	println("${a ** 3} ${(a ** 2).str()}")
+	mut x := 3
+	x **= 3
+	println(x)
+	mut f := 2.0
+	f **= 0.5
+	println(f)
+	mut h := Holder{
+		n:   3
+		f:   9.0
+		arr: [2, 3]
+	}
+	h.n **= 2
+	h.f **= 0.5
+	h.arr[1] **= 2
+	println("${h.n} ${h.f} ${h.arr}")
+	mut m := {
+		"k": 5
+	}
+	m["k"] **= 2
+	println(m["k"])
+	p := &a
+	pp := &p
+	println(**pp)
+}

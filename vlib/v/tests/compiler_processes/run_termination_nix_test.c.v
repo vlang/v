@@ -3,15 +3,47 @@ module main
 import os
 import time
 
+fn run_signal_fixture_flags() []string {
+	mut flags := ['-nocache', '-gc', 'none']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu fixtures exercise SIGHUP and SIGTERM on glibc.
+			flags << ['-d', 'glibc', '-d', 'no_segfault_handler']
+		}
+	}
+	return flags
+}
+
+fn wait_for_signal_fixture_pid(mut process os.Process, ready string) int {
+	deadline := time.now().add(45 * time.second)
+	for {
+		if os.exists(ready) {
+			report := os.read_file(ready) or { '' }
+			// The file can be visible before the child finishes writing it.
+			if report.ends_with('\n') {
+				return report.int()
+			}
+		}
+		if !process.is_alive() || time.now() >= deadline {
+			return 0
+		}
+		time.sleep(10 * time.millisecond)
+	}
+}
+
 fn test_run_and_inline_forward_termination_and_clean_files() ! {
+	msan := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
 	for signal_number in [1, 15] {
 		for inline in [false, true] {
+			// Both entry points use the same relay. Pair SIGHUP with inline input
+			// and SIGTERM with file input in MemorySanitizer.
+			if msan && inline != (signal_number == 1) { continue }
 			root := os.join_path(os.vtmp_dir(), 'run_signal_${os.getpid()}_${time.now().unix_nano()}')
 			os.mkdir_all(root)!
 			defer { os.rmdir_all(root) or {} }
 			ready := os.join_path(root, 'ready')
-			program := "import os\nimport time\nfn main() { os.write_file('${ready}', os.getpid().str()) or { panic(err) }; time.sleep(30 * time.second) }\n"
-			mut args := ['-nocache', '-gc', 'none']
+			program := "import os\nimport time\nfn main() { os.write_file('${ready}', os.getpid().str() + '\\n') or { panic(err) }; time.sleep(30 * time.second) }\n"
+			mut args := run_signal_fixture_flags()
 			if inline {
 				args << ['-e', program]
 			} else {
@@ -33,12 +65,8 @@ fn test_run_and_inline_forward_termination_and_clean_files() ! {
 				process.wait()
 				process.close()
 			}
-			deadline := time.now().add(45 * time.second)
-			for !os.exists(ready) && process.is_alive() && time.now() < deadline {
-				time.sleep(10 * time.millisecond)
-			}
-			assert os.exists(ready), 'child did not become ready'
-			child_pid := os.read_file(ready)!.int()
+			child_pid := wait_for_signal_fixture_pid(mut process, ready)
+			assert child_pid > 0, 'child did not report its PID'
 			mut child_completed := false
 			defer {
 				if !child_completed { C.kill(child_pid, 9) }
@@ -200,7 +228,7 @@ fn test_run_signal_dispositions_restart_and_finish() ! {
 		for check in ['ignore-hup', 'ignore-term', 'ignore-int', 'ignore-quit', 'ignore-tstp',
 			'ignore-ttin', 'ignore-ttou', 'pending', 'restart', 'finish', 'group-hup', 'group-term',
 			'group-int', 'group-quit', 'moved-group-stop', 'debugger-stop', 'setup-retry',
-			'setup-rejected', 'setup-failure'] {
+			'setup-retries', 'setup-rejected', 'setup-failure'] {
 			result := os.exec([binary, check])
 			assert result.exit_code == 0, '${mode} ${check}: ${result.output}'
 		}
@@ -295,6 +323,7 @@ int test_siginterrupt(int, int) __asm__("siginterrupt");
 #define pipe(...) test_pipe(__VA_ARGS__)
 #define setpgid(...) test_setpgid(__VA_ARGS__)
 #endif
+#define V3_RUN_GROUP_RETRIES 3
 #include "@RUN_SIGNAL_HELPER@"
 #undef sigaction
 #undef waitpid
@@ -485,7 +514,7 @@ static int check_debugger_stop(void) {
     return stopped || waited != worker || !WIFEXITED(status) || WEXITSTATUS(status);
 }
 /* Keep the child in its inherited group until the parent completes setup.
- * One transient EPERM must retry; a repeated failure must remain unpublished. */
+ * A transient EPERM must retry; a permanent one must remain unpublished. */
 static int check_setup_retry(int failures) {
     int gate[2];
     if (pipe(gate) || v3_run_signals_begin()) return 3;
@@ -501,7 +530,7 @@ static int check_setup_retry(int failures) {
     fail_setpgid = failures;
     int result = v3_run_signals_set_pid((int)child);
     fail_setpgid = 0;
-    if (failures == 1) {
+    if (failures <= V3_RUN_GROUP_RETRIES) {
         if (result || getpgid(child) != child) return 6;
     } else if (!result || v3_run_child_pid != 0) {
         return 7;
@@ -510,7 +539,7 @@ static int check_setup_retry(int failures) {
     if (write(gate[1], &byte, 1) != 1) return 8;
     close(gate[1]);
     int code, child_signal;
-    if (failures == 1) {
+    if (failures <= V3_RUN_GROUP_RETRIES) {
         if (v3_run_signals_wait(&code, &child_signal) || code != 42 || child_signal) return 9;
     } else {
         int status;
@@ -646,7 +675,10 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "moved-group-stop")) result = check_moved_group_stop();
     if (argc > 1 && !strcmp(argv[1], "debugger-stop")) result = check_debugger_stop();
     if (argc > 1 && !strcmp(argv[1], "setup-retry")) result = check_setup_retry(1);
-    if (argc > 1 && !strcmp(argv[1], "setup-rejected")) result = check_setup_retry(2);
+    if (argc > 1 && !strcmp(argv[1], "setup-retries")) result = check_setup_retry(V3_RUN_GROUP_RETRIES);
+    if (argc > 1 && !strcmp(argv[1], "setup-rejected")) {
+        result = check_setup_retry(V3_RUN_GROUP_RETRIES + 1);
+    }
     if (argc > 1 && !strcmp(argv[1], "pending")) result = check_pending();
     if (argc > 1 && !strcmp(argv[1], "setup-failure")) result = check_setup_failure();
     if (argc > 1 && !strcmp(argv[1], "restart")) result = check_restart();
@@ -669,12 +701,12 @@ fn test_run_group_signal_reaches_nonterminating_child_once() ! {
 		helper := os.join_path(root, 'counter.c')
 		source := os.join_path(root, 'main.c.v')
 		os.write_file(helper, run_signal_counter_source)!
-		os.write_file(source, "import os\nimport time\n#flag ${helper}\nfn C.run_signal_counter_install(i32) i32\nfn C.run_signal_counter_get() i32\nfn C.run_signal_counter_continues() i32\nfn main() { assert C.run_signal_counter_install(i32(os.args[1].int())) == 0; os.write_file(os.args[2], os.getpid().str())!; _ = os.input(''); for C.run_signal_counter_get() == 0 { time.sleep(time.millisecond) }; os.write_file(os.args[3], C.run_signal_counter_get().str() + ',' + C.run_signal_counter_continues().str())! }\n")!
+		os.write_file(source, "import os\nimport time\n#flag ${helper}\nfn C.run_signal_counter_install(i32) i32\nfn C.run_signal_counter_get() i32\nfn C.run_signal_counter_continues() i32\nfn main() { assert C.run_signal_counter_install(i32(os.args[1].int())) == 0; os.write_file(os.args[2], os.getpid().str() + '\\n')!; _ = os.input(''); for C.run_signal_counter_get() == 0 { time.sleep(time.millisecond) }; os.write_file(os.args[3], C.run_signal_counter_get().str() + ',' + C.run_signal_counter_continues().str())! }\n")!
 		mut process := os.new_process(@VEXE)
 		process.use_pgroup = true
 		process.set_work_folder(root)
 		process.set_redirect_stdio()
-		process.set_args(['-nocache', '-gc', 'none', 'run', source, signal_number.str(), ready,
+		process.set_args([...run_signal_fixture_flags(), 'run', source, signal_number.str(), ready,
 			counts])
 		process.run()
 		mut child_pid := 0
@@ -684,12 +716,8 @@ fn test_run_group_signal_reaches_nonterminating_child_once() ! {
 			process.wait()
 			process.close()
 		}
-		deadline := time.now().add(45 * time.second)
-		for !os.exists(ready) && process.is_alive() && time.now() < deadline {
-			time.sleep(10 * time.millisecond)
-		}
-		assert os.exists(ready), 'run process did not become ready'
-		child_pid = os.read_file(ready)!.int()
+		child_pid = wait_for_signal_fixture_pid(mut process, ready)
+		assert child_pid > 0, 'run process did not report its PID'
 		assert C.kill(-process.pid, signal_number) == 0
 		process.stdin_write('done\n')
 		stop_deadline := time.now().add(10 * time.second)

@@ -143,3 +143,91 @@ fn test_generics_return_generic_struct_field() {
 	println(ret)
 	assert ret.val == 200
 }
+
+struct Node[T] {
+mut:
+	val  T
+	next &Node[T] = unsafe { nil }
+}
+
+fn make_node[T](val []T) Node[T] {
+	return Node[T]{
+		val: val[0]
+	}
+}
+
+fn test_generics_return_recursive_generics_struct() {
+	n1 := make_node([1, 2, 3])
+	println(n1.val)
+	assert n1.val == 1
+
+	n2 := make_node([1.1, 2.2, 3.3])
+	println(n2.val)
+	assert n2.val == 1.1
+
+	n3 := make_node([true, false, true])
+	println(n3.val)
+	assert n3.val == true
+
+	n4 := make_node(['aa', 'bb', 'cc'])
+	println(n4.val)
+	assert n4.val == 'aa'
+}
+
+struct Thing[T] {
+	count int
+	items []T
+}
+
+fn new_thing[T](count int) Thing[T] {
+	return Thing[T]{
+		count: count
+		items: []T{len: count}
+	}
+}
+
+fn (t &Thing[T]) get(item int) T {
+	return t.items[item]
+}
+
+fn specific(p int) int {
+	thing := new_thing[int](2)
+	thing.get(1)
+	return p
+}
+
+fn generic[T](p T) int {
+	thing := new_thing[f32](2)
+	thing.get(1)
+	return p
+}
+
+fn test_generic_struct_return_in_generic_and_plain_callers() {
+	r1 := generic(0)
+	r2 := specific(0)
+	assert r1 == r2
+}
+
+struct ReferenceBuffer[T] {
+	data []T
+}
+
+fn new_reference_buffer[T](len int) &ReferenceBuffer[T] {
+	return &ReferenceBuffer[T]{
+		data: []T{len: len}
+	}
+}
+
+fn test_generics_return_reference_generics_struct() {
+	f1 := new_reference_buffer[int](4)
+	println(f1)
+	assert f1.data == [0, 0, 0, 0]
+
+	f2 := new_reference_buffer[bool](4)
+	println(f2)
+	assert f2.data == [false, false, false, false]
+
+	f3 := new_reference_buffer[f64](4)
+	println(f3)
+	assert f3.data == [0.0, 0.0, 0.0, 0.0]
+}

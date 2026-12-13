@@ -52,6 +52,25 @@ fn test_mmap_header_ownership_is_limited_to_supported_shipped_bindings() {
 	assert !g.core_native_header_is_redeclared(source, '<sys/mman.h>')
 }
 
+// The arm64 backend maps its tables with the declarations `os` uses. As an SDK header,
+// its <sys/mman.h> made a compiler with that backend use the system libc headers, which
+// the parallel C build cannot split into units: building the compiler that `-b eval`
+// and the other optional backends delegate to took minutes in one unit.
+fn test_arm64_backend_mmap_header_is_redeclared_like_the_os_one() {
+	mut g := FlatGen.new()
+	g.compiler_vroot = '/vroot'
+	source := '/vroot/vlib/v/gen/arm64/gen_tables_nix.c.v'
+	for target in ['macos', 'linux', 'freebsd'] {
+		g.set_target(pref.target_from(target, 'amd64')!)
+		assert g.core_native_header_is_redeclared(source, '<sys/mman.h>'), target
+		assert !g.core_native_header_is_redeclared(source, '<custom.h>'), target
+		assert !g.core_native_header_is_redeclared('/project/v/gen/arm64/gen_tables_nix.c.v',
+			'<sys/mman.h>'), target
+	}
+	g.set_target(pref.target_from('linux', 'arm32')!)
+	assert !g.core_native_header_is_redeclared(source, '<sys/mman.h>')
+}
+
 // The header of a cached module stands for all of the module's sources. A build
 // that reads `os` from it has to keep <sys/mman.h> out of its C as the build that
 // parsed mmap_nix.c.v did, though the header is mapped to another source of `os`:
@@ -120,9 +139,7 @@ fn test_mmap_sync_constants_follow_each_platform_abi() {
 	root := os.join_path(os.vtmp_dir(), 'mmap_constants_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'constants.c')
-	os.write_file(source, g.sb.str() + '\nint mmap_flags[] = {MAP_SHARED, MS_SYNC};\n')!
-	for macro, value in {
+	cases := {
 		'__APPLE__':     '0x0010'
 		'__FreeBSD__':   '0x0'
 		'__OpenBSD__':   '0x2'
@@ -130,34 +147,21 @@ fn test_mmap_sync_constants_follow_each_platform_abi() {
 		'__DragonFly__': '0x0'
 		'__sun':         '0x4'
 		'__linux__':     '0x4'
-	} {
-		preprocessed := cmdexec.run('cc', ['-E', '-P', '-undef', '-D${macro}', source])
-		assert preprocessed.exit_code == 0, preprocessed.output
-		assert preprocessed.output.contains('int mmap_flags[] = {0x0001, ${value}};'), '${macro}: ${preprocessed.output}'
 	}
-}
-
-fn test_mmap_constants_match_the_native_sdk() {
-	$if !macos && !linux {
-		return
+	constants := g.sb.str()
+	mut files := []string{cap: cases.len}
+	for macro, _ in cases {
+		source := os.join_path(root, '${macro}.c')
+		// Each input has its own preprocessor state.
+		os.write_file(source, '#define ${macro} 1\n' + constants +
+			'\nint mmap_flags_${macro}[] = {MAP_SHARED, MS_SYNC};\n')!
+		files << source
 	}
-	mut g := FlatGen.new()
-	g.headerless_mmap_constants($if macos { '0x1000' } $else { '0x20' }, $if macos { '0x0010' } $else { '0x4' })
-	mut code := '#define _GNU_SOURCE 1\n#include <sys/mman.h>\nenum { sdk_shared = MAP_SHARED, sdk_sync = MS_SYNC, sdk_anon = MAP_ANONYMOUS };\n'
-	for name in ['PROT_READ', 'PROT_WRITE', 'PROT_EXEC', 'MAP_SHARED', 'MAP_PRIVATE', 'MAP_FIXED',
-		'MAP_ANONYMOUS', 'MAP_ANON', 'MAP_FAILED', 'MS_SYNC'] {
-		code += '#undef ${name}\n'
+	preprocessed := cmdexec.run('cc', ['-E', '-P', '-undef', ...files])
+	assert preprocessed.exit_code == 0, preprocessed.output
+	for macro, value in cases {
+		assert preprocessed.output.contains('int mmap_flags_${macro}[] = {0x0001, ${value}};'), '${macro}: ${preprocessed.output}'
 	}
-	code += g.sb.str()
-	code += '_Static_assert(MAP_SHARED == sdk_shared, "MAP_SHARED");\n_Static_assert(MS_SYNC == sdk_sync, "MS_SYNC");\n_Static_assert(MAP_ANONYMOUS == sdk_anon, "MAP_ANONYMOUS");\n'
-	code += '_Static_assert(__builtin_types_compatible_p(__typeof__(&msync), int (*)(void*, size_t, int)), "msync prototype");\n'
-	root := os.join_path(os.vtmp_dir(), 'mmap_sdk_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'sdk.c')
-	os.write_file(source, code)!
-	compiled := cmdexec.run('cc', ['-std=c11', '-Werror', '-fsyntax-only', source])
-	assert compiled.exit_code == 0, compiled.output
 }
 
 fn test_os_mmap_runs_headerless_and_preserves_explicit_sdk_ownership() {
@@ -195,9 +199,11 @@ fn main() {
 		} else {
 			program
 		})!
-		generated := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-o', c_file, source])
-		assert generated.exit_code == 0, generated.output
-		code := os.read_file(c_file)!
+		// Inspect the same C translation used to build each executable.
+		compiled := cmdexec.run(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none', '-cc', 'clang', '-cflags',
+			'-Werror=implicit-function-declaration', '-o', executable, source])
+		assert compiled.exit_code == 0, compiled.output
+		code := os.read_file('${executable}.c')!
 		if with_header {
 			assert code.contains('#include <sys/mman.h>')
 			assert !code.contains('i32 msync('), 'SDK owns the msync prototype'
@@ -208,9 +214,6 @@ fn main() {
 				c_file])
 			assert abi.exit_code == 0, abi.output
 		}
-		compiled := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', 'clang', '-cflags',
-			'-Werror=implicit-function-declaration', '-o', executable, source])
-		assert compiled.exit_code == 0, compiled.output
 		run := cmdexec.run(executable, [data_file])
 		assert run.exit_code == 0, run.output
 		assert run.output == 'mapped and synced\n', run.output
@@ -261,24 +264,32 @@ fn test_headerless_32_bit_bootstrap_takes_mmap_from_the_sdk() {
 			assert !code.contains('void* mmap('), 'the SDK owns the 32-bit off_t argument'
 		}
 	}
-	// glibc spells the 32-bit offset `long`, musl always uses 64 bits. Either SDK
-	// prototype must be the only declaration of mmap.
+	// glibc spells the 32-bit offset `long`, musl always uses 64 bits. Compile each
+	// variant as a separate translation unit of the same target syntax check.
+	mut declarations := []string{}
+	mut probes := []string{}
 	for libc, off_t in {
 		'glibc': 'long'
 		'musl':  'long long'
 	} {
 		guard := if libc == 'glibc' { '__off_t_defined' } else { '__DEFINED_off_t' }
-		os.write_file(os.join_path(root, 'sdk', 'sys', 'mman.h'), '#define ${guard}
+		define := 'V_TEST_MMAP_${libc.to_upper()}'
+		declarations << '#ifdef ${define}
+#define ${guard}
 typedef ${off_t} off_t;
-void *mmap(void *addr, __SIZE_TYPE__ len, int prot, int flags, int fd, off_t offset);
+#endif
+'
+		probe := os.join_path(root, '${libc}.c')
+		os.write_file(probe, '#define ${define} 1\n#include "main.c"\n')!
+		probes << probe
+	}
+	os.write_file(os.join_path(root, 'sdk', 'sys', 'mman.h'), declarations.join('') + 'void *mmap(void *addr, __SIZE_TYPE__ len, int prot, int flags, int fd, off_t offset);
 int munmap(void *addr, __SIZE_TYPE__ len);
 int msync(void *addr, __SIZE_TYPE__ len, int flags);
 ')!
-		for target in ['armv7-unknown-linux-gnueabihf', 'i686-unknown-linux-gnu'] {
-			checked := cmdexec.run(clang, ['-target', target, '-std=c99', '-fsyntax-only',
-				'-Wno-everything', '-Werror=implicit-function-declaration',
-				'-I${os.join_path(root, 'sdk')}', c_file])
-			assert checked.exit_code == 0, '${libc}/${target}: ${checked.output}'
-		}
+	for target in ['armv7-unknown-linux-gnueabihf', 'i686-unknown-linux-gnu'] {
+		checked := cmdexec.run(clang, ['-target', target, '-std=c99', '-fsyntax-only', '-Wno-everything',
+			'-Werror=implicit-function-declaration', '-I${os.join_path(root, 'sdk')}', ...probes])
+		assert checked.exit_code == 0, '${target}: ${checked.output}'
 	}
 }

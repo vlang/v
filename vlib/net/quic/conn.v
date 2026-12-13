@@ -24,10 +24,13 @@ import crypto.rand
 // poll()/process_timeouts() to advance it. Nothing happens off the
 // caller's own call stack -- no locks, no background threads.
 //
-// Connection ID rotation/migration is explicitly out of v1 scope (not
-// deferred -- stateless_reset.v/pmtu.v both already say so independently):
-// exactly one local `scid` and one tracked peer `dcid`, no active CID set,
-// no NEW_CONNECTION_ID/RETIRE_CONNECTION_ID.
+// Connection migration is out of v1 scope (stateless_reset.v/pmtu.v say so
+// too): this endpoint issues exactly one connection ID of its own (`scid`,
+// sequence 0) and never sends NEW_CONNECTION_ID or PATH_CHALLENGE. It does
+// follow the peer's connection IDs (RFC 9000 §5.1): NEW_CONNECTION_ID frames
+// fill `peer_cids`, an increased Retire Prior To retires connection IDs with
+// RETIRE_CONNECTION_ID and can move `dcid`, and PATH_CHALLENGE is answered
+// with PATH_RESPONSE (§8.2.2).
 
 // local_cid_len is this client's own chosen connection-ID length -- within
 // RFC 9000 §17.2's 20-byte v1 limit, matching common real-world practice
@@ -43,6 +46,31 @@ const aead_tag_len = 16
 // the fallback CONNECTION_CLOSE error code for an internal failure that
 // carries no more specific QUIC error code of its own (see close_with_error).
 const quic_error_protocol_violation = u64(0x0a)
+
+// quic_error_connection_id_limit is RFC 9000 §20.1's
+// CONNECTION_ID_LIMIT_ERROR.
+const quic_error_connection_id_limit = u64(0x09)
+
+// max_pending_path_responses bounds how many PATH_CHALLENGE echoes are held
+// for the next send: the first this many challenges since the last send are
+// answered and any further ones are dropped, so a burst of tiny frames cannot
+// grow this connection's send queue (each answer is a padded 1200-byte
+// datagram's worth of work).
+const max_pending_path_responses = 16
+
+// max_control_frame_payload bounds one packet's worth of queued
+// RETIRE_CONNECTION_ID / PATH_RESPONSE frames, leaving room for the short
+// header and AEAD tag inside the 1200-byte minimum datagram.
+const max_control_frame_payload = 1000
+
+// PeerConnectionId is one connection ID the peer issued for this endpoint to
+// send to, with the stateless reset token that came with it (empty when it
+// was not provided, e.g. the handshake connection ID without the transport
+// parameter).
+struct PeerConnectionId {
+	cid   []u8
+	token []u8
+}
 
 // default_max_ack_delay is RFC 9000 §18.2's stated default for the
 // max_ack_delay transport parameter, used until the peer's own value (if
@@ -111,9 +139,29 @@ mut:
 	role  QuicRole
 	state ConnectionState
 
-	original_dcid                 []u8
-	dcid                          []u8
-	scid                          []u8
+	original_dcid []u8
+	dcid          []u8
+	scid          []u8
+	// dcid_sequence is the peer-assigned sequence number of `dcid` (0 for
+	// the connection ID the peer chose during the handshake).
+	dcid_sequence u64
+	// peer_cids holds the peer's active (not retired) connection IDs by
+	// sequence number, including the one in use; seeded lazily by
+	// track_current_dcid on the first NEW_CONNECTION_ID frame.
+	peer_cids        map[u64]PeerConnectionId
+	peer_cids_seeded bool
+	// largest_retire_prior_to is the highest Retire Prior To received
+	// (RFC 9000 §19.15).
+	largest_retire_prior_to u64
+	// pending_retire_cids and pending_path_responses are control frames
+	// owed to the peer, sent by drain_pending_cid_and_path_frames.
+	pending_retire_cids    []u64
+	pending_path_responses [][]u8
+	// *_sent_frames hold, per space, the frames sent again if they are lost
+	// (RFC 9000 §13.3): CRYPTO and RETIRE_CONNECTION_ID.
+	initial_sent_frames           SentFrames
+	handshake_sent_frames         SentFrames
+	app_sent_frames               SentFrames
 	peer_scid                     []u8
 	token                         []u8
 	retry_accepted                bool
@@ -130,8 +178,11 @@ mut:
 	handshake_keys_client    ?QuicPacketProtectionKeys
 	handshake_keys_server    ?QuicPacketProtectionKeys
 	handshake_keys_discarded bool
-	app_write_keys           ?QuicPacketProtectionKeys
-	app_read_keys            ?&KeyUpdateState
+	// handshake_ack_received records that the peer acknowledged one of this
+	// endpoint's Handshake packets (RFC 9002 §6.2.2.1, unvalidated_probe_space).
+	handshake_ack_received bool
+	app_write_keys         ?QuicPacketProtectionKeys
+	app_read_keys          ?&KeyUpdateState
 
 	// app_write_secret/app_write_generation track this endpoint's OWN 1-RTT
 	// send-key generation, independently of app_read_keys' read-side
@@ -164,16 +215,20 @@ mut:
 	stateless_reset         StatelessResetTracker
 	ecn                     EcnState
 
-	initial_received_pns   map[u64]bool
-	handshake_received_pns map[u64]bool
-	app_received_pns       map[u64]bool
+	// *_received hold, per space, the packet numbers this endpoint still
+	// acknowledges and the floor below which packets are duplicates (RFC
+	// 9000 §12.3, §13.2.3). Ranges stay until an ACK carrying them is
+	// itself acknowledged (§13.2.4), not just until one ACK is sent.
+	initial_received   ReceivedPacketSet
+	handshake_received ReceivedPacketSet
+	app_received       ReceivedPacketSet
 
-	// *_ack_eliciting_pending track whether ANY frame in the packets
-	// currently accumulated in the sibling *_received_pns map above was
-	// ack-eliciting (RFC 9000 §13.2.1: all frames except ACK, PADDING, and
-	// CONNECTION_CLOSE). drain_outgoing's auto-ACK gates on this, not just
-	// on *_received_pns being non-empty -- see frame_is_ack_eliciting's own
-	// doc comment for why the two must be tracked separately.
+	// *_ack_eliciting_pending track whether ANY packet received since this
+	// space's last ACK was ack-eliciting (RFC 9000 §13.2.1: all frames
+	// except ACK, PADDING, and CONNECTION_CLOSE). drain_outgoing's auto-ACK
+	// gates on this, not just on *_received being non-empty -- see
+	// frame_is_ack_eliciting's own doc comment for why the two must be
+	// tracked separately.
 	initial_ack_eliciting_pending   bool
 	handshake_ack_eliciting_pending bool
 	app_ack_eliciting_pending       bool
@@ -470,8 +525,11 @@ pub fn dial(params DialParams, now u64) !(&QuicConn, QuicDatagram) {
 		local_max_streams_uni:    own_params.initial_max_streams_uni or { u64(0) }
 	}
 
-	crypto_frame := encode_crypto_frame(0, client_hello)!
-	datagram := c.build_initial_packet(crypto_frame, true, now)!
+	datagram := c.send_frames(.initial, [
+		&SentFrame{
+			bytes: encode_crypto_frame(0, client_hello)!
+		},
+	], now)!
 	return c, datagram
 }
 
@@ -552,7 +610,7 @@ pub fn (mut c QuicConn) process_timeouts(now u64) !PollResult {
 	if c.state == .handshaking || c.state == .established {
 		handshake_confirmed := c.handshake_completion.is_confirmed()
 		max_ack_delay := c.effective_max_ack_delay()
-		timeout_result := c.loss_detection.on_loss_detection_timeout(now, handshake_confirmed, max_ack_delay)
+		timeout_result := c.loss_detection.on_loss_detection_timeout(now, handshake_confirmed, max_ack_delay, c.unvalidated_probe_space())
 		if timeout_result.pto_fired {
 			c.send_pto_probe(timeout_result.pto_space, now, mut result) or {
 				code := if err.code() != 0 {
@@ -564,6 +622,7 @@ pub fn (mut c QuicConn) process_timeouts(now u64) !PollResult {
 			}
 		} else if timeout_result.lost.len > 0 {
 			c.congestion_control.on_packets_lost(timeout_result.lost, false, now)
+			c.sent_frames(timeout_result.loss_space).on_lost(timeout_result.lost)
 		}
 
 		if c.state == .handshaking || c.state == .established {
@@ -618,7 +677,7 @@ fn (mut c QuicConn) process_one_packet(p CoalescedPacket, now u64, mut result Po
 	header, offset := parse_long_header(p.bytes) or { return }
 	match header.typ {
 		.retry {
-			c.process_retry(p.bytes)!
+			c.process_retry(p.bytes, now)!
 		}
 		.initial {
 			c.process_initial_or_handshake(.initial, p.bytes, header, offset, now, mut result)!
@@ -639,7 +698,7 @@ fn (mut c QuicConn) process_version_negotiation(raw []u8) ! {
 	handle_version_negotiation(vn, c.original_dcid, c.scid, c.processed_first_server_packet)!
 }
 
-fn (mut c QuicConn) process_retry(raw []u8) ! {
+fn (mut c QuicConn) process_retry(raw []u8, now u64) ! {
 	accepted := verify_retry_integrity_tag(c.original_dcid, raw, c.processed_first_server_packet)!
 	if !accepted {
 		return
@@ -653,15 +712,20 @@ fn (mut c QuicConn) process_retry(raw []u8) ! {
 	c.peer_scid = retry.scid.clone()
 	c.token = retry.retry_token.clone()
 
-	// RFC 9001 §5.2: Initial secrets change to key off the new DCID. The
-	// ClientHello must be resent under the new keys, restarting Initial-space
-	// packet numbers and loss-detection tracking cleanly against them.
+	// RFC 9001 §5.2: Initial secrets change to key off the new DCID, and the
+	// ClientHello is resent under the new keys. Its packet number keeps
+	// counting: "A client MUST NOT reset the packet number for any packet
+	// number space after processing a Retry packet" (RFC 9000 §17.2.5.3).
 	new_secrets := derive_initial_secrets(c.dcid)!
 	c.initial_keys_client = derive_packet_protection_keys(new_secrets.client)!
 	c.initial_keys_server = derive_packet_protection_keys(new_secrets.server)!
-	c.pn_spaces.initial = PacketNumberSpaceState{}
-	c.loss_detection.initial = LossDetectionSpaceState{}
-	c.initial_received_pns = map[u64]bool{}
+	c.initial_received = ReceivedPacketSet{}
+	// RFC 9002 §6.3: "Clients that receive a Retry packet reset congestion
+	// control and loss recovery state, including resetting any pending
+	// timers." Only Initial packets can have been sent before a Retry.
+	c.loss_detection.discard_space(.initial, now)
+	c.initial_sent_frames = SentFrames{}
+	c.congestion_control = new_newreno_congestion_control()
 	c.pending_initial_crypto = c.client_hello
 }
 
@@ -728,6 +792,15 @@ fn (mut c QuicConn) process_initial_or_handshake(space QuicPacketNumberSpace, ra
 		c.pn_spaces.handshake.largest_received
 	}
 	unprotected := unprotect_packet(mut packet, offset, .long, keys, largest_pn) or { return }
+	// RFC 9000 §12.3: duplicates are discarded, after removing protection.
+	already_received := if space == .initial {
+		c.initial_received.contains(unprotected.packet_number)
+	} else {
+		c.handshake_received.contains(unprotected.packet_number)
+	}
+	if already_received {
+		return
+	}
 
 	c.processed_first_server_packet = true
 	// RFC 9000 §10.1: receiving and successfully processing ANY packet
@@ -758,11 +831,11 @@ fn (mut c QuicConn) process_initial_or_handshake(space QuicPacketNumberSpace, ra
 
 	if space == .initial {
 		c.pn_spaces.initial.note_received(unprotected.packet_number)
-		c.initial_received_pns[unprotected.packet_number] = true
+		c.initial_received.insert(unprotected.packet_number)
 		c.initial_ack_eliciting_pending = c.initial_ack_eliciting_pending || ack_eliciting
 	} else {
 		c.pn_spaces.handshake.note_received(unprotected.packet_number)
-		c.handshake_received_pns[unprotected.packet_number] = true
+		c.handshake_received.insert(unprotected.packet_number)
 		c.handshake_ack_eliciting_pending = c.handshake_ack_eliciting_pending || ack_eliciting
 	}
 
@@ -787,7 +860,10 @@ fn (mut c QuicConn) note_one_rtt_processing_failed(raw []u8, now u64, mut result
 	if c.state == .draining {
 		return
 	}
-	if c.stateless_reset.is_stateless_reset(c.peer_scid, raw) {
+	// The token that matters is the one for the connection ID this endpoint
+	// is currently sending to (RFC 9000 §10.3.1), which NEW_CONNECTION_ID
+	// retirement can move away from the handshake's peer_scid.
+	if c.stateless_reset.is_stateless_reset(c.dcid, raw) {
 		c.enter_draining(now)
 		result.events << QuicEvent{
 			kind:   .connection_closed
@@ -860,6 +936,12 @@ fn (mut c QuicConn) process_one_rtt_packet(raw []u8, now u64, mut result PollRes
 		c.note_one_rtt_processing_failed(raw, now, mut result)
 		return
 	}
+	// RFC 9000 §12.3: a duplicate is discarded, and only after removing
+	// packet protection, so it neither restarts the idle timer nor counts
+	// toward a key update.
+	if c.app_received.contains(full_pn) {
+		return
+	}
 	read_keys.note_successful_decrypt(resolution, full_pn)!
 	// RFC 9001 §6.2: "Sending keys MUST be updated before sending an
 	// acknowledgment for the packet that was received with updated keys."
@@ -873,7 +955,7 @@ fn (mut c QuicConn) process_one_rtt_packet(raw []u8, now u64, mut result PollRes
 	// idle_timeout.v's own doc comment.
 	c.idle_timeout.note_packet_received(now)
 	c.pn_spaces.application_data.note_received(full_pn)
-	c.app_received_pns[full_pn] = true
+	c.app_received.insert(full_pn)
 
 	frames := parse_frames(payload)!
 	// RFC 9000 §13.2.1: see frame_is_ack_eliciting's own doc comment and
@@ -933,7 +1015,7 @@ fn (mut c QuicConn) sync_write_keys_to_peer_update() ! {
 // frame_is_ack_eliciting reports whether `frame` is one of the frame types
 // RFC 9000 §13.2.1 requires be acknowledged: "all frames other than ACK,
 // PADDING, and CONNECTION_CLOSE are ack-eliciting." This is distinct from
-// (and NOT interchangeable with) the *_received_pns bookkeeping used to
+// (and NOT interchangeable with) the *_received bookkeeping used to
 // build ACK RANGES -- every successfully-processed packet's number belongs
 // in an ACK once one is sent, ack-eliciting or not, but whether a packet
 // being non-ack-eliciting-only should by ITSELF trigger sending an ACK at
@@ -995,7 +1077,7 @@ fn (mut c QuicConn) dispatch_one_rtt_frame(frame QuicFrame, now u64, mut result 
 			}
 			c.handshake_completion.mark_handshake_done_received()
 			if c.handshake_completion.is_confirmed() {
-				c.on_handshake_confirmed(mut result)
+				c.on_handshake_confirmed(now, mut result)
 			}
 		}
 		CryptoFrame {
@@ -1029,6 +1111,40 @@ fn (mut c QuicConn) dispatch_one_rtt_frame(frame QuicFrame, now u64, mut result 
 				if frame.maximum_streams > c.peer_max_streams_uni {
 					c.peer_max_streams_uni = frame.maximum_streams
 				}
+			}
+		}
+		NewConnectionIdFrame {
+			c.handle_new_connection_id_frame(frame)!
+		}
+		RetireConnectionIdFrame {
+			// RFC 9000 §19.16: this endpoint never sends NEW_CONNECTION_ID,
+			// so sequence 0 (the connection ID carried by this very packet)
+			// is the only one it ever issued. Retiring anything greater is a
+			// MUST-close; retiring the carrying packet's own DCID MAY be one,
+			// and with no other connection ID left there is nothing to keep
+			// using, so both close the connection.
+			return error_with_code('quic: PROTOCOL_VIOLATION: peer retired connection ID sequence ${frame.sequence_number}, but this endpoint only issued sequence 0, the destination of this packet (RFC 9000 §19.16)',
+				int(quic_error_protocol_violation))
+		}
+		PathChallengeFrame {
+			// RFC 9000 §8.2.2: MUST echo the data in a PATH_RESPONSE.
+			if c.pending_path_responses.len < max_pending_path_responses {
+				c.pending_path_responses << frame.data.clone()
+			}
+		}
+		PathResponseFrame {
+			// This endpoint never sends PATH_CHALLENGE, so any PATH_RESPONSE
+			// is unsolicited; RFC 9000 §19.18 allows (MAY) a
+			// PROTOCOL_VIOLATION but ignoring it is also correct.
+		}
+		NewTokenFrame {
+			// RFC 9000 §19.7: "Servers MUST treat receipt of a NEW_TOKEN
+			// frame as a connection error of type PROTOCOL_VIOLATION." A
+			// client may keep the token for a future connection (§8.1.3);
+			// this one has no token cache, so it is accepted and ignored.
+			if c.role == .server {
+				return error_with_code('quic: PROTOCOL_VIOLATION: server received NEW_TOKEN (RFC 9000 §19.7)',
+					int(quic_error_protocol_violation))
 			}
 		}
 		else {
@@ -1224,10 +1340,33 @@ fn (mut c QuicConn) handle_ack_frame(space QuicPacketNumberSpace, frame AckFrame
 		default_ack_delay_exponent
 	}
 
-	result := c.loss_detection.on_ack_received(space, frame, peer_ack_delay_exponent, max_ack_delay, handshake_confirmed, now)
+	// Checked before on_ack_received, which drops the packets it acknowledges,
+	// so this ACK's own pto_count decision already sees the validation.
+	if space == .handshake && !c.handshake_ack_received {
+		c.handshake_ack_received = c.loss_detection.acks_a_sent_packet(.handshake, frame)
+	}
+	result := c.loss_detection.on_ack_received(space, frame, peer_ack_delay_exponent, max_ack_delay, handshake_confirmed, c.unvalidated_probe_space(), now)
+	// RFC 9000 §13.2.4: "When a packet containing an ACK frame is
+	// acknowledged, the receiver can stop acknowledging packets less than or
+	// equal to the Largest Acknowledged field in the sent ACK frame."
+	mut acked_ack := false
+	mut forget_through := u64(0)
+	for info in result.newly_acked {
+		if largest := info.largest_acked_in_ack {
+			if !acked_ack || largest > forget_through {
+				forget_through = largest
+			}
+			acked_ack = true
+		}
+	}
+	if acked_ack {
+		c.received_set(space).forget_through(forget_through)
+	}
 	c.congestion_control.on_packets_acked(result.newly_acked)
+	c.sent_frames(space).on_acked(result.newly_acked)
 	if result.lost.len > 0 {
 		c.congestion_control.on_packets_lost(result.lost, result.persistent_congestion, now)
+		c.sent_frames(space).on_lost(result.lost)
 	}
 	if counts := frame.ecn_counts {
 		c.ecn.note_ack_ecn_counts(counts)
@@ -1325,13 +1464,13 @@ fn (mut c QuicConn) dispatch_handshake_message(msg HandshakeMessage, framed []u8
 	}
 }
 
-fn (mut c QuicConn) on_handshake_confirmed(mut result PollResult) {
+fn (mut c QuicConn) on_handshake_confirmed(now u64, mut result PollResult) {
 	c.state = .established
 	result.events << QuicEvent{
 		kind: .handshake_confirmed
 	}
 	if !c.handshake_keys_discarded {
-		c.discard_handshake_keys()
+		c.discard_handshake_keys(now)
 	}
 }
 
@@ -1339,30 +1478,30 @@ fn (mut c QuicConn) on_handshake_confirmed(mut result PollResult) {
 // Key discard (RFC 9001 §4.9)
 // -------------------------------------------------------------------------
 
-// discard_initial_keys implements RFC 9001 §4.9.1. v1 scope simplification:
-// only clears this connection's own per-space bookkeeping; the precise RFC
-// 9002 §6.4 interaction with bytes_in_flight/congestion accounting for
-// packets that were still outstanding in the discarded space is not
-// separately modeled (a documented follow-up, not a Phase 9a blocker --
-// affects retransmission-timing precision, not handshake correctness).
-fn (mut c QuicConn) discard_initial_keys() {
+// discard_initial_keys implements RFC 9001 §4.9.1. Packets still outstanding
+// in the space stop counting toward bytes in flight (RFC 9002 §6.4: "The
+// sender MUST discard all recovery state associated with those packets and
+// MUST remove them from the count of bytes in flight").
+fn (mut c QuicConn) discard_initial_keys(now u64) {
 	c.initial_keys_discarded = true
 	c.pn_spaces.initial = PacketNumberSpaceState{}
-	c.loss_detection.initial = LossDetectionSpaceState{}
-	c.initial_received_pns = map[u64]bool{}
+	c.congestion_control.discard_packets(c.loss_detection.discard_space(.initial, now))
+	c.initial_received = ReceivedPacketSet{}
 	c.initial_ack_eliciting_pending = false
 	c.pending_initial_crypto = none
+	c.initial_sent_frames = SentFrames{}
 }
 
-// discard_handshake_keys implements RFC 9001 §4.9.2 -- same v1 scope note
-// as discard_initial_keys above.
-fn (mut c QuicConn) discard_handshake_keys() {
+// discard_handshake_keys implements RFC 9001 §4.9.2, with the same RFC 9002
+// §6.4 accounting as discard_initial_keys above.
+fn (mut c QuicConn) discard_handshake_keys(now u64) {
 	c.handshake_keys_discarded = true
 	c.pn_spaces.handshake = PacketNumberSpaceState{}
-	c.loss_detection.handshake = LossDetectionSpaceState{}
-	c.handshake_received_pns = map[u64]bool{}
+	c.congestion_control.discard_packets(c.loss_detection.discard_space(.handshake, now))
+	c.handshake_received = ReceivedPacketSet{}
 	c.handshake_ack_eliciting_pending = false
 	c.pending_handshake_crypto = none
+	c.handshake_sent_frames = SentFrames{}
 }
 
 // -------------------------------------------------------------------------
@@ -1370,55 +1509,65 @@ fn (mut c QuicConn) discard_handshake_keys() {
 // -------------------------------------------------------------------------
 
 fn (mut c QuicConn) drain_outgoing(now u64, mut result PollResult) ! {
+	c.drain_lost_frames(.initial, now, mut result)!
 	if data := c.pending_initial_crypto {
-		crypto_frame := encode_crypto_frame(0, data)!
-		datagram := c.build_initial_packet(crypto_frame, true, now)!
-		result.outgoing << datagram
+		result.outgoing << c.send_frames(.initial, [
+			&SentFrame{
+				bytes: encode_crypto_frame(0, data)!
+			},
+		], now)!
 		c.pending_initial_crypto = none
 	}
 	// RFC 9000 §13.2.1: gated on *_ack_eliciting_pending, not just
-	// *_received_pns.len > 0 -- see frame_is_ack_eliciting's own doc
+	// *_received being non-empty -- see frame_is_ack_eliciting's own doc
 	// comment. A packet whose only frames were ACK/PADDING/CONNECTION_CLOSE
 	// must not itself trigger sending this ACK-only (non-ack-eliciting)
-	// reply; its packet number stays in *_received_pns to be included
-	// once an ack-eliciting packet DOES trigger one.
-	if !c.initial_keys_discarded && c.initial_received_pns.len > 0
+	// reply; its packet number stays in *_received to be included once an
+	// ack-eliciting packet DOES trigger one. Sending an ACK does not empty
+	// *_received: see handle_ack_frame.
+	if !c.initial_keys_discarded && !c.initial_received.is_empty()
 		&& c.initial_ack_eliciting_pending {
 		ack_frame := c.build_ack_frame_for(.initial)!
 		datagram := c.build_initial_packet(ack_frame, false, now)!
+		c.note_ack_sent(.initial)
 		result.outgoing << datagram
-		c.initial_received_pns = map[u64]bool{}
 		c.initial_ack_eliciting_pending = false
 	}
 
+	c.drain_lost_frames(.handshake, now, mut result)!
 	if data := c.pending_handshake_crypto {
 		crypto_frame := encode_crypto_frame(c.handshake_crypto_send_offset, data)!
 		c.handshake_crypto_send_offset += u64(data.len)
-		datagram := c.build_handshake_packet(crypto_frame, true, now)!
-		result.outgoing << datagram
+		result.outgoing << c.send_frames(.handshake, [
+			&SentFrame{
+				bytes: crypto_frame
+			},
+		], now)!
 		c.pending_handshake_crypto = none
 		c.handshake_completion.mark_own_finished_sent()
 	}
 	if hs_keys := c.handshake_keys_client {
 		_ := hs_keys
-		if !c.handshake_keys_discarded && c.handshake_received_pns.len > 0
+		if !c.handshake_keys_discarded && !c.handshake_received.is_empty()
 			&& c.handshake_ack_eliciting_pending {
 			ack_frame := c.build_ack_frame_for(.handshake)!
 			datagram := c.build_handshake_packet(ack_frame, false, now)!
+			c.note_ack_sent(.handshake)
 			result.outgoing << datagram
-			c.handshake_received_pns = map[u64]bool{}
 			c.handshake_ack_eliciting_pending = false
 		}
 	}
 
 	if _ := c.app_write_keys {
-		if c.app_received_pns.len > 0 && c.app_ack_eliciting_pending {
+		if !c.app_received.is_empty() && c.app_ack_eliciting_pending {
 			ack_frame := c.build_ack_frame_for(.application_data)!
 			datagram := c.build_one_rtt_packet(ack_frame, false, now)!
+			c.note_ack_sent(.application_data)
 			result.outgoing << datagram
-			c.app_received_pns = map[u64]bool{}
 			c.app_ack_eliciting_pending = false
 		}
+		c.drain_lost_frames(.application_data, now, mut result)!
+		c.drain_pending_cid_and_path_frames(now, mut result)!
 		c.drain_pending_stream_writes(now, mut result)!
 		c.drain_pending_stream_resets(now, mut result)!
 		c.drain_pending_streams_blocked(now, mut result)!
@@ -1447,8 +1596,13 @@ fn (mut c QuicConn) drain_pending_stream_writes(now u64, mut result PollResult) 
 		mut stream := c.streams.get(stream_id) or { continue }
 		offset := stream.send.offset
 		stream_frame := encode_stream_frame(stream_id, offset, pending.data, pending.fin, true)!
-		datagram := c.build_one_rtt_packet(stream_frame, true, now)!
-		result.outgoing << datagram
+		result.outgoing << c.send_frames(.application_data, [
+			&SentFrame{
+				bytes: stream_frame
+				kind:  .stream
+				id:    stream_id
+			},
+		], now)!
 		send_window.consume(needed)!
 		c.conn_send_window.consume(needed)!
 		stream.send.mark_data_queued()
@@ -1469,9 +1623,296 @@ fn (mut c QuicConn) drain_pending_stream_resets(now u64, mut result PollResult) 
 	for stream_id, error_code in c.pending_stream_reset {
 		stream := c.streams.get(stream_id) or { continue }
 		reset_frame := encode_reset_stream_frame(stream_id, error_code, stream.send.offset)!
-		datagram := c.build_one_rtt_packet(reset_frame, true, now)!
-		result.outgoing << datagram
+		result.outgoing << c.send_frames(.application_data, [
+			&SentFrame{
+				bytes: reset_frame
+			},
+		], now)!
 		c.pending_stream_reset.delete(stream_id)
+	}
+}
+
+// handle_new_connection_id_frame applies RFC 9000 §5.1 and §19.15 to a
+// NEW_CONNECTION_ID frame from the peer: it records the new connection ID,
+// retires every connection ID below an increased Retire Prior To (switching
+// `dcid` when the one in use is retired), retires a connection ID that
+// arrives already below the retirement point, and enforces this endpoint's
+// active_connection_id_limit.
+fn (mut c QuicConn) handle_new_connection_id_frame(f NewConnectionIdFrame) ! {
+	// RFC 9000 §19.15: "An endpoint that is sending packets with a
+	// zero-length Destination Connection ID MUST treat receipt of a
+	// NEW_CONNECTION_ID frame as a connection error of type
+	// PROTOCOL_VIOLATION."
+	if c.dcid.len == 0 {
+		return error_with_code('quic: PROTOCOL_VIOLATION: NEW_CONNECTION_ID received while using a zero-length destination connection ID (RFC 9000 §19.15)',
+			int(quic_error_protocol_violation))
+	}
+	c.track_current_dcid()
+	// RFC 9000 §19.15: a sequence number already below Retire Prior To is
+	// retired straight away and never added to the peer's connection IDs.
+	// Its retirement is held only until it is sent, and then in
+	// app_sent_frames until that packet is acknowledged or lost, so a peer
+	// cannot grow this connection's memory beyond its packets in flight.
+	if f.sequence_number < c.largest_retire_prior_to {
+		c.pending_retire_cids << f.sequence_number
+		return
+	}
+	// A repeat of a known sequence, connection ID and token adds nothing, but
+	// its Retire Prior To is still applied below: only a value that does not
+	// increase the retirement point is ignored (RFC 9000 §19.15).
+	mut already_known := false
+	if existing := c.peer_cids[f.sequence_number] {
+		if existing.cid != f.connection_id
+			|| (existing.token.len != 0 && existing.token != f.stateless_reset_token) {
+			return error_with_code('quic: PROTOCOL_VIOLATION: NEW_CONNECTION_ID reuses sequence number ${f.sequence_number} for a different connection ID or token (RFC 9000 §19.15)',
+				int(quic_error_protocol_violation))
+		}
+		already_known = true
+	}
+	if !already_known {
+		for seq, known in c.peer_cids {
+			if known.cid == f.connection_id {
+				return error_with_code('quic: PROTOCOL_VIOLATION: NEW_CONNECTION_ID repeats the connection ID of sequence ${seq} under sequence ${f.sequence_number} (RFC 9000 §19.15)',
+					int(quic_error_protocol_violation))
+			}
+		}
+	}
+	// RFC 9000 §19.15: retire everything below an increased Retire Prior To
+	// BEFORE adding the new connection ID.
+	if f.retire_prior_to > c.largest_retire_prior_to {
+		c.largest_retire_prior_to = f.retire_prior_to
+		mut retired := []u64{}
+		for seq, _ in c.peer_cids {
+			if seq < f.retire_prior_to {
+				retired << seq
+			}
+		}
+		retired.sort()
+		for seq in retired {
+			c.peer_cids.delete(seq)
+			c.pending_retire_cids << seq
+		}
+	}
+	if !already_known {
+		c.peer_cids[f.sequence_number] = PeerConnectionId{
+			cid:   f.connection_id.clone()
+			token: f.stateless_reset_token.clone()
+		}
+	}
+	// RFC 9000 §5.1.1: the connection ID in use counts toward the limit.
+	limit := c.own_transport_parameters.active_connection_id_limit or {
+		min_active_connection_id_limit
+	}
+	if u64(c.peer_cids.len) > limit {
+		return error_with_code("quic: CONNECTION_ID_LIMIT_ERROR: peer has ${c.peer_cids.len} active connection IDs, above this endpoint's limit of ${limit} (RFC 9000 §5.1.1)",
+			int(quic_error_connection_id_limit))
+	}
+	if c.dcid_sequence < c.largest_retire_prior_to {
+		c.switch_to_lowest_peer_cid()!
+	}
+}
+
+// track_current_dcid seeds peer_cids, once, with the connection ID in use
+// and the server's preferred_address connection ID, so both count toward the
+// active limit and can be retired.
+fn (mut c QuicConn) track_current_dcid() {
+	if c.peer_cids_seeded {
+		return
+	}
+	c.peer_cids_seeded = true
+	c.peer_cids[c.dcid_sequence] = PeerConnectionId{
+		cid:   c.dcid.clone()
+		token: c.stateless_reset.known_tokens[c.dcid.hex()] or { []u8{} }
+	}
+	// RFC 9000 §5.1.1: a connection ID in the server's preferred_address
+	// transport parameter has sequence number 1; it counts toward
+	// active_connection_id_limit and is retired like any other, even though
+	// this endpoint never migrates to that address.
+	if pa := c.handshake.peer_transport_parameters.preferred_address {
+		if pa.connection_id.len > 0 && 1 !in c.peer_cids {
+			c.peer_cids[1] = PeerConnectionId{
+				cid:   pa.connection_id.clone()
+				token: pa.stateless_reset_token.clone()
+			}
+		}
+	}
+}
+
+// switch_to_lowest_peer_cid moves `dcid` to the lowest-numbered active peer
+// connection ID after the one in use was retired, and arms stateless reset
+// detection with its token.
+fn (mut c QuicConn) switch_to_lowest_peer_cid() ! {
+	mut seqs := c.peer_cids.keys()
+	if seqs.len == 0 {
+		return error_with_code('quic: PROTOCOL_VIOLATION: peer retired every connection ID this endpoint could send to (RFC 9000 §5.1.2)',
+			int(quic_error_protocol_violation))
+	}
+	seqs.sort()
+	next := c.peer_cids[seqs[0]] or { return }
+	// The connection ID being replaced was just retired; its reset token
+	// goes with it, so rotation cannot grow the tracker.
+	c.stateless_reset.forget_token(c.dcid)
+	c.dcid = next.cid.clone()
+	c.dcid_sequence = seqs[0]
+	if next.token.len == stateless_reset_token_length {
+		c.stateless_reset.record_token(c.dcid, next.token)!
+	}
+}
+
+// drain_pending_cid_and_path_frames sends queued RETIRE_CONNECTION_ID and
+// PATH_RESPONSE frames, packed together into as few 1-RTT packets as fit.
+// RFC 9000 §13.3: the RETIRE_CONNECTION_ID frames each packet carries are
+// kept in app_sent_frames until it is acknowledged, and sent again if it is
+// lost; a PATH_RESPONSE is never sent again.
+fn (mut c QuicConn) drain_pending_cid_and_path_frames(now u64, mut result PollResult) ! {
+	if c.pending_retire_cids.len == 0 && c.pending_path_responses.len == 0 {
+		return
+	}
+	// RETIRE_CONNECTION_ID frames first, then PATH_RESPONSE frames from
+	// index first_path_response on.
+	retiring := c.pending_retire_cids.clone()
+	first_path_response := retiring.len
+	mut frames := [][]u8{}
+	for seq in retiring {
+		frames << encode_retire_connection_id_frame(seq)!
+	}
+	for data in c.pending_path_responses {
+		frames << encode_path_response_frame(data)!
+	}
+	c.pending_retire_cids = []u64{}
+	c.pending_path_responses = [][]u8{}
+	// RFC 9000 §8.2.2: "An endpoint MUST expand datagrams that contain a
+	// PATH_RESPONSE frame to at least the smallest allowed maximum datagram
+	// size of 1200 bytes" (a client has no anti-amplification limit).
+	mut payload := []u8{}
+	mut has_path_response := false
+	mut packet_retires := []&SentFrame{}
+	for i, frame in frames {
+		if payload.len > 0 && payload.len + frame.len > max_control_frame_payload {
+			c.send_cid_and_path_packet(payload, has_path_response, packet_retires, now, mut
+				result)!
+			payload = []u8{}
+			has_path_response = false
+			packet_retires = []&SentFrame{}
+		}
+		payload << frame
+		if i >= first_path_response {
+			has_path_response = true
+		} else {
+			packet_retires << &SentFrame{
+				bytes: frame
+			}
+		}
+	}
+	if payload.len > 0 {
+		c.send_cid_and_path_packet(payload, has_path_response, packet_retires, now, mut
+			result)!
+	}
+}
+
+// send_cid_and_path_packet builds one 1-RTT packet of drain_pending_cid_and_path_frames
+// and records the RETIRE_CONNECTION_ID frames it carries.
+fn (mut c QuicConn) send_cid_and_path_packet(payload []u8, has_path_response bool, retires []&SentFrame, now u64, mut result PollResult) ! {
+	result.outgoing << c.build_one_rtt_packet_padded(payload, true, if has_path_response {
+		min_initial_datagram_size
+	} else {
+		0
+	}, now)!
+	c.app_sent_frames.record(c.last_sent_pn(.application_data), retires)
+}
+
+// sent_frames returns `space`'s frames to send again if they are lost.
+fn (mut c QuicConn) sent_frames(space QuicPacketNumberSpace) &SentFrames {
+	match space {
+		.initial { return &c.initial_sent_frames }
+		.handshake { return &c.handshake_sent_frames }
+		.application_data { return &c.app_sent_frames }
+	}
+}
+
+// last_sent_pn is the packet number of the packet just built in `space`.
+fn (c &QuicConn) last_sent_pn(space QuicPacketNumberSpace) u64 {
+	return match space {
+		.initial { c.pn_spaces.initial.next_send_pn - 1 }
+		.handshake { c.pn_spaces.handshake.next_send_pn - 1 }
+		.application_data { c.pn_spaces.application_data.next_send_pn - 1 }
+	}
+}
+
+// build_packet builds one packet of `space`.
+fn (mut c QuicConn) build_packet(space QuicPacketNumberSpace, payload []u8, is_ack_eliciting bool, now u64) !QuicDatagram {
+	return match space {
+		.initial { c.build_initial_packet(payload, is_ack_eliciting, now)! }
+		.handshake { c.build_handshake_packet(payload, is_ack_eliciting, now)! }
+		.application_data { c.build_one_rtt_packet(payload, is_ack_eliciting, now)! }
+	}
+}
+
+// send_frames builds one packet of `space` carrying `frames`, and records
+// them to be sent again if it is lost (RFC 9000 §13.3).
+fn (mut c QuicConn) send_frames(space QuicPacketNumberSpace, frames []&SentFrame, now u64) !QuicDatagram {
+	mut payload := []u8{}
+	for frame in frames {
+		payload << frame.bytes
+	}
+	datagram := c.build_packet(space, payload, true, now)!
+	mut sent := c.sent_frames(space)
+	sent.record(c.last_sent_pn(space), frames)
+	return datagram
+}
+
+// is_obsolete reports whether `frame` need not be sent again although it was
+// not acknowledged (RFC 9000 §13.3): data of a stream that was reset, a limit
+// that was raised since or that its stream no longer needs, and a blocked
+// frame for a limit the peer has raised.
+fn (c &QuicConn) is_obsolete(frame &SentFrame) bool {
+	match frame.kind {
+		.other {
+			return false
+		}
+		.stream {
+			stream := c.streams.get(frame.id) or { return true }
+			return stream.send.state == .reset_sent
+		}
+		.max_data {
+			return frame.limit != c.conn_recv_window.advertised_limit()
+		}
+		.max_stream_data {
+			window := c.stream_recv_windows[frame.id] or { return true }
+			stream := c.streams.get(frame.id) or { return true }
+			return !stream.has_recv() || stream.recv.state != .recv
+				|| frame.limit != window.advertised_limit()
+		}
+		.streams_blocked_bidi {
+			return frame.limit != c.peer_max_streams_bidi
+		}
+		.streams_blocked_uni {
+			return frame.limit != c.peer_max_streams_uni
+		}
+	}
+}
+
+// drain_lost_frames sends `space`'s lost frames again, in as few packets as
+// fit, but those that are obsolete. A CRYPTO or STREAM frame keeps the size it
+// was first sent with.
+fn (mut c QuicConn) drain_lost_frames(space QuicPacketNumberSpace, now u64, mut result PollResult) ! {
+	mut sent := c.sent_frames(space)
+	mut packet := []&SentFrame{}
+	mut size := 0
+	for frame in sent.take_lost() {
+		if c.is_obsolete(frame) {
+			continue
+		}
+		if packet.len > 0 && size + frame.bytes.len > max_control_frame_payload {
+			result.outgoing << c.send_frames(space, packet, now)!
+			packet = []&SentFrame{}
+			size = 0
+		}
+		packet << frame
+		size += frame.bytes.len
+	}
+	if packet.len > 0 {
+		result.outgoing << c.send_frames(space, packet, now)!
 	}
 }
 
@@ -1485,8 +1926,17 @@ fn (mut c QuicConn) drain_pending_streams_blocked(now u64, mut result PollResult
 			c.peer_max_streams_uni
 		}
 		blocked_frame := encode_streams_blocked_frame(direction, limit)!
-		datagram := c.build_one_rtt_packet(blocked_frame, true, now)!
-		result.outgoing << datagram
+		result.outgoing << c.send_frames(.application_data, [
+			&SentFrame{
+				bytes: blocked_frame
+				kind:  if direction == .bidirectional {
+					.streams_blocked_bidi
+				} else {
+					.streams_blocked_uni
+				}
+				limit: limit
+			},
+		], now)!
 	}
 	c.pending_streams_blocked = []StreamDirection{}
 }
@@ -1499,56 +1949,60 @@ fn (mut c QuicConn) drain_flow_control_raises(now u64, mut result PollResult) ! 
 	if c.conn_recv_window.should_advertise_more() {
 		new_limit := c.conn_recv_window.next_advertised_limit()
 		max_data_frame := encode_max_data_frame(new_limit)!
-		datagram := c.build_one_rtt_packet(max_data_frame, true, now)!
-		result.outgoing << datagram
+		result.outgoing << c.send_frames(.application_data, [
+			&SentFrame{
+				bytes: max_data_frame
+				kind:  .max_data
+				limit: new_limit
+			},
+		], now)!
 		c.conn_recv_window.mark_advertised(new_limit)
 	}
 	for stream_id, mut recv_window in c.stream_recv_windows {
+		// A stream this endpoint only sends on has a window but no receive half,
+		// and the peer would answer its limit with STREAM_STATE_ERROR.
+		stream := c.streams.get(stream_id) or { continue }
+		if !stream.has_recv() {
+			continue
+		}
 		if recv_window.should_advertise_more() {
 			new_limit := recv_window.next_advertised_limit()
 			msd_frame := encode_max_stream_data_frame(stream_id, new_limit)!
-			datagram := c.build_one_rtt_packet(msd_frame, true, now)!
-			result.outgoing << datagram
+			result.outgoing << c.send_frames(.application_data, [
+				&SentFrame{
+					bytes: msd_frame
+					kind:  .max_stream_data
+					id:    stream_id
+					limit: new_limit
+				},
+			], now)!
 			recv_window.mark_advertised(new_limit)
 		}
 	}
 }
 
 fn (mut c QuicConn) build_ack_frame_for(space QuicPacketNumberSpace) ![]u8 {
-	pns := match space {
-		.initial { c.initial_received_pns.keys() }
-		.handshake { c.handshake_received_pns.keys() }
-		.application_data { c.app_received_pns.keys() }
-	}
-	ranges := ranges_from_received_pns(pns)
-	return encode_ack_frame(ranges, 0, none)
+	return encode_ack_frame(c.received_set(space).ranges, 0, none)
 }
 
-// ranges_from_received_pns builds RFC 9000 §19.3.1-shaped, largest-first,
-// non-overlapping ACK ranges from an unordered set of received packet
-// numbers.
-fn ranges_from_received_pns(pns []u64) []AckRange {
-	if pns.len == 0 {
-		return []AckRange{}
+fn (mut c QuicConn) received_set(space QuicPacketNumberSpace) &ReceivedPacketSet {
+	match space {
+		.initial { return &c.initial_received }
+		.handshake { return &c.handshake_received }
+		.application_data { return &c.app_received }
 	}
-	mut sorted := pns.clone()
-	sorted.sort()
-	mut ranges := []AckRange{}
-	mut i := sorted.len - 1
-	for i >= 0 {
-		largest := sorted[i]
-		mut smallest := sorted[i]
-		for i > 0 && sorted[i - 1] == smallest - 1 {
-			i--
-			smallest = sorted[i]
-		}
-		ranges << AckRange{
-			smallest: smallest
-			largest:  largest
-		}
-		i--
+}
+
+// note_ack_sent records, on the packet just built in `space`, the Largest
+// Acknowledged of the ACK frame it carried, so handle_ack_frame can stop
+// acknowledging up to it once the peer acknowledges that packet (RFC 9000
+// §13.2.4).
+fn (mut c QuicConn) note_ack_sent(space QuicPacketNumberSpace) {
+	ranges := c.received_set(space).ranges
+	if ranges.len == 0 {
+		return
 	}
-	return ranges
+	c.loss_detection.note_ack_frame_sent(space, c.last_sent_pn(space), ranges[0].largest)
 }
 
 // build_initial_packet builds one Initial-space packet, always padded to
@@ -1625,7 +2079,7 @@ fn (mut c QuicConn) build_handshake_packet(payload []u8, is_ack_eliciting bool, 
 	// packet has been sent.
 	c.handshake_completion.mark_sent_first_handshake_packet()
 	if c.handshake_completion.should_discard_initial_keys() && !c.initial_keys_discarded {
-		c.discard_initial_keys()
+		c.discard_initial_keys(now)
 	}
 	return QuicDatagram{
 		bytes: protected
@@ -1633,6 +2087,14 @@ fn (mut c QuicConn) build_handshake_packet(payload []u8, is_ack_eliciting bool, 
 }
 
 fn (mut c QuicConn) build_one_rtt_packet(payload []u8, is_ack_eliciting bool, now u64) !QuicDatagram {
+	return c.build_one_rtt_packet_padded(payload, is_ack_eliciting, 0, now)
+}
+
+// build_one_rtt_packet_padded is build_one_rtt_packet that appends PADDING
+// frames until the protected datagram is at least `min_datagram_len` bytes
+// (0 for no minimum), computed once the packet number length is known. It
+// always pads enough for the header protection sample (RFC 9001 §5.4.2).
+fn (mut c QuicConn) build_one_rtt_packet_padded(payload []u8, is_ack_eliciting bool, min_datagram_len int, now u64) !QuicDatagram {
 	write_keys := c.app_write_keys or {
 		return error('quic: internal error: no 1-RTT write keys available yet')
 	}
@@ -1651,7 +2113,23 @@ fn (mut c QuicConn) build_one_rtt_packet(payload []u8, is_ack_eliciting bool, no
 	mut header := header_prefix.clone()
 	header << pn_bytes
 
-	protected := protect_packet(header, .short, pn, pn_length, payload, write_keys)!
+	// RFC 9001 §5.4.2: header protection samples 16 bytes starting 4 bytes
+	// past the start of the packet number, so packet number plus payload must
+	// be at least 4 bytes; a tiny payload with a short packet number (e.g. a
+	// lone RETIRE_CONNECTION_ID) would otherwise be unprotectable.
+	mut pad := pn_max_length - (pn_length + payload.len)
+	if min_datagram_len > 0 {
+		short_of := min_datagram_len - (header.len + payload.len + aead_tag_len)
+		if short_of > pad {
+			pad = short_of
+		}
+	}
+	mut body := payload
+	if pad > 0 {
+		body = payload.clone()
+		body << []u8{len: pad} // PADDING frames are single 0x00 bytes
+	}
+	protected := protect_packet(header, .short, pn, pn_length, body, write_keys)!
 
 	in_flight := is_ack_eliciting
 	c.loss_detection.on_packet_sent(.application_data, pn, u64(protected.len), is_ack_eliciting, in_flight, now)
@@ -1664,36 +2142,42 @@ fn (mut c QuicConn) build_one_rtt_packet(payload []u8, is_ack_eliciting bool, no
 	}
 }
 
-// send_pto_probe sends a minimal, always-legal RFC 9002 §6.2 PTO probe
-// (a PING frame) in the space the timer identified. v1 scope
-// simplification: always probes with PING rather than retransmitting
-// specific unacked data -- correct (RFC 9002 explicitly permits this) but
-// not the most bandwidth-efficient choice; a real send/retransmission
-// buffer is a documented follow-up, not a Phase 9a blocker.
+// send_pto_probe sends one RFC 9002 §6.2.4 PTO probe in the space the timer
+// identified: the oldest unacknowledged frames of that space, or a PING when
+// it has none to send again. A PING alone would never deliver a lost
+// ClientHello or Finished.
 fn (mut c QuicConn) send_pto_probe(space QuicPacketNumberSpace, now u64, mut result PollResult) ! {
-	ping := encode_varint(frame_type_ping)!
 	match space {
 		.initial {
 			if c.initial_keys_discarded {
 				return
 			}
-			datagram := c.build_initial_packet(ping, true, now)!
-			result.outgoing << datagram
 		}
 		.handshake {
 			if c.handshake_keys_discarded {
 				return
 			}
 			_ := c.handshake_keys_client or { return }
-			datagram := c.build_handshake_packet(ping, true, now)!
-			result.outgoing << datagram
 		}
 		.application_data {
 			_ := c.app_write_keys or { return }
-			datagram := c.build_one_rtt_packet(ping, true, now)!
-			result.outgoing << datagram
 		}
 	}
+
+	mut sent := c.sent_frames(space)
+	for _, mut in_packet in sent.in_flight {
+		for mut frame in in_packet {
+			if c.is_obsolete(frame) {
+				frame.acked = true
+			}
+		}
+	}
+	frames := sent.oldest_unacked()
+	if frames.len > 0 {
+		result.outgoing << c.send_frames(space, frames, now)!
+		return
+	}
+	result.outgoing << c.build_packet(space, encode_varint(frame_type_ping)!, true, now)!
 }
 
 // closing_or_draining_deadline computes the RFC 9000 §10.2 closing/draining
@@ -1845,12 +2329,36 @@ fn (c &QuicConn) idle_timeout_deadline() ?u64 {
 	return baseline + u64(timeout)
 }
 
+// unvalidated_probe_space is none once the server has validated this
+// client's address -- a Handshake packet was acknowledged or the handshake
+// is confirmed (RFC 9002 Appendix A.8's PeerCompletedAddressValidation) --
+// and otherwise the space of the anti-deadlock probe: Handshake once this
+// client has Handshake keys, Initial before (RFC 9002 §6.2.2.1).
+fn (c &QuicConn) unvalidated_probe_space() ?QuicPacketNumberSpace {
+	if c.role == .server || c.handshake_ack_received || c.handshake_completion.is_confirmed() {
+		return none
+	}
+	if _ := c.handshake_keys_client {
+		if !c.handshake_keys_discarded {
+			return .handshake
+		}
+	}
+	return .initial
+}
+
 fn (mut c QuicConn) compute_next_timeout() ?u64 {
 	handshake_confirmed := c.handshake_completion.is_confirmed()
 	max_ack_delay := c.effective_max_ack_delay()
 	mut deadline := ?u64(none)
-	if t, _ := c.loss_detection.next_timeout(handshake_confirmed, max_ack_delay, c.congestion_control.bytes_in_flight) {
-		deadline = t
+	// Only the states in which process_timeouts runs loss detection: a
+	// closing or draining endpoint sends no probes (RFC 9000 §10.2), so a
+	// PTO deadline there would come back unchanged on every call.
+	if c.state == .handshaking || c.state == .established {
+		if t, _ := c.loss_detection.next_timeout(handshake_confirmed, max_ack_delay,
+			c.unvalidated_probe_space())
+		{
+			deadline = t
+		}
 	}
 	if idle_deadline := c.idle_timeout_deadline() {
 		if d := deadline {

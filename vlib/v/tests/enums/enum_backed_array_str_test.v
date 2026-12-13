@@ -45,7 +45,7 @@ enum Wide as u64 {
 // The elements of these were read as `int`s: the messages showed other enum values.
 const flat_checks = '
 @[assert_continues]
-fn check() {
+fn check_flat() {
 	small := [Small.a, .b, .c]!
 	assert small == [Small.c, .b, .a]!
 	wide := [Wide.hi, .lo]!
@@ -60,7 +60,7 @@ fn check() {
 // These named an undeclared `Array_fixed_int_2` element type: the C did not compile.
 const nested_checks = '
 @[assert_continues]
-fn check() {
+fn check_nested() {
 	nested := [[Small.b, .c]!, [Small.a, .b]!]!
 	assert nested == [[Small.a, .a]!, [Small.c, .c]!]!
 	rows := [[Small.c, .b]!]
@@ -74,19 +74,31 @@ fn check() {
 }
 '
 
-fn run_assert_program(name string, checks string) string {
-	path := os.join_path(os.vtmp_dir(), 'v3_backed_enum_assert_${name}_${os.getpid()}.v')
-	os.write_file(path, enum_decls + checks + '\nfn main() {\n\tcheck()\n}\n') or { panic(err) }
+fn test_backed_enum_fixed_arrays_in_assert_messages() ! {
+	path := os.join_path(os.vtmp_dir(), 'v3_backed_enum_assert_${os.getpid()}.v')
 	defer {
 		os.rm(path) or {}
 	}
-	result := os.exec([@VEXE, 'run', path])
-	assert result.exit_code == 0, result.output
-	return result.output
+	os.write_file(path, enum_decls + flat_checks + nested_checks + '
+fn main() {
+	check_flat()
+	check_nested()
 }
-
-fn test_backed_enum_fixed_arrays_in_assert_messages() {
-	output := run_assert_program('flat', flat_checks)
+')!
+	mut args := [@VEXE]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// Match the Ubuntu shard's GC mode.
+			args << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' {
+			args << '-glibc'
+		}
+	}
+	args << ['run', path]
+	result := os.exec(args)
+	assert result.exit_code == 0, result.output
 	for line in [
 		'left value: small = [a, b, c]',
 		'right value: [Small.c, .b, .a]! = [c, b, a]',
@@ -94,20 +106,12 @@ fn test_backed_enum_fixed_arrays_in_assert_messages() {
 		'right value: [Wide.lo, .hi]! = [lo, hi]',
 		'left value: sh = [c, b]',
 		'right value: [Small.a, .a]! = [a, a]',
-	] {
-		assert output.contains(line), output
-	}
-}
-
-fn test_nested_backed_enum_fixed_arrays_in_assert_messages() {
-	output := run_assert_program('nested', nested_checks)
-	for line in [
 		'left value: nested = [[b, c], [a, b]]',
 		'right value: [[Small.a, .a]!, [Small.c, .c]!]! = [[a, a], [c, c]]',
 		'left value: rows = [[c, b]]',
 		'right value: [[Small.a, .a]!] = [[a, a]]',
 		'left value: by_key = {c: [b, a]}',
 	] {
-		assert output.contains(line), output
+		assert result.output.contains(line), result.output
 	}
 }

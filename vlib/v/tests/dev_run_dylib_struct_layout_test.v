@@ -1,3 +1,5 @@
+// vtest build: macos
+
 import os
 
 // `v -cc clang run` on macOS links the program unit with a dylib of the cached

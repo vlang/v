@@ -2,6 +2,15 @@
 
 `sync` provides cross platform handling of concurrency primitives.
 
+Linux amd64 and arm64 C builds with `-freestanding` use process-private futexes for
+`Mutex`, `RwMutex`, and `Semaphore`, including without `-d vlibc`. Their zero values
+are usable. Contended waits park in the kernel; semaphore timed waits retain a
+monotonic deadline across signals and spurious wakes. Reader/writer locks give
+queued writers priority over new readers. Semaphore counts range from zero through
+`u32`'s maximum; posting beyond that maximum panics without wrapping the count.
+`sync.thread_id()` uses the kernel thread ID on these targets. Other targets keep
+their existing native synchronization backends.
+
 On FreeBSD, mutexes store native `pthread_mutex_t` and `pthread_rwlock_t` values.
 
 On macOS and default pthread platforms, zero-value `RwMutex` try locks initialize the native lock
@@ -14,6 +23,38 @@ Channels can carry function values, including aliases such as `type Task = fn ()
 Function channels support explicit capacities and default initialization in structs
 and globals. Arrays of channels can use an explicit `init` expression to initialize
 each channel. A received function value can be called normally.
+
+## Task groups
+
+Use `with_task_group[T](body)` for a scope that joins every spawned task before
+returning, including when `body` returns early or propagates an error:
+
+```v
+import sync
+
+results := sync.with_task_group[int](fn (mut group sync.TaskGroup[int]) ! {
+	for i in 0 .. 4 {
+		id := i
+		group.spawn(fn [id] () !int {
+			return id * 10
+		})!
+	}
+})!
+assert results == [0, 10, 20, 30]
+```
+
+Results follow submission order. A child error cancels the group; the first child
+error is returned after all tasks finish. If the body returns an error, the helper
+cancels and joins the tasks before returning the body error, which takes precedence
+over child errors. The helper owns waiting, so `wait()` on its group returns an error.
+
+Tasks can use `ctx := group.context()` and `ctx.check_cancelled()!` to cooperate
+with cancellation. A task that ignores cancellation must still finish before the
+helper returns. Neither cancellation nor normal scope completion forcibly stops it.
+
+`new_task_group[T]()` exposes manual lifetime management: spawn tasks and call `wait()`
+once, including on early and error return paths. Dropping the group or calling `cancel()`
+does not join its tasks. Spawning after `wait()` starts or calling it twice returns an error.
 
 ## Barrier
 
@@ -114,6 +155,13 @@ initialization. The initializer must not reenter `get()` on the same LazyLock.
 Construct these cells with their factory functions and share the returned pointers.
 The locks protect initialization and retrieval; a returned pointer, map, or array may
 alias the stored data. Synchronize any later mutation of shared returned data separately.
+
+## Freestanding synchronization
+
+AMD64 macOS C freestanding uses the same zero-value mutex, semaphore and reader-writer
+lock algorithms as Linux freestanding, parking with XNU ULock word waits instead
+of pthreads. Timed waits retain their original monotonic deadline across signals
+and spurious wakes. Hosted builds and ARM64 macOS retain their native synchronization backend.
 
 ## Reference-counted atomics
 

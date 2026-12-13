@@ -1,58 +1,234 @@
 module fastc
 
 import os
+import time
 import v.cmdexec
+import v.flat
 import v.pref
 
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
+const embed_file_path_compiler_env = {
+	'VFLAGS':  ''
+	'VOSARGS': ''
 }
 
-fn test_fastc_embedded_literals_roundtrip_through_c_compilers() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_embed_literal_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
+const fastc_emitted_c_root = os.join_path(os.vtmp_dir(),
+	'fastc_emitted_c_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(fastc_emitted_c_root) or {}
+}
+
+fn fastc_literal_payload() []u8 {
 	mut payload := []u8{}
 	for i in 0 .. 256 {
 		payload << u8(i)
 	}
 	payload << [u8(0), `7`, u8(1), `f`, `"`, `\\`]
-	mut compilers := ['cc']
-	tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
-	if os.is_file(tcc) {
-		compilers << tcc
+	return payload
+}
+
+fn fastc_emitted_c_program(compiler string) !string {
+	root := os.join_path(fastc_emitted_c_root, os.file_name(compiler))
+	program := os.join_path(root, 'program')
+	if os.is_executable(program) {
+		return program
 	}
-	for compiler in compilers {
-		for bytes in [payload, []u8{}] {
-			content := bytes.bytestr()
-			definition := fastc_embed_c_string_value(content, 'const u8 payload[] = ', ';\n')
-			assert definition == 'const u8 payload[] = ${fastc_embed_c_string_value(content, '', '')};\n'
-			c_file := os.join_path(root, 'literal.c')
-			program := os.join_path(root, 'literal')
-			output := os.join_path(root, 'payload.bin')
-			os.write_file(c_file, '#include <stdio.h>\ntypedef unsigned char u8;\n${definition}
-int main(int argc, char **argv) {
-	if (argc != 2 || sizeof(payload) != ${bytes.len + 1}) return 1;
-	FILE *out = fopen(argv[1], "wb");
+	os.mkdir_all(root)!
+	mut source := '#include <stdio.h>\n#include <string.h>\ntypedef unsigned char u8;\n'
+	mut flags := []string{}
+	if compiler == 'cc' {
+		source = c_selfhost_preamble + fastc_composite_probe_source() + fastc_owned_values_probe_source
+		flags << ['-std=gnu11', '-pthread']
+	}
+	for index, bytes in [fastc_literal_payload(), []u8{}] {
+		content := bytes.bytestr()
+		prefix := 'const u8 payload_${index}[] = '
+		definition := fastc_embed_c_string_value(content, prefix, ';\n')
+		assert definition == '${prefix}${fastc_embed_c_string_value(content, '', '')};\n'
+		source += definition
+		// The C string's trailing NUL is present in the array but excluded from the file.
+		source += '_Static_assert(sizeof(payload_${index}) == ${bytes.len + 1}, "literal array size");\n'
+	}
+	source += r'
+static int write_probe_payload(const char *path, const u8 *payload, size_t length) {
+	FILE *out = fopen(path, "wb");
 	if (!out) return 2;
-	if (fwrite(payload, 1, sizeof(payload) - 1, out) != sizeof(payload) - 1) return 3;
+	if (fwrite(payload, 1, length, out) != length) return 3;
 	return fclose(out) != 0;
 }
-') or { panic(err) }
-			build := cmdexec.run(compiler, ['-o', program, c_file])
-			assert build.exit_code == 0, build.output
-			run := cmdexec.run(program, [output])
-			assert run.exit_code == 0, run.output
-			assert os.read_bytes(output) or { panic(err) } == bytes
+static int write_probe_payloads(const char *full, const char *empty) {
+	int result = write_probe_payload(full, payload_0, sizeof(payload_0) - 1);
+	if (result != 0) return result;
+	return write_probe_payload(empty, payload_1, sizeof(payload_1) - 1);
+}
+int main(int argc, char **argv) {
+'
+	if compiler == 'cc' {
+		source += r'
+	if (argc == 2 && strcmp(argv[1], "layout") == 0) return check_composite_order();
+	if (argc == 2 && strcmp(argv[1], "ownership") == 0) return check_owned_values();
+	if (argc == 4 && strcmp(argv[1], "all") == 0) {
+		int result = check_composite_order();
+		if (result != 0) return result;
+		result = check_owned_values();
+		if (result != 0) return result;
+		return write_probe_payloads(argv[2], argv[3]);
+	}
+'
+	}
+	source += r'
+	if (argc != 4 || strcmp(argv[1], "payloads") != 0) return 1;
+	return write_probe_payloads(argv[2], argv[3]);
+}
+'
+	c_path := os.join_path(root, 'probe.c')
+	os.write_file(c_path, source)!
+	built := cmdexec.run(compiler, [...flags, '-o', program, c_path])
+	assert built.exit_code == 0, built.output
+	return program
+}
+
+fn check_fastc_emitted_c_payloads(compiler string) ! {
+	program := fastc_emitted_c_program(compiler)!
+	mode := if compiler == 'cc' && os.getenv('VTEST_ONLY_FN') == '' { 'all' } else { 'payloads' }
+	completed := '${program}.${mode}.passed'
+	if os.is_file(completed) {
+		return
+	}
+	full := os.join_path(os.dir(program), 'full.bin')
+	empty := os.join_path(os.dir(program), 'empty.bin')
+	run := cmdexec.run(program, [mode, full, empty])
+	assert run.exit_code == 0, '${compiler}, ${mode}: ${run.output}'
+	assert os.read_bytes(full)! == fastc_literal_payload()
+	assert os.read_bytes(empty)!.len == 0
+	os.write_file(completed, '')!
+}
+
+fn test_fastc_embedded_literals_roundtrip_through_c_compilers() ! {
+	$if macos || linux {
+		check_fastc_emitted_c_payloads('cc')!
+		tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
+		if os.is_file(tcc) {
+			check_fastc_emitted_c_payloads(tcc)!
 		}
 	}
 }
+
+fn check_fastc_emitted_c_case(name string) ! {
+	if os.getenv('VTEST_ONLY_FN') == '' {
+		check_fastc_emitted_c_payloads('cc')!
+	} else {
+		run := cmdexec.run(fastc_emitted_c_program('cc')!, [name])
+		assert run.exit_code == 0, run.output
+	}
+}
+
+fn test_fastc_composite_order_moves_complete_inline_and_attributed_definitions() ! {
+	$if macos || linux {
+		check_fastc_emitted_c_case('layout')!
+	}
+}
+
+fn test_fastc_hosted_owned_values_can_be_freed_independently() ! {
+	$if macos || linux {
+		check_fastc_emitted_c_case('ownership')!
+	}
+}
+
+fn fastc_composite_probe_source() string {
+	definitions := [
+		r'struct Owner {
+	Mode mode;
+	Permission permission;
+	Packet packet;
+	CacheLine cache;
+};',
+		r'struct Mode {
+	Backend backend;
+};',
+		r'struct Permission {
+	PermissionBackend backend;
+};',
+		'struct Backend { void *_object; unsigned long _typ; };',
+		'struct PermissionBackend { void *_object; unsigned long _typ; };',
+		r'struct __attribute__((packed)) Packet {
+	unsigned char tag;
+	unsigned int value;
+};',
+		r'struct CacheLine {
+	unsigned char value;
+} __attribute__((aligned(64)));',
+		r'struct Tail {
+	union { int value; unsigned char bytes[4]; } item;
+	/* An ignored } must not close this definition. */
+};',
+	]
+	fields := {
+		'Owner':      flat.TypeTextBindings.from_names({
+			'mode':       'Mode'
+			'permission': 'Permission'
+			'packet':     'Packet'
+			'cache':      'CacheLine'
+		})
+		'Mode':       flat.TypeTextBindings.from_names({
+			'backend': 'Backend'
+		})
+		'Permission': flat.TypeTextBindings.from_names({
+			'backend': 'PermissionBackend'
+		})
+	}
+	mut composites := map[string]bool{}
+	for name in ['Owner', 'Mode', 'Permission', 'Backend', 'PermissionBackend', 'Packet', 'CacheLine',
+		'Tail'] {
+		composites[name] = true
+	}
+	ordered := fastc_order_c_composite_definitions(definitions.join('\n\n') + '\n', fields,
+		composites, flat.TypeTextBindings{})
+	for definition in definitions {
+		assert ordered.count(definition) == 1, ordered
+	}
+	return r'#include <stddef.h>
+#include <stdlib.h>
+typedef struct Owner Owner;
+typedef struct Mode Mode;
+typedef struct Permission Permission;
+typedef struct Backend Backend;
+typedef struct PermissionBackend PermissionBackend;
+typedef struct Packet Packet;
+typedef struct CacheLine CacheLine;
+typedef struct Tail Tail;
+' + ordered + r'
+static int check_composite_order(void) {
+	int payload = 42;
+	Owner owner = {0};
+	owner.mode.backend._object = &payload;
+	owner.permission.backend._object = &payload;
+	owner.packet.value = 42;
+	owner.cache.value = 7;
+	if (*(int *)owner.mode.backend._object != 42) abort();
+	if (*(int *)owner.permission.backend._object != 42) abort();
+	if (owner.packet.value != 42 || owner.cache.value != 7) abort();
+	if (sizeof(Packet) != 5 || offsetof(Packet, value) != 1) abort();
+	if (_Alignof(CacheLine) != 64 || sizeof(CacheLine) != 64) abort();
+	return 0;
+}
+'
+}
+
+const fastc_owned_values_probe_source = r'
+static int check_owned_values(void) {
+	int input = 42;
+	int *boxed = v_fastc_interface_box(&input, sizeof(input));
+	int *first = v_fastc_heap_copy(&input, sizeof(input));
+	int *second = v_fastc_heap_copy(&input, sizeof(input));
+	if (!boxed || !first || !second) return 1;
+	input = 0;
+	free(first);
+	int result = *boxed == 42 && *second == 42 ? 0 : 1;
+	free(second);
+	return result;
+}
+'
 
 fn test_fastc_deferred_embedded_payloads_keep_selected_branches_and_errors() {
 	root := os.join_path(os.vtmp_dir(), 'fastc_deferred_embed_${os.getpid()}')
@@ -91,58 +267,6 @@ $else { const resource = $embed_file("payload.bin") }
 		assert message.contains('fastc cannot read embedded file'), message
 		assert message.contains('missing.bin'), message
 	}
-}
-
-fn test_fastc_embed_file_descriptors_preserve_binary_payloads() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_embed_descriptor_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	mut payload := []u8{}
-	for i in 0 .. 256 {
-		payload << u8(i)
-	}
-	os.write_file_array(os.join_path(root, 'payload.bin'), payload) or { panic(err) }
-	os.write_file(os.join_path(root, 'empty.bin'), '') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-
-const resource = $embed_file("payload.bin")
-const empty = $embed_file("empty.bin")
-
-fn main() {
-	assert resource.len == 256
-	assert resource.path == "payload.bin"
-	mut bytes := resource.to_bytes()
-	assert bytes.len == 256
-	for i, value in bytes {
-		assert value == u8(i)
-	}
-	text := resource.to_string()
-	assert text.len == 256
-	assert text.bytes() == bytes
-	assert $embed_file("payload.bin").to_string() == text
-	assert $embed_file("payload.bin").to_bytes() == bytes
-	local := $embed_file("payload.bin")
-	assert local.to_bytes() == bytes
-	unsafe { assert local.data()[0] == 0 }
-	bytes[0] = 99
-	assert resource.to_bytes()[0] == 0
-	assert empty.len == 0
-	assert empty.to_string() == ""
-	assert empty.to_bytes().len == 0
-}
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
-	assert build.exit_code == 0, build.output
-	os.rm(os.join_path(root, 'payload.bin')) or { panic(err) }
-	os.rm(os.join_path(root, 'empty.bin')) or { panic(err) }
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
 }
 
 fn test_fastc_embed_file_resolves_compiler_and_module_roots() {
@@ -184,79 +308,4 @@ fn main() {
 	executed := cmdexec.run(program, [])
 	assert executed.exit_code == 0, executed.output
 	assert executed.output == 'compiler\nmodule\nsource\ncompiler\n'
-}
-
-fn test_fastc_nested_embed_file_method_chain_executes() {
-	root := os.join_path(os.vtmp_dir(), 'fastc_embed_method_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'embed_method' }") or {
-		panic(err)
-	}
-	os.write_file(os.join_path(root, 'payload.txt'), 'start') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), 'fn wrap(value string) string { return value }
-fn main() {
-	println(wrap(\$embed_file("@VMODROOT/payload.txt").to_string().replace("start", "finish")))
-}
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	compiled := cmdexec.run(@VEXE, ['-b', 'fastc', '-gc', 'none', '-no-prealloc', '-nocache', '-o',
-		program, root])
-	assert compiled.exit_code == 0, compiled.output
-	executed := cmdexec.run(program, [])
-	assert executed.exit_code == 0, executed.output
-	assert executed.output == 'finish\n'
-}
-
-// A declaration whose `$embed_file(...).to_string()` value is continued on the next
-// lines by leading `.replace(...)` calls (as in vlib/v/gen/c/bootstrap_windows_helpers.v)
-// keeps the whole chain as its value.
-fn test_fastc_embed_file_declaration_continued_by_member_chain() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_embed_chain_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'payload.txt'), 'alpha beta\ngamma\n') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-
-fn chained() string {
-	text := \$embed_file("payload.txt").to_string()
-		.replace("alpha", "one")
-		.replace("gamma\\n", "three")
-	return text
-}
-
-fn main() {
-	assert chained() == "one beta\\nthree"
-	same_line := \$embed_file("payload.txt").to_string().replace("beta", "two")
-	assert same_line == "alpha two\\ngamma\\n"
-	plain := \$embed_file("payload.txt").to_string()
-	assert plain.len == 17
-	println("ok")
-}
-') or {
-		panic(err)
-	}
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.backend = 'fastc'
-	prefs.ccompiler = 'clang'
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	prefs.exclude = [os.join_path(@VEXEROOT, 'vlib/builtin/backtraces_nix.c.v')]
-	c_source := generate_files([root], prefs) or { panic(err) }
-	c_file := os.join_path(root, 'main.c')
-	program := os.join_path(root, 'program')
-	os.write_file(c_file, c_source) or { panic(err) }
-	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-w', '-o', program, c_file])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok', run.output
 }

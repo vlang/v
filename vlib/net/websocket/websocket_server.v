@@ -25,8 +25,9 @@ mut:
 	close_callbacks         []CloseEventHandler   // close message callback functions
 pub:
 	family net.AddrFamily = .ip
-	port   int  // port used as listen to incoming connections
-	is_ssl bool // true if secure connection (not supported yet on server)
+	host   string // address to listen on; '' means every address of the family
+	port   int    // port used as listen to incoming connections
+	is_ssl bool   // true if secure connection (not supported yet on server)
 pub mut:
 	server_state shared ServerState
 }
@@ -47,6 +48,10 @@ pub:
 	logger &log.Logger = default_logger
 	// Maximum incoming message size in bytes, including all fragments.
 	max_message_bytes int = default_max_message_bytes
+	// Address to listen on, without a port: for example '127.0.0.1' (or '::1' for an
+	// `.ip6` server) for the local machine only. It must be an address of the server's
+	// family. The default '' listens on every address of the family.
+	host string
 }
 
 // new_server instance a new websocket server on provided port and route
@@ -54,6 +59,7 @@ pub fn new_server(family net.AddrFamily, port int, route string, opt ServerOpt) 
 	return &Server{
 		ls:                unsafe { nil }
 		family:            family
+		host:              opt.host
 		port:              port
 		logger:            opt.logger
 		max_message_bytes: opt.max_message_bytes
@@ -74,17 +80,31 @@ pub fn (mut s Server) get_ping_interval() int {
 	}
 }
 
+// listen_address returns the address that `listen` binds, in the form `net.listen_tcp` takes:
+// ':port' for every address of the family, 'host:port' for one address, with an IPv6 literal
+// in brackets.
+fn (s &Server) listen_address() string {
+	if s.host == '' {
+		return ':${s.port}'
+	}
+	if s.host.contains(':') && !s.host.starts_with('[') {
+		return '[${s.host}]:${s.port}'
+	}
+	return '${s.host}:${s.port}'
+}
+
 // listen start listen and process to incoming connections from websocket clients
 pub fn (mut s Server) listen() ! {
-	s.logger.info('websocket server: start listen on port ${s.port}')
-	s.ls = net.listen_tcp(s.family, ':${s.port}')!
+	listening_on := if s.host == '' { 'port ${s.port}' } else { s.listen_address() }
+	s.logger.info('websocket server: start listen on ${listening_on}')
+	s.ls = net.listen_tcp(s.family, s.listen_address())!
 	s.set_state(.open)
 	spawn s.handle_ping()
 	for {
 		mut c := s.accept_new_client() or { continue }
 		spawn s.serve_client(mut c)
 	}
-	s.logger.info('websocket server: end listen on port ${s.port}')
+	s.logger.info('websocket server: end listen on ${listening_on}')
 }
 
 // Close closes server (not implemented yet)
@@ -144,12 +164,25 @@ fn (mut s Server) serve_client(mut c Client) ! {
 
 // handle_handshake use an existing connection to respond to the handshake for a given key
 pub fn (mut s Server) handle_handshake(mut conn net.TcpConn, key string) !&ServerClient {
+	return s.handle_accepted_connection(conn, none, false, key)
+}
+
+// handle_transport_handshake upgrades an already parsed HTTP request on an
+// owned transport and serves WebSocket frames until the connection ends.
+// The server closes the transport on both success and error. The transport
+// must support read, write, and close calls from the server's independent tasks.
+pub fn (mut s Server) handle_transport_handshake(transport ServerTransport, is_ssl bool, key string) !&ServerClient {
+	return s.handle_accepted_connection(unsafe { nil }, transport, is_ssl, key)
+}
+
+fn (mut s Server) handle_accepted_connection(conn &net.TcpConn, transport ?ServerTransport, is_ssl bool, key string) !&ServerClient {
 	mut logger := &log.Log{}
 	logger.set_level(.debug)
 	mut c := &Client{
 		is_server:         true
 		conn:              conn
-		is_ssl:            false
+		transport:         transport
+		is_ssl:            is_ssl
 		logger:            logger
 		max_message_bytes: s.max_message_bytes
 		client_state:      ClientState{
@@ -157,6 +190,11 @@ pub fn (mut s Server) handle_handshake(mut conn net.TcpConn, key string) !&Serve
 		}
 		last_pong_ut:      time.now().unix()
 		id:                rand.uuid_v4()
+	}
+	defer {
+		if transport != none {
+			c.shutdown_socket() or {}
+		}
 	}
 	mut server_client := &ServerClient{
 		resource_name: 'GET'
@@ -167,6 +205,9 @@ pub fn (mut s Server) handle_handshake(mut conn net.TcpConn, key string) !&Serve
 	digest := create_key_challenge_response(key)!
 	handshake_response := 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${digest}\r\n\r\n'
 	s.attach_client(mut server_client, handshake_response)!
+	if transport != none && !c.has_socket() {
+		return server_client
+	}
 	spawn s.handle_ping()
 	c.listen() or {
 		s.logger.error(err.msg())

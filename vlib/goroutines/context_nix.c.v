@@ -13,6 +13,7 @@ module goroutines
 
 fn C.goroutines_context_alloc() voidptr
 fn C.goroutines_context_free(p voidptr)
+fn C.goroutines_context_can_reuse() i32
 fn C.goroutines_run_with_scheduler_context(run voidptr, arg voidptr)
 fn C.goroutines_context_init(ctx voidptr, stack voidptr, stack_size int, entry_fn voidptr, arg voidptr)
 fn C.goroutines_context_switch(from voidptr, to voidptr)
@@ -51,6 +52,10 @@ pub fn context_set(to &Context) {
 // context_detach_dead hands the exiting context to the scheduler, which releases
 // it only after switching back to g0.
 fn context_detach_dead(mut ctx Context) voidptr {
+	// The small register context can be initialized again when its G is reused.
+	if C.goroutines_context_can_reuse() != 0 {
+		return unsafe { nil }
+	}
 	buffer := ctx.uctx
 	ctx.uctx = unsafe { nil }
 	return buffer

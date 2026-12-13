@@ -1,5 +1,6 @@
 import os
 import encoding.txtar
+import v.cmdexec
 
 const vexe = @VEXE
 const vroot = os.dir(vexe)
@@ -175,6 +176,97 @@ fn test_with_several_test_files() {
 	assert unbatched.output.contains('2 passed, 2 total'), unbatched.output
 	assert unbatched.output.count('OK') == 2, unbatched.output
 	assert unbatched.output.contains('on 2 parallel jobs'), unbatched.output
+}
+
+fn test_batch_limits_for_internal_tests_and_main_programs() ! {
+	root := os.join_path(tpath, 'module_batches')
+	for folder, count in {
+		'left':    33
+		'program': 33
+		'right':   2
+	} {
+		module_name := if folder == 'program' { 'main' } else { 'counter' }
+		dir := os.join_path(root, folder, module_name)
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, '${module_name}.v'), 'module ${module_name}\nfn value() int { return ${count} }\n')!
+		for i in 0 .. count {
+			comment := if i == 0 { ' // share the module with the other files' } else { '' }
+			os.write_file(os.join_path(dir, 'case_${i}_test.v'), 'module ${module_name}${comment}\nfn test_case_${i}() { assert value() == ${count} }\n')!
+		}
+	}
+	tool := vtest_fixture_executable()
+	mut environment := {
+		'VTEST_BATCH_SIZE':        ''
+		'VTEST_MODULE_BATCH_SIZE': ''
+		'VTEST_NO_BATCH':          '0'
+		'VTEST_ONLY':              ''
+		'VTEST_SHOW_CMD':          '1'
+		'VJOBS':                   '1'
+	}
+	list := os.join_path(root, 'units.txt')
+	environment['VTEST_LIST_UNITS'] = list
+	defaults := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
+	assert defaults.exit_code == 0, defaults.output
+	assert os.read_file(list)!.replace('\r\n', '\n').trim_space().split('\n\n').map(it.split_into_lines().len) == [
+		32,
+		1,
+		16,
+		16,
+		1,
+		2,
+	]
+
+	environment['VTEST_MODULE_BATCH_SIZE'] = '33'
+	limited := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
+	assert limited.exit_code == 0, limited.output
+	assert os.read_file(list)!.replace('\r\n', '\n').trim_space().split('\n\n').map(it.split_into_lines().len) == [
+		33,
+		16,
+		16,
+		1,
+		2,
+	]
+
+	environment.delete('VTEST_LIST_UNITS')
+	environment['VTEST_MODULE_BATCH_SIZE'] = ''
+	environment['VTEST_BATCH_SIZE'] = '33'
+	result := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('68 passed, 68 total'), result.output
+	runs := result.output.split_into_lines().filter(it.starts_with('> execute cmd:')
+		&& it.contains('test_batch'))
+	assert runs.len == 3, result.output
+	assert !result.output.contains('failed; running them one by one'), result.output
+
+	environment['VTEST_LIST_UNITS'] = list
+	environment['VTEST_NO_BATCH'] = '1'
+	unbatched := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
+	assert unbatched.exit_code == 0, unbatched.output
+	assert os.read_file(list)!.replace('\r\n', '\n').trim_space().split('\n\n').len == 68
+}
+
+fn test_batch_uses_explicit_memory_limit_from_file_flags() ! {
+	root := os.join_path(tpath, 'batch_limits')
+	os.mkdir_all(root)!
+	for name in ['a', 'b'] {
+		os.write_file(os.join_path(root, '${name}_test.v'), '// vtest vflags: --memory-limit 1024\nfn test_${name}() { assert true }\n')!
+	}
+	result := cmdexec.run_in_merged_with_env(vtest_fixture_executable(), [
+		'-no-parallel',
+		'test',
+		root,
+	], '', {
+		'VTEST_BATCH_MEMORY_LIMIT': '1'
+		'VTEST_BATCH_SIZE':         '16'
+		'VTEST_NO_BATCH':           '0'
+		'VTEST_ONLY':               ''
+		'VTEST_SHOW_CMD':           '1'
+		'VJOBS':                    '1'
+	})
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('2 passed, 2 total'), result.output
+	assert result.output.contains('test_batch'), result.output
+	assert !result.output.contains('the batch of 2 test files failed'), result.output
 }
 
 fn test_with_stats_and_several_test_files() {
@@ -379,4 +471,60 @@ fn test_compilation_completed() {
 		assert position >= 0 && position + 1 < forwarded.len, hints[0]
 		assert forwarded[position + 1] == cflags, hints[0]
 	}
+}
+
+// The first run of the batch does not finish. Its files then run one by one, and pass.
+fn test_batch_over_the_run_timeout_is_killed_and_its_files_run_one_by_one() {
+	$if windows {
+		return
+	}
+	root := os.join_path(tpath, 'run_timeout')
+	os.mkdir_all(root)!
+	os.write_file(os.join_path(root, 'a_test.v'), "
+import os
+import time
+
+fn test_a() {
+	marker := os.getenv('VTEST_STUCK_ONCE')
+	if os.exists(marker) {
+		return
+	}
+	os.write_file(marker, '')!
+	println('waiting for something')
+	time.sleep(10 * time.minute)
+}
+")!
+	os.write_file(os.join_path(root, 'b_test.v'), 'fn test_b() {
+	assert true
+}
+')!
+	environment := {
+		'VTEST_RUN_TIMEOUT': '8'
+		'VTEST_STUCK_ONCE':  os.join_path(root, 'marker')
+		'VTEST_NO_BATCH':    '0'
+		'VTEST_BATCH_SIZE':  '16'
+	}
+	mut old := map[string]?string{}
+	for name, value in environment {
+		old[name] = os.getenv_opt(name)
+		os.setenv(name, value, true)
+	}
+	defer {
+		for name, _ in environment {
+			if value := old[name] {
+				os.setenv(name, value, true)
+			} else {
+				os.unsetenv(name)
+			}
+		}
+	}
+	result := os.exec([vexe, 'test', root])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('2 passed, 2 total'), result.output
+	lines := result.output.split_into_lines()
+	named := lines.filter(it.contains('the batch of 2 test files failed'))
+	assert named.len == 1, result.output
+	assert named[0].contains('a_test.v') && named[0].contains('b_test.v'), result.output
+	assert result.output.contains('did not finish within 8'), result.output
+	assert result.output.contains('waiting for something'), result.output
 }

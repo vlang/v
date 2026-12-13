@@ -13,6 +13,9 @@ struct VCSInfo {
 	dir  string @[required]
 	args struct {
 		install  []string   @[required]
+		// submodules is the command that gets the submodules of a fresh clone that has
+		// some, for a VCS whose `install` command does not.
+		submodules []string @[required]
 		version  string     @[required] // flag name; passed as one `--flag=<version>` element.
 		path     string     @[required] // flag to specify a path. E.g., used to explicitly work on a path during multithreaded updating.
 		// update is a list of whole commands, run in order.
@@ -26,11 +29,28 @@ const vcs_info = init_vcs_info() or {
 	exit(1)
 }
 
-// git_clone_install_args returns the options `git clone` takes before the url and
-// path, for the installed git `git_ver` on `os_name`.
-fn git_clone_install_args(git_ver semver.Version, os_name string) ![]string {
+// GitCloneArgs has the options of the two commands that clone a module.
+struct GitCloneArgs {
+	install    []string // the options that `git clone` takes before the url and path
+	submodules []string // the command for the submodules of the clone, if it has some
+}
+
+// git_clone_args returns the options to clone a module with the installed git `git_ver` on
+// `os_name`. `git clone --recursive` starts `git submodule`, a shell script, for every
+// repository: that takes longer than cloning a small module, and most have no submodules.
+// So the clone leaves them to a command of their own, which is the one that git starts.
+fn git_clone_args(git_ver semver.Version, os_name string) !GitCloneArgs {
+	// A tagged install needs one commit, so history is pure cost: measured on a
+	// large module it was 167s and 96 MB of `.git` without this, against 32s and
+	// 13.6 MB with it, for an identical working tree.
+	depth := ['--depth', '1']
 	git_shallow_submod_ver := semver.from('2.36.0')!
-	mut git_install_args := ['clone', '--recursive']
+	if git_ver < git_shallow_submod_ver {
+		return GitCloneArgs{
+			install: ['clone', '--recursive', ...depth]
+		}
+	}
+	mut submodules := ['submodule', 'update', '--require-init', '--recursive', '--single-branch']
 	if os_name != 'windows' {
 		// The variation of environment factors on windows is too high;
 		// the following options are known to work well on != windows,
@@ -39,27 +59,26 @@ fn git_clone_install_args(git_ver semver.Version, os_name string) ![]string {
 		// for more details, about why this is now allowed only on != windows platforms.
 		// Keep module blobs in the initial pack. Partial clones need another network
 		// fetch during checkout, which can stall installations such as `v install ui2`.
-		if git_ver >= git_shallow_submod_ver {
-			git_install_args << '--shallow-submodules'
-		}
+		submodules << '--depth=1'
 	}
-	// A tagged install needs one commit, so history is pure cost: measured on a
-	// large module it was 167s and 96 MB of `.git` without this, against 32s and
-	// 13.6 MB with it, for an identical working tree.
-	git_install_args << '--depth'
-	git_install_args << '1'
-	return git_install_args
+	return GitCloneArgs{
+		// `--recursive` records in the clone that all of its submodules are active, also
+		// those that a later update brings.
+		install:    ['clone', '-c', 'submodule.active=.', ...depth]
+		submodules: submodules
+	}
 }
 
 fn init_vcs_info() !map[VCS]VCSInfo {
 	git_installed_raw_ver := parse_git_version(os.exec_opt(['git', '--version'])!.output) or { '' }
 	git_installed_ver := semver.from(git_installed_raw_ver)!
-	git_install_args := git_clone_install_args(git_installed_ver, os.user_os())!
+	git_args := git_clone_args(git_installed_ver, os.user_os())!
 	return {
 		VCS.git: VCSInfo{
 			dir:  '.git'
 			args: struct {
-				install:  git_install_args
+				install:  git_args.install
+				submodules: git_args.submodules
 				version:  '--branch'
 				// Pull the configured upstream without discarding local history.
 				// Detached checkouts use an explicit fetch/checkout in update_module.
@@ -72,6 +91,7 @@ fn init_vcs_info() !map[VCS]VCSInfo {
 			dir:  '.hg'
 			args: struct {
 				install:  ['clone']
+				submodules: []string{}
 				version:  '--rev'
 				update:   [['pull', '--update']]
 				path:     '-R'
@@ -153,6 +173,15 @@ fn (vcs VCS) clone(url string, version string, path string) ! {
 		return error(res.output)
 	}
 	vpm_log(@FILE_LINE, @FN, 'cmd output: ${res.output}')
+	submodules := vcs_info[vcs].args.submodules
+	if submodules.len > 0 && has_git_submodules(path) {
+		submodule_args := [vcs.str(), '-C', path, ...submodules]
+		vpm_log(@FILE_LINE, @FN, 'cmd: ${submodule_args}')
+		submodule_res := os.exec(submodule_args)
+		if submodule_res.exit_code != 0 {
+			return error(submodule_res.output)
+		}
+	}
 }
 
 fn (vcs &VCS) is_executable() ! {
@@ -188,11 +217,69 @@ fn head_revision(dir string) string {
 	if head_vcs != .git {
 		return ''
 	}
+	if revision := recorded_git_head(os.join_path_single(dir, '.git')) {
+		return revision
+	}
 	res := os.exec_opt(['git', '-C', dir, 'rev-parse', 'HEAD']) or { return '' }
 	if res.exit_code != 0 {
 		return ''
 	}
 	return res.output.trim_space()
+}
+
+// recorded_git_head returns the commit that HEAD is at in the git repository folder `git_dir`,
+// as it is recorded in the files there. An install needs the revisions of its checkouts again
+// and again, and starting `git` for each takes far longer. It returns none when the files do
+// not plainly tell (a worktree or submodule with its `.git` file, a branch without commits,
+// refs that are not kept as files), or when the environment tells git to look elsewhere.
+fn recorded_git_head(git_dir string) ?string {
+	for name in ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_NAMESPACE'] {
+		if os.getenv(name) != '' {
+			return none
+		}
+	}
+	if !os.is_dir(git_dir) || os.exists(os.join_path_single(git_dir, 'commondir')) {
+		return none
+	}
+	head := os.read_file(os.join_path_single(git_dir, 'HEAD')) or { return none }.trim_space()
+	if is_git_object_id(head) {
+		return head
+	}
+	ref := head.trim_string_left('ref: ')
+	if ref == head || !ref.starts_with('refs/heads/') || ref.contains('..')
+		|| ref.contains_any('\\\0\r\n') {
+		return none
+	}
+	mut id := ''
+	if loose := os.read_file(os.join_path(git_dir, ...ref.split('/'))) {
+		id = loose.trim_space()
+	} else {
+		packed := os.read_lines(os.join_path_single(git_dir, 'packed-refs')) or { return none }
+		for line in packed {
+			if line.ends_with(' ' + ref) {
+				id = line.all_before(' ')
+				break
+			}
+		}
+	}
+	if is_git_object_id(id) {
+		return id
+	}
+	return none
+}
+
+// is_git_object_id reports whether `text` is the full name of a git object: the SHA-1 or
+// SHA-256 digest of its content, in hexadecimal.
+fn is_git_object_id(text string) bool {
+	if text.len !in [40, 64] {
+		return false
+	}
+	for c in text {
+		if !c.is_digit() && !(c >= `a` && c <= `f`) {
+			return false
+		}
+	}
+	return true
 }
 
 // head_commit_unix_ts returns the time of the current HEAD of the git checkout
@@ -260,12 +347,20 @@ fn (vcs VCS) checkout(dir string, rev string) ! {
 // previous HEAD had them, which shows up as local changes that later installs
 // refuse to overwrite.
 fn update_git_submodules(dir string) ! {
+	if !has_git_submodules(dir) {
+		return
+	}
 	args := ['git', '-C', dir, 'submodule', 'update', '--init', '--recursive']
 	vpm_log(@FILE_LINE, @FN, 'cmd: ${args}')
 	res := os.exec(args)
 	if res.exit_code != 0 {
 		return error('failed to update the submodules of `${fmt_mod_path(dir)}`: ${res.output.trim_space()}')
 	}
+}
+
+// has_git_submodules reports whether the git checkout in `dir` has submodules.
+fn has_git_submodules(dir string) bool {
+	return os.exists(os.join_path_single(dir, '.gitmodules'))
 }
 
 // git_has_commit reports whether the git checkout in `dir` holds the commit `rev`.

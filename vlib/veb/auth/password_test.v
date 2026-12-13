@@ -1,3 +1,6 @@
+// vtest vflags: -cflags -O1
+// These tests exercise PBKDF2 at the production work factor.
+
 module auth
 
 import crypto.sha256

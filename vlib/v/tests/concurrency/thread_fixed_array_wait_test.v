@@ -1,3 +1,5 @@
+import math { sqrt }
+
 type Triple = [3]u32
 
 struct Holder {
@@ -56,4 +58,140 @@ fn test_wait_on_an_array_of_fixed_array_threads() {
 	threads << spawn ids(40)
 	threads << spawn ids(50)
 	assert threads.wait() == [[u32(40), 41, 42]!, [u32(50), 51, 52]!]
+}
+
+type IntWorker = thread int
+
+type NestedIntWorker = IntWorker
+
+type VoidWorker = thread
+
+fn thread_alias_compute(n int) int {
+	return n * 2
+}
+
+fn thread_alias_tick() {}
+
+fn test_builtin_wait_collects_results_from_thread_handle_aliases() {
+	mut workers := []NestedIntWorker{}
+	workers << NestedIntWorker(spawn thread_alias_compute(1))
+	workers << NestedIntWorker(spawn thread_alias_compute(2))
+	assert workers.wait() == [2, 4]
+}
+
+fn test_builtin_wait_joins_void_thread_handle_aliases() {
+	mut workers := []VoidWorker{}
+	workers << VoidWorker(spawn thread_alias_tick())
+	workers.wait()
+}
+
+fn test_assign_spawn_to_element() {
+	mut threads := []thread{len: 1}
+
+	threads[0] = spawn fn () {
+		a := 1
+		dump(a)
+		assert true
+	}()
+
+	threads.wait()
+}
+
+fn get_hypot(a f64, b f64, start chan bool) f64 {
+	_ := <-start or { panic(err) }
+	return sqrt(a * a + b * b)
+}
+
+fn test_wait_on_pointer_to_thread_array() {
+	worker_count := 32
+	start := chan bool{cap: worker_count}
+	mut threads := &[]thread f64{}
+	for num in 1 .. worker_count + 1 {
+		worker := go get_hypot(num, num, start)
+		threads << worker
+	}
+	// Release the workers after collecting all their handles.
+	for _ in 0 .. worker_count {
+		start <- true
+	}
+	results := threads.wait()
+	assert results.len == worker_count
+	assert results[0] == 1.4142135623730951
+	for i, result in results {
+		n := f64(i + 1)
+		assert result == sqrt(2 * n * n)
+	}
+}
+
+fn test_fixed_array_of_threads() {
+	mut avar := [8]thread string{}
+	avar[0] = spawn printme()
+	ret := avar[0].wait()
+	assert ret == 'me'
+}
+
+fn printme() string {
+	println('me')
+	return 'me'
+}
+
+fn foo() bool {
+	return true
+}
+
+fn test_fixed_array_of_threads_wait() {
+	threads := [
+		spawn foo(),
+		spawn foo(),
+	]!
+
+	results := threads.wait()
+
+	println(results)
+	assert results == [true, true]
+}
+
+fn fixed_ok(n int) !int {
+	if n < 0 {
+		return error('fixed boom')
+	}
+	return n
+}
+
+fn test_fixed_array_of_threads_wait_result() {
+	threads := [
+		spawn fixed_ok(1),
+		spawn fixed_ok(2),
+	]!
+
+	results := threads.wait() or { []int{} }
+
+	assert results == [1, 2]
+}
+
+struct Struct {
+	ch chan int
+}
+
+fn listen(ch chan int) int {
+	value := <-ch
+	if _ := <-ch {
+		assert false, 'expected the channel to close after one value'
+	}
+	return value
+}
+
+fn test_fixed_array_channels_send_and_close() {
+	mut array := [3]chan int{}
+	mut listeners := []thread int{cap: array.len}
+	for a in 0 .. array.len {
+		listeners << spawn listen(array[a])
+	}
+	for i, a in array {
+		a <- i
+	}
+	for c in array {
+		c.close()
+	}
+	assert listeners.wait() == [0, 1, 2]
 }

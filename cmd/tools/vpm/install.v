@@ -1,8 +1,8 @@
 module main
 
 import os
-import v.vmod
 import v.help
+import v.vmod
 
 enum InstallResult {
 	installed
@@ -27,20 +27,31 @@ fn vpm_install(query []string) {
 
 	mut selector := new_install_server_selector()
 	dep_strings := if query.len == 0 {
-		if os.exists('./v.mod') {
-			// Case: `v install` was run in a directory of another V-module to install its dependencies
-			// - without additional module arguments.
-			println('Detected v.mod file inside the project directory. Using it...')
-			manifest := vmod.from_file('./v.mod') or {
-				vpm_error('failed to read `./v.mod`', details: err.msg())
-				exit(1)
-			}
-			project_dependencies(manifest)
-		} else {
+		// Case: `v install` was run in a directory of another V-module to install its dependencies
+		// - without additional module arguments. Inside a workspace this resolves to the
+		// workspace root, so members share one install and one lockfile.
+		root_dir := current_project_root()
+		if root_dir == '' {
 			vpm_error('specify at least one module for installation.',
 				details: 'example: `v install publisher.package` or `v install https://github.com/owner/repository`'
 			)
 			exit(2)
+		}
+		is_local_project := root_dir == os.real_path(os.getwd())
+		if is_local_project {
+			println('Detected v.mod file inside the project directory. Using it...')
+		} else {
+			println('Detected workspace root at `${root_dir}`. Using it...')
+		}
+		path := os.join_path(root_dir, 'v.mod')
+		manifest := vmod.from_file(path) or {
+			label := if is_local_project { './v.mod' } else { path }
+			vpm_error('failed to read `${label}`', details: err.msg())
+			exit(1)
+		}
+		project_deps_for_manifest(root_dir, manifest) or {
+			vpm_error(err.msg())
+			exit(1)
 		}
 	} else {
 		query

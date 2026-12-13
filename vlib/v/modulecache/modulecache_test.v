@@ -3,6 +3,7 @@ module modulecache
 import os
 import time
 import crypto.sha256
+import v.cmdexec
 import v.flat
 import v.parser
 import v.pref
@@ -34,17 +35,20 @@ fn test_delegated_compilers_share_the_primary_isolated_cache() {
 }
 
 fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
-	primary := os.real_path(@VEXE)
-	vroot := os.dir(primary)
-	root := os.join_path(os.vtmp_dir(), 'v3_ownership_dispatch_${os.getpid()}')
-	name := 'vup_ownership_${os.getpid()}'
+	vroot := os.real_path(@VEXEROOT)
+	// The isolated cache adds two directory hashes and temporary object names.
+	// Use the system temp folder to keep those paths outside the nested test session.
+	root := os.join_path(os.temp_dir(), 'v3own_${os.getpid()}')
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'tests_o_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(module_root)!
 	os.mkdir_all(root)!
+	views := ['vlib', 'thirdparty']
 	previous := os.environ()
 	variables := ['V3CACHE', 'VTMP', 'V3_TEST_ISOLATE_CACHE', 'VEXE', 'V3_PRIMARY_VEXE', 'VFLAGS',
 		'CFLAGS', 'LDFLAGS', 'V3_CACHE_REFRESH', 'V3_CACHE_REFRESH_ENTRY',
-		'V3_CACHE_REFRESH_PROJECT_FLAGS', 'V_SKIP_VVMRC']
+		'V3_CACHE_REFRESH_PROJECT_FLAGS', 'V_SKIP_VVMRC', 'VTOOLS_CACHE_DIR']
 	defer {
 		for variable in variables {
 			if variable in previous {
@@ -53,13 +57,40 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 				os.unsetenv(variable)
 			}
 		}
+		// Remove the directory links before cleaning up the fixture.
+		for directory in views {
+			link := os.join_path(root, directory)
+			if os.is_link(link) { os.rm(link) or {} }
+		}
 		os.rmdir_all(module_root) or {}
 		os.rmdir_all(root) or {}
 	}
+	// Refresh finds modules and bundled TinyCC beside the launcher. Link their
+	// directories into the fixture so the private launcher can stay outside the checkout.
+	mut staged := true
+	for directory in views {
+		os.symlink(os.join_path(vroot, directory), os.join_path(root, directory)) or {
+			staged = false
+			break
+		}
+	}
+	mut primary := os.real_path(@VEXE)
+	if staged {
+		// Keep the on-demand ownership compiler build in non-production mode.
+		primary = os.join_path(os.real_path(root), 'v' + $if windows { '.exe' } $else { '' })
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-d', 'skip_fastc', '-o',
+			primary, os.join_path(vroot, 'cmd', 'v')], vroot, {
+			'VFLAGS': ''
+		})
+		assert build.exit_code == 0, build.output
+	}
+	cache_vroot := if staged { os.real_path(root) } else { vroot }
 	os.unsetenv('V3CACHE')
-	os.setenv('VTMP', os.join_path(root, 'cache'), true)
+	os.setenv('VTMP', root, true)
 	os.setenv('V3_TEST_ISOLATE_CACHE', '1', true)
 	os.setenv('VEXE', primary, true)
+	// Avoid queuing the fixture's compiler behind other test workers.
+	os.setenv('VTOOLS_CACHE_DIR', os.join_path(root, 'tools'), true)
 	// A fresh primary invocation must replace an unrelated parent's identity,
 	// and its ownership helper must retain that replacement after exec.
 	os.setenv('V3_PRIMARY_VEXE', os.join_path(root, 'stale-parent'), true)
@@ -73,39 +104,57 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	entry := os.join_path(root, 'main.v')
 	os.write_file(entry, 'import ${name}\nfn main() { println(${name}.value())\n' +
 		'println(\$env("VEXE"))\nprintln(\$env("V3_PRIMARY_VEXE")) }\n')!
+	sanitizer_glibc := $if linux && glibc ? {
+		os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang']
+	} $else {
+		false
+	}
+	program := os.join_path(root, 'program' + $if windows { '.exe' } $else { '' })
 	mut builds := [][]string{}
 	for mode in ['-ownership', '-autofree'] {
 		for prod in [false, true] {
-			mut args := ['-cc', 'cc', '-gc', 'none', mode]
-			if prod { args << '-prod' }
-			args << ['-o', os.join_path(root, 'program'), 'run', entry]
+			// Bundled TinyCC rejects -prod, so exercise the Windows production
+			// dispatch with GCC.
+			cc := $if windows { if prod { 'gcc' } else { 'tcc' } } $else { 'cc' }
+			mut args := ['-cc', cc, '-gc', 'none', mode]
+			if sanitizer_glibc { args << '-glibc' }
+			if prod {
+				// Exercise production cache records without optimizing the fixture.
+				args << ['-prod', '-no-prod-options', '-cflags', '-O0']
+			}
+			args << ['-o', program, 'run', entry]
 			cold := os.exec([primary, ...args])
 			assert cold.exit_code == 0, cold.output
 			lines := cold.output.trim_space().split_into_lines()
 			assert lines.len >= 3 && lines.last() == primary, cold.output
 			helper := lines[lines.len - 2]
 			assert helper != primary && helper.contains('v3_ownership') && os.is_file(helper), cold.output
-			matching := cache_refresh.collect(vroot, primary)!.filter(it.module == name
+			matching := cache_refresh.collect(cache_vroot, primary)!.filter(it.module == name
 				&& mode in it.args && ('-prod' in it.args) == prod)
-			if mode == '-autofree' {
-				// Autofree keeps full local metadata in a monolithic build.
+			if mode == '-autofree' || prod || $if windows { true } $else { false } {
+				// Autofree builds are monolithic. Production builds bypass the module
+				// cache so that the C optimizer can inline imported bodies. Windows
+				// builds cache no module objects: the bundled TinyCC caches them only
+				// on Linux and macOS, and MinGW gcc is outside the native cache contract.
 				assert matching.len == 0
 			} else {
-				assert matching.len > 0
+				assert matching.len > 0, 'missing cache records from ${mode} (prod=${prod}): ${cold.output}'
 			}
-			assert cache_refresh.collect(vroot, helper)!.len == 0
+			assert cache_refresh.collect(cache_vroot, helper)!.len == 0
 			builds << args
 		}
 	}
-	requests := cache_refresh.collect(vroot, primary)!.filter(it.module == name)
-	assert requests.len == builds.filter('-ownership' in it).len, requests.str()
+	requests := cache_refresh.collect(cache_vroot, primary)!.filter(it.module == name)
+	// Only the development -ownership build caches the module.
+	expected_requests := $if windows { 0 } $else { 1 }
+	assert requests.len == expected_requests, requests.str()
 	os.write_file(source, 'module ${name}\npub fn value() int { return 2 }\n')!
 	cache_refresh.refresh(primary, requests)!
 	for args in builds {
 		warm := os.exec([primary, ...args[..args.len - 2], '-show-timings', entry])
 		assert warm.exit_code == 0, warm.output
 		assert !warm.output.contains('Caching module '), warm.output
-		run := os.exec([os.join_path(root, 'program')])
+		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		lines := run.output.trim_space().split_into_lines()
 		assert lines.len == 3 && lines[0] == '2' && lines.last() == primary, run.output
@@ -193,15 +242,85 @@ fn test_object_stamp_stays_valid_in_a_copy_of_the_cache() {
 	assert !object_stamp_valid(copy, stamp, expected)
 }
 
-// Two programs can see different inputs for the object of a module that they share. Each of them
-// has to find its own in the stamp, whichever of them wrote it last.
-fn test_object_stamp_keeps_the_inputs_of_other_programs() {
-	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_stamp_inputs_${os.getpid()}')
-	os.rmdir_all(root) or {}
+fn test_object_stamp_lines_are_all_checked() {
+	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_stamp_lines_${os.getpid()}')
+	os.mkdir_all(root)!
 	defer {
 		os.rmdir_all(root) or {}
 	}
+	mut inputs := map[string]string{}
+	for name in ['a.vh', 'b.vh', 'native.h'] {
+		path := os.join_path(root, name)
+		os.write_file(path, name)!
+		inputs[path] = file_signature(path)
+	}
+	stamp := object_entry_stamp(root, 'salt', 'source', inputs, 'flags')
+	expected := entry_stamp('salt', 'source')
+	assert object_stamp_valid(root, stamp, expected)
+	assert object_stamp_dependencies_match(root, stamp, inputs)
+	assert object_stamp_dependencies_match(root, stamp, map[string]string{})
+	lines := stamp.trim_right('\n').split('\n')
+	dependencies := lines.filter(it.starts_with('dependency='))
+	assert dependencies.len == 3
+	// The last line counts without its line end, too.
+	assert object_stamp_valid(root, stamp.trim_right('\n'), expected)
+	assert object_stamp_dependencies_match(root, stamp.trim_right('\n'), inputs)
+	for i, dependency in dependencies {
+		rest := lines.filter(it != dependency)
+		path := dependency.all_after('=').all_before('\t')
+		signature := dependency.all_after('\t').all_before('\t')
+		metadata := dependency.all_after_last('\t')
+		// Without it, with it twice, and with another signature.
+		assert object_stamp_valid(root, rest.join('\n') + '\n', expected)
+		assert !object_stamp_dependencies_match(root, rest.join('\n') + '\n', inputs), dependency
+		mut doubled := lines.clone()
+		doubled.insert(lines.index(dependency), dependency)
+		assert !object_stamp_dependencies_match(root, doubled.join('\n') + '\n', inputs), dependency
+		mut replaced := doubled.clone()
+		replaced.delete(lines.index(dependencies[(i + 1) % dependencies.len]) +
+			if lines.index(dependencies[(i + 1) % dependencies.len]) > lines.index(dependency) {
+				1
+			} else {
+				0
+			})
+		assert !object_stamp_dependencies_match(root, replaced.join('\n') + '\n', inputs), dependency
+		other := lines.map(if it == dependency {
+			'dependency=${path}\t0123\t${metadata}'
+		} else {
+			it
+		})
+		assert !object_stamp_dependencies_match(root, other.join('\n'), inputs), dependency
+		// Metadata that proves nothing leaves the decision to the contents.
+		unknown := lines.map(if it == dependency {
+			'dependency=${path}\t${signature}\t'
+		} else {
+			it
+		})
+		assert object_stamp_valid(root, unknown.join('\n'), expected), dependency
+		changed := lines.map(if it == dependency { 'dependency=${path}\t0123\tother' } else { it })
+		assert !object_stamp_valid(root, changed.join('\n'), expected), dependency
+		for broken in ['dependency=${path}', 'dependency=${path}\t${signature}',
+			'dependency=\t${signature}\t${metadata}', 'dependency=${path}\t\t${metadata}', 'other=1'] {
+			text := lines.map(if it == dependency { broken } else { it }).join('\n')
+			assert !object_stamp_valid(root, text, expected), broken
+			assert !object_stamp_dependencies_match(root, text, inputs), broken
+		}
+	}
+	compile := lines.filter(it.starts_with('compile='))[0]
+	for broken in [lines.filter(it != compile), [...lines, compile],
+		lines.map(if it == compile { 'compile=' } else { it })] {
+		assert !object_stamp_valid(root, broken.join('\n'), expected), broken.str()
+	}
+	assert !object_stamp_valid(root, stamp, entry_stamp('salt', 'other'))
+	os.write_file(os.join_path(root, 'b.vh'), 'changed')!
+	assert !object_stamp_valid(root, stamp, expected)
+}
+
+// Two programs can share an object only when the object's dependencies cover both builds.
+fn test_object_variants_keep_the_inputs_of_each_program() {
+	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_stamp_inputs_${os.getpid()}')
 	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
 	manager := Manager{
 		dir:            root
 		enabled:        true
@@ -229,41 +348,51 @@ fn test_object_stamp_keeps_the_inputs_of_other_programs() {
 		common: inputs[common]
 		second: inputs[second]
 	}
-	entry := manager.object_entry('lib', [source], 'flags')
-	os.write_file(entry.object, 'object')!
-	for _ in 0 .. 2 {
-		manager.write_stamp('lib', [source], first_program, 'flags')!
-		manager.write_stamp('lib', [source], second_program, 'flags')!
+	mut objects := []string{}
+	for program in [first_program, second_program] {
+		entry := manager.object_publish_entry('lib', [source], 'flags', program)
+		os.write_file(entry.object, 'object')!
+		manager.write_stamp('lib', [source], program, 'flags')!
+		objects << entry.object
 	}
-	for program in [first_program, second_program, inputs] {
-		assert manager.reusable_object('lib', [source], 'flags', program) or {
+	assert objects[0] != objects[1]
+	for i, program in [first_program, second_program] {
+		entry := manager.reusable_object('lib', [source], 'flags', program) or {
 			panic('no object for ${program.keys()}')
-		}.object == entry.object
+		}
+		assert entry.object == objects[i]
 	}
-	// An object for other flags has inputs of its own.
-	other := manager.object_entry('lib', [source], 'other flags')
-	os.write_file(other.object, 'object')!
-	manager.write_stamp('lib', [source], second_program, 'other flags')!
-	assert !os.read_file(other.object_stamp)!.contains('first.vh')
-	// An input that changed makes the object stale for all of them, and the next stamp forgets it.
-	os.write_file(first, 'module first\nfn changed()\n')!
-	if _ := manager.reusable_object('lib', [source], 'flags', second_program) {
-		assert false, 'an object with a changed input was reused'
-	}
-	manager.write_stamp('lib', [source], second_program, 'flags')!
-	assert !os.read_file(entry.object_stamp)!.contains('first.vh')
-	assert manager.reusable_object('lib', [source], 'flags', second_program) or {
-		panic('no object')
-	}.object == entry.object
-	// So does the stamp for another version of the module.
-	manager.write_stamp('lib', [source], {
+	assert manager.reusable_object('lib', [source], 'flags', inputs) == none
+	// A variant with more dependencies can serve a program without an exact variant.
+	combined := manager.object_publish_entry('lib', [source], 'flags', inputs)
+	os.write_file(combined.object, 'combined object')!
+	manager.write_stamp('lib', [source], inputs, 'flags')!
+	common_only := {
 		common: inputs[common]
-		first:  file_signature(first)
-	}, 'flags')!
-	assert os.read_file(entry.object_stamp)!.contains('first.vh')
+	}
+	reused := manager.reusable_object('lib', [source], 'flags', common_only) or {
+		panic('no object for common dependency')
+	}
+	assert reused.object == combined.object
+	other := manager.object_publish_entry('lib', [source], 'other flags', second_program)
+	os.write_file(other.object, 'other object')!
+	manager.write_stamp('lib', [source], second_program, 'other flags')!
+	assert manager.reusable_object('lib', [source], 'other flags', first_program) == none
+	separate := manager.reusable_object('lib', [source], 'other flags', second_program) or {
+		panic('no object for the other compiler flags')
+	}
+	assert separate.object == other.object
+	assert !os.read_file(other.object_stamp)!.contains('first.vh')
+	// A changed input invalidates the variants that used it and leaves the other variant usable.
+	os.write_file(first, 'module first\nfn changed() {}\n')!
+	assert manager.reusable_object('lib', [source], 'flags', first_program) == none
+	assert manager.reusable_object('lib', [source], 'flags', inputs) == none
+	surviving := manager.reusable_object('lib', [source], 'flags', second_program) or {
+		panic('the second variant should still be reusable')
+	}
+	assert surviving.object == objects[1]
 	os.write_file(source, 'module lib\nfn changed() {}\n')!
-	manager.write_stamp('lib', [source], second_program, 'flags')!
-	assert !os.read_file(entry.object_stamp)!.contains('first.vh')
+	assert manager.reusable_object('lib', [source], 'flags', second_program) == none
 }
 
 fn test_native_declaration_api_macro_definition_is_not_localized() {
@@ -1140,6 +1269,29 @@ fn header_of_source(root string, name string, source string) string {
 	return module_header(a, &tc, name, '', map[string]string{})
 }
 
+fn test_module_header_keeps_the_full_body_of_a_generic_function_with_lifetimes() ! {
+	root := os.join_path(os.vtmp_dir(), 'cached_lifetimes_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	header := header_of_source(root, 'borrow', "module borrow
+
+pub fn borrow_value['a, T](value &'a T) &'a T {
+	_ = 'a string containing }'
+	return value
+}
+
+pub fn later[T](value T) T {
+	return value
+}
+")
+	assert header.contains('return value\n}\n\npub fn later[T]'), header
+	path := os.join_path(root, 'borrow.vh')
+	os.write_file(path, header)!
+	mut p := parser.Parser.new(pref.new_preferences())
+	_ = p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+}
+
 fn test_cached_struct_c_string_default_remains_a_c_string() ! {
 	root := os.join_path(os.vtmp_dir(), 'cached_c_string_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -1224,6 +1376,7 @@ pub const cast_width = i64(3)
 	os.write_file(path, header)!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_file(path)
+	defer { a.free_parents() }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := vtypes.TypeChecker.new(a)
 	tc.collect(a)
@@ -1914,4 +2067,31 @@ fn test_source_signature_record_tells_the_declared_modules() {
 	os.write_file(second, 'module other\n')!
 	os.utime(second, int(time.now().unix() - 50), int(time.now().unix() - 50))!
 	assert m.recorded_declared_modules([first, second]) == none
+}
+
+fn test_cached_directive_text_keeps_include_ordering_directives() {
+	source_file := os.join_path(os.vtmp_dir(), 'nested', 'origin.v')
+	for directive in ['preinclude', 'postinclude'] {
+		system := flat.Node{
+			kind:  .directive
+			value: directive
+			typ:   flat.source_type_id('<X11/Xlib.h>')
+		}
+		assert cached_directive_text(system, '/v', source_file) == '#${directive} <X11/Xlib.h>'
+		expanded := flat.Node{
+			kind:  .directive
+			value: directive
+			typ:   flat.source_type_id('"@VEXEROOT/vlib/macos/objc_bridge.h"')
+		}
+		assert cached_directive_text(expanded, '/v', source_file) == '#${directive} "/v/vlib/macos/objc_bridge.h"'
+	}
+}
+
+fn test_source_fact_names_keep_spaces_and_separators() {
+	names := ['REVIEW VALUE', 'A|B', 'PLAIN']
+	assert decode_source_fact_names(encode_source_fact_names(names))? == names
+	assert decode_source_fact_names('')? == []string{}
+	if _ := decode_source_fact_names('zz') {
+		assert false, 'a field that is not hexadecimal was read'
+	}
 }

@@ -1,0 +1,28 @@
+module main
+#include "sink.h"
+fn C.expect_pointer(voidptr)
+fn C.record_pointer(voidptr, u64)
+fn C.sink(format charptr, ...voidptr) u64
+fn C.recorded_calls() u32
+fn C.recorded_offsets() u64
+struct Unit { value u32 }
+fn read32(unit &Unit, offset u64) u32 {
+    C.record_pointer(voidptr(unit), offset)
+    return unit.value + u32(offset)
+}
+fn probe(mut unit Unit) u64 {
+    assert read32(unit, 1) == 36
+    first := C.sink(c"first", u64(read32(unit, 2)), u64(read32(unit, 3)))
+    second := C.sink(c"second", u64(read32(unit, 4)), u64(read32(unit, 5)))
+    return first + second
+}
+@[export: "native_variadic_argument_entry"]
+fn entry() i32 {
+    mut unit := Unit{value: 35}
+    C.expect_pointer(voidptr(&unit))
+    assert probe(mut unit) == 154
+    assert C.recorded_calls() == 5
+    assert C.recorded_offsets() == 62
+    return 42
+}
+fn main() {}

@@ -181,12 +181,12 @@ pub fn decode_quoted_escapes(mut q ast.Quoted) ! {
 					} else {
 						pos := s.state().pos
 						sequence := s.text[pos..]
-						decoded, _, _ = decode_unicode_escape(sequence) or {
+						decoded, _, sequence_length = decode_unicode_escape(sequence) or {
 							decoded_s.write_string(escape)
 							continue
 						}
 						decoded_s.write_string(decoded)
-						s.skip_n(s.text[pos..].len)
+						s.skip_n(sequence_length + 1)
 						continue
 					}
 				}

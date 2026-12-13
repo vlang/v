@@ -2041,9 +2041,12 @@ fn fastc_tokens_have_top_level_or(tokens []FastcExpressionToken) bool {
 fn (mut g Parser) read_if_expression() !string {
 	outer_expected_type_source_id := g.expected_expression_type
 	outer_expected_type := outer_expected_type_source_id
+	// Outside the compiler's own sources a return or assignment that needs it sets the expected
+	// type; the enclosing function's enum return type would name the wrong enum for an if in a
+	// declaration or an argument.
 	branch_expected_type := if outer_expected_type_source_id != u32(0) {
 		outer_expected_type
-	} else if g.declared_kinds[g.semantic_type_key(g.return_type)] == .enum_ {
+	} else if g.selfhost && g.declared_kinds[g.semantic_type_key(g.return_type)] == .enum_ {
 		g.return_type
 	} else {
 		u32(0)

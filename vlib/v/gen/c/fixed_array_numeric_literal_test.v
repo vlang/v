@@ -120,6 +120,7 @@ fn main() {}
 	defer { os.rm(path) or {} }
 	mut p := parser.Parser.new(pref.new_preferences())
 	mut a := p.parse_file(path)
+	defer { a.free_parents() }
 	mut tc := types.TypeChecker.new(a)
 	tc.collect(a)
 	tc.check_semantics()

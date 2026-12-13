@@ -79,6 +79,7 @@ fn fastc_clone_file_gen_output(output &FastcFileGenOutput) FastcFileGenOutput {
 		spawn_helpers:     fastc_clone_output_string_map(output.spawn_helpers)
 		mono_definitions:  fastc_clone_output_string_map(output.mono_definitions)
 		c_flags:           fastc_clone_output_strings(output.c_flags)
+		preinclude_lines:  fastc_clone_output_strings(output.preinclude_lines)
 		failed:            output.failed
 		error_message:     output.error_message.clone()
 	}

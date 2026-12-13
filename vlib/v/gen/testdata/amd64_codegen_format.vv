@@ -1,0 +1,30 @@
+module main
+
+struct Cache {
+mut:
+    pointers [4096]voidptr
+    values [4096]string
+    canary i64
+}
+fn cache_value(value string, slot int, mut pointers [4096]voidptr, mut values [4096]string) string {
+    if pointers[slot] == voidptr(value.str) && values[slot].len == value.len {
+        return values[slot]
+    }
+    pointers[slot] = voidptr(value.str)
+    values[slot] = value
+    return value
+}
+fn forward(value string, slot int, mut pointers [4096]voidptr, mut values [4096]string) string {
+    return cache_value(value, slot, mut pointers, mut values)
+}
+fn check_fixed_array() {
+    mut cache := Cache{canary: 123456789}
+    first := "first string"
+    second := "second string"
+    if forward(first, 17, mut cache.pointers, mut cache.values) != first { C.exit(1) }
+    if forward(second, 18, mut cache.pointers, mut cache.values) != second { C.exit(2) }
+    if forward(first, 17, mut cache.pointers, mut cache.values) != first { C.exit(3) }
+    if cache.values[17] != first || cache.values[18] != second { C.exit(4) }
+    if forward(second, 4095, mut cache.pointers, mut cache.values) != second { C.exit(5) }
+    if cache.canary != 123456789 || cache.values[4095] != second { C.exit(6) }
+}

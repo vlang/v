@@ -12,7 +12,7 @@ fn native_environment_keys(compiler string) []string {
 	return [
 		identity,
 		c_object_manifest_path('/cache', '/probe.o', compiler, [], target, mut stats),
-		c_link_plan_path('/cache', [], &flags, false, false, '', [], target, compiler, false, mut stats),
+		c_link_plan_path('/cache', [], &flags, '', '', false, '', [], target, compiler, false, mut stats),
 		c_object_cache_name('/probe.o', compiler, [], [], target, false, mut stats),
 		v3_cached_object_compile_signature(V3CachedObjectCompiler{}, 'c11', '', '', '', [], false, ''),
 	]
@@ -67,6 +67,19 @@ fn test_flag_object_rebuilds_when_header_search_environment_changes() ! {
 		os.mkdir_all(sdk)!
 		os.write_file(os.join_path(sdk, 'probe_config.h'), '#define PROBE_ABI ${value}\n')!
 	}
+	mut args := ['-cc', compiler]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << '-glibc'
+			}
+		}
+		if job == 'sanitize-address-clang-without-gc' {
+			args << ['-d', 'no_segfault_handler']
+		}
+	}
 	for name in ['CPATH', 'C_INCLUDE_PATH'] {
 		mut environment := os.environ()
 		environment['VFLAGS'] = ''
@@ -77,7 +90,7 @@ fn test_flag_object_rebuilds_when_header_search_environment_changes() ! {
 		program := os.join_path(root, 'program')
 		for value in [1, 1, 2, 2, 1] {
 			environment[name] = os.join_path(root, 'sdk${value}')
-			result := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', compiler, '-o', program, app], @VEXEROOT, environment)
+			result := cmdexec.run_in_merged_with_env(@VEXE, [...args, '-o', program, app], @VEXEROOT, environment)
 			assert result.exit_code == 0, result.output
 			run := cmdexec.run(program, [])
 			assert run.exit_code == 0, run.output

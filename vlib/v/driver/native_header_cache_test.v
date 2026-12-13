@@ -100,8 +100,8 @@ fn test_shipped_and_system_native_inputs_keep_the_caches() {
 
 fn test_parallel_c_generation_leaves_native_header_ownership_to_c_compiler() {
 	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "not_present/native.h"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\nvoid main__main(void);\n'
-	header, safe := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
-	assert !safe
+	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	assert reason == 'native include "not_present/native.h" may contain shared state'
 	assert header.contains('#include "not_present/native.h"')
 	root := os.join_path(os.vtmp_dir(), 'parallel_user_header_${os.getpid()}_${time.now().unix_nano()}')
 	os.mkdir_all(root)!
@@ -111,80 +111,130 @@ fn test_parallel_c_generation_leaves_native_header_ownership_to_c_compiler() {
 	user_header := os.join_path(root, 'native.h')
 	os.write_file(user_header, 'static inline int native_value(void) { return 1; }\n')!
 	user_prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${user_header}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\nvoid main__main(void);\n'
-	_, user_safe := v3_parallel_c_declaration_header(user_prefix, @VEXEROOT)
-	assert !user_safe
+	_, user_reason := v3_parallel_c_declaration_header(user_prefix, @VEXEROOT)
+	assert user_reason == 'native include "${user_header}" may contain shared state'
 }
 
-fn test_parallel_c_generation_keeps_stateless_poll_interface() {
-	helper := os.join_path(@VEXEROOT, 'vlib', 'os', 'fd_poll.h')
-	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
-	header, safe := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
-	assert safe
-	assert header.contains('#include "${helper}"')
-	assert !header.contains('v_os_fd_poll_revents')
-	// A Windows path can separate its parts with `\`, as `D:\v\vlib\os/fd_poll.h`.
-	windows_spelling := prefix.replace(helper, helper.replace('/', '\\'))
-	_, windows_safe := v3_parallel_c_declaration_header(windows_spelling, @VEXEROOT)
-	assert windows_safe
+fn test_parallel_c_generation_keeps_stateless_interfaces() {
+	for path in ['os/fd_poll.h', 'builtin/track_heap_checks.h'] {
+		helper := os.join_path(@VEXEROOT, 'vlib', path)
+		prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
+		header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+		assert reason == ''
+		assert header.contains('#include "${helper}"')
+		assert !header.contains('v_os_fd_poll_revents')
+		// A Windows path can separate its parts with `\`, as `D:\v\vlib\os/fd_poll.h`.
+		windows_spelling := prefix.replace(helper, helper.replace('/', '\\'))
+		_, windows_reason := v3_parallel_c_declaration_header(windows_spelling, @VEXEROOT)
+		assert windows_reason == ''
+	}
+}
+
+fn test_parallel_c_generation_reports_first_opaque_include() {
+	prefix := '#include "outside_native_directives.h"\n/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include <stdio.h>\n# include "first.h"\n#include "second.h"\nstatic int native_state;\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
+	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	assert reason == 'native include "first.h" may contain shared state'
+	assert header.contains('# include "first.h"')
+	assert header.contains('#include "second.h"')
+}
+
+fn test_parallel_c_generation_names_spaced_and_macro_includes() {
+	for argument in ['"native.h"', 'NATIVE_HEADER'] {
+		prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n  # \tinclude\t${argument}\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
+		_, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+		assert reason == 'native include ${argument} may contain shared state'
+	}
+}
+
+fn test_parallel_c_generation_allows_angle_includes() {
+	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include <stdio.h>\n# include <stdint.h>\n/* V3CACHE_NATIVE_DIRECTIVES_END */\nvoid main__main(void);\n'
+	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	assert reason == ''
+	assert header.contains('#include <stdio.h>')
+	assert header.contains('# include <stdint.h>')
+}
+
+fn test_parallel_c_generation_explains_native_static_state() {
+	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\nstatic int native_state;\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
+	_, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	assert reason == 'native C declarations may contain shared state'
 }
 
 fn test_parallel_c_generation_keeps_shipped_headers_opaque() {
 	helper := os.join_path(@VEXEROOT, 'vlib', 'v', 'flat', 'flat_payload_helpers.h')
 	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n#include <stdio.h>\n/* V3CACHE_NATIVE_DIRECTIVES_END */\nvoid main__main(void);\n'
-	header, safe := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
-	assert !safe
+	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	assert reason == 'native include "${helper}" may contain shared state'
 	assert header.contains('#include "${helper}"')
 	assert !header.contains('v_flat_payload_ptr_get')
 	assert header.contains('#include <stdio.h>')
+}
+
+fn preprocess_native_signal_probes(root string, cases []string) ![]string {
+	mut inputs := []string{cap: cases.len}
+	for index, code in cases {
+		path := os.join_path(root, 'signal_probe_${index}.c')
+		os.write_file(path, 'signal_probe_begin_${index}\n${code}\nsignal_probe_end_${index}\n')!
+		inputs << path
+	}
+	result := cmdexec.run('cc', ['-E', '-P', '-x', 'c', ...inputs])
+	assert result.exit_code == 0, result.output
+	mut outputs := []string{cap: cases.len}
+	for index in 0 .. cases.len {
+		begin := 'signal_probe_begin_${index}\n'
+		end := '\nsignal_probe_end_${index}'
+		assert result.output.contains(begin), result.output
+		output := result.output.all_after(begin)
+		assert output.contains(end), result.output
+		outputs << output.all_before(end)
+	}
+	return outputs
 }
 
 fn test_parallel_c_generation_keeps_segfault_handler_state_in_owner() ! {
 	$if bsd || linux {
 		helper := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'segfault_handler_nix.h')
 		prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
-		header, safe := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
-		assert !safe
+		header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+		assert reason == 'native include "${helper}" may contain shared state'
 		assert header.contains('#include "${helper}"')
 		root := os.join_path(os.vtmp_dir(), 'parallel_segfault_header_${os.getpid()}_${time.now().unix_nano()}')
 		os.mkdir_all(root)!
 		defer {
 			os.rmdir_all(root) or {}
 		}
-		declarations := os.join_path(root, 'declarations.h')
 		linkage_cleanup := '\n#if defined(V_SEGFAULT_HANDLER_INSTALL_LINKAGE) || defined(V_SEGFAULT_HANDLER_SCOPE)\n#error leaked installer linkage macro\n#endif\n'
-		os.write_file(declarations, header + linkage_cleanup)!
-		runtime_header := os.join_path(root, 'runtime.h')
-		os.write_file(runtime_header, '#include "${helper}"\n' + linkage_cleanup)!
-		// Preprocess the actual split header: a prototype is sufficient in body units,
-		// while the saved signal actions and every handler helper belong to the owner.
-		non_owner := cmdexec.run('cc', ['-E', '-P', '-x', 'c', '-DV_PARALLEL_CC=1', declarations])
-		assert non_owner.exit_code == 0, non_owner.output
-		assert non_owner.output.contains('void v_install_segfault_handler(void* fallback, void* main_argv);'), non_owner.output
-		assert !non_owner.output.contains('void v_install_segfault_handler(void* fallback, void* main_argv) {'), non_owner.output
+		runtime_header := '#include "${helper}"\n' + linkage_cleanup
+		// Body units get a declaration, the owner keeps the handler state,
+		// and the standalone translation unit retains internal linkage.
+		outputs := preprocess_native_signal_probes(root, [
+			'#define V_PARALLEL_CC 1\n' + header + linkage_cleanup,
+			'#define V_PARALLEL_CC 1\n#define V_PARALLEL_CC_OUT_0 1\n' + runtime_header,
+			runtime_header,
+		])!
+		non_owner := outputs[0]
+		assert non_owner.contains('void v_install_segfault_handler(void* fallback, void* main_argv);'), non_owner
+		assert !non_owner.contains('void v_install_segfault_handler(void* fallback, void* main_argv) {'), non_owner
 		for name in ['v_segfault_fallback', 'v_segfault_previous', 'v_segfault_previous_consumed',
 			'v_segfault_signal_handler'] {
-			assert !non_owner.output.contains(name), non_owner.output
+			assert !non_owner.contains(name), non_owner
 		}
-		owner := cmdexec.run('cc', ['-E', '-P', '-x', 'c', '-DV_PARALLEL_CC=1',
-			'-DV_PARALLEL_CC_OUT_0=1', runtime_header])
-		assert owner.exit_code == 0, owner.output
-		assert owner.output.contains('void v_install_segfault_handler(void* fallback, void* main_argv) {'), owner.output
-		assert !owner.output.contains('static void v_install_segfault_handler('), owner.output
+		owner := outputs[1]
+		assert owner.contains('void v_install_segfault_handler(void* fallback, void* main_argv) {'), owner
+		assert !owner.contains('static void v_install_segfault_handler('), owner
 		for name in ['v_segfault_fallback', 'v_segfault_previous', 'v_segfault_previous_consumed'] {
-			assert owner.output.contains(name), owner.output
+			assert owner.contains(name), owner
 		}
-		// Monolithic builds retain the existing internal linkage.
-		monolithic := cmdexec.run('cc', ['-E', '-P', '-x', 'c', runtime_header])
-		assert monolithic.exit_code == 0, monolithic.output
-		assert monolithic.output.contains('static void v_install_segfault_handler('), monolithic.output
+		monolithic := outputs[2]
+		assert monolithic.contains('static void v_install_segfault_handler('), monolithic
 	}
 }
 
 fn test_parallel_c_generation_splits_with_the_segfault_handler() {
 	helper := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'segfault_handler_nix.h')
 	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
-	header, safe := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
-	assert !safe
+	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	assert reason == 'native include "${helper}" may contain shared state'
 	assert header.contains('#include "${helper}"')
 	assert !header.contains('void v_install_segfault_handler(void* fallback, void* main_argv);')
 }
@@ -240,37 +290,42 @@ fn test_cached_signal_header_has_one_owner_with_shared_program_declarations() ! 
 		body_path := os.join_path(root, 'body.c')
 		incremental_path := os.join_path(root, 'incremental.c')
 		os.write_file(owner_path, owner_source)!
-		os.write_file(cached_path, v3_cached_c_unit_source(prefix + 'void (*cached_installer(void))(void*, void*) { return v_install_segfault_handler; }\n',
-			false))!
+		cached_source := v3_cached_c_unit_source(prefix + 'void (*cached_installer(void))(void*, void*) { return v_install_segfault_handler; }\n',
+			false)
+		os.write_file(cached_path, cached_source)!
 		os.write_file(declarations_path, tcc_declarations)!
 		os.write_file(body_path, body)!
-		os.write_file(incremental_path, v3_incremental_main_source(declarations_path, tcc_declarations, body))!
+		incremental_source := v3_incremental_main_source(declarations_path, tcc_declarations, body)
+		os.write_file(incremental_path, incremental_source)!
 		// A cached combined source may later be split for parallel compilation.
 		// The owner prelude copied into its declaration header cannot promote a body unit.
-		parallel_header, safe := v3_parallel_c_declaration_header(owner_source,
+		parallel_header, reason := v3_parallel_c_declaration_header(owner_source,
 			@VEXEROOT)
-		assert !safe
+		assert reason == 'native include "${header}" may contain shared state'
 		parallel_header_path := os.join_path(root, 'parallel.h')
-		parallel_path := os.join_path(root, 'parallel.c')
 		os.write_file(parallel_header_path, parallel_header)!
-		os.write_file(parallel_path, v3_parallel_c_unit_source(parallel_header_path, body,
-			false, false))!
-		for path in [cached_path, declarations_path, incremental_path, parallel_path] {
-			// An inherited owner flag must not turn cached declarations into definitions.
-			flags := if path == parallel_path { []string{} } else { ['-DV_PARALLEL_CC_OUT_0=1'] }
-			preprocessed := cmdexec.run('cc', ['-E', '-P', '-x', 'c', ...flags, path])
-			assert preprocessed.exit_code == 0, preprocessed.output
-			assert preprocessed.output.contains('void v_install_segfault_handler('), preprocessed.output
+		parallel_source := v3_parallel_c_unit_source(parallel_header_path, body, false, false)
+		// An inherited owner flag must leave cached headers as declarations.
+		inherited_owner := '#define V_PARALLEL_CC_OUT_0 1\n'
+		outputs := preprocess_native_signal_probes(root, [
+			inherited_owner + cached_source,
+			inherited_owner + tcc_declarations,
+			inherited_owner + incremental_source,
+			parallel_source,
+			owner_source,
+		])!
+		for index, label in ['cached', 'declarations', 'incremental', 'parallel'] {
+			preprocessed := outputs[index]
+			assert preprocessed.contains('void v_install_segfault_handler('), preprocessed
 			for name in ['v_segfault_fallback', 'v_segfault_previous', 'v_segfault_previous_consumed',
 				'v_segfault_signal_handler'] {
-				assert !preprocessed.output.contains(name), '${path}: ${preprocessed.output}'
+				assert !preprocessed.contains(name), '${label}: ${preprocessed}'
 			}
-			assert !preprocessed.output.contains('void v_install_segfault_handler(void* fallback, void* main_argv) {'), preprocessed.output
+			assert !preprocessed.contains('void v_install_segfault_handler(void* fallback, void* main_argv) {'), preprocessed
 		}
-		owner := cmdexec.run('cc', ['-E', '-P', '-x', 'c', owner_path])
-		assert owner.exit_code == 0, owner.output
-		assert owner.output.contains('void v_install_segfault_handler(void* fallback, void* main_argv) {'), owner.output
-		assert !owner.output.contains('static void v_install_segfault_handler('), owner.output
+		owner := outputs[4]
+		assert owner.contains('void v_install_segfault_handler(void* fallback, void* main_argv) {'), owner
+		assert !owner.contains('static void v_install_segfault_handler('), owner
 		// Cached modules and incremental/TCC-style bodies resolve the same installer
 		// from the physical program-prefix owner, without a second definition.
 		binary := os.join_path(root, 'linked')

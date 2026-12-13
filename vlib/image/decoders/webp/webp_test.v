@@ -33,6 +33,9 @@ fn cmp_rgba(got []u8, want []u8, label string) ! {
 	if got.len != want.len {
 		return error('${label}: len mismatch got ${got.len} want ${want.len}')
 	}
+	if got == want {
+		return
+	}
 	for i in 0 .. want.len {
 		if got[i] != want[i] {
 			return error('${label}: byte ${i} got ${got[i]} want ${want[i]}')
@@ -42,10 +45,22 @@ fn cmp_rgba(got []u8, want []u8, label string) ! {
 
 fn check_golden(name string) ! {
 	data := read_golden(name, 'webp')!
+	defer {
+		// The fixture bytes belong to this comparison.
+		unsafe { data.free() }
+	}
 	want := read_golden(name, 'rgba')!
+	defer {
+		// The reference pixels belong to this comparison.
+		unsafe { want.free() }
+	}
 	w, h := read_meta(name)
 	got := decode(data) or {
 		return error('decode failed for ${name}: ${err}')
+	}
+	defer {
+		// The decoder returns a pixel buffer owned by this comparison.
+		unsafe { got.rgba.free() }
 	}
 	if got.width != w || got.height != h {
 		return error('${name}: size mismatch got ${got.width}x${got.height} want ${w}x${h}')
@@ -158,6 +173,10 @@ fn read_geom_meta(name string) (int, int, Options) {
 
 fn check_geom_golden(name string, base string) ! {
 	data := read_golden(base, 'webp')!
+	defer {
+		// The fixture bytes belong to this comparison.
+		unsafe { data.free() }
+	}
 	want := read_golden(name, 'rgba')!
 	w, h, opts := read_geom_meta(name)
 	got := decode_with(data, opts) or {
@@ -298,6 +317,10 @@ fn free_anim(mut a WebPAnimation) {
 
 fn check_anim_golden(name string) ! {
 	data := read_golden(name, 'webp')!
+	defer {
+		// Keep the fixture bytes through the animation and poster decodes.
+		unsafe { data.free() }
+	}
 	meta := read_anim_meta(name)!
 	mut anim := decode_animation(data) or {
 		return error('decode_animation failed for ${name}: ${err}')
@@ -400,6 +423,10 @@ fn fnv1a64(b []u8) u64 {
 // reference implementation.
 fn test_real_4webp() ! {
 	data := read_golden('4', 'webp')!
+	defer {
+		// This test owns the compressed fixture bytes.
+		unsafe { data.free() }
+	}
 	mut anim := decode_animation(data) or {
 		return error('decode_animation failed for 4.webp: ${err}')
 	}
@@ -426,28 +453,17 @@ fn test_real_4webp() ! {
 			free_anim(mut anim)
 			return error('4.webp frame ${i}: size mismatch')
 		}
-		h := fnv1a64(f.rgba)
 		all = fnv1a64_from(all, f.rgba)
-		match i {
-			0 {
-				if h != u64(12416567360893434606) {
-					free_anim(mut anim)
-					return error('4.webp frame 0 fnv got ${h}')
-				}
-			}
-			33 {
-				if h != u64(5734615764875973948) {
-					free_anim(mut anim)
-					return error('4.webp frame 33 fnv got ${h}')
-				}
-			}
-			99 {
-				if h != u64(8193788520280428117) {
-					free_anim(mut anim)
-					return error('4.webp frame 99 fnv got ${h}')
-				}
-			}
-			else {}
+		expected := match i {
+			0 { u64(12416567360893434606) }
+			33 { u64(5734615764875973948) }
+			99 { u64(8193788520280428117) }
+			else { continue }
+		}
+		h := fnv1a64(f.rgba)
+		if h != expected {
+			free_anim(mut anim)
+			return error('4.webp frame ${i} fnv got ${h}')
 		}
 	}
 	if all != u64(5598144098817850334) {
@@ -461,6 +477,10 @@ fn test_real_4webp() ! {
 // frame of 4.webp and checks each step matches decode_animation.
 fn test_webp_player_4webp() ! {
 	data := read_golden('4', 'webp')!
+	defer {
+		// This test owns the compressed fixture bytes.
+		unsafe { data.free() }
+	}
 	mut anim := decode_animation(data)!
 	mut player := new_webp_player(data)!
 	if player.frame_count() != 100 || player.canvas_width() != 64
@@ -478,7 +498,7 @@ fn test_webp_player_4webp() ! {
 		if rgba.len != anim.frames[i].rgba.len {
 			return error('4.webp player: step ${i} size mismatch')
 		}
-		if fnv1a64(rgba) != fnv1a64(anim.frames[i].rgba) {
+		if rgba != anim.frames[i].rgba {
 			return error('4.webp player: step ${i} content mismatch')
 		}
 	}
@@ -495,7 +515,7 @@ fn test_webp_player_4webp() ! {
 	first := player.step() or {
 		return error('4.webp player: step after reset failed')
 	}
-	if fnv1a64(first) != fnv1a64(anim.frames[0].rgba) {
+	if first != anim.frames[0].rgba {
 		return error('4.webp player: loop did not rewind to frame 0')
 	}
 	player.free()
@@ -560,12 +580,13 @@ fn anmf_payload(x int, y int, w int, h int, dur int, flags int, inner []u8) []u8
 	yh := y / 2
 	wm := w - 1
 	hm := h - 1
+	// `p << a << b` would append `a << b`, a shift, so each field is one array.
 	mut p := []u8{}
-	p << u8(xh & 0xff) << u8((xh >> 8) & 0xff) << u8((xh >> 16) & 0xff)
-	p << u8(yh & 0xff) << u8((yh >> 8) & 0xff) << u8((yh >> 16) & 0xff)
-	p << u8(wm & 0xff) << u8((wm >> 8) & 0xff) << u8((wm >> 16) & 0xff)
-	p << u8(hm & 0xff) << u8((hm >> 8) & 0xff) << u8((hm >> 16) & 0xff)
-	p << u8(dur & 0xff) << u8((dur >> 8) & 0xff) << u8((dur >> 16) & 0xff)
+	p << [u8(xh & 0xff), u8((xh >> 8) & 0xff), u8((xh >> 16) & 0xff)]
+	p << [u8(yh & 0xff), u8((yh >> 8) & 0xff), u8((yh >> 16) & 0xff)]
+	p << [u8(wm & 0xff), u8((wm >> 8) & 0xff), u8((wm >> 16) & 0xff)]
+	p << [u8(hm & 0xff), u8((hm >> 8) & 0xff), u8((hm >> 16) & 0xff)]
+	p << [u8(dur & 0xff), u8((dur >> 8) & 0xff), u8((dur >> 16) & 0xff)]
 	p << u8(flags)
 	p << inner
 	return p
@@ -715,7 +736,7 @@ fn riff_wrap(fourcc string, chunks [][]u8) []u8 {
 	}
 	mut out := []u8{}
 	out << 'RIFF'.bytes()
-	out << le32(4 + body.len)
+	out << le32(body.len)
 	out << body
 	return out
 }
@@ -798,7 +819,7 @@ fn test_malformed_vp8_bad_codeword() ! {
 	// keyframe (bit0=0), show=1, but wrong code word
 	mut body := []u8{}
 	body << [u8(0x10), 0, 0] // keyframe=0, show=1
-	body << [u8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00] // wrong code word + dims
+	body << [u8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // wrong code word + dims
 	mut vp8 := []u8{}
 	vp8 << 'VP8 '.bytes()
 	vp8 << le32(body.len)
@@ -875,4 +896,102 @@ fn test_arena_keeps_owned_headers_across_growth() {
 	arena.free_all()
 	assert arena.n == 0
 	assert arena.blocks.len == 0
+}
+
+// --- metadata ----------------------------------------------------------------
+
+fn test_metadata_of_a_file_with_exif() ! {
+	meta := decode_metadata(read_golden('test', 'webp')!)!
+	assert meta.exif.len == 8992
+	// EXIF data starts with a TIFF header, little-endian here.
+	assert meta.exif[..4] == [u8(`I`), `I`, `*`, 0]
+	assert meta.icc_profile.len == 0
+	assert meta.xmp.len == 0
+}
+
+fn test_metadata_of_a_file_without_metadata() ! {
+	meta := decode_metadata(read_golden('lossless_solid_8', 'webp')!)!
+	assert meta.icc_profile.len == 0
+	assert meta.exif.len == 0
+	assert meta.xmp.len == 0
+}
+
+fn test_metadata_returns_each_chunk_as_raw_bytes() ! {
+	// An odd length, so that the file pads the chunk, and bytes that are not UTF-8.
+	icc := [u8(0), 0xff, 0xfe, 1, 2]
+	exif := [u8(`M`), `M`, 0, `*`, 0x80, 0]
+	xmp := '<x:xmpmeta xmlns:x="adobe:ns:meta/"/>'.bytes()
+	data := riff_wrap('WEBP', [
+		chunk_bytes('VP8X', vp8x_bytes(0x2c, 8, 8)),
+		chunk_bytes('ICCP', icc),
+		vp8l_chunk_of('lossless_solid_8')!,
+		chunk_bytes('EXIF', exif),
+		chunk_bytes('XMP ', xmp),
+	])
+	meta := decode_metadata(data)!
+	assert meta.icc_profile == icc
+	assert meta.exif == exif
+	assert meta.xmp == xmp
+	img := decode(data)!
+	assert img.width == 8 && img.height == 8
+}
+
+fn test_metadata_keeps_the_first_chunk_of_each_kind() ! {
+	data := riff_wrap('WEBP', [
+		chunk_bytes('VP8X', vp8x_bytes(0x0c, 8, 8)),
+		vp8l_chunk_of('lossless_solid_8')!,
+		chunk_bytes('EXIF', []u8{}),
+		chunk_bytes('EXIF', [u8(1)]),
+		chunk_bytes('XMP ', [u8(2)]),
+		chunk_bytes('XMP ', [u8(3)]),
+	])
+	meta := decode_metadata(data)!
+	// An empty first chunk is still the first one.
+	assert meta.exif.len == 0
+	assert meta.xmp == [u8(2)]
+}
+
+fn test_metadata_is_a_copy_of_the_input() ! {
+	mut data := riff_wrap('WEBP', [
+		chunk_bytes('VP8X', vp8x_bytes(0x08, 8, 8)),
+		vp8l_chunk_of('lossless_solid_8')!,
+		chunk_bytes('EXIF', [u8(1), 2, 3, 4]),
+	])
+	meta := decode_metadata(data)!
+	for i in 0 .. data.len {
+		data[i] = 0
+	}
+	assert meta.exif == [u8(1), 2, 3, 4]
+}
+
+fn test_metadata_does_not_decode_the_pixels() ! {
+	// A VP8L chunk with a signature and no image data: `decode` rejects the file.
+	data := riff_wrap('WEBP', [
+		chunk_bytes('VP8X', vp8x_bytes(0x08, 8, 8)),
+		chunk_bytes('VP8L', [u8(0x2f), 0, 0, 0, 0]),
+		chunk_bytes('EXIF', [u8(7)]),
+	])
+	expect_fail(data, 'vp8l without image data')!
+	meta := decode_metadata(data)!
+	assert meta.exif == [u8(7)]
+}
+
+fn test_metadata_of_an_animation() ! {
+	data := riff_wrap('WEBP', [
+		chunk_bytes('VP8X', vp8x_bytes(0x0a, 8, 8)),
+		chunk_bytes('ANIM', anim_payload(0xFFFFFFFF, 0)),
+		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, vp8l_chunk_of('lossless_solid_8')!)),
+		chunk_bytes('EXIF', [u8(5), 6]),
+	])
+	meta := decode_metadata(data)!
+	assert meta.exif == [u8(5), 6]
+	mut anim := decode_animation(data)!
+	assert anim.frame_count() == 1
+	free_anim(mut anim)
+}
+
+fn test_metadata_of_a_truncated_file_is_an_error() ! {
+	data := read_golden('test', 'webp')!
+	decode_metadata(data[..data.len / 2]) or { return }
+	return error('expected an error for a truncated file')
 }

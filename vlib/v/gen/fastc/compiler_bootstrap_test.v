@@ -1,5 +1,3 @@
-module fastc
-
 import os
 import v.cmdexec
 

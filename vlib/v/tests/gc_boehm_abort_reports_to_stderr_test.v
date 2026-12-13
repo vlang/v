@@ -11,6 +11,7 @@ import time
 const vexe = @VEXE
 
 const child_deadline = 60 * time.second
+const child_poll_interval = 5 * time.millisecond
 
 const abort_message = 'Invalid pointer passed to free()'
 
@@ -20,7 +21,11 @@ fn test_boehm_abort_is_reported_on_stderr_without_blocking() {
 		os.rmdir_all(dir) or {}
 	}
 	exe := build_gc_abort_child(dir) or { return }
+	check_boehm_abort_exits(exe)
+	check_boehm_abort_reports_before_loop(exe)
+}
 
+fn check_boehm_abort_exits(exe string) {
 	mut child := os.new_process(exe)
 	child.set_redirect_stdio()
 	child.run()
@@ -31,7 +36,7 @@ fn test_boehm_abort_is_reported_on_stderr_without_blocking() {
 			child.wait()
 			assert false, 'the Boehm abort blocked for more than ${child_deadline} (a modal dialog?)'
 		}
-		time.sleep(50 * time.millisecond)
+		time.sleep(child_poll_interval)
 	}
 	child.wait()
 	stdout := child.stdout_slurp()
@@ -46,13 +51,7 @@ fn test_boehm_abort_is_reported_on_stderr_without_blocking() {
 // so that a debugger can be attached. Like Boehm's own handler, V's must print
 // the message before that, not after. The spinning child is killed once the
 // message shows up, or at the deadline.
-fn test_boehm_abort_is_reported_before_gc_loop_on_abort() {
-	dir := os.join_path(os.vtmp_dir(), 'v_gc_abort_loop_${os.getpid()}')
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	exe := build_gc_abort_child(dir) or { return }
-
+fn check_boehm_abort_reports_before_loop(exe string) {
 	mut env := os.environ()
 	env['GC_LOOP_ON_ABORT'] = '1'
 	mut child := os.new_process(exe)
@@ -61,9 +60,12 @@ fn test_boehm_abort_is_reported_before_gc_loop_on_abort() {
 	child.run()
 	started := time.now()
 	mut stderr := ''
-	for child.is_alive() && !has_abort_line(stderr) && time.since(started) < child_deadline {
+	for child.is_alive() && time.since(started) < child_deadline {
 		stderr += child.stderr_read()
-		time.sleep(50 * time.millisecond)
+		if has_abort_line(stderr) {
+			break
+		}
+		time.sleep(child_poll_interval)
 	}
 	if child.is_alive() {
 		child.signal_kill()
@@ -100,7 +102,15 @@ fn build_gc_abort_child(dir string) ?string {
 	$if windows {
 		exe += '.exe'
 	}
-	build := os.exec([vexe, '-gc', 'boehm_leak', '-o', exe, source])
+	mut args := [vexe, '-gc', 'boehm_leak']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// Reuse the Ubuntu shard's libc with the host module cache key.
+			args << '-glibc'
+		}
+	}
+	args << ['-o', exe, source]
+	build := os.exec(args)
 	if build.exit_code != 0 && build.output.contains('libgc') {
 		eprintln('skipping: no Boehm GC library available\n${build.output}')
 		return none

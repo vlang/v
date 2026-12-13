@@ -75,8 +75,24 @@ fn test_master_contract_workflow_always_exposes_both_required_checks() {
 			'      [preflight, gen_vc_ci, bootstrap-windows, windows-bootstrap-contracts]\n')
 	}
 	assert caller.contains(r'      tccbin_automation_contract: ${{ steps.paths.outputs.tccbin_automation_contract }}')
-	assert caller.contains('        id: paths\n')
-	assert caller.contains('        run: python3 .github/workflows/ci_gate_paths.py master\n')
+	preflight_index := caller.index('  preflight:\n') or { panic('preflight missing') }
+	paths_index := workflow_index_after(caller, '        id: paths\n', preflight_index)
+	record_index := workflow_index_after(caller, '\n  record-tested-commit:\n', paths_index)
+	paths := caller[paths_index..record_index]
+	selection := '          GITHUB_OUTPUT="$logs/outputs" python3 .github/workflows/ci_gate_paths.py master >"$logs/selection" 2>&1 &\n' +
+		'          pids+=("$!")\n'
+	wait_for_checks := '          status=0\n' +
+		r'          for pid in "${pids[@]}"; do' + '\n' +
+		'            wait "$pid" || status=1\n' +
+		'          done\n'
+	publish := '          test "$status" -eq 0 || exit "$status"\n' +
+		'          cat "$logs/outputs" >> "$GITHUB_OUTPUT"\n'
+	assert paths.count(selection) == 1
+	assert paths.count(wait_for_checks) == 1
+	assert paths.count(publish) == 1
+	selection_index := paths.index(selection) or { panic('suite selection missing') }
+	wait_index := workflow_index_after(paths, wait_for_checks, selection_index + selection.len)
+	workflow_index_after(paths, publish, wait_index + wait_for_checks.len)
 	assert caller.contains('  tccbin_automation_contract:\n    needs: [preflight, gen_vc_ci]\n' +
 		"    if: needs.preflight.outputs.tccbin_automation_contract == 'true'\n" +
 		'    uses: ./.github/workflows/tccbin_automation_contract.yml\n')
@@ -253,7 +269,7 @@ fn test_update_receiver_is_explicitly_no_write() {
 fn test_update_authenticates_real_staging_before_every_upload_or_publication() {
 	source := workflow_source('update_tccbin.yml')
 	checkout_pin := '3d3c42e5aac5ba805825da76410c181273ba90b1'
-	upload_pin := '043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
+	upload_pin := 'cf430e030ddbb5b0abf93d22962f4752f3646cd9'
 	vc_lock := '0781dbf8ed16a8e9ebce3771a645b814456c0103'
 	cpa_pin := '82668f1fbd89d9c99487604f822cbf6716f124d3' // v1.7.0
 	mut action_calls := 0

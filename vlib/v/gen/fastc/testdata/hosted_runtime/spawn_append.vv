@@ -1,0 +1,44 @@
+module main
+
+struct Item {
+mut:
+	names []string
+	n     int = 3
+}
+
+fn sum(values []int) int {
+	mut total := 0
+	for v in values {
+		total += v
+	}
+	return total
+}
+
+fn count_items(items []Item) int {
+	mut total := 0
+	for item in items {
+		total += item.n + item.names.len
+	}
+	return total
+}
+
+fn twice(x int) int {
+	return x * 2
+}
+
+fn check_append() {
+	values := [1, 2, 3, 4]
+	c := true
+	mut threads := []thread int{}
+	threads << spawn sum(values.map(it * 2))
+	threads << spawn sum(values.filter(it % 2 == 0))
+	threads << spawn twice(if c { 5 } else { 6 })
+	threads << spawn count_items([]Item{len: 2})
+	threads << spawn sum([]int{len: 4, init: index * 3})
+	assert threads.wait() == [20, 6, 10, 6, 18]
+	listed := [spawn sum(values.map(it + 1)), spawn sum(values.filter(it > 2))]
+	assert listed.wait() == [14, 7]
+	println("ok")
+}
+
+fn main() { check_append() }

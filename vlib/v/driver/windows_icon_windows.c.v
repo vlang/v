@@ -10,21 +10,8 @@ fn C.FreeLibrary(module_handle voidptr) bool
 fn C.GetLastError() u32
 fn C.GetFullPathNameW(file_name &u16, buffer_length u32, buffer &u16, file_part &&u16) u32
 
-const windows_rt_manifest = 24
 // LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE: map the resources only.
 const windows_load_as_resources = u32(0x22)
-
-// windows_long_path_manifest declares the executable longPathAware, so Windows lets it
-// use paths past MAX_PATH (the setting applies only to executables that declare it).
-const windows_long_path_manifest = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <application xmlns="urn:schemas-microsoft-com:asm.v3">
-    <windowsSettings>
-      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
-    </windowsSettings>
-  </application>
-</assembly>
-'
 
 // windows_executable_has_manifest reports whether the executable at `exe_path` already
 // carries an application manifest, with one of the ids 1 to 3 that Windows looks for.
@@ -65,45 +52,71 @@ fn windows_executable_has_manifest(exe_path string) !bool {
 	}
 	for id in 1 .. 4 {
 		if !isnil(C.FindResourceW(module_handle, windows_resource_id(id),
-			windows_resource_id(windows_rt_manifest))) {
+			windows_resource_id(int(windows_rt_manifest)))) {
 			return true
 		}
 	}
 	return false
 }
 
-// add_windows_long_path_manifest writes a sidecar only when neither the linker nor
-// the user supplied a manifest. Updating PE resources after linking would strip
-// the COFF symbol table and DWARF sections with long names.
-fn add_windows_long_path_manifest(exe_path string) !bool {
-	if os.is_file('${exe_path}.manifest') || windows_executable_has_manifest(exe_path)! {
+// write_windows_long_path_manifest writes the sidecar of an executable that embeds no
+// manifest, unless a `.manifest` file is beside it already, and reports whether it wrote.
+fn write_windows_long_path_manifest(exe_path string) !bool {
+	if os.is_file('${exe_path}.manifest') {
 		return false
 	}
 	os.write_file('${exe_path}.manifest', windows_long_path_manifest)!
 	return true
 }
 
-fn ensure_windows_long_path_manifest(exe_path string, is_msvc bool, report_failure bool) {
+// ensure_windows_long_path_manifest gives an executable without a manifest of its own the
+// manifest sidecar. A sidecar that an earlier V build wrote is removed when the executable
+// embeds a manifest (Windows then ignores the sidecar) and for MSVC. With `trace` the step
+// that was done is printed. It returns the warning to print when the executable could be left
+// without its manifest, or ''. Updating PE resources after linking would strip the COFF symbol
+// table and DWARF sections with long names, so a sidecar is written instead.
+fn ensure_windows_long_path_manifest(exe_path string, is_msvc bool, trace bool) string {
 	if is_msvc {
 		// An earlier build of the same output may have generated a sidecar. Keep
 		// user manifests, but do not opt MSVC's dbghelp startup into long paths.
-		remove_generated_windows_long_path_manifest(exe_path)
-		return
-	}
-	add_windows_long_path_manifest(exe_path) or {
-		if report_failure {
-			eprintln('warning: ${exe_path} is not longPathAware: ${err.msg()}')
+		if remove_generated_windows_long_path_manifest(exe_path) {
+			print_post_link_step(trace, windows_manifest_step(exe_path, .remove_for_msvc))
 		}
-		false
+		return ''
 	}
+	embedded := windows_executable_has_manifest(exe_path) or {
+		// A `.manifest` file beside it (the user's, or V's from an earlier build) may make it
+		// longPathAware, so nothing is reported, as before V embedded manifests.
+		if os.is_file('${exe_path}.manifest') {
+			return ''
+		}
+		return 'warning: ${exe_path} is not longPathAware: ${err.msg()}'
+	}
+	if embedded {
+		if remove_generated_windows_long_path_manifest(exe_path) {
+			print_post_link_step(trace, windows_manifest_step(exe_path, .remove_for_embedded))
+		}
+		return ''
+	}
+	wrote := write_windows_long_path_manifest(exe_path) or {
+		return 'warning: ${exe_path} is not longPathAware: ${err.msg()}'
+	}
+	if wrote {
+		print_post_link_step(trace, windows_manifest_step(exe_path, .write))
+	}
+	return ''
 }
 
-fn remove_generated_windows_long_path_manifest(exe_path string) {
+// remove_generated_windows_long_path_manifest removes the sidecar that a build of V wrote,
+// and reports whether it did.
+fn remove_generated_windows_long_path_manifest(exe_path string) bool {
 	if contents := os.read_file('${exe_path}.manifest') {
 		if contents == windows_long_path_manifest {
-			os.rm('${exe_path}.manifest') or {}
+			os.rm('${exe_path}.manifest') or { return false }
+			return true
 		}
 	}
+	return false
 }
 
 fn windows_resource_id(id int) voidptr {

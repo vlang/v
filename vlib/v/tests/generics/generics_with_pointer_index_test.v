@@ -59,3 +59,42 @@ fn test_generic_with_pointer_index() {
 	assert vec2.len == 0
 	assert vec2.cap == 5
 }
+
+struct Number[T] {
+	value T
+}
+
+fn f[T](numbers &Number[T], idx int) T {
+	return unsafe { numbers[idx].value }
+}
+
+fn test_indexing_a_pointer_to_generic_instances() {
+	numbers := [10]Number[int]{init: Number[int]{
+		value: index * 10
+	}}
+	assert f(&numbers[0], 3) == 30
+	assert f(&numbers[0], 9) == 90
+}
+
+fn assert_generic_pointer_value[T](t T) {
+	println(t)
+	dump(t)
+	assert *t == 'lalala'
+}
+
+fn test_generic_pointer_indirect() {
+	la := 'lalala'
+	assert_generic_pointer_value(&la)
+}
+
+fn foo[T](v &T) string {
+	return typeof(v).name
+}
+
+fn test_generic_reference_indirection_level() {
+	i := i8(0)
+	ip := &i
+	ipp := &ip
+	assert foo(ip) == '&i8'
+	assert foo(ipp) == '&&i8'
+}

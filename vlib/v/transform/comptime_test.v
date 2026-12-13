@@ -620,6 +620,7 @@ fn test_comptime_condition_ignores_brackets_and_operators_in_string_literals() {
 	assert comptime_condition_strip_outer_parens("('a)b' == 'a)b')") == "'a)b' == 'a)b'"
 	assert comptime_condition_top_level_index("'a(b' == 'x'", ' == ') == 5
 	assert comptime_condition_top_level_index("'x || y' == 'x'", '||') == -1
+	assert comptime_condition_top_level_index("'x || y' == 'x' || true", '||') == 16
 	conds := {
 		"('a)b' == 'a)b')":                            true
 		"'a(b' == 'a(b'":                              true

@@ -1,3 +1,5 @@
+// vtest build: macos && arm64
+
 module arm64
 
 $if macos && arm64 {

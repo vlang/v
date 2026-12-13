@@ -1,0 +1,47 @@
+module main
+
+struct Cache {
+mut:
+	numeric map[u64]bool
+	narrow map[u32]i8
+	strings map[string]u64
+}
+type Ids = map[u64]bool
+struct AliasHolder { mut: entries Ids }
+
+fn from_return() map[u64]bool {
+	return map[string]bool{}
+}
+fn from_argument(input map[u64]bool) map[u64]bool {
+	mut values := input.clone()
+	values[u64(42)] = true
+	return values
+}
+fn main() {
+	mut named := Cache{
+		numeric: map[string]bool{}
+		narrow: map[string]int{}
+		strings: map[u64]u8{}
+	}
+	named.numeric[u64(0xfedcba9876543210)] = true
+	named.narrow[u32(7)] = i8(-5)
+	named.strings["answer"] = u64(0xfedcba9876543210)
+	assert named.numeric[u64(0xfedcba9876543210)]
+	assert named.narrow[u32(7)] == i8(-5)
+	assert named.strings["answer"] == u64(0xfedcba9876543210)
+	mut positional := Cache{map[string]bool{}, map[string]int{}, map[u64]u8{}}
+	positional.numeric[u64(42)] = true
+	assert positional.numeric[u64(42)]
+	mut aliased := AliasHolder{entries: map[string]bool{}}
+	alias_values := from_argument(aliased.entries)
+	assert alias_values[u64(42)]
+	mut returned := from_return()
+	returned[u64(42)] = true
+	assert returned[u64(42)]
+	argument := from_argument((map[string]bool{}))
+	assert argument[u64(42)]
+	mut assigned := map[u64]bool{}
+	assigned = map[string]bool{}
+	assigned[u64(42)] = true
+	assert assigned[u64(42)]
+}

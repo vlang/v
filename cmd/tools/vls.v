@@ -50,6 +50,9 @@ mut:
 
 const vexe = os.real_path(os.getenv_opt('VEXE') or { @VEXE })
 
+const vls_github_repo = 'vlang/vls'
+const vls_repo_url = 'https://github.com/${vls_github_repo}'
+
 const vls_folder = os.join_path(os.home_dir(), '.vls')
 
 const vls_bin_folder = os.join_path(vls_folder, 'bin')
@@ -148,7 +151,7 @@ fn (upd VlsUpdater) download_prebuilt() ! {
 	}
 
 	upd.log('Finding prebuilt executables from GitHub release..')
-	resp := http.get('https://api.github.com/repos/vlang/vls/releases')!
+	resp := http.get('https://api.github.com/repos/${vls_github_repo}/releases')!
 	releases_json := json2.decode[json2.Any](resp.body)!.as_array()
 	if releases_json.len == 0 {
 		return error('Unable to fetch latest VLS release data: No releases found.')
@@ -246,9 +249,8 @@ fn (upd VlsUpdater) compile_from_source() ! {
 
 	if !os.exists(vls_src_folder) {
 		upd.log('Cloning VLS repo...')
-		clone_result :=
-			os.exec([vexe, 'retry', '--', '${git}', 'clone', '--filter=blob:none',
-				'https://github.com/vlang/vls', '${vls_src_folder}'])
+		clone_result := os.exec([vexe, 'retry', '--', git, 'clone', '--filter=blob:none', vls_repo_url,
+			vls_src_folder])
 		if clone_result.exit_code != 0 {
 			return error('Failed to build VLS from source. Reason: ${clone_result.output}')
 		}
@@ -264,22 +266,8 @@ fn (upd VlsUpdater) compile_from_source() ! {
 	}
 
 	upd.log('Compiling VLS from source...')
-	possible_compilers := ['cc', 'gcc', 'clang', 'msvc']
-	mut selected_compiler_idx := -1
-
-	for i, cname in possible_compilers {
-		os.find_abs_path_of_executable(cname) or { continue }
-		selected_compiler_idx = i
-		break
-	}
-
-	if selected_compiler_idx == -1 {
-		return error('Cannot compile VLS from source: no appropriate C compiler found.')
-	}
-
 	os.mkdir_all(os.dir(exec_path))!
-	compile_result := os.exec([vexe, '-cc', '${possible_compilers[selected_compiler_idx]}', '-o',
-		exec_path, '${vls_src_folder}'])
+	compile_result := os.exec([vexe, ...vls_compiler_args(), '-o', exec_path, '${vls_src_folder}'])
 	if compile_result.exit_code != 0 {
 		return error('Cannot compile VLS from source: ${compile_result.output}')
 	}
@@ -288,6 +276,23 @@ fn (upd VlsUpdater) compile_from_source() ! {
 		upd.log('Unable to update config but the executable was updated successfully.')
 	}
 	upd.print_new_vls_version(exec_path)
+}
+
+// vls_compiler_args returns the `-cc` flag for building VLS. A system C compiler
+// is preferred when one is on PATH. Otherwise V picks its own default, which on
+// Windows is the tcc bundled with V, so a fresh install can still build VLS.
+fn vls_compiler_args() []string {
+	for cname in ['cc', 'gcc', 'clang'] {
+		os.find_abs_path_of_executable(cname) or { continue }
+		return ['-cc', cname]
+	}
+	// MSVC is detected through `cl`; there is no `msvc` executable.
+	$if windows {
+		if _ := os.find_abs_path_of_executable('cl') {
+			return ['-cc', 'msvc']
+		}
+	}
+	return []
 }
 
 fn (upd VlsUpdater) find_ls_path() !string {
@@ -493,7 +498,7 @@ fn main() {
 	mut upd := VlsUpdater{}
 
 	fp.application('v ls')
-	fp.description('Installs, updates, and executes the V language server program')
+	fp.description('Installs, updates, and runs the V language server (VLS).\n\n${vls_repo_url}')
 	fp.version('0.1.1')
 
 	// just to make sure whenever user wants to

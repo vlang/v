@@ -1,6 +1,5 @@
 module types
 
-import os
 import v.flat
 import v.parser
 import v.pref
@@ -69,17 +68,16 @@ fn test_call_argument_guards_preserve_diagnostics() {
 		'struct Cell { mut: value int }\nfn accept(value voidptr) {}\nfn (mut value Cell) call() { accept(value) }\nfn main() { mut value := Cell{}; value.call() }',
 	]
 	for index, source in cases {
+		path := 'call_argument_guard_${index}.v'
+		input := 'module main\n' + source + '\n'
 		for scoped in [false, true] {
-			path := os.join_path(os.vtmp_dir(), 'call_argument_guard_${index}_${os.getpid()}.v')
-			os.write_file(path, 'module main\n' + source + '\n')!
 			mut p := parser.Parser.new(pref.new_preferences())
-			a := p.parse_file(path)
+			a := p.parse_text(path, input)
 			assert p.diagnostics.len == 0, '${index}: ${p.diagnostics}'
 			mut tc := TypeChecker.new(a)
 			tc.scope_parallel_check_workers = scoped
 			tc.collect(a)
 			_ = tc.check_semantics_opt(false)
-			os.rm(path) or {}
 		}
 	}
 }

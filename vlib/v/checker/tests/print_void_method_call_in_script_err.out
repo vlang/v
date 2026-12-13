@@ -1,0 +1,25 @@
+vlib/v/checker/tests/print_void_method_call_in_script_err.vv:8:1: error: `println` can not print void expressions
+    6 | 
+    7 | mut numbers := [1, 2, 3]
+    8 | println(numbers.clear())
+      | ~~~~~~~~~~~~~~~~~~~~~~~~
+    9 | foo := Foo{}
+   10 | if numbers.len == 0 {
+vlib/v/checker/tests/print_void_method_call_in_script_err.vv:11:2: error: `eprintln` can not print void expressions
+    9 | foo := Foo{}
+   10 | if numbers.len == 0 {
+   11 |     eprintln(foo.nothing())
+      |     ~~~~~~~~~~~~~~~~~~~~~~~
+   12 | }
+   13 | print(os.flush())
+vlib/v/checker/tests/print_void_method_call_in_script_err.vv:13:1: error: `print` can not print void expressions
+   11 |     eprintln(foo.nothing())
+   12 | }
+   13 | print(os.flush())
+      | ~~~~~~~~~~~~~~~~~
+   14 | println(missing.clear())
+vlib/v/checker/tests/print_void_method_call_in_script_err.vv:14:9: error: undefined ident: `missing`
+   12 | }
+   13 | print(os.flush())
+   14 | println(missing.clear())
+      |         ~~~~~~~

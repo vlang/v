@@ -1,3 +1,5 @@
+// vtest build: macos
+
 module driver
 
 import os

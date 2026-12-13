@@ -1,0 +1,26 @@
+module main
+@[packed]
+struct Packet {
+	code u8
+	value u32
+}
+@[aligned: 64]
+struct Cacheline { value u64 }
+struct Request {
+	id [2]u64 = [u64(0x1234), u64(0xabcd)]!
+	revision u64
+}
+@[_linker_section: "SECTION"]
+@[cinit]
+@[export: "boot_request"]
+__global (
+	volatile request = Request{ revision: 2 }
+)
+@[cinit]
+@[export: "request_magic"]
+__global (
+	volatile magic = [u64(0xf6b8f4b39de7d1ae), u64(0xfab91a6940fcb9cf)]!
+)
+@[c_extern]
+fn C.verify_layout()
+fn main() { C.verify_layout() }

@@ -17,6 +17,12 @@ When compiling packages, V ignores files that end in '_test.v'.
 
 `v` compiles with the current compiler in `vlib/v`.
 
+When the C compiler reports an error and the build fails, V sends the primary
+C diagnostic and compiler and target metadata to https://bugs.vlang.io.
+Set V_C_ERROR_BUG_REPORT_DISABLED=1 to disable reporting or set
+V_C_ERROR_BUG_REPORT_URL to use a different receiver. Test compilations and
+GitHub Actions skip reports to the default receiver.
+
 Use `v build script.vsh` to compile a `.vsh` script without running it.
 `v -skip-running script.vsh` works too.
 See `v help vsh` for what script mode changes.
@@ -89,6 +95,10 @@ NB: the build flags are shared with the run command too:
   -g, -debug
     Compile the executable in debug mode, allowing code to be debugged more easily.
 
+  -meta-limit <steps>
+    Set the maximum interpreter steps for each compile-time expression.
+    The default is 1000000. A computation that exceeds the limit is a compile error.
+
   -o <output>, -output <output>
     Force V to output the executable in a specific location
     (relative to the current working directory if not absolute).
@@ -155,6 +165,20 @@ NB: the build flags are shared with the run command too:
     optimisations on the V side, that -prod enables. You can also use it to compile programs
     with different optimisation options passed to the C compiler, like `-O2` instead of
     the default ones, which can be beneficial for working with older or newer buggy compilers.
+
+  -O0 | -O1 | -O2 | -O3 | -Os | -Oz
+    Pass an explicit C optimization level to the C compiler: `-O0` disables most
+    optimizations (fastest C compile, slowest program), `-O3` enables aggressive
+    optimizations, `-Os` optimizes for size, and `-Oz` optimizes for size even more
+    aggressively. Unlike -prod, an explicit -O level changes nothing else about the
+    build: no `$if prod {` branches, no -flto unless -prod is also given. With -prod,
+    an explicit level replaces the default (-O3, or -O2 for very large generated
+    units) while the rest of the production flags still apply. Passing two different
+    levels, as in `v -O2 -O3 program.v`, is an error. An -O level smuggled through
+    -cflags or CFLAGS must agree with the explicit level; a different level there
+    is the same error.
+    Example:
+       `v -O2 program.v`
 
   -no-bounds-checking
     Programs compiled with this option, will do no runtime checking of array access operations.
@@ -285,6 +309,14 @@ NB: the build flags are shared with the run command too:
 
   -v
     Enable verbosity in the V compiler while compiling
+
+    The trace reports generic specialization work for the build,
+    a standalone check, and the diagnostic child separately. Each round reports
+    queued instances at the start of the drain, newly cloned instances in the
+    round, and the drain wall time. The work totals count clones, type
+    substitutions, type and call resolution probes, body rechecks, and lowered
+    bodies. These are inclusive elapsed times summed across workers and can
+    overlap with other work totals. Times are reported in microseconds.
 
   -print-v-files
     Just print the list of all parsed .v files, then stop processing further.

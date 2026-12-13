@@ -143,3 +143,82 @@ fn test_generics_complex_sumtype() {
 	println('')
 	assert size(tree) == 7
 }
+
+struct ListNode[T] {
+	value T
+mut:
+	next &ListTree[T]
+}
+
+type ListTree[T] = Empty | ListNode[T]
+
+fn create[T]() ListTree[T] {
+	empty := ListTree[T](Empty{})
+	mut curr := ListNode[T]{10, &empty}
+	for _ in 0 .. 10 {
+		curr.next = &ListTree[T](ListNode[T]{20, &empty})
+	}
+
+	return curr
+}
+
+fn create_node[T](args []T) ListTree[T] {
+	empty := ListTree[T](Empty{})
+	if args.len == 0 {
+		return empty
+	}
+
+	mut curr := ListNode[T]{args[0], &empty}
+
+	for i := 1; i < args.len; i += 1 {
+		curr.next = &ListTree[T](ListNode[T]{args[i], &empty})
+		curr = curr.next as ListNode[T]
+	}
+
+	return curr
+}
+
+fn merge_nodes[T](head ListTree[T]) ListTree[T] {
+	println('${head}')
+
+	return Empty{}
+}
+
+fn test_generic_sumtype_cast() {
+	node := create_node[int]([0, 3, 1, 0, 4, 5, 2, 0])
+	merge_nodes(node)
+	create[int]()
+	assert true
+}
+
+struct LeafNode[T] {
+	value T
+	left  &Leaf[T]
+	right &Leaf[T]
+}
+
+type Leaf[T] = Empty | LeafNode[T]
+
+// return size(number of nodes) of BST
+fn (leaf Leaf[T]) size[T]() int {
+	return match leaf {
+		Empty { 0 }
+		LeafNode[T] { 1 + leaf.left.size() + leaf.right.size() }
+	}
+}
+
+fn test_generic_sumtype_method() {
+	empty := Leaf[int](Empty{})
+	r := Leaf[int](LeafNode[int]{
+		value: 20
+		left:  &empty
+		right: &empty
+	})
+	tree := Leaf[int](LeafNode[int]{
+		value: 10
+		left:  &empty
+		right: &r
+	})
+	println(tree.size())
+	assert tree.size() == 2
+}

@@ -26,8 +26,13 @@ v run main.v -- --verbose --input=x
 | `-g` | larger binary, V line numbers | whenever you will debug |
 | `-cg` | adds C line numbers too | when you need to step into the C |
 | `-prod` | slower build | release builds only |
-| `-showcc` | prints the C command | when a C compilation fails |
+| `-showcc` | prints the C command and post-link steps | when a C build or its output goes wrong |
 | `-keepc` | keeps the generated `.c` | when debugging codegen |
+
+`-prod` bypasses the V module-object cache so imported function bodies are available
+for cross-module inlining. Native C support objects keep their separate cache.
+The production array regression in
+[`prod_module_cache_test.v`](../../prod_module_cache_test.v) checks this behavior.
 
 `-g` is nearly free and turns an unreadable crash into a usable backtrace. Leave it
 on unless you are measuring size.
@@ -44,6 +49,24 @@ CI pins this through the environment rather than the command line:
 ```bash
 export VFLAGS='-cc gcc'
 ```
+
+### Language standards
+
+`-std=c99 -c-extensions=gnu` requests `gnu99`; an ISO-only override with no
+`-std` requests `c11`. `-cxx-std=c++20` selects the C++ helper dialect.
+`-strict-c` requests ISO mode and errors on a compiler downgrade. It does not
+imply full `-pedantic-errors` conformance.
+
+```bash
+v -std=c11 run main.v
+v -std=gnu11 -c-extensions=iso run main.v
+v -cxx-std=c++20 run main.v
+```
+
+The default C dialect is `gnu11`. Unknown standard values are rejected.
+`c_standard_flags_test.v` in the parent skills directory checks these
+preference and option-parsing claims. Full GNU fallback status is documented
+in `docs/gnu-extensions.md`.
 
 ### C flags
 
@@ -63,6 +86,18 @@ v -os windows -arch amd64 -shared build.c.v
 v -b js main.v
 v -b wasm32 main.v
 ```
+
+For a Windows C build with an explicit `-cc` and no `-arch`, V uses the compiler's
+MinGW target from `-dumpmachine` to select x86, amd64 or arm64. This also applies
+when writing C with `-o out.c`. An explicit `-arch` takes precedence, and `-cross`
+keeps its portable behavior.
+
+Supply `-arch` when `-cflags` or `CFLAGS` retarget the compiler, for example with
+`-m32` or `--target=...`, or use a response file. V does not infer an architecture
+from the compiler's default triple in those cases.
+
+The target and override behavior is covered by
+[windows_c_compiler_target_test.v](../../windows_c_compiler_target_test.v).
 
 The JS and native backends are incomplete. Do not use them to check whether
 portable V code compiles; use the `c` backend, and `$if` for the rest. See
