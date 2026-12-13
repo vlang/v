@@ -111,99 +111,99 @@ fn test_subtract_digit_array_04() {
 }
 
 fn test_multiply_digit_array_01() {
-	a := [u64(0), 0, 0, 1]
-	b := [u64(0), 0, 1]
+	a := [u64(0), 0, 0, 1]!
+	b := [u64(0), 0, 1]!
 	mut c := []u64{len: a.len + b.len}
-	multiply_digit_array(a, b, mut c)
+	multiply_digit_array(a[..], b[..], mut c)
 
 	assert c == [u64(0), 0, 0, 0, 0, 1]
 }
 
 fn test_multiply_digit_array_02() {
 	a := []u64{len: 0}
-	b := [u64(0), 0, 1]
+	b := [u64(0), 0, 1]!
 	mut c := []u64{len: a.len + b.len}
-	multiply_digit_array(a, b, mut c)
+	multiply_digit_array(a, b[..], mut c)
 
 	assert c == []
 
 	c = []u64{len: a.len + b.len}
-	multiply_digit_array(b, a, mut c)
+	multiply_digit_array(b[..], a, mut c)
 
 	assert c == []
 }
 
 fn test_compare_digit_array_01() {
-	a := [u64(0), 0, 2]
-	b := [u64(0), 0, 4]
+	a := [u64(0), 0, 2]!
+	b := [u64(0), 0, 4]!
 
-	assert compare_digit_array(a, b) < 0
-	assert compare_digit_array(b, a) > 0
-	assert compare_digit_array(a, a) == 0
-	assert compare_digit_array(b, b) == 0
+	assert compare_digit_array(a[..], b[..]) < 0
+	assert compare_digit_array(b[..], a[..]) > 0
+	assert compare_digit_array(a[..], a[..]) == 0
+	assert compare_digit_array(b[..], b[..]) == 0
 }
 
 fn test_compare_digit_array_02() {
-	a := [u64(0), 0, 2324, 0, 124]
-	b := [u64(0), 0, 4, 0, 0, 1]
+	a := [u64(0), 0, 2324, 0, 124]!
+	b := [u64(0), 0, 4, 0, 0, 1]!
 
-	assert compare_digit_array(a, b) < 0
-	assert compare_digit_array(b, a) > 0
-	assert compare_digit_array(a, a) == 0
-	assert compare_digit_array(b, b) == 0
+	assert compare_digit_array(a[..], b[..]) < 0
+	assert compare_digit_array(b[..], a[..]) > 0
+	assert compare_digit_array(a[..], a[..]) == 0
+	assert compare_digit_array(b[..], b[..]) == 0
 }
 
 fn test_divide_digit_array_01() {
-	a := [u64(14)]
-	b := [u64(2)]
+	a := [u64(14)]!
+	b := [u64(2)]!
 	mut q := []u64{len: 1}
 	mut r := []u64{len: 1}
 
-	divide_digit_array(a, b, mut q, mut r)
+	divide_digit_array(a[..], b[..], mut q, mut r)
 	assert q == [u64(7)]
 	assert r == []u64{len: 0}
 }
 
 fn test_divide_digit_array_02() {
-	a := [u64(14)]
-	b := [u64(15)]
+	a := [u64(14)]!
+	b := [u64(15)]!
 	mut q := []u64{len: 1}
 	mut r := []u64{len: 1}
 
-	divide_digit_array(a, b, mut q, mut r)
+	divide_digit_array(a[..], b[..], mut q, mut r)
 	assert q == []u64{len: 0}
-	assert r == a
+	assert r == a[..]
 }
 
 fn test_divide_digit_array_03() {
-	a := [u64(0), 4]
-	b := [u64(0), 1]
+	a := [u64(0), 4]!
+	b := [u64(0), 1]!
 	mut q := []u64{len: a.len - b.len + 1}
 	mut r := []u64{len: a.len}
 
-	divide_digit_array(a, b, mut q, mut r)
+	divide_digit_array(a[..], b[..], mut q, mut r)
 	assert q == [u64(4)]
 	assert r == []u64{len: 0}
 }
 
 fn test_divide_digit_array_04() {
-	a := [u64(2), 4]
-	b := [u64(0), 1]
+	a := [u64(2), 4]!
+	b := [u64(0), 1]!
 	mut q := []u64{len: a.len - b.len + 1}
 	mut r := []u64{len: a.len}
 
-	divide_digit_array(a, b, mut q, mut r)
+	divide_digit_array(a[..], b[..], mut q, mut r)
 	assert q == [u64(4)]
 	assert r == [u64(2)]
 }
 
 fn test_divide_digit_array_05() {
-	a := [u64(3)]
-	b := [u64(2)]
+	a := [u64(3)]!
+	b := [u64(2)]!
 	mut q := []u64{len: a.len - b.len + 1}
 	mut r := []u64{len: a.len}
 
-	divide_digit_array(a, b, mut q, mut r)
+	divide_digit_array(a[..], b[..], mut q, mut r)
 	assert q == [u64(1)]
 	assert r == [u64(1)]
 }
@@ -235,18 +235,18 @@ fn test_left_and_right_shift() {
 }
 
 fn test_or_digit_array() {
-	a := [u64(10), 10, 10]
-	b := [u64(5), 5, 5]
+	a := [u64(10), 10, 10]!
+	b := [u64(5), 5, 5]!
 	mut c := []u64{len: 3, init: 0}
-	bitwise_or_digit_array(a, b, mut c)
+	bitwise_or_digit_array(a[..], b[..], mut c)
 	assert c == [u64(15), 15, 15]
 
-	bitwise_or_digit_array(a, a, mut c)
-	assert c == a
+	bitwise_or_digit_array(a[..], a[..], mut c)
+	assert c == a[..]
 
-	x := [u64(10), 10, 10, 42, 42]
-	y := [u64(2), 2, 5, 2]
+	x := [u64(10), 10, 10, 42, 42]!
+	y := [u64(2), 2, 5, 2]!
 	mut d := []u64{len: 5, init: 0}
-	bitwise_or_digit_array(y, x, mut d)
+	bitwise_or_digit_array(y[..], x[..], mut d)
 	assert d == [u64(10), 10, 15, 42, 42]
 }
