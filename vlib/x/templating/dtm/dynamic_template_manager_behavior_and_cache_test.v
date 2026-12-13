@@ -13,6 +13,9 @@ fn behavior_test_root_dir() string {
 	return os.join_path(behavior_vtmp_dir, '${behavior_temp_dtm_dir}_${os.getpid()}')
 }
 
+// Tests that rewrite a template use a separate file.
+const cache_template_path = behavior_template_path('cache.html')
+
 fn testsuite_begin() {
 	setup_behavior_templates()!
 	setup_cache_templates()!
@@ -41,11 +44,8 @@ fn setup_behavior_templates() ! {
 		'<footer>End</footer>',
 	].join('\n'))!
 	os.write_file(os.join_path(templates_path, 'partial.html'), '<section>@title</section>')!
-	os.write_file(os.join_path(templates_path, 'cache.html'), '<main>@title</main>')!
+	os.write_file(cache_template_path, '<main>@title</main>')!
 	os.write_file(os.join_path(templates_path, 'cache_file_update.html'), '<main>@title</main>')!
-	os.write_file(os.join_path(templates_path, 'no_store.html'), '<main>@title</main>')!
-	os.write_file(os.join_path(templates_path, 'forever.html'), '<main>@title</main>')!
-	os.write_file(os.join_path(templates_path, 'disk_cache.html'), '<main>@title</main>')!
 	os.write_file(os.join_path(templates_path, 'include_html.html'), '<article>@content</article>')!
 	os.write_file(os.join_path(templates_path, 'include_text.txt'), 'Text: @content')!
 	os.write_file(os.join_path(templates_path, 'invalid.css'), 'body { color: red; }')!
@@ -220,8 +220,8 @@ fn test_expand_without_cache_renders_fresh_placeholder_content() {
 		'title': DtmMultiTypeMap('second')
 	}
 
-	first := dtmi.expand(behavior_template_path('cache.html'), placeholders: &first_placeholders)
-	second := dtmi.expand(behavior_template_path('cache.html'), placeholders: &second_placeholders)
+	first := dtmi.expand(cache_template_path, placeholders: &first_placeholders)
+	second := dtmi.expand(cache_template_path, placeholders: &second_placeholders)
 
 	assert first.contains('<main>first</main>')
 	assert second.contains('<main>second</main>')
@@ -239,9 +239,9 @@ fn test_expand_with_cache_updates_when_placeholder_content_changes() {
 		'title': DtmMultiTypeMap('cached second')
 	}
 
-	first := dtmi.expand(behavior_template_path('cache.html'), placeholders: &first_placeholders)
-	second := dtmi.expand(behavior_template_path('cache.html'), placeholders: &first_placeholders)
-	third := dtmi.expand(behavior_template_path('cache.html'), placeholders: &second_placeholders)
+	first := dtmi.expand(cache_template_path, placeholders: &first_placeholders)
+	second := dtmi.expand(cache_template_path, placeholders: &first_placeholders)
+	third := dtmi.expand(cache_template_path, placeholders: &second_placeholders)
 
 	assert first.contains('<main>cached first</main>')
 	assert second == first
@@ -257,8 +257,8 @@ fn test_expand_with_legacy_cache_enabled_uses_new_parsed_template_engine() {
 		'title': DtmMultiTypeMap('stable cached value')
 	}
 
-	first := dtmi.expand(behavior_template_path('cache.html'), placeholders: &placeholders)
-	second := dtmi.expand(behavior_template_path('cache.html'), placeholders: &placeholders)
+	first := dtmi.expand(cache_template_path, placeholders: &placeholders)
+	second := dtmi.expand(cache_template_path, placeholders: &placeholders)
 
 	assert first == second
 	assert rendered_cache_count(dtmi) == 0
@@ -292,7 +292,7 @@ fn test_cache_delay_minus_one_skips_rendered_cache_storage() {
 		'title': DtmMultiTypeMap('no store')
 	}
 
-	rendered := dtmi.expand(behavior_template_path('no_store.html'),
+	rendered := dtmi.expand(cache_template_path,
 		placeholders:           &placeholders
 		cache_delay_expiration: -1
 	)
@@ -310,7 +310,7 @@ fn test_cache_delay_zero_is_accepted_without_rendered_cache_storage() {
 		'title': DtmMultiTypeMap('forever')
 	}
 
-	rendered := dtmi.expand(behavior_template_path('forever.html'),
+	rendered := dtmi.expand(cache_template_path,
 		placeholders:           &placeholders
 		cache_delay_expiration: 0
 	)
@@ -328,7 +328,7 @@ fn test_memory_limit_zero_does_not_create_rendered_disk_cache() {
 		'title': DtmMultiTypeMap('disk mode')
 	}
 
-	rendered := dtmi.expand(behavior_template_path('disk_cache.html'), placeholders: &placeholders)
+	rendered := dtmi.expand(cache_template_path, placeholders: &placeholders)
 
 	assert rendered.contains('<main>disk mode</main>')
 	assert rendered_cache_count(dtmi) == 0
@@ -337,7 +337,7 @@ fn test_memory_limit_zero_does_not_create_rendered_disk_cache() {
 	}
 }
 
-const temp_dtm_dir = 'dynamic_template_manager_cache_system_test'
+const temp_dtm_dir = 'dynamic_template_manager_cache_system_test_${os.getpid()}'
 const temp_cache_dir = 'vcache_dtm'
 const temp_templates_dir = 'templates'
 const temp_html_fp = 'temp.html'
@@ -484,21 +484,14 @@ fn (mut tm DynamicTemplateManager) create_cache() string {
 }
 
 fn (mut tm DynamicTemplateManager) sync_cache() {
-	mut count := 0
-	for {
-		select {
-			_ := <-tm.is_ready {
-				break
+	select {
+		ready := <-tm.is_ready {
+			if !ready {
+				panic('cache handler closed before completing the request')
 			}
-			else {
-				time.sleep(50 * time.millisecond)
-				// Wait a total of 2 seconds to check if the data cache is ready
-				if count >= 40 {
-					tm.abort_test = true
-					break
-				}
-				count++
-			}
+		}
+		2 * time.second {
+			panic('timed out waiting for the cache request')
 		}
 	}
 }
