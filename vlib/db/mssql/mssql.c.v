@@ -84,15 +84,14 @@ fn is_insert_stmt(q string) bool {
 	return !has_output_clause(q)
 }
 
-// has_output_clause reports whether q contains a T-SQL OUTPUT clause that
-// returns rows to the caller (OUTPUT INSERTED... or OUTPUT DELETED...).
-// Detection is token-based: any whitespace (spaces, tabs, newlines) may
-// separate the keywords, and matching is case-insensitive. String literals
-// and quoted identifiers are skipped, so data like 'output inserted' is not
-// mistaken for a clause.
+// has_output_clause reports whether q contains a T-SQL OUTPUT clause, which
+// returns rows to the caller whatever the output list holds
+// (OUTPUT INSERTED.*, OUTPUT $action, OUTPUT UPPER(INSERTED.name), ...).
+// Detection is token-based: matching is case-insensitive, and string
+// literals, quoted identifiers and comments are skipped, so data like
+// 'output inserted' is not mistaken for a clause.
 fn has_output_clause(q string) bool {
 	upper := q.to_upper()
-	mut prev_was_output := false
 	mut i := 0
 	for i < upper.len {
 		c := upper[i]
@@ -110,7 +109,34 @@ fn has_output_clause(q string) bool {
 				}
 				i++
 			}
-			prev_was_output = false
+			continue
+		}
+		if c == `-` && i + 1 < upper.len && upper[i + 1] == `-` {
+			// Line comment.
+			for i < upper.len && upper[i] != `\n` {
+				i++
+			}
+			continue
+		}
+		if c == `/` && i + 1 < upper.len && upper[i + 1] == `*` {
+			// Block comment; T-SQL allows nesting.
+			mut depth := 0
+			for i < upper.len {
+				if upper[i] == `/` && i + 1 < upper.len && upper[i + 1] == `*` {
+					depth++
+					i += 2
+					continue
+				}
+				if upper[i] == `*` && i + 1 < upper.len && upper[i + 1] == `/` {
+					depth--
+					i += 2
+					if depth == 0 {
+						break
+					}
+					continue
+				}
+				i++
+			}
 			continue
 		}
 		if c == `"` || c == `[` {
@@ -123,7 +149,6 @@ fn has_output_clause(q string) bool {
 			if i < upper.len {
 				i++
 			}
-			prev_was_output = false
 			continue
 		}
 		if c == `_` || (c >= `A` && c <= `Z`) || (c >= `0` && c <= `9`) {
@@ -136,11 +161,9 @@ fn has_output_clause(q string) bool {
 					break
 				}
 			}
-			word := upper[i..j]
-			if prev_was_output && (word == 'INSERTED' || word == 'DELETED') {
+			if upper[i..j] == 'OUTPUT' {
 				return true
 			}
-			prev_was_output = word == 'OUTPUT'
 			i = j
 			continue
 		}

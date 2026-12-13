@@ -105,6 +105,24 @@ fn test_is_insert_stmt_detects_output_with_any_whitespace() {
 	assert !is_insert_stmt('insert into "t" ("a") output deleted."id" values (?)')
 }
 
+fn test_is_insert_stmt_detects_any_output_expression() {
+	// The output list need not start with INSERTED/DELETED.
+	assert !is_insert_stmt('INSERT INTO "t" ("a") OUTPUT $action, INSERTED."id" VALUES (?)')
+	assert !is_insert_stmt('INSERT INTO "t" ("a") OUTPUT UPPER(INSERTED."name") VALUES (?)')
+	assert !is_insert_stmt('INSERT INTO "t" ("a") OUTPUT (INSERTED."id") VALUES (?)')
+	assert !is_insert_stmt('INSERT INTO "t" ("a") OUTPUT INSERTED.* VALUES (?)')
+	assert !is_insert_stmt('INSERT INTO "t" ("a") OUTPUT DELETED."id" INTO @ids VALUES (?)')
+}
+
+fn test_is_insert_stmt_skips_output_in_comments() {
+	// A commented-out OUTPUT is not a clause: the identity lookup stays.
+	assert is_insert_stmt('INSERT INTO "t" ("a") -- OUTPUT INSERTED."id"\nVALUES (?)')
+	assert is_insert_stmt('INSERT INTO "t" ("a") /* OUTPUT INSERTED."id" */ VALUES (?)')
+	// A comment between the keyword and the list does not hide the clause.
+	assert !is_insert_stmt('INSERT INTO "t" ("a") OUTPUT /* row */ INSERTED."id" VALUES (?)')
+	assert !is_insert_stmt('INSERT INTO "t" ("a") OUTPUT -- row\nINSERTED."id" VALUES (?)')
+}
+
 fn test_is_insert_stmt_ignores_output_in_string_literal() {
 	// Keywords inside a string literal are data, not a clause: the identity
 	// lookup must still be appended.
