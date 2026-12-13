@@ -184,8 +184,9 @@ fn test_http2_fetch_local_server() ! {
 	server := spawn h2_fetch_loopback_server(mut listener, protocols)
 	defer {
 		close_idle_connections()
-		listener.shutdown() or {}
+		// Accepted TLS connections share configuration owned by the listener.
 		server.wait()
+		listener.shutdown() or {}
 	}
 	url := 'https://127.0.0.1:${port}/'
 	plain := fetch(url: url, validate: false, read_timeout: 5 * time.second)!
