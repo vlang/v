@@ -13,9 +13,12 @@ pub fn stat(path string) !Stat {
 		return fsys_stat_from_norm(stx)
 	}
 	$if !freestanding && !syscalls {
-		mut s := C.stat{}
+		s := unsafe { &C.stat(vcalloc_noscan(int(sizeof(C.stat)))) }
+		defer {
+			unsafe { free(voidptr(s)) }
+		}
 		unsafe {
-			res := C.stat(&char(path.str), &s)
+			res := C.stat(&char(path.str), s)
 			if res != 0 {
 				return error_posix()
 			}
@@ -47,9 +50,12 @@ pub fn lstat(path string) !Stat {
 		return fsys_stat_from_norm(stx)
 	}
 	$if !freestanding && !syscalls {
-		mut s := C.stat{}
+		s := unsafe { &C.stat(vcalloc_noscan(int(sizeof(C.stat)))) }
+		defer {
+			unsafe { free(voidptr(s)) }
+		}
 		unsafe {
-			res := C.lstat(&char(path.str), &s)
+			res := C.lstat(&char(path.str), s)
 			if res != 0 {
 				return error_posix()
 			}

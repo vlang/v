@@ -1379,9 +1379,9 @@ pub fn real_path(fpath string) string {
 	$if (freestanding || syscalls) && !(macos && arm64) {
 		return fsys_real_path(fpath)
 	} $else {
-		mut fullpath := [max_path_buffer_size]u8{}
 		mut res := ''
 		$if windows {
+			mut fullpath := [max_path_buffer_size]u8{}
 			pu16_fullpath := unsafe { &u16(&fullpath[0]) }
 			// gets handle with GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING,
 			// FILE_FLAG_BACKUP_SEMANTICS, 0
@@ -1423,6 +1423,12 @@ pub fn real_path(fpath string) string {
 				res = normalize_windows_extended_path_prefix(unsafe { string_from_wide(pu16_fullpath) })
 			}
 		} $else {
+			// C.realpath can return an alias into this scratch buffer. Give it
+			// explicit ownership instead of relying on escape analysis of the C call.
+			fullpath := vcalloc_noscan(max_path_buffer_size)
+			defer {
+				unsafe { free(fullpath) }
+			}
 			mut resolved := false
 			$if macos {
 				// A path whose first byte is NUL is the empty path to libc, which names
@@ -1433,18 +1439,22 @@ pub fn real_path(fpath string) string {
 					// for that, so the call costs as much as those directories are large.
 					// Naming the directory in the path resolves the same file without that
 					// lookup. Other libcs ask the kernel, and would only check its answer again.
-					mut joined := [max_path_buffer_size]u8{}
-					dir_len := relative_path_from_cwd(fpath, voidptr(&joined[0]), max_path_buffer_size)
+					joined := vcalloc_noscan(max_path_buffer_size)
+					defer {
+						unsafe { free(joined) }
+					}
+					dir_len := relative_path_from_cwd(fpath, voidptr(joined), max_path_buffer_size)
 					if dir_len > 0 {
-						resolved = C.realpath(&char(&joined[0]), &char(&fullpath[0])) != unsafe { nil }
+						resolved = C.realpath(&char(joined), &char(fullpath)) != unsafe { nil }
 						failure := C.errno
 						// The directory can be renamed, and its name given to another one, between
 						// the check of that name and the resolution through it. The answer stands
 						// only if the name is still the working directory's afterwards.
-						separator := joined[dir_len]
-						joined[dir_len] = 0
-						still_named := working_directory_is(&char(&joined[0]))
-						joined[dir_len] = separator
+						// relative_path_from_cwd guarantees dir_len is within the buffer.
+						separator := unsafe { joined[dir_len] }
+						unsafe { joined[dir_len] = 0 }
+						still_named := working_directory_is(&char(joined))
+						unsafe { joined[dir_len] = separator }
 						if !still_named {
 							resolved = false
 						} else if !resolved
@@ -1457,16 +1467,15 @@ pub fn real_path(fpath string) string {
 				}
 			}
 			if !resolved {
-				resolved = C.realpath(&char(fpath.str), &char(&fullpath[0])) != unsafe { nil }
+				resolved = C.realpath(&char(fpath.str), &char(fullpath)) != unsafe { nil }
 			}
 			if !resolved {
 				unsafe { res.free() }
 				return fpath.clone()
 			}
-			// Clone the borrowed view so the returned string owns its bytes and the
-			// scratch buffer stays on the stack with -autofree.
+			// Copy the result before releasing the scratch buffer.
 			unsafe { res.free() }
-			res = unsafe { tos2(&fullpath[0]).clone() }
+			res = unsafe { tos_clone(fullpath) }
 		}
 		unsafe { normalize_drive_letter(res) }
 		return res
