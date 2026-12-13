@@ -1565,7 +1565,7 @@ fn (mut t Transformer) transform_as_expr(id flat.NodeId, node flat.Node) flat.No
 				.checked)
 			{
 				if target_is_pointer {
-					return t.heap_copy_interface_expr(converted, target_iface_source_id, node.source_value_id())
+					return t.heap_copy_interface_expr(converted, target_iface_source_id, node.source_value_id(), false)
 				}
 				return converted
 			}

@@ -1,0 +1,47 @@
+import datatypes
+
+struct Point {
+	x int
+	y int
+}
+
+struct Direct {
+	m map[Point]int
+}
+
+struct Nested {
+	m []map[string]map[Point]int
+}
+
+struct Wrapped {
+	s datatypes.Set[Point]
+}
+
+struct Box[T] {
+	m map[T]int
+}
+
+struct Outer[T] {
+	items []Box[T]
+}
+
+type PointSet = datatypes.Set[Point]
+
+fn main() {
+	mut set := datatypes.Set[Point]{}
+	set.add(Point{ x: 12, y: 12 })
+	_ := Box[Point]{}
+	_ := Outer[Point]{}
+	_ := Box[int]{}
+	_ := datatypes.Set[string]{}
+	_ := Direct{}
+	_ := Nested{}
+	_ := Wrapped{}
+	mut aliased := PointSet{}
+	aliased.add(Point{ x: 1, y: 2 })
+	_ := []datatypes.Set[Point]{len: 1}
+	_ := [2]datatypes.Set[Point]{}
+	_ := map[string]datatypes.Set[Point]{}
+	_ := []datatypes.Set[int]{len: 1}
+	_ := map[string]datatypes.Set[int]{}
+}

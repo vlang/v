@@ -1,11 +1,11 @@
 import os
 
-fn pgo_test_run(root string, tool string, extra []string, fail bool, jobs string, flags string) os.Result {
+fn pgo_test_run(root string, tool string, extra []string, fail bool, jobs string, flags string, mode ...string) os.Result {
 	return os.exec(['env', '-u', 'CC', 'VFLAGS=${flags}', 'VOSARGS=', 'VJOBS=${jobs}',
 		'LLVM_PROFILE_FILE=${root}/caller.profraw', 'PATH=${root}/bin:${os.getenv('PATH')}',
 		'VEXE=${root}/v', 'VSELF_PGO_TEST_TRAINER=${root}/trainer',
 		'VSELF_PGO_TEST_RESULT=${root}/result_source', 'VSELF_PGO_TEST_LOG=${root}/calls',
-		'VSELF_PGO_TEST_FAIL=${int(fail)}', tool, 'self', '-prod', '-cc', '${root}/bin/clang',
+		'VSELF_PGO_TEST_FAIL=${int(fail)}', tool, 'self', ...mode, '-prod', '-cc', '${root}/bin/clang',
 		'-o', '${root}/result', ...extra])
 }
 
@@ -131,6 +131,22 @@ done
 	assert os.read_file(os.join_path(root, '.vself_pgo', 'keep'))! == 'keep'
 	assert os.ls(root)!.filter(it.starts_with('.vself_pgo_')).len == 0
 	assert os.read_file(caller_profile)! == 'caller profile'
+
+	// Direct standalone builds train only the selected source and leave the
+	// caller's primary compiler and backend selection alone.
+	for fail in [false, true] {
+		os.write_file(os.join_path(root, 'calls'), '')!
+		standalone := pgo_test_run(root, tool, ['-gc', 'none', '-prealloc'], fail, '2', '',
+			'-v3-internal-standalone-pgo')
+		assert (standalone.exit_code != 0) == fail, standalone.output
+		log := os.read_file(os.join_path(root, 'calls'))!
+		steps := log.split_into_lines().filter(it.starts_with('TRAIN ') || it.starts_with('BUILD '))
+		assert steps.filter(it.starts_with('TRAIN ')).len == 2, log
+		assert steps.all(it.ends_with(' ${root}/vlib/v/v.v')), log
+		assert !log.contains('fastc'), log
+		assert log.contains('-fprofile-use=') == !fail, log
+		assert os.ls(root)!.filter(it.starts_with('.vself_pgo_')).len == 0
+	}
 
 	// An LLVM utility in PATH can belong to an older, incompatible compiler.
 	// Both an explicit compiler path and its symlink must select the sibling tool.

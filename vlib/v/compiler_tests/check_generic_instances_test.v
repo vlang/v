@@ -175,7 +175,7 @@ fn test_valid_generic_struct_methods_stay_valid() {
 fn test_generic_noreturn_terminated_functions_stay_valid() {
 	source := "@[noreturn]\nfn die() { panic('expected') }\n\nfn fail[T]() T { die() }\n\nstruct NBox[T] {\n\tv T\n}\n\nfn (b NBox[T]) fail() T { die() }\n\nfn panic_fail[T]() T { panic('boom') }\n\nfn exit_fail[T]() T { exit(1) }\n\nfn loop_fail[T]() T { for {} }\n\nfn main() {\n\tif false { _ = fail[int]() }\n\tif false { _ = NBox[int]{}.fail() }\n\tif false { _ = panic_fail[int]() }\n\tif false { _ = exit_fail[int]() }\n\tif false { _ = loop_fail[int]() }\n\tprintln('ok')\n}\n"
 	for res in [check_program('noreturn_valid_check', source),
-		build_program('noreturn_valid_build', source)] {
+		build_program_with_env('noreturn_valid_build', source, [])] {
 		assert res.exit_code == 0, res.output
 		assert error_lines(res.output) == [], res.output
 	}
@@ -187,7 +187,7 @@ fn test_generic_noreturn_terminated_functions_stay_valid() {
 fn test_generic_closure_alias_calls_stay_valid() {
 	source := 'fn apply[T](value T) {\n\tread := fn [value] [T]() { println(value) }\n\talias := read\n\talias()\n\tread()\n}\n\nfn main() {\n\tapply(3)\n}\n'
 	for res in [check_program('closure_alias_check', source),
-		build_program('closure_alias_build', source)] {
+		build_program_with_env('closure_alias_build', source, [])] {
 		assert res.exit_code == 0, res.output
 		assert error_lines(res.output) == [], res.output
 	}
@@ -243,6 +243,12 @@ fn test_a_method_with_its_own_parameter_on_a_smartcast_receiver_is_reported() {
 // that calls `label` here, and must not be reported.
 fn test_a_smartcast_receiver_asks_only_for_the_variant_of_its_arm() {
 	res := check_program('smartcast_variant', "struct Box[T] {\n\tv T\n}\n\nfn (b Box[T]) label() string {\n\treturn b.v.name\n}\n\ntype Sum = Box[User] | Box[int] | string\n\nfn f(s Sum) string {\n\treturn match s {\n\t\tBox[User] { s.label() }\n\t\tBox[int] { 'int' }\n\t\tstring { s }\n\t}\n}\n\nfn g(s Sum) string {\n\tif s is Box[User] {\n\t\treturn s.label()\n\t}\n\treturn ''\n}\n\nfn h(s Sum) string {\n\tif s !is Box[User] {\n\t\treturn ''\n\t}\n\treturn s.label()\n}\n\nfn main() {\n\tprintln(f(Sum('a')))\n\tprintln(g(Sum('a')))\n\tprintln(h(Sum('a')))\n}\n")
+	assert res.exit_code == 0, res.output
+	assert error_lines(res.output) == [], res.output
+}
+
+fn test_instances_that_have_what_the_body_uses_stay_valid() {
+	res := check_program('valid', "fn show[T](x T) string {\n\treturn x.name\n}\n\nfn call[T](x T) string {\n\treturn x.greet()\n}\n\nfn main() {\n\tprintln(show(User{ name: 'a' }))\n\tprintln(call(User{ name: 'b' }))\n}\n")
 	assert res.exit_code == 0, res.output
 	assert error_lines(res.output) == [], res.output
 }

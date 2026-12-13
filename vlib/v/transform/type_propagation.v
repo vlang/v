@@ -1225,6 +1225,13 @@ fn (t &Transformer) normalize_field_type(typ_id u32, owner_type_id u32) u32 {
 fn (t &Transformer) normalize_field_type_with_owner_substitution(typ_id u32, owner_type_id u32, allow_owner_substitution bool) u32 {
 	if typ_id == 0 { return typ_id }
 	shape := flat.source_type_shape(typ_id)
+	if shape.has(.bare_generic) && !isnil(t.tc) {
+		if params := t.tc.struct_generic_params[owner_type_id] {
+			// A template's own parameters shadow aliases and structs with the
+			// same name until the field is specialized with concrete arguments.
+			if typ_id in params { return typ_id }
+		}
+	}
 	syntax := flat.source_type_syntax(typ_id)
 	if shape.has(.mutable_type) || shape.has(.shared_type) || shape.has(.atomic_type) || shape.has(.pointer) || shape.has(.array_type) {
 		kind := if shape.has(.mutable_type) {
