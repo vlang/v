@@ -76,10 +76,25 @@ fn self_tests() {
 	}
 }
 
+// warm_full_compiler builds the full optional compiler before the tests need it.
+// CI's production compiler lacks the native and eval backends, so the first test that
+// uses one would otherwise spend part of its time limit building that compiler.
+fn warm_full_compiler() {
+	probe_dir := os.join_path(os.vtmp_dir(), 'macos_ci_full_compiler_${os.getpid()}')
+	os.mkdir_all(probe_dir) or { panic(err) }
+	defer {
+		os.rmdir_all(probe_dir) or {}
+	}
+	source := os.join_path(probe_dir, 'main.v')
+	os.write_file(source, 'fn main() {}\n') or { panic(err) }
+	exec_args(['v', '-no-memory-limit', '-b', 'eval', source])
+}
+
 fn run_self_tests() {
 	// Exercise default caching throughout the standard library suite. Respect the
 	// workflow's worker count as well as the aggregate runner's serial setting.
 	if common.is_github_job {
+		warm_full_compiler()
 		vjobs := os.getenv_opt('VJOBS') or {
 			if os.getenv('VTEST_FAIL_FAST') == '1' { '1' } else { '${runtime.nr_cpus()}' }
 		}

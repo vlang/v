@@ -188,10 +188,31 @@ fn drip_h2c_prefix(mut conn net.TcpConn, tail string, stop chan bool) {
 	}
 }
 
-fn check_h2c_request_head_deadline(addr string, prefix string, tail string) ! {
+fn check_h2c_request_head_deadline(addr string, prefix string, tail string, ready chan string) ! {
 	mut slow := net.dial_tcp(addr)!
 	defer { slow.close() or {} }
 	slow.write_string(prefix)!
+	peer := slow.addr()!.str()
+	// Admission is not part of the request-head deadline. Wait for the actual
+	// worker to install that deadline before starting the one-second client budget.
+	// A previous legitimate connection may have left one notification in the queue.
+	startup := time.new_stopwatch()
+	for {
+		remaining := 10 * time.second - startup.elapsed()
+		if remaining <= 0 {
+			return error('slow connection did not reach its request-head deadline')
+		}
+		select {
+			started := <-ready {
+				if started == peer {
+					break
+				}
+			}
+			remaining {
+				return error('slow connection did not reach its request-head deadline')
+			}
+		}
+	}
 	stop := chan bool{cap: 1}
 	drip := spawn drip_h2c_prefix(mut slow, tail, stop)
 	defer {
@@ -230,15 +251,19 @@ fn test_server_h2c_sniff_uses_request_head_deadline() {
 		enable_http2:         true
 		show_startup_message: false
 	}
-	t := spawn server.listen_and_serve()
+	ready := chan string{cap: 4}
+	observer := fn [ready] (peer string) {
+		ready <- peer
+	}
+	t := spawn server.listen_and_serve_with_head_observer(observer)
 	server.wait_till_running()!
 	defer {
 		server.close()
 		t.wait()
 	}
 
-	check_h2c_request_head_deadline(server.addr, 'G', 'G'.repeat(11))!
-	check_h2c_request_head_deadline(server.addr, h2_client_preface[..4], h2_client_preface[4..12])!
+	check_h2c_request_head_deadline(server.addr, 'G', 'G'.repeat(11), ready)!
+	check_h2c_request_head_deadline(server.addr, h2_client_preface[..4], h2_client_preface[4..12], ready)!
 }
 
 struct H2cRemoteAddrHandler {}

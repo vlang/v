@@ -892,9 +892,11 @@ fn (g &FlatGen) ierror_direct_method_name(concrete_id u32, method string) ?strin
 			return qdirect
 		}
 	}
-	if inherited := g.tc.concrete_method_signature_key(concrete_id, method) {
-		if g.ierror_method_signature_matches(inherited, concrete_id, method) {
-			return inherited
+	if g.tc.type_aliases.contains(concrete_id) {
+		if inherited := g.tc.concrete_method_signature_key(concrete_id, method) {
+			if g.ierror_method_signature_matches(inherited, concrete_id, method) {
+				return inherited
+			}
 		}
 	}
 	return none
@@ -925,7 +927,7 @@ fn (g &FlatGen) ierror_method_return_matches(method string, ret &types.Type) boo
 
 fn (g &FlatGen) ierror_clean_type(typ types.Type) types.Type {
 	clean0 := types.unwrap_pointer(typ)
-	return if clean0 is types.Alias { *clean0.base_type } else { clean0 }
+	return *types.unalias_type(&clean0)
 }
 
 struct IErrorMethodCall {
@@ -2593,6 +2595,9 @@ fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quot
 			return g.interface_result_str_expr(clean.base_type, expr, mut stack)
 		}
 		types.Enum {
+			if custom := g.interface_custom_str_expr(clean.source_type_id(), types.Type(clean), expr) {
+				return custom
+			}
 			return '${g.enum_autostr_c_name(clean.source_type_id())}__autostr(${expr})'
 		}
 		types.Struct {
@@ -2649,6 +2654,9 @@ fn (g &FlatGen) interface_method_call_cname(method_key string) string {
 fn (mut g FlatGen) interface_custom_str_expr(type_name_id u32, typ types.Type, expr string) ?string {
 	type_name := flat.source_type_name(type_name_id)
 	method_key := g.tc.concrete_method_signature_key(type_name_id, 'str') or { return none }
+	if g.tc.is_declared_unsafe_fn(method_key) {
+		return none
+	}
 	if typ is types.Alias {
 		direct_key := '${type_name}.str'
 		qualified_key := '${flat.source_type_name(g.tc.qualify_type_name(type_name_id))}.str'
@@ -2661,12 +2669,18 @@ fn (mut g FlatGen) interface_custom_str_expr(type_name_id u32, typ types.Type, e
 	}
 	params := g.tc.fn_param_types[method_key] or { []types.Type{} }
 	wants_ptr := params.len > 0 && params[0] is types.Pointer
+	method := g.interface_method_call_cname(method_key)
+	if wants_ptr && g.interface_unaliased_type(typ) is types.Enum {
+		// An enum value can be a C constant, like `Color__red`, which has no address.
+		tmp := g.interface_tmp('iface_str_enum')
+		return '({ ${g.value_c_type(typ)} ${tmp} = ${expr}; ${method}(&${tmp}); })'
+	}
 	arg := if wants_ptr {
 		if typ is types.Pointer { expr } else { '&(${expr})' }
 	} else {
 		if typ is types.Pointer { '*(${expr})' } else { expr }
 	}
-	return '${g.interface_method_call_cname(method_key)}(${arg})'
+	return '${method}(${arg})'
 }
 
 fn (mut g FlatGen) interface_pointer_str_expr(base_type types.Type, expr string, prefix_pointer bool, mut stack []InterfaceStringifyVisit) ?string {
@@ -2715,11 +2729,11 @@ fn (mut g FlatGen) interface_result_str_expr(base_type types.Type, expr string, 
 	return '((${expr}).ok ? ${ok} : ${failed})'
 }
 
-// interface_str_storage_c_type names the C type that an element, key or value is read back
-// as. A backed enum (and a fixed array of them) is stored in its backing type, which
-// `TypeChecker.c_type` does not know; reading it as an `int` reads past the element.
+// interface_str_storage_c_type names the emitted storage of an element, key or value.
+// The checker uses placeholder option/result payloads and spells backed enums as int;
+// reading those layouts instead of the concrete C types can misread or truncate values.
 fn (mut g FlatGen) interface_str_storage_c_type(typ types.Type) string {
-	return g.backed_enum_storage_c_type(typ) or { g.tc.c_type(typ) }
+	return g.value_c_type(typ)
 }
 
 fn (mut g FlatGen) interface_array_str_expr(arr types.Array, expr string, mut stack []InterfaceStringifyVisit) ?string {
@@ -2790,7 +2804,10 @@ fn (mut g FlatGen) interface_struct_str_expr(struct_name_id u32, expr string, mu
 	}))
 	mut body := '${ct} ${tmp} = ${expr}; string ${out} = ${g.interface_str_lit('${display_name}{\n')};'
 	for field in fields {
-		field_expr := '${tmp}.${c_field_name(field.name)}'
+		mut field_expr := '${tmp}.${c_field_name(field.name)}'
+		if g.tc.struct_field_is_shared(struct_name_id, field.name) {
+			field_expr += '->val'
+		}
 		field_clean_type := g.interface_unaliased_type(field.typ)
 		mut field_str := if field_clean_type.source_type_id() == struct_name_id {
 			g.interface_str_lit(empty_struct)

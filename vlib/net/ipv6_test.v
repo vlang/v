@@ -221,11 +221,11 @@ fn hex_to_bytes(s string) ![]u8 {
 // Property: bytes -> canonical -> parse -> bytes round-trip + idempotence.
 fn test_property_roundtrip_and_idempotence() {
 	mut state := u64(0xCAFEBABEDEADBEEF)
+	mut bytes := []u8{len: 16}
 	for iter in 0 .. 1000 {
-		mut bytes := []u8{cap: 16}
-		for _ in 0 .. 16 {
+		for i in 0 .. bytes.len {
 			state = state * 6364136223846793005 + 1442695040888963407
-			bytes << u8(state >> 56)
+			bytes[i] = u8(state >> 56)
 		}
 		if iter % 5 == 0 {
 			run_start := int((state >> 8) & 0x7)

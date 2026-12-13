@@ -32,3 +32,30 @@ fn test_for_c_multi_inc_vars() {
 	assert rets[3] == '5, 8'
 	assert rets[4] == '8, 13'
 }
+
+fn test_2_expressions_in_same_for_increment_part() {
+	mut a := 0
+	for i := 0; i < 10; i++, a++ {
+		assert a == i
+	}
+}
+
+fn test_for_c_init_with_var_assign() {
+	mut v := 4
+	mut r := 0
+	for v >>= 1; v != 0; v >>= 1 {
+		r++
+	}
+	println(r)
+	assert r == 2
+}
+
+fn test_for_c_init_with_var_inc() {
+	mut results := []int{}
+	mut i := 0
+	for i++; i < 10; i++ {
+		println(i)
+		results << i
+	}
+	assert results == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+}

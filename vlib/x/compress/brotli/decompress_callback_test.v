@@ -1,12 +1,32 @@
 module brotli
 
+fn new_callback_test_input() []u8 {
+	seed := 'abcdefghij'.bytes()
+	input := seed.repeat(10_000)
+	// Repeating the seed creates a separate buffer.
+	unsafe { seed.free() }
+	return input
+}
+
 fn test_decompress_with_callback_matches_decompress() {
+	input := new_callback_test_input()
+	defer {
+		// All the size cases borrow this input.
+		unsafe { input.free() }
+	}
 	for size in [0, 1, 12, 40_000, 100_000] {
-		plain := 'abcdefghij'.repeat(10_000)[..size].bytes()
+		plain := input[..size]
 		compressed := compress(plain)!
 		expected := decompress(compressed)!
 		assert expected == plain
-		mut collected := []u8{}
+		mut collected := []u8{cap: size}
+		defer {
+			// Each case owns both decoded buffers.
+			unsafe {
+				collected.free()
+				expected.free()
+			}
+		}
 		mut ref := &collected
 		delivered := decompress_with_callback(compressed, fn (chunk []u8, ref &[]u8) int {
 			unsafe {
@@ -20,8 +40,10 @@ fn test_decompress_with_callback_matches_decompress() {
 }
 
 fn test_decompress_with_callback_stops_early_without_error() {
-	plain := 'abcdefghij'.repeat(10_000).bytes()
+	plain := new_callback_test_input()
 	compressed := compress(plain)!
+	// Only the compressed stream is needed for the callback.
+	unsafe { plain.free() }
 	mut calls := 0
 	mut ref := &calls
 	delivered := decompress_with_callback(compressed, fn (chunk []u8, calls &int) int {

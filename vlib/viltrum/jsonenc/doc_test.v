@@ -1,0 +1,212 @@
+module jsonenc
+
+import math
+import os
+import rand
+import viltrum.jsondoc
+
+fn round_trip(src string) ?string {
+	mut d := jsondoc.Doc{}
+	root := d.parse(src.bytes())?
+	mut out := []u8{}
+	encode_into(mut out, root)
+	return out.bytestr()
+}
+
+// reorder reverses every array, then rotates it right by k (HttpArena's json profile):
+// that is each side of the cut at k mod n reversed in place.
+fn reorder(v jsondoc.Value, k i64) {
+	match v.kind() {
+		.array {
+			n := v.len()
+			for i in 0 .. n {
+				reorder(v.at(i), k)
+			}
+			if n > 1 {
+				r := int(k % i64(n))
+				reverse(v, 0, r)
+				reverse(v, r, n)
+			}
+		}
+		.object {
+			for i in 0 .. v.len() {
+				reorder(v.value(i), k)
+			}
+		}
+		else {}
+	}
+}
+
+fn reverse(v jsondoc.Value, from int, to int) {
+	mut i := from
+	mut j := to - 1
+	for i < j {
+		assert v.swap(i, j)
+		i++
+		j--
+	}
+}
+
+fn test_doc_round_trips_values_as_they_came() {
+	assert round_trip('{"a":1,"b":[true,false,null],"c":"x","d":{},"e":[]}')? == '{"a":1,"b":[true,false,null],"c":"x","d":{},"e":[]}'
+	assert round_trip(' [ 1 ,\t2 ,\r\n 3 ] ')? == '[1,2,3]'
+	assert round_trip('[9007199254740991,-9007199254740991,0,-0,9223372036854775807,-9223372036854775808]')? == '[9007199254740991,-9007199254740991,0,0,9223372036854775807,-9223372036854775808]'
+	assert round_trip('[0.30000000000000004,2.5E-3,1.255E+2,1.0,1e5]')? == '[0.30000000000000004,0.0025,125.5,1.0,100000.0]'
+	assert round_trip('"x"')? == '"x"'
+	// exponents (printed with two digits by glibc, three by msvcrt) and past i64, a float
+	mut d := jsondoc.Doc{}
+	back := round_trip('[-1.5e-7,18446744073709551616,5e-324]')?
+	root := d.parse(back.bytes())?
+	assert root.at(0).as_f64() == -1.5e-7
+	assert root.at(1).kind() == .float
+	assert root.at(1).as_f64() == 18446744073709551616.0
+	assert root.at(2).as_f64() == 5e-324
+}
+
+fn test_doc_decodes_strings() {
+	assert round_trip(r'["Arena","\"\\\/\b\f\n\r\t","é价","🚀","\u0000"]')? == '["Arena","\\"\\\\/\\b\\f\\n\\r\\t","é价","🚀","\\u0000"]'
+	assert round_trip(r'{"\\u0041":"\\u0041"}')? == r'{"\\u0041":"\\u0041"}'
+	mut d := jsondoc.Doc{}
+	root := d.parse('{"Name":1,"name":"\\u0041"}'.bytes())?
+	assert root.len() == 2
+	assert root.key(0) == 'Name'
+	assert root.get('name')?.as_string() == 'A'
+	assert root.get('NAME') == none
+}
+
+fn test_doc_refuses_what_is_not_json() {
+	for s in ['', ' ', '[1,]', '{"a":1,}', '[01]', '[1.]', '[.5]', '[1e]', '[-]', '[+1]', "['a']",
+		'[NaN]', '[Infinity]', '{"a" 1}', '{1:1}', '[1 2]', '[1', '{"a":[1,2}', '["a\tb"]', r'["\x"]',
+		r'["\u12"]', r'["\ud800"]', r'["\udc00"]', r'["\ud800A"]', '[tru]', '[1]x', '[1e999]',
+		'[] []', '\xef\xbb\xbf[]', '/* c */ []'] {
+		mut d := jsondoc.Doc{}
+		if _ := d.parse(s.bytes()) {
+			assert false, 'took ${s}'
+		}
+	}
+	mut deep := []u8{len: 100000, init: `[`}
+	mut d := jsondoc.Doc{}
+	if _ := d.parse(deep) {
+		assert false
+	}
+}
+
+fn test_doc_reorders_arrays_by_k() {
+	mut d := jsondoc.Doc{}
+	src := '{"version":4,"tags":["a","b","c","d"],"orders":[{"uid":482913077,"lines":[1,2,3]},{"uid":731004512,"lines":[]}]}'
+	root := d.parse(src.bytes())?
+	reorder(root, 2)
+	mut out := []u8{}
+	encode_into(mut out, root)
+	assert out.bytestr() == '{"version":4,"tags":["b","a","d","c"],"orders":[{"uid":731004512,"lines":[]},{"uid":482913077,"lines":[2,1,3]}]}'
+	root1 := d.parse('[1,2,3,4]'.bytes())?
+	reorder(root1, 1)
+	out.clear()
+	encode_into(mut out, root1)
+	assert out.bytestr() == '[1,4,3,2]'
+	// out of range, or not an array: nothing changes
+	assert !root1.swap(0, 4)
+	assert !root1.swap(-1, 0)
+	assert !root1.at(0).swap(0, 0)
+}
+
+const doc_seeds = [
+	r'{"a":[1,-2.5e-3,"xé🚀\n",{"b":null,"":[]}],"c":true,"d":false}',
+	r'[[[{}]],0,-0,123456789012345678901,1E+2,"\"\\\/"]',
+	'{"k":"v","n":[1,2,3,4,5,6,7,8,9]}',
+]
+const doc_tokens = ['[', ']', '{', '}', ',', ':', '"', '\\', '\\u', 'd83d', '-', '.', 'e', '0',
+	'1e999', 'true', 'null', ' ', '\x00', '\xff']
+
+// Mutated documents: the parser must neither crash nor take what it cannot write back;
+// what it takes is written as JSON it takes again and writes the same.
+fn test_doc_fuzz() {
+	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
+	rand.seed([u32(0x5eed), 0x7])
+	mut d := jsondoc.Doc{}
+	mut d2 := jsondoc.Doc{}
+	mut out := []u8{}
+	mut again := []u8{}
+	for _ in 0 .. iters {
+		mut b := doc_seeds[rand.intn(doc_seeds.len) or { 0 }].bytes()
+		for _ in 0 .. 1 + (rand.intn(4) or { 0 }) {
+			pos := rand.intn(b.len + 1) or { 0 }
+			match rand.intn(3) {
+				0 {
+					b.insert(pos, doc_tokens[rand.intn(doc_tokens.len) or { 0 }].bytes())
+				}
+				1 {
+					if pos < b.len { b.delete(pos) }
+				}
+				else {
+					if pos < b.len { b[pos] = u8(rand.intn(256) or { 0 }) }
+				}
+			} or { 0 }
+		}
+		root := d.parse(b) or { continue }
+		out.clear()
+		encode_into(mut out, root)
+		root2 := d2.parse(out) or {
+			assert false, 'wrote what it does not take: ${out.bytestr()}'
+			continue
+		}
+		again.clear()
+		encode_into(mut again, root2)
+		assert again == out
+	}
+}
+
+// The float fast paths (Clinger's on reading, plain decimals on writing) against strtod,
+// on short decimals of every scale and on doubles from random bits.
+// On Linux only: msvcrt's printf and strtod, which the slow paths use, miss some
+// roundings (599771929095915e2 is a tie strtod rounds the wrong way).
+fn test_doc_floats_read_and_write_exactly() {
+	$if !linux {
+		return
+	}
+	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
+	rand.seed([u32(0x5eed), 0x8])
+	mut d := jsondoc.Doc{}
+	mut out := []u8{}
+	for n in 0 .. iters {
+		mut f := 0.0
+		if n % 2 == 0 {
+			digits := rand.u64n(1000000000000000) or { 0 }
+			scale := (rand.intn(60) or { 0 }) - 30
+			s := '${digits}e${scale}'
+			doc := d.parse('[${s}]'.bytes()) or { panic('not taken: ${s}') }
+			f = doc.at(0).as_f64()
+			assert f == C.strtod(&char(s.str), unsafe { nil }), s
+		} else {
+			f = math.f64_from_bits(rand.u64())
+			if math.is_nan(f) || math.is_inf(f, 0) {
+				continue
+			}
+		}
+		out.clear()
+		out << `[`
+		_ = write_doc_float(mut out, f)
+		out << `]`
+		back := d.parse(out) or { panic('wrote what it does not take: ${out.bytestr()}') }
+		assert back.at(0).kind() == .float, out.bytestr()
+		assert math.f64_bits(back.at(0).as_f64()) == math.f64_bits(f), out.bytestr()
+	}
+}
+
+fn test_doc_parses_again_without_growing() {
+	mut d := jsondoc.Doc{}
+	src := r'{"a":[1,2.5,"x\n",{"b":null}],"c":true}'.bytes()
+	mut out := []u8{cap: 256}
+	for _ in 0 .. 3 {
+		root := d.parse(src) or { panic('not taken') }
+		out.clear()
+		encode_into(mut out, root)
+	}
+	before := gc_heap_usage().bytes_since_gc
+	for _ in 0 .. 1000 {
+		root := d.parse(src) or { panic('not taken') }
+		out.clear()
+		encode_into(mut out, root)
+	}
+	assert gc_heap_usage().bytes_since_gc == before
+}

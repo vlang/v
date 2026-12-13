@@ -16,10 +16,15 @@ fn test_decode_invalid() {
 }
 
 fn test_byte_order() {
-	assert encode_le('A') == [u8(0x41), 0, 0, 0]
-	assert encode_be('A') == [u8(0), 0, 0, 0x41]
-	assert decode_le([u8(0x41), 0, 0, 0])! == 'A'
-	assert decode_be([u8(0), 0, 0, 0x41])! == 'A'
+	le_data := [u8(0x41), 0, 0, 0]!
+	be_data := [u8(0), 0, 0, 0x41]!
+	// Both decoder inputs and encoder expectations are read-only four-byte views.
+	le := unsafe { (&le_data[0]).vbytes(le_data.len) }
+	be := unsafe { (&be_data[0]).vbytes(be_data.len) }
+	assert encode_le('A') == le
+	assert encode_be('A') == be
+	assert decode_le(le)! == 'A'
+	assert decode_be(be)! == 'A'
 }
 
 fn test_odd_length() {
@@ -83,7 +88,7 @@ fn test_byte_decoders_reject_every_incomplete_unit_length() {
 }
 
 fn test_encode_replaces_malformed_utf8() {
-	text := [u8(0xFF), 0x61, 0xED, 0xA0, 0x80].bytestr()
+	text := '\xffa\xed\xa0\x80'
 	assert encode(text) == [u32(0xFFFD), 0x61, 0xFFFD, 0xFFFD, 0xFFFD]
 	assert decode_le(encode_le(text))! == '\uFFFDa\uFFFD\uFFFD\uFFFD'
 	assert decode_be(encode_be(text))! == '\uFFFDa\uFFFD\uFFFD\uFFFD'

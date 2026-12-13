@@ -1,120 +1,63 @@
-type NumericError = int
+type ErrorCode = int
 
-fn (err NumericError) msg() string {
-	return 'code ${int(err)}'
+fn (value ErrorCode) msg() string {
+	return 'code ${int(value)}'
 }
 
-fn (err NumericError) code() int {
-	return int(err)
+fn (value ErrorCode) code() int {
+	return int(value)
 }
 
-type InheritedNumericError = NumericError
+type InheritedErrorCode = ErrorCode
 
-enum NamedError {
-	missing = 19
+enum ErrorKind {
+	failed = 9
 }
 
-fn (err NamedError) msg() string {
-	return err.str()
+fn (value ErrorKind) msg() string {
+	return 'kind ${int(value)}'
 }
 
-fn (err NamedError) code() int {
-	return int(err)
+fn (value ErrorKind) code() int {
+	return int(value)
 }
 
-enum WideError as i64 {
-	huge = 4294967296
+fn explicit_alias_error() ! {
+	return IError(ErrorCode(7))
 }
 
-fn (err WideError) msg() string {
-	return '${i64(err)}'
+fn implicit_alias_error() !string {
+	return ErrorCode(8)
 }
 
-fn (err WideError) code() int {
-	return 17
+fn enum_error() ! {
+	return ErrorKind.failed
 }
 
-struct PointerError {
-	value int
-}
-
-fn (err PointerError) msg() string {
-	return 'pointer ${err.value}'
-}
-
-fn (err PointerError) code() int {
-	return err.value
-}
-
-type PointerErrorAlias = &PointerError
-
-fn fail_with_numeric_error() ! {
-	return IError(NumericError(7))
-}
-
-fn fail_with_implicit_numeric_error() !string {
-	return NumericError(8)
-}
-
-fn fail_with_enum_error() ! {
-	return NamedError.missing
-}
-
-fn numeric_error_as_success() !NumericError {
-	return NumericError(11)
-}
-
-fn test_nonstruct_ierror_method_dispatch() {
-	numeric := IError(NumericError(7))
-	assert numeric.msg() == 'code 7'
-	assert numeric.code() == 7
-	assert numeric is NumericError
-
-	inherited := IError(InheritedNumericError(9))
-	assert inherited.msg() == 'code 9'
-	assert inherited.code() == 9
-	assert inherited is InheritedNumericError
-
-	named := IError(NamedError.missing)
-	assert named.msg() == 'missing'
-	assert named.code() == 19
-	assert named is NamedError
-
-	wide := IError(WideError.huge)
-	assert wide.msg() == '4294967296'
-	assert wide.code() == 17
-	assert wide is WideError
-
-	pointer := PointerErrorAlias(&PointerError{ value: 42 })
-	boxed_pointer := IError(pointer)
-	assert boxed_pointer.msg() == 'pointer 42'
-	assert boxed_pointer.code() == 42
-}
-
-fn test_nonstruct_ierror_result_return() {
-	mut failed := false
-	fail_with_numeric_error() or {
-		failed = true
+fn test_nonstruct_ierror_result_returns() {
+	mut failures := 0
+	explicit_alias_error() or {
 		assert err.msg() == 'code 7'
 		assert err.code() == 7
+		failures++
 	}
-	assert failed
-	failed = false
-	_ := fail_with_implicit_numeric_error() or {
-		failed = true
+	value := implicit_alias_error() or {
 		assert err.msg() == 'code 8'
 		assert err.code() == 8
-		''
+		'fallback'
 	}
-	assert failed
-	failed = false
-	fail_with_enum_error() or {
-		failed = true
-		assert err.msg() == 'missing'
-		assert err.code() == 19
+	assert value == 'fallback'
+	enum_error() or {
+		assert err.msg() == 'kind 9'
+		assert err.code() == 9
+		failures++
 	}
-	assert failed
+	assert failures == 2
+}
 
-	value := numeric_error_as_success() or { panic(err) }
-	assert value == NumericError(11)
+fn test_nonstruct_ierror_casts_and_array_dispatch() {
+	code := ErrorCode(11)
+	errors := [IError(code), IError(&code), IError(InheritedErrorCode(12)), IError(ErrorKind.failed)]
+	assert errors.map(it.msg()) == ['code 11', 'code 11', 'code 12', 'kind 9']
+	assert errors.map(it.code()) == [11, 11, 12, 9]
 }

@@ -171,10 +171,6 @@ fn main() { println(asm_value()) }
 				'aarch64-unknown-linux-gnu'
 			}]
 		}
-		object := os.join_path(root, '${arch}.o')
-		flags << ['-c', c_path, '-o', object]
-		compile := cmdexec.run('clang', flags)
-		assert compile.exit_code == 0, '${arch}: ${compile.output}\n${body}'
 		mut can_run := false
 		$if amd64 {
 			can_run = arch == 'amd64'
@@ -189,17 +185,18 @@ fn main() { println(asm_value()) }
 				can_run = probe.exit_code == 0
 			}
 		}
-		if !can_run { continue }
-		program := os.join_path(root, 'program')
-		mut link_args := ['-O2', c_path, '-o', program]
-		$if macos {
-			link_args << ['-target',
-				if arch == 'amd64' { 'x86_64-apple-darwin' } else { 'arm64-apple-darwin' }]
+		// Compile the runnable fixture with the same headerless flags as the cross-target check.
+		output := os.join_path(root, if can_run { arch } else { '${arch}.o' })
+		if !can_run {
+			flags << '-c'
 		}
-		link := cmdexec.run('clang', link_args)
-		assert link.exit_code == 0, link.output
-		run := cmdexec.run(program, [])
-		assert run.exit_code == 0, run.output
+		flags << [c_path, '-o', output]
+		compile := cmdexec.run('clang', flags)
+		assert compile.exit_code == 0, '${arch}: ${compile.output}\n${body}'
+		if can_run {
+			run := cmdexec.run(output, [])
+			assert run.exit_code == 0, '${arch}: ${run.output}'
+		}
 	}
 }
 

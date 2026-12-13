@@ -3,10 +3,24 @@ module main
 import os
 import v.cmdexec
 import v.pref
+import v.util.vtest.native_fixture
+
+const native_literal_compiler = os.join_path(os.vtmp_dir(), 'native_literal_v_${os.getpid()}')
+
+fn testsuite_end() {
+	os.rm(native_literal_compiler) or {}
+}
 
 fn supports_native_literal_output_tests() bool {
 	return (os.user_os() == 'linux' && pref.host_arch() in ['amd64', 'arm64'])
 		|| (os.user_os() == 'macos' && pref.host_arch() == 'arm64')
+}
+
+fn compile_native_literal(args []string) os.Result {
+	return native_fixture.run(pref.host_arch(), @VEXE, native_literal_compiler, [
+		@VEXE,
+		...args,
+	])
 }
 
 fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
@@ -24,6 +38,7 @@ fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
 	]
 	stdout := ['Hello, World!\n', '', '100% λ\na\x00b\n\n', 'raw \\n\n\t\r\n']
 	stderr := ['', '', 'err\x00ordone\n', 'привет\n']
+	mut binaries := []string{}
 	for index, program in programs {
 		source := os.join_path(root, 'main.v')
 		os.write_file(source, program)!
@@ -32,7 +47,7 @@ fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
 			mut args := ['-b', 'native', '-gc', 'none', '-o', output]
 			if mode != '' { args << mode }
 			args << source
-			compiled := cmdexec.run(@VEXE, args)
+			compiled := compile_native_literal(args)
 			assert compiled.exit_code == 0, compiled.output
 			out := os.join_path(root, 'stdout')
 			err := os.join_path(root, 'stderr')
@@ -41,12 +56,31 @@ fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
 			assert run.exit_code == 0, run.output
 			assert os.read_file(out)! == stdout[index], '${index}: ${mode}'
 			assert os.read_file(err)! == stderr[index], '${index}: ${mode}'
-			assert os.file_size(output) < 65536, '${index}: ${mode}: runtime grew'
-			symbols := cmdexec.run('nm', [output])
-			assert symbols.exit_code == 0, symbols.output
-			assert !symbols.output.contains('array_get')
-			assert !symbols.output.contains('__autostr')
-			assert !symbols.output.contains('print_backtrace')
+			$if linux && arm64 {
+				// The ELF linker may add a 64 KiB segment alignment gap. Bound the
+				// runtime sections directly so the gap does not count as runtime.
+				sections := cmdexec.run('size', ['-B', output])
+				assert sections.exit_code == 0, sections.output
+				lines := sections.output.split_into_lines()
+				assert lines.len >= 2, sections.output
+				columns := lines[1].fields()
+				assert columns.len >= 4, sections.output
+				section_size := columns[3].int()
+				assert section_size > 0 && section_size < 16 * 1024, '${index}: ${mode}: runtime grew'
+			} $else {
+				assert os.file_size(output) < 65536, '${index}: ${mode}: runtime grew'
+			}
+			binaries << os.file_name(output)
+		}
+	}
+	symbols := cmdexec.run_in('nm', ['-A', ...binaries], root)
+	assert symbols.exit_code == 0, symbols.output
+	for line in symbols.output.split_into_lines() {
+		assert !line.contains('array_get'), line
+		assert !line.contains('__autostr'), line
+		assert !line.contains('print_backtrace'), line
+		$if linux && arm64 {
+			assert !line.ends_with(' v_memory_panic'), line
 		}
 	}
 }
@@ -59,6 +93,7 @@ fn test_native_nonliteral_and_debug_programs_keep_ordinary_runtime() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
+	mut artifacts := []string{}
 	for index, program in [
 		"fn main() { text := 'hello'; println(text) }",
 		"fn init() { print('init:') }\nfn main() { println('hello') }",
@@ -69,21 +104,28 @@ fn test_native_nonliteral_and_debug_programs_keep_ordinary_runtime() {
 		mut args := ['-b', 'native', '-o', output]
 		if index == 2 { args << '-g' }
 		args << source
-		compiled := cmdexec.run(@VEXE, args)
+		compiled := compile_native_literal(args)
 		assert compiled.exit_code == 0, compiled.output
 		run := cmdexec.run(output, []string{})
 		assert run.exit_code == 0, run.output
 		assert run.output == if index == 1 { 'init:hello\n' } else { 'hello\n' }
-		symbols := cmdexec.run('nm', [output])
-		assert symbols.exit_code == 0, symbols.output
-		assert symbols.output.contains('print_backtrace')
+		artifacts << os.file_name(output)
 	}
 	object := os.join_path(root, 'hello.o')
-	compiled := cmdexec.run(@VEXE, ['-b', 'native', '-o', object, source])
+	compiled := compile_native_literal(['-b', 'native', '-o', object, source])
 	assert compiled.exit_code == 0, compiled.output
-	symbols := cmdexec.run('nm', [object])
+	artifacts << os.file_name(object)
+	symbols := cmdexec.run_in('nm', ['-A', ...artifacts], root)
 	assert symbols.exit_code == 0, symbols.output
-	assert symbols.output.contains('print_backtrace')
+	lines := symbols.output.split_into_lines()
+	for artifact in artifacts {
+		$if linux && arm64 {
+			// ARM64 executable dead stripping can remove the backtrace function.
+			assert lines.any(it.starts_with('${artifact}:') && it.ends_with(' v_memory_panic')), artifact
+		} $else {
+			assert lines.any(it.starts_with('${artifact}:') && it.contains('print_backtrace')), artifact
+		}
+	}
 }
 
 fn test_native_literal_output_retries_short_writes_and_stops_on_error() {
@@ -131,7 +173,7 @@ ssize_t write(int fd, const void *p, size_t n) {
 		mut args := ['-b', 'native', '-o', output]
 		if mode != '' { args << mode }
 		args << source
-		compiled := cmdexec.run(@VEXE, args)
+		compiled := compile_native_literal(args)
 		assert compiled.exit_code == 0, compiled.output
 		out := os.join_path(root, 'stdout')
 		err := os.join_path(root, 'stderr')
