@@ -383,10 +383,11 @@ fn test_pre_hook_cycle_is_rejected() {
 fn test_flow_taking_its_own_output_is_not_a_cycle() {
 	sandbox('in_place')
 	os.write_file('main.v', '')!
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'fmt', takes: ['main.v'], gives: ['main.v'], check: .none, flow: record)
+	c.add_flow(id: 'fmt', takes: ['main.v'], gives: ['main.v'], check: .none, flow: run)
 	c.execute(['fmt'])!
-	assert contents('log') == 'fmt '
+	assert trace.ran == ['fmt']
 }
 
 // test_mistakes_are_reported_before_any_flow_runs checks that an unknown flow,
@@ -439,12 +440,13 @@ fn test_default_flows() {
 // of the generated help, whichever way the help is asked for.
 fn test_help_flow_replaces_the_help() {
 	sandbox('help_flow')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'help', check: .none, flow: record)
+	c.add_flow(id: 'help', check: .none, flow: run)
 	for arg in ['help', '-h', '--help'] {
 		c.execute([arg])!
 	}
-	assert contents('log') == 'help help help '
+	assert trace.ran == ['help', 'help', 'help']
 }
 
 // test_missing_output_fails_the_flow checks gives are verified after a run.
@@ -859,9 +861,10 @@ fn test_flag_of_another_flow_does_not_defeat_a_skip() {
 	os.write_file('out', '')!
 	set_mtime('src', -100)
 	set_mtime('out', -50)
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'timed', takes: ['src'], gives: ['out'], flow: record)
-	c.add_flow(id: 'hashed', takes: ['src'], gives: ['hashed.out'], check: .hash, flow: record)
+	c.add_flow(id: 'timed', takes: ['src'], gives: ['out'], flow: run)
+	c.add_flow(id: 'hashed', takes: ['src'], gives: ['hashed.out'], check: .hash, flow: run)
 	c.add_flow(
 		id:    'other'
 		check: .none
@@ -872,7 +875,7 @@ fn test_flag_of_another_flow_does_not_defeat_a_skip() {
 	)
 	c.execute(['hashed'])!
 	c.execute(['timed', 'hashed', '--fast'])!
-	assert contents('log') == 'hashed '
+	assert trace.ran == ['hashed']
 }
 
 // test_hash_flow_reruns_when_a_script_flag_changes checks that the flags of the
@@ -880,14 +883,15 @@ fn test_flag_of_another_flow_does_not_defeat_a_skip() {
 fn test_hash_flow_reruns_when_a_script_flag_changes() {
 	sandbox('script_flag_hash')
 	os.write_file('src', '')!
+	trace, run := trace_flows()
 	mut c := new()
 	// declared as a build script would; the test binary was not given it
 	assert !c.flag(id: 'android')
-	c.add_flow(id: 'h', takes: ['src'], gives: ['h.out'], check: .hash, flow: record)
+	c.add_flow(id: 'h', takes: ['src'], gives: ['h.out'], check: .hash, flow: run)
 	for args in [['h'], ['h'], ['h', '--android'], ['h', '--android'], ['h']] {
 		c.execute(args)!
 	}
-	assert contents('log') == 'h h h '
+	assert trace.ran == ['h', 'h', 'h']
 }
 
 // test_hash_check_ignores_rewrites_with_the_same_content checks what hash checks
@@ -895,6 +899,7 @@ fn test_hash_flow_reruns_when_a_script_flag_changes() {
 // an mtime flow sees a newer input.
 fn test_hash_check_ignores_rewrites_with_the_same_content() {
 	sandbox('rewrite')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'gen'
@@ -904,12 +909,12 @@ fn test_hash_check_ignores_rewrites_with_the_same_content() {
 			os.write_file('gen.txt', 'same')!
 		}
 	)
-	c.add_flow(id: 'hashed', takes: ['gen.txt'], gives: ['hashed.out'], check: .hash, flow: record)
-	c.add_flow(id: 'timed', takes: ['gen.txt'], gives: ['timed.out'], flow: record)
+	c.add_flow(id: 'hashed', takes: ['gen.txt'], gives: ['hashed.out'], check: .hash, flow: run)
+	c.add_flow(id: 'timed', takes: ['gen.txt'], gives: ['timed.out'], flow: run)
 	for _ in 0 .. 2 {
 		c.execute(['hashed', 'timed'])!
 	}
-	assert contents('log') == 'hashed timed timed '
+	assert trace.ran == ['hashed', 'timed', 'timed']
 }
 
 // test_hash_flow_reruns_when_an_input_is_renamed checks that the digest covers
@@ -918,13 +923,14 @@ fn test_hash_flow_reruns_when_an_input_is_renamed() {
 	sandbox('rename')
 	os.mkdir_all('data')!
 	os.write_file('data/a', '1')!
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'h', takes: ['data'], gives: ['h.out'], check: .hash, flow: record)
+	c.add_flow(id: 'h', takes: ['data'], gives: ['h.out'], check: .hash, flow: run)
 	c.execute(['h'])!
 	os.rename('data/a', 'data/b')!
 	c.execute(['h'])!
 	c.execute(['h'])!
-	assert contents('log') == 'h h '
+	assert trace.ran == ['h', 'h']
 }
 
 // test_shared_dependency_runs_once_per_pass checks that a flow needed twice runs
@@ -2276,8 +2282,9 @@ fn test_cycle_start_picks_the_ring_member_waited_for_first() {
 // flow, so the state is made by hand.
 fn test_drain_completes_a_flow_waiting_on_nothing() {
 	sandbox('drain_unheld')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'note', check: .none, flow: record)
+	c.add_flow(id: 'note', check: .none, flow: run)
 	mut pass := Pass{
 		state:   {
 			'k': FlowState.ran
@@ -2293,7 +2300,7 @@ fn test_drain_completes_a_flow_waiting_on_nothing() {
 	c.drain(mut pass)!
 	assert pass.waiting.len == 0
 	assert pass.state['k'] == .done
-	assert contents('log') == 'note '
+	assert trace.ran == ['note']
 }
 
 // test_reaching_a_running_flow_is_an_internal_error checks that a flow reached
@@ -2671,30 +2678,31 @@ fn test_absolute_and_relative_paths_match() {
 // on the flow giving a directory around it.
 fn test_dependencies_follow_directories() {
 	sandbox('dir_deps')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'gen'
 		gives: ['out/gen.txt']
 		check: .none
-		flow:  fn (f Flow) ! {
+		flow:  fn [run] (f Flow) ! {
 			os.mkdir_all('out')!
-			record(f)!
+			run(f)!
 		}
 	)
-	c.add_flow(id: 'zip', takes: ['out'], gives: ['out.zip'], check: .none, flow: record)
+	c.add_flow(id: 'zip', takes: ['out'], gives: ['out.zip'], check: .none, flow: run)
 	c.add_flow(
 		id:    'site'
 		gives: ['site']
 		check: .none
-		flow:  fn (f Flow) ! {
+		flow:  fn [run] (f Flow) ! {
 			os.mkdir_all('site')!
 			os.write_file('site/index.html', '')!
-			record(f)!
+			run(f)!
 		}
 	)
-	c.add_flow(id: 'page', takes: ['site/index.html'], check: .none, flow: record)
+	c.add_flow(id: 'page', takes: ['site/index.html'], check: .none, flow: run)
 	c.execute(['zip', 'page'])!
-	assert contents('log') == 'gen zip site page '
+	assert trace.ran == ['gen', 'zip', 'site', 'page']
 }
 
 // test_hash_flow_over_own_state_dir checks a hash flow taking the directory
@@ -2758,11 +2766,12 @@ fn test_long_ids_get_bounded_state_files() {
 	sandbox('state_long')
 	os.write_file('src', '')!
 	set_mtime('src', -10)
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: long, takes: ['src'], gives: ['out'], flow: record)
+	c.add_flow(id: long, takes: ['src'], gives: ['out'], flow: run)
 	c.execute([long])!
 	c.execute([long])!
-	assert contents('log') == '${long} '
+	assert trace.ran == [long]
 }
 
 // test_flows_keep_their_state_apart checks that encoding ids for their state
@@ -2772,13 +2781,14 @@ fn test_flows_keep_their_state_apart() {
 	sandbox('state_apart')
 	os.write_file('x', 'x')!
 	os.write_file('y', 'y')!
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'a/b', takes: ['x'], gives: ['x.out'], check: .hash, flow: record)
-	c.add_flow(id: 'a_b', takes: ['y'], gives: ['y.out'], check: .hash, flow: record)
+	c.add_flow(id: 'a/b', takes: ['x'], gives: ['x.out'], check: .hash, flow: run)
+	c.add_flow(id: 'a_b', takes: ['y'], gives: ['y.out'], check: .hash, flow: run)
 	for id in ['a/b', 'a_b', 'a/b', 'a_b'] {
 		c.execute([id])!
 	}
-	assert contents('log') == 'a/b a_b '
+	assert trace.ran == ['a/b', 'a_b']
 }
 
 // test_clean_removes_targets_added_later checks that the clean flow covers the
