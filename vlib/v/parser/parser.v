@@ -202,6 +202,7 @@ mut:
 	pending_decl_attrs                []string
 	pending_decl_attr_kinds           []int
 	pending_decl_attr_sources         []string
+	pending_decl_has_non_plain_attrs  bool
 	in_for_container                  bool
 	in_select_branch_condition        int
 	in_match_branch_condition         int
@@ -224,8 +225,12 @@ mut:
 	anonymous_struct_types            AnonymousStructShapeCache
 	anonymous_union_types             AnonymousStructShapeCache
 	anonymous_struct_count            int
-	sql_query_data_aliases            map[string]bool
-	export_records                    []ExportRecord
+	// anonymous_aggregate_scope caches the name part that anonymous aggregates of
+	// anonymous_aggregate_scope_file get; see anonymous_aggregate_file_scope.
+	anonymous_aggregate_scope      string
+	anonymous_aggregate_scope_file string
+	sql_query_data_aliases         map[string]bool
+	export_records                 []ExportRecord
 	// The offsets of the `#line` directives of the file that are between statements, or in
 	// skipped code; report_misplaced_line_directives reports the others.
 	accepted_line_directives map[int]bool
@@ -336,9 +341,10 @@ struct ComptimeValueUndo {
 }
 
 struct ParsedFieldAttrs {
-	attrs   []string
-	kinds   []int
-	sources []string
+	attrs               []string
+	kinds               []int
+	sources             []string
+	has_non_plain_attrs bool
 }
 
 enum InlineAsmMnemonicState {
@@ -557,6 +563,7 @@ fn (mut p Parser) reset_file_state(path string) {
 	p.pending_decl_attrs.clear()
 	p.pending_decl_attr_kinds.clear()
 	p.pending_decl_attr_sources.clear()
+	p.pending_decl_has_non_plain_attrs = false
 	p.in_map_value = 0
 	p.comptime_local_values.clear()
 	p.comptime_value_undos.clear()
@@ -855,6 +862,9 @@ fn (mut p Parser) track_script_mode(id flat.NodeId, fallback_start int, fallback
 		return
 	}
 	node := p.a.node(id)
+	if node.kind == .expr_stmt && node.value == '__v3_comptime_statement' {
+		return
+	}
 	if node.kind == .block {
 		for i in 0 .. node.children_count {
 			child_id := p.a.child(node, i)
@@ -1007,6 +1017,31 @@ fn (mut p Parser) add(kind flat.NodeKind) flat.NodeId {
 	return p.add_node(flat.Node{
 		kind: kind
 	})
+}
+
+// cast_value_expr parses the value of a type cast after its `(`. `Type()` has no value:
+// the `)` stays for the caller, and the empty child is reported by the checker. Calling
+// `expr` there would consume the `)` and then the `)` of an enclosing call.
+fn (mut p Parser) cast_value_expr() flat.NodeId {
+	if p.tok == .rpar {
+		return p.add(flat.NodeKind.empty)
+	}
+	return p.expr(.lowest)
+}
+
+// is_receiver_generic_param reports whether `name` is a generic parameter of the
+// current method's receiver, e.g. `T` in `fn (b Box[T]) zero() T`.
+fn (p &Parser) is_receiver_generic_param(name string) bool {
+	bracket := p.cur_struct.index_u8(`[`)
+	if bracket < 0 {
+		return false
+	}
+	for arg in p.cur_struct[bracket + 1..].trim_right(']').split(',') {
+		if arg.trim_space() == name {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut p Parser) add_id(kind_id int) flat.NodeId {
@@ -1606,6 +1641,15 @@ fn (mut p Parser) top_level_stmt() flat.NodeId {
 			return p.parse_decl_after_attrs()
 		}
 		.dollar {
+			if p.peek() == .name && p.peek_lit == 'comptime' {
+				expr := p.parse_comptime_expr()
+				return p.add_node_from(flat.Node{
+					kind:           .expr_stmt
+					value:          '__v3_comptime_statement'
+					children_start: p.add_child(expr)
+					children_count: 1
+				}, expr)
+			}
 			if p.peek() == .name && p.peek_lit == 'dbg' {
 				return p.debugger_stmt()
 			}
@@ -1620,6 +1664,16 @@ fn (mut p Parser) top_level_stmt() flat.NodeId {
 		.semicolon {
 			p.next()
 			return flat.empty_node
+		}
+		.lcbr {
+			id := p.stmt()
+			// Tell a written block apart from a compile-time-selected branch, which
+			// is flattened into the synthetic main and into the formatted file.
+			if int(id) >= 0 && int(id) < p.a.nodes.len && p.a.nodes[int(id)].kind == .block
+				&& p.a.nodes[int(id)].value == '' {
+				p.a.nodes[int(id)].value = flat.top_level_scope_block
+			}
+			return id
 		}
 		else {
 			return p.stmt()
@@ -1651,6 +1705,7 @@ fn (mut p Parser) parse_decl_after_attrs() flat.NodeId {
 		p.pending_decl_attrs.clear()
 		p.pending_decl_attr_kinds.clear()
 		p.pending_decl_attr_sources.clear()
+		p.pending_decl_has_non_plain_attrs = false
 		if p.cur_decl_is_fn() {
 			p.pending_decl_attrs = allocator_attrs
 			p.pending_decl_attr_kinds = []int{len: allocator_attrs.len}
@@ -1704,6 +1759,7 @@ fn (mut p Parser) parse_pending_decl_attrs() {
 	p.pending_decl_attrs << parsed.attrs
 	p.pending_decl_attr_kinds << parsed.kinds
 	p.pending_decl_attr_sources << parsed.sources
+	p.pending_decl_has_non_plain_attrs = p.pending_decl_has_non_plain_attrs || parsed.has_non_plain_attrs
 }
 
 fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
@@ -1711,6 +1767,7 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 		p.pending_decl_attrs.clear()
 		p.pending_decl_attr_kinds.clear()
 		p.pending_decl_attr_sources.clear()
+		p.pending_decl_has_non_plain_attrs = false
 		return
 	}
 	mut id := decl_id
@@ -1753,6 +1810,7 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 	p.pending_decl_attrs.clear()
 	p.pending_decl_attr_kinds.clear()
 	p.pending_decl_attr_sources.clear()
+	p.pending_decl_has_non_plain_attrs = false
 }
 
 fn (mut p Parser) apply_decl_attr_flags(attrs []string) {
@@ -2239,7 +2297,10 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	// return type
 	mut ret_type := 'void'
 	ret_type_start := p.tok_pos
-	if p.can_start_type_name() {
+	mut named_returns := []flat.NodeId{}
+	if p.is_named_contract_return_list() {
+		ret_type, named_returns = p.parse_named_contract_returns()
+	} else if p.can_start_type_name() && !p.is_fn_contract_keyword() {
 		ret_type = p.parse_type_name_bytes()
 		ret_type = p.validate_fn_return_type(ret_type, ret_type_start)
 		for generic_name in generic_params {
@@ -2258,8 +2319,30 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 			p.next()
 		}
 	}
-	if p.tok == .semicolon && p.peek() == .lcbr {
+	if p.tok == .semicolon && (p.peek() == .lcbr || (p.peek() == .name
+		&& p.peek_lit in ['requires', 'ensures'])) {
 		p.next()
+	}
+	mut contract_ids := []flat.NodeId{}
+	if p.is_fn_contract_keyword() {
+		contract_ids = p.parse_fn_contracts(param_ids, named_returns, ret_type)
+		p.validate_fn_contract_signature(param_ids, named_returns, ret_type, is_method,
+			is_c_decl, generic_params.len > 0, disable_body, name_pos)
+	}
+	if named_returns.len > 0 {
+		if !contract_ids.any(p.a.node(it).value == 'ensures') {
+			p.record_diagnostic('named return bindings require an `ensures` clause', ret_type_start)
+		}
+		if p.prefs.is_fmt || p.prefs.preserve_fn_contracts {
+			// Keep names for formatting and verification; the ABI uses only the types.
+			contract_ids.insert(0, p.add_node(flat.Node{
+				kind:           .fn_contract
+				value:          'returns'
+				children_start: p.add_children(named_returns)
+				children_count: flat.child_count(named_returns.len)
+				pos:            token.new_pos(p.cur_file_id, ret_type_start)
+			}))
+		}
 	}
 	if !p.prefs.is_fmt && p.tok == .lcbr && !p.seen_default_param_value
 		&& param_ids.any(p.a.node(it).kind == .param && p.a.node(it).typ == 0
@@ -2277,6 +2360,9 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	}
 	// no body — extern/C declaration
 	if p.tok != .lcbr {
+		if contract_ids.len > 0 {
+			p.record_diagnostic('function contracts require a function body', name_pos)
+		}
 		for p.tok == .semicolon {
 			p.next()
 		}
@@ -2319,6 +2405,9 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 
 	// body
 	mut body_ids := []flat.NodeId{}
+	if contract_ids.len > 0 && !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
+		body_ids << p.lower_fn_contracts(contract_ids, named_returns)
+	}
 	mut formatter_end := 0
 	prev_fn := p.cur_fn
 	prev_fn_offset := p.cur_fn_offset
@@ -2396,6 +2485,9 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	p.nested_block_depth = outer_nested_block_depth
 
 	start := p.add_children(param_ids)
+	if p.prefs.is_fmt || p.prefs.preserve_fn_contracts {
+		p.add_children(contract_ids)
+	}
 	p.add_children(body_ids)
 	id := p.add_node(flat.Node{
 		kind:           .fn_decl
@@ -2405,7 +2497,12 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		pos:            token.new_pos(p.cur_file_id, name_pos)
 		payload:        flat.node_payload_with_constraint_ids(generic_params, named_constraints(generic_constraints))
 		children_start: start
-		children_count: flat.child_count(param_ids.len + body_ids.len)
+		children_count: flat.child_count(param_ids.len + body_ids.len + if p.prefs.is_fmt
+			|| p.prefs.preserve_fn_contracts {
+			contract_ids.len
+		} else {
+			0
+		})
 		flags:          flat.node_flags(false, is_static_type_method)
 	})
 	if p.prefs.is_fmt && formatter_end > 0 {
@@ -4057,6 +4154,26 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 			p.next()
 			continue
 		}
+		attr_start := p.span_start()
+		mut is_unsafe := false
+		if p.tok == .attribute {
+			p.next()
+			if p.tok == .key_unsafe {
+				p.next()
+				is_unsafe = p.tok == .rsbr
+			}
+			if !is_unsafe {
+				for p.tok !in [.rsbr, .rcbr, .eof] && !p.current_token_is_newline_semicolon() {
+					p.next()
+				}
+				p.record_diagnostic_span('only `@[unsafe]` is supported before an interface method',
+					attr_start, if p.tok == .rsbr { p.tok_end } else { p.prev_tok_end })
+			}
+			p.check(.rsbr)
+			if p.tok == .semicolon {
+				p.next()
+			}
+		}
 		method_start := p.span_start()
 		mut field_name := p.expect_name_or_keyword()
 		for p.tok == .dot {
@@ -4085,6 +4202,10 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 		}
 		if p.tok != .lpar && method_generic_params.len > 0 {
 			field_name += '[${method_generic_params.join(', ')}]'
+		}
+		if is_unsafe && p.tok != .lpar {
+			p.record_diagnostic_span('`@[unsafe]` applies to interface methods', attr_start,
+				method_start)
 		}
 		if p.tok == .lpar {
 			if !p.prefs.is_fmt && method_names[field_name] {
@@ -4186,15 +4307,19 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				kind:           .interface_field
 				op:             .dot
 				is_mut:         fields_are_mut
+				flags:          if is_unsafe { flat.node_flag_unsafe_interface_method } else { 0 }
 				value:          field_name
 				typ:            ret_type
 				payload:        flat.node_payload(method_generic_params)
 				children_start: start
 				children_count: flat.child_count(params.len)
-				pos:            p.span_to(method_start)
+				pos:            p.span_to(attr_start)
 			})
 			ids << method_id
 			p.record_formatter_param_list_end(method_id, param_list_end)
+			if is_unsafe && p.prefs.is_fmt {
+				p.a.formatter_sources[int(method_id)] = p.s.src[attr_start..method_start].clone()
+			}
 		} else if p.tok == .semicolon || p.tok == .rcbr {
 			// embedded type or field without explicit type
 			ids << p.add_node(flat.Node{
@@ -4629,6 +4754,7 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 	mut attrs := []string{}
 	mut kinds := []int{}
 	mut sources := []string{}
+	mut has_non_plain_attrs := false
 	mut deprecated_after_spans := []token.Pos{}
 	mut groups := 0
 	for p.tok == .attribute || p.tok == .lsbr {
@@ -4647,6 +4773,7 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			p.record_diagnostic_span('attributes cannot be empty', group_start, p.tok_end)
 		}
 		if p.tok == .key_if {
+			has_non_plain_attrs = true
 			p.next()
 			cond := p.parse_attribute_comptime_cond()
 			if p.prefs.is_fmt {
@@ -4683,7 +4810,9 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			piece_end := p.tok_end
 			is_name_piece := p.tok == .name || p.tok == .key_pub
 			piece_name := attr_unquote(p.lit).all_before(':').trim_space()
+			// Only a resolved schema can opt in to repeated uses.
 			if !p.prefs.is_fmt && piece_name.len > 0
+				&& !(is_name_piece && flat.attribute_schema_name_candidate(piece_name))
 				&& (attrs.any(it.all_before(':').trim_space() == piece_name)
 					|| (check_pending_decl_attrs
 						&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == piece_name))) {
@@ -4697,21 +4826,34 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 			// (vlang/rfcs#35). Only a name followed by `.` and another name
 			// merges; every other token sequence keeps the legacy pieces.
 			if is_name_piece && p.tok == .dot && (p.peek() == .name || p.peek() == .key_pub) {
+				qualifier := piece
 				p.next()
 				piece += '.' + p.lit
 				p.next()
 				if !p.prefs.is_fmt {
 					merged_name := piece.trim_space()
-					if attrs.any(it.all_before(':').trim_space() == merged_name)
-						|| (check_pending_decl_attrs
-							&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == merged_name)) {
+					can_resolve_schema := flat.attribute_schema_name_candidate(merged_name)
+						&& (qualifier == p.cur_module || qualifier in p.imported_module_names
+							|| (qualifier == 'main' && p.cur_module.len == 0))
+					if !can_resolve_schema
+						&& (attrs.any(it.all_before(':').trim_space() == merged_name)
+							|| (check_pending_decl_attrs
+								&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == merged_name))) {
 						p.record_diagnostic_span('duplicate attribute `${merged_name}`',
 							piece_start, p.prev_tok_end)
 					}
 				}
 			}
 			if p.tok == .lpar {
+				has_non_plain_attrs = true
 				attr_name := piece
+				track_call := is_name_piece && (flat.attribute_schema_name_candidate(attr_name)
+					|| attr_name == 'repeatable')
+				// The formatter emits field and enum value pieces directly. Keep a schema call
+				// together so that its arguments still belong to it when the output is parsed.
+				preserve_call := track_call && p.prefs.is_fmt && !check_pending_decl_attrs
+					&& !single_group
+				mut call_args := []string{}
 				call_attrs_start := attrs.len
 				mut has_base_arg := false
 				mut base_attr := attr_name
@@ -4736,6 +4878,10 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 						arg = '.' + p.lit
 					}
 					p.next()
+					if preserve_call {
+						call_args << if arg_name == '' { arg } else { '${arg_name}: ${arg}' }
+						continue
+					}
 					if attr_name == 'deprecated' && arg_name == 'msg' {
 						if has_base_arg && !p.prefs.is_fmt {
 							p.record_diagnostic_span('duplicate `msg` argument for `@[deprecated(...)]` attribute',
@@ -4758,8 +4904,22 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 					}
 				}
 				p.check(.rpar)
+				if preserve_call {
+					attrs << '${attr_name}(${call_args.join(', ')})'
+					kinds << piece_kind
+					continue
+				}
 				attrs.insert(call_attrs_start, base_attr)
-				kinds.insert(call_attrs_start, base_kind)
+				if track_call {
+					for i in call_attrs_start .. kinds.len {
+						kinds[i] |= flat.attribute_kind_call_arg
+					}
+				}
+				kinds.insert(call_attrs_start, if track_call {
+					base_kind | flat.attribute_kind_call
+				} else {
+					base_kind
+				})
 				continue
 			}
 			mut kind := piece_kind
@@ -4811,9 +4971,10 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 		}
 	}
 	return ParsedFieldAttrs{
-		attrs:   attrs
-		kinds:   kinds
-		sources: sources
+		attrs:               attrs
+		kinds:               kinds
+		sources:             sources
+		has_non_plain_attrs: has_non_plain_attrs
 	}
 }
 
@@ -4980,7 +5141,7 @@ fn (mut p Parser) record_unknown_bare_comptime_flag(cond string, cond_start int)
 		}
 	}
 	p.record_diagnostic_span('undefined ident: `${name}`', cond_start, cond_start + name.len)
-	p.record_diagnostic_span('unknown var: `${name}`', cond_start, cond_start + name.len)
+	p.record_diagnostic_span('unknown var: `${name}` (pass `-d ${name}` to define a custom compile-time flag, or use `\$if ${name} ?` to allow it to be absent)', cond_start, cond_start + name.len)
 }
 
 fn (p &Parser) known_bare_comptime_flag(name string) bool {
@@ -7178,6 +7339,14 @@ fn (p &Parser) resolve_comptime_cached_values_mode(cond string, preserve_flags b
 					out.write_string(value)
 					continue
 				}
+				// `$if c_std == 'c11'` reads the effective C standard, which
+				// combines `-std` with `-c-extensions`. Quoting keeps it a scalar
+				// for the checker and transform passes that re-evaluate a deferred
+				// condition.
+				if name == 'c_std' {
+					out.write_string("'${pref.c_effective_standard(p.prefs.c_std, p.prefs.c_extensions)}'")
+					continue
+				}
 			}
 			out.write_string(name)
 			continue
@@ -7391,8 +7560,8 @@ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
 			else { none }
 		}
 	}
-	a := strconv.parse_int(left, 0, 64) or { return none }
-	b := strconv.parse_int(right, 0, 64) or { return none }
+	a := comptime_int_literal_value(left) or { return none }
+	b := comptime_int_literal_value(right) or { return none }
 	return match node.op {
 		.eq { (a == b).str() }
 		.ne { (a != b).str() }
@@ -7402,6 +7571,14 @@ fn (p &Parser) comptime_infix_value(node flat.Node, depth int) ?string {
 		.ge { (a >= b).str() }
 		else { none }
 	}
+}
+
+// comptime_int_literal_value parses an integer literal of a comptime condition. Without a
+// `0b`, `0o` or `0x` prefix it is decimal, as in V, so `010` is 10 and not octal 8.
+fn comptime_int_literal_value(text string) ?i64 {
+	base := util.v_literal_parse_base(text)
+	digits := if base == 10 && text.contains('_') { text.replace('_', '') } else { text }
+	return strconv.parse_int(digits, base, 64) or { return none }
 }
 
 fn (p &Parser) comptime_string_call_value(node flat.Node, depth int) ?string {
@@ -8360,6 +8537,36 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	if p.prefs.is_fmt && p.formatter_comptime_call_starts() {
 		return p.parse_formatter_comptime_call(dollar_pos)
 	}
+	if p.tok == .name && p.lit == 'comptime' {
+		p.next()
+		if p.tok != .lpar {
+			p.record_diagnostic('expected `(` after `$comptime`', p.tok_pos)
+			return flat.empty_node
+		}
+		p.next()
+		if p.tok == .rpar {
+			p.record_diagnostic('`$comptime` requires one expression', p.tok_pos)
+			p.next()
+			return flat.empty_node
+		}
+		value := p.expr(.lowest)
+		if p.tok == .comma {
+			p.record_diagnostic('`$comptime` accepts exactly one expression', p.tok_pos)
+			for p.tok !in [.rpar, .eof] {
+				p.next()
+			}
+		} else if p.tok != .rpar {
+			p.record_diagnostic('expected `)` after compile-time expression', p.tok_pos)
+		}
+		p.check(.rpar)
+		return p.add_node(flat.Node{
+			kind:           .paren
+			value:          '__v3_comptime'
+			children_start: p.add_child(value)
+			children_count: 1
+			pos:            p.span_to(dollar_pos)
+		})
+	}
 	if p.tok == .key_if || (p.tok == .name && p.lit == 'if') {
 		return p.parse_comptime_if_expr_after_if(dollar_pos)
 	}
@@ -9163,7 +9370,7 @@ fn (mut p Parser) stmt() flat.NodeId {
 			if next == .decl_assign {
 				return p.recover_keyword_variable_decl()
 			}
-			if next == .lpar && !p.parenthesized_match_header_starts_block() {
+			if p.keyword_token_is_ident_expr() {
 				return p.assign_or_expr_stmt()
 			}
 			return p.match_stmt(false)
@@ -10412,34 +10619,6 @@ fn (mut p Parser) match_stmt(stop_at_struct_field bool) flat.NodeId {
 		})
 	}
 	return match_id
-}
-
-fn (mut p Parser) parenthesized_match_header_starts_block() bool {
-	if p.peek() != .lpar {
-		return false
-	}
-	mut lookahead := p.s
-	mut next := token.Token.lpar
-	// A parenthesized subject may have postfixes before the match body.
-	for (next in [.lpar, .lsbr, .dot]) {
-		if next == .dot {
-			next = lookahead.scan()
-			if next != .name && !next.is_keyword() {
-				return false
-			}
-			next = lookahead.scan()
-			continue
-		}
-		closing := if next == .lpar { token.Token.rpar } else { token.Token.rsbr }
-		if !scan_past_closing(mut lookahead, next, closing) {
-			return false
-		}
-		next = lookahead.scan()
-	}
-	if next == .semicolon {
-		next = lookahead.scan()
-	}
-	return next == .lcbr
 }
 
 fn (mut p Parser) control_header_expr(min_bp token.BindingPower) flat.NodeId {
@@ -12128,7 +12307,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 			if lhs_node.kind == .index {
 				if full_name := p.generic_struct_init_type_name(lhs) {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					lhs = p.add_node(flat.Node{
 						kind:           .cast_expr
@@ -12145,7 +12324,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 				if base.kind == .ident && base.value != 'C' {
 					full_name := '${base.value}.${lhs_node.value}'
 					p.next() // skip (
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					lhs = p.add_node(flat.Node{
@@ -13093,10 +13272,10 @@ fn (mut p Parser) keyword_token_is_ident_expr() bool {
 		// right after the keyword calls a function named `lock`.
 		.key_lock, .key_rlock { p.peek() in [.lpar, .lsbr] && p.peek_pos == p.tok_end }
 		.key_select { p.peek() in [.lpar, .lsbr] }
-		// `match [1, 2] {` and `match []int{} {` match an array, as a statement
-		// `match` does. Only a `[` right after the keyword indexes or specializes a
-		// function named `match` (V1 used the same rule).
-		.key_match { p.peek() == .lpar || (p.peek() == .lsbr && p.peek_pos == p.tok_end) }
+		// `match (x) | y {` and `match [x, y] {` start match subjects. Only an
+		// adjacent `match(` or `match[` calls or specializes a function named `match`,
+		// matching V1's rule without scanning the subject twice.
+		.key_match { p.peek() in [.lpar, .lsbr] && p.peek_pos == p.tok_end }
 		else { false }
 	}
 }
@@ -13460,7 +13639,12 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				if p.tok == .lcbr {
 					return p.struct_init(flat.source_type_id(chan_type))
 				}
-				return p.add_node(flat.Node{ kind: .ident, source_value: flat.source_type_id(chan_type) })
+				// Span the whole type, so vfmt does not read the following token as its source.
+				return p.add_node(flat.Node{
+					kind:         .ident
+					source_value: flat.source_type_id(chan_type)
+					pos:          token.new_span(p.cur_file_id, name_pos, p.prev_tok_end)
+				})
 			}
 			// map init: map[K]V{} or map[K]V{k1: v1, ...}
 			if name == 'map' && p.tok == .lsbr {
@@ -13480,7 +13664,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				// type cast: map[K]V(expr), as `?map[K]V(expr)` and `[]T(expr)`
 				if p.tok == .lpar {
 					p.next() // skip (
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.add_node(flat.Node{
@@ -13518,7 +13702,14 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					|| is_builtin_type(name) || p.is_generated_type_name(name)) {
 				local_type_name = p.canonical_integer_type(local_type_name, name_pos, name_end)
 				p.next() // skip (
-				inner := p.expr(.lowest)
+				if !p.prefs.is_fmt && p.tok == .rpar && (local_type_name in p.cur_fn_generic_params
+					|| p.is_receiver_generic_param(local_type_name)) {
+					// The checker leaves generic bodies to their instances, which do not
+					// check casts, so `T()` is reported here.
+					p.record_diagnostic_span('type cast `${local_type_name}()` is missing its argument, use e.g. `${local_type_name}(x)`',
+						name_pos, p.tok_end)
+				}
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.add_node(flat.Node{
@@ -13578,7 +13769,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					p.next()
 					if p.tok == .lpar {
 						p.next()
-						inner := p.expr(.lowest)
+						inner := p.cast_value_expr()
 						p.check(.rpar)
 						cstart := p.add_child(inner)
 						return p.add_node(flat.Node{
@@ -13644,7 +13835,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				type_name := flat.source_type_composition_one(.pointer, name_id)
 				if p.tok == .lpar {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.add_node(flat.Node{
@@ -13710,7 +13901,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				}
 				if p.tok == .lpar && local_type_name != 0 {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.a.add_node(flat.Node{
@@ -13748,7 +13939,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				type_name := flat.source_type_composition_one(.pointer, base_type)
 				if p.tok == .lpar {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.add_node(flat.Node{
@@ -13838,7 +14029,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				type_name := parser_pointer_type_name(depth, p.pointer_type_base_name(p.lit))
 				p.next()
 				p.next()
-				inner := p.expr(.lowest)
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.add_node(flat.Node{
@@ -13918,7 +14109,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			type_name := '?${inner_type}'
 			if p.tok == .lpar {
 				p.next()
-				inner := p.expr(.lowest)
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.add_node(flat.Node{
@@ -13926,6 +14117,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					source_value:   flat.source_type_id(type_name)
 					children_start: cstart
 					children_count: 1
+					pos:            p.span_to(option_start)
 				})
 			}
 			if p.tok == .lcbr {
@@ -13940,7 +14132,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			return p.if_stmt()
 		}
 		.key_match {
-			if p.keyword_token_is_ident_expr() && !p.parenthesized_match_header_starts_block() {
+			if p.keyword_token_is_ident_expr() {
 				return p.keyword_ident_expr()
 			}
 			return p.match_stmt(stop_at_struct_field)
@@ -14227,7 +14419,7 @@ fn (mut p Parser) pointer_cast_expr_from_current_depth(depth int, start int) ?fl
 	type_like := base_type.starts_with('C.') || parser_name_can_start_pointer_type(short_type)
 	if type_like && type_name.len > depth && p.tok == .lpar {
 		p.next()
-		inner := p.expr(.lowest)
+		inner := p.cast_value_expr()
 		p.check(.rpar)
 		cstart := p.add_child(inner)
 		return p.add_node(flat.Node{
@@ -14335,7 +14527,7 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 			&& field_name[0] >= `A` && field_name[0] <= `Z` {
 			full_name := '${lhs_node.value}.${field_name}'
 			p.next() // skip (
-			inner := p.expr(.lowest)
+			inner := p.cast_value_expr()
 			p.check(.rpar)
 			cstart := p.add_child(inner)
 			return p.add_node_from(flat.Node{
@@ -15381,7 +15573,7 @@ fn (mut p Parser) array_literal() flat.NodeId {
 		p.inside_array_init_type_expr = was_inside_array_init_type_expr
 		if p.tok == .lpar {
 			p.next()
-			inner := p.expr(.lowest)
+			inner := p.cast_value_expr()
 			p.check(.rpar)
 			cstart := p.add_child(inner)
 			return p.add_node(flat.Node{
@@ -15442,7 +15634,7 @@ fn (mut p Parser) array_literal() flat.NodeId {
 			fixed_type := '[${size_str}]${elem_type}'
 			if p.tok == .lpar {
 				p.next()
-				inner := p.expr(.lowest)
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.a.add_node(flat.Node{
@@ -18880,7 +19072,7 @@ fn (mut p Parser) parse_anonymous_aggregate_type(is_union bool) u32 {
 fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_names []string, field_types []u32, inferred bool, is_union bool, aggregate_start int) u32 {
 	p.anonymous_struct_count++
 	name_prefix := if is_union { 'AnonUnion' } else { 'AnonStruct' }
-	name := '${name_prefix}_${local_type_scope_part(p.cur_file)}_${p.anonymous_struct_count}'
+	name := '${name_prefix}_${p.anonymous_aggregate_file_scope()}_${p.anonymous_struct_count}'
 	name_id := flat.source_type_id(name)
 	p.a.synthesized_anon_struct_types[name_id] = true
 	if inferred {
@@ -18932,6 +19124,50 @@ fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_nam
 		}
 	}
 	return name_id
+}
+
+// anonymous_aggregate_file_scope returns the part of the generated names of the current file's
+// anonymous structs and unions that tells them apart from those of other files. It is the
+// file's path relative to the V root, the project root or the module search path that
+// contains it, so the generated C does not depend on where the sources are checked out. A
+// module's files share one directory, so its names stay unique; the C names add the module.
+fn (mut p Parser) anonymous_aggregate_file_scope() string {
+	if p.anonymous_aggregate_scope_file == p.cur_file && p.anonymous_aggregate_scope.len > 0 {
+		return p.anonymous_aggregate_scope
+	}
+	p.anonymous_aggregate_scope_file = p.cur_file
+	p.anonymous_aggregate_scope = local_type_scope_part(anonymous_aggregate_relative_path(p.cur_file,
+		p.prefs))
+	return p.anonymous_aggregate_scope
+}
+
+// anonymous_aggregate_relative_path returns `path` relative to the first root of `prefs`
+// that contains it, with `/` separators. A file under no root gets its file name and a
+// hash of its full path, as files of one module can be in different directories.
+fn anonymous_aggregate_relative_path(path string, prefs &pref.Preferences) string {
+	if path.len == 0 {
+		return path
+	}
+	real := os.real_path(path).replace('\\', '/')
+	mut roots := []string{cap: prefs.module_search_paths.len + 2}
+	roots << prefs.vroot
+	roots << prefs.module_resolution_root
+	roots << prefs.module_search_paths
+	for root in roots {
+		if root.len == 0 {
+			continue
+		}
+		clean_root := os.real_path(root).replace('\\', '/').trim_right('/')
+		if clean_root.len > 0 && real.len > clean_root.len + 1 && real.starts_with(clean_root)
+			&& real[clean_root.len] == `/` {
+			return real[clean_root.len + 1..]
+		}
+	}
+	mut hash := u32(2166136261)
+	for ch in real {
+		hash = (hash ^ u32(ch)) * 16777619
+	}
+	return '${os.file_name(real)}_${hash:08x}'
 }
 
 fn (p &Parser) current_local_type_scope() string {

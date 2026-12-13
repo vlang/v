@@ -3,7 +3,18 @@ module zstd
 import os
 
 const samples_folder = os.join_path(os.dir(@FILE), 'samples')
-const roundtrip_input = 'Hello world!'.repeat(100).bytes().repeat(100)
+const roundtrip_input = make_roundtrip_input()
+
+fn make_roundtrip_input() []u8 {
+	pattern := 'Hello world!'
+	mut data := []u8{len: pattern.len * 10_000}
+	mut filled := copy(mut data, pattern)
+	// Repeat the filled prefix until the fixture is full.
+	for filled < data.len {
+		filled += copy(mut data[filled..], data[..filled])
+	}
+	return data
+}
 
 fn s(fname string) string {
 	return os.join_path(samples_folder, fname)
@@ -253,15 +264,19 @@ fn test_zstd_invalid_compression() {
 }
 
 fn test_zstd_with_corruption() {
-	original := compress('Hello world!'.bytes())!
+	input := 'Hello world!'.bytes()
+	mut compressed := compress(input)!
+	// Compression has finished reading the input fixture.
+	unsafe { input.free() }
 	checksum_error := "Restored data doesn't match checksum"
 	for i, reason in ['Data corruption detected', 'Destination buffer is too small',
 		'Src size is incorrect', 'Src size is incorrect', checksum_error, checksum_error] {
-		mut compressed := original.clone()
-		compressed[5 + i] = u8(0x7A)
+		offset := 5 + i
+		original := compressed[offset]
+		compressed[offset] = u8(0x7A)
 		assert_decompress_error(compressed, reason)!
+		compressed[offset] = original
 	}
-	mut compressed := original.clone()
 	compressed[compressed.len - 1] += 1
 	assert_decompress_error(compressed, checksum_error)!
 }

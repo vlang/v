@@ -1,0 +1,93 @@
+module main
+
+fn sum_as_int(a u8, b u8) int {
+	return int(a + b)
+}
+
+fn subtract_as_int(a u8, b u8) int {
+	return int(a - b)
+}
+
+fn multiply_as_int(a u16, b u16) int {
+	return int(a * b)
+}
+
+fn signed_sum_as_int(a i8, b i8) int {
+	return int(a + b)
+}
+
+fn narrow_sum(a u8, b u8) u8 {
+	return a + b
+}
+
+fn divide_sum(a u8, b u8) int {
+	return int((a + b) / u8(2))
+}
+
+fn compare_sum(a u8, b u8) bool {
+	return (a + b) == u8(4)
+}
+
+fn inverted_as_int(value u8) int {
+	return int(~value)
+}
+
+fn negative_as_int(value u8) int {
+	return int(-value)
+}
+
+fn compare_inverted(value u8) bool {
+	return (~value) == u8(254)
+}
+
+fn narrow_inverted(value u8) u8 {
+	return ~value
+}
+
+fn shift_signed_sum(a i8, b i8) int {
+	return int((a + b) >> 1)
+}
+
+fn shift_signed_negative(value i8) int {
+	return int((-value) >> 1)
+}
+
+const folded = $comptime(sum_as_int(250, 10))
+const difference = $comptime(subtract_as_int(1, 2))
+const product = $comptime(multiply_as_int(400, 400))
+const signed_sum = $comptime(signed_sum_as_int(120, 10))
+const narrow = $comptime(narrow_sum(250, 10))
+const divided = $comptime(divide_sum(250, 10))
+const compared = $comptime(compare_sum(250, 10))
+const inverted = $comptime(inverted_as_int(1))
+const negative = $comptime(negative_as_int(1))
+const inverted_comparison = $comptime(compare_inverted(1))
+const inverted_narrow = $comptime(narrow_inverted(1))
+const shifted_sum = $comptime(shift_signed_sum(120, 10))
+const shifted_negative = $comptime(shift_signed_negative(-128))
+
+fn main() {
+	assert folded == 260
+	assert folded == sum_as_int(250, 10)
+	assert difference == subtract_as_int(1, 2)
+	assert product == multiply_as_int(400, 400)
+	assert signed_sum == signed_sum_as_int(120, 10)
+	assert narrow == narrow_sum(250, 10)
+	assert divided == divide_sum(250, 10)
+	assert divided == 2
+	assert compared == compare_sum(250, 10)
+	assert compared
+	assert inverted == inverted_as_int(1)
+	assert inverted == -2
+	assert negative == negative_as_int(1)
+	assert negative == -1
+	assert inverted_comparison == compare_inverted(1)
+	assert !inverted_comparison
+	assert inverted_narrow == narrow_inverted(1)
+	assert inverted_narrow == 254
+	assert shifted_sum == -63
+	assert shifted_sum == shift_signed_sum(120, 10)
+	assert shifted_negative == -64
+	assert shifted_negative == shift_signed_negative(-128)
+	println('intermediate meta integers ok')
+}

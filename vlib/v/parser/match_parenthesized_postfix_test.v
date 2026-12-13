@@ -1,5 +1,6 @@
 module parser
 
+import v.flat
 import v.pref
 
 fn test_parenthesized_match_header_accepts_postfix_expressions() {
@@ -27,6 +28,59 @@ fn test_parenthesized_match_header_accepts_postfix_expressions() {
 	}
 }
 
+fn test_parenthesized_match_header_keeps_infix_subject() {
+	cases := {
+		'(a << 4) | b':                                     flat.Op.pipe
+		'((a << 4) | b) & mask':                            .amp
+		'(a + b) * c':                                      .mul
+		'(a + b) > c':                                      .gt
+		'(*holder).bytes()[index(0)] ^ b':                  .xor
+		'(factory)()[0] + values[index(Holder{value: 0})]': .plus
+		'(a << 4)\n\t\t| b':                                .pipe
+	}
+	for is_fmt in [false, true] {
+		for expression, op in cases {
+			mut prefs := pref.new_preferences()
+			prefs.is_fmt = is_fmt
+			mut p := Parser.new(prefs)
+			a := p.parse_text('match_parenthesized_infix.v', 'fn main() {
+	match ${expression} { 18 {} else {} }
+	result := match ${expression} { 18 { 1 } else { 0 } }
+	_ = result
+}
+')
+			assert p.diagnostics.len == 0, '${expression}: ${p.diagnostics}'
+			matches := a.nodes.filter(it.kind == .match_stmt)
+			assert matches.len == 2, expression
+			for node in matches {
+				subject := a.child_node(&node, 0)
+				assert subject.kind == .infix, expression
+				assert subject.op == op, expression
+			}
+		}
+	}
+}
+
+fn test_match_keyword_separator_before_parenthesized_subject() {
+	for separator in [' ', ' /* subject */ ', '\n\t\t'] {
+		mut p := Parser.new(pref.new_preferences())
+		a := p.parse_text('match_parenthesized_separator.v', 'fn main() {
+	match${separator}(a << 4) | b { 18 {} else {} }
+	result := match${separator}(a << 4) | b { 18 { 1 } else { 0 } }
+	_ = result
+}
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		matches := a.nodes.filter(it.kind == .match_stmt)
+		assert matches.len == 2, separator
+		for node in matches {
+			subject := a.child_node(&node, 0)
+			assert subject.kind == .infix
+			assert subject.op == .pipe
+		}
+	}
+}
+
 fn test_keyword_match_calls_with_postfix_remain_calls() {
 	source := 'fn match() string { return "abc" }
 fn main() {
@@ -39,6 +93,25 @@ fn main() {
 '
 	mut p := Parser.new(pref.new_preferences())
 	a := p.parse_text('match_keyword_postfix.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	assert a.nodes.count(it.kind == .match_stmt) == 0
+}
+
+fn test_keyword_match_calls_with_infix_remain_calls() {
+	source := 'fn match(value int) int { return value }
+fn main() {
+	_ = match(1) | 2
+	_ = match(1) + Holder{value: 2}.value
+	_ = match(1) + index(Holder{value: 2})
+	_ = match(1) + result() or { 0 }
+	consume(match(1) | 2, Holder{value: 3})
+	_ = (match(1) + 2)
+	_ = [match(1) + 2]
+	if true { _ = match(1) == 1 }
+}
+'
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('match_keyword_infix.v', source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	assert a.nodes.count(it.kind == .match_stmt) == 0
 }

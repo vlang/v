@@ -132,8 +132,14 @@ fn (mut t Transformer) transform_for_body(id flat.NodeId, node flat.Node) []flat
 			guarded_body << stmt
 		}
 		not_cond := t.make_prefix(.not, t.make_paren(new_cond))
-		break_block := t.make_block([t.a.add(.break_stmt)])
-		guarded_body << t.make_if(not_cond, break_block, t.make_block([]flat.NodeId{}))
+		// The condition guard has no source scope or loop-control cleanup site.
+		// Its break still runs any defers registered by the condition prelude.
+		condition_break := t.a.add_node(flat.Node{
+			kind:  .break_stmt
+			flags: flat.node_flags(true, false)
+		})
+		break_block := t.make_block_skip_scope_drops([condition_break])
+		guarded_body << t.make_if_with_skip_ownership_drops(not_cond, break_block, t.make_empty())
 		for stmt in new_body {
 			guarded_body << stmt
 		}
@@ -1027,7 +1033,9 @@ fn (t &Transformer) iterator_for_in_info(iter_type_id u32) ?IteratorForInInfo {
 		&& !for_iter_type_has_generic_placeholder(clean) && info.name.contains('.') {
 		method_syntax := flat.source_type_syntax(flat.source_type_id(info.name))
 		receiver := flat.source_type_syntax(method_syntax.qualifier())
-		mut concrete_receiver := clean
+		// Keep the declaring module from the resolved method. The iterator's
+		// source spelling can be unqualified inside that module.
+		mut concrete_receiver := method_syntax.qualifier()
 		if receiver.generic_app_valid() && syntax.generic_app_args().len > 0 {
 			mut parts := [receiver.generic_app_base()]
 			parts << syntax.generic_app_args()
@@ -1404,8 +1412,16 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 		// An active option/sum smartcast has already selected the collection payload.
 		// Only add the implicit optional guard when `container` is still the wrapper.
 		if payload_type == iter_type_id && !container_has_smartcast {
-			optional_container = container
-			container = t.make_selector(container, 'value', iter_type_id)
+			if view_param := t.unwrapped_mut_optional_view_param(container_id) {
+				// A `mut ?T` parameter stores `?&T`. Iterate through the caller's
+				// payload so both reads and `for mut` writes use its actual storage.
+				optional_container = t.mut_optional_view_storage(view_param)
+				container = t.make_prefix(.mul, t.mut_optional_view_payload_ref(view_param))
+				t.set_node_typ(int(container), view_param.payload)
+			} else {
+				optional_container = container
+				container = t.make_selector(container, 'value', iter_type_id)
+			}
 		}
 	}
 	container_type_source_id := t.comptime_normalize_type_alias_chain(t.node_type(container))
@@ -1526,7 +1542,14 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 		t.make_selector(container, 'len', flat.source_type_int)
 	}
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
-	cond := t.make_infix(.lt, t.make_ident(idx_name), len_expr)
+	index_cond := t.make_infix(.lt, t.make_ident(idx_name), len_expr)
+	// The body can clear an optional container. Recheck it before reading the
+	// next length, especially when a mutable option stores a payload pointer.
+	cond := if int(optional_container) >= 0 {
+		t.make_infix(.logical_and, t.make_selector(optional_container, 'ok', flat.source_type_bool), index_cond)
+	} else {
+		index_cond
+	}
 	post := t.make_expr_stmt(t.make_postfix(t.make_ident(idx_name), .inc))
 	mut elem_expr := if elem_needs_ref && flat.source_type_shape(actual_iter_type).has(.array_type) {
 		t.array_get_ptr(container, t.make_ident(idx_name), elem_type)

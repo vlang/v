@@ -201,6 +201,13 @@ The server also publishes these, readable without a tool call:
 | `v://version` | the compiler version |
 | `v://help/<topic>` | a `v help` topic |
 | `v://docs/language` | the language reference, the whole `doc/docs.md` |
+| `skill://<name>/<path>` | a file of a bundled agent skill |
+
+`skills/list` lists the bundled skills; `skills/get` takes a listed
+`skill://<name>/SKILL.md` URI and returns its metadata and file manifest.
+Use `resources/read` for a listed file, such as
+`skill://v-mcp/references/TOOLS.md`. Use `resources/directory/read` with
+`skill://v-mcp/references` to list that directory's direct children.
 
 And it publishes its model instructions at initialization, which describe the
 working order. The same text is what `v mcp serve --instructions` prints.
