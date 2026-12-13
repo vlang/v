@@ -349,8 +349,8 @@ fn test_ceil() {
 	// 	f := ceil(vf_[i])
 	// 	assert alike(ceil_[i], f)
 	// }
-	vfceil_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
-	ceil_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
+	vfceil_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
+	ceil_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
 	for i := 0; i < vfceil_sc_.len; i++ {
 		f := ceil(vfceil_sc_[i])
 		assert alike(ceil_sc_[i], f)
@@ -424,8 +424,8 @@ fn test_floor() {
 		f := floor(vf_[i])
 		assert alike(floor_[i], f)
 	}
-	vfceil_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
-	ceil_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
+	vfceil_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
+	ceil_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
 	for i := 0; i < vfceil_sc_.len; i++ {
 		f := floor(vfceil_sc_[i])
 		assert alike(ceil_sc_[i], f)
@@ -511,8 +511,8 @@ fn test_mod() {
 }
 
 fn test_cbrt() {
-	cbrts := [2.0, 10, 56]
-	for idx, i in [8.0, 1000, 175_616] {
+	cbrts := [2.0, 10, 56]!
+	for idx, i in [8.0, 1000, 175_616]! {
 		assert cbrt(i) == cbrts[idx]
 	}
 }
@@ -687,8 +687,8 @@ fn test_log() {
 		f := log(a)
 		assert log_[i] == f
 	}
-	vflog_sc_ := [inf(-1), -pi, copysign(0, -1), 0, 1, inf(1), nan()]
-	log_sc_ := [nan(), nan(), inf(-1), inf(-1), 0, inf(1), nan()]
+	vflog_sc_ := [inf(-1), -pi, copysign(0, -1), 0, 1, inf(1), nan()]!
+	log_sc_ := [nan(), nan(), inf(-1), inf(-1), 0, inf(1), nan()]!
 	f := log(10)
 	assert f == ln10
 	for i := 0; i < vflog_sc_.len; i++ {
@@ -703,8 +703,8 @@ fn test_log10() {
 		f := log10(a)
 		assert veryclose(log10_[i], f)
 	}
-	vflog_sc_ := [inf(-1), -pi, copysign(0, -1), 0, 1, inf(1), nan()]
-	log_sc_ := [nan(), nan(), inf(-1), inf(-1), 0, inf(1), nan()]
+	vflog_sc_ := [inf(-1), -pi, copysign(0, -1), 0, 1, inf(1), nan()]!
+	log_sc_ := [nan(), nan(), inf(-1), inf(-1), 0, inf(1), nan()]!
 	for i := 0; i < vflog_sc_.len; i++ {
 		f := log10(vflog_sc_[i])
 		assert alike(log_sc_[i], f)
@@ -858,14 +858,14 @@ fn test_sincos() {
 		assert veryclose(sin_[i], f)
 		assert veryclose(cos_[i], g)
 	}
-	vfsin_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
-	sin_sc_ := [nan(), copysign(0, -1), 0, nan(), nan()]
+	vfsin_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
+	sin_sc_ := [nan(), copysign(0, -1), 0, nan(), nan()]!
 	for i := 0; i < vfsin_sc_.len; i++ {
 		f, _ := sincos(vfsin_sc_[i])
 		assert alike(sin_sc_[i], f)
 	}
-	vfcos_sc_ := [inf(-1), inf(1), nan()]
-	cos_sc_ := [nan(), nan(), nan()]
+	vfcos_sc_ := [inf(-1), inf(1), nan()]!
+	cos_sc_ := [nan(), nan(), nan()]!
 	for i := 0; i < vfcos_sc_.len; i++ {
 		_, f := sincos(vfcos_sc_[i])
 		assert alike(cos_sc_[i], f)
@@ -894,8 +894,8 @@ fn test_sqrt() {
 		f = sqrt(a)
 		assert veryclose(sqrt_[i], f)
 	}
-	vfsqrt_sc_ := [inf(-1), -pi, copysign(0, -1), 0, inf(1), nan()]
-	sqrt_sc_ := [nan(), nan(), copysign(0, -1), 0, inf(1), nan()]
+	vfsqrt_sc_ := [inf(-1), -pi, copysign(0, -1), 0, inf(1), nan()]!
+	sqrt_sc_ := [nan(), nan(), copysign(0, -1), 0, inf(1), nan()]!
 	for i := 0; i < vfsqrt_sc_.len; i++ {
 		mut f := sqrt(vfsqrt_sc_[i])
 		assert alike(sqrt_sc_[i], f)
@@ -909,8 +909,8 @@ fn test_tan() {
 		f := tan(vf_[i])
 		assert veryclose(tan_[i], f)
 	}
-	vfsin_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
-	sin_sc_ := [nan(), copysign(0, -1), 0, nan(), nan()]
+	vfsin_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
+	sin_sc_ := [nan(), copysign(0, -1), 0, nan(), nan()]!
 	// same special cases as sin
 	for i := 0; i < vfsin_sc_.len; i++ {
 		f := tan(vfsin_sc_[i])
@@ -923,8 +923,8 @@ fn test_tanh() {
 		f := tanh(vf_[i])
 		assert veryclose(tanh_[i], f)
 	}
-	vftanh_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
-	tanh_sc_ := [f64(-1), copysign(0, -1), 0, 1, nan()]
+	vftanh_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
+	tanh_sc_ := [f64(-1), copysign(0, -1), 0, 1, nan()]!
 	for i := 0; i < vftanh_sc_.len; i++ {
 		f := tanh(vftanh_sc_[i])
 		assert alike(tanh_sc_[i], f)
@@ -936,8 +936,8 @@ fn test_trunc() {
 	// 	f := trunc(vf_[i])
 	// 	assert alike(trunc_[i], f)
 	// }
-	vfceil_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
-	ceil_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
+	vfceil_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
+	ceil_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
 	for i := 0; i < vfceil_sc_.len; i++ {
 		f := trunc(vfceil_sc_[i])
 		assert alike(ceil_sc_[i], f)
