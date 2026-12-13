@@ -6,8 +6,8 @@ const one_byte_payload = [u8(0xaa)]
 const two_byte_payload = [u8(0x01), 0x02]
 
 fn test_parse_frame_padding_collapses_run() {
-	buf := [u8(0x00), 0x00, 0x00, 0x01]
-	frame, n := parse_frame(buf)!
+	buf := [u8(0x00), 0x00, 0x00, 0x01]!
+	frame, n := parse_frame(buf[..])!
 	assert n == 3
 	match frame {
 		PaddingFrame {
@@ -20,8 +20,8 @@ fn test_parse_frame_padding_collapses_run() {
 }
 
 fn test_parse_frame_ping() {
-	buf := [u8(0x01)]
-	frame, n := parse_frame(buf)!
+	buf := [u8(0x01)]!
+	frame, n := parse_frame(buf[..])!
 	assert n == 1
 	match frame {
 		PingFrame {}
@@ -32,8 +32,8 @@ fn test_parse_frame_ping() {
 }
 
 fn test_parse_frame_handshake_done() {
-	buf := [u8(0x1e)]
-	frame, n := parse_frame(buf)!
+	buf := [u8(0x1e)]!
+	frame, n := parse_frame(buf[..])!
 	assert n == 1
 	match frame {
 		HandshakeDoneFrame {}
@@ -44,14 +44,14 @@ fn test_parse_frame_handshake_done() {
 }
 
 fn test_parse_frame_crypto_round_trip() {
-	data := [u8(0xde), 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03]
-	encoded := encode_crypto_frame(1234, data)!
+	data := [u8(0xde), 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03]!
+	encoded := encode_crypto_frame(1234, data[..])!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
 	match frame {
 		CryptoFrame {
 			assert frame.offset == 1234
-			assert frame.data == data
+			assert frame.data == data[..]
 		}
 		else {
 			assert false, 'expected a CryptoFrame'
@@ -267,8 +267,10 @@ fn test_parse_frame_rejects_unknown_frame_type() {
 	// RFC 9000 §12.4: an unknown frame type is FRAME_ENCODING_ERROR. Every
 	// type RFC 9000 defines (0x00-0x1e) is now parsed, so 0x1f and an
 	// extension-range type stand in for "unknown".
-	for typ in [u8(0x1f), u8(0x30)] {
-		parse_frame([typ]) or {
+	types := [u8(0x1f), 0x30]!
+	for typ in types {
+		buf := [typ]!
+		parse_frame(buf[..]) or {
 			assert err.code() == int(quic_error_frame_encoding), err.msg()
 			assert err.msg().contains('unknown frame type')
 			continue
@@ -296,7 +298,8 @@ fn test_parse_frame_rejects_empty_buffer() {
 }
 
 fn test_parse_frames_multiple_in_sequence() {
-	crypto := encode_crypto_frame(0, [u8(0xaa), 0xbb])!
+	data := [u8(0xaa), 0xbb]!
+	crypto := encode_crypto_frame(0, data[..])!
 	mut buf := []u8{len: 2, cap: 3 + crypto.len} // 2 bytes of PADDING
 	buf << u8(0x01) // PING
 	buf << crypto
@@ -323,7 +326,7 @@ fn test_parse_frames_multiple_in_sequence() {
 	match frame2 {
 		CryptoFrame {
 			assert frame2.offset == 0
-			assert frame2.data == [u8(0xaa), 0xbb]
+			assert frame2.data == data[..]
 		}
 		else {
 			assert false, 'expected frames[2] to be CryptoFrame'
@@ -442,8 +445,8 @@ fn test_scaled_ack_delay_micros() {
 }
 
 fn test_stream_frame_round_trip_implicit_offset_and_length() {
-	data := [u8(1), 2, 3, 4, 5]
-	encoded := encode_stream_frame(4, 0, data, false, true)!
+	data := [u8(1), 2, 3, 4, 5]!
+	encoded := encode_stream_frame(4, 0, data[..], false, true)!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
 	match frame {
@@ -451,7 +454,7 @@ fn test_stream_frame_round_trip_implicit_offset_and_length() {
 			assert frame.stream_id == 4
 			assert frame.offset == 0
 			assert frame.fin == false
-			assert frame.data == data
+			assert frame.data == data[..]
 		}
 		else {
 			assert false, 'expected a StreamFrame'
@@ -460,8 +463,8 @@ fn test_stream_frame_round_trip_implicit_offset_and_length() {
 }
 
 fn test_stream_frame_with_explicit_offset_and_fin() {
-	data := [u8(9), 8, 7]
-	encoded := encode_stream_frame(8, 200, data, true, true)!
+	data := [u8(9), 8, 7]!
+	encoded := encode_stream_frame(8, 200, data[..], true, true)!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
 	match frame {
@@ -469,7 +472,7 @@ fn test_stream_frame_with_explicit_offset_and_fin() {
 			assert frame.stream_id == 8
 			assert frame.offset == 200
 			assert frame.fin == true
-			assert frame.data == data
+			assert frame.data == data[..]
 		}
 		else {
 			assert false, 'expected a StreamFrame'
@@ -482,8 +485,8 @@ fn test_stream_frame_without_length_consumes_rest_of_buffer_and_ends_packet() {
 	// packet (RFC 9000 §19.8) -- confirm parse_frames correctly treats it
 	// as consuming everything remaining, ending the loop cleanly rather
 	// than erroring or leaving bytes unconsumed.
-	data := [u8(0xaa), 0xbb, 0xcc, 0xdd]
-	stream := encode_stream_frame(0, 0, data, false, false)!
+	data := [u8(0xaa), 0xbb, 0xcc, 0xdd]!
+	stream := encode_stream_frame(0, 0, data[..], false, false)!
 	mut buf := []u8{cap: 1 + stream.len}
 	buf << u8(0x01) // PING first
 	buf << stream
@@ -500,7 +503,7 @@ fn test_stream_frame_without_length_consumes_rest_of_buffer_and_ends_packet() {
 	frame1 := frames[1]
 	match frame1 {
 		StreamFrame {
-			assert frame1.data == data
+			assert frame1.data == data[..]
 		}
 		else {
 			assert false, 'expected frames[1] to be StreamFrame'
@@ -542,7 +545,8 @@ fn test_encode_stream_frame_rejects_offset_plus_length_exceeding_varint_max() {
 // and wrap to a small value for an offset this close to u64::MAX, silently
 // passing the very check meant to reject it.
 fn test_encode_stream_frame_rejects_offset_near_u64_max_without_overflow() {
-	encode_stream_frame(0, max_u64 - 3, [u8(0xaa), 0xbb, 0xcc, 0xdd, 0xee], false, true) or {
+	data := [u8(0xaa), 0xbb, 0xcc, 0xdd, 0xee]!
+	encode_stream_frame(0, max_u64 - 3, data[..], false, true) or {
 		assert err.msg().contains('2^62')
 		return
 	}
