@@ -18,12 +18,12 @@ fn test_data_frame_roundtrip() {
 }
 
 fn test_headers_frame_roundtrip() {
-	blob := [u8(0xaa), 0xbb, 0xcc]
-	encoded := encode_headers_frame(blob)!
+	blob := [u8(0xaa), 0xbb, 0xcc]!
+	encoded := encode_headers_frame(blob[..])!
 	frame := decode_h3_frame_payload(h3_frame_headers, encoded[2..])!
 	match frame {
 		HeadersFrame {
-			assert frame.encoded_field_section == blob
+			assert frame.encoded_field_section == blob[..]
 		}
 		else {
 			assert false, 'expected HeadersFrame'
@@ -45,8 +45,8 @@ fn test_cancel_push_frame_roundtrip() {
 }
 
 fn test_cancel_push_frame_rejects_trailing_bytes() {
-	payload := [u8(42), 0xff] // push ID followed by one stray byte
-	if _ := decode_h3_frame_payload(h3_frame_cancel_push, payload) {
+	payload := [u8(42), 0xff]! // push ID followed by one stray byte
+	if _ := decode_h3_frame_payload(h3_frame_cancel_push, payload[..]) {
 		assert false, 'expected an error for trailing bytes'
 	} else {
 		assert err.code() == int(H3ErrorCode.frame_error)
@@ -99,12 +99,13 @@ fn test_push_promise_frame_decode_only() {
 	// build the payload by hand to exercise the decode path a client still
 	// needs when RECEIVING one from a server.
 	mut payload := encode_varint(77)! // push id
-	payload << [u8(0xde), 0xad, 0xbe, 0xef] // opaque encoded field section
+	field_section := [u8(0xde), 0xad, 0xbe, 0xef]!
+	payload << field_section[..]
 	frame := decode_h3_frame_payload(h3_frame_push_promise, payload)!
 	match frame {
 		PushPromiseFrame {
 			assert frame.push_id == 77
-			assert frame.encoded_field_section == [u8(0xde), 0xad, 0xbe, 0xef]
+			assert frame.encoded_field_section == field_section[..]
 		}
 		else {
 			assert false, 'expected PushPromiseFrame'
@@ -153,10 +154,10 @@ fn test_settings_frame_rejects_duplicate_identifier() {
 
 fn test_settings_frame_rejects_reserved_h2_carryover_identifiers() {
 	reserved_ids := [u64(0x00), 0x02, 0x03, 0x04, 0x05]!
-	mut payload := [u8(0), 1] // one-byte identifier and value
+	mut payload := [u8(0), 1]! // one-byte identifier and value
 	for id in reserved_ids {
 		payload[0] = u8(id)
-		if _ := decode_h3_frame_payload(h3_frame_settings, payload) {
+		if _ := decode_h3_frame_payload(h3_frame_settings, payload[..]) {
 			assert false, 'expected an error for reserved identifier 0x${id.hex()}'
 		} else {
 			assert err.code() == int(H3ErrorCode.settings_error)
@@ -231,7 +232,8 @@ fn test_decode_grease_frame_type_is_ignored_not_rejected() {
 fn test_decode_genuinely_unknown_frame_type_is_ignored_not_rejected() {
 	// 0x0a/0x0b/0x0c sit in the gap between the H2-carryover reserved set
 	// and MAX_PUSH_ID (0x0d) -- not defined, not grease, not H2-reserved.
-	frame := decode_h3_frame_payload(0x0a, [u8(9), 9])!
+	payload := [u8(9), 9]!
+	frame := decode_h3_frame_payload(0x0a, payload[..])!
 	match frame {
 		H3RawFrame {
 			assert frame.frame_type == 0x0a
@@ -351,9 +353,9 @@ fn test_h3_frame_decoder_huge_declared_length_with_insufficient_bytes_does_not_p
 }
 
 fn test_h3_frame_decoder_returns_error_for_reserved_frame_type_and_stops_consuming() {
-	buf := [u8(0x06), 0] // reserved (PING carryover), zero-length payload
+	buf := [u8(0x06), 0]! // reserved (PING carryover), zero-length payload
 	mut d := new_h3_frame_decoder()
-	d.push(buf)
+	d.push(buf[..])
 	if _ := d.next() {
 		assert false, 'expected an error for a reserved frame type'
 	} else {
