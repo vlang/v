@@ -121,6 +121,19 @@ fn test_is_insert_stmt_skips_output_in_comments() {
 	// A comment between the keyword and the list does not hide the clause.
 	assert !is_insert_stmt('INSERT INTO "t" ("a") OUTPUT /* row */ INSERTED."id" VALUES (?)')
 	assert !is_insert_stmt('INSERT INTO "t" ("a") OUTPUT -- row\nINSERTED."id" VALUES (?)')
+	// Block comments nest in T-SQL.
+	assert is_insert_stmt('INSERT INTO "t" /* a /* OUTPUT */ b */ ("a") VALUES (?)')
+	// A bare trailing OUTPUT carries no expression list.
+	assert is_insert_stmt('INSERT INTO "t" ("a") VALUES (?) OUTPUT')
+}
+
+fn test_is_insert_stmt_handles_escaped_identifier_delimiters() {
+	// The closing delimiter is escaped by doubling: ]] inside [...], "" inside
+	// "...". Both identifiers contain `output`.
+	assert is_insert_stmt('INSERT INTO [out]]put] ("a") VALUES (?)')
+	assert is_insert_stmt('INSERT INTO "out""put" ("a") VALUES (?)')
+	// The escaped identifier does not swallow the real clause after it.
+	assert !is_insert_stmt('INSERT INTO [out]]put] ("a") OUTPUT INSERTED."id" VALUES (?)')
 }
 
 fn test_is_insert_stmt_ignores_output_in_string_literal() {

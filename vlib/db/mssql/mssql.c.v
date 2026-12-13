@@ -140,13 +140,19 @@ fn has_output_clause(q string) bool {
 			continue
 		}
 		if c == `"` || c == `[` {
-			// Skip quoted identifiers like "output" or [inserted].
+			// Skip quoted identifiers like "output" or [inserted]. The closing
+			// delimiter is escaped by doubling it: ]] or "".
 			close := if c == `"` { `"` } else { `]` }
 			i++
-			for i < upper.len && upper[i] != close {
-				i++
-			}
-			if i < upper.len {
+			for i < upper.len {
+				if upper[i] == close {
+					if i + 1 < upper.len && upper[i + 1] == close {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
 				i++
 			}
 			continue
@@ -162,7 +168,16 @@ fn has_output_clause(q string) bool {
 				}
 			}
 			if upper[i..j] == 'OUTPUT' {
-				return true
+				// A bare trailing OUTPUT carries no expression list and is not
+				// a row-returning clause.
+				mut k := j
+				for k < upper.len
+					&& (upper[k] == ` ` || upper[k] == `\t` || upper[k] == `\r` || upper[k] == `\n`) {
+					k++
+				}
+				if k < upper.len && upper[k] != `;` {
+					return true
+				}
 			}
 			i = j
 			continue
