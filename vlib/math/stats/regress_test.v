@@ -88,7 +88,7 @@ fn test_multimode_uses_value_equality_and_first_seen_order() {
 }
 
 fn test_normal_dist_invalid_and_extreme_tail_inputs() {
-	for std in [-1.0, math.nan(), math.inf(1)] {
+	for std in [-1.0, math.nan(), math.inf(1)]! {
 		if _ := new_normal_dist(0.0, std) {
 			assert false
 		} else {

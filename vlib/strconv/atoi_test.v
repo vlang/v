@@ -529,7 +529,7 @@ fn test_parse_explicit_base_rejects_underscores() {
 			} else {
 				assert err.msg().contains('syntax error'), err.msg()
 			}
-			for signed in [c.input, '+' + c.input, '-' + c.input] {
+			for signed in [c.input, '+' + c.input, '-' + c.input]! {
 				if value := strconv.parse_int(signed, c.base, bit_size) {
 					assert false, 'parse_int("${signed}", ${c.base}, ${bit_size}) returned ${value}'
 				} else {
@@ -615,7 +615,7 @@ fn test_parse_base_zero_prefix_requires_digits() {
 		if parsed := strconv.parse_uint(input, 0, 64) {
 			assert false, '${input} parsed as ${parsed}'
 		}
-		for signed in [input, '+' + input, '-' + input] {
+		for signed in [input, '+' + input, '-' + input]! {
 			if parsed := strconv.parse_int(signed, 0, 64) {
 				assert false, '${signed} parsed as ${parsed}'
 			}

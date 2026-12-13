@@ -75,7 +75,7 @@ fn test_zfill_sign_and_unicode() {
 }
 
 fn test_zfill_preserves_body_bytes_after_sign() {
-	for sign in [u8(`+`), u8(`-`)] {
+	for sign in [u8(`+`), u8(`-`)]! {
 		input := [sign, u8(0xff), u8(0)].bytestr()
 		expected := [sign, u8(`0`), u8(`0`), u8(0xff), u8(0)].bytestr()
 		assert zfill(input, 5) == expected

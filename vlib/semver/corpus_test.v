@@ -440,7 +440,7 @@ fn test_partial_comparators_in_each_position() {
 	]
 	for c in cases {
 		ver := semver.from(c.version) or { panic(err) }
-		for range in [c.range, c.range.split(' ').reverse().join(' ')] {
+		for range in [c.range, c.range.split(' ').reverse().join(' ')]! {
 			assert ver.satisfies(range) == c.match, '${c.version} ${range}'
 		}
 	}
