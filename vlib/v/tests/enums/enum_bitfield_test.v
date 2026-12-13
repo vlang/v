@@ -114,3 +114,24 @@ fn test_enum_bitfield_clear_all() {
 	assert !a.perm.has(.write)
 	assert !a.perm.has(.other)
 }
+
+@[flag]
+pub enum Fill {
+	crash
+}
+
+fn font_path() string {
+	$if dragonfly {
+		fonts := ['test', 'test/2']
+		if true {
+			return fonts[0]
+		}
+	}
+	return ''
+}
+
+fn test_compilation() {
+	a := Fill.crash
+	println(a)
+	assert true
+}
