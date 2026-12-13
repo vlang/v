@@ -97,10 +97,11 @@ fn test_scoped_text_scan_finds_borrowed_text_in_unscoped_payloads() {
 		assert hi > lo
 		assert !transform_scope_owns(scope, node.value.str)
 		assert !transform_scope_owns(scope, node.payload_ptr())
-		assert node_has_any_scoped_text(&node, [scope], lo, hi)
+		mut gap := ScopedTextInterval{}
+		assert node_has_any_scoped_text(&node, [scope], lo, hi, mut gap)
 		plain := flat.Node{ kind: .ident, value: 'unscoped' }
-		assert !node_has_any_scoped_text(&plain, [scope], lo, hi)
-		assert !text_pointer_in_scopes(unsafe { nil }, [scope], lo, hi)
+		assert !node_has_any_scoped_text(&plain, [scope], lo, hi, mut gap)
+		assert !text_pointer_in_scopes(unsafe { nil }, [scope], lo, hi, mut gap)
 		transform_worker_scope_free(scope)
 	}
 }
@@ -471,4 +472,48 @@ fn test_scoped_worker_keeps_extended_call_param_index_private() {
 	assert master.call_param_types_decl_index.len == index_count
 	transform_worker_scope_free(scope)
 	assert (master.call_param_types_from_decl('source') or { panic('missing source') }).len == 0
+}
+
+fn test_scoped_text_gap_excludes_blocks_of_every_helper() {
+	$if prealloc {
+		outside := 'unowned'.clone()
+		first := transform_worker_scope_begin(true)
+		left := 'first'.clone()
+		transform_worker_scope_leave(first)
+		second := transform_worker_scope_begin(true)
+		right := 'second'.clone()
+		transform_worker_scope_leave(second)
+		scopes := [first, second]
+		mut gap := ScopedTextInterval{}
+		// Force a lookup even if the original allocation lies outside both arenas.
+		assert !scan_text_pointer(outside.str, scopes, mut gap)
+		assert uint(outside.str) >= gap.lo && uint(outside.str) < gap.hi
+		lo, hi := scopes_address_range(scopes)
+		assert text_pointer_in_scopes(right.str, scopes, lo, hi, mut gap)
+		assert text_pointer_in_scopes(left.str, scopes, lo, hi, mut gap)
+		transform_worker_scope_free(second)
+		transform_worker_scope_free(first)
+	}
+}
+
+fn test_unchanged_child_needs_no_relocation() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	left := t.make_ident('left')
+	right := t.make_ident('right')
+	parent := t.make_assign(left, right)
+	t.shared_base_children = a.children.len
+	slot := int(a.nodes[int(parent)].children_start)
+	t.rewrite_child_slot(parent, slot, left)
+	assert t.inplace_child_log.len == 0
+	replacement := t.make_ident('new_left')
+	t.rewrite_child_slot(parent, slot, replacement)
+	t.rewrite_child_slot(parent, slot, replacement)
+	assert t.inplace_child_log.len == 1
+	assert t.inplace_child_log[0].child == replacement
+	assert a.children[slot] == replacement
+	t.rewrite_child_slot(parent, slot, left)
+	assert t.inplace_child_log.len == 2
+	assert t.inplace_child_log[1].child == left
 }

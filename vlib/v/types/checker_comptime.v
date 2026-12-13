@@ -2781,8 +2781,16 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 	if node.kind == .array_init {
 		tc.check_missing_array_init_interface_type_args(id, node)
 		tc.check_array_init(id, node)
-		if unalias_type(tc.resolve_type(id)) is Array && tc.array_init_may_allocate(node) {
+		array_type := unalias_type(tc.resolve_type(id))
+		if array_type is Array && tc.array_init_may_allocate(node) {
 			tc.warn_alloc('array initialization', id, node.pos)
+		}
+		if array_type is Array || array_type is ArrayFixed {
+			// `[]datatypes.Set[S]{len: 1}` stores maps with a struct key.
+			mut seen := []u32{}
+			if key := tc.unsupported_struct_map_key(array_type, mut seen, 0) {
+				tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, node.pos)
+			}
 		}
 		$if ownership ? {
 			if !tc.ownership_aggregate_consumption_deferred(id) {
@@ -3110,9 +3118,11 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 			&& node.children_count == 0 {
 			tc.record_error_at(.unknown_type, 'cannot use Result type as map value type', id, node.pos)
 		}
-		if map_type is Map && unalias_type(map_type.key_type) is Struct {
-			if map_type.key_type.source_type_id() != comptime_source_type_any {
-				tc.record_error_at(.unknown_type, 'map key type `${map_type.key_type.name()}` not supported', id, node.pos)
+		if map_type is Map {
+			// The key, or a value such as `datatypes.Set[S]` that stores a map.
+			mut seen := []u32{}
+			if key := tc.unsupported_struct_map_key(map_type, mut seen, 0) {
+				tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, node.pos)
 			}
 		}
 		if !has_unhandled_result {
@@ -5467,7 +5477,9 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	child_id := tc.a.child(&node, 0)
 	target := tc.parse_type(node.source_value_id())
 	cast_child := tc.a.node(child_id)
-	if cast_child.kind in [.array_literal, .array_init]
+	if cast_child.kind == .empty {
+		// `Type()` has no value to check; it is reported below, after the target type.
+	} else if cast_child.kind in [.array_literal, .array_init]
 		&& array_like_elem_type(unalias_type(target)) != none {
 		tc.annotate_expected_expr(child_id, unalias_type(target))
 		tc.check_node_with_expected_context(child_id, unalias_type(target))
@@ -5532,6 +5544,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 			tc.interface_generic_params[qualified] or { []u32{} }
 		}
 		if params.len > 0 {
+			if cast_child.kind == .empty {
+				tc.check_cast_without_argument(id, node, target)
+				return
+			}
 			actual := tc.resolve_type(child_id)
 			actual_name_id := method_type_name(unwrap_pointer(actual))
 			interface_name := if generic_name_id in tc.interface_names {
@@ -5597,6 +5613,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	if target is Alias && target.base_type is OptionType
 		&& !flat.source_type_shape(node.source_value_id()).has(.option_type) {
 		tc.record_error(.assignment_mismatch, 'alias to Option type requires to be used as Option type (?${node.value_text()}(...))', id)
+		return
+	}
+	if cast_child.kind == .empty {
+		tc.check_cast_without_argument(id, node, target)
 		return
 	}
 	actual := tc.resolve_type(child_id)
@@ -6589,6 +6609,10 @@ fn (mut tc TypeChecker) record_interface_implementation_error_with_mut_receiver(
 			missing_methods = true
 			continue
 		}
+		if tc.is_declared_unsafe_fn(actual_key) && !tc.is_declared_unsafe_fn(expected_key) {
+			tc.record_error_at(kind, '`${actual_display}` cannot implement method `${method}` of interface `${expected_display}` with an `@[unsafe]` method', id, pos)
+			return true
+		}
 		expected_params, expected_ret := tc.specialized_interface_method_signature(expected.source_type_id(),
 			expected_key)
 		mut message := ''
@@ -6915,6 +6939,20 @@ fn (tc &TypeChecker) source_enclosing_fn_has_generic_param(id flat.NodeId, name 
 		search_start = close + 1
 	}
 	return false
+}
+
+// check_cast_without_argument reports a type cast with empty parentheses, like `Struct()`
+// or `int()`. The parser recovers from the missing value with an empty child, which
+// code generation would otherwise lower to an invalid cast of `0`.
+fn (mut tc TypeChecker) check_cast_without_argument(id flat.NodeId, node flat.Node, target Type) {
+	type_name := if node.value_text().len > 0 { node.value_text() } else { target.name() }
+	hint := if struct_type_from_type(target) != none {
+		'use `${type_name}{}` to create a struct'
+	} else {
+		'use e.g. `${type_name}(x)`'
+	}
+	tc.record_error_at(.assignment_mismatch, 'type cast `${type_name}()` is missing its argument, ${hint}',
+		id, node.pos)
 }
 
 fn (mut tc TypeChecker) check_cast_to_string(id flat.NodeId, node flat.Node, child_id flat.NodeId, actual Type, target Type) bool {
@@ -9510,8 +9548,21 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 	if node.op in [.eq, .ne] && (lhs_is_none || rhs_is_none) {
 		other_type := if lhs_is_none { rhs_type } else { lhs_type }
 		clean_other := unalias_type(other_type)
-		// A wrapped Result compares with `none` by its success, as before.
-		if clean_other !is OptionType && clean_other !is ResultType && clean_other !is Unknown {
+		// A wrapped Result compares with `none` by its success, as before. A variable,
+		// field or element may read as its smartcast payload type (`if v[0] is Foo {
+		// assert v[0] != none }` with `v []?Sum`), so only reject other expressions.
+		mut other_id := if lhs_is_none { rhs_id } else { lhs_id }
+		for tc.valid_node_id(other_id) && tc.a.node(other_id).kind == .paren
+			&& tc.a.node(other_id).children_count > 0 {
+			other_id = tc.a.child(tc.a.node(other_id), 0)
+		}
+		other_kind := if tc.valid_node_id(other_id) {
+			tc.a.node(other_id).kind
+		} else {
+			flat.NodeKind.empty
+		}
+		if clean_other !is OptionType && clean_other !is ResultType && clean_other !is Unknown
+			&& other_kind !in [.ident, .selector, .index] {
 			op := infix_operator_name(node.op) or { '' }
 			tc.record_error_at(.condition_mismatch, 'cannot compare with `none` because `${other_type.name()}` is not an Option', id, tc.infix_operator_pos(node, op))
 		}
@@ -16540,6 +16591,10 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 			}
 		} else if elem_type := tc.iterator_for_in_elem_type(clean) {
 			if info := tc.iterator_for_in_next_call_info(clean) {
+				if info.is_unsafe_interface_method && tc.unsafe_depth == 0
+					&& !tc.current_fn_declared_unsafe() && !tc.node_is_in_translated_file(container_id) {
+					tc.record_warning_at(.call_arg_mismatch, 'method `${info.name}` must be called from an `unsafe` block', container_id, container_node.pos)
+				}
 				symbol_id, _ := tc.intern_symbol(info.name)
 				tc.record_direct_dependency(symbol_id)
 			}
@@ -17840,6 +17895,11 @@ fn (mut tc TypeChecker) record_mutable_decl_branch_immutable_notices(id flat.Nod
 		return
 	}
 	typ := unalias_type(tc.resolve_type(id))
+	// Fixed arrays own their element storage. A value copy cannot create a
+	// mutable alias unless the copied elements themselves hold shared storage.
+	if typ is ArrayFixed && !tc.collection_copy_shares_storage(typ) {
+		return
+	}
 	if typ is Array || typ is ArrayFixed || typ is Map {
 		tc.record_notice_at(.assignment_mismatch, 'left-side of assignment expects a mutable reference, but variable `${node.value}` is immutable, declare it with `mut` to make it mutable or clone it', id, tc.node_value_diagnostic_pos(id))
 	}
@@ -18146,7 +18206,8 @@ fn (tc &TypeChecker) receiver_builtin_name(id flat.NodeId) ?string {
 	if callee.kind != .selector || callee.children_count == 0 {
 		return none
 	}
-	receiver := unalias_type(tc.resolve_type(tc.a.child(callee, 0)))
+	// A `&map` or `&[]T` receiver names the same builtin method as the value.
+	receiver := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(callee, 0))))
 	mut qualified := ''
 	if receiver is Map {
 		qualified = 'map.${callee.value}'

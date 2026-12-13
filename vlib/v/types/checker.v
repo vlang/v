@@ -316,16 +316,17 @@ pub enum TypeErrorKind {
 // CallInfo stores call info metadata used by types.
 pub struct CallInfo {
 pub:
-	name                 string
-	params               []Type
-	shared_params        []bool
-	return_type          Type
-	has_receiver         bool
-	is_variadic          bool
-	is_c_variadic        bool
-	params_known         bool
-	has_implicit_veb_ctx bool
-	arg_offset           int
+	name                       string
+	params                     []Type
+	shared_params              []bool
+	return_type                Type
+	has_receiver               bool
+	is_variadic                bool
+	is_c_variadic              bool
+	params_known               bool
+	has_implicit_veb_ctx       bool
+	is_unsafe_interface_method bool
+	arg_offset                 int
 }
 
 // OwnershipCallResultSource records how a call argument can flow into a result projection.
@@ -776,6 +777,10 @@ mut:
 	imports            map[string]string
 	imports_name_mask  u64
 	imports_mask_ready bool
+	// own_module_alias is the short name by which a file of the dotted module
+	// own_module names its own module (register_own_module_short_name).
+	own_module_alias string
+	own_module       string
 }
 
 // TransformForkOverlay holds the call/fn-value resolutions a parallel-transform
@@ -1574,6 +1579,8 @@ pub mut:
 	// Names newly inserted into selected_file_called_fns and not yet chased by
 	// the transitive closure in collect_selected_file_called_fns_transitively.
 	selected_file_worklist []string
+	// Only a parallel body scan records its declaration edges directly.
+	selected_edges &SelectedFnEdges = unsafe { nil }
 	// The last path segment of every function signature key, armed for the
 	// duration of a reachability walk (see walk_fn_value_decl_key).
 	walk_fn_short_names &WalkFnShortNames = unsafe { nil }
@@ -1711,7 +1718,7 @@ mut:
 	preflight_node_ids        []i32
 	preflight_index_nodes_len int = -1
 	value_used_nodes          []bool
-	fn_check_costs            []i32
+	source_index              SourceWork
 	node_indexes_trusted      bool
 	has_goto_nodes            bool
 	// Memo of comptime_methods_loop_exists for the AST at comptime_methods_scan_ast.
@@ -2168,6 +2175,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		synthetic_top_level_type_ids:          tc.synthetic_top_level_type_ids
 		parsed_nodes_len:                      tc.parsed_nodes_len
 		parsed_parents:                        tc.parsed_parents
+		source_index:                          tc.source_index
 		value_used_nodes:                      tc.value_used_nodes
 		node_indexes_trusted:                  tc.node_indexes_trusted
 		preflight_node_ids:                    tc.preflight_node_ids
@@ -2759,11 +2767,22 @@ fn (mut tc TypeChecker) reset_node_cache_group(n int, group int) {
 }
 
 fn (mut tc TypeChecker) init_node_indexes(a &flat.FlatAst) {
+	tc.reserve_node_indexes(a)
+	tc.initialize_node_index_range(0, a.nodes.len)
+}
+
+fn (mut tc TypeChecker) reserve_node_indexes(a &flat.FlatAst) {
 	tc.invalidate_lexical_parent_memo()
 	tc.parsed_nodes_len = a.nodes.len
-	tc.parsed_parents = []flat.NodeId{len: a.nodes.len, init: flat.empty_node}
-	tc.value_used_nodes = []bool{len: a.nodes.len}
-	tc.fn_check_costs = if tc.building_v_fast { []i32{len: a.nodes.len} } else { []i32{} }
+	tc.parsed_parents = []flat.NodeId{cap: a.nodes.len}
+	tc.value_used_nodes = []bool{cap: a.nodes.len}
+	tc.source_index = SourceWork{}
+	// Each range is initialized before indexing its children. Cross-range
+	// edges are buffered until all ranges have finished.
+	unsafe {
+		tc.parsed_parents.grow_len(a.nodes.len)
+		tc.value_used_nodes.grow_len(a.nodes.len)
+	}
 	tc.declaration_attributes = map[int][]string{}
 	tc.declaration_attribute_kinds = map[int]u32{}
 	tc.insert_include_dirs_by_file = map[string][]string{}
@@ -2778,6 +2797,13 @@ fn (mut tc TypeChecker) init_node_indexes(a &flat.FlatAst) {
 	tc.comptime_methods_scan_ast = unsafe { nil }
 }
 
+fn (mut tc TypeChecker) initialize_node_index_range(start int, end int) {
+	for i in start .. end {
+		tc.parsed_parents[i] = flat.empty_node
+		tc.value_used_nodes[i] = false
+	}
+}
+
 struct ExternalNodeEdge {
 	child  flat.NodeId
 	parent flat.NodeId
@@ -2785,6 +2811,7 @@ struct ExternalNodeEdge {
 
 struct NodeIndexChunk {
 mut:
+	work                SourceWork
 	external_edges      []ExternalNodeEdge
 	external_value_uses []flat.NodeId
 	preflight_node_ids  []i32
@@ -2819,7 +2846,13 @@ fn (tc &TypeChecker) decl_assign_binds_strings_builder(a &flat.FlatAst, node &fl
 fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end int, collect_parents bool) NodeIndexChunk {
 	mut chunk := NodeIndexChunk{}
 	mut fn_cost := 0
-	profile_fn_costs := tc.fn_check_costs.len > 0
+	mut transform_cost := 0
+	profile_fn_costs := tc.building_v_fast && collect_parents
+	if profile_fn_costs {
+		chunk.work.functions = []FunctionCost{cap: (end - start) / 96}
+		chunk.work.events = []i32{cap: (end - start) / 64}
+		chunk.work.metadata = []i32{cap: (end - start) / 12}
+	}
 	for parent_idx in start .. end {
 		node := a.node(flat.NodeId(parent_idx))
 		// Only the few declarations that bind a builder have metadata to replay;
@@ -2846,6 +2879,27 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 				else { 0 }
 			}
 			fn_cost += node_cost
+			class := source_node_classes[int(node.kind)]
+			transform_cost += int(class & source_weight_mask)
+			if class & source_event != 0 {
+				chunk.work.events << parent_idx
+			}
+			if class & source_metadata != 0 {
+				chunk.work.metadata << parent_idx
+			}
+			if node.kind == .struct_init && node.source_value_id() in [
+				flat.source_type_id('struct'),
+				flat.source_type_id('union'),
+			] {
+				chunk.work.has_anonymous = true
+			}
+			if node.kind == .fn_decl {
+				chunk.work.functions << FunctionCost{parent_idx, fn_cost, transform_cost}
+			}
+			if class & source_boundary != 0 {
+				fn_cost = 0
+				transform_cost = 0
+			}
 		}
 		if node.kind == .goto_stmt {
 			chunk.has_goto_nodes = true
@@ -2874,28 +2928,37 @@ fn (mut tc TypeChecker) fill_node_indexes_range(a &flat.FlatAst, start int, end 
 				}
 				continue
 			}
-			if index_parents && parent_idx != idx && tc.parsed_parents[idx] == flat.empty_node {
-				tc.parsed_parents[idx] = flat.NodeId(parent_idx)
+			if index_parents && parent_idx != idx {
+				if tc.parsed_parents[idx] == flat.empty_node {
+					tc.parsed_parents[idx] = flat.NodeId(parent_idx)
+				} else if profile_fn_costs {
+					chunk.work.extra_parents << ExternalNodeEdge{child, flat.NodeId(parent_idx)}
+				}
 			}
 			if value_used {
 				tc.value_used_nodes[idx] = true
 			}
-		}
-		if node.kind == .fn_decl && parent_idx < tc.fn_check_costs.len {
-			tc.fn_check_costs[parent_idx] = fn_cost
-		}
-		if profile_fn_costs && node.kind in [.file, .module_decl, .struct_decl, .type_decl,
-			.interface_decl, .enum_decl, .import_decl, .const_decl, .global_decl, .fn_decl, .c_fn_decl] {
-			fn_cost = 0
 		}
 	}
 	return chunk
 }
 
 fn (mut tc TypeChecker) merge_node_index_chunk(chunk NodeIndexChunk) {
+	if tc.building_v_fast {
+		tc.source_index.functions << chunk.work.functions
+		tc.source_index.metadata << chunk.work.metadata
+		tc.source_index.events << chunk.work.events
+		tc.source_index.extra_parents << chunk.work.extra_parents
+		tc.source_index.has_anonymous = tc.source_index.has_anonymous || chunk.work.has_anonymous
+	}
 	for edge in chunk.external_edges {
 		idx := int(edge.child)
 		parent := tc.parsed_parents[idx]
+		if tc.building_v_fast && parent != flat.empty_node {
+			// Keep the later edge even if this range owns the earlier one.
+			later := if edge.parent > parent { edge.parent } else { parent }
+			tc.source_index.extra_parents << ExternalNodeEdge{edge.child, later}
+		}
 		if parent == flat.empty_node || edge.parent < parent {
 			tc.parsed_parents[idx] = edge.parent
 		}
@@ -2908,9 +2971,17 @@ fn (mut tc TypeChecker) merge_node_index_chunk(chunk NodeIndexChunk) {
 	tc.has_goto_nodes = tc.has_goto_nodes || chunk.has_goto_nodes
 }
 
-fn (tc &TypeChecker) publish_parsed_parents(a &flat.FlatAst) {
+fn (mut tc TypeChecker) publish_parsed_parents(a &flat.FlatAst) {
 	mut tree := unsafe { a }
 	tree.install_parent_index(tc.parsed_parents)
+	if tc.building_v_fast {
+		tc.source_index = SourceWork{
+			...tc.source_index
+			nodes:   a.nodes.data
+			version: a.parents_version
+			parents: tc.parsed_parents
+		}
+	}
 }
 
 // preflight_nodes reuses the parsed-tree scan while the node indexes are valid.
@@ -3037,6 +3108,7 @@ pub fn (mut tc TypeChecker) reuse_node_indexes_for_unchanged_ast(a &flat.FlatAst
 // invalidate_node_indexes stops trusting the node indexes, as after a rewrite
 // of the tree.
 pub fn (mut tc TypeChecker) invalidate_node_indexes() {
+	tc.source_index = SourceWork{}
 	tc.invalidate_lexical_parent_memo()
 	tc.node_indexes_trusted = false
 }
@@ -5117,6 +5189,7 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 			}
 			.module_decl {
 				tc.enter_module(node.value)
+				tc.register_own_module_short_name(node.value)
 			}
 			.import_decl {
 				tc.imports[node.typ_text()] = node.value
@@ -5888,6 +5961,15 @@ fn (mut tc TypeChecker) collect_deprecated_symbols_of(entries []i32) {
 				}
 				if info := deprecation_info_from_attrs(field.value, meta[1..]) {
 					tc.deprecated_symbols['${qname}.${field.value}'] = info
+				}
+			}
+		} else if node.kind == .interface_decl {
+			for i in 0 .. node.children_count {
+				field := tc.a.child_node(&node, i)
+				if field.flags & flat.node_flag_unsafe_interface_method != 0 {
+					name := '${qualify_decl_name_in_module(node.value, module_name)}.${field.value}'
+					tc.unsafe_fn_modules[name] << module_name
+					tc.note_unsafe_fn_name(name)
 				}
 			}
 		}
@@ -8051,6 +8133,22 @@ fn (mut tc TypeChecker) register_file_import(alias string, module_name string) {
 	info.imports_name_mask |= scope_name_bit(alias)
 }
 
+// register_own_module_short_name lets a file of a module whose identity is its
+// dotted path (`wasm.runtime`, kept apart from a same-named global module) name
+// itself by its declared short name, as a module with an undotted identity can.
+// The name is not an import: an explicit import and a local binding of it take
+// precedence (resolve_own_module_alias).
+fn (mut tc TypeChecker) register_own_module_short_name(module_name string) {
+	if tc.cur_file.len == 0 || !module_name.contains('.') {
+		return
+	}
+	alias := short_name_view(module_name)
+	mut info := tc.file_import_info()
+	info.own_module_alias = alias
+	info.own_module = module_name
+	info.imports_name_mask |= scope_name_bit(alias)
+}
+
 // removed_json_module_message explains an unresolved `import json`: the cJSON based
 // `json` module was replaced by `json2`. vfmt migrates the usual calls, but leaves
 // files it cannot rewrite safely unchanged, so the manual replacements follow.
@@ -9171,7 +9269,22 @@ fn (tc &TypeChecker) resolve_import_alias(alias string) ?string {
 	if mod := info.imports[alias] {
 		return mod
 	}
-	return none
+	return tc.resolve_own_module_alias(info, alias)
+}
+
+// resolve_own_module_alias returns the dotted module of the current file when
+// `alias` is its short name, unless a local binding, constant or global of that
+// name hides it.
+fn (tc &TypeChecker) resolve_own_module_alias(info &FileImportInfo, alias string) ?string {
+	if info.own_module_alias.len == 0 || info.own_module_alias != alias
+		|| tc.ident_resolves_to_value(alias) {
+		return none
+	}
+	qualified := '${info.own_module}.${alias}'
+	if qualified in tc.const_types || qualified in tc.global_names {
+		return none
+	}
+	return info.own_module
 }
 
 fn (tc &TypeChecker) resolve_selective_import_symbol(name string) ?string {
@@ -9566,8 +9679,38 @@ fn (tc &TypeChecker) imported_type_short_name(typ_id u32) ?u32 {
 	return none
 }
 
-// has_active_import reports whether has active import applies in types.
+// has_active_import reports whether `alias` names a module in the current file:
+// an import, or the file's own dotted module by its short name.
 fn (tc &TypeChecker) has_active_import(alias string) bool {
+	info := tc.current_file_import_info()
+	if isnil(info) {
+		return false
+	}
+	if info.imports_mask_ready && info.imports_name_mask & scope_name_bit(alias) == 0 {
+		return false
+	}
+	if alias in info.imports {
+		return true
+	}
+	_ := tc.resolve_own_module_alias(info, alias) or { return false }
+	return true
+}
+
+// is_own_module_alias reports whether `alias` is the short name by which the
+// current file names its own dotted module (register_own_module_short_name).
+fn (tc &TypeChecker) is_own_module_alias(alias string) bool {
+	info := tc.current_file_import_info()
+	if isnil(info) {
+		return false
+	}
+	_ := tc.resolve_own_module_alias(info, alias) or { return false }
+	return true
+}
+
+// has_explicit_import reports whether the current file imports a module as
+// `alias`. Unlike has_active_import, a file's own short module name is not one:
+// declarations can reuse it, as in a module whose identity is not dotted.
+fn (tc &TypeChecker) has_explicit_import(alias string) bool {
 	info := tc.current_file_import_info()
 	if isnil(info) {
 		return false
@@ -10606,14 +10749,133 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 	// node shards can run on the worker pool and OR-merge deterministically.
 	mut alive := []bool{len: candidates.len}
 	tc.scan_unused_candidate_references(fn_keys, const_keys, mut alive)
+	// A private declaration named in a `$if` branch this build does not take is
+	// used there (see used_in_skipped_comptime_branch).
+	for cand_idx, cand in candidates {
+		if !alive[cand_idx] && tc.used_in_skipped_comptime_branch(cand, module_files) {
+			alive[cand_idx] = true
+		}
+	}
+	tc.mark_fns_named_in_generic_bodies(candidates, fn_keys, used_fns, mut alive)
 	for cand_idx in 0 .. candidates.len {
 		if alive[cand_idx] {
 			candidates[cand_idx].alive = true
 		}
 	}
-	// A private declaration named in a `$if` branch this build does not take is
-	// used there (see used_in_skipped_comptime_branch).
-	return candidates.filter(!it.alive && !tc.used_in_skipped_comptime_branch(it, module_files))
+	return candidates.filter(!it.alive)
+}
+
+// mark_fns_named_in_generic_bodies marks alive the function candidates that a
+// generic function or method which markused does not reach names. Such a body
+// is checked only for the instances a program asks for, so what it names has
+// no resolution for the reference scan to find: neither a function passed as a
+// value, as `r.register(helper)` does, nor an explicit generic call,
+// `helper[T](x)`, whose callee is still an index expression. Yet a generic that
+// is never instantiated uses what it names, as an uncalled public function
+// does. Without types, only a bare identifier that the body does not declare
+// itself (as a parameter, a `:=` variable or a loop variable) can name a
+// function, and only one of the generic's own module, since the candidates are
+// private. Selectors are field, method or module accesses, never a private
+// function of the same module. It walks only the generic declarations of the
+// modules with a function candidate left, and only when one is left: a build
+// without unused-function notices pays one pass over the few candidates.
+fn (mut tc TypeChecker) mark_fns_named_in_generic_bodies(candidates []UnusedDeclCandidate, fn_keys map[string][]int, used_fns map[string]bool, mut alive []bool) {
+	mut modules := map[string]bool{}
+	for cand_idx, cand in candidates {
+		if cand.is_fn && !alive[cand_idx] {
+			modules[cand.file_module] = true
+		}
+	}
+	if modules.len == 0 {
+		return
+	}
+	saved_file := tc.cur_file
+	saved_module := tc.cur_module
+	mut module_name := ''
+	mut file_module := ''
+	mut stack := []flat.NodeId{}
+	mut body := []flat.NodeId{}
+	mut locals := map[string]bool{}
+	for idx in tc.top_level_idx {
+		node := tc.a.nodes[idx]
+		if node.kind == .file {
+			tc.enter_file(node.value)
+			file_module = if tc.cur_module.len > 0 { tc.cur_module } else { 'main' }
+			continue
+		}
+		if node.kind == .module_decl {
+			module_name = node.value
+			continue
+		}
+		if file_module !in modules || node.kind != .fn_decl
+			|| tc.infer_decl_generic_param_ids(node).len == 0 {
+			continue
+		}
+		// What markused reaches, it followed into the instances.
+		qname := checker_qualified_fn_name(module_name, node.value)
+		if used_fns[node.value] || used_fns[qname] || used_fns[tc.cached_c_name(qname)] {
+			continue
+		}
+		body.clear()
+		locals.clear()
+		stack << flat.NodeId(idx)
+		for stack.len > 0 {
+			id := stack.pop()
+			current := tc.a.node(id)
+			body << id
+			match current.kind {
+				.param {
+					locals[current.value] = true
+				}
+				.decl_assign {
+					for lhs_id in tc.multi_assign_lhs_ids(*current) {
+						tc.add_generic_body_local(lhs_id, mut locals)
+					}
+				}
+				.for_in_stmt {
+					tc.add_generic_body_local(tc.a.child(current, 0), mut locals)
+					tc.add_generic_body_local(tc.a.child(current, 1), mut locals)
+				}
+				else {}
+			}
+			for i in 0 .. current.children_count {
+				child := tc.a.child(current, i)
+				if int(child) >= 0 && int(child) < tc.a.nodes.len {
+					stack << child
+				}
+			}
+		}
+		for id in body {
+			current := tc.a.node(id)
+			if current.kind != .ident || current.value.len == 0 || current.value in locals {
+				continue
+			}
+			if hits := fn_keys[current.value] {
+				for cand_idx in hits {
+					cand := candidates[cand_idx]
+					// A generic that names itself does not use itself.
+					if cand.is_fn && cand.file_module == file_module
+						&& cand.node_id != flat.NodeId(idx) {
+						alive[cand_idx] = true
+					}
+				}
+			}
+		}
+	}
+	tc.cur_file = saved_file
+	tc.cur_module = saved_module
+}
+
+// add_generic_body_local records the name that the declaration target `id`
+// (`x` or `mut x`) declares in a generic body.
+fn (tc &TypeChecker) add_generic_body_local(id flat.NodeId, mut locals map[string]bool) {
+	mut target := tc.a.node(id)
+	if target.kind == .prefix && target.children_count > 0 {
+		target = tc.a.child_node(target, 0)
+	}
+	if target.kind == .ident && target.value.len > 0 {
+		locals[target.value] = true
+	}
 }
 
 // used_in_skipped_comptime_branch reports whether a file of the candidate's own
@@ -15312,7 +15574,25 @@ fn selected_file_walk_skips_leaf(node &flat.Node) bool {
 		.char_literal, .string_literal, .nil_literal, .none_expr]
 }
 
+struct SelectedFnEdges {
+	decls &SelectedFnDecls
+mut:
+	seen       []int
+	generation int
+	callees    []i32
+}
+
 fn (mut tc TypeChecker) enqueue_selected_file_fn(name string) {
+	if !isnil(tc.selected_edges) {
+		mut edges := tc.selected_edges
+		if di := edges.decls.index[name] {
+			if edges.seen[di] != edges.generation {
+				edges.seen[di] = edges.generation
+				edges.callees << i32(di)
+			}
+			return
+		}
+	}
 	if name !in tc.selected_file_called_fns {
 		tc.selected_file_called_fns[name] = true
 		tc.selected_file_worklist << name
@@ -16610,6 +16890,12 @@ fn (mut tc TypeChecker) check_decl_type_strings(node_id flat.NodeId, node flat.N
 			if child.kind == .field_decl && field_type is Map
 				&& unalias_type(field_type.value_type) is ResultType {
 				tc.record_error_at(.unknown_type, 'cannot use Result type as map value type', child_id, tc.struct_field_type_pos(child))
+			}
+			if child.kind == .field_decl {
+				mut seen := []u32{}
+				if key := tc.unsupported_struct_map_key(field_type, mut seen, 0) {
+					tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', child_id, tc.struct_field_type_pos(child))
+				}
 			}
 		}
 		if node.kind == .type_decl && child.source_value_id() != 0 {
@@ -18430,7 +18716,8 @@ fn (tc &TypeChecker) unknown_type_module_qualifier(name string, node_id flat.Nod
 	}
 	module_name := outer_name.all_before_last('.')
 	if module_name == tc.cur_module || tc.current_file_import_path_for_alias(module_name) != none
-		|| tc.source_file_import_path_for_alias(module_name, node_id) != none {
+		|| tc.source_file_import_path_for_alias(module_name, node_id) != none
+		|| tc.is_own_module_alias(module_name) {
 		return none
 	}
 	return module_name
@@ -21940,7 +22227,7 @@ fn (mut tc TypeChecker) check_const_field_values(node flat.Node) {
 			&& field.value != field.value.to_lower() {
 			tc.record_error_at(.duplicate_decl, 'const names cannot contain uppercase letters, use snake_case instead', field_id, tc.node_value_diagnostic_pos(field_id))
 		}
-		if tc.has_active_import(field.value) {
+		if tc.has_explicit_import(field.value) {
 			tc.record_error_at(.duplicate_decl, 'const `${field.value}` conflicts with imported module `${field.value}`', field_id, tc.node_value_diagnostic_pos(field_id))
 		}
 		expr_id := tc.a.child(field, 0)

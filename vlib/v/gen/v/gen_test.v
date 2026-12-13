@@ -1896,7 +1896,8 @@ fn test_json_migration_matches_formatter_fixtures() {
 
 fn test_source_preservation_matches_formatter_fixtures() {
 	fixture_dir := os.join_path(@VEXEROOT, 'vlib/v/fmt/tests')
-	for name in ['conditional_import', 'struct_decl_with_comments', 'vfmt_off_vfmt_on_with_crlf'] {
+	for name in ['conditional_import', 'struct_decl_with_comments', 'unsafe_interface_method',
+		'vfmt_off_vfmt_on_with_crlf'] {
 		input := os.join_path(fixture_dir, '${name}_input.vv')
 		expected_path := os.join_path(fixture_dir, '${name}_expected.vv')
 		expected := os.read_file(expected_path) or { panic(err) }

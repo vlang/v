@@ -1,18 +1,10 @@
-// vtest vflags: -d ownership
-module types
+import os
+import v.tempname
 
-import v.flat
-import v.parser
-import v.pref
-
-fn test_autofree_temporary_struct_copy_keeps_source_in_return_drop_snapshot() {
-	$if ownership ? {
-		path := 'autofree_temporary_struct_copy.v'
-		mut p := parser.Parser.new(pref.new_preferences())
-		p.keep_source_texts = true
-		// A literal string keeps this checker fixture independent of builtin methods.
-		a := p.parse_text(path, '
-module main
+// The ownership checker is only compiled into the `-d ownership` compiler, and a test that
+// imports `v.types` under `-d ownership` would have the compiler sources checked as well.
+// Observe the checker's decisions in the code that `-autofree` generates instead.
+const autofree_temporary_struct_copy_source = 'module main
 
 struct Name {
 	s string
@@ -42,26 +34,26 @@ fn create(with_data bool) int {
 fn main() {
 	_ = create(false)
 }
-')
-		assert p.diagnostics.len == 0, p.diagnostics.str()
-		mut tc := TypeChecker.new(a)
-		tc.autofree_mode = true
-		tc.collect(a)
-		tc.diagnostic_files[path] = true
-		tc.check_semantics_opt(false)
-		assert tc.errors.len == 0, tc.errors.str()
-		drops := tc.ownership_drop_entries_at_return('create', path, 0)
-		assert drops.any(it.name == 'name'), drops.str()
-		mut copy_id := flat.empty_node
-		for node in a.nodes {
-			if node.kind == .field_init && node.value == 'name' && node.children_count > 0 {
-				id := a.child(&node, 0)
-				if a.node(id).kind == .ident && a.node(id).value == 'name' {
-					copy_id = id
-				}
-			}
-		}
-		assert copy_id != flat.empty_node
-		assert tc.ownership_state().borrowed_projection_actions[int(copy_id)] == .clone_value
+'
+
+fn test_autofree_temporary_struct_copy_keeps_source_in_return_drop_snapshot() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_temporary_struct_copy_${tempname.unique_token()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_temporary_struct_copy_source)!
+	for mode in [[]string{}, ['-no-parallel']] {
+		result := os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', '-no-retry-compilation',
+			...mode, '-printfn', 'main__create', '-o', os.join_path(root, 'main.c'), source])
+		assert result.exit_code == 0, '${mode}: ${result.output}'
+		body := result.output.all_after('main__create(')
+		assert body.len < result.output.len, '${mode}: ${result.output}'
+		branch := body.all_after('if (with_data) {').all_before('\treturn ')
+		// The temporary field gets an independent copy instead of consuming `name`.
+		assert branch.contains('string__clone('), '${mode}: ${body}'
+		assert !branch.contains('.name = name}'), '${mode}: ${body}'
+		// `name` stays owned, so the return releases it even when the branch is skipped.
+		tail := body.all_after_last('if (with_data) {').all_before('\treturn ')
+		assert tail.contains('string__free(&((name).s));'), '${mode}: ${body}'
 	}
 }

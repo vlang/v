@@ -138,6 +138,12 @@ fn (mut t Transformer) autofree_call_receiver_type(id flat.NodeId, call flat.Nod
 
 fn (mut t Transformer) autofree_call_parameter_does_not_escape(id flat.NodeId, call flat.Node, name string, param_index int, param_type types.Type, depth int) bool {
 	if depth > 16 || types.unalias_type(param_type) is types.Pointer { return false }
+	// These builtins copy every string argument, including the receiver, into a new
+	// buffer. Their bodies build that buffer through raw pointers, which the scan
+	// below cannot follow.
+	if param_type is types.String && t.autofree_independent_builtin_call(name, flat.source_type_string) {
+		return true
+	}
 	mut declaration := flat.empty_node
 	if spec := t.generic_call_spec_cache[int(id)] {
 		decls := t.cached_generic_fn_decls()
@@ -218,7 +224,8 @@ fn (mut t Transformer) autofree_temporary_call_is_fresh(id flat.NodeId) bool {
 			}
 		}
 		return (t.tc.ownership_fn_returns_fresh_owned(name)
-			|| t.tc.ownership_expr_creates_owned_value(source))
+			|| t.tc.ownership_expr_creates_owned_value(source)
+			|| t.tc.ownership_fn_returns_fresh_string(name))
 			&& t.tc.ownership_call_result_source_args(source).len == 0
 			&& t.autofree_call_has_independent_storage(source)
 	}
@@ -268,7 +275,33 @@ fn (mut t Transformer) autofree_call_arg_is_fresh(id flat.NodeId) bool {
 		}
 		break
 	}
-	return t.tc.ownership_expr_creates_owned_value(id)
+	return t.autofree_expr_is_fresh_string(source) || t.tc.ownership_expr_creates_owned_value(id)
+}
+
+// A builtin concatenation, an interpolation of several parts, and a resolved call
+// whose every return is such a string or a literal allocate the string they produce.
+// A literal's free is a no-op, so the caller can release the result after the call.
+fn (mut t Transformer) autofree_expr_is_fresh_string(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len { return false }
+	node := t.a.node(id)
+	match node.kind {
+		.string_interp {
+			return t.tc.ownership_string_interp_allocates(id)
+		}
+		.infix {
+			// An overloaded `+` of a string alias has the alias as its result type.
+			return node.op == .plus && node.children_count == 2
+				&& t.tc.resolve_type(id) is types.String
+		}
+		.call {
+			if t.tc.resolve_type(id) !is types.String { return false }
+			name := t.tc.resolved_call_name(id) or { return false }
+			return t.tc.ownership_fn_returns_fresh_string(name)
+		}
+		else {
+			return false
+		}
+	}
 }
 
 // A fresh outer literal may still contain borrowed storage. Drop it only when
@@ -503,6 +536,27 @@ fn (mut t Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter 
 	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .asm_stmt, .sql_expr]
 		|| (node.kind == .prefix && node.op == .amp) {
 		return false
+	}
+	// A builtin concatenation or an interpolation of several parts copies its string
+	// operands into a new buffer, so a string operand is only read.
+	if (node.kind == .infix && node.op == .plus && node.children_count == 2
+		&& t.tc.resolve_type(id) is types.String)
+		|| (node.kind == .string_interp && t.tc.ownership_string_interp_allocates(id)) {
+		for i in 0 .. node.children_count {
+			mut part := t.a.child(node, i)
+			part_node := t.a.node(part)
+			if part_node.kind == .directive && part_node.value_text() == 'string_interp_format'
+				&& part_node.children_count == 1 {
+				part = t.a.child(part_node, 0)
+			}
+			if typ := t.autofree_param_projection_type(part, parameter, param_type) {
+				if typ is types.String { continue }
+			}
+			if !t.autofree_param_does_not_escape(part, parameter, param_type, depth) {
+				return false
+			}
+		}
+		return true
 	}
 	if node.kind == .call && node.children_count > 0 {
 		callee := t.a.child_node(node, 0)

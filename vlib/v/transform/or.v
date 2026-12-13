@@ -1840,6 +1840,18 @@ fn (mut t Transformer) lower_or_expr_to_temp(id flat.NodeId, node flat.Node) fla
 	}
 	mut then_stmts := []flat.NodeId{}
 	t.drain_pending(mut then_stmts)
+	if !isnil(t.tc) {
+		if field_types := t.multi_return_types_for_expr(expr_id, 0) {
+			for i, field_type in field_types {
+				if !t.tc.ownership_multi_return_slot_needs_clone(expr_id, i) { continue }
+				type_id := field_type.source_type_id()
+				field := t.make_selector(value_expr, 'arg${i}', type_id)
+				cloned := t.make_compiler_default_borrowed_clone_value(field, type_id, true)
+				t.drain_pending(mut then_stmts)
+				then_stmts << t.make_assign_without_ownership_drop(field, cloned)
+			}
+		}
+	}
 	then_assign := t.make_assign(t.make_ident(val_tmp), then_value)
 	then_stmts << then_assign
 	then_block := t.make_block_skip_scope_drops(then_stmts)

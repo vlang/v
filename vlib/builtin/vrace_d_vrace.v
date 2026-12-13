@@ -116,7 +116,10 @@ fn vrace_report(addr u64, tid u64, is_write bool) {
 	kind := if is_write { 'write' } else { 'read' }
 	// The count and suppression state were already handled under the lock.
 	// This foundation has explicit hooks only; it does not instrument printing.
-	eprintln('vrace: data race on ${kind} at 0x${addr:x} by thread ${tid}')
+	mut msg := 'vrace: data race on ${kind} at 0x${addr:x} by thread ${tid}'
+	eprintln(msg)
+	// Without a GC, nothing else would free the message of each report.
+	unsafe { msg.free() }
 }
 
 // vrace_read reports a read of addr to the detector.

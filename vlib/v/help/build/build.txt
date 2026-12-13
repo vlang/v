@@ -151,9 +151,9 @@ NB: the build flags are shared with the run command too:
     Warn about array initialization, string interpolation, string concatenation, and casts to
     interfaces that allocate, and about allocations the source does not show: `&Struct{}`,
     values converted to an interface without a cast (arguments, assignments, returns, struct
-    fields, appended elements), slices of strings and fixed arrays, and locals moved to the
-    heap because their address escapes. Add `@[freed]` after an assignment to suppress
-    allocation warnings for allocations that the assignment frees explicitly.
+    fields, appended elements), slices of strings and fixed arrays, and locals or by-value
+    parameters moved to the heap because their storage may escape. Add `@[freed]` after an
+    assignment to suppress warnings for allocations that the assignment frees explicitly.
 
   -no-prod-options
     Useful in combination with -prod and -cflags, for allowing more complete customisation,

@@ -1071,6 +1071,7 @@ fn test_fastc_arm64_array_index_bounds() {
 		sources << 'fn main() {\n\tvalues := []int{}\n\tselected := values.last()\n\tif selected == 0 {\n\t\tprintln("unused")\n\t}\n}\n'
 		sources << 'fn main() {\n\tmut values := []int{}\n\tselected := values.pop()\n\tif selected == 0 {\n\t\tprintln("unused")\n\t}\n}\n'
 		sources << 'fn main() {\n\tmut values := []int{}\n\tvalues.delete_last()\n\tprintln("unused")\n}\n'
+		sources << 'fn main() {\n\tmut values := [1, 2]\n\tvalues.trim(-1)\n}\n'
 		sources << 'fn main() {\n\tlength := -1\n\tvalues := []int{len: length}\n\tif values.len == 0 {\n\t\tprintln("unused")\n\t}\n}\n'
 		sources << 'fn main() {\n\tcapacity := -1\n\tvalues := []int{cap: capacity}\n\tif values.cap == 0 {\n\t\tprintln("unused")\n\t}\n}\n'
 		for index, source in sources {

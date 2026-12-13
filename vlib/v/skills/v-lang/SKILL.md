@@ -139,10 +139,10 @@ fn serve(mut app App) {
 }
 ```
 
-A `mut` parameter or receiver is the caller's object, not a copy: the change
-reaches the caller. `mut` is only allowed on arrays, maps, structs, interfaces and
-pointers; return a new number instead of taking `mut n int`. Closures are the
-exception: a capture is a copy. See `references/MUTABILITY.md`.
+Changes to a `mut` parameter or receiver reach the caller. A parameter declared
+as `mut n int` is rejected. A generic `mut n T` can specialize to `int` and update
+the caller's variable. A closure capture is a copy. See `references/MUTABILITY.md`
+for examples of both parameter declarations.
 
 When `T` is inferred from a `fn (mut T)` callback, it is the callback parameter's
 value type. The reference used to pass the mutable parameter does not add a pointer
@@ -265,6 +265,9 @@ other platforms, because there is no exclusion. Available in `$if`: `windows`,
 `linux`, `macos`, `js`, `freebsd`, `android`, `debug`, `prod`, and your own
 `$if custom_flag ? { ... }`, enabled with `-d custom_flag` — note the `?`: without
 it, a build that does not pass the flag fails with `undefined ident`.
+Follow the diagnostic's `-d custom_flag` or `$if custom_flag ?` suggestion. Use the optional
+form's `$else` branch for behavior enabled by default. `custom_flag_diagnostic_test.v`
+checks the diagnostic and both flag states.
 `$d('name', default)` is different: it reads the value of `-d name=value`.
 
 ## Numeric conversions
