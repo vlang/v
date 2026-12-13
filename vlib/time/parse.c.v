@@ -205,8 +205,10 @@ fn fixed_offset_time(wall Time, offset int) Time {
 }
 
 // parse_rfc3339 returns the time from a date string in RFC 3339 datetime format.
+// The date must use YYYY-MM-DD. A fractional part requires at least one digit after the dot.
+// The zone must be `Z`, `z`, `+hh:mm` or `-hh:mm`.
 // Numeric offsets must have hours in 00..23 and minutes in 00..59.
-// A `Z`, `+00:00` or `-00:00` suffix returns a UTC time. Any other numeric offset
+// A `Z`, `z`, `+00:00` or `-00:00` suffix returns a UTC time. Any other numeric offset
 // is kept: the result has the calendar fields as written, in a fixed-offset
 // location whose `zone()` reports that offset, while `unix()` and the
 // `format_rfc3339*()` methods give the same absolute (UTC) instant.
@@ -278,6 +280,12 @@ pub fn parse_rfc3339(s string) !Time {
 					].bytestr()}"')
 				}
 			}
+			if timezone_start_position == date_format_buffer.len + 1 + time_format_buffer.len + 1 {
+				return error('nanoseconds error: expected at least one digit after "."')
+			}
+		}
+		if !is_rfc3339_offset(s[timezone_start_position..]) {
+			return error('timezone error: expected "Z", "z", "+hh:mm" or "-hh:mm", not "${s[timezone_start_position..]}"')
 		}
 	}
 
@@ -365,6 +373,15 @@ pub fn parse_rfc3339(s string) !Time {
 	}
 
 	return error_invalid_time(9, 'malformed date')
+}
+
+// is_rfc3339_offset reports whether `s` is exactly `Z`, `z`, `+hh:mm` or `-hh:mm`.
+fn is_rfc3339_offset(s string) bool {
+	if s.len == 1 {
+		return s[0] in [u8(`Z`), `z`]
+	}
+	return s.len == 6 && s[0] in [u8(`+`), `-`] && s[1].is_digit() && s[2].is_digit()
+		&& s[3] == `:` && s[4].is_digit() && s[5].is_digit()
 }
 
 // parse returns the time from a date string in "YYYY-MM-DD HH:mm:ss" format.
