@@ -202,7 +202,7 @@ fn authenticated_token_expiration(token string, cookie string, session_id string
 	// if an attacker would change the timestamp on the cookie, the token or both the
 	// hmac would also change.
 	expire_timestamp := data[0].i64()
-	if expire_timestamp < now {
+	if expire_timestamp <= now {
 		// token has expired
 		return none
 	}

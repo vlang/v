@@ -117,7 +117,8 @@ a token is invalid, if you want to send a custom response see the
 
 `set_token` and `set_csrf_token` reuse the token in a valid, unexpired cookie. Opening another
 page or tab therefore keeps previously rendered forms valid. Reuse preserves the original
-expiration instead of extending it on every page load. The cookie is authenticated with the
+expiration. At the expiration second, the next render issues a new token.
+The cookie is authenticated with the
 configured secret and session cookie before its token is reused; expired, malformed, or
 tampered cookies cause a new token to be issued. Changing the secret or session also requires
 a new token.
@@ -142,8 +143,8 @@ New cookies retain the random nonce alongside its expiration and HMAC. This allo
 to be reconstructed with the current session ID without storing that ID in the CSRF cookie.
 `protect` also accepts the previous `expiration.HMAC` cookie format, so existing forms can still
 be submitted. That format does not contain the nonce needed to recover its token: the first
-call to `set_token` with a
-legacy cookie issues a new token and upgrades the cookie. Subsequent page loads reuse it.
+call to `set_token` with a legacy cookie issues a new token and upgrades the cookie.
+Subsequent page loads reuse it.
 Use `clear_csrf_token` to expire the configured cookie when a token should be replaced.
 
 > **Note:**

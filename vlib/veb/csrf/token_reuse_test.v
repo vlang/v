@@ -206,3 +206,18 @@ fn test_tokens_remain_bound_to_the_current_session_and_secret() {
 	assert accepts_reused_token(rotated_token, rotated_cookie, 'first-session', &rotated_secret)
 	assert !accepts_reused_token(rotated_token, rotated_cookie, 'first-session', &reuse_config)
 }
+
+fn test_tokens_with_no_remaining_lifetime_cannot_be_reused() {
+	immediate := csrf.CsrfConfig{
+		...reuse_config
+		max_age: 0
+	}
+	mut first := reuse_context([], 'session')
+	token := csrf.set_token(mut first, &immediate)
+	cookie := first.res.cookies()[0]
+	assert !accepts_reused_token(token, cookie, 'session', &reuse_config)
+	mut next := reuse_context([cookie], 'session')
+	replacement := csrf.set_token(mut next, &reuse_config)
+	assert replacement != token
+	assert accepts_reused_token(replacement, next.res.cookies()[0], 'session', &reuse_config)
+}
