@@ -2,10 +2,17 @@ import compress.szip
 import os
 import time
 
-fn limits_root(name string) string {
-	path := os.join_path(os.vtmp_dir(), 'szip_limits_${os.getpid()}_${name}')
-	os.mkdir_all(path) or { panic(err) }
-	return path
+const limits_fixture_root = os.join_path(os.vtmp_dir(), 'szip_limits_${os.getpid()}_fixtures')
+
+fn testsuite_begin() {
+	if os.exists(limits_fixture_root) {
+		os.rmdir_all(limits_fixture_root) or { panic(err) }
+	}
+	os.mkdir_all(limits_fixture_root) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(limits_fixture_root) or {}
 }
 
 fn write_archive(path string, level szip.CompressionLevel, entries map[string][]u8) {
@@ -37,22 +44,9 @@ fn put_u32(mut data []u8, pos int, v u32) {
 	data[pos + 3] = u8(v >> 24)
 }
 
-const bomb_root = os.join_path(os.vtmp_dir(), 'szip_limits_${os.getpid()}_bomb')
-
-fn testsuite_begin() {
-	if os.exists(bomb_root) {
-		os.rmdir_all(bomb_root) or { panic(err) }
-	}
-}
-
-fn testsuite_end() {
-	os.rmdir_all(bomb_root) or {}
-}
-
 fn bomb_archive() string {
-	path := os.join_path(bomb_root, 'bomb.zip')
+	path := os.join_path(limits_fixture_root, 'bomb.zip')
 	if !os.exists(path) {
-		os.mkdir_all(bomb_root) or { panic(err) }
 		write_archive(path, .default_compression, {
 			'readme.txt': 'hello'.bytes()
 			'zeros.bin':  []u8{len: 4 << 20}
@@ -83,9 +77,7 @@ fn test_raised_limits_read_the_same_entry() {
 }
 
 fn test_an_entry_larger_than_its_header_says_is_rejected_while_decompressing() {
-	root := limits_root('liar')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'liar.zip')
+	path := os.join_path(limits_fixture_root, 'liar.zip')
 	write_archive(path, .default_compression, {
 		'data.txt': 'abc'.bytes().repeat(100_000)
 	})
@@ -105,9 +97,7 @@ fn test_an_entry_larger_than_its_header_says_is_rejected_while_decompressing() {
 }
 
 fn test_entry_count_and_total_size_are_bounded() {
-	root := limits_root('counts')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'three.zip')
+	path := os.join_path(limits_fixture_root, 'three.zip')
 	write_archive(path, .default_compression, {
 		'a.txt': []u8{len: 1000, init: `a`}
 		'b.txt': []u8{len: 1000, init: `b`}
@@ -131,8 +121,6 @@ fn test_entry_count_and_total_size_are_bounded() {
 }
 
 fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
-	root := limits_root('chunks')
-	defer { os.rmdir_all(root) or {} }
 	line := 'chunked contents\n'.bytes()
 	data := line.repeat(20_000)
 	// The repeated fixture owns its buffer.
@@ -143,7 +131,7 @@ fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
 	}
 	// Both archives need the same entry timestamp for the byte comparison.
 	entry_time := time.unix(1_600_000_001)
-	whole := os.join_path(root, 'whole.zip')
+	whole := os.join_path(limits_fixture_root, 'whole.zip')
 	mut whole_writer := szip.open(whole, .default_compression, .write)!
 	whole_writer.open_entry('data.txt')!
 	whole_writer.entries[whole_writer.current].modified = entry_time
@@ -151,7 +139,7 @@ fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
 	whole_writer.close_entry()
 	whole_writer.close()
 
-	chunked := os.join_path(root, 'chunked.zip')
+	chunked := os.join_path(limits_fixture_root, 'chunked.zip')
 	mut z := szip.open(chunked, .default_compression, .write)!
 	z.open_entry('data.txt')!
 	z.entries[z.current].modified = entry_time
@@ -185,8 +173,6 @@ fn test_writing_in_chunks_gives_the_same_archive_as_one_write() {
 }
 
 fn test_the_compression_level_is_honoured() {
-	root := limits_root('levels')
-	defer { os.rmdir_all(root) or {} }
 	mut data := []u8{len: 200_000}
 	mut state := u32(1)
 	for i in 0 .. data.len {
@@ -207,7 +193,7 @@ fn test_the_compression_level_is_honoured() {
 		'fastest': .best_speed
 		'best':    .best_compression
 	} {
-		path := os.join_path(root, '${name}.zip')
+		path := os.join_path(limits_fixture_root, '${name}.zip')
 		write_archive(path, level, {
 			'data.txt': data
 		})
