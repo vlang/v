@@ -140,9 +140,15 @@ fn test_parse_nesting_limit_and_atomic_fallbacks() {
 	assert sibling_dom.parse_error() == none
 	assert sibling_dom.get_tags(name: 'span').len == 1024
 
-	wide := parse_checked('<div>' + '<i></i>'.repeat(32_768) + '</div>') or { panic(err) }
-	assert wide.get_root().content.len == '<i></i>'.len * 32_768
-	assert wide.get_tags(name: 'i').len == 32_768
+	wide_tag_count := 32_768
+	tags_per_block := 256
+	block := '<i></i>'.repeat(tags_per_block)
+	mut parts := []string{len: wide_tag_count / tags_per_block + 2, init: block}
+	parts[0] = '<div>'
+	parts[parts.len - 1] = '</div>'
+	wide := parse_checked(parts.join('')) or { panic(err) }
+	assert wide.get_root().content.len == '<i></i>'.len * wide_tag_count
+	assert wide.get_tags(name: 'i').len == wide_tag_count
 
 	code_body := nested_markup(257, '')
 	for name in ['script', 'style'] {
@@ -153,14 +159,15 @@ fn test_parse_nesting_limit_and_atomic_fallbacks() {
 }
 
 fn test_parse_normalized_content_budget_preflights_expansion() {
-	large_nested := nested_markup(256, 'x'.repeat(512 * 1024))
+	nested_payload := strings.repeat(`x`, 512 * 1024)
+	large_nested := nested_markup(256, nested_payload)
 	assert large_nested.len < 1024 * 1024
 	if _ := parse_checked(large_nested) {
 		assert false, 'nested content expansion must be rejected'
 	} else {
 		assert err.msg().contains('normalized content')
 	}
-	large_text_nested := nested_element_markup('text', 256, 'x'.repeat(512 * 1024))
+	large_text_nested := nested_element_markup('text', 256, nested_payload)
 	if _ := parse_checked(large_text_nested) {
 		assert false, 'nested text elements must be included in the content budget'
 	} else {
@@ -170,7 +177,7 @@ fn test_parse_normalized_content_budget_preflights_expansion() {
 	assert legacy.parse_error() != none
 	assert legacy.get_tags().len == 0
 
-	flat_payload := 'x'.repeat(1024 * 1024)
+	flat_payload := strings.repeat(`x`, 1024 * 1024)
 	flat := parse_checked('<div>${flat_payload}</div>') or { panic(err) }
 	assert flat.parse_error() == none
 	assert flat.get_root().content.len == flat_payload.len

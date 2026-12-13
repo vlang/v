@@ -68,7 +68,7 @@ fn test_json_report_counts_function_hits_found_only_in_a_later_meta() {
 		}
 		functions:          [
 			FunctionCoverage{ file: 'source.v', name: 'later', line: 1 }
-			FunctionCoverage{ file: 'source.v', name: 'later', line: 1, hits: 7 },
+			FunctionCoverage{ file: 'source.v', name: 'later', line: 1, hits: 7 }
 		]
 	}
 	report := ctx.build_report([])

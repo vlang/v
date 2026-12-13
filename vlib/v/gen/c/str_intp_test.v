@@ -146,11 +146,22 @@ fn main() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := $if windows { 'gcc' } $else { 'clang' }
+	mut compiler_flags := ['-gc', 'none', '-cc', cc, '-no-retry-compilation', '-showcc', '-o',
+		binary]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			// Keep the inferred define order to share the module cache.
+			compiler_flags << '-glibc'
+		}
+	}
 	for mode in modes {
-		mut args := ['-gc', 'none', '-cc', cc, '-no-retry-compilation', '-showcc', '-o', binary]
-		args << mode
-		args << source
-		compiled := cmdexec.run(@VEXE, args)
+		mut flags := [...compiler_flags, ...mode]
+		$if linux {
+			if '-nocache' in mode && os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				flags << ['-d', 'no_segfault_handler']
+			}
+		}
+		compiled := cmdexec.run(@VEXE, [...flags, source])
 		assert compiled.exit_code == 0, '${mode}: ${compiled.output}'
 		if '-parallel-cc' in mode {
 			// Opaque header ownership requires the single-unit fallback.
@@ -225,7 +236,7 @@ fn test_lowered_string_join_keeps_source_identifiers_out_of_its_temporary_namesp
 	a.children << part
 	a.children << part
 	mut tc := types.TypeChecker.new(&a)
-	tc.cur_scope.insert(name, types.Type(types.string_))
+	tc.cur_scope.insert_id(flat.source_type_id(name), name, types.Type(types.string_))
 	mut g := FlatGen.new()
 	g.a = &a
 	g.tc = &tc

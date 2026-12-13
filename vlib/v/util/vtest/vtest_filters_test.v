@@ -71,6 +71,8 @@ fn test_is_ownership_autofree_test_recognises_paths() {
 	// Windows separators and letter case must not hide the marker.
 	assert is_ownership_autofree_test(ownership_file.replace('/', '\\'))
 	assert is_ownership_autofree_test(ownership_file.to_upper())
+	assert is_ownership_autofree_test('ownership/a_test.v')
+	assert !is_ownership_autofree_test(os.join_path(root, 'ownership_notes', 'a_test.v'))
 	// A path that does not exist is simply not an ownership test.
 	assert !is_ownership_autofree_test(os.join_path(root, 'missing_test.v'))
 }
@@ -190,14 +192,22 @@ fn test_filter_vtest_only_matches_on_the_configured_path() {
 	assert filter_vtest_only(['c_test.v'], basepath: 'x') == ['x/c_test.v']
 }
 
-fn test_compiler_unit_tests_are_the_module_tests_of_vlib_v() {
-	for path in ['vlib/v/gen/c/names_test.v', 'vlib/v/types/checker_test.v', 'vlib/v/driver/x_test.v',
-		'vlib/v/no_parallel_variant_parity_test.v'] {
-		assert is_compiler_unit_test(path), path
-	}
-	for path in ['vlib/v/tests/fns/closure_test.v', 'vlib/v/slow_tests/inout/compiler_test.v',
-		'vlib/v/checker/tests/x_test.v', 'vlib/v/compiler_errors_test.v', 'vlib/os/os_test.v',
-		'cmd/tools/vtest_test.v', 'vlib/vweb/x_test.v'] {
-		assert !is_compiler_unit_test(path), path
+fn test_test_import_group_reads_the_imports_of_the_program() {
+	for source, expected in {
+		'import os\nimport v.types\n\nfn test_a() {}\n':                        'compiler'
+		'module main\n\nimport v.gen.c as cgen\nfn test_a() {}\n':              'compiler'
+		'// a comment\nimport net.http\nimport v.parser\nfn test_a() {}\n':     'compiler'
+		'import net.http { Request }\nfn test_a() {}\n':                        'network'
+		'import x.sessions.storage as store\nfn test_a() {}\n':                 'network'
+		'#flag -lm\n@[has_globals]\nmodule main\nimport veb\nfn test_a() {}\n': 'network'
+		'import os\nimport v.cmdexec\nimport v.tempname\nfn test_a() {}\n':     ''
+		'import netlib\nimport v.genx\nfn test_a() {}\n':                       ''
+		'import x.sessionsx\nimport v.g\nfn test_a() {}\n':                     ''
+		'fn test_a() {}\n':                                                     ''
+		'':                                                                     ''
+		// A program that the test compiles.
+		"import os\nconst program = '\nimport veb\nimport v.types\n'\n":        ''
+	} {
+		assert test_import_group(source) == expected, source
 	}
 }

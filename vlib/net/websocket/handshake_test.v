@@ -1,5 +1,8 @@
 module websocket
 
+import net
+import time
+
 // test_parse_client_handshake_rejects_colon_less_header checks that a header
 // line without a colon is rejected with an error instead of panicking on
 // keys[1]. Such bytes arrive straight off the socket, so indexing without a
@@ -75,5 +78,78 @@ fn test_check_handshake_response_rejects_colon_less_header() {
 	ws2.check_handshake_response(good, seckey) or {
 		assert false, 'client must accept a well-formed response: ${err}'
 		return
+	}
+}
+
+fn handshake_test_pair() !(&Client, &net.TcpConn) {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	mut sender := net.dial_tcp(listener.addr()!.str())!
+	mut receiver := listener.accept()!
+	receiver.set_read_timeout(2 * time.second)
+	sender.set_write_timeout(2 * time.second)
+	client := &Client{
+		is_server:    true
+		conn:         receiver
+		client_state: ClientState{
+			state: .open
+		}
+	}
+	return client, sender
+}
+
+fn handshake_test_write(mut sender net.TcpConn, wire []u8) ! {
+	mut offset := 0
+	for offset < wire.len {
+		offset += sender.write(wire[offset..])!
+	}
+}
+
+// Browsers behind proxies such as Cloudflare and nginx send upgrade requests
+// over 1 KiB. Reading must not stop early and leave header bytes to the frame
+// parser, which would reject them as a frame with reserved bits set.
+fn test_read_handshake_str_reads_requests_longer_than_1_kib() ! {
+	mut padding := ''
+	for i in 0 .. 30 {
+		padding += 'X-Padding-${i}: ${'a'.repeat(60)}\r\n'
+	}
+	request := 'GET /?token=abc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${padding}\r\n'
+	assert request.len > 2048
+	payload := 'hello'.bytes()
+	key := [u8(0x37), 0xfa, 0x21, 0x80]
+	mut wire := request.bytes()
+	wire << [u8(0x81), u8(0x80 | payload.len)]
+	wire << key
+	for i, b in payload {
+		wire << b ^ key[i % 4]
+	}
+	mut client, mut sender := handshake_test_pair()!
+	defer {
+		sender.close() or {}
+		client.conn.close() or {}
+	}
+	handshake_test_write(mut sender, wire)!
+	handshake := client.read_handshake_str()!
+	assert handshake == request
+	mut s := new_server(.ip, 0, '')
+	_, server_client := s.parse_client_handshake(handshake, mut client)!
+	assert server_client.resource_name == '/?token=abc'
+	message := client.read_next_message()!
+	assert message.opcode == .text_frame
+	assert message.payload == payload
+}
+
+fn test_read_handshake_str_rejects_unterminated_oversized_handshake() ! {
+	mut client, mut sender := handshake_test_pair()!
+	defer {
+		sender.close() or {}
+		client.conn.close() or {}
+	}
+	spawn handshake_test_write(mut sender, ('GET / HTTP/1.1\r\n' +
+		'X-Padding: a\r\n'.repeat(max_handshake_len / 14 + 1)).bytes())
+	if _ := client.read_handshake_str() {
+		assert false, 'an unterminated handshake over the limit must be rejected'
+	} else {
+		assert err.code() == 10
 	}
 }

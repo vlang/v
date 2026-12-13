@@ -22,6 +22,7 @@ fn generate_import_cache_reuse_source(mut g FlatGen) string {
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
 	mut a := p.parse_file(source_path)
+	defer { a.free_parents() }
 	mut tc := types.TypeChecker.new(a)
 	tc.collect(a)
 	tc.check_semantics()
