@@ -853,7 +853,7 @@ fn test_h3_conn_oversized_headers_frame_fails_the_request_before_buffering() {
 }
 
 // A FIN inside a DATA frame does not end the response: the bytes that came
-// are handed on, and the stream is not reported complete (as on dev).
+// are handed on, and the stream is not reported complete.
 fn test_h3_conn_fin_inside_a_data_frame_does_not_end_the_response() {
 	mut c, mut h, _, now := h3_test_conn()!
 	defer {
@@ -864,8 +864,13 @@ fn test_h3_conn_fin_inside_a_data_frame_does_not_end_the_response() {
 	mut bytes := h3_test_status_200_headers_frame(stream_id)!
 	bytes << h3_test_frame_header(h3_frame_data, 10)!
 	bytes << [u8(1), 2, 3, 4]
-	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, true, now)!
+	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, false, now)!
 	assert !r.events.any(it.kind == .response_ended), r.events.str()
+	h3_test_request_bytes(mut c, mut h, stream_id, u64(bytes.len), []u8{}, true, now) or {
+		assert err.code() == int(H3ErrorCode.frame_error)
+		return
+	}
+	assert false, 'expected H3_FRAME_ERROR on FIN inside a frame'
 }
 
 // An empty DATA frame gives no response_data event: data events carry
@@ -899,9 +904,14 @@ fn test_h3_conn_fin_inside_a_trailing_headers_frame_does_not_end_the_response() 
 	bytes << encode_data_frame('x'.bytes())!
 	trailers := h3_test_status_200_headers_frame(stream_id)!
 	bytes << trailers[..trailers.len - 1]
-	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, true, now)!
+	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, false, now)!
 	assert r.events.any(it.kind == .response_data), r.events.str()
 	assert !r.events.any(it.kind == .response_ended), r.events.str()
+	h3_test_request_bytes(mut c, mut h, stream_id, u64(bytes.len), []u8{}, true, now) or {
+		assert err.code() == int(H3ErrorCode.frame_error)
+		return
+	}
+	assert false, 'expected H3_FRAME_ERROR on FIN inside a frame'
 }
 
 // A FIN inside a frame header does not end the response either.
@@ -917,9 +927,14 @@ fn test_h3_conn_fin_inside_a_frame_header_does_not_end_the_response() {
 	header := h3_test_frame_header(h3_frame_headers, 300)!
 	assert header.len == 3
 	bytes << header[..2]
-	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, true, now)!
+	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, false, now)!
 	assert r.events.any(it.kind == .response_data), r.events.str()
 	assert !r.events.any(it.kind == .response_ended), r.events.str()
+	h3_test_request_bytes(mut c, mut h, stream_id, u64(bytes.len), []u8{}, true, now) or {
+		assert err.code() == int(H3ErrorCode.frame_error)
+		return
+	}
+	assert false, 'expected H3_FRAME_ERROR on FIN inside a frame'
 }
 
 // A FIN inside the payload of an unknown frame does not end the response:
@@ -934,9 +949,14 @@ fn test_h3_conn_fin_inside_an_unknown_frame_payload_does_not_end_the_response() 
 	mut bytes := h3_test_status_200_headers_frame(stream_id)!
 	bytes << h3_test_frame_header(u64(0x21), 5000)!
 	bytes << []u8{len: 2000, init: 7}
-	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, true, now)!
+	r := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes, false, now)!
 	assert r.events.any(it.kind == .response_headers), r.events.str()
 	assert !r.events.any(it.kind == .response_ended), r.events.str()
+	h3_test_request_bytes(mut c, mut h, stream_id, u64(bytes.len), []u8{}, true, now) or {
+		assert err.code() == int(H3ErrorCode.frame_error)
+		return
+	}
+	assert false, 'expected H3_FRAME_ERROR on FIN inside a frame'
 }
 
 // An empty DATA frame before HEADERS is still DATA before HEADERS: the
@@ -974,4 +994,21 @@ fn test_h3_conn_data_events_carry_their_stream_id() {
 	got_id := data[0].stream_id or { panic('a data event without a stream ID') }
 	assert got_id == second_id
 	assert data[0].data == 'second'.bytes()
+}
+
+fn test_h3_conn_fin_before_missing_stream_data_waits_for_reassembly() {
+	mut c, mut h, _, now := h3_test_conn()!
+	defer {
+		c.handshake.free()
+	}
+	stream_id := h.open_request_stream()!
+	h.poll(none, now)!
+	mut bytes := h3_test_status_200_headers_frame(stream_id)!
+	bytes << encode_data_frame('xyz'.bytes())!
+	last := bytes.len - 1
+	early := h3_test_request_bytes(mut c, mut h, stream_id, u64(last), bytes[last..], true, now)!
+	assert !early.events.any(it.kind == .response_ended), early.events.str()
+	done := h3_test_request_bytes(mut c, mut h, stream_id, 0, bytes[..last], false, now)!
+	assert done.events.any(it.kind == .response_data && it.data == 'xyz'.bytes()), done.events.str()
+	assert done.events.any(it.kind == .response_ended), done.events.str()
 }

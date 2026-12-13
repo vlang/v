@@ -724,9 +724,16 @@ fn (mut h H3Conn) finalize_request_stream_if_done(stream_id u64, mut result H3Po
 			}, 'stream reset by peer', mut result)
 		}
 		.fin_received {
+			// FIN can arrive before earlier STREAM data. Wait for reassembly
+			// before deciding whether the final HTTP/3 frame is complete.
+			stream := h.qc.streams.get(stream_id) or { return }
+			if stream.recv.state == .size_known {
+				return
+			}
 			decoder := h.request_decoders[stream_id] or { return }
 			if !decoder.at_frame_boundary() {
-				return
+				// RFC 9114 section 7.1 requires a connection error on clean EOF.
+				return error_with_code('h3: truncated frame on request stream ${stream_id}', int(H3ErrorCode.frame_error))
 			}
 			if h.has_blocked_section_for(stream_id) {
 				return
