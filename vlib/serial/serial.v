@@ -57,15 +57,15 @@ fn validate_config(config PortConfig) ! {
 	}
 }
 
-// duration_to_millis converts a duration to whole milliseconds.
-// Non-positive durations become 0; the result is clamped to the range of u32.
+// duration_to_millis converts a duration to milliseconds, rounding up.
+// Non-positive durations become 0; the result is clamped to the largest finite Windows timeout.
 fn duration_to_millis(d time.Duration) u32 {
 	if d <= 0 {
 		return 0
 	}
-	ms := d.milliseconds()
-	if ms > i64(0xFFFFFFFF) {
-		return u32(0xFFFFFFFF)
+	ms := (i64(d) - 1) / i64(time.millisecond) + 1
+	if ms > i64(0xFFFFFFFE) {
+		return u32(0xFFFFFFFE)
 	}
 	return u32(ms)
 }
