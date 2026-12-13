@@ -25,7 +25,7 @@ fn dirty_path_default(f Flow) string {
 fn sandbox(name string) string {
 	dir := os.join_path(os.vtmp_dir(), 'imp_test_${os.getpid()}_${name}')
 	os.rmdir_all(dir) or {}
-	os.mkdir_all(dir) or { panic(err) }
+	os.mkdir(dir) or { panic(err) }
 	os.chdir(dir) or { panic(err) }
 	return dir
 }
@@ -106,7 +106,8 @@ fn test_paths_overlap() {
 // mtime_fixture creates an up to date flow in a sandbox and returns it.
 fn mtime_fixture(name string) Flow {
 	sandbox(name)
-	os.mkdir_all('src/sub') or { panic(err) }
+	os.mkdir('src') or { panic(err) }
+	os.mkdir('src/sub') or { panic(err) }
 	os.write_file('src/sub/a.v', '') or { panic(err) }
 	os.write_file('out', '') or { panic(err) }
 	set_mtime('src/sub/a.v', -100)
@@ -625,7 +626,7 @@ fn test_tool_identity_distinguishes_same_size_same_second_files() {
 // other.
 fn test_walks_do_not_follow_links() {
 	sandbox('links')
-	os.mkdir_all('src')!
+	os.mkdir('src')!
 	os.write_file('src/a.v', '')!
 	os.symlink('.', 'src/loop')!
 	os.symlink('nowhere', 'src/dangling')!
@@ -652,9 +653,10 @@ fn test_walks_do_not_follow_links() {
 // missing path is not an error.
 fn test_remove_deletes_links_not_their_targets() {
 	sandbox('remove')
-	os.mkdir_all('keep/sub')!
+	os.mkdir('keep')!
+	os.mkdir('keep/sub')!
 	os.write_file('keep/sub/file', '')!
-	os.mkdir_all('dir')!
+	os.mkdir('dir')!
 	os.symlink('../keep', 'dir/link')!
 	os.symlink('keep', 'link')!
 	os.symlink('nowhere', 'dangling')!
@@ -3048,7 +3050,7 @@ fn test_dependencies_follow_directories() {
 fn test_hash_flow_over_own_state_dir() {
 	dir := sandbox('hash_root')
 	runs := os.join_path(dir, 'runs')
-	os.mkdir_all('proj')!
+	os.mkdir('proj')!
 	os.chdir('proj')!
 	os.write_file('a', '1')!
 	mut c := new()
