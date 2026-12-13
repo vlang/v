@@ -3,19 +3,11 @@ module builtin
 import os
 import v.cmdexec
 
-const android_memdup_probe = "fn C.rand() i32
-
-fn main() {
-	assert C.rand() >= 0
-	println('ok')
-}
-"
-
 const android_alignment_probe = "fn main() {
 	src := [u8(7), 8, 9, 10]
 	for a in [1, 2, 4, 64] {
 		ptr := unsafe { &u8(memdup_align(&src[0], 4, a)) }
-		mut bad := false
+		mut bad := uint(ptr) % uint(a) != 0
 		unsafe {
 			for i := 0; i < 4; i++ {
 				if ptr[i] != src[i] {
@@ -32,21 +24,10 @@ const android_alignment_probe = "fn main() {
 }
 "
 
-// Android bionic rejects alignments that are not a multiple of sizeof(void*).
-// Providing the same check on the host makes the generated Android allocator
-// fail on small alignments exactly as it would on a device.
+// Link the generated code against the host's real posix_memalign.
 const android_host_runtime_shim = '#include <stdarg.h>
 #include <stdio.h>
-#include <stdlib.h>
 
-int posix_memalign(void** memptr, size_t alignment, size_t size) {
-	if ((alignment & (alignment - 1)) != 0 || alignment == 0) return 22;
-	if (alignment % sizeof(void*) != 0) return 22;
-	void* p = malloc(size);
-	if (p == NULL) return 12;
-	*memptr = p;
-	return 0;
-}
 void v_install_segfault_handler(void* fallback, void* main_argv) {}
 int android_print(void* fstream, const char* format, ...) {
 	va_list args;
@@ -73,7 +54,7 @@ fn test_android_memdup_align_does_not_need_api28() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'probe.v')
-	os.write_file(source, android_memdup_probe)!
+	os.write_file(source, android_alignment_probe)!
 
 	android_c := os.join_path(root, 'android.c')
 	res := cmdexec.run(@VEXE, ['-gc', 'none', '-os', 'android', '-o', android_c, source])
@@ -94,7 +75,7 @@ fn test_android_memdup_align_does_not_need_api28() {
 // allocator against bionic's posix_memalign rule: alignments 1, 2 and 4 must
 // be copied successfully without a memory panic, as must a normal alignment.
 fn test_android_memdup_align_small_alignments() {
-	$if !linux || !amd64 {
+	$if !(linux && amd64) && !(macos && arm64) {
 		return
 	}
 	root := os.join_path(os.vtmp_dir(), 'android_memdup_align_small_${os.getpid()}')
@@ -107,16 +88,10 @@ fn test_android_memdup_align_small_alignments() {
 	android_c := os.join_path(root, 'android.c')
 	res := cmdexec.run(@VEXE, ['-gc', 'none', '-os', 'android', '-o', android_c, source])
 	assert res.exit_code == 0, res.output
-	generated := os.read_file(android_c) or { panic(err) }
-	// The builtin binding adds a second, host-incompatible posix_memalign
-	// declaration; drop only that line so a host gcc can link the same body.
-	host_c := generated.replace('int posix_memalign(void* memptr, u64 alignment, u64 size);\n', '')
-	host_c_path := os.join_path(root, 'android_host.c')
-	os.write_file(host_c_path, host_c)!
 	shim := os.join_path(root, 'shim.c')
 	os.write_file(shim, android_host_runtime_shim)!
 	exe := os.join_path(root, 'probe')
-	build := cmdexec.run('gcc', ['-w', '-O0', '-o', exe, host_c_path, shim, '-lm'])
+	build := cmdexec.run('gcc', ['-w', '-O0', '-o', exe, android_c, shim, '-lm'])
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(exe, [])
 	assert run.exit_code == 0, run.output

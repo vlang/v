@@ -1,7 +1,7 @@
 module main
 
 import log
-import net.websocket
+import logger_peer
 
 struct Recorder {
 mut:
@@ -19,8 +19,8 @@ fn setup_default_logger() &log.Log {
 
 const default_logger = setup_default_logger()
 
-fn test_all_log_levels_with_websocket_and_user_const() {
-	_ := websocket.ClientState{}
+fn test_all_log_levels_with_peer_and_user_consts() {
+	assert voidptr(logger_peer.logger()) != voidptr(default_logger)
 	mut rec := &Recorder{}
 	mut lg := &log.Log{}
 	lg.set_output_stream(rec)

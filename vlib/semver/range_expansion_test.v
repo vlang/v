@@ -2,16 +2,16 @@ import semver
 
 fn test_tilde_with_an_explicit_zero_minor() {
 	for major in 0 .. 3 {
+		floor := semver.build(major, 0, 0)
+		patch := semver.build(major, 0, 9)
+		ceiling := semver.build(major, 1, 0)
 		for suffix in ['.0', '.0.0', '.0.0-beta.1'] {
 			range := '~${major}${suffix}'
-			for version in ['${major}.0.0', '${major}.0.9'] {
-				ver := semver.from(version) or { panic(err) }
-				assert ver.satisfies(range), '${version} ${range}'
-			}
-			ceiling := semver.from('${major}.1.0') or { panic(err) }
+			assert floor.satisfies(range), '${floor} ${range}'
+			assert patch.satisfies(range), '${patch} ${range}'
 			assert !ceiling.satisfies(range), range
 		}
-		bare_major := semver.from('${major}.9.9') or { panic(err) }
+		bare_major := semver.build(major, 9, 9)
 		assert bare_major.satisfies('~${major}')
 		prerelease := semver.from('${major}.0.0-beta.2') or { panic(err) }
 		assert prerelease.satisfies('~${major}.0.0-beta.1')
@@ -59,14 +59,19 @@ fn test_comparators_with_wildcard_or_missing_components() {
 		ver := semver.from(c.version) or { panic(err) }
 		assert ver.satisfies(c.range) == c.match, '${c.version} ${c.range}'
 	}
+	versions := [semver.build(0, 0, 0), semver.build(1, 2, 3), semver.build(99, 0, 0)]!
 	for wildcard in ['x', 'X', '*'] {
-		for version in ['0.0.0', '1.2.3', '99.0.0'] {
-			ver := semver.from(version) or { panic(err) }
-			assert ver.satisfies('>=${wildcard}')
-			assert ver.satisfies('<=${wildcard}')
-			assert ver.satisfies('=${wildcard}')
-			assert !ver.satisfies('>${wildcard}')
-			assert !ver.satisfies('<${wildcard}')
+		for operator in ['>=', '<=', '='] {
+			range := operator + wildcard
+			for version in versions {
+				assert version.satisfies(range)
+			}
+		}
+		for operator in ['>', '<'] {
+			range := operator + wildcard
+			for version in versions {
+				assert !version.satisfies(range)
+			}
 		}
 	}
 }
@@ -104,14 +109,16 @@ fn test_malformed_partial_comparator_sets_remain_invalid() {
 }
 
 fn test_wildcard_comparator_components_are_whole_tokens() {
-	for version in ['1.0.0', '1.2.0', '1.2.0-beta.1'] {
-		ver := semver.from(version) or { panic(err) }
-		for range in ['>=1.ax', '>1.ax', '<=1.ax', '=1.ax', '>=1.x.foo', '>=1.2.xfoo', '>=1.x-beta.1',
-			'<=1.x-beta.1', '=1.x-beta.1', '>=1.x-beta.1+build', '>=1.2.x-beta..1', '>=1.2.x-.beta',
-			'>=1.2.x-beta.', '>=1.2.x-', '>=1.2.x-01', '>=1.2.x+', '>=1.2.x-beta+build..1',
-			'>=1.2.x-beta+foo_bar', '>=1.2.x-beta+build+extra'] {
-			assert !ver.satisfies(range), '${version} ${range}'
-			assert !ver.satisfies('>=0.0.0 ${range}'), '${version} >=0.0.0 ${range}'
+	prerelease := semver.from('1.2.0-beta.1') or { panic(err) }
+	versions := [semver.build(1, 0, 0), semver.build(1, 2, 0), prerelease]!
+	for range in ['>=1.ax', '>1.ax', '<=1.ax', '=1.ax', '>=1.x.foo', '>=1.2.xfoo', '>=1.x-beta.1',
+		'<=1.x-beta.1', '=1.x-beta.1', '>=1.x-beta.1+build', '>=1.2.x-beta..1', '>=1.2.x-.beta',
+		'>=1.2.x-beta.', '>=1.2.x-', '>=1.2.x-01', '>=1.2.x+', '>=1.2.x-beta+build..1',
+		'>=1.2.x-beta+foo_bar', '>=1.2.x-beta+build+extra'] {
+		combined := '>=0.0.0 ${range}'
+		for version in versions {
+			assert !version.satisfies(range), '${version} ${range}'
+			assert !version.satisfies(combined), '${version} ${combined}'
 		}
 	}
 }
@@ -140,17 +147,19 @@ fn test_wildcard_prerelease_tags_do_not_change_the_release_floor() {
 }
 
 fn test_numeric_components_cannot_follow_wildcards() {
-	for version in ['0.0.0', '1.0.0', '1.2.0', '2.0.0'] {
-		ver := semver.from(version) or { panic(err) }
-		for core in ['1.x.2', '1.X.2', '1.*.2', '*.1.2', 'x.1', 'X.1.x'] {
-			for operator in ['>=', '<=', '>', '<', '='] {
-				range := operator + core
-				assert !ver.satisfies(range), '${version} ${range}'
-				assert !ver.satisfies('>=0.0.0 ${range}'), '${version} >=0.0.0 ${range}'
+	versions := [semver.build(0, 0, 0), semver.build(1, 0, 0), semver.build(1, 2, 0),
+		semver.build(2, 0, 0)]!
+	for core in ['1.x.2', '1.X.2', '1.*.2', '*.1.2', 'x.1', 'X.1.x'] {
+		for operator in ['>=', '<=', '>', '<', '='] {
+			range := operator + core
+			combined := '>=0.0.0 ${range}'
+			for version in versions {
+				assert !version.satisfies(range), '${version} ${range}'
+				assert !version.satisfies(combined), '${version} ${combined}'
 			}
 		}
 	}
-	ver := semver.from('1.2.9') or { panic(err) }
+	ver := semver.build(1, 2, 9)
 	assert ver.satisfies('>=1.x.x')
 	assert ver.satisfies('=x.x.x')
 	assert ver.satisfies('>=1.X.*')

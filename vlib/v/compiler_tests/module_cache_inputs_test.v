@@ -314,7 +314,7 @@ fn main() {
 	assert run_module_cache_binary(second_output) == '42'
 }
 
-fn test_module_cache_salt_tracks_default_cc_wrapper_version() {
+fn test_module_cache_bypasses_default_cc_shell_wrapper() {
 	$if windows {
 		return
 	}
@@ -355,7 +355,7 @@ fn main() {
 	])
 	assert run_module_cache_binary(first_output) == '42'
 	first_configs := module_cache_configuration_dirs(cache_dir)
-	assert first_configs.len == 1, first_configs.str()
+	assert first_configs.len == 0, first_configs.str()
 
 	write_module_cache_file(root, 'cc-version', 'wrapper toolchain two\n')
 	second_output := os.join_path(root, 'second')
@@ -365,8 +365,7 @@ fn main() {
 	])
 	assert run_module_cache_binary(second_output) == '42'
 	second_configs := module_cache_configuration_dirs(cache_dir)
-	assert second_configs.len == first_configs.len + 1, second_configs.str()
-	assert second_configs.any(it !in first_configs), second_configs.str()
+	assert second_configs.len == 0, second_configs.str()
 }
 
 fn test_module_cache_restart_preserves_compiler_stderr() {

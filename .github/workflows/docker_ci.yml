@@ -120,7 +120,10 @@ jobs:
           ./v cmd/tools/test_if_v_test_system_works.v
           ./cmd/tools/test_if_v_test_system_works
       - name: Add dependencies
-        run: apt-get update && apt-get install -y libsqlite3-dev pkgconf xz-utils
+        run: |
+          bash .github/workflows/disable_azure_mirror.sh
+          bash .github/workflows/refresh_apt_package_lists.sh
+          apt-get install -y libsqlite3-dev pkgconf xz-utils
       - name: Build musl-native SQLite for V database tests
         run: |
           set -eu
