@@ -632,6 +632,8 @@ const standard_anim_chunk = chunk_bytes('ANIM', anim_payload(0xFFFFFFFF, 0))
 
 const anmf_without_image = chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, []u8{}))
 
+const solid_frame_chunk = chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, solid_vp8l_chunk))
+
 fn test_malformed_anim_anmf_without_anim() ! {
 	data := riff_wrap('WEBP', [
 		animated_canvas_8x8_chunk,
@@ -645,7 +647,7 @@ fn test_malformed_anim_duplicate_anim() ! {
 		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
 		standard_anim_chunk,
-		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, solid_vp8l_chunk)),
+		solid_frame_chunk,
 	])
 	expect_fail(data, 'duplicate anim')!
 }
@@ -773,7 +775,7 @@ fn expect_fail(data []u8, label string) ! {
 }
 
 fn test_malformed_bad_riff_magic() ! {
-	mut d := []u8{}
+	mut d := []u8{cap: 12}
 	d << 'NSIF'.bytes()
 	d << le32(4)
 	d << 'WEBP'.bytes()
@@ -789,7 +791,7 @@ fn test_malformed_too_short() ! {
 }
 
 fn test_malformed_riff_size_exceeds() ! {
-	mut d := []u8{}
+	mut d := []u8{cap: 12}
 	d << 'RIFF'.bytes()
 	d << le32(1000)
 	d << 'WEBP'.bytes()
@@ -827,22 +829,22 @@ fn test_malformed_vp8_non_keyframe() ! {
 
 fn test_malformed_vp8_bad_codeword() ! {
 	// keyframe (bit0=0), show=1, but wrong code word
-	mut body := []u8{}
-	body << [u8(0x10), 0, 0] // keyframe=0, show=1
-	body << [u8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // wrong code word + dims
+	body := [u8(0x10), 0, 0, 0, 0, 0, 0, 0, 0, 0]
 	vp8 := chunk_bytes('VP8 ', body)
 	expect_fail(riff_wrap('WEBP', [vp8]), 'vp8 bad codeword')!
 }
 
+const truncated_vp8l_chunk = chunk_bytes('VP8L', [u8(0x2f), 0, 0, 0])
+
 fn test_malformed_vp8x_reserved_bytes() ! {
 	vp8x := chunk_bytes('VP8X', [u8(0), 1, 0, 0, 9, 0, 0, 9, 0, 0]) // reserved byte nonzero
-	vp8l := chunk_bytes('VP8L', [u8(0x2f), 0, 0, 0])
+	vp8l := truncated_vp8l_chunk
 	expect_fail(riff_wrap('WEBP', [vp8x, vp8l]), 'vp8x reserved')!
 }
 
 fn test_malformed_vp8x_reserved_flags() ! {
 	vp8x := chunk_bytes('VP8X', [u8(0xC1), 0, 0, 0, 9, 0, 0, 9, 0, 0]) // reserved flag bits set
-	vp8l := chunk_bytes('VP8L', [u8(0x2f), 0, 0, 0])
+	vp8l := truncated_vp8l_chunk
 	expect_fail(riff_wrap('WEBP', [vp8x, vp8l]), 'vp8x reserved flags')!
 }
 
@@ -854,7 +856,7 @@ fn test_malformed_alph_without_vp8x() ! {
 
 fn test_malformed_animation_rejected() ! {
 	anmf := chunk_bytes('ANMF', [u8(0), 0, 0, 0])
-	vp8l := chunk_bytes('VP8L', [u8(0x2f), 0, 0, 0])
+	vp8l := truncated_vp8l_chunk
 	expect_fail(riff_wrap('WEBP', [anmf, vp8l]), 'animation rejected')!
 }
 
@@ -934,9 +936,11 @@ fn test_metadata_keeps_the_first_chunk_of_each_kind() ! {
 	assert meta.xmp == [u8(2)]
 }
 
+const exif_canvas_8x8_chunk = chunk_bytes('VP8X', vp8x_bytes(0x08, 8, 8))
+
 fn test_metadata_is_a_copy_of_the_input() ! {
 	mut data := riff_wrap('WEBP', [
-		chunk_bytes('VP8X', vp8x_bytes(0x08, 8, 8)),
+		exif_canvas_8x8_chunk,
 		solid_vp8l_chunk,
 		chunk_bytes('EXIF', [u8(1), 2, 3, 4]),
 	])
@@ -950,7 +954,7 @@ fn test_metadata_is_a_copy_of_the_input() ! {
 fn test_metadata_does_not_decode_the_pixels() ! {
 	// A VP8L chunk with a signature and no image data: `decode` rejects the file.
 	data := riff_wrap('WEBP', [
-		chunk_bytes('VP8X', vp8x_bytes(0x08, 8, 8)),
+		exif_canvas_8x8_chunk,
 		chunk_bytes('VP8L', [u8(0x2f), 0, 0, 0, 0]),
 		chunk_bytes('EXIF', [u8(7)]),
 	])
@@ -962,8 +966,8 @@ fn test_metadata_does_not_decode_the_pixels() ! {
 fn test_metadata_of_an_animation() ! {
 	data := riff_wrap('WEBP', [
 		chunk_bytes('VP8X', vp8x_bytes(0x0a, 8, 8)),
-		chunk_bytes('ANIM', anim_payload(0xFFFFFFFF, 0)),
-		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, solid_vp8l_chunk)),
+		standard_anim_chunk,
+		solid_frame_chunk,
 		chunk_bytes('EXIF', [u8(5), 6]),
 	])
 	meta := decode_metadata(data)!
