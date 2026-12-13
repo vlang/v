@@ -21,7 +21,20 @@ pub fn get[T]() (T, AssetGetStatus) {
 	return T{}, AssetGetStatus.error
 }
 
-fn test_main() {
+fn test_generic_get_asset_pointer() {
 	asset, status := get[&Asset]()
 	assert status == AssetGetStatus.ok
+}
+
+fn test_generic_double_pointer_argument() {
+	la := 'lalala'
+	la2 := &la
+	la3 := &la2
+	a(la3)
+}
+
+fn a[T](t &&T) {
+	println(t)
+	dump(t)
+	assert **t == 'lalala'
 }

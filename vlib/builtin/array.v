@@ -769,12 +769,15 @@ pub fn (mut a array) reset() {
 	unsafe { vmemset(a.data, 0, a.len * a.element_size) }
 }
 
-// trim trims the array length to `index` without modifying the allocated data.
-// If `index` is greater than `len` nothing will be changed.
+// trim shortens the array to `index` elements. It panics if `index` is negative.
+// If `index` is at least the current length, the array is unchanged.
 // Example: mut a := [1,2,3,4]; a.trim(3); assert a.len == 3
 pub fn (mut a array) trim(index int) {
+	if index < 0 {
+		panic('array.trim: negative length')
+	}
 	if index < a.len {
-		if index >= 0 && a.needs_unique_shrink() {
+		if a.needs_unique_shrink() {
 			a.delete_many(index, a.len - index)
 			return
 		}
@@ -1423,10 +1426,12 @@ pub fn (a array) reverse() array {
 @[unsafe]
 pub fn (a &array) free() {
 	$if prealloc {
-		if !a.flags.has(.is_slice) && !a.flags.has(.nofree) && !a.buffer_has_retained_fixed_views() {
-			unsafe { prealloc_discard_pages(a.data, uint(a.cap) * uint(a.element_size)) }
+		if !prealloc_heap_active() {
+			if !a.flags.has(.is_slice) && !a.flags.has(.nofree) && !a.buffer_has_retained_fixed_views() {
+				unsafe { prealloc_discard_pages(a.data, uint(a.cap) * uint(a.element_size)) }
+			}
+			return
 		}
-		return
 	}
 	// A slice is a borrowed view into another array's buffer; its `.data` points
 	// into (not at the start of) that buffer. Freeing it resolves back to the
@@ -1610,7 +1615,7 @@ pub fn (a array) last_index(value voidptr) int
 @[direct_array_access; unsafe]
 pub fn (mut a []string) free() {
 	$if prealloc {
-		return
+		if !prealloc_heap_active() { return }
 	}
 	for mut s in a {
 		unsafe { s.free() }

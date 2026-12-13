@@ -29,16 +29,12 @@ fn main() {
 	println("\${length}:\${after - before}")
 	println(format_values(10.3, 0.123456, 200.25, 7.0))
 }'
-	mut flags := ['-prod', '-cc', 'clang', '-gc', 'boehm', '-d', 'use_bundled_libgc', '-show-timings']
+	// `-prod` bypasses the module cache, so build for development to reuse the
+	// cached module interfaces.
+	mut flags := ['-cc', 'clang', '-gc', 'boehm', '-d', 'use_bundled_libgc', '-show-timings']
 	$if linux && glibc ? {
 		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			flags << ['-d', 'glibc']
-		}
-	}
-	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
-			// Keep V's production cache path and measure allocations without native optimization or LTO.
-			flags << ['-no-prod-options', '-cflags', '-O0']
 		}
 	}
 	environment := {
@@ -60,8 +56,13 @@ fn main() {
 		if phase == 'warm' {
 			assert compiled.output.contains('parsed .vh files'), compiled.output
 			assert !compiled.output.contains('starting again with all of them'), compiled.output
-			pruned := compiled.output.all_after('V3 cached declarations: left out ').all_before(' functions').int()
-			assert pruned > 0, compiled.output
+			// A macOS development build keeps every declaration for the plans of its
+			// program cache (see use_macos_dev_program_cache in the driver); elsewhere
+			// the warm build leaves out the functions that the program does not name.
+			$if !macos {
+				pruned := compiled.output.all_after('V3 cached declarations: left out ').all_before(' functions').int()
+				assert pruned > 0, compiled.output
+			}
 		}
 		run := os.exec([binary])
 		assert run.exit_code == 0, '${phase}: ${run.output}'

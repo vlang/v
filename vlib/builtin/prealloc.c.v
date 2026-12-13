@@ -2,11 +2,6 @@
 module builtin
 
 #insert "@VEXEROOT/vlib/builtin/prealloc_atomics.h"
-#insert "@VEXEROOT/vlib/builtin/alloc_fastpaths.h"
-
-fn C.v_zero_if_needed(ptr voidptr, n uint, zero_until voidptr)
-
-fn C.v_os_hugepage_hint(ptr voidptr, size uint)
 
 fn C.v_prealloc_atomic_add_i32(ptr &i32, delta int) int
 
@@ -29,6 +24,9 @@ fn C.madvise(addr voidptr, length uint, advice int) int
 @[unsafe]
 pub fn prealloc_discard_pages(start voidptr, size uint) {
 	$if prealloc && !freestanding && !vinix && (macos || linux) {
+		if prealloc_heap_active() {
+			return
+		}
 		if size < 65_536 || start == unsafe { nil } {
 			return
 		}
@@ -442,10 +440,13 @@ mut:
 	next           &VMemoryBlock   = 0 // 8
 	scope          &VPreallocScope = 0
 	min_block_size int
-	is_scope       bool
-	mmap_allocated bool
-	id             int // 4
-	mallocs        int // 4
+	// Runtime bookkeeping can temporarily bypass this thread's arena. Keep the
+	// state on its TLS root so bootstrap compilers need no additional TLS global.
+	heap_scope_depth int
+	is_scope         bool
+	mmap_allocated   bool
+	id               int // 4
+	mallocs          int // 4
 }
 
 @[heap]
@@ -731,11 +732,12 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 						v.start = &u8(mmap_ptr)
 						v.mmap_allocated = true
 						fresh_mmap = true
-						$if linux {
+						$if linux && !android {
 							// MADV_HUGEPAGE cuts TLB misses on large arenas.
 							// The hint is advisory; failure is harmless.
 							if block_size >= 2 * 1024 * 1024 {
-								C.v_os_hugepage_hint(v.start, uint(block_size))
+								// Linux MADV_HUGEPAGE is 14, even with minimal libc headers.
+								C.madvise(v.start, uint(block_size), 14)
 							}
 						}
 					}
@@ -791,6 +793,38 @@ fn vmemory_block_current_or_new() &VMemoryBlock {
 		}
 		return mb
 	}
+}
+
+// prealloc_heap_begin selects ordinary heap allocation for runtime bookkeeping
+// on this thread. End every scope in LIFO order, before invoking user callbacks
+// or changing/freeing the current arena. Allocations released or resized inside
+// this scope must also belong to the ordinary heap, not a preallocated arena.
+@[inline; unsafe]
+pub fn prealloc_heap_begin() voidptr {
+	unsafe {
+		mut block := vmemory_block_current_or_new()
+		block.heap_scope_depth++
+		return block
+	}
+}
+
+// prealloc_heap_end restores the allocation policy saved by prealloc_heap_begin.
+// The token is valid only on the same thread while its arena remains current.
+@[inline; unsafe]
+pub fn prealloc_heap_end(token voidptr) {
+	unsafe {
+		mut block := g_memory_block
+		if block == nil || voidptr(block) != token || block.heap_scope_depth == 0 {
+			panic('invalid prealloc heap scope')
+		}
+		block.heap_scope_depth--
+	}
+}
+
+@[inline]
+fn prealloc_heap_active() bool {
+	block := g_memory_block
+	return block != unsafe { nil } && block.heap_scope_depth != 0
 }
 
 // Keep thread initialization and block growth out of the allocation fast path.
@@ -867,6 +901,10 @@ fn vmemory_block_malloc_aligned(n int, align int) &u8 {
 		// itself. Thread-local access can be a library call (cc -O0 TLS,
 		// pthread-key emulation), so the fast path must not repeat it.
 		mut mb := vmemory_block_current_or_new()
+		if _unlikely_(mb.heap_scope_depth != 0) {
+			// Over-aligned memdup uses its ordinary aligned allocation path.
+			return vcalloc_heap(n)
+		}
 		$if prealloc_trace_malloc ? {
 			C.fprintf(C.stderr, c'vmemory_block_malloc g_memory_block.id: %d, n: %lld align: %d\n', mb.id, n, align)
 		}
@@ -1002,8 +1040,9 @@ fn prealloc_vinit() {
 		C.fprintf(C.stderr, c'prealloc_vinit started\n')
 	}
 	unsafe {
-		mut root := vmemory_block_new(nil, int(prealloc_block_size), 0)
-		g_memory_block = root
+		// Global initializers can allocate before builtin_init. Keep their root
+		// attached so thread/process cleanup also releases those early blocks.
+		vmemory_block_current_or_new()
 		at_exit(prealloc_vcleanup) or {}
 	}
 }
@@ -1696,6 +1735,21 @@ fn prealloc_realloc(old_data &u8, old_size int, new_size int) &u8 {
 	return new_ptr
 }
 
+// Only the suffix outside the fresh mmap region needs clearing.
+@[inline; unsafe]
+fn prealloc_zero_if_needed(ptr &u8, n uint, zero_until &u8) {
+	start := uint(ptr)
+	limit := uint(zero_until)
+	// The caller owns the full allocation, including any recycled suffix.
+	unsafe {
+		if start >= limit {
+			C.memset(ptr, 0, n)
+		} else if n > limit - start {
+			C.memset(zero_until, 0, n - (limit - start))
+		}
+	}
+}
+
 @[inline; unsafe]
 fn prealloc_calloc(n int) &u8 {
 	new_ptr := unsafe { vmemory_block_malloc(n, 0) }
@@ -1703,7 +1757,7 @@ fn prealloc_calloc(n int) &u8 {
 		mb := g_memory_block
 		// Fresh mmap pages are already zero; only recycled or rewound storage
 		// past mb.zero_until needs a memset.
-		C.v_zero_if_needed(new_ptr, uint(n), voidptr(mb.zero_until))
+		prealloc_zero_if_needed(new_ptr, uint(n), mb.zero_until)
 	}
 	return new_ptr
 }
@@ -1767,7 +1821,7 @@ pub fn prealloc_try_calloc(n int) ?&u8 {
 	ptr := unsafe { prealloc_try_malloc(n) } or { return none }
 	unsafe {
 		mb := g_memory_block
-		C.v_zero_if_needed(ptr, uint(n), voidptr(mb.zero_until))
+		prealloc_zero_if_needed(ptr, uint(n), mb.zero_until)
 	}
 	return ptr
 }

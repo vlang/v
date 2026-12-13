@@ -50,6 +50,15 @@ const term_colors = term.can_show_color_on_stderr()
 const clean_seq = ['[', '', ']', '', ' ', '']
 const exclude_dirs = ['test', 'slow_test', 'testdata']
 
+// is_excluded_path checks only directories below the walk root, not the file name.
+fn is_excluded_path(path string, root_prefix string) bool {
+	if !path.starts_with(root_prefix) {
+		return false
+	}
+	parts := path[root_prefix.len..].split(os.path_separator)
+	return parts.len > 1 && parts[..parts.len - 1].any(it in exclude_dirs)
+}
+
 fn main() {
 	vet_options := cmdline.options_after(os.args, ['vet'])
 	mut vt := &Vet{
@@ -81,16 +90,10 @@ fn main() {
 		}
 		if os.is_dir(path) {
 			vt.vprintln("vetting folder: '${path}' ...")
-			overwrite_exclude := exclude_dirs.any(path.contains(it))
-			os.walk(path, fn [mut vt, overwrite_exclude] (p string) {
-				if p.ends_with('.v') || p.ends_with('.vv') {
-					if !overwrite_exclude {
-						for d in exclude_dirs {
-							if p.contains(d) {
-								return
-							}
-						}
-					}
+			walk_root := $if windows { path.replace('/', '\\') } $else { path }
+			root_prefix := walk_root.trim_right(os.path_separator) + os.path_separator
+			os.walk(path, fn [mut vt, root_prefix] (p string) {
+				if (p.ends_with('.v') || p.ends_with('.vv')) && !is_excluded_path(p, root_prefix) {
 					vt.vet_file(p)
 				}
 			})

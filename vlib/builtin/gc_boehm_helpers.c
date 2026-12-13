@@ -15,9 +15,8 @@
 #else
 #include <gc.h>
 #endif
-#include "v_atomics.h"
-
 #ifdef V_GC_PROPORTIONAL_GROWTH
+#include "v_atomics.h"
 //libgc grows the heap by at most MAXHINCR (8 MiB without LARGE_CONFIG, 16 MiB with
 // it) and collects after each growth. A program whose live heap only grows then
 // does one full collection per increment, so the total marking work is

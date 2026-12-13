@@ -653,6 +653,19 @@ const internal = 1
 	assert res.output.replace('\r\n', '\n').trim_space() == 'module module_without_public_symbols'
 }
 
+fn test_doc_reports_an_unknown_symbol_filter() {
+	mod_dir := 'symbol_filter_unknown'
+	os.mkdir(mod_dir)!
+	os.write_file(os.join_path(mod_dir, 'main.v'), 'module symbol_filter_unknown
+
+pub fn hello() {}
+')!
+	// `os.execute` (not `execute_opt`) so the expected non-zero exit is not an error.
+	res := os.exec([vdoc_exe, 'doc', '-no-color', '${'./' + mod_dir}', 'NotAThing'])
+	assert res.exit_code != 0
+	assert res.output.contains('`NotAThing` symbol in module `symbol_filter_unknown` not found')
+}
+
 fn test_resolve_relative_markdown_link() {
 	base := 'https://github.com/vlang/v/blob/master/vlib/net/html/'
 	assert resolve_relative_markdown_link(base, 'parser_test.v') == 'https://github.com/vlang/v/blob/master/vlib/net/html/parser_test.v'

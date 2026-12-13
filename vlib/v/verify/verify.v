@@ -17,10 +17,17 @@ pub:
 	type_name string
 }
 
-// Obligation is a standalone query for an assertion, contract or arithmetic safety condition.
-// Unsatisfiability proves the condition on reachable paths, provided dependencies are proved.
+// ObligationKind distinguishes validity proofs from precondition feasibility checks.
+pub enum ObligationKind {
+	proof
+	precondition_satisfiable
+}
+
+// Obligation is a standalone query with its required interpretation and dependencies.
+// A proof requires UNSAT; precondition satisfiability requires SAT.
 pub struct Obligation {
 pub:
+	kind          ObligationKind
 	function_name string
 	file          string
 	line          int
@@ -32,26 +39,67 @@ pub:
 	dependencies []string
 }
 
-// Program contains the proof conditions from all supported functions in one source file.
+// Program contains proof conditions and explicit coverage gaps for selected source snapshots.
 pub struct Program {
 pub:
-	functions   int
-	obligations []Obligation
+	functions int
+	// selected_functions excludes callees loaded only as dependencies.
+	selected_functions int
+	obligations        []Obligation
+	skipped            []SkippedFunction
 }
 
 enum Scalar {
 	boolean
 	integer
 	unsigned
+	signed8
+	signed16
+	signed32
+	signed64
+	unsigned8
+	unsigned16
+	unsigned64
+	native_unsigned
+	size_integer
+	float32
+	float64
+	type_parameter
+	array
+	text
+	record
+	reference
+	channel
+	worker
+	dictionary
 	void
 }
 
 struct Value {
+	target         string
+	head           string
+	capacity       string
+	joined         string
+	completion     string
+	interface_name string
+	// Set only while transferring a fallible call or lookup to its handler.
+	present         string
+	entries         []MapEntry
+	key_type        Scalar
+	record_name     string
+	fields          map[string]string
 	term            string
 	typ             Scalar
 	is_literal      bool
 	literal_integer i64
 	literal_atom    bool
+	// Narrow C arithmetic is promoted until a storage or explicit cast boundary.
+	promoted        bool
+	arithmetic_root bool
+	element_type    Scalar
+	length          string
+	fixed_length    int = -1
+	text_parts      int
 }
 
 struct Binding {
@@ -67,30 +115,59 @@ mut:
 
 struct Generator {
 	a         &flat.FlatAst
-	file      string
-	source    string
 	word_bits int
 mut:
-	function_name  string
-	return_type    Scalar
-	inputs         []Input
-	definitions    []string
-	next_symbol    int
-	obligations    []Obligation
-	functions      map[string]Function
-	order          []string
-	dependencies   []string
-	ensures        []flat.NodeId
-	entry_bindings map[string]Binding
-	in_contract    bool
-	assume_safety  bool
+	file                 string
+	source               string
+	node_files           map[int]string
+	sources              map[string]string
+	modules              map[string]string
+	c_builtins           map[string]map[string]bool
+	override_groups      map[string][]string
+	loop_frames          []LoopFrame
+	structs              map[string]map[string]StructField
+	method_targets       map[int]string
+	in_induction         bool
+	uses_floats          bool
+	uses_reals           bool
+	generic_types        map[string][]Scalar
+	interfaces           map[string]map[string]Scalar
+	in_value_branch      bool
+	uses_arrays          bool
+	constants            map[string]flat.NodeId
+	constant_scopes      map[string]map[string]flat.NodeId
+	constant_values      map[string]Value
+	constant_stack       []string
+	function_name        string
+	return_mode          string
+	return_type          Scalar
+	return_bindings      []ReturnBinding
+	return_record        string
+	inline_exit          InlineExit
+	inline_steps_left    int
+	inputs               []Input
+	definitions          []string
+	next_symbol          int
+	obligations          []Obligation
+	functions            map[string]Function
+	order                []string
+	dependencies         []string
+	ensures              []flat.NodeId
+	entry_bindings       map[string]Binding
+	in_contract          bool
+	assume_safety        bool
+	range_steps_left     int
+	deferred             []DeferredBlock
+	in_defer             bool
+	validating_defer     bool
+	validation_constants []DeferredConstant
 }
 
-// generate translates scalar contracts, assertions and safety checks into SMT-LIB queries.
+// generate translates contracts, assertions and safety checks into SMT-LIB queries.
 // word_bits is the target width of V's int, either 32 or 64. Unsupported syntax,
 // including syntax in unreachable branches, is an error. No solver is run here.
 // Callers must also use V's checker and enforce every obligation's dependencies before
-// claiming verification. Functions are emitted in dependency order; recursion is rejected.
+// claiming verification. Direct recursion requires a decreasing integer parameter.
 pub fn generate(file string, source string, word_bits int) !Program {
 	if word_bits !in [32, 64] {
 		return error('verification requires a 32-bit or 64-bit int target')
@@ -112,12 +189,20 @@ pub fn generate(file string, source string, word_bits int) !Program {
 		source:    source
 		word_bits: word_bits
 	}
+	g.collect_structs(true, map[int][]string{})!
+	c_decls := g.standard_c_decls()
 	for raw_id in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw_id))
 		for id in a.children_of(file_node) {
 			node := a.node(id)
 			match node.kind {
-				.module_decl {}
+				.module_decl, .struct_decl, .interface_decl {}
+				.c_fn_decl {
+					builtin := c_decls[int(id)] or {
+						return g.failure(node, 'unsupported C declaration')
+					}
+					g.c_builtins[''][builtin] = true
+				}
 				.fn_decl {
 					if node.value in g.functions {
 						return g.failure(node, 'duplicate function `${node.value}`')
@@ -133,16 +218,21 @@ pub fn generate(file string, source string, word_bits int) !Program {
 	if g.functions.len == 0 {
 		return error('${file}: no functions to verify')
 	}
+	for name in g.functions.keys() {
+		g.resolve_calls(name)!
+	}
 	mut colors := map[string]int{}
 	for name in g.functions.keys() {
 		g.order_function(name, mut colors)!
 	}
+	g.collect_generic_types()
 	for name in g.order {
 		g.function(g.functions[name])!
 	}
 	return Program{
-		functions:   g.functions.len
-		obligations: g.obligations
+		functions:          g.functions.len
+		selected_functions: g.functions.len
+		obligations:        g.obligations
 	}
 }
 
@@ -154,16 +244,34 @@ fn preflight(file string, source string, prefs &pref.Preferences) ! {
 		name: file
 		size: source.len
 	}, source)
+	mut parentheses := 0
+	mut braces := 0
+	mut in_function := false
+	mut previous := token.Token.eof
 	for {
 		tok := s.scan()
 		if tok == .eof {
 			break
 		}
-		if tok in [.dollar, .attribute, .hash, .lsbr, .key_unsafe, .key_static, .key_shared,
-			.key_atomic, .key_volatile] || (tok == .name && s.lit.starts_with('@')) {
+		legacy_attribute := (tok == .lsbr && parentheses == 0 && braces == 0 && !in_function)
+			|| (previous == .lsbr && tok == .key_if)
+		if legacy_attribute || tok in [.dollar, .attribute, .hash, .key_unsafe, .key_static,
+			.key_shared, .key_atomic, .key_volatile] || (tok == .name && s.lit.starts_with('@')) {
 			line, column := source_position(source, s.pos)
 			return error('${file}:${line}:${column}: unsupported verification syntax `${tok}`')
 		}
+		match tok {
+			.key_fn { in_function = true }
+			.lpar { parentheses++ }
+			.rpar { parentheses-- }
+			.lcbr { braces++ }
+			.rcbr {
+				braces--
+				if braces == 0 { in_function = false }
+			}
+			else {}
+		}
+		previous = tok
 	}
 	for diagnostic in s.diagnostics {
 		if diagnostic.severity !in ['warning:', 'notice:'] {
@@ -195,28 +303,53 @@ fn source_position(source string, offset int) (int, int) {
 }
 
 fn (g &Generator) failure(node &flat.Node, message string) IError {
-	line, column := source_position(g.source, node.pos.offset)
-	return error('${g.file}:${line}:${column}: ${message}')
+	file, source := g.node_source(node)
+	line, column := source_position(source, node.pos.offset)
+	return error('${file}:${line}:${column}: ${message}')
+}
+
+fn (g &Generator) node_source(node &flat.Node) (string, string) {
+	file := g.node_files[int(node.pos.id)] or { g.file }
+	return file, g.sources[file] or { g.source }
 }
 
 fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 	return match name {
 		'bool' { Scalar.boolean }
+		'f32' { Scalar.float32 }
+		'f64' { Scalar.float64 }
 		'int' { Scalar.integer }
 		'u32' { Scalar.unsigned }
+		'i8' { Scalar.signed8 }
+		'i16' { Scalar.signed16 }
+		'i32' { Scalar.signed32 }
+		'i64' { Scalar.signed64 }
+		'u8' { Scalar.unsigned8 }
+		'u16' { Scalar.unsigned16 }
+		'u64' { Scalar.unsigned64 }
+		'uint', 'usize' { Scalar.native_unsigned }
+		'isize' { Scalar.size_integer }
+		'string' { Scalar.text }
 		'void' { Scalar.void }
 		else {
-			return g.failure(node, 'unsupported verification type `${name}`; expected bool, int or u32')
+			return g.failure(node, 'unsupported verification type `${name}`')
 		}
 	}
 }
 
 fn (g &Generator) sort(typ Scalar) string {
+	if typ.is_float() { return '(_ FloatingPoint ${typ.fp_format()})' }
 	return if typ == .boolean { 'Bool' } else { '(_ BitVec ${g.width(typ)})' }
 }
 
 fn (g &Generator) width(typ Scalar) int {
-	return if typ == .unsigned { 32 } else { g.word_bits }
+	return match typ {
+		.signed8, .unsigned8 { 8 }
+		.signed16, .unsigned16 { 16 }
+		.signed32, .unsigned, .float32 { 32 }
+		.signed64, .unsigned64, .float64 { 64 }
+		else { g.word_bits }
+	}
 }
 
 fn (mut g Generator) define(term string, typ Scalar) Value {
@@ -236,16 +369,26 @@ fn (mut g Generator) statements(ids []flat.NodeId, mut state State) ! {
 }
 
 fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
+	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		return error('${g.file}: missing or invalid verification statement')
+	}
 	node := g.a.node(id)
 	match node.kind {
-		.decl_assign, .assign {
+		.index_assign {
+			if g.assigns_map_element(node, state) {
+				g.map_assignment(node, mut state)!
+			} else {
+				g.write_element(node, mut state)!
+			}
+		}
+		.decl_assign, .assign, .selector_assign {
 			g.assignment(node, mut state)!
 		}
 		.assert_stmt {
 			if node.children_count != 1 {
 				return g.failure(node, 'assertion messages are unsupported in verification')
 			}
-			condition := g.expression(g.a.child(node, 0), mut state)!
+			condition := g.assertion_condition(g.a.child(node, 0), mut state)!
 			if condition.typ != .boolean {
 				return g.failure(node, 'assertion condition must have type bool')
 			}
@@ -256,6 +399,24 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		}
 		.if_expr {
 			g.branch(node, mut state)!
+		}
+		.match_stmt {
+			g.scalar_match(node, false, mut state)!
+		}
+		.comptime_if {
+			g.comptime_branch(node, mut state)!
+		}
+		.for_stmt {
+			g.invariant_loop(node, mut state)!
+		}
+		.break_stmt, .continue_stmt {
+			g.loop_jump(node, mut state)!
+		}
+		.asm_stmt {
+			g.inline_asm(node, mut state)!
+		}
+		.for_in_stmt {
+			g.range_loop(id, mut state)!
 		}
 		.block {
 			if node.value != '' {
@@ -270,6 +431,19 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 			}
 		}
 		.return_stmt {
+			if g.in_defer {
+				return g.failure(node, 'return inside a defer block is unsupported')
+			}
+			if g.return_mode != '' {
+				g.fallible_return(node, mut state)!
+				state.path = 'false'
+				return
+			}
+			if g.return_bindings.len > 0 {
+				g.check_named_return(node, mut state)!
+				state.path = 'false'
+				return
+			}
 			mut returned := Value{ typ: .void }
 			if g.return_type == .void {
 				if node.children_count != 0 {
@@ -280,14 +454,34 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 					return g.failure(node, 'return requires one value')
 				}
 				value := g.expression(g.a.child(node, 0), mut state)!
-				returned = g.coerce(node, value, g.return_type, false)!
+				returned = g.convert_value(node, value, g.return_type, g.return_record)!
 			}
 			g.check_return(node, returned, state)!
 			state.path = 'false'
 		}
 		.expr_stmt {
+			if node.children_count == 1 {
+				expr := g.a.child_node(node, 0)
+				if expr.kind == .infix && expr.op == .arrow {
+					g.channel_send(expr, mut state)!
+					return
+				}
+				if is_append(expr) {
+					g.append_element(expr, mut state)!
+					return
+				}
+				if expr.kind == .postfix && expr.op in [.inc, .dec] {
+					g.increment(expr, mut state)!
+					return
+				}
+			}
 			if node.children_count != 1 || g.a.child_node(node, 0).kind != .call {
 				return g.failure(node, 'unsupported expression statement')
+			}
+			call := g.a.child_node(node, 0)
+			if g.is_builtin_panic(call, 'panic' in state.bindings) {
+				g.builtin_panic(call, mut state)!
+				return
 			}
 			g.expression(g.a.child(node, 0), mut state)!
 		}
@@ -298,24 +492,43 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 }
 
 fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
+	count := node.value.int()
+	if node.kind == .decl_assign && count >= 2 && node.value == count.str()
+		&& node.children_count == count + 1 && g.a.child_node(node, 1).kind == .call {
+		g.destructure_named_call(node, count, mut state)!
+		return
+	}
 	if node.children_count != 2 || node.value != '' {
 		return g.failure(node, 'only single-variable assignments are supported')
 	}
 	lhs := g.a.child_node(node, 0)
+	if node.kind == .selector_assign && lhs.kind == .selector && lhs.children_count == 1 {
+		g.assign_field(node, lhs, mut state)!
+		return
+	}
 	if lhs.kind != .ident || lhs.value == '_' {
 		return g.failure(lhs, 'assignment requires a local variable')
 	}
-	mut value := g.expression(g.a.child(node, 1), mut state)!
+	value := g.assignment_value(node, mut state)!
 	if value.typ == .void { return g.failure(node, 'cannot assign a void expression') }
 	if node.kind == .decl_assign {
 		if lhs.value in state.bindings {
 			return g.failure(lhs, 'variable `${lhs.value}` is already declared')
 		}
+		if value.typ in [.channel, .worker] && (node.is_mut || lhs.is_mut) {
+			return g.failure(node, 'channel and thread handles require immutable bindings')
+		}
+		if (value.interface_name != '' || value.record_name in g.interfaces) && (node.is_mut || lhs.is_mut) {
+			return g.failure(lhs, 'mutable interface bindings are unsupported')
+		}
+		if value.typ == .dictionary && g.a.child_node(node, 1).kind != .map_init {
+			return g.failure(node, 'map aliases are unsupported')
+		}
+		if value.typ == .array && value.fixed_length < 0 {
+			g.check_array_source(g.a.child(node, 1), node.is_mut || lhs.is_mut, state)!
+		}
 		state.bindings[lhs.value] = Binding{
-			value:  Value{
-				term: value.term
-				typ:  value.typ
-			}
+			value:  g.stored_value(value)
 			is_mut: node.is_mut || lhs.is_mut
 		}
 		return
@@ -326,7 +539,42 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	if !previous.is_mut {
 		return g.failure(lhs, 'cannot assign to immutable variable `${lhs.value}`')
 	}
-	value = g.coerce(node, value, previous.value.typ, node.op != .assign)!
+	if previous.value.typ == .reference {
+		return g.failure(node, 'reference rebinding is unsupported')
+	}
+	if previous.value.typ == .dictionary {
+		return g.failure(node, 'whole map assignment is unsupported')
+	}
+	if previous.value.typ in [.array, .text] && g.in_value_branch {
+		return g.failure(node, 'sequence mutations inside value branches are unsupported')
+	}
+	if previous.value.typ == .array {
+		if node.op != .assign || value.typ != .array || value.element_type != previous.value.element_type
+			|| value.fixed_length != previous.value.fixed_length {
+			return g.failure(node, 'array assignment requires matching element types and shape')
+		}
+		if value.fixed_length < 0 { g.check_array_source(g.a.child(node, 1), true, state)! }
+		state.bindings[lhs.value] = Binding{ value: value, is_mut: true }
+		return
+	}
+	if previous.value.typ == .record {
+		if node.op != .assign || value.record_name != previous.value.record_name {
+			return g.failure(node, 'expected assignment of the same struct type')
+		}
+		state.bindings[lhs.value] = Binding{ value: value, is_mut: true }
+		return
+	}
+	state.bindings[lhs.value] = Binding{
+		value:  g.assignment_result(node, previous.value, value, mut state)!
+		is_mut: true
+	}
+}
+
+fn (mut g Generator) assignment_result(node &flat.Node, previous Value, rhs Value, mut state State) !Value {
+	mut value := rhs
+	if node.op !in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign] {
+		value = g.coerce(node, value, previous.typ, node.op != .assign)!
+	}
 	mut result := value
 	if node.op != .assign {
 		op := match node.op {
@@ -338,24 +586,36 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 			.amp_assign { flat.Op.amp }
 			.pipe_assign { flat.Op.pipe }
 			.xor_assign { flat.Op.xor }
+			.left_shift_assign { flat.Op.left_shift }
+			.right_shift_assign { flat.Op.right_shift }
+			.right_shift_unsigned_assign { flat.Op.right_shift_unsigned }
 			else { return g.failure(node, 'unsupported assignment operator `${node.op}`') }
 		}
-		result = g.binary(node, op, previous.value, value, mut state)!
+		result = g.binary(node, op, previous, value, mut state)!
 	}
-	state.bindings[lhs.value] = Binding{
-		value:  Value{
-			term: result.term
-			typ:  result.typ
-		}
-		is_mut: true
-	}
+	return g.stored_value(Value{ ...result, typ: previous.typ })
 }
 
 fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 	if node.children_count !in [2, 3] {
 		return g.failure(node, 'unsupported conditional')
 	}
-	condition := g.expression(g.a.child(node, 0), mut state)!
+	guard := g.a.child_node(node, 0)
+	mut name := ''
+	mut payload := Value{}
+	mut condition := Value{}
+	if guard.kind == .decl_assign && guard.children_count == 2 && guard.value == '' {
+		lhs := g.a.child_node(guard, 0)
+		name = lhs.value
+		if lhs.kind != .ident || name in state.bindings || name in ['_', ''] || lhs.is_mut || guard.is_mut {
+			return g.failure(guard, 'expected one fresh immutable guard binding')
+		}
+		outcome := g.outcome(g.a.child(guard, 1), mut state)!
+		condition = Value{ typ: .boolean, term: outcome.present }
+		payload = Value{ ...outcome, present: '' }
+	} else {
+		condition = g.expression(g.a.child(node, 0), mut state)!
+	}
 	if condition.typ != .boolean {
 		return g.failure(node, 'if condition must have type bool')
 	}
@@ -363,12 +623,14 @@ fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
 		bindings: state.bindings.clone()
 		path:     g.path_and(state.path, condition.term)
 	}
+	if name != '' { yes.bindings[name] = Binding{ value: payload } }
 	g.statement(g.a.child(node, 1), mut yes)!
 	mut no := State{
 		bindings: state.bindings.clone()
 		path:     g.path_and(state.path, negate(condition.term))
 	}
 	if node.children_count == 3 {
+		if name != '' { g.reject_error_access(g.a.child(node, 2))! }
 		g.statement(g.a.child(node, 2), mut no)!
 	}
 	g.merge_states(node, condition.term, yes, no, mut state)!
@@ -380,8 +642,19 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 	for name, original in state.bindings.clone() {
 		left := yes.bindings[name] or { return g.failure(node, 'lost branch binding `${name}`') }
 		right := no.bindings[name] or { return g.failure(node, 'lost branch binding `${name}`') }
-		value := if left.value.term == right.value.term {
+		value := if original.value.typ == .dictionary {
+			g.merge_map(node, condition, original.value, left.value, right.value)!
+		} else if original.value.typ == .channel {
+			g.merge_channel(condition, left.value, right.value)
+		} else if original.value.typ == .worker {
+			joined := g.merge_term(condition, left.value.joined, right.value.joined, .boolean)
+			Value{ ...original.value, joined: joined }
+		} else if original.value.typ == .record {
+			g.merge_record(condition, left.value, right.value)
+		} else if left.value.term == right.value.term && left.value.length == right.value.length {
 			left.value
+		} else if original.value.typ in [.array, .text] {
+			g.merge_sequence(node, condition, left.value, right.value)!
 		} else {
 			g.define('(ite ${condition} ${left.value.term} ${right.value.term})',
 				original.value.typ)
@@ -421,26 +694,51 @@ fn (mut g Generator) assertion(node &flat.Node, condition string, path string) {
 }
 
 fn (g &Generator) source_text(node &flat.Node) string {
+	_, source := g.node_source(node)
 	start := int(node.pos.offset)
 	end := int(node.pos.end)
-	return if start >= 0 && end > start && end <= g.source.len {
-		g.source[start..end].trim_space()
+	return if start >= 0 && end > start && end <= source.len {
+		source[start..end].trim_space()
 	} else {
 		node.kind.str()
 	}
 }
 
 fn (mut g Generator) obligation(node &flat.Node, description string, condition string, path string) {
-	line, column := source_position(g.source, node.pos.offset)
+	file, source := g.node_source(node)
+	line, column := source_position(source, node.pos.offset)
+	logic := g.logic()
 	g.obligations << Obligation{
 		function_name: g.function_name
-		file:          g.file
+		file:          file
 		line:          line
 		column:        column
 		description:   description
-		smtlib:        '(set-logic QF_BV)\n' + g.definitions.join('\n') +
+		smtlib:        '(set-logic ${logic})\n' + g.definitions.join('\n') +
 			'\n(assert ${path})\n(assert (not ${condition}))\n(check-sat)\n'
 		inputs:        g.inputs.clone()
 		dependencies:  g.dependencies.clone()
+	}
+}
+
+fn (mut g Generator) destructure_named_call(node &flat.Node, count int, mut state State) ! {
+	mut outputs := []Value{}
+	g.call_with_results(g.a.child_node(node, 1), mut state, true, false, mut outputs)!
+	if outputs.len != count {
+		return g.failure(node, 'named return destructuring has the wrong number of bindings')
+	}
+	for i, value in outputs {
+		lhs := g.a.child_node(node, if i == 0 { 0 } else { i + 1 })
+		if lhs.kind != .ident {
+			return g.failure(lhs, 'named return destructuring requires local identifiers')
+		}
+		if lhs.value == '_' { continue }
+		if lhs.value in state.bindings {
+			return g.failure(lhs, 'variable `${lhs.value}` is already declared')
+		}
+		state.bindings[lhs.value] = Binding{
+			value:  value
+			is_mut: node.is_mut || lhs.is_mut
+		}
 	}
 }

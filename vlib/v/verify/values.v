@@ -4,8 +4,16 @@ import strconv
 import v.flat
 
 fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar, mut state State) !Value {
-	if target !in [.integer, .unsigned] {
-		return g.failure(node, 'only int and u32 casts are supported')
+	if target.is_float() {
+		value := g.expression(operand_id, mut state)!
+		if !value.typ.is_float() {
+			return g.failure(node, 'float casts require a floating-point operand')
+		}
+		if target == value.typ { return value }
+		return g.define('((_ to_fp ${target.fp_format()}) RNE ${value.term})', target)
+	}
+	if !target.is_integer() {
+		return g.failure(node, 'only integer casts are supported')
 	}
 	operand := g.a.node(operand_id)
 	if operand.kind == .int_literal {
@@ -17,27 +25,18 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 			return g.literal_cast(node, literal, true, target, mut state)
 		}
 	}
-	value := g.expression(operand_id, mut state)!
-	if value.typ !in [.integer, .unsigned] {
+	value := g.size_or_value(operand_id, mut state)!
+	if value.typ == .boolean {
+		// C converts a Boolean to 0 or 1.
+		width := g.width(target)
+		return g.define('(ite ${value.term} (_ bv1 ${width}) (_ bv0 ${width}))', target)
+	}
+	if !value.typ.is_integer() {
 		return g.failure(node, 'integer casts require an integer operand')
 	}
-	if value.typ == target { return stored(value) }
-	mut condition := 'true'
-	mut term := value.term
-	if target == .unsigned {
-		condition = '(bvsge ${value.term} (_ bv0 ${g.word_bits}))'
-		if g.word_bits == 64 {
-			condition = '(and ${condition} (bvsle ${value.term} (_ bv4294967295 64)))'
-			term = '((_ extract 31 0) ${value.term})'
-		}
-	} else if g.word_bits == 32 {
-		condition = '(bvule ${value.term} (_ bv2147483647 32))'
-	} else {
-		term = '((_ zero_extend 32) ${value.term})'
-	}
-	name := if target == .unsigned { 'u32' } else { 'int' }
-	g.safety(node, 'cast to ${name} is in range', condition, mut state)
-	return g.define(term, target)
+	if value.typ == target && !value.promoted { return g.stored_value(value) }
+	g.safety(node, 'cast to ${target.name()} is in range', g.cast_condition(value, target), mut state)
+	return g.define(g.resize(value.term, g.actual_type(value), target), target)
 }
 
 fn (mut g Generator) literal_cast(node &flat.Node, literal &flat.Node, negative bool, target Scalar, mut state State) !Value {
@@ -61,8 +60,8 @@ fn (mut g Generator) literal_cast(node &flat.Node, literal &flat.Node, negative 
 		return g.failure(literal, 'integer literal is outside the supported range')
 	}
 	width := g.width(target)
-	limit := if target == .unsigned { u64(4294967295) } else { (u64(1) << u32(width - 1)) - 1 }
-	in_range := if target == .unsigned {
+	limit := g.maximum(target)
+	in_range := if target.is_unsigned() {
 		(!negative || magnitude == 0) && magnitude <= limit
 	} else {
 		magnitude <= limit || (negative && magnitude == limit + 1)
@@ -71,8 +70,7 @@ fn (mut g Generator) literal_cast(node &flat.Node, literal &flat.Node, negative 
 	// source literal an unsigned type. Range checking remains a separate goal.
 	constant := '(_ bv${magnitude} ${width})'
 	term := if negative { '(bvneg ${constant})' } else { constant }
-	name := if target == .unsigned { 'u32' } else { 'int' }
-	g.safety(node, 'cast to ${name} is in range', if in_range { 'true' } else { 'false' }, mut state)
+	g.safety(node, 'cast to ${target.name()} is in range', if in_range { 'true' } else { 'false' }, mut state)
 	return g.define(term, target)
 }
 
@@ -87,15 +85,19 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 	mut left := g.value_branch(g.a.child(node, 1), mut yes)!
 	mut right := g.value_branch(g.a.child(node, 2), mut no)!
 	if left.typ != right.typ {
-		if left.is_literal && right.typ == .unsigned {
+		if left.is_literal && right.typ.is_integer() {
 			left = g.coerce(node, left, right.typ, false)!
-		} else if right.is_literal && left.typ == .unsigned {
+		} else if right.is_literal && left.typ.is_integer() {
 			right = g.coerce(node, right, left.typ, false)!
 		} else {
 			return g.failure(node, 'if expression branches have different types')
 		}
 	}
-	if left.typ == .void { return g.failure(node, 'if expression must produce a scalar value') }
+	if !left.typ.is_scalar() {
+		return g.failure(node, 'if expression must produce a scalar value')
+	}
+	left = g.stored_value(left)
+	right = g.stored_value(right)
 	g.merge_states(node, condition.term, yes, no, mut state)!
 	return g.define('(ite ${condition.term} ${left.term} ${right.term})', left.typ)
 }
@@ -103,13 +105,22 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 fn (mut g Generator) value_branch(id flat.NodeId, mut state State) !Value {
 	node := g.a.node(id)
 	if node.kind == .if_expr { return g.if_value(node, mut state) }
+	if node.kind == .match_stmt { return g.scalar_match(node, true, mut state) }
 	if node.kind != .block || node.value != '' || node.children_count == 0 {
 		return g.failure(node, 'unsupported value branch')
 	}
-	children := g.a.children_of(node)
+	return g.value_statements(node, g.a.children_of(node), mut state)
+}
+
+fn (mut g Generator) value_statements(node &flat.Node, children []flat.NodeId, mut state State) !Value {
+	if children.len == 0 { return g.failure(node, 'empty value branch') }
+	saved := g.in_value_branch
+	g.in_value_branch = true
+	defer { g.in_value_branch = saved }
 	g.statements(children[..children.len - 1], mut state)!
 	last := g.a.node(children.last())
 	if last.kind == .if_expr { return g.if_value(last, mut state) }
+	if last.kind == .match_stmt { return g.scalar_match(last, true, mut state) }
 	if last.kind != .expr_stmt || last.children_count != 1 {
 		return g.failure(last, 'value branch must end in a scalar expression')
 	}

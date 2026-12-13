@@ -420,6 +420,8 @@ pub const node_flag_static_type_method = u8(2)
 pub const node_flag_embed_payload = u8(4)
 // node_flag_freed_assignment marks an assignment annotated with `@[freed]`.
 pub const node_flag_freed_assignment = u8(8)
+// node_flag_unsafe_interface_method marks an interface method declared `@[unsafe]`.
+pub const node_flag_unsafe_interface_method = u8(8)
 // node_flag_borrowed_map_key marks a generated read-only map iteration whose
 // key cannot escape. The bit is shared with the assignment-only flag above.
 pub const node_flag_borrowed_map_key = u8(8)
@@ -452,6 +454,19 @@ pub const node_flag_detached_spawn = u8(64)
 // node_flag_variadic_call preserves the checker's V variadic call selection,
 // including function values whose packed array type does not carry that metadata.
 pub const node_flag_variadic_call = u8(128)
+
+// top_level_scope_block is the value of a `{ ... }` block written at file level.
+// The parser also stores a compile-time-selected top-level branch as a block, but
+// only a written block opens its own scope in the synthetic main.
+pub const top_level_scope_block = 'top_level_scope'
+
+// opens_top_level_scope reports whether a block at file level is written source,
+// a plain or `unsafe` block, whose locals stay inside it instead of joining the
+// synthetic main's scope like a compile-time-selected branch.
+@[inline]
+pub fn (n &Node) opens_top_level_scope() bool {
+	return n.kind == .block && (n.value == top_level_scope_block || n.value == 'unsafe')
+}
 
 // node_flags packs rare node bools into Node.flags.
 @[inline]

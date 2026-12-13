@@ -132,8 +132,14 @@ fn (mut t Transformer) transform_for_body(id flat.NodeId, node flat.Node) []flat
 			guarded_body << stmt
 		}
 		not_cond := t.make_prefix(.not, t.make_paren(new_cond))
-		break_block := t.make_block([t.a.add(.break_stmt)])
-		guarded_body << t.make_if(not_cond, break_block, t.make_block([]flat.NodeId{}))
+		// The condition guard has no source scope or loop-control cleanup site.
+		// Its break still runs any defers registered by the condition prelude.
+		condition_break := t.a.add_node(flat.Node{
+			kind:  .break_stmt
+			flags: flat.node_flags(true, false)
+		})
+		break_block := t.make_block_skip_scope_drops([condition_break])
+		guarded_body << t.make_if_with_skip_ownership_drops(not_cond, break_block, t.make_empty())
 		for stmt in new_body {
 			guarded_body << stmt
 		}
@@ -1027,7 +1033,9 @@ fn (t &Transformer) iterator_for_in_info(iter_type_id u32) ?IteratorForInInfo {
 		&& !for_iter_type_has_generic_placeholder(clean) && info.name.contains('.') {
 		method_syntax := flat.source_type_syntax(flat.source_type_id(info.name))
 		receiver := flat.source_type_syntax(method_syntax.qualifier())
-		mut concrete_receiver := clean
+		// Keep the declaring module from the resolved method. The iterator's
+		// source spelling can be unqualified inside that module.
+		mut concrete_receiver := method_syntax.qualifier()
 		if receiver.generic_app_valid() && syntax.generic_app_args().len > 0 {
 			mut parts := [receiver.generic_app_base()]
 			parts << syntax.generic_app_args()
