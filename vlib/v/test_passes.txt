@@ -37,7 +37,7 @@ cmd/tools/vpm/remove_test.v
 cmd/tools/vpm/search_test.v
 cmd/tools/vpm/settings_test.v
 cmd/tools/vpm/update_test.v
-cmd/tools/vpm/vcs_test.v
+cmd/tools/vpm/vcs_and_binaries_test.v
 cmd/tools/vretry_test.v
 cmd/tools/vsymlink/vsymlink_test.v
 cmd/tools/vtest_test.v
