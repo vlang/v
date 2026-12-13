@@ -49,6 +49,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				return g.integer_literal(child, true)
 			}
 			value := g.expression(g.a.child(node, 0), mut state)!
+			if node.op == .mul && value.typ == .reference {
+				return g.dereference(node, value, state)
+			}
 			if value.typ.is_float() && node.op == .minus {
 				return g.define('(fp.neg ${value.term})', value.typ)
 			}
@@ -233,8 +236,8 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	if left.typ == .text && right.typ == .text {
 		return g.string_operation(node, op, left, right, mut state)
 	}
-	if left.typ in [.array, .text, .record, .dictionary] || right.typ in [.array, .text, .record,
-		.dictionary] {
+	if !(left.typ.is_scalar() || left.typ.is_float()) || !(right.typ.is_scalar()
+		|| right.typ.is_float()) {
 		return g.failure(node, 'container comparisons and operators are unsupported')
 	}
 	if op in [.eq, .ne, .lt, .le, .gt, .ge] {

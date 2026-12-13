@@ -88,7 +88,7 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 			return g.failure(node, 'if expression branches have different types')
 		}
 	}
-	if left.typ in [.void, .array, .text, .record, .dictionary] {
+	if !left.typ.is_scalar() {
 		return g.failure(node, 'if expression must produce a scalar value')
 	}
 	left = g.stored_value(left)

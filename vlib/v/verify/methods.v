@@ -6,9 +6,14 @@ import v.flat
 // Translation checks the actual argument types again, including the receiver.
 fn (mut g Generator) resolve_calls(name string) ! {
 	function := g.functions[name]
+	// Track record values and references separately; an empty name is not a record.
 	mut locals := map[string]string{}
 	for param in function.parameters {
-		locals[param.name] = param.record_name
+		locals[param.name] = if param.typ == .reference && param.record_name != '' {
+			'&${param.record_name}'
+		} else {
+			param.record_name
+		}
 	}
 	mut calls := []string{}
 	mut generic_calls := map[string][]Scalar{}
@@ -47,6 +52,16 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 	if node.kind == .cast_expr && node.children_count == 1 && g.record_type(node, node.value_text()) in g.interfaces {
 		return g.collect_calls(g.a.child(node, 0), mut locals, mut calls, mut generic_calls)
 	}
+	if node.kind == .prefix && node.children_count == 1 {
+		owner := g.collect_calls(g.a.child(node, 0), mut locals, mut calls, mut generic_calls)!
+		if node.op == .amp && owner != '' && !owner.starts_with('&') {
+			return '&${owner}'
+		}
+		if node.op == .mul && owner.starts_with('&') {
+			return owner[1..]
+		}
+		return ''
+	}
 	if node.kind == .decl_assign && node.children_count == 2 {
 		name := g.a.child_node(node, 0).value
 		locals[name] = g.collect_calls(g.a.child(node, 1), mut locals, mut calls, mut generic_calls)!
@@ -70,11 +85,14 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			if typ !in generic_calls[name] { generic_calls[name] << typ }
 		} else if callee.kind == .selector && callee.children_count == 1 {
 			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls, mut generic_calls)!
-			if owner == '' && callee.value == 'clone' && node.children_count == 1 {
-				// Translation checks that the receiver really is a dynamic array.
+			if owner == '' && callee.value in ['clone', 'wait'] && node.children_count == 1 {
+				// Translation checks that the receiver really is a dynamic array,
+				// or consumes the thread handle in the assignment translator.
 				return ''
 			}
-			if owner == '' { return g.failure(callee, 'unsupported method receiver') }
+			if owner == '' || owner.starts_with('&') {
+				return g.failure(callee, 'unsupported method receiver')
+			}
 			target = '${owner}.${callee.value}'
 			g.method_targets[int(g.a.child(node, 0))] = target
 		} else if callee.kind != .ident || callee.children_count != 0 {
@@ -108,8 +126,9 @@ struct InlineExit {
 	value  Value
 }
 
-// Expand methods, fallible functions, scalar specializations and interface consumers with
-// their own locals and collect guarded return values, keeping the caller's SSA namespace.
+// Expand methods, fallible functions, scalar specializations, interface consumers,
+// reference readers and uncontracted workers with their own locals and collect
+// guarded return values, keeping the caller's SSA namespace.
 fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 	if g.inline_steps_left == 0 {
 		return g.failure(g.a.node(function.node), 'call expansion budget exceeded')

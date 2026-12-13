@@ -43,7 +43,7 @@ fn (mut g Generator) outcome(id flat.NodeId, mut state State) !Value {
 	}
 	if node.kind == .call && node.children_count > 0 {
 		mut outputs := []Value{}
-		value := g.call_with_results(node, mut state, false, mut outputs)!
+		value := g.call_with_results(node, mut state, false, false, mut outputs)!
 		if value.present != '' { return value }
 	}
 	return g.failure(node, 'expected a fallible call or map lookup')

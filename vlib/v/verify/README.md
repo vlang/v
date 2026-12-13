@@ -1,12 +1,17 @@
 # verify
 
 `v.verify` generates and solves verification conditions for contracts, assertions,
-arithmetic safety, recursive descent, indexed reads and writes, local maps and scalar Option and
-Result calls in `v verify`.
+arithmetic safety, recursive descent, indexed reads and writes, local maps, scalar Option and
+Result calls, private channel operations and worker waits in the experimental subset used by
+`v verify`.
 
 Map lookups track presence separately from the value. The verifier expands fallible callees
 with the actual arguments and checks handlers under the corresponding success or failure
-condition. Fallible calls share a 64-call expansion limit with value-returning methods.
+condition. Local references track updates to the same scalar or struct object. The model
+assumes live read-only reference inputs, successful allocation and isolated workers. It does
+not verify general heap lifetimes or thread scheduling. Fallible calls, read-only reference
+functions and workers without contracts share a 64-call expansion limit with value-returning
+methods.
 
 Explicit scalar generic specializations are checked over all inputs, with a shared dependency
 for each declaration. Field-only interface parameters use symbolic fields. Calls through

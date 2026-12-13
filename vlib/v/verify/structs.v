@@ -137,8 +137,18 @@ fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state Sta
 	if owner.kind != .ident || !state.bindings[owner.value].is_mut {
 		return g.failure(lhs, 'field assignment requires a mutable local struct')
 	}
+	binding := state.bindings[owner.value]
+	mut name := owner.value
+	if binding.value.typ == .reference {
+		g.check_local_effect(node)!
+		name = binding.value.target
+		if !state.bindings[name].is_mut {
+			return g.failure(lhs, 'reference target is immutable')
+		}
+	}
 	rhs := g.expression(g.a.child(node, 1), mut state)!
-	value := state.bindings[owner.value].value
+	value := state.bindings[name].value
+	if value.typ != .record { return g.failure(lhs, 'expected a struct field') }
 	old := g.field_value(lhs, value)!
 	if !g.structs[value.record_name][lhs.value].is_mut {
 		return g.failure(lhs, 'cannot assign to immutable field `${lhs.value}`')
@@ -146,7 +156,7 @@ fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state Sta
 	// Keep copies, earlier return snapshots and sibling branches independent.
 	mut fields := value.fields.clone()
 	fields[lhs.value] = g.assignment_result(node, old, rhs, mut state)!.term
-	state.bindings[owner.value] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
+	state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
 }
 
 fn (mut g Generator) merge_record(condition string, left Value, right Value) Value {

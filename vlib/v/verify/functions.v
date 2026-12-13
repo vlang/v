@@ -107,6 +107,9 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	if requires.len + ensures.len > 0 && 'result' in names {
 		return g.failure(node, '`result` is reserved for the postcondition return value')
 	}
+	if parameters.any(it.typ == .reference) && requires.len + ensures.len + return_bindings.len != 0 {
+		return g.failure(node, 'reference parameters do not support contracts or named returns')
+	}
 	result_name := node.typ_text()
 	mode := if result_name.starts_with('?') || result_name.starts_with('!') {
 		result_name[..1]
@@ -309,12 +312,12 @@ fn (mut g Generator) check_postconditions(return_node &flat.Node, mut post State
 
 fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 	mut outputs := []Value{}
-	value := g.call_with_results(node, mut state, false, mut outputs)!
+	value := g.call_with_results(node, mut state, false, false, mut outputs)!
 	if value.present != '' { return g.failure(node, 'fallible call requires a handler') }
 	return value
 }
 
-fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named bool, mut outputs []Value) !Value {
+fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named bool, worker bool, mut outputs []Value) !Value {
 	if g.in_contract { return g.failure(node, 'calls inside contract expressions are unsupported') }
 	if g.constant_stack.len > 0 {
 		return g.failure(node, 'calls inside constant initializers are unsupported')
@@ -355,11 +358,16 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	for argument in argument_ids {
 		if g.contains_value_branch(argument) { has_value_branch = true }
 	}
-	if has_value_branch && function.parameters.any(it.typ == .record) {
-		return g.failure(node, 'struct arguments beside value branches require explicit local snapshots')
+	if has_value_branch && function.parameters.any(it.typ in [.record, .reference]) {
+		return g.failure(node, 'struct or reference arguments beside value branches require explicit local snapshots')
 	}
 	mut argument_bindings := map[string]Binding{}
 	for index, parameter in function.parameters {
+		if parameter.typ == .reference {
+			binding := g.reference_argument(parameter, argument_ids[index], mut state, mut argument_bindings)!
+			argument_bindings[parameter.name] = Binding{ value: binding }
+			continue
+		}
 		mut value := g.expression(argument_ids[index], mut state)!
 		if index == 0 && callee.kind == .selector && value.interface_name != '' {
 			if callee.value !in g.interfaces[value.interface_name] {
@@ -378,8 +386,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		argument_bindings[parameter.name] = Binding{ value: converted }
 	}
 	mut contract := State{ bindings: argument_bindings, path: state.path }
-	if function.return_mode != '' || (function.result_type != .void
-		&& (callee.kind in [.selector, .index] || function.parameters.any(it.record_name in g.interfaces))) {
+	expand := callee.kind in [.selector, .index]
+		|| function.parameters.any(it.typ == .reference || it.record_name in g.interfaces)
+		|| (worker && function.requires.len + function.ensures.len == 0)
+	if function.return_mode != '' || (expand && function.result_type != .void) {
 		value := g.inline_result(function, mut contract)!
 		state.path = contract.path
 		return value
