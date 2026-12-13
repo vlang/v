@@ -41,6 +41,10 @@ mut:
 	ra_def_heads         []int
 	ra_links             []RaLink
 	ra_worklist          []int
+	copy_heads           []int
+	copy_dest_ids        []int
+	copy_links           []CopyLink
+	has_phi_copies       bool
 	transient_stack_size int
 	block_offsets        []i32
 	block_offset_indices []int
@@ -218,6 +222,7 @@ fn (mut g Gen) reset_value_slots(func &ssa.Function) {
 		g.alloca_alignments[idx] = 0
 	}
 	g.slot_value_indices.clear()
+	g.has_phi_copies = false
 	mut min_id := g.m.values.len
 	mut max_id := 0
 	for _, val_id in func.params {
@@ -233,6 +238,7 @@ fn (mut g Gen) reset_value_slots(func &ssa.Function) {
 				instr := g.m.instrs[val.index]
 				if instr.op == .assign && instr.operands.len > 0 {
 					target := int(instr.operands[0])
+					g.has_phi_copies = true
 					min_id = arm64_min_int(min_id, target)
 					max_id = arm64_max_int(max_id, target)
 				}
@@ -554,7 +560,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 			}
 			instr := g.m.instrs[val.index]
 			if instr.op == .assign {
-				if instr.operands.len > 0 {
+				if instr.operands.len > 0 && !g.is_dead_copy(instr) {
 					slot_offset = g.reserve_value_stack_slot(instr.operands[0], slot_offset)
 				}
 				continue
@@ -1179,6 +1185,16 @@ fn (mut g Gen) gen_instr(val_id int) {
 				check_shift_count = true
 			}
 			lhs_reg := g.load_val(instr.operands[0], 8)
+			if instr.op == .xor {
+				// Match the full register mask that load_val would materialize.
+				rhs := g.m.values[instr.operands[1]]
+				if rhs.kind == .constant && !g.is_float_type(rhs.typ)
+					&& parse_arm64_int(rhs.name) == -1 {
+					g.emit32(asm_mvn(Reg(8), Reg(lhs_reg)))
+					g.store_val(8, val_id)
+					return
+				}
+			}
 			rhs_reg := g.load_val(instr.operands[1], 9)
 			if check_shift_count {
 				// ARM64 masks the count. An unsigned comparison also rejects negative counts.
@@ -1549,7 +1565,8 @@ fn (mut g Gen) gen_instr(val_id int) {
 		.phi {}
 		.assign {
 			// Phi-elimination copy: assign dest, src  ->  dest_slot = src.
-			if instr.operands.len >= 2 {
+			// A copy into a phi that nothing reads emits nothing.
+			if instr.operands.len >= 2 && !g.is_dead_copy(instr) {
 				g.emit_phi_copy_value(instr.operands[1], instr.operands[0])
 			}
 		}

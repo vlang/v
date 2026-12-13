@@ -59,6 +59,12 @@ struct RaActive {
 	reg   int
 }
 
+// CopyLink is a node of the per-destination lists of lowered phi copies.
+struct CopyLink {
+	next   int
+	source int
+}
+
 // value_home_reg returns the register a value lives in, or 0. The table covers
 // the current function's value ids (see reset_value_slots).
 @[inline]
@@ -75,6 +81,148 @@ fn (mut g Gen) clear_value_homes() {
 		g.value_homes[index] = 0
 	}
 	g.value_home_ids.clear()
+}
+
+// copy_table_index returns the position of a value in copy_heads, or -1 for a
+// value outside the current function's table.
+@[inline]
+fn (g &Gen) copy_table_index(val_id int) int {
+	index := val_id - g.slot_value_base
+	if val_id <= 0 || index < 0 || index >= g.slot_value_count || index >= g.copy_heads.len {
+		return -1
+	}
+	return index
+}
+
+// is_dead_copy_dest says whether a value is a lowered phi that nothing reads
+// (see mark_dead_copies). A copy into it emits no code, and the value gets
+// neither a register nor a stack slot.
+@[inline]
+fn (g &Gen) is_dead_copy_dest(val_id int) bool {
+	index := g.copy_table_index(val_id)
+	return index >= 0 && g.copy_heads[index] > 0
+}
+
+// is_dead_copy says whether an instruction is a copy into such a phi. A phi is
+// only dead when every copy into it has two operands, so the destination alone
+// decides.
+@[inline]
+fn (g &Gen) is_dead_copy(instr ssa.Instruction) bool {
+	if instr.op != .assign || instr.operands.len == 0 {
+		return false
+	}
+	return g.is_dead_copy_dest(int(instr.operands[0]))
+}
+
+// clear_dead_copies forgets the lowered phi copies of the previous function.
+fn (mut g Gen) clear_dead_copies() {
+	for index in g.copy_dest_ids {
+		g.copy_heads[index] = 0
+	}
+	g.copy_dest_ids.clear()
+	g.copy_links.clear()
+}
+
+// mark_copy_read records that a lowered phi is read, and queues it so that the
+// sources of its copies become read as well.
+@[inline]
+fn (mut g Gen) mark_copy_read(val_id int) {
+	index := g.copy_table_index(val_id)
+	if index >= 0 && g.copy_heads[index] > 0 {
+		g.copy_heads[index] = -g.copy_heads[index]
+		g.ra_worklist << index
+	}
+}
+
+// mark_dead_copies finds the lowered phis of a function that nothing reads.
+//
+// Phi elimination leaves a phi as a value defined by one `assign` copy per
+// predecessor. A variable assigned in the body of a loop gets a phi in the
+// header of every enclosing loop, and with two nested loops those phis feed
+// each other: the inner one is copied to the outer one on the way out, and back
+// on the way in. Each has a user, so counting uses never removes the pair. Its
+// copies ran on every iteration, and its values held registers over both loops
+// that the values the loops do read then had to do without.
+//
+// A lowered phi is read when an instruction other than a copy has it as a
+// value operand, or when it is the source of a copy into a phi that is read. No
+// emitted instruction loads any other phi, so the copies into it are dropped.
+//
+// Only an `assign` with two operands into a phi_result can be dropped. For
+// other instructions, skip block targets because their IDs can coincide with
+// value IDs. Functions with inline assembly keep all of their copies.
+//
+// copy_heads holds, for each such phi, the position + 1 in copy_links of its
+// last copy, negated once the phi is known to be read. What is left positive is
+// dead.
+fn (mut g Gen) mark_dead_copies(func &ssa.Function) {
+	if !g.has_phi_copies {
+		// reset_value_slots saw no copy in this function.
+		return
+	}
+	for blk_id in func.blocks {
+		for val_id in g.m.blocks[blk_id].instrs {
+			val := g.m.values[val_id]
+			if val.kind != .instruction {
+				continue
+			}
+			instr := g.m.instrs[val.index]
+			if instr.op == .inline_asm {
+				g.clear_dead_copies()
+				return
+			}
+			if instr.op != .assign || instr.operands.len != 2 {
+				continue
+			}
+			dest := int(instr.operands[0])
+			index := g.copy_table_index(dest)
+			if index < 0 || g.m.values[dest].kind != .phi_result {
+				continue
+			}
+			if g.copy_heads[index] == 0 {
+				g.copy_dest_ids << index
+			}
+			g.copy_links << CopyLink{
+				next:   g.copy_heads[index]
+				source: int(instr.operands[1])
+			}
+			g.copy_heads[index] = g.copy_links.len
+		}
+	}
+	if g.copy_dest_ids.len == 0 {
+		return
+	}
+	g.ra_worklist.clear()
+	for blk_id in func.blocks {
+		for val_id in g.m.blocks[blk_id].instrs {
+			val := g.m.values[val_id]
+			if val.kind != .instruction {
+				continue
+			}
+			instr := g.m.instrs[val.index]
+			if instr.op == .assign && instr.operands.len == 2 {
+				index := g.copy_table_index(int(instr.operands[0]))
+				if index >= 0 && g.copy_heads[index] != 0 {
+					// The source is read only if the destination is.
+					continue
+				}
+			}
+			for i, operand in instr.operands {
+				if !instr.is_block_operand(i) {
+					g.mark_copy_read(int(operand))
+				}
+			}
+		}
+	}
+	for g.ra_worklist.len > 0 {
+		index := g.ra_worklist.pop()
+		mut link_at := -g.copy_heads[index]
+		for link_at > 0 {
+			link := g.copy_links[link_at - 1]
+			g.mark_copy_read(link.source)
+			link_at = link.next
+		}
+	}
 }
 
 fn (g &Gen) regalloc_eligible(val_id int, instr ssa.Instruction) bool {
@@ -175,8 +323,10 @@ fn (mut g Gen) regalloc_mark_crossing(index int) {
 // program, and map lookups here were the generator's hot spot.
 fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	g.clear_value_homes()
+	g.clear_dead_copies()
 	g.saved_float_pairs = 0
 	g.ensure_regalloc_tables(func)
+	g.mark_dead_copies(func)
 	g.ra_list.clear()
 	g.ra_crossing.clear()
 	g.ra_use_heads.clear()
@@ -203,7 +353,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			if instr.op == .inline_asm {
 				return 0
 			}
-			if instr.op == .assign && instr.operands.len >= 2 {
+			if instr.op == .assign && instr.operands.len >= 2 && !g.is_dead_copy(instr) {
 				// A phi lowered to copies: the destination has one definition per
 				// predecessor, so it is live across the blocks between them.
 				dest := int(instr.operands[0])
@@ -276,6 +426,10 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 // regalloc_scan_operands extends the intervals of an instruction's operands to
 // `pos` and records the blocks that use a value outside its own block.
 fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int) {
+	if instr.op == .assign && g.is_dead_copy(instr) {
+		// Not emitted, so it does not read its source.
+		return
+	}
 	for i, operand_id in instr.operands {
 		operand := int(operand_id)
 		if !regalloc_operand_is_value(instr.op, i) || (instr.op == .assign && i == 0) {
@@ -318,9 +472,11 @@ fn (mut g Gen) ensure_regalloc_tables(func &ssa.Function) {
 		free_zeroed_table(g.value_homes.data, g.value_homes.len * 1)
 		free_zeroed_table(g.ra_interval.data, g.ra_interval.len * int(sizeof(int)))
 		free_zeroed_table(g.ra_value_block.data, g.ra_value_block.len * int(sizeof(int)))
+		free_zeroed_table(g.copy_heads.data, g.copy_heads.len * int(sizeof(int)))
 		g.value_homes = zeroed_u8_table(new_len)
 		g.ra_interval = zeroed_int_table(new_len)
 		g.ra_value_block = zeroed_int_table(new_len)
+		g.copy_heads = zeroed_int_table(new_len)
 	}
 	if g.ra_block_index.len < g.block_offset_count {
 		new_len := arm64_max_int(g.block_offset_count, arm64_max_int(16, g.ra_block_index.len * 2))

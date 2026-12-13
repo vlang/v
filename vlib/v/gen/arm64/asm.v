@@ -147,6 +147,11 @@ fn asm_eor(rd Reg, rn Reg, rm Reg) u32 {
 	return 0xCA000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
 }
 
+// orn rd, xzr, rm (mvn rd, rm)
+fn asm_mvn(rd Reg, rm Reg) u32 {
+	return 0xAA2003E0 | (u32(rm) << 16) | u32(rd)
+}
+
 // orr rd, xzr, rm (mov rd, rm)
 fn asm_mov_reg(rd Reg, rm Reg) u32 {
 	return 0xAA0003E0 | (u32(rm) << 16) | u32(rd)
