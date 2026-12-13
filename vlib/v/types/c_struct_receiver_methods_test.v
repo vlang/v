@@ -3,6 +3,16 @@ module types
 import os
 import v.flat
 
+fn check_c_receiver_fixture(root string, flags ...string) os.Result {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		}
+	}
+	return os.exec([...args, ...flags, '-check', root])
+}
+
 fn test_c_receiver_extensions_keep_visibility_and_import_usage() {
 	root := os.join_path(os.vtmp_dir(), 'v3_c_extension_import_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'provider'))!
@@ -48,7 +58,7 @@ __VISIBILITY__fn (mut c C.Iterator) next() ?int {
 	os.write_file(iter_file, iterator.replace('__VISIBILITY__', 'pub '))!
 	os.write_file(main_file, 'module main\nfn main() { check_iterator(); direct_call(); generic_call(); method_value() }\n')!
 	for flags in [['-W'], ['-W', '-no-parallel'], ['-prod']] {
-		result := os.exec([@VEXE, ...flags, '-check', root])
+		result := check_c_receiver_fixture(root, ...flags)
 		assert result.exit_code == 0, result.output
 	}
 	for name in cases.keys() {
@@ -57,7 +67,7 @@ __VISIBILITY__fn (mut c C.Iterator) next() ?int {
 	os.write_file(iter_file, iterator.replace('__VISIBILITY__', ''))!
 	os.write_file(main_file, 'module main\nimport provider\nimport extensions as ext\nfn main() { _ = provider.make_holder(); check_iterator() }\n')!
 	for flags in [['-W'], ['-W', '-no-parallel']] {
-		result := os.exec([@VEXE, ...flags, '-check', root])
+		result := check_c_receiver_fixture(root, ...flags)
 		assert result.exit_code != 0, result.output
 		diagnostics := result.output.split_into_lines()
 		assert diagnostics.any(it.contains('main.v:') && it.contains(': error: ')
@@ -232,7 +242,7 @@ fn main() {
 	check_hex_pointer()
 }
 ')!
-	rejected := os.exec([@VEXE, '-message-limit', '100', '-check', root])
+	rejected := check_c_receiver_fixture(root, '-message-limit', '100')
 	assert rejected.exit_code != 0, rejected.output
 	diagnostics := rejected.output.split_into_lines().filter(it.contains(': error: '))
 	for case, messages in {
@@ -281,7 +291,7 @@ fn main() {
 	check_visible()
 }
 ')!
-	accepted := os.exec([@VEXE, '-check', root])
+	accepted := check_c_receiver_fixture(root)
 	assert accepted.exit_code == 0, accepted.output
 }
 
@@ -339,7 +349,7 @@ fn check_local_${name}() { value := ${local_counter}{}; ptr := &value; ${local_b
 ')!
 		}
 		for flags in [[]string{}, ['-no-parallel']] {
-			result := os.exec([@VEXE, ...flags, '-check', root])
+			result := check_c_receiver_fixture(root, ...flags)
 			if pointer {
 				assert result.exit_code == 0, result.output
 			} else {
@@ -415,7 +425,7 @@ pub struct C.SplitBuffer { mut: value int }
 ${visibility}fn (mut b C.SplitBuffer) []= (index int, value int) { b.value = value - index }
 ')!
 		for flags in [['-W'], ['-W', '-no-parallel']] {
-			result := os.exec([@VEXE, ...flags, '-check', root])
+			result := check_c_receiver_fixture(root, ...flags)
 			if visibility.len > 0 {
 				assert result.exit_code == 0, result.output
 			} else {
@@ -439,5 +449,5 @@ pub fn (mut b C.Buffer) []= (index int, value int) { b.value = value - index }
 ')!
 	}
 	write_c_index_operator_cases(root, 'import left\nimport right', 'left.used(); right.used();', false)!
-	assert_c_index_operator_errors(os.exec([@VEXE, '-check', root]))
+	assert_c_index_operator_errors(check_c_receiver_fixture(root))
 }

@@ -9,12 +9,12 @@ on:
         type: boolean
         required: true
 
-# Each push workflow has its own queue. The portability caller owns its queue,
-# so its invocation here gets a run-specific group.
+# Keep the active Linux run and the latest pending push. The portability caller
+# owns its queue, so its invocation here gets a run-specific group.
 concurrency:
   group: ${{ inputs.portability && format('ci-master-portability-call-{0}', github.run_id) || 'ci-master-linux' }}
   cancel-in-progress: false
-  queue: max
+  queue: single
 
 permissions:
   contents: read
@@ -856,7 +856,7 @@ jobs:
       - name: Install dependencies
         run: |
           .github/workflows/disable_azure_mirror.sh
-          v retry -- sudo apt update
+          bash .github/workflows/refresh_apt_package_lists.sh
           v retry -- sudo apt install build-essential libarchive-dev -y
 
       - name: Clone current Vinix

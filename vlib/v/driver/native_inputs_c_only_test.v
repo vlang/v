@@ -93,9 +93,15 @@ fn main() {
 	if (os.find_abs_path_of_executable(explicit_cc) or { '' }) != '' {
 		compilers << ['-cc', explicit_cc]
 	}
+	mut build_flags := ['-o', output]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			build_flags << '-glibc'
+		}
+	}
 	for uncached in [false, true] {
 		for cc_flags in compilers {
-			mut args := ['-o', output]
+			mut args := build_flags.clone()
 			if uncached {
 				args << '-nocache'
 			}

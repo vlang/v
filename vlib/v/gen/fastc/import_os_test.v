@@ -45,10 +45,29 @@ fn fastc_import_os_program() !string {
 	return program
 }
 
-fn run_fastc_import_os_case(name string) !os.Result {
-	return cmdexec.run_in_merged_with_env(fastc_import_os_program()!, [], '', {
-		'FASTC_IMPORT_OS_CASE': name
+const fastc_import_os_cases = {
+	'import_os': 'true true'
+	'voidptr':   'true true true true true false true'
+	'callback':  'true'
+}
+
+fn check_fastc_import_os_case(name string) ! {
+	program := fastc_import_os_program()!
+	batch := os.getenv('VTEST_ONLY_FN') == ''
+	completion := '${program}.passed'
+	if batch && os.is_file(completion) {
+		return
+	}
+	run := cmdexec.run_in_merged_with_env(program, [], '', {
+		'FASTC_IMPORT_OS_CASE': if batch { 'all_cases' } else { name }
 	})
+	assert run.exit_code == 0, run.output
+	if batch {
+		assert run.output.split_into_lines() == ['import_os', 'voidptr', 'callback'].map(fastc_import_os_cases[it]), run.output
+		os.write_file(completion, '')!
+	} else {
+		assert run.output.trim_space() == fastc_import_os_cases[name], run.output
+	}
 }
 
 const fastc_import_os_source = 'module os_probe
@@ -73,9 +92,7 @@ pub fn exercise() {
 // outside `unsafe`, which V3's checker accepts.
 fn test_fastc_builds_a_program_importing_os() ! {
 	$if macos || linux {
-		run := run_fastc_import_os_case('import_os')!
-		assert run.exit_code == 0, run.output
-		assert run.output.trim_space() == 'true true'
+		check_fastc_import_os_case('import_os')!
 	}
 }
 
@@ -86,9 +103,7 @@ fn test_fastc_accepts_nil_for_a_declared_voidptr() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_import_os_case('voidptr') or { panic(err) }
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'true true true true true false true'
+	check_fastc_import_os_case('voidptr') or { panic(err) }
 }
 
 const fastc_nil_runtime_source = '
@@ -116,6 +131,11 @@ fn main() {
 		"import_os" { os_probe.exercise() }
 		"voidptr" { check_voidptr() }
 		"callback" { println(accept_callback(nil)) }
+		"all_cases" {
+			os_probe.exercise()
+			check_voidptr()
+			println(accept_callback(nil))
+		}
 		else { panic("unknown FastC import case") }
 	}
 }
@@ -148,7 +168,5 @@ fn test_fastc_callback_nil_arguments_compile_with_default_flags() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_import_os_case('callback') or { panic(err) }
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'true'
+	check_fastc_import_os_case('callback') or { panic(err) }
 }

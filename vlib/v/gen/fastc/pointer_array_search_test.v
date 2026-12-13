@@ -12,6 +12,15 @@ fn testsuite_end() {
 	os.rmdir_all(fastc_header_probe_root) or {}
 }
 
+// The shared cases have separate C storage. The other three use local values.
+fn fastc_header_probe_cases(target_headers bool) []string {
+	common := ['pointer_array_search', 'pointer_cast_bits', 'string_append_clone']
+	if target_headers {
+		return common
+	}
+	return [...common, 'expression_dispatch', 'volatile_local', 'pre_rendered_fallback']
+}
+
 fn fastc_header_probe_program(target_headers bool) !string {
 	root := os.join_path(fastc_header_probe_root, 'headers_${target_headers}')
 	program := os.join_path(root, 'program')
@@ -54,6 +63,11 @@ fn fastc_header_probe_program(target_headers bool) !string {
 		imports << 'import ${probe}'
 		branches << '"${name}" { ${probe}.exercise() }'
 	}
+	mut batch := '"all_probes" {\n'
+	for name in fastc_header_probe_cases(target_headers) {
+		batch += 'println("${name}")\nprobe_${name}.exercise()\n'
+	}
+	branches << batch + 'println("end")\n}'
 	source := 'module main
 ${imports.join('\n')}
 
@@ -95,10 +109,26 @@ struct FastcProbeHeader {
 
 fn run_fastc_header_probe(name string, target_headers bool) os.Result {
 	program := fastc_header_probe_program(target_headers) or { panic(err) }
-	// Run each probe in its own process so the fixture keeps fresh C state.
-	return cmdexec.run_in_merged_with_env(program, [], '', {
-		'FASTC_HEADER_PROBE': name
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		return cmdexec.run_in_merged_with_env(program, [], '', {
+			'FASTC_HEADER_PROBE': name
+		})
+	}
+	completed := program + '.passed'
+	if os.is_file(completed) {
+		return os.Result{}
+	}
+	run := cmdexec.run_in_merged_with_env(program, [], '', {
+		'FASTC_HEADER_PROBE': 'all_probes'
 	})
+	if run.exit_code == 0 {
+		assert run.output.split_into_lines() == [
+			...fastc_header_probe_cases(target_headers),
+			'end',
+		], run.output
+		os.write_file(completed, '') or { panic(err) }
+	}
+	return run
 }
 
 const fastc_header_expression_dispatch_source = r'module main

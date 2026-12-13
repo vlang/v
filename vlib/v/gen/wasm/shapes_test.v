@@ -11,7 +11,8 @@
 //
 // The node runner speaks one protocol, and every comparison below is made on the
 // V side by parsing it: `MODULE_STDOUT=<hex>` for the module's own bytes, and
-// `VALUE <name>#<run>=<text>` for each export call. The runner prints what it
+// `VALUE <name>#<run>=<text>` for each export call. Each module runs in its
+// own instance and prefixes its output with its tag. The runner prints what it
 // saw and never decides whether a shape passed — an earlier version had it
 // compare against a literal baked into the JavaScript and signal a mismatch by
 // exiting non-zero, which turned every finding into one undifferentiated
@@ -126,6 +127,7 @@ fn shape_reference_binary() string {
 		'loops':           shape_source_loops
 		'while_style':     shape_source_while_style
 		'signed_div_mod':  shape_source_signed_div_mod
+		'narrow_shift':    shape_source_narrow_shift
 	}
 	mut imports := ['import os']
 	mut branches := []string{cap: sources.len}
@@ -351,38 +353,49 @@ struct ShapeSignature {
 // host machinery: the value is the call's return.
 const shape_mjs_host = "import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-const bytes = readFileSync(process.argv[2]);
-assert.ok(WebAssembly.validate(bytes), 'module failed WebAssembly.validate');
-let instance;
-const captured = [];
 class ProcExit extends Error { constructor(c) { super('proc_exit'); this.code = c; } }
-const wasi = { wasi_snapshot_preview1: {
-  fd_write: (fd, iovs, iovs_len, nwritten) => {
-    const mem = instance.exports.memory.buffer;
-    const dv = new DataView(mem);
-    let total = 0;
-    for (let i = 0; i < iovs_len; i++) {
-      const ptr = dv.getUint32(iovs + i * 8, true);
-      const len = dv.getUint32(iovs + i * 8 + 4, true);
-      captured.push(Buffer.from(new Uint8Array(mem, ptr, len)));
-      total += len;
+const show = (v) => (typeof v === 'bigint' ? v.toString() : String(v));
+async function run(tag, path, checks) {
+  const print = line => console.log(tag + ' ' + line);
+  try {
+    const bytes = readFileSync(path);
+    assert.ok(WebAssembly.validate(bytes), 'module failed WebAssembly.validate');
+    let instance;
+    const captured = [];
+    const wasi = { wasi_snapshot_preview1: {
+      fd_write: (fd, iovs, iovs_len, nwritten) => {
+        const mem = instance.exports.memory.buffer;
+        const dv = new DataView(mem);
+        let total = 0;
+        for (let i = 0; i < iovs_len; i++) {
+          const ptr = dv.getUint32(iovs + i * 8, true);
+          const len = dv.getUint32(iovs + i * 8 + 4, true);
+          captured.push(Buffer.from(new Uint8Array(mem, ptr, len)));
+          total += len;
+        }
+        dv.setUint32(nwritten, total, true);
+        return 0;
+      },
+      proc_exit: (code) => { throw new ProcExit(code); }
+    }};
+    ({ instance } = await WebAssembly.instantiate(bytes, wasi));
+    const e = instance.exports;
+    if (e._start) {
+      try { e._start(); }
+      catch (err) {
+        if (err instanceof ProcExit) { print('PROC_EXIT=' + err.code); }
+        else { throw err; }
+      }
     }
-    dv.setUint32(nwritten, total, true);
-    return 0;
-  },
-  proc_exit: (code) => { throw new ProcExit(code); }
-}};
-({ instance } = await WebAssembly.instantiate(bytes, wasi));
-const e = instance.exports;
-if (e._start) {
-  try { e._start(); }
+    print('MODULE_STDOUT=' + Buffer.concat(captured).toString('hex'));
+    checks(e, show, print);
+    print('SHAPE_OK');
+  }
   catch (err) {
-    if (err instanceof ProcExit) { console.log('PROC_EXIT=' + err.code); }
-    else { throw err; }
+    console.error(tag + ':', err);
+    process.exitCode = 1;
   }
 }
-console.log('MODULE_STDOUT=' + Buffer.concat(captured).toString('hex'));
-const show = (v) => (typeof v === 'bigint' ? v.toString() : String(v));
 "
 
 // A run names one exported function, the host arguments to call it with, and the
@@ -403,6 +416,14 @@ struct ShapeRun {
 	sink bool
 }
 
+struct ShapeRuntimeCase {
+	tag            string
+	wasm           []u8
+	native_stdout  string
+	compare_stdout bool
+	runs           []ShapeRun
+}
+
 // shape_checks builds the per-shape node calls. Each run prints the value node
 // handed back, and that is all: the comparison lives on the V side, so the runner
 // never decides whether a shape passed and a wrong value cannot be reported as an
@@ -412,26 +433,37 @@ fn shape_checks(runs []ShapeRun) string {
 	mut out := ''
 	for i, run in runs {
 		args := run.js_args.join(', ')
-		out += 'const shape_${i} = e.${run.name}(${args});\n'
-		out += "console.log('VALUE ${run.name}#${i}=' + show(shape_${i}));\n"
+		out += '  const shape_${i} = e.${run.name}(${args});\n'
+		out += "  print('VALUE ${run.name}#${i}=' + show(shape_${i}));\n"
 	}
-	out += "console.log('SHAPE_OK');\n"
 	return out
 }
 
-fn shape_node(tag string, wasm []u8, checks string) string {
+fn shape_check_runtime_batch(name string, cases []ShapeRuntimeCase) {
 	node := os.find_abs_path_of_executable('node') or {
-		panic('shape_node: node is required to run a wasm module, and it is not on PATH')
+		panic('node is required to run a wasm module, and it is not on PATH')
 	}
-	dir := os.join_path(shape_scratch(), tag, 'node')
+	dir := os.join_path(shape_scratch(), name, 'node')
 	os.mkdir_all(dir) or { panic(err) }
-	wasm_path := os.join_path(dir, '${tag}.wasm')
-	os.write_file_array(wasm_path, wasm) or { panic(err) }
 	runner := os.join_path(dir, 'check.mjs')
-	os.write_file(runner, shape_mjs_host + checks) or { panic(err) }
-	res := os.exec([node, runner, wasm_path])
-	assert res.exit_code == 0, '${tag}: node run failed: ${res.output}'
-	return res.output
+	mut paths := []string{cap: cases.len}
+	mut script := shape_mjs_host
+	for i, fixture in cases {
+		wasm_path := os.join_path(dir, '${fixture.tag}.wasm')
+		os.write_file_array(wasm_path, fixture.wasm) or { panic(err) }
+		paths << wasm_path
+		script += "await run('${fixture.tag}', process.argv[${i + 2}], (e, show, print) => {\n" +
+			shape_checks(fixture.runs) + '});\n'
+	}
+	os.write_file(runner, script) or { panic(err) }
+	result := os.exec([node, runner, ...paths])
+	assert result.exit_code == 0, '${name}: node run failed: ${result.output}'
+	lines := result.output.split_into_lines()
+	for fixture in cases {
+		prefix := '${fixture.tag} '
+		out := lines.filter(it.starts_with(prefix)).map(it[prefix.len..]).join('\n')
+		shape_verify_runtime(fixture, out)
+	}
 }
 
 // shape_module_stdout decodes the runner's `MODULE_STDOUT=<hex>` line. The module
@@ -462,22 +494,31 @@ fn shape_values(out string) map[string]string {
 	return values
 }
 
-// shape_case compares the native and wasm runs and returns the emitted module
-// for checks of its binary sections. Some shapes can expose their values only
-// through Wasm exports, so their reference programs supply their own printing.
-fn shape_case(tag string, source string, native string, compare_stdout bool, production bool,
-	runs []ShapeRun) []u8 {
-	shape_enter_workspace()
+// shape_case queues the runtime check and returns the module for binary checks.
+fn shape_case(mut cases []ShapeRuntimeCase, tag string, source string, native string,
+	compare_stdout bool, production bool, runs []ShapeRun) []u8 {
 	wasm_native := shape_native(tag)
 	assert wasm_native == native, '${tag}: native reference is `${wasm_native}`, expected `${native}`'
 	wasm := shape_module(tag, source, production) or {
 		assert false, '${tag}: the wasm backend refused this program: ${err.msg()}'
 		return []
 	}
-	out := shape_node(tag, wasm, shape_checks(runs))
+	cases << ShapeRuntimeCase{
+		tag:            tag
+		wasm:           wasm
+		native_stdout:  wasm_native
+		compare_stdout: compare_stdout
+		runs:           runs
+	}
+	return wasm
+}
+
+fn shape_verify_runtime(fixture ShapeRuntimeCase, out string) {
+	tag := fixture.tag
+	wasm_native := fixture.native_stdout
 	assert out.contains('SHAPE_OK'), '${tag}: node run did not finish: ${out}'
 	mut wrong := []string{}
-	if compare_stdout {
+	if fixture.compare_stdout {
 		if module_stdout := shape_module_stdout(out) {
 			if module_stdout != wasm_native {
 				wrong << 'module stdout is `${module_stdout}`, native is `${wasm_native}`'
@@ -488,7 +529,7 @@ fn shape_case(tag string, source string, native string, compare_stdout bool, pro
 	}
 	values := shape_values(out)
 	mut measured := []string{}
-	for i, run in runs {
+	for i, run in fixture.runs {
 		got := values['${run.name}#${i}'] or {
 			wrong << 'no VALUE line for `${run.name}(${run.js_args.join(', ')})`'
 			continue
@@ -501,7 +542,6 @@ fn shape_case(tag string, source string, native string, compare_stdout bool, pro
 	println('  ${tag} native=[${wasm_native.trim_space().replace('\n', ', ')}] wasm=[${measured.join(', ')}]')
 	assert wrong.len == 0, '${tag}: ${wrong.len} shape(s) disagree with the native build -- ' +
 		wrong.join('; ')
-	return wasm
 }
 
 // check_shape_signature verifies the signature declared in the module's type section.
@@ -542,8 +582,8 @@ fn main() {
 }
 '
 
-fn test_shape_f64_arithmetic() {
-	wasm := shape_case('f64_arith', shape_source_f64_arith, '3.75\n6.0\n3.5\n4.5\n',
+fn check_shape_f64_arithmetic(mut cases []ShapeRuntimeCase) {
+	wasm := shape_case(mut cases, 'f64_arith', shape_source_f64_arith, '3.75\n6.0\n3.5\n4.5\n',
 		false, false, [
 			ShapeRun{
 				name:     'f_add'
@@ -586,8 +626,8 @@ fn main() {
 }
 '
 
-fn test_shape_float32_precision_and_width() {
-	wasm := shape_case('float_precision', shape_source_float_precision,
+fn check_shape_float32_precision_and_width(mut cases []ShapeRuntimeCase) {
+	wasm := shape_case(mut cases, 'float_precision', shape_source_float_precision,
 		'0.30000001192092896\n0.30000000000000004\n1.6777216e+07\n1.6777217e+07\n',
 		false, false, [
 			ShapeRun{
@@ -715,8 +755,8 @@ fn main() {
 // The fix is one substitution in vlib/v/ssa/builder.v; the expectations below
 // are unchanged native values, and this case is left in place as the regression
 // test for it.
-fn test_shape_string_comparisons() {
-	shape_case('string_compare', shape_source_string_compare,
+fn check_shape_string_comparisons(mut cases []ShapeRuntimeCase) {
+	shape_case(mut cases, 'string_compare', shape_source_string_compare,
 		'true\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\n', true, false, [
 			ShapeRun{
 				name:     'mid_eq'
@@ -790,8 +830,8 @@ fn main() {
 }
 '
 
-fn test_shape_string_concatenation() {
-	wasm := shape_case('string_concat', shape_source_string_concat, 'ab\nn=42\nabc\n2\n3\n97098\n', true,
+fn check_shape_string_concatenation(mut cases []ShapeRuntimeCase) {
+	wasm := shape_case(mut cases, 'string_concat', shape_source_string_concat, 'ab\nn=42\nabc\n2\n3\n97098\n', true,
 		false, [
 			ShapeRun{
 				name:     'cat2_len'
@@ -833,8 +873,8 @@ fn main() {
 }
 '
 
-fn test_shape_match_returns_value() {
-	shape_case('match_value', shape_source_match_value, '10\n20\n50\n99\n99\n', true, false, [
+fn check_shape_match_returns_value(mut cases []ShapeRuntimeCase) {
+	shape_case(mut cases, 'match_value', shape_source_match_value, '10\n20\n50\n99\n99\n', true, false, [
 		ShapeRun{
 			name:     'pick'
 			js_args:  ['1']
@@ -905,8 +945,8 @@ fn main() {
 }
 '
 
-fn test_shape_match_enum_returns_value() {
-	wasm := shape_case('match_enum', shape_source_match_enum, '3\n5\n7\n3\n5\n7\n', true, false, [
+fn check_shape_match_enum_returns_value(mut cases []ShapeRuntimeCase) {
+	wasm := shape_case(mut cases, 'match_enum', shape_source_match_enum, '3\n5\n7\n3\n5\n7\n', true, false, [
 		ShapeRun{
 			name:     'score_at'
 			js_args:  ['0']
@@ -958,8 +998,8 @@ fn main() {
 }
 '
 
-fn test_shape_for_ranges_and_nesting() {
-	shape_case('loops', shape_source_loops, '10\n4950\n144\n945\n', true, false, [
+fn check_shape_for_ranges_and_nesting(mut cases []ShapeRuntimeCase) {
+	shape_case(mut cases, 'loops', shape_source_loops, '10\n4950\n144\n945\n', true, false, [
 		ShapeRun{
 			name:     'sum_range'
 			js_args:  ['5']
@@ -1005,8 +1045,8 @@ fn main() {
 }
 '
 
-fn test_shape_while_style_loop() {
-	shape_case('while_style', shape_source_while_style, '22\n12\n2\n5\n0\n', true, false, [
+fn check_shape_while_style_loop(mut cases []ShapeRuntimeCase) {
+	shape_case(mut cases, 'while_style', shape_source_while_style, '22\n12\n2\n5\n0\n', true, false, [
 		ShapeRun{
 			name:     'ticks'
 			js_args:  ['10']
@@ -1058,8 +1098,8 @@ fn main() {
 }
 '
 
-fn test_shape_signed_division_and_modulo() {
-	shape_case('signed_div_mod', shape_source_signed_div_mod,
+fn check_shape_signed_division_and_modulo(mut cases []ShapeRuntimeCase) {
+	shape_case(mut cases, 'signed_div_mod', shape_source_signed_div_mod,
 		'-3\n-1\n-3\n1\n-2\n-2\n-3\n-1\n', true, false, [
 			ShapeRun{
 				name:     'sig_div'
@@ -1104,10 +1144,27 @@ fn test_shape_signed_division_and_modulo() {
 		])
 }
 
+fn test_shape_unoptimized_modules_agree() {
+	shape_enter_workspace()
+	mut cases := []ShapeRuntimeCase{}
+	check_shape_f64_arithmetic(mut cases)
+	check_shape_float32_precision_and_width(mut cases)
+	check_shape_string_comparisons(mut cases)
+	check_shape_string_concatenation(mut cases)
+	check_shape_match_returns_value(mut cases)
+	check_shape_match_enum_returns_value(mut cases)
+	check_shape_for_ranges_and_nesting(mut cases)
+	check_shape_while_style_loop(mut cases)
+	check_shape_signed_division_and_modulo(mut cases)
+	shape_check_runtime_batch('unoptimized', cases)
+}
+
 // ---- 10. the optimizer must agree with the same program built without it ----
 
 fn test_shape_optimized_module_agrees() {
-	shape_case('f64_arith', shape_source_f64_arith, '3.75\n6.0\n3.5\n4.5\n',
+	shape_enter_workspace()
+	mut cases := []ShapeRuntimeCase{}
+	shape_case(mut cases, 'f64_arith', shape_source_f64_arith, '3.75\n6.0\n3.5\n4.5\n',
 		false, true, [
 			ShapeRun{
 				name:     'f_add'
@@ -1126,7 +1183,7 @@ fn test_shape_optimized_module_agrees() {
 				expected: '4.5'
 			},
 		])
-	shape_case('loops', shape_source_loops, '10\n4950\n144\n945\n', true, true, [
+	shape_case(mut cases, 'loops', shape_source_loops, '10\n4950\n144\n945\n', true, true, [
 		ShapeRun{
 			name:     'sum_range'
 			js_args:  ['100']
@@ -1141,7 +1198,7 @@ fn test_shape_optimized_module_agrees() {
 	// The reference for the same program without -prod (test 4) ends in 97098:
 	// the optimizer changes nothing about which lines the program prints, so the
 	// earlier expectation that stopped at 3 was missing a line, not finding one.
-	shape_case('string_concat', shape_source_string_concat, 'ab\nn=42\nabc\n2\n3\n97098\n', true,
+	shape_case(mut cases, 'string_concat', shape_source_string_concat, 'ab\nn=42\nabc\n2\n3\n97098\n', true,
 		true, [
 			ShapeRun{
 				name:     'cat2_len'
@@ -1152,4 +1209,88 @@ fn test_shape_optimized_module_agrees() {
 				expected: '3'
 			},
 		])
+	shape_check_runtime_batch('optimized', cases)
+}
+
+// ---- 11. narrow integer shifts guard against the declared width ----
+
+// An over-width runtime count yields 0 for every width: the C backend guards
+// against the declared width, while the wasm backend used to guard narrow
+// shifts against the 32-bit register width, so `i8(-8) >> 8` sign-filled to
+// -1 (issue #32504). Constant over-width counts are a checker error, so the
+// counts below arrive through parameters.
+const shape_source_narrow_shift = '
+fn shr_i8(v i8, c i64) i8 { return v >> c }
+
+fn shr_i8_w32(v i8, c int) i8 { return v >> c }
+
+fn shr_i16(v i16, c i64) i16 { return v >> c }
+
+fn shl_i8(v i8, c i64) i8 { return v << c }
+
+fn shr_u8(v u8, c i64) u8 { return v >> c }
+
+fn main() {
+	println(int(shr_i8(-8, 8)))
+	println(int(shr_i8(-8, 7)))
+	println(int(shr_i8_w32(-8, 8)))
+	println(int(shr_i16(-16, 16)))
+	println(int(shr_i16(-16, 15)))
+	println(int(shl_i8(1, 8)))
+	println(int(shr_u8(255, 8)))
+}
+'
+
+fn test_shape_narrow_shift_declared_width() {
+	shape_enter_workspace()
+	mut cases := []ShapeRuntimeCase{}
+	shape_case(mut cases, 'narrow_shift', shape_source_narrow_shift, '0\n-1\n0\n0\n-1\n0\n0\n',
+		false, false, [
+			ShapeRun{
+				name:     'shr_i8'
+				js_args:  ['-8', '8n']
+				expected: '0'
+			},
+			ShapeRun{
+				name:     'shr_i8'
+				js_args:  ['-8', '7n']
+				expected: '-1'
+			},
+			ShapeRun{
+				name:     'shr_i8_w32'
+				js_args:  ['-8', '8']
+				expected: '0'
+			},
+			ShapeRun{
+				name:     'shr_i16'
+				js_args:  ['-16', '16n']
+				expected: '0'
+			},
+			ShapeRun{
+				name:     'shr_i16'
+				js_args:  ['-16', '15n']
+				expected: '-1'
+			},
+			ShapeRun{
+				name:     'shl_i8'
+				js_args:  ['1', '7n']
+				expected: '-128'
+			},
+			ShapeRun{
+				name:     'shr_u8'
+				js_args:  ['255', '7n']
+				expected: '1'
+			},
+		])
+	shape_check_runtime_batch('narrow_shift', cases)
+	cases.clear()
+	shape_case(mut cases, 'narrow_shift', shape_source_narrow_shift, '0\n-1\n0\n0\n-1\n0\n0\n',
+		false, true, [
+			ShapeRun{
+				name:     'shr_i8'
+				js_args:  ['-8', '8n']
+				expected: '0'
+			},
+		])
+	shape_check_runtime_batch('narrow_shift_prod', cases)
 }

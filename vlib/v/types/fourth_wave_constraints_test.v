@@ -16,7 +16,13 @@ fn fourth_constraint_files(name string, files map[string]string, flags []string)
 		os.mkdir_all(os.dir(path)) or { panic(err) }
 		os.write_file(path, source) or { panic(err) }
 	}
-	return os.exec([@VEXE, '-check', '-nocolor', ...flags, root])
+	mut compiler := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
+		}
+	}
+	return os.exec([...compiler, '-check', '-nocolor', ...flags, root])
 }
 
 fn add_fourth_constraint_cases(mut files map[string]string, cases map[string]string, entry_calls []string) {

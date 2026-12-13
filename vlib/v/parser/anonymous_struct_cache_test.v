@@ -126,60 +126,57 @@ fn anonymous_cache_integer_literal(mut p Parser) flat.Node {
 	return p.a.nodes[int(init)]
 }
 
-fn test_anonymous_struct_cache_keeps_inferred_shapes_out_of_declared_index() {
+fn test_anonymous_struct_cache_resolves_contextual_shapes_per_file() {
 	mut p := Parser.new(pref.new_preferences())
+	fields := ['item']
+	int_types := [flat.source_type_int]
+
 	p.parse_text('inferred.v', 'fn main() {}\n')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	init := anonymous_cache_integer_literal(mut p)
 	candidate := p.anonymous_struct_type_for_literal(init) or { panic('missing inferred type') }
-	assert p.anonymous_struct_types.typed_candidates(['item'], [flat.source_type_int]) or {
+	assert p.anonymous_struct_types.typed_candidates(fields, int_types) or {
 		[]u32{}
 	} == [candidate]
-	if _ := p.anonymous_struct_types.name_candidates(['item']) {
+	if _ := p.anonymous_struct_types.name_candidates(fields) {
 		assert false, 'an inferred literal type must not become a declared contextual candidate'
 	}
 	assert p.a.contextual_anon_struct_types[candidate]
 	assert p.anonymous_struct_count == 1
 	assert p.anonymous_struct_type_for_literal(init) or { u32(0) } == candidate
 	assert p.anonymous_struct_count == 1
-}
 
-fn test_anonymous_struct_cache_reuses_single_typed_declaration() {
-	mut p := Parser.new(pref.new_preferences())
 	p.parse_text('single.v', 'fn consume(value struct { item int }) {}
 ')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
-	declared := p.anonymous_struct_types.name_candidates(['item']) or { panic('missing declaration') }
-	assert declared.len == 1
-	init := anonymous_cache_integer_literal(mut p)
-	assert p.anonymous_struct_type_for_literal(init) or { u32(0) } == declared[0]
+	single := p.anonymous_struct_types.name_candidates(fields) or { panic('missing declaration') }
+	assert single.len == 1
+	single_init := anonymous_cache_integer_literal(mut p)
+	assert p.anonymous_struct_type_for_literal(single_init) or { u32(0) } == single[0]
 	assert p.anonymous_struct_count == 1
-}
 
-fn test_anonymous_struct_cache_keeps_contextual_ambiguity() {
-	mut p := Parser.new(pref.new_preferences())
 	p.parse_text('ambiguous.v', 'fn first(value struct { item int }) {}
 fn second(value struct { item i64 }) {}
 ')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
-	declared := p.anonymous_struct_types.name_candidates(['item']) or { panic('missing declarations') }
+	declared := p.anonymous_struct_types.name_candidates(fields) or { panic('missing declarations') }
 	assert declared.len == 2
-	int_candidates := p.anonymous_struct_types.typed_candidates(['item'], [flat.source_type_int]) or {
+	int_candidates := p.anonymous_struct_types.typed_candidates(fields, int_types) or {
 		panic('missing int shape')
 	}
 	assert int_candidates.len == 1
-	init := anonymous_cache_integer_literal(mut p)
-	if _ := p.anonymous_struct_type_for_literal(init) {
+	ambiguous_init := anonymous_cache_integer_literal(mut p)
+	if _ := p.anonymous_struct_type_for_literal(ambiguous_init) {
 		assert false, 'the literal must keep both declared contextual candidates'
 	}
-	assert p.anonymous_struct_literal_has_contextual_candidate(init, ['item'])
-	if _ := p.create_anonymous_struct_type_for_literal(init) {
+	assert p.anonymous_struct_literal_has_contextual_candidate(ambiguous_init, fields)
+	if _ := p.create_anonymous_struct_type_for_literal(ambiguous_init) {
 		assert false, 'contextual ambiguity must not synthesize another type'
 	}
 	assert p.anonymous_struct_count == 2
 }
 
-fn test_anonymous_struct_cache_resets_between_files() {
+fn test_anonymous_aggregate_caches_respect_file_and_kind_boundaries() {
 	mut p := Parser.new(pref.new_preferences())
 	p.parse_text('first.v', 'fn first(value struct { item int }) {}
 ')
@@ -194,10 +191,7 @@ fn test_anonymous_struct_cache_resets_between_files() {
 	assert p.anonymous_struct_types.name_shapes.len == 0
 	assert p.anonymous_struct_types.name_buckets.len == 0
 	assert p.anonymous_struct_count == 0
-}
 
-fn test_anonymous_union_literal_shape_cache_is_separate_from_structs() {
-	mut p := Parser.new(pref.new_preferences())
 	p.parse_text('kinds.v', 'fn main() {
 	u := union {number: 1}
 	s := struct {number: 2}

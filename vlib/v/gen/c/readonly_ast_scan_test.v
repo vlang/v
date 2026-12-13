@@ -32,10 +32,14 @@ fn test_cost_walks_preserve_c_function_prelude_requirements() {
 			mut text_cache := PrepTypTextCache{}
 			mut type_seen := PreseedTypeSeen{}
 			mut resolved_calls := ResolvedCallTypeCache{}
-			_, fused_needs_scan := exact_flat_fn_gen_item_cost_and_prep(&g, root, 0,
+			mut ids := []flat.NodeId{}
+			_, plan := exact_flat_fn_gen_item_cost_and_prep(&g, root, 0,
 				mut refs, mut stack, mut candidates, mut text_cache, mut type_seen,
-				mut resolved_calls)
-			assert fused_needs_scan == (scan.c_fn_calls.len > 0)
+				mut resolved_calls, mut ids)
+			assert plan.ready
+			assert ids.len == scan.c_fn_calls.len
+			g.fn_prelude_nodes = ids
+			assert g.fn_prelude_scan(a.nodes[int(root)], plan).c_fn_calls == scan.c_fn_calls
 		}
 	}
 }
@@ -175,4 +179,56 @@ fn test_usable_expr_type_preserves_builtin_string_and_byte_results() {
 	assert *g.usable_expr_type(interpolation) == types.builtin_type_value('string')
 	assert *g.usable_expr_type(slice) == types.builtin_type_value('string')
 	assert *g.usable_expr_type(index) == types.builtin_type_value('u8')
+}
+
+fn test_fused_preludes_preserve_order_and_scope_across_cost_tasks() {
+	$if !v3_no_parallel ? {
+		mut a := flat.FlatAst.new()
+		callee := a.add_val(.ident, 'C.visible')
+		call := readonly_scan_test_node(mut a, .call, '', [callee])
+		hidden := a.add_val(.ident, 'C.hidden')
+		hidden_call := readonly_scan_test_node(mut a, .call, '', [hidden])
+		inner := readonly_scan_test_node(mut a, .defer_stmt, 'function', [hidden_call])
+		literal := readonly_scan_test_node(mut a, .fn_literal, '', [hidden_call, inner])
+		first := readonly_scan_test_node(mut a, .defer_stmt, 'function', [inner, hidden_call])
+		last := readonly_scan_test_node(mut a, .defer_stmt, 'function', [hidden_call])
+		label := a.add_val(.label_stmt, 'locked')
+		locked_block := readonly_scan_test_node(mut a, .lock_expr, '', [label])
+		roots := [
+			readonly_scan_test_node(mut a, .fn_decl, 'one', [first, literal, call, last]),
+			readonly_scan_test_node(mut a, .fn_decl, 'two', [call, locked_block]),
+			readonly_scan_test_node(mut a, .fn_decl, 'three', [literal, last, call]),
+			readonly_scan_test_node(mut a, .fn_decl, 'four', [literal]),
+		]
+		mut tc := types.TypeChecker.new(&a)
+		mut g := FlatGen.new()
+		g.a = &a
+		g.tc = &tc
+		for root in roots {
+			g.fn_gen_items << FlatFnGenItem{ node_id: root }
+		}
+		mut args := []FlatCgenCostArgs{}
+		for start in [0, 2] {
+			mut arg := FlatCgenCostArgs{
+				a:         &a
+				items_ptr: voidptr(&g.fn_gen_items)
+				g:         voidptr(&g)
+				start:     start
+				end:       start + 2
+			}
+			flat_cgen_cost_range(mut arg)
+			args << arg
+		}
+		g.join_fn_preludes(args)
+		assert g.fn_prelude_nodes == [first, call, last, last, call]
+		for idx, item in g.fn_gen_items {
+			assert item.prelude.ready == (idx != 1)
+			node := a.nodes[int(item.node_id)]
+			expected := g.collect_fn_prelude_scan(node)
+			actual := g.fn_prelude_scan(node, item.prelude)
+			assert actual.defer_ids == expected.defer_ids
+			assert actual.c_fn_calls == expected.c_fn_calls
+			assert actual.goto_label_lock_scopes == expected.goto_label_lock_scopes
+		}
+	}
 }

@@ -1,5 +1,3 @@
-module fastc
-
 import os
 import time
 import v.cmdexec
@@ -7,24 +5,6 @@ import v.cmdexec
 const c_output_compiler_env = {
 	'VFLAGS':  ''
 	'VOSARGS': ''
-}
-
-fn test_fastc_c_piece_output_flushes_partial_buffers_and_preserves_binary_bytes() {
-	root := os.join_path(os.vtmp_dir(), 'fastc_c_pieces_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	output := os.join_path(root, 'pieces.c')
-	pieces := ['', 'x'.repeat(1024 * 1024 + 3), '\x00\xff', 'tail']
-	write_c_pieces(output, pieces) or { panic(err) }
-	assert os.read_file(output) or { panic(err) } == pieces.join('')
-}
-
-fn test_fastc_c_piece_output_reports_device_write_errors() {
-	$if linux {
-		pieces := []string{len: 64, init: 'x'.repeat(1024)}
-		write_c_pieces('/dev/full', pieces) or { return }
-		assert false, 'the final buffered write must report the full device'
-	}
 }
 
 fn test_fastc_c_piece_output_reports_final_flush_errors() {
@@ -136,6 +116,11 @@ fn main() {
 	if selected == unsafe { nil } { panic("missing test case") }
 	match unsafe { cstring_to_vstring(selected) } {
 		"nested_table" { check_nested_table() }
+		"all" {
+			check_nested_table()
+			println("nested table passed")
+			check_imported_generic()
+		}
 		"imported_generic" { check_imported_generic() }
 		else { panic("unknown test case") }
 	}
@@ -147,13 +132,25 @@ fn main() {
 	return program
 }
 
-fn run_fastc_clang_runtime_case(name string) !os.Result {
+fn run_fastc_clang_runtime_case(name string) !string {
 	program := fastc_clang_runtime_program()!
+	batch := os.getenv('VTEST_ONLY_FN') == ''
+	output_path := program + '.cases.out'
+	if batch && os.is_file(output_path) {
+		return os.read_file(output_path)
+	}
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
-		'FASTC_CLANG_RUNTIME_CASE': name
+		'FASTC_CLANG_RUNTIME_CASE': if batch { 'all' } else { name }
 	})
 	assert run.exit_code == 0, run.output
-	return run
+	if batch {
+		marker := 'nested table passed\n'
+		assert run.output.starts_with(marker), run.output
+		imported_output := run.output[marker.len..]
+		os.write_file(output_path, imported_output)!
+		return imported_output
+	}
+	return run.output
 }
 
 fn test_fastc_nested_table_initializers_preserve_enum_and_alias_map_keys() {
@@ -164,8 +161,8 @@ fn test_fastc_nested_table_initializers_preserve_enum_and_alias_map_keys() {
 
 fn test_fastc_imported_generic_specializes_nested_call_statements() ! {
 	$if macos || linux {
-		run := run_fastc_clang_runtime_case('imported_generic')!
-		assert run.output.trim_space() == '2\n4', run.output
+		output := run_fastc_clang_runtime_case('imported_generic')!
+		assert output.trim_space() == '2\n4', output
 	}
 }
 

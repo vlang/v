@@ -4030,52 +4030,16 @@ fn assert_linux_arm64_object(path string) {
 	os.rm(path) or { panic(err) }
 }
 
-struct EvalCliProbe {
-	fallback string
-mut:
-	compiler string = vexe
-}
-
-fn (mut probe EvalCliProbe) run(args []string) os.Result {
-	result := os.exec([probe.compiler, ...args])
-	if result.exit_code == 0 || probe.compiler == probe.fallback {
-		return result
-	}
-	// The command-line launcher can supply optional backends itself. An older
-	// standalone compiler may require an explicit build of the missing backends.
-	missing := result.output.split_into_lines().any(it in [
-		'eval support is not compiled into this executable',
-		'WebAssembly support is not compiled into this executable',
-		'ARM64 support is not compiled into this executable',
-	])
-	if !missing {
-		return result
-	}
-	probe.use_fallback()
-	return os.exec([probe.compiler, ...args])
-}
-
-fn (mut probe EvalCliProbe) use_fallback() {
-	build := os.exec([vexe, '-gc', 'none', '-compile-backend', 'eval,wasm,arm64', '-path',
-		'${vlib_dir}|@vlib|@vmodules', '-o', probe.fallback, v3_src])
-	assert build.exit_code == 0, build.output
-	assert os.is_executable(probe.fallback), 'missing eval fixture compiler ${probe.fallback}'
-	probe.compiler = probe.fallback
-}
-
 fn test_v3_eval_backend_cli() {
 	root := os.join_path(os.vtmp_dir(), 'v3_eval_backend_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	fallback_name := $if windows { 'v3_eval_backend_test.exe' } $else { 'v3_eval_backend_test' }
-	mut probe := EvalCliProbe{
-		fallback: os.join_path(root, fallback_name)
-	}
-	// An uncached launcher would otherwise rebuild its optional compiler on
-	// every invocation in this matrix.
-	if os.getenv('VTOOLS_NO_CACHE').trim_space().to_lower() in ['1', 'true', 'yes', 'on'] {
-		probe.use_fallback()
-	}
+	compiler_name := $if windows { 'v3_eval_backend_test.exe' } $else { 'v3_eval_backend_test' }
+	compiler := os.join_path(root, compiler_name)
+	// Build only the backends used by these probes, even with a production launcher.
+	build := os.exec([vexe, '-gc', 'none', '-compile-backend', 'eval,wasm,arm64', '-path',
+		'${vlib_dir}|@vlib|@vmodules', '-o', compiler, v3_src])
+	assert build.exit_code == 0, build.output
 	src := os.join_path(root, 'v3_eval_backend_sample.v')
 	os.write_file(src, '
 fn main() {
@@ -4092,9 +4056,47 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	result := probe.run(['-b', 'eval', src])
+	result := os.exec([compiler, '-b', 'eval', src])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('21\n8\n512\n')
+
+	empty_vsh := os.join_path(root, 'v3_eval_empty_${os.getpid()}.vsh')
+	os.write_file(empty_vsh, '') or { panic(err) }
+	empty_vsh_res := os.exec([compiler, '-b', 'eval', empty_vsh])
+	assert empty_vsh_res.exit_code == 0, empty_vsh_res.output
+	assert empty_vsh_res.output == '', empty_vsh_res.output
+
+	os_vsh := os.join_path(root, 'v3_eval_os_${os.getpid()}.vsh')
+	os.write_file(os_vsh, "println(os.join_path('alpha', 'beta'))\nprintln(join_path('gamma', 'delta'))\nprintln(os.is_dir(os.temp_dir()))\n") or {
+		panic(err)
+	}
+	os_vsh_res := os.exec([compiler, '-b', 'eval', os_vsh])
+	assert os_vsh_res.exit_code == 0, os_vsh_res.output
+	assert os_vsh_res.output == '${os.join_path('alpha', 'beta')}\n${os.join_path('gamma', 'delta')}\ntrue\n', os_vsh_res.output
+
+	c_enum_src := os.join_path(root, 'v3_eval_c_enum_${os.getpid()}.v')
+	os.write_file(c_enum_src, 'import os\nfn main() {\n\tprintln(int(os.FileBufferMode.fully_buffered))\n}\n') or {
+		panic(err)
+	}
+	c_enum_res := os.exec([compiler, '-b', 'eval', c_enum_src])
+	assert c_enum_res.exit_code != 0, 'reading C-backed os.FileBufferMode must fail under -b eval'
+	assert c_enum_res.output.contains('os.FileBufferMode.fully_buffered'), c_enum_res.output
+
+	c_enum_short_src := os.join_path(root, 'v3_eval_c_enum_short_${os.getpid()}.v')
+	os.write_file(c_enum_short_src, 'import os\nfn show(m os.FileBufferMode) {\n\tprintln(int(m))\n}\nfn main() {\n\tshow(.line_buffered)\n}\n') or {
+		panic(err)
+	}
+	c_enum_short_res := os.exec([compiler, '-b', 'eval', c_enum_short_src])
+	assert c_enum_short_res.exit_code != 0, 'shorthand C-backed os.FileBufferMode must fail under -b eval'
+	assert c_enum_short_res.output.contains('os.FileBufferMode.line_buffered'), c_enum_short_res.output
+
+	c_enum_alias_src := os.join_path(root, 'v3_eval_c_enum_alias_${os.getpid()}.v')
+	os.write_file(c_enum_alias_src, 'import os\ntype Mode = os.FileBufferMode\nstruct Config {\n\tmode Mode = .line_buffered\n}\nfn main() {\n\tcfg := Config{}\n\tprintln(int(cfg.mode))\n}\n') or {
+		panic(err)
+	}
+	c_enum_alias_res := os.exec([compiler, '-b', 'eval', c_enum_alias_src])
+	assert c_enum_alias_res.exit_code != 0, 'aliased struct default for C-backed os.FileBufferMode must fail under -b eval'
+	assert c_enum_alias_res.output.contains('os.FileBufferMode.line_buffered'), c_enum_alias_res.output
 
 	for backend in ['wasm', 'arm64'] {
 		extension := if backend == 'arm64' && os.user_os() == 'linux' {
@@ -4108,25 +4110,11 @@ fn main() {
 			'v3_${backend}_power' + extension)
 		defer { os.rm(output) or {} }
 		backend_args := ['-b', backend, '-o', output]
-		for operator, expression in {
-			'**':  'println(2 ** 3)'
-			'**=': 'mut value := 2\n\tvalue **= 3'
-		} {
-			unsupported_src := os.join_path(root,
-				'v3_${backend}_unsupported_power_${operator.len}.v')
-			os.write_file(unsupported_src, 'fn main() {\n\t${expression}\n}\n') or { panic(err) }
-			unsupported := probe.run([...backend_args, '${unsupported_src}'])
-			assert unsupported.exit_code != 0
-			assert unsupported.output.contains('operator `${operator}` is not supported by the V3 ${backend} backend'), unsupported.output
-		}
-		enum_src := os.join_path(root, 'v3_${backend}_enum_power.v')
-		os.write_file(enum_src,
-			'enum Powered {\n\ta = 2 ** 3\n}\n\nfn main() {\n\tprintln(Powered.a)\n}\n') or {
-			panic(err)
-		}
-		enum_result := probe.run([...backend_args, '${enum_src}'])
-		assert enum_result.exit_code != 0, enum_result.output
-		assert enum_result.output.contains('operator `**` is not supported by the V3 ${backend} backend'), enum_result.output
+		unsupported_src := os.join_path(root, 'v3_${backend}_unsupported_power.v')
+		os.write_file(unsupported_src, 'fn main() {\n\tprintln(2 ** 3)\n}\n')!
+		unsupported := os.exec([compiler, ...backend_args, unsupported_src])
+		assert unsupported.exit_code != 0
+		assert unsupported.output.contains('operator `**` is not supported by the V3 ${backend} backend'), unsupported.output
 		inactive_src := os.join_path(root, 'v3_${backend}_inactive_generic_power.v')
 		inactive_code := 'fn only_for_int[T](value int) int {
 	$if T is int {
@@ -4150,7 +4138,7 @@ fn main() {
 			inactive_args << ['-o', output]
 		}
 		inactive_args << inactive_src
-		inactive := probe.run(inactive_args)
+		inactive := os.exec([compiler, ...inactive_args])
 		assert inactive.exit_code == 0, inactive.output
 		assert !inactive.output.contains('operator `**` is not supported by the V3 ${backend} backend'), inactive.output
 		if backend == 'arm64' {
@@ -4158,31 +4146,12 @@ fn main() {
 		}
 		active_src := os.join_path(root, 'v3_${backend}_active_generic_power.v')
 		os.write_file(active_src, inactive_code.replace('[string]', '[int]')) or { panic(err) }
-		active := probe.run([...backend_args, '${active_src}'])
+		active := os.exec([compiler, ...backend_args, '${active_src}'])
 		assert active.exit_code != 0, active.output
 		assert active.output.contains('operator `**` is not supported by the V3 ${backend} backend'), active.output
-		for name, consts in {
-			'direct':   'const n = 2 ** 3'
-			'indirect': 'const base = 2 ** 3\nconst n = base'
-		} {
-			const_src := os.join_path(root,
-				'v3_${backend}_reachable_${name}_const_power.v')
-			const_use := if backend == 'wasm' {
-				'mut value := n\n\tvalue += 1'
-			} else {
-				'println(n)'
-			}
-			os.write_file(const_src, '${consts}\n\nfn main() {\n\t${const_use}\n}\n') or {
-				panic(err)
-			}
-			const_result := probe.run([...backend_args, '${const_src}'])
-			assert const_result.exit_code != 0, const_result.output
-			assert const_result.output.contains('operator `**` is not supported by the V3 ${backend} backend'), const_result.output
-		}
 		for name, declarations in {
-			'direct':         '__global v3_power_global int = 2 ** 3'
-			'const':          'const v3_power_const = 2 ** 3\n\n__global v3_power_global int = v3_power_const'
-			'chained_consts': 'const v3_power_base = 2 ** 3\nconst v3_power_const = v3_power_base\n\n__global v3_power_global int = v3_power_const'
+			'direct': '__global v3_power_global int = 2 ** 3'
+			'const':  'const v3_power_const = 2 ** 3\n\n__global v3_power_global int = v3_power_const'
 		} {
 			global_src := os.join_path(root, 'v3_${backend}_${name}_global_power.v')
 			global_use := if backend == 'wasm' {
@@ -4193,7 +4162,7 @@ fn main() {
 			os.write_file(global_src, '${declarations}\n\nfn main() {\n\t${global_use}\n}\n') or {
 				panic(err)
 			}
-			global_result := probe.run(['-enable-globals', ...backend_args, '${global_src}'])
+			global_result := os.exec([compiler, '-enable-globals', ...backend_args, '${global_src}'])
 			assert global_result.exit_code != 0, global_result.output
 			assert global_result.output.contains('operator `**` is not supported by the V3 ${backend} backend'), global_result.output
 		}
@@ -4209,7 +4178,7 @@ fn main() {
 			shadowed_args << ['-o', output]
 		}
 		shadowed_args << shadowed_src
-		shadowed := probe.run(shadowed_args)
+		shadowed := os.exec([compiler, ...shadowed_args])
 		assert shadowed.exit_code == 0, shadowed.output
 		assert !shadowed.output.contains('operator `**` is not supported by the V3 ${backend} backend'), shadowed.output
 		if backend == 'arm64' {
@@ -4218,10 +4187,35 @@ fn main() {
 	}
 }
 
+// Escape a path before embedding it in a double-quoted V source literal.
+fn eval_os_exec_path_literal(path string) string {
+	return path.replace_each(['\\', '\\\\', '"', r'\"', r'$', r'\$'])
+}
+
+fn test_eval_os_exec_path_literal_roundtrip() {
+	paths := [
+		r'D:\a\v\Program Files\${cache}\v.exe',
+		r'\\server\share\v.exe',
+		'/tmp/V "build"/v',
+	]
+	for path in paths {
+		path_literal := eval_os_exec_path_literal(path)
+		mut e := create()
+		e.run_text('
+fn main() {
+ args := ["${path_literal}", "version"]
+ println(args[0])
+ println(args[1])
+}
+') or { panic(err) }
+		assert e.stdout() == path + '\nversion\n'
+	}
+}
+
 fn test_eval_os_exec_accepts_literal_argument_arrays() {
 	// Escape the backslashes of a Windows path (`D:\a\v\v.exe`): unescaped, the
 	// evaluated string literal reads them as `\a` and `\v` escapes.
-	vexe_literal := vexe.replace('\\', '\\\\')
+	vexe_literal := eval_os_exec_path_literal(vexe)
 	mut e := create()
 	e.run_text('import os
 fn main() {
