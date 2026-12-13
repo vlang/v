@@ -185,9 +185,10 @@ fn two_folders(root string) !string {
 	outside := root + '_outside'
 	os.rmdir_all(root) or {}
 	os.rmdir_all(outside) or {}
-	os.mkdir_all(os.join_path(root, 'd1'))!
-	os.mkdir_all(os.join_path(root, 'd2'))!
-	os.mkdir_all(outside)!
+	os.mkdir(root)!
+	os.mkdir(os.join_path(root, 'd1'))!
+	os.mkdir(os.join_path(root, 'd2'))!
+	os.mkdir(outside)!
 	os.write_file(os.join_path(root, 'd1', 'inner.txt'), '1')!
 	os.write_file(os.join_path(root, 'd2', 'inner.txt'), '2')!
 	os.write_file(os.join_path(outside, 'secret.txt'), 's')!
@@ -275,7 +276,7 @@ fn test_walks_handle_a_file_that_became_a_folder_as_documented() {
 	root := in_troot('became_folder')
 	for with_context in [false, true] {
 		os.rmdir_all(root) or {}
-		os.mkdir_all(root)!
+		os.mkdir(root)!
 		os.write_file(os.join_path_single(root, 'one.txt'), '1')!
 		os.write_file(os.join_path_single(root, 'two.txt'), '2')!
 		mut s := &Swapper{
@@ -338,7 +339,7 @@ fn link_swap_with_context(ctx voidptr, path string) {
 fn test_walks_handle_a_link_that_became_a_folder_as_documented() {
 	root := in_troot('link_became_folder')
 	target := in_troot('link_became_folder_target')
-	os.mkdir_all(target)!
+	os.mkdir(target)!
 	os.write_file(os.join_path_single(target, 'behind.txt'), 'behind')!
 	one := os.join_path_single(root, 'one')
 	two := os.join_path_single(root, 'two')
@@ -351,7 +352,7 @@ fn test_walks_handle_a_link_that_became_a_folder_as_documented() {
 		remove_dir_link(one)
 		remove_dir_link(two)
 		os.rmdir_all(root) or {}
-		os.mkdir_all(root)!
+		os.mkdir(root)!
 		linked := make_dir_link(target, one) && make_dir_link(target, two)
 		$if windows {
 			assert linked
@@ -604,7 +605,8 @@ fn test_walk_with_context_reports_a_folder_before_it_lists_it() {
 	root := in_troot('grows')
 	grow := os.join_path_single(root, 'grow')
 	os.rmdir_all(root) or {}
-	os.mkdir_all(grow)!
+	os.mkdir(root)!
+	os.mkdir(grow)!
 	os.write_file(os.join_path_single(grow, 'old_in_grow.txt'), 'x')!
 	mut g := &Grower{
 		grow: grow
