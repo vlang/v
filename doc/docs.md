@@ -12217,10 +12217,14 @@ The `raw` and `intel` modifiers affect GNU-style inline assembly emitted by the 
 does not support this form of inline assembly on 64-bit targets, and individual instructions or
 constraints can still depend on the selected C compiler and target architecture.
 
-With the C backend, an `@[_naked]` function owns its complete machine ABI in inline
+With the C backend, a `@[naked]` function (also spelled `@[_naked]`) owns its machine ABI in inline
 assembly, including its prologue, epilogue, and return register. Such a function can return
 an integer or pointer through assembly without a V `return` statement. Clang requires a naked
-body to contain only assembly; ordinary V functions still require a V return path.
+body to contain only assembly. Ordinary V functions still require a V return path.
+
+Use `@[section: '.text.isr']` to place a function in a named section. Choose a section name
+supported by the target and use the linker script to assign its address. Both attributes can
+appear together. The C backend omits both when targeting MSVC.
 
 When V builds a binary with `-cc msvc`, it stops with an error at the first inline assembly block
 that the program uses. Guard such a block with `$if !msvc`.

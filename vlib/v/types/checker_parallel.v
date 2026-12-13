@@ -5087,11 +5087,13 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 		return_type_is_open_generic := generic_params.len > 0
 			&& tc.fn_context.return_type is Unknown && type_id_names_any(node.typ, generic_params)
 		// A naked function supplies its ABI return in assembly.
-		if has_body && !tc.declaration_has_attribute(flat.NodeId(fn_idx), '_naked')
+		if has_body
 			&& (tc.fn_context.return_type !is Unknown || return_type_is_open_generic)
 			&& !type_allows_implicit_return(tc.fn_context.return_type)
 			&& !tc.fn_body_definitely_returns(node) && !is_disabled_stub
 			&& !has_deferred_generic_return
+			&& !tc.declaration_has_attribute(flat.NodeId(fn_idx), '_naked')
+			&& !tc.declaration_has_attribute(flat.NodeId(fn_idx), 'naked')
 			&& !tc.fn_body_terminates_with_resolved_noreturn(node, flat.NodeId(fn_idx))
 			&& tc.should_diagnose(flat.NodeId(fn_idx)) {
 			message := 'missing return at end of function `${node.value.all_after_last('.')}`'
