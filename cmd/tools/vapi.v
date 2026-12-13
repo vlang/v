@@ -611,7 +611,9 @@ fn field_meta(node flat.Node) (bool, bool, bool, []string) {
 	flags := gp[0]
 	mut attrs := []string{}
 	for a in gp[1..] {
-		clean := a.trim_space()
+		// Formatter mode preserves empty calls. A marker such as @[required()]
+		// has the same meaning as @[required] in a public API.
+		clean := a.trim_space().trim_string_right('()')
 		if clean == '' || clean.starts_with('__v3_') {
 			continue
 		}

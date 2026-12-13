@@ -192,19 +192,29 @@ fn test_vapi_required_field_transitions_are_breaking() {
 	before := os.exec([@VEXE, '-check', client])
 	assert before.exit_code == 0, before.output
 
-	// An existing field becomes required.
-	os.write_file(cfg_file, 'module cfg\n\npub struct Config {\npub:\n\tname string @[required]\n}\n')!
-	gained := os.exec([tool, 'check', '--baseline', base, mod_dir])
-	assert gained.exit_code == 1, gained.output
-	assert gained.output.contains('field `name` became required'), gained.output
-	after := os.exec([@VEXE, '-check', client])
-	assert after.exit_code != 0, after.output
+	mut required_snapshot := ''
+	for attr in ['required', 'required()'] {
+		// An existing field becomes required.
+		os.write_file(cfg_file, 'module cfg\n\npub struct Config {\npub:\n\tname string @[${attr}]\n}\n')!
+		gained := os.exec([tool, 'check', '--baseline', base, mod_dir])
+		assert gained.exit_code == 1, gained.output
+		assert gained.output.contains('field `name` became required'), gained.output
+		after := os.exec([@VEXE, '-check', client])
+		assert after.exit_code != 0, after.output
 
-	// A new field is required from the start.
-	os.write_file(cfg_file, 'module cfg\n\npub struct Config {\npub:\n\tname string\n\textra string @[required]\n}\n')!
-	added := os.exec([tool, 'check', '--baseline', base, mod_dir])
-	assert added.exit_code == 1, added.output
-	assert added.output.contains('required field `extra` added'), added.output
-	added_client := os.exec([@VEXE, '-check', client])
-	assert added_client.exit_code != 0, added_client.output
+		// A new field is required from the start.
+		os.write_file(cfg_file, 'module cfg\n\npub struct Config {\npub:\n\tname string\n\textra string @[${attr}]\n}\n')!
+		added := os.exec([tool, 'check', '--baseline', base, mod_dir])
+		assert added.exit_code == 1, added.output
+		assert added.output.contains('required field `extra` added'), added.output
+		added_client := os.exec([@VEXE, '-check', client])
+		assert added_client.exit_code != 0, added_client.output
+		snapshot := os.exec([tool, 'snapshot', mod_dir])
+		assert snapshot.exit_code == 0, snapshot.output
+		if attr == 'required' {
+			required_snapshot = snapshot.output
+		} else {
+			assert snapshot.output == required_snapshot, snapshot.output
+		}
+	}
 }
