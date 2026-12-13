@@ -110,12 +110,20 @@ fn (upd VlsUpdater) update_manifest(new_path string, from_source bool, timestamp
 	os.write_file(vls_manifest_path, json2.encode(manifest))!
 }
 
+fn (upd VlsUpdater) guard_output(path string) {
+	if os.user_os() == 'windows' {
+		vprocessguard.stop_managed(vprocessguard.discover_outputs([path], upd.guard), upd.guard, os.is_atty(0) == 1,
+			vprocessguard.ask_default, vprocessguard.kill_default)
+	}
+}
+
 fn (upd VlsUpdater) init_download_prebuilt() ! {
 	if !os.exists(vls_cache_folder) {
 		os.mkdir(vls_cache_folder)!
 	}
 
 	if os.exists(vls_bin_folder) {
+		upd.guard_output(os.join_path(vls_bin_folder, upd.exec_asset_file_name()))
 		os.rmdir_all(vls_bin_folder)!
 	}
 
@@ -269,6 +277,7 @@ fn (upd VlsUpdater) compile_from_source() ! {
 
 	upd.log('Compiling VLS from source...')
 	os.mkdir_all(os.dir(exec_path))!
+	upd.guard_output(exec_path)
 	compile_result := os.exec([vexe, ...vls_compiler_args(), '-o', exec_path, '${vls_src_folder}'])
 	if compile_result.exit_code != 0 {
 		return error('Cannot compile VLS from source: ${compile_result.output}')
@@ -468,10 +477,6 @@ fn (upd VlsUpdater) run(fp flag.FlagParser) ! {
 	if upd.is_check {
 		upd.check_installation()
 	} else if upd.setup_kind != .none {
-		if os.user_os() == 'windows' {
-			vprocessguard.stop_managed(vprocessguard.discover([]), upd.guard, os.is_atty(0) == 1,
-				vprocessguard.ask_default, vprocessguard.kill_default)
-		}
 		upd.check_or_create_vls_folder()!
 
 		match upd.update_source {
@@ -488,6 +493,7 @@ fn (upd VlsUpdater) run(fp flag.FlagParser) ! {
 			}
 			.local_file {
 				upd.log('Using local vls file to install or update..')
+				upd.guard_output(os.join_path(vls_bin_folder, upd.exec_asset_file_name()))
 				upd.copy_local_file(upd.ls_path, time.now())!
 			}
 		}

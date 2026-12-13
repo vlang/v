@@ -181,7 +181,7 @@ fn main() {
 		// below, and stopping the waiting launcher must not precede the refusal
 		// to delete its binary.
 		extra := inputs.filter(it.kind != .unsupported && !is_compiler_binary(it.bin_file)).map(it.bin_file)
-		vprocessguard.stop_managed(vprocessguard.discover(extra), parsed_guard.opts,
+		vprocessguard.stop_managed(vprocessguard.discover_outputs(extra, parsed_guard.opts), parsed_guard.opts,
 			os.is_atty(0) == 1, vprocessguard.ask_default, vprocessguard.kill_default)
 	}
 	mut failed := report_refused(inputs)

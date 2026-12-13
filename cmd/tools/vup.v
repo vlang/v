@@ -216,15 +216,15 @@ fn (app App) finish_update(needs_cache_wipe bool, guard vprocessguard.Options) {
 	} $else {
 		false
 	}
-	mut stopped_any := false
+	mut stopped_mcp := false
 	if needs_cache_wipe && os.user_os() == 'windows' {
-		result := vprocessguard.stop_managed(vprocessguard.discover([]), guard, os.is_atty(0) == 1,
+		result := vprocessguard.stop_managed(vprocessguard.discover_cache(guard), guard, os.is_atty(0) == 1,
 			vprocessguard.ask_default, vprocessguard.kill_default)
-		stopped_any = result.stopped.len > 0
+		stopped_mcp = result.stopped.any(it.name.to_lower() == 'vmcp.exe')
 	}
 	if needs_cache_wipe && !defer_cleanup {
 		app.wipe_cache()
-		if stopped_any {
+		if stopped_mcp {
 			vprocessguard.rebuild_mcp_tool(app.vexe)
 			vprocessguard.reconnect_hint()
 		}
@@ -232,7 +232,7 @@ fn (app App) finish_update(needs_cache_wipe bool, guard vprocessguard.Options) {
 	app.report_skills()
 	app.report_fmt_hook()
 	if needs_cache_wipe && defer_cleanup {
-		if stopped_any {
+		if stopped_mcp {
 			vprocessguard.request_rebuild()
 		}
 		exit(deferred_wipe_exit_code)
@@ -240,7 +240,12 @@ fn (app App) finish_update(needs_cache_wipe bool, guard vprocessguard.Options) {
 }
 
 fn (app App) wipe_cache() {
-	result := os.exec([app.current_vexe_path(), 'wipe-cache'])
+	mut args := [app.current_vexe_path(), 'wipe-cache']
+	// The updater has already applied the user's decision.
+	$if windows {
+		args << vprocessguard.no_mcp_flag
+	}
+	result := os.exec(args)
 	if result.output != '' {
 		println(result.output.trim_space())
 	}

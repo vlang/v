@@ -99,12 +99,19 @@ fn test_stop_managed_reports_failed_kills() {
 	assert result.failed[0].pid == 11
 }
 
-fn test_managed_roots_include_env_root_and_vls_folder() {
+fn test_managed_roots_include_env_root_but_not_vls_folder() {
+	previous := os.getenv_opt('VTOOLS_CACHE_DIR')
+	defer {
+		if old := previous {
+			os.setenv('VTOOLS_CACHE_DIR', old, true)
+		} else {
+			os.unsetenv('VTOOLS_CACHE_DIR')
+		}
+	}
 	os.setenv('VTOOLS_CACHE_DIR', 'D:\\custom-tools', true)
-	roots := managed_roots(['D:\\project\\app.exe'])
+	roots := managed_roots()
 	assert roots.any(it.ends_with('custom-tools'))
-	assert roots.any(it.ends_with(os.join_path(os.home_dir(), '.vls', 'bin')))
-	assert roots.any(it.ends_with('app.exe'))
+	assert !roots.any(it.ends_with(os.join_path(os.home_dir(), '.vls', 'bin')))
 }
 
 fn test_parse_options_stops_at_end_of_options_delimiter() {
@@ -147,4 +154,21 @@ fn test_path_in_roots_ignores_case_and_separator_style() {
 fn test_path_in_roots_rejects_empty_exe() {
 	assert !path_in_roots('', ['C:\\cache'])
 	assert !path_in_roots('   ', ['C:\\cache'])
+}
+
+fn test_explicit_outputs_do_not_include_other_tools() {
+	assert exact_outputs(sample_list(), []).len == 0
+	matched := exact_outputs(sample_list(), ['C:/cache/vls.exe'])
+	assert matched.len == 1
+	assert matched[0].pid == 12
+	assert exact_outputs(sample_list(), ['C:/cache']).len == 0
+}
+
+fn test_cache_guard_checks_the_slot_and_executable() {
+	roots := ['C:/tools']
+	folder := 'C:/tools/vmcp-' + 'a'.repeat(64) + '.0'
+	assert cache_entry_matches(folder + '/vmcp.exe', roots)
+	assert !cache_entry_matches(folder + '/editor.exe', roots)
+	assert !cache_entry_matches('C:/tools/editor.exe', roots)
+	assert !cache_entry_matches('C:/tools/vmcp-backup/vmcp.exe', roots)
 }

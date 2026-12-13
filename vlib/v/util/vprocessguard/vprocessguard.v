@@ -93,9 +93,8 @@ pub fn parse_options(args []string) !Parsed {
 	}
 }
 
-// managed_roots lists the directories whose executables belong to V. An extra
-// path, such as a binary `v clean` is about to remove, is matched too.
-pub fn managed_roots(extra []string) []string {
+// managed_roots lists the tool cache directories affected by a wipe.
+pub fn managed_roots() []string {
 	mut roots := []string{}
 	if root := os.getenv_opt('VTOOLS_CACHE_DIR') {
 		if root.trim_space() != '' {
@@ -107,14 +106,8 @@ pub fn managed_roots(extra []string) []string {
 		os.join_path(os.vtmp_dir(), 'tools'),
 		os.join_path(os.home_dir(), '.vtools'),
 		os.join_path(os.home_dir(), '.v', 'tools'),
-		os.join_path(os.home_dir(), '.vls', 'bin'),
 	] {
 		roots << os.abs_path(root)
-	}
-	for root in extra {
-		if root.trim_space() != '' {
-			roots << os.abs_path(root)
-		}
 	}
 	return roots
 }
@@ -151,14 +144,50 @@ pub fn path_in_roots(exe string, roots []string) bool {
 	return false
 }
 
-// discover returns the running processes whose executable is under one of the
-// managed roots. A failed enumeration is reported on stderr and yields an
-// empty list: a failed look must never take the destructive branch.
-pub fn discover(extra []string) []Running {
+// cache_entry_matches requires the tool name and cache key, even when the
+// configured cache root also contains unrelated programs.
+fn cache_entry_matches(path string, roots []string) bool {
+	exe := normalize_managed_path(path)
+	name := exe.all_after_last('\\')
+	if !name.ends_with('.exe') { return false }
+	folder := exe.all_before_last('\\')
+	slot := folder.all_after_last('\\')
+	prefix := name.all_before_last('.exe') + '-'
+	if !slot.starts_with(prefix) { return false }
+	suffix := slot[prefix.len..]
+	key := suffix.all_before('.')
+	if suffix != key {
+		uid := suffix.all_after('.')
+		if uid == '' || !uid.bytes().all(it.is_digit()) { return false }
+	}
+	if key.len != 64 || !key.bytes().all(it.is_hex_digit()) { return false }
+	parent := folder.all_before_last('\\')
+	return roots.any(normalize_managed_path(it) == parent)
+}
+
+// discover_cache lists cached tools only when the caller requested a guard.
+pub fn discover_cache(opts Options) []Running {
+	if opts.skip_check { return [] }
+	roots := managed_roots()
+	return discover_in(roots).filter(cache_entry_matches(it.path, roots))
+}
+
+// discover_outputs matches only the exact files the command will replace.
+pub fn discover_outputs(paths []string, opts Options) []Running {
+	if opts.skip_check || paths.len == 0 { return [] }
+	outputs := paths.map(os.abs_path(it))
+	return exact_outputs(discover_in(outputs), outputs)
+}
+
+fn exact_outputs(list []Running, paths []string) []Running {
+	normalized := paths.map(normalize_managed_path(it))
+	return list.filter(normalize_managed_path(it.path) in normalized)
+}
+
+fn discover_in(roots []string) []Running {
 	$if !windows {
 		return []
 	} $else {
-		roots := managed_roots(extra)
 		os.setenv('VPROCESSGUARD_ROOTS', roots.join(';'), true)
 		script := '$ErrorActionPreference = "Stop"; $sep = [char]124; $roots = @($env:VPROCESSGUARD_ROOTS -split ";"); Get-CimInstance Win32_Process | Where-Object { $exe = $_.ExecutablePath; if (-not $exe) { return $false }; $lower = $exe.ToLowerInvariant(); @($roots | Where-Object { $r = $_.ToLowerInvariant().TrimEnd("\\", "/"); $lower -eq $r -or $lower.StartsWith($r + "\\", [System.StringComparison]::Ordinal) -or $lower.StartsWith($r + "/", [System.StringComparison]::Ordinal) }).Count -gt 0 } | ForEach-Object { $_.ProcessId.ToString() + $sep + $_.Name + $sep + $_.ExecutablePath }'
 		result := os.exec(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script])

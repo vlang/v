@@ -66,13 +66,28 @@ fn main() {
 	if parsed_guard.rest.any(it in ['-check', '-c']) {
 		return
 	}
-	if os.user_os() == 'windows' {
-		vprocessguard.stop_managed(vprocessguard.discover([tfolder]), parsed_guard.opts,
-			os.is_atty(0) == 1, vprocessguard.ask_default, vprocessguard.kill_default)
-	}
 
 	mut executables := os.ls(session.vtmp_dir)!
 	executables.sort()
+	if os.user_os() == 'windows' {
+		mut outputs := []string{}
+		for exe in executables {
+			name := exe.all_before_last('.exe')
+			if !exe.ends_with('.exe') || name in non_packaged_tools || os.is_dir(os.join_path(session.vtmp_dir, exe)) {
+				continue
+			}
+			target_dir := if name.ends_with('_builder') {
+				os.join_path(tfolder, 'builders')
+			} else if name in tools_in_subfolders {
+				os.join_path(tfolder, name)
+			} else {
+				tfolder
+			}
+			outputs << os.join_path(target_dir, exe)
+		}
+		vprocessguard.stop_managed(vprocessguard.discover_outputs(outputs, parsed_guard.opts), parsed_guard.opts,
+			os.is_atty(0) == 1, vprocessguard.ask_default, vprocessguard.kill_default)
+	}
 	for texe in executables {
 		if texe == '.v.mod.stop' {
 			continue

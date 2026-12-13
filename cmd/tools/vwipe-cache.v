@@ -11,11 +11,7 @@ import os
 const wipe_cache_forwarded_env = 'V_WIPE_CACHE_FORWARDED'
 
 fn main() {
-	parsed_guard := vprocessguard.parse_options(os.args[1..]) or {
-		eprintln(err.msg())
-		exit(1)
-	}
-	passed := parsed_guard.rest
+	passed := os.args[1..]
 	command_args := if passed.len > 0 && passed[0] == 'wipe-cache' {
 		passed[1..]
 	} else {

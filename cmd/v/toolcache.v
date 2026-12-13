@@ -3824,7 +3824,7 @@ fn run_wipe_cache(args []string, command_index int) {
 		return
 	}
 	if os.user_os() == 'windows' && opts.tools && !opts.dry_run {
-		vprocessguard.stop_managed(vprocessguard.discover([]), guard, os.is_atty(0) == 1,
+		vprocessguard.stop_managed(vprocessguard.discover_cache(guard), guard, os.is_atty(0) == 1,
 			vprocessguard.ask_default, vprocessguard.kill_default)
 	}
 	lines := wipe_caches(opts) or {
