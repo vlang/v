@@ -72,6 +72,33 @@ fn grow(s string, n int) string {
 	return acc
 }
 
+type Num = int
+
+type Wrapped = Num
+
+// Every string made here dies here, so its allocations and frees must balance.
+fn number_kinds(n int) int {
+	mut total := 0
+	for i in 0 .. 3 {
+		mut a := "\${i + n}"
+		a += "!"
+		num := Num(i)
+		mut b := "\${num}"
+		b += "!"
+		wrapped := Wrapped(i)
+		mut c := "\${wrapped}"
+		c += "!"
+		ip := &i
+		mut d := "\${ip}"
+		d += "!"
+		vp := voidptr(ip)
+		mut e := "\${vp}"
+		e += "!"
+		total += a.len + b.len + c.len + d.len + e.len
+	}
+	return total
+}
+
 fn numbered(n int) int {
 	mut w := "\${n + 1000}"
 	w += "!"
@@ -123,6 +150,9 @@ fn main() {
 	n += f("\${n}")
 	n += numbered(n)
 	eprintln("END number")
+	eprintln("BEGIN kinds")
+	n += number_kinds(n)
+	eprintln("END kinds")
 	eprintln("BEGIN grow")
 	w := grow(x, 1)
 	eprintln("END grow")
@@ -151,8 +181,17 @@ fn test_autofree_frees_fresh_call_result_args() {
 	os.write_file(source, autofree_call_result_arg_source)!
 	for mode in [['-no-parallel'], []string{}] {
 		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
+			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
+		kinds := out.output.all_after('BEGIN kinds\n').all_before('END kinds\n')
+		mut allocs := 0
+		for line in kinds.split_into_lines() {
+			if line.starts_with('_v_malloc ') || line.starts_with('malloc_noscan ')
+				|| line.starts_with('_v_memdup_align ') || line.starts_with('malloc_uncollectable ') {
+				allocs++
+			}
+		}
+		assert allocs > 0 && allocs == kinds.count('free ptr:'), '${mode} kinds: ${kinds}'
 		for region, expected in {
 			'print':      1
 			'arg':        1
@@ -179,9 +218,20 @@ fn f(s string) int {
 	return s.len
 }
 
+fn same(s string) string {
+	return s
+}
+
+fn up(s string) string {
+	return s.to_upper()
+}
+
 fn main() {
 	x := "ab".repeat(f("x".repeat(2)))
-	assert f(g(x)) == 99
+	if x.len == 4 {
+		assert f(g(x)) == 99
+	}
+	assert same(up(g(x))) == "no"
 }
 '
 
@@ -199,4 +249,13 @@ fn test_autofree_assert_reports_call_result_with_fresh_args() {
 	assert out.output.contains('assert f(g(x)) == 99'), out.output
 	assert out.output.contains('left value: f(g(x)) = 5'), out.output
 	assert out.output.contains('right value: 99'), out.output
+	// The outer call of this operand only borrows a temporary that was already released.
+	source2 := os.join_path(root, 'nested.v')
+	os.write_file(source2, autofree_call_result_assert_source.replace('if x.len == 4 {',
+		'if x.len == 0 {'))!
+	out2 := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+		'-gc', 'none', 'run', source2])
+	assert out2.exit_code != 0, out2.output
+	assert out2.output.contains('left value: same(up(g(x))) = ABAB!'), out2.output
+	assert out2.output.contains('right value: "no" = no'), out2.output
 }

@@ -14390,16 +14390,39 @@ pub fn (tc &TypeChecker) ownership_string_interp_allocates(id flat.NodeId) bool 
 	if node.children_count == 1 {
 		part_id := tc.a.child(node, 0)
 		if tc.a.node(part_id).kind in [.string_literal, .directive] { return false }
-		// An alias keeps its own type here, so its `str()` method is not mistaken for the builtin.
-		part_type := tc.resolve_type(part_id)
-		return part_type is Primitive || part_type is Rune || part_type is ISize
-			|| part_type is USize
+		return tc.ownership_interp_part_str_is_new(tc.resolve_type(part_id), 0)
 	}
 	for i in 0 .. node.children_count {
 		part := tc.a.child_node(node, i)
 		if part.kind == .string_literal && part.value_text().contains('\${') { return false }
 	}
 	return true
+}
+
+// ownership_interp_part_str_is_new reports whether interpolating a single value of `typ` calls a
+// builtin `str()` that allocates or returns a literal: a number, `bool` or `rune`, or a pointer,
+// which prints its address, `nil`, or a new `&` prefixed text. An alias counts as its base type
+// unless it, or an alias in its chain, declares its own `str()`, which may return borrowed text.
+fn (tc &TypeChecker) ownership_interp_part_str_is_new(typ Type, depth int) bool {
+	if depth > 16 { return false }
+	match typ {
+		Primitive, Rune, ISize, USize {
+			return true
+		}
+		Alias {
+			if resolve_type_name_for_method(typ) == 0 { return false }
+			for name in receiver_method_name_candidates(typ, 'str', '') {
+				if name in tc.fn_ret_types { return false }
+			}
+			return tc.ownership_interp_part_str_is_new(*typ.base_type, depth + 1)
+		}
+		Pointer {
+			return true
+		}
+		else {
+			return false
+		}
+	}
 }
 
 // A conditional string can be dropped when every value arm produces an allocation
