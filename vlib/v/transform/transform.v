@@ -589,9 +589,8 @@ mut:
 	// parameter that can retain an inline fixed array as a dynamic view. Promote the root
 	// before any aliases form, including when a containing struct is forwarded by reference.
 	escaping_fixed_array_view_sources map[string]bool
-	// outer_scope_stored_sources holds the block locals whose explicit address an outer
-	// variable keeps (`outer = &inner`). Like escaping_amp_sources, but it also moves a
-	// dynamic array: `&inner` addresses its header, which lives in the block's storage.
+	// outer_scope_stored_sources distinguishes addresses of container headers stored
+	// across scopes from borrows of their data. Only an escaping header needs to move.
 	outer_scope_stored_sources map[string]bool
 	// Cache complete walks of nominal inline storage. Sum variants can contain fixed
 	// arrays too; repeated reference arguments must not walk the same variants again.
@@ -9168,6 +9167,16 @@ fn (mut t Transformer) scan_escaping_amp_ptrs(body_ids []NodeId) bool {
 	return false
 }
 
+// &[]T(array) takes the header's address just like &array. Pointer operands
+// already supply an address and must keep their own provenance.
+@[inline]
+fn (t &Transformer) takes_storage_address(node &Node) bool {
+	return (node.kind == .prefix && node.op == .amp && node.children_count > 0)
+		|| (node.kind == .cast_expr && node.children_count == 1
+			&& flat.source_type_shape(node.source_value_id()).has(.pointer_array)
+			&& is_array_type(t.normalize_type_alias_chain(t.node_type(t.first_child(node)))))
+}
+
 fn (mut t Transformer) ordinary_escape_scan_can_be_skipped(body_ids []NodeId) bool {
 	for id in body_ids {
 		if !t.ordinary_escape_subtree_has_no_address_sources(id) { return false }
@@ -9188,7 +9197,7 @@ fn (mut t Transformer) ordinary_escape_subtree_has_no_address_sources(id NodeId)
 	// Parameter lookups do not append nodes, so this borrowed header stays valid.
 	node := &t.a.nodes[idx]
 	if node.kind in [.selector, .for_in_stmt, .fn_literal, .lambda_expr, .fn_decl, .spawn_expr]
-		|| (node.kind == .prefix && node.op == .amp) {
+		|| t.takes_storage_address(node) {
 		return false
 	}
 	if node.kind == .call {
@@ -9376,7 +9385,7 @@ fn (mut t Transformer) escape_subtree_may_need_scan(id NodeId) bool {
 	if idx < 0 || idx >= t.a.nodes.len { return false }
 	node := t.a.nodes[idx]
 	if is_function_node(node.kind) { return false }
-	if node.kind == .prefix && node.op == .amp { return true }
+	if t.takes_storage_address(&node) { return true }
 	// Void pointers, mutable interface views, and references to inline fixed-array
 	// storage can outlive a local.
 	// Checked direct calls expose their exact signature here; unresolved function-value
@@ -10963,7 +10972,7 @@ fn (mut t Transformer) mark_callback_method_value_receiver_escape(id NodeId, amp
 }
 
 fn (mut t Transformer) scan_escape_pointer_write(name string, rhs Node, mut amp_ptrs map[string]bool, mut amp_sources map[string][]string, mut ptr_aliases map[string]string) {
-	if rhs.kind == .prefix && rhs.op == .amp && rhs.children_count > 0 {
+	if t.takes_storage_address(&rhs) {
 		sources := t.escape_explicit_address_sources(t.first_child(rhs), amp_sources, ptr_aliases)
 		if sources.len > 0 {
 			amp_ptrs[name] = true
@@ -11041,6 +11050,14 @@ fn (mut t Transformer) scan_escape_pass(id NodeId, mut amp_ptrs map[string]bool,
 	children_count := t.a.nodes[id].children_count
 	// A childless node cannot introduce an alias or retain a local address.
 	if children_count == 0 && kind != .comptime_for { return }
+	if kind == .cast_expr
+		&& flat.source_type_shape(t.a.nodes[id].source_value_id()).has(.pointer_array) {
+		// Both &[]T(a) and &[]T(&a) can retain the header itself. Its declaration
+		// moves only if escape analysis also finds that the reference escapes.
+		if name := t.escape_address_root_name(id) {
+			t.outer_scope_stored_sources[name] = true
+		}
+	}
 	needs_scan := match kind {
 		.comptime_for, .if_expr, .comptime_if, .match_stmt, .match_branch, .for_stmt,
 		.select_stmt, .select_branch, .block, .for_in_stmt, .fn_literal, .lambda_expr,
@@ -11917,6 +11934,9 @@ fn (t &Transformer) escape_aggregate_address_sources(id NodeId, amp_sources map[
 		}
 		return []string{}
 	}
+	if t.takes_storage_address(node) {
+		return t.escape_explicit_address_sources(t.first_child(node), amp_sources, ptr_aliases)
+	}
 	match node.kind {
 		.or_expr, .if_expr, .comptime_if, .match_stmt, .block, .lock_expr, .dump_expr {
 			mut sources := []string{}
@@ -11928,13 +11948,6 @@ fn (t &Transformer) escape_aggregate_address_sources(id NodeId, amp_sources map[
 				}
 			}
 			return sources
-		}
-		.prefix {
-			if node.op == .amp && node.children_count > 0 {
-				return t.escape_explicit_address_sources(t.first_child(node), amp_sources,
-					ptr_aliases)
-			}
-			return []string{}
 		}
 		.ident {
 			return escape_alias_sources(node.value_text(), amp_sources, ptr_aliases)
@@ -12214,14 +12227,10 @@ fn (t &Transformer) escape_stored_address_sources(id NodeId, amp_sources map[str
 	}
 	node := t.a.node(id)
 	mut children := []NodeId{}
+	if t.takes_storage_address(node) {
+		return t.escape_explicit_address_sources(t.first_child(node), amp_sources, ptr_aliases)
+	}
 	match node.kind {
-		.prefix {
-			if node.op == .amp && node.children_count > 0 {
-				return t.escape_explicit_address_sources(t.first_child(node), amp_sources,
-					ptr_aliases)
-			}
-			return []string{}
-		}
 		.ident {
 			return escape_alias_sources(node.value_text(), amp_sources, ptr_aliases)
 		}
@@ -19134,7 +19143,7 @@ fn (mut t Transformer) transform_decl_assign_stmt(id NodeId, node Node) []NodeId
 		// scopes (the branches of a `match`) can each declare it. A declaration already
 		// moved has a pointer type, which is not heapable. Fixed arrays use the same
 		// whole-value heap copy so retained element addresses still share later writes.
-		// A dynamic array or a map moves only when an outer variable keeps `&v`.
+		// A dynamic array or map moves only if the address of its header escapes.
 		if src.kind == .ident && src.value_text() in t.escaping_amp_sources
 			&& (source_single_decl || src.value_text() !in t.heaped_amp_locals)
 			&& (t.heapable_value_type(inferred_typ) || t.is_fixed_array_type(inferred_typ)
@@ -26405,6 +26414,18 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 	if is_pointer_type(target_type) && !t.is_interface_type(target_type) {
 		if node.children_count == 1 {
 			child_id := t.first_child(node)
+			if t.takes_storage_address(&node) {
+				// A literal can lower to a temporary identifier. Decide whether it
+				// already has storage before transforming the operand.
+				addressable := t.expr_can_take_address(child_id)
+				value := t.transform_expr(child_id)
+				if !addressable {
+					return t.make_call_typed('v3_heap_array', [value], target_type)
+				}
+				addr := t.make_prefix(.amp, value)
+				t.annotate(addr, target_type)
+				return addr
+			}
 			mut child_type := t.node_type(child_id)
 			if child_type == 0 {
 				child_type = t.resolve_expr_type(child_id)

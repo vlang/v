@@ -51,3 +51,39 @@ fn test_ref_array_cast_to_array_header_keeps_header_address() {
 	header := unsafe { &array(&arr) }
 	assert unsafe { header.len } == 2
 }
+
+type Bytes = []u8
+
+fn (mut b Bytes) header() &[]u8 {
+	return unsafe { &[]u8(b) }
+}
+
+fn test_array_pointer_cast_keeps_live_header() {
+	mut bytes := Bytes([u8(11)])
+	reference := unsafe { &[]u8(bytes) }
+	explicit := unsafe { &[]u8(&bytes) }
+	receiver := bytes.header()
+	bytes << u8(22)
+	assert (*reference).len == 2
+	assert reference == explicit
+	assert reference == receiver
+}
+
+fn retained_header(n u8) &[]u8 {
+	mut bytes := [n]
+	p := unsafe { &[]u8(bytes) }
+	bytes << u8(42)
+	return p
+}
+
+fn test_array_pointer_cast_retains_header_after_return() {
+	first := retained_header(11)
+	second := retained_header(22)
+	assert *first == [u8(11), 42]
+	assert *second == [u8(22), 42]
+}
+
+fn test_array_pointer_cast_from_temporary() {
+	p := unsafe { &[]u8([u8(11)]) }
+	assert *p == [u8(11)]
+}
