@@ -12,7 +12,7 @@ fn close(a f32, b f32) bool {
 }
 
 fn test_deg_and_rad_round_trip() {
-	for d in [f32(0), 45, 90, 180, 270, 360, -90] {
+	for d in [f32(0), 45, 90, 180, 270, 360, -90]! {
 		assert close(m4.deg(m4.rad(d)), d)
 	}
 	assert m4.rad(0) == 0.0

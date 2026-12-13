@@ -36,9 +36,9 @@ fn geometry_bounds(frame render.Frame) (int, int, int, int) {
 }
 
 fn test_configured_lines_record_their_nonzero_endpoints_and_scale() {
-	for scale in [f32(1), 2] {
-		for points in [[f32(10), 20, 30, 20], [f32(30), 20, 10, 20], [f32(10), 20, 10, 40],
-			[f32(10), 40, 10, 20], [f32(10), 20, 30, 40], [f32(30), 40, 10, 20]] {
+	for scale in [f32(1), 2]! {
+		for points in [[f32(10), 20, 30, 20]!, [f32(30), 20, 10, 20]!, [f32(10), 20, 10, 40]!,
+			[f32(10), 40, 10, 20]!, [f32(10), 20, 30, 40]!, [f32(30), 40, 10, 20]!]! {
 			ctx := geometry_context(scale)
 			ctx.draw_line_with_config(points[0], points[1], points[2], points[3],
 				color:     red
@@ -65,7 +65,7 @@ fn test_configured_lines_record_their_nonzero_endpoints_and_scale() {
 }
 
 fn test_configured_dash_clipping_and_dot_spacing_scale() {
-	for scale in [f32(1), 2] {
+	for scale in [f32(1), 2]! {
 		ctx := geometry_context(scale)
 		ctx.draw_line_with_config(10, 20, 30, 20, color: red, thickness: 1, line_type: .dashed)
 		frame := ctx.r.render_cpu(128, 128, geometry_clear)
@@ -91,7 +91,7 @@ fn test_configured_dash_clipping_and_dot_spacing_scale() {
 }
 
 fn test_all_ellipse_variants_record_scaled_extents() {
-	for scale in [f32(1), 2] {
+	for scale in [f32(1), 2]! {
 		for kind in 0 .. 6 {
 			ctx := geometry_context(scale)
 			match kind {
@@ -117,7 +117,7 @@ fn test_all_ellipse_variants_record_scaled_extents() {
 }
 
 fn test_configured_diagonal_dashes_preserve_their_direction_and_gaps() {
-	for scale in [f32(1), 2] {
+	for scale in [f32(1), 2]! {
 		for reversed in [false, true] {
 			x := if reversed { f32(30) } else { f32(10) }
 			y := x + 10
@@ -130,7 +130,7 @@ fn test_configured_diagonal_dashes_preserve_their_direction_and_gaps() {
 				line_type: .dashed
 			)
 			frame := ctx.r.render_cpu(128, 128, geometry_clear)
-			for distance in [f32(3), 9, 15, 21, 27, 31] {
+			for distance in [f32(3), 9, 15, 21, 27, 31]! {
 				// Sample the center of the two-pixel strip, away from quad edges.
 				px := int(math.floorf((x + unit * distance - unit) * scale))
 				py := int(math.floorf((y + unit * distance + unit) * scale))
