@@ -25,12 +25,17 @@ fn (h StreamingHandler) handle(req http.Request) http.Response {
 		header:      header
 		stream:      fn (mut writer http.StreamWriter) ! {
 			writer.write_event(http.SSEEvent{ event: 'first', data: 'one' })!
-			// Held open: another connection is answered meanwhile.
-			time.sleep(300 * time.millisecond)
+			// Held open: another connection is answered meanwhile. The hold is far
+			// longer than the 1 s limits below, so a slow CI runner cannot be mistaken
+			// for a server that waits for the stream.
+			time.sleep(stream_hold)
 			writer.write_event(http.SSEEvent{ event: 'second', data: 'two\nlines' })!
 		}
 	}
 }
+
+const stream_hold = 2 * time.second
+const answer_limit = time.second
 
 fn read_all(mut conn net.TcpConn) string {
 	mut all := []u8{}
@@ -85,7 +90,7 @@ fn test_a_handler_streams_its_body_on_its_connection() {
 	started := time.new_stopwatch()
 	plain := http.get('http://${address}/plain')!
 	assert plain.body == 'plain'
-	assert started.elapsed() < 250 * time.millisecond, 'another connection was answered while the stream was open'
+	assert started.elapsed() < answer_limit, 'another connection was answered while the stream was open'
 	text := read_all(mut conn)
 	head := text.all_before('\r\n\r\n').to_lower()
 	body := text.all_after('\r\n\r\n')
@@ -104,7 +109,7 @@ fn test_a_response_without_a_body_is_its_head_alone() {
 	}
 	started := time.new_stopwatch()
 	head_text := request(address, 'HEAD /events HTTP/1.1\r\nHost: test\r\n\r\n')!
-	assert started.elapsed() < 250 * time.millisecond, 'HEAD started the stream'
+	assert started.elapsed() < answer_limit, 'HEAD started the stream'
 	head := head_text.all_before('\r\n\r\n').to_lower()
 	assert head.starts_with('http/1.1 200 ok')
 	assert head.contains('content-type: text/event-stream')

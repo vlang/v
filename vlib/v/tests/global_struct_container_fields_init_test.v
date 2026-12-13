@@ -101,3 +101,24 @@ fn test_global_struct_without_initializer_gets_usable_shared_fields() {
 		assert shared_fields_registry.items[1].x == 4
 	}
 }
+
+interface IGameObject {
+mut:
+	name string
+}
+
+struct Game {
+mut:
+	objects        []IGameObject
+	delete_objects []IGameObject
+}
+
+__global (
+	game Game
+)
+
+fn test_global_interface_array_fields() {
+	println('game: ${game}')
+	assert game.objects.len == 0
+	assert game.delete_objects.len == 0
+}

@@ -11,7 +11,8 @@ fn test_digest_implements_hash() {
 	}
 	mut digest := get_digest()
 	assert digest.size() == sha512.size
-	digest.free()
+	// This test owns the digest and has finished using it.
+	unsafe { digest.free() }
 }
 
 const final_result = '4143e55fcba7e39b20f62a1368e5eb28f64a8859458886117ac66027832e0f9f5263daec688c439d2d0fa07059334668d39e59543039703dbb7e03ec9da7f8d7'
@@ -113,6 +114,9 @@ fn sum_variant(i int, data []u8) []u8 {
 }
 
 fn test_checksum_into_matches_sum() {
+	guard := [u8(0xaa), 0xaa, 0xaa]!
+	// Each prefix check compares against the same read-only guard bytes.
+	guard_bytes := unsafe { (&guard[0]).vbytes(guard.len) }
 	input := []u8{len: 299, init: u8(index * 7 + 1)}
 	defer {
 		// The input buffer belongs to this test.
@@ -136,7 +140,7 @@ fn test_checksum_into_matches_sum() {
 			d.write(data)!
 			d.checksum_into(mut out)
 			assert out[..size] == sum_variant(v, data), 'n=${n} variant=${v}'
-			assert out[size..] == [u8(0xaa), 0xaa, 0xaa]
+			assert out[size..] == guard_bytes
 		}
 	}
 }

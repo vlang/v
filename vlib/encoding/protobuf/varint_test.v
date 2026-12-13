@@ -20,21 +20,21 @@ fn test_varint_size() {
 
 struct VarintVector {
 	value   u64
-	encoded []u8
+	encoded string
 }
 
 // The examples from the protobuf encoding spec, plus the 10-byte maximum.
 const varint_vectors = [
-	VarintVector{0, [u8(0x00)]},
-	VarintVector{1, [u8(0x01)]},
-	VarintVector{127, [u8(0x7f)]},
-	VarintVector{128, [u8(0x80), 0x01]},
-	VarintVector{300, [u8(0xac), 0x02]},
-	VarintVector{16383, [u8(0xff), 0x7f]},
-	VarintVector{16384, [u8(0x80), 0x80, 0x01]},
-	VarintVector{0xffff_ffff, [u8(0xff), 0xff, 0xff, 0xff, 0x0f]},
-	VarintVector{u64_max, [u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]},
-]
+	VarintVector{0, '\x00'},
+	VarintVector{1, '\x01'},
+	VarintVector{127, '\x7f'},
+	VarintVector{128, '\x80\x01'},
+	VarintVector{300, '\xac\x02'},
+	VarintVector{16383, '\xff\x7f'},
+	VarintVector{16384, '\x80\x80\x01'},
+	VarintVector{0xffff_ffff, '\xff\xff\xff\xff\x0f'},
+	VarintVector{u64_max, '\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01'},
+]!
 
 fn test_put_varint_matches_size() {
 	mut buf := []u8{}
@@ -50,7 +50,9 @@ fn test_put_varint_known_encodings() {
 	for v in varint_vectors {
 		buf.clear()
 		put_varint(mut buf, v.value)
-		assert buf == v.encoded, 'encoding of ${v.value}'
+		// The expected bytes are read directly from the static vector.
+		expected := unsafe { v.encoded.str.vbytes(v.encoded.len) }
+		assert buf == expected, 'encoding of ${v.value}'
 	}
 }
 
@@ -66,8 +68,10 @@ fn test_read_varint_round_trip() {
 }
 
 fn test_read_varint_at_offset() {
-	data := [u8(0xaa), 0xac, 0x02, 0xbb]
-	got, pos := read_varint(data, 1)!
+	data := [u8(0xaa), 0xac, 0x02, 0xbb]!
+	// The byte view keeps the original reader input length.
+	bytes := unsafe { (&data[0]).vbytes(data.len) }
+	got, pos := read_varint(bytes, 1)!
 	assert got == 300
 	assert pos == 3
 	// the trailing byte is untouched
@@ -78,14 +82,19 @@ fn test_read_varint_accepts_nonminimal_encoding() {
 	// The spec requires parsers to accept a varint padded with a redundant zero
 	// group. 300 is `ac 02` in its shortest form, and `ac 82 00` is the same
 	// value written in three bytes.
-	data := [u8(0xac), u8(0x82), u8(0x00)]
-	got, pos := read_varint(data, 0)!
+	data := [u8(0xac), u8(0x82), u8(0x00)]!
+	// The byte view keeps the original reader input length.
+	bytes := unsafe { (&data[0]).vbytes(data.len) }
+	got, pos := read_varint(bytes, 0)!
 	assert got == 300
 	assert pos == 3
 }
 
 fn test_read_varint_truncated_fails() {
-	if got, _ := read_varint([u8(0x80)], 0) {
+	data := [u8(0x80)]!
+	// The reader sees exactly one byte for the truncated value.
+	bytes := unsafe { (&data[0]).vbytes(data.len) }
+	if got, _ := read_varint(bytes, 0) {
 		assert false, 'expected a truncated varint to fail, got ${got}'
 	} else {
 		assert err is UnexpectedEofError
@@ -94,8 +103,10 @@ fn test_read_varint_truncated_fails() {
 
 fn test_read_varint_too_long_fails() {
 	// Eleven continuation bytes exceeds what 64 bits can need.
-	data := []u8{len: 11, init: 0x80}
-	if got, _ := read_varint(data, 0) {
+	data := [11]u8{init: 0x80}
+	// The byte view keeps the original reader input length.
+	bytes := unsafe { (&data[0]).vbytes(data.len) }
+	if got, _ := read_varint(bytes, 0) {
 		assert false, 'expected an overlong varint to fail, got ${got}'
 	} else {
 		assert err is MalformedError
@@ -107,8 +118,10 @@ fn test_read_varint_tenth_byte_overflow_is_truncated() {
 	// implementations accept the rest and drop the excess, so a producer's
 	// overflow must not break a consumer.
 	data := [u8(0xff), u8(0xff), u8(0xff), u8(0xff), u8(0xff), u8(0xff), u8(0xff), u8(0xff), u8(0xff),
-		u8(0x7f)]
-	got, pos := read_varint(data, 0)!
+		u8(0x7f)]!
+	// The byte view keeps the original reader input length.
+	bytes := unsafe { (&data[0]).vbytes(data.len) }
+	got, pos := read_varint(bytes, 0)!
 	assert got == u64_max
 	assert pos == 10
 }
@@ -133,11 +146,11 @@ fn test_zigzag_encode_i64() {
 }
 
 fn test_zigzag_round_trip() {
-	i32s := [i32(0), 1, -1, 2, -2, 2147483647, -2147483648, 12345, -12345]
+	i32s := [i32(0), 1, -1, 2, -2, 2147483647, -2147483648, 12345, -12345]!
 	for value in i32s {
 		assert zigzag_decode_i32(zigzag_encode_i32(value)) == value, 'i32 ${value}'
 	}
-	i64s := [i64(0), 1, -1, 2, -2, i64_max, i64_min, 1234567890123, -1234567890123]
+	i64s := [i64(0), 1, -1, 2, -2, i64_max, i64_min, 1234567890123, -1234567890123]!
 	for value in i64s {
 		assert zigzag_decode_i64(zigzag_encode_i64(value)) == value, 'i64 ${value}'
 	}
@@ -171,7 +184,7 @@ fn test_int64_varint_sign_extends_negative() {
 
 fn test_int32_varint_round_trips_through_varint() {
 	mut data := []u8{cap: 10}
-	for value in [i32(0), 1, -1, 2147483647, -2147483648] {
+	for value in [i32(0), 1, -1, 2147483647, -2147483648]! {
 		data.clear()
 		put_varint(mut data, int32_varint(value))
 		got, _ := read_varint(data, 0)!

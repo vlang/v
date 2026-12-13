@@ -111,7 +111,7 @@ fn test_other_targets_do_not_refer_to_the_linux_only_wrapper() {
 	defer {
 		rm(generated) or {}
 	}
-	result := execute('${quoted_path(@VEXE)} -os macos -o ${quoted_path(generated)} ${quoted_path(@FILE)}')
+	result := exec([@VEXE, '-os', 'macos', '-o', generated, @FILE])
 	assert result.exit_code == 0, result.output
 	c := read_file(generated)!
 	assert c.contains('unix_try_posix_spawn'), 'the helper is not in the generated C: the check below would prove nothing'

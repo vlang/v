@@ -1,0 +1,37 @@
+module main
+
+const value = 100
+
+fn meta_before_runtime_shadow() {
+	assert $comptime(value + 1) == 101
+	value := 7
+	assert value == 7
+}
+
+fn meta_sibling_runtime_scope() {
+	if true {
+		value := 7
+		assert value == 7
+	}
+	assert $comptime(value + 1) == 101
+}
+
+fn meta_add_one(value int) int {
+	return value + 1
+}
+
+fn meta_unrelated_runtime_parameter(value int) int {
+	return $comptime(meta_add_one(7)) + value
+}
+
+fn meta_runtime_binding_size(value string) int {
+	return $comptime(int(sizeof(value)))
+}
+
+fn main() {
+	meta_before_runtime_shadow()
+	meta_sibling_runtime_scope()
+	assert meta_unrelated_runtime_parameter(5) == 13
+	assert meta_runtime_binding_size('') == int(sizeof(string))
+	println('meta lexical scope ok')
+}

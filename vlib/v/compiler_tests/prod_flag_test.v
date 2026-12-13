@@ -41,8 +41,9 @@ fn test_c99_flag_uses_c99_c_compile_mode() {
 	out_bin := os.join_path(root, 'v3_c99_hello')
 	compile := os.exec([@VEXE, '-prod', '-c99', '-showcc', '${hello_src}', '-o', out_bin])
 	assert compile.exit_code == 0, compile.output
-	plain_c99 := compile.output.contains('cc -std=c99 -O3')
-	feature_c99 := compile.output.contains('cc -D_GNU_SOURCE -std=c99 -O3')
+	// The deprecated `-c99` maps to `-std=c99 -c-extensions=gnu`, i.e. gnu99.
+	plain_c99 := compile.output.contains('cc -std=gnu99 -O3')
+	feature_c99 := compile.output.contains('cc -D_GNU_SOURCE -std=gnu99 -O3')
 	assert plain_c99 || feature_c99, compile.output
 	assert !compile.output.contains(' -std=gnu11 '), compile.output
 	assert !compile.output.contains('tcc.exe')
@@ -60,7 +61,8 @@ fn test_c99_flag_emits_linux_feature_macros_in_headerless_preamble() {
 	out_c := os.join_path(root, 'v3_c99_feature_macro_hello.c')
 	src := os.join_path(root, 'v3_c99_feature_macro_hello.v')
 	os.write_file(src, "fn main() { message := 'hello world'; println(message) }\n")!
-	compile := os.exec([@VEXE, '-c99', '-o', '${out_c}', '${src}'])
+	// Feature macros are needed only by a strict ISO dialect; `-c99` now selects gnu99.
+	compile := os.exec([@VEXE, '-std=c99', '-o', '${out_c}', '${src}'])
 	assert compile.exit_code == 0, compile.output
 
 	c_code := os.read_file(out_c) or { panic(err) }

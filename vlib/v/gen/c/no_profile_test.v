@@ -21,7 +21,7 @@ fn test_no_profile_resets_previous_function_instrumentation() {
 }
 
 fn test_no_profile_attribute_omits_only_annotated_functions() ! {
-	cc := os.find_abs_path_of_executable('clang') or { return }
+	cc := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or { return }
 	root := os.join_path(os.vtmp_dir(), 'no_profile_runtime_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
