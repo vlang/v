@@ -32,7 +32,8 @@ mut:
 }
 
 fn (mut va VetAnalyze) assignment(vet &Vet, node &flat.Node) {
-	if node.kind != .assign || node.op != .plus_assign || node.children_count < 2 {
+	if !vet.opt.repeated_code || node.kind != .assign || node.op != .plus_assign
+		|| node.children_count < 2 {
 		return
 	}
 	right := vet.a.child_node(node, node.children_count - 1)
@@ -62,6 +63,12 @@ fn (mut va VetAnalyze) save_expr(cutoff int, expr string, file string, line int)
 }
 
 fn (mut va VetAnalyze) expression(vet &Vet, node &flat.Node) {
+	if vet.opt.fn_inlining && node.kind == .call {
+		va.count_call(vet, node)
+	}
+	if !vet.opt.repeated_code {
+		return
+	}
 	expr := vet.node_source(node)
 	match node.kind {
 		.infix { va.save_expr(infixexpr_cutoff, expr, vet.file, vet.node_line(node)) }
@@ -72,10 +79,7 @@ fn (mut va VetAnalyze) expression(vet &Vet, node &flat.Node) {
 				va.save_expr(selectorexpr_cutoff, expr, vet.file, vet.node_line(node))
 			}
 		}
-		.call {
-			va.count_call(vet, node)
-			va.save_expr(callexpr_cutoff, expr, vet.file, vet.node_line(node))
-		}
+		.call { va.save_expr(callexpr_cutoff, expr, vet.file, vet.node_line(node)) }
 		.as_expr { va.save_expr(ascast_cutoff, expr, vet.file, vet.node_line(node)) }
 		.string_literal {
 			if node.value.len > stringliteral_min_size {

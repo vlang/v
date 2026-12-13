@@ -1,10 +1,10 @@
 import os
-import rand
+import v.tempname
 
 const vexe = @VEXE
 
 fn test_cross_arch_ppc_closure_codegen() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'issue_20507_${rand.ulid()}')
+	tmp_dir := os.join_path(os.vtmp_dir(), 'issue_20507_${tempname.unique_token()}')
 	os.mkdir_all(tmp_dir) or { panic(err) }
 	defer {
 		os.rmdir_all(tmp_dir) or {}

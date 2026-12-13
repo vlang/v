@@ -240,6 +240,14 @@ fn (mut ws Client) send_error_event(error string) {
 
 // send_close_event invokes the on_close callback
 fn (mut ws Client) send_close_event(code int, reason string) {
+	already_sent := lock ws.client_state {
+		sent := ws.client_state.close_event_sent
+		ws.client_state.close_event_sent = true
+		sent
+	}
+	if already_sent {
+		return
+	}
 	ws.debug_log('sending on_close event')
 	for ev_handler in ws.close_callbacks {
 		if !ev_handler.is_ref {

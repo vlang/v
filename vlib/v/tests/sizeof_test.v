@@ -1,4 +1,4 @@
-import math
+import math.bits
 import flag
 
 struct S1 {
@@ -10,7 +10,7 @@ struct S2 {
 }
 
 fn test_math_sizeof() {
-	r := math.f32_from_bits(sizeof(i32))
+	r := bits.f32_from_bits(sizeof(i32))
 	assert f64(r) > 5.6e-45 && f64(r) < 5.7e-45
 }
 

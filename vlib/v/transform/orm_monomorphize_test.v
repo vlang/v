@@ -1,5 +1,3 @@
-module transform
-
 import os
 import strings
 import time

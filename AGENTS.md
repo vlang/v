@@ -9,9 +9,8 @@ The local `./v` workflow and test requirements below take precedence over exampl
 
 - Change only what the request requires. Keep refactors small and within files already being edited.
 - Preserve and report unrelated work; do not modify or stash it without explicit instruction.
-- Ask before large refactors, changes spanning multiple root directories, or large changes to parser
-  rules, resolution, codegen, diagnostics, or CLI behavior. Docs-only edits across directories need
-  no approval. Ask if the scope is unclear.
+- Ask before large refactors or large changes to parser rules, resolution, codegen, diagnostics,
+  or CLI behavior. Ask if the scope is unclear.
 - Ask before editing `ci/`, `Dockerfile*`, or `thirdparty/` unless explicitly requested. For CI,
   clarify whether local validation or CI-only coverage is expected.
 - Reading, building, targeted testing, and formatting need no approval. Ask before `./v test-all`;
@@ -129,6 +128,11 @@ Additional checks by scope:
 
 ## Debugging and performance
 
+- Put temporary benchmark checkouts, binaries, generated C, toolchains, and caches in a
+  per-job directory under `${TMPDIR:-/tmp}` outside the Git directory. Reuse one checkout and
+  output path across trials when the protocol permits. On completion, preserve the raw samples,
+  input hashes, and reproduction commands with the result, then remove the job's generated scratch
+  and clean, merged worktrees through Git. Keep worktrees with local changes.
 - Keep generated C with `./v -keepc -cg run file.v`; use `-g` for V lines, `-showcc` for the C
   command, and `-show-c-output` for C diagnostics. Use `-printfn main__main -o file.c` to isolate
   a function.

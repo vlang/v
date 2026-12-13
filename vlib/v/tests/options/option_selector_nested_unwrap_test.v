@@ -41,6 +41,46 @@ pub fn CSvc.init(log ?Foo) CSvc {
 	return c
 }
 
-fn test_main() {
+fn test_optional_sumtype_in_embedded_struct() {
 	CSvc.init('foo')
+}
+
+struct Bar {
+	log ?Foo
+}
+
+fn Bar.init(log ?Foo) {
+	mut bar := Bar{
+		log: log
+	}
+	if bar.log != none {
+		if bar.log is string {
+			assert bar.log == 'foobar'
+			return
+		}
+	}
+	assert false
+}
+
+fn test_optional_sumtype_field() {
+	Bar.init('foobar')
+}
+
+fn bar(log ?Foo) {
+	if log != none {
+		dump(log)
+		assert typeof(log).name == 'Foo'
+		if log is string {
+			dump(log)
+			assert true
+			return
+		} else {
+			assert false
+		}
+	}
+	assert false
+}
+
+fn test_optional_sumtype_argument() {
+	bar('foo')
 }

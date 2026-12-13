@@ -8,9 +8,11 @@ __global heap_workers_ready u32
 __global heap_workers_go u32
 __global heap_worker_results [2]voidptr
 
+const heap_probe_failure = 92
+
 // Keep verification active in optimized standalone executables.
 fn require_heap(condition bool) {
-	if !condition { exit(92) }
+	if !condition { exit(heap_probe_failure) }
 }
 
 fn heap_worker(worker u64) {
@@ -38,7 +40,9 @@ fn heap_worker(worker u64) {
 			address := unsafe { realloc_data(blocks[i], sizes[i], sizes[i] + 257) }
 			require_heap(address != unsafe { nil })
 			for j in 0 .. sizes[i] {
-				require_heap(unsafe { address[j] } == u8(worker + u64(j)))
+				if unsafe { address[j] } != u8(worker + u64(j)) {
+					exit(heap_probe_failure)
+				}
 			}
 			unsafe { free(address) }
 		}

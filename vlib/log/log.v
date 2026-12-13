@@ -26,7 +26,18 @@ pub enum TimeFormat {
 	tf_custom_format // 'MMMM Do YY N kk:mm:ss A' output like: January 1st 22 AD 13:45:33 PM
 }
 
-const stderr = os.stderr()
+// stderr and stdout are shared by all loggers. A Log stores the pointer itself in its
+// `output_stream`, so it owns no per-instance copy that `free()` would have to release,
+// and copies of a Log, or threads logging through it, can not see a freed stream.
+const stderr = new_std_stream(os.stderr())
+const stdout = new_std_stream(os.stdout())
+
+// new_std_stream returns a heap copy of `f`, that lives until the program exits.
+fn new_std_stream(f os.File) &os.File {
+	return &os.File{
+		...f
+	}
+}
 
 // Log represents a logging object
 pub struct Log {
@@ -83,6 +94,10 @@ pub fn (mut l Log) set_output_path(output_file_path string) {
 }
 
 // set_output_stream sets the output stream to write log e.g. stderr, stdout, etc.
+// The Log never frees `stream`. A pointer argument, like `&writer`, stays owned by the caller,
+// and must outlive its use by the Log. A value argument, like `os.stderr()`, is copied
+// into a new heap box, that is not freed either; prefer passing a pointer when the stream
+// is replaced often, and `-gc none` is used.
 pub fn (mut l Log) set_output_stream(stream io.Writer) {
 	l.output_stream = stream
 }
@@ -329,6 +344,6 @@ pub fn (l Log) get_local_time() bool {
 // It will also silence the deprecation note in the transition period.
 pub fn use_stdout() {
 	mut l := new_thread_safe_log()
-	l.set_output_stream(os.stdout())
+	l.set_output_stream(stdout)
 	set_logger(l)
 }

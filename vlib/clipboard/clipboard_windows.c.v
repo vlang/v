@@ -90,11 +90,14 @@ fn new_clipboard() &Clipboard {
 		max_retries: 5
 		retry_delay: 5
 	}
-	class_name := 'clipboard'
+	class_name := 'clipboard'.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here. RegisterClassEx
+	// copies the name, and the defer runs after CreateWindowEx has read it.
+	defer { unsafe { free(class_name) } }
 	wndclass := WndClassEx{
 		cb_size:         sizeof(WndClassEx)
 		lpfn_wnd_proc:   voidptr(&C.DefWindowProc)
-		lpsz_class_name: class_name.to_wide()
+		lpsz_class_name: class_name
 		lpsz_menu_name:  unsafe { 0 }
 		h_icon_sm:       unsafe { 0 }
 		h_instance:      C.GetModuleHandleW(unsafe { nil })

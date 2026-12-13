@@ -1,34 +1,25 @@
 module base58
 
+const custom_alphabet = new_alphabet('abcdefghij\$lmnopqrstuvwxyz0123456789_ABCDEFGHIJLMNOPQRSTUV') or { panic(err) }
+
 fn test_encode_int() {
 	a := 0x24 // should be 'd' in base58
 	assert encode_int(a)! == 'd'
-
-	test_encode_int_walpha()
 }
 
 fn test_encode_int_walpha() {
-	// random alphabet
-	abc := new_alphabet('abcdefghij\$lmnopqrstuvwxyz0123456789_ABCDEFGHIJLMNOPQRSTUV') or {
-		panic(@MOD + '.' + @FN + ': this should never happen')
-	}
 	a := 0x24 // should be '_' in base58 with our custom alphabet
-	assert encode_int_walpha(a, abc)! == '_'
+	assert encode_int_walpha(a, custom_alphabet)! == '_'
 }
 
 fn test_decode_int() {
 	a := 'd'
 	assert decode_int(a)! == 0x24
-
-	test_decode_int_walpha()
 }
 
 fn test_decode_int_walpha() {
-	abc := new_alphabet('abcdefghij\$lmnopqrstuvwxyz0123456789_ABCDEFGHIJLMNOPQRSTUV') or {
-		panic(@MOD + '.' + @FN + ': this should never happen')
-	}
 	a := '_'
-	assert decode_int_walpha(a, abc)! == 0x24
+	assert decode_int_walpha(a, custom_alphabet)! == 0x24
 }
 
 fn test_encode_string() {
@@ -39,21 +30,15 @@ fn test_encode_string() {
 	aa := '0JHRktAz1yEtdGl6RnO'
 	assert encode(aa) == '9qkYDxBXPdc6nW825HkNx7oFMY'
 
-	abc := new_alphabet('abcdefghij\$lmnopqrstuvwxyz0123456789_ABCDEFGHIJLMNOPQRSTUV') or {
-		panic(@MOD + '.' + @FN + ': this should never happen')
-	}
-	assert encode_walpha(a, abc) == '0P7yfPSL0pQh2L5'
+	assert encode_walpha(a, custom_alphabet) == '0P7yfPSL0pQh2L5'
 }
 
 fn test_decode_string() {
 	a := 'TtaR6twpTGu8VpY'
 	assert decode(a)! == 'lorem ipsum'
 
-	abc := new_alphabet('abcdefghij\$lmnopqrstuvwxyz0123456789_ABCDEFGHIJLMNOPQRSTUV') or {
-		panic(@MOD + '.' + @FN + ': this should never happen')
-	}
 	b := '0P7yfPSL0pQh2L5'
-	assert decode_walpha(b, abc)! == 'lorem ipsum'
+	assert decode_walpha(b, custom_alphabet)! == 'lorem ipsum'
 }
 
 fn test_fails() ! {
