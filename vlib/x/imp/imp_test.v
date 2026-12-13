@@ -52,6 +52,14 @@ fn trace_flows() (&FlowTrace, FlowFn) {
 	return trace, record_run
 }
 
+// remove_then_run deletes the output before recording the cleanup flow.
+fn remove_then_run(path string, run FlowFn) FlowFn {
+	return fn [path, run] (f Flow) ! {
+		remove(path)!
+		run(f)!
+	}
+}
+
 // record appends the flow id to `log` after its file operations succeed.
 fn record(f Flow) ! {
 	read_inputs_and_write_outputs(f)!
@@ -1439,28 +1447,29 @@ fn test_failing_post_cycle_hook_keeps_direct_waiter_blocked() {
 // its post work. The producer q queues the cleanup while r needs its output.
 fn test_inline_post_hook_cycle_keeps_outside_waiter_after_post_work() {
 	sandbox('post_cycle_inline_wait')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'a'
 		gives: ['app.txt']
 		check: .none
 		post:  [hook('b'), hook('x')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'b', check: .none, post: [hook('r'), hook('y')], flow: record)
-	c.add_flow(id: 'r', takes: ['q.txt'], check: .none, post: [hook('a')], flow: record)
+	c.add_flow(id: 'b', check: .none, post: [hook('r'), hook('y')], flow: run)
+	c.add_flow(id: 'r', takes: ['q.txt'], check: .none, post: [hook('a')], flow: run)
 	c.add_flow(
 		id:    'q'
 		gives: ['q.txt']
 		check: .none
 		post:  [hook('b'), hook('clean')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'x', takes: ['app.txt'], check: .none, flow: record)
-	c.add_flow(id: 'y', check: .none, flow: record)
-	c.add_flow(id: 'clean', check: .none, flow: remove_app)
+	c.add_flow(id: 'x', takes: ['app.txt'], check: .none, flow: run)
+	c.add_flow(id: 'y', check: .none, flow: run)
+	c.add_flow(id: 'clean', check: .none, flow: remove_then_run('app.txt', run))
 	c.execute(['a']) or { assert false, err.msg() }
-	assert contents('log') == 'a b q r y x clean '
+	assert trace.ran == ['a', 'b', 'q', 'r', 'y', 'x', 'clean']
 	assert !os.exists('app.txt')
 }
 
@@ -1566,38 +1575,39 @@ fn test_post_hook_cycles_are_broken_one_at_a_time() {
 // the cycle is broken. Both cleanups would otherwise delete an input of `x`.
 fn test_chain_into_post_hook_cycle_keeps_its_order() {
 	sandbox('post_cycle_chain')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'top'
 		takes: ['w.txt', 'q.txt', 'r.txt', 'b.txt']
 		gives: ['top.txt']
 		check: .none
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'w', gives: ['w.txt'], check: .none, post: [hook('a')], flow: record)
+	c.add_flow(id: 'w', gives: ['w.txt'], check: .none, post: [hook('a')], flow: run)
 	c.add_flow(
 		id:    'q'
 		gives: ['q.txt']
 		check: .none
 		post:  [hook('w'), hook('clean')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'r'
 		gives: ['r.txt']
 		check: .none
 		post:  [hook('q'), hook('clean2')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'b', gives: ['b.txt'], check: .none, post: [hook('a'), hook('y')], flow: record)
-	c.add_flow(id: 'a', check: .none, post: [hook('p'), hook('b'), hook('x')], flow: record)
-	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: record)
-	c.add_flow(id: 'x', takes: ['top.txt'], check: .none, flow: record)
-	c.add_flow(id: 'y', check: .none, flow: record)
-	c.add_flow(id: 'clean', check: .none, flow: remove_top)
-	c.add_flow(id: 'clean2', check: .none, flow: remove_top)
+	c.add_flow(id: 'b', gives: ['b.txt'], check: .none, post: [hook('a'), hook('y')], flow: run)
+	c.add_flow(id: 'a', check: .none, post: [hook('p'), hook('b'), hook('x')], flow: run)
+	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: run)
+	c.add_flow(id: 'x', takes: ['top.txt'], check: .none, flow: run)
+	c.add_flow(id: 'y', check: .none, flow: run)
+	c.add_flow(id: 'clean', check: .none, flow: remove_then_run('top.txt', run))
+	c.add_flow(id: 'clean2', check: .none, flow: remove_then_run('top.txt', run))
 	c.execute(['top'])!
-	assert contents('log') == 'w a q r b top p y x clean clean2 '
+	assert trace.ran == ['w', 'a', 'q', 'r', 'b', 'top', 'p', 'y', 'x', 'clean', 'clean2']
 }
 
 // test_post_hook_cycle_through_the_pulling_flow_runs_each_once checks that post
@@ -1690,13 +1700,6 @@ fn test_post_hook_cycles_do_not_leak_into_the_next_pass() {
 	assert trace.ran == ['a', 'b', 'top', 'p', 'y', 'x', 'b', 'a', 'top', 'p', 'x', 'y']
 }
 
-// remove_app is a flow body that deletes `app.txt` if it is still there, then
-// records the flow.
-fn remove_app(f Flow) ! {
-	remove('app.txt')!
-	record(f)!
-}
-
 // fail is a flow body that records the flow, then fails.
 fn fail(f Flow) ! {
 	record(f)!
@@ -1762,6 +1765,7 @@ fn test_repeated_post_hook_runs_once() {
 // pulled them in, run after it in the order they began to wait.
 fn test_hooks_waiting_for_the_same_post_work_keep_their_order() {
 	sandbox('post_ancestor_many')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'build'
@@ -1769,27 +1773,27 @@ fn test_hooks_waiting_for_the_same_post_work_keep_their_order() {
 		gives: ['app.txt']
 		check: .none
 		post:  [hook('audit')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'gen1'
 		gives: ['g1.txt']
 		check: .none
 		post:  [hook('build'), hook('clean1')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'gen2'
 		gives: ['g2.txt']
 		check: .none
 		post:  [hook('build'), hook('clean2')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: record)
-	c.add_flow(id: 'clean1', check: .none, flow: remove_app)
-	c.add_flow(id: 'clean2', check: .none, flow: remove_app)
+	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: run)
+	c.add_flow(id: 'clean1', check: .none, flow: remove_then_run('app.txt', run))
+	c.add_flow(id: 'clean2', check: .none, flow: remove_then_run('app.txt', run))
 	c.execute(['build'])!
-	assert contents('log') == 'gen1 gen2 build audit clean1 clean2 '
+	assert trace.ran == ['gen1', 'gen2', 'build', 'audit', 'clean1', 'clean2']
 }
 
 // test_nested_hook_reaching_the_releasing_flow_waits_for_its_post_hooks checks
@@ -1797,6 +1801,7 @@ fn test_hooks_waiting_for_the_same_post_work_keep_their_order() {
 // that flow, waits for its post hooks, which are not scheduled yet.
 fn test_nested_hook_reaching_the_releasing_flow_waits_for_its_post_hooks() {
 	sandbox('post_nested_ancestor')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'build'
@@ -1804,20 +1809,20 @@ fn test_nested_hook_reaching_the_releasing_flow_waits_for_its_post_hooks() {
 		gives: ['app.txt']
 		check: .none
 		post:  [hook('audit')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'gen', gives: ['gen.txt'], check: .none, post: [hook('lint')], flow: record)
+	c.add_flow(id: 'gen', gives: ['gen.txt'], check: .none, post: [hook('lint')], flow: run)
 	c.add_flow(
 		id:    'lint'
 		takes: ['app.txt']
 		check: .none
 		post:  [hook('build'), hook('clean')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: record)
-	c.add_flow(id: 'clean', check: .none, flow: remove_app)
+	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: run)
+	c.add_flow(id: 'clean', check: .none, flow: remove_then_run('app.txt', run))
 	c.execute(['build'])!
-	assert contents('log') == 'gen build lint audit clean '
+	assert trace.ran == ['gen', 'build', 'lint', 'audit', 'clean']
 }
 
 // test_wait_for_post_work_ends_at_the_pulling_flow checks that hooks waiting
@@ -1854,28 +1859,29 @@ fn test_wait_for_post_work_ends_at_the_pulling_flow() {
 // further out.
 fn test_released_hook_waits_again_for_an_active_flow() {
 	sandbox('post_wait_then_defer')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'top', takes: ['app.txt'], gives: ['top.txt'], check: .none, flow: record)
+	c.add_flow(id: 'top', takes: ['app.txt'], gives: ['top.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'build'
 		takes: ['gen.txt']
 		gives: ['app.txt']
 		check: .none
 		post:  [hook('audit')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
 		check: .none
 		post:  [hook('build'), hook('p'), hook('clean')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: record)
-	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: record)
-	c.add_flow(id: 'clean', check: .none, flow: remove_app)
+	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: run)
+	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: run)
+	c.add_flow(id: 'clean', check: .none, flow: remove_then_run('app.txt', run))
 	c.execute(['top'])!
-	assert contents('log') == 'gen build audit top p clean '
+	assert trace.ran == ['gen', 'build', 'audit', 'top', 'p', 'clean']
 }
 
 // test_failing_post_hook_of_the_pulling_flow_stops_the_waiting_hooks checks
@@ -2018,25 +2024,19 @@ fn test_skipped_producer_leaves_out_hooks_naming_the_pulling_flow() {
 	assert trace.ran == ['build']
 }
 
-// remove_c is a flow body that deletes `c.txt` if it is still there, then
-// records the flow.
-fn remove_c(f Flow) ! {
-	remove('c.txt')!
-	record(f)!
-}
-
 // test_nested_pulling_flows_finish_their_post_work_inside_out checks that along
 // a chain of flows, each with post hooks naming the flow that pulled it in, the
 // cleanups wait for the post work further in, whichever flow is requested.
 fn test_nested_pulling_flows_finish_their_post_work_inside_out() {
 	sandbox('post_ancestor_chain')
+	mut trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'a'
 		gives: ['a.txt']
 		check: .none
 		post:  [hook('b'), hook('clean_a')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'b'
@@ -2044,7 +2044,7 @@ fn test_nested_pulling_flows_finish_their_post_work_inside_out() {
 		gives: ['b.txt']
 		check: .none
 		post:  [hook('c'), hook('clean_b')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'c'
@@ -2052,15 +2052,15 @@ fn test_nested_pulling_flows_finish_their_post_work_inside_out() {
 		gives: ['c.txt']
 		check: .none
 		post:  [hook('audit')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'audit', takes: ['c.txt'], check: .none, flow: record)
-	c.add_flow(id: 'clean_a', check: .none, flow: remove_c)
-	c.add_flow(id: 'clean_b', check: .none, flow: remove_c)
+	c.add_flow(id: 'audit', takes: ['c.txt'], check: .none, flow: run)
+	c.add_flow(id: 'clean_a', check: .none, flow: remove_then_run('c.txt', run))
+	c.add_flow(id: 'clean_b', check: .none, flow: remove_then_run('c.txt', run))
 	for id in ['c', 'b', 'a'] {
 		c.execute([id])!
-		assert contents('log') == 'a b c audit clean_b clean_a ', id
-		os.rm('log')!
+		assert trace.ran == ['a', 'b', 'c', 'audit', 'clean_b', 'clean_a'], id
+		trace.ran.clear()
 	}
 }
 
@@ -2071,6 +2071,7 @@ fn test_nested_pulling_flows_finish_their_post_work_inside_out() {
 fn test_pre_hook_naming_the_flow_it_runs_ahead_of_waits_for_its_post_hooks() {
 	for dep in [hook('lint'), required('lint')] {
 		sandbox('post_pre_ancestor_${dep.required}')
+		trace, run := trace_flows()
 		mut c := new()
 		c.add_flow(
 			id:    'build'
@@ -2078,18 +2079,18 @@ fn test_pre_hook_naming_the_flow_it_runs_ahead_of_waits_for_its_post_hooks() {
 			check: .none
 			pre:   [dep]
 			post:  [hook('audit')]
-			flow:  record
+			flow:  run
 		)
 		c.add_flow(
 			id:    'lint'
 			check: .none
 			post:  [hook('build'), hook('note')]
-			flow:  record
+			flow:  run
 		)
-		c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: record)
-		c.add_flow(id: 'note', check: .none, flow: remove_app)
+		c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: run)
+		c.add_flow(id: 'note', check: .none, flow: remove_then_run('app.txt', run))
 		c.execute(['build'])!
-		assert contents('log') == 'lint build audit note ', dep.str()
+		assert trace.ran == ['lint', 'build', 'audit', 'note'], dep.str()
 	}
 }
 
@@ -2098,33 +2099,35 @@ fn test_pre_hook_naming_the_flow_it_runs_ahead_of_waits_for_its_post_hooks() {
 // for the flow that names it, lets the hooks after it run at once.
 fn test_post_hook_naming_a_finished_producer_does_not_wait() {
 	sandbox('post_done_producer')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'gen', gives: ['gen.txt'], check: .none, post: [hook('audit')], flow: record)
+	c.add_flow(id: 'gen', gives: ['gen.txt'], check: .none, post: [hook('audit')], flow: run)
 	c.add_flow(
 		id:    'build'
 		takes: ['gen.txt']
 		gives: ['app.txt']
 		check: .none
 		post:  [hook('gen'), hook('clean')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: record)
-	c.add_flow(id: 'clean', check: .none, flow: remove_app)
+	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: run)
+	c.add_flow(id: 'clean', check: .none, flow: remove_then_run('app.txt', run))
 	c.execute(['build'])!
-	assert contents('log') == 'gen build audit clean '
+	assert trace.ran == ['gen', 'build', 'audit', 'clean']
 }
 
 // test_repeated_request_waits_for_post_work_each_pass checks that a flow
 // requested twice starts its second pass afresh, waiting as it did in the first.
 fn test_repeated_request_waits_for_post_work_each_pass() {
 	sandbox('post_ancestor_twice')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
 		check: .none
 		post:  [hook('build'), hook('clean')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'build'
@@ -2132,12 +2135,12 @@ fn test_repeated_request_waits_for_post_work_each_pass() {
 		gives: ['app.txt']
 		check: .none
 		post:  [hook('audit')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: record)
-	c.add_flow(id: 'clean', check: .none, flow: remove_app)
+	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: run)
+	c.add_flow(id: 'clean', check: .none, flow: remove_then_run('app.txt', run))
 	c.execute(['build', 'build'])!
-	assert contents('log') == 'gen build audit clean gen build audit clean '
+	assert trace.ran == ['gen', 'build', 'audit', 'clean', 'gen', 'build', 'audit', 'clean']
 }
 
 // test_failing_pass_stops_the_requested_flows_after_it checks that a requested
@@ -2176,58 +2179,60 @@ fn test_post_hook_cycle_of_a_dependency_finishes_before_the_dependent() {
 // `a`, nor at the flow outside, `w`, whose cleanup would delete an input of `x`.
 fn test_post_hook_ring_is_broken_at_the_flow_in_it_waited_for_first() {
 	sandbox('post_ring_entry')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'top'
 		takes: ['a.txt', 'b.txt', 'c.txt', 'w.txt', 'q.txt']
 		gives: ['top.txt']
 		check: .none
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'a'
 		gives: ['a.txt']
 		check: .none
 		post:  [hook('p1'), hook('b'), hook('x')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'b'
 		gives: ['b.txt']
 		check: .none
 		post:  [hook('p2'), hook('c'), hook('y')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'c'
 		gives: ['c.txt']
 		check: .none
 		post:  [hook('p3'), hook('a'), hook('z')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'w'
 		gives: ['w.txt']
 		check: .none
 		post:  [hook('p0'), hook('a'), hook('x0')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'q'
 		gives: ['q.txt']
 		check: .none
 		post:  [hook('w'), hook('clean')]
-		flow:  record
+		flow:  run
 	)
 	for id in ['p0', 'p1', 'p2', 'p3', 'x'] {
-		c.add_flow(id: id, takes: ['top.txt'], check: .none, flow: record)
+		c.add_flow(id: id, takes: ['top.txt'], check: .none, flow: run)
 	}
 	for id in ['x0', 'y', 'z'] {
-		c.add_flow(id: id, check: .none, flow: record)
+		c.add_flow(id: id, check: .none, flow: run)
 	}
-	c.add_flow(id: 'clean', check: .none, flow: remove_top)
+	c.add_flow(id: 'clean', check: .none, flow: remove_then_run('top.txt', run))
 	c.execute(['top'])!
-	assert contents('log') == 'a b c w q top p1 p2 p3 p0 x z y x0 clean '
+	assert trace.ran == ['a', 'b', 'c', 'w', 'q', 'top', 'p1', 'p2', 'p3', 'p0', 'x', 'z', 'y',
+		'x0', 'clean']
 }
 
 // finish_step is the step at which the post work of the flow `id` is complete.
