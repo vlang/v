@@ -32,18 +32,26 @@ fn collect(chunk []u8, userdata voidptr) int {
 
 // in_zlib puts a raw DEFLATE stream that decodes to `plain` in a zlib container.
 fn in_zlib(raw []u8, plain []u8) []u8 {
-	mut z := [u8(0x78), 0x9c]
-	z << raw
-	z << binary.big_endian_get_u32(adler32.sum(plain))
+	trailer := 2 + raw.len
+	mut z := []u8{len: trailer + 4}
+	z[0] = 0x78
+	z[1] = 0x9c
+	copy(mut z[2..trailer], raw)
+	binary.big_endian_put_u32_at(mut z, adler32.sum(plain), trailer)
 	return z
 }
 
 // in_gzip puts a raw DEFLATE stream that decodes to `plain` in a gzip container.
 fn in_gzip(raw []u8, plain []u8) []u8 {
-	mut g := [u8(0x1f), 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]
-	g << raw
-	g << binary.little_endian_get_u32(crc32.sum(plain))
-	g << binary.little_endian_get_u32(u32(plain.len))
+	trailer := 10 + raw.len
+	mut g := []u8{len: trailer + 8}
+	g[0] = 0x1f
+	g[1] = 0x8b
+	g[2] = 8
+	g[9] = 0xff
+	copy(mut g[10..trailer], raw)
+	binary.little_endian_put_u32_at(mut g, crc32.sum(plain), trailer)
+	binary.little_endian_put_u32_at(mut g, u32(plain.len), trailer + 4)
 	return g
 }
 
@@ -62,7 +70,7 @@ fn decode_error(raw []u8) string {
 	} else {
 		msg = err.msg()
 	}
-	mut errors := []string{}
+	mut errors := []string{cap: 8}
 	zlib.decompress_with_callback(z, collect, &sink) or { errors << err.msg() }
 	gzip.decompress_with_callback(g, collect, &sink) or { errors << err.msg() }
 	zlib.decompress(z) or { errors << err.msg() }
@@ -95,7 +103,8 @@ fn decode_problem(raw []u8, plain []u8) string {
 	if n != plain.len {
 		return '${n} bytes delivered, expected ${plain.len}'
 	}
-	mut outputs := [sink.out]
+	mut outputs := [][]u8{cap: 9}
+	outputs << sink.out
 	mut zlib_sink := Sink{}
 	zlib.decompress_with_callback(z, collect, &zlib_sink) or { return 'error: ${err.msg()}' }
 	outputs << zlib_sink.out
@@ -129,20 +138,23 @@ mut:
 }
 
 fn (mut b Bits) put(value int, count int) {
-	for i in 0 .. count {
+	mut remaining := count
+	mut bits := value
+	for remaining > 0 {
 		if b.used == 0 {
 			b.buf << u8(0)
 		}
-		b.buf[b.buf.len - 1] |= u8(((value >> i) & 1) << b.used)
-		b.used = (b.used + 1) & 7
+		n := if remaining < 8 - b.used { remaining } else { 8 - b.used }
+		b.buf[b.buf.len - 1] |= u8((bits & ((1 << n) - 1)) << b.used)
+		b.used = (b.used + n) & 7
+		bits >>= n
+		remaining -= n
 	}
 }
 
 // pad appends zero bits, for a block that is rejected before its data is read.
 fn (mut b Bits) pad(count int) {
-	for _ in 0 .. count {
-		b.put(0, 1)
-	}
+	b.put(0, count)
 }
 
 // code writes the code of symbol `sym` in the canonical Huffman code that the code
