@@ -50,6 +50,31 @@ In ownership mode, structs can use the `Owned`, `Copy`, and `Drop` markers in th
 `implements` list. These enable move tracking, copying, and custom destruction,
 respectively. Declared types with these names still follow the usual interface checks.
 
+Under `-ownership`, a struct local whose fields own storage, such as a string field, and an
+array of owned values are destroyed at scope exit, like an owned string. A field that the
+function passes on, returns, or stores belongs to its new owner; scope cleanup releases
+only the remaining fields (checked by `vlib/v/skills/ownership_aggregate_cleanup_test.v`):
+
+```v
+struct Request {
+	name  string
+	label string
+}
+
+fn read_name(name string) int {
+	return name.len
+}
+
+fn main() {
+	request := Request{
+		name:  'a'.clone()
+		label: 'b'.clone()
+	}
+	assert read_name(request.name) == 1
+	// With -ownership, scope exit releases only `request.label` here.
+}
+```
+
 ## Move semantics
 
 Assigning an owned value to another variable moves it, and the source becomes
