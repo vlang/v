@@ -63,6 +63,7 @@ fn (c &Checker) visit(value &ast.Value) ! {
 			c.check_date(value)!
 		}
 		ast.Time {
+			c.check_local_time(value)!
 			c.check_time(value)!
 		}
 		else {}
@@ -376,6 +377,16 @@ fn (c &Checker) check_date_time(dt ast.DateTime) ! {
 	} else {
 		return error(@MOD + '.' + @STRUCT + '.' + @FN +
 			' "${lit}" is not a valid RFC 3339 Date-Time format string in ...${c.excerpt(dt.pos)}...')
+	}
+}
+
+// check_local_time returns an error if the standalone time `t` has a time zone offset.
+// check_time also checks the time part of a date-time, where an offset is valid, so the
+// rule for local times is checked separately.
+fn (c &Checker) check_local_time(t ast.Time) ! {
+	if t.text.contains_any('+-Zz') {
+		return error(@MOD + '.' + @STRUCT + '.' + @FN +
+			' "${t.text}" is a local time and can not have a time zone offset in ...${c.excerpt(t.pos)}...')
 	}
 }
 
