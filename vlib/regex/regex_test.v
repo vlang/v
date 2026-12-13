@@ -1,8 +1,5 @@
 import regex
 import rand
-import strings
-
-const print_debug_info = true
 
 /******************************************************************************
 *
@@ -470,7 +467,7 @@ fn test_regex() {
 	// check capturing groups
 	for c, to in cgroups_test_suite {
 		// debug print
-		if print_debug_info {
+		$if debug {
 			println('${c} [${to.src}] [q${to.q}] (${to.s}, ${to.e})')
 		}
 
@@ -483,23 +480,12 @@ fn test_regex() {
 		if to.cgn.len > 0 {
 			re.group_csave_flag = true
 			// re.group_csave = [-1].repeat(3*20+1)
-			if print_debug_info {
-				println('continuous save')
-			}
-		} else {
-			if print_debug_info {
-				println('NO continuous save')
-			}
 		}
 
 		start, end := re.match_string(to.src)
 
-		mut tmp_str := ''
-		if start >= 0 && end > start {
-			tmp_str = to.src[start..end]
-		}
-
 		if start != to.s || end != to.e {
+			tmp_str := if start >= 0 && end > start { to.src[start..end] } else { '' }
 			println('#${c} [${to.src}] q[${to.q}] res[${tmp_str}] base:[${to.s},${to.e}] ${start}, ${end}')
 			eprintln('ERROR!')
 			assert false
@@ -525,8 +511,8 @@ fn test_regex() {
 			}
 
 			// check named captured groups
-			for k in to.cgn.keys() {
-				if to.cgn[k] != (re.group_map[k] - 1) { // we have -1 because the map not found is 0, in groups we start from 0 and we store using +1
+			for k, expected in to.cgn {
+				if expected != (re.group_map[k] - 1) { // we have -1 because the map not found is 0, in groups we start from 0 and we store using +1
 					eprintln('Named capturing group error! [${k}]')
 					assert false
 					continue
@@ -551,7 +537,7 @@ fn test_regex() {
 	// check find_all
 	for c, to in find_all_test_suite {
 		// debug print
-		if print_debug_info {
+		$if debug {
 			println('#${c} [${to.src}] q[${to.q}] (${to.res}, ${to.res_str})')
 		}
 
@@ -565,18 +551,14 @@ fn test_regex() {
 		res := re.find_all(to.src)
 		if res != to.res {
 			eprintln('err: find_all !!')
-			if print_debug_info {
-				println('#${c} exp: ${to.res} calculated: ${res}')
-			}
+			println('#${c} exp: ${to.res} calculated: ${res}')
 			assert false
 		}
 
 		res_str := re.find_all_str(to.src)
 		if res_str != to.res_str {
 			eprintln('err: find_all_str !!')
-			if print_debug_info {
-				println('#${c} exp: ${to.res_str} calculated: ${res_str}')
-			}
+			println('#${c} exp: ${to.res_str} calculated: ${res_str}')
 			assert false
 		}
 	}
@@ -584,7 +566,7 @@ fn test_regex() {
 	// check split
 	for c, to in split_test_suite {
 		// debug print
-		if print_debug_info {
+		$if debug {
 			println('#${c} [${to.src}] q[${to.q}] (${to.res})')
 		}
 
@@ -598,9 +580,7 @@ fn test_regex() {
 		res := re.split(to.src)
 		if res != to.res {
 			eprintln('err: split !!')
-			if print_debug_info {
-				println('#${c} exp: ${to.res} calculated: ${res}')
-			}
+			println('#${c} exp: ${to.res} calculated: ${res}')
 			assert false
 		}
 	}
@@ -608,7 +588,7 @@ fn test_regex() {
 	// check replace
 	for c, to in match_test_suite_replace {
 		// debug print
-		if print_debug_info {
+		$if debug {
 			println('#${c} [${to.src}] q[${to.q}] ${to.r}')
 		}
 
@@ -620,7 +600,7 @@ fn test_regex() {
 
 		res := re.replace(to.src, to.rep)
 		if res != to.r {
-			eprintln('ERROR: replace.')
+			eprintln('#${c} [${to.src}] q[${to.q}] expected: ${to.r} calculated: ${res}')
 			assert false
 			continue
 		}
@@ -629,7 +609,7 @@ fn test_regex() {
 	// check replace simple
 	for c, to in match_test_suite_replace_simple {
 		// debug print
-		if print_debug_info {
+		$if debug {
 			println('#${c} [${to.src}] q[${to.q}] ${to.r}')
 		}
 
@@ -641,7 +621,7 @@ fn test_regex() {
 
 		res := re.replace_simple(to.src, to.rep)
 		if res != to.r {
-			eprintln('ERROR: replace.')
+			eprintln('#${c} [${to.src}] q[${to.q}] expected: ${to.r} calculated: ${res}')
 			assert false
 			continue
 		}
@@ -650,7 +630,7 @@ fn test_regex() {
 	// check match and find
 	for c, to in match_test_suite {
 		// debug print
-		if print_debug_info {
+		$if debug {
 			println('#${c} [${to.src}] q[${to.q}] ${to.s} ${to.e}')
 		}
 
@@ -689,12 +669,8 @@ fn test_regex() {
 		// println("#${c} [${to.src}] q[${to.q}]")
 		start, end := re.match_string(to.src)
 
-		mut tmp_str := ''
-		if start >= 0 && end > start {
-			tmp_str = to.src[start..end]
-		}
-
 		if start != to.s || end != to.e {
+			tmp_str := if start >= 0 && end > start { to.src[start..end] } else { '' }
 			eprintln('#${c} [${to.src}] q[${to.q}] res[${tmp_str}] ${start}, ${end}')
 			eprintln('ERROR!')
 			assert false
@@ -718,7 +694,7 @@ fn test_regex() {
 		}
 	}
 
-	if print_debug_info {
+	$if debug {
 		println('DONE!')
 	}
 }
@@ -825,7 +801,7 @@ fn test_regex_func_replace() {
 	}
 
 	result := re.replace_by_fn(txt1, my_repl)
-	if print_debug_info {
+	$if debug {
 		eprintln(result)
 		eprintln(txt2)
 	}
@@ -952,39 +928,29 @@ fn test_errors() {
 
 fn test_long_query() {
 	test_len := 32768
-	mut buf := strings.new_builder(test_len * 3)
 	base_string := rand.string(test_len)
+	mut buf := []u8{len: test_len * 3}
 
-	for c in base_string {
-		buf.write_u8(`(`)
-		buf.write_u8(c)
-		buf.write_u8(`)`)
+	// Adjacent groups: (a)(b)(c).
+	for i, c in base_string {
+		buf[3 * i] = `(`
+		buf[3 * i + 1] = c
+		buf[3 * i + 2] = `)`
 	}
-
-	mut query := buf.str()
-
-	// println(base_string)
-	// println(buf.str())
-
-	// test 1
-	mut re := regex.regex_opt(query) or { panic(err) }
+	mut re := regex.regex_opt(buf.bytestr()) or { panic(err) }
 	mut start, mut end := re.match_string(base_string)
-	// println("${start}, ${end}")
 	assert start >= 0 && end == base_string.len
 
-	// test 2
-	buf.clear()
-	for c in base_string {
-		buf.write_u8(`(`)
-		buf.write_u8(c)
+	// Nested groups: (a(b(c))).
+	for i, c in base_string {
+		buf[2 * i] = `(`
+		buf[2 * i + 1] = c
 	}
-	for _ in 0 .. base_string.len {
-		buf.write_u8(`)`)
+	for i in 2 * test_len .. buf.len {
+		buf[i] = `)`
 	}
-	query = buf.str()
-	re = regex.regex_opt(query) or { panic(err) }
+	re = regex.regex_opt(buf.bytestr()) or { panic(err) }
 	start, end = re.match_string(base_string)
-	// println("${start}, ${end}")
 	assert start >= 0 && end == base_string.len
 }
 
