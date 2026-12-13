@@ -2548,3 +2548,15 @@ fn test_server_exe_resolves_the_selected_symlink() {
 	}
 	assert server_exe_for(link, @VEXE, false) == os.real_path(executable)
 }
+
+fn test_agent_diagnostic_preserves_span_and_call_sites_in_mixed_output() {
+	log := '{"severity":"error","message":"offline","error_code":"DB_TIMEOUT"}'
+	diagnostic := '{"severity":"error","message":"bad type","error_code":"E_CHECK_UNKNOWN_TYPE","file":"main.v","line":2,"col":5,"end_line":2,"end_col":8,"details":"in template","called_from":[{"file":"view.v","line":4,"col":2}]}'
+	other_log := '{"severity":"error","message":"offline","error_code":"E_NETWORK"}'
+	items := parse_diagnostics(log + '\n' + other_log + '\n' + diagnostic)
+	assert items.len == 1
+	assert items[0].end_column == 8
+	assert items[0].details == 'in template'
+	assert items[0].called_from.len == 1
+	assert items[0].called_from[0].path == 'view.v'
+}

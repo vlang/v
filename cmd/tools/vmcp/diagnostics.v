@@ -302,60 +302,18 @@ fn parse_text_diagnostics(lines []string) ([]Diagnostic, []string) {
 	return out, unclaimed
 }
 
-// parse_json_diagnostic reads one compiler diagnostic JSON object.
-//
-// A compiler diagnostic in agent mode has an envelope: a supported
-// `severity`, a `message` and an `error_code`. Requiring the code keeps an
-// ordinary application log like
-// `{"severity":"error","message":"database unavailable"}` as output instead of
-// turning it into a fabricated error: the compiler always adds the code under
-// `-agent-errors`, while a program's logger does not. A diagnostic with no
-// source position still has this envelope, so it is accepted too.
+// parse_json_diagnostic recognizes the compiler's agent codes in mixed output.
+// Reuse the check decoder so spans, labels, details and call sites survive.
 fn parse_json_diagnostic(line string) ?Diagnostic {
-	obj := json2.decode[map[string]json2.Any](line) or { return none }
-	severity := json_field_string(obj, 'severity')
-	if severity !in diagnostic_kinds {
+	item := decode_json_diagnostic(line) or { return none }
+	if item.message == '' || (item.error_code !in ['E_ERROR', 'E_WARNING', 'E_NOTICE']
+		&& !item.error_code.starts_with('E_CHECK_') && !item.error_code.starts_with('E_PARSER_')) {
 		return none
 	}
-	message_value := obj['message'] or { return none }
-	error_code := json_field_string(obj, 'error_code')
-	if error_code == '' {
-		return none
-	}
-	path := json_field_string(obj, 'file', 'path')
-	line_no := json_int(obj, 'line')
-	column := json_int(obj, 'column', 'col')
 	return Diagnostic{
-		path:            path
-		line:            line_no
-		column:          column
-		kind:            severity
-		message:         message_value.str()
-		error_code:      error_code
-		context_snippet: json_field_string(obj, 'context_snippet')
-		explanation:     json_field_string(obj, 'explanation')
-		suggested_fix:   json_field_string(obj, 'suggested_fix')
-		doc_url:         json_field_string(obj, 'doc_url')
-		raw:             line
+		...item
+		raw: line
 	}
-}
-
-fn json_field_string(obj map[string]json2.Any, keys ...string) string {
-	for key in keys {
-		if val := obj[key] {
-			return val.str()
-		}
-	}
-	return ''
-}
-
-fn json_int(obj map[string]json2.Any, keys ...string) int {
-	for key in keys {
-		if val := obj[key] {
-			return val.int()
-		}
-	}
-	return 0
 }
 
 // parse_diagnostic_line reads one `<path>:<line>:<column>: <kind>: <message>`

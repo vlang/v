@@ -35,13 +35,13 @@ pub fn agent_error_code(kind string, message string) string {
 	if low.contains('mismatched types') || low.contains('cannot use') {
 		return 'E_CHECK_TYPE_MISMATCH'
 	}
-	if low.contains('expected') && low.contains('type') {
+	if low.starts_with('expected type') || low.starts_with('expected a type') {
 		return 'E_PARSER_EXPECTED_TYPE'
 	}
-	if low.contains('expected') {
+	if low.starts_with('expected ') {
 		return 'E_PARSER_EXPECTED'
 	}
-	if low.contains('unused') {
+	if low.starts_with('unused ') || low.contains(' is imported but never used') {
 		return 'E_CHECK_UNUSED'
 	}
 	// A stable fallback so every diagnostic still carries a code.
