@@ -1,6 +1,19 @@
 import compress.szip
 import os
 
+const validation_fixture_root = os.join_path(os.vtmp_dir(), 'szip_validation_${os.getpid()}_fixtures')
+
+fn testsuite_begin() {
+	if os.exists(validation_fixture_root) {
+		os.rmdir_all(validation_fixture_root) or { panic(err) }
+	}
+	os.mkdir_all(validation_fixture_root) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(validation_fixture_root) or {}
+}
+
 fn validation_root(name string) string {
 	path := os.join_path(os.vtmp_dir(), 'szip_validation_${os.getpid()}_${name}')
 	os.mkdir_all(path) or { panic(err) }
@@ -19,9 +32,7 @@ fn validation_u32(data []u8, pos int) int {
 }
 
 fn test_invalid_archive_metadata_and_payload_return_errors() {
-	root := validation_root('metadata')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'input.zip')
+	path := os.join_path(validation_fixture_root, 'metadata.zip')
 	validation_archive(path, 'entry.txt', .no_compression)
 	original := os.read_bytes(path)!
 	central := validation_u32(original, original.len - 6)
@@ -52,9 +63,7 @@ fn test_invalid_archive_metadata_and_payload_return_errors() {
 }
 
 fn test_deflated_entries_validate_and_roundtrip() {
-	root := validation_root('deflated')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'input.zip')
+	path := os.join_path(validation_fixture_root, 'deflated.zip')
 	validation_archive(path, 'entry.txt', .best_compression)
 	mut z := szip.open(path, .no_compression, .read_only)!
 	z.open_entry('entry.txt')!
@@ -104,9 +113,7 @@ fn test_archive_helpers_report_filesystem_errors() {
 }
 
 fn test_chunked_writes_duplicates_names_and_append_preserve_entries() {
-	root := validation_root('chunks')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'input.zip')
+	path := os.join_path(validation_fixture_root, 'chunks.zip')
 	mut z := szip.open(path, .best_compression, .write)!
 	z.open_entry('sub\\Entry.txt')!
 	z.write_entry('first'.repeat(50).bytes())!
@@ -142,9 +149,7 @@ fn validation_set_u32(mut bytes []u8, pos int, value int) {
 }
 
 fn test_entries_with_data_descriptors_roundtrip() {
-	root := validation_root('descriptor')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'input.zip')
+	path := os.join_path(validation_fixture_root, 'descriptor.zip')
 	validation_archive(path, 'résumé/東京.txt', .no_compression)
 	original := os.read_bytes(path)!
 	central := validation_u32(original, original.len - 6)
@@ -190,9 +195,7 @@ fn validation_u16(data []u8, pos int) u16 {
 }
 
 fn test_written_utf8_names_are_marked_in_both_headers() {
-	root := validation_root('utf8_write')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'input.zip')
+	path := os.join_path(validation_fixture_root, 'utf8_write.zip')
 	validation_archive(path, 'résumé/東京.txt', .no_compression)
 	bytes := os.read_bytes(path)!
 	central := validation_u32(bytes, bytes.len - 6)
@@ -202,9 +205,7 @@ fn test_written_utf8_names_are_marked_in_both_headers() {
 }
 
 fn test_append_preserves_existing_name_encoding() {
-	root := validation_root('utf8_append')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'input.zip')
+	path := os.join_path(validation_fixture_root, 'utf8_append.zip')
 	for utf8 in [false, true] {
 		validation_archive(path, 'résumé/東京.txt', .no_compression)
 		mut original := os.read_bytes(path)!
