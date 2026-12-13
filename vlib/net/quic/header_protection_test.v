@@ -4,15 +4,18 @@ import crypto.rand
 
 fn test_protect_header_then_unprotect_header_round_trips_long_header_all_pn_lengths() {
 	hp_key := rand.bytes(16)!
+	header_bytes := [u8(0xde), 0xad, 0xbe, 0xef] // stand-in for the version/dcid/scid/length bytes
+	payload := []u8{len: 32, init: 0x42}
+	mut packet := []u8{cap: 1 + header_bytes.len + 4 + payload.len}
 	for pn_length in 1 .. 5 {
-		mut packet := []u8{}
+		packet.clear()
 		packet << u8(0xc0 | (pn_length - 1)) // long header, Initial type; low bits carry pn_length-1
-		packet << [u8(0xde), 0xad, 0xbe, 0xef] // stand-in for the version/dcid/scid/length bytes
+		packet << header_bytes
 		pn_offset := packet.len
 		for i in 0 .. pn_length {
 			packet << u8(0x10 + i) // arbitrary plaintext packet-number bytes
 		}
-		packet << []u8{len: 32, init: 0x42} // stand-in AEAD ciphertext (>= 4+16 bytes past pn_offset)
+		packet << payload // stand-in AEAD ciphertext (>= 4+16 bytes past pn_offset)
 		original := packet.clone()
 
 		protect_header(mut packet, pn_offset, pn_length, hp_key, .long)!
@@ -25,15 +28,17 @@ fn test_protect_header_then_unprotect_header_round_trips_long_header_all_pn_leng
 fn test_protect_header_then_unprotect_header_round_trips_short_header_all_pn_lengths() {
 	hp_key := rand.bytes(16)!
 	dcid := rand.bytes(8)!
+	payload := []u8{len: 32, init: 0x77}
+	mut packet := []u8{cap: 1 + dcid.len + 4 + payload.len}
 	for pn_length in 1 .. 5 {
-		mut packet := []u8{}
+		packet.clear()
 		packet << u8(0x40 | (pn_length - 1)) // short header; fixed bit set, form bit clear
 		packet << dcid
 		pn_offset := packet.len
 		for i in 0 .. pn_length {
 			packet << u8(0x20 + i)
 		}
-		packet << []u8{len: 32, init: 0x77}
+		packet << payload
 		original := packet.clone()
 
 		protect_header(mut packet, pn_offset, pn_length, hp_key, .short)!
@@ -49,7 +54,7 @@ fn test_protect_header_only_touches_declared_bits() {
 	// form, fixed, or long-header-type bits (top 4 bits), which are always
 	// sent in the clear.
 	hp_key := rand.bytes(16)!
-	mut packet := []u8{}
+	mut packet := []u8{cap: 1 + 4 + 1 + 32}
 	packet << u8(0xc0) // Initial, pn_length_bits=0 (i.e. pn_length=1)
 	packet << [u8(0xaa), 0xbb, 0xcc, 0xdd]
 	pn_offset := packet.len
@@ -62,8 +67,8 @@ fn test_protect_header_only_touches_declared_bits() {
 
 fn test_protect_header_rejects_invalid_pn_length() {
 	hp_key := rand.bytes(16)!
-	mut packet := []u8{len: 64}
-	protect_header(mut packet, 5, 0, hp_key, .long) or {
+	mut packet := [64]u8{}
+	protect_header(mut packet[..], 5, 0, hp_key, .long) or {
 		assert err.msg().contains('invalid packet number length')
 		return
 	}
@@ -72,8 +77,8 @@ fn test_protect_header_rejects_invalid_pn_length() {
 
 fn test_protect_header_rejects_pn_length_over_four() {
 	hp_key := rand.bytes(16)!
-	mut packet := []u8{len: 64}
-	protect_header(mut packet, 5, 5, hp_key, .long) or {
+	mut packet := [64]u8{}
+	protect_header(mut packet[..], 5, 5, hp_key, .long) or {
 		assert err.msg().contains('invalid packet number length')
 		return
 	}
@@ -84,8 +89,8 @@ fn test_protect_header_rejects_packet_too_short_to_sample() {
 	hp_key := rand.bytes(16)!
 	// pn_offset=5, pn_length=2, but only 10 bytes total: not enough room for
 	// the mandatory 4+16-byte sample window past pn_offset.
-	mut packet := []u8{len: 10}
-	protect_header(mut packet, 5, 2, hp_key, .long) or {
+	mut packet := [10]u8{}
+	protect_header(mut packet[..], 5, 2, hp_key, .long) or {
 		assert err.msg().contains('too short')
 		return
 	}
@@ -94,8 +99,8 @@ fn test_protect_header_rejects_packet_too_short_to_sample() {
 
 fn test_unprotect_header_rejects_packet_too_short_to_sample() {
 	hp_key := rand.bytes(16)!
-	mut packet := []u8{len: 10}
-	unprotect_header(mut packet, 5, hp_key, .long) or {
+	mut packet := [10]u8{}
+	unprotect_header(mut packet[..], 5, hp_key, .long) or {
 		assert err.msg().contains('too short')
 		return
 	}
@@ -104,7 +109,7 @@ fn test_unprotect_header_rejects_packet_too_short_to_sample() {
 
 fn test_unprotect_header_rejects_non_zero_reserved_bits_long_header() {
 	hp_key := rand.bytes(16)!
-	mut packet := []u8{}
+	mut packet := []u8{cap: 1 + 4 + 1 + 32}
 	packet << u8(0xc0) // Initial, reserved=00, pn_length_bits=0 (pn_length=1)
 	packet << [u8(0xaa), 0xbb, 0xcc, 0xdd]
 	pn_offset := packet.len
@@ -130,7 +135,7 @@ fn test_unprotect_header_rejects_non_zero_reserved_bits_long_header() {
 fn test_unprotect_header_rejects_non_zero_reserved_bits_short_header() {
 	hp_key := rand.bytes(16)!
 	dcid := rand.bytes(8)!
-	mut packet := []u8{}
+	mut packet := []u8{cap: 1 + dcid.len + 1 + 32}
 	packet << u8(0x40) // short header, reserved=00, key_phase=0, pn_length_bits=0
 	packet << dcid
 	pn_offset := packet.len
@@ -148,8 +153,8 @@ fn test_unprotect_header_rejects_non_zero_reserved_bits_short_header() {
 }
 
 fn test_header_protection_mask_rejects_wrong_key_length() {
-	mut packet := []u8{len: 64}
-	protect_header(mut packet, 0, 1, rand.bytes(32)!, .long) or {
+	mut packet := [64]u8{}
+	protect_header(mut packet[..], 0, 1, rand.bytes(32)!, .long) or {
 		assert err.msg().contains('16 bytes')
 		return
 	}
