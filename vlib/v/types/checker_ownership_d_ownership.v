@@ -11935,8 +11935,19 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 		return false
 	}
 	if tc.ownership_reject_sum_aggregate_store(target_name, id, target_type, pos) { return false }
+	// A field can have its own storage entry while its parent still drops it.
+	// Record the copy before the ordinary move consumes that entry.
+	if tc.autofree_mode && tc.a.node(id).kind in [.selector, .cast_expr]
+		&& tc.ownership_clone_field_of_dropped_local(expr_id, id, tc.ownership_expr_ident_name(id)) {
+		tc.ownership_mark_owned(target_name, tc.resolve_type(id), pos)
+		return true
+	}
 	if payload := tc.ownership_sum_constructor_payload(id) {
 		tc.ownership_clone_dropped_local_fields_in(payload)
+		// An update wrapped in a sum also transfers the inherited fields of its base.
+		if tc.autofree_mode && tc.valid_node_id(payload) && tc.a.node(payload).kind == .assoc {
+			tc.ownership_mark_assoc_literal_fields_with_mode(target_name, payload, pos, clear_unowned)
+		}
 	}
 	if tc.ownership_mark_aggregate_literal_storage(target_name, id, pos, clear_unowned) {
 		return true
@@ -12031,10 +12042,6 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 			tc.ownership_mark_owned_name(target_name, moved_types[0], pos)
 			return true
 		}
-	}
-	if tc.ownership_clone_field_of_dropped_local(expr_id, id, source_name) {
-		tc.ownership_mark_owned(target_name, tc.resolve_type(id), pos)
-		return true
 	}
 	if tc.ownership_mark_from_conditional_expr(target_name, id, target_type, pos) {
 		return true
