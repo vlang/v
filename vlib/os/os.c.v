@@ -22,10 +22,18 @@ const openbsd_kern_proc_args = i32(55)
 const openbsd_kern_proc_argv = i32(1)
 
 @[markused]
-pub const args = arguments()
+pub const args = startup_arguments()
+
+fn startup_arguments() []string {
+	$if !gcboehm ?&& !vgc ?&& !prealloc && !freestanding && !syscalls {
+		// Register before dependent modules install their own exit callbacks.
+		at_exit(free_startup_values) or {}
+	}
+	return arguments()
+}
 
 $if !gcboehm ?&& !vgc ?&& !prealloc {
-	fn cleanup() {
+	fn free_startup_values() {
 		// These startup values own heap storage in builds without a collector.
 		unsafe {
 			wd_at_startup.free()
