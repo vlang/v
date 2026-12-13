@@ -130,3 +130,48 @@ pub fn check() ! {
 		assert result.exit_code == 0, result.output
 	}
 }
+
+fn test_sql_insert_only_alias_is_deprecated_and_validated() ! {
+	root := os.join_path(os.vtmp_dir(), 'orm_sql_insert_only_alias_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	update_path := os.join_path(root, 'update.v')
+	os.write_file(update_path, "import db.sqlite
+
+struct LegacyInsertOnlyRecord {
+	id int @[primary]
+	creator string @[sql_insert_only]
+	name string
+}
+
+fn main() {
+	db := sqlite.connect(':memory:')!
+	sql db {
+		update LegacyInsertOnlyRecord set creator = 'other' where id == 1
+	}!
+}
+")!
+	for flags in [[]string{}, ['-check']] {
+		result := os.exec([@VEXE, '-nocolor', ...flags, update_path])
+		assert result.exit_code == 1, result.output
+		assert result.output.contains('attribute `sql_insert_only` is deprecated; use `immutable` instead'), result.output
+		assert result.output.contains('ORM: cannot update insert-only field `LegacyInsertOnlyRecord.creator`'), result.output
+	}
+
+	attribute_path := os.join_path(root, 'attribute.v')
+	os.write_file(attribute_path, '@[sql_insert_only]
+module main
+
+struct InvalidArgument {
+	id int @[sql_insert_only: true]
+}
+
+@[sql_insert_only]
+fn main() {}
+')!
+	result := os.exec([@VEXE, '-nocolor', '-check', attribute_path])
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('attribute `sql_insert_only` is deprecated; use `immutable` instead'), result.output
+	assert result.output.contains('attribute `sql_insert_only` can only be applied to struct fields'), result.output
+	assert result.output.contains('attribute `sql_insert_only` does not accept arguments'), result.output
+}

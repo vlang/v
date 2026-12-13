@@ -20,6 +20,7 @@ fn comptime_error_value(source string) !Value {
 	mut runner := create()
 	mut p := parser.Parser.new(&runner.prefs)
 	a := p.parse_text('comptime_errors_test.v', comptime_error_declarations + source)
+	defer { a.free_parents() }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	runner.prepare_comptime(a)!
 	for node in a.nodes {
@@ -105,6 +106,7 @@ fn recover() int {
 const answer = recover()
 ')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
+	defer { p.a.free_parents() }
 	runner.prepare_comptime(p.a)!
 	for node in p.a.nodes {
 		if node.kind == .const_field && node.value == 'answer' {
@@ -202,6 +204,22 @@ fn get() ?Option { return Option{data: 42, state: 1} }
 fn read() int {
 	value := get() or { return -1 }
 	return value.data
+}
+const answer = read()
+')! == Value(i64(42))
+}
+
+fn test_comptime_missing_map_defaults_preserve_option_wrapper_identity() {
+	assert comptime_error_value('
+struct Payload { data int; state int; is_error bool }
+struct Defaults {
+	value ?Payload = Payload{data: 42, state: 1, is_error: true}
+}
+fn read() int {
+	values := map[string]Defaults{}
+	missing := values["missing"]
+	payload := missing.value or { return -1 }
+	return payload.data
 }
 const answer = read()
 ')! == Value(i64(42))

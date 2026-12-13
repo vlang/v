@@ -4058,6 +4058,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		generic_fn_keys_by_cname:           g.generic_fn_keys_by_cname
 		generic_fn_key_ordinal:             g.generic_fn_key_ordinal
 		struct_decl_infos:                  g.struct_decl_infos
+		c_anon_struct_ids:                  g.c_anon_struct_ids
 		struct_decl_short_infos:            g.struct_decl_short_infos
 		decl_attrs:                         g.decl_attrs
 		decl_attrs_by_source_position:      g.decl_attrs_by_source_position
@@ -4171,6 +4172,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		} else {
 			clone_array_method_receiver_cache(g.array_method_receiver_cache)
 		}
+		array_method_names:                 g.array_method_names
 		param_types_cache:                  if result_only {
 			g.param_types_cache
 		} else {

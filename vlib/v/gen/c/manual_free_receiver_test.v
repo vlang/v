@@ -186,9 +186,13 @@ fn main() {
 			'VJOBS':                               '2'
 		})
 		assert compiled.exit_code == 0, '${mode}: ${compiled.output}'
-		if mode == 'warm' {
-			header_count := compiled.output.all_after('parsed .vh files').trim_space().all_before(' ').int()
-			assert header_count > 0, compiled.output
+		// The module cache trusts only the bundled TinyCC and compilers in /usr/bin or
+		// /bin (v3_native_compiler_cacheable_in_root), so a Windows gcc builds uncached.
+		$if !windows {
+			if mode == 'warm' {
+				header_count := compiled.output.all_after('parsed .vh files').trim_space().all_before(' ').int()
+				assert header_count > 0, compiled.output
+			}
 		}
 		run := os.exec([executable])
 		assert run.exit_code == 0, '${mode}: ${run.output}'

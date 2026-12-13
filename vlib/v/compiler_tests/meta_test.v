@@ -78,7 +78,7 @@ fn meta_expect_failure(name string, flags []string, message string) {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	mut args := ['-meta', '-nocache']
+	mut args := ['-nocache']
 	args << flags
 	result := meta_build(fixture, args, true)
 	assert result.exit_code != 0, '${name} unexpectedly compiled'
@@ -92,7 +92,7 @@ fn test_meta_executes_functions_and_materializes_composite_values() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	result := meta_build(fixture, ['-meta', '-nocache'], false)
+	result := meta_build(fixture, ['-nocache'], false)
 	assert result.exit_code == 0, result.output
 	assert !result.output.contains('unused function:'), result.output
 	meta_run(fixture, 'meta values ok')
@@ -111,7 +111,7 @@ fn test_meta_integer_and_float_semantics_match_runtime() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	result := meta_build(fixture, ['-meta', '-nocache'], false)
+	result := meta_build(fixture, ['-nocache'], false)
 	assert result.exit_code == 0, result.output
 	meta_run(fixture, 'meta numeric ok')
 }
@@ -121,7 +121,7 @@ fn test_meta_results_are_available_to_array_and_enum_declarations() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	result := meta_build(fixture, ['-meta', '-nocache'], false)
+	result := meta_build(fixture, ['-nocache'], false)
 	assert result.exit_code == 0, result.output
 	meta_run(fixture, 'meta bounds ok')
 }
@@ -131,7 +131,7 @@ fn test_meta_executes_generic_functions() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	result := meta_build(fixture, ['-meta', '-nocache'], false)
+	result := meta_build(fixture, ['-nocache'], false)
 	assert result.exit_code == 0, result.output
 	meta_run(fixture, 'meta generics ok')
 }
@@ -141,7 +141,7 @@ fn test_meta_preserves_runtime_library_generic_specializations() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	result := meta_build(fixture, ['-meta', '-nocache'], false)
+	result := meta_build(fixture, ['-nocache'], false)
 	assert result.exit_code == 0, result.output
 	meta_run(fixture, 'library generics ok')
 }
@@ -151,7 +151,7 @@ fn test_meta_methods_closures_and_handled_optional_results() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	result := meta_build(fixture, ['-meta', '-nocache'], false)
+	result := meta_build(fixture, ['-nocache'], false)
 	assert result.exit_code == 0, result.output
 	meta_run(fixture, 'meta functions ok')
 	c_source := os.read_file(fixture.output + '.c')!
@@ -163,7 +163,7 @@ fn test_meta_does_not_execute_program_initialization() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	result := meta_build(fixture, ['-meta', '-nocache'], false)
+	result := meta_build(fixture, ['-nocache'], false)
 	assert result.exit_code == 0, result.output
 	assert !result.output.contains('runtime init'), result.output
 	assert !result.output.contains('runtime main'), result.output
@@ -175,12 +175,12 @@ fn test_meta_constant_selection_preserves_short_circuit_evaluation() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	result := meta_build(fixture, ['-meta', '-nocache'], false)
+	result := meta_build(fixture, ['-nocache'], false)
 	assert result.exit_code == 0, result.output
 	meta_run(fixture, 'meta short circuit ok')
 }
 
-fn test_meta_is_opt_in_and_preserves_normal_comptime_attributes() {
+fn test_meta_evaluates_comptime_attributes_by_default() {
 	fixture := new_meta_fixture('normal')!
 	defer {
 		os.rmdir_all(fixture.root) or {}
@@ -188,19 +188,14 @@ fn test_meta_is_opt_in_and_preserves_normal_comptime_attributes() {
 	plain := meta_build(fixture, ['-nocache'], true)
 	assert plain.exit_code == 0, plain.output
 	plain_c := os.read_file(fixture.output + '.c')!
-	assert meta_c_contains_function(plain_c, 'meta_ordinary'), 'normal compilation lost the runtime call'
-	enabled := meta_build(fixture, ['-meta', '-nocache'], true)
-	assert enabled.exit_code == 0, enabled.output
-	enabled_c := os.read_file(fixture.output + '.c')!
-	assert !meta_c_contains_function(enabled_c, 'meta_ordinary'), 'meta compilation retained the runtime call'
+	assert !meta_c_contains_function(plain_c, 'meta_ordinary'), 'compile-time generator remains in C'
 
 	explicit := new_meta_fixture('startup')!
 	defer {
 		os.rmdir_all(explicit.root) or {}
 	}
-	disabled := meta_build(explicit, ['-nocache'], true)
-	assert disabled.exit_code != 0, disabled.output
-	assert disabled.output.contains('-meta'), disabled.output
+	result := meta_build(explicit, ['-nocache'], true)
+	assert result.exit_code == 0, result.output
 }
 
 fn test_meta_import_resolution_and_changed_dependency() {
@@ -210,7 +205,7 @@ fn test_meta_import_resolution_and_changed_dependency() {
 	}
 	// Leave the normal module cache enabled: meta evaluation must always see
 	// source bodies, including an imported helper changed between compilations.
-	first := meta_build(fixture, ['-meta'], false)
+	first := meta_build(fixture, [], false)
 	assert first.exit_code == 0, first.output
 	meta_run(fixture, 'meta imports ok')
 	helper := os.join_path(fixture.root, 'helper', 'helper.v')
@@ -219,7 +214,7 @@ fn test_meta_import_resolution_and_changed_dependency() {
 	main_source := os.read_file(fixture.source)!
 	os.write_file(fixture.source, main_source.replace('imported_value == 91', 'imported_value == 97')
 		.replace('annotated_value == 14', 'annotated_value == 17'))!
-	second := meta_build(fixture, ['-meta'], false)
+	second := meta_build(fixture, [], false)
 	assert second.exit_code == 0, second.output
 	meta_run(fixture, 'meta imports ok')
 }
@@ -238,7 +233,7 @@ fn test_meta_constant_lookup_respects_lexical_scope() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	result := meta_build(fixture, ['-meta', '-nocache'], false)
+	result := meta_build(fixture, ['-nocache'], false)
 	assert result.exit_code == 0, result.output
 	meta_run(fixture, 'meta lexical scope ok')
 }
@@ -262,7 +257,7 @@ fn test_meta_does_not_bypass_type_or_visibility_checks() {
 	defer {
 		os.rmdir_all(fixture.root) or {}
 	}
-	result := meta_build(fixture, ['-meta', '-nocache'], true)
+	result := meta_build(fixture, ['-nocache'], true)
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('private'), result.output
 	meta_assert_error_position(fixture, result.output)
@@ -277,7 +272,7 @@ fn test_meta_layout_queries_use_the_compilation_target() {
 		'x86':   '4'
 		'arm64': '8'
 	} {
-		result := meta_build(fixture, ['-meta', '-nocache', '-os', 'linux', '-arch', arch, '-d',
+		result := meta_build(fixture, ['-nocache', '-os', 'linux', '-arch', arch, '-d',
 			'meta_pointer_bytes=${width}'], true)
 		assert result.exit_code == 0, '${arch}: ${result.output}'
 		c_source := os.read_file(fixture.output + '.c')!

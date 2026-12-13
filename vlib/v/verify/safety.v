@@ -1,0 +1,121 @@
+module verify
+
+import v.flat
+
+fn (g &Generator) minimum_bits(typ Scalar) string {
+	width := g.width(typ)
+	value := u64(1) << u32(width - 1)
+	return '(_ bv${value} ${width})'
+}
+
+fn (mut g Generator) safety(node &flat.Node, description string, condition string, mut state State) {
+	if g.assume_safety {
+		// A checked callee's postcondition is well-defined for its actual result.
+		// This mode is only used to instantiate a dependency's proved summary.
+		state.path = g.path_and(state.path, condition)
+	} else {
+		g.obligation(node, '${description}: ${g.source_text(node)}', condition, state.path)
+	}
+}
+
+fn (mut g Generator) arithmetic_safety(node &flat.Node, op flat.Op, left Value, right Value, result Value, mut state State) {
+	width := g.width(left.typ)
+	unsigned := left.typ.is_unsigned()
+	if op in [.plus, .minus, .mul] {
+		left_type := g.actual_type(left)
+		right_type := g.actual_type(right)
+		mut operand_width := g.width(left_type)
+		if g.width(right_type) > operand_width { operand_width = g.width(right_type) }
+		if width > operand_width { operand_width = width }
+		wide_width := if op == .mul { operand_width * 2 } else { operand_width + 1 }
+		operation := match op {
+			.plus { 'bvadd' }
+			.minus { 'bvsub' }
+			else { 'bvmul' }
+		}
+		wide_left := g.extend_to(left.term, left_type, wide_width)
+		wide_right := g.extend_to(right.term, right_type, wide_width)
+		stored_result := g.stored_value(result)
+		wide_result := g.extend_to(stored_result.term, result.typ, wide_width)
+		condition := '(= (${operation} ${wide_left} ${wide_right}) ${wide_result})'
+		name := if node.kind == .prefix && node.op == .minus {
+			'negation'
+		} else {
+			match op {
+				.plus { 'addition' }
+				.minus { 'subtraction' }
+				else { 'multiplication' }
+			}
+		}
+		g.safety(node, '${name} does not overflow', condition, mut state)
+	}
+	if op in [.div, .mod] {
+		name := if op == .div { 'division' } else { 'remainder' }
+		nonzero := '(not (= ${right.term} (_ bv0 ${width})))'
+		g.safety(node, '${name} divisor is nonzero', nonzero, mut state)
+		if !unsigned {
+			negative_one := '(bvnot (_ bv0 ${width}))'
+			condition := '(not (and (= ${left.term} ${g.minimum_bits(left.typ)}) (= ${right.term} ${negative_one})))'
+			g.safety(node, '${name} does not overflow', condition, mut state)
+		}
+		// Division by zero terminates execution. Keep later queries away from
+		// SMT-LIB's totalized, non-V division-by-zero values.
+		state.path = g.path_and(state.path, nonzero)
+	}
+}
+
+fn (g &Generator) coerce(node &flat.Node, value Value, target Scalar, infix bool) !Value {
+	if value.typ == target { return value }
+	if target.is_integer() && value.typ == .integer && value.is_literal {
+		if infix && !value.literal_atom {
+			return g.failure(node, 'composed integer literals mixed with ${target.name()} require an explicit cast')
+		}
+		negative := value.literal_integer < 0
+		magnitude := if negative { u64(-value.literal_integer) } else { u64(value.literal_integer) }
+		limit := g.maximum(target)
+		extra := if negative && !target.is_unsigned() { u64(1) } else { u64(0) }
+		if (negative && target.is_unsigned()) || magnitude > limit + extra {
+			return g.failure(node, 'integer literal does not fit ${target.name()}')
+		}
+		term := '(_ bv${magnitude} ${g.width(target)})'
+		return Value{ term: if negative { '(bvneg ${term})' } else { term }, typ: target }
+	}
+	if target.is_integer() && value.typ.is_integer() && target.is_unsigned() == value.typ.is_unsigned()
+		&& g.width(target) >= g.width(value.typ) {
+		return Value{ term: g.resize(value.term, g.actual_type(value), target), typ: target }
+	}
+	return g.failure(node, 'incompatible scalar types; use an explicit integer cast')
+}
+
+fn (g &Generator) extend_to(term string, typ Scalar, width int) string {
+	extra := width - g.width(typ)
+	if extra == 0 { return term }
+	extension := if typ.is_unsigned() { 'zero_extend' } else { 'sign_extend' }
+	return '((_ ${extension} ${extra}) ${term})'
+}
+
+fn (g &Generator) cast_condition(value Value, target Scalar) string {
+	source := g.actual_type(value)
+	source_width := g.width(source)
+	target_width := g.width(target)
+	zero := '(_ bv0 ${source_width})'
+	maximum := '(_ bv${g.maximum(target)} ${source_width})'
+	if source.is_unsigned() {
+		if (target.is_unsigned() && target_width >= source_width)
+			|| (!target.is_unsigned() && target_width > source_width) {
+			return 'true'
+		}
+		return '(bvule ${value.term} ${maximum})'
+	}
+	if target.is_unsigned() {
+		nonnegative := '(bvsge ${value.term} ${zero})'
+		return if target_width >= source_width {
+			nonnegative
+		} else {
+			'(and ${nonnegative} (bvsle ${value.term} ${maximum}))'
+		}
+	}
+	if target_width >= source_width { return 'true' }
+	minimum := g.resize(g.minimum_bits(target), target, source)
+	return '(and (bvsge ${value.term} ${minimum}) (bvsle ${value.term} ${maximum}))'
+}

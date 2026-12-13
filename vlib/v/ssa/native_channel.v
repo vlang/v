@@ -1,6 +1,7 @@
 module ssa
 
 import v.flat
+import v.types
 
 // Channels and `select` lower to the runtime in vlib/sync, as the C backend does
 // them (gen_channel_init, gen_select and the arrow operators in gen/c).
@@ -146,12 +147,40 @@ fn (mut b Builder) build_channel_try_call(node flat.Node, callee flat.Node) ?Val
 	storage := if callee.value_text() == 'try_push' {
 		value := b.build_channel_payload(arg_id, element, element_name)
 		b.channel_slot(element, value)
-	} else if flat.source_type_shape(b.checked_expr_type_name(arg_id)).has(.pointer) {
-		b.build_expr(arg_id)
 	} else {
-		b.build_lvalue_addr(arg_id)
+		b.build_channel_try_pop_arg(arg_id, element, element_name)
 	}
 	return b.emit3(.call, b.i32_type, method, channel, b.as_byte_pointer(storage))
+}
+
+fn (mut b Builder) build_channel_try_pop_arg(arg_id flat.NodeId, element TypeID, element_name u32) ValueID {
+	arg := b.a.nodes[int(arg_id)]
+	if arg.kind == .paren && arg.children_count > 0 {
+		return b.build_channel_try_pop_arg(b.a.child(&arg, 0), element, element_name)
+	}
+	if arg.kind == .prefix && arg.op == .amp {
+		return b.build_expr(arg_id)
+	}
+	actual_name := b.checked_expr_type_name(arg_id)
+	actual := b.resolve_type(actual_name)
+	if b.is_pointer_type(actual) {
+		is_element_value := if b.tc != unsafe { nil } {
+			types.channel_element_storage_matches(b.tc.parse_type(actual_name), b.tc.parse_type(element_name))
+		} else {
+			actual == element
+		}
+		if !is_element_value {
+			return b.build_expr(arg_id)
+		}
+		// A pointer element replaces the pointer variable itself. Ordinary lvalue
+		// lowering follows pointers, except when forwarding a mutable parameter's slot.
+		if arg.kind == .ident && arg.value_text() !in b.mut_param_names {
+			if address := b.vars.get(arg.value_text()) {
+				return address
+			}
+		}
+	}
+	return b.build_lvalue_addr(arg_id)
 }
 
 struct NativeSelectCase {
