@@ -14,12 +14,6 @@ fn testsuite_end() {
 	os.rmdir_all(validation_fixture_root) or {}
 }
 
-fn validation_root(name string) string {
-	path := os.join_path(os.vtmp_dir(), 'szip_validation_${os.getpid()}_${name}')
-	os.mkdir_all(path) or { panic(err) }
-	return path
-}
-
 fn validation_archive(path string, name string, level szip.CompressionLevel) {
 	mut z := szip.open(path, level, .write) or { panic(err) }
 	z.open_entry(name) or { panic(err) }
@@ -31,28 +25,30 @@ fn validation_u32(data []u8, pos int) int {
 	return int(u32(data[pos]) | (u32(data[pos + 1]) << 8) | (u32(data[pos + 2]) << 16) | (u32(data[pos + 3]) << 24))
 }
 
+fn write_corrupted_archive(path string, mut bytes []u8, pos int) ! {
+	bytes[pos] ^= 0xff
+	defer { bytes[pos] ^= 0xff }
+	os.write_file_array(path, bytes[..])!
+}
+
 fn test_invalid_archive_metadata_and_payload_return_errors() {
 	path := os.join_path(validation_fixture_root, 'metadata.zip')
 	validation_archive(path, 'entry.txt', .no_compression)
-	original := os.read_bytes(path)!
-	central := validation_u32(original, original.len - 6)
+	mut bytes := os.read_bytes(path)!
+	central := validation_u32(bytes, bytes.len - 6)
 	// Damage to the central directory, the record count or the name bounds, is
 	// reported when the archive is opened.
-	for pos in [original.len - 12, central + 28] {
-		mut bytes := original.clone()
-		bytes[pos] ^= 0xff
-		os.write_file_array(path, bytes)!
+	for pos in [bytes.len - 12, central + 28] {
+		write_corrupted_archive(path, mut bytes, pos)!
 		mut rejected := false
 		szip.open(path, .no_compression, .read_only) or { rejected = true }
 		assert rejected, 'invalid archive byte at ${pos} was accepted'
 	}
 	// Entries are only read when asked for, so damage to the local header or
 	// the payload is reported when the entry is read.
-	payload_start := 30 + int(validation_u16(original, 26)) + int(validation_u16(original, 28))
+	payload_start := 30 + int(validation_u16(bytes, 26)) + int(validation_u16(bytes, 28))
 	for pos in [0, payload_start] {
-		mut bytes := original.clone()
-		bytes[pos] ^= 0xff
-		os.write_file_array(path, bytes)!
+		write_corrupted_archive(path, mut bytes, pos)!
 		mut z := szip.open(path, .no_compression, .read_only)!
 		z.open_entry('entry.txt')!
 		mut rejected := false
@@ -73,10 +69,8 @@ fn test_deflated_entries_validate_and_roundtrip() {
 }
 
 fn test_extraction_rejects_non_relative_names_and_existing_links() {
-	root := validation_root('paths')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'input.zip')
-	destination := os.join_path(root, 'destination')
+	path := os.join_path(validation_fixture_root, 'paths.zip')
+	destination := os.join_path(validation_fixture_root, 'paths_out')
 	os.mkdir(destination)!
 	for name in ['../invalid.txt', '/absolute.txt', 'C:\\absolute.txt', 'sub/../invalid.txt'] {
 		validation_archive(path, name, .no_compression)
@@ -85,7 +79,7 @@ fn test_extraction_rejects_non_relative_names_and_existing_links() {
 		assert rejected, '${name} was accepted'
 	}
 	$if !windows {
-		other := os.join_path(root, 'other')
+		other := os.join_path(validation_fixture_root, 'other')
 		os.mkdir(other)!
 		os.symlink(other, os.join_path(destination, 'linked'))!
 		validation_archive(path, 'linked/entry.txt', .no_compression)
@@ -97,18 +91,16 @@ fn test_extraction_rejects_non_relative_names_and_existing_links() {
 }
 
 fn test_archive_helpers_report_filesystem_errors() {
-	root := validation_root('io')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'input.zip')
+	path := os.join_path(validation_fixture_root, 'io.zip')
 	validation_archive(path, 'blocked/entry.txt', .no_compression)
-	destination := os.join_path(root, 'destination')
+	destination := os.join_path(validation_fixture_root, 'io_out')
 	os.mkdir(destination)!
 	os.write_file(os.join_path(destination, 'blocked'), 'regular file')!
 	mut rejected := false
 	szip.extract_zip_to_dir(path, destination) or { rejected = true }
 	assert rejected
 	mut write_rejected := false
-	szip.zip_files([path], os.join_path(root, 'missing', 'output.zip')) or { write_rejected = true }
+	szip.zip_files([path], os.join_path(validation_fixture_root, 'missing', 'output.zip')) or { write_rejected = true }
 	assert write_rejected
 }
 
