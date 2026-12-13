@@ -125,6 +125,7 @@ fn test_server_custom_handler() {
 		log.warn('${@FN} finished')
 	}
 	mut server := &http.Server{
+		worker_num:     2
 		accept_timeout: atimeout
 		handler:        MyHttpHandler{}
 		addr:           '127.0.0.1:18197'
@@ -234,6 +235,7 @@ fn test_my_counting_handler_on_random_port() {
 		log.warn('${@FN} finished')
 	}
 	mut server := &http.Server{
+		worker_num:           1
 		show_startup_message: false
 		addr:                 ''
 		accept_timeout:       atimeout
@@ -275,6 +277,7 @@ fn test_host_header_sent_to_server() {
 	log.warn('${@FN} started')
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
+		worker_num:     1
 		handler:        MyCustomHttpHostHandler{}
 		addr:           '127.0.0.1:0'
 		accept_timeout: atimeout
@@ -318,6 +321,7 @@ fn test_server_normalizes_invalid_handler_response() {
 	log.warn('${@FN} started')
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
+		worker_num:           1
 		accept_timeout:       atimeout
 		handler:              InvalidResponseHandler{}
 		addr:                 '127.0.0.1:18202'
@@ -354,6 +358,7 @@ fn test_server_coerces_invalid_status_code_to_internal_server_error() {
 	log.warn('${@FN} started')
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
+		worker_num:           1
 		accept_timeout:       atimeout
 		handler:              InvalidStatusCodeHandler{}
 		addr:                 '127.0.0.1:18203'
@@ -443,6 +448,7 @@ fn test_redirects_change_post_to_get_only_when_required() {
 	log.warn('${@FN} started')
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
+		worker_num:           2
 		accept_timeout:       atimeout
 		handler:              RedirectMethodHandler{}
 		addr:                 '127.0.0.1:0'
@@ -492,6 +498,7 @@ fn test_server_keep_alive() {
 	log.warn('${@FN} started')
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
+		worker_num:           1
 		accept_timeout:       atimeout
 		handler:              KeepAliveHandler{}
 		addr:                 '127.0.0.1:18198'
@@ -553,6 +560,7 @@ fn test_server_keep_alive_many_requests() {
 	defer { log.warn('${@FN} finished') }
 	total_requests := 64
 	mut server := &http.Server{
+		worker_num:              1
 		accept_timeout:          atimeout
 		handler:                 KeepAliveHandler{}
 		addr:                    '127.0.0.1:18199'
@@ -604,6 +612,7 @@ fn test_server_max_keep_alive_requests() {
 	log.warn('${@FN} started')
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
+		worker_num:              1
 		accept_timeout:          atimeout
 		read_header_timeout:     200 * time.millisecond
 		handler:                 DelayedRequestHeadDeadlineHandler{}
