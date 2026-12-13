@@ -72,6 +72,11 @@ fn test_mkdir_all_with_an_explicit_mode() {
 	assert os.is_dir(target)
 }
 
+fn test_mkdir_of_the_current_folder_succeeds() {
+	// The current folder always exists, and `mkdir('.')` treats that as done.
+	os.mkdir('.') or { assert false, 'mkdir(`.`): ${err}' }
+}
+
 fn test_mkdir_params_default_mode_is_0o777() {
 	// the default is documented in MkdirParams; mkdir itself cannot observe it on every platform
 	params := os.MkdirParams{}
