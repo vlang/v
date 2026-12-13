@@ -2854,6 +2854,14 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 		st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
 		return
 	}
+	// A global outlives the function. A guard over its optional field reads a
+	// copy of the payload and must not clear the global's option as a move.
+	if source_name.len > 0
+		&& tc.ident_is_global_binding(source_name.all_before('.').all_before('[')) {
+		st.owned_vars.delete(name)
+		st.owned_var_types.delete(name)
+		return
+	}
 	// An optional field reached through a pointer or `mut` parameter belongs to its
 	// caller. Copy the wrapper's payload as for an ordinary borrowed field read, rather
 	// than moving it out and clearing the caller's option. A map lookup guard through a
