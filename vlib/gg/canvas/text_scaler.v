@@ -1,20 +1,18 @@
 module canvas
 
+import math
+import text.font as tfont
+
 // Mask formats, as SkMask::Format.
 const mask_bw = 0
 const mask_a8 = 1
-const mask_argb32 = 3
 const mask_lcd16 = 4
 
 // SkScalerContext flags.
 const flag_embedded_bitmap_text = u16(0x0002)
-const flag_embolden = u16(0x0004)
 const flag_subpixel_positioning = u16(0x0008)
-const flag_force_autohinting = u16(0x0010)
 const flag_hinting_shift = 7
 const flag_hinting_mask = u16(0x0180)
-const flag_lcd_vertical = u16(0x0200)
-const flag_lcd_bgr_order = u16(0x0400)
 const flag_gen_a8_from_lcd = u16(0x0800)
 const flag_linear_metrics = u16(0x1000)
 const flag_baseline_snap = u16(0x2000)
@@ -69,7 +67,7 @@ fn f32_bits(x f32) u32 {
 
 // sk_relax mirrors SkScalerContext.cpp's sk_relax(): round to 1/1024.
 fn sk_relax(x f32) f32 {
-	n := f32(C.floor(f64(x * f32(1024)) + 0.5))
+	n := f32(math.floor(f64(x * f32(1024)) + 0.5))
 	return n / f32(1024)
 }
 
@@ -82,7 +80,7 @@ fn make_text_matrix(size f32, scale_x f32, skew_x f32) RasterMatrix {
 	return m
 }
 
-// make_rec builds the shared scaler record, applies the native backend filter,
+// make_rec builds the shared scaler record, applies the backend filter,
 // then canonicalizes A8 luminance for the mask preblend.
 fn make_rec(font Font, color u32, props SurfaceProps, device_matrix_ RasterMatrix) !ScalerRec {
 	mut device_matrix := device_matrix_
@@ -151,6 +149,15 @@ fn make_rec(font Font, color u32, props SurfaceProps, device_matrix_ RasterMatri
 	return rec
 }
 
+// filter_rec applies what the pure V rasterizer can honor. It produces an
+// 8-bit coverage mask, so an LCD request is drawn as A8; make_rec already
+// records that downgrade for the preblend.
+fn (mut rec ScalerRec) filter_rec(_font Font) ! {
+	if rec.mask_format == mask_lcd16 {
+		rec.mask_format = mask_a8
+	}
+}
+
 // single_matrix mirrors SkScalerContextRec::getSingleMatrix().
 fn (r &ScalerRec) single_matrix() RasterMatrix {
 	mut local := make_text_matrix(r.text_size, r.pre_scale_x, r.pre_skew_x)
@@ -175,13 +182,13 @@ fn givens_rotation(h Point) RasterMatrix {
 	} else if abs_f32(b) > abs_f32(a) {
 		t := a / b
 		tt := t * t
-		u := copysign_f32(C.sqrtf(f32(1) + tt), b)
+		u := copysign_f32(f32(math.sqrt(f64(f32(1) + tt))), b)
 		s = f32(-1) / u
 		c = -s * t
 	} else {
 		t := b / a
 		tt := t * t
-		u := copysign_f32(C.sqrtf(f32(1) + tt), a)
+		u := copysign_f32(f32(math.sqrt(f64(f32(1) + tt))), a)
 		c = f32(1) / u
 		s = -c * t
 	}
@@ -192,7 +199,9 @@ fn givens_rotation(h Point) RasterMatrix {
 }
 
 fn copysign_f32(x f32, y f32) f32 {
-	return C.copysignf(x, y)
+	mag := abs_f32(x)
+	negative := y < 0 || (y == 0 && f32(1) / y < 0)
+	return if negative { -mag } else { mag }
 }
 
 // compute_matrices_vertical mirrors SkScalerContextRec::computeMatrices()
@@ -255,17 +264,15 @@ fn (g &Glyph) is_empty() bool {
 }
 
 // Strike is a scaler context and its glyph cache, keyed by the ScalerRec.
+// It rasterizes through the typeface's pure V font.
 @[heap]
 struct Strike {
 	rec ScalerRec
 mut:
-	native_font voidptr
-	transform   [6]f64
-	inverse     [6]f64
-	offscreen   voidptr
+	typeface    &Typeface = unsafe { nil }
+	em_px       f32
 	pre_blend   []u8
 	sub_pos     bool
-	native_size f32
 	glyph_index map[u32]int
 	glyphs      []Glyph
 	image_bytes int
@@ -296,7 +303,6 @@ fn (mut s Strike) clear_glyphs() {
 
 fn (mut s Strike) release() {
 	s.clear_glyphs()
-	s.release_native()
 	unsafe {
 		s.pre_blend.free()
 		s.glyphs.free()
@@ -311,8 +317,8 @@ fn (mut cache StrikeCache) remove(index int) {
 	unsafe { free(strike) }
 }
 
-// clear_text_cache releases cached glyph masks and each backend's strike resources.
-// Call serially with text drawing; live typefaces remain usable afterwards.
+// clear_text_cache releases cached glyph masks. Call serially with text
+// drawing; live typefaces remain usable afterwards.
 pub fn clear_text_cache() {
 	mut cache := unsafe { strike_cache }
 	for cache.strikes.len > 0 {
@@ -345,12 +351,6 @@ fn find_or_create_strike(rec ScalerRec, typeface &Typeface) !&Strike {
 	}
 	cache.strikes << strike
 	return strike
-}
-
-// sk_fixed_to_float mirrors SkFixedToFloat().
-@[inline]
-fn sk_fixed_to_float(x int) f32 {
-	return f32(x) * f32(1.52587890625e-5)
 }
 
 // glyph returns the glyph for a packed ID (glyph | sub_x << 0 | sub_y << 18,
@@ -389,4 +389,68 @@ fn (rec &ScalerRec) preblend() []u8 {
 	table := gamma.green_table(rec.lum_bits).clone()
 	unsafe { gamma.tables.free() }
 	return table
+}
+
+// new_strike creates the scaler context for rec. The em size is the device
+// vertical scale, which is what the pure V rasterizer draws at; the glyph
+// position still comes from the full device matrix.
+fn new_strike(rec ScalerRec, typeface &Typeface) !&Strike {
+	scale, _, invertible := rec.compute_matrices_vertical()
+	return &Strike{
+		rec:       rec
+		typeface:  typeface
+		em_px:     if invertible { scale.y } else { 0 }
+		pre_blend: if rec.mask_format == mask_bw { []u8{} } else { rec.preblend() }
+		sub_pos:   rec.flags & flag_subpixel_positioning != 0
+	}
+}
+
+// make_glyph rasterizes one glyph through text.font and converts its coverage
+// box to Skia's device-space bounds: vlib/text's top is positive upwards,
+// while the compositor's top is measured downwards from the baseline.
+fn (mut s Strike) make_glyph(packed u32) !Glyph {
+	if s.em_px <= 0 || s.typeface == unsafe { nil } {
+		return Glyph{}
+	}
+	gid := packed_glyph_id(packed)
+	mut sub_x := i32(0)
+	mut sub_y := i32(0)
+	if s.sub_pos {
+		sub_x = i32(packed_sub_x_fixed(packed) >> 14)
+		sub_y = i32(packed_sub_y_fixed(packed) >> 14)
+	}
+	mut bmp := if s.rec.hinting() == .none {
+		s.typeface.font.rasterize(gid, f64(s.em_px), sub_x, sub_y)
+	} else {
+		s.typeface.font.face.hinted_rasterize(gid, f64(s.em_px), sub_x, sub_y, tfont.HintMode.hint_grid)
+	}
+	advance_x := f32(s.typeface.font.glyph_advance(gid, f64(s.em_px)))
+	if bmp.is_empty() {
+		return Glyph{
+			advance_x: advance_x
+		}
+	}
+	if bmp.width > max_glyph_dimension || bmp.height > max_glyph_dimension {
+		return error('gg.canvas: glyph mask exceeds the text cache size limit')
+	}
+	mut image := bmp.coverage.clone()
+	if s.rec.mask_format == mask_bw {
+		for i, coverage in image {
+			image[i] = if coverage >= 128 { u8(255) } else { u8(0) }
+		}
+	}
+	if s.pre_blend.len != 0 {
+		for i, coverage in image {
+			image[i] = s.pre_blend[coverage]
+		}
+	}
+	return Glyph{
+		left:      bmp.left
+		top:       -bmp.top
+		width:     bmp.width
+		height:    bmp.height
+		advance_x: advance_x
+		image:     image
+		has_image: true
+	}
 }

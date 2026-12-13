@@ -1,6 +1,24 @@
 module canvas
 
-// draw_glyph_run shares positioning and compositing across the native rasterizers.
+import math
+
+// draw_glyphs draws positioned glyphs: glyph i is placed at `origin + positions[i]`.
+// Text drawing and typeface/cache cleanup must run serially.
+pub fn (mut s RasterSurface) draw_glyphs(font Font, glyphs []u16, positions []Point, origin Point, paint Paint) ! {
+	if !is_finite_f32(font.size) || font.size < 0 || !is_finite_f32(font.scale_x)
+		|| !is_finite_f32(font.skew_x) || !matrix_is_finite(RasterMatrix.from(s.matrix))
+		|| !is_finite_f32(origin.x) || !is_finite_f32(origin.y) {
+		return error('gg.canvas: invalid text size or transform')
+	}
+	if !is_finite_f32(s.props.text_gamma) || s.props.text_gamma < 0
+		|| s.props.text_gamma >= 4 || !is_finite_f32(s.props.text_contrast)
+		|| s.props.text_contrast < 0 || s.props.text_contrast > 1 {
+		return error('gg.canvas: invalid text gamma or contrast')
+	}
+	s.draw_glyph_run(font, glyphs, positions, origin, paint)!
+}
+
+// draw_glyph_run does positioning and compositing for a run of glyphs.
 fn (mut s RasterSurface) draw_glyph_run(font Font, glyphs []u16, positions []Point, origin Point, paint Paint) ! {
 	if glyphs.len != positions.len {
 		return error('gg.canvas: ${glyphs.len} glyphs but ${positions.len} positions')
@@ -60,9 +78,9 @@ fn (mut s RasterSurface) draw_glyph_run(font Font, glyphs []u16, positions []Poi
 		if g.is_empty() || !g.has_image {
 			continue
 		}
-		rx := C.floorf(mapped.x)
-		ry := C.floorf(mapped.y)
-		if !check_glyph_position(rx, ry) {
+		rx := math.floor(f64(mapped.x))
+		ry := math.floor(f64(mapped.y))
+		if !check_glyph_position(f32(rx), f32(ry)) {
 			continue
 		}
 		s.blit_glyph_mask(g, int(rx), int(ry), color)
@@ -96,8 +114,8 @@ fn (r &ScalerRec) axis_alignment_for_h_text() AxisAlignment {
 fn pack_glyph_id(glyph u16, pt Point, mask_x u32, mask_y u32) u32 {
 	magic_x := f32(1 << 2)
 	magic_y := f32(1 << 20)
-	x := (pt.x - C.floorf(pt.x)) + f32(1)
-	y := (pt.y - C.floorf(pt.y)) + f32(1)
+	x := (pt.x - f32(math.floor(f64(pt.x)))) + f32(1)
+	y := (pt.y - f32(math.floor(f64(pt.y)))) + f32(1)
 	sub_x := u32(int(x * magic_x)) & mask_x
 	sub_y := u32(int(y * magic_y)) & mask_y
 	return u32(glyph) << 2 | sub_x | sub_y
