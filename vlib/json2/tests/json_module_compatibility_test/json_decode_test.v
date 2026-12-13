@@ -165,3 +165,12 @@ fn test_decode_error_message_should_have_enough_context_in_the_middle() {
 	}
 	assert false
 }
+
+struct Test {
+	a string
+}
+
+fn test_main() {
+	x := json2.decode[[]&Test]('[{"a":"a"}]') or { exit(1) }
+	assert x[0].a == 'a'
+}

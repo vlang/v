@@ -277,7 +277,6 @@ vlib/flag/flag_cli_test.v
 vlib/flag/flag_from_test.v
 vlib/flag/flag_parse_test.v
 vlib/flag/flag_test.v
-vlib/flag/flag_to_bool_test.v
 vlib/flag/flag_to_doc_test.v
 vlib/flag/flag_to_edge_case_1_test.v
 vlib/flag/flag_to_misc_test.v
@@ -318,15 +317,14 @@ vlib/json2/tests/decode_and_encode_struct_any_test.v
 vlib/json2/tests/decode_any_alias_test.v
 vlib/json2/tests/decode_array_test.v
 vlib/json2/tests/decode_custom_test.v
-vlib/json2/tests/decode_embed_reference_test.v
 vlib/json2/tests/decode_enum_test.v
 vlib/json2/tests/decode_map_any_regression_test.v
 vlib/json2/tests/decode_map_of_map_test.v
 vlib/json2/tests/decode_map_test.v
 vlib/json2/tests/decode_nested_object_same_kay_test.v
-vlib/json2/tests/decode_number_and_boolean_test.v
 vlib/json2/tests/decode_object_test.v
 vlib/json2/tests/decode_option_field_test.v
+vlib/json2/tests/decode_references_numbers_and_booleans_test.v
 vlib/json2/tests/decode_string_test.v
 vlib/json2/tests/decode_struct_test.v
 vlib/json2/tests/decoder_test.v
@@ -387,8 +385,7 @@ vlib/math/min_max_abs_test.v
 vlib/math/modulo_test.v
 vlib/math/square_test.v
 vlib/math/stats/stats_test.v
-vlib/math/unsigned/uint128_test.v
-vlib/math/unsigned/uint256_test.v
+vlib/math/unsigned/uint128_and_uint256_test.v
 vlib/math/vec/vec2_test.v
 vlib/math/vec/vec3_test.v
 vlib/math/vec/vec4_test.v
@@ -502,7 +499,6 @@ vlib/regex/regex_anchor_test.v
 vlib/regex/regex_complex_test.v
 vlib/regex/regex_test.v
 vlib/runtime/runtime_test.v
-vlib/runtime/used_memory_test.v
 vlib/semver/semver_test.v
 vlib/sokol/gfx/gfx_test.v
 vlib/stbi/stbi_test.v
@@ -2427,7 +2423,6 @@ vlib/db/sqlite/sqlite_orm_option_field_test.v
 vlib/db/sqlite/sqlite_orm_test.v
 vlib/json2/tests/json_module_compatibility_test/json_alias_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_anon_struct_test.v
-vlib/json2/tests/json_module_compatibility_test/json_decode_arr_ref_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_embed_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_option_alias_field_test.v
 vlib/json2/tests/old_json_compatibility/json_decode_struct_default_test.v

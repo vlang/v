@@ -1,3 +1,4 @@
+import flag
 import os
 
 const cli_test_dir = os.join_path(os.abs_path(os.vtmp_dir()), 'v_flag_cli_test_${os.getpid()}')
@@ -44,4 +45,24 @@ fn test_normal_usage() {
 	check_program(executable, '${source}.out', 'abc', 'def')
 	check_program(executable, '${source}.help.out', '--help')
 	check_program(executable, '${source}.version.out', '--version')
+}
+
+const gnu_args_bool_flags = ['--no-parallel', '--nocache', '--stay', '--nix']
+
+struct BoolConfig {
+	mix      bool
+	nix      bool
+	parallel bool = true @[long: 'no-parallel']
+	cache    bool        @[long: nocache]
+	no_stay  bool        @[long: 'stay']
+}
+
+fn test_bool_flags() {
+	bf, _ := flag.to_struct[BoolConfig](gnu_args_bool_flags, style: .long)!
+
+	assert bf.mix == false
+	assert bf.nix == true
+	assert bf.parallel == false
+	assert bf.cache == true
+	assert bf.no_stay == true
 }
