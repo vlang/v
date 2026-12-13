@@ -3,12 +3,12 @@ module complex
 import math
 
 fn test_positive_real_axis_powers_at_binary64_boundaries() {
-	exponents := [1023.0, 1024.0, -1074.0, -1075.0]
-	expected := [math.f64_from_bits(0x7fe0000000000000), math.inf(1), math.f64_from_bits(1), 0.0]
-	for im in [0.0, math.copysign(0, -1)] {
+	exponents := [1023.0, 1024.0, -1074.0, -1075.0]!
+	expected := [math.f64_from_bits(0x7fe0000000000000), math.inf(1), math.f64_from_bits(1), 0.0]!
+	for im in [0.0, math.copysign(0, -1)]! {
 		z := Complex{2, im}
 		for i, n in exponents {
-			for result in [z.pow(n), z.cpow(Complex{n, 0})] {
+			for result in [z.pow(n), z.cpow(Complex{n, 0})]! {
 				assert math.f64_bits(result.re) == math.f64_bits(expected[i])
 					|| c_runtime_rounds_half_subnormal_up(n, result.re)
 				assert math.f64_bits(result.im) == math.f64_bits(n * im)
@@ -31,7 +31,7 @@ fn c_runtime_rounds_half_subnormal_up(n f64, re f64) bool {
 }
 
 fn test_power_product_sum_scales_overflowing_sums_of_finite_products() {
-	for sign in [-1.0, 1.0] {
+	for sign in [-1.0, 1.0]! {
 		assert power_product_sum(sign * 1e308, 1, sign * 1e308, 1) == math.inf(int(sign))
 	}
 }
