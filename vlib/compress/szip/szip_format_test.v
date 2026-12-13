@@ -18,18 +18,11 @@ fn testsuite_end() {
 	os.rmdir_all(format_fixture_root) or {}
 }
 
-fn format_root(name string) string {
-	path := os.join_path(os.vtmp_dir(), 'szip_format_${os.getpid()}_${name}')
-	os.mkdir_all(path) or { panic(err) }
-	return path
-}
-
 fn entry_bytes(mut z szip.Zip, name string) ![]u8 {
 	z.open_entry(name)!
-	mut buf := []u8{len: int(z.size())}
-	n := z.read_entry_buf(buf.data, buf.len)!
+	data := z.read_entry_bytes()!
 	z.close_entry()
-	return buf[..n]
+	return data
 }
 
 fn u16_at(data []u8, pos int) int {
@@ -47,10 +40,7 @@ fn test_reads_zip64_entries_written_by_python() {
 	defer { z.close() }
 	assert z.total()! == 3
 	assert entry_bytes(mut z, 'dir/deflated.txt')! == 'zip64 deflated entry\n'.repeat(50).bytes()
-	mut want := []u8{len: 256}
-	for i in 0 .. 256 {
-		want[i] = u8(i)
-	}
+	want := []u8{len: 256, init: u8(index)}
 	assert entry_bytes(mut z, 'stored.bin')! == want
 	z.open_entry('dir/')!
 	assert z.is_dir()!
@@ -131,22 +121,24 @@ fn has_zip64_end(path string) bool {
 }
 
 fn test_zip64_end_records_are_written_from_0xffff_entries() {
-	root := format_root('many')
-	defer { os.rmdir_all(root) or {} }
 	// 0xffff entries cannot be counted by the 16-bit field, whose maximum value
 	// means "see the ZIP64 record", so they need one; one entry less does not.
-	ordinary := os.join_path(root, '65534.zip')
+	ordinary := os.join_path(format_fixture_root, '65534.zip')
 	mut writer := szip.open(ordinary, .no_compression, .write)!
 	// Open the writer before spawning so temporary names are generated serially.
 	worker := spawn write_entries(mut writer, 0xfffe)
 	boundary := zip64_boundary_archive()
 	worker.wait()
-	for i, path in [ordinary, boundary]! {
+	// Parsing the two central directories is independent.
+	paths := [ordinary, boundary]!
+	mut jobs := []thread !&szip.Zip{cap: paths.len}
+	for path in paths {
+		jobs << spawn szip.open_with_limits(path, .no_compression, .read_only, max_entries: 100_000)
+	}
+	for i, path in paths {
 		count := 0xfffe + i
 		assert has_zip64_end(path) == (count == 0xffff), '${count} entries'
-		mut z := szip.open_with_limits(path, .no_compression, .read_only,
-			max_entries: 100_000
-		)!
+		mut z := jobs[i].wait()!
 		assert z.total()! == count
 		assert entry_bytes(mut z, 'e${count - 1}')! == [u8((count - 1) % 251)]
 		z.close()
@@ -270,10 +262,11 @@ fn test_append_counts_existing_entries_against_the_total_size() {
 fn test_size_and_checksum_follow_the_written_bytes() {
 	mut w := szip.open(os.join_path(format_fixture_root, 'live.zip'), .default_compression, .write)!
 	w.open_entry('a.txt')!
-	w.write_entry('hel'.bytes())!
-	w.write_entry('lo'.bytes())!
+	data := 'hello'.bytes()
+	w.write_entry(data[..3])!
+	w.write_entry(data[3..])!
 	assert w.size() == 5
-	assert w.crc32() == crc32.sum('hello'.bytes())
+	assert w.crc32() == crc32.sum(data)
 	w.close()
 }
 
@@ -290,9 +283,7 @@ fn test_a_disk_number_without_zip64_field_is_rejected() {
 }
 
 fn test_a_zip64_end_record_with_a_wrong_size_is_rejected() {
-	root := format_root('record')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'many.zip')
+	path := os.join_path(format_fixture_root, 'wrong_size.zip')
 	mut bytes := os.read_bytes(zip64_boundary_archive())!
 	record := bytes.len - 22 - 20 - 56
 	assert u32_at(bytes, record) == 0x06064b50
@@ -361,7 +352,7 @@ fn test_an_invalid_dos_date_is_clamped_instead_of_panicking() {
 	mut bytes := os.read_bytes(path)!
 	central := int(u32_at(bytes, bytes.len - 6))
 	// 2024-02-31 in both headers.
-	for pos in [12, central + 14] {
+	for pos in [12, central + 14]! {
 		bytes[pos] = 0x5f
 		bytes[pos + 1] = 0x58
 	}
@@ -369,7 +360,8 @@ fn test_an_invalid_dos_date_is_clamped_instead_of_panicking() {
 	mut z := szip.open(path, .no_compression, .read_only)!
 	defer { z.close() }
 	z.open_entry('a')!
-	assert z.modified().year == 2024 && z.modified().month == 2 && z.modified().day == 29
+	modified := z.modified()
+	assert modified.year == 2024 && modified.month == 2 && modified.day == 29
 }
 
 fn test_dates_after_2038_round_trip_through_the_dos_fields() {
@@ -385,8 +377,8 @@ fn test_dates_after_2038_round_trip_through_the_dos_fields() {
 
 fn test_dos_times_are_local_time() {
 	// Winter and summer dates, so that a daylight saving offset is exercised.
-	for when in [time.unix(1704164646), time.unix(1720000006)] {
-		path := os.join_path(format_fixture_root, 'dos.zip')
+	path := os.join_path(format_fixture_root, 'dos.zip')
+	for when in [time.unix(1704164646), time.unix(1720000006)]! {
 		write_dated(path, time.unix(when.unix() + 70 * 365 * 86400))
 		mut z := szip.open(path, .no_compression, .read_only)!
 		z.open_entry('a')!
@@ -397,7 +389,7 @@ fn test_dos_times_are_local_time() {
 
 fn test_a_valid_stream_of_empty_blocks_is_read() {
 	path := os.join_path(format_fixture_root, 'empty.zip')
-	mut bytes := single_entry_bytes()!
+	bytes := single_entry_bytes()!
 	central := int(u32_at(bytes, bytes.len - 6))
 	header_end := 30 + u16_at(bytes, 26) + u16_at(bytes, 28)
 	// Replace the one byte stored entry by a deflated one: 300 empty stored
@@ -405,24 +397,24 @@ fn test_a_valid_stream_of_empty_blocks_is_read() {
 	// much longer than its content.
 	mut stream := [u8(0x00), 0x00, 0x00, 0xff, 0xff].repeat(300)
 	stream << [u8(0x01), 0x01, 0x00, 0xfe, 0xff, bytes[header_end]]
-	mut out := bytes[..header_end].clone()
-	out << stream
 	shift := stream.len - 1
-	mut cd := bytes[header_end + 1..].clone()
+	mut out := []u8{cap: bytes.len + shift}
+	out << bytes[..header_end]
+	out << stream
+	out << bytes[header_end + 1..]
 	out[8] = 8
 	out[18] = u8(stream.len)
 	out[19] = u8(stream.len >> 8)
-	cd_pos := central - header_end - 1
-	cd[cd_pos + 10] = 8
-	cd[cd_pos + 20] = u8(stream.len)
-	cd[cd_pos + 21] = u8(stream.len >> 8)
-	new_cd_offset := u32(central + shift)
-	end := cd.len - 22
-	cd[end + 16] = u8(new_cd_offset)
-	cd[end + 17] = u8(new_cd_offset >> 8)
-	cd[end + 18] = u8(new_cd_offset >> 16)
-	cd[end + 19] = u8(new_cd_offset >> 24)
-	out << cd
+	cd_pos := central + shift
+	out[cd_pos + 10] = 8
+	out[cd_pos + 20] = u8(stream.len)
+	out[cd_pos + 21] = u8(stream.len >> 8)
+	new_cd_offset := u32(cd_pos)
+	end := out.len - 22
+	out[end + 16] = u8(new_cd_offset)
+	out[end + 17] = u8(new_cd_offset >> 8)
+	out[end + 18] = u8(new_cd_offset >> 16)
+	out[end + 19] = u8(new_cd_offset >> 24)
 	os.write_file_array(path, out)!
 	mut z := szip.open(path, .no_compression, .read_only)!
 	defer { z.close() }
