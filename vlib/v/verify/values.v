@@ -80,7 +80,7 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 			return g.failure(node, 'if expression branches have different types')
 		}
 	}
-	if left.typ in [.void, .array, .text, .record] {
+	if left.typ in [.void, .array, .text, .record, .dictionary] {
 		return g.failure(node, 'if expression must produce a scalar value')
 	}
 	left = g.stored_value(left)
@@ -101,6 +101,9 @@ fn (mut g Generator) value_branch(id flat.NodeId, mut state State) !Value {
 
 fn (mut g Generator) value_statements(node &flat.Node, children []flat.NodeId, mut state State) !Value {
 	if children.len == 0 { return g.failure(node, 'empty value branch') }
+	saved := g.in_value_branch
+	g.in_value_branch = true
+	defer { g.in_value_branch = saved }
 	g.statements(children[..children.len - 1], mut state)!
 	last := g.a.node(children.last())
 	if last.kind == .if_expr { return g.if_value(last, mut state) }

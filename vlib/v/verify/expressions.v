@@ -142,6 +142,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.match_stmt { return g.scalar_match(node, true, mut state) }
 		.selector { return g.selector(node, mut state) }
 		.struct_init { return g.struct_literal(node, mut state) }
+		.or_expr { return g.handle_outcome(node, mut state) }
+		.map_init { return g.map_literal(node, mut state) }
+		.in_expr { return g.map_contains(node, mut state) }
 		.index { return g.sequence_index(node, mut state) }
 		.array_literal { return g.array_literal(node, false, mut state) }
 		.postfix {
@@ -217,7 +220,8 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	if left.typ == .void || right.typ == .void {
 		return g.failure(node, 'void expressions cannot be operands')
 	}
-	if left.typ in [.array, .text, .record] || right.typ in [.array, .text, .record] {
+	if left.typ in [.array, .text, .record, .dictionary] || right.typ in [.array, .text, .record,
+		.dictionary] {
 		return g.failure(node, 'container comparisons and operators are unsupported')
 	}
 	if op in [.eq, .ne, .lt, .le, .gt, .ge] {
