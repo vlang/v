@@ -71,7 +71,7 @@ fn test_string_metadata_recovers_after_malformed_escapes_and_preserves_values() 
 		r'"\udc00"':       'edb080'
 		r'"\ud800\u0041"': 'eda08041'
 	} {
-		assert decode_reuse[Any](input, mut buffer)!.str().bytes().hex() == expected
+		assert decode_reuse[Any](input, mut buffer)!.str().hex() == expected
 		check_metadata_tokens(input, buffer)
 		assert decode_reuse[string]('"plain"', mut buffer)! == 'plain'
 		check_metadata_tokens('"plain"', buffer)

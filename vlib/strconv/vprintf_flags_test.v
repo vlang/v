@@ -108,12 +108,12 @@ fn test_hex_keeps_all_64_bits_only_with_a_long_length_field() {
 
 fn test_char_is_written_as_utf8() {
 	unsafe {
-		assert strconv.v_sprintf('%c', rune(233)).bytes() == [u8(0xc3), 0xa9]
+		assert strconv.v_sprintf('%c', rune(233)) == '\xc3\xa9'
 		assert strconv.v_sprintf('%c', rune(233)) == 'é'
 		assert strconv.v_sprintf('%c', `é`) == 'é'
-		assert strconv.v_sprintf('%c', `€`).bytes() == [u8(0xe2), 0x82, 0xac]
+		assert strconv.v_sprintf('%c', `€`) == '\xe2\x82\xac'
 		assert strconv.v_sprintf('%c', `€`) == '€'
-		assert strconv.v_sprintf('%c', `😀`).bytes() == [u8(0xf0), 0x9f, 0x98, 0x80]
+		assert strconv.v_sprintf('%c', `😀`) == '\xf0\x9f\x98\x80'
 		assert strconv.v_sprintf('%c', `😀`) == '😀'
 		assert strconv.v_sprintf('[%c%c%c%c]', `a`, `é`, `€`, `😀`) == '[aé€😀]'
 		r := `ñ`
@@ -130,7 +130,7 @@ fn test_char_takes_a_rune_or_a_byte() {
 		assert strconv.v_sprintf('%c', b) == 'z'
 		assert strconv.v_sprintf('%c', 'hello'[1]) == 'e'
 		assert strconv.v_sprintf('%c%c|%c', u8(97), `b`, 99) == 'ab|c'
-		assert strconv.v_sprintf('%c', u8(0)).bytes() == [u8(0)]
+		assert strconv.v_sprintf('%c', u8(0)) == '\x00'
 		// a byte is a code point too, never a part of an UTF-8 sequence
 		assert strconv.v_sprintf('%c', u8(233)) == 'é'
 	}
@@ -138,13 +138,13 @@ fn test_char_takes_a_rune_or_a_byte() {
 
 fn test_char_that_is_not_a_code_point_is_replaced() {
 	unsafe {
-		replacement := [u8(0xef), 0xbf, 0xbd] // U+FFFD
-		assert strconv.v_sprintf('%c', 0x110000).bytes() == replacement
-		assert strconv.v_sprintf('%c', 0xd800).bytes() == replacement
-		assert strconv.v_sprintf('%c', 0xdfff).bytes() == replacement
-		assert strconv.v_sprintf('%c', -1).bytes() == replacement
-		assert strconv.v_sprintf('%c', 0xd7ff).bytes() == [u8(0xed), 0x9f, 0xbf]
-		assert strconv.v_sprintf('%c', 0x10ffff).bytes() == [u8(0xf4), 0x8f, 0xbf, 0xbf]
+		replacement := '\xef\xbf\xbd' // U+FFFD
+		assert strconv.v_sprintf('%c', 0x110000) == replacement
+		assert strconv.v_sprintf('%c', 0xd800) == replacement
+		assert strconv.v_sprintf('%c', 0xdfff) == replacement
+		assert strconv.v_sprintf('%c', -1) == replacement
+		assert strconv.v_sprintf('%c', 0xd7ff) == '\xed\x9f\xbf'
+		assert strconv.v_sprintf('%c', 0x10ffff) == '\xf4\x8f\xbf\xbf'
 	}
 }
 
@@ -188,14 +188,14 @@ fn test_string_precision() {
 fn test_string_precision_counts_runes() {
 	unsafe {
 		assert strconv.v_sprintf('%.2s', 'héllo') == 'hé'
-		assert strconv.v_sprintf('%.2s', 'héllo').bytes() == [u8(`h`), 0xc3, 0xa9]
+		assert strconv.v_sprintf('%.2s', 'héllo') == '\x68\xc3\xa9'
 		assert strconv.v_sprintf('%.3s', '日本語テキスト') == '日本語'
 		assert strconv.v_sprintf('%.1s', '😀😀') == '😀'
 		assert strconv.v_sprintf('%.9s', 'héllo') == 'héllo'
 		assert strconv.v_sprintf('[%5.2s]', 'héllo') == '[   hé]'
 		assert strconv.v_sprintf('[%-5.2s]', 'héllo') == '[hé   ]'
 		// a sequence that is cut short by the end of the string, is not read past that end
-		assert strconv.v_sprintf('%.2s', 'a\xe6').bytes() == [u8(`a`), 0xe6]
+		assert strconv.v_sprintf('%.2s', 'a\xe6') == '\x61\xe6'
 	}
 }
 
