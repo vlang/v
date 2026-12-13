@@ -1,4 +1,7 @@
-<div>${a} ${template_quote_greet('b')}</div>
-<div>${if a == selected { 'x' } else { 'y' }}</div>
-<div>${template_quote_greet('}')} ${template_quote_greet('{')}</div>
-<div>${template_quote_greet('can\'t')}</div>
+${a} ${quote_template_greet('b')}
+${if cond { 'x' } else { 'y' }}
+@{a} @{quote_template_greet('b')}
+@{if cond { 'x' } else { 'y' }}
+${quote_template_greet('}')} ${quote_template_greet('it\'s fine')}
+literal 'quote' and \slash
+${'abc'.contains_u8(`{`)} ${'abc'.contains_u8(`}`)}

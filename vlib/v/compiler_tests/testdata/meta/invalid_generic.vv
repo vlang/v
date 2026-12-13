@@ -1,0 +1,13 @@
+module main
+
+fn meta_generic_bad[T](value T, flag bool) int {
+	if flag {
+		return value + 'bad' // meta-error
+	}
+	return 17
+}
+
+fn main() {
+	value := $comptime(meta_generic_bad[int](7, false))
+	println(value)
+}

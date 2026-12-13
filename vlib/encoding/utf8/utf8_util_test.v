@@ -48,7 +48,7 @@ fn test_utf8_util() {
 
 fn test_get_rune_invalid_utf8() {
 	replacement := rune(0xfffd)
-	invalid := [u8(0xc1), 0xa1, `-`, 0xed, 0xa0, 0x80, `-`, 0xc3].bytestr()
+	invalid := '\xc1\xa1-\xed\xa0\x80-\xc3'
 	assert utf8.get_rune(invalid, 0) == replacement
 	assert utf8.get_rune(invalid, 1) == replacement
 	assert utf8.get_rune(invalid, 2) == `-`
@@ -106,18 +106,18 @@ fn test_decode_rune_at() {
 	check_decode_rune_at(c, 2, replacement, 1) // second byte of ©
 	check_decode_rune_at(c, 4, replacement, 1) // second byte of ★
 	check_decode_rune_at(c, 9, replacement, 1) // last byte of 🚀
-	check_decode_rune_at([u8(0xff)].bytestr(), 0, replacement, 1)
-	check_decode_rune_at([u8(0xf5), `a`].bytestr(), 0, replacement, 1)
-	check_decode_rune_at([u8(0xe2), 0x98].bytestr(), 0, replacement, 1) // truncated ★
-	check_decode_rune_at([u8(0xc1), 0xa1].bytestr(), 0, replacement, 1) // overlong
-	check_decode_rune_at([u8(0xed), 0xa0, 0x80].bytestr(), 0, replacement, 1) // surrogate
+	check_decode_rune_at('\xff', 0, replacement, 1)
+	check_decode_rune_at('\xf5a', 0, replacement, 1)
+	check_decode_rune_at('\xe2\x98', 0, replacement, 1) // truncated ★
+	check_decode_rune_at('\xc1\xa1', 0, replacement, 1) // overlong
+	check_decode_rune_at('\xed\xa0\x80', 0, replacement, 1) // surrogate
 	// a replacement rune that is really in the string has its own size of 3
 	check_decode_rune_at('�', 0, replacement, 3)
 	check_decode_rune_at('a�', 1, replacement, 3)
 }
 
 fn test_decode_rune_at_walks_a_string() {
-	s := 'a©' + [u8(0xff)].bytestr() + '★\x00🚀'
+	s := 'a©\xff★\x00🚀'
 	mut runes := []rune{}
 	mut sizes := []int{}
 	mut i := 0
@@ -137,16 +137,17 @@ fn test_decode_rune_at_walks_a_string() {
 }
 
 fn test_invalid_utf8_indexing_advances_one_byte() {
-	replacement := rune(0xfffd).str()
-	invalid := [u8(0xf5), `a`].bytestr()
+	replacement := '\uFFFD'
+	invalid := '\xf5a'
+	upper := '\xf5A'
 	assert utf8.get_rune(invalid, 0) == rune(0xfffd)
 	assert utf8.get_rune(invalid, 1) == `a`
 	assert utf8.len(invalid) == 2
 	assert utf8.raw_index(invalid, 0) == replacement
 	assert utf8.raw_index(invalid, 1) == 'a'
-	assert utf8.reverse(invalid) == 'a' + replacement
-	assert utf8.to_upper(invalid) == [u8(0xf5), `A`].bytestr()
-	assert utf8.to_lower([u8(0xf5), `A`].bytestr()) == invalid
+	assert utf8.reverse(invalid) == 'a\uFFFD'
+	assert utf8.to_upper(invalid) == upper
+	assert utf8.to_lower(upper) == invalid
 }
 
 fn test_raw_indexing() {
@@ -186,14 +187,16 @@ fn test_reverse_of_one_rune_matches_longer_strings() {
 	// Every one byte string is one rune: ASCII (NUL included) is kept, while a lone
 	// continuation byte, an invalid lead byte and a truncated lead byte are replaced.
 	for b in 0 .. 0x100 {
-		one := [u8(b)].bytestr()
+		bytes := [u8(b), 0]!
+		// Borrow the NUL-terminated storage for this iteration's one-byte string.
+		one := unsafe { tos(&bytes[0], 1) }
 		expected := if b < 0x80 { one } else { replacement }
 		assert utf8.len(one) == 1
 		assert utf8.reverse(one) == expected, 'byte 0x${b:02x}'
 		assert utf8.reverse('x' + one + 'y') == 'y' + expected + 'x', 'byte 0x${b:02x}'
 	}
 	// One valid rune of 2, 3 and 4 bytes is returned unchanged.
-	for valid in ['©', '★', '🚀'] {
+	for valid in ['©', '★', '🚀']! {
 		assert utf8.len(valid) == 1
 		assert utf8.reverse(valid) == valid
 		assert utf8.reverse('x' + valid + 'y') == 'y' + valid + 'x'
@@ -226,8 +229,8 @@ fn test_is_control() {
 		assert utf8.is_control(ra) == false
 	}
 
-	assert utf8.is_control('\x01'.runes()[0]) == true
-	assert utf8.is_control('\u0100'.runes()[0]) == false
+	assert utf8.is_control(rune(0x01)) == true
+	assert utf8.is_control(rune(0x0100)) == false
 }
 
 fn test_is_letter() {

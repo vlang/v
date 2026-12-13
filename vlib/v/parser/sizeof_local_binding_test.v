@@ -1,18 +1,12 @@
 module parser
 
-import os
 import v.flat
 import v.pref
 import v.token
 
 fn sizeof_local_parse(source string) &Parser {
-	root := os.join_path(os.vtmp_dir(), 'sizeof_local_parse_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, source) or { panic(err) }
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
+	p.parse_text('sizeof_local.v', source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	return p
 }

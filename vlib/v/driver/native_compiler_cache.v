@@ -7,10 +7,17 @@ import v.pref
 // arbitrary command can choose different tools or options on every invocation
 // while reporting the same --version. Its outputs stay local to the build.
 fn v3_native_compiler_cacheable(compiler string) bool {
+	return v3_native_compiler_cacheable_in_root(compiler, '')
+}
+
+fn v3_native_compiler_cacheable_in_root(compiler string, vroot string) bool {
 	path := os.find_abs_path_of_executable(compiler) or { return false }
 	resolved := os.real_path(path)
 	bundled := os.join_path('thirdparty', 'tcc', 'tcc.exe')
-	if resolved != os.real_path(os.join_path(@VEXEROOT, bundled))
+	// A standalone compiler can run from vlib/v or an output directory.
+	// Its selected bundled TinyCC belongs to the resolved source checkout.
+	if !(vroot != '' && resolved == os.real_path(os.join_path(vroot, bundled)))
+		&& resolved != os.real_path(os.join_path(@VEXEROOT, bundled))
 		&& resolved != os.real_path(os.join_path(os.dir(os.executable()), bundled)) {
 		if !v3_system_compiler_path(path, resolved) {
 			return false
@@ -46,12 +53,25 @@ fn v3_system_compiler_path(path string, resolved string) bool {
 // TinyCC's generated -B points at its own runtime files, not at an external
 // compiler or assembler. User-supplied -B is still checked before cache setup.
 fn v3_native_compiler_args_cacheable(compiler string, args []string) bool {
-	tinycc := pref.ccompiler_is_tinycc(compiler)
-	return !args.any(v3_native_compiler_option_is_opaque(it, tinycc))
+	mut has_search_prefix := false
+	for arg in args {
+		clean := arg.trim_space()
+		if v3_native_flag_is_opaque(clean) {
+			return false
+		}
+		has_search_prefix = has_search_prefix || v3_native_search_prefix_option(clean)
+	}
+	// Only `-B` depends on the kind of the compiler. Asking it starts the compiler, and the
+	// cache asks for every native object of a build: about 120 starts for a gg program.
+	return !has_search_prefix || pref.ccompiler_is_tinycc(compiler)
 }
 
 fn v3_native_compiler_option_is_opaque(flag string, tinycc bool) bool {
 	clean := flag.trim_space()
-	return v3_native_flag_is_opaque(clean)
-		|| (!tinycc && clean.starts_with('-B') && clean !in ['-Bstatic', '-Bdynamic'])
+	return v3_native_flag_is_opaque(clean) || (!tinycc && v3_native_search_prefix_option(clean))
+}
+
+// v3_native_search_prefix_option reports a `-B` search prefix, not a linker mode switch.
+fn v3_native_search_prefix_option(clean string) bool {
+	return clean.starts_with('-B') && clean !in ['-Bstatic', '-Bdynamic']
 }

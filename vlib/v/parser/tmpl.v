@@ -129,35 +129,22 @@ fn find_tmpl_balanced_end(line string, start int, open u8, close u8) int {
 	}
 	mut depth := 0
 	mut i := start
-	mut in_single_quote := false
-	mut in_double_quote := false
+	mut quote := u8(0)
 	for i < line.len {
 		ch := line[i]
 		if ch == `\\` {
 			i += 2
 			continue
 		}
-		if in_single_quote {
-			if ch == `'` {
-				in_single_quote = false
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
 			}
 			i++
 			continue
 		}
-		if in_double_quote {
-			if ch == `"` {
-				in_double_quote = false
-			}
-			i++
-			continue
-		}
-		if ch == `'` {
-			in_single_quote = true
-			i++
-			continue
-		}
-		if ch == `"` {
-			in_double_quote = true
+		if ch in [`'`, `"`, `\``] {
+			quote = ch
 			i++
 			continue
 		}
@@ -422,6 +409,21 @@ fn tmpl_line_content(line string, escape bool) string {
 	mut i := 0
 	for i < rewritten_line.len {
 		ch := rewritten_line[i]
+		if ch in [`$`, `@`] && i + 1 < rewritten_line.len && rewritten_line[i + 1] == `{` {
+			// Interpolation bodies are V expressions. Preserve their strings and escapes
+			// before escaping the surrounding literal template text.
+			expr_end := find_tmpl_balanced_end(rewritten_line, i + 1, `{`, `}`)
+			if expr_end != -1 {
+				if ch == `@` && escape {
+					tmpl_write_escaped_interpolation(mut sb, rewritten_line[i + 2..expr_end - 1])
+				} else {
+					sb.write_u8(`$`)
+					sb.write_string(rewritten_line[i + 1..expr_end])
+				}
+				i = expr_end
+				continue
+			}
+		}
 		match ch {
 			`\\` {
 				sb.write_string('\\\\')
@@ -442,17 +444,6 @@ fn tmpl_line_content(line string, escape bool) string {
 				if i + 1 < rewritten_line.len {
 					next := rewritten_line[i + 1]
 					if next == `{` {
-						expr_end := find_tmpl_balanced_end(rewritten_line, i + 1, `{`, `}`)
-						if expr_end != -1 {
-							if escape {
-								tmpl_write_escaped_interpolation(mut sb, rewritten_line[i + 2..expr_end - 1])
-							} else {
-								sb.write_u8(`$`)
-								sb.write_string(rewritten_line[i + 1..expr_end])
-							}
-							i = expr_end
-							continue
-						}
 						sb.write_u8(`$`)
 						i++
 						continue
@@ -486,16 +477,6 @@ fn tmpl_line_content(line string, escape bool) string {
 					sb.write_string(r'\@')
 					i += 2
 					continue
-				}
-				if i + 1 < rewritten_line.len && rewritten_line[i + 1] == `{` {
-					// Interpolation bodies are V code. Copy the whole balanced
-					// expression before escaping quotes and backslashes in literal text.
-					expr_end := find_tmpl_balanced_end(rewritten_line, i + 1, `{`, `}`)
-					if expr_end != -1 {
-						sb.write_string(rewritten_line[i..expr_end])
-						i = expr_end
-						continue
-					}
 				}
 			}
 			else {}

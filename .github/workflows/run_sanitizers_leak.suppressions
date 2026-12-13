@@ -32,6 +32,15 @@ leak:vmemory_block_grow
 # not scanned by LeakSanitizer, so each kept buffer is reported as a direct leak.
 leak:parser__read_batch_source
 
+# The parent index of a tree (flat.FlatAst.parents, its snapshots and the pages
+# of a fork) is C memory without the Boehm GC, so that worker arenas cannot
+# release it (see flat_memory.c.v). A -prealloc compiler keeps its trees, which
+# are in arena memory, until the process exits, so LeakSanitizer finds no
+# pointer to their indexes and reports each one as a direct leak. Builds with
+# the Boehm GC allocate the index from the GC, so no report comes from them.
+leak:flat__parent_storage
+leak:flat__parent_page_table_alloc
+
 # The goroutines runtime allocates the ucontext buffer of each goroutine, and of
 # the scheduler context of each worker thread, with C calloc. It keeps the buffer
 # until the process exits: a finished goroutine goes to a free list and its

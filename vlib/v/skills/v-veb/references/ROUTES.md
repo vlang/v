@@ -123,6 +123,9 @@ pub fn (app &App) index(mut ctx Context) veb.Result {
 }
 ```
 
+Inside a template interpolation, a brace in a rune literal belongs to the literal.
+For example, `` ${'abc'.contains_u8(`{`)} `` renders `false`.
+
 Live reload is enabled by compiling with `-d veb_livereload` (for example
 `v watch -d veb_livereload run .`). It applies to every HTML response that ends
 with `</html>`, from `$veb.html()` and `ctx.html()` alike.

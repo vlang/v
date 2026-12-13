@@ -68,6 +68,12 @@ fn main() {
     match unsafe { cstring_to_vstring(selected) } {
         "collection_fields" { probe_collection() }
         "sort_comparator" { probe_sort() }
+        "all" {
+            println("collection_fields")
+            probe_collection()
+            println("sort_comparator")
+            probe_sort()
+        }
         else {}
     }
 }
@@ -82,19 +88,24 @@ fn main() {
 
 	// Select the C caller before V's main so the exported and markused fixtures
 	// are still reachable solely from the separate native translation unit.
-	mut callers := '#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n'
+	mut callers := '#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n'
 	mut dispatch := '__attribute__((constructor)) static void verify_native_case(void) {
     const char *selected = getenv("FASTC_STRICT_NATIVE_CASE");
     if (!selected) abort();
+    const int run_all = strcmp(selected, "all") == 0;
 '
 	for name, entry in entries {
 		callers += 'extern int32_t ${entry}(void);\n'
-		dispatch += '    if (strcmp(selected, "${name}") == 0) {
-        if (${entry}() != 42) abort();
-        return;
+		dispatch += '    if (run_all || strcmp(selected, "${name}") == 0) {
+        if (${entry}() != 42) {
+            fputs("strict FastC native case failed: ${name}\\n", stderr);
+            abort();
+        }
+        if (!run_all) return;
     }
 '
 	}
+	dispatch += '    if (run_all) return;\n'
 	if target_headers {
 		dispatch += '    abort();\n'
 	} else {
@@ -124,13 +135,34 @@ fn main() {
 	return program
 }
 
-fn run_fastc_strict_native_case(name string, target_headers bool) os.Result {
-	program := fastc_strict_native_program(target_headers) or { panic(err) }
+fn run_fastc_strict_native_program(program string, name string) string {
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
 		'FASTC_STRICT_NATIVE_CASE': name
 	})
-	assert run.exit_code == 0, '${name}, target headers ${target_headers}: ${run.output}'
-	return run
+	assert run.exit_code == 0, '${name} (${program}): ${run.output}'
+	return run.output
+}
+
+fn run_fastc_strict_native_case(name string, target_headers bool) {
+	program := fastc_strict_native_program(target_headers) or { panic(err) }
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		output := run_fastc_strict_native_program(program, name)
+		if name in ['collection_fields', 'sort_comparator'] {
+			assert output.trim_space() == '42', output
+		}
+		return
+	}
+	completion := '${program}.passed'
+	if os.is_file(completion) {
+		return
+	}
+	// The native entries use local state or reset their probe-specific C counters.
+	output := run_fastc_strict_native_program(program, 'all')
+	if !target_headers {
+		assert output.trim_space().split_into_lines() == ['collection_fields', '42', 'sort_comparator',
+			'42'], output
+	}
+	os.write_file(completion, '') or { panic(err) }
 }
 
 fn fastc_strict_native_c_source(target_headers bool) string {
@@ -140,8 +172,7 @@ fn fastc_strict_native_c_source(target_headers bool) string {
 
 fn test_fastc_collection_field_defaults_preserve_storage_width() {
 	$if macos || linux {
-		run := run_fastc_strict_native_case('collection_fields', false)
-		assert run.output.trim_space() == '42', run.output
+		run_fastc_strict_native_case('collection_fields', false)
 	}
 }
 
@@ -150,8 +181,7 @@ fn test_fastc_sort_comparator_returns_the_platform_int() {
 	$if macos || linux {
 		c_source := fastc_strict_native_c_source(false)
 		assert c_source.contains('${fastc_platform_int_c_type} v_fastc_sort_Item_'), c_source
-		run := run_fastc_strict_native_case('sort_comparator', false)
-		assert run.output.trim_space() == '42', run.output
+		run_fastc_strict_native_case('sort_comparator', false)
 	}
 }
 

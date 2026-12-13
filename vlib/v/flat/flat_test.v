@@ -487,6 +487,19 @@ fn test_replacing_a_node_before_the_first_parent_lookup_of_a_worker() {
 	assert worker.parent(replacement) == outer
 }
 
+fn test_installing_a_dense_parent_index_replaces_an_unmaterialized_fork() {
+	mut base := FlatAst.new()
+	original := base.add_val(.ident, 'original')
+	replacement := base.add_val(.ident, 'replacement')
+	outer := parents_test_paren(mut base, original)
+	mut worker := parents_test_worker(&base)
+	worker.children[0] = replacement
+	worker.install_parent_index([empty_node, outer, empty_node])
+	assert worker.parent(original) == empty_node
+	assert worker.parent(replacement) == outer
+	assert base.parent(original) == outer
+}
+
 fn test_forked_tree_starts_from_the_parents_of_its_base() {
 	mut base := FlatAst.new()
 	leaf := base.add_val(.ident, 'leaf')
@@ -540,4 +553,78 @@ fn test_forked_parents_copy_only_written_pages() {
 	nested.free_parents()
 	worker.free_parents()
 	base.free_parents()
+}
+
+struct ParentsTestFork {
+	base           FlatAst
+	worker         FlatAst
+	original       NodeId
+	replacement    NodeId
+	outer          NodeId
+	untouched      NodeId
+	untouched_wrap NodeId
+}
+
+// parents_test_fork builds a fork whose first parent page is private. The page
+// is reachable only through the fork's page table once this returns.
+@[noinline]
+fn parents_test_fork() &ParentsTestFork {
+	mut base := FlatAst.new()
+	original := base.add_val(.ident, 'original')
+	replacement := base.add_val(.ident, 'replacement')
+	outer := parents_test_paren(mut base, original)
+	for _ in 0 .. parent_page_size {
+		base.add_node(Node{ kind: .ident })
+	}
+	untouched := base.add_val(.ident, 'untouched')
+	untouched_wrap := parents_test_paren(mut base, untouched)
+	mut worker := parents_test_worker(&base)
+	worker.set_child_slot(outer, worker.nodes[int(outer)].children_start, replacement)
+	return &ParentsTestFork{
+		base:           base
+		worker:         worker
+		original:       original
+		replacement:    replacement
+		outer:          outer
+		untouched:      untouched
+		untouched_wrap: untouched_wrap
+	}
+}
+
+// parents_test_clobber_stack overwrites the stack that parents_test_fork used.
+@[noinline]
+fn parents_test_clobber_stack() int {
+	mut words := [4096]u64{}
+	for i in 0 .. words.len {
+		words[i] = u64(i)
+	}
+	return int(words[words.len - 1])
+}
+
+fn test_parent_index_is_collector_memory_that_survives_collections() {
+	t := parents_test_fork()
+	$if gcboehm ? {
+		$if !gcboehm_leak ? {
+			// The collector owns the index, so a tree that is dropped without
+			// free_parents does not leak it. A weak reference needs the base of a
+			// collectable allocation.
+			assert unsafe { gc_weak_reference(t.base.parents.data) } != none
+			assert unsafe { gc_weak_reference(t.base.parents_snapshot.data) } != none
+			assert unsafe { gc_weak_reference(t.worker.parent_pages) } != none
+		}
+		// The collector finds the pages of the fork through its page table.
+		assert parents_test_clobber_stack() == 4095
+		gc_collect()
+		for _ in 0 .. 64 {
+			garbage := parent_storage(parent_page_size)
+			unsafe { vmemset(garbage.data, 0x07, parent_page_size * int(sizeof(NodeId))) }
+		}
+	}
+	mut worker := t.worker
+	assert worker.parent(t.original) == empty_node
+	assert worker.parent(t.replacement) == t.outer
+	assert worker.parent(t.untouched) == t.untouched_wrap
+	mut base := t.base
+	assert base.parent(t.original) == t.outer
+	assert base.parent(t.untouched) == t.untouched_wrap
 }

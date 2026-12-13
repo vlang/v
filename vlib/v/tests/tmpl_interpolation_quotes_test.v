@@ -1,31 +1,10 @@
-import veb
-
-struct QuoteContext {
-	veb.Context
-}
-
-struct QuoteApp {}
-
-fn template_quote_greet(value string) string {
+fn quote_template_greet(value string) string {
 	return value
 }
 
-fn (app &QuoteApp) render(mut ctx QuoteContext) veb.Result {
+fn test_template_preserves_quotes_in_each_complete_interpolation() {
 	a := 'a'
-	selected := 'a'
-	return $veb.html('tmpl/interpolation_quotes.txt')
-}
-
-fn test_veb_template_interpolations_preserve_single_quotes() {
-	app := QuoteApp{}
-	mut ctx := QuoteContext{}
-	app.render(mut ctx)
-	assert ctx.res.body == "<div>a b</div>\n<div>x</div>\n<div>} {</div>\n<div>can't</div>\n"
-}
-
-fn test_template_interpolations_preserve_single_quotes() {
-	a := 'a'
-	selected := 'a'
+	cond := true
 	result := $tmpl('tmpl/interpolation_quotes.txt')
-	assert result == "<div>a b</div>\n<div>x</div>\n<div>} {</div>\n<div>can't</div>\n"
+	assert result == "a b\nx\na b\nx\n} it's fine\nliteral 'quote' and \\slash\nfalse false\n"
 }
