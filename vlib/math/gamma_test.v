@@ -4,7 +4,7 @@ module math
 // return value must be returned unchanged for every input.
 fn test_log_gamma_drops_the_sign_of_log_gamma_sign() {
 	for x in [f64(0.5), 1.0, 2.0, 5.0, 10.0, 0.25, 3.5, 100.0, 1e-5, 1e-30, -0.5, -1.5, -2.5, -3.5,
-		-100.5] {
+		-100.5]! {
 		lg, _ := log_gamma_sign(x)
 		assert log_gamma(x) == lg
 	}
@@ -12,7 +12,7 @@ fn test_log_gamma_drops_the_sign_of_log_gamma_sign() {
 
 // For positive arguments where Gamma(x) > 0, log(Gamma(x)) is exactly the log-gamma.
 fn test_log_gamma_equals_log_of_gamma() {
-	for x in [f64(0.5), 1.0, 2.0, 5.0, 0.25, 3.5, 1e-5, 1e-30] {
+	for x in [f64(0.5), 1.0, 2.0, 5.0, 0.25, 3.5, 1e-5, 1e-30]! {
 		assert tolerance(log_gamma(x), log(gamma(x)), 1e-15)
 	}
 	assert log_gamma(1.0) == 0.0
@@ -25,7 +25,7 @@ fn test_log_gamma_equals_log_of_gamma() {
 
 // exp(log_gamma(x)) recovers |Gamma(x)|, and the sign is what log_gamma_sign carries.
 fn test_exp_of_log_gamma_is_the_absolute_gamma() {
-	for x in [f64(0.5), 1.5, 2.5, 5.0, 10.0, 100.0] {
+	for x in [f64(0.5), 1.5, 2.5, 5.0, 10.0, 100.0]! {
 		_, sgn := log_gamma_sign(x)
 		recovered := exp(log_gamma(x))
 		assert tolerance(recovered, abs(gamma(x)), 1e-13)

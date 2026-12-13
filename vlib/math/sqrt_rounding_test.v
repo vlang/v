@@ -21,7 +21,7 @@ fn test_sqrt_rounding_and_finite_extremes() {
 }
 
 fn test_sqrt_preserves_special_values() {
-	for value in [u64(0), sign_mask, uvinf] {
+	for value in [u64(0), sign_mask, uvinf]! {
 		assert f64_bits(sqrt(f64_from_bits(value))) == value
 	}
 	assert is_nan(sqrt(-1.0))
