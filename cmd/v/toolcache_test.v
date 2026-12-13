@@ -2260,8 +2260,12 @@ fn test_an_entry_planted_in_a_formerly_writable_root_is_never_executed() {
 		os.mkdir_all(old_root)!
 		os.chmod(v_dir, 0o775)!
 		os.chmod(old_root, 0o775)!
-		key := tool_cache_key(vexe, probe_tool, tool_key_sources(source), external_tool_build_args(probe_tool,
-			[]))
+		build_args := external_tool_build_args(probe_tool, [])
+		key := tool_cache_key(vexe, probe_tool, tool_key_sources(source), [
+			...build_args,
+			'-d',
+			'v_cached_tool',
+		])
 		entry_dir := tool_cache_entry_dir_for_uid(old_root, probe_tool, key, os.getuid())
 		os.mkdir(entry_dir)!
 		planted := os.join_path(entry_dir, probe_tool)

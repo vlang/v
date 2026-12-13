@@ -260,6 +260,7 @@ pub fn read_file(path string) !string {
 }
 
 // truncate changes the size of the file located in `path` to `len`.
+// Existing bytes are preserved when shrinking, and extensions are filled with zero bytes.
 // Note that changing symbolic links on Windows only works as admin.
 pub fn truncate(path string, len u64) ! {
 	$if freestanding || syscalls {
@@ -275,7 +276,7 @@ pub fn truncate(path string, len u64) ! {
 			w_path := path.to_wide()
 			// to_wide allocates a buffer that nothing else holds, so it is freed here.
 			defer { unsafe { free(w_path) } }
-			fp := C._wopen(w_path, o_wronly | o_trunc, 0)
+			fp := C._wopen(w_path, o_wronly, 0)
 			if fp < 0 {
 				return error_posix()
 			}
@@ -286,7 +287,7 @@ pub fn truncate(path string, len u64) ! {
 				return error_posix()
 			}
 		} $else {
-			fp := C.open(&char(path.str), o_wronly | o_trunc | C.O_CLOEXEC, 0)
+			fp := C.open(&char(path.str), o_wronly | C.O_CLOEXEC, 0)
 			if fp < 0 {
 				return error_posix()
 			}

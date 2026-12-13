@@ -124,8 +124,6 @@ fn test_failed_interface_casts_panic() {
 	source := os.join_path(dir, 'main.v')
 	program := os.join_path(dir, 'program' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, '
-import os
-
 interface Animal {
 	name() string
 }
@@ -288,7 +286,7 @@ fn check_interface_cast(mode string) {
 }
 
 fn main() {
-	mode := os.args[1]
+	mode := arguments()[1]
 	match mode {
 		"value", "pointer", "concrete_error", "ok" { check_concrete_cast(mode) }
 		"enum", "fixed" { check_enum_cast(mode) }

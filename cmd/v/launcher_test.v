@@ -629,3 +629,21 @@ fn test_host_tool_filters_preserve_other_option_operands() {
 	assert external_tool_compile_args('vtest', prefix) == ['-cc', 'clang', '-cflags', '-arch',
 		'-cflags', 'arm64']
 }
+
+fn test_standalone_pgo_only_runs_the_in_tree_compiler() {
+	root := os.real_path(@VEXEROOT)
+	source := os.join_path(root, 'vlib', 'v', 'v.v')
+	flags := ['-gc', 'none', '-prealloc', '-prod', '-o', 'v3']
+	assert standalone_pgo_requested([...flags, source], root)
+	assert standalone_pgo_requested(['-cc', 'clang', '-nocache', ...flags, source], root)
+	assert !standalone_pgo_requested([...flags, os.join_path(root, 'cmd', 'v', 'v.v')], root)
+	assert !standalone_pgo_requested([...flags, source], os.dir(root))
+	assert !standalone_pgo_requested(['-o', 'v3', source], root)
+	for output in ['-', 'file.c', 'file.o', 'file.js', 'file.wasm'] {
+		assert !standalone_pgo_requested(['-prod', '-o', output, source], root)
+	}
+	for extra in [['run'], ['-check'], ['-no-prod-options'], ['-parallel-cc'], ['-os', 'linux'],
+		['-cflags', '-fprofile-use=external'], ['-d', 'custom'], ['-o', 'second'], ['-cc']] {
+		assert !standalone_pgo_requested([...flags, ...extra, source], root), extra.str()
+	}
+}
