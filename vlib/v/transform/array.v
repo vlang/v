@@ -2067,13 +2067,23 @@ fn (mut t Transformer) clone_borrowed_array_append_many_value(source_id flat.Nod
 // clone emitted here; this only materializes it.
 fn (mut t Transformer) clone_borrowed_projection(source_id flat.NodeId, value flat.NodeId, typ_id u32) flat.NodeId {
 	if !t.borrowed_projection_clone_required(source_id, typ_id) { return value }
-	if cloned := t.clone_fixed_array_slice_projection(source_id, value, typ_id) { return cloned }
+	// Passing a value of an embedding type where the embedded type is expected
+	// is an implicit upcast at the C boundary. Project to the embedded field
+	// first, or the clone reads the derived struct as the embedded one.
+	mut value_id := value
+	source_type_id := t.node_type(source_id)
+	if t.trim_pointer_type(source_type_id) != t.trim_pointer_type(typ_id) {
+		if projected := t.embedded_receiver_base_for_type(value_id, source_type_id, typ_id) {
+			value_id = projected
+		}
+	}
+	if cloned := t.clone_fixed_array_slice_projection(source_id, value_id, typ_id) { return cloned }
 	if source_base_id := t.owned_rvalue_slice_source(source_id) {
-		if cloned := t.clone_owned_rvalue_slice_projection(value, source_base_id, typ_id) {
+		if cloned := t.clone_owned_rvalue_slice_projection(value_id, source_base_id, typ_id) {
 			return cloned
 		}
 	}
-	return t.make_compiler_default_borrowed_clone_value(value, typ_id, true)
+	return t.make_compiler_default_borrowed_clone_value(value_id, typ_id, true)
 }
 
 // A fixed-array slice already receives an independent clone at this boundary.
