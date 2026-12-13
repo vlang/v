@@ -554,8 +554,10 @@ fn test_anim_static_rejected() ! {
 // --- malformed animation framing ---------------------------------------------
 
 fn chunk_bytes(fourcc string, payload []u8) []u8 {
-	mut c := []u8{}
-	c << fourcc.bytes()
+	mut c := []u8{cap: fourcc.len + 4 + payload.len}
+	for b in fourcc {
+		c << b
+	}
 	c << le32(payload.len)
 	c << payload
 	return c
@@ -726,18 +728,22 @@ fn le32(v int) []u8 {
 }
 
 fn riff_wrap(fourcc string, chunks [][]u8) []u8 {
-	mut body := []u8{}
-	body << fourcc.bytes()
+	mut size := fourcc.len
 	for c in chunks {
-		body << c
+		size += c.len + c.len % 2
+	}
+	mut out := []u8{cap: 8 + size}
+	out << 'RIFF'.bytes()
+	out << le32(size)
+	for b in fourcc {
+		out << b
+	}
+	for c in chunks {
+		out << c
 		if c.len % 2 == 1 {
-			body << u8(0)
+			out << u8(0)
 		}
 	}
-	mut out := []u8{}
-	out << 'RIFF'.bytes()
-	out << le32(body.len)
-	out << body
 	return out
 }
 
@@ -755,11 +761,7 @@ fn test_malformed_bad_riff_magic() ! {
 }
 
 fn test_malformed_bad_webp_fourcc() ! {
-	mut d := []u8{}
-	d << 'RIFF'.bytes()
-	d << le32(4)
-	d << 'XXXX'.bytes()
-	expect_fail(d, 'bad fourcc')!
+	expect_fail(riff_wrap('XXXX', []), 'bad fourcc')!
 }
 
 fn test_malformed_too_short() ! {
@@ -776,18 +778,12 @@ fn test_malformed_riff_size_exceeds() ! {
 
 fn test_malformed_no_image_chunk() ! {
 	// VP8X only, no image chunk.
-	mut vp8x := []u8{}
-	vp8x << 'VP8X'.bytes()
-	vp8x << le32(10)
-	vp8x << [u8(0), 0, 0, 0, 9, 0, 0, 9, 0, 0]
+	vp8x := chunk_bytes('VP8X', [u8(0), 0, 0, 0, 9, 0, 0, 9, 0, 0])
 	expect_fail(riff_wrap('WEBP', [vp8x]), 'no image chunk')!
 }
 
 fn test_malformed_vp8l_bad_signature() ! {
-	mut vp8l := []u8{}
-	vp8l << 'VP8L'.bytes()
-	vp8l << le32(4)
-	vp8l << [u8(0x00), 0, 0, 0]
+	vp8l := chunk_bytes('VP8L', [u8(0x00), 0, 0, 0])
 	expect_fail(riff_wrap('WEBP', [vp8l]), 'vp8l bad sig')!
 }
 
@@ -798,20 +794,14 @@ fn test_malformed_vp8l_bad_version() ! {
 	bits |= (0) << 14 // height-1 = 0
 	bits |= (0) << 28 // alpha
 	bits |= (1) << 29 // version = 1
-	mut vp8l := []u8{}
-	vp8l << 'VP8L'.bytes()
-	vp8l << le32(5)
-	vp8l << [u8(0x2f), u8(bits & 0xff), u8((bits >> 8) & 0xff), u8((bits >> 16) & 0xff),
-		u8((bits >> 24) & 0xff)]
+	vp8l := chunk_bytes('VP8L', [u8(0x2f), u8(bits & 0xff), u8((bits >> 8) & 0xff),
+		u8((bits >> 16) & 0xff), u8((bits >> 24) & 0xff)])
 	expect_fail(riff_wrap('WEBP', [vp8l]), 'vp8l bad version')!
 }
 
 fn test_malformed_vp8_non_keyframe() ! {
 	// frame header with keyframe bit set (bit0=1 => not keyframe)
-	mut vp8 := []u8{}
-	vp8 << 'VP8 '.bytes()
-	vp8 << le32(4)
-	vp8 << [u8(0x01), 0, 0, 0]
+	vp8 := chunk_bytes('VP8 ', [u8(0x01), 0, 0, 0])
 	expect_fail(riff_wrap('WEBP', [vp8]), 'vp8 non-keyframe')!
 }
 
@@ -820,58 +810,31 @@ fn test_malformed_vp8_bad_codeword() ! {
 	mut body := []u8{}
 	body << [u8(0x10), 0, 0] // keyframe=0, show=1
 	body << [u8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // wrong code word + dims
-	mut vp8 := []u8{}
-	vp8 << 'VP8 '.bytes()
-	vp8 << le32(body.len)
-	vp8 << body
+	vp8 := chunk_bytes('VP8 ', body)
 	expect_fail(riff_wrap('WEBP', [vp8]), 'vp8 bad codeword')!
 }
 
 fn test_malformed_vp8x_reserved_bytes() ! {
-	mut vp8x := []u8{}
-	vp8x << 'VP8X'.bytes()
-	vp8x << le32(10)
-	vp8x << [u8(0), 1, 0, 0, 9, 0, 0, 9, 0, 0] // reserved byte nonzero
-	mut vp8l := []u8{}
-	vp8l << 'VP8L'.bytes()
-	vp8l << le32(4)
-	vp8l << [u8(0x2f), 0, 0, 0]
+	vp8x := chunk_bytes('VP8X', [u8(0), 1, 0, 0, 9, 0, 0, 9, 0, 0]) // reserved byte nonzero
+	vp8l := chunk_bytes('VP8L', [u8(0x2f), 0, 0, 0])
 	expect_fail(riff_wrap('WEBP', [vp8x, vp8l]), 'vp8x reserved')!
 }
 
 fn test_malformed_vp8x_reserved_flags() ! {
-	mut vp8x := []u8{}
-	vp8x << 'VP8X'.bytes()
-	vp8x << le32(10)
-	vp8x << [u8(0xC1), 0, 0, 0, 9, 0, 0, 9, 0, 0] // reserved flag bits set
-	mut vp8l := []u8{}
-	vp8l << 'VP8L'.bytes()
-	vp8l << le32(4)
-	vp8l << [u8(0x2f), 0, 0, 0]
+	vp8x := chunk_bytes('VP8X', [u8(0xC1), 0, 0, 0, 9, 0, 0, 9, 0, 0]) // reserved flag bits set
+	vp8l := chunk_bytes('VP8L', [u8(0x2f), 0, 0, 0])
 	expect_fail(riff_wrap('WEBP', [vp8x, vp8l]), 'vp8x reserved flags')!
 }
 
 fn test_malformed_alph_without_vp8x() ! {
-	mut vp8 := []u8{}
-	vp8 << 'VP8 '.bytes()
-	vp8 << le32(4)
-	vp8 << [u8(0x10), 0, 0, 0]
-	mut alph := []u8{}
-	alph << 'ALPH'.bytes()
-	alph << le32(1)
-	alph << [u8(0)]
+	vp8 := chunk_bytes('VP8 ', [u8(0x10), 0, 0, 0])
+	alph := chunk_bytes('ALPH', [u8(0)])
 	expect_fail(riff_wrap('WEBP', [vp8, alph]), 'alph without vp8x')!
 }
 
 fn test_malformed_animation_rejected() ! {
-	mut anmf := []u8{}
-	anmf << 'ANMF'.bytes()
-	anmf << le32(4)
-	anmf << [u8(0), 0, 0, 0]
-	mut vp8l := []u8{}
-	vp8l << 'VP8L'.bytes()
-	vp8l << le32(4)
-	vp8l << [u8(0x2f), 0, 0, 0]
+	anmf := chunk_bytes('ANMF', [u8(0), 0, 0, 0])
+	vp8l := chunk_bytes('VP8L', [u8(0x2f), 0, 0, 0])
 	expect_fail(riff_wrap('WEBP', [anmf, vp8l]), 'animation rejected')!
 }
 
