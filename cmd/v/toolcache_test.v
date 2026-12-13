@@ -3,6 +3,7 @@
 // that can be found in the LICENSE file.
 module main
 
+import crypto.sha256
 import os
 import os.filelock
 import time
@@ -32,6 +33,18 @@ const toolcache_lock_probe_env = 'VTEST_TOOLCACHE_LOCK_PROBE'
 // use such a binary instead of rebuilding the tool, but must ignore one left
 // over from an older build, which need not match the current sources.
 fn test_bundled_tool_binary_release_and_stale() {
+	mut saved := map[string]string{}
+	for key in ambient_build_variables {
+		if value := os.getenv_opt(key) {
+			saved[key] = value
+			os.unsetenv(key)
+		}
+	}
+	defer {
+		for key, value in saved {
+			os.setenv(key, value, true)
+		}
+	}
 	base := os.join_path(os.vtmp_dir(), 'vls_bundled_${os.getpid()}_${time.now().unix_nano()}')
 	os.mkdir_all(os.join_path(base, 'cmd', 'tools')) or { panic(err) }
 	defer {
@@ -44,13 +57,33 @@ fn test_bundled_tool_binary_release_and_stale() {
 	os.write_file(tool, 'tool') or { panic(err) }
 	os.write_file(source, 'fn main() {}\n') or { panic(err) }
 	$if !windows {
-		os.system('chmod +x "${tool}"')
+		os.chmod(tool, 0o755)!
 	}
 	now := time.now().unix()
 	os.utime(compiler, now - 10, now - 10) or { panic(err) }
 	os.utime(tool, now, now) or { panic(err) }
 	os.utime(source, now - 20, now - 20) or { panic(err) }
-	found := bundled_tool_binary(base, 'vfmt', source, compiler) or {
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	dep := os.join_path(base, 'vlib', 'fmt', 'fmt.v')
+	os.mkdir_all(os.dir(dep))!
+	os.write_file(dep, 'module fmt\n')!
+	manifest := os.join_path(base, 'cmd', 'tools', 'vfmt.sources')
+	lines := [
+		'f ${sha256.hexhash(os.read_file(source)!)} cmd/tools/vfmt.v',
+		'f ${sha256.hexhash(os.read_file(dep)!)} vlib/fmt/fmt.v',
+		'd ${dir_stamp(os.dir(dep))} vlib/fmt',
+		'end',
+	]
+	os.write_file(manifest, lines.join('\n') + '\n')!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, ['-g']) == none
+	os.write_file(dep, 'module xyz\n')!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	os.write_file(dep, 'module fmt\n')!
+	extra := os.join_path(os.dir(dep), 'extra.v')
+	os.write_file(extra, 'module fmt\n')!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	os.rm(extra)!
+	found := bundled_tool_binary(base, 'vfmt', source, compiler, []) or {
 		assert false, 'a release tool must be found'
 		return
 	}
@@ -58,11 +91,11 @@ fn test_bundled_tool_binary_release_and_stale() {
 	// Editing a tool source after packaging must invalidate the bundle even
 	// though the compiler timestamp did not change.
 	os.utime(source, now + 1, now + 1) or { panic(err) }
-	assert bundled_tool_binary(base, 'vfmt', source, compiler) == none, 'a bundle with newer sources is ignored'
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none, 'a bundle with newer sources is ignored'
 	os.utime(source, now - 20, now - 20) or { panic(err) }
 	os.utime(tool, now - 20, now - 20) or { panic(err) }
-	assert bundled_tool_binary(base, 'vfmt', source, compiler) == none, 'a stale bundled tool is ignored'
-	assert bundled_tool_binary(base, 'missing', source, compiler) == none, 'a missing tool is not found'
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none, 'a stale bundled tool is ignored'
+	assert bundled_tool_binary(base, 'missing', source, compiler, []) == none, 'a missing tool is not found'
 	// access(X_OK) also accepts a directory on Unix; that must not be launched.
 	tool_dir := os.join_path(base, 'cmd', 'tools', 'vdoc')
 	os.mkdir_all(tool_dir)!
@@ -71,7 +104,7 @@ fn test_bundled_tool_binary_release_and_stale() {
 	os.utime(compiler, now - 40, now - 40) or { panic(err) }
 	os.utime(tool_dir, now, now) or { panic(err) }
 	os.utime(dir_source, now - 20, now - 20) or { panic(err) }
-	assert bundled_tool_binary(base, 'vdoc', dir_source, compiler) == none, 'a directory is not a bundled tool'
+	assert bundled_tool_binary(base, 'vdoc', dir_source, compiler, []) == none, 'a directory is not a bundled tool'
 	// An explicit cache opt-out must bypass the bundle as well.
 	previous := os.getenv_opt(tool_cache_disable_env) or { '' }
 	os.setenv(tool_cache_disable_env, '1', true)
@@ -83,7 +116,7 @@ fn test_bundled_tool_binary_release_and_stale() {
 		}
 	}
 	os.utime(tool, now + 10, now + 10) or { panic(err) }
-	assert bundled_tool_binary(base, 'vfmt', source, compiler) == none, 'VTOOLS_NO_CACHE bypasses a bundle'
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none, 'VTOOLS_NO_CACHE bypasses a bundle'
 }
 
 // Reuse the test executable for a bounded pruning probe. Reading a planted FIFO used to

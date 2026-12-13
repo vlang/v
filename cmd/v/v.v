@@ -568,18 +568,11 @@ fn find_external_tool_source(base string) ?string {
 	return none
 }
 
-// bundled_tool_binary returns the tool executable shipped next to the tool's
-// source in a release. Release archives build the tools alongside the
-// compiler, so such a binary is already compiled for this exact compiler and
-// needs neither the tool cache nor a self-hosted build at first use.
-//
-// A bundle is only reused when it still matches what it was built from: the
-// cache must be enabled, the candidate has to be a real file (access(X_OK)
-// also accepts a searchable directory), and none of the tool's sources may be
-// newer than the binary. A binary older than the compiler is ignored too: a
-// source checkout may keep one from a previous build.
-fn bundled_tool_binary(vroot string, tool_name string, tool_source string, compiler string) ?string {
-	if tool_cache_is_disabled() {
+// bundled_tool_binary accepts only a release formatter whose recorded source
+// files and module directory listings still match after extraction.
+fn bundled_tool_binary(vroot string, tool_name string, tool_source string, compiler string, build_args []string) ?string {
+	if tool_name != 'vfmt' || build_args.len != 0 || tool_cache_is_disabled()
+		|| ambient_build_variables.any(os.getenv(it) != '') {
 		return none
 	}
 	binary := os.join_path(vroot, 'cmd', 'tools', tool_name + tool_exe_suffix())
@@ -587,13 +580,39 @@ fn bundled_tool_binary(vroot string, tool_name string, tool_source string, compi
 		return none
 	}
 	binary_time := os.file_last_mod_unix(binary)
-	if binary_time < os.file_last_mod_unix(compiler) {
+	if binary_time < last_modified(compiler) || binary_time < last_modified(tool_source) {
 		return none
 	}
-	for source in tool_key_sources(tool_source) {
-		if os.file_last_mod_unix(source) > binary_time {
+	lines := os.read_lines(os.join_path(vroot, 'cmd', 'tools', 'vfmt.sources')) or { return none }
+	if lines.len < 3 || lines.last() != 'end' {
+		return none
+	}
+	mut found_source := false
+	for line in lines[..lines.len - 1] {
+		parts := line.split_nth(' ', 3)
+		if parts.len != 3 || parts[2] == '' || os.is_abs_path(parts[2]) || '..' in parts[2].split('/') {
 			return none
 		}
+		path := os.join_path(vroot, parts[2])
+		match parts[0] {
+			'f' {
+				if tool_application_manifest_identity(path) != 'sha256:${parts[1]}' {
+					return none
+				}
+				if parts[2] == 'cmd/tools/vfmt.v' {
+					found_source = true
+				}
+			}
+			'd' {
+				if dir_stamp(path) != parts[1] {
+					return none
+				}
+			}
+			else { return none }
+		}
+	}
+	if !found_source {
+		return none
 	}
 	return binary
 }
@@ -604,14 +623,14 @@ fn bundled_tool_binary(vroot string, tool_name string, tool_source string, compi
 // file (`v fmt -verify`, `v vet`) are unusable without this. A tool bundled with a release
 // is used directly, since it was built for the very compiler that is launching it.
 fn launch_external_tool(vroot string, tool_name string, tool_source string, prefix_args []string, tool_args []string) {
-	if bundled := bundled_tool_binary(vroot, tool_name, tool_source, os.real_path(os.executable())) {
+	build_args := external_tool_build_args(tool_name, prefix_args)
+	if bundled := bundled_tool_binary(vroot, tool_name, tool_source, os.real_path(os.executable()), build_args) {
 		if tool_cache_is_verbose() {
 			eprintln('> using the bundled `${tool_name}` at `${bundled}`')
 		}
 		exec_cached_tool(bundled, tool_args)
 	}
 	compile_args := external_tool_compile_args(tool_name, prefix_args)
-	build_args := external_tool_build_args(tool_name, prefix_args)
 	if !tool_cache_is_disabled() {
 		vexe := os.real_path(os.executable())
 		// A working plain build is reused before the production build is tried.

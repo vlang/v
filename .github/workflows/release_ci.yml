@@ -114,7 +114,7 @@ jobs:
           ./v -cc ${{ matrix.cc }} -prod -o v cmd/v
           ./v -cc ${{ matrix.cc }} -prod cmd/tools/vup.v
           ./v -cc ${{ matrix.cc }} -prod cmd/tools/vdoctor.v
-          ./v -cc ${{ matrix.cc }} -prod cmd/tools/vfmt.v
+          ./v -cc ${{ matrix.cc }} -prod -dump-files vfmt.inputs cmd/tools/vfmt.v
       - name: Compile release binaries (Windows)
         if: runner.os == 'Windows' && matrix.target == 'windows'
         run: |
@@ -122,7 +122,7 @@ jobs:
           ./v -prod -cc msvc -o cmd/vprod.exe cmd/v
           ./v -prod -cc msvc cmd/tools/vup.v
           ./v -prod -cc msvc cmd/tools/vdoctor.v
-          ./v -prod -cc msvc cmd/tools/vfmt.v
+          ./v -prod -cc msvc -dump-files vfmt.inputs cmd/tools/vfmt.v
           del ./*.exe
           del ./*.tmp.obj
           move cmd/vprod.exe v.exe
@@ -137,6 +137,29 @@ jobs:
           if [[ ${{ matrix.target }} == 'macos_arm64' ]]; then
             rm -rf thirdparty/tcc
             git clone --branch thirdparty-macos-arm64 --depth=1 https://github.com/vlang/tccbin thirdparty/tcc
+          fi
+          # Keep the compiler's source list relocatable across archive extraction.
+          if [[ -f vfmt.inputs ]]; then
+            python3 - <<'PYTHON'
+          import hashlib, pathlib
+          root = pathlib.Path.cwd().resolve()
+          inputs = pathlib.Path("vfmt.inputs")
+          sources = {pathlib.Path(f).resolve() for f in inputs.read_text().splitlines() if f}
+          # The host SDK and build toolchain are not shipped with the sources.
+          sources = {p for p in sources if root / "vlib" in p.parents or root / "cmd" in p.parents}
+          assert root / "cmd/tools/vfmt.v" in sources
+          rows = []
+          for path in sorted(sources):
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              rows.append(f"f {digest} {path.relative_to(root).as_posix()}")
+          for path in sorted({p.parent for p in sources}):
+              names = sorted(p.name for p in path.iterdir() if p.name.endswith((".v", ".vv", ".vsh")))
+              digest = hashlib.sha256("\n".join(names).encode()).hexdigest()
+              rows.append(f"d {digest} {path.relative_to(root).as_posix()}")
+          manifest = root / "cmd/tools/vfmt.sources"
+          manifest.write_bytes(("\n".join(rows) + "\nend\n").encode())
+          inputs.unlink()
+          PYTHON
           fi
           # Remove excluded
           if [[ $RUNNER_OS == 'Windows' ]]; then
