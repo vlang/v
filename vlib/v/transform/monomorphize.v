@@ -266,6 +266,15 @@ fn (mut t Transformer) monomorphize_pass() []string {
 			if i < t.ignored_comptime_for_nodes.len && t.ignored_comptime_for_nodes[i] {
 				continue
 			}
+			if t.a.nodes[i].kind == .ident {
+				// The meta check rewrote `f := arrays.sum[int]` to the name of an
+				// instance that it then dropped (see drop_meta_unlowered_library_clones).
+				if decl_key, args := t.meta_unlowered_instance(t.a.nodes[i].value_text(), decls) {
+					t.request_generic_fn_specialization(decls[decl_key] or { continue }, args)
+					changed = true
+				}
+				continue
+			}
 			if t.a.nodes[i].kind != .index {
 				continue
 			}

@@ -35,4 +35,9 @@ fn test_library_generics_in_a_build_with_compile_time_execution() {
 		return it.name
 	})
 	assert groups['r'].len == 2
+	// Function values that no direct call asks for: the check renamed them too.
+	sum := arrays.sum[int]
+	assert sum([1, 2])! == 3
+	decode_row := json2.decode[Row]
+	assert decode_row('{"id":4}')! == Row{4}
 }
