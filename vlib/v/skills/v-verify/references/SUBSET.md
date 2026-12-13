@@ -7,7 +7,7 @@ The verifier is experimental and partial by design. It lists unsupported
 functions with a source location and a reason, keeps checking the supported
 ones, and never turns a skipped function into a proof.
 
-## Supported
+## Examples of supported features
 
 | Area | Supported |
 | --- | --- |
@@ -34,22 +34,9 @@ and alternative modes that change semantics are outside it.
 
 ## Skipped, with reasons
 
-Functions using loops, recursion, methods, generics, function values,
-floating-point or 128-bit arithmetic, increment/decrement, multiple assignments,
-`match`, maps, structs, pointers, globals, concurrency, `defer`, unsafe code or
-compile-time constructs are skipped. Unsupported code in an unreachable branch
-still causes a skip.
-
-`inline`, `direct_array_access` and `ignore_overflow` are accepted without
-suppressing the verifier's bounds or overflow goals; other function attributes
-are skipped. C and compiler directives block verification of their containing
-module.
-
-A skipped function is unknown, not proved. Callers of a skipped, disproved or
-unknown function are skipped too, because no trusted postcondition is available.
-Recursive call graphs are skipped: termination measures are not implemented.
-Functions without postconditions return an unconstrained value to their
-callers.
+Check the diagnostics for each function and its callers. See the
+[verification guide](../../../../../doc/formal_verification.md) for the current
+restrictions on loops, recursion, methods, generics and heap objects.
 
 ## Obligations that are always generated
 
@@ -62,11 +49,6 @@ Only executed operations need to be safe: branch conditions and the
 short-circuit behavior of `&&` and `||` guard their obligations. Preconditions
 may constrain inputs, and each assertion is proved before its condition is
 assumed by later checks.
-
-Immutably indexed reads of scalar arrays, fixed arrays with numeric lengths and
-strings are modeled, including their lengths and elements. Mutation, aliasing
-through mutable parameters, resizes, slices in static proofs and container
-return values are skipped.
 
 ## Integer literal restrictions
 
@@ -95,6 +77,4 @@ A proof depends on the V parser and checker, the translation to SMT, and the
 selected solver. The command trusts the solver's result; it does not
 independently check a proof certificate.
 
-Heap safety, loop invariants, `old(...)` and `decreases` clauses are not
-implemented. A successful run is not a whole-language guarantee against panics,
-and a function with zero obligations is not a functional specification.
+Check the number of obligations and skipped functions before reporting coverage.

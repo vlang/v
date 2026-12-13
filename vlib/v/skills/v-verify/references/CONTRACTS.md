@@ -88,9 +88,28 @@ comparisons, membership and scalar operators are supported.
 The checker rejects overloaded operators and custom indexing, including implicit
 calls inside aggregate equality. Function calls, interpolation, globals,
 compile-time execution and mutation are unsupported until an effect analysis can
-check them. Methods, generics, multiple returns, default parameters, pointers and
-option/result signatures are unsupported. `@[inline]` is accepted; other
+check them. Methods, generics, unnamed multiple returns, default parameters,
+pointers and option/result signatures are unsupported. `@[inline]` is accepted; other
 attributes on contracted functions are rejected.
+
+For multiple returns, name the slots and refer to them in `ensures`.
+
+```v
+fn ordered(a u32, b u32) (lo u32, hi u32)
+	ensures
+		lo <= hi
+{
+	if a > b {
+		return b, a
+	}
+	return a, b
+}
+
+fn main() {
+	lo, hi := ordered(4, 2)
+	assert lo == 2 && hi == 4
+}
+```
 
 The static verifier's subset is narrower than the runtime language. See
 [SUBSET.md](SUBSET.md) before promising that a contract can be proved.
@@ -132,6 +151,6 @@ fn (mut c Counter) bump() int
 fn main() {}
 ```
 
-The same rule covers generics, multiple returns and pointer parameters. Move the
+The same rule covers generics, unnamed multiple returns and pointer parameters. Move the
 contract to a free function with value parameters if a proof matters more than
 the receiver.

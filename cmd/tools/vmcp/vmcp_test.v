@@ -137,8 +137,6 @@ fn test_every_tool_is_named_and_described() {
 // These are UTF-8 byte budgets, not model-specific token counts.
 const max_catalogue_content_bytes = 12000
 
-// The current writable/read-only responses are 13,956/11,139 bytes including LF.
-// A 14,500-byte ceiling leaves 544 bytes of headroom for serialized metadata.
 const max_tools_list_response_bytes = 14500
 
 fn test_tool_catalogue_stays_within_content_byte_budget() {
@@ -2549,14 +2547,13 @@ fn test_v_verify_rejects_a_missing_path() {
 	assert answer.contains('does not exist'), answer
 }
 
-fn test_v_verify_reports_a_missing_solver() {
+fn test_v_verify_rejects_client_executables() {
 	ws := probe_workspace()
 	os.write_file(probe_path('contract.v'), 'module main\n\nfn add(a int, b int) int {\n\treturn a + b\n}\n')!
 	answer := call_tool_on(ws, 'v_verify', '{"path": "contract.v", "solver": "no-such-solver"}')
-	assert field(answer, 'started') == 'true', answer
-	assert field(answer, 'exit_code') == '2', answer
-	assert field(answer, 'result') == 'invalid', answer
-	assert answer.contains('cannot find Z3 executable'), answer
+	assert answer.contains('solver executables must be configured on the server'), answer
+	invalid := call_tool_on(ws, 'v_verify', '{"path": "contract.v", "solver_kind": "other"}')
+	assert invalid.contains('solver_kind must be z3 or cvc5'), invalid
 }
 
 fn test_v_verify_proves_a_contract_with_a_solver() {
@@ -2569,9 +2566,7 @@ fn test_v_verify_proves_a_contract_with_a_solver() {
 	contract := 'module main\n\n' + 'fn successor(x int) int\n' + '\trequires\n\t\tx >= 0\n\t\tx < 100\n' +
 		'\tensures\n\t\tresult == x + 1\n' + '{\n\treturn x + 1\n}\n'
 	os.write_file(probe_path('proved.v'), contract)!
-	// A Windows path carries backslashes, which JSON would read as escapes.
-	answer := call_tool_on(ws, 'v_verify',
-		'{"path": "proved.v", "solver": "${solver.replace('\\', '/')}"}')
+	answer := call_tool_on(ws, 'v_verify', '{"path": "proved.v", "solver_kind": "z3"}')
 	assert field(answer, 'started') == 'true', answer
 	assert field(answer, 'exit_code') == '0', answer
 	assert field(answer, 'result') == 'proved', answer
@@ -2581,7 +2576,7 @@ fn test_v_verify_proves_a_contract_with_a_solver() {
 
 fn test_verify_result_names_each_exit_code() {
 	assert verify_result(0) == 'proved'
-	assert verify_result(1) == 'disproved'
+	assert verify_result(1) == 'unproved'
 	assert verify_result(2) == 'invalid'
 	assert verify_result(3) == 'incomplete'
 	assert verify_result(4) == 'error'

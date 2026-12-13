@@ -142,12 +142,12 @@ with an SMT solver. It starts the compiler and the solver, so it is slow, and it
 is read-only: it proves obligations about the project without editing it.
 
 ```json
-{"path": "src", "solver_kind": "z3", "solver": "C:/tools/z3.exe",
+{"path": "src", "solver_kind": "z3",
  "resource_limit": 1000000, "timeout_ms": 60000, "allow_skips": false}
 ```
 
 Only `path` is required. The response carries `started`, `exit_code`, a `result`
-label (`proved`, `disproved`, `invalid` or `incomplete`), the parsed counts when
+label (`proved`, `unproved`, `invalid` or `incomplete`), the parsed counts when
 the verifier printed its summary (`proved`, `disproved`, `unknown`,
 `functions_checked`, `skipped`, `cached`) and the verifier's `output`.
 

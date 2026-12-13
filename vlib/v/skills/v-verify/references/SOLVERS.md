@@ -95,8 +95,8 @@ independently checkable certificates.
 
 ## Through the MCP server
 
-`v_verify` takes `path` plus optional `solver_kind`, `solver`, `resource_limit`,
+`v_verify` takes `path` plus optional `solver_kind`, `resource_limit`,
 `timeout_ms` and `allow_skips`, and returns the exit code, a `result` label
-(`proved`, `disproved`, `invalid` or `incomplete`), the parsed counts and the
+(`proved`, `unproved`, `invalid` or `incomplete`), the parsed counts and the
 verifier output. It never writes the project; `cache_dir` and `emit_smt` are not
 exposed because they write files.

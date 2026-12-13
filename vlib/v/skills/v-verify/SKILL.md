@@ -1,6 +1,6 @@
 ---
 name: v-verify
-description: Proving V contracts, assertions and arithmetic safety with `v verify` and an SMT solver (Z3 or cvc5). Use when writing `requires`/`ensures` contracts, when a proof fails or a function is skipped, when choosing solver limits, or when a property should be proved instead of only tested. Does not cover writing tests (see v-testing), the build loop (see v-workflow), the language rules (see v-lang), or the command surface (see v-tools).
+description: Check V contracts and arithmetic with v verify, Z3 or cvc5 and interpret results.
 license: MIT
 ---
 
@@ -65,12 +65,10 @@ specification: a supported function with no contracts, assertions or risky
 arithmetic may generate none. The summary line and the skip list are part of the
 answer, so read them before saying a file is verified.
 
-## Prove what a test cannot
+## Choosing proof obligations
 
-A test checks the inputs it names. A contract quantifies over every input the
-precondition allows, and the verifier either proves it or returns a concrete
-counterexample. Reach for it when the boundary is the point (an index, an
-overflow, a postcondition), and keep ordinary tests for behavior.
+A test checks the inputs it names. A contract covers every input its precondition allows.
+Check the solver status for each obligation. An unknown result leaves the question open.
 
 ## Related Skills
 

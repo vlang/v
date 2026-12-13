@@ -22,10 +22,6 @@ safety with an SMT solver, and report the verifier result. Needs Z3 or cvc5.',
 				kind:        'string'
 				description: '`z3` (default) or `cvc5`.'
 			}
-			'solver':         SchemaProperty{
-				kind:        'string'
-				description: 'Path to the solver executable; defaults to PATH.'
-			}
 			'resource_limit': SchemaProperty{
 				kind:        'integer'
 				description: 'Deterministic solver work budget per query.'
@@ -50,12 +46,14 @@ fn tool_verify(ws &Workspace, arguments string) string {
 	}
 	mut compiler_args := ['verify']
 	solver_kind := args.text('solver_kind', '')
-	if solver_kind != '' {
-		compiler_args << ['--solver-kind', solver_kind]
+	if args.has('solver') {
+		return error_json('solver executables must be configured on the server')
 	}
-	solver := args.text('solver', '')
-	if solver != '' {
-		compiler_args << ['--solver', solver]
+	if solver_kind != '' {
+		if solver_kind !in ['z3', 'cvc5'] {
+			return error_json('solver_kind must be z3 or cvc5')
+		}
+		compiler_args << ['--solver-kind', solver_kind]
 	}
 	if args.has('resource_limit') {
 		compiler_args << ['--resource-limit', args.int('resource_limit', 0).str()]
@@ -73,12 +71,12 @@ fn tool_verify(ws &Workspace, arguments string) string {
 
 // verify_result names the meaning of a `v verify` exit code.
 //
-// The code is the authoritative answer: 0 is a completed proof, 1 a disproof,
+// The code is the authoritative answer: 0 is a completed proof, 1 an unproved obligation,
 // 2 invalid input or a solver error, and 3 incomplete coverage.
 fn verify_result(exit_code int) string {
 	return match exit_code {
 		0 { 'proved' }
-		1 { 'disproved' }
+		1 { 'unproved' }
 		2 { 'invalid' }
 		3 { 'incomplete' }
 		else { 'error' }
