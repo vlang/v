@@ -154,7 +154,10 @@ fn mixed_global_row() Row {
 fn mixed_parameter_row(name string) Row {
  return Row{name: name, vals: make_array(3)}
 }
+fn row_length(row Row) int { return row.name.len }
 fn mixed_global() {
+ mixed_global_row()
+ assert row_length(mixed_global_row()) == 6
  assert mixed_global_row().name.len == 6
  assert mixed_global_row().total() == 9
  assert projection_shared == "global"

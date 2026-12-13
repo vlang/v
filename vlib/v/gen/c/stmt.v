@@ -7334,7 +7334,7 @@ fn (g &FlatGen) expr_is_nil_pointer_payload(id flat.NodeId, base &types.Type) bo
 // is a call that always returns new storage (or a literal), so nothing else can
 // refer to it after the call.
 fn (mut g FlatGen) gen_autofree_print_fresh_arg(id flat.NodeId, node flat.Node) bool {
-	if !g.tc.autofree_mode || node.kind != .call || node.children_count != 2 {
+	if !g.tc.autofree_mode || g.cur_fn_manualfree || node.kind != .call || node.children_count != 2 {
 		return false
 	}
 	fn_id := g.a.child(&node, 0)
@@ -7382,7 +7382,7 @@ fn (g &FlatGen) autofree_expr_is_fresh_string(id flat.NodeId) bool {
 	node := g.a.nodes[int(id)]
 	match node.kind {
 		.string_interp {
-			return true
+			return g.tc.ownership_string_interp_allocates(id)
 		}
 		.paren {
 			return node.children_count == 1 && g.autofree_expr_is_fresh_string(g.a.child(&node, 0))
@@ -7395,8 +7395,7 @@ fn (g &FlatGen) autofree_expr_is_fresh_string(id flat.NodeId) bool {
 			}
 			name := g.call_target_name(fn_id)
 			resolved := g.resolved_call_name(id) or { name }
-			return name == resolved && (autofree_fresh_string_fn(name)
-				|| g.autofree_stdlib_fresh_string_fn(name))
+			return name == resolved && g.tc.ownership_lowered_string_is_fresh(name)
 		}
 		else {
 			return false
@@ -7404,41 +7403,8 @@ fn (g &FlatGen) autofree_expr_is_fresh_string(id flat.NodeId) bool {
 	}
 }
 
-// Integer.str returns the decimal bytestr copy, or the static zero literal.
-// Bind this existing fresh-result contract to the shipped declaration: a user
-// module may also declare a big.Integer.str method that returns borrowed text.
-fn (g &FlatGen) autofree_stdlib_fresh_string_fn(name string) bool {
-	if name !in ['big.Integer.str', 'math.big.Integer.str'] || g.compiler_vroot.len == 0 {
-		return false
-	}
-	declared_file := g.tc.fn_type_files[name] or { return false }
-	expected_file := os.join_path(g.compiler_vroot, 'vlib', 'math', 'big', 'integer.v')
-	return os.real_path(declared_file) == os.real_path(expected_file)
-}
-
-// autofree_fresh_string_fn reports whether the builtin `name` always returns a
-// newly allocated string (or a literal). Most string methods may return their
-// receiver or a slice of it, so they are not listed.
-fn autofree_fresh_string_fn(name string) bool {
-	if name in ['string__plus', 'string.plus', 'string.clone', 'string__clone', 'string.str',
-		'string__str', 'strconv__format_int', 'strconv.format_int', 'strconv__format_uint',
-		'strconv.format_uint'] {
-		return true
-	}
-	if name.ends_with('.str') || name.ends_with('__str') {
-		receiver := if name.ends_with('.str') {
-			name.all_before_last('.')
-		} else {
-			name.all_before_last('__')
-		}
-		return receiver in ['i8', 'i16', 'i32', 'int', 'i64', 'isize', 'u8', 'byte', 'u16', 'u32',
-			'u64', 'uint', 'f32', 'f64', 'rune', 'bool', 'int_literal', 'float_literal']
-	}
-	return false
-}
-
 fn (mut g FlatGen) gen_autofree_discarded_owned_call(id flat.NodeId, node flat.Node) bool {
-	if !g.tc.autofree_mode || node.kind != .call {
+	if !g.tc.autofree_mode || g.cur_fn_manualfree || node.kind != .call {
 		return false
 	}
 	if node.children_count > 0 {
@@ -7459,6 +7425,10 @@ fn (mut g FlatGen) gen_autofree_discarded_owned_call(id flat.NodeId, node flat.N
 	if g.call_is_optional_failure_constructor(node) && g.cur_fn_ret_is_optional {
 		// gen_expr wraps a bare `error(...)` in the function's `__v_option_T`, so a temp
 		// declared as the call's own type would be initialised from the wrapper.
+		return false
+	}
+	name := g.resolved_call_name(id) or { '' }
+	if !g.tc.ownership_discarded_call_is_owned(id, name) {
 		return false
 	}
 	tmp := '__discarded_owned_${g.tmp_count}'

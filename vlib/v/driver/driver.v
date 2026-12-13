@@ -16625,6 +16625,9 @@ pub fn run(args []string) {
 			// Ownership lowering asks which wrapper parameters reach a callback; answer
 			// from the bodies as checked, before transform lowers them in place.
 			pre_tc.prepare_callback_param_flows(used_fns)
+			$if ownership ? {
+				pre_tc.ownership_prepare_temporaries()
+			}
 		}
 		if incremental_cache_hit {
 			transform_used_fns = clone_string_bool_map(incremental_changed_names)
@@ -27638,7 +27641,9 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 	} else {
 		os.real_path(os.dir(cfg.input_file))
 	}
-	tc.autofree_mode = 'autofree' in prefs.user_defines
+	// A raw -d autofree can select target code without enabling lifetime analysis.
+	tc.autofree_mode = ownership_checker_compiled() && 'ownership' in prefs.user_defines
+		&& 'autofree' in prefs.user_defines
 	tc.no_main = 'no_main' in prefs.user_defines
 	tc.nofloat = 'nofloat' in prefs.user_defines
 	tc.is_js_backend = cfg.backend == 'js'

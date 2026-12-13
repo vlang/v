@@ -4,6 +4,10 @@ V has an optional ownership system inspired by Rust that tracks owned values and
 use-after-move bugs at compile time. It tracks strings and other owning values, including
 aggregates, and is enabled with the `-ownership` flag.
 
+Use [`-autofree`](autofree-semantics.md) for the experimental compatibility policy
+of the same checker. It infers cleanup while preserving ordinary V copies where possible.
+The default memory manager remains the GC.
+
 ## Quick start
 
 ```v okfmt
@@ -667,8 +671,8 @@ Under `-autofree`, the builtin array `.filter()` creates an owned result, includ
 selected elements that need cleanup. A local filter result is released at scope exit; returning
 it transfers its cleanup to the caller. Filtering keeps the source array alive.
 The builtin array `.map()` result is owned the same way. A fresh mapped value, such as
-`it.str()` or an interpolation, is stored without a copy; any other value that needs cleanup,
-such as `it`, a field of `it`, or a captured local, is cloned into the result.
+`it.str()` for an integer, goes directly into the result. A borrowed string, including a
+single string interpolation such as `'${word}'`, needs a separate copy for each element.
 Because an owned local array releases all of its elements, an element read from it that is
 returned or stored in another variable is copied, and `dst << src` with such a local appends
 copies of its elements.

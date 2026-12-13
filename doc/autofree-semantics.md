@@ -12,6 +12,12 @@ shares the underlying string, array or map buffers. Therefore a copy that shares
 buffers with retained storage is a **borrow**, not a second owner. Exactly one
 value is responsible for freeing a given allocation.
 
+Both `-ownership` and `-autofree` use the ownership checker. The strict policy rejects
+a read after a move. The compatibility policy infers when a copy may borrow storage
+or needs its own copy. For example, after `a := 'hello'.to_owned()` and `b := a`,
+`-autofree` permits reading both strings. With both flags, the compatibility policy applies.
+A raw `-d autofree` alone selects conditional code without enabling reclamation.
+
 The ownership checker tracks three states per storage key:
 
 * owned -- this value frees its storage at scope exit.
@@ -47,6 +53,12 @@ Borrows to array elements, map values and string slices keep their root owner.
 non-owning for graph structures.
 
 ## Temporary call results
+
+Before lowering, the ownership checker records which parameters only borrow their
+arguments and which functions return independent storage. It distinguishes a fresh
+array buffer from independent elements. Lowering uses these facts for temporary
+arguments, projections, and bulk appends. A discarded call that returns a borrowed
+argument leaves cleanup with its owner.
 
 A call result that is proven to own independent storage is materialized before
 a field read or a method call that only borrows its receiver. The temporary is

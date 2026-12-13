@@ -1862,93 +1862,9 @@ fn (mut t Transformer) detach_owned_array_slice_for_mutation(array_value flat.No
 		changes, is_slice), t.make_block_skip_scope_drops(body), t.make_empty())
 }
 
-// prepare_array_append_fresh_return_fns records fresh array returns before function
-// bodies are lowered. Workers share this immutable proof, so declaration order and
-// parallel lowering cannot turn a borrowed return into an apparently fresh one.
-fn (mut t Transformer) prepare_array_append_fresh_return_fns() {
-	if isnil(t.tc) || !t.tc.autofree_enabled() {
-		return
-	}
-	for i, node in t.a.nodes {
-		if node.kind != .fn_decl {
-			continue
-		}
-		mut returns := []flat.NodeId{}
-		for j in 0 .. node.children_count {
-			t.collect_outer_return_exprs(t.a.child(&node, j), mut returns)
-		}
-		if returns.len == 0 {
-			continue
-		}
-		mut fresh := true
-		for checked := 0; checked < returns.len; checked++ {
-			value := returns[checked]
-			// A returned value expression can itself contain an early return.
-			t.collect_outer_return_exprs(value, mut returns)
-			if !t.array_append_expr_has_fresh_buffer(value, false) {
-				fresh = false
-				break
-			}
-		}
-		if fresh {
-			t.array_append_fresh_return_fns[i] = true
-		}
-	}
-}
-
 fn (mut t Transformer) autofree_array_append_owns_branch_buffer(id flat.NodeId) bool {
 	return !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
-		&& t.is_value_match_or_if_operand(id) && t.array_append_expr_has_fresh_buffer(id, true)
-}
-
-// array_append_expr_has_fresh_buffer requires every branch to allocate its result.
-// A call's return type alone is insufficient: it may return a borrowed parameter.
-fn (mut t Transformer) array_append_expr_has_fresh_buffer(id flat.NodeId, allow_calls bool) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return false
-	}
-	node := t.a.nodes[int(id)]
-	match node.kind {
-		.array_literal, .array_init {
-			return true
-		}
-		.paren, .expr_stmt {
-			return node.children_count == 1
-				&& t.array_append_expr_has_fresh_buffer(t.a.child(&node, 0), allow_calls)
-		}
-		.block, .match_branch {
-			body_start := if node.kind == .match_branch && node.value != 'else' {
-				t.count_conds(node)
-			} else {
-				0
-			}
-			return node.children_count > body_start
-				&& t.array_append_expr_has_fresh_buffer(t.a.child(&node, node.children_count - 1), allow_calls)
-		}
-		.if_expr, .match_stmt {
-			if node.children_count < if node.kind == .if_expr { 3 } else { 2 } {
-				return false
-			}
-			for i in 1 .. node.children_count {
-				if !t.array_append_expr_has_fresh_buffer(t.a.child(&node, i), allow_calls) {
-					return false
-				}
-			}
-			return true
-		}
-		.call {
-			if !allow_calls || node.children_count == 0 {
-				return false
-			}
-			name := t.tc.resolved_call_name(id) or { return false }
-			t.ensure_call_param_types_decl_index()
-			decl := t.fixed_array_call_param_ref(name, node, 0) or { return false }
-			return t.array_append_fresh_return_fns[decl.decl]
-		}
-		else {
-			return false
-		}
-	}
+		&& t.is_value_match_or_if_operand(id) && t.tc.ownership_fresh_array_buffer(id, true)
 }
 
 // bind_owned_bulk_append_temp pins a fresh bulk-append RHS to a named temp, so its
@@ -4384,7 +4300,7 @@ fn (mut t Transformer) lower_array_map_call(node flat.Node, fn_node flat.Node, b
 	autofree_map := !isnil(t.tc) && t.tc.autofree_mode
 	mapped_result_needs_clone := (autofree_map || mapped_borrows_elem) && !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(result_elem_type))
-		&& (!autofree_map || t.autofree_array_map_value_needs_clone(map_source_id, result_elem_type,
+		&& (!autofree_map || t.autofree_array_map_value_needs_clone(map_source_id, elem_type, result_elem_type,
 			opaque_mapper, mapper_returns_owned, mapped_borrows_elem))
 	if mapped_result_needs_clone {
 		// The checker reports the missing clone method. Do not leave a shallow mapped
@@ -4513,70 +4429,16 @@ fn (mut t Transformer) lower_array_map_call(node flat.Node, fn_node flat.Node, b
 // autofree_array_map_value_needs_clone reports whether autofree must clone a mapped value
 // before the result array owns it. A fresh value is pushed as is; any other value is
 // cloned, so the checker can release the whole result as an owned array.
-fn (mut t Transformer) autofree_array_map_value_needs_clone(id flat.NodeId, elem_type u32, opaque_mapper bool, mapper_returns_owned bool, borrows_elem bool) bool {
+fn (mut t Transformer) autofree_array_map_value_needs_clone(id flat.NodeId, input u32, elem_type u32, opaque_mapper bool, mapper_returns_owned bool, borrows_elem bool) bool {
 	if opaque_mapper {
 		return !mapper_returns_owned
 	}
-	if t.autofree_array_map_value_is_fresh(id) {
+	if t.tc.ownership_mapped_value_is_fresh(id, input) {
 		return false
 	}
 	// The checker rejects a borrowed element without a clone. Other values keep the
 	// shallow copy, and the checker then leaves the result untracked.
 	return borrows_elem || t.tc.ownership_default_clone_missing_method(t.tc.parse_type(elem_type)) == none
-}
-
-// autofree_array_map_value_is_fresh reports a mapped value that allocates its own
-// storage and borrows nothing from its operands, such as `it.str()` or `'${it}'`.
-fn (mut t Transformer) autofree_array_map_value_is_fresh(id flat.NodeId) bool {
-	source := t.unwrap_parens(id)
-	if int(source) < 0 || int(source) >= t.a.nodes.len {
-		return false
-	}
-	if t.tc.ownership_expr_creates_owned_value(source) {
-		return true
-	}
-	node := t.a.nodes[int(source)]
-	return match node.kind {
-		.string_literal, .string_interp {
-			true
-		}
-		.infix {
-			node.op == .plus && t.tc.resolve_type(source) is types.String
-		}
-		.call {
-			t.autofree_call_result_is_caller_owned(source)
-		}
-		else {
-			false
-		}
-	}
-}
-
-// autofree_call_result_is_caller_owned reports a call of a declared V function whose result
-// the caller owns. Autofree clones a returned field, element or constant, so only a
-// returned argument, which the return summary records, can still borrow other storage.
-fn (mut t Transformer) autofree_call_result_is_caller_owned(id flat.NodeId) bool {
-	name := t.call_name_for_node(id, t.a.nodes[int(id)])
-	if name.starts_with('C.') || name.starts_with('JS.') {
-		return false
-	}
-	t.ensure_call_param_types_decl_index()
-	decl := t.call_param_types_decl_index[name] or { return false }
-	if decl.idx < 0 || decl.idx >= t.a.nodes.len {
-		return false
-	}
-	fn_node := t.a.nodes[decl.idx]
-	if fn_node.kind != .fn_decl {
-		return false
-	}
-	mut has_body := false
-	for i in 0 .. fn_node.children_count {
-		if t.a.child_node(&fn_node, i).kind != .param {
-			has_body = true
-			break
-		}
-	}
-	return has_body && t.tc.ownership_call_result_source_args(id).len == 0
 }
 
 // local_fn_value_call_result is the result type of `id` when it calls a local

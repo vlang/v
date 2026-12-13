@@ -444,18 +444,15 @@ mut:
 	fixed_array_borrow_params       map[int][]bool
 	// iface_header_borrow_params holds the header-only summaries of `&Interface`
 	// parameters (see prepare_iface_header_borrow_params).
-	iface_header_borrow_params      map[int][]bool
-	borrow_iface_header_mode        bool
-	call_provenance_borrow_params   map[int][]bool
-	array_append_fresh_return_fns   map[int]bool
-	autofree_independent_return_fns map[int]bool
-	autofree_parameter_proofs       map[int][]AutofreeParamProof
-	preserve_call_provenance        bool
-	frame_address_uses              FrameAddressUses
-	borrow_param_mentions           &BorrowParamMentions = unsafe { nil }
-	used_fns                        map[string]bool
-	used_fns_parent                 &map[string]bool = unsafe { nil }
-	used_fns_root                   &map[string]bool = unsafe { nil }
+	iface_header_borrow_params    map[int][]bool
+	borrow_iface_header_mode      bool
+	call_provenance_borrow_params map[int][]bool
+	preserve_call_provenance      bool
+	frame_address_uses            FrameAddressUses
+	borrow_param_mentions         &BorrowParamMentions = unsafe { nil }
+	used_fns                      map[string]bool
+	used_fns_parent               &map[string]bool = unsafe { nil }
+	used_fns_root                 &map[string]bool = unsafe { nil }
 	// used_fns_helper_snapshot is the immutable used set that workers forked from
 	// this transformer read while it keeps recording names of its own.
 	used_fns_helper_snapshot  &map[string]bool = unsafe { nil }
@@ -3289,9 +3286,6 @@ fn (mut t Transformer) prepare() {
 	if !t.defer_fixed_array_borrow_prep {
 		t.prepare_fixed_array_borrow_params()
 	}
-	t.prepare_array_append_fresh_return_fns()
-	t.prepare_autofree_independent_return_fns()
-	t.prepare_autofree_parameter_proofs()
 }
 
 fn (mut t Transformer) rebuild_embedded_fields_index() {
@@ -6431,9 +6425,6 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		fixed_array_borrow_params:              t.fixed_array_borrow_params
 		iface_header_borrow_params:             t.iface_header_borrow_params
 		call_provenance_borrow_params:          t.call_provenance_borrow_params
-		array_append_fresh_return_fns:          t.array_append_fresh_return_fns
-		autofree_independent_return_fns:        t.autofree_independent_return_fns
-		autofree_parameter_proofs:              t.autofree_parameter_proofs
 		comptime_reflected_params:              t.comptime_reflected_params
 		// Function-body lowering records operator helpers as used. Each parallel
 		// worker therefore needs private map storage; sharing this map races on
@@ -26010,7 +26001,7 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 				arg := t.a.nodes[int(arg_id)]
 				na := if i < autofree_arg_types.len && autofree_arg_types[i] != 0 {
 					t.materialize_autofree_projection_borrow(arg_id, mut autofree_arg_drops) or {
-						shallow := t.autofree_call_array_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
+						shallow := t.tc.ownership_call_array_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
 						t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(arg_id), autofree_arg_types[i], shallow, mut autofree_arg_drops)
 					}
 				} else if arg.kind == .field_init {

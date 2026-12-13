@@ -83,13 +83,18 @@ unusable:
 ```v ignore
 fn main() {
 	s1 := 'hello'.to_owned()
-	s2 := s1        // moved
-	println(s1)     // error: use of moved value: `s1`
+	s2 := s1        // moved under -ownership
+	println(s1)     // error under -ownership: use of moved value: `s1`
+	println(s2)
 }
 ```
 
 The compiler catches this at compile time, which is the entire point: a class of
 bug that in most languages shows up as a corrupted read.
+
+With `-autofree`, the ownership checker allows both reads in this example. Combining
+`-ownership` and `-autofree` also selects this compatibility policy. The flag comparison
+runs in `vlib/v/skills/ownership_autofree_policy_test.v`.
 
 ## Borrowing
 
@@ -227,8 +232,8 @@ fn main() {
 
 With `-autofree`, the builtin array `.map()` also creates an owned result that is released
 at scope exit or transferred by a return. A fresh mapped value, such as `it.str()`, is
-stored without a copy; a borrowed value, such as `it` or a field of `it`, is cloned. The
-source array remains usable.
+stored without a copy. Borrowed values, including a single interpolated string, are
+cloned into the result. The source array remains usable.
 
 ```v
 fn labels(values []int) []string {
@@ -241,6 +246,10 @@ fn main() {
 		names := labels(source)
 		copies := names.map(it)
 		assert copies == ['3', '11']
+		word := 'hello'.clone()
+		repeated := names.map('${word}')
+		assert repeated == ['hello', 'hello']
+		assert word == 'hello'
 	}
 	assert source == [3, 11]
 }

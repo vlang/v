@@ -233,6 +233,9 @@ mut:
 
 struct OwnershipState {
 mut:
+	// Completed before lowering and shared read-only by code generation forks.
+	temporary_summaries              map[int]OwnershipTemporarySummary
+	temporaries_ready                bool
 	owned_vars                       map[string]flat.NodeId
 	owned_var_types                  flat.TypeTextBindings
 	moved_vars                       map[string]MovedVar
@@ -4565,28 +4568,31 @@ fn (tc &TypeChecker) ownership_fn_name(node flat.Node) string {
 
 // A clone can duplicate owned fields while retaining pointers in plain-data
 // fields. Only erase parameter provenance when every field becomes independent.
-fn (tc &TypeChecker) ownership_autofree_copy_has_independent_storage(typ Type, mut seen map[u32]bool) bool {
+fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen map[u32]bool) bool {
 	clean := unalias_type(typ)
 	match clean {
 		String, Primitive, Char, Rune, ISize, USize, Enum { return true }
 		Array {
-			return tc.ownership_autofree_copy_has_independent_storage(clean.elem_type, mut seen)
+			return tc.ownership_copy_has_independent_storage(clean.elem_type, mut seen)
 		}
 		ArrayFixed {
-			return tc.ownership_autofree_copy_has_independent_storage(clean.elem_type, mut seen)
+			return tc.ownership_copy_has_independent_storage(clean.elem_type, mut seen)
 		}
 		Map {
-			return tc.ownership_autofree_copy_has_independent_storage(clean.key_type, mut seen)
-				&& tc.ownership_autofree_copy_has_independent_storage(clean.value_type, mut seen)
+			return tc.ownership_copy_has_independent_storage(clean.key_type, mut seen)
+				&& tc.ownership_copy_has_independent_storage(clean.value_type, mut seen)
 		}
 		Struct {
 			name := clean.source_type_id()
-			if flat.source_type_query(name).has(.c_prefix) || name in tc.unions { return false }
+			if flat.source_type_query(name).has(.c_prefix) || name in tc.unions
+				|| tc.type_text_has_generic_placeholder(name) {
+				return false
+			}
 			if seen[name] { return true }
 			seen[name] = true
 			for field in tc.struct_fields_for_type(name) {
 				if tc.struct_field_is_shared(name, field.name)
-					|| !tc.ownership_autofree_copy_has_independent_storage(field.typ, mut seen) {
+					|| !tc.ownership_copy_has_independent_storage(field.typ, mut seen) {
 					return false
 				}
 			}
@@ -4607,7 +4613,7 @@ fn (tc &TypeChecker) ownership_autofree_copies_parameter_storage(fn_name string,
 		return false
 	}
 	mut seen := map[u32]bool{}
-	if !tc.ownership_autofree_copy_has_independent_storage(typ, mut seen) { return false }
+	if !tc.ownership_copy_has_independent_storage(typ, mut seen) { return false }
 	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
 	fn_node := tc.a.node(flat.NodeId(decl.idx))
 	if fn_node.skip_ownership_drops()
@@ -14901,8 +14907,7 @@ fn (tc &TypeChecker) ownership_builtin_fresh_copy_call_name(name string) bool {
 	if !name.ends_with('.str') {
 		return false
 	}
-	return name.all_before_last('.') in ['i8', 'i16', 'i32', 'int', 'i64', 'isize', 'u8', 'byte',
-		'u16', 'u32', 'u64', 'uint', 'f32', 'f64', 'rune', 'bool', 'int_literal', 'float_literal']
+	return ownership_primitive_string_receiver(name.all_before_last('.'))
 		&& tc.ownership_fn_declared_in_builtin(name)
 }
 

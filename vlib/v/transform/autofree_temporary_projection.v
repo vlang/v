@@ -9,51 +9,13 @@ fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.
 	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr {
 		return none
 	}
-	mut source := id
-	mut has_field := false
-	for int(source) >= 0 && int(source) < t.a.nodes.len {
-		node := t.a.node(source)
-		if node.kind == .selector && node.children_count == 1 {
-			has_field = true
-			source = t.a.child(node, 0)
-			continue
-		}
-		if node.kind == .paren && node.children_count == 1 {
-			source = t.a.child(node, 0)
-			continue
-		}
-		break
-	}
-	if !has_field || !t.autofree_temporary_call_is_fresh(source) {
+	root := t.tc.ownership_temporary_projection_root(id) or { return none }
+	value := types.unalias_type(t.tc.resolve_type(id))
+	if t.tc.ownership_type_requires_destruction(value)
+		&& !t.compiler_default_clone_type_needs_work(value.source_type_id()) {
 		return none
 	}
-	owner_type := types.unalias_type(t.tc.resolve_type(source))
-	value_type := types.unalias_type(t.tc.resolve_type(id))
-	if owner_type is types.Pointer || !t.tc.ownership_type_requires_destruction(owner_type) {
-		return none
-	}
-	if t.tc.ownership_type_requires_destruction(value_type) {
-		if value_type is types.Pointer
-			|| !t.compiler_default_clone_type_needs_work(value_type.source_type_id())
-			|| t.tc.ownership_default_clone_missing_method(value_type) != none {
-			return none
-		}
-	} else if !escape_type_is_scalar_value(value_type)
-		|| (escape_scalar_result_can_encode_address(value_type)
-			&& !t.autofree_projection_is_container_length(id)) {
-		// Pointer and method-value projections can keep their owner's storage alive.
-		return none
-	}
-	return source
-}
-
-fn (t &Transformer) autofree_projection_is_container_length(id flat.NodeId) bool {
-	node := t.a.node(t.unwrap_parens(id))
-	if node.kind != .selector || node.value != 'len' || node.children_count != 1 {
-		return false
-	}
-	base := types.unalias_type(t.tc.resolve_type(t.a.child(node, 0)))
-	return base is types.String || base is types.Array || base is types.Map || base is types.ArrayFixed
+	return root
 }
 
 fn (mut t Transformer) replace_autofree_projection_root(id flat.NodeId, root flat.NodeId, owner flat.NodeId) flat.NodeId {

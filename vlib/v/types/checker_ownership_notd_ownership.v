@@ -224,3 +224,53 @@ pub fn (tc &TypeChecker) ownership_sum_transfer_source(_ flat.NodeId) string {
 pub fn (tc &TypeChecker) ownership_sum_heap_sources(_ string) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}
 }
+
+// ownership_fresh_array_buffer requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_fresh_array_buffer(_ flat.NodeId, _ bool) bool {
+	return false
+}
+
+// ownership_parameter_borrows_temporary requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_parameter_borrows_temporary(_ string, _ int, _ Type, _ flat.NodeId) bool {
+	return false
+}
+
+// ownership_temporary_call_is_fresh requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(_ flat.NodeId) bool {
+	return false
+}
+
+// ownership_fresh_argument requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_fresh_argument(_ flat.NodeId, _ bool) bool {
+	return false
+}
+
+// ownership_independent_literal requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_independent_literal(_ flat.NodeId, _ u32) bool {
+	return false
+}
+
+// ownership_call_array_literal_borrows_elements requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_call_array_literal_borrows_elements(_ flat.NodeId, _ Type) bool {
+	return false
+}
+
+// ownership_lowered_string_is_fresh requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_lowered_string_is_fresh(_ string) bool {
+	return false
+}
+
+// ownership_mapped_value_is_fresh requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_mapped_value_is_fresh(_ flat.NodeId, _ u32) bool {
+	return false
+}
+
+// ownership_discarded_call_is_owned requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_discarded_call_is_owned(_ flat.NodeId, _ string) bool {
+	return false
+}
+
+// ownership_temporary_projection_root requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_temporary_projection_root(_ flat.NodeId) ?flat.NodeId {
+	return none
+}
