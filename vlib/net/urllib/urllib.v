@@ -963,7 +963,7 @@ pub fn (u &URL) resolve_reference(ref &URL) !URL {
 		url.path = ''
 		return url
 	}
-	if ref.path == '' && ref.raw_query == '' {
+	if ref.path == '' && !ref.force_query && ref.raw_query == '' {
 		url.raw_query = u.raw_query
 		if ref.fragment == '' {
 			url.fragment = u.fragment
