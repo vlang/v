@@ -70,6 +70,7 @@ fn (e &Eval) comptime_string_method(typ u32) ?FunctionDef {
 			'${flat.source_type_name(syntax.unqualified())}.str'] {
 			if target := e.functions[module_name][name] { return target }
 		}
+		if target := e.generic_method_target(qualified, 'str') { return target }
 		if alias := e.type_alias_info_in_module(qualified, module_name) {
 			qualified = e.qualify_declared_type_name(alias.module_name, alias.file_name, alias.target)
 		} else {
@@ -219,7 +220,7 @@ fn (mut e Eval) comptime_string_value(value Value, typ u32, context ComptimeStri
 			if element_type == 0 { element_type = value.elem_type_name }
 			mut out := strings.new_builder(64)
 			comptime_string_append(mut out, '[')!
-			for i, item in value.values {
+			for i, item in e.array_values(value)! {
 				if i > 0 { comptime_string_append(mut out, ', ')! }
 				mut text := ''
 				if item is StructValue && parents.len > 0
@@ -247,7 +248,7 @@ fn (mut e Eval) comptime_string_value(value Value, typ u32, context ComptimeStri
 			if value_type == 0 { value_type = value.value_type_name }
 			mut out := strings.new_builder(64)
 			comptime_string_append(mut out, '{')!
-			for i, entry in value.entries {
+			for i, entry in value.map_entries() {
 				if i > 0 { comptime_string_append(mut out, ', ')! }
 				comptime_string_append(mut out, e.comptime_string(entry.key, key_type, .map_element,
 					parents, depth + 1)!)!

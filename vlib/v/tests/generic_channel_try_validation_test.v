@@ -99,9 +99,24 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 			message: 'cannot use `int` as argument to `try_pop`; expected `&int`'
 		},
 		ChannelTryCase{
-			body:    'mut value := 0\nmut pointer := &value\nch.try_pop(mut pointer)'
+			body:    'mut value := i64(0)\nmut pointer := &value\nch.try_pop(mut pointer)'
 			typ:     '&int'
-			message: 'cannot use `&int`'
+			message: 'cannot use `&i64`'
+		},
+		ChannelTryCase{
+			decl:    'interface ChannelPointerInterface { value int }\nstruct ChannelPointerStruct { value int }'
+			body:    'mut value := &ChannelPointerStruct{value: 7}\nch.try_pop(mut value)'
+			typ:     '&ChannelPointerInterface'
+			message: 'cannot use `&ChannelPointerStruct` as argument to `try_pop`; expected `&ChannelPointerInterface`'
+		},
+		ChannelTryCase{
+			body:    'mut addressed_value := 0\nch.try_pop(mut &addressed_value)'
+			typ:     '&int'
+			message: 'cannot use `&int` as argument to `try_pop`; expected `&int`'
+		},
+		ChannelTryCase{
+			body:    'mut value := 0\nmut pointer := &value\nmut storage := &pointer\nch.try_pop(mut storage)'
+			message: 'cannot use `&&int`'
 		},
 		ChannelTryCase{
 			body:    'addressed_item := T{}\nch.try_pop(mut &addressed_item)'
@@ -117,6 +132,17 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 			message: '`values` is immutable'
 		},
 		ChannelTryCase{
+			decl:    'struct PointerHolder[T] { mut: value T }'
+			body:    'pointer_holder := PointerHolder[T]{}\nch.try_pop(mut pointer_holder.value)'
+			typ:     '&int'
+			message: '`pointer_holder` is immutable'
+		},
+		ChannelTryCase{
+			body:    'pointer_values := [T{}]\nch.try_pop(mut pointer_values[0])'
+			typ:     '&int'
+			message: '`pointer_values` is immutable'
+		},
+		ChannelTryCase{
 			body:    'ch.try_pop(mut T{})'
 			message: 'cannot pass expression as `mut`'
 		},
@@ -129,6 +155,15 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 	check_channel_try_cases(directory, [
 		ChannelTryCase{
 			body:    'ch.try_pop(mut &T{})'
+			message: 'cannot pass expression as `mut`'
+		},
+	], false)!
+	// Pointer values also need an addressable destination slot.
+	check_channel_try_cases(directory, [
+		ChannelTryCase{
+			decl:    'struct TemporaryChannelValue {}\nfn temporary_channel_value() &TemporaryChannelValue { return &TemporaryChannelValue{} }'
+			body:    'ch.try_pop(mut temporary_channel_value())'
+			typ:     '&TemporaryChannelValue'
 			message: 'cannot pass expression as `mut`'
 		},
 	], false)!

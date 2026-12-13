@@ -1,0 +1,144 @@
+module verify
+
+import v.flat
+import v.pref
+
+// AsmOperand is one `constraint (name)` entry of an inline assembly block.
+struct AsmOperand {
+	constraint string
+	name       string
+}
+
+fn parse_asm_operands(section string) ![]AsmOperand {
+	mut operands := []AsmOperand{}
+	for raw in section.split_into_lines() {
+		line := raw.trim_space()
+		if line == '' { continue }
+		open := line.index('(') or { return error('unsupported asm operand `${line}`') }
+		if !line.ends_with(')') { return error('unsupported asm operand `${line}`') }
+		name := line[open + 1..line.len - 1].trim_space()
+		if !is_comptime_flag_name(name) { return error('asm operands must be local variables') }
+		operands << AsmOperand{ constraint: line[..open].trim_space(), name: name }
+	}
+	return operands
+}
+
+// inline_asm models a small, documented subset of AArch64 integer instructions
+// on 64-bit general registers: `mul`, `umulh`, `adds` and `adc`, with `xzr`.
+// Outputs must be early-clobber registers (`=&r`), so they never share a
+// register with an input; every output must be written before it is read and
+// before the block ends. Only the `cc` clobber is accepted. Any other
+// instruction, constraint, operand or modifier is rejected.
+fn (mut g Generator) inline_asm(node &flat.Node, mut state State) ! {
+	text := node.value
+	open := text.index('{') or { return g.failure(node, 'unsupported asm block') }
+	close := text.last_index('}') or { return g.failure(node, 'unsupported asm block') }
+	header := text[..open].fields()
+	if header != ['asm', 'arm64'] || pref.host_target().arch != 'arm64' {
+		return g.failure(node, 'only `asm arm64` blocks on arm64 hosts are modeled')
+	}
+	body := text[open + 1..close]
+	if body.contains('//') || body.contains('/*') || body.contains('#') || body.contains('%') {
+		return g.failure(node, 'asm comments, immediates and operand modifiers are unsupported')
+	}
+	sections := body.split(';')
+	if sections.len != 4 {
+		return g.failure(node, 'asm blocks require instruction, output, input and clobber sections')
+	}
+	outputs := parse_asm_operands(sections[1]) or { return g.failure(node, err.msg()) }
+	inputs := parse_asm_operands(sections[2]) or { return g.failure(node, err.msg()) }
+	if sections[3].fields() != ['cc'] {
+		return g.failure(node, 'only the `cc` asm clobber is supported')
+	}
+	mut registers := map[string]string{}
+	mut written := map[string]bool{}
+	mut names := map[string]bool{}
+	for input in inputs {
+		binding := state.bindings[input.name] or {
+			return g.failure(node, 'unknown asm input `${input.name}`')
+		}
+		if input.constraint != 'r' || input.name in names
+			|| binding.value.typ !in [.unsigned64, .signed64] {
+			return g.failure(node, 'asm inputs must be distinct 64-bit integer registers (`r`)')
+		}
+		names[input.name] = true
+		registers[input.name] = binding.value.term
+	}
+	for output in outputs {
+		binding := state.bindings[output.name] or {
+			return g.failure(node, 'unknown asm output `${output.name}`')
+		}
+		if output.constraint != '=&r' || output.name in names || !binding.is_mut
+			|| binding.value.typ !in [.unsigned64, .signed64] {
+			return g.failure(node, 'asm outputs must be distinct mutable 64-bit early-clobber registers (`=&r`)')
+		}
+		names[output.name] = true
+		written[output.name] = false
+	}
+	mut carry := ''
+	for raw in sections[0].split_into_lines() {
+		line := raw.trim_space()
+		if line == '' { continue }
+		mnemonic := line.fields()[0]
+		args := line[mnemonic.len..].split(',').map(it.trim_space())
+		if args.len != 3 {
+			return g.failure(node, 'unsupported asm instruction `${line}`')
+		}
+		mut sources := []string{}
+		for arg in args[1..] {
+			if arg == 'xzr' {
+				sources << '(_ bv0 64)'
+			} else if arg in written && !written[arg] {
+				return g.failure(node, 'asm output `${arg}` is read before it is written')
+			} else if term := registers[arg] {
+				sources << term
+			} else {
+				return g.failure(node, 'unsupported asm operand `${arg}`')
+			}
+		}
+		destination := args[0]
+		if destination !in written {
+			return g.failure(node, 'asm instructions may only write output operands')
+		}
+		a := sources[0]
+		b := sources[1]
+		term := match mnemonic {
+			'mul' {
+				'(bvmul ${a} ${b})'
+			}
+			'umulh' {
+				'((_ extract 127 64) (bvmul ((_ zero_extend 64) ${a}) ((_ zero_extend 64) ${b})))'
+			}
+			'adds' {
+				'(bvadd ${a} ${b})'
+			}
+			'adc' {
+				if carry == '' {
+					return g.failure(node, '`adc` requires a preceding `adds` in the block')
+				}
+				'(bvadd (bvadd ${a} ${b}) ${carry})'
+			}
+			else {
+				return g.failure(node, 'unsupported asm instruction `${mnemonic}`')
+			}
+		}
+		if mnemonic == 'adds' {
+			// The carry flag is the 65th bit of the unsigned sum.
+			carry = g.define('((_ zero_extend 63) ((_ extract 64 64) (bvadd ((_ zero_extend 1) ${a}) ((_ zero_extend 1) ${b}))))',
+				.unsigned64).term
+		}
+		value := g.define(term, .unsigned64)
+		registers[destination] = value.term
+		written[destination] = true
+	}
+	for output in outputs {
+		if !written[output.name] {
+			return g.failure(node, 'asm output `${output.name}` is never written')
+		}
+		previous := state.bindings[output.name] or { continue }
+		state.bindings[output.name] = Binding{
+			value:  Value{ term: registers[output.name], typ: previous.value.typ }
+			is_mut: true
+		}
+	}
+}

@@ -1,9 +1,13 @@
 import os
 
 fn test_cached_body_keeps_builtin_enum_stringifier_after_source_refresh() ! {
-	// The module cache needs clang or gcc. A Windows `clang` usually targets the MSVC
-	// ABI, which V cannot build Windows programs with, so use the MinGW gcc there.
-	cc := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or { return }
+	$if windows {
+		// No Windows build writes module objects: the bundled TinyCC caches them only on
+		// Linux and macOS, and a MinGW gcc outside /usr/bin is outside the native cache
+		// contract (see `v3_native_compiler_cacheable_in_root`).
+		return
+	}
+	cc := os.find_abs_path_of_executable('clang') or { return }
 	root := os.join_path(os.vtmp_dir(), 'cached_source_enum_str_${os.getpid()}')
 	app := os.join_path(root, 'app')
 	modules := os.join_path(root, 'modules')

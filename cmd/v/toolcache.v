@@ -520,7 +520,9 @@ fn tool_cache_entry_dir_for_uid(directory string, tool_name string, key string, 
 // which folders were tried, and why each one was rejected.
 fn tool_cache_entry(vexe string, vroot string, tool_name string, tool_source string, build_args []string, options ToolCacheBuildOptions) !ToolCacheEntry {
 	directory := tool_cache_dir()!
-	key := tool_cache_key(vexe, tool_name, tool_key_sources(tool_source), build_args, options)
+	// Include the root-selection mode in the key so old tools are rebuilt.
+	cached_args := [...build_args, '-d', 'v_cached_tool']
+	key := tool_cache_key(vexe, tool_name, tool_key_sources(tool_source), cached_args, options)
 	entry_dir := tool_cache_entry_dir_for_uid(directory, tool_name, key, os.getuid())
 	binary := os.join_path(entry_dir, '${tool_name}${tool_exe_suffix()}')
 	return ToolCacheEntry{
@@ -532,7 +534,7 @@ fn tool_cache_entry(vexe string, vroot string, tool_name string, tool_source str
 		manifest:             os.join_path(entry_dir, 'inputs')
 		unbuildable:          os.join_path(entry_dir, 'unbuildable')
 		unbuildable_manifest: os.join_path(entry_dir, 'unbuildable.inputs')
-		build_args:           build_args.clone()
+		build_args:           cached_args
 		optional_compiler:    options.optional_compiler
 	}
 }
