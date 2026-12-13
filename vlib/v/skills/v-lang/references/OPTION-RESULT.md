@@ -21,6 +21,21 @@ Prefer `!T` as the default. An option forces every caller to invent a meaning fo
 
 ## The unwrapping forms
 
+Inside an imported generic function, `or` keeps the caller's concrete type when a local
+type has the same name. For example, this `FlagConfig` stays distinct from `flag.FlagConfig`:
+
+```v
+import flag
+
+struct FlagConfig {}
+
+fn main() {
+	config, rest := flag.to_struct[FlagConfig](['app'], skip: 1) or { panic(err) }
+	assert config == FlagConfig{}
+	assert rest.len == 0
+}
+```
+
 ```v
 import os
 
