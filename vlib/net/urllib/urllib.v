@@ -901,7 +901,11 @@ fn resolve_path(base string, ref string) string {
 	}
 	mut dst := []string{}
 	src := full.split('/')
-	for _, elem in src {
+	for i, elem in src {
+		// The root slash is added below. All other empty segments belong to the path.
+		if i == 0 && elem == '' {
+			continue
+		}
 		match elem {
 			'.' {
 				// drop
@@ -921,8 +925,7 @@ fn resolve_path(base string, ref string) string {
 		// Add final slash to the joined path.
 		dst << ''
 	}
-	joined := dst.join('/')
-	return if joined.starts_with('/') { joined } else { '/' + joined }
+	return '/' + dst.join('/')
 }
 
 // is_abs reports whether the URL is absolute.
@@ -945,6 +948,7 @@ pub fn (u &URL) parse(ref string) !URL {
 // URL instance, even if the returned URL is identical to either the
 // base or reference. If ref is an absolute URL, then resolve_reference
 // ignores base and returns a copy of ref.
+// Resolving dot segments preserves empty segments, including those next to the root.
 pub fn (u &URL) resolve_reference(ref &URL) !URL {
 	mut url := *ref
 	if ref.scheme == '' {

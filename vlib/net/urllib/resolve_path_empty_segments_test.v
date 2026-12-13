@@ -20,3 +20,9 @@ fn test_resolve_reference_still_adds_a_single_leading_slash() {
 	assert resolve('http://a/b/c', '../../../g') == 'http://a/g'
 	assert resolve('http://a/b/c', '/../g') == 'http://a/g'
 }
+
+fn test_empty_segments_after_root_or_parent_reference() {
+	assert resolve('http://a/', '/..//g') == 'http://a//g'
+	assert resolve('http://a/b/', '../..//g') == 'http://a//g'
+	assert resolve('http://a', './/g') == 'http://a//g'
+}
