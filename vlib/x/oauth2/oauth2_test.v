@@ -280,3 +280,34 @@ fn test_token_request_does_not_follow_redirects() {
 	}
 	assert false, 'followed the token endpoint redirect'
 }
+
+fn test_rejects_missing_state_and_invalid_verifiers() {
+	config := Config{
+		client_id:    'client'
+		redirect_url: 'https://example.com/callback'
+		auth_url:     'https://example.com/authorize'
+	}
+	assert !validate_state('', '')
+	if _ := config.authorization_url('', Pkce{ code_verifier: test_verifier }) {
+		assert false, 'accepted empty state'
+	}
+	for verifier in ['', 'a'.repeat(42), 'a'.repeat(129), 'a'.repeat(42) + '+'] {
+		if _ := config.authorization_url('state', Pkce{ code_verifier: verifier }) {
+			assert false, 'accepted invalid verifier'
+		}
+		if _ := config.exchange('code', verifier) {
+			assert false, 'accepted invalid verifier for exchange'
+		} else {
+			assert err.msg().contains('PKCE')
+		}
+	}
+	validate_verifier('a'.repeat(124) + '-._~')!
+}
+
+fn test_rejects_endpoints_without_host_or_with_fragment() {
+	for url in ['https:///authorize', 'https://example.com/authorize#fragment'] {
+		if _ := require_https_url(url, 'auth_url') {
+			assert false, 'accepted ${url}'
+		}
+	}
+}

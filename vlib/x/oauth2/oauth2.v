@@ -77,14 +77,14 @@ pub fn (e OAuthError) msg() string {
 
 // validate_state compares the `returned` state from the authorization
 // redirect with the `expected` state that was sent in the authorization
-// request, in constant time.
+// request, in constant time for equal lengths. Empty state values are rejected.
 //
 // Callers MUST call it after every redirect and MUST reject the response,
 // without exchanging its code, when it returns false. This is what prevents an
 // attacker from injecting a code from another authorization request (CSRF).
 // Use an unpredictable, non-empty state value.
 pub fn validate_state(expected string, returned string) bool {
-	return subtle.constant_time_compare(expected.bytes(), returned.bytes()) == 1
+	return expected != '' && subtle.constant_time_compare(expected.bytes(), returned.bytes()) == 1
 }
 
 // authorization_url builds the URL to send the user agent to, to start the
@@ -101,6 +101,10 @@ pub fn (c Config) authorization_url(state string, pkce Pkce) !string {
 	if c.redirect_url == '' {
 		return error('oauth2: redirect_url is required')
 	}
+	if state == '' {
+		return error('oauth2: state is required')
+	}
+	validate_verifier(pkce.code_verifier)!
 	require_https_url(c.auth_url, 'auth_url')!
 	mut params := [
 		'response_type=code',
@@ -126,9 +130,7 @@ pub fn (c Config) exchange(code string, verifier string) !Token {
 	if code == '' {
 		return error('oauth2: authorization code is empty')
 	}
-	if verifier == '' {
-		return error('oauth2: PKCE code verifier is empty')
-	}
+	validate_verifier(verifier)!
 	if c.client_id == '' {
 		return error('oauth2: client_id is required')
 	}
@@ -169,6 +171,18 @@ pub fn (c Config) refresh(refresh_token string) !Token {
 	return c.token_request(fields)
 }
 
+// RFC 7636 section 4.1 permits only 43 to 128 unreserved ASCII characters.
+fn validate_verifier(verifier string) ! {
+	if verifier.len < 43 || verifier.len > 128 {
+		return error('oauth2: invalid PKCE verifier length')
+	}
+	for ch in verifier {
+		if !ch.is_alnum() && ch !in [`-`, `.`, `_`, `~`] {
+			return error('oauth2: invalid PKCE verifier character')
+		}
+	}
+}
+
 // require_https_url rejects endpoints that would carry the client secret, the
 // authorization code or tokens in cleartext.
 //
@@ -178,6 +192,9 @@ pub fn (c Config) refresh(refresh_token string) !Token {
 fn require_https_url(url string, name string) ! {
 	parsed := urllib.parse(url) or {
 		return error('oauth2: invalid ${name} `${url}`: ${err}')
+	}
+	if parsed.hostname() == '' || url.contains('#') {
+		return error('oauth2: ${name} must have a host and no fragment')
 	}
 	if parsed.scheme == 'https' {
 		return

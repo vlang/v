@@ -11,6 +11,8 @@ OpenID Connect ID tokens (see the security notes).
 ## Usage
 
 ```v
+import crypto.rand
+import encoding.hex
 import x.oauth2
 
 fn main() {
@@ -23,7 +25,7 @@ fn main() {
 	}
 
 	pkce := oauth2.new_pkce() or { panic(err) }
-	state := 'unpredictable-value-kept-in-the-session'
+	state := hex.encode(rand.bytes(32) or { panic(err) }) // Save in the session.
 	authorization_url := config.authorization_url(state, pkce) or { panic(err) }
 	println('Open this URL: ${authorization_url}')
 
@@ -42,13 +44,14 @@ the token response. `Config.refresh` does the same with a refresh token.
 
 ## Security notes
 
+- Generate a fresh unpredictable state for each request. Empty states are rejected.
 - Always call `validate_state` with the `state` you sent and the `state` you got
   back, and reject the redirect when it returns false. Skipping it enables
   login CSRF: an attacker could inject an authorization code from their own
   account.
 - PKCE always uses S256 (`code_challenge_method=S256`). The insecure `plain`
-  method is not supported.
-- `auth_url` and `token_url` must be `https://`. Plain `http://` is accepted
+  method is not supported. Verifiers must contain 43 to 128 unreserved ASCII characters.
+- `auth_url` and `token_url` require an HTTPS host without a fragment. Plain HTTP is accepted
   only for `localhost` and `127.0.0.1`, for local test servers and for native
   apps that receive the code on a loopback redirect (RFC 8252 section 7.3).
 - `Token.id_token` is an opaque string. This module does not verify it: its
