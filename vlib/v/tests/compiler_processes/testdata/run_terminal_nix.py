@@ -12,12 +12,32 @@ from pathlib import Path
 
 vexe, root = sys.argv[1:3]
 pipeline = len(sys.argv) > 3
-Path(root).mkdir(parents=True, exist_ok=True)
-source = Path(root) / "main.c.v"
-reader = Path(root) / "reader.c"
+run_dir = Path(root)
+run_dir.mkdir(parents=True, exist_ok=True)
+linux_cache = sys.platform.startswith("linux")
+reader_dir = Path(sys.argv[4]) if linux_cache and len(sys.argv) > 4 else run_dir
+reader_name = "output" if linux_cache else "main"
+source = reader_dir / (reader_name + ".c.v")
+reader = reader_dir / "reader.c"
+reader_object = reader.with_suffix(".o")
+extra = reader_dir / "interrupt.c"
+extra_object = extra.with_suffix(".o")
+
+reader_body = (
+    "println('READY:' + os.getpid().str()); "
+    "for _ in 0 .. 3 { print('input> '); os.flush(); "
+    "mut bytes := []u8{len:4096}; amount := C.read_terminal_line(bytes.data, i32(bytes.len)); "
+    "assert amount >= 0; println('READ:' + bytes[..int(amount)].bytestr()) }"
+)
+
+def check_reader_cleanup():
+    for directory in {reader_dir, run_dir}:
+        assert not (directory / reader_name).exists(), "implicit reader executable survived"
+
 # macOS getline can return EINTR after even an ordinary shell job resumes.
 # Retry reads here so this fixture isolates foreground ownership and job control.
-reader.write_text(r"""#include <errno.h>
+if reader_dir == run_dir:
+    reader.write_text(r"""#include <errno.h>
 #include <unistd.h>
 int read_terminal_line(unsigned char *bytes, int capacity) {
     int size = 0;
@@ -36,12 +56,21 @@ int read_terminal_line(unsigned char *bytes, int capacity) {
     return size;
 }
 """)
-source.write_text("import os\n#flag " + str(reader) + "\n"
-                  "fn C.read_terminal_line(&u8, i32) i32\n"
-                  "fn main() { println('READY:' + os.getpid().str()); "
-                  "for _ in 0 .. 3 { print('input> '); os.flush(); "
-                  "mut bytes := []u8{len:4096}; amount := C.read_terminal_line(bytes.data, i32(bytes.len)); "
-                  "assert amount >= 0; println('READ:' + bytes[..int(amount)].bytestr()) } }\n")
+    if not linux_cache:
+        source.write_text(f"import os\n#flag {reader}\n"
+                          "fn C.read_terminal_line(&u8, i32) i32\n"
+                          f"fn main() {{ {reader_body} }}\n")
+if linux_cache:
+    # Every reader and output launch can restore the same executable on Linux.
+    run_reader = ["env", f"V3CACHE={reader_dir / 'cache'}", vexe, "-gc", "none",
+                  "-ldflags", shlex.quote(str(reader_object)),
+                  "-ldflags", shlex.quote(str(extra_object))]
+    if os.environ.get("GITHUB_JOB") == "sanitize-memory-clang":
+        # The terminal reader and output cases use the Ubuntu shard's glibc.
+        run_reader += ["-d", "glibc"]
+else:
+    run_reader = [vexe, "-nocache", "-gc", "none"]
+run_reader += ["run", str(source)]
 import pty
 shell, terminal = pty.fork()
 if shell == 0:
@@ -264,9 +293,7 @@ int main(int argc, char **argv) {
     set_tostop(False)
     print("PTY deterministic early TOSTOP write recovered: native and headerless", flush=True)
 
-def extra_foreground_cases():
-    global compiler, child
-    extra = Path(root) / "interrupt.c"
+def prepare_output_program():
     extra.write_text(r"""#include <signal.h>
 #include <unistd.h>
 static volatile sig_atomic_t calls;
@@ -283,21 +310,37 @@ int close_stdout(void) { return close(1); }
 int leave_app_group(void) { return setpgid(0, getpgid(getppid())); }
 """)
     output_source = Path(root) / "output.c.v"
-    output_source.write_text("import os\nimport time\n#flag " + str(reader) + "\n#flag " + str(extra) + "\n"
+    if linux_cache:
+        subprocess.run(["cc", "-fPIC", "-c", str(reader), str(extra)], cwd=reader_dir,
+                       check=True, timeout=20)
+        native_flags = ""
+        reader_branch = f"if os.args.len == 1 {{ {reader_body}; return }}; "
+    else:
+        native_flags = f"#flag {reader}\n#flag {extra}\n"
+        reader_branch = ""
+    output_source.write_text("import os\nimport time\n" + native_flags +
         "fn C.read_terminal_line(&u8, i32) i32\nfn C.install_interrupt(i32) i32\n"
         "fn C.ignore_interrupt(i32) i32\nfn C.interrupt_calls() i32\nfn C.close_stdout() i32\nfn C.leave_app_group() i32\n"
-        "fn main() { mode := os.args[1]; if mode in ['catch', 'parent', 'stop'] { assert C.install_interrupt(i32(os.args[4].int())) == 0 }; "
+        "fn main() { " + reader_branch +
+        "mode := os.args[1]; if mode in ['catch', 'parent', 'stop'] { assert C.install_interrupt(i32(os.args[4].int())) == 0 }; "
         "if mode == 'ignorestop' { assert C.ignore_interrupt(i32(os.args[4].int())) == 0 }; if mode == 'close' { assert C.close_stdout() == 0 }; if mode == 'move' { assert C.leave_app_group() == 0 }; os.write_file(os.args[2], os.getpid().str())!; if mode == 'move' { return }; if mode == 'movestop' { for !os.exists(os.args[2] + '.move') { time.sleep(time.millisecond) }; assert C.leave_app_group() == 0; os.write_file(os.args[2] + '.moved', 'ready')!; for !os.exists(os.args[2] + '.finish') { time.sleep(time.millisecond) } }; "
         "if mode != 'movestop' { mut bytes := []u8{len:4096}; _ = C.read_terminal_line(bytes.data, i32(bytes.len)) }; "
         "if mode == 'parent' { for C.interrupt_calls() == 0 { time.sleep(time.millisecond) } }; "
         "os.write_file(os.args[3], C.interrupt_calls().str())! }\n")
+
+def extra_foreground_cases():
+    global compiler, child
+    if linux_cache:
+        run_output = run_reader
+    else:
+        prepare_output_program()
+        run_output = [vexe, "-nocache", "-gc", "none", "run", str(run_dir / "output.c.v")]
     for mode, signo in [("default", signal.SIGINT), ("catch", signal.SIGINT),
                          ("catch", signal.SIGQUIT), ("stop", signal.SIGTSTP), ("ignorestop", signal.SIGTSTP), ("movestop", signal.SIGTSTP), ("parent", signal.SIGINT), ("close", signal.SIGINT), ("move", signal.SIGINT)]:
         signo = int(signo)
         ready = Path(root) / (mode + str(signo) + ".ready")
         counts = Path(root) / (mode + str(signo) + ".counts")
-        command = shlex.join([vexe, "-nocache", "-gc", "none", "run", str(output_source),
-                              mode, str(ready), str(counts), str(signo)])
+        command = shlex.join([*run_output, mode, str(ready), str(counts), str(signo)])
         peer_command = "cat >/dev/null" if mode in ["close", "move"] else "sleep 60"
         send((command + " | " + peer_command + " & peer=$!; echo PEER:$peer; fg\n").encode())
         read_until(b"\r\nPEER:")
@@ -372,7 +415,9 @@ try:
     read_until(b"VPTY> ")
     send(b'if [ -n "${BASH_VERSION-}" ]; then set +H; fi\n')
     read_until(b"VPTY> ")
-    command = shlex.join([vexe, "-nocache", "-gc", "none", "run", str(source)])
+    if linux_cache and reader_dir == run_dir:
+        prepare_output_program()
+    command = shlex.join(run_reader)
     if pipeline:
         # BSD cat, like getline, can exit on EINTR after a shell stop/resume.
         peer_source = Path(root) / "peer.c"
@@ -436,9 +481,9 @@ int main(void) {
     read_until(b"VPTY> ")
     send(b"echo STATUS:$?\n")
     read_until(b"STATUS:130")
-    assert not (Path(root) / "main").exists(), "implicit executable survived Ctrl-C"
+    check_reader_cleanup()
     if pipeline:
-        command = "sleep 60 | " + shlex.join([vexe, "-nocache", "-gc", "none", "run", str(source)])
+        command = "sleep 60 | " + shlex.join(run_reader)
         send((command + " & job=$!; echo JOB:$job; fg\n").encode())
         startup = read_until(b"input> ", 45)
         compiler = int(re.search(rb"JOB:(\d+)", startup).group(1))
@@ -453,7 +498,7 @@ int main(void) {
         read_until(b"VPTY> ")
         send(b"echo STATUS:$?\n")
         read_until(b"STATUS:130")
-        assert not (Path(root) / "main").exists()
+        check_reader_cleanup()
     if not pipeline:
         early_terminal_write()
         extra_foreground_cases()
@@ -465,5 +510,7 @@ finally:
     cleanup()
 
 if not pipeline:
-    subprocess.run([sys.executable, __file__, vexe, str(Path(root) / "pipeline"), "pipeline"],
-                   check=True, timeout=90)
+    pipeline_args = [sys.executable, __file__, vexe, str(run_dir / "pipeline"), "pipeline"]
+    if linux_cache:
+        pipeline_args.append(str(reader_dir))
+    subprocess.run(pipeline_args, check=True, timeout=90)

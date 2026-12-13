@@ -871,6 +871,12 @@ fn test_mux_invalid_enable_push_fails_connection() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
+		// Only after the request: a client that reads these SETTINGS before it has
+		// written its HEADERS fails the connection and never sends them.
+		ids := peer.wait_for_headers(1) or {
+			peer.fail('headers: ${err.msg()}')
+			return
+		}
 		peer.write_frame(H2SettingsFrame{
 			settings: [
 				H2Setting{
@@ -880,10 +886,6 @@ fn test_mux_invalid_enable_push_fails_connection() {
 			]
 		}) or {
 			peer.fail('settings: ${err.msg()}')
-			return
-		}
-		ids := peer.wait_for_headers(1) or {
-			peer.fail('headers: ${err.msg()}')
 			return
 		}
 		peer.respond_headers(ids[0], true) or {}
@@ -1310,6 +1312,12 @@ fn test_mux_invalid_max_frame_size_fails_connection() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
+		// Only after the request: a client that reads these SETTINGS before it has
+		// written its HEADERS fails the connection and never sends them.
+		ids := peer.wait_for_headers(1) or {
+			peer.fail('headers: ${err.msg()}')
+			return
+		}
 		peer.write_frame(H2SettingsFrame{
 			settings: [
 				H2Setting{
@@ -1319,10 +1327,6 @@ fn test_mux_invalid_max_frame_size_fails_connection() {
 			]
 		}) or {
 			peer.fail('settings: ${err.msg()}')
-			return
-		}
-		ids := peer.wait_for_headers(1) or {
-			peer.fail('headers: ${err.msg()}')
 			return
 		}
 		// A perfectly valid response — the client must still have failed the
