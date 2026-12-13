@@ -148,7 +148,7 @@ fn test_duckdb_orm_u32_roundtrip_across_the_signed_boundary() {
 		}!
 	}
 	rows := sql db {
-		select from DuckdbU32
+		select from DuckdbU32 order by val
 	}!
 	assert rows.len == 3
 	assert rows[0].val == u32(2147483647)
