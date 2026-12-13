@@ -1,0 +1,8 @@
+interface Reader {
+	@[deprecated]
+	read() int
+	@[unsafe; deprecated]
+	reset()
+	@[unsafe]
+	value int
+}

@@ -1,0 +1,17 @@
+interface Stream {
+	status() int // ordinary method
+	@[unsafe]
+	read_chunk() int // inline attribute
+	close()          // ordinary method
+
+	// State changes below.
+mut:
+	// Consume is documented before its attribute.
+	@[unsafe] // attribute comment
+	// Consume is also documented before its signature.
+	consume(
+		count int,
+		size int
+	) int // consume comment
+	position() int // ordinary method
+}

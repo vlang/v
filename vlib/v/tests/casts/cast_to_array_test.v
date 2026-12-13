@@ -1,5 +1,3 @@
-module main
-
 type Bytes = [3]u8
 type Str = []u8
 type NumOrText = int | string
@@ -44,4 +42,36 @@ fn test_cast_array_literal_to_array_type() {
 fn test_cast_array_literal_to_sumtype_array() {
 	values := []NumOrText([1, 'x', 2])
 	assert values == [NumOrText(1), 'x', 2]
+}
+
+struct Foo {
+	bar &&char
+}
+
+fn test_cast_fixed_array_to_ptr_ptr() {
+	foo := Foo{
+		bar: unsafe {
+			&&char([c'a', c'b', nil]!)
+		}
+	}
+	println(foo)
+	a := unsafe { cstring_to_vstring(*foo.bar) }
+	assert a == 'a'
+}
+
+type Entity = int
+
+struct Component {
+	vals [256]int
+}
+
+fn (c Component) get_broken(e Entity) &int {
+	return &c.vals[int(e)]
+}
+
+fn test_cast_in_ref_fixed_array() {
+	c := Component{}
+	a := c.get_broken(Entity(10))
+	println(*a)
+	assert *a == 0
 }

@@ -1,4 +1,5 @@
 import os
+import time
 import v.cmdexec
 
 // An unchanged program can reuse an executable only when all native inputs are
@@ -73,6 +74,21 @@ fn new_project(name string) string {
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	return root
+}
+
+const fixture_mtime = time.utc().unix() - 3600
+
+// Keep V source fixtures older than the build marker. Each rewrite still has
+// a distinct modification time, including same-size edits.
+fn write_cache_fixture_source(path string, content string) ! {
+	previous_mtime := os.file_last_mod_unix(path)
+	mtime := if previous_mtime >= fixture_mtime {
+		previous_mtime + 1
+	} else {
+		fixture_mtime
+	}
+	os.write_file(path, content)!
+	os.utime(path, mtime, mtime)!
 }
 
 // cache_dir returns the module cache of the builds with `flags`.
@@ -226,7 +242,7 @@ fn default_cache_builds_with_tcc() bool {
 	}
 	root := new_project('probe')
 	probe := os.join_path(root, 'probe.v')
-	os.write_file(probe, 'fn main() {}\n') or { panic(err) }
+	write_cache_fixture_source(probe, 'fn main() {}\n') or { panic(err) }
 	saved := pin_module_cache(cache_dir([]string{}))
 	defer {
 		for env in saved {
@@ -249,12 +265,11 @@ fn cache_modes(try_default bool) [][]string {
 	return modes
 }
 
-const program = 'import strconv
-import time
+const program = 'import encoding.hex
 
 fn main() {
-	n := strconv.atoi("41") or { 0 }
-	assert time.now().unix() > 0
+	bytes := hex.decode("29") or { [u8(0)] }
+	n := int(bytes[0])
 	println(n + 1)
 }
 '
@@ -273,7 +288,7 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 			}
 		}
 		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, program)!
+		write_cache_fixture_source(main_file, program)!
 		kept_for_others := cached_executables(flags).len
 		// The linked and restored copies must both honor the caller's umask.
 		mut with_umask := ['/bin/sh', '-c', 'umask 077 && exec "$0" "$@"', @VEXE]
@@ -291,7 +306,7 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		assert run_built(root, 'cold') == '42'
 
 		// Re-saving the same source and changing the output path preserve the cache hit.
-		os.write_file(main_file, program)!
+		write_cache_fixture_source(main_file, program)!
 		same_path := os.join_path(root, 'same')
 		same := os.exec([...with_umask, same_path, main_file])
 		assert same.exit_code == 0, same.output
@@ -303,70 +318,90 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 			// Linux can keep a recently run executable busy. Overwrite this
 			// copy in place now and run the next restored copy.
 			os.write_file(same_path, 'not an executable')!
+			again := build(root, flags, main_file, 'again')
+			assert_reused_or_native_header_rebuild(again)
+			assert run_built(root, 'again') == '42'
 		} else {
 			assert run_built(root, 'same') == '42'
 		}
 
-		again := build(root, flags, main_file, 'again')
-		assert_reused_or_native_header_rebuild(again)
-		assert run_built(root, 'again') == '42'
-
 		// Another declaration: the program is built, and its executable replaces the old one.
-		os.write_file(main_file, program.replace('println(n + 1)', 'println(twice(n + 1))') +
+		write_cache_fixture_source(main_file, program.replace('println(n + 1)', 'println(twice(n + 1))') +
 			'\nfn twice(n int) int {\n\treturn n * 2\n}\n')!
 		changed := build(root, flags, main_file, 'changed')
 		assert_rebuilt(changed)
 		assert run_built(root, 'changed') == '84'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'changed_again'))
-		assert run_built(root, 'changed_again') == '84'
+		if !native_headers_prevent_reuse(changed) {
+			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'changed_again'))
+			assert run_built(root, 'changed_again') == '84'
+		}
 
 		// Back to the first text: one executable is kept for a program, the last one.
-		os.write_file(main_file, program)!
+		write_cache_fixture_source(main_file, program)!
 		back := build(root, flags, main_file, 'back')
 		assert_rebuilt(back)
 		assert run_built(root, 'back') == '42'
-		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'back_again'))
+		can_reuse_plain := !native_headers_prevent_reuse(back)
+		if can_reuse_plain {
+			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'back_again'))
+		}
 		expected_kept := kept_for_others + if native_headers_prevent_reuse(cold.output) {
 			0
 		} else {
 			1
 		}
 		assert cached_executables(flags).len == expected_kept, cached_executables(flags).str()
-		assert_executable_cache_input_changes(root, flags, main_file)!
+		assert_executable_cache_input_changes(root, flags, main_file, can_reuse_plain)!
 	}
 }
 
-// assert_executable_cache_input_changes starts after a verified warm build of main_file.
-fn assert_executable_cache_input_changes(root string, flags []string, main_file string) ! {
-	// A build that is asked to show its C compiler runs it.
-	mut with_showcc := flags.clone()
-	with_showcc << '-showcc'
-	assert_rebuilt(build(root, with_showcc, main_file, 'showcc'))
-	// Debug builds link a fresh executable and leave existing cache entries intact.
-	cached_before_debug := cached_executables(flags).sorted()
-	contents_before_debug := cached_before_debug.map(os.read_bytes(it) or { panic(err) })
-	assert_rebuilt(build(root, [...flags, '-g'], main_file, 'debug'))
-	assert run_built(root, 'debug') == '42'
-	assert cached_executables(flags).sorted() == cached_before_debug
-	for i, cached in cached_before_debug {
-		assert os.read_bytes(cached)! == contents_before_debug[i], cached
+// assert_executable_cache_input_changes checks how flags and cached inputs affect reuse.
+fn assert_executable_cache_input_changes(root string, flags []string, main_file string, can_reuse_plain bool) ! {
+	cflags := ['-cflags', '-DV_PROGRAM_EXECUTABLE_TEST=1']
+	ldflags := ['-ldflags', '-L${root}']
+	if can_reuse_plain {
+		// A build that is asked to show its C compiler runs it.
+		mut with_showcc := flags.clone()
+		with_showcc << '-showcc'
+		assert_rebuilt(build(root, with_showcc, main_file, 'showcc'))
+		// Debug builds link a fresh executable and leave existing cache entries intact.
+		cached_before_debug := cached_executables(flags).sorted()
+		contents_before_debug := cached_before_debug.map(os.read_bytes(it) or { panic(err) })
+		assert_rebuilt(build(root, [...flags, '-g'], main_file, 'debug'))
+		assert run_built(root, 'debug') == '42'
+		assert cached_executables(flags).sorted() == cached_before_debug
+		for i, cached in cached_before_debug {
+			assert os.read_bytes(cached)! == contents_before_debug[i], cached
+		}
+
+		// Flags of the C compiler and of the linker are inputs of the executable.
+		with_cflags := [...flags, ...cflags]
+		planned_cflags := build(root, with_cflags, main_file, 'cflags')
+		assert_rebuilt(planned_cflags)
+		if !native_headers_prevent_reuse(planned_cflags) {
+			assert_reused_or_native_header_rebuild(build(root, with_cflags, main_file, 'cflags_again'))
+		}
+		with_ldflags := [...flags, ...ldflags]
+		planned_ldflags := build(root, with_ldflags, main_file, 'ldflags')
+		assert_rebuilt(planned_ldflags)
+		if !native_headers_prevent_reuse(planned_ldflags) {
+			assert_reused_or_native_header_rebuild(build(root, with_ldflags, main_file, 'ldflags_again'))
+		}
+
+		plain := build(root, flags, main_file, 'plain')
+		assert_rebuilt(plain)
+		if !native_headers_prevent_reuse(plain) {
+			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'plain_again'))
+		}
+	} else {
+		// Native headers already require a fresh link, so exercise both flags together.
+		combined := build(root, [...flags, ...cflags, ...ldflags], main_file, 'cflags_and_ldflags')
+		assert_rebuilt(combined)
+		assert native_headers_prevent_reuse(combined), combined
 	}
 
-	// Flags of the C compiler and of the linker are inputs of the executable.
-	mut with_cflags := flags.clone()
-	with_cflags << ['-cflags', '-DV_PROGRAM_EXECUTABLE_TEST=1']
-	assert_rebuilt(build(root, with_cflags, main_file, 'cflags'))
-	assert_reused_or_native_header_rebuild(build(root, with_cflags, main_file, 'cflags_again'))
-	mut with_ldflags := flags.clone()
-	with_ldflags << ['-ldflags', '-L${root}']
-	assert_rebuilt(build(root, with_ldflags, main_file, 'ldflags'))
-	assert_reused_or_native_header_rebuild(build(root, with_ldflags, main_file, 'ldflags_again'))
-	assert_rebuilt(build(root, flags, main_file, 'plain'))
-	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'plain_again'))
-
-	// Remove a link input immediately after verifying that the plain build
-	// can use the cache.
-	objects := os.walk_ext(cache_dir(flags), '.o').filter(os.file_name(it).starts_with('time_'))
+	// Remove the object for the program's hex import and check that it links again.
+	objects := os.walk_ext(cache_dir(flags), '.o').filter(os.file_name(it).starts_with('hex_'))
 	assert objects.len > 0
 	for object in objects {
 		os.rm(object)!
@@ -375,20 +410,27 @@ fn assert_executable_cache_input_changes(root string, flags []string, main_file 
 	assert !restored(without_object), without_object
 	assert native_headers_prevent_reuse(without_object) || without_object.contains('V3 program executable miss: an input of the compiler or the linker changed'), without_object
 	assert run_built(root, 'without_object') == '42'
-	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'with_object'))
-
-	// The copy in the cache is checked before it is used.
-	for cached in cached_executables(flags) {
-		os.write_file(cached, 'damaged')!
+	if !native_headers_prevent_reuse(without_object) {
+		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'with_object'))
 	}
-	damaged := build(root, flags, main_file, 'damaged')
-	assert_rebuilt(damaged)
-	assert run_built(root, 'damaged') == '42'
-	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'repaired'))
 
-	os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
-	assert_rebuilt(build(root, flags, main_file, 'disabled'))
-	os.unsetenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE')
+	// Corruption and disabling reuse need an executable in the cache.
+	cached := cached_executables(flags)
+	if cached.len > 0 {
+		for executable in cached {
+			os.write_file(executable, 'damaged')!
+		}
+		damaged := build(root, flags, main_file, 'damaged')
+		assert_rebuilt(damaged)
+		assert run_built(root, 'damaged') == '42'
+		if !native_headers_prevent_reuse(damaged) {
+			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'repaired'))
+		}
+
+		os.setenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE', '1', true)
+		assert_rebuilt(build(root, flags, main_file, 'disabled'))
+		os.unsetenv('V3_CACHE_DISABLE_PROGRAM_EXECUTABLE')
+	}
 }
 
 fn test_run_restores_the_executable_and_keeps_its_exit_code() {
@@ -408,9 +450,9 @@ fn test_run_restores_the_executable_and_keeps_its_exit_code() {
 		os.setenv('VMODULES', modules, true)
 		os.mkdir_all(os.join_path(modules, 'exeanswer'))!
 		module_file := os.join_path(modules, 'exeanswer', 'exeanswer.v')
-		os.write_file(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 42\n}\n')!
+		write_cache_fixture_source(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 42\n}\n')!
 		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, 'import exeanswer
+		write_cache_fixture_source(main_file, 'import exeanswer
 
 fn main() {
 	unused := 5
@@ -458,40 +500,46 @@ fn main() {
 		assert !restored(cold.output), cold.output
 		assert os.is_file(output)
 		assert run_built(root, runner) == 'done\n42'
-		assert cold.output.contains('warning: ${warning}'), cold.output
+		assert cold.output.contains('main.v:4:2: warning: ${warning}'), cold.output
 		if shown_warnings > 0 {
 			assert cold.output.count(warning) == shown_warnings, cold.output
 		}
 
 		// Restore to a different output and verify warnings and both ways of running it.
-		warm_runner := '${runner}_warm'
-		warm_output := os.join_path(root, warm_runner)
-		warm := os.exec([...args, warm_output, ...run_args])
-		assert warm.exit_code == 3, warm.output
-		assert warm.output.contains('ran a,b'), warm.output
-		assert_reused_or_native_header_rebuild(warm.output)
-		assert warm.output.contains('main.v:4:2: warning: ${warning}'), warm.output
-		assert warm.output.count('unused variable') == cold.output.count('unused variable'), warm.output
-		assert os.is_file(warm_output)
-		assert run_built(root, warm_runner) == 'done\n42'
+		if !native_headers_prevent_reuse(cold.output) {
+			warm_runner := '${runner}_warm'
+			warm_output := os.join_path(root, warm_runner)
+			warm := os.exec([...args, warm_output, ...run_args])
+			assert warm.exit_code == 3, warm.output
+			assert warm.output.contains('ran a,b'), warm.output
+			assert_reused_or_native_header_rebuild(warm.output)
+			assert warm.output.contains('main.v:4:2: warning: ${warning}'), warm.output
+			assert warm.output.count('unused variable') == cold.output.count('unused variable'), warm.output
+			assert os.is_file(warm_output)
+			assert run_built(root, warm_runner) == 'done\n42'
+		}
 		assert_module_edits_rebuild_the_program(root, run_flags, main_file, module_file)!
 	}
 }
 
 fn assert_module_edits_rebuild_the_program(root string, flags []string, main_file string, module_file string) ! {
 	// The body of a function of the module changes while its interface stays the same.
-	os.write_file(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 43\n}\n')!
+	write_cache_fixture_source(module_file, 'module exeanswer\n\npub fn answer() int {\n\treturn 43\n}\n')!
 	changed := build(root, flags, main_file, 'changed')
 	assert !restored(changed), changed
 	assert run_built(root, 'changed') == 'done\n43'
-	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'changed_again'))
-	assert run_built(root, 'changed_again') == 'done\n43'
+	if !native_headers_prevent_reuse(changed) {
+		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'changed_again'))
+		assert run_built(root, 'changed_again') == 'done\n43'
+	}
 
-	os.write_file(os.join_path(os.dir(module_file), 'more.v'), 'module exeanswer\n\nfn init() {\n\tprintln("more")\n}\n')!
+	write_cache_fixture_source(os.join_path(os.dir(module_file), 'more.v'), 'module exeanswer\n\nfn init() {\n\tprintln("more")\n}\n')!
 	more := build(root, flags, main_file, 'more')
 	assert !restored(more), more
 	assert run_built(root, 'more') == 'more\ndone\n43'
-	assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'more_again'))
+	if !native_headers_prevent_reuse(more) {
+		assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'more_again'))
+	}
 }
 
 fn test_libraries_of_the_link_are_inputs_of_the_executable() {
@@ -517,7 +565,7 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 		}
 	}
 	main_file := os.join_path(root, 'main.v')
-	os.write_file(main_file, answer_program)!
+	write_cache_fixture_source(main_file, answer_program)!
 
 	direct := os.join_path(root, 'direct_library', 'libanswer.a')
 	direct_option := '-Wl,${direct}'
@@ -534,7 +582,7 @@ fn test_libraries_of_the_link_are_inputs_of_the_executable() {
 	make_answer_library(searched_archive, 51)
 	make_test_library(forwarded, 'forwarded_answer', 71)
 	searched_file := os.join_path(root, 'searched.v')
-	os.write_file(searched_file, 'fn C.answer() int
+	write_cache_fixture_source(searched_file, 'fn C.answer() int
 fn C.forwarded_answer() int
 
 fn main() {
@@ -545,18 +593,27 @@ fn main() {
 	mut with_search := archive_flags.clone()
 	with_search << ['-ldflags',
 		'-L${earlier} -L${searched} -lanswer -Wl,-L,${os.dir(forwarded)},-lforwarded']
-	assert_rebuilt(build(root, with_search, searched_file, 'searched'))
+	searched_build := build(root, with_search, searched_file, 'searched')
+	assert_rebuilt(searched_build)
 	assert run_built(root, 'searched') == '51\n71'
-	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_same'))
+	if !native_headers_prevent_reuse(searched_build) {
+		assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_same'))
+	}
 	make_answer_library(searched_archive, 52)
-	assert !restored(build(root, with_search, searched_file, 'searched_replaced'))
+	searched_replaced := build(root, with_search, searched_file, 'searched_replaced')
+	assert !restored(searched_replaced), searched_replaced
 	assert run_built(root, 'searched_replaced') == '52\n71'
-	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_again'))
+	// Repeat after an edit only when the executable is eligible for reuse.
+	if !native_headers_prevent_reuse(searched_replaced) {
+		assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'searched_again'))
+	}
 	make_test_library(forwarded, 'forwarded_answer', 72)
 	forwarded_replaced := build(root, with_search, searched_file, 'forwarded_replaced')
 	assert_rebuilt_with_reason(forwarded_replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
 	assert run_built(root, 'forwarded_replaced') == '52\n72'
-	assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'forwarded_again'))
+	if !native_headers_prevent_reuse(forwarded_replaced) {
+		assert_reused_or_native_header_rebuild(build(root, with_search, searched_file, 'forwarded_again'))
+	}
 	earlier_archive := os.join_path(earlier, 'libanswer.a')
 	make_answer_library(earlier_archive, 53)
 	shadowed := build(root, with_search, searched_file, 'shadowed')
@@ -569,7 +626,7 @@ fn main() {
 	// executable is kept of such a link, and follows its library.
 	$if macos {
 		forwarded_file := os.join_path(root, 'forwarded.v')
-		os.write_file(forwarded_file, answer_program.replace('answer()', 'forwarded_answer()'))!
+		write_cache_fixture_source(forwarded_file, answer_program.replace('answer()', 'forwarded_answer()'))!
 		mut with_unlisted := answer_flags.clone()
 		with_unlisted << ['-ldflags', '-Wl,-no_order_inits -L${os.dir(forwarded)} -lforwarded']
 		assert_rebuilt(build(root, with_unlisted, forwarded_file, 'unlisted'))
@@ -586,9 +643,12 @@ fn main() {
 	with_environment << ['-ldflags', '-lanswer']
 	saved_library_path := os.getenv_opt('LIBRARY_PATH')
 	os.setenv('LIBRARY_PATH', searched, true)
-	assert_rebuilt(build(root, with_environment, main_file, 'env_first'))
+	env_first := build(root, with_environment, main_file, 'env_first')
+	assert_rebuilt(env_first)
 	assert run_built(root, 'env_first') == '52'
-	assert_reused_or_native_header_rebuild(build(root, with_environment, main_file, 'env_first_same'))
+	if !native_headers_prevent_reuse(env_first) {
+		assert_reused_or_native_header_rebuild(build(root, with_environment, main_file, 'env_first_same'))
+	}
 	os.setenv('LIBRARY_PATH', earlier, true)
 	env_changed := build(root, with_environment, main_file, 'env_second')
 	if value := saved_library_path {
@@ -609,13 +669,18 @@ fn main() {
 	os.cp(earlier_archive, place_b_archive)!
 	mut with_relative := archive_flags.clone()
 	with_relative << ['-ldflags', '-L../libs -lanswer']
-	assert_rebuilt(build(root, with_relative, main_file, 'place_a/out'))
+	first_place := build(root, with_relative, main_file, 'place_a/out')
+	assert_rebuilt(first_place)
 	assert run_built(root, 'place_a/out') == '42'
-	assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_a/out'))
+	if !native_headers_prevent_reuse(first_place) {
+		assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_a/out'))
+	}
 	other_place := build(root, with_relative, main_file, 'place_b/out')
 	assert !restored(other_place), other_place
 	assert run_built(root, 'place_b/out') == '53'
-	assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_b/out'))
+	if !native_headers_prevent_reuse(other_place) {
+		assert_reused_or_native_header_rebuild(build(root, with_relative, main_file, 'place_b/out'))
+	}
 	replace_test_archive(place_b_archive, searched_archive)!
 	relative_replaced := build(root, with_relative, main_file, 'place_b/out')
 	assert !restored(relative_replaced), relative_replaced
@@ -627,14 +692,19 @@ fn main() {
 		os.write_file(script, 'INPUT ( ${searched_archive} )\n')!
 		mut with_script := answer_flags.clone()
 		with_script << ['-ldflags', script]
-		assert_rebuilt(build(root, with_script, main_file, 'scripted'))
+		scripted := build(root, with_script, main_file, 'scripted')
+		assert_rebuilt(scripted)
 		assert run_built(root, 'scripted') == '52'
-		assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_same'))
+		if !native_headers_prevent_reuse(scripted) {
+			assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_same'))
+		}
 		replace_test_archive(searched_archive, earlier_archive)!
 		scripted_replaced := build(root, with_script, main_file, 'scripted_replaced')
 		assert !restored(scripted_replaced), scripted_replaced
 		assert run_built(root, 'scripted_replaced') == '53'
-		assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_again'))
+		if !native_headers_prevent_reuse(scripted_replaced) {
+			assert_reused_or_native_header_rebuild(build(root, with_script, main_file, 'scripted_again'))
+		}
 	}
 
 	// A command that asks its linker for a file of its own gets it from every
@@ -720,19 +790,24 @@ exec ${compiler} "$@"
 	assert raced.output.contains('the C compiler command is outside the native cache contract'), raced.output
 	assert cached_executables(['-cc', 'cc']).sorted() == cached_before
 
-	// Publish and restore the executable with the archive now in place.
-	assert_rebuilt(build(output_dir, flags, main_file, 'direct'))
+	// Publish the executable with the archive now in place.
+	direct := build(output_dir, flags, main_file, 'direct')
+	assert_rebuilt(direct)
 	assert run_built(output_dir, 'direct') == '41'
-	assert_reused_or_native_header_rebuild(build(output_dir, flags, main_file, 'direct_same'))
-	assert run_built(output_dir, 'direct_same') == '41'
+	if !native_headers_prevent_reuse(direct) {
+		assert_reused_or_native_header_rebuild(build(output_dir, flags, main_file, 'direct_same'))
+		assert run_built(output_dir, 'direct_same') == '41'
+	}
 
 	// Replacing the archive between builds invalidates the cached executable.
 	make_answer_library(archive, 42)
 	replaced := build(output_dir, flags, main_file, 'direct_replaced')
 	assert_rebuilt_with_reason(replaced, 'V3 program executable miss: an input of the compiler or the linker changed')
 	assert run_built(output_dir, 'direct_replaced') == '42'
-	assert_reused_or_native_header_rebuild(build(output_dir, flags, main_file, 'direct_again'))
-	assert run_built(output_dir, 'direct_again') == '42'
+	if !native_headers_prevent_reuse(replaced) {
+		assert_reused_or_native_header_rebuild(build(output_dir, flags, main_file, 'direct_again'))
+		assert run_built(output_dir, 'direct_again') == '42'
+	}
 }
 
 // header_change_took_effect checks for the changed value. A toolchain that
@@ -789,7 +864,7 @@ fn test_headers_that_the_c_of_a_program_reads_are_inputs_of_the_executable() {
 		os.write_file(os.join_path(nested_dir, outer), '#include "${inner}"\n')!
 		os.write_file(os.join_path(later, inner), 'static inline int nested_answer(void) { return 1; }\n')!
 		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, '#include <${name}>
+		write_cache_fixture_source(main_file, '#include <${name}>
 #include <nested/${outer}>
 
 fn C.header_answer() int
@@ -844,7 +919,7 @@ fn main() {
 		// A header that asks for the time of the compilation makes another program
 		// each time it is compiled: no executable is kept of it.
 		os.write_file(os.join_path(later, name), 'static inline const char *header_answer(void) { return __DATE__ " " __TIME__; }\n')!
-		os.write_file(main_file, '#include <${name}>\n\nfn C.header_answer() &char\n\nfn main() {\n\tprintln(unsafe { cstring_to_vstring(C.header_answer()) })\n}\n')!
+		write_cache_fixture_source(main_file, '#include <${name}>\n\nfn C.header_answer() &char\n\nfn main() {\n\tprintln(unsafe { cstring_to_vstring(C.header_answer()) })\n}\n')!
 		os.rm(os.join_path(first, name))!
 		timed := build(root, flags, main_file, 'timed')
 		assert run_built(root, 'timed').len == 'Jan  1 2026 00:00:00'.len

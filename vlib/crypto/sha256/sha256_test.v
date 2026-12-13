@@ -11,7 +11,8 @@ fn test_digest_implements_hash() {
 	}
 	mut digest := get_digest()
 	assert digest.size() == sha256.size
-	digest.free()
+	// This test owns the digest and has finished using it.
+	unsafe { digest.free() }
 }
 
 fn test_crypto_sha256() {
@@ -62,6 +63,9 @@ fn test_crypto_sha256_224() {
 }
 
 fn test_checksum_into_matches_sum() {
+	guard := [u8(0xaa), 0xaa, 0xaa]!
+	// Each prefix check compares against the same read-only guard bytes.
+	guard_bytes := unsafe { (&guard[0]).vbytes(guard.len) }
 	input := []u8{len: 199, init: u8(index * 7 + 1)}
 	mut d := sha256.new()
 	mut d224 := sha256.new224()
@@ -84,7 +88,7 @@ fn test_checksum_into_matches_sum() {
 		d.write(data)!
 		d.checksum_into(mut out)
 		assert out[..sha256.size] == sha256.sum256(data), 'n=${n}'
-		assert out[sha256.size..] == [u8(0xaa), 0xaa, 0xaa]
+		assert out[sha256.size..] == guard_bytes
 
 		d224.reset()
 		d224.write(data)!

@@ -30,6 +30,252 @@ fn C.AddVectoredExceptionHandler(u32, voidptr) voidptr
 
 fn C._getpid() i32
 
+// The pinned TCC import library does not export SetFileInformationByHandle.
+// Use the real SDK calling convention when invoking the resolved address.
+#define v_os_set_file_info(address, handle, info_class, buffer, size) (((BOOL (WINAPI *)(HANDLE, int, LPVOID, DWORD))(address))((handle), (info_class), (buffer), (size)))
+
+fn C.v_os_set_file_info(address voidptr, handle voidptr, info_class int, buffer voidptr, size u32) i32
+
+// os.rmdir opens a directory the way RemoveDirectoryW does, through ntdll, whose functions are
+// looked up at run time too, so that no compiler needs an import library for them.
+#define v_os_nt_to_relative_name(address, dos_name, nt_name, relative) (((LONG (NTAPI *)(PCWSTR, PVOID, PVOID, PVOID))(address))((dos_name), (nt_name), NULL, (relative)))
+#define v_os_nt_release_relative_name(address, relative) (((VOID (NTAPI *)(PVOID))(address))((relative)))
+#define v_os_nt_free_name(address, nt_name) (((VOID (NTAPI *)(PVOID))(address))((nt_name)))
+#define v_os_nt_create_file(address, handle, access, attributes, io, share, disposition, options) (((LONG (NTAPI *)(PHANDLE, ACCESS_MASK, PVOID, PVOID, PVOID, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG))(address))((handle), (access), (attributes), (io), NULL, 0, (share), (disposition), (options), NULL, 0))
+
+fn C.v_os_nt_to_relative_name(address voidptr, dos_name &u16, nt_name voidptr, relative voidptr) i32
+fn C.v_os_nt_release_relative_name(address voidptr, relative voidptr)
+fn C.v_os_nt_free_name(address voidptr, nt_name voidptr)
+fn C.v_os_nt_create_file(address voidptr, handle voidptr, access u32, attributes voidptr, io voidptr, share u32, disposition u32, options u32) i32
+
+// RemoveNtCalls holds the ntdll functions os.rmdir opens a directory with.
+struct RemoveNtCalls {
+	to_relative_name voidptr // RtlDosPathNameToRelativeNtPathName_U_WithStatus
+	release_relative voidptr // RtlReleaseRelativeName
+	free_name        voidptr // RtlFreeUnicodeString
+	create_file      voidptr // NtCreateFile
+}
+
+fn remove_nt_calls() RemoveNtCalls {
+	ntdll := C.GetModuleHandleA(c'ntdll.dll')
+	if ntdll == 0 {
+		return RemoveNtCalls{}
+	}
+	return RemoveNtCalls{
+		to_relative_name: C.GetProcAddress(ntdll, c'RtlDosPathNameToRelativeNtPathName_U_WithStatus')
+		release_relative: C.GetProcAddress(ntdll, c'RtlReleaseRelativeName')
+		free_name:        C.GetProcAddress(ntdll, c'RtlFreeUnicodeString')
+		create_file:      C.GetProcAddress(ntdll, c'NtCreateFile')
+	}
+}
+
+fn (n RemoveNtCalls) found() bool {
+	return n.to_relative_name != unsafe { nil } && n.release_relative != unsafe { nil }
+		&& n.free_name != unsafe { nil } && n.create_file != unsafe { nil }
+}
+
+// RemoveNtName is UNICODE_STRING, RemoveRelativeName RTL_RELATIVE_NAME_U, RemoveObjectAttributes
+// OBJECT_ATTRIBUTES and RemoveIoStatus IO_STATUS_BLOCK.
+struct RemoveNtName {
+	length         u16
+	maximum_length u16
+	buffer         voidptr
+}
+
+struct RemoveRelativeName {
+	name                 RemoveNtName
+	containing_directory voidptr
+	cur_dir_ref          voidptr
+}
+
+struct RemoveObjectAttributes {
+mut:
+	length                      u32
+	root_directory              voidptr
+	object_name                 voidptr
+	attributes                  u32
+	security_descriptor         voidptr
+	security_quality_of_service voidptr
+}
+
+struct RemoveIoStatus {
+	status      voidptr
+	information uint
+}
+
+// SYNCHRONIZE, OBJ_CASE_INSENSITIVE and FILE_OPEN; the open options are FILE_DIRECTORY_FILE,
+// FILE_SYNCHRONOUS_IO_NONALERT, FILE_OPEN_FOR_BACKUP_INTENT and FILE_OPEN_REPARSE_POINT.
+const remove_access_synchronize = u32(0x00100000)
+const remove_name_case_insensitive = u32(0x40)
+const remove_disposition_open = u32(1)
+const remove_open_options = u32(0x1 | 0x20 | 0x4000 | 0x200000)
+
+// remove_open_directory opens the directory, or the directory link, at `wpath` itself, asking
+// `access`, as RemoveDirectoryW opens it: the same conversion of the path, a relative path
+// opened through the handle of the current directory, and the same open options, so that
+// anything that is not a directory (a file, a pipe, a device) is refused by the open itself and
+// never opened. It returns the handle, or nil when the conversion or the open is refused.
+fn remove_open_directory(nt RemoveNtCalls, wpath &u16, access u32) voidptr {
+	mut name := RemoveNtName{}
+	mut relative := RemoveRelativeName{}
+	if C.v_os_nt_to_relative_name(nt.to_relative_name, wpath, voidptr(&name), voidptr(&relative)) < 0 {
+		return unsafe { nil }
+	}
+	defer {
+		C.v_os_nt_release_relative_name(nt.release_relative, voidptr(&relative))
+		C.v_os_nt_free_name(nt.free_name, voidptr(&name))
+	}
+	mut attributes := RemoveObjectAttributes{
+		length:      u32(sizeof(RemoveObjectAttributes))
+		object_name: voidptr(&name)
+		attributes:  remove_name_case_insensitive
+	}
+	// The conversion gives a name relative to the current directory's handle when the path is
+	// relative to it; RemoveDirectoryW then opens that name from that handle.
+	if relative.name.length != 0 {
+		attributes.root_directory = relative.containing_directory
+		attributes.object_name = voidptr(&relative.name)
+	}
+	mut io := RemoveIoStatus{}
+	mut handle := unsafe { nil }
+	status := C.v_os_nt_create_file(nt.create_file, voidptr(&handle), access | remove_access_synchronize,
+		voidptr(&attributes), voidptr(&io), walk_share_all, remove_disposition_open, remove_open_options)
+	if status < 0 {
+		return unsafe { nil }
+	}
+	return handle
+}
+
+// remove_directory_by_name removes the directory at `path` with RemoveDirectoryW, as os.rmdir did
+// before it opened the directory itself, and returns its error.
+fn remove_directory_by_name(path string, wpath &u16) ! {
+	if !C.RemoveDirectoryW(wpath) {
+		code := int(C.GetLastError())
+		return error_win32(msg: 'Failed to remove "${path}"', code: code)
+	}
+}
+
+fn set_file_info_address() voidptr {
+	kernel32 := C.GetModuleHandleA(c'kernel32.dll')
+	if kernel32 == 0 {
+		return unsafe { nil }
+	}
+	return C.GetProcAddress(kernel32, c'SetFileInformationByHandle')
+}
+
+// RemoveBasicInfo is FILE_BASIC_INFO. A time of 0 leaves that time as it is.
+struct RemoveBasicInfo {
+mut:
+	creation_time    i64
+	last_access_time i64
+	last_write_time  i64
+	change_time      i64
+	attributes       u32
+}
+
+// DELETE, FILE_READ_ATTRIBUTES and FILE_WRITE_ATTRIBUTES: the rights a removal asks for.
+const remove_access_delete = u32(0x00010000)
+const remove_access_read_attributes = u32(0x80)
+const remove_access_write_attributes = u32(0x100)
+// FileBasicInfo sets the attributes, FileDispositionInfo marks the object for deletion.
+const remove_info_basic = 0
+const remove_info_disposition = 4
+// FileDispositionInfoEx, and its flags DELETE, POSIX_SEMANTICS and IGNORE_READONLY_ATTRIBUTE.
+const remove_info_disposition_ex = 21
+const remove_flag_delete = u32(0x1)
+const remove_flag_posix_semantics = u32(0x2)
+const remove_flag_ignore_read_only = u32(0x10)
+// ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED and ERROR_INVALID_FUNCTION: FileDispositionInfoEx
+// is not available. The same three make Rust's std fall back to FileDispositionInfo.
+const remove_errors_unsupported = [u32(87), 50, 1]
+// ERROR_DIRECTORY ("The directory name is invalid").
+const remove_error_not_directory = 267
+
+// remove_directory_windows removes the directory, or the directory link, at `path`.
+// It opens the object as RemoveDirectoryW does, the link itself when `path` is a link, so that
+// anything that is not a directory (a file, a pipe, a device) is refused by the open and never
+// opened, and it changes the directory only through that handle. It marks the directory for a
+// POSIX-style deletion that ignores the read-only flag, so no attribute changes. Where that kind
+// of deletion is not available, a read-only directory has that flag alone cleared before it is
+// marked for deletion, and the attributes are put back if marking fails.
+// When the path cannot be converted or the open is refused, for any reason, the path is handed to
+// RemoveDirectoryW, so the error, and the directory removed if any, are what it gives.
+// The removal completes when the handle is closed, on return.
+fn remove_directory_windows(path string, wpath &u16) ! {
+	set_info := set_file_info_address()
+	nt := remove_nt_calls()
+	if set_info == unsafe { nil } || !nt.found() {
+		// Windows before Vista: remove by name, without touching the attributes.
+		return remove_directory_by_name(path, wpath)
+	}
+	handle := remove_open_directory(nt, wpath, remove_access_delete | remove_access_read_attributes | remove_access_write_attributes)
+	if handle == unsafe { nil } {
+		// RemoveDirectoryW refuses the same paths for the same reasons and gives its own code; it
+		// asks fewer rights, so a directory whose attributes may not be written, and that is not
+		// read-only, is removed by it, as os.rmdir always did.
+		return remove_directory_by_name(path, wpath)
+	}
+	defer {
+		C.CloseHandle(handle)
+	}
+	// BY_HANDLE_FILE_INFORMATION starts with the attributes.
+	info := [13]u32{}
+	if C.GetFileInformationByHandle(handle, voidptr(&info[0])) == 0 {
+		code := int(C.GetLastError())
+		return error_win32(msg: 'Failed to remove "${path}"', code: code)
+	}
+	attrs := info[0]
+	// The open already refuses anything else; this keeps a file from being marked for deletion
+	// should that ever change.
+	if attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) == 0 {
+		return error_win32(msg: 'Failed to remove "${path}"', code: remove_error_not_directory)
+	}
+	// FILE_DISPOSITION_INFO_EX is one ULONG of flags. A POSIX-style delete takes the name out of
+	// its parent at once, even while another handle holds the directory open, as RemoveDirectoryW
+	// does; ignoring the read-only flag leaves the attributes as they are.
+	mut flags := remove_flag_delete | remove_flag_posix_semantics | remove_flag_ignore_read_only
+	// `-d v_os_force_disposition_fallback` asks for a class Windows does not have, which it refuses
+	// with ERROR_INVALID_PARAMETER: the tests use it to run the fallback below on NTFS.
+	ex_class := $if v_os_force_disposition_fallback ? { 9999 } $else { remove_info_disposition_ex }
+	// `-d v_os_force_disposition_code=N` skips that call and takes N as its error, so that the
+	// tests can give it the codes no local file system returns.
+	forced_code := u32($d('v_os_force_disposition_code', 0))
+	mut ex_code := forced_code
+	if forced_code == 0 {
+		if C.v_os_set_file_info(set_info, handle, ex_class, voidptr(&flags), 4) != 0 {
+			return
+		}
+		ex_code = C.GetLastError()
+	}
+	if ex_code !in remove_errors_unsupported {
+		return error_win32(msg: 'Failed to remove "${path}"', code: int(ex_code))
+	}
+	// FileDispositionInfoEx is refused as unsupported here: mark it the older way.
+	mut basic := RemoveBasicInfo{
+		attributes: attrs
+	}
+	mut changed := false
+	if attrs & u32(C.FILE_ATTRIBUTE_READONLY) != 0 {
+		basic.attributes = attrs & ~u32(C.FILE_ATTRIBUTE_READONLY)
+		if C.v_os_set_file_info(set_info, handle, remove_info_basic, voidptr(&basic), u32(sizeof(basic))) == 0 {
+			code := int(C.GetLastError())
+			return error_win32(msg: 'Failed to remove "${path}"', code: code)
+		}
+		changed = true
+	}
+	// FILE_DISPOSITION_INFO is one BOOLEAN: true marks the object for deletion.
+	mark := u8(1)
+	if C.v_os_set_file_info(set_info, handle, remove_info_disposition, voidptr(&mark), 1) == 0 {
+		// Read the error before any other API call can overwrite it.
+		code := int(C.GetLastError())
+		if changed {
+			basic.attributes = attrs
+			C.v_os_set_file_info(set_info, handle, remove_info_basic, voidptr(&basic), u32(sizeof(basic)))
+		}
+		return error_win32(msg: 'Failed to remove "${path}"', code: code)
+	}
+}
+
 // executable_suffixes are the extensions tried for a command name without one,
 // in the order of the default `PATHEXT` (`.COM;.EXE;.BAT;.CMD`), which is what
 // cmd.exe uses when two programs differ only by extension.

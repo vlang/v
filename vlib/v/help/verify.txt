@@ -1,0 +1,101 @@
+Usage: v verify [options] file.v|directory [...]
+
+Experimental verification of contracts, assertions, arithmetic safety, and
+array/string bounds. Checks supported functions in ordinary modules
+and reports skipped functions with reasons. Cross-file and imported public
+calls use verified callee contracts; skipped or failed callees block callers.
+
+Options:
+  --solver-kind KIND  z3 (default) or cvc5.
+  --solver PATH       Solver executable. Defaults to Z3_EXE or CVC5_EXE for
+                      the selected kind, then z3 or cvc5 on PATH.
+  --resource-limit N  Deterministic work budget per query. Default: 1000000.
+                      Range: 1 to 4294967295. Units differ by solver/version.
+  --timeout-ms N      Emergency wall-clock watchdog, not the proof budget.
+                      Default: 60000. Range: 1 to 3600000 milliseconds.
+  --cache-dir DIR     Opt into trusted local caching of exact proved queries.
+                      Cache keys include solver identity, query, and limits.
+  --allow-skips       Permit success for a checked subset. Skips stay visible.
+                      An entirely skipped selection never succeeds.
+  --check-c-backend   Compare one unsigned bitwise function in module main
+                      with the emitted C. Use a single file, uniform u32 or
+                      u64 parameters and result, and one return expression
+                      using parameters, parentheses, ~, &, ^ and |.
+  --emit-smt FILE     Write independent queries with expected-answer comments.
+                      Existing files are never overwritten.
+  --help              Show command-line help.
+
+Supported: bool, int, uint, isize, signed/unsigned 8/16/32/64-bit integers;
+scalar arrays, numeric-length fixed arrays, strings; scalar locals,
+arithmetic and bitwise operations, shifts, comparisons, short-circuit logic,
+integer casts, if/else, scalar literal match, early returns, bounded literal
+range loops, direct function-body defer, assertions, lengths and indexed reads.
+Plain structs support integer and Boolean fields, named literals, copies,
+mutable field updates and immutable receiver methods. Local maps support int
+or literal string keys, scalar values, membership, reads and up to 64 writes
+including initial entries. Scalar Option and Result calls support if bindings,
+or blocks and matching propagation. Use one explicit scalar type argument for
+generic calls. Interfaces support immutable int or bool fields and
+zero-argument methods on known concrete receivers. Local references track
+aliases of scalars and plain structs, including fresh &Cell{} allocations.
+Private buffered scalar channels check send space and receive availability.
+Isolated scalar workers support named spawn and a single wait per path.
+Methods, fallible calls, generic calls, functions with interface parameters,
+read-only reference functions and workers without contracts share a 64-call
+expansion limit per function. Floating-point proofs cover same-type f32 and
+f64 arithmetic, comparisons and conversions between the two formats. Decimal
+literals use f64 with up to 15 digits and no exponent. Both signs of zero are
+excluded as divisors. NaN and infinity are modeled. Conditional loops use leading
+assertions such as assert i <= limit, 'invariant' to prove entry and preservation.
+Direct recursive calls must decrease the first integer parameter and keep
+it nonnegative. Mutable local arrays support indexed writes, dynamic array
+clones and single-element appends. Strings support reassignment, concatenation
+and comparisons when one byte length is known and at most 256.
+Supported constant initializers are checked lazily in their defining module.
+Scalar sizeof works in comparisons, integer casts and local declarations.
+Declare fn C.abs(x i32) i32 once in a .c.v file to use the standard library
+model. The verifier checks that its argument differs from min_i32.
+
+Contracts use Boolean expressions after the function signature:
+  requires index >= 0 && index < values.len
+  ensures result == values[index]
+Newlines or commas separate conditions. result (or named scalar return slots)
+names the returned value only
+in ensures. Impossible requires clauses fail a separate satisfiability query;
+body and dependent proofs remain blocked when that query cannot succeed.
+
+Automatic checks cover integer overflow, zero divisors, lossy integer casts,
+shift counts, and element bounds. Intentional wrapping/truncation can fail
+this safety policy. Bounds proofs do not remove runtime checks in builds.
+
+Unrelated imports, structs, and unsupported functions no longer reject an
+entire file. Unsupported function bodies, including unreachable code, are
+skipped together with callers. Literal ranges share a 64-step expansion
+budget. Loop termination, break, continue, decreases clauses, old(),
+mutable receivers, shared mutable arrays, mutual recursion, escaping pointers,
+shared channels, manual memory management, inferred generic calls, dynamic
+dispatch through interface parameters, unsafe, and other compile-time code
+remain unsupported.
+Conditional/duplicate backend declarations are skipped. Semantic compiler
+directives block proofs for the containing module.
+
+Directory inputs select host-compatible C sources; individual file inputs
+exclude unselected siblings and must also match that selection. Explicit test
+files and excluded platform/define suffixes are rejected. The compiler checks
+snapshots with the standard C backend. Modeled dependency sources are pinned
+too. Custom targets/defines and proofs for other backends are not exposed.
+
+Runtime C-backend contracts support more pure builtin value expressions,
+including slices and membership. Arbitrary function calls and
+overloaded operations still require an effect analysis. -prod erases runtime
+checks after type checking. Normal compilation needs no solver.
+
+Exit status:
+  0  Checked obligations succeeded; complete unless --allow-skips was explicit.
+  1  An obligation was disproved, unknown, exhausted its budget, or blocked.
+  2  Invalid input, malformed syntax, type errors, or a solver/tool error.
+  3  Partial coverage, or no functions checked, without a proof/tool failure.
+
+The solver and optional local cache are trusted, without independent proof
+certificates. Replay expects unsat for proofs, sat for feasible preconditions;
+callee obligations must also succeed. See doc/formal_verification.md.

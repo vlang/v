@@ -1,11 +1,11 @@
-import math
+const cell_max_f64 = 1.7976931348623157e+308
 
 struct Cell {
 	p_i int
 	p_j int
-	f   f64 = math.max_f64
-	g   f64 = math.max_f64
-	h   f64 = math.max_f64
+	f   f64 = cell_max_f64
+	g   f64 = cell_max_f64
+	h   f64 = cell_max_f64
 }
 
 fn test_array_init_element_size_equal_array_size() {

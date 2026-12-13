@@ -99,7 +99,8 @@ fn check_parenthesized_call() {
 			run_flags << ['-gc', 'none']
 		}
 	}
-	checked := os.exec([...compiler, '-b', 'c', '-check', '-path', module_path, main_path])
+	checked := os.exec([...compiler, '-b', 'c', '-no-builtin', '-check', '-path', module_path,
+		main_path])
 	assert checked.exit_code == 0, checked.output
 	result := os.exec([...compiler, ...run_flags, 'run', main_path])
 	assert result.exit_code == 0, result.output
