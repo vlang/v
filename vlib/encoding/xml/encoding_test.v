@@ -1,15 +1,15 @@
-import encoding.xml
+module xml
 
 fn test_node() {
 	nodes := [
-		xml.XMLNode{
+		XMLNode{
 			name:       'test'
 			attributes: {
 				'test:key':   ' test_value '
 				'test:other': '123456'
 			}
 			children:   [
-				xml.XMLNode{
+				XMLNode{
 					name:       'child'
 					attributes: {
 						'child:key': 'child_value'
@@ -18,14 +18,14 @@ fn test_node() {
 				'Sample text',
 			]
 		},
-		xml.XMLNode{
+		XMLNode{
 			name:       's'
 			attributes: {
 				'k': 'v'
 			}
 			children:   [
 				'Hello, world!',
-				xml.XMLNode{
+				XMLNode{
 					name:       'c'
 					attributes: {
 						'k2': 'v2'
@@ -33,53 +33,53 @@ fn test_node() {
 				},
 			]
 		},
-		xml.XMLNode{
+		XMLNode{
 			name:       'ext'
 			attributes: {
 				'uri':          '{B58B0392-4F1F-4190-BB64-5DF3571DCE5F}'
 				'xmlns:xcalcf': 'http://schemas.microsoft.com/office/spreadsheetml/2018/calcfeatures'
 			}
 			children:   [
-				xml.XMLNode{
+				XMLNode{
 					name:     'xcalcf:calcFeatures'
 					children: [
-						xml.XMLNode{
+						XMLNode{
 							name:       'xcalcf:feature'
 							attributes: {
 								'name': 'microsoft.com:RD'
 							}
 						},
-						xml.XMLNode{
+						XMLNode{
 							name:       'xcalcf:feature'
 							attributes: {
 								'name': 'microsoft.com:Single'
 							}
 						},
-						xml.XMLNode{
+						XMLNode{
 							name:       'xcalcf:feature'
 							attributes: {
 								'name': 'microsoft.com:FV'
 							}
 						},
-						xml.XMLNode{
+						XMLNode{
 							name:       'xcalcf:feature'
 							attributes: {
 								'name': 'microsoft.com:CNMTM'
 							}
 						},
-						xml.XMLNode{
+						XMLNode{
 							name:       'xcalcf:feature'
 							attributes: {
 								'name': 'microsoft.com:LET_WF'
 							}
 						},
-						xml.XMLNode{
+						XMLNode{
 							name:       'xcalcf:feature'
 							attributes: {
 								'name': 'microsoft.com:LAMBDA_WF'
 							}
 						},
-						xml.XMLNode{
+						XMLNode{
 							name:       'xcalcf:feature'
 							attributes: {
 								'name': 'microsoft.com:ARRAYTEXT_WF'
@@ -115,21 +115,21 @@ fn test_node() {
 		</ext>'.trim_indent(),
 	]
 	for i, node in nodes {
-		assert node.pretty_str('\t', 0, xml.default_entities_reverse) == values[i]
+		assert node.pretty_str('\t', 0, default_entities_reverse) == values[i]
 	}
 }
 
 fn test_doc() {
 	docs := [
-		xml.XMLDocument{
-			root: xml.XMLNode{
+		XMLDocument{
+			root: XMLNode{
 				name:       'test'
 				attributes: {
 					'test:key':   ' test_value '
 					'test:other': '123456'
 				}
 				children:   [
-					xml.XMLNode{
+					XMLNode{
 						name:       'child'
 						attributes: {
 							'child:key': 'child_value'
@@ -139,15 +139,15 @@ fn test_doc() {
 				]
 			}
 		},
-		xml.XMLDocument{
-			root: xml.XMLNode{
+		XMLDocument{
+			root: XMLNode{
 				name:       's'
 				attributes: {
 					'k': 'v'
 				}
 				children:   [
 					'Hello, world!',
-					xml.XMLNode{
+					XMLNode{
 						name:       'c'
 						attributes: {
 							'k2': 'v2'
@@ -179,11 +179,11 @@ fn test_doc() {
 fn test_large_doc_str() {
 	depth := 1500
 	payload := '0123456789abcdef'.repeat(16)
-	mut node := xml.XMLNode{
+	mut node := XMLNode{
 		name: 'leaf'
 	}
 	for i in 0 .. depth {
-		node = xml.XMLNode{
+		node = XMLNode{
 			name:     'n${i}'
 			children: [
 				payload,
@@ -191,7 +191,7 @@ fn test_large_doc_str() {
 			]
 		}
 	}
-	doc := xml.XMLDocument{
+	doc := XMLDocument{
 		root: node
 	}
 
