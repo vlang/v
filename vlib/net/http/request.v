@@ -1180,9 +1180,9 @@ fn parse_request_body_with_limit(mut reader io.BufferedReader, mut request Reque
 		return RequestFramingError{}
 	}
 	if transfer_encoding_values.len > 0 {
-		// Only the chunked transfer coding is supported, and it must be the
-		// final coding of the field list (RFC 9112 6.1).
-		if !transfer_encoding_ends_with_chunked(transfer_encoding_values) {
+		// The decoder handles exactly one coding. Reject duplicates and chains.
+		if transfer_encoding_values.len != 1
+			|| transfer_encoding_values[0].trim(' \t').to_lower() != 'chunked' {
 			return RequestFramingError{}
 		}
 		request.data = read_chunked_request_body(mut reader, max_body_size)!
@@ -1224,21 +1224,6 @@ const max_chunked_request_trailer_size = 64 * 1024
 // so a declared chunk size never controls an allocation.
 const chunked_request_read_buffer_size = 4096
 
-// transfer_encoding_ends_with_chunked reports whether the combined
-// Transfer-Encoding field list ends with the chunked coding (RFC 9112 6.1).
-fn transfer_encoding_ends_with_chunked(values []string) bool {
-	mut last_coding := ''
-	for value in values {
-		for coding in value.split(',') {
-			trimmed := coding.trim(' \t').to_lower()
-			if trimmed != '' {
-				last_coding = trimmed
-			}
-		}
-	}
-	return last_coding == 'chunked'
-}
-
 // read_chunked_request_line reads one CRLF terminated line, rejecting a bare
 // LF or a line longer than max_len.
 fn read_chunked_request_line(mut reader io.BufferedReader, max_len int) !string {
@@ -1256,7 +1241,7 @@ fn read_chunked_request_line(mut reader io.BufferedReader, max_len int) !string 
 			line.delete_last()
 			return line.bytestr()
 		}
-		if line.len >= max_len {
+		if line.len >= max_len || (line.len > 0 && line.last() == `\r`) {
 			return RequestFramingError{}
 		}
 		line << ch[0]
@@ -1266,7 +1251,7 @@ fn read_chunked_request_line(mut reader io.BufferedReader, max_len int) !string 
 // parse_chunked_request_chunk_size parses one hexadecimal chunk size, ignoring
 // chunk extensions, and rejects non-hex digits and integer overflow.
 fn parse_chunked_request_chunk_size(line string) !int {
-	size_text := line.all_before(';').trim(' \t')
+	size_text := if line.contains(';') { line.all_before(';').trim_right(' \t') } else { line }
 	if size_text.len == 0 {
 		return RequestFramingError{}
 	}
@@ -1346,7 +1331,7 @@ fn read_chunked_request_body(mut reader io.BufferedReader, max_body_size int) !s
 				}
 			}
 		}
-		if max_body_size > 0 && chunk_size > max_body_size - body.len {
+		if chunk_size > max_int - body.len || (max_body_size > 0 && chunk_size > max_body_size - body.len) {
 			return RequestBodyLimitError{}
 		}
 		read_chunked_request_bytes(mut reader, chunk_size, mut body)!

@@ -93,15 +93,16 @@ fn test_transfer_encoding_and_content_length_reject_smuggled_request() {
 	assert !response.contains('/smuggled'), response
 }
 
-fn test_transfer_encoding_must_end_with_chunked() {
-	for value in ['gzip', 'chunked, gzip'] {
+fn test_transfer_encoding_must_be_a_single_chunked_coding() {
+	for value in ['gzip', 'chunked, gzip', 'gzip, chunked', 'chunked, chunked',
+		'chunked\r\nTransfer-Encoding: chunked'] {
 		response := smuggling_exchange('POST /echo HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: ${value}\r\n\r\n0\r\n\r\n')!
 		assert response.starts_with('HTTP/1.1 400'), '${value}: ${response}'
 	}
 }
 
 fn test_invalid_chunk_size_is_rejected() {
-	for size in ['zz', 'ffffffffffffffffffffff'] {
+	for size in ['zz', 'ffffffffffffffffffffff', ' 4', '4 ', '4;name=x\ry'] {
 		response := smuggling_exchange('POST /echo HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n${size}\r\ndata\r\n0\r\n\r\n')!
 		assert response.starts_with('HTTP/1.1 400'), '${size}: ${response}'
 	}
