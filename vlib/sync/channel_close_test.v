@@ -7,7 +7,6 @@ fn do_rec(ch chan int, resch chan i64) {
 		sum += a
 	}
 	assert ch.closed == true
-	println(sum)
 	resch <- sum
 }
 
