@@ -6,6 +6,7 @@
 module main
 
 import os
+import time
 
 fn spec_vls_check() ToolSpec {
 	return read_only_spec('v_vls_check',
@@ -258,27 +259,62 @@ fn run_vls_command(ws &Workspace, vls string, args []string) os.Result {
 	process.set_environment(vls_env(ws))
 	process.set_redirect_stdio()
 	process.run()
-	output := process.stdout_slurp()
-	errors := process.stderr_slurp()
+	output, errors := collect_process_output(mut process)
 	process.wait()
 	code := process.code
 	process.close()
-	if errors.len > 0 && output.len == 0 {
+	if code != 0 {
+		// A failing command has no machine-readable stdout to protect; report
+		// both streams so the diagnostic is not lost.
+		message := if output.len == 0 {
+			errors
+		} else if errors.len == 0 {
+			output
+		} else {
+			output + '\n' + errors
+		}
 		return os.Result{
 			exit_code: code
-			output:    errors
+			output:    message
 		}
 	}
-	if errors.len > 0 {
-		return os.Result{
-			exit_code: code
-			output:    output + '\n' + errors
-		}
-	}
+	// Successful stdout stays machine-readable: stderr is diagnostic only.
 	return os.Result{
 		exit_code: code
 		output:    output
 	}
+}
+
+// collect_process_output drains stdout and stderr together.
+//
+// stdout_slurp and stderr_slurp block until their own pipe reaches EOF, so
+// reading one to completion first deadlocks when the child fills the other
+// pipe and stops writing. Both pipes are read without blocking instead, while
+// the child is running and until their buffered data is exhausted.
+fn collect_process_output(mut process os.Process) (string, string) {
+	mut output := ''
+	mut errors := ''
+	for process.is_alive() || process.is_pending(.stdout) || process.is_pending(.stderr) {
+		mut progressed := false
+		if process.is_pending(.stdout) {
+			chunk := process.stdout_read()
+			if chunk.len > 0 {
+				output += chunk
+				progressed = true
+			}
+		}
+		if process.is_pending(.stderr) {
+			chunk := process.stderr_read()
+			if chunk.len > 0 {
+				errors += chunk
+				progressed = true
+			}
+		}
+		if !progressed {
+			time.sleep(1 * time.millisecond)
+		}
+	}
+	return output, errors
 }
 
 // vls_env returns the child environment for `vls` subprocesses: the current
