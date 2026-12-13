@@ -60,7 +60,7 @@ pub fn source_imports(file string, source string) ![]SourceImport {
 				mut functions := []string{}
 				for candidate in a.nodes {
 					if candidate.kind != .call || candidate.children_count < 1 { continue }
-					callee_id := a.child(&candidate, 0)
+					callee_id := direct_target(a, &candidate)
 					if int(callee_id) < 0 || int(callee_id) >= a.nodes.len { continue }
 					callee := a.node(callee_id)
 					if callee.kind != .selector || callee.children_count != 1 { continue }
@@ -421,12 +421,21 @@ fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]boo
 	for child in a.children_of(node) { collect_local_names(a, child, mut names) }
 }
 
+// Both import discovery and qualification need the name below a type argument.
+fn direct_target(a &flat.FlatAst, call &flat.Node) flat.NodeId {
+	id := a.child(call, 0)
+	if int(id) < 0 || int(id) >= a.nodes.len { return id }
+	target := a.node(id)
+	if target.kind == .index && target.children_count == 2 { return a.child(target, 0) }
+	return id
+}
+
 fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, imports map[string]string, declarations map[string]flat.NodeId, public_functions map[string]bool, locals map[string]bool) ! {
 	if id == flat.empty_node { return }
 	if int(id) < 0 || int(id) >= a.nodes.len { return error('invalid syntax node in function') }
 	node := a.nodes[int(id)]
 	if node.kind == .call && node.children_count > 0 {
-		callee_id := a.child(&node, 0)
+		callee_id := direct_target(a, &node)
 		if int(callee_id) < 0 || int(callee_id) >= a.nodes.len {
 			return error('unavailable call target')
 		}
@@ -525,7 +534,7 @@ fn source_has_hash_directive(file string, source string, prefs &pref.Preferences
 
 fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {
 	line, column := source_position(g.source, node.pos.offset)
-	logic := if g.uses_arrays { 'QF_AUFBV' } else { 'QF_BV' }
+	logic := g.logic()
 	g.obligations << Obligation{
 		kind:          .precondition_satisfiable
 		function_name: g.function_name

@@ -9,6 +9,9 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 	name := node.typ_text()
 	record_name := g.record_type(node, name)
 	if record_name != '' {
+		if record_name in g.interfaces && (node.op == .dot || g.interfaces[record_name].len > 0) {
+			return g.failure(node, 'interface parameters require immutable fields only')
+		}
 		return Parameter{ node: node_id, name: node.value, typ: .record, record_name: record_name }
 	}
 	if name == 'string' {
@@ -38,11 +41,14 @@ fn (g &Generator) array_sort(element Scalar) string {
 }
 
 fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut state State) Value {
+	if parameter.typ.is_float() { return g.fresh_scalar(parameter.name, parameter.typ) }
 	if parameter.typ == .record {
 		return g.symbolic_record(parameter.record_name, parameter.name)
 	}
 	if parameter.typ !in [.array, .text] {
-		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: g.a.node(parameter.node).typ_text() }
+		declared := g.a.node(parameter.node).typ_text()
+		type_name := if declared == 'usize' { declared } else { parameter.typ.name() }
+		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: type_name }
 		g.definitions << '(declare-fun ${symbol} () ${g.sort(parameter.typ)})'
 		return Value{ term: symbol, typ: parameter.typ }
 	}

@@ -1,0 +1,134 @@
+module verify
+
+import os
+
+const generic_choice = 'fn choose[T](a T, b T, first bool) T {
+	if first { return a }
+	return b
+}'
+
+const interface_source = 'interface HasValue {
+	value int
+}
+interface Getter {
+	get() int
+}
+struct Item {
+	value int
+}
+fn (item Item) get() int { return item.value }
+fn read(item HasValue) int { return item.value }
+fn check(n int) {
+	item := Item{value: n}
+	view := HasValue(item)
+	getter := Getter(item)
+	assert read(item) == n
+	assert view.value == n
+	assert getter.get() == n
+}'
+
+fn test_cross_module_specialization_keeps_dependency() ! {
+	source := 'module client
+		import helpers as h
+		fn usage(x int) { assert h.choose[int](x, 0, true) == x }'
+	imports := source_imports('caller.v', source)!
+	assert imports[0].functions == ['choose']
+	program := generate_sources([
+		SourceFile{
+			file:        'caller.v'
+			module_name: 'client'
+			source:      source
+			imports:     {
+				'h': 'helpers'
+			}
+		},
+		SourceFile{
+			file:          'library.v'
+			module_name:   'helpers'
+			source:        'module helpers\npub ' + generic_choice
+			is_dependency: true
+		},
+	], 64)!
+	assert program.functions == 2, program.skipped.str()
+	assert program.selected_functions == 1
+	assert program.obligations.last().dependencies == ['helpers.choose']
+}
+
+fn test_unsupported_specializations_and_interfaces_are_rejected() {
+	for source in [
+		generic_choice,
+		generic_choice + '\nfn f() { assert choose(1, 2, true) == 1 }',
+		generic_choice + '\nfn f() { assert choose[int](true, false, true) }',
+		'fn f[T, U](a T, b U) T { return a }',
+		'fn f[T](x T) T { return f[T](x) }',
+		'interface Getter { get() int }\nfn f(x Getter) int { return x.get() }',
+		'interface Named { mut: name int }\nfn f() { assert true }',
+		'interface Getter { get() int }\nstruct Item { x int }\nfn f() { x := Getter(Item{}) }',
+		'interface Read { x int }\nstruct Item { x bool }\nfn f() { x := Read(Item{}) }',
+		'interface Read { x int }\nstruct Item { x int }\nfn f() { mut x := Item{}; y := Read(x) }',
+		'fn f(x f32, y f64) { assert x == y }',
+		'fn f(x f64) { assert int(x) == 1 }',
+		'fn f() { assert 1.0e10 > 0.0 }',
+	] {
+		_ := generate('unsupported.v', source, 64) or { continue }
+		assert false, source
+	}
+}
+
+fn test_specializations_interfaces_and_float_proofs() ! {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	path := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		eprintln('Skipping specialization solver tests: install ${kind}')
+		return
+	}
+	mut solver := new_solver(SolverConfig{ kind: kind, executable: path, timeout_ms: 5000 })!
+	for bits in [32, 64] {
+		for source in [
+			generic_choice + '\nfn check(x int) {
+				assert choose[int](x, 0, true) == x
+				assert !choose[bool](true, false, false)
+				assert choose[f64](0.5, 2.5, false) == 2.5
+			}',
+			interface_source,
+			'fn neg(x f64) f64 requires x == x ensures result == -x { return -x }
+			fn f() { assert neg(1.25) == -1.25 }',
+			'fn f(x f32) {
+				assert -0.0 == 0.0
+				assert x != x || -(-x) == x
+				assert f32(16777216.0) + f32(1.0) == f32(16777216.0)
+				assert (4.0 * 1.5 - 2.0) / 2.0 == 2.0
+				assert f64(f32(0.25)) == 0.25
+			}',
+			'fn f(a []int, x f64) { assert a.len >= 0 && !(x < x) }',
+		] {
+			program := generate('proof.v', source, bits)!
+			assert program.obligations.len > 0
+			for goal in program.obligations {
+				res := solver.check(goal)!
+				assert res.status == .proved, '${goal.description}: ${res.detail}'
+			}
+		}
+		for source in [
+			'fn bad[T](x T) T { assert x == x; return x }
+			fn f() { assert bad[int](0) == 0; assert bad[f32](f32(1.0)) == f32(1.0) }',
+			interface_source.replace('getter.get() == n', 'getter.get() != n'),
+			'fn f() { assert 0.1 + 0.2 == 0.3 }',
+			'fn f(x f32) { assert x == x }',
+			'fn f(x f64) { assert x == x }',
+			'fn f(x f64) f64 { return 1.0 / x }',
+		] {
+			program := generate('counterexample.v', source, bits)!
+			mut failed := false
+			for goal in program.obligations {
+				res := solver.check(goal)!
+				if res.status != .disproved { continue }
+				failed = true
+				if source.starts_with('fn f(x f') {
+					assert res.detail.contains('[0x'), res.detail
+				}
+			}
+			assert failed, source
+		}
+	}
+}

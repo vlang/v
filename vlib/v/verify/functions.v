@@ -17,6 +17,7 @@ struct ReturnBinding {
 }
 
 struct Function {
+	template_name   string
 	return_bindings []ReturnBinding
 	result_record   string
 	node            flat.NodeId
@@ -32,7 +33,9 @@ struct Function {
 
 fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	node := g.a.node(id)
-	if node.generic_params().len > 0 || node.is_static_type_method() || node.is_mut {
+	generics := node.generic_params()
+	template_name := generics[0] or { '' }
+	if generics.len > 1 || node.is_static_type_method() || node.is_mut {
 		return g.failure(node, 'unsupported function declaration')
 	}
 	mut parameters := []Parameter{}
@@ -52,7 +55,11 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 				if child.value == '_' || child.value in names {
 					return g.failure(child, 'unsupported or duplicate parameter `${child.value}`')
 				}
-				parameter := g.parameter(child_id)!
+				parameter := if template_name != '' && child.typ_text() == template_name {
+					Parameter{ node: child_id, name: child.value, typ: .type_parameter }
+				} else {
+					g.parameter(child_id)!
+				}
 				if child.op == .dot && (parameters.len != 0 || parameter.typ != .record) {
 					return g.failure(child, 'only immutable struct receivers are supported')
 				}
@@ -98,7 +105,9 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		return g.failure(node, '`result` is reserved for the postcondition return value')
 	}
 	result_record := g.record_type(node, node.typ_text())
-	result_type := if return_bindings.len > 0 {
+	result_type := if template_name != '' && node.typ_text() == template_name {
+		Scalar.type_parameter
+	} else if return_bindings.len > 0 {
 		// Named multiple returns are handled as independent scalar slots.
 		Scalar.void
 	} else if result_record != '' {
@@ -106,10 +115,24 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	} else {
 		g.scalar(node, node.typ_text())!
 	}
+	if parameters.any(it.record_name in g.interfaces) && requires.len + ensures.len + return_bindings.len != 0 {
+		return g.failure(node, 'interface parameters do not support contracts or named returns')
+	}
+	if result_record in g.interfaces { return g.failure(node, 'interface returns are unsupported') }
 	if result_type in [.array, .text] {
 		return g.failure(node, 'container return values are unsupported')
 	}
+	if template_name != '' && (requires.len + ensures.len + return_bindings.len != 0
+		|| !parameters.any(it.typ == .type_parameter) || parameters.any(it.typ in [
+		.record,
+		.array,
+		.text,
+	])
+		|| result_type in [.void, .record]) {
+		return g.failure(node, 'generic verification requires scalar parameters and a single scalar result without contracts')
+	}
 	return Function{
+		template_name:   template_name
 		node:            id
 		name:            node.value
 		parameters:      parameters
@@ -149,7 +172,7 @@ fn (g &Generator) function_dependencies(name string, mut dependencies []string) 
 	}
 }
 
-fn (mut g Generator) function(function Function) ! {
+fn (mut g Generator) check_body(function Function) ! {
 	if function.file != '' {
 		g.file = function.file
 		g.source = g.sources[function.file]
@@ -170,6 +193,7 @@ fn (mut g Generator) function(function Function) ! {
 	g.validating_defer = false
 	g.validation_constants = []DeferredConstant{}
 	g.uses_arrays = false
+	g.uses_floats = false
 	g.constant_values = map[string]Value{}
 	g.constant_stack = []string{}
 	mut dependencies := []string{}
@@ -282,16 +306,23 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	callee := g.a.child_node(node, 0)
 	mut argument_ids := []flat.NodeId{}
 	mut target := callee.value
-	if callee.kind == .selector {
+	mut concrete := Scalar.void
+	if callee.kind == .index {
+		target, concrete = g.generic_target(callee)!
+		if target in state.bindings {
+			return g.failure(node, 'calls through local bindings are unsupported')
+		}
+	} else if callee.kind == .selector {
 		target = g.method_targets[int(g.a.child(node, 0))] or { return g.failure(node, 'unresolved method') }
 		argument_ids << g.a.child(callee, 0)
 	} else if callee.value in state.bindings {
 		return g.failure(node, 'calls through local bindings are unsupported')
 	}
 	argument_ids << g.a.children_of(node)[1..]
-	function := g.functions[target] or {
+	declaration := g.functions[target] or {
 		return g.failure(node, 'unknown function `${target}`')
 	}
+	function := if concrete == .void { declaration } else { declaration.specialize(concrete) }
 	if named != (function.return_bindings.len > 0) {
 		return g.failure(node, 'named multiple returns require direct destructuring of a contracted call')
 	}
@@ -307,7 +338,13 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	}
 	mut argument_bindings := map[string]Binding{}
 	for index, parameter in function.parameters {
-		value := g.expression(argument_ids[index], mut state)!
+		mut value := g.expression(argument_ids[index], mut state)!
+		if index == 0 && callee.kind == .selector && value.interface_name != '' {
+			if callee.value !in g.interfaces[value.interface_name] {
+				return g.failure(node, 'method is not a member of this interface')
+			}
+			value = Value{ ...value, interface_name: '' }
+		}
 		if has_value_branch && value.promoted {
 			return g.failure(node, 'promoted narrow call arguments beside value branches require explicit typed variables')
 		}
@@ -319,7 +356,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		argument_bindings[parameter.name] = Binding{ value: converted }
 	}
 	mut contract := State{ bindings: argument_bindings, path: state.path }
-	if callee.kind == .selector && function.result_type != .void {
+	if function.result_type != .void && (callee.kind in [.selector, .index] || function.parameters.any(it.record_name in g.interfaces)) {
 		value := g.method_result(function, mut contract)!
 		state.path = contract.path
 		return value
@@ -342,6 +379,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 	} else if function.result_type == .record {
 		result = g.symbolic_record(function.result_record, 'result of ${function.name}')
+		contract.bindings['result'] = Binding{ value: result }
+	} else if function.result_type.is_float() {
+		result = g.fresh_scalar('result of ${function.name}', function.result_type)
 		contract.bindings['result'] = Binding{ value: result }
 	} else if function.result_type != .void {
 		symbol := 'c${g.next_symbol}'

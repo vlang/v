@@ -23,6 +23,9 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 	if node.kind == .paren && node.children_count == 1 {
 		return g.collect_calls(g.a.child(node, 0), mut locals, mut calls)
 	}
+	if node.kind == .cast_expr && node.children_count == 1 && g.record_type(node, node.value_text()) in g.interfaces {
+		return g.collect_calls(g.a.child(node, 0), mut locals, mut calls)
+	}
 	if node.kind == .decl_assign && node.children_count == 2 {
 		name := g.a.child_node(node, 0).value
 		locals[name] = g.collect_calls(g.a.child(node, 1), mut locals, mut calls)!
@@ -34,13 +37,20 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		}
 		callee := g.a.child_node(node, 0)
 		mut target := callee.value
-		if callee.kind == .selector && callee.children_count == 1 {
+		if callee.kind == .index {
+			name, typ := g.generic_target(callee)!
+			target = name
+			if typ !in g.generic_types[name] { g.generic_types[name] << typ }
+		} else if callee.kind == .selector && callee.children_count == 1 {
 			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls)!
 			if owner == '' { return g.failure(callee, 'unsupported method receiver') }
 			target = '${owner}.${callee.value}'
 			g.method_targets[int(g.a.child(node, 0))] = target
 		} else if callee.kind != .ident || callee.children_count != 0 {
 			return g.failure(node, 'unsupported indirect call')
+		}
+		if callee.kind != .index && g.functions[target].template_name != '' {
+			return g.failure(node, 'generic calls require an explicit scalar type argument')
 		}
 		if !scalar_cast_name(target) && target !in calls { calls << target }
 		for child in g.a.children_of(node)[1..] {
@@ -64,11 +74,11 @@ struct MethodExit {
 	value  Value
 }
 
-// V does not allow contracts on methods. Instantiate the body with its own
+// Expand methods, scalar specializations and interface consumers with their own
 // locals and collect guarded return values, keeping the caller's SSA namespace.
 fn (mut g Generator) method_result(function Function, mut state State) !Value {
 	if g.method_steps_left == 0 {
-		return g.failure(g.a.node(function.node), 'method expansion budget exceeded')
+		return g.failure(g.a.node(function.node), 'call expansion budget exceeded')
 	}
 	g.method_steps_left--
 	saved_exit := g.method_exit
@@ -89,7 +99,7 @@ fn (mut g Generator) method_result(function Function, mut state State) !Value {
 		g.in_defer = saved_defer
 	}
 	for id in function.body {
-		// The standalone method proof checks defers. They cannot change
+		// The standalone body proof checks defers. They cannot change
 		// the returned snapshot or any caller binding in this subset.
 		if g.a.node(id).kind != .defer_stmt { g.statement(id, mut state)! }
 	}

@@ -3,6 +3,11 @@
 `v.verify` generates and solves verification conditions for contracts, assertions,
 arithmetic safety, and immutable indexed reads in the experimental subset used by `v verify`.
 
+Explicit scalar generic specializations are checked over all inputs, with a shared dependency
+for each declaration. Field-only interface parameters use symbolic fields. Calls through
+interface methods require a concrete immutable receiver. Floating-point queries use IEEE 754
+operators and report counterexamples with the original input bits.
+
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,
 limitations, and solver configuration.
