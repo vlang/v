@@ -1,6 +1,7 @@
 module driver
 
 import os
+import v.cmdexec
 
 fn test_mingw_target_arch_uses_the_compiler_triple() {
 	for triple, expected in {
@@ -109,16 +110,21 @@ fn test_windows_clang_lto_link_probes_the_mingw_toolchain() {
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	// Clang's MinGW toolchain passes bitcode only to lld, whatever the host is: a dry
-	// run never needs MinGW's headers or libraries.
-	link := v3_windows_clang_lto_link(clang, windows_clang_prod_options(.default_linker),
-		dir)
-	assert link in [.lld, .without_lto]
+	// llvm-mingw and MSYS2 clang64 can already use lld by default.
+	options := windows_clang_prod_options(.default_linker)
+	probe := cmdexec.run_with_timeout(clang, ['--target=x86_64-w64-windows-gnu', '-flto', '-###',
+		'-x', 'c', '-'], 10000)
+	link := v3_windows_clang_lto_link(clang, options, dir)
+	if v3_clang_rejects_lto_linker(probe) {
+		assert link in [.lld, .without_lto]
+	} else {
+		assert link == .default_linker
+	}
 	assert !os.exists(os.join_path_single(dir, 'v_lto_probe.c'))
 	// A build that picks lld itself keeps its command: either clang links the bitcode, or
 	// it reports the missing lld as the user's own choice.
 	lld_options := V3CCompilerFlagOptions{
-		...windows_clang_prod_options(.default_linker)
+		...options
 		environment_c_flags: ['--target=x86_64-w64-windows-gnu', '-fuse-ld=lld']
 	}
 	assert v3_windows_clang_lto_link(clang, lld_options, dir) == .default_linker
