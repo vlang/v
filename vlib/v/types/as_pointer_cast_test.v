@@ -63,3 +63,16 @@ fn main() {
 ')
 	assert tc.errors.len == 0, tc.errors.str()
 }
+
+fn test_as_cast_preserves_pointer_alias_without_dereferencing() {
+	tc := as_pointer_cast_checker('module main
+struct Node { value int }
+type NodePtr = &Node
+fn main() {
+    p := NodePtr(&Node{1})
+    q := p as NodePtr
+    _ := q.value
+}
+')
+	assert tc.errors.len == 0, tc.errors.str()
+}

@@ -7617,8 +7617,7 @@ fn (mut tc TypeChecker) check_as_expr(id flat.NodeId, node flat.Node) {
 	if clean_child !is SumType && clean_child !is Interface {
 		target := unalias_type(tc.parse_type(node.source_value_id()))
 		// A no-op cast must preserve pointer indirection as well as the value type.
-		if !unalias_type(as_child_type).is_pointer()
-			&& clean_child.source_type_id() == target.source_type_id() {
+		if unalias_type(as_child_type).source_type_id() == target.source_type_id() {
 			return
 		}
 		suffix := if target is SumType {
