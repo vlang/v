@@ -23,12 +23,12 @@ fn test_frame_utf8_every_alignment_length_and_byte_matches_validator() {
 			if length > 0 {
 				// Exercise the beginning, an interior word and the scalar tail.
 				positions := [0, length / 2, length - 1]!
-				for value, valid in expected {
-					for position in positions {
+				for position in positions {
+					for value, valid in expected {
 						payload[position] = u8(value)
 						assert frame_text_valid(payload) == valid
-						payload[position] = 0x5a
 					}
+					payload[position] = 0x5a
 				}
 			}
 			assert storage == original
@@ -38,8 +38,9 @@ fn test_frame_utf8_every_alignment_length_and_byte_matches_validator() {
 
 fn test_frame_utf8_unicode_truncations_and_random_inputs_match_validator() {
 	for prefix in 0 .. 32 {
+		padding := 'a'.repeat(prefix)
 		for text in ['مرحبا 👋 café', '中文', '\u0000', 'a😀z'] {
-			bytes := ('a'.repeat(prefix) + text).bytes()
+			bytes := (padding + text).bytes()
 			for cut in 0 .. bytes.len + 1 {
 				payload := bytes[..cut]
 				assert frame_text_valid(payload) == utf8.validate(payload.data, payload.len)
@@ -47,19 +48,19 @@ fn test_frame_utf8_unicode_truncations_and_random_inputs_match_validator() {
 		}
 	}
 	mut random := u32(19378541)
+	mut buffer := []u8{len: 512}
 	for iteration in 0 .. 20000 {
-		length := iteration % 513
+		length := iteration % (buffer.len + 1)
 		ascii := iteration % 2 != 0
 		mask := if ascii { u8(0x7f) } else { u8(0xff) }
-		mut payload := []u8{len: length}
 		for i in 0 .. length {
 			random ^= random << 13
 			random ^= random >> 17
 			random ^= random << 5
-			payload[i] = u8(random) & mask
+			buffer[i] = u8(random) & mask
 		}
-		expected := ascii || utf8.validate(payload.data, payload.len)
-		assert frame_text_valid(payload) == expected
+		expected := ascii || utf8.validate(buffer.data, length)
+		assert frame_text_valid(buffer[..length]) == expected
 	}
 }
 
@@ -102,7 +103,7 @@ fn test_frame_utf8_rejects_invalid_sequences_after_ascii_prefixes() {
 	]
 	for prefix in 0 .. 33 {
 		for sequence in invalid {
-			mut payload := []u8{len: prefix, init: u8(`a`)}
+			mut payload := []u8{len: prefix, cap: prefix + sequence.len + 1, init: u8(`a`)}
 			payload << sequence
 			assert !utf8.validate(payload.data, payload.len)
 			assert !frame_text_valid(payload)
