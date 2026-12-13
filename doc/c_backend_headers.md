@@ -118,18 +118,24 @@ The BSD constants used by `os.executable()` are defined in V. The current compil
 supplies an internal capability define and omits the compatibility headers.
 FreeBSD resident memory lookup also uses V-owned sysctl identifiers without `libprocstat`.
 
-Portable `-os cross` snapshots and `-is_o` objects embed their V-owned native runtime helpers,
-so standalone C consumers do not need helper paths from the compiler checkout. These modes
+Portable `-os cross` snapshots and `-is_o` objects embed the definitions of their V-owned native
+runtime helpers. Portable output still includes helper headers, such as `vlib/os/fd_poll.h` or
+`vlib/builtin/core_windows.h`, by their absolute path in the generating checkout, so a C
+consumer on another machine needs a V checkout at that path. These modes
 and `-no-builtin` use compatibility headers when complete V bindings are unavailable.
 On Linux, these system headers supply the `syscall` declaration for the thread ID helper.
 Headerless output retains its own declaration, so object builds avoid redeclaring it with
 different linkage attributes.
 
 Portable compiler snapshots generated with `-cross cmd/v` or `-os cross cmd/v` supply
-their runtime declarations and helper definitions from V without include directives on
-the supported hosted targets, except explicit Windows targets. Windows compiler snapshots
-use the Windows SDK and embed the native stream, clock, thread, tool-cache, and atomic helpers,
-so they can be compiled and linked without native objects from the generating checkout.
+most of their runtime declarations and helper definitions from V, but still include a few
+helper headers from the generating checkout, such as `vlib/os/fd_poll.h` and
+`vlib/v/driver/native_object_cache.h`. Windows compiler snapshots use the Windows SDK and
+embed the native stream, clock, thread, tool-cache, and atomic helpers, so they can be linked
+without native objects from the generating checkout; they still include headers such as
+`vlib/builtin/core_windows.h`, and for TinyCC and MSVC `thirdparty/stdatomic/win/atomic.h`,
+from it. `cmd/tools/gen_vc` rewrites these includes to paths
+relative to a V checkout for the published `vc/v.c` and `vc/v_win.c`.
 They retain the complete compiler runtime and disable the platform signal handler.
 The text of includes inside compiler string literals is still present for other generated programs.
 

@@ -51,6 +51,16 @@ fn mmap_map_nix(path string, len u64, write bool, create bool) !(voidptr, u64) {
 	return addr, size
 }
 
+// mmap_map_platform maps path and wraps the mapping (nix side). With create, the
+// file is created or truncated to len bytes; otherwise len is ignored.
+fn mmap_map_platform(path string, len u64, mode MmapMode, create bool) !&Mmap {
+	addr, size := mmap_map_nix(path, len, mode == .read_write, create)!
+	return &Mmap{
+		data: unsafe { addr.vbytes(int(size)) }
+		mode: mode
+	}
+}
+
 // mmap_unmap_nix releases a mapping.
 fn mmap_unmap_nix(addr voidptr, len u64) {
 	// The caller supplies the original mapping's address and length.

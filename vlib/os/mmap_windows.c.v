@@ -73,6 +73,19 @@ fn mmap_map_windows(path string, len u64, write bool, create bool) !(voidptr, u6
 	return addr, size, h_map, h_file
 }
 
+// mmap_map_platform maps path and wraps the mapping and its handles (windows side).
+// With create, the file is created or truncated to len bytes; otherwise len is ignored.
+fn mmap_map_platform(path string, len u64, mode MmapMode, create bool) !&Mmap {
+	addr, size, mapping, file_handle := mmap_map_windows(path, len, mode == .read_write,
+		create)!
+	return &Mmap{
+		data:        unsafe { addr.vbytes(int(size)) }
+		mode:        mode
+		mapping:     mapping
+		file_handle: file_handle
+	}
+}
+
 // mmap_unmap_windows releases the view and closes the mapping handle.
 fn mmap_unmap_windows(addr voidptr, mapping voidptr, file_handle voidptr) {
 	C.UnmapViewOfFile(addr)

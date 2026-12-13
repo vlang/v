@@ -50,7 +50,7 @@ fn (el Elm[T]) pack() ![]u8 {
 	return el.val.pack()!
 }
 
-fn test_main() {
+fn test_static_call_on_generic_type_parameter() {
 	b := Octet('xx')
 	mut el := Elm.new[Octet](b)
 	bytes := el.pack()!
@@ -60,4 +60,17 @@ fn test_main() {
 	ab := Elm.unpack[Octet](bytes)!
 	assert el == ab
 	assert el.the_t() == Octet('xx')
+}
+
+struct SomeStruct {
+	name string
+}
+
+fn SomeStruct.static_method[T]() string {
+	return 'hello'
+}
+
+fn test_generic_static_method_on_concrete_type() {
+	val := SomeStruct.static_method[string]()
+	assert val == 'hello'
 }

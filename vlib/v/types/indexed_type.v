@@ -46,6 +46,7 @@ pub fn (tc &TypeChecker) checked_expr_type_id(node flat.NodeId) ?TypeId {
 	}
 	dense := isnil(tc.storage_query_probe) && idx < tc.expr_type_set.len
 		&& tc.expr_type_set[idx] && (!tc.parallel_check_sparse || tc.in_check_range(idx))
+		&& (idx >= tc.fork_expr_type_base || idx !in tc.sparse_expr_type_values)
 	if dense && !isnil(tc.type_cache) {
 		cache := tc.indexed_type_cache()
 		slot := idx & 4095
