@@ -2052,7 +2052,6 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		type_alias_modules:                    tc.type_alias_modules
 		type_alias_generic_params:             tc.type_alias_generic_params
 		type_alias_c_abi_fns:                  tc.type_alias_c_abi_fns
-		refined_aliases:                       tc.refined_aliases
 		sum_types:                             tc.sum_types
 		sum_generic_params:                    tc.sum_generic_params
 		enum_names:                            tc.enum_names

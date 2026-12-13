@@ -65,3 +65,53 @@ fn test_refined_unsigned_named_constant_keeps_its_width() {
 	// The literal control.
 	assert u32(Word(4294967295)) == 4294967295
 }
+
+@[range: '0..255']
+type Octet = u8
+
+@[range: '-128..127']
+type Tiny = i8
+
+@[range: '0..65535']
+type Short = u16
+
+@[range: '-9223372036854775808..9223372036854775807']
+type Wide = i64
+
+@[range: '0..18446744073709551615']
+type Huge = u64
+
+type Base = i16
+
+@[range: '0..100']
+type Percent = Base
+
+const i64_min = i64(-9223372036854775807) - 1
+const i64_max = i64(9223372036854775807)
+const u16_max = ~u16(0)
+const u64_max = ~u64(0)
+
+fn test_refined_every_supported_width() {
+	assert u8(Octet(0)) == 0
+	assert u8(Octet(255)) == 255
+	assert i8(Tiny(-128)) == -128
+	assert i8(Tiny(127)) == 127
+	assert u16(Short(0)) == 0
+	assert u16(Short(65535)) == 65535
+	assert i64(Wide(i64_min)) == i64_min
+	assert i64(Wide(i64_max)) == i64_max
+	assert u64(Huge(0)) == 0
+}
+
+fn test_refined_alias_of_alias() {
+	assert i16(Percent(0)) == 0
+	assert i16(Percent(100)) == 100
+}
+
+fn test_refined_named_constant_fills_full_unsigned_width() {
+	// `~u64(0)` folds to -1 and is read back at 64 bits: 18446744073709551615.
+	assert u64(Huge(u64_max)) == 18446744073709551615
+	// The narrower mask path.
+	assert u16(Short(u16_max)) == 65535
+	assert u32(Word(all_ones)) == 4294967295
+}

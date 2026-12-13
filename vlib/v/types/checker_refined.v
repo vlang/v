@@ -334,7 +334,9 @@ fn (tc &TypeChecker) refined_static_int_value(value_id flat.NodeId) ?(bool, stri
 						}
 					}
 				}
-				return true, (-i64(value)).str()
+				// Magnitude without negating: -i64(min) overflows and stays
+				// negative, which rendered the bound as `--9223372036854775808`.
+				return true, (u64(-(value + 1)) + 1).str()
 			}
 			return false, value.str()
 		}
