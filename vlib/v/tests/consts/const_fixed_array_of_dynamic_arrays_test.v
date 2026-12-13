@@ -20,10 +20,10 @@ fn test_const_fixed_array_of_dynamic_arrays() {
 	assert aliased_migrations[1][0] == 'beta'
 }
 
-const f = [u8(0), 1, 2]!
+const last_row = [u8(0), 1, 2]!
 
-const ff = [[u8(1), 2, 3]!, [u8(5), 4, 3]!, f]!
+const rows_with_const = [[u8(1), 2, 3]!, [u8(5), 4, 3]!, last_row]!
 
 fn test_nested_fixed_array_with_const_element() {
-	assert ff == [[u8(1), 2, 3]!, [u8(5), 4, 3]!, [u8(0), 1, 2]!]!
+	assert rows_with_const == [[u8(1), 2, 3]!, [u8(5), 4, 3]!, [u8(0), 1, 2]!]!
 }

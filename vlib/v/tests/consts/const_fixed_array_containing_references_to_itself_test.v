@@ -3,16 +3,17 @@ struct Abc {
 	prev &Abc = unsafe { nil }
 }
 
-const a = [Abc{unsafe { nil }}, Abc{unsafe { &a[0] }}, Abc{unsafe { &a[1] }}]!
+const linked_nodes = [Abc{unsafe { nil }}, Abc{unsafe { &linked_nodes[0] }},
+	Abc{unsafe { &linked_nodes[1] }}]!
 
 fn test_fixed_array() {
-	eprintln(a)
-	eprintln(voidptr(&a[0]))
-	eprintln(voidptr(&a[1]))
-	eprintln(voidptr(&a[2]))
-	eprintln(voidptr(a[0].prev))
-	eprintln(voidptr(a[1].prev))
-	eprintln(voidptr(a[2].prev))
-	assert voidptr(&a[0]) == voidptr(a[1].prev)
-	assert voidptr(&a[1]) == voidptr(a[2].prev)
+	eprintln(linked_nodes)
+	eprintln(voidptr(&linked_nodes[0]))
+	eprintln(voidptr(&linked_nodes[1]))
+	eprintln(voidptr(&linked_nodes[2]))
+	eprintln(voidptr(linked_nodes[0].prev))
+	eprintln(voidptr(linked_nodes[1].prev))
+	eprintln(voidptr(linked_nodes[2].prev))
+	assert voidptr(&linked_nodes[0]) == voidptr(linked_nodes[1].prev)
+	assert voidptr(&linked_nodes[1]) == voidptr(linked_nodes[2].prev)
 }
