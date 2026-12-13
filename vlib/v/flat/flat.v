@@ -606,7 +606,7 @@ pub fn (n &Node) is_static_type_method() bool {
 // single source line.
 @[inline]
 pub fn (n &Node) is_embed_payload() bool {
-	return (n.flags & node_flag_embed_payload) != 0
+	return n.kind == .string_literal && (n.flags & node_flag_embed_payload) != 0
 }
 
 const veb_template_input_type = 'template_input'
