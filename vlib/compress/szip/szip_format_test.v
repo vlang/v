@@ -85,6 +85,10 @@ fn test_append_keeps_cp437_names_byte_for_byte() {
 
 fn write_many(path string, count int) {
 	mut z := szip.open(path, .no_compression, .write) or { panic(err) }
+	write_entries(mut z, count)
+}
+
+fn write_entries(mut z szip.Zip, count int) {
 	mut payload := []u8{len: 1}
 	for i in 0 .. count {
 		z.open_entry('e${i}') or { panic(err) }
@@ -95,6 +99,16 @@ fn write_many(path string, count int) {
 	z.close()
 	// Each write copies the byte from the test-owned buffer.
 	unsafe { payload.free() }
+}
+
+fn single_entry_bytes() ![]u8 {
+	path := os.join_path(zip64_fixture_root, 'single.zip')
+	if !os.exists(path) {
+		os.mkdir_all(zip64_fixture_root)!
+		write_many(path, 1)
+	}
+	// Each test patches its own copy of the stored entry.
+	return os.read_bytes(path)
 }
 
 fn zip64_boundary_archive() string {
@@ -125,8 +139,12 @@ fn test_zip64_end_records_are_written_from_0xffff_entries() {
 	// 0xffff entries cannot be counted by the 16-bit field, whose maximum value
 	// means "see the ZIP64 record", so they need one; one entry less does not.
 	ordinary := os.join_path(root, '65534.zip')
-	write_many(ordinary, 0xfffe)
-	for i, path in [ordinary, zip64_boundary_archive()]! {
+	mut writer := szip.open(ordinary, .no_compression, .write)!
+	// Open the writer before spawning so temporary names are generated serially.
+	worker := spawn write_entries(mut writer, 0xfffe)
+	boundary := zip64_boundary_archive()
+	worker.wait()
+	for i, path in [ordinary, boundary]! {
 		count := 0xfffe + i
 		assert has_zip64_end(path) == (count == 0xffff), '${count} entries'
 		mut z := szip.open_with_limits(path, .no_compression, .read_only,
@@ -243,9 +261,10 @@ fn test_append_counts_existing_entries_against_the_total_size() {
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'two.zip')
 	mut w := szip.open(path, .no_compression, .write)!
+	payload := '123456'.bytes()
 	for name in ['a.txt', 'b.txt'] {
 		w.open_entry(name)!
-		w.write_entry('123456'.bytes())!
+		w.write_entry(payload)!
 		w.close_entry()
 	}
 	w.close()
@@ -273,8 +292,7 @@ fn test_a_disk_number_without_zip64_field_is_rejected() {
 	root := format_root('disk')
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'disk.zip')
-	write_many(path, 1)
-	mut bytes := os.read_bytes(path)!
+	mut bytes := single_entry_bytes()!
 	central := int(u32_at(bytes, bytes.len - 6))
 	bytes[central + 34] = 0xff
 	bytes[central + 35] = 0xff
@@ -288,8 +306,7 @@ fn test_a_zip64_end_record_with_a_wrong_size_is_rejected() {
 	root := format_root('record')
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'many.zip')
-	os.cp(zip64_boundary_archive(), path)!
-	mut bytes := os.read_bytes(path)!
+	mut bytes := os.read_bytes(zip64_boundary_archive())!
 	record := bytes.len - 22 - 20 - 56
 	assert u32_at(bytes, record) == 0x06064b50
 	for i in 4 .. 12 {
@@ -329,8 +346,7 @@ fn test_a_stored_entry_whose_sizes_differ_is_rejected_before_reading() {
 	root := format_root('stored_sizes')
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'stored.zip')
-	write_many(path, 1)
-	mut bytes := os.read_bytes(path)!
+	mut bytes := single_entry_bytes()!
 	central := int(u32_at(bytes, bytes.len - 6))
 	// Claim 64 MiB of compressed data for a one byte stored entry.
 	bytes[central + 22] = 0x00
@@ -406,17 +422,13 @@ fn test_a_valid_stream_of_empty_blocks_is_read() {
 	root := format_root('empty_blocks')
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'empty.zip')
-	write_many(path, 1)
-	mut bytes := os.read_bytes(path)!
+	mut bytes := single_entry_bytes()!
 	central := int(u32_at(bytes, bytes.len - 6))
 	header_end := 30 + u16_at(bytes, 26) + u16_at(bytes, 28)
 	// Replace the one byte stored entry by a deflated one: 300 empty stored
 	// blocks, then a final one holding the byte. It is valid DEFLATE, however
 	// much longer than its content.
-	mut stream := []u8{}
-	for _ in 0 .. 300 {
-		stream << [u8(0x00), 0x00, 0x00, 0xff, 0xff]
-	}
+	mut stream := [u8(0x00), 0x00, 0x00, 0xff, 0xff].repeat(300)
 	stream << [u8(0x01), 0x01, 0x00, 0xfe, 0xff, bytes[header_end]]
 	mut out := bytes[..header_end].clone()
 	out << stream
