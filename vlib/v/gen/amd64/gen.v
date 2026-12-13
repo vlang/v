@@ -1470,6 +1470,14 @@ fn (mut g Gen) gen_instr(val_id int) {
 				}
 				if !copied_aggregate {
 					g.load_val_to_reg(0, src_id)
+					if op == .bitcast && src_type_id > 0 && dest_type_id > 0 {
+						src_type := g.m.type_store.types[src_type_id]
+						dest_type := g.m.type_store.types[dest_type_id]
+						if src_type.kind == .int_t && dest_type.kind == .int_t
+							&& src_type.is_unsigned != dest_type.is_unsigned {
+							g.canonicalize_narrow_int(dest_type)
+						}
+					}
 					// For sext, sign-extend narrow source
 					if op == .sext {
 						src_typ_id := g.m.values[src_id].typ

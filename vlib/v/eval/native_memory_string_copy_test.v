@@ -3,6 +3,8 @@ module eval
 import os
 
 fn test_eval_string_length_and_copy_do_not_retain_temporary_borrowed_views() {
+	// `C.strdup` memory belongs to the C allocator and must be released with `C.free`:
+	// V's `free` calls `_aligned_free` on Windows, which crashes on a plain C allocation.
 	source := '
 fn main() {
 	unsafe {
@@ -18,7 +20,7 @@ fn main() {
 			assert cloned_text == "entry"
 			assert other == "entry"
 			assert duplicate[0] == `e`
-			free(duplicate)
+			C.free(duplicate)
 		}
 		free(data)
 	}

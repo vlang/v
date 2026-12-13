@@ -29,6 +29,9 @@ at the end of the owning value's lexical scope, on every exit path.
   source becomes moved and is no longer destroyed.
 * A field or index projection read from storage that remains live is a borrow,
   not a move. It must not be destroyed.
+* A copy through a pointer, such as `c := unsafe { *p }` for a `&map`, shares
+  the pointee's buffers, so it is a borrow too. To release a map handed over by
+  pointer, call `unsafe { p.free() }`; it leaves an empty map for the owner.
 * Scalars (`Copy` types) are trivially copied and never destroyed.
 
 ## Borrows and last use
@@ -42,6 +45,58 @@ and the conservative diagnostic.
 Borrows to array elements, map values and string slices keep their root owner.
 `lent`-style accessors do not create owners. A `cursor` mark makes an edge
 non-owning for graph structures.
+
+## Temporary call results
+
+A call result that is proven to own independent storage is materialized before
+a field read or a method call that only borrows its receiver. The temporary is
+destroyed after the read or call. A chain such as `make_row().name.len` reads
+the final scalar before destroying the row; it does not copy the intermediate
+string. Builtin string and scalar comparisons can borrow a selected field until
+the comparison finishes. Overloaded and aggregate comparisons keep their existing
+lifetimes unless their operands acquire independent storage.
+
+A retained field, such as `name := make_row().name`, receives an independent
+clone before the temporary row is destroyed. The retained value then follows
+the ordinary cleanup rules for its destination. Successful `!` and `?` payloads
+follow the same rules. A receiver already evaluated before a later argument
+propagates an error or `none` is destroyed on that exit too.
+
+These temporary cleanups are conservative. They require proof that the result
+does not share owned storage with a parameter or global, and that a method
+does not retain or return its receiver's storage. Pointer results, potentially
+address-bearing scalar fields, unresolved function values, and unproven return
+paths keep their existing lifetimes. `@[manualfree]` disables this cleanup.
+
+A new string passed straight to a call, as in `f(g(x))` or `f(a + b)`, is
+released after the call when the callee only reads that parameter or stores a
+copy of it. A new string is a concatenation, an interpolation of more than one
+part or of a single number, `bool`, `rune` or pointer (also through a type alias
+without its own `str()`), or the result of a function that returns a new string
+(below). The callee
+may read the parameter's length, concatenate or interpolate it, call `clone`,
+`repeat`, `to_upper` or `to_lower` on it, or forward it to a function with the
+same property. A parameter that is returned, captured by a closure, kept in an
+error, or passed as `mut`, by reference, to a variadic or interface parameter,
+or to a `spawn` call keeps its existing lifetime. An interpolation of a single
+string lowers to that string, and a single value of another type, including an
+alias with its own `str()`, lowers to its `str()` result, which may be borrowed,
+so neither is a new string. A failed
+`assert` still reports an operand call with such arguments: its result is kept
+in a temporary that outlives the released arguments.
+
+A string function counts as returning a new string when each of its returns is a
+literal, a concatenation, a new-string interpolation as above, `clone`,
+`repeat`, `to_upper` or `to_lower` of a string, a call to such a function, or
+`vstring`, `vstring_with_len` or `tos` over a local buffer that the function
+allocates itself with `malloc`, `malloc_noscan` or `vcalloc`. Apart from that
+return, the function may only index the buffer, reallocate it, and pass it or
+an offset of it to `vmemcpy`, `vmemmove`, `vmemset` (as statements whose result
+is discarded) or `vmemcmp`; any other use,
+including a closure capture or a second string over it, keeps the result
+borrowed. A new string is released after use, for example after it is cloned
+into a map as a key. A string made over any other pointer, such as a parameter,
+a field or a C string, stays borrowed.
 
 ## Cleanup at scope exit
 
@@ -64,10 +119,11 @@ is saved before releasing the receiver. This includes numeric array reads in
 methods such as `new_num(10).twice()` and an allocating string slice followed
 by the builtin `.split()`.
 
-Named receivers keep their normal scope lifetime. Methods that return the
-receiver, an array projection, a slice, an unsafe string view, or references
-into the receiver's storage do not use this temporary cleanup rule. This also
-includes references wrapped in options or stored in other values. Unproven
+Named receivers keep their normal scope lifetime. When a method returns an
+independent clone of the receiver or its array field, the temporary can be
+released after the call. The clone stays live until its own scope ends.
+Borrowed views and references into receiver storage keep the receiver alive,
+including references wrapped in options or stored in other values. Unproven
 cases remain conservative.
 
 ## Interop and opt-outs

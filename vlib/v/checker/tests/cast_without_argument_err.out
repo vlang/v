@@ -1,0 +1,76 @@
+vlib/v/checker/tests/cast_without_argument_err.vv:23:7: error: type cast `Point()` is missing its argument, use `Point{}` to create a struct
+   21 | 
+   22 | fn main() {
+   23 |     _ := Point()
+      |          ~~~~~~~
+   24 |     _ := PointAlias()
+   25 |     _ := Shape()
+vlib/v/checker/tests/cast_without_argument_err.vv:24:7: error: type cast `PointAlias()` is missing its argument, use `PointAlias{}` to create a struct
+   22 | fn main() {
+   23 |     _ := Point()
+   24 |     _ := PointAlias()
+      |          ~~~~~~~~~~~~
+   25 |     _ := Shape()
+   26 |     _ := int()
+vlib/v/checker/tests/cast_without_argument_err.vv:25:7: error: type cast `Shape()` is missing its argument, use e.g. `Shape(x)`
+   23 |     _ := Point()
+   24 |     _ := PointAlias()
+   25 |     _ := Shape()
+      |          ~~~~~~~
+   26 |     _ := int()
+   27 |     _ := ?Point()
+vlib/v/checker/tests/cast_without_argument_err.vv:26:7: error: type cast `int()` is missing its argument, use e.g. `int(x)`
+   24 |     _ := PointAlias()
+   25 |     _ := Shape()
+   26 |     _ := int()
+      |          ~~~~~
+   27 |     _ := ?Point()
+   28 |     println(Point())
+vlib/v/checker/tests/cast_without_argument_err.vv:27:7: error: type cast `?Point()` is missing its argument, use e.g. `?Point(x)`
+   25 |     _ := Shape()
+   26 |     _ := int()
+   27 |     _ := ?Point()
+      |          ~~~~~~~~
+   28 |     println(Point())
+   29 |     _ := take(Point())
+vlib/v/checker/tests/cast_without_argument_err.vv:28:10: error: type cast `Point()` is missing its argument, use `Point{}` to create a struct
+   26 |     _ := int()
+   27 |     _ := ?Point()
+   28 |     println(Point())
+      |             ~~~~~~~
+   29 |     _ := take(Point())
+   30 |     _ := Holder{}.take(Point())
+vlib/v/checker/tests/cast_without_argument_err.vv:29:12: error: type cast `Point()` is missing its argument, use `Point{}` to create a struct
+   27 |     _ := ?Point()
+   28 |     println(Point())
+   29 |     _ := take(Point())
+      |               ~~~~~~~
+   30 |     _ := Holder{}.take(Point())
+   31 |     _ := (Point())
+vlib/v/checker/tests/cast_without_argument_err.vv:30:21: error: type cast `Point()` is missing its argument, use `Point{}` to create a struct
+   28 |     println(Point())
+   29 |     _ := take(Point())
+   30 |     _ := Holder{}.take(Point())
+      |                        ~~~~~~~
+   31 |     _ := (Point())
+   32 |     _ := Unknown()
+vlib/v/checker/tests/cast_without_argument_err.vv:31:8: error: type cast `Point()` is missing its argument, use `Point{}` to create a struct
+   29 |     _ := take(Point())
+   30 |     _ := Holder{}.take(Point())
+   31 |     _ := (Point())
+      |           ~~~~~~~
+   32 |     _ := Unknown()
+   33 |     _ := Getter()
+vlib/v/checker/tests/cast_without_argument_err.vv:32:7: error: unknown type `Unknown`
+   30 |     _ := Holder{}.take(Point())
+   31 |     _ := (Point())
+   32 |     _ := Unknown()
+      |          ~~~~~~~~~
+   33 |     _ := Getter()
+   34 | }
+vlib/v/checker/tests/cast_without_argument_err.vv:33:7: error: type cast `Getter()` is missing its argument, use e.g. `Getter(x)`
+   31 |     _ := (Point())
+   32 |     _ := Unknown()
+   33 |     _ := Getter()
+      |          ~~~~~~~~
+   34 | }

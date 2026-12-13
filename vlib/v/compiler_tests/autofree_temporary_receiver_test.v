@@ -175,8 +175,18 @@ fn test_autofree_releases_temporary_method_receivers_after_the_call() {
 		ordered := temporary_receiver_trace(out.output, 'ordered')
 		assert ordered.contains('MAKE NUM\nARGUMENT\n'), '${mode}: ${out.output}'
 		for region, marker in {
-			'returned':                  'IDENTITY LIVE'
-			'projected':                 'PROJECTION LIVE'
+			'returned':  'IDENTITY LIVE'
+			'projected': 'PROJECTION LIVE'
+		} {
+			// Both methods return independent clones. The temporary is released after
+			// the call and the copy stays live until the end of the caller's scope.
+			trace := temporary_receiver_trace(out.output, region)
+			assert trace.count('MAKE NUM') == 1, '${mode} ${region}: ${out.output}'
+			assert trace.count(marker) == 1, '${mode} ${region}: ${out.output}'
+			assert trace.all_before(marker).count('free ptr:') == 1, '${mode} ${region}: ${out.output}'
+			assert trace.all_after(marker).count('free ptr:') == 1, '${mode} ${region}: ${out.output}'
+		}
+		for region, marker in {
 			'ranged':                    'SLICE LIVE'
 			'referenced':                'REFERENCE LIVE'
 			'optional_referenced':       'OPTIONAL REFERENCE LIVE'

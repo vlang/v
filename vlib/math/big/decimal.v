@@ -19,19 +19,27 @@ fn (integer Integer) decimal_str() string {
 	// 30103 / 100000 is an upper bound for log10(2). Round up to whole chunks.
 	size := int(i64(bit_len) * 30103 / 100000) + 1
 	mut buf := []u8{len: (size + 8) / 9 * 9 + 1, init: `0`}
-	// bytestr copies the output. free also clears the owned array header,
+	// The output string owns a copy. free also clears the owned array header,
 	// keeping this explicit cleanup compatible with a later automatic drop.
 	defer { unsafe { buf.free() } }
-	mut powers := []DecimalPower{}
-	if len >= decimal_conversion_limit {
-		powers = decimal_powers(size)
+	mut powers := if len >= decimal_conversion_limit {
+		decimal_powers(size)
+	} else {
+		[]DecimalPower{}
+	}
+	// Recursive writes borrow this cache; release it after the complete conversion.
+	defer {
+		for i in 0 .. powers.len {
+			unsafe { powers[i].value.free() }
+		}
+		unsafe { powers.free() }
 	}
 	mut start := decimal_write(integer.digits[..len], powers, powers.len - 1, mut buf, buf.len)
 	if integer.signum == -1 {
 		start--
 		buf[start] = `-`
 	}
-	result := buf[start..].bytestr()
+	result := unsafe { tos(&buf[start], buf.len - start) }.clone()
 	return result
 }
 
@@ -42,15 +50,23 @@ fn decimal_write(digits []u64, powers []DecimalPower, level int, mut buf []u8, e
 	if digits.len < decimal_conversion_limit || level < 0 {
 		return decimal_write_small(digits, mut buf, end)
 	}
-	power := powers[level]
+	power := &powers[level]
 	if compare_digit_array(digits, power.value.digits) < 0 {
 		return decimal_write(digits, powers, level - 1, mut buf, end)
 	}
-	value := Integer{ digits: digits, signum: 1 }
-	q, r := value.div_mod_internal(power.value)
+	mut q := []u64{len: int_max(1, digits.len - power.value.digits.len + 1)}
+	// Knuth division needs one extra remainder limb, including for equal-length inputs.
+	mut r := []u64{len: digits.len + 1}
+	defer {
+		unsafe {
+			q.free()
+			r.free()
+		}
+	}
+	divide_digit_array(digits, power.value.digits, mut q, mut r)
 	// The buffer starts with zeroes, including the fixed-width remainder's padding.
-	decimal_write(r.digits, powers, level - 1, mut buf, end)
-	return decimal_write(q.digits, powers, level - 1, mut buf, end - power.width)
+	decimal_write(r, powers, level - 1, mut buf, end)
+	return decimal_write(q, powers, level - 1, mut buf, end - power.width)
 }
 
 @[direct_array_access]
