@@ -37,7 +37,7 @@ fn test_single_thread_wakeup() {
 	mutex.lock()
 	cond.signal() // Wake the waiting thread
 	done.store(true) // Terminate worker loop
-	cond.signal() // Extra signal for loop exit
+	cond.signal() // Wake the waiter so it can finish the loop
 	mutex.unlock()
 
 	// Verify result
