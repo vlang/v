@@ -9,16 +9,16 @@ import encoding.hex
 // byte-for-byte before use (see PROGRESS.md).
 const rfc8446_certificate_verify_worked_example = '20202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020544c5320312e332c20736572766572204365727469666963617465566572696679000101010101010101010101010101010101010101010101010101010101010101'
 
+const certificate_test_hash = []u8{len: 32, init: 0x01}
+
 fn test_certificate_verify_signed_content_matches_rfc8446_worked_example() {
-	transcript_hash := []u8{len: 32, init: 0x01}
-	got := certificate_verify_signed_content(.server, transcript_hash)
+	got := certificate_verify_signed_content(.server, certificate_test_hash)
 	assert got == hex.decode(rfc8446_certificate_verify_worked_example)!
 }
 
 fn test_certificate_verify_signed_content_client_context_differs() {
-	transcript_hash := []u8{len: 32, init: 0x01}
-	server_content := certificate_verify_signed_content(.server, transcript_hash)
-	client_content := certificate_verify_signed_content(.client, transcript_hash)
+	server_content := certificate_verify_signed_content(.server, certificate_test_hash)
+	client_content := certificate_verify_signed_content(.client, certificate_test_hash)
 	assert server_content != client_content
 	assert server_content.len == client_content.len
 	// Both share the identical 64-byte pad prefix and the identical
