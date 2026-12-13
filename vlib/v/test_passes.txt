@@ -2199,7 +2199,7 @@ vlib/v/ssa/builder_test.v
 vlib/v/compiler_tests/c_anonymous_param_codegen_test.v
 vlib/v/compiler_tests/c_callback_const_qualifier_codegen_test.v
 vlib/v/compiler_tests/c_directive_order_codegen_test.v
-vlib/v/compiler_tests/c_flag_target_filter_codegen_test.v
+vlib/v/compiler_tests/c_flag_target_filter_and_backend_skips_test.v
 vlib/v/compiler_tests/c_global_c_type_storage_codegen_test.v
 vlib/v/compiler_tests/c_global_static_codegen_test.v
 vlib/v/compiler_tests/c_identifier_hygiene_codegen_test.v
@@ -2211,13 +2211,13 @@ vlib/v/compiler_tests/callback_userdata_fn_field_codegen_test.v
 vlib/v/compiler_tests/checker_print_test.v
 vlib/v/compiler_tests/comptime_top_level_decl_codegen_test.v
 vlib/v/compiler_tests/current_module_call_return_codegen_test.v
-vlib/v/compiler_tests/dump_expr_codegen_test.v
+vlib/v/compiler_tests/dump_expr_and_ierror_str_codegen_test.v
 vlib/v/compiler_tests/enum_match_return_checker_test.v
 vlib/v/compiler_tests/export_attr_codegen_test.v
 vlib/v/compiler_tests/fixed_array_const_materialization_codegen_test.v
 vlib/v/compiler_tests/fixed_array_force_const_codegen_test.v
 vlib/v/compiler_tests/fixed_array_global_for_in_codegen_test.v
-vlib/v/compiler_tests/fixed_array_local_zero_init_codegen_test.v
+vlib/v/compiler_tests/fixed_array_local_zero_init_and_type_authority_codegen_test.v
 vlib/v/compiler_tests/fixed_array_multi_return_codegen_test.v
 vlib/v/compiler_tests/fixed_array_slice_test.v
 vlib/v/compiler_tests/fixed_array_typedef_codegen_test.v
@@ -2227,7 +2227,6 @@ vlib/v/compiler_tests/generic_rhs_decl_type_codegen_test.v
 vlib/v/compiler_tests/generics_test.v
 vlib/v/compiler_tests/gettid_libc_compat_codegen_test.v
 vlib/v/compiler_tests/headerless_wchar_codegen_test.v
-vlib/v/compiler_tests/ierror_str_codegen_test.v
 vlib/v/compiler_tests/if_guard_selector_test.v
 vlib/v/compiler_tests/lock_codegen_test.v
 vlib/v/compiler_tests/markused_test.v
@@ -2247,7 +2246,7 @@ vlib/v/compiler_tests/prod_flag_test.v
 vlib/v/compiler_tests/qualified_positional_struct_init_test.v
 vlib/v/compiler_tests/review_checker_regressions_test.v
 vlib/v/compiler_tests/review_transform_regressions_test.v
-vlib/v/compiler_tests/selective_import_codegen_test.v
+vlib/v/compiler_tests/selective_imports_and_anonymous_structs_test.v
 vlib/v/compiler_tests/selfhost_backend_prune_test.v
 vlib/v/compiler_tests/sha3_issue_compile_test.v
 vlib/v/compiler_tests/sizeof_global_selector_codegen_test.v
@@ -2262,7 +2261,6 @@ vlib/v/compiler_tests/struct_default_transform_test.v
 vlib/v/compiler_tests/struct_init_alias_authority_codegen_test.v
 vlib/v/compiler_tests/test_file_harness_codegen_test.v
 vlib/v/compiler_tests/transformer_parity_test.v
-vlib/v/compiler_tests/type_authority_codegen_test.v
 vlib/v/compiler_tests/type_checker_errors_test.v
 vlib/v/compiler_tests/union_byte_contains_codegen_test.v
 vlib/v/compiler_tests/unknown_fn_error_test.v
