@@ -3967,8 +3967,12 @@ fn main() {
 	println(has_value(e))
 	v := e.factor.value or { Value{} }
 	println(v.text)
+	mut w := Value{'world'.repeat(os.args.len + 1)}
+	w = e.factor.value or { Value{} }
+	println(w.text)
 }
 ")
 	assert build.exit_code == 0, build.output
 	assert run.exit_code == 0, run.output
+	assert run.output.contains('hello'), run.output
 }

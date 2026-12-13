@@ -10441,11 +10441,21 @@ fn (tc &TypeChecker) ownership_field_copy_is_borrow(rhs_id flat.NodeId, lhs_name
 	if !tc.valid_node_id(clean_id) {
 		return false
 	}
-	node := tc.a.nodes[int(clean_id)]
+	mut projection_id := clean_id
+	// `value or { default }` keeps the projection as its first child; the
+	// default is a fresh value, so the result is still a copy of the field.
+	or_node := tc.a.nodes[int(projection_id)]
+	if or_node.kind == .or_expr && or_node.children_count > 0 {
+		projection_id = tc.a.child(&or_node, 0)
+	}
+	if !tc.valid_node_id(projection_id) {
+		return false
+	}
+	node := tc.a.nodes[int(projection_id)]
 	if node.kind != .selector || node.children_count == 0 || node.value.len == 0 {
 		return false
 	}
-	root := tc.ownership_projection_root_name(clean_id)
+	root := tc.ownership_projection_root_name(projection_id)
 	return root.len > 0 && root != lhs_name
 }
 
