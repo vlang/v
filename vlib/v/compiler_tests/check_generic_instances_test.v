@@ -50,7 +50,7 @@ fn main() {
 		assert result.exit_code != 0, result.output
 		assert result.output.contains('field `Config.name` must be initialized'), result.output
 	}
-	valid := build_program('explicit_generic_zero', source.replace('return T{}', 'return $zero(T)'))
+	valid := compile_generic_program('explicit_generic_zero', source.replace('return T{}', 'return $zero(T)'), ['run'])
 	assert valid.exit_code == 0, valid.output
 }
 
@@ -119,6 +119,36 @@ fn main() {
 		assert result.output.contains('cannot assign to field `name`: expected `string`, not `int`'), result.output
 		assert result.output.contains('reference field `Reference.value` must be initialized'), result.output
 	}
+}
+
+fn test_specialized_struct_spreads_reject_invalid_overrides_and_sources() {
+	result := check_program('generic_spread_errors', '
+struct Config {
+	name string
+	count int
+}
+struct Wrong {
+	name int
+}
+fn typo[T](base T) T {
+	return T{...base, missing: 4}
+}
+fn bad_count[T](base T) T {
+	return T{...base, count: "bad"}
+}
+fn bad_base[T](base Wrong) T {
+	return T{...base, count: 3}
+}
+fn main() {
+	_ = typo(Config{})
+	_ = bad_count(Config{})
+	_ = bad_base[Config](Wrong{})
+}
+')
+	assert result.exit_code != 0, result.output
+	assert result.output.contains('unknown field `missing`'), result.output
+	assert result.output.contains('cannot assign to field `count`: expected `int`, not `string`'), result.output
+	assert result.output.contains('struct `Wrong` is not compatible with struct `Config`'), result.output
 }
 
 fn test_specialized_struct_literals_preserve_defaults_spreads_and_options() {
