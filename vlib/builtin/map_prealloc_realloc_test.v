@@ -19,7 +19,7 @@ fn test_map_reserve_full_rehash_keeps_entries() {
 	unsafe { m.free() }
 }
 
-fn test_map_full_rehash_resizes_existing_metas() {
+fn test_map_full_rehash_replaces_existing_metas() {
 	$if v3_backend ? {
 		mut m := map[int]int{}
 		for i in 0 .. 1000 {
@@ -27,7 +27,7 @@ fn test_map_full_rehash_resizes_existing_metas() {
 		}
 		assert m.data.metas != unsafe { nil }
 		// Exhaust the cached hash bits so the next expansion performs a full
-		// rehash with a live metadata block, resizing it through reserve_metas.
+		// rehash without invalidating the live table during reconstruction.
 		m.data.cached_hashbits = 0
 		m.data.expand()
 		assert m.len == 1000
@@ -35,5 +35,42 @@ fn test_map_full_rehash_resizes_existing_metas() {
 			assert m[i] == i * 2
 		}
 		unsafe { m.free() }
+	}
+}
+
+$if v3_backend ? {
+	fn panic_during_map_rehash(_ voidptr) u64 {
+		panic('rehash interrupted')
+	}
+
+	fn interrupt_map_expansion(mut values map[int]int, mut messages []string) {
+		defer {
+			if msg := recover() {
+				messages << msg
+			}
+		}
+		values.data.expand()
+	}
+}
+
+fn test_failed_full_rehash_preserves_live_metadata() {
+	$if v3_backend ? {
+		mut values := map[int]int{}
+		for i in 0 .. 32 {
+			values[i] = i + 1
+		}
+		mut messages := []string{}
+		hash_kind := values.data.hash_kind
+		hash_fn := values.data.hash_fn
+		values.data.hash_kind = 0
+		values.data.hash_fn = panic_during_map_rehash
+		values.data.cached_hashbits = 0
+		interrupt_map_expansion(mut values, mut messages)
+		values.data.hash_fn = hash_fn
+		values.data.hash_kind = hash_kind
+		assert messages == ['rehash interrupted']
+		for i in 0 .. 32 {
+			assert values[i] == i + 1
+		}
 	}
 }

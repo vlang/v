@@ -804,14 +804,12 @@ fn (mut m VMapData) expand() {
 	old_cap := m.even_index
 	old_metas := m.metas
 	old_extra := m.extra_metas
-	old_meta_bytes := sizeof(u32) * (old_cap + 2 + old_extra)
 	mut grown := VMapData{
 		...m
 		even_index: ((old_cap + 2) << 1) - 2
 		metas:      unsafe { nil }
 	}
 	mut installed := false
-	mut metas_resized := false
 	defer {
 		if !installed {
 			unsafe { free(grown.metas) }
@@ -820,11 +818,9 @@ fn (mut m VMapData) expand() {
 	if grown.cached_hashbits == 0 {
 		grown.shift += max_cached_hashbits
 		grown.cached_hashbits = max_cached_hashbits
-		// Resize the existing metadata block: reserve_metas then knows the old
-		// size, so realloc_data copies only bytes that actually exist.
-		grown.metas = old_metas
-		grown.rehash(old_meta_bytes)
-		metas_resized = true
+		// The old table must remain valid if hashing or allocation panics.
+		// Rebuild in fresh storage and release the old block only after installation.
+		grown.rehash(0)
 	} else {
 		grown.cached_rehash(old_metas, old_cap, old_extra)
 		grown.cached_hashbits--
@@ -835,14 +831,10 @@ fn (mut m VMapData) expand() {
 	m.extra_metas = grown.extra_metas
 	m.metas = grown.metas
 	installed = true
-	if !metas_resized {
-		$if prealloc {
-			unsafe {
-				prealloc_discard_pages(old_metas, uint(sizeof(u32)) * uint(old_cap + 2 + old_extra))
-			}
-		}
-		unsafe { free(old_metas) }
+	$if prealloc {
+		unsafe { prealloc_discard_pages(old_metas, uint(sizeof(u32)) * uint(old_cap + 2 + old_extra)) }
 	}
+	unsafe { free(old_metas) }
 }
 
 // rehash reconstructs the hash table.
