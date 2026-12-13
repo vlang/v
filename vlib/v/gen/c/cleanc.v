@@ -2935,9 +2935,11 @@ pub fn cache_native_inputs(a &flat.FlatAst, vroot string, target pref.Target, us
 		}
 		if resolved.len > 0 && c_path_is_within_roots(resolved, shipped_roots) {
 			c_add_cache_external_input(mut inputs, owner_module, resolved)
-			// This compiler-owned guard contains no native declarations or includes.
-			// Keep its opaque file identity without invoking native dependency analysis.
-			if !c_include_arg_is_heap_guard(include_arg, vroot) {
+			// These compiler-owned headers need only their file identity in the
+			// cache key; invoking native dependency analysis on them would mark
+			// them unassignable and disable module caching for the whole build.
+			if !c_include_arg_is_heap_guard(include_arg, vroot)
+				&& !c_include_arg_is_builtin_alloc_helper(include_arg, vroot) {
 				result.native_paths[resolved] = true
 			}
 			continue
@@ -7759,9 +7761,10 @@ fn (mut g FlatGen) collect_c_directive_at(node_idx int, module_name string, node
 		if c_include_arg_is_builtin_abi_helper(include_arg, g.compiler_vroot) {
 			return true
 		}
-		// The compiler's heap-mode guard has no native declarations or libc inputs.
-		// Preserve its include without claiming header ownership for builtin V code.
-		if node.value == 'insert' && c_include_arg_is_heap_guard(include_arg, g.compiler_vroot) {
+		// Leave preprocessing to the C compiler. These shipped helpers guard
+		// their system includes when the standalone preamble provides the ABI.
+		if node.value == 'insert' && (c_include_arg_is_heap_guard(include_arg, g.compiler_vroot)
+			|| c_include_arg_is_builtin_alloc_helper(include_arg, g.compiler_vroot)) {
 			g.add_c_directive(module_name, g.c_include_directive_text(node_idx,
 				cross_prefix_condition, include_arg, source_file), before_import)
 			return true
@@ -7887,7 +7890,21 @@ fn (mut g FlatGen) collect_c_directive_at(node_idx int, module_name string, node
 }
 
 fn c_include_arg_is_heap_guard(include_arg string, vroot string) bool {
-	return normalized_c_include_arg_path(include_arg) == os.join_path(vroot, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')
+	normalized := normalized_c_include_arg_path(include_arg)
+	for name in ['track_heap_checks.h', 'track_heap_decls.h'] {
+		if normalized == os.join_path(vroot, 'vlib', 'builtin', name).replace('\\', '/') {
+			return true
+		}
+	}
+	return false
+}
+
+// c_include_arg_is_builtin_alloc_helper matches the shipped allocation header
+// whose helpers are self-contained static inline C: tracking its file identity
+// is enough for cache invalidation, so it must not be treated as an opaque
+// native input that disables the whole module cache.
+fn c_include_arg_is_builtin_alloc_helper(include_arg string, vroot string) bool {
+	return normalized_c_include_arg_path(include_arg) == os.join_path(vroot, 'vlib', 'builtin', 'alloc_fastpaths.h').replace('\\', '/')
 }
 
 // c_builtin_abi_helper_header_paths are the superseded helper headers whose
@@ -21861,7 +21878,8 @@ fn (g &FlatGen) c_directives_use_system_libc() bool {
 				// system preamble first so its declarations do not conflict with the
 				// standalone declarations from the headerless preamble.
 				if arg.len > 0 && arg != '<sys/ptrace.h>'
-					&& !c_include_arg_is_heap_guard(arg, g.compiler_vroot) {
+					&& !c_include_arg_is_heap_guard(arg, g.compiler_vroot)
+					&& !c_include_arg_is_builtin_alloc_helper(arg, g.compiler_vroot) {
 					return true
 				}
 			}
@@ -25097,10 +25115,16 @@ fn (mut g FlatGen) heap_tracking_fallback_decls() {
 	// Weak fallbacks keep ordinary builds linkable. Tracking builds require the
 	// user hooks and must not receive definitions in the same translation unit.
 	if g.object_file_mode {
-		g.writeln('static void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
+		// A native profiler can include track_heap_decls.h, which declares the hooks
+		// with external linkage; a `static` definition after that declaration
+		// is a C error. Without -d track_heap nothing calls the hooks, so only
+		// define them when the declarations are absent.
+		g.writeln('#if !defined(V_TRACK_HEAP_DECLS_H)')
+		g.writeln('static void vheap_alloc(void* p, uint64_t n) { (void)p; (void)n; }')
 		g.writeln('static void vheap_free(void* p) { (void)p; }')
+		g.writeln('#endif')
 	} else {
-		g.writeln('V_WEAK void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
+		g.writeln('V_WEAK void vheap_alloc(void* p, uint64_t n) { (void)p; (void)n; }')
 		g.writeln('V_WEAK void vheap_free(void* p) { (void)p; }')
 	}
 }

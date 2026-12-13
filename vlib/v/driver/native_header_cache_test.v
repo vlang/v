@@ -397,3 +397,17 @@ fn test_heap_guard_keeps_ordinary_module_caching_without_header_inspection() {
 	assert closure.unassignable == ''
 	assert guard in closure.inputs['builtin']
 }
+
+fn test_alloc_fastpaths_header_keeps_ordinary_module_caching() {
+	mut a := flat.FlatAst.new()
+	a.add_val(.file, os.join_path(@VEXEROOT, 'vlib', 'builtin', 'builtin.c.v'))
+	a.add_val(.module_decl, 'builtin')
+	a.add_node(flat.Node{ kind: .directive, value: 'insert', typ: flat.source_type_id('"@VEXEROOT/vlib/builtin/alloc_fastpaths.h"') })
+	inputs := native_inputs_of(&a, []string{})
+	header := os.real_path(os.join_path(@VEXEROOT, 'vlib', 'builtin', 'alloc_fastpaths.h'))
+	assert header in inputs.module_inputs['builtin']
+	assert !inputs.native_paths[header]
+	closure := v3_native_input_closure(&inputs)
+	assert closure.unassignable == ''
+	assert header in closure.inputs['builtin']
+}

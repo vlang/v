@@ -48,12 +48,13 @@ const cached_runtime_function_names = ['__as_cast', '__malloc', '__new_array', '
 	'map_hash_int_4', 'map_hash_int_8', 'map_hash_string', 'map_map_eq', 'memcpy', 'memdup',
 	'memdup_align', 'memdup_noscan', 'memmove', 'memset', 'min', 'new_array_from_c_array',
 	'new_array_from_c_array_aligned', 'new_array_from_c_array_no_alloc', 'new_array_from_c_array_noscan',
-	'new_builder', 'new_map', 'new_map_aligned', 'panic', 'panic_debug', 'panic_frame_done',
-	'panic_frame_pop', 'panic_frame_push', 'panic_frame_relink', 'panic_frames_reset',
-	'panic_recover_frame', 'parse_int', 'parse_uint', 'parser', 'print', 'println', 'ptr_str',
-	'quote', 'recover', 'repeat', 'repeat_string', 'string_plus_many', 'tos2', 'v_arena_push',
-	'v_arena_scope_enter', 'v_fixed_index', 'v_fixed_index_i64', 'v_fixed_index_u64', 'v_gettid',
-	'vcalloc', 'vgc_scan_range']
+	'new_builder', 'new_map', 'new_map_aligned', 'new_map_noscan_key', 'new_map_noscan_key_value',
+	'new_map_noscan_value', 'panic', 'panic_debug', 'panic_frame_done', 'panic_frame_pop',
+	'panic_frame_push', 'panic_frame_relink', 'panic_frames_reset', 'panic_recover_frame', 'parse_int',
+	'parse_uint', 'parser', 'prealloc_scope_begin', 'prealloc_scope_end', 'prealloc_scope_free_after',
+	'print', 'println', 'ptr_str', 'quote', 'recover', 'repeat', 'repeat_string', 'string_plus_many',
+	'tos2', 'v_arena_push', 'v_arena_scope_enter', 'v_fixed_index', 'v_fixed_index_i64',
+	'v_fixed_index_u64', 'v_gettid', 'vcalloc', 'vcalloc_noscan', 'vgc_memdup_typed', 'vgc_scan_range']
 
 // cached_module_function_names are the plain functions of the other modules of
 // vlib that a stage of the compiler spells in a string literal, with the name of
@@ -61,7 +62,7 @@ const cached_runtime_function_names = ['__as_cast', '__malloc', '__new_array', '
 // calls where a program can load a shared library, and leaves out without a word
 // where it is not declared. `cached_declarations_test.v` works this list out again
 // as well.
-const cached_module_function_names = ['debug.after_call_hook', 'debug.before_call_hook',
+const cached_module_function_names = ['arena.new', 'debug.after_call_hook', 'debug.before_call_hook',
 	'dl.interface_export_find', 'embed_file.join_chunks', 'executable.add_live_monitored_file',
 	'executable.new_live_reload_info', 'executable.start_reloader', 'json2.decode', 'json2.encode',
 	'math.abs', 'math.fmod', 'math.min', 'orm.v_sql_query_data_add', 'orm.v_sql_query_data_parentheses',

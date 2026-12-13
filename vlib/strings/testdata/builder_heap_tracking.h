@@ -10,7 +10,7 @@ static int builder_heap_tracking;
 static int builder_heap_allocations;
 static int builder_heap_frees;
 
-void vheap_alloc(void *pointer, unsigned long long size) {
+void vheap_alloc(void *pointer, uint64_t size) {
     (void)size;
     if (builder_heap_tracking && pointer) builder_heap_allocations++;
 }

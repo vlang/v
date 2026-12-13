@@ -50,6 +50,9 @@ mut:
 	below          &VArena      = unsafe { nil } // next arena down the thread's stack
 	chunk_size     int // size of the next regular chunk
 	max_chunk_size int
+	// scope is the prealloc scope backing this arena under -prealloc; the
+	// chunk list and registry are unused in that build.
+	scope voidptr = unsafe { nil }
 }
 
 // VArenaSelection is the opaque stack state paired by arena.Allocator.run.
@@ -378,8 +381,19 @@ fn arena_owner(ptr voidptr) (&VArena, uint) {
 // arena_owns_ptr reports whether `ptr` is memory of a live arena, which free()
 // must leave alone.
 fn arena_owns_ptr(ptr voidptr) bool {
-	owner, _ := unsafe { arena_owner(ptr) }
-	return owner != unsafe { nil }
+	$if prealloc {
+		mut a := g_arena_top
+		for a != unsafe { nil } {
+			if a.scope != unsafe { nil } && unsafe { prealloc_scope_owns(a.scope, ptr) } {
+				return true
+			}
+			a = a.below
+		}
+		return false
+	} $else {
+		owner, _ := unsafe { arena_owner(ptr) }
+		return owner != unsafe { nil }
+	}
 }
 
 @[unsafe]
@@ -523,7 +537,28 @@ fn arena_alloc_current(n int, align int) &u8 {
 	if a == unsafe { nil } {
 		return unsafe { nil }
 	}
-	return unsafe { arena_alloc(mut a, n, align) }
+	$if prealloc {
+		// A pushed arena is a prealloc scope; its current block is already
+		// the bump allocator, so route straight to it.
+		return unsafe { vmemory_block_malloc(n, if align > 0 { align } else { arena_align() }) }
+	} $else {
+		return unsafe { arena_alloc(mut a, n, align) }
+	}
+}
+
+// arena_prealloc_available returns the bytes readable from `ptr` to the end
+// of its prealloc block. It bounds copies when the caller has no old size.
+$if prealloc {
+	fn arena_prealloc_available(ptr &u8) int {
+		mut mb := g_memory_block
+		for mb != unsafe { nil } {
+			if uint(ptr) >= uint(mb.start) && uint(ptr) < uint(mb.stop) {
+				return int(i64(mb.stop) - i64(ptr))
+			}
+			mb = mb.previous
+		}
+		return 0
+	}
 }
 
 // arena_realloc resizes `old_data` when it is arena memory, and returns nil
@@ -532,45 +567,59 @@ fn arena_alloc_current(n int, align int) &u8 {
 // current allocator and left in its arena. realloc(nil, n) allocates from the
 // current arena.
 fn arena_realloc(old_data &u8, old_size int, new_size int) &u8 {
-	unsafe {
-		if old_data == nil {
-			if new_size <= 0 {
-				return nil
-			}
-			return arena_alloc_current(new_size, 0)
-		}
-		owner, chunk_stop := arena_owner(old_data)
-		if owner == nil {
-			return nil
-		}
+	$if prealloc {
 		if new_size <= 0 {
 			return old_data
 		}
-		mut top := g_arena_top
-		if voidptr(top) == voidptr(owner) && top.last == old_data {
-			mut c := top.chunk
-			if i64(c.stop) - i64(old_data) >= i64(new_size) {
-				c.cursor = old_data + new_size
+		if g_arena_top == unsafe { nil } {
+			return unsafe { nil }
+		}
+		if old_data == unsafe { nil } {
+			return unsafe { vmemory_block_malloc(new_size, 0) }
+		}
+		known_size := if old_size < 0 { arena_prealloc_available(old_data) } else { old_size }
+		return unsafe { prealloc_realloc(old_data, known_size, new_size) }
+	} $else {
+		unsafe {
+			if old_data == nil {
+				if new_size <= 0 {
+					return nil
+				}
+				return arena_alloc_current(new_size, 0)
+			}
+			owner, chunk_stop := arena_owner(old_data)
+			if owner == nil {
+				return nil
+			}
+			if new_size <= 0 {
 				return old_data
 			}
+			mut top := g_arena_top
+			if voidptr(top) == voidptr(owner) && top.last == old_data {
+				mut c := top.chunk
+				if i64(c.stop) - i64(old_data) >= i64(new_size) {
+					c.cursor = old_data + new_size
+					return old_data
+				}
+			}
+			new_ptr := if top != nil { arena_alloc(mut top, new_size, 0) } else { malloc(new_size) }
+			mut n := new_size
+			if old_size >= 0 && old_size < n {
+				n = old_size
+			}
+			// Without the old size, copy what the chunk holds: it is mapped memory.
+			available := int(chunk_stop - uint(old_data))
+			if available < n {
+				n = available
+			}
+			// A new block in the same chunk starts at or after the end of the old
+			// one, so the bytes before it hold all of the old block.
+			if uint(new_ptr) > uint(old_data) && uint(new_ptr) - uint(old_data) < uint(n) {
+				n = int(uint(new_ptr) - uint(old_data))
+			}
+			C.memcpy(new_ptr, old_data, uint(n))
+			return new_ptr
 		}
-		new_ptr := if top != nil { arena_alloc(mut top, new_size, 0) } else { malloc(new_size) }
-		mut n := new_size
-		if old_size >= 0 && old_size < n {
-			n = old_size
-		}
-		// Without the old size, copy what the chunk holds: it is mapped memory.
-		available := int(chunk_stop - uint(old_data))
-		if available < n {
-			n = available
-		}
-		// A new block in the same chunk starts at or after the end of the old
-		// one, so the bytes before it hold all of the old block.
-		if uint(new_ptr) > uint(old_data) && uint(new_ptr) - uint(old_data) < uint(n) {
-			n = int(uint(new_ptr) - uint(old_data))
-		}
-		C.memcpy(new_ptr, old_data, uint(n))
-		return new_ptr
 	}
 }
 
@@ -638,8 +687,8 @@ pub fn v_arena_new(chunk_size int) voidptr {
 // v_arena_try_new creates an arena control block, returning nil on allocation failure.
 @[unsafe]
 pub fn v_arena_try_new(chunk_size int) voidptr {
-	$if prealloc || vgc ?|| vinix {
-		panic('arena: scoped arenas are not supported with -prealloc, -gc vgc or on Vinix')
+	$if vgc ?|| vinix {
+		panic('arena: scoped arenas are not supported with -gc vgc or on Vinix')
 	}
 	$if freestanding {
 		$if native || !(linux || macos) || !(amd64 || arm64) {
@@ -680,6 +729,24 @@ pub fn v_arena_push(handle voidptr) {
 	if C.v_prealloc_atomic_cas_i32(&a.state, 0, 1) == 0 {
 		panic('arena: push() of an arena that is already active on this or another thread')
 	}
+	$if prealloc {
+		// Reuse the arena's existing scope when it was left by a previous
+		// pop or reset: replacing it here would lose the only handle to its
+		// blocks, so owns()/used()/capacity() would forget them and free()
+		// could release only the newest scope. Reactivation re-links the
+		// same blocks without rewinding, preserving allocations made before
+		// the pop; only a first push (or an unrecoverable scope) begins anew.
+		if a.scope == unsafe { nil } || !unsafe { prealloc_scope_reactivate(a.scope) } {
+			// Unrecoverable (retained, abandoned, or being freed): the old
+			// scope stays alive through its own refs/finalizer while the
+			// arena tracks the new batch from here on.
+			a.scope = unsafe { prealloc_scope_begin() }
+			if a.scope == unsafe { nil } {
+				C.v_prealloc_atomic_cas_i32(&a.state, 1, 0)
+				panic('arena: could not start a prealloc scope')
+			}
+		}
+	}
 	a.below = g_arena_top
 	g_arena_top = a
 }
@@ -695,6 +762,9 @@ pub fn v_arena_pop(handle voidptr) {
 	}
 	if voidptr(top) != voidptr(a) {
 		panic('arena: pop() of an arena that is not the innermost active arena of this thread')
+	}
+	$if prealloc {
+		unsafe { prealloc_scope_leave(a.scope) }
 	}
 	g_arena_top = a.below
 	a.below = unsafe { nil }
@@ -776,20 +846,33 @@ pub fn v_arena_reset(handle voidptr) {
 	if C.v_prealloc_atomic_cas_i32(&a.state, 0, 2) == 0 {
 		panic('arena: reset() of an active arena; pop() it first')
 	}
-	unsafe { arena_release_chunks(mut a, true) }
-	arena_registry_begin_write()
-	a.epoch = arena_next_epoch()
-	// reset keeps one chunk. Invalidate tokens for it even if its address is
-	// reused by the very next allocation. Never query a freed control block.
-	if a.chunk != unsafe { nil } {
-		unsafe {
-			reg := g_arena_registry
-			i := arena_registry_upper(reg, int(g_arena_ranges_len), uint(a.chunk.start)) - 1
-			C.atomic_store_u32(&reg.ranges[i].epoch_low, u32(a.epoch))
-			C.atomic_store_u32(&reg.ranges[i].epoch_high, u32(a.epoch >> 32))
+	$if prealloc {
+		keep := if a.max_chunk_size > 0 { a.max_chunk_size } else { a.chunk_size }
+		reused := unsafe { prealloc_scope_reenter(a.scope, keep) }
+		if !reused {
+			// Retained or being freed: start a fresh scope for the next batch.
+			a.scope = unsafe { prealloc_scope_begin() }
 		}
+		// reset() leaves the arena inactive, so leave the rewound scope.
+		if a.scope != unsafe { nil } {
+			unsafe { prealloc_scope_leave(a.scope) }
+		}
+	} $else {
+		unsafe { arena_release_chunks(mut a, true) }
+		arena_registry_begin_write()
+		a.epoch = arena_next_epoch()
+		// reset keeps one chunk. Invalidate tokens for it even if its address is
+		// reused by the very next allocation. Never query a freed control block.
+		if a.chunk != unsafe { nil } {
+			unsafe {
+				reg := g_arena_registry
+				i := arena_registry_upper(reg, int(g_arena_ranges_len), uint(a.chunk.start)) - 1
+				C.atomic_store_u32(&reg.ranges[i].epoch_low, u32(a.epoch))
+				C.atomic_store_u32(&reg.ranges[i].epoch_high, u32(a.epoch >> 32))
+			}
+		}
+		arena_registry_end_write()
 	}
-	arena_registry_end_write()
 	C.v_prealloc_atomic_cas_i32(&a.state, 2, 0)
 }
 
@@ -813,8 +896,15 @@ pub fn v_arena_free(handle voidptr) {
 		panic('arena: free() of an active arena; pop() it first')
 	}
 	unsafe {
-		arena_release_chunks(mut a, false)
-		arena_drop_budget(a.budget)
+		$if prealloc {
+			if a.scope != unsafe { nil } {
+				prealloc_scope_end(a.scope)
+				a.scope = unsafe { nil }
+			}
+		} $else {
+			arena_release_chunks(mut a, false)
+			arena_drop_budget(a.budget)
+		}
 		a.magic = 0
 		arena_raw_free(a)
 	}
@@ -908,27 +998,46 @@ pub fn v_arena_try_calloc_in(handle voidptr, size int) ?&u8 {
 // reset, and the bytes of its chunks.
 pub fn v_arena_stats(handle voidptr) (int, int) {
 	a := arena_checked(handle)
-	mut used := i64(0)
-	mut capacity := i64(0)
-	mut c := a.chunk
-	for c != unsafe { nil } {
-		used += i64(c.cursor) - i64(c.start)
-		capacity += i64(c.stop) - i64(c.start)
-		c = c.prev
+	$if prealloc {
+		if a.scope == unsafe { nil } {
+			return 0, 0
+		}
+		mut used := i64(0)
+		mut capacity := i64(0)
+		mut iter := unsafe { prealloc_scope_chunk_iter(a.scope) }
+		for {
+			chunk := unsafe { iter.next() } or { break }
+			used += i64(chunk.used)
+			capacity += i64(chunk.capacity)
+		}
+		return int(used), int(capacity)
+	} $else {
+		mut used := i64(0)
+		mut capacity := i64(0)
+		mut c := a.chunk
+		for c != unsafe { nil } {
+			used += i64(c.cursor) - i64(c.start)
+			capacity += i64(c.stop) - i64(c.start)
+			c = c.prev
+		}
+		return int(used), int(capacity)
 	}
-	return int(used), int(capacity)
 }
 
 // v_arena_owns reports whether `ptr` points into the memory of an arena.
 pub fn v_arena_owns(handle voidptr, ptr voidptr) bool {
 	a := arena_checked(handle)
-	addr := uint(ptr)
-	mut c := a.chunk
-	for c != unsafe { nil } {
-		if addr >= uint(c.start) && addr < uint(c.stop) {
-			return true
+	$if prealloc {
+		return a.scope != unsafe { nil } && unsafe { prealloc_scope_owns(a.scope, ptr) }
+	} $else {
+		addr := uint(ptr)
+		mut c := a.chunk
+		for c != unsafe { nil } {
+			if addr >= uint(c.start) && addr < uint(c.stop) {
+				return true
+			}
+			c = c.prev
 		}
-		c = c.prev
+		return false
 	}
-	return false
 }
