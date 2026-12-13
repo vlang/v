@@ -1,5 +1,6 @@
+module pool
+
 import time
-import pool
 import sync
 
 @[heap]
@@ -44,8 +45,8 @@ mut:
 	made      int
 }
 
-fn life_source(mut src LifeSource) fn () !&pool.ConnectionPoolable {
-	return fn [mut src] () !&pool.ConnectionPoolable {
+fn life_source(mut src LifeSource) fn () !&ConnectionPoolable {
+	return fn [mut src] () !&ConnectionPoolable {
 		if src.failures < src.fail_next {
 			src.failures++
 			return error('connection creation failed')
@@ -59,8 +60,8 @@ fn life_source(mut src LifeSource) fn () !&pool.ConnectionPoolable {
 	}
 }
 
-fn small_pool(mut src LifeSource) !&pool.ConnectionPool {
-	return pool.new_connection_pool(life_source(mut src), pool.ConnectionPoolConfig{
+fn small_pool(mut src LifeSource) !&ConnectionPool {
+	return new_connection_pool(life_source(mut src), ConnectionPoolConfig{
 		max_conns:      4
 		min_idle_conns: 0
 		idle_timeout:   time.minute
@@ -71,7 +72,7 @@ fn small_pool(mut src LifeSource) !&pool.ConnectionPool {
 // wait_for_idle polls until the idle pool holds at least n connections, and
 // reports whether that happened within the deadline. A fixed sleep would make
 // these tests read as failures on a loaded machine.
-fn wait_for_idle(mut p pool.ConnectionPool, n int, budget time.Duration) bool {
+fn wait_for_idle(mut p ConnectionPool, n int, budget time.Duration) bool {
 	stop_at := time.utc().add(budget)
 	for {
 		if p.stats().idle_conns >= n {
@@ -209,7 +210,7 @@ fn test_an_invalid_idle_connection_is_discarded_when_getting() {
 fn test_an_expired_connection_is_discarded_when_getting() {
 	mut src := &LifeSource{}
 	lifetime := 10 * time.millisecond
-	mut p := pool.new_connection_pool(life_source(mut src), pool.ConnectionPoolConfig{
+	mut p := new_connection_pool(life_source(mut src), ConnectionPoolConfig{
 		max_conns:      4
 		min_idle_conns: 0
 		max_lifetime:   lifetime
@@ -231,7 +232,7 @@ fn test_an_expired_connection_is_discarded_when_getting() {
 
 fn test_a_waiting_client_is_woken_when_a_connection_is_returned() {
 	mut src := &LifeSource{}
-	mut p := pool.new_connection_pool(life_source(mut src), pool.ConnectionPoolConfig{
+	mut p := new_connection_pool(life_source(mut src), ConnectionPoolConfig{
 		max_conns:      2
 		min_idle_conns: 0
 		idle_timeout:   time.minute
@@ -246,7 +247,7 @@ fn test_a_waiting_client_is_woken_when_a_connection_is_returned() {
 
 	mut wg := sync.new_waitgroup()
 	wg.add(1)
-	spawn fn (mut p pool.ConnectionPool, mut wg sync.WaitGroup) {
+	spawn fn (mut p ConnectionPool, mut wg sync.WaitGroup) {
 		defer {
 			wg.done()
 		}
@@ -283,7 +284,7 @@ fn test_retry_exhaustion_reports_the_underlying_factory_error() {
 	mut src := &LifeSource{
 		fail_next: 100
 	}
-	mut p := pool.new_connection_pool(life_source(mut src), pool.ConnectionPoolConfig{
+	mut p := new_connection_pool(life_source(mut src), ConnectionPoolConfig{
 		min_idle_conns:     0
 		max_retry_attempts: 0
 		retry_base_delay:   time.millisecond
@@ -307,7 +308,7 @@ fn test_creation_failures_are_counted_up_to_the_retry_limit() {
 	mut src := &LifeSource{
 		fail_next: 2
 	}
-	mut p := pool.new_connection_pool(life_source(mut src), pool.ConnectionPoolConfig{
+	mut p := new_connection_pool(life_source(mut src), ConnectionPoolConfig{
 		min_idle_conns:     0
 		max_retry_attempts: 5
 		retry_base_delay:   time.millisecond
@@ -324,7 +325,7 @@ fn test_creation_failures_are_counted_up_to_the_retry_limit() {
 
 fn test_recovery_and_every_eviction_priority_leave_the_pool_usable() {
 	mut src := &LifeSource{}
-	mut p := pool.new_connection_pool(life_source(mut src), pool.ConnectionPoolConfig{
+	mut p := new_connection_pool(life_source(mut src), ConnectionPoolConfig{
 		max_conns:      4
 		min_idle_conns: 1
 		idle_timeout:   time.minute
@@ -332,7 +333,7 @@ fn test_recovery_and_every_eviction_priority_leave_the_pool_usable() {
 	defer {
 		p.close()
 	}
-	for priority in [pool.EvictionPriority.low, .medium, .high, .urgent] {
+	for priority in [EvictionPriority.low, .medium, .high, .urgent] {
 		p.send_eviction(priority)
 	}
 	p.signal_recovery_event()
@@ -365,8 +366,8 @@ fn test_stats_reports_the_pool_timestamp_and_no_in_flight_creations() {
 }
 
 fn test_eviction_priority_enum_names() {
-	assert pool.EvictionPriority.low.str() == 'low'
-	assert pool.EvictionPriority.medium.str() == 'medium'
-	assert pool.EvictionPriority.high.str() == 'high'
-	assert pool.EvictionPriority.urgent.str() == 'urgent'
+	assert EvictionPriority.low.str() == 'low'
+	assert EvictionPriority.medium.str() == 'medium'
+	assert EvictionPriority.high.str() == 'high'
+	assert EvictionPriority.urgent.str() == 'urgent'
 }

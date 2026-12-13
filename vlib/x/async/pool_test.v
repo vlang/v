@@ -1,9 +1,10 @@
+module async
+
 import context
 import time
-import x.async as xasync
 
 fn test_pool_rejects_invalid_config() {
-	xasync.new_pool(workers: 0, queue_size: 1) or {
+	new_pool(workers: 0, queue_size: 1) or {
 		assert err.msg() == 'async: pool worker count must be positive'
 		return
 	}
@@ -11,7 +12,7 @@ fn test_pool_rejects_invalid_config() {
 }
 
 fn test_pool_rejects_invalid_queue_size() {
-	xasync.new_pool(workers: 1, queue_size: 0) or {
+	new_pool(workers: 1, queue_size: 0) or {
 		assert err.msg() == 'async: pool queue size must be positive'
 		return
 	}
@@ -19,7 +20,7 @@ fn test_pool_rejects_invalid_queue_size() {
 }
 
 fn test_pool_respects_worker_count() {
-	mut pool := xasync.new_pool(workers: 2, queue_size: 4)!
+	mut pool := new_pool(workers: 2, queue_size: 4)!
 	started := chan bool{cap: 4}
 	release := chan bool{cap: 4}
 	for _ in 0 .. 4 {
@@ -47,7 +48,7 @@ fn test_pool_respects_worker_count() {
 }
 
 fn test_pool_queue_full_returns_backpressure_error() {
-	mut pool := xasync.new_pool(workers: 1, queue_size: 1)!
+	mut pool := new_pool(workers: 1, queue_size: 1)!
 	started := chan bool{cap: 1}
 	release := chan bool{cap: 2}
 	blocking_job := fn [started, release] (mut ctx context.Context) ! {
@@ -70,7 +71,7 @@ fn test_pool_queue_full_returns_backpressure_error() {
 }
 
 fn test_pool_submit_with_context_waits_until_capacity_is_available() {
-	mut pool := xasync.new_pool(workers: 1, queue_size: 1)!
+	mut pool := new_pool(workers: 1, queue_size: 1)!
 	started := chan bool{cap: 2}
 	release := chan bool{cap: 2}
 	attempting := chan bool{cap: 1}
@@ -115,7 +116,7 @@ fn test_pool_submit_with_context_waits_until_capacity_is_available() {
 }
 
 fn test_pool_submit_with_timeout_returns_timeout_without_leaking_acceptance() {
-	mut pool := xasync.new_pool(workers: 1, queue_size: 1)!
+	mut pool := new_pool(workers: 1, queue_size: 1)!
 	first_started := chan bool{cap: 1}
 	first_release := chan bool{cap: 1}
 	first_finished := chan bool{cap: 1}
@@ -159,13 +160,13 @@ fn test_pool_submit_with_timeout_returns_timeout_without_leaking_acceptance() {
 }
 
 fn test_pool_submit_with_context_parent_cancel_does_not_accept_job() {
-	mut pool := xasync.new_pool(workers: 1, queue_size: 1)!
+	mut pool := new_pool(workers: 1, queue_size: 1)!
 	started := chan bool{cap: 1}
 	release := chan bool{cap: 2}
 	attempting := chan bool{cap: 1}
 	would_run := chan bool{cap: 1}
 	result := chan string{cap: 1}
-	parent_ctx, cancel := xasync.with_cancel()
+	parent_ctx, cancel := with_cancel()
 	blocking_job := fn [started, release] (mut ctx context.Context) ! {
 		_ = ctx
 		started <- true
@@ -213,7 +214,7 @@ fn test_pool_submit_with_context_parent_cancel_does_not_accept_job() {
 }
 
 fn test_pool_close_wakes_waiting_submitter_without_accepting_job() {
-	mut pool := xasync.new_pool(workers: 1, queue_size: 1)!
+	mut pool := new_pool(workers: 1, queue_size: 1)!
 	started := chan bool{cap: 1}
 	release := chan bool{cap: 2}
 	attempting := chan bool{cap: 1}
@@ -274,8 +275,8 @@ fn test_pool_close_wakes_waiting_submitter_without_accepting_job() {
 }
 
 fn test_pool_bounded_submit_rejects_nil_job() {
-	mut pool := xasync.new_pool(workers: 1, queue_size: 1)!
-	nil_job := unsafe { xasync.JobFn(nil) }
+	mut pool := new_pool(workers: 1, queue_size: 1)!
+	nil_job := unsafe { JobFn(nil) }
 	pool.submit_with_context(context.background(), nil_job) or {
 		assert err.msg() == 'async: job function is nil'
 		pool.submit_with_timeout(20 * time.millisecond, nil_job) or {
@@ -289,7 +290,7 @@ fn test_pool_bounded_submit_rejects_nil_job() {
 }
 
 fn test_pool_submit_after_close_is_refused() {
-	mut pool := xasync.new_pool(workers: 1, queue_size: 1)!
+	mut pool := new_pool(workers: 1, queue_size: 1)!
 	pool.close()!
 	pool.try_submit(fn (mut ctx context.Context) ! {
 		_ = ctx
@@ -301,7 +302,7 @@ fn test_pool_submit_after_close_is_refused() {
 }
 
 fn test_pool_wait_is_one_shot() {
-	mut pool := xasync.new_pool(workers: 1, queue_size: 1)!
+	mut pool := new_pool(workers: 1, queue_size: 1)!
 	pool.wait()!
 	pool.wait() or {
 		assert err.msg() == 'async: pool wait was already called'
@@ -311,8 +312,8 @@ fn test_pool_wait_is_one_shot() {
 }
 
 fn test_pool_refuses_nil_job() {
-	mut pool := xasync.new_pool(workers: 1, queue_size: 1)!
-	nil_job := unsafe { xasync.JobFn(nil) }
+	mut pool := new_pool(workers: 1, queue_size: 1)!
+	nil_job := unsafe { JobFn(nil) }
 	pool.try_submit(nil_job) or {
 		assert err.msg() == 'async: job function is nil'
 		pool.close()!
@@ -322,7 +323,7 @@ fn test_pool_refuses_nil_job() {
 }
 
 fn test_pool_close_waits_for_accepted_jobs() {
-	mut pool := xasync.new_pool(workers: 1, queue_size: 1)!
+	mut pool := new_pool(workers: 1, queue_size: 1)!
 	release := chan bool{cap: 1}
 	closed := chan bool{cap: 1}
 	pool.try_submit(fn [release] (mut ctx context.Context) ! {
@@ -357,7 +358,7 @@ fn test_pool_close_waits_for_accepted_jobs() {
 }
 
 fn test_pool_first_error_is_propagated() {
-	mut pool := xasync.new_pool(workers: 1, queue_size: 2)!
+	mut pool := new_pool(workers: 1, queue_size: 2)!
 	started := chan bool{cap: 1}
 	release := chan bool{cap: 1}
 	pool.try_submit(fn [started, release] (mut ctx context.Context) ! {
@@ -380,7 +381,7 @@ fn test_pool_first_error_is_propagated() {
 }
 
 fn test_pool_error_does_not_drop_accepted_jobs() {
-	mut pool := xasync.new_pool(workers: 1, queue_size: 1)!
+	mut pool := new_pool(workers: 1, queue_size: 1)!
 	accepted_job_ran := chan bool{cap: 1}
 	pool.try_submit(fn (mut ctx context.Context) ! {
 		_ = ctx
@@ -408,7 +409,7 @@ fn test_pool_error_does_not_drop_accepted_jobs() {
 fn test_pool_concurrent_errors_return_one_error_and_drain_accepted_jobs() {
 	error_jobs := 4
 	ok_jobs := 8
-	mut pool := xasync.new_pool(workers: error_jobs, queue_size: ok_jobs)!
+	mut pool := new_pool(workers: error_jobs, queue_size: ok_jobs)!
 	started := chan bool{cap: error_jobs}
 	release := chan bool{cap: error_jobs}
 	completed_ok := chan bool{cap: ok_jobs}
@@ -449,7 +450,7 @@ fn test_pool_close_drains_many_accepted_jobs_while_finishing() {
 		jobs = 6
 		workers = 2
 	}
-	mut pool := xasync.new_pool(workers: workers, queue_size: jobs - workers)!
+	mut pool := new_pool(workers: workers, queue_size: jobs - workers)!
 	started := chan int{cap: jobs}
 	finished := chan int{cap: jobs}
 	mut releases := []chan bool{cap: jobs}
@@ -507,8 +508,8 @@ fn test_pool_close_drains_many_accepted_jobs_while_finishing() {
 }
 
 fn test_pool_parent_cancellation_is_observed_by_cooperative_job() {
-	parent_ctx, cancel := xasync.with_cancel()
-	mut pool := xasync.new_pool_with_context(parent_ctx, workers: 1, queue_size: 1)!
+	parent_ctx, cancel := with_cancel()
+	mut pool := new_pool_with_context(parent_ctx, workers: 1, queue_size: 1)!
 	started := chan bool{cap: 1}
 	pool.try_submit(fn [started] (mut ctx context.Context) ! {
 		started <- true
@@ -533,8 +534,8 @@ fn test_pool_parent_cancellation_is_observed_by_cooperative_job() {
 }
 
 fn test_pool_non_cooperative_job_finishes_naturally_after_parent_cancel() {
-	parent_ctx, cancel := xasync.with_cancel()
-	mut pool := xasync.new_pool_with_context(parent_ctx, workers: 1, queue_size: 1)!
+	parent_ctx, cancel := with_cancel()
+	mut pool := new_pool_with_context(parent_ctx, workers: 1, queue_size: 1)!
 	started := chan bool{cap: 1}
 	release := chan bool{cap: 1}
 	finished := chan bool{cap: 1}
@@ -553,7 +554,7 @@ fn test_pool_non_cooperative_job_finishes_naturally_after_parent_cancel() {
 
 fn test_pool_short_stress_many_jobs() {
 	jobs := 100
-	mut pool := xasync.new_pool(workers: 4, queue_size: jobs)!
+	mut pool := new_pool(workers: 4, queue_size: jobs)!
 	done := chan int{cap: jobs}
 	for i in 0 .. jobs {
 		pool.try_submit(fn [done, i] (mut ctx context.Context) ! {
@@ -584,7 +585,7 @@ fn test_pool_bounded_submit_stress_waiting_submitters_are_released() {
 	$if windows {
 		submitters = initial_jobs
 	}
-	mut pool := xasync.new_pool(workers: workers, queue_size: queue_size)!
+	mut pool := new_pool(workers: workers, queue_size: queue_size)!
 	started := chan bool{cap: initial_jobs}
 	release := chan bool{cap: initial_jobs}
 	attempting := chan bool{cap: submitters}
@@ -657,7 +658,7 @@ fn test_pool_bounded_submit_stress_waiting_submitters_rejected_on_close() {
 	$if windows {
 		submitters = initial_jobs
 	}
-	mut pool := xasync.new_pool(workers: workers, queue_size: queue_size)!
+	mut pool := new_pool(workers: workers, queue_size: queue_size)!
 	started := chan bool{cap: initial_jobs}
 	release := chan bool{cap: initial_jobs}
 	attempting := chan bool{cap: submitters}
@@ -770,7 +771,7 @@ fn assert_no_bool_signal(signal chan bool, message string) {
 	}
 }
 
-fn wait_until_pool_rejects_as_closed(mut pool xasync.Pool) {
+fn wait_until_pool_rejects_as_closed(mut pool Pool) {
 	probe := fn (mut ctx context.Context) ! {
 		_ = ctx
 	}
