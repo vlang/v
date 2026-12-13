@@ -12,10 +12,14 @@ fn test_untyped_int_literal_uses_platform_int_width() {
 	src := os.join_path(root, 'main.v')
 	exe := os.join_path(root, 'main.exe')
 	os.write_file(src, 'a := 2147483648\ndump(a)\n')!
+	narrow := cmdexec.run(@VEXE, ['-arch', 'x86', '-check', src])
+	assert narrow.exit_code != 0, narrow.output
+	assert narrow.output.contains('overflow in implicit type'), narrow.output
 	build := cmdexec.run(@VEXE, ['-o', exe, src])
-	if platform_int_bits() == 64 {
+	if sizeof(voidptr) == 8 {
 		assert build.exit_code == 0, build.output
 		run := cmdexec.run(exe, [])
+		assert run.exit_code == 0, run.output
 		assert run.output.contains('2147483648'), run.output
 	} else {
 		// On a 32-bit target this value overflows the platform `int` and must
