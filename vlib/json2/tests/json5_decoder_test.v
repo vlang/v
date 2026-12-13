@@ -309,7 +309,7 @@ fn test_decode_hexadecimal_float_overflow() {
 	below := '0x' + 'f'.repeat(13) + 'b' + 'f'.repeat(242)
 	tie := '0x' + 'f'.repeat(13) + 'c' + '0'.repeat(242)
 	assert math.f64_bits(json2.decode[f64](below, json5: true)!) == u64(0x7fefffffffffffff)
-	for text in [tie, '0x1' + '0'.repeat(256), '0x' + 'f'.repeat(1024)] {
+	for text in [tie, '0x1' + '0'.repeat(256), '0x' + 'f'.repeat(1024)]! {
 		assert math.is_inf(json2.decode[f64](text, json5: true)!, 1)
 		assert math.is_inf(json2.decode[f64]('-' + text, json5: true)!, -1)
 		assert math.is_inf(json2.parse(text, json5: true)!.f64(), 1)

@@ -1,7 +1,7 @@
 module json2
 
 fn test_tab_expansion_cannot_make_syntax_error_context_start_negative() {
-	for prefix in ['', '\n', 'previous line\n', 'long previous line '.repeat(4) + '\n'] {
+	for prefix in ['', '\n', 'previous line\n', 'long previous line '.repeat(4) + '\n']! {
 		for tabs in [7, 8, 16, 64] {
 			input := prefix + '"' + '\t'.repeat(tabs)
 			mut decoder := Decoder{ json: input, checker_idx: prefix.len }
@@ -31,7 +31,7 @@ fn test_decode_returns_errors_for_tab_heavy_malformed_and_mismatched_input() {
 }
 
 fn test_tab_expansion_cannot_make_decode_error_context_start_negative() {
-	for prefix in ['', '\n', 'previous line\n', 'long previous line '.repeat(4) + '\n'] {
+	for prefix in ['', '\n', 'previous line\n', 'long previous line '.repeat(4) + '\n']! {
 		// Leading non-whitespace would be a syntax error; position the decoder directly
 		// after it to exercise the decoding diagnostic independently.
 		for tabs in [7, 8, 16, 64] {
