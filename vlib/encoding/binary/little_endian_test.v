@@ -54,11 +54,9 @@ fn test_little_endian_put_u16_at() {
 	little_endian_put_u16_at(mut buf, 0x8725, 1)
 	assert buf == expected_little_endian_bytes('\x00\x25\x87\x00')
 
-	buf = []u8{len: 4}
 	little_endian_put_u16_at(mut buf, 1, 1)
 	assert buf == expected_little_endian_bytes('\x00\x01\x00\x00')
 
-	buf = []u8{len: 4}
 	little_endian_put_u16_at(mut buf, 0xfdff, 1)
 	assert buf == expected_little_endian_bytes('\x00\xff\xfd\x00')
 }
@@ -68,11 +66,9 @@ fn test_little_endian_put_u16_end() {
 	little_endian_put_u16_end(mut buf, 0x8725)
 	assert buf == expected_little_endian_bytes('\x00\x00\x25\x87')
 
-	buf = []u8{len: 4}
 	little_endian_put_u16_end(mut buf, 1)
 	assert buf == expected_little_endian_bytes('\x00\x00\x01\x00')
 
-	buf = []u8{len: 4}
 	little_endian_put_u16_end(mut buf, 0xfdff)
 	assert buf == expected_little_endian_bytes('\x00\x00\xff\xfd')
 }
@@ -129,11 +125,9 @@ fn test_little_endian_put_u32_at() {
 	little_endian_put_u32_at(mut buf, 0x872fea95, 1)
 	assert buf == expected_little_endian_bytes('\x00\x95\xea\x2f\x87\x00\x00\x00')
 
-	buf = []u8{len: 8}
 	little_endian_put_u32_at(mut buf, 1, 1)
 	assert buf == expected_little_endian_bytes('\x00\x01\x00\x00\x00\x00\x00\x00')
 
-	buf = []u8{len: 8}
 	little_endian_put_u32_at(mut buf, 0xfdf2e68f, 1)
 	assert buf == expected_little_endian_bytes('\x00\x8f\xe6\xf2\xfd\x00\x00\x00')
 }
@@ -143,11 +137,9 @@ fn test_little_endian_put_u32_end() {
 	little_endian_put_u32_end(mut buf, 0x872fea95)
 	assert buf == expected_little_endian_bytes('\x00\x00\x00\x00\x95\xea\x2f\x87')
 
-	buf = []u8{len: 8}
 	little_endian_put_u32_end(mut buf, 1)
 	assert buf == expected_little_endian_bytes('\x00\x00\x00\x00\x01\x00\x00\x00')
 
-	buf = []u8{len: 8}
 	little_endian_put_u32_end(mut buf, 0xfdf2e68f)
 	assert buf == expected_little_endian_bytes('\x00\x00\x00\x00\x8f\xe6\xf2\xfd')
 }
@@ -211,11 +203,9 @@ fn test_little_endian_put_u64_at() {
 	little_endian_put_u64_at(mut buf, 0x872fea95fdf2e68f, 1)
 	assert buf == expected_little_endian_bytes('\x00\x8f\xe6\xf2\xfd\x95\xea\x2f\x87\x00\x00\x00\x00\x00\x00\x00')
 
-	buf = []u8{len: 16}
 	little_endian_put_u64_at(mut buf, 1, 1)
 	assert buf == expected_little_endian_bytes('\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00')
 
-	buf = []u8{len: 16}
 	little_endian_put_u64_at(mut buf, 0xfdf2e68f8e9f7f21, 1)
 	assert buf == expected_little_endian_bytes('\x00\x21\x7f\x9f\x8e\x8f\xe6\xf2\xfd\x00\x00\x00\x00\x00\x00\x00')
 }
@@ -225,11 +215,9 @@ fn test_little_endian_put_u64_end() {
 	little_endian_put_u64_end(mut buf, 0x872fea95fdf2e68f)
 	assert buf == expected_little_endian_bytes('\x00\x00\x00\x00\x00\x00\x00\x00\x8f\xe6\xf2\xfd\x95\xea\x2f\x87')
 
-	buf = []u8{len: 16}
 	little_endian_put_u64_end(mut buf, 1)
 	assert buf == expected_little_endian_bytes('\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00')
 
-	buf = []u8{len: 16}
 	little_endian_put_u64_end(mut buf, 0xfdf2e68f8e9f7f21)
 	assert buf == expected_little_endian_bytes('\x00\x00\x00\x00\x00\x00\x00\x00\x21\x7f\x9f\x8e\x8f\xe6\xf2\xfd')
 }
