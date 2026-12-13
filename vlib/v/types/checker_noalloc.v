@@ -921,6 +921,12 @@ fn (mut s NoAllocScan) walk(id flat.NodeId, decl NoAllocFunction, chain []string
 				next_chain << target.name
 				first_call := if s.tc.valid_node_id(anchor) { anchor } else { id }
 				s.walk_function(target, next_chain, first_call)
+			} else if s.require_allocator && s.lowered && callee.kind == .ident
+				&& callee.value == '__v3_closure_current_data' && node.children_count == 1
+				&& node.pos.end == 0 {
+				// A lifted closure reads its existing capture pointer. The allocation
+				// belongs to closure creation, which is checked at its original site.
+				return
 			} else {
 				reason = 'call to `${name}` has no analyzable function body or C contract'
 			}
