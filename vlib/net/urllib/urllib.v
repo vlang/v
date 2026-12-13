@@ -545,8 +545,9 @@ fn parse_url(rawurl string, via_request bool) !URL {
 			}
 		}
 	}
+	// A scheme-less `//` stays a path, so a request for `//` can still be served.
 	if (url.scheme != '' || (!via_request && !rest.starts_with('///'))) && rest.starts_with('//')
-		&& rest.len > 2 {
+		&& (rest.len > 2 || url.scheme != '') {
 		authority, r := split(rest[2..], `/`, false)
 		rest = r
 		a := parse_authority(authority)!

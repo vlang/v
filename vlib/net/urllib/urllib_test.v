@@ -281,6 +281,23 @@ fn test_parse_slashes() {
 	assert urllib.parse('///')!.str() == '///'
 }
 
+fn test_parse_scheme_with_empty_authority() {
+	// The `//` after the scheme is an empty authority, not part of the path.
+	for s, want in {
+		'http://':   'http:'
+		'file://':   'file:'
+		'http://?q': 'http:?q'
+		'http://?':  'http:?'
+		'http://#f': 'http:#f'
+	} {
+		u := urllib.parse(s)!
+		assert u.host == '', s
+		assert u.path == '', s
+		assert u.str() == want, s
+	}
+	assert urllib.parse('http:///p')!.path == '/p'
+}
+
 fn test_path_backslash_is_escaped_on_output() {
 	for input in [r'http://example.com/\/x', r'http://example.com/%5c/\/x'] {
 		u := urllib.parse(input)!
