@@ -1,9 +1,9 @@
 Removes all listed PACKAGEs.
 
 Usage:
-  v remove [PACKAGE...]
+  v remove PACKAGE [PACKAGE...]
 
-If no PACKAGE is provided, removes ALL installed packages.
+At least one PACKAGE is required.
 Run inside a project, the entries of the removed packages are dropped from its
 `v.mod.lock`.
 

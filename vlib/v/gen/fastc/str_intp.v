@@ -515,6 +515,9 @@ fn (mut g Parser) read_interpolated_string() !string {
 		}
 		interpolation_type := flat.source_type_name(interpolation_type_id)
 		mut format_specifier := ''
+		// `${x:(width)}` and `${x:(width).(precision)f}` read the width and precision at run
+		// time. The specifier keeps a `*` in place of each of them, as C's printf does.
+		mut format_operands := []string{}
 		if g.tok == .colon {
 			g.next()
 			for g.tok != .rcbr && g.tok != .eof {
@@ -524,6 +527,12 @@ fn (mut g Parser) read_interpolated_string() !string {
 					format_specifier += '-'
 				} else if g.tok == .plus {
 					format_specifier += '+'
+				} else if g.tok == .dot && format_specifier.ends_with('*') {
+					format_specifier += '.'
+				} else if g.tok == .lpar {
+					format_operands << g.read_interpolation_format_operand(value_tokens)!
+					format_specifier += '*'
+					continue
 				} else {
 					return g.unsupported('interpolation format token `${g.token_source()}`')
 				}
@@ -531,6 +540,31 @@ fn (mut g Parser) read_interpolated_string() !string {
 			}
 		}
 		g.expect(.rcbr)!
+		mut dynamic_width := ''
+		mut dynamic_float_part := ''
+		if format_operands.len > 0 {
+			match format_specifier {
+				'*', '-*' {
+					// A negative width left-aligns, so `-(width)` flips the alignment.
+					sign := if format_specifier == '-*' { '-' } else { '' }
+					dynamic_width = '${sign}(int)${format_operands[0]}'
+				}
+				'*.*f' {
+					if !g.selfhost || interpolation_type_id !in [flat.source_type_f64,
+						flat.source_type_f32] {
+						return g.unsupported('interpolation format `${format_specifier}` for `${flat.source_type_name(value_type)}`')
+					}
+					// The value is read before the width and the precision, as V evaluates them.
+					fixed := g.fastc_float_format_helper(true)
+					dynamic_float_part = '({ double __vf_float = (double)(${value}); int __vf_width = (int)${format_operands[0]}; v_fastc_string_pad(${fixed}(__vf_float, (int)${format_operands[1]}), __vf_width, false); })'
+				}
+				else {
+					return g.unsupported('interpolation format `${format_specifier}` for `${flat.source_type_name(value_type)}`')
+				}
+			}
+			// The value itself is formatted as without a format.
+			format_specifier = ''
+		}
 		if format_specifier.ends_with('c') && fastc_is_integer_expression_type(interpolation_type_id) && !fastc_integer_interpolation_format_is_supported(format_specifier, fastc_is_unsigned_integer_type(interpolation_type_id)) {
 			return g.unsupported('interpolation format `${format_specifier}` for `${flat.source_type_name(value_type)}`')
 		}
@@ -556,7 +590,9 @@ fn (mut g Parser) read_interpolated_string() !string {
 				option_part = '${option_helper}(${value})'
 			}
 		}
-		if reference_part != '' {
+		if dynamic_float_part != '' {
+			parts << dynamic_float_part
+		} else if reference_part != '' {
 			parts << reference_part
 		} else if option_part != '' {
 			parts << option_part
@@ -721,6 +757,10 @@ fn (mut g Parser) read_interpolated_string() !string {
 				}
 			}
 		}
+		if dynamic_width != '' {
+			// Pad the value's text by display width; it is formatted before the width is read.
+			parts[parts.len - 1] = '({ string __vf_padded = ${parts.last()}; v_fastc_string_pad(__vf_padded, ${dynamic_width}, false); })'
+		}
 		if g.tok == .string {
 			part := fastc_c_interpolation_segment(g.lit, false, quote)!
 			if part != '_SLIT0' {
@@ -746,6 +786,19 @@ fn (mut g Parser) read_interpolated_string() !string {
 			'builtin__string_plus_many(${parts.len}, ${values_name})')
 	}
 	return 'builtin__string_plus_many(${parts.len}, (string[]){${parts.join(', ')}})'
+}
+
+// read_interpolation_format_operand reads a parenthesized run-time width or precision of an
+// interpolation format, `(width)` in `${x:(width)}`, and returns its parenthesized C
+// expression. The interpolated value's expression state is restored for its formatting.
+fn (mut g Parser) read_interpolation_format_operand(value_tokens []FastcExpressionToken) !string {
+	value_type := g.last_expression_type
+	g.expect(.lpar)!
+	operand := g.read_expression([token.Token.rpar])!
+	g.expect(.rpar)!
+	g.last_expression = value_tokens.clone()
+	g.last_expression_type = value_type
+	return '(${operand})'
 }
 
 fn fastc_is_primitive_interpolation_type(value_type u32) bool {

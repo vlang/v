@@ -165,11 +165,8 @@ fn create_server_socket(server &Server) !C.SOCKET {
 		return error(wsa_error_message('WSASocketW'))
 	}
 
-	opt := 1
-	if C.v_fasthttp_setsockopt(server_fd, C.SOL_SOCKET, C.SO_REUSEADDR, voidptr(&opt), sizeof(opt)) < 0 {
-		close_socket(server_fd)
-		return error(wsa_error_message('setsockopt SO_REUSEADDR'))
-	}
+	// No SO_REUSEADDR: on Windows it lets a second server bind a port that is
+	// already listening, and Windows rebinds recently used addresses without it.
 	if addr.family() == .ip6 {
 		ipv6_only := 0
 		C.v_fasthttp_setsockopt(server_fd, C.IPPROTO_IPV6, C.IPV6_V6ONLY, voidptr(&ipv6_only), sizeof(ipv6_only))

@@ -1,4 +1,4 @@
-// The meta module is imported only by the optional vmeta compiler.
+// The meta module materializes values produced by compile-time evaluation.
 module meta
 
 import math

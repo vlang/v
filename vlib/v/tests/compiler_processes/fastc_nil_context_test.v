@@ -76,7 +76,7 @@ fn test_c_checker_rejects_invalid_nil_contexts() {
 	// The C checker reports all cases together. Match an error to each source.
 	os.write_file(os.join_path(c_root, 'main.v'),
 		'module main\n\nfn main() {\n${calls.join('\n')}\n}\n')!
-	mut args := ['-b', 'c', '-nocache', '-gc', 'none']
+	mut args := ['-b', 'c', '-no-builtin', '-nocache', '-gc', 'none']
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
 		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }

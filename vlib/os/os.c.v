@@ -260,6 +260,7 @@ pub fn read_file(path string) !string {
 }
 
 // truncate changes the size of the file located in `path` to `len`.
+// Existing bytes are preserved when shrinking, and extensions are filled with zero bytes.
 // Note that changing symbolic links on Windows only works as admin.
 pub fn truncate(path string, len u64) ! {
 	$if freestanding || syscalls {
@@ -270,22 +271,29 @@ pub fn truncate(path string, len u64) ! {
 		return
 	}
 	$if !freestanding && !syscalls {
-		fp := $if windows {
-			C._wopen(path.to_wide(), o_wronly | o_trunc, 0)
-		} $else {
-			C.open(&char(path.str), o_wronly | o_trunc | C.O_CLOEXEC, 0)
-		}
-		if fp < 0 {
-			return error_posix()
-		}
-		defer {
-			C.close(fp)
-		}
 		$if windows {
+			// A `defer` in a branch of an `$if` expression does not run, so this is a block.
+			w_path := path.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_path) } }
+			fp := C._wopen(w_path, o_wronly, 0)
+			if fp < 0 {
+				return error_posix()
+			}
+			defer {
+				C.close(fp)
+			}
 			if C._chsize_s(fp, len) != 0 {
 				return error_posix()
 			}
 		} $else {
+			fp := C.open(&char(path.str), o_wronly | C.O_CLOEXEC, 0)
+			if fp < 0 {
+				return error_posix()
+			}
+			defer {
+				C.close(fp)
+			}
 			if C.ftruncate(fp, len) != 0 {
 				return error_posix()
 			}
@@ -366,7 +374,13 @@ pub fn cp(src string, dst string, config CopyParams) ! {
 		if is_dir(w_dst) {
 			w_dst = join_path_single(w_dst, file_name(w_src))
 		}
-		if C.CopyFile(w_src.to_wide(), w_dst.to_wide(), config.fail_if_exists) == 0 {
+		wide_src := w_src.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wide_src) } }
+		wide_dst := w_dst.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wide_dst) } }
+		if C.CopyFile(wide_src, wide_dst, config.fail_if_exists) == 0 {
 			// we must save error immediately, or it will be overwritten by other API function calls.
 			code := int(C.GetLastError())
 			return error_win32(
@@ -476,8 +490,13 @@ fn vpopen(path string) voidptr {
 	$if windows {
 		mode := 'rb'
 		wpath := path.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wpath) } }
+		wmode := mode.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wmode) } }
 		windows_avoid_long_temp_env()
-		return C._wpopen(wpath, mode.to_wide())
+		return C._wpopen(wpath, wmode)
 	} $else {
 		cpath := path.str
 		return C.popen(&char(cpath), c'r')
@@ -557,8 +576,11 @@ pub fn system(cmd string) int {
 		flush_stdout()
 		flush_stderr()
 		windows_avoid_long_temp_env()
+		wide_cmd := wcmd.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wide_cmd) } }
 		unsafe {
-			ret = C._wsystem(wcmd.to_wide())
+			ret = C._wsystem(wide_cmd)
 		}
 	} $else {
 		$if ios {
@@ -616,7 +638,10 @@ pub fn exists(path string) bool {
 			// GetFileAttributesW is a Win32 call, so a longPathAware executable can use paths
 			// past MAX_PATH with it, where the CRT's _waccess cannot.
 			p := path.replace('/', '\\')
-			return C.GetFileAttributesW(p.to_wide()) != u32(C.INVALID_FILE_ATTRIBUTES)
+			w_path := p.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_path) } }
+			return C.GetFileAttributesW(w_path) != u32(C.INVALID_FILE_ATTRIBUTES)
 		} $else {
 			return C.access(&char(path.str), f_ok) != -1
 		}
@@ -769,6 +794,13 @@ pub fn rm(path string) ! {
 			rc = C._wremove(wpath)
 			if rc == -1 {
 				code := int(C.errno)
+				// The CRT cannot resolve paths past MAX_PATH when long paths are
+				// disabled in the OS, while listing them (Win32) still works, so
+				// `rmdir_all` and `v wipe-cache` fail with ENOENT on files that
+				// exist. Retry such paths through their extended-length form.
+				if windows_needs_extended_path(path) && rm_windows_extended(path) {
+					return
+				}
 				if changed {
 					C.SetFileAttributesW(wpath, attrs)
 				}
@@ -807,7 +839,22 @@ pub fn rmdir(path string) ! {
 				// This call owns the wide path passed to the Windows APIs.
 				unsafe { free(wpath) }
 			}
-			remove_directory_windows(path, wpath)!
+			remove_directory_windows(path, wpath) or {
+				// Like `os.rm` above, retry paths past MAX_PATH through their
+				// extended-length form, which plain Win32 calls cannot resolve when
+				// long paths are disabled in the OS. `err` keeps the original
+				// attempt's error when the retry also fails.
+				if windows_needs_extended_path(path) {
+					wext := windows_extended_path(path).to_wide()
+					defer {
+						unsafe { free(wext) }
+					}
+					if C.RemoveDirectoryW(wext) {
+						return
+					}
+				}
+				return err
+			}
 		} $else {
 			rc := C.rmdir(&char(path.str))
 			if rc == -1 {
@@ -1183,9 +1230,18 @@ pub fn chdir(path string) ! {
 		return
 	}
 	$if !freestanding && !syscalls {
-		ret := $if windows { C._wchdir(path.to_wide()) } $else { C.chdir(&char(path.str)) }
-		if ret == -1 {
-			return error_posix()
+		$if windows {
+			// A `defer` in a branch of an `$if` expression does not run, so this is a block.
+			w_path := path.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_path) } }
+			if C._wchdir(w_path) == -1 {
+				return error_posix()
+			}
+		} $else {
+			if C.chdir(&char(path.str)) == -1 {
+				return error_posix()
+			}
 		}
 	}
 }
@@ -1531,9 +1587,14 @@ pub fn open_append(path string) !File {
 	mut file := File{}
 	$if windows {
 		wpath := path.replace('/', '\\').to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wpath) } }
 		mode := 'ab'
+		wmode := mode.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wmode) } }
 		file = File{
-			cfile: C._wfopen(wpath, mode.to_wide())
+			cfile: C._wfopen(wpath, wmode)
 		}
 	} $else {
 		cpath := path.str
