@@ -1,5 +1,15 @@
 module flat
 
+fn test_generic_parameter_and_embed_payload_flags_are_kind_specific() {
+	param := Node{ kind: .param, flags: node_flag_generic_value_param }
+	literal := Node{ kind: .string_literal, flags: node_flag_embed_payload }
+	for node in [param, literal] {
+		clone := Node{ kind: node.kind, flags: clone_node_flags(node, false) }
+		assert clone.is_generic_value_param() == (node.kind == .param)
+		assert clone.is_embed_payload() == (node.kind == .string_literal)
+	}
+}
+
 fn discard_capacity_on_worker() bool {
 	test_discard_unused_capacity_preserves_live_nodes_and_later_appends()
 	$if prealloc {
@@ -553,14 +563,4 @@ fn test_forked_parents_copy_only_written_pages() {
 	nested.free_parents()
 	worker.free_parents()
 	base.free_parents()
-}
-
-fn test_generic_parameter_and_embed_payload_flags_are_kind_specific() {
-	param := Node{ kind: .param, flags: node_flag_generic_value_param }
-	literal := Node{ kind: .string_literal, flags: node_flag_embed_payload }
-	for node in [param, literal] {
-		clone := Node{ kind: node.kind, flags: clone_node_flags(node, false) }
-		assert clone.is_generic_value_param() == (node.kind == .param)
-		assert clone.is_embed_payload() == (node.kind == .string_literal)
-	}
 }
