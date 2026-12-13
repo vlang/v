@@ -2208,13 +2208,12 @@ vlib/v/compiler_tests/callback_userdata_fn_field_codegen_test.v
 vlib/v/compiler_tests/checker_print_test.v
 vlib/v/compiler_tests/comptime_top_level_decl_codegen_test.v
 vlib/v/compiler_tests/current_module_call_return_codegen_test.v
-vlib/v/compiler_tests/dump_expr_and_ierror_str_codegen_test.v
+vlib/v/compiler_tests/dump_error_and_fixed_array_codegen_test.v
 vlib/v/compiler_tests/enum_match_return_checker_test.v
 vlib/v/compiler_tests/export_attr_codegen_test.v
 vlib/v/compiler_tests/fixed_array_const_materialization_codegen_test.v
 vlib/v/compiler_tests/fixed_array_force_const_codegen_test.v
 vlib/v/compiler_tests/fixed_array_global_for_in_codegen_test.v
-vlib/v/compiler_tests/fixed_array_local_zero_init_and_type_authority_codegen_test.v
 vlib/v/compiler_tests/fixed_array_multi_return_codegen_test.v
 vlib/v/compiler_tests/fixed_array_slice_test.v
 vlib/v/compiler_tests/fixed_array_typedef_codegen_test.v
