@@ -62,6 +62,9 @@ enum Scalar {
 	unsigned64
 	native_unsigned
 	size_integer
+	float32
+	float64
+	type_parameter
 	array
 	text
 	record
@@ -73,11 +76,12 @@ enum Scalar {
 }
 
 struct Value {
-	target     string
-	head       string
-	capacity   string
-	joined     string
-	completion string
+	target         string
+	head           string
+	capacity       string
+	joined         string
+	completion     string
+	interface_name string
 	// Set only while transferring a fallible call or lookup to its handler.
 	present         string
 	entries         []MapEntry
@@ -95,6 +99,7 @@ struct Value {
 	element_type    Scalar
 	length          string
 	fixed_length    int = -1
+	text_parts      int
 }
 
 struct Binding {
@@ -117,9 +122,13 @@ mut:
 	node_files           map[int]string
 	sources              map[string]string
 	modules              map[string]string
+	abs_modules          map[string]bool
 	structs              map[string]map[string]StructField
 	method_targets       map[int]string
 	in_induction         bool
+	uses_floats          bool
+	generic_types        map[string][]Scalar
+	interfaces           map[string]map[string]Scalar
 	in_value_branch      bool
 	uses_arrays          bool
 	constants            map[string]flat.NodeId
@@ -155,7 +164,7 @@ mut:
 // word_bits is the target width of V's int, either 32 or 64. Unsupported syntax,
 // including syntax in unreachable branches, is an error. No solver is run here.
 // Callers must also use V's checker and enforce every obligation's dependencies before
-// claiming verification. Functions are emitted in dependency order; recursion is rejected.
+// claiming verification. Direct recursion requires a decreasing integer parameter.
 pub fn generate(file string, source string, word_bits int) !Program {
 	if word_bits !in [32, 64] {
 		return error('verification requires a 32-bit or 64-bit int target')
@@ -178,12 +187,19 @@ pub fn generate(file string, source string, word_bits int) !Program {
 		word_bits: word_bits
 	}
 	g.collect_structs(true, map[int][]string{})!
+	abs_decl := g.standard_abs_decl()
 	for raw_id in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw_id))
 		for id in a.children_of(file_node) {
 			node := a.node(id)
 			match node.kind {
-				.module_decl, .struct_decl {}
+				.module_decl, .struct_decl, .interface_decl {}
+				.c_fn_decl {
+					if id != abs_decl {
+						return g.failure(node, 'unsupported C declaration')
+					}
+					g.abs_modules[''] = true
+				}
 				.fn_decl {
 					if node.value in g.functions {
 						return g.failure(node, 'duplicate function `${node.value}`')
@@ -206,6 +222,7 @@ pub fn generate(file string, source string, word_bits int) !Program {
 	for name in g.functions.keys() {
 		g.order_function(name, mut colors)!
 	}
+	g.collect_generic_types()
 	for name in g.order {
 		g.function(g.functions[name])!
 	}
@@ -296,6 +313,8 @@ fn (g &Generator) node_source(node &flat.Node) (string, string) {
 fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 	return match name {
 		'bool' { Scalar.boolean }
+		'f32' { Scalar.float32 }
+		'f64' { Scalar.float64 }
 		'int' { Scalar.integer }
 		'u32' { Scalar.unsigned }
 		'i8' { Scalar.signed8 }
@@ -316,6 +335,7 @@ fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 }
 
 fn (g &Generator) sort(typ Scalar) string {
+	if typ.is_float() { return '(_ FloatingPoint ${typ.fp_format()})' }
 	return if typ == .boolean { 'Bool' } else { '(_ BitVec ${g.width(typ)})' }
 }
 
@@ -323,8 +343,8 @@ fn (g &Generator) width(typ Scalar) int {
 	return match typ {
 		.signed8, .unsigned8 { 8 }
 		.signed16, .unsigned16 { 16 }
-		.signed32, .unsigned { 32 }
-		.signed64, .unsigned64 { 64 }
+		.signed32, .unsigned, .float32 { 32 }
+		.signed64, .unsigned64, .float64 { 64 }
 		else { g.word_bits }
 	}
 }
@@ -351,7 +371,13 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	}
 	node := g.a.node(id)
 	match node.kind {
-		.index_assign { g.map_assignment(node, mut state)! }
+		.index_assign {
+			if g.assigns_map_element(node, state) {
+				g.map_assignment(node, mut state)!
+			} else {
+				g.write_element(node, mut state)!
+			}
+		}
 		.decl_assign, .assign, .selector_assign {
 			g.assignment(node, mut state)!
 		}
@@ -428,6 +454,10 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 					g.channel_send(expr, mut state)!
 					return
 				}
+				if is_append(expr) {
+					g.append_element(expr, mut state)!
+					return
+				}
 			}
 			if node.children_count != 1 || g.a.child_node(node, 0).kind != .call {
 				return g.failure(node, 'unsupported expression statement')
@@ -467,11 +497,14 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		if value.typ in [.channel, .worker] && (node.is_mut || lhs.is_mut) {
 			return g.failure(node, 'channel and thread handles require immutable bindings')
 		}
+		if (value.interface_name != '' || value.record_name in g.interfaces) && (node.is_mut || lhs.is_mut) {
+			return g.failure(lhs, 'mutable interface bindings are unsupported')
+		}
 		if value.typ == .dictionary && g.a.child_node(node, 1).kind != .map_init {
 			return g.failure(node, 'map aliases are unsupported')
 		}
-		if value.typ in [.array, .text] && (node.is_mut || lhs.is_mut) {
-			return g.failure(node, 'mutable arrays and strings are unsupported')
+		if value.typ == .array && value.fixed_length < 0 {
+			g.check_array_source(g.a.child(node, 1), node.is_mut || lhs.is_mut, state)!
 		}
 		state.bindings[lhs.value] = Binding{
 			value:  g.stored_value(value)
@@ -490,6 +523,18 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	}
 	if previous.value.typ == .dictionary {
 		return g.failure(node, 'whole map assignment is unsupported')
+	}
+	if previous.value.typ in [.array, .text] && g.in_value_branch {
+		return g.failure(node, 'sequence mutations inside value branches are unsupported')
+	}
+	if previous.value.typ == .array {
+		if node.op != .assign || value.typ != .array || value.element_type != previous.value.element_type
+			|| value.fixed_length != previous.value.fixed_length {
+			return g.failure(node, 'array assignment requires matching element types and shape')
+		}
+		if value.fixed_length < 0 { g.check_array_source(g.a.child(node, 1), true, state)! }
+		state.bindings[lhs.value] = Binding{ value: value, is_mut: true }
+		return
 	}
 	if previous.value.typ == .record {
 		if node.op != .assign || value.record_name != previous.value.record_name {
@@ -585,8 +630,10 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 			Value{ ...original.value, joined: joined }
 		} else if original.value.typ == .record {
 			g.merge_record(condition, left.value, right.value)
-		} else if left.value.term == right.value.term {
+		} else if left.value.term == right.value.term && left.value.length == right.value.length {
 			left.value
+		} else if original.value.typ in [.array, .text] {
+			g.merge_sequence(node, condition, left.value, right.value)!
 		} else {
 			g.define('(ite ${condition} ${left.value.term} ${right.value.term})',
 				original.value.typ)
@@ -639,7 +686,7 @@ fn (g &Generator) source_text(node &flat.Node) string {
 fn (mut g Generator) obligation(node &flat.Node, description string, condition string, path string) {
 	file, source := g.node_source(node)
 	line, column := source_position(source, node.pos.offset)
-	logic := if g.uses_arrays { 'QF_AUFBV' } else { 'QF_BV' }
+	logic := g.logic()
 	g.obligations << Obligation{
 		function_name: g.function_name
 		file:          file

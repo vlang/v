@@ -358,6 +358,7 @@ fn collect_index_prep_thread(arg voidptr) voidptr {
 	}
 	match a.kind {
 		0 {
+			tc.initialize_node_index_range(a.start, a.end)
 			a.parent_chunk = tc.fill_node_indexes_range(a.a, a.start, a.end, true)
 		}
 		1 {
@@ -405,9 +406,13 @@ fn (mut tc TypeChecker) prepare_collect_index_parallel(a &flat.FlatAst) bool {
 	// The cache groups below reset the node-indexed arrays on pool lanes; the
 	// sparse fn-value store is cleared here, on the collecting thread.
 	tc.reset_sparse_fn_values()
-	tc.init_node_indexes(a)
+	tc.reserve_node_indexes(a)
 	parent_jobs := int_min(16, pool.size() + 1)
 	mut args := []CollectIndexPrepArgs{cap: parent_jobs + 4}
+	// Start the larger node cache allocations before filling the pool with parent ranges.
+	for kind in [u8(3), 2, 1] {
+		args << CollectIndexPrepArgs{ tc: voidptr(tc), a: a, kind: kind, n: a.nodes.len }
+	}
 	mut start := 0
 	for job in 0 .. parent_jobs {
 		mut end := if job == parent_jobs - 1 {
@@ -433,9 +438,6 @@ fn (mut tc TypeChecker) prepare_collect_index_parallel(a &flat.FlatAst) bool {
 	// The collecting thread takes the last parent range: the cache groups are
 	// bound by page faults and would keep it busy after every lane is done.
 	sync_task := args.len - 1
-	for kind in [u8(1), 2, 3] {
-		args << CollectIndexPrepArgs{ tc: voidptr(tc), a: a, kind: kind, n: a.nodes.len }
-	}
 	mut tasks := []workers.Task{cap: args.len + pool.size() + 1}
 	for i in 0 .. args.len {
 		tasks << workers.Task{
@@ -903,31 +905,29 @@ fn (mut tc TypeChecker) collect_pass2_fn_preps_parallel() ([]Pass2FnPrep, []void
 		n_jobs = 10
 	}
 	mut preps := []Pass2FnPrep{len: n}
-	// One cheap serial walk captures the (file, module) context active at
-	// each shard boundary.
+	// A boundary almost always has a nearby file marker. Inherit the
+	// preceding context when the entire range is inside a single file.
 	mut ctx_files := []string{len: n_jobs}
 	mut ctx_modules := []string{len: n_jobs}
-	mut cur_file := ''
-	mut cur_module := ''
-	mut bi := 0
-	for pi in 0 .. n {
-		for bi < n_jobs && pi == n * bi / n_jobs {
-			ctx_files[bi] = cur_file
-			ctx_modules[bi] = cur_module
-			bi++
+	for job in 1 .. n_jobs {
+		ctx_files[job] = ctx_files[job - 1]
+		ctx_modules[job] = ctx_modules[job - 1]
+		mut found_module := false
+		start := n * (job - 1) / n_jobs
+		for pos := n * job / n_jobs - 1; pos >= start; pos-- {
+			node := tc.a.nodes[tc.top_level_idx[pos]]
+			if node.kind == .file {
+				ctx_files[job] = node.value
+				if !found_module {
+					ctx_modules[job] = tc.file_modules[node.value] or { '' }
+				}
+				break
+			}
+			if node.kind == .module_decl && !found_module {
+				ctx_modules[job] = node.value
+				found_module = true
+			}
 		}
-		node := tc.a.nodes[tc.top_level_idx[pi]]
-		if node.kind == .file {
-			cur_file = node.value
-			cur_module = tc.file_modules[node.value] or { '' }
-		} else if node.kind == .module_decl {
-			cur_module = node.value
-		}
-	}
-	for bi < n_jobs {
-		ctx_files[bi] = cur_file
-		ctx_modules[bi] = cur_module
-		bi++
 	}
 	mut args := []Pass2PrepArgs{cap: n_jobs}
 	for ji in 0 .. n_jobs {
@@ -2304,9 +2304,6 @@ fn (mut tc TypeChecker) check_semantics_parallel() bool {
 	if !isnil(listed) {
 		check_worker_scope_free(listed.scope)
 	}
-	// Per-function check costs only schedule the parallel batches above.
-	unsafe { tc.fn_check_costs.free() }
-	tc.fn_check_costs = []i32{}
 	tc.cur_file = final_file
 	tc.cur_module = final_module
 	if !tc.valid_diagnostic_fast {
@@ -2363,6 +2360,7 @@ fn (mut tc TypeChecker) collect_parallel_check_items() []CheckWorkItem {
 	// which the parallel flow runs on the master while workers check bodies.
 	mut prev_tl := -1
 	mut in_cache_header := false
+	mut cost_cursor := FunctionCostCursor{}
 	for i in tc.top_level_idx {
 		node := tc.a.nodes[i]
 		match node.kind {
@@ -2387,11 +2385,8 @@ fn (mut tc TypeChecker) collect_parallel_check_items() []CheckWorkItem {
 					continue
 				}
 				span := i - prev_tl
-				cost := if i < tc.fn_check_costs.len && tc.fn_check_costs[i] > 0 {
-					tc.fn_check_costs[i]
-				} else {
-					span
-				}
+				estimate := cost_cursor.at(tc.source_index.functions, i).check
+				cost := if estimate > 0 { estimate } else { span }
 				items << CheckWorkItem{
 					fn_idx:   i
 					range_lo: prev_tl + 1
@@ -7455,26 +7450,27 @@ fn selected_fn_scan_thread(arg voidptr) voidptr {
 	mut smartcast_keys := &SmartcastKeyFilter{}
 	order := unsafe { &[]i32(a.order) }
 	bounds := unsafe { &[]i32(a.bounds) }
+	// Deduplicate known declarations by index, reusing a generation table
+	// across bodies. Only names outside the declaration list need a set.
+	w.selected_edges = &SelectedFnEdges{
+		decls: decls
+		seen:  []int{len: decls.list.len}
+	}
+	w.selected_file_called_fns = map[string]bool{}
 	for {
 		chunk := <-a.queue or { break }
 		for pos in unsafe { bounds[chunk] } .. unsafe { bounds[chunk + 1] } {
 			i := int(unsafe { order[pos] })
-			w.selected_file_called_fns = map[string]bool{}
+			w.selected_edges.generation = i + 1
+			w.selected_edges.callees = []i32{}
+			w.selected_file_called_fns.clear()
 			w.selected_file_worklist = []string{}
 			w.collect_selected_decl_called_fns(decls.list[i], mut smartcast_keys)
-			// The worklist holds each name the body reaches once.
-			mut callees := []i32{cap: w.selected_file_worklist.len}
-			mut others := []string{}
-			for name in w.selected_file_worklist {
-				if di := decls.index[name] {
-					callees << i32(di)
-				} else {
-					others << name
-				}
-			}
+			// Each declaration belongs to one task. The next iteration replaces
+			// the two lists and their arena stays alive through the graph walk.
 			unsafe {
-				scan.callee_decls[i] = callees
-				scan.other_names[i] = others
+				scan.callee_decls[i] = w.selected_edges.callees
+				scan.other_names[i] = w.selected_file_worklist
 			}
 		}
 	}

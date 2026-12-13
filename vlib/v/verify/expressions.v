@@ -28,6 +28,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				typ:  .boolean
 			}
 		}
+		.float_literal { return g.float_literal(node) }
 		.int_literal {
 			return g.integer_literal(node, false)
 		}
@@ -50,6 +51,9 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			value := g.expression(g.a.child(node, 0), mut state)!
 			if node.op == .mul && value.typ == .reference {
 				return g.dereference(node, value, state)
+			}
+			if value.typ.is_float() && node.op == .minus {
+				return g.define('(fp.neg ${value.term})', value.typ)
 			}
 			if node.op == .not && value.typ == .boolean {
 				return g.define('(not ${value.term})', .boolean)
@@ -107,6 +111,11 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 2 {
 				return g.failure(node, 'unsupported binary expression')
 			}
+			if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
+				left := g.size_or_value(g.a.child(node, 0), mut state)!
+				right := g.size_or_value(g.a.child(node, 1), mut state)!
+				return g.binary(node, node.op, left, right, mut state)
+			}
 			left := g.expression(g.a.child(node, 0), mut state)!
 			if node.op in [.logical_and, .logical_or] {
 				if left.typ != .boolean {
@@ -125,11 +134,14 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		}
 		.cast_expr {
 			if node.children_count != 1 { return g.failure(node, 'unsupported cast expression') }
+			view := g.record_type(node, node.value_text())
+			if view in g.interfaces { return g.interface_cast(node, view, mut state) }
 			target := g.scalar(node, node.value_text())!
 			return g.cast(node, g.a.child(node, 0), target, mut state)
 		}
 		.call {
 			callee := g.a.child_node(node, 0)
+			if g.is_abs_call(callee) { return g.c_abs(node, mut state) }
 			if callee.kind == .ident && scalar_cast_name(callee.value) && node.children_count == 2 {
 				return g.cast(node, g.a.child(node, 1), g.scalar(callee, callee.value)!, mut state)
 			}
@@ -143,6 +155,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.map_init { return g.map_literal(node, mut state) }
 		.in_expr { return g.map_contains(node, mut state) }
 		.index { return g.sequence_index(node, mut state) }
+		.array_init { return g.zero_array(node) }
 		.array_literal { return g.array_literal(node, false, mut state) }
 		.postfix {
 			if node.op == .not && node.children_count == 1 && g.a.child_node(node, 0).kind == .array_literal {
@@ -211,13 +224,20 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	if (left.promoted || right.promoted) && g.contains_value_branch(g.a.child(node, 1)) {
 		return g.failure(node, 'promoted narrow operands beside value branches require explicit typed variables')
 	}
+	if left.typ.is_float() || right.typ.is_float() {
+		return g.float_binary(node, op, left, right, mut state)
+	}
 	if op in [.left_shift, .right_shift, .right_shift_unsigned] {
 		return g.shift(node, op, left, right, mut state)
 	}
 	if left.typ == .void || right.typ == .void {
 		return g.failure(node, 'void expressions cannot be operands')
 	}
-	if !left.typ.is_scalar() || !right.typ.is_scalar() {
+	if left.typ == .text && right.typ == .text {
+		return g.string_operation(node, op, left, right, mut state)
+	}
+	if !(left.typ.is_scalar() || left.typ.is_float()) || !(right.typ.is_scalar()
+		|| right.typ.is_float()) {
 		return g.failure(node, 'container comparisons and operators are unsupported')
 	}
 	if op in [.eq, .ne, .lt, .le, .gt, .ge] {

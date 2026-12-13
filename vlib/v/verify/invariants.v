@@ -35,7 +35,8 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 	for name, binding in state.bindings.clone() {
 		if !binding.is_mut { continue }
 		value := binding.value
-		if value.typ == .dictionary && writes[name] {
+		// Element writes are recorded as `name[]`, map writes included.
+		if value.typ == .dictionary && (writes[name] || writes['${name}[]']) {
 			return g.failure(node, 'map mutation in an invariant loop is unsupported')
 		}
 		if value.typ == .record {
@@ -46,6 +47,11 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 				}
 			}
 			state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
+		} else if value.typ in [.array, .text] {
+			if writes[name] || writes['${name}[]'] {
+				fresh := g.loop_sequence(name, value, writes[name], mut state)
+				state.bindings[name] = Binding{ is_mut: true, value: fresh }
+			}
 		} else if writes[name] {
 			state.bindings[name] = Binding{ is_mut: true, value: g.fresh_scalar('loop ${name}', value.typ) }
 		}
@@ -96,8 +102,12 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 	if node.kind == .index_assign && node.children_count == 2 {
 		index := g.a.child_node(node, 0)
 		if index.kind == .index && index.children_count == 2 {
-			writes[g.a.child_node(index, 0).value] = true
+			writes['${g.a.child_node(index, 0).value}[]'] = true
 		}
+	}
+	if node.kind == .expr_stmt && node.children_count == 1 {
+		expr := g.a.child_node(node, 0)
+		if is_append(expr) { writes[g.a.child_node(expr, 0).value] = true }
 	}
 	if node.kind in [.assign, .selector_assign] && node.children_count == 2 {
 		lhs := g.a.child_node(node, 0)

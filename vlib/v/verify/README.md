@@ -1,8 +1,9 @@
 # verify
 
 `v.verify` generates and solves verification conditions for contracts, assertions,
-arithmetic safety, indexed reads, local maps, scalar Option and Result calls, private channel
-operations and worker waits in the experimental subset used by `v verify`.
+arithmetic safety, recursive descent, indexed reads and writes, local maps, scalar Option and
+Result calls, private channel operations and worker waits in the experimental subset used by
+`v verify`.
 
 Map lookups track presence separately from the value. The verifier expands fallible callees
 with the actual arguments and checks handlers under the corresponding success or failure
@@ -11,6 +12,11 @@ assumes live read-only reference inputs, successful allocation and isolated work
 not verify general heap lifetimes or thread scheduling. Fallible calls, read-only reference
 functions and workers without contracts share a 64-call expansion limit with value-returning
 methods.
+
+Explicit scalar generic specializations are checked over all inputs, with a shared dependency
+for each declaration. Field-only interface parameters use symbolic fields. Calls through
+interface methods require a concrete immutable receiver. Floating-point queries use IEEE 754
+operators and report counterexamples with the original input bits.
 
 Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,
@@ -31,13 +37,27 @@ counts only checked functions from the selection. Callers must report incomplete
 an empty or entirely skipped selection is not a successful verification result, even if a
 dependency was checked. The CLI uses exit status `3` for incomplete coverage.
 
+The model supports scalar `sizeof` at comparison, cast and local declaration boundaries.
+A unique declaration of `fn C.abs(x i32) i32` in a `.c.v` file enables the standard C
+absolute value model. The caller must ensure the linked symbol implements that model.
+Each call emits a safety check excluding the most negative 32-bit integer.
+
+`prepare_c_translation(file, source)` models one unsigned bitwise function. Type-check
+the same snapshot and pass the complete function printed by the standard C backend
+to `translation.obligation(emitted)`. Solve the resulting obligation to check expression
+equivalence. The CLI handles these steps with `v verify --check-c-backend mix.v`.
+This check excludes the C toolchain and any other generated functions.
+
 Only exclusive literal ranges such as `for i in 0 .. 4` can be unrolled. Project verification
 skips functions containing inclusive `...` loops and their callers. V rejects that syntax
 during ordinary compilation.
 
 Functions are checked under their `requires` clauses; `ensures` conditions bind `result`
-or the named scalar return slots at
-each return. Calls prove preconditions and use the callee's postconditions.
+or the named scalar return slots at each return. Calls prove preconditions and use the callee's
+postconditions.
+Direct recursive calls must decrease the first integer parameter and keep it nonnegative.
+They use the same function's postconditions by induction. A self-call does not add a circular
+dependency. The decrease and body obligations must all succeed.
 Obligations are emitted in callee-first order. An obligation's `dependencies` identify
 functions whose checks must all succeed before a caller's proof can be accepted. An isolated
 caller query is conditional on those dependencies, not an unconditional verification result.

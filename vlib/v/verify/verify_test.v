@@ -100,8 +100,8 @@ fn test_generate_rejects_unsupported_constructs_in_every_branch() {
 		'fn f() { assert true; return; unsupported() }',
 		'fn f() { if false { defer { assert false } }; assert true }',
 		'fn f() { assert true, "message" }',
-		'fn f() { assert 1.0 == 1.0 }',
-		'fn f() { assert "text" == "text" }',
+		'fn f() { assert 1.0 == 1 }',
+		'fn f(a string, b string) { assert a == b }',
 	]
 	for source in cases {
 		assert generation_rejects(source, 64), source

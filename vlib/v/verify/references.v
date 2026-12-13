@@ -64,7 +64,11 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 			}
 		}
 	}
-	value := g.expression(id, mut state)!
+	value := if node.kind == .decl_assign {
+		g.size_or_value(id, mut state)!
+	} else {
+		g.expression(id, mut state)!
+	}
 	if value.typ in [.channel, .worker] {
 		return g.failure(node, 'channel and thread aliases are unsupported')
 	}
