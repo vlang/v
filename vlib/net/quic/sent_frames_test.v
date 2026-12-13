@@ -2,10 +2,10 @@ module quic
 
 import hash
 
-fn sent_frames_test_info(pns ...u64) []SentPacketInfo {
-	return pns.map(SentPacketInfo{
-		packet_number: it
-	})
+fn sent_frames_test_info(pn u64) SentPacketInfo {
+	return SentPacketInfo{
+		packet_number: pn
+	}
 }
 
 fn sent_frames_test_texts(frames []&SentFrame) []string {
@@ -24,8 +24,9 @@ fn test_lost_packets_queue_every_frame_once() {
 	s.record(4, [sent_frames_test_frame('a'), sent_frames_test_frame('b')])
 	s.record(5, [sent_frames_test_frame('c')])
 	s.record(6, [sent_frames_test_frame('d')])
-	s.on_lost(sent_frames_test_info(4, 5))
-	s.on_lost(sent_frames_test_info(4, 5))
+	lost := [sent_frames_test_info(4), sent_frames_test_info(5)]!
+	s.on_lost(lost[..])
+	s.on_lost(lost[..])
 	assert sent_frames_test_texts(s.take_lost()) == ['a', 'b', 'c']
 	assert s.take_lost().len == 0
 	assert sent_frames_test_texts(s.oldest_unacked()) == ['d']
@@ -37,9 +38,10 @@ fn test_acknowledged_packets_are_forgotten() {
 	mut s := SentFrames{}
 	s.record(1, [sent_frames_test_frame('a')])
 	s.record(2, [sent_frames_test_frame('b')])
-	s.on_acked(sent_frames_test_info(1, 2))
+	packets := [sent_frames_test_info(1), sent_frames_test_info(2)]!
+	s.on_acked(packets[..])
 	assert s.in_flight.len == 0
-	s.on_lost(sent_frames_test_info(1, 2))
+	s.on_lost(packets[..])
 	assert s.take_lost().len == 0
 }
 
@@ -50,9 +52,9 @@ fn test_a_frame_is_queued_when_its_last_copy_is_lost() {
 	frame := sent_frames_test_frame('copied')
 	s.record(1, [frame])
 	s.record(2, [frame])
-	s.on_lost(sent_frames_test_info(1))
+	s.on_lost([sent_frames_test_info(1)])
 	assert s.take_lost().len == 0, 'queued while a copy is in flight'
-	s.on_lost(sent_frames_test_info(2))
+	s.on_lost([sent_frames_test_info(2)])
 	assert sent_frames_test_texts(s.take_lost()) == ['copied']
 }
 
@@ -64,9 +66,9 @@ fn test_acknowledging_one_copy_ends_every_copy() {
 	s.record(1, [frame])
 	s.record(2, [frame])
 	s.record(3, [sent_frames_test_frame('later')])
-	s.on_acked(sent_frames_test_info(2))
+	s.on_acked([sent_frames_test_info(2)])
 	assert sent_frames_test_texts(s.oldest_unacked()) == ['later']
-	s.on_lost(sent_frames_test_info(1))
+	s.on_lost([sent_frames_test_info(1)])
 	assert s.take_lost().len == 0
 }
 
@@ -79,7 +81,7 @@ fn test_oldest_unacked_is_the_lowest_packet_number() {
 	s.record(3, [acked, sent_frames_test_frame('three')])
 	s.record(7, [acked])
 	s.record(12, [sent_frames_test_frame('twelve')])
-	s.on_acked(sent_frames_test_info(7))
+	s.on_acked([sent_frames_test_info(7)])
 	assert sent_frames_test_texts(s.oldest_unacked()) == ['three']
 }
 
@@ -91,7 +93,7 @@ fn test_oldest_unacked_skips_an_acknowledged_lower_packet() {
 	s.record(9, [sent_frames_test_frame('nine')])
 	s.record(3, [acked])
 	s.record(4, [acked])
-	s.on_acked(sent_frames_test_info(4))
+	s.on_acked([sent_frames_test_info(4)])
 	assert sent_frames_test_texts(s.oldest_unacked()) == ['nine']
 }
 
@@ -103,8 +105,8 @@ fn test_equal_lost_frames_are_queued_once() {
 	s.record(1, [sent_frames_test_frame('same'), sent_frames_test_frame('other')])
 	s.record(2, [sent_frames_test_frame('same')])
 	s.record(3, [sent_frames_test_frame('same')])
-	s.on_lost(sent_frames_test_info(1, 2))
-	s.on_lost(sent_frames_test_info(3))
+	s.on_lost([sent_frames_test_info(1), sent_frames_test_info(2)])
+	s.on_lost([sent_frames_test_info(3)])
 	assert sent_frames_test_texts(s.take_lost()) == ['same', 'other']
 }
 
@@ -114,9 +116,9 @@ fn test_acknowledging_a_packet_ends_each_of_its_frames() {
 	frames := [sent_frames_test_frame('a'), sent_frames_test_frame('b'), sent_frames_test_frame('c')]
 	s.record(1, frames)
 	s.record(2, frames)
-	s.on_acked(sent_frames_test_info(2))
+	s.on_acked([sent_frames_test_info(2)])
 	assert s.oldest_unacked().len == 0
-	s.on_lost(sent_frames_test_info(1))
+	s.on_lost([sent_frames_test_info(1)])
 	assert s.take_lost().len == 0
 	assert frames.all(it.copies == 0)
 }
@@ -133,13 +135,14 @@ fn test_recording_no_frames_keeps_nothing() {
 // (These collide in a build without -prod, where maps use this hash.)
 fn test_lost_frames_with_colliding_hashes_are_queued() {
 	mut s := SentFrames{}
-	mut want := []string{}
+	mut want := []string{cap: 300}
 	for seq := u64(1); want.len < 300; seq++ {
 		frame := encode_retire_connection_id_frame(seq)!
 		if hash.sum64(frame, 0) & 0xfff == 0 {
 			want << frame.bytestr()
 			s.record(u64(want.len), [&SentFrame{ bytes: frame }])
-			s.on_lost(sent_frames_test_info(u64(want.len)))
+			lost := [sent_frames_test_info(u64(want.len))]!
+			s.on_lost(lost[..])
 		}
 	}
 	assert sent_frames_test_texts(s.take_lost()) == want
@@ -148,10 +151,11 @@ fn test_lost_frames_with_colliding_hashes_are_queued() {
 // Frames come back in the order they were first lost, whatever their bytes.
 fn test_lost_frames_keep_the_order_they_were_lost_in() {
 	mut s := SentFrames{}
-	mut want := []string{}
+	mut want := []string{cap: 8}
 	for i, text in ['m', 'z', 'a', 'z', 'k', 'a', 'm', 'b'] {
 		s.record(u64(i), [sent_frames_test_frame(text)])
-		s.on_lost(sent_frames_test_info(u64(i)))
+		lost := [sent_frames_test_info(u64(i))]!
+		s.on_lost(lost[..])
 		if text !in want {
 			want << text
 		}
