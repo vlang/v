@@ -3,7 +3,7 @@ module math
 // q_rsqrt is the Quake fast inverse square root, an approximation with a bounded
 // relative error, so the check is |q_rsqrt(x) - 1/sqrt(x)| / (1/sqrt(x)) being small.
 fn test_q_rsqrt_approximates_the_inverse_square_root() {
-	for x in [f64(1.0), 2.0, 4.0, 0.25, 100.0, 0.5, 3.0, 1024.0, 1e10, 1e-10] {
+	for x in [f64(1.0), 2.0, 4.0, 0.25, 100.0, 0.5, 3.0, 1024.0, 1e10, 1e-10]! {
 		got := q_rsqrt(x)
 		want := 1.0 / sqrt(x)
 		relative_error := abs(got - want) / want

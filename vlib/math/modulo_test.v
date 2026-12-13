@@ -148,8 +148,8 @@ fn test_floored_division_invariants_issue_31082() {
 	assert math.divide_floored(-10, 7) == math.DivResult[int]{-2, 4}
 	assert math.modulo_floored(-10, 7) == 4
 	assert -10 % 7 == -3
-	for a in [-10, -7, -5, -1, 0, 1, 5, 7, 10] {
-		for b in [-7, -3, -1, 1, 3, 7] {
+	for a in [-10, -7, -5, -1, 0, 1, 5, 7, 10]! {
+		for b in [-7, -3, -1, 1, 3, 7]! {
 			d := math.divide_floored(a, b)
 			assert d.quot * b + d.rem == a
 			if b > 0 {
