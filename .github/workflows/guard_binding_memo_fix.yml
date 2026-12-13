@@ -1,0 +1,96 @@
+name: Guard binding memo correctness replay
+on:
+  pull_request:
+    paths:
+      - 'vlib/v/types/checker_tail_stmt.v'
+      - 'vlib/v/types/checker_tail.v'
+      - 'vlib/v/tests/return_guard_body_memo_shadow_test.v'
+      - '.github/workflows/guard_binding_memo_fix.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      BASE: 79cad14ce7e4a03655a83452f41f3b1eb48254f6
+      CANDIDATE: ${{ github.event.pull_request.head.sha }}
+      VJOBS: '4'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+      - name: Baseline and candidate paired guard regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq install libsqlite3-dev libgc-dev libssl-dev
+          out="$RUNNER_TEMP/guard-memo-fix"
+          mkdir -p "$out"
+          guard=vlib/v/tests/return_if_guard_binding_address_test.v
+          movie=vlib/v/tests/sql_statement_inside_fn_call_test.v
+          reduced=vlib/v/tests/return_guard_body_memo_shadow_test.v
+          checker=vlib/v/types/checker_tail_stmt.v
+          branch_checker=vlib/v/types/checker_tail.v
+          export V3_INTERNAL_BATCH_SHARED_SUITE_HOOKS=1
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git fetch --depth=1 origin "$BASE"
+          cp "$reduced" "$out/reduced.v"
+          git diff "$BASE" "$CANDIDATE" -- "$checker" "$branch_checker" > "$out/candidate.patch"
+          git checkout --detach "$BASE"
+          test "$(git hash-object "$checker")" = b5f16888513e95b27c0a23bfbc71ecc65725d164
+          test "$(git hash-object "$guard")" = ff9b86204b2b3d809bfb3ce7647c9ad6c5eae0ad
+          test "$(git hash-object "$movie")" = fac27f9224f135ac0d42231720258db2f98fedc3
+          make
+          ./v self
+          for order in forward reverse; do
+            if [ "$order" = forward ]; then set -- "$guard" "$movie"; else set -- "$movie" "$guard"; fi
+            set +e
+            ./v -W -cc gcc -skip-running -memory-limit 4096 -o "$out/baseline-$order" "$@" > "$out/baseline-$order.log" 2>&1
+            status=$?
+            set -e
+            cat "$out/baseline-$order.log"
+            test "$status" -ne 0
+            grep -F 'mismatched types `&fn (Movie) int` and `&Counter`' "$out/baseline-$order.log"
+          done
+          cp "$out/reduced.v" "$reduced"
+          set +e
+          ./v -W -cc gcc "$reduced" > "$out/reduced-baseline.log" 2>&1
+          reduced_status=$?
+          set -e
+          echo "REDUCED_BASELINE_STATUS=$reduced_status"
+          cat "$out/reduced-baseline.log"
+          rm "$reduced"
+          git checkout --detach "$CANDIDATE"
+          ./v self
+          ./v fmt -verify "$checker" "$branch_checker" "$reduced"
+          ./v version
+          test "$(git hash-object "$guard")" = ff9b86204b2b3d809bfb3ce7647c9ad6c5eae0ad
+          test "$(git hash-object "$movie")" = fac27f9224f135ac0d42231720258db2f98fedc3
+          for cc in gcc clang; do
+            ./v -W -cc "$cc" "$reduced"
+            ./v -W -cc "$cc" "$guard"
+            ./v -W -cc "$cc" "$movie"
+            for order in forward reverse; do
+              if [ "$order" = forward ]; then set -- "$guard" "$movie"; else set -- "$movie" "$guard"; fi
+              ./v -W -cc "$cc" -skip-running -memory-limit 4096 -o "$out/candidate-$cc-$order" "$@" 2>&1 | tee "$out/candidate-$cc-$order.log"
+              "$out/candidate-$cc-$order"
+              ./v -W -cc "$cc" -o "$out/candidate-$cc-$order.c" "$@"
+            done
+          done
+      - name: Install Objective-C dependencies
+        run: sudo apt-get install -y gobjc libobjc-14-dev
+      - name: Checker and compiler regression
+        run: |
+          ./v -silent test vlib/v/types/
+          ./v -silent vlib/v/compiler_errors_test.v
+          ./v -silent test vlib/v/
+      - name: Retain original and candidate evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: guard-memo-fix
+          path: ${{ runner.temp }}/guard-memo-fix/
+          if-no-files-found: warn

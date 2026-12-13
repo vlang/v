@@ -1,0 +1,92 @@
+name: Guard binding batch provenance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/guard_binding_batch_diagnostic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        revision:
+          - bce571d2c6e318fa81218e8d03f89e5f3732eb9d
+          - 675daad7e308485b49b6dee6b499df8dc628dcc0
+    env:
+      VFLAGS: -cc gcc
+      VJOBS: '4'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+      - name: Install SQLite and native build dependencies
+        run: |
+          sudo apt-get -qq install libsqlite3-dev libgc-dev
+      - name: Build pinned compiler
+        run: |
+          test "$(git rev-parse HEAD)" = '${{ matrix.revision }}'
+          make
+          ./v self
+          ./v version
+          gcc --version
+      - name: Isolate global function versus local guard binding
+        shell: bash
+        run: |
+          set +e
+          set -uo pipefail
+          guard=vlib/v/tests/return_if_guard_binding_address_test.v
+          movie=vlib/v/tests/sql_statement_inside_fn_call_test.v
+          test "$(git hash-object "$guard")" = ff9b86204b2b3d809bfb3ce7647c9ad6c5eae0ad || exit 1
+          test "$(git hash-object "$movie")" = fac27f9224f135ac0d42231720258db2f98fedc3 || exit 1
+          out="$RUNNER_TEMP/guard-binding"
+          mkdir -p "$out"
+          result=0
+          probe() {
+            local label=$1
+            shift
+            ./v -W -cc gcc -skip-running -memory-limit 4096 -o "$out/$label" "$@" >"$out/$label.compile.log" 2>&1
+            local cc=$?
+            cat "$out/$label.compile.log"
+            local run=not-run
+            if [ "$cc" = 0 ]; then
+              "$out/$label" >"$out/$label.run.log" 2>&1
+              run=$?
+              cat "$out/$label.run.log"
+            fi
+            echo "PROBE $label COMPILE=$cc RUN=$run"
+            ./v -W -cc gcc -o "$out/$label.c" "$@" >"$out/$label.c.log" 2>&1
+            local gen=$?
+            echo "PROBE $label CODEGEN=$gen"
+            if [ "$cc" != 0 ] || [ "$run" != 0 ] || [ "$gen" != 0 ]; then result=1; fi
+          }
+          export V3_INTERNAL_BATCH_SHARED_SUITE_HOOKS=1
+          probe guard-alone "$guard"
+          probe movie-alone "$movie"
+          probe guard-movie "$guard" "$movie"
+          probe movie-guard "$movie" "$guard"
+          # Remove only the suspected global name in a temporary copy, retaining
+          # the SQL test and all assertions. This is a diagnostic, not a fix.
+          cp "$movie" "$out/movie.original" || exit 1
+          trap 'cp "$out/movie.original" "$movie"' EXIT
+          sed -e 's/fn x(m Movie)/fn diagnostic_movie_id(m Movie)/' -e 's/dump(x(sql db/dump(diagnostic_movie_id(sql db/' "$out/movie.original" > "$movie" || exit 1
+          grep -F 'fn diagnostic_movie_id(m Movie)' "$movie" || exit 1
+          probe guard-renamed "$guard" "$movie"
+          probe renamed-guard "$movie" "$guard"
+          cp "$out/movie.original" "$movie" || exit 1
+          test "$(git hash-object "$movie")" = fac27f9224f135ac0d42231720258db2f98fedc3 || exit 1 "$guard"
+          exit "$result"
+      - name: Preserve generated C and diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: guard-binding-${{ matrix.revision }}
+          path: |
+            ${{ runner.temp }}/guard-binding/*.log
+            ${{ runner.temp }}/guard-binding/*.c
+          if-no-files-found: warn

@@ -23617,8 +23617,15 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	$if ownership ? {
 		tc.ownership_note_guard_call_slots(cond_id)
 	}
+	if guard_bindings.len > 0 {
+		// The guard shadows outer names during the actual branch check, too.
+		tc.selected_file_resolve_context_changed()
+	}
 	tc.check_branch_node(then_id, value_context)
 	tc.pop_scope()
+	if guard_bindings.len > 0 {
+		tc.selected_file_resolve_context_changed()
+	}
 	$if ownership ? {
 		tc.ownership_end_branch(then_id)
 	}
@@ -23884,11 +23891,18 @@ fn (mut tc TypeChecker) check_valid_if_expr(id flat.NodeId, node flat.Node) {
 			tc.fn_context.mut_local_owners[binding.name] = owner
 		}
 	}
+	if guard_bindings.len > 0 {
+		// The guard shadows outer names during the actual branch check, too.
+		tc.selected_file_resolve_context_changed()
+	}
 	tc.check_branch_node(then_id, value_context)
 	if value_context {
 		tc.branch_tail_type(then_id)
 	}
 	tc.pop_scope()
+	if guard_bindings.len > 0 {
+		tc.selected_file_resolve_context_changed()
+	}
 	if had_saved_smartcasts {
 		tc.smartcasts = clone_smartcasts(saved_smartcasts)
 	} else {

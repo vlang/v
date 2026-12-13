@@ -1,0 +1,143 @@
+name: Guard binding paired benchmark bundle
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/guard_binding_pmu_bundle.yml'
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      BASE: 26dcf9e474007a845354d4c428431639796864dd
+      CANDIDATE: 7d251e17dd8cb056650e4a204edf01e4a25ac752
+      SOURCE_DATE_EPOCH: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+        with:
+          profile: full
+      - name: Provision and verify the matching Clang profile toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(clang -dumpversion)
+          major=${version%%.*}
+          [[ "$major" =~ ^[0-9]+$ ]]
+          clang_path=$(readlink -f "$(command -v clang)")
+          out="$RUNNER_TEMP/guard-binding-pmu"
+          mkdir -p "$out"
+          llvm_bin="/usr/lib/llvm-$major/bin"
+          runtime=$(clang -print-file-name=libclang_rt.profile-x86_64.a)
+          packages=()
+          if [ ! -x "$llvm_bin/llvm-profdata" ]; then packages+=("llvm-$major"); fi
+          if [ ! -f "$runtime" ]; then packages+=("libclang-rt-$major-dev"); fi
+          # The restored apt package cache does not guarantee fresh package indexes.
+          # Refresh only when this additional profile toolchain is actually missing.
+          if [ "${#packages[@]}" -gt 0 ]; then
+            sudo apt-get update -o APT::Update::Error-Mode=any 2>&1 | tee "$out/profile-apt-update.log"
+            apt-cache policy "${packages[@]}" | tee "$out/profile-apt-policy.log"
+            sudo apt-get install -y "${packages[@]}" 2>&1 | tee "$out/profile-apt-install.log"
+          fi
+          test -x "$llvm_bin/llvm-profdata"
+          export PATH="$llvm_bin:$PATH"
+          test "$(readlink -f "$(command -v clang)")" = "$clang_path"
+          clang --version | tee "$out/profile-clang-version.log"
+          llvm-profdata merge --version | tee "$out/profile-llvm-version.log" | grep -E "LLVM version ${major}\\."
+          # Exercise the same profile format and flags used by v self.
+          probe=$(mktemp -d "$RUNNER_TEMP/guard-binding-pgo.XXXXXX")
+          mkdir "$probe/profile"
+          printf '%s\n' 'int main(void) { volatile int n = 1; return n - 1; }' > "$probe/probe.c"
+          clang -O2 "-fprofile-generate=$probe/profile" -fprofile-update=atomic "$probe/probe.c" -o "$probe/gen"
+          "$probe/gen"
+          llvm-profdata merge -output="$probe/test.profdata" "$probe/profile"
+          clang -O2 "-fprofile-use=$probe/test.profdata" "$probe/probe.c" -o "$probe/use"
+          "$probe/use"
+          echo "$llvm_bin" >> "$GITHUB_PATH"
+      - name: Build matched production compilers and freeze source fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset VFLAGS VEXE LLVM_PROFILE_FILE VJOBS
+          export LC_ALL=C.UTF-8
+          out="$RUNNER_TEMP/guard-binding-pmu"
+          mkdir -p "$out"
+          git fetch --no-tags --depth=1 origin "$BASE" "$CANDIDATE"
+          git cat-file -e "$BASE^{commit}"
+          git cat-file -e "$CANDIDATE^{commit}"
+          git diff --name-only "$BASE" "$CANDIDATE" | sort > "$out/changed-paths.txt"
+          printf '%s\n' .github/workflows/guard_binding_batch_diagnostic.yml .github/workflows/guard_binding_candidate_provenance.yml .github/workflows/guard_binding_checker_provenance.yml .github/workflows/guard_binding_memo_fix.yml .github/workflows/guard_binding_pmu_bundle.yml vlib/v/tests/return_guard_body_memo_shadow_test.v vlib/v/types/checker_tail.v vlib/v/types/checker_tail_stmt.v | sort > "$out/expected-paths.txt"
+          diff -u "$out/expected-paths.txt" "$out/changed-paths.txt"
+          git diff "$BASE" "$CANDIDATE" -- vlib > "$out/candidate.patch"
+          git checkout --detach "$BASE"
+          test "$(git rev-parse HEAD)" = "$BASE"
+          make 2>&1 | tee "$out/bootstrap.log"
+          ./v version | tee "$out/bootstrap.version"
+          cp ./v "$RUNNER_TEMP/guard-binding-seed-v"
+          {
+            uname -a
+            lscpu
+            clang --version
+            gcc --version
+            llvm-profdata merge --version
+            printf 'BASE=%s\nCANDIDATE=%s\nSOURCE_DATE_EPOCH=%s\n' "$BASE" "$CANDIDATE" "$SOURCE_DATE_EPOCH"
+            printf 'build command: env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u VJOBS SOURCE_DATE_EPOCH=0 ./v -prod -cc clang self\n'
+            git -C thirdparty/tcc rev-parse HEAD
+          } > "$out/build-environment.txt"
+          for role in baseline candidate; do
+            if [ "$role" = candidate ]; then
+              git checkout --detach "$CANDIDATE"
+              test "$(git rev-parse HEAD)" = "$CANDIDATE"
+            fi
+            cp "$RUNNER_TEMP/guard-binding-seed-v" ./v
+            env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u VJOBS SOURCE_DATE_EPOCH=0 ./v -prod -cc clang self 2>&1 | tee "$out/$role-build.log"
+            if grep -E "PGO (self-build failed; falling back|disabled|step failed)" "$out/$role-build.log"; then
+              echo "Matched PGO build did not complete for $role" >&2
+              exit 1
+            fi
+            ./v version | tee "$out/$role.version"
+            git diff --exit-code -- .
+            cp ./v "$out/$role-v"
+          done
+          git checkout --detach "$BASE"
+          test "$(git rev-parse HEAD)" = "$BASE"
+          git diff --exit-code -- .
+          git archive --format=tar "$BASE" | gzip -1 > "$out/fixture.tar.gz"
+          # Only public tracked source and downloaded public native dependencies.
+          # Do not archive runner caches, checkout credentials, .git, or environment secrets.
+          test -d thirdparty/tcc
+          tar --exclude=.git -czf "$out/native-deps.tar.gz" thirdparty/tcc
+          git ls-files -z | xargs -0 sha256sum > "$out/fixture-files.sha256"
+          (cd "$out" && sha256sum baseline-v candidate-v fixture.tar.gz native-deps.tar.gz fixture-files.sha256 candidate.patch > SHA256SUMS)
+      - name: Check identical fixture inventory and retain generated C
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset VFLAGS VEXE LLVM_PROFILE_FILE
+          export VJOBS=1 LC_ALL=C.UTF-8
+          out="$RUNNER_TEMP/guard-binding-pmu"
+          fixture="$RUNNER_TEMP/guard-binding-fixture"
+          mkdir -p "$fixture"
+          tar -xzf "$out/fixture.tar.gz" -C "$fixture"
+          tar -xzf "$out/native-deps.tar.gz" -C "$fixture"
+          cd "$fixture"
+          sha256sum -c "$out/fixture-files.sha256" > "$out/fixture-hash-check.log"
+          for role in baseline candidate; do
+            cp "$out/$role-v" ./v
+            env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE VJOBS=1 SOURCE_DATE_EPOCH=0 ./v -nocache -gc none -prealloc -compile-backend fastc -building-v -v -o "$RUNNER_TEMP/guard-binding-self.c" cmd/v > "$out/$role-inventory.stdout" 2> "$out/$role-inventory.stderr"
+            cp "$RUNNER_TEMP/guard-binding-self.c" "$out/$role-self.c"
+            sha256sum "$out/$role-self.c"
+          done
+          # Preserve both outputs even when they differ: a correctness fix may
+          # intentionally alter support-declaration ordering. Review the diff.
+          cmp -s "$out/baseline-self.c" "$out/candidate-self.c" && echo 'Generated C byte-identical' || echo 'Generated C differs; inspect before accepting any benchmark'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guard-binding-pmu-bundle
+          path: ${{ runner.temp }}/guard-binding-pmu/
+          retention-days: 7
+          if-no-files-found: error
