@@ -570,8 +570,8 @@ fn test_short_distance_symbol_roundtrip() {
 	assert decompress(w.finish())! == data
 }
 
-fn new_compressed_block_writer() BitWriter {
-	// Reserve enough space for the header and short pattern in these fixtures.
+fn new_small_stream_writer() BitWriter {
+	// Reserve space for the header and short payload in these fixtures.
 	mut w := BitWriter{ out: []u8{cap: 32} }
 	w.write_bit(0) // WBITS = 16
 	return w
@@ -579,7 +579,7 @@ fn new_compressed_block_writer() BitWriter {
 
 fn test_repeated_byte_compressed_meta_block_roundtrip() {
 	data := []u8{len: 97, init: u8(0x5a)}
-	mut w := new_compressed_block_writer()
+	mut w := new_small_stream_writer()
 	mut recent_distances := [16, 15, 11, 4]
 	pattern := [u8(0x5a)]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
@@ -591,7 +591,7 @@ fn test_repeated_byte_compressed_meta_block_roundtrip() {
 
 fn test_repeated_byte_compressed_meta_block_single_byte_roundtrip() {
 	data := [u8(0x5a)]
-	mut w := new_compressed_block_writer()
+	mut w := new_small_stream_writer()
 	mut recent_distances := [16, 15, 11, 4]
 	pattern := [u8(0x5a)]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
@@ -621,7 +621,7 @@ fn test_decompress_rejects_invalid_copy_distance() {
 
 fn test_small_alphabet_compressed_meta_block_roundtrip() {
 	data := 'ABCDABACABADABCDABACABAD'.bytes()
-	mut w := new_compressed_block_writer()
+	mut w := new_small_stream_writer()
 	write_small_alphabet_compressed_meta_block(mut w, data,
 		[int(`A`), int(`B`), int(`C`), int(`D`)], true)!
 	assert decompress(w.finish())! == data
@@ -629,7 +629,7 @@ fn test_small_alphabet_compressed_meta_block_roundtrip() {
 
 fn test_two_byte_pattern_compressed_meta_block_roundtrip() {
 	data := repeated_input('AB', 256)
-	mut w := new_compressed_block_writer()
+	mut w := new_small_stream_writer()
 	mut recent_distances := [16, 15, 11, 4]
 	pattern := [u8(`A`), u8(`B`)]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
@@ -641,7 +641,7 @@ fn test_two_byte_pattern_compressed_meta_block_roundtrip() {
 
 fn test_three_byte_pattern_compressed_meta_block_roundtrip() {
 	data := repeated_input('ABC', 256)
-	mut w := new_compressed_block_writer()
+	mut w := new_small_stream_writer()
 	mut recent_distances := [16, 15, 11, 4]
 	pattern := [u8(`A`), u8(`B`), u8(`C`)]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
@@ -653,7 +653,7 @@ fn test_three_byte_pattern_compressed_meta_block_roundtrip() {
 
 fn test_four_byte_pattern_compressed_meta_block_roundtrip() {
 	data := abcd_fixture[..4 * 256]
-	mut w := new_compressed_block_writer()
+	mut w := new_small_stream_writer()
 	mut recent_distances := [16, 15, 11, 4]
 	pattern := [u8(`A`), u8(`B`), u8(`C`), u8(`D`)]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
@@ -1090,19 +1090,19 @@ fn test_varlen_u8_roundtrip() {
 	}
 }
 
+const metadata_byte = [u8(0xaa)]
+
 fn test_metadata_block_is_skipped() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	write_metadata_skip_block(mut w, 1, false)
-	w.write_bytes([u8(0xaa)])
+	w.write_bytes(metadata_byte)
 	w.write_bit(1) // ISLAST
 	w.write_bit(1) // ISLASTEMPTY
 	assert decompress(w.finish())! == []u8{}
 }
 
 fn test_metadata_block_zero_skip_is_skipped() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	write_metadata_skip_block(mut w, 0, false)
 	w.write_bit(1) // ISLAST
 	w.write_bit(1) // ISLASTEMPTY
@@ -1110,11 +1110,11 @@ fn test_metadata_block_zero_skip_is_skipped() {
 }
 
 fn test_zero_skip_then_data_roundtrip() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	data := 'zero skip'.bytes()
+	mut w := new_small_stream_writer()
 	write_metadata_skip_block(mut w, 0, false)
-	write_uncompressed_meta_block(mut w, 'zero skip'.bytes(), true)
-	assert decompress(w.finish())! == 'zero skip'.bytes()
+	write_uncompressed_meta_block(mut w, data, true)
+	assert decompress(w.finish())! == data
 }
 
 fn test_metadata_block_large_skip_is_skipped() {
@@ -1130,12 +1130,12 @@ fn test_metadata_block_large_skip_is_skipped() {
 }
 
 fn test_metadata_block_then_data_roundtrip() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	data := 'after meta'.bytes()
+	mut w := new_small_stream_writer()
 	write_metadata_skip_block(mut w, 1, false)
-	w.write_bytes([u8(0xaa)])
-	write_uncompressed_meta_block(mut w, 'after meta'.bytes(), true)
-	assert decompress(w.finish())! == 'after meta'.bytes()
+	w.write_bytes(metadata_byte)
+	write_uncompressed_meta_block(mut w, data, true)
+	assert decompress(w.finish())! == data
 }
 
 fn test_metadata_block_rejects_reserved_bit() {
@@ -1152,10 +1152,9 @@ fn test_metadata_block_rejects_reserved_bit() {
 }
 
 fn test_metadata_block_rejects_truncated_skip_payload() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	write_metadata_skip_block(mut w, 2, true)
-	w.write_bytes([u8(0xaa)]) // truncated: need 2 bytes
+	w.write_bytes(metadata_byte) // truncated: need 2 bytes
 	if _ := decompress(w.finish()) {
 		assert false
 	}
@@ -1176,19 +1175,17 @@ fn test_metadata_block_rejects_huge_skip_payload() {
 }
 
 fn test_last_metadata_block_is_skipped() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	write_metadata_skip_block(mut w, 1, true)
-	w.write_bytes([u8(0xaa)])
+	w.write_bytes(metadata_byte)
 	assert decompress(w.finish())! == []u8{}
 }
 
 fn test_last_metadata_block_rejects_non_zero_padding() {
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	write_metadata_skip_block(mut w, 1, true)
-	w.write_bytes([u8(0xaa)])
-	w.write_bytes([u8(1)])
+	w.write_bytes(metadata_byte)
+	w.write_bits(1, 8)
 	if _ := decompress(w.finish()) {
 		assert false
 	}
@@ -1196,18 +1193,16 @@ fn test_last_metadata_block_rejects_non_zero_padding() {
 
 fn test_last_uncompressed_meta_block_roundtrip() {
 	data := 'final block'.bytes()
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	write_uncompressed_meta_block(mut w, data, true)
 	assert decompress(w.finish())! == data
 }
 
 fn test_last_uncompressed_meta_block_rejects_non_zero_padding() {
 	data := 'final block'.bytes()
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_small_stream_writer()
 	write_uncompressed_meta_block(mut w, data, true)
-	w.write_bytes([u8(1)])
+	w.write_bits(1, 8)
 	if _ := decompress(w.finish()) {
 		assert false
 	}
@@ -1231,9 +1226,8 @@ fn test_multi_block_uncompressed_roundtrip() {
 	blocks := [
 		'hello '.bytes(),
 		'world'.bytes(),
-	]
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	]!
+	mut w := new_small_stream_writer()
 	write_uncompressed_meta_block(mut w, blocks[0], false)
 	write_uncompressed_meta_block(mut w, blocks[1], true)
 	assert decompress(w.finish())! == 'hello world'.bytes()
