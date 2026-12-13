@@ -515,7 +515,7 @@ const skip_on_ubuntu_musl = [
 	'vlib/v/tests/fixed_array_update_c_struct_alias_test.v',
 ]
 
-// On Linux, every file of gg.canvas includes EGL/OpenGL and FreeType headers. The musl
+// On Linux, every file of gg.canvas includes EGL/OpenGL headers. The musl
 // Docker image has neither for musl-gcc (`EGL/egl.h: No such file or directory`), so
 // none of the module's tests can compile there.
 const skip_dirs_on_ubuntu_musl = [

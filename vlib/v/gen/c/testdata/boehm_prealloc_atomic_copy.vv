@@ -1,0 +1,16 @@
+// vtest vflags: -d prealloc -gc boehm
+fn main() {
+	data := []u8{}
+	data_len := data.len
+	mut owned := &u8(nil)
+	$if gcboehm ? {
+		owned = &u8(C.GC_MALLOC_ATOMIC(uint(data_len)))
+	} $else {
+		owned = &u8(C.malloc(uint(data_len)))
+	}
+	if data_len > 0 && owned == nil {
+		panic('out of memory')
+	}
+	unsafe { vmemcpy(owned, data.data, data_len) }
+	println(owned)
+}

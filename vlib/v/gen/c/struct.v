@@ -7038,7 +7038,8 @@ const c_system_header_struct_names = {
 // V's layout exactly when nothing earlier in the translation unit included that header --
 // whichever directive, condition or nested header did it.
 const c_struct_header_guards = {
-	// gc.h: the generated C never includes it, but a program or module may (vlib/fontstash), and
+	// gc.h: the generated C never includes it, but a program or module may (e.g. a C-backed
+	// module that allocates through the collector), and
 	// so do the runtime helpers embedded in object-file output.
 	'C.GC_stack_base': 'GC_H'
 }
