@@ -197,6 +197,7 @@ pub fn generate(file string, source string, word_bits int) !Program {
 	for name in g.functions.keys() {
 		g.order_function(name, mut colors)!
 	}
+	g.collect_generic_types()
 	for name in g.order {
 		g.function(g.functions[name])!
 	}

@@ -285,6 +285,18 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			g.order_supported_function(name, mut colors, mut failures)
 		}
 	}
+	// Ordering can visit a dependency before discovering that its caller must
+	// be skipped. Retain only dependencies of successfully ordered roots.
+	// The reverse order visits each caller before its callees.
+	mut reachable := map[string]bool{}
+	for name in g.order.reverse() {
+		function := g.functions[name]
+		if dependency_files[function.file] && name !in reachable { continue }
+		reachable[name] = true
+		for callee in function.calls { reachable[callee] = true }
+	}
+	g.order = g.order.filter(it in reachable)
+	g.collect_generic_types()
 	mut checked := 0
 	mut selected_checked := 0
 	for name in g.order {

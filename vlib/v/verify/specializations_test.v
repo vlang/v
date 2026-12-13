@@ -54,6 +54,65 @@ fn test_cross_module_specialization_keeps_dependency() ! {
 	assert program.obligations.last().dependencies == ['helpers.choose']
 }
 
+fn test_cross_module_specializations_ignore_unreachable_calls() ! {
+	source := 'module client
+		import helpers as h
+		fn usage(x int) { assert h.identity[int](x) == x }
+		fn unavailable() string { return "x" }
+		fn blocked() { h.unused(); unavailable() }'
+	library := 'module helpers
+		pub fn identity[T](x T) T { assert x == x; return x }
+		pub fn unused() { assert identity[f64](1.0) == 1.0 }'
+	for include_float in [false, true] {
+		extra := if include_float { '\nfn use_float() { h.unused() }' } else { '' }
+		program := generate_sources([
+			SourceFile{
+				file:        'caller.v'
+				module_name: 'client'
+				source:      source + extra
+				imports:     {
+					'h': 'helpers'
+				}
+			},
+			SourceFile{
+				file:          'library.v'
+				module_name:   'helpers'
+				source:        library
+				is_dependency: true
+			},
+		], 64)!
+		assert program.skipped.len == 2, program.skipped.str()
+		expected_functions := if include_float { 4 } else { 2 }
+		assert program.functions == expected_functions, program.skipped.str()
+		mut types := []string{}
+		for goal in program.obligations {
+			if goal.function_name == 'helpers.identity' {
+				types << goal.inputs[0].type_name
+			}
+		}
+		assert 'int' in types, types.str()
+		assert ('f64' in types) == include_float, types.str()
+		expected_types := if include_float { 2 } else { 1 }
+		assert types.len == expected_types, types.str()
+	}
+}
+
+fn test_float_call_counterexample_labels_include_call_site() ! {
+	source := 'fn value() f64 { return 0.0 }
+fn check() {
+	a := value()
+	b := value()
+	assert a == b
+}'
+	program := generate('float_calls.v', source, 64)!
+	inputs := program.obligations.last().inputs
+	assert inputs.len == 2
+	assert inputs[0].name.starts_with('result of value at 3:'), inputs[0].name
+	assert inputs[1].name.starts_with('result of value at 4:'), inputs[1].name
+	assert inputs[0].type_name == 'f64'
+	assert inputs[1].type_name == 'f64'
+}
+
 fn test_unsupported_specializations_and_interfaces_are_rejected() {
 	for source in [
 		generic_choice,

@@ -11,24 +11,29 @@ fn (mut g Generator) resolve_calls(name string) ! {
 		locals[param.name] = param.record_name
 	}
 	mut calls := []string{}
-	g.collect_calls(function.node, mut locals, mut calls)!
-	g.functions[name] = Function{ ...function, calls: calls }
+	mut generic_calls := map[string][]Scalar{}
+	g.collect_calls(function.node, mut locals, mut calls, mut generic_calls)!
+	g.functions[name] = Function{
+		...function
+		calls:         calls
+		generic_calls: generic_calls
+	}
 }
 
-fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string, mut calls []string) !string {
+fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string, mut calls []string, mut generic_calls map[string][]Scalar) !string {
 	if id == flat.empty_node { return '' }
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return error('invalid verification AST child') }
 	node := g.a.node(id)
 	if node.kind == .ident { return locals[node.value] }
 	if node.kind == .paren && node.children_count == 1 {
-		return g.collect_calls(g.a.child(node, 0), mut locals, mut calls)
+		return g.collect_calls(g.a.child(node, 0), mut locals, mut calls, mut generic_calls)
 	}
 	if node.kind == .cast_expr && node.children_count == 1 && g.record_type(node, node.value_text()) in g.interfaces {
-		return g.collect_calls(g.a.child(node, 0), mut locals, mut calls)
+		return g.collect_calls(g.a.child(node, 0), mut locals, mut calls, mut generic_calls)
 	}
 	if node.kind == .decl_assign && node.children_count == 2 {
 		name := g.a.child_node(node, 0).value
-		locals[name] = g.collect_calls(g.a.child(node, 1), mut locals, mut calls)!
+		locals[name] = g.collect_calls(g.a.child(node, 1), mut locals, mut calls, mut generic_calls)!
 		return ''
 	}
 	if node.kind == .call {
@@ -40,9 +45,9 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		if callee.kind == .index {
 			name, typ := g.generic_target(callee)!
 			target = name
-			if typ !in g.generic_types[name] { g.generic_types[name] << typ }
+			if typ !in generic_calls[name] { generic_calls[name] << typ }
 		} else if callee.kind == .selector && callee.children_count == 1 {
-			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls)!
+			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls, mut generic_calls)!
 			if owner == '' { return g.failure(callee, 'unsupported method receiver') }
 			target = '${owner}.${callee.value}'
 			g.method_targets[int(g.a.child(node, 0))] = target
@@ -54,12 +59,12 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		}
 		if !scalar_cast_name(target) && target !in calls { calls << target }
 		for child in g.a.children_of(node)[1..] {
-			g.collect_calls(child, mut locals, mut calls)!
+			g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 		}
 		return g.functions[target].result_record
 	}
 	for child in g.a.children_of(node) {
-		g.collect_calls(child, mut locals, mut calls)!
+		g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
 	}
 	if node.kind == .struct_init { return g.record_type(node, node.value_text()) }
 	return ''

@@ -29,6 +29,7 @@ struct Function {
 	ensures         []flat.NodeId
 	body            []flat.NodeId
 	calls           []string
+	generic_calls   map[string][]Scalar
 }
 
 fn (g &Generator) collect_function(id flat.NodeId) !Function {
@@ -381,7 +382,8 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		result = g.symbolic_record(function.result_record, 'result of ${function.name}')
 		contract.bindings['result'] = Binding{ value: result }
 	} else if function.result_type.is_float() {
-		result = g.fresh_scalar('result of ${function.name}', function.result_type)
+		line, column := source_position(g.source, node.pos.offset)
+		result = g.fresh_scalar('result of ${function.name} at ${line}:${column}', function.result_type)
 		contract.bindings['result'] = Binding{ value: result }
 	} else if function.result_type != .void {
 		symbol := 'c${g.next_symbol}'

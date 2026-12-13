@@ -37,6 +37,19 @@ fn (function Function) specialize(typ Scalar) Function {
 	}
 }
 
+// Only calls from the selected dependency closure request specializations.
+// Resolve calls first, since imported files can also contain unused functions.
+fn (mut g Generator) collect_generic_types() {
+	g.generic_types = map[string][]Scalar{}
+	for name in g.order {
+		for target, types in g.functions[name].generic_calls {
+			for typ in types {
+				if typ !in g.generic_types[target] { g.generic_types[target] << typ }
+			}
+		}
+	}
+}
+
 // Check the entire input domain of each requested specialization. All checks
 // share the declaration's dependency key so one failure blocks its callers.
 fn (mut g Generator) function(function Function) ! {
