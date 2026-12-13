@@ -1220,24 +1220,36 @@ fn (mut t Transformer) transform_pointer_value_struct_eq(node flat.Node, lhs_id 
 		}
 		return t.transform_struct_pointer_eq(node, lhs_id, rhs_id, lhs_type, rhs_type, lhs_clean_source_id, rhs_clean_source_id)
 	}
+	pending_base := t.pending_stmts.len
 	lhs := if lhs_is_ptr {
-		value := t.make_prefix(.mul, t.transform_expr(lhs_id))
+		ptr := t.struct_eq_pointer_operand(t.transform_expr(lhs_id), lhs_type, 'ptr_eq_lhs')
+		value := t.make_prefix(.mul, ptr)
 		t.set_node_typ(int(value), lhs_clean_source_id)
 		value
 	} else {
-		t.transform_expr(lhs_id)
+		// The right operand is a pointer that may be stored in a temp below. Store a
+		// left value that needs a temp first, so the operands keep left-to-right order.
+		t.stable_transformed_expr_for_reuse(t.transform_expr(lhs_id), lhs_type, 'eq_lhs')
 	}
 	rhs := if rhs_is_ptr {
-		value := t.make_prefix(.mul, t.transform_expr(rhs_id))
+		ptr := t.struct_eq_pointer_operand(t.transform_expr(rhs_id), rhs_type, 'ptr_eq_rhs')
+		value := t.make_prefix(.mul, ptr)
 		t.set_node_typ(int(value), rhs_clean_source_id)
 		value
 	} else {
 		t.transform_expr(rhs_id)
 	}
-	if eq := t.transform_transformed_struct_eq(node, lhs, rhs) {
-		return eq
+	// Read the pointee in place instead of copying it (see transform_struct_pointer_eq).
+	old_reuse_deref_operands := t.reuse_deref_operands
+	t.reuse_deref_operands = true
+	eq := t.transform_transformed_struct_eq(node, lhs, rhs) or {
+		t.reuse_deref_operands = old_reuse_deref_operands
+		// The caller transforms the source operands again.
+		t.pending_stmts = t.pending_stmts[..pending_base].clone()
+		return none
 	}
-	return none
+	t.reuse_deref_operands = old_reuse_deref_operands
+	return eq
 }
 
 fn (t &Transformer) infix_operand_requests_pointer_identity(id flat.NodeId) bool {
@@ -1309,10 +1321,42 @@ fn (t &Transformer) source_expr_child(id flat.NodeId, node &flat.Node, child_idx
 	return none
 }
 
+// struct_eq_pointer_operand keeps a pointer operand that is cheap to evaluate again
+// and stores any other one (an array element, a call result) in a pointer temp, so a
+// comparison through it neither repeats the access nor copies the pointee.
+fn (mut t Transformer) struct_eq_pointer_operand(expr flat.NodeId, typ_id u32, prefix string) flat.NodeId {
+	if t.is_cheap_pointer_operand(expr) {
+		return expr
+	}
+	tmp_name := t.new_temp(prefix)
+	t.pending_stmts << t.make_decl_assign_typed(tmp_name, expr, typ_id)
+	return t.make_ident(tmp_name)
+}
+
+// is_cheap_pointer_operand reports whether a pointer expression only reads locals and
+// fields, so evaluating it again neither calls a function nor indexes a container.
+fn (t &Transformer) is_cheap_pointer_operand(id flat.NodeId) bool {
+	if int(id) < 0 {
+		return true
+	}
+	node := t.a.nodes[int(id)]
+	return match node.kind {
+		.ident, .nil_literal {
+			true
+		}
+		.selector, .cast_expr {
+			node.children_count > 0 && t.is_cheap_pointer_operand(t.a.children[node.children_start])
+		}
+		else {
+			false
+		}
+	}
+}
+
 fn (mut t Transformer) transform_struct_pointer_eq(node flat.Node, lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type_id u32, rhs_type_id u32, lhs_clean u32, rhs_clean u32) ?flat.NodeId {
 	pending_base := t.pending_stmts.len
-	lhs_ptr := t.stable_transformed_expr_for_reuse(t.transform_expr_preserving_pointer_value(lhs_id), lhs_type_id, 'ptr_eq_lhs')
-	rhs_ptr := t.stable_transformed_expr_for_reuse(t.transform_expr_preserving_pointer_value(rhs_id), rhs_type_id, 'ptr_eq_rhs')
+	lhs_ptr := t.struct_eq_pointer_operand(t.transform_expr_preserving_pointer_value(lhs_id), lhs_type_id, 'ptr_eq_lhs')
+	rhs_ptr := t.struct_eq_pointer_operand(t.transform_expr_preserving_pointer_value(rhs_id), rhs_type_id, 'ptr_eq_rhs')
 	result_name := t.new_temp('ptr_eq')
 	// Compare addresses through voidptr casts so a later transform pass does not
 	// auto-dereference a mutable pointer-value local in the synthesized identity checks.
@@ -1336,10 +1380,17 @@ fn (mut t Transformer) transform_struct_pointer_eq(node flat.Node, lhs_id flat.N
 		typ:  flat.source_type_bool
 		pos:  node.pos
 	}
+	// Compare the pointees in place. Copying them into temps read every field, even
+	// those after the first difference, and raced with writers of a sibling that
+	// guards its fields with a mutex (`list[i] == target`).
+	old_reuse_deref_operands := t.reuse_deref_operands
+	t.reuse_deref_operands = true
 	value_eq := t.transform_transformed_struct_eq(eq_node, lhs_value, rhs_value) or {
+		t.reuse_deref_operands = old_reuse_deref_operands
 		t.pending_stmts = t.pending_stmts[..pending_base].clone()
 		return none
 	}
+	t.reuse_deref_operands = old_reuse_deref_operands
 	mut body_stmts := t.pending_stmts[pending_start..].clone()
 	t.pending_stmts = t.pending_stmts[..pending_start].clone()
 	body_stmts << t.make_assign(t.make_ident(result_name), value_eq)
@@ -4915,6 +4966,11 @@ fn (t &Transformer) is_stable_expr_for_reuse(id flat.NodeId) bool {
 			node.children_count >= 2
 				&& t.is_stable_expr_for_reuse(t.a.children[node.children_start])
 				&& t.is_stable_expr_for_reuse(t.a.children[node.children_start + 1])
+		}
+		.prefix {
+			// A read-only struct comparison reads `*p` in place, like a selector through `p`.
+			t.reuse_deref_operands && node.op == .mul && node.children_count == 1
+				&& t.is_stable_expr_for_reuse(t.a.children[node.children_start])
 		}
 		else {
 			false

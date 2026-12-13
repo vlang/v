@@ -304,9 +304,10 @@ V's 64-bit integers, mixed declarations and several other constructs require lat
 or compiler extensions. See [GNU extension limits](../docs/gnu-extensions.md).
 
 Compiler versions differ in the standards they implement. GCC/Clang receive the selected spelling.
-MSVC uses its C11/C17 switches and warns when C23 is mapped to C17. TinyCC maps requested C11/C17/C23
-to C99 under V's conservative compatibility policy, with a warning; this does not imply that
-newer TinyCC releases reject C11 flags. `-error-c-std-downgrade` makes the policy fallbacks errors.
+MSVC uses its C11/C17 switches and warns when C23 is mapped to C17. TinyCC maps requested
+C11/C17/C23 to C99 under V's conservative compatibility policy, with a warning; this does not
+imply that newer TinyCC releases reject C11 flags. `-error-c-std-downgrade` makes the policy
+fallbacks errors.
 MSVC cannot select C89/C90/C99, and TinyCC cannot enforce C89/C90; those requests use their
 default language mode with a warning, or fail when downgrade errors are enabled.
 Selecting an ISO spelling does not make those compilers enforce every ISO rule.
@@ -317,7 +318,8 @@ The internal macOS compatibility switch retains its existing C99 behavior.
 `-cxx-std` selects `c++11`, `c++14`, `c++17`, `c++20`, `c++23` or the corresponding
 `gnu++` spelling for C++ helper objects. Its default remains `gnu++17`.
 MSVC preserves its existing default C++ mode when no selection is supplied. Explicit selections
-currently support C++14, C++17 and C++20; unsupported selections are errors instead of ignored flags.
+currently support C++14, C++17 and C++20; unsupported selections are errors instead of ignored
+flags.
 The selected C and C++ standards and extension mode participate in build cache identities.
 
 The compile-time string query `$if c_std == 'c11' { ... }` reports the requested effective
@@ -1262,6 +1264,8 @@ Scientific float interpolation (`e`, `E`, `g`, or `G`) uses at least two exponen
 without additional leading zeroes, including when a precision is specified.
 It prints NaN as `nan`, or `-nan` when its sign bit is set, and infinities as `inf` and
 `-inf` (upper case for `E` and `G`), with every C library.
+Finite values are the exact value of the float rounded half to even (`${1.25:.1e}` is
+`1.2e+00`), including with the Windows C library of TinyCC, which V does not use for them.
 
 ```v
 x := 123.4567
@@ -1402,6 +1406,8 @@ c := 0o173
 
 All of these will be assigned the same value, 123. They will all have type
 `int`, no matter what notation you used.
+
+Leading zeros do not make a literal octal, unlike in C: `010` is 10. Use the `0o` prefix for octal.
 
 V also supports writing numbers with `_` as separator:
 
@@ -4209,8 +4215,21 @@ e.g. `user = register(user)` (or `user.register()`) instead of `register(mut use
 Modifying arguments should only be done in performance-critical parts of your application
 to reduce allocations and copying.
 
-For this reason V doesn't allow the modification of arguments with primitive types (e.g. integers).
-Only more complex types such as arrays and maps may be modified.
+A parameter declared directly as `mut value string` or `mut value int` is rejected.
+A generic `mut value T` parameter can specialize to `string` or `int` and update
+the caller's variable.
+
+```v
+fn replace[T](mut value T, next T) {
+	value = next
+}
+
+fn main() {
+	mut value := 'original'
+	replace(mut value, 'updated')
+	assert value == 'updated'
+}
+```
 
 ### Variable number of arguments
 V supports functions that receive an arbitrary, variable amounts of arguments, denoted with the
@@ -11442,6 +11461,13 @@ For example, a WebGPU binding needs native declarations for `WGPURequestAdapterC
 `WGPUStringView`, and `WGPUFuture`, rather than separate V structs with those names.
 Keep the field types consistent with the header too: C `size_t` corresponds to V `uint`,
 while C `int` corresponds to V `i32`.
+
+Declare an anonymous member of a C struct, such as `struct { int channels; } playback;`,
+as an anonymous struct field: `playback struct { channels i32 }`. V gives that field the
+header's own type, so a copy of the member (`p := cfg.playback`), an assignment back to it,
+and a `struct { ... }` literal for it all compile, and a copy keeps the members that the
+V declaration leaves out. A named V struct is a different type from the header's anonymous
+one, so do not use it for such a member.
 
 **C. function redeclarations**
 The situation is similar for `C.` functions. If you are going to call just 1 function in a

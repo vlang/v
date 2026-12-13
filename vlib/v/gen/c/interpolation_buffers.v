@@ -163,11 +163,11 @@ fn (mut g FlatGen) interpolation_buffer_helpers() {
 	g.writeln('static inline string v3_u64_buf(u64 n, int base, u8* out) { return v3_integer_buf(n, base, 0, out); }')
 	g.writeln('static inline string v3_i64_buf(i64 n, int base, u8* out) { u64 magnitude = (u64)n; if (n < 0) magnitude = (u64)0 - magnitude; return v3_integer_buf(magnitude, base, n < 0, out); }')
 	for name in ['exp', 'general'] {
-		lower := if name == 'exp' { 'e' } else { 'g' }
-		upper := if name == 'exp' { 'E' } else { 'G' }
+		general := if name == 'exp' { 0 } else { 1 }
 		g.writeln('static inline string v3_f64_${name}_buf(double x, int precision, int upper, u8* out, int capacity) {')
 		g.writeln(' if (!isfinite(x)) return v3_f64_nonfinite(x, upper);')
-		g.writeln(' int n = snprintf((char*)out, (size_t)capacity, upper ? "%.*${upper}" : "%.*${lower}", precision, x);')
+		// v3_f64_snprintf does not use the C library where it rounds incorrectly.
+		g.writeln(' int n = v3_f64_snprintf((char*)out, (size_t)capacity, x, precision, upper, ${general});')
 		// msvcrt returns -1 for text that does not fit; the allocating helper retries.
 		g.writeln(' if (n < 0 || n >= capacity) return v3_f64_${name}(x, precision, upper);')
 		g.writeln(' n = v3_float_normalize_exponent((char*)out, n); return (string){.str = out, .len = n, .is_lit = 1}; }')

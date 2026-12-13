@@ -77,8 +77,8 @@ fn shadow_host_flags() []string {
 fn compile_project_with_path(project_dir string, modules_dir string, module_path string) os.Result {
 	out := os.join_path(tmp_root, 'app.c')
 	path_options := if module_path.len > 0 { ['-path', module_path] } else { []string{} }
-	return cmdexec.run_in_merged_with_env(vexe, [...shadow_host_flags(), ...path_options, '-o',
-		out, project_dir], '', {
+	return cmdexec.run_in_merged_with_env(vexe, ['-no-builtin', ...shadow_host_flags(),
+		...path_options, '-o', out, project_dir], '', {
 		'VCOLORS':  'never'
 		'VMODULES': modules_dir
 	})
@@ -224,8 +224,8 @@ fn metadata_condition[T](x T) T {
 		}
 		source := generic_shadow_header + declarations + '\nfn main() {\n\t${calls}\n}\n'
 		write_file(os.join_path(app_dir, 'main.v'), source)
-		res := cmdexec.run_in_merged_with_env(vexe, ['-os', 'cross', '-enable-globals', '-o', out,
-			app_dir], '', {
+		res := cmdexec.run_in_merged_with_env(vexe, ['-no-builtin', '-os', 'cross', '-enable-globals',
+			'-o', out, app_dir], '', {
 			'VCOLORS': 'never'
 		})
 		if selected {

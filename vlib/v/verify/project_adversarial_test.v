@@ -92,7 +92,7 @@ fn test_project_optional_ast_children_do_not_panic_or_certify_loops() ! {
 		mut index := 0
 		for ; index < values.len; index++ { assert values[index] == values[index] }
 	}',
-		'fn skipped() int ensures result == 0 { for _ in 0 .. 1 {}; return min_int }',
+		'fn skipped(n int) int ensures result == 0 { for _ in 0 .. n {}; return min_int }',
 	] {
 		program := generate_partial('optional_children.v', source + '\nfn safe(value int) { if value > 0 { assert value > 0 } }', 64)!
 		assert program.functions == 1

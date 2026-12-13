@@ -36,8 +36,8 @@ fn test_stdlib_imports_ignore_application_submodule_names() ! {
 		}
 		for phase in ['cold', 'warm'] {
 			program := os.join_path(root, os.file_name(source) + '_' + phase)
-			compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-no-retry-compilation',
-				'-no-parallel', '-cc', 'cc', '-skip-running', '-o', program, source], root,
+			compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-no-retry-compilation', '-no-parallel',
+				'-cc', 'cc', '-skip-running', '-o', program, source], root,
 				environment)
 			assert compiled.exit_code == 0, source + ' (' + phase + '): ' + compiled.output
 			result := cmdexec.run_with_timeout(program, [], 10_000)

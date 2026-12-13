@@ -213,7 +213,9 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		word_bits:  word_bits
 		node_files: node_files
 		sources:    source_texts
+		modules:    modules
 	}
+	g.collect_structs(false, attributes)!
 	for file, module_name in modules {
 		g.constant_scopes[file] = constants[module_name]
 	}
@@ -244,10 +246,6 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			failures[name] = 'foreign function body is unavailable'
 			continue
 		}
-		if original.value.contains('.') {
-			failures[name] = 'method verification is unsupported'
-			continue
-		}
 		mut unsupported_attribute := ''
 		for attr in attributes[int(id)] {
 			if attr !in ['inline', 'direct_array_access', 'ignore_overflow'] {
@@ -275,6 +273,9 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			continue
 		}
 		g.functions[name] = Function{ ...function, file: file }
+	}
+	for name in g.functions.keys() {
+		g.resolve_calls(name) or { failures[name] = err.msg() }
 	}
 	// A skipped body cannot establish a contract. Walk only the dependency closure
 	// of selected functions, and discard every partially emitted obligation.
@@ -409,6 +410,13 @@ fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]boo
 			lhs := a.node(lhs_id)
 			if lhs.kind == .ident { names[lhs.value] = true }
 		}
+		count := node.value.int()
+		if count >= 2 && node.value == count.str() && node.children_count == count + 1 {
+			for index in 2 .. count + 1 {
+				binding := a.child_node(node, index)
+				if binding.kind == .ident { names[binding.value] = true }
+			}
+		}
 	}
 	for child in a.children_of(node) { collect_local_names(a, child, mut names) }
 }
@@ -440,6 +448,32 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 				}
 				a.nodes[int(callee_id)] = flat.Node{ ...callee, kind: .ident, value: name, children_count: 0 }
 			}
+		}
+	}
+	if node.kind == .for_in_stmt && node.value in ['3', '4'] {
+		header := node.value.int()
+		children := a.children_of(&node)
+		if children.len >= header {
+			// Range bindings are visible only in the body, not in the
+			// bounds or in statements before or after the loop.
+			mut body_locals := locals.clone()
+			for binding_id in children[..2] {
+				if int(binding_id) >= 0 && int(binding_id) < a.nodes.len {
+					binding := a.node(binding_id)
+					if binding.kind == .ident && binding.value != '_' {
+						body_locals[binding.value] = true
+					}
+				}
+			}
+			for child in children[2..header] {
+				resolve_call_targets(mut a, child, module_name, imports, declarations,
+					public_functions, locals)!
+			}
+			for child in children[header..] {
+				resolve_call_targets(mut a, child, module_name, imports, declarations,
+					public_functions, body_locals)!
+			}
+			return
 		}
 	}
 	for child in a.children_of(&node) {

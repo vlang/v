@@ -21,7 +21,7 @@ fn test_project_cli_reports_incomplete_coverage_and_never_passes_empty_work() {
 	directory := project_test_directory()
 	defer { os.rmdir_all(directory) or {} }
 	path := os.join_path(directory, 'mixed.v')
-	os.write_file(path, 'module mixed\nstruct Box { value int }\nfn safe(x int) { assert x == x }\nfn unsupported(x Box) int { return x.value }')!
+	os.write_file(path, 'module mixed\nstruct Box { value f64 }\nfn safe(x int) { assert x == x }\nfn unsupported(x Box) f64 { return x.value }')!
 	result := project_verify(['--solver', solver, path])
 	assert result.exit_code == 3, result.output
 	assert result.output.contains('proved assertion'), result.output
@@ -101,4 +101,37 @@ fn test_project_cli_cache_reuses_only_unchanged_proof_queries() {
 	changed := project_verify(['--solver', solver, '--cache-dir', cache, path])
 	assert changed.exit_code == 1, changed.output
 	assert changed.output.contains('0 cached'), changed.output
+}
+
+fn test_project_cli_checks_struct_methods_and_loop_invariants() {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'counter.v')
+	source := "struct Counter {
+	mut:
+		value int
+	}
+	fn (c Counter) read() int { return c.value }
+	fn count(limit int) int
+		requires limit >= 0
+		ensures result == limit
+	{
+		mut counter := Counter{}
+		for counter.value < limit {
+			assert counter.value <= limit, 'invariant'
+			counter.value += 1
+		}
+		return counter.read()
+	}"
+	os.write_file(path, source)!
+	proof := project_verify(['--solver', solver, path])
+	assert proof.exit_code == 0, proof.output
+	assert proof.output.contains('proved loop invariant preservation'), proof.output
+	assert proof.output.contains('2 functions checked; 0 skipped'), proof.output
+	os.write_file(path, source.replace('+= 1', '+= 2'))!
+	failure := project_verify(['--solver', solver, path])
+	assert failure.exit_code == 1, failure.output
+	assert failure.output.contains('loop invariant preservation:'), failure.output
+	assert failure.output.contains('loop counter.value ='), failure.output
 }

@@ -7,6 +7,10 @@ import v.pref
 fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 	node := g.a.node(node_id)
 	name := node.typ_text()
+	record_name := g.record_type(node, name)
+	if record_name != '' {
+		return Parameter{ node: node_id, name: node.value, typ: .record, record_name: record_name }
+	}
 	if name == 'string' {
 		return Parameter{ node: node_id, name: node.value, typ: .text, element_type: .unsigned8 }
 	}
@@ -34,6 +38,9 @@ fn (g &Generator) array_sort(element Scalar) string {
 }
 
 fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut state State) Value {
+	if parameter.typ == .record {
+		return g.symbolic_record(parameter.record_name, parameter.name)
+	}
 	if parameter.typ !in [.array, .text] {
 		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: g.a.node(parameter.node).typ_text() }
 		g.definitions << '(declare-fun ${symbol} () ${g.sort(parameter.typ)})'
@@ -57,13 +64,16 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 	}
 }
 
-fn (mut g Generator) sequence_length(node &flat.Node, mut state State) !Value {
-	if node.value != 'len' || node.children_count != 1 {
-		return g.failure(node, 'only array and string `.len` selectors are supported')
+fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
+	if node.children_count != 1 {
+		return g.failure(node, 'unsupported selector')
 	}
 	value := g.expression(g.a.child(node, 0), mut state)!
-	if value.typ !in [.array, .text] {
-		return g.failure(node, 'length requires an array or string')
+	if value.typ == .record {
+		return g.field_value(node, value)
+	}
+	if node.value != 'len' || value.typ !in [.array, .text] {
+		return g.failure(node, 'expected a struct field or array or string length')
 	}
 	return Value{ term: value.length, typ: .integer }
 }
@@ -164,6 +174,12 @@ fn (mut g Generator) constant_value(node &flat.Node, name string) !Value {
 	key := int(id).str()
 	if value := g.constant_values[key] { return value }
 	if key in g.constant_stack { return g.failure(node, 'recursive constant initializer') }
+	if g.validating_defer && g.constant_stack.len == 0 {
+		g.validation_constants << DeferredConstant{
+			node: *node
+			name: name
+		}
+	}
 	initializer := g.a.node(id)
 	initializer_file := g.node_files[int(initializer.pos.id)] or { g.file }
 	source := g.sources[initializer_file] or { g.source }

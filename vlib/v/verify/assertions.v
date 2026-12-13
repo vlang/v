@@ -68,7 +68,7 @@ fn (g &Generator) assertion_operand_constant(id flat.NodeId) bool {
 fn (g &Generator) contains_value_branch(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
-	if node.kind == .if_expr { return true }
+	if node.kind in [.if_expr, .match_stmt] { return true }
 	for child in g.a.children_of(node) {
 		if g.contains_value_branch(child) { return true }
 	}

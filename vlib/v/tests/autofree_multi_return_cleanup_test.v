@@ -427,7 +427,7 @@ fn use_callback(callback fn (string) (string, int)) {
 }
 fn main() { use_callback(forward) }
 "
-		'string': r"fn choose(source string, make_copy bool) (string, int) {
+		'string':   r"fn choose(source string, make_copy bool) (string, int) {
  if make_copy { return source.clone(), 0 }
  return source, 0
 }
@@ -440,7 +440,7 @@ fn main() {
  assert source == 'sss'
 }
 "
-		'struct': r"struct Payload { name string }
+		'struct':   r"struct Payload { name string }
 fn choose(source Payload, make_copy bool) (Payload, int) {
  if make_copy { return Payload{source.name.clone()}, 0 }
  return source, 0
@@ -454,7 +454,7 @@ fn main() {
  assert source.name == 'sss'
 }
 "
-		'shadow': r"struct Payload { name string }
+		'shadow':   r"struct Payload { name string }
 fn choose(source Payload, make_copy bool) (Payload, int) {
  if make_copy {
   source := Payload{'fresh'.clone()}
@@ -474,8 +474,8 @@ fn main() {
 	} {
 		os.write_file(source, program)!
 		for mode in [['-no-parallel'], []string{}] {
-			out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
-				'-autofree', '-gc', 'none', ...mode, '-o', os.join_path(root, 'main'), source])
+			out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+				'-gc', 'none', ...mode, '-o', os.join_path(root, 'main'), source])
 			assert out.exit_code != 0, '${name} ${mode}: ${out.output}'
 			assert out.output.contains('cannot infer independent ownership'), '${name} ${mode}: ${out.output}'
 		}
