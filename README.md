@@ -413,19 +413,31 @@ compiler is Clang and `llvm-profdata` is available. Clang's reported installatio
 resolved executable directory are searched before `PATH` and macOS `xcrun` for the profile tool,
 keeping LLVM versions together.
 Both `-cc clang` and `-cc=clang` select that toolchain; the last compiler option takes precedence.
-It builds an instrumented compiler, trains it on
+You can also select a system Clang with an absolute path such as `-cc /usr/bin/cc` on macOS.
+V builds an instrumented compiler, trains it on
 uncached self-compilation, then builds the optimized compiler. This takes longer to build the
 production compiler. Other C toolchains and failed PGO attempts use a regular production build.
 Use `v -prod -parallel-cc self` to skip PGO and compile the generated C units in parallel.
 Explicit `-no-prod-options` or profile-related `-cflags` also skip automatic PGO.
 
+Pass `-pgo` after `self` to require profiling, including when using `-parallel-cc`.
+For example, build a separate production compiler with PGO and full LTO on Linux:
+
+```bash
+./v self -prod -cc clang -parallel-cc -pgo \
+  -cflags '-flto' -cflags '-fuse-ld=lld' -o v-pgo
+```
+
+This example uses Clang, LLD and a matching `llvm-profdata`. Add `-cflags '-mcpu=native'`
+for a compiler tuned to the build host. The instrumented build skips LTO and the final compiler
+uses the requested C flags. Explicit `-pgo` reports a failure if it cannot complete profiling.
+
 Use `v -native file.v` or `v -b native file.v` to select the native backend for the target
 architecture: `-b amd64` (`-b x64` remains an alias) for AMD64, or `-b arm64` for ARM64.
 Without `-arch`, the target defaults to the compiler's host architecture. Pass `-arch arm64`
-or `-arch amd64` to select a different target. The same backend platform requirements apply:
-macOS ARM64 and Linux AMD64 support executables; Linux ARM64 supports object output only,
-such as `v -b native -arch arm64 -o hello_world.o hello_world.v` on Linux.
-On Linux AMD64, `v -b amd64 -o hello_world.o hello_world.v` also emits an ELF object.
+or `-arch amd64` to select a different target. macOS ARM64 and Linux AMD64 support executables.
+Linux ARM64 links executables with a Linux AArch64 C toolchain and builds C objects named by
+`#flag` from adjacent sources. On Linux, select an ELF object with `-o hello_world.o`.
 Use `v -b arm64 self` or `v -b amd64 self` to rebuild
 the full compiler with the selected native backend. A backend-specific `self x2` replaces
 the compiler twice, so the second build runs the compiler produced by the first native

@@ -160,6 +160,14 @@ where you can insert your src
 All variables, which are declared before the $tmpl can be used through the `@{my_var}` syntax.
 It's also possible to use properties of structs here like `@{my_struct.prop}`.
 
+Expressions in `@{...}` and `${...}` can contain single-quoted or double-quoted strings,
+including escaped quotes and nested braces. Each interpolation on a line is handled separately:
+
+```html
+<div>${name} ${greet('world')}</div>
+<div>${if selected { 'yes' } else { 'no' }}</div>
+```
+
 # Escaping
 
 The `@` symbol starts a template directive. If you need to use `@` as a regular 

@@ -281,7 +281,7 @@ fn test_h2_conn_splits_large_request_headers() {
 	mut c := new_h2_conn(t)
 	// A header value larger than the default 16 KiB max frame size forces the
 	// request header block to be split across HEADERS + CONTINUATION frames.
-	big := 'x'.repeat(20000)
+	big := u8(`x`).repeat(20_000)
 	resp := c.do(H2ClientRequest{
 		authority: 'h.example'
 		headers:   [H2HeaderField{'x-big', big}]
@@ -326,7 +326,7 @@ fn test_h2_conn_large_body_flow_control() {
 	// Body larger than the initial 64 KiB window: the client sends up to the
 	// window, waits, then resumes once the peer grows both the connection and
 	// stream windows.
-	body := 'a'.repeat(70000)
+	body := 'a'.repeat(1_000).bytes().repeat(70)
 	mut inbound := []u8{}
 	inbound << H2Frame(H2SettingsFrame{}).encode()
 	inbound << H2Frame(H2WindowUpdateFrame{
@@ -352,7 +352,7 @@ fn test_h2_conn_large_body_flow_control() {
 		method:    'POST'
 		authority: 'h.example'
 		path:      '/upload'
-		body:      body.bytes()
+		body:      body
 	})!
 	assert resp.status == 200
 

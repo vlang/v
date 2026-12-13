@@ -9,6 +9,7 @@ import encoding.base64
 // tagging, literal sending, continuations and the mailbox name encoding are
 // checked as they behave on the wire.
 const mock_greeting = '* OK [CAPABILITY IMAP4rev1 STARTTLS] mock ready'
+const large_fetch_body = u8(`x`).repeat(300_000)
 
 // run_server answers one session and reports every command it received on
 // `seen`, so that a test can check what the client actually sent.
@@ -195,7 +196,7 @@ fn fetch_reply(tag string) string {
 // big_fetch_reply returns one message whose literal runs well past the size of
 // a single read from the connection.
 fn big_fetch_reply(tag string) string {
-	body := 'x'.repeat(300000)
+	body := large_fetch_body
 	return '* 1 FETCH (UID 1 BODY[] {${body.len}}\r\n${body})\r\n${tag} OK FETCH completed\r\n'
 }
 
@@ -746,6 +747,27 @@ fn test_sasl_plain_can_be_selected_during_construction() {
 	]
 }
 
+fn test_sasl_plain_rejects_a_nul_in_the_credentials_before_sending_anything() {
+	mut l := net.listen_tcp(.ip, '127.0.0.1:0')!
+	seen := chan string{cap: 64}
+	port, th := start(mut l, '* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] ready', seen)!
+	new_client(
+		server:              '127.0.0.1'
+		port:                port
+		username:            'bob'
+		password:            'hunter\x002'
+		auth_method:         .plain
+		allow_insecure_auth: true
+	) or {
+		assert err.msg().contains('NUL')
+		th.wait()
+		l.close() or {}
+		assert drain(seen) == []
+		return
+	}
+	assert false, 'a NUL byte in the password must be refused'
+}
+
 fn test_authentication_debug_lines_are_redacted() {
 	login := imap_debug_line('a0001 LOGIN "bob" "hunter2"', true)
 	assert login == 'a0001 LOGIN <credentials redacted>'
@@ -845,7 +867,7 @@ fn test_a_literal_larger_than_one_read_comes_back_whole() {
 	assert msgs.len == 1
 	assert msgs[0].uid == 1
 	assert msgs[0].body().len == 300000
-	assert msgs[0].body() == 'x'.repeat(300000)
+	assert msgs[0].body() == large_fetch_body
 	c.close()!
 	th.wait()
 	l.close() or {}

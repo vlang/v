@@ -1,0 +1,12 @@
+module port
+fn C.record_alias_pointer(voidptr)
+pub struct Device {
+pub mut:
+    calls int
+}
+@[markused]
+pub fn send(mut device Device, value int) int {
+    C.record_alias_pointer(voidptr(&device))
+    device.calls++
+    return value + device.calls
+}

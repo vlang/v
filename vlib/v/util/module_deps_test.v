@@ -3,6 +3,19 @@ module util
 import os
 import time
 
+const concurrent_install_probe = 'module-install-wait-probe'
+
+fn testsuite_begin() {
+	if os.args.len != 2 || os.args[1] != concurrent_install_probe {
+		return
+	}
+	ensure_modules_for_tool_are_installed('vdoc', '', false) or {
+		eprintln(err)
+		exit(1)
+	}
+	exit(0)
+}
+
 fn test_dev_dependencies_for_tool() {
 	base := os.join_path(os.vtmp_dir(), 'util_module_deps_manifest_${os.getpid()}')
 	os.rmdir_all(base) or {}
@@ -190,11 +203,9 @@ fn test_ensure_modules_for_tool_are_installed_waits_for_a_concurrent_install_to_
 	os.rmdir_all(base) or {}
 	vmodules := os.join_path(base, 'vmodules')
 	os.mkdir_all(vmodules)!
-	// This stands in for `v retry -- git clone <url> <destination>`, while the `git clone` of
-	// another `v` process is still running: that clone has created the destination with its
-	// `.git` folder, and checks out the sources a second later. This clone fails at once.
+	// The failed clone finds the other install's repository before it has any module sources.
 	fake_vexe := os.join_path(base, 'fake_v')
-	os.write_file(fake_vexe, '#!/bin/sh\nmkdir -p "\$6/.git"\n(sleep 1; echo "module markdown" > "\$6/markdown.v") > /dev/null 2>&1 &\nexit 128\n')!
+	os.write_file(fake_vexe, '#!/bin/sh\nmkdir -p "\$6/.git"\nexit 128\n')!
 	os.chmod(fake_vexe, 0o755)!
 	old_vmodules := os.getenv_opt('VMODULES')
 	old_vexe := os.getenv_opt('VEXE')
@@ -206,8 +217,37 @@ fn test_ensure_modules_for_tool_are_installed_waits_for_a_concurrent_install_to_
 		restore_env('VEXE', old_vexe)
 		os.rmdir_all(base) or {}
 	}
-	ensure_modules_for_tool_are_installed('vdoc', '', false)!
-	assert os.is_file(os.join_path(vmodules, 'markdown', 'markdown.v'))
+
+	mut child := os.new_process(os.executable())
+	child.set_args([concurrent_install_probe])
+	child.set_redirect_stdio_merged()
+	child.use_pgroup = true
+	child.run()
+	defer {
+		if child.is_alive() {
+			child.signal_pgkill()
+		}
+		child.wait()
+		child.close()
+	}
+	module_file := os.join_path(vmodules, 'markdown', 'markdown.v')
+	wait := time.new_stopwatch()
+	mut output := ''
+	mut observed_wait := false
+	for child.is_alive() && wait.elapsed() < 10 * time.second {
+		output += child.stdout_read()
+		if !observed_wait && output.contains('Waiting for another process to finish installing the module') {
+			// Complete the simulated install after the child has entered the wait loop.
+			os.write_file(module_file, 'module markdown\n')!
+			observed_wait = true
+		}
+		time.sleep(10 * time.millisecond)
+	}
+	output += child.stdout_read()
+	assert !child.is_alive(), output
+	assert observed_wait, output
+	assert child.code == 0, output
+	assert os.read_file(module_file)! == 'module markdown\n'
 }
 
 fn test_ensure_modules_for_tool_are_installed_reports_an_interrupted_install() {
@@ -258,21 +298,27 @@ fn test_wait_for_concurrent_install_gives_up() {
 	os.mkdir_all(mod_dir)!
 	assert !wait_for_concurrent_install(mod_dir, time.minute, time.minute)!
 	// An install that does not finish in time counts as failed.
-	os.mkdir_all(os.join_path(mod_dir, '.git'))!
-	started := time.now()
+	git_dir := os.join_path(mod_dir, '.git')
+	os.mkdir_all(git_dir)!
+	timeout := 100 * time.millisecond
+	wait := time.new_stopwatch()
 	mut failed := false
-	wait_for_concurrent_install(mod_dir, time.second, time.minute) or {
-		assert err.msg().contains('did not finish in 1s')
+	wait_for_concurrent_install(mod_dir, timeout, time.minute) or {
+		assert err.msg().contains('another process started installing it into ${mod_dir}, but did not finish')
 		failed = true
 	}
 	assert failed
-	assert time.since(started) >= time.second
-	// So does one that stops changing anything, for the (here shortened) stale time.
+	assert wait.elapsed() >= timeout
+	// Old timestamps represent an interrupted install.
+	an_hour_ago := time.now().unix() - 3600
+	for path in [git_dir, mod_dir] {
+		os.utime(path, an_hour_ago, an_hour_ago)!
+	}
 	failed = false
 	wait_for_concurrent_install(mod_dir, time.minute, time.second) or {
 		assert err.msg().contains('looks like an interrupted install')
 		failed = true
 	}
 	assert failed
-	assert time.since(started) < time.minute
+	assert wait.elapsed() < time.minute
 }

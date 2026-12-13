@@ -62,6 +62,10 @@ fn native_linux_constant(name string) ?i64 {
 		'RTLD_GLOBAL' { return i64(256) }
 		'RAND_MAX' { return i64(2147483647) }
 		'FIONREAD' { return i64(21531) }
+		'SIGSTOP' { return i64(19) }
+		'SIG_ERR' { return i64(-1) }
+		'WNOHANG' { return i64(1) }
+		'TIOCGWINSZ' { return i64(0x5413) }
 		'_SC_PAGESIZE', '_SC_PAGE_SIZE' { return i64(30) }
 		'_SC_NPROCESSORS_CONF' { return i64(83) }
 		'_SC_NPROCESSORS_ONLN' { return i64(84) }

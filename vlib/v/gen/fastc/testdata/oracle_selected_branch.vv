@@ -1,0 +1,8 @@
+module main
+fn choose[T](value T) int {
+    $if T is string { return 99 }
+    $else $if T is $int { return 42 }
+    $else $if T is MissingType { return 0 }
+    $else { return 1 }
+}
+fn main() { assert choose(1) == 42; println("selected branch") }
