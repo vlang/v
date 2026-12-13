@@ -2,7 +2,7 @@ module time
 
 fn test_json_string_round_trips_and_accepts_unquoted_values() {
 	reference := parse_iso8601('2026-02-14T09:07:06.123Z')!
-	for input in [reference.to_json(), reference.format_rfc3339()] {
+	for input in [reference.to_json(), reference.format_rfc3339()]! {
 		mut decoded := Time{}
 		decoded.from_json_string(input)!
 		assert decoded.unix() == reference.unix()
@@ -25,8 +25,8 @@ fn test_json_string_rejects_empty_and_short_invalid_values() {
 }
 
 fn test_json_string_accepts_signed_unix_timestamp_boundaries() {
-	for value in [i64(0), -42, max_i64, min_i64] {
-		for input in [value.str(), '"${value}"'] {
+	for value in [i64(0), -42, max_i64, min_i64]! {
+		for input in [value.str(), '"${value}"']! {
 			mut decoded := Time{}
 			decoded.from_json_string(input)!
 			assert decoded.unix() == value

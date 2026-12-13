@@ -77,7 +77,7 @@ fn test_time_new_preserves_an_already_set_unix_value() {
 // Round-tripping a `Time` through `new` must not move the calendar fields, and
 // the unix value must match the one computed from those fields.
 fn test_time_new_round_trips_through_unix_dates() {
-	for unix_ts in [i64(0), 1, 86400, 1078058096, 1564366499, 1781531121, 4107542400] {
+	for unix_ts in [i64(0), 1, 86400, 1078058096, 1564366499, 1781531121, 4107542400]! {
 		built := unix_nanosecond(unix_ts, 0)
 		round_tripped := Time.new(built)
 		assert round_tripped.str() == built.str(), '${built.str()} -> ${round_tripped.str()}'
@@ -105,7 +105,7 @@ fn test_new_checked_reports_the_same_validation_as_new() {
 fn test_new_checked_agrees_with_new_for_valid_times() {
 	for fields in [Time{ year: 2024 }, Time{ year: 2000, month: 2, day: 29 },
 		Time{ year: 1, month: 1, day: 1 },
-		Time{ year: 9999, month: 12, day: 31, hour: 23, minute: 59, second: 59 }] {
+		Time{ year: 9999, month: 12, day: 31, hour: 23, minute: 59, second: 59 }]! {
 		assert new_checked(fields) or { Time{} }.str() == Time.new(fields).str()
 	}
 }

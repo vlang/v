@@ -2,7 +2,7 @@ module picohttpparser
 
 // Test various values under 10,000
 pub fn test_u64toa_small_values() {
-	for v in [u64(0), 1, 10, 99, 100, 999, 1000, 9999] {
+	for v in [u64(0), 1, 10, 99, 100, 999, 1000, 9999]! {
 		mut buf := [10]u8{}
 		len := unsafe { u64toa(&buf[0], v) or { 0 } }
 
@@ -15,7 +15,7 @@ pub fn test_u64toa_small_values() {
 
 // Test various values above 10,000 and error handling
 pub fn test_u64toa_large_values() {
-	for i, v in [u64(10000), 12345, 99999, 100000, 999999, 12345678, 99_999_999, 100_000_000] {
+	for i, v in [u64(10000), 12345, 99999, 100000, 999999, 12345678, 99_999_999, 100_000_000]! {
 		mut buf := [20]u8{}
 
 		len := unsafe {
