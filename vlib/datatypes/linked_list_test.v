@@ -1,4 +1,4 @@
-import datatypes { LinkedList }
+module datatypes
 
 fn test_is_empty() {
 	mut list := LinkedList[int]{}
@@ -27,7 +27,7 @@ fn test_first() {
 	assert false
 }
 
-fn test_push_many() {
+fn test_linked_list_push_many() {
 	mut list := LinkedList[int]{}
 	x := [1, 2, 3, 4, 5]
 	list.push_many(x)
