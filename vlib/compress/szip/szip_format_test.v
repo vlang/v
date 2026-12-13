@@ -4,17 +4,18 @@ import os
 import time
 
 const testdata = os.join_path(@DIR, 'testdata')
-const zip64_fixture_root = os.join_path(os.vtmp_dir(), 'szip_format_${os.getpid()}_zip64_fixture')
-const zip64_fixture_path = os.join_path(zip64_fixture_root, 'many.zip')
+const format_fixture_root = os.join_path(os.vtmp_dir(), 'szip_format_${os.getpid()}_fixtures')
+const zip64_fixture_path = os.join_path(format_fixture_root, 'many.zip')
 
 fn testsuite_begin() {
-	if os.exists(zip64_fixture_root) {
-		os.rmdir_all(zip64_fixture_root) or { panic(err) }
+	if os.exists(format_fixture_root) {
+		os.rmdir_all(format_fixture_root) or { panic(err) }
 	}
+	os.mkdir_all(format_fixture_root) or { panic(err) }
 }
 
 fn testsuite_end() {
-	os.rmdir_all(zip64_fixture_root) or {}
+	os.rmdir_all(format_fixture_root) or {}
 }
 
 fn format_root(name string) string {
@@ -65,9 +66,7 @@ fn test_decodes_cp437_names() {
 }
 
 fn test_append_keeps_cp437_names_byte_for_byte() {
-	root := format_root('cp437_append')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'cp437.zip')
+	path := os.join_path(format_fixture_root, 'cp437.zip')
 	os.cp(os.join_path(testdata, 'cp437.zip'), path)!
 	mut a := szip.open(path, .default_compression, .append)!
 	a.open_entry('new.txt')!
@@ -102,9 +101,8 @@ fn write_entries(mut z szip.Zip, count int) {
 }
 
 fn single_entry_bytes() ![]u8 {
-	path := os.join_path(zip64_fixture_root, 'single.zip')
+	path := os.join_path(format_fixture_root, 'single.zip')
 	if !os.exists(path) {
-		os.mkdir_all(zip64_fixture_root)!
 		write_many(path, 1)
 	}
 	// Each test patches its own copy of the stored entry.
@@ -113,7 +111,6 @@ fn single_entry_bytes() ![]u8 {
 
 fn zip64_boundary_archive() string {
 	if !os.exists(zip64_fixture_path) {
-		os.mkdir_all(zip64_fixture_root) or { panic(err) }
 		write_many(zip64_fixture_path, 0xffff)
 	}
 	return zip64_fixture_path
@@ -186,9 +183,7 @@ fn test_modification_time_and_permissions_round_trip() {
 }
 
 fn test_new_entries_get_the_current_time_and_default_permissions() {
-	root := format_root('defaults')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'defaults.zip')
+	path := os.join_path(format_fixture_root, 'defaults.zip')
 	before := time.now().unix()
 	mut w := szip.open(path, .default_compression, .write)!
 	w.open_entry('a.txt')!
@@ -226,15 +221,13 @@ fn test_an_archive_is_only_replaced_when_it_is_closed() {
 }
 
 fn test_append_keeps_existing_entries_readable_and_their_unicode_path() {
-	root := format_root('append_sources')
-	defer { os.rmdir_all(root) or {} }
 	cases := [
 		['descriptor.zip', 'streamed.txt', 'streamed entry\n'.repeat(40)],
 		['unicode_path.zip', 'évidence.txt', 'unicode path'],
 	]
 	for c in cases {
 		fixture, name, content := c[0], c[1], c[2]
-		path := os.join_path(root, fixture)
+		path := os.join_path(format_fixture_root, fixture)
 		os.cp(os.join_path(testdata, fixture), path)!
 		mut a := szip.open(path, .default_compression, .append)!
 		// An entry written with a data descriptor is still read from the source.
@@ -277,9 +270,7 @@ fn test_append_counts_existing_entries_against_the_total_size() {
 }
 
 fn test_size_and_checksum_follow_the_written_bytes() {
-	root := format_root('live')
-	defer { os.rmdir_all(root) or {} }
-	mut w := szip.open(os.join_path(root, 'live.zip'), .default_compression, .write)!
+	mut w := szip.open(os.join_path(format_fixture_root, 'live.zip'), .default_compression, .write)!
 	w.open_entry('a.txt')!
 	w.write_entry('hel'.bytes())!
 	w.write_entry('lo'.bytes())!
@@ -289,9 +280,7 @@ fn test_size_and_checksum_follow_the_written_bytes() {
 }
 
 fn test_a_disk_number_without_zip64_field_is_rejected() {
-	root := format_root('disk')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'disk.zip')
+	path := os.join_path(format_fixture_root, 'disk.zip')
 	mut bytes := single_entry_bytes()!
 	central := int(u32_at(bytes, bytes.len - 6))
 	bytes[central + 34] = 0xff
@@ -343,9 +332,7 @@ fn test_a_directory_larger_than_its_records_is_rejected() {
 }
 
 fn test_a_stored_entry_whose_sizes_differ_is_rejected_before_reading() {
-	root := format_root('stored_sizes')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'stored.zip')
+	path := os.join_path(format_fixture_root, 'stored.zip')
 	mut bytes := single_entry_bytes()!
 	central := int(u32_at(bytes, bytes.len - 6))
 	// Claim 64 MiB of compressed data for a one byte stored entry.
@@ -372,9 +359,7 @@ fn write_dated(path string, modified time.Time) {
 }
 
 fn test_an_invalid_dos_date_is_clamped_instead_of_panicking() {
-	root := format_root('bad_date')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'bad_date.zip')
+	path := os.join_path(format_fixture_root, 'bad_date.zip')
 	// A time the extended timestamp cannot hold is only stored as a DOS date.
 	write_dated(path, time.new(year: 2100, month: 1, day: 2))
 	mut bytes := os.read_bytes(path)!
@@ -392,9 +377,7 @@ fn test_an_invalid_dos_date_is_clamped_instead_of_panicking() {
 }
 
 fn test_dates_after_2038_round_trip_through_the_dos_fields() {
-	root := format_root('late_date')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'late.zip')
+	path := os.join_path(format_fixture_root, 'late.zip')
 	// DOS fields hold local time with an even number of seconds.
 	when := time.new(year: 2100, month: 6, day: 15, hour: 12, second: 2).local_to_utc()
 	write_dated(path, when)
@@ -405,11 +388,9 @@ fn test_dates_after_2038_round_trip_through_the_dos_fields() {
 }
 
 fn test_dos_times_are_local_time() {
-	root := format_root('dos_local')
-	defer { os.rmdir_all(root) or {} }
 	// Winter and summer dates, so that a daylight saving offset is exercised.
 	for when in [time.unix(1704164646), time.unix(1720000006)] {
-		path := os.join_path(root, 'dos.zip')
+		path := os.join_path(format_fixture_root, 'dos.zip')
 		write_dated(path, time.unix(when.unix() + 70 * 365 * 86400))
 		mut z := szip.open(path, .no_compression, .read_only)!
 		z.open_entry('a')!
@@ -419,9 +400,7 @@ fn test_dos_times_are_local_time() {
 }
 
 fn test_a_valid_stream_of_empty_blocks_is_read() {
-	root := format_root('empty_blocks')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'empty.zip')
+	path := os.join_path(format_fixture_root, 'empty.zip')
 	mut bytes := single_entry_bytes()!
 	central := int(u32_at(bytes, bytes.len - 6))
 	header_end := 30 + u16_at(bytes, 26) + u16_at(bytes, 28)
