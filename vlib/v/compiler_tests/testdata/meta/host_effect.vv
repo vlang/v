@@ -1,0 +1,9 @@
+module main
+
+import os
+
+const result = $comptime(os.getenv('V_META_HOST_EFFECT')) // meta-error
+
+fn main() {
+	println(result)
+}

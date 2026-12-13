@@ -3,6 +3,14 @@ module driver
 import os
 import v.cmdexec
 import v.modulecache
+import v.tempname
+
+const shared_object_probe_dir = os.join_path(os.vtmp_dir(),
+	'shared_object_probe_${tempname.unique_token()}')
+
+fn testsuite_end() {
+	os.rmdir_all(shared_object_probe_dir) or {}
+}
 
 fn test_shared_compiler_identity_survives_different_v_build_hashes() ! {
 	cc := os.find_abs_path_of_executable('cc') or { return }
@@ -153,14 +161,27 @@ fn test_shared_module_objects_ignore_unused_build_hash_literals() ! {
 	assert_shared_object_value(cc, root, updated.object, int(`o`))!
 }
 
+fn shared_object_probe(cc string) !string {
+	object := os.join_path(shared_object_probe_dir, 'probe.o')
+	if os.is_file(object) {
+		return object
+	}
+	os.mkdir_all(shared_object_probe_dir)!
+	source := os.join_path(shared_object_probe_dir, 'probe.c')
+	os.write_file(source, '#include <stdio.h>\nint shared_value(void);\nint main(void) { printf("%d\\n", shared_value()); return 0; }\n')!
+	build := cmdexec.run(cc, ['-c', source, '-o', object])
+	assert build.exit_code == 0, build.output
+	return object
+}
+
 fn assert_shared_object_value(cc string, root string, object string, expected int) ! {
-	source := os.join_path(root, 'main.c')
-	os.write_file(source, 'int shared_value(void); int main(void) { return shared_value() == ${expected} ? 0 : 1; }\n')!
+	probe := shared_object_probe(cc)!
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(cc, [source, object, '-o', program])
+	build := cmdexec.run(cc, [probe, object, '-o', program])
 	assert build.exit_code == 0, build.output
 	run := os.exec([program])
 	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == expected.str(), run.output
 }
 
 // The bundled TinyCC answers `--version` the same while its file is unchanged, so

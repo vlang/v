@@ -29,11 +29,18 @@ fn platform_watchdog_run(config Config) !Result {
 	}
 	executable := os.abs_path(config.executable)
 	application := executable.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(application) } }
 	command_line := windows_watchdog_command_line(executable, config.args).to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(command_line) } }
 	mut work_directory := &u16(unsafe { nil })
 	if config.work_folder != '' {
 		work_directory = os.abs_path(config.work_folder).to_wide()
 	}
+	// to_wide allocates a buffer that nothing else holds, so it is freed here. The defer is outside
+	// the `if`, because a defer runs at the end of its own block; free does nothing with nil.
+	defer { unsafe { free(work_directory) } }
 	environment := windows_watchdog_environment(config)
 	state := C.v_multiwindow_watchdog_spawn(application, command_line, work_directory,
 		&environment[0])
@@ -255,6 +262,9 @@ fn windows_watchdog_environment(config Config) []u16 {
 	for name in names {
 		entry := '${name}=${environment[name]}'
 		wide := entry.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here, at the end of
+		// each iteration, after its characters were copied into the block.
+		defer { unsafe { free(wide) } }
 		mut index := 0
 		for {
 			character := unsafe { wide[index] }

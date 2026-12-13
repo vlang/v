@@ -119,6 +119,10 @@ fn main() {
 	match unsafe { cstring_to_vstring(selected) } {
 		"constructs" { check_constructs() }
 		"propagation" { check_propagation() }
+		"all_cases" {
+			check_constructs()
+			check_propagation()
+		}
 		else { panic("unknown FastC vlib case") }
 	}
 }
@@ -142,19 +146,35 @@ fn main() {
 	return program
 }
 
-fn run_fastc_vlib_case(name string) os.Result {
-	return cmdexec.run_in_merged_with_env(fastc_vlib_constructs_program(), [], '', {
-		'FASTC_VLIB_CASE': name
+const fastc_vlib_cases = {
+	'constructs':  'vlib constructs work'
+	'propagation': 'call result propagation works'
+}
+
+fn check_fastc_vlib_case(name string) ! {
+	program := fastc_vlib_constructs_program()
+	batch := os.getenv('VTEST_ONLY_FN') == ''
+	completion := '${program}.passed'
+	if batch && os.is_file(completion) {
+		return
+	}
+	run := cmdexec.run_in_merged_with_env(program, [], '', {
+		'FASTC_VLIB_CASE': if batch { 'all_cases' } else { name }
 	})
+	assert run.exit_code == 0, run.output
+	if batch {
+		assert run.output.split_into_lines() == ['constructs', 'propagation'].map(fastc_vlib_cases[it]), run.output
+		os.write_file(completion, '')!
+	} else {
+		assert run.output.trim_space() == fastc_vlib_cases[name], run.output
+	}
 }
 
 fn test_fastc_vlib_constructs_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_vlib_case('constructs')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'vlib constructs work', run.output
+	check_fastc_vlib_case('constructs') or { panic(err) }
 }
 
 // `!` after a method called on a call's result (`mk(4).raw()!`), as a comparison or
@@ -223,9 +243,7 @@ fn test_fastc_propagation_on_a_call_result_member_runtime() {
 	$if !macos && !linux {
 		return
 	}
-	run := run_fastc_vlib_case('propagation')
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'call result propagation works', run.output
+	check_fastc_vlib_case('propagation') or { panic(err) }
 }
 
 // A test file inside vlib/builtin is built with its module's files, minus the ones the

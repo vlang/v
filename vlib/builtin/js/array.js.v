@@ -69,8 +69,12 @@ fn v_sort(mut arr array, comparator fn (voidptr, voidptr) int) {
 	}
 }
 
-// trim trims the array length to "index" without modifying the allocated data. If "index" is greater than len nothing will be changed.
+// trim shortens the array to `index` elements. It panics if `index` is negative.
+// If `index` is at least the current length, the array is unchanged.
 pub fn (mut a array) trim(index int) {
+	if index < 0 {
+		panic('array.trim: negative length')
+	}
 	if index < a.len {
 		a.len = index
 	}

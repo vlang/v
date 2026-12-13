@@ -451,7 +451,13 @@ fn tool_cache_listed_name(path string) ?string {
 // `path` finds, when its long or its short name is `want`, ignoring case, and none otherwise.
 fn tool_cache_searched_name(path string, want string) ?string {
 	mut name := [261]u16{}
-	if C.v_toolcache_listed_name(path.to_wide(), want.to_wide(), &name[0], name.len) == 0 {
+	wpath := path.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wpath) } }
+	wwant := want.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wwant) } }
+	if C.v_toolcache_listed_name(wpath, wwant, &name[0], name.len) == 0 {
 		return none
 	}
 	// The helper wrote a name that ends in a zero into `name`, which `string_from_wide` reads up to.
@@ -661,7 +667,10 @@ fn (dir ToolCacheWipeDir) try_lock(name string) ToolCacheWipeLock {
 			state: .absent
 		}
 	}
-	handle := C.v_toolcache_create_file_w(path.to_wide(),
+	wpath := path.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wpath) } }
+	handle := C.v_toolcache_create_file_w(wpath,
 		toolcache_windows_generic_read | toolcache_windows_generic_write, toolcache_windows_file_share_all,
 		toolcache_windows_open_existing, toolcache_windows_file_attribute_normal)
 	if handle == voidptr(-1) {

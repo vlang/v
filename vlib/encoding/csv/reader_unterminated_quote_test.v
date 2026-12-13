@@ -12,9 +12,15 @@ fn test_unterminated_quoted_field_is_not_end_of_file() {
 	}
 }
 
+fn assert_record_before_unterminated_field(row []string) {
+	assert row.len == 2
+	assert row[0] == 'a'
+	assert row[1] == 'b'
+}
+
 fn test_complete_record_before_unterminated_quoted_field() {
 	mut reader := new_reader('a,b\n"c')
-	assert reader.read()! == ['a', 'b']
+	assert_record_before_unterminated_field(reader.read()!)
 	if record := reader.read() {
 		assert false, 'accepted truncated record: ${record}'
 	} else {
@@ -48,7 +54,7 @@ fn test_reader_reports_unterminated_quoted_fields() {
 
 fn test_reader_distinguishes_unterminated_field_from_clean_eof() {
 	mut reader := new_reader('a,b\n"unterminated\n')
-	assert reader.read()! == ['a', 'b']
+	assert_record_before_unterminated_field(reader.read()!)
 	reader.read() or {
 		assert err.msg() == 'encoding.csv: unterminated quoted field'
 		return
@@ -58,7 +64,9 @@ fn test_reader_distinguishes_unterminated_field_from_clean_eof() {
 
 fn test_reader_completed_multiline_field_has_clean_eof() {
 	mut reader := new_reader('"first\nsecond"\n')
-	assert reader.read()! == ['first\nsecond']
+	row := reader.read()!
+	assert row.len == 1
+	assert row[0] == 'first\nsecond'
 	reader.read() or {
 		assert err.msg() == 'encoding.csv: end of file'
 		return
@@ -74,7 +82,9 @@ fn test_completed_comment_like_continuation_is_quoted_data() {
 		} else {
 			'first\n#comment'
 		}
-		assert reader.read()! == [expected]
+		row := reader.read()!
+		assert row.len == 1
+		assert row[0] == expected
 		if record := reader.read() {
 			assert false, 'unexpected extra record: ${record}'
 		} else {

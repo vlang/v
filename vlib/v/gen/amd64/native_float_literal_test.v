@@ -216,9 +216,8 @@ fn test_native_float_runtime_fixtures() {
 		compiled := exec_native([@VEXE, '-gc', 'none', '-nocache', '-b', 'amd64', '-o', output,
 			path])
 		assert compiled.exit_code == 0, compiled.output
-		for name in ['decimal', 'sorting', 'fixed_array', 'arguments'] {
-			result := os.exec([output, name])
-			assert result.exit_code == 0, 'fixture ${name}: ${result.exit_code}: ${result.output}'
-		}
+		result := os.exec([output, 'all'])
+		assert result.exit_code == 0, result.output
+		assert result.output.split_into_lines() == ['decimal', 'sorting', 'fixed_array', 'arguments'], result.output
 	}
 }

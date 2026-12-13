@@ -10,10 +10,24 @@ fn test_positive_real_axis_powers_at_binary64_boundaries() {
 		for i, n in exponents {
 			for result in [z.pow(n), z.cpow(Complex{n, 0})] {
 				assert math.f64_bits(result.re) == math.f64_bits(expected[i])
+					|| c_runtime_rounds_half_subnormal_up(n, result.re)
 				assert math.f64_bits(result.im) == math.f64_bits(n * im)
 			}
 		}
 	}
+}
+
+// c_runtime_rounds_half_subnormal_up reports whether `re` is 2^n as the pow of the
+// Windows C runtime gives it for n = -1075: the positive real axis takes the real
+// pow of the C library, and C leaves its accuracy to the library. 2^-1075 is half
+// of the least subnormal, which rounds to the even 0, but the pow of Microsoft's
+// UCRT, which MSVC builds call (and MinGW builds against the UCRT), rounds it up to
+// that subnormal.
+fn c_runtime_rounds_half_subnormal_up(n f64, re f64) bool {
+	$if windows {
+		return n == -1075 && math.f64_bits(re) == 1
+	}
+	return false
 }
 
 fn test_power_product_sum_scales_overflowing_sums_of_finite_products() {
