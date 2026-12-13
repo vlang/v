@@ -1,5 +1,16 @@
 module quic
 
+const four_byte_ids = QuicLongHeader{
+	dcid: [u8(1), 2, 3, 4]
+	scid: [u8(5), 6, 7, 8]
+}
+const single_byte_ids = QuicLongHeader{
+	dcid: [u8(1)]
+	scid: [u8(2)]
+}
+const short_header_dcid = [u8(0xDE), 0xAD, 0xBE, 0xEF]
+const quic_v1_bytes = [u8(0), 0, 0, 1]
+
 fn test_long_header_initial_round_trip() {
 	h := QuicLongHeader{
 		typ:     .initial
@@ -22,10 +33,9 @@ fn test_long_header_initial_round_trip() {
 
 fn test_long_header_handshake_has_no_token() {
 	h := QuicLongHeader{
+		...four_byte_ids
 		typ:     .handshake
 		version: quic_v1
-		dcid:    [u8(1), 2, 3, 4]
-		scid:    [u8(5), 6, 7, 8]
 		length:  512
 	}
 	encoded := encode_long_header(h, 0, 1)!
@@ -55,10 +65,9 @@ fn test_long_header_type_bits_round_trip_all_types() {
 	types := [LongPacketType.initial, LongPacketType.zero_rtt, LongPacketType.handshake]
 	for t in types {
 		h := QuicLongHeader{
+			...single_byte_ids
 			typ:     t
 			version: quic_v1
-			dcid:    [u8(1)]
-			scid:    [u8(2)]
 			length:  10
 		}
 		encoded := encode_long_header(h, 0, 0)!
@@ -75,7 +84,7 @@ fn test_long_header_rejects_oversized_token_len_without_truncation() {
 	// truncation bug caught in /vreview before this landed.
 	mut buf := []u8{}
 	buf << u8(0x80 | 0x40) // long header, fixed bit, type=initial (00), rest 0
-	buf << [u8(0), 0, 0, 1] // version = quic_v1
+	buf << quic_v1_bytes // version = quic_v1
 	buf << u8(0) // dcid_len = 0
 	buf << u8(0) // scid_len = 0
 	// token_len varint encoding 0x100000001 (2^32 + 1) as an 8-byte varint:
@@ -208,10 +217,9 @@ fn test_parse_long_header_rejects_unsupported_version() {
 // outright (test_parse_long_header_rejects_unsupported_version above).
 fn test_encode_long_header_rejects_unsupported_version() {
 	h := QuicLongHeader{
+		...four_byte_ids
 		typ:     .initial
 		version: u32(0x6b3343cf) // QUIC v2's registered version value
-		dcid:    [u8(1), 2, 3, 4]
-		scid:    [u8(5), 6, 7, 8]
 		length:  10
 	}
 	encode_long_header(h, 0, 0) or {
@@ -232,10 +240,9 @@ fn test_encode_long_header_rejects_unsupported_version() {
 // landing inside the packet number field instead of past it.
 fn test_encode_long_header_rejects_length_shorter_than_packet_number() {
 	h := QuicLongHeader{
+		...four_byte_ids
 		typ:     .initial
 		version: quic_v1
-		dcid:    [u8(1), 2, 3, 4]
-		scid:    [u8(5), 6, 7, 8]
 		length:  1
 	}
 	encode_long_header(h, 0, 3) or {
@@ -251,10 +258,9 @@ fn test_encode_long_header_rejects_length_shorter_than_packet_number() {
 // larger.
 fn test_encode_long_header_accepts_length_equal_to_packet_number() {
 	h := QuicLongHeader{
+		...four_byte_ids
 		typ:     .initial
 		version: quic_v1
-		dcid:    [u8(1), 2, 3, 4]
-		scid:    [u8(5), 6, 7, 8]
 		length:  4
 	}
 	encoded := encode_long_header(h, 0, 3)!
@@ -269,7 +275,7 @@ fn test_short_header_round_trip_and_zero_length_dcid() {
 	assert consumed == 1
 	assert parsed.dcid.len == 0
 
-	dcid := [u8(0xDE), 0xAD, 0xBE, 0xEF]
+	dcid := short_header_dcid
 	mut buf2 := [u8(0x40)]
 	buf2 << dcid
 	parsed2, consumed2 := parse_short_header(buf2, dcid.len)!
@@ -278,7 +284,7 @@ fn test_short_header_round_trip_and_zero_length_dcid() {
 }
 
 fn test_encode_short_header_round_trips_through_parse() {
-	dcid := [u8(0xDE), 0xAD, 0xBE, 0xEF]
+	dcid := short_header_dcid
 	encoded := encode_short_header(dcid, true, 0, true, 0x3)!
 	assert encoded.len == 1 + dcid.len
 	// Protected low bits (reserved+key_phase+pn_length) are checked directly
@@ -376,14 +382,14 @@ fn test_version_negotiation_parse() {
 	buf << u8(0)
 	buf << u8(0)
 	buf << u8(0)
-	dcid := [u8(1), 2, 3, 4]
+	dcid := four_byte_ids.dcid
 	scid := [u8(5), 6]
 	buf << u8(dcid.len)
 	buf << dcid
 	buf << u8(scid.len)
 	buf << scid
 	// supported versions list: quic_v1 and a made-up future version
-	buf << [u8(0), 0, 0, 1]
+	buf << quic_v1_bytes
 	buf << [u8(0xFF), 0, 0, 1]
 
 	vn := parse_version_negotiation(buf)!
@@ -396,10 +402,9 @@ fn test_version_negotiation_parse() {
 
 fn test_version_negotiation_rejects_nonzero_version() {
 	h := QuicLongHeader{
+		...single_byte_ids
 		typ:     .initial
 		version: quic_v1
-		dcid:    [u8(1)]
-		scid:    [u8(2)]
 		length:  10
 	}
 	encoded := encode_long_header(h, 0, 0)!
