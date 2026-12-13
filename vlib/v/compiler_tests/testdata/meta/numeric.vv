@@ -1,0 +1,75 @@
+module main
+
+type MetaWide = u64
+
+struct MetaNumeric {
+	wide u64
+	aliased MetaWide
+	narrow u8
+	fixed [2]u64
+}
+
+fn meta_numeric_record() MetaNumeric {
+	return MetaNumeric{
+		wide: u64(0xffffffffffffffff)
+		aliased: MetaWide(0xffffffffffffffff)
+		narrow: u8(250)
+		fixed: [u64(0xffffffffffffffff), 7]!
+	}
+}
+
+fn meta_aliased_wide() MetaWide {
+	return MetaWide(0xffffffffffffffff)
+}
+
+const numeric_record = $comptime(meta_numeric_record())
+const aliased_wide = $comptime(meta_aliased_wide())
+
+fn narrow_add(a u8, b u8) u8 {
+	return a + b
+}
+
+fn narrow_intermediate(a u8) int {
+	mut n := a
+	n += 10
+	return int(n) + 1
+}
+
+fn signed_narrow(a int) i8 {
+	return i8(a)
+}
+
+fn unsigned_shift(a u32) u32 {
+	return (a << 5) ^ (a >> 3)
+}
+
+fn unsigned_compare(a u64, b u64) bool {
+	return a > b
+}
+
+fn unsigned_divide(a u64, b u64) u64 {
+	return a / b
+}
+
+fn single_precision(a f32, b f32) f32 {
+	return a + b
+}
+
+fn main() {
+	assert numeric_record.wide == u64(0xffffffffffffffff)
+	assert numeric_record.aliased == MetaWide(0xffffffffffffffff)
+	assert numeric_record.narrow == 250
+	assert numeric_record.fixed == [u64(0xffffffffffffffff), 7]!
+	assert aliased_wide == MetaWide(0xffffffffffffffff)
+	assert $comptime(narrow_add(250, 10)) == narrow_add(250, 10)
+	assert $comptime(narrow_add(250, 10)) == 4
+	assert $comptime(narrow_intermediate(250)) == narrow_intermediate(250)
+	assert $comptime(narrow_intermediate(250)) == 5
+	assert $comptime(signed_narrow(255)) == signed_narrow(255)
+	assert $comptime(signed_narrow(255)) == -1
+	assert $comptime(unsigned_shift(0xf0000000)) == unsigned_shift(0xf0000000)
+	assert $comptime(unsigned_compare(0xffffffffffffffff, 1))
+	assert $comptime(unsigned_divide(0xffffffffffffffff, 3)) == unsigned_divide(0xffffffffffffffff, 3)
+	assert $comptime(single_precision(16777216.0, 1.0)) == single_precision(16777216.0, 1.0)
+	println('meta numeric ok')
+}

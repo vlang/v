@@ -5,6 +5,7 @@ import v.types
 
 fn owned_result_error_clone_code(clone_kind string, pointer_receiver bool, needs_drop bool, tail_kind string) string {
 	mut a := flat.FlatAst.new()
+	defer { a.free_parents() }
 	default_value := a.add_node(flat.Node{ kind: .int_literal, value: '7', typ: flat.source_type_int })
 	field_start := a.children.len
 	a.children << default_value

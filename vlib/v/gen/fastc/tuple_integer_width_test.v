@@ -94,6 +94,12 @@ fn main() {
 	match unsafe { cstring_to_vstring(selected) } {
 		"native_tuple" { check_native_tuple() }
 		"integer_tuple" { integer_tuples.exercise() }
+		"all_cases" {
+			integer_tuples.exercise()
+			println("integer_tuple")
+			check_native_tuple()
+			println("native_tuple")
+		}
 		else { panic("unknown FastC tuple case") }
 	}
 }
@@ -113,10 +119,19 @@ fn main() {
 
 fn run_fastc_tuple_case(name string, target_headers bool) ! {
 	program := fastc_tuple_runtime_program(target_headers)!
+	batch := target_headers && os.getenv('VTEST_ONLY_FN') == ''
+	completion := '${program}.passed'
+	if batch && os.is_file(completion) {
+		return
+	}
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
-		'FASTC_TUPLE_CASE': name
+		'FASTC_TUPLE_CASE': if batch { 'all_cases' } else { name }
 	})
 	assert run.exit_code == 0, '${name}, target headers ${target_headers}: ${run.output}'
+	if batch {
+		assert run.output.split_into_lines() == ['integer_tuple', 'native_tuple'], run.output
+		os.write_file(completion, '')!
+	}
 }
 
 fn test_fastc_integer_tuple_components_use_declared_storage_width() ! {

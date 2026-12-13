@@ -1160,7 +1160,7 @@ fn test_v3_select_c_compiler_windows_prod_never_uses_tcc_or_the_bare_cc() {
 		path = os.dir(system_tcc) + os.path_delimiter + path
 	}
 	bundled_tcc := os.join_path(vroot, 'thirdparty', 'tcc', 'tcc.exe')
-	if !v3_usable_tcc_compiler(bundled_tcc) {
+	if !v3_usable_tcc_compiler(bundled_tcc, vroot) {
 		eprintln('> skipping: no usable bundled tcc at ${bundled_tcc}')
 		return
 	}
@@ -1313,9 +1313,9 @@ fn test_v3_bundled_tcc_probe_does_not_run_when_ineligible() {
 	assert !v3_bundled_tcc_available(V3BundledTccProbeOptions{
 		...base
 		is_prod: true
-	})
+	}, test_root)
 	assert !os.is_file(probe_marker)
-	assert v3_bundled_tcc_available(base)
+	assert v3_bundled_tcc_available(base, test_root)
 	assert os.is_file(probe_marker)
 }
 
@@ -1336,14 +1336,14 @@ fn test_v3_default_tcc_compiler_uses_working_system_tcc() {
 		os.rmdir_all(test_root) or {}
 	}
 	bundled_tcc := write_v3_test_tcc(os.join_path(test_root, 'thirdparty', 'tcc', 'tcc.exe'), 1)
-	assert !v3_usable_tcc_compiler(bundled_tcc)
-	implicit_tcc := v3_default_tcc_compiler(bundled_tcc, v3_usable_tcc_compiler(bundled_tcc), true, false, 'linux')
+	assert !v3_usable_tcc_compiler(bundled_tcc, test_root)
+	implicit_tcc := v3_default_tcc_compiler(bundled_tcc, v3_usable_tcc_compiler(bundled_tcc, test_root), true, false, 'linux')
 	assert implicit_tcc == system_tcc
 	assert v3_effective_c_compiler_for_codegen('c', 'cc', implicit_tcc != '', pref.host_target()) == 'tinyc'
 	assert v3_effective_c_compiler_for_codegen('amd64', 'cc', false, pref.host_target()) == 'tinyc'
 	write_v3_test_tcc(bundled_tcc, 0)
-	assert v3_usable_tcc_compiler(bundled_tcc)
-	assert v3_default_tcc_compiler(bundled_tcc, v3_usable_tcc_compiler(bundled_tcc), true, false, 'linux') == bundled_tcc
+	assert v3_usable_tcc_compiler(bundled_tcc, test_root)
+	assert v3_default_tcc_compiler(bundled_tcc, v3_usable_tcc_compiler(bundled_tcc, test_root), true, false, 'linux') == bundled_tcc
 	assert v3_default_tcc_compiler(bundled_tcc, true, true, true, 'linux') == ''
 	assert v3_default_tcc_compiler(bundled_tcc, false, false, false, 'linux') == ''
 	assert v3_default_tcc_compiler(bundled_tcc, false, true, false, 'macos') == ''
@@ -2611,7 +2611,15 @@ fn test_v3_production_object_links_with_independent_c_main() {
 	main_c := os.join_path(root, 'main.c')
 	exe := os.join_path(root, 'main')
 	os.write_file(source, "module object_probe\n\n@[export: 'v3_object_probe']\n@[markused]\nfn add(a i32, b i32) i32 { return a + b }\n")!
-	compiled := cmdexec.run(@VEXE, ['-prod', '-cc', clang, '-gc', 'none', '-o', object, source])
+	mut flags := ['-prod', '-cc', clang, '-gc', 'none']
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			// The probe checks the object format and linking with C, independent of optimization.
+			flags << ['-cflags', '-O0']
+		}
+	}
+	flags << ['-o', object, source]
+	compiled := cmdexec.run(@VEXE, flags)
 	assert compiled.exit_code == 0, compiled.output
 	data := os.read_bytes(object)!
 	assert data.len >= 4

@@ -2,6 +2,8 @@ module datatypes
 
 import hash
 
+const bloom_membership_items = []string{len: 5_000, init: 'item-${index}'}
+
 fn bloom_errors_hash(s string) u32 {
 	return u32(hash.sum64_string(s, 0x12345678))
 }
@@ -96,18 +98,18 @@ fn test_intersection_requires_both_filters_to_be_configured_alike() ! {
 // absent. The documented trade-off only permits the other direction.
 fn test_every_element_added_is_still_reported_present() {
 	mut b := new_bloom_filter_fast[string](bloom_errors_hash)
-	for i in 0 .. 5000 {
-		b.add('item-${i}')
+	for item in bloom_membership_items {
+		b.add(item)
 	}
-	for i in 0 .. 5000 {
-		assert b.exists('item-${i}'), 'item-${i} went missing'
+	for item in bloom_membership_items {
+		assert b.exists(item), '${item} went missing'
 	}
 }
 
 fn test_a_fresh_filter_reports_nothing_as_present() {
 	b := new_bloom_filter_fast[string](bloom_errors_hash)
-	for i in 0 .. 5000 {
-		assert !b.exists('item-${i}'), 'an unpopulated filter reported item-${i}'
+	for item in bloom_membership_items {
+		assert !b.exists(item), 'an unpopulated filter reported ${item}'
 	}
 }
 

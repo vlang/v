@@ -59,6 +59,8 @@ pub mut:
 	is_debug              bool
 	is_test               bool // at least one compatible user test file is being compiled
 	is_fmt                bool // preserve source-only syntax needed by the V formatter
+	is_meta               bool // execute explicit compile-time V code in the optional vmeta compiler
+	meta_limit            u64 = 1_000_000 // maximum interpreter steps per compile-time expression
 	migrate_json2         bool // rewrite supported legacy json calls while formatting
 	is_livemain           bool
 	is_liveshared         bool
@@ -282,7 +284,7 @@ pub fn option_may_consume_value(option string) bool {
 		'-cov', '-coverage', '-profile-fns', '-run-only', '-exclude', '-file-list', '-test-runner',
 		'-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines', '-generate-c-project',
 		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
-		'-message-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++',
+		'-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++',
 		'-checker-match-exhaustive-cutoff-limit', '-o', '-output', '-b', '-backend', '-compile-backend',
 		'--compile-backend', '-path', '-bare-builtin-dir', '-custom-prelude', '-raw-vsh-tmp-prefix',
 		'-cmain', '-line-info', '-memory-limit', '--memory-limit']

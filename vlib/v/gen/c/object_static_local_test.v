@@ -58,6 +58,24 @@ fn test_clang_objects_keep_static_locals_and_private_storage_separate() {
 	root := os.join_path(os.vtmp_dir(), 'object_static_locals_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	host_source := os.join_path(root, 'host.c')
+	os.write_file(host_source, 'extern int first_public, second_public;
+extern int first_next(void), second_next(void);
+int main(void) {
+    if (first_public != 7 || second_public != 7) return 1;
+    first_public = 19;
+    second_public = 23;
+    if (first_next() != 208) return 2;
+    if (first_next() != 211) return 3;
+    if (second_next() != 212) return 4;
+    if (first_next() != 214) return 5;
+    if (second_next() != 215) return 6;
+    return 0;
+}
+')!
+	host_object := os.join_path(root, 'host.o')
+	compiled_host := os.exec([cc, '-c', host_source, '-o', host_object])
+	assert compiled_host.exit_code == 0, compiled_host.output
 	mut all_objects := []string{cap: 4}
 	for profile in [false, true] {
 		dir := os.join_path(root, 'profile_${profile}')
@@ -116,23 +134,8 @@ fn next() i32 {
 			assert compiled.exit_code == 0, compiled.output
 			objects << object
 		}
-		host := os.join_path(dir, 'host.c')
-		os.write_file(host, 'extern int first_public, second_public;
-extern int first_next(void), second_next(void);
-int main(void) {
-    if (first_public != 7 || second_public != 7) return 1;
-    first_public = 19;
-    second_public = 23;
-    if (first_next() != 208) return 2;
-    if (first_next() != 211) return 3;
-    if (second_next() != 212) return 4;
-    if (first_next() != 214) return 5;
-    if (second_next() != 215) return 6;
-    return 0;
-}
-')!
 		executable := os.join_path(dir, 'host')
-		linked := os.exec([cc, '-o', executable, host, objects[0], objects[1], '-lm', '-lpthread'])
+		linked := os.exec([cc, '-o', executable, host_object, objects[0], objects[1], '-lm', '-lpthread'])
 		assert linked.exit_code == 0, 'profile=${profile}: ${linked.output}'
 		run := os.exec([executable])
 		assert run.exit_code == 0, 'profile=${profile}: ${run.output}'

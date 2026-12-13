@@ -754,7 +754,7 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 	return
 }
 
-// handle_route_panic builds the fallback response after a route handler panics.
+// handle_route_panic builds the fallback response after a handler or middleware panics.
 // It is specialized by context type, so this reset is emitted once per context
 // type instead of once per controller type.
 fn handle_route_panic[X](mut user_context X, path string, msg string) {
@@ -779,6 +779,14 @@ fn handle_route_panic[X](mut user_context X, path string, msg string) {
 
 // finish_route runs after-handlers once per request, shared by context type.
 fn finish_route[X](dispatch RouteDispatch, mut user_context X, route Route, path string, not_found bool, middleware_has_sent_response bool) {
+	// This runs inside dispatch_route's recovery defer, so that defer cannot
+	// recover a new panic from an after-middleware. Recover here instead, then
+	// let dispatch_route finish releasing this request's throttle leases.
+	defer {
+		if msg := recover() {
+			handle_route_panic[X](mut user_context, path, msg)
+		}
+	}
 	// execute middleware functions after veb is done and before the response is send
 	mut was_done := true
 	if dispatch.global_handlers_after != unsafe { nil } {

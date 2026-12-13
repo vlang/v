@@ -2,6 +2,7 @@
 import io
 import net
 import net.http
+import strings
 import time
 import veb
 
@@ -72,7 +73,7 @@ fn put(port int, size int) !http.Response {
 	return http.fetch(
 		url:    'http://127.0.0.1:${port}/upload'
 		method: .put
-		data:   'x'.repeat(size)
+		data:   strings.repeat(`x`, size)
 	)
 }
 

@@ -1,13 +1,20 @@
 module pem
 
+const folded_header_body = 'Hello, PEM!'
+const decoded_body = 'ABCDEF'
+// The comparisons only read these fixture bytes.
+const decoded_body_bytes = unsafe { decoded_body.str.vbytes(decoded_body.len) }
+
 fn test_encoded_folded_headers_round_trip_with_lf_and_crlf() {
+	// Encoding only reads the body.
+	data := unsafe { folded_header_body.str.vbytes(folded_header_body.len) }
 	original := Block{
 		block_type: 'TEST'
 		headers:    {
 			'Proc-Type': ['4,ENCRYPTED']
 			'Key-Info':  ['DES-ECB,RSA-MD2,9FD3AAD2F2691B9A']
 		}
-		data:       'Hello, PEM!'.bytes()
+		data:       data
 	}
 	for ending in ['\n', '\r\n'] {
 		for width in [16, 32] {
@@ -33,7 +40,7 @@ fn test_lf_header_separator_precedes_crlf_blank_lines_in_body() {
 	assert block.headers == {
 		'Proc-Type': ['4,ENCRYPTED']
 	}
-	assert block.data == 'ABCDEF'.bytes()
+	assert block.data == decoded_body_bytes
 }
 
 fn test_crlf_folded_headers_do_not_bypass_body_validation() {
@@ -51,7 +58,7 @@ fn test_blank_lines_in_headerless_body_with_lf_and_crlf() {
 			return
 		}
 		assert block.headers.len == 0
-		assert block.data == 'ABCDEF'.bytes()
+		assert block.data == decoded_body_bytes
 		assert rest == ending
 	}
 }
@@ -65,7 +72,7 @@ fn test_crlf_body_blank_line_does_not_extend_an_inline_header() {
 	assert block.headers == {
 		'Proc-Type': ['4,ENCRYPTED']
 	}
-	assert block.data == 'ABCDEF'.bytes()
+	assert block.data == decoded_body_bytes
 	assert rest == '\r\n'
 }
 
@@ -78,7 +85,7 @@ fn test_crlf_indented_folded_header_with_inline_value() {
 	assert block.headers == {
 		'Key-Info': ['DES-ECB,RSA-MD2,9FD3AAD2F2691B9A']
 	}
-	assert block.data == 'ABC'.bytes()
+	assert block.data == decoded_body_bytes[..3]
 }
 
 fn test_crlf_unindented_continuation_after_a_comma() {
@@ -92,7 +99,7 @@ fn test_crlf_unindented_continuation_after_a_comma() {
 		'Key-Info': ['RSA,I3rRIGXUwGrtiUm/']
 		'MIC-Info': ['RSA-MD5,RSA,jV2OfH+n']
 	}
-	assert block.data == 'ABC'.bytes()
+	assert block.data == decoded_body_bytes[..3]
 }
 
 fn test_lf_headers_with_a_crlf_blank_line() {
@@ -104,7 +111,7 @@ fn test_lf_headers_with_a_crlf_blank_line() {
 	assert block.headers == {
 		'Key-Info': ['9FD3AAD2F2691B9A']
 	}
-	assert block.data == 'ABC'.bytes()
+	assert block.data == decoded_body_bytes[..3]
 }
 
 fn test_empty_block_keeps_header_like_trailing_input() {
@@ -135,6 +142,6 @@ fn test_empty_block_followed_by_a_block_with_headers() {
 		assert block.headers == {
 			'Proc-Type': ['4,ENCRYPTED']
 		}
-		assert block.data == 'DEF'.bytes()
+		assert block.data == decoded_body_bytes[3..]
 	}
 }

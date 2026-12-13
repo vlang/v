@@ -280,11 +280,16 @@ const test_cases = [
 ]
 
 fn test_various_test_cases() {
+	mut input_bytes := [chunk_size]u8{}
+	// Each case uses a writable view sized to its original input.
+	mut buffer := unsafe { (&input_bytes[0]).vbytes(input_bytes.len) }
 	for test_case in test_cases {
 		mut chunk := Chunk{}
 		input := test_case.input
-		chunk.process_input(input.input_string.bytes(), input.key_words, input.chunk_number,
-			input.flags, true)
+		// Writing the case input should update the reusable buffer directly.
+		mut data := unsafe { buffer[..input.input_string.len] }
+		copy(mut data, input.input_string)
+		chunk.process_input(data, input.key_words, input.chunk_number, input.flags, true)
 
 		results := test_case.results
 		assert chunk.chunk_number == results.chunk_number

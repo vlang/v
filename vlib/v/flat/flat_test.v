@@ -487,6 +487,19 @@ fn test_replacing_a_node_before_the_first_parent_lookup_of_a_worker() {
 	assert worker.parent(replacement) == outer
 }
 
+fn test_installing_a_dense_parent_index_replaces_an_unmaterialized_fork() {
+	mut base := FlatAst.new()
+	original := base.add_val(.ident, 'original')
+	replacement := base.add_val(.ident, 'replacement')
+	outer := parents_test_paren(mut base, original)
+	mut worker := parents_test_worker(&base)
+	worker.children[0] = replacement
+	worker.install_parent_index([empty_node, outer, empty_node])
+	assert worker.parent(original) == empty_node
+	assert worker.parent(replacement) == outer
+	assert base.parent(original) == outer
+}
+
 fn test_forked_tree_starts_from_the_parents_of_its_base() {
 	mut base := FlatAst.new()
 	leaf := base.add_val(.ident, 'leaf')

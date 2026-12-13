@@ -2552,6 +2552,28 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		}
 	}
 	node := tc.a.nodes[idx]
+	$if vmeta ? {
+		if node.kind == .paren && node.value in ['__v3_comptime', '__v3_comptime_value'] {
+			// Check every source expression normally, including its call arguments and
+			// generic instances, but do not make compile-time calls runtime dependencies.
+			if node.value == '__v3_comptime_value' && node.children_count == 2 {
+				tc.check_node(tc.a.child(&node, 0))
+			}
+			if node.children_count > 0 {
+				fn_id := tc.fn_context.node_id
+				method_count := tc.method_values_by_fn[fn_id].len
+				tc.meta_evaluation_depth++
+				tc.check_node(tc.a.child(&node, node.children_count - 1))
+				tc.meta_evaluation_depth--
+				if method_count == 0 {
+					tc.method_values_by_fn.delete(fn_id)
+				} else {
+					tc.method_values_by_fn[fn_id] = tc.method_values_by_fn[fn_id][..method_count]
+				}
+			}
+			return
+		}
+	}
 	kind_id := node_kind_id(node)
 	// A function literal's return type names its own parameters; it is checked
 	// after they are bound, in check_fn_literal.
@@ -4255,6 +4277,9 @@ fn (mut tc TypeChecker) record_implicit_slice_clone_notice(id flat.NodeId) {
 	if node.kind != .index || node.value != 'range' || node.children_count < 1 {
 		return
 	}
+	// Keep the mutability decision for generic slices whose concrete type is not
+	// known yet, and for files whose notices are suppressed.
+	tc.a.nodes[int(id)].flags |= flat.node_flag_implicit_slice_clone
 	// Only array slices are implicitly cloned. `s[..n]` on a string or on a
 	// map/struct index yields no hidden copy, so reporting one there is wrong.
 	if unalias_type(tc.resolve_type(id)) !is Array {
@@ -8126,6 +8151,11 @@ fn (tc &TypeChecker) interface_pointer_source_root_is_local(id flat.NodeId) bool
 }
 
 fn (mut tc TypeChecker) check_comptime_if(id flat.NodeId, node flat.Node) {
+	$if vmeta ? {
+		// A later check may invalidate an earlier choice. Keep an unresolved
+		// entry too, so parallel workers propagate that change to the master.
+		tc.meta_comptime_branches[int(id)] = -1
+	}
 	metadata := node.generic_params()
 	if metadata.len > 0 && metadata[0] == '__v3_comptime_match' {
 		if tc.check_comptime_match_diagnostics(id, node) {
@@ -8149,6 +8179,11 @@ fn (mut tc TypeChecker) check_comptime_if(id flat.NodeId, node flat.Node) {
 		return
 	}
 	branch_index := if take_then { 0 } else { 1 }
+	$if vmeta ? {
+		// Capture the choice while the surrounding scope, generic bindings,
+		// and smartcasts are still available. Deferred evaluation reuses it.
+		tc.meta_comptime_branches[int(id)] = branch_index
+	}
 	if tc.cross_target_prefs != unsafe { nil } && comptime_cond_has_target_flag(node.value) {
 		for i in 0 .. node.children_count {
 			if i != branch_index {
