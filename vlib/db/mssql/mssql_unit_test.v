@@ -135,6 +135,54 @@ fn test_has_output_clause_rejects_plain_batches() {
 	assert !has_output_clause('INSERT INTO "t" ("output", "inserted") VALUES (?, ?)')
 }
 
+fn test_has_output_clause_accepts_any_output_expression() {
+	// The output list need not start with INSERTED/DELETED.
+	assert has_output_clause('INSERT INTO "t" ("n") OUTPUT $action, INSERTED."id" VALUES (1)')
+	assert has_output_clause('INSERT INTO "t" ("n") OUTPUT UPPER(INSERTED."name") VALUES (1)')
+	assert has_output_clause('INSERT INTO "t" ("n") OUTPUT (INSERTED."id") VALUES (1)')
+	assert has_output_clause('INSERT INTO "t" ("n") OUTPUT INSERTED.* VALUES (1)')
+	assert has_output_clause('INSERT INTO "t" ("n") OUTPUT DELETED."id" INTO @ids VALUES (1)')
+}
+
+fn test_has_output_clause_skips_comments() {
+	// A commented-out OUTPUT is not a clause.
+	assert !has_output_clause('INSERT INTO "t" ("n") -- OUTPUT INSERTED."id"\nVALUES (1)')
+	assert !has_output_clause('INSERT INTO "t" ("n") /* OUTPUT INSERTED."id" */ VALUES (1)')
+	// A comment between the keyword and its list does not hide the clause.
+	assert has_output_clause('INSERT INTO "t" ("n") OUTPUT /* row */ INSERTED."id" VALUES (1)')
+	assert has_output_clause('INSERT INTO "t" ("n") OUTPUT -- row\nINSERTED."id" VALUES (1)')
+	// Block comments nest in T-SQL.
+	assert !has_output_clause('INSERT INTO "t" /* a /* OUTPUT */ b */ ("n") VALUES (1)')
+}
+
+fn test_has_output_clause_handles_escaped_identifier_delimiters() {
+	// The closing delimiter is escaped by doubling: `]]` inside [...], `""`
+	// inside "...". Both identifiers contain `output`.
+	assert !has_output_clause('INSERT INTO [out]]put] ("n") VALUES (1)')
+	assert !has_output_clause('INSERT INTO "out""put" ("n") VALUES (1)')
+	// The escaped identifier does not swallow the real clause after it.
+	assert has_output_clause('INSERT INTO [out]]put] ("n") OUTPUT INSERTED."id" VALUES (1)')
+}
+
+fn test_exec_batch_preserves_output_result_sets() {
+	// Driver-level regression: the exact text exec sends to ODBC must stay
+	// unchanged for row-returning batches, so their result set is preserved.
+	for q in [
+		'INSERT INTO "t" ("n") OUTPUT INSERTED."id" VALUES (1)',
+		'INSERT INTO "t" ("n") OUTPUT $action, INSERTED."id" VALUES (1)',
+		'INSERT INTO "t" ("n") OUTPUT UPPER(INSERTED."name") VALUES (1)',
+		'INSERT INTO "t" ("n") OUTPUT (INSERTED."id") VALUES (1)',
+		'INSERT INTO "t" ("n") OUTPUT INSERTED.* VALUES (1)',
+		'INSERT INTO "t" ("n") OUTPUT DELETED."id" INTO @ids VALUES (1)',
+		'INSERT INTO "t" ("n") OUTPUT /* row */ INSERTED."id" VALUES (1)',
+	] {
+		assert exec_batch_query(q) == q, q
+	}
+	// Plain INSERTs still capture the identity in the same batch.
+	plain := 'INSERT INTO "t" ("n") VALUES (?)'
+	assert exec_batch_query(plain) == '${plain}; SELECT SCOPE_IDENTITY()'
+}
+
 fn test_output_inserts_skip_identity_capture() {
 	// Plain INSERTs still take the identity-capture path.
 	assert is_identity_insert('INSERT INTO "t" ("n") VALUES (?)')
