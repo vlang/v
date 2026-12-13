@@ -1,22 +1,16 @@
-// vtest build: !musl?
-import gg
+import v.tests.testdata.c_interop
 
-struct Game {
+struct Holder {
 mut:
-	gg ?gg.Context
+	record ?c_interop.Record
 }
 
 fn test_c_struct_with_reserved_field_name() {
-	mut game := Game{
-		gg: none
+	mut holder := Holder{
+		record: none
 	}
-	mut cont := gg.new_context(
-		bg_color:     gg.rgb(174, 198, 255)
-		width:        600
-		height:       400
-		window_title: 'Polygons'
-	)
-	game.gg = cont
-	game.gg?.str()
-	assert true
+	holder.record = c_interop.new_record(7, 13)
+	text := holder.record?.str()
+	assert text.contains('type: 7')
+	assert text.contains('module: 13')
 }

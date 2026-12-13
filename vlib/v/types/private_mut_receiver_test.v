@@ -2,6 +2,22 @@ module main
 
 import os
 
+fn private_receiver_compiler_args() []string {
+	mut args := [@VEXE]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			args << ['-gc', 'none']
+		}
+		$if glibc ? {
+			if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+				args << ['-d', 'glibc']
+			}
+		}
+	}
+	return args
+}
+
 const private_receiver_module = 'module counter
 
 pub struct Counter {
@@ -69,7 +85,7 @@ fn check_os_command() {
 		calls << 'check_${name}()'
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'fn main() { ${calls.join('; ')} }\n')!
-	result := os.exec([@VEXE, '-check', root])
+	result := os.exec([...private_receiver_compiler_args(), '-check', root])
 	assert result.exit_code != 0, result.output
 	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 	for name in cases.keys() {
@@ -105,7 +121,7 @@ fn main() {
  check_pointer_receiver()
 }
 ')!
-	result := os.exec([@VEXE, 'run', path])
+	result := os.exec([...private_receiver_compiler_args(), 'run', path])
 	assert result.exit_code == 0, result.output
 	assert result.output.split_into_lines() == ['ok', 'ok'], result.output
 }

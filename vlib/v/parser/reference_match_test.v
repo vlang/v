@@ -4,11 +4,13 @@ import v.pref
 import v.token
 
 fn test_reference_match_patterns_keep_generic_types() {
+	path := 'pattern.v'
+	mut p := Parser.new(pref.new_preferences())
+	mut files := token.FileSet.new()
 	for name in ['&Entry[int]', '&&Entry[int]', '&mod.Entry[int]'] {
 		source := '${name} {}'
-		mut p := Parser.new(pref.new_preferences())
-		mut files := token.FileSet.new()
-		file := files.add_file('pattern.v', source.len)
+		file := files.add_file(path, source.len)
+		p.reset_file_state(path)
 		p.s.init(file, source)
 		p.next()
 		id := p.match_branch_cond()

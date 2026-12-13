@@ -31,9 +31,9 @@ fn test_nil_for_c_pointer_to_pointer_arg_emits_null() {
 
 	c_code := os.read_file(c_path) or { panic(err) }
 	compact := c_code.replace('\t', '').replace(' ', '').replace('\n', '')
-	assert compact.contains('take_charptrptr(NULL);'), c_code
+	assert compact.contains('take_charptrptr(V_NULL);'), c_code
 	assert !compact.contains('take_charptrptr((char*)(0));'), c_code
-	assert compact.contains('take_charptr(NULL);'), c_code
-	assert compact.contains('take_voidptr(NULL);'), c_code
+	assert compact.contains('take_charptr(V_NULL);'), c_code
+	assert compact.contains('take_voidptr(V_NULL);'), c_code
 	assert !compact.contains('&NULL'), c_code
 }

@@ -3,6 +3,19 @@ module types
 import os
 import v.flat
 
+fn run_attribute_narrowing_check(input string, flags ...string) os.Result {
+	mut compiler := [@VEXE]
+	$if linux && glibc ? {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			compiler << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
+		}
+	}
+	return os.exec([...compiler, ...flags, '-check', input])
+}
+
 const attribute_narrowing_prefix = "@[attribute]
 struct Route { path string }
 @[attribute]
@@ -32,7 +45,7 @@ fn check_attribute_narrowing_source(body string) os.Result {
 	os.write_file(path, attribute_narrowing_prefix + '\nfn main() {\n' + body + '\n}\n') or {
 		panic(err)
 	}
-	return os.exec([@VEXE, '-check', path])
+	return run_attribute_narrowing_check(path)
 }
 
 struct AttributeNarrowingProbe {
@@ -57,7 +70,7 @@ fn check_case_${i}() {
 	}
 	os.write_file(os.join_path(root, 'main.v'), attribute_narrowing_prefix + '\nfn main() {\n' +
 		calls.join('\n') + '\n}\n')!
-	result := os.exec([@VEXE, '-nocolor', '-check', root])
+	result := run_attribute_narrowing_check(root, '-nocolor')
 	assert result.exit_code != 0, result.output
 	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 	for i, probe in probes {
@@ -78,6 +91,30 @@ fn test_attribute_narrowing_checks_every_expression_shape() {
 	unknown := check_attribute_narrowing_source('$for attr in target.attributes {\nx := attr.missing\nprintln(x)\n}')
 	assert unknown.exit_code != 0
 	assert unknown.output.contains('unknown field `missing` from attr'), unknown.output
+}
+
+fn test_nonrepeatable_attribute_identity_uses_the_imported_schema() {
+	root := os.join_path(os.vtmp_dir(), 'attribute_import_aliases_${os.getpid()}')
+	schema_dir := os.join_path(root, 'schema')
+	os.mkdir_all(schema_dir)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(schema_dir, 'schema.v'), 'module schema
+
+@[attribute]
+pub struct Once {}
+')!
+	path := os.join_path(root, 'main.v')
+	os.write_file(path, 'import schema as left
+import schema as right
+
+@[left.Once; right.Once]
+fn main() {}
+')!
+	result := os.exec([@VEXE, '-check', path])
+	assert result.exit_code != 0, result.output
+	assert result.output.contains(':4:14: error: duplicate attribute `right.Once`'), result.output
 }
 
 fn test_attribute_narrowing_tracks_boolean_branches_and_field_types() {

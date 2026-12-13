@@ -2,21 +2,23 @@ module huffman
 
 // The worked example from RFC 1951 §3.2.2: symbols A..H with these lengths
 // produce these exact canonical (MSB-first) codes.
+const canonical_lengths = [3, 3, 3, 3, 3, 2, 4, 4]
+const canonical_max_bits = 4
+const canonical_msb_codes = [u32(0b010), 0b011, 0b100, 0b101, 0b110, 0b00, 0b1110, 0b1111]
+const canonical_lsb_codes = [u32(0b010), 0b110, 0b001, 0b101, 0b011, 0b00, 0b0111, 0b1111]!
+
 fn test_rfc1951_canonical_example() {
-	lengths := [3, 3, 3, 3, 3, 2, 4, 4] // A B C D E F G H
-	t := build(lengths: lengths, max_bits: 4, bit_order: .msb_first)!
-	expected := [u32(0b010), 0b011, 0b100, 0b101, 0b110, 0b00, 0b1110, 0b1111]
-	assert t.codes == expected
-	assert t.lengths == lengths
-	assert t.max_bits == 4
+	t := build(lengths: canonical_lengths, max_bits: canonical_max_bits, bit_order: .msb_first)!
+	assert t.codes == canonical_msb_codes
+	assert t.lengths == canonical_lengths
+	assert t.max_bits == canonical_max_bits
 }
 
 fn test_lsb_first_reverses_each_code() {
-	lengths := [3, 3, 3, 3, 3, 2, 4, 4]
-	msb := build(lengths: lengths, max_bits: 4, bit_order: .msb_first)!
-	lsb := build(lengths: lengths, max_bits: 4, bit_order: .lsb_first)!
+	msb := build(lengths: canonical_lengths, max_bits: canonical_max_bits, bit_order: .msb_first)!
+	lsb := build(lengths: canonical_lengths, max_bits: canonical_max_bits, bit_order: .lsb_first)!
 	// Each LSB code is the MSB code bit-reversed within its length.
-	for sym, l in lengths {
+	for sym, l in canonical_lengths {
 		assert lsb.codes[sym] == bit_reverse(msb.codes[sym], l)
 	}
 	// e.g. F (len 2, code 00) is unchanged; A (len 3, 010) -> 010 reversed.
@@ -26,14 +28,16 @@ fn test_lsb_first_reverses_each_code() {
 }
 
 fn test_flat_table_round_trips_lsb() {
-	lengths := [3, 3, 3, 3, 3, 2, 4, 4]
-	t := build(lengths: lengths, max_bits: 4, bit_order: .lsb_first)!
-	table := flat_table(lengths: lengths, max_bits: 4, bit_order: .lsb_first)!
-	assert table.len == 1 << 4
+	table := flat_table(
+		lengths:   canonical_lengths
+		max_bits:  canonical_max_bits
+		bit_order: .lsb_first
+	)!
+	assert table.len == 1 << canonical_max_bits
 	// Every symbol must decode back from its code in every don't-care variant.
-	for sym, l in lengths {
+	for sym, l in canonical_lengths {
 		step := 1 << l
-		mut idx := int(t.codes[sym])
+		mut idx := int(canonical_lsb_codes[sym])
 		for idx < table.len {
 			entry := table[idx]
 			assert entry != flat_invalid_entry
@@ -47,13 +51,15 @@ fn test_flat_table_round_trips_lsb() {
 fn test_flat_table_round_trips_msb() {
 	// MSB-first flat table: a code of length l fills the contiguous block whose
 	// high l bits equal the code (the low max_bits-l bits are don't-cares).
-	lengths := [3, 3, 3, 3, 3, 2, 4, 4]
-	t := build(lengths: lengths, max_bits: 4, bit_order: .msb_first)!
-	table := flat_table(lengths: lengths, max_bits: 4, bit_order: .msb_first)!
-	assert table.len == 1 << 4
-	for sym, l in lengths {
-		block := 1 << (t.max_bits - l)
-		base := int(t.codes[sym]) * block
+	table := flat_table(
+		lengths:   canonical_lengths
+		max_bits:  canonical_max_bits
+		bit_order: .msb_first
+	)!
+	assert table.len == 1 << canonical_max_bits
+	for sym, l in canonical_lengths {
+		block := 1 << (canonical_max_bits - l)
+		base := int(canonical_msb_codes[sym]) * block
 		for k in 0 .. block {
 			entry := table[base + k]
 			assert entry != flat_invalid_entry

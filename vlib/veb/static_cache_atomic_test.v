@@ -51,3 +51,13 @@ fn test_static_cache_replacement_preserves_open_readers() ! {
 		assert os.ls(os.dir(first.return_file))!.all(!it.ends_with('.tmp'))
 	}
 }
+
+fn test_static_cache_publishes_binary_bytes_verbatim() ! {
+	root := os.join_path(os.vtmp_dir(), 'veb_cache_binary_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	path := os.join_path(root, 'content.gz')
+	data := [u8(0x00), 0x0a, 0x0d, 0x0a, 0xff]
+	write_static_compression_cache(path, data)!
+	assert os.read_bytes(path)! == data
+}

@@ -1,6 +1,23 @@
 import os
 import time
 
+fn compile_variant_review(input string, binary string, check_only bool) os.Result {
+	mut args := [@VEXE]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] && !check_only {
+			args << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Keep the inferred define order to share the module cache.
+			args << '-glibc'
+		}
+	}
+	args << if check_only { ['-no-builtin', '-check', input] } else { ['-o', binary, input] }
+	return os.exec(args)
+}
+
 fn run_variant_review_case(name string, source string, check_only bool) {
 	check_variant_review_case(name, source, check_only, '')
 }
@@ -12,8 +29,7 @@ fn check_variant_review_case(name string, source string, check_only bool, expect
 	path := os.join_path(root, 'main.v')
 	binary := os.join_path(root, 'main')
 	os.write_file(path, source) or { panic(err) }
-	args := if check_only { [@VEXE, '-check', path] } else { [@VEXE, '-o', binary, path] }
-	compiled := os.exec(args)
+	compiled := compile_variant_review(path, binary, check_only)
 	if expected_error != '' {
 		assert compiled.exit_code != 0, compiled.output
 		assert compiled.output.contains(expected_error), compiled.output
@@ -60,8 +76,7 @@ fn run_variant_review_cases(name string, cases []VariantReviewCase) {
 			panic(err)
 		}
 		binary := os.join_path(root, 'main')
-		args := if check_only { [@VEXE, '-check', root] } else { [@VEXE, '-o', binary, root] }
-		compiled := os.exec(args)
+		compiled := compile_variant_review(root, binary, check_only)
 		assert compiled.exit_code == 0, compiled.output
 		if !check_only {
 			result := os.exec([binary])
@@ -146,7 +161,7 @@ fn main() {
 			message: 'type `Record` has no field named `missing`'
 		},
 		VariantReturnRejection{
-			source:  option_guard_source.replace('return payload\n', 'return payload.len ${rejected_return_marker}\n')
+			source:  option_guard_source.replace('println(variant.typ)', '_ = variant.typ').replace('return payload\n', 'return payload.len ${rejected_return_marker}\n')
 			message: '`int` has no property `len`'
 		},
 	]
@@ -367,7 +382,7 @@ fn extract(value Choice) int {
 			$if variant.typ is Named {
 				match value {
 					Record {
-						println(variant.typ)
+						_ = variant.typ
 						return value.x
 					}
 					else {}
@@ -515,7 +530,7 @@ fn main() {
 		source:  source.replace_once('return value\n', 'return value.len ${rejected_return_marker}\n')
 		message: '`int` has no property `len`'
 	}
-	scoped := source.all_before('fn main()').replace('fn extract(value Choice) int', 'fn extract(value Choice, enabled bool) int').replace('if value == none { return 0 }', 'if enabled {\n\t\t\t\t\tif value == none { return 0 }\n\t\t\t\t\tprintln(variant.typ)\n\t\t\t\t}') + 'fn main() { _ = extract(Choice(?int(none)), false) }'
+	scoped := source.all_before('fn main()').replace('fn extract(value Choice) int', 'fn extract(value Choice, enabled bool) int').replace('if value == none { return 0 }', 'if enabled {\n\t\t\t\t\tif value == none { return 0 }\n\t\t\t\t\t_ = variant.typ\n\t\t\t\t}') + 'fn main() { _ = extract(Choice(?int(none)), false) }'
 	rejections << VariantReturnRejection{
 		source:  scoped.replace_once('return value\n',
 			'return value ${rejected_return_marker}\n')

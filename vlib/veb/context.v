@@ -3,10 +3,10 @@ module veb
 import compress.gzip
 import compress.zstd
 import hash
-import io.util
 import net
 import net.http
 import os
+import rand
 import time
 import json2 as json
 
@@ -519,7 +519,11 @@ fn static_compression_cache_path(file_path string, ext string) string {
 	app_dir_name := sanitize_cache_path_component(os.base(os.getwd()))
 	static_dir_name := sanitize_cache_path_component(os.base(os.dir(real_file_path)))
 	file_name := sanitize_cache_path_component(os.file_name(real_file_path))
-	return os.join_path(os.cache_dir(), 'veb', 'static_compression', app_dir_name, static_dir_name,
+	// Resolve the same location as os.cache_dir() without its directory-creation panic.
+	// Cache writes already handle directory errors by serving the response from memory.
+	cache_home := os.getenv('XDG_CACHE_HOME')
+	cache_root := if cache_home != '' { cache_home } else { os.join_path(os.home_dir(), '.cache') }
+	return os.join_path(cache_root, 'veb', 'static_compression', app_dir_name, static_dir_name,
 		'${file_name}.${path_hash}${ext}')
 }
 
@@ -567,10 +571,8 @@ fn write_static_compression_cache(compressed_path string, compressed []u8) ! {
 	if os.is_dir(compressed_path) {
 		return error('cache path is a directory')
 	}
-	mut file, temporary_path := util.temp_file(
-		path:    os.dir(compressed_path)
-		pattern: '.veb-compressed-*.tmp'
-	)!
+	temporary_path := os.join_path(os.dir(compressed_path), '.veb-compressed-${rand.uuid_v4()}.tmp')
+	mut file := os.open_file(temporary_path, 'wbx', 0o600)!
 	defer {
 		file.close()
 		os.rm(temporary_path) or {}

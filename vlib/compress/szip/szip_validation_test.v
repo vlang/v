@@ -178,6 +178,7 @@ fn test_entries_with_data_descriptors_roundtrip() {
 		assert validation_u16(flushed, 6) == 0x0800
 		assert validation_u16(flushed, flushed_central + 8) == 0x0800
 		mut reader := szip.open(path, .no_compression, .read_only)!
+		defer { reader.close() }
 		reader.open_entry('résumé/東京.txt')!
 		reader.read_entry_buf(contents.data, contents.len)!
 		assert contents.bytestr() == 'archive contents'.repeat(20)
@@ -229,6 +230,7 @@ fn test_append_preserves_existing_name_encoding() {
 		assert validation_u16(bytes, new_central + 8) == expected
 		assert bytes[30..30 + 'résumé/東京.txt'.len] == original[30..30 + 'résumé/東京.txt'.len]
 		mut reader := szip.open(path, .no_compression, .read_only)!
+		defer { reader.close() }
 		reader.open_entry('new.txt')!
 		mut contents := []u8{len: int(reader.size())}
 		reader.read_entry_buf(contents.data, contents.len)!

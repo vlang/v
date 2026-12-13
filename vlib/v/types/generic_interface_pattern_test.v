@@ -203,8 +203,20 @@ fn main() {
 		}
 	}
 	binary := os.join_path(root, 'probe' + $if windows { '.exe' } $else { '' })
+	mut compiler := [@VEXE, '-no-retry-compilation']
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			compiler << ['-gc', 'none']
+		}
+		$if glibc ? {
+			if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+				compiler << '-glibc'
+			}
+		}
+	}
 	for flags in compilers {
-		mut args := [@VEXE, '-no-retry-compilation']
+		mut args := compiler.clone()
 		args << flags
 		args << ['-o', binary, root]
 		built := os.exec(args)
