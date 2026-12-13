@@ -2798,6 +2798,33 @@ fn test_v3_explicit_opt_level_survives_no_prod_options() {
 	assert '-flto' !in plan.before_inputs, plan.before_inputs.str()
 }
 
+fn test_windows_clang_prod_defaults_to_lld_only_for_lto_links() {
+	prod := V3CCompilerFlagOptions{
+		target_os:  'windows'
+		c_compiler: 'clang'
+		is_prod:    true
+	}
+	plan := v3_c_compiler_flag_plan(prod)
+	assert '-flto' in plan.before_inputs
+	assert '-fuse-ld=lld' in plan.before_inputs
+	for options in [
+		V3CCompilerFlagOptions{ ...prod, is_prod: false },
+		V3CCompilerFlagOptions{ ...prod, no_prod_options: true },
+		V3CCompilerFlagOptions{ ...prod, is_o: true },
+		V3CCompilerFlagOptions{ ...prod, is_shared: true },
+		V3CCompilerFlagOptions{ ...prod, parallel_cc: true },
+		V3CCompilerFlagOptions{ ...prod, race: true },
+		V3CCompilerFlagOptions{ ...prod, c_compiler: 'gcc' },
+		V3CCompilerFlagOptions{ ...prod, target_os: 'linux' },
+		V3CCompilerFlagOptions{ ...prod, environment_c_flags: ['-fuse-ld=bfd'] },
+		V3CCompilerFlagOptions{ ...prod, dependencies: ['-fuse-ld=bfd'] },
+		V3CCompilerFlagOptions{ ...prod, link_ld_flags: ['-fuse-ld=bfd'] },
+		V3CCompilerFlagOptions{ ...prod, link_ld_flags: ['--ld-path=custom.exe'] },
+	] {
+		assert '-fuse-ld=lld' !in v3_c_compiler_flag_plan(options).before_inputs
+	}
+}
+
 fn test_v3_parallel_selfhost_thin_lto() {
 	selfhost := V3CCompilerFlagOptions{
 		parallel_selfhost: true

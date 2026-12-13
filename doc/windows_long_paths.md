@@ -18,6 +18,8 @@ On a Windows host, V makes the Windows executables it builds declare `longPathAw
 * With a MinGW clang that links through LLD (`ld.lld`, `lld` or `lld-link`), as llvm-mingw's
   does, V links the same resource in an object of its own, as the last input of the link, so a
   manifest the program links itself (as an object or a `.res` file) applies instead, as before.
+  For Windows `-prod` links with Clang and `-flto`, V selects LLD so the linker can read
+  LLVM bitcode. An explicit `-fuse-ld=` or `--ld-path=` choice takes precedence.
   The resource is built for the machine that clang's name or flags select (`--target`, `-m32`,
   `-m64`), else for the machine of the host. V asks clang which linker it runs
   (`clang <flags> -###`) and records the answer under its temporary folder, for that clang

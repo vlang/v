@@ -5298,6 +5298,10 @@ fn v3_shared_exports_data_names(a &flat.FlatAst) []string {
 	return names
 }
 
+fn v3_has_explicit_linker(flags []string) bool {
+	return flags.any(it.starts_with('-fuse-ld=') || it.starts_with('--ld-path='))
+}
+
 fn v3_has_explicit_lto_flag(flags []string) bool {
 	return flags.any(it == '-flto' || it.starts_with('-flto=') || it == '-fno-lto')
 }
@@ -5343,6 +5347,15 @@ fn v3_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 		before_inputs << options.pic_flag
 	}
 	before_inputs << v3_windows_executable_linker_flags(options.target_os, options.c_compiler, options.is_shared, options.is_o, options.subsystem, options.windows_gui_app)
+	// MinGW's GNU ld cannot link the LLVM bitcode produced by Clang LTO.
+	// Only supply a default for links, respecting all explicit linker flags.
+	if options.target_os == 'windows' && options.c_compiler == 'clang' && options.is_prod
+		&& !options.is_o && '-flto' in before_inputs
+		&& !v3_has_explicit_linker(before_inputs)
+		&& !v3_has_explicit_linker(options.dependencies)
+		&& !v3_has_explicit_linker(options.link_ld_flags) {
+		before_inputs << '-fuse-ld=lld'
+	}
 	if options.c_compiler == 'msvc' {
 		before_inputs << v3_msvc_link_flags(options.target_os, options.is_shared, options.is_o,
 			options.subsystem, options.windows_gui_app)

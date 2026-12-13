@@ -98,6 +98,8 @@ from the compiler's default triple in those cases.
 
 The target and override behavior is covered by
 [windows_c_compiler_target_test.v](../../windows_c_compiler_target_test.v).
+See [Windows linker selection and manifests](../../../../../doc/windows_long_paths.md)
+for Clang production builds.
 
 The JS and native backends are incomplete. Do not use them to check whether
 portable V code compiles; use the `c` backend, and `$if` for the rest. See
