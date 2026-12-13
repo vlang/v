@@ -44,8 +44,9 @@ fn main() {
 
 ## Notes
 
-- Only one message direction is supported per context; create a separate
-  context for the other direction.
+- Senders can only seal and recipients can only open. Create a separate
+  context for the other direction. Copies share the same sequence counter.
+  Serialize access to a context and its copies.
 - The sequence number is limited to `u64`, so a context is good for at most
   `2^64 - 1` messages. RFC 9180 allows a sequence number shorter than the nonce.
 - The KEM is validated through `x.crypto.curve25519`, which rejects all-zero

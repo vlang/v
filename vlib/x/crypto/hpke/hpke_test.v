@@ -95,7 +95,7 @@ fn test_official_vectors() ! {
 
 		// Seal every vector message from the sender context, checking the
 		// nonce sequence along the way.
-		mut ctx_s := new_context(kem_id, kdf_id, aead_id, ks)
+		mut ctx_s := new_context(kem_id, kdf_id, aead_id, ks, true)
 		for e in v.encryptions {
 			aad := unhex(e.aad)
 			pt := unhex(e.pt)
@@ -247,4 +247,22 @@ fn test_invalid_parameters() ! {
 	assert ctx_s.export([]u8{}, 255 * 32)!.len == 255 * 32
 	assert export_error(&ctx_s, []u8{}, -1) != ''
 	assert export_error(&ctx_s, []u8{}, 255 * 32 + 1) != ''
+}
+
+fn test_context_direction_and_shared_sequence() ! {
+	kp := generate_key_pair(.dhkem_x25519_sha256)!
+	empty := []u8{}
+	sender, enc := setup_base_s(.dhkem_x25519_sha256, .hkdf_sha256, .aes128_gcm, kp.public_key, empty)!
+	mut first := sender
+	mut second := sender
+	mut recipient := setup_base_r(.dhkem_x25519_sha256, .hkdf_sha256, .aes128_gcm, enc, kp.secret_key, empty)!
+	if _ := recipient.seal(empty, empty) {
+		assert false, 'recipient sealed a message'
+	}
+	ct := first.seal(empty, empty)!
+	assert open_error(mut second, empty, ct).contains('only a recipient')
+	next := second.seal(empty, empty)!
+	assert ct != next
+	assert recipient.open(empty, ct)! == empty
+	assert recipient.open(empty, next)! == empty
 }

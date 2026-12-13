@@ -65,6 +65,7 @@ pub fn derive_key_pair(kem_id KemId, ikm []u8) !KeyPair {
 // nonce and the sequence number used to derive per-message nonces, plus the
 // exporter secret.
 pub struct Context {
+	sender  bool
 	kem_id  KemId
 	kdf_id  KdfId
 	aead_id AeadId
@@ -72,7 +73,12 @@ mut:
 	key             []u8
 	base_nonce      []u8
 	exporter_secret []u8
-	seq             u64
+	sequence        &Sequence
+}
+
+struct Sequence {
+mut:
+	value u64
 }
 
 // setup_base_s creates a sender context for base mode, encapsulating a fresh
@@ -82,7 +88,7 @@ pub fn setup_base_s(kem_id KemId, kdf_id KdfId, aead_id AeadId, pk_r []u8, info 
 	validate_suite(kem_id, kdf_id, aead_id)!
 	shared_secret, enc := kem_encap(pk_r)!
 	ks := key_schedule_base(kem_id, kdf_id, aead_id, shared_secret, info)!
-	return new_context(kem_id, kdf_id, aead_id, ks), enc
+	return new_context(kem_id, kdf_id, aead_id, ks, true), enc
 }
 
 // setup_base_r creates a recipient context for base mode from the encapsulated
@@ -91,26 +97,32 @@ pub fn setup_base_r(kem_id KemId, kdf_id KdfId, aead_id AeadId, enc []u8, sk_r [
 	validate_suite(kem_id, kdf_id, aead_id)!
 	shared_secret := kem_decap(enc, sk_r)!
 	ks := key_schedule_base(kem_id, kdf_id, aead_id, shared_secret, info)!
-	return new_context(kem_id, kdf_id, aead_id, ks)
+	return new_context(kem_id, kdf_id, aead_id, ks, false)
 }
 
 // seal encrypts and authenticates `plaintext` with `aad` and advances the
 // context's nonce sequence.
 pub fn (mut c Context) seal(aad []u8, plaintext []u8) ![]u8 {
+	if !c.sender {
+		return error('hpke: only a sender can seal')
+	}
 	c.check_seq()!
 	nonce := c.compute_nonce()
 	ciphertext := aead_seal(c.aead_id, c.key, nonce, aad, plaintext)!
-	c.seq++
+	c.sequence.value++
 	return ciphertext
 }
 
 // open decrypts and verifies `ciphertext` with `aad` and advances the context's
 // nonce sequence. It returns an error when authentication fails.
 pub fn (mut c Context) open(aad []u8, ciphertext []u8) ![]u8 {
+	if c.sender {
+		return error('hpke: only a recipient can open')
+	}
 	c.check_seq()!
 	nonce := c.compute_nonce()
 	plaintext := aead_open(c.aead_id, c.key, nonce, aad, ciphertext)!
-	c.seq++
+	c.sequence.value++
 	return plaintext
 }
 
@@ -125,7 +137,7 @@ pub fn (c &Context) export(exporter_context []u8, length int) ![]u8 {
 // number.
 fn (c &Context) compute_nonce() []u8 {
 	mut nonce := c.base_nonce.clone()
-	mut seq := c.seq
+	mut seq := c.sequence.value
 	mut i := nonce.len - 1
 	for seq > 0 && i >= 0 {
 		nonce[i] ^= u8(seq)
@@ -139,7 +151,7 @@ fn (c &Context) compute_nonce() []u8 {
 // sequence number is a u64 here, which RFC 9180, Section 5.2 explicitly allows
 // as a shorter-than-nonce sequence number padded with zeros on the left.
 fn (c &Context) check_seq() ! {
-	if c.seq == max_u64 {
+	if c.sequence.value == max_u64 {
 		return error('hpke: message limit reached')
 	}
 }
@@ -206,7 +218,7 @@ fn key_schedule_base(kem_id KemId, kdf_id KdfId, aead_id AeadId, shared_secret [
 }
 
 // new_context builds an encryption context from a key schedule result.
-fn new_context(kem_id KemId, kdf_id KdfId, aead_id AeadId, ks KeySchedule) Context {
+fn new_context(kem_id KemId, kdf_id KdfId, aead_id AeadId, ks KeySchedule, sender bool) Context {
 	return Context{
 		kem_id:          kem_id
 		kdf_id:          kdf_id
@@ -214,6 +226,7 @@ fn new_context(kem_id KemId, kdf_id KdfId, aead_id AeadId, ks KeySchedule) Conte
 		key:             ks.key
 		base_nonce:      ks.base_nonce
 		exporter_secret: ks.exporter_secret
-		seq:             0
+		sender:          sender
+		sequence:        &Sequence{}
 	}
 }
