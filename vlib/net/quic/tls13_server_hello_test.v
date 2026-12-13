@@ -33,6 +33,14 @@ fn test_parse_server_hello_matches_rfc8448_vector() {
 	}
 }
 
+fn build_test_u16_vector(data []u8) []u8 {
+	mut buf := []u8{cap: 2 + data.len}
+	buf << u8(data.len >> 8)
+	buf << u8(data.len)
+	buf << data
+	return buf
+}
+
 fn build_test_server_hello(random []u8, key_share_ext []u8, extra_extensions []u8) []u8 {
 	mut body := []u8{}
 	body << u8(0x03)
@@ -98,10 +106,7 @@ fn test_parse_server_hello_detects_hello_retry_request() {
 // ParsedHelloRetryRequest.
 fn test_parse_server_hello_hello_retry_request_cookie_only() {
 	cookie_value := [u8(9), 8, 7, 6, 5]
-	mut cookie_data := []u8{}
-	cookie_data << u8(cookie_value.len >> 8)
-	cookie_data << u8(cookie_value.len)
-	cookie_data << cookie_value
+	cookie_data := build_test_u16_vector(cookie_value)
 	cookie_ext := encode_extension(ext_cookie, cookie_data) or { panic(err) }
 	body := build_test_server_hello(hello_retry_request_random[..].clone(), []u8{}, cookie_ext)
 
@@ -121,10 +126,7 @@ fn test_parse_server_hello_hello_retry_request_cookie_only() {
 fn test_parse_server_hello_hello_retry_request_with_cookie() {
 	ks_ext := encode_extension(ext_key_share, [u8(0x00), 0x17]) or { panic(err) }
 	cookie_value := [u8(1), 2, 3, 4, 5]
-	mut cookie_data := []u8{}
-	cookie_data << u8(cookie_value.len >> 8)
-	cookie_data << u8(cookie_value.len)
-	cookie_data << cookie_value
+	cookie_data := build_test_u16_vector(cookie_value)
 	cookie_ext := encode_extension(ext_cookie, cookie_data) or { panic(err) }
 	body := build_test_server_hello(hello_retry_request_random[..].clone(), ks_ext, cookie_ext)
 
@@ -290,7 +292,7 @@ fn test_parse_extension_list_rejects_duplicate_extension() {
 	sv << u8(tls_version_1_3 >> 8)
 	sv << u8(tls_version_1_3)
 	sv_ext := encode_extension(ext_supported_versions, sv) or { panic(err) }
-	mut buf := []u8{}
+	mut buf := []u8{cap: 2 * sv_ext.len}
 	buf << sv_ext
 	buf << sv_ext
 	parse_extension_list(buf) or {
@@ -327,10 +329,7 @@ fn test_parse_encrypted_extensions_with_quic_transport_parameters() {
 		max_idle_timeout: 30000
 	}
 	ext := encode_quic_transport_parameters_extension(params)!
-	mut body := []u8{}
-	body << u8(ext.len >> 8)
-	body << u8(ext.len)
-	body << ext
+	body := build_test_u16_vector(ext)
 
 	extensions := parse_encrypted_extensions(body)!
 	found := find_extension(extensions, ext_quic_transport_parameters) or {
@@ -342,10 +341,7 @@ fn test_parse_encrypted_extensions_with_quic_transport_parameters() {
 
 fn test_parse_encrypted_extensions_rejects_early_data() {
 	ext := encode_extension(ext_early_data, []u8{}) or { panic(err) }
-	mut body := []u8{}
-	body << u8(ext.len >> 8)
-	body << u8(ext.len)
-	body << ext
+	body := build_test_u16_vector(ext)
 	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('early_data')
 		return
@@ -362,10 +358,7 @@ fn test_parse_encrypted_extensions_rejects_early_data() {
 // offered -- passed through unrejected.
 fn test_parse_encrypted_extensions_rejects_key_share() {
 	ext := encode_extension(ext_key_share, [u8(0), 0x17, 0, 0]) or { panic(err) }
-	mut body := []u8{}
-	body << u8(ext.len >> 8)
-	body << u8(ext.len)
-	body << ext
+	body := build_test_u16_vector(ext)
 	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('0x0033') // ext_key_share == 0x33
 
@@ -377,10 +370,7 @@ fn test_parse_encrypted_extensions_rejects_key_share() {
 
 fn test_parse_encrypted_extensions_accepts_empty_server_name() {
 	ext := encode_extension(ext_server_name, []u8{}) or { panic(err) }
-	mut body := []u8{}
-	body << u8(ext.len >> 8)
-	body << u8(ext.len)
-	body << ext
+	body := build_test_u16_vector(ext)
 	extensions := parse_encrypted_extensions(body)!
 	found := find_extension(extensions, ext_server_name) or {
 		panic('expected server_name to be present')
@@ -398,10 +388,7 @@ fn test_parse_encrypted_extensions_accepts_empty_server_name() {
 // passed through silently.
 fn test_parse_encrypted_extensions_rejects_nonempty_server_name() {
 	ext := encode_extension(ext_server_name, [u8(1), 2, 3]) or { panic(err) }
-	mut body := []u8{}
-	body << u8(ext.len >> 8)
-	body << u8(ext.len)
-	body << ext
+	body := build_test_u16_vector(ext)
 	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('server_name')
 		assert err.msg().contains('empty')
@@ -413,10 +400,7 @@ fn test_parse_encrypted_extensions_rejects_nonempty_server_name() {
 fn test_parse_encrypted_extensions_accepts_wellformed_supported_groups() {
 	ext := encode_extension(ext_supported_groups, [u8(0), 2, u8(named_group_secp256r1 >> 8),
 		u8(named_group_secp256r1)]) or { panic(err) }
-	mut body := []u8{}
-	body << u8(ext.len >> 8)
-	body << u8(ext.len)
-	body << ext
+	body := build_test_u16_vector(ext)
 	extensions := parse_encrypted_extensions(body)!
 	found := find_extension(extensions, ext_supported_groups) or {
 		panic('expected supported_groups to be present')
@@ -434,10 +418,7 @@ fn test_parse_encrypted_extensions_accepts_wellformed_supported_groups() {
 // extension.
 fn test_parse_encrypted_extensions_rejects_malformed_supported_groups() {
 	ext := encode_extension(ext_supported_groups, [u8(0), 2, 0xAA]) or { panic(err) }
-	mut body := []u8{}
-	body << u8(ext.len >> 8)
-	body << u8(ext.len)
-	body << ext
+	body := build_test_u16_vector(ext)
 	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('supported_groups')
 		assert err.msg().contains('does not match')
