@@ -255,22 +255,22 @@ fn expect_geom_fail(data []u8, opts Options, label string) ! {
 }
 
 fn test_geom_crop_out_of_bounds() ! {
-	data := read_golden('lossless_rgb_8', 'webp')!
+	data := geom_rgb_input
 	expect_geom_fail(data, Options{ crop: true, crop_w: 99, crop_h: 99 }, 'crop oob')!
 }
 
 fn test_geom_crop_negative() ! {
-	data := read_golden('lossless_rgb_8', 'webp')!
+	data := geom_rgb_input
 	expect_geom_fail(data, Options{ crop: true, crop_x: -1, crop_w: 4, crop_h: 4 }, 'crop negative')!
 }
 
 fn test_geom_crop_zero_size() ! {
-	data := read_golden('lossless_rgb_8', 'webp')!
+	data := geom_rgb_input
 	expect_geom_fail(data, Options{ crop: true, crop_w: 0, crop_h: 4 }, 'crop zero')!
 }
 
 fn test_geom_scale_zero_is_noop() ! {
-	data := read_golden('lossless_rgb_8', 'webp')!
+	data := geom_rgb_input
 	plain := decode(data)!
 	scaled := decode_with(data, Options{ scale_w: 0, scale_h: 0 })!
 	if scaled.width != plain.width || scaled.height != plain.height {
@@ -280,7 +280,7 @@ fn test_geom_scale_zero_is_noop() ! {
 }
 
 fn test_geom_scale_negative() ! {
-	data := read_golden('lossless_rgb_8', 'webp')!
+	data := geom_rgb_input
 	expect_geom_fail(data, Options{ scale_w: -4, scale_h: 8 }, 'scale negative')!
 }
 
@@ -559,7 +559,7 @@ fn test_anim_frame_index_at() ! {
 }
 
 fn test_anim_static_rejected() ! {
-	_ = decode_animation(read_golden('lossless_rgb_8', 'webp')!) or {
+	_ = decode_animation(geom_rgb_input) or {
 		return
 	}
 	return error('expected not-animated error')
@@ -630,10 +630,12 @@ const animated_canvas_8x8_chunk = chunk_bytes('VP8X', vp8x_bytes(0x02, 8, 8))
 // riff_wrap copies this white-background, infinite-loop header into each test's buffer.
 const standard_anim_chunk = chunk_bytes('ANIM', anim_payload(0xFFFFFFFF, 0))
 
+const anmf_without_image = chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, []u8{}))
+
 fn test_malformed_anim_anmf_without_anim() ! {
 	data := riff_wrap('WEBP', [
 		animated_canvas_8x8_chunk,
-		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, []u8{})),
+		anmf_without_image,
 	])
 	expect_fail(data, 'anmf without anim')!
 }
@@ -669,7 +671,7 @@ fn test_malformed_anim_anmf_no_image() ! {
 	data := riff_wrap('WEBP', [
 		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
-		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, []u8{})),
+		anmf_without_image,
 	])
 	expect_fail(data, 'anmf no image')!
 }
@@ -703,7 +705,7 @@ fn test_malformed_anim_flag_no_frames() ! {
 fn test_malformed_anim_no_vp8x() ! {
 	data := riff_wrap('WEBP', [
 		standard_anim_chunk,
-		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, []u8{})),
+		anmf_without_image,
 	])
 	expect_fail(data, 'anim without vp8x')!
 }
@@ -712,7 +714,7 @@ fn test_malformed_anim_flag_not_set() ! {
 	data := riff_wrap('WEBP', [
 		chunk_bytes('VP8X', vp8x_bytes(0x00, 8, 8)),
 		standard_anim_chunk,
-		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, []u8{})),
+		anmf_without_image,
 	])
 	expect_fail(data, 'anmf without anim flag')!
 }
