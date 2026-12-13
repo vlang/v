@@ -67,13 +67,13 @@ fn main() {
 			args << ['-d', mode]
 		}
 		c_path := os.join_path(root, mode + '.c')
-		generated := os.exec(args + ['-o', c_path, source_path])
+		generated := os.exec([...args, '-o', c_path, source_path])
 		assert generated.exit_code == 0, generated.output
 		c_code := os.read_file(c_path) or { panic(err) }
 		assert c_code.contains('main__Owner o = '), mode + ': local was moved to the heap'
 		assert c_code.contains('Owner__destroy(&o)'), mode + ': local storage was not borrowed'
 		exe_path := os.join_path(root, mode + if os.user_os() == 'windows' { '.exe' } else { '' })
-		compiled := os.exec(args + ['-o', exe_path, source_path])
+		compiled := os.exec([...args, '-o', exe_path, source_path])
 		assert compiled.exit_code == 0, compiled.output
 		ran := os.exec([exe_path])
 		assert ran.exit_code == 0, ran.output
@@ -144,12 +144,12 @@ fn main() {
 		os.write_file(source_path, case_source) or { panic(err) }
 		args := [@VEXE, '-nocache', '-gc', 'none', '-enable-globals']
 		c_path := os.join_path(root, mode + '.c')
-		generated := os.exec(args + ['-o', c_path, source_path])
+		generated := os.exec([...args, '-o', c_path, source_path])
 		assert generated.exit_code == 0, generated.output
 		c_code := os.read_file(c_path) or { panic(err) }
 		assert c_code.contains('main__Owner* retained_on_heap = '), mode + ': retained alias outlives its stack frame'
 		exe_path := os.join_path(root, mode + if os.user_os() == 'windows' { '.exe' } else { '' })
-		compiled := os.exec(args + ['-o', exe_path, source_path])
+		compiled := os.exec([...args, '-o', exe_path, source_path])
 		assert compiled.exit_code == 0, compiled.output
 		ran := os.exec([exe_path])
 		assert ran.exit_code == 0, ran.output
