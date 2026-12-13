@@ -266,8 +266,15 @@ fn (j Jwk) validate() ! {
 			if j.e == '' {
 				return error('RSA JWK is missing required member "e"')
 			}
-			decode_base64url(j.n, 'n')!
-			decode_base64url(j.e, 'e')!
+			for member, encoded in {
+				'n': j.n
+				'e': j.e
+			} {
+				value := decode_base64url(encoded, member)!
+				if value.len == 0 || value[0] == 0 {
+					return error('RSA member "${member}" must be a positive integer without leading zeros')
+				}
+			}
 		}
 		else {
 			return error('unsupported JWK key type "${j.kty}" (supported: EC, OKP, RSA)')

@@ -19,6 +19,7 @@ Symmetric keys (`kty` `oct` or a `k` member) and private-key members (`d`,
 `p`, `q`, `dp`, `dq`, `qi`, `oth`) are rejected with an error instead of being
 silently ignored: this module only represents public keys. Member values must
 be strings, and `x`, `y`, `n` and `e` must be canonical, unpadded base64url.
+RSA integers must be positive and omit leading zero octets.
 Duplicate member names are rejected.
 
 ## Usage

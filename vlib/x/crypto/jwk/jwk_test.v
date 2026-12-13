@@ -185,3 +185,10 @@ fn test_str_roundtrip() {
 	assert again.kid == key.kid
 	assert again.use == key.use
 }
+
+fn test_rsa_integers_require_minimal_positive_encodings() {
+	for invalid in ['AA', 'AAE'] {
+		assert parse_error('{"kty":"RSA","n":"${invalid}","e":"AQAB"}').contains('leading zeros')
+		assert parse_error('{"kty":"RSA","n":"AQAB","e":"${invalid}"}').contains('leading zeros')
+	}
+}
