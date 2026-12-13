@@ -40,7 +40,7 @@ jobs:
           test "$output" = hi
 
   # The compiler and native helpers still contain C99 loop declarations.
-  # Exercise GNU89 on an executable without those dependencies.
+  # Exercise older dialects on an executable without those dependencies.
   older-dialects:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -48,7 +48,7 @@ jobs:
       fail-fast: false
       matrix:
         cc: [gcc-14, clang-18]
-        std: [gnu89]
+        std: [gnu89, c89, c90]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -63,7 +63,12 @@ jobs:
         run: |
           set -euo pipefail
           printf 'module main\nfn main() { println("hi") }\n' > "$RUNNER_TEMP/hello.v"
-          output=$(./v -cc "$CC" -std "$STD" -gc none run "$RUNNER_TEMP/hello.v")
+          flags=()
+          # GCC rejects the Unix signal handler's // comments in ISO C90.
+          if [[ "$CC" == gcc-* && "$STD" != gnu89 ]]; then
+            flags=(-d no_segfault_handler)
+          fi
+          output=$(./v -cc "$CC" -std "$STD" -gc none "${flags[@]}" run "$RUNNER_TEMP/hello.v")
           test "$output" = hi
       - name: Check self-compilation or the known C89 blocker
         env:
@@ -87,27 +92,6 @@ jobs:
               grep -Fq 'select a newer standard or use -c-extensions=gnu' build.log
             fi
             echo "::warning::Self-compilation blocked for $CC -std=$STD (see #33342)"
-          fi
-
-  strict-c89-diagnostic:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-v
-        with:
-          symlink: false
-      - name: Check the strict C89 diagnostic on the compiler
-        run: |
-          set -euo pipefail
-          if ./v -cc gcc -std c89 -gc none -o v_c89 cmd/v >build.log 2>&1; then
-            ./v_c89 -cc gcc -std c89 -gc none run examples/hello_world.v
-          else
-            cat build.log
-            grep -Fq 'C89 output still requires GNU statement expression' build.log
-            grep -Fq 'select a newer standard or use -c-extensions=gnu' build.log
           fi
 
   compiler-downgrade-tests:
