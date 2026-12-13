@@ -240,6 +240,7 @@ fn (tc &TypeChecker) list_parallel_check_items(mut p PreparedCheckItems) {
 	mut items := []CheckWorkItem{}
 	mut prev_tl := -1
 	mut in_cache_header := false
+	mut cost_cursor := FunctionCostCursor{}
 	for i in tc.top_level_idx {
 		node := tc.a.nodes[i]
 		match node.kind {
@@ -265,11 +266,8 @@ fn (tc &TypeChecker) list_parallel_check_items(mut p PreparedCheckItems) {
 					continue
 				}
 				span := i - prev_tl
-				cost := if i < tc.fn_check_costs.len && tc.fn_check_costs[i] > 0 {
-					tc.fn_check_costs[i]
-				} else {
-					span
-				}
+				estimate := cost_cursor.at(tc.source_index.functions, i).check
+				cost := if estimate > 0 { estimate } else { span }
 				items << CheckWorkItem{
 					fn_idx:   i
 					range_lo: prev_tl + 1
@@ -319,7 +317,7 @@ fn (mut tc TypeChecker) take_prepared_check_items() &PreparedCheckItems {
 	}
 	tc.prepared_check_items = unsafe { nil }
 	if !prepared.valid || prepared.top_level_len != tc.top_level_idx.len
-		|| prepared.nodes_len != tc.a.nodes.len || prepared.costs_len != tc.fn_check_costs.len
+		|| prepared.nodes_len != tc.a.nodes.len || prepared.costs_len != tc.source_index.functions.len
 		|| tc.skips_library_bodies {
 		check_worker_scope_free(prepared.scope)
 		return unsafe { nil }
@@ -394,7 +392,7 @@ fn (mut tc TypeChecker) prepare_check_indexes_parallel(pool &workers.Pool) {
 		tc:            voidptr(tc)
 		top_level_len: tc.top_level_idx.len
 		nodes_len:     n_nodes
-		costs_len:     tc.fn_check_costs.len
+		costs_len:     tc.source_index.functions.len
 		pool_size:     pool.size()
 	}
 	mut tasks := []workers.Task{cap: n_scans + 7}

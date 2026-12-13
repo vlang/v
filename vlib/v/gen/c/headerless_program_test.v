@@ -361,8 +361,8 @@ fn test_windows_self_c_compiles_to_object_with_native_headers() {
 	object_file := os.join_path(root, 'v.o')
 	// Keep the host compiler selection (including MSVC) from VFLAGS. The native
 	// CRT/SDK headers must compile; object output avoids unrelated link failures.
-	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none',
-		'-prealloc', '-compile-backend', 'fastc', '-no-retry-compilation', '-o', object_file,
+	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none', '-prealloc',
+		'-compile-backend', 'fastc', '-no-retry-compilation', '-o', object_file,
 		os.join_path(@VEXEROOT, 'cmd', 'v')], '', map[string]string{})
 	assert compiled.exit_code == 0, compiled.output
 	assert os.is_file(object_file), compiled.output

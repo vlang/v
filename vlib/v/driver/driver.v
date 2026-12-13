@@ -2133,7 +2133,8 @@ fn v3_cached_tcc_executable_path(manager &modulecache.Manager, source_identity s
 fn run_v3_tcc_executable_link(tcc_path string, tcc_args []string, cc_dir string, output string, trace bool) os.Result {
 	if os.user_os() == 'macos' && os.getenv('V3_TCC_APPLE_CODESIGN') != '1' {
 		shim := machosign.codesign_shim_dir()
-		result := cmdexec.run_in(tcc_path, tcc_args, cc_dir)
+		result := v3_c_compiler_output_result(cmdexec.run_in(tcc_path, tcc_args, cc_dir),
+			output)
 		machosign.remove_codesign_shim_dir(shim)
 		if shim.dir == '' || result.exit_code != 0 || !os.is_file(output) {
 			return result
@@ -2151,7 +2152,7 @@ fn run_v3_tcc_executable_link(tcc_path string, tcc_args []string, cc_dir string,
 		}
 		return result
 	}
-	return cmdexec.run_in(tcc_path, tcc_args, cc_dir)
+	return v3_c_compiler_output_result(cmdexec.run_in(tcc_path, tcc_args, cc_dir), output)
 }
 
 fn publish_v3_cached_executable(source string, destination string) {
@@ -4820,6 +4821,30 @@ fn v3_produced_binary(cc_out string) string {
 	return cc_out
 }
 
+// v3_c_compiler_output_result turns a C compiler run that exited 0 but left its output
+// `cc_out` empty into a failed one. TinyCC's Mach-O writer creates the output before it
+// links, and still exits 0 when the link fails, for example when it does not find its
+// `libtcc1.a` (#32583). An empty executable that is run from a shell exits 0 as well, so
+// nothing would report the failure.
+fn v3_c_compiler_output_result(result os.Result, cc_out string) os.Result {
+	if result.exit_code != 0 || cc_out == '' {
+		return result
+	}
+	produced := v3_produced_binary(cc_out)
+	if !os.is_file(produced) || os.file_size(produced) > 0 {
+		return result
+	}
+	mut output := result.output.trim_right('\r\n')
+	if output.len > 0 {
+		output += '\n'
+	}
+	output += 'the C compiler exited with code 0, but wrote an empty output file'
+	return os.Result{
+		exit_code: 1
+		output:    output
+	}
+}
+
 fn v3_c_source_inputs(source string, objective_c bool) []string {
 	if objective_c {
 		return ['-x', 'objective-c', source, '-x', 'none']
@@ -4939,7 +4964,12 @@ struct V3TccResourceFlags {
 }
 
 fn v3_tcc_resource_flags(vroot string) V3TccResourceFlags {
-	tcc_root_dir := os.join_path(vroot, 'thirdparty', 'tcc')
+	return v3_tcc_resource_flags_in(os.join_path(vroot, 'thirdparty', 'tcc'))
+}
+
+// v3_tcc_resource_flags_in returns the flags that point TinyCC at the runtime, headers and
+// libraries of the TinyCC bundle in `tcc_root_dir`, laid out like `thirdparty/tcc`.
+fn v3_tcc_resource_flags_in(tcc_root_dir string) V3TccResourceFlags {
 	tcc_lib_dir := os.join_path_single(tcc_root_dir, 'lib')
 	tcc_nested_dir := os.join_path_single(tcc_lib_dir, 'tcc')
 	install_dir := if os.is_dir(tcc_nested_dir) { tcc_nested_dir } else { tcc_lib_dir }
@@ -4964,10 +4994,32 @@ fn v3_tcc_resource_flags(vroot string) V3TccResourceFlags {
 }
 
 fn v3_tcc_resource_flags_for_compiler(vroot string, tcc_path string, bundled_tcc string, bundled_tcc_available bool) V3TccResourceFlags {
-	if !bundled_tcc_available || os.real_path(tcc_path) != os.real_path(bundled_tcc) {
-		return V3TccResourceFlags{}
+	if bundled_tcc_available && os.real_path(tcc_path) == os.real_path(bundled_tcc) {
+		return v3_tcc_resource_flags(vroot)
 	}
-	return v3_tcc_resource_flags(vroot)
+	if tcc_root_dir := v3_tcc_bundle_root_of(tcc_path) {
+		return v3_tcc_resource_flags_in(tcc_root_dir)
+	}
+	return V3TccResourceFlags{}
+}
+
+// v3_tcc_bundle_root_of returns the directory of the TinyCC binary `tcc_path` when it is a
+// copy of V's TinyCC bundle: one with its runtime `lib/libtcc1.a` beside it. Such a TinyCC
+// looks for its runtime where it was built, not beside the binary, so it needs the same
+// `-B` as `thirdparty/tcc` (#32583). A TinyCC installed by a package manager keeps its
+// runtime in its configured directory and gets no flags. A bare name found on PATH is
+// never a copy of the bundle that V is told about, so it is not looked up.
+fn v3_tcc_bundle_root_of(tcc_path string) ?string {
+	if !tcc_path.contains('/') && !tcc_path.contains('\\') {
+		return none
+	}
+	root := os.dir(os.real_path(tcc_path))
+	lib_dir := os.join_path_single(root, 'lib')
+	if os.is_file(os.join_path_single(lib_dir, 'libtcc1.a'))
+		|| os.is_file(os.join_path(lib_dir, 'tcc', 'libtcc1.a')) {
+		return root
+	}
+	return none
 }
 
 // Separately compiled native objects need the relocatable bundled TCC resource root too;
@@ -6210,7 +6262,9 @@ fn v3_cgen_cache_input(a &flat.FlatAst, state &V3ModuleCacheState, user_files []
 			dependencies['external:${module_name}:${path}'] = state.external_input_signatures[key] or {
 				modulecache.file_signature(path)
 			}
-			if digest := state.external_input_digests[os.real_path(path)] {
+			// The digests are keyed by the manifest's spelling of each input, which
+			// differs from its real path for SDK symlinks and MinGW `..` paths.
+			if digest := state.external_input_digests[path] {
 				dependencies['external-sha256:${module_name}:${path}'] = digest
 			}
 			dependencies['external-meta:${module_name}:${path}'] =
@@ -7614,10 +7668,12 @@ fn v3_sha256_hex_digest_is_valid(digest string) bool {
 	return digest.len == sha256.size * 2 && digest.bytes().all(it.is_hex_digit())
 }
 
+// v3_external_input_digests_complete reports whether every external input has a
+// SHA-256 digest under the spelling its manifest lists it with.
 fn v3_external_input_digests_complete(state &V3ModuleCacheState) bool {
 	for paths in state.module_external_inputs.values() {
 		for path in paths {
-			digest := state.external_input_digests[os.real_path(path)] or { return false }
+			digest := state.external_input_digests[path] or { return false }
 			if !v3_sha256_hex_digest_is_valid(digest) {
 				return false
 			}
@@ -7625,7 +7681,7 @@ fn v3_external_input_digests_complete(state &V3ModuleCacheState) bool {
 	}
 	for paths in state.module_native_roots.values() {
 		for path in paths {
-			digest := state.external_input_digests[os.real_path(path)] or { return false }
+			digest := state.external_input_digests[path] or { return false }
 			if !v3_sha256_hex_digest_is_valid(digest) {
 				return false
 			}
@@ -17599,6 +17655,8 @@ pub fn run(args []string) {
 				// The system linker brings the C side of the program, so the
 				// V-shipped C helpers are linked instead of SSA replacements.
 				use_native_c_sources: arm64_link_mode == .external || linux_links_process_capture
+				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
+				force_bounds_checks:  prefs.force_bounds_checking
 				c_constants:          arm64_ssa_c_constants
 				c_struct_layouts:     arm64_ssa_c_struct_layouts
 				target:               ssa.TargetData{
@@ -19287,7 +19345,8 @@ pub fn run(args []string) {
 			}
 			if !tcc_cache_hit {
 				result = if is_o {
-					cmdexec.run_in(tcc_path, tcc_args, cc_dir)
+					v3_c_compiler_output_result(cmdexec.run_in(tcc_path, tcc_args, cc_dir),
+						cc_out)
 				} else if tells_headers {
 					run_v3_tcc_executable_link(tcc_path, [...tcc_args, '-MD', '-MF',
 						v3_program_dependency_file], cc_dir, cc_out, verbose || show_cc)
@@ -19377,7 +19436,7 @@ pub fn run(args []string) {
 					output:    injected_failure
 				}
 			} else if is_shared || is_o {
-				cmdexec.run_in(tcc_path, tcc_args, cc_dir)
+				v3_c_compiler_output_result(cmdexec.run_in(tcc_path, tcc_args, cc_dir), cc_out)
 			} else {
 				if keep_unit := os.getenv_opt('V3_CACHE_KEEP_PROGRAM_C') {
 					os.cp(cc_src, keep_unit) or {}
@@ -19653,6 +19712,7 @@ pub fn run(args []string) {
 				}
 				return
 			}
+			result = v3_c_compiler_output_result(result, cc_out)
 			show_v3_c_compiler_output(show_c_output, c_compiler, result)
 			if result.exit_code != 0 && pruned_declarations.count > 0
 				&& v3_c_output_reports_source_error(result.output) {

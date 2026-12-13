@@ -710,6 +710,32 @@ fn (mut g FlatGen) gen_loop_control_cleanup(label string, defer_end int) {
 	g.gen_ownership_drops(entries)
 }
 
+// The fused cost walk records calls and function defers in traversal order.
+// Unplanned functions and labels inside lock scopes use the recursive walk.
+struct FnPreludePlan {
+mut:
+	ready bool
+	start int
+	end   int
+}
+
+fn (g &FlatGen) fn_prelude_scan(node flat.Node, plan FnPreludePlan) FnPreludeScan {
+	if !plan.ready {
+		return g.collect_fn_prelude_scan(node)
+	}
+	mut scan := FnPreludeScan{}
+	for i in plan.start .. plan.end {
+		id := g.fn_prelude_nodes[i]
+		candidate := g.a.nodes[int(id)]
+		if candidate.kind == .defer_stmt {
+			scan.defer_ids << id
+		} else {
+			g.collect_prelude_call(candidate, mut scan)
+		}
+	}
+	return scan
+}
+
 struct FnPreludeScan {
 mut:
 	defer_ids              []flat.NodeId
@@ -761,6 +787,20 @@ fn (g &FlatGen) collect_prelude_scan_from(id flat.NodeId, mut scan FnPreludeScan
 	g.collect_prelude_scan_node(id, node, mut scan, collect_defers)
 }
 
+fn (g &FlatGen) collect_prelude_call(node &flat.Node, mut scan FnPreludeScan) {
+	callee := g.a.child_node(node, 0)
+	if callee.kind == .ident && callee.value.starts_with('C.') {
+		scan.c_fn_calls[g.cname(callee.value)] = true
+	} else if callee.kind == .selector && callee.children_count > 0 {
+		base := g.a.child_node(callee, 0)
+		if (base.kind == .ident && base.value == 'C')
+			|| (base.kind == .empty && ('C.${callee.value}' in g.tc.fn_ret_types
+				|| 'C.${callee.value}' in g.tc.fn_param_types)) {
+			scan.c_fn_calls[g.cname('C.${callee.value}')] = true
+		}
+	}
+}
+
 @[direct_array_access]
 fn (g &FlatGen) collect_prelude_scan_node(id flat.NodeId, node &flat.Node, mut scan FnPreludeScan, collect_defers bool) {
 	mut child_collect_defers := collect_defers
@@ -781,17 +821,7 @@ fn (g &FlatGen) collect_prelude_scan_node(id flat.NodeId, node &flat.Node, mut s
 		scan.goto_label_lock_scopes[node.value] = scan.lock_scopes.clone()
 	}
 	if collect_defers && node.kind == .call && node.children_count > 0 {
-		callee := g.a.child_node(node, 0)
-		if callee.kind == .ident && callee.value.starts_with('C.') {
-			scan.c_fn_calls[g.cname(callee.value)] = true
-		} else if callee.kind == .selector && callee.children_count > 0 {
-			base := g.a.child_node(callee, 0)
-			if (base.kind == .ident && base.value == 'C')
-				|| (base.kind == .empty && ('C.${callee.value}' in g.tc.fn_ret_types
-					|| 'C.${callee.value}' in g.tc.fn_param_types)) {
-				scan.c_fn_calls[g.cname('C.${callee.value}')] = true
-			}
-		}
+		g.collect_prelude_call(node, mut scan)
 	}
 	start := node.children_start
 	end := start + int(node.children_count)
@@ -1107,16 +1137,30 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 			// through that slot without releasing the caller's backing storage.
 			expr = '*(${expr})'
 		}
+		mut escaped_paths := []string{}
+		mut address_escaped := false
+		for escaped in entry.escaped_paths {
+			// `&` marks a stored address, which also keeps a heap-promoted local's box alive.
+			path := if escaped.starts_with('&') { escaped[1..] } else { escaped }
+			address_escaped = address_escaped || path.len < escaped.len
+			if g.ownership_escape_reaches_storage(typ, path, 0) {
+				escaped_paths << path
+			}
+		}
 		if optional_wrapper {
-			g.writeln('if ((${expr}).ok) {')
-			g.indent++
-			g.gen_ownership_drop_value(typ, '(${expr}).value', 0)
-			g.indent--
-			g.writeln('}')
+			if entry.moved_paths.len == 0 && escaped_paths.len == 0 {
+				g.writeln('if ((${expr}).ok) {')
+				g.indent++
+				g.gen_ownership_drop_value(typ, '(${expr}).value', 0)
+				g.indent--
+				g.writeln('}')
+			}
+		} else if entry.moved_paths.len > 0 || escaped_paths.len > 0 {
+			g.gen_ownership_partial_drop_value(typ, expr, entry.moved_paths, escaped_paths)
 		} else {
 			g.gen_ownership_drop_value(typ, expr, 0)
 		}
-		if free_pointer_storage {
+		if free_pointer_storage && !address_escaped {
 			free_fn := if g.pointer_free_needs_aligned_free(g.tc.parse_type(flat.source_type_composition_one(.pointer, entry.type_name))) {
 				'v3_aligned_free'
 			} else {
@@ -1125,6 +1169,171 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 			g.writeln('${free_fn}(${cname});')
 		}
 	}
+}
+
+// gen_ownership_partial_drop_value destroys the parts of `expr` that are still owned.
+// `moved_paths` holds the moved projections relative to `expr` (such as `.name`), and
+// `escaped_paths` the projections whose storage may have left it (see
+// ownership_escape_reaches_storage). Struct fields are released one by one; a value
+// whose moved or escaped parts cannot be separated, such as an array with a field moved
+// out of an element, is left untouched instead of being released twice.
+fn (mut g FlatGen) gen_ownership_partial_drop_value(typ types.Type, expr string, moved_paths []string, escaped_paths []string) {
+	if moved_paths.len == 0 && escaped_paths.len == 0 {
+		g.gen_ownership_drop_value(typ, expr, 0)
+		return
+	}
+	if '' in moved_paths || '' in escaped_paths || '!' in escaped_paths {
+		return
+	}
+	clean := unalias_type(typ)
+	if clean is types.Array || clean is types.ArrayFixed {
+		// Lowering clears the slot of a moved element, so the container can still be
+		// destroyed. A projection moved out of an element is not cleared.
+		if escaped_paths.len == 0 && moved_paths.all(ownership_moved_path_is_element(it)) {
+			g.gen_ownership_drop_value(typ, expr, 0)
+		}
+		return
+	}
+	if clean !is types.Struct {
+		return
+	}
+	type_id := clean.source_type_id()
+	if g.ownership_struct_destructor_method(type_id).len > 0 {
+		// An explicit destructor owns the release of every field.
+		g.gen_ownership_drop_value(typ, expr, 0)
+		return
+	}
+	if g.struct_decl_pack_for_name(type_id).len > 0 {
+		return
+	}
+	fields := g.tc.struct_fields_for_type(type_id)
+	for path in [...moved_paths, ...escaped_paths] {
+		if path.len < 2 || path[0] != `.` {
+			return
+		}
+		mut end := 1
+		for end < path.len && path[end] != `.` && path[end] != `[` {
+			end++
+		}
+		field_name := path[1..end]
+		if !fields.any(it.name == field_name) {
+			// A promoted or otherwise unmatched projection may alias any field.
+			return
+		}
+	}
+	for field in fields {
+		if g.tc.struct_field_is_shared(type_id, field.name)
+			|| !g.ownership_type_requires_destruction(field.typ, 1) {
+			continue
+		}
+		prefix := '.${field.name}'
+		field_paths := ownership_field_subpaths(moved_paths, prefix)
+		mut field_escapes := []string{}
+		for path in ownership_field_subpaths(escaped_paths, prefix) {
+			if g.ownership_escape_reaches_storage(field.typ, path, 0) {
+				field_escapes << path
+			}
+		}
+		g.gen_ownership_partial_drop_value(field.typ, '(${expr}).${g.cname(field.name)}',
+			field_paths, field_escapes)
+	}
+}
+
+// ownership_field_subpaths returns the parts of `paths` below the field `prefix`
+// (such as `.name`), relative to that field.
+fn ownership_field_subpaths(paths []string, prefix string) []string {
+	mut out := []string{}
+	for path in paths {
+		if path.len >= prefix.len && path.starts_with(prefix)
+			&& (path.len == prefix.len || path[prefix.len] in [`.`, `[`, `!`]) {
+			out << path[prefix.len..]
+		}
+	}
+	return out
+}
+
+// ownership_escape_reaches_storage reports whether a projection that a function uses as
+// a value (`path`, relative to a value of type `typ`) can share storage that dropping
+// that value releases. Scalar reads such as `.len` do not. A trailing `!` marks the
+// receiver of a method call; builtin `string` methods borrow their receiver.
+fn (g &FlatGen) ownership_escape_reaches_storage(typ types.Type, path string, depth int) bool {
+	if depth > 64 {
+		return true
+	}
+	if path.len == 0 {
+		return g.ownership_type_requires_destruction(typ, 0)
+	}
+	if path == '!' {
+		return typ !is types.String && g.ownership_type_requires_destruction(typ, 0)
+	}
+	mut end := 1
+	if path[0] == `[` {
+		for end < path.len && path[end] != `]` {
+			end++
+		}
+		end++
+	} else {
+		for end < path.len && path[end] !in [`.`, `[`, `!`] {
+			end++
+		}
+	}
+	if end > path.len {
+		return true
+	}
+	seg := path[..end]
+	rest := path[end..]
+	clean := unalias_type(typ)
+	match clean {
+		types.Struct {
+			if seg[0] != `.` {
+				return true
+			}
+			field_name := seg[1..]
+			for field in g.tc.struct_fields_for_type(clean.source_type_id()) {
+				if field.name == field_name {
+					if g.tc.struct_field_is_shared(clean.source_type_id(), field.name) {
+						return false
+					}
+					return g.ownership_escape_reaches_storage(field.typ, rest, depth + 1)
+				}
+			}
+			return true
+		}
+		types.String {
+			// Byte reads and the length copy no storage.
+			return !(rest.len == 0 && (seg in ['.len', '.is_lit'] || seg == '[i]'))
+		}
+		types.Array {
+			if rest.len == 0 && seg in ['.len', '.cap'] {
+				return false
+			}
+			if seg == '[i]' {
+				return g.ownership_escape_reaches_storage(clean.elem_type, rest, depth + 1)
+			}
+			return true
+		}
+		types.ArrayFixed {
+			if rest.len == 0 && seg == '.len' {
+				return false
+			}
+			if seg == '[i]' {
+				return g.ownership_escape_reaches_storage(clean.elem_type, rest, depth + 1)
+			}
+			return true
+		}
+		types.Map {
+			return !(rest.len == 0 && seg == '.len')
+		}
+		else {
+			return g.ownership_type_requires_destruction(typ, 0)
+		}
+	}
+}
+
+// ownership_moved_path_is_element reports whether a moved projection is one whole
+// element, such as `[0]` or `[*]`, rather than a part of an element.
+fn ownership_moved_path_is_element(path string) bool {
+	return path.len >= 3 && path[0] == `[` && path.index_u8(`]`) == path.len - 1
 }
 
 // ownership_drop_expansion_key keeps aggregate kinds separate from source spelling IDs.

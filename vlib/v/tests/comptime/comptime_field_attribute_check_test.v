@@ -25,7 +25,11 @@ fn check_attributes[T](x T) {
 }
 fn main() { check_attributes(Plain{}) }
 ') or { panic(err) }
-	flags := if full_build { ['-o', os.join_path(root, 'program')] } else { ['-check'] }
+	flags := if full_build {
+		['-o', os.join_path(root, 'program')]
+	} else {
+		['-no-builtin', '-check']
+	}
 	return os.exec([@VEXE, '-nocolor', ...flags, path])
 }
 

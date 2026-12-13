@@ -2,7 +2,10 @@
 
 `v vet file.v` checks formatting and documentation of public functions.
 `v vet directory/` applies the same checks to each V source file in the directory,
-including subdirectories, and reports their collected diagnostics.
+including subdirectories, and reports their collected diagnostics. Below the directory
+you specify, it skips directories named exactly `test`, `slow_test`, or `testdata`.
+It still checks files such as `foo_test.v` and directories such as `contest`.
+To check a `testdata` directory directly, run `v vet path/to/testdata`.
 
 Use `-F` for function-size notices, `-r` for repeated-expression notices, and `-I`
 for possible inlining notices. These options follow `vet`:

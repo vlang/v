@@ -1264,6 +1264,8 @@ Scientific float interpolation (`e`, `E`, `g`, or `G`) uses at least two exponen
 without additional leading zeroes, including when a precision is specified.
 It prints NaN as `nan`, or `-nan` when its sign bit is set, and infinities as `inf` and
 `-inf` (upper case for `E` and `G`), with every C library.
+Finite values are the exact value of the float rounded half to even (`${1.25:.1e}` is
+`1.2e+00`), including with the Windows C library of TinyCC, which V does not use for them.
 
 ```v
 x := 123.4567
@@ -1404,6 +1406,8 @@ c := 0o173
 
 All of these will be assigned the same value, 123. They will all have type
 `int`, no matter what notation you used.
+
+Leading zeros do not make a literal octal, unlike in C: `010` is 10. Use the `0o` prefix for octal.
 
 V also supports writing numbers with `_` as separator:
 
@@ -5261,6 +5265,15 @@ fn main() {
 #### Implement an interface
 
 A type implements an interface by implementing its methods and fields.
+An `@[unsafe]` implementation can only satisfy a method declared `@[unsafe]` in the interface.
+The checker applies the same unsafe-call rules through that interface as it does to a direct
+call to an `@[unsafe]` method. A safe implementation can satisfy either declaration.
+Automatic formatting of an interface value skips an `@[unsafe]` concrete `str()` method.
+
+The `free()` methods on `hash.Hash`, `log.Logger`, and `rand.PRNG` are declared
+`@[unsafe]`. Call them inside an `unsafe` block once the value and any aliases
+to its state are no longer in use.
+
 Equivalent fixed array lengths in method signatures may use different constant expressions.
 Callback userdata parameters may use `voidptr` or a concrete pointer type.
 An interface field's default value may be a pointer to a type that implements the interface.
@@ -10980,9 +10993,14 @@ libraries and include files for Windows and Linux. V will provide you with a lin
 ### Portable C output (`-os cross`)
 
 `-os cross` is not a platform. It asks for *portable* C,
-i.e. C that is not tied to one OS, architecture or C compiler, so that a single
-generated file can be compiled on any of them. It is how V's own bootstrap
-snapshot `vc/v.c` is produced, and it only makes sense with `-o file.c`:
+i.e. C that is not tied to one architecture or C compiler, so that a single
+generated file can be compiled on Unix-like systems such as Linux, macOS and
+FreeBSD. It still names some files of the V checkout that generated it (see
+below). Windows is not covered: files written for one OS, such as `x_nix.c.v`
+and `x_windows.c.v`, contribute only the generating host's variant, so Windows
+needs a file of its own; V's Windows snapshot is generated with `-cross` (below).
+It is how V's own bootstrap snapshot `vc/v.c` is produced, and it only makes
+sense with `-o file.c`:
 
 ```shell
 v -os cross -o /tmp/v.c cmd/v
@@ -11025,9 +11043,16 @@ everywhere_else();
 Conditions that do not depend on the target - `$if prealloc`, `$if debug`, `-d`
 values - are still resolved while generating, exactly as in an ordinary build.
 `#include`s written inside a `$if`, or carrying a target prefix such as
-`#include linux <sys/timerfd.h>`, are guarded the same way, and headers or C
-sources shipped alongside your code are embedded into the output instead of
-being referenced by a path that will not exist on the machine that compiles it.
+`#include linux <sys/timerfd.h>`, are guarded the same way.
+
+A quoted `#include` or an `#insert` in V source is not copied into the output.
+The local headers and C sources of your program, and those of the V modules it
+imports (for example `vlib/os/fd_poll.h` or `vlib/net/afunix.h`), are referenced
+by their absolute path on the machine that generated the file. The machine that compiles it needs
+those files at the same paths, and a link also needs the native objects and
+library flags, which `-generate-c-project` exports. V's published `vc/v.c` and
+`vc/v_win.c` are generated this way, then rewritten by `cmd/tools/gen_vc` to
+paths relative to a V checkout, and `make` compiles them inside one.
 
 What is *not* portable, and is therefore decided while generating, for the host
 V runs on:
@@ -11457,6 +11482,13 @@ For example, a WebGPU binding needs native declarations for `WGPURequestAdapterC
 `WGPUStringView`, and `WGPUFuture`, rather than separate V structs with those names.
 Keep the field types consistent with the header too: C `size_t` corresponds to V `uint`,
 while C `int` corresponds to V `i32`.
+
+Declare an anonymous member of a C struct, such as `struct { int channels; } playback;`,
+as an anonymous struct field: `playback struct { channels i32 }`. V gives that field the
+header's own type, so a copy of the member (`p := cfg.playback`), an assignment back to it,
+and a `struct { ... }` literal for it all compile, and a copy keeps the members that the
+V declaration leaves out. A named V struct is a different type from the header's anonymous
+one, so do not use it for such a member.
 
 **C. function redeclarations**
 The situation is similar for `C.` functions. If you are going to call just 1 function in a
