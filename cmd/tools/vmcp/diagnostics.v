@@ -304,10 +304,13 @@ fn parse_text_diagnostics(lines []string) ([]Diagnostic, []string) {
 
 // parse_json_diagnostic reads one compiler diagnostic JSON object.
 //
-// A compiler diagnostic has an envelope: a supported `severity` and a
-// `message`. Requiring both keeps a program that prints `{"message":"ready"}`
-// as output instead of turning it into a fabricated error. A diagnostic with
-// no source position still has this envelope, so it is accepted too.
+// A compiler diagnostic in agent mode has an envelope: a supported
+// `severity`, a `message` and an `error_code`. Requiring the code keeps an
+// ordinary application log like
+// `{"severity":"error","message":"database unavailable"}` as output instead of
+// turning it into a fabricated error: the compiler always adds the code under
+// `-agent-errors`, while a program's logger does not. A diagnostic with no
+// source position still has this envelope, so it is accepted too.
 fn parse_json_diagnostic(line string) ?Diagnostic {
 	obj := json2.decode[map[string]json2.Any](line) or { return none }
 	severity := json_field_string(obj, 'severity')
@@ -315,6 +318,10 @@ fn parse_json_diagnostic(line string) ?Diagnostic {
 		return none
 	}
 	message_value := obj['message'] or { return none }
+	error_code := json_field_string(obj, 'error_code')
+	if error_code == '' {
+		return none
+	}
 	path := json_field_string(obj, 'file', 'path')
 	line_no := json_int(obj, 'line')
 	column := json_int(obj, 'column', 'col')
@@ -324,7 +331,7 @@ fn parse_json_diagnostic(line string) ?Diagnostic {
 		column:          column
 		kind:            severity
 		message:         message_value.str()
-		error_code:      json_field_string(obj, 'error_code')
+		error_code:      error_code
 		context_snippet: json_field_string(obj, 'context_snippet')
 		explanation:     json_field_string(obj, 'explanation')
 		suggested_fix:   json_field_string(obj, 'suggested_fix')

@@ -346,6 +346,14 @@ NB: the build flags are shared with the run command too:
     exit code does not change. Combine it with -check to get the diagnostics without building
     the program.
 
+  -agent-errors
+    Print each diagnostic as the JSON object of -json-errors with an agent envelope added:
+    `error_code` (a stable code such as `E_CHECK_UNDEFINED_VAR`), `context_snippet` (the
+    offending source line), `explanation`, `suggested_fix`, `doc_url` and `location` (file,
+    line and column). The codes are documented in SKILL.md at the root of the V repository.
+    It implies -json-errors. `-ai-diagnostics` and `-agent-diagnostics` are accepted as
+    aliases. This is the form `v mcp` asks for.
+
   -show-timings
     Print elapsed time for each compiler stage and the total compilation time.
     Uses the same benchmark summary as -v, including memory usage and cache metrics,

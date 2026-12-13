@@ -499,6 +499,20 @@ fn test_run_result_without_diagnostics_or_started_child() {
 	assert 'error_count' !in not_started
 }
 
+fn test_run_result_keeps_application_logs_out_of_the_diagnostic_counts() {
+	ws := probe_workspace()
+	output := '{"severity":"error","message":"database unavailable"}\n{"severity":"warning","message":"retrying"}\n'
+	answer := run_result_json(ws, probe_path('main.v'), CompilerRun{
+		output: output
+	}, 10)
+	parsed := json.decode[map[string]json.Any](answer) or { panic(err) }
+	assert parsed['ok']!.bool()
+	assert parsed['error_count']!.int() == 0
+	assert parsed['warning_count']!.int() == 0
+	assert 'diagnostics' !in parsed
+	assert parsed['output']!.str() == output.trim_space()
+}
+
 fn test_module_path_prefers_the_project_over_an_installed_module() {
 	root := probe_root()!
 	os.mkdir_all(os.join_path(root, 'mylib'))!
@@ -1197,19 +1211,25 @@ fn test_check_reports_a_warning_without_counting_an_error() {
 	assert !answer.contains('"output"'), answer
 }
 
-// A program printing JSON is not a compiler diagnostic. The compiler envelope
-// (a supported severity plus a message) is what separates the two; without it
-// a successful `println('{"message":"ready"}')` became a fabricated error.
+// A program printing JSON is not a compiler diagnostic. The compiler's agent
+// envelope (a supported severity, a message and an error_code) is what
+// separates the two; without it a successful
+// `println('{"message":"ready"}')` became a fabricated error.
 fn test_parse_diagnostics_does_not_read_application_json_as_a_diagnostic() {
 	items := parse_diagnostics('{"message":"ready"}\n')
 	assert items.len == 0, items.len.str()
 	assert count_errors(items) == 0
+	// An ordinary application log carries severity and message too.
+	logged := parse_diagnostics('{"severity":"error","message":"database unavailable"}\n{"severity":"warning","message":"retrying"}\n')
+	assert logged.len == 0, logged.len.str()
+	assert count_errors(logged) == 0
 	// A real compiler diagnostic, including one without a position, is kept.
-	located := parse_diagnostics('{"file":"main.v","line":2,"col":5,"severity":"error","message":"boom"}\n')
+	located := parse_diagnostics('{"file":"main.v","line":2,"col":5,"severity":"error","message":"boom","error_code":"E_ERROR"}\n')
 	assert located.len == 1, located.len.str()
 	assert located[0].kind == 'error'
 	assert located[0].message == 'boom'
-	without_position := parse_diagnostics('{"severity":"warning","message":"careful"}\n')
+	assert located[0].error_code == 'E_ERROR'
+	without_position := parse_diagnostics('{"severity":"warning","message":"careful","error_code":"E_WARNING"}\n')
 	assert without_position.len == 1, without_position.len.str()
 	assert without_position[0].kind == 'warning'
 	assert !without_position[0].parsed()
