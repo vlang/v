@@ -126,8 +126,24 @@ fn main() {
 			// Serial and parallel support lanes must both enroll transformed cleanup sites.
 			lines := csrc.split_into_lines()
 			helpers := lines.filter(it.starts_with('static void __v3_ownership_drop_'))
-			assert helpers.filter(it.contains('Choice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
-			assert helpers.filter(it.contains('Nested(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			// Match whole helper names: `__v3_ownership_drop_PackedChoice(` also contains `Choice(`.
+			assert helpers.filter(it.contains('__v3_ownership_drop_Choice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			assert helpers.filter(it.contains('__v3_ownership_drop_Nested(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			if mode == '-autofree' {
+				// Autofree also releases owned aggregates, such as the elements of `items`.
+				assert helpers.filter(it.contains('__v3_ownership_drop_PackedChoice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			}
+			// Aggregate helpers must reuse the shared sum cleanup, not expand the variants.
+			for name in ['PackedChoice', 'PackedAlias'] {
+				signature := lines.filter(it.starts_with('static void __v3_ownership_drop_${name}(')
+					&& it.ends_with(' {'))
+				if signature.len == 0 {
+					continue
+				}
+				body := csrc.all_after(signature[0]).all_before('\n}')
+				assert body.contains('__v3_ownership_drop_Choice('), body
+				assert !body.contains('switch'), body
+			}
 			sum_header := lines.filter(it.starts_with('struct Box'))
 			assert sum_header.len == 1, sum_header.str()
 			sum_c_type := sum_header[0].all_after('struct ').all_before(' {')

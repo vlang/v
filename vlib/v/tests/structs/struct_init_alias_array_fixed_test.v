@@ -1,5 +1,3 @@
-module main
-
 type Mat4 = [16]f32
 
 struct VsParams {

@@ -183,8 +183,8 @@ fn main() {
 }
 '
 	os.write_file(path, review_container_program + comptime_main)!
-	compiled := run_review_container_program(['-meta', '-no-parallel', '-no-prealloc', '-cc',
-		@CCOMPILER, '-gc', 'none', 'run', path])
+	compiled := run_review_container_program(['-no-parallel', '-no-prealloc', '-cc', @CCOMPILER,
+		'-gc', 'none', 'run', path])
 	assert compiled == '[9, 9, 1]\n[1, 2, 9, 3]\n[9, 7]\n[2, 3]\n[8, 9]\n[1, 9, 3, 2, 1, 1, 1, 1, 8]\n[9, 9, 9, 9, 9]\n'
 	mut runtime := create()
 	runtime.run_text(review_container_program + runtime_main)!

@@ -52,6 +52,11 @@ For `import foo.bar`, in order:
 and without a project manifest. A manifest or project boundary at the entry module
 keeps separate projects in the later lookup steps.
 
+Imports written inside the standard library skip application project-root modules.
+A user submodule such as `repro.io` keeps its own namespace when it imports
+standard-library code that depends on `io`. This also applies when running the
+submodule's tests directly.
+
 That is the default. `-path` replaces steps 4 through 6 with its own `|`-separated
 list, in which `@vlib` and `@vmodules` stand for the standard library and module
 directories. The virtual

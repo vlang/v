@@ -14,7 +14,7 @@ import inside one is safe.
 | --- | --- |
 | `$if` | choose code at compile time |
 | `$for` | unroll a loop at compile time |
-| `$comptime(expression)` | execute V code at compile time with `-meta` |
+| `$comptime(expression)` | execute V code at compile time |
 | `$compile_error` | stop the build with a message |
 | `$compile_warn` | report without stopping |
 | `$embed_file` | inline a file's bytes or text |
@@ -27,12 +27,12 @@ import inside one is safe.
 
 ## Execute ordinary V functions
 
-Use `v -meta` with `$comptime(expression)` when a result must be computed during compilation.
-The optional `vmeta` binary runs the computation; the normal compiler stays small. Runtime locals
-are not inputs to the evaluator. Put loops and mutation inside the evaluated function and pass
-constants. Compilation fails when evaluation fails; there is no runtime fallback.
+Use `$comptime(expression)` when a result must be computed during compilation. The regular compiler
+evaluates it without an additional flag. Runtime locals are not inputs to the evaluator. Put loops
+and mutation inside the evaluated function and pass constants. Compilation fails when evaluation
+fails; there is no runtime fallback.
 
-```v ignore
+```v
 fn sum_to(n int) int {
 	mut total := 0
 	for i in 1 .. n + 1 {
@@ -48,7 +48,7 @@ fn main() {
 }
 ```
 
-`meta_reference_test.v` checks this example with and without the flag. See
+`meta_reference_test.v` checks this example using the regular compiler. See
 [`doc/meta.md`](../../../../../doc/meta.md) for supported values and evaluation limits.
 
 Use ordinary formatted interpolation or `.str()` to build strings during meta evaluation.
@@ -61,8 +61,9 @@ including aggregates containing empty fields, because their size depends on the 
 It also rejects layout queries for portable C output (`-os cross`).
 `meta_reference_test.v` checks both rejected forms.
 
-Do not combine `-meta` with `-check-overflow`; the compiler rejects this combination, including when
-the option comes from `VFLAGS`. `meta_reference_test.v` verifies these option errors.
+Do not use `-check-overflow` for programs containing compile-time requests; the compiler rejects
+this combination, including when the option comes from `VFLAGS`. `meta_reference_test.v` verifies
+these option errors.
 
 During compile-time evaluation, converting a type alias that implements `IError` to an interface
 produces a compilation error. `meta_reference_test.v` checks this for an alias of a struct.
@@ -72,6 +73,32 @@ produces a compilation error. `meta_reference_test.v` checks this for an alias o
 `windows`, `linux`, `macos`, `freebsd`, `openbsd`, `netbsd`, `dragonfly`, `android`,
 `ios`, `js`, `wasm32`, `tinyc`, `gc_boehm`, `gcc`, `clang`, `msvc`, `tcc`,
 `debug`, `prod`, and their negations with `!`.
+
+## Struct type checks
+
+Use `$if T is $struct` to select a concrete struct value. A pointer to a struct and an
+interface value, including `IError`, do not match.
+
+```v
+struct Item {
+	x int
+}
+
+fn kind[T](value T) string {
+	$if T is $struct {
+		return 'struct'
+	} $else {
+		return 'other'
+	}
+}
+
+fn main() {
+	item := Item{1}
+	assert kind(item) == 'struct'
+	assert kind(&item) == 'other'
+	assert kind(IError(none)) == 'other'
+}
+```
 
 ## Custom flags
 

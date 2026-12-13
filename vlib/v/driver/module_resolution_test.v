@@ -36,7 +36,7 @@ fn test_shadow_explicit_roots_preserves_filesystem_root() {
 }
 
 fn test_project_sibling_modules_keep_local_priority_and_project_boundaries() {
-	root := os.join_path(os.vtmp_dir(), 'v3_project_siblings_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_project_siblings_${os.getpid()}')
 	project := os.join_path(root, 'project')
 	api := os.join_path(project, 'src', 'api')
 	local := os.join_path(project, 'src', 'config')

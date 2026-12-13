@@ -639,7 +639,7 @@ fn test_heap_local_memdup_expr_uses_aligned_memdup_for_aligned_structs() {
 		typ:  types.Type(types.ArrayFixed{ elem_type: aligned_type, len: 2 })
 	}]
 	holder_type := types.Type(types.Struct{ name_id: flat.source_type_id('Holder') })
-	assert g.heap_local_memdup_expr('h', holder_type, 'Holder', false) == '(Holder*)v3_aligned_memdup(&h, sizeof(Holder), __alignof__(Holder))'
+	assert g.heap_local_memdup_expr('h', holder_type, 'Holder', false) == '(Holder*)v3_aligned_memdup(&h, sizeof(Holder), V_ALIGNOF(Holder))'
 	assert g.pointer_free_needs_aligned_free(types.Type(types.Pointer{ base_type: holder_type }))
 	assert !g.pointer_free_needs_aligned_free(types.Type(types.Pointer{ base_type: plain_type }))
 }

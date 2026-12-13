@@ -172,5 +172,5 @@ A successful self-host check must produce compiler output and then build and run
 compiler. The focused evaluator tests cover the language features above; they do not establish
 that end-to-end result.
 
-Compile-time evaluation through vmeta continues to reject pointer operations and host operations.
+Compile-time evaluation continues to reject pointer operations and host operations.
 Pointer type and layout queries remain available there.

@@ -14,8 +14,7 @@ fn main() {
 	println(folded)
 }
 ') or { panic(err) }
-	compiled := os.exec([@VEXE, '-meta', '-no-parallel', '-cc', @CCOMPILER, '-gc', 'none', 'run',
-		path])
+	compiled := os.exec([@VEXE, '-no-parallel', '-cc', @CCOMPILER, '-gc', 'none', 'run', path])
 	assert compiled.exit_code == 0, compiled.output
 	assert compiled.output == expected
 	mut e := create()

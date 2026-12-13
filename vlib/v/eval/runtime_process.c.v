@@ -8,7 +8,7 @@ $if windows {
 	fn C.PeekNamedPipe(hNamedPipe voidptr, lpBuffer voidptr, nBufferSize i32, lpBytesRead voidptr, lpTotalBytesAvail voidptr, lpBytesLeftThisMessage voidptr) bool
 } $else {
 	#include "@VEXEROOT/vlib/v/cmdexec/cmdexec_poll.h"
-	#flag @VEXEROOT/vlib/v/cmdexec/cmdexec_wait.o
+	#flag @VMODROOT/vlib/v/cmdexec/cmdexec_wait.o
 
 	fn C.v_cmdexec_poll_revents(fd int, events i16) i16
 	@[c_extern]
@@ -52,7 +52,8 @@ fn (mut e Eval) maybe_call_runtime_process_c_builtin(fn_name string, args []Valu
 			else { return error('v.eval: invalid process pipe kind') }
 		}
 		mut available := u32(0)
-		ok := unsafe { C.PeekNamedPipe(pipe, nil, 0, nil, &available, nil) }
+		// windows.h declares the count as LPDWORD, not u32*; pass it like cmdexec does.
+		ok := unsafe { C.PeekNamedPipe(pipe, nil, 0, nil, voidptr(&available), nil) }
 		e.reference_write(args[4] as ReferenceValue, e.adapt_value_to_type_name(Value(i64(available)), flat.source_type_u32))!
 		return runtime_os_value(Value(ok))
 	} $else {

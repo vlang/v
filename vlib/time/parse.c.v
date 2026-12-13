@@ -205,7 +205,10 @@ fn fixed_offset_time(wall Time, offset int) Time {
 }
 
 // parse_rfc3339 returns the time from a date string in RFC 3339 datetime format.
-// A `Z`, `+00:00` or `-00:00` suffix returns a UTC time. Any other numeric offset
+// The date must use YYYY-MM-DD. A fractional part requires at least one digit after the dot.
+// The zone must be `Z`, `z`, `+hh:mm` or `-hh:mm`.
+// Numeric offsets must have hours in 00..23 and minutes in 00..59.
+// A `Z`, `z`, `+00:00` or `-00:00` suffix returns a UTC time. Any other numeric offset
 // is kept: the result has the calendar fields as written, in a fixed-offset
 // location whose `zone()` reports that offset, while `unix()` and the
 // `format_rfc3339*()` methods give the same absolute (UTC) instant.
@@ -240,9 +243,10 @@ pub fn parse_rfc3339(s string) !Time {
 		false
 	}
 
-	if is_date {
-		year, month, day = check_and_extract_date(s)!
+	if !is_date {
+		return error('invalid date part of RFC 3339: expected YYYY-MM-DD')
 	}
+	year, month, day = check_and_extract_date(s)!
 	if s.len <= date_format_buffer.len {
 		return error('date-time too short to parse')
 	}
@@ -276,6 +280,12 @@ pub fn parse_rfc3339(s string) !Time {
 					].bytestr()}"')
 				}
 			}
+			if timezone_start_position == date_format_buffer.len + 1 + time_format_buffer.len + 1 {
+				return error('nanoseconds error: expected at least one digit after "."')
+			}
+		}
+		if !is_rfc3339_offset(s[timezone_start_position..]) {
+			return error('timezone error: expected "Z", "z", "+hh:mm" or "-hh:mm", not "${s[timezone_start_position..]}"')
 		}
 	}
 
@@ -340,6 +350,7 @@ pub fn parse_rfc3339(s string) !Time {
 				offset_in_minutes = offset_in_minutes * 10 + (s[s.len - 2 + i] - u8(`0`))
 			}
 
+			validate_timezone_offset(offset_in_hours, offset_in_minutes)!
 			offset_in_minutes += offset_in_hours * 60
 
 			if is_negative {
@@ -362,6 +373,15 @@ pub fn parse_rfc3339(s string) !Time {
 	}
 
 	return error_invalid_time(9, 'malformed date')
+}
+
+// is_rfc3339_offset reports whether `s` is exactly `Z`, `z`, `+hh:mm` or `-hh:mm`.
+fn is_rfc3339_offset(s string) bool {
+	if s.len == 1 {
+		return s[0] in [u8(`Z`), `z`]
+	}
+	return s.len == 6 && s[0] in [u8(`+`), `-`] && s[1].is_digit() && s[2].is_digit()
+		&& s[3] == `:` && s[4].is_digit() && s[5].is_digit()
 }
 
 // parse returns the time from a date string in "YYYY-MM-DD HH:mm:ss" format.
@@ -479,6 +499,7 @@ pub fn parse_format(s string, format string) !Time {
 }
 
 // parse_iso8601 parses the ISO 8601 time format yyyy-MM-ddTHH:mm:ss.dddddd+dd:dd as local time.
+// Numeric offsets must have hours in 00..23 and minutes in 00..59.
 // The fraction part is difference in milli seconds, and the last part is offset from UTC time.
 // Both can be +/- HH:mm .
 // A `Z`, `+00:00` or `-00:00` suffix returns a UTC time. Any other offset is kept, as in
@@ -797,6 +818,7 @@ fn parse_iso8601_time(s string) !(int, int, int, int, int, i64, bool) {
 	if plus_min_z != `+` && plus_min_z != `-` && !is_utc && !is_local_time {
 		return error_invalid_time(12, 'missing timezone')
 	}
+	validate_timezone_offset(offset_hour, offset_minute)!
 	mut unix_offset := 0
 	if offset_hour > 0 {
 		unix_offset += 3600 * offset_hour
@@ -809,4 +831,13 @@ fn parse_iso8601_time(s string) !(int, int, int, int, int, i64, bool) {
 	}
 	// eprintln('parse_iso8601_time s: ${s} | hour_: ${hour_} | minute_: ${minute_} | second_: ${second_} | microsecond_: ${microsecond_} | nanosecond_: ${nanosecond_} | unix_offset: ${unix_offset} | is_local: ${is_local_time}')
 	return hour_, minute_, second_, microsecond_, nanosecond_, unix_offset, is_local_time
+}
+
+fn validate_timezone_offset(hours int, minutes int) ! {
+	if hours < 0 || hours > 23 {
+		return error_invalid_time(16, 'offset hour must be between 0 and 23')
+	}
+	if minutes < 0 || minutes > 59 {
+		return error_invalid_time(17, 'offset minute must be between 0 and 59')
+	}
 }
