@@ -41,6 +41,7 @@ fn test_one() {}
 	}
 	assert 'a' !in names
 	assert test_file_module(['// comment', '', 'module util']) == 'util'
+	assert test_file_module(['module main // local app']) == 'main'
 	assert test_file_module(['fn main() {}']) == ''
 	constants := 'const a = 1\npub const (\n\tb = 2\n)\n\$if x {\n\tconst c = 3\n}\n'
 	assert test_file_const_names(constants.split_into_lines()) == [
@@ -52,13 +53,6 @@ fn test_one() {}
 	assert !source_mentions_word('item := 1', 'it')
 }
 
-fn test_environment_changes_batch_only_when_they_are_restored() {
-	restored := "fn test_a() {\n\told := os.getenv_opt('X')\n\tos.setenv('X', '1', true)\n\tdefer {\n\t\tif v := old { os.setenv('X', v, true) } else { os.unsetenv('X') }\n\t}\n}\n"
-	assert test_restores_environment(restored)
-	assert !test_restores_environment("fn test_a() {\n\tos.setenv('X', '1', true)\n}\n")
-	assert !test_restores_environment('fn test_a() {\n\tdefer {}\n\tassert os.getenv_opt("X") == none\n}\n')
-}
-
 fn test_units_keep_environment_changing_files_apart() ! {
 	root := batch_test_root('environment')!
 	defer {
@@ -68,7 +62,7 @@ fn test_units_keep_environment_changing_files_apart() ! {
 	files := {
 		'a_test.v': 'module util\nfn test_a() {}\n'
 		'b_test.v': restored.replace('NAME', 'b')
-		'c_test.v': restored.replace('NAME', 'c')
+		'c_test.v': restored.replace('NAME', 'c').replace("os.setenv('X', '1', true)", "os.setenv ('Y', '1', true)")
 		'd_test.v': "module util\nfn test_d() {\n\tos.setenv('X', '1', true)\n}\n"
 	}
 	mut paths := []string{}
@@ -83,10 +77,10 @@ fn test_units_keep_environment_changing_files_apart() ! {
 		exec_mode:         .compile_and_run
 		build_environment: build_constraint.new_environment(['macos'], [])
 	}
-	assert ts.test_units(paths) == [paths[0], '${paths[1]}\n${paths[2]}', paths[3]]
+	assert ts.test_units(paths) == paths
 }
 
-fn test_units_batch_files_that_restore_the_working_directory_apart() ! {
+fn test_units_keep_working_directory_changes_apart() ! {
 	root := batch_test_root('cwd')!
 	defer {
 		os.rmdir_all(root) or {}
@@ -110,7 +104,7 @@ fn test_units_batch_files_that_restore_the_working_directory_apart() ! {
 		exec_mode:         .compile_and_run
 		build_environment: build_constraint.new_environment(['macos'], [])
 	}
-	assert ts.test_units(paths) == [paths[0], '${paths[1]}\n${paths[2]}', paths[3]]
+	assert ts.test_units(paths) == paths
 }
 
 fn test_units_group_files_by_vflags_and_accept_ownership_markers() ! {
@@ -140,10 +134,30 @@ fn test_units_group_files_by_vflags_and_accept_ownership_markers() ! {
 	assert ts.test_units(paths) == ['${paths[0]}\n${paths[1]}', '${paths[2]}\n${paths[3]}', paths[4]]
 }
 
+fn test_worker_args_keep_quoted_values_and_refresh_between_runs() {
+	mut ts := TestSession{
+		vargs: '-silent -cc tcc -cflags "-DNAME=two words" -gc none'
+	}
+	ts.init()
+	assert ts.worker_args == ['-silent', '-cc', 'tcc', '-cflags', '-DNAME=two words', '-gc', 'none']
+	assert ts.batch_args == ['-cc', 'tcc', '-cflags', '-DNAME=two words', '-gc', 'none']
+	ts.vargs = '-w'
+	ts.init()
+	assert ts.worker_args == ['-w']
+	assert ts.batch_args == ['-w']
+}
+
 fn test_vflags_are_part_of_the_batch_key() {
 	assert test_file_vflags('fn test_a() {}\n') == ''
 	assert test_file_vflags('// vtest vflags: -w\nfn test_a() {}\n') == '-w'
 	assert test_file_vflags('// vtest vflags: -d a\n// vtest vflags:  -d b \nfn test_a() {}\n') == '-d b'
+}
+
+fn test_batch_rejects_backend_overrides_in_compiler_flags() {
+	for flags in [['-b', 'wasm'], ['-backend=wasm'], ['-b=c'], ['-native']] {
+		assert !test_batch_accepts_args(flags)
+	}
+	assert test_batch_accepts_args(['-path', '-native', '-no-parallel'])
 }
 
 fn test_env_cleanup_hook_accepts_only_environment_lines() {
@@ -272,8 +286,7 @@ fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {
 	assert ts.test_units(paths) == paths
 }
 
-// The include directories of a file apply to the whole batch, so a batch has those of one file.
-fn test_units_keep_files_with_different_include_directories_apart() ! {
+fn test_units_keep_native_compiler_directives_apart() ! {
 	root := batch_test_root('includes')!
 	defer {
 		os.rmdir_all(root) or {}
@@ -283,7 +296,10 @@ fn test_units_keep_files_with_different_include_directories_apart() ! {
 		'b_test.v': 'module util\nfn test_b() {}\n'
 		'c_test.v': 'module util\n#flag -I @VEXEROOT/mocks/c\nfn test_c() {}\n'
 		'd_test.v': 'module util\n#flag -I @VEXEROOT/mocks/a\n#flag -lm\nfn test_d() {}\n'
-		'e_test.v': 'module util\n#flag -lm\nfn test_e() {}\n'
+		'e_test.v': 'module util\n#flag -DVTEST_FEATURE\nfn test_e() {}\n'
+		'f_test.v': 'module util\nfn test_f() {}\n'
+		'g_test.v': 'module util\n@[console]\nfn test_g() {}\n'
+		'h_test.v': 'module util\n@[noinit]\nstruct Example {}\nfn test_h() {}\n'
 	}
 	mut paths := []string{}
 	for name, source in files {
@@ -297,8 +313,13 @@ fn test_units_keep_files_with_different_include_directories_apart() ! {
 		exec_mode:    .compile_and_run
 	}
 	assert ts.test_units(paths) == [
-		'${paths[0]}\n${paths[1]}\n${paths[3]}\n${paths[4]}',
+		paths[0],
+		'${paths[1]}\n${paths[5]}',
 		paths[2],
+		paths[3],
+		paths[4],
+		paths[6],
+		paths[7],
 	]
 }
 
@@ -315,10 +336,11 @@ fn test_units_batch_main_tests_with_globals_but_not_each_hooks() ! {
 		'b_test.v': '__global (\n\tb_count int\n)\nfn test_b() {}\n'
 		'c_test.v': 'fn test_c() {}\n'
 		'd_test.v': '__global a_count = 1\nfn test_d() {}\n'
-		'e_test.v': 'fn after_each() {}\nfn test_e() {}\n'
-		'f_test.v': 'fn before_each() {}\nfn test_f() {}\n'
+		'e_test.v': 'fn\tafter_each() {}\nfn test_e() {}\n'
+		'f_test.v': 'fn\tbefore_each() {}\nfn test_f() {}\n'
 		// Whether the program starts threads depends on all of its files.
 		'g_test.v': 'fn test_g() {\n\t\$if threads {\n\t\tassert false\n\t}\n}\n'
+		'h_test.v': 'fn test_h() { exit (0) }\n'
 	}
 	mut paths := []string{}
 	for name, source in files {
@@ -337,6 +359,7 @@ fn test_units_batch_main_tests_with_globals_but_not_each_hooks() ! {
 		paths[4],
 		paths[5],
 		paths[6],
+		paths[7],
 	]
 }
 
@@ -403,6 +426,7 @@ fn test_tool_units_group_files_that_get_the_same_vet_options() ! {
 		vexe:  @VEXE
 		vargs: '-silent vet'
 	}
+	vet.init()
 	assert vet.can_batch_tool_runs()
 	assert vet.tool_units(paths) == ['${paths[0]}\n${paths[2]}\n${paths[5]}',
 		'${paths[1]}\n${paths[3]}', paths[4]]
@@ -448,6 +472,7 @@ fn test_vet_batch_uses_the_resolved_target_that_supplied_its_flags() ! {
 			vexe:  @VEXE
 			vargs: '-silent vet'
 		}
+		vet.init()
 		assert vet.tool_units([link, first]) == ['${link}\n${first}']
 		os.rm(link)!
 		os.symlink(other, link)!
@@ -685,7 +710,12 @@ fn test_batching_reuses_resolved_paths_for_skipping_aliases() ! {
 		os.rm(alias)!
 		os.symlink(ordinary, alias)!
 		assert ts.test_units(files, sources: sources) == [files.join('\n')]
-		assert ts.test_units(files, sources: sources, resolved_paths: resolved_paths) == files
+		ts.resolved_paths = resolved_paths.clone()
+		assert ts.test_units(files, sources: sources, resolved_paths: ts.resolved_paths) == files
+		assert ts.resolved_test_path(alias) == skipped
+		assert ts.resolved_test_path(ordinary) == ordinary
+		ts.resolved_paths.clear()
+		assert ts.resolved_test_path(alias) == ordinary
 	}
 }
 
@@ -716,8 +746,7 @@ fn test_units_longest_first_counts_large_imports_once_per_unit() ! {
 	assert test_units_longest_first(units, false) == [nested, network_batch, small, compiler, web]
 }
 
-// Two files with many tests that start programs run at the same time, in binaries of their own,
-// but for the tests of a module, which would be compiled once more.
+// Test files that spend much of their time starting programs get separate binaries.
 fn test_units_batch_one_long_file_at_most() ! {
 	root := batch_test_root('long')!
 	defer {
@@ -746,7 +775,7 @@ fn test_units_batch_one_long_file_at_most() ! {
 		build_environment: build_constraint.new_environment(['macos'], [])
 	}
 	assert ts.test_units(paths) == [[paths[0], paths[2], paths[3]].join('\n'), paths[1], paths[4],
-		'${paths[5]}\n${paths[6]}']
+		paths[5], paths[6]]
 	// A file that builds the compiler starts before one with a few more tests.
 	assert test_units_longest_first([paths[2], paths[0], paths[4]], true) == [
 		paths[4],
@@ -809,22 +838,23 @@ fn test_native_compiler_fixtures_start_early_in_separate_units() ! {
 	]
 }
 
-fn test_vmeta_fixtures_start_early_in_separate_units() ! {
-	root := batch_test_root('vmeta_fixtures')!
+fn test_comptime_fixtures_do_not_build_a_helper_compiler() ! {
+	root := batch_test_root('comptime_fixtures')!
 	defer { os.rmdir_all(root) or {} }
 	meta := os.join_path(root, 'meta_test.v')
 	freestanding := os.join_path(root, 'freestanding_test.v')
 	ordinary := os.join_path(root, 'ordinary_test.v')
-	os.write_file(meta, "fn test_meta() { _ = cmdexec.run_with_timeout(@VEXE, ['-meta', 'probe.v'], 1000) }\n")!
+	meta_source := "fn test_meta() { _ = cmdexec.run_with_timeout(@VEXE, ['-meta-limit', '1000', 'probe.v'], 1000) }\n"
+	ordinary_source := "fn test_ordinary() { _ = os.exec([@VEXE, 'probe.v']) }\n"
+	os.write_file(meta, meta_source)!
 	os.write_file(freestanding, "fn test_freestanding() { _ = os.exec([@VEXE, '-prod', '-freestanding', 'probe.v']) }\n")!
-	os.write_file(ordinary, "fn test_ordinary() { _ = os.exec(['other', '-meta']) }\n")!
+	os.write_file(ordinary, ordinary_source)!
+	assert test_file_weight(meta_source) == test_file_weight(ordinary_source)
 	assert test_units_longest_first([ordinary, freestanding, meta], true) == [
-		meta,
 		freestanding,
 		ordinary,
+		meta,
 	]
-	assert test_file_weight('fn test_alias() { _ = os.exec([@VEXE, "--meta", "probe.v"]) }') ==
-		test_unit_compiler_build_weight + 8
 
 	mut ts := TestSession{
 		vexe:         os.executable()
@@ -832,8 +862,7 @@ fn test_vmeta_fixtures_start_early_in_separate_units() ! {
 		exec_mode:    .compile_and_run
 	}
 	assert ts.test_units([freestanding, meta, ordinary]) == [
-		freestanding + '\n' + ordinary,
-		meta,
+		freestanding + '\n' + meta + '\n' + ordinary,
 	]
 }
 

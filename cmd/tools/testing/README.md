@@ -30,8 +30,9 @@ balances whole test chunks across shards using the same source-based cost estima
 that order tests within a shard. Tests that launch other programs or build with
 `-prod` count for more than small tests. In the instrumented compiler suite, each unit also
 counts the cost of compiling large network or compiler imports once. Tests that invoke V
-with `-autofree` share one shard. The scheduler starts a short probe early to build the
-ownership compiler for the group.
+with `-autofree` share one shard. Before the tests start, `v test-self -msan-compiler` builds
+the ownership compiler that those tests delegate to, so that no test spends its own time limit
+on that build, and the scheduler still starts a short probe early.
 
 Parallel vet and format sessions start batches with more source bytes first.
 The runner reads file sizes from filesystem metadata for this ordering.

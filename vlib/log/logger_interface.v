@@ -12,5 +12,7 @@ mut:
 	// utility methods:
 	set_level(level Level)
 	set_always_flush(should_flush bool)
+	// Free the logger once it and any aliases are no longer in use.
+	@[unsafe]
 	free()
 }

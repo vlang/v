@@ -1,5 +1,3 @@
-module main
-
 fn test_a() {
 	struct Ak {
 		a int
@@ -42,5 +40,17 @@ fn test_b() {
 	]!
 	for _, k in cases_fixed {
 		assert k.b == k.c
+	}
+}
+
+fn test_anonymous_struct_array() {
+	tsts := [struct {
+		name: 'Vlang'
+		age:  20
+	}]
+	for tst in tsts {
+		assert '${tst}' == "struct {\n    name: 'Vlang'\n    age: 20\n}"
+		assert tst.age == 20
+		assert tst.name == 'Vlang'
 	}
 }

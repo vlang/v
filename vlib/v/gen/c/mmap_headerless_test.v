@@ -52,6 +52,25 @@ fn test_mmap_header_ownership_is_limited_to_supported_shipped_bindings() {
 	assert !g.core_native_header_is_redeclared(source, '<sys/mman.h>')
 }
 
+// The arm64 backend maps its tables with the declarations `os` uses. As an SDK header,
+// its <sys/mman.h> made a compiler with that backend use the system libc headers, which
+// the parallel C build cannot split into units: building the compiler that `-b eval`
+// and the other optional backends delegate to took minutes in one unit.
+fn test_arm64_backend_mmap_header_is_redeclared_like_the_os_one() {
+	mut g := FlatGen.new()
+	g.compiler_vroot = '/vroot'
+	source := '/vroot/vlib/v/gen/arm64/gen_tables_nix.c.v'
+	for target in ['macos', 'linux', 'freebsd'] {
+		g.set_target(pref.target_from(target, 'amd64')!)
+		assert g.core_native_header_is_redeclared(source, '<sys/mman.h>'), target
+		assert !g.core_native_header_is_redeclared(source, '<custom.h>'), target
+		assert !g.core_native_header_is_redeclared('/project/v/gen/arm64/gen_tables_nix.c.v',
+			'<sys/mman.h>'), target
+	}
+	g.set_target(pref.target_from('linux', 'arm32')!)
+	assert !g.core_native_header_is_redeclared(source, '<sys/mman.h>')
+}
+
 // The header of a cached module stands for all of the module's sources. A build
 // that reads `os` from it has to keep <sys/mman.h> out of its C as the build that
 // parsed mmap_nix.c.v did, though the header is mapped to another source of `os`:

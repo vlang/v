@@ -876,7 +876,8 @@ fn (mut t Transformer) explicit_generic_arg_is_known_type_id(arg_id u32, module_
 	if clean_id == 0 { return false }
 	shape := flat.source_type_shape(clean_id)
 	syntax := flat.source_type_syntax(clean_id)
-	if shape.has(.pointer) || shape.has(.optional) || shape.has(.result_type) || shape.has(.array_type) {
+	if shape.has(.pointer) || shape.has(.optional) || shape.has(.result_type) || shape.has(.array_type)
+		|| shape.has(.channel_type) {
 		return t.explicit_generic_arg_is_known_type_id(syntax.raw_base(), module_name)
 	}
 	if shape.has(.map_type) {
@@ -983,6 +984,18 @@ fn (mut t Transformer) prepare_meta_retained_specializations() {
 	}
 }
 
+// mark_meta_retained_specializations_transformed keeps the transform stage away from the
+// instances that compile-time execution kept: checking them before evaluation already
+// lowered their bodies, and monomorphization reuses them as they are. Lowering one again
+// treats lowered nodes as source, such as the operands an assert reports as its message.
+fn (mut t Transformer) mark_meta_retained_specializations_transformed() {
+	for _, id in t.meta_retained_specializations {
+		if int(id) >= 0 && int(id) < t.transformed_fns.len {
+			t.transformed_fns[int(id)] = true
+		}
+	}
+}
+
 fn (t &Transformer) meta_retained_specialization(decl GenericFnDecl, args_ids []u32) ?flat.NodeId {
 	if t.meta_retained_specializations.len == 0 {
 		return none
@@ -1007,14 +1020,12 @@ fn (mut t Transformer) request_generic_fn_specialization(decl GenericFnDecl, arg
 		|| t.pending_generic_fn_spec_keys.contains(key) {
 		return
 	}
-	$if vmeta ? {
-		if clone_id := t.meta_retained_specialization(decl, concrete_args) {
-			// Resolve retained instances before dispatch. Worker output roots are
-			// rebased during merge, so an existing base node must never be queued.
-			t.generic_fn_spec_nodes.set(key, clone_id)
-			t.generated_fn_used_names(decl, clone_id, concrete_args)
-			return
-		}
+	if clone_id := t.meta_retained_specialization(decl, concrete_args) {
+		// Resolve retained instances before dispatch. Worker output roots are
+		// rebased during merge, so an existing base node must never be queued.
+		t.generic_fn_spec_nodes.set(key, clone_id)
+		t.generated_fn_used_names(decl, clone_id, concrete_args)
+		return
 	}
 	t.pending_generic_fn_spec_keys.set(key, true)
 	value := specialized_generic_fn_value(decl.node.value, concrete_args)
@@ -3720,7 +3731,15 @@ fn (mut t Transformer) collect_generic_struct_specs_range(decls map[u32]GenericS
 		if scan_node_type {
 			seen_context_types[node.typ] = true
 		}
+		t.generic_spec_scan_node = node_idx
+		t.generic_spec_scan_named_param = false
 		t.collect_generic_struct_specs_from_node(node, node_module, node_file, scan_node_type, decls, mut specs)
+		if t.generic_spec_scan_named_param && scan_node_type {
+			// A template's `Box[T]` is no spec, but a later node of the same file can
+			// spell one the same way, for a program type `T`.
+			seen_context_types.delete(node.typ)
+		}
+		t.generic_spec_scan_node = -1
 	}
 }
 
@@ -3901,7 +3920,10 @@ fn (mut t Transformer) collect_generic_struct_spec_from_type(typ_id u32, module_
 	for arg_source_id in args_source_ids {
 		t.collect_generic_struct_spec_from_type(arg_source_id, module_name, file_name, decls, mut specs)
 	}
-	if t.generic_args_have_placeholders(args_source_ids) { return }
+	if t.generic_args_have_placeholders(args_source_ids)
+		|| t.generic_args_name_scan_scope_params(syntax.generic_app_args()) {
+		return
+	}
 	alias_name_id := t.generic_qualified_alias_name(base_id, module_name)
 	if target_source_id := t.tc.type_aliases.type_id(alias_name_id) {
 		params := types.generic_param_texts(t.tc.type_alias_generic_params[alias_name_id] or { []u32{} })
@@ -4977,11 +4999,9 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 	if clone_id := t.generic_fn_spec_nodes.get(spec_key) {
 		return clone_id
 	}
-	$if vmeta ? {
-		if clone_id := t.meta_retained_specialization(decl, concrete_args_source_ids) {
-			t.generic_fn_spec_nodes.set(spec_key, clone_id)
-			return clone_id
-		}
+	if clone_id := t.meta_retained_specialization(decl, concrete_args_source_ids) {
+		t.generic_fn_spec_nodes.set(spec_key, clone_id)
+		return clone_id
 	}
 	if t.generic_fn_specs_in_progress.contains(spec_key) {
 		return flat.empty_node
@@ -5072,10 +5092,7 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		&& decl.file !in t.tc.diagnostic_files
 	// An instance that the program's code asks for is checked (see LibraryBodies).
 	program_library_instance := library_clone && t.library_bodies.program_specs.contains(spec_key)
-	mut preserve_generic_source := false
-	$if vmeta ? {
-		preserve_generic_source = !isnil(t.tc) && t.tc.meta_preserve_generics
-	}
+	preserve_generic_source := !isnil(t.tc) && t.tc.meta_preserve_generics
 	header_only := library_clone && !preserve_generic_source
 		&& !t.library_instance_needs_body(concrete_args_source_ids.clone())
 		&& !program_library_instance
@@ -5947,7 +5964,14 @@ fn (mut t Transformer) specialized_fn_return_type_text(decl GenericFnDecl, args_
 }
 
 fn (mut t Transformer) specialized_fn_return_display_type_text(decl GenericFnDecl, args_ids []u32) u32 {
-	substituted := substitute_generic_type_text_with_params(t.generic_fn_return_type_text(decl), args_ids, t.generic_fn_param_names(decl.node, decl.module))
+	params := t.generic_fn_param_names(decl.node, decl.module)
+	// The display text keeps alias spellings, but a type of the declaring module still needs its
+	// module: a bare `Matrix[f64]` returned by `mat.Matrix.new[f64]()` names no type in the caller,
+	// so stringification missed `mat.Matrix[T].str()`. Qualify before substitution, where every
+	// bare name is the declaration's own and none is a caller's generic argument.
+	template := t.qualify_signature_type_text(t.generic_fn_return_type_text(decl), decl, true,
+		params)
+	substituted := substitute_generic_type_text_with_params(template, args_ids, params)
 	return t.qualify_specialized_signature_type_text(substituted, decl)
 }
 
@@ -6101,6 +6125,14 @@ fn specialized_signature_storage_type_name(typ types.Type) u32 {
 }
 
 fn (t &Transformer) qualify_specialized_signature_type_text(typ_id u32, decl GenericFnDecl) u32 {
+	return t.qualify_signature_type_text(typ_id, decl, false, []string{})
+}
+
+// qualify_signature_type_text qualifies the type names of a generic signature text. With
+// `owner_names`, a bare name that the declaring module owns (and that is not one of
+// `params`) also gets that module's prefix; this is only sound before substitution, while
+// every bare name still comes from the declaration itself.
+fn (t &Transformer) qualify_signature_type_text(typ_id u32, decl GenericFnDecl, owner_names bool, params []string) u32 {
 	clean_id := transform_trimmed_type_id(typ_id)
 	if clean_id == 0 || isnil(t.tc) { return typ_id }
 	shape := flat.source_type_shape(clean_id)
@@ -6129,15 +6161,15 @@ fn (t &Transformer) qualify_specialized_signature_type_text(typ_id u32, decl Gen
 		} else {
 			flat.SourceTypeComposition.array
 		}
-		return flat.source_type_composition_one(kind, t.qualify_specialized_signature_type_text(syntax.raw_base(), decl))
+		return flat.source_type_composition_one(kind, t.qualify_signature_type_text(syntax.raw_base(), decl, owner_names, params))
 	}
 	if shape.has(.function_compact) || shape.has(.function_spaced) {
 		if !syntax.function_closed() { return clean_id }
 		mut parts := []u32{cap: syntax.function_params().len + 1}
 		for param in syntax.function_params() {
-			parts << t.qualify_specialized_signature_type_text(flat.source_type_syntax(param).legacy_parameter_mut_type(), decl)
+			parts << t.qualify_signature_type_text(flat.source_type_syntax(param).legacy_parameter_mut_type(), decl, owner_names, params)
 		}
-		qualified_ret := t.qualify_specialized_signature_type_text(syntax.function_result(), decl)
+		qualified_ret := t.qualify_signature_type_text(syntax.function_result(), decl, owner_names, params)
 		if qualified_ret != 0 {
 			parts << qualified_ret
 			return flat.source_type_composition(.function_type_spaced, parts)
@@ -6145,28 +6177,28 @@ fn (t &Transformer) qualify_specialized_signature_type_text(typ_id u32, decl Gen
 		return flat.source_type_composition(.void_function_type_spaced, parts)
 	}
 	if shape.has(.map_type) && syntax.bracket_closed() {
-		key := t.qualify_specialized_signature_type_text(syntax.bracket_raw_inner(), decl)
-		value := t.qualify_specialized_signature_type_text(syntax.raw_base(), decl)
+		key := t.qualify_signature_type_text(syntax.bracket_raw_inner(), decl, owner_names, params)
+		value := t.qualify_signature_type_text(syntax.raw_base(), decl, owner_names, params)
 		return flat.source_type_composition_two(.map, key, value)
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
-		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), t.qualify_specialized_signature_type_text(syntax.raw_base(), decl))
+		return flat.source_type_composition_two(.concat, syntax.bracket_prefix(), t.qualify_signature_type_text(syntax.raw_base(), decl, owner_names, params))
 	}
 	if fixed := t.canonical_suffix_fixed_array_arg_id(clean_id) {
-		return t.qualify_specialized_signature_type_text(fixed, decl)
+		return t.qualify_signature_type_text(fixed, decl, owner_names, params)
 	}
 	if syntax.tuple_like() && syntax.tuple_contains_comma() {
 		mut parts := []u32{cap: syntax.tuple_components().len}
 		for part in syntax.tuple_components() {
-			parts << t.qualify_specialized_signature_type_text(part, decl)
+			parts << t.qualify_signature_type_text(part, decl, owner_names, params)
 		}
 		return flat.source_type_composition(.multi_return, parts)
 	}
 	if syntax.generic_base() != clean_id && syntax.generic_base() != 0 && syntax.bracket_closed() {
 		mut parts := []u32{cap: syntax.bracket_generic_parts().len + 1}
-		parts << t.qualify_specialized_signature_type_text(syntax.generic_base(), decl)
+		parts << t.qualify_signature_type_text(syntax.generic_base(), decl, owner_names, params)
 		for part in syntax.bracket_generic_parts() {
-			parts << t.qualify_specialized_signature_type_text(part, decl)
+			parts << t.qualify_signature_type_text(part, decl, owner_names, params)
 		}
 		return flat.source_type_composition_two(.concat, flat.source_type_composition(.generic, parts), syntax.bracket_suffix())
 	}
@@ -6178,7 +6210,29 @@ fn (t &Transformer) qualify_specialized_signature_type_text(typ_id u32, decl Gen
 	if selective := t.selective_signature_type_symbol_id(decl.file, clean_id) {
 		return selective
 	}
+	if owner_names {
+		if owned := t.owner_module_signature_type_symbol_id(decl.module, clean_id, params) {
+			return owned
+		}
+	}
 	return clean_id
+}
+
+// owner_module_signature_type_symbol_id returns `module.Name` for a bare signature type name
+// declared by the non-main module `module_name`, skipping the generic parameters `params`.
+fn (t &Transformer) owner_module_signature_type_symbol_id(module_name string, name_id u32, params []string) ?u32 {
+	if module_name in ['', 'main', 'builtin'] || flat.source_type_shape(name_id).has(.dotted)
+		|| flat.source_type_name(name_id) in params {
+		return none
+	}
+	candidate_id := flat.source_type_composition_two(.qualified, flat.source_type_id(module_name),
+		name_id)
+	if t.tc.type_aliases.contains(candidate_id) || candidate_id in t.tc.structs
+		|| candidate_id in t.tc.interface_names || candidate_id in t.tc.flag_enums
+		|| candidate_id in t.tc.enum_names || t.tc.sum_types.contains(candidate_id) {
+		return candidate_id
+	}
+	return none
 }
 
 fn (t &Transformer) selective_signature_type_symbol_id(file string, name_id u32) ?u32 {
@@ -11749,8 +11803,10 @@ fn (t &Transformer) infer_generic_fn_type_args(param_id u32, arg_id u32, mut inf
 	if !p.function_closed() || !a.function_closed() { return }
 	for i, p_param in p.function_params() {
 		if i >= a.function_params().len { break }
-		t.infer_generic_type_args(flat.source_type_syntax(p_param).generic_parameter_payload(),
-			flat.source_type_syntax(a.function_params()[i]).generic_parameter_payload(), mut inferred)
+		// Match the parameter storage types on both sides. A lowered `mut T`
+		// callback uses `&T`; discarding the pattern's mut mode would bind T to &T.
+		t.infer_generic_type_args(flat.source_type_syntax(p_param).parameter_type(),
+			flat.source_type_syntax(a.function_params()[i]).parameter_type(), mut inferred)
 	}
 	if p.function_result() != 0 && a.function_result() != 0 {
 		t.infer_generic_type_args(p.function_result(), a.function_result(), mut inferred)
@@ -12845,6 +12901,11 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		})
 		t.validate_concrete_map_key(map_type)
 	}
+	if node.kind in [.struct_init, .array_init] && cloned_source_value != node.source_value_id() {
+		// `Set[T]{}` instantiated as `Set[S]{}` stores a `map[S]u8` field,
+		// and `[]Set[T]{len: 1}` stores such sets.
+		t.validate_concrete_struct_map_keys(cloned_source_value)
+	}
 	if node.kind in [.block, .index] {
 		nominal_type_source_id := t.generic_clone_decl_alias_type(clone_id)
 		if t.generic_type_text_contains_alias(nominal_type_source_id, t.cur_module) {
@@ -12897,13 +12958,31 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 
 fn (mut t Transformer) validate_concrete_map_key(map_type_id u32) {
 	if isnil(t.tc) { return }
-	key_type_source_id, _ := t.map_type_parts(map_type_id)
+	key_type_source_id, value_type_source_id := t.map_type_parts(map_type_id)
 
 	if t.generic_arg_is_unresolved(key_type_source_id) { return }
 	resolved_key := types.unalias_type(t.tc.parse_type(key_type_source_id))
 	if resolved_key is types.Struct && resolved_key.source_type_id() != semantic_map_key_any_type_id
 		&& (resolved_key.source_type_id() in t.tc.structs || resolved_key.source_type_id() in t.structs) {
 		t.record_monomorph_error('map key type `${resolved_key.name()}` not supported')
+		return
+	}
+	// A value such as `datatypes.Set[T]` with `T = S` stores a map with a struct key.
+	if value_type_source_id != 0 && !t.generic_arg_is_unresolved(value_type_source_id) {
+		if key := t.tc.unsupported_struct_map_key_in_type(value_type_source_id) {
+			t.record_monomorph_error('map key type `${key.name()}` not supported')
+		}
+	}
+}
+
+// validate_concrete_struct_map_keys rejects a specialized generic struct or
+// array literal whose type stores a map with a struct key.
+fn (mut t Transformer) validate_concrete_struct_map_keys(struct_type_id u32) {
+	if isnil(t.tc) || struct_type_id == 0 || t.generic_arg_is_unresolved(struct_type_id) {
+		return
+	}
+	if key := t.tc.unsupported_struct_map_key_in_type(struct_type_id) {
+		t.record_monomorph_error('map key type `${key.name()}` not supported')
 	}
 }
 
@@ -17037,6 +17116,29 @@ fn is_generic_fn_placeholder_name(typ string) bool {
 	return clean.len == 1 && clean[0] >= `A` && clean[0] <= `Z`
 }
 
+// generic_args_name_scan_scope_params reports whether one of `args_ids`, spelled by
+// the node that a generic spec scan reads, names a generic parameter in scope there:
+// the `T` of `Box[T]{}` in `fn box[T]()`, or in a module's template that a program
+// with a `struct T` of its own imports. Such a spelling is no specialization, though
+// the program's type makes the parameter look like a concrete one.
+fn (mut t Transformer) generic_args_name_scan_scope_params(args_ids []u32) bool {
+	if t.generic_spec_scan_node < 0 {
+		return false
+	}
+	// A generic parameter is spelled with one capital letter.
+	if !args_ids.any(flat.source_type_query(it).has(.generic_token)) {
+		return false
+	}
+	params := t.node_scope_generic_params(flat.NodeId(t.generic_spec_scan_node))
+	for arg in args_ids {
+		if generic_id_contains_param(arg, params) {
+			t.generic_spec_scan_named_param = true
+			return true
+		}
+	}
+	return false
+}
+
 fn (t &Transformer) generic_args_have_placeholders(args_ids []u32) bool {
 	if t.skip_generics { return false }
 	for arg_id in args_ids {
@@ -17139,7 +17241,7 @@ fn (t &Transformer) generic_arg_is_unresolved_uncached(arg_id u32) bool {
 	}
 	shape := flat.source_type_shape(clean_id)
 	if shape.has(.pointer) || shape.has(.optional) || shape.has(.variadic)
-		|| shape.has(.array_type) {
+		|| shape.has(.array_type) || shape.has(.channel_type) {
 		return t.generic_arg_is_unresolved(syntax.raw_base())
 	}
 	if shape.has(.leading_bracket) && syntax.bracket_closed() {
