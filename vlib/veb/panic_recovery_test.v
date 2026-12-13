@@ -13,7 +13,9 @@ import fasthttp
 import net.http
 import os
 
-struct PanickingApp {}
+struct PanickingApp {
+	Middleware[PanickingContext]
+}
 
 struct PanickingContext {
 	Context
@@ -115,6 +117,51 @@ fn panic_request(path string) &Context {
 fn test_panicking_handler_answers_500_instead_of_exiting() {
 	ctx := panic_request('/boom')
 	assert_panic_response(ctx)
+}
+
+fn panicking_after_middleware(mut ctx PanickingContext) bool {
+	if ctx.req.header.contains_custom('X-Boom') {
+		ctx.set_header(.content_encoding, 'gzip')
+		ctx.already_compressed = true
+		panic('failure in after middleware')
+	}
+	return true
+}
+
+fn unreached_after_middleware(mut ctx PanickingContext) bool {
+	ctx.set_custom_header('X-After-Panic', 'unexpected') or { panic(err) }
+	return true
+}
+
+fn test_panicking_after_middleware_answers_500_and_keeps_serving() {
+	for route_specific in [false, true] {
+		mut app := PanickingApp{}
+		if route_specific {
+			app.route_use('/survives', handler: panicking_after_middleware, after: true)
+			app.route_use('/survives', handler: unreached_after_middleware, after: true)
+		} else {
+			app.use(handler: panicking_after_middleware, after: true)
+			app.use(handler: unreached_after_middleware, after: true)
+		}
+		ctx := render_request[PanickingApp, PanickingContext](mut app, http.Request{
+			method: .get
+			url:    '/survives'
+			header: http.new_custom_header_from_map({
+				'X-Boom': '1'
+			}) or { panic(err) }
+		}) or { panic(err) }
+		assert_panic_response(ctx)
+		assert !ctx.res.header.contains(.content_encoding)
+		assert !ctx.res.header.contains_custom('X-After-Panic')
+
+		next := render_request[PanickingApp, PanickingContext](mut app, http.Request{
+			method: .get
+			url:    '/survives'
+		}) or { panic(err) }
+		assert next.res.status_code == int(http.Status.ok)
+		assert next.res.body == 'alive'
+		assert next.res.header.get_custom('X-After-Panic') or { '' } == 'unexpected'
+	}
 }
 
 fn test_panic_recovery_uses_custom_server_error_context_method() {
