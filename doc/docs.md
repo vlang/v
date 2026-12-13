@@ -10269,6 +10269,8 @@ cause a panic.
 
 A null reference has to be written as `unsafe { nil }`: outside `unsafe`, the compiler
 rejects direct `nil`, `0` and `voidptr(0)` constants where a non-option reference is expected.
+An explicit pointer cast also requires `unsafe` for a null reference.
+For example, the compiler rejects `&Node(nil)` and accepts `&Node(unsafe { nil })`.
 The same rule applies to explicitly typed global initializers when globals are enabled.
 Raw `voidptr` targets, C declarations, `.c.v` files and translated code retain their
 C interop rules. Comparisons with null values and optional references remain accepted.

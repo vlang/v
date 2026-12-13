@@ -5746,6 +5746,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if tc.expr_tail_is_nil(child_id) {
+		tc.record_null_constant_reference_error(.assignment_mismatch, child_id, target)
 		return
 	}
 	if actual is Unknown || type_contains_unknown(actual) {

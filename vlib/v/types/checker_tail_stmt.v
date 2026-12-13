@@ -11490,11 +11490,8 @@ fn (tc &TypeChecker) null_constant_expr_text(id flat.NodeId) string {
 	return ''
 }
 
-// record_null_constant_reference_error rejects a compile-time null constant that is
-// converted implicitly to the non-option reference `expected` outside `unsafe`, like the
-// explicit cast `&T(0)` already is. `unsafe { nil }` stays the way to write a null
-// reference. `voidptr` targets, `.c.v` files and translated files are left alone, as
-// they are by the cast rule.
+// record_null_constant_reference_error checks implicit null conversions and explicit
+// nil casts to non-option references. Raw voidptr targets and C interop keep their rules.
 fn (mut tc TypeChecker) record_null_constant_reference_error(kind TypeErrorKind, expr_id flat.NodeId, expected Type) bool {
 	if tc.unsafe_depth > 0 || unalias_type(expected) !is Pointer {
 		return false
