@@ -1,4 +1,5 @@
-import crypto.sha1
+module sha1
+
 import encoding.hex
 
 const seed = 'dd4df644eaf3d85bace2b21accaa22b28821f5cd'
@@ -522,7 +523,7 @@ fn test_monte_messages() {
 	copy(mut latest, initial_seed)
 	// The message now owns a copy of the initial seed.
 	unsafe { initial_seed.free() }
-	mut digest := sha1.new()
+	mut digest := new()
 	defer {
 		// The test owns the digest state and message buffer.
 		unsafe {

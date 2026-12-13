@@ -1,7 +1,7 @@
 // Copyright (c) 2019-2024 Alexander Medvednikov. All rights reserved.
 // Use of this source code is governed by an MIT license
 // that can be found in the LICENSE file.
-import crypto.aes
+module aes
 
 fn test_aes() {
 	key_text := '6368616e676520746869732070617373'
@@ -10,7 +10,7 @@ fn test_aes() {
 	key := unsafe { key_text.str.vbytes(key_text.len) }
 	plaintext := unsafe { input.str.vbytes(input.len) }
 	mut ciphertext := input.bytes()
-	block := aes.new_cipher(key)!
+	block := new_cipher(key)!
 
 	block.encrypt(mut ciphertext, ciphertext.clone())
 	expected_bytes := [u8(0x05), 0xd1, 0x73, 0x7f, 0xe0, 0xa7, 0xc1, 0x20, 0x88, 0xff, 0x4c, 0x94,
@@ -47,7 +47,7 @@ fn test_new_cipher_invalid_key_returns_error() {
 	]!
 	for bad_key in keys {
 		bad_len := bad_key.len
-		if _ := aes.new_cipher(bad_key) {
+		if _ := new_cipher(bad_key) {
 			assert false, 'expected an error for key size ${bad_len}'
 		} else {
 			assert err.msg().contains('invalid key size')
@@ -67,6 +67,6 @@ fn test_new_cipher_valid_key_sizes() {
 	]!
 	for good_key in keys {
 		good_len := good_key.len
-		aes.new_cipher(good_key) or { assert false, 'unexpected error for key size ${good_len}' }
+		new_cipher(good_key) or { assert false, 'unexpected error for key size ${good_len}' }
 	}
 }

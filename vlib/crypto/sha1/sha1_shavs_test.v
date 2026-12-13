@@ -6,7 +6,8 @@
 //     SHA1ShortMsg.rsp
 //     SHA1LongMsg.rsp
 //     SHA1Monte.rsp
-import crypto.sha1
+module sha1
+
 import encoding.hex
 
 // This structure deals with both the short message and long message tests
@@ -363,7 +364,7 @@ fn test_short_messages() {
 	for c in short_cases {
 		message := hex.decode(c.message)!
 
-		actual_result := sha1.sum(message)
+		actual_result := sum(message)
 
 		actual_digest := actual_result.hex()
 		assert actual_digest == c.digest, 'failed ${c.name}'
@@ -380,7 +381,7 @@ fn test_long_messages() {
 	for c in long_cases {
 		message := hex.decode(c.message)!
 
-		actual_result := sha1.sum(message)
+		actual_result := sum(message)
 
 		actual_digest := actual_result.hex()
 		assert actual_digest == c.digest, 'failed ${c.name}'
