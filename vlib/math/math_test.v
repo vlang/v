@@ -211,8 +211,8 @@ fn test_acos() {
 		f := acos(a)
 		assert soclose(acos_[i], f, 1e-7)
 	}
-	vfacos_sc_ := [-pi, 1, pi, nan()]
-	acos_sc_ := [nan(), 0, nan(), nan()]
+	vfacos_sc_ := [-pi, 1, pi, nan()]!
+	acos_sc_ := [nan(), 0, nan(), nan()]!
 	for i := 0; i < vfacos_sc_.len; i++ {
 		f := acos(vfacos_sc_[i])
 		assert alike(acos_sc_[i], f)
@@ -225,8 +225,8 @@ fn test_acosh() {
 		f := acosh(a)
 		assert veryclose(acosh_[i], f)
 	}
-	vfacosh_sc_ := [inf(-1), 0.5, 0.0, 1, inf(1), nan()]
-	acosh_sc_ := [nan(), nan(), nan(), 0, inf(1), nan()]
+	vfacosh_sc_ := [inf(-1), 0.5, 0.0, 1, inf(1), nan()]!
+	acosh_sc_ := [nan(), nan(), nan(), 0, inf(1), nan()]!
 	for i := 0; i < vfacosh_sc_.len; i++ {
 		f := acosh(vfacosh_sc_[i])
 		assert alike(acosh_sc_[i], f)
@@ -239,8 +239,8 @@ fn test_asin() {
 		f := asin(a)
 		assert veryclose(asin_[i], f)
 	}
-	vfasin_sc_ := [-pi, copysign(0, -1), 0, pi, nan()]
-	asin_sc_ := [nan(), copysign(0, -1), 0, nan(), nan()]
+	vfasin_sc_ := [-pi, copysign(0, -1), 0, pi, nan()]!
+	asin_sc_ := [nan(), copysign(0, -1), 0, nan(), nan()]!
 	for i := 0; i < vfasin_sc_.len; i++ {
 		f := asin(vfasin_sc_[i])
 		assert alike(asin_sc_[i], f)
@@ -252,8 +252,8 @@ fn test_asinh() {
 		f := asinh(vf_[i])
 		assert veryclose(asinh_[i], f)
 	}
-	vfasinh_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
-	asinh_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
+	vfasinh_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
+	asinh_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
 	for i := 0; i < vfasinh_sc_.len; i++ {
 		f := asinh(vfasinh_sc_[i])
 		assert alike(asinh_sc_[i], f)
@@ -265,8 +265,8 @@ fn test_atan() {
 		f := atan(vf_[i])
 		assert veryclose(atan_[i], f)
 	}
-	vfatan_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
-	atan_sc_ := [f64(-pi / 2), copysign(0, -1), 0, pi / 2, nan()]
+	vfatan_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
+	atan_sc_ := [f64(-pi / 2), copysign(0, -1), 0, pi / 2, nan()]!
 	for i := 0; i < vfatan_sc_.len; i++ {
 		f := atan(vfatan_sc_[i])
 		assert alike(atan_sc_[i], f)
@@ -279,8 +279,8 @@ fn test_atanh() {
 		f := atanh(a)
 		assert veryclose(atanh_[i], f)
 	}
-	vfatanh_sc_ := [inf(-1), -pi, -1, copysign(0, -1), 0, 1, pi, inf(1), nan()]
-	atanh_sc_ := [nan(), nan(), inf(-1), copysign(0, -1), 0, inf(1), nan(), nan(), nan()]
+	vfatanh_sc_ := [inf(-1), -pi, -1, copysign(0, -1), 0, 1, pi, inf(1), nan()]!
+	atanh_sc_ := [nan(), nan(), inf(-1), copysign(0, -1), 0, inf(1), nan(), nan(), nan()]!
 	for i := 0; i < vfatanh_sc_.len; i++ {
 		f := atanh(vfatanh_sc_[i])
 		assert alike(atanh_sc_[i], f)
@@ -362,8 +362,8 @@ fn test_cos() {
 		f := cos(vf_[i])
 		assert veryclose(cos_[i], f)
 	}
-	vfcos_sc_ := [inf(-1), inf(1), nan()]
-	cos_sc_ := [nan(), nan(), nan()]
+	vfcos_sc_ := [inf(-1), inf(1), nan()]!
+	cos_sc_ := [nan(), nan(), nan()]!
 	for i := 0; i < vfcos_sc_.len; i++ {
 		f := cos(vfcos_sc_[i])
 		assert alike(cos_sc_[i], f)
@@ -375,8 +375,8 @@ fn test_cosh() {
 		f := cosh(vf_[i])
 		assert close(cosh_[i], f)
 	}
-	vfcosh_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
-	cosh_sc_ := [inf(1), 1, 1, inf(1), nan()]
+	vfcosh_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
+	cosh_sc_ := [inf(1), 1, 1, inf(1), nan()]!
 	for i := 0; i < vfcosh_sc_.len; i++ {
 		f := cosh(vfcosh_sc_[i])
 		assert alike(cosh_sc_[i], f)
@@ -844,8 +844,8 @@ fn test_sin() {
 		f := sin(vf_[i])
 		assert veryclose(sin_[i], f)
 	}
-	vfsin_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
-	sin_sc_ := [nan(), copysign(0, -1), 0, nan(), nan()]
+	vfsin_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
+	sin_sc_ := [nan(), copysign(0, -1), 0, nan(), nan()]!
 	for i := 0; i < vfsin_sc_.len; i++ {
 		f := sin(vfsin_sc_[i])
 		assert alike(sin_sc_[i], f)
@@ -877,8 +877,8 @@ fn test_sinh() {
 		f := sinh(vf_[i])
 		assert close(sinh_[i], f)
 	}
-	vfsinh_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
-	sinh_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
+	vfsinh_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
+	sinh_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
 	for i := 0; i < vfsinh_sc_.len; i++ {
 		f := sinh(vfsinh_sc_[i])
 		assert alike(sinh_sc_[i], f)
