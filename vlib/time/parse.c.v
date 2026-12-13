@@ -277,6 +277,12 @@ pub fn parse_rfc3339(s string) !Time {
 					].bytestr()}"')
 				}
 			}
+			if timezone_start_position == date_format_buffer.len + 1 + time_format_buffer.len + 1 {
+				return error('nanoseconds error: expected at least one digit after "."')
+			}
+		}
+		if !is_rfc3339_offset(s[timezone_start_position..]) {
+			return error('timezone error: expected "Z", "z", "+hh:mm" or "-hh:mm", not "${s[timezone_start_position..]}"')
 		}
 	}
 
@@ -364,6 +370,15 @@ pub fn parse_rfc3339(s string) !Time {
 	}
 
 	return error_invalid_time(9, 'malformed date')
+}
+
+// is_rfc3339_offset reports whether `s` is exactly `Z`, `z`, `+hh:mm` or `-hh:mm`.
+fn is_rfc3339_offset(s string) bool {
+	if s.len == 1 {
+		return s[0] in [u8(`Z`), `z`]
+	}
+	return s.len == 6 && s[0] in [u8(`+`), `-`] && s[1].is_digit() && s[2].is_digit()
+		&& s[3] == `:` && s[4].is_digit() && s[5].is_digit()
 }
 
 // parse returns the time from a date string in "YYYY-MM-DD HH:mm:ss" format.

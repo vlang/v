@@ -358,7 +358,7 @@ fn (c &Checker) check_date_time(dt ast.DateTime) ! {
 		// Simulate a time offset if it's missing then it can be checked. Already toml supports local time and rfc3339 don't.
 		mut has_time_offset := false
 		for ch in lit#[19..] {
-			if ch in [u8(`-`), `+`, `Z`] {
+			if ch in [u8(`-`), `+`, `Z`, `z`] {
 				has_time_offset = true
 				break
 			}
@@ -474,7 +474,7 @@ fn (c &Checker) check_time(t ast.Time) ! {
 	// Simulate a time offset if it's missing then it can be checked. Already toml supports local time and rfc3339 don't.
 	mut has_time_offset := false
 	for ch in parts[0]#[8..] {
-		if ch in [u8(`-`), `+`, `Z`] {
+		if ch in [u8(`-`), `+`, `Z`, `z`] {
 			has_time_offset = true
 			break
 		}
