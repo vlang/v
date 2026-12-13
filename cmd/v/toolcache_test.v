@@ -76,7 +76,11 @@ fn test_bundled_tool_binary_release_and_stale() {
 	]
 	os.write_file(manifest, lines.join('\n') + '\n')!
 	assert bundled_tool_binary(base, 'vfmt', source, compiler, ['-g']) == none
+	// Archive extraction can give different contents the same modification time.
+	os.utime(dep, now - 20, now - 20)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, [])? == tool
 	os.write_file(dep, 'module xyz\n')!
+	os.utime(dep, now - 20, now - 20)!
 	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
 	os.write_file(dep, 'module fmt\n')!
 	extra := os.join_path(os.dir(dep), 'extra.v')
@@ -95,16 +99,15 @@ fn test_bundled_tool_binary_release_and_stale() {
 	os.utime(source, now - 20, now - 20) or { panic(err) }
 	os.utime(tool, now - 20, now - 20) or { panic(err) }
 	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none, 'a stale bundled tool is ignored'
-	assert bundled_tool_binary(base, 'missing', source, compiler, []) == none, 'a missing tool is not found'
+	saved_tool := tool + '.saved'
+	os.mv(tool, saved_tool)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none, 'a missing tool is not found'
 	// access(X_OK) also accepts a directory on Unix; that must not be launched.
-	tool_dir := os.join_path(base, 'cmd', 'tools', 'vdoc')
-	os.mkdir_all(tool_dir)!
-	dir_source := os.join_path(tool_dir, 'main.v')
-	os.write_file(dir_source, 'fn main() {}\n')!
-	os.utime(compiler, now - 40, now - 40) or { panic(err) }
-	os.utime(tool_dir, now, now) or { panic(err) }
-	os.utime(dir_source, now - 20, now - 20) or { panic(err) }
-	assert bundled_tool_binary(base, 'vdoc', dir_source, compiler, []) == none, 'a directory is not a bundled tool'
+	os.mkdir(tool)!
+	os.utime(tool, now, now)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none, 'a directory is not a bundled tool'
+	os.rmdir(tool)!
+	os.mv(saved_tool, tool)!
 	// An explicit cache opt-out must bypass the bundle as well.
 	previous := os.getenv_opt(tool_cache_disable_env) or { '' }
 	os.setenv(tool_cache_disable_env, '1', true)
