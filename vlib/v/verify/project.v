@@ -216,6 +216,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		modules:    modules
 	}
 	g.collect_structs(false, attributes)!
+	abs_decl := g.standard_abs_decl()
 	for file, module_name in modules {
 		g.constant_scopes[file] = constants[module_name]
 	}
@@ -240,6 +241,10 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		if file in unsupported_files {
 			failures[name] = unsupported_files[file]
+			continue
+		}
+		if id == abs_decl && attributes[int(id)].len == 0 {
+			g.abs_modules[module_name] = true
 			continue
 		}
 		if original.kind != .fn_decl || original.value.contains(':') {

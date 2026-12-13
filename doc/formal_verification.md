@@ -292,6 +292,35 @@ another fallible function. Only the failure path evaluates the fallback. Propaga
 deferred assertions on the failure exit. The verifier skips error inspection, fallible
 parameters and contracts on fallible functions.
 
+## Check an emitted C function
+
+Save this example as `mix.v` and run `v verify --check-c-backend mix.v`.
+
+```v shared
+module main
+
+fn mix(x u32, y u32, z u32) u32 {
+	return (x ^ y) & ~z
+}
+```
+
+The verifier asks the standard C backend to print the function from the checked source
+snapshot. It reads the return expression using C operator precedence and asks the solver
+whether any inputs make the V and C results differ. A mismatch produces a counterexample.
+The query also works with `--emit-smt` and `--cache-dir`.
+
+Use one file in module `main` containing just one function. The parameters and result must
+all be `u32` or all be `u64`. Use at least one parameter and a single return expression built
+from parameters, parentheses, `~`, `&`, `^` and `|`. The check accepts source expressions up
+to 64 levels deep and emitted expressions up to 256 tokens. Contracts, other statements,
+renamed symbols and unrecognized C output are unsupported. A requested check that cannot
+be performed fails even with `--allow-skips`.
+
+This proves equivalence of the two expressions under the standard unsigned type widths.
+It assumes the printed function and type definitions match the generated translation.
+It does not check preprocessing, linking, machine code or the rest of the compiler.
+The command stops at C source generation without running the user program.
+
 ## Supported verification subset
 
 | Area | Supported |
@@ -311,6 +340,9 @@ parameters and contracts on fallible functions.
 | Maps | Local scalar values, int or literal string keys, membership, reads and writes |
 | Options and results | Scalar payloads, guarded calls, fallback expressions and propagation |
 | Constants | Lazily checked supported scalar and array initializers |
+| Compile time | Scalar type sizes in comparisons, casts and local declarations |
+| C interoperability | Explicitly declared standard C `abs` with an `i32` argument and result |
+| C translation | Optional equivalence check for a single unsigned bitwise function |
 | Control flow | `if`/`else`, conditional values, scalar literal `match`, blocks, early returns |
 | Loops | Bounded literal ranges and conditional loops with explicit invariants |
 | Defer | Direct function-body `defer` |
@@ -323,7 +355,7 @@ C backend; FastC, native backends, and alternative modes that change semantics a
 
 Functions using unsupported loop forms, recursion, generics, function values, floating-point
 or 128-bit arithmetic, increment/decrement, other multiple assignments, unsupported `match` forms,
-pointers, globals, concurrency, unsupported `defer` forms, unsafe code, or compile-time
+pointers, globals, concurrency, unsupported `defer` forms, unsafe code, or other compile-time
 constructs are skipped. This also applies to unsupported code in unreachable branches.
 Unrelated declarations remain available to the compiler check.
 The `inline`, `direct_array_access`, and `ignore_overflow` attributes are
@@ -396,6 +428,38 @@ After the loop the invariants hold and the guard is false.
 At runtime these are ordinary assertions inside the body. Verification also checks the
 loop head on exit. It proves partial correctness and makes no termination claim. Calls in
 invariants, value branches in invariants or guards, `break` and `continue` are unsupported.
+
+### Scalar sizes and C absolute value
+
+Use `sizeof(T)` for a supported integer type or `bool` directly in a comparison, integer cast
+or local declaration. The result is a `u32` byte count. Machine-sized types use the selected
+word width. The model assumes eight-bit bytes and a one-byte Boolean. Use a local variable
+before further arithmetic so the result has V storage width. The verifier skips aggregate
+layouts and expression operands.
+
+Save the following example as `magnitude.c.v` and run `v verify magnitude.c.v`.
+
+```v shared
+module main
+
+fn C.abs(x i32) i32
+
+fn magnitude(x i32) {
+	assert sizeof(i32) == 4
+	if x == min_i32 {
+		return
+	}
+	y := C.abs(x)
+	assert y >= 0
+}
+```
+
+Declare `C.abs` once in a `.c.v` file in the same module, without attributes or directives.
+The verifier assumes the standard C library implementation with a 32-bit C `int`.
+It checks that each argument differs from `min_i32` because its positive magnitude does
+not fit. Removing the guard above produces a counterexample. The foreign declaration
+supplies a trusted model and is excluded from the count of verified functions. Other C
+calls, calls in contracts and custom implementations are outside this model.
 
 ### Struct values and methods
 
