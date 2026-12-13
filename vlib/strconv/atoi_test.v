@@ -85,7 +85,7 @@ fn test_atoi() {
 		StrInt{'0_0_0_0_0_0_0_6', 6},
 		StrInt{'2147483647', max_i32},
 		StrInt{'-2147483648', min_i32},
-	]
+	]!
 
 	// Check that extracted int value matches its string.
 	for v in ok {
@@ -134,7 +134,7 @@ fn test_atoi8() {
 		StrI8{'0_0_0_0_0_0_0_6', 6},
 		StrI8{'127', max_i8},
 		StrI8{'-128', min_i8},
-	]
+	]!
 
 	// Check that extracted int value matches its string.
 	for v in ok {
@@ -183,7 +183,7 @@ fn test_atoi16() {
 		StrI16{'0_0_0_0_0_0_0_6', 6},
 		StrI16{'32767', max_i16},
 		StrI16{'-32768', min_i16},
-	]
+	]!
 
 	// Check that extracted int value matches its string.
 	for v in ok {
@@ -234,7 +234,7 @@ fn test_atoi32() {
 		StrI32{'0_0_0_0_0_0_0_6', 6},
 		StrI32{'2147483647', max_i32},
 		StrI32{'-2147483648', min_i32},
-	]
+	]!
 
 	// Check that extracted int value matches its string.
 	for v in ok {
@@ -281,7 +281,7 @@ fn test_atoi64() {
 		StrI64{'0_0_0_0_0_0_0_6', 6},
 		StrI64{'9223372036854775807', max_i64},
 		StrI64{'-9223372036854775808', min_i64},
-	]
+	]!
 
 	// Check that extracted int value matches its string.
 	for v in ok {
