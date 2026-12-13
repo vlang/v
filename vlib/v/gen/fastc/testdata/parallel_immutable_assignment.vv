@@ -1,0 +1,5 @@
+module main
+fn main() {
+    first, mut second, third := 1, 2, 3
+    second, third = first, second
+}

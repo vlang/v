@@ -9,12 +9,12 @@ on:
         type: boolean
         required: true
 
-# Each push workflow has its own queue. The portability caller owns its queue,
-# so its invocation here gets a run-specific group.
+# Keep the active Linux run and the latest pending push. The portability caller
+# owns its queue, so its invocation here gets a run-specific group.
 concurrency:
   group: ${{ inputs.portability && format('ci-master-portability-call-{0}', github.run_id) || 'ci-master-linux' }}
   cancel-in-progress: false
-  queue: max
+  queue: single
 
 permissions:
   contents: read
@@ -83,7 +83,7 @@ jobs:
         with:
           use-prebuilt: 'false'
           # Build the module cache with the production compiler after it replaces the bootstrap.
-          make-args: '-j4 BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'
+          make-args: '-j4 CC=clang BOOTSTRAP_STAGES=2 BOOTSTRAP_CACHE_WARMUP=0'
           symlink: 'false'
       - name: Check the optimized compiler
         if: inputs.portability
@@ -103,7 +103,7 @@ jobs:
           asset="$sha-$VPROD_PLATFORM"
           mkdir -p vprod-artifacts
           cp v "vprod-artifacts/$asset"
-          sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset"
+          sh .github/workflows/build_test_compilers.sh vprod-artifacts "$asset" -cflags -O2
           cd vprod-artifacts
           shasum -a 256 "$asset" > "$asset.sha256"
       - name: Share the optimized compiler with downstream jobs
@@ -856,7 +856,7 @@ jobs:
       - name: Install dependencies
         run: |
           .github/workflows/disable_azure_mirror.sh
-          v retry -- sudo apt update
+          bash .github/workflows/refresh_apt_package_lists.sh
           v retry -- sudo apt install build-essential libarchive-dev -y
 
       - name: Clone current Vinix
