@@ -112,7 +112,7 @@ pub fn open_file(path string, mode string, options ...int) !File {
 	$if freestanding || syscalls {
 		fd, e := bf_openat(p.str, u64(flags), u64(permission))
 		if e != 0 {
-			return error_with_code('Failed to open or create file "${path}": errno ${e}', e)
+			return error_with_code('Failed to open or create file "${path}": ${posix_get_error_msg(e)}', e)
 		}
 		mut f_res := File{
 			fd:        fd
@@ -158,7 +158,7 @@ pub fn open(path string) !File {
 	$if freestanding || syscalls {
 		fd, e := bf_openat(path.str, u64(o_rdonly), u64(0))
 		if e != 0 {
-			return error_with_code('failed to open file "${path}": errno ${e}', e)
+			return error_with_code('failed to open file "${path}": ${posix_get_error_msg(e)}', e)
 		}
 		return File{
 			fd:        fd
@@ -197,7 +197,7 @@ pub fn create(path string) !File {
 		// the 0o666 mode is reduced by the process umask, as with the libc path
 		fd, e := bf_openat(path.str, u64(o_wronly | o_create | o_trunc), u64(0o666))
 		if e != 0 {
-			return error_with_code('failed to create file "${path}": errno ${e}', e)
+			return error_with_code('failed to create file "${path}": ${posix_get_error_msg(e)}', e)
 		}
 		return File{
 			fd:        fd
@@ -316,7 +316,7 @@ pub fn (f &File) read(mut buf []u8) !int {
 		}
 		if e != 0 {
 			return NotExpected{
-				cause: 'unexpected error from read: errno ${e}'
+				cause: 'unexpected error from read: ${posix_get_error_msg(e)}'
 				code:  e
 			}
 		}
