@@ -123,22 +123,25 @@ fn as_bool(v FieldValue) !bool {
 	}
 }
 
-// decode_base64 validates a SenML JSON data value before decoding it.
+// SenML uses consecutive CBOR labels from -6 through 8 (RFC 8428, Table 1).
+const labels = ['bs', 'bv', 'bu', 'bt', 'bn', 'bver', 'n', 'u', 'v', 'vs', 'vb', 's', 't', 'ut',
+	'vd']
+
 fn decode_base64(s string) ![]u8 {
-	if s.len % 4 != 0 {
-		return error('senml: invalid base64 data value')
+	if s.len % 4 == 1 || !s.bytes().all(it.is_alnum() || it == `-` || it == `_`) {
+		return error('senml: invalid base64url data value')
 	}
-	for i, ch in s {
-		is_pad := ch == `=`
-		if is_pad && i < s.len - 2 {
-			return error('senml: invalid base64 data value')
-		}
-		if !is_pad && !((ch >= `A` && ch <= `Z`) || (ch >= `a` && ch <= `z`)
-			|| (ch >= `0` && ch <= `9`) || ch == `+` || ch == `/`) {
-			return error('senml: invalid base64 data value')
-		}
+	data := base64.url_decode(s)
+	if base64.url_encode(data) != s {
+		return error('senml: noncanonical base64url data value')
 	}
-	return base64.decode(s)
+	return data
+}
+
+fn check_base(key string, index int) ! {
+	if index > 0 && key.starts_with('b') {
+		return error('senml: changing base fields within a pack is not supported')
+	}
 }
 
 // apply_field stores one normalised field on the pack or record.
@@ -149,7 +152,13 @@ fn apply_field(key string, value FieldValue, mut p Pack, mut r Record) ! {
 		'bu' { p.base_unit = as_string(value)! }
 		'bv' { p.base_value = as_number(value)! }
 		'bs' { p.base_sum = as_number(value)! }
-		'bver' { p.base_version = int(as_number(value)!) }
+		'bver' {
+			version := as_number(value)!
+			if version < 1 || version > 10 || version != f64(int(version)) {
+				return error('senml: unsupported base version')
+			}
+			p.base_version = int(version)
+		}
 		'n' { r.name = as_string(value)! }
 		'u' { r.unit = as_string(value)! }
 		't' { r.time = as_number(value)! }
@@ -180,12 +189,17 @@ fn json_field_value(v FieldValue) !string {
 		int { v.str() }
 		string { json2.encode(v) }
 		bool { v.str() }
-		[]u8 { json2.encode(base64.encode(v)) }
+		[]u8 { json2.encode(base64.url_encode(v)) }
 	}
 }
 
 // encode_json serialises the pack as a SenML JSON array.
 pub fn (p Pack) encode_json() !string {
+	if version := p.base_version {
+		if version < 1 || version > 10 {
+			return error('senml: unsupported base version')
+		}
+	}
 	mut sb := strings.new_builder(64)
 	sb.write_string('[')
 	for i, r in p.records {
@@ -230,6 +244,13 @@ pub fn decode_json(text string) !Pack {
 	for obj in objects {
 		mut r := Record{}
 		for key, any in obj {
+			if key !in labels {
+				if key.ends_with('_') {
+					return error('senml: unknown mandatory field')
+				}
+				continue
+			}
+			check_base(key, p.records.len)!
 			apply_field(key, json_to_field_value(any)!, mut p, mut r)!
 		}
 		p.records << r
@@ -266,7 +287,7 @@ fn field_to_cbor(v FieldValue) cbor.Value {
 
 // cbor_number picks the integer form when the value is integral.
 fn cbor_number(n f64) cbor.Value {
-	if n == f64(i64(n)) && n >= -9.2e18 && n <= 9.2e18 {
+	if n >= -9.2e18 && n <= 9.2e18 && n == f64(i64(n)) {
 		i := i64(n)
 		if i >= 0 {
 			return cbor.IntNum{
@@ -285,14 +306,17 @@ fn cbor_number(n f64) cbor.Value {
 
 // encode_cbor serialises the pack as a SenML CBOR array.
 pub fn (p Pack) encode_cbor() ![]u8 {
+	if version := p.base_version {
+		if version < 1 || version > 10 {
+			return error('senml: unsupported base version')
+		}
+	}
 	mut elements := []cbor.Value{}
 	for i, r in p.records {
 		mut pairs := []cbor.MapPair{}
 		for f in p.record_fields(i, r) {
 			pairs << cbor.MapPair{
-				key:   cbor.Text{
-					value: f.key
-				}
+				key:   cbor.new_int(i64(labels.index(f.key) - 6))
 				value: field_to_cbor(f.value)
 			}
 		}
@@ -333,9 +357,20 @@ pub fn decode_cbor(data []u8) !Pack {
 		}
 		mut r := Record{}
 		for pair in record.pairs {
-			key := match pair.key {
-				cbor.Text { pair.key.value }
-				else { return error('senml: record keys must be text strings') }
+			if pair.key is cbor.Text {
+				if pair.key.value.ends_with('_') {
+					return error('senml: unknown mandatory field')
+				}
+				continue
+			}
+			id := pair.key.as_int() or { return error('senml: invalid CBOR key') }
+			if id < -6 || id > 8 {
+				continue
+			}
+			key := labels[int(id) + 6]
+			check_base(key, p.records.len)!
+			if key == 'vd' && pair.value !is cbor.Bytes {
+				return error('senml: expected a byte string')
 			}
 			apply_field(key, cbor_to_field_value(pair.value)!, mut p, mut r)!
 		}

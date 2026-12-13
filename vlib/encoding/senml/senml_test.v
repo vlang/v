@@ -79,7 +79,7 @@ fn test_json_data_value_is_base64() ! {
 			},
 		]
 	}
-	assert p.encode_json()! == '[{"vd":"AAEC/w=="}]'
+	assert p.encode_json()! == '[{"vd":"AAEC_w"}]'
 }
 
 fn test_cbor_roundtrip() ! {
@@ -126,9 +126,10 @@ fn test_non_finite_is_rejected() {
 	}
 }
 
-fn test_json_rejects_unknown_field() {
-	if _ := decode_json('[{"zz":1}]') {
-		assert false, 'unknown field was accepted'
+fn test_json_extension_fields() ! {
+	assert decode_json('[{"zz":1,"v":1}]')!.records.len == 1
+	if _ := decode_json('[{"zz_":1}]') {
+		assert false, 'unknown mandatory field was accepted'
 	}
 }
 
@@ -151,5 +152,22 @@ fn test_cbor_rejects_non_array() {
 fn test_invalid_json() {
 	if _ := decode_json('not json') {
 		assert false, 'invalid JSON was accepted'
+	}
+}
+
+fn test_cbor_standard_labels() ! {
+	// [{-2: "a", 2: 1}]
+	wire := [u8(0x81), 0xa2, 0x21, 0x61, 0x61, 0x02, 0x01]
+	p := decode_cbor(wire)!
+	assert p.base_name == 'a'
+	assert p.records[0].value or { 0 } == 1
+	assert p.encode_cbor()! == wire
+}
+
+fn test_json_rejects_unsupported_inputs() {
+	for text in ['[{"vd":"AAEC/w=="}]', '[{"bver":11,"v":1}]', '[{"bn":"a","v":1},{"bn":"b","v":2}]'] {
+		if _ := decode_json(text) {
+			assert false, text
+		}
 	}
 }
