@@ -18,6 +18,7 @@ pub const default_doh_url = 'https://dns.google/dns-query'
 //
 // Redirects are not followed: a 3xx response is rejected like any other
 // non-200 response, so a server cannot silently move the query elsewhere.
+// Only responses labeled application/dns-message are accepted.
 pub struct HttpsTransport {
 pub:
 	// url is the DoH endpoint used when the server argument is not a URL.
@@ -66,6 +67,10 @@ fn (mut t HttpsTransport) exchange(server string, query []u8, timeout time.Durat
 	}
 	if res.body.len == 0 {
 		return error('net.dns: DoH server ${endpoint} returned an empty body')
+	}
+	content_type := res.header.get(.content_type) or { '' }
+	if content_type.all_before(';').trim_space().to_lower() != 'application/dns-message' {
+		return error('net.dns: expected an application/dns-message response from ${endpoint}')
 	}
 	return res.body.bytes()
 }

@@ -39,6 +39,11 @@ fn (mut h DohTestHandler) handle(req http.Request) http.Response {
 	}
 	body[2] |= 0x80 // QR: this is a response
 	res.header = http.new_header(key: .content_type, value: 'application/dns-message')
+	if req.url.starts_with('/wrong-type') {
+		res.header = http.new_header(key: .content_type, value: 'text/html')
+	} else if req.url.starts_with('/mixed-case') {
+		res.header = http.new_header(key: .content_type, value: 'Application/DNS-Message')
+	}
 	res.body = body.bytestr()
 	res.set_status(.ok)
 	return res
@@ -112,4 +117,23 @@ fn test_https_transport_rejects_non_200_and_empty_responses() {
 	if _ := transport.exchange_tcp('http://${server.addr}/empty', query, 5 * time.second) {
 		assert false, 'an empty DoH response body must be an error'
 	}
+}
+
+fn test_https_transport_checks_response_media_type() {
+	mut server, t := start_doh_server()!
+	defer {
+		server.close()
+		t.wait()
+	}
+	query := doh_test_query()!
+	mut transport := HttpsTransport{}
+	if _ := transport.exchange_udp('http://${server.addr}/wrong-type', query, 5 * time.second) {
+		assert false, 'accepted text/html as a DNS message'
+	}
+	mut resolver := Resolver{
+		transport: &HttpsTransport{}
+		servers:   ['http://${server.addr}/mixed-case']
+	}
+	reply := resolver.query('example.com', .a)!
+	assert reply.header.qr
 }

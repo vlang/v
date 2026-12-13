@@ -39,7 +39,8 @@ Queries can also be sent over DNS-over-HTTPS (RFC 8484) by setting `Resolver.tra
 `&dns.HttpsTransport{}`. Its `url` field is the DoH endpoint (default
 `https://dns.google/dns-query`), and a server argument that starts with `http://` or `https://`
 is used as the endpoint instead. Queries are POSTed with the `application/dns-message` content
-type. Redirects are not followed: only a 200 response with a non-empty body is accepted.
+type. The transport rejects redirects and requires a 200 response with a non-empty body
+and the `application/dns-message` media type.
 
 ## Security
 
