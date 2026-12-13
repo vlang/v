@@ -214,3 +214,49 @@ fn test_rejects_windows_specific_names() {
 		}
 	}
 }
+
+fn test_extract_uses_file_mode_and_preserves_existing_files() {
+	dir := os.join_path(os.vtmp_dir(), 'tar_extract_mode_${os.getpid()}')
+	defer { os.rmdir_all(dir) or {} }
+	out := os.join_path(dir, 'out')
+	path := ex_write(dir, ex_archive([ex_header('./', `5`, 0), ex_header('./item', `0`, 1),
+		ex_data('a')]))!
+	files := extract_tar_file(path, out, ExtractOptions{ file_mode: 0o600 })!
+	assert files == [os.join_path(out, 'item')]
+	$if !windows {
+		info := os.stat(files[0])!
+		assert info.mode & 0o777 == 0o600
+	}
+	os.write_file(files[0], 'keep')!
+	if _ := extract_tar_file(path, out, ExtractOptions{}) {
+		assert false, 'overwrote an existing file'
+	}
+	assert os.read_file(files[0])! == 'keep'
+}
+
+fn test_extract_incomplete_file_is_not_reported_or_left_open() {
+	dir := os.join_path(os.vtmp_dir(), 'tar_extract_short_${os.getpid()}')
+	defer { os.rmdir_all(dir) or {} }
+	path := ex_write(dir, ex_header('short', `0`, 8))!
+	out := os.join_path(dir, 'out')
+	mut e := new_extractor(out, ExtractOptions{})
+	read_tar_file(path, e)!
+	if _ := e.finish() {
+		assert false, 'accepted an incomplete file'
+	} else {
+		assert err.msg().contains('incomplete file')
+	}
+	assert e.extracted.len == 0
+	assert !os.exists(os.join_path(out, 'short'))
+}
+
+fn test_extract_limits_skipped_entries() {
+	dir := os.join_path(os.vtmp_dir(), 'tar_extract_skipped_${os.getpid()}')
+	defer { os.rmdir_all(dir) or {} }
+	path := ex_write(dir, ex_archive([ex_header('a', `2`, 0), ex_header('b', `2`, 0)]))!
+	if _ := extract_tar_file(path, os.join_path(dir, 'out'), ExtractOptions{ max_entries: 1 }) {
+		assert false, 'ignored skipped entries when enforcing the limit'
+	} else {
+		assert err.msg().contains('too many entries')
+	}
+}

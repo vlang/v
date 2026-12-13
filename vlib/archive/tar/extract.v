@@ -12,7 +12,7 @@ pub struct ExtractOptions {
 pub mut:
 	// max_total_size is the maximum number of file bytes written in total.
 	max_total_size u64 = 1 << 30
-	// max_entries is the maximum number of directories and files created.
+	// max_entries is the maximum number of files, directories and skipped entries.
 	max_entries int = 100_000
 	dir_mode    int = 0o755
 	file_mode   int = 0o644
@@ -25,7 +25,7 @@ pub mut:
 //     existing symbolic link are rejected;
 //   - on Windows, drive letters, alternate data stream names (`file:stream`)
 //     and reserved device names (`CON`, `NUL`, `COM1`...) are rejected;
-//   - symbolic links, hard links, devices and FIFOs are skipped, never created;
+//   - existing files are never overwritten, and links, devices and FIFOs are skipped;
 //   - the size and entry-count limits in ExtractOptions are enforced.
 //
 // The tar header mode is not exposed by the streaming reader, so files and
@@ -67,7 +67,9 @@ pub fn new_extractor(dest string, options ExtractOptions) &Extractor {
 // files. See Extractor for the safety rules.
 pub fn extract_tar_file(tar_path string, dest string, options ExtractOptions) ![]string {
 	mut e := new_extractor(dest, options)
-	read_tar_file(tar_path, e)!
+	read_tar_file(tar_path, e) or {
+		e.fail(err.msg())
+	}
 	e.finish()!
 	return e.extracted
 }
@@ -76,7 +78,9 @@ pub fn extract_tar_file(tar_path string, dest string, options ExtractOptions) ![
 // written files. See Extractor for the safety rules.
 pub fn extract_tar_gz_file(tar_gz_path string, dest string, options ExtractOptions) ![]string {
 	mut e := new_extractor(dest, options)
-	read_tar_gz_file(tar_gz_path, e)!
+	read_tar_gz_file(tar_gz_path, e) or {
+		e.fail(err.msg())
+	}
 	e.finish()!
 	return e.extracted
 }
@@ -98,15 +102,20 @@ fn (mut e Extractor) fail(message string) {
 fn (mut e Extractor) finish_file() {
 	if e.file.is_opened {
 		e.file.close()
-		if e.current != '' {
+		if e.written != e.current_size {
+			e.fail('tar: incomplete file "${e.current}"')
+		}
+		if e.err == '' {
 			e.extracted << e.current
+		} else {
+			os.rm(e.current) or {}
 		}
 		e.current = ''
 	}
 }
 
 // safe_path validates an archive entry path and returns it joined below dest.
-fn (mut e Extractor) safe_path(entry string) string {
+fn (mut e Extractor) safe_path(entry string, directory bool) string {
 	if entry == '' {
 		return e.path_error(entry, 'is empty')
 	}
@@ -129,7 +138,10 @@ fn (mut e Extractor) safe_path(entry string) string {
 			if part.contains(':') {
 				return e.path_error(entry, 'contains a drive letter or alternate data stream')
 			}
-			stem := part.split('.')[0].to_upper()
+			if part.ends_with(' ') || part.ends_with('.') {
+				return e.path_error(entry, 'has a trailing space or dot')
+			}
+			stem := part.split('.')[0].trim_right(' ').to_upper()
 			if stem in ['CON', 'PRN', 'AUX', 'NUL', 'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6',
 				'COM7', 'COM8', 'COM9', 'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7',
 				'LPT8', 'LPT9'] {
@@ -138,8 +150,11 @@ fn (mut e Extractor) safe_path(entry string) string {
 		}
 		parts << part
 	}
-	if parts.len == 0 {
+	if parts.len == 0 && !directory {
 		return e.path_error(entry, 'is empty')
+	}
+	if e.dest == '' || os.is_link(e.dest) {
+		return e.path_error(entry, 'requires a nonempty destination without a symbolic link')
 	}
 	mut full := e.dest
 	for part in parts {
@@ -168,7 +183,7 @@ fn (mut e Extractor) dir_block(mut read Read, _size u64) {
 		read.stop_early = true
 		return
 	}
-	path := e.safe_path(read.get_path())
+	path := e.safe_path(read.get_path(), true)
 	if path == '' {
 		read.stop_early = true
 		return
@@ -192,12 +207,12 @@ fn (mut e Extractor) file_block(mut read Read, size u64) {
 		read.stop_early = true
 		return
 	}
-	if e.total_written + size > e.options.max_total_size {
+	if size > e.options.max_total_size - e.total_written {
 		e.fail('tar: archive exceeds the size limit (${e.options.max_total_size} bytes)')
 		read.stop_early = true
 		return
 	}
-	path := e.safe_path(read.get_path())
+	path := e.safe_path(read.get_path(), false)
 	if path == '' {
 		read.stop_early = true
 		return
@@ -207,7 +222,7 @@ fn (mut e Extractor) file_block(mut read Read, size u64) {
 		read.stop_early = true
 		return
 	}
-	file := os.create(path) or {
+	file := os.open_file(path, 'wxb', e.options.file_mode) or {
 		e.fail('tar: cannot create ${path}: ${err}')
 		read.stop_early = true
 		return
@@ -224,6 +239,9 @@ fn (mut e Extractor) data_block(mut read Read, data []u8, _pending int) {
 		read.stop_early = true
 		return
 	}
+	if read.get_special() == .global {
+		return
+	}
 	if !e.file.is_opened || e.current == '' {
 		e.fail('tar: file data without a file entry')
 		read.stop_early = true
@@ -234,8 +252,13 @@ fn (mut e Extractor) data_block(mut read Read, data []u8, _pending int) {
 		read.stop_early = true
 		return
 	}
-	e.file.write(data) or {
+	written := e.file.write(data) or {
 		e.fail('tar: cannot write ${e.current}: ${err}')
+		read.stop_early = true
+		return
+	}
+	if written != data.len {
+		e.fail('tar: short write to ${e.current}')
 		read.stop_early = true
 		return
 	}
@@ -250,6 +273,13 @@ fn (mut e Extractor) other_block(mut read Read, details string) {
 	}
 	special := read.get_special()
 	if special in [.ignore, .unknown] {
+		e.finish_file()
+		if e.entries >= e.options.max_entries {
+			e.fail('tar: too many entries (limit ${e.options.max_entries})')
+			read.stop_early = true
+			return
+		}
+		e.entries++
 		e.skipped << details
 	}
 }

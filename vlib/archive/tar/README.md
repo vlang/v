@@ -44,8 +44,10 @@ Look also in `examples` folder the `tar_gz_reader.v` program.
 `extract_tar_file` and `extract_tar_gz_file` write an archive below a destination directory
 with tar-slip protections: absolute paths, `..` components, paths that go through an existing
 symbolic link, Windows reserved device names and alternate data streams are rejected, and
-links, devices and FIFOs are skipped instead of created. Size and entry limits bound hostile
-archives.
+links, devices and FIFOs are skipped. Extraction creates files exclusively using `file_mode`
+and fails if a file already exists. Use a private destination directory so another process
+cannot replace paths during extraction. The limits cover bytes written and entry counts,
+including skipped files. The file readers load the entire decompressed archive into memory.
 
 ```v
 import archive.tar
