@@ -24,6 +24,9 @@ fn load_font() TTF_File {
 	return tf
 }
 
+// Bitmap primitives leave the font untouched. Text layout needs its own kerning state.
+const bitmap_font = load_font()
+
 fn new_bmp(tf &TTF_File, w int, h int) BitMap {
 	font_size := 20
 	device_dpi := 72
@@ -119,8 +122,7 @@ fn test_bit_map_defaults() {
 // ---------------------------------------------------------------------
 
 fn test_clear_zeroes_the_whole_buffer() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.plot(0, 0, u32(0xFF))
 	bmp.plot(7, 3, u32(0xFF))
 	bmp.clear()
@@ -130,8 +132,7 @@ fn test_clear_zeroes_the_whole_buffer() {
 }
 
 fn test_plot_writes_only_the_alpha_byte() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	assert bmp.plot(0, 0, u32(0xFFFFFFFF)) == true
 	// `plot` writes `u8(c & 0xFF)`, so the colour's other channels are lost.
 	assert px(bmp, 0, 0) == 0xFF
@@ -140,8 +141,7 @@ fn test_plot_writes_only_the_alpha_byte() {
 }
 
 fn test_plot_rejects_coordinates_outside_the_buffer() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	assert bmp.plot(-1, 0, u32(0xFF)) == false
 	assert bmp.plot(8, 0, u32(0xFF)) == false
 	assert bmp.plot(0, -1, u32(0xFF)) == false
@@ -155,8 +155,7 @@ fn test_plot_rejects_coordinates_outside_the_buffer() {
 // ---------------------------------------------------------------------
 
 fn test_trf_txt_and_trf_ch_are_the_identity_by_default() {
-	tf := load_font()
-	bmp := new_bmp(&tf, 8, 4)
+	bmp := new_bmp(&bitmap_font, 8, 4)
 	p := Point{
 		x: 3
 		y: 5
@@ -170,8 +169,7 @@ fn test_trf_txt_and_trf_ch_are_the_identity_by_default() {
 }
 
 fn test_set_pos_translates_the_text_transform() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.set_pos(10, 20)
 	// `set_pos` writes the translation into elements 6 and 7 only.
 	assert bmp.tr_matrix[6] == 10.0
@@ -185,8 +183,7 @@ fn test_set_pos_translates_the_text_transform() {
 }
 
 fn test_set_rotation_writes_the_rotation_block() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.set_rotation(f32(0))
 	assert bmp.tr_matrix[0] == 1.0
 	assert bmp.tr_matrix[4] == 1.0
@@ -206,8 +203,7 @@ fn test_set_rotation_writes_the_rotation_block() {
 // ---------------------------------------------------------------------
 
 fn test_init_filler_grows_to_the_bitmap_height() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.init_filler()
 	assert bmp.filler.len == 4
 	// Each row starts as four zeroed ints, which is why the drawing code
@@ -224,8 +220,7 @@ fn test_init_filler_grows_to_the_bitmap_height() {
 // `init_filler` called on it yet. Every test below calls `init_filler` first.
 
 fn test_fline_records_a_horizontal_span() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.init_filler()
 	bmp.clear_filler()
 	bmp.fline(1, 0, 5, 0, u32(0xFF))
@@ -236,8 +231,7 @@ fn test_fline_records_a_horizontal_span() {
 }
 
 fn test_fline_ignores_a_span_beyond_the_right_edge() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.init_filler()
 	bmp.clear_filler()
 	// Both endpoints are past the width, so the bounds check returns early.
@@ -246,8 +240,7 @@ fn test_fline_ignores_a_span_beyond_the_right_edge() {
 }
 
 fn test_fline_keeps_a_span_that_starts_off_screen() {
-	tf := load_font()
-	mut bmp := new_bmp(&tf, 8, 4)
+	mut bmp := new_bmp(&bitmap_font, 8, 4)
 	bmp.init_filler()
 	bmp.clear_filler()
 	// Only one endpoint is off-screen, so the span is still recorded and the
