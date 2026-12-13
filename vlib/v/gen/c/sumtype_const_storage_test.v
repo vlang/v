@@ -18,7 +18,16 @@ fn main() {
  assert empty_value is Empty
  assert (payload_value as Payload).value == 42
 }')!
-	run := cmdexec.run(@VEXE, ['-nocache', '-b', 'c', '-o', binary, 'run', source])
+	mut args := ['-nocache', '-b', 'c']
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << '-glibc'
+			}
+		}
+	}
+	run := cmdexec.run(@VEXE, [...args, '-o', binary, 'run', source])
 	assert run.exit_code == 0, run.output
 	generated := os.read_file('${binary}.c')!
 	assert generated.contains('Value main__empty_value;')

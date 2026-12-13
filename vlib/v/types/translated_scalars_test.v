@@ -46,8 +46,14 @@ fn main() {
 	check_containers()
 }
 ')!
+	mut compiler := [@VEXE]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
+		}
+	}
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, ...flags, '-message-limit', '100', '-check', root])
+		result := os.exec([...compiler, ...flags, '-message-limit', '100', '-check', root])
 		assert result.exit_code != 0, result.output
 		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 		ordinary := diagnostics.filter(it.contains('main.v:'))

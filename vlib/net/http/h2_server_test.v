@@ -32,14 +32,8 @@ fn (mut p PipeBuf) read(mut buf []u8) !int {
 	for {
 		p.mu.lock()
 		if p.data.len > 0 {
-			mut n := p.data.len
-			if n > buf.len {
-				n = buf.len
-			}
-			for i in 0 .. n {
-				buf[i] = p.data[i]
-			}
-			p.data = p.data[n..].clone()
+			n := copy(mut buf, p.data)
+			p.data.delete_many(0, n)
 			p.mu.unlock()
 			return n
 		}
@@ -200,8 +194,9 @@ fn (mut h BigBodyHandler) handle(req Request) Response {
 // leftover bytes between frames.
 struct FrameReader {
 mut:
-	end &PipeEnd
-	buf []u8
+	end     &PipeEnd
+	buf     []u8
+	scratch []u8 = []u8{len: 4096}
 }
 
 fn (mut r FrameReader) next() !H2Frame {
@@ -215,9 +210,8 @@ fn (mut r FrameReader) next() !H2Frame {
 				return f
 			}
 		}
-		mut tmp := []u8{len: 4096}
-		n := r.end.read(mut tmp)!
-		r.buf << tmp[..n]
+		n := r.end.read(mut r.scratch)!
+		r.buf << r.scratch[..n]
 	}
 	return error('unreachable')
 }

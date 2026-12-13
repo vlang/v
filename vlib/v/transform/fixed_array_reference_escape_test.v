@@ -173,6 +173,7 @@ fn test_fixed_array_reference_generic_call_uses_conservative_escape_scan() {
 fn test_fixed_array_reference_value_parameter_promotion_preserves_reference_abi() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
+	tc.warn_about_allocs = true
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	param := t.a.add_node(flat.Node{ kind: .param, value: 'values', typ: flat.source_type_id('[2]int') })
 	start := t.a.children.len
@@ -184,12 +185,16 @@ fn test_fixed_array_reference_value_parameter_promotion_preserves_reference_abi(
 	replacements, entry := t.heap_fixed_array_view_params(fn_node, [fixed])
 	assert replacements.len == 1
 	assert entry.len > 0
+	assert t.alloc_warnings.len == 1
+	assert t.alloc_warnings[0].node == param
+	assert t.alloc_warnings[0].description == 'by-value parameter moved to the heap'
 	assert 'values' in t.heaped_amp_locals
 	assert flat.source_type_name(t.var_type('values')) == '&[2]int'
 	assert t.a.nodes[int(replacements[int(param)])].value != 'values'
 	assert t.a.nodes[int(replacements[int(param)])].typ_text() == '[2]int'
 	mut b := flat.FlatAst.new()
 	mut tc2 := types.TypeChecker.new(&b)
+	tc2.warn_about_allocs = true
 	mut t2 := new_transformer(mut b, &tc2, map[string]bool{})
 	param2 := t2.a.add_node(flat.Node{ kind: .param, value: 'values', typ: flat.source_type_id('[2]int'), is_mut: true })
 	start2 := t2.a.children.len
@@ -200,6 +205,7 @@ fn test_fixed_array_reference_value_parameter_promotion_preserves_reference_abi(
 	replacements2, entry2 := t2.heap_fixed_array_view_params(fn2, [types.Type(types.Pointer{ base_type: fixed })])
 	assert replacements2.len == 0
 	assert entry2.len == 0
+	assert t2.alloc_warnings.len == 0
 }
 
 fn test_shared_parameters_keep_caller_storage_when_their_payload_address_escapes() {

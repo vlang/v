@@ -46,3 +46,14 @@ fn test_generic_receiver_inference_after_option_unwrap() {
 	assert (gm.optional_box(f32(1.5)) or { gm.box(f32(0)) }).get() == f32(1.5)
 	assert (gm.box(f64(2.5))).plus(3) == f64(5.5)
 }
+
+struct SlotState {
+	value int
+}
+
+fn test_generic_method_shares_its_name_with_a_void_pointer_field() {
+	value := SlotState{ value: 42 }
+	slot := gm.StateSlot{ state: &value }
+	assert slot.state[SlotState]().value == 42
+	assert slot.state == voidptr(&value)
+}

@@ -222,12 +222,13 @@ pub fn (mut l SSLListener) accept_without_handshake() !&SSLConn {
 	}
 
 	mut conn := &SSLConn{
-		config:      l.config
-		sslctx:      unsafe { nil } // Accepted connections must not free the listener's shared SSL context.
-		ssl:         ssl
-		handle:      tcp_conn.sock.handle
-		duration:    tcp_conn.read_timeout()
-		owns_socket: true
+		config:        l.config
+		sslctx:        unsafe { nil } // Accepted connections must not free the listener's shared SSL context.
+		ssl:           ssl
+		handle:        tcp_conn.sock.handle
+		duration:      tcp_conn.read_timeout()
+		write_timeout: l.config.write_timeout
+		owns_socket:   true
 	}
 
 	return conn

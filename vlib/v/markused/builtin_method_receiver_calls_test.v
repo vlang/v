@@ -39,7 +39,7 @@ fn main_fn_dependencies(a &flat.FlatAst, tc &types.TypeChecker) []string {
 // `[a(), b()].filter(it != '')`, must stay in a build that trusts the checker's
 // call edges; it used to be dropped, and the C called an undefined function.
 fn test_calls_in_builtin_method_receivers_are_kept() {
-	a, tc, mut prepared := check_builtin_method_receiver_source('kept', "module main
+	mut a, tc, mut prepared := check_builtin_method_receiver_source('kept', "module main
 
 fn filtered() string {
 	return 'a'
@@ -71,6 +71,7 @@ fn main() {
 	}.keys())
 }
 ")
+	defer { a.free_parents() }
 	assert tc.errors.len == 0, tc.errors.str()
 	names := ['filtered', 'first_one', 'contained', 'mapped', 'map_value']
 	used := mark_used_without_generic_detection_prepared(a, tc, mut prepared)
@@ -85,7 +86,7 @@ fn main() {
 }
 
 fn test_calls_in_sort_receivers_are_kept() {
-	a, tc, mut prepared := check_builtin_method_receiver_source('sort', 'module main
+	mut a, tc, mut prepared := check_builtin_method_receiver_source('sort', 'module main
 
 fn pick() int {
 	return 0
@@ -107,6 +108,7 @@ fn main() {
 	fixed_groups[pick_fixed()].sort()
 }
 ')
+	defer { a.free_parents() }
 	assert tc.errors.len == 0, tc.errors.str()
 	used := mark_used_without_generic_detection_prepared(a, tc, mut prepared)
 	prepared.release()
@@ -118,7 +120,7 @@ fn main() {
 }
 
 fn test_errors_in_sort_receivers_are_reported() {
-	_, tc, mut prepared := check_builtin_method_receiver_source('sort_errors', "module main
+	mut a, tc, mut prepared := check_builtin_method_receiver_source('sort_errors', "module main
 
 fn pick(x int) int {
 	return x
@@ -132,6 +134,7 @@ fn main() {
 	fixed_groups[pick('c')].sort()
 }
 ")
+	defer { a.free_parents() }
 	prepared.release()
 	messages := tc.errors.map(it.msg)
 	assert messages.len == 3, messages.str()
@@ -142,7 +145,7 @@ fn main() {
 
 // The receiver of a builtin array or map method is checked like any other receiver.
 fn test_errors_in_builtin_method_receivers_are_reported() {
-	_, tc, mut prepared := check_builtin_method_receiver_source('errors', "module main
+	mut a, tc, mut prepared := check_builtin_method_receiver_source('errors', "module main
 
 fn takes_int(x int) string {
 	return x.str()
@@ -155,6 +158,7 @@ fn main() {
 	}.keys())
 }
 ")
+	defer { a.free_parents() }
 	prepared.release()
 	messages := tc.errors.map(it.msg)
 	assert messages.len == 2, messages.str()

@@ -140,7 +140,8 @@ fn test_synthetic_refresh_reports_failed_tinycc_module_objects() ! {
 	vroot := os.dir(@VEXE)
 	if !os.is_executable(os.join_path(vroot, 'thirdparty', 'tcc', 'tcc.exe')) { return }
 	root := os.join_path(os.vtmp_dir(), 'vup_failed_tcc_object_${os.getpid()}')
-	name := 'vup_failed_tcc_object_${os.getpid()}'
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'testdata_vup_failed_tcc_object_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(module_root)!
 	os.mkdir_all(root)!
@@ -188,6 +189,14 @@ fn test_synthetic_refresh_reports_failed_tinycc_module_objects() ! {
 	assert ran.exit_code == 0 && ran.output == '', ran.output
 }
 
+fn cache_refresh_uses_sanitizer_glibc() bool {
+	return $if linux && glibc ? {
+		os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang']
+	} $else {
+		false
+	}
+}
+
 fn test_synthetic_refresh_only_compiles_module_objects_on_cold_and_warm_caches() ! {
 	$if windows {
 		return
@@ -217,7 +226,10 @@ fn test_synthetic_refresh_only_compiles_module_objects_on_cold_and_warm_caches()
 	os.setenv('V_SKIP_VVMRC', '1', true)
 	// The system driver is required for reusable native objects. The linker flag
 	// fails any attempt to link the synthetic importer.
-	flags := ['-cc', compiler, '-ldflags', '-Wl,--v-test-refresh-must-not-link']
+	mut flags := ['-cc', compiler, '-ldflags', '-Wl,--v-test-refresh-must-not-link']
+	if cache_refresh_uses_sanitizer_glibc() {
+		flags << ['-gc', 'none', '-glibc']
+	}
 	for is_test in [false, true] {
 		// Overlapping import sets share compiler flags but can select different
 		// interface implementations. Every variant must survive a complete pass.
@@ -353,7 +365,8 @@ fn test_opaque_headers_preserve_ordered_include_paths_without_refresh() ! {
 	os.find_abs_path_of_executable('clang') or { return }
 	vroot := os.dir(@VEXE)
 	root := os.join_path(os.vtmp_dir(), 'vup_ordered_flags_${os.getpid()}')
-	name := 'vup_ordered_flags_${os.getpid()}'
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'testdata_vup_ordered_flags_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(root)!
 	saved := os.environ()
@@ -391,14 +404,17 @@ fn test_opaque_headers_preserve_ordered_include_paths_without_refresh() ! {
 			'#flag -I"${include}"\n#include "vup_order_value.h"\n' +
 			'fn C.vup_order_value() int\npub fn value() int { return C.vup_order_value() }\n')!
 	}
+	mut args := [@VEXE, '-cc', 'clang', '-gc', 'none']
+	if cache_refresh_uses_sanitizer_glibc() {
+		args << '-glibc'
+	}
 	mut entries := []string{}
 	for i, modules in [['z_first', 'a_second'], ['a_second', 'z_first']] {
 		entry := os.join_path(root, 'main_${i}.v')
 		entries << entry
 		imports := modules.map('import ${name}.${it}\n').join('')
 		os.write_file(entry, imports + 'fn main() { println(z_first.value() + a_second.value()) }\n')!
-		build := os.exec([@VEXE, '-cc', 'clang', '-gc', 'none', '-o', os.join_path(root, 'program'),
-			entry])
+		build := os.exec([...args, '-o', os.join_path(root, 'program'), entry])
 		assert build.exit_code == 0, build.output
 		run := os.exec([os.join_path(root, 'program')])
 		assert run.exit_code == 0 && run.output.trim_space() == if i == 0 { '42' } else { '84' }, run.output
@@ -408,8 +424,7 @@ fn test_opaque_headers_preserve_ordered_include_paths_without_refresh() ! {
 	assert requests.len == 0, requests.str()
 	os.write_file(headers[0], 'static inline int vup_order_value(void) { return 31; }\n')!
 	for i, entry in entries {
-		warm := os.exec([@VEXE, '-cc', 'clang', '-gc', 'none', '-show-timings', '-o',
-			os.join_path(root, 'program'), entry])
+		warm := os.exec([...args, '-show-timings', '-o', os.join_path(root, 'program'), entry])
 		assert warm.exit_code == 0, warm.output
 		assert !warm.output.contains('Caching module '), warm.output
 		run := os.exec([os.join_path(root, 'program')])

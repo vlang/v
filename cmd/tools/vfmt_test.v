@@ -24,6 +24,17 @@ fn test_fmt_keeps_invalid_assert_source_unchanged() {
 	assert os.read_file(source_path)! == original
 }
 
+fn test_fmt_keeps_explicit_channel_generic_arguments() {
+	source_path := os.join_path(vfmt_test_tdir, 'explicit_channel_generic_args.v')
+	original := 'fn mk[T]() T {\n\treturn T{}\n}\n\nfn main() {\n\t_ := mk[chan int]()\n\t_ := mk[chan []int]()\n\t_ := mk[chan map[string][]int]()\n}\n'
+	os.write_file(source_path, original)!
+
+	res := os.exec([vexe, 'fmt', source_path])
+
+	assert res.exit_code == 0, res.output
+	assert res.output == original
+}
+
 fn test_fmt_preferences_respect_vflags() {
 	source_path := os.join_path(vfmt_test_tdir, 'vflags_backend_js.v')
 	os.write_file(source_path, "fn main() {\n\tx := 'abc'.str\n}\n")!
@@ -213,6 +224,60 @@ fn test_fmt_preserves_multiple_attribute_groups() {
 	res, unchanged := run_vfmt_write('invalid_attribute_group', invalid, '')
 	assert res.exit_code != 0, res.output
 	assert unchanged == invalid
+}
+
+fn test_fmt_preserves_schema_calls_on_fields_and_enum_values() {
+	source := "@[attribute]
+struct SingleTag {
+	value string
+	active bool
+}
+
+@[attribute; repeatable]
+struct Tag {
+	value string
+	active bool
+}
+
+struct Entry {
+	item int @[SingleTag('field', active: true); Tag('first', active: true); Tag('second', active: false)]
+}
+
+enum Status {
+	ready @[SingleTag('enum', active: false); Tag('first', active: false); Tag('second', active: true)]
+}
+
+fn main() {
+	mut tags := []string{}
+	\$for field in Entry.fields {
+		\$for attr in field.attributes {
+			\$if attr is SingleTag || attr is Tag {
+				tags << '\${attr.value}/\${attr.active}'
+			}
+		}
+	}
+	\$for value in Status.values {
+		\$for attr in value.attributes {
+			\$if attr is SingleTag || attr is Tag {
+				tags << '\${attr.value}/\${attr.active}'
+			}
+		}
+	}
+	assert tags == ['field/true', 'first/true', 'second/false', 'enum/false', 'first/false', 'second/true']
+}
+"
+	path := os.join_path(vfmt_test_tdir, 'member_schema_calls.v')
+	os.write_file(path, source)!
+	before := os.exec([vexe, 'run', path])
+	assert before.exit_code == 0, before.output
+	formatted := os.exec([vexe, 'fmt', '-w', path])
+	assert formatted.exit_code == 0, formatted.output
+	after := os.exec([vexe, 'run', path])
+	assert after.exit_code == 0, after.output
+	once := os.read_file(path)!
+	twice := os.exec([vexe, 'fmt', '-w', path])
+	assert twice.exit_code == 0, twice.output
+	assert os.read_file(path)! == once
 }
 
 fn test_fmt_preserves_duplicate_deprecated_message_arguments() {
@@ -1984,6 +2049,27 @@ fn test_fmt_preserves_json_migration_options_with_v3() {
 	assert keep_res.exit_code == 0, keep_res.output
 	assert kept.contains('import json\n')
 	assert kept.contains('json.encode(')
+}
+
+fn test_fmt_keeps_json_migration_specific_to_each_file_in_a_batch() {
+	first := os.join_path(vfmt_test_tdir, 'batch_json_first.v')
+	fixture := os.join_path(vfmt_test_tdir, 'batch_json_fixture.vv')
+	last := os.join_path(vfmt_test_tdir, 'batch_json_last.v')
+	source := 'import json\n\nfn main() { println(json.encode(1)) }\n'
+	os.write_file(first, source)!
+	os.write_file(fixture, source)!
+	os.write_file(last, source)!
+
+	list := os.exec([vexe, 'fmt', '-inprocess', '-l', first, fixture, last])
+	assert list.exit_code == 0, list.output
+	assert list.output.split_into_lines() == [
+		'File needs formatting: ${os.real_path(first)}',
+		'File needs formatting: ${os.real_path(last)}',
+	]
+
+	keep := os.exec([vexe, 'fmt', '-inprocess', '-l', '-no-migrate-json2', first, fixture, last])
+	assert keep.exit_code == 0, keep.output
+	assert keep.output == ''
 }
 
 fn test_fmt_preserves_for_in_binder_mutability_with_v3() {

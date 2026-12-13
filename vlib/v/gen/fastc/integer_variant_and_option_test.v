@@ -78,6 +78,10 @@ fn main() {
 	match unsafe { cstring_to_vstring(selected) } {
 		"variants" { check_variants() }
 		"options" { check_options() }
+		"both" {
+			check_variants()
+			check_options()
+		}
 		else { panic("unknown test case") }
 	}
 }
@@ -92,6 +96,11 @@ fn testsuite_end() {
 
 fn run_integer_variant_case(name string) {
 	root := integer_variant_batch_root
+	completion := os.join_path(root, 'both.passed')
+	run_both := os.getenv('VTEST_ONLY_FN') == ''
+	if run_both && os.is_file(completion) {
+		return
+	}
 	suffix := $if windows { '.exe' } $else { '' }
 	program := os.join_path(root, 'program${suffix}')
 	if !os.is_executable(program) {
@@ -105,9 +114,12 @@ fn run_integer_variant_case(name string) {
 		assert built.exit_code == 0, built.output
 	}
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
-		'FASTC_INTEGER_VARIANT_CASE': name
+		'FASTC_INTEGER_VARIANT_CASE': if run_both { 'both' } else { name }
 	})
 	assert run.exit_code == 0, run.output
+	if run_both {
+		os.write_file(completion, '') or { panic(err) }
+	}
 }
 
 fn test_reflected_integer_variants_reparse_canonical_source_types() {

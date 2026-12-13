@@ -12,6 +12,11 @@ fn inferred_anonymous_struct_type_exists(tc &types.TypeChecker, name string) boo
 // anonymous struct literals concrete types before reusable transform indexes
 // are built.
 pub fn materialize_inferred_anonymous_structs_before_prepare(mut a flat.FlatAst, tc &types.TypeChecker) bool {
+	if work := tc.source_work(&a) {
+		if !work.has_anonymous {
+			return false
+		}
+	}
 	mut t := new_transformer(mut a, tc, map[string]bool{})
 	return t.materialize_inferred_anonymous_structs()
 }

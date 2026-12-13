@@ -3,6 +3,19 @@ module types
 import os
 import v.flat
 
+fn check_static_c_receiver_fixture(root string, flags []string) os.Result {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			args << '-glibc'
+		}
+	}
+	return os.exec([...args, ...flags, '-check', root])
+}
+
 fn test_static_c_declarations_are_not_receiver_methods() {
 	root := os.join_path(os.vtmp_dir(), 'v3_static_c_receivers_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'bridge'))!
@@ -26,7 +39,7 @@ fn main() {
 }
 ')!
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, ...flags, '-check', root])
+		result := check_static_c_receiver_fixture(root, flags)
 		assert result.exit_code == 0, result.output
 	}
 	// Use independent receiver types and file-local imports in the two scopes.
@@ -51,7 +64,7 @@ fn ${probe}() { value := ${initializer}; ${body} }
 	}
 	os.write_file(path, 'module main\nfn main() { ${calls.map(it + '()').join('; ')} }\n')!
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, ...flags, '-check', root])
+		result := check_static_c_receiver_fixture(root, flags)
 		assert result.exit_code != 0, result.output
 		diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
 			&& (it.contains('unknown function') || it.contains('unknown method')
@@ -106,7 +119,7 @@ fn check_imported() {
 }
 ')!
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, ...flags, '-check', root])
+		result := check_static_c_receiver_fixture(root, flags)
 		assert result.exit_code == 0, result.output
 	}
 }

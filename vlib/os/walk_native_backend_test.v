@@ -21,10 +21,16 @@ fn test_a_walk_built_by_the_native_backend_reports_the_same_paths() {
 	os.symlink(os.join_path_single(tree, 'inner'), os.join_path_single(tree, 'link'))!
 	source := os.join_path_single(folder, 'walker.v')
 	os.write_file(source, "import os\n\nfn main() {\n\tos.walk(os.args[1], fn (path string) {\n\t\tprintln('W ' + path)\n\t})\n\tos.walk_with_context(os.args[1], unsafe { nil }, fn (ctx voidptr, path string) {\n\t\tprintln('C ' + path)\n\t})\n}\n")!
+	// A reduced bootstrap compiler delegates -native to a production build of
+	// every backend. This fixture only needs AMD64.
+	native_compiler := os.join_path_single(folder, 'v_amd64')
+	compiler_build := os.exec([@VEXE, '-gc', 'none', '-d', 'skip_fastc', '-compile-backend', 'amd64',
+		'-o', native_compiler, os.join_path(@VEXEROOT, 'cmd', 'v')])
+	assert compiler_build.exit_code == 0, compiler_build.output
 	mut outputs := []string{}
 	for backend in ['-native', '-b c'] {
 		exe := os.join_path_single(folder, 'walker' + backend.replace(' ', '_'))
-		mut build := [@VEXE]
+		mut build := [if backend == '-native' { native_compiler } else { @VEXE }]
 		build << backend.split(' ')
 		build << ['-o', exe, source]
 		built := os.exec(build)

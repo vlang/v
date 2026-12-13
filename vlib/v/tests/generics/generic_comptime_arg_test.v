@@ -1,4 +1,4 @@
-import toml
+import v.tests.testdata.option_inputs
 
 struct Parent {
 	name   string
@@ -14,21 +14,20 @@ struct Child2 {
 	age int
 }
 
-fn decode[T](toml_str string) !T {
-	doc := toml.parse_text(toml_str)!
-
-	return decode_struct(doc.to_any(), &T{})
+fn decode[T](doc map[string]option_inputs.Value) T {
+	return decode_struct(option_inputs.Value(doc), &T{})
 }
 
 // `T` param serves here as a workaround to allow to infer types of nested struct fields.
-fn decode_struct[T](doc toml.Any, typ &T) T {
+fn decode_struct[T](doc option_inputs.Value, typ &T) T {
+	fields := doc as map[string]option_inputs.Value
 	mut res := T{}
 	$for field in T.fields {
-		val := doc.value(field.name)
+		val := fields[field.name] or { panic('missing fixture field ${field.name}') }
 		$if field.typ is string {
-			res.$(field.name) = val.string()
+			res.$(field.name) = val as string
 		} $else $if field.typ is int {
-			res.$(field.name) = val.int()
+			res.$(field.name) = val as int
 		} $else $if field.is_struct {
 			typ_ := typ.$(field.name)
 			res.$(field.name) = decode_struct(val, &typ_)
@@ -38,11 +37,16 @@ fn decode_struct[T](doc toml.Any, typ &T) T {
 }
 
 fn test_main() {
-	toml_str := 'name = "John"
-	child1 = { name = "abc" }
-	child2 = { age = 5 }'
-
-	a := dump(decode[Parent](toml_str)!)
+	doc := {
+		'name':   option_inputs.Value('John')
+		'child1': option_inputs.Value({
+			'name': option_inputs.Value('abc')
+		})
+		'child2': option_inputs.Value({
+			'age': option_inputs.Value(5)
+		})
+	}
+	a := dump(decode[Parent](doc))
 	assert a.name == 'John'
 	assert a.child1 == Child1{
 		name: 'abc'
