@@ -115,7 +115,8 @@ fn test_single_line_strings_reject_raw_newlines() {
 }
 
 fn test_long_strings_keep_their_content() {
-	payload := 'aA9+/'.repeat(20_000)
+	block := 'aA9+/'.repeat(100)
+	payload := []string{len: 200, init: block}.join('')
 	mut toml_doc := toml.parse_text('long = "${payload}"\nescaped = "${payload}\\t${payload}"') or {
 		panic(err)
 	}

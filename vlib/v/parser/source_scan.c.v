@@ -44,7 +44,9 @@ struct BatchSources {
 mut:
 	sources  []string
 	borrowed []bool
-	index    map[string]int
+	// A scoped merge kept these C-owned sources; borrowed preloads stay separate.
+	kept_owned []bool
+	index      map[string]int
 	// The const names of the batch and before it, once the first pass found them.
 	const_names     map[string]bool
 	has_const_names bool
@@ -55,8 +57,9 @@ mut:
 
 fn new_batch_sources(paths []string) &BatchSources {
 	mut batch := &BatchSources{
-		sources:  []string{len: paths.len}
-		borrowed: []bool{len: paths.len}
+		sources:    []string{len: paths.len}
+		borrowed:   []bool{len: paths.len}
+		kept_owned: []bool{len: paths.len}
 	}
 	for i, path in paths {
 		if path !in batch.index {
@@ -117,6 +120,9 @@ fn (mut b BatchSources) keep_text(text string, start int, end int) bool {
 	}
 	for i in start .. end {
 		if b.sources[i].str == text.str && b.sources[i].len == text.len {
+			if !b.borrowed[i] {
+				b.kept_owned[i] = true
+			}
 			b.borrowed[i] = true
 			return true
 		}
@@ -146,6 +152,37 @@ fn (mut p Parser) retain_batch_sources(batch &BatchSources, start int, end int) 
 			p.batch_source_buffers << borrowed_source(batch.sources[i])
 		}
 	}
+}
+
+// retain_kept_batch_sources records ownership of the C buffers that a scoped
+// merge handed to source_texts before the batch forgets their identities.
+fn (mut p Parser) retain_kept_batch_sources(mut batch BatchSources, start int, end int) {
+	for i in start .. end {
+		if batch.kept_owned[i] {
+			p.retained_source_buffers << borrowed_source(batch.sources[i])
+			batch.kept_owned[i] = false
+		}
+	}
+}
+
+// release_source_texts releases the C-owned sources retained by this parser.
+// Call it only after all consumers of the parser and its AST have finished.
+// Borrowed preloaded texts and texts allocated by V remain with their owners.
+// Unlike release_source_storage, this also drops the kept source-text table.
+// Calling it again is harmless.
+pub fn (mut p Parser) release_source_texts() {
+	p.discard_speculated_batch()
+	p.drop_batch_preloads()
+	p.a.source_texts.clear()
+	for source in p.batch_source_buffers {
+		unsafe { C.free(source.str) }
+	}
+	p.batch_source_buffers = []string{}
+	for source in p.retained_source_buffers {
+		unsafe { C.free(source.str) }
+	}
+	p.retained_source_buffers = []string{}
+	p.a.source_buffers = []string{}
 }
 
 // preload_batch_source hands the next parse batch the text of `path`, which the

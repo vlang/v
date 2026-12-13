@@ -48,7 +48,10 @@ fn vschannel_h1_do(req &Request, port int, method Method, host_name string, path
 	mut ctx := C.new_tls_context()
 	C.vschannel_use_tls12_client_protocol()
 	C.vschannel_init(&ctx, C.BOOL(if req.validate { 1 } else { 0 }))
-	if C.vschannel_h2_connect(&ctx, port, host_name.to_wide()) != 0 {
+	wide_host := host_name.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wide_host) } }
+	if C.vschannel_h2_connect(&ctx, port, wide_host) != 0 {
 		err_code := C.vschannel_last_error(&ctx)
 		C.vschannel_cleanup(&ctx)
 		if err_code != 0 {
@@ -89,6 +92,19 @@ fn (req &Request) vschannel_finish_response(buff &u8, length int, err_code int) 
 	if req.on_progress != unsafe { nil } {
 		req.on_progress(req, unsafe { buff.vbytes(length) }, u64(length)) or {
 			return ProgressCallbackError{ cause: err }
+		}
+	}
+	if req.on_progress_body != unsafe { nil } {
+		// This path reads the whole response before parsing it, so the body goes
+		// to on_progress_body in one chunk, as the streaming paths send theirs:
+		// de-chunked, its content encoding left as sent and not cut at
+		// stop_copying_limit.
+		streamed := vschannel_parse_response(response_text, err_code, raw_body: true)!
+		body_len := u64(streamed.body.len)
+		req.on_progress_body(req, streamed.body.bytes(), body_len, body_len, streamed.status_code) or {
+			return ProgressCallbackError{
+				cause: err
+			}
 		}
 	}
 	$if trace_http_response ? {

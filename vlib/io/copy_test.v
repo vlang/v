@@ -100,9 +100,12 @@ fn test_copy_short_reads_and_writes() {
 
 fn test_copy_n_multiple_buffers_and_source_remainder() {
 	data := []u8{len: 32 * 1024 + 5, init: u8(index % 251)}
-	mut src := MemReader{ data: data }
-	mut dst := MemWriter{ max_write: 11 }
 	n := data.len - 2
+	mut src := MemReader{ data: data }
+	mut dst := MemWriter{
+		data:      []u8{cap: n}
+		max_write: 11
+	}
 	assert copy_n(mut dst, mut src, n)! == n
 	assert dst.data == data[..n]
 	assert src.pos == n
@@ -253,6 +256,34 @@ fn test_copy_preserves_reader_errors() {
 			}
 			assert dst.data.bytestr() == if immediate { '' } else { 'ab' }
 		}
+	}
+}
+
+fn test_cp_preserves_reader_error() {
+	mut src := CopyErrorReader{}
+	mut dst := MemWriter{}
+	cp(mut src, mut dst) or {
+		assert err.code() == 91
+		assert dst.data.bytestr() == 'ab'
+		return
+	}
+	assert false, 'reader error must propagate'
+}
+
+fn test_read_all_preserves_reader_error() {
+	if _ := read_all(reader: CopyErrorReader{}) {
+		assert false, 'reader error must propagate'
+	} else {
+		assert err.code() == 91
+	}
+}
+
+fn test_read_any_preserves_reader_error() {
+	mut src := CopyErrorReader{}
+	if _ := read_any(mut src) {
+		assert false, 'reader error must propagate'
+	} else {
+		assert err.code() == 91
 	}
 }
 

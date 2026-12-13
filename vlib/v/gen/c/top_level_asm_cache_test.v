@@ -44,6 +44,7 @@ fn nop() {
 	// Build a retained conditional AST to exercise the generator's guarded output.
 	prefs.preserve_comptime_conditionals = true
 	mut p := parser.Parser.new(prefs)
+	defer { p.a.free_parents() }
 	for file in [dependency, entry, test_file, inline_only] {
 		p.parse_file(file)
 	}

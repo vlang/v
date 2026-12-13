@@ -56,3 +56,77 @@ fn test_struct_with_fields_of_optional_array() {
 	assert v2.f3 == true
 	assert v2.f4 == 1.1
 }
+
+struct Element {
+	a int
+}
+
+@[noinit]
+struct RawElement {
+mut:
+	// tag Tag
+	content       []u8
+	default_value ?Element
+}
+
+fn test_optional_noinit_struct_default() {
+	a := ?RawElement{}
+	dump(a)
+}
+
+struct Foo {
+	x ?string
+}
+
+fn test_init_with_optional_string() {
+	x := ?string('hi')
+	foo := Foo{
+		x: x
+	}
+	assert foo.x? == 'hi'
+}
+
+fn test_init_with_none_string() {
+	x := ?string(none)
+	foo := Foo{
+		x: x
+	}
+	assert foo.x == none
+}
+
+struct Number {
+	natural ?string
+	integer string
+}
+
+fn number(n int) Number {
+	return if n >= 0 { // a single return here
+		Number{
+			natural: '${n}'
+			integer: '${n}'
+		}
+	} else {
+		Number{
+			integer: '${n}'
+		}
+	}
+}
+
+fn test_optional_field_in_if_expression() {
+	mut ret := []Number{}
+	for n in [1, 0, -1] {
+		ret << number(n)
+	}
+	assert ret[0] == Number{
+		natural: ?string('1')
+		integer: '1'
+	}
+	assert ret[1] == Number{
+		natural: ?string('0')
+		integer: '0'
+	}
+	assert ret[2] == Number{
+		natural: ?string(none)
+		integer: '-1'
+	}
+}

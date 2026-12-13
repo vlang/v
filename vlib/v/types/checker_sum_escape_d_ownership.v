@@ -48,6 +48,30 @@ fn sum_escape_success_type(typ Type) Type {
 	return *clean
 }
 
+// Sum storage tracking can only promote a local when the program has a sum
+// with a pointer variant. Prove the absence of pointers only from types whose
+// kind is fixed across use sites. Leave aliases and unresolved names to the scan.
+fn (tc &TypeChecker) ownership_sum_prescan_needed() bool {
+	if tc.sum_generic_params.len > 0 {
+		return true
+	}
+	for _, variants in tc.sum_types.ids {
+		for variant in variants {
+			shape := flat.source_type_shape(variant)
+			if !context_independent_type(variant) && !shape.has(.array_type) && !shape.has(.map_type)
+				&& variant !in tc.structs && variant !in tc.interface_names && variant !in tc.enum_names
+				&& !tc.sum_types.contains(variant) {
+				return true
+			}
+			variant_type := tc.parse_canonical_type(variant)
+			if variant_type is Pointer || variant_type is Unknown || variant_type is Alias {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 fn (mut tc TypeChecker) ownership_prescan_sum_local_returns(fn_name string, fn_node flat.Node) {
 	mut aliases := map[string][]SumReturnLocal{}
 	mut locals := map[string]SumReturnLocal{}
@@ -251,6 +275,7 @@ fn (mut tc TypeChecker) ownership_scan_sum_local_returns(fn_name string, id flat
 							tc.ownership_note_sum_heap_source(fn_name, source)
 							mut st := tc.ownership_state()
 							key := '${fn_name}\x01${int(id)}'
+							st.own_summaries()
 							mut candidates := st.sum_outer_store_local_sources[key] or { []OwnershipDropEntry{} }
 							candidates << OwnershipDropEntry{ name: source.name, type_name: source.type_name }
 							st.sum_outer_store_local_sources[key] = candidates
@@ -303,6 +328,7 @@ fn (mut tc TypeChecker) ownership_scan_sum_local_returns(fn_name string, id flat
 		}
 		if entries.len > 0 {
 			mut st := tc.ownership_state()
+			st.own_summaries()
 			st.sum_return_local_sources['${fn_name}\x01${int(id)}'] = entries
 			st.mark_fn_return_owned(fn_name)
 			tc.ownership_add_fn_return_slot(fn_name, 0)
@@ -440,6 +466,7 @@ fn (mut tc TypeChecker) ownership_note_sum_heap_source(fn_name string, source Su
 	if source.is_parameter { return }
 	mut st := tc.ownership_state()
 	entry := OwnershipDropEntry{ name: source.name, type_name: source.type_name }
+	st.own_summaries()
 	mut entries := (st.sum_local_heap_sources[fn_name] or { []OwnershipDropEntry{} }).clone()
 	if entry !in entries {
 		entries << entry
@@ -465,6 +492,7 @@ fn (mut tc TypeChecker) ownership_prepare_sum_return_transfer(return_id flat.Nod
 				actual := owner.scope.types[owner.index]
 				pointer := Type(Pointer{ base_type: tc.intern_type_reference(actual) })
 				if tc.type_compatible(pointer, tc.fn_context.return_type) {
+					st.own_summaries()
 					st.sum_promoted_local_bindings[owner.storage_key()] = true
 					name := tc.ownership_expr_ident_name(expr_id)
 					if name.len > 0 && name != source.name {
@@ -1063,6 +1091,7 @@ fn (mut tc TypeChecker) ownership_transfer_inner_sum_local(target string, rhs fl
 		st.moved_vars.delete(source)
 		tc.ownership_clear_descendant_state(source)
 		tc.ownership_mark_owned(target, target_type, pos)
+		st.own_summaries()
 		st.sum_value_transfer_sources[int(rhs)] = source
 		tc.ownership_add_borrow(target, source, pos, false)
 	} else {
