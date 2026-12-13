@@ -3,12 +3,16 @@ import os
 // All inode tests share one temporary directory, removed at the end of the suite.
 const tfolder = os.join_path(os.vtmp_dir(), 'inode_tests_${os.getpid()}')
 
+const owner_file = os.join_path(tfolder, 'owner.txt')
+
 fn testsuite_begin() {
 	eprintln('inode test directory = ${tfolder}')
 	os.rmdir_all(tfolder) or {}
 	assert !os.is_dir(tfolder)
-	os.mkdir_all(tfolder) or { panic(err) }
+	os.mkdir(tfolder)!
 	assert os.is_dir(tfolder)
+	mut file := os.open_file(owner_file, 'w', 0o600)!
+	file.close()
 }
 
 fn testsuite_end() {
@@ -17,20 +21,12 @@ fn testsuite_end() {
 }
 
 fn test_inode_file_type() {
-	filename := os.join_path(tfolder, 'test1.txt')
-	mut file := os.open_file(filename, 'w', 0o600) or { return }
-	file.close()
-	mode := os.inode(filename)
-	os.rm(filename) or { panic(err) }
+	mode := os.inode(owner_file)
 	assert mode.typ == .regular
 }
 
 fn test_inode_file_owner_permission() {
-	filename := os.join_path(tfolder, 'test2.txt')
-	mut file := os.open_file(filename, 'w', 0o600) or { return }
-	file.close()
-	mode := os.inode(filename)
-	os.rm(filename) or {}
+	mode := os.inode(owner_file)
 	assert mode.owner.read
 	assert mode.owner.write
 	assert !mode.owner.execute
