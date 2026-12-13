@@ -205,8 +205,10 @@ fn fixed_offset_time(wall Time, offset int) Time {
 }
 
 // parse_rfc3339 returns the time from a date string in RFC 3339 datetime format.
+// The date must use YYYY-MM-DD. A fractional part requires at least one digit after the dot.
+// The zone must be `Z`, `z`, `+hh:mm` or `-hh:mm`.
 // Numeric offsets must have hours in 00..23 and minutes in 00..59.
-// A `Z`, `+00:00` or `-00:00` suffix returns a UTC time. Any other numeric offset
+// A `Z`, `z`, `+00:00` or `-00:00` suffix returns a UTC time. Any other numeric offset
 // is kept: the result has the calendar fields as written, in a fixed-offset
 // location whose `zone()` reports that offset, while `unix()` and the
 // `format_rfc3339*()` methods give the same absolute (UTC) instant.
