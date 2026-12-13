@@ -619,12 +619,14 @@ fn vp8l_chunk_of(name string) ![]u8 {
 	return error('no VP8L chunk in ${name}')
 }
 
+const animated_canvas_8x8_chunk = chunk_bytes('VP8X', vp8x_bytes(0x02, 8, 8))
+
 // riff_wrap copies this white-background, infinite-loop header into each test's buffer.
 const standard_anim_chunk = chunk_bytes('ANIM', anim_payload(0xFFFFFFFF, 0))
 
 fn test_malformed_anim_anmf_without_anim() ! {
 	data := riff_wrap('WEBP', [
-		chunk_bytes('VP8X', vp8x_bytes(0x02, 8, 8)),
+		animated_canvas_8x8_chunk,
 		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, []u8{})),
 	])
 	expect_fail(data, 'anmf without anim')!
@@ -632,7 +634,7 @@ fn test_malformed_anim_anmf_without_anim() ! {
 
 fn test_malformed_anim_duplicate_anim() ! {
 	data := riff_wrap('WEBP', [
-		chunk_bytes('VP8X', vp8x_bytes(0x02, 8, 8)),
+		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
 		standard_anim_chunk,
 		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, vp8l_chunk_of('lossless_solid_8')!)),
@@ -642,7 +644,7 @@ fn test_malformed_anim_duplicate_anim() ! {
 
 fn test_malformed_anim_short_anim() ! {
 	data := riff_wrap('WEBP', [
-		chunk_bytes('VP8X', vp8x_bytes(0x02, 8, 8)),
+		animated_canvas_8x8_chunk,
 		chunk_bytes('ANIM', [u8(0), 0, 0, 0, 0]),
 	])
 	expect_fail(data, 'short anim')!
@@ -650,7 +652,7 @@ fn test_malformed_anim_short_anim() ! {
 
 fn test_malformed_anim_short_anmf() ! {
 	data := riff_wrap('WEBP', [
-		chunk_bytes('VP8X', vp8x_bytes(0x02, 8, 8)),
+		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
 		chunk_bytes('ANMF', [u8(0), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
 	])
@@ -659,7 +661,7 @@ fn test_malformed_anim_short_anmf() ! {
 
 fn test_malformed_anim_anmf_no_image() ! {
 	data := riff_wrap('WEBP', [
-		chunk_bytes('VP8X', vp8x_bytes(0x02, 8, 8)),
+		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
 		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, []u8{})),
 	])
@@ -668,7 +670,7 @@ fn test_malformed_anim_anmf_no_image() ! {
 
 fn test_malformed_anim_frame_outside_canvas() ! {
 	data := riff_wrap('WEBP', [
-		chunk_bytes('VP8X', vp8x_bytes(0x02, 8, 8)),
+		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
 		chunk_bytes('ANMF', anmf_payload(4, 4, 8, 8, 100, 0, []u8{})),
 	])
@@ -677,7 +679,7 @@ fn test_malformed_anim_frame_outside_canvas() ! {
 
 fn test_malformed_anim_image_outside_anmf() ! {
 	data := riff_wrap('WEBP', [
-		chunk_bytes('VP8X', vp8x_bytes(0x02, 8, 8)),
+		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
 		vp8l_chunk_of('lossless_solid_8')!,
 	])
@@ -686,7 +688,7 @@ fn test_malformed_anim_image_outside_anmf() ! {
 
 fn test_malformed_anim_flag_no_frames() ! {
 	data := riff_wrap('WEBP', [
-		chunk_bytes('VP8X', vp8x_bytes(0x02, 8, 8)),
+		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
 	])
 	expect_fail(data, 'anim flag no frames')!
@@ -711,7 +713,7 @@ fn test_malformed_anim_flag_not_set() ! {
 
 fn test_malformed_anim_size_mismatch() ! {
 	data := riff_wrap('WEBP', [
-		chunk_bytes('VP8X', vp8x_bytes(0x02, 8, 8)),
+		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
 		chunk_bytes('ANMF', anmf_payload(0, 0, 4, 4, 100, 0, vp8l_chunk_of('lossless_solid_8')!)),
 	])
@@ -722,7 +724,7 @@ fn test_malformed_anim_alph_with_vp8l() ! {
 	mut inner := chunk_bytes('ALPH', [u8(0), 0, 0, 0])
 	inner << vp8l_chunk_of('lossless_solid_8')!
 	data := riff_wrap('WEBP', [
-		chunk_bytes('VP8X', vp8x_bytes(0x02, 8, 8)),
+		animated_canvas_8x8_chunk,
 		standard_anim_chunk,
 		chunk_bytes('ANMF', anmf_payload(0, 0, 8, 8, 100, 0, inner)),
 	])
