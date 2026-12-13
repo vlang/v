@@ -266,7 +266,6 @@ fn test_order_only_dep_does_not_invalidate() {
 // test_explicit_id_dep_links_without_path checks that an id dependency links
 // flows that share no paths at all.
 fn test_explicit_id_dep_links_without_path() {
-	sandbox('explicit_id')
 	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(id: 'first', check: .none, flow: run)
@@ -278,7 +277,6 @@ fn test_explicit_id_dep_links_without_path() {
 // test_unknown_explicit_dep_is_rejected checks that a bad dependency id is
 // reported before any flow runs.
 fn test_unknown_explicit_dep_is_rejected() {
-	sandbox('unknown_dep')
 	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(id: 'ok', check: .none, flow: run)
@@ -393,7 +391,6 @@ fn test_flow_taking_its_own_output_is_not_a_cycle() {
 // whether requested or named as a hook anywhere in the script, stops the build
 // before anything ran, and that the message says where the name is.
 fn test_mistakes_are_reported_before_any_flow_runs() {
-	sandbox('validate_first')
 	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(id: 'ok', check: .none, flow: run)
@@ -439,7 +436,6 @@ fn test_default_flows() {
 // test_help_flow_replaces_the_help checks that a flow called help runs instead
 // of the generated help, whichever way the help is asked for.
 fn test_help_flow_replaces_the_help() {
-	sandbox('help_flow')
 	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(id: 'help', check: .none, flow: run)
@@ -1032,6 +1028,7 @@ fn test_post_hook_waits_for_active_producer() {
 // hook that removes that output.
 fn test_post_hooks_keep_order_when_using_owner_output() {
 	sandbox('post_order')
+	mut trace := &FlowTrace{}
 	mut c := new()
 	c.add_flow(
 		id:    'build'
@@ -1042,30 +1039,30 @@ fn test_post_hooks_keep_order_when_using_owner_output() {
 		}, FlowDep{
 			id: 'clean'
 		}]
-		flow:  fn (_ Flow) ! {
+		flow:  fn [mut trace] (f Flow) ! {
 			os.write_file('out', 'built')!
-			os.write_file('log', 'build')!
+			trace.ran << f.id
 		}
 	)
 	c.add_flow(
 		id:    'audit'
 		takes: ['out']
 		check: .none
-		flow:  fn (_ Flow) ! {
+		flow:  fn [mut trace] (f Flow) ! {
 			os.write_file('audit.txt', os.read_file('out')!)!
-			os.write_file('log', os.read_file('log')! + ' audit')!
+			trace.ran << f.id
 		}
 	)
 	c.add_flow(
 		id:    'clean'
 		check: .none
-		flow:  fn (_ Flow) ! {
+		flow:  fn [mut trace] (f Flow) ! {
 			os.rm('out')!
-			os.write_file('log', os.read_file('log')! + ' clean')!
+			trace.ran << f.id
 		}
 	)
 	c.execute(['build'])!
-	assert contents('log') == 'build audit clean'
+	assert trace.ran == ['build', 'audit', 'clean']
 	assert contents('audit.txt') == 'built'
 	assert !os.exists('out')
 }
@@ -1220,7 +1217,6 @@ fn test_post_hook_naming_the_pulling_flow_runs_it_once() {
 // test_post_hook_cycle_runs_each_hook_once checks that post hooks naming each
 // other run once per pass, whichever of them is requested.
 fn test_post_hook_cycle_runs_each_hook_once() {
-	sandbox('post_cycle')
 	mut trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(id: 'x', check: .none, post: [hook('y')], flow: run)
@@ -1701,7 +1697,6 @@ fn test_post_hook_cycles_do_not_leak_into_the_next_pass() {
 // test_flow_naming_itself_as_post_hook_runs_once checks that a flow among its
 // own post hooks is not run again, and does not wait for itself.
 fn test_flow_naming_itself_as_post_hook_runs_once() {
-	sandbox('post_self')
 	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(id: 'a', check: .none, post: [hook('a'), hook('x')], flow: run)
@@ -2146,7 +2141,6 @@ fn test_repeated_request_waits_for_post_work_each_pass() {
 // test_failing_pass_stops_the_requested_flows_after_it checks that a requested
 // flow failing ends the build, so the flows requested after it never run.
 fn test_failing_pass_stops_the_requested_flows_after_it() {
-	sandbox('pass_fails')
 	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(id: 'bad', check: .none, post: [hook('note')], flow: run_then_fail(run))
@@ -2281,7 +2275,6 @@ fn test_cycle_start_picks_the_ring_member_waited_for_first() {
 // the end of a pass, and what waits for it runs. A pass never leaves such a
 // flow, so the state is made by hand.
 fn test_drain_completes_a_flow_waiting_on_nothing() {
-	sandbox('drain_unheld')
 	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(id: 'note', check: .none, flow: run)
@@ -2307,7 +2300,6 @@ fn test_drain_completes_a_flow_waiting_on_nothing() {
 // again while it runs is reported, rather than run twice or waited for. Passes
 // never do this, so the state is made by hand.
 fn test_reaching_a_running_flow_is_an_internal_error() {
-	sandbox('visit_active')
 	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(id: 'a', check: .none, flow: run)
