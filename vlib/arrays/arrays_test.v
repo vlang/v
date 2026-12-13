@@ -8,6 +8,12 @@ const extrema_floats = [f32(5.1), 3.1, 1.1, 9.1]
 const extrema_bytes = [u8(4), 9, 3, 1]
 const sorted_with_duplicates = [1, 3, 3, 4, 5, 6, 7, 8, 10]
 const two_zeros = [4, 5, 0, 7, 0, 9]
+const four_to_six = [4, 5, 6]
+const merge_left = [1, 3, 5, 5, 7]
+const merge_right = [2, 4, 4, 5, 6, 8]
+const each_values = [99, 1, 2, 3, 4, 5, 6, 7, 8, 1001]
+const repeated_numbers = [1, 2, 3, 4, 4, 2, 1, 4, 4, 999]
+const repeated_words = ['abc', 'def', 'abc']
 
 fn test_min() {
 	mut ri := min(extrema_ints)!
@@ -58,14 +64,12 @@ fn test_idx_max() {
 }
 
 fn test_merge() {
-	a := [1, 3, 5, 5, 7]
-	b := [2, 4, 4, 5, 6, 8]
 	c := []int{}
 	d := []int{}
-	assert merge[int](a, b) == [1, 2, 3, 4, 4, 5, 5, 5, 6, 7, 8]
+	assert merge[int](merge_left, merge_right) == [1, 2, 3, 4, 4, 5, 5, 5, 6, 7, 8]
 	assert merge[int](c, d) == []
-	assert merge[int](a, c) == a
-	assert merge[int](d, b) == b
+	assert merge[int](merge_left, c) == merge_left
+	assert merge[int](d, merge_right) == merge_right
 }
 
 fn test_merge_desc() {
@@ -80,12 +84,10 @@ fn test_merge_desc() {
 }
 
 fn test_append() {
-	a := [1, 3, 5, 5, 7]
-	b := [2, 4, 4, 5, 6, 8]
-	assert append(a, b) == [1, 3, 5, 5, 7, 2, 4, 4, 5, 6, 8]
-	assert append(b, a) == [2, 4, 4, 5, 6, 8, 1, 3, 5, 5, 7]
-	assert append(a, []int{}) == a
-	assert append([]int{}, b) == b
+	assert append(merge_left, merge_right) == [1, 3, 5, 5, 7, 2, 4, 4, 5, 6, 8]
+	assert append(merge_right, merge_left) == [2, 4, 4, 5, 6, 8, 1, 3, 5, 5, 7]
+	assert append(merge_left, []int{}) == merge_left
+	assert append([]int{}, merge_right) == merge_right
 }
 
 fn test_fixed_array_assignment() {
@@ -132,15 +134,14 @@ fn test_map_indexed() {
 }
 
 fn test_group() {
-	x := [4, 5, 6]
 	y := [2, 1, 3]
 
-	z := group[int](x, y)
+	z := group[int](four_to_six, y)
 	assert z == [[4, 2], [5, 1], [6, 3]]
 	x2 := [8, 9]
 	z2 := group[int](x2, y)
 	assert z2 == [[8, 2], [9, 1]]
-	assert group[int](x, []int{}) == [][]int{}
+	assert group[int](four_to_six, []int{}) == [][]int{}
 }
 
 fn test_chunk() {
@@ -270,9 +271,9 @@ fn test_fold_indexed() {
 }
 
 fn test_flatten() {
-	x := [[1, 2, 3], [4, 5, 6]]
+	x := [one_to_three, four_to_six]
 
-	assert flatten[int](x) == [1, 2, 3, 4, 5, 6]
+	assert flatten[int](x) == one_to_six
 	assert flatten[int]([[]int{}]) == []
 }
 
@@ -291,10 +292,9 @@ fn test_group_by() {
 }
 
 fn test_concat_int() {
-	mut a := [1, 2, 3]
 	mut b := [3, 2, 1]
 
-	assert concat(a, ...b) == [1, 2, 3, 3, 2, 1]
+	assert concat(one_to_three, ...b) == [1, 2, 3, 3, 2, 1]
 }
 
 fn test_concat_string() {
@@ -410,7 +410,7 @@ fn test_copy() {
 	mut a := [1, 2, 3]
 	mut b := [4, 5, 6]
 	assert copy(mut b, a) == 3
-	assert b == [1, 2, 3]
+	assert b == one_to_three
 	// check independent copies
 	b[0] = 99
 	assert a[0] == 1
@@ -486,12 +486,12 @@ fn test_map_of_indexes() {
 	assert arrays.map_of_indexes([1]) == {1: [0]}
 	assert arrays.map_of_indexes([1, 2, 3, 999]) == {1: [0], 2: [1], 3: [2], 999: [3]}
 	assert arrays.map_of_indexes([999, 1, 2, 3]) == {1: [1], 2: [2], 3: [3], 999: [0]}
-	assert arrays.map_of_indexes([1, 2, 3, 4, 4, 2, 1, 4, 4, 999]) == {1: [0, 6], 2: [1, 5], 3: [2], 4: [3, 4, 7, 8], 999: [9]}
+	assert arrays.map_of_indexes(repeated_numbers) == {1: [0, 6], 2: [1, 5], 3: [2], 4: [3, 4, 7, 8], 999: [9]}
 
 	assert arrays.map_of_indexes([]string{}) == {}
 	assert arrays.map_of_indexes(['abc']) == {'abc': [0]}
 	assert arrays.map_of_indexes(['abc', 'abc']) == {'abc': [0, 1]}
-	assert arrays.map_of_indexes(['abc', 'def', 'abc']) == {'abc': [0, 2], 'def': [1]}
+	assert arrays.map_of_indexes(repeated_words) == {'abc': [0, 2], 'def': [1]}
 	// vfmt on
 }
 
@@ -501,12 +501,12 @@ fn test_map_of_counts() {
 	assert map_of_counts([1]) == {1: 1}
 	assert map_of_counts([1, 2, 3, 999]) == {1: 1, 2: 1, 3: 1, 999: 1}
 	assert map_of_counts([999, 1, 2, 3]) == {1: 1, 2: 1, 3: 1, 999: 1}
-	assert map_of_counts([1, 2, 3, 4, 4, 2, 1, 4, 4, 999]) == {1: 2, 2: 2, 3: 1, 4: 4, 999: 1}
+	assert map_of_counts(repeated_numbers) == {1: 2, 2: 2, 3: 1, 4: 4, 999: 1}
 
 	assert map_of_counts([]string{}) == {}
 	assert map_of_counts(['abc']) == {'abc': 1}
 	assert map_of_counts(['abc', 'abc']) == {'abc': 2}
-	assert map_of_counts(['abc', 'def', 'abc']) == {'abc': 2, 'def': 1}
+	assert map_of_counts(repeated_words) == {'abc': 2, 'def': 1}
 	// vfmt on
 }
 
@@ -593,18 +593,17 @@ fn test_partition() {
 }
 
 fn test_each() {
-	a := [99, 1, 2, 3, 4, 5, 6, 7, 8, 1001]
 	mut control_sum := 0
-	for x in a {
+	for x in each_values {
 		control_sum += x
 	}
 
-	each(a, fn (x int) {
+	each(each_values, fn (x int) {
 		println(x)
 	})
 	mut sum := 0
 	mut psum := &sum
-	each(a, fn [mut psum] (x int) {
+	each(each_values, fn [mut psum] (x int) {
 		unsafe {
 			*psum += x
 		}
@@ -613,21 +612,20 @@ fn test_each() {
 }
 
 fn test_each_indexed() {
-	a := [99, 1, 2, 3, 4, 5, 6, 7, 8, 1001]
 	mut control_sum := 0
 	f := fn (idx int, x int) int {
 		return (idx + 1) * 1000_000 + x
 	}
-	for idx, x in a {
+	for idx, x in each_values {
 		control_sum += f(idx, x)
 	}
 
-	each_indexed(a, fn (idx int, x int) {
+	each_indexed(each_values, fn (idx int, x int) {
 		println('idx: ${idx}, x: ${x}')
 	})
 	mut sum := 0
 	mut psum := &sum
-	each_indexed(a, fn [mut psum, f] (idx int, x int) {
+	each_indexed(each_values, fn [mut psum, f] (idx int, x int) {
 		unsafe {
 			*psum += f(idx, x)
 		}
