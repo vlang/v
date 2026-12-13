@@ -140,3 +140,27 @@ fn test_unknown_function_is_rejected() ! {
 	}
 	assert false, 'unknown function succeeded'
 }
+
+fn test_incomplete_coil_write_does_not_change_device() ! {
+	device := &MemoryDevice{ coils: []bool{len: 9, init: true} }
+	mut server := new_tcp_server('127.0.0.1:0', device)!
+	defer { server.stop() }
+	assert server.dispatch([u8(15), 0, 0, 0, 9, 1, 0]) == exception_pdu(15, 3)
+	assert device.coils.all(it)
+	assert server.dispatch([u8(5), 0, 0, 0, 0, 1]) == exception_pdu(5, 3)
+	assert device.coils[0]
+}
+
+fn test_client_checks_response_sizes_and_write_echoes() ! {
+	if _ := parse_mbap([u8(0), 1, 0, 0, 0, 255, 1]) {
+		assert false, 'oversized PDU accepted'
+	}
+	read := [u8(3), 0, 0, 0, 2]
+	validate_response(read, [u8(4), 0, 1, 0, 2])!
+	if _ := validate_response(read, [u8(2), 0, 1]) {
+		assert false, 'missing register accepted'
+	}
+	if _ := validate_response([u8(6), 0, 1, 0, 2], [u8(0), 1, 0, 3]) {
+		assert false, 'different register value accepted'
+	}
+}

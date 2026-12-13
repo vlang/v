@@ -111,10 +111,14 @@ fn parse_mbap(data []u8) !Mbap {
 	if data.len < 7 {
 		return err_short_frame
 	}
+	length := u16(data[4]) << 8 | u16(data[5])
+	if length < 2 || length > max_pdu_length + 1 {
+		return error('modbus: invalid MBAP length')
+	}
 	return Mbap{
 		transaction: u16(data[0]) << 8 | u16(data[1])
 		protocol:    u16(data[2]) << 8 | u16(data[3])
-		length:      u16(data[4]) << 8 | u16(data[5])
+		length:      length
 		unit:        data[6]
 	}
 }

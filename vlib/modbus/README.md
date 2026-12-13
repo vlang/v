@@ -43,3 +43,6 @@ server.serve()!
 its state over Modbus. Exception responses map device errors to exception 4,
 malformed requests to 3 and unknown functions to 1. Modbus RTU over serial is
 not implemented yet.
+
+The client checks the unit ID, read byte counts and write echoes against each request.
+The server rejects incomplete or oversized writes before calling the device.
