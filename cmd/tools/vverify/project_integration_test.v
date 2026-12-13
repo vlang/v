@@ -164,6 +164,76 @@ fn test_explicit_specializations_and_interface_method_dispatch() {
 	assert failed.output.contains('depends on unproved contracts in `identity`'), failed.output
 }
 
+fn test_recursive_descent_guards_sequence_caller() {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'count.v')
+	source := 'fn count(n int) int
+		requires n >= 0
+		ensures result == n
+	{
+		if n == 0 { return 0 }
+		return count(n - 1) + 1
+	}
+	fn caller() {
+		mut values := []int{len:2}
+		values[1] = count(2)
+		mut text := "v"
+		text += "!"
+		assert values[1] == text.len
+	}'
+	os.write_file(path, source)!
+	valid := project_verify(['--solver', solver, path])
+	assert valid.exit_code == 0, valid.output
+	assert valid.output.contains('proved recursive call decreases'), valid.output
+	assert valid.output.contains('2 functions checked; 0 skipped'), valid.output
+	os.write_file(path, source.replace('count(n - 1) + 1', 'count(n)'))!
+	invalid := project_verify(['--solver', solver, path])
+	assert invalid.exit_code == 1, invalid.output
+	assert invalid.output.contains('can fail in `count`'), invalid.output
+	assert invalid.output.contains('depends on unproved contracts in `count`'), invalid.output
+}
+
+fn test_project_cli_checks_scalar_sizes_c_abs_and_printed_backend_function() {
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'target.c.v')
+	for kind in ['z3', 'cvc5'] {
+		env_name := if kind == 'z3' { 'Z3_EXE' } else { 'CVC5_EXE' }
+		solver := os.find_abs_path_of_executable(os.getenv_opt(env_name) or { kind }) or { continue }
+		args := ['--solver-kind', kind, '--solver', solver, path]
+		source := 'module main
+		fn C.abs(x i32) i32
+		fn magnitude(x i32) {
+			assert sizeof(i32) == 4
+			if x == min_i32 { return }
+			y := C.abs(x)
+			assert y >= 0
+		}'
+		os.write_file(path, source)!
+		proof := project_verify(args)
+		assert proof.exit_code == 0, proof.output
+		assert proof.output.contains('proved C.abs argument is not INT_MIN'), proof.output
+		assert proof.output.contains('3 proved, 0 disproved, 0 unknown; 1 functions checked; 0 skipped'), proof.output
+		os.write_file(path, source.replace('if x == min_i32 { return }', ''))!
+		failure := project_verify(args)
+		assert failure.exit_code == 1, failure.output
+		assert failure.output.contains('x = -2147483648'), failure.output
+		query := os.join_path(directory, '${kind}.smt2')
+		os.write_file(path, 'module main\nfn mix(x u32, y u32, z u32) u32 { return (x ^ y) & ~z }')!
+		backend := project_verify(['--check-c-backend', '--emit-smt', query, ...args])
+		assert backend.exit_code == 0, backend.output
+		assert backend.output.contains('proved C backend bitwise equivalence in `mix`'), backend.output
+		smt := os.read_file(query)!
+		assert smt.contains('bvxor') && smt.contains('bvand') && smt.contains('bvnot'), smt
+		os.write_file(path, 'fn inc(x u32) u32 { return x + 1 }')!
+		unsupported := project_verify(['--check-c-backend', ...args])
+		assert unsupported.exit_code == 2, unsupported.output
+		assert unsupported.output.contains('only bitwise expressions'), unsupported.output
+	}
+}
+
 fn test_map_option_and_result_paths_in_project() {
 	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
 	directory := project_test_directory()

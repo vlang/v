@@ -18,6 +18,7 @@ struct ReturnBinding {
 
 struct Function {
 	template_name   string
+	measure         string
 	return_mode     string
 	return_bindings []ReturnBinding
 	result_record   string
@@ -161,7 +162,7 @@ fn (mut g Generator) order_function(name string, mut colors map[string]int) ! {
 	if colors[name] == 2 { return }
 	function := g.functions[name] or { return error('unknown verification function `${name}`') }
 	if colors[name] == 1 {
-		return g.failure(g.a.node(function.node), 'recursive calls require a termination proof and are unsupported')
+		return g.failure(g.a.node(function.node), 'mutually recursive calls are unsupported')
 	}
 	colors[name] = 1
 	for callee in function.calls {
@@ -328,7 +329,13 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			return g.failure(node, 'calls through local bindings are unsupported')
 		}
 	} else if callee.kind == .selector {
-		target = g.method_targets[int(g.a.child(node, 0))] or { return g.failure(node, 'unresolved method') }
+		target = g.method_targets[int(g.a.child(node, 0))] or {
+			if callee.value == 'clone' && node.children_count == 1 && callee.children_count == 1 {
+				value := g.expression(g.a.child(callee, 0), mut state)!
+				if value.typ == .array && value.fixed_length < 0 { return value }
+			}
+			return g.failure(node, 'unresolved method')
+		}
 		argument_ids << g.a.child(callee, 0)
 	} else if callee.value in state.bindings {
 		return g.failure(node, 'calls through local bindings are unsupported')
@@ -384,6 +391,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			condition.term, contract.path)
 		contract.path = g.path_and(contract.path, condition.term)
 	}
+	if target == g.function_name {
+		// Establish the induction hypothesis before assuming postconditions.
+		g.check_descent(node, function.measure, mut contract)!
+	}
 	mut result := Value{ typ: .void }
 	if named {
 		line, column := source_position(g.source, node.pos.offset)
@@ -413,12 +424,29 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 		contract.bindings['result'] = Binding{ value: result }
 	}
-	// These hypotheses are usable only when every callee obligation has been
-	// proved. The public dependency list lets the solver runner enforce this.
+	// Other callees must be proved independently. For a self-call these
+	// are induction hypotheses for the strictly smaller argument.
 	for clause_id in function.ensures {
 		condition := g.contract_condition(clause_id, mut contract, true)!
 		contract.path = g.path_and(contract.path, condition.term)
 	}
 	state.path = contract.path
 	return result
+}
+
+// Compare stored arguments at their declared width, before using the callee's
+// summary. An unsigned decrease already has a lower bound of zero.
+fn (mut g Generator) check_descent(node &flat.Node, measure string, mut contract State) ! {
+	previous := g.entry_bindings[measure] or { return g.failure(node, 'missing recursive measure') }
+	next := contract.bindings[measure] or { return g.failure(node, 'missing recursive argument') }
+	typ := previous.value.typ
+	before := previous.value.term
+	after := next.value.term
+	condition := if typ.is_unsigned() {
+		'(bvult ${after} ${before})'
+	} else {
+		'(and (bvsge ${after} (_ bv0 ${g.width(typ)})) (bvslt ${after} ${before}))'
+	}
+	g.obligation(node, 'recursive call decreases `${measure}` within the nonnegative integers', condition, contract.path)
+	contract.path = g.path_and(contract.path, condition)
 }

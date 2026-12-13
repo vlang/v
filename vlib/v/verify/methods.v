@@ -13,10 +13,26 @@ fn (mut g Generator) resolve_calls(name string) ! {
 	mut calls := []string{}
 	mut generic_calls := map[string][]Scalar{}
 	g.collect_calls(function.node, mut locals, mut calls, mut generic_calls)!
+	// A direct recursive edge uses induction within this function. Keep
+	// other edges in the graph so mutual cycles still fail ordering.
+	mut measure := ''
+	if name in calls {
+		for param in function.parameters {
+			if g.a.node(param.node).op == .dot { break }
+			if param.typ.is_integer() {
+				measure = param.name
+				break
+			}
+		}
+		if measure == '' {
+			return g.failure(g.a.node(function.node), 'recursion requires an ordinary function with an integer parameter')
+		}
+	}
 	g.functions[name] = Function{
 		...function
-		calls:         calls
+		calls:         calls.filter(it != name)
 		generic_calls: generic_calls
+		measure:       measure
 	}
 }
 
@@ -42,12 +58,22 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		}
 		callee := g.a.child_node(node, 0)
 		mut target := callee.value
+		if g.is_abs_call(callee) {
+			for child in g.a.children_of(node)[1..] {
+				g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+			}
+			return ''
+		}
 		if callee.kind == .index {
 			name, typ := g.generic_target(callee)!
 			target = name
 			if typ !in generic_calls[name] { generic_calls[name] << typ }
 		} else if callee.kind == .selector && callee.children_count == 1 {
 			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls, mut generic_calls)!
+			if owner == '' && callee.value == 'clone' && node.children_count == 1 {
+				// Translation checks that the receiver really is a dynamic array.
+				return ''
+			}
 			if owner == '' { return g.failure(callee, 'unsupported method receiver') }
 			target = '${owner}.${callee.value}'
 			g.method_targets[int(g.a.child(node, 0))] = target
@@ -73,7 +99,7 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 	return ''
 }
 
-// Bound expansion of branching call graphs even though recursion is rejected.
+// Bound expansion of branching call graphs even though recursive methods are rejected.
 const max_inline_steps = 64
 
 struct InlineExit {

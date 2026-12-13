@@ -164,3 +164,34 @@ fn test_widening_and_narrowing_casts_keep_values_and_report_lost_bits() ! {
 	assert results.filter(it.obligation.function_name != 'narrow').all(it.status == .proved), '${results}'
 	assert results.any(it.status == .disproved && it.obligation.function_name == 'narrow')
 }
+
+fn test_sizeof_comparisons_preserve_narrow_promotion() ! {
+	config := width_solver() or { return }
+	for bits in [32, 64] {
+		valid := width_results('fn f() {
+			value := u8(254)
+			assert ~value != sizeof(u8)
+			assert sizeof(u8) != ~value
+			stored := ~value
+			assert stored == sizeof(u8)
+		}', bits, config)!
+		assert valid.filter(it.obligation.description.starts_with('assertion:')).len == 3
+		assert valid.all(it.status == .proved), '${valid}'
+		invalid := width_results('fn f() {
+			value := u8(254)
+			assert ~value == sizeof(u8)
+		}', bits, config)!
+		failed := invalid.filter(it.obligation.description.starts_with('assertion:'))
+		assert failed.len == 1
+		assert failed[0].status == .disproved, '${invalid}'
+	}
+}
+
+fn test_native_sizeof_comparisons_preserve_narrow_promotion() {
+	// Unlike the stored u8 result, the C-promoted complement is -255.
+	value := u8(254)
+	assert ~value != sizeof(u8)
+	assert sizeof(u8) != ~value
+	stored := ~value
+	assert stored == sizeof(u8)
+}

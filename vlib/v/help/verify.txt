@@ -1,7 +1,7 @@
 Usage: v verify [options] file.v|directory [...]
 
 Experimental verification of contracts, assertions, arithmetic safety, and
-immutable array/string bounds. Checks supported functions in ordinary modules
+array/string bounds. Checks supported functions in ordinary modules
 and reports skipped functions with reasons. Cross-file and imported public
 calls use verified callee contracts; skipped or failed callees block callers.
 
@@ -17,12 +17,16 @@ Options:
                       Cache keys include solver identity, query, and limits.
   --allow-skips       Permit success for a checked subset. Skips stay visible.
                       An entirely skipped selection never succeeds.
+  --check-c-backend   Compare one unsigned bitwise function in module main
+                      with the emitted C. Use a single file, uniform u32 or
+                      u64 parameters and result, and one return expression
+                      using parameters, parentheses, ~, &, ^ and |.
   --emit-smt FILE     Write independent queries with expected-answer comments.
                       Existing files are never overwritten.
   --help              Show command-line help.
 
 Supported: bool, int, uint, isize, signed/unsigned 8/16/32/64-bit integers;
-immutable scalar arrays, numeric-length fixed arrays, strings; scalar locals,
+scalar arrays, numeric-length fixed arrays, strings; scalar locals,
 arithmetic and bitwise operations, shifts, comparisons, short-circuit logic,
 integer casts, if/else, scalar literal match, early returns, bounded literal
 range loops, direct function-body defer, assertions, lengths and indexed reads.
@@ -39,7 +43,14 @@ f64 arithmetic, comparisons and conversions between the two formats. Decimal
 literals use f64 with up to 15 digits and no exponent. Both signs of zero are
 excluded as divisors. NaN and infinity are modeled. Conditional loops use leading
 assertions such as assert i <= limit, 'invariant' to prove entry and preservation.
+Direct recursive calls must decrease the first integer parameter and keep
+it nonnegative. Mutable local arrays support indexed writes, dynamic array
+clones and single-element appends. Strings support reassignment, concatenation
+and comparisons when one byte length is known and at most 256.
 Supported constant initializers are checked lazily in their defining module.
+Scalar sizeof works in comparisons, integer casts and local declarations.
+Declare fn C.abs(x i32) i32 once in a .c.v file to use the standard library
+model. The verifier checks that its argument differs from min_i32.
 
 Contracts use Boolean expressions after the function signature:
   requires index >= 0 && index < values.len
@@ -57,9 +68,9 @@ Unrelated imports, structs, and unsupported functions no longer reject an
 entire file. Unsupported function bodies, including unreachable code, are
 skipped together with callers. Literal ranges share a 64-step expansion
 budget. Loop termination, break, continue, decreases clauses, old(),
-mutable receivers, mutable arrays and strings, heap reasoning, inferred
-generic calls, dynamic dispatch through interface parameters, unsafe, and
-compile-time code remain unsupported.
+mutable receivers, shared mutable arrays, mutual recursion, heap reasoning,
+inferred generic calls, dynamic dispatch through interface parameters, unsafe,
+and other compile-time code remain unsupported.
 Conditional/duplicate backend declarations are skipped. Semantic compiler
 directives block proofs for the containing module.
 

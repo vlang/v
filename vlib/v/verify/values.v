@@ -25,7 +25,7 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 			return g.literal_cast(node, literal, true, target, mut state)
 		}
 	}
-	value := g.expression(operand_id, mut state)!
+	value := g.size_or_value(operand_id, mut state)!
 	if !value.typ.is_integer() {
 		return g.failure(node, 'integer casts require an integer operand')
 	}

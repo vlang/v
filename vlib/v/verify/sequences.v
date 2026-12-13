@@ -94,8 +94,13 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 		return Value{ ...found, present: '' }
 	}
 	if value.typ !in [.array, .text] {
-		return g.failure(node, 'indexing requires an immutable array or string')
+		return g.failure(node, 'indexing requires an array or string')
 	}
+	index_bits := g.checked_index(node, value, mut state)!
+	return g.read_element(node, value, index_bits)
+}
+
+fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State) !string {
 	index := g.expression(g.a.child(node, 1), mut state)!
 	if !index.typ.is_integer() { return g.failure(node, 'an element index must be an integer') }
 	index_type := g.actual_type(index)
@@ -107,8 +112,11 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	// The select is only used under the checked bound, excluding SMT's otherwise
 	// unconstrained values outside the V container's allocated elements.
 	state.path = g.path_and(state.path, bounds)
-	index_bits := g.resize(index.term, index_type, .integer)
-	result := g.define('(select ${value.term} ${index_bits})', value.element_type)
+	return g.resize(index.term, index_type, .integer)
+}
+
+fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits string) Value {
+	result := g.define(value.element_at(index_bits), value.element_type)
 	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: value.element_type.name() }
 	return result
 }
@@ -171,6 +179,7 @@ fn (mut g Generator) string_literal(node &flat.Node) !Value {
 		typ:          .text
 		element_type: .unsigned8
 		length:       '(_ bv${node.value.len} ${g.word_bits})'
+		fixed_length: node.value.len
 	}
 }
 
