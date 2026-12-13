@@ -79,6 +79,31 @@ fn write_metadata_skip_block(mut w BitWriter, skip_len int, is_last bool) {
 	w.write_bits(u32(skip_len - 1), mskip_bytes * 8)
 }
 
+// fill_pattern doubles the initialized prefix until the buffer is full.
+fn fill_pattern(mut data []u8, pattern string) {
+	if pattern.len == 0 {
+		panic('empty test pattern')
+	}
+	mut filled := copy(mut data, pattern)
+	for filled < data.len {
+		filled += copy(mut data[filled..], data[..filled])
+	}
+}
+
+fn repeated_input(pattern string, count int) []u8 {
+	mut data := []u8{len: pattern.len * count}
+	fill_pattern(mut data, pattern)
+	return data
+}
+
+fn two_runs(first string, first_count int, second string, second_count int) []u8 {
+	split := first.len * first_count
+	mut data := []u8{len: split + second.len * second_count}
+	fill_pattern(mut data[..split], first)
+	fill_pattern(mut data[split..], second)
+	return data
+}
+
 fn roundtrip_test_byte_pattern(size int, multiplier int, bias int) []u8 {
 	// The low byte repeats every 256 positions.
 	mut data := []u8{len: size}
@@ -94,6 +119,11 @@ fn roundtrip_test_byte_pattern(size int, multiplier int, bias int) []u8 {
 	return data
 }
 
+fn roundtrip_byte_pattern(data []u8) []u8 {
+	compressed := compress(data) or { panic(err) }
+	return decompress(compressed) or { panic(err) }
+}
+
 fn check_byte_pattern_roundtrips(sizes []int, multiplier int, bias int) ! {
 	// Each size uses a prefix of the same pattern.
 	input := roundtrip_test_byte_pattern(arrays.max(sizes)!, multiplier, bias)
@@ -101,13 +131,25 @@ fn check_byte_pattern_roundtrips(sizes []int, multiplier int, bias int) ! {
 		// All round trips have finished borrowing the generated input.
 		unsafe { input.free() }
 	}
-	for size in sizes {
-		data := input[..size]
-		compressed := compress(data)!
-		decompressed := decompress(compressed)!
-		assert decompressed == data
+	if sizes.len == 1 {
+		decoded := roundtrip_byte_pattern(input)
+		assert decoded == input
 		// The decoder returns an independent buffer.
-		unsafe { decompressed.free() }
+		unsafe { decoded.free() }
+		return
+	}
+	// Limit concurrent codec buffers and check results in input order.
+	for batch in arrays.chunk(sizes, 4) {
+		mut jobs := []thread []u8{cap: batch.len}
+		for size in batch {
+			jobs << spawn roundtrip_byte_pattern(input[..size])
+		}
+		for i, decoded in jobs.wait() {
+			size := batch[i]
+			assert decoded == input[..size], 'size ${size}'
+			// The decoder returns an independent buffer.
+			unsafe { decoded.free() }
+		}
 	}
 }
 
@@ -144,7 +186,7 @@ fn test_trivial_roundtrip_stress_sizes() {
 }
 
 fn test_compress_options() {
-	data := 'option-aware Brotli payload '.repeat(32).bytes()
+	data := repeated_input('option-aware Brotli payload ', 32)
 	commented := compress(data, comment: 'test comment'.bytes(), large_window: 25)!
 	assert decompress(commented, comment: 'test comment'.bytes())! == data
 	assert decompress(compress(data, large_window: 25)!)! == data
@@ -580,7 +622,7 @@ fn test_small_alphabet_compressed_meta_block_roundtrip() {
 }
 
 fn test_two_byte_pattern_compressed_meta_block_roundtrip() {
-	data := 'AB'.repeat(256).bytes()
+	data := repeated_input('AB', 256)
 	mut w := BitWriter{}
 	mut recent_distances := [16, 15, 11, 4]
 	w.write_bit(0) // WBITS = 16
@@ -593,7 +635,7 @@ fn test_two_byte_pattern_compressed_meta_block_roundtrip() {
 }
 
 fn test_three_byte_pattern_compressed_meta_block_roundtrip() {
-	data := 'ABC'.repeat(256).bytes()
+	data := repeated_input('ABC', 256)
 	mut w := BitWriter{}
 	mut recent_distances := [16, 15, 11, 4]
 	w.write_bit(0) // WBITS = 16
@@ -636,7 +678,7 @@ fn test_quality_five_random_block_boundary_roundtrip() {
 fn test_trivial_roundtrip_cases() {
 	cases := [
 		RoundtripCase{ data: []u8{} },
-		RoundtripCase{ data: 'Hello Brotli! '.repeat(2000).bytes() },
+		RoundtripCase{ data: repeated_input('Hello Brotli! ', 2000) },
 		RoundtripCase{ data: []u8{len: 4096, init: u8(index * 31 + (index >> 2))} },
 	]
 	for c in cases {
@@ -663,7 +705,7 @@ fn test_trivial_roundtrip_repeated_byte_prefers_compressed() {
 }
 
 fn test_trivial_roundtrip_two_byte_pattern_prefers_compressed() {
-	data := 'AB'.repeat(4096).bytes()
+	data := repeated_input('AB', 4096)
 	compressed := compress(data)!
 	mut uncompressed := BitWriter{}
 	uncompressed.write_bit(0) // WBITS = 16
@@ -673,7 +715,7 @@ fn test_trivial_roundtrip_two_byte_pattern_prefers_compressed() {
 }
 
 fn test_trivial_roundtrip_three_byte_pattern_prefers_compressed() {
-	data := 'ABC'.repeat(3072).bytes()
+	data := repeated_input('ABC', 3072)
 	compressed := compress(data)!
 	mut uncompressed := BitWriter{}
 	uncompressed.write_bit(0) // WBITS = 16
@@ -695,23 +737,21 @@ fn test_trivial_roundtrip_four_byte_pattern_prefers_compressed() {
 fn test_trivial_roundtrip_two_periodic_runs() {
 	first := 'V Brotli interop payload: the quick brown fox jumps over the lazy dog.\n'
 	second := '0123456789 abcdefghijklmnopqrstuvwxyz\n'
-	data := (first.repeat(256) + second.repeat(128)).bytes()
+	data := two_runs(first, 256, second, 128)
 	compressed := compress(data)!
 	assert compressed.len < data.len
 	assert decompress(compressed)! == data
 }
 
 fn test_trivial_roundtrip_two_small_alphabet_runs() {
-	first := 'AB'.repeat(16)
-	second := 'CD'.repeat(16)
-	data := (first.repeat(64) + second.repeat(64)).bytes()
+	data := two_runs('AB', 1024, 'CD', 1024)
 	compressed := compress(data)!
 	assert compressed.len < data.len
 	assert decompress(compressed)! == data
 }
 
 fn test_trivial_roundtrip_five_byte_periodic_prefers_compressed() {
-	data := 'ABCDA'.repeat(2048).bytes()
+	data := repeated_input('ABCDA', 2048)
 	compressed := compress(data)!
 	mut uncompressed := BitWriter{}
 	uncompressed.write_bit(0) // WBITS = 16
