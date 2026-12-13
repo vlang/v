@@ -344,7 +344,7 @@ fn test_sign1_rejects_ed25519_public_key_mismatching_seed() {
 	} else {
 		assert err.msg().contains('does not match private seed')
 	}
-	if _ := sign1('payload'.bytes(), key, protected: hp) {
+	if _ := sign1(test_payload, key, protected: hp) {
 		assert false, 'Ed25519 x must correspond to d'
 	} else {
 		assert err.msg().contains('does not match private seed')
@@ -368,15 +368,18 @@ fn test_sign1_rejects_ec_public_coordinates_mismatching_scalar() {
 	key := Key.ec2_private(.p_256, x, ecdsa_p256_y, ecdsa_p256_d)
 	mut hp := Headers{}
 	hp.algorithm = .es256
-	if _ := sign1('payload'.bytes(), key, protected: hp) {
+	if _ := sign1(test_payload, key, protected: hp) {
 		assert false, 'EC2 x/y must correspond to d'
 	} else {
 		assert err.msg().contains('do not match private scalar')
 	}
 }
 
+const key_32_hex = '11'.repeat(32)
+const y_32_hex = '22'.repeat(32)
+
 fn test_key_decode_preserves_unsupported_curve() {
-	encoded := hex.decode('a301012004215820' + '11'.repeat(32))!
+	encoded := hex.decode('a301012004215820' + key_32_hex)!
 	key := Key.decode(encoded)!
 	roundtripped := Key.decode(key.encode()!)!
 	if _ := verify_with_key(.eddsa, roundtripped, []u8{}, []u8{}) {
@@ -387,7 +390,7 @@ fn test_key_decode_preserves_unsupported_curve() {
 }
 
 fn test_key_decode_preserves_text_curve() {
-	encoded := hex.decode('a301012068582d637573746f6d215820' + '11'.repeat(32))!
+	encoded := hex.decode('a301012068582d637573746f6d215820' + key_32_hex)!
 	key := Key.decode(encoded)!
 	roundtripped := Key.decode(key.encode()!)!
 	assert roundtripped.raw_curve_text == ?string('X-custom')
@@ -402,7 +405,7 @@ fn test_key_decode_rejects_incomplete_asymmetric_keys() {
 	for encoded in [
 		hex.decode('a10102')!,
 		hex.decode('a201022001')!,
-		hex.decode('a301022001215820' + '11'.repeat(32))!,
+		hex.decode('a301022001215820' + key_32_hex)!,
 		hex.decode('a201012006')!,
 	] {
 		if _ := Key.decode(encoded) {
@@ -425,8 +428,8 @@ fn test_key_rejects_curve_incompatible_with_key_type() {
 		}
 	}
 	for encoded in [
-		hex.decode('a401022006215820' + '11'.repeat(32) + '225820' + '22'.repeat(32))!,
-		hex.decode('a301012001215820' + '11'.repeat(32))!,
+		hex.decode('a401022006215820' + key_32_hex + '225820' + y_32_hex)!,
+		hex.decode('a301012001215820' + key_32_hex)!,
 	] {
 		if _ := Key.decode(encoded) {
 			assert false, 'decoded keys must reject curves from another key family'
@@ -437,12 +440,14 @@ fn test_key_rejects_curve_incompatible_with_key_type() {
 }
 
 fn test_key_encode_pads_ec2_coordinates_to_curve_width() {
+	short_x := [u8(1)]
+	short_y := [u8(2)]
 	for curve, width in {
 		Curve.p_256: 32
 		Curve.p_384: 48
 		Curve.p_521: 66
 	} {
-		key := Key.ec2_public(curve, [u8(1)], [u8(2)])
+		key := Key.ec2_public(curve, short_x, short_y)
 		decoded := Key.decode(key.encode()!)!
 		x := decoded.x or { panic('missing x') }
 		y := decoded.y or { panic('missing y') }
@@ -455,8 +460,8 @@ fn test_key_encode_pads_ec2_coordinates_to_curve_width() {
 
 fn test_key_decode_rejects_non_fixed_width_ec2_coordinates() {
 	for encoded in [
-		hex.decode('a40102200121581f' + '11'.repeat(31) + '225820' + '22'.repeat(32))!,
-		hex.decode('a401022001215820' + '11'.repeat(32) + '22581f' + '22'.repeat(31))!,
+		hex.decode('a40102200121581f' + '11'.repeat(31) + '225820' + y_32_hex)!,
+		hex.decode('a401022001215820' + key_32_hex + '22581f' + '22'.repeat(31))!,
 	] {
 		if _ := Key.decode(encoded) {
 			assert false, 'decoded EC2 coordinates must use their fixed curve width'
@@ -496,7 +501,7 @@ fn test_key_codec_rejects_invalid_ec2_private_scalar_width() {
 	} else {
 		assert err.msg().contains('private scalar d must be 32 bytes')
 	}
-	encoded := hex.decode('a501022001215820' + '11'.repeat(32) + '225820' + '22'.repeat(32) +
+	encoded := hex.decode('a501022001215820' + key_32_hex + '225820' + y_32_hex +
 		'234101')!
 	if _ := Key.decode(encoded) {
 		assert false, 'decoded EC2 private scalar must use the curve width'
@@ -526,7 +531,7 @@ fn test_key_codec_rejects_incompatible_algorithm_constraints() {
 		}
 	}
 	for encoded in [
-		hex.decode('a301040326205820' + '11'.repeat(32))!,
+		hex.decode('a301040326205820' + key_32_hex)!,
 		hex.decode('a5010203262002215830' + '11'.repeat(48) + '225830' + '22'.repeat(48))!,
 	] {
 		if _ := Key.decode(encoded) {
