@@ -1,0 +1,13 @@
+module main
+
+@[comptime]
+fn meta_ordinary(n int) int {
+	return n * n
+}
+
+const ordinary_value = meta_ordinary(7)
+
+fn main() {
+	assert ordinary_value == 49
+	println('normal compiler ok')
+}

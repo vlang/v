@@ -41,6 +41,7 @@ fn module_natural() i32 { return 32 }
 	}
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_files(files)
+	defer { a.free_parents() }
 	mut tc := types.TypeChecker.new(a)
 	tc.collect(a)
 	tc.check_semantics()

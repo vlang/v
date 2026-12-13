@@ -18,7 +18,9 @@ fn assert_decompress_error(data []u8, reason string) ! {
 
 // decompress_error returns the error message of decompress() for `data`, '' for no error.
 fn decompress_error(data []u8) string {
-	decompress(data) or { return err.msg() }
+	decoded := decompress(data) or { return err.msg() }
+	// A successful decode returns a buffer owned by this helper.
+	unsafe { decoded.free() }
 	return ''
 }
 
@@ -33,21 +35,29 @@ fn callback_error(data []u8) string {
 
 // block_type_payloads returns raw DEFLATE payloads of 'abacabad' x 16, one per block type and
 // indexed by it: 0 stored, 1 fixed Huffman, 2 dynamic Huffman. The reference zlib made them.
-fn block_type_payloads() [][]u8 {
-	mut stored := [u8(0x01), 0x80, 0x00, 0x7f, 0xff] // BFINAL=1, BTYPE=00, LEN=128, NLEN=~LEN
-	stored << 'abacabad'.repeat(16).bytes()
+fn block_type_payloads(plain []u8) [3][]u8 {
+	mut stored := []u8{len: 5 + plain.len}
+	// BFINAL=1, BTYPE=00, LEN=128, NLEN=~LEN.
+	stored[0] = 0x01
+	stored[1] = 0x80
+	stored[3] = 0x7f
+	stored[4] = 0xff
+	copy(mut stored[5..], plain)
 	return [
 		stored,
 		must_decode_hex('4b4c4a4c4e4c4a4c491c201a00'),
 		must_decode_hex('05c10101000008c3a0acccf7cf20c8c9e464723239999c4c4e26279393c9c9e464723239999c4c4e262793933d'),
-	]
+	]!
 }
 
 // zlib_stream wraps a raw DEFLATE payload that decodes to `plain` in a zlib container.
 fn zlib_stream(payload []u8, plain []u8) []u8 {
-	mut out := [u8(0x78), 0x9c]
-	out << payload
-	out << binary.big_endian_get_u32(adler32.sum(plain))
+	trailer_start := 2 + payload.len
+	mut out := []u8{len: trailer_start + 4}
+	out[0] = 0x78
+	out[1] = 0x9c
+	copy(mut out[2..trailer_start], payload)
+	binary.big_endian_put_u32_at(mut out, adler32.sum(plain), trailer_start)
 	return out
 }
 
@@ -145,30 +155,46 @@ fn test_zlib_invalid_inserted_bytes_before_adler() {
 
 fn test_zlib_wrong_adler32_alone_is_an_adler32_mismatch() {
 	plain := 'abacabad'.repeat(16).bytes()
-	mut streams := [][]u8{}
-	for btype, payload in block_type_payloads() {
+	for btype, payload in block_type_payloads(plain) {
 		assert (payload[0] >> 1) & 3 == btype
-		streams << zlib_stream(payload, plain)
-		assert decompress(streams.last())! == plain
+		mut stream := zlib_stream(payload, plain)
+		decoded := decompress(stream)!
+		assert decoded == plain
+		assert_adler32_bit_flips(mut stream)
+		// This case owns the wrapped stream, its payload, and the decoded output.
+		unsafe {
+			decoded.free()
+			stream.free()
+			payload.free()
+		}
 	}
-	// what compress() writes: the empty input, short ones, and more than one callback chunk
+	// Check compressor output for the empty input, short inputs, and more than one callback chunk.
 	data := 'abcdefghij'.repeat(40).bytes().repeat(100)
 	for size in [0, 1, 12, 40_000] {
-		streams << compress(data[..size])!
+		mut stream := compress(data[..size])!
+		assert decompress_error(stream) == ''
+		assert_adler32_bit_flips(mut stream)
+		// This case owns the compressed stream.
+		unsafe { stream.free() }
 	}
-	for good in streams {
-		assert decompress_error(good) == ''
-		assert callback_error(good) == ''
-		mut bad := good.clone()
-		for i in good.len - 4 .. good.len {
-			original := good[i]
-			for bit in 0 .. 8 {
-				bad[i] = original ^ (u8(1) << bit)
-				assert decompress_error(bad) == 'invalid zlib stream: adler32 mismatch'
-				assert callback_error(bad) == 'invalid zlib stream: adler32 mismatch'
-			}
-			bad[i] = original
+	// Both uncompressed fixtures are owned by this test.
+	unsafe {
+		data.free()
+		plain.free()
+	}
+}
+
+// assert_adler32_bit_flips checks the callback's valid stream and every single-bit checksum change.
+fn assert_adler32_bit_flips(mut stream []u8) {
+	assert callback_error(stream) == ''
+	for i in stream.len - 4 .. stream.len {
+		original := stream[i]
+		for bit in 0 .. 8 {
+			stream[i] = original ^ (u8(1) << bit)
+			assert decompress_error(stream) == 'invalid zlib stream: adler32 mismatch'
+			assert callback_error(stream) == 'invalid zlib stream: adler32 mismatch'
 		}
+		stream[i] = original
 	}
 }
 

@@ -194,6 +194,8 @@ jobs:
             'vlib/v/modulecache/file_metadata.c'
             'cmd/v/toolcache_windows_helpers.c'
             'vlib/sync/thread_helper.c'
+            # TCC's runtime lacks fma; vlib/math imports it from the UCRT with this .def.
+            'vlib/math/fma_windows_tcc.def'
           )
           $direct_libraries = @('-ldbghelp', '-lws2_32', '-lbcrypt', '-ladvapi32')
           if (Test-Path .\thirdparty\tcc\lib\openlibm.o) {

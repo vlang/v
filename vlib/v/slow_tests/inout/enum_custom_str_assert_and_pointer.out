@@ -1,0 +1,27 @@
+&color 1
+&mods 2
+Figure{
+    shape: shape 1
+}
+vlib/v/slow_tests/inout/enum_custom_str_assert_and_pointer.vv:59: FAIL: fn main.check: assert color == Color.red
+   left value: color = color 1
+  right value: Color.red = color 0
+vlib/v/slow_tests/inout/enum_custom_str_assert_and_pointer.vv:60: FAIL: fn main.check: assert ColorAlias(color) == ColorAlias(Color.red)
+   left value: ColorAlias(color) = color 1
+  right value: ColorAlias(Color.red) = color 0
+vlib/v/slow_tests/inout/enum_custom_str_assert_and_pointer.vv:62: FAIL: fn main.check: assert mods == Mods.ctrl
+   left value: mods = mods 3
+  right value: Mods.ctrl = mods 2
+vlib/v/slow_tests/inout/enum_custom_str_assert_and_pointer.vv:64: FAIL: fn main.check: assert level == Level.low
+   left value: level = level 1
+  right value: Level.low = level 0
+vlib/v/slow_tests/inout/enum_custom_str_assert_and_pointer.vv:65: FAIL: fn main.check: assert [color] == [Color.red]
+   left value: [color] = [color 1]
+  right value: [Color.red] = [color 0]
+vlib/v/slow_tests/inout/enum_custom_str_assert_and_pointer.vv:66: FAIL: fn main.check: assert Pixel{color} == Pixel{.red}
+   left value: Pixel{color} = Pixel{
+    color: color 1
+}
+  right value: Pixel{.red} = Pixel{
+    color: color 0
+}

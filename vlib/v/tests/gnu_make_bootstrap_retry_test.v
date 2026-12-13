@@ -1,9 +1,9 @@
 import os
-import rand
 import v.cmdexec
+import v.tempname
 
 const bootstrap_retry_makefile = os.join_path(@VEXEROOT, 'GNUmakefile')
-const bootstrap_retry_remotes = os.join_path(os.vtmp_dir(), 'v_make_bootstrap_retry_remotes_${rand.ulid()}')
+const bootstrap_retry_remotes = os.join_path(os.vtmp_dir(), 'v_make_bootstrap_retry_remotes_${tempname.unique_token()}')
 
 struct BootstrapRetryFixture {
 	root   string
@@ -56,7 +56,7 @@ fn testsuite_end() {
 }
 
 fn bootstrap_retry_git_fixture(fail_lookup int, fail_clone int, native_branch bool, partial_lookup bool) BootstrapRetryFixture {
-	root := os.join_path(os.vtmp_dir(), 'v_make_bootstrap_retry_${rand.ulid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_make_bootstrap_retry_${tempname.unique_token()}')
 	// Git only lists refs and clones from these shared sources.
 	remote := bootstrap_retry_remote(native_branch)
 	trace := os.join_path(root, 'trace')

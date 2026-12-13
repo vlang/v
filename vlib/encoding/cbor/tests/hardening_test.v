@@ -16,8 +16,14 @@ import time
 // must clamp before any int(...) cast.
 // ---------------------------------------------------------------------
 
-const max_text_length_header = [u8(0x7b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
-const max_bytes_length_header = [u8(0x5b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+const max_text_length_data = [u8(0x7b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const max_bytes_length_data = [u8(0x5b), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const i32_overflow_text_length_data = [u8(0x7a), 0x80, 0x00, 0x00, 0x00]!
+
+// The decoder only reads these views of static byte arrays.
+const max_text_length_header = unsafe { (&max_text_length_data[0]).vbytes(max_text_length_data.len) }
+const max_bytes_length_header = unsafe { (&max_bytes_length_data[0]).vbytes(max_bytes_length_data.len) }
+const i32_overflow_text_length_header = unsafe { (&i32_overflow_text_length_data[0]).vbytes(i32_overflow_text_length_data.len) }
 
 fn test_unpack_text_rejects_u64_max_length() {
 	mut u := cbor.new_unpacker(max_text_length_header, cbor.DecodeOpts{})
@@ -35,7 +41,7 @@ fn test_unpack_bytes_rejects_u64_max_length() {
 
 fn test_unpack_text_rejects_i32_overflow_length() {
 	// 7a 80000000 = text(2^31) — exactly the i32 wrap point.
-	mut u := cbor.new_unpacker([u8(0x7a), 0x80, 0x00, 0x00, 0x00], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(i32_overflow_text_length_header, cbor.DecodeOpts{})
 	if _ := u.unpack_text() {
 		assert false, 'expected EOF rejection at 2^31 boundary'
 	}
@@ -55,10 +61,15 @@ fn test_skip_value_rejects_oversized_bytes_length() {
 	}
 }
 
+const oversized_indef_chunk_data = [u8(0x7f), 0x7b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff]!
+
+// The decoder only reads from this view of the static byte array.
+const oversized_indef_chunk_wire = unsafe { (&oversized_indef_chunk_data[0]).vbytes(oversized_indef_chunk_data.len) }
+
 fn test_skip_value_rejects_oversized_indef_chunk() {
 	// 7f 7b ff..ff: indef text whose first chunk claims u64::max bytes.
-	mut u := cbor.new_unpacker([u8(0x7f), 0x7b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-		0xff], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(oversized_indef_chunk_wire, cbor.DecodeOpts{})
 	if _ := u.skip_value() {
 		assert false, 'skip_value must reject u64::max chunk length'
 	}
@@ -71,15 +82,26 @@ fn test_skip_value_rejects_oversized_indef_chunk() {
 // triggering a `negative .cap` panic or attempting a multi-GB malloc.
 // ---------------------------------------------------------------------
 
+const max_array_size_data = [u8(0x9b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const max_map_size_data = [u8(0xbb), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const truncated_array_data = [u8(0x9a), 0x00, 0xff, 0xff, 0xff]!
+const truncated_map_data = [u8(0xba), 0x00, 0xff, 0xff, 0xff]!
+
+// The decoder only reads these views of static byte arrays.
+const max_array_size_wire = unsafe { (&max_array_size_data[0]).vbytes(max_array_size_data.len) }
+const max_map_size_wire = unsafe { (&max_map_size_data[0]).vbytes(max_map_size_data.len) }
+const truncated_array_wire = unsafe { (&truncated_array_data[0]).vbytes(truncated_array_data.len) }
+const truncated_map_wire = unsafe { (&truncated_map_data[0]).vbytes(truncated_map_data.len) }
+
 fn test_value_decode_rejects_array_header_at_i64_max() {
-	mut u := cbor.new_unpacker([u8(0x9b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_array_size_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject implausible array length'
 	}
 }
 
 fn test_value_decode_rejects_map_header_at_i64_max() {
-	mut u := cbor.new_unpacker([u8(0xbb), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(max_map_size_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject implausible map length'
 	}
@@ -87,14 +109,14 @@ fn test_value_decode_rejects_map_header_at_i64_max() {
 
 fn test_value_decode_rejects_array_longer_than_buffer() {
 	// 9a 00ffffff = array of ~16M items in a 5-byte payload.
-	mut u := cbor.new_unpacker([u8(0x9a), 0x00, 0xff, 0xff, 0xff], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(truncated_array_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject array longer than buffer'
 	}
 }
 
 fn test_value_decode_rejects_map_longer_than_buffer() {
-	mut u := cbor.new_unpacker([u8(0xba), 0x00, 0xff, 0xff, 0xff], cbor.DecodeOpts{})
+	mut u := cbor.new_unpacker(truncated_map_wire, cbor.DecodeOpts{})
 	if _ := u.unpack_value() {
 		assert false, 'unpack_value must reject map longer than buffer'
 	}
@@ -107,7 +129,10 @@ fn test_value_decode_rejects_map_longer_than_buffer() {
 // consumers.
 // ---------------------------------------------------------------------
 
-const escaped_simple_below_32 = [u8(0xf8), 0x1f]
+const escaped_simple_below_32_data = [u8(0xf8), 0x1f]!
+
+// Both decoder paths only read from the static fixture.
+const escaped_simple_below_32 = unsafe { (&escaped_simple_below_32_data[0]).vbytes(escaped_simple_below_32_data.len) }
 
 fn test_skip_value_rejects_simple_below_32() {
 	// f8 1f = simple(1-byte form, value 31). RFC 8949 §3.3: values < 32
@@ -131,7 +156,17 @@ fn test_unpack_raw_rejects_simple_below_32() {
 // "should be unique"; deny_duplicate_keys turns that into a hard error.
 // ---------------------------------------------------------------------
 
-const duplicate_uint_keys = [u8(0xa2), 0x01, 0x01, 0x01, 0x02]
+const duplicate_uint_keys_data = [u8(0xa2), 0x01, 0x01, 0x01, 0x02]!
+const indefinite_duplicate_uint_keys_data = [u8(0xbf), 0x01, 0x01, 0x01, 0x02, 0xff]!
+const duplicate_nan_keys_data = [u8(0xbf), 0xf9, 0x7e, 0x00, 0x01, 0xf9, 0x7e, 0x00, 0x02, 0xff]!
+const mixed_float_width_keys_data = [u8(0xbf), 0xf9, 0x3c, 0x00, 0x01, 0xfa, 0x3f, 0x80, 0x00,
+	0x00, 0x02, 0xff]!
+
+// The decoder only reads these views of static byte arrays.
+const duplicate_uint_keys = unsafe { (&duplicate_uint_keys_data[0]).vbytes(duplicate_uint_keys_data.len) }
+const indefinite_duplicate_uint_keys_wire = unsafe { (&indefinite_duplicate_uint_keys_data[0]).vbytes(indefinite_duplicate_uint_keys_data.len) }
+const duplicate_nan_keys_wire = unsafe { (&duplicate_nan_keys_data[0]).vbytes(duplicate_nan_keys_data.len) }
+const mixed_float_width_keys_wire = unsafe { (&mixed_float_width_keys_data[0]).vbytes(mixed_float_width_keys_data.len) }
 
 fn test_value_decode_rejects_duplicate_keys_when_opted_in() {
 	// a2 01 01 01 02 = {1: 1, 1: 2} — duplicate uint key 1.
@@ -140,8 +175,6 @@ fn test_value_decode_rejects_duplicate_keys_when_opted_in() {
 		assert false, 'expected duplicate-key rejection on Value path'
 	}
 }
-
-const indefinite_duplicate_uint_keys_wire = [u8(0xbf), 0x01, 0x01, 0x01, 0x02, 0xff]
 
 fn test_value_decode_rejects_indef_map_duplicate_keys_when_opted_in() {
 	// bf 01 01 01 02 ff = indef map with key 1 twice.
@@ -161,8 +194,6 @@ fn test_value_decode_tolerates_duplicates_by_default() {
 	assert v is cbor.Map
 }
 
-const duplicate_nan_keys_wire = [u8(0xbf), 0xf9, 0x7e, 0x00, 0x01, 0xf9, 0x7e, 0x00, 0x02, 0xff]
-
 fn test_value_decode_detects_nan_keys_as_duplicate() {
 	// bf f9 7e00 01 f9 7e00 02 ff = {NaN: 1, NaN: 2}, both half qNaN.
 	// IEEE 754 says NaN != NaN, but RFC §5.6 dedup is over the encoded
@@ -171,9 +202,6 @@ fn test_value_decode_detects_nan_keys_as_duplicate() {
 		assert false, 'two NaN keys must be detected as duplicates'
 	}
 }
-
-const mixed_float_width_keys_wire = [u8(0xbf), 0xf9, 0x3c, 0x00, 0x01, 0xfa, 0x3f, 0x80, 0x00,
-	0x00, 0x02, 0xff]
 
 fn test_value_decode_keeps_distinct_float_widths_separate() {
 	// Same numeric value, different wire widths → distinct data items
@@ -249,7 +277,10 @@ fn test_pack_break_rejects_no_open_indef() {
 	}
 }
 
-const nested_indef_array_wire = [u8(0x9f), 0x9f, 0xff, 0xff]
+const nested_indef_array_data = [u8(0x9f), 0x9f, 0xff, 0xff]!
+
+// The tests only read this view of the static byte array.
+const nested_indef_array_wire = unsafe { (&nested_indef_array_data[0]).vbytes(nested_indef_array_data.len) }
 
 fn test_indef_array_inside_indef_array_allowed() {
 	// Indef containers may freely nest; only indef text/bytes restrict
@@ -349,10 +380,16 @@ fn test_pack_simple_rejects_assigned_range() {
 	p.pack_simple(255)!
 }
 
-const negative_i64_underflow_wire = [u8(0x3b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // negative magnitude=2^63
-const min_i64_wire = [u8(0x3b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
-const max_i64_wire = [u8(0x1b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
-const uint_above_i64_wire = [u8(0x1b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+const negative_i64_underflow_data = [u8(0x3b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]! // negative magnitude=2^63
+const min_i64_data = [u8(0x3b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const max_i64_data = [u8(0x1b), 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]!
+const uint_above_i64_data = [u8(0x1b), 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]!
+
+// The decoder only reads these views of static byte arrays.
+const negative_i64_underflow_wire = unsafe { (&negative_i64_underflow_data[0]).vbytes(negative_i64_underflow_data.len) }
+const min_i64_wire = unsafe { (&min_i64_data[0]).vbytes(min_i64_data.len) }
+const max_i64_wire = unsafe { (&max_i64_data[0]).vbytes(max_i64_data.len) }
+const uint_above_i64_wire = unsafe { (&uint_above_i64_data[0]).vbytes(uint_above_i64_data.len) }
 
 fn test_value_as_int_boundary() {
 	// CBOR negative ints encode `-1 - magnitude`, so magnitude exactly
@@ -375,7 +412,10 @@ fn test_value_as_int_boundary() {
 	assert v_pover.as_uint()? == u64(9223372036854775808)
 }
 
-const duplicate_struct_field_wire = [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x61, 0x02]
+const duplicate_struct_field_data = [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x61, 0x02]!
+
+// The decoder only reads from the static fixture.
+const duplicate_struct_field_wire = unsafe { (&duplicate_struct_field_data[0]).vbytes(duplicate_struct_field_data.len) }
 
 fn test_struct_decode_rejects_duplicate_keys() {
 	// Struct path: deny_duplicate_keys must fire on a repeated field
@@ -396,7 +436,10 @@ struct Foo {
 // fits, so re-encoding a Value tree in canonical mode is byte-stable.
 // ---------------------------------------------------------------------
 
-const canonical_half_one_wire = [u8(0xf9), 0x3c, 0x00]
+const canonical_half_one_data = [u8(0xf9), 0x3c, 0x00]!
+
+// The tests only read this view of the static byte array.
+const canonical_half_one_wire = unsafe { (&canonical_half_one_data[0]).vbytes(canonical_half_one_data.len) }
 const double_width_float = cbor.Value(cbor.FloatNum{ value: 1.0, bits: .double })
 
 fn test_canonical_overrides_float_bits_hint() {
@@ -447,7 +490,14 @@ fn test_time_whole_seconds_use_int_tag() {
 	}
 }
 
-const epoch_nan_wire = [u8(0xc1), 0xfb, 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]
+const epoch_nan_data = [u8(0xc1), 0xfb, 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]!
+const epoch_inf_data = [u8(0xc1), 0xfb, 0x7f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]! // +Inf
+const epoch_overflow_data = [u8(0xc1), 0xfb, 0x46, 0x29, 0x3e, 0x59, 0x39, 0xa0, 0x8c, 0xea]!
+
+// The decoder only reads these views of static byte arrays.
+const epoch_nan_wire = unsafe { (&epoch_nan_data[0]).vbytes(epoch_nan_data.len) }
+const epoch_inf_wire = unsafe { (&epoch_inf_data[0]).vbytes(epoch_inf_data.len) }
+const epoch_overflow_wire = unsafe { (&epoch_overflow_data[0]).vbytes(epoch_overflow_data.len) }
 
 fn test_time_decode_rejects_nan_in_tag1_float() {
 	// c1 fb 7ff8000000000001 = tag 1 + qNaN. Casting NaN to i64 is
@@ -458,15 +508,11 @@ fn test_time_decode_rejects_nan_in_tag1_float() {
 	}
 }
 
-const epoch_inf_wire = [u8(0xc1), 0xfb, 0x7f, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] // +Inf
-
 fn test_time_decode_rejects_inf_in_tag1_float() {
 	if _ := cbor.decode[time.Time](epoch_inf_wire, cbor.DecodeOpts{}) {
 		assert false, 'tag 1 +Inf must be rejected'
 	}
 }
-
-const epoch_overflow_wire = [u8(0xc1), 0xfb, 0x46, 0x29, 0x3e, 0x59, 0x39, 0xa0, 0x8c, 0xea]
 
 fn test_time_decode_rejects_overflow_in_tag1_float() {
 	// 1e30 — far beyond what i64 epoch seconds can hold; must error
@@ -532,7 +578,10 @@ fn test_encode_string_passes_invalid_utf8_when_validation_off() {
 // genuinely want partial parsing opt in via allow_trailing_bytes.
 // ---------------------------------------------------------------------
 
-const trailing_uint_pair = [u8(0x01), 0x02]
+const trailing_uint_pair_data = [u8(0x01), 0x02]!
+
+// The tests only read this view of the static byte array.
+const trailing_uint_pair = unsafe { (&trailing_uint_pair_data[0]).vbytes(trailing_uint_pair_data.len) }
 
 fn test_decode_rejects_trailing_bytes() {
 	// `01 02` = uint(1) followed by uint(2). The second item must
@@ -610,7 +659,10 @@ fn (mut r EofReader) read(mut buf []u8) !int {
 	return n
 }
 
-const single_uint_wire = [u8(0x01)]
+const single_uint_data = [u8(0x01)]!
+
+// The tests only read this view of the static byte array.
+const single_uint_wire = unsafe { (&single_uint_data[0]).vbytes(single_uint_data.len) }
 
 fn test_decode_from_unbounded_propagates_reader_error() {
 	// Same contract on the unbounded branch (no max_stream_bytes set):
@@ -644,7 +696,10 @@ fn test_decode_from_treats_eof_as_normal() {
 
 struct BadMarshaler {}
 
-const truncated_marshaler_text_wire = [u8(0x78), 0x64]
+const truncated_marshaler_text_data = [u8(0x78), 0x64]!
+
+// The tests only read this view of the static byte array.
+const truncated_marshaler_text_wire = unsafe { (&truncated_marshaler_text_data[0]).vbytes(truncated_marshaler_text_data.len) }
 
 // to_cbor returns a text header claiming 100 bytes with no payload.
 pub fn (b BadMarshaler) to_cbor() []u8 {
@@ -756,7 +811,10 @@ fn test_self_describe_visible_via_unpacker() {
 // failure, matching the contract of the other typed reads.
 // ---------------------------------------------------------------------
 
-const truncated_uint_arg_wire = [u8(0x1b)]
+const truncated_uint_arg_data = [u8(0x1b)]!
+
+// The decoder only reads this view of the static byte array.
+const truncated_uint_arg_wire = unsafe { (&truncated_uint_arg_data[0]).vbytes(truncated_uint_arg_data.len) }
 
 fn test_unpack_uint_rollback_on_truncated_arg() {
 	// 0x1b = uint(8-byte arg), no trailing payload — read_arg fails.
@@ -767,7 +825,10 @@ fn test_unpack_uint_rollback_on_truncated_arg() {
 	assert u.pos == 0, 'expected rollback to start, got pos=${u.pos}'
 }
 
-const truncated_tag_arg_wire = [u8(0xdb)]
+const truncated_tag_arg_data = [u8(0xdb)]!
+
+// The tests only read this view of the static byte array.
+const truncated_tag_arg_wire = unsafe { (&truncated_tag_arg_data[0]).vbytes(truncated_tag_arg_data.len) }
 
 fn test_unpack_tag_rollback_on_truncated_arg() {
 	mut u := cbor.new_unpacker(truncated_tag_arg_wire, cbor.DecodeOpts{ allow_trailing_bytes: true })

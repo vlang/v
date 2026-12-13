@@ -6,10 +6,11 @@
 module main
 
 import encoding.cbor
-import encoding.hex
 
-fn h_(s string) []u8 {
-	return hex.decode(s) or { panic('bad hex ${s}') }
+@[inline]
+fn borrow_cose_wire(wire string) []u8 {
+	// These fixtures are static string literals that the codec only reads.
+	return unsafe { wire.str.vbytes(wire.len) }
 }
 
 fn b_eq(a []u8, b []u8) bool {
@@ -36,12 +37,12 @@ fn b_eq(a []u8, b []u8) bool {
 //     6: 1443944944,                // iat
 //     7: h'0b71'                    // cti
 //   }
-const a1_claims_hex = 'a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572696b77' +
-	'037818636f61703a2f2f6c696768742e6578616d706c652e636f6d041a5612ae' +
-	'b0051a5610d9f0061a5610d9f007420b71'
+const a1_claims_bytes = '\xa7\x01\x75\x63\x6f\x61\x70\x3a\x2f\x2f\x61\x73\x2e\x65\x78\x61\x6d\x70\x6c\x65\x2e\x63\x6f\x6d\x02\x65\x65\x72\x69\x6b\x77' +
+	'\x03\x78\x18\x63\x6f\x61\x70\x3a\x2f\x2f\x6c\x69\x67\x68\x74\x2e\x65\x78\x61\x6d\x70\x6c\x65\x2e\x63\x6f\x6d\x04\x1a\x56\x12\xae' +
+	'\xb0\x05\x1a\x56\x10\xd9\xf0\x06\x1a\x56\x10\xd9\xf0\x07\x42\x0b\x71'
 
-const a1_claims_wire = h_(a1_claims_hex)
-const a1_cti_wire = [u8(0x0b), 0x71]
+const a1_claims_wire = borrow_cose_wire(a1_claims_bytes)
+const a1_cti_wire = borrow_cose_wire('\x0b\x71')
 
 fn test_rfc8392_a1_cwt_claims_set() {
 	v := cbor.decode[cbor.Value](a1_claims_wire, cbor.DecodeOpts{}) or {
@@ -122,15 +123,15 @@ fn test_rfc8392_a1_cwt_claims_set() {
 // the §A.1 claims, and the tag is correctly identified.
 // Tag 61 (CWT) → tag 17 (COSE_Mac0) → [protected={1:5}, {}, payload, mac_tag]
 // Constructed from §A.1 claims + §A.3 example MAC.
-const a3_mac_hex = 'd83d' + // CWT tag
-'d1' + // COSE_Mac0 tag
-'84' + // array(4)
-'43a10105' + // bstr(3): {1:5} (HMAC 256/64)
-'a0' + // {}
-'5850' + a1_claims_hex + // bstr(80): claims
-'48093101ef6d789200' // bstr(8): MAC
+const a3_mac_bytes = '\xd8\x3d' + // CWT tag
+'\xd1' + // COSE_Mac0 tag
+'\x84' + // array(4)
+'\x43\xa1\x01\x05' + // bstr(3): {1:5} (HMAC 256/64)
+'\xa0' + // {}
+'\x58\x50' + a1_claims_bytes + // bstr(80): claims
+'\x48\x09\x31\x01\xef\x6d\x78\x92\x00' // bstr(8): MAC
 
-const a3_mac_wire = h_(a3_mac_hex)
+const a3_mac_wire = borrow_cose_wire(a3_mac_bytes)
 
 fn test_rfc8392_a3_cose_mac0_cwt() {
 	v := cbor.decode[cbor.Value](a3_mac_wire, cbor.DecodeOpts{}) or {
@@ -197,12 +198,16 @@ fn test_rfc8392_a3_cose_mac0_cwt() {
 // vectors. We encode it from its components to validate that the
 // pieces round-trip — that's the meaningful interop check (the actual
 // signature isn't verified).
-const es256_protected_wire = [u8(0xa1), 0x01, 0x26]
-const sign1_payload_bytes = 'This is the content.'.bytes()
-const sign1_signature_bytes = h_('8eb33e4ca31d1c465ab05aac34cc6b23d58fef5c083106c4d25a91aef0b0117e2af9a291aa32e14ab834dc56ed2a223444547e01f11d3b0916e5a4c345cacb36')
+const es256_protected_wire = borrow_cose_wire('\xa1\x01\x26')
+const sign1_payload_bytes = borrow_cose_wire('This is the content.')
+const sign1_signature_bytes = borrow_cose_wire('\x8e\xb3\x3e\x4c\xa3\x1d\x1c\x46\x5a\xb0\x5a\xac\x34\xcc\x6b\x23' +
+	'\xd5\x8f\xef\x5c\x08\x31\x06\xc4\xd2\x5a\x91\xae\xf0\xb0\x11\x7e' +
+	'\x2a\xf9\xa2\x91\xaa\x32\xe1\x4a\xb8\x34\xdc\x56\xed\x2a\x22\x34' +
+	'\x44\x54\x7e\x01\xf1\x1d\x3b\x09\x16\xe5\xa4\xc3\x45\xca\xcb\x36')
 
 fn test_cose_sign1_structure() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	// Tag, array, headers, and payloads occupy 94 bytes.
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 94 })
 	p.pack_tag(18) // COSE_Sign1
 	p.pack_array_header(4)
 	// protected (bstr containing {1: -7})  −7 = ECDSA w/ SHA-256
@@ -250,7 +255,7 @@ fn test_cose_sign1_structure() {
 // This covers canonical encoding requirements (§4.4): when computing
 // the to-be-signed bytes, the structure MUST be deterministically encoded.
 const sig_structure_empty_aad = []u8{}
-const sig_structure_payload_bytes = 'payload bytes'.bytes()
+const sig_structure_payload_bytes = borrow_cose_wire('payload bytes')
 
 fn test_sig_structure_canonical() {
 	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true })

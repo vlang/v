@@ -2,42 +2,42 @@
 // only encode_u64/decode_u64 and encode_i64/decode_i64; the four 32-bit
 // functions were untested. Every expected byte sequence below was measured,
 // not recalled.
-import encoding.hex
 import encoding.leb128
 
+// Store the expected wire bytes in string literals for read-only comparisons.
 // Signed values that pin the 7-bit group boundaries and the sign-extension
 // path: 0, the 6-bit singles, the values that need a second byte, the
 // three-byte boundary, and the i32 extremes.
 const i32_cases = [
-	IntCase{ value: 0, encoded: '00' },
-	IntCase{ value: 1, encoded: '01' },
-	IntCase{ value: -1, encoded: '7f' },
-	IntCase{ value: -64, encoded: '40' },
-	IntCase{ value: 63, encoded: '3f' },
-	IntCase{ value: 64, encoded: 'c000' },
-	IntCase{ value: -65, encoded: 'bf7f' },
-	IntCase{ value: 127, encoded: 'ff00' },
-	IntCase{ value: 128, encoded: '8001' },
-	IntCase{ value: 8191, encoded: 'ff3f' },
-	IntCase{ value: 8192, encoded: '80c000' },
-	IntCase{ value: -1048576, encoded: '808040' },
-	IntCase{ value: 1048576, encoded: '8080c000' },
-	IntCase{ value: 2147483647, encoded: 'ffffffff07' },
-	IntCase{ value: -2147483648, encoded: '8080808078' },
+	IntCase{ value: 0, encoded: '\x00' },
+	IntCase{ value: 1, encoded: '\x01' },
+	IntCase{ value: -1, encoded: '\x7f' },
+	IntCase{ value: -64, encoded: '\x40' },
+	IntCase{ value: 63, encoded: '\x3f' },
+	IntCase{ value: 64, encoded: '\xc0\x00' },
+	IntCase{ value: -65, encoded: '\xbf\x7f' },
+	IntCase{ value: 127, encoded: '\xff\x00' },
+	IntCase{ value: 128, encoded: '\x80\x01' },
+	IntCase{ value: 8191, encoded: '\xff\x3f' },
+	IntCase{ value: 8192, encoded: '\x80\xc0\x00' },
+	IntCase{ value: -1048576, encoded: '\x80\x80\x40' },
+	IntCase{ value: 1048576, encoded: '\x80\x80\xc0\x00' },
+	IntCase{ value: 2147483647, encoded: '\xff\xff\xff\xff\x07' },
+	IntCase{ value: -2147483648, encoded: '\x80\x80\x80\x80\x78' },
 ]
 
 // The unsigned equivalents. u32 needs five bytes for the top half of the
 // range, and 4294967295 is the longest possible encoding.
 const u32_cases = [
-	UIntCase{ value: 0, encoded: '00' },
-	UIntCase{ value: 1, encoded: '01' },
-	UIntCase{ value: 127, encoded: '7f' },
-	UIntCase{ value: 128, encoded: '8001' },
-	UIntCase{ value: 16383, encoded: 'ff7f' },
-	UIntCase{ value: 16384, encoded: '808001' },
-	UIntCase{ value: 2147483647, encoded: 'ffffffff07' },
-	UIntCase{ value: 2147483648, encoded: '8080808008' },
-	UIntCase{ value: 4294967295, encoded: 'ffffffff0f' },
+	UIntCase{ value: 0, encoded: '\x00' },
+	UIntCase{ value: 1, encoded: '\x01' },
+	UIntCase{ value: 127, encoded: '\x7f' },
+	UIntCase{ value: 128, encoded: '\x80\x01' },
+	UIntCase{ value: 16383, encoded: '\xff\x7f' },
+	UIntCase{ value: 16384, encoded: '\x80\x80\x01' },
+	UIntCase{ value: 2147483647, encoded: '\xff\xff\xff\xff\x07' },
+	UIntCase{ value: 2147483648, encoded: '\x80\x80\x80\x80\x08' },
+	UIntCase{ value: 4294967295, encoded: '\xff\xff\xff\xff\x0f' },
 ]
 
 struct IntCase {
@@ -52,34 +52,36 @@ struct UIntCase {
 
 fn test_encode_i32_known_vectors() {
 	for c in i32_cases {
-		assert leb128.encode_i32(c.value).hex() == c.encoded, c.encoded
+		enc := unsafe { c.encoded.str.vbytes(c.encoded.len) }
+		assert leb128.encode_i32(c.value) == enc, c.encoded.hex()
 	}
 }
 
 fn test_encode_u32_known_vectors() {
 	for c in u32_cases {
-		assert leb128.encode_u32(c.value).hex() == c.encoded, c.encoded
+		enc := unsafe { c.encoded.str.vbytes(c.encoded.len) }
+		assert leb128.encode_u32(c.value) == enc, c.encoded.hex()
 	}
 }
 
 fn test_i32_round_trip_and_byte_count() {
 	for c in i32_cases {
-		enc := hex.decode(c.encoded)!
+		enc := unsafe { c.encoded.str.vbytes(c.encoded.len) }
 		value, used := leb128.decode_i32(enc)
-		assert value == c.value, c.encoded
-		assert used == enc.len, '${c.encoded}: byte count ${used} != ${enc.len}'
+		assert value == c.value, c.encoded.hex()
+		assert used == enc.len, '${c.encoded.hex()}: byte count ${used} != ${enc.len}'
 		// Re-encoding the decoded value reproduces the same bytes.
-		assert leb128.encode_i32(value) == enc, c.encoded
+		assert leb128.encode_i32(value) == enc, c.encoded.hex()
 	}
 }
 
 fn test_u32_round_trip_and_byte_count() {
 	for c in u32_cases {
-		enc := hex.decode(c.encoded)!
+		enc := unsafe { c.encoded.str.vbytes(c.encoded.len) }
 		value, used := leb128.decode_u32(enc)
-		assert value == c.value, c.encoded
-		assert used == enc.len, '${c.encoded}: byte count ${used} != ${enc.len}'
-		assert leb128.encode_u32(value) == enc, c.encoded
+		assert value == c.value, c.encoded.hex()
+		assert used == enc.len, '${c.encoded.hex()}: byte count ${used} != ${enc.len}'
+		assert leb128.encode_u32(value) == enc, c.encoded.hex()
 	}
 }
 
@@ -87,13 +89,13 @@ fn test_u32_round_trip_and_byte_count() {
 // bits: LEB128 is width agnostic for in-range values.
 fn test_i32_encoding_matches_the_i64_encoding() {
 	for c in i32_cases {
-		assert leb128.encode_i32(c.value) == leb128.encode_i64(i64(c.value)), c.encoded
+		assert leb128.encode_i32(c.value) == leb128.encode_i64(i64(c.value)), c.encoded.hex()
 	}
 }
 
 fn test_u32_encoding_matches_the_u64_encoding() {
 	for c in u32_cases {
-		assert leb128.encode_u32(c.value) == leb128.encode_u64(u64(c.value)), c.encoded
+		assert leb128.encode_u32(c.value) == leb128.encode_u64(u64(c.value)), c.encoded.hex()
 	}
 }
 
@@ -137,7 +139,9 @@ fn test_decode_u32_walks_a_multi_value_buffer() {
 // LEB128, and it is what the 64-bit functions do too, but it is pinned here
 // so a change is visible.
 fn test_decode_accepts_non_canonical_encodings() {
-	encoded := [u8(0x80), 0x00]
+	encoded_data := [u8(0x80), 0x00]!
+	// Both decoders borrow the exact-sized fixture for this test.
+	encoded := unsafe { (&encoded_data[0]).vbytes(encoded_data.len) }
 	v, used := leb128.decode_i32(encoded)
 	assert v == 0
 	assert used == 2
@@ -148,7 +152,9 @@ fn test_decode_accepts_non_canonical_encodings() {
 
 // Truncated input has no complete value and reports the documented failure length.
 fn test_decode_reports_truncation_for_unterminated_input() {
-	truncated := [u8(0x80), 0x80, 0x80]
+	truncated_data := [u8(0x80), 0x80, 0x80]!
+	// Both decoders borrow the exact-sized fixture for this test.
+	truncated := unsafe { (&truncated_data[0]).vbytes(truncated_data.len) }
 	sv, sused := leb128.decode_i32(truncated)
 	assert sv == 0
 	assert sused == 0
