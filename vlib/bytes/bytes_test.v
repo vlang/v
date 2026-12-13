@@ -2,91 +2,86 @@ module bytes
 
 import os
 
+const byte_zero = [u8(0)]
+const byte_one = [u8(1)]
+const byte_two = [u8(2)]
+const byte_three = [u8(3)]
+const byte_nine = [u8(9)]
+const bytes_12 = [u8(1), 2]
+const bytes_23 = [u8(2), 3]
+const bytes_123 = [u8(1), 2, 3]
+
 fn test_compare_equal() {
-	one := [u8(1)]
-	two := [u8(2)]
-	pair := [u8(1), 2]
-	assert compare(pair, [u8(1), 2]) == 0
-	assert compare(one, two) == -1
-	assert compare(two, one) == 1
-	assert compare(one, pair) == -1
+	assert compare(bytes_12, [u8(1), 2]) == 0
+	assert compare(byte_one, byte_two) == -1
+	assert compare(byte_two, byte_one) == 1
+	assert compare(byte_one, bytes_12) == -1
 }
 
 fn test_equal_contains() {
-	pair := [u8(1), 2]
-	assert equal(pair, [u8(1), 2])
-	assert !equal([u8(1)], [u8(2)])
-	assert contains([u8(1), 2, 3], [u8(2), 3])
-	assert !contains(pair, [u8(3)])
+	assert equal(bytes_12, [u8(1), 2])
+	assert !equal(byte_one, byte_two)
+	assert contains(bytes_123, bytes_23)
+	assert !contains(bytes_12, byte_three)
 }
 
 fn test_count() {
-	pair := [u8(1), 2]
-	assert count([u8(1), 2, 1, 2], pair) == 2
-	assert count([u8(1), 2, 3], [u8(9)]) == 0
-	assert count(pair, []u8{}) == 3
+	assert count([u8(1), 2, 1, 2], bytes_12) == 2
+	assert count(bytes_123, byte_nine) == 0
+	assert count(bytes_12, []u8{}) == 3
 }
 
 fn test_prefix_suffix_index() {
-	data := [u8(1), 2, 3]
-	prefix := [u8(1), 2]
-	two := [u8(2)]
-	assert has_prefix(data, prefix)
-	assert !has_prefix(data, two)
-	assert has_suffix(data, [u8(2), 3])
-	assert index([u8(1), 2, 3, 2], two) == 1
-	assert index_byte(data, 3) == 2
-	assert index(prefix, [u8(9)]) == -1
+	assert has_prefix(bytes_123, bytes_12)
+	assert !has_prefix(bytes_123, byte_two)
+	assert has_suffix(bytes_123, bytes_23)
+	assert index([u8(1), 2, 3, 2], byte_two) == 1
+	assert index_byte(bytes_123, 3) == 2
+	assert index(bytes_12, byte_nine) == -1
 }
 
 fn test_join_repeat() {
-	assert join([[u8(1)], [u8(2), 3]], [u8(0)]) == [u8(1), 0, 2, 3]
-	assert repeat([u8(1), 2], 2) == [u8(1), 2, 1, 2]
-	assert repeat([u8(1)], 0) == []u8{}
+	assert join([byte_one, bytes_23], byte_zero) == [u8(1), 0, 2, 3]
+	assert repeat(bytes_12, 2) == [u8(1), 2, 1, 2]
+	assert repeat(byte_one, 0) == []u8{}
 }
 
 fn test_replace() {
 	data := [u8(1), 2, 1]
-	old := [u8(1)]
-	replacement := [u8(9)]
-	assert replace(data, old, replacement, -1) == [u8(9), 2, 9]
-	assert replace(data, old, replacement, 1) == [u8(9), 2, 1]
+	assert replace(data, byte_one, byte_nine, -1) == [u8(9), 2, 9]
+	assert replace(data, byte_one, byte_nine, 1) == [u8(9), 2, 1]
 }
 
 fn test_split() {
 	data := [u8(1), 0, 2, 0, 3]
-	sep := [u8(0)]
-	assert split(data, sep) == [[u8(1)], [u8(2)], [u8(3)]]
-	n := split_n(data, sep, 2)
-	assert n == [[u8(1)], [u8(2), 0, 3]]
+	assert split(data, byte_zero) == [byte_one, byte_two, byte_three]
+	n := split_n(data, byte_zero, 2)
+	assert n == [byte_one, [u8(2), 0, 3]]
 }
 
 fn test_case_trim() {
-	data := [u8(1), 2, 3]
-	one := [u8(1)]
 	assert to_lower([u8(65), 98]) == [u8(97), 98]
 	assert to_upper([u8(97), 66]) == [u8(65), 66]
 	assert trim_space([u8(32), 65, 32]) == [u8(65)]
-	assert trim([u8(1), 2, 3, 1], one) == [u8(2), 3]
-	assert trim_prefix(data, one) == [u8(2), 3]
-	assert trim_suffix(data, [u8(3)]) == [u8(1), 2]
+	assert trim([u8(1), 2, 3, 1], byte_one) == bytes_23
+	assert trim_prefix(bytes_123, byte_one) == bytes_23
+	assert trim_suffix(bytes_123, byte_three) == bytes_12
 }
 
 fn test_clone() {
-	a := [u8(1), 2]
-	b := clone(a)
-	assert equal(a, b)
+	b := clone(bytes_12)
+	assert equal(bytes_12, b)
 }
 
 fn test_split_empty_separator_preserves_remainder() {
 	s := [u8(0), 0xff, 0xc3, 0xa9]
 	assert split_n(s, []u8{}, 1) == [s]
-	assert split_n(s, []u8{}, 2) == [[u8(0)], [u8(0xff), 0xc3, 0xa9]]
+	assert split_n(s, []u8{}, 2) == [byte_zero, [u8(0xff), 0xc3, 0xa9]]
 	assert split_n(s, []u8{}, 0) == [][]u8{}
-	assert split_n(s, []u8{}, 10) == [[u8(0)], [u8(0xff)], [u8(0xc3)], [u8(0xa9)]]
+	assert split_n(s, []u8{}, 10) == [byte_zero, [u8(0xff)], [u8(0xc3)], [u8(0xa9)]]
 	assert join(split(s, []u8{}), []u8{}) == s
 	assert split([]u8{}, []u8{}) == [][]u8{}
-	assert split([]u8{}, [u8(1)]) == [[]u8{}]
+	assert split([]u8{}, byte_one) == [[]u8{}]
 }
 
 fn test_replace_empty_pattern_matches_byte_boundaries() {
