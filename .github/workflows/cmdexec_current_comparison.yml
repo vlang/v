@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
-          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = 7c6b84603ea1352ee82be85b646493a5e6a2de27
           cp vlib/v/cmdexec/cmdexec.v "$RUNNER_TEMP/candidate-cmdexec.v"
           cp vlib/v/cmdexec/cmdexec_timeout_test.v "$RUNNER_TEMP/candidate-timeout.v"
           git fetch --no-tags --depth=1 origin 8a67a352bd00e1dbbf8a0f604b130f2a4d5c76e3
@@ -124,7 +124,7 @@ jobs:
             cp "$RUNNER_TEMP/candidate-cmdexec.v" vlib/v/cmdexec/cmdexec.v
             cp "$RUNNER_TEMP/candidate-timeout.v" vlib/v/cmdexec/cmdexec_timeout_test.v
             test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
-            test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+            test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = 7c6b84603ea1352ee82be85b646493a5e6a2de27
             ./v.exe fmt -verify vlib/v/cmdexec/cmdexec.v vlib/v/cmdexec/cmdexec_timeout_test.v
           fi
           ./v.exe -prod -cc msvc -o v_comparison.exe cmd/v
@@ -218,7 +218,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
-          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = 7c6b84603ea1352ee82be85b646493a5e6a2de27
           cp vlib/v/cmdexec/cmdexec.v "$RUNNER_TEMP/candidate-cmdexec.v"
           cp vlib/v/cmdexec/cmdexec_timeout_test.v "$RUNNER_TEMP/candidate-timeout.v"
           git fetch --no-tags --depth=1 origin 80e2f017170e05e8a64452d30f4e910c8422a874
@@ -248,14 +248,14 @@ jobs:
             cp "$RUNNER_TEMP/candidate-cmdexec.v" vlib/v/cmdexec/cmdexec.v
             cp "$RUNNER_TEMP/candidate-timeout.v" vlib/v/cmdexec/cmdexec_timeout_test.v
             test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
-            test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+            test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = 7c6b84603ea1352ee82be85b646493a5e6a2de27
           fi
           ./v -cc tcc self
           ./v version
           echo "COMPILER_SHA=$(git rev-parse HEAD) RUN_SHA=$GITHUB_SHA ROLE=${{ matrix.role }}"
-      - name: Six original Linux deadline failures, unchanged harness and four jobs
+      - name: Six original Linux deadline failures, one at a time
         env:
-          VJOBS: '4'
+          VJOBS: '1'
           VTEST_ONLY: driver_cli_test.v,freestanding_dynamic_test.v,runtime_selection_test.v,freestanding_compat_test.v,freestanding_environment_test.v,compiler_errors_test.v
         run: |
           set -euo pipefail

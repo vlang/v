@@ -133,10 +133,10 @@ fn run_ready_timeout_probe(mode string, marker string, merge_output bool, timeou
 	mut ready := false
 	for startup.elapsed() < 10 * time.second {
 		ready = os.exists(marker + '.ready')
-		$if windows {
-			if mode == 'ready-leader' && process.is_alive() {
-				ready = false
-			}
+		// The writer can signal before the leader exits. Wait without reaping
+		// when the host supports it, keeping the pid reserved for group cleanup.
+		if ready && mode == 'ready-leader' && leader_has_ended(mut process) == 0 {
+			ready = false
 		}
 		if ready {
 			break

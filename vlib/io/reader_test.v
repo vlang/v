@@ -26,8 +26,18 @@ fn test_read_all() {
 }
 
 fn test_read_all_huge() {
-	block := '123'.repeat(1_000).bytes()
+	text := '123'.repeat(1_000)
+	block := text.bytes()
 	data := block.repeat(100)
+	// The conversions allocate separate buffers, and only data is read below.
+	unsafe {
+		text.free()
+		block.free()
+	}
+	defer {
+		// Keep the input alive for the read and byte comparison.
+		unsafe { data.free() }
+	}
 	res := read_all(reader: Buf{ bytes: data }) or {
 		assert false
 		''.bytes()

@@ -75,6 +75,19 @@ fn test_harmonic_mean() {
 	assert math.alike(o, 2.3863635063171387)
 }
 
+fn test_harmonic_mean_floating_point_limits() {
+	tiny64 := f64(1e-310)
+	assert stats.harmonic_mean([tiny64, tiny64]) == tiny64
+	assert math.abs(stats.harmonic_mean([tiny64, 2 * tiny64]) / tiny64 - 4.0 / 3) < 1e-12
+	assert stats.harmonic_mean([math.max_f64, math.max_f64]) == math.max_f64
+
+	tiny32 := f32(1e-40)
+	large32 := f32(math.max_f32)
+	assert stats.harmonic_mean([tiny32, tiny32]) == tiny32
+	assert stats.harmonic_mean([large32, large32]) == large32
+	assert stats.harmonic_mean([f64(0), tiny64]) == 0
+}
+
 fn test_median() {
 	// Tests were also verified on Wolfram Alpha
 	// Assumes sorted array
@@ -108,6 +121,21 @@ fn test_median() {
 	assert math.alike(o, 4)
 }
 
+fn test_median_numeric_limits() {
+	tiny := f64(5e-324)
+	assert stats.median([tiny, tiny]) == tiny
+	assert stats.median([math.max_f64, math.max_f64]) == math.max_f64
+	assert stats.median([-math.max_f64, -math.max_f64]) == -math.max_f64
+	assert stats.median([f32(math.max_f32), f32(math.max_f32)]) == f32(math.max_f32)
+
+	assert stats.median([i64(max_i64), max_i64]) == max_i64
+	assert stats.median([i64(min_i64), min_i64]) == min_i64
+	assert stats.median([u64(max_u64 - 1), max_u64]) == max_u64 - 1
+	assert stats.median([i64(min_i64), max_i64]) == 0
+	assert stats.median([-4, 1]) == -1
+	assert stats.median([-1, 4]) == 1
+}
+
 fn test_mode() {
 	// Tests were also verified on Wolfram Alpha
 	mut data := [2.7, 2.7, 4.45, 5.9, 10.0]
@@ -126,6 +154,35 @@ fn test_mode() {
 	assert stats.mode[i64]([i64(1), 2, 3, 1]) == 1
 	o = stats.mode[f32]([f32(1.0), 3, 5, 7, 3])
 	assert math.alike(o, 3)
+}
+
+fn test_mode_large_integer_input_preserves_first_occurrence() {
+	first := max_u64
+	mut data := [first, u64(7), 7]
+	for i in 100 .. 356 {
+		data << u64(i)
+	}
+	data << first
+	assert stats.mode(data) == first
+	data << u64(7)
+	assert stats.mode(data) == 7
+}
+
+type ModeBucket = int
+
+fn (a ModeBucket) == (b ModeBucket) bool {
+	return int(a) % 10 == int(b) % 10
+}
+
+fn test_mode_integer_alias_preserves_custom_equality() {
+	data := []ModeBucket{len: 256, init: if index == 0 {
+		ModeBucket(12)
+	} else if index < 130 {
+		ModeBucket(22)
+	} else {
+		ModeBucket(7)
+	}}
+	assert int(stats.mode(data)) == 12
 }
 
 fn test_rms() {

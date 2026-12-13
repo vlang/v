@@ -100,15 +100,16 @@ pub fn local_wins() int {
 	write_file(os.join_path(workspace, 'main.v'), 'import consumer
 
 fn main() {
-	println(consumer.through_argument())
-	println(consumer.through_qualified_argument())
-	println(consumer.shared())
-	println(consumer.only_global())
-	println(consumer.param_wins(3))
-	println(consumer.local_wins())
+	_ = consumer.through_argument()
+	_ = consumer.through_qualified_argument()
+	_ = consumer.shared()
+	_ = consumer.only_global()
+	_ = consumer.param_wins(3)
+	_ = consumer.local_wins()
 }
 ')
-	mut flags := ['-enable-globals']
+	// The checker probe only needs the fixture's own modules and primitive types.
+	mut flags := ['-no-builtin', '-enable-globals']
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 			// The Ubuntu shard uses glibc.

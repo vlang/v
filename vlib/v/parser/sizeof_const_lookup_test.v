@@ -1,17 +1,20 @@
 module parser
 
 import os
+import strings
 import v.pref
 
 fn test_sizeof_integer_types_do_not_index_sibling_declarations() {
 	names := ['i8', 'i16', 'i32', 'int', 'i64', 'u8', 'u16', 'u32', 'u64', 'uint']
-	mut source := 'module main\nfn main() {\n'
+	mut source := strings.new_builder(256)
+	source.write_string('module main\nfn main() {\n')
 	for name in names {
-		source += '\t_ = sizeof(${name})\n'
+		source.write_string2('\t_ = sizeof(', name)
+		source.writeln(')')
 	}
-	source += '}\n'
+	source.writeln('}')
 	mut p := Parser.new(pref.new_preferences())
-	a := p.parse_text('sizeof_integer_types.v', source)
+	a := p.parse_text('sizeof_integer_types.v', source.str())
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	sizes := a.nodes.filter(it.kind == .sizeof_expr)
 	assert sizes.len == names.len

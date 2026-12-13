@@ -732,6 +732,11 @@ fn proc_yield(count int) {
 			asm volatile amd64 {
 				pause
 			}
+		} $else $if arm64 && tinyc {
+			// TinyCC cannot assemble the AArch64 YIELD mnemonic.
+			asm volatile arm64 raw {
+				".long 0xd503203f"
+			}
 		} $else $if arm64 {
 			asm volatile arm64 {
 				yield

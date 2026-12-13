@@ -3,7 +3,9 @@ module c
 import os
 
 fn test_no_trace_omits_entry_but_preserves_callees_and_profiling() ! {
-	cc := os.find_abs_path_of_executable('clang') or { return }
+	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
+	// programs with, so use the MinGW gcc there.
+	cc := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or { return }
 	root := os.join_path(os.vtmp_dir(), 'no_trace_runtime_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }

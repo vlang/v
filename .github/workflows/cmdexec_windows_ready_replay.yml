@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
-          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = 7c6b84603ea1352ee82be85b646493a5e6a2de27
           cp vlib/v/cmdexec/cmdexec.v "$RUNNER_TEMP/candidate-cmdexec.v"
           cp vlib/v/cmdexec/cmdexec_timeout_test.v "$RUNNER_TEMP/candidate-timeout.v"
           git fetch --no-tags --depth=1 origin 8a67a352bd00e1dbbf8a0f604b130f2a4d5c76e3
@@ -547,7 +547,7 @@ jobs:
           cp "$RUNNER_TEMP/candidate-cmdexec.v" "$cmdexec"
           cp "$RUNNER_TEMP/candidate-timeout.v" "$fixture"
           test "$(git hash-object "$cmdexec")" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
-          test "$(git hash-object "$fixture")" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+          test "$(git hash-object "$fixture")" = 7c6b84603ea1352ee82be85b646493a5e6a2de27
           ./v.exe fmt -verify "$cmdexec" "$fixture"
           ./v.exe -prod -cc msvc -o v_candidate.exe cmd/v
           mv -f v_candidate.exe v.exe
@@ -555,7 +555,7 @@ jobs:
           inject_startup_delay
           ./v.exe -nocache -cc msvc -stats "$fixture"
           cp "$RUNNER_TEMP/candidate-timeout.v" "$fixture"
-          test "$(git hash-object "$fixture")" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+          test "$(git hash-object "$fixture")" = 7c6b84603ea1352ee82be85b646493a5e6a2de27
           ./v.exe -nocache -cc msvc -stats "$fixture"
           ./v.exe -cc msvc -silent test vlib/v/cmdexec/
           ./v.exe -silent test-self vlib

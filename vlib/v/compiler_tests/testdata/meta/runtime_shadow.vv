@@ -1,0 +1,11 @@
+module main
+
+const value = 100
+
+fn add_one(value int) int {
+	return $comptime(value + 1) // meta-error
+}
+
+fn main() {
+	println(add_one(7))
+}

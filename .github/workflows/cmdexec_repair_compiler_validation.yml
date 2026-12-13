@@ -19,7 +19,7 @@ jobs:
           set -euo pipefail
           git rev-parse HEAD
           test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
-          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = 7c6b84603ea1352ee82be85b646493a5e6a2de27
       - uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
@@ -37,7 +37,7 @@ jobs:
           ./v version
           ./v fmt -verify vlib/v/cmdexec/cmdexec.v vlib/v/cmdexec/cmdexec_timeout_test.v
           test "$(git hash-object vlib/v/cmdexec/cmdexec.v)" = a68a856c2ae5c946ba66c49726cca1d1c8ee1acc
-          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = a2ce0eb987c7c0e4a20598536e53cd2137fdfda2
+          test "$(git hash-object vlib/v/cmdexec/cmdexec_timeout_test.v)" = 7c6b84603ea1352ee82be85b646493a5e6a2de27
       - name: Cmdexec module tests
         run: ./v -cc gcc -silent test vlib/v/cmdexec/
       - name: Compiler errors
