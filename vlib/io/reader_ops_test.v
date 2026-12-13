@@ -5,21 +5,28 @@ import os
 // ChunkReader serves its chunks one read at a time and then reports Eof, so
 // combinators can be tested over short reads without a real stream.
 struct ChunkReader {
+	chunks []string
 mut:
-	chunks [][]u8
+	index  int
+	offset int
 }
 
 fn (mut c ChunkReader) read(mut buf []u8) !int {
-	if c.chunks.len == 0 {
+	if c.index == c.chunks.len {
 		return Eof{}
 	}
-	chunk := c.chunks[0]
-	c.chunks.delete(0)
-	if buf.len < chunk.len {
-		c.chunks.insert(0, chunk[buf.len..])
-		return copy_bytes(mut buf, chunk[..buf.len])
+	chunk := c.chunks[c.index]
+	remaining := chunk.len - c.offset
+	n := if buf.len < remaining { buf.len } else { remaining }
+	for i in 0 .. n {
+		buf[i] = chunk[c.offset + i]
 	}
-	return copy_bytes(mut buf, chunk)
+	c.offset += n
+	if c.offset == chunk.len {
+		c.index++
+		c.offset = 0
+	}
+	return n
 }
 
 fn drain(mut r Reader) []u8 {
@@ -40,7 +47,7 @@ fn drain(mut r Reader) []u8 {
 
 fn test_limited_reader() {
 	mut cr := ChunkReader{
-		chunks: ['abcdefghij'.bytes()]
+		chunks: ['abcdefghij']
 	}
 	mut l := limited_reader(cr, 4)
 	assert drain(mut l) == 'abcd'.bytes()
@@ -61,7 +68,7 @@ fn test_tee_reader_mirrors() {
 		os.rm(path) or {}
 	}
 	cr := &ChunkReader{
-		chunks: ['hi'.bytes()]
+		chunks: ['hi']
 	}
 	tr := tee_reader(cr, w)
 	assert drain(mut Reader(tr)) == 'hi'.bytes()
@@ -71,10 +78,10 @@ fn test_tee_reader_mirrors() {
 
 fn test_multi_reader_concatenates() {
 	mut c1 := &ChunkReader{
-		chunks: ['ab'.bytes()]
+		chunks: ['ab']
 	}
 	mut c2 := &ChunkReader{
-		chunks: ['cd'.bytes()]
+		chunks: ['cd']
 	}
 	mut m := multi_reader([Reader(c1), Reader(c2)])
 	assert drain(mut Reader(m)) == 'abcd'.bytes()
@@ -89,7 +96,7 @@ fn test_multi_reader_concatenates() {
 
 fn test_section_reader_window() {
 	mut cr := ChunkReader{
-		chunks: ['abcdefghij'.bytes()]
+		chunks: ['abcdefghij']
 	}
 	mut s := section_reader(cr, 5)
 	assert drain(mut Reader(s)) == 'abcde'.bytes()
@@ -103,7 +110,7 @@ fn test_section_reader_window() {
 
 fn test_read_byte_and_full() {
 	mut c := ChunkReader{
-		chunks: ['x'.bytes(), 'yz'.bytes()]
+		chunks: ['x', 'yz']
 	}
 	assert read_byte(mut Reader(c))! == `x`
 	assert read_byte(mut Reader(c))! == `y`
@@ -124,7 +131,7 @@ fn test_read_byte_and_full() {
 
 fn test_buffered_read_byte_and_unread() {
 	mut cr := ChunkReader{
-		chunks: ['hey'.bytes()]
+		chunks: ['hey']
 	}
 	mut br := new_buffered_reader(reader: cr, cap: 8)
 	defer {
@@ -178,8 +185,8 @@ fn (mut r OpsRecoveringReader) read(mut buf []u8) !int {
 }
 
 fn test_reader_combinators_preserve_buffer_length() {
-	mut limited := limited_reader(&ChunkReader{ chunks: ['abcd'.bytes()] }, 2)
-	mut section := section_reader(&ChunkReader{ chunks: ['abcd'.bytes()] }, 2)
+	mut limited := limited_reader(&ChunkReader{ chunks: ['abcd'] }, 2)
+	mut section := section_reader(&ChunkReader{ chunks: ['abcd'] }, 2)
 	mut buf := []u8{len: 8, init: `x`}
 	assert limited.read(mut buf)! == 2
 	assert buf.len == 8
@@ -190,8 +197,7 @@ fn test_reader_combinators_preserve_buffer_length() {
 }
 
 fn test_multi_reader_propagates_errors_and_preserves_zero_reads() {
-	mut multi := multi_reader([Reader(&OpsRecoveringReader{}),
-		Reader(&ChunkReader{ chunks: ['b'.bytes()] })])
+	mut multi := multi_reader([Reader(&OpsRecoveringReader{}), Reader(&ChunkReader{ chunks: ['b'] })])
 	mut buf := []u8{len: 4}
 	if _ := multi.read(mut buf) {
 		assert false, 'non-EOF reader errors must surface'
@@ -206,7 +212,7 @@ fn test_multi_reader_propagates_errors_and_preserves_zero_reads() {
 }
 
 fn test_tee_reader_rejects_short_writes() {
-	mut tee := tee_reader(&ChunkReader{ chunks: ['abc'.bytes()] }, &OpsShortWriter{})
+	mut tee := tee_reader(&ChunkReader{ chunks: ['abc'] }, &OpsShortWriter{})
 	mut buf := []u8{len: 4}
 	if _ := tee.read(mut buf) {
 		assert false, 'a short write must surface'
@@ -252,7 +258,7 @@ fn test_reader_combinators_reject_invalid_counts() {
 }
 
 fn test_buffered_unread_byte_tracks_last_operation() {
-	mut br := new_buffered_reader(reader: &ChunkReader{ chunks: ['abcdef'.bytes()] }, cap: 8)
+	mut br := new_buffered_reader(reader: &ChunkReader{ chunks: ['abcdef'] }, cap: 8)
 	defer { br.free() }
 	assert br.read_byte()! == `a`
 	assert br.total_read == 1
