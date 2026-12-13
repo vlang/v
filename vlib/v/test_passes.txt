@@ -1187,7 +1187,6 @@ vlib/v/tests/enums/enum_assign_on_anon_fn_test.v
 vlib/v/tests/enums/enum_attr_test.v
 vlib/v/tests/enums/enum_bitfield_64bit_test.v
 vlib/v/tests/enums/enum_bitfield_test.v
-vlib/v/tests/enums/enum_bitfield_works_with_comptime_conditional_in_the_same_scope_test.v
 vlib/v/tests/enums/enum_default_test.v
 vlib/v/tests/enums/enum_field_name_same_as_keyword_test.v
 vlib/v/tests/enums/enum_flag_test.v

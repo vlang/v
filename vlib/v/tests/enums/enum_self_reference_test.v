@@ -1,26 +1,26 @@
-const a = 100
-const b = 200
+const example_first = 100
+const example_second = 200
 
 @[_allow_multiple_values]
 enum Example {
-	a = a
-	b = b
-	c = .a
-	d = .b
+	example_first  = example_first
+	example_second = example_second
+	c              = .example_first
+	d              = .example_second
 }
 
 fn test_enum_self_reference() {
-	assert int(Example.a) == 100
-	assert int(Example.b) == 200
+	assert int(Example.example_first) == 100
+	assert int(Example.example_second) == 200
 	assert int(Example.c) == 100
 	assert int(Example.d) == 200
 }
 
 @[_allow_multiple_values]
 enum Offset {
-	base = 100
-	same = .base
-	plus = .base + 2
+	start_offset = 100
+	same         = .start_offset
+	plus         = .start_offset + 2
 	next
 }
 
@@ -31,20 +31,20 @@ fn test_enum_value_expression_refers_to_an_earlier_field() {
 }
 
 enum Foo {
-	a = c
-	b = 1
-	c = 2
+	a           = later_value
+	b           = 1
+	later_value = 2
 }
 
-const c = 0
+const later_value = 0
 
 fn test_enum_with_const() {
-	mut foo := Foo.c
+	mut foo := Foo.later_value
 	foo = .a
 	ret := match foo {
 		.a { 'a' }
 		.b { 'b' }
-		.c { 'c' }
+		.later_value { 'c' }
 	}
 
 	println(ret)
