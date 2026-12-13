@@ -1,6 +1,6 @@
 module font
 
-import text.brotli
+import x.compress.brotli
 
 // WOFF2 containers.
 //
@@ -344,26 +344,21 @@ pub fn woff2_to_sfnt(data []u8) ![]u8 {
 	return out
 }
 
-// woff2_inflate brotli-decodes one stream, capped at cap+1 bytes: anything
-// past the cap is a decompression bomb, refused instead of allocated. The
-// cap counts whole 32 KiB callback chunks, so a valid stream whose size the
-// directory states exactly decodes untouched; an overshooting one stops at
-// the first chunk past the cap and the shortfall below fails the length
-// check at the call site.
+// woff2_inflate brotli-decodes one stream, capped at cap bytes. The decoder
+// refuses a meta-block that would take the output past the cap, so a
+// decompression bomb errors before the block is allocated. A valid stream
+// whose size the directory states exactly decodes untouched; an overshooting
+// one is refused here and the shortfall below fails the length check at the
+// call site.
 fn woff2_inflate(data []u8, cap u64) ![]u8 {
 	if data.len == 0 {
 		return error('woff2: empty brotli stream')
 	}
-	mut out := []u8{}
-	mut ref := &out
-	brotli.decompress_with_callback(data, fn [cap] (chunk []u8, ref &[]u8) int {
-		unsafe {
-			if u64(ref.len) + u64(chunk.len) > cap + 1 {
-				return 0
-			}
-			*ref << chunk
-			return chunk.len
-		}
-	}, ref)!
+	out := brotli.decompress(data, brotli.DecompressParams{
+		max_output_size: cap + 1
+	})!
+	if u64(out.len) > cap {
+		return error('woff2: brotli output exceeds the size the directory claims')
+	}
 	return out
 }

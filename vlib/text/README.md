@@ -31,7 +31,7 @@ authoring, inspection and subsetting tools.
 | `text.layout` | Paragraph layout, kerning, line breaking, wrapping, measurement, alignment |
 | `text.raster` | Coverage bitmap types and the pure V scanline fill |
 | `text.ucd` | Generated Unicode Character Database tables |
-| `text.brotli` | Pure V brotli, used to read WOFF2 fonts |
+WOFF2 font loading uses `x.compress.brotli` from the V standard library.
 
 ## What is not vendored
 
@@ -50,7 +50,7 @@ stb_truetype.
 ## Syncing with upstream
 
 1. Fetch the upstream commit you want.
-2. Copy the module directories you keep: `font shape layout raster ucd easy brotli`.
+2. Copy the module directories you keep: `font shape layout raster ucd easy`.
 3. Rewrite `import harfara.` to `import text.` and `import harfara` to
    `import text` in the copied files.
 4. Update the commit in this file.
