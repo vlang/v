@@ -44,6 +44,13 @@ fn chunked_string_reader(data string) StringReader {
 	)
 }
 
+fn digit_reader(initial_size int) StringReader {
+	return StringReader.new(
+		reader:       &TwoByteReader{ data: '12345' }
+		initial_size: initial_size
+	)
+}
+
 fn free_chunked_reader(mut reader StringReader) {
 	// The test owns the builder and no returned data escapes the test.
 	unsafe { reader.free() }
@@ -206,28 +213,22 @@ fn test_flush() {
 }
 
 fn test_fill_buffer_true() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := digit_reader(io.read_all_len)
+	defer { free_chunked_reader(mut reader) }
 	assert reader.fill_buffer(true)! == 5
 	assert reader.get_string() == '12345'
 }
 
 fn test_fill_buffer_false() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := digit_reader(io.read_all_len)
+	defer { free_chunked_reader(mut reader) }
 	assert reader.fill_buffer(false)! == 2
 	assert reader.get_string() == '12'
 }
 
 fn test_fill_buffer_until() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := digit_reader(8)
+	defer { free_chunked_reader(mut reader) }
 	assert reader.fill_buffer_until(1)! == 1
 	assert reader.builder.len == 1
 	assert reader.fill_buffer_until(2)! == 2
@@ -238,10 +239,8 @@ fn test_fill_buffer_until() {
 }
 
 fn test_fill_buffer_until_one() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := digit_reader(8)
+	defer { free_chunked_reader(mut reader) }
 	assert reader.fill_buffer_until(1)! == 1
 	assert reader.builder.len == 1
 	assert reader.fill_buffer_until(1)! == 1
@@ -256,10 +255,8 @@ fn test_fill_buffer_until_one() {
 }
 
 fn test_fill_buffer_until_many() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := digit_reader(8)
+	defer { free_chunked_reader(mut reader) }
 	assert reader.fill_buffer_until(1)! == 1
 	assert reader.builder.len == 1
 	assert reader.fill_buffer_until(12)! == 4
@@ -300,10 +297,8 @@ fn test_read_all_true() {
 }
 
 fn test_read_bytes_1() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := digit_reader(8)
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_bytes(1)! == [u8(49)]
 	assert reader.read_bytes(2)! == [u8(50), 51]
 	assert reader.read_bytes(2)! == [u8(52), 53]
@@ -311,10 +306,8 @@ fn test_read_bytes_1() {
 }
 
 fn test_read_bytes_many() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := digit_reader(8)
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_bytes(1)! == [u8(49)]
 	assert reader.builder.len == 1
 	assert reader.offset == 1
@@ -324,20 +317,16 @@ fn test_read_bytes_many() {
 }
 
 fn test_read_string() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := digit_reader(8)
+	defer { free_chunked_reader(mut reader) }
 	assert reader.read_string(1)! == '1'
 	assert reader.read_string(2)! == '23'
 	assert reader.read_string(3)! == '45'
 }
 
 fn test_read() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := digit_reader(8)
+	defer { free_chunked_reader(mut reader) }
 	mut o1 := []u8{len: 1}
 	mut o5 := []u8{len: 5}
 	mut res := reader.read(mut o1)!
@@ -349,10 +338,8 @@ fn test_read() {
 }
 
 fn test_read_many() {
-	mut two := TwoByteReader{
-		data: '12345'
-	}
-	mut reader := StringReader.new(reader: two)
+	mut reader := digit_reader(8)
+	defer { free_chunked_reader(mut reader) }
 	mut o4 := []u8{len: 4}
 	mut res := reader.read(mut o4)!
 	assert res == 4
