@@ -31,7 +31,7 @@ fn test_get_fixed64_known_encoding() {
 }
 
 fn test_fixed_round_trip() {
-	values := [u32(0), 1, 0x7f, 0x80, 0xff, 0xffff, 0x7fff_ffff, 0x8000_0000, u32(0xffff_ffff)]
+	values := [u32(0), 1, 0x7f, 0x80, 0xff, 0xffff, 0x7fff_ffff, 0x8000_0000, u32(0xffff_ffff)]!
 	mut buf := []u8{}
 	for value in values {
 		buf.clear()
@@ -40,7 +40,7 @@ fn test_fixed_round_trip() {
 		assert got == value, 'fixed32 ${value} came back as ${got}'
 		assert pos == 4
 	}
-	bigs := [u64(0), 1, 0xffff_ffff, 0x1_0000_0000, 0x8000_0000_0000_0000, u64(0xffff_ffff_ffff_ffff)]
+	bigs := [u64(0), 1, 0xffff_ffff, 0x1_0000_0000, 0x8000_0000_0000_0000, u64(0xffff_ffff_ffff_ffff)]!
 	for value in bigs {
 		buf.clear()
 		put_fixed64(mut buf, value)
@@ -111,7 +111,7 @@ fn test_put_double_known_bit_pattern() {
 }
 
 fn test_float_round_trip() {
-	values := [f32(0.0), 1.0, -1.0, 0.5, -0.5, 3.14159, 1e30, -1e-30]
+	values := [f32(0.0), 1.0, -1.0, 0.5, -0.5, 3.14159, 1e30, -1e-30]!
 	mut buf := []u8{}
 	for value in values {
 		buf.clear()
@@ -124,7 +124,7 @@ fn test_float_round_trip() {
 }
 
 fn test_double_round_trip() {
-	values := [f64(0.0), 1.0, -1.0, 0.5, -0.5, 3.141592653589793, 1e300, -1e-300]
+	values := [f64(0.0), 1.0, -1.0, 0.5, -0.5, 3.141592653589793, 1e300, -1e-300]!
 	mut buf := []u8{}
 	for value in values {
 		buf.clear()

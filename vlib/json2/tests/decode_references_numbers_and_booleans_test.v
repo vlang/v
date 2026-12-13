@@ -281,7 +281,7 @@ fn test_decode_i64_from_scientific_notation() {
 			input:    '{"size":"1.7596215426069998e+12"}'
 			expected: i64(1.7596215426069998e+12)
 		},
-	]
+	]!
 	for case in cases {
 		decoded := json.decode[ScientificIntegerValue](case.input)!
 		assert decoded.size == case.expected
@@ -303,7 +303,7 @@ fn test_decode_float_values_into_64bit_integer_fields() {
 			expected_signed:   i64(-1756811041916)
 			expected_unsigned: u64(1756811041916)
 		},
-	]
+	]!
 	for case in cases {
 		actual := json.decode[Numeric64BitIntegers](case.input)!
 		assert actual.signed == case.expected_signed
@@ -344,7 +344,7 @@ fn test_default_string_decoded_as_int() {
 			input:    '"-50"'
 			expected: -50
 		},
-	]
+	]!
 	for case in cases {
 		assert json.decode[int](case.input)! == case.expected
 	}
@@ -360,7 +360,7 @@ fn test_default_string_decoded_as_float() {
 			input:    '"3.14"'
 			expected: 3.14
 		},
-	]
+	]!
 	for case in cases {
 		assert json.decode[f64](case.input)! == case.expected
 	}
@@ -386,7 +386,7 @@ fn test_valid_unquoted_numbers() {
 			input:    '-50'
 			expected: -50
 		},
-	]
+	]!
 	for case in integer_cases {
 		assert json.decode[int](case.input)! == case.expected
 	}
@@ -395,7 +395,7 @@ fn test_valid_unquoted_numbers() {
 			input:    '-23.6e1'
 			expected: -236.0
 		},
-	]
+	]!
 	for case in float_cases {
 		assert json.decode[f64](case.input)! == case.expected
 	}

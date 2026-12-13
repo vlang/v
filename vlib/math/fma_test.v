@@ -32,7 +32,7 @@ fn test_software_fma_exact_rounding_vectors() {
 		FmaBitsCase{0x7fefffffffffffff, 0x7fefffffffffffff, 0xfff0000000000000, 0xfff0000000000000},
 		FmaBitsCase{0x7ff0000000000000, 0x4000000000000000, 0x7ff0000000000000, 0x7ff0000000000000},
 		FmaBitsCase{0xfff0000000000000, 0x4000000000000000, 0xfff0000000000000, 0xfff0000000000000},
-	]
+	]!
 	for entry in cases {
 		got := fma_software(f64_from_bits(entry.x), f64_from_bits(entry.y), f64_from_bits(entry.z))
 		assert f64_bits(got) == entry.want, '${entry}: got ${f64_bits(got).hex()}'
