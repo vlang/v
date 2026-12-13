@@ -4,6 +4,7 @@ import sync
 import os
 
 fn C.exit(int)
+fn C.puts(&u8) int
 fn C.alarm(u32) u32
 fn C.pipe(&i32) i32
 fn C.close(i32) i32
@@ -160,6 +161,13 @@ fn main() {
 		check_semaphore()
 	} else if args.len == 4 && args[1] == "directory" {
 		check_directory(args[2], args[3])
+	} else if args.len == 4 && args[1] == "all" {
+		check_poll()
+		C.puts(c"poll")
+		check_directory(args[2], args[3])
+		C.puts(c"directory")
+		check_semaphore()
+		C.puts(c"semaphore")
 	} else {
 		C.exit(100)
 	}

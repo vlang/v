@@ -58,6 +58,7 @@ fn test_unused_android_asset_sdk_stays_out_of_core_programs() {
 		'import os\nfn main() { println("AssetMode NativeActivity AAsset are just text") }'] {
 		for owner in ['', os.join_path(@VEXEROOT, 'vlib', 'os', 'args.c.v')] {
 			mut g := android_asset_header_test_gen_with_cached_owner(program, owner)
+			defer { g.a.free_parents() }
 			assert g.omits_unused_android_asset_sdk()
 			assert g.c_directives.len == 0
 			for native in ['C.AAsset', 'C.AAssetManager', 'C.ANativeActivity'] {
@@ -78,6 +79,7 @@ fn test_android_asset_type_enum_and_function_uses_keep_sdk_headers() {
 	] {
 		for owner in ['', os.join_path(@VEXEROOT, 'vlib', 'os', 'args.c.v')] {
 			mut g := android_asset_header_test_gen_with_cached_owner(program, owner)
+			defer { g.a.free_parents() }
 			assert !g.omits_unused_android_asset_sdk(), program
 			assert g.c_directives.len == 3, program
 			// SDK ownership also prevents synthesizing the binding's partial layout.
@@ -90,6 +92,7 @@ fn test_android_asset_type_enum_and_function_uses_keep_sdk_headers() {
 
 fn test_android_asset_sdk_guards_preserve_explicit_user_headers_and_other_modes() {
 	mut g := android_asset_header_test_gen('import os\nfn main() {}')
+	defer { g.a.free_parents() }
 	assert g.omits_unused_android_asset_sdk()
 	g.collect_c_directive('main', flat.Node{ kind: .directive, value: 'include', typ: flat.source_type_id('<android/native_activity.h>') },
 		'/project/os_android_outside_termux.c.v', false)
@@ -106,13 +109,15 @@ fn test_android_asset_sdk_guards_preserve_explicit_user_headers_and_other_modes(
 	g.set_no_builtin(true)
 	assert !g.omits_unused_android_asset_sdk()
 	for owner in ['/project/vlib/os/args.c.v', @VEXEROOT + '/vlib/os_other/args.c.v'] {
-		foreign := android_asset_header_test_gen_with_cached_owner('import os\nfn main() {}',
+		mut foreign := android_asset_header_test_gen_with_cached_owner('import os\nfn main() {}',
 			owner)
+		defer { foreign.a.free_parents() }
 		assert foreign.c_directives.len == 3
 	}
 	assert !g.is_android_asset_binding('/cache/unregistered/os.vh')
 	mut cached := android_asset_header_test_gen_with_cached_owner('import os\nfn main() {}',
 		os.join_path(@VEXEROOT, 'vlib', 'os', 'args.c.v'))
+	defer { cached.a.free_parents() }
 	used_fns := {
 		'main':                 true
 		'os.AssetManager.open': true

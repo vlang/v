@@ -144,7 +144,7 @@ fn test_nested_fixed_array_literal_storage_outlives_its_statement_expression() {
 
 fn test_literal_iteration_uses_fixed_storage() {
 	generated := gcc_fixture_c()!
-	body := generated.all_after('__attribute__((noinline)) i64 sum_pair(')
+	body := generated.all_after('V_NOINLINE i64 sum_pair(')
 		.all_before('\n}')
 	assert body.contains('first') && body.contains('second')
 	assert !body.contains('new_array')
@@ -204,7 +204,16 @@ fn test_shared_map_reads_in_range_bounds_and_select_cases_are_locked() {
 	os.write_file(source, shared_map_autolock_program)!
 	suffix := $if windows { '.exe' } $else { '' }
 	executable := os.join_path(root, 'program${suffix}')
-	build := os.exec([@VEXE, '-o', executable, source])
+	mut compiler := [@VEXE]
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			compiler << ['-gc', 'none']
+			$if glibc ? {
+				compiler << '-glibc'
+			}
+		}
+	}
+	build := os.exec([...compiler, '-o', executable, source])
 	assert build.exit_code == 0, build.output
 	run := os.exec([executable])
 	assert run.exit_code == 0, run.output

@@ -38,10 +38,15 @@ fn (t &Transformer) interface_cast_matches_target(cast_type_id u32, iface_name_i
 		&& clean_cast_comparison_type_id == flat.source_type_syntax(clean_iface_comparison_type_id).unqualified()
 }
 
-fn (mut t Transformer) heap_copy_interface_expr(expr flat.NodeId, iface_name_id u32, target_type_id u32) flat.NodeId {
+// heap_copy_interface_expr returns a `&Interface` (or deeper) pointer to the interface
+// value `expr`. `call_scoped` means the pointer is a call argument that the callee
+// provably does not keep, so the header is a temporary of the caller's frame instead of
+// a heap allocation that nothing frees under `-gc none`.
+fn (mut t Transformer) heap_copy_interface_expr(expr flat.NodeId, iface_name_id u32, target_type_id u32, call_scoped bool) flat.NodeId {
 	target_depth, _ := t.pointer_type_depth_and_base(t.normalize_type_alias(target_type_id))
 	if target_depth > 1 {
-		mut current := t.heap_copy_interface_expr(expr, iface_name_id, flat.source_type_composition_one(.pointer, iface_name_id))
+		mut current := t.heap_copy_interface_expr(expr, iface_name_id, flat.source_type_composition_one(.pointer, iface_name_id),
+			false)
 		mut current_type := flat.source_type_composition_one(.pointer, iface_name_id)
 		for _ in 1 .. target_depth {
 			tmp_name := t.new_temp('iface_ref')
@@ -52,6 +57,22 @@ fn (mut t Transformer) heap_copy_interface_expr(expr flat.NodeId, iface_name_id 
 			current = t.make_cast(current_type, dup, current_type)
 		}
 		return t.make_cast(target_type_id, current, target_type_id)
+	}
+	if call_scoped {
+		// A parenthesized struct literal is addressed as a C compound literal, which
+		// lives in the block that evaluates the call; `&` directly on it would allocate.
+		addr := if t.a.nodes[int(expr)].kind == .struct_init {
+			paren := t.make_paren(expr)
+			t.set_node_typ(int(paren), iface_name_id)
+			t.make_prefix(.amp, paren)
+		} else {
+			tmp_name := t.new_temp('iface_arg')
+			t.pending_stmts << t.make_stack_value_decl_assign_typed(tmp_name, expr, iface_name_id)
+			t.make_prefix(.amp, t.make_ident(tmp_name))
+		}
+		cast := t.make_cast(target_type_id, addr, target_type_id)
+		t.set_node_typ(int(cast), target_type_id)
+		return cast
 	}
 	if t.a.nodes[int(expr)].kind == .struct_init {
 		addr := t.make_prefix(.amp, expr)
@@ -264,6 +285,12 @@ fn (t &Transformer) interface_type_with_pointer_depth(source_type_id u32, interf
 // heap copy; it is only safe when the source is guaranteed to outlive the box
 // (mut/reference call arguments, global initializers).
 fn (mut t Transformer) transform_interface_value_for_type(id flat.NodeId, target_type_id u32, share_source bool) ?flat.NodeId {
+	return t.transform_interface_value_for_type_scoped(id, target_type_id, share_source, false)
+}
+
+// transform_interface_value_for_type_scoped is transform_interface_value_for_type for
+// a target that may be a call-scoped `&Interface` argument (see heap_copy_interface_expr).
+fn (mut t Transformer) transform_interface_value_for_type_scoped(id flat.NodeId, target_type_id u32, share_source bool, call_scoped bool) ?flat.NodeId {
 	if int(id) < 0 || target_type_id == u32(0) || isnil(t.tc) {
 		return none
 	}
@@ -307,7 +334,8 @@ fn (mut t Transformer) transform_interface_value_for_type(id flat.NodeId, target
 				literal := t.make_interface_literal_from_expr(child_id, iface_name_comparison_type_id_3, false) or {
 					return none
 				}
-				return t.heap_copy_interface_expr(literal, iface_name_comparison_type_id_3, target_type_id)
+				return t.heap_copy_interface_expr(literal, iface_name_comparison_type_id_3, target_type_id,
+					false)
 			}
 		}
 		return t.transform_expr(id)
@@ -473,7 +501,8 @@ fn (mut t Transformer) transform_interface_value_for_type(id flat.NodeId, target
 			cast_arg_id := t.a.child(&child, 0)
 			cast_arg := t.a.nodes[int(cast_arg_id)]
 			if cast_arg.kind != .nil_literal {
-				return t.transform_interface_value_for_type(cast_arg_id, target_type_id, share_source)
+				return t.transform_interface_value_for_type_scoped(cast_arg_id, target_type_id, share_source,
+					call_scoped)
 			}
 		}
 	}
@@ -487,7 +516,8 @@ fn (mut t Transformer) transform_interface_value_for_type(id flat.NodeId, target
 			return id
 		}
 		if cast_arg.kind != .nil_literal {
-			return t.transform_interface_value_for_type(cast_arg_id, target_type_id, share_source)
+			return t.transform_interface_value_for_type_scoped(cast_arg_id, target_type_id, share_source,
+				call_scoped)
 		}
 	}
 	if target_is_ptr && flat.source_type_shape(source_type).has(.pointer)
@@ -511,7 +541,7 @@ fn (mut t Transformer) transform_interface_value_for_type(id flat.NodeId, target
 		source := t.transform_expr(id)
 		cloned := t.clone_borrowed_projection(id, source, source_type)
 		t.set_node_typ(int(cloned), source_type)
-		return t.transform_interface_value_for_type(cloned, target_type_id, false)
+		return t.transform_interface_value_for_type_scoped(cloned, target_type_id, false, call_scoped)
 	}
 	if source_iface_comparison_type_id == iface_name_comparison_type_id_3 {
 		// The target needs the complete interface value, including its type tag,
@@ -533,7 +563,8 @@ fn (mut t Transformer) transform_interface_value_for_type(id flat.NodeId, target
 			t.set_node_typ(int(addr), target_type_id)
 			return addr
 		}
-		return t.heap_copy_interface_expr(expr, iface_name_comparison_type_id_3, target_type_id)
+		return t.heap_copy_interface_expr(expr, iface_name_comparison_type_id_3, target_type_id,
+			call_scoped)
 	}
 	if source_iface_source_id != 0 {
 		expr := if source_is_smartcast_interface {
@@ -545,7 +576,8 @@ fn (mut t Transformer) transform_interface_value_for_type(id flat.NodeId, target
 			.implicit)
 		{
 			if target_is_ptr {
-				return t.heap_copy_interface_expr(converted, iface_name_comparison_type_id_3, target_type_id)
+				return t.heap_copy_interface_expr(converted, iface_name_comparison_type_id_3, target_type_id,
+					call_scoped)
 			}
 			return converted
 		}
@@ -558,8 +590,9 @@ fn (mut t Transformer) transform_interface_value_for_type(id flat.NodeId, target
 	// A `&Interface` value must outlive the current scope (it is commonly returned
 	// or stored in a global, e.g. `default_rng = &PRNG(rng)`). Heap-allocate the
 	// interface box rather than taking the address of a local temporary, which
-	// would dangle.
-	return t.heap_copy_interface_expr(literal, iface_name_comparison_type_id_3, target_type_id)
+	// would dangle, unless the callee of a call argument does not keep it.
+	return t.heap_copy_interface_expr(literal, iface_name_comparison_type_id_3, target_type_id,
+		call_scoped)
 }
 
 // InterfaceConversion says what convert_interface_expr_to_interface does with a value whose
@@ -1093,12 +1126,22 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 			source_type = transformed_type
 		}
 	}
-	mut source := t.stable_transformed_expr_for_reuse(source_expr, source_type, 'iface_src')
 	normalized_source_type_source_id := t.normalize_type_alias(source_type)
 	source_is_pointer := flat.source_type_shape(source_type).has(.pointer)
 	source_is_pointer_alias := !source_is_pointer
 		&& flat.source_type_shape(normalized_source_type_source_id).has(.pointer)
 	source_has_pointer_storage := source_is_pointer || source_is_pointer_alias
+	mut source := source_expr
+	mut box_array_element := false
+	if !t.is_stable_expr_for_reuse(source_expr) {
+		box_array_element = !source_has_pointer_storage && !share_source
+			&& t.interface_box_can_copy_array_element(source_expr, normalized_source_type_source_id)
+		if !box_array_element {
+			tmp_name := t.new_temp('iface_src')
+			t.pending_stmts << t.make_decl_assign_typed(tmp_name, source, source_type)
+			source = t.make_ident(tmp_name)
+		}
+	}
 	alias_implements_interface := source_is_pointer_alias && !isnil(t.tc)
 		&& t.tc.type_text_implements_interface(source_type, iface_name_id)
 	if source_is_pointer_alias && !share_source
@@ -1118,7 +1161,7 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 	} else {
 		source_type
 	})
-	if !is_ptr && !share_source {
+	if !is_ptr && !share_source && !box_array_element {
 		source = t.clone_owned_array_storage_value(source, source_type, t.array_storage_source_is_mut_param(source_id))
 	}
 	t.mark_interface_boxed_type(iface_name_id, concrete_type)
@@ -1127,7 +1170,7 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 			t.mark_interface_boxed_type(iface_name_id, impl_name_source_id)
 		}
 	}
-	if !is_ptr && !t.expr_can_take_address(source) {
+	if !is_ptr && !box_array_element && !t.expr_can_take_address(source) {
 		tmp_name := t.new_temp('iface_src')
 		t.pending_stmts << t.make_decl_assign_typed(tmp_name, source, source_type)
 		source = t.make_ident(tmp_name)
@@ -1140,11 +1183,12 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 	// call args) where the box must alias the original value.
 	// The pointer is typed (`&Concrete`) so codegen can recover the concrete
 	// type and emit the matching `_typ` dispatch id.
-	object_expr := if is_ptr {
+	object_type := flat.source_type_composition_one(.pointer, concrete_type)
+	mut object_expr := if is_ptr {
 		source
 	} else if share_source_storage && !source_is_pointer_alias && t.expr_can_take_address(source) {
 		addr := t.make_prefix(.amp, source)
-		t.set_node_typ(int(addr), flat.source_type_composition_one(.pointer, concrete_type))
+		t.set_node_typ(int(addr), object_type)
 		addr
 	} else {
 		// A pointer alias needs its own boxed slot, even when its pointee is shared.
@@ -1153,20 +1197,28 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 		size := t.make_sizeof_type(concrete_type)
 		dup := t.make_non_aliasing_allocation_call('memdup', [addr, size], flat.source_type_voidptr)
 		if t.interface_box_object_cast_needs_raw_call(concrete_type) {
-			t.set_node_typ(int(dup), flat.source_type_composition_one(.pointer, concrete_type))
+			t.set_node_typ(int(dup), object_type)
 			dup
 		} else {
-			t.make_cast(flat.source_type_composition_one(.pointer, concrete_type), dup, flat.source_type_composition_one(.pointer, concrete_type))
+			t.make_cast(object_type, dup, object_type)
 		}
 	}
-	field_base := if is_ptr {
-		base := t.make_prefix(.mul, source)
+	if box_array_element {
+		// Snapshot at the original temporary's evaluation point. Read interface
+		// fields from the resulting box so the index is evaluated only once.
+		tmp_name := t.new_temp('iface_object')
+		t.pending_stmts << t.make_decl_assign_typed(tmp_name, object_expr, object_type)
+		object_expr = t.make_ident(tmp_name)
+		t.set_node_typ(int(object_expr), object_type)
+	}
+	field_base := if is_ptr || box_array_element {
+		base := t.make_prefix(.mul, object_expr)
 		t.set_node_typ(int(base), concrete_type)
 		base
 	} else {
 		source
 	}
-	mut field_ids := []flat.NodeId{cap: fields.len + 2}
+	mut field_ids := []flat.NodeId{cap: fields.len + if box_array_element { 3 } else { 2 }}
 	type_id := t.interface_impl_type_id(iface_name_id, concrete_type) or {
 		if interface_pattern_is_collapsed_container_type(concrete_type) {
 			t.interface_container_cast_type_id(iface_name_id, concrete_type) or { 0 }
@@ -1177,7 +1229,11 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 	if type_id != 0 {
 		field_ids << t.make_sum_literal_field('_typ', t.make_int_literal(type_id), flat.source_type_int)
 	}
-	field_ids << t.make_sum_literal_field('_object', object_expr, flat.source_type_composition_one(.pointer, concrete_type))
+	field_ids << t.make_sum_literal_field('_object', object_expr, object_type)
+	if box_array_element {
+		field_ids << t.make_sum_literal_field('_object_is_boxed', t.make_bool_literal(true),
+			flat.source_type_bool)
+	}
 	for field in fields {
 		field_type_source_id := t.normalize_type_alias(field.typ.source_type_id())
 
@@ -1202,6 +1258,20 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 		source_value:   iface_name_id
 		typ:            iface_name_id
 	})
+}
+
+// interface_box_can_copy_array_element reports whether an indexed struct can
+// be copied directly from array storage into an interface box.
+fn (t &Transformer) interface_box_can_copy_array_element(id flat.NodeId, concrete_type u32) bool {
+	node := t.a.node(id)
+	if node.kind != .index || node.value == 'range' || node.children_count < 2 || isnil(t.tc) {
+		return false
+	}
+	base := t.a.child(node, 0)
+	base_type := t.normalize_type_alias(t.trim_pointer_type(t.normalize_type_alias(t.node_type(base))))
+	return (t.is_array_type(base_type) || t.is_fixed_array_type(base_type))
+		&& t.expr_can_take_address(id)
+		&& t.tc.parse_canonical_type_cached(concrete_type) is types.Struct
 }
 
 fn (t &Transformer) interface_box_object_cast_needs_raw_call(concrete_type_id u32) bool {
@@ -1249,12 +1319,12 @@ fn (t &Transformer) ident_is_global_pointer_to_interface(name string, iface_name
 	if t.cur_module.len > 0 {
 		qname := '${t.cur_module}.${name}'
 		if qname != name {
-			if typ := t.tc.file_scope.lookup(qname) {
+			if typ := t.tc.file_scope.lookup_id(flat.source_type_id(qname)) {
 				return t.type_is_pointer_to_interface(typ, iface_name_id)
 			}
 		}
 	}
-	if typ := t.tc.file_scope.lookup(name) {
+	if typ := t.tc.file_scope.lookup_id(flat.source_type_id(name)) {
 		if t.type_is_pointer_to_interface(typ, iface_name_id) {
 			return true
 		}

@@ -129,8 +129,8 @@ fn main() {
 }
 '
 	os.write_file(path, source)!
-	result := os.exec([@VEXE, '-o', os.join_path(root, 'main.c'), path])
-	assert result.exit_code != 0, result.output
+	result := os.exec([@VEXE, '-no-builtin', '-check', path])
+	assert result.exit_code == 1, result.output
 	diagnostics := result.output.split_into_lines().filter(it.contains('error: cannot use `string` as type `i32` in return argument'))
 	for statement in ['return "bad"', 'return alias'] {
 		offset := source.index(statement) or { panic('missing ${statement} in the fixture') }

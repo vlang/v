@@ -108,13 +108,11 @@ pub:
 			mut g := Gen.new(m)
 			g.gen()
 			g.write_and_link(output)
-			for name in ['type_identity', 'array', 'fixed_array', 'sum_guard', 'function_field'] {
-				result := os.exec([output, name])
-				assert result.exit_code == 0, 'fixture ${name}, building_v=${building_v}: ${result.exit_code}: ${result.output}'
-			}
 			directory := os.join_path(dir, 'directory_${building_v}')
-			result := os.exec([output, 'struct_defaults', directory])
-			assert result.exit_code == 0, 'fixture struct_defaults, building_v=${building_v}: ${result.exit_code}: ${result.output}'
+			result := os.exec([output, directory])
+			assert result.exit_code == 0, 'building_v=${building_v}: ${result.exit_code}: ${result.output}'
+			assert result.output.split_into_lines() == ['type_identity', 'array', 'fixed_array',
+				'sum_guard', 'function_field', 'struct_defaults', 'end'], result.output
 			directory_stat := os.stat(directory)!
 			assert directory_stat.mode & 0o700 == 0o700
 		}
