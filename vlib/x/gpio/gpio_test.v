@@ -99,3 +99,9 @@ fn test_default_platform_errors() {
 		assert msg == err_unsupported, msg
 	}
 }
+
+fn test_interrupted_poll_remaining_time() {
+	assert remaining_poll_ms(-time.second, time.second) == -1
+	assert remaining_poll_ms(time.second, 400 * time.millisecond) == 600
+	assert remaining_poll_ms(time.second, 2 * time.second) == 0
+}

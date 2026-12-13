@@ -149,3 +149,9 @@ fn poll_timeout_ms(timeout time.Duration) int {
 	}
 	return int(ms)
 }
+
+fn remaining_poll_ms(timeout time.Duration, elapsed time.Duration) int {
+	if timeout < 0 { return -1 }
+	if elapsed >= timeout { return 0 }
+	return poll_timeout_ms(timeout - elapsed)
+}

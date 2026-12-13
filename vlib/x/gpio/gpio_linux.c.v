@@ -172,11 +172,16 @@ pub fn (mut l Line) wait_event(timeout time.Duration) !LineEvent {
 		fd:     l.fd
 		events: i16(C.POLLIN)
 	}
-	timeout_ms := poll_timeout_ms(timeout)
+	started := time.new_stopwatch()
+	mut timeout_ms := poll_timeout_ms(timeout)
 	for {
 		rc := C.poll(&pfd, 1, timeout_ms)
 		if rc < 0 {
 			if C.errno == C.EINTR {
+				timeout_ms = remaining_poll_ms(timeout, started.elapsed())
+				if timeout_ms == 0 {
+					return error('gpio: timed out waiting for a line event')
+				}
 				continue
 			}
 			return error('gpio: poll failed: ${os.posix_get_error_msg(C.errno)}')
