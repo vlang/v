@@ -1,22 +1,54 @@
 module atomics
 
-// Documented C fallback for architectures whose inline assembly V's C backend
-// cannot lower. The existing C atomic headers and libatomic linkage are reused;
-// this file does not remove or change any existing C atomic path.
-// amd64, i386, arm64, rv64 and ppc have native primitives in atomics.<arch>.v.
-// All orderings use the C sequentially consistent variants, which is stronger
-// than requested and always semantically valid.
+import sync.stdatomic as _
 
+// Use exact-width operations so narrow values can stand alone and work with
+// either byte order. The C primitives provide sequential consistency.
+fn C.atomic_load_byte(voidptr) u8
+fn C.atomic_store_byte(voidptr, u8)
+fn C.atomic_compare_exchange_strong_byte(voidptr, voidptr, u8) bool
+
+fn narrow_load_u8(ptr &u8, order Ordering) u8 {
+	_ = order
+	return C.atomic_load_byte(voidptr(ptr))
+}
+
+fn narrow_store_u8(ptr &u8, val u8, order Ordering) {
+	_ = order
+	C.atomic_store_byte(voidptr(ptr), val)
+}
+
+fn narrow_cas_u8(ptr &u8, old u8, new u8, order Ordering) bool {
+	_ = order
+	mut expected := old
+	return C.atomic_compare_exchange_strong_byte(voidptr(ptr), voidptr(&expected), new)
+}
+
+fn C.atomic_load_u16(voidptr) u16
+fn C.atomic_store_u16(voidptr, u16)
+fn C.atomic_compare_exchange_strong_u16(voidptr, voidptr, u16) bool
+
+fn narrow_load_u16(ptr &u16, order Ordering) u16 {
+	_ = order
+	return C.atomic_load_u16(voidptr(ptr))
+}
+
+fn narrow_store_u16(ptr &u16, val u16, order Ordering) {
+	_ = order
+	C.atomic_store_u16(voidptr(ptr), val)
+}
+
+fn narrow_cas_u16(ptr &u16, old u16, new u16, order Ordering) bool {
+	_ = order
+	mut expected := old
+	return C.atomic_compare_exchange_strong_u16(voidptr(ptr), voidptr(&expected), new)
+}
+
+// Word-sized fallbacks for targets without native primitives.
 $if !amd64 && !i386 && !arm64 && !rv64 && !ppc {
-	$if windows {
-		#insert "@VEXEROOT/thirdparty/stdatomic/win/atomic.h"
-	} $else {
-		#insert "@VEXEROOT/thirdparty/stdatomic/nix/atomic.h"
-		$if arm32 || rv32 {
-			#flag -latomic
-		}
+	$if arm32 || rv32 {
+		#flag -latomic
 	}
-
 	fn C.atomic_load_u32(voidptr) u32
 	fn C.atomic_store_u32(voidptr, u32)
 	fn C.atomic_load_u64(voidptr) u64
@@ -57,7 +89,6 @@ $if !amd64 && !i386 && !arm64 && !rv64 && !ppc {
 	}
 } $else $if ppc {
 	// 32-bit PowerPC has no doubleword reserve form; use the C path for 64-bit.
-	#insert "@VEXEROOT/thirdparty/stdatomic/nix/atomic.h"
 	#flag -latomic
 
 	fn C.atomic_load_u64(voidptr) u64

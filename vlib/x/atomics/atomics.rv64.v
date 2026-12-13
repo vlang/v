@@ -3,8 +3,6 @@ module atomics
 // Ordered 32/64-bit word primitives for RISC-V 64 with the A extension.
 // Relaxed orderings emit no fences; acquire/release/acq_rel use the `.aqrl`
 // LR/SC variants; seq_cst additionally uses `fence rw,rw`.
-// Narrow types are handled in ordering.v by masked word CAS; they are atomic
-// only with respect to other x.atomics operations on the same word.
 // All pointers must be naturally aligned.
 
 fn load_u32o(ptr &u32, order Ordering) u32 {
@@ -26,7 +24,7 @@ fn load_u32o(ptr &u32, order Ordering) u32 {
 		3:
 		fence r, rw
 		5:
-		; =r (out)
+		; =&r (out)
 		; r (ptr)
 		  r (o)
 		; t0
@@ -81,7 +79,7 @@ fn cas_u32o(ptr &u32, old u32, new u32, order Ordering) bool {
 		5:
 		xor t3, t1, old
 		seqz out, t3
-		; =r (out)
+		; =&r (out)
 		; r (ptr)
 		  r (old)
 		  r (new)
@@ -114,7 +112,7 @@ fn load_u64o(ptr &u64, order Ordering) u64 {
 		3:
 		fence r, rw
 		5:
-		; =r (out)
+		; =&r (out)
 		; r (ptr)
 		  r (o)
 		; t0
@@ -169,7 +167,7 @@ fn cas_u64o(ptr &u64, old u64, new u64, order Ordering) bool {
 		5:
 		xor t3, t1, old
 		seqz out, t3
-		; =r (out)
+		; =&r (out)
 		; r (ptr)
 		  r (old)
 		  r (new)

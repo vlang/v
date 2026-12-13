@@ -24,12 +24,13 @@ fn test_sparc64_word_primitives() {
 }
 
 fn test_sparc64_narrow_types() {
-	mut a := u8(3)
-	mut b := i16(-4)
 	for o in sparc64_orders {
+		mut a := u8(3)
+		mut b := i16(-4)
 		assert add(&a, u8(2), o) == 5
 		assert and(&b, i16(0x0f), o) == -4
 		assert or_(&b, i16(1), o) == -4 & 0x0f
+		assert a == 5
+		assert b == 13
 	}
-	assert a == 5
 }

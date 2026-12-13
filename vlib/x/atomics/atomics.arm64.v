@@ -22,10 +22,10 @@ fn load_u32o(ptr &u32, order Ordering) u32 {
 		"b.ne 2f\n\t"
 		"dmb ish\n\t"
 		"2:\n\t"
-		; =r (out)
+		; =&r (out)
 		; r (ptr)
 		  r (o)
-		;
+		; cc
 		  memory
 	}
 	return out
@@ -42,7 +42,7 @@ fn store_u32o(ptr &u32, val u32, order Ordering) {
 		; ; r (ptr)
 		  r (val)
 		  r (o)
-		;
+		; cc
 		  memory
 	}
 }
@@ -67,13 +67,14 @@ fn cas_u32o(ptr &u32, old u32, new u32, order Ordering) bool {
 		"3:\n\t"
 		"cmp w4, %w[old]\n\t"
 		"cset %w[out], eq\n\t"
-		; =r (out)
+		; =&r (out)
 		; r (ptr)
 		  r (old)
 		  r (new)
 		  r (o)
 		; x4
 		  x5
+		  cc
 		  memory
 	}
 	return out
@@ -92,10 +93,10 @@ fn load_u64o(ptr &u64, order Ordering) u64 {
 		"b.ne 2f\n\t"
 		"dmb ish\n\t"
 		"2:\n\t"
-		; =r (out)
+		; =&r (out)
 		; r (ptr)
 		  r (o)
-		;
+		; cc
 		  memory
 	}
 	return out
@@ -112,7 +113,7 @@ fn store_u64o(ptr &u64, val u64, order Ordering) {
 		; ; r (ptr)
 		  r (val)
 		  r (o)
-		;
+		; cc
 		  memory
 	}
 }
@@ -137,13 +138,14 @@ fn cas_u64o(ptr &u64, old u64, new u64, order Ordering) bool {
 		"3:\n\t"
 		"cmp x4, %x[old]\n\t"
 		"cset %w[out], eq\n\t"
-		; =r (out)
+		; =&r (out)
 		; r (ptr)
 		  r (old)
 		  r (new)
 		  r (o)
 		; x4
 		  x5
+		  cc
 		  memory
 	}
 	return out

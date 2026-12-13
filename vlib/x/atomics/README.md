@@ -18,8 +18,7 @@ atomic path, or change any existing un-suffixed function.
 | wasm32 | unsupported: neither inline asm nor the fallback is available; using the module fails at compile time | — |
 
 The fallback reuses the existing bundled C atomic headers and `libatomic` linkage; it does not
-remove or alter any existing C atomic path. V's C backend only lowers inline assembly for amd64,
-i386, arm64, riscv64 and ppc, which is why the other targets use the fallback.
+remove or alter any existing C atomic path.
 
 ## Types and operations
 
@@ -28,10 +27,10 @@ The full operation set (`load`, `store`, `add`, `swap`, `cas`, `and`, `or`) is a
 generic API and explicit per-type functions such as `load_i16` and `or_u8` are provided; the latter
 always use sequential consistency.
 
-Narrow types (`i8`, `i16`, `u8`, `u16`) are implemented with masked 32-bit CAS on the containing
-aligned word. They are atomic with respect to other `x.atomics` operations on the same word, but
-not with respect to plain non-atomic accesses to neighbouring bytes. `isize`/`usize` are not
-special-cased; use `i64`/`u64` on 64-bit targets or `i32`/`u32` on 32-bit targets.
+Narrow types (`i8`, `i16`, `u8`, `u16`) use sequentially consistent byte and halfword
+operations from the bundled C atomic helpers. These operations access only the addressed
+value, including on big-endian targets. Use `i64`/`u64` on 64-bit targets or `i32`/`u32`
+on 32-bit targets for pointer-sized values.
 
 ## Memory ordering
 

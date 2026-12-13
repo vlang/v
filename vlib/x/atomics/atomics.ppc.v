@@ -19,10 +19,10 @@ fn load_u32o(ptr &u32, order Ordering) u32 {
 		"beq 2f\n\t"
 		"sync\n\t"
 		"2:\n\t"
-		; =r (out)
-		; r (ptr)
+		; =&r (out)
+		; b (ptr)
 		  r (o)
-		;
+		; cr0
 		  memory
 	}
 	return out
@@ -40,10 +40,10 @@ fn store_u32o(ptr &u32, val u32, order Ordering) {
 		"beq 2f\n\t"
 		"sync\n\t"
 		"2:\n\t"
-		; ; r (ptr)
+		; ; b (ptr)
 		  r (val)
 		  r (o)
-		;
+		; cr0
 		  memory
 	}
 }
@@ -57,6 +57,7 @@ fn cas_u32o(ptr &u32, old u32, new u32, order Ordering) bool {
 		"beq 1f\n\t"
 		"sync\n\t"
 		"1:\n\t"
+		"li %[out], 0\n\t"
 		"3:\n\t"
 		"lwarx %[cur], 0, %[ptr]\n\t"
 		"cmpw %[cur], %[old]\n\t"
@@ -69,9 +70,9 @@ fn cas_u32o(ptr &u32, old u32, new u32, order Ordering) bool {
 		"beq 4f\n\t"
 		"sync\n\t"
 		"4:\n\t"
-		; =r (cur)
-		  =r (out)
-		; r (ptr)
+		; =&r (cur)
+		  =&r (out)
+		; b (ptr)
 		  r (old)
 		  r (new)
 		  r (o)

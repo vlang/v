@@ -140,3 +140,19 @@ fn test_concurrent_cas_u32() {
 	}
 	assert x == 40_000
 }
+
+fn test_narrow_operations_preserve_adjacent_values() {
+	for order in all_orderings {
+		mut bytes := [u8(11), 22, 33, 44]!
+		mut halves := [u16(0x1234), 0xabcd]!
+		for i in 0 .. bytes.len {
+			old := bytes[i]
+			assert cas(&bytes[i], old, u8(i), order)
+			assert bytes[i] == i
+		}
+		assert bytes == [u8(0), 1, 2, 3]!
+		store(&halves[1], u16(0x4321), order)
+		assert halves == [u16(0x1234), 0x4321]!
+		assert load(&halves[0], order) == 0x1234
+	}
+}
