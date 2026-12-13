@@ -134,6 +134,9 @@ fn test_locals_shadowing_module_consts_keep_addresses_and_sizes() {
 			// Reuse the Ubuntu shard's libc selection.
 			flags << '-glibc'
 		}
+		if job == 'sanitize-memory-clang' {
+			flags << ['-d', 'no_segfault_handler']
+		}
 	}
 	build := cmdexec.run_with_timeout(@VEXE, [...flags, '-o', program, source], 120_000)
 	assert build.exit_code == 0, build.output

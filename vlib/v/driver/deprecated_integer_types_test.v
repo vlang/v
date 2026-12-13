@@ -6,9 +6,12 @@ import v.cmdexec
 fn deprecated_integer_runtime_flags() []string {
 	mut flags := []string{}
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
 			flags << ['-gc', 'none']
-			$if glibc ? {
+		}
+		$if glibc ? {
+			if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 				flags << ['-d', 'glibc']
 			}
 		}

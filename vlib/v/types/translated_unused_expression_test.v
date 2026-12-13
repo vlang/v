@@ -43,8 +43,11 @@ fn ordinary_${mode}() int { return 3 }
 	os.write_file(main_file, 'fn main() { ${unused_calls.join('; ')} }\n')!
 	mut compiler := [@VEXE]
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
 			compiler << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
 		}
 	}
 	for args in [[@VEXE, '-o', os.join_path(root, 'output.c')], [...compiler, '-W', '-check']] {

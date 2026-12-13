@@ -15,7 +15,7 @@ fn message_limit_fixture(name string) string {
 fn check_message_limit_fixture(root string, flags ...string) os.Result {
 	mut args := [@VEXE]
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-d', 'glibc']
 		}
 	}

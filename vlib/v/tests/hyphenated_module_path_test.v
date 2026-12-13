@@ -1,11 +1,11 @@
 import os
 import v.cmdexec
-import rand
+import v.tempname
 
 const vexe = @VEXE
 
 fn test_module_in_hyphenated_parent_path_compiles() {
-	test_root := os.join_path(os.vtmp_dir(), 'hyphenated_module_path_${rand.ulid()}')
+	test_root := os.join_path(os.vtmp_dir(), 'hyphenated_module_path_${tempname.unique_token()}')
 	module_dir := os.join_path(test_root, 'some-dir', 'somemodule')
 	os.mkdir_all(module_dir)!
 	defer {
@@ -29,12 +29,19 @@ fn test_value() {
 	module_path := os.join_path('some-dir', 'somemodule')
 	mut args := []string{}
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			args << ['-gc', 'none', '-glibc']
+		job := os.getenv('GITHUB_JOB')
+		asan := job == 'sanitize-address-clang-without-gc'
+		if job == 'sanitize-memory-clang' || asan {
+			args << ['-gc', 'none']
+		}
+		asan_glibc := $if glibc ? { asan } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			args << '-glibc'
 		}
 	}
 	args << ['test', module_path]
 	res := cmdexec.run_in_merged_with_env(vexe, args, test_root, {
+		'VTEST_ONLY':    ''
 		'VTEST_ONLY_FN': ''
 	})
 	if res.exit_code != 0 {

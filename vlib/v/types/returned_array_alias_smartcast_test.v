@@ -6,8 +6,11 @@ import v.flat
 fn check_returned_array_alias_smartcast(input string) os.Result {
 	mut args := [@VEXE]
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
 			args << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			args << '-glibc'
 		}
 	}
 	return os.exec([...args, '-check', input])
@@ -39,7 +42,7 @@ fn test_return_alias_assertion_smartcast_stays_in_its_block() {
 		children_count: 1
 	})
 	mut tc := TypeChecker.new(&a)
-	tc.cur_scope.insert('helper', Type(int_))
+	tc.cur_scope.insert_id(flat.source_type_id('helper'), 'helper', Type(int_))
 	tc.smartcasts['outer'] = Type(string_)
 	mut visiting := map[int]bool{}
 	mut sources := []flat.NodeId{}

@@ -24,8 +24,11 @@ fn test_veb_metadata_names_are_known_and_case_sensitive() {
 	os.write_file(path, source) or { panic(err) }
 	mut compiler := [@VEXE]
 	$if linux && glibc ? {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
 			compiler << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
 		}
 	}
 	accepted := os.exec([...compiler, '-W', '-check', path])

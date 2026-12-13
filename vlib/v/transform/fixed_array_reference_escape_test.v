@@ -156,7 +156,7 @@ fn test_fixed_array_reference_generic_call_uses_conservative_escape_scan() {
 	tc.structs[flat.source_type_id('Holder')] = [types.StructField{ name: 'values', typ: types.Type(types.ArrayFixed{ elem_type: types.Type(types.int_), len: 2 }) }]
 	tc.fn_param_types['forward'] = [types.Type(types.Pointer{ base_type: types.Type(types.Unknown{ reason: 'generic placeholder `T`', placeholder: flat.source_type_id('T'), generic: true }) })]
 	tc.fn_ret_types['forward'] = types.Type(types.Array{ elem_type: types.Type(types.int_) })
-	tc.cur_scope.insert('holder', types.Type(types.Struct{ name_id: flat.source_type_id('Holder') }))
+	tc.cur_scope.insert_id(flat.source_type_id('holder'), 'holder', types.Type(types.Struct{ name_id: flat.source_type_id('Holder') }))
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	t.set_var_type('holder', flat.source_type_id('Holder'))
 	arg := t.make_ident('holder')
@@ -173,6 +173,7 @@ fn test_fixed_array_reference_generic_call_uses_conservative_escape_scan() {
 fn test_fixed_array_reference_value_parameter_promotion_preserves_reference_abi() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
+	tc.warn_about_allocs = true
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	param := t.a.add_node(flat.Node{ kind: .param, value: 'values', typ: flat.source_type_id('[2]int') })
 	start := t.a.children.len
@@ -184,12 +185,16 @@ fn test_fixed_array_reference_value_parameter_promotion_preserves_reference_abi(
 	replacements, entry := t.heap_fixed_array_view_params(fn_node, [fixed])
 	assert replacements.len == 1
 	assert entry.len > 0
+	assert t.alloc_warnings.len == 1
+	assert t.alloc_warnings[0].node == param
+	assert t.alloc_warnings[0].description == 'by-value parameter moved to the heap'
 	assert 'values' in t.heaped_amp_locals
 	assert flat.source_type_name(t.var_type('values')) == '&[2]int'
 	assert t.a.nodes[int(replacements[int(param)])].value != 'values'
 	assert t.a.nodes[int(replacements[int(param)])].typ_text() == '[2]int'
 	mut b := flat.FlatAst.new()
 	mut tc2 := types.TypeChecker.new(&b)
+	tc2.warn_about_allocs = true
 	mut t2 := new_transformer(mut b, &tc2, map[string]bool{})
 	param2 := t2.a.add_node(flat.Node{ kind: .param, value: 'values', typ: flat.source_type_id('[2]int'), is_mut: true })
 	start2 := t2.a.children.len
@@ -200,6 +205,7 @@ fn test_fixed_array_reference_value_parameter_promotion_preserves_reference_abi(
 	replacements2, entry2 := t2.heap_fixed_array_view_params(fn2, [types.Type(types.Pointer{ base_type: fixed })])
 	assert replacements2.len == 0
 	assert entry2.len == 0
+	assert t2.alloc_warnings.len == 0
 }
 
 fn test_shared_parameters_keep_caller_storage_when_their_payload_address_escapes() {
@@ -362,7 +368,7 @@ fn test_fixed_array_direct_address_dereference_marks_the_original_local() {
 	array_ref := types.Type(types.Pointer{ base_type: types.Type(types.Array{ elem_type: types.Type(types.int_) }) })
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	t.set_var_type('fixed', flat.source_type_id('[3]int'))
-	tc.cur_scope.insert('fixed', fixed)
+	tc.cur_scope.insert_id(flat.source_type_id('fixed'), 'fixed', fixed)
 	tc.type_aliases.set_id(flat.source_type_id('FixedPtr'), flat.source_type_id('&[3]int'))
 	tc.type_aliases.set_id(flat.source_type_id('FixedPtrAlias'), flat.source_type_id('FixedPtr'))
 	for parenthesized in [false, true] {
@@ -441,7 +447,7 @@ fn test_fixed_array_reference_zero_argument_method_marks_receiver() {
 	tc.structs[flat.source_type_id('Holder')] = [types.StructField{ name: 'values', typ: types.Type(types.ArrayFixed{ elem_type: types.Type(types.int_), len: 2 }) }]
 	tc.fn_param_types['Holder.keep'] = [types.Type(types.Pointer{ base_type: types.Type(types.Struct{ name_id: flat.source_type_id('Holder') }) })]
 	tc.fn_ret_types['Holder.keep'] = types.Type(types.Array{ elem_type: types.Type(types.int_) })
-	tc.cur_scope.insert('holder', types.Type(types.Struct{ name_id: flat.source_type_id('Holder') }))
+	tc.cur_scope.insert_id(flat.source_type_id('holder'), 'holder', types.Type(types.Struct{ name_id: flat.source_type_id('Holder') }))
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	t.set_var_type('holder', flat.source_type_id('Holder'))
 	call := t.make_method_call(t.make_ident('holder'), 'keep', []flat.NodeId{})
@@ -467,7 +473,7 @@ fn test_fixed_array_reference_variadic_arguments_promote_each_tail_source() {
 	mut locals := map[string]bool{}
 	for name in ['first', 'middle', 'last'] {
 		t.set_var_type(name, flat.source_type_id('[2]int'))
-		tc.cur_scope.insert(name, fixed)
+		tc.cur_scope.insert_id(flat.source_type_id(name), name, fixed)
 		arg := t.make_ident(name)
 		tc.register_synth_type(arg, fixed)
 		args << arg
@@ -633,7 +639,7 @@ fn test_fixed_array_optional_reference_arguments_promote_successful_payload_sour
 	result_ref := types.Type(types.ResultType{ base_type: ref_alias })
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	t.set_var_type('fixed', flat.source_type_id('[2]int'))
-	tc.cur_scope.insert('fixed', fixed)
+	tc.cur_scope.insert_id(flat.source_type_id('fixed'), 'fixed', fixed)
 	value := t.make_ident('fixed')
 	tc.register_synth_type(value, fixed)
 	for param in [option_ref, result_ref,
@@ -674,7 +680,7 @@ fn test_fixed_array_range_reference_headers_are_allocated_before_wrapping() {
 	array := types.Type(types.Array{ elem_type: types.Type(types.int_) })
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	t.set_var_type('fixed', flat.source_type_id('[3]int'))
-	tc.cur_scope.insert('fixed', fixed)
+	tc.cur_scope.insert_id(flat.source_type_id('fixed'), 'fixed', fixed)
 	for wrapper in ['?&[]int', '!&[]int'] {
 		for explicit in [false, true] {
 			value := t.make_ident('fixed')

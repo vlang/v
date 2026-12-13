@@ -120,8 +120,14 @@ fn check_${case}() {
 		}
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'fn main() { ${calls.join('; ')} }\n')!
+	mut compiler := static_method_compiler_args()
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
+		}
+	}
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([...static_method_compiler_args(), ...flags, '-check', root])
+		result := os.exec([...compiler, ...flags, '-check', root])
 		assert result.exit_code != 0, result.output
 		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
 		for case, kind in expected {

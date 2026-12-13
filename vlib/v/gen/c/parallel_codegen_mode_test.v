@@ -85,11 +85,11 @@ fn optional_value() ?int { return 4 }
 	return source.str()
 }
 
-fn cgen_mode_generate(path string, pool_mode CgenModePool, no_parallel bool) CgenModeOutput {
+fn cgen_mode_generate(source string, pool_mode CgenModePool, no_parallel bool) CgenModeOutput {
 	mut prefs := pref.new_preferences()
 	prefs.enable_globals = true
 	mut p := parser.Parser.new(prefs)
-	mut a := p.parse_file(path)
+	mut a := p.parse_text('cgen_mode.v', source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := types.TypeChecker.new(a)
 	tc.enable_globals = true
@@ -139,17 +139,15 @@ fn test_codegen_pool_states_match_serial_literals_and_scoped_bodies() {
 	previous_jobs := os.getenv_opt('VJOBS')
 	os.setenv('VJOBS', '4', true)
 	defer { cgen_mode_restore_env('VJOBS', previous_jobs) }
-	path := os.join_path(os.vtmp_dir(), 'cgen_pool_states_${os.getpid()}.v')
-	os.write_file(path, cgen_mode_source()) or { panic(err) }
-	defer { os.rm(path) or {} }
-	serial := cgen_mode_generate(path, .empty, true)
-	check_codegen_with_empty_pool(path, serial)
-	check_codegen_after_pool_launch_failure(path, serial)
-	check_codegen_with_available_workers(path, serial)
+	source := cgen_mode_source()
+	serial := cgen_mode_generate(source, .empty, true)
+	check_codegen_with_empty_pool(source, serial)
+	check_codegen_after_pool_launch_failure(source, serial)
+	check_codegen_with_available_workers(source, serial)
 }
 
-fn check_codegen_with_empty_pool(path string, serial CgenModeOutput) {
-	default_mode := cgen_mode_generate(path, .empty, false)
+fn check_codegen_with_empty_pool(source string, serial CgenModeOutput) {
+	default_mode := cgen_mode_generate(source, .empty, false)
 	assert default_mode.code == serial.code
 	assert default_mode.literals == serial.literals
 	assert default_mode.fn_names == serial.fn_names
@@ -183,8 +181,8 @@ fn check_codegen_with_empty_pool(path string, serial CgenModeOutput) {
 	}
 }
 
-fn check_codegen_after_pool_launch_failure(path string, serial CgenModeOutput) {
-	failed := cgen_mode_generate(path, .failed, false)
+fn check_codegen_after_pool_launch_failure(source string, serial CgenModeOutput) {
+	failed := cgen_mode_generate(source, .failed, false)
 	assert failed.code == serial.code
 	assert failed.literals == serial.literals
 	assert failed.fn_names == serial.fn_names
@@ -200,11 +198,9 @@ fn test_one_job_codegen_keeps_a_lazy_pool_and_matches_explicit_serial() {
 	previous_jobs := os.getenv_opt('VJOBS')
 	os.setenv('VJOBS', '1', true)
 	defer { cgen_mode_restore_env('VJOBS', previous_jobs) }
-	path := os.join_path(os.vtmp_dir(), 'cgen_lazy_pool_${os.getpid()}.v')
-	os.write_file(path, cgen_mode_source()) or { panic(err) }
-	defer { os.rm(path) or {} }
-	serial := cgen_mode_generate(path, .lazy, true)
-	default_mode := cgen_mode_generate(path, .lazy, false)
+	source := cgen_mode_source()
+	serial := cgen_mode_generate(source, .lazy, true)
+	default_mode := cgen_mode_generate(source, .lazy, false)
 	assert serial.type_names_present
 	assert default_mode.type_names_present
 	assert serial.field_index_present
@@ -217,8 +213,8 @@ fn test_one_job_codegen_keeps_a_lazy_pool_and_matches_explicit_serial() {
 	assert default_mode.scoped
 }
 
-fn check_codegen_with_available_workers(path string, serial CgenModeOutput) {
-	available := cgen_mode_generate(path, .available, false)
+fn check_codegen_with_available_workers(source string, serial CgenModeOutput) {
+	available := cgen_mode_generate(source, .available, false)
 	assert available.code == serial.code
 	assert available.literals == serial.literals
 	assert available.fn_names == serial.fn_names
@@ -238,11 +234,9 @@ fn test_multijob_codegen_preserves_lazy_pool_creation() {
 	previous_jobs := os.getenv_opt('VJOBS')
 	os.setenv('VJOBS', '4', true)
 	defer { cgen_mode_restore_env('VJOBS', previous_jobs) }
-	path := os.join_path(os.vtmp_dir(), 'cgen_multijob_lazy_pool_${os.getpid()}.v')
-	os.write_file(path, cgen_mode_source()) or { panic(err) }
-	defer { os.rm(path) or {} }
-	serial := cgen_mode_generate(path, .lazy, true)
-	default_mode := cgen_mode_generate(path, .lazy, false)
+	source := cgen_mode_source()
+	serial := cgen_mode_generate(source, .lazy, true)
+	default_mode := cgen_mode_generate(source, .lazy, false)
 	assert default_mode.code == serial.code
 	assert default_mode.literals == serial.literals
 	assert !serial.pool_present

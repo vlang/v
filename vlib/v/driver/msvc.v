@@ -64,18 +64,18 @@ fn v3_msvc_link_flags(target_os string, is_shared bool, is_o bool, subsystem pre
 
 // msvc_cl_args translates the gcc-style arguments for V's generated C into arguments
 // for MSVC's `cl`. Options without an MSVC counterpart (warning selection, code
-// generation tuning like `-fwrapv`, or `-std=gnu11`) are dropped.
+// generation tuning like `-fwrapv`) are dropped. Standard selections are translated.
 fn msvc_cl_args(args []string, target_os string) []string {
-	return msvc_translate_cl_args(args, target_os, true)
+	return msvc_translate_cl_args(args, target_os, true, true)
 }
 
 // msvc_cl_object_args is msvc_cl_args for third-party C sources, which are compiled in
-// `cl`'s own default mode, as V1 did.
+// `cl`'s own default mode unless a standard was explicitly selected.
 fn msvc_cl_object_args(args []string, target_os string) []string {
-	return msvc_translate_cl_args(args, target_os, false)
+	return msvc_translate_cl_args(args, target_os, false, false)
 }
 
-fn msvc_translate_cl_args(args []string, target_os string, generated bool) []string {
+fn msvc_translate_cl_args(args []string, target_os string, generated bool, use_default_c11 bool) []string {
 	// `/bigobj`: the program is one translation unit with tens of thousands of functions.
 	mut compile := ['/nologo', '/volatile:ms', '/bigobj', '/MD']
 	if generated {
@@ -90,6 +90,8 @@ fn msvc_translate_cl_args(args []string, target_os string, generated bool) []str
 	mut is_shared := false
 	mut is_debug := false
 	mut has_cpp := false
+	mut selected_standard := ''
+	mut has_standard_selection := false
 	// The language that `-x` selects for the inputs after it, until `-x none`.
 	mut language := ''
 	mut i := 0
@@ -180,6 +182,25 @@ fn msvc_translate_cl_args(args []string, target_os string, generated bool) []str
 			compile << arg
 			continue
 		}
+		if arg.starts_with('/std:') {
+			has_standard_selection = true
+			selected_standard = arg
+			continue
+		}
+		if arg.starts_with('-std=') {
+			has_standard_selection = true
+			standard := arg.all_after('=')
+			selected_standard = if standard.contains('++') {
+				cxx_standard_flag_for_compiler(standard, false, 'cl')
+			} else {
+				if !pref.c_std_is_valid(standard) {
+					eprintln('error: unsupported MSVC language-standard option: ${arg}')
+					exit(1)
+				}
+				c_standard_flag_for_compiler(standard, false, 'cl', false, true)
+			}
+			continue
+		}
 		joined_language := c_joined_source_language(arg)
 		if joined_language.len > 0 {
 			language = joined_language
@@ -252,13 +273,19 @@ fn msvc_translate_cl_args(args []string, target_os string, generated bool) []str
 			// Another linker input, such as an extensionless library path.
 			inputs << arg
 		}
-		// Any other gcc-style option (`-W...`, `-f...`, `-m...`, `-std=...`, `-pthread`,
+		// Any other gcc-style option (`-W...`, `-f...`, `-m...`, `-pthread`,
 		// `-municode`, `-M...`) has no MSVC equivalent that V relies on.
+	}
+	if selected_standard != '' {
+		compile << selected_standard
 	}
 	if generated && !has_cpp {
 		// C11 mode also enables MSVC's conforming preprocessor. It defines `__STDC__`,
 		// which hides the POSIX names (`popen`, `fileno`, ...) that V calls.
-		compile << ['/std:c11', '/D_CRT_DECLARE_NONSTDC_NAMES=1']
+		if use_default_c11 && !has_standard_selection {
+			compile << '/std:c11'
+		}
+		compile << '/D_CRT_DECLARE_NONSTDC_NAMES=1'
 	}
 	if is_debug {
 		// `/Zi` would write the `vc140.pdb` of the working directory, which the `cl` runs of

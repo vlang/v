@@ -12,7 +12,7 @@ fn native_environment_keys(compiler string) []string {
 	return [
 		identity,
 		c_object_manifest_path('/cache', '/probe.o', compiler, [], target, mut stats),
-		c_link_plan_path('/cache', [], &flags, false, false, '', [], target, compiler, false, mut stats),
+		c_link_plan_path('/cache', [], &flags, '', '', false, '', [], target, compiler, false, mut stats),
 		c_object_cache_name('/probe.o', compiler, [], [], target, false, mut stats),
 		v3_cached_object_compile_signature(V3CachedObjectCompiler{}, 'c11', '', '', '', [], false, ''),
 	]
@@ -69,11 +69,15 @@ fn test_flag_object_rebuilds_when_header_search_environment_changes() ! {
 	}
 	mut args := ['-cc', compiler]
 	$if linux {
-		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			args << ['-gc', 'none']
 			$if glibc ? {
 				args << '-glibc'
 			}
+		}
+		if job == 'sanitize-address-clang-without-gc' {
+			args << ['-d', 'no_segfault_handler']
 		}
 	}
 	for name in ['CPATH', 'C_INCLUDE_PATH'] {

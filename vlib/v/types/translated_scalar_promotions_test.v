@@ -5,10 +5,15 @@ import os
 fn run_translated_scalar_compiler(args []string) os.Result {
 	mut command := [@VEXE]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			command << ['-gc', 'none']
 			$if glibc ? {
-				command << ['-d', 'glibc']
+				if job == 'sanitize-memory-clang' {
+					command << ['-d', 'glibc']
+				} else {
+					command << '-glibc'
+				}
 			}
 		}
 	}

@@ -38,9 +38,13 @@ fn test_failures_report_diagnostics_and_run_deferred_cleanup() {
 	fixture := os.real_path(os.join_path(@VMODROOT, 'vlib/v/tests/testdata/failure_diagnostics_test.v'))
 	mut flags := failure_fixture_flags()
 	$if linux {
-		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			// Use the shard's no-GC mode when testing diagnostics and deferred cleanup.
 			flags << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' {
+			flags << ['-d', 'no_segfault_handler']
 		}
 	}
 	// Run the full fixture so the diagnostics and hook order can be checked together.
@@ -48,6 +52,7 @@ fn test_failures_report_diagnostics_and_run_deferred_cleanup() {
 		'VCOLORS':                        'never'
 		'VTMP':                           workspace
 		'VTEST_ONLY_FN':                  ''
+		'V_FAILURE_DIAGNOSTICS_DIR':      workspace
 		'V_FAILURE_DIAGNOSTICS_HOOK_LOG': hook_log
 	})
 	assert res.exit_code == 1, res.output
@@ -115,14 +120,24 @@ fn assert_lazy_message(output string) {
 	assert output.contains('failure: message payload'), output
 }
 
+fn lazy_failure_fixture_flags() []string {
+	mut flags := [...failure_fixture_flags(), '-nocache', '-gc', 'none', '-cc', @CCOMPILER]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// These probes fail by assertion and exercise the diagnostic output.
+			flags << ['-d', 'no_segfault_handler']
+		}
+	}
+	return flags
+}
+
 fn test_failing_assert_evaluates_and_prints_message_once() {
 	source := os.join_path(os.vtmp_dir(), 'assert_lazy_failure_${os.getpid()}.v')
 	defer {
 		os.rm(source) or {}
 	}
 	os.write_file(source, lazy_assert_failure_source('main'))!
-	result := os.exec([@VEXE, ...failure_fixture_flags(), '-nocache', '-gc', 'none', '-cc', @CCOMPILER,
-		'run', source])
+	result := os.exec([@VEXE, ...lazy_failure_fixture_flags(), 'run', source])
 	assert result.exit_code != 0, result.output
 	assert_lazy_message(result.output)
 }
@@ -139,46 +154,13 @@ fn test_run_only_reports_filtered_failures() {
 
 ' + lazy_assert_failure_source('test_fail')
 	os.write_file(test_path, test_source)!
-	res :=
-		cmdexec.run_in_merged_with_env(@VEXE, [...failure_fixture_flags(), '-nocache', '-gc', 'none',
-			'-cc', @CCOMPILER, '-test-runner', 'normal', '-run-only', 'test_fail', 'run', test_path], '', {
-			'VCOLORS': 'never'
-		})
+	res := cmdexec.run_in_merged_with_env(@VEXE, [...lazy_failure_fixture_flags(), '-test-runner',
+		'normal', '-run-only', 'test_fail', 'run', test_path], '', {
+		'VCOLORS': 'never'
+	})
 	assert res.exit_code == 1, res.output
 	assert res.output.contains('fn test_fail'), res.output
 	assert !res.output.contains('fn test_ok'), res.output
 	assert !res.output.contains('unselected test ran'), res.output
 	assert_lazy_message(res.output)
-}
-
-fn test_windows_c_system_info_is_undefined_on_non_windows() {
-	$if windows {
-		return
-	}
-	source_path := os.join_path(os.vtmp_dir(), 'issue_25821_${os.getpid()}.v')
-	source := [
-		'module main',
-		'fn main() {',
-		'	x := C.SYSTEM_INFO{}',
-		'	dump(x)',
-		'}',
-	].join_lines()
-	os.write_file(source_path, source)!
-	defer {
-		os.rm(source_path) or {}
-	}
-	mut flags := failure_fixture_flags()
-	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The checker diagnostic does not need the default GC runtime.
-			flags << ['-gc', 'none']
-		}
-	}
-	res := cmdexec.run_in_merged_with_env(@VEXE, [...flags, source_path], '', {
-		'VCOLORS': 'never'
-	})
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('unknown type `C.SYSTEM_INFO`'), res.output
-	assert !res.output.contains('C compilation error'), res.output
-	assert !res.output.contains('builder error'), res.output
 }

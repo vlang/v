@@ -52,6 +52,12 @@ fn main() {
 			'-dump-c-flags', flags_path, '-o', output]
 		if production {
 			args << '-prod'
+			$if linux {
+				if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+					// The allocation counter needs ordinary C optimization.
+					args << ['-no-prod-options', '-cflags', '-O1']
+				}
+			}
 		}
 		args << source
 		// Clear the runner flags for the compiler process.

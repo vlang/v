@@ -689,6 +689,14 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 		supported_modes << if libc.output.contains('musl') { '-musl' } else { '-glibc' }
 	}
 	os.chdir(project)!
+	// Keep V in production mode for the forced-header inventory checks. Each
+	// configuration already uses -O0, so the ASan lane can also skip native LTO.
+	mut prod_flags := ['-prod', '-cflags', '-O0']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			prod_flags << '-no-prod-options'
+		}
+	}
 	mut builds := [][]string{}
 	for compiler in ['cc', 'clang', 'gcc', 'tcc'] {
 		if compiler == 'tcc' {
@@ -707,9 +715,7 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 				mut flags := ['-cc', compiler, '-gc', 'none', '-path', 'modules/../modules|@vlib',
 					'-file-list', '../shared support.v,../implementers']
 				if prod {
-					// Keep V in production mode for the inventory checks. The native
-					// optimization level is independent of the forced-header behavior.
-					flags << ['-prod', '-cflags', '-O0']
+					flags << prod_flags
 				}
 				flags << mode
 				if compiler == 'cc' && !prod { flags << ['-ldflags', '-L../libs -lanswer'] }
@@ -762,7 +768,7 @@ fn test_forced_headers_bypass_refresh_inventory_for_each_compiler_and_mode() ! {
 				mut flags := ['-cc', 'cc', '-gc', 'none', '-path', 'modules/../modules|@vlib',
 					'-cflags', '-I../include']
 				if prod {
-					flags << ['-prod', '-cflags', '-O0']
+					flags << prod_flags
 				}
 				command := if through_vtest {
 					[@VEXE, ...flags, 'test', '-run-only', selector, test_file]

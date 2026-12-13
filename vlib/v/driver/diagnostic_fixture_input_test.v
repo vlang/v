@@ -30,3 +30,12 @@ fn test_diagnostic_module_directory_uses_the_same_fixture_mode_as_vv_files() {
 	os.write_file(project_dir + '.out', 'application output')!
 	assert !input_is_legacy_diagnostic_fixture(project_dir)
 }
+
+fn test_building_v_detection_requires_compiler_entry_paths() {
+	assert input_implies_building_v(os.join_path(@VEXEROOT, 'cmd', 'v'))
+	assert input_implies_building_v(os.join_path(@VEXEROOT, 'cmd', 'v', 'v.v'))
+	assert input_implies_building_v(os.join_path(@VEXEROOT, 'vlib', 'v'))
+	assert input_implies_building_v(os.join_path(@VEXEROOT, 'vlib', 'v', 'v.v'))
+	assert !input_implies_building_v('v.v')
+	assert !input_implies_building_v(os.join_path(os.vtmp_dir(), 'ordinary_program', 'v.v'))
+}

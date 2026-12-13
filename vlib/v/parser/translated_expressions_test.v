@@ -5,6 +5,8 @@ import time
 import v.flat
 import v.pref
 
+const translated_sizeof_padding = ['module main\n//', u8(` `).repeat(70_000), '\n'].join('')
+
 fn translated_sizeof_compiler(compares_c_output bool) []string {
 	mut args := [@VEXE]
 	no_gc_job := $if linux {
@@ -12,7 +14,11 @@ fn translated_sizeof_compiler(compares_c_output bool) []string {
 	} $else {
 		false
 	}
-	if no_gc_job {
+	// vtest-self removes VFLAGS before running tests. Keep the nested Ubuntu musl
+	// compiler and GC settings consistent with the outer test invocation.
+	if os.getenv('V_CI_UBUNTU_MUSL') != '' {
+		args << ['-cc', 'musl-gcc', '-gc', 'none', '-d', 'use_bundled_libgc']
+	} else if no_gc_job {
 		args << ['-gc', 'none']
 		if compares_c_output {
 			args << ['-cc', @CCOMPILER]
@@ -29,9 +35,6 @@ fn translated_sizeof_compiler(compares_c_output bool) []string {
 }
 
 fn test_translated_expressions_and_file_scope() {
-	root := os.join_path(os.vtmp_dir(), 'translated_expressions_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
 	mut p := Parser.new(pref.new_preferences())
 	source := 'const translated_regs = [3, 12, 13]!
 fn main() {
@@ -54,13 +57,9 @@ fn main() {
  _ = result
 }
 '
-	translated := os.join_path(root, 'translated.v')
-	os.write_file(translated, '@[translated]\nmodule main\n' + source)!
-	p.parse_file(translated)
+	p.parse_text('translated.v', '@[translated]\nmodule main\n' + source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
-	ordinary := os.join_path(root, 'ordinary.v')
-	os.write_file(ordinary, 'module main\nfn main() {\nif if true {}\nprintln(13 - - -5)\n}\n')!
-	p.parse_file(ordinary)
+	p.parse_text('ordinary.v', 'module main\nfn main() {\nif if true {}\nprintln(13 - - -5)\n}\n')
 	assert p.diagnostics.any(it.message.contains('did you write `if` twice'))
 	assert p.diagnostics.any(it.message == 'invalid expression: unexpected token `-`')
 }
@@ -88,7 +87,7 @@ const LaterRegs = [3, 12, 13]!
 ')!
 	// Cross the dispatch threshold so the first pass also exercises worker batches.
 	for name in ['padding_a.v', 'padding_b.v'] {
-		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
+		os.write_file(os.join_path(root, name), translated_sizeof_padding)!
 	}
 	for flags in ['', '-no-parallel'] {
 		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-check', root])
@@ -309,11 +308,11 @@ $if feature ? {
 }
 ')!
 	for name in ['padding_a.v', 'padding_b.v'] {
-		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
+		os.write_file(os.join_path(root, name), translated_sizeof_padding)!
 	}
-	for flags in ['', '-d feature', '-no-parallel', '-no-parallel -d feature'] {
-		result := os.exec([...translated_sizeof_compiler(false),
-			...(os.split_args(flags) or { panic(err) }), '-enable-globals', 'run', root])
+	compiler := translated_sizeof_compiler(false)
+	for flags in [[]string{}, ['-d', 'feature'], ['-no-parallel'], ['-no-parallel', '-d', 'feature']] {
+		result := os.exec([...compiler, ...flags, '-enable-globals', 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -563,7 +562,8 @@ $match @FILE {
 	}
 	assert !p.translated_sizeof_const_names[p.translated_sizeof_declaration_key('Item')]
 	assert p.translated_sizeof_const_names[p.translated_sizeof_declaration_key('OtherRegs')]
-	single := os.exec([...translated_sizeof_compiler(false), 'run', main_file])
+	compiler := translated_sizeof_compiler(false)
+	single := os.exec([...compiler, 'run', main_file])
 	assert single.exit_code == 0, single.output
 	write_translated_sizeof_lowercase_case(root)!
 	os.write_file(main_file, source.replace_once('fn main()', 'fn check_matches()'))!
@@ -572,24 +572,20 @@ $match @FILE {
 	os.write_file(later_file, '@[translated]\nmodule main\n' + declarations.replace('__DECL_FILE__',
 		later_file.replace('\\', '\\\\').replace('"', '\\"')))!
 	for name in ['padding_a.v', 'padding_b.v'] {
-		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
+		os.write_file(os.join_path(root, name), translated_sizeof_padding)!
 	}
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([...translated_sizeof_compiler(false),
-			...(os.split_args(flags) or { panic(err) }), 'run', root])
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := os.exec([...compiler, ...flags, 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
 
 fn test_translated_sizeof_ignores_constants_from_other_modules() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_modules_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	dependency := os.join_path(root, 'dependency.v')
-	main_file := os.join_path(root, 'main.v')
-	os.write_file(dependency, 'module dependency\npub const item = [1, 2]!\n')!
-	os.write_file(main_file, '@[translated]\nmodule main\ntype item = int\nfn main() { assert sizeof(item) == sizeof(int) }\n')!
+	dependency := 'dependency.v'
+	main_file := 'main.v'
 	mut p := Parser.new(pref.new_preferences())
+	p.preload_source(dependency, 'module dependency\npub const item = [1, 2]!\n')
+	p.preload_source(main_file, '@[translated]\nmodule main\ntype item = int\nfn main() { assert sizeof(item) == sizeof(int) }\n')
 	p.parse_file(dependency)
 	p.parse_file(main_file)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -600,17 +596,16 @@ fn test_translated_sizeof_ignores_constants_from_other_modules() {
 }
 
 fn test_translated_postfix_before_complex_dereference_assignments() {
-	root := os.join_path(os.vtmp_dir(), 'translated_deref_assignment_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	for target in ['*state.dst++', '*state.dst[0]++', '*(state.dst)++', '*targets[0]++',
-		'*get_target()++', '*(*cursor)++', '*dst'] {
-		main_file := os.join_path(root, 'main.v')
-		os.write_file(main_file, '@[translated]\nmodule main\nfn main() {\nch := *src++\n${target} = ch\n}\n')!
-		mut p := Parser.new(pref.new_preferences())
-		p.parse_file(main_file)
-		assert p.diagnostics.len == 0, '${target}: ${p.diagnostics}'
+	targets := ['*state.dst++', '*state.dst[0]++', '*(state.dst)++', '*targets[0]++', '*get_target()++',
+		'*(*cursor)++', '*dst']
+	mut source := '@[translated]\nmodule main\n'
+	for i, target in targets {
+		source += 'fn check_${i}() {\nch := *src++\n${target} = ch\n}\n'
 	}
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('translated_deref_assignment.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	assert a.nodes.count(it.kind == .fn_decl) == targets.len
 }
 
 const translated_sizeof_local_source = 'const c_record = [1, 2]!
@@ -632,13 +627,8 @@ fn other() {
 '
 
 fn test_translated_sizeof_function_local_types_keep_their_scope() ! {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_local_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, '@[translated]\nmodule main\n' + translated_sizeof_local_source)!
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
+	p.parse_text('translated_sizeof_local.v', '@[translated]\nmodule main\n' + translated_sizeof_local_source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	sizes := p.a.nodes.filter(it.kind == .sizeof_expr)
 	assert sizes[0].value_text().contains('c_record@local@')
@@ -650,27 +640,24 @@ fn test_translated_sizeof_function_local_types_keep_their_scope() ! {
 }
 
 fn test_translated_sizeof_declaration_cache_is_scoped_and_refreshed() {
-	root := os.join_path(os.vtmp_dir(), 'translated_sizeof_cache_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
+	sources := []string{len: 8, init: '@[translated]\nmodule main\nfn use_${index}() { _ = sizeof(c_value) }\n'}
 	mut p := Parser.new(pref.new_preferences())
 	for module_index in 0 .. 2 {
-		dir := os.join_path(root, 'module_${module_index}')
-		os.mkdir_all(dir)!
-		mut paths := []string{}
-		for i in 0 .. 8 {
+		dir := 'module_${module_index}'
+		mut paths := []string{cap: sources.len + 1}
+		for i, source in sources {
 			path := os.join_path(dir, 'use_${i}.v')
-			os.write_file(path, '@[translated]\nmodule main\nfn use_${i}() { _ = sizeof(c_value) }\n')!
+			p.preload_source(path, source)
 			paths << path
 		}
 		declaration := os.join_path(dir, 'declaration.v')
 		paths << declaration
 		for is_type in [true, false] {
-			os.write_file(declaration, if is_type {
+			p.preload_source(declaration, if is_type {
 				'module main\nstruct c_value { value int }\n'
 			} else {
 				'module main\nconst c_value = 7\n'
-			})!
+			})
 			start := p.a.nodes.len
 			p.parse_files(paths)
 			assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -814,10 +801,11 @@ fn check_qualified() {
 fn main() { check_enum_same(); check_enum_sibling(); check_qualified() }
 ')!
 	for name in ['padding_a.v', 'padding_b.v'] {
-		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
+		os.write_file(os.join_path(root, name), translated_sizeof_padding)!
 	}
+	compiler := translated_sizeof_compiler(false)
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([...translated_sizeof_compiler(false), ...flags, 'run', root])
+		result := os.exec([...compiler, ...flags, 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
@@ -919,7 +907,7 @@ fn test_translated_sizeof_selects_deferred_header_constant_or_type() {
 	path := os.join_path(root, 'a.c.v')
 	later := os.join_path(root, 'z.c.v')
 	for name in ['padding_a.v', 'padding_b.v'] {
-		os.write_file(os.join_path(root, name), 'module main\n//' + ' '.repeat(70000) + '\n')!
+		os.write_file(os.join_path(root, name), translated_sizeof_padding)!
 	}
 	mut header := '#include <stdint.h>\n'
 	mut constants := ''
@@ -1022,9 +1010,9 @@ fn test_translated_sizeof_selects_deferred_global_or_type() {
 		}
 	}
 	os.write_file(path, source + 'fn main() { ${calls.join('; ')} }\n')!
+	compiler := translated_sizeof_compiler(false)
 	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([...translated_sizeof_compiler(false), ...flags, '-enable-globals', 'run',
-			path])
+		result := os.exec([...compiler, ...flags, '-enable-globals', 'run', path])
 		assert result.exit_code == 0, result.output
 	}
 }

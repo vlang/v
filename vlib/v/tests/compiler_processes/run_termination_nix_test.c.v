@@ -7,21 +7,42 @@ fn run_signal_fixture_flags() []string {
 	mut flags := ['-nocache', '-gc', 'none']
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The signal fixtures run against the Ubuntu shard's glibc.
-			flags << ['-d', 'glibc']
+			// The Ubuntu fixtures exercise SIGHUP and SIGTERM on glibc.
+			flags << ['-d', 'glibc', '-d', 'no_segfault_handler']
 		}
 	}
 	return flags
 }
 
+fn wait_for_signal_fixture_pid(mut process os.Process, ready string) int {
+	deadline := time.now().add(45 * time.second)
+	for {
+		if os.exists(ready) {
+			report := os.read_file(ready) or { '' }
+			// The file can be visible before the child finishes writing it.
+			if report.ends_with('\n') {
+				return report.int()
+			}
+		}
+		if !process.is_alive() || time.now() >= deadline {
+			return 0
+		}
+		time.sleep(10 * time.millisecond)
+	}
+}
+
 fn test_run_and_inline_forward_termination_and_clean_files() ! {
+	msan := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
 	for signal_number in [1, 15] {
 		for inline in [false, true] {
+			// Both entry points use the same relay. Pair SIGHUP with inline input
+			// and SIGTERM with file input in MemorySanitizer.
+			if msan && inline != (signal_number == 1) { continue }
 			root := os.join_path(os.vtmp_dir(), 'run_signal_${os.getpid()}_${time.now().unix_nano()}')
 			os.mkdir_all(root)!
 			defer { os.rmdir_all(root) or {} }
 			ready := os.join_path(root, 'ready')
-			program := "import os\nimport time\nfn main() { os.write_file('${ready}', os.getpid().str()) or { panic(err) }; time.sleep(30 * time.second) }\n"
+			program := "import os\nimport time\nfn main() { os.write_file('${ready}', os.getpid().str() + '\\n') or { panic(err) }; time.sleep(30 * time.second) }\n"
 			mut args := run_signal_fixture_flags()
 			if inline {
 				args << ['-e', program]
@@ -44,12 +65,8 @@ fn test_run_and_inline_forward_termination_and_clean_files() ! {
 				process.wait()
 				process.close()
 			}
-			deadline := time.now().add(45 * time.second)
-			for !os.exists(ready) && process.is_alive() && time.now() < deadline {
-				time.sleep(10 * time.millisecond)
-			}
-			assert os.exists(ready), 'child did not become ready'
-			child_pid := os.read_file(ready)!.int()
+			child_pid := wait_for_signal_fixture_pid(mut process, ready)
+			assert child_pid > 0, 'child did not report its PID'
 			mut child_completed := false
 			defer {
 				if !child_completed { C.kill(child_pid, 9) }
@@ -684,7 +701,7 @@ fn test_run_group_signal_reaches_nonterminating_child_once() ! {
 		helper := os.join_path(root, 'counter.c')
 		source := os.join_path(root, 'main.c.v')
 		os.write_file(helper, run_signal_counter_source)!
-		os.write_file(source, "import os\nimport time\n#flag ${helper}\nfn C.run_signal_counter_install(i32) i32\nfn C.run_signal_counter_get() i32\nfn C.run_signal_counter_continues() i32\nfn main() { assert C.run_signal_counter_install(i32(os.args[1].int())) == 0; os.write_file(os.args[2], os.getpid().str())!; _ = os.input(''); for C.run_signal_counter_get() == 0 { time.sleep(time.millisecond) }; os.write_file(os.args[3], C.run_signal_counter_get().str() + ',' + C.run_signal_counter_continues().str())! }\n")!
+		os.write_file(source, "import os\nimport time\n#flag ${helper}\nfn C.run_signal_counter_install(i32) i32\nfn C.run_signal_counter_get() i32\nfn C.run_signal_counter_continues() i32\nfn main() { assert C.run_signal_counter_install(i32(os.args[1].int())) == 0; os.write_file(os.args[2], os.getpid().str() + '\\n')!; _ = os.input(''); for C.run_signal_counter_get() == 0 { time.sleep(time.millisecond) }; os.write_file(os.args[3], C.run_signal_counter_get().str() + ',' + C.run_signal_counter_continues().str())! }\n")!
 		mut process := os.new_process(@VEXE)
 		process.use_pgroup = true
 		process.set_work_folder(root)
@@ -699,12 +716,8 @@ fn test_run_group_signal_reaches_nonterminating_child_once() ! {
 			process.wait()
 			process.close()
 		}
-		deadline := time.now().add(45 * time.second)
-		for !os.exists(ready) && process.is_alive() && time.now() < deadline {
-			time.sleep(10 * time.millisecond)
-		}
-		assert os.exists(ready), 'run process did not become ready'
-		child_pid = os.read_file(ready)!.int()
+		child_pid = wait_for_signal_fixture_pid(mut process, ready)
+		assert child_pid > 0, 'run process did not report its PID'
 		assert C.kill(-process.pid, signal_number) == 0
 		process.stdin_write('done\n')
 		stop_deadline := time.now().add(10 * time.second)

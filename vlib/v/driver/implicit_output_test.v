@@ -34,11 +34,15 @@ fn implicit_output_compile(args []string) os.Result {
 	cc := $if windows { 'gcc' } $else { 'cc' }
 	mut command := ['-no-retry-compilation', '-nocache', '-cc', cc]
 	$if linux {
-		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
 			command << ['-gc', 'none']
 			$if glibc ? {
 				command << ['-d', 'glibc']
 			}
+		}
+		if job == 'sanitize-address-clang-without-gc' {
+			command << ['-d', 'no_segfault_handler']
 		}
 	}
 	command << args

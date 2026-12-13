@@ -36,12 +36,16 @@ fn test_cache_restart_cleans_its_first_build_directory() ! {
 
 fn run_cache_restart_probe(root string, cache string, source string, expected string) ! {
 	mut args := []string{}
-	if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+	job := os.getenv('GITHUB_JOB')
+	if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 		// Exercise the cache restarts without building or linking Boehm GC.
 		args << ['-gc', 'none']
 		$if linux {
 			// The Ubuntu shard uses glibc, so the child can skip libc detection.
 			args << ['-d', 'glibc']
+			if job == 'sanitize-memory-clang' {
+				args << ['-d', 'no_segfault_handler']
+			}
 		}
 	}
 	args << ['run', source]

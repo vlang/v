@@ -61,8 +61,8 @@ pub fn unused() string {
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
 		if job == 'sanitize-memory-clang' {
-			// Use the Ubuntu shard's GC mode and libc for the linked executable.
-			build_args << ['-gc', 'none', '-d', 'glibc']
+			// Use the Ubuntu shard's GC mode and libc and omit the signal handler.
+			build_args << ['-gc', 'none', '-d', 'glibc', '-d', 'no_segfault_handler']
 		} else if job == 'sanitize-address-clang-without-gc' {
 			build_args << ['-gc', 'none']
 			$if glibc ? {

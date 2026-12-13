@@ -108,9 +108,12 @@ fn main() {
 ')!
 	// Cached cross builds also link native helper objects; the embedded installer
 	// must not export a second copy of the native signal-handler symbol.
+	cache := os.join_path(root, 'cache')
 	for _ in 0 .. 2 {
-		cached := cmdexec.run('env', ['V3CACHE=${os.join_path(root, 'cache')}', @VEXE, '-cc', cc,
-			'-gc', 'none', '-prealloc', '-os', 'cross', 'run', source])
+		cached := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', cc, '-gc', 'none', '-prealloc',
+			'-os', 'cross', 'run', source], '', {
+			'V3CACHE': cache
+		})
 		assert cached.exit_code == 0, cached.output
 		assert cached.output.trim_space() == 'portable', cached.output
 	}

@@ -106,8 +106,11 @@ fn test_cached_generic_panic_keeps_its_source_position() {
 			compiler_flags << ['-gc', 'none']
 		}
 		if job == 'sanitize-memory-clang' || asan_glibc {
-			// Keep the inferred define order to share the module cache.
+			// Use the shard's libc choice throughout the fixture.
 			compiler_flags << '-glibc'
+		}
+		if job == 'sanitize-memory-clang' {
+			compiler_flags << ['-d', 'no_segfault_handler']
 		}
 	}
 	root := os.join_path(vtmp_folder, 'generic_module')
@@ -126,11 +129,10 @@ fn test_cached_generic_panic_keeps_its_source_position() {
 	// The cold build caches `probe`. The warm build specializes its functions
 	// from the cached header.
 	cases := {
-		'probe.fail[int](3)':                      11
-		"probe.fail[string]('s')":                 11
-		"probe.fail_spaced[string]('s')":          19
-		'probe.fail_commented[f64](1.5)':          27
-		"println(probe.length_of[string]('abc'))": 0
+		'probe.fail[int](3)':             11
+		"probe.fail[string]('s')":        11
+		"probe.fail_spaced[string]('s')": 19
+		'probe.fail_commented[f64](1.5)': 27
 	}
 	calls := cases.keys()
 	cold := compile_generic_panic_fixture(root, environment, compiler_flags, 'cold', 'import probe
@@ -140,7 +142,7 @@ fn main() {
 	${calls[0]}
 }
 ')
-	// The warm cases share one binary. Run it separately for each panic.
+	// Each warm run checks the generic from b.v before triggering its panic.
 	mut branches := []string{cap: calls.len - 1}
 	for i in 1 .. calls.len {
 		branches << "\t\t'${i}' { ${calls[i]} }"
@@ -149,6 +151,7 @@ fn main() {
 
 fn main() {
 	println(probe.ok())
+	assert probe.length_of[string]('abc') == 3
 	match arguments()[1] {
 ${branches.join('\n')}
 		else { panic('unknown test case') }
@@ -159,10 +162,6 @@ ${branches.join('\n')}
 		args := if i == 0 { [cold] } else { [warm, i.str()] }
 		result := cmdexec.run_in_merged_with_env(args[0], args[1..], '', environment)
 		line := cases[call]
-		if line == 0 {
-			assert result.exit_code == 0, result.output
-			continue
-		}
 		assert result.exit_code == 1, result.output
 		assert result.output.contains('     at: ${module_path}:${line} in probe.fail'), result.output
 	}
@@ -184,7 +183,7 @@ fn compile_generic_panic_fixture(root string, environment map[string]string, com
 	os.write_file(source_path, source) or { panic(err) }
 	mut args := compiler_flags.clone()
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		if os.getenv('GITHUB_JOB') in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			// These fixtures check the panic site reported before the backtrace.
 			args << ['-d', 'no_backtrace']
 		}

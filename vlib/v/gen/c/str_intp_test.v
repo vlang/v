@@ -155,7 +155,13 @@ fn main() {
 		}
 	}
 	for mode in modes {
-		compiled := cmdexec.run(@VEXE, [...compiler_flags, ...mode, source])
+		mut flags := [...compiler_flags, ...mode]
+		$if linux {
+			if '-nocache' in mode && os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+				flags << ['-d', 'no_segfault_handler']
+			}
+		}
+		compiled := cmdexec.run(@VEXE, [...flags, source])
 		assert compiled.exit_code == 0, '${mode}: ${compiled.output}'
 		if '-parallel-cc' in mode {
 			// Opaque header ownership requires the single-unit fallback.
@@ -230,7 +236,7 @@ fn test_lowered_string_join_keeps_source_identifiers_out_of_its_temporary_namesp
 	a.children << part
 	a.children << part
 	mut tc := types.TypeChecker.new(&a)
-	tc.cur_scope.insert(name, types.Type(types.string_))
+	tc.cur_scope.insert_id(flat.source_type_id(name), name, types.Type(types.string_))
 	mut g := FlatGen.new()
 	g.a = &a
 	g.tc = &tc

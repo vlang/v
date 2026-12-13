@@ -275,11 +275,13 @@ fn definition_query(tc TestCase) string {
 	return '${test_file}:${tc.line}:gd^${tc.col}'
 }
 
-fn request_definitions(queries string) os.Result {
-	mut args := [@VEXE, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
+fn request_definitions(queries string, flags ...string) os.Result {
+	mut args := [@VEXE, ...flags, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
 		queries, test_file]
 	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
 			args.insert(1, '-glibc')
 		}
 	}
@@ -288,7 +290,8 @@ fn request_definitions(queries string) os.Result {
 
 fn test_goto_definition_single_query() {
 	tc := test_cases[0]
-	result := request_definitions(definition_query(tc))
+	// Only the batched queries need the definition of builtin string.
+	result := request_definitions(definition_query(tc), '-no-builtin')
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == tc.expected
 }

@@ -56,7 +56,12 @@ fn main() {
 	_ = int(value)
 }
 ')!
-	compiler := c_scalar_cast_compiler_args()
+	mut compiler := c_scalar_cast_compiler_args()
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			compiler << '-glibc'
+		}
+	}
 	for flags in [[]string{}, ['-no-parallel', '-nocache']] {
 		result := os.exec([...compiler, ...flags, '-check', source])
 		assert result.exit_code != 0, result.output
