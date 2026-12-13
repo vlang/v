@@ -32,6 +32,7 @@ fn test_calling_conventions_reach_callback_types_and_function_declarators() {
 	assert code.contains('${plain_name} plain = default_callback;')
 	assert code.contains('${plain_name} inferred_std = std_callback_callback_adapter_')
 	assert code.contains('${plain_name} inferred_fast = fast_callback_callback_adapter_')
+	assert code.contains('${plain_name} inferred_external = std_external_callback_adapter_')
 	assert code.contains('u32 default_callback(u32 value);')
 	assert code.contains('u32 default_callback(u32 value) {')
 	for convention in ['stdcall', 'fastcall', 'cdecl'] {
@@ -57,8 +58,8 @@ fn test_calling_conventions_reach_callback_types_and_function_declarators() {
 	// The C externs need only prototypes in this fixture. Run its V callbacks
 	// separately, so the executable does not require a foreign object to link.
 	mut source := os.read_file(fixture)!
-	for call in ['C.std_external(1)', 'C.fast_external(fast)', 'C.cdecl_external(1)',
-		'C.int_external(int_callback)'] {
+	for call in ['inferred_external := C.std_external', 'inferred_external(1)', 'C.std_external(1)',
+		'C.fast_external(fast)', 'C.cdecl_external(1)', 'C.int_external(int_callback)'] {
 		source = source.replace(call, '')
 	}
 	runtime_source := os.join_path(root, 'runtime.v')

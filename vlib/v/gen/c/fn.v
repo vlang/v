@@ -13943,9 +13943,10 @@ fn (mut g FlatGen) ensure_callback_userdata_wrapper(actual_name string, actual t
 	actual_ret_ct := g.callback_c_type(actual.return_type)
 	expected_ret_ct := g.callback_expected_return_c_type(expected.return_type, expected_c_abi)
 	expected_callconv := naming.fn_ptr_callconv(expected_c_abi)
-	mut actual_callconv := expected_callconv
-	if !actual_name.starts_with('C.') {
-		actual_callconv = ''
+	mut actual_callconv := ''
+	if actual_name.starts_with('C.') {
+		actual_callconv = g.c_decl_callconvs[actual_name] or { expected_callconv }
+	} else {
 		module_name := if actual_name.contains('.') {
 			actual_name.all_before_last('.')
 		} else {

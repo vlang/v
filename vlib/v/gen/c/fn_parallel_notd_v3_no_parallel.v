@@ -3976,6 +3976,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		global_inits:                       g.global_inits
 		global_init_order:                  g.global_init_order
 		c_decl_abi_names:                   g.c_decl_abi_names
+		c_decl_callconvs:                   g.c_decl_callconvs
 		c_extern_forced_decls:              g.c_extern_forced_decls
 		export_c_abi_decls:                 g.export_c_abi_decls
 		main_export_owners:                 g.main_export_owners

@@ -86,6 +86,8 @@ fn main() {
 	assert nested(std)(1) == 2
 	assert exported_callback(1) == 6
 	assert int_callback(1) == 2
+	inferred_external := C.std_external
+	inferred_external(1)
 	C.std_external(1)
 	C.fast_external(fast)
 	C.cdecl_external(1)

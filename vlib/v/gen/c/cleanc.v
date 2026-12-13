@@ -1124,6 +1124,7 @@ mut:
 	decl_attrs                    map[int][]string
 	decl_attrs_by_source_position map[u64][]string
 	c_decl_abi_names              map[string]string
+	c_decl_callconvs              map[string]string
 	c_extern_forced_decls         map[string]bool
 	export_c_abi_decls            map[string]flat.NodeId
 	main_export_owners            map[string][]string
@@ -2113,6 +2114,7 @@ pub fn FlatGen.new() FlatGen {
 		decl_attrs:                         map[int][]string{}
 		decl_attrs_by_source_position:      map[u64][]string{}
 		c_decl_abi_names:                   map[string]string{}
+		c_decl_callconvs:                   map[string]string{}
 		c_extern_forced_decls:              map[string]bool{}
 		export_c_abi_decls:                 map[string]flat.NodeId{}
 		main_export_owners:                 map[string][]string{}
@@ -4364,6 +4366,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.decl_attrs.clear()
 	g.decl_attrs_by_source_position.clear()
 	g.c_decl_abi_names.clear()
+	g.c_decl_callconvs.clear()
 	g.c_extern_forced_decls.clear()
 	g.export_c_abi_decls.clear()
 	g.main_export_owners.clear()
@@ -13556,6 +13559,9 @@ fn (mut g FlatGen) index_c_decl_attributes(target_idx int, module_name string, a
 		raw_name := target.value.trim_string_left('C.')
 		qualified := qualify_name_in_module(module_name, raw_name)
 		names := [raw_name, 'C.${raw_name}', qualified, g.cname(raw_name), g.cname(qualified)]
+		if callconv := cgen_decl_attr_arg(attrs, 'callconv') {
+			g.c_decl_callconvs['C.${raw_name}'] = callconv
+		}
 		if abi_name := cgen_decl_attr_arg(attrs, 'c') {
 			for name in names {
 				g.c_decl_abi_names[name] = abi_name
