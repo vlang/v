@@ -1,11 +1,13 @@
+import json2
+import os
+import v.cmdexec
+import v.tempname
+
 // Tests for where `err` exists. An `or {}` block names its error `err`, and so
 // does the `else` block right after an `if x := call() {` guard; anywhere else
 // `err` is an undefined identifier, unless the program declares something with
 // that name. V3 used to accept `err` everywhere as an `IError`: the program
 // passed `v -check` and then failed in the C compiler, where no `err` exists.
-import json2
-import os
-
 const prelude = "module main
 
 import os
@@ -230,4 +232,53 @@ fn test_err_in_the_or_block_of_an_instance_of_a_generic_function() {
 	result := build_program('generic_or', generic_or_block)
 	assert result.exit_code == 0, result.output
 	assert !result.output.contains(': error: '), result.output
+}
+
+fn test_unwrapped_values_cannot_be_compared_with_none() {
+	dir := os.join_path(os.vtmp_dir(), 'unwrapped_none_${tempname.unique_token()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'main.v')
+	output := os.join_path(dir, 'main.c')
+	for expression in ['maybe()? == none', 'none == maybe()?', 'maybe()? != none', 'none != maybe()?',
+		'maybe()? == (none)', '(none) != maybe()?', '(maybe() or { 0 }) == none', 'required()! == none'] {
+		for statement in ['assert ${expression}', 'if ${expression} { println("absent") }'] {
+			os.write_file(path, 'fn maybe() ?int { return 1 }
+fn required() !int { return 1 }
+fn main() { ${statement} }
+')!
+			result := cmdexec.run(@VEXE, ['-gc', 'none', '-nocache', '-o', output, path])
+			assert result.exit_code != 0, '${statement}: ${result.output}'
+			assert result.output.contains('cannot compare with `none`'), result.output
+			assert result.output.contains('is not an Option'), result.output
+			assert !os.exists(output), 'the checker must reject the expression before C generation'
+		}
+	}
+}
+
+fn test_wrapped_options_still_compare_with_none() {
+	dir := os.join_path(os.vtmp_dir(), 'wrapped_none_${tempname.unique_token()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'main.v')
+	os.write_file(path, 'fn maybe(present bool) ?int {
+	if present { return 7 }
+	return none
+}
+fn main() {
+	assert maybe(false) == none
+	assert none == maybe(false)
+	assert maybe(true) != none
+	assert none != maybe(true)
+	assert maybe(false) == (none)
+	assert (none) != maybe(true)
+	value := maybe(true)
+	if value != none {
+		assert value != none
+		assert value != (none)
+	}
+}
+')!
+	result := cmdexec.run(@VEXE, ['-gc', 'none', '-nocache', 'run', path])
+	assert result.exit_code == 0, result.output
 }
