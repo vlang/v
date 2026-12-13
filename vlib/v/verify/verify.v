@@ -87,6 +87,7 @@ struct Value {
 	element_type    Scalar
 	length          string
 	fixed_length    int = -1
+	text_parts      int
 }
 
 struct Binding {
@@ -147,7 +148,7 @@ mut:
 // word_bits is the target width of V's int, either 32 or 64. Unsupported syntax,
 // including syntax in unreachable branches, is an error. No solver is run here.
 // Callers must also use V's checker and enforce every obligation's dependencies before
-// claiming verification. Functions are emitted in dependency order; recursion is rejected.
+// claiming verification. Direct recursion requires a decreasing integer parameter.
 pub fn generate(file string, source string, word_bits int) !Program {
 	if word_bits !in [32, 64] {
 		return error('verification requires a 32-bit or 64-bit int target')
@@ -350,7 +351,13 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	}
 	node := g.a.node(id)
 	match node.kind {
-		.index_assign { g.map_assignment(node, mut state)! }
+		.index_assign {
+			if g.assigns_map_element(node, state) {
+				g.map_assignment(node, mut state)!
+			} else {
+				g.write_element(node, mut state)!
+			}
+		}
 		.decl_assign, .assign, .selector_assign {
 			g.assignment(node, mut state)!
 		}
@@ -421,6 +428,10 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 			state.path = 'false'
 		}
 		.expr_stmt {
+			if node.children_count == 1 && is_append(g.a.child_node(node, 0)) {
+				g.append_element(g.a.child_node(node, 0), mut state)!
+				return
+			}
 			if node.children_count != 1 || g.a.child_node(node, 0).kind != .call {
 				return g.failure(node, 'unsupported expression statement')
 			}
@@ -463,8 +474,8 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 		if value.typ == .dictionary && g.a.child_node(node, 1).kind != .map_init {
 			return g.failure(node, 'map aliases are unsupported')
 		}
-		if value.typ in [.array, .text] && (node.is_mut || lhs.is_mut) {
-			return g.failure(node, 'mutable arrays and strings are unsupported')
+		if value.typ == .array && value.fixed_length < 0 {
+			g.check_array_source(g.a.child(node, 1), node.is_mut || lhs.is_mut, state)!
 		}
 		state.bindings[lhs.value] = Binding{
 			value:  g.stored_value(value)
@@ -480,6 +491,18 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	}
 	if previous.value.typ == .dictionary {
 		return g.failure(node, 'whole map assignment is unsupported')
+	}
+	if previous.value.typ in [.array, .text] && g.in_value_branch {
+		return g.failure(node, 'sequence mutations inside value branches are unsupported')
+	}
+	if previous.value.typ == .array {
+		if node.op != .assign || value.typ != .array || value.element_type != previous.value.element_type
+			|| value.fixed_length != previous.value.fixed_length {
+			return g.failure(node, 'array assignment requires matching element types and shape')
+		}
+		if value.fixed_length < 0 { g.check_array_source(g.a.child(node, 1), true, state)! }
+		state.bindings[lhs.value] = Binding{ value: value, is_mut: true }
+		return
 	}
 	if previous.value.typ == .record {
 		if node.op != .assign || value.record_name != previous.value.record_name {
@@ -570,8 +593,10 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 			g.merge_map(node, condition, original.value, left.value, right.value)!
 		} else if original.value.typ == .record {
 			g.merge_record(condition, left.value, right.value)
-		} else if left.value.term == right.value.term {
+		} else if left.value.term == right.value.term && left.value.length == right.value.length {
 			left.value
+		} else if original.value.typ in [.array, .text] {
+			g.merge_sequence(node, condition, left.value, right.value)!
 		} else {
 			g.define('(ite ${condition} ${left.value.term} ${right.value.term})',
 				original.value.typ)

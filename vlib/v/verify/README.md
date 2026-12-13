@@ -1,7 +1,8 @@
 # verify
 
 `v.verify` generates and solves verification conditions for contracts, assertions,
-arithmetic safety, indexed reads, local maps and scalar Option and Result calls in `v verify`.
+arithmetic safety, recursive descent, indexed reads and writes, local maps and scalar Option and
+Result calls in `v verify`.
 
 Map lookups track presence separately from the value. The verifier expands fallible callees
 with the actual arguments and checks handlers under the corresponding success or failure
@@ -42,8 +43,11 @@ skips functions containing inclusive `...` loops and their callers. V rejects th
 during ordinary compilation.
 
 Functions are checked under their `requires` clauses; `ensures` conditions bind `result`
-or the named scalar return slots at
-each return. Calls prove preconditions and use the callee's postconditions.
+or the named scalar return slots at each return. Calls prove preconditions and use the callee's
+postconditions.
+Direct recursive calls must decrease the first integer parameter and keep it nonnegative.
+They use the same function's postconditions by induction. A self-call does not add a circular
+dependency. The decrease and body obligations must all succeed.
 Obligations are emitted in callee-first order. An obligation's `dependencies` identify
 functions whose checks must all succeed before a caller's proof can be accepted. An isolated
 caller query is conditional on those dependencies, not an unconditional verification result.

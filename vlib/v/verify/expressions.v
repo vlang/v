@@ -146,6 +146,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.map_init { return g.map_literal(node, mut state) }
 		.in_expr { return g.map_contains(node, mut state) }
 		.index { return g.sequence_index(node, mut state) }
+		.array_init { return g.zero_array(node) }
 		.array_literal { return g.array_literal(node, false, mut state) }
 		.postfix {
 			if node.op == .not && node.children_count == 1 && g.a.child_node(node, 0).kind == .array_literal {
@@ -219,6 +220,9 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	}
 	if left.typ == .void || right.typ == .void {
 		return g.failure(node, 'void expressions cannot be operands')
+	}
+	if left.typ == .text && right.typ == .text {
+		return g.string_operation(node, op, left, right, mut state)
 	}
 	if left.typ in [.array, .text, .record, .dictionary] || right.typ in [.array, .text, .record,
 		.dictionary] {

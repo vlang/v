@@ -115,13 +115,45 @@ Imported bodies are checked only when needed by a selected function. Callees are
 callers; a skipped, disproved, or unknown callee cannot supply a trusted postcondition.
 Ordinary functions without postconditions return an unconstrained value to their callers.
 For immutable [struct methods](#struct-values-and-methods), the verifier uses the method body
-to compute the result. Recursive call graphs are skipped.
+to compute the result. Direct recursion uses the induction rule below.
 
 A function's guarantee is conditional on its preconditions. Each function with `requires`
 gets an additional satisfiability query. `requires false` and contradictory clauses fail;
 body proofs are blocked when satisfiability is disproved or unknown. This check includes the
 domains of its parameters, such as nonnegative array lengths. Calls from code outside the
 checked dependency closure remain the caller's responsibility.
+
+### Direct recursion
+
+The verifier uses the first integer parameter in declaration order as a termination
+measure for a directly recursive function. Each self-call must meet the preconditions and
+pass a strictly smaller, nonnegative value for that parameter. The comparison uses the
+parameter's declared width and signedness. Argument evaluation still needs to be safe.
+
+```v shared
+module properties
+
+pub fn count(n int) int
+	requires
+		n >= 0
+	ensures
+		result == n
+{
+	if n == 0 {
+		return 0
+	}
+	return count(n - 1) + 1
+}
+```
+
+Here the recursive branch has `n > 0`. Once the verifier proves the decrease, it can use
+the contract for `count(n - 1)` as an induction hypothesis. Calling `count(n)` instead fails
+the decrease check even if the postcondition would otherwise follow. All checks must pass
+before callers can rely on the result.
+
+This rules out infinite chains of direct self-calls. It makes no guarantee about available
+stack space or termination of loops. Mutual recursion, recursive methods, custom measures
+and recursion without an integer parameter are unsupported.
 
 ## Runtime behavior
 
@@ -241,9 +273,45 @@ pub fn read(values []int, index int) int
 ```
 
 Counterexamples report lengths, scalar indices, and observed element values; they do not dump
-an entire symbolic array. The current model supports immutable reads and scalar results.
-Mutation, aliasing through mutable parameters, resizes, slices in static proofs, and container
-return values need additional rules and are skipped.
+an entire symbolic array.
+
+### Mutable local arrays and strings
+
+```v shared
+module properties
+
+pub fn update() {
+	mut values := []int{len: 2}
+	values[1] = 3
+	saved := values.clone()
+	values[1] += 1
+	values << 5
+	assert saved[1] == 3
+	assert values[1] == 4
+	assert values[2] == 5
+
+	mut text := 'v'
+	text += 'é'
+	assert text.len == 3
+	assert text == 'vé'
+}
+```
+
+Indexed writes have the same bounds checks as reads. Compound updates also check arithmetic
+safety. Start a mutable dynamic array with an array literal of scalars, an empty initializer,
+a literal `len` of at most 64 zero-filled elements, or a dynamic array's `.clone()`. Reassignment
+follows the same rules. Dynamic arrays support appending one element with `<<`. Fixed arrays
+support element updates and copies of the same shape.
+
+Mutable string variables support reassignment, `+` and `+=`. Concatenation checks that the
+length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes. Equality and inequality
+require at least one known byte length of at most 256. A symbolic byte lookup can expand
+up to 256 concatenations and conditional choices, counting reused parts each time.
+
+The verifier tracks lengths and contents across branches, loop iterations and deferred blocks.
+It skips shared mutable array storage, mutable parameters, slice operations, container returns,
+string byte writes, and sequence mutation inside value branches. Allocation and capacity
+management are outside the proof.
 
 Successful bounds proofs do not currently remove runtime checks. Such an optimization needs
 a compiler-integrated proof artifact tied to the exact source, dependencies, target, and build
@@ -329,14 +397,14 @@ The command stops at C source generation without running the user program.
 | Types | `bool`, `int`, `uint`, `isize`, signed and unsigned 8/16/32/64-bit integers |
 | Inputs | Immutable scalars, plain structs, scalar arrays, fixed arrays, strings |
 | Contracts | `requires`, `ensures`, implicit `result` or named scalar return slots |
-| Calls | Non-recursive functions across files; public contracts across modules |
+| Calls | Direct recursion, cross-file calls and public contracts across modules |
 | Locals | Single-variable declarations, optional `mut`, assignments, named-return destructuring |
 | Arithmetic | `+`, `-`, `*`, `/`, `%`, unary `+` and `-` |
 | Bitwise operations | `&`, `\|`, `^`, unary `~`, `<<`, `>>`, `>>>` |
 | Comparisons | `==`, `!=`, `<`, `<=`, `>`, `>=` |
 | Boolean operations | `!`, `&&`, `\|\|`, including short-circuit guards |
 | Conversions | Supported integer casts, with value-preservation obligations |
-| Containers | Immutable `.len` and indexed reads, bounds checks, scalar literals |
+| Containers | Bounds checks, scalar arrays, local updates, appends and string concatenation |
 | Maps | Local scalar values, int or literal string keys, membership, reads and writes |
 | Options and results | Scalar payloads, guarded calls, fallback expressions and propagation |
 | Constants | Lazily checked supported scalar and array initializers |
@@ -353,7 +421,7 @@ The command stops at C source generation without running the user program.
 Cross-target verification is not exposed. The proof model and compiler check use the standard
 C backend; FastC, native backends, and alternative modes that change semantics are outside it.
 
-Functions using unsupported loop forms, recursion, generics, function values, floating-point
+Functions using unsupported loop forms, generics, function values, floating-point
 or 128-bit arithmetic, increment/decrement, other multiple assignments, unsupported `match` forms,
 pointers, globals, concurrency, unsupported `defer` forms, unsafe code, or other compile-time
 constructs are skipped. This also applies to unsupported code in unreachable branches.

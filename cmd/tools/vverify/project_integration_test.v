@@ -136,6 +136,37 @@ fn test_project_cli_checks_struct_methods_and_loop_invariants() {
 	assert failure.output.contains('loop counter.value ='), failure.output
 }
 
+fn test_recursive_descent_guards_sequence_caller() {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'count.v')
+	source := 'fn count(n int) int
+		requires n >= 0
+		ensures result == n
+	{
+		if n == 0 { return 0 }
+		return count(n - 1) + 1
+	}
+	fn caller() {
+		mut values := []int{len:2}
+		values[1] = count(2)
+		mut text := "v"
+		text += "!"
+		assert values[1] == text.len
+	}'
+	os.write_file(path, source)!
+	valid := project_verify(['--solver', solver, path])
+	assert valid.exit_code == 0, valid.output
+	assert valid.output.contains('proved recursive call decreases'), valid.output
+	assert valid.output.contains('2 functions checked; 0 skipped'), valid.output
+	os.write_file(path, source.replace('count(n - 1) + 1', 'count(n)'))!
+	invalid := project_verify(['--solver', solver, path])
+	assert invalid.exit_code == 1, invalid.output
+	assert invalid.output.contains('can fail in `count`'), invalid.output
+	assert invalid.output.contains('depends on unproved contracts in `count`'), invalid.output
+}
+
 fn test_project_cli_checks_scalar_sizes_c_abs_and_printed_backend_function() {
 	directory := project_test_directory()
 	defer { os.rmdir_all(directory) or {} }

@@ -107,9 +107,9 @@ fn test_calls_without_ensures_have_unconstrained_results() ! {
 	assert result.detail.contains('result of identity')
 }
 
-fn test_rejects_recursive_calls_external_calls_and_impure_contracts() {
+fn test_rejects_unmeasured_recursion_external_calls_and_impure_contracts() {
 	cases := [
-		'fn f(value int) int { return f(value) }',
+		'fn f(value bool) bool { return f(value) }',
 		'fn f(value int) int { return g(value) }\nfn g(value int) int { return f(value) }',
 		'fn f() { println(1) }',
 		'fn f(value int) int ensures missing > 0 { return value }',
