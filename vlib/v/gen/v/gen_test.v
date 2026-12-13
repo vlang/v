@@ -1912,6 +1912,13 @@ fn test_formatter_writes_embed_defaults_without_an_empty_type_column() {
 	assert vfmt('embed_default_twice', formatted) == formatted
 }
 
+// An imported embed is stored as an embed, not as a field without a type, and must keep its
+// default too.
+fn test_formatter_keeps_imported_embed_defaults() {
+	source := 'module main\n\nimport mod\n\nstruct One {\n\tmod.Type = mod.Type{\n\t\tidx: 8\n\t}\nmut:\n\tone int\n}\n'
+	assert vfmt('imported_embed_default', source) == source
+}
+
 // `typeof(expr)` in a type position is linked to its expression by the
 // compiler's parser; vfmt must write back the source spelling, not the link.
 fn test_formatter_round_trips_typeof_types() {

@@ -3044,11 +3044,21 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 				}
 				full_type := '${field_name}.${second}'
 				field_type := full_type + p.parse_type_generic_suffix()
+				// `mod.Type = mod.Type{...}`: an imported embed with a default value.
+				mut children_start := 0
+				mut children_count := 0
+				if p.tok == .assign {
+					p.next()
+					children_start = p.add_child(p.expr_with_context(.lowest, true))
+					children_count = 1
+				}
 				fid := p.add_node(flat.Node{
-					kind:  .field_decl
-					value: field_type
-					typ:   flat.source_type_id(field_type)
-					pos:   p.span_to(field_start)
+					kind:           .field_decl
+					value:          field_type
+					typ:            flat.source_type_id(field_type)
+					children_start: children_start
+					children_count: flat.child_count(children_count)
+					pos:            p.span_to(field_start)
 				})
 				p.validate_struct_embed(flat.source_type_id(field_type), field_start, p.prev_tok_end, embedding_allowed,
 					pending_attrs_start, mut embedded_types, mut embedded_names)
