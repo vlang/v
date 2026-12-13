@@ -4,6 +4,10 @@ import arrays
 import hash.huffman
 import strings
 
+const repeated_byte_fixture = []u8{len: 8, init: u8(0x5a)}
+
+const final_block_fixture = 'final block'.bytes()
+
 const abcd_fixture = 'ABCD'.repeat(4096).bytes()
 
 struct WindowBitsCase {
@@ -366,7 +370,7 @@ fn test_minimal_compressed_meta_block_roundtrip() {
 	data := []u8{len: 8, init: 0}
 	mut w := new_small_stream_writer()
 	mut recent_distances := [16, 15, 11, 4]
-	pattern := [u8(0)]
+	pattern := data[..1]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
 	cmd_sym := if data.len == pattern.len {
 		find_literal_only_cmd_symbol_for_insert_len(pattern.len)!
@@ -436,7 +440,7 @@ fn test_implicit_distance_copy_across_compressed_metablocks() {
 	second_len := implicit.insert_len + implicit.copy_len
 	mut w := new_small_stream_writer()
 	mut recent_distances := [16, 15, 11, 4]
-	pattern := [u8(0x5a)]
+	pattern := repeated_byte_fixture[..1]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
 	cmd_sym := find_copy_cmd_symbol(pattern.len, 3 - pattern.len) or { panic(err.msg()) }
 	write_periodic_pattern_compressed_meta_block_with_symbols_and_cmd(mut w, pattern, 3, false,
@@ -471,7 +475,7 @@ fn test_implicit_distance_copy_across_compressed_metablocks() {
 }
 
 fn test_ndirect_distance_code_roundtrip() {
-	data := []u8{len: 8, init: u8(0x5a)}
+	data := repeated_byte_fixture
 	mut w := new_small_stream_writer()
 	w.write_bit(1) // ISLAST
 	w.write_bit(0) // not last-empty
@@ -496,7 +500,7 @@ fn test_ndirect_distance_code_roundtrip() {
 }
 
 fn test_nonzero_literal_context_mode_roundtrip() {
-	data := []u8{len: 8, init: u8(0x5a)}
+	data := repeated_byte_fixture
 	mut w := new_small_stream_writer()
 	w.write_bit(1) // ISLAST
 	w.write_bit(0) // not last-empty
@@ -532,7 +536,7 @@ fn test_utf8_literal_context_lead_byte_boundaries() {
 }
 
 fn test_short_distance_symbol_roundtrip() {
-	data := []u8{len: 8, init: u8(0x5a)}
+	data := repeated_byte_fixture
 	mut w := new_small_stream_writer()
 	w.write_bit(1) // ISLAST
 	w.write_bit(0) // not last-empty
@@ -567,7 +571,7 @@ fn test_repeated_byte_compressed_meta_block_roundtrip() {
 	data := []u8{len: 97, init: u8(0x5a)}
 	mut w := new_small_stream_writer()
 	mut recent_distances := [16, 15, 11, 4]
-	pattern := [u8(0x5a)]
+	pattern := data[..1]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
 	cmd_sym := find_copy_cmd_symbol(pattern.len, data.len - pattern.len)!
 	write_periodic_pattern_compressed_meta_block_with_symbols_and_cmd(mut w, pattern, data.len, true,
@@ -576,10 +580,10 @@ fn test_repeated_byte_compressed_meta_block_roundtrip() {
 }
 
 fn test_repeated_byte_compressed_meta_block_single_byte_roundtrip() {
-	data := [u8(0x5a)]
+	data := repeated_byte_fixture[..1]
 	mut w := new_small_stream_writer()
 	mut recent_distances := [16, 15, 11, 4]
-	pattern := [u8(0x5a)]
+	pattern := data
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
 	cmd_sym := find_literal_only_cmd_symbol_for_insert_len(pattern.len)!
 	write_periodic_pattern_compressed_meta_block_with_symbols_and_cmd(mut w, pattern, data.len, true,
@@ -590,7 +594,7 @@ fn test_repeated_byte_compressed_meta_block_single_byte_roundtrip() {
 fn test_decompress_rejects_invalid_copy_distance() {
 	mut w := new_small_stream_writer()
 	mut recent_distances := [16, 15, 11, 4]
-	pattern := [u8(0x5a)]
+	pattern := repeated_byte_fixture[..1]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
 	cmd_sym := find_copy_cmd_symbol(pattern.len, 12 - pattern.len)!
 	write_periodic_pattern_compressed_meta_block_with_symbols_and_cmd(mut w, pattern, 12, true,
@@ -1172,14 +1176,14 @@ fn test_last_metadata_block_rejects_non_zero_padding() {
 }
 
 fn test_last_uncompressed_meta_block_roundtrip() {
-	data := 'final block'.bytes()
+	data := final_block_fixture
 	mut w := new_small_stream_writer()
 	write_uncompressed_meta_block(mut w, data, true)
 	assert decompress(w.finish())! == data
 }
 
 fn test_last_uncompressed_meta_block_rejects_non_zero_padding() {
-	data := 'final block'.bytes()
+	data := final_block_fixture
 	mut w := new_small_stream_writer()
 	write_uncompressed_meta_block(mut w, data, true)
 	w.write_bits(1, 8)
