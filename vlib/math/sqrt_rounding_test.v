@@ -14,7 +14,7 @@ fn test_sqrt_rounding_and_finite_extremes() {
 		[u64(0x4008000000000000), 0x3ffbb67ae8584caa]!,
 		[u64(0x401921fb54442d18), 0x40040d931ff62705]!,
 		[u64(0x7fefffffffffffff), 0x5fefffffffffffff]!,
-	]
+	]!
 	for pair in cases {
 		assert f64_bits(sqrt(f64_from_bits(pair[0]))) == pair[1]
 	}

@@ -197,10 +197,10 @@ fn test_nan() {
 
 fn test_angle_diff() {
 	for pair in [
-		[pi, pi_2, -pi_2],
-		[pi_2 * 3.0, pi_2, -pi],
-		[pi / 6.0, two_thirds * pi, pi_2],
-	] {
+		[pi, pi_2, -pi_2]!,
+		[pi_2 * 3.0, pi_2, -pi]!,
+		[pi / 6.0, two_thirds * pi, pi_2]!,
+	]! {
 		assert angle_diff(pair[0], pair[1]) == pair[2]
 	}
 }
@@ -292,13 +292,13 @@ fn test_atan2() {
 		f := atan2(10, vf_[i])
 		assert veryclose(atan2_[i], f)
 	}
-	vfatan2_sc_ := [[inf(-1), inf(-1)], [inf(-1), -pi], [inf(-1), 0], [inf(-1), pi], [inf(-1),
-		inf(1)], [inf(-1), nan()], [-pi, inf(-1)], [-pi, 0], [-pi, inf(1)], [-pi, nan()],
-		[f64(-0.0), inf(-1)], [f64(-0.0), -pi], [f64(-0.0), -0.0], [f64(-0.0), 0], [f64(-0.0),
-			pi], [f64(-0.0), inf(1)], [f64(-0.0), nan()], [f64(0), inf(-1)], [f64(0), -pi],
-		[f64(0), -0.0], [f64(0), 0], [f64(0), pi], [f64(0), inf(1)], [f64(0), nan()], [pi, inf(-1)],
-		[pi, 0], [pi, inf(1)], [pi, nan()], [inf(1), inf(-1)], [inf(1), -pi], [inf(1), 0],
-		[inf(1), pi], [inf(1), inf(1)], [inf(1), nan()], [nan(), nan()]]
+	vfatan2_sc_ := [[inf(-1), inf(-1)]!, [inf(-1), -pi]!, [inf(-1), 0]!, [inf(-1), pi]!, [inf(-1),
+		inf(1)]!, [inf(-1), nan()]!, [-pi, inf(-1)]!, [-pi, 0]!, [-pi, inf(1)]!, [-pi, nan()]!,
+		[f64(-0.0), inf(-1)]!, [f64(-0.0), -pi]!, [f64(-0.0), -0.0]!, [f64(-0.0), 0]!, [f64(-0.0),
+			pi]!, [f64(-0.0), inf(1)]!, [f64(-0.0), nan()]!, [f64(0), inf(-1)]!, [f64(0), -pi]!,
+		[f64(0), -0.0]!, [f64(0), 0]!, [f64(0), pi]!, [f64(0), inf(1)]!, [f64(0), nan()]!,
+		[pi, inf(-1)]!, [pi, 0]!, [pi, inf(1)]!, [pi, nan()]!, [inf(1), inf(-1)]!, [inf(1), -pi]!,
+		[inf(1), 0]!, [inf(1), pi]!, [inf(1), inf(1)]!, [inf(1), nan()]!, [nan(), nan()]!]!
 	atan2_sc_ := [f64(-3.0) * pi / 4.0, // atan2(-inf, -inf)
 	-pi / 2, // atan2(-inf, -pi)
 	-pi / 2, // atan2(-inf, +0)
@@ -334,7 +334,7 @@ fn test_atan2() {
 	pi / 4, // atan2(+inf, +inf)
 	nan(), // atan2(+inf, nan)
 	nan(), // atan2(nan, nan)
-	]
+	]!
 	for i := 0; i < vfatan2_sc_.len; i++ {
 		f := atan2(vfatan2_sc_[i][0], vfatan2_sc_[i][1])
 		// Note: fails with `-cc gcc -cflags -ffast-math`
@@ -525,9 +525,9 @@ fn test_exp() {
 	vfexp_sc_ := [inf(-1), -2000, 2000, inf(1), nan(), // smallest f64 that overflows Exp(x)
 	7.097827128933841e+02, 1.48852223e+09, 1.4885222e+09, 1, // near zero
 	3.725290298461915e-09, -740, // denormal
-	]
+	]!
 	exp_sc_ := [f64(0), 0, inf(1), inf(1), nan(), inf(1), inf(1), inf(1), 2.718281828459045,
-		1.0000000037252903, 4.2e-322]
+		1.0000000037252903, 4.2e-322]!
 	for i := 0; i < vfexp_sc_.len; i++ {
 		f := exp(vfexp_sc_[i])
 		assert close(exp_sc_[i], f) || alike(exp_sc_[i], f), 'exp_sc_[i]: ${exp_sc_[i]:10}, ${f64_bits(exp_sc_[i]):12}, f: ${f:10}, ${f64_bits(f):12}'
@@ -542,8 +542,8 @@ fn test_exp2() {
 	vfexp2_sc_ := [f64(-2000), 2000, inf(1), nan(), // smallest f64 that overflows Exp2(x)
 	1024, -1.07399999999999e+03, // near underflow
 	3.725290298461915e-09, // near zero
-	]
-	exp2_sc_ := [f64(0), inf(1), inf(1), nan(), inf(1), 5e-324, 1.0000000025821745]
+	]!
+	exp2_sc_ := [f64(0), inf(1), inf(1), nan(), inf(1), 5e-324, 1.0000000025821745]!
 	for i := 0; i < vfexp2_sc_.len; i++ {
 		f := exp2(vfexp2_sc_[i])
 		assert alike(exp2_sc_[i], f)
@@ -632,12 +632,13 @@ fn test_hypot() {
 		f := hypot(1e+200 * tanh_[i], 1e+200 * tanh_[i])
 		assert veryclose(a, f)
 	}
-	vfhypot_sc_ := [[inf(-1), inf(-1)], [inf(-1), 0], [inf(-1), inf(1)], [inf(-1), nan()],
-		[f64(-0.0), -0.0], [f64(-0.0), 0], [f64(0), -0.0], [f64(0), 0], [f64(0), inf(-1)],
-		[f64(0), inf(1)], [f64(0), nan()], [inf(1), inf(-1)], [inf(1), 0], [inf(1), inf(1)], [inf(1),
-			nan()], [nan(), inf(-1)], [nan(), 0], [nan(), inf(1)], [nan(), nan()], [-0.0, max_f64]]
+	vfhypot_sc_ := [[inf(-1), inf(-1)]!, [inf(-1), 0]!, [inf(-1), inf(1)]!, [inf(-1), nan()]!,
+		[f64(-0.0), -0.0]!, [f64(-0.0), 0]!, [f64(0), -0.0]!, [f64(0), 0]!, [f64(0), inf(-1)]!,
+		[f64(0), inf(1)]!, [f64(0), nan()]!, [inf(1), inf(-1)]!, [inf(1), 0]!, [inf(1), inf(1)]!,
+		[inf(1), nan()]!, [nan(), inf(-1)]!, [nan(), 0]!, [nan(), inf(1)]!, [nan(), nan()]!,
+		[-0.0, max_f64]!]!
 	hypot_sc_ := [inf(1), inf(1), inf(1), inf(1), 0, 0, 0, 0, inf(1), inf(1), nan(), inf(1), inf(1),
-		inf(1), inf(1), inf(1), nan(), inf(1), nan(), max_f64]
+		inf(1), inf(1), inf(1), nan(), inf(1), nan(), max_f64]!
 	for i := 0; i < vfhypot_sc_.len; i++ {
 		f := hypot(vfhypot_sc_[i][0], vfhypot_sc_[i][1])
 		assert alike(hypot_sc_[i], f)
@@ -649,8 +650,8 @@ fn test_ldexp() {
 		f := ldexp(frexp_[i].f, frexp_[i].i)
 		assert veryclose(vf_[i], f)
 	}
-	vffrexp_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]
-	frexp_sc_ := [Fi{inf(-1), 0}, Fi{copysign(0, -1), 0}, Fi{0, 0}, Fi{inf(1), 0}, Fi{nan(), 0}]
+	vffrexp_sc_ := [inf(-1), copysign(0, -1), 0, inf(1), nan()]!
+	frexp_sc_ := [Fi{inf(-1), 0}, Fi{copysign(0, -1), 0}, Fi{0, 0}, Fi{inf(1), 0}, Fi{nan(), 0}]!
 	for i := 0; i < vffrexp_sc_.len; i++ {
 		f := ldexp(frexp_sc_[i].f, frexp_sc_[i].i)
 		assert alike(vffrexp_sc_[i], f)
@@ -658,9 +659,9 @@ fn test_ldexp() {
 	vfldexp_sc_ := [Fi{0, 0}, Fi{0, -1075}, Fi{0, 1024}, Fi{copysign(0, -1), 0},
 		Fi{copysign(0, -1), -1075}, Fi{copysign(0, -1), 1024}, Fi{inf(1), 0}, Fi{inf(1), -1024},
 		Fi{inf(-1), 0}, Fi{inf(-1), -1024}, Fi{nan(), -1024}, Fi{10, 1 << (u64(sizeof(int) - 1) * 8)},
-		Fi{10, -(1 << (u64(sizeof(int) - 1) * 8))}]
+		Fi{10, -(1 << (u64(sizeof(int) - 1) * 8))}]!
 	ldexp_sc_ := [f64(0), 0, 0, copysign(0, -1), copysign(0, -1), copysign(0, -1), inf(1), inf(1),
-		inf(-1), inf(-1), nan(), inf(1), 0]
+		inf(-1), inf(-1), nan(), inf(1), 0]!
 	for i := 0; i < vfldexp_sc_.len; i++ {
 		f := ldexp(vfldexp_sc_[i].f, vfldexp_sc_[i].i)
 		assert alike(ldexp_sc_[i], f)
@@ -716,19 +717,19 @@ fn test_pow() {
 		f := pow(10, vf_[i])
 		assert close(pow_[i], f)
 	}
-	vfpow_sc_ := [[inf(-1), -pi], [inf(-1), -3], [inf(-1), -0.0], [inf(-1), 0], [inf(-1), 1],
-		[inf(-1), 3], [inf(-1), pi], [inf(-1), 0.5], [inf(-1), nan()], [-pi, inf(-1)], [-pi, -pi],
-		[-pi, -0.0], [-pi, 0], [-pi, 1], [-pi, pi], [-pi, inf(1)], [-pi, nan()], [f64(-1), inf(-1)],
-		[f64(-1), inf(1)], [f64(-1), nan()], [f64(-1 / 2), inf(-1)], [f64(-1 / 2), inf(1)],
-		[f64(-0.0), inf(-1)], [f64(-0.0), -pi], [f64(-0.0), -0.5], [f64(-0.0), -3], [f64(-0.0),
-			3], [f64(-0.0), pi], [f64(-0.0), 0.5], [f64(-0.0), inf(1)], [f64(0), inf(-1)],
-		[f64(0), -pi], [f64(0), -3], [f64(0), -0.0], [f64(0), 0], [f64(0), 3], [f64(0), pi],
-		[f64(0), inf(1)], [f64(0), nan()], [f64(1 / 2), inf(-1)], [f64(1 / 2), inf(1)],
-		[f64(1), inf(-1)], [f64(1), inf(1)], [f64(1), nan()], [pi, inf(-1)], [pi, -0.0], [pi, 0],
-		[pi, 1], [pi, inf(1)], [pi, nan()], [inf(1), -pi], [inf(1), -0.0], [inf(1), 0], [inf(1),
-			1], [inf(1), pi], [inf(1), nan()], [nan(), -pi], [nan(), -0.0], [nan(), 0], [nan(),
-			1], [nan(), pi], [nan(), nan()], [5.0, 2.0], [5.0, 3.0], [5.0, 10.0], [5.0, -2.0],
-		[-5.0, -1.0], [-5.0, -2.0], [-5.0, -3.0]]
+	vfpow_sc_ := [[inf(-1), -pi]!, [inf(-1), -3]!, [inf(-1), -0.0]!, [inf(-1), 0]!, [inf(-1), 1]!,
+		[inf(-1), 3]!, [inf(-1), pi]!, [inf(-1), 0.5]!, [inf(-1), nan()]!, [-pi, inf(-1)]!,
+		[-pi, -pi]!, [-pi, -0.0]!, [-pi, 0]!, [-pi, 1]!, [-pi, pi]!, [-pi, inf(1)]!, [-pi, nan()]!,
+		[f64(-1), inf(-1)]!, [f64(-1), inf(1)]!, [f64(-1), nan()]!, [f64(-1 / 2), inf(-1)]!,
+		[f64(-1 / 2), inf(1)]!, [f64(-0.0), inf(-1)]!, [f64(-0.0), -pi]!, [f64(-0.0), -0.5]!,
+		[f64(-0.0), -3]!, [f64(-0.0), 3]!, [f64(-0.0), pi]!, [f64(-0.0), 0.5]!, [f64(-0.0), inf(1)]!,
+		[f64(0), inf(-1)]!, [f64(0), -pi]!, [f64(0), -3]!, [f64(0), -0.0]!, [f64(0), 0]!, [f64(0),
+			3]!, [f64(0), pi]!, [f64(0), inf(1)]!, [f64(0), nan()]!, [f64(1 / 2), inf(-1)]!,
+		[f64(1 / 2), inf(1)]!, [f64(1), inf(-1)]!, [f64(1), inf(1)]!, [f64(1), nan()]!, [pi, inf(-1)]!,
+		[pi, -0.0]!, [pi, 0]!, [pi, 1]!, [pi, inf(1)]!, [pi, nan()]!, [inf(1), -pi]!, [inf(1),
+			-0.0]!, [inf(1), 0]!, [inf(1), 1]!, [inf(1), pi]!, [inf(1), nan()]!, [nan(), -pi]!,
+		[nan(), -0.0]!, [nan(), 0]!, [nan(), 1]!, [nan(), pi]!, [nan(), nan()]!, [5.0, 2.0]!,
+		[5.0, 3.0]!, [5.0, 10.0]!, [5.0, -2.0]!, [-5.0, -1.0]!, [-5.0, -2.0]!, [-5.0, -3.0]!]!
 	pow_sc_ := [f64(0), // pow(-inf, -pi)
 	-0.0, // pow(-inf, -3)
 	1, // pow(-inf, -0)
@@ -798,7 +799,7 @@ fn test_pow() {
 	-0.2, // pow(-5, -1)
 	0.04, // pow(-5, -2)
 	-0.008, // pow(-5, -3)
-	]
+	]!
 	for i := 0; i < vfpow_sc_.len; i++ {
 		f := pow(vfpow_sc_[i][0], vfpow_sc_[i][1])
 		// close() below is needed, otherwise gcc on windows fails with:
@@ -812,7 +813,7 @@ fn test_round() {
 		f := round(vf_[i])
 		assert alike(round_[i], f)
 	}
-	vfround_sc_ := [[f64(0), 0], [-0.5, -1.0], [nan(), nan()], [inf(1), inf(1)]]
+	vfround_sc_ := [[f64(0), 0]!, [-0.5, -1.0]!, [nan(), nan()]!, [inf(1), inf(1)]!]!
 	// vfround_even_sc_ := [[f64(0), 0], [f64(1.390671161567e-309), 0], // denormal
 	// 	[f64(0.49999999999999994), 0], // 0.5-epsilon [f64(0.5), 0],
 	// 	[f64(0.5000000000000001), 1], // 0.5+epsilon [f64(-1.5), -2],
