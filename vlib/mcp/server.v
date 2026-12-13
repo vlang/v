@@ -2341,41 +2341,35 @@ fn (s &Server) template_handler_for(uri string) ?ResourceTemplateHandler {
 // expression matches one non-empty segment without `/`; a `{+name}` expression
 // matches anything, slashes included (RFC 6570 levels 1 and 2).
 fn uri_matches_template(template string, uri string) bool {
-	return match_template(template, 0, uri, 0)
-}
-
-fn match_template(template string, ti int, uri string, ui int) bool {
-	if ti >= template.len {
-		return ui >= uri.len
-	}
-	if template[ti] == `{` {
-		relative := template[ti..].index_u8(`}`)
-		if relative < 0 {
-			return false
-		}
-		end := ti + relative
-		allow_slash := ti + 1 < template.len && template[ti + 1] == `+`
-		for take := 1; ui + take <= uri.len; take++ {
-			part := uri[ui..ui + take]
-			if !allow_slash && part.contains('/') {
-				break
+	// Track the reachable URI offsets after each literal or expression.
+	// Adjacent variables can have many equivalent splits. Visit each offset once per step.
+	mut reachable := []bool{len: uri.len + 1}
+	reachable[0] = true
+	mut i := 0
+	for i < template.len {
+		if template[i] == `{` {
+			end := template[i..].index_u8(`}`)
+			if end < 0 {
+				return false
 			}
-			if match_template(template, end + 1, uri, ui + take) {
-				return true
+			allow_slash := template[i + 1] == `+`
+			mut active := false
+			for j in 0 .. uri.len {
+				start := reachable[j]
+				reachable[j] = active
+				active = (active || start) && (allow_slash || uri[j] != `/`)
 			}
+			reachable[uri.len] = active
+			i += end + 1
+		} else {
+			for j := uri.len; j > 0; j-- {
+				reachable[j] = reachable[j - 1] && uri[j - 1] == template[i]
+			}
+			reachable[0] = false
+			i++
 		}
-		return false
 	}
-	mut t := ti
-	mut u := ui
-	for t < template.len && template[t] != `{` {
-		if u >= uri.len || template[t] != uri[u] {
-			return false
-		}
-		t++
-		u++
-	}
-	return match_template(template, t, uri, u)
+	return reachable[uri.len]
 }
 
 struct SetLevelParams {

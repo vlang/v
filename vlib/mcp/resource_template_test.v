@@ -54,3 +54,10 @@ fn test_template_handler_serves_unlisted_resources() {
 	result := response.decode_result[ReadResourceResult]()!
 	assert result.contents[0].text == 'read file:///tmp/created-after-registration.txt'
 }
+
+fn test_adjacent_template_variables() {
+	assert uri_matches_template('{a}{b}.txt', 'ab.txt')
+	assert !uri_matches_template('{a}{b}.txt', 'a.txt')
+	assert !uri_matches_template('{a}{b}.txt', 'a/b.txt')
+	assert !uri_matches_template('{x}'.repeat(24) + '!', 'a'.repeat(128))
+}
