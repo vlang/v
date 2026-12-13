@@ -13,19 +13,20 @@ const test_fcomment = u8(0b0001_0000)
 const samples_folder = os.join_path(os.dir(@FILE), 'samples')
 const hello_input = 'Hello world!'.bytes()
 const hello_gzip = compress(hello_input) or { panic(err) }
+const first_member = compress('first'.bytes()) or { panic(err) }
+const second_member = compress('second'.bytes()) or { panic(err) }
+const empty_member = compress([]u8{}) or { panic(err) }
+const member_pair = join_gzip_members(first_member, second_member)
 const block_type_plain = 'abacabad'.repeat(16)
 
 fn test_gzip() {
-	uncompressed := 'Hello world!'
-	input := uncompressed.bytes()
-	compressed := compress(input)!
+	compressed := compress(hello_input)!
 	decompressed := decompress(compressed)!
-	assert decompressed == input
-	// The test owns the input and codec buffers.
+	assert decompressed == hello_input
+	// The test owns both codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		input.free()
 	}
 }
 
@@ -173,14 +174,15 @@ fn test_gzip_invalid_too_short() {
 }
 
 fn test_gzip_invalid_magic_numbers() {
-	assert_decompress_error([]u8{len: 100}, 'invalid gzip stream: bad magic')!
+	data := [100]u8{}
+	assert_decompress_error(data[..], 'invalid gzip stream: bad magic')!
 }
 
 fn test_gzip_invalid_compression() {
-	mut data := []u8{len: 100}
+	mut data := [100]u8{}
 	data[0] = 0x1f
 	data[1] = 0x8b
-	assert_decompress_error(data, 'invalid gzip stream: unsupported compression method')!
+	assert_decompress_error(data[..], 'invalid gzip stream: unsupported compression method')!
 }
 
 fn test_gzip_with_ftext() {
@@ -314,13 +316,9 @@ fn test_gzip_wrong_trailer_field_reports_its_mismatch() {
 fn test_gzip_damaged_payload_is_reported_as_such_whatever_the_trailer() {
 	mut damaged := must_decode_hex('1f8b08000000000000fff348cdc9c95728cf2fca495104009519851b0c000000')
 	decoded := decompress(damaged)!
-	expected := 'Hello world!'.bytes()
-	assert decoded == expected
+	assert decoded == hello_input
 	// Only the compressed stream is needed for the remaining checks.
-	unsafe {
-		decoded.free()
-		expected.free()
-	}
+	unsafe { decoded.free() }
 	// Inverting the first payload byte turns the block header into the one of a dynamic
 	// Huffman block, and what follows is not a valid code length table.
 	damaged[10] ^= 0xff
@@ -463,7 +461,6 @@ fn test_gzip_multiple_members() {
 	first := compress(first_input)!
 	second_input := 'second member'.bytes()
 	second := compress(second_input)!
-	empty := compress([]u8{})!
 	// Compression has finished reading the fixture inputs.
 	unsafe {
 		first_input.free()
@@ -480,7 +477,7 @@ fn test_gzip_multiple_members() {
 		joined.free()
 	}
 
-	joined_with_empty := join_gzip_members(empty, first, empty, second, empty)
+	joined_with_empty := join_gzip_members(empty_member, first, empty_member, second, empty_member)
 	decoded_with_empty := decompress(joined_with_empty)!
 	assert decoded_with_empty == expected
 	// The test owns the remaining output, stream, and expected buffers.
@@ -490,15 +487,11 @@ fn test_gzip_multiple_members() {
 		expected.free()
 		first.free()
 		second.free()
-		empty.free()
 	}
 }
 
 fn test_gzip_multiple_members_with_optional_header() {
-	first_input := 'first'.bytes()
-	first := compress(first_input)!
-	second_input := 'second'.bytes()
-	mut second := compress(second_input)!
+	mut second := second_member.clone()
 	second[3] |= test_fname | test_fcomment | test_fextra | test_fhcrc
 	// The last two bytes reserve space for the header checksum.
 	header_fields := [u8(2), 0, `e`, `x`, `n`, 0, `c`, 0, 0, 0]
@@ -506,7 +499,7 @@ fn test_gzip_multiple_members_with_optional_header() {
 	crc_start := 10 + header_fields.len - 2
 	checksum := crc32.sum(second[..crc_start])
 	binary.little_endian_put_u16_at(mut second, u16(checksum), crc_start)
-	joined := join_gzip_members(first, second)
+	joined := join_gzip_members(first_member, second)
 	decoded := decompress(joined)!
 	expected := 'firstsecond'.bytes()
 	assert decoded == expected
@@ -517,27 +510,14 @@ fn test_gzip_multiple_members_with_optional_header() {
 		joined.free()
 		header_fields.free()
 		second.free()
-		first.free()
-		second_input.free()
-		first_input.free()
 	}
 }
 
 fn test_gzip_multiple_members_validate_each_trailer() {
-	first_input := 'first'.bytes()
-	second_input := 'second'.bytes()
-	first := compress(first_input)!
-	second := compress(second_input)!
-	mut joined := join_gzip_members(first, second)
+	mut joined := member_pair.clone()
 	defer {
-		// Compression and joining both return buffers owned by the test.
-		unsafe {
-			joined.free()
-			second.free()
-			first.free()
-			second_input.free()
-			first_input.free()
-		}
+		// Only this test mutates the trailer.
+		unsafe { joined.free() }
 	}
 	joined[joined.len - 8] ^= 1
 	assert_decompress_error(joined, 'invalid gzip stream: crc32 mismatch')!
@@ -547,23 +527,8 @@ fn test_gzip_multiple_members_validate_each_trailer() {
 }
 
 fn test_gzip_multiple_members_reject_partial_member() {
-	first_input := 'first'.bytes()
-	second_input := 'second'.bytes()
-	first := compress(first_input)!
-	second := compress(second_input)!
-	joined := join_gzip_members(first, second)
-	defer {
-		// The joined buffer is borrowed by every prefix checked below.
-		unsafe {
-			joined.free()
-			second.free()
-			first.free()
-			second_input.free()
-			first_input.free()
-		}
-	}
-	for length in 1 .. second.len {
-		if decoded := decompress(joined[..first.len + length]) {
+	for length in 1 .. second_member.len {
+		if decoded := decompress(member_pair[..first_member.len + length]) {
 			assert false, 'accepted truncated member of ${length} bytes: ${decoded}'
 		} else {
 			assert err.msg().len > 0
@@ -572,20 +537,7 @@ fn test_gzip_multiple_members_reject_partial_member() {
 }
 
 fn test_gzip_multiple_members_callback() {
-	first_input := 'first'.bytes()
-	second_input := 'second'.bytes()
-	members := [compress(first_input)!, compress([]u8{})!, compress(second_input)!]
-	input := join_gzip_members(...members)
-	// Joining copies the member bytes into the input for the callback.
-	for member in members {
-		unsafe { member.free() }
-	}
-	// Compression and joining have finished reading these arrays.
-	unsafe {
-		members.free()
-		first_input.free()
-		second_input.free()
-	}
+	input := join_gzip_members(first_member, empty_member, second_member)
 	expected := 'firstsecond'.bytes()
 	mut collected := []u8{cap: expected.len}
 	decoded := decompress_with_callback(input, fn (chunk []u8, userdata voidptr) int {
@@ -605,26 +557,8 @@ fn test_gzip_multiple_members_callback() {
 }
 
 fn test_gzip_multiple_members_callback_abort() {
-	first_input := 'first'.bytes()
-	second_input := 'second'.bytes()
-	members := [compress(first_input)!, compress(second_input)!]
-	input := join_gzip_members(...members)
-	// Joining copies the compressed members into the input stream.
-	for member in members {
-		unsafe { member.free() }
-	}
-	// Compression and joining have finished reading these arrays.
-	unsafe {
-		members.free()
-		first_input.free()
-		second_input.free()
-	}
-	defer {
-		// The input stream must stay live while the decoder calls back.
-		unsafe { input.free() }
-	}
 	mut calls := 0
-	decoded := decompress_with_callback(input, fn (_ []u8, calls &int) int {
+	decoded := decompress_with_callback(member_pair, fn (_ []u8, calls &int) int {
 		unsafe {
 			*calls += 1
 		}
