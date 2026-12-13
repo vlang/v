@@ -707,33 +707,30 @@ fn test_trivial_roundtrip_repeated_byte_prefers_compressed() {
 	assert decompress(compressed)! == data
 }
 
+fn uncompressed_stream_len(data []u8) int {
+	mut w := new_compressor_writer(data.len, 16, false, []u8{})
+	write_uncompressed_meta_block(mut w, data, true)
+	return w.finish().len
+}
+
 fn test_trivial_roundtrip_two_byte_pattern_prefers_compressed() {
 	data := repeated_input('AB', 4096)
 	compressed := compress(data)!
-	mut uncompressed := BitWriter{}
-	uncompressed.write_bit(0) // WBITS = 16
-	write_uncompressed_meta_block(mut uncompressed, data, true)
-	assert compressed.len < uncompressed.finish().len
+	assert compressed.len < uncompressed_stream_len(data)
 	assert decompress(compressed)! == data
 }
 
 fn test_trivial_roundtrip_three_byte_pattern_prefers_compressed() {
 	data := repeated_input('ABC', 3072)
 	compressed := compress(data)!
-	mut uncompressed := BitWriter{}
-	uncompressed.write_bit(0) // WBITS = 16
-	write_uncompressed_meta_block(mut uncompressed, data, true)
-	assert compressed.len < uncompressed.finish().len
+	assert compressed.len < uncompressed_stream_len(data)
 	assert decompress(compressed)! == data
 }
 
 fn test_trivial_roundtrip_four_byte_pattern_prefers_compressed() {
 	data := abcd_fixture[..4 * 3072]
 	compressed := compress(data)!
-	mut uncompressed := BitWriter{}
-	uncompressed.write_bit(0) // WBITS = 16
-	write_uncompressed_meta_block(mut uncompressed, data, true)
-	assert compressed.len < uncompressed.finish().len
+	assert compressed.len < uncompressed_stream_len(data)
 	assert decompress(compressed)! == data
 }
 
@@ -756,20 +753,14 @@ fn test_trivial_roundtrip_two_small_alphabet_runs() {
 fn test_trivial_roundtrip_five_byte_periodic_prefers_compressed() {
 	data := repeated_input('ABCDA', 2048)
 	compressed := compress(data)!
-	mut uncompressed := BitWriter{}
-	uncompressed.write_bit(0) // WBITS = 16
-	write_uncompressed_meta_block(mut uncompressed, data, true)
-	assert compressed.len < uncompressed.finish().len
+	assert compressed.len < uncompressed_stream_len(data)
 	assert decompress(compressed)! == data
 }
 
 fn test_trivial_roundtrip_small_alphabet_prefers_compressed() {
 	data := abcd_fixture
 	compressed := compress(data)!
-	mut uncompressed := BitWriter{}
-	uncompressed.write_bit(0) // WBITS = 16
-	write_uncompressed_meta_block(mut uncompressed, data, true)
-	assert compressed.len < uncompressed.finish().len
+	assert compressed.len < uncompressed_stream_len(data)
 	assert decompress(compressed)! == data
 }
 
@@ -836,9 +827,9 @@ fn test_prefix_decoder_roundtrip() {
 }
 
 fn test_bit_io_crosses_byte_boundaries() {
-	values := [u32(1), 0x5a, 0x101, 0x5, 0xabcd, 0x12]
-	widths := [1, 7, 9, 3, 16, 5]
-	mut w := BitWriter{}
+	values := [u32(1), 0x5a, 0x101, 0x5, 0xabcd, 0x12]!
+	widths := [1, 7, 9, 3, 16, 5]!
+	mut w := BitWriter{ out: []u8{cap: 6} }
 	for index, value in values {
 		w.write_bits(value, widths[index])
 	}
@@ -1075,9 +1066,10 @@ fn test_window_bits_patterns() {
 			nbits: 4
 			want:  24
 		},
-	]
+	]!
+	mut w := BitWriter{}
 	for c in cases {
-		mut w := BitWriter{}
+		w.out.clear()
 		w.write_bits(c.bits, c.nbits)
 		mut br := BitReader{
 			data: w.finish()
@@ -1087,8 +1079,9 @@ fn test_window_bits_patterns() {
 }
 
 fn test_varlen_u8_roundtrip() {
+	mut w := BitWriter{}
 	for value in 0 .. 256 {
-		mut w := BitWriter{}
+		w.out.clear()
 		write_varlen_uint8(mut w, value)
 		mut br := BitReader{
 			data: w.finish()
@@ -1246,23 +1239,25 @@ fn test_multi_block_uncompressed_roundtrip() {
 	assert decompress(w.finish())! == 'hello world'.bytes()
 }
 
+const meta_block_length_cases = [
+	MetaBlockLengthCase{
+		nibbles: 4
+		value:   0x1234
+	},
+	MetaBlockLengthCase{
+		nibbles: 5
+		value:   0x54321
+	},
+	MetaBlockLengthCase{
+		nibbles: 6
+		value:   0x654321
+	},
+]!
+
 fn test_meta_block_length_roundtrip() {
-	cases := [
-		MetaBlockLengthCase{
-			nibbles: 4
-			value:   0x1234
-		},
-		MetaBlockLengthCase{
-			nibbles: 5
-			value:   0x54321
-		},
-		MetaBlockLengthCase{
-			nibbles: 6
-			value:   0x654321
-		},
-	]
-	for c in cases {
-		mut w := BitWriter{}
+	mut w := BitWriter{}
+	for c in meta_block_length_cases {
+		w.out.clear()
 		for i in 0 .. c.nibbles {
 			w.write_bits(u32((c.value >> (i * 4)) & 0xf), 4)
 		}
@@ -1286,21 +1281,9 @@ fn test_meta_block_length_rejects_trailing_zero_nibble() {
 }
 
 fn test_meta_block_length_writer_roundtrip() {
-	for c in [
-		MetaBlockLengthCase{
-			nibbles: 4
-			value:   0x1234
-		},
-		MetaBlockLengthCase{
-			nibbles: 5
-			value:   0x54321
-		},
-		MetaBlockLengthCase{
-			nibbles: 6
-			value:   0x654321
-		},
-	] {
-		mut w := BitWriter{}
+	mut w := BitWriter{}
+	for c in meta_block_length_cases {
+		w.out.clear()
 		write_meta_block_length(mut w, c.value + 1, c.nibbles)
 		mut br := BitReader{
 			data: w.finish()
