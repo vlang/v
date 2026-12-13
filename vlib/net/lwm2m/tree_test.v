@@ -260,3 +260,14 @@ fn test_time_value_in_tree() {
 	tree.set('/3/0/13', ResourceValue(time.unix(1700000001)))!
 	assert value_equal(tree.find('/3/0/13')!, ResourceValue(time.unix(1700000001)))
 }
+
+fn test_resource_write_requires_matching_id() {
+	mut tree := sample_tree()
+	mut source := sample_tree()
+	source.set('/3/0/1', ResourceValue('udp'))!
+	data := source.to_tlv('/3/0/1')!
+	assert apply_tlv_fails(mut tree, '/3/0/0', data)
+	assert tree.find('/3/0/1')! as string == 'tcp'
+	tree.apply_tlv('/3/0/1', data)!
+	assert tree.find('/3/0/1')! as string == 'udp'
+}

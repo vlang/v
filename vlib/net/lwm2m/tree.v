@@ -309,7 +309,8 @@ fn apply_resource_tlv(mut t ObjectTree, object_id u16, instance_id u16, entry Tl
 }
 
 // apply_tlv decodes a TLV payload and writes it into the object, instance or
-// resource at path. Only existing objects, instances and resources are
+// resource at path. A resource entry must match the resource ID in the path.
+// Only existing objects, instances and resources are
 // written; creating instances from a server payload is not supported, because
 // the type of a new resource cannot be recovered from TLV bytes.
 pub fn (mut t ObjectTree) apply_tlv(path string, data []u8) ! {
@@ -336,7 +337,7 @@ pub fn (mut t ObjectTree) apply_tlv(path string, data []u8) ! {
 		}
 		3 {
 			t.find_resource(ids[0], ids[1], ids[2])!
-			if entries.len != 1 {
+			if entries.len != 1 || entries[0].id != ids[2] {
 				return err_tlv_type
 			}
 			apply_resource_tlv(mut t, ids[0], ids[1], entries[0])!
