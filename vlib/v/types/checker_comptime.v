@@ -17895,6 +17895,11 @@ fn (mut tc TypeChecker) record_mutable_decl_branch_immutable_notices(id flat.Nod
 		return
 	}
 	typ := unalias_type(tc.resolve_type(id))
+	// Fixed arrays own their element storage. A value copy cannot create a
+	// mutable alias unless the copied elements themselves hold shared storage.
+	if typ is ArrayFixed && !tc.collection_copy_shares_storage(typ) {
+		return
+	}
 	if typ is Array || typ is ArrayFixed || typ is Map {
 		tc.record_notice_at(.assignment_mismatch, 'left-side of assignment expects a mutable reference, but variable `${node.value}` is immutable, declare it with `mut` to make it mutable or clone it', id, tc.node_value_diagnostic_pos(id))
 	}
