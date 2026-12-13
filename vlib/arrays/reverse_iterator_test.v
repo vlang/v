@@ -1,4 +1,4 @@
-import arrays
+module arrays
 
 struct Compound {
 mut:
@@ -10,7 +10,7 @@ mut:
 
 fn check[T](original []T) {
 	mut result := []T{cap: original.len}
-	for x in arrays.reverse_iterator(original) {
+	for x in reverse_iterator(original) {
 		result << x
 	}
 	assert result.len == original.len
@@ -43,7 +43,7 @@ fn test_reverse_iterator_with_mut() {
 	mut original := [10, 20]
 	mut before := []int{cap: original.len}
 	mut after := []int{cap: original.len}
-	for mut x in arrays.reverse_iterator(original) {
+	for mut x in reverse_iterator(original) {
 		before << *x
 		(*x)++
 		after << *x
@@ -63,7 +63,7 @@ fn test_reverse_iterator_with_mut_compound() {
 	}]
 	mut before := []Compound{cap: original.len}
 	mut after := []Compound{cap: original.len}
-	for mut x in arrays.reverse_iterator(original) {
+	for mut x in reverse_iterator(original) {
 		before << *x
 		x.i++
 		x.s += ' tail'

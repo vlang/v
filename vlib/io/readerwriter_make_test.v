@@ -1,4 +1,4 @@
-import io
+module io
 
 struct ReadBuf {
 mut:
@@ -8,9 +8,9 @@ mut:
 
 fn (mut r ReadBuf) read(mut buf []u8) !int {
 	if r.pos >= r.data.len {
-		return io.Eof{}
+		return Eof{}
 	}
-	n := copy(mut buf, r.data[r.pos..])
+	n := copy_bytes(mut buf, r.data[r.pos..])
 	r.pos += n
 	return n
 }
@@ -32,7 +32,7 @@ fn test_make_readerwriter_reads_what_the_reader_returns() {
 	mut reader := ReadBuf{
 		data: 'hello world'.bytes()
 	}
-	mut rw := io.make_readerwriter(&reader, &WriteBuf{})
+	mut rw := make_readerwriter(&reader, &WriteBuf{})
 	mut buf := []u8{len: 5}
 	n := rw.read(mut buf) or { panic(err) }
 	assert n == 5
@@ -43,18 +43,18 @@ fn test_make_readerwriter_reads_what_the_reader_returns() {
 
 fn test_make_readerwriter_writes_what_the_writer_accepts() {
 	mut writer := &WriteBuf{}
-	mut rw := io.make_readerwriter(ReadBuf{}, writer)
+	mut rw := make_readerwriter(ReadBuf{}, writer)
 	n := rw.write('abcdef'.bytes()) or { panic(err) }
 	assert n == 6
 	assert writer.data == 'abcdef'.bytes()
 }
 
 fn test_make_readerwriter_propagates_the_readers_eof() {
-	mut rw := io.make_readerwriter(ReadBuf{}, &WriteBuf{})
+	mut rw := make_readerwriter(ReadBuf{}, &WriteBuf{})
 	mut buf := []u8{len: 4}
 	mut saw_eof := false
 	rw.read(mut buf) or {
-		assert err is io.Eof
+		assert err is Eof
 		saw_eof = true
 	}
 	assert saw_eof, 'expected the reader to report eof'
@@ -62,7 +62,7 @@ fn test_make_readerwriter_propagates_the_readers_eof() {
 
 fn test_make_readerwriter_propagates_the_writers_error() {
 	mut writer := &WriteBuf{}
-	mut rw := io.make_readerwriter(ReadBuf{}, writer)
+	mut rw := make_readerwriter(ReadBuf{}, writer)
 	mut saw_error := false
 	rw.write([]u8{}) or {
 		assert err.msg() == 'empty buffer'
@@ -79,7 +79,7 @@ fn test_make_readerwriter_copies_through_both_halves() {
 		data: 'abcdefghij'.bytes()
 	}
 	mut writer := &WriteBuf{}
-	mut rw := io.make_readerwriter(&reader, writer)
+	mut rw := make_readerwriter(&reader, writer)
 	mut buf := []u8{len: 4}
 	for _ in 0 .. 2 {
 		read := rw.read(mut buf) or { panic(err) }

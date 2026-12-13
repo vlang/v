@@ -1,4 +1,4 @@
-import io
+module io
 
 struct StringReader {
 	data []u8
@@ -11,13 +11,13 @@ fn (mut s StringReader) read(mut buf []u8) !int {
 		eprintln('>>>> StringReader.read output buf.len: ${buf.len}')
 	}
 	// An exhausted input returns zero bytes to exercise the buffered reader's retries.
-	read := copy(mut buf, s.data[s.place..])
+	read := copy_bytes(mut buf, s.data[s.place..])
 	s.place += read
 	return read
 }
 
 fn read_one_byte_at_a_time(data []u8, capacity int, mut buf []u8, mut res []u8) {
-	mut stream := io.new_buffered_reader(reader: StringReader{ data: data }, cap: capacity)
+	mut stream := new_buffered_reader(reader: StringReader{ data: data }, cap: capacity)
 
 	mut i := 0
 	for {
@@ -48,11 +48,11 @@ pub fn test_reading_from_a_string() {
 pub fn test_buffered_reader_readline() {
 	text := 'hello\nworld'
 	want := text.split_into_lines()
-	mut stream := io.new_buffered_reader(reader: StringReader{ data: text.bytes() })
+	mut stream := new_buffered_reader(reader: StringReader{ data: text.bytes() })
 	mut i := 0
 	for {
 		line := stream.read_line() or {
-			assert err is io.Eof
+			assert err is Eof
 			break
 		}
 		assert i < want.len

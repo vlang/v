@@ -1,4 +1,5 @@
-import io
+module io
+
 import os
 
 fn test_cp() {
@@ -6,8 +7,8 @@ fn test_cp() {
 	defer {
 		f.close()
 	}
-	mut r := io.new_buffered_reader(reader: f)
+	mut r := new_buffered_reader(reader: f)
 	mut stdout := os.stdout()
-	io.cp(mut r, mut stdout)!
+	cp(mut r, mut stdout)!
 	assert true
 }

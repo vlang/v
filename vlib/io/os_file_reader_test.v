@@ -1,5 +1,6 @@
+module io
+
 import os
-import io
 
 fn read_file(file string, cap int) []string {
 	mut lines := []string{}
@@ -7,7 +8,7 @@ fn read_file(file string, cap int) []string {
 	defer {
 		f.close()
 	}
-	mut r := io.new_buffered_reader(reader: f, cap: cap)
+	mut r := new_buffered_reader(reader: f, cap: cap)
 	for {
 		l := r.read_line() or { break }
 		lines << l
