@@ -209,19 +209,20 @@ fn test_explicit_path_dep_links_and_invalidates() {
 	sandbox('explicit_path')
 	os.write_file('src', '')!
 	os.write_file('extra', 'a')!
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'gen', gives: ['extra'], check: .none, flow: record)
+	c.add_flow(id: 'gen', gives: ['extra'], check: .none, flow: run)
 	c.add_flow(
 		id:    'build'
 		deps:  [Dep{ path: 'extra' }]
 		gives: ['out']
-		flow:  record
+		flow:  run
 	)
 	c.execute(['build'])!
-	assert contents('log') == 'gen build '
+	assert trace.ran == ['gen', 'build']
 	os.write_file('extra', 'b')!
 	c.execute(['build'])!
-	assert contents('log') == 'gen build gen build '
+	assert trace.ran == ['gen', 'build', 'gen', 'build']
 }
 
 // test_order_only_dep_does_not_invalidate checks that an order-only producer
@@ -231,31 +232,33 @@ fn test_order_only_dep_does_not_invalidate() {
 	os.write_file('src', '')!
 	set_mtime('src', -100)
 	os.write_file('stamp.txt', 'a')!
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'gen', gives: ['stamp.txt'], check: .none, flow: record)
+	c.add_flow(id: 'gen', gives: ['stamp.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'build'
 		takes: ['src']
 		deps:  [Dep{ after: 'gen' }]
 		gives: ['out']
-		flow:  record
+		flow:  run
 	)
 	c.execute(['build'])!
-	assert contents('log') == 'gen build '
+	assert trace.ran == ['gen', 'build']
 	os.write_file('stamp.txt', 'b')!
 	c.execute(['build'])!
-	assert contents('log') == 'gen build gen '
+	assert trace.ran == ['gen', 'build', 'gen']
 }
 
 // test_explicit_id_dep_links_without_path checks that an id dependency links
 // flows that share no paths at all.
 fn test_explicit_id_dep_links_without_path() {
 	sandbox('explicit_id')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'first', check: .none, flow: record)
-	c.add_flow(id: 'second', deps: [Dep{ id: 'first' }], check: .none, flow: record)
+	c.add_flow(id: 'first', check: .none, flow: run)
+	c.add_flow(id: 'second', deps: [Dep{ id: 'first' }], check: .none, flow: run)
 	c.execute(['second'])!
-	assert contents('log') == 'first second '
+	assert trace.ran == ['first', 'second']
 }
 
 // test_unknown_explicit_dep_is_rejected checks that a bad dependency id is
@@ -912,16 +915,17 @@ fn test_hash_flow_reruns_when_an_input_is_renamed() {
 // once, while each requested flow is a pass of its own.
 fn test_shared_dependency_runs_once_per_pass() {
 	sandbox('diamond')
+	mut trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'gen', gives: ['gen.txt'], check: .none, flow: record)
-	c.add_flow(id: 'left', takes: ['gen.txt'], gives: ['l.txt'], check: .none, flow: record)
-	c.add_flow(id: 'right', takes: ['gen.txt'], gives: ['r.txt'], check: .none, flow: record)
-	c.add_flow(id: 'top', takes: ['l.txt', 'r.txt'], check: .none, flow: record)
+	c.add_flow(id: 'gen', gives: ['gen.txt'], check: .none, flow: run)
+	c.add_flow(id: 'left', takes: ['gen.txt'], gives: ['l.txt'], check: .none, flow: run)
+	c.add_flow(id: 'right', takes: ['gen.txt'], gives: ['r.txt'], check: .none, flow: run)
+	c.add_flow(id: 'top', takes: ['l.txt', 'r.txt'], check: .none, flow: run)
 	c.execute(['top'])!
-	assert contents('log') == 'gen left right top '
-	os.rm('log')!
+	assert trace.ran == ['gen', 'left', 'right', 'top']
+	trace.ran.clear()
 	c.execute(['left', 'right'])!
-	assert contents('log') == 'gen left gen right '
+	assert trace.ran == ['gen', 'left', 'gen', 'right']
 }
 
 // test_pre_hooks_and_dependencies_run_in_order checks that a flow runs its
@@ -929,20 +933,21 @@ fn test_shared_dependency_runs_once_per_pass() {
 // the declared order.
 fn test_pre_hooks_and_dependencies_run_in_order() {
 	sandbox('pre_order')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'top'
 		takes: ['dep.txt']
 		check: .none
 		pre:   [hook('opt1'), required('req1'), hook('opt2'), required('req2')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'dep', gives: ['dep.txt'], check: .none, flow: record)
+	c.add_flow(id: 'dep', gives: ['dep.txt'], check: .none, flow: run)
 	for id in ['opt1', 'opt2', 'req1', 'req2'] {
-		c.add_flow(id: id, check: .none, flow: record)
+		c.add_flow(id: id, check: .none, flow: run)
 	}
 	c.execute(['top'])!
-	assert contents('log') == 'req1 req2 dep opt1 opt2 top '
+	assert trace.ran == ['req1', 'req2', 'dep', 'opt1', 'opt2', 'top']
 }
 
 // test_post_hooks_of_a_dependency_run_before_the_dependent checks that the post
@@ -950,12 +955,13 @@ fn test_pre_hooks_and_dependencies_run_in_order() {
 // pulled it in.
 fn test_post_hooks_of_a_dependency_run_before_the_dependent() {
 	sandbox('post_dep')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'gen', gives: ['gen.txt'], check: .none, post: [hook('note')], flow: record)
-	c.add_flow(id: 'build', takes: ['gen.txt'], check: .none, flow: record)
-	c.add_flow(id: 'note', check: .none, flow: record)
+	c.add_flow(id: 'gen', gives: ['gen.txt'], check: .none, post: [hook('note')], flow: run)
+	c.add_flow(id: 'build', takes: ['gen.txt'], check: .none, flow: run)
+	c.add_flow(id: 'note', check: .none, flow: run)
 	c.execute(['build'])!
-	assert contents('log') == 'gen note build '
+	assert trace.ran == ['gen', 'note', 'build']
 }
 
 // test_post_hook_waits_for_active_producer checks that a post hook needing the
@@ -1201,15 +1207,16 @@ fn test_post_hook_naming_the_pulling_flow_runs_it_once() {
 // other run once per pass, whichever of them is requested.
 fn test_post_hook_cycle_runs_each_hook_once() {
 	sandbox('post_cycle')
+	mut trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'x', check: .none, post: [hook('y')], flow: record)
-	c.add_flow(id: 'y', check: .none, post: [hook('x'), hook('z')], flow: record)
-	c.add_flow(id: 'z', check: .none, flow: record)
+	c.add_flow(id: 'x', check: .none, post: [hook('y')], flow: run)
+	c.add_flow(id: 'y', check: .none, post: [hook('x'), hook('z')], flow: run)
+	c.add_flow(id: 'z', check: .none, flow: run)
 	c.execute(['x'])!
-	assert contents('log') == 'x y z '
-	os.rm('log')!
+	assert trace.ran == ['x', 'y', 'z']
+	trace.ran.clear()
 	c.execute(['y'])!
-	assert contents('log') == 'y x z '
+	assert trace.ran == ['y', 'x', 'z']
 }
 
 // test_reused_hook_keeps_waiting_post_work_first checks that a hook reached a
@@ -1700,11 +1707,12 @@ fn fail(f Flow) ! {
 // own post hooks is not run again, and does not wait for itself.
 fn test_flow_naming_itself_as_post_hook_runs_once() {
 	sandbox('post_self')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'a', check: .none, post: [hook('a'), hook('x')], flow: record)
-	c.add_flow(id: 'x', check: .none, flow: record)
+	c.add_flow(id: 'a', check: .none, post: [hook('a'), hook('x')], flow: run)
+	c.add_flow(id: 'x', check: .none, flow: run)
 	c.execute(['a'])!
-	assert contents('log') == 'a x '
+	assert trace.ran == ['a', 'x']
 }
 
 // test_flow_naming_itself_after_a_waiting_hook_runs_once checks that a flow
@@ -1991,6 +1999,7 @@ fn test_post_hook_that_is_a_pre_hook_of_the_pulling_flow_runs_once() {
 fn test_skipped_producer_leaves_out_hooks_naming_the_pulling_flow() {
 	sandbox('post_ancestor_left_out')
 	os.write_file('src', '')!
+	mut trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'gen'
@@ -1998,15 +2007,15 @@ fn test_skipped_producer_leaves_out_hooks_naming_the_pulling_flow() {
 		gives: ['gen.txt']
 		check: .hash
 		post:  [hook('build'), hook('clean')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'build', takes: ['gen.txt'], check: .none, flow: record)
-	c.add_flow(id: 'clean', check: .none, flow: record)
+	c.add_flow(id: 'build', takes: ['gen.txt'], check: .none, flow: run)
+	c.add_flow(id: 'clean', check: .none, flow: run)
 	c.execute(['build'])!
-	assert contents('log') == 'gen build clean '
-	os.rm('log')!
+	assert trace.ran == ['gen', 'build', 'clean']
+	trace.ran.clear()
 	c.execute(['build'])!
-	assert contents('log') == 'build '
+	assert trace.ran == ['build']
 }
 
 // remove_c is a flow body that deletes `c.txt` if it is still there, then
@@ -2150,14 +2159,15 @@ fn test_failing_pass_stops_the_requested_flows_after_it() {
 // than wait for the end of the pass, so they still run ahead of the dependent.
 fn test_post_hook_cycle_of_a_dependency_finishes_before_the_dependent() {
 	sandbox('post_cycle_dep')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'top', takes: ['x.txt'], check: .none, flow: record)
-	c.add_flow(id: 'x', gives: ['x.txt'], check: .none, post: [hook('y'), hook('w')], flow: record)
-	c.add_flow(id: 'y', check: .none, post: [hook('x'), hook('z')], flow: record)
-	c.add_flow(id: 'z', check: .none, flow: record)
-	c.add_flow(id: 'w', check: .none, flow: record)
+	c.add_flow(id: 'top', takes: ['x.txt'], check: .none, flow: run)
+	c.add_flow(id: 'x', gives: ['x.txt'], check: .none, post: [hook('y'), hook('w')], flow: run)
+	c.add_flow(id: 'y', check: .none, post: [hook('x'), hook('z')], flow: run)
+	c.add_flow(id: 'z', check: .none, flow: run)
+	c.add_flow(id: 'w', check: .none, flow: run)
 	c.execute(['top'])!
-	assert contents('log') == 'x y z w top '
+	assert trace.ran == ['x', 'y', 'z', 'w', 'top']
 }
 
 // test_post_hook_ring_is_broken_at_the_flow_in_it_waited_for_first checks that
