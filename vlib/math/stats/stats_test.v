@@ -4,6 +4,8 @@ import math.stats
 const positive_sample = [10.0, 4.45, 5.9, 2.7]
 const mixed_sign_sample = [-3.0, 67.31, 4.4, 1.89]
 const wide_range_sample = [12.0, 7.88, 76.122, 54.83]
+const odd_numbers_int = [1, 3, 5, 7]
+const odd_numbers_i64 = [i64(1), 3, 5, 7]
 const odd_numbers_f32 = [f32(1.0), 3, 5, 7]
 const int_sample = [1, 2, 3, 1]
 const i64_sample = [i64(1), 2, 3, 1]
@@ -20,9 +22,9 @@ fn test_freq() {
 	assert o == 0
 
 	// test for int, i64, f32 array
-	assert stats.freq[int]([1, 3, 5, 7], 5) == 1
-	assert stats.freq[i64]([i64(1), 3, 5, 7], 5) == 1
-	assert stats.freq[f32]([f32(1.0), 3, 5, 7], 3.0) == 1
+	assert stats.freq[int](odd_numbers_int, 5) == 1
+	assert stats.freq[i64](odd_numbers_i64, 5) == 1
+	assert stats.freq[f32](odd_numbers_f32, 3.0) == 1
 }
 
 fn test_mean() {
@@ -35,8 +37,8 @@ fn test_mean() {
 	assert math.alike(o, 37.708)
 
 	// test for int, i64, f32 array
-	assert stats.mean[int]([1, 2]) == 1
-	assert stats.mean[i64]([i64(1), 2]) == 1
+	assert stats.mean[int](int_sample[..2]) == 1
+	assert stats.mean[i64](i64_sample[..2]) == 1
 	o = stats.mean[f32](odd_numbers_f32)
 	assert math.alike(o, 4.0)
 }
@@ -52,8 +54,8 @@ fn test_geometric_mean() {
 	assert math.veryclose(o, 25.064495926603378)
 
 	// test for int, i64, f32 array
-	assert stats.geometric_mean[int]([1, 3, 5, 7]) == 3
-	assert stats.geometric_mean[i64]([i64(1), 3, 5, 7]) == 3
+	assert stats.geometric_mean[int](odd_numbers_int) == 3
+	assert stats.geometric_mean[i64](odd_numbers_i64) == 3
 	o = stats.geometric_mean[f32](odd_numbers_f32)
 	assert math.alike(o, 3.2010858058929443)
 }
@@ -68,8 +70,8 @@ fn test_harmonic_mean() {
 	assert math.alike(o, 16.555477040152685)
 
 	// test for int, i64, f32 array
-	assert stats.harmonic_mean[int]([1, 2]) == 1
-	assert stats.harmonic_mean[i64]([i64(1), 2]) == 1
+	assert stats.harmonic_mean[int](int_sample[..2]) == 1
+	assert stats.harmonic_mean[i64](i64_sample[..2]) == 1
 	o = stats.harmonic_mean[f32](odd_numbers_f32)
 	assert math.alike(o, 2.3863635063171387)
 }
@@ -101,9 +103,9 @@ fn test_median() {
 	assert math.alike(o, 12.0)
 
 	// test for int, i64, f32 array
-	assert stats.median[int]([1, 2, 3]) == 2
-	assert stats.median[i64]([i64(1), 2, 3]) == 2
-	o = stats.median[f32]([f32(1.0), 3, 5, 7])
+	assert stats.median[int](int_sample[..3]) == 2
+	assert stats.median[i64](i64_sample[..3]) == 2
+	o = stats.median[f32](odd_numbers_f32)
 	assert math.alike(o, 4)
 }
 
@@ -121,9 +123,9 @@ fn test_mode() {
 	assert math.alike(o, 2.0)
 
 	// test for int, i64, f32 array
-	assert stats.mode[int]([1, 2, 3, 1]) == 1
-	assert stats.mode[i64]([i64(1), 2, 3, 1]) == 1
-	o = stats.mode[f32]([f32(1.0), 3, 5, 7, 3])
+	assert stats.mode[int](int_sample) == 1
+	assert stats.mode[i64](i64_sample) == 1
+	o = stats.mode[f32](f32_sample)
 	assert math.alike(o, 3)
 }
 
@@ -324,19 +326,19 @@ fn test_max() {
 fn test_minmax() {
 	// Tests were also verified on Wolfram Alpha
 	mut o_min, mut o_max := stats.minmax(positive_sample)
-	assert [o_min, o_max] == [2.7, 10.0]
+	assert o_min == 2.7 && o_max == 10.0
 	o_min, o_max = stats.minmax(mixed_sign_sample)
-	assert [o_min, o_max] == [-3.0, 67.31]
+	assert o_min == -3.0 && o_max == 67.31
 	o_min, o_max = stats.minmax(wide_range_sample)
-	assert [o_min, o_max] == [7.88, 76.122]
+	assert o_min == 7.88 && o_max == 76.122
 
 	// test for int, i64, f32 array
 	o_min_int, o_max_int := stats.minmax[int](int_sample)
-	assert [o_min_int, o_max_int] == [1, 3]
+	assert o_min_int == 1 && o_max_int == 3
 	o_min_i64, o_max_i64 := stats.minmax[i64](i64_sample)
-	assert [o_min_i64, o_max_i64] == [i64(1), 3]
+	assert o_min_i64 == i64(1) && o_max_i64 == 3
 	o_min_f32, o_max_f32 := stats.minmax[f32](f32_sample)
-	assert [o_min_f32, o_max_f32] == [f32(1.0), 7]
+	assert o_min_f32 == f32(1.0) && o_max_f32 == 7
 }
 
 fn test_min_index() {
@@ -372,19 +374,19 @@ fn test_max_index() {
 fn test_minmax_index() {
 	// Tests were also verified on Wolfram Alpha
 	mut o_min, mut o_max := stats.minmax_index(positive_sample)
-	assert [o_min, o_max] == [3, 0]
+	assert o_min == 3 && o_max == 0
 	o_min, o_max = stats.minmax_index(mixed_sign_sample)
-	assert [o_min, o_max] == [0, 1]
+	assert o_min == 0 && o_max == 1
 	o_min, o_max = stats.minmax_index(wide_range_sample)
-	assert [o_min, o_max] == [1, 2]
+	assert o_min == 1 && o_max == 2
 
 	// test for int, i64, f32 array
 	o_min, o_max = stats.minmax_index[int](int_sample)
-	assert [o_min, o_max] == [0, 2]
+	assert o_min == 0 && o_max == 2
 	o_min, o_max = stats.minmax_index[i64](i64_sample)
-	assert [o_min, o_max] == [0, 2]
+	assert o_min == 0 && o_max == 2
 	o_min, o_max = stats.minmax_index[f32](f32_sample)
-	assert [o_min, o_max] == [0, 3]
+	assert o_min == 0 && o_max == 3
 }
 
 fn test_range() {
@@ -403,27 +405,22 @@ fn test_range() {
 }
 
 fn test_covariance() {
-	mut data0 := [10.0, 4.45, 5.9, 2.7]
 	mut data1 := [5.0, 14.45, -15.9, 22.7]
-	mut o := stats.covariance(data0, data1)
+	mut o := stats.covariance(positive_sample, data1)
 	assert math.alike(o, -17.37078125)
-	data0 = [-3.0, 67.31, 4.4, 1.89]
 	data1 = [5.0, 77.31, 44.4, 11.89]
-	o = stats.covariance(data0, data1)
+	o = stats.covariance(mixed_sign_sample, data1)
 	assert math.alike(o, 740.06955)
-	data0 = [12.0, 7.88, 76.122, 54.83]
 	data1 = [2.0, 5.88, 7.122, 5.83]
-	o = stats.covariance(data0, data1)
+	o = stats.covariance(wide_range_sample, data1)
 	assert math.alike(o, 36.650282000000004)
 
 	// test for int, i64, f32 array
-	data0_int := [1, 2, 3, 1]
 	data1_int := [11, 22, 33, 11]
-	o_int := stats.covariance[int](data0_int, data1_int)
+	o_int := stats.covariance[int](int_sample, data1_int)
 	assert o_int == 8
-	data0_i64 := [i64(1), 2, 3, 1]
 	data1_i64 := [i64(11), 22, 33, 11]
-	o_i64 := stats.covariance[i64](data0_i64, data1_i64)
+	o_i64 := stats.covariance[i64](i64_sample, data1_i64)
 	assert o_i64 == 8
 	data0_f32 := [f32(1.0), 2, 3, 1]
 	data1_f32 := [f32(11.0), 22, 33, 11]
@@ -517,9 +514,9 @@ fn test_quantile() {
 	stats.quantile(data, 2) or { assert err.msg() == 'index out of range' }
 
 	// test for int, i64, f32 array
-	assert stats.quantile[int]([1, 2, 3], 1)! == 3
-	assert stats.quantile[i64]([i64(1), 2, 3], 1)! == 3
-	o = stats.quantile[f32]([f32(1.0), 3, 5, 7], 0.22)!
+	assert stats.quantile[int](int_sample[..3], 1)! == 3
+	assert stats.quantile[i64](i64_sample[..3], 1)! == 3
+	o = stats.quantile[f32](odd_numbers_f32, 0.22)!
 	assert math.alike(o, 2.319999933242798)
 }
 
