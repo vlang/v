@@ -5,6 +5,9 @@ import v.util.vtest.native_fixture
 
 const amd64_test_compiler = os.join_path(os.vtmp_dir(), 'amd64_run_compiler_${os.getpid()}')
 
+// Strip local file symbols from the binaries compared by the alias probes.
+const amd64_alias_link_flags = ['-ldflags', '-Wl,--strip-all']
+
 fn testsuite_end() {
 	os.rm(amd64_test_compiler) or {}
 }
@@ -46,8 +49,8 @@ fn test_amd64_hello_world_is_linux_elf() {
 		object := os.join_path(root, 'hello.o')
 		os.write_file(source, "fn main() {\n\tprintln('Hello, world!')\n}\n")!
 
-		built := exec_native([@VEXE, '-no-retry-compilation', '-gc', 'none', '-b', 'amd64', '-o',
-			executable, source])
+		built := exec_native([@VEXE, '-no-retry-compilation', '-gc', 'none', '-b', 'amd64',
+			...amd64_alias_link_flags, '-o', executable, source])
 		assert built.exit_code == 0, built.output
 		bytes := os.read_bytes(executable)!
 		assert bytes.len >= 64
@@ -79,12 +82,16 @@ fn test_amd64_hello_world_is_linux_elf() {
 		assert object_run.exit_code == 0, object_run.output
 		assert object_run.output == 'Hello, world!\n', object_run.output
 
-		compat := exec_native([@VEXE, '-no-retry-compilation', '-gc', 'none', '-b', 'x64', '-o',
-			executable, source])
+		os.rm(executable)!
+		compat := exec_native([@VEXE, '-no-retry-compilation', '-gc', 'none', '-b', 'x64',
+			...amd64_alias_link_flags, '-o', executable, source])
 		assert compat.exit_code == 0, compat.output
-		compat_run := os.exec([executable])
-		assert compat_run.exit_code == 0, compat_run.output
-		assert compat_run.output == 'Hello, world!\n', compat_run.output
+		assert os.is_executable(executable)
+		if os.read_bytes(executable)! != bytes {
+			compat_run := os.exec([executable])
+			assert compat_run.exit_code == 0, compat_run.output
+			assert compat_run.output == 'Hello, world!\n', compat_run.output
+		}
 	}
 }
 
@@ -108,13 +115,20 @@ fn test_amd64_inline_assembly_accepts_canonical_and_legacy_backend_names() {
 	assert result == 257
 }
 ')!
+		mut checked := []u8{}
 		for backend in ['amd64', 'x64'] {
 			compiled := exec_native([@VEXE, '-no-retry-compilation', '-gc', 'none', '-b', backend,
-				'-o', output, source])
+				...amd64_alias_link_flags, '-o', output, source])
 			assert compiled.exit_code == 0, compiled.output
-			result := os.exec([output])
-			assert result.exit_code == 0, result.output
-			assert result.output == '257\n', result.output
+			assert os.is_executable(output)
+			bytes := os.read_bytes(output)!
+			if bytes != checked {
+				result := os.exec([output])
+				assert result.exit_code == 0, result.output
+				assert result.output == '257\n', result.output
+			}
+			checked = bytes.clone()
+			os.rm(output)!
 		}
 	}
 }

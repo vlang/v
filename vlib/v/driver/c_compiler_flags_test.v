@@ -367,12 +367,125 @@ fn test_v3_msvc_alias_selects_cl_on_windows() {
 }
 
 fn test_v3_no_std_omits_default_c_and_cpp_standards() {
-	assert c_standard_flag(false, false) == '-std=gnu11'
-	assert c_standard_flag(true, false) == '-std=c99'
-	assert c_standard_flag(false, true) == ''
-	assert cxx_standard_flag(false, false) == '-std=gnu++17'
-	assert cxx_standard_flag(true, false) == '-std=c++17'
-	assert cxx_standard_flag(false, true) == ''
+	assert c_standard_flag('', false) == '-std=gnu11'
+	assert c_standard_flag('', true) == ''
+	assert c_standard_flag('c99', false) == '-std=c99'
+	assert c_standard_flag('c11', false) == '-std=c11'
+	assert c_standard_flag('c23', false) == '-std=c23'
+	assert cxx_standard_flag('', false) == '-std=gnu++17'
+	assert cxx_standard_flag('c++20', false) == '-std=c++20'
+	assert cxx_standard_flag('gnu++14', false) == '-std=gnu++14'
+	assert cxx_standard_flag('', true) == ''
+}
+
+fn test_v3_c_standard_values_are_validated() {
+	for value in pref.c_standard_values() {
+		assert pref.c_std_is_valid(value)
+		assert validate_c_standard_value('-std', value) == value
+	}
+	assert !pref.c_std_is_valid('c17x')
+	assert !pref.c_std_is_valid('gnu++11')
+	assert !pref.c_std_is_valid('')
+}
+
+fn test_v3_c_extension_values_are_validated() {
+	for value in pref.c_extension_values() {
+		assert pref.c_extensions_is_valid(value)
+		assert validate_c_extensions_value('-c-extensions', value) == value
+	}
+	assert !pref.c_extensions_is_valid('gnustrict')
+	assert !pref.c_extensions_is_valid('')
+}
+
+fn test_v3_effective_standard_combines_std_and_extensions() {
+	assert pref.c_effective_standard('', '') == 'gnu11'
+	assert pref.c_effective_standard('', 'iso') == 'c11'
+	assert pref.c_effective_standard('gnu90', 'iso') == 'c90'
+	assert pref.c_runtime_standard('', 'iso') == 'c11'
+	assert pref.c_effective_standard('c89', '') == 'c89'
+	assert pref.c_effective_standard('c89', 'gnu') == 'gnu89'
+	assert pref.c_effective_standard('gnu11', 'iso') == 'c11'
+	assert pref.c_effective_standard('gnu23', 'gnu') == 'gnu23'
+	assert pref.c_std_is_strict('c11', '') == true
+	assert pref.c_std_is_strict('gnu11', '') == false
+	assert pref.c_std_is_strict('gnu11', 'iso') == true
+	assert pref.c_std_is_strict('c11', 'gnu') == false
+}
+
+fn test_v3_runtime_standard_preserves_the_selected_language_version() {
+	assert pref.c_runtime_standard('c89', '') == 'c89'
+	assert pref.c_runtime_standard('c89', 'gnu') == 'gnu89'
+	assert pref.c_runtime_standard('gnu99', '') == 'gnu99'
+	assert pref.c_runtime_standard('gnu11', '') == 'gnu11'
+	assert pref.c_runtime_standard('c11', 'gnu') == 'gnu11'
+	assert pref.c_runtime_standard('c23', 'gnu') == 'gnu23'
+}
+
+fn test_v3_cxx_standard_values_are_validated() {
+	for value in pref.cxx_standard_values() {
+		assert pref.cxx_std_is_valid(value)
+		assert validate_cxx_standard_value('-cxx-std', value) == value
+	}
+	assert !pref.cxx_std_is_valid('gnu++17x')
+	assert !pref.cxx_std_is_valid('c17')
+	assert !pref.cxx_std_is_valid('')
+}
+
+fn test_v3_strict_c_forces_iso_and_downgrade_errors() {
+	extensions, error_downgrade := strict_c_options()
+	assert extensions == 'iso'
+	assert error_downgrade
+	assert pref.c_effective_standard('gnu11', extensions) == 'c11'
+}
+
+fn test_v3_compiler_standard_downgrades_are_explicit() {
+	assert c_standard_flag_for_compiler('c11', false, 'gcc', false, true) == '-std=c11'
+	assert c_standard_flag_for_compiler('c11', false, 'clang', false, true) == '-std=c11'
+	assert c_standard_flag_for_compiler('c11', false, 'msvc', false, true) == '/std:c11'
+	assert c_standard_flag_for_compiler('c23', false, 'msvc', false, true) == '/std:c17'
+	assert c_standard_flag_for_compiler('c89', false, 'msvc', false, true) == ''
+	assert c_standard_flag_for_compiler('c11', false, 'tcc', false, true) == '-std=c99'
+	assert c_standard_flag_for_compiler('c23', false, 'tcc', false, true) == '-std=c99'
+	assert c_standard_flag_for_compiler('c89', false, 'tcc', false, true) == ''
+}
+
+fn test_v3_deprecated_c99_alias_maps_to_gnu_c99() {
+	assert pref.c_effective_standard('c99', 'gnu') == 'gnu99'
+	assert pref.c_runtime_standard('c99', 'gnu') == 'gnu99'
+	assert pref.c_std_is_strict('c99', 'gnu') == false
+}
+
+fn test_v3_cache_key_includes_std_and_extensions() {
+	mut prefs := pref.new_preferences()
+	cfg := TypeCheckerConfig{}
+	base := type_checker_config_key(prefs, cfg)
+	prefs.c_std = 'c11'
+	with_std := type_checker_config_key(prefs, cfg)
+	assert with_std != base, 'changing -std must invalidate the cache'
+	prefs.c_extensions = 'gnu'
+	with_extensions := type_checker_config_key(prefs, cfg)
+	assert with_extensions != with_std, 'changing -c-extensions must invalidate the cache'
+	prefs.c_std = 'c23'
+	with_other_std := type_checker_config_key(prefs, cfg)
+	assert with_other_std != with_extensions
+	prefs.cxx_std = 'c++20'
+	with_cxx_std := type_checker_config_key(prefs, cfg)
+	assert with_cxx_std != with_other_std, 'changing -cxx-std must invalidate the cache'
+}
+
+fn test_v3_object_cache_key_tracks_selected_standard() {
+	$if windows {
+		return
+	}
+	cache_dir := os.join_path(os.vtmp_dir(), 'v3_std_object_key_${os.getpid()}')
+	os.mkdir_all(cache_dir) or {}
+	mut stats := CObjectCacheStats{}
+	object_flags := CObjectFlagPlan{}
+	c11_path := c_link_plan_path(cache_dir, ['-std=c11'], &object_flags, 'c11', '', false, '', [],
+		pref.host_target(), 'cc', false, mut stats)
+	c23_path := c_link_plan_path(cache_dir, ['-std=c23'], &object_flags, 'c23', '', false, '', [],
+		pref.host_target(), 'cc', false, mut stats)
+	assert c11_path != c23_path, 'different standards must produce different object cache plans'
 }
 
 fn test_v3_no_std_command_keeps_the_user_standard_only() {
@@ -1160,7 +1273,7 @@ fn test_v3_select_c_compiler_windows_prod_never_uses_tcc_or_the_bare_cc() {
 		path = os.dir(system_tcc) + os.path_delimiter + path
 	}
 	bundled_tcc := os.join_path(vroot, 'thirdparty', 'tcc', 'tcc.exe')
-	if !v3_usable_tcc_compiler(bundled_tcc) {
+	if !v3_usable_tcc_compiler(bundled_tcc, vroot) {
 		eprintln('> skipping: no usable bundled tcc at ${bundled_tcc}')
 		return
 	}
@@ -1313,9 +1426,9 @@ fn test_v3_bundled_tcc_probe_does_not_run_when_ineligible() {
 	assert !v3_bundled_tcc_available(V3BundledTccProbeOptions{
 		...base
 		is_prod: true
-	})
+	}, test_root)
 	assert !os.is_file(probe_marker)
-	assert v3_bundled_tcc_available(base)
+	assert v3_bundled_tcc_available(base, test_root)
 	assert os.is_file(probe_marker)
 }
 
@@ -1336,14 +1449,14 @@ fn test_v3_default_tcc_compiler_uses_working_system_tcc() {
 		os.rmdir_all(test_root) or {}
 	}
 	bundled_tcc := write_v3_test_tcc(os.join_path(test_root, 'thirdparty', 'tcc', 'tcc.exe'), 1)
-	assert !v3_usable_tcc_compiler(bundled_tcc)
-	implicit_tcc := v3_default_tcc_compiler(bundled_tcc, v3_usable_tcc_compiler(bundled_tcc), true, false, 'linux')
+	assert !v3_usable_tcc_compiler(bundled_tcc, test_root)
+	implicit_tcc := v3_default_tcc_compiler(bundled_tcc, v3_usable_tcc_compiler(bundled_tcc, test_root), true, false, 'linux')
 	assert implicit_tcc == system_tcc
 	assert v3_effective_c_compiler_for_codegen('c', 'cc', implicit_tcc != '', pref.host_target()) == 'tinyc'
 	assert v3_effective_c_compiler_for_codegen('amd64', 'cc', false, pref.host_target()) == 'tinyc'
 	write_v3_test_tcc(bundled_tcc, 0)
-	assert v3_usable_tcc_compiler(bundled_tcc)
-	assert v3_default_tcc_compiler(bundled_tcc, v3_usable_tcc_compiler(bundled_tcc), true, false, 'linux') == bundled_tcc
+	assert v3_usable_tcc_compiler(bundled_tcc, test_root)
+	assert v3_default_tcc_compiler(bundled_tcc, v3_usable_tcc_compiler(bundled_tcc, test_root), true, false, 'linux') == bundled_tcc
 	assert v3_default_tcc_compiler(bundled_tcc, true, true, true, 'linux') == ''
 	assert v3_default_tcc_compiler(bundled_tcc, false, false, false, 'linux') == ''
 	assert v3_default_tcc_compiler(bundled_tcc, false, true, false, 'macos') == ''
@@ -2611,7 +2724,15 @@ fn test_v3_production_object_links_with_independent_c_main() {
 	main_c := os.join_path(root, 'main.c')
 	exe := os.join_path(root, 'main')
 	os.write_file(source, "module object_probe\n\n@[export: 'v3_object_probe']\n@[markused]\nfn add(a i32, b i32) i32 { return a + b }\n")!
-	compiled := cmdexec.run(@VEXE, ['-prod', '-cc', clang, '-gc', 'none', '-o', object, source])
+	mut flags := ['-prod', '-cc', clang, '-gc', 'none']
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			// The probe checks the object format and linking with C, independent of optimization.
+			flags << ['-cflags', '-O0']
+		}
+	}
+	flags << ['-o', object, source]
+	compiled := cmdexec.run(@VEXE, flags)
 	assert compiled.exit_code == 0, compiled.output
 	data := os.read_bytes(object)!
 	assert data.len >= 4
@@ -2675,6 +2796,34 @@ fn test_v3_explicit_opt_level_survives_no_prod_options() {
 	})
 	assert '-Os' in plan.before_inputs, plan.before_inputs.str()
 	assert '-flto' !in plan.before_inputs, plan.before_inputs.str()
+}
+
+fn test_v3_parallel_selfhost_thin_lto() {
+	selfhost := V3CCompilerFlagOptions{
+		parallel_selfhost: true
+		parallel_cc:       true
+		c_compiler:        'clang'
+		target_os:         'macos'
+		target_arch:       'arm64'
+		is_prod:           true
+	}
+	plan := v3_c_compiler_flag_plan(selfhost)
+	assert '-flto=thin' in plan.before_inputs
+	for options in [
+		V3CCompilerFlagOptions{ ...selfhost, parallel_selfhost: false },
+		V3CCompilerFlagOptions{ ...selfhost, is_prod: false },
+		V3CCompilerFlagOptions{ ...selfhost, no_prod_options: true },
+		V3CCompilerFlagOptions{ ...selfhost, c_compiler: 'gcc' },
+		V3CCompilerFlagOptions{ ...selfhost, target_arch: 'amd64' },
+		V3CCompilerFlagOptions{ ...selfhost, is_o: true },
+		V3CCompilerFlagOptions{ ...selfhost, is_shared: true },
+		V3CCompilerFlagOptions{ ...selfhost, race: true },
+		V3CCompilerFlagOptions{ ...selfhost, environment_c_flags: ['-fno-lto'] },
+		V3CCompilerFlagOptions{ ...selfhost, dependencies: ['-flto=full'] },
+		V3CCompilerFlagOptions{ ...selfhost, link_ld_flags: ['-flto'] },
+	] {
+		assert '-flto=thin' !in v3_c_compiler_flag_plan(options).before_inputs
+	}
 }
 
 fn test_v3_explicit_opt_level_skips_flto_where_prod_does() {
@@ -2751,4 +2900,42 @@ fn test_linux_bare_dynamic_link_retains_shared_dependencies() {
 	for library in ['-lX11', '-lXft', '-lfontconfig'] {
 		assert library in plan.after_inputs
 	}
+}
+
+fn test_native_standard_selection_preserves_defaults_and_explicit_axes() {
+	mut prefs := pref.new_preferences()
+	assert c_native_standard_selection(prefs) == ''
+	assert c_standard_flag_for_compiler('', false, 'tcc', false, false) == '-std=gnu11'
+	assert c_standard_flag_for_compiler('', false, 'cl', false, false) == '-std=gnu11'
+	prefs.c_extensions = 'iso'
+	assert c_native_standard_selection(prefs) == 'c11'
+	prefs.c_std = 'gnu90'
+	assert c_native_standard_selection(prefs) == 'c90'
+	prefs.c_extensions = 'gnu'
+	assert c_native_standard_selection(prefs) == 'gnu90'
+}
+
+fn test_native_standard_policy_preserves_defaults_and_no_std() {
+	mut stats := CObjectCacheStats{}
+	assert c_native_standard_flag('', false, 'tcc', mut stats) == '-std=gnu11'
+	assert stats.c_standard_diagnostics.len == 0
+	assert c_native_standard_flag('gnu99', false, 'gcc', mut stats) == '-std=gnu99'
+	assert stats.c_standard_diagnostics['gcc\x00gnu99']
+	stats.error_c_std_downgrade = true
+	assert c_native_standard_flag('c23', true, 'tcc', mut stats) == ''
+	assert !stats.c_standard_diagnostics['tcc\x00c23']
+}
+
+fn test_codegen_standard_flags_keep_the_compile_command_override_order() {
+	user := ['-DHEADER_SETTING=1', '-std=gnu11']
+	assert c_codegen_initial_flags(user, '-std=c11', true) == ['-std=c11', '-DHEADER_SETTING=1',
+		'-std=gnu11']
+	assert c_codegen_initial_flags(user, '-std=gnu11', false) == user
+	assert c_codegen_initial_flags(user, '', true) == user
+}
+
+fn test_native_standard_flags_are_separate_for_c_and_cpp() {
+	flags := ['-std=c11', '/std:c17', '-std=gnu++20', '/std:c++20', '-DHEADER=1']
+	assert c_language_standard_flags(flags, false) == ['-std=c11', '/std:c17', '-DHEADER=1']
+	assert c_language_standard_flags(flags, true) == ['-std=gnu++20', '/std:c++20', '-DHEADER=1']
 }

@@ -494,9 +494,19 @@ fn source_type_shard_unlock(shard int) {
 }
 
 @[inline]
+fn source_type_chunk_load(slot &voidptr) voidptr {
+	// Writers publish chunk pointers with compare-and-exchange.
+	$if x32 {
+		return voidptr(C.atomic_load_u32(voidptr(slot)))
+	} $else {
+		return voidptr(C.atomic_load_u64(voidptr(slot)))
+	}
+}
+
+@[inline]
 fn source_type_entry(table &SourceTypeTable, id u32) &SourceTypeEntry {
 	idx := id - 1
-	chunk := payload_ptr_get(voidptr(table), uint(idx >> source_type_chunk_bits))
+	chunk := source_type_chunk_load(unsafe { &table.chunks[idx >> source_type_chunk_bits] })
 	// Published IDs address immutable entries in nonmoving chunks.
 	return unsafe { &SourceTypeEntry(chunk) + (idx & (source_type_chunk_size - 1)) }
 }
@@ -572,59 +582,108 @@ fn source_type_find(table &SourceTypeTable, index &SourceTypeIndex, text string,
 
 // source_type_existing_id returns an interned spelling ID without inserting it.
 // The empty spelling is always present as zero. Borrowed input bytes are not retained.
-@[direct_array_access; inline]
+@[inline]
 pub fn source_type_existing_id(text string) ?u32 {
 	if text.len == 0 {
 		return u32(0)
 	}
+	entry := source_type_lookup(text)
+	if isnil(entry) {
+		return none
+	}
+	return entry.id
+}
+
+// source_type_existing_name returns the process-owned spelling of an interned,
+// nonempty name without adding to the interner.
+@[inline]
+pub fn source_type_existing_name(text string) ?string {
+	if text.len == 0 {
+		return none
+	}
+	entry := source_type_lookup(text)
+	if isnil(entry) {
+		return none
+	}
+	return entry.text()
+}
+
+@[inline]
+fn source_type_lookup(text string) &SourceTypeEntry {
 	slot := source_type_recent_slot(text)
 	cached := source_type_recent_entry(slot)
 	if !isnil(cached) && cached.text() == text {
-		return cached.id
+		return cached
 	}
+	return source_type_lookup_miss(text, slot)
+}
+
+@[noinline]
+fn source_type_lookup_miss(text string, slot int) &SourceTypeEntry {
 	table := source_type_table_load()
 	if isnil(table) {
-		return none
+		return unsafe { nil }
 	}
 	hashed := u32(hash.sum64_string(text, 0))
 	id := source_type_find(table, source_type_index_load(source_type_shard_of(hashed)), text,
 		hashed)
 	if id == 0 {
-		return none
+		return unsafe { nil }
 	}
 	entry := source_type_entry(table, id)
-	$if x32 {
-		C.atomic_store_u32(voidptr(&g_source_type_recent_entries[slot]), u32(voidptr(entry)))
-	} $else {
-		C.atomic_store_u64(voidptr(&g_source_type_recent_entries[slot]), u64(voidptr(entry)))
-	}
-	return id
+	source_type_store_recent_entry(slot, entry)
+	return entry
 }
 
 // source_type_id interns an owned source spelling and returns its stable u32 ID.
 // Zero denotes an empty spelling. IDs are spelling identities, not checked types:
 // resolving an unqualified name still requires its module and import context.
 // Existing spellings are read without taking the insertion lock.
-@[direct_array_access; inline]
+@[inline]
 pub fn source_type_id(text string) u32 {
 	if text.len == 0 {
 		return 0
 	}
+	return source_type_intern(text).id
+}
+
+// source_type_identity interns a spelling and returns its ID and process-owned text.
+@[inline]
+pub fn source_type_identity(text string) (u32, string) {
+	if text.len == 0 {
+		return 0, ''
+	}
+	entry := source_type_intern(text)
+	return entry.id, entry.text()
+}
+
+@[inline]
+fn source_type_intern(text string) &SourceTypeEntry {
 	// Only immutable process-owned entries are cached. Inputs can be borrowed from
 	// a disposable arena, so every hit still checks the canonical spelling.
 	slot := source_type_recent_slot(text)
 	cached := source_type_recent_entry(slot)
 	if !isnil(cached) && cached.text() == text {
-		return cached.id
+		return cached
 	}
+	return source_type_intern_miss(text, slot)
+}
+
+@[noinline]
+fn source_type_intern_miss(text string, slot int) &SourceTypeEntry {
 	id := source_type_id_uncached(text)
 	entry := source_type_entry(source_type_table_load(), id)
+	source_type_store_recent_entry(slot, entry)
+	return entry
+}
+
+@[direct_array_access; inline]
+fn source_type_store_recent_entry(slot int, entry &SourceTypeEntry) {
 	$if x32 {
 		C.atomic_store_u32(voidptr(&g_source_type_recent_entries[slot]), u32(voidptr(entry)))
 	} $else {
 		C.atomic_store_u64(voidptr(&g_source_type_recent_entries[slot]), u64(voidptr(entry)))
 	}
-	return id
 }
 
 @[direct_array_access; inline]
@@ -675,7 +734,7 @@ fn source_type_id_uncached(text string) u32 {
 	}
 	// Classifying the spelling and copying its bytes need no lock, so the
 	// shard's lock guards only the probe and the publication. A writer that
-	// loses a race for the same spelling leaves its copy unused.
+	// loses a race for the same spelling frees its copy.
 	shape, query := source_type_spelling_flags(text)
 	bytes := node_payload_alloc_zeroed(uint(text.len) + 1)
 	if isnil(bytes) {
@@ -698,6 +757,7 @@ fn source_type_id_uncached(text string) u32 {
 		}
 		entry := source_type_entry(table, id)
 		if entry.hash == hashed && entry.text() == text {
+			unsafe { node_payload_free(bytes) }
 			return id
 		}
 		slot = (slot + 1) & (index.capacity - 1)
@@ -749,22 +809,16 @@ fn source_type_table_create() &SourceTypeTable {
 
 // source_type_chunk_for returns the entry chunk of a reserved index, adding
 // it when the index is the first of its chunk to be reserved. Writers of
-// different shards can race for a new chunk; the first published one wins.
+// different shards can race for a new chunk; the first published one wins,
+// and the others free theirs.
 fn source_type_chunk_for(table &SourceTypeTable, chunk_idx u32) voidptr {
 	if chunk_idx >= source_type_chunk_count {
 		panic('too many source type spellings')
 	}
-	slot := unsafe { &voidptr(&table.chunks[chunk_idx]) }
-	$if x32 {
-		existing := voidptr(C.atomic_load_u32(voidptr(slot)))
-		if !isnil(existing) {
-			return existing
-		}
-	} $else {
-		existing := voidptr(C.atomic_load_u64(voidptr(slot)))
-		if !isnil(existing) {
-			return existing
-		}
+	slot := unsafe { &table.chunks[chunk_idx] }
+	existing := source_type_chunk_load(slot)
+	if !isnil(existing) {
+		return existing
 	}
 	chunk := node_payload_alloc_zeroed(source_type_chunk_size * sizeof(SourceTypeEntry))
 	if isnil(chunk) {
@@ -775,12 +829,14 @@ fn source_type_chunk_for(table &SourceTypeTable, chunk_idx u32) voidptr {
 		if C.atomic_compare_exchange_strong_u32(voidptr(slot), &expected, u32(chunk)) {
 			return chunk
 		}
+		unsafe { node_payload_free(chunk) }
 		return voidptr(expected)
 	} $else {
 		mut expected := u64(0)
 		if C.atomic_compare_exchange_strong_u64(voidptr(slot), &expected, u64(chunk)) {
 			return chunk
 		}
+		unsafe { node_payload_free(chunk) }
 		return voidptr(expected)
 	}
 }

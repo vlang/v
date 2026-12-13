@@ -34,25 +34,26 @@ fn test_find_all() {
 	println('\n--- Testing find_all() ---')
 
 	// Basic extraction
-	tst_find_all(r'\d+', '123 abc 456', ['123', '456'])
-	tst_find_all(r'\w+', 'hi there', ['hi', 'there'])
+	digits := compile_test_pattern(r'\d+')
+	tst_find_all(digits, '123 abc 456', ['123', '456'])
+	tst_find_all(compile_test_pattern(r'\w+'), 'hi there', ['hi', 'there'])
 
 	// No matches
-	tst_find_all(r'\d+', 'no numbers', [])
+	tst_find_all(digits, 'no numbers', [])
 
 	// Pattern matching empty strings (e.g., boundaries)
 	// Note: Behavior depends on engine implementation regarding empty matches.
 	// Current VM advances index if match length is 0 to avoid infinite loop.
 	// Pattern \b matches at 0 (start), 3 (after 123), 4 (before abc), 7 (after abc)
 	// But find_all usually returns non-overlapping text. \b returns empty string.
-	// tst_find_all(r'\b', '123 abc', ['', '', '', '']) // Commented out, specific implementation detail
+	// tst_find_all(compile_test_pattern(r'\b'), '123 abc', ['', '', '', '']) // Commented out, specific implementation detail
 
 	// Anchored find_all (should only match once if anchored at start)
-	tst_find_all(r'^\w+', 'word word word', ['word'])
+	tst_find_all(compile_test_pattern(r'^\w+'), 'word word word', ['word'])
 
 	// Overlapping logic check (find_all is typically non-overlapping)
 	// "ana" in "banana". Indices: 1 ("ana"). Next search starts at 4 ("na").
-	tst_find_all(r'ana', 'banana', ['ana'])
+	tst_find_all(compile_test_pattern(r'ana'), 'banana', ['ana'])
 }
 
 fn test_find_from() {
@@ -61,22 +62,23 @@ fn test_find_from() {
 	text := 'test test test'
 
 	// Start from 0 (finds first)
-	tst_find_from(r'test', text, 0, 0, 'test')
+	word := compile_test_pattern(r'test')
+	tst_find_from(word, text, 0, 0, 'test')
 
 	// Start from 1 (skips first, finds second)
-	tst_find_from(r'test', text, 1, 5, 'test')
+	tst_find_from(word, text, 1, 5, 'test')
 
 	// Start from 6 (finds third)
-	tst_find_from(r'test', text, 6, 10, 'test')
+	tst_find_from(word, text, 6, 10, 'test')
 
 	// Start from end (finds nothing)
-	tst_find_from(r'test', text, 11, -1, 'none')
+	tst_find_from(word, text, 11, -1, 'none')
 
 	// Out of bounds
-	tst_find_from(r'test', text, 50, -1, 'none')
+	tst_find_from(word, text, 50, -1, 'none')
 
 	// Start exactly at match position
-	tst_find_from(r'test', text, 5, 5, 'test')
+	tst_find_from(word, text, 5, 5, 'test')
 }
 
 fn test_replace() {
@@ -129,19 +131,23 @@ fn test_flags() {
 	println('\n--- Testing Flags ((?i), (?m), (?s)) ---')
 
 	// 1. Case Insensitive (?i)
-	tst_find('(?i)cat', 'Cat', 'Cat')
+	caseless_cat := compile_test_pattern('(?i)cat')
+	tst_find_compiled(caseless_cat, 'Cat', 'Cat')
 	tst_find('(?i)CAT', 'cat', 'cat')
 	tst_find('(?i)[a-z]+', 'UPPER', 'UPPER') // char class expansion
-	tst_find('(?i)x', 'X', 'X')
-	tst_find('(?i)x', 'y', 'none')
+	caseless_x := compile_test_pattern('(?i)x')
+	tst_find_compiled(caseless_x, 'X', 'X')
+	tst_find_compiled(caseless_x, 'y', 'none')
 
 	// Mixed (flag applies to subsequent tokens)
-	tst_find('c(?i)at', 'cAT', 'cAT')
-	tst_find('c(?i)at', 'Cat', 'none') // first 'c' is case-sensitive
+	caseless_suffix := compile_test_pattern('c(?i)at')
+	tst_find_compiled(caseless_suffix, 'cAT', 'cAT')
+	tst_find_compiled(caseless_suffix, 'Cat', 'none') // first 'c' is case-sensitive
 
 	// 2. Multiline (?m)
 	// ^ matches start of line
-	tst_find('(?m)^line2', 'line1\nline2', 'line2')
+	line_start := compile_test_pattern('(?m)^line2')
+	tst_find_compiled(line_start, 'line1\nline2', 'line2')
 	tst_find('^line2', 'line1\nline2', 'none') // Default: matches only start of string
 
 	// $ matches end of line
@@ -160,35 +166,41 @@ fn test_flags() {
 	tst_find('(?im)^line2', 'LINE1\nLINE2', 'LINE2')
 
 	// --- Negative Tests (Flags) ---
-	tst_find('(?i)cat', 'dog', 'none')
-	tst_find('(?m)^line2', 'line1 line2', 'none') // Not at start of line
+	tst_find_compiled(caseless_cat, 'dog', 'none')
+	tst_find_compiled(line_start, 'line1 line2', 'none') // Not at start of line
 }
 
 fn test_word_boundaries() {
 	println('\n--- Testing Word Boundaries (\\b and \\B) ---')
 
 	// 1. Word Boundary (\b)
-	tst_find('\\bcat', 'cat', 'cat')
-	tst_find('\\bcat', 'concat', 'none')
-	tst_find('\\bcat', 'catapult', 'cat')
+	cat_start := compile_test_pattern('\\bcat')
+	tst_find_compiled(cat_start, 'cat', 'cat')
+	tst_find_compiled(cat_start, 'concat', 'none')
+	tst_find_compiled(cat_start, 'catapult', 'cat')
 
-	tst_find('cat\\b', 'cat', 'cat')
-	tst_find('cat\\b', 'concat', 'cat')
-	tst_find('cat\\b', 'catapult', 'none')
+	cat_end := compile_test_pattern('cat\\b')
+	tst_find_compiled(cat_end, 'cat', 'cat')
+	tst_find_compiled(cat_end, 'concat', 'cat')
+	tst_find_compiled(cat_end, 'catapult', 'none')
 
-	tst_find('\\bcat\\b', 'cat', 'cat')
-	tst_find('\\bcat\\b', 'a cat is here', 'cat')
-	tst_find('\\bcat\\b', 'concat', 'none')
-	tst_find('\\bcat\\b', 'catapult', 'none')
+	whole_cat := compile_test_pattern('\\bcat\\b')
+	tst_find_compiled(whole_cat, 'cat', 'cat')
+	tst_find_compiled(whole_cat, 'a cat is here', 'cat')
+	tst_find_compiled(whole_cat, 'concat', 'none')
+	tst_find_compiled(whole_cat, 'catapult', 'none')
 
-	tst_find('\\btest\\b', 'test.', 'test')
-	tst_find('\\btest\\b', '(test)', 'test')
+	whole_test := compile_test_pattern('\\btest\\b')
+	tst_find_compiled(whole_test, 'test.', 'test')
+	tst_find_compiled(whole_test, '(test)', 'test')
 
 	// 2. Non-Word Boundary (\B)
-	tst_find('a\\B', 'ab', 'a')
-	tst_find('a\\B', 'a.', 'none')
-	tst_find('\\Bcat', 'concat', 'cat')
-	tst_find('\\Bcat', 'cat', 'none')
+	a_inside_word := compile_test_pattern('a\\B')
+	tst_find_compiled(a_inside_word, 'ab', 'a')
+	tst_find_compiled(a_inside_word, 'a.', 'none')
+	cat_inside_word := compile_test_pattern('\\Bcat')
+	tst_find_compiled(cat_inside_word, 'concat', 'cat')
+	tst_find_compiled(cat_inside_word, 'cat', 'none')
 	tst_find('cat\\B', 'catapult', 'cat')
 
 	// --- Negative Tests (Word Boundaries) ---
@@ -200,61 +212,77 @@ fn test_anchors() {
 	println('\n--- Testing Anchors (^ and $) ---')
 
 	// 1. Start of String (^)
-	tst_find('^abc', 'abc', 'abc')
-	tst_find('^abc', 'abcdef', 'abc')
-	tst_find('^abc', 'abc abc', 'abc')
-	tst_find('^\\d+', '123 text', '123')
+	abc_at_start := compile_test_pattern('^abc')
+	tst_find_compiled(abc_at_start, 'abc', 'abc')
+	tst_find_compiled(abc_at_start, 'abcdef', 'abc')
+	tst_find_compiled(abc_at_start, 'abc abc', 'abc')
+	digits_at_start := compile_test_pattern('^\\d+')
+	tst_find_compiled(digits_at_start, '123 text', '123')
 
 	// 2. End of String ($)
-	tst_find('xyz$', 'xyz', 'xyz')
-	tst_find('xyz$', 'abcxyz', 'xyz')
-	tst_find('\\d+$', 'text 123', '123')
+	xyz_at_end := compile_test_pattern('xyz$')
+	tst_find_compiled(xyz_at_end, 'xyz', 'xyz')
+	tst_find_compiled(xyz_at_end, 'abcxyz', 'xyz')
+	digits_at_end := compile_test_pattern('\\d+$')
+	tst_find_compiled(digits_at_end, 'text 123', '123')
 
 	// 3. Both Anchors (^...$)
-	tst_find('^hello$', 'hello', 'hello')
+	whole_hello := compile_test_pattern('^hello$')
+	tst_find_compiled(whole_hello, 'hello', 'hello')
 
 	// 4. Zero-width matches
 	tst_find('^', 'abc', '')
 	tst_find('$', 'abc', '')
 
 	// 5. Anchors with Alternation
-	tst_find('^a|b$', 'apple', 'a')
-	tst_find('^a|b$', 'blob', 'b')
+	a_at_start_or_b_at_end := compile_test_pattern('^a|b$')
+	tst_find_compiled(a_at_start_or_b_at_end, 'apple', 'a')
+	tst_find_compiled(a_at_start_or_b_at_end, 'blob', 'b')
 
 	// 6. Anchors with Groups
-	tst_find('^(abc)+$', 'abcabc', 'abcabc')
+	whole_abc_run := compile_test_pattern('^(abc)+$')
+	tst_find_compiled(whole_abc_run, 'abcabc', 'abcabc')
 
 	// --- Negative Tests (Anchors) ---
-	tst_find('^abc', 'xyzabc', 'none')
-	tst_find('^\\d+', 'text 123', 'none')
-	tst_find('xyz$', 'xyzabc', 'none')
-	tst_find('\\d+$', '123 text', 'none')
-	tst_find('^hello$', 'hello world', 'none')
-	tst_find('^hello$', 'say hello', 'none')
-	tst_find('^a|b$', 'cba', 'none')
-	tst_find('^(abc)+$', 'abcabcx', 'none')
+	tst_find_compiled(abc_at_start, 'xyzabc', 'none')
+	tst_find_compiled(digits_at_start, 'text 123', 'none')
+	tst_find_compiled(xyz_at_end, 'xyzabc', 'none')
+	tst_find_compiled(digits_at_end, '123 text', 'none')
+	tst_find_compiled(whole_hello, 'hello world', 'none')
+	tst_find_compiled(whole_hello, 'say hello', 'none')
+	tst_find_compiled(a_at_start_or_b_at_end, 'cba', 'none')
+	tst_find_compiled(whole_abc_run, 'abcabcx', 'none')
 	tst_find('^$', 'a', 'none')
 }
 
 fn test_regex() {
 	println('\n--- Testing Basic Features ---')
-	tst_find('a?b', 'ab', 'ab')
-	tst_find('a?b', 'b', 'b')
-	tst_find('a+b', 'aaab', 'aaab')
+	optional_a := compile_test_pattern('a?b')
+	tst_find_compiled(optional_a, 'ab', 'ab')
+	tst_find_compiled(optional_a, 'b', 'b')
+	required_a := compile_test_pattern('a+b')
+	tst_find_compiled(required_a, 'aaab', 'aaab')
 	tst_find('a*b', 'b', 'b')
-	tst_find('\\d+', '123 abc', '123')
+	digits := compile_test_pattern('\\d+')
+	tst_find_compiled(digits, '123 abc', '123')
 
 	println('\n--- Testing Character Classes ---')
-	tst_find('\\w+', 'word1_ and', 'word1_')
+	word_chars := compile_test_pattern('\\w+')
+	tst_find_compiled(word_chars, 'word1_ and', 'word1_')
 	tst_find('\\W+', ' and', ' ')
-	tst_find('\\s+', '          start', '          ')
+	spaces := compile_test_pattern('\\s+')
+	tst_find_compiled(spaces, '          start', '          ')
 	tst_find('\\d{3}-\\d{4}', 'call 555-1234 now', '555-1234')
-	tst_find('\\D+', 'call 555', 'call ')
-	tst_find('\\a+', 'lowercase', 'lowercase')
-	tst_find('\\A+', 'UPPER', 'UPPER')
+	non_digits := compile_test_pattern('\\D+')
+	tst_find_compiled(non_digits, 'call 555', 'call ')
+	lowercase := compile_test_pattern('\\a+')
+	tst_find_compiled(lowercase, 'lowercase', 'lowercase')
+	uppercase := compile_test_pattern('\\A+')
+	tst_find_compiled(uppercase, 'UPPER', 'UPPER')
 
 	println('\n--- Testing Alternation (|) ---')
-	tst_find('cat|dog', 'the dog says meow', 'dog')
+	cat_or_dog := compile_test_pattern('cat|dog')
+	tst_find_compiled(cat_or_dog, 'the dog says meow', 'dog')
 	tst_find('a(b|c)d', 'acd', 'acd')
 	tst_find('apple|apply', 'I want to apply', 'apply')
 
@@ -272,24 +300,25 @@ fn test_regex() {
 	tst_find('😀+', 'Happy 😀😀 day', '😀😀')
 
 	println('\n--- Testing fullmatch() ---')
-	tst_fullmatch(r'\d+', '12345', '12345')
-	tst_fullmatch('(?s).*', 'Any content including 😀', 'Any content including 😀')
+	tst_fullmatch(digits, '12345', '12345')
+	tst_fullmatch(compile_test_pattern('(?s).*'), 'Any content including 😀', 'Any content including 😀')
 
 	// --- Negative Tests (Basic) ---
-	tst_find('abc', 'ab', 'none')
-	tst_find('abc', 'acb', 'none')
-	tst_find('a+b', 'b', 'none')
-	tst_find('\\d+', 'abc', 'none')
-	tst_find('\\D+', '123', 'none')
-	tst_find('\\w+', '@#$', 'none')
-	tst_find('\\s+', 'Text', 'none')
-	tst_find('\\a+', 'UPPERCASE', 'none')
-	tst_find('\\A+', 'lowercase', 'none')
-	tst_find('cat|dog', 'bird', 'none')
+	literal_abc := compile_test_pattern('abc')
+	tst_find_compiled(literal_abc, 'ab', 'none')
+	tst_find_compiled(literal_abc, 'acb', 'none')
+	tst_find_compiled(required_a, 'b', 'none')
+	tst_find_compiled(digits, 'abc', 'none')
+	tst_find_compiled(non_digits, '123', 'none')
+	tst_find_compiled(word_chars, '@#$', 'none')
+	tst_find_compiled(spaces, 'Text', 'none')
+	tst_find_compiled(lowercase, 'UPPERCASE', 'none')
+	tst_find_compiled(uppercase, 'lowercase', 'none')
+	tst_find_compiled(cat_or_dog, 'bird', 'none')
 	tst_find('[0-9]', 'a', 'none')
 	tst_find('[^0-9]', '1', 'none')
-	tst_fullmatch(r'\d+', '12345abc', 'none')
-	tst_fullmatch(r'\d+', 'abc12345', 'none')
+	tst_fullmatch(digits, '12345abc', 'none')
+	tst_fullmatch(digits, 'abc12345', 'none')
 
 	println('\n--- Testing Compilation Errors ---')
 	tst_compile_error('a++')
@@ -300,63 +329,75 @@ fn test_regex() {
 fn test_complex_quantifiers() {
 	println('\n--- Testing Complex Quantifiers (+, *, ?) ---')
 
-	tst_find('a+', 'aaaaa', 'aaaaa')
-	tst_find('a+b', 'aaaaab', 'aaaaab')
+	a_run := compile_test_pattern('a+')
+	tst_find_compiled(a_run, 'aaaaa', 'aaaaa')
+	a_run_then_b := compile_test_pattern('a+b')
+	tst_find_compiled(a_run_then_b, 'aaaaab', 'aaaaab')
 
-	tst_find('x*y', 'y', 'y')
-	tst_find('x*y', 'xy', 'xy')
-	tst_find('x*y', 'xxxy', 'xxxy')
+	any_x_then_y := compile_test_pattern('x*y')
+	tst_find_compiled(any_x_then_y, 'y', 'y')
+	tst_find_compiled(any_x_then_y, 'xy', 'xy')
+	tst_find_compiled(any_x_then_y, 'xxxy', 'xxxy')
 
-	tst_find('colou?r', 'color', 'color')
-	tst_find('colou?r', 'colour', 'colour')
-	tst_find('x?y', 'xy', 'xy')
-	tst_find('x?y', 'y', 'y')
+	color_or_colour := compile_test_pattern('colou?r')
+	tst_find_compiled(color_or_colour, 'color', 'color')
+	tst_find_compiled(color_or_colour, 'colour', 'colour')
+	optional_x_then_y := compile_test_pattern('x?y')
+	tst_find_compiled(optional_x_then_y, 'xy', 'xy')
+	tst_find_compiled(optional_x_then_y, 'y', 'y')
 
-	tst_find('(ab)+', 'ababab', 'ababab')
+	ab_run := compile_test_pattern('(ab)+')
+	tst_find_compiled(ab_run, 'ababab', 'ababab')
 	tst_find('(ha)+', 'hahaha!', 'hahaha')
 
 	tst_find('(cat|dog)+', 'catdogcat', 'catdogcat')
 	tst_find('(a|b)+', 'abaabbba', 'abaabbba')
 
-	tst_find('[0-9]+', 'Order 12345', '12345')
+	digits := compile_test_pattern('[0-9]+')
+	tst_find_compiled(digits, 'Order 12345', '12345')
 	tst_find('[a-z]*', '123', '')
 
 	// --- Negative Tests (Complex Quantifiers) ---
-	tst_find('a+', '', 'none')
-	tst_find('a+', 'b', 'none')
-	tst_find('a+b', 'aaac', 'none')
-	tst_find('x?y', 'x', 'none')
-	tst_find('(ab)+', 'ac', 'none')
-	tst_find('[0-9]+', 'abc', 'none')
+	tst_find_compiled(a_run, '', 'none')
+	tst_find_compiled(a_run, 'b', 'none')
+	tst_find_compiled(a_run_then_b, 'aaac', 'none')
+	tst_find_compiled(optional_x_then_y, 'x', 'none')
+	tst_find_compiled(ab_run, 'ac', 'none')
+	tst_find_compiled(digits, 'abc', 'none')
 }
 
 fn test_range_quantifiers() {
 	println('\n--- Testing Range Quantifiers {m,n} ---')
 
-	tst_find('a{3}', 'aaa', 'aaa')
-	tst_find('a{3}', 'aaaa', 'aaa')
+	exactly_three := compile_test_pattern('a{3}')
+	tst_find_compiled(exactly_three, 'aaa', 'aaa')
+	tst_find_compiled(exactly_three, 'aaaa', 'aaa')
 
-	tst_find('a{2,}', 'aa', 'aa')
-	tst_find('a{2,}', 'aaaaa', 'aaaaa')
+	at_least_two := compile_test_pattern('a{2,}')
+	tst_find_compiled(at_least_two, 'aa', 'aa')
+	tst_find_compiled(at_least_two, 'aaaaa', 'aaaaa')
 
-	tst_find('a{,3}', 'aaaa', 'aaa')
-	tst_find('a{,3}', 'aa', 'aa')
-	tst_find('a{,3}', '', '')
+	at_most_three := compile_test_pattern('a{,3}')
+	tst_find_compiled(at_most_three, 'aaaa', 'aaa')
+	tst_find_compiled(at_most_three, 'aa', 'aa')
+	tst_find_compiled(at_most_three, '', '')
 
-	tst_find('a{2,4}', 'aa', 'aa')
-	tst_find('a{2,4}', 'aaa', 'aaa')
-	tst_find('a{2,4}', 'aaaa', 'aaaa')
-	tst_find('a{2,4}', 'aaaaa', 'aaaa')
+	two_to_four := compile_test_pattern('a{2,4}')
+	tst_find_compiled(two_to_four, 'aa', 'aa')
+	tst_find_compiled(two_to_four, 'aaa', 'aaa')
+	tst_find_compiled(two_to_four, 'aaaa', 'aaaa')
+	tst_find_compiled(two_to_four, 'aaaaa', 'aaaa')
 
-	tst_find(r'\d{2,4}-\w{2}', '123-ab', '123-ab')
-	tst_find(r'\d{2,4}-\w{2}', '12345-ab', '2345-ab')
+	number_and_code := compile_test_pattern(r'\d{2,4}-\w{2}')
+	tst_find_compiled(number_and_code, '123-ab', '123-ab')
+	tst_find_compiled(number_and_code, '12345-ab', '2345-ab')
 
 	// --- Negative Tests (Range Quantifiers) ---
-	tst_find('a{3}', 'aa', 'none')
-	tst_find('a{2,}', 'a', 'none')
-	tst_find('a{2,4}', 'a', 'none')
-	tst_find(r'\d{2,4}-\w{2}', '1-ab', 'none')
-	tst_find(r'\d{2,4}-\w{2}', '123-a', 'none')
+	tst_find_compiled(exactly_three, 'aa', 'none')
+	tst_find_compiled(at_least_two, 'a', 'none')
+	tst_find_compiled(two_to_four, 'a', 'none')
+	tst_find_compiled(number_and_code, '1-ab', 'none')
+	tst_find_compiled(number_and_code, '123-a', 'none')
 }
 
 fn test_named_groups() {
@@ -412,25 +453,30 @@ fn test_named_groups() {
 fn test_non_capturing_groups() {
 	println('\n--- Testing Non-Capturing Groups ---')
 
-	tst_find_with_groups('(?:a|b)c', 'ac', 'ac', [])
+	alternation_then_c := compile_test_pattern('(?:a|b)c')
+	tst_find_with_groups(alternation_then_c, 'ac', 'ac', [])
 
-	tst_find_with_groups('(a)(?:b)(c)', 'abc', 'abc', ['a', 'c'])
+	tst_find_with_groups(compile_test_pattern('(a)(?:b)(c)'), 'abc', 'abc', ['a', 'c'])
 
-	tst_find_with_groups('(a(?:b)c)', 'abc', 'abc', ['abc'])
+	tst_find_with_groups(compile_test_pattern('(a(?:b)c)'), 'abc', 'abc', ['abc'])
 
-	tst_find_with_groups('(?:header): (\\d+)', 'header: 123', 'header: 123', ['123'])
+	tst_find_with_groups(compile_test_pattern('(?:header): (\\d+)'), 'header: 123', 'header: 123', ['123'])
 
-	tst_find_with_groups('(?:a(?:.*c))', 'abc', 'abc', [])
-	tst_find_with_groups('(?:a(.*c))', 'abc', 'abc', ['bc'])
-	tst_find_with_groups('(?m)(?:a(?:.*c))', 'abc', 'abc', [])
-	tst_find_with_groups('(?m)(?:a(.*c))', 'abc', 'abc', ['bc'])
+	tst_find_with_groups(compile_test_pattern('(?:a(?:.*c))'), 'abc', 'abc', [])
+	tst_find_with_groups(compile_test_pattern('(?:a(.*c))'), 'abc', 'abc', ['bc'])
+	tst_find_with_groups(compile_test_pattern('(?m)(?:a(?:.*c))'), 'abc', 'abc', [])
+	tst_find_with_groups(compile_test_pattern('(?m)(?:a(.*c))'), 'abc', 'abc', ['bc'])
 
 	// --- Negative Tests (Non-Capturing Groups) ---
-	tst_find('(?:a|b)c', 'dc', 'none')
+	tst_find_compiled(alternation_then_c, 'dc', 'none')
 	tst_find('(?:a)b', 'c', 'none')
 }
 
 // --- Helper Functions ---
+
+fn compile_test_pattern(pattern string) pcre.Regex {
+	return pcre.compile(pattern) or { panic(err) }
+}
 
 fn tst_find(pattern string, text string, expected string) {
 	print('[find] Pattern: "${pattern}", Text: "${text}" -> ')
@@ -443,9 +489,13 @@ fn tst_find(pattern string, text string, expected string) {
 	check_result(match_res, expected)
 }
 
-fn tst_find_all(pattern string, text string, expected []string) {
-	print('[find_all] Pattern: "${pattern}", Text: "${text}" -> ')
-	r := pcre.compile(pattern) or { panic(err) }
+fn tst_find_compiled(r &pcre.Regex, text string, expected string) {
+	print('[find] Pattern: "${r.pattern}", Text: "${text}" -> ')
+	check_result(r.find(text), expected)
+}
+
+fn tst_find_all(r &pcre.Regex, text string, expected []string) {
+	print('[find_all] Pattern: "${r.pattern}", Text: "${text}" -> ')
 	matches := r.find_all(text)
 
 	mut res_strs := []string{}
@@ -457,9 +507,8 @@ fn tst_find_all(pattern string, text string, expected []string) {
 	assert res_strs == expected
 }
 
-fn tst_find_from(pattern string, text string, start int, expected_pos int, expected_text string) {
-	print('[find_from] Pattern: "${pattern}", Start: ${start} -> ')
-	r := pcre.compile(pattern) or { panic(err) }
+fn tst_find_from(r &pcre.Regex, text string, start int, expected_pos int, expected_text string) {
+	print('[find_from] Pattern: "${r.pattern}", Start: ${start} -> ')
 	match_res := r.find_from(text, start)
 
 	if match_res != none {
@@ -480,13 +529,8 @@ fn tst_replace(pattern string, text string, repl string, expected string) {
 	assert res == expected
 }
 
-fn tst_fullmatch(pattern string, text string, expected string) {
-	print('[fullmatch] Pattern: "${pattern}", Text: "${text}" -> ')
-	r := pcre.compile(pattern) or {
-		println('Compile error: ${err}')
-		assert false, 'Unexpected compile error: ${err}'
-		return
-	}
+fn tst_fullmatch(r &pcre.Regex, text string, expected string) {
+	print('[fullmatch] Pattern: "${r.pattern}", Text: "${text}" -> ')
 	match_res := r.fullmatch(text)
 	check_result(match_res, expected)
 }
@@ -501,13 +545,8 @@ fn check_result(match_res ?pcre.Match, expected string) {
 	}
 }
 
-fn tst_find_with_groups(pattern string, text string, expected_match string, expected_groups []string) {
-	print('[find+groups] Pattern: "${pattern}", Text: "${text}" -> ')
-	r := pcre.compile(pattern) or {
-		println('Compile error: ${err}')
-		assert false, 'Unexpected compile error: ${err}'
-		return
-	}
+fn tst_find_with_groups(r &pcre.Regex, text string, expected_match string, expected_groups []string) {
+	print('[find+groups] Pattern: "${r.pattern}", Text: "${text}" -> ')
 	match_res := r.find(text)
 	if match_res != none {
 		println('Found: "${match_res.text}", Groups: ${match_res.groups}')
@@ -548,9 +587,10 @@ fn test_non_greedy_quantifiers() {
 	// Should match empty string (prefers 0 occurrences over 1)
 	tst_find(r'a??', 'a', '')
 	// Contextual: 'u' is lazy (prefers skip), matches 'color' immediately
-	tst_find(r'colou??r', 'color', 'color')
+	lazy_color_or_colour := compile_test_pattern(r'colou??r')
+	tst_find_compiled(lazy_color_or_colour, 'color', 'color')
 	// Contextual: 'u' is lazy, tries skip, fails to match 'r', backtracks to match 'u'
-	tst_find(r'colou??r', 'colour', 'colour')
+	tst_find_compiled(lazy_color_or_colour, 'colour', 'colour')
 
 	// 4. Lazy Range ({m,n}?)
 	// Should match minimum required (2 digits)

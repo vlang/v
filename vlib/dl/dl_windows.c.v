@@ -19,7 +19,10 @@ type FN_vcleanup_caller = fn ()
 
 // open loads a given module into the address space of the calling process.
 pub fn open(filename string, flags int) voidptr {
-	res := C.LoadLibrary(filename.to_wide())
+	wide_filename := filename.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wide_filename) } }
+	res := C.LoadLibrary(wide_filename)
 	if res != unsafe { nil } {
 		register_interface_exports(res)
 	}

@@ -5,6 +5,10 @@ fn test_option_can_still_be_compared_with_none_after_smartcast() {
 	if value != none {
 		assert value != none
 		assert none != value
+		// vfmt off
+		assert (value) != none
+		assert none != (value)
+		// vfmt on
 		assert !(value == none)
 		assert !(none == value)
 	}

@@ -59,12 +59,6 @@ pub fn download_file_with_progress(url string, path string, params DownloaderPar
 		d.on_finish(req, response) or {}
 	}
 	response = req.do()!
-	$if windows && !no_vschannel ? {
-		// TODO: remove this, when windows supports streaming properly through vschannel
-		// For now though, just ensure that the complete body is "received" in one big chunk:
-		body_len := u64(response.body.len)
-		d.on_chunk(req, response.body.bytes(), body_len, body_len)!
-	}
 	return response
 }
 
