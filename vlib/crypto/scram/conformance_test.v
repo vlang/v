@@ -47,7 +47,7 @@ fn (v Vector) salt() []u8 {
 }
 
 fn test_client_reproduces_the_reference_messages() {
-	for v in vectors {
+	for v in conformance_vectors {
 		mut client := client_for(v)!
 		assert client.first()! == v.client_first, v.name
 		assert client.final(v.server_first)! == v.client_final, v.name
@@ -57,7 +57,7 @@ fn test_client_reproduces_the_reference_messages() {
 }
 
 fn test_server_reproduces_the_reference_messages() {
-	for v in vectors {
+	for v in conformance_vectors {
 		creds := Credentials{
 			mechanism:  v.mechanism
 			salt:       v.salt()
@@ -94,7 +94,7 @@ fn test_server_reproduces_the_reference_messages() {
 }
 
 fn test_derive_credentials_matches_the_reference_keys() {
-	for v in vectors {
+	for v in conformance_vectors {
 		creds := derive_credentials(v.mechanism, v.password, v.salt(), v.iterations)!
 		assert creds.stored_key.hex() == v.stored_hex, v.name
 		assert creds.server_key.hex() == v.server_hex, v.name
@@ -104,7 +104,7 @@ fn test_derive_credentials_matches_the_reference_keys() {
 }
 
 fn test_hi_matches_the_reference_salted_passwords() {
-	for v in vectors {
+	for v in conformance_vectors {
 		salted := v.mechanism.hi(v.password.bytes(), v.salt(), v.iterations)
 		assert salted.hex() == v.salted_hex, v.name
 		assert salted.len == v.mechanism.size(), v.name
@@ -160,7 +160,7 @@ struct Vector {
 	server_hex   string
 }
 
-const vectors = [
+const conformance_vectors = [
 	Vector{
 		name:         'rfc5802_sha1'
 		mechanism:    .sha1

@@ -4,7 +4,7 @@ import rand.musl
 import rand.mt19937
 
 const rnd_count = 40
-const seeds = [[u32(42), 0], [u32(256), 0]]
+const number_seeds = [[u32(42), 0], [u32(256), 0]]
 
 fn get_n_random_ints(seed_data []u32, n int) []int {
 	mut values := []int{cap: n}
@@ -16,7 +16,7 @@ fn get_n_random_ints(seed_data []u32, n int) []int {
 }
 
 fn test_rand_reproducibility() {
-	for seed in seeds {
+	for seed in number_seeds {
 		array1 := get_n_random_ints(seed, 1000)
 		array2 := get_n_random_ints(seed, 1000)
 		assert array1.len == array2.len
@@ -407,7 +407,7 @@ fn test_shuffle() {
 	mut arrays := [][]int{}
 	arrays << [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 	arrays << [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
-	for seed in seeds {
+	for seed in number_seeds {
 		a := get_n_random_ints(seed, 10)
 		arrays << a
 	}
@@ -470,13 +470,13 @@ fn test_choose() {
 		for element in b {
 			assert element in a
 			// make sure every element occurs once
-			mut count := 0
+			mut occurrences := 0
 			for e in b {
 				if e == element {
-					count++
+					occurrences++
 				}
 			}
-			assert count == 1
+			assert occurrences == 1
 		}
 	}
 }

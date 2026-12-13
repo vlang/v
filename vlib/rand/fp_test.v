@@ -7,9 +7,9 @@ mut:
 }
 
 // The sample size to be used; keep cpu time less than 5 seconds
-const count = 9100100
+const fp_samples = 9100100
 // Two sets of seeds
-const seeds = [[u32(2742798260), 2159764996], [u32(2135051596), 958016781]]
+const fp_seeds = [[u32(2742798260), 2159764996], [u32(2135051596), 958016781]]
 
 // count_below counts `candidate` in every bin whose bound it is below. The
 // bounds ascend, so the walk starts at the largest one and stops at the first
@@ -35,9 +35,9 @@ fn test_f32() {
 	histo << Histo{1.0e-2, 0}
 	histo << Histo{1.0e00, 0}
 
-	for seed in seeds {
+	for seed in fp_seeds {
 		rand.seed(seed)
-		for _ in 0 .. count {
+		for _ in 0 .. fp_samples {
 			candidate = rand.f32()
 			count_below(mut histo, candidate)
 		}
@@ -52,9 +52,9 @@ fn test_f32() {
 	for mut p in histo {
 		p.ct = 0
 	}
-	for seed in seeds {
+	for seed in fp_seeds {
 		rand.seed(seed)
-		for _ in 0 .. count {
+		for _ in 0 .. fp_samples {
 			candidate = rand.f32cp()
 			count_below(mut histo, candidate)
 		}
@@ -78,9 +78,9 @@ fn test_f64() {
 	histo << Histo{1.0e-2, 0}
 	histo << Histo{1.0e00, 0}
 
-	for seed in seeds {
+	for seed in fp_seeds {
 		rand.seed(seed)
-		for _ in 0 .. count {
+		for _ in 0 .. fp_samples {
 			candidate = rand.f64()
 			count_below(mut histo, candidate)
 		}
@@ -95,9 +95,9 @@ fn test_f64() {
 	for mut p in histo {
 		p.ct = 0
 	}
-	for seed in seeds {
+	for seed in fp_seeds {
 		rand.seed(seed)
-		for _ in 0 .. count {
+		for _ in 0 .. fp_samples {
 			candidate = rand.f64cp()
 			count_below(mut histo, candidate)
 		}

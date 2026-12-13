@@ -4,14 +4,14 @@ import rand
 // The sample size to be used
 const count = 2000
 // Accepted error is within 5% of the actual values.
-const error = 0.05
+const dist_tolerance = 0.05
 // The seeds used (for reproducible testing)
-const seeds = [[u32(0x24ffff), 0xabcd], [u32(0x141024), 0x42851], [u32(0x1452), 0x90cd]]
+const dist_seeds = [[u32(0x24ffff), 0xabcd], [u32(0x141024), 0x42851], [u32(0x1452), 0x90cd]]
 
 fn test_bernoulli() {
 	ps := [0.0, 0.1, 1.0 / 3.0, 0.5, 0.8, 17.0 / 18.0, 1.0]
 
-	for seed in seeds {
+	for seed in dist_seeds {
 		rand.seed(seed)
 		for p in ps {
 			mut successes := 0
@@ -20,7 +20,7 @@ fn test_bernoulli() {
 					successes++
 				}
 			}
-			assert math.abs(f64(successes) / count - p) < error
+			assert math.abs(f64(successes) / count - p) < dist_tolerance
 		}
 	}
 }
@@ -29,7 +29,7 @@ fn test_binomial() {
 	ns := [100, 200, 1000]
 	ps := [0.0, 0.5, 0.95, 1.0]
 
-	for seed in seeds {
+	for seed in dist_seeds {
 		rand.seed(seed)
 		for n in ns {
 			for p in ps {
@@ -45,8 +45,8 @@ fn test_binomial() {
 					var += dist * dist
 				}
 
-				assert math.abs(f64(sum / count) - np) / n < error
-				assert math.abs(f64(var / count) - npq) / n < error
+				assert math.abs(f64(sum / count) - np) / n < dist_tolerance
+				assert math.abs(f64(var / count) - npq) / n < dist_tolerance
 			}
 		}
 	}
@@ -57,7 +57,7 @@ fn test_normal_pair() {
 	sigmas := [1, 2, 40, 5]
 	total := 2 * count
 
-	for seed in seeds {
+	for seed in dist_seeds {
 		rand.seed(seed)
 		for mu in mus {
 			for sigma in sigmas {
@@ -74,7 +74,7 @@ fn test_normal_pair() {
 
 				variance := sigma * sigma
 				assert math.abs(f64(sum / total) - mu) / sigma < 1
-				assert math.abs(f64(var / total) - variance) / variance < 2 * error
+				assert math.abs(f64(var / total) - variance) / variance < 2 * dist_tolerance
 			}
 		}
 	}
@@ -84,7 +84,7 @@ fn test_normal() {
 	mus := [0, 10, 100, -40, 20]
 	sigmas := [1, 2, 5]
 
-	for seed in seeds {
+	for seed in dist_seeds {
 		rand.seed(seed)
 		for mu in mus {
 			for sigma in sigmas {
@@ -99,7 +99,7 @@ fn test_normal() {
 
 				variance := sigma * sigma
 				assert math.abs(f64(sum / count) - mu) / sigma < 1
-				assert math.abs(f64(var / count) - variance) / variance < 2 * error
+				assert math.abs(f64(var / count) - variance) / variance < 2 * dist_tolerance
 			}
 		}
 	}
@@ -108,7 +108,7 @@ fn test_normal() {
 fn test_exponential() {
 	lambdas := [1.0, 10, 1 / 20.0, 1 / 10000.0, 1 / 524.0, 200]
 
-	for seed in seeds {
+	for seed in dist_seeds {
 		rand.seed(seed)
 		for lambda in lambdas {
 			mu := 1 / lambda
@@ -122,8 +122,8 @@ fn test_exponential() {
 				var += dist * dist
 			}
 
-			assert math.abs((f64(sum / count) - mu) / mu) < error
-			assert math.abs((f64(var / count) - variance) / variance) < 2 * error
+			assert math.abs((f64(sum / count) - mu) / mu) < dist_tolerance
+			assert math.abs((f64(var / count) - variance) / variance) < 2 * dist_tolerance
 		}
 	}
 }
