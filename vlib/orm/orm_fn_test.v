@@ -229,27 +229,28 @@ fn test_orm_stmt_gen_where_typed_array() {
 	assert query == "DELETE FROM 'Test' WHERE 'tenant_id' IN (?0, ?1);"
 }
 
-fn get_select_fields() []string {
-	return ['id', 'test', 'abc']
+const base_select_config = orm.SelectConfig{
+	table:  orm.Table{
+		name: 'test_table'
+	}
+	fields: ['id', 'test', 'abc']
+}
+
+const select_where_abc_and_test = orm.QueryData{
+	fields: ['abc', 'test']
+	kinds:  [.eq, .gt]
+	is_and: [true]
 }
 
 fn test_orm_select_gen() {
-	query := orm.orm_select_gen(orm.SelectConfig{
-		table:  orm.Table{
-			name: 'test_table'
-		}
-		fields: get_select_fields()
-	}, "'", true, '?', 0, orm.QueryData{})
+	query := orm.orm_select_gen(base_select_config, "'", true, '?', 0, orm.QueryData{})
 
 	assert query == "SELECT 'id', 'test', 'abc' FROM 'test_table';"
 }
 
 fn test_orm_select_gen_with_limit() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:     orm.Table{
-			name: 'test_table'
-		}
-		fields:    get_select_fields()
+		...base_select_config
 		has_limit: true
 	}, "'", true, '?', 0, orm.QueryData{})
 
@@ -258,26 +259,16 @@ fn test_orm_select_gen_with_limit() {
 
 fn test_orm_select_gen_with_where() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:     orm.Table{
-			name: 'test_table'
-		}
-		fields:    get_select_fields()
+		...base_select_config
 		has_where: true
-	}, "'", true, '?', 0, orm.QueryData{
-		fields: ['abc', 'test']
-		kinds:  [.eq, .gt]
-		is_and: [true]
-	})
+	}, "'", true, '?', 0, select_where_abc_and_test)
 
 	assert query == "SELECT 'id', 'test', 'abc' FROM 'test_table' WHERE 'abc' = ?0 AND 'test' > ?1;"
 }
 
 fn test_orm_select_gen_preserves_embedded_column_dot() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:     orm.Table{
-			name: 'test_table'
-		}
-		fields:    get_select_fields()
+		...base_select_config
 		has_where: true
 	}, "'", true, '?', 0, orm.QueryData{
 		fields: ['Coordinates.latitude']
@@ -289,10 +280,7 @@ fn test_orm_select_gen_preserves_embedded_column_dot() {
 
 fn test_orm_select_gen_with_order() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:      orm.Table{
-			name: 'test_table'
-		}
-		fields:     get_select_fields()
+		...base_select_config
 		has_order:  true
 		order_type: .desc
 	}, "'", true, '?', 0, orm.QueryData{})
@@ -302,10 +290,7 @@ fn test_orm_select_gen_with_order() {
 
 fn test_orm_select_gen_with_offset() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:      orm.Table{
-			name: 'test_table'
-		}
-		fields:     get_select_fields()
+		...base_select_config
 		has_offset: true
 	}, "'", true, '?', 0, orm.QueryData{})
 
@@ -314,30 +299,20 @@ fn test_orm_select_gen_with_offset() {
 
 fn test_orm_select_gen_with_all() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:      orm.Table{
-			name: 'test_table'
-		}
-		fields:     get_select_fields()
+		...base_select_config
 		has_limit:  true
 		has_order:  true
 		order_type: .desc
 		has_offset: true
 		has_where:  true
-	}, "'", true, '?', 0, orm.QueryData{
-		fields: ['abc', 'test']
-		kinds:  [.eq, .gt]
-		is_and: [true]
-	})
+	}, "'", true, '?', 0, select_where_abc_and_test)
 
 	assert query == "SELECT 'id', 'test', 'abc' FROM 'test_table' WHERE 'abc' = ?0 AND 'test' > ?1 ORDER BY '' DESC LIMIT ?2 OFFSET ?3;"
 }
 
 fn test_orm_select_gen_with_distinct() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:        orm.Table{
-			name: 'test_table'
-		}
-		fields:       get_select_fields()
+		...base_select_config
 		has_distinct: true
 	}, "'", true, '?', 0, orm.QueryData{})
 
@@ -346,10 +321,7 @@ fn test_orm_select_gen_with_distinct() {
 
 fn test_orm_select_gen_with_distinct_and_where() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:        orm.Table{
-			name: 'test_table'
-		}
-		fields:       get_select_fields()
+		...base_select_config
 		has_distinct: true
 		has_where:    true
 	}, "'", true, '?', 0, orm.QueryData{
@@ -696,10 +668,7 @@ fn test_orm_table_gen_h2() {
 
 fn test_orm_select_gen_vsql_offset_and_fetch() {
 	cfg := orm.SelectConfig{
-		table:      orm.Table{
-			name: 'test_table'
-		}
-		fields:     get_select_fields()
+		...base_select_config
 		has_limit:  true
 		has_order:  true
 		order:      'id'
