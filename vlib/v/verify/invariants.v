@@ -23,7 +23,14 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 		}
 		end++
 	}
-	if end == 3 { return g.failure(node, 'unsupported conditional loop without an invariant') }
+	if end == 3 {
+		g.in_induction = saved
+		g.expanded_loop(node, parts[1], parts[3..], mut state)!
+		return
+	}
+	// Jumps out of an induction body are not modeled.
+	g.loop_frames << LoopFrame{}
+	defer { g.loop_frames.delete_last() }
 	invariants := parts[3..end]
 	body := parts[end..]
 	g.loop_conditions(invariants, 'entry', mut state)!

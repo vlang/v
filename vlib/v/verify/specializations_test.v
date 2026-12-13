@@ -127,7 +127,7 @@ fn test_unsupported_specializations_and_interfaces_are_rejected() {
 		'interface Read { x int }\nstruct Item { x int }\nfn f() { mut x := Item{}; y := Read(x) }',
 		'fn f(x f32, y f64) { assert x == y }',
 		'fn f(x f64) { assert int(x) == 1 }',
-		'fn f() { assert 1.0e10 > 0.0 }',
+		'fn f() { assert 1e999 > 0.0 }',
 	] {
 		_ := generate('unsupported.v', source, 64) or { continue }
 		assert false, source
