@@ -3,11 +3,6 @@ name: CI Linux
 on:
   workflow_dispatch:
   workflow_call:
-    inputs:
-      # The caller also runs compiler_ci, whose unit tests test-self can then leave out.
-      skip_compiler_unit_tests:
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -29,9 +24,6 @@ jobs:
       # Four test workers fit comfortably: a worker peaks near 0.25 GB and the
       # runner has 4 CPUs and 16 GB, so this is CPU-bound, not memory-bound.
       VJOBS: '4'
-      # When compiler_ci runs the compiler's unit tests (vlib/v/test_all.vsh) in the same CI
-      # run, test-self leaves them out: they were 40% of its compilation time.
-      VTEST_SKIP_COMPILER_UNIT_TESTS: ${{ inputs.skip_compiler_unit_tests && '1' || '0' }}
       VTEST_SHOW_LONGEST_BY_RUNTIME: 3
       VTEST_SHOW_LONGEST_BY_COMPTIME: 3
       VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
@@ -378,6 +370,8 @@ jobs:
   # The first full self-test suite alone exceeded the old jobs' remaining 95
   # minutes. Run each full suite in four disjoint shards, independently of the
   # compiler/example checks. The existing essential strict suite needs one shard.
+  # Every suite runs the optimized compiler that the first job of the run built:
+  # a suite of its own `-prod` build would only repeat the default one.
   gcc-linux-self-tests:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
@@ -385,7 +379,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [default, prod, strict]
+        suite: [default, strict]
         shard: [0, 1, 2, 3]
         exclude:
           - suite: strict
@@ -400,13 +394,10 @@ jobs:
       VJOBS: '4'
       VTEST_SELF_SHARD_INDEX: ${{ matrix.shard }}
       VTEST_SELF_SHARD_COUNT: ${{ matrix.suite == 'strict' && '1' || '4' }}
-      # When compiler_ci runs the compiler's unit tests (vlib/v/test_all.vsh) in the same CI
-      # run, test-self leaves them out: they were 40% of its compilation time.
-      VTEST_SKIP_COMPILER_UNIT_TESTS: ${{ inputs.skip_compiler_unit_tests && '1' || '0' }}
       VTEST_SHOW_LONGEST_BY_RUNTIME: 3
-      # The -prod shards list every file by compilation time, the largest cost of the
+      # The default shards list every file by compilation time, the largest cost of the
       # suites, to tell which tests it goes to.
-      VTEST_SHOW_LONGEST_BY_COMPTIME: ${{ matrix.suite == 'prod' && '2000' || '3' }}
+      VTEST_SHOW_LONGEST_BY_COMPTIME: ${{ matrix.suite == 'default' && '2000' || '3' }}
       VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
     steps:
       - uses: actions/checkout@v7
@@ -420,9 +411,6 @@ jobs:
       - name: Self tests
         if: matrix.suite == 'default'
         run: v run ci/linux_ci.vsh self_tests_gcc
-      - name: Self tests (-prod)
-        if: matrix.suite == 'prod'
-        run: v run ci/linux_ci.vsh self_tests_prod_gcc
       - name: Self tests (-cstrict)
         if: matrix.suite == 'strict'
         run: v run ci/linux_ci.vsh self_tests_cstrict_gcc
@@ -434,7 +422,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [default, prod, strict]
+        suite: [default, strict]
         shard: [0, 1, 2, 3]
         exclude:
           - suite: strict
@@ -449,9 +437,6 @@ jobs:
       VJOBS: '4'
       VTEST_SELF_SHARD_INDEX: ${{ matrix.shard }}
       VTEST_SELF_SHARD_COUNT: ${{ matrix.suite == 'strict' && '1' || '4' }}
-      # When compiler_ci runs the compiler's unit tests (vlib/v/test_all.vsh) in the same CI
-      # run, test-self leaves them out: they were 40% of its compilation time.
-      VTEST_SKIP_COMPILER_UNIT_TESTS: ${{ inputs.skip_compiler_unit_tests && '1' || '0' }}
       VTEST_SHOW_LONGEST_BY_RUNTIME: 3
       VTEST_SHOW_LONGEST_BY_COMPTIME: 3
       VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
@@ -464,16 +449,9 @@ jobs:
         uses: ./.github/actions/setup-v
       - name: Install dependencies for self tests
         run: v run ci/linux_ci.vsh install_dependencies_for_examples_and_tools_clang
-      # The strict task uses vprod, which the preceding prod task used to build.
-      - name: Build the optimized compiler for strict self tests
-        if: matrix.suite == 'strict'
-        run: v -cc clang -o vprod -prod cmd/v
       - name: Self tests
         if: matrix.suite == 'default'
         run: v run ci/linux_ci.vsh self_tests_clang
-      - name: Self tests (vprod)
-        if: matrix.suite == 'prod'
-        run: v run ci/linux_ci.vsh self_tests_vprod_clang
       - name: Self tests (-cstrict)
         if: matrix.suite == 'strict'
         run: v run ci/linux_ci.vsh self_tests_cstrict_clang

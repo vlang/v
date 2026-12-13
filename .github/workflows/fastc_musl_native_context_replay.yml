@@ -1,0 +1,246 @@
+name: Diagnose historical musl FastC under original full suite load
+on:
+  push:
+    branches: [ci-investigate-musl-fastc-native-context-20261202]
+permissions:
+  contents: read
+env:
+  V_CI_MUSL: 1
+jobs:
+  historical-full-musl:
+    runs-on: ubuntu-24.04
+    env:
+      # Stop a failing test session at its first failure instead of
+      # running the whole suite to completion; the remaining files
+      # add no signal.
+      VTEST_FAIL_FAST: '1'
+      VJOBS: '4'
+      VTEST_HIDE_OK: '0'
+    timeout-minutes: 150
+    container:
+      image: thevlang/vlang:ubuntu-build@sha256:6bdb6206d0523c91b4ffeccd7eacecad41c2c9621a3f02da87ace639fd6e5255
+      env:
+        V_CI_UBUNTU_MUSL: 1
+        # Tests that opt into Boehm need a musl-built collector; Ubuntu's system
+        # libgc and the prebuilt TCC archive target glibc. GC-none builds are unchanged.
+        VFLAGS: -cc musl-gcc -gc none -d use_bundled_libgc
+      volumes:
+        - ${{github.workspace}}:/opt/vlang
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ba488bfc93a5d554815504fe496f39ded6e1b10c
+          persist-credentials: false
+      - name: Check pinned revision and unchanged fixture
+        run: |
+          git config --global --add safe.directory "$(pwd -P)"
+          test "$(git rev-parse HEAD)" = ba488bfc93a5d554815504fe496f39ded6e1b10c
+          test "$(git hash-object vlib/v/gen/fastc/target_native_prototype_test.v)" = 801c09b8180604da6f12e0bc43d5a617097d9eb1
+      - name: Build V
+        run: echo "$VFLAGS" && make -j4 && ./v -prod -cg -o v cmd/v
+      - name: Verify `v test` works
+        env:
+          VTOOLS_CACHE_VERBOSE: '1'
+          VTEST_SHOW_CMD: '1'
+          VTEST_SHOW_START: '1'
+        run: |
+          echo "$VFLAGS"
+          ./v cmd/tools/test_if_v_test_system_works.v
+          ./cmd/tools/test_if_v_test_system_works
+      - name: Add dependencies
+        run: apt-get update && apt-get install -y libsqlite3-dev pkgconf
+      - name: Build musl-native SQLite for V database tests
+        run: |
+          set -eu
+          sqlite_version=3530400
+          archive="/tmp/sqlite-autoconf-${sqlite_version}.tar.gz"
+          wget -q "https://www.sqlite.org/2026/sqlite-autoconf-${sqlite_version}.tar.gz" -O "$archive"
+          echo "0e9483900e92cd5de8fd48d16bf9200145a61f7fd5be542a5ac81d8a9516eb9c  $archive" | sha256sum --check --strict
+          tar -C /tmp -xf "$archive"
+          cd "/tmp/sqlite-autoconf-${sqlite_version}"
+          CC=musl-gcc ./configure --prefix=/opt/musl-sqlite --disable-shared --enable-static --disable-readline
+          make -j4
+          make install
+          export PKG_CONFIG_PATH="/opt/musl-sqlite/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          test "$(pkg-config --variable=prefix sqlite3)" = /opt/musl-sqlite
+          printf '%s\n' '#include <sqlite3.h>' 'int main(void) { sqlite3 *db = 0; if (sqlite3_open(":memory:", &db) != SQLITE_OK) return 1; return sqlite3_close(db); }' > /tmp/musl-sqlite-smoke.c
+          musl-gcc -static $(pkg-config --cflags sqlite3) /tmp/musl-sqlite-smoke.c -o /tmp/musl-sqlite-smoke $(pkg-config --libs sqlite3) -lm
+          /tmp/musl-sqlite-smoke
+          echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+      - name: Build musl-native OpenSSL
+        run: |
+          wget -q https://github.com/openssl/openssl/releases/download/openssl-3.5.4/openssl-3.5.4.tar.gz -O /tmp/openssl-3.5.4.tar.gz
+          echo '967311f84955316969bdb1d8d4b983718ef42338639c621ec4c34fddef355e99  /tmp/openssl-3.5.4.tar.gz' | sha256sum --check --strict
+          tar -C /tmp -xf /tmp/openssl-3.5.4.tar.gz
+          cd /tmp/openssl-3.5.4
+          CC=musl-gcc ./Configure linux-x86_64 no-shared no-tests no-secure-memory no-afalgeng --prefix=/usr/local --libdir=lib64 --openssldir=/usr/local/ssl
+          make -j"$(nproc)"
+          make install_sw
+          export PKG_CONFIG_PATH="/usr/local/lib64/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          test "$(pkg-config --variable=prefix openssl)" = /usr/local
+          printf '%s\n' '#include <openssl/ssl.h>' 'int main(void) { SSL_CTX *ctx = SSL_CTX_new(TLS_method()); if (!ctx || !OpenSSL_version_num()) return 1; SSL_CTX_free(ctx); return 0; }' > /tmp/musl-openssl-smoke.c
+          musl-gcc -static $(pkg-config --cflags openssl) /tmp/musl-openssl-smoke.c -o /tmp/musl-openssl-smoke $(pkg-config --libs --static openssl)
+          /tmp/musl-openssl-smoke
+          echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+      - name: All code is formatted
+        run: ./v -silent test-cleancode
+      # Preserve the original job fact used by existing vtest build constraints.
+      - name: Test V fixed tests
+        run: GITHUB_JOB=docker-ubuntu-musl VTEST_HIDE_SKIP=0 ./v -silent test-self vlib
+
+  current-full-musl:
+    runs-on: ubuntu-24.04
+    env:
+      # Stop a failing test session at its first failure instead of
+      # running the whole suite to completion; the remaining files
+      # add no signal.
+      VTEST_FAIL_FAST: '1'
+      VJOBS: '4'
+      VTEST_HIDE_OK: '0'
+    timeout-minutes: 150
+    container:
+      image: thevlang/vlang:ubuntu-build@sha256:6bdb6206d0523c91b4ffeccd7eacecad41c2c9621a3f02da87ace639fd6e5255
+      env:
+        V_CI_UBUNTU_MUSL: 1
+        # Tests that opt into Boehm need a musl-built collector; Ubuntu's system
+        # libgc and the prebuilt TCC archive target glibc. GC-none builds are unchanged.
+        VFLAGS: -cc musl-gcc -gc none -d use_bundled_libgc
+      volumes:
+        - ${{github.workspace}}:/opt/vlang
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: 26dcf9e474007a845354d4c428431639796864dd
+          persist-credentials: false
+      - name: Check pinned revision and unchanged fixture
+        run: |
+          git config --global --add safe.directory "$(pwd -P)"
+          test "$(git rev-parse HEAD)" = 26dcf9e474007a845354d4c428431639796864dd
+          test "$(git hash-object vlib/v/gen/fastc/target_native_prototype_test.v)" = 801c09b8180604da6f12e0bc43d5a617097d9eb1
+      - name: Build V
+        run: echo "$VFLAGS" && make -j4 && ./v -prod -cg -o v cmd/v
+      - name: Verify `v test` works
+        env:
+          VTOOLS_CACHE_VERBOSE: '1'
+          VTEST_SHOW_CMD: '1'
+          VTEST_SHOW_START: '1'
+        run: |
+          echo "$VFLAGS"
+          ./v cmd/tools/test_if_v_test_system_works.v
+          ./cmd/tools/test_if_v_test_system_works
+      - name: Add dependencies
+        run: |
+          bash .github/workflows/disable_azure_mirror.sh
+          bash .github/workflows/refresh_apt_package_lists.sh
+          apt-get install -y libsqlite3-dev pkgconf xz-utils
+      - name: Build musl-native SQLite for V database tests
+        run: |
+          set -eu
+          sqlite_version=3530400
+          archive="/tmp/sqlite-autoconf-${sqlite_version}.tar.gz"
+          wget -q "https://www.sqlite.org/2026/sqlite-autoconf-${sqlite_version}.tar.gz" -O "$archive"
+          echo "0e9483900e92cd5de8fd48d16bf9200145a61f7fd5be542a5ac81d8a9516eb9c  $archive" | sha256sum --check --strict
+          tar -C /tmp -xf "$archive"
+          cd "/tmp/sqlite-autoconf-${sqlite_version}"
+          CC=musl-gcc ./configure --prefix=/opt/musl-sqlite --disable-shared --enable-static --disable-readline
+          make -j4
+          make install
+          export PKG_CONFIG_PATH="/opt/musl-sqlite/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          test "$(pkg-config --variable=prefix sqlite3)" = /opt/musl-sqlite
+          printf '%s\n' '#include <sqlite3.h>' 'int main(void) { sqlite3 *db = 0; if (sqlite3_open(":memory:", &db) != SQLITE_OK) return 1; return sqlite3_close(db); }' > /tmp/musl-sqlite-smoke.c
+          musl-gcc -static $(pkg-config --cflags sqlite3) /tmp/musl-sqlite-smoke.c -o /tmp/musl-sqlite-smoke $(pkg-config --libs sqlite3) -lm
+          /tmp/musl-sqlite-smoke
+          echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+      - name: Build musl-native OpenSSL
+        run: |
+          wget -q https://github.com/openssl/openssl/releases/download/openssl-3.5.4/openssl-3.5.4.tar.gz -O /tmp/openssl-3.5.4.tar.gz
+          echo '967311f84955316969bdb1d8d4b983718ef42338639c621ec4c34fddef355e99  /tmp/openssl-3.5.4.tar.gz' | sha256sum --check --strict
+          tar -C /tmp -xf /tmp/openssl-3.5.4.tar.gz
+          cd /tmp/openssl-3.5.4
+          CC=musl-gcc ./Configure linux-x86_64 no-shared no-tests no-secure-memory no-afalgeng --prefix=/usr/local --libdir=lib64 --openssldir=/usr/local/ssl
+          make -j"$(nproc)"
+          make install_sw
+          export PKG_CONFIG_PATH="/usr/local/lib64/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          test "$(pkg-config --variable=prefix openssl)" = /usr/local
+          printf '%s\n' '#include <openssl/ssl.h>' 'int main(void) { SSL_CTX *ctx = SSL_CTX_new(TLS_method()); if (!ctx || !OpenSSL_version_num()) return 1; SSL_CTX_free(ctx); return 0; }' > /tmp/musl-openssl-smoke.c
+          musl-gcc -static $(pkg-config --cflags openssl) /tmp/musl-openssl-smoke.c -o /tmp/musl-openssl-smoke $(pkg-config --libs --static openssl)
+          /tmp/musl-openssl-smoke
+          echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+      - name: All code is formatted
+        run: ./v -silent test-cleancode
+      - name: Verify cached interface dispatch against musl-native SQLite
+        run: env -u VFLAGS ./v -cc musl-gcc -gc none -d use_bundled_libgc -silent vlib/v/gen/c/cached_interface_dispatch_test.v
+      - name: Set up Node.js for WebAssembly tests
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Verify Wasm host runtime and original tests
+        run: |
+          node --version
+          node --input-type=module -e "import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs'; assert.equal(typeof readFileSync, 'function'); assert.throws(() => assert.equal(1, '1')); assert.ok(WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0])))"
+          ./v -silent test vlib/v/gen/wasm/shapes_test.v vlib/v/gen/wasm/e2e_test.v vlib/v/gen/wasm/stub_audit_test.v
+      - name: Set up the musl C++ toolchain
+        run: |
+          set -eu
+          zig_dist=zig-x86_64-linux-0.15.2
+          archive="$RUNNER_TEMP/$zig_dist.tar.xz"
+          wget -q "https://ziglang.org/download/0.15.2/$zig_dist.tar.xz" -O "$archive"
+          echo "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239  $archive" | sha256sum --check --strict
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          compiler_dir="$RUNNER_TEMP/musl-cxx"
+          mkdir -p "$compiler_dir"
+          ln -s "$RUNNER_TEMP/$zig_dist/zig" "$compiler_dir/zig"
+          # V passes the source language explicitly for native object builds.
+          # Link C++ objects with the matching musl libc++ runtime.
+          cat > "$compiler_dir/musl-gcc" <<'SH'
+          #!/bin/bash
+          zig="$(dirname "$0")/zig"
+          args=("$@")
+          previous=
+          link_cpp=
+          for i in "${!args[@]}"; do
+            arg=${args[i]}
+            if [[ $previous == -x && $arg == c++ ]]; then
+              exec "$zig" c++ -target x86_64-linux-musl "$@"
+            fi
+            if [[ $arg == -lstdc++ ]]; then
+              args[i]=-lc++
+              link_cpp=1
+            fi
+            previous=$arg
+          done
+          if [[ -n $link_cpp ]]; then
+            exec "$zig" cc -target x86_64-linux-musl "${args[@]}"
+          fi
+          exec /usr/bin/musl-gcc "$@"
+          SH
+          chmod +x "$compiler_dir/musl-gcc"
+      - name: Verify original C++17 object compilation in the musl lane
+        run: |
+          export PATH="$RUNNER_TEMP/musl-cxx:$PATH"
+          ./v -cc musl-gcc -gc none -d use_bundled_libgc -showcc -silent -b c vlib/v/tests/project_with_cpp_code/compiling_cpp_files_with_a_cplusplus_compiler_test.c.v
+      - name: Verify original SLH-DSA tests with musl OpenSSL
+        run: |
+          set -eu
+          export PATH="$RUNNER_TEMP/musl-cxx:$PATH"
+          test -f /usr/local/include/openssl/obj_mac.h
+          ./v fmt -verify vlib/x/crypto/slhdsa/slhdsa.c.v
+          # Exercise the precise failing cached compilation, not only the C toolchain.
+          ./v -cc musl-gcc -gc none -d use_bundled_libgc -showcc -silent -no-retry-compilation vlib/x/crypto/slhdsa/usage_test.v
+          ./v -cc musl-gcc -gc none -d use_bundled_libgc -showcc -silent -no-retry-compilation vlib/x/crypto/slhdsa/base_test.v
+      - name: Verify exact historical tuple and cache regressions on this master revision
+        run: |
+          set -eu
+          test "$(git hash-object vlib/v/driver/c_preprocessed_object_test.v)" = b89955dc9b8a5342d5b9f9f3a580122ffdd97a99
+          test "$(git hash-object vlib/v/compiler_tests/secure_command_test.v)" = d8d2dbf3002d08145fbc46ac8174b371922e10b8
+          ./v -cc musl-gcc -gc none -d use_bundled_libgc -stats vlib/v/gen/fastc/tuple_integer_width_test.v
+          ./v -cc musl-gcc -gc none -d use_bundled_libgc -stats vlib/v/gen/fastc/target_native_prototype_test.v
+          ./v -cc musl-gcc -gc none -d use_bundled_libgc -stats vlib/v/driver/c_preprocessed_object_test.v
+          ./v -cc musl-gcc -gc none -d use_bundled_libgc -stats vlib/v/compiler_tests/secure_command_test.v
+      # Preserve the original job fact used by existing vtest build constraints.
+      - name: Test V fixed tests
+        run: |
+          export PATH="$RUNNER_TEMP/musl-cxx:$PATH"
+          GITHUB_JOB=docker-ubuntu-musl VTEST_HIDE_SKIP=0 ./v -silent test-self vlib

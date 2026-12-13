@@ -1,5 +1,12 @@
 import encoding.csv
 
+fn assert_csv_row(row []string, first string, second string, third string) {
+	assert row.len == 3
+	assert row[0] == first
+	assert row[1] == second
+	assert row[2] == third
+}
+
 fn test_reader_rejects_bare_quotes() {
 	for data in ['a"b,c\n', 'a,b"c,d\n', 'a,b"c\n', 'a, b"c,d\n', 'a,b""c,d\n'] {
 		mut reader := csv.new_reader(data)
@@ -13,10 +20,10 @@ fn test_reader_rejects_bare_quotes() {
 
 fn test_reader_bare_quote_check_allows_quoted_fields() {
 	mut reader := csv.new_reader('a,"b""c",d\n"a",b,"c"\n')
-	assert reader.read()! == ['a', 'b"c', 'd']
-	assert reader.read()! == ['a', 'b', 'c']
+	assert_csv_row(reader.read()!, 'a', 'b"c', 'd')
+	assert_csv_row(reader.read()!, 'a', 'b', 'c')
 	mut custom := csv.new_reader('a;"b""c";d\n', delimiter: `;`)
-	assert custom.read()! == ['a', 'b"c', 'd']
+	assert_csv_row(custom.read()!, 'a', 'b"c', 'd')
 }
 
 fn test_closing_quote_requires_delimiter_or_record_end() {
@@ -49,6 +56,6 @@ fn test_custom_delimiter_does_not_hide_bare_quotes() {
 
 fn test_closing_quotes_with_valid_record_boundaries() {
 	mut reader := csv.new_reader('a;"b";"c""d"\n"e";"f\ng";\n', delimiter: `;`)
-	assert reader.read()! == ['a', 'b', 'c"d']
-	assert reader.read()! == ['e', 'f\ng', '']
+	assert_csv_row(reader.read()!, 'a', 'b', 'c"d')
+	assert_csv_row(reader.read()!, 'e', 'f\ng', '')
 }

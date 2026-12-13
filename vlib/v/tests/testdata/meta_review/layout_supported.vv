@@ -1,0 +1,23 @@
+module main
+
+struct Nonempty {
+	value u16
+}
+
+struct Nested {
+	first u8
+	data Nonempty
+}
+
+const scalar_size = $comptime(sizeof(u16))
+const struct_size = $comptime(sizeof(Nonempty))
+const nested_size = $comptime(sizeof(Nested))
+const array_size = $comptime(sizeof([2]Nonempty))
+
+fn main() {
+	assert scalar_size == sizeof(u16)
+	assert struct_size == sizeof(Nonempty)
+	assert nested_size == sizeof(Nested)
+	assert array_size == sizeof([2]Nonempty)
+	println('supported meta layout ok')
+}

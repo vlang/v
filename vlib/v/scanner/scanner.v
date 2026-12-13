@@ -28,6 +28,7 @@ pub struct Scanner {
 	pref               &pref.Preferences
 	mode               Mode
 	skip_interpolation bool
+	scan_lifetimes     bool
 mut:
 	file           &token.File = unsafe { nil }
 	insert_semi    bool
@@ -71,6 +72,7 @@ pub fn new_scanner(prefs &pref.Preferences, mode Mode) Scanner {
 			pref:               prefs
 			mode:               mode
 			skip_interpolation: mode.has(.skip_interpolation)
+			scan_lifetimes:     !isnil(prefs) && (prefs.is_fmt || 'ownership' in prefs.user_defines)
 		}
 	}
 }
@@ -503,7 +505,7 @@ pub fn (mut s Scanner) scan() token.Token {
 		}
 		return tok
 	} else if c == `'` || c == `"` {
-		if c == `'` && !s.lifetime_probe {
+		if c == `'` && s.scan_lifetimes && !s.lifetime_probe {
 			if end := s.lifetime_name_end() {
 				s.offset = end
 				s.lit = s.source_lit(s.pos, end)
@@ -896,11 +898,26 @@ fn (s &Scanner) lifetime_word_before(end int) (string, int) {
 	return s.src[i + 1..end + 1], i + 1
 }
 
+// lifetime_literal_end reports whether a string or character literal ends at `i`, which a walk
+// back over types must not enter: types hold no literals, and the brackets in one (`'][', 'x]'`)
+// are text. The apostrophe of a lifetime comes before its name instead.
+fn (s &Scanner) lifetime_literal_end(i int) bool {
+	c := s.src[i]
+	return c == `"` || c == `\`` || (c == `'` && !s.lifetime_name_starts(i + 1))
+}
+
+fn (s &Scanner) lifetime_name_starts(i int) bool {
+	return i < s.src.len && (s.src[i].is_letter() || s.src[i] == `_`)
+}
+
 fn (s &Scanner) lifetime_generic_opening(left int) int {
 	mut depth := 0
 	mut i := left
 	for i >= 0 {
 		c := s.src[i]
+		if s.lifetime_literal_end(i) {
+			return -1
+		}
 		if c == `]` {
 			depth++
 		} else if c == `[` {
@@ -969,6 +986,8 @@ fn (s &Scanner) lifetime_reference_type(left int) bool {
 		if s.src[prev] == `]` {
 			mut depth := 1
 			prev = s.lifetime_before(prev)
+			// `[]` indexes nothing: it starts a type, also in an expression (`[]&'a T{}`).
+			if prev >= 0 && s.src[prev] == `[` { return true }
 			for prev >= 0 && depth > 0 {
 				if s.src[prev] == `]` {
 					depth++
@@ -1075,9 +1094,22 @@ fn (s &Scanner) lifetime_closed_string(generic bool) bool {
 	look.offset = s.offset
 	look.lifetime_probe = true
 	if look.scan() != .string || look.diagnostics.len > 0 { return false }
+	// A name right after the apostrophe: it starts another lifetime, or a string.
+	if s.lifetime_name_starts(look.offset) { return false }
+	text := s.src[s.offset + 1..look.offset - 1]
+	if generic && !text.contains('//') && !text.contains('/*') {
+		// As a list of lifetimes and types, the text up to the apostrophe either ends before
+		// the closing bracket, and the apostrophe is the one of another lifetime
+		// (`['a, 'b]`), or continues after it, and the apostrophe starts a literal, which
+		// cannot come right after the bracket. `m['a, b']` and `m['a]']` are neither.
+		list := text.all_before(']')
+		if list.len == text.len || text[list.len + 1..].trim_space() == '' {
+			return true
+		}
+	}
 	// A closed string before any generic closing bracket cannot be the prefix
 	// of a completed lifetime suffix. Its operator need not inspect the RHS.
-	short_string := !s.src[s.offset..look.offset - 1].contains(']')
+	short_string := !text.contains(']')
 	mut first := true
 	mut endings := []token.Token{}
 	if generic { endings << .rsbr }
@@ -1115,6 +1147,9 @@ fn (s &Scanner) lifetime_closed_string(generic bool) bool {
 				complete = true
 			}
 			.lpar, .lsbr, .lcbr {
+				// The block of a statement whose condition or range the string ends:
+				// `if m['a] b'] {`.
+				if tok == .lcbr && endings.len == 0 && complete { return true }
 				endings << match tok {
 					.lpar { token.Token.rpar }
 					.lsbr { .rsbr }

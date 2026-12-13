@@ -34,17 +34,25 @@ fn (mut g FlatGen) write_fn_line_directive(node flat.Node) {
 		return
 	}
 	g.line_directive_fn_start = if node.pos.is_valid() { int(node.pos.offset) } else { 0 }
+	g.block_line_directive = ''
 	g.write_line_directive(node)
 }
 
 // write_line_directive points the C line of the statement or function `node` to its V
 // source line. Type declarations inside a function body generate no code there.
+// Inside a statement expression, a lowered statement without a V position keeps the
+// line of the V statement that contains the expression.
 fn (mut g FlatGen) write_line_directive(node flat.Node) {
 	if !g.line_directives || g.cur_fn_name.len == 0
 		|| node.kind in [.struct_decl, .type_decl, .enum_decl, .interface_decl, .c_fn_decl] {
 		return
 	}
-	position := g.a.source_position(g.statement_start_pos(node)) or { return }
+	position := g.a.source_position(g.statement_start_pos(node)) or {
+		if g.block_line_directive.len > 0 {
+			g.write_line_directive_text(g.block_line_directive)
+		}
+		return
+	}
 	mut path := g.line_directive_paths[position.filename] or { '' }
 	if path.len == 0 {
 		path = c_escape(os.real_path(position.filename).replace('\\', '/'))
@@ -94,14 +102,37 @@ fn (mut g FlatGen) end_fn_line_directives() {
 	}
 }
 
-// write_line_directive_text writes a preprocessor directive on a line of its own.
+// write_line_directive_text writes a preprocessor directive on a line of its own,
+// unless it would repeat the directive that the C code currently ends with.
 fn (mut g FlatGen) write_line_directive_text(directive string) {
+	if g.sb.len == g.last_line_directive_end && directive == g.last_line_directive {
+		return
+	}
 	if g.sb.len > 0 && g.sb[g.sb.len - 1] != `\n` {
 		g.sb.write_string('\n')
 	}
 	g.sb.write_string(directive)
 	g.sb.write_string('\n')
 	g.line_start = true
+	g.last_line_directive = directive
+	g.last_line_directive_end = g.sb.len
+}
+
+// begin_block_line_directives makes the lowered statements of a statement expression keep
+// the V line that is active where the expression starts. They can span several C lines,
+// which would otherwise attribute them, and the value, to later V lines, even to lines of
+// another function. It returns the previous state for end_block_line_directives.
+fn (mut g FlatGen) begin_block_line_directives() string {
+	previous := g.block_line_directive
+	g.block_line_directive = g.last_line_directive
+	return previous
+}
+
+// end_block_line_directives points the value of a statement expression to its V line,
+// or to the line of the enclosing statement when it has no position of its own.
+fn (mut g FlatGen) end_block_line_directives(value flat.Node, previous string) {
+	g.write_line_directive(value)
+	g.block_line_directive = previous
 }
 
 fn (mut g FlatGen) gen_race_string_read(id flat.NodeId) bool {

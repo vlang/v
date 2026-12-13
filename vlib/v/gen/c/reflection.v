@@ -538,6 +538,37 @@ fn (mut g FlatGen) gen_reflection_functions() {
 	}
 }
 
+// reflection_function_size is how much text of gen_reflection_data a function gets at least.
+const reflection_function_size = 16 * 1024
+
+// gen_reflection_functions_of_data emits the statements of gen_reflection_data as functions, which
+// `_vinit` calls, and returns how many they are. There are thousands of statements, with nested
+// literals; one function of them all took Clang 6 seconds without optimization, on arm64.
+fn (mut g FlatGen) gen_reflection_functions_of_data() int {
+	start := g.sb.len
+	g.gen_reflection_data()
+	data := g.sb.cut_to(start)
+	mut count := 0
+	mut size := 0
+	// Each statement is a line.
+	for statement in data.split_into_lines() {
+		if size == 0 {
+			g.writeln('void _v_reflection_data_${count}(void) {')
+			count++
+		}
+		g.writeln(statement)
+		size += statement.len + 1
+		if size >= reflection_function_size {
+			g.writeln('}')
+			size = 0
+		}
+	}
+	if size > 0 {
+		g.writeln('}')
+	}
+	return count
+}
+
 // gen_reflection_data registers source modules and structs after g_reflection is initialized.
 fn (mut g FlatGen) gen_reflection_data() {
 	mut modules := map[string]bool{}

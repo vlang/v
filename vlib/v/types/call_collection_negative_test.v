@@ -1,6 +1,5 @@
 module types
 
-import os
 import v.parser
 import v.pref
 
@@ -18,17 +17,16 @@ fn test_collection_call_negative_guards_preserve_diagnostics_and_annotations() {
 		'struct Cell[T] { value T }\nfn (c Cell[T]) get(other T) T { return other }\nfn main() { c := Cell[int]{1}; _ = c.get(2) }',
 	]
 	for index, source in cases {
+		path := 'collection_negative_${index}.v'
+		input := 'module main\n' + source + '\n'
 		for scoped in [false, true] {
-			path := os.join_path(os.vtmp_dir(), 'collection_negative_${index}_${os.getpid()}.v')
-			os.write_file(path, 'module main\n' + source + '\n')!
 			mut p := parser.Parser.new(pref.new_preferences())
-			a := p.parse_file(path)
+			a := p.parse_text(path, input)
 			assert p.diagnostics.len == 0, '${index}: ${p.diagnostics}'
 			mut tc := TypeChecker.new(a)
 			tc.scope_parallel_check_workers = scoped
 			tc.collect(a)
 			_ = tc.check_semantics_opt(false)
-			os.rm(path) or {}
 			if index < 5 {
 				assert tc.errors.len == 0, '${index}: ${tc.errors}'
 			}
