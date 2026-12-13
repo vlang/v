@@ -4132,6 +4132,9 @@ struct V3CCompilerFlagOptions {
 	static_link            bool
 	// race marks a `-race` build, which ThreadSanitizer instruments.
 	race bool
+	// lto_link is how the link of a `-flto` build reads LLVM bitcode; see
+	// v3_windows_clang_lto_link.
+	lto_link V3LtoLink
 }
 
 struct V3CCompilerFlagPlan {
@@ -5315,10 +5318,11 @@ fn v3_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	// clang 15 and older instrument struct copies as calls of the C library's `memcpy`,
 	// which link time optimization turns back into plain loads and stores, so the race
 	// detector would miss every race on a string, array or struct value.
-	before_inputs << if options.is_o || omit_libc || options.race {
-		optimization_flags.filter(it != '-flto')
-	} else {
-		optimization_flags
+	lto := '-flto' in optimization_flags && !options.is_o && !omit_libc && !options.race
+		&& options.lto_link != .without_lto
+	before_inputs << optimization_flags.filter(it != '-flto' || lto)
+	if lto && options.lto_link == .lld {
+		before_inputs << '-fuse-ld=lld'
 	}
 	if options.pic_flag.len > 0 {
 		before_inputs << options.pic_flag
@@ -18583,7 +18587,7 @@ pub fn run(args []string) {
 			&& '-Werror=implicit-function-declaration' !in program_warn_args {
 			program_warn_args << '-Werror=implicit-function-declaration'
 		}
-		c_flag_options := V3CCompilerFlagOptions{
+		mut c_flag_options := V3CCompilerFlagOptions{
 			environment_c_flags:    environment_c_flags
 			link_ld_flags:          shared_link_ld_flags
 			target_args:            target_args
@@ -18617,7 +18621,19 @@ pub fn run(args []string) {
 			static_link:            'v_bare_static' in prefs.user_defines
 			race:                   race
 		}
-		c_flag_plan := v3_c_compiler_flag_plan(c_flag_options)
+		mut c_flag_plan := v3_c_compiler_flag_plan(c_flag_options)
+		if effective_c_compiler == 'clang' && prefs.normalized_target_os() == 'windows'
+			&& !c_only && !output_cross_c && '-flto' in c_flag_plan.before_inputs {
+			// Only a clang that targets MinGW is probed, and only for a `-flto` link.
+			lto_link := v3_windows_clang_lto_link(c_compiler, c_flag_options, cc_dir)
+			if lto_link != .default_linker {
+				c_flag_options = V3CCompilerFlagOptions{
+					...c_flag_options
+					lto_link: lto_link
+				}
+				c_flag_plan = v3_c_compiler_flag_plan(c_flag_options)
+			}
+		}
 		large_c_flag_options := V3CCompilerFlagOptions{
 			...c_flag_options
 			large_c_unit:   true
