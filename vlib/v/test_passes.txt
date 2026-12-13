@@ -2281,7 +2281,7 @@ vlib/veb/tests/persistent_connection_test.v
 vlib/veb/tests/static_handler_test.v
 vlib/veb/tests/veb_app_test.v
 vlib/veb/tests/veb_test.v
-vlib/veb/static_host_handler_and_tr_test.v
+vlib/veb/routing_static_handlers_and_translations_test.v
 vlib/wasm/tests/arith_test.v
 vlib/wasm/tests/block_test.v
 vlib/wasm/tests/call_test.v
@@ -2358,8 +2358,7 @@ vlib/x/executor/sync_call_test.v
 vlib/x/markdown/markdown_test.v
 vlib/x/sessions/tests/memory_store_test.v
 vlib/x/sessions/tests/session_test.v
-vlib/x/templating/dtm/dynamic_template_manager_behavior_test.v
-vlib/x/templating/dtm/dynamic_template_manager_cache_system_test.v
+vlib/x/templating/dtm/dynamic_template_manager_behavior_and_cache_test.v
 vlib/x/templating/dtm/dynamic_template_manager_test.v
 vlib/x/templating/dtm2/dynamic_template_manager2_test.v
 vlib/x/ttf/ttf_test.v
