@@ -92,7 +92,7 @@ fn test_uint128_leading_zeros() {
 			r:     new128(0x00, 0x00)
 			zeros: 127
 		},
-	]
+	]!
 
 	for tc in tcs {
 		zeros := tc.l.xor(tc.r).leading_zeros()
@@ -440,7 +440,7 @@ fn test_uint256_leading_zeros() {
 			r:     new256(unsigned.uint128_from_64(0x00), unsigned.uint128_from_64(0x00))
 			zeros: 255
 		},
-	]
+	]!
 
 	for tc in tcs {
 		zeros := tc.l.xor(tc.r).leading_zeros()

@@ -124,16 +124,16 @@ fn test_scalar_boundaries_and_append() {
 	assert encode_rune(0xE000) == [u16(0xE000)]
 	assert encode_rune(0xFFFF) == [u16(0xFFFF)]
 	assert encode_rune(0x10000) == [u16(0xD800), 0xDC00]
-	for r in [rune(0), 0xD7FF, 0xE000, 0xFFFF] {
+	for r in [rune(0), 0xD7FF, 0xE000, 0xFFFF]! {
 		assert is_valid_rune(r)
 		assert rune_len(r) == 1
 	}
-	for r in [rune(0x10000), 0x10FFFF] {
+	for r in [rune(0x10000), 0x10FFFF]! {
 		assert is_valid_rune(r)
 		assert rune_len(r) == 2
 	}
 	mut units := [u16(0x41)]
-	for r in [rune(0), 0xFFFF, 0x10000, 0x10FFFF, 0xD800, 0xFFFFFFFF] {
+	for r in [rune(0), 0xFFFF, 0x10000, 0x10FFFF, 0xD800, 0xFFFFFFFF]! {
 		append_rune(mut units, r)
 	}
 	assert units == [u16(0x41), 0, 0xFFFF, 0xD800, 0xDC00, 0xDBFF, 0xDFFF, 0xFFFD, 0xFFFD]
