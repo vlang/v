@@ -36,6 +36,22 @@ fn read_inputs_and_write_outputs(f Flow) ! {
 	}
 }
 
+// FlowTrace collects the flows a test runs, in order.
+struct FlowTrace {
+mut:
+	ran []string
+}
+
+// trace_flows records execution order after each flow completes its file operations.
+fn trace_flows() (&FlowTrace, FlowFn) {
+	mut trace := &FlowTrace{}
+	record_run := fn [mut trace] (f Flow) ! {
+		read_inputs_and_write_outputs(f)!
+		trace.ran << f.id
+	}
+	return trace, record_run
+}
+
 // record appends the flow id to `log` after its file operations succeed.
 fn record(f Flow) ! {
 	read_inputs_and_write_outputs(f)!
@@ -1104,20 +1120,21 @@ fn test_post_hooks_keep_order_when_nested_hooks_wait() {
 // further out than it did.
 fn test_post_hook_waits_again_for_a_flow_further_out() {
 	sandbox('post_wait_again')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'pkg', takes: ['app.txt'], gives: ['pkg.txt'], check: .none, flow: record)
-	c.add_flow(id: 'build', takes: ['gen.txt'], gives: ['app.txt'], check: .none, flow: record)
+	c.add_flow(id: 'pkg', takes: ['app.txt'], gives: ['pkg.txt'], check: .none, flow: run)
+	c.add_flow(id: 'build', takes: ['gen.txt'], gives: ['app.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
 		check: .none
 		post:  [hook('audit'), hook('ship')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: record)
-	c.add_flow(id: 'ship', takes: ['pkg.txt'], check: .none, flow: record)
+	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: run)
+	c.add_flow(id: 'ship', takes: ['pkg.txt'], check: .none, flow: run)
 	c.execute(['pkg'])!
-	assert contents('log') == 'gen build audit pkg ship '
+	assert trace.ran == ['gen', 'build', 'audit', 'pkg', 'ship']
 }
 
 // test_waiting_hooks_run_before_own_post_hooks checks that hooks waiting for a
@@ -1236,21 +1253,22 @@ fn test_reused_hook_keeps_waiting_post_work_first() {
 // at the end of the pass instead of being dropped.
 fn test_post_hook_cycle_waiting_on_itself_still_runs() {
 	sandbox('post_cycle_wait')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'top', takes: ['a.txt', 'b.txt'], gives: ['top.txt'], check: .none, flow: record)
+	c.add_flow(id: 'top', takes: ['a.txt', 'b.txt'], gives: ['top.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'a'
 		gives: ['a.txt']
 		check: .none
 		post:  [hook('p'), hook('b'), hook('x')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'b', gives: ['b.txt'], check: .none, post: [hook('a'), hook('y')], flow: record)
-	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: record)
-	c.add_flow(id: 'x', check: .none, flow: record)
-	c.add_flow(id: 'y', check: .none, flow: record)
+	c.add_flow(id: 'b', gives: ['b.txt'], check: .none, post: [hook('a'), hook('y')], flow: run)
+	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: run)
+	c.add_flow(id: 'x', check: .none, flow: run)
+	c.add_flow(id: 'y', check: .none, flow: run)
 	c.execute(['top'])!
-	assert contents('log') == 'a b top p y x '
+	assert trace.ran == ['a', 'b', 'top', 'p', 'y', 'x']
 }
 
 // test_post_hook_naming_the_pulling_flow_waits_for_its_post_hooks checks that
@@ -1501,38 +1519,39 @@ fn test_skipped_flow_reached_by_a_released_hook_waits_for_its_post_hooks() {
 // hook still runs once.
 fn test_post_hook_cycles_are_broken_one_at_a_time() {
 	sandbox('post_cycles')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'top'
 		takes: ['a.txt', 'b.txt', 'c.txt', 'd.txt']
 		gives: ['top.txt']
 		check: .none
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'a'
 		gives: ['a.txt']
 		check: .none
 		post:  [hook('p'), hook('b'), hook('x')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'b', gives: ['b.txt'], check: .none, post: [hook('a'), hook('y')], flow: record)
+	c.add_flow(id: 'b', gives: ['b.txt'], check: .none, post: [hook('a'), hook('y')], flow: run)
 	c.add_flow(
 		id:    'c'
 		gives: ['c.txt']
 		check: .none
 		post:  [hook('r'), hook('d'), hook('z')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'd', gives: ['d.txt'], check: .none, post: [hook('c'), hook('u')], flow: record)
+	c.add_flow(id: 'd', gives: ['d.txt'], check: .none, post: [hook('c'), hook('u')], flow: run)
 	for id in ['p', 'x', 'r', 'z'] {
-		c.add_flow(id: id, takes: ['top.txt'], check: .none, flow: record)
+		c.add_flow(id: id, takes: ['top.txt'], check: .none, flow: run)
 	}
 	for id in ['y', 'u'] {
-		c.add_flow(id: id, check: .none, flow: record)
+		c.add_flow(id: id, check: .none, flow: run)
 	}
 	c.execute(['top'])!
-	assert contents('log') == 'a b c d top p r y x u z '
+	assert trace.ran == ['a', 'b', 'c', 'd', 'top', 'p', 'r', 'y', 'x', 'u', 'z']
 }
 
 // test_chain_into_post_hook_cycle_keeps_its_order checks that a chain of
@@ -1580,25 +1599,26 @@ fn test_chain_into_post_hook_cycle_keeps_its_order() {
 // other. The cycle is broken at the flow waited for first, `build`.
 fn test_post_hook_cycle_through_the_pulling_flow_runs_each_once() {
 	sandbox('post_ancestor_cycle')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
 		check: .none
 		post:  [hook('build'), hook('clean')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'build'
 		takes: ['gen.txt']
 		check: .none
 		post:  [hook('gen'), hook('audit')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'audit', check: .none, flow: record)
-	c.add_flow(id: 'clean', check: .none, flow: record)
+	c.add_flow(id: 'audit', check: .none, flow: run)
+	c.add_flow(id: 'clean', check: .none, flow: run)
 	c.execute(['build'])!
-	assert contents('log') == 'gen build clean audit '
+	assert trace.ran == ['gen', 'build', 'clean', 'audit']
 }
 
 // test_failing_hook_released_by_drain_stops_the_rest checks that a hook failing
@@ -1645,21 +1665,22 @@ fn test_failing_hook_released_by_drain_stops_the_rest() {
 // with a cycle of post hooks broken leaves nothing waiting for the next one.
 fn test_post_hook_cycles_do_not_leak_into_the_next_pass() {
 	sandbox('post_cycle_passes')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'top', takes: ['a.txt', 'b.txt'], gives: ['top.txt'], check: .none, flow: record)
+	c.add_flow(id: 'top', takes: ['a.txt', 'b.txt'], gives: ['top.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'a'
 		gives: ['a.txt']
 		check: .none
 		post:  [hook('p'), hook('b'), hook('x')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'b', gives: ['b.txt'], check: .none, post: [hook('a'), hook('y')], flow: record)
-	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: record)
-	c.add_flow(id: 'x', check: .none, flow: record)
-	c.add_flow(id: 'y', check: .none, flow: record)
+	c.add_flow(id: 'b', gives: ['b.txt'], check: .none, post: [hook('a'), hook('y')], flow: run)
+	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: run)
+	c.add_flow(id: 'x', check: .none, flow: run)
+	c.add_flow(id: 'y', check: .none, flow: run)
 	c.execute(['top', 'b'])!
-	assert contents('log') == 'a b top p y x b a top p x y '
+	assert trace.ran == ['a', 'b', 'top', 'p', 'y', 'x', 'b', 'a', 'top', 'p', 'x', 'y']
 }
 
 // remove_app is a flow body that deletes `app.txt` if it is still there, then
@@ -1691,19 +1712,20 @@ fn test_flow_naming_itself_as_post_hook_runs_once() {
 // waited for the flow that pulled it in.
 fn test_flow_naming_itself_after_a_waiting_hook_runs_once() {
 	sandbox('post_self_wait')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'top', takes: ['a.txt'], gives: ['top.txt'], check: .none, flow: record)
+	c.add_flow(id: 'top', takes: ['a.txt'], gives: ['top.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'a'
 		gives: ['a.txt']
 		check: .none
 		post:  [hook('p'), hook('a'), hook('x')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: record)
-	c.add_flow(id: 'x', check: .none, flow: record)
+	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: run)
+	c.add_flow(id: 'x', check: .none, flow: run)
 	c.execute(['top'])!
-	assert contents('log') == 'a top p x '
+	assert trace.ran == ['a', 'top', 'p', 'x']
 }
 
 // test_repeated_post_hook_runs_once checks that a post hook listed twice runs
@@ -1711,19 +1733,20 @@ fn test_flow_naming_itself_after_a_waiting_hook_runs_once() {
 // its owner.
 fn test_repeated_post_hook_runs_once() {
 	sandbox('post_repeated')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
 		check: .none
 		post:  [hook('audit'), hook('note'), hook('audit')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'build', takes: ['gen.txt'], gives: ['app.txt'], check: .none, flow: record)
-	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: record)
-	c.add_flow(id: 'note', check: .none, flow: record)
+	c.add_flow(id: 'build', takes: ['gen.txt'], gives: ['app.txt'], check: .none, flow: run)
+	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: run)
+	c.add_flow(id: 'note', check: .none, flow: run)
 	c.execute(['build'])!
-	assert contents('log') == 'gen build audit note '
+	assert trace.ran == ['gen', 'build', 'audit', 'note']
 }
 
 // test_hooks_waiting_for_the_same_post_work_keep_their_order checks that hooks
@@ -1794,27 +1817,28 @@ fn test_nested_hook_reaching_the_releasing_flow_waits_for_its_post_hooks() {
 // the flows further out, which need none of them.
 fn test_wait_for_post_work_ends_at_the_pulling_flow() {
 	sandbox('post_ancestor_outer')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'pkg', takes: ['app.txt'], check: .none, flow: record)
+	c.add_flow(id: 'pkg', takes: ['app.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'build'
 		takes: ['gen.txt']
 		gives: ['app.txt']
 		check: .none
 		post:  [hook('audit')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
 		check: .none
 		post:  [hook('build'), hook('note')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: record)
-	c.add_flow(id: 'note', check: .none, flow: record)
+	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: run)
+	c.add_flow(id: 'note', check: .none, flow: run)
 	c.execute(['pkg'])!
-	assert contents('log') == 'gen build audit note pkg '
+	assert trace.ran == ['gen', 'build', 'audit', 'note', 'pkg']
 }
 
 // test_released_hook_waits_again_for_an_active_flow checks that hooks released
@@ -1894,43 +1918,44 @@ fn test_failing_body_drops_the_hooks_waiting_for_it() {
 // flow waited for first.
 fn test_post_hook_cycle_of_three_runs_each_once() {
 	sandbox('post_cycle_three')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'top'
 		takes: ['a.txt', 'b.txt', 'c.txt']
 		gives: ['top.txt']
 		check: .none
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'a'
 		gives: ['a.txt']
 		check: .none
 		post:  [hook('p1'), hook('b'), hook('x')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'b'
 		gives: ['b.txt']
 		check: .none
 		post:  [hook('p2'), hook('c'), hook('y')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'c'
 		gives: ['c.txt']
 		check: .none
 		post:  [hook('p3'), hook('a'), hook('z')]
-		flow:  record
+		flow:  run
 	)
 	for id in ['p1', 'p2', 'p3'] {
-		c.add_flow(id: id, takes: ['top.txt'], check: .none, flow: record)
+		c.add_flow(id: id, takes: ['top.txt'], check: .none, flow: run)
 	}
 	for id in ['x', 'y', 'z'] {
-		c.add_flow(id: id, check: .none, flow: record)
+		c.add_flow(id: id, check: .none, flow: run)
 	}
 	c.execute(['top'])!
-	assert contents('log') == 'a b c top p1 p2 p3 x z y '
+	assert trace.ran == ['a', 'b', 'c', 'top', 'p1', 'p2', 'p3', 'x', 'z', 'y']
 }
 
 // test_post_hook_that_is_a_pre_hook_of_the_pulling_flow_runs_once checks that a
@@ -1938,25 +1963,26 @@ fn test_post_hook_cycle_of_three_runs_each_once() {
 // comes first.
 fn test_post_hook_that_is_a_pre_hook_of_the_pulling_flow_runs_once() {
 	sandbox('post_is_pre')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'build'
 		takes: ['gen.txt']
 		check: .none
 		pre:   [required('prep'), hook('lint')]
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
 		check: .none
 		post:  [hook('prep'), hook('lint')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'prep', check: .none, flow: record)
-	c.add_flow(id: 'lint', check: .none, flow: record)
+	c.add_flow(id: 'prep', check: .none, flow: run)
+	c.add_flow(id: 'lint', check: .none, flow: run)
 	c.execute(['build'])!
-	assert contents('log') == 'prep gen lint build '
+	assert trace.ran == ['prep', 'gen', 'lint', 'build']
 }
 
 // test_skipped_producer_leaves_out_hooks_naming_the_pulling_flow checks that a
@@ -2310,12 +2336,6 @@ fn clear_keeping_state_dirs(dir string) ! {
 	}
 }
 
-// RandomGraphTrace collects the flows a random graph pass runs, in order.
-struct RandomGraphTrace {
-mut:
-	ran []string
-}
-
 // test_random_graphs_run_each_reachable_flow_once runs many random graphs of
 // pre hooks, dependencies and post hooks, optional or required. Each graph is
 // requested twice. The first time nothing can be skipped; the second time every
@@ -2331,11 +2351,7 @@ fn test_random_graphs_run_each_reachable_flow_once() {
 	mut r := Lcg{
 		state: 20261104
 	}
-	mut trace := &RandomGraphTrace{}
-	record_run := fn [mut trace] (f Flow) ! {
-		read_inputs_and_write_outputs(f)!
-		trace.ran << f.id
-	}
+	mut trace, record_run := trace_flows()
 	for round in 0 .. 1200 {
 		clear_keeping_state_dirs(dir)!
 		forward := round % 2 == 0
