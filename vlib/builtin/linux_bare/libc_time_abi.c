@@ -6,8 +6,10 @@
 /* Native struct tm field layout and typedefs are confined to this adapter. */
 static struct tm v_time_calendar[2];
 static char v_time_text[2][26];
-long timezone;
-int daylight;
+/* Initialized, so -fcommon (the GCC default before 10) cannot make them common
+ * symbols, which the glibc aliases below cannot refer to. */
+long timezone = 0;
+int daylight = 0;
 char *tzname[2] = {"UTC", "UTC"};
 #if defined(__GLIBC__)
 extern __typeof__(timezone) __timezone __attribute__((alias("timezone")));

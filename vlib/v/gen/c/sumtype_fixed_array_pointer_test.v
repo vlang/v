@@ -46,6 +46,14 @@ fn test_sum_fixed_array_pointer_storage_and_addressable_projection() {
 	assert g.sb.str() == '(*(${slot_type}*)&((wrapped)._ptr__2Recursive))'
 }
 
+// Both probe tests use one ownership compiler, built at most once per test program.
+const sum_fixed_pointer_compiler_dir = os.join_path(os.vtmp_dir(),
+	'sum_fixed_pointer_compiler_${os.getpid()}')
+
+fn testsuite_end() {
+	os.rmdir_all(sum_fixed_pointer_compiler_dir) or {}
+}
+
 fn sum_fixed_pointer_libc_flags() []string {
 	$if linux && glibc ? {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
@@ -181,7 +189,8 @@ fn main() {
 			native_flags << ['-no-prod-options', '-cflags', '-O2']
 		}
 	}
-	ownership_compiler := vtest.build_ownership_compiler(@VEXE, dir, cc)!
+	os.mkdir_all(sum_fixed_pointer_compiler_dir)!
+	ownership_compiler := vtest.build_ownership_compiler(@VEXE, sum_fixed_pointer_compiler_dir, cc)!
 	for autofree in [false, true] {
 		compiler := if autofree { ownership_compiler } else { @VEXE }
 		mut args := [compiler, '-nocache', '-prod', '-cc', cc]
@@ -235,7 +244,8 @@ fn test_owned_aligned_fixed_array_sum_drops_elements_once() {
 	dir := os.join_path(os.vtmp_dir(), 'sum_fixed_pointer_owner_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	compiler := vtest.build_ownership_compiler(@VEXE, dir, cc)!
+	os.mkdir_all(sum_fixed_pointer_compiler_dir)!
+	compiler := vtest.build_ownership_compiler(@VEXE, sum_fixed_pointer_compiler_dir, cc)!
 	source_dir := os.join_path(@VMODROOT, 'vlib', 'v', 'gen', 'c', 'testdata', 'sumtype_fixed_array_pointer')
 	program := os.join_path(dir, 'probes' + $if windows { '.exe' } $else { '' })
 	libc_flags := sum_fixed_pointer_libc_flags()

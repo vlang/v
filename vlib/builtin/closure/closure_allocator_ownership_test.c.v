@@ -249,11 +249,135 @@ $if !prealloc {
 	}
 }
 
-// This scope deliberately leaves the separate prealloc allocator selected.
 $if prealloc {
-	fn test_closure_allocator_scope_preserves_the_existing_prealloc_policy() {
+	type PreallocClosureCallback = fn () int
+
+	fn prealloc_closure_callback() int {
+		return *unsafe { &int(g_closure.closure_get_data()) }
+	}
+
+	fn test_closure_bookkeeping_outlives_the_prealloc_request_arena() {
+		mut value := 37
+		mut callbacks := unsafe { [4096]voidptr{} }
+		scope := unsafe { prealloc_scope_begin() }
+		before := vcalloc(16)
+		mut lifetime := new_lifetime()
+		token := lifetime.begin_frame() or { panic(err) }
+		for i in 0 .. callbacks.len {
+			callbacks[i] = closure_create_with_data(voidptr(prealloc_closure_callback), &value, false)
+		}
+		lifetime.end_frame(token) or { panic(err) }
+		after := vcalloc(16)
+		// Check ownership while every allocation is still valid, before releasing
+		// the request. The two markers also catch map buffers allocated in it.
+		assert uint(after) == uint(before) + 16
+		assert unsafe { prealloc_scope_owns(scope, before) }
+		assert !unsafe { prealloc_scope_owns(scope, lifetime.state) }
+		assert !unsafe { prealloc_scope_owns(scope, lifetime.state.records.data) }
+		assert !unsafe { prealloc_scope_owns(scope, lifetime.state.frames.data) }
+		assert !unsafe { prealloc_scope_owns(scope, g_closure.pages) }
+		unsafe { prealloc_scope_end(scope) }
+		for raw in callbacks {
+			callback := unsafe { PreallocClosureCallback(raw) }
+			assert callback() == 37
+		}
+		lifetime.dispose() or { panic(err) }
+	}
+
+	fn test_closure_allocator_nested_prealloc_scopes_restore_request_allocation() {
+		scope := unsafe { prealloc_scope_begin() }
+		first := closure_allocator_begin()
+		second := closure_allocator_begin()
+		heap := vcalloc(32)
+		mut text := 'heap bookkeeping'.repeat(4).clone()
+		assert !unsafe { prealloc_scope_owns(scope, text.str) }
+		unsafe { text.free() }
+		assert text.len == 0
+		closure_allocator_end(second)
+		heap_after_nested := vcalloc(32)
+		closure_allocator_end(first)
+		local := vcalloc(32)
+		assert !unsafe { prealloc_scope_owns(scope, heap) }
+		assert !unsafe { prealloc_scope_owns(scope, heap_after_nested) }
+		assert unsafe { prealloc_scope_owns(scope, local) }
+		unsafe {
+			vfree_heap(heap)
+			vfree_heap(heap_after_nested)
+			prealloc_scope_end(scope)
+		}
+	}
+
+	fn prealloc_closure_allocator_worker(ready chan int, release chan int) bool {
+		scope := unsafe { prealloc_scope_begin() }
 		previous := closure_allocator_begin()
-		if !isnil(previous) { panic('arena suspension was enabled for scoped prealloc') }
+		ready <- 1
+		_ := <-release
+		heap := vcalloc(32)
+		selected_heap := !unsafe { prealloc_scope_owns(scope, heap) }
 		closure_allocator_end(previous)
+		local := vcalloc(32)
+		selected_arena := unsafe { prealloc_scope_owns(scope, local) }
+		unsafe {
+			vfree_heap(heap)
+			prealloc_scope_end(scope)
+			prealloc_thread_cleanup()
+		}
+		return selected_heap && selected_arena
+	}
+
+	fn test_closure_allocator_prealloc_scope_is_thread_local() {
+		ready := chan int{cap: 2}
+		release := chan int{cap: 2}
+		scope := unsafe { prealloc_scope_begin() }
+		first := spawn prealloc_closure_allocator_worker(ready, release)
+		second := spawn prealloc_closure_allocator_worker(ready, release)
+		_ := <-ready
+		_ := <-ready
+		local := vcalloc(32)
+		assert unsafe { prealloc_scope_owns(scope, local) }
+		release <- 1
+		release <- 1
+		first_ok := first.wait()
+		second_ok := second.wait()
+		assert first_ok && second_ok
+		unsafe { prealloc_scope_end(scope) }
+	}
+
+	@[heap]
+	struct PreallocClosureDropProbe {
+	mut:
+		drops    int
+		restored bool
+		value    int = 19
+	}
+
+	struct PreallocClosureDropData {
+		probe &PreallocClosureDropProbe
+		scope voidptr
+	}
+
+	fn prealloc_closure_drop(raw voidptr) {
+		data := unsafe { &PreallocClosureDropData(raw) }
+		mut probe := data.probe
+		probe.drops++
+		buffer := vcalloc(32)
+		probe.restored = unsafe { prealloc_scope_owns(data.scope, buffer) }
+		nested := closure_create_with_data(voidptr(prealloc_closure_callback), &probe.value, false)
+		callback := unsafe { PreallocClosureCallback(nested) }
+		assert callback() == 19
+		closure_try_destroy(nested)
+	}
+
+	fn test_closure_prealloc_drop_restores_request_allocator_and_can_reenter() {
+		mut probe := &PreallocClosureDropProbe{}
+		scope := unsafe { prealloc_scope_begin() }
+		data := &PreallocClosureDropData{probe, scope}
+		callback := closure_create_with_data_and_drop(voidptr(prealloc_closure_callback), data, true, voidptr(prealloc_closure_drop))
+		closure_try_destroy(callback)
+		closure_try_destroy(callback)
+		assert probe.drops == 1
+		assert probe.restored
+		assert unsafe { prealloc_scope_owns(scope, vcalloc(32)) }
+		unsafe { prealloc_scope_end(scope) }
 	}
 }

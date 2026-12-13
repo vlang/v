@@ -406,7 +406,7 @@ fn (tc &TypeChecker) node_source_contains(id flat.NodeId, needle string) bool {
 }
 
 fn (mut tc TypeChecker) check_import_symbol_conflict(id flat.NodeId, name string) {
-	if name == '' || name == '_' || !tc.has_active_import(name) {
+	if name == '' || name == '_' || !tc.has_explicit_import(name) {
 		return
 	}
 	tc.check_import_symbol_conflict_at(id, name, tc.node_value_diagnostic_pos(id))
@@ -418,7 +418,7 @@ fn (mut tc TypeChecker) check_import_symbol_conflict_at(id flat.NodeId, name str
 	if is_module_cache_header(tc.cur_file) {
 		return
 	}
-	if name == '' || name == '_' || !tc.has_active_import(name) {
+	if name == '' || name == '_' || !tc.has_explicit_import(name) {
 		return
 	}
 	tc.record_error_at(.duplicate_decl, 'duplicate of an import symbol `${name}`', id, pos)
@@ -4749,7 +4749,8 @@ fn (mut tc TypeChecker) invalid_ierror_return_expr_type_name(id flat.NodeId, exp
 	return none
 }
 
-fn (tc &TypeChecker) c_fn_decl_is_explicit_c(node flat.Node) bool {
+// c_fn_decl_is_explicit_c reports whether a declaration explicitly names the C namespace.
+pub fn (tc &TypeChecker) c_fn_decl_is_explicit_c(node flat.Node) bool {
 	if node.value.starts_with('C.') {
 		return true
 	}
@@ -5587,7 +5588,8 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		if tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id)
 			&& !tc.current_fn_declared_unsafe()
 			&& !tc.node_is_in_translated_file(id)
-			&& (tc.is_declared_unsafe_fn(info.name) || tc.is_builtin_unsafe_c_call(node, info.name))
+			&& (info.is_unsafe_interface_method || tc.is_declared_unsafe_fn(info.name)
+				|| tc.is_builtin_unsafe_c_call(node, info.name))
 			&& info.name !in ['map.delete', 'builtin.map.delete'] && !calls_safe_array_repeat {
 			if info.has_receiver && callee.kind == .selector {
 				method_name := info.name.trim_string_left('main.')
@@ -5829,7 +5831,8 @@ fn os_raw_io_unsupported_type_message(path string, type_name string) string {
 	return 'contains field `${path}` of type `${type_name}`'
 }
 
-fn (tc &TypeChecker) is_declared_unsafe_fn(name string) bool {
+// is_declared_unsafe_fn reports whether the resolved declaration requires `unsafe`.
+pub fn (tc &TypeChecker) is_declared_unsafe_fn(name string) bool {
 	if tc.unsafe_fn_bloom.excludes(name, u64(tc.unsafe_fn_modules.len)) {
 		return false
 	}
@@ -10366,6 +10369,11 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			}
 		}
 		if clean_map := map_type_from_receiver(clean) {
+			if fn_node.value in ['clone', 'move'] && base_type is Pointer
+				&& base_type.base_type is Pointer {
+				// Only one reference level is dereferenced for the receiver.
+				tc.record_error(.call_arg_mismatch, 'cannot ${fn_node.value} a map through `${base_type.name()}`: dereference it first', id)
+			}
 			for mname in receiver_method_name_candidates(clean, fn_node.value, tc.cur_module) {
 				if checker_is_raw_collection_method_name(mname, 'map.') || mname !in tc.fn_ret_types {
 					continue
@@ -10383,10 +10391,11 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					if bad_type := tc.ownership_default_clone_missing_method(clean_map.value_type) {
 						tc.record_error(.call_arg_mismatch, 'cannot clone map values: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
 					}
+					// The clone is a map value, also for a `&map` receiver.
 					return CallInfo{
 						name:         ''
 						params:       tarr1(base_type)
-						return_type:  base_type
+						return_type:  clean
 						has_receiver: true
 						params_known: true
 					}
@@ -10805,43 +10814,15 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				return tc.call_info(mname, true)
 			}
 		}
+		// An alias of a flag enum has the built-in methods of the enum, like `has`. They are on
+		// the enum or one pointer to it, which the C generation reads and writes through.
+		if (clean is Enum || clean is Alias)
+			&& !(base_type is Pointer && base_type.base_type is Pointer) {
+			if info := flag_enum_method_call_info(clean, base_type, fn_node.value) {
+				return info
+			}
+		}
 		if clean is Enum {
-			if clean.is_flag && fn_node.value in ['has', 'all'] {
-				return CallInfo{
-					name:         ''
-					params:       tarr2(base_type, base_type)
-					return_type:  builtin_bool_type
-					has_receiver: true
-					params_known: true
-				}
-			}
-			if clean.is_flag && fn_node.value in ['set', 'clear', 'toggle'] {
-				return CallInfo{
-					name:         ''
-					params:       tarr2(base_type, base_type)
-					return_type:  builtin_void_type
-					has_receiver: true
-					params_known: true
-				}
-			}
-			if clean.is_flag && fn_node.value in ['set_all', 'clear_all'] {
-				return CallInfo{
-					name:         ''
-					params:       tarr1(base_type)
-					return_type:  builtin_void_type
-					has_receiver: true
-					params_known: true
-				}
-			}
-			if clean.is_flag && fn_node.value == 'is_empty' {
-				return CallInfo{
-					name:         ''
-					params:       tarr1(base_type)
-					return_type:  builtin_bool_type
-					has_receiver: true
-					params_known: true
-				}
-			}
 			if fn_node.value == 'str' {
 				return CallInfo{
 					name:         '${clean.name()}.str'
@@ -12592,7 +12573,8 @@ fn (tc &TypeChecker) flag_enum_mutating_receiver_method(fn_node flat.Node, recv_
 		|| fn_node.value !in ['set', 'clear', 'toggle', 'set_all', 'clear_all'] {
 		return none
 	}
-	clean := unwrap_pointer(recv_type)
+	// An alias of a flag enum has the same mutators, so it needs a mutable receiver too.
+	clean := unalias_type(unwrap_pointer(recv_type))
 	if clean is Enum && (clean.is_flag || clean.source_type_id() in tc.flag_enums) {
 		return fn_node.value
 	}
@@ -16574,6 +16556,27 @@ fn fn_type_has_platform_int(t FnType) bool {
 	return false
 }
 
+// A callback returning []T still needs an array when T could not be inferred.
+// Treat only the unknown element as a wildcard, preserving every array dimension.
+fn generic_callback_array_return_mismatch(actual FnType, expected FnType) bool {
+	if !type_contains_unknown(expected.return_type) {
+		return false
+	}
+	mut actual_return := unalias_type(actual.return_type)
+	mut expected_return := unalias_type(expected.return_type)
+	for expected_return is Array {
+		if actual_return is Unknown {
+			return false
+		}
+		if actual_return !is Array {
+			return true
+		}
+		actual_return = unalias_type((actual_return as Array).elem_type)
+		expected_return = unalias_type(expected_return.elem_type)
+	}
+	return false
+}
+
 fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, info0 CallInfo) {
 	info := tc.builtin_copy_call_info(id, node, tc.call_info_with_inferred_receiver(node,
 		tc.specialized_plain_generic_call_info(node, info0)), true)
@@ -16677,6 +16680,19 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 					|| clean_target is String || clean_target is Primitive {
 					tc.record_error(.call_arg_mismatch, 'cannot use `key: value` arguments as `${info.params[param_idx].name()}` in call to `${tc.call_display_name(node)}`', id)
 				}
+				if clean_target is Struct
+					&& (tc.has_required_fields || tc.required_fields_ast_nodes != tc.a.nodes.len) {
+					mut supplied_fields := map[string]bool{}
+					for i in first_field_arg_idx .. node.children_count {
+						field := tc.a.child_node(&node, i)
+						if field.kind == .field_init {
+							supplied_fields[field.value] = true
+						}
+					}
+					for missing in tc.missing_required_struct_fields(clean_target.source_type_id(), supplied_fields, []u32{}) {
+						tc.record_error_at(.assignment_mismatch, 'field `${missing}` must be initialized', tc.a.child(&node, first_field_arg_idx), tc.a.child_node(&node, first_field_arg_idx).pos)
+					}
+				}
 			}
 		}
 	}
@@ -16693,6 +16709,9 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				continue
 			}
 			param_struct := struct_type_from_type(unwrap_pointer(param)) or { continue }
+			for missing in tc.missing_required_struct_fields(param_struct.source_type_id(), map[string]bool{}, []u32{}) {
+				tc.record_error_at(.assignment_mismatch, 'field `${missing}` must be initialized', id, pos)
+			}
 			if _ := tc.private_type_declaration(param_struct.source_type_id()) {
 				inside_module := if tc.cur_module.len > 0 { tc.cur_module } else { 'main' }
 				display_name := tc.diagnostic_type_name(Type(param_struct))
@@ -17321,12 +17340,16 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			actual_pop := unalias_type(tc.resolve_type(arg_id))
 			expected_pop := unalias_type(expected)
 			if expected_pop is Pointer {
-				actual_base := if actual_pop is Pointer {
+				expected_base := *expected_pop.base_type
+				pop_arg := tc.a.node(tc.unwrap_paren_expr_id(arg_id))
+				actual_base := if !(pop_arg.kind == .prefix && pop_arg.op == .amp)
+					&& channel_element_storage_matches(actual_pop, expected_base) {
+					actual_pop
+				} else if actual_pop is Pointer {
 					actual_pop.base_type
 				} else {
 					actual_pop
 				}
-				expected_base := *expected_pop.base_type
 				same_numeric_type := !call_arg_numeric_type(actual_base)
 					|| !call_arg_numeric_type(expected_base)
 					|| actual_base.source_type_id() == expected_base.source_type_id()
@@ -17669,6 +17692,18 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		} else {
 			0
 		})
+		if expected_value is FnType && actual_value is FnType
+			&& generic_callback_array_return_mismatch(actual_value, expected_value) {
+			mut expected_display := call_argument_type_name(expected)
+			if param_texts := tc.fn_param_type_texts.type_ids(info.name) {
+				if param_idx < param_texts.len
+					&& flat.source_type_syntax(param_texts[param_idx]).function_closed() {
+					expected_display = flat.source_type_name(tc.diagnostic_fn_type_id(param_texts[param_idx]))
+				}
+			}
+			tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${expected_display}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			continue
+		}
 		if info.name.starts_with('C.') && expected_value is ArrayFixed
 			&& (actual_value is Pointer || actual_value is Nil) {
 			// C adjusts fixed-array parameters to element pointers. The V array
@@ -17911,7 +17946,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		}
 		if channel_method == .try_pop && info.has_receiver
 			&& param_idx == 1 && mut_arg_node.is_mut
-			&& !tc.chan_try_pop_destination_is_valid(arg_id, actual) {
+			&& !tc.chan_try_pop_destination_is_valid(arg_id, actual, expected) {
 			if tc.should_diagnose(id) {
 				tc.record_error(.call_arg_mismatch, 'channel try_pop destination must be a mutable lvalue or pointer', id)
 			}
@@ -19497,13 +19532,30 @@ fn (tc &TypeChecker) unresolved_array_dsl_call_name(node flat.Node) string {
 	return if is_array_dsl_call_name(name) { name } else { '' }
 }
 
-fn (tc &TypeChecker) chan_try_pop_destination_is_valid(arg_id flat.NodeId, actual &Type) bool {
+// channel_element_storage_matches reports whether a value has the channel element's
+// pointer depth and semantic type, following aliases without applying pointer conversions.
+pub fn channel_element_storage_matches(actual &Type, expected &Type) bool {
+	clean_actual := unalias_type(actual)
+	clean_expected := unalias_type(expected)
+	if clean_actual is Pointer {
+		if clean_expected !is Pointer {
+			return false
+		}
+		return channel_element_storage_matches(clean_actual.base_type, clean_expected.base_type)
+	}
+	if clean_expected is Pointer {
+		return false
+	}
+	return semantic_types_equal(clean_actual, clean_expected)
+}
+
+fn (tc &TypeChecker) chan_try_pop_destination_is_valid(arg_id flat.NodeId, actual &Type, expected &Type) bool {
 	if int(arg_id) < 0 || int(arg_id) >= tc.a.nodes.len {
 		return false
 	}
 	node := tc.a.nodes[int(arg_id)]
 	if node.kind == .paren && node.children_count > 0 {
-		return tc.chan_try_pop_destination_is_valid(tc.a.child(&node, 0), actual)
+		return tc.chan_try_pop_destination_is_valid(tc.a.child(&node, 0), actual, expected)
 	}
 	if node.kind == .prefix && node.op == .amp {
 		if node.children_count == 0 {
@@ -19512,7 +19564,11 @@ fn (tc &TypeChecker) chan_try_pop_destination_is_valid(arg_id flat.NodeId, actua
 		child_id := tc.a.child(&node, 0)
 		return tc.expr_can_take_address(child_id) && tc.expr_root_is_mutable_lvalue(child_id)
 	}
-	if actual is Pointer {
+	clean_actual := unalias_type(actual)
+	clean_expected := unalias_type(expected)
+	// Pointer-valued elements need a mutable slot; only an extra reference already addresses it.
+	if clean_actual is Pointer && clean_expected is Pointer
+		&& !channel_element_storage_matches(clean_actual, clean_expected.base_type) {
 		return true
 	}
 	return tc.expr_can_take_address(arg_id) && tc.expr_root_is_mutable_lvalue(arg_id)
@@ -23534,7 +23590,9 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	}
 	tc.push_scope()
 	$if ownership ? {
-		if !then_uses_block_scope {
+		// The lowered option and result guards open their own cleanup scope, even when
+		// every value is bound to `_`.
+		if !then_uses_block_scope || tc.if_guard_opens_scope(cond_id) {
 			tc.ownership_mark_scope_node(then_id)
 		}
 	}
@@ -23548,6 +23606,9 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 			tc.prepare_mut_local_owner_write()
 			tc.fn_context.mut_local_owners[binding.name] = owner
 		}
+	}
+	$if ownership ? {
+		tc.ownership_note_guard_call_slots(cond_id)
 	}
 	tc.check_branch_node(then_id, value_context)
 	tc.pop_scope()
@@ -24484,6 +24545,58 @@ fn (tc &TypeChecker) type_expr_name(id flat.NodeId) u32 {
 		}
 		else {
 			return u32(0)
+		}
+	}
+}
+
+// flag_enum_method_call_info returns the call of the built-in method `method` of a flag enum,
+// like `has` or `set`, on a receiver of type `base_type`, whose type without pointers is
+// `receiver`: the flag enum or an alias of it. The flags are values of `receiver`, also for a
+// pointer receiver.
+fn flag_enum_method_call_info(receiver Type, base_type Type, method string) ?CallInfo {
+	flag_enum := unalias_type(receiver)
+	if flag_enum !is Enum || !(flag_enum as Enum).is_flag {
+		return none
+	}
+	return match method {
+		'has', 'all' {
+			CallInfo{
+				name:         ''
+				params:       tarr2(base_type, receiver)
+				return_type:  builtin_bool_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		'set', 'clear', 'toggle' {
+			CallInfo{
+				name:         ''
+				params:       tarr2(base_type, receiver)
+				return_type:  builtin_void_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		'set_all', 'clear_all' {
+			CallInfo{
+				name:         ''
+				params:       tarr1(base_type)
+				return_type:  builtin_void_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		'is_empty' {
+			CallInfo{
+				name:         ''
+				params:       tarr1(base_type)
+				return_type:  builtin_bool_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		else {
+			none
 		}
 	}
 }

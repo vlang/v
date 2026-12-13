@@ -21,6 +21,22 @@ pub fn Loader.array_on_bool(value bool) int {
 
 import any
 
+interface IBox {
+	static__tag() int
+}
+
+struct Box {}
+
+fn (_ Box) static__tag() int { return 7 }
+
+fn get_tag(box IBox) int { return box.static__tag() }
+
+enum Token {
+	static__tag
+}
+
+fn Token.tag() int { return 9 }
+
 struct AppContainer {}
 
 fn AppContainer.on_init(value int) int {
@@ -69,6 +85,10 @@ fn Cache__static__State.reset__static__now() int {
 }
 
 fn main() {
+	assert get_tag(Box{}) == 7
+	assert Token.tag() == 9
+	assert int(Token.static__tag) == 0
+	assert Token.static__tag.str() == "static__tag"
 	assert AppContainer.on_init(10) == 11
 	assert AppContainer{}.on_init(10) == 12
 	init := AppContainer.on_init

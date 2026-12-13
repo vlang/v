@@ -142,6 +142,14 @@ const reserved_words = {
 	// define these as object-like member-access macros (`h_addr_list[0]`, etc.).
 	'h_addr':   true
 	's6_addr':  true
+	// Windows <inaddr.h> (via <winsock.h>/<winsock2.h>) defines these `struct in_addr`
+	// member-access macros (`s_imp` is `S_un.S_un_w.s_w2`, etc.).
+	's_addr':   true
+	's_host':   true
+	's_net':    true
+	's_imp':    true
+	's_impno':  true
+	's_lh':     true
 	// GNU C modes predefine these as macros (`linux` on Linux, `unix` on Unix).
 	'unix':     true
 	'linux':    true
@@ -263,7 +271,8 @@ pub fn c_name(name string) string {
 	// The collision sets contain only short names; longer identifiers cannot match.
 	if (n.len <= max_c_collision_name_len && (n in reserved_words || n in libc_collisions))
 		|| is_string_literal_symbol(n) {
-		if n in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'h_addr', 's6_addr'] {
+		if n in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'h_addr', 's6_addr',
+			's_addr', 's_host', 's_net', 's_imp', 's_impno', 's_lh'] {
 			return '${internal_symbol_c_prefix}macro_${n}'
 		}
 		if name.contains('@') {
@@ -274,7 +283,10 @@ pub fn c_name(name string) string {
 	}
 	// Keep internal symbols and readable static methods disjoint from every
 	// spelling that a source-level name can sanitize to.
-	if result.starts_with(internal_symbol_c_prefix) || result.contains(static_type_method_c_marker) {
+	// Enum members are lowered separately and then appended to their type with
+	// two underscores. Reserve the suffix that would complete a static marker.
+	if result.starts_with(internal_symbol_c_prefix) || result.contains(static_type_method_c_marker)
+		|| result.starts_with('static__') {
 		return '${internal_symbol_c_prefix}source_${result}'
 	}
 	return result
@@ -293,7 +305,8 @@ pub fn c_name_needs_internal_namespace(name string) bool {
 @[inline]
 pub fn word_name_needs_internal_namespace(name string) bool {
 	return name.starts_with(internal_symbol_c_prefix)
-		|| (name.contains('static') && sanitize(name).contains(static_type_method_c_marker))
+		|| (name.contains('static') && (sanitize(name).contains(static_type_method_c_marker)
+			|| sanitize(name).starts_with('static__')))
 }
 
 // is_operator_method_name reports whether name is the V name of an operator

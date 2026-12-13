@@ -1,0 +1,59 @@
+import io
+import json2
+import net
+import net.http
+import os
+import time
+import v.cmdexec
+import v.tempname
+
+struct ReceivedCErrorReport {
+	kind      string
+	v_version string
+	c_error   string
+	v_source  string
+}
+
+fn receive_c_error_report(mut listener net.TcpListener) !http.Request {
+	mut conn := listener.accept()!
+	defer { conn.close() or {} }
+	conn.set_read_timeout(3 * time.second)
+	mut reader := io.new_buffered_reader(reader: conn)
+	request := http.parse_request(mut reader)!
+	body := '{"id":"test-report"}'
+	conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: ${body.len}\r\nConnection: close\r\n\r\n${body}')!
+	return request
+}
+
+fn test_final_c_compilation_failure_sends_a_report() {
+	cc := os.find_abs_path_of_executable('clang') or {
+		os.find_abs_path_of_executable('gcc') or { return }
+	}
+	root := os.join_path(os.vtmp_dir(), 'v_c_error_report_${tempname.unique_token()}')
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, '#include "v_c_error_report_test_missing_header.h"\nfn main() {}\n')!
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	listener.set_accept_timeout(110 * time.second)
+	url := 'http://127.0.0.1:${listener.addr()!.port()!}/bug-report'
+	receiver := spawn receive_c_error_report(mut listener)
+	args := ['-cc', cc, '-o', os.join_path(root, 'program'), source]
+	result, _ := cmdexec.run_merged_timed_with_env(@VEXE, args, 105_000, {
+		'V_C_ERROR_BUG_REPORT_URL':      url
+		'V_C_ERROR_BUG_REPORT_DISABLED': ''
+		'NO_PROXY':                      '127.0.0.1'
+		'no_proxy':                      '127.0.0.1'
+	}, false)
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('Report id: test-report'), result.output
+	request := receiver.wait()!
+	assert request.method == .post
+	assert request.url == '/bug-report'
+	report := json2.decode[ReceivedCErrorReport](request.data)!
+	assert report.kind == 'v-c-compiler-error'
+	assert report.v_version.starts_with('V ')
+	assert report.c_error.contains('v_c_error_report_test_missing_header.h')
+	assert report.v_source == ''
+}

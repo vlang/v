@@ -11,7 +11,12 @@ fn test_freestanding_panic_runs_defers_in_order_without_hosted_jump_symbols() ! 
 	for production in [false, true] {
 		exe := os.join_path(root, if production { 'production' } else { 'debug' })
 		mut command := [@VEXE, '-nocache', '-cc', 'cc', '-freestanding', '-gc', 'none']
-		if production { command << '-prod' }
+		if production {
+			command << '-prod'
+			if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+				command << '-O2'
+			}
+		}
 		command << ['-o', exe, source]
 		build := os.exec(command)
 		assert build.exit_code == 0, build.output

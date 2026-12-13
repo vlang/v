@@ -49,3 +49,13 @@ pub fn make_bundle() Bundle {
 		table: {'hidden': make_private()}
 	}
 }
+
+pub struct Box[T] {
+pub:
+	value T
+	items []T
+}
+
+pub fn make_generic() Box[u64] {
+	return Box[u64]{value: u64(0xffffffffffffffff), items: [u64(0x8000000000000000)]}
+}
