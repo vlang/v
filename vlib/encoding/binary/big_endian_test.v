@@ -116,11 +116,9 @@ fn test_big_endian_put_u32_at() {
 	big_endian_put_u32_at(mut buf, 0x872fea95, 1)
 	assert buf == expected_big_endian_bytes('\x00\x87\x2f\xea\x95\x00\x00\x00')
 
-	buf = []u8{len: 8}
 	big_endian_put_u32_at(mut buf, 1, 1)
 	assert buf == expected_big_endian_bytes('\x00\x00\x00\x00\x01\x00\x00\x00')
 
-	buf = []u8{len: 8}
 	big_endian_put_u32_at(mut buf, 0xfdf2e68f, 1)
 	assert buf == expected_big_endian_bytes('\x00\xfd\xf2\xe6\x8f\x00\x00\x00')
 }
@@ -130,11 +128,9 @@ fn test_big_endian_put_u32_end() {
 	big_endian_put_u32_end(mut buf, 0x872fea95)
 	assert buf == expected_big_endian_bytes('\x00\x00\x00\x00\x87\x2f\xea\x95')
 
-	buf = []u8{len: 8}
 	big_endian_put_u32_end(mut buf, 1)
 	assert buf == expected_big_endian_bytes('\x00\x00\x00\x00\x00\x00\x00\x01')
 
-	buf = []u8{len: 8}
 	big_endian_put_u32_end(mut buf, 0xfdf2e68f)
 	assert buf == expected_big_endian_bytes('\x00\x00\x00\x00\xfd\xf2\xe6\x8f')
 }
@@ -191,11 +187,9 @@ fn test_big_endian_put_u64_at() {
 	big_endian_put_u64_at(mut buf, 0x872fea95fdf2e68f, 1)
 	assert buf == expected_big_endian_bytes('\x00\x87\x2f\xea\x95\xfd\xf2\xe6\x8f\x00\x00\x00\x00\x00\x00\x00')
 
-	buf = []u8{len: 16}
 	big_endian_put_u64_at(mut buf, 1, 1)
 	assert buf == expected_big_endian_bytes('\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00')
 
-	buf = []u8{len: 16}
 	big_endian_put_u64_at(mut buf, 0xfdf2e68f8e9f7f21, 1)
 	assert buf == expected_big_endian_bytes('\x00\xfd\xf2\xe6\x8f\x8e\x9f\x7f\x21\x00\x00\x00\x00\x00\x00\x00')
 }
@@ -205,11 +199,9 @@ fn test_big_endian_put_u64_end() {
 	big_endian_put_u64_end(mut buf, 0x872fea95fdf2e68f)
 	assert buf == expected_big_endian_bytes('\x00\x00\x00\x00\x00\x00\x00\x00\x87\x2f\xea\x95\xfd\xf2\xe6\x8f')
 
-	buf = []u8{len: 16}
 	big_endian_put_u64_end(mut buf, 1)
 	assert buf == expected_big_endian_bytes('\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01')
 
-	buf = []u8{len: 16}
 	big_endian_put_u64_end(mut buf, 0xfdf2e68f8e9f7f21)
 	assert buf == expected_big_endian_bytes('\x00\x00\x00\x00\x00\x00\x00\x00\xfd\xf2\xe6\x8f\x8e\x9f\x7f\x21')
 }
