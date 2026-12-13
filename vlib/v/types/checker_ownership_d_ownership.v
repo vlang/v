@@ -10557,7 +10557,8 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 			descendants := tc.ownership_owned_descendant_names(rhs_name)
 			source_type := tc.ownership_type_for_var(rhs_name, lhs_type)
 			if tc.ownership_move_var_result(rhs_name, lhs_name, assign_id, false, '', true) {
-				target_type := if unalias_type(lhs_type) is SumType {
+				target_type := if unalias_type(lhs_type) is SumType
+					|| unalias_type(lhs_type) is Interface {
 					lhs_type
 				} else {
 					source_type
