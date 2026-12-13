@@ -10,10 +10,10 @@ const sample_size = 1000
 const stats_epsilon = 0.05
 const inv_sqrt_12 = 1.0 / math.sqrt(12)
 
-fn get_n_randoms(n int, mut r rand.PRNG) []int {
-	mut ints := []int{cap: n}
-	for _ in 0 .. n {
-		ints << r.int()
+fn get_randoms(mut r rand.PRNG) [value_count]int {
+	mut ints := [value_count]int{}
+	for i in 0 .. ints.len {
+		ints[i] = r.int()
 	}
 	return ints
 }
@@ -28,9 +28,9 @@ fn test_sys_rng_reproducibility() {
 		mut r1 := &rand.PRNG(&sys.SysRNG{})
 		mut r2 := &rand.PRNG(&sys.SysRNG{})
 		r1.seed(seed_data)
-		ints1 := get_n_randoms(value_count, mut r1)
+		ints1 := get_randoms(mut r1)
 		r2.seed(seed_data)
-		ints2 := get_n_randoms(value_count, mut r2)
+		ints2 := get_randoms(mut r2)
 		assert ints1 == ints2
 	}
 }
@@ -77,7 +77,7 @@ fn test_sys_rng_uniformity_u64() {
 	}
 	// This assumes that C.rand() produces uniform results to begin with.
 	// If the failure persists, report an issue on GitHub
-	ranges := [14019545, 80240, 130]
+	ranges := [14019545, 80240, 130]!
 	for seed in seeds {
 		seed_data := [seed]
 		mut rng := &rand.PRNG(&sys.SysRNG{})
