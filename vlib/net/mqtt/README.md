@@ -37,7 +37,8 @@ TLS uses the same client: build the connection with `net.ssl` and pass it to
 `DiscoveryConfig` describes one Home Assistant entity. `publish_discovery`
 sends its JSON payload retained at QoS 1 to
 `homeassistant/<component>/[<node_id>/]<object_id>/config`, so Home Assistant
-creates or updates the entity as soon as it subscribes; `remove_discovery`
+creates or updates the entity as soon as it subscribes. Use a nonempty object ID.
+Neither ID may contain a slash, a wildcard or a NUL byte. The method `remove_discovery`
 sends an empty retained payload to delete it again.
 
 ```v ignore

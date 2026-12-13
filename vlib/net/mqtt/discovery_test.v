@@ -205,3 +205,14 @@ fn test_publish_and_remove_discovery_retained() ! {
 	assert !third.retain
 	client.disconnect()!
 }
+
+fn test_discovery_rejects_invalid_topic_segments() {
+	for part in ['a/b', 'a+', '#', 'a\x00b'] {
+		d := DiscoveryConfig{ object_id: part }
+		d.payload() or {
+			assert err.msg().contains('topic segment')
+			continue
+		}
+		assert false
+	}
+}

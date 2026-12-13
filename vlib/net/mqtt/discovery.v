@@ -124,13 +124,22 @@ fn add_json_string(mut fields map[string]json2.Any, key string, value string) {
 	}
 }
 
+fn (d DiscoveryConfig) validate_topic() ! {
+	if d.object_id == '' {
+		return error('mqtt: discovery object_id is required')
+	}
+	for part in [d.node_id, d.object_id] {
+		if part.contains_any('/+#') || part.contains('\x00') {
+			return error('mqtt: invalid discovery topic segment')
+		}
+	}
+}
+
 // payload returns the discovery configuration as JSON. Empty fields are
 // omitted, the device block is encoded as dev, and extra entries are merged
 // in.
 pub fn (d DiscoveryConfig) payload() !string {
-	if d.object_id == '' {
-		return error('mqtt: discovery object_id is required')
-	}
+	d.validate_topic()!
 	mut fields := map[string]json2.Any{}
 	add_json_string(mut fields, 'name', d.name)
 	add_json_string(mut fields, 'unique_id', d.unique_id)
@@ -174,6 +183,7 @@ pub fn (mut c Client) publish_discovery(d DiscoveryConfig) ! {
 // remove_discovery publishes an empty retained payload to the discovery
 // topic, which makes Home Assistant remove the entity.
 pub fn (mut c Client) remove_discovery(d DiscoveryConfig) ! {
+	d.validate_topic()!
 	c.publish_string(d.topic(), '', .at_least_once, true)!
 }
 
