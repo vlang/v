@@ -292,6 +292,9 @@ if st := os.stat(path) {
 platform may use for that condition. Checking the error is also what avoids the extra
 `os.exists()` call that would otherwise be a time-of-check/time-of-use race.
 
+In default builds, `os.rename` and `os.rename_dir` include the system error description in
+`err.msg()`. Use `err.code()` or the predicates above to classify the failure across locales.
+
 On POSIX systems, the `os.*` functions report a C `errno` value. On Windows, the functions
 built on the C runtime (for example `os.stat`, `os.rm`, `os.read_file`, `os.open`,
 `os.create`, `os.write_file`, `os.chdir`, `os.truncate` and `os.rename`) report a C `errno`
