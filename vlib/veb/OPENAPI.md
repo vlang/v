@@ -143,11 +143,13 @@ V attributes currently carry scalar metadata rather than type arguments, so the 
 to this typed companion instead of naming DTO types in attribute strings.
 
 Use `request[T]` with no options for a JSON body on POST/PUT/PATCH. GET/DELETE/HEAD use query
-fields when every DTO field is a top-level `string`, `int` or `bool`; DTOs with nested values or
-arrays default to a JSON body so fields are not silently omitted. An explicit `query` value
-overrides this selection. `response[T]` supports multiple status codes and inherits
-`success_field` for successful responses. `raw_response` supports full custom envelopes.
-Registering explicit
+fields only when the DTO is a struct and every field is a top-level `string`, `int` or `bool`;
+all other DTOs default to a JSON body so fields are not silently omitted. This is a compatibility
+change for existing implicit GET/DELETE/HEAD requests: complex DTOs now emit a `requestBody`
+instead of documenting only their scalar fields as query parameters. Pass `query: true` to retain
+the old query-parameter shape. An explicit `query` value otherwise overrides this selection.
+`response[T]` supports multiple status codes and inherits `success_field` for successful
+responses. `raw_response` supports full custom envelopes. Registering explicit
 `doc.request`, `doc.response` or `doc.raw_response` after `add_app()` overrides the corresponding
 reflected body or response; query fields with the same name are replaced. Handlers without an
 `OpenApi` attribute keep the existing defaults.
@@ -162,8 +164,9 @@ Only `add_app()` remains in the document setup, avoiding duplicated mount and pa
 
 ## Requests and schemas
 
-`request[T]` documents a required JSON body for POST, PUT and PATCH, and query parameters
-for GET, DELETE and HEAD. Set `query`, `required`, `description` or `media_type` explicitly
+`request[T]` documents a required JSON body for POST, PUT and PATCH. An implicit GET, DELETE
+or HEAD request uses query parameters only for a scalar-only struct DTO, as described above;
+other DTOs use a JSON body. Set `query`, `required`, `description` or `media_type` explicitly
 to override this. Call it for both locations when a handler binds a query and a body.
 Query parameters follow `Context.bind`: scalar `string`, `int` and `bool` fields use their V
 names, ignoring JSON renames, and only `required` attributes make parameters required.
