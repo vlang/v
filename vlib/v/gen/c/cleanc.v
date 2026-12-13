@@ -19769,8 +19769,13 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 							g.array_index_type_for_expected_arg(arr_type.elem_type, node)
 						}
 						c_elem := g.value_c_type(index_type)
-						if g.direct_array_access || g.unsafe_depth > 0
-							|| (node.is_in_range_index() && !g.force_bounds_checking) {
+						// Forced checks also apply to compiler-generated loop reads in unsafe blocks.
+						direct := if node.is_in_range_index() {
+							!g.force_bounds_checking
+						} else {
+							g.direct_array_access || g.unsafe_depth > 0
+						}
+						if direct {
 							g.write('(*((${c_elem}*)((')
 							g.gen_expr(base_id)
 							g.write(if is_ptr { ')->data' } else { ').data' })

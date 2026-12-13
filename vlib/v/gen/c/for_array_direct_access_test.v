@@ -16,6 +16,18 @@ fn sum_values(values []int) int {
 }
 
 @[noinline]
+fn sum_unsafe(values []int) int {
+	mut total := 0
+	// Exercise a loop lowered inside an unsafe block.
+	unsafe {
+		for value in values {
+			total += value
+		}
+	}
+	return total
+}
+
+@[noinline]
 fn double_values(mut values []int) {
 	for mut value in values {
 		value *= 2
@@ -83,6 +95,7 @@ fn replace_while_iterating() {
 
 fn main() {
 	assert sum_values([]int{}) == 0
+	assert sum_unsafe([1, 2, 3]) == 6
 	assert sum_values([1, 2, 3, 4]) == 10
 	mut values := [1, 2, 3]
 	double_values(mut values)
@@ -98,9 +111,11 @@ fn main() {
 fn for_array_direct_access_body(generated string, name string) string {
 	mut rest := generated
 	for {
-		rest = rest.all_after(' ${name}(')
+		marker := ' ${name}('
+		start := rest.index(marker) or { panic('missing C definition for ${name}') }
+		rest = rest[start + marker.len..]
 		signature := rest.all_before('\n')
-		if signature.ends_with(') {') || rest.len == 0 {
+		if signature.ends_with(') {') {
 			break
 		}
 	}
@@ -118,7 +133,7 @@ fn test_array_for_in_uses_direct_current_storage() {
 	c_result := os.exec([@VEXE, '-cc', 'gcc', '-o', c_output, path])
 	assert c_result.exit_code == 0, c_result.output
 	generated := os.read_file(c_output)!
-	for name in ['sum_values', 'double_values'] {
+	for name in ['sum_values', 'double_values', 'sum_unsafe'] {
 		body := for_array_direct_access_body(generated, name)
 		assert body.contains('.data'), '${name}:\n${body}'
 		assert !body.contains('array_get'), '${name}:\n${body}'
@@ -128,7 +143,7 @@ fn test_array_for_in_uses_direct_current_storage() {
 		path])
 	assert forced_result.exit_code == 0, forced_result.output
 	forced := os.read_file(forced_output)!
-	for name in ['sum_values', 'double_values'] {
+	for name in ['sum_values', 'double_values', 'sum_unsafe'] {
 		body := for_array_direct_access_body(forced, name)
 		assert body.contains('array_get'), '${name}:\n${body}'
 	}
