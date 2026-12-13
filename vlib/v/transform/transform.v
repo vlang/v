@@ -8541,6 +8541,12 @@ fn (t &Transformer) is_container_header_type(typ_id u32) bool {
 	return shape.has(.array_type) || shape.has(.map_type)
 }
 
+// A by-value parameter owns its header just like a local declaration.
+fn (t &Transformer) heapable_escape_source(name string, typ_id u32) bool {
+	return t.heapable_value_type(typ_id) || t.is_fixed_array_type(typ_id)
+		|| (name in t.outer_scope_stored_sources && t.is_container_header_type(typ_id))
+}
+
 // heap_attr_struct_type reports whether `typ` is a plain (non-pointer) struct type
 // declared `@[heap]`. Such structs must always be heap-allocated at construction, not
 // only when escape analysis detects an address later leaving the stack frame.
@@ -12664,11 +12670,10 @@ fn (mut t Transformer) heap_fixed_array_view_params(fn_node Node, param_types []
 			continue
 		}
 		typ_id := t.var_type(param.value_text())
-		param_raw_typ := t.raw_var_type(param.value_text())
-
-		if !t.is_fixed_array_type(typ_id) && !t.heapable_value_type(typ_id) {
+		if !t.heapable_escape_source(param.value_text(), typ_id) {
 			continue
 		}
+		param_raw_typ := t.raw_var_type(param.value_text())
 		// Entry statements bypass ordinary declaration lowering. Report this copy
 		// at the original parameter before replacing it with its ABI name.
 		t.warn_alloc(param, param_id, param.pos, 'by-value parameter moved to the heap')
@@ -19146,9 +19151,7 @@ fn (mut t Transformer) transform_decl_assign_stmt(id NodeId, node Node) []NodeId
 		// A dynamic array or map moves only if the address of its header escapes.
 		if src.kind == .ident && src.value_text() in t.escaping_amp_sources
 			&& (source_single_decl || src.value_text() !in t.heaped_amp_locals)
-			&& (t.heapable_value_type(inferred_typ) || t.is_fixed_array_type(inferred_typ)
-				|| (src.value_text() in t.outer_scope_stored_sources
-					&& t.is_container_header_type(inferred_typ))) {
+			&& t.heapable_escape_source(src.value_text(), inferred_typ) {
 			t.warn_alloc(node, t.child(node, 1), src.pos, 'local moved to the heap: its address escapes')
 			return t.heap_escaping_source_decl(node, src.value_text(), inferred_typ, inferred_raw_typ)
 		}

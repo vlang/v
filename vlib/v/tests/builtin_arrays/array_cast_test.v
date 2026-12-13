@@ -83,7 +83,13 @@ fn test_array_pointer_cast_retains_header_after_return() {
 	assert *second == [u8(22), 42]
 }
 
-fn test_array_pointer_cast_from_temporary() {
+fn header_from_value(bytes Bytes) &[]u8 {
+	return unsafe { &[]u8(bytes) }
+}
+
+fn test_array_pointer_cast_from_temporary_and_value_parameter() {
 	p := unsafe { &[]u8([u8(11)]) }
+	q := header_from_value(Bytes([u8(22)]))
 	assert *p == [u8(11)]
+	assert *q == [u8(22)]
 }
