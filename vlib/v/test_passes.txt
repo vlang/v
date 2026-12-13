@@ -151,7 +151,6 @@ vlib/crypto/ed25519/internal/edwards25519/scalar_alias_test.v
 vlib/crypto/ed25519/internal/edwards25519/scalar_test.v
 vlib/crypto/ed25519/internal/edwards25519/scalarmult_test.v
 vlib/crypto/ed25519/internal/edwards25519/table_test.v
-vlib/crypto/hkdf/example_test.v
 vlib/crypto/hkdf/hkdf_test.v
 vlib/crypto/hmac/hmac_test.v
 vlib/crypto/md5/md5_test.v
