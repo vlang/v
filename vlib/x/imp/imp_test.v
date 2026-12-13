@@ -52,6 +52,14 @@ fn trace_flows() (&FlowTrace, FlowFn) {
 	return trace, record_run
 }
 
+// run_then_fail records the flow before reporting its failure.
+fn run_then_fail(run FlowFn) FlowFn {
+	return fn [run] (f Flow) ! {
+		run(f)!
+		return error('${f.id} found a problem')
+	}
+}
+
 // remove_then_run deletes the output before recording the cleanup flow.
 fn remove_then_run(path string, run FlowFn) FlowFn {
 	return fn [path, run] (f Flow) ! {
@@ -66,16 +74,6 @@ fn rm_file_then_run(path string, run FlowFn) FlowFn {
 		os.rm(path)!
 		run(f)!
 	}
-}
-
-// record appends the flow id to `log` after its file operations succeed.
-fn record(f Flow) ! {
-	read_inputs_and_write_outputs(f)!
-	mut log := os.open_append('log')!
-	defer {
-		log.close()
-	}
-	log.write_string('${f.id} ')!
 }
 
 // contents returns the text of the file `path`, or a marker when it cannot be
@@ -281,13 +279,14 @@ fn test_explicit_id_dep_links_without_path() {
 // reported before any flow runs.
 fn test_unknown_explicit_dep_is_rejected() {
 	sandbox('unknown_dep')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'ok', check: .none, flow: record)
-	c.add_flow(id: 'bad', deps: [Dep{ id: 'nope' }], check: .none, flow: record)
+	c.add_flow(id: 'ok', check: .none, flow: run)
+	c.add_flow(id: 'bad', deps: [Dep{ id: 'nope' }], check: .none, flow: run)
 	mut msg := ''
 	c.execute(['ok']) or { msg = err.msg() }
 	assert msg == 'flow `bad` has unknown dependency `nope`'
-	assert !os.exists('log')
+	assert trace.ran.len == 0
 }
 
 // test_walks_do_not_follow_links checks that a link loop in an input directory
@@ -395,16 +394,17 @@ fn test_flow_taking_its_own_output_is_not_a_cycle() {
 // before anything ran, and that the message says where the name is.
 fn test_mistakes_are_reported_before_any_flow_runs() {
 	sandbox('validate_first')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'ok', check: .none, flow: record)
+	c.add_flow(id: 'ok', check: .none, flow: run)
 	mut msg := ''
 	c.execute(['ok', 'nope']) or { msg = err.msg() }
 	assert msg == 'unknown flow `nope`'
-	c.add_flow(id: 'typo', check: .none, post: [hook('missing')], flow: record)
+	c.add_flow(id: 'typo', check: .none, post: [hook('missing')], flow: run)
 	msg = ''
 	c.execute(['ok']) or { msg = err.msg() }
 	assert msg == 'flow `typo` has unknown post hook `missing`'
-	assert !os.exists('log')
+	assert trace.ran.len == 0
 }
 
 // test_default_flows checks that flags alone run the default flows, and that a
@@ -1366,7 +1366,7 @@ fn test_post_hook_cycle_keeps_waits_outside_it() {
 // direct_cycle_waiter builds a cycle between a and b, with an outside flow
 // waiting directly on `wait_on`. The outside flow is registered before b when
 // it waits on a, and after b when it waits on b.
-fn direct_cycle_waiter(wait_on string, y_body fn (Flow) !) Context {
+fn direct_cycle_waiter(wait_on string, run FlowFn, y_body FlowFn) Context {
 	outside := if wait_on == 'a' { 'q' } else { 'r' }
 	mut c := new()
 	c.add_flow(
@@ -1378,28 +1378,28 @@ fn direct_cycle_waiter(wait_on string, y_body fn (Flow) !) Context {
 		}
 		gives: ['top.txt']
 		check: .none
-		flow:  record
+		flow:  run
 	)
 	c.add_flow(
 		id:    'a'
 		gives: ['a.txt']
 		check: .none
 		post:  [hook('p'), hook('b'), hook('x')]
-		flow:  record
+		flow:  run
 	)
 	b := Flow{
 		id:    'b'
 		gives: ['b.txt']
 		check: .none
 		post:  [hook('a'), hook('y')]
-		flow:  record
+		flow:  run
 	}
 	waiter := Flow{
 		id:    outside
 		gives: ['${outside}.txt']
 		check: .none
 		post:  [hook(wait_on), hook('clean')]
-		flow:  record
+		flow:  run
 	}
 	if wait_on == 'a' {
 		c.add_flow(waiter)
@@ -1408,10 +1408,10 @@ fn direct_cycle_waiter(wait_on string, y_body fn (Flow) !) Context {
 		c.add_flow(b)
 		c.add_flow(waiter)
 	}
-	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: record)
-	c.add_flow(id: 'x', takes: ['top.txt'], check: .none, flow: record)
+	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: run)
+	c.add_flow(id: 'x', takes: ['top.txt'], check: .none, flow: run)
 	c.add_flow(id: 'y', check: .none, flow: y_body)
-	c.add_flow(id: 'clean', check: .none, flow: remove_top)
+	c.add_flow(id: 'clean', check: .none, flow: remove_then_run('top.txt', run))
 	return c
 }
 
@@ -1421,10 +1421,15 @@ fn direct_cycle_waiter(wait_on string, y_body fn (Flow) !) Context {
 fn test_post_hook_cycle_keeps_direct_waiter_after_post_work() {
 	for wait_on in ['a', 'b'] {
 		sandbox('post_cycle_direct_wait_${wait_on}')
-		mut c := direct_cycle_waiter(wait_on, record)
+		trace, run := trace_flows()
+		mut c := direct_cycle_waiter(wait_on, run, run)
 		c.execute(['top']) or { assert false, err.msg() }
-		want := if wait_on == 'a' { 'a q b top p y x clean ' } else { 'a b r top p y x clean ' }
-		assert contents('log') == want, wait_on
+		want := if wait_on == 'a' {
+			['a', 'q', 'b', 'top', 'p', 'y', 'x', 'clean']
+		} else {
+			['a', 'b', 'r', 'top', 'p', 'y', 'x', 'clean']
+		}
+		assert trace.ran == want, wait_on
 		assert !os.exists('top.txt')
 	}
 }
@@ -1434,11 +1439,12 @@ fn test_post_hook_cycle_keeps_direct_waiter_after_post_work() {
 // the remaining work within the cycle.
 fn test_failing_post_cycle_hook_keeps_direct_waiter_blocked() {
 	sandbox('post_cycle_direct_wait_fails')
-	mut c := direct_cycle_waiter('a', fail)
+	trace, run := trace_flows()
+	mut c := direct_cycle_waiter('a', run, run_then_fail(run))
 	mut msg := ''
 	c.execute(['top']) or { msg = err.msg() }
 	assert msg == 'flow `y` failed: y found a problem'
-	assert contents('log') == 'a q b top p y '
+	assert trace.ran == ['a', 'q', 'b', 'top', 'p', 'y']
 	assert contents('top.txt') == 'top'
 }
 
@@ -1471,13 +1477,6 @@ fn test_inline_post_hook_cycle_keeps_outside_waiter_after_post_work() {
 	c.execute(['a']) or { assert false, err.msg() }
 	assert trace.ran == ['a', 'b', 'q', 'r', 'y', 'x', 'clean']
 	assert !os.exists('app.txt')
-}
-
-// remove_top is a flow body that deletes `top.txt` if it is still there, then
-// records the flow.
-fn remove_top(f Flow) ! {
-	remove('top.txt')!
-	record(f)!
 }
 
 // test_skipped_flow_reached_by_a_released_hook_waits_for_its_post_hooks checks
@@ -1644,39 +1643,37 @@ fn test_post_hook_cycle_through_the_pulling_flow_runs_each_once() {
 // after it never run.
 fn test_failing_hook_released_by_drain_stops_the_rest() {
 	sandbox('post_cycle_fails')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'top'
 		takes: ['w.txt', 'q.txt', 'b.txt']
 		gives: ['top.txt']
 		check: .none
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'w', gives: ['w.txt'], check: .none, post: [hook('a')], flow: record)
+	c.add_flow(id: 'w', gives: ['w.txt'], check: .none, post: [hook('a')], flow: run)
 	c.add_flow(
 		id:    'q'
 		gives: ['q.txt']
 		check: .none
 		post:  [hook('w'), hook('clean')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'b', gives: ['b.txt'], check: .none, post: [hook('a'), hook('y')], flow: record)
-	c.add_flow(id: 'a', check: .none, post: [hook('p'), hook('b'), hook('x')], flow: record)
-	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: record)
+	c.add_flow(id: 'b', gives: ['b.txt'], check: .none, post: [hook('a'), hook('y')], flow: run)
+	c.add_flow(id: 'a', check: .none, post: [hook('p'), hook('b'), hook('x')], flow: run)
+	c.add_flow(id: 'p', takes: ['top.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'y'
 		check: .none
-		flow:  fn (f Flow) ! {
-			record(f)!
-			return error('y found a problem')
-		}
+		flow:  run_then_fail(run)
 	)
-	c.add_flow(id: 'x', check: .none, flow: record)
-	c.add_flow(id: 'clean', check: .none, flow: remove_top)
+	c.add_flow(id: 'x', check: .none, flow: run)
+	c.add_flow(id: 'clean', check: .none, flow: remove_then_run('top.txt', run))
 	mut msg := ''
 	c.execute(['top']) or { msg = err.msg() }
 	assert msg == 'flow `y` failed: y found a problem'
-	assert contents('log') == 'w a q b top p y '
+	assert trace.ran == ['w', 'a', 'q', 'b', 'top', 'p', 'y']
 }
 
 // test_post_hook_cycles_do_not_leak_into_the_next_pass checks that a pass ending
@@ -1699,12 +1696,6 @@ fn test_post_hook_cycles_do_not_leak_into_the_next_pass() {
 	c.add_flow(id: 'y', check: .none, flow: run)
 	c.execute(['top', 'b'])!
 	assert trace.ran == ['a', 'b', 'top', 'p', 'y', 'x', 'b', 'a', 'top', 'p', 'x', 'y']
-}
-
-// fail is a flow body that records the flow, then fails.
-fn fail(f Flow) ! {
-	record(f)!
-	return error('${f.id} found a problem')
 }
 
 // test_flow_naming_itself_as_post_hook_runs_once checks that a flow among its
@@ -1890,42 +1881,50 @@ fn test_released_hook_waits_again_for_an_active_flow() {
 // never run when that post work fails.
 fn test_failing_post_hook_of_the_pulling_flow_stops_the_waiting_hooks() {
 	sandbox('post_ancestor_fails')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
 		check: .none
 		post:  [hook('build'), hook('clean')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'build', takes: ['gen.txt'], check: .none, post: [hook('audit')], flow: record)
-	c.add_flow(id: 'audit', check: .none, flow: fail)
-	c.add_flow(id: 'clean', check: .none, flow: record)
+	c.add_flow(id: 'build', takes: ['gen.txt'], check: .none, post: [hook('audit')], flow: run)
+	c.add_flow(id: 'audit', check: .none, flow: run_then_fail(run))
+	c.add_flow(id: 'clean', check: .none, flow: run)
 	mut msg := ''
 	c.execute(['build']) or { msg = err.msg() }
 	assert msg == 'flow `audit` failed: audit found a problem'
-	assert contents('log') == 'gen build audit '
+	assert trace.ran == ['gen', 'build', 'audit']
 }
 
 // test_failing_body_drops_the_hooks_waiting_for_it checks that hooks waiting for
 // the body of a flow never run when that body fails.
 fn test_failing_body_drops_the_hooks_waiting_for_it() {
 	sandbox('post_body_fails')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
 		check: .none
 		post:  [hook('audit'), hook('note')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'build', takes: ['gen.txt'], gives: ['app.txt'], check: .none, flow: fail)
-	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: record)
-	c.add_flow(id: 'note', check: .none, flow: record)
+	c.add_flow(
+		id:    'build'
+		takes: ['gen.txt']
+		gives: ['app.txt']
+		check: .none
+		flow:  run_then_fail(run)
+	)
+	c.add_flow(id: 'audit', takes: ['app.txt'], check: .none, flow: run)
+	c.add_flow(id: 'note', check: .none, flow: run)
 	mut msg := ''
 	c.execute(['build']) or { msg = err.msg() }
 	assert msg == 'flow `build` failed: build found a problem'
-	assert contents('log') == 'gen build '
+	assert trace.ran == ['gen', 'build']
 }
 
 // test_post_hook_cycle_of_three_runs_each_once checks that three flows whose
@@ -2148,14 +2147,15 @@ fn test_repeated_request_waits_for_post_work_each_pass() {
 // flow failing ends the build, so the flows requested after it never run.
 fn test_failing_pass_stops_the_requested_flows_after_it() {
 	sandbox('pass_fails')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'bad', check: .none, post: [hook('note')], flow: fail)
-	c.add_flow(id: 'ok', check: .none, flow: record)
-	c.add_flow(id: 'note', check: .none, flow: record)
+	c.add_flow(id: 'bad', check: .none, post: [hook('note')], flow: run_then_fail(run))
+	c.add_flow(id: 'ok', check: .none, flow: run)
+	c.add_flow(id: 'note', check: .none, flow: run)
 	mut msg := ''
 	c.execute(['bad', 'ok']) or { msg = err.msg() }
 	assert msg == 'flow `bad` failed: bad found a problem'
-	assert contents('log') == 'bad '
+	assert trace.ran == ['bad']
 }
 
 // test_post_hook_cycle_of_a_dependency_finishes_before_the_dependent checks
@@ -2308,8 +2308,9 @@ fn test_drain_completes_a_flow_waiting_on_nothing() {
 // never do this, so the state is made by hand.
 fn test_reaching_a_running_flow_is_an_internal_error() {
 	sandbox('visit_active')
+	trace, run := trace_flows()
 	mut c := new()
-	c.add_flow(id: 'a', check: .none, flow: record)
+	c.add_flow(id: 'a', check: .none, flow: run)
 	mut pass := Pass{
 		state: {
 			'a': FlowState.active
@@ -2319,7 +2320,7 @@ fn test_reaching_a_running_flow_is_an_internal_error() {
 	mut msg := ''
 	c.visit('a', [], mut pass) or { msg = err.msg() }
 	assert msg == 'flow `a` was reached while still running'
-	assert !os.exists('log')
+	assert trace.ran.len == 0
 }
 
 // Lcg is a small seeded random generator, so that a failing graph of
@@ -2622,29 +2623,27 @@ fn test_required_post_hooks_of_a_skipped_flow_keep_order() {
 // after it waited for a flow fails the build, and the hooks after it never run.
 fn test_failing_waiting_post_hook_stops_the_rest() {
 	sandbox('post_fails')
+	trace, run := trace_flows()
 	mut c := new()
 	c.add_flow(
 		id:    'gen'
 		gives: ['gen.txt']
 		check: .none
 		post:  [hook('audit'), hook('note')]
-		flow:  record
+		flow:  run
 	)
-	c.add_flow(id: 'build', takes: ['gen.txt'], gives: ['app.txt'], check: .none, flow: record)
+	c.add_flow(id: 'build', takes: ['gen.txt'], gives: ['app.txt'], check: .none, flow: run)
 	c.add_flow(
 		id:    'audit'
 		takes: ['app.txt']
 		check: .none
-		flow:  fn (f Flow) ! {
-			record(f)!
-			return error('audit found a problem')
-		}
+		flow:  run_then_fail(run)
 	)
-	c.add_flow(id: 'note', check: .none, flow: record)
+	c.add_flow(id: 'note', check: .none, flow: run)
 	mut msg := ''
 	c.execute(['build']) or { msg = err.msg() }
 	assert msg == 'flow `audit` failed: audit found a problem'
-	assert contents('log') == 'gen build audit '
+	assert trace.ran == ['gen', 'build', 'audit']
 }
 
 // test_absolute_and_relative_paths_match checks producers are found whatever
