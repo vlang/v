@@ -1,6 +1,7 @@
 module deflate
 
-const large_input_levels = [1, 6, 9]
+const all_levels = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+const sample_levels = [1, 6, 9]
 
 fn repeated_input(pattern string, count int) []u8 {
 	mut data := []u8{len: pattern.len * count}
@@ -11,30 +12,42 @@ fn repeated_input(pattern string, count int) []u8 {
 	return data
 }
 
-fn compress_test_level(data []u8, level int) []u8 {
-	return compress(data, format: .raw_deflate, level: level) or { panic(err) }
+fn compress_test_level(data []u8, format CompressFormat, level int) []u8 {
+	return compress(data, format: format, level: level) or { panic(err) }
 }
 
 // Join all workers before checking results or freeing the shared input.
-fn compress_large_input(data []u8) [][]u8 {
-	mut jobs := []thread []u8{cap: large_input_levels.len}
-	for level in large_input_levels {
-		jobs << spawn compress_test_level(data, level)
+fn compress_raw_levels(data []u8, levels []int) [][]u8 {
+	mut jobs := []thread []u8{cap: levels.len}
+	for level in levels {
+		jobs << spawn compress_test_level(data, .raw_deflate, level)
 	}
 	return jobs.wait()
 }
 
-fn roundtrip(data []u8, level int) ! {
-	out := compress(data, format: .raw_deflate, level: level)!
-	check_raw_roundtrip(data, out, level)!
+fn roundtrip_levels(data []u8, levels []int) ! {
+	// Worker startup costs more than encoding the small fixtures.
+	if data.len < 8192 {
+		for level in levels {
+			out := compress(data, format: .raw_deflate, level: level)!
+			check_raw_roundtrip(data, out, level)!
+		}
+		return
+	}
+	for i, out in compress_raw_levels(data, levels) {
+		check_raw_roundtrip(data, out, levels[i])!
+	}
 }
 
 fn check_raw_roundtrip(data []u8, out []u8, level int) ! {
 	back := decompress_raw_with_consumed(out)!
 	assert back.decoded == data, 'level ${level} did not round-trip on ${data.len} bytes'
 	assert back.consumed == out.len, 'level ${level} left ${out.len - back.consumed} bytes unread'
-	// The raw result owns the decoded buffer.
-	unsafe { back.decoded.free() }
+	// Both buffers belong to this round trip.
+	unsafe {
+		back.decoded.free()
+		out.free()
+	}
 }
 
 fn test_every_level_round_trips() {
@@ -48,9 +61,7 @@ fn test_every_level_round_trips() {
 		'long match':     []u8{len: 600, init: u8(7)}
 	}
 	for name, data in cases {
-		for level in 0 .. 10 {
-			roundtrip(data, level) or { assert false, '${name}: ${err}' }
-		}
+		roundtrip_levels(data, all_levels) or { assert false, '${name}: ${err}' }
 		// Each case owns its input buffer.
 		unsafe { data.free() }
 	}
@@ -80,9 +91,11 @@ fn test_incompressible_data_barely_grows() {
 		// The test owns the input shared across all levels.
 		unsafe { data.free() }
 	}
-	for i, out in compress_large_input(data) {
-		level := large_input_levels[i]
+	for i, out in compress_raw_levels(data, sample_levels) {
+		level := sample_levels[i]
 		overhead := f64(out.len - data.len) / f64(data.len)
+		// Only the size of the encoded buffer is needed.
+		unsafe { out.free() }
 		assert overhead < 0.001, 'level ${level} grew incompressible data by ${overhead * 100:.2f}%'
 	}
 }
@@ -90,10 +103,13 @@ fn test_incompressible_data_barely_grows() {
 fn test_higher_levels_do_not_compress_worse() {
 	data := repeated_input('module main\nfn main() { println("hello") }\n', 500)
 	mut previous := int(1) << 30
-	for level in [1, 4, 6, 9] {
-		out := compress(data, format: .raw_deflate, level: level)!
+	levels := [1, 4, 6, 9]
+	for i, out in compress_raw_levels(data, levels) {
+		level := levels[i]
 		assert out.len <= previous + previous / 20, 'level ${level} is much worse than the level before it'
 		previous = out.len
+		// Only the length is used in the next comparison.
+		unsafe { out.free() }
 	}
 	// The test owns the repeated input.
 	unsafe { data.free() }
@@ -104,9 +120,7 @@ fn test_a_single_distinct_byte() {
 	// than two used symbols, which is the case a Huffman code cannot express
 	// and that several readers reject if it is written literally.
 	data := []u8{len: 5000, init: u8(0xaa)}
-	for level in [1, 6, 9] {
-		roundtrip(data, level)!
-	}
+	roundtrip_levels(data, sample_levels)!
 	// The test owns the input shared across all levels.
 	unsafe { data.free() }
 }
@@ -115,9 +129,7 @@ fn test_literals_only_leaves_the_distance_code_empty() {
 	// Data with no repeat at all produces a block with no distance symbol,
 	// so the distance alphabet has no used code.
 	data := []u8{len: 256, init: u8(index)}
-	for level in [1, 6, 9] {
-		roundtrip(data, level)!
-	}
+	roundtrip_levels(data, sample_levels)!
 	// The test owns the input shared across all levels.
 	unsafe { data.free() }
 }
@@ -131,9 +143,7 @@ fn test_maximum_length_match() {
 	mut data := []u8{len: prefix.len + 2 * 258 + suffix.len, init: u8(3)}
 	copy(mut data, prefix)
 	copy(mut data[data.len - suffix.len..], suffix)
-	for level in [1, 6, 9] {
-		roundtrip(data, level)!
-	}
+	roundtrip_levels(data, sample_levels)!
 	// The test owns the input shared across all levels.
 	unsafe { data.free() }
 }
@@ -155,18 +165,17 @@ fn test_matches_across_a_block_boundary() {
 		data[i + 1] = u8(state >> 20)
 	}
 	copy(mut data[half_len..], data[..half_len])
-	for i, out in compress_large_input(data) {
-		check_raw_roundtrip(data, out, large_input_levels[i])!
-	}
+	roundtrip_levels(data, sample_levels)!
 }
 
 fn test_invalid_level_is_refused() {
-	if _ := compress([u8(1)], format: .raw_deflate, level: 10) {
+	data := [u8(1)]!
+	if _ := compress(data[..], format: .raw_deflate, level: 10) {
 		assert false, 'level 10 should not be accepted'
 	} else {
 		assert err.msg().contains('out of the range')
 	}
-	if _ := compress([u8(1)], format: .raw_deflate, level: -1) {
+	if _ := compress(data[..], format: .raw_deflate, level: -1) {
 		assert false, 'level -1 should not be accepted'
 	} else {
 		assert err.msg().contains('out of the range')
@@ -175,12 +184,13 @@ fn test_invalid_level_is_refused() {
 
 fn test_zlib_and_gzip_wrappers_carry_the_level() {
 	data := repeated_input('wrap me up', 400)
-	fast := compress(data, format: .gzip, level: 1)!
-	best := compress(data, format: .gzip, level: 9)!
+	zlib_job := spawn compress_test_level(data, .zlib, 9)
+	fast := compress_test_level(data, .gzip, 1)
+	best := compress_test_level(data, .gzip, 9)
+	zlib := zlib_job.wait()
 	assert best.len <= fast.len
 	gzip_decoded := decompress(best)!
 	assert gzip_decoded == data
-	zlib := compress(data, format: .zlib, level: 9)!
 	zlib_decoded := decompress(zlib)!
 	assert zlib_decoded == data
 	// The copied input and codec outputs each have their own buffer.
@@ -331,19 +341,12 @@ fn test_length_limiting_on_skewed_frequencies() {
 }
 
 fn test_zlib_header_carries_the_level_and_a_valid_check() {
+	expected_flevel := [0, 0, 1, 1, 1, 1, 2, 3, 3, 3]!
 	data := repeated_input('level', 100)
-	for level in 0 .. 10 {
+	for level in all_levels {
 		z := compress(data, format: .zlib, level: level)!
 		assert (u32(z[0]) * 256 + u32(z[1])) % 31 == 0, 'level ${level}: bad FCHECK'
-		want := if level < 2 {
-			0
-		} else if level < 6 {
-			1
-		} else if level == 6 {
-			2
-		} else {
-			3
-		}
+		want := expected_flevel[level]
 		assert int(z[1] >> 6) == want, 'level ${level}: FLEVEL ${z[1] >> 6}'
 		decoded := decompress_zlib(z)!
 		assert decoded == data
