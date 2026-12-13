@@ -655,7 +655,14 @@ fn (r &Registry) canonical_json() string {
 // reported as a server error rather than as an empty feed, since an empty feed
 // would claim there is nothing to fix.
 pub fn (r &Registry) advisories_json() string {
-	data := os.read_file(registry_advisories_path()) or { return '[]' }
+	path := registry_advisories_path()
+	if !os.exists(path) && !os.is_link(path) {
+		return '[]'
+	}
+	if !os.is_file(path) {
+		return registry_error_body
+	}
+	data := os.read_file(path) or { return registry_error_body }
 	advisories := parse_advisories(data) or { return registry_error_body }
 	return json2.encode(advisories)
 }

@@ -279,3 +279,11 @@ fn test_accepted_checksum_spellings_reach_spdx_and_preserve_immutability() {
 		assert false, 'replacement bytes overwrote a published version'
 	}
 }
+
+fn test_the_advisories_endpoint_reports_an_unreadable_feed() {
+	path := registry_advisories_path()
+	os.mkdir_all(path)!
+	defer { os.rmdir(path) or {} }
+	response := serve(new_registry(), 'GET', '/advisories.json', map[string]string{}, map[string]string{})
+	assert response.status_code == 500
+}
