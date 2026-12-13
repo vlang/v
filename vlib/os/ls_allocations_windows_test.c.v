@@ -13,6 +13,7 @@ fn C.rename_heap_watch(size u64)
 fn C.rename_heap_watch_text(ascii &char, size u64)
 fn C.rename_heap_live_count() int
 fn C.v_os_ls_test_handle_count(address voidptr, process voidptr, count &u32) i32
+fn C.CreateDirectoryW(path &u16, attributes voidptr) bool
 
 const calls = 100
 
@@ -74,6 +75,50 @@ fn test_ls_frees_the_buffer_of_its_pattern() ! {
 	failed := C.rename_heap_live_count()
 	assert failures == calls
 	assert [listed, failed] == [0, 0], 'live buffers after: a listed folder, an unlistable folder'
+}
+
+// When `FindFirstFile` fails on a pattern of MAX_PATH or more units, `os.ls` tries once more with
+// the extended-length form `\\?\<path>\*`, a second UTF-16 buffer. A folder that long whose
+// entries nobody may list fails both calls (ERROR_ACCESS_DENIED), also in a test build that is
+// long-path aware, so the second buffer is made on every call.
+fn test_ls_frees_the_buffer_of_its_long_path_retry() ! {
+	base := os.join_path(os.vtmp_dir(), 'ls_retry_${os.getpid()}')
+	os.mkdir_all(base)!
+	defer { os.rmdir_all(base) or {} }
+	// Each level is made, and the folder denied, through the extended-length form, which works
+	// whether or not long paths are enabled in the OS.
+	mut long := base
+	for long.len < 270 {
+		long = os.join_path(long, 'd'.repeat(50))
+		w := '\\\\?\\${long}'.to_wide()
+		made := C.CreateDirectoryW(w, unsafe { nil })
+		unsafe { free(w) }
+		assert made, 'could not create ${long}'
+	}
+	extended := '\\\\?\\${long}'
+	denied := os.exec(['icacls', extended, '/deny', '*S-1-1-0:(RD)'])
+	assert denied.exit_code == 0, denied.output
+	defer { os.exec(['icacls', extended, '/remove:d', '*S-1-1-0']) }
+	assert os.is_dir(long)
+	pattern := '${long}\\*'
+	retry_pattern := '\\\\?\\${long}\\*'
+	mut failures := 0
+	C.rename_heap_watch_text(&char(retry_pattern.str), wide_size(retry_pattern))
+	for _ in 0 .. calls {
+		os.ls(long) or {
+			assert err.code() == 5, err.msg()
+			failures++
+			continue
+		}
+	}
+	retried := C.rename_heap_live_count()
+	C.rename_heap_watch_text(&char(pattern.str), wide_size(pattern))
+	for _ in 0 .. calls {
+		os.ls(long) or { continue }
+	}
+	first := C.rename_heap_live_count()
+	assert failures == calls
+	assert [first, retried] == [0, 0], 'live buffers after: the first pattern, the retry pattern'
 }
 
 // `os.ls` opens a search with `FindFirstFile`. A search that is not closed again keeps a handle
