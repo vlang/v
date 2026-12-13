@@ -148,14 +148,14 @@ fn replace_mut_array_with_indexed_sum_fields(mut values []SumCopyExpr, borrowed 
 	for i in 0 .. sources.len {
 		values << sources[i].expr
 		// Check independence while both owners are live, before either cleanup runs.
-		assert sum_copy_operation_buffer(&values[i]) != sum_copy_operation_buffer(&sources[i].expr)
+		assert sum_copy_operation_buffer(unsafe { &values[i] }) != sum_copy_operation_buffer(&sources[i].expr)
 		assert_sum_copy_value(&sources[i].expr, n)
 	}
-	assert sum_copy_payload_buffer(&values[0]) != sum_copy_payload_buffer(&sources[0].expr)
-	assert voidptr(sum_copy_pointer(&values[1])) != voidptr(sum_copy_pointer(&sources[1].expr))
-	assert sum_copy_payload_buffer(&values[1]) != sum_copy_payload_buffer(&sources[1].expr)
-	assert voidptr(sum_copy_pointer(&values[2])) == voidptr(borrowed)
-	assert sum_copy_payload_buffer(&values[2]) == voidptr(borrowed.name.str)
+	assert sum_copy_payload_buffer(unsafe { &values[0] }) != sum_copy_payload_buffer(&sources[0].expr)
+	assert voidptr(sum_copy_pointer(unsafe { &values[1] })) != voidptr(sum_copy_pointer(&sources[1].expr))
+	assert sum_copy_payload_buffer(unsafe { &values[1] }) != sum_copy_payload_buffer(&sources[1].expr)
+	assert voidptr(sum_copy_pointer(unsafe { &values[2] })) == voidptr(borrowed)
+	assert sum_copy_payload_buffer(unsafe { &values[2] }) == voidptr(borrowed.name.str)
 }
 
 fn test_mut_array_replacement_retains_copied_nested_sum_fields() {
@@ -165,17 +165,22 @@ fn test_mut_array_replacement_retains_copied_nested_sum_fields() {
 		replace_mut_array_with_indexed_sum_fields(mut values, &borrowed, n)
 		assert values.len == 3
 		for i in 0 .. values.len {
-			assert_sum_copy_value(&values[i], n)
+			assert_sum_copy_value(unsafe { &values[i] }, n)
 		}
-		assert voidptr(sum_copy_pointer(&values[2])) == voidptr(&borrowed)
+		assert voidptr(sum_copy_pointer(unsafe { &values[2] })) == voidptr(&borrowed)
 		// Release this iteration's copies before their borrowed pointee leaves scope.
 		values = []SumCopyExpr{}
 		assert borrowed.name == 'box'.repeat(n)
 	}
 }
 
-fn sum_copy_index(mut calls int) int {
-	calls++
+struct SumCopyCalls {
+mut:
+	count int
+}
+
+fn sum_copy_index(mut calls SumCopyCalls) int {
+	calls.count++
 	return 0
 }
 
@@ -186,18 +191,18 @@ fn test_indexed_sum_fields_copy_into_map_arrays_and_struct_fields_once() {
 		},
 	]
 	{
-		mut calls := 0
+		mut calls := SumCopyCalls{}
 		mut groups := map[string][]SumCopyExpr{}
 		groups['values'] << sources[sum_copy_index(mut calls)].expr
-		assert calls == 1
-		assert sum_copy_payload_buffer(&groups['values'][0]) != sum_copy_payload_buffer(&sources[0].expr)
+		assert calls.count == 1
+		assert sum_copy_payload_buffer(unsafe { &groups['values'][0] }) != sum_copy_payload_buffer(&sources[0].expr)
 		holder := SumCopyDerived{
 			expr: sources[sum_copy_index(mut calls)].expr
 		}
-		assert calls == 2
+		assert calls.count == 2
 		assert sum_copy_payload_buffer(&holder.expr) != sum_copy_payload_buffer(&sources[0].expr)
 		assert_sum_copy_value(&holder.expr, 2)
-		assert_sum_copy_value(&groups['values'][0], 2)
+		assert_sum_copy_value(unsafe { &groups['values'][0] }, 2)
 	}
 	// The copied destinations can be destroyed before their still-readable source.
 	assert_sum_copy_value(&sources[0].expr, 2)
@@ -238,7 +243,7 @@ fn test_indexed_sum_owned_pointer_alias_copy_can_end_before_source() {
 		mut values := []SumCopyAliasExpr{}
 		values << sources[0].expr
 		original := sum_copy_alias_pointer(&sources[0].expr)
-		copied := sum_copy_alias_pointer(&values[0])
+		copied := sum_copy_alias_pointer(unsafe { &values[0] })
 		assert voidptr(copied) != voidptr(original)
 		assert voidptr(copied.name.str) != voidptr(original.name.str)
 		assert copied.name == 'box'.repeat(2)

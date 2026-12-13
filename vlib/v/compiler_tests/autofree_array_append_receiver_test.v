@@ -60,12 +60,14 @@ fn append_from_optional_array(label AppendLabel) ![]string {
 }
 
 fn append_after_sibling_shadow(label AppendLabel, n int) []string {
-	if n > 1 {
+	// V rejects shadowing, so the same-named local lives in a function literal scope.
+	shadow_len := fn (n int) int {
 		label := AppendLabel{
 			name: "shadow".repeat(n)
 		}
-		assert label.name.len > 0
-	}
+		return label.name.len
+	}(n)
+	assert shadow_len > 0
 	mut names := []string{}
 	names << label.name
 	return names
@@ -81,14 +83,19 @@ fn append_from_owned_local(n int) []string {
 }
 
 fn append_from_shadowed_parameter(label AppendLabel, n int) []string {
-	mut names := []string{}
-	if n > 0 {
-		label := AppendLabel{
-			name: "local".repeat(n)
+	// V rejects shadowing, so the local named like the parameter lives in a function literal.
+	append_local := fn (n int) []string {
+		mut names := []string{}
+		if n > 0 {
+			label := AppendLabel{
+				name: "local".repeat(n)
+			}
+			names << label.name
 		}
-		names << label.name
+		return names
 	}
-	return names
+	assert label.name.len >= 0
+	return append_local(n)
 }
 
 fn append_from_fresh_call(n int) []string {
@@ -117,6 +124,23 @@ fn autofree_array_append_receiver_body(code string, name string) string {
 		}
 	}
 	panic('missing generated function definition: ${name}')
+}
+
+// autofree_array_append_receiver_literal_body returns the generated body of the first
+// function literal that the function `name` references.
+fn autofree_array_append_receiver_literal_body(code string, name string) string {
+	body := autofree_array_append_receiver_body(code, name)
+	marker := '__anon_fn_'
+	start := body.index(marker) or { panic('missing function literal in ${name}: ${body}') }
+	mut begin := start
+	for begin > 0 && (body[begin - 1].is_alnum() || body[begin - 1] == `_`) {
+		begin--
+	}
+	mut end := start + marker.len
+	for end < body.len && body[end].is_digit() {
+		end++
+	}
+	return autofree_array_append_receiver_body(code, body[begin..end])
 }
 
 fn test_autofree_array_append_copies_borrowed_receiver_fields() {
@@ -154,7 +178,11 @@ fn test_autofree_array_append_copies_borrowed_receiver_fields() {
 			// Fresh local fields and call results retain their storage-transfer behavior.
 			for name in ['append_from_owned_local', 'append_from_shadowed_parameter',
 				'append_from_fresh_call'] {
-				body := autofree_array_append_receiver_body(code, name)
+				body := if name == 'append_from_shadowed_parameter' {
+					autofree_array_append_receiver_literal_body(code, name)
+				} else {
+					autofree_array_append_receiver_body(code, name)
+				}
 				assert body.contains('array_push('), '${context} ${name}: ${body}'
 				assert !body.contains('string__clone('), '${context} ${name}: ${body}'
 			}

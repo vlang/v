@@ -4,6 +4,14 @@ import strconv
 import v.flat
 
 fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar, mut state State) !Value {
+	if target.is_float() {
+		value := g.expression(operand_id, mut state)!
+		if !value.typ.is_float() {
+			return g.failure(node, 'float casts require a floating-point operand')
+		}
+		if target == value.typ { return value }
+		return g.define('((_ to_fp ${target.fp_format()}) RNE ${value.term})', target)
+	}
 	if !target.is_integer() {
 		return g.failure(node, 'only integer casts are supported')
 	}
@@ -17,7 +25,7 @@ fn (mut g Generator) cast(node &flat.Node, operand_id flat.NodeId, target Scalar
 			return g.literal_cast(node, literal, true, target, mut state)
 		}
 	}
-	value := g.expression(operand_id, mut state)!
+	value := g.size_or_value(operand_id, mut state)!
 	if !value.typ.is_integer() {
 		return g.failure(node, 'integer casts require an integer operand')
 	}
@@ -80,7 +88,7 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 			return g.failure(node, 'if expression branches have different types')
 		}
 	}
-	if left.typ in [.void, .array, .text] {
+	if !left.typ.is_scalar() {
 		return g.failure(node, 'if expression must produce a scalar value')
 	}
 	left = g.stored_value(left)
@@ -92,13 +100,22 @@ fn (mut g Generator) if_value(node &flat.Node, mut state State) !Value {
 fn (mut g Generator) value_branch(id flat.NodeId, mut state State) !Value {
 	node := g.a.node(id)
 	if node.kind == .if_expr { return g.if_value(node, mut state) }
+	if node.kind == .match_stmt { return g.scalar_match(node, true, mut state) }
 	if node.kind != .block || node.value != '' || node.children_count == 0 {
 		return g.failure(node, 'unsupported value branch')
 	}
-	children := g.a.children_of(node)
+	return g.value_statements(node, g.a.children_of(node), mut state)
+}
+
+fn (mut g Generator) value_statements(node &flat.Node, children []flat.NodeId, mut state State) !Value {
+	if children.len == 0 { return g.failure(node, 'empty value branch') }
+	saved := g.in_value_branch
+	g.in_value_branch = true
+	defer { g.in_value_branch = saved }
 	g.statements(children[..children.len - 1], mut state)!
 	last := g.a.node(children.last())
 	if last.kind == .if_expr { return g.if_value(last, mut state) }
+	if last.kind == .match_stmt { return g.scalar_match(last, true, mut state) }
 	if last.kind != .expr_stmt || last.children_count != 1 {
 		return g.failure(last, 'value branch must end in a scalar expression')
 	}

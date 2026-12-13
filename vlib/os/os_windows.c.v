@@ -276,6 +276,170 @@ fn remove_directory_windows(path string, wpath &u16) ! {
 	}
 }
 
+// See https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-deletefilew
+fn C.DeleteFileW(&u16) bool
+
+// windows_max_path is the legacy Windows path limit, in UTF-16 code units. The
+// CRT file APIs (`_wremove`, `_wopen`, ...) refuse longer paths, and so do the
+// Win32 file APIs, unless the path uses the extended-length (`\\?\`) form or
+// long paths are enabled in the OS.
+const windows_max_path = 260
+
+// win32_reserved_device_component reports whether a path component is a
+// reserved Win32 device name, with or without an extension (`NUL`, `nul`,
+// `NUL.txt`, `COM1`). Ordinary Win32 paths resolve these names to devices in
+// every directory, while the extended prefix disables that parsing and can
+// address a literal file created under that name through extended APIs.
+fn win32_reserved_device_component(part string) bool {
+	if part.len == 0 {
+		return false
+	}
+	dot := part.index('.') or { -1 }
+	mut name := if dot >= 0 { part[..dot] } else { part }
+	// ISO/IEC 8859-1 superscript digits count as COM/LPT device digits.
+	name = name.to_upper().replace('¹', '1').replace('²', '2').replace('³', '3')
+	if name == 'CON' || name == 'PRN' || name == 'AUX' || name == 'NUL' {
+		return true
+	}
+	if name.len != 4 || !(name.starts_with('COM') || name.starts_with('LPT')) {
+		return false
+	}
+	digit := name[3..4]
+	return digit >= '1' && digit <= '9'
+}
+
+// win32_path_normalization_changes_target reports whether ordinary Win32 path
+// resolution would name a different target than the extended-length (`\\?\`)
+// form. The prefix disables Win32 parsing, so using it for such a path can
+// address a different file: a component ending in a dot or space (`report.`)
+// denotes `report` after normalization, `.` and `..` are resolved, repeated
+// separators collapse, and reserved device names (`NUL`, `NUL.txt`, `COM1`)
+// denote devices. The prefixed form keeps those spellings literal. Callers
+// decline the retry when this is true, preserving the original error instead
+// of risking a wrong-target deletion.
+fn win32_path_normalization_changes_target(path string) bool {
+	parts := path.replace('/', '\\').split('\\')
+	mut start := 0
+	if path.starts_with('\\\\') {
+		// Skip the empty components produced by the UNC lead-in `\\`.
+		start = 2
+	}
+	for i in start .. parts.len {
+		part := parts[i]
+		if part == '.' || part == '..' {
+			return true
+		}
+		if part.ends_with('.') || part.ends_with(' ') {
+			return true
+		}
+		if win32_reserved_device_component(part) {
+			return true
+		}
+		if part == '' && i + 1 < parts.len {
+			// Win32 collapses repeated separators.
+			return true
+		}
+	}
+	return false
+}
+
+// windows_extended_path returns `path` with the Win32 extended-length prefix
+// (`\\?\` for drive paths, `\\?\UNC\` for UNC paths), which bypasses the
+// MAX_PATH limit even when long paths are disabled in the OS. Forward slashes
+// are spelled as backslashes, which the prefixed form requires. Already
+// extended (`\\?\`, `\\.\`) paths, paths the prefix cannot spell
+// (relative, drive-relative, rooted without a drive), and paths whose meaning
+// would change without Win32 normalization, are returned unchanged.
+fn windows_extended_path(path string) string {
+	if win32_path_normalization_changes_target(path) {
+		return path
+	}
+	normalized := path.replace('/', '\\')
+	if normalized.starts_with('\\\\?\\') || normalized.starts_with('\\\\.\\') {
+		return normalized
+	}
+	if normalized.starts_with('\\\\') {
+		return '\\\\?\\UNC\\' + normalized[2..]
+	}
+	if is_drive_rooted(normalized) {
+		return '\\\\?\\' + normalized
+	}
+	return path
+}
+
+// windows_needs_extended_path reports whether `path` is long enough that the
+// plain Windows file APIs may refuse it for reaching past MAX_PATH, while the
+// extended-length form may still resolve it with the same target. Callers use
+// it to retry an already failed operation with `windows_extended_path`, so
+// paths that work keep their exact behavior, errors and messages. Paths whose
+// meaning depends on Win32 normalization are excluded: the prefixed form would
+// address a different file.
+fn windows_needs_extended_path(path string) bool {
+	if win32_path_normalization_changes_target(path) {
+		return false
+	}
+	if path.starts_with('\\\\?\\') || path.starts_with('\\\\.\\') {
+		return false
+	}
+	if !(is_drive_rooted(path) || is_unc_path(path)) {
+		return false
+	}
+	return windows_utf16_len(path) >= windows_max_path
+}
+
+// rm_windows_extended retries the deletion of the file or directory link at
+// `path` through its Win32 extended-length form, which the CRT `_wremove`
+// used by `os.rm` cannot resolve past MAX_PATH when long paths are disabled
+// in the OS. Like `os.rm` it clears the read-only attribute first, and
+// restores it when the deletion fails. It returns whether the retry removed
+// the file or link.
+fn rm_windows_extended(path string) bool {
+	ext := windows_extended_path(path)
+	if ext == path {
+		return false
+	}
+	wext := ext.to_wide()
+	defer {
+		unsafe { free(wext) }
+	}
+	attrs := C.GetFileAttributesW(wext)
+	is_dir_link := attrs != u32(C.INVALID_FILE_ATTRIBUTES)
+		&& attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) != 0
+		&& attrs & u32(C.FILE_ATTRIBUTE_REPARSE_POINT) != 0
+	mut changed := false
+	// The attributes of a link are its own, so clearing them never touches
+	// the target; mirror the read-only handling in `os.rm`.
+	if attrs != u32(C.INVALID_FILE_ATTRIBUTES)
+		&& (attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) == 0 || is_dir_link)
+		&& attrs & u32(C.FILE_ATTRIBUTE_READONLY) != 0 {
+		without_read_only := attrs & ~u32(C.FILE_ATTRIBUTE_READONLY)
+		new_attrs := if without_read_only == 0 {
+			u32(C.FILE_ATTRIBUTE_NORMAL)
+		} else {
+			without_read_only
+		}
+		changed = C.SetFileAttributesW(wext, new_attrs)
+	}
+	if is_dir_link {
+		// DeleteFileW refuses directory reparse points, even dangling ones;
+		// RemoveDirectoryW deletes only the link itself.
+		if !C.RemoveDirectoryW(wext) {
+			if changed {
+				C.SetFileAttributesW(wext, attrs)
+			}
+			return false
+		}
+		return true
+	}
+	if !C.DeleteFileW(wext) {
+		if changed {
+			C.SetFileAttributesW(wext, attrs)
+		}
+		return false
+	}
+	return true
+}
+
 // executable_suffixes are the extensions tried for a command name without one,
 // in the order of the default `PATHEXT` (`.COM;.EXE;.BAT;.CMD`), which is what
 // cmd.exe uses when two programs differ only by extension.
@@ -650,10 +814,18 @@ pub fn ls(path string) ![]string {
 			code)
 	}
 	// we need to add files to path eg. c:\windows\*.dll or :\windows\*
-	path_files := '${path}\\*'
+	mut path_files := '${path}\\*'
 	// NOTE:TODO: once we have a way to convert utf16 wide character to utf8
 	// we should use FindFirstFileW and FindNextFileW
-	h_find_files := C.FindFirstFile(path_files.to_wide(), voidptr(&find_file_data))
+	mut h_find_files := C.FindFirstFile(path_files.to_wide(), voidptr(&find_file_data))
+	// Measure the actual search pattern: `path` plus `\*` can reach past
+	// MAX_PATH while `path` alone stays below it (258/259-unit dirs).
+	if h_find_files == invalid_handle_value && windows_needs_extended_path(path_files) {
+		// Retry through the extended-length form, which plain Win32 calls
+		// cannot resolve past MAX_PATH when long paths are disabled in the OS.
+		path_files = windows_extended_path(path) + '\\*'
+		h_find_files = C.FindFirstFile(path_files.to_wide(), voidptr(&find_file_data))
+	}
 	// Handle cases where files cannot be opened. for example:"System Volume Information"
 	if h_find_files == invalid_handle_value {
 		error_num := int(C.GetLastError())

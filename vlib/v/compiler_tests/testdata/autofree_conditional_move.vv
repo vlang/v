@@ -135,7 +135,8 @@ fn main() {
 		results << receiver_literal(i)
 	}
 	assert C.interpolation_heap_stop() == 0, 'receiver literals leaked'
-	assert results == [1, 2, 2, 2, 4, 4, 3, 6, 6]
+	expected_9 := [1, 2, 2, 2, 4, 4, 3, 6, 6]!
+	assert results == expected_9[..]
 	results.clear()
 	C.interpolation_heap_start()
 	for c in [false, true] {
@@ -149,7 +150,8 @@ fn main() {
 		}
 	}
 	assert C.interpolation_heap_stop() == 0, 'conditionally moved strings leaked'
-	assert results == [2, 0, 4, 2, 2, 0, 0, 3, 3, 4, 3, 5, 0, 1]
+	expected_14 := [2, 0, 4, 2, 2, 0, 0, 3, 3, 4, 3, 5, 0, 1]!
+	assert results == expected_14[..]
 	results.clear()
 	C.interpolation_heap_start()
 	for k in 0 .. 3 {
@@ -157,6 +159,7 @@ fn main() {
 	}
 	results << string_pushed_in_loop(1)
 	assert C.interpolation_heap_stop() == 0, 'strings moved in match arms or loops leaked'
-	assert results == [1, 0, 1, 4]
+	expected_4 := [1, 0, 1, 4]!
+	assert results == expected_4[..]
 	println('ok')
 }

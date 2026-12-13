@@ -297,3 +297,46 @@ fn test_comptime_if_parsing_in_combination_with_ordinary_if_3() {
 	}
 	assert true
 }
+
+$match @MOD {
+	'main' {
+		const matched_module = 'main'
+	}
+	$else {
+		const matched_module = 'other'
+	}
+}
+
+$match @OS {
+	'linux' {
+		const matched_os = 'linux'
+	}
+	'windows' {
+		const matched_os = 'windows'
+	}
+	$else {
+		const matched_os = 'other'
+	}
+}
+
+fn test_comptime_match_at_expr() {
+	assert matched_module == 'main'
+
+	dump(@FN)
+	$match @FN {
+		'test_comptime_match_at_expr' {
+			assert true
+		}
+		$else {
+			assert false
+		}
+	}
+
+	$if linux {
+		assert matched_os == 'linux'
+	} $else $if windows {
+		assert matched_os == 'windows'
+	} $else {
+		assert matched_os == 'other'
+	}
+}

@@ -4,6 +4,33 @@ Every compiler fix must preserve or improve self-compilation efficiency. Agents 
 retired instructions before and after compiler changes and resolve regressions before merging.
 Keep correctness tests and generated-output checks alongside performance measurements.
 
+## Reference benchmark for new comparisons
+
+For the next compiler comparison, use the
+[measurement instructions](#measurement-instructions-for-agents) and the
+[fixed reference fixture](#current-self-compilation-fixture) below. The reference remains the
+`cmd/v`-to-C workload at fixture commit `2d1367e589ed30c03325e586a8ddfd3bc96c8c3d`, run with
+`VJOBS=1`. It stops after C generation, before the external C compiler and linker.
+
+The dated result sections are historical records of their stated inputs and commands. The newer
+November self-host results do not replace that reference:
+
+| Workload | Parsed `.v` lines | Input and output | Use |
+| --- | ---: | --- | --- |
+| Fixed reference | 559,990 | `cmd/v` to C | New fixed-fixture comparisons |
+| 2026-11-03 self-host | 492,696 | `vlib/v/v.v` to an executable | Historical results |
+| 2026-11-21 self-host | 505,109 | `vlib/v/v.v` to an executable | Historical results |
+
+The November command, `./v3 -nocache -building-v -o v4 -v v.v`, runs from `vlib/v` and includes
+the external C compilation; those reports also use their own worker settings. Their instruction
+totals and normalized scores must not be compared with the fixed reference's
+**50,399,100,000-instruction target**. That target is 90,000 instructions/line multiplied by the
+reference's 559,990 parsed lines, and applies only to that fixture and workload.
+
+To adopt a different reference, record its commit, content manifest, command, parsed-file list,
+and line count, and establish a new matched baseline. Do not infer a replacement fixture from
+the date of a result or copy a historical denominator into a new run.
+
 ## Stages outside tcc and peak memory, 2026-11-21
 
 The request was for the self-host command, the second line of
@@ -898,12 +925,15 @@ accounting in [XNU Recount][recount].
 
 [recount]: https://github.com/apple-oss-distributions/xnu/blob/main/doc/observability/recount.md
 
-The workload compiles the full `cmd/v` compiler through C generation, matching the V stages of
-`v self`. It excludes the external C compiler, linker, replacement of `./v`, and execution of
-the resulting compiler. It includes parsing, checking, transforms, and C generation. Use one
-worker for the instruction comparison; validate default parallelism separately.
+The reference workload compiles the full `cmd/v` compiler through C generation, matching the V
+stages of `v self`. It excludes the external C compiler, linker, replacement of `./v`, and
+execution of the resulting compiler. It includes parsing, checking, transforms, and C generation.
+Use one worker for the instruction comparison; validate default parallelism separately.
 
 ## Measurement instructions for agents
+
+Use the [fixed reference fixture](#current-self-compilation-fixture) for both roles. These steps
+describe the `cmd/v`-to-C comparison, not the historical `vlib/v/v.v` self-host commands above.
 
 1. Start from a clean baseline and preserve its commit. Build baseline and candidate compilers
    outside measured runs with the same production command and C toolchain:
@@ -969,11 +999,13 @@ and protocol; do not compare its absolute counts with this machine's results.
 
 ## Current self-compilation fixture
 
-New comparisons use a detached checkout of merged master
+New comparisons following the reference protocol use a detached checkout of merged master
 `2d1367e589ed30c03325e586a8ddfd3bc96c8c3d`, including its standard library.
 It contains **559,990 parsed physical lines in 562 `.v` files**, with no `.vh` files.
 The 90,000 instructions/line target is **50,399,100,000 instructions** for this fixture.
 Keep this source and denominator fixed across baseline and candidate runs.
+This is the reference for the commands in the measurement instructions, not the source inventory
+of the historical November self-host runs. Those runs retain their own reported denominators.
 
 The older 257b fixture below is incompatible with the merged compiler's sum-type representation:
 it emits incomplete recursive C union fields for its old compiler types. A C-file hash match

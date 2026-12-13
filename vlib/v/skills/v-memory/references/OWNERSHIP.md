@@ -50,6 +50,31 @@ In ownership mode, structs can use the `Owned`, `Copy`, and `Drop` markers in th
 `implements` list. These enable move tracking, copying, and custom destruction,
 respectively. Declared types with these names still follow the usual interface checks.
 
+Under `-ownership`, a struct local whose fields own storage, such as a string field, and an
+array of owned values are destroyed at scope exit, like an owned string. A field that the
+function passes on, returns, or stores belongs to its new owner; scope cleanup releases
+only the remaining fields (checked by `vlib/v/skills/ownership_aggregate_cleanup_test.v`):
+
+```v
+struct Request {
+	name  string
+	label string
+}
+
+fn read_name(name string) int {
+	return name.len
+}
+
+fn main() {
+	request := Request{
+		name:  'a'.clone()
+		label: 'b'.clone()
+	}
+	assert read_name(request.name) == 1
+	// With -ownership, scope exit releases only `request.label` here.
+}
+```
+
 ## Move semantics
 
 Assigning an owned value to another variable moves it, and the source becomes
@@ -130,6 +155,52 @@ fn shout(s &string) string {
 }
 ```
 
+## Autofree multi-value declarations
+
+With `-autofree`, each owned output of a multi-value declaration keeps its cleanup
+through `or` blocks and `!` or `?` propagation. Discarded owned outputs are released;
+retained aliases are copied before an owning output can be discarded.
+The regression in `vlib/v/tests/autofree_multi_return_cleanup_test.v` checks cleanup
+for successful results, fallbacks, and aliases.
+
+```v
+struct Payload {
+	name string
+}
+
+fn values(n int) !(string, Payload, string) {
+	return 'a'.repeat(n), Payload{'b'.repeat(n)}, 'c'.repeat(n)
+}
+
+fn main() {
+	_, payload, last := values(3) or { return }
+	assert payload.name == 'bbb'
+	assert last == 'ccc'
+}
+```
+
+If temporary arguments have ambiguous return aliases, bind them to named locals
+before the multi-value declaration so their outputs can receive independent copies.
+
+If one return slot mixes fresh values with parameter aliases, make each branch return
+an independent copy. The declaration cannot otherwise select a single cleanup rule:
+
+```v
+fn choose_copy(source string, first bool) (string, int) {
+	if first {
+		return source.clone(), 1
+	}
+	return source.clone(), 0
+}
+
+fn main() {
+	source := 'sss'.clone()
+	value, marker := choose_copy(source, true)
+	assert value == 'sss' && marker == 1
+	assert source == 'sss'
+}
+```
+
 ## Autofree filter results
 
 With `-autofree`, the builtin array `.filter()` creates an owned result: a local result
@@ -149,6 +220,29 @@ fn main() {
 		assert selected == [3, 1]
 	}
 	assert source == [3, 11, 1]
+}
+```
+
+## Autofree map results
+
+With `-autofree`, the builtin array `.map()` also creates an owned result that is released
+at scope exit or transferred by a return. A fresh mapped value, such as `it.str()`, is
+stored without a copy; a borrowed value, such as `it` or a field of `it`, is cloned. The
+source array remains usable.
+
+```v
+fn labels(values []int) []string {
+	return values.map(it.str())
+}
+
+fn main() {
+	source := [3, 11]
+	{
+		names := labels(source)
+		copies := names.map(it)
+		assert copies == ['3', '11']
+	}
+	assert source == [3, 11]
 }
 ```
 

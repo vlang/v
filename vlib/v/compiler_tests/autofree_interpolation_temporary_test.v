@@ -224,7 +224,9 @@ fn main() {
 		mut main_lines := []string{}
 		mut in_main := false
 		for line in generated.split_into_lines() {
-			if line.contains('main__main(') && line.trim_space().ends_with('{') {
+			// The C `main` can contain the body of V's `main` instead of calling `main__main`.
+			if (line.contains('main__main(') || line.starts_with('int main('))
+				&& line.trim_space().ends_with('{') {
 				in_main = true
 			}
 			if in_main {

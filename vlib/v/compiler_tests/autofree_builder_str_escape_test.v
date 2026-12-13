@@ -97,8 +97,8 @@ fn test_builder_str_returns_do_not_promote_receiver_storage() {
 	program := os.join_path(root, 'builder_str_escape')
 	for mode in [['-no-parallel'], []string{}] {
 		os.write_file(source, builder_str_escape_source + builder_str_escape_main)!
-		run := os.exec([@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache',
-			'-autofree', '-gc', 'none', '-b', 'c', ...mode, '-o', program, 'run', source])
+		run := os.exec([@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache', '-autofree',
+			'-gc', 'none', '-b', 'c', ...mode, '-o', program, 'run', source])
 		assert run.exit_code == 0, '${mode}: ${run.output}'
 		generated := os.read_file('${program}.c')!
 		for name in ['builder_direct', 'builder_temporary', 'builder_manualfree',
@@ -111,8 +111,8 @@ fn test_builder_str_returns_do_not_promote_receiver_storage() {
 		// executing the borrowed string or leaking the escaped builder.
 		os.write_file(source, builder_str_escape_source + builder_str_escape_negative_main)!
 		negative_c := os.join_path(root, 'builder_str_escape_negative.c')
-		compile := os.exec([@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache',
-			'-autofree', '-gc', 'none', '-b', 'c', ...mode, '-o', negative_c, source])
+		compile := os.exec([@VEXE, '-cc', @CCOMPILER, '-no-retry-compilation', '-nocache', '-autofree',
+			'-gc', 'none', '-b', 'c', ...mode, '-o', negative_c, source])
 		assert compile.exit_code == 0, '${mode}: ${compile.output}'
 		negative := os.read_file(negative_c)!
 		for name in ['borrowed_builder_string', 'escaping_builder'] {
