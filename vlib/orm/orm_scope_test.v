@@ -683,6 +683,19 @@ fn test_data_scope_filter_on_embedded_field() {
 
 // ---- DataScope tests -------------------------------------------------
 
+const scope_where_id_one = orm.QueryData{
+	fields: ['id']
+	data:   [orm.Primitive(int(1))]
+	kinds:  [.eq]
+}
+
+const scope_insert_alice = orm.QueryData{
+	fields: ['name']
+	data:   [orm.Primitive('alice')]
+}
+
+const tenant_99_scope = scope_single_tenant(99)
+
 fn empty_scope() orm.DataScope {
 	return orm.DataScope{}
 }
@@ -728,11 +741,7 @@ fn test_apply_data_scope_single_filter() {
 
 fn test_apply_data_scope_appends_to_existing_where() {
 	scope := scope_single_tenant(42)
-	where := orm.QueryData{
-		fields: ['id']
-		data:   [orm.Primitive(int(1))]
-		kinds:  [.eq]
-	}
+	where := scope_where_id_one
 	table := orm.Table{
 		name: 'users'
 	}
@@ -762,11 +771,7 @@ fn test_apply_data_scope_appends_even_when_field_exists() {
 }
 
 fn test_apply_data_scope_empty_or_disabled() {
-	where := orm.QueryData{
-		fields: ['id']
-		data:   [orm.Primitive(int(1))]
-		kinds:  [.eq]
-	}
+	where := scope_where_id_one
 	table := orm.Table{
 		name: 'users'
 	}
@@ -985,11 +990,8 @@ fn test_apply_data_scope_accepts_non_empty_array_for_in_operator() {
 }
 
 fn test_apply_data_scope_insert_adds_fields() {
-	scope := scope_single_tenant(99)
-	data := orm.QueryData{
-		fields: ['name']
-		data:   [orm.Primitive('alice')]
-	}
+	scope := tenant_99_scope
+	data := scope_insert_alice
 	table := orm.Table{
 		name: 'users'
 	}
@@ -1013,10 +1015,7 @@ fn test_apply_data_scope_insert_skips_unary_operator() {
 			},
 		]
 	}
-	data := orm.QueryData{
-		fields: ['name']
-		data:   [orm.Primitive('alice')]
-	}
+	data := scope_insert_alice
 	table := orm.Table{
 		name:   'users'
 		fields: ['name', 'tenant_id', 'deleted_at']
@@ -1042,10 +1041,7 @@ fn test_apply_data_scope_insert_rejects_non_equality_operator() {
 			},
 		]
 	}
-	data := orm.QueryData{
-		fields: ['name']
-		data:   [orm.Primitive('alice')]
-	}
+	data := scope_insert_alice
 	table := orm.Table{
 		name:   'users'
 		fields: ['name', 'tenant_id', 'shop_id']
@@ -1072,10 +1068,7 @@ fn test_apply_data_scope_insert_rejects_array_equality_value() {
 			},
 		]
 	}
-	data := orm.QueryData{
-		fields: ['name']
-		data:   [orm.Primitive('alice')]
-	}
+	data := scope_insert_alice
 	table := orm.Table{
 		name:   'users'
 		fields: ['name', 'tenant_id', 'shop_id']
@@ -1088,7 +1081,7 @@ fn test_apply_data_scope_insert_rejects_array_equality_value() {
 }
 
 fn test_apply_data_scope_insert_overrides_existing_scope_field() {
-	scope := scope_single_tenant(99)
+	scope := tenant_99_scope
 	data := orm.QueryData{
 		fields: ['tenant_id', 'name']
 		data:   [orm.Primitive(int(7)), orm.Primitive('bob')]
@@ -1102,7 +1095,7 @@ fn test_apply_data_scope_insert_overrides_existing_scope_field() {
 }
 
 fn test_apply_data_scope_insert_overrides_existing_scope_field_in_batch() {
-	scope := scope_single_tenant(99)
+	scope := tenant_99_scope
 	data := orm.QueryData{
 		fields:     ['name', 'tenant_id']
 		data:       [orm.Primitive('alice'), orm.Primitive(int(0)), orm.Primitive('bob'),
@@ -1119,10 +1112,7 @@ fn test_apply_data_scope_insert_overrides_existing_scope_field_in_batch() {
 }
 
 fn test_apply_data_scope_insert_empty_or_disabled() {
-	data := orm.QueryData{
-		fields: ['name']
-		data:   [orm.Primitive('alice')]
-	}
+	data := scope_insert_alice
 	table := orm.Table{
 		name: 'users'
 	}
@@ -1186,11 +1176,8 @@ fn test_apply_data_scope_skip_non_existent_field() {
 }
 
 fn test_apply_data_scope_insert_skip_single_field() {
-	scope := scope_single_tenant(99)
-	data := orm.QueryData{
-		fields: ['name']
-		data:   [orm.Primitive('alice')]
-	}
+	scope := tenant_99_scope
+	data := scope_insert_alice
 	table := orm.Table{
 		name: 'users'
 	}
