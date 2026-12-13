@@ -631,6 +631,7 @@ mut:
 	library_bodies                     LibraryBodies // which library instances a check clones without their bodies
 	generic_fn_spec_nodes              GenericFnSpecNodeMap
 	meta_retained_specializations      map[string]flat.NodeId // read-only input shared by workers
+	meta_unlowered_library_clones      []MetaUnloweredClone   // library instances a meta check cloned without lowering their bodies
 	monomorph_cache_specs              GenericFnSpecCacheSpecMap
 	monomorph_signature_types          []MonomorphSignatureType
 	monomorph_signature_spec_keys      GenericFnSpecBoolMap
@@ -2944,6 +2945,8 @@ pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, t
 	preserve_generic_source := !isnil(tc) && tc.meta_preserve_generics
 	if !preserve_generic_source {
 		t.erase_generic_fn_decls(t.cached_generic_fn_decls())
+	} else {
+		t.drop_meta_unlowered_library_clones()
 	}
 	t.materialize_generic_structs(!preserve_generic_source)
 	t.monomorph_profile('mono wrapper structs: ${time.ticks() - debug_started} ms')

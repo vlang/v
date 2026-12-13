@@ -996,6 +996,72 @@ fn (mut t Transformer) mark_meta_retained_specializations_transformed() {
 	}
 }
 
+// MetaUnloweredClone is a library instance that a meta check cloned without
+// lowering its body: its root and the first node that its clone appended.
+struct MetaUnloweredClone {
+	id          flat.NodeId
+	nodes_start int
+}
+
+// drop_meta_unlowered_library_clones removes the library instances that the meta
+// check of a build cloned without lowering their bodies. The build retains every
+// instance of that check as lowered, and C generation emits it, so such an
+// instance would reach C with its `$for`, `match` and generic closures as they
+// were parsed. Without it, the monomorphization of the build clones and lowers
+// the instance again (see meta_unlowered_instance).
+fn (mut t Transformer) drop_meta_unlowered_library_clones() {
+	for clone in t.meta_unlowered_library_clones {
+		idx := int(clone.id)
+		if idx < 0 || idx >= t.a.nodes.len || t.a.nodes[idx].kind != .fn_decl {
+			continue
+		}
+		// The scans of the build walk every node: no call of the dropped body may
+		// ask for an instance. Only the nodes of the clone go; it may share the
+		// earlier ones.
+		mut subtree := map[int]bool{}
+		t.collect_node_subtree_ids(clone.id, mut subtree)
+		for node_idx, _ in subtree {
+			if node_idx < clone.nodes_start {
+				continue
+			}
+			t.set_node(node_idx, flat.Node{
+				kind: .empty
+				pos:  t.a.nodes[node_idx].pos
+			})
+			t.clear_typechecker_node_cache(node_idx)
+		}
+		t.a.specialized_fn_nodes.delete(idx)
+		t.a.specialized_fn_modules.delete(idx)
+		t.a.specialized_fn_files.delete(idx)
+	}
+	t.meta_unlowered_library_clones.clear()
+}
+
+// meta_unlowered_instance returns the declaration key and type arguments of the
+// instance that the call of `callee` names, when the meta check lowered that call
+// and then dropped the instance (see drop_meta_unlowered_library_clones).
+fn (t &Transformer) meta_unlowered_instance(callee string, decls map[string]GenericFnDecl) ?(string, []u32) {
+	if isnil(t.tc) || t.tc.meta_unlowered_instances.len == 0 {
+		return none
+	}
+	dot := callee.last_index_u8(`.`)
+	qualifier := if dot >= 0 { callee[..dot] } else { '' }
+	name := if dot >= 0 { callee[dot + 1..] } else { callee }
+	instances := t.tc.meta_unlowered_instances[name] or { return none }
+	for instance in instances {
+		if qualifier != '' && instance.module != qualifier
+			&& !instance.module.ends_with('.' + qualifier) {
+			continue
+		}
+		decl := decls[instance.decl_key] or { continue }
+		if t.generic_specialization_registered(decl, instance.args) {
+			return none
+		}
+		return instance.decl_key, instance.args.clone()
+	}
+	return none
+}
+
 fn (t &Transformer) meta_retained_specialization(decl GenericFnDecl, args_ids []u32) ?flat.NodeId {
 	if t.meta_retained_specializations.len == 0 {
 		return none
@@ -5173,6 +5239,19 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		started := t.specialization_profile.start()
 		t.transform_specialized_fn_body(clone_id, specialization_nodes_start, decl.module, decl.file, generic_params, concrete_args_source_ids, decl.node.value, validate_return)
 		t.specialization_profile.record(.specialized_body_lowering, started)
+	} else if preserve_generic_source {
+		// The build reuses the instances of its meta check as lowered ones, and
+		// this one is not: the check drops it (drop_meta_unlowered_library_clones).
+		t.meta_unlowered_library_clones << MetaUnloweredClone{
+			id:          clone_id
+			nodes_start: specialization_nodes_start
+		}
+		name := t.a.nodes[int(clone_id)].value_text()
+		t.tc.meta_unlowered_instances[name] << types.MetaUnloweredInstance{
+			module:   decl.module
+			decl_key: decl.key
+			args:     concrete_args_source_ids.clone()
+		}
 	}
 	was_boxed_types_frozen := t.interface_boxed_types_frozen
 	t.interface_boxed_types_frozen = false
@@ -8191,6 +8270,9 @@ fn (mut t Transformer) missing_specialized_plain_generic_call(node flat.Node, mo
 	callee := t.a.child_node(&node, 0)
 	if callee.kind != .ident || !t.generic_callee_is_specialization(callee.value_text()) {
 		return none
+	}
+	if decl_key, args := t.meta_unlowered_instance(callee.value_text(), decls) {
+		return decl_key, args
 	}
 	if exact_source_ids := t.exact_generic_specialization_args_from_callee(callee.value_text()) {
 		decl_key := t.generic_call_decl_key(flat.empty_node, node, module_name, decls) or {

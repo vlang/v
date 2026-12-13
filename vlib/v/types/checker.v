@@ -1180,6 +1180,17 @@ mut:
 	after   string
 }
 
+// MetaUnloweredInstance is an instance of a library generic that the meta check
+// of a build cloned without lowering its body and then dropped (see
+// transform.drop_meta_unlowered_library_clones). Calls that the check lowered
+// name it by its specialized name, so the build asks for it again by that name.
+pub struct MetaUnloweredInstance {
+pub:
+	module   string
+	decl_key string
+	args     []u32
+}
+
 // TypeChecker represents type checker data used by types.
 @[heap]
 pub struct TypeChecker {
@@ -1478,6 +1489,7 @@ pub mut:
 	is_test                       bool
 	checked_comptime_method_calls map[u64][]ComptimeMethodCallInstance
 	comptime_method_calls_by_decl map[int]map[int]bool
+	meta_unlowered_instances      map[string][]MetaUnloweredInstance
 	check_concrete_generic_bodies bool        // `-check` checks the concrete clones of the program's generics for fields and methods their types lack, and for arrays and maps with the wrong element layout
 	meta_enabled                  bool        // record checked branches only when the program requests compile-time execution
 	meta_preserve_generics        bool        // intermediate meta checking retains bodies and templates for evaluation and code generation
