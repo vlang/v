@@ -17,6 +17,7 @@ pub:
 // See also MultiByteToWideChar ( https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-multibytetowidechar )
 // See also builtin.wchar.from_string/1, for a version, that produces a
 // platform dependant L"" C style wchar_t* wide string.
+@[manualfree]
 pub fn (_str string) to_wide(param ToWideConfig) &u16 {
 	$if windows {
 		if !param.from_ansi {
@@ -33,6 +34,8 @@ pub fn (_str string) to_wide(param ToWideConfig) &u16 {
 		}
 	} $else {
 		srunes := _str.runes()
+		// The returned buffer holds a copy of each rune.
+		defer { unsafe { srunes.free() } }
 		unsafe {
 			mut result := &u16(vcalloc_noscan((srunes.len + 1) * 2))
 			for i, r in srunes {
@@ -179,6 +182,7 @@ fn wtf8_from_wide(value &u16, len int) string {
 // wide_to_ansi create an ANSI string, given a windows style string, encoded in UTF-16.
 // It use CP_ACP, which is ANSI code page identifier, as dest encoding.
 // NOTE: It return a vstring(encoded in UTF-8) []u8 under Linux.
+@[manualfree]
 pub fn wide_to_ansi(_wstr &u16) []u8 {
 	$if windows {
 		num_bytes := C.WideCharToMultiByte(cp_acp, 0, _wstr, -1, 0, 0, 0, 0)
@@ -191,6 +195,8 @@ pub fn wide_to_ansi(_wstr &u16) []u8 {
 		}
 	} $else {
 		s := unsafe { string_from_wide(_wstr) }
+		// The temporary UTF-8 string is copied into the terminated byte array.
+		defer { unsafe { s.free() } }
 		mut str_to := []u8{len: s.len + 1}
 		unsafe { vmemcpy(str_to.data, s.str, s.len) }
 		return str_to
