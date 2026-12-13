@@ -224,6 +224,9 @@ maps and maps held in `Any`, and to compact, pretty, and appended output.
 
 #### decode[T]
 
+For standard JSON, `decode`, `decode_standard` and `decode_reuse` require one top-level value.
+Only whitespace may follow it. For example, `null` is valid and `null]` returns a syntax error.
+
 `decode_standard[T](text, options)` decodes standard JSON without generating a JSON5
 decoder for `T`. Use it for HTTP APIs, protocol messages and other standard JSON input
 to reduce generated code. It keeps the same lenient defaults and `strict: true` type
