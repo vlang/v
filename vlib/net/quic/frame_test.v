@@ -1,5 +1,7 @@
 module quic
 
+const max_offset_bytes = encode_varint(max_varint)!
+const length_100_bytes = encode_varint(100)!
 const one_byte_payload = [u8(0xaa)]
 const two_byte_payload = [u8(0x01), 0x02]
 
@@ -294,8 +296,10 @@ fn test_parse_frame_rejects_empty_buffer() {
 }
 
 fn test_parse_frames_multiple_in_sequence() {
-	mut buf := [u8(0x00), 0x00, 0x01] // 2 bytes of PADDING followed by PING
-	buf << encode_crypto_frame(0, [u8(0xaa), 0xbb])!
+	crypto := encode_crypto_frame(0, [u8(0xaa), 0xbb])!
+	mut buf := []u8{len: 2, cap: 3 + crypto.len} // 2 bytes of PADDING
+	buf << u8(0x01) // PING
+	buf << crypto
 
 	frames := parse_frames(buf)!
 	assert frames.len == 3
@@ -328,9 +332,10 @@ fn test_parse_frames_multiple_in_sequence() {
 }
 
 fn test_parse_crypto_frame_rejects_length_exceeding_buffer() {
-	mut buf := encode_varint(u64(0x06))! // CRYPTO type
+	mut buf := []u8{cap: 2 + length_100_bytes.len + two_byte_payload.len}
+	buf << u8(0x06) // CRYPTO type
 	buf << u8(0) // offset
-	buf << encode_varint(100)! // length claims 100 bytes
+	buf << length_100_bytes // length claims 100 bytes
 	buf << two_byte_payload // but only 2 bytes actually follow
 	parse_frame(buf) or {
 		assert err.msg().contains('exceeds remaining buffer')
@@ -356,8 +361,9 @@ fn test_parse_crypto_frame_rejects_offset_plus_length_exceeding_varint_max() {
 	// side: a peer can send offset == max_varint with a small nonzero
 	// length -- each field individually fits in a varint, so only an
 	// explicit sum check catches it.
-	mut buf := encode_varint(u64(0x06))! // CRYPTO type
-	buf << encode_varint(max_varint)! // offset
+	mut buf := []u8{cap: 3 + max_offset_bytes.len}
+	buf << u8(0x06) // CRYPTO type
+	buf << max_offset_bytes // offset
 	buf << u8(1) // length
 	buf << u8(0xaa)
 	parse_frame(buf) or {
@@ -368,7 +374,8 @@ fn test_parse_crypto_frame_rejects_offset_plus_length_exceeding_varint_max() {
 }
 
 fn test_ack_frame_rejects_first_ack_range_exceeding_largest_acknowledged() {
-	mut buf := encode_varint(u64(0x02))! // ACK type
+	mut buf := []u8{cap: 5}
+	buf << u8(0x02) // ACK type
 	buf << u8(5) // largest_acknowledged = 5
 	buf << u8(0) // ack_delay
 	buf << u8(0) // ack_range_count
@@ -394,7 +401,8 @@ fn test_ack_frame_rejects_range_count_that_cannot_fit_in_buffer() {
 	// allocation for AckRange's two u64 fields) without being large enough
 	// to risk actually exhausting memory if the guard this test exists for
 	// were ever removed again.
-	mut buf := encode_varint(u64(0x02))! // ACK type
+	mut buf := []u8{cap: 9}
+	buf << u8(0x02) // ACK type
 	buf << encode_varint(1000)! // largest_acknowledged
 	buf << u8(0) // ack_delay
 	buf << encode_varint(u64(5_000_000))! // ack_range_count
@@ -475,8 +483,10 @@ fn test_stream_frame_without_length_consumes_rest_of_buffer_and_ends_packet() {
 	// as consuming everything remaining, ending the loop cleanly rather
 	// than erroring or leaving bytes unconsumed.
 	data := [u8(0xaa), 0xbb, 0xcc, 0xdd]
-	mut buf := [u8(0x01)] // PING first
-	buf << encode_stream_frame(0, 0, data, false, false)!
+	stream := encode_stream_frame(0, 0, data, false, false)!
+	mut buf := []u8{cap: 1 + stream.len}
+	buf << u8(0x01) // PING first
+	buf << stream
 
 	frames := parse_frames(buf)!
 	assert frames.len == 2
@@ -499,9 +509,10 @@ fn test_stream_frame_without_length_consumes_rest_of_buffer_and_ends_packet() {
 }
 
 fn test_stream_frame_rejects_length_exceeding_buffer() {
-	mut buf := encode_varint(u64(0x0a))! // STREAM type, LEN bit set, no OFF, no FIN
+	mut buf := []u8{cap: 2 + length_100_bytes.len + two_byte_payload.len}
+	buf << u8(0x0a) // STREAM type, LEN bit set, no OFF, no FIN
 	buf << u8(0) // stream_id
-	buf << encode_varint(100)! // length claims 100 bytes
+	buf << length_100_bytes // length claims 100 bytes
 	buf << two_byte_payload // but only 2 bytes actually follow
 	parse_frame(buf) or {
 		assert err.msg().contains('exceeds remaining buffer')
@@ -539,9 +550,10 @@ fn test_encode_stream_frame_rejects_offset_near_u64_max_without_overflow() {
 }
 
 fn test_parse_stream_frame_rejects_offset_plus_length_exceeding_varint_max() {
-	mut buf := encode_varint(u64(0x0e))! // STREAM type, OFF+LEN bits set
+	mut buf := []u8{cap: 4 + max_offset_bytes.len}
+	buf << u8(0x0e) // STREAM type, OFF+LEN bits set
 	buf << u8(0) // stream_id
-	buf << encode_varint(max_varint)! // offset
+	buf << max_offset_bytes // offset
 	buf << u8(1) // length
 	buf << u8(0xaa)
 	parse_frame(buf) or {
@@ -555,9 +567,10 @@ fn test_parse_stream_frame_rejects_offset_plus_length_exceeding_varint_max() {
 // covers the LEN-bit-clear path, where the length is implicit (rest of
 // buffer) rather than an explicit wire field.
 fn test_parse_stream_frame_without_length_rejects_offset_plus_implicit_length_exceeding_varint_max() {
-	mut buf := encode_varint(u64(0x0c))! // STREAM type, OFF bit set, LEN bit clear
+	mut buf := []u8{cap: 3 + max_offset_bytes.len}
+	buf << u8(0x0c) // STREAM type, OFF bit set, LEN bit clear
 	buf << u8(0) // stream_id
-	buf << encode_varint(max_varint)! // offset
+	buf << max_offset_bytes // offset
 	buf << u8(0xaa) // implicit-length data: rest of buffer
 	parse_frame(buf) or {
 		assert err.msg().contains('2^62')
@@ -668,7 +681,8 @@ fn test_encode_max_streams_frame_rejects_value_above_2_pow_60() {
 }
 
 fn test_parse_max_streams_frame_rejects_value_above_2_pow_60() {
-	mut buf := encode_varint(u64(0x12))! // MAX_STREAMS bidi type
+	mut buf := []u8{cap: 9}
+	buf << u8(0x12) // MAX_STREAMS bidi type
 	buf << encode_varint(max_initial_max_streams + 1)!
 	parse_frame(buf) or {
 		assert err.msg().contains('2^60')
