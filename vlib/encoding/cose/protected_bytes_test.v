@@ -58,53 +58,46 @@ fn build_mac0_with_protected(raw []u8, payload []u8, key Key) ![]u8 {
 	return p.bytes()
 }
 
-fn test_verify1_accepts_non_canonically_encoded_protected_header() {
-	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
-	pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
-	payload := nc_text.bytes()
+// Keep the messages encoded so each test decodes its own mutable headers.
+const nc_payload = nc_text.bytes()
+const nc_private_key = Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
+const nc_public_key = Key.okp_public(.ed25519, nc_eddsa_x)
+const nc_mac_key = Key.symmetric([]u8{len: 32, init: 0x42})
+const nc_sign1_message = build_sign1_with_protected(nc_sign1_protected, nc_payload, nc_private_key)!
+const nc_mac0_message = build_mac0_with_protected(nc_mac0_protected, nc_payload, nc_mac_key)!
 
-	msg := build_sign1_with_protected(nc_sign1_protected, payload, priv)!
+fn test_verify1_accepts_non_canonically_encoded_protected_header() {
 	// Re-encoding the parsed headers would produce a2 01 27 03 00 and
 	// break the signature; verification must use the received bytes.
-	assert verify1(msg, pub_key)! == payload
+	assert verify1(nc_sign1_message, nc_public_key)! == nc_payload
 }
 
 fn test_verify_mac0_accepts_non_canonically_encoded_protected_header() {
-	key := Key.symmetric([]u8{len: 32, init: 0x42})
-	payload := nc_text.bytes()
-
-	msg := build_mac0_with_protected(nc_mac0_protected, payload, key)!
-	assert verify_mac0(msg, key)! == payload
+	assert verify_mac0(nc_mac0_message, nc_mac_key)! == nc_payload
 }
 
 fn test_verification_rejects_mutated_decoded_protected_headers() {
-	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
-	pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
-	payload := nc_text.bytes()
-	mut signed := Sign1Message.decode(build_sign1_with_protected(nc_sign1_protected,
-		payload, priv)!)!
+	mut signed := Sign1Message.decode(nc_sign1_message)!
 	signed.protected.kid = 'changed'.bytes()
 	if _ := signed.encode(true) {
 		assert false, 'Sign1 encoding must reject a mutated protected view'
 	} else {
 		assert err.msg().contains('modified after decoding')
 	}
-	if _ := signed.verify(pub_key, payload, []u8{}) {
+	if _ := signed.verify(nc_public_key, nc_payload, []u8{}) {
 		assert false, 'Sign1 verification must reject a mutated protected view'
 	} else {
 		assert err.msg().contains('modified after decoding')
 	}
 
-	key := Key.symmetric([]u8{len: 32, init: 0x42})
-	mut maced := Mac0Message.decode(build_mac0_with_protected(nc_mac0_protected, payload,
-		key)!)!
+	mut maced := Mac0Message.decode(nc_mac0_message)!
 	maced.protected.kid = 'changed'.bytes()
 	if _ := maced.encode(true) {
 		assert false, 'Mac0 encoding must reject a mutated protected view'
 	} else {
 		assert err.msg().contains('modified after decoding')
 	}
-	if _ := maced.verify(key, payload, []u8{}) {
+	if _ := maced.verify(nc_mac_key, nc_payload, []u8{}) {
 		assert false, 'Mac0 verification must reject a mutated protected view'
 	} else {
 		assert err.msg().contains('modified after decoding')
@@ -112,11 +105,7 @@ fn test_verification_rejects_mutated_decoded_protected_headers() {
 }
 
 fn test_sign1_decode_encode_round_trips_non_canonical_protected_bytes() {
-	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
-	payload := nc_text.bytes()
-
-	msg := build_sign1_with_protected(nc_sign1_protected, payload, priv)!
-	decoded := Sign1Message.decode(msg)!
+	decoded := Sign1Message.decode(nc_sign1_message)!
 	assert decoded.wire_protected_bytes()! == nc_sign1_protected
 	// The parsed view is still correct, it is just not what goes into
 	// the Sig_structure.
@@ -125,61 +114,45 @@ fn test_sign1_decode_encode_round_trips_non_canonical_protected_bytes() {
 	assert decoded.protected.encode_protected()! == [u8(0xa2), 0x01, 0x27, 0x03, 0x00]
 	// The rest of this message is canonically encoded, so preserving the
 	// protected bucket is enough to reproduce it byte for byte.
-	assert decoded.encode(true)! == msg
+	assert decoded.encode(true)! == nc_sign1_message
 }
 
 fn test_mac0_decode_encode_round_trips_non_canonical_protected_bytes() {
-	key := Key.symmetric([]u8{len: 32, init: 0x42})
-	payload := nc_text.bytes()
-
-	msg := build_mac0_with_protected(nc_mac0_protected, payload, key)!
-	decoded := Mac0Message.decode(msg)!
+	decoded := Mac0Message.decode(nc_mac0_message)!
 	assert decoded.wire_protected_bytes()! == nc_mac0_protected
-	assert decoded.encode(true)! == msg
+	assert decoded.encode(true)! == nc_mac0_message
 }
 
 fn test_sign1_resigning_drops_the_decoded_protected_bytes() {
-	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
-	pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
-	payload := nc_text.bytes()
-
-	msg := build_sign1_with_protected(nc_sign1_protected, payload, priv)!
-	mut decoded := Sign1Message.decode(msg)!
+	mut decoded := Sign1Message.decode(nc_sign1_message)!
 	// Change the headers, then re-sign: the stale bytes from `decode`
 	// must not survive, otherwise the new signature would cover headers
 	// that are no longer the ones in the message.
 	decoded.protected.content_type_int = none
-	decoded.sign(priv, payload, []u8{})!
+	decoded.sign(nc_private_key, nc_payload, []u8{})!
 	assert decoded.wire_protected_bytes()! == [u8(0xa1), 0x01, 0x27]
 
 	out := decoded.encode(true)!
-	assert out != msg
-	assert verify1(out, pub_key)! == payload
+	assert out != nc_sign1_message
+	assert verify1(out, nc_public_key)! == nc_payload
 }
 
 fn test_mac0_recomputing_drops_the_decoded_protected_bytes() {
-	key := Key.symmetric([]u8{len: 32, init: 0x42})
-	payload := nc_text.bytes()
-
-	msg := build_mac0_with_protected(nc_mac0_protected, payload, key)!
-	mut decoded := Mac0Message.decode(msg)!
+	mut decoded := Mac0Message.decode(nc_mac0_message)!
 	decoded.protected.content_type_int = none
-	decoded.compute(key, payload, []u8{})!
+	decoded.compute(nc_mac_key, nc_payload, []u8{})!
 	assert decoded.wire_protected_bytes()! == [u8(0xa1), 0x01, 0x05]
 
 	out := decoded.encode(true)!
-	assert out != msg
-	assert verify_mac0(out, key)! == payload
+	assert out != nc_mac0_message
+	assert verify_mac0(out, nc_mac_key)! == nc_payload
 }
 
 fn test_resigning_validates_current_header_presence() {
-	key := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
-	payload := nc_text.bytes()
-	mut decoded := Sign1Message.decode(build_sign1_with_protected(nc_sign1_protected,
-		payload, key)!)!
+	mut decoded := Sign1Message.decode(nc_sign1_message)!
 	decoded.protected.content_type_int = none
 	decoded.protected.critical = [i64(label_content_type)]
-	if _ := decoded.sign(key, payload, []u8{}) {
+	if _ := decoded.sign(nc_private_key, nc_payload, []u8{}) {
 		assert false, 'resigning must validate labels in the current header fields'
 	} else {
 		assert err.msg().contains('but it is not present')
@@ -187,41 +160,34 @@ fn test_resigning_validates_current_header_presence() {
 }
 
 fn test_failed_signing_and_macing_preserve_received_protected_bytes() {
-	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
-	pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
-	payload := nc_text.bytes()
-	sign1_bytes := build_sign1_with_protected(nc_sign1_protected, payload, priv)!
-	mut signed := Sign1Message.decode(sign1_bytes)!
-	if _ := signed.sign(pub_key, payload, []u8{}) {
+	mut signed := Sign1Message.decode(nc_sign1_message)!
+	if _ := signed.sign(nc_public_key, nc_payload, []u8{}) {
 		assert false, 'signing with a public key must fail'
 	}
 	assert signed.wire_protected_bytes()! == nc_sign1_protected
-	assert signed.encode(true)! == sign1_bytes
-	signed.verify(pub_key, payload, []u8{})!
+	assert signed.encode(true)! == nc_sign1_message
+	signed.verify(nc_public_key, nc_payload, []u8{})!
 
-	key := Key.symmetric([]u8{len: 32, init: 0x42})
-	mac0_bytes := build_mac0_with_protected(nc_mac0_protected, payload, key)!
-	mut maced := Mac0Message.decode(mac0_bytes)!
-	if _ := maced.compute(Key.symmetric([u8(1)]), payload, []u8{}) {
+	mut maced := Mac0Message.decode(nc_mac0_message)!
+	if _ := maced.compute(Key.symmetric([u8(1)]), nc_payload, []u8{}) {
 		assert false, 'MAC computation with a short key must fail'
 	}
 	assert maced.wire_protected_bytes()! == nc_mac0_protected
-	assert maced.encode(true)! == mac0_bytes
-	maced.verify(key, payload, []u8{})!
+	assert maced.encode(true)! == nc_mac0_message
+	maced.verify(nc_mac_key, nc_payload, []u8{})!
 }
 
 fn test_messages_built_in_memory_still_use_canonical_protected_bytes() {
-	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	hp.content_type_int = u64(0)
 
 	mut m := Sign1Message{
 		protected: hp
-		payload:   nc_text.bytes()
+		payload:   nc_payload
 	}
 	assert m.wire_protected_bytes()! == [u8(0xa2), 0x01, 0x27, 0x03, 0x00]
-	m.sign(priv, nc_text.bytes(), []u8{})!
+	m.sign(nc_private_key, nc_payload, []u8{})!
 	assert m.wire_protected_bytes()! == [u8(0xa2), 0x01, 0x27, 0x03, 0x00]
 }
 
