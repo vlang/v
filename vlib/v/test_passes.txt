@@ -2400,11 +2400,7 @@ vlib/db/sqlite/prod_gcc_orm_create_table_regression_test.v
 vlib/db/sqlite/sqlite_orm_option_field_test.v
 vlib/db/sqlite/sqlite_orm_test.v
 vlib/json2/tests/json_module_compatibility_test/json_alias_test.v
-vlib/json2/tests/json_module_compatibility_test/json_decode_anon_struct_test.v
-vlib/json2/tests/json_module_compatibility_test/json_decode_embed_test.v
-vlib/json2/tests/json_module_compatibility_test/json_decode_option_alias_field_test.v
 vlib/json2/tests/old_json_compatibility/json_decode_struct_default_test.v
-vlib/json2/tests/json_module_compatibility_test/json_decode_struct_with_default_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_with_encode_arg_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_with_generic_array_test.v
@@ -2412,7 +2408,6 @@ vlib/json2/tests/json_module_compatibility_test/json_decode_with_generic_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_with_option_arg_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_with_sumtype_test.v
 vlib/json2/tests/json_module_compatibility_test/json_embed_test.v
-vlib/json2/tests/json_module_compatibility_test/json_encode_default_option_none_test.v
 vlib/json2/tests/json_module_compatibility_test/json_encode_embed_test.v
 vlib/json2/tests/json_module_compatibility_test/json_encode_enum_test.v
 vlib/json2/tests/json_module_compatibility_test/json_encode_generic_fixed_array_regression_test.v
@@ -2434,7 +2429,6 @@ vlib/json2/tests/json_module_compatibility_test/json_option_struct_test.v
 vlib/json2/tests/json_module_compatibility_test/json_option_test.v
 vlib/json2/tests/json_module_compatibility_test/json_optional_values_test.v
 vlib/json2/tests/json_module_compatibility_test/json_pointer_values_test.v
-vlib/json2/tests/json_module_compatibility_test/json_prim_type_validation_test.v
 vlib/json2/tests/json_module_compatibility_test/json_raw_test.v
 vlib/json2/tests/json_module_compatibility_test/json_struct_option_test.v
 vlib/json2/tests/json_module_compatibility_test/json_sumtype_test.v

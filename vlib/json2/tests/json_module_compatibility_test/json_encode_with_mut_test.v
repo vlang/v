@@ -1,7 +1,5 @@
 // vtest vflags: -w
 
-module main
-
 import json2
 
 pub enum PlatformType {
