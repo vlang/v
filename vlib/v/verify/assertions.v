@@ -33,7 +33,7 @@ fn (g &Generator) assertion_operand_pure(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
 	return match node.kind {
-		.ident, .int_literal, .bool_literal, .string_literal { true }
+		.ident, .int_literal, .bool_literal, .string_literal, .sizeof_expr { true }
 		.selector, .paren, .cast_expr, .prefix {
 			node.children_count == 1 && g.assertion_operand_pure(g.a.child(node, 0))
 		}
@@ -57,7 +57,7 @@ fn (g &Generator) assertion_operand_constant(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
 	return match node.kind {
-		.int_literal, .bool_literal, .string_literal { true }
+		.int_literal, .bool_literal, .string_literal, .sizeof_expr { true }
 		.paren, .cast_expr, .prefix {
 			node.children_count == 1 && g.assertion_operand_constant(g.a.child(node, 0))
 		}
