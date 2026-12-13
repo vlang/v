@@ -161,13 +161,16 @@ fn test_verify_mac0_rejects_detached_override_of_attached_payload() {
 	}
 }
 
+const test_payload = 'payload'.bytes()
+const key_32_hex = '11'.repeat(32)
+
 fn test_mac0_rejects_undersized_hmac_keys() {
 	algorithms := [Algorithm.hmac_256_64, .hmac_256_256, .hmac_384_384, .hmac_512_512]
 	undersized := [15, 31, 47, 63]
 	for i, alg in algorithms {
 		mut hp := Headers{}
 		hp.algorithm = alg
-		if _ := mac0('payload'.bytes(), Key.symmetric([]u8{len: undersized[i]}), protected: hp) {
+		if _ := mac0(test_payload, Key.symmetric([]u8{len: undersized[i]}), protected: hp) {
 			assert false, '${alg.name()} must reject an undersized key'
 		} else {
 			assert err.msg().contains('key of at least')
@@ -178,16 +181,17 @@ fn test_mac0_rejects_undersized_hmac_keys() {
 fn test_mac0_enforces_key_operations() {
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
-	mut create_key := Key.symmetric([]u8{len: 32, init: 1})
+	key_bytes := []u8{len: 32, init: 1}
+	mut create_key := Key.symmetric(key_bytes)
 	create_key.key_ops = [.mac_verify]
-	if _ := mac0('payload'.bytes(), create_key, protected: hp) {
+	if _ := mac0(test_payload, create_key, protected: hp) {
 		assert false, 'key_ops without mac_create must reject MAC creation'
 	} else {
 		assert err.msg().contains('key_ops')
 	}
 
-	signed := mac0('payload'.bytes(), Key.symmetric([]u8{len: 32, init: 1}), protected: hp)!
-	mut verify_key := Key.symmetric([]u8{len: 32, init: 1})
+	signed := mac0(test_payload, Key.symmetric(key_bytes), protected: hp)!
+	mut verify_key := Key.symmetric(key_bytes)
 	verify_key.key_ops = [.mac_create]
 	if _ := verify_mac0(signed, verify_key) {
 		assert false, 'key_ops without mac_verify must reject MAC verification'
@@ -200,7 +204,7 @@ fn test_mac0_rejects_invalid_header_buckets_on_creation() {
 	key := Key.symmetric([]u8{len: 32, init: 1})
 	mut protected := Headers{}
 	protected.algorithm = .hmac_256_256
-	if _ := mac0('payload'.bytes(), key,
+	if _ := mac0(test_payload, key,
 		protected:   protected
 		unprotected: Headers{
 			algorithm: .hmac_256_256
@@ -213,10 +217,10 @@ fn test_mac0_rejects_invalid_header_buckets_on_creation() {
 }
 
 fn test_unknown_decoded_key_algorithm_remains_constrained() {
-	encoded := hex.decode('a30104031903e8205820' + '11'.repeat(32))!
+	encoded := hex.decode('a30104031903e8205820' + key_32_hex)!
 	key := Key.decode(encoded)!
 	roundtripped := Key.decode(key.encode()!)!
-	if _ := compute_mac(.hmac_256_256, roundtripped, 'payload'.bytes()) {
+	if _ := compute_mac(.hmac_256_256, roundtripped, test_payload) {
 		assert false, 'an unsupported decoded algorithm must not become unconstrained'
 	} else {
 		assert err.msg().contains('unsupported algorithm 1000')
@@ -224,10 +228,10 @@ fn test_unknown_decoded_key_algorithm_remains_constrained() {
 }
 
 fn test_text_decoded_key_algorithm_remains_constrained() {
-	encoded := hex.decode('a301040363666f6f205820' + '11'.repeat(32))!
+	encoded := hex.decode('a301040363666f6f205820' + key_32_hex)!
 	key := Key.decode(encoded)!
 	roundtripped := Key.decode(key.encode()!)!
-	if _ := compute_mac(.hmac_256_256, roundtripped, 'payload'.bytes()) {
+	if _ := compute_mac(.hmac_256_256, roundtripped, test_payload) {
 		assert false, 'a text-valued decoded algorithm must not become unconstrained'
 	} else {
 		assert err.msg().contains('unsupported algorithm "foo"')
@@ -235,7 +239,7 @@ fn test_text_decoded_key_algorithm_remains_constrained() {
 }
 
 fn test_key_decode_preserves_future_and_text_operations() {
-	encoded := hex.decode('a3010404830a1903e866637573746f6d205820' + '11'.repeat(32))!
+	encoded := hex.decode('a3010404830a1903e866637573746f6d205820' + key_32_hex)!
 	key := Key.decode(encoded)!
 	roundtripped := Key.decode(key.encode()!)!
 	roundtripped.check_operation(.mac_verify)!
@@ -249,8 +253,8 @@ fn test_key_decode_preserves_future_and_text_operations() {
 
 fn test_key_decode_rejects_duplicate_operations() {
 	for encoded in [
-		hex.decode('a3010404820a0a205820' + '11'.repeat(32))!,
-		hex.decode('a30104048261616161205820' + '11'.repeat(32))!,
+		hex.decode('a3010404820a0a205820' + key_32_hex)!,
+		hex.decode('a30104048261616161205820' + key_32_hex)!,
 	] {
 		if _ := Key.decode(encoded) {
 			assert false, 'key_ops entries must be unique'
@@ -262,10 +266,10 @@ fn test_key_decode_rejects_duplicate_operations() {
 
 fn test_key_decode_rejects_duplicate_labels() {
 	for encoded in [
-		hex.decode('a301040104205820' + '11'.repeat(32))!,
-		hex.decode('a40104617800617801205820' + '11'.repeat(32))!,
-		hex.decode('a401040305180307205820' + '11'.repeat(32))!,
-		hex.decode('a4010461780078017801205820' + '11'.repeat(32))!,
+		hex.decode('a301040104205820' + key_32_hex)!,
+		hex.decode('a40104617800617801205820' + key_32_hex)!,
+		hex.decode('a401040305180307205820' + key_32_hex)!,
+		hex.decode('a4010461780078017801205820' + key_32_hex)!,
 	] {
 		if _ := Key.decode(encoded) {
 			assert false, 'duplicate COSE_Key labels must be rejected'
@@ -276,7 +280,7 @@ fn test_key_decode_rejects_duplicate_labels() {
 }
 
 fn test_key_decode_rejects_non_label_map_keys() {
-	encoded := hex.decode('a30104205820' + '11'.repeat(32) + '410000')!
+	encoded := hex.decode('a30104205820' + key_32_hex + '410000')!
 	if _ := Key.decode(encoded) {
 		assert false, 'COSE_Key labels must be integers or text strings'
 	} else {
@@ -293,7 +297,7 @@ fn test_key_decode_rejects_symmetric_key_without_material() {
 }
 
 fn test_key_decode_rejects_present_empty_key_ops() {
-	encoded := hex.decode('a301040480205820' + '11'.repeat(32))!
+	encoded := hex.decode('a301040480205820' + key_32_hex)!
 	if _ := Key.decode(encoded) {
 		assert false, 'a present key_ops array must not be empty'
 	} else {
