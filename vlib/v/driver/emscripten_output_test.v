@@ -102,3 +102,23 @@ echo "data companion" > "$stem.data"
 		assert os.read_file(os.join_path(os.dir(output), 'app.wasm'))!.trim_space() == 'wasm companion'
 	}
 }
+
+fn test_late_directory_collision_preserves_previous_wasm() ! {
+	root := os.join_path(os.vtmp_dir(), 'emscripten_previous_${os.getpid()}')
+	stage := os.join_path(root, 'build')
+	output := os.join_path(root, 'output')
+	os.mkdir_all(stage)!
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(os.join_path(output, 'app.data'))!
+	os.write_file(os.join_path(output, 'app.wasm'), 'previous')!
+	os.write_file(os.join_path(stage, 'app.wasm'), 'replacement')!
+	os.write_file(os.join_path(stage, 'app.data'), 'data')!
+	publish_emscripten_companions(os.join_path(stage, 'app.js'), os.join_path(output, 'app.js'),
+		false) or {
+		assert err.msg().contains('output is a directory')
+		assert os.read_file(os.join_path(output, 'app.wasm'))! == 'previous'
+		assert os.read_file(os.join_path(stage, 'app.wasm'))! == 'replacement'
+		return
+	}
+	assert false, 'a directory collision must fail before publication'
+}
