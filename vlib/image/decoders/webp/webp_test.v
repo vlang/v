@@ -33,6 +33,9 @@ fn cmp_rgba(got []u8, want []u8, label string) ! {
 	if got.len != want.len {
 		return error('${label}: len mismatch got ${got.len} want ${want.len}')
 	}
+	if got == want {
+		return
+	}
 	for i in 0 .. want.len {
 		if got[i] != want[i] {
 			return error('${label}: byte ${i} got ${got[i]} want ${want[i]}')
@@ -42,10 +45,22 @@ fn cmp_rgba(got []u8, want []u8, label string) ! {
 
 fn check_golden(name string) ! {
 	data := read_golden(name, 'webp')!
+	defer {
+		// The fixture bytes belong to this comparison.
+		unsafe { data.free() }
+	}
 	want := read_golden(name, 'rgba')!
+	defer {
+		// The reference pixels belong to this comparison.
+		unsafe { want.free() }
+	}
 	w, h := read_meta(name)
 	got := decode(data) or {
 		return error('decode failed for ${name}: ${err}')
+	}
+	defer {
+		// The decoder returns a pixel buffer owned by this comparison.
+		unsafe { got.rgba.free() }
 	}
 	if got.width != w || got.height != h {
 		return error('${name}: size mismatch got ${got.width}x${got.height} want ${w}x${h}')
@@ -158,6 +173,10 @@ fn read_geom_meta(name string) (int, int, Options) {
 
 fn check_geom_golden(name string, base string) ! {
 	data := read_golden(base, 'webp')!
+	defer {
+		// The fixture bytes belong to this comparison.
+		unsafe { data.free() }
+	}
 	want := read_golden(name, 'rgba')!
 	w, h, opts := read_geom_meta(name)
 	got := decode_with(data, opts) or {
@@ -298,6 +317,10 @@ fn free_anim(mut a WebPAnimation) {
 
 fn check_anim_golden(name string) ! {
 	data := read_golden(name, 'webp')!
+	defer {
+		// Keep the fixture bytes through the animation and poster decodes.
+		unsafe { data.free() }
+	}
 	meta := read_anim_meta(name)!
 	mut anim := decode_animation(data) or {
 		return error('decode_animation failed for ${name}: ${err}')
@@ -400,6 +423,10 @@ fn fnv1a64(b []u8) u64 {
 // reference implementation.
 fn test_real_4webp() ! {
 	data := read_golden('4', 'webp')!
+	defer {
+		// This test owns the compressed fixture bytes.
+		unsafe { data.free() }
+	}
 	mut anim := decode_animation(data) or {
 		return error('decode_animation failed for 4.webp: ${err}')
 	}
@@ -426,28 +453,17 @@ fn test_real_4webp() ! {
 			free_anim(mut anim)
 			return error('4.webp frame ${i}: size mismatch')
 		}
-		h := fnv1a64(f.rgba)
 		all = fnv1a64_from(all, f.rgba)
-		match i {
-			0 {
-				if h != u64(12416567360893434606) {
-					free_anim(mut anim)
-					return error('4.webp frame 0 fnv got ${h}')
-				}
-			}
-			33 {
-				if h != u64(5734615764875973948) {
-					free_anim(mut anim)
-					return error('4.webp frame 33 fnv got ${h}')
-				}
-			}
-			99 {
-				if h != u64(8193788520280428117) {
-					free_anim(mut anim)
-					return error('4.webp frame 99 fnv got ${h}')
-				}
-			}
-			else {}
+		expected := match i {
+			0 { u64(12416567360893434606) }
+			33 { u64(5734615764875973948) }
+			99 { u64(8193788520280428117) }
+			else { continue }
+		}
+		h := fnv1a64(f.rgba)
+		if h != expected {
+			free_anim(mut anim)
+			return error('4.webp frame ${i} fnv got ${h}')
 		}
 	}
 	if all != u64(5598144098817850334) {
@@ -461,6 +477,10 @@ fn test_real_4webp() ! {
 // frame of 4.webp and checks each step matches decode_animation.
 fn test_webp_player_4webp() ! {
 	data := read_golden('4', 'webp')!
+	defer {
+		// This test owns the compressed fixture bytes.
+		unsafe { data.free() }
+	}
 	mut anim := decode_animation(data)!
 	mut player := new_webp_player(data)!
 	if player.frame_count() != 100 || player.canvas_width() != 64
@@ -478,7 +498,7 @@ fn test_webp_player_4webp() ! {
 		if rgba.len != anim.frames[i].rgba.len {
 			return error('4.webp player: step ${i} size mismatch')
 		}
-		if fnv1a64(rgba) != fnv1a64(anim.frames[i].rgba) {
+		if rgba != anim.frames[i].rgba {
 			return error('4.webp player: step ${i} content mismatch')
 		}
 	}
@@ -495,7 +515,7 @@ fn test_webp_player_4webp() ! {
 	first := player.step() or {
 		return error('4.webp player: step after reset failed')
 	}
-	if fnv1a64(first) != fnv1a64(anim.frames[0].rgba) {
+	if first != anim.frames[0].rgba {
 		return error('4.webp player: loop did not rewind to frame 0')
 	}
 	player.free()

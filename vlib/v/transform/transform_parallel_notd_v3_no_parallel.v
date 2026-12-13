@@ -874,39 +874,39 @@ struct WorkerScopeFreeArgs {
 // `scopes`. `lo`/`hi` bound the union of the arenas' address ranges: nearly
 // every text lives outside them, so the per-arena search is rarely needed.
 @[inline]
-fn node_has_any_scoped_text(node &flat.Node, scopes []voidptr, lo uint, hi uint) bool {
-	if node.value.len > 0 && text_pointer_in_scopes(node.value.str, scopes, lo, hi) {
+fn node_has_any_scoped_text(node &flat.Node, scopes []voidptr, lo uint, hi uint, mut gap ScopedTextInterval) bool {
+	if node.value.len > 0 && text_pointer_in_scopes(node.value.str, scopes, lo, hi, mut gap) {
 		return true
 	}
 	if node.payload == 0 {
 		return false
 	}
 	payload := node.payload_ptr()
-	if text_pointer_in_scopes(payload, scopes, lo, hi) {
+	if text_pointer_in_scopes(payload, scopes, lo, hi, mut gap) {
 		return true
 	}
 	debugger_types := payload.debugger_value_types.ids
 	if node.kind == .debugger_stmt && debugger_types.len > 0
-		&& text_pointer_in_scopes(debugger_types.data, scopes, lo, hi) {
+		&& text_pointer_in_scopes(debugger_types.data, scopes, lo, hi, mut gap) {
 		return true
 	}
 	call_args := payload.call_type_args.ids
-	if call_args.len > 0 && text_pointer_in_scopes(call_args.data, scopes, lo, hi) {
+	if call_args.len > 0 && text_pointer_in_scopes(call_args.data, scopes, lo, hi, mut gap) {
 		return true
 	}
 	constraints := payload.generic_constraints.ids
-	if constraints.len > 0 && text_pointer_in_scopes(constraints.data, scopes, lo, hi) {
+	if constraints.len > 0 && text_pointer_in_scopes(constraints.data, scopes, lo, hi, mut gap) {
 		return true
 	}
 	params := payload.generic_params
 	if params.len == 0 {
 		return false
 	}
-	if text_pointer_in_scopes(params.data, scopes, lo, hi) {
+	if text_pointer_in_scopes(params.data, scopes, lo, hi, mut gap) {
 		return true
 	}
 	for param in params {
-		if param.len > 0 && text_pointer_in_scopes(param.str, scopes, lo, hi) {
+		if param.len > 0 && text_pointer_in_scopes(param.str, scopes, lo, hi, mut gap) {
 			return true
 		}
 	}
@@ -915,16 +915,37 @@ fn node_has_any_scoped_text(node &flat.Node, scopes []voidptr, lo uint, hi uint)
 
 // Reject pointers outside the union once, before consulting individual arenas.
 @[inline]
-fn text_pointer_in_scopes(ptr voidptr, scopes []voidptr, lo uint, hi uint) bool {
+fn text_pointer_in_scopes(ptr voidptr, scopes []voidptr, lo uint, hi uint, mut gap ScopedTextInterval) bool {
 	addr := uint(ptr)
 	if addr < lo || addr >= hi {
 		return false
 	}
+	if addr >= gap.lo && addr < gap.hi {
+		return false
+	}
+	return scan_text_pointer(ptr, scopes, mut gap)
+}
+
+// Adjacent nodes often borrow text from the same source buffer. Intersect the
+// unowned intervals of all detached arenas so the next address in that gap
+// needs no per-arena lookup. Each scan worker keeps its own interval.
+fn scan_text_pointer(ptr voidptr, scopes []voidptr, mut gap ScopedTextInterval) bool {
+	mut lo := uint(0)
+	mut hi := ~uint(0)
 	for scope in scopes {
-		if transform_scope_owns(scope, ptr) {
+		left, right := transform_scope_unowned_interval(scope, ptr)
+		if left == right {
 			return true
 		}
+		if left > lo {
+			lo = left
+		}
+		if right < hi {
+			hi = right
+		}
 	}
+	gap.lo = lo
+	gap.hi = hi
 	return false
 }
 
@@ -967,9 +988,10 @@ struct NodeTextScanArgs {
 // node_text_scan_range reports whether a node of the range has a text or payload
 // in one of the arenas. It only reads the tree and allocates nothing.
 fn node_text_scan_range(args NodeTextScanArgs) bool {
+	mut gap := ScopedTextInterval{}
 	for idx in args.start .. args.end {
 		node := unsafe { &args.a.nodes[idx] }
-		if node_has_any_scoped_text(node, args.scopes, args.lo, args.hi) {
+		if node_has_any_scoped_text(node, args.scopes, args.lo, args.hi, mut gap) {
 			return true
 		}
 	}
@@ -1021,9 +1043,10 @@ fn scoped_text_scan_thread(arg voidptr) voidptr {
 	flags := unsafe { &u8(a.flags) }
 	scopes := unsafe { &[]voidptr(a.scopes) }
 	lo, hi := scopes_address_range(*scopes)
+	mut gap := ScopedTextInterval{}
 	for idx in a.start .. a.end {
 		node := unsafe { &a.a.nodes[idx] }
-		if node_has_any_scoped_text(node, *scopes, lo, hi) {
+		if node_has_any_scoped_text(node, *scopes, lo, hi, mut gap) {
 			unsafe {
 				flags[idx] = 1
 			}
@@ -2290,8 +2313,14 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 			// write them detaches its own copy first.
 			t.call_param_types_decl_shared = true
 		}
+		// The batch reads this transformer's reflection index for the nodes below
+		// it, instead of indexing the whole arena again in every batch.
+		t.ensure_comptime_method_index()
 		scope := transform_worker_scope_begin(true)
-		mut wast := shared_region_view(t.a, base_nodes, t.a.nodes.cap, base_children, t.a.children.cap)
+		// The batch runs on this thread while this transformer is idle. Most
+		// batches never look up a parent, so the base index is built on demand.
+		mut wast := shared_region_view_lazy_parents(t.a, base_nodes, t.a.nodes.cap, base_children,
+			t.a.children.cap)
 		wast.specialized_fn_nodes = map[int]bool{}
 		mut wtc := t.tc.fork_for_parallel_transform(wast)
 		wtc.ensure_private_transform_signatures()
@@ -2301,12 +2330,17 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		mut w := if t.retain_worker_results {
 			t.fork_worker(wast, wtc)
 		} else {
-			t.fork_worker_with_state(wast, wtc, false, true)
+			// The worker also reads the recorded specialization arguments in place
+			// through its parent, and logs its own additions for the merge below.
+			// A transformer that is itself reading through a parent keeps the copy:
+			// the lookups follow one parent only.
+			t.fork_worker_with_state(wast, wtc, false, !isnil(t.generic_specialization_args_parent))
 		}
 		w.specialization_profile = t.specialization_profile.fork()
 		// Log the worker's writes to the shared nodes below the batch, so that
 		// publication after the batch can skip every node the batch left alone.
 		w.scoped_base_nodes = base_nodes
+		w.inherit_comptime_method_index(t)
 		if param_types_owned && w.call_param_types_decl_shared {
 			// Every specialization registers its declaration, so the worker detaches
 			// the lent declaration parameter maps on its first write. Make that
@@ -2481,7 +2515,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 }
 
 // ScopedTextInterval caches the last address interval known to hold no block
-// of a settled batch arena.
+// of the detached arenas being scanned.
 struct ScopedTextInterval {
 mut:
 	lo uint
@@ -3642,6 +3676,26 @@ fn shared_transform_job_count(n_runtime_jobs int, n_items int, building_v bool) 
 // .nogrow turns a region overflow into a loud panic instead of a realloc that
 // would free the master's live block.
 fn shared_region_view(a &flat.FlatAst, nstart int, nend int, cstart int, cend int) &flat.FlatAst {
+	mut view := shared_region_view_without_parents(a, nstart, nend, cstart, cend)
+	unsafe {
+		mut master := a
+		master.fork_parents_to(mut view, nstart)
+	}
+	return view
+}
+
+// shared_region_view_lazy_parents is shared_region_view for a view that is used on
+// this thread while `a` is idle, so it can take the parent snapshot when it needs it.
+fn shared_region_view_lazy_parents(a &flat.FlatAst, nstart int, nend int, cstart int, cend int) &flat.FlatAst {
+	mut view := shared_region_view_without_parents(a, nstart, nend, cstart, cend)
+	unsafe {
+		mut master := a
+		master.fork_parents_lazily_to(mut view, nstart)
+	}
+	return view
+}
+
+fn shared_region_view_without_parents(a &flat.FlatAst, nstart int, nend int, cstart int, cend int) &flat.FlatAst {
 	mut nodes := []flat.Node{}
 	mut children := []flat.NodeId{}
 	unsafe {
@@ -3657,6 +3711,8 @@ fn shared_region_view(a &flat.FlatAst, nstart int, nend int, cstart int, cend in
 	mut view := &flat.FlatAst{
 		nodes:                         nodes
 		children:                      children
+		guard_exhaustive_match:        a.guard_exhaustive_match
+		batch_renamed_types:           a.batch_renamed_types
 		user_code_start:               a.user_code_start
 		parsed_node_count:             a.parsed_node_count
 		disabled_fns:                  a.disabled_fns
@@ -3664,6 +3720,7 @@ fn shared_region_view(a &flat.FlatAst, nstart int, nend int, cstart int, cend in
 		contextual_anon_struct_types:  a.contextual_anon_struct_types
 		synthesized_anon_struct_types: a.synthesized_anon_struct_types
 		source_files:                  a.source_files
+		cached_header_sources:         a.cached_header_sources
 		template_call_sites:           a.template_call_sites
 		template_actions:              a.template_actions
 		source_buffers:                a.source_buffers
@@ -3673,10 +3730,6 @@ fn shared_region_view(a &flat.FlatAst, nstart int, nend int, cstart int, cend in
 		specialized_fn_nodes:          a.specialized_fn_nodes.clone()
 		specialized_fn_modules:        a.specialized_fn_modules.clone()
 		specialized_fn_files:          a.specialized_fn_files.clone()
-	}
-	unsafe {
-		mut master := a
-		master.fork_parents_to(mut view, nstart)
 	}
 	return view
 }
@@ -4100,6 +4153,15 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 // The borrow-summary body analyses of a compiler-sized program take most of
 // the transform preparation. Below this many candidates a serial pass is cheap.
 const min_borrow_prescan_candidates = 512
+// Each helper forks the checker and the transformer, ~0.5 ms, while a serial
+// pass walks the candidates' declarations at 15-100 ns a node: 0.65 ms for the
+// 44K nodes of regex_test, ~150 ms for the 1.6M of the compiler. Helpers start
+// from this many nodes, and one more for each further share of them.
+const min_borrow_prescan_body_nodes = 131072
+const borrow_prescan_body_nodes_per_job = 65536
+// An appended declaration, which the checker's top-level index does not cover,
+// counts as this many nodes.
+const borrow_prescan_appended_decl_nodes = 64
 // The preparation thread has to finish before markused does, and by the time
 // it gets here the pool phase of markused has ended: the helpers have most of
 // the cores to themselves, and they pull their work from one queue.
@@ -4114,7 +4176,7 @@ struct BorrowPrescanArgs {
 	candidates voidptr // &[]BorrowCandidate
 	items      voidptr // &[]BorrowDeclItem
 	results    voidptr // &[]BorrowBodyResult
-	provenance voidptr // &[][]bool
+	provenance voidptr // &[]CallProvenanceDeclSummary
 	queue      chan int
 mut:
 	scope voidptr
@@ -4130,7 +4192,7 @@ fn borrow_prescan_thread(arg voidptr) voidptr {
 	candidates := unsafe { &[]BorrowCandidate(a.candidates) }
 	items := unsafe { &[]BorrowDeclItem(a.items) }
 	mut results := unsafe { &[]BorrowBodyResult(a.results) }
-	mut provenance := unsafe { &[][]bool(a.provenance) }
+	mut provenance := unsafe { &[]CallProvenanceDeclSummary(a.provenance) }
 	scope := transform_worker_scope_begin(true)
 	w.borrow_param_mentions = &BorrowParamMentions{}
 	for {
@@ -4160,10 +4222,54 @@ fn borrow_prescan_thread(arg voidptr) voidptr {
 // threads before the serial fixed point, with no borrow summary proven: the
 // fixed point reads off each body analysis what the serial one would find (see
 // BorrowBodyResult), and a call-provenance summary reads no other summary.
+// borrow_prescan_body_nodes estimates how many nodes a serial borrow analysis of
+// `candidates` walks: the sizes of their declarations, which own the contiguous
+// node range after the previous top-level node.
+fn (t &Transformer) borrow_prescan_body_nodes(candidates []BorrowCandidate) int {
+	top := t.tc.top_level_idx
+	indexed_end := t.tc.top_level_idx_nodes_len
+	mut nodes := 0
+	mut last_decl := -1
+	for c in candidates {
+		// The candidates of one declaration are listed together.
+		if c.decl == last_decl {
+			continue
+		}
+		last_decl = c.decl
+		if top.len == 0 || c.decl >= indexed_end {
+			nodes += borrow_prescan_appended_decl_nodes
+			continue
+		}
+		mut lo := 0
+		mut hi := top.len
+		for lo < hi {
+			mid := lo + (hi - lo) / 2
+			if int(top[mid]) < c.decl {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		previous := if lo > 0 { int(top[lo - 1]) } else { -1 }
+		nodes += c.decl - previous
+	}
+	return nodes
+}
+
 fn (mut t Transformer) prescan_fixed_array_borrow_bodies(candidates []BorrowCandidate, items []BorrowDeclItem) BorrowPrescan {
-	n_jobs := int_min(runtime.nr_jobs(), max_borrow_prescan_jobs)
-	if n_jobs < 2 || candidates.len < min_borrow_prescan_candidates || isnil(t.tc)
-		|| !t.parallel_enabled || t.var_types.len > 0 || t.smartcast_stack.len > 0 {
+	if candidates.len < min_borrow_prescan_candidates || isnil(t.tc) || !t.parallel_enabled
+		|| t.var_types.len > 0 || t.smartcast_stack.len > 0 {
+		return BorrowPrescan{}
+	}
+	mut n_jobs := int_min(runtime.nr_jobs(), max_borrow_prescan_jobs)
+	if !t.force_borrow_prescan {
+		body_nodes := t.borrow_prescan_body_nodes(candidates)
+		if body_nodes < min_borrow_prescan_body_nodes {
+			return BorrowPrescan{}
+		}
+		n_jobs = int_min(n_jobs, body_nodes / borrow_prescan_body_nodes_per_job)
+	}
+	if n_jobs < 2 {
 		return BorrowPrescan{}
 	}
 	t.tc.freeze_type_cache_for_forks()
@@ -4172,7 +4278,7 @@ fn (mut t Transformer) prescan_fixed_array_borrow_bodies(candidates []BorrowCand
 	// helpers' own (see BorrowPrescan.release), not in the caller's.
 	master_scope := transform_worker_scope_begin(true)
 	mut results := []BorrowBodyResult{len: candidates.len}
-	mut provenance := [][]bool{len: items.len}
+	mut provenance := []CallProvenanceDeclSummary{len: items.len}
 	n_blocks := (items.len + borrow_prescan_block_items - 1) / borrow_prescan_block_items
 	queue := chan int{cap: n_blocks}
 	for block in 0 .. n_blocks {

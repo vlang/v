@@ -185,6 +185,16 @@ pub fn mark_all_used_with_generic_usage(a &flat.FlatAst, tc &types.TypeChecker, 
 	return mark_used_with_test_files(a, tc, file_map, map[string]bool{}, false, true, true, true, unsafe { nil }, unsafe { nil }, false, unsafe { nil }, false)
 }
 
+// mark_used_for_tests_with_generic_usage_cached is the decl_cache variant of
+// mark_used_for_tests_with_generic_usage.
+pub fn mark_used_for_tests_with_generic_usage_cached(a &flat.FlatAst, tc &types.TypeChecker, test_files []string, decl_cache &MarkusedDeclCache) (map[string]bool, bool) {
+	mut file_map := map[string]bool{}
+	for file in test_files {
+		file_map[file] = true
+	}
+	return mark_used_with_test_files(a, tc, file_map, map[string]bool{}, false, true, false, true, unsafe { nil }, unsafe { nil }, false, decl_cache, false)
+}
+
 // mark_used_for_cache roots every concrete function in modules being built for the object cache.
 pub fn mark_used_for_cache(a &flat.FlatAst, tc &types.TypeChecker, test_files []string, source_modules map[string]bool) map[string]bool {
 	used, _ := mark_used_for_cache_with_generic_usage(a, tc, test_files, source_modules)
@@ -199,6 +209,16 @@ pub fn mark_used_for_cache_with_generic_usage(a &flat.FlatAst, tc &types.TypeChe
 		file_map[file] = true
 	}
 	return mark_used_with_test_files(a, tc, file_map, source_modules, true, true, false, true, unsafe { nil }, unsafe { nil }, false, unsafe { nil }, false)
+}
+
+// mark_used_for_cache_with_generic_usage_cached is the decl_cache variant of
+// mark_used_for_cache_with_generic_usage.
+pub fn mark_used_for_cache_with_generic_usage_cached(a &flat.FlatAst, tc &types.TypeChecker, test_files []string, source_modules map[string]bool, decl_cache &MarkusedDeclCache) (map[string]bool, bool) {
+	mut file_map := map[string]bool{}
+	for file in test_files {
+		file_map[file] = true
+	}
+	return mark_used_with_test_files(a, tc, file_map, source_modules, true, true, false, true, unsafe { nil }, unsafe { nil }, false, decl_cache, false)
 }
 
 // mark_used_for_cache_without_generic_detection is the self-host cache variant for inputs
@@ -317,6 +337,7 @@ mut:
 	body_ids                     []int
 	body_modules                 []string
 	body_import_contexts         []int
+	body_in_cached_header        []bool // the declaration's file is a cached module header
 	cache_roots                  []string
 	cached_header_enum_str_roots []u32
 	marked_roots                 []string
@@ -328,21 +349,10 @@ mut:
 
 // build_markused_decl_scan indexes every top-level declaration. Its result is a
 // function of the AST, `tc.top_level_idx`, and the checker's file, module and
-// function-file tables only.
-fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, cache_mode bool, cache_modules map[string]bool) MarkusedDeclScan {
+// function-file tables only. A module cache build adds its roots with
+// markused_cache_roots.
+fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker) MarkusedDeclScan {
 	has_cached_headers := tc.file_modules.keys().any(it.ends_with('.vh'))
-	// A cached module's object calls into the modules it imports, which the program AST
-	// does not show. When such a module is compiled from source instead of cached (a
-	// module's own tests cache only builtin), its functions are roots too; otherwise the
-	// cached object, linked into a dynamically looked up dylib, calls a pruned function.
-	mut cached_header_imports := map[string]bool{}
-	if cache_mode && has_cached_headers {
-		for key, imported in tc.file_imports {
-			if key.all_before('\n').ends_with('.vh') {
-				cached_header_imports[imported] = true
-			}
-		}
-	}
 	mut result := MarkusedDeclScan{
 		fn_decls:                   map[string]FnDeclInfo{}
 		fn_decl_lists:              map[string][]FnDeclInfo{}
@@ -355,6 +365,7 @@ fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, cache_mode b
 		body_ids:                   []int{cap: 8192}
 		body_modules:               []string{cap: 8192}
 		body_import_contexts:       []int{cap: 8192}
+		body_in_cached_header:      []bool{cap: 8192}
 		convergence_index_complete: true
 	}
 	result.import_contexts << map[string]string{}
@@ -454,6 +465,7 @@ fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, cache_mode b
 				result.body_ids << node_idx
 				result.body_modules << fn_decl_module
 				result.body_import_contexts << fn_decl_import_context
+				result.body_in_cached_header << fn_decl_file.ends_with('.vh')
 			}
 			has_dot := node.value.index_u8(`.`) >= 0
 			can_suffix_match := !markused_fn_decl_is_generic_template(node, a)
@@ -491,17 +503,6 @@ fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, cache_mode b
 			if markused_fn_has_attribute(a, node_idx, 'markused') {
 				result.marked_roots << qname
 			}
-			// Cached headers retain bodies only when the warm pass must recreate
-			// generated specializations or closure support symbols. Root those bodies
-			// even though their ordinary caller can live entirely in another cached
-			// object and therefore be invisible to the program AST.
-			cached_header_body := fn_decl_file.ends_with('.vh') && !node.is_mut
-			cached_dependency_body := cached_header_imports[fn_decl_module]
-				&& !fn_decl_file.ends_with('.vh')
-			if cache_mode && node.kind == .fn_decl && node.generic_params().len == 0
-				&& (cache_modules[fn_decl_module] || cached_header_body || cached_dependency_body) {
-				result.cache_roots << qname
-			}
 			if qname != node.value {
 				add_fn_decl_info(mut result.fn_decls, mut result.fn_decl_lists, qname, info, true)
 				if can_suffix_match {
@@ -533,6 +534,42 @@ fn build_markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, cache_mode b
 		}
 	}
 	return result
+}
+
+// markused_cache_roots returns, in declaration order, the functions that a module
+// cache build roots besides the program's own roots.
+fn markused_cache_roots(a &flat.FlatAst, tc &types.TypeChecker, scan &MarkusedDeclScan, cache_modules map[string]bool) []string {
+	// A cached module's object calls into the modules it imports, which the program AST
+	// does not show. When such a module is compiled from source instead of cached (a
+	// module's own tests cache only builtin), its functions are roots too; otherwise the
+	// cached object, linked into a dynamically looked up dylib, calls a pruned function.
+	mut cached_header_imports := map[string]bool{}
+	if tc.file_modules.keys().any(it.ends_with('.vh')) {
+		for key, imported in tc.file_imports {
+			if key.all_before('\n').ends_with('.vh') {
+				cached_header_imports[imported] = true
+			}
+		}
+	}
+	mut roots := []string{}
+	for k, node_idx in scan.body_ids {
+		node := unsafe { &a.nodes[node_idx] }
+		if node.kind != .fn_decl || node.generic_params().len > 0 {
+			continue
+		}
+		fn_decl_module := scan.body_modules[k]
+		in_cached_header := scan.body_in_cached_header[k]
+		// Cached headers retain bodies only when the warm pass must recreate
+		// generated specializations or closure support symbols. Root those bodies
+		// even though their ordinary caller can live entirely in another cached
+		// object and therefore be invisible to the program AST.
+		cached_header_body := in_cached_header && !node.is_mut
+		cached_dependency_body := cached_header_imports[fn_decl_module] && !in_cached_header
+		if cache_modules[fn_decl_module] || cached_header_body || cached_dependency_body {
+			roots << qualify_fn(fn_decl_module, node.value)
+		}
+	}
+	return roots
 }
 
 // MarkusedDeclCache lets a later reachability pass reuse the declaration scan
@@ -591,10 +628,19 @@ fn (cache &MarkusedDeclCache) matches(a &flat.FlatAst, tc &types.TypeChecker) bo
 }
 
 // markused_decl_scan returns the declaration indexes for this pass, reusing or
-// filling `decl_cache` when the caller supplied one.
+// filling `decl_cache` when the caller supplied one. Only the roots of a module
+// cache build depend on the pass.
 fn markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, cache_mode bool, cache_modules map[string]bool, decl_cache &MarkusedDeclCache) MarkusedDeclScan {
-	if isnil(decl_cache) || cache_mode || cache_modules.len > 0 {
-		return build_markused_decl_scan(a, tc, cache_mode, cache_modules)
+	mut scan := markused_shared_decl_scan(a, tc, decl_cache)
+	if cache_mode {
+		scan.cache_roots = markused_cache_roots(a, tc, &scan, cache_modules)
+	}
+	return scan
+}
+
+fn markused_shared_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, decl_cache &MarkusedDeclCache) MarkusedDeclScan {
+	if isnil(decl_cache) {
+		return build_markused_decl_scan(a, tc)
 	}
 	mut cache := unsafe { decl_cache }
 	if cache.matches(a, tc) {
@@ -606,7 +652,7 @@ fn markused_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, cache_mode bool, c
 		cache.release()
 	}
 	scope := markused_worker_scope_begin(true)
-	cache.scan = build_markused_decl_scan(a, tc, false, map[string]bool{})
+	cache.scan = build_markused_decl_scan(a, tc)
 	cache.top_level = tc.top_level_idx.clone()
 	markused_worker_scope_leave(scope)
 	cache.scope = scope
@@ -1097,6 +1143,11 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	mut in_cg := 0
 	mut not_in_cg := 0
 	mut total_callees := 0
+	closure_module := seed_tc.closure_runtime_name('closure')
+	closure_init_name := seed_tc.closure_runtime_name('closure.closure_init')
+	closure_ensure_name := seed_tc.closure_runtime_name('closure.closure_ensure_initialized')
+	closure_init_c_name := markused_c_name(closure_init_name)
+	closure_ensure_c_name := markused_c_name(closure_ensure_name)
 	needs_closure_runtime := if reachable_runtime_helpers {
 		markused_has_closure_runtime_import(a)
 	} else if use_prepared && prepared.needs_closure_runtime {
@@ -1132,9 +1183,9 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		enqueue_detected_runtime_helpers(a, seed_tc, mut used, mut queue)
 	}
 	if !trivial_literal_output && needs_closure_runtime {
-		enqueue('closure.closure_init', mut used, mut queue)
-		enqueue('closure.closure_create_with_data', mut used, mut queue)
-		enqueue('closure.closure_try_destroy', mut used, mut queue)
+		enqueue(seed_tc.closure_runtime_name('closure.closure_init'), mut used, mut queue)
+		enqueue(seed_tc.closure_runtime_name('closure.closure_create_with_data'), mut used, mut queue)
+		enqueue(seed_tc.closure_runtime_name('closure.closure_try_destroy'), mut used, mut queue)
 	}
 	if !trivial_literal_output {
 		enqueue_function_value_selectors(a, seed_collector, fn_decls, has_entry_main, mut used, mut queue)
@@ -1386,12 +1437,12 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		// The runtime state is needed by every entry point of the closure runtime, not only
 		// by `closure_init`: the `closure.Lifetime` API reaches it without any closure.
 		if reachable_runtime_helpers && !reachable_helper_scan.closure_globals_scanned
-			&& name in ['closure.closure_init', 'closure__closure_init',
-				'closure.closure_ensure_initialized', 'closure__closure_ensure_initialized'] {
+			&& (name == closure_init_name || name == closure_init_c_name
+				|| name == closure_ensure_name || name == closure_ensure_c_name) {
 			reachable_helper_scan.closure_globals_scanned = true
 			if reachable_helper_scan.deferred_closure_nodes.len > 0 {
 				reachable_helper_scan.enqueue_nodes(a, tc, reachable_helper_scan.deferred_closure_nodes,
-					[]bool{}, 'closure', map[string]string{}, mut used, mut queue)
+					[]bool{}, closure_module, map[string]string{}, mut used, mut queue)
 			}
 		}
 		if reachable_runtime_helpers && !reachable_helper_scan.map_runtime_enqueued
@@ -1443,9 +1494,9 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 			// the checker per enclosing function) are reachable too -- mark them so they
 			// survive pruning (cgen emits a wrapper that calls them).
 			if mvs := tc.method_values_by_fn[node_key] {
-				enqueue('closure.closure_init', mut used, mut queue)
-				enqueue('closure.closure_create_with_data', mut used, mut queue)
-				enqueue('closure.closure_try_destroy', mut used, mut queue)
+				enqueue(seed_tc.closure_runtime_name('closure.closure_init'), mut used, mut queue)
+				enqueue(seed_tc.closure_runtime_name('closure.closure_create_with_data'), mut used, mut queue)
+				enqueue(seed_tc.closure_runtime_name('closure.closure_try_destroy'), mut used, mut queue)
 				for mkey in mvs {
 					enqueue(mkey, mut used, mut queue)
 					lowered_mv := markused_c_name(mkey)
@@ -1760,6 +1811,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 							enqueue('${flat.source_type_name(iface_name)}.${method}', mut used, mut queue)
 						}
 						if impls := iface_impls[recv] {
+							mut implicit_str_seen := map[u32]bool{}
 							for impl in impls {
 								impl_method := tc.concrete_method_signature_key(impl, method) or {
 									'${flat.source_type_name(impl)}.${method}'
@@ -1770,7 +1822,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 									enqueue(short_impl, mut used, mut queue)
 								}
 								if recv_iface != 0 {
-									enqueue_implicit_interface_str_helpers_for_impl(recv_iface, method, impl, tc, mut used, mut queue)
+									enqueue_implicit_interface_str_helpers_for_impl(recv_iface, method, impl, tc, mut used, mut queue, mut implicit_str_seen)
 								}
 							}
 						}
@@ -1947,6 +1999,7 @@ fn enqueue_used_interface_dispatch_implementers(tc &types.TypeChecker, mut used 
 		}
 		for i in used_methods {
 			method_name := group.methods[i].name
+			mut implicit_str_seen := map[u32]bool{}
 			for impl in impls {
 				for alias in interface_implementer_method_aliases(impl, method_name, tc) {
 					if enqueue(alias, mut used, mut queue) {
@@ -1954,7 +2007,7 @@ fn enqueue_used_interface_dispatch_implementers(tc &types.TypeChecker, mut used 
 					}
 				}
 				enqueue_implicit_interface_str_helpers_for_impl(group.name_id, method_name,
-					impl, tc, mut used, mut queue)
+					impl, tc, mut used, mut queue, mut implicit_str_seen)
 			}
 			scan.processed[group.methods[i].key] = true
 			group.methods[i].done = true
@@ -3334,6 +3387,8 @@ fn test_file_module_name(a &flat.FlatAst, file_node flat.Node) string {
 fn is_test_harness_root_name(name string) bool {
 	return name.starts_with('test_')
 		|| name in ['testsuite_begin', 'testsuite_end', 'before_each', 'after_each']
+		|| name.starts_with('testsuite_begin__batch_file_')
+		|| name.starts_with('testsuite_end__batch_file_')
 }
 
 // is_trivial_literal_output_program reports whether the selected source consists
@@ -3736,7 +3791,7 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 				scan.closure_runtime_enqueued = true
 				for helper in ['closure.closure_init', 'closure.closure_create_with_data',
 					'closure.closure_try_destroy'] {
-					enqueue(helper, mut used, mut queue)
+					enqueue(tc.closure_runtime_name(helper), mut used, mut queue)
 				}
 			}
 		}
@@ -3866,6 +3921,13 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 			.select_stmt {
 				scan.needs_channel_helpers = true
 				scan.needs_channel_select_helpers = true
+			}
+			.ident {
+				// Generic type arguments keep their spelling in source_value, without node.typ.
+				if !scan.needs_channel_helpers && node.source_value != 0
+					&& markused_type_text_is_channel(node.source_value) {
+					scan.needs_channel_helpers = true
+				}
 			}
 			.struct_init {
 				if flat.source_type_shape(node.source_value_id()).has(.channel_type) {
@@ -4129,7 +4191,7 @@ fn markused_is_builtin_closure_global(a &flat.FlatAst, tc &types.TypeChecker, no
 		return false
 	}
 	file := a.source_files[node.pos.id] or { return false }
-	return tc.file_modules[file.name] == 'closure'
+	return tc.file_modules[file.name] == tc.closure_runtime_name('closure')
 		&& os.dir(file.name).replace('\\', '/').ends_with('vlib/builtin/closure')
 }
 
@@ -4785,6 +4847,7 @@ fn enqueue_stringified_type_dependencies(typ types.Type, cur_module string, tc &
 
 fn enqueue_interface_str_methods(iface_name_id u32, tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
 	enqueue('${flat.source_type_name(iface_name_id)}.str', mut used, mut queue)
+	mut implicit_str_seen := map[u32]bool{}
 	for impl in markused_interface_impl_names(iface_name_id, tc) {
 		impl_name := flat.source_type_name(impl)
 		method := '${impl_name}.str'
@@ -4797,11 +4860,13 @@ fn enqueue_interface_str_methods(iface_name_id u32, tc &types.TypeChecker, mut u
 		if short != method {
 			enqueue(short, mut used, mut queue)
 		}
-		enqueue_implicit_interface_str_helpers_for_impl(iface_name_id, 'str', impl, tc, mut used, mut queue)
+		enqueue_implicit_interface_str_helpers_for_impl(iface_name_id, 'str', impl, tc, mut used, mut queue, mut implicit_str_seen)
 	}
 }
 
-fn enqueue_implicit_interface_str_helpers_for_impl(iface_name_id u32, method string, impl_id u32, tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
+// Implementers in one dispatch batch share a fixed type graph. Visit their common
+// dependencies once, keeping the visited set local to this batch.
+fn enqueue_implicit_interface_str_helpers_for_impl(iface_name_id u32, method string, impl_id u32, tc &types.TypeChecker, mut used map[string]bool, mut queue []string, mut seen map[u32]bool) {
 	if method != 'str' || !markused_interface_method_is_plain_str(iface_name_id, tc) {
 		return
 	}
@@ -4809,12 +4874,7 @@ fn enqueue_implicit_interface_str_helpers_for_impl(iface_name_id u32, method str
 	if method_key in tc.fn_param_types || markused_c_name(method_key) in tc.fn_param_types {
 		return
 	}
-	enqueue_implicit_interface_str_helpers(tc.parse_type(impl_id), tc, mut used, mut queue)
-}
-
-fn enqueue_implicit_interface_str_helpers(typ types.Type, tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
-	mut seen := map[u32]bool{}
-	enqueue_implicit_interface_str_helpers_inner(typ, tc, mut used, mut queue, mut seen)
+	enqueue_implicit_interface_str_helpers_inner(tc.parse_type(impl_id), tc, mut used, mut queue, mut seen)
 }
 
 fn markused_interface_method_is_plain_str(iface_name_id u32, tc &types.TypeChecker) bool {
@@ -5407,6 +5467,19 @@ fn (c &CallCollector) struct_decl_info_with_imports(name_id u32, cur_module stri
 		return c.struct_decl_info(resolved, module_name)
 	}
 	return none
+}
+
+// assoc_inits_generic_struct reports whether the `.assoc` node `id`, a struct init that
+// copies another value (`Foo[int]{...base, x: 1}`), makes an instance of a generic struct.
+// It does not spell its type as a struct init does: its checked type names it.
+fn (c &CallCollector) assoc_inits_generic_struct(id flat.NodeId, cur_module string, imports map[string]string) bool {
+	init_type := c.tc.resolve_type(id)
+	syntax := flat.source_type_syntax(init_type.source_type_id())
+	if !syntax.generic_app_valid() {
+		return false
+	}
+	return c.generic_type_base_is_known(syntax.generic_app_base(), cur_module, imports)
+		&& c.parsed_type_uses_concrete_generics(init_type, 0)
 }
 
 fn (c &CallCollector) generic_type_base_is_known(base_id u32, cur_module string, imports map[string]string) bool {
@@ -6430,6 +6503,10 @@ fn (c &CallCollector) collect_calls_with_locals_and_generics(node &flat.Node, cu
 		if detect_generics && !uses_generics && child.kind == .struct_init
 			&& c.generic_type_base_is_known(child.source_value_id(), cur_module, imports)
 			&& c.parsed_type_uses_concrete_generics(c.tc.resolve_type(child_id), 0) {
+			uses_generics = true
+		}
+		if detect_generics && !uses_generics && child.kind == .assoc
+			&& c.assoc_inits_generic_struct(child_id, cur_module, imports) {
 			uses_generics = true
 		}
 		match child.kind {
@@ -9511,62 +9588,34 @@ fn (c &CallCollector) top_level_index_elem_type_name(id flat.NodeId, cur_module 
 	return none
 }
 
-// CallReturnTypeCache memoizes top_level_call_return_type_name.
+// CallReturnTypeCache memoizes recursive calls within one type query. All of
+// those calls use the query's module, imports and local bindings.
 @[heap]
 struct CallReturnTypeCache {
 mut:
-	// types maps a call node, a scope id and unwrap_optional_result to the
-	// call's return type.
-	types map[u64]u32
-	// scopes numbers each distinct module and set of local bindings, so the
-	// bindings are stored once per scope, not once per call.
-	scopes map[string]u32
-	// bases keeps every local type table whose address is part of a scope
-	// alive, so the address is never reused by another table.
-	bases           map[voidptr]bool
-	node_count      int
-	signature_count int
+	types  map[u64]u32
+	active bool
 }
 
-// top_level_call_return_type_name is the return type of a call, cached per call
-// and local scope: resolving a call resolves its receiver, which in a method
-// chain (`a.f(x).f(y).f(z)`) is the previous call, reached here along more than
-// one path, at a cost that would double with each link.
+// top_level_call_return_type_name resolves a call. Resolving the receiver of
+// a generic method can reach the same nested call from both type inference and
+// method lookup, so keep its result for the duration of the query.
 fn (c &CallCollector) top_level_call_return_type_name(call_id flat.NodeId, cur_module string, imports map[string]string, local_values map[string]bool, local_types flat.TypeTextBindings, unwrap_optional_result bool) u32 {
 	if isnil(c.call_return_cache) {
 		return c.top_level_call_return_type_name_uncached(call_id, cur_module, imports, local_values,
 			local_types, unwrap_optional_result)
 	}
 	mut cache := unsafe { &CallReturnTypeCache(c.call_return_cache) }
-	// A late body check may publish generated declarations, and a call that
-	// did not resolve before may resolve now: start again, as
-	// receiver_method_module does.
-	if cache.node_count != c.a.nodes.len || cache.signature_count != c.tc.fn_ret_types.len {
-		cache.types.clear()
-		cache.scopes.clear()
-		cache.bases.clear()
-		cache.node_count = c.a.nodes.len
-		cache.signature_count = c.tc.fn_ret_types.len
-	}
-	// The scope names every local value and type binding. Two scopes that
-	// list the same names in a different order only miss the cache.
-	mut scope := '${cur_module}|${voidptr(local_types.base)}'
-	for name, visible in local_values {
-		scope += '|${name}:${visible}'
-	}
-	scope += '|'
-	for name, id in local_types.ids {
-		scope += '|${name}=${id}'
-	}
-	scope_id := cache.scopes[scope] or {
-		fresh := u32(cache.scopes.len)
-		cache.scopes[scope] = fresh
-		if !isnil(local_types.base) {
-			cache.bases[voidptr(local_types.base)] = true
+	if !cache.active {
+		cache.active = true
+		defer {
+			cache.active = false
+			cache.types.clear()
 		}
-		fresh
+		return c.top_level_call_return_type_name_uncached(call_id, cur_module, imports, local_values,
+			local_types, unwrap_optional_result)
 	}
-	key := (u64(u32(int(call_id))) << 32) | (u64(scope_id) << 1) | u64(unwrap_optional_result)
+	key := (u64(u32(call_id)) << 1) | u64(unwrap_optional_result)
 	if cached := cache.types[key] {
 		return cached
 	}
@@ -10829,8 +10878,8 @@ fn (c &CallCollector) has_receiver_method(method string) bool {
 	// Use the same complete declaration index as checker receiver-method queries.
 	// Incomplete manually built views and the compatibility switch keep the scan.
 	return !c.tc.method_suffix_prescreen || c.tc.top_level_idx.len == 0
-		|| method in c.tc.receiver_method_suffix_index
-		|| '@${method}' in c.tc.receiver_method_suffix_index
+		|| c.tc.has_receiver_method_suffix(method)
+		|| c.tc.has_receiver_method_suffix('@${method}')
 }
 
 fn (c &CallCollector) receiver_type_name(base_id flat.NodeId, cur_module string, imports map[string]string, local_values map[string]bool, local_types flat.TypeTextBindings) u32 {

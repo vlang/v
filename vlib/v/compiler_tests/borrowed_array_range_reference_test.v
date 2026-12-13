@@ -8,30 +8,23 @@ struct BorrowedRangeRejection {
 	expected string
 }
 
-fn test_borrowed_array_references_preserve_owners_and_parameter_headers() {
-	root := os.join_path(os.vtmp_dir(), 'borrowed_array_references_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, '@[has_globals]
-module main
-
-__global global_bytes = [u8(5), 6, 7]
+fn borrowed_array_range_fixture() string {
+	return '__global global_bytes = [u8(5), 6, 7]
 
 struct Buffer implements IClone {
 mut:
  bytes []u8
 }
 
-fn (value &^a Buffer) buffer[^a](start int, end int) &^a []u8 {
+fn (value &\'a Buffer) buffer[\'a](start int, end int) &\'a []u8 {
  return &value.bytes[start..end]
 }
 
-fn (mut value ^a Buffer) free_buffer[^a](start int) &^a []u8 {
+fn (mut value \'a Buffer) free_buffer[\'a](start int) &\'a []u8 {
  return &value.bytes[start..]
 }
 
-fn forwarded[^a](value &^a Buffer, start int, end int) &^a []u8 {
+fn forwarded[\'a](value &\'a Buffer, start int, end int) &\'a []u8 {
  return value.buffer(start, end)
 }
 
@@ -119,10 +112,10 @@ fn fill(mut dst []u8) {
  assert dst.len == 101
  assert dst[0] == 9
 }
-fn parameter_reference[^a](mut values ^a []u8) &^a []u8 { return &values }
+fn parameter_reference[\'a](mut values \'a []u8) &\'a []u8 { return &values }
 struct Resource implements IClone, Drop { value int }
 fn (mut value Resource) drop() {}
-fn resource_reference[^a](mut values ^a []Resource) &^a []Resource { return &values }
+fn resource_reference[\'a](mut values \'a []Resource) &\'a []Resource { return &values }
 fn fill_slice(mut dst []u8) {
  dst_ptr := &dst
  callback := fn [dst_ptr] () { unsafe { (*dst_ptr)[0] = u8(8) } }
@@ -155,32 +148,53 @@ fn check_parameter_header() {
  assert resources[0].value == 1
 }
 
-fn main() {
+fn check_array_ranges() {
  check_range_owner()
  println("range owner")
  check_parameter_header()
  println("parameter header")
 }
-')!
+'
+}
+
+fn test_borrowed_array_and_string_range_references() {
+	root := os.join_path(os.vtmp_dir(), 'borrowed_range_references_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, '@[has_globals]\nmodule main\n\nimport os\n\n' +
+		borrowed_array_range_fixture() + '\n' + borrowed_string_range_fixture())!
 	for mode in [['-no-parallel'], []string{}] {
 		name := if mode.len > 0 { 'program_serial' } else { 'program_parallel' }
 		output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
 		compile := os.exec([...borrowed_range_compiler_args, '-cc', 'clang', ...mode, '-o', output,
 			source])
 		assert compile.exit_code == 0, '${mode}: ${compile.output}'
+		array_run := os.exec([output, 'arrays'])
+		assert array_run.exit_code == 0, '${mode}: ${array_run.output}'
+		assert array_run.output.trim_space().split_into_lines() == ['range owner', 'parameter header'], '${mode}: ${array_run.output}'
 		run := os.exec([output])
 		assert run.exit_code == 0, '${mode}: ${run.output}'
-		assert run.output.trim_space().split_into_lines() == ['range owner', 'parameter header'], '${mode}: ${run.output}'
+		assert run.output.trim_space().split_into_lines() == ['headers', 'evaluation order'], '${mode}: ${run.output}'
+		valid := os.exec([output, '1', '3'])
+		assert valid.exit_code == 0, '${mode}: ${valid.output}'
+		assert valid.output.trim_space() == 'bounds', '${mode}: ${valid.output}'
+		for bounds in [[-1, 2], [0, 5], [3, 2], [5, 5], [0, -1]] {
+			start, end := bounds[0], bounds[1]
+			invalid := os.exec([output, start.str(), end.str()])
+			assert invalid.exit_code != 0, '${mode}: ${bounds}: ${invalid.output}'
+			assert invalid.output.contains('substr(${start}, ${end}) out of bounds (len=4) s=abcd'), '${mode}: ${bounds}: ${invalid.output}'
+		}
 	}
 }
 
-fn test_borrowed_array_and_string_ranges_cannot_escape_local_owners() {
-	root := os.join_path(os.vtmp_dir(), 'borrowed_range_local_owner_${os.getpid()}')
+fn test_borrowed_ranges_reject_local_escapes_and_live_loan_mutations() {
+	root := os.join_path(os.vtmp_dir(), 'borrowed_range_rejections_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	cases := [
-		'fn escaped[^a]() &^a []u8 { values := [u8(1), 2]; return &values[1..] }',
-		'fn escaped[^a](values []u8) &^a []u8 { return &values[1..] }',
+		"fn escaped['a]() &'a []u8 { values := [u8(1), 2]; return &values[1..] }",
+		"fn escaped['a](values []u8) &'a []u8 { return &values[1..] }",
 		'fn parameter_reference(mut values []u8) &[]u8 { return &values }
 fn escaped() &[]u8 { mut values := [u8(1), 2]; return parameter_reference(mut values) }',
 		'fn parameter_reference(mut values []u8) &[]u8 { return &values }
@@ -201,24 +215,25 @@ fn escaped() &[]string { mut owner := ["first".to_owned(), "second".to_owned()];
 fn (mut value Resource) drop() {}
 fn parameter_reference(mut values []Resource) &[]Resource { return &values }
 fn escaped() &[]Resource { mut values := [Resource{1}, Resource{2}]; return parameter_reference(mut values) }',
-		'fn escaped[^a]() &^a []u8 { values := [u8(1), 2]; view := &values[1..]; return view }',
-		'fn escaped[^a]() &^a []u8 { values := [u8(1), 2]; return &(values[1..]) }',
-		'fn escaped[^a](choose bool) &^a []u8 { values := [u8(1), 2]; return if choose { &values[1..] } else { &values[..] } }',
-		'struct Resource implements IClone, Drop { value int }
+		"fn escaped['a]() &'a []u8 { values := [u8(1), 2]; view := &values[1..]; return view }",
+		"fn escaped['a]() &'a []u8 { values := [u8(1), 2]; return &(values[1..]) }",
+		"fn escaped['a](choose bool) &'a []u8 { values := [u8(1), 2]; return if choose { &values[1..] } else { &values[..] } }",
+		"struct Resource implements IClone, Drop { value int }
 fn (mut value Resource) drop() {}
-fn escaped[^a]() &^a []Resource { values := [Resource{1}, Resource{2}]; return &values[1..] }',
-		'struct Resource implements IClone, Drop { value int }
+fn escaped['a]() &'a []Resource { values := [Resource{1}, Resource{2}]; return &values[1..] }",
+		"struct Resource implements IClone, Drop { value int }
 fn (mut value Resource) drop() {}
-fn escaped[^a](values []Resource) &^a []Resource { return &values[1..] }',
-		'fn escaped[^a]() &^a string { value := "ab".repeat(3); return &value[1..] }',
-		'fn escaped[^a](value string) &^a string { return &value[1..] }',
+fn escaped['a](values []Resource) &'a []Resource { return &values[1..] }",
+		'fn escaped[\'a]() &\'a string { value := "ab".repeat(3); return &value[1..] }',
+		"fn escaped['a](value string) &'a string { return &value[1..] }",
 		'fn escaped(choose bool) &string { return if choose { local := "abcdef".to_owned(); &local[1..] } else { local := "ghijkl".to_owned(); &local[1..] } }',
 		'fn escaped(choose bool) &string { return match choose { true { local := "abcdef".to_owned(); &local[1..] } false { local := "ghijkl".to_owned(); &local[1..] } } }',
 	]
-	check_borrowed_range_rejections(root, cases.map(BorrowedRangeRejection{
+	escapes := cases.map(BorrowedRangeRejection{
 		source:   it + '\nfn main() {}\n'
 		expected: 'cannot return a reference to local storage'
-	}))!
+	})
+	check_borrowed_range_rejections(root, [...escapes, ...borrowed_range_source_loan_rejections()])!
 }
 
 fn check_borrowed_range_rejections(root string, cases []BorrowedRangeRejection) ! {
@@ -247,7 +262,9 @@ fn check_borrowed_range_rejections(root string, cases []BorrowedRangeRejection) 
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')!
 	for mode in modes {
-		compile := os.exec([...borrowed_range_compiler_args, ...mode, '-check', root])
+		// A single check must report every fixture's error past the default display limit.
+		compile := os.exec([...borrowed_range_compiler_args, ...mode, '-message-limit', '100',
+			'-check', root])
 		assert compile.exit_code != 0, '${mode}: ${compile.output}'
 		diagnostics := compile.output.split_into_lines().filter(it.contains('error: '))
 		for i, case in cases {
@@ -257,36 +274,23 @@ fn check_borrowed_range_rejections(root string, cases []BorrowedRangeRejection) 
 	}
 }
 
-fn test_borrowed_string_ranges_preserve_headers_bounds_and_evaluation_order() {
-	root := os.join_path(os.vtmp_dir(), 'borrowed_string_ranges_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, '@[has_globals]
-module main
-
-import os
-
-__global calls = 0
+fn borrowed_string_range_fixture() string {
+	return '__global calls = 0
 __global ordered_text = "abcdef"
 fn source() &string { assert calls == 0; calls++; return &ordered_text }
 fn ordered_start() int { assert calls == 1; calls++; return 1 }
 fn ordered_end() int { assert calls == 2; calls++; return 4 }
 
-fn split[^a](text &^a string) []&^a string {
- mut result := []&^a string{}
+fn split[\'a](text &\'a string) []&\'a string {
+ mut result := []&\'a string{}
  for start in [0, 4] {
   end := if start == 0 { 4 } else { text.len }
   result << &(*text)[start..end]
  }
  return result
 }
-fn header_view[^a](text &^a string, start int, end int) &^a string {
+fn header_view[\'a](text &\'a string, start int, end int) &\'a string {
  return &((*text)[start..end])
-}
-fn disturb_stack(seed int) int {
- values := [seed, seed + 1, seed + 2, seed + 3]!
- return values[0] + values[3]
 }
 fn check_headers() {
  text := "abc\\nxyz".to_owned()
@@ -330,6 +334,10 @@ fn check_evaluation_order() {
 }
 
 fn main() {
+ if os.args.len == 2 && os.args[1] == "arrays" {
+  check_array_ranges()
+  return
+ }
  if os.args.len == 1 {
   check_headers()
   println("headers")
@@ -340,32 +348,10 @@ fn main() {
   println("bounds")
  }
 }
-')!
-	for mode in [['-no-parallel'], []string{}] {
-		name := if mode.len > 0 { 'program_serial' } else { 'program_parallel' }
-		output := os.join_path(root, name + $if windows { '.exe' } $else { '' })
-		compile := os.exec([...borrowed_range_compiler_args, '-cc', 'clang', ...mode, '-o', output,
-			source])
-		assert compile.exit_code == 0, '${mode}: ${compile.output}'
-		run := os.exec([output])
-		assert run.exit_code == 0, '${mode}: ${run.output}'
-		assert run.output.trim_space().split_into_lines() == ['headers', 'evaluation order'], '${mode}: ${run.output}'
-		valid := os.exec([output, '1', '3'])
-		assert valid.exit_code == 0, '${mode}: ${valid.output}'
-		assert valid.output.trim_space() == 'bounds', '${mode}: ${valid.output}'
-		for bounds in [[-1, 2], [0, 5], [3, 2], [5, 5], [0, -1]] {
-			start, end := bounds[0], bounds[1]
-			invalid := os.exec([output, start.str(), end.str()])
-			assert invalid.exit_code != 0, '${mode}: ${bounds}: ${invalid.output}'
-			assert invalid.output.contains('substr(${start}, ${end}) out of bounds (len=4) s=abcd'), '${mode}: ${bounds}: ${invalid.output}'
-		}
-	}
+'
 }
 
-fn test_borrowed_string_ranges_keep_source_loans_live() {
-	root := os.join_path(os.vtmp_dir(), 'borrowed_string_range_loan_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
+fn borrowed_range_source_loan_rejections() []BorrowedRangeRejection {
 	mut cases := []BorrowedRangeRejection{}
 	for mutation, expected in {
 		'text = "replacement".to_owned()': 'cannot assign to `text` because `text[1]` is borrowed by `view`'
@@ -380,14 +366,6 @@ fn main() {
 '
 		cases << BorrowedRangeRejection{fixture, expected}
 	}
-	check_borrowed_range_rejections(root, cases)!
-}
-
-fn test_mixed_mutable_array_reference_returns_keep_source_loans_live() {
-	root := os.join_path(os.vtmp_dir(), 'borrowed_array_range_loan_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	mut cases := []BorrowedRangeRejection{}
 	for argument in ['owner', 'owner[..]'] {
 		for mutation in ['drop_owned(owner)', 'owner = ["replacement".to_owned()]'] {
 			fixture := 'fn choose_view(mut values []string, whole bool) &[]string {
@@ -404,5 +382,5 @@ fn main() {
 			cases << BorrowedRangeRejection{fixture, 'borrowed by `result`'}
 		}
 	}
-	check_borrowed_range_rejections(root, cases)!
+	return cases
 }

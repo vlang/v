@@ -395,16 +395,8 @@ jobs:
           persist-credentials: false
       - name: Prepare private tool cache
         run: .\.github\workflows\setup_windows_tool_cache.ps1
-      - name: Build
-        run: |
-          .\makev.bat -gcc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\v.exe symlink
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Prepare optimized V compiler
         uses: ./.github/actions/setup-v
-        with:
-          symlink: 'false'
       - name: Install dependencies
         run: |
           v retry -- v setup-freetype
@@ -437,18 +429,10 @@ jobs:
           persist-credentials: false
       - name: Prepare private tool cache
         run: .\.github\workflows\setup_windows_tool_cache.ps1
-      - name: Build
+      - name: Prepare optimized V compiler
         if: ${{ success() && !cancelled() && steps.uses_checkout_v7.outcome == 'success' }}
         id: build
-        run: |
-          .\makev.bat -gcc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\v.exe symlink
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Prepare optimized V compiler
         uses: ./.github/actions/setup-v
-        with:
-          symlink: 'false'
       - name: Legacy gg import multiwindow isolation
         id: legacy_gg_import_multiwindow_isolation
         if: ${{ success() && !cancelled() && steps.build.outcome == 'success' }}

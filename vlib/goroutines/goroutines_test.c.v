@@ -184,8 +184,9 @@ fn test_scheduler_init() {
 
 // Test goroutine ID allocation
 fn test_goid_allocation() {
-	id1 := assign_goid()
-	id2 := assign_goid()
+	mut pp := get_current_p()
+	id1 := assign_goid(mut pp)
+	id2 := assign_goid(mut pp)
 	// IDs should be unique and increasing
 	assert id2 > id1
 }
@@ -287,15 +288,11 @@ fn test_goroutine_reuse_chain() {
 		time.sleep(10 * time.millisecond)
 	}
 	assert n == chain_length
-	// Every link is recorded in allgs; reused goroutines appear there more than once.
-	mut distinct := map[u64]bool{}
+	// The registry tracks allocations. Reused goroutines need no new entry.
 	allgs_mu.acquire()
-	assert allgs.len - first == chain_length
-	for i in first .. allgs.len {
-		distinct[u64(voidptr(allgs[i]))] = true
-	}
+	allocated := allgs.len - first
 	allgs_mu.release()
-	assert distinct.len < chain_length / 2
+	assert allocated < chain_length / 2
 }
 
 struct RendezvousStress {

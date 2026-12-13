@@ -1,6 +1,7 @@
 module types
 
 import os
+import v.flat
 
 // Scope represents scope data used by types. Bindings are keyed by the
 // interned id of their name (see flat.Node.name), as Odin's ScopeMap is keyed
@@ -27,6 +28,19 @@ pub mut:
 	storage_keys     []string
 	next_generation  int
 	lifetime         int
+	// module_name is the module whose code this scope belongs to; child scopes inherit it.
+	module_name string
+	// module_globals lists the global names that several modules declare. Only the file
+	// scope has it: a bare lookup of such a name resolves to the global of the looking
+	// scope's module, bound in the file scope under its qualified name.
+	module_globals &ScopeModuleGlobals = unsafe { nil }
+}
+
+// ScopeModuleGlobals holds the global names that several modules declare.
+@[heap]
+pub struct ScopeModuleGlobals {
+pub mut:
+	names map[string]bool
 }
 
 pub struct ScopeBindingOwner {
@@ -69,9 +83,6 @@ fn (s &Scope) own_binding_index(id u32) int {
 	if s.ids.len <= scope_linear_names {
 		return s.scan_own_binding_index(id)
 	}
-	$if ownership ? {
-		return s.scan_own_binding_index(id)
-	}
 	if i := s.name_indexes[id] {
 		return i
 	}
@@ -112,6 +123,7 @@ pub fn new_scope(parent &Scope) &Scope {
 			parent:          parent
 			fast_lookup:     scope_fast_lookup_enabled
 			fast_generation: 1
+			module_name:     if parent != nil { parent.module_name } else { '' }
 		}
 	}
 }
@@ -120,6 +132,7 @@ pub fn new_scope(parent &Scope) &Scope {
 // backing storage capacity so reuse does not reallocate.
 pub fn (mut s Scope) reset(parent &Scope) {
 	s.parent = parent
+	s.module_name = if parent != unsafe { nil } { parent.module_name } else { '' }
 	s.names.clear()
 	s.ids.clear()
 	s.types.clear()
@@ -157,6 +170,15 @@ fn (s &Scope) binding_scope(id u32, stop &Scope) (&Scope, int) {
 		if scope.name_mask & bit != 0 {
 			i := scope.own_binding_index(id)
 			if i >= 0 {
+				if scope.module_globals != unsafe { nil } && s.module_name.len > 0 {
+					name := scope.names[i]
+					if scope.module_globals.names[name] {
+						qualified := scope.own_binding_index(flat.source_type_id('${s.module_name}.${name}'))
+						if qualified >= 0 {
+							return scope, qualified
+						}
+					}
+				}
 				return scope, i
 			}
 		}
@@ -167,7 +189,12 @@ fn (s &Scope) binding_scope(id u32, stop &Scope) (&Scope, int) {
 
 // contains_id reports whether this scope or a parent binds the name `id`.
 pub fn (s &Scope) contains_id(id u32) bool {
-	_, i := s.binding_scope(id, unsafe { nil })
+	return s.contains_before_id(id, unsafe { nil })
+}
+
+// contains_before_id reports whether a scope below stop binds the given name.
+pub fn (s &Scope) contains_before_id(id u32, stop &Scope) bool {
+	_, i := s.binding_scope(id, stop)
 	return i >= 0
 }
 
@@ -214,7 +241,7 @@ pub fn (s &Scope) lookup_owner_id(id u32) ?ScopeBindingOwner {
 		generation:  if i < scope.generations.len { scope.generations[i] } else { 0 }
 		lifetime:    scope.lifetime
 		name:        scope.names[i]
-		name_id:     id
+		name_id:     scope.ids[i]
 		storage_key: scope.storage_keys[i]
 	}
 }
@@ -403,14 +430,12 @@ pub fn (mut s Scope) insert_with_owner_id(id u32, name string, typ Type) ScopeBi
 	s.types << typ
 	s.name_mask |= scope_id_bit(id)
 	index := s.ids.len - 1
-	$if !ownership ? {
-		if index == scope_linear_names {
-			for i, bound in s.ids {
-				s.name_indexes[bound] = i
-			}
-		} else if index > scope_linear_names {
-			s.name_indexes[id] = index
+	if index == scope_linear_names {
+		for i, bound in s.ids {
+			s.name_indexes[bound] = i
 		}
+	} else if index > scope_linear_names {
+		s.name_indexes[id] = index
 	}
 	s.remember_fast_binding(id, index)
 	mut generation := 0

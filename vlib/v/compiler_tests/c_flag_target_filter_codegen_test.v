@@ -79,7 +79,7 @@ fn test_objective_c_flags_are_applied_to_standalone_build() {
 	bin := os.join_path(root, 'v3_objective_c_flag_input')
 	compile := os.exec([@VEXE, '-no-memory-limit', '-showcc', '-b', 'c', '-o', bin, '${src}'])
 	assert compile.exit_code == 0, compile.output
-	cc_lines := compile.output.split_into_lines().filter(it.contains('  > '))
+	cc_lines := compile.output.split_into_lines().filter(it.starts_with('  > ') && !it.starts_with('  > mv '))
 	assert cc_lines.len == 1, compile.output
 	cc_line := cc_lines[0]
 	assert cc_line.contains('-fobjc-arc'), cc_line

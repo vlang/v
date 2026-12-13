@@ -1,14 +1,16 @@
-module c
-
 import os
+import v.cmdexec
 
-fn testsuite_begin() {
-	// The MSVC that a Windows job selects through VFLAGS cannot target Linux or macOS,
-	// and with it Windows C includes the SDK instead of the headerless declarations
-	// this file checks; let these builds use the default compiler.
-	if os.getenv('VFLAGS').contains('msvc') {
-		os.unsetenv('VFLAGS')
+// The headerless and non-Windows probes use the default compiler when MSVC is inherited.
+fn winapi_names_compile(args []string) os.Result {
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
 	}
+	return cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
 }
 
 // winapi_names_project writes a program that links C functions of its own which
@@ -51,7 +53,7 @@ fn test_program_owned_winapi_names_keep_their_meaning_off_windows() {
 	source := os.join_path(root, 'main.v')
 	for target_os in ['linux', 'macos'] {
 		c_source := os.join_path(root, '${target_os}.c')
-		result := os.exec([@VEXE, '-nocache', '-os', target_os, '-gc', 'none', '-o', c_source,
+		result := winapi_names_compile(['-nocache', '-os', target_os, '-gc', 'none', '-o', c_source,
 			source])
 		assert result.exit_code == 0, result.output
 		generated := os.read_lines(c_source)!
@@ -97,14 +99,14 @@ fn main() {
 			program
 		})!
 		c_source := os.join_path(root, 'windows_${with_headers}.c')
-		mut args := [@VEXE, '-nocache', '-os', 'windows', '-gc', 'none']
+		mut args := ['-nocache', '-os', 'windows', '-gc', 'none']
 		if !with_headers {
 			// The Windows overflow reporter includes the SDK; disable it to exercise
 			// the headerless declarations independently of that runtime helper.
 			args << ['-d', 'no_segfault_handler']
 		}
 		args << ['-o', c_source, source]
-		result := os.exec(args)
+		result := winapi_names_compile(args)
 		assert result.exit_code == 0, result.output
 		generated := os.read_lines(c_source)!
 		for declaration in ['void WINAPI Sleep(u32 ms);', 'i32 WINAPI CloseHandle(void* handle);',
@@ -134,12 +136,12 @@ fn test_program_links_its_own_c_functions_named_like_win32_apis() {
 	// Windows guards, or compiling the generated C loses their prototypes.
 	for mode in ['native', 'cross'] {
 		executable := os.join_path(root, 'program_${mode}')
-		mut args := [@VEXE, '-nocache', '-gc', 'none']
+		mut args := ['-nocache', '-gc', 'none']
 		if mode == 'cross' {
 			args << '-cross'
 		}
 		args << ['-o', executable, os.join_path(root, 'main.v')]
-		build := os.exec(args)
+		build := winapi_names_compile(args)
 		assert build.exit_code == 0, '${mode}: ${build.output}'
 		run := os.exec([executable])
 		assert run.exit_code == 0, '${mode}: ${run.output}'

@@ -121,7 +121,11 @@ module ecdsa
 
 #flag @VEXEROOT/thirdparty/mbedtls/library/entropy.o
 
-#flag @VEXEROOT/thirdparty/mbedtls/library/entropy_poll.o
+$if windows && tinyc {
+	#flag @VEXEROOT/vlib/net/mbedtls/entropy_poll_windows_tcc.o
+} $else {
+	#flag @VEXEROOT/thirdparty/mbedtls/library/entropy_poll.o
+}
 
 #flag @VEXEROOT/thirdparty/mbedtls/library/error.o
 

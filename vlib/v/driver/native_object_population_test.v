@@ -29,7 +29,7 @@ fn run_native_object_population_helper(root string) {
 	// Exercise the cache's lock and publication protocol with an instrumented compiler.
 	object := compile_c_object_with_manifest(os.join_path(root, 'probe.o'), os.join_path(root,
 		'probe.c'), os.join_path(root, 'cc'), ['-std=c11', '-w', '-x', 'c'], pref.host_target(),
-		root, '', mut stats) or {
+		root, '', false, mut stats) or {
 		eprintln(err)
 		exit(1)
 	}
@@ -181,7 +181,7 @@ done
 	os.chmod(compiler, 0o755)!
 	mut stats := CObjectCacheStats{}
 	object := compile_c_object_with_manifest(os.join_path(root, 'helper.o'), source, compiler,
-		['-x', 'c'], pref.host_target(), root, cache, mut stats)!
+		['-x', 'c'], pref.host_target(), root, cache, false, mut stats)!
 	assert stats.input_snapshot_races == 1
 	assert os.dir(object) == root
 	assert os.walk_ext(cache, '.o').len == 0

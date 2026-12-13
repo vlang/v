@@ -1,0 +1,46 @@
+module main
+
+type Value = Empty | Function
+
+struct Empty {}
+
+struct Function {
+	params []Value
+	flags  []bool
+}
+
+fn transform(value Value) Value {
+	return match value {
+		Function {
+			Value(Function{
+				params: value.params.map(transform(it))
+				flags:  value.flags
+			})
+		}
+		else { value }
+	}
+}
+
+fn main() {
+	input := Value(Function{
+		params: [Value(Empty{}), Value(Function{params: [Value(Empty{})], flags: [true]})]
+		flags:  [false, true]
+	})
+	output := transform(input)
+	match output {
+		Function {
+			assert output.params.len == 2
+			assert output.flags == [false, true]
+			inner := output.params[1]
+			match inner {
+				Function {
+					assert inner.params.len == 1
+					assert inner.flags == [true]
+				}
+				else { assert false }
+			}
+		}
+		else { assert false }
+	}
+	println("nested collections")
+}

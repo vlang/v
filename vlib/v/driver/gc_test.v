@@ -91,6 +91,25 @@ fn test_v3_gc_is_disabled_for_cross_compilation() {
 	}
 }
 
+fn test_v3_gc_keeps_bundled_boehm_for_macos_linux_amd64_cross_builds() {
+	host := pref.host_target()
+	for mode in ['', 'boehm', 'boehm_full_opt'] {
+		expected := host.os == 'macos'
+		assert v3_gc_cross_builds_bundled_boehm('linux', 'amd64', 'c', mode) == expected
+		if expected {
+			assert !v3_gc_is_disabled(false, false, 'linux', 'amd64', 'c', mode)
+		}
+		// Only the C backend compiles the collector source with the sysroot.
+		assert !v3_gc_cross_builds_bundled_boehm('linux', 'amd64', 'fastc', mode)
+		assert !v3_gc_cross_builds_bundled_boehm('linux', 'arm64', 'c', mode)
+		assert !v3_gc_cross_builds_bundled_boehm('windows', 'amd64', 'c', mode)
+		// An explicit -cross C output build still leaves the collector out.
+		assert v3_gc_is_disabled(false, true, 'linux', 'amd64', 'c', mode)
+	}
+	assert !v3_gc_cross_builds_bundled_boehm('linux', 'amd64', 'c', 'none')
+	assert !v3_gc_cross_builds_bundled_boehm('linux', 'amd64', 'c', 'vgc')
+}
+
 fn test_v3_gc_is_disabled_for_arm64_unless_boehm_on_macos() {
 	host := pref.host_target()
 	// The default stays the libc allocator; Boehm has to be asked for.

@@ -22,8 +22,12 @@ fn test_macos_steps_are_the_commands_that_are_run() {
 }
 
 fn test_windows_manifest_step_names_the_sidecar_and_the_action() {
-	assert windows_manifest_step('C:/t/p.exe', false).starts_with('write C:/t/p.exe.manifest')
-	assert windows_manifest_step('C:/t/p.exe', true).starts_with('rm C:/t/p.exe.manifest')
+	assert windows_manifest_step('C:/t/p.exe', .write).starts_with('write C:/t/p.exe.manifest')
+	assert windows_manifest_step('C:/t/p.exe', .remove_for_msvc).starts_with('rm C:/t/p.exe.manifest')
+	assert windows_manifest_step('C:/t/p.exe', .remove_for_msvc).contains('MSVC')
+	embedded := windows_manifest_step('C:/t/p.exe', .remove_for_embedded)
+	assert embedded.starts_with('rm C:/t/p.exe.manifest')
+	assert embedded.contains('embeds a manifest')
 }
 
 // shown_path is `path` the way a step line shows it: every argument of a step goes through
@@ -109,8 +113,10 @@ fn test_showcc_prints_the_move_that_puts_the_output_in_place() {
 		}
 	}
 	// The C backend is never passed over, so a run in which nothing was checked cannot pass.
-	assert 'the C backend -showcc' in ran && 'the C backend -v' in ran, ran.str()
-	println('checked: ${ran.join(', ')}')
+	assert ran.contains('the C backend -showcc')
+	assert ran.contains('the C backend -v')
+	checked := ran.join(', ')
+	println('checked: ${checked}')
 	// A path with nothing to quote is shown as it is.
 	plain_root := os.join_path(root, 'plain')
 	os.mkdir_all(plain_root)!

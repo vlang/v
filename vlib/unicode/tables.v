@@ -3,6 +3,8 @@
 // Regenerate: v run vlib/unicode/gen/make_tables.v -- <ucd-dir> 16.0.0
 module unicode
 
+// Table generators in builtin consume this layout.
+// vfmt off
 pub const unicode_data_version = '16.0.0'
 
 // Category codes, indexes into category_names.

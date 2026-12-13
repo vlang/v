@@ -1,6 +1,7 @@
 module c
 
 import os
+import v.cmdexec
 import v.flat
 import v.pref
 import v.types
@@ -708,6 +709,21 @@ fn test_system_libc_preamble_uses_system_pointer_types() {
 	assert !c_code.contains('typedef __UINTPTR_TYPE__ uintptr_t;')
 }
 
+fn test_preamble_clears_fortified_macros_after_system_and_target_headers() {
+	for target_headers in [false, true] {
+		mut g := FlatGen.new()
+		g.set_target_libc_headers(target_headers)
+		g.add_c_directive('main', '#include <stdint.h>', false)
+		g.preamble()
+		c_code := g.sb.str()
+		header := c_code.last_index('#include <string.h>') or { panic('missing string header') }
+		for name in ['memcpy', 'memmove', 'memset', 'snprintf'] {
+			undef := c_code.last_index('#undef ${name}') or { panic('missing undef for ${name}') }
+			assert undef > header, 'target_headers=${target_headers}, name=${name}'
+		}
+	}
+}
+
 fn test_target_libc_preamble_emits_only_thread_type_for_type_only_usage() {
 	mut g := FlatGen.new()
 	g.set_target_libc_headers(true)
@@ -881,7 +897,7 @@ fn test_map_equality_fallback_does_not_infer_value_type_from_size() {
 fn test_builtin_heap_tracking_fallbacks_do_not_redefine_user_hooks() {
 	mut fallback := FlatGen.new()
 	fallback.heap_tracking_fallback_decls()
-	assert fallback.sb.str().contains('__attribute__((weak)) void vheap_alloc')
+	assert fallback.sb.str().contains('V_WEAK void vheap_alloc')
 
 	mut tracked := FlatGen.new()
 	tracked.set_track_heap(true)
@@ -1041,6 +1057,73 @@ fn test_arm32_output_undefines_tinycc_identifier_macros() {
 	assert checked.exit_code == 0, checked.output
 }
 
+fn test_x86_64_sdk_symbols_are_only_written_for_macos_and_portable_c() {
+	mut g := FlatGen.new()
+	g.set_target(pref.target_from('macos', 'amd64') or { panic(err) })
+	assert (g.c_extern_darwin_x64_symbol('stat') or { '' }) == '_stat$INODE64'
+	// arm64 output gets the same text; the C preprocessor picks the plain prototype.
+	g.set_target(pref.target_from('macos', 'arm64') or { panic(err) })
+	assert (g.c_extern_darwin_x64_symbol('readdir') or { '' }) == '_readdir$INODE64'
+	assert g.c_extern_darwin_x64_symbol('closedir') == none
+	g.set_target(pref.target_from('linux', 'amd64') or { panic(err) })
+	assert g.c_extern_darwin_x64_symbol('stat') == none
+	// A portable snapshot such as vc/v.c is compiled on Intel Macs too.
+	g.output_cross_c = true
+	assert (g.c_extern_darwin_x64_symbol('stat') or { '' }) == '_stat$INODE64'
+	g.output_cross_c = false
+	g.set_target(pref.target_from('ios', 'arm64') or { panic(err) })
+	assert g.c_extern_darwin_x64_symbol('stat') == none
+}
+
+// The table is checked against the installed SDK: its headers have to link every
+// available function to the listed symbol on x86_64.
+fn test_x86_64_sdk_symbol_table_matches_the_installed_sdk() {
+	$if !macos {
+		return
+	}
+	dir := os.join_path(os.vtmp_dir(), 'darwin_x64_sdk_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	// Query the compiler's SDK, which may differ from the running macOS version.
+	version_source := os.join_path(dir, 'sdk_version.c')
+	os.write_file(version_source, '#include <AvailabilityMacros.h>\nV_DARWIN_SDK_MAX __MAC_OS_X_VERSION_MAX_ALLOWED\n')!
+	version := cmdexec.run('cc', ['-arch', 'x86_64', '-E', '-P', version_source])
+	assert version.exit_code == 0, version.output
+	assert version.output.contains('V_DARWIN_SDK_MAX '), version.output
+	sdk_version := version.output.all_after('V_DARWIN_SDK_MAX ').trim_space().int()
+	assert sdk_version > 0, version.output
+	mut sdk_symbols := map[string]string{}
+	for name, symbol in c_darwin_x64_sdk_symbols {
+		// These dirent APIs were added in the macOS 26.4 SDK. Older SDKs still
+		// validate every other entry instead of failing on undeclared names.
+		if sdk_version < 260400 && name in ['fdscandir', 'fdscandir_b', 'scandirat', 'scandirat_b'] {
+			continue
+		}
+		sdk_symbols[name] = symbol
+	}
+	mut code := ''
+	for header in ['dirent.h', 'fts.h', 'ftw.h', 'glob.h', 'stdlib.h', 'syslog.h', 'unistd.h',
+		'sys/mount.h', 'sys/select.h', 'sys/stat.h'] {
+		code += '#include <${header}>\n'
+	}
+	code += 'void* v_sdk_symbols[] = {\n'
+	for name, _ in sdk_symbols {
+		code += '\t(void*)&${name},\n'
+	}
+	code += '};\n'
+	source := os.join_path(dir, 'sdk.c')
+	object := os.join_path(dir, 'sdk.o')
+	os.write_file(source, code)!
+	build := cmdexec.run('cc', ['-arch', 'x86_64', '-w', '-c', '-o', object, source])
+	assert build.exit_code == 0, build.output
+	result := cmdexec.run('nm', ['-u', object])
+	assert result.exit_code == 0, result.output
+	symbols := result.output.split_into_lines().map(it.trim_space())
+	for name, symbol in sdk_symbols {
+		assert symbol in symbols, '${name}: ${symbols}'
+	}
+}
+
 fn test_freestanding_threads_use_canonical_kernel_runtime() {
 	for target in ['linux:amd64', 'linux:arm64', 'macos:amd64'] {
 		for preamble in ['system', 'headerless', 'target'] {
@@ -1101,4 +1184,57 @@ fn test_unsupported_freestanding_thread_runtime_is_consistent_and_keeps_vinix() 
 	kernel.target = pref.target_from('vinix', 'amd64') or { panic(err) }
 	kernel.compile_defines = ['freestanding']
 	assert !kernel.unsupported_freestanding_threads()
+}
+
+fn test_preamble_defines_c23_null_pointer_macro() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	c_code := g.sb.str()
+	assert c_code.contains('#define V_NULL nullptr'), c_code
+	assert c_code.contains('#define V_NULL ((void*)0)'), c_code
+	assert c_code.contains('#define V_NULL 0'), c_code
+	assert c_code.contains('__cplusplus >= 201103L'), c_code
+	assert c_code.contains('__STDC_VERSION__ >= 202311L'), c_code
+}
+
+fn test_preamble_defines_version_keyed_compat_macros() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	c_code := g.sb.str()
+	assert c_code.contains('#define V_ALIGNOF(x) _Alignof(x)'), c_code
+	assert c_code.contains('#define V_ALIGNOF(x) alignof(x)'), c_code
+	assert c_code.contains('#define V_ALIGNOF(x) __alignof(x)'), c_code
+	assert c_code.contains('#define V_ALIGNOF(x) __alignof__(x)'), c_code
+	assert c_code.contains('__STDC_VERSION__ >= 201112L'), c_code
+	assert c_code.contains('#define inline'), c_code
+	assert c_code.contains('#define V_WEAK __attribute__((weak))'), c_code
+	assert c_code.contains('#define V_NOINLINE __attribute__((noinline))'), c_code
+	assert c_code.contains('#define V_WEAK') && c_code.contains('#define V_NOINLINE'), c_code
+}
+
+fn test_preamble_thread_local_macro_preserves_compiler_fallbacks() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	c_code := g.sb.str()
+	assert c_code.contains('#define V_THREAD_LOCAL thread_local'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL __declspec(thread)'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL _Thread_local'), c_code
+	assert c_code.contains('#define V_THREAD_LOCAL __thread'), c_code
+	assert c_code.contains('!defined(__TINYC__)'), c_code
+}
+
+fn test_alignment_macro_preserves_gnu_preferred_alignment() {
+	mut g := FlatGen.new()
+	g.a = &flat.FlatAst{}
+	g.target = pref.host_target()
+	g.preamble()
+	block := g.sb.str().all_after('#if !defined(V_ALIGNOF)').all_before('#if !defined(V_WEAK)')
+	assert block.index('#define V_ALIGNOF(x) __alignof__(x)')? < block.index('#define V_ALIGNOF(x) _Alignof(x)')?
+	assert block.contains('#if defined(__GNUC__) || defined(__clang__)'), block
 }

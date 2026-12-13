@@ -406,7 +406,7 @@ fn (tc &TypeChecker) node_source_contains(id flat.NodeId, needle string) bool {
 }
 
 fn (mut tc TypeChecker) check_import_symbol_conflict(id flat.NodeId, name string) {
-	if name == '' || name == '_' || !tc.has_active_import(name) {
+	if name == '' || name == '_' || !tc.has_explicit_import(name) {
 		return
 	}
 	tc.check_import_symbol_conflict_at(id, name, tc.node_value_diagnostic_pos(id))
@@ -418,7 +418,7 @@ fn (mut tc TypeChecker) check_import_symbol_conflict_at(id flat.NodeId, name str
 	if is_module_cache_header(tc.cur_file) {
 		return
 	}
-	if name == '' || name == '_' || !tc.has_active_import(name) {
+	if name == '' || name == '_' || !tc.has_explicit_import(name) {
 		return
 	}
 	tc.record_error_at(.duplicate_decl, 'duplicate of an import symbol `${name}`', id, pos)
@@ -2406,6 +2406,9 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 				}
 			}
 			if node.kind == .call {
+				if owner_id := tc.returned_reference_drop_owner_arg(id, node) {
+					return tc.returned_receiver_local_storage(owner_id, ancestors, true, local_sources)
+				}
 				return none
 			}
 		}
@@ -2542,6 +2545,65 @@ fn (mut tc TypeChecker) returned_receiver_call_source_borrows_storage(id flat.No
 		}
 	}
 	return true
+}
+
+// A reference returned by a call borrows the receiver, or the only reference parameter of a
+// function. When that argument's type has a `drop()`, it can release what the reference points
+// to, even through pointer fields (`arc.Arc.get`), so the reference cannot outlive the argument.
+// Lifetime annotations are erased before checking; this is the elision rule they would spell.
+// A `drop()` of a field or element releases only what that value reaches: see
+// ownership_drop_can_release.
+fn (mut tc TypeChecker) returned_reference_drop_owner_arg(id flat.NodeId, node flat.Node) ?flat.NodeId {
+	$if ownership ? {
+		mut result_type := unalias_type(tc.resolve_type(id))
+		for result_type is OptionType || result_type is ResultType {
+			result_type = if result_type is OptionType {
+				unalias_type(result_type.base_type)
+			} else {
+				unalias_type((result_type as ResultType).base_type)
+			}
+		}
+		if result_type !is Pointer {
+			return none
+		}
+		info := tc.resolve_call_info(id, node) or { return none }
+		mut owner_idx := -1
+		if info.has_receiver {
+			if info.params.len == 0 || !tc.returned_reference_param_borrows(info, 0) {
+				return none
+			}
+			owner_idx = 0
+		} else {
+			for i in 0 .. info.params.len {
+				if tc.returned_reference_param_borrows(info, i) {
+					if owner_idx >= 0 {
+						return none
+					}
+					owner_idx = i
+				}
+			}
+			if owner_idx < 0 {
+				return none
+			}
+		}
+		arg_id := tc.ownership_call_arg_for_return_param_info(node, info, owner_idx) or {
+			return none
+		}
+		owner_type := unwrap_all_pointers(tc.resolve_type(arg_id))
+		if !tc.ownership_drop_can_release(owner_type, (result_type as Pointer).base_type) {
+			return none
+		}
+		return arg_id
+	}
+	return none
+}
+
+fn (mut tc TypeChecker) returned_reference_param_borrows(info CallInfo, idx int) bool {
+	$if ownership ? {
+		return unalias_type(info.params[idx]) is Pointer
+			|| tc.ownership_call_param_is_mut(info.name, idx)
+	}
+	return false
 }
 
 // Returned wrappers and aggregates can contain the same borrowed pointers as a direct return.
@@ -4687,7 +4749,8 @@ fn (mut tc TypeChecker) invalid_ierror_return_expr_type_name(id flat.NodeId, exp
 	return none
 }
 
-fn (tc &TypeChecker) c_fn_decl_is_explicit_c(node flat.Node) bool {
+// c_fn_decl_is_explicit_c reports whether a declaration explicitly names the C namespace.
+pub fn (tc &TypeChecker) c_fn_decl_is_explicit_c(node flat.Node) bool {
 	if node.value.starts_with('C.') {
 		return true
 	}
@@ -4821,7 +4884,8 @@ fn (mut tc TypeChecker) call_callee_indexes_container(callee &flat.Node) bool {
 		return false
 	}
 	base_type := unalias_type(tc.resolve_type(base_id))
-	return base_type is Pointer || base_type is Array || base_type is ArrayFixed || base_type is Map
+	return (base_type is Pointer && unalias_type(base_type.base_type) !is Void)
+		|| base_type is Array || base_type is ArrayFixed || base_type is Map
 }
 
 // check_call validates check call state for types.
@@ -5399,9 +5463,6 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			if arg_is_void || arg_is_send || has_wrapped_receiver || invalid_pointer_infix
 				|| invalid_index_call || invalid_interface_selector || invalid_struct_selector
 				|| invalid_unknown_method || invalid_import_function {
-				if arg_is_void && tc.unresolved_local_method_call(arg_id) {
-					return
-				}
 				tc.check_node(arg_id)
 				if tc.resolution_type_mode {
 					return
@@ -5527,7 +5588,8 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		if tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id)
 			&& !tc.current_fn_declared_unsafe()
 			&& !tc.node_is_in_translated_file(id)
-			&& (tc.is_declared_unsafe_fn(info.name) || tc.is_builtin_unsafe_c_call(node, info.name))
+			&& (info.is_unsafe_interface_method || tc.is_declared_unsafe_fn(info.name)
+				|| tc.is_builtin_unsafe_c_call(node, info.name))
 			&& info.name !in ['map.delete', 'builtin.map.delete'] && !calls_safe_array_repeat {
 			if info.has_receiver && callee.kind == .selector {
 				method_name := info.name.trim_string_left('main.')
@@ -5769,7 +5831,8 @@ fn os_raw_io_unsupported_type_message(path string, type_name string) string {
 	return 'contains field `${path}` of type `${type_name}`'
 }
 
-fn (tc &TypeChecker) is_declared_unsafe_fn(name string) bool {
+// is_declared_unsafe_fn reports whether the resolved declaration requires `unsafe`.
+pub fn (tc &TypeChecker) is_declared_unsafe_fn(name string) bool {
 	if tc.unsafe_fn_bloom.excludes(name, u64(tc.unsafe_fn_modules.len)) {
 		return false
 	}
@@ -5917,29 +5980,6 @@ fn (mut tc TypeChecker) check_os_file_raw_io_call(id flat.NodeId, node flat.Node
 	if reason := tc.os_raw_io_unsupported_type(raw_type, '', mut checked) {
 		tc.record_error_at(.call_arg_mismatch, '`os.File.${method}` only supports plain data types; `${raw_type.name()}` ${reason}', diagnostic_id, diagnostic_pos)
 	}
-}
-
-fn (tc &TypeChecker) unresolved_local_method_call(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	call := tc.a.node(id)
-	if call.kind != .call || call.children_count == 0 {
-		return false
-	}
-	callee := tc.a.child_node(call, 0)
-	if callee.kind != .selector || callee.children_count == 0 {
-		return false
-	}
-	receiver := tc.a.child_node(callee, 0)
-	if receiver.kind != .ident || receiver.value.len == 0 || receiver.value[0] < `a`
-		|| receiver.value[0] > `z` {
-		return false
-	}
-	if _ := tc.non_file_scope_type(receiver.value) {
-		return false
-	}
-	return true
 }
 
 fn (tc &TypeChecker) magic_call_diagnostic_pos(node flat.Node) token.Pos {
@@ -9756,7 +9796,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			params_known: false
 		}
 	}
-	if info := tc.resolve_generic_call_info(id, fn_node) {
+	if info := tc.resolve_generic_call_info(id, fn_node, false) {
 		return info
 	}
 	if fn_node.kind == .selector && fn_node.children_count > 0 {
@@ -10329,6 +10369,11 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			}
 		}
 		if clean_map := map_type_from_receiver(clean) {
+			if fn_node.value in ['clone', 'move'] && base_type is Pointer
+				&& base_type.base_type is Pointer {
+				// Only one reference level is dereferenced for the receiver.
+				tc.record_error(.call_arg_mismatch, 'cannot ${fn_node.value} a map through `${base_type.name()}`: dereference it first', id)
+			}
 			for mname in receiver_method_name_candidates(clean, fn_node.value, tc.cur_module) {
 				if checker_is_raw_collection_method_name(mname, 'map.') || mname !in tc.fn_ret_types {
 					continue
@@ -10346,10 +10391,11 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					if bad_type := tc.ownership_default_clone_missing_method(clean_map.value_type) {
 						tc.record_error(.call_arg_mismatch, 'cannot clone map values: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
 					}
+					// The clone is a map value, also for a `&map` receiver.
 					return CallInfo{
 						name:         ''
 						params:       tarr1(base_type)
-						return_type:  base_type
+						return_type:  clean
 						has_receiver: true
 						params_known: true
 					}
@@ -10768,43 +10814,15 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				return tc.call_info(mname, true)
 			}
 		}
+		// An alias of a flag enum has the built-in methods of the enum, like `has`. They are on
+		// the enum or one pointer to it, which the C generation reads and writes through.
+		if (clean is Enum || clean is Alias)
+			&& !(base_type is Pointer && base_type.base_type is Pointer) {
+			if info := flag_enum_method_call_info(clean, base_type, fn_node.value) {
+				return info
+			}
+		}
 		if clean is Enum {
-			if clean.is_flag && fn_node.value in ['has', 'all'] {
-				return CallInfo{
-					name:         ''
-					params:       tarr2(base_type, base_type)
-					return_type:  builtin_bool_type
-					has_receiver: true
-					params_known: true
-				}
-			}
-			if clean.is_flag && fn_node.value in ['set', 'clear', 'toggle'] {
-				return CallInfo{
-					name:         ''
-					params:       tarr2(base_type, base_type)
-					return_type:  builtin_void_type
-					has_receiver: true
-					params_known: true
-				}
-			}
-			if clean.is_flag && fn_node.value in ['set_all', 'clear_all'] {
-				return CallInfo{
-					name:         ''
-					params:       tarr1(base_type)
-					return_type:  builtin_void_type
-					has_receiver: true
-					params_known: true
-				}
-			}
-			if clean.is_flag && fn_node.value == 'is_empty' {
-				return CallInfo{
-					name:         ''
-					params:       tarr1(base_type)
-					return_type:  builtin_bool_type
-					has_receiver: true
-					params_known: true
-				}
-			}
 			if fn_node.value == 'str' {
 				return CallInfo{
 					name:         '${clean.name()}.str'
@@ -11150,7 +11168,7 @@ fn (tc &TypeChecker) lookup_c_struct_receiver_method_for_type(receiver Type, met
 	mut visible := []string{}
 	mut private_names := []string{}
 	for key in keys {
-		name := tc.receiver_method_suffix_index[key] or { continue }
+		name := tc.receiver_method_suffix(key) or { continue }
 		mut candidates := []string{}
 		if name == receiver_method_suffix_ambiguous {
 			for candidate, _ in tc.fn_ret_types {
@@ -11358,14 +11376,14 @@ fn is_byte_type(typ &Type) bool {
 	return typ is Primitive && typ.props.has(.integer) && typ.props.has(.unsigned) && typ.size == 8
 }
 
-fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.Node) ?CallInfo {
+fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.Node, method_value bool) ?CallInfo {
 	if fn_node.kind != .index || fn_node.children_count < 2 || fn_node.value == 'range' {
 		return none
 	}
 	// `name[i]()` indexes a local array or map of functions when `name` is one, even
 	// if a generic function of the same name is in scope: the local shadows it, as
 	// it does for a plain `name()` call.
-	if tc.call_callee_index_is_value(fn_node) {
+	if tc.call_callee_index_is_value(fn_node, method_value) {
 		return none
 	}
 	base_id := tc.a.child(&fn_node, 0)
@@ -12189,21 +12207,23 @@ fn (tc &TypeChecker) alias_return_type_from_text(fn_name string) ?Type {
 		&& scope_unqualified_type_name(clean_id) !in tc.alias_short_names {
 		return none
 	}
-	if tc.type_aliases.contains(clean_id) {
+	mod := tc.fn_type_modules[fn_name] or { '' }
+	if mod.len == 0 || mod in ['main', 'builtin'] || flat.source_type_shape(clean_id).has(.dotted) {
+		if tc.type_aliases.contains(clean_id) {
+			return tc.parse_canonical_type(clean_id)
+		}
+		return none
+	}
+	// A bare spelling in a module's function names that module's type first: the
+	// program's `type Parser = int` is not the `Parser` struct of `toml.parser`.
+	qname_id := flat.source_type_composition_two(.qualified, flat.source_type_id(mod), clean_id)
+	if tc.type_aliases.contains(qname_id) {
+		return tc.parse_canonical_type(qname_id)
+	}
+	if tc.type_aliases.contains(clean_id) && !tc.type_symbol_known(qname_id) {
 		return tc.parse_canonical_type(clean_id)
 	}
-	if flat.source_type_shape(clean_id).has(.dotted) {
-		return none
-	}
-	mod := tc.fn_type_modules[fn_name] or { '' }
-	if mod.len == 0 || mod in ['main', 'builtin'] {
-		return none
-	}
-	qname_id := flat.source_type_composition_two(.qualified, flat.source_type_id(mod), clean_id)
-	if !tc.type_aliases.contains(qname_id) {
-		return none
-	}
-	return tc.parse_canonical_type(qname_id)
+	return none
 }
 
 fn array_type_from_receiver(t Type) ?Array {
@@ -12553,7 +12573,8 @@ fn (tc &TypeChecker) flag_enum_mutating_receiver_method(fn_node flat.Node, recv_
 		|| fn_node.value !in ['set', 'clear', 'toggle', 'set_all', 'clear_all'] {
 		return none
 	}
-	clean := unwrap_pointer(recv_type)
+	// An alias of a flag enum has the same mutators, so it needs a mutable receiver too.
+	clean := unalias_type(unwrap_pointer(recv_type))
 	if clean is Enum && (clean.is_flag || clean.source_type_id() in tc.flag_enums) {
 		return fn_node.value
 	}
@@ -14070,6 +14091,13 @@ pub fn (tc &TypeChecker) call_param_storage_source_params(id flat.NodeId, target
 	decl := tc.visible_mutation_fn_decl(call_name, decl_module) or {
 		return tc.indirect_call_param_storage_source_params(call, target_param_idx)
 	}
+	if !isnil(tc.callback_param_flows) {
+		if targets := tc.callback_param_flows.storage_sources[decl.idx] {
+			if sources := targets[target_param_idx] {
+				return sources
+			}
+		}
+	}
 	mut visiting := map[u64]bool{}
 	return tc.param_storage_source_params_for_decl(decl, target_param_idx, mut visiting)
 }
@@ -14096,14 +14124,18 @@ pub fn (tc &TypeChecker) call_param_flows_to_callback(id flat.NodeId, callback_p
 	return tc.visible_fn_param_flows_to_callback(decl, callback_param_idx, source_param_idx, mut visiting)
 }
 
-// CallbackParamFlows holds call_param_flows_to_callback results computed while the
-// function bodies were still as checked.
+// CallbackParamFlows holds call_param_flows_to_callback and
+// call_param_storage_source_params results computed while the function bodies were
+// still as checked.
 @[heap]
 struct CallbackParamFlows {
 mut:
 	// fn_decl node index -> callback_param_flow_key -> whether the source parameter
 	// reaches an invocation of the callback parameter. A missing pair was not computed.
 	flows map[int]map[u32]bool
+	// fn_decl node index -> mutable target parameter index -> the parameters whose
+	// values the function may store into that target. A missing target was not computed.
+	storage_sources map[int]map[int][]int
 }
 
 fn callback_param_flow_key(callback_param_idx int, source_param_idx int) u32 {
@@ -14111,12 +14143,16 @@ fn callback_param_flow_key(callback_param_idx int, source_param_idx int) u32 {
 }
 
 // prepare_callback_param_flows computes call_param_flows_to_callback for each
-// function-valued parameter of every source function before transform runs.
+// function-valued parameter of every source function, and the `mut` parameter storage
+// sources of the callees of functions that call `.map()`, before transform runs.
 // Transform lowers bodies in place, in parallel workers, so a later query can read
 // a callee that is already lowered or being lowered: `chosen := match c { true {
 // callback } else { other } }` then reads `chosen := __match_val_1`, and the flow
-// from `callback` to `chosen(value)` is lost. Only functions in `used_fns` are
-// summarized when it is not empty: the queries come from calls in reachable bodies.
+// from `callback` to `chosen(value)` is lost. Likewise a lowered helper that stores a
+// parameter through a rebound `mut` alias no longer shows that store, and lowering a
+// `.map()` then frees a source whose element address the helper kept. Only functions in
+// `used_fns` are summarized when it is not empty: the queries come from calls in
+// reachable bodies.
 // Queries for other pairs and functions, such as generic specializations created
 // later, still walk the body.
 pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]bool) {
@@ -14142,6 +14178,7 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 					}
 				}
 				tc.cur_module = if cur_mod.len > 0 { cur_mod } else { 'main' }
+				tc.prepare_array_map_callee_storage_sources(flat.NodeId(i), mut summary)
 				mut params := []flat.Node{}
 				for j in 0 .. node.children_count {
 					child := tc.a.child_node(&node, j)
@@ -14182,6 +14219,56 @@ pub fn (mut tc TypeChecker) prepare_callback_param_flows(used_fns map[string]boo
 	tc.cur_file = old_file
 	tc.cur_module = old_module
 	tc.callback_param_flows = summary
+}
+
+// prepare_array_map_callee_storage_sources records call_param_storage_source_params for
+// the callees of a function that calls `.map()`. Transform asks about them only while it
+// lowers such a call, to learn whether a callee keeps the address of a mapped element.
+fn (mut tc TypeChecker) prepare_array_map_callee_storage_sources(fn_id flat.NodeId, mut summary CallbackParamFlows) {
+	mut stack := [fn_id]
+	mut calls := []flat.NodeId{}
+	mut maps_array := false
+	for stack.len > 0 {
+		id := stack.pop()
+		if !tc.valid_node_id(id) {
+			continue
+		}
+		node := tc.a.nodes[int(id)]
+		if node.kind == .call && node.children_count > 0 {
+			calls << id
+			callee := tc.a.child_node(&node, 0)
+			if callee.kind == .selector && callee.value == 'map' {
+				maps_array = true
+			}
+		}
+		for i in 0 .. node.children_count {
+			stack << tc.a.child(&node, i)
+		}
+	}
+	if !maps_array {
+		return
+	}
+	for id in calls {
+		call := tc.a.nodes[int(id)]
+		call_name := tc.resolved_call_name(id) or { continue }
+		decl := tc.visible_mutation_fn_decl(call_name, tc.visible_mutation_call_module(call,
+			call_name)) or { continue }
+		if decl.idx in summary.storage_sources {
+			continue
+		}
+		mut storage := map[int][]int{}
+		mut target_idx := 0
+		for {
+			param := tc.visible_mutation_fn_param(decl, target_idx) or { break }
+			if param.is_mut {
+				mut visiting := map[u64]bool{}
+				storage[target_idx] = tc.param_storage_source_params_for_decl(decl, target_idx, mut
+					visiting)
+			}
+			target_idx++
+		}
+		summary.storage_sources[decl.idx] = storage.move()
+	}
 }
 
 fn (tc &TypeChecker) visible_fn_param_flows_to_callback(decl VisibleMutationFnDecl, callback_param_idx int, source_param_idx int, mut visiting map[u64]bool) bool {
@@ -14514,8 +14601,10 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 	}
 	mut gotos := []flat.NodeId{}
 	mut labels := map[string][]flat.NodeId{}
-	for i in 0 .. fn_node.children_count {
-		tc.collect_visible_binding_gotos_and_labels(tc.a.child(&fn_node, i), mut gotos, mut labels)
+	if !potential {
+		for i in 0 .. fn_node.children_count {
+			tc.collect_visible_binding_gotos_and_labels(tc.a.child(&fn_node, i), mut gotos, mut labels)
+		}
 	}
 	target_scope := visible_binding_scope_at_offset(use_scope[0], use_pos.offset, root_scope, scope_parents, decl_offsets)
 	mut stack := []flat.NodeId{}
@@ -14548,13 +14637,16 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 		if current_node.kind in [.decl_assign, .assign] {
 			for i := 0; i + 1 < int(current_node.children_count); i += 2 {
 				lhs := tc.a.child_node(current_node, i)
+				if lhs.kind != .ident || lhs.value != name || lhs.pos.id != use_pos.id
+					|| lhs.pos.offset >= use_pos.offset {
+					continue
+				}
 				binding_scope := if current_node.kind == .decl_assign {
 					current_scope
 				} else {
 					visible_binding_scope_at_offset(current_scope, lhs.pos.offset, root_scope, scope_parents, decl_offsets)
 				}
-				if lhs.kind == .ident && lhs.value == name && binding_scope == target_scope
-					&& lhs.pos.id == use_pos.id && lhs.pos.offset < use_pos.offset {
+				if binding_scope == target_scope {
 					rhs_id := tc.a.child(current_node, i + 1)
 					if potential {
 						if rhs_id !in potential_ids { potential_ids << rhs_id }
@@ -14569,9 +14661,10 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 				}
 			}
 		}
-		call_binding_scope := visible_binding_scope_at_offset(current_scope, current_node.pos.offset, root_scope, scope_parents, decl_offsets)
-		if current_node.kind == .call && call_binding_scope == target_scope
-			&& current_node.pos.id == use_pos.id && current_node.pos.offset < use_pos.offset {
+		if current_node.kind == .call && current_node.pos.id == use_pos.id
+			&& current_node.pos.offset < use_pos.offset
+			&& visible_binding_scope_at_offset(current_scope, current_node.pos.offset, root_scope,
+				scope_parents, decl_offsets) == target_scope {
 			call_sources := tc.callback_binding_call_sources(current_id, name, potential)
 			if call_sources.len > 0 {
 				if potential {
@@ -16453,6 +16546,27 @@ fn fn_type_has_platform_int(t FnType) bool {
 	return false
 }
 
+// A callback returning []T still needs an array when T could not be inferred.
+// Treat only the unknown element as a wildcard, preserving every array dimension.
+fn generic_callback_array_return_mismatch(actual FnType, expected FnType) bool {
+	if !type_contains_unknown(expected.return_type) {
+		return false
+	}
+	mut actual_return := unalias_type(actual.return_type)
+	mut expected_return := unalias_type(expected.return_type)
+	for expected_return is Array {
+		if actual_return is Unknown {
+			return false
+		}
+		if actual_return !is Array {
+			return true
+		}
+		actual_return = unalias_type((actual_return as Array).elem_type)
+		expected_return = unalias_type(expected_return.elem_type)
+	}
+	return false
+}
+
 fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, info0 CallInfo) {
 	info := tc.builtin_copy_call_info(id, node, tc.call_info_with_inferred_receiver(node,
 		tc.specialized_plain_generic_call_info(node, info0)), true)
@@ -16556,6 +16670,19 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 					|| clean_target is String || clean_target is Primitive {
 					tc.record_error(.call_arg_mismatch, 'cannot use `key: value` arguments as `${info.params[param_idx].name()}` in call to `${tc.call_display_name(node)}`', id)
 				}
+				if clean_target is Struct
+					&& (tc.has_required_fields || tc.required_fields_ast_nodes != tc.a.nodes.len) {
+					mut supplied_fields := map[string]bool{}
+					for i in first_field_arg_idx .. node.children_count {
+						field := tc.a.child_node(&node, i)
+						if field.kind == .field_init {
+							supplied_fields[field.value] = true
+						}
+					}
+					for missing in tc.missing_required_struct_fields(clean_target.source_type_id(), supplied_fields, []u32{}) {
+						tc.record_error_at(.assignment_mismatch, 'field `${missing}` must be initialized', tc.a.child(&node, first_field_arg_idx), tc.a.child_node(&node, first_field_arg_idx).pos)
+					}
+				}
 			}
 		}
 	}
@@ -16572,6 +16699,9 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				continue
 			}
 			param_struct := struct_type_from_type(unwrap_pointer(param)) or { continue }
+			for missing in tc.missing_required_struct_fields(param_struct.source_type_id(), map[string]bool{}, []u32{}) {
+				tc.record_error_at(.assignment_mismatch, 'field `${missing}` must be initialized', id, pos)
+			}
 			if _ := tc.private_type_declaration(param_struct.source_type_id()) {
 				inside_module := if tc.cur_module.len > 0 { tc.cur_module } else { 'main' }
 				display_name := tc.diagnostic_type_name(Type(param_struct))
@@ -16781,6 +16911,17 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 	channel_method := channel_builtin_call_method(info.name)
 	mut expanded_arg_offset := 0
 	mut pointer_slot_call_args := []flat.NodeId{}
+	// The narrowed signature is authoritative for calls through smartcasts.
+	smartcast_fn := if info.name.len == 0 {
+		callee_id := tc.unwrap_paren_expr_id(tc.a.child(&node, 0))
+		if narrowed := tc.smartcast_type(callee_id) {
+			fn_type_from_type(narrowed)
+		} else {
+			none
+		}
+	} else {
+		none
+	}
 	// The declaration and generic source of the call, resolved once for all of
 	// its arguments.
 	mut param_hint := CallParamHint{}
@@ -17189,12 +17330,16 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			actual_pop := unalias_type(tc.resolve_type(arg_id))
 			expected_pop := unalias_type(expected)
 			if expected_pop is Pointer {
-				actual_base := if actual_pop is Pointer {
+				expected_base := *expected_pop.base_type
+				pop_arg := tc.a.node(tc.unwrap_paren_expr_id(arg_id))
+				actual_base := if !(pop_arg.kind == .prefix && pop_arg.op == .amp)
+					&& channel_element_storage_matches(actual_pop, expected_base) {
+					actual_pop
+				} else if actual_pop is Pointer {
 					actual_pop.base_type
 				} else {
 					actual_pop
 				}
-				expected_base := *expected_pop.base_type
 				same_numeric_type := !call_arg_numeric_type(actual_base)
 					|| !call_arg_numeric_type(expected_base)
 					|| actual_base.source_type_id() == expected_base.source_type_id()
@@ -17222,16 +17367,20 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			}
 			continue
 		}
-		param_is_mut := (channel_method == .try_pop
-			&& param_idx == 1) || tc.call_param_is_mut_hinted(info, param_idx, mut param_hint)
-			|| tc.explicit_generic_source_param_is_mut_hinted(node, info, param_idx, mut param_hint)
-			|| (info.name.len == 0
-				&& (tc.call_literal_param_is_mut(node, param_idx)
-					|| tc.call_field_param_is_mut(node, param_idx)
-					|| tc.call_local_fn_param_is_mut(node, param_idx)
-					|| tc.call_local_fn_value_param_is_mut(node, param_idx, id)
-					|| tc.call_fn_typed_param_is_mut(node, param_idx)
-					|| tc.call_indexed_fn_value_param_is_mut(node, param_idx)))
+		param_is_mut := if narrowed := smartcast_fn {
+			fn_param_is_mut(narrowed, param_idx)
+		} else {
+			(channel_method == .try_pop
+				&& param_idx == 1) || tc.call_param_is_mut_hinted(info, param_idx, mut param_hint)
+				|| tc.explicit_generic_source_param_is_mut_hinted(node, info, param_idx, mut param_hint)
+				|| (info.name.len == 0
+					&& (tc.call_literal_param_is_mut(node, param_idx)
+						|| tc.call_field_param_is_mut(node, param_idx)
+						|| tc.call_local_fn_param_is_mut(node, param_idx)
+						|| tc.call_local_fn_value_param_is_mut(node, param_idx, id)
+						|| tc.call_fn_typed_param_is_mut(node, param_idx)
+						|| tc.call_indexed_fn_value_param_is_mut(node, param_idx)))
+		}
 		if param_is_mut && mut_arg_node.is_mut {
 			tc.check_locked_shared_base_lvalue_mutation(arg_id)
 		}
@@ -17533,6 +17682,18 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		} else {
 			0
 		})
+		if expected_value is FnType && actual_value is FnType
+			&& generic_callback_array_return_mismatch(actual_value, expected_value) {
+			mut expected_display := call_argument_type_name(expected)
+			if param_texts := tc.fn_param_type_texts.type_ids(info.name) {
+				if param_idx < param_texts.len
+					&& flat.source_type_syntax(param_texts[param_idx]).function_closed() {
+					expected_display = flat.source_type_name(tc.diagnostic_fn_type_id(param_texts[param_idx]))
+				}
+			}
+			tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${expected_display}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			continue
+		}
 		if info.name.starts_with('C.') && expected_value is ArrayFixed
 			&& (actual_value is Pointer || actual_value is Nil) {
 			// C adjusts fixed-array parameters to element pointers. The V array
@@ -17672,6 +17833,19 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		actual_pointer_depth, actual_pointer_base :=
 			type_pointer_depth_and_base(pointer_check_actual)
 		expected_pointer_depth, expected_pointer_base := type_pointer_depth_and_base(expected)
+		// An unresolved element type still requires an array. Inspect the pointee
+		// as well for `mut []T`, preserving fixed-array conversion and unknown values.
+		if expected_pointer_base is Array && type_contains_unknown(expected_pointer_base.elem_type)
+			&& actual_pointer_base !is Array && actual_pointer_base !is ArrayFixed
+			&& actual_pointer_base !is Unknown {
+			expected_name := if param := tc.visible_call_param_hinted(info, param_idx, mut param_hint) {
+				param.typ_text()
+			} else {
+				call_argument_type_name(expected)
+			}
+			tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${expected_name}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			continue
+		}
 		spawn_rvalue_address := expected_pointer_depth == actual_pointer_depth + 1
 			&& tc.call_is_direct_spawn_child(id)
 		mut pointer_value_arg := tc.pointer_value_compatible(actual, expected)
@@ -17730,7 +17904,12 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		// A number behind a pointer is read in place, never converted, also when the
 		// argument is referenced implicitly or passed as `mut`: neither a `&u8` nor a
 		// `u8` can stand for a `&u64` (pointee_number_storage_differs).
-		pointee_number_mismatch := expected_pointer_depth > 0 && !info.name.starts_with('C.')
+		// C calls check concrete numeric storage too. Class 1 denotes platform-sized
+		// integers, whose legacy C ABI conversions remain handled at the call boundary.
+		check_number_pointee := !info.name.starts_with('C.')
+			|| (actual_pointer_depth > 0 && number_storage_class(actual_pointer_base) > 1
+				&& number_storage_class(expected_pointer_base) > 1)
+		pointee_number_mismatch := expected_pointer_depth > 0 && check_number_pointee
 			&& tc.pointee_number_storage_checked()
 			&& pointee_number_storage_differs(actual_pointer_base, expected_pointer_base)
 		if pointer_depth_mismatch || pointer_array_mismatch || mut_container_mismatch
@@ -17775,7 +17954,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		}
 		if channel_method == .try_pop && info.has_receiver
 			&& param_idx == 1 && mut_arg_node.is_mut
-			&& !tc.chan_try_pop_destination_is_valid(arg_id, actual) {
+			&& !tc.chan_try_pop_destination_is_valid(arg_id, actual, expected) {
 			if tc.should_diagnose(id) {
 				tc.record_error(.call_arg_mismatch, 'channel try_pop destination must be a mutable lvalue or pointer', id)
 			}
@@ -19361,13 +19540,30 @@ fn (tc &TypeChecker) unresolved_array_dsl_call_name(node flat.Node) string {
 	return if is_array_dsl_call_name(name) { name } else { '' }
 }
 
-fn (tc &TypeChecker) chan_try_pop_destination_is_valid(arg_id flat.NodeId, actual &Type) bool {
+// channel_element_storage_matches reports whether a value has the channel element's
+// pointer depth and semantic type, following aliases without applying pointer conversions.
+pub fn channel_element_storage_matches(actual &Type, expected &Type) bool {
+	clean_actual := unalias_type(actual)
+	clean_expected := unalias_type(expected)
+	if clean_actual is Pointer {
+		if clean_expected !is Pointer {
+			return false
+		}
+		return channel_element_storage_matches(clean_actual.base_type, clean_expected.base_type)
+	}
+	if clean_expected is Pointer {
+		return false
+	}
+	return semantic_types_equal(clean_actual, clean_expected)
+}
+
+fn (tc &TypeChecker) chan_try_pop_destination_is_valid(arg_id flat.NodeId, actual &Type, expected &Type) bool {
 	if int(arg_id) < 0 || int(arg_id) >= tc.a.nodes.len {
 		return false
 	}
 	node := tc.a.nodes[int(arg_id)]
 	if node.kind == .paren && node.children_count > 0 {
-		return tc.chan_try_pop_destination_is_valid(tc.a.child(&node, 0), actual)
+		return tc.chan_try_pop_destination_is_valid(tc.a.child(&node, 0), actual, expected)
 	}
 	if node.kind == .prefix && node.op == .amp {
 		if node.children_count == 0 {
@@ -19376,7 +19572,11 @@ fn (tc &TypeChecker) chan_try_pop_destination_is_valid(arg_id flat.NodeId, actua
 		child_id := tc.a.child(&node, 0)
 		return tc.expr_can_take_address(child_id) && tc.expr_root_is_mutable_lvalue(child_id)
 	}
-	if actual is Pointer {
+	clean_actual := unalias_type(actual)
+	clean_expected := unalias_type(expected)
+	// Pointer-valued elements need a mutable slot; only an extra reference already addresses it.
+	if clean_actual is Pointer && clean_expected is Pointer
+		&& !channel_element_storage_matches(clean_actual, clean_expected.base_type) {
 		return true
 	}
 	return tc.expr_can_take_address(arg_id) && tc.expr_root_is_mutable_lvalue(arg_id)
@@ -19454,9 +19654,8 @@ fn (tc &TypeChecker) c_call_arg_compatible(name string, arg_id flat.NodeId, expe
 		if c_char_pointer_types_compatible(actual, expected) {
 			return true
 		}
-		// C headers spell the numbers behind a pointer in their own ways, so C calls keep
-		// accepting the number pointees that converted before their storage was checked
-		// (pointee_number_storage_checked).
+		// Keep legacy C ABI spellings and unsafe/translated numeric pointer conversions.
+		// Safe calls reject incompatible explicitly sized pointees in check_call_arg_types.
 		if c_number_pointer_types_compatible(actual, expected) {
 			return true
 		}
@@ -20271,7 +20470,7 @@ fn (tc &TypeChecker) call_has_explicit_generic_args(node flat.Node) bool {
 		return false
 	}
 	fn_node := tc.a.child_node(&node, 0)
-	return fn_node.kind == .index && !tc.call_callee_index_is_value(fn_node)
+	return fn_node.kind == .index && !tc.call_callee_index_is_value(fn_node, false)
 		&& tc.generic_call_type_arg_names(fn_node).len > 0
 }
 
@@ -20281,16 +20480,19 @@ fn (tc &TypeChecker) call_has_explicit_generic_type_args(node flat.Node) bool {
 	}
 	fn_node := tc.a.child_node(&node, 0)
 	return fn_node.kind == .index && fn_node.value != 'range'
-		&& !tc.call_callee_index_is_value(fn_node)
+		&& !tc.call_callee_index_is_value(fn_node, false)
 		&& tc.generic_call_type_arg_names(fn_node).len > 0
 }
 
-fn (tc &TypeChecker) call_callee_index_is_value(index flat.Node) bool {
+fn (tc &TypeChecker) call_callee_index_is_value(index flat.Node, method_value bool) bool {
 	if index.kind != .index || index.children_count == 0 || index.value == 'range' {
 		return false
 	}
 	base_type := unalias_type(tc.resolve_type(tc.a.child(&index, 0)))
-	return base_type is Pointer || base_type is Array || base_type is ArrayFixed || base_type is Map || base_type is String
+	// A void pointer field has no callable element. Its name can also name a
+	// generic method, as in window.state[App]().
+	return (base_type is Pointer && (method_value || unalias_type(base_type.base_type) !is Void))
+		|| base_type is Array || base_type is ArrayFixed || base_type is Map || base_type is String
 }
 
 fn generic_variadic_elem_param_text(param_id u32) u32 {
@@ -23395,7 +23597,9 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	}
 	tc.push_scope()
 	$if ownership ? {
-		if !then_uses_block_scope {
+		// The lowered option and result guards open their own cleanup scope, even when
+		// every value is bound to `_`.
+		if !then_uses_block_scope || tc.if_guard_opens_scope(cond_id) {
 			tc.ownership_mark_scope_node(then_id)
 		}
 	}
@@ -23409,6 +23613,9 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 			tc.prepare_mut_local_owner_write()
 			tc.fn_context.mut_local_owners[binding.name] = owner
 		}
+	}
+	$if ownership ? {
+		tc.ownership_note_guard_call_slots(cond_id)
 	}
 	tc.check_branch_node(then_id, value_context)
 	tc.pop_scope()
@@ -24345,6 +24552,58 @@ fn (tc &TypeChecker) type_expr_name(id flat.NodeId) u32 {
 		}
 		else {
 			return u32(0)
+		}
+	}
+}
+
+// flag_enum_method_call_info returns the call of the built-in method `method` of a flag enum,
+// like `has` or `set`, on a receiver of type `base_type`, whose type without pointers is
+// `receiver`: the flag enum or an alias of it. The flags are values of `receiver`, also for a
+// pointer receiver.
+fn flag_enum_method_call_info(receiver Type, base_type Type, method string) ?CallInfo {
+	flag_enum := unalias_type(receiver)
+	if flag_enum !is Enum || !(flag_enum as Enum).is_flag {
+		return none
+	}
+	return match method {
+		'has', 'all' {
+			CallInfo{
+				name:         ''
+				params:       tarr2(base_type, receiver)
+				return_type:  builtin_bool_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		'set', 'clear', 'toggle' {
+			CallInfo{
+				name:         ''
+				params:       tarr2(base_type, receiver)
+				return_type:  builtin_void_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		'set_all', 'clear_all' {
+			CallInfo{
+				name:         ''
+				params:       tarr1(base_type)
+				return_type:  builtin_void_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		'is_empty' {
+			CallInfo{
+				name:         ''
+				params:       tarr1(base_type)
+				return_type:  builtin_bool_type
+				has_receiver: true
+				params_known: true
+			}
+		}
+		else {
+			none
 		}
 	}
 }

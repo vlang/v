@@ -1,0 +1,12 @@
+module main
+struct SecretByte {
+mut:
+	volatile value u8
+}
+@[c_extern]
+fn C.verify_secret(secret &SecretByte)
+fn main() {
+	mut secret := SecretByte{ value: 42 }
+	secret.value = 0
+	C.verify_secret(&secret)
+}

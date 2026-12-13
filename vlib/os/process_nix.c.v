@@ -2,12 +2,17 @@ module os
 
 fn C.setpgid(pid i32, pgid i32) i32
 
+fn C.setsid() i32
+
 // The posix_spawn calls are in a C object of their own: an `#include <spawn.h>` in this file
 // would put V's whole platform header block into every program that imports `os`.
-#flag linux @VEXEROOT/vlib/os/posix_spawn_nix.o
+// The bundled Linux sysroot used for cross-compilation has no <spawn.h>.
+$if !freestanding && !syscalls && !cross_compile ? {
+	#flag linux @VEXEROOT/vlib/os/posix_spawn_nix.o
+}
 
 @[c_extern]
-fn C.v_os_posix_spawn(exe &char, argv &&char, envp &&char, use_pgroup i32, stdin_path &char, redirect i32, stdin_fd i32, out_fd i32, err_fd i32, close_fds &i32, n_close i32) i32
+fn C.v_os_posix_spawn(exe &char, argv &&char, envp &&char, use_pgroup i32, use_setsid i32, stdin_path &char, redirect i32, stdin_fd i32, out_fd i32, err_fd i32, close_fds &i32, n_close i32) i32
 
 // glibc hides pipe2 without GNU feature macros, even when unistd.h is included.
 // Set this for the entire Linux C translation unit, including C2V projects.
@@ -50,6 +55,35 @@ fn (p &Process) unix_resolve_filename() !string {
 	return find_abs_path_of_executable_in_path_env(p.filename, path)
 }
 
+// Prepare every PATH candidate before fork. Only execve can determine whether
+// a candidate's interpreter is available, so the child must try them in order.
+@[manualfree]
+fn (p &Process) unix_capture_search_paths() []string {
+	mut path := '/bin:/usr/bin'
+	for i in 0 .. p.env.len {
+		if p.env[i].starts_with('PATH=') {
+			path = p.env[i][5..]
+			break
+		}
+	}
+	defer { unsafe { path.free() } }
+	mut candidates := []string{}
+	mut start := 0
+	for {
+		end := path.index_after(':', start) or { path.len }
+		if start == end {
+			candidates << p.filename.clone()
+		} else {
+			directory := path[start..end]
+			candidates << '${directory}/${p.filename}'
+			unsafe { directory.free() }
+		}
+		if end == path.len { break }
+		start = end + 1
+	}
+	return candidates
+}
+
 // UnixSpawnPlan holds everything the forked child needs, in a form it can use
 // without allocating.
 //
@@ -68,6 +102,8 @@ struct UnixSpawnPlan {
 	resolve_error string  // when not empty, the child reports it and exits, instead of exec'ing
 	stdin_error   string  // the message prefix used when the stdin file cannot be opened
 	exec_error    string  // the message prefix used when execve fails
+mut:
+	search_paths []string // capture tries these with execve after fork
 }
 
 // unix_prepare_spawn does all the allocating work of a spawn upfront, in the
@@ -76,15 +112,24 @@ struct UnixSpawnPlan {
 // message that the child prints on its (already redirected) stderr, keeping the
 // previous observable behaviour of a child that exits with code 1.
 fn (p &Process) unix_prepare_spawn() UnixSpawnPlan {
+	return p.unix_prepare_spawn_plan(false)
+}
+
+fn (p &Process) unix_prepare_spawn_plan(capture bool) UnixSpawnPlan {
 	mut exe := ''
 	mut resolve_error := ''
-	if resolved := p.unix_resolve_filename() {
+	mut search_paths := []string{}
+	if capture && p.filename.len > 0 && !p.filename.contains(path_separator) {
+		exe = p.filename
+		search_paths = p.unix_capture_search_paths()
+	} else if resolved := p.unix_resolve_filename() {
 		exe = resolved
 	} else {
 		resolve_error = '${err}\n'
 	}
 	mut argv := []&char{cap: p.args.len + 2}
-	argv << &char(exe.str)
+	// Capture has execvp's literal argv[0] contract, including PATH aliases.
+	argv << if capture { &char(p.filename.str) } else { &char(exe.str) }
 	for i in 0 .. p.args.len {
 		argv << &char(p.args[i].str)
 	}
@@ -101,6 +146,7 @@ fn (p &Process) unix_prepare_spawn() UnixSpawnPlan {
 	}
 	return UnixSpawnPlan{
 		exe:           exe
+		search_paths:  search_paths
 		argv:          argv
 		envp:          envp
 		resolve_error: resolve_error
@@ -211,17 +257,15 @@ fn (p &Process) unix_try_posix_spawn(plan UnixSpawnPlan, pipeset [6]i32) int {
 	}
 	stdin_path := if p.has_stdin_path { &char(p.stdin_path.str) } else { &char(unsafe { nil }) }
 	err_fd := if p.merge_stdio { pipeset[3] } else { pipeset[5] }
-	// The call exists only where the object with v_os_posix_spawn is linked: hosted Linux,
-	// not a cross-generated C snapshot (the gate of unix_process_pipe). Anywhere else this
-	// function compiles to "leave it to fork", so nothing refers to a function that no
-	// object of that target provides.
+	// Hosted Linux can use the object. Cross-generated C snapshots and builds
+	// against the bundled Linux sysroot use the fork path.
 	mut child := i32(-1)
 	$if linux {
 		$if !freestanding && !syscalls {
 			$if !vlibc ? {
-				$if !cross ? {
+				$if !cross ?&& !cross_compile ? {
 					child = C.v_os_posix_spawn(&char(plan.exe.str), plan.argv.data, plan.envp.data,
-						if p.use_pgroup { 1 } else { 0 }, stdin_path, if p.use_stdio_ctl {
+						if p.use_pgroup { 1 } else { 0 }, if p.use_setsid { 1 } else { 0 }, stdin_path, if p.use_stdio_ctl {
 							1
 						} else {
 							0
@@ -266,11 +310,11 @@ fn unix_process_pipe(fds &i32) i32 {
 	return result
 }
 
-fn (mut p Process) unix_spawn_process(start_stopped bool) int {
+fn (mut p Process) unix_spawn_process(mode SpawnMode) int {
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
-		return p.fsys_spawn_process(start_stopped)
+		return p.fsys_spawn_process(mode)
 	} $else {
-		return p.unix_spawn_process_libc(start_stopped)
+		return p.unix_spawn_process_libc(mode == .stopped)
 	}
 }
 
@@ -345,7 +389,12 @@ fn (mut p Process) unix_spawn_process_libc(start_stopped bool) int {
 	// (which would run the parent's atexit handlers and flush its buffered
 	// stdio a second time). Use _exit() instead.
 	//
-	if p.use_pgroup {
+	if p.use_setsid {
+		// A new session also makes the child the leader of a new process group, so
+		// use_pgroup needs nothing more; setpgid() would fail for a session leader.
+		// setsid() fails only for a process group leader, which a fresh child is not.
+		C.setsid()
+	} else if p.use_pgroup {
 		C.setpgid(0, 0)
 	}
 	if start_stopped {
@@ -460,7 +509,7 @@ pub fn (mut p Process) run_stopped() ! {
 	if p.status != .not_started {
 		return error('process already started')
 	}
-	p._spawn(true)
+	p._spawn(.stopped)
 	if p.pid <= 0 {
 		p.status = .aborted
 		return error('could not start stopped process')

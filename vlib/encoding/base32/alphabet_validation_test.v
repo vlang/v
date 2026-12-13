@@ -7,8 +7,8 @@ fn test_validate_encoding_alphabet() {
 		validate_encoding_alphabet(alphabet, std_padding) or { rejected = true }
 		assert rejected, 'accepted malformed alphabet'
 	}
+	mut alphabet := std_alphabet.clone()
 	for ch in [u8(`\r`), `\n`, std_padding] {
-		mut alphabet := std_alphabet.clone()
 		alphabet[0] = ch
 		mut rejected := false
 		validate_encoding_alphabet(alphabet, std_padding) or { rejected = true }

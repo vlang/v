@@ -223,10 +223,10 @@ fn test_ownership_recursive_drop_helpers_deduplicate_emitted_c_symbol() {
 	// Distinct logical ownership keys can refer to the same runtime struct after
 	// lifetime erasure. Only one C helper definition may be emitted for it.
 	g.recursive_drop_helpers[ownership_drop_expansion_key(types.Type(types.Struct{
-		name_id: flat.source_type_id('pkg.Sink[^p,^s,Writer]')
+		name_id: flat.source_type_id("pkg.Sink['p,'s,Writer]")
 	}))] = flat.source_type_id('pkg.Sink[Writer]')
 	g.recursive_drop_helpers[ownership_drop_expansion_key(types.Type(types.Struct{
-		name_id: flat.source_type_id('pkg.Sink[^s,^s,Writer]')
+		name_id: flat.source_type_id("pkg.Sink['s,'s,Writer]")
 	}))] = flat.source_type_id('pkg.Sink[Writer]')
 	g.gen_ownership_recursive_drop_helpers()
 	assert g.sb.str().count('static void __v3_ownership_drop_pkg__Sink_Writer(') == 1
@@ -639,7 +639,7 @@ fn test_heap_local_memdup_expr_uses_aligned_memdup_for_aligned_structs() {
 		typ:  types.Type(types.ArrayFixed{ elem_type: aligned_type, len: 2 })
 	}]
 	holder_type := types.Type(types.Struct{ name_id: flat.source_type_id('Holder') })
-	assert g.heap_local_memdup_expr('h', holder_type, 'Holder', false) == '(Holder*)v3_aligned_memdup(&h, sizeof(Holder), __alignof__(Holder))'
+	assert g.heap_local_memdup_expr('h', holder_type, 'Holder', false) == '(Holder*)v3_aligned_memdup(&h, sizeof(Holder), V_ALIGNOF(Holder))'
 	assert g.pointer_free_needs_aligned_free(types.Type(types.Pointer{ base_type: holder_type }))
 	assert !g.pointer_free_needs_aligned_free(types.Type(types.Pointer{ base_type: plain_type }))
 }

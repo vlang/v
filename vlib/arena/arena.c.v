@@ -12,7 +12,7 @@ pub:
 	// chunk_size is the size of the first chunk in bytes. Later chunks double
 	// in size, up to 4MB (or `chunk_size`, when it is bigger).
 	chunk_size int = 64 * 1024
-	limits ?ChunkLimits
+	limits     ?ChunkLimits
 }
 
 // Arena is a scoped, per-thread bump allocator. While it is pushed on a

@@ -200,6 +200,8 @@ fn write_tables(version string, ranges []CatRange, spaces [][]u32, alphabetic []
 	sb.write_string('// Source: Unicode Character Database, version ${version}.\n')
 	sb.write_string('// Regenerate: v run vlib/unicode/gen/make_tables.v -- <ucd-dir> ${version}\n')
 	sb.write_string('module unicode\n\n')
+	sb.write_string('// Table generators in builtin consume this layout.\n')
+	sb.write_string('// vfmt off\n')
 	sb.write_string("pub const unicode_data_version = '${version}'\n\n")
 	sb.write_string('// Category codes, indexes into category_names.\n')
 	for i, c in cats {

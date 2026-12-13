@@ -984,15 +984,17 @@ fn string_plus_many_general(data_len int, input_base &string) string {
 		len: new_len
 	}
 	mut offset := 0
-	unsafe {
-		for i := 0; i < data_len; i++ {
-			part := input_base[i]
-			part_len := if part.len > 0 { part.len } else { 0 }
-			if part_len > 0 {
-				vmemcpy_unchecked(res.str + offset, part.str, part_len)
-				offset += part_len
-			}
+	for i := 0; i < data_len; i++ {
+		// Like the length loop, read each part as an unsafe alias: -autofree copies a
+		// part declared inside an unsafe block before it is copied into the result.
+		part := unsafe { input_base[i] }
+		part_len := if part.len > 0 { part.len } else { 0 }
+		if part_len > 0 {
+			unsafe { vmemcpy_unchecked(res.str + offset, part.str, part_len) }
+			offset += part_len
 		}
+	}
+	unsafe {
 		res.str[new_len] = 0 // V strings are not null terminated, but just in case
 	}
 	return res
@@ -1556,7 +1558,7 @@ pub fn (s string) index_(p string) int {
 @[direct_array_access]
 fn (s string) index_multibyte(p string) int {
 	if p.len > max_direct_index_needle_len {
-		return s.index_kmp(p)
+		return s.index_long(p)
 	}
 	if p.len == 2 {
 		return s.index_two_bytes(p)
@@ -1586,9 +1588,69 @@ fn (s string) index_two_bytes(p string) int {
 	return string_index_pair(s.str, s.len, unsafe { p.str[0] }, unsafe { p.str[1] })
 }
 
-// Needles up to this length are searched directly; longer ones use KMP, which
-// keeps the search linear in `s.len` whatever the needle.
+// Needles up to this length are searched directly; longer ones by index_long,
+// which stays linear in `s.len` whatever the needle.
 const max_direct_index_needle_len = 16
+
+// index_long finds a needle longer than max_direct_index_needle_len. It skips
+// with memchr to the positions where the rarest-looking byte of the needle
+// matches, and compares the needle there. Long needles usually start with a
+// space, a newline or a common letter, which would stop the skip every few
+// bytes. Once the compares cost more than the bytes they skipped, KMP finishes
+// the search, so a needle that matches almost everywhere stays linear.
+@[direct_array_access]
+fn (s string) index_long(p string) int {
+	mut anchor := 0
+	mut anchor_rank := string_search_byte_rank(unsafe { p.str[0] })
+	for k := 1; k < p.len && anchor_rank > 0; k++ {
+		rank := string_search_byte_rank(unsafe { p.str[k] })
+		if rank < anchor_rank {
+			anchor = k
+			anchor_rank = rank
+		}
+	}
+	anchor_byte := unsafe { p.str[anchor] }
+	last_start := s.len - p.len
+	mut start := 0
+	mut compared := 0
+	for start <= last_start {
+		// A match at `start` has the anchor byte at `start + anchor`.
+		next := string_index_byte(unsafe { s.str + start + anchor }, last_start - start + 1,
+			anchor_byte)
+		if next < 0 {
+			return -1
+		}
+		start += next
+		if string_bytes_equal(unsafe { s.str + start }, p.str, p.len) {
+			return start
+		}
+		compared += p.len
+		if compared > 2 * start + 4096 {
+			rest := unsafe { tos(s.str + start + 1, s.len - start - 1) }
+			i := rest.index_kmp(p)
+			return if i < 0 { -1 } else { start + 1 + i }
+		}
+		start++
+	}
+	return -1
+}
+
+// string_search_byte_rank orders bytes by how often they occur in text and
+// source code: 0 for the rare ones, 3 for whitespace.
+@[inline]
+fn string_search_byte_rank(c u8) int {
+	if c == ` ` || c == `\n` || c == `\t` || c == `\r` {
+		return 3
+	}
+	if c >= `a` && c <= `z` {
+		return 2
+	}
+	if c == `_` || c == `(` || c == `)` || c == `;` || c == `,` || c == `.` || c == `*`
+		|| c == `=` || c == `"` || c == `'` {
+		return 1
+	}
+	return 0
+}
 
 // index returns the position of the first character of the first occurrence of the `needle` string in `s`.
 // It will return `none` if the `needle` string can't be found in `s`.
@@ -2132,6 +2194,7 @@ pub fn (s string) trim_space_right() string {
 }
 
 // trim strips any of the characters given in `cutset` from the start and end of the string.
+// The remaining bytes are preserved even if they contain invalid UTF-8.
 // Example: assert ' ffHello V ffff'.trim(' f') == 'Hello V'
 pub fn (s string) trim(cutset string) string {
 	if s == '' || cutset == '' {
@@ -2214,7 +2277,16 @@ fn (s string) trim_chars(cutset string, mode TrimMode) string {
 
 @[direct_array_access]
 fn (s string) trim_runes(cutset string, mode TrimMode) string {
-	s_runes := s.runes()
+	// Decode like `runes()`, but keep where each rune starts, so the result can be cut
+	// from `s` itself: rebuilding it from runes would turn invalid UTF-8 into U+FFFD.
+	mut s_runes := []rune{cap: s.len}
+	mut starts := []int{cap: s.len}
+	for i := 0; i < s.len; {
+		r, char_len := utf8_decode_rune(unsafe { &s.str[i] }, s.len - i)
+		s_runes << r
+		starts << i
+		i += if char_len > 0 { char_len } else { 1 }
+	}
 	cs_runes := cutset.runes()
 	mut pos_left := 0
 	mut pos_right := s_runes.len - 1
@@ -2243,10 +2315,12 @@ fn (s string) trim_runes(cutset string, mode TrimMode) string {
 			return ''
 		}
 	}
-	return s_runes[pos_left..pos_right + 1].string()
+	end := if pos_right + 1 < starts.len { starts[pos_right + 1] } else { s.len }
+	return s.substr(starts[pos_left], end)
 }
 
 // trim_left strips any of the characters given in `cutset` from the left of the string.
+// The remaining bytes are preserved even if they contain invalid UTF-8.
 // Example: assert 'd Hello V developer'.trim_left(' d') == 'Hello V developer'
 @[direct_array_access]
 pub fn (s string) trim_left(cutset string) string {
@@ -2261,6 +2335,7 @@ pub fn (s string) trim_left(cutset string) string {
 }
 
 // trim_right strips any of the characters given in `cutset` from the right of the string.
+// The remaining bytes are preserved even if they contain invalid UTF-8.
 // Example: assert ' Hello V d'.trim_right(' d') == ' Hello V'
 @[direct_array_access]
 pub fn (s string) trim_right(cutset string) string {
@@ -2652,7 +2727,7 @@ pub fn (c u8) is_alnum() bool {
 @[manualfree; unsafe]
 pub fn (s &string) free() {
 	$if prealloc {
-		return
+		if !prealloc_heap_active() { return }
 	}
 	if s.is_lit == -98761234 {
 		double_free_msg := unsafe { &u8(c'double string.free() detected\n') }
@@ -3355,7 +3430,7 @@ pub fn (s string) snake_to_camel() string {
 		return ''
 	}
 	if s.len == 1 {
-		return s
+		return s.clone()
 	}
 	mut need_upper := true
 	mut upper_c := `_`
@@ -3490,7 +3565,7 @@ pub fn (s string) lpad(value string, times int) string {
 pub fn (s string) rfill(value rune, max_len int) string {
 	if max_len <= 0 { return s.clone() }
 	len := s.runes().len
-	if len >= max_len { return s }
+	if len >= max_len { return s.clone() }
 	return s + value.str().repeat(max_len - len)
 }
 
@@ -3499,6 +3574,6 @@ pub fn (s string) rfill(value rune, max_len int) string {
 pub fn (s string) lfill(value rune, max_len int) string {
 	if max_len <= 0 { return s.clone() }
 	len := s.runes().len
-	if len >= max_len { return s }
+	if len >= max_len { return s.clone() }
 	return value.str().repeat(max_len - len) + s
 }

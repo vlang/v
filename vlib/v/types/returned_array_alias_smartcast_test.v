@@ -3,24 +3,17 @@ module types
 import os
 import v.flat
 
-fn test_module_named_local_receiver_preserves_returned_alias() {
-	root := os.join_path(os.vtmp_dir(), 'v3_return_alias_module_receiver_${os.getpid()}')
-	module_dir := os.join_path(root, 'nested', 'foo')
-	os.mkdir_all(module_dir)!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'alias_scope' }")!
-	os.write_file(os.join_path(module_dir, 'foo.v'), 'module foo
-struct Passthrough {}
-pub fn borrow(values []int) []int { return values.clone() }
-fn (receiver Passthrough) borrow(values []int) []int { return values }
-pub fn nested(values []int) []int { foo := Passthrough{}; return foo.borrow(values) }
-')!
-	os.write_file(os.join_path(root, 'main.v'), 'import nested.foo
-fn main() { original := [1, 2]; mut alias := foo.nested(original); alias[0] = 9 }
-')!
-	result := os.exec([@VEXE, '-check', root])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('immutable'), result.output
+fn check_returned_array_alias_smartcast(input string) os.Result {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			args << '-glibc'
+		}
+	}
+	return os.exec([...args, '-check', input])
 }
 
 fn test_return_alias_assertion_smartcast_stays_in_its_block() {
@@ -60,27 +53,58 @@ fn test_return_alias_assertion_smartcast_stays_in_its_block() {
 }
 
 fn test_flow_smartcast_callables_preserve_returned_aliases() {
-	for index, body in [
-		'assert helper is MapperA; return helper(values)',
-		'for helper is MapperA { return helper(values) }; return values.clone()',
-		'match helper { MapperA, MapperB { return helper(values) } else {} }; return values.clone()',
-		'is_mapper := helper is MapperA; if is_mapper { return helper(values) }; return values.clone()',
-		'is_mapper := helper is MapperA; assert is_mapper; return helper(values)',
-		'is_mapper, unused := helper is MapperA, 1; _ = unused; for is_mapper { return helper(values) }; return values.clone()',
-	] {
-		path := os.join_path(os.vtmp_dir(), 'v3_return_alias_flow_${os.getpid()}_${index}.v')
-		os.write_file(path, 'type MapperA = fn ([]int) []int
+	root := os.join_path(os.vtmp_dir(), 'v3_return_alias_flow_${os.getpid()}')
+	module_dir := os.join_path(root, 'nested', 'foo')
+	os.mkdir_all(module_dir)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'alias_scope' }")!
+	os.write_file(os.join_path(module_dir, 'foo.v'), 'module foo
+struct Passthrough {}
+pub fn borrow(values []int) []int { return values.clone() }
+fn (receiver Passthrough) borrow(values []int) []int { return values }
+pub fn nested(values []int) []int { foo := Passthrough{}; return foo.borrow(values) }
+')!
+	os.write_file(os.join_path(root, 'case_module_receiver.v'), 'import nested.foo
+fn check_module_receiver() { original := [1, 2]; mut alias := foo.nested(original); alias[0] = 9 }
+')!
+	groups := {
+		'direct':      [
+			'assert helper is MapperA; return helper(values)',
+			'for helper is MapperA { return helper(values) }; return values.clone()',
+			'match helper { MapperA, MapperB { return helper(values) } else {} }; return values.clone()',
+		]
+		'named_guard': [
+			'is_mapper := helper is MapperA; if is_mapper { return helper(values) }; return values.clone()',
+			'is_mapper := helper is MapperA; assert is_mapper; return helper(values)',
+			'is_mapper, unused := helper is MapperA, 1; _ = unused; for is_mapper { return helper(values) }; return values.clone()',
+		]
+	}
+	mut calls := ['check_module_receiver()']
+	for group, bodies in groups {
+		for i, body in bodies {
+			name := '${group}_${i}'
+			os.write_file(os.join_path(root, 'case_${name}.v'), 'fn nested_${name}(values []int, helper MapperOrInt) []int { ${body} }
+fn check_${name}() { original := [1, 2]; mut alias := nested_${name}(original, MapperOrInt(MapperA(passthrough))); alias[0] = 9 }
+')!
+			calls << 'check_${name}()'
+		}
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'type MapperA = fn ([]int) []int
 type MapperB = fn ([]int) []int
 type MapperOrInt = MapperA | MapperB | int
 fn helper(values []int) []int { return values.clone() }
 fn passthrough(values []int) []int { return values }
-fn nested(values []int, helper MapperOrInt) []int { ${body} }
-fn main() { original := [1, 2]; mut alias := nested(original, MapperOrInt(MapperA(passthrough))); alias[0] = 9 }
+fn main() { ${calls.join("; ")} }
 ')!
-		defer { os.rm(path) or {} }
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code != 0, 'case ${index}: ${result.output}'
-		assert result.output.contains('immutable'), 'case ${index}: ${result.output}'
+	result := check_returned_array_alias_smartcast(root)
+	assert result.exit_code != 0, result.output
+	diagnostics := result.output.split_into_lines().filter(it.contains(': error: ')
+		&& it.all_after(': error: ').contains('immutable'))
+	assert diagnostics.any(it.contains('case_module_receiver.v:')), result.output
+	for group, bodies in groups {
+		for i, body in bodies {
+			assert diagnostics.any(it.contains('case_${group}_${i}.v:')), '${body}: ${result.output}'
+		}
 	}
 }
 
@@ -96,6 +120,6 @@ fn nested(values []int) []int {
 fn main() { original := [1, 2]; mut fresh := nested(original); fresh[0] = 9 }
 ')!
 	defer { os.rm(path) or {} }
-	result := os.exec([@VEXE, '-check', path])
+	result := check_returned_array_alias_smartcast(path)
 	assert result.exit_code == 0, result.output
 }

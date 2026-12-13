@@ -74,9 +74,9 @@ enum ByteEnum as u8 {
 }
 
 struct ByteEnumFields {
-	value   ByteEnum
-	marker  u8
-	values  []ByteEnum
+	value  ByteEnum
+	marker u8
+	values []ByteEnum
 }
 
 fn test_decode_backed_enum_into_fields_and_array_elements() {

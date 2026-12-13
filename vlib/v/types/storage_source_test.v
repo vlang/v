@@ -86,8 +86,13 @@ fn main() { _ = make_text().view() }
 	assert !different_scope.storage_query_probe_facts_unchanged()
 	assert different_scope.storage_query_probe_checked_call_info(outer) == none
 	assert different_scope.storage_query_probe_checked_type(receiver) == none
+	mut changed_receiver := tc.fork_storage_observation_view()
+	changed_receiver.remember_expr_type(receiver, Type(String{}))
+	assert changed_receiver.storage_query_probe_checked_call_info(outer) == none
+	_ = changed_receiver.resolve_call_info(outer, *a.node(outer))
+	assert !changed_receiver.storage_query_probe.recheck_requested
 	mut cold := tc.fork_storage_observation_view()
-	cold.remember_expr_type(receiver, Type(String{}))
+	cold.sparse_expr_type_values[int(receiver)] = Type(Unknown{ reason: 'receiver type unavailable' })
 	assert cold.storage_query_probe_checked_call_info(outer) == none
 	_ = cold.resolve_call_info(outer, *a.node(outer))
 	assert cold.storage_query_probe.recheck_requested
@@ -962,4 +967,57 @@ fn main() {
 	}
 	assert int(wrapper_call) >= 0
 	assert tc.call_param_storage_source_params(wrapper_call, 0) == [1, 2]
+}
+
+fn test_prepared_param_storage_sources_survive_lowered_callee_bodies() {
+	path := os.join_path(os.vtmp_dir(), 'v3_storage_source_prepared_${os.getpid()}.v')
+	os.write_file(path, 'struct Item {
+	text string
+}
+
+struct PointerBox {
+mut:
+	value &Item
+}
+
+fn store(mut target PointerBox, value &Item) {
+	target.value = value
+}
+
+fn main() {
+	item := Item{}
+	mut box := PointerBox{
+		value: unsafe { nil }
+	}
+	store(mut box, &item)
+	_ = [item].map(it.text)
+	_ = box
+}
+') or { panic(err) }
+	defer {
+		os.rm(path) or {}
+	}
+	mut p := parser.Parser.new(pref.new_preferences())
+	mut a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := TypeChecker.new(a)
+	tc.collect(a)
+	_ = tc.check_semantics_opt(false)
+	assert tc.errors.len == 0, tc.errors.str()
+	mut store_call := flat.empty_node
+	mut store_write := -1
+	for i, node in a.nodes {
+		if node.kind == .call && (tc.resolved_call_name(flat.NodeId(i)) or { '' }) == 'store' {
+			store_call = flat.NodeId(i)
+		}
+		if node.kind == .selector_assign {
+			store_write = i
+		}
+	}
+	assert int(store_call) >= 0 && store_write >= 0
+	assert tc.call_param_storage_source_params(store_call, 0) == [1]
+	// Transform lowers the callee in place, possibly before lowering `.map()` asks about it.
+	tc.prepare_callback_param_flows(map[string]bool{})
+	a.nodes[store_write] = flat.Node{}
+	assert tc.call_param_storage_source_params(store_call, 0) == [1]
 }

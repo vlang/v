@@ -1,0 +1,115 @@
+name: Unix goroutine context lifetime regression
+on:
+  pull_request:
+    paths:
+      - 'vlib/goroutines/**'
+      - 'vlib/x/encoding/asn1/**'
+      - '.github/workflows/goroutine_context_lifetime_ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 9ef4ba7d5611a4996fa835418279bce7438d7631
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+        with:
+          profile: full
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Reproduce original leak with unchanged fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./v self
+          git rev-parse HEAD
+          test "$(git hash-object vlib/x/encoding/asn1/nesting_depth_test.v)" = 9b46b373762f75c737764e5ef0bbe00dea616a63
+          set +e
+          LSAN_OPTIONS=report_objects=1 ./v -cc gcc -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent vlib/x/encoding/asn1/nesting_depth_test.v > "$RUNNER_TEMP/baseline.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/baseline.log"
+          test "$rc" = 1
+          grep -F '8856 byte(s) leaked in 9 allocation(s)' "$RUNNER_TEMP/baseline.log"
+          grep -F 'goroutines_context_alloc' "$RUNNER_TEMP/baseline.log"
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            cc: gcc
+            sanitizer: true
+          - os: ubuntu-24.04
+            cc: clang
+            sanitizer: true
+          - os: macos-15
+            cc: clang
+            sanitizer: false
+          - os: macos-15-intel
+            cc: clang
+            sanitizer: false
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cache-apt-packages-action
+        if: runner.os == 'Linux'
+        with:
+          profile: full
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Build and verify formatting
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          ./v self
+          ./v fmt -w vlib/goroutines/context_nix.c.v vlib/goroutines/scheduler.v
+          git diff --exit-code -- vlib/goroutines/context_nix.c.v vlib/goroutines/scheduler.v
+          test "$(git hash-object vlib/x/encoding/asn1/nesting_depth_test.v)" = 9b46b373762f75c737764e5ef0bbe00dea616a63
+      - name: Original fixture and context reuse with leak detection
+        if: matrix.sanitizer
+        shell: bash
+        run: |
+          set -euo pipefail
+          for fixture in vlib/x/encoding/asn1/nesting_depth_test.v vlib/goroutines/goroutines_test.c.v; do
+            LSAN_OPTIONS=report_objects=1 ./v -cc ${{ matrix.cc }} -cflags -fno-omit-frame-pointer -cflags -fsanitize=address -silent "$fixture"
+          done
+      - name: Native goroutine and ASN.1 suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./v -cc ${{ matrix.cc }} -silent test vlib/goroutines/
+          ./v -cc ${{ matrix.cc }} -silent test vlib/x/encoding/asn1/
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          use-prebuilt: false
+          symlink: false
+      - name: Unchanged Windows fiber lifecycle
+        shell: pwsh
+        run: |
+          .\v.exe self
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\v.exe -cc msvc -silent test vlib/goroutines/
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\v.exe -cc msvc -silent vlib/x/encoding/asn1/nesting_depth_test.v
+          exit $LASTEXITCODE

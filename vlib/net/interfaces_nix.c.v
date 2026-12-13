@@ -1,7 +1,11 @@
 module net
 
-#include <ifaddrs.h>
-#include <net/if.h>
+$if linux && cross_compile ? {
+	#insert "@VEXEROOT/vlib/net/ifaddrs_linux.h"
+} $else {
+	#include <ifaddrs.h>
+	#include <net/if.h>
+}
 
 struct C.ifaddrs {
 	ifa_next    &C.ifaddrs

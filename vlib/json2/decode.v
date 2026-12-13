@@ -433,7 +433,7 @@ fn decoder_for_text(val string, params DecoderOptions) !Decoder {
 		strict:      params.strict
 		values_info: []ValueInfo{cap: value_count_bound(val)}
 	}
-	decoder.check_json_format() or {
+	decoder.check_root_json_format() or {
 		unsafe { decoder.values_info.free() }
 		return err
 	}
@@ -446,7 +446,7 @@ fn decoder_for_text(val string, params DecoderOptions) !Decoder {
 // Use decode_standard to avoid generating JSON5 decoding code for the target type.
 // Input nested deeper than 512 array/object levels errors. Recursive Any values are
 // additionally limited to 256 containers.
-@[manualfree]
+@[inline; manualfree]
 pub fn decode[T](val string, params DecoderOptions) !T {
 	if params.json5 {
 		mut buffer := DecodeBuffer{}
@@ -505,10 +505,11 @@ pub fn decode_reuse[T](val string, mut buffer DecodeBuffer, params DecoderOption
 		unsafe { decoder.source_values_info.free() }
 	}
 	decoder.values_info.clear()
-	decoder.check_json_format()!
+	decoder.check_root_json_format()!
 	return decoder.decode_root[T]()
 }
 
+@[inline]
 fn (mut decoder Decoder) decode_root[T]() !T {
 	mut result := T{}
 	$if T.unaliased_typ is $array_dynamic {
@@ -613,9 +614,9 @@ mut:
 
 @[manualfree; unsafe]
 fn (mut decoder Decoder) cached_struct_field_infos[T]() &StructFieldInfoCache {
-	static cache := &StructFieldInfoCache(nil)
-	static initializing := u64(0)
-	static initialized := u64(0)
+	mut static cache := &StructFieldInfoCache(nil)
+	mut static initializing := u64(0)
+	mut static initialized := u64(0)
 	// Publish immutable field metadata only after its initialization completes.
 	if stdatomic.load_u64(&initialized) == 0 {
 		if stdatomic.fetch_add_u64(&initializing, 1) == 0 {

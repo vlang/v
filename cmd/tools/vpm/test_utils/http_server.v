@@ -11,8 +11,9 @@ pub struct MockHttpServer {
 pub:
 	base_url string
 mut:
-	stop   chan bool
-	worker thread
+	address string
+	stop    chan bool
+	worker  thread
 }
 
 // start_mock_http_server binds before starting its worker, so callers can send
@@ -20,11 +21,15 @@ mut:
 pub fn start_mock_http_server(handler http.Handler) !MockHttpServer {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	address := listener.addr()!.str()
-	listener.set_accept_timeout(20 * time.millisecond)
+	// An idle worker waits in accept without a deadline. A polling accept would
+	// read the clock, and with it TZ from the environment, while a test calls
+	// os.setenv, which may free that environment (OpenBSD does).
+	listener.set_accept_timeout(net.infinite_timeout)
 	stop := chan bool{cap: 1}
 	worker := spawn serve_mock_http(mut listener, handler, stop)
 	return MockHttpServer{
 		base_url: 'http://${address}'
+		address:  address
 		stop:     stop
 		worker:   worker
 	}
@@ -33,6 +38,10 @@ pub fn start_mock_http_server(handler http.Handler) !MockHttpServer {
 // close stops the worker and waits for it to release its listener and connections.
 pub fn (mut server MockHttpServer) close() {
 	server.stop <- true
+	// Wake the worker from its accept; it sees the stop before serving this connection.
+	if mut wake := net.dial_tcp(server.address) {
+		wake.close() or {}
+	}
 	server.worker.wait()
 	server.stop.close()
 }
@@ -41,18 +50,14 @@ fn serve_mock_http(mut listener net.TcpListener, handler http.Handler, stop chan
 	defer { listener.close() or {} }
 	mut current_handler := handler
 	for {
+		mut conn := listener.accept() or { panic(err) }
 		select {
 			_ := <-stop {
+				conn.close() or {}
 				return
 			}
 			else {
 			}
-		}
-		mut conn := listener.accept() or {
-			if err.code() == net.err_timed_out_code {
-				continue
-			}
-			panic(err)
 		}
 		serve_mock_http_request(mut conn, mut current_handler)
 	}

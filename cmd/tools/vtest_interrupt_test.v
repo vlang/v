@@ -19,6 +19,15 @@ fn process_is_alive(pid int) bool {
 	return result.exit_code == 0 && state != '' && !state.starts_with('Z')
 }
 
+fn interrupt_process_group(pid int) os.Result {
+	$if openbsd {
+		// OpenBSD parses every argument after the signal as a process ID.
+		return os.exec(['/bin/kill', '-INT', '-${pid}'])
+	} $else {
+		return os.exec(['/bin/kill', '-INT', '--', '-${pid}'])
+	}
+}
+
 fn run_v_test(args []string, env map[string]string) (os.Result, time.Duration) {
 	mut cmd_args := [vexe, '-silent', 'test']
 	cmd_args << args
@@ -99,7 +108,7 @@ fn test_interrupting_the_runner_ends_the_tests_it_started() {
 	}
 	assert child_pid > 0 && test_pid > 0, 'the test did not start: ${runner.stdout_slurp()}'
 	assert process_is_alive(test_pid) && process_is_alive(child_pid)
-	interrupt := os.exec(['/bin/kill', '-INT', '--', '-${runner.pid}'])
+	interrupt := interrupt_process_group(runner.pid)
 	assert interrupt.exit_code == 0, interrupt.output
 	mut runner_gone := false
 	for _ in 0 .. 100 {
@@ -258,7 +267,7 @@ fn test_interrupting_the_runner_while_it_starts_a_test_ends_that_test_too() {
 	assert held, 'the runner was not held after starting the test: ${runner.stdout_slurp()}'
 	assert child_pid > 0 && test_pid > 0
 	assert process_is_alive(test_pid) && process_is_alive(child_pid)
-	interrupt := os.exec(['/bin/kill', '-INT', '--', '-${runner.pid}'])
+	interrupt := interrupt_process_group(runner.pid)
 	assert interrupt.exit_code == 0, interrupt.output
 	// the interrupt has arrived while the runner is held; now the runner goes on
 	time.sleep(300 * time.millisecond)
