@@ -128,9 +128,9 @@ fn matched_field(index int, keep bool) {
 }
 fn same_slot(index int) {
  mut cols := [Col{name: 'same'.clone()}]
- before := usize(cols[index].name.str)
+ before := uint(cols[index].name.str)
  cols[index] = cols[index]
- assert usize(cols[index].name.str) != before
+ assert uint(cols[index].name.str) != before
  assert cols[index].name == 'same'
 }
 fn moved_slot(source int, target int) {
@@ -234,15 +234,19 @@ fn cloned_custom_field() {
 @[manualfree]
 fn manual() {
  mut cols := [Col{name: 'old'.clone()}]
- old := cols[0]
+ // Saving the whole element would clone the string. Keep the original buffer instead.
+ old := cols[0].name.str
  eprintln('BEGIN manual')
  cols[0] = Col{name: 'new'.clone()}
  eprintln('END manual')
  assert cols[0].name == 'new'
+ eprintln('BEGIN manual_cleanup')
+ // The original clone was allocated above and the manual overwrite left it live.
  unsafe {
-  old.name.free()
+  free(old)
   cols.free()
  }
+ eprintln('END manual_cleanup')
 }
 fn main() {
  replacements(3)
@@ -353,6 +357,7 @@ fn test_autofree_releases_replaced_array_elements() {
 			'fixed':                  1
 			'evaluated_once':         1
 			'manual':                 0
+			'manual_cleanup':         3
 			'assoc':                  3
 			'retained':               3
 			'conditional':            3
