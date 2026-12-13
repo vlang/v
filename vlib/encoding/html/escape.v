@@ -72,7 +72,9 @@ fn escape_entity(c u8, quote bool) string {
 // Each entity is decoded once; decoding `&amp;#34;` returns `&#34;`.
 // If `all` is set to true, it handles named, numeric, and hex values - for example,
 // `'&apos;'`, `'&#39;'`, and `'&#x27;'` then unescape to "'".
-// Unknown entities are preserved, including a trailing `&` or unterminated name.
+// Unknown entities and a trailing `&` are preserved. With `all`, another `&` starts a new
+// reference and leaves the interrupted name unchanged. A known name at the end of the input
+// can omit its semicolon.
 pub fn unescape(input string, config UnescapeConfig) string {
 	if config.all {
 		return unescape_all(input)
@@ -97,7 +99,9 @@ fn unescape_all(input string) string {
 			}
 			terminated := j < runes.len && runes[j] == `;`
 			end := if terminated { j + 1 } else { j }
-			if terminated && runes[i + 1] == `#` {
+			if !terminated && j < runes.len {
+				result << runes[i..end]
+			} else if terminated && runes[i + 1] == `#` {
 				// Numeric escape sequences (e.g., &#39; or &#x27;)
 				if v := unescape_numeric(runes[i + 2..j].string()) {
 					result << v
