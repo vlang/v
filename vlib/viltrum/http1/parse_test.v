@@ -115,7 +115,12 @@ fn test_allocated_bytes_sees_an_allocation() {
 	for _ in 0 .. 100 {
 		keep << []u8{len: 1024}
 	}
-	assert allocated_bytes() - before >= 100 * 1024
+	$if gcboehm ?|| vgc ? {
+		assert allocated_bytes() - before >= 100 * 1024
+	} $else {
+		// gc_heap_usage returns an empty report without a collector.
+		assert allocated_bytes() == 0
+	}
 	assert keep.len == 100
 }
 
