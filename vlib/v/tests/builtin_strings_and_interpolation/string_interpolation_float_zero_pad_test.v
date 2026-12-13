@@ -1,4 +1,4 @@
-import math
+import math.bits
 
 fn test_string_interpolation_float_zero_pad() {
 	x := 3.14159
@@ -30,7 +30,9 @@ fn test_string_interpolation_float_zero_pad_left_align_and_non_finite() {
 	// `-` overrides `0`: the padding goes on the right, as spaces
 	assert '${x:-08.2f}' == '3.14    '
 	// inf and nan are space-padded, as in C
-	assert '${math.inf(1):08.2f}' == '    +inf'
-	assert '${math.inf(-1):08.2f}' == '    -inf'
-	assert '${math.nan():08.2f}' == '     nan'
+	inf := bits.f64_from_bits(0x7ff0000000000000)
+	assert '${inf:08.2f}' == '    +inf'
+	assert '${-inf:08.2f}' == '    -inf'
+	nan := bits.f64_from_bits(0x7ff8000000000001)
+	assert '${nan:08.2f}' == '     nan'
 }

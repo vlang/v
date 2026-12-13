@@ -1,0 +1,40 @@
+module main
+
+enum Colour {
+	red
+}
+
+type Hue = Colour
+
+fn is_enum[T](value T) bool {
+	$if T is $enum {
+		return true
+	} $else {
+		return false
+	}
+}
+
+fn is_integer[T](value T) bool {
+	$if T is $int {
+		return true
+	} $else {
+		return false
+	}
+}
+
+const folded_enum = $comptime(is_enum(Colour.red))
+const alias_enum = $comptime(is_enum(Hue(Colour.red)))
+const plain_integer = $comptime(is_enum(7))
+const enum_integer = $comptime(is_integer(Colour.red))
+const alias_integer = $comptime(is_integer(Hue(Colour.red)))
+
+fn main() {
+	assert folded_enum
+	assert folded_enum == is_enum(Colour.red)
+	assert alias_enum == is_enum(Hue(Colour.red))
+	assert !plain_integer
+	assert plain_integer == is_enum(7)
+	assert enum_integer == is_integer(Colour.red)
+	assert alias_integer == is_integer(Hue(Colour.red))
+	println('enum meta groups ok')
+}

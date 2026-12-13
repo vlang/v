@@ -1,9 +1,9 @@
 // segfault_handler_nix.h installs V's SIGSEGV/SIGBUS handler for hosted Unix programs.
 //
 // A stack overflow leaves no room on the faulting thread's own stack, so the handler
-// runs on an alternate signal stack (`sigaltstack`). A fault address inside or just
-// below the stack of the faulting thread is reported as a stack overflow. Any other
-// fault goes to the handler that was installed before (if any), or for SIGSEGV to V's
+// runs on an alternate signal stack (`sigaltstack`). A fault inside or just below the
+// stack is reported as an overflow when the interrupted stack pointer is near the bottom.
+// Other faults go to the handler installed before (if any), or for SIGSEGV to V's
 // `v_segmentation_fault_handler`. The stack overflow path is
 // async-signal-safe: it only uses write(2), sigaltstack(2), backtrace_symbols_fd and
 // _exit.
@@ -139,7 +139,7 @@ static uintptr_t v_segfault_code_address(uintptr_t addr) {
 	return addr;
 }
 
-static int v_segfault_context_registers(void* context, uintptr_t* pc, uintptr_t* fp) {
+static int v_segfault_context_registers(void* context, uintptr_t* pc, uintptr_t* fp, uintptr_t* sp) {
 	if (context == NULL) {
 		return 0;
 	}
@@ -147,17 +147,20 @@ static int v_segfault_context_registers(void* context, uintptr_t* pc, uintptr_t*
 	ucontext_t* uc = (ucontext_t*)context;
 	*pc = (uintptr_t)uc->uc_mcontext->__ss.__pc;
 	*fp = (uintptr_t)uc->uc_mcontext->__ss.__fp;
+	*sp = (uintptr_t)uc->uc_mcontext->__ss.__sp;
 	return 1;
 #elif defined(__APPLE__) && defined(__x86_64__)
 	ucontext_t* uc = (ucontext_t*)context;
 	*pc = (uintptr_t)uc->uc_mcontext->__ss.__rip;
 	*fp = (uintptr_t)uc->uc_mcontext->__ss.__rbp;
+	*sp = (uintptr_t)uc->uc_mcontext->__ss.__rsp;
 	return 1;
 #elif defined(__linux__) && defined(__x86_64__)
 	ucontext_t* uc = (ucontext_t*)context;
-	// REG_RIP and REG_RBP, without depending on _GNU_SOURCE:
+	// REG_RIP, REG_RBP and REG_RSP, without depending on _GNU_SOURCE:
 	*pc = (uintptr_t)uc->uc_mcontext.gregs[16];
 	*fp = (uintptr_t)uc->uc_mcontext.gregs[10];
+	*sp = (uintptr_t)uc->uc_mcontext.gregs[15];
 	return 1;
 #elif defined(__linux__) && defined(__aarch64__)
 	// uc_mcontext is 16-byte aligned. TCC ignores that alignment attribute, which
@@ -166,10 +169,12 @@ static int v_segfault_context_registers(void* context, uintptr_t* pc, uintptr_t*
 	mcontext_t* mc = (mcontext_t*)((char*)context + offset);
 	*pc = (uintptr_t)mc->pc;
 	*fp = (uintptr_t)mc->regs[29];
+	*sp = (uintptr_t)mc->sp;
 	return 1;
 #else
 	(void)pc;
 	(void)fp;
+	(void)sp;
 	return 0;
 #endif
 }
@@ -197,7 +202,8 @@ static void v_segfault_flush_frames(void** frames, int* len) {
 static void v_stack_overflow_backtrace(void* context, uintptr_t lo, uintptr_t hi) {
 	uintptr_t pc = 0;
 	uintptr_t fp = 0;
-	if (!v_segfault_context_registers(context, &pc, &fp)) {
+	uintptr_t sp = 0;
+	if (!v_segfault_context_registers(context, &pc, &fp, &sp)) {
 		return;
 	}
 	// The recorded bounds can be estimates, see v_install_segfault_handler and
@@ -247,7 +253,7 @@ static void v_stack_overflow_backtrace(void* context, uintptr_t lo, uintptr_t hi
 	v_segfault_flush_frames(frames, &nframes);
 }
 
-static int v_segfault_is_stack_overflow(siginfo_t* info) {
+static int v_segfault_is_stack_overflow(siginfo_t* info, void* context) {
 	uintptr_t lo = 0;
 	uintptr_t hi = 0;
 	// si_code <= 0 means that the signal was sent by a process, not raised by a fault.
@@ -256,11 +262,23 @@ static int v_segfault_is_stack_overflow(siginfo_t* info) {
 	}
 	uintptr_t addr = (uintptr_t)info->si_addr;
 	uintptr_t lowest = lo > V_STACK_OVERFLOW_SLACK ? lo - V_STACK_OVERFLOW_SLACK : 0;
-	return addr >= lowest && addr < hi;
+	if (addr < lowest || addr >= hi) {
+		return 0;
+	}
+	// An incremental GC write barrier can fault on a heap page just below the
+	// stack. Check the interrupted stack pointer before claiming the fault.
+	uintptr_t pc = 0;
+	uintptr_t fp = 0;
+	uintptr_t sp = 0;
+	if (v_segfault_context_registers(context, &pc, &fp, &sp)
+		&& sp > lo && sp - lo > V_STACK_OVERFLOW_SLACK) {
+		return 0;
+	}
+	return 1;
 }
 
 static void v_segfault_signal_handler(int sig, siginfo_t* info, void* context) {
-	if (v_segfault_is_stack_overflow(info)) {
+	if (v_segfault_is_stack_overflow(info, context)) {
 		v_segfault_write_str("V panic: stack overflow\n");
 #if !defined(CUSTOM_DEFINE_no_backtrace)
 		uintptr_t lo = 0;

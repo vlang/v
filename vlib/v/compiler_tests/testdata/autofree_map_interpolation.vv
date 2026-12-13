@@ -1,0 +1,192 @@
+#include "@VEXEROOT/vlib/v/compiler_tests/testdata/autofree_map_interpolation_heap.h"
+
+fn C.interpolation_heap_start()
+fn C.interpolation_heap_stop() int
+
+struct Entry {
+	name string
+}
+
+fn check_map_results() {
+	names := ['a', 'b', 'a']
+	mut counts := map[string]int{}
+	mut out := []Entry{}
+	for name in names {
+		counts[name]++
+		out << Entry{'${name}_${counts[name]}'}
+	}
+	assert out[0].name == 'a_1'
+	assert out[1].name == 'b_1'
+	assert out[2].name == 'a_2'
+	println(out.len)
+}
+
+type Count = int
+
+type WideCount = u64
+
+fn check_integer_conversions() {
+	counts := {
+		'key': 7
+	}
+	signed := '${counts['key']} ${i8(-128)} ${i16(-32768)} ${i32(-2147483647) - 1} ${i64(-9223372036854775807) - 1}'
+	assert signed == '7 -128 -32768 -2147483648 -9223372036854775808'
+	unsigned := '${counts['key']} ${u8(255)} ${u16(65535)} ${u32(4294967295)} ${u64(18446744073709551615)}'
+	assert unsigned == '7 255 65535 4294967295 18446744073709551615'
+	aliased := '${Count(-42)} ${counts['key']} ${WideCount(18446744073709551615)}'
+	assert aliased == '-42 7 18446744073709551615'
+	left := u8(255)
+	right := u8(1)
+	signed_left := i8(127)
+	signed_right := i8(1)
+	narrow := '${left + right}_${counts['key']}_${signed_left + signed_right}'
+	assert narrow == '0_7_-128'
+}
+
+struct Borrowed {
+	name string
+}
+
+fn (b Borrowed) str() string {
+	return b.name
+}
+
+fn borrow(text string) string {
+	return text
+}
+
+fn check_borrowed_parts() {
+	name := 'ab'.repeat(2)
+	borrowed := Borrowed{'cd'.repeat(2)}
+	counts := {
+		'key': 3
+	}
+	strings := {
+		'key': 'mapped'
+	}
+	text := '${name}_${counts['key']}_${borrowed}_${borrow(name)}_${strings['key']}'
+	assert text == 'abab_3_cdcd_abab_mapped'
+	assert name == 'abab'
+	assert borrowed.name == 'cdcd'
+	assert strings['key'] == 'mapped'
+}
+
+fn single_part(counts map[string]int) string {
+	return '${counts['key']}'
+}
+
+fn multiple_parts(counts map[string]int) string {
+	return 'value_${counts['key']}'
+}
+
+fn check_single_part_ownership() {
+	counts := {
+		'key': 123
+	}
+	text := '${counts['key']}'
+	assert text == '123'
+	returned := single_part(counts)
+	assert returned == '123'
+	multipart := multiple_parts(counts)
+	assert multipart == 'value_123'
+	mut saved := []Entry{}
+	for _ in 0 .. 3 {
+		saved << Entry{single_part(counts)}
+		saved << Entry{multiple_parts(counts)}
+	}
+	for i in 0 .. 3 {
+		assert saved[i * 2].name == '123'
+		assert saved[i * 2 + 1].name == 'value_123'
+	}
+}
+
+fn check_printed_parts() {
+	counts := {
+		'key': 3
+	}
+	println('print_${counts['key']}')
+}
+
+union IntegerValue {
+	value int
+	bits  u64
+}
+
+fn check_unsafe_integer_part() {
+	value := IntegerValue{ value: 42 }
+	counts := {
+		'key': 7
+	}
+	// The active union member is the integer initialized above.
+	text := '${unsafe { value.value }}_${counts['key']}'
+	assert text == '42_7'
+}
+
+fn step(mut order []int, n int) int {
+	order << n
+	return n
+}
+
+fn map_key(mut order []int) string {
+	order << 2
+	return 'key'
+}
+
+struct Counter {
+mut:
+	value int
+}
+
+fn next(mut counter Counter) int {
+	counter.value++
+	return counter.value
+}
+
+fn increment_count(mut counts map[string]int) int {
+	counts['key']++
+	return counts['key']
+}
+
+fn check_evaluation_order() {
+	mut order := []int{}
+	mut counts := {
+		'key': 9
+	}
+	text := '${step(mut order, 1)}_${counts[map_key(mut order)]}_${step(mut order, 3)}'
+	assert text == '1_9_3'
+	assert order.len == 3
+	assert order[0] == 1
+	assert order[1] == 2
+	assert order[2] == 3
+	mut value := Counter{}
+	snapshot := '${value.value}_${next(mut value)}_${counts['key']}_${value.value}'
+	assert snapshot == '0_1_9_1'
+	assert value.value == 1
+	map_snapshot := '${counts['key']}_${increment_count(mut counts)}_${counts['key']}'
+	assert map_snapshot == '9_10_10'
+}
+
+fn main() {
+	C.interpolation_heap_start()
+	check_map_results()
+	assert C.interpolation_heap_stop() == 0
+	C.interpolation_heap_start()
+	check_integer_conversions()
+	assert C.interpolation_heap_stop() == 0
+	C.interpolation_heap_start()
+	check_borrowed_parts()
+	assert C.interpolation_heap_stop() == 0
+	C.interpolation_heap_start()
+	check_single_part_ownership()
+	assert C.interpolation_heap_stop() == 0
+	C.interpolation_heap_start()
+	check_printed_parts()
+	assert C.interpolation_heap_stop() == 0
+	C.interpolation_heap_start()
+	check_unsafe_integer_part()
+	assert C.interpolation_heap_stop() == 0
+	C.interpolation_heap_start()
+	check_evaluation_order()
+	assert C.interpolation_heap_stop() == 0
+	println('ok')
+}

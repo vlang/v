@@ -25,7 +25,7 @@ v-tools).
 - `references/SUMTYPES.md` - Read when modelling a closed set of states, or when
   `match` reports a non-exhaustive match.
 - `references/COMPTIME.md` - Read when a symbol only exists on some platforms, or
-  when reaching for reflection or `$embed_file`.
+  when reaching for reflection, `$embed_file`, or compile-time execution with `$comptime`.
 - `references/MUTABILITY.md` - Read when an assignment is rejected, or when a
   mutation to a field does not reach the caller.
 
@@ -40,7 +40,8 @@ v-tools).
 | Branch on a closed set | `enum` + a `match` on every variant | a string constant |
 | Mutate an argument | `fn f(mut x T)`, called as `f(mut x)` | `x = ...` on a plain one |
 | Mutate the receiver | `fn (mut t T)` | `fn (mut t &T)` (rejected) |
-| Run code at compile time | `$if`, `$for` | a runtime `if` |
+| Select or repeat code at compile time | `$if`, `$for` | a runtime `if` |
+| Execute a V function at compile time | `$comptime(expression)` | an ordinary call |
 
 ## `?T` is not `!T`
 
@@ -66,10 +67,12 @@ fn read_port(path string) !int {
 }
 ```
 
-The `or { ... }` block either supplies a value of the unwrapped type, as in
-`or { 0 }`, or leaves with `return`, `break`, `continue` or `panic`; a `return`
-there follows the enclosing function's return type. `err` exists only in the
-block of a **result**. To pass an error up unchanged, write `x!`.
+The `or { ... }` block supplies a fallback value or leaves with `return`,
+`break`, `continue` or `panic`; a `return` there follows the enclosing function's
+return type. When assigning to an option, the fallback may be `none` or an
+optional value. See the executable example in `references/OPTION-RESULT.md`.
+`err` exists only in the block of a **result**. To pass an error up unchanged,
+write `x!`.
 
 **Default**: return `!T` for anything that touches the outside world, and `?T` for
 a lookup that is legitimately absent. Full detail, including how to propagate and
@@ -136,10 +139,74 @@ fn serve(mut app App) {
 }
 ```
 
-A `mut` parameter or receiver is the caller's object, not a copy: the change
-reaches the caller. `mut` is only allowed on arrays, maps, structs, interfaces and
-pointers; return a new number instead of taking `mut n int`. Closures are the
-exception: a capture is a copy. See `references/MUTABILITY.md`.
+Changes to a `mut` parameter or receiver reach the caller. A parameter declared
+as `mut n int` is rejected. A generic `mut n T` can specialize to `int` and update
+the caller's variable. A closure capture is a copy. See `references/MUTABILITY.md`
+for examples of both parameter declarations.
+
+When `T` is inferred from a `fn (mut T)` callback, it is the callback parameter's
+value type. The reference used to pass the mutable parameter does not add a pointer
+to `T`. `generic_mut_callback_test.v` checks that the callback updates its caller.
+
+A callback declared to return `[]T` must return an array even when `T` still needs
+inference. Return `[value]`, or use `maps.to_array` for one value per map entry:
+
+```v failcompile
+import maps
+
+fn main() {
+	values := {
+		'a': 1
+	}
+	_ = maps.flat_map(values, fn (key string, value int) int {
+		return value
+	})
+}
+```
+
+## Raw pointers passed to generic callbacks
+
+`array.pointers()` requires `unsafe` and returns raw pointers. A callback taking `T`
+needs a value of `T`: convert a pointer to `&T` and dereference it first.
+`generic_raw_pointer_callback_test.v` checks this example.
+
+```v ignore
+struct Item {
+	value int
+}
+
+fn any_value[T](values []T, pred fn (T) bool) bool {
+	for raw in unsafe { values.pointers() } {
+		typed := unsafe { &T(raw) }
+		if pred(*typed) {
+			return true
+		}
+	}
+	return false
+}
+
+assert any_value([Item{2}], fn (item Item) bool { return item.value == 2 })
+```
+
+Putting the array access in `unsafe` does not convert its `voidptr` elements to `T`.
+Passing an element directly to the callback is a type error when `T` is `Item`:
+
+```v failcompile
+struct Item {
+	value int
+}
+
+fn any_value[T](values []T, pred fn (T) bool) bool {
+	for raw in unsafe { values.pointers() } {
+		if pred(raw) {
+			return true
+		}
+	}
+	return false
+}
+
+assert any_value([Item{2}], fn (item Item) bool { return item.value == 2 })
+```
 
 ## Module names must match directories
 
@@ -150,6 +217,33 @@ hierarchy — the directory nesting supplies it.
 
 This is why a file named after a directory does not make a module: the
 directory does.
+
+## Generic methods and pointer fields
+
+A generic method can share the name of a `voidptr` field on its receiver.
+`slot.state` reads the field and `slot.state[State]()` calls the method.
+
+```v ignore
+struct State {
+	value int
+}
+
+struct Slot {
+	state voidptr
+}
+
+fn (slot &Slot) state[T]() &T {
+	// The caller uses the same type as the original pointer.
+	return unsafe { &T(slot.state) }
+}
+
+fn main() {
+	data := State{ value: 42 }
+	slot := Slot{ state: &data }
+	assert slot.state == voidptr(&data)
+	assert slot.state[State]().value == 42
+}
+```
 
 ## Comptime is `$`, and it excludes branches
 

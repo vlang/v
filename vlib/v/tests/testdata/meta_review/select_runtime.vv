@@ -1,0 +1,13 @@
+module main
+
+const value = 100
+
+fn main() {
+	ch := chan int{cap: 1}
+	ch <- 7
+	select {
+		value := <-ch {
+			println($comptime(value)) // meta-error
+		}
+	}
+}
