@@ -27,6 +27,17 @@ counts only checked functions from the selection. Callers must report incomplete
 an empty or entirely skipped selection is not a successful verification result, even if a
 dependency was checked. The CLI uses exit status `3` for incomplete coverage.
 
+The model supports scalar `sizeof` at comparison, cast and local declaration boundaries.
+A unique declaration of `fn C.abs(x i32) i32` in a `.c.v` file enables the standard C
+absolute value model. The caller must ensure the linked symbol implements that model.
+Each call emits a safety check excluding the most negative 32-bit integer.
+
+`prepare_c_translation(file, source)` models one unsigned bitwise function. Type-check
+the same snapshot and pass the complete function printed by the standard C backend
+to `translation.obligation(emitted)`. Solve the resulting obligation to check expression
+equivalence. The CLI handles these steps with `v verify --check-c-backend mix.v`.
+This check excludes the C toolchain and any other generated functions.
+
 Only exclusive literal ranges such as `for i in 0 .. 4` can be unrolled. Project verification
 skips functions containing inclusive `...` loops and their callers. V rejects that syntax
 during ordinary compilation.

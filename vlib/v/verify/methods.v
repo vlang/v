@@ -49,6 +49,12 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		}
 		callee := g.a.child_node(node, 0)
 		mut target := callee.value
+		if g.is_abs_call(callee) {
+			for child in g.a.children_of(node)[1..] {
+				g.collect_calls(child, mut locals, mut calls)!
+			}
+			return ''
+		}
 		if callee.kind == .selector && callee.children_count == 1 {
 			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls)!
 			if owner == '' && callee.value == 'clone' && node.children_count == 1 {
