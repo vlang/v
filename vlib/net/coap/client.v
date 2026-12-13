@@ -89,6 +89,20 @@ fn exchange_on(mut conn &net.UdpConn, request Message, timeout time.Duration, ma
 			mut buf := []u8{len: 1500}
 			n, _ := conn.read(mut buf) or { break }
 			resp := decode(buf[..n]) or { continue }
+			if resp.msg_type in [.ack, .rst] && resp.message_id != request.message_id {
+				continue
+			}
+			// Empty ACKs and resets identify the exchange by message ID alone.
+			if resp.code == code_empty && resp.msg_type == .rst {
+				return err_reset
+			}
+			if resp.code == code_empty && resp.msg_type == .ack {
+				if !acked {
+					acked = true
+					deadline = time.now().add(wait * 2)
+				}
+				continue
+			}
 			if resp.token != request.token {
 				continue
 			}
@@ -97,13 +111,6 @@ fn exchange_on(mut conn &net.UdpConn, request Message, timeout time.Duration, ma
 					return err_reset
 				}
 				.ack {
-					if resp.code == code_empty {
-						// The server acknowledged separately; its response
-						// arrives as its own CON message.
-						acked = true
-						deadline = time.now().add(wait * 2)
-						continue
-					}
 					return resp
 				}
 				.con {
@@ -228,6 +235,9 @@ pub fn (mut c Client) request(method u8, path string, opts RequestOptions) !Mess
 	if !block.is_valid() {
 		return err_bad_block
 	}
+	if block.num != 0 || !valid_block_payload(block, reply.payload.len) {
+		return err_block_mismatch
+	}
 	mut assembled := reply.payload.clone()
 	if assembled.len > opts.max_payload_size {
 		return err_block_oversize
@@ -254,7 +264,7 @@ pub fn (mut c Client) request(method u8, path string, opts RequestOptions) !Mess
 		if !block.is_valid() {
 			return err_bad_block
 		}
-		if block.num != expected {
+		if block.num != expected || int(block.num) * block.size() != assembled.len || !valid_block_payload(block, next.payload.len) {
 			return err_block_mismatch
 		}
 		if assembled.len + next.payload.len > opts.max_payload_size {
@@ -296,4 +306,9 @@ pub fn (mut c Client) put(path string, payload []u8, content_format ?u16) !Messa
 // delete performs a DELETE request.
 pub fn (mut c Client) delete(path string) !Message {
 	return c.request(code_delete, path, RequestOptions{})
+}
+
+// A non-final block must fill its advertised byte range.
+fn valid_block_payload(block Block, length int) bool {
+	return length <= block.size() && (!block.more || length == block.size())
 }

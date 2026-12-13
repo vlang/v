@@ -233,3 +233,10 @@ fn test_block2_out_of_range_rejected() ! {
 	resp := exchange_on(mut conn, request, time.second, 2, true)!
 	assert resp.code == code_bad_option
 }
+
+fn test_block2_payload_must_fit_advertised_range() {
+	assert !valid_block_payload(Block{ more: true, szx: 1 }, 31)
+	assert valid_block_payload(Block{ more: true, szx: 1 }, 32)
+	assert !valid_block_payload(Block{ szx: 1 }, 33)
+	assert valid_block_payload(Block{ szx: 1 }, 4)
+}
