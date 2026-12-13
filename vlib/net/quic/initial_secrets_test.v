@@ -6,7 +6,7 @@ import encoding.hex
 // raw RFC text (rfc-editor.org), not re-derived, so these assert against the
 // spec's own published values rather than against this implementation's
 // self-consistency.
-const rfc9001_client_dcid = '8394c8f03e515708'
+const rfc9001_client_dcid = hex.decode('8394c8f03e515708')!
 const rfc9001_client_initial_secret = 'c00cf151ca5be075ed0ebfb5c80323c42d6b7db67881289af4008f1f6c357aea'
 const rfc9001_server_initial_secret = '3c199828fd139efd216c155ad844cc81fb82fa8d7446fa7d78be803acdda951b'
 const rfc9001_client_quic_key = '1f369613dd76d5467730efcbe3b1a22d'
@@ -17,8 +17,7 @@ const rfc9001_server_quic_iv = '0ac1493ca1905853b0bba03e'
 const rfc9001_server_quic_hp = 'c206b8d9b9f0f37644430b490eeaa314'
 
 fn test_derive_initial_secrets_matches_rfc9001_vector() {
-	client_dcid := hex.decode(rfc9001_client_dcid)!
-	secrets := derive_initial_secrets(client_dcid)!
+	secrets := derive_initial_secrets(rfc9001_client_dcid)!
 	assert secrets.client == hex.decode(rfc9001_client_initial_secret)!
 	assert secrets.server == hex.decode(rfc9001_server_initial_secret)!
 }
@@ -32,8 +31,7 @@ fn test_derive_initial_secrets_matches_rfc9001_vector() {
 // scope creep into Phase 3's packet-protection code, since no new public API
 // is added for it.
 fn test_hkdf_expand_label_chained_derivation_matches_rfc9001_vector() {
-	client_dcid := hex.decode(rfc9001_client_dcid)!
-	secrets := derive_initial_secrets(client_dcid)!
+	secrets := derive_initial_secrets(rfc9001_client_dcid)!
 
 	client_key := hkdf_expand_label(secrets.client, 'quic key', []u8{}, 16)!
 	client_iv := hkdf_expand_label(secrets.client, 'quic iv', []u8{}, 12)!
@@ -58,7 +56,7 @@ fn test_hkdf_expand_label_chained_derivation_matches_rfc9001_vector() {
 // documented. `QuicConn` itself doesn't exist until Phase 9; this test
 // stands in for that call site with two literal DCIDs.
 fn test_derive_initial_secrets_is_sensitive_to_which_dcid_is_passed() {
-	original_dcid := hex.decode(rfc9001_client_dcid)!
+	original_dcid := rfc9001_client_dcid
 	mut current_dcid := original_dcid.clone()
 	current_dcid[0] ^= 0xff // simulate a Retry-assigned different DCID
 
@@ -74,8 +72,7 @@ fn test_derive_initial_secrets_is_sensitive_to_which_dcid_is_passed() {
 }
 
 fn test_derive_initial_secrets_client_and_server_secrets_differ() {
-	client_dcid := hex.decode(rfc9001_client_dcid)!
-	secrets := derive_initial_secrets(client_dcid)!
+	secrets := derive_initial_secrets(rfc9001_client_dcid)!
 	assert secrets.client != secrets.server
 }
 
