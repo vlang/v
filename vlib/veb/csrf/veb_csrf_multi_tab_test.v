@@ -206,3 +206,25 @@ fn test_set_token_reuses_the_first_rotation_of_a_response() {
 	assert second == first
 	assert ctx.res.cookies().len == 2
 }
+
+fn test_set_clear_set_reuses_only_the_replacement() {
+	mut ctx := multi_tab_request_ctx([], 'old')
+	first := csrf.set_token(mut ctx, multi_tab_config)
+	csrf_ctx := csrf.CsrfContext{ config: *multi_tab_config }
+	csrf_ctx.clear_csrf_token(mut ctx)
+	second := csrf.set_token(mut ctx, multi_tab_config)
+	assert first != second
+	assert csrf.set_token(mut ctx, multi_tab_config) == second
+	assert ctx.res.cookies().len == 6
+}
+
+fn test_set_token_binds_to_session_issued_in_response() {
+	mut ctx := multi_tab_request_ctx([], 'old')
+	ctx.set_cookie(http.Cookie{ name: multi_tab_session_cookie, value: 'new' })
+	token := csrf.set_token(mut ctx, multi_tab_config)
+	cookies := ctx.res.cookies()[1..]
+	mut submit := multi_tab_submit_ctx(token, cookies, 'new')
+	assert csrf.protect(mut submit, multi_tab_config)
+	mut stale := multi_tab_submit_ctx(token, cookies, 'old')
+	assert !csrf.protect(mut stale, multi_tab_config)
+}

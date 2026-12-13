@@ -152,7 +152,8 @@ that token unchanged instead of rotating it. Rendering a form in a second tab
 therefore does not invalidate a form that is already on screen. A token is only
 replaced when it is missing, expired, no longer matches the session, or does not
 match the signed cookie. To force a new token, for example after a login, call
-`clear_csrf_token` first.
+`clear_csrf_token` first. If login changes the session cookie, set it on the response
+before calling `set_token` so the token matches the session on the next request.
 
 **Example:**
 

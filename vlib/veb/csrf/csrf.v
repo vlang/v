@@ -53,7 +53,7 @@ pub mut:
 	csrf_token string
 }
 
-// set_token generates a new csrf_token and adds a Cookie to the response
+// set_csrf_token stores the current token, creating a cookie pair when needed.
 pub fn (mut ctx CsrfContext) set_csrf_token[T](mut user_context T) string {
 	ctx.csrf_token = set_token(mut user_context, ctx.config)
 	return ctx.csrf_token
@@ -99,7 +99,7 @@ pub fn middleware[T](config CsrfConfig) veb.MiddlewareOptions[T] {
 // A token that is still valid for the current session is returned unchanged, so
 // rendering another form does not invalidate forms that are already on screen.
 pub fn set_token(mut ctx veb.Context, config &CsrfConfig) string {
-	session_id := ctx.get_cookie(config.session_cookie) or { '' }
+	session_id := csrf_cookie_value(ctx, config.session_cookie)
 
 	// Reuse the token of a still valid cookie pair. Rotating it on every call would
 	// invalidate forms rendered by earlier responses, e.g. in a second tab.
@@ -154,7 +154,10 @@ fn token_cookie_name(config &CsrfConfig) string {
 // cookies. The response comes first: after set_token rotates a stale pair, a
 // later call in the same response must see the fresh pair, not the stale one.
 fn csrf_cookie_value(ctx &veb.Context, name string) string {
-	for cookie in ctx.res.cookies() {
+	cookies := ctx.res.cookies()
+	// A later Set-Cookie replaces an earlier one, including after a clear.
+	for i := cookies.len - 1; i >= 0; i-- {
+		cookie := cookies[i]
 		if cookie.name == name {
 			return cookie.value
 		}
