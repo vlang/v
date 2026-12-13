@@ -17,7 +17,7 @@ fn test_byte_search_respects_unaligned_string_boundaries() {
 			for byte in 0 .. 256 {
 				first := first_indexes[byte]
 				last := last_indexes[byte]
-				needle_bytes := [u8(byte)]
+				needle_bytes := [u8(byte)]!
 				needle := unsafe { tos(&needle_bytes[0], 1) }
 				assert view.index_u8(u8(byte)) == first
 				assert view.contains_u8(u8(byte)) == (first >= 0)
@@ -80,7 +80,7 @@ fn test_short_needle_search_handles_repeated_prefixes_and_nuls() {
 					}
 					assert view.ends_with(needle) == (last >= 0 && last == view.len - needle.len)
 					assert view.index_last_(needle) == last
-					for offset in [-1, 0, view.len / 2, view.len, view.len + 1] {
+					for offset in [-1, 0, view.len / 2, view.len, view.len + 1]! {
 						from := if offset < 0 { 0 } else { offset }
 						mut after := -1
 						if from < view.len && last >= from {
@@ -118,8 +118,8 @@ fn test_short_needle_search_respects_borrowed_match_boundaries() {
 }
 
 fn test_byte_search_handles_adjacent_borrows_and_repeated_bytes() {
-	for needle in [u8(0), 1, 0x7f, 0x80, 0xff] {
-		mut bytes := []u8{len: 96, init: needle ^ 1}
+	for needle in [u8(0), 1, 0x7f, 0x80, 0xff]! {
+		mut bytes := [96]u8{init: needle ^ 1}
 		for offset in 0 .. bytes.len {
 			bytes[offset] = needle
 			for start in 0 .. offset + 1 {
@@ -137,7 +137,7 @@ fn test_byte_search_handles_adjacent_borrows_and_repeated_bytes() {
 fn test_byte_contains_checks_every_short_match_position() {
 	for size in 1 .. 34 {
 		for start in [0, 1, 3, 7, 15, 31] {
-			for byte in [u8(0), 1, 0x7f, 0x80, 0xfe, 0xff] {
+			for byte in [u8(0), 1, 0x7f, 0x80, 0xfe, 0xff]! {
 				mut bytes := []u8{len: start + size + 32, init: byte ^ 1}
 				view := unsafe { tos(&bytes[start], size) }
 				assert !view.contains_u8(byte)
@@ -158,9 +158,9 @@ fn test_byte_contains_checks_every_short_match_position() {
 }
 
 fn test_pair_search_respects_every_short_window_and_borrowed_boundary() {
-	for first in [u8(0), 1, 0x7f, 0x80, 0xfe, 0xff] {
-		for second in [u8(0), 1, 0x7f, 0x80, 0xfe, 0xff] {
-			needle_bytes := [first, second]
+	for first in [u8(0), 1, 0x7f, 0x80, 0xfe, 0xff]! {
+		for second in [u8(0), 1, 0x7f, 0x80, 0xfe, 0xff]! {
+			needle_bytes := [first, second]!
 			needle := unsafe { tos(&needle_bytes[0], 2) }
 			for start in 0 .. 8 {
 				for size in 0 .. 35 {
@@ -189,9 +189,9 @@ fn test_pair_search_respects_every_short_window_and_borrowed_boundary() {
 fn test_pair_search_rejects_adjacent_mask_borrows() {
 	for first in 0 .. 256 {
 		for second in 0 .. 256 {
-			needle_bytes := [u8(first), u8(second)]
+			needle_bytes := [u8(first), u8(second)]!
 			needle := unsafe { tos(&needle_bytes[0], 2) }
-			mut bytes := []u8{len: 32, init: if index & 1 == 0 { u8(first) } else { u8(second) ^ 1 }}
+			mut bytes := [32]u8{init: if index & 1 == 0 { u8(first) } else { u8(second) ^ 1 }}
 			view := unsafe { tos(&bytes[0], bytes.len) }
 			// At even offsets the second byte is second ^ 1. An odd match
 			// would require first to equal both second and second ^ 1.

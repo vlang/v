@@ -45,7 +45,7 @@ fn assert_aligned_map_clone_storage(value &map) {
 
 fn test_map_clones_preserve_key_and_value_alignment_in_every_storage_path() {
 	assert sizeof(AlignedCloneCell) == 64
-	for reservation in [u32(0), 256] {
+	for reservation in [u32(0), 256]! {
 		mut original := new_map_aligned(int(sizeof(AlignedCloneCell)),
 			int(sizeof(AlignedCloneCell)), map_hash_int_8, map_eq_int_8,
 			clone_aligned_map_key, map_free_nop, 64, 64)

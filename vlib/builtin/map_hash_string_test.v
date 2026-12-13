@@ -7,7 +7,7 @@ fn test_map_hash_bytes_depends_on_every_byte() {
 		mut key := []u8{len: len, init: u8(index * 7 + 3)}
 		base := unsafe { map_hash_bytes(key.data, len) }
 		for pos in 0 .. len {
-			for bit in [u8(0x01), 0x10, 0x80] {
+			for bit in [u8(0x01), 0x10, 0x80]! {
 				key[pos] ^= bit
 				changed := unsafe { map_hash_bytes(key.data, len) }
 				key[pos] ^= bit
