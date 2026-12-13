@@ -315,19 +315,19 @@ fn test_validate_agrees_with_validate_str() {
 // NOTE: is_rune_punct and is_rune_global_punct currently share one table and one
 // implementation body, so they agree on every input. This is the observed behaviour.
 fn test_is_rune_global_punct_matches_is_rune_punct() {
-	for r in [rune(`!`), `.`, `,`, `;`, `'`, `/`, `*`, `¿`, `।`, `⸘`] {
+	for r in [rune(`!`), `.`, `,`, `;`, `'`, `/`, `*`, `¿`, `।`, `⸘`]! {
 		assert utf8.is_rune_global_punct(r) == utf8.is_rune_punct(r)
 	}
 }
 
 fn test_is_rune_global_punct_identifies_global_punctuation() {
-	for r in [rune(`!`), `?`, `#`, `%`, `(`, `)`, `-`, `[`, `]`, `{`, `}`, `¿`, `¡`] {
+	for r in [rune(`!`), `?`, `#`, `%`, `(`, `)`, `-`, `[`, `]`, `{`, `}`, `¿`, `¡`]! {
 		assert utf8.is_rune_global_punct(r)
 	}
 }
 
 fn test_is_rune_global_punct_rejects_letters_and_digits() {
-	for r in [rune(`a`), `Z`, `5`, `\n`, ` `, `\t`] {
+	for r in [rune(`a`), `Z`, `5`, `\n`, ` `, `\t`]! {
 		assert !utf8.is_rune_global_punct(r)
 	}
 }
