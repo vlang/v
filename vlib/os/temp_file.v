@@ -4,7 +4,7 @@
 
 module os
 
-import crypto.rand
+import crypto.rand.internal
 
 // create_temp_file creates a new uniquely named file in `dir` (or in
 // `temp_dir()` when `dir` is empty), opens it for reading and writing, and
@@ -20,10 +20,12 @@ pub fn create_temp_file(dir string) !(string, File) {
 	if !is_dir(directory) {
 		return error('os.create_temp_file: `${directory}` is not a directory')
 	}
+	// Node passes the mode directly to fs.openSync. Only Windows CRT needs binary mode.
+	mode := $if windows && !js { 'wx+b' } $else { 'wx+' }
 	for _ in 0 .. 100 {
-		suffix := rand.bytes(16)!.hex()
+		suffix := internal.bytes(16)!.hex()
 		path := join_path(directory, 'v_tmp_${suffix}')
-		file := open_file(path, 'wx+b', 0o600) or {
+		file := open_file(path, mode, 0o600) or {
 			if exists(path) {
 				// A name collision: draw another name.
 				continue
