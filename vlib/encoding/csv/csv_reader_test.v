@@ -1,15 +1,14 @@
-/*
-csv reader 1.0 alpha
+// csv reader 1.0 alpha
+//
+// Copyright (c) 2023 Dario Deledda. All rights reserved.
+// Use of this source code is governed by an MIT license
+// that can be found in the LICENSE file.
+//
+// This file contains tests
+//
+// Known limitations:
+module csv
 
-Copyright (c) 2023 Dario Deledda. All rights reserved.
-Use of this source code is governed by an MIT license
-that can be found in the LICENSE file.
-
-This file contains tests
-
-Known limitations:
-*/
-import encoding.csv
 import strings
 import os
 import rand

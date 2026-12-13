@@ -1,4 +1,4 @@
-import encoding.csv
+module csv
 
 struct SingleRecordCase {
 	input  string
@@ -23,7 +23,7 @@ fn test_reader_single_record_without_line_ending() {
 		SingleRecordCase{',b', 2, ['', 'b', '']!},
 	]!
 	for record in cases {
-		mut reader := csv.new_reader(record.input)
+		mut reader := new_reader(record.input)
 		assert_single_record(reader.read()!, record)
 		reader.read() or {
 			assert err.msg() == 'encoding.csv: end of file'
@@ -43,7 +43,7 @@ fn test_single_record_is_independent_of_line_ending() {
 	]!
 	for ending in ['', '\n', '\r', '\r\n'] {
 		for record in cases {
-			mut reader := csv.new_reader(record.input + ending)
+			mut reader := new_reader(record.input + ending)
 			assert_single_record(reader.read()!, record)
 			reader.read() or {
 				assert err.msg() == 'encoding.csv: end of file'
@@ -55,11 +55,11 @@ fn test_single_record_is_independent_of_line_ending() {
 }
 
 fn test_reader_single_field_without_line_ending() {
-	mut reader := csv.new_reader('value')
+	mut reader := new_reader('value')
 	row := reader.read()!
 	assert row.len == 1
 	assert row[0] == 'value'
-	mut custom := csv.new_reader('a;b', delimiter: `;`)
+	mut custom := new_reader('a;b', delimiter: `;`)
 	fields := custom.read()!
 	assert fields.len == 2
 	assert fields[0] == 'a'
@@ -68,7 +68,7 @@ fn test_reader_single_field_without_line_ending() {
 
 fn test_reader_empty_and_comment_only_documents() {
 	for data in ['', '#comment'] {
-		mut reader := csv.new_reader(data)
+		mut reader := new_reader(data)
 		reader.read() or {
 			assert err.msg() == 'encoding.csv: end of file'
 			continue

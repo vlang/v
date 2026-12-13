@@ -4,7 +4,7 @@
 //
 // The vectors are the published ones from RFC 4648 section 10. Everything else
 // retains current master validation, including rejecting bytes outside the alphabet.
-import encoding.base32
+module base32
 
 struct Vector {
 	decoded string
@@ -134,13 +134,13 @@ fn test_new_encoding_with_padding_uses_the_given_character() {
 
 fn test_no_padding_round_trips_at_every_length() {
 	// NOTE: no_padding is u8(-1), so an `int` literal has to be avoided here.
-	no_padding := base32.new_std_encoding_with_padding(base32.no_padding)
+	unpadded := base32.new_std_encoding_with_padding(base32.no_padding)
 	input := pattern(12)
 	for n in 0 .. input.len + 1 {
 		plain := input[..n].bytestr()
-		encoded := no_padding.encode_string_to_string(plain)
+		encoded := unpadded.encode_string_to_string(plain)
 		assert encoded.len == (n * 8 + 4) / 5, 'n=${n}: got ${encoded.len}'
-		assert no_padding.decode_string_to_string(encoded)! == plain, 'n=${n}'
+		assert unpadded.decode_string_to_string(encoded)! == plain, 'n=${n}'
 	}
 }
 

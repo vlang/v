@@ -1,8 +1,8 @@
-import encoding.csv
+module csv
 
 fn test_encoding_csv_reader() {
 	data := 'name,email,phone,other\njoe,joe@blow.com,0400000000,test\nsam,sam@likesham.com,0433000000,"test quoted field"\n#chris,chris@nomail.com,94444444,"commented row"\n'
-	mut csv_reader := csv.new_reader(data)
+	mut csv_reader := new_reader(data)
 	mut row_count := 0
 	for {
 		row := csv_reader.read() or { break }
@@ -30,7 +30,7 @@ fn test_encoding_csv_reader() {
 
 fn test_encoding_csv_reader_with_custom_delimiter() {
 	data := 'name|email|phone|other\njoe|joe@blow.com|0400000000|test\nsam|sam@likesham.com|0433000000|"test quoted field"\n#chris|chris@nomail.com|94444444|"commented row"\n'
-	mut csv_reader := csv.new_reader(data, delimiter: `|`)
+	mut csv_reader := new_reader(data, delimiter: `|`)
 	mut row_count := 0
 	for {
 		row := csv_reader.read() or { break }
@@ -58,7 +58,7 @@ fn test_encoding_csv_reader_with_custom_delimiter() {
 
 fn test_line_break_lf() {
 	lf_data := 'name,email\njoe,joe@blow.com\n'
-	mut csv_reader := csv.new_reader(lf_data)
+	mut csv_reader := new_reader(lf_data)
 	mut row_count := 0
 	for {
 		row := csv_reader.read() or { break }
@@ -76,7 +76,7 @@ fn test_line_break_lf() {
 
 fn test_line_break_cr() {
 	cr_data := 'name,email\rjoe,joe@blow.com\r'
-	mut csv_reader := csv.new_reader(cr_data)
+	mut csv_reader := new_reader(cr_data)
 	mut row_count := 0
 	for {
 		row := csv_reader.read() or { break }
@@ -94,7 +94,7 @@ fn test_line_break_cr() {
 
 fn test_line_break_crlf() {
 	crlf_data := 'name,email\r\njoe,joe@blow.com\r\n'
-	mut csv_reader := csv.new_reader(crlf_data)
+	mut csv_reader := new_reader(crlf_data)
 	mut row_count := 0
 	for {
 		row := csv_reader.read() or { break }
@@ -112,7 +112,7 @@ fn test_line_break_crlf() {
 
 fn test_no_line_ending() {
 	data := 'name,email,phone,other\njoe,joe@blow.com,0400000000,test'
-	mut csv_reader := csv.new_reader(data)
+	mut csv_reader := new_reader(data)
 	mut row_count := 0
 	for {
 		csv_reader.read() or { break }
@@ -123,7 +123,7 @@ fn test_no_line_ending() {
 
 fn test_last_field_empty() {
 	data := '"name","description","value"\n"one","first","1"\n"two","second",\n'
-	mut csv_reader := csv.new_reader(data)
+	mut csv_reader := new_reader(data)
 	mut row_count := 0
 	for {
 		row := csv_reader.read() or { break }
@@ -148,7 +148,7 @@ fn test_last_field_empty() {
 fn test_empty_fields_no_quotes() {
 	data := '1,2,3,4\n,6,7,8\n9,,11,12\n13,14,,16\n17,18,19,\n'
 
-	mut csv_reader := csv.new_reader(data)
+	mut csv_reader := new_reader(data)
 	mut row_count := 0
 	for {
 		row := csv_reader.read() or { break }
@@ -185,7 +185,7 @@ fn test_empty_fields_no_quotes() {
 
 fn test_empty_line() {
 	data := '"name","description","value"\n\n\n"one","first","1"\n\n"two","second",\n'
-	mut csv_reader := csv.new_reader(data)
+	mut csv_reader := new_reader(data)
 	mut row_count := 0
 	for {
 		row := csv_reader.read() or { break }
@@ -210,7 +210,7 @@ fn test_field_multiple_line() {
 	data := '"name","multiple
 
  line","value"\n"one","first","1"\n'
-	mut csv_reader := csv.new_reader(data)
+	mut csv_reader := new_reader(data)
 	mut row_count := 0
 	for {
 		row := csv_reader.read() or { break }
@@ -230,7 +230,7 @@ fn test_field_multiple_line() {
 
 fn test_field_quotes_for_parts() {
 	data := 'a1,"b1",c1\n"a2",b2,c2\na3,b3,"c3"\na4,b4,c4\n'
-	mut csv_reader := csv.new_reader(data)
+	mut csv_reader := new_reader(data)
 	mut row_count := 0
 	for {
 		row := csv_reader.read() or { break }
@@ -261,7 +261,7 @@ fn test_field_double_quotes() {
 	row2 := '21,"2""2""\n23"\n'
 	row3 := '"3""1""",32\n'
 	data := row1 + row2 + row3
-	mut csv_reader := csv.new_reader(data)
+	mut csv_reader := new_reader(data)
 	mut row_count := 0
 	for {
 		row := csv_reader.read() or { break }
@@ -290,7 +290,7 @@ mut:
 
 fn test_decode_to_struct() {
 	text := 'id,bonus,amount,yes\r\n1,bomb,1,true\r\n2,rocket,1,false,\r\n3,lightning,2,2\r\n'
-	arr := csv.decode[Test](text)
+	arr := decode[Test](text)
 	assert arr[0].id == 1
 	assert arr[0].bonus == 'bomb'
 	assert arr[0].amount == 1
