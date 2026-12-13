@@ -191,7 +191,13 @@ fn (cache ProofCache) store_proof(executable string) ! {
 	if existing := os.lstat(cache.path()) {
 		if existing.get_filetype() != .regular { return }
 	}
-	os.rename(temporary, cache.path())!
+	$if windows {
+		// `os.rename` never replaces an existing file on Windows, so an invalid record
+		// (such as one an older build wrote with CRLF) would block the cache for good.
+		windows_replace_proof_file(temporary, cache.path())!
+	} $else {
+		os.rename(temporary, cache.path())!
+	}
 }
 
 // write_proof_record creates `path` exclusively and writes the exact record bytes.
