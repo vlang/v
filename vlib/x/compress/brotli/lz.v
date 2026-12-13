@@ -50,9 +50,11 @@ struct PeriodicRun {
 	length int
 }
 
-fn find_periodic_run(data []u8, start int, max_period int) PeriodicRun {
+// find_periodic_period returns the smallest period, up to max_period, whose
+// first repetition follows start directly, or 0 when there is none.
+fn find_periodic_period(data []u8, start int, max_period int) int {
 	if start < 0 || start >= data.len {
-		return PeriodicRun{}
+		return 0
 	}
 	period_limit := if data.len - start < max_period { data.len - start } else { max_period }
 	for period in 1 .. period_limit + 1 {
@@ -66,21 +68,31 @@ fn find_periodic_run(data []u8, start int, max_period int) PeriodicRun {
 				break
 			}
 		}
-		if !matches {
-			continue
+		if matches {
+			return period
 		}
-		mut run_len := period * 2
-		mut offset := 0
-		for start + run_len < data.len && data[start + run_len] == data[start + offset] {
-			run_len++
-			offset++
-			if offset == period {
-				offset = 0
-			}
-		}
-		return PeriodicRun{ period: period, length: run_len }
 	}
-	return PeriodicRun{}
+	return 0
+}
+
+fn find_periodic_run(data []u8, start int, max_period int) PeriodicRun {
+	period := find_periodic_period(data, start, max_period)
+	if period == 0 {
+		return PeriodicRun{}
+	}
+	mut run_len := period * 2
+	mut offset := 0
+	for start + run_len < data.len && data[start + run_len] == data[start + offset] {
+		run_len++
+		offset++
+		if offset == period {
+			offset = 0
+		}
+	}
+	return PeriodicRun{
+		period: period
+		length: run_len
+	}
 }
 
 fn periodic_search_limit(quality int, window_bits int) int {
@@ -151,14 +163,20 @@ fn lz_static_dictionary_matches(data []u8, history_len int, search_limit int) []
 		bits := brotli_dictionary_bits[word_len - 4]
 		word_count := 1 << bits
 		base_offset := brotli_dictionary_offsets[word_len - 4]
+		// Only transforms that keep the word length are matched; that depends on
+		// the length alone, so select them once instead of once per word.
+		mut same_len_transforms := []int{}
+		for transform_idx in 0 .. brotli_transforms.len / 3 {
+			output_len := dictionary_transform_output_len(word_len, transform_idx) or { continue }
+			if output_len == word_len {
+				same_len_transforms << transform_idx
+			}
+		}
+		transformed_len := word_len
 		for word_idx in 0 .. word_count {
 			offset := base_offset + word_idx * word_len
 			word := brotli_dictionary_data[offset..offset + word_len]
-			for transform_idx in 0 .. brotli_transforms.len / 3 {
-				transformed_len := dictionary_transform_output_len(word_len, transform_idx) or { continue }
-				if transformed_len != word_len {
-					continue
-				}
+			for transform_idx in same_len_transforms {
 				transformed := transform_dictionary_word(word, transform_idx) or { continue }
 				positions := targets[lz_dictionary_key(transformed)] or { continue }
 				mut pos := -1
@@ -241,14 +259,18 @@ fn lz_copy_extra_bits(copy_len int, mut cache []int) int {
 	return best
 }
 
-fn lz_match_cost_with_recent(distance int, copy_len int, mut copy_costs []int, recent_distances []int) int {
-	copy_extra_bits := lz_copy_extra_bits(copy_len, mut copy_costs)
-	distance_bits := if distance_code := encode_distance_code_with_recent(distance, recent_distances, 0, 0) {
-		distance_code.extra_bits
-	} else {
-		16
+// lz_distance_extra_bits returns the extra bits that encode distance with the
+// given recent distance ring, or 16 when the distance has no code.
+fn lz_distance_extra_bits(distance int, recent_distances []int) int {
+	distance_code := encode_distance_code_with_recent(distance, recent_distances, 0, 0) or {
+		return 16
 	}
-	return 7 + copy_extra_bits + distance_bits
+	return distance_code.extra_bits
+}
+
+fn lz_match_cost_with_recent(distance int, copy_len int, mut copy_costs []int, recent_distances []int) int {
+	return 7 + lz_copy_extra_bits(copy_len, mut copy_costs) +
+		lz_distance_extra_bits(distance, recent_distances)
 }
 
 fn lz_huffman_lengths_are_serializable(lengths []int) bool {
@@ -259,21 +281,37 @@ fn lz_huffman_lengths_are_serializable(lengths []int) bool {
 	return false
 }
 
-fn is_lz_cost_candidate(copy_len int, best_len int) bool {
-	if copy_len == best_len {
-		return true
-	}
+// lz_dp_next_copy_lengths maps each copy length up to 256 to the next larger
+// length that the DP prices besides the match length itself: 4 and both sides of
+// every copy-length code boundary. Lengths without a successor map to 257.
+fn lz_dp_next_copy_lengths() []int {
+	mut is_priced := []bool{len: 257}
+	is_priced[4] = true
 	for offset in cmd_copy_offsets {
-		if copy_len == int(offset) || copy_len == int(offset) - 1 {
-			return true
+		for length in int(offset) - 1 .. int(offset) + 1 {
+			if length >= 4 && length <= 256 {
+				is_priced[length] = true
+			}
 		}
 	}
-	return copy_len == 4
+	mut next_lengths := []int{len: 257}
+	mut following := 257
+	for length := 256; length >= 0; length-- {
+		next_lengths[length] = following
+		if is_priced[length] {
+			following = length
+		}
+	}
+	return next_lengths
 }
 
-fn lz_build_dp_commands(data []u8, best_lengths []int, best_distances []int,
-	initial_recent_distances []int, recent_at [][]int, static_distances []int) []LzCommand {
+// lz_build_dp_commands picks the cheapest parse by pricing, at every position,
+// copies of the best match at 4, at the copy-length code boundaries, and at the
+// match length (up to 256). distance_bits holds the distance cost per position.
+fn lz_build_dp_commands(data []u8, best_lengths []int, best_distances []int, distance_bits []int,
+	static_distances []int) []LzCommand {
 	mut copy_costs := []int{len: 257, init: -1}
+	next_priced_lengths := lz_dp_next_copy_lengths()
 	mut costs := []int{len: data.len + 1, init: 0x3fffffff}
 	mut next_lengths := []int{len: data.len, init: 0}
 	mut next_distances := []int{len: data.len, init: 0}
@@ -287,29 +325,33 @@ fn lz_build_dp_commands(data []u8, best_lengths []int, best_distances []int,
 		if best_len > data.len - cost_pos {
 			best_len = data.len - cost_pos
 		}
-		is_static_match := static_distances.len > cost_pos
-			&& static_distances[cost_pos] > 0 && static_distances[cost_pos] == best_distances[cost_pos]
 		max_costed_len := if best_len > 256 { 256 } else { best_len }
-		recent_distances := if recent_at.len > cost_pos {
-			recent_at[cost_pos]
-		} else {
-			initial_recent_distances
+		if max_costed_len < 4 {
+			continue
 		}
-		for copy_len := 4; copy_len <= max_costed_len; copy_len++ {
-			if is_static_match && copy_len != best_len {
-				continue
-			}
-			if !is_lz_cost_candidate(copy_len, best_len) {
-				continue
-			}
-			match_cost := lz_match_cost_with_recent(best_distances[cost_pos], copy_len, mut copy_costs,
-				recent_distances) - 3
-			candidate_cost := match_cost + costs[cost_pos + copy_len]
+		distance := best_distances[cost_pos]
+		is_static_match := static_distances.len > cost_pos && static_distances[cost_pos] > 0
+			&& static_distances[cost_pos] == distance
+		// The distance cost is the same for every copy length at this position.
+		match_base_cost := 7 + distance_bits[cost_pos] - 3
+		// Static dictionary matches are only priced at their full length.
+		mut copy_len := if is_static_match { best_len } else { 4 }
+		for copy_len <= max_costed_len {
+			candidate_cost := match_base_cost + lz_copy_extra_bits(copy_len, mut copy_costs) +
+				costs[cost_pos + copy_len]
 			if candidate_cost < costs[cost_pos] {
 				costs[cost_pos] = candidate_cost
 				next_lengths[cost_pos] = copy_len
-				next_distances[cost_pos] = best_distances[cost_pos]
+				next_distances[cost_pos] = distance
 			}
+			if is_static_match {
+				break
+			}
+			mut next_len := next_priced_lengths[copy_len]
+			if best_len > copy_len && best_len < next_len {
+				next_len = best_len
+			}
+			copy_len = next_len
 		}
 	}
 	mut commands := []LzCommand{}
@@ -335,37 +377,47 @@ fn lz_build_dp_commands(data []u8, best_lengths []int, best_distances []int,
 	return commands
 }
 
-fn lz_recent_distance_snapshots(data_len int, commands []LzCommand,
-	initial_recent_distances []int) [][]int {
-	mut snapshots := [][]int{len: data_len}
+// lz_dp_distance_bits prices the best match distance of every position against
+// the recent distance ring that is active there when commands are emitted.
+fn lz_dp_distance_bits(best_lengths []int, best_distances []int, commands []LzCommand,
+	initial_recent_distances []int) []int {
+	mut bits := []int{len: best_distances.len}
 	mut recent_distances := initial_recent_distances.clone()
+	// Neighbouring matches usually share a distance; reuse its price until the
+	// distance or the ring changes.
+	mut cached_distance := 0
+	mut cached_bits := 0
+	mut cache_valid := false
 	mut data_pos := 0
 	for command in commands {
 		command_pos := data_pos
-		for _ in 0 .. command.insert_len {
-			if data_pos < snapshots.len {
-				snapshots[data_pos] = recent_distances.clone()
+		command_end := data_pos + command.insert_len + command.copy_len
+		for data_pos < command_end && data_pos < bits.len {
+			if best_lengths[data_pos] >= 4 {
+				distance := best_distances[data_pos]
+				if !cache_valid || distance != cached_distance {
+					cached_bits = lz_distance_extra_bits(distance, recent_distances)
+					cached_distance = distance
+					cache_valid = true
+				}
+				bits[data_pos] = cached_bits
 			}
 			data_pos++
 		}
-		for _ in 0 .. command.copy_len {
-			if data_pos < snapshots.len {
-				snapshots[data_pos] = recent_distances.clone()
-			}
-			data_pos++
-		}
+		data_pos = command_end
 		if command.copy_len > 0 {
 			if distance_code := encode_distance_code_with_recent(command.distance, recent_distances, 0, 0) {
 				if distance_code.should_push && command.distance <= command_pos {
 					push_recent_distance(mut recent_distances, command.distance)
+					cache_valid = false
 				}
 			}
 		}
 	}
-	return snapshots
+	return bits
 }
 
-fn lz_find_best_match(data []u8, pos int, heads []int, previous []int, max_distance int, chain_limit int, max_length int, recent_distances []int, use_savings_cost bool) LzMatch {
+fn lz_find_best_match(data []u8, pos int, heads []int, previous []int, max_distance int, chain_limit int, max_length int, recent_distances []int, use_savings_cost bool, mut copy_costs []int) LzMatch {
 	if pos + 4 > data.len {
 		return LzMatch{}
 	}
@@ -373,8 +425,9 @@ fn lz_find_best_match(data []u8, pos int, heads []int, previous []int, max_dista
 	mut candidate := heads[hash]
 	mut best_len := 0
 	mut best_distance := 0
+	// best_cost is the savings cost of the best match when use_savings_cost is set.
+	mut best_cost := 1 << 30
 	mut steps := 0
-	mut copy_costs := []int{len: 257, init: -1}
 	for candidate >= 0 && pos - candidate <= max_distance && steps < chain_limit {
 		if max_length > 0 && best_len >= max_length {
 			break
@@ -398,14 +451,10 @@ fn lz_find_best_match(data []u8, pos int, heads []int, previous []int, max_dista
 			}
 		}
 		mut better := false
+		mut candidate_cost := 0
 		if use_savings_cost {
-			candidate_cost := if length > 0 {
+			candidate_cost = if length > 0 {
 				lz_match_cost_with_recent(pos - candidate, length, mut copy_costs, recent_distances) - length * 8
-			} else {
-				1 << 30
-			}
-			best_cost := if best_len > 0 {
-				lz_match_cost_with_recent(best_distance, best_len, mut copy_costs, recent_distances) - best_len * 8
 			} else {
 				1 << 30
 			}
@@ -424,6 +473,7 @@ fn lz_find_best_match(data []u8, pos int, heads []int, previous []int, max_dista
 		if better {
 			best_len = length
 			best_distance = pos - candidate
+			best_cost = candidate_cost
 		}
 		candidate = previous[candidate]
 		steps++
@@ -460,7 +510,7 @@ fn parse_lz_commands_greedy(data []u8, window_bits int, quality int, initial_rec
 	}
 	for pos < parser_data.len {
 		best_match := lz_find_best_match(parser_data, pos, heads, previous, max_distance, chain_limit, 0,
-			recent_distances, quality <= 5)
+			recent_distances, quality <= 5, mut copy_costs)
 		mut best_len := best_match.length
 		mut best_distance := best_match.distance
 		if pos - history_len < static_matches.len {
@@ -472,7 +522,7 @@ fn parse_lz_commands_greedy(data []u8, window_bits int, quality int, initial_rec
 		}
 		if best_len >= 4 && pos + 4 < parser_data.len {
 			next_match := lz_find_best_match(parser_data, pos + 1, heads, previous, max_distance, chain_limit, 0,
-				recent_distances, quality <= 5)
+				recent_distances, quality <= 5, mut copy_costs)
 			mut next_best_len := next_match.length
 			mut next_best_distance := next_match.distance
 			if pos + 1 - history_len < static_matches.len {
@@ -659,6 +709,7 @@ fn parse_lz_commands_with_history(data []u8, window_bits int, quality int,
 	mut static_distances := []int{len: data.len, init: 0}
 	max_distance := lz_max_distance(window_bits)
 	chain_limit := lz_chain_limit(quality)
+	mut copy_costs := []int{len: 257, init: -1}
 	static_matches := if use_json_dp {
 		lz_static_dictionary_matches(data, 0, 4096)
 	} else {
@@ -667,7 +718,7 @@ fn parse_lz_commands_with_history(data []u8, window_bits int, quality int,
 	mut pos := 0
 	for pos < data.len {
 		best_match := lz_find_best_match(data, pos, heads, previous, max_distance, chain_limit, 256,
-			initial_recent_distances, true)
+			initial_recent_distances, true, mut copy_costs)
 		mut best_len := best_match.length
 		mut best_distance := best_match.distance
 		if pos < static_matches.len {
@@ -687,11 +738,21 @@ fn parse_lz_commands_with_history(data []u8, window_bits int, quality int,
 		}
 		pos++
 	}
-	mut commands := lz_build_dp_commands(data, best_lengths, best_distances, initial_recent_distances, [][]int{}, static_distances)
-	mut recent_snapshots := lz_recent_distance_snapshots(data.len, commands, initial_recent_distances)
-	commands = lz_build_dp_commands(data, best_lengths, best_distances, initial_recent_distances, recent_snapshots, static_distances)
-	recent_snapshots = lz_recent_distance_snapshots(data.len, commands, initial_recent_distances)
-	commands = lz_build_dp_commands(data, best_lengths, best_distances, initial_recent_distances, recent_snapshots, static_distances)
+	// The first pass prices every distance against the initial ring; the next
+	// passes use the rings of the previous pass's commands.
+	mut distance_bits := lz_dp_distance_bits(best_lengths, best_distances, [
+		LzCommand{
+			insert_len: data.len
+		},
+	], initial_recent_distances)
+	mut commands := lz_build_dp_commands(data, best_lengths, best_distances, distance_bits,
+		static_distances)
+	for _ in 0 .. 2 {
+		distance_bits = lz_dp_distance_bits(best_lengths, best_distances, commands,
+			initial_recent_distances)
+		commands = lz_build_dp_commands(data, best_lengths, best_distances, distance_bits,
+			static_distances)
+	}
 	if !lz_commands_are_encodable(data, commands, initial_recent_distances) {
 		return parse_lz_commands_greedy(data, window_bits, quality, initial_recent_distances, history)
 	}

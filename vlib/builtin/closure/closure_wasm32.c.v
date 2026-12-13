@@ -68,7 +68,10 @@ fn closure_create_in_pool(pool &ClosureWasmPool, func voidptr, data voidptr, own
 	slot.index = k
 	slot.next_free = -1
 	exec_ptr := unsafe { p.trampolines[k] }
+	// The slot registry outlives the caller's arena.
+	previous_allocator := closure_allocator_begin()
 	g_closure.wasm_slots[exec_ptr] = voidptr(slot)
+	closure_allocator_end(previous_allocator)
 	closure_live_set(exec_ptr, data, owns_data, drop_data)
 	closure_lifetime_track_no_lock(exec_ptr)
 	closure_mtx_unlock_platform()
@@ -79,7 +82,9 @@ fn closure_create_in_pool(pool &ClosureWasmPool, func voidptr, data voidptr, own
 @[direct_array_access]
 fn closure_wasm_release_slot(exec_ptr voidptr) {
 	slot_ptr := g_closure.wasm_slots[exec_ptr] or { return }
+	previous_allocator := closure_allocator_begin()
 	g_closure.wasm_slots.delete(exec_ptr)
+	closure_allocator_end(previous_allocator)
 	if isnil(slot_ptr) {
 		return
 	}

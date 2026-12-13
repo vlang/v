@@ -80,7 +80,7 @@ fn (g &Parser) render_struct_literal_field_value(value_tokens []FastcExpressionT
 
 	if g.c_global_static_initializer && !is_shared_pointer {
 		return FastcStructLiteralFieldValue{
-			rendered_field: '.${c_field_name}=(${value})'
+			rendered_field: '.${c_field_name}=${fastc_struct_field_initializer(expected_type_source_id, value)}'
 			field_value:    value
 		}
 	}
@@ -109,6 +109,24 @@ fn (g &Parser) render_struct_literal_field_value(value_tokens []FastcExpressionT
 		rendered_field:        '.${c_field_name}=(${stored_value})'
 		field_value:           stored_value
 	}
+}
+
+// fastc_struct_field_initializer emits braces for a nested compound literal
+// used in a static initializer. GCC rejects nested compound literal expressions here.
+fn fastc_struct_field_initializer(field_type u32, value string) string {
+	if fastc_fixed_array_element_type(field_type) != none {
+		return fastc_static_fixed_array_initializer(value)
+	}
+	mut inner := value
+	for inner.starts_with('((') && fastc_veb_balanced_pair(inner, 0, `(`, `)`) == inner.len {
+		inner = inner[1..inner.len - 1]
+	}
+	prefix := '(${flat.source_type_name(field_type)})'
+	if inner.starts_with(prefix + '{')
+		&& fastc_veb_balanced_pair(inner, prefix.len, `{`, `}`) == inner.len {
+		return inner[prefix.len..]
+	}
+	return '(${value})'
 }
 
 fn (g &Parser) render_struct_literal_expression(tokens []FastcExpressionToken) ?FastcRenderedExpression {
@@ -464,14 +482,8 @@ fn (g &Parser) render_struct_literal_expression(tokens []FastcExpressionToken) ?
 				continue
 			}
 			c_field_name := fastc_c_identifier(field.name)
-			// Nested C compound literals are not portable static aggregate initializers.
-			static_type_prefix := '(${flat.source_type_name(field.typ)})'
-			rendered_field := if g.c_global_static_initializer
-				&& fastc_fixed_array_element_type(field.typ) != none {
-				'.${c_field_name}=${fastc_static_fixed_array_initializer(field_default)}'
-			} else if g.c_global_static_initializer
-				&& field_default.starts_with('${static_type_prefix}{') && field_default.ends_with('}') {
-				'.${c_field_name}=${field_default[static_type_prefix.len..]}'
+			rendered_field := if g.c_global_static_initializer {
+				'.${c_field_name}=${fastc_struct_field_initializer(field.typ, field_default)}'
 			} else {
 				'.${c_field_name}=(${field_default})'
 			}

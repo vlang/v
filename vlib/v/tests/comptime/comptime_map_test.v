@@ -1,4 +1,4 @@
-import json2
+import v.tests.testdata.option_inputs
 
 struct StructType {
 mut:
@@ -262,12 +262,16 @@ pub mut:
 	numbers map[string]string
 }
 
-fn test_comptime_decodes_json_into_generic_map_field() {
-	user_json := '{"numbers":{"home":"123456","work":"987653"}}'
-	res := json2.decode[json2.Any](user_json)!.as_map()
+fn test_comptime_decodes_generic_map_field() {
+	res := {
+		'numbers': option_inputs.Value({
+			'home': option_inputs.Value('123456')
+			'work': option_inputs.Value('987653')
+		})
+	}
 
 	mut numbers := map[string]string{}
-	decode_map(mut numbers, res['numbers']!.as_map())!
+	decode_map(mut numbers, res['numbers']! as map[string]option_inputs.Value)!
 	assert numbers == {
 		'home': '123456'
 		'work': '987653'
@@ -281,11 +285,11 @@ fn test_comptime_decodes_json_into_generic_map_field() {
 	}
 }
 
-fn decode_struct[T](res map[string]json2.Any) !T {
+fn decode_struct[T](res map[string]option_inputs.Value) !T {
 	mut typ := T{}
 	$for field in T.fields {
 		$if field.is_map {
-			decode_map(mut typ.$(field.name), res[field.name]!.as_map())!
+			decode_map(mut typ.$(field.name), res[field.name]! as map[string]option_inputs.Value)!
 		} $else {
 			return error("The type of `${field.name}` can't be decoded.")
 		}
@@ -293,10 +297,10 @@ fn decode_struct[T](res map[string]json2.Any) !T {
 	return typ
 }
 
-fn decode_map[V](mut m map[string]V, res map[string]json2.Any) ! {
+fn decode_map[V](mut m map[string]V, res map[string]option_inputs.Value) ! {
 	$if V is $string {
 		for k, v in res {
-			m[k] = v.str()
+			m[k] = v as string
 		}
 	} $else {
 		return error("The map value can't be decoded.")

@@ -1,4 +1,5 @@
 import os
+import time
 import v.cmdexec
 
 fn binary_cleanup_root(name string) !string {
@@ -188,5 +189,84 @@ fn test_kept_test_sessions_remove_binaries_after_success_and_failure() {
 			assert os.is_dir(os.dir(binary)), 'session artifacts should remain'
 			os.rm(marker)!
 		}
+	}
+}
+
+// leaving_source is a test that leaves a copy of its own executable, and a text file, in VTMP.
+fn leaving_source(body string) string {
+	return 'import os
+import time
+fn test_leaving() {
+	_ := time.now()
+	os.write_file("session_path", os.vtmp_dir())!
+	dir := os.join_path(os.vtmp_dir(), "left")
+	os.mkdir_all(dir)!
+	os.cp(os.executable(), os.join_path(dir, "program"))!
+	os.write_file(os.join_path(dir, "notes.txt"), "notes")!
+	os.write_file("ready", "")!
+	${body}
+}
+'
+}
+
+fn test_programs_that_tests_compile_into_vtmp_are_removed() {
+	root := binary_cleanup_root('left programs')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'leaving_test.v')
+	for args in [['leaving_test.v'], ['run', 'leaving_test.v'], ['-stats', 'leaving_test.v'],
+		['test', 'leaving_test.v']] {
+		for body in ['assert true', 'assert false', 'exit(23)'] {
+			os.write_file(source, leaving_source(body))!
+			result := binary_cleanup_compile(root, args)
+			assert (result.exit_code == 0) == (body == 'assert true'), result.output
+			session := os.read_file(os.join_path(root, 'session_path'))!
+			assert os.file_name(session).starts_with('tsession_'), session
+			assert !os.exists(os.join_path(session, 'left', 'program')), '${args} ${body}'
+			keeps_notes := args[0] == 'test' && body != 'assert true'
+			assert os.exists(os.join_path(session, 'left', 'notes.txt')) == keeps_notes, '${args} ${body}'
+			os.rmdir_all(session) or {}
+		}
+	}
+}
+
+fn test_interrupted_test_runs_remove_their_sessions() {
+	$if windows {
+		return
+	}
+	root := binary_cleanup_root('interrupted')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'leaving_test.v'), leaving_source('time.sleep(60 * time.second)'))!
+	for i, args in [['leaving_test.v'], ['test', 'leaving_test.v'], ['test', 'leaving_test.v']] {
+		uncached_tool := i == 2
+		os.rm(os.join_path(root, 'ready')) or {}
+		mut process := os.new_process(@VEXE)
+		process.set_args(args)
+		process.set_work_folder(root)
+		mut environment := os.environ()
+		environment['VTMP'] = root
+		if uncached_tool {
+			environment['VTOOLS_NO_CACHE'] = '1'
+		}
+		process.set_environment(environment)
+		process.use_pgroup = true
+		process.run()
+		for _ in 0 .. 1200 {
+			if os.exists(os.join_path(root, 'ready')) {
+				break
+			}
+			time.sleep(50 * time.millisecond)
+		}
+		assert os.exists(os.join_path(root, 'ready'))
+		session := os.read_file(os.join_path(root, 'session_path'))!
+		process.signal_term()
+		process.wait()
+		assert process.code != 0
+		process.close()
+		assert !os.exists(session), '${args} (uncached: ${uncached_tool}): ${session}'
+		assert os.ls(root)!.all(!it.starts_with('.v-toolcache-stage-'))
 	}
 }

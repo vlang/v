@@ -5,6 +5,8 @@ import v.cmdexec
 const fastc_value_flow_root = os.join_path(os.vtmp_dir(),
 	'fastc_value_flow_${os.getpid()}_${time.now().unix_nano()}')
 
+const fastc_value_flow_marker = '__fastc_value_flow_case__'
+
 fn testsuite_end() {
 	os.rmdir_all(fastc_value_flow_root) or {}
 }
@@ -40,6 +42,12 @@ fn main() {
 		os.write_file(os.join_path(root, '${name}.v'), source)!
 		dispatch += '\t\t"${name}" { check_${name}() }\n'
 	}
+	// Each probe uses its own local state. Delimit its stdout for the wrapper assertions.
+	dispatch += '\t\t"local_cases" {\n'
+	for name in cases.keys() {
+		dispatch += '\t\t\tprintln("${fastc_value_flow_marker}${name}")\n\t\t\tcheck_${name}()\n'
+	}
+	dispatch += '\t\t\tprintln("${fastc_value_flow_marker}end")\n\t\t}\n'
 	dispatch += '\t\telse { panic("unknown FastC value flow case") }\n\t}\n}\n'
 	os.write_file(os.join_path(root, 'main.v'), dispatch)!
 	// Use the original FastC configuration independently of the outer sanitizer.
@@ -52,14 +60,36 @@ fn main() {
 	return program
 }
 
-fn run_fastc_value_flow_case(name string) !os.Result {
+fn run_fastc_value_flow_program(name string) !string {
 	program := fastc_value_flow_program()!
-	// Give each case its own process and output.
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
 		'FASTC_VALUE_FLOW_CASE': name
 	})
-	assert run.exit_code == 0, run.output
-	return run
+	assert run.exit_code == 0, '${name}: ${run.output}'
+	return run.output
+}
+
+fn run_fastc_value_flow_case(name string) !string {
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		return run_fastc_value_flow_program(name)
+	}
+	output_path := os.join_path(fastc_value_flow_root, 'local_cases.out')
+	output := if os.is_file(output_path) {
+		os.read_file(output_path)!
+	} else {
+		combined := run_fastc_value_flow_program('local_cases')!
+		assert combined.starts_with(fastc_value_flow_marker), combined
+		assert combined.ends_with('${fastc_value_flow_marker}end\n'), combined
+		os.write_file(output_path, combined)!
+		combined
+	}
+	marker := '${fastc_value_flow_marker}${name}\n'
+	begin := output.index(marker) or { return error('missing output for ${name}: ${output}') }
+	start := begin + marker.len
+	end := output.index_after(fastc_value_flow_marker, start) or {
+		return error('missing end of output for ${name}: ${output}')
+	}
+	return output[start..end]
 }
 
 const fastc_value_flow_array_capture_clone_depth = r'module main
@@ -341,9 +371,9 @@ fn check_generic_method_or_block() {
 // propagates the error, as json2's `decode_sumtype` does.
 fn test_fastc_generic_method_or_block_binds_err() {
 	$if macos || linux {
-		run := run_fastc_value_flow_case('generic_method_or_block')!
-		assert run.output.trim_space().split_into_lines() == ['too deep: 5 0', 'too deep: 7',
-			'too deep: 8', '4', '-1', 'too deep: 4', '0'], run.output
+		output := run_fastc_value_flow_case('generic_method_or_block')!
+		assert output.trim_space().split_into_lines() == ['too deep: 5 0', 'too deep: 7', 'too deep: 8',
+			'4', '-1', 'too deep: 4', '0'], output
 	}
 }
 
@@ -377,8 +407,8 @@ fn check_keyword_enum() {
 
 fn test_fastc_keyword_enum_members_in_positional_struct_literals() {
 	$if macos || linux {
-		run := run_fastc_value_flow_case('keyword_enum')!
-		assert run.output.trim_space() == '100', run.output
+		output := run_fastc_value_flow_case('keyword_enum')!
+		assert output.trim_space() == '100', output
 	}
 }
 
@@ -480,8 +510,8 @@ fn check_nested_callback_alias() {
 
 fn test_fastc_function_alias_with_nested_callback_types() {
 	$if macos || linux {
-		run := run_fastc_value_flow_case('nested_callback_alias')!
-		assert run.output.trim_space() == 'callback invoked', run.output
+		output := run_fastc_value_flow_case('nested_callback_alias')!
+		assert output.trim_space() == 'callback invoked', output
 	}
 }
 
@@ -580,8 +610,8 @@ fn check_or_block_nested_final_statement() {
 // that block; it was hoisted out of its scope (an undeclared C variable) or dropped.
 fn test_fastc_or_block_nested_final_if_and_match_stay_statements() {
 	$if macos || linux {
-		run := run_fastc_value_flow_case('or_block_nested_final_statement')!
-		assert run.output.trim_space() == '[1, 2, 3] 3\n-1 100 123 2 54\n-1 200 182 40 57\n30 200 250 60 12', run.output
+		output := run_fastc_value_flow_case('or_block_nested_final_statement')!
+		assert output.trim_space() == '[1, 2, 3] 3\n-1 100 123 2 54\n-1 200 182 40 57\n30 200 250 60 12', output
 	}
 }
 
@@ -693,7 +723,7 @@ fn check_type_test_flow() {
 
 fn test_fastc_type_tests_narrow_else_or_and_mutated_loop_subjects() {
 	$if macos || linux {
-		run := run_fastc_value_flow_case('type_test_flow')!
-		assert run.output.trim_space() == 'type flow works', run.output
+		output := run_fastc_value_flow_case('type_test_flow')!
+		assert output.trim_space() == 'type flow works', output
 	}
 }

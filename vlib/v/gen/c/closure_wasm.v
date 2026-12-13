@@ -27,9 +27,10 @@ fn (g &FlatGen) closure_wasm_pool_size() int {
 	return closure_wasm_default_pool_size
 }
 
-fn is_closure_create_name(name string) bool {
-	return name in ['closure.closure_create_with_data', 'closure__closure_create_with_data',
-		'closure.closure_create_with_data_and_drop', 'closure__closure_create_with_data_and_drop']
+fn (g &FlatGen) is_closure_create_name(name string) bool {
+	return g.is_closure_create_with_data_name(name)
+		|| name == g.tc.closure_runtime_name('closure.closure_create_with_data_and_drop')
+		|| name == g.closure_runtime_fn_c_name('closure_create_with_data_and_drop')
 }
 
 // closure_wasm_create_call returns the closure creation call under `id`, looking
@@ -50,7 +51,7 @@ fn (mut g FlatGen) closure_wasm_create_call(id flat.NodeId) ?flat.NodeId {
 		}
 		callee := g.call_target_name(g.a.child(&node, 0))
 		resolved := g.resolved_call_name(cur) or { '' }
-		if is_closure_create_name(callee) || is_closure_create_name(resolved) {
+		if g.is_closure_create_name(callee) || g.is_closure_create_name(resolved) {
 			return cur
 		}
 		return none
@@ -129,9 +130,11 @@ fn (mut g FlatGen) closure_wasm_pool(ret_ct string, param_cts []string) string {
 	params_decl := if params.len == 0 { 'void' } else { params.join(', ') }
 	signature := '${ret} (${params_decl})'
 	name := '_v_cpool_' + naming.fn_ptr_type_name(signature)['_fn_ptr_'.len..]
+	runtime := g.cname(g.tc.closure_runtime_name('closure'))
+	data := g.global_c_name(g.tc.closure_runtime_name('closure.g_closure_wasm_data'))
 	n := g.closure_wasm_pool_size()
 	mut sb := strings.new_builder(256 + n * 48)
-	sb.writeln('static closure__ClosureWasmSlot ${name}_slots[${n}];')
+	sb.writeln('static ${runtime}__ClosureWasmSlot ${name}_slots[${n}];')
 	mut formals := []string{cap: params.len}
 	mut actuals := []string{cap: params.len}
 	for i, p in params {
@@ -140,7 +143,7 @@ fn (mut g FlatGen) closure_wasm_pool(ret_ct string, param_cts []string) string {
 	}
 	formals_decl := if formals.len == 0 { 'void' } else { formals.join(', ') }
 	ret_kw := if ret == 'void' { '' } else { 'return ' }
-	sb.writeln('#define ${name}_T(k) static ${ret} ${name}_t##k(${formals_decl}) { closure__g_closure_wasm_data = ${name}_slots[k].data; ${ret_kw}((${ret} (*)(${params_decl}))${name}_slots[k].func)(${actuals.join(', ')}); }')
+	sb.writeln('#define ${name}_T(k) static ${ret} ${name}_t##k(${formals_decl}) { ${data} = ${name}_slots[k].data; ${ret_kw}((${ret} (*)(${params_decl}))${name}_slots[k].func)(${actuals.join(', ')}); }')
 	for k in 0 .. n {
 		sb.write_string('${name}_T(${k})')
 		sb.write_u8(if k % 16 == 15 || k == n - 1 { `\n` } else { ` ` })
@@ -154,7 +157,7 @@ fn (mut g FlatGen) closure_wasm_pool(ret_ct string, param_cts []string) string {
 	}
 	sb.writeln('};')
 	sb.writeln('#undef ${name}_T')
-	sb.write_string('static closure__ClosureWasmPool ${name} = {.slots = ${name}_slots, .trampolines = (void**)${name}_trampolines, .cap = ${n}, .used = 0, .free_head = -1, .signature = "${signature}"};')
+	sb.write_string('static ${runtime}__ClosureWasmPool ${name} = {.slots = ${name}_slots, .trampolines = (void**)${name}_trampolines, .cap = ${n}, .used = 0, .free_head = -1, .signature = "${signature}"};')
 	g.add_spawn_wrapper_def(sb.str())
 	return name
 }
@@ -164,7 +167,7 @@ fn (mut g FlatGen) closure_wasm_pool(ret_ct string, param_cts []string) string {
 fn (mut g FlatGen) gen_closure_wasm_create(id flat.NodeId, node &flat.Node, drop_name string) bool {
 	pool := g.closure_wasm_pool_calls[int(id)] or { return false }
 	g.closure_wasm_pool_calls.delete(int(id))
-	g.write('closure__closure_create_in_pool(&${pool}')
+	g.write('${g.closure_runtime_fn_c_name('closure_create_in_pool')}(&${pool}')
 	for i in 1 .. node.children_count {
 		g.write(', ')
 		g.gen_expr(g.a.child(node, i))

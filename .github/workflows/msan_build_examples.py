@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run both example batches and keep the live builds together."""
+"""Build MemorySanitizer examples on one runner or select a single batch."""
 
 import argparse
 import os
@@ -50,9 +50,19 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("shard", nargs="?", choices=("examples-0", "examples-1"))
     shard = parser.parse_args().shard
-    indices = [0, 1] if shard is None else [int(shard[-1])]
     command = ["./v", "-silent", "build-examples"]
     env = os.environ.copy()
+    if shard is None and not env.get("VTEST_ONLY"):
+        # One queue keeps all workers available to every ordinary example.
+        env["VTEST_FAIL_FAST"] = "0"
+        result = subprocess.run(command, env=env)
+        # build-examples reaches the live builds only if all ordinary builds pass.
+        if result.returncode > 0 and not env.get("VTEST_LIST_UNITS"):
+            print("Checking the hot-reload examples after the failed example build.", flush=True)
+            subprocess.run(command, env=dict(env, VTEST_ONLY="/examples/hot_reload/"))
+        return result.returncode
+
+    indices = [0, 1] if shard is None else [int(shard[-1])]
     with tempfile.TemporaryDirectory(prefix="msan-examples-") as tmp:
         units = Path(tmp) / "units"
         subprocess.run(command, env=dict(env, VTEST_LIST_UNITS=str(units)), check=True)
