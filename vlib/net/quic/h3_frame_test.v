@@ -1,7 +1,9 @@
 module quic
 
+const data_frame_payload = [u8(1), 2, 3, 4, 5]
+
 fn test_data_frame_roundtrip() {
-	encoded := encode_data_frame([u8(1), 2, 3, 4, 5])!
+	encoded := encode_data_frame(data_frame_payload)!
 	frame := decode_h3_frame_payload(h3_frame_data, encoded[2..])!
 	match frame {
 		DataFrame {
@@ -43,8 +45,7 @@ fn test_cancel_push_frame_roundtrip() {
 }
 
 fn test_cancel_push_frame_rejects_trailing_bytes() {
-	mut payload := encode_varint(42)!
-	payload << u8(0xff) // one stray trailing byte
+	payload := [u8(42), 0xff] // push ID followed by one stray byte
 	if _ := decode_h3_frame_payload(h3_frame_cancel_push, payload) {
 		assert false, 'expected an error for trailing bytes'
 	} else {
@@ -138,9 +139,10 @@ fn test_settings_frame_roundtrip_and_preserves_order() {
 }
 
 fn test_settings_frame_rejects_duplicate_identifier() {
-	mut payload := encode_varint(0x06)!
+	mut payload := []u8{cap: 6}
+	payload << u8(0x06)
 	payload << encode_varint(100)!
-	payload << encode_varint(0x06)! // same identifier again
+	payload << u8(0x06) // same identifier again
 	payload << encode_varint(200)!
 	if _ := decode_h3_frame_payload(h3_frame_settings, payload) {
 		assert false, 'expected an error for a duplicate identifier'
@@ -150,10 +152,10 @@ fn test_settings_frame_rejects_duplicate_identifier() {
 }
 
 fn test_settings_frame_rejects_reserved_h2_carryover_identifiers() {
-	reserved_ids := [u64(0x00), 0x02, 0x03, 0x04, 0x05]
+	reserved_ids := [u64(0x00), 0x02, 0x03, 0x04, 0x05]!
+	mut payload := [u8(0), 1] // one-byte identifier and value
 	for id in reserved_ids {
-		mut payload := encode_varint(id)!
-		payload << encode_varint(1)!
+		payload[0] = u8(id)
 		if _ := decode_h3_frame_payload(h3_frame_settings, payload) {
 			assert false, 'expected an error for reserved identifier 0x${id.hex()}'
 		} else {
@@ -203,7 +205,7 @@ fn test_settings_frame_empty_payload_is_valid() {
 }
 
 fn test_decode_rejects_reserved_h2_carryover_frame_types() {
-	reserved := [u64(0x02), 0x06, 0x08, 0x09]
+	reserved := [u64(0x02), 0x06, 0x08, 0x09]!
 	for t in reserved {
 		if _ := decode_h3_frame_payload(t, []) {
 			assert false, 'expected an error for reserved frame type 0x${t.hex()}'
@@ -214,7 +216,7 @@ fn test_decode_rejects_reserved_h2_carryover_frame_types() {
 }
 
 fn test_decode_grease_frame_type_is_ignored_not_rejected() {
-	frame := decode_h3_frame_payload(0x21, [u8(1), 2, 3])!
+	frame := decode_h3_frame_payload(0x21, data_frame_payload[..3])!
 	match frame {
 		H3RawFrame {
 			assert frame.frame_type == 0x21
@@ -264,14 +266,14 @@ fn test_h3_frame_decoder_returns_no_frame_on_empty_buffer() {
 }
 
 fn test_h3_frame_decoder_waits_for_full_frame_byte_by_byte() {
-	full := encode_data_frame([u8(1), 2, 3, 4, 5])!
+	full := encode_data_frame(data_frame_payload)!
 	mut d := new_h3_frame_decoder()
 	for i := 0; i < full.len - 1; i++ {
-		d.push([full[i]])
+		d.push(full[i..i + 1])
 		result := d.next()!
 		assert result.has_frame == false, 'expected no frame with ${i + 1}/${full.len} bytes fed'
 	}
-	d.push([full[full.len - 1]])
+	d.push(full[full.len - 1..])
 	result := d.next()!
 	assert result.has_frame
 	assert result.consumed == full.len
@@ -286,7 +288,7 @@ fn test_h3_frame_decoder_waits_for_full_frame_byte_by_byte() {
 }
 
 fn test_h3_frame_decoder_handles_multiple_frames_in_one_push() {
-	mut combined := encode_data_frame([u8(1)])!
+	mut combined := encode_data_frame(data_frame_payload[..1])!
 	combined << encode_cancel_push_frame(5)!
 	combined << encode_max_push_id_frame(9)!
 
@@ -336,9 +338,10 @@ fn test_h3_frame_decoder_huge_declared_length_with_insufficient_bytes_does_not_p
 	// caught before first compile: a declared Length near the varint max
 	// (2^62-1) with only a few real bytes buffered must report "not ready
 	// yet", never panic or misreport readiness via a truncated `int` cast.
-	mut buf := encode_varint(h3_frame_data)! // frame type
+	mut buf := []u8{cap: 1 + 8 + 3}
+	buf << u8(h3_frame_data) // frame type
 	buf << encode_varint(max_varint)! // Length = 2^62-1
-	buf << [u8(1), 2, 3] // far short of that many payload bytes
+	buf << data_frame_payload[..3] // far short of that many payload bytes
 
 	mut d := new_h3_frame_decoder()
 	d.push(buf)
@@ -348,8 +351,7 @@ fn test_h3_frame_decoder_huge_declared_length_with_insufficient_bytes_does_not_p
 }
 
 fn test_h3_frame_decoder_returns_error_for_reserved_frame_type_and_stops_consuming() {
-	mut buf := encode_varint(u64(0x06))! // reserved (PING carryover)
-	buf << encode_varint(u64(0))! // zero-length payload
+	buf := [u8(0x06), 0] // reserved (PING carryover), zero-length payload
 	mut d := new_h3_frame_decoder()
 	d.push(buf)
 	if _ := d.next() {
