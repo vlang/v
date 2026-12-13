@@ -3,32 +3,40 @@ module bytes
 import os
 
 fn test_compare_equal() {
-	assert compare([u8(1), 2], [u8(1), 2]) == 0
-	assert compare([u8(1)], [u8(2)]) == -1
-	assert compare([u8(2)], [u8(1)]) == 1
-	assert compare([u8(1)], [u8(1), 2]) == -1
+	one := [u8(1)]
+	two := [u8(2)]
+	pair := [u8(1), 2]
+	assert compare(pair, [u8(1), 2]) == 0
+	assert compare(one, two) == -1
+	assert compare(two, one) == 1
+	assert compare(one, pair) == -1
 }
 
 fn test_equal_contains() {
-	assert equal([u8(1), 2], [u8(1), 2])
+	pair := [u8(1), 2]
+	assert equal(pair, [u8(1), 2])
 	assert !equal([u8(1)], [u8(2)])
 	assert contains([u8(1), 2, 3], [u8(2), 3])
-	assert !contains([u8(1), 2], [u8(3)])
+	assert !contains(pair, [u8(3)])
 }
 
 fn test_count() {
-	assert count([u8(1), 2, 1, 2], [u8(1), 2]) == 2
+	pair := [u8(1), 2]
+	assert count([u8(1), 2, 1, 2], pair) == 2
 	assert count([u8(1), 2, 3], [u8(9)]) == 0
-	assert count([u8(1), 2], []u8{}) == 3
+	assert count(pair, []u8{}) == 3
 }
 
 fn test_prefix_suffix_index() {
-	assert has_prefix([u8(1), 2, 3], [u8(1), 2])
-	assert !has_prefix([u8(1), 2, 3], [u8(2)])
-	assert has_suffix([u8(1), 2, 3], [u8(2), 3])
-	assert index([u8(1), 2, 3, 2], [u8(2)]) == 1
-	assert index_byte([u8(1), 2, 3], 3) == 2
-	assert index([u8(1), 2], [u8(9)]) == -1
+	data := [u8(1), 2, 3]
+	prefix := [u8(1), 2]
+	two := [u8(2)]
+	assert has_prefix(data, prefix)
+	assert !has_prefix(data, two)
+	assert has_suffix(data, [u8(2), 3])
+	assert index([u8(1), 2, 3, 2], two) == 1
+	assert index_byte(data, 3) == 2
+	assert index(prefix, [u8(9)]) == -1
 }
 
 fn test_join_repeat() {
@@ -38,23 +46,30 @@ fn test_join_repeat() {
 }
 
 fn test_replace() {
-	assert replace([u8(1), 2, 1], [u8(1)], [u8(9)], -1) == [u8(9), 2, 9]
-	assert replace([u8(1), 2, 1], [u8(1)], [u8(9)], 1) == [u8(9), 2, 1]
+	data := [u8(1), 2, 1]
+	old := [u8(1)]
+	replacement := [u8(9)]
+	assert replace(data, old, replacement, -1) == [u8(9), 2, 9]
+	assert replace(data, old, replacement, 1) == [u8(9), 2, 1]
 }
 
 fn test_split() {
-	assert split([u8(1), 0, 2, 0, 3], [u8(0)]) == [[u8(1)], [u8(2)], [u8(3)]]
-	n := split_n([u8(1), 0, 2, 0, 3], [u8(0)], 2)
+	data := [u8(1), 0, 2, 0, 3]
+	sep := [u8(0)]
+	assert split(data, sep) == [[u8(1)], [u8(2)], [u8(3)]]
+	n := split_n(data, sep, 2)
 	assert n == [[u8(1)], [u8(2), 0, 3]]
 }
 
 fn test_case_trim() {
+	data := [u8(1), 2, 3]
+	one := [u8(1)]
 	assert to_lower([u8(65), 98]) == [u8(97), 98]
 	assert to_upper([u8(97), 66]) == [u8(65), 66]
 	assert trim_space([u8(32), 65, 32]) == [u8(65)]
-	assert trim([u8(1), 2, 3, 1], [u8(1)]) == [u8(2), 3]
-	assert trim_prefix([u8(1), 2, 3], [u8(1)]) == [u8(2), 3]
-	assert trim_suffix([u8(1), 2, 3], [u8(3)]) == [u8(1), 2]
+	assert trim([u8(1), 2, 3, 1], one) == [u8(2), 3]
+	assert trim_prefix(data, one) == [u8(2), 3]
+	assert trim_suffix(data, [u8(3)]) == [u8(1), 2]
 }
 
 fn test_clone() {
@@ -75,15 +90,18 @@ fn test_split_empty_separator_preserves_remainder() {
 }
 
 fn test_replace_empty_pattern_matches_byte_boundaries() {
+	zero := [u8(0)]
 	s := [u8(0xc3), 0xa9, 0xff]
-	assert replace(s, []u8{}, [u8(0)], -1) == [u8(0), 0xc3, 0, 0xa9, 0, 0xff, 0]
-	assert replace(s, []u8{}, [u8(0)], 2) == [u8(0), 0xc3, 0, 0xa9, 0xff]
-	assert replace(s, []u8{}, [u8(0)], 0) == s
+	assert replace(s, []u8{}, zero, -1) == [u8(0), 0xc3, 0, 0xa9, 0, 0xff, 0]
+	assert replace(s, []u8{}, zero, 2) == [u8(0), 0xc3, 0, 0xa9, 0xff]
+	assert replace(s, []u8{}, zero, 0) == s
 	assert replace([]u8{}, []u8{}, [u8(7)], -1) == [u8(7)]
 	assert replace(s, []u8{}, []u8{}, -1) == s
 }
 
 fn test_raw_bytes_and_empty_inputs() {
+	ones := [u8(1), 1, 1]
+	pair := [u8(1), 1]
 	s := [u8(0), 0xff, 0xc3, 0xa9, `A`, `z`]
 	assert count(s, []u8{}) == 7
 	assert index(s, [u8(0xa9)]) == 3
@@ -99,25 +117,27 @@ fn test_raw_bytes_and_empty_inputs() {
 	assert repeat([]u8{}, 100) == []u8{}
 	assert repeat([]u8{}, 2147483647) == []u8{}
 	assert join([][]u8{}, [u8(1)]) == []u8{}
-	assert replace([u8(1), 1, 1], [u8(1), 1], [u8(2)], -1) == [u8(2), 1]
-	assert count([u8(1), 1, 1], [u8(1), 1]) == 1
+	assert replace(ones, pair, [u8(2)], -1) == [u8(2), 1]
+	assert count(ones, pair) == 1
 }
 
 fn test_results_do_not_alias_inputs() {
+	missing := [u8(9)]
+	expected := [u8(1), 2, 3]
 	s := [u8(1), 2, 3]
-	mut copies := [clone(s), join([s], []u8{}), repeat(s, 1), replace(s, [u8(9)], []u8{}, -1),
+	mut copies := [clone(s), join([s], []u8{}), repeat(s, 1), replace(s, missing, []u8{}, -1),
 		replace(s, []u8{}, []u8{}, 0), to_lower(s), to_upper(s), trim_space(s), trim(s, []u8{}),
-		trim_prefix(s, [u8(9)]), trim_suffix(s, [u8(9)])]
+		trim_prefix(s, missing), trim_suffix(s, missing)]
 	for mut copy in copies {
 		copy[0] = 9
-		assert s == [u8(1), 2, 3]
+		assert s == expected
 	}
 	mut parts := split_n(s, []u8{}, 2)
 	parts[1][0] = 9
-	assert s == [u8(1), 2, 3]
+	assert s == expected
 	mut separated := split(s, [u8(2)])
 	separated[0][0] = 9
-	assert s == [u8(1), 2, 3]
+	assert s == expected
 }
 
 const bytes_overflow_probe_arg = '--vtest-bytes-overflow'
