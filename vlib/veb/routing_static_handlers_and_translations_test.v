@@ -128,12 +128,25 @@ fn test_table_dispatch_emits_one_dispatcher_for_a_shared_context() {
 	assert static_definitions.len == 0, static_definitions.join('\n')
 }
 
-// cov_static_tree builds a throwaway directory holding files with known
-// extensions plus one with none, so the MIME-type guard in host_serve_static
-// can be exercised without a fixture inside the repo.
+const static_test_root = os.join_path(os.vtmp_dir(), 'vcov_veb_static_host_${os.getpid()}')
+
+fn testsuite_begin() {
+	if os.exists(static_test_root) {
+		os.rmdir_all(static_test_root) or { panic(err) }
+	}
+}
+
+fn testsuite_end() {
+	os.rmdir_all(static_test_root) or {}
+}
+
+// Only create the tree for tests that need it. Keep it read-only so directory
+// scans always see the same three CSS files and the extension-less file.
 fn cov_static_tree() string {
-	root := os.join_path(os.vtmp_dir(), 'vcov_veb_static_host_${os.getpid()}')
-	os.rmdir_all(root) or {}
+	root := static_test_root
+	if os.exists(root) {
+		return root
+	}
 	for sub in ['', 'sub', 'assets'] {
 		os.mkdir_all(os.join_path(root, sub)) or { panic(err) }
 	}
@@ -146,9 +159,6 @@ fn cov_static_tree() string {
 
 fn test_host_serve_static_records_the_host_for_the_url() {
 	root := cov_static_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut sh := StaticHandler{}
 	sh.host_serve_static('cov.example', '/x/main.css', os.join_path(root, 'main.css')) or {
 		assert false, err.msg()
@@ -161,9 +171,6 @@ fn test_host_serve_static_records_the_host_for_the_url() {
 
 fn test_host_serve_static_rejects_an_extension_less_file() {
 	root := cov_static_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut sh := StaticHandler{}
 	mut rejected := false
 	sh.host_serve_static('cov.example', '/x/plain', os.join_path(root, 'plain')) or {
@@ -176,7 +183,9 @@ fn test_host_serve_static_rejects_an_extension_less_file() {
 }
 
 fn test_host_serve_static_accepts_a_registered_custom_mime_type() {
-	root := cov_static_tree()
+	// Keep the custom extension outside the shared directory scans.
+	root := os.join_path(os.vtmp_dir(), 'vcov_veb_custom_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'sub')) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -191,9 +200,6 @@ fn test_host_serve_static_accepts_a_registered_custom_mime_type() {
 
 fn test_serve_static_registers_an_empty_host() {
 	root := cov_static_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut sh := StaticHandler{}
 	sh.serve_static('/plain.css', os.join_path(root, 'main.css')) or { assert false, err.msg() }
 	assert sh.static_files['/plain.css'] == os.join_path(root, 'main.css')
@@ -203,9 +209,6 @@ fn test_serve_static_registers_an_empty_host() {
 
 fn test_static_prefixes_are_deduplicated() {
 	root := cov_static_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut sh := StaticHandler{}
 	sh.host_serve_static('', '/x/main.css', os.join_path(root, 'main.css')) or { assert false, err.msg() }
 	sh.host_serve_static('', '/x/deep.css', os.join_path(root, 'sub', 'deep.css')) or {
@@ -217,9 +220,6 @@ fn test_static_prefixes_are_deduplicated() {
 
 fn test_host_mount_static_folder_at_mounts_every_file_under_the_given_path() {
 	root := cov_static_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut sh := StaticHandler{}
 	sh.host_mount_static_folder_at('cov.example', root, '/assets') or { assert false, err.msg() }
 	assert sh.static_files.len == 3
@@ -232,9 +232,6 @@ fn test_host_mount_static_folder_at_mounts_every_file_under_the_given_path() {
 
 fn test_host_mount_static_folder_at_trims_a_trailing_slash_from_the_mount_path() {
 	root := cov_static_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut sh := StaticHandler{}
 	sh.host_mount_static_folder_at('', root, '/assets/') or { assert false, err.msg() }
 	assert sh.static_files['/assets/main.css'] == os.join_path(root, 'main.css')
@@ -243,9 +240,6 @@ fn test_host_mount_static_folder_at_trims_a_trailing_slash_from_the_mount_path()
 
 fn test_host_mount_static_folder_at_rejects_a_mount_path_without_a_leading_slash() {
 	root := cov_static_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut sh := StaticHandler{}
 	sh.host_mount_static_folder_at('', root, 'assets') or {
 		assert err.msg() == 'invalid mount path! The path should start with `/`'
@@ -256,9 +250,6 @@ fn test_host_mount_static_folder_at_rejects_a_mount_path_without_a_leading_slash
 
 fn test_host_mount_static_folder_at_reports_a_missing_directory() {
 	root := cov_static_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	missing := os.join_path(root, 'nope')
 	mut sh := StaticHandler{}
 	sh.host_mount_static_folder_at('', missing, '/assets') or {
@@ -273,9 +264,6 @@ fn test_host_mount_static_folder_at_reports_a_missing_directory() {
 // mount registers three of the four files it walks.
 fn test_host_handle_static_mounts_at_the_root_when_root_is_requested() {
 	root := cov_static_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut sh := StaticHandler{}
 	sh.host_handle_static('cov.example', root, true) or { assert false, err.msg() }
 	assert sh.static_files.len == 3
@@ -294,9 +282,6 @@ fn test_host_handle_static_mounts_at_the_root_when_root_is_requested() {
 // relative name registers relative file paths under it.
 fn test_host_handle_static_derives_the_mount_path_from_the_directory_name() {
 	root := cov_static_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	want_wd := os.getwd()
 	os.chdir(root) or { panic(err) }
 	defer {
@@ -312,9 +297,6 @@ fn test_host_handle_static_derives_the_mount_path_from_the_directory_name() {
 
 fn test_host_handle_static_reports_a_missing_directory() {
 	root := cov_static_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	missing := os.join_path(root, 'nope')
 	mut sh := StaticHandler{}
 	sh.host_handle_static('', missing, true) or {
