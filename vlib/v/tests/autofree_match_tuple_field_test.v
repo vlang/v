@@ -103,8 +103,8 @@ fn check_tuple_fields(options []TupleOption) {
 }
 
 fn exercise_tuple_field_scope() {
-	options := [TupleOption(TupleStart{new_tuple_value(5)}),
-		TupleOption(TupleMin{new_tuple_value(1)}), TupleOption(TupleMin{})]
+	options := [TupleOption(TupleStart{new_tuple_value(5)}), TupleOption(TupleMin{new_tuple_value(1)}),
+		TupleOption(TupleMin{})]
 	check_tuple_fields(options)
 	check_tuple_fields(options)
 }

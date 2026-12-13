@@ -260,6 +260,7 @@ pub fn read_file(path string) !string {
 }
 
 // truncate changes the size of the file located in `path` to `len`.
+// Existing bytes are preserved when shrinking, and extensions are filled with zero bytes.
 // Note that changing symbolic links on Windows only works as admin.
 pub fn truncate(path string, len u64) ! {
 	$if freestanding || syscalls {
@@ -275,7 +276,7 @@ pub fn truncate(path string, len u64) ! {
 			w_path := path.to_wide()
 			// to_wide allocates a buffer that nothing else holds, so it is freed here.
 			defer { unsafe { free(w_path) } }
-			fp := C._wopen(w_path, o_wronly | o_trunc, 0)
+			fp := C._wopen(w_path, o_wronly, 0)
 			if fp < 0 {
 				return error_posix()
 			}
@@ -286,7 +287,7 @@ pub fn truncate(path string, len u64) ! {
 				return error_posix()
 			}
 		} $else {
-			fp := C.open(&char(path.str), o_wronly | o_trunc | C.O_CLOEXEC, 0)
+			fp := C.open(&char(path.str), o_wronly | C.O_CLOEXEC, 0)
 			if fp < 0 {
 				return error_posix()
 			}
@@ -793,6 +794,13 @@ pub fn rm(path string) ! {
 			rc = C._wremove(wpath)
 			if rc == -1 {
 				code := int(C.errno)
+				// The CRT cannot resolve paths past MAX_PATH when long paths are
+				// disabled in the OS, while listing them (Win32) still works, so
+				// `rmdir_all` and `v wipe-cache` fail with ENOENT on files that
+				// exist. Retry such paths through their extended-length form.
+				if windows_needs_extended_path(path) && rm_windows_extended(path) {
+					return
+				}
 				if changed {
 					C.SetFileAttributesW(wpath, attrs)
 				}
@@ -831,7 +839,22 @@ pub fn rmdir(path string) ! {
 				// This call owns the wide path passed to the Windows APIs.
 				unsafe { free(wpath) }
 			}
-			remove_directory_windows(path, wpath)!
+			remove_directory_windows(path, wpath) or {
+				// Like `os.rm` above, retry paths past MAX_PATH through their
+				// extended-length form, which plain Win32 calls cannot resolve when
+				// long paths are disabled in the OS. `err` keeps the original
+				// attempt's error when the retry also fails.
+				if windows_needs_extended_path(path) {
+					wext := windows_extended_path(path).to_wide()
+					defer {
+						unsafe { free(wext) }
+					}
+					if C.RemoveDirectoryW(wext) {
+						return
+					}
+				}
+				return err
+			}
 		} $else {
 			rc := C.rmdir(&char(path.str))
 			if rc == -1 {

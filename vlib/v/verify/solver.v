@@ -1,5 +1,6 @@
 module verify
 
+import math
 import os
 import rand
 import strconv
@@ -431,8 +432,8 @@ fn (mut reader ModelReader) scalar(type_name string) !string {
 		'int', 'uint', 'isize', 'usize' { bits }
 		'i8', 'u8' { 8 }
 		'i16', 'u16' { 16 }
-		'i32', 'u32' { 32 }
-		'i64', 'u64' { 64 }
+		'i32', 'u32', 'f32' { 32 }
+		'i64', 'u64', 'f64' { 64 }
 		else { return error('unsupported model type `${type_name}`') }
 	}
 	if bits != expected_bits || (type_name in ['int', 'uint', 'isize', 'usize'] && bits !in [
@@ -441,6 +442,8 @@ fn (mut reader ModelReader) scalar(type_name string) !string {
 	]) {
 		return error('incorrect bit-vector width for `${type_name}`')
 	}
+	if type_name == 'f32' { return '${math.f32_from_bits(u32(value))} [0x${value:08x}]' }
+	if type_name == 'f64' { return '${math.f64_from_bits(value)} [0x${value:016x}]' }
 	if type_name.starts_with('i') && (value & (u64(1) << (bits - 1))) != 0 {
 		if bits == 64 {
 			return i64(value).str()

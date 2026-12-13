@@ -86,3 +86,16 @@ fn test_foreign_generic_field_arguments_keep_instantiation_module() {
 	assert flat.source_type_name(t.normalize_field_type(flat.source_type_id('Type'), flat.source_type_id('rt.Cell[[]&Type]'))) == 'rt.Type'
 	assert flat.source_type_name(t.normalize_field_type(flat.source_type_id('T'), flat.source_type_id('rt.Cell[[]&rt.Type]'))) == '[]&rt.Type'
 }
+
+fn test_generic_field_parameters_shadow_declared_aliases_before_specialization() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	tc.type_aliases.set_id(flat.source_type_id('A'), flat.source_type_int)
+	tc.struct_generic_params[flat.source_type_id('Box')] = types.generic_param_ids(['A'])
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	for field in ['A', '[]A', '?A', 'map[string]A', '[2]A'] {
+		assert t.normalize_field_type(flat.source_type_id(field), flat.source_type_id('Box')) == flat.source_type_id(field)
+	}
+	assert t.normalize_field_type(flat.source_type_id('A'), flat.source_type_id('Box[f64]')) == flat.source_type_f64
+	assert t.normalize_field_type(flat.source_type_id('A'), flat.source_type_id('Other')) == flat.source_type_int
+}

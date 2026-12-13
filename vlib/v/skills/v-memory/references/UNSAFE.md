@@ -18,6 +18,31 @@ What the checker will no longer verify inside the block:
 
 Anything you assert in a comment, you are asserting instead of proving.
 
+An `@[unsafe]` method can satisfy an interface method declared `@[unsafe]`. Call that method
+through the interface inside an `unsafe` block, just as you would call the concrete method.
+
+```v
+interface Reader {
+	@[unsafe]
+	read() int
+}
+
+struct Device {
+	value int
+}
+
+@[unsafe]
+fn (device Device) read() int {
+	return device.value
+}
+
+fn main() {
+	reader := Reader(Device{ value: 7 })
+	// This device keeps its reading in the value copied into the interface.
+	assert unsafe { reader.read() } == 7
+}
+```
+
 ## The discipline
 
 The V repository's own rule, and a good one:

@@ -217,14 +217,16 @@ fn main() {
 		program := if manual { body.replace('fn main()', '@[manualfree]\nfn main()') } else { body }
 		os.write_file(source, program)!
 		flags := if manual { ['-autofree'] } else { []string{} }
-		compiled := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache',
-			'-gc', 'none', ...flags, '-o', output, source])
+		compiled := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-gc',
+			'none', ...flags, '-o', output, source])
 		assert compiled.exit_code == 0, compiled.output
 		generated := os.read_file(output)!
 		mut main_lines := []string{}
 		mut in_main := false
 		for line in generated.split_into_lines() {
-			if line.contains('main__main(') && line.trim_space().ends_with('{') {
+			// The C `main` can contain the body of V's `main` instead of calling `main__main`.
+			if (line.contains('main__main(') || line.starts_with('int main('))
+				&& line.trim_space().ends_with('{') {
 				in_main = true
 			}
 			if in_main {

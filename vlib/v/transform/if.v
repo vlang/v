@@ -29,7 +29,8 @@ fn (mut t Transformer) transform_if_guard_wrapper_source(rhs_id flat.NodeId, rhs
 			return source, t.make_assign_without_ownership_drop(source, t.make_optional_none(rhs_type_id))
 		}
 	}
-	return t.transform_optional_wrapper_expr(rhs_id), flat.empty_node
+	wrapper := t.transform_optional_wrapper_expr(rhs_id)
+	return t.clone_borrowed_projection(rhs_id, wrapper, rhs_type_id), flat.empty_node
 }
 
 fn (mut t Transformer) if_guard_source_clear_stmts(clear_id flat.NodeId) []flat.NodeId {
@@ -1561,7 +1562,7 @@ fn (t &Transformer) node_type_with_smartcasts(id flat.NodeId, contexts []Smartca
 			}
 			return t.node_type(id)
 		}
-		.paren {
+		.paren, .dump_expr {
 			if node.children_count > 0 {
 				return t.node_type_with_smartcasts(t.a.child(&node, 0), contexts)
 			}

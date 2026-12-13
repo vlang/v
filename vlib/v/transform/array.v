@@ -2471,8 +2471,16 @@ const owned_array_storage_expr_value = '__v3_owned_array_storage'
 // A sum conversion can acquire its payload before the outer storage hook runs.
 // Keep that fact on the expression so the same boundary does not clone it twice.
 fn (t &Transformer) is_owned_array_storage_value(value flat.NodeId) bool {
-	node := t.a.node(value)
-	return node.kind == .paren && node.value == owned_array_storage_expr_value
+	mut current := value
+	for int(current) >= 0 && int(current) < t.a.nodes.len {
+		node := t.a.node(current)
+		if node.kind != .paren { return false }
+		if node.value == owned_array_storage_expr_value { return true }
+		if node.children_count != 1 { return false }
+		// Source parentheses preserve the ownership of an already cloned child.
+		current = t.a.child(node, 0)
+	}
+	return false
 }
 
 fn (mut t Transformer) mark_owned_array_storage_value(value flat.NodeId, typ_id u32) flat.NodeId {
@@ -4146,7 +4154,9 @@ fn (mut t Transformer) lower_array_filter_call(node flat.Node, fn_node flat.Node
 	], flat.source_type_void)
 	then_body << t.make_expr_stmt(push_call)
 	then_block := t.make_block(then_body)
-	loop_body << t.make_if(predicate, then_block, t.make_empty())
+	// The generated branch is not a source scope; it must not take the scope-exit
+	// drops of the block that contains the filter call.
+	loop_body << t.make_if_with_skip_ownership_drops(predicate, then_block, t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, flat.Node{
 		flags: flat.node_flag_skip_ownership_drops
 	})
@@ -4371,8 +4381,11 @@ fn (mut t Transformer) lower_array_map_call(node flat.Node, fn_node flat.Node, b
 	mapped_borrows_elem := (opaque_mapper && !mapper_returns_owned)
 		|| (t.array_map_expr_references_ident(mapped_source, elem_name)
 			&& (isnil(t.tc) || !t.tc.ownership_expr_creates_owned_value(map_source_id)))
-	mapped_result_needs_clone := mapped_borrows_elem && !isnil(t.tc)
+	autofree_map := !isnil(t.tc) && t.tc.autofree_mode
+	mapped_result_needs_clone := (autofree_map || mapped_borrows_elem) && !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(result_elem_type))
+		&& (!autofree_map || t.autofree_array_map_value_needs_clone(map_source_id, result_elem_type,
+			opaque_mapper, mapper_returns_owned, mapped_borrows_elem))
 	if mapped_result_needs_clone {
 		// The checker reports the missing clone method. Do not leave a shallow mapped
 		// owner in the result while transforming the invalid program.
@@ -4495,6 +4508,75 @@ fn (mut t Transformer) lower_array_map_call(node flat.Node, fn_node flat.Node, b
 		t.bound_method_arrays[t.bound_method_array_key(out_name)] = bound_method_info
 	}
 	return result
+}
+
+// autofree_array_map_value_needs_clone reports whether autofree must clone a mapped value
+// before the result array owns it. A fresh value is pushed as is; any other value is
+// cloned, so the checker can release the whole result as an owned array.
+fn (mut t Transformer) autofree_array_map_value_needs_clone(id flat.NodeId, elem_type u32, opaque_mapper bool, mapper_returns_owned bool, borrows_elem bool) bool {
+	if opaque_mapper {
+		return !mapper_returns_owned
+	}
+	if t.autofree_array_map_value_is_fresh(id) {
+		return false
+	}
+	// The checker rejects a borrowed element without a clone. Other values keep the
+	// shallow copy, and the checker then leaves the result untracked.
+	return borrows_elem || t.tc.ownership_default_clone_missing_method(t.tc.parse_type(elem_type)) == none
+}
+
+// autofree_array_map_value_is_fresh reports a mapped value that allocates its own
+// storage and borrows nothing from its operands, such as `it.str()` or `'${it}'`.
+fn (mut t Transformer) autofree_array_map_value_is_fresh(id flat.NodeId) bool {
+	source := t.unwrap_parens(id)
+	if int(source) < 0 || int(source) >= t.a.nodes.len {
+		return false
+	}
+	if t.tc.ownership_expr_creates_owned_value(source) {
+		return true
+	}
+	node := t.a.nodes[int(source)]
+	return match node.kind {
+		.string_literal, .string_interp {
+			true
+		}
+		.infix {
+			node.op == .plus && t.tc.resolve_type(source) is types.String
+		}
+		.call {
+			t.autofree_call_result_is_caller_owned(source)
+		}
+		else {
+			false
+		}
+	}
+}
+
+// autofree_call_result_is_caller_owned reports a call of a declared V function whose result
+// the caller owns. Autofree clones a returned field, element or constant, so only a
+// returned argument, which the return summary records, can still borrow other storage.
+fn (mut t Transformer) autofree_call_result_is_caller_owned(id flat.NodeId) bool {
+	name := t.call_name_for_node(id, t.a.nodes[int(id)])
+	if name.starts_with('C.') || name.starts_with('JS.') {
+		return false
+	}
+	t.ensure_call_param_types_decl_index()
+	decl := t.call_param_types_decl_index[name] or { return false }
+	if decl.idx < 0 || decl.idx >= t.a.nodes.len {
+		return false
+	}
+	fn_node := t.a.nodes[decl.idx]
+	if fn_node.kind != .fn_decl {
+		return false
+	}
+	mut has_body := false
+	for i in 0 .. fn_node.children_count {
+		if t.a.child_node(&fn_node, i).kind != .param {
+			has_body = true
+			break
+		}
+	}
+	return has_body && t.tc.ownership_call_result_source_args(id).len == 0
 }
 
 // local_fn_value_call_result is the result type of `id` when it calls a local

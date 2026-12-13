@@ -62,6 +62,39 @@ fn nested() {
 	assert a.text == 'nested'
 }
 
+// Regression for #33535: the tuple call borrows the old array-owning value.
+struct Num {
+	digits []u64
+}
+
+fn (a Num) halve() (Num, Num) {
+	return Num{digits: [a.digits[0] / 2]}, Num{digits: [a.digits[0] % 2]}
+}
+
+fn halve(a Num) (Num, Num) {
+	return Num{digits: [a.digits[0] / 2]}, Num{digits: [a.digits[0] % 2]}
+}
+
+fn array_tuple_method() {
+	mut cur := Num{digits: [u64(9)]}
+	mut bit := Num{digits: [u64(0)]}
+	for cur.digits[0] > 0 {
+		cur, bit = cur.halve()
+	}
+	assert cur.digits[0] == 0
+	assert bit.digits[0] == 1
+}
+
+fn array_tuple_function() {
+	mut cur := Num{digits: [u64(9)]}
+	mut bit := Num{digits: [u64(0)]}
+	for cur.digits[0] > 0 {
+		cur, bit = halve(cur)
+	}
+	assert cur.digits[0] == 0
+	assert bit.digits[0] == 1
+}
+
 struct Bag {
 mut:
 	values []int
@@ -162,6 +195,12 @@ fn main() {
 	eprintln('BEGIN nested')
 	nested()
 	eprintln('END nested')
+	eprintln('BEGIN array_tuple_method')
+	array_tuple_method()
+	eprintln('END array_tuple_method')
+	eprintln('BEGIN array_tuple_function')
+	array_tuple_function()
+	eprintln('END array_tuple_function')
 	eprintln('BEGIN mutable_alias')
 	mutable_alias()
 	eprintln('END mutable_alias')
@@ -198,6 +237,8 @@ fn test_autofree_releases_values_replaced_by_calls_using_their_old_values() {
 			'fresh_multiple':        4
 			'plain_multiple':        4
 			'nested':                3
+			'array_tuple_method':    10
+			'array_tuple_function':  10
 			'mutable_alias':         1
 			'callback_shadow':       1
 			'manual_single':         2

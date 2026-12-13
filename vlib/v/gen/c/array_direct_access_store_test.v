@@ -11,6 +11,16 @@ fn testsuite_end() {
 	os.rmdir_all(linux_array_codegen_root) or {}
 }
 
+// MSVC cannot generate the Linux C requested by these probes.
+fn linux_array_codegen_environment(vflags string) map[string]string {
+	if vflags.contains('msvc') {
+		return {
+			'VFLAGS': ''
+		}
+	}
+	return map[string]string{}
+}
+
 fn linux_array_codegen() !string {
 	root := linux_array_codegen_root
 	output := os.join_path(root, 'output.c')
@@ -180,14 +190,7 @@ fn main() {
 	// V1-hosted unit tests get a shared V3 compiler from their runner.
 	shared_v3 := os.getenv('V3_TEST_UNIT_SHARED_V3')
 	compiler := if shared_v3 != '' { shared_v3 } else { @VEXE }
-	// MSVC cannot generate the Linux C requested by these probes.
-	environment := if os.getenv('VFLAGS').contains('msvc') {
-		{
-			'VFLAGS': ''
-		}
-	} else {
-		map[string]string{}
-	}
+	environment := linux_array_codegen_environment(os.getenv('VFLAGS'))
 	compiled := cmdexec.run_in_merged_with_env(compiler, ['-gc', 'none', '-os', 'linux', '-arch',
 		'amd64', '-o', output, input], '', environment)
 	if compiled.exit_code != 0 {
@@ -195,6 +198,18 @@ fn main() {
 	}
 	assert compiled.exit_code == 0, compiled.output
 	return os.read_file(output)!
+}
+
+// Exercise the inherited MSVC override even on jobs using another compiler.
+fn test_linux_array_codegen_clears_inherited_msvc_flags() {
+	for vflags in ['-cc msvc', '-g -cc msvc'] {
+		environment := linux_array_codegen_environment(vflags)
+		assert 'VFLAGS' in environment
+		assert environment['VFLAGS'] == ''
+	}
+	for vflags in ['', '-cc gcc', '-cc clang', '-cc tcc'] {
+		assert linux_array_codegen_environment(vflags).len == 0
+	}
 }
 
 // An element store in a function marked @[direct_array_access] has to go through

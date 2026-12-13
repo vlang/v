@@ -21,10 +21,9 @@ fn test_mingw_target_arch_uses_the_compiler_triple() {
 }
 
 fn test_mingw_target_arch_rejects_failed_or_ambiguous_probes() {
-	for output in ['', 'mingw32', 'unknown-w64-mingw32', 'i686-pc-linux-gnu',
-		'x86_64-pc-windows-msvc', 'i686-pc-cygwin', 'i686-w64-mingw32-extra',
-		'i686--mingw32', 'note: i686-w64-mingw32', 'i686-w64-mingw32\nwarning',
-		'i686-w64-mingw32\twarning'] {
+	for output in ['', 'mingw32', 'unknown-w64-mingw32', 'i686-pc-linux-gnu', 'x86_64-pc-windows-msvc',
+		'i686-pc-cygwin', 'i686-w64-mingw32-extra', 'i686--mingw32', 'note: i686-w64-mingw32',
+		'i686-w64-mingw32\nwarning', 'i686-w64-mingw32\twarning'] {
 		assert v3_mingw_target_arch(os.Result{ output: output }) == '', output
 	}
 	for exit_code in [1, 124] {
@@ -37,12 +36,12 @@ fn test_mingw_target_arch_rejects_failed_or_ambiguous_probes() {
 
 fn test_c_target_flags_do_not_use_the_compiler_default_triple() {
 	for flag in ['-m16', '-m32', '-m64', '-mx32', '-target', '--target', '-arch', '-mabi',
-		'-target=i686-w64-mingw32', '--target=x86_64-w64-mingw32', '-arch=arm64',
-		'-mabi=ilp32', '@target.rsp'] {
+		'-target=i686-w64-mingw32', '--target=x86_64-w64-mingw32', '-arch=arm64', '-mabi=ilp32',
+		'@target.rsp'] {
 		assert v3_c_flags_override_target(['-O2', flag]), flag
 	}
-	for flags in [[]string{}, ['-O2'], ['-g', '-Wall'], ['--sysroot=C:/mingw'],
-		['-march=native'], ['-Wl,--target=x']] {
+	for flags in [[]string{}, ['-O2'], ['-g', '-Wall'], ['--sysroot=C:/mingw'], ['-march=native'],
+		['-Wl,--target=x']] {
 		assert !v3_c_flags_override_target(flags), flags.str()
 	}
 }

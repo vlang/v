@@ -60,7 +60,7 @@ pub fn source_imports(file string, source string) ![]SourceImport {
 				mut functions := []string{}
 				for candidate in a.nodes {
 					if candidate.kind != .call || candidate.children_count < 1 { continue }
-					callee_id := a.child(&candidate, 0)
+					callee_id := direct_target(a, &candidate)
 					if int(callee_id) < 0 || int(callee_id) >= a.nodes.len { continue }
 					callee := a.node(callee_id)
 					if callee.kind != .selector || callee.children_count != 1 { continue }
@@ -213,7 +213,10 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		word_bits:  word_bits
 		node_files: node_files
 		sources:    source_texts
+		modules:    modules
 	}
+	g.collect_structs(false, attributes)!
+	abs_decl := g.standard_abs_decl()
 	for file, module_name in modules {
 		g.constant_scopes[file] = constants[module_name]
 	}
@@ -240,12 +243,12 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			failures[name] = unsupported_files[file]
 			continue
 		}
-		if original.kind != .fn_decl || original.value.contains(':') {
-			failures[name] = 'foreign function body is unavailable'
+		if id == abs_decl && attributes[int(id)].len == 0 {
+			g.abs_modules[module_name] = true
 			continue
 		}
-		if original.value.contains('.') {
-			failures[name] = 'method verification is unsupported'
+		if original.kind != .fn_decl || original.value.contains(':') {
+			failures[name] = 'foreign function body is unavailable'
 			continue
 		}
 		mut unsupported_attribute := ''
@@ -276,6 +279,9 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		g.functions[name] = Function{ ...function, file: file }
 	}
+	for name in g.functions.keys() {
+		g.resolve_calls(name) or { failures[name] = err.msg() }
+	}
 	// A skipped body cannot establish a contract. Walk only the dependency closure
 	// of selected functions, and discard every partially emitted obligation.
 	mut colors := map[string]int{}
@@ -284,6 +290,18 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			g.order_supported_function(name, mut colors, mut failures)
 		}
 	}
+	// Ordering can visit a dependency before discovering that its caller must
+	// be skipped. Retain only dependencies of successfully ordered roots.
+	// The reverse order visits each caller before its callees.
+	mut reachable := map[string]bool{}
+	for name in g.order.reverse() {
+		function := g.functions[name]
+		if dependency_files[function.file] && name !in reachable { continue }
+		reachable[name] = true
+		for callee in function.calls { reachable[callee] = true }
+	}
+	g.order = g.order.filter(it in reachable)
+	g.collect_generic_types()
 	mut checked := 0
 	mut selected_checked := 0
 	for name in g.order {
@@ -409,8 +427,24 @@ fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]boo
 			lhs := a.node(lhs_id)
 			if lhs.kind == .ident { names[lhs.value] = true }
 		}
+		count := node.value.int()
+		if count >= 2 && node.value == count.str() && node.children_count == count + 1 {
+			for index in 2 .. count + 1 {
+				binding := a.child_node(node, index)
+				if binding.kind == .ident { names[binding.value] = true }
+			}
+		}
 	}
 	for child in a.children_of(node) { collect_local_names(a, child, mut names) }
+}
+
+// Both import discovery and qualification need the name below a type argument.
+fn direct_target(a &flat.FlatAst, call &flat.Node) flat.NodeId {
+	id := a.child(call, 0)
+	if int(id) < 0 || int(id) >= a.nodes.len { return id }
+	target := a.node(id)
+	if target.kind == .index && target.children_count == 2 { return a.child(target, 0) }
+	return id
 }
 
 fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, imports map[string]string, declarations map[string]flat.NodeId, public_functions map[string]bool, locals map[string]bool) ! {
@@ -418,7 +452,7 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 	if int(id) < 0 || int(id) >= a.nodes.len { return error('invalid syntax node in function') }
 	node := a.nodes[int(id)]
 	if node.kind == .call && node.children_count > 0 {
-		callee_id := a.child(&node, 0)
+		callee_id := direct_target(a, &node)
 		if int(callee_id) < 0 || int(callee_id) >= a.nodes.len {
 			return error('unavailable call target')
 		}
@@ -440,6 +474,32 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 				}
 				a.nodes[int(callee_id)] = flat.Node{ ...callee, kind: .ident, value: name, children_count: 0 }
 			}
+		}
+	}
+	if node.kind == .for_in_stmt && node.value in ['3', '4'] {
+		header := node.value.int()
+		children := a.children_of(&node)
+		if children.len >= header {
+			// Range bindings are visible only in the body, not in the
+			// bounds or in statements before or after the loop.
+			mut body_locals := locals.clone()
+			for binding_id in children[..2] {
+				if int(binding_id) >= 0 && int(binding_id) < a.nodes.len {
+					binding := a.node(binding_id)
+					if binding.kind == .ident && binding.value != '_' {
+						body_locals[binding.value] = true
+					}
+				}
+			}
+			for child in children[2..header] {
+				resolve_call_targets(mut a, child, module_name, imports, declarations,
+					public_functions, locals)!
+			}
+			for child in children[header..] {
+				resolve_call_targets(mut a, child, module_name, imports, declarations,
+					public_functions, body_locals)!
+			}
+			return
 		}
 	}
 	for child in a.children_of(&node) {
@@ -491,7 +551,7 @@ fn source_has_hash_directive(file string, source string, prefs &pref.Preferences
 
 fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {
 	line, column := source_position(g.source, node.pos.offset)
-	logic := if g.uses_arrays { 'QF_AUFBV' } else { 'QF_BV' }
+	logic := g.logic()
 	g.obligations << Obligation{
 		kind:          .precondition_satisfiable
 		function_name: g.function_name

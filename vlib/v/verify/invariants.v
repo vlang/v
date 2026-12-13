@@ -1,0 +1,121 @@
+module verify
+
+import v.flat
+
+fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
+	saved := g.in_induction
+	g.in_induction = true
+	defer { g.in_induction = saved }
+	parts := g.a.children_of(node)
+	if parts.len < 4 || node.value != '' || g.a.node(parts[0]).kind != .empty
+		|| g.a.node(parts[1]).kind == .empty || g.a.node(parts[2]).kind != .empty
+		|| g.contains_value_branch(parts[1]) {
+		return g.failure(node, 'unsupported loop, expected a condition and a leading invariant')
+	}
+	mut end := 3
+	for end < parts.len {
+		clause := g.a.node(parts[end])
+		if clause.kind != .assert_stmt || clause.children_count != 2 { break }
+		message := g.a.child_node(clause, 1)
+		if message.kind != .string_literal || message.value != 'invariant' { break }
+		if g.contains_value_branch(g.a.child(clause, 0)) {
+			return g.failure(clause, 'value branches in loop invariants are unsupported')
+		}
+		end++
+	}
+	if end == 3 { return g.failure(node, 'unsupported conditional loop without an invariant') }
+	invariants := parts[3..end]
+	body := parts[end..]
+	g.loop_conditions(invariants, 'entry', mut state)!
+
+	// Forget the initial values of all possible writes, including conditional
+	// and nested ones. Entry facts still refer to the original SSA symbols.
+	mut writes := map[string]bool{}
+	for id in body { g.loop_writes(id, mut writes) }
+	for name, binding in state.bindings.clone() {
+		if !binding.is_mut { continue }
+		value := binding.value
+		// Element writes are recorded as `name[]`, map writes included.
+		if value.typ == .dictionary && (writes[name] || writes['${name}[]']) {
+			return g.failure(node, 'map mutation in an invariant loop is unsupported')
+		}
+		if value.typ == .record {
+			mut fields := value.fields.clone()
+			for key, field in g.structs[value.record_name] {
+				if writes[name] || writes['${name}.${key}'] {
+					fields[key] = g.fresh_scalar('loop ${name}.${key}', field.typ).term
+				}
+			}
+			state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
+		} else if value.typ in [.array, .text] {
+			if writes[name] || writes['${name}[]'] {
+				fresh := g.loop_sequence(name, value, writes[name], mut state)
+				state.bindings[name] = Binding{ is_mut: true, value: fresh }
+			}
+		} else if writes[name] {
+			state.bindings[name] = Binding{ is_mut: true, value: g.fresh_scalar('loop ${name}', value.typ) }
+		}
+	}
+	g.loop_conditions(invariants, 'assume', mut state)!
+	guard := g.expression(parts[1], mut state)!
+	if guard.typ != .boolean { return g.failure(node, 'loop condition must have type bool') }
+	mut iteration := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, guard.term)
+	}
+	g.statements(body, mut iteration)!
+	// Recheck in the loop head's scope, even when a body local hides a constant.
+	for name in iteration.bindings.keys() {
+		if name !in state.bindings { iteration.bindings.delete(name) }
+	}
+	g.loop_conditions(invariants, 'preservation', mut iteration)!
+	// Only a failed guard reaches the continuation. Early returns were
+	// checked in the iteration, and do not have to re-establish the invariant.
+	state.path = g.path_and(state.path, negate(guard.term))
+}
+
+fn (mut g Generator) loop_conditions(ids []flat.NodeId, phase string, mut state State) ! {
+	saved_contract := g.in_contract
+	saved_assume := g.assume_safety
+	g.in_contract = true
+	g.assume_safety = phase == 'assume'
+	defer {
+		g.in_contract = saved_contract
+		g.assume_safety = saved_assume
+	}
+	for id in ids {
+		clause := g.a.node(id)
+		condition := g.assertion_condition(g.a.child(clause, 0), mut state)!
+		if condition.typ != .boolean {
+			return g.failure(clause, 'loop invariant must have type bool')
+		}
+		if !g.assume_safety {
+			g.obligation(clause, 'loop invariant ${phase}: ${g.source_text(clause)}', condition.term, state.path)
+		}
+		state.path = g.path_and(state.path, condition.term)
+	}
+}
+
+fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
+	if id == flat.empty_node { return }
+	node := g.a.node(id)
+	if node.kind == .index_assign && node.children_count == 2 {
+		index := g.a.child_node(node, 0)
+		if index.kind == .index && index.children_count == 2 {
+			writes['${g.a.child_node(index, 0).value}[]'] = true
+		}
+	}
+	if node.kind == .expr_stmt && node.children_count == 1 {
+		expr := g.a.child_node(node, 0)
+		if is_append(expr) { writes[g.a.child_node(expr, 0).value] = true }
+	}
+	if node.kind in [.assign, .selector_assign] && node.children_count == 2 {
+		lhs := g.a.child_node(node, 0)
+		if lhs.kind == .ident {
+			writes[lhs.value] = true
+		} else if lhs.kind == .selector && lhs.children_count == 1 {
+			writes['${g.a.child_node(lhs, 0).value}.${lhs.value}'] = true
+		}
+	}
+	for child in g.a.children_of(node) { g.loop_writes(child, mut writes) }
+}

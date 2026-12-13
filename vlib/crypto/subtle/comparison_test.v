@@ -16,6 +16,13 @@ fn test_constant_time_eq() {
 	assert constant_time_eq(-1, -1) == 1
 	assert constant_time_eq(-256, -256) == 1
 	assert constant_time_eq(0, 1) == 0
+	$if x64 || arm64 {
+		// Bits above 31 used to be truncated away, so values that differ only
+		// there looked equal.
+		bit32 := int(1) << 32
+		assert constant_time_eq(bit32, 0) == 0
+		assert constant_time_eq(bit32, bit32) == 1
+	}
 }
 
 fn test_constant_time_select() {
@@ -62,4 +69,11 @@ fn test_constant_time_less_or_eq() {
 	assert constant_time_less_or_eq(2, 1) == 0
 	assert constant_time_less_or_eq(3, 2) == 0
 	assert constant_time_less_or_eq(255, 3) == 0
+	$if x64 || arm64 {
+		// In the documented range (0..2^32-1), a difference above 2^31 used to
+		// be mistaken for a negative one.
+		large := (int(1) << 31) + 2
+		assert constant_time_less_or_eq(large, 0) == 0
+		assert constant_time_less_or_eq(large, large) == 1
+	}
 }

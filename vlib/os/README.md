@@ -9,6 +9,10 @@ See [Named pipes](fifo.md) for client/server FIFO endpoints.
 On Windows, `os.data_dir()` uses `%LocalAppData%` for user-specific
 application data.
 
+On macOS, `os.Signal` uses Darwin's signal numbers, including for handlers registered
+with `os.signal_opt` and values passed back to a handler. The unsupported `.stkflt`,
+`.poll`, and `.pwr` members have negative values; registering them returns an error.
+
 `os.user_os()` returns `wasm32_emscripten` when compiled for Emscripten.
 
 On Windows, `os.environ()` walks UTF-16 environment entries without losing non-ASCII names or
@@ -33,6 +37,12 @@ It returns an empty string when the standard input handle is invalid.
 ### Memory-mapped files
 
 See [memory-mapped files](mmap.md) for file mappings and safe use of their byte views.
+
+### File sizes
+
+`os.truncate(path, len)` preserves the first `len` bytes when shrinking an existing file.
+Extending a file preserves its contents and fills the added bytes with zeros.
+Passing its current size leaves its contents unchanged; a missing file returns an error.
 
 ### Path helpers
 
@@ -248,6 +258,15 @@ On POSIX systems, waiting reaps the killed child and records its signal exit sta
 Repeated waits preserve the exit status already collected by `wait()` or `is_alive()`.
 On Unix, `process.run_stopped()` waits for the child to stop before executing its program.
 Call `process.signal_continue()` after completing any parent-side setup.
+
+Set `process.use_pgroup = true` before `run()` to start the child in a new process group,
+which `process.signal_pgkill()` ends as a whole. On Unix, `process.use_setsid = true`
+makes the child call `setsid()` before executing its program, like Go's
+`SysProcAttr.Setsid`: it leads a new session without a controlling terminal, and a new
+process group, so `signal_pgkill()` works as with `use_pgroup`, which it implies.
+The child creates its session itself, so a `signal_pgkill()` right after `run()` can
+miss it: first wait until the child is running, for example until it prints a ready line.
+On Windows `use_setsid` has no effect.
 
 The C backend supports `Process` with `-freestanding` and `-syscalls` on Linux
 AMD64/ARM64 and macOS AMD64. Executable lookup, arguments, and environment vectors
