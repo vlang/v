@@ -13776,7 +13776,7 @@ fn (mut tc TypeChecker) ownership_clone_autofree_inner_move(id flat.NodeId, name
 			break
 		}
 	}
-	if !owned_outside {
+	if !owned_outside || tc.ownership_cur_fn_is_manualfree() {
 		return false
 	}
 	typ := tc.resolve_type(clean_id)

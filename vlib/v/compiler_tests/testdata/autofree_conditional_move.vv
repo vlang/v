@@ -125,7 +125,26 @@ fn string_in_literals_in_if(n int, c bool) int {
 	return total + s.len
 }
 
+@[manualfree]
+fn manualfree_conditional_append(n int, append_value bool) {
+	s := 'm'.repeat(n + 1)
+	mut out := []string{}
+	if append_value {
+		out << s
+	} else {
+		// No transfer took place.
+		unsafe { s.free() }
+	}
+	// Free the array and any string transferred to it.
+	unsafe { out.free() }
+}
+
 fn main() {
+	C.interpolation_heap_start()
+	manualfree_conditional_append(2, true)
+	manualfree_conditional_append(2, false)
+	assert C.interpolation_heap_stop() == 0, 'manualfree conditional append leaked'
+
 	// Preallocated, so growing it is not counted as a live allocation.
 	mut results := []int{cap: 16}
 	C.interpolation_heap_start()
