@@ -4356,10 +4356,6 @@ Callbacks in specialized generic functions retain the functions they call, inclu
 functions referenced only from the callback body.
 
 V supports closures too.
-
-On wasm32, the C backend reserves 256 trampoline slots per closure signature by default.
-Use `-d closure_pool_size=512` to raise that limit to 512. Releasing a closure makes its
-slot available again. Creating a closure when all its slots are in use causes a panic.
 This means that anonymous functions can inherit variables from the scope they were created in.
 They must do so explicitly by listing all variables that are inherited.
 
@@ -4411,6 +4407,10 @@ println(c()) // 1
 println(c()) // 2
 println(c()) // 3
 ```
+
+On wasm32, the C backend reserves 256 trampoline slots per closure signature by default.
+Use `-d closure_pool_size=512` to raise that limit to 512. Releasing a closure makes its
+slot available again. Creating a closure when all its slots are in use causes a panic.
 
 A callback's captured values remain available while the callback is stored in a
 struct field, including when that field is assigned through a pointer to the struct.
