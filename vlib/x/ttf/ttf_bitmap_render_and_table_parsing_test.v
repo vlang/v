@@ -902,8 +902,21 @@ fn test_init_finds_one_cmap() {
 // map_code: the cmap lookup
 // ---------------------------------------------------------------------
 
+// Character lookups update each cmap's cache. Glyph reads also populate glyph_cache.
+fn font_for_glyph_tests() TTF_File {
+	mut cmaps := bitmap_font.cmaps.clone()
+	for mut cmap in cmaps {
+		cmap.cache = cmap.cache.clone()
+	}
+	return TTF_File{
+		...bitmap_font
+		cmaps:       cmaps
+		glyph_cache: map[int]Glyph{}
+	}
+}
+
 fn test_map_code_maps_ascii() {
-	mut tf := load_font()
+	mut tf := font_for_glyph_tests()
 	assert tf.map_code(0) == 0
 	assert tf.map_code(65) == 36
 	assert tf.map_code(97) == 68
@@ -911,7 +924,7 @@ fn test_map_code_maps_ascii() {
 }
 
 fn test_map_code_returns_zero_for_an_unmapped_code_point() {
-	mut tf := load_font()
+	mut tf := font_for_glyph_tests()
 	// U+20AC EURO SIGN is not in this font's cmap.
 	assert tf.map_code(0x20AC) == 0
 	// 0x7F is below 0x100 and simply absent from the byte range.
@@ -919,7 +932,7 @@ fn test_map_code_returns_zero_for_an_unmapped_code_point() {
 }
 
 fn test_map_code_is_stable_across_calls() {
-	mut tf := load_font()
+	mut tf := font_for_glyph_tests()
 	// `map_4` caches into `TrueTypeCmap.cache`; the second call must not
 	// re-read the glyph index array and must return the same index.
 	assert tf.map_code(65) == 36
@@ -933,7 +946,7 @@ fn test_map_code_is_stable_across_calls() {
 // ---------------------------------------------------------------------
 
 fn test_read_glyph_reads_the_outline() {
-	mut tf := load_font()
+	mut tf := font_for_glyph_tests()
 	index := tf.map_code(65)
 	g := tf.read_glyph(index)
 	assert g.valid_glyph == true
@@ -951,7 +964,7 @@ fn test_read_glyph_reads_the_outline() {
 }
 
 fn test_read_glyph_caches_the_result() {
-	mut tf := load_font()
+	mut tf := font_for_glyph_tests()
 	index := tf.map_code(65)
 	first := tf.read_glyph(index)
 	second := tf.read_glyph(index)
@@ -976,7 +989,7 @@ fn test_read_glyph_marks_an_empty_glyph_invalid() {
 }
 
 fn test_read_glyph_dim_matches_read_glyph_box() {
-	mut tf := load_font()
+	mut tf := font_for_glyph_tests()
 	index := tf.map_code(65)
 	x_min, x_max, y_min, y_max := tf.read_glyph_dim(index)
 	g := tf.read_glyph(index)
@@ -1037,7 +1050,7 @@ fn test_get_horizontal_metrics_falls_back_to_the_last_long_entry() {
 }
 
 fn test_get_horizontal_metrics_does_not_move_the_file_position() {
-	mut tf := load_font()
+	mut tf := font_for_glyph_tests()
 	// The reader saves and restores `tf.pos`; a glyph read afterwards must
 	// still succeed, which it would not if the position leaked.
 	before := tf.pos
@@ -1052,7 +1065,7 @@ fn test_get_horizontal_metrics_does_not_move_the_file_position() {
 // ---------------------------------------------------------------------
 
 fn test_get_ttf_widths_covers_the_mapped_range() {
-	mut tf := load_font()
+	mut tf := font_for_glyph_tests()
 	widths, min_code, max_code := tf.get_ttf_widths()
 	// The scan is over the first 300 code points, so the range is what this
 	// font actually maps in that window.
@@ -1062,13 +1075,13 @@ fn test_get_ttf_widths_covers_the_mapped_range() {
 }
 
 fn test_get_ttf_widths_uses_the_space_advance_for_the_space() {
-	mut tf := load_font()
+	mut tf := font_for_glyph_tests()
 	widths, min_code, _ := tf.get_ttf_widths()
 	assert widths[32 - min_code] == 1196
 }
 
 fn test_get_ttf_widths_is_filled_for_every_letter() {
-	mut tf := load_font()
+	mut tf := font_for_glyph_tests()
 	widths, min_code, _ := tf.get_ttf_widths()
 	assert widths[65 - min_code] == 1701
 	assert widths[97 - min_code] == 1282
