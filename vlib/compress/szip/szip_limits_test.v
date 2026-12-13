@@ -37,14 +37,32 @@ fn put_u32(mut data []u8, pos int, v u32) {
 	data[pos + 3] = u8(v >> 24)
 }
 
+const bomb_root = os.join_path(os.vtmp_dir(), 'szip_limits_${os.getpid()}_bomb')
+
+fn testsuite_begin() {
+	if os.exists(bomb_root) {
+		os.rmdir_all(bomb_root) or { panic(err) }
+	}
+}
+
+fn testsuite_end() {
+	os.rmdir_all(bomb_root) or {}
+}
+
+fn bomb_archive() string {
+	path := os.join_path(bomb_root, 'bomb.zip')
+	if !os.exists(path) {
+		os.mkdir_all(bomb_root) or { panic(err) }
+		write_archive(path, .default_compression, {
+			'readme.txt': 'hello'.bytes()
+			'zeros.bin':  []u8{len: 4 << 20}
+		})
+	}
+	return path
+}
+
 fn test_a_bomb_does_not_stop_the_other_entries_from_being_read() {
-	root := limits_root('bomb')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'bomb.zip')
-	write_archive(path, .default_compression, {
-		'readme.txt': 'hello'.bytes()
-		'zeros.bin':  []u8{len: 4 << 20}
-	})
+	path := bomb_archive()
 	// Opening reads only the central directory, whatever the entries expand to.
 	mut z := szip.open(path, .no_compression, .read_only)!
 	defer { z.close() }
@@ -58,12 +76,7 @@ fn test_a_bomb_does_not_stop_the_other_entries_from_being_read() {
 }
 
 fn test_raised_limits_read_the_same_entry() {
-	root := limits_root('raised')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'bomb.zip')
-	write_archive(path, .default_compression, {
-		'zeros.bin': []u8{len: 4 << 20}
-	})
+	path := bomb_archive()
 	mut z := szip.open_with_limits(path, .no_compression, .read_only, max_ratio: 5000.0)!
 	defer { z.close() }
 	assert read_named(mut z, 'zeros.bin')!.len == 4 << 20
@@ -74,7 +87,7 @@ fn test_an_entry_larger_than_its_header_says_is_rejected_while_decompressing() {
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'liar.zip')
 	write_archive(path, .default_compression, {
-		'data.txt': 'abc'.repeat(100_000).bytes()
+		'data.txt': 'abc'.bytes().repeat(100_000)
 	})
 	mut bytes := os.read_bytes(path)!
 	// Claim 1000 bytes in both the local header and the central directory.
@@ -96,9 +109,9 @@ fn test_entry_count_and_total_size_are_bounded() {
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'three.zip')
 	write_archive(path, .default_compression, {
-		'a.txt': 'a'.repeat(1000).bytes()
-		'b.txt': 'b'.repeat(1000).bytes()
-		'c.txt': 'c'.repeat(1000).bytes()
+		'a.txt': []u8{len: 1000, init: `a`}
+		'b.txt': []u8{len: 1000, init: `b`}
+		'c.txt': []u8{len: 1000, init: `c`}
 	})
 	if _ := szip.open_with_limits(path, .no_compression, .read_only, max_entries: 2) {
 		assert false, 'three entries were accepted with max_entries: 2'
