@@ -84,7 +84,7 @@ mut:
 	pgpeers    []&PgPeer // connections to databases (pg_linux.c.v), indexed by fd
 	made       int       // Conns this worker allocated (conn_for)
 	gc_watch   bool      // worker 0: grows the GC heap when collections come too often (gc_pace)
-	gc_no      uint     // the collection count at the last sweep
+	gc_no      uint      // the collection count at the last sweep
 	quic       &Quic = unsafe { nil } // HTTP/3 listeners' UDP sockets and connections
 	ring       voidptr          // io_uring for the batched sends (ring_linux.h); nil: send() at once
 	sendq      []C.viltrum_send // the output waiting for send_batch: the first nsend
