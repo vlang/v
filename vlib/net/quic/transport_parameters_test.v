@@ -1,6 +1,7 @@
 module quic
 
 const zero_reset_token = []u8{len: 16}
+const preferred_address_cid = [u8(1), 2, 3, 4]
 const oversized_cid = []u8{len: 21, init: 0xAB}
 
 fn test_encode_transport_parameters_empty() {
@@ -102,7 +103,7 @@ fn test_preferred_address_round_trip() {
 fn test_encode_preferred_address_rejects_zero_length_connection_id() {
 	pa := PreferredAddress{
 		connection_id:         []u8{}
-		stateless_reset_token: []u8{len: 16}
+		stateless_reset_token: zero_reset_token
 	}
 	encode_preferred_address(pa) or {
 		assert err.msg().contains('zero-length')
@@ -120,7 +121,7 @@ fn test_encode_preferred_address_rejects_zero_length_connection_id() {
 fn test_encode_preferred_address_rejects_overlong_connection_id() {
 	pa := PreferredAddress{
 		connection_id:         []u8{len: 256, init: 0xAB}
-		stateless_reset_token: []u8{len: 16}
+		stateless_reset_token: zero_reset_token
 	}
 	encode_preferred_address(pa) or {
 		assert err.msg().contains('255')
@@ -151,8 +152,8 @@ fn test_decode_preferred_address_rejects_zero_length_connection_id() {
 fn test_encode_preferred_address_rejects_mismatched_address_port() {
 	pa_v4 := PreferredAddress{
 		ipv4_port:             8080 // nonzero port, but ipv4_address defaults to all-zero
-		connection_id:         [u8(1), 2, 3, 4]
-		stateless_reset_token: []u8{len: 16}
+		connection_id:         preferred_address_cid
+		stateless_reset_token: zero_reset_token
 	}
 	encode_preferred_address(pa_v4) or {
 		assert err.msg().contains('IPv4')
@@ -165,8 +166,8 @@ fn test_encode_preferred_address_rejects_mismatched_address_port() {
 fn test_encode_preferred_address_rejects_mismatched_ipv6_address_port() {
 	pa_v6 := PreferredAddress{
 		ipv6_port:             443 // nonzero port, but ipv6_address defaults to all-zero
-		connection_id:         [u8(1), 2, 3, 4]
-		stateless_reset_token: []u8{len: 16}
+		connection_id:         preferred_address_cid
+		stateless_reset_token: zero_reset_token
 	}
 	encode_preferred_address(pa_v6) or {
 		assert err.msg().contains('IPv6')
@@ -178,11 +179,11 @@ fn test_encode_preferred_address_rejects_mismatched_ipv6_address_port() {
 
 fn test_decode_preferred_address_rejects_mismatched_address_port() {
 	// Hand-built wire bytes: all-zero ipv4_address, nonzero ipv4_port.
-	mut buf := []u8{len: 4} // ipv4_address = 0.0.0.0
-	buf << [u8(0x1f), 0x90] // ipv4_port = 8080
-	buf << []u8{len: 16 + 2} // ipv6_address = ::, ipv6_port = 0
-	buf << u8(4) // cid_len
-	buf << [u8(1), 2, 3, 4]
+	mut buf := []u8{len: 25, cap: 25 + preferred_address_cid.len + zero_reset_token.len}
+	buf[4] = 0x1f // ipv4_port = 8080
+	buf[5] = 0x90
+	buf[24] = u8(preferred_address_cid.len)
+	buf << preferred_address_cid
 	buf << zero_reset_token
 	decode_preferred_address(buf) or {
 		assert err.msg().contains('IPv4')
@@ -201,8 +202,8 @@ fn test_decode_preferred_address_rejects_mismatched_address_port() {
 // 9000 §17.2) -- the same limit header.v's dcid/scid already enforce.
 fn test_encode_preferred_address_rejects_v1_cid_over_20_bytes() {
 	pa := PreferredAddress{
-		connection_id:         []u8{len: 21, init: 0xAB}
-		stateless_reset_token: []u8{len: 16}
+		connection_id:         oversized_cid
+		stateless_reset_token: zero_reset_token
 	}
 	encode_preferred_address(pa) or {
 		assert err.msg().contains('20')
@@ -212,7 +213,7 @@ fn test_encode_preferred_address_rejects_v1_cid_over_20_bytes() {
 }
 
 fn test_decode_preferred_address_rejects_v1_cid_over_20_bytes() {
-	mut buf := []u8{len: 25}
+	mut buf := []u8{len: 25, cap: 25 + 21 + zero_reset_token.len}
 	buf[24] = u8(21)
 	buf << []u8{len: 21, init: 0xCD}
 	buf << zero_reset_token
@@ -233,7 +234,7 @@ fn test_decode_preferred_address_rejects_v1_cid_over_20_bytes() {
 // ever gotten this check on either direction.
 fn test_encode_transport_parameters_rejects_initial_source_connection_id_over_20_bytes() {
 	params := QuicTransportParameters{
-		initial_source_connection_id: []u8{len: 21, init: 0xAB}
+		initial_source_connection_id: oversized_cid
 	}
 	encode_transport_parameters(params) or {
 		assert err.msg().contains('initial_source_connection_id')
@@ -257,7 +258,7 @@ fn test_decode_transport_parameters_rejects_initial_source_connection_id_over_20
 
 fn test_encode_transport_parameters_rejects_original_destination_connection_id_over_20_bytes() {
 	params := QuicTransportParameters{
-		original_destination_connection_id: []u8{len: 21, init: 0xAB}
+		original_destination_connection_id: oversized_cid
 	}
 	encode_transport_parameters(params) or {
 		assert err.msg().contains('original_destination_connection_id')
@@ -281,7 +282,7 @@ fn test_decode_transport_parameters_rejects_original_destination_connection_id_o
 
 fn test_encode_transport_parameters_rejects_retry_source_connection_id_over_20_bytes() {
 	params := QuicTransportParameters{
-		retry_source_connection_id: []u8{len: 21, init: 0xAB}
+		retry_source_connection_id: oversized_cid
 	}
 	encode_transport_parameters(params) or {
 		assert err.msg().contains('retry_source_connection_id')
