@@ -84,27 +84,32 @@ fn cast_ptr[T](ptr voidptr, _ T) T {
 	}
 }
 
+struct Injection {
+	enabled bool
+	token   string
+}
+
 // inject_token parses `@[inject]` style field attributes.
 // It returns whether the field is an injection point and the optional
 // token (`''` means resolve by type, `'optional'` means optional).
-fn inject_token(attrs []string) (bool, string) {
+fn inject_token(attrs []string) Injection {
 	for attr in attrs {
 		t := attr.trim_space()
 		if t == 'inject' {
-			return true, ''
+			return Injection{ enabled: true }
 		}
 		if t.starts_with('inject:') {
 			val := t['inject:'.len..].trim_space().trim('\'"')
-			return true, val
+			return Injection{ enabled: true, token: val }
 		}
 		if t.starts_with('inject') {
 			rest := t['inject'.len..].trim_space()
 			if rest.starts_with(':') {
-				return true, rest[1..].trim_space().trim('\'"')
+				return Injection{ enabled: true, token: rest[1..].trim_space().trim('\'"') }
 			}
 		}
 	}
-	return false, ''
+	return Injection{}
 }
 
 // normalize_type_token strips pointer, optional and module prefixes
@@ -321,12 +326,8 @@ pub fn (mut c Container) resolve_ptr(token string) !voidptr {
 		p := c.providers[token] or { return error('di: corrupt provider for `${token}`') }
 		match p.lifetime {
 			.singleton {
-				// share singletons with the parent when possible
-				if mut par := c.parent {
-					if _ := par.find_provider(token) {
-						return par.resolve_ptr(token)
-					}
-				}
+				// A local registration shadows the parent. Only inherited
+				// singletons delegate to the container that registered them.
 				ptr := p.factory(mut c)!
 				c.instances[token] = ptr
 				if token !in c.creation_order {
@@ -399,15 +400,14 @@ pub fn (mut c Container) resolve_by_token[T](token string) !&T {
 // explicit factory instead.
 pub fn (mut c Container) inject[T](mut instance T) ! {
 	$for field in T.fields {
+		injection := inject_token(field.attrs)
 		$if field.typ is $interface {
-			has, _ := inject_token(field.attrs)
-			if has {
+			if injection.enabled {
 				return error('di: cannot auto-inject interface field `${typeof[T]().name}.${field.name}`; register a factory for `${typeof[T]().name}` that assigns it from `resolve_by_token[Concrete](token)!`')
 			}
 		} $else $if field.typ is $pointer {
-			has, tok := inject_token(field.attrs)
-			if has {
-				mut token := tok
+			if injection.enabled {
+				mut token := injection.token
 				is_optional := token == 'optional'
 				if token == '' || is_optional {
 					token = normalize_type_token(type_name_of(instance.$(field.name)))
@@ -423,9 +423,8 @@ pub fn (mut c Container) inject[T](mut instance T) ! {
 				}
 			}
 		} $else $if field.typ is $option {
-			has, tok := inject_token(field.attrs)
-			if has {
-				mut token := tok
+			if injection.enabled {
+				mut token := injection.token
 				if token == '' || token == 'optional' {
 					token = normalize_type_token(type_name_of(instance.$(field.name)))
 				}
@@ -437,8 +436,7 @@ pub fn (mut c Container) inject[T](mut instance T) ! {
 				}
 			}
 		} $else {
-			has, _ := inject_token(field.attrs)
-			if has {
+			if injection.enabled {
 				return error('di: `@[inject]` is only supported on `&T` and `?&T` fields (`${typeof[T]().name}.${field.name}`)')
 			}
 		}

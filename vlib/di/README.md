@@ -70,7 +70,8 @@ c.register_factory('ctrl', .singleton, fn (mut cc di.Container) !voidptr {
 
 ## Lifetimes
 
-- `singleton`: one instance per container, shared with child scopes.
+- `singleton` shares one instance with child scopes. Registering the same token
+  in a child scope creates a separate binding that the child owns and disposes.
 - `transient`: a new instance on every resolve, never cached.
 - `request`: cached per scope; behaves as transient on the root.
 

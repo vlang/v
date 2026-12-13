@@ -432,3 +432,18 @@ fn test_warmed_singleton_concurrent_scope_resolve() {
 	}
 	wg.wait()
 }
+
+fn test_scope_singleton_overrides_parent_provider() {
+	mut root := new_container()
+	root.register_named[TestLogger]('service', .singleton)!
+	parent := root.resolve_by_token[TestLogger]('service')!
+	mut scope := root.create_scope()
+	scope.register_named[LifecycleSvc]('service', .singleton)!
+	local := scope.resolve_by_token[LifecycleSvc]('service')!
+	assert voidptr(local) != voidptr(parent)
+	assert local.init_count == 1
+	assert voidptr(scope.resolve_by_token[LifecycleSvc]('service')!) == voidptr(local)
+	scope.dispose()!
+	assert local.stop_count == 1
+	assert voidptr(root.resolve_by_token[TestLogger]('service')!) == voidptr(parent)
+}
