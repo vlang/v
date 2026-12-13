@@ -882,7 +882,7 @@ vlib/v/tests/builtin_strings_and_interpolation/strings_builder_test.v
 vlib/v/tests/builtin_strings_and_interpolation/strings_unicode_test.v
 vlib/v/tests/builtin_strings_and_interpolation/tag_autostr_allowrecurse_test.v
 vlib/v/tests/builtin_strings_and_interpolation/vargs_auto_str_method_and_println_test.v
-vlib/v/tests/c_const_u8_test.c.v
+vlib/v/tests/c_constants_and_escaped_fields_test.c.v
 vlib/v/tests/c_shadowed_c_fn_call_test.v
 vlib/v/tests/c_struct_with_reserved_field_name_test.v
 vlib/v/tests/c_structs/cstruct_alias_returns_test.c.v
@@ -2508,7 +2508,6 @@ vlib/v/tests/orm_update_test.v
 vlib/net/http/vschannel_validation_windows_test.v
 vlib/v/tests/init_global_test.v
 vlib/v/tests/structs/mut_test.v
-vlib/v/tests/va_arg_test.v
 vlib/x/crypto/mldsa/mldsa_test.v
 vlib/yaml/yaml_edge_cases_test.v
 vlib/fasthttp/fasthttp_linux_regression_test.v
