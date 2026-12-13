@@ -42,11 +42,12 @@ fn test_make_readerwriter_reads_what_the_reader_returns() {
 }
 
 fn test_make_readerwriter_writes_what_the_writer_accepts() {
-	mut writer := &WriteBuf{}
+	mut writer := &WriteBuf{ data: []u8{cap: 6} }
 	mut rw := make_readerwriter(ReadBuf{}, writer)
-	n := rw.write('abcdef'.bytes()) or { panic(err) }
+	data := 'abcdef'.bytes()
+	n := rw.write(data) or { panic(err) }
 	assert n == 6
-	assert writer.data == 'abcdef'.bytes()
+	assert writer.data == data
 }
 
 fn test_make_readerwriter_propagates_the_readers_eof() {
@@ -78,7 +79,7 @@ fn test_make_readerwriter_copies_through_both_halves() {
 	mut reader := ReadBuf{
 		data: 'abcdefghij'.bytes()
 	}
-	mut writer := &WriteBuf{}
+	mut writer := &WriteBuf{ data: []u8{cap: 8} }
 	mut rw := make_readerwriter(&reader, writer)
 	mut buf := []u8{len: 4}
 	for _ in 0 .. 2 {
@@ -86,6 +87,6 @@ fn test_make_readerwriter_copies_through_both_halves() {
 		written := rw.write(buf[..read]) or { panic(err) }
 		assert written == read
 	}
-	assert writer.data == 'abcdefgh'.bytes()
+	assert writer.data == reader.data[..8]
 	assert reader.pos == 8
 }
