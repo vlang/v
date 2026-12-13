@@ -150,8 +150,13 @@ pub fn ntp_to_unix_micros(ntp u64, reference_micros i64) i64 {
 
 // unix_micros_to_ntp converts Unix microseconds to a 64-bit NTP timestamp.
 pub fn unix_micros_to_ntp(micros i64) u64 {
-	seconds := micros / 1_000_000 + ntp_epoch_offset
-	us := micros % 1_000_000
+	mut seconds := micros / 1_000_000 + ntp_epoch_offset
+	mut us := micros % 1_000_000
+	// NTP stores a nonnegative fraction of the preceding whole second.
+	if us < 0 {
+		seconds--
+		us += 1_000_000
+	}
 	fraction := (us << 32) / 1_000_000
 	return u64(u32(seconds & i64(0xffff_ffff))) << 32 | u64(u32(fraction & i64(0xffff_ffff)))
 }
@@ -180,7 +185,8 @@ pub:
 }
 
 // query exchanges one packet with an SNTP server and computes the clock
-// offset and round-trip delay.
+// offset and round-trip delay. Only server replies that echo the request timestamp
+// and provide usable receive and transmit timestamps can supply a time sample.
 pub fn query(opts QueryOptions) !Result {
 	if opts.port <= 0 || opts.port > 65535 {
 		return error('sntp: invalid port ${opts.port}')
@@ -205,14 +211,20 @@ pub fn query(opts QueryOptions) !Result {
 		return error('sntp: short response (${n} bytes)')
 	}
 	response := decode(buf[..n])!
-	if response.mode != .server && response.mode != .broadcast {
+	if response.mode != .server {
 		return error('sntp: response has mode ${response.mode}')
 	}
-	if response.leap_indicator == 3 {
+	if response.origin_timestamp != request.transmit_timestamp {
+		return error('sntp: reply origin timestamp does not match the request')
+	}
+	if response.leap_indicator == 3 || response.stratum >= 16 {
 		return error('sntp: server clock is not synchronised')
 	}
 	if response.stratum == 0 {
 		return error("sntp: kiss-o'-death ${kiss_code(response.reference_id)}")
+	}
+	if response.receive_timestamp == 0 {
+		return error('sntp: server sent no receive timestamp')
 	}
 	if response.transmit_timestamp == 0 {
 		return error('sntp: server sent no transmit timestamp')

@@ -62,7 +62,7 @@ fn test_ntp_fraction() {
 }
 
 // serve_once answers one SNTP request like a stratum-1 server would.
-fn serve_once(mut conn net.UdpConn) {
+fn serve_once(mut conn net.UdpConn, stale bool) {
 	mut buf := []u8{len: 128}
 	n, addr := conn.read(mut buf) or { return }
 	request := decode(buf[..n]) or { return }
@@ -71,7 +71,11 @@ fn serve_once(mut conn net.UdpConn) {
 		version:            4
 		mode:               .server
 		stratum:            1
-		origin_timestamp:   request.transmit_timestamp
+		origin_timestamp:   if stale {
+			request.transmit_timestamp - 1
+		} else {
+			request.transmit_timestamp
+		}
 		receive_timestamp:  unix_micros_to_ntp(now)
 		transmit_timestamp: unix_micros_to_ntp(now)
 	}
@@ -82,7 +86,7 @@ fn serve_once(mut conn net.UdpConn) {
 fn test_query_loopback() ! {
 	mut server := net.listen_udp('127.0.0.1:0')!
 	port := server.sock.address()!.str().all_after_last(':').int()
-	spawn serve_once(mut server)
+	spawn serve_once(mut server, false)
 	result := query(server: '127.0.0.1', port: port, timeout: 2 * time.second)!
 	assert result.offset > -2 * time.second
 	assert result.offset < 2 * time.second
@@ -95,12 +99,13 @@ fn test_query_loopback() ! {
 fn serve_kiss(mut conn net.UdpConn) {
 	mut buf := []u8{len: 128}
 	n, addr := conn.read(mut buf) or { return }
-	_ := decode(buf[..n]) or { return }
+	request := decode(buf[..n]) or { return }
 	response := Packet{
-		version:      4
-		mode:         .server
-		stratum:      0
-		reference_id: u32(`R`) << 24 | u32(`A`) << 16 | u32(`T`) << 8 | u32(`E`)
+		version:          4
+		mode:             .server
+		stratum:          0
+		origin_timestamp: request.transmit_timestamp
+		reference_id:     u32(`R`) << 24 | u32(`A`) << 16 | u32(`T`) << 8 | u32(`E`)
 	}
 	conn.write_to(addr, response.encode()) or {}
 	conn.close() or {}
@@ -115,4 +120,19 @@ fn test_query_kiss_of_death() ! {
 		return
 	}
 	assert false, 'kiss-o-death response was accepted'
+}
+
+fn test_query_rejects_reply_for_another_request() ! {
+	mut server := net.listen_udp('127.0.0.1:0')!
+	port := server.sock.address()!.str().all_after_last(':').int()
+	spawn serve_once(mut server, true)
+	query(server: '127.0.0.1', port: port, timeout: 2 * time.second) or {
+		assert err.msg().contains('origin timestamp'), err.msg()
+		return
+	}
+	assert false, 'accepted a reply to another request'
+}
+
+fn test_ntp_pre_epoch_fraction() {
+	assert ntp_to_unix_micros(unix_micros_to_ntp(-500_000), 0) == -500_000
 }
