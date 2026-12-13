@@ -6,9 +6,14 @@ import v.flat
 // Translation checks the actual argument types again, including the receiver.
 fn (mut g Generator) resolve_calls(name string) ! {
 	function := g.functions[name]
+	// Track record values and references separately; an empty name is not a record.
 	mut locals := map[string]string{}
 	for param in function.parameters {
-		locals[param.name] = param.record_name
+		locals[param.name] = if param.typ == .reference && param.record_name != '' {
+			'&${param.record_name}'
+		} else {
+			param.record_name
+		}
 	}
 	mut calls := []string{}
 	g.collect_calls(function.node, mut locals, mut calls)!
@@ -22,6 +27,16 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 	if node.kind == .ident { return locals[node.value] }
 	if node.kind == .paren && node.children_count == 1 {
 		return g.collect_calls(g.a.child(node, 0), mut locals, mut calls)
+	}
+	if node.kind == .prefix && node.children_count == 1 {
+		owner := g.collect_calls(g.a.child(node, 0), mut locals, mut calls)!
+		if node.op == .amp && owner != '' && !owner.starts_with('&') {
+			return '&${owner}'
+		}
+		if node.op == .mul && owner.starts_with('&') {
+			return owner[1..]
+		}
+		return ''
 	}
 	if node.kind == .decl_assign && node.children_count == 2 {
 		name := g.a.child_node(node, 0).value
@@ -40,7 +55,9 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 				// The assignment translator checks the handle and consumes it.
 				return ''
 			}
-			if owner == '' { return g.failure(callee, 'unsupported method receiver') }
+			if owner == '' || owner.starts_with('&') {
+				return g.failure(callee, 'unsupported method receiver')
+			}
 			target = '${owner}.${callee.value}'
 			g.method_targets[int(g.a.child(node, 0))] = target
 		} else if callee.kind != .ident || callee.children_count != 0 {

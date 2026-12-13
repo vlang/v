@@ -173,3 +173,39 @@ fn test_project_cli_checks_heap_aliases_channel_capacity_and_wait() {
 		assert failure.output.contains('can fail in `check`'), failure.output
 	}
 }
+
+fn test_project_cli_checks_reference_snapshots_with_value_methods() {
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'snapshots.v')
+	source := 'struct Cell {
+	mut:
+		value int
+	}
+	fn (c Cell) get() int { return c.value }
+	fn read_snapshot(p &Cell) int {
+		snapshot := *p
+		return snapshot.get()
+	}
+	fn check(n int) {
+		mut p := &Cell{value: n}
+		alias := p
+		snapshot := *alias
+		p.value = 9
+		assert snapshot.get() == n
+		assert read_snapshot(alias) == 9
+	}'
+	for kind in ['z3', 'cvc5'] {
+		env_name := if kind == 'z3' { 'Z3_EXE' } else { 'CVC5_EXE' }
+		solver := os.find_abs_path_of_executable(os.getenv_opt(env_name) or { kind }) or { continue }
+		args := ['--solver-kind', kind, '--solver', solver, path]
+		os.write_file(path, source)!
+		proof := project_verify(args)
+		assert proof.exit_code == 0, proof.output
+		assert proof.output.contains('3 functions checked; 0 skipped'), proof.output
+		os.write_file(path, source.replace('assert snapshot.get() == n', 'assert snapshot.get() == 9'))!
+		failure := project_verify(args)
+		assert failure.exit_code == 1, failure.output
+		assert failure.output.contains('can fail in `check`'), failure.output
+	}
+}
