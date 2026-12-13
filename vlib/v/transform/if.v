@@ -1968,6 +1968,18 @@ fn (mut t Transformer) if_value_branch_block(branch_id flat.NodeId, target_name 
 				it.expr_name) == .unchanged)
 		}
 	}
+	tail_id := stmt_ids[stmt_ids.len - 1]
+	tail := t.a.nodes[int(tail_id)]
+	// A branch yielding the original sum must keep its storage. Narrowing the
+	// subject here would rebox its payload and break borrowed reference identity.
+	if prefix_smartcasts.len > 0 && tail.kind == .expr_stmt && tail.children_count > 0 {
+		target := t.trim_pointer_type(target_type_id)
+		if t.is_sum_type_name(target) {
+			key := t.expr_key(t.a.child(&tail, 0))
+			prefix_smartcasts = prefix_smartcasts.filter(it.expr_name != key
+				|| t.trim_pointer_type(it.sum_type_name) != target)
+		}
+	}
 	mut base_smartcasts := []SmartcastContext{}
 	if prefix_smartcasts.len > 0 {
 		base_smartcasts = t.smartcast_stack.clone()
@@ -1982,8 +1994,6 @@ fn (mut t Transformer) if_value_branch_block(branch_id flat.NodeId, target_name 
 		}
 	}
 
-	tail_id := stmt_ids[stmt_ids.len - 1]
-	tail := t.a.nodes[int(tail_id)]
 	if tail.kind == .return_stmt {
 		tail_stmts := t.transform_stmt(tail_id)
 		t.drain_pending(mut result)
