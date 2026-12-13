@@ -15,7 +15,7 @@ fn collect[T](mut r csv.Reader[T]) []T {
 }
 
 fn check_local_alias() {
-	mut rows := fixture_csv.new_reader('a,b\n')
+	mut rows := fixture_csv.new_reader(['a', 'b'])
 	println(rows.read() or { []string{} })
 	mut c := Counter{
 		max: 3

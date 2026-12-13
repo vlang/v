@@ -133,23 +133,16 @@ fn test_prod_incbin_build_with_a_cold_and_warm_cache() {
 	assert seed_build.output.contains('_v_embed_blob_') && seed_build.output.contains('.S'), seed_build.output
 	entries := os.ls(incbin_workspace) or { panic(err) }
 	assert !entries.any(it.starts_with('.app.v3cc.')), 'the incbin build directory was retained'
-	mut cached_incbin_plan := false
-	for path in os.walk_ext(cache_dir, '.c') {
-		if os.base(path).starts_with('program_') {
-			source := os.read_file(path) or { panic(err) }
-			if source.contains('extern const unsigned char _v_embed_blob_') {
-				cached_incbin_plan = true
-				break
-			}
-		}
-	}
-	// A build whose V-shipped native inputs cannot be replicated into every cached
-	// object (such as a header that keeps file-static state) stays uncached and
-	// leaves no plan to reuse. Any other seed build caches its incbin plan.
-	uncached := seed_build.output.contains('external C inputs cannot be assigned to cache units')
-	assert cached_incbin_plan != uncached, 'the seed build neither cached its incbin C plan nor bypassed the cache:\n${seed_build.output}'
-	_, warm_output := build_and_run('app_again', '')
+	// `-prod` bypasses the module cache so that the C optimizer sees the imported
+	// bodies. The seed build leaves no plan or module object whose blob a warm
+	// build could lose, and every build assembles its own payload object.
+	cached_plans := os.walk_ext(cache_dir, '.c').filter(os.base(it).starts_with('program_'))
+	assert cached_plans.len == 0, 'the -prod seed build cached a C plan: ${cached_plans}'
+	cached_objects := os.walk_ext(cache_dir, '.o')
+	assert cached_objects.len == 0, 'the -prod seed build cached module objects: ${cached_objects}'
+	warm_build, warm_output := build_and_run('app_again', '')
 	assert warm_output == expected
+	assert warm_build.output.contains('_v_embed_blob_') && warm_build.output.contains('.S'), warm_build.output
 	flags_file := os.join_path(incbin_workspace, 'cached_flags.txt')
 	dump_build, dump_output := build_and_run('app_cache_dump',
 		'-dump-c-flags ${os.quoted_path(flags_file)}')
