@@ -68,13 +68,37 @@ fn test_bundled_tool_binary_release_and_stale() {
 	os.mkdir_all(os.dir(dep))!
 	os.write_file(dep, 'module fmt\n')!
 	manifest := os.join_path(base, 'cmd', 'tools', 'vfmt.sources')
-	lines := [
+	gc_dir := os.join_path(base, 'thirdparty', 'libgc')
+	os.mkdir_all(gc_dir)!
+	gc := os.join_path(gc_dir, 'gc.c')
+	os.write_file(gc, 'original')!
+	os.utime(gc, now - 20, now - 20)!
+	mut rows := [
 		'f ${sha256.hexhash(os.read_file(source)!)} cmd/tools/vfmt.v',
 		'f ${sha256.hexhash(os.read_file(dep)!)} vlib/fmt/fmt.v',
 		'd ${dir_stamp(os.dir(dep))} vlib/fmt',
-		'end',
 	]
-	os.write_file(manifest, lines.join('\n') + '\n')!
+	v_only := rows.join('\n')
+	os.write_file(manifest, v_only + '\nend\n')!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	os.write_file(manifest, '${v_only}\nend ${sha256.hexhash(v_only)}\n')!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	rows << 'f ${sha256.hexhash('original')} thirdparty/libgc/gc.c'
+	rows << 'n ${sha256.hexhash('gc.c')} thirdparty/libgc'
+	body := rows.join('\n')
+	footer := 'end ${sha256.hexhash(body)}\n'
+	os.write_file(manifest, rows[..rows.len - 1].join('\n') + '\n' + footer)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	os.write_file(manifest, body + '\n' + footer)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, [])? == tool
+	os.write_file(gc, 'modified')!
+	os.utime(gc, now - 20, now - 20)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	os.write_file(gc, 'original')!
+	header := os.join_path(gc_dir, 'extra.h')
+	os.write_file(header, '')!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	os.rm(header)!
 	assert bundled_tool_binary(base, 'vfmt', source, compiler, ['-g']) == none
 	// Archive extraction can give different contents the same modification time.
 	os.utime(dep, now - 20, now - 20)!

@@ -3,6 +3,7 @@
 // that can be found in the LICENSE file.
 module main
 
+import crypto.sha256
 import os
 import v.cmdexec
 import v.driver
@@ -584,11 +585,17 @@ fn bundled_tool_binary(vroot string, tool_name string, tool_source string, compi
 		return none
 	}
 	lines := os.read_lines(os.join_path(vroot, 'cmd', 'tools', 'vfmt.sources')) or { return none }
-	if lines.len < 3 || lines.last() != 'end' {
+	if lines.len < 3 {
+		return none
+	}
+	// Reject legacy V-only lists and incomplete copies of the release manifest.
+	rows := lines[..lines.len - 1]
+	if lines.last() != 'end ${sha256.hexhash(rows.join('\n'))}' {
 		return none
 	}
 	mut found_source := false
-	for line in lines[..lines.len - 1] {
+	mut found_gc := false
+	for line in rows {
 		parts := line.split_nth(' ', 3)
 		if parts.len != 3 || parts[2] == '' || os.is_abs_path(parts[2]) || '..' in parts[2].split('/') {
 			return none
@@ -601,6 +608,16 @@ fn bundled_tool_binary(vroot string, tool_name string, tool_source string, compi
 				}
 				if parts[2] == 'cmd/tools/vfmt.v' {
 					found_source = true
+				} else if parts[2] == 'thirdparty/libgc/gc.c' {
+					found_gc = true
+				}
+			}
+			'n' {
+				// A new native input can change the compiler's include search.
+				mut names := os.ls(path) or { return none }
+				names.sort()
+				if sha256.hexhash(names.join('\n')) != parts[1] {
+					return none
 				}
 			}
 			'd' {
@@ -611,7 +628,7 @@ fn bundled_tool_binary(vroot string, tool_name string, tool_source string, compi
 			else { return none }
 		}
 	}
-	if !found_source {
+	if !found_source || !found_gc {
 		return none
 	}
 	return binary

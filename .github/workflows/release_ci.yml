@@ -134,32 +134,59 @@ jobs:
         if: steps.platform.outputs.supported == 'true'
         shell: bash
         run: |
+          # Keep the compiler's source list relocatable across archive extraction.
+          python3 - <<'PYTHON'
+          import hashlib, pathlib, subprocess
+          root = pathlib.Path.cwd().resolve()
+          inputs = pathlib.Path("vfmt.inputs")
+          manifest = root / "cmd/tools/vfmt.sources"
+          manifest.unlink(missing_ok=True)
+          try:
+              reported = {pathlib.Path(f).resolve() for f in inputs.read_text().splitlines() if f}
+              # Drop host SDK files, never a shipped dependency reported by the compiler.
+              sources = {p for p in reported if root in p.parents}
+              if root / "cmd/tools/vfmt.v" not in sources or not any(p.suffix == ".h" for p in sources):
+                  raise ValueError("missing formatter or native dependency list")
+
+              # A separately compiled object need not appear in the program's dependency
+              # list. Include the GC trees and native sources beside imported V files as
+              # opaque inputs, even when the compiler reported only their direct headers.
+              trees = {"thirdparty/libgc": "gc.c"}
+              if (root / "v.exe").is_file():
+                  trees["thirdparty/libatomic_ops"] = "atomic_ops.c"
+              tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "vlib", *trees])
+              modules = {p.parent for p in sources}
+              for name in tracked.decode().split("\0"):
+                  path = root / name
+                  if name.startswith("thirdparty/") or (
+                      path.parent in modules and path.suffix in (".h", ".c", ".m", ".cpp", ".hpp", ".s", ".S")
+                  ):
+                      sources.add(path)
+              for tree, entry in trees.items():
+                  if root / tree / entry not in sources:
+                      raise ValueError(f"missing {entry} sources")
+
+              rows = []
+              for path in sorted(sources):
+                  digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                  rows.append(f"f {digest} {path.relative_to(root).as_posix()}")
+              v_suffixes = (".v", ".vv", ".vsh")
+              native_dirs = {p.parent for p in sources if not p.name.endswith(v_suffixes)}
+              for path in sorted({p.parent for p in sources}):
+                  kind = "n" if path in native_dirs and path != manifest.parent else "d"
+                  names = sorted(p.name for p in path.iterdir() if kind == "n" or p.name.endswith(v_suffixes))
+                  digest = hashlib.sha256("\n".join(names).encode()).hexdigest()
+                  rows.append(f"{kind} {digest} {path.relative_to(root).as_posix()}")
+              body = "\n".join(rows).encode()
+              manifest.write_bytes(body + b"\nend " + hashlib.sha256(body).hexdigest().encode() + b"\n")
+          except (OSError, ValueError, subprocess.CalledProcessError) as error:
+              print(f"::warning::Skipping bundled vfmt reuse: {error}")
+          finally:
+              inputs.unlink(missing_ok=True)
+          PYTHON
           if [[ ${{ matrix.target }} == 'macos_arm64' ]]; then
             rm -rf thirdparty/tcc
             git clone --branch thirdparty-macos-arm64 --depth=1 https://github.com/vlang/tccbin thirdparty/tcc
-          fi
-          # Keep the compiler's source list relocatable across archive extraction.
-          if [[ -f vfmt.inputs ]]; then
-            python3 - <<'PYTHON'
-          import hashlib, pathlib
-          root = pathlib.Path.cwd().resolve()
-          inputs = pathlib.Path("vfmt.inputs")
-          sources = {pathlib.Path(f).resolve() for f in inputs.read_text().splitlines() if f}
-          # The host SDK and build toolchain are not shipped with the sources.
-          sources = {p for p in sources if root / "vlib" in p.parents or root / "cmd" in p.parents}
-          assert root / "cmd/tools/vfmt.v" in sources
-          rows = []
-          for path in sorted(sources):
-              digest = hashlib.sha256(path.read_bytes()).hexdigest()
-              rows.append(f"f {digest} {path.relative_to(root).as_posix()}")
-          for path in sorted({p.parent for p in sources}):
-              names = sorted(p.name for p in path.iterdir() if p.name.endswith((".v", ".vv", ".vsh")))
-              digest = hashlib.sha256("\n".join(names).encode()).hexdigest()
-              rows.append(f"d {digest} {path.relative_to(root).as_posix()}")
-          manifest = root / "cmd/tools/vfmt.sources"
-          manifest.write_bytes(("\n".join(rows) + "\nend\n").encode())
-          inputs.unlink()
-          PYTHON
           fi
           # Remove excluded
           if [[ $RUNNER_OS == 'Windows' ]]; then
