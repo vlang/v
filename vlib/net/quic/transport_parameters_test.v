@@ -133,8 +133,8 @@ fn test_encode_preferred_address_rejects_overlong_connection_id() {
 fn test_decode_preferred_address_rejects_zero_length_connection_id() {
 	// Hand-built wire bytes: 25-byte fixed prefix with cid_len=0, then a
 	// 16-byte stateless reset token and nothing else.
-	buf := []u8{len: 25 + 16}
-	decode_preferred_address(buf) or {
+	buf := [25 + 16]u8{}
+	decode_preferred_address(buf[..]) or {
 		assert err.msg().contains('zero-length')
 		return
 	}
@@ -213,9 +213,10 @@ fn test_encode_preferred_address_rejects_v1_cid_over_20_bytes() {
 }
 
 fn test_decode_preferred_address_rejects_v1_cid_over_20_bytes() {
-	mut buf := []u8{len: 25, cap: 25 + 21 + zero_reset_token.len}
-	buf[24] = u8(21)
-	buf << []u8{len: 21, init: 0xCD}
+	cid := [21]u8{init: 0xCD}
+	mut buf := []u8{len: 25, cap: 25 + cid.len + zero_reset_token.len}
+	buf[24] = u8(cid.len)
+	buf << cid[..]
 	buf << zero_reset_token
 	decode_preferred_address(buf) or {
 		assert err.msg().contains('20')
@@ -329,10 +330,8 @@ fn test_decode_transport_parameters_rejects_duplicate_id() {
 
 fn test_decode_transport_parameters_rejects_truncated_value() {
 	// Declares a length of 4 but supplies only 1 byte of value.
-	mut buf := encode_varint(param_max_idle_timeout)!
-	buf << u8(4)
-	buf << u8(0x01)
-	decode_transport_parameters(buf) or {
+	buf := [u8(param_max_idle_timeout), 4, 0x01]!
+	decode_transport_parameters(buf[..]) or {
 		assert err.msg().contains('exceeding')
 		return
 	}
@@ -343,11 +342,9 @@ fn test_decode_transport_parameters_rejects_trailing_garbage_in_varint_value() {
 	// A 2-byte varint-encodable value (1000 fits in 2 bytes) declared with
 	// an oversized length of 4, leaving 2 trailing garbage bytes inside
 	// the same TLV entry.
-	mut buf := encode_varint(param_max_idle_timeout)!
-	buf << u8(4)
-	buf << encode_varint(1000)! // 2 bytes
-	buf << [u8(0), 0] // 2 bytes of trailing garbage, still inside the declared length
-	decode_transport_parameters(buf) or {
+	// 0x43e8 encodes 1000. Both zero bytes are inside the declared length.
+	buf := [u8(param_max_idle_timeout), 4, 0x43, 0xe8, 0, 0]!
+	decode_transport_parameters(buf[..]) or {
 		assert err.msg().contains('trailing')
 		return
 	}
@@ -501,7 +498,7 @@ fn test_encode_transport_parameters_rejects_initial_max_streams_bidi_above_2_pow
 }
 
 fn test_decode_transport_parameters_rejects_wrong_stateless_reset_token_length() {
-	buf := encode_bytes_tlv(param_stateless_reset_token, []u8{len: 15})!
+	buf := encode_bytes_tlv(param_stateless_reset_token, zero_reset_token[..15])!
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('16 bytes')
 		return
@@ -510,7 +507,8 @@ fn test_decode_transport_parameters_rejects_wrong_stateless_reset_token_length()
 }
 
 fn test_decode_transport_parameters_rejects_nonzero_length_disable_active_migration() {
-	buf := encode_bytes_tlv(param_disable_active_migration, [u8(0x01)])!
+	value := [u8(0x01)]!
+	buf := encode_bytes_tlv(param_disable_active_migration, value[..])!
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('zero-length')
 		return
