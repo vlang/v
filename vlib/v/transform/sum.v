@@ -1218,6 +1218,20 @@ fn (t &Transformer) interface_impl_type_ids(iface_name_id u32, concrete_name_id 
 			ids << id
 		}
 	}
+	// Boxing keeps array element aliases. Include registered array spellings
+	// with the same underlying type in both directions, as for scalar aliases.
+	if flat.source_type_shape(concrete_name_id).has(.leading_bracket) && !isnil(t.tc) {
+		base := t.normalize_type_alias(concrete_name_id)
+		index := t.interface_impl_index_for_transform(t.resolve_interface_type_name(iface_name_id))
+		for name in index.names.ids {
+			if flat.source_type_shape(name).has(.leading_bracket)
+				&& t.normalize_type_alias(name) == base {
+				if id := index.ids[name] {
+					if id !in ids { ids << id }
+				}
+			}
+		}
+	}
 	return ids
 }
 
