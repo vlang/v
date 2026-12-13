@@ -35,6 +35,13 @@ jobs:
           shell: sh
           sync_files: runner-to-vm
 
+      # Probe on the Ubuntu host only if VM setup failed, never instead of tests.
+      - name: Diagnose FreeBSD VM asset downloads (tcc)
+        if: ${{ failure() && steps.vm-freebsd-tcc.outcome == 'failure' }}
+        shell: bash
+        timeout-minutes: 2
+        run: python3 ci/freebsd_vm_asset_diagnostics.py
+
       - name: Tests on FreeBSD with tcc
         id: tests-freebsd-tcc
         shell: cpa.sh {0}
@@ -83,6 +90,13 @@ jobs:
           shell: sh
           sync_files: runner-to-vm
 
+      # Probe on the Ubuntu host only if VM setup failed, never instead of tests.
+      - name: Diagnose FreeBSD VM asset downloads (clang)
+        if: ${{ failure() && steps.vm-freebsd-clang.outcome == 'failure' }}
+        shell: bash
+        timeout-minutes: 2
+        run: python3 ci/freebsd_vm_asset_diagnostics.py
+
       - name: Tests on FreeBSD with clang
         id: tests-freebsd-clang
         shell: cpa.sh {0}
@@ -130,6 +144,13 @@ jobs:
           cpu_count: 2
           shell: sh
           sync_files: runner-to-vm
+
+      # Probe on the Ubuntu host only if VM setup failed, never instead of tests.
+      - name: Diagnose FreeBSD VM asset downloads (gcc)
+        if: ${{ failure() && steps.vm-freebsd-gcc.outcome == 'failure' }}
+        shell: bash
+        timeout-minutes: 2
+        run: python3 ci/freebsd_vm_asset_diagnostics.py
 
       - name: Tests on FreeBSD with gcc
         id: tests-freebsd-gcc

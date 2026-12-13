@@ -6,7 +6,6 @@ fn test_long_encoding() {
 
 	s_original := []u8{len: input_size, init: `a`}
 	s_encoded := base64.encode(s_original)
-	s_encoded_bytes := s_encoded.bytes()
 	s_decoded := base64.decode(s_encoded)
 
 	assert s_encoded.len > s_original.len
@@ -20,9 +19,10 @@ fn test_long_encoding() {
 	}
 
 	encoded_size := base64.encode_in_buffer(s_original, ebuffer)
-	mut encoded_in_buf := []u8{len: encoded_size}
-	unsafe { vmemcpy(encoded_in_buf.data, ebuffer, encoded_size) }
 	assert input_size * 4 / 3 == encoded_size
+	assert encoded_size == s_encoded.len
+	// Read the output in place after checking its reported length against its allocation.
+	encoded_in_buf := unsafe { ebuffer.vbytes(encoded_size) }
 	assert encoded_in_buf[0] == `Y`
 	assert encoded_in_buf[1] == `W`
 	assert encoded_in_buf[2] == `F`
@@ -33,12 +33,13 @@ fn test_long_encoding() {
 	assert encoded_in_buf[encoded_size - 2] == `F`
 	assert encoded_in_buf[encoded_size - 1] == `h`
 
-	assert encoded_in_buf == s_encoded_bytes
+	// The expected string backs a read-only byte view for the comparison.
+	assert encoded_in_buf == unsafe { s_encoded.str.vbytes(s_encoded.len) }
 
 	decoded_size := base64.decode_in_buffer(s_encoded, dbuffer)
 	assert decoded_size == input_size
-	mut decoded_in_buf := []u8{len: decoded_size}
-	unsafe { vmemcpy(decoded_in_buf.data, dbuffer, decoded_size) }
+	// The earlier round-trip assertion established that dbuffer holds input_size bytes.
+	decoded_in_buf := unsafe { dbuffer.vbytes(decoded_size) }
 	assert decoded_in_buf == s_original
 
 	mut s := 0

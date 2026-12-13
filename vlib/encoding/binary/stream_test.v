@@ -90,8 +90,11 @@ fn test_stream_read_and_write_slice() {
 	assert decoded == values
 }
 
+const stream_round_trip_data = [u8(9), 8, 7, 6, 5]!
+
 fn test_stream_read_and_write_bytes() {
-	bytes := [u8(9), 8, 7, 6, 5]
+	// The writer and the final comparison only read this view of the fixture.
+	bytes := unsafe { (&stream_round_trip_data[0]).vbytes(stream_round_trip_data.len) }
 	mut writer := ChunkedWriter{
 		chunk: 4
 	}
@@ -106,9 +109,13 @@ fn test_stream_read_and_write_bytes() {
 	assert decoded == bytes
 }
 
+const stream_short_read_data = [u8(1), 2]!
+
 fn test_stream_short_read_returns_eof() {
+	// ChunkedReader reads from this fixed two-byte buffer.
+	data := unsafe { (&stream_short_read_data[0]).vbytes(stream_short_read_data.len) }
 	mut reader := ChunkedReader{
-		data:  [u8(1), 2]
+		data:  data
 		chunk: 1
 	}
 	mut value := u32(0)

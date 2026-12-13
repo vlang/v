@@ -16,14 +16,15 @@ fn test_fnv1a_sum32() {
 	$if windows {
 		return
 	}
-	ahash := '10bc2abf'
+	ahash := u32(0x10bc2abf)
 	a := 'apple'
 	b := fnv1a.sum32_string(a)
-	c := fnv1a.sum32(a.bytes())
+	// The slice and pointer entry points both read the original string bytes.
+	c := fnv1a.sum32(unsafe { a.str.vbytes(a.len) })
 	d := unsafe { fnv1a.sum32_bytes(a.str, a.len) }
-	assert b.hex() == ahash
-	assert c.hex() == ahash
-	assert d.hex() == ahash
+	assert b == ahash
+	assert c == ahash
+	assert d == ahash
 
 	mut aa := Abc{}
 	x := fnv1a.sum32_struct(aa)
@@ -44,13 +45,14 @@ fn test_fnv1a_sum64() {
 		return
 	}
 	a := 'apple'
-	ahash := 'f74a62a458befdbf'
+	ahash := u64(0xf74a62a458befdbf)
 	b := fnv1a.sum64_string(a)
-	c := fnv1a.sum64(a.bytes())
+	// The slice and pointer entry points both read the original string bytes.
+	c := fnv1a.sum64(unsafe { a.str.vbytes(a.len) })
 	d := unsafe { fnv1a.sum64_bytes(a.str, a.len) }
-	assert b.hex() == ahash
-	assert c.hex() == ahash
-	assert d.hex() == ahash
+	assert b == ahash
+	assert c == ahash
+	assert d == ahash
 
 	mut aa := Abc{}
 	x := fnv1a.sum64_struct(aa)

@@ -190,7 +190,9 @@ fn test_crypto_blowfish() {
 fn test_encrypt() {
 	for t in tests {
 		mut bf := blowfish.new_cipher(t.key) or { panic(err) }
-		mut out := []u8{len: t.output.len}
+		mut out_bytes := [8]u8{}
+		// Encryption writes one block into this buffer.
+		mut out := unsafe { (&out_bytes[0]).vbytes(out_bytes.len) }
 		bf.encrypt(mut out, t.input)
 		assert out == t.output
 	}

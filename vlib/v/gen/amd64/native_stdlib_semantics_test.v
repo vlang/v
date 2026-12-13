@@ -2,15 +2,18 @@ module amd64
 
 $if linux && amd64 {
 	import os
+	import v.util.vtest.native_fixture
 }
 
 fn test_native_stdlib_core_semantics() {
 	$if linux && amd64 {
 		path := os.join_path(os.vtmp_dir(), 'amd64_stdlib_semantics_${os.getpid()}.v')
 		output := path.all_before_last('.')
+		compiler := output + '_compiler'
 		defer {
 			os.rm(path) or {}
 			os.rm(output) or {}
+			os.rm(compiler) or {}
 		}
 		os.write_file(path, r'module main
 import strconv
@@ -59,7 +62,8 @@ fn main() {
     if reversed != [3, 2, 1] { C.exit(13) }
 }
 ')!
-		compiled := os.exec([@VEXE, '-nocache', '-b', 'amd64', '-o', output, path])
+		compiled := native_fixture.run('amd64', @VEXE, compiler, [@VEXE, '-nocache', '-b', 'amd64',
+			'-o', output, path])
 		assert compiled.exit_code == 0, compiled.output
 		result := os.exec([output])
 		assert result.exit_code == 0, 'exit ${result.exit_code}: ${result.output}'

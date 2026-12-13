@@ -1413,10 +1413,12 @@ pub fn (a array) reverse() array {
 @[unsafe]
 pub fn (a &array) free() {
 	$if prealloc {
-		if !a.flags.has(.is_slice) && !a.flags.has(.nofree) && !a.buffer_has_retained_fixed_views() {
-			unsafe { prealloc_discard_pages(a.data, uint(a.cap) * uint(a.element_size)) }
+		if !prealloc_heap_active() {
+			if !a.flags.has(.is_slice) && !a.flags.has(.nofree) && !a.buffer_has_retained_fixed_views() {
+				unsafe { prealloc_discard_pages(a.data, uint(a.cap) * uint(a.element_size)) }
+			}
+			return
 		}
-		return
 	}
 	// A slice is a borrowed view into another array's buffer; its `.data` points
 	// into (not at the start of) that buffer. Freeing it resolves back to the
@@ -1600,7 +1602,7 @@ pub fn (a array) last_index(value voidptr) int
 @[direct_array_access; unsafe]
 pub fn (mut a []string) free() {
 	$if prealloc {
-		return
+		if !prealloc_heap_active() { return }
 	}
 	for mut s in a {
 		unsafe { s.free() }

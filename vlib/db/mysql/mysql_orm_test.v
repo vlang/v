@@ -174,10 +174,12 @@ fn test_mysql_orm() {
 		panic(err)
 	}
 
+	// MariaDB includes the default integer display widths in COLUMN_TYPE.
+	is_mariadb := db.get_server_info().contains('MariaDB')
 	information_schema_custom_sql := [
 		{
 			'DATA_TYPE':   'bigint'
-			'COLUMN_TYPE': 'bigint unsigned'
+			'COLUMN_TYPE': if is_mariadb { 'bigint(20) unsigned' } else { 'bigint unsigned' }
 		},
 		{
 			'DATA_TYPE':   'text'
@@ -193,7 +195,7 @@ fn test_mysql_orm() {
 		},
 		{
 			'DATA_TYPE':   'mediumint'
-			'COLUMN_TYPE': 'mediumint'
+			'COLUMN_TYPE': if is_mariadb { 'mediumint(9)' } else { 'mediumint' }
 		},
 		{
 			'DATA_TYPE':   'datetime'
@@ -310,7 +312,7 @@ fn test_mysql_orm() {
 	}, {
 		'COLUMN_DEFAULT': ''
 	}, {
-		'COLUMN_DEFAULT': 'CURRENT_TIMESTAMP'
+		'COLUMN_DEFAULT': if is_mariadb { 'current_timestamp()' } else { 'CURRENT_TIMESTAMP' }
 	}]
 	assert information_schema_column_default_sql == result_defaults.maps()
 

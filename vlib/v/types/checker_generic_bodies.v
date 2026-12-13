@@ -27,6 +27,9 @@ fn (mut tc TypeChecker) check_generic_fn_body(node flat.Node, fn_idx int, params
 	if params.len == 0 {
 		return
 	}
+	// Direct checker clients can bypass check_semantics_opt. Warm the parent
+	// before making body forks, whose private scan results do not flow back.
+	tc.comptime_methods_loop_exists()
 	constraints := tc.generic_constraints_of(node)
 	for name, _ in params {
 		if name !in constraints {

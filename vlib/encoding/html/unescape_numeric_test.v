@@ -3,16 +3,9 @@ import encoding.html
 fn test_unescape_numeric_unicode_scalars() {
 	assert html.unescape('&#x1F600;&#X1f600;&#128512;', all: true) == '😀😀😀'
 	assert html.unescape('&#65;&#x41;&#x9;&#10;', all: true) == 'AA\t\n'
-	assert html.unescape('&#55295;&#xD7FF;&#57344;&#xE000;', all: true).runes() == [
-		rune(0xd7ff),
-		rune(0xd7ff),
-		rune(0xe000),
-		rune(0xe000),
-	]
-	assert html.unescape('&#1114111;&#x10FFFF;', all: true).runes() == [
-		rune(0x10ffff),
-		rune(0x10ffff),
-	]
+	assert html.unescape('&#55295;&#xD7FF;&#57344;&#xE000;', all: true) == '\uD7FF\uD7FF\uE000\uE000'
+	// U+10FFFF is encoded as F4 8F BF BF in UTF-8.
+	assert html.unescape('&#1114111;&#x10FFFF;', all: true) == '\xf4\x8f\xbf\xbf\xf4\x8f\xbf\xbf'
 	assert html.unescape('&#0000000000000000000000000000128512;&#x000000000000000000000000000001f600;',
 		all: true
 	) == '😀😀'
