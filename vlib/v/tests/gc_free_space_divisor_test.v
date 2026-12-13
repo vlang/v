@@ -1,3 +1,5 @@
+// vtest build: !sanitize-address-clang-without-gc
+
 // Regression test for issue #27555: on the optimized `-gc` modes (the default
 // `boehm_full_opt`), `main()` calls `GC_set_free_space_divisor(1)` before
 // `GC_INIT()`, so the heap is allowed to grow to roughly the live set before

@@ -5,6 +5,12 @@ import crypto.pbkdf2
 import encoding.hex
 import hash
 
+@[inline]
+fn pbkdf2_fixture_bytes(text string) []u8 {
+	// Derivation only reads these fixture bytes, including any embedded NULs.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 struct TestCaseData {
 	name       string
 	password   string
@@ -67,7 +73,7 @@ const cases = [
 fn test_sha224() {
 	for c in cases {
 		expected_result := hex.decode(c.sha224)!
-		key := pbkdf2.key(c.password.bytes(), c.salt.bytes(), c.count, c.key_length,
+		key := pbkdf2.key(pbkdf2_fixture_bytes(c.password), pbkdf2_fixture_bytes(c.salt), c.count, c.key_length,
 			sha256.new224())!
 		assert key == expected_result, 'failed ${c.name}'
 	}
@@ -76,7 +82,8 @@ fn test_sha224() {
 fn test_sha256() {
 	for c in cases {
 		expected_result := hex.decode(c.sha256)!
-		key := pbkdf2.key(c.password.bytes(), c.salt.bytes(), c.count, c.key_length, sha256.new())!
+		key := pbkdf2.key(pbkdf2_fixture_bytes(c.password), pbkdf2_fixture_bytes(c.salt), c.count, c.key_length,
+			sha256.new())!
 		assert key == expected_result, 'failed ${c.name}'
 	}
 }
@@ -84,7 +91,7 @@ fn test_sha256() {
 fn test_sha384() {
 	for c in cases {
 		expected_result := hex.decode(c.sha384)!
-		key := pbkdf2.key(c.password.bytes(), c.salt.bytes(), c.count, c.key_length,
+		key := pbkdf2.key(pbkdf2_fixture_bytes(c.password), pbkdf2_fixture_bytes(c.salt), c.count, c.key_length,
 			sha512.new384())!
 		assert key == expected_result, 'failed ${c.name}'
 	}
@@ -93,7 +100,8 @@ fn test_sha384() {
 fn test_sha512() {
 	for c in cases {
 		expected_result := hex.decode(c.sha512)!
-		key := pbkdf2.key(c.password.bytes(), c.salt.bytes(), c.count, c.key_length, sha512.new())!
+		key := pbkdf2.key(pbkdf2_fixture_bytes(c.password), pbkdf2_fixture_bytes(c.salt), c.count, c.key_length,
+			sha512.new())!
 		assert key == expected_result, 'failed ${c.name}'
 	}
 }
@@ -117,7 +125,8 @@ const sha1_cases = [
 
 fn test_sha1() {
 	for c in sha1_cases {
-		key := pbkdf2.key(c.password.bytes(), c.salt.bytes(), c.count, c.key_length, sha1.new())!
+		key := pbkdf2.key(pbkdf2_fixture_bytes(c.password), pbkdf2_fixture_bytes(c.salt), c.count, c.key_length,
+			sha1.new())!
 		assert key.hex() == c.expected, 'failed c=${c.count} dkLen=${c.key_length}'
 	}
 }
@@ -170,7 +179,7 @@ const truncated_sha512_cases = [
 
 fn test_sha512_224() {
 	for c in truncated_sha512_cases {
-		key := pbkdf2.key(c.password.bytes(), c.salt.bytes(), c.count, c.key_length,
+		key := pbkdf2.key(pbkdf2_fixture_bytes(c.password), pbkdf2_fixture_bytes(c.salt), c.count, c.key_length,
 			sha512.new512_224())!
 		assert key.hex() == c.sha512_224, 'failed c=${c.count} dkLen=${c.key_length}'
 	}
@@ -178,7 +187,7 @@ fn test_sha512_224() {
 
 fn test_sha512_256() {
 	for c in truncated_sha512_cases {
-		key := pbkdf2.key(c.password.bytes(), c.salt.bytes(), c.count, c.key_length,
+		key := pbkdf2.key(pbkdf2_fixture_bytes(c.password), pbkdf2_fixture_bytes(c.salt), c.count, c.key_length,
 			sha512.new512_256())!
 		assert key.hex() == c.sha512_256, 'failed c=${c.count} dkLen=${c.key_length}'
 	}
@@ -221,38 +230,44 @@ fn block_size_of(name string) int {
 // key, padded and xored with ipad and opad, is kept, as PBKDF2 uses one key for
 // thousands of messages.
 struct NaiveHmac {
-	name  string
-	inner []u8 // K XOR ipad
-	outer []u8 // K XOR opad
+	name       string
+	block_size int
+mut:
+	inner []u8 // K XOR ipad followed by message storage
+	outer []u8 // K XOR opad followed by digest storage
 }
 
-fn new_naive_hmac(name string, key []u8) NaiveHmac {
+fn new_naive_hmac(name string, key []u8, first_message_len int) NaiveHmac {
 	block_size := block_size_of(name)
 	mut k := if key.len > block_size { hash_sum(name, key) } else { key.clone() }
 	for k.len < block_size {
 		k << 0
 	}
-	mut inner := []u8{}
-	mut outer := []u8{}
-	for b in k {
-		inner << (b ^ 0x36)
-		outer << (b ^ 0x5c)
+	// Each supported digest fits in one hash block. The first message can
+	// be larger because it contains the salt and block index.
+	message_space := if first_message_len > block_size { first_message_len } else { block_size }
+	mut inner := []u8{len: block_size + message_space}
+	mut outer := []u8{len: block_size * 2}
+	for i, b in k {
+		inner[i] = b ^ 0x36
+		outer[i] = b ^ 0x5c
 	}
-	return NaiveHmac{name, inner, outer}
+	return NaiveHmac{name, block_size, inner, outer}
 }
 
 // sum returns H(K XOR opad, H(K XOR ipad, data)).
-fn (h NaiveHmac) sum(data []u8) []u8 {
-	mut inner := h.inner.clone()
-	inner << data
-	mut outer := h.outer.clone()
-	outer << hash_sum(h.name, inner)
-	return hash_sum(h.name, outer)
+fn (mut h NaiveHmac) sum(data []u8) []u8 {
+	inner_len := h.block_size + data.len
+	copy(mut h.inner[h.block_size..inner_len], data)
+	digest := hash_sum(h.name, h.inner[..inner_len])
+	outer_len := h.block_size + digest.len
+	copy(mut h.outer[h.block_size..outer_len], digest)
+	return hash_sum(h.name, h.outer[..outer_len])
 }
 
 // naive_pbkdf2 is a direct transcription of RFC 8018, section 5.2, used as a reference.
 fn naive_pbkdf2(name string, password []u8, salt []u8, count int, key_length int) []u8 {
-	hmac := new_naive_hmac(name, password)
+	mut hmac := new_naive_hmac(name, password, salt.len + 4)
 	mut dk := []u8{}
 	for i := 1; dk.len < key_length; i++ {
 		mut msg := salt.clone()
@@ -271,7 +286,7 @@ fn naive_pbkdf2(name string, password []u8, salt []u8, count int, key_length int
 }
 
 fn test_matches_naive_reference() {
-	salt := 'NaCl, and some more salt'.bytes()
+	salt := pbkdf2_fixture_bytes('NaCl, and some more salt')
 	for name in variants {
 		block_size := block_size_of(name)
 		for count in [1, 2, 3, 100, 4096] {
@@ -298,9 +313,11 @@ fn test_matches_naive_reference() {
 }
 
 fn test_rejects_non_positive_key_length() {
+	password := pbkdf2_fixture_bytes('password')
+	salt := pbkdf2_fixture_bytes('salt')
 	for name in variants {
-		for key_length in [0, -1] {
-			if key := pbkdf2.key('password'.bytes(), 'salt'.bytes(), 1, key_length, new_hash(name)) {
+		for key_length in [0, -1]! {
+			if key := pbkdf2.key(password, salt, 1, key_length, new_hash(name)) {
 				assert false, '${name} accepted key_length=${key_length}: ${key}'
 			} else {
 				assert err.msg() == 'pbkdf2: key_length must be larger than 0'

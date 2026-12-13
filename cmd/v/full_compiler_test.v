@@ -4,6 +4,9 @@ fn test_optional_compiler_inherits_launcher_build_mode() {
 	for base_args in [ownership_compiler_build_args, ['-all-backends', '-gc', 'none']] {
 		args := optional_compiler_build_args(base_args, '')
 		msan := optional_compiler_build_args(base_args, 'sanitize-memory-clang')
+		// Other CI jobs build the helper inside a test's time limit.
+		ci := optional_compiler_build_args(base_args, 'tcc-linux')
+		assert ci == base_args
 		$if prod {
 			assert args == [...base_args, '-prod']
 			assert msan == [...args, '-cc', 'clang', '-parallel-cc', '-no-prod-options', '-cflags',
@@ -33,6 +36,8 @@ fn test_full_compiler_dispatch_respects_argument_boundaries() {
 			['-backend=arm64', 'main.v'],
 			['main.v', '-b', 'arm64'],
 			['-b', 'c', '-backend', 'arm64', 'run', 'main.v'],
+			['-backend=arm64', '-cflags', '-trace-calls', 'main.v'],
+			['-backend=arm64', 'run', 'main.v', '-trace-calls'],
 		] {
 			assert full_compiler_is_required(compiler_args_before_program(args)), args.str()
 		}
@@ -40,6 +45,42 @@ fn test_full_compiler_dispatch_respects_argument_boundaries() {
 	$if skip_amd64 ?|| skip_x64 ? {
 		for name in ['amd64', 'x64', 'x86_64', 'x86-64'] {
 			assert full_compiler_is_required(['-b', name, 'main.v']), name
+			assert full_compiler_is_required(['-b', name, '-cflags', '-syscalls', 'main.v']), name
+			args := ['-b', name, 'run', 'main.v', '-syscalls']
+			assert full_compiler_is_required(compiler_args_before_program(args)), args.str()
+		}
+	}
+}
+
+fn test_trace_calls_reaches_driver_without_full_compiler_dispatch() {
+	for backend in ['arm64', 'amd64', 'wasm', 'eval', 'fastc'] {
+		assert !full_compiler_is_required(['-b', backend, '-trace-calls', 'main.v']), backend
+	}
+}
+
+fn test_syscalls_reaches_driver_without_full_compiler_dispatch() {
+	for backend in ['amd64', 'x64', 'x86_64', 'x86-64'] {
+		assert !full_compiler_is_required(['-b', backend, '-syscalls', 'main.v']), backend
+	}
+	assert !full_compiler_is_required(['-native', '-arch', 'amd64', '-syscalls', 'main.v'])
+}
+
+fn test_vlibc_reaches_driver_without_full_compiler_dispatch() {
+	for backend in ['arm64', 'amd64', 'wasm', 'eval', 'fastc'] {
+		for define in [['-d', 'vlibc'], ['-define', 'vlibc=1'], ['-dvlibc=1'],
+			['-d', 'other', '-d', 'vlibc=1']] {
+			args := ['-b', backend, ...define, 'main.v']
+			assert !full_compiler_is_required(args), args.str()
+		}
+	}
+	$if skip_fastc ? {
+		for args in [
+			['-b', 'fastc', '-d', 'vlibc=', 'main.v'],
+			['-b', 'fastc', '-dvlibc=', 'main.v'],
+			['-b', 'fastc', '-cflags', '-dvlibc', 'main.v'],
+			['-b', 'fastc', 'run', 'main.v', '-d', 'vlibc'],
+		] {
+			assert full_compiler_is_required(compiler_args_before_program(args)), args.str()
 		}
 	}
 }

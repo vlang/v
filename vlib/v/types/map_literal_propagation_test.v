@@ -1,15 +1,13 @@
 module types
 
-import os
 import v.parser
 import v.pref
 
 fn check_map_literal_propagation(source string) &TypeChecker {
-	path := os.join_path(os.vtmp_dir(), 'map_propagation_${os.getpid()}.v')
-	os.write_file(path, source) or { panic(err) }
-	defer { os.rm(path) or {} }
+	path := 'map_propagation.v'
 	mut p := parser.Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
+	p.keep_source_texts = true
+	a := p.parse_text(path, source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := TypeChecker.new(a)
 	tc.collect(a)

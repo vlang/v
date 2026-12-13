@@ -1,0 +1,39 @@
+module main
+
+struct Defs {
+	idx int
+mut:
+	spawn    []string
+	callback []string
+	counts   map[string]int
+	limit    int = 7
+}
+
+fn fill(n int) []Defs {
+	mut defs := []Defs{len: n}
+	for i in 0 .. n {
+		defs[i].spawn << "spawn " + i.str()
+		defs[i].spawn << "again"
+		defs[i].callback << "cb"
+		defs[i].counts["k"] = i
+	}
+	return defs
+}
+
+fn main() {
+	defs := fill(3)
+	assert defs.len == 3
+	for i, d in defs {
+		assert d.spawn == ["spawn " + i.str(), "again"]
+		assert d.callback == ["cb"]
+		assert d.counts["k"] == i
+		assert d.limit == 7
+	}
+	mut more := []Defs{len: 2, cap: 4}
+	more[1].spawn << "x"
+	assert more[1].spawn == ["x"]
+	assert more[0].limit == 7
+	empty := []Defs{}
+	assert empty.len == 0
+	println("ok")
+}

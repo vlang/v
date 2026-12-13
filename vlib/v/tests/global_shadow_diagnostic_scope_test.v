@@ -12,7 +12,9 @@ import v.cmdexec
 
 const vexe = os.getenv('VEXE')
 
-const tmp_root = os.join_path(os.vtmp_dir(), 'v_global_shadow_scope')
+const workspace_dir = os.join_path(os.vtmp_dir(), 'v_global_shadow_scope_${os.getpid()}')
+
+const tmp_root = os.join_path(workspace_dir, 'fixture')
 
 const app_dir = os.join_path(tmp_root, 'app')
 
@@ -54,15 +56,29 @@ fn write_project(modules_dir string, helper_shadows bool) {
 	write_project_at(app_dir, modules_dir, helper_shadows)
 }
 
+fn testsuite_begin() {
+	os.mkdir(workspace_dir) or { panic(err) }
+}
+
 fn testsuite_end() {
-	os.rmdir_all(tmp_root) or {}
+	os.rmdir_all(workspace_dir) or {}
+}
+
+fn shadow_host_flags() []string {
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// The Ubuntu shard uses glibc for the host builds.
+			return ['-enable-globals', '-d', 'glibc']
+		}
+	}
+	return ['-enable-globals']
 }
 
 fn compile_project_with_path(project_dir string, modules_dir string, module_path string) os.Result {
 	out := os.join_path(tmp_root, 'app.c')
 	path_options := if module_path.len > 0 { ['-path', module_path] } else { []string{} }
-	return cmdexec.run_in_merged_with_env(vexe, ['-enable-globals', ...path_options, '-o', out,
-		project_dir], '', {
+	return cmdexec.run_in_merged_with_env(vexe, ['-no-builtin', ...shadow_host_flags(),
+		...path_options, '-o', out, project_dir], '', {
 		'VCOLORS':  'never'
 		'VMODULES': modules_dir
 	})
@@ -134,15 +150,11 @@ fn assert_generic_shadow_diagnostics(source string, result os.Result, expected_c
 	assert shadow_count == expected_count, source
 }
 
-// Open generic bodies are deferred until a concrete specialization is needed.
-// Their source bindings still obey the global-shadow invariant in normal builds.
-fn test_reachable_generic_shadows_are_reported() {
-	os.rmdir_all(tmp_root) or {}
-	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	source := generic_shadow_header + '
+const generic_bindings_source = 'module main
+
 fn local_value[T](x T) T {
-	counter := x
-	return counter
+	generic_counter := x
+	return generic_counter
 }
 
 fn maybe[T](x T) ?T {
@@ -150,21 +162,12 @@ fn maybe[T](x T) ?T {
 }
 
 fn guarded[T](x T) T {
-	if counter := maybe(x) {
-		return counter
+	if generic_counter := maybe(x) {
+		return generic_counter
 	}
 	return x
 }
-
-fn main() {
-	println(local_value[int](1))
-	println(guarded[int](1))
-}
 '
-	write_file(os.join_path(app_dir, 'main.v'), source)
-	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
-	assert_generic_shadow_diagnostics(source, res, 2)
-}
 
 fn test_selected_specialized_comptime_branch_reports_shadow() {
 	os.rmdir_all(tmp_root) or {}
@@ -183,12 +186,13 @@ fn main() {
 fn test_check_mode_selected_specialized_comptime_branch_reports_shadow() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
-	res := cmdexec.run_in_merged_with_env(vexe, ['-check', '-enable-globals', app_dir], '', {
+	source := '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if T is int {\n\t\tcounter := 1\n\t\t_ = counter\n\t}\n\treturn x\n}\n\nfn main() {\n\t_ = get[int](1)\n}\n'
+	write_file(os.join_path(app_dir, 'main.v'), source)
+	res := cmdexec.run_in_merged_with_env(vexe, ['-no-builtin', '-check', ...shadow_host_flags(),
+		app_dir], '', {
 		'VCOLORS': 'never'
 	})
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+	assert_generic_shadow_diagnostics(source, res, 1)
 }
 
 fn test_cross_target_mixed_conditions_respect_specializations() {
@@ -220,8 +224,8 @@ fn metadata_condition[T](x T) T {
 		}
 		source := generic_shadow_header + declarations + '\nfn main() {\n\t${calls}\n}\n'
 		write_file(os.join_path(app_dir, 'main.v'), source)
-		res := cmdexec.run_in_merged_with_env(vexe, ['-os', 'cross', '-enable-globals', '-o', out,
-			app_dir], '', {
+		res := cmdexec.run_in_merged_with_env(vexe, ['-no-builtin', '-os', 'cross', '-enable-globals',
+			'-o', out, app_dir], '', {
 			'VCOLORS': 'never'
 		})
 		if selected {
@@ -321,7 +325,7 @@ const static_comptime_shadow_cases = {
 		}'
 }
 
-fn test_static_comptime_for_shadows_are_reported() {
+fn test_static_comptime_and_generic_bindings_report_shadows() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
 	mut calls := []string{cap: static_comptime_shadow_cases.len}
@@ -329,6 +333,9 @@ fn test_static_comptime_for_shadows_are_reported() {
 		write_file(os.join_path(app_dir, '${name}.v'), 'module main\n\nfn check_${name}() {${body}\n}\n')
 		calls << '\tcheck_${name}()'
 	}
+	// Check the source bindings of reachable generic bodies in the same compile.
+	write_file(os.join_path(app_dir, 'generic_bindings.v'), generic_bindings_source)
+	calls << ['\tprintln(local_value[int](1))', '\tprintln(guarded[int](1))']
 	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]
 module main
 
@@ -348,6 +355,7 @@ enum Choice {
 __global (
 	counter string
 	loop_counter int
+	generic_counter int
 	nested string
 )
 
@@ -362,6 +370,10 @@ ${calls.join('\n')}
 	res := compile_project_with_path(app_dir, sibling_modules_dir, '')
 	assert res.exit_code != 0, res.output
 	diagnostics := res.output.split_into_lines().filter(it.contains(': error: '))
+	for line in [4, 13] {
+		assert diagnostics.any(it.contains('generic_bindings.v:${line}:')
+			&& it.contains('variable `generic_counter` shadows a global variable')), res.output
+	}
 	for name, _ in static_comptime_shadow_cases {
 		counter := if name == 'c_style_loop' { 'loop_counter' } else { 'counter' }
 		assert diagnostics.any(it.contains('${name}.v:')
@@ -388,20 +400,25 @@ fn test_warm_owned_module_cache_reports_new_global_shadow() {
 		'VFLAGS':  ''
 		'V3CACHE': cache_dir
 	}
+	// Use a development build: `-prod` bypasses the V module-object cache.
+	mut flags := ['-gc', 'none', ...shadow_host_flags()]
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			flags << ['-d', 'no_segfault_handler']
+		}
+	}
 	// The first build only needs to publish the cache for the warm builds.
 	mut refresh_environment := environment.clone()
 	refresh_environment['V3_CACHE_REFRESH'] = '1'
 	first_output := os.join_path(tmp_root, 'first')
-	first := cmdexec.run_in_merged_with_env(vexe, ['-prod', '-gc', 'none', '-enable-globals', '-o',
-		first_output, app_dir], '', refresh_environment)
+	first := cmdexec.run_in_merged_with_env(vexe, [...flags, '-o', first_output, app_dir], '', refresh_environment)
 	assert first.exit_code == 0, first.output
 	assert !os.exists(first_output), first.output
 	cache_headers := os.walk_ext(cache_dir, '.vh')
 	assert cache_headers.any(os.file_name(it).starts_with('helpers_')), '${first.output}\ncache headers: ${cache_headers}'
 	write_file(os.join_path(app_dir, 'main.v'), 'module main\n\nimport helpers\n\nfn main() {\n\tprintln(helpers.helper() + 1)\n}\n')
 	warm_output := os.join_path(tmp_root, 'warm')
-	warm := cmdexec.run_in_merged_with_env(vexe, ['-prod', '-gc', 'none', '-enable-globals', '-o',
-		warm_output, app_dir], '', environment)
+	warm := cmdexec.run_in_merged_with_env(vexe, [...flags, '-o', warm_output, app_dir], '', environment)
 	assert warm.exit_code == 0, warm.output
 	warm_run := cmdexec.run_in_merged_with_env(warm_output, [], '', {
 		'VCOLORS': 'never'
@@ -411,8 +428,7 @@ fn test_warm_owned_module_cache_reports_new_global_shadow() {
 	assert warm_run.output.trim_space() == '8', warm_run.output
 	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\nimport helpers\n\n__global (\n\tcounter int\n)\n\nfn main() {\n\tprintln(helpers.helper())\n}\n')
 	second_output := os.join_path(tmp_root, 'second')
-	second := cmdexec.run_in_merged_with_env(vexe, ['-prod', '-gc', 'none', '-enable-globals',
-		'-o', second_output, app_dir], '', environment)
+	second := cmdexec.run_in_merged_with_env(vexe, [...flags, '-o', second_output, app_dir], '', environment)
 	assert second.exit_code != 0, second.output
 	assert second.output.contains(os.join_path('helpers', 'helpers.v')), second.output
 	assert second.output.contains('variable `counter` shadows a global variable'), second.output
@@ -456,7 +472,18 @@ fn main() {
 	println(shadowdep.format_point("12345"))
 }
 ')
-	res := cmdexec.run_in_merged_with_env(vexe, ['-enable-globals', 'run', app_dir], '', {
+	mut flags := shadow_host_flags()
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			flags << ['-gc', 'none']
+		} else if os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' {
+			flags << ['-gc', 'none']
+			$if glibc ? {
+				flags << '-glibc'
+			}
+		}
+	}
+	res := cmdexec.run_in_merged_with_env(vexe, [...flags, 'run', app_dir], '', {
 		'VCOLORS':  'never'
 		'VMODULES': sibling_modules_dir
 	})

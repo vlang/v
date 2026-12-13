@@ -44,27 +44,49 @@ const following = 'yes'
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := $if windows { 'gcc' } $else { 'clang' }
+	mut probe := ComptimeGuardRuntime{ binary_base: os.join_path(root, 'selected') }
 	for serial in [false, true] {
-		binary := os.join_path(root, 'selected_${serial}${exe_suffix}')
-		mut args := ['-no-retry-compilation', '-nocache', '-cc', cc, '-gc', 'none', '-o', binary]
-		if serial { args << '-no-parallel' }
-		args << root
-		mut child := os.new_process(@VEXE)
-		child.set_args(args)
-		mut environment := os.environ()
-		environment['VJOBS'] = '4'
-		child.set_environment(environment)
-		child.set_redirect_stdio_merged()
-		child.run()
-		output := child.stdout_slurp()
-		child.wait()
-		code := child.code
-		child.close()
-		assert code == 0, output
-		result := os.exec([binary])
-		assert result.exit_code == 0, result.output
-		assert result.output.split_into_lines() == expected, 'serial=${serial}: ${result.output}'
+		mut flags := ['-cc', cc]
+		if serial { flags << '-no-parallel' }
+		output := probe.run(root, flags, {
+			'VJOBS': '4'
+		}, 'serial=${serial}')!
+		assert output.split_into_lines() == expected, 'serial=${serial}: ${output}'
 	}
+}
+
+struct ComptimeGuardRuntime {
+	binary_base string
+mut:
+	checked_c string
+	output    string
+}
+
+fn (mut probe ComptimeGuardRuntime) run(input string, flags []string, environment map[string]string, mode string) !string {
+	// Compare the complete C input with matching libc and diagnostic settings.
+	mut args := ['-no-retry-compilation', '-nocache', '-gc', 'none', '-b', 'c', '-d', 'no_backtrace',
+		'-d', 'no_segfault_handler']
+	$if linux && glibc ? {
+		args << '-glibc'
+	} $else $if linux && musl ? {
+		args << '-musl'
+	}
+	args << flags
+	c_file := probe.binary_base + '.c'
+	if probe.checked_c != '' {
+		generated := cmdexec.run_in_merged_with_env(@VEXE, [...args, '-o', c_file, input], '', environment)
+		assert generated.exit_code == 0, '${mode}: ${generated.output}'
+		if os.read_file(c_file)! == probe.checked_c {
+			return probe.output
+		}
+	}
+	built := cmdexec.run_in_merged_with_env(@VEXE, [...args, '-o', probe.binary_base, input], '', environment)
+	assert built.exit_code == 0, '${mode}: ${built.output}'
+	result := os.exec([probe.binary_base + exe_suffix])
+	assert result.exit_code == 0, '${mode}: ${result.output}'
+	probe.checked_c = os.read_file(c_file)!
+	probe.output = result.output
+	return probe.output
 }
 
 fn comptime_router_body_with_literal_values(code string, body string) string {
@@ -170,6 +192,7 @@ fn check_comptime_string_diagnostics(root string, name string, source string, ex
 	result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-nocolor', '-o',
 		os.join_path(root, '${name}.c'), path])
 	assert result.exit_code != 0, result.output
+	assert !result.output.contains('C compilation error'), result.output
 	path_prefix := os.real_path(path).replace('\\', '/')
 	errors := result.output.replace('\\', '/').split_into_lines().filter(it.starts_with(path_prefix + ':')
 		&& it.contains(': error: '))
@@ -193,14 +216,19 @@ fn runtime_source(path string) { $for part in path.split('/') { println(part) } 
 fn unsupported_source() { $for part in 'abc'.bytes() { println(part) } }
 fn mutable_condition() { mut path := 'a'; path = 'b'; $if path.starts_with('a') { println('bad') } }
 fn overflow_high_slice() { $for part in 'abc'[..4294967296].fields() { println(part) } }
-fn main() { mutable_source(); runtime_source('a/b'); unsupported_source(); mutable_condition(); overflow_high_slice() }
+fn mutable_shadow() { mut route := 'first'; route = 'second'; $if route.starts_with('con') { panic('wrong') } }
+const route = 'constant'
+fn main() { mutable_source(); runtime_source('a/b'); unsupported_source(); mutable_condition(); overflow_high_slice(); mutable_shadow() }
 ", [loop_error, loop_error, loop_error, '`path` is mut and may have changed since its definition',
-		loop_error])!
+		loop_error, '`route` is mut and may have changed since its definition'])!
 	check_comptime_string_diagnostics(root, 'transform', r"fn overflow_slice() { $for part in 'abc'[4294967296..].fields() { println(part) } }
 fn overflow_condition() { $if 'abc'[4294967296..].starts_with('a') { println('bad') } }
 fn unsupported_condition() { $if 'abc'.repeat(1) == 'abc' { println('bad') } }
-fn main() { overflow_slice(); overflow_condition(); unsupported_condition() }
-", [loop_error, condition_error, condition_error])!
+fn parameter_shadow(route string) { $if route.starts_with('con') { panic('wrong') } }
+fn closure_shadow() { route := 'constant'; check := fn(route string) { $if route.starts_with('con') { panic('wrong') } }; check('runtime') }
+const route = 'constant'
+fn main() { overflow_slice(); overflow_condition(); unsupported_condition(); parameter_shadow('runtime'); closure_shadow() }
+", [loop_error, condition_error, condition_error, condition_error, condition_error])!
 }
 
 const comptime_route_data_source = "module route_data
@@ -327,9 +355,12 @@ fn C.getenv(&char) &char
 fn main() {
 	selected := unsafe { C.getenv(c"V_COMPTIME_STRING_CASE") }
 	if selected == unsafe { nil } { panic("missing compile-time string case") }
-	match unsafe { cstring_to_vstring(selected) } {
-		${branches.join('\n')}
-		else { panic("unknown compile-time string case") }
+	case_names := unsafe { cstring_to_vstring(selected) }
+	for name in case_names.split(",") {
+		match name {
+			${branches.join('\n\t\t\t')}
+			else { panic("unknown compile-time string case") }
+		}
 	}
 }
 '
@@ -340,112 +371,71 @@ fn main() {
 	return program
 }
 
-fn run_comptime_string_case(name string) !os.Result {
+fn run_comptime_string_cases(names ...string) !os.Result {
 	program := comptime_string_batch_program()!
-	return cmdexec.run_in_merged_with_env(program, [], '', {
-		'V_COMPTIME_STRING_CASE': name
+	run := cmdexec.run_in_merged_with_env(program, [], '', {
+		'V_COMPTIME_STRING_CASE': names.join(',')
 	})
+	assert run.exit_code == 0, '${names}: ${run.output}'
+	return run
 }
 
-fn test_comptime_string_constant_operands_keep_their_module_scope() {
-	for name in ['scope', 'alias_scope'] {
-		run := run_comptime_string_case(name)!
-		assert run.exit_code == 0, run.output
-	}
-}
-
-fn test_static_string_conditions_discard_unavailable_top_level_declarations() {
-	run := run_comptime_string_case('top_level')!
-	assert run.exit_code == 0, run.output
-}
-
-fn test_imported_guarded_constants_resolve_before_consumer_declarations() {
-	run := run_comptime_string_case('guard_order')!
-	assert run.exit_code == 0, run.output
+fn test_comptime_string_conditions_resolve_constants_in_their_scope() {
+	run_comptime_string_cases('scope', 'alias_scope', 'top_level', 'guard_order', 'restored_shadow',
+		'loop_shadow')!
 }
 
 fn test_immutable_local_string_sources_in_normal_function_blocks() {
-	run := run_comptime_string_case('immutable_local')!
-	assert run.exit_code == 0, run.output
+	run := run_comptime_string_cases('immutable_local')!
 	assert run.output.trim_space() == 'users\nposts', run.output
-}
-
-fn test_static_string_conditions_reject_runtime_shadows_of_constants() {
-	root := os.join_path(os.vtmp_dir(), 'comptime_string_runtime_shadow_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	for body in [
-		"fn check(route string) { \$if route.starts_with('con') { panic('wrong') } }\nfn main() { check('runtime') }",
-		"fn main() { mut route := 'first'; route = 'second'; \$if route.starts_with('con') { panic('wrong') } }",
-		"fn main() { route := 'constant'; check := fn(route string) { \$if route.starts_with('con') { panic('wrong') } }; check('runtime') }",
-	] {
-		path := os.join_path(root, 'main.v')
-		os.write_file(path, "const route = 'constant'\n${body}\n")!
-		result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-o',
-			os.join_path(root, 'shadow.c'), path])
-		assert result.exit_code != 0, result.output
-		assert !result.output.contains('C compilation error'), result.output
-		assert result.output.contains('cannot evaluate `\$if` condition')
-			|| result.output.contains('is mut and may have changed'), result.output
-	}
-	run := run_comptime_string_case('restored_shadow')!
-	assert run.exit_code == 0, run.output
 }
 
 fn test_scalar_import_guards_resolve_between_import_waves() {
 	root := os.join_path(os.vtmp_dir(), 'comptime_string_import_waves_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'config'))!
-	os.mkdir_all(os.join_path(root, 'broken'))!
-	os.mkdir_all(os.join_path(root, 'route_data'))!
+	accepted := os.join_path(root, 'accepted')
+	os.mkdir_all(accepted)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "import_waves" }')!
-	data_source := 'module route_data\npub const yes = true\npub const value = 3\n'
-	broken_path := os.join_path(root, 'broken/broken.v')
 	invalid_function := 'fn unused() { missing() }\n'
 	invalid_syntax := 'fn unused( { }\n'
-	// Distinct imports let the direct and nested guards exercise separate modules.
+	// Independent modules make the disabled and enabled guards share a build
+	// without giving either guard access to the other's constant.
 	for name, body in {
+		'config':               'pub const enabled = true\n'
+		'disabled_config':      'pub const enabled = false\n'
 		'broken_syntax':        invalid_syntax
 		'nested_broken':        invalid_function
 		'nested_broken_syntax': invalid_syntax
+		'route_data':           'pub const yes = true\npub const value = 3\n'
 		'nested_data':          'pub const yes = true\npub const value = 2\n'
+		'guarded_data':         r'import disabled_config as cfg
+$if cfg.enabled {
+ import broken
+}
+pub const yes = true
+pub const value = 3
+'
 	} {
 		module_dir := os.join_path(root, name)
 		os.mkdir_all(module_dir)!
 		os.write_file(os.join_path(module_dir, '${name}.v'), 'module ${name}\n${body}')!
 	}
-	path := os.join_path(root, 'main.v')
-	executable := os.join_path(root, 'selected${exe_suffix}')
-	saved_no_file_index := os.getenv('V3_NO_FILE_IDX')
-	defer { os.setenv('V3_NO_FILE_IDX', saved_no_file_index, true) }
-	for mode in ['parallel', 'serial', 'full_scan'] {
-		os.setenv('V3_NO_FILE_IDX', if mode == 'full_scan' { '1' } else { '' }, true)
-		mut args := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none']
-		if mode == 'serial' { args << '-no-parallel' }
-		args << ['-o', executable, path]
-		os.write_file(os.join_path(root, 'route_data/route_data.v'), data_source)!
-		os.write_file(os.join_path(root, 'config/config.v'), 'module config\npub const enabled = false\n')!
-		os.write_file(broken_path, 'module broken\n' + invalid_function)!
-		os.write_file(path, r"import config as cfg
-$if cfg.enabled {
+	os.mkdir_all(os.join_path(root, 'broken'))!
+	broken_path := os.join_path(root, 'broken', 'broken.v')
+	os.write_file(os.join_path(accepted, 'disabled.v'), r"import disabled_config as off
+$if off.enabled {
  import broken
  import broken_syntax
 }
 $if string is string {
- $if cfg.enabled {
+ $if off.enabled {
   import nested_broken
   import nested_broken_syntax
  }
 }
-fn main() { println('ok') }
+fn check_disabled() { println('ok') }
 ")!
-		disabled := os.exec(args)
-		assert disabled.exit_code == 0, '${mode}: ${disabled.output}'
-		disabled_run := os.exec([executable])
-		assert disabled_run.exit_code == 0 && disabled_run.output.trim_space() == 'ok', disabled_run.output
-
-		os.write_file(os.join_path(root, 'config/config.v'), 'module config\npub const enabled = true\n')!
-		os.write_file(path, r'import config as cfg
+	os.write_file(os.join_path(accepted, 'enabled.v'), r'import config as cfg
 $if cfg.enabled {
  import route_data as rd
 }
@@ -464,34 +454,56 @@ $if rd.yes {
 } $else {
  fn chosen() Unavailable { return missing() }
 }
-fn main() {
+fn check_enabled() {
  assert chosen() == 1
  assert chosen_nested() == 2
 }
 ')!
-		enabled := os.exec(args)
-		assert enabled.exit_code == 0, '${mode}: ${enabled.output}'
-		enabled_run := os.exec([executable])
-		assert enabled_run.exit_code == 0, enabled_run.output
+	os.write_file(os.join_path(accepted, 'later_guard.v'), r"$if selected.starts_with('y') {
+ import guarded_data
+}
+$if int is int { const selected = 'yes' }
+fn check_later_guard() { assert guarded_data.value == 3 }
+")!
+	os.write_file(os.join_path(accepted, 'main.v'), 'fn main() {
+ check_disabled()
+ check_enabled()
+ check_later_guard()
+}
+')!
+	rejected := os.join_path(root, 'rejected.v')
+	os.write_file(rejected, r'import config as cfg
+$if string is string {
+ $if cfg.enabled {
+  import broken
+ }
+}
+fn main() {}
+')!
+	executable := os.join_path(root, 'selected${exe_suffix}')
+	mut probe := ComptimeGuardRuntime{ binary_base: os.join_path(root, 'selected') }
+	mut rejection_args := ['-no-retry-compilation', '-nocache', '-gc', 'none']
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			rejection_args << ['-d', 'glibc']
+		}
+	}
+	for mode in ['parallel', 'serial', 'full_scan'] {
+		environment := {
+			'V3_NO_FILE_IDX': if mode == 'full_scan' { '1' } else { '' }
+		}
+		flags := if mode == 'serial' { ['-no-parallel'] } else { []string{} }
+		os.write_file(broken_path, 'module broken\n' + invalid_function)!
+		output := probe.run(accepted, flags, environment, mode)!
+		assert output.trim_space() == 'ok', output
 
-		os.write_file(path, 'import config as cfg\n\$if string is string {\n \$if cfg.enabled {\n  import broken\n }\n}\nfn main() {}\n')!
+		// A syntax error stops the build before the checker can reject a call.
 		for body in [invalid_function, invalid_syntax] {
 			os.write_file(broken_path, 'module broken\n' + body)!
-			result := os.exec(args)
+			result := cmdexec.run_in_merged_with_env(@VEXE, [...rejection_args, ...flags, '-o',
+				executable, rejected], '', environment)
 			assert result.exit_code != 0, '${mode}: ${result.output}'
 			assert result.output.contains('broken.v'), result.output
 		}
-		os.write_file(os.join_path(root, 'config/config.v'), 'module config\npub const enabled = false\n')!
-		os.write_file(os.join_path(root, 'route_data/route_data.v'), data_source.replace('module route_data\n', 'module route_data\nimport config as cfg\n\$if cfg.enabled {\n import broken\n}\n'))!
-		os.write_file(path, "\$if selected.starts_with('y') {\n import route_data\n}\n\$if int is int { const selected = 'yes' }\nfn main() { assert route_data.value == 3 }\n")!
-		result := os.exec(args)
-		assert result.exit_code == 0, '${mode}: ${result.output}'
-		run := os.exec([executable])
-		assert run.exit_code == 0, run.output
 	}
-}
-
-fn test_comptime_string_loop_bindings_restore_outer_values_after_unrolling() {
-	run := run_comptime_string_case('loop_shadow')!
-	assert run.exit_code == 0, run.output
 }

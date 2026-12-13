@@ -107,6 +107,7 @@ Ordinary programs support the following constructs:
   global variables enabled with `-enable-globals`.
 - Integer, boolean, and string expressions; string interpolation; `print` and `println` for
   integers, booleans, strings, and enums.
+  Single-file builds support checked string slices and clamped slices using `#`.
 - `if`, `match`, loops, `break`, `continue`, function calls, and selected compile-time conditions.
 - Dynamic array literals such as `[1, 2, 3]` and `['a', 'b']`, with checked element access.
 - Map literals such as `{'a': 1}` with string, integer, or floating point keys, element lookup,
@@ -178,7 +179,9 @@ composite sum-type tests, integer and floating point interpolation formats, anon
 and closure captures, including fixed arrays captured by value. Mutable value captures retain
 their state across calls. Float formats support
 precision, width, left alignment, and the
-`f` suffix to retain trailing zeros. A single-file entry can select the same runtime with
+`f` suffix to retain trailing zeros. Widths and fixed-float precisions can also be read at run
+time, as in `${s:(width)}`, `${s:-(width)}` and `${x:(width).(precision)f}`; a negative width
+left-aligns. A single-file entry can select the same runtime with
 `-d fastc_real_builtin`. As with the C backend, a program file named on its own is compiled
 alone, while a test file also brings in the other files of its module.
 A test file entry (`foo_test.v`, `foo_test.c.v`, or an architecture-qualified one) always uses

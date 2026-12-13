@@ -1,0 +1,41 @@
+module main
+
+fn increment(mut count int) {
+	count++
+}
+
+fn decrement(mut count int) {
+	count--
+}
+
+fn counted_index(mut calls int, value int) int {
+	calls++
+	return value
+}
+
+fn main() {
+	mut count := 10
+	increment(mut count)
+	assert count == 11
+	decrement(mut count)
+	assert count == 10
+	mut groups := [][]int{}
+	groups << [1, 2]
+	groups << [3, 4]
+	groups[groups.len - 1][0]++
+	groups.last()[1]--
+	assert groups[1][0] == 4
+	assert groups[1][1] == 3
+	mut calls := 0
+	groups[counted_index(mut calls, 0)][counted_index(mut calls, 1)]++
+	assert calls == 2
+	assert groups[0][1] == 3
+	mut value := 42
+	mut pointer := &value
+	unsafe {
+		pointer++
+		pointer--
+	}
+	assert unsafe { *pointer } == 42
+	println("indexed mutation")
+}

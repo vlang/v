@@ -1,0 +1,28 @@
+module main
+
+import util
+
+struct Node {
+	x int
+}
+
+struct Handle {
+mut:
+	ptr  voidptr
+	node &Node = unsafe { nil }
+	cb   fn () = unsafe { nil }
+}
+
+struct Slots {
+	ptr  voidptr
+	node &Node
+	next voidptr
+}
+
+fn take(n &Node) int {
+	return n.x
+}
+
+fn is_null(p voidptr) bool {
+	return isnil(p)
+}

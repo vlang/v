@@ -87,6 +87,14 @@ static inline double __v_i128_to_f64(i128 a) {
 	return (double)a;
 }
 
+static inline float __v_u128_to_f32(u128 a) {
+	return (float)a;
+}
+
+static inline float __v_i128_to_f32(i128 a) {
+	return (float)a;
+}
+
 static inline u128 __v_u128_from_f64(double d) {
 	return (u128)d;
 }
@@ -571,6 +579,57 @@ static inline double __v_u128_to_f64(u128 a) {
 
 static inline double __v_i128_to_f64(i128 a) {
 	double v = __v_u128_to_f64(__v_u128_abs_of(a));
+	return (a.hi >> 63) != 0 ? -v : v;
+}
+
+/* Round directly to f32; going through f64 can round twice at a midpoint. */
+static inline float __v_u128_to_f32(u128 a) {
+	int bits;
+	int shift;
+	u64 keep;
+	bool guard;
+	bool sticky;
+	if (a.hi == 0) {
+		return (float)a.lo;
+	}
+	/* The count of significant bits, 65 to 128 here, so that the top 24 of them
+	 * are the ones a float can hold. */
+	bits = 128;
+	{
+		u64 top = a.hi;
+		while ((top >> 63) == 0) {
+			top <<= 1;
+			bits--;
+		}
+	}
+	shift = bits - 24;
+	if (shift >= 64) {
+		/* Everything below the kept bits is in the low limb, plus `shift - 64`
+		 * bits of the high one. */
+		int dropped = shift - 64;
+		if (dropped == 0) {
+			keep = a.hi;
+			guard = (a.lo >> 63) != 0;
+			sticky = (a.lo & 0x7fffffffffffffffull) != 0;
+		} else {
+			keep = a.hi >> dropped;
+			guard = ((a.hi >> (dropped - 1)) & 1) != 0;
+			sticky = (a.hi & ((((u64)1) << (dropped - 1)) - 1)) != 0 || a.lo != 0;
+		}
+	} else {
+		keep = (a.hi << (64 - shift)) | (a.lo >> shift);
+		guard = ((a.lo >> (shift - 1)) & 1) != 0;
+		sticky = (a.lo & ((((u64)1) << (shift - 1)) - 1)) != 0;
+	}
+	/* Round to nearest, ties to even, on the guard and sticky bits. */
+	if (guard && (sticky || (keep & 1) != 0)) {
+		keep++;
+	}
+	return (float)__v_u128_scale_pow2((double)keep, shift);
+}
+
+static inline float __v_i128_to_f32(i128 a) {
+	float v = __v_u128_to_f32(__v_u128_abs_of(a));
 	return (a.hi >> 63) != 0 ? -v : v;
 }
 

@@ -1,0 +1,8 @@
+module main
+@[c_extern]
+fn C.native_difference() C.ptrdiff_t
+fn main() {
+	difference := C.native_difference()
+	assert '${difference}' == '-15'
+	assert '${difference:05d}' == '-0015'
+}

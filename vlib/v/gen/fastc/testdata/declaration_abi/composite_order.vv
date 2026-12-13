@@ -1,0 +1,34 @@
+module main
+struct Owner {
+	mode Mode
+	permission Permission
+	packet Packet
+	cache CacheLine
+}
+struct Mode { backend Backend }
+struct Permission { backend PermissionBackend }
+interface Backend { read() int }
+interface PermissionBackend { allowed() bool }
+@[packed]
+struct Packet { tag u8 value u32 }
+@[aligned: 64]
+struct CacheLine { value u8 }
+struct Tail { value int }
+struct Value { value int }
+fn (value Value) read() int { return value.value }
+fn (value Value) allowed() bool { return value.value == 42 }
+fn main() {
+	owner := Owner{
+		mode: Mode{ backend: Value{ value: 42 } }
+		permission: Permission{ backend: Value{ value: 42 } }
+		packet: Packet{ tag: 7, value: 42 }
+		cache: CacheLine{ value: 9 }
+	}
+	assert owner.mode.backend.read() == 42
+	assert owner.permission.backend.allowed()
+	assert owner.packet.value == 42
+	assert owner.cache.value == 9
+	assert sizeof(Packet) == 5
+	assert sizeof(CacheLine) == 64
+	assert Tail{ value: 11 }.value == 11
+}

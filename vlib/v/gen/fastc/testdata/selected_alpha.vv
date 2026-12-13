@@ -1,0 +1,9 @@
+module alpha
+pub struct Value {
+pub:
+	number int
+}
+pub fn label() string { return "alpha" }
+pub fn make_value(number int) Value { return Value{number: number} }
+pub fn describe(value &Value) string { return "number=${value.number}" }
+fn hidden() int { return 99 }

@@ -1,15 +1,12 @@
 module types
 
-import os
 import v.parser
 import v.pref
 
 fn generic_variadic_inference_checker(source string) &TypeChecker {
-	path := os.join_path(os.vtmp_dir(), 'generic_variadic_inference_${os.getpid()}.v')
-	os.write_file(path, source) or { panic(err) }
-	defer { os.rm(path) or {} }
+	path := 'generic_variadic_inference.v'
 	mut p := parser.Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
+	a := p.parse_text(path, source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := TypeChecker.new(a)
 	tc.collect(a)

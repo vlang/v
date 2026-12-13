@@ -1,6 +1,5 @@
 module types
 
-import os
 import v.flat
 import v.parser
 import v.pref
@@ -46,20 +45,18 @@ fn update(mut holder Holder) {}
 fn main() { mut holder := Holder{}; lock holder.item { update(mut holder) } }',
 	]
 	for index, body in cases {
+		path := 'locked_base_guard_${index}.v'
+		source := 'module main\n${body}\n'
 		for scoped in [false, true] {
-			path := os.join_path(os.vtmp_dir(), 'locked_base_guard_${index}_${os.getpid()}.v')
-			os.write_file(path, 'module main
-' + body + '
-')!
 			mut p := parser.Parser.new(pref.new_preferences())
-			a := p.parse_file(path)
+			p.keep_source_texts = true
+			a := p.parse_text(path, source)
 			assert p.diagnostics.len == 0, '${index}: ${p.diagnostics}'
 			mut tc := TypeChecker.new(a)
 			tc.scope_parallel_check_workers = scoped
 			tc.collect(a)
 			_ = tc.check_semantics_opt(false)
 			assert tc.errors.len == [0, 0, 0, 2, 1, 1, 1, 1][index]
-			os.rm(path) or {}
 		}
 	}
 }

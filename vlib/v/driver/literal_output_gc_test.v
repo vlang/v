@@ -57,11 +57,12 @@ fn test_minimal_literal_output_supports_boehm_and_no_gc_runtime() {
 	assert input_uses_minimal_literal_output_builtin(source, prefs, false, false)
 }
 
-fn test_minimal_literal_output_builtin_keeps_collector_support_files() {
+fn test_minimal_literal_output_builtin_keeps_allocation_and_collector_support_files() {
 	for name in ['builtin_d_gcboehm.c.v', 'builtin_d_gcboehm_d_musl.c.v', 'gc_startup_d_gcboehm.c.v',
 		'gc_startup_d_v3_backend.v', 'array_d_gcboehm_opt.v', 'map_d_gcboehm_opt.v',
 		'builtin_notd_gcboehm.c.v', 'array_notd_gcboehm_opt.v', 'map_notd_gcboehm_opt.v',
-		'allocation.c.v', 'builtin_nix.c.v', 'segfault_handler_nix.c.v'] {
+		'allocation.c.v', 'arena_budget_notd_no_builtin_arena.c.v', 'arena_notd_no_builtin_arena.c.v',
+		'builtin_nix.c.v', 'segfault_handler_nix.c.v'] {
 		assert is_minimal_literal_output_builtin_file(os.join_path('builtin', name)), name
 	}
 	for name in ['float.c.v', 'vgc_d_vgc.c.v', 'gc_startup_d_vgc.c.v'] {

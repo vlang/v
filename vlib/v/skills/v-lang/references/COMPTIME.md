@@ -14,13 +14,59 @@ import inside one is safe.
 | --- | --- |
 | `$if` | choose code at compile time |
 | `$for` | unroll a loop at compile time |
+| `$comptime(expression)` | execute V code at compile time |
 | `$compile_error` | stop the build with a message |
 | `$compile_warn` | report without stopping |
 | `$embed_file` | inline a file's bytes or text |
 | `$tmpl` | render a template |
 | `$env` | read an environment variable |
 | `$d` | read a `-d name=value` define |
-| `$typeof`, `$sizeof`, `$isref`, `$isreftype`, `$isnil`, `$dump` | introspection |
+| `$res` | embed an Android resource |
+| `$pkgconfig` | query pkg-config |
+| `$typeof`, `$sizeof`, `$isreftype`, `$__offsetof`, `$dump` | aliases of `typeof`, `sizeof`, `isreftype`, `__offsetof`, `dump`; prefer those |
+
+## Execute ordinary V functions
+
+Use `$comptime(expression)` when a result must be computed during compilation. The regular compiler
+evaluates it without an additional flag. Runtime locals are not inputs to the evaluator. Put loops
+and mutation inside the evaluated function and pass constants. Compilation fails when evaluation
+fails; there is no runtime fallback.
+
+```v
+fn sum_to(n int) int {
+	mut total := 0
+	for i in 1 .. n + 1 {
+		total += i
+	}
+	return total
+}
+
+const total = $comptime(sum_to(10))
+
+fn main() {
+	assert total == 55
+}
+```
+
+`meta_reference_test.v` checks this example using the regular compiler. See
+[`doc/meta.md`](../../../../../doc/meta.md) for supported values and evaluation limits.
+
+Use ordinary formatted interpolation or `.str()` to build strings during meta evaluation.
+Arrays, maps, and default struct strings retain their runtime formatting, including nested
+values and pure V custom `str` methods. Widths and precisions must also be available at compile
+time. `meta_reference_test.v` compares a formatted aggregate report with its runtime result.
+
+Layout queries require a concrete target. Meta evaluation rejects empty aggregate layouts,
+including aggregates containing empty fields, because their size depends on the target C compiler.
+It also rejects layout queries for portable C output (`-os cross`).
+`meta_reference_test.v` checks both rejected forms.
+
+Do not use `-check-overflow` for programs containing compile-time requests; the compiler rejects
+this combination, including when the option comes from `VFLAGS`. `meta_reference_test.v` verifies
+these option errors.
+
+During compile-time evaluation, converting a type alias that implements `IError` to an interface
+produces a compilation error. `meta_reference_test.v` checks this for an alias of a struct.
 
 ## Built-in `$if` conditions
 
@@ -28,10 +74,37 @@ import inside one is safe.
 `ios`, `js`, `wasm32`, `tinyc`, `gc_boehm`, `gcc`, `clang`, `msvc`, `tcc`,
 `debug`, `prod`, and their negations with `!`.
 
+## Struct type checks
+
+Use `$if T is $struct` to select a concrete struct value. A pointer to a struct and an
+interface value, including `IError`, do not match.
+
+```v
+struct Item {
+	x int
+}
+
+fn kind[T](value T) string {
+	$if T is $struct {
+		return 'struct'
+	} $else {
+		return 'other'
+	}
+}
+
+fn main() {
+	item := Item{1}
+	assert kind(item) == 'struct'
+	assert kind(&item) == 'other'
+	assert kind(IError(none)) == 'other'
+}
+```
+
 ## Custom flags
 
-A flag you define needs the `?`. Without it, `$if` expects a builtin and a custom
-name silently fails to match — so your branch is dropped without a word.
+A flag you define needs the `?`. Without it, `$if my_feature {` reads the name as
+an identifier: it works while you build with `-d my_feature`, and the build fails
+with `undefined ident: my_feature` as soon as someone builds without it.
 
 ```v ignore
 // Enabled by: v -d my_feature
@@ -40,7 +113,8 @@ $if my_feature ? {
 }
 ```
 
-The V repo itself uses this: `v -d trace_checker`, `v -d v3`, `v -d tinyc`.
+The standard library uses this throughout, for example `$if trace_ssl ?` and
+`$if ownership ?`.
 
 ## Imports belong inside the $if
 
@@ -82,17 +156,18 @@ parameter.
 
 ## $embed_file
 
-`$embed_file` inlines a file as a compile-time constant. Without `-prod` it
-inlines the **path**, not the contents; with `-prod` it inlines the bytes. This is
-a documented difference and it bites people who test a build and ship a different
-one.
+`$embed_file` returns an `EmbedFileData`, not a string: call `.to_string()` or
+`.to_bytes()` for the contents. With `-prod` the bytes are inlined into the binary.
+Without it, the program reads the file from disk when the contents are first
+asked for, so a development build fails at run time if the file has moved. This
+bites people who test one build and ship the other.
 
 ```v ignore
-// -prod only: the contents
-const help_text = $embed_file('help.txt')
+const help = $embed_file('help.txt')
 
-// Always: the path
-const help_path = $embed_file('help.txt')
+fn main() {
+	println(help.to_string())
+}
 ```
 
 ## Verification

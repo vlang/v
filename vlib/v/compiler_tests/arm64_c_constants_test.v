@@ -11,6 +11,9 @@ fn test_arm64_linux_constants_and_c_helpers() ! {
 		source := os.join_path(root, 'main.c.v')
 		output := os.join_path(root, 'main')
 		os.write_file(os.join_path(root, 'helper.c'), 'int v_test_arm64_helper(void) { return 73; }\n')!
+		file := os.join_path(root, 'file')
+		os.write_file(file, 'data')!
+		os.symlink(file, os.join_path(root, 'link'))!
 		os.write_file(source, 'import os
 
 #flag @DIR/helper.o
@@ -25,12 +28,20 @@ fn main() {
 	result := os.exec(["/bin/sh", "-c", "printf native"])
 	assert result.exit_code == 0
 	assert result.output == "native"
+	root := os.args[1]
+	link := os.join_path(root, "link")
+	assert os.stat(root)!.get_filetype() == .directory
+	stat := os.stat(link)!
+	assert stat.get_filetype() == .regular
+	assert stat.size == 4
+	assert stat.nlink == 1
+	assert os.lstat(link)!.get_filetype() == .symbolic_link
 	println("native Linux ARM64 C helpers")
 }
 ')!
 		compiled := cmdexec.run(@VEXE, ['-b', 'arm64', '-nocache', '-o', output, source])
 		assert compiled.exit_code == 0, compiled.output
-		run := cmdexec.run_with_timeout(output, []string{}, 5000)
+		run := cmdexec.run_with_timeout(output, [root], 5000)
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'native Linux ARM64 C helpers', run.output
 	}

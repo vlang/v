@@ -3,14 +3,14 @@ import v.cmdexec
 
 const vexe = @VEXE
 
-fn test_skip_unused_prunes_generic_instantiations_and_imported_function_values() {
+fn test_skip_unused_prunes_generic_instantiations_and_keeps_runtime_dependencies() {
 	root := os.join_path(os.vtmp_dir(), 'v_skip_unused_generic_instantiations_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'route'))!
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, 'module main
+	pruning_program := 'module main
 
 import route
 
@@ -29,7 +29,7 @@ fn main() {
 	x := new[u32]()
 	assert x.len == 0
 }
-')!
+'
 	decoder := os.join_path(root, 'route', 'decoder.v')
 	os.write_file(decoder, 'module route
 import json2
@@ -49,16 +49,43 @@ pub fn unused() string {
 	return callback("unused")
 }
 ')!
+	// Keep the route decoder unreachable while exercising a different decoder.
+	program := pruning_program.replace_once('import route\n',
+		'import route\nimport crypto.subtle\nimport json2\nimport math.big\nimport time\n').replace_once('fn main() {\n',
+		'fn main() {\n\tif arguments().len > 1 {\n\t\tcheck_generic_dependencies()\n\t\treturn\n\t}\n').replace_once('assert x.len == 0\n}',
+		'assert x.len == 0\n\tcheck_runtime_dependencies()\n}') + '\n' +
+		runtime_dependency_functions() + '\n' + generic_dependency_functions()
+	os.write_file(source, program)!
 	binary := os.join_path(root, 'app' + $if windows { '.exe' } $else { '' })
-	build := cmdexec.run_in_merged_with_env(vexe, ['-w', '-keepc', '-o', binary, source],
+	mut build_args := ['-w', '-d', 'no_backtrace', '-keepc']
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			// Use the Ubuntu shard's GC mode and libc and omit the signal handler.
+			build_args << ['-gc', 'none', '-d', 'glibc', '-d', 'no_segfault_handler']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			build_args << ['-gc', 'none']
+			$if glibc ? {
+				build_args << '-glibc'
+			}
+		}
+	}
+	build_args << ['-o', binary, source]
+	build := cmdexec.run_in_merged_with_env(vexe, build_args,
 		os.getwd(), {
 			'VTMP': root
 		})
 	assert build.exit_code == 0, build.output
 	run := os.exec([binary])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '42', run.output
+	assert run.output.replace('\r\n', '\n').trim_space() == '42\ntrue\nx 2024\nt', run.output
 	compiled := read_retained_c(root)!
+	// The interface extension and struct method have the same name. The embedded
+	// optional payload's decoder is reached through comptime `$for field`.
+	assert compiled.contains('Elem__equal(')
+	assert compiled.contains('json2__decode_struct_key_T_')
+	assert compiled.contains('json2__check_required_struct_fields_T_')
+	os.write_file(source, pruning_program)!
 	serial := os.exec([vexe, '-w', '-no-parallel', '-o', '-', source])
 	assert serial.exit_code == 0, serial.output
 	for generated in [compiled, serial.output] {
@@ -88,20 +115,8 @@ fn read_retained_c(root string) !string {
 	return os.read_file(os.join_path(root, kept[0]))
 }
 
-fn test_skip_unused_keeps_interface_extensions_and_embedded_decode() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_skip_unused_runtime_dependencies_${os.getpid()}')
-	os.mkdir_all(tmp_dir) or { panic(err) }
-	defer {
-		os.rmdir_all(tmp_dir) or {}
-	}
-	source_path := os.join_path(tmp_dir, 'runtime_dependencies.v')
-	source := [
-		'module main',
-		'',
-		'import crypto.subtle',
-		'import json2',
-		'import time',
-		'',
+fn runtime_dependency_functions() string {
+	return [
 		'interface Elem {}',
 		'',
 		'struct Thing {}',
@@ -134,6 +149,33 @@ fn test_skip_unused_keeps_interface_extensions_and_embedded_decode() {
 		'\tprintln(h.ok())',
 		'}',
 		'',
+		'// The mutable interface call must keep the method and its helper (#27404).',
+		'interface Visitor {',
+		'\tvisit()',
+		'}',
+		'',
+		'struct Han {',
+		'mut:',
+		'\tn int',
+		'}',
+		'',
+		'fn helper(s string) {',
+		'\tprintln(s)',
+		'}',
+		'',
+		'fn (mut h Han) visit() {',
+		"\thelper('t')",
+		'}',
+		'',
+		'fn run(mut v Visitor) {',
+		'\tv.visit()',
+		'}',
+		'',
+		'fn check_mutable_interface_dispatch() {',
+		'\tmut h := Han{}',
+		'\trun(mut h)',
+		'}',
+		'',
 		'struct Meta {',
 		'\tcreated_at ?time.Time',
 		'}',
@@ -152,55 +194,29 @@ fn test_skip_unused_keeps_interface_extensions_and_embedded_decode() {
 		"\tprintln('\${r.name} \${created.year}')",
 		'}',
 		'',
-		'fn main() {',
+		'fn check_runtime_dependencies() {',
 		'\tcheck_interface_extension()',
 		'\tcheck_embedded_decode()',
+		'\tcheck_mutable_interface_dispatch()',
 		'}',
 	].join('\n')
-	os.write_file(source_path, source) or { panic(err) }
-	binary_path := os.join_path(tmp_dir, 'runtime_dependencies' + $if windows { '.exe' } $else { '' })
-	build := cmdexec.run_in_merged_with_env(vexe, ['-keepc', '-o', binary_path, source_path],
-		os.getwd(), {
-			'VTMP': tmp_dir
-		})
-	assert build.exit_code == 0, build.output
-	// The interface extension and the struct method share the name `equal`. The
-	// generated C must keep them apart for the program to build and run.
-	generated := read_retained_c(tmp_dir)!
-	assert generated.contains('Elem__equal(')
-	// The embedded optional payload's decoder is reached through comptime `$for field`.
-	assert generated.contains('json2__decode_struct_key_T_')
-	assert generated.contains('json2__check_required_struct_fields_T_')
-	run := os.exec([binary_path])
-	assert run.exit_code == 0, run.output
-	assert run.output.replace('\r\n', '\n').trim_space() == 'true\nx 2024', run.output
 }
 
-fn test_skip_unused_keeps_generic_closure_and_iterator_dependencies() ! {
-	// `__offsetof` must keep the struct instantiations it references (#27283).
-	// A `for in` over a generic iterator instantiation (e.g. `Range[big.Integer]`)
-	// must emit the matching `next` instantiation, even when other code calls
-	// methods on a different instantiation of the same generic struct directly
-	// (e.g. `iter.next()` on a `Range[int]`, #27147).
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v_skip_unused_generic_dependencies_${os.getpid()}')
-	os.mkdir_all(tmp_dir)!
-	defer { os.rmdir_all(tmp_dir) or {} }
-	source_path := os.join_path(tmp_dir, 'generic_dependencies.v')
-	binary_path := os.join_path(tmp_dir, 'generic_dependencies')
-	source := [
-		'module main',
-		'',
-		'import math.big',
-		'',
-		'struct Holder[T] {',
+// The shared executable links these compile-only probes. Its usual run covers
+// the runtime dependency checks above.
+fn generic_dependency_functions() string {
+	// The offsetof expressions keep the referenced layouts (#27283).
+	// The big-integer iterator needs its own next despite the direct int call (#27147).
+	return [
+		'struct GenericHolder[T] {',
 		'\tdata []T',
 		'}',
 		'',
-		'fn (h &Holder[T]) nmap[T](others []&Holder[T], f fn ([]T) T) T {',
+		'fn (h &GenericHolder[T]) nmap[T](others []&GenericHolder[T], f fn ([]T) T) T {',
 		'\treturn f([h.data[0], others[0].data[0]])',
 		'}',
 		'',
-		'fn (a &Holder[T]) subtract[T](b &Holder[T]) T {',
+		'fn (a &GenericHolder[T]) subtract[T](b &GenericHolder[T]) T {',
 		'\treturn a.nmap([b], fn [T] (xs []T) T {',
 		'\t\tx := xs[0]',
 		'\t\ty := xs[1]',
@@ -213,8 +229,8 @@ fn test_skip_unused_keeps_generic_closure_and_iterator_dependencies() ! {
 		'}',
 		'',
 		'fn unused_string() {',
-		"\ta := &Holder[string]{data: ['abc']}",
-		"\tb := &Holder[string]{data: ['b']}",
+		"\ta := &GenericHolder[string]{data: ['abc']}",
+		"\tb := &GenericHolder[string]{data: ['b']}",
 		'\tprintln(a.subtract(b))',
 		'}',
 		'',
@@ -251,9 +267,9 @@ fn test_skip_unused_keeps_generic_closure_and_iterator_dependencies() ! {
 		'\treturn Range[T]{start: start, end: end, step: step, cur: start}',
 		'}',
 		'',
-		'fn main() {',
-		'\ta := &Holder[int]{data: [1]}',
-		'\tb := &Holder[int]{data: [2]}',
+		'fn check_generic_dependencies() {',
+		'\ta := &GenericHolder[int]{data: [1]}',
+		'\tb := &GenericHolder[int]{data: [2]}',
 		'\tprintln(a.subtract(b))',
 		'\tprintln(off[int]())',
 		'\tprintln(off[string]())',
@@ -266,7 +282,4 @@ fn test_skip_unused_keeps_generic_closure_and_iterator_dependencies() ! {
 		'\t}',
 		'}',
 	].join('\n')
-	os.write_file(source_path, source)!
-	result := os.exec([vexe, '-d', 'no_backtrace', '-o', binary_path, source_path])
-	assert result.exit_code == 0, result.output
 }

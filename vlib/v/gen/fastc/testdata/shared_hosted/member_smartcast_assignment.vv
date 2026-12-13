@@ -1,0 +1,132 @@
+module main
+
+type Val = int | string
+
+struct Foo {
+	x int
+}
+
+struct Inner {
+mut:
+	w Val
+}
+
+type Any = Foo | int
+
+type Node = Inner | int
+
+struct Box {
+mut:
+	v Val
+	a Any
+	n Node
+}
+
+fn set(mut b Box) {
+	if mut b.v is int {
+		b.v = -1
+	}
+}
+
+fn set_string(mut b Box) {
+	if mut b.v is int {
+		b.v = "x"
+	}
+}
+
+fn set_struct(mut b Box) {
+	if mut b.a is Foo {
+		b.a = Foo{
+			x: b.a.x + 10
+		}
+	}
+}
+
+fn match_set(mut b Box) {
+	match mut b.v {
+		int {
+			b.v = b.v * 10
+		}
+		string {
+			b.v = b.v.len
+		}
+	}
+}
+
+fn nested_set(mut b Box) {
+	if mut b.n is Inner {
+		if b.n.w is int {
+			b.n.w = b.n.w + 1
+		}
+	}
+}
+
+fn expr_set(mut b Box) int {
+	return if mut b.v is int {
+		b.v = 42
+		1
+	} else {
+		0
+	}
+}
+
+fn count_up(mut b Box) int {
+	mut n := 0
+	for b.v is int && b.v < 5 {
+		n++
+		b.v = b.v + 1
+	}
+	return n
+}
+
+fn show(b Box) string {
+	v := match b.v {
+		int { "int ${b.v}" }
+		string { "string ${b.v}" }
+	}
+	a := match b.a {
+		Foo { "Foo ${b.a.x}" }
+		int { "int ${b.a}" }
+	}
+	w := match b.n {
+		Inner {
+			match b.n.w {
+				int { "w ${b.n.w}" }
+				string { "w ${b.n.w}" }
+			}
+		}
+		int {
+			"n ${b.n}"
+		}
+	}
+	return v + " " + a + " " + w
+}
+
+fn main() {
+	mut b := Box{
+		v: 3
+		a: Foo{
+			x: 1
+		}
+		n: Inner{
+			w: 5
+		}
+	}
+	snapshot := b
+	set(mut b)
+	set_struct(mut b)
+	nested_set(mut b)
+	println(show(b))
+	println(show(snapshot))
+	set_string(mut b)
+	println(show(b))
+	match_set(mut b)
+	println(show(b))
+	match_set(mut b)
+	println(show(b))
+	println(expr_set(mut b))
+	println(show(b))
+	b.v = 1
+	println(count_up(mut b))
+	println(show(b))
+}

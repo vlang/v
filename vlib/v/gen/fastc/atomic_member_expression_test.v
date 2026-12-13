@@ -1,7 +1,5 @@
 module fastc
 
-import os
-import v.cmdexec
 import v.flat
 import v.pref
 import v.scanner
@@ -218,57 +216,4 @@ fn test_fastc_atomic_direct_member_rejections_leave_parser_semantics_unchanged()
 	assert !translated.try_read_atomic_expression(stops, false, true).found
 	mut stopped := fastc_atomic_member_parser('value.count;')
 	assert !stopped.try_read_atomic_expression([token.Token.dot, .semicolon], false, true).found
-}
-
-fn test_fastc_atomic_direct_member_returns_and_destination_coercions_execute() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_atomic_members_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-struct Payload { count int }
-struct Holder {
-	item Payload
-	items []int
-}
-interface Scored { score() int }
-fn (p Payload) score() int { return p.count }
-fn read_holder(h &Holder) Payload { return h.item }
-fn read_items(h &Holder) []int { return h.items }
-fn read_mut(mut h Holder) int { return h.item.count }
-fn read_score(h &Holder) Scored { return h.item }
-fn read_optional(h &Holder) ?Payload { return h.item }
-fn array_len(values []int) int { return values.len }
-fn string_len(value string) int { return value.len }
-fn main() {
-	mut holder := Holder{item: Payload{count: 12}, items: [3, 4]}
-	payload := read_holder(&holder)
-	assert payload.count == 12
-	assert read_mut(mut holder) == 12
-	returned_items := read_items(&holder)
-	assert returned_items[1] == 4
-	score := read_score(&holder)
-	assert score.score() == 12
-	optional := read_optional(&holder) or { panic("missing") }
-	assert optional.count == 12
-	assert array_len(holder.items) == 2
-	assert string_len("plain") == 5
-}
-') or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.backend = 'fastc'
-	prefs.ccompiler = 'clang'
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	c_source := generate_files([root], prefs) or { panic(err) }
-	c_path := os.join_path(root, 'main.c')
-	program := os.join_path(root, 'program')
-	os.write_file(c_path, c_source) or { panic(err) }
-	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-O2', '-o', program, c_path])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
 }

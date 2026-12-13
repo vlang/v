@@ -175,7 +175,14 @@ def validate(entries):
             continue
         if path.name in known or path in LANE_WORKFLOWS.values():
             continue
-        if re.search(r"(?m)^  push:\s*$", path.read_text(encoding="utf-8")):
+        push = re.search(r"(?m)^  push:[ \t]*$(?:\n    branches: \[([^\n]*)\]$)?",
+                         path.read_text(encoding="utf-8"))
+        if not push:
+            continue
+        # A standalone push workflow must list literal branches outside master.
+        branches = [branch.strip() for branch in (push[1] or "").split(",")]
+        if any(branch == "master" or not re.fullmatch(r"[a-zA-Z0-9_./-]+", branch)
+               for branch in branches):
             raise ValueError(f"ungated master-push workflow: {path.name}")
     # The portability caller adds the shared gate to both bootstrap workflows
     # and the called suites.

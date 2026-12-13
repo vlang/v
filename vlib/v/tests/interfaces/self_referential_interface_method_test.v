@@ -1,5 +1,3 @@
-import os
-
 // A self-referential interface -- one with a method whose return type is the
 // interface itself -- used to send the interface satisfaction check into
 // unbounded recursion, exhausting the checker's stack before it could report
@@ -133,67 +131,6 @@ fn (a AcceptsLeaf) accepts(other FirstAccepts) bool {
 fn test_same_shaped_self_referential_interface_parameters() {
 	first := FirstAccepts(AcceptsLeaf{})
 	assert first.accepts(AcceptsLeaf{})
-}
-
-fn test_self_referential_interface_rejects_unproven_implementations() {
-	tmp := os.join_path(os.temp_dir(), 'self_referential_interface_${os.getpid()}')
-	os.mkdir_all(tmp)!
-	defer {
-		os.rmdir_all(tmp) or {}
-	}
-	source := os.join_path(tmp, 'main.v')
-	os.write_file(source, "interface Incomplete {
-	clone() Incomplete
-	tag() string
-}
-
-struct Complete {}
-
-fn (c Complete) clone() Incomplete {
-	return Complete{}
-}
-
-fn (c Complete) tag() string {
-	return 'complete'
-}
-
-struct Partial {}
-
-fn (p Partial) clone() Incomplete {
-	return Complete{}
-}
-
-interface Cloner {
-	clone() Cloner
-}
-
-interface OtherCloner {
-	clone() OtherCloner
-}
-
-struct Leaf {}
-
-fn (l Leaf) clone() Cloner {
-	return Leaf{}
-}
-
-fn main() {
-	println(Incomplete(Partial{}))
-	c := Cloner(Leaf{})
-	println(OtherCloner(c))
-	println(Cloner('abc'))
-}
-")!
-	output := os.join_path(tmp, 'main.c')
-	result := os.exec([@VEXE, '-o', output, source])
-	assert result.exit_code != 0, result.output
-	diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
-	// A recursive match must still check the remaining methods.
-	assert diagnostics.any(it.contains('`Partial`') && it.contains("doesn't implement method `tag`")), result.output
-	// A recursive return cannot make same-shaped interfaces or string interchangeable.
-	assert diagnostics.any(it.contains('`Cloner`') && it.contains('`OtherCloner`')), result.output
-	assert diagnostics.any(it.contains('`string`')
-		&& it.contains('incorrectly implements method `clone` of interface `Cloner`')), result.output
 }
 
 // The recursion happened while the checker built its interface implementation

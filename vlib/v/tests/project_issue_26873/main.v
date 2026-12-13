@@ -8,4 +8,5 @@ fn main() {
 	assert sum_type_count() == 2
 	assert make_options(path: project_root).path == project_root
 	assert header_comment_ok() == 1
+	check_private_c_redeclarations()
 }

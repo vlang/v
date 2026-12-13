@@ -224,6 +224,9 @@ maps and maps held in `Any`, and to compact, pretty, and appended output.
 
 #### decode[T]
 
+For standard JSON, `decode`, `decode_standard` and `decode_reuse` require one top-level value.
+Only whitespace may follow it. For example, `null` is valid and `null]` returns a syntax error.
+
 `decode_standard[T](text, options)` decodes standard JSON without generating a JSON5
 decoder for `T`. Use it for HTTP APIs, protocol messages and other standard JSON input
 to reduce generated code. It keeps the same lenient defaults and `strict: true` type
@@ -440,6 +443,29 @@ fn main() {
 
 `json2` has a separate `Null` type for differentiating an undefined value and a null value.
 To verify that the field you're accessing is a `Null`, use `[typ] is json2.Null`.
+
+`json2.Null` also encodes as `null` inside a user sum type, without a `_type` tag.
+Decoding `null` into a sum type containing `json2.Null` selects that variant. An unset
+optional struct field is omitted, while a field set to a sum type's `Null` variant
+is included as `null`:
+
+```v
+import json2
+
+type NullOrText = json2.Null | string
+
+struct Patch {
+	name ?NullOrText
+	nick ?NullOrText
+	bio  ?NullOrText
+}
+
+assert json2.encode(Patch{
+	name: NullOrText(json2.null)
+	nick: NullOrText('x')
+}) == '{"name":null,"nick":"x"}'
+assert json2.decode[NullOrText]('null')! is json2.Null
+```
 
 ```v ignore
 fn (mut p Person) from_json(f json2.Any) {

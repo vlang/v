@@ -1827,19 +1827,30 @@ struct FastcEnumShorthandRewrite {
 	enum_shorthand_type u32
 }
 
-fn (mut g Parser) rewrite_contextual_enum_shorthand(expression_tokens []FastcExpressionToken, expected_struct_field_type_source_id u32, input_piece string, input_enum_shorthand_type_source_id u32) FastcEnumShorthandRewrite {
+fn (mut g Parser) rewrite_contextual_enum_shorthand(input_expression_tokens []FastcExpressionToken, expected_struct_field_type_source_id u32, input_piece string, input_enum_shorthand_type_source_id u32) FastcEnumShorthandRewrite {
 	mut piece := input_piece
+	// `conv((.x))` takes its context from the call as `conv(.x)` does.
+	expression_tokens := fastc_without_argument_grouping_parens(input_expression_tokens)
 	mut enum_shorthand_type := input_enum_shorthand_type_source_id
 
 	// `.member` right after a value would be a field access, but after a binary flag
 	// operator (`~Show.zero() ^ .name`, `a | .b`) it is an enum-shorthand operand, which
 	// fastc_token_is_prefix_operator misses (it inspects the token BEFORE the operator).
-	mut contextual_type := if expected_struct_field_type_source_id != 0 {
+	// Inside a call's parentheses the shorthand is that argument and names a member of the
+	// parameter's type, never of the type the enclosing value is assigned or returned as
+	// (`b = if c { conv(.x) } else { .y }`); an argument whose type is unknown gets no context.
+	// A `(` after a `)` or `]` is a call too: `(conv)(.x)`, `mk()(.x)`, `fs[0](.x)`.
+	open := fastc_innermost_open_index(expression_tokens)
+	is_call_argument := open > 0 && expression_tokens[open].tok == .lpar
+		&& expression_tokens[open - 1].tok in [.name, .rpar, .rsbr]
+	mut contextual_type := if is_call_argument {
+		g.expected_call_argument_type(expression_tokens)
+	} else if expected_struct_field_type_source_id != 0 {
 		expected_struct_field_type_source_id
 	} else {
 		g.expected_expression_type
 	}
-	if contextual_type == 0 {
+	if contextual_type == 0 && !is_call_argument {
 		mut assignment_depth := 0
 		for i, assignment_token in expression_tokens[..expression_tokens.len - 1] {
 			if assignment_token.tok in [.lpar, .lsbr, .lcbr] {
@@ -1925,7 +1936,8 @@ struct FastcInlineComptimeResult {
 }
 
 fn (mut g Parser) read_inline_comptime_expression(mut result strings.Builder, mut expression_tokens []FastcExpressionToken) !FastcInlineComptimeResult {
-	if g.tok == .dollar && (g.dollar_keyword_is('embed_file') || g.dollar_keyword_is('zero')) {
+	if g.tok == .dollar
+		&& (g.dollar_keyword_is('embed_file') || g.dollar_keyword_is('zero') || g.dollar_keyword_is('new')) {
 		value := g.read_comptime_if_expression()!
 		value_type := g.last_expression_type
 		if result.len > 0 && fastc_needs_space(result.last(), value) {
@@ -2038,6 +2050,12 @@ fn (mut g Parser) read_inline_comptime_expression(mut result strings.Builder, mu
 struct FastcTransparentBlockResult {
 	handled                 bool
 	unsafe_expression_depth int
+}
+
+// fastc_is_operator_token reports whether tok is an infix or prefix operator, so a
+// transparent block next to it must keep its value grouped.
+fn fastc_is_operator_token(tok token.Token) bool {
+	return tok.is_infix() || tok.is_prefix()
 }
 
 fn (mut g Parser) read_transparent_expression_block(previous_token token.Token, brace_depth int, input_unsafe_expression_depth int, mut unsafe_open_brace_depths []int) !FastcTransparentBlockResult {
@@ -2489,7 +2507,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 	// `$embed_file(...).to_string()` may be continued by a member chain, even on the
 	// following lines (`.replace(...)`), so it is read as the first operand below.
 	if prefix == '' && g.tok == .dollar && !g.dollar_keyword_is('embed_file')
-		&& !g.dollar_keyword_is('zero') {
+		&& !g.dollar_keyword_is('zero') && !g.dollar_keyword_is('new') {
 		return g.read_comptime_if_expression()!
 	}
 	if prefix == '' && g.tok == .key_spawn {
@@ -2557,10 +2575,13 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 	// The brace_depth at which each still-open unsafe/lock block was opened, so a `}` is matched
 	// to the innermost open construct (a nested struct literal vs. the unsafe block itself).
 	mut unsafe_open_brace_depths := []int{}
-	// Where the outermost transparent unsafe block began in `result` and
-	// `expression_tokens`, so a member access after its `}` can group its value.
-	mut unsafe_block_result_start := -1
-	mut unsafe_block_token_start := 0
+	// One entry per still-open transparent block: where its value began in `result` and
+	// `expression_tokens`. Inserted parens only land at or after the innermost start, so
+	// the enclosing starts stay valid.
+	mut unsafe_block_result_starts := []int{}
+	mut unsafe_block_token_starts := []int{}
+	// true when an open block follows an operator, so its value is an operand.
+	mut unsafe_block_operand_flags := []bool{}
 	mut struct_types := []u32{}
 	mut struct_depths := []int{}
 	mut struct_paren_depths := []int{}
@@ -2676,29 +2697,37 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 			opening_depth := unsafe_expression_depth
 			transparent := g.read_transparent_expression_block(previous_token, brace_depth, unsafe_expression_depth, mut unsafe_open_brace_depths)!
 			unsafe_expression_depth = transparent.unsafe_expression_depth
-			if opening_depth == 0 && unsafe_expression_depth > 0 {
-				unsafe_block_result_start = result.len
-				unsafe_block_token_start = expression_tokens.len
+			if unsafe_expression_depth > opening_depth {
+				unsafe_block_result_starts << result.len
+				unsafe_block_token_starts << expression_tokens.len
+				unsafe_block_operand_flags << fastc_is_operator_token(previous_token)
 			}
 			if transparent.handled {
-				if opening_depth > 0 && unsafe_expression_depth == 0 && g.tok == .dot
-					&& unsafe_block_result_start >= 0 && unsafe_block_result_start <= result.len
-					&& unsafe_block_token_start <= expression_tokens.len {
+				// A closed block is grouped before `.`, `[`, any operator, and when it was
+				// opened as an operand, so its value keeps its grouping in every position.
+				if unsafe_expression_depth < opening_depth && unsafe_block_result_starts.len > 0
+					&& (g.tok == .dot || g.tok == .lsbr || fastc_is_operator_token(g.tok) || unsafe_block_operand_flags.last()) {
 					// `unsafe { *y }.a`: a transparent block adds no parens, so its
-					// prefix `*` would bind to `y.a`. Group the block's value first.
-					block_source := result.str()
-					result = strings.new_builder(64)
-					result.write_string(block_source[..unsafe_block_result_start])
-					result.write_string('(')
-					result.write_string(block_source[unsafe_block_result_start..])
-					result.write_string(')')
-					expression_tokens.insert(unsafe_block_token_start, FastcExpressionToken{ tok: .lpar, lit: '(' })
-					expression_tokens << FastcExpressionToken{ tok: .rpar, lit: ')' }
-					previous_token = .rpar
-					previous_lit = ')'
+					// prefix `*` would bind to `y.a`. Group the closed block's value first.
+					result_start := unsafe_block_result_starts.last()
+					token_start := unsafe_block_token_starts.last()
+					if result_start <= result.len && token_start <= expression_tokens.len {
+						block_source := result.str()
+						result = strings.new_builder(64)
+						result.write_string(block_source[..result_start])
+						result.write_string('(')
+						result.write_string(block_source[result_start..])
+						result.write_string(')')
+						expression_tokens.insert(token_start, FastcExpressionToken{ tok: .lpar, lit: '(' })
+						expression_tokens << FastcExpressionToken{ tok: .rpar, lit: ')' }
+						previous_token = .rpar
+						previous_lit = ')'
+					}
 				}
-				if unsafe_expression_depth == 0 {
-					unsafe_block_result_start = -1
+				if unsafe_expression_depth < opening_depth && unsafe_block_result_starts.len > 0 {
+					unsafe_block_result_starts.delete_last()
+					unsafe_block_token_starts.delete_last()
+					unsafe_block_operand_flags.delete_last()
 				}
 				continue
 			}
@@ -3157,7 +3186,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 				expected_struct_field_type = u32(0)
 			}
 			piece = '.${piece}'
-		} else if g.selfhost && g.tok == .dot && (fastc_token_is_prefix_operator(expression_tokens, expression_tokens.len - 1) || (expression_tokens.len > 0 && expression_tokens.last().tok in [
+		} else if g.tok == .dot && (fastc_token_is_prefix_operator(expression_tokens, expression_tokens.len - 1) || (expression_tokens.len > 0 && expression_tokens.last().tok in [
 			.xor,
 			.pipe,
 			.amp,
@@ -3165,7 +3194,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 			enum_rewrite := g.rewrite_contextual_enum_shorthand(expression_tokens, expected_struct_field_type, piece, enum_shorthand_type)
 			piece = enum_rewrite.piece
 			enum_shorthand_type = enum_rewrite.enum_shorthand_type
-		} else if g.selfhost && enum_shorthand_type != 0 && (g.tok == .name || g.tok.is_keyword()) {
+		} else if enum_shorthand_type != 0 && (g.tok == .name || g.tok.is_keyword()) {
 			piece = '${flat.source_type_name(fastc_trim_pointer_type(enum_shorthand_type))}__${g.lit}'
 			expression_tokens[expression_tokens.len - 1].typ = enum_shorthand_type
 			enum_shorthand_type = u32(0)
@@ -3866,6 +3895,29 @@ fn fastc_c_literal_end(source string, start int) int {
 		i++
 	}
 	return source.len
+}
+
+// fastc_without_argument_grouping_parens drops the grouping `(`s just before an enum shorthand's
+// `.` (the last token) when they wrap a whole call argument: `conv((.x` and `c2(a, ((.x` become
+// `conv(.x` and `c2(a, .x`. A `(` after a name, `)` or `]` is a call and stays; any other
+// placement (`[(.x`, `a == (.x`, `-(.x`, an expression that starts with `(`) is returned as is.
+fn fastc_without_argument_grouping_parens(tokens []FastcExpressionToken) []FastcExpressionToken {
+	mut start := tokens.len - 1
+	for start > 0 && tokens[start - 1].tok == .lpar
+		&& (start == 1 || tokens[start - 2].tok !in [.name, .rpar, .rsbr]) {
+		start--
+	}
+	if start == tokens.len - 1 || start == 0 || tokens[start - 1].tok !in [.lpar, .comma] {
+		return tokens
+	}
+	mut kept := tokens[..start].clone()
+	call_open := fastc_innermost_open_index(kept)
+	if call_open <= 0 || kept[call_open].tok != .lpar
+		|| kept[call_open - 1].tok !in [.name, .rpar, .rsbr] {
+		return tokens
+	}
+	kept << tokens[tokens.len - 1]
+	return kept
 }
 
 // fastc_innermost_open_index returns the index of the innermost unclosed `(`, `[` or `{`, or -1.

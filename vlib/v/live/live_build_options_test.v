@@ -25,15 +25,17 @@ fn main() { assert value() == 42; println("ok") }
 	options := ['-cc', 'clang', '-prod', '-gc', 'none', '-d', 'live_build_option', '-path',
 		os.join_path(root, 'modules') + '|@vlib|@vmodules', '-cflags', '-DLIVE_BUILD_OPTIONS=1',
 		'-ldflags', '-lm', '-live']
-	generated := os.join_path(root, 'program.c')
-	codegen := cmdexec.run(@VEXE, [...options, '-o', generated, source])
-	assert codegen.exit_code == 0, codegen.output
-	c_source := os.read_file(generated)!
+	build := cmdexec.run_in_merged_with_env(@VEXE, [...options, '-keepc', '-o', program, source],
+		'', {
+			'VTMP': root
+		})
+	assert build.exit_code == 0, build.output
+	retained := os.ls(root)!.filter(it.starts_with('program.') && it.ends_with('.tmp.c'))
+	assert retained.len == 1, retained.str()
+	c_source := os.read_file(os.join_path(root, retained[0]))!
 	for flag in ['live_build_option', '-prod', '-gc', '-path', 'LIVE_BUILD_OPTIONS=1', '-ldflags'] {
 		assert c_source.contains(flag), flag
 	}
-	build := cmdexec.run(@VEXE, [...options, '-o', program, source])
-	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'ok', run.output

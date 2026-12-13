@@ -63,6 +63,7 @@ fn (c &Checker) visit(value &ast.Value) ! {
 			c.check_date(value)!
 		}
 		ast.Time {
+			c.check_local_time(value)!
 			c.check_time(value)!
 		}
 		else {}
@@ -358,7 +359,7 @@ fn (c &Checker) check_date_time(dt ast.DateTime) ! {
 		// Simulate a time offset if it's missing then it can be checked. Already toml supports local time and rfc3339 don't.
 		mut has_time_offset := false
 		for ch in lit#[19..] {
-			if ch in [u8(`-`), `+`, `Z`] {
+			if ch in [u8(`-`), `+`, `Z`, `z`] {
 				has_time_offset = true
 				break
 			}
@@ -376,6 +377,16 @@ fn (c &Checker) check_date_time(dt ast.DateTime) ! {
 	} else {
 		return error(@MOD + '.' + @STRUCT + '.' + @FN +
 			' "${lit}" is not a valid RFC 3339 Date-Time format string in ...${c.excerpt(dt.pos)}...')
+	}
+}
+
+// check_local_time returns an error if the standalone time `t` has a time zone offset.
+// check_time also checks the time part of a date-time, where an offset is valid, so the
+// rule for local times is checked separately.
+fn (c &Checker) check_local_time(t ast.Time) ! {
+	if t.text.contains_any('+-Zz') {
+		return error(@MOD + '.' + @STRUCT + '.' + @FN +
+			' "${t.text}" is a local time and can not have a time zone offset in ...${c.excerpt(t.pos)}...')
 	}
 }
 
@@ -474,7 +485,7 @@ fn (c &Checker) check_time(t ast.Time) ! {
 	// Simulate a time offset if it's missing then it can be checked. Already toml supports local time and rfc3339 don't.
 	mut has_time_offset := false
 	for ch in parts[0]#[8..] {
-		if ch in [u8(`-`), `+`, `Z`] {
+		if ch in [u8(`-`), `+`, `Z`, `z`] {
 			has_time_offset = true
 			break
 		}
@@ -577,7 +588,7 @@ fn (c &Checker) check_quoted_escapes(q ast.Quoted) ! {
 				// Long type Unicode (\UXXXXXXXX) is a maximum of 10 chars: '\' + 'U' + 8 hex characters
 				// we pass in 10 characters from the `u`/`U` which is the longest possible sequence
 				// of 9 chars plus one extra.
-				if s.remaining() >= 10 {
+				if s.remaining() >= 11 {
 					pos := s.state().pos
 					c.check_unicode_escape(s.text[pos..pos + 11]) or {
 						st := s.state()

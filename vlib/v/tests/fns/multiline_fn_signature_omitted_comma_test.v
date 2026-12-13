@@ -1,13 +1,21 @@
-import os
+// Preserve the omitted commas in the signatures and call below.
+// vfmt off
+fn multiline_greet(
+	salutation string
+	name string
+) string {
+	return 'Hey, ' + salutation + ' ' + name + '!'
+}
 
 fn test_multiline_fn_signature_can_omit_commas() {
-	source_path := os.join_path(os.vtmp_dir(),
-		'issue_22021_multiline_fn_signature_${os.getpid()}.v')
-	source := "fn multiline_greet(\n\tsalutation string\n\tname string\n) string {\n\treturn 'Hey, ' + salutation + ' ' + name + '!'\n}\n\nfn main() {\n\tassert multiline_greet(\n\t\t'Mr.'\n\t\t'Joe'\n\t) == 'Hey, Mr. Joe!'\n\tgreeter := fn (salutation string\n\t\tname string) string {\n\t\treturn 'Hello, ' + salutation + ' ' + name + '!'\n\t}\n\tassert greeter('Ms.', 'Jane') == 'Hello, Ms. Jane!'\n}\n"
-	os.write_file(source_path, source)!
-	defer {
-		os.rm(source_path) or {}
+	assert multiline_greet(
+		'Mr.'
+		'Joe'
+	) == 'Hey, Mr. Joe!'
+	greeter := fn (salutation string
+		name string) string {
+		return 'Hello, ' + salutation + ' ' + name + '!'
 	}
-	res := os.exec([@VEXE, 'run', source_path])
-	assert res.exit_code == 0, res.output
+	assert greeter('Ms.', 'Jane') == 'Hello, Ms. Jane!'
 }
+// vfmt on

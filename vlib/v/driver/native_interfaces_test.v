@@ -58,6 +58,48 @@ fn assert_native_interface_closure_starts_the_compiler_once(a &flat.FlatAst, pre
 	assert os.read_lines(calls)!.len == 3
 }
 
+fn test_native_interface_manifest_excludes_probe_by_real_path() ! {
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'native_interface_probe_path_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	probe := os.join_path(root, 'probe.c')
+	header := os.join_path(root, 'probe.h')
+	os.write_file(probe, '')!
+	os.write_file(header, '')!
+	alias := root + os.path_separator + '.' + os.path_separator + 'probe.c'
+	spelling := $if windows { alias.replace('\\', '/') } $else { alias }
+	header_alias := root + os.path_separator + '.' + os.path_separator + 'probe.h'
+	assert spelling != probe
+	assert os.real_path(spelling) == os.real_path(probe)
+	assert v3_native_interface_manifest_files([spelling, header, probe, header_alias], probe) == [
+		header,
+		header_alias,
+	]
+}
+
+// A compiler manifest can list a header under a spelling that is not its real
+// path (a macOS SDK symlink, a MinGW `..` path): its digest is found under that
+// spelling.
+fn test_external_input_digests_are_keyed_by_manifest_spelling() ! {
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'native_interface_digest_path_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	header := os.join_path(root, 'probe.h')
+	os.write_file(header, 'typedef int probe_value;\n')!
+	alias := root + os.path_separator + '.' + os.path_separator + 'probe.h'
+	spelling := $if windows { alias.replace('\\', '/') } $else { alias }
+	assert os.real_path(spelling) != spelling
+	closure := V3NativeInputClosure{
+		inputs: {
+			'__v3_c_flags__': [spelling]
+		}
+	}
+	mut state := V3ModuleCacheState{}
+	assert prepare_v3_cache_external_inputs(mut state, &cgen.CacheNativeInputs{}, &closure)
+	assert v3_external_input_digests_complete(&state)
+	assert state.external_input_digests[spelling] == v3_file_sha256_hex(header)?
+}
+
 fn test_native_interface_contract_requires_known_paths_and_complete_manifest() ! {
 	compiler := native_interface_test_compiler() or { return }
 	root := os.join_path(os.real_path(os.vtmp_dir()), 'native_interface_contract_${os.getpid()}')
@@ -108,10 +150,12 @@ fn test_native_interface_contract_requires_known_paths_and_complete_manifest() !
 	}
 	mut first := V3ModuleCacheState{}
 	assert prepare_v3_cache_external_inputs(mut first, &inputs, &closure)
+	assert v3_external_input_digests_complete(&first)
 	os.write_file(nested, 'typedef int other_value;\n')!
 	changed := v3_native_interface_closure(&a, &prefs, [], compiler, &inputs)
 	mut second := V3ModuleCacheState{}
 	assert prepare_v3_cache_external_inputs(mut second, &inputs, &changed)
+	assert v3_external_input_digests_complete(&second)
 	first_nested := native_interface_manifest_input(&closure, nested)
 	second_nested := native_interface_manifest_input(&changed, nested)
 	assert first.external_input_digests[first_nested] != second.external_input_digests[second_nested]
@@ -182,6 +226,9 @@ fn test_windows_core_header_manifest_is_audited_and_invalidateable() ! {
 	closure := v3_native_interface_closure(&a, &prefs, [], compiler, &inputs)
 	assert closure.unassignable == '', closure.unassignable
 	assert native_interface_manifest_input(&closure, canonical) != ''
+	for input in closure.inputs['__v3_c_flags__'] {
+		assert os.is_file(input), input
+	}
 	assert v3_native_interface_closure(&a, &prefs, [], 'tcc', &inputs).unassignable != ''
 	os.write_file(header, '#define UNREVIEWED_NATIVE_STORAGE 1\n')!
 	assert !v3_windows_native_interface(canonical, root)
@@ -310,4 +357,62 @@ fn test_bundled_tinycc_native_manifest_uses_resource_headers() ! {
 			assert closure.inputs['__v3_c_flags__'].any(os.real_path(it) == sdk_mman), closure.inputs['__v3_c_flags__'].str()
 		}
 	}
+}
+
+fn test_compiler_native_interface_contract_covers_only_audited_headers() ! {
+	assert v3_pinned_compiler_native_interfaces(@VEXEROOT)
+	for relative, _ in v3_compiler_native_interfaces {
+		assert v3_compiler_native_interface(os.real_path(os.join_path(@VEXEROOT, ...relative.split('/'))),
+			@VEXEROOT), relative
+	}
+	assert !v3_compiler_native_interface(os.real_path(os.join_path(@VEXEROOT, 'vlib', 'v', 'gen',
+		'c', 'int128_helpers.h')), @VEXEROOT)
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'compiler_interfaces_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	for relative, _ in v3_compiler_native_interfaces {
+		target := os.join_path(root, ...relative.split('/'))
+		os.mkdir_all(os.dir(target))!
+		os.cp(os.join_path(@VEXEROOT, ...relative.split('/')), target)!
+	}
+	assert v3_pinned_compiler_native_interfaces(root)
+	// A header from another tree is not part of the contract of this one.
+	assert !v3_compiler_native_interface(os.real_path(os.join_path(root, 'vlib', 'v', 'pthread_helper.h')),
+		@VEXEROOT)
+	poll := os.join_path(root, 'vlib', 'v', 'cmdexec', 'cmdexec_poll.h')
+	os.write_file(poll, os.read_file(poll)! + '\n#define LATER __TIME__\n')!
+	assert !v3_pinned_compiler_native_interfaces(root)
+	os.rm(poll)!
+	assert !v3_pinned_compiler_native_interfaces(root)
+}
+
+fn test_compiler_native_interfaces_keep_the_module_cache() ! {
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'compiler_interface_closure_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'vlib', 'v', 'workers'))!
+	defer { os.rmdir_all(root) or {} }
+	header := os.join_path(root, 'vlib', 'v', 'pthread_helper.h')
+	os.cp(os.join_path(@VEXEROOT, 'vlib', 'v', 'pthread_helper.h'), header)!
+	mut a := flat.FlatAst.new()
+	a.add_val(.file, os.join_path(root, 'vlib', 'v', 'workers', 'thread_nix.c.v'))
+	a.add_val(.module_decl, 'workers')
+	a.add_node(flat.Node{ kind: .directive, value: 'include', typ: flat.source_type_id('"${header}"') })
+	inputs := cgen.CacheNativeInputs{
+		module_inputs: {
+			'workers': [os.real_path(header)]
+		}
+		native_paths:  {
+			os.real_path(header): true
+		}
+	}
+	prefs := pref.Preferences{ vroot: root, target: pref.host_target() }
+	if compiler := native_interface_test_compiler() {
+		closure := v3_native_interface_closure(&a, &prefs, [], compiler, &inputs)
+		assert closure.unassignable == '', closure.unassignable
+		assert native_interface_manifest_input(&closure, header) != ''
+	}
+	// TinyCC cannot diagnose date/time macros: an edited header keeps the fallback
+	// before any native tool runs.
+	os.write_file(header, os.read_file(header)! + '\n#define LATER __DATE__\n')!
+	tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
+	assert v3_native_interface_closure(&a, &prefs, [], tcc, &inputs).unassignable != ''
 }

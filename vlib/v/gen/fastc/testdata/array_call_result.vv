@@ -1,0 +1,18 @@
+module main
+struct Result {
+	output string
+	status int
+}
+fn run(values []string) Result {
+	return Result{output: values[0], status: values.len}
+}
+fn main() {
+	flag := "value"
+	version := run([flag]).output
+	println(version)
+	singleton := run(["literal"]).status == 1
+	println(singleton)
+	mut usable := false
+	usable = run(["one", "two"]).status == 2
+	println(usable)
+}

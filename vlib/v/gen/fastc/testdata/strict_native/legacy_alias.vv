@@ -1,0 +1,18 @@
+module main
+import dev.port
+fn C.port__send(voidptr, i32) i32
+fn C.expect_alias_pointer(voidptr)
+fn C.native_alias_call(voidptr) i32
+fn C.alias_pointer_calls() i32
+@[export: "legacy_alias_entry"]
+fn entry() i32 {
+    mut device := port.Device{}
+    C.expect_alias_pointer(voidptr(&device))
+    assert port.send(mut device, int(0x100000002)) == int(0x100000003)
+    assert C.port__send(voidptr(&device), i32(7)) == 9
+    assert C.native_alias_call(voidptr(&device)) == 20
+    assert device.calls == 3
+    assert C.alias_pointer_calls() == 3
+    return 42
+}
+fn main() {}

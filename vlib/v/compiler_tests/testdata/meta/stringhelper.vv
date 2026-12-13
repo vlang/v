@@ -1,0 +1,20 @@
+module stringhelper
+
+pub struct Leaf {
+pub:
+	text string
+	wide u64
+}
+
+pub struct SameName {
+pub:
+	value int
+}
+
+pub fn (value SameName) str() string {
+	return 'foreign:${value.value}'
+}
+
+pub fn leaf() Leaf {
+	return Leaf{text: 'imported', wide: u64(18446744073709551615)}
+}

@@ -4,6 +4,19 @@ import os
 import time
 import v.flat
 
+fn check_returned_array_alias_scope(input string, flags ...string) os.Result {
+	mut args := [@VEXE]
+	$if linux && glibc ? {
+		job := os.getenv('GITHUB_JOB')
+		if job == 'sanitize-memory-clang' {
+			args << ['-d', 'glibc']
+		} else if job == 'sanitize-address-clang-without-gc' {
+			args << '-glibc'
+		}
+	}
+	return os.exec([...args, ...flags, '-check', input])
+}
+
 const returned_array_alias_support = '
 type Mapper = fn ([]int) []int
 type MapperOrInt = Mapper | int
@@ -74,7 +87,7 @@ fn assert_returned_array_alias_error(name string) ! {
 		os.write_file(os.join_path(root, 'main.v'), '${returned_array_alias_support}
 fn main() { ${calls.join('; ')} }
 ')!
-		result := os.exec([@VEXE, '-message-limit', '10000', '-check', root])
+		result := check_returned_array_alias_scope(root, '-message-limit', '10000')
 		assert result.exit_code != 0, result.output
 		os.write_file(diagnostics_path, result.output)!
 	}
@@ -107,14 +120,14 @@ fn test_cached_guard_binding_does_not_escape_alias_analysis_scope() {
 	mut tc := TypeChecker.new(&a)
 	outer_type := Type(tc.fn_type([]Type{}, &Type(string_), []bool{}))
 	guard_type := Type(tc.fn_type([]Type{}, &Type(int_), []bool{}))
-	tc.cur_scope.insert('helper', outer_type)
+	tc.cur_scope.insert_id(flat.source_type_id('helper'), 'helper', outer_type)
 	tc.register_synth_type(lhs, guard_type)
 	tc.register_synth_type(rhs, Type(OptionType{ base_type: &Type(guard_type) }))
 	mut visiting := map[int]bool{}
 	mut sources := []flat.NodeId{}
 	tc.collect_returned_alias_sources_in_scope(if_expr, map[string]flat.NodeId{}, mut visiting,
 		mut sources)
-	assert tc.cur_scope.lookup('helper') or { panic('missing outer helper') } == outer_type
+	assert tc.cur_scope.lookup_id(flat.source_type_id('helper')) or { panic('missing outer helper') } == outer_type
 }
 
 fn test_returned_array_still_borrows_immutable_argument() {
@@ -129,28 +142,42 @@ fn test_returned_array_alias_through_callee_local_receiver() {
 	assert_returned_array_alias_error('callee_local_receiver')!
 }
 
-fn test_fresh_array_return_through_callee_local_receiver() {
-	path := os.join_path(os.vtmp_dir(), 'v3_fresh_return_local_receiver_${os.getpid()}.v')
-	os.write_file(path, 'struct Copier {}
-fn (c Copier) copy(values []int) []int { return values.clone() }
-fn nested(values []int) []int { helper := Copier{}; return helper.copy(values) }
-fn main() { original := [1, 2]; mut fresh := nested(original); fresh[0] = 9 }
-')!
+fn test_fresh_array_returns_remain_mutable_across_scopes() {
+	path := os.join_path(os.vtmp_dir(), 'v3_fresh_return_scopes_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
-	result := os.exec([@VEXE, '-check', path])
+	mut source := returned_array_alias_support + '
+struct Copier {}
+fn (c Copier) copy(values []int) []int { return values.clone() }
+fn nested_receiver(values []int) []int { helper := Copier{}; return helper.copy(values) }
+fn nested_function(values []int) []int {
+	if true { helper := fn (input []int) []int { return input }; _ = helper }
+	return helper(values)
+}
+'
+	for i, body in [
+		'if helper := maybe_helper() { _ = helper }; return helper(values)',
+		'if helper := maybe_helper() { _ = helper } else { return helper(values) }; return helper(values)',
+	] {
+		source += 'fn nested_guard_${i}(values []int) []int { ${body} }\n'
+	}
+	mut calls := []string{}
+	for name in ['receiver', 'function', 'guard_0', 'guard_1'] {
+		source += 'fn check_${name}() {
+	original := [1, 2]
+	mut fresh := nested_${name}(original)
+	fresh[0] = 9
+}
+'
+		calls << 'check_${name}()'
+	}
+	source += 'fn main() { ${calls.join('; ')} }\n'
+	os.write_file(path, source)!
+	result := check_returned_array_alias_scope(path)
 	assert result.exit_code == 0, result.output
 }
 
 fn test_local_function_value_shadows_fresh_top_level_helper() {
 	assert_returned_array_alias_error('local_function_value')!
-}
-
-fn test_nested_function_value_does_not_shadow_later_top_level_helper() {
-	path := os.join_path(os.vtmp_dir(), 'v3_return_alias_nested_local_fn_${os.getpid()}.v')
-	os.write_file(path, 'fn helper(values []int) []int { return values.clone() }\nfn nested(values []int) []int { if true { helper := fn (input []int) []int { return input }; _ = helper }; return helper(values) }\nfn main() { original := [1, 2]; mut fresh := nested(original); fresh[0] = 9 }\n')!
-	defer { os.rm(path) or {} }
-	result := os.exec([@VEXE, '-check', path])
-	assert result.exit_code == 0, result.output
 }
 
 fn test_for_in_function_value_shadows_fresh_top_level_helper() {
@@ -167,19 +194,6 @@ fn test_multi_return_function_value_shadows_fresh_top_level_helper() {
 
 fn test_if_guard_function_value_shadows_fresh_top_level_helper() {
 	assert_returned_array_alias_error('guard_function_value')!
-}
-
-fn test_if_guard_function_value_does_not_shadow_outer_helper() {
-	for index, body in [
-		'if helper := maybe_helper() { _ = helper }; return helper(values)',
-		'if helper := maybe_helper() { _ = helper } else { return helper(values) }; return helper(values)',
-	] {
-		path := os.join_path(os.vtmp_dir(), 'v3_return_alias_guard_scope_${os.getpid()}_${index}.v')
-		os.write_file(path, 'type Mapper = fn ([]int) []int\nfn helper(values []int) []int { return values.clone() }\nfn passthrough(values []int) []int { return values }\nfn maybe_helper() ?Mapper { return passthrough }\nfn nested(values []int) []int { ${body} }\nfn main() { original := [1, 2]; mut fresh := nested(original); fresh[0] = 9 }\n')!
-		defer { os.rm(path) or {} }
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code == 0, result.output
-	}
 }
 
 fn test_if_smartcast_function_value_shadows_fresh_top_level_helper() {

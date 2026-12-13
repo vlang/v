@@ -85,6 +85,7 @@ const test_data = [
 		question: '23:3'
 		output:   ''
 	},
+	// An unfinished call still offers completions and signature help.
 	TestData{
 		method:   .completion
 		question: '26:28'
@@ -105,6 +106,7 @@ const test_data = [
 		question: '28:9'
 		output:   ''
 	},
+	// Module declarations remain available beyond the incomplete calls.
 	TestData{
 		method:   .hover
 		question: '30:hv^10'
@@ -188,9 +190,22 @@ struct ParameterInformation {
 	label string
 }
 
+fn check_vls_fixture(args []string) os.Result {
+	mut command := [@VEXE]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			command << '-glibc'
+		}
+	}
+	command << args
+	return os.exec(command)
+}
+
 fn test_main() ! {
 	queries := test_data.map('${text_file}:${it.question}').join('\t')
-	result := os.exec([@VEXE, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
+	result := check_vls_fixture(['-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
 		queries, text_file])
 	assert result.exit_code == 0, result.output
 	answers := result.output.split_into_lines()
@@ -213,7 +228,7 @@ fn test_main() ! {
 }
 
 fn test_incomplete_file_diagnostics() ! {
-	result := os.exec([@VEXE, '-w', '-vls-mode', '-check', '-json-errors', text_file])
+	result := check_vls_fixture(['-w', '-vls-mode', '-check', '-json-errors', text_file])
 	assert result.exit_code > 0, result.output
 	check_incomplete_file_diagnostics(result.output)!
 }

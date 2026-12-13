@@ -5,6 +5,32 @@
 If you got here looking for methods available on the `string` struct, those
 methods are found in the `builtin` module.
 
+## Building strings
+
+Use `Builder` to accumulate bytes. Its `str()` method returns an independent, NUL-terminated
+copy of the accumulated content and clears the builder for reuse.
+
+```v
+import strings
+
+mut builder := strings.new_builder(64)
+defer { unsafe { builder.free() } }
+builder.write_string('hello')
+builder.write_u8(` `)
+builder.write_string('world')
+text := builder.str()
+assert text == 'hello world'
+assert builder.len == 0
+builder.write_string('another string')
+assert text == 'hello world'
+```
+
+Under manual memory management, free the returned string separately from the builder.
+Allocation follows V's current allocator. A string created by `str()` inside an arena retains
+that arena's lifetime; clone it outside the arena if it must survive the arena's release.
+
+## Other string utilities
+
 `pad_left(s, width, pad)`, `pad_right(s, width, pad)`, and `center(s, width, pad)` extend a
 string to the requested rune count. They repeat multi-rune padding and truncate it on the right
 without splitting UTF-8 sequences. Empty padding, nonpositive widths, and widths no greater
@@ -38,6 +64,21 @@ Builder buffer methods clamp requested byte ranges to the stored buffer. Negativ
 `go_back` or `cut_last` do nothing; counts beyond its length discard or return the whole buffer.
 `go_back_to` and `cut_to` treat negative positions as zero and leave positions past the end alone.
 `spart` returns only the intersection of the requested range with the buffer.
+
+`Builder.swap(mut other)` exchanges contents, capacity, and storage metadata without
+allocating or copying bytes. Both builders remain usable, including when they are slice views.
+Swapping a builder with itself does nothing.
+The storage exchange also applies when compiling with `-autofree`.
+
+`source.transfer_to(mut target)` appends all source bytes and empties the source. When the
+target is empty, it swaps storage, so the source receives the target's empty buffer. Otherwise,
+it appends directly without an intermediate string and clears the source for reuse. Independent
+builders retain the source's capacity; shared storage follows array slice detachment rules.
+Detached targets own their new storage and release replaced buffers when growing with `-gc none`.
+When an empty target aliases the source, the source receives a fresh zero-capacity builder
+instead of the target's alias, so reusing the source cannot overwrite the transferred bytes.
+Self-transfer does nothing, and an empty source leaves both buffers unchanged. Unlike
+`target.drain_builder(mut source, cap)`, transfer does not free and recreate the source buffer.
 
 `split_after(s, sep)` retains each separator in its preceding piece, including a final empty
 piece after a trailing separator. An empty separator returns `[s]`. `equal_fold(a, b)` folds

@@ -1,6 +1,23 @@
 import os
 import time
 
+fn compile_variant_review(input string, binary string, check_only bool) os.Result {
+	mut args := [@VEXE]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] && !check_only {
+			args << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Keep the inferred define order to share the module cache.
+			args << '-glibc'
+		}
+	}
+	args << if check_only { ['-no-builtin', '-check', input] } else { ['-o', binary, input] }
+	return os.exec(args)
+}
+
 fn run_variant_review_case(name string, source string, check_only bool) {
 	check_variant_review_case(name, source, check_only, '')
 }
@@ -12,8 +29,7 @@ fn check_variant_review_case(name string, source string, check_only bool, expect
 	path := os.join_path(root, 'main.v')
 	binary := os.join_path(root, 'main')
 	os.write_file(path, source) or { panic(err) }
-	args := if check_only { [@VEXE, '-check', path] } else { [@VEXE, '-o', binary, path] }
-	compiled := os.exec(args)
+	compiled := compile_variant_review(path, binary, check_only)
 	if expected_error != '' {
 		assert compiled.exit_code != 0, compiled.output
 		assert compiled.output.contains(expected_error), compiled.output
@@ -60,8 +76,7 @@ fn run_variant_review_cases(name string, cases []VariantReviewCase) {
 			panic(err)
 		}
 		binary := os.join_path(root, 'main')
-		args := if check_only { [@VEXE, '-check', root] } else { [@VEXE, '-o', binary, root] }
-		compiled := os.exec(args)
+		compiled := compile_variant_review(root, binary, check_only)
 		assert compiled.exit_code == 0, compiled.output
 		if !check_only {
 			result := os.exec([binary])
@@ -79,20 +94,28 @@ struct VariantReturnRejection {
 
 fn check_variant_return_rejections(name string, rejections []VariantReturnRejection) {
 	// Keep the rejected returns in the main module, each with its own source line.
-	mut lines := []string{}
+	// Both sets of option cases use the same sum type.
+	mut lines := ['type Choice = ?int | string']
 	mut calls := []string{}
 	mut expected := map[int]string{}
 	for i, rejection in rejections {
 		entry := 'check_return_${i}'
 		snippet := rejection.source.trim_space().replace_each([
+			'type Choice = ?int | string\n',
+			'',
 			'extract(',
 			'extract_${i}(',
 			'fn main()',
 			'fn ${entry}()',
 		])
-		offset := snippet.index(rejected_return_marker) or { panic(snippet) }
-		expected[lines.len + snippet[..offset].count('\n') + 1] = rejection.message
-		lines << snippet.split_into_lines()
+		assert snippet.contains(rejected_return_marker), snippet
+		snippet_lines := snippet.split_into_lines()
+		for j, line in snippet_lines {
+			if line.contains(rejected_return_marker) {
+				expected[lines.len + j + 1] = rejection.message
+			}
+		}
+		lines << snippet_lines
 		calls << '\t${entry}()'
 	}
 	lines << 'fn main() {'
@@ -105,7 +128,7 @@ fn check_variant_return_rejections(name string, rejections []VariantReturnReject
 	}
 }
 
-fn test_variant_guards_and_fallthrough() {
+fn test_variant_preflight_guards_and_payloads() {
 	// Outside `main`, `value is variant` names the module's spelling of the loop variable.
 	mut cases := [
 		VariantReviewCase{'module_guard', r'
@@ -130,12 +153,30 @@ fn main() {
 	mut rejections := []VariantReturnRejection{}
 	add_variant_option_guard_fallthrough_cases(mut cases, mut rejections)
 	add_variant_reflected_fallthrough_cases(mut cases, mut rejections)
-	check_variant_return_rejections('fallthrough_rejections', rejections)
-	run_variant_review_cases('variant_guards_and_fallthrough', cases)
+	add_variant_option_layer_cases(mut cases, mut rejections)
+	rejections << [
+		VariantReturnRejection{
+			source:  interface_refinement_source.replace('Choice', 'InterfaceChoice').replace('return value.x',
+				'return value.missing ${rejected_return_marker}')
+			message: 'type `Record` has no field named `missing`'
+		},
+		VariantReturnRejection{
+			source:  option_guard_source.replace('println(variant.typ)', '_ = variant.typ').replace('return payload\n', 'return payload.len ${rejected_return_marker}\n')
+			message: '`int` has no property `len`'
+		},
+	]
+	check_variant_return_rejections('variant_return_rejections', rejections)
+	cases << [
+		VariantReviewCase{'concrete_payloads', concrete_variant_payload_source, false},
+		VariantReviewCase{'optional_payloads', optional_variant_payload_source, false},
+		VariantReviewCase{'option_guard', option_guard_source, false},
+		VariantReviewCase{'metadata_assignment_after_none_guard', metadata_assignment_after_none_guard_source, false},
+		VariantReviewCase{'threads', threads_variant_source, false},
+	]
+	run_variant_review_cases('variant_guards_and_payloads', cases)
 }
 
-fn test_concrete_variant_payloads() {
-	run_variant_review_case('concrete_payloads', r'
+const concrete_variant_payload_source = r'
 type Choice = int | string
 
 type Alias = Choice
@@ -252,11 +293,9 @@ fn main() {
 	check_numeric_type_ids()
 	check_outer_field_metadata()
 	check_local_metadata()
-}', false)
-}
+}'
 
-fn test_concrete_variant_preflight_resolves_threads_condition() {
-	source := r'
+const threads_variant_source = r'
 type Choice = int | string
 fn worker() {}
 fn extract(value Choice) int {
@@ -277,12 +316,14 @@ fn main() {
 	assert extract(Choice(42)) == 42
 	assert extract(Choice("hello")) == 5
 }'
-	run_variant_review_case('threads', source, false)
-	run_variant_review_case('no_threads', source.replace('&& threads', '&& !threads').replace('job := spawn worker()\n\tjob.wait()', 'worker()'), false)
+
+fn test_variant_preflight_without_threads() {
+	// The absence of threads is a property of the entire program.
+	source := threads_variant_source.replace('&& threads', '&& !threads').replace('job := spawn worker()\n\tjob.wait()', 'worker()')
+	run_variant_review_case('no_threads', source, false)
 }
 
-fn test_variant_optional_payload_inference_and_metadata_ids() {
-	run_variant_review_case('optional_payloads', r'
+const optional_variant_payload_source = r'
 type Choice = ?string | int
 fn text(value Choice) string {
 	$for variant in Choice.variants {
@@ -326,12 +367,9 @@ fn main() {
 	assert extract(Choice(?string("hello"))) == 5
 	assert extract(Choice(?string(none))) == 0
 	assert extract(Choice(42)) == 42
-}', false)
-}
+}'
 
-fn test_variant_preflight_accepts_interface_and_local_refinements() {
-	// Exercise checker preflight independently of native interface-in-sum lowering.
-	source := r'
+const interface_refinement_source = r'
 interface Named { name string }
 struct Record {
 	name string
@@ -344,7 +382,7 @@ fn extract(value Choice) int {
 			$if variant.typ is Named {
 				match value {
 					Record {
-						println(variant.typ)
+						_ = variant.typ
 						return value.x
 					}
 					else {}
@@ -357,6 +395,8 @@ fn extract(value Choice) int {
 fn main() {
 	_ = extract(Choice(Named(Record{"record", 42})))
 }'
+
+fn interface_and_local_refinement_source() string {
 	guard := r'
 fn extract_guard(value Choice) int {
 	$for variant in Choice.variants {
@@ -388,13 +428,10 @@ fn main() {
 	assert extract_guard(Choice(1)) == -1
 	visit_after_return(LocalChoice(42))
 	visit_after_assert(LocalChoice(42))'
-	run_variant_review_case('interface_and_local_refinements', source.replace_once('fn main() {',
-		controls), true)
-	check_variant_review_case('invalid_match_metadata', source.replace('return value.x', 'return value.missing'), true, 'type `Record` has no field named `missing`')
+	return interface_refinement_source.replace_once('fn main() {', controls)
 }
 
-fn test_variant_preflight_unwraps_if_guard_bindings() {
-	source := r'
+const option_guard_source = r'
 type Choice = ?int | string
 fn extract(value Choice) int {
 	$for variant in Choice.variants {
@@ -453,9 +490,6 @@ fn main() {
 	assert scoped(Choice(?int(42))) == 5
 	assert scoped(Choice(?int(none))) == 5
 }'
-	run_variant_review_case('option_guard', source, false)
-	check_variant_review_case('invalid_option_guard', source.replace('return payload\n', 'return payload.len\n'), true, '`int` has no property `len`')
-}
 
 fn add_variant_option_guard_fallthrough_cases(mut cases []VariantReviewCase, mut rejections []VariantReturnRejection) {
 	source := r'
@@ -496,9 +530,9 @@ fn main() {
 		source:  source.replace_once('return value\n', 'return value.len ${rejected_return_marker}\n')
 		message: '`int` has no property `len`'
 	}
-	scoped := source.all_before('fn main()').replace('fn extract(value Choice) int', 'fn extract(value Choice, enabled bool) int').replace('if value == none { return 0 }', 'if enabled {\n\t\t\t\t\tif value == none { return 0 }\n\t\t\t\t\tprintln(variant.typ)\n\t\t\t\t}') + 'fn main() { _ = extract(Choice(?int(none)), false) }'
+	scoped := source.all_before('fn main()').replace('fn extract(value Choice) int', 'fn extract(value Choice, enabled bool) int').replace('if value == none { return 0 }', 'if enabled {\n\t\t\t\t\tif value == none { return 0 }\n\t\t\t\t\t_ = variant.typ\n\t\t\t\t}') + 'fn main() { _ = extract(Choice(?int(none)), false) }'
 	rejections << VariantReturnRejection{
-		source:  scoped.replace_once('type Choice = ?int | string\n', '').replace_once('return value\n',
+		source:  scoped.replace_once('return value\n',
 			'return value ${rejected_return_marker}\n')
 		message: '`?int` as type `int`'
 	}
@@ -563,8 +597,7 @@ fn main() {
 	}
 }
 
-fn test_variant_preflight_accepts_metadata_assignment_after_none_guard() {
-	run_variant_review_case('metadata_assignment_after_none_guard', r'
+const metadata_assignment_after_none_guard_source = r'
 type Choice = int | string
 fn extract() int {
 	mut x := ?int(42)
@@ -575,8 +608,7 @@ fn extract() int {
 	}
 	return -1
 }
-fn main() { assert extract() == 8 }', false)
-}
+fn main() { assert extract() == 8 }'
 
 fn add_variant_guard_option_cases(mut cases []VariantReviewCase) string {
 	source := r'
@@ -681,24 +713,20 @@ fn main() {
 	return source
 }
 
-fn test_variant_preflight_keeps_option_layers_separate() {
-	mut cases := []VariantReviewCase{}
+fn add_variant_option_layer_cases(mut cases []VariantReviewCase, mut rejections []VariantReturnRejection) {
 	sources := [
 		add_variant_guard_option_cases(mut cases),
 		add_variant_loop_option_cases(mut cases),
 		add_variant_post_refinement_option_cases(mut cases),
 	]
-	run_variant_review_cases('option_layers', cases)
+	// Exercise checker preflight independently of native interface-in-sum lowering.
+	cases << VariantReviewCase{'interface_and_local_refinements', interface_and_local_refinement_source(), true}
 
-	sum_type := 'type Choice = ?int | string'
 	valid_return := 'return value or { 0 }'
-	mut rejections := []VariantReturnRejection{}
-	for i, source in sources {
-		snippet := if i == 0 { source } else { source.replace_once(sum_type + '\n', '') }
+	for source in sources {
 		rejections << VariantReturnRejection{
-			source:  snippet.replace_once(valid_return, 'return value ${rejected_return_marker}')
+			source:  source.replace_once(valid_return, 'return value ${rejected_return_marker}')
 			message: '`?int` as type `int`'
 		}
 	}
-	check_variant_return_rejections('invalid_option_layers', rejections)
 }

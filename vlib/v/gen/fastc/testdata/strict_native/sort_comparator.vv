@@ -1,0 +1,20 @@
+module main
+struct Item {
+    id   int
+    name string
+}
+fn main() {
+    mut items := [Item{3, 'c'}, Item{1, 'a'}, Item{2, 'b'}, Item{5, 'e'}, Item{4, 'd'}, Item{0, ''}]
+    items.sort(a.id < b.id)
+    for i, item in items {
+        assert item.id == i, 'ascending by field'
+    }
+    items.sort(a.name > b.name)
+    for i, item in items {
+        assert item.id == 5 - i, 'descending by string field'
+    }
+    mut values := [5, 3, 9, 1, 7, 2, 8]
+    values.sort(a > b)
+    assert values == [9, 8, 7, 5, 3, 2, 1], 'descending ints'
+    println('42')
+}

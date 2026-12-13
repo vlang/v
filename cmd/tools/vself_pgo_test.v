@@ -1,11 +1,11 @@
 import os
 
-fn pgo_test_run(root string, tool string, extra []string, fail bool, jobs string, flags string) os.Result {
+fn pgo_test_run(root string, tool string, extra []string, fail bool, jobs string, flags string, mode ...string) os.Result {
 	return os.exec(['env', '-u', 'CC', 'VFLAGS=${flags}', 'VOSARGS=', 'VJOBS=${jobs}',
 		'LLVM_PROFILE_FILE=${root}/caller.profraw', 'PATH=${root}/bin:${os.getenv('PATH')}',
 		'VEXE=${root}/v', 'VSELF_PGO_TEST_TRAINER=${root}/trainer',
 		'VSELF_PGO_TEST_RESULT=${root}/result_source', 'VSELF_PGO_TEST_LOG=${root}/calls',
-		'VSELF_PGO_TEST_FAIL=${int(fail)}', tool, 'self', '-prod', '-cc', '${root}/bin/clang',
+		'VSELF_PGO_TEST_FAIL=${int(fail)}', tool, 'self', ...mode, '-prod', '-cc', '${root}/bin/clang',
 		'-o', '${root}/result', ...extra])
 }
 
@@ -43,10 +43,27 @@ printf "TRAIN jobs=%s args=%s\n" "$VJOBS" "$*" >> "$VSELF_PGO_TEST_LOG"
 if [ -n "${VFLAGS-}" ] || [ -n "${VEXE-}" ]; then exit 3; fi
 if [ -n "${LLVM_PROFILE_FILE-}" ]; then exit 6; fi
 if [ "$VSELF_PGO_TEST_FAIL" = "1" ]; then exit 5; fi
+pair=c
 case "$*" in
-    *"-b fastc "*) if [ "${VSELF_PGO_TEST_FAIL_FASTC-}" = "1" ]; then exit 7; fi ;;
+    *"-b fastc "*) pair=fastc; if [ "${VSELF_PGO_TEST_FAIL_FASTC-}" = "1" ]; then exit 7; fi ;;
 esac
-printf "profile\n" > "$(dirname "$0")/profile/training-$VJOBS.profraw"
+# The VJOBS=1 run of a pair must run beside the parallel one.
+if [ "$VJOBS" = "1" ]; then
+    : > "$(dirname "$0")/serial-$pair-started"
+else
+    case "$*" in
+        *-no-parallel*) ;;
+        *)
+            tries=0
+            while [ ! -e "$(dirname "$0")/serial-$pair-started" ]; do
+                tries=$((tries + 1))
+                if [ $tries -gt 600 ]; then exit 8; fi
+                sleep 0.05
+            done
+            ;;
+    esac
+fi
+printf "profile\n" > "$(dirname "$0")/profile/training-$pair-$VJOBS.profraw"
 '
 		'bin/clang':              '#!/bin/sh\nprintf "clang version mock\\n"\n'
 		'bin/cc':                 '#!/bin/sh\nprintf "Apple clang version mock\\n"\n'
@@ -84,13 +101,21 @@ done
 	build_calls := lines.filter(it.starts_with('BUILD '))
 	assert build_calls[0].contains('-fprofile-update=atomic'), calls
 	assert !build_calls[1].contains('-fprofile-update=atomic'), calls
+	assert build_calls[0].contains('-cflags -fno-lto '), calls
+	assert !build_calls[1].contains('-fno-lto'), calls
+	assert build_calls[0].contains('-cflags -O1 '), calls
+	assert !build_calls[1].contains('-O1'), calls
 	assert lines.filter(it.starts_with('TRAIN ')).len == 4, calls
 	assert lines.filter(it.starts_with('TRAIN ') && it.contains('-b fastc ')).len == 2, calls
 	for jobs in ['1', '2'] {
 		job_training := lines.filter(it.starts_with('TRAIN jobs=${jobs} '))
+		// Runs that execute at the same time write different outputs.
+		serial := if jobs == '1' { 'serial_' } else { '' }
 		assert job_training.len == 2, calls
-		assert job_training.filter(it.contains('-b fastc ') && it.contains('/cmd_v_fastc_training.c ')).len == 1, calls
-		assert job_training.filter(!it.contains('-b fastc ') && it.contains('/cmd_v_training.c ')).len == 1, calls
+		assert job_training.filter(it.contains('-b fastc ')
+			&& it.contains('/cmd_v_fastc_${serial}training.c ')).len == 1, calls
+		assert job_training.filter(!it.contains('-b fastc ')
+			&& it.contains('/cmd_v_${serial}training.c ')).len == 1, calls
 	}
 	for training in lines.filter(it.starts_with('TRAIN ')) {
 		assert !training.contains('-prod '), training
@@ -106,6 +131,22 @@ done
 	assert os.read_file(os.join_path(root, '.vself_pgo', 'keep'))! == 'keep'
 	assert os.ls(root)!.filter(it.starts_with('.vself_pgo_')).len == 0
 	assert os.read_file(caller_profile)! == 'caller profile'
+
+	// Direct standalone builds train only the selected source and leave the
+	// caller's primary compiler and backend selection alone.
+	for fail in [false, true] {
+		os.write_file(os.join_path(root, 'calls'), '')!
+		standalone := pgo_test_run(root, tool, ['-gc', 'none', '-prealloc'], fail, '2', '',
+			'-v3-internal-standalone-pgo')
+		assert (standalone.exit_code != 0) == fail, standalone.output
+		log := os.read_file(os.join_path(root, 'calls'))!
+		steps := log.split_into_lines().filter(it.starts_with('TRAIN ') || it.starts_with('BUILD '))
+		assert steps.filter(it.starts_with('TRAIN ')).len == 2, log
+		assert steps.all(it.ends_with(' ${root}/vlib/v/v.v')), log
+		assert !log.contains('fastc'), log
+		assert log.contains('-fprofile-use=') == !fail, log
+		assert os.ls(root)!.filter(it.starts_with('.vself_pgo_')).len == 0
+	}
 
 	// An LLVM utility in PATH can belong to an older, incompatible compiler.
 	// Both an explicit compiler path and its symlink must select the sibling tool.

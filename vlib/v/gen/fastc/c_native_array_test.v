@@ -1,47 +1,33 @@
 module fastc
 
-import os
-import v.cmdexec
 import v.flat
+import v.pref
 
 fn test_fastc_tagged_c_array_element_types() {
 	assert flat.source_type_name(fastc_array_element_type(flat.source_type_id('Array_struct_iovec')) or { u32(0) }) == 'struct iovec'
 	assert flat.source_type_name(fastc_array_element_type(flat.source_type_id('Array_struct_iovec_ptr')) or { u32(0) }) == 'struct iovec*'
 	assert flat.source_type_name(fastc_fixed_array_element_type(flat.source_type_id(fastc_fixed_array_type('2', 'struct iovec'))) or { u32(0) }) == 'struct iovec'
-	$if !macos && !linux {
-		return
-	}
-	vroot := os.real_path(os.join_path(@DIR, '../../../..'))
-	root := os.join_path(os.vtmp_dir(), 'fastc_c_native_arrays_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.c.v'), r'module main
-#include <sys/uio.h>
-struct C.iovec {
-mut:
-	iov_base voidptr
-	iov_len uint
 }
+
+fn test_fastc_pointer_type_sizeof_and_empty_array_use_c_type_syntax() {
+	mut prefs := pref.new_preferences()
+	prefs.building_v = true
+	c_source := generate('module main
+struct CachedName { value int }
+struct array { len int }
+fn consume(size int) {}
 fn main() {
-	mut values := []C.iovec{cap: 2}
-	values << C.iovec{iov_len: 11}
-	values << C.iovec{iov_len: 22}
-	assert values[0].iov_len == 11
-	assert values[1].iov_len == 22
-	fixed := [C.iovec{iov_len: 33}, C.iovec{iov_len: 44}]!
-	assert fixed[0].iov_len == 33
-	assert fixed[1].iov_len == 44
-	println("native arrays work")
+	ar := array{}
+	size := int(sizeof(&CachedName))
+	consume(int(3) * int(sizeof(&CachedName)))
+	assert sizeof(&CachedName) == sizeof(voidptr)
+	println(1 + sizeof(&CachedName))
+	println(ar.len)
+	println(size)
 }
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-gc', 'none', '-o',
-		program, root], vroot, {
-		'VEXE':   @VEXE
-		'VFLAGS': ''
-	})
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'native arrays work', run.output
+', 'pointer_sizeof_empty_array.v', prefs) or { panic(err) }
+	assert c_source.contains('(array){0}'), c_source
+	assert !c_source.contains('((array)0)'), c_source
+	assert c_source.contains('sizeof(CachedName*)'), c_source
+	assert !c_source.contains('sizeof(&CachedName)'), c_source
 }

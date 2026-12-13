@@ -1,0 +1,15 @@
+module main
+
+fn signed_less(a int, b int) bool { return a < b }
+fn unsigned_less(a u64, b u64) bool { return a < b }
+fn same_bool(a bool, b bool) bool { return a == b }
+fn floating_less(a f64, b f64) bool { return a < b }
+fn mixed_greater(a u64, b int) bool { return a > b }
+fn main() {
+	assert signed_less(-2, 3)
+	assert unsigned_less(3, u64(0xffffffffffffffff))
+	assert same_bool(true, true)
+	assert !same_bool(true, false)
+	assert floating_less(1.25, 1.5)
+	assert mixed_greater(u64(0xffffffffffffffff), -1)
+}

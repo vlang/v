@@ -1,0 +1,28 @@
+module main
+__global (
+	abi_marker [2]u64 = [u64(11), u64(22)]!
+	volatile abi_callback fn (int) ?int = unsafe { nil }
+	abi_checks int
+)
+@[cinit]
+__global (volatile boot_callback fn (int) ?int = unsafe { nil })
+fn abi_option_probe(value int) ?int {
+	if value < 0 { return none }
+	return value + 7
+}
+fn abi_call_probe(value int) int {
+	if abi_callback == unsafe { nil } { return -1 }
+	return abi_callback(value) or { -2 }
+}
+fn main() {
+	assert abi_call_probe(1) == -1
+	assert boot_callback == unsafe { nil }
+	abi_callback = abi_option_probe
+	boot_callback = abi_option_probe
+	assert (boot_callback(35) or { -1 }) == 42
+	assert abi_call_probe(35) == 42
+	assert abi_call_probe(-1) == -2
+	assert abi_marker[0] == 11 && abi_marker[1] == 22
+	abi_checks = abi_call_probe(35)
+	assert abi_checks == 42
+}

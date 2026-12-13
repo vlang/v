@@ -57,3 +57,51 @@ fn test_comptime_option_payload_mut_generic() {
 	result := decode_option[OptionStruct]()
 	assert result.v? == 42
 }
+
+struct AnyStruct[T] {
+	val T
+}
+
+fn decode_struct[T]() T {
+	mut typ := T{}
+	$for field in T.fields {
+		typ.$(field.name) = decode_field(typ.$(field.name))
+	}
+	return typ
+}
+
+fn decode_field[T](_ T) T {
+	mut field := T{}
+	return field
+}
+
+type Any = int | string | []Any
+
+fn test_comptime_assigns_generic_return_to_reflected_field() {
+	decode_struct[AnyStruct[Any]]()
+	decode_struct[AnyStruct[[]Any]]()
+}
+
+struct TestObj {
+mut:
+	a int
+	b int
+}
+
+fn test_comptime_mutates_reflected_field_in_closure() {
+	x := &TestObj{
+		a: 1
+		b: 1
+	}
+	$for field in TestObj.fields {
+		run_fn(fn [x, field] () {
+			(*x).$(field.name) += 1
+		})
+	}
+	assert x.a == 2
+	assert x.b == 2
+}
+
+fn run_fn(f fn ()) {
+	f()
+}

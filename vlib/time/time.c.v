@@ -94,15 +94,24 @@ fn time_fields_to_unix(t Time) i64 {
 // calendar conversion, no allocation). It is the cheapest wall-clock read
 // available — a plain `time()` call, served from the vDSO on Linux — and is
 // the natural choice for second-resolution caches, timeouts and TTL checks.
+// Linux freestanding uses the realtime clock syscall.
 pub fn unix_now() i64 {
-	return i64(C.time(0))
+	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+		sec, _ := bare_realtime_parts()
+		return sec
+	} $else {
+		return i64(C.time(0))
+	}
 }
 
 // ticks returns the number of milliseconds since the UNIX epoch.
 // On Windows ticks returns the number of milliseconds elapsed since system start.
 // Its 64-bit uptime counter does not wrap after 49.7 days.
 pub fn ticks() i64 {
-	$if windows {
+	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+		sec, nanos := bare_realtime_parts()
+		return sec * 1000 + i64(nanos / 1_000_000)
+	} $else $if windows {
 		return i64(C.v_time_ticks_ms())
 	} $else {
 		ts := C.timeval{}
@@ -140,6 +149,7 @@ fn convert_ctime(t C.tm, nanosecond int) Time {
 }
 
 // strftime returns the formatted time using `strftime(3)`.
+// On Windows, calendar conversion does not depend on the date range of `gmtime`.
 pub fn (t Time) strftime(fmt string) string {
 	mut strftime_fmt := fmt
 	mut strftime_unix := t.unix
@@ -149,16 +159,33 @@ pub fn (t Time) strftime(fmt string) string {
 			t.unix.str())
 		strftime_unix = t.local_unix()
 	}
-	mut tm := &C.tm{}
+	mut tm := C.tm{}
 	$if windows {
-		tm = C.gmtime(voidptr(&strftime_unix))
+		tm = strftime_calendar(strftime_unix)
 	} $else {
-		C.gmtime_r(voidptr(&strftime_unix), tm)
+		C.gmtime_r(voidptr(&strftime_unix), &tm)
 	}
 	mut buf := [1024]char{}
 	fmt_c := unsafe { &char(strftime_fmt.str) }
-	C.strftime(&buf[0], uint(sizeof(buf)), fmt_c, tm)
+	C.strftime(&buf[0], uint(sizeof(buf)), fmt_c, &tm)
 	return unsafe { cstring_to_vstring(&buf[0]) }
+}
+
+// strftime_calendar avoids Windows gmtime's year-3000 limit, preserving the
+// same wall-clock timestamp that the strftime caller uses on other platforms.
+fn strftime_calendar(timestamp i64) C.tm {
+	t := unix(timestamp)
+	return C.tm{
+		tm_year:  i32(t.year - 1900)
+		tm_mon:   i32(t.month - 1)
+		tm_mday:  i32(t.day)
+		tm_hour:  i32(t.hour)
+		tm_min:   i32(t.minute)
+		tm_sec:   i32(t.second)
+		tm_wday:  i32(t.day_of_week() % 7)
+		tm_yday:  i32(t.year_day() - 1)
+		tm_isdst: 0
+	}
 }
 
 fn strftime_location_format(fmt string, zone_name string, zone_offset string, unix_time string) string {

@@ -200,6 +200,9 @@ pub fn bridge_value() int {
 }
 '
 
+// The fallthrough probe owns its counter. The other three use local values.
+const vox_constructs_local_cases = ['fallthrough', 'attributes', 'collections', 'match_values']
+
 const vox_constructs_dispatch_source = 'module main
 
 fn C.getenv(&char) &char
@@ -213,6 +216,10 @@ fn main() {
 		"attributes" { check_attributes() }
 		"collections" { check_collections() }
 		"match_values" { check_match_values() }
+		"local_cases" {
+			${vox_constructs_local_cases.map('println("${it}")\ncheck_${it}()').join('\n')}
+			println("end")
+		}
 		else { panic("unknown test case") }
 	}
 }
@@ -250,11 +257,28 @@ fn fastc_vox_construct_program(name string) {
 			'-o', program, root], '', vox_constructs_compiler_env)
 		assert build.exit_code == 0, build.output
 	}
-	run := cmdexec.run_in_merged_with_env(program, [], '', {
-		'FASTC_VOX_CONSTRUCT_CASE': name
-	})
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'ok', run.output
+	if name == 'primary' || os.getenv('VTEST_ONLY_FN') != '' {
+		run := cmdexec.run_in_merged_with_env(program, [], '', {
+			'FASTC_VOX_CONSTRUCT_CASE': name
+		})
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == 'ok', run.output
+		return
+	}
+	completed := program + '.passed'
+	if !os.is_file(completed) {
+		run := cmdexec.run_in_merged_with_env(program, [], '', {
+			'FASTC_VOX_CONSTRUCT_CASE': 'local_cases'
+		})
+		assert run.exit_code == 0, run.output
+		mut expected := []string{cap: 2 * vox_constructs_local_cases.len + 1}
+		for probe in vox_constructs_local_cases {
+			expected << [probe, 'ok']
+		}
+		expected << 'end'
+		assert run.output.split_into_lines() == expected, run.output
+		os.write_file(completed, '') or { panic(err) }
+	}
 }
 
 // These constructs come from Vox and the vlib modules it imports. The C backend
@@ -721,4 +745,48 @@ fn check_match_values() {
 // first component is an interface.
 fn test_fastc_vox_constructs_match_values() {
 	fastc_vox_construct_program('match_values')
+}
+
+fn test_fastc_map_field_and_string_concat_on_value_receivers() ! {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_value_receivers_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'fastc_value_receivers' }")!
+	os.write_file(os.join_path(root, 'main.v'), r"module main
+
+struct Sheet {
+	keyframes map[string]int
+}
+
+fn global_sheet() Sheet {
+	return Sheet{keyframes: {'effect': 42}}
+}
+
+fn find_keyframe(name string) ?int {
+	if value := global_sheet().keyframes[name] {
+		return value
+	}
+	return none
+}
+
+fn shader_snippet(snippets map[string]string, suffix int) string {
+	text := (snippets['tile'] + snippets['color_${suffix}']).replace('_temp', '_result')
+	return 'begin ' + text
+}
+
+fn main() {
+	assert find_keyframe('effect')? == 42
+	assert find_keyframe('missing') == none
+	assert shader_snippet({'tile': '_temp=', 'color_2': '_temp;'}, 2) == 'begin _result=_result;'
+}
+")!
+	program := os.join_path(root, 'program')
+	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-cc', 'clang', '-memory-limit', '10G', '-nocache',
+		'-o', program, root])
+	assert build.exit_code == 0, build.output
+	result := cmdexec.run(program, [])
+	assert result.exit_code == 0, result.output
 }

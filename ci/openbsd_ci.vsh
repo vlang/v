@@ -114,7 +114,12 @@ fn test_inline_assembly() {
 fn run_essential_tests() {
 	if common.is_github_job {
 		println('::group::Run essential tests')
-		exec_args(['env', 'VTEST_JUST_ESSENTIAL=1', 'v', '-silent', 'test-self'])
+		// vlib/v/compiler_errors_test.v and vlib/v/slow_tests/inout/compiler_test.v start about
+		// 1,900 and 100 compilations, one at a time with VJOBS=1 (below). With two at a time,
+		// compiler_errors_test.v took 7-8.5 minutes on this VM; one at a time, its fixtures take
+		// over 12. Give both more than the 300 s default limit of one test; a hang still fails.
+		exec_args(['env', 'VTEST_JUST_ESSENTIAL=1', 'VTEST_RUN_TIMEOUT=1800', 'v', '-silent',
+			'test-self'])
 		println('::endgroup::')
 	} else {
 		println('### Run essential tests')
@@ -161,4 +166,27 @@ const all_tasks = {
 	'build_examples':        Task{build_examples, 'Build examples'}
 }
 
-common.run(all_tasks)
+// The hosted OpenBSD guest has limited swap. Avoid two simultaneous C compilers
+// in test-self/build-examples; keep all tests and their assertions enabled.
+if common.is_github_job {
+	os.setenv('VJOBS', '1', true)
+}
+
+if os.args.len > 1 && os.args[1] == 'all' {
+	// Reuse this executable instead of keeping a V compiler process alive while
+	// each task runs. The workflow also builds this script before starting it.
+	mut failed_tasks := []string{}
+	for name in all_tasks.keys() {
+		status := os.system_args([os.executable(), name])
+		if status != 0 {
+			eprintln('FAILED ${name} (exit ${status})')
+			failed_tasks << name
+		}
+	}
+	if failed_tasks.len > 0 {
+		eprintln('${failed_tasks.len} task(s) failed: ${failed_tasks}')
+		exit(1)
+	}
+} else {
+	common.run(all_tasks)
+}

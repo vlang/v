@@ -172,6 +172,54 @@ fn test_char_literal_value_decodes_unicode_and_escapes() {
 	}
 }
 
+fn test_64_bit_integer_constant_casts_use_the_target_type() {
+	path := os.join_path(os.vtmp_dir(), 'ssa_i64_constant_casts_${os.getpid()}.v')
+	defer { os.rm(path) or {} }
+	os.write_file(path, 'fn high_bit() u64 { return u64(9223372036854775808) }
+fn signed_high_bit() i64 { return i64(u64(9223372036854775808)) }
+fn unsigned_again() u64 { return u64(i64(u64(0xffff_ffff_ffff_ffff))) }
+fn dynamic_cast(value i64) u64 { return u64(value) }
+')!
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	_ = tc.check_semantics_opt(false)
+	assert tc.errors.len == 0, tc.errors.str()
+	tc.annotate_types()
+	m := build_with_options(a, map[string]bool{}, &tc, BuildOptions{
+		target: TargetData{ ptr_size: 8 }
+	})
+
+	names := {
+		'high_bit':        '9223372036854775808'
+		'signed_high_bit': '-9223372036854775808'
+		'unsigned_again':  '18446744073709551615'
+	}
+	mut found := 0
+	for f in m.funcs {
+		if f.name !in names && f.name != 'dynamic_cast' {
+			continue
+		}
+		last := m.blocks[f.blocks[0]].instrs.last()
+		ret := m.instrs[m.values[last].index]
+		assert ret.op == .ret
+		result := m.values[ret.operands[0]]
+		typ := m.type_store.types[result.typ]
+		assert typ.kind == .int_t && typ.width == 64
+		assert typ.is_unsigned == (f.name != 'signed_high_bit')
+		if f.name == 'dynamic_cast' {
+			assert result.kind == .instruction && m.instrs[result.index].op == .bitcast
+		} else {
+			assert result.kind == .constant, f.name
+			assert result.name == names[f.name], f.name
+		}
+		found++
+	}
+	assert found == 4
+}
+
 fn test_rune_literals_use_rune_width() {
 	path := os.join_path(os.vtmp_dir(), 'ssa_rune_literals_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
@@ -383,7 +431,7 @@ fn test_native_modulecache_metadata_helper_uses_hash_fallback() {
 	for f in m.funcs {
 		if f.name == 'v3_modulecache_file_metadata' {
 			assert !f.is_c_extern
-			assert f.params.len == 8
+			assert f.params.len == 9
 			assert f.blocks.len == 1
 			return
 		}
@@ -444,7 +492,7 @@ fn test_wasm32_and_native_string_layouts() {
 fn test_wasm32_global_constant_initializers() {
 	path := os.join_path(os.vtmp_dir(), 'ssa_wasm_global_initializers_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
-	os.write_file(path, 'const base = 10\n__global nested = int(u8(u16(300)))\n__global signed = int(i8(128))\n__global wrapped = int(u8(250) + u8(10))\n__global folded = base * 4 + 1\n__global half = u64(18446744073709551615) / u64(2)\n__global fractional = 1.5 + 2.0\n__global oversized64 = u64(1) << u64(64)\n__global oversized32 = u32(1) << u64(32)\n__global narrow_signed = int(i8(-1) >> u64(8))\n__global narrow_logical = int(i8(-5) >>> 1)\n')!
+	os.write_file(path, 'const base = 10\n__global nested = int(u8(u16(300)))\n__global signed = int(i8(128))\n__global wrapped = int(u8(250) + u8(10))\n__global folded = base * 4 + 1\n__global half = u64(18446744073709551615) / u64(2)\n__global fractional = 1.5 + 2.0\n__global oversized64 = u64(1) << u64(64)\n__global oversized32 = u32(1) << u64(32)\n__global narrow_signed = int(i8(-1) >> u64(8))\n__global narrow_sign_kept = int(i8(-1) >> u64(7))\n__global narrow_logical = int(i8(-5) >>> 1)\n')!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -458,15 +506,17 @@ fn test_wasm32_global_constant_initializers() {
 		target: TargetData{ ptr_size: 4 }
 	})
 	expected := {
-		'nested':         i64(44)
-		'signed':         i64(-128)
-		'wrapped':        i64(4)
-		'folded':         i64(41)
-		'half':           i64(9223372036854775807)
-		'oversized64':    i64(0)
-		'oversized32':    i64(0)
-		'narrow_signed':  i64(-1)
-		'narrow_logical': i64(125)
+		'nested':           i64(44)
+		'signed':           i64(-128)
+		'wrapped':          i64(4)
+		'folded':           i64(41)
+		'half':             i64(9223372036854775807)
+		'oversized64':      i64(0)
+		'oversized32':      i64(0)
+		// Shifts use the width of the left operand, as at runtime: `i8 >> 8` shifts out every bit.
+		'narrow_signed':    i64(0)
+		'narrow_sign_kept': i64(-1)
+		'narrow_logical':   i64(125)
 	}
 	mut found := 0
 	for global in m.globals {

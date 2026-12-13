@@ -54,12 +54,15 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 	// Source (child) position of the last field whose value hoists a value branch. A preceding
 	// field value is snapshotted before that field materializes its branch prelude, so struct
 	// fields evaluate in source order — a nested block/`if`/`match` tail otherwise runs its
-	// prelude before the struct initializer while earlier field values stay inline.
+	// prelude before the struct initializer while earlier field values stay inline. The temps
+	// that order a field's nested operands (`items: src(mut calls)[low(mut calls)..]`) are
+	// declared before the struct initializer too.
 	mut last_hoisting_field := -1
 	for i in 0 .. node.children_count {
 		child := t.a.nodes[int(t.a.child(&node, i))]
 		if child.kind == .field_init && child.children_count > 0
-			&& t.operand_hoists_value_branch(t.a.child(&child, 0)) {
+			&& (t.operand_hoists_value_branch(t.a.child(&child, 0))
+				|| t.operand_spills_ordered_operands(t.a.child(&child, 0))) {
 			last_hoisting_field = i
 		}
 	}
@@ -798,7 +801,7 @@ fn (mut t Transformer) infer_bare_generic_struct_init_type(node flat.Node) ?u32 
 		value_type_source_id_2 := t.generic_struct_init_value_type(t.a.child(field, 0))
 
 		if value_type_source_id_2 != 0 {
-			infer_generic_type_args(field_type_id, value_type_source_id_2, mut inferred)
+			t.infer_generic_type_args(field_type_id, value_type_source_id_2, mut inferred)
 		}
 	}
 	mut parts := []u32{cap: params.len + 1}
@@ -844,9 +847,38 @@ fn (mut t Transformer) specialize_struct_default_expr(struct_type_id u32, defaul
 	return clone_id
 }
 
-// nested_generic_defaults_need_lowering finds omitted value fields whose generic defaults
-// need specialization before the backend emits the enclosing struct's default value.
-fn (t &Transformer) nested_generic_defaults_need_lowering(type_name_id u32, mut visited map[u32]bool) bool {
+// struct_default_expr_needs_lowering finds array intrinsics that have no runtime
+// method body. Their clone/sort statements must be lowered before C generation.
+fn (t &Transformer) struct_default_expr_needs_lowering(id flat.NodeId) bool {
+	mut visited := map[u32]bool{}
+	return t.struct_default_expr_needs_lowering_with_seen(id, mut visited)
+}
+
+fn (t &Transformer) struct_default_expr_needs_lowering_with_seen(id flat.NodeId, mut visited map[u32]bool) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	node := t.a.nodes[int(id)]
+	if node.kind == .call && node.children_count > 0 {
+		callee := t.a.child_node(&node, 0)
+		if callee.kind == .selector && callee.value == 'sorted' {
+			return true
+		}
+	}
+	if node.kind == .struct_init && t.struct_defaults_need_lowering(t.node_type(id), mut visited) {
+		return true
+	}
+	for i in 0 .. node.children_count {
+		if t.struct_default_expr_needs_lowering_with_seen(t.a.child(&node, i), mut visited) {
+			return true
+		}
+	}
+	return false
+}
+
+// struct_defaults_need_lowering finds omitted value fields whose defaults need
+// specialization or intrinsic lowering before the backend emits their values.
+fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited map[u32]bool) bool {
 	shape := flat.source_type_shape(type_name_id)
 	if type_name_id == 0 || shape.has(.pointer) || shape.has(.option_type)
 		|| shape.has(.result_type) || shape.has(.map_type) || shape.has(.array_type)
@@ -861,7 +893,7 @@ fn (t &Transformer) nested_generic_defaults_need_lowering(type_name_id u32, mut 
 		return false
 	}
 	if t.is_fixed_array_type(normalized_source_id) {
-		return t.nested_generic_defaults_need_lowering(fixed_array_elem_type(normalized_source_id), mut visited)
+		return t.struct_defaults_need_lowering(fixed_array_elem_type(normalized_source_id), mut visited)
 	}
 	if normalized_source_id in visited {
 		return false
@@ -873,11 +905,14 @@ fn (t &Transformer) nested_generic_defaults_need_lowering(type_name_id u32, mut 
 	for field in info.fields {
 		if int(field.default_expr) >= 0 {
 			if syntax.generic_app_valid() && syntax.generic_app_args().len > 0 { return true }
+			if t.struct_default_expr_needs_lowering_with_seen(field.default_expr, mut visited) {
+				return true
+			}
 			continue
 		}
 		field_type_source_id := t.lookup_struct_field_type(normalized_source_id, field.name) or { field.typ }
 
-		if t.nested_generic_defaults_need_lowering(field_type_source_id, mut visited) {
+		if t.struct_defaults_need_lowering(field_type_source_id, mut visited) {
 			return true
 		}
 	}
@@ -905,16 +940,19 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 	mut missing_defaults := map[string]flat.NodeId{}
 	resolved_node_type_source_id := t.normalize_type_alias(node.source_value_id())
 	syntax := flat.source_type_syntax(resolved_node_type_source_id)
-	mut lower_generic_defaults := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
+	mut lower_defaults := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
 	for field in info.fields {
 		if field.name in provided { continue }
 		if int(field.default_expr) >= 0 {
 			missing_defaults[field.name] = field.default_expr
+			if t.struct_default_expr_needs_lowering(field.default_expr) {
+				lower_defaults = true
+			}
 			continue
 		}
 		field_type_source_id := t.lookup_struct_field_type(node.source_value_id(), field.name) or { field.typ }
 		mut visited := map[u32]bool{}
-		if t.nested_generic_defaults_need_lowering(field_type_source_id, mut visited) {
+		if t.struct_defaults_need_lowering(field_type_source_id, mut visited) {
 			normalized_field_type_source_id := t.normalize_type_alias(field_type_source_id)
 
 			missing_defaults[field.name] = if t.is_fixed_array_type(normalized_field_type_source_id) {
@@ -927,7 +965,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 					pos:          node.pos
 				})
 			}
-			lower_generic_defaults = true
+			lower_defaults = true
 		}
 	}
 	if missing_defaults.len == 0 {
@@ -961,7 +999,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 			}
 		}
 	}
-	if imported_decl && !has_missing_callable_default && !lower_generic_defaults {
+	if imported_decl && !has_missing_callable_default && !lower_defaults {
 		for stmt in prelude {
 			t.pending_stmts << stmt
 		}
@@ -995,7 +1033,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 		if source_file := t.a.source_files[default_node.pos.id] {
 			t.cur_file = source_file.name
 		}
-		if imported_decl && !lower_generic_defaults && default_node.kind !in [
+		if imported_decl && !lower_defaults && default_node.kind !in [
 			.fn_literal,
 			.lambda_expr,
 		] {
@@ -1537,11 +1575,40 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 		}
 	}
 
+	cleanup_base := !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+		&& t.tc.ownership_assoc_base_moves_value(base_id)
+	mut drop_fields := map[string]bool{}
+	if cleanup_base {
+		// Decide which old fields survive in a replacement before lowering mutates the source AST.
+		base_key := t.expr_key(base_id)
+		for i in 1 .. node.children_count {
+			field := t.a.child_node(&node, i)
+			field_type := field_types[field.value] or { u32(0) }
+			if field.kind != .field_init || field.children_count == 0 || field_type == 0
+				|| !t.tc.ownership_type_requires_destruction(t.tc.parse_type(field_type)) {
+				continue
+			}
+			mut retained := false
+			for j in 1 .. node.children_count {
+				replacement := t.a.child_node(&node, j)
+				if replacement.kind == .field_init && replacement.children_count > 0
+					&& t.assoc_replacement_retains_field(t.a.child(replacement, 0),
+						'${base_key}.${field.value}') {
+					retained = true
+					break
+				}
+			}
+			if !retained {
+				drop_fields[field.value] = true
+			}
+		}
+	}
 	tmp_name := t.new_temp('assoc')
 	outer_pending := t.pending_stmts.clone()
 	t.pending_stmts.clear()
 
 	mut prelude := []flat.NodeId{}
+	mut replacements := []flat.NodeId{}
 	transformed_base := t.transform_expr(base_id)
 	transformed_base_type := t.node_type(transformed_base)
 	if !isnil(t.tc) && transformed_base_type != 0 {
@@ -1563,6 +1630,9 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	}
 	t.drain_pending(mut prelude)
 	if init_base := t.assoc_mapped_base_init(base, base_type, assoc_type, mut prelude) {
+		// A cross-type spread can leave target fields uninitialized until their overrides.
+		// Only a same-type moved base owns every field that can be replaced below.
+		drop_fields.clear()
 		// Every target field is copied or supplied explicitly. Do not evaluate
 		// defaults that the following assignments would overwrite.
 		prelude << t.make_staging_value_decl(tmp_name, assoc_type)
@@ -1611,9 +1681,22 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 			value = t.clone_borrowed_storage_projection(value_id, value, field_type_source_id_3)
 		}
 		t.drain_pending(mut prelude)
-		prelude << t.make_assign(t.make_selector(t.make_ident(tmp_name), field.value, field_type_source_id_3),
-			value)
+		lvalue := t.make_selector(t.make_ident(tmp_name), field.value, field_type_source_id_3)
+		if cleanup_base {
+			// A later field can still read an old field, or exit through an or-block.
+			// Finish every replacement before destroying or overwriting any old value.
+			value_name := t.new_temp('assoc_field')
+			prelude << t.make_decl_assign_typed(value_name, value, field_type_source_id_3)
+			if drop_fields[field.value] {
+				replacements << t.make_expr_stmt(t.make_call_typed('drop_owned', [lvalue],
+					flat.source_type_void))
+			}
+			replacements << t.make_assign_without_ownership_drop(lvalue, t.make_ident(value_name))
+		} else {
+			prelude << t.make_assign(lvalue, value)
+		}
 	}
+	prelude << replacements
 
 	t.pending_stmts = outer_pending
 	for stmt in prelude {
@@ -1622,6 +1705,35 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	result := t.make_ident(tmp_name)
 	t.set_node_typ(int(result), assoc_type)
 	return result
+}
+
+// assoc_replacement_retains_field keeps storage that a replacement can reuse, including
+// transfers nested in conditionals and aggregate literals. A proven independent copy ends
+// the search, so reading an old field to compute a fresh value does not retain the old owner.
+fn (t &Transformer) assoc_replacement_retains_field(id flat.NodeId, field_key string) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	if t.borrowed_projection_clone_required(id, t.node_type(id))
+		|| t.autofree_call_returns_fresh_owned(id) {
+		return false
+	}
+	node := t.a.nodes[int(id)]
+	if node.kind in [.string_literal, .string_interp] {
+		return false
+	}
+	key := t.expr_key(id)
+	if key.len > 0 {
+		return key == field_key || key.starts_with(field_key + '.')
+			|| key.starts_with(field_key + '[') || field_key.starts_with(key + '.')
+			|| field_key.starts_with(key + '[')
+	}
+	for i in 0 .. node.children_count {
+		if t.assoc_replacement_retains_field(t.a.child(&node, i), field_key) {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut t Transformer) assoc_mapped_base_init(base flat.NodeId, base_type_id u32, assoc_type_id u32, mut prelude []flat.NodeId) ?flat.NodeId {

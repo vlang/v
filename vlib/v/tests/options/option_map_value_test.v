@@ -39,3 +39,54 @@ fn test_f64() {
 	}
 	dump(data)
 }
+
+struct MyStruct {
+	field int
+}
+
+fn empty() map[string]?MyStruct {
+	return {
+		'key1': ?MyStruct(none)
+		'key2': ?MyStruct{
+			field: 10
+		}
+	}
+}
+
+fn test_option_map_struct_literal() {
+	a := dump(empty())
+
+	b := dump(a['key2'])
+
+	assert b? == MyStruct{
+		field: 10
+	}
+
+	assert a['key1'] == none
+	assert a['key2'] != none
+}
+
+fn test_option_map_assign_value() {
+	mut a := {
+		'foo': ?int(1)
+		'bar': none
+	}
+	a['foo'] = 1
+	assert dump(a) == a
+}
+
+fn test_option_map_assign_none() {
+	mut a := {
+		'foo': ?int(1)
+		'bar': none
+	}
+	a['foo'] = none
+	assert dump(a) == a
+}
+
+fn test_option_map_missing_key_guard() {
+	mut m := map[int]?u32{}
+	if c := m[0] {
+		println('c:  ${c} not none!')
+	}
+}

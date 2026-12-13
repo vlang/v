@@ -37,7 +37,7 @@ fn c_compiler_answer(path string, mut stats CObjectCacheStats) os.Result {
 	if known := stats.compiler_answers[path] {
 		return known
 	}
-	answer := v3_c_compiler_version(path)
+	answer := v3_c_compiler_version(path, stats.vroot)
 	stats.compiler_answers[path] = answer
 	return answer
 }
@@ -46,10 +46,14 @@ fn c_compiler_answer(path string, mut stats CObjectCacheStats) os.Result {
 // /usr/bin/cc answers for the toolchain it selects, so it is asked every time. The
 // bundled TinyCC is the compiler itself: its answer is recorded with the identity of
 // its file (see v3_tcc_probe_marker) and read back while the file is unchanged.
-fn v3_c_compiler_version(path string) os.Result {
+fn v3_c_compiler_version(path string, vroot string) os.Result {
 	bundled_tcc := os.file_name(path) == 'tcc.exe' && os.file_name(os.dir(path)) == 'tcc'
 		&& os.file_name(os.dir(os.dir(path))) == 'thirdparty'
-	marker := if bundled_tcc { v3_tcc_probe_marker('version', path, ['--version']) } else { '' }
+	marker := if bundled_tcc {
+		v3_tcc_probe_marker('version', path, ['--version'], vroot)
+	} else {
+		''
+	}
 	if marker.len > 0 {
 		if recorded := os.read_file(marker) {
 			if recorded.starts_with('0\n') {
@@ -123,6 +127,7 @@ fn v3_restore_shared_module_object(pooled modulecache.Entry, entry modulecache.E
 	}
 	v3_link_cache_artifact(pooled.c_source, entry.c_source) or { return false }
 	v3_link_cache_artifact(pooled.object, entry.object) or { return false }
+	v3_record_shared_module_pool(pooled, entry)
 	return true
 }
 
@@ -141,7 +146,18 @@ fn v3_publish_shared_module_object(pooled modulecache.Entry, entry modulecache.E
 		os.rm(tmp) or {}
 		return
 	}
-	os.mv(tmp, pooled.object_stamp) or { os.rm(tmp) or {} }
+	os.mv(tmp, pooled.object_stamp) or {
+		os.rm(tmp) or {}
+		return
+	}
+	v3_record_shared_module_pool(pooled, entry)
+}
+
+// The per-configuration artifact can retire this optional copy once no other
+// configuration links to it.
+fn v3_record_shared_module_pool(pooled modulecache.Entry, entry modulecache.Entry) {
+	key := os.file_name(pooled.object).all_before_last('.o')
+	os.write_file(entry.object + '.pool', key) or {}
 }
 
 fn v3_link_cache_artifact(source string, destination string) ! {

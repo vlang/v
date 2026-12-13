@@ -62,8 +62,10 @@ fn main() {
 	co.sleep(0)
 	co.sleep(0)
 	assert done.len == 2
-	assert <-done == 7
-	assert <-done == 42
+	first := <-done
+	second := <-done
+	assert first == 7
+	assert second == 42
 
 	go delayed(done)
 	co.sleep(0)
@@ -71,14 +73,17 @@ fn main() {
 	co.sleep(20 * time.millisecond)
 	co.sleep(0)
 	assert done.len == 1
-	assert <-done == 3
+	delayed_value := <-done
+	assert delayed_value == 3
 
 	joinable := go thread_id()
-	assert joinable.wait() != owner
+	joined := joinable.wait()
+	assert joined != owner
 	native_done := chan u64{cap: 1}
 	parent := spawn native_go(native_done)
 	parent.wait()
-	assert <-native_done != owner
+	native_id := <-native_done
+	assert native_id != owner
 
 	input := goroutines.chan_make(int(sizeof(int)), 0)
 	go receive_from_thread(input, done)
@@ -88,7 +93,8 @@ fn main() {
 	worker.wait()
 	co.sleep(0)
 	assert done.len == 1
-	assert <-done == 99
+	from_thread := <-done
+	assert from_thread == 99
 }
 '
 

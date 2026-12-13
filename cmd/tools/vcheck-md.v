@@ -22,7 +22,7 @@ const non_option_args = cmdline.only_non_options(os.args[2..])
 const is_verbose = os.getenv('VERBOSE') != ''
 const vcheckfolder = os.join_path(os.vtmp_dir(), 'vcheck_${os.getpid()}')
 const should_autofix = os.getenv('VAUTOFIX') != '' || '-fix' in os.args
-const vexe = @VEXE
+const vexe = os.getenv_opt('VEXE') or { @VEXE }
 
 struct CheckResult {
 pub mut:
@@ -736,6 +736,25 @@ fn (mut f MDFile) check_examples() {
 					}
 					f.oks++
 				}
+				'meta' {
+					res :=
+						cmdexecute('${os.quoted_path(vexe)} -w -Wfatal-errors -o ${os.quoted_path(efile)} ${os.quoted_path(vfile)}')
+					if res != 0 || fmt_res != 0 {
+						if res != 0 {
+							eprintln(eline(f.path, e.sline, 0, 'example failed to compile'))
+						}
+						f.report_not_formatted_example_if_needed(e, fmt_res, vfile) or {
+							unsafe {
+								goto recheck_all_examples
+							}
+						}
+						eprintln(vcontent)
+						should_cleanup_vfile = false
+						f.errors++
+						continue
+					}
+					f.oks++
+				}
 				'live' {
 					res :=
 						cmdexecute('${os.quoted_path(vexe)} -w -Wfatal-errors -live -o ${os.quoted_path(cfile)} ${os.quoted_path(vfile)}')
@@ -846,7 +865,7 @@ fn (mut f MDFile) check_examples() {
 				// when ```vmod
 				'mod' {}
 				else {
-					eprintln(eline(f.path, e.sline, 0, 'unrecognized command: "${command}", use one of: wip/ignore/compile/failcompile/okfmt/nofmt/oksyntax/badsyntax/cgen/globals/live/shared'))
+					eprintln(eline(f.path, e.sline, 0, 'unrecognized command: "${command}", use one of: wip/ignore/compile/failcompile/okfmt/nofmt/oksyntax/badsyntax/cgen/globals/live/meta/shared'))
 					should_cleanup_vfile = false
 					f.errors++
 				}

@@ -1,5 +1,3 @@
-module main
-
 import v.tests.generics.generics_from_modules.genericmodule
 
 // Detail and Record have the names of genericmodule's types: the equality of a

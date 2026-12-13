@@ -85,6 +85,16 @@ fn test_dependency_reordering_preserves_explicit_native_source_languages() {
 	]
 }
 
+fn link_fixture_compiler_args(compiler string) []string {
+	mut args := ['-nocache', '-gc', 'none', '-cc', compiler]
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			args << ['-d', 'glibc']
+		}
+	}
+	return args
+}
+
 fn test_imported_library_resolves_symbols_from_later_native_object() {
 	compiler := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'cc' }) or {
 		return
@@ -117,8 +127,8 @@ fn test_imported_library_resolves_symbols_from_later_native_object() {
 	output := os.join_path(root, 'main' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, 'import archive\nimport consumer\nfn main() {\n assert archive.marker() == 41\n assert consumer.answer() == 42\n}\n')!
 	vexe := @VEXE
-	built := cmdexec.run(vexe, ['-nocache', '-gc', 'none', '-cc', compiler, '-showcc', '-o', output,
-		source])
+	args := link_fixture_compiler_args(compiler)
+	built := cmdexec.run(vexe, [...args, '-showcc', '-o', output, source])
 	assert built.exit_code == 0, built.output
 	// Native inputs use canonical paths, including through macOS /tmp symlinks.
 	// Normalize Windows separators too, since #flag joins @DIR with `/`.
@@ -159,7 +169,8 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 	entry := $if windows { 'wmain' } $else { 'main' }
 	os.write_file(cpp_source, 'template<int N> int answer() { return N; }\nextern "C" int plain_answer(void);\nint ${entry}(void) { return answer<42>() == plain_answer() ? 0 : 1; }\n')!
 	os.write_file(c_source, 'int class(void) { return 42; }\nint plain_answer(void) { return class(); }\n')!
-	for options in [
+	mut joined_args := []string{}
+	for index, options in [
 		V3CCompilerFlagOptions{
 			dependencies: ['-xc++', cpp_source, '-xnone', c_source]
 		},
@@ -196,7 +207,16 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 			target_os:  os.user_os()
 			c_compiler: compiler
 		})
-		built := cmdexec.run(compiler, plan.compiler_args(output, [], []))
+		args := plan.compiler_args(output, [], [])
+		// The first two inputs should produce exactly the same host command.
+		if index == 1 {
+			assert args == joined_args
+			continue
+		}
+		if index == 0 {
+			joined_args = args.clone()
+		}
+		built := cmdexec.run(compiler, args)
 		assert built.exit_code == 0, built.output
 		ran := cmdexec.run(output, [])
 		assert ran.exit_code == 0, ran.output
@@ -241,10 +261,11 @@ fn test_trailing_native_language_reaches_sources_passed_through_ldflags() {
 	os.write_file(cpp_source, 'template<int N> int answer() { return N; }\nextern "C" int template_answer(void) { return answer<42>(); }\n')!
 	os.write_file(c_source, 'int class(void) { return 42; }\n')!
 	vexe := @VEXE
+	args := link_fixture_compiler_args(compiler)
 	for flags in [['-x c++', cpp_source], ['-xc++', cpp_source], ['-x c++ -x none', c_source],
 		['-xc++ -xnone', c_source]] {
-		built := cmdexec.run(vexe, ['-no-std', '-nocache', '-gc', 'none', '-cc', compiler, '-cflags',
-			flags[0], '-ldflags', os.quoted_path(flags[1]), '-o', output, source])
+		built := cmdexec.run(vexe, ['-no-std', ...args, '-cflags', flags[0], '-ldflags',
+			os.quoted_path(flags[1]), '-o', output, source])
 		assert built.exit_code == 0, built.output
 		ran := cmdexec.run(output, [])
 		assert ran.exit_code == 0, ran.output
@@ -339,7 +360,7 @@ fn test_option_only_link_preparation_does_not_probe_or_compile() {
 		for operand in ['missing.o', 'missing.mm', 'missing path.obj', '-x', ''] {
 			flags := [option, operand]
 			mut stats := CObjectCacheStats{}
-			prepared := prepare_c_flags_for_link(flags, [], [], [], false, false, '', [],
+			prepared := prepare_c_flags_for_link(flags, [], [], [], '', '', false, '', [],
 				pref.host_target(),
 				'v_c_link_flags_nonexistent_compiler', false, '', mut stats)!
 			assert prepared == flags, flags.str()
@@ -350,7 +371,7 @@ fn test_option_only_link_preparation_does_not_probe_or_compile() {
 	}
 	for flag in ['-DNAME=missing.o', '-DNAME=missing.obj', '-DNAME=missing.mm', '-Iinclude.mm'] {
 		mut stats := CObjectCacheStats{}
-		assert prepare_c_flags_for_link([flag], [], [], [], false, false, '', [],
+		assert prepare_c_flags_for_link([flag], [], [], [], '', '', false, '', [],
 			pref.host_target(),
 			'v_c_link_flags_nonexistent_compiler', false, '', mut stats)! == [flag]
 		assert stats.requests == 0
@@ -374,25 +395,70 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	for option in c_link_operand_options() {
 		flags << [option, operand]
 	}
-	stats := CObjectCacheStats{
+	mut stats := CObjectCacheStats{
 		requests:       1
 		direct_objects: 1
+	}
+	// Include enough absent candidates to exercise the parallel manifest check.
+	include_dir := os.join_path(root, 'includes')
+	os.mkdir(include_dir)!
+	for i in 0 .. 64 {
+		stats.missing_candidates[os.join_path(include_dir, 'unselected_${i}.h')] = true
 	}
 	write_c_link_plan(manifest, flags, stats)!
 	payload := os.read_file(manifest)!
 	assert payload.split_into_lines().filter(it.starts_with('object=')) == ['object=${object}']
+	assert !payload.contains('absent_directory=${include_dir}')
+	assert payload.split_into_lines().filter(it.starts_with('missing=')).len == 64
 	mut read_stats := CObjectCacheStats{}
 	plan := valid_c_link_plan(manifest, mut read_stats) or { panic('invalid link manifest') }
 	assert plan.flags == flags
 	assert plan.requests == 1
 	assert plan.direct_objects == 1
+	mut without_receipt := CObjectCacheStats{ retain_link_plan_dependencies: false }
+	assert valid_c_link_plan(manifest, mut without_receipt) != none
+	assert without_receipt.missing_candidates.len == 0
+	newly_selected := os.join_path(include_dir, 'unselected_32.h')
+	os.write_file(newly_selected, 'new header in earlier search directory')!
+	assert valid_c_link_plan(manifest, mut without_receipt) == none
+	assert valid_c_link_plan(manifest, mut read_stats) == none
+	os.rm(newly_selected)!
 	// A file used only as an option operand must not become a required object.
 	os.rm(operand)!
 	assert valid_c_link_plan(manifest, mut read_stats) != none
-	os.write_file(manifest, payload.replace('v3-c-link-plan-v5', 'v3-c-link-plan-v4'))!
+	os.write_file(manifest, payload.replace(c_link_plan_manifest_format, 'format=v3-c-link-plan-v8'))!
 	assert valid_c_link_plan(manifest, mut read_stats) == none
 	os.write_file(manifest, payload)!
 	os.rm(object)!
+	assert valid_c_link_plan(manifest, mut read_stats) == none
+}
+
+fn test_link_plan_checks_dangling_candidates_when_their_targets_appear() {
+	$if windows {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'v link absent candidates ${os.getpid()}_${time.now().unix_nano()}')
+	include_dir := os.join_path(root, 'includes')
+	other_dir := os.join_path(root, 'other')
+	os.mkdir_all(include_dir)!
+	os.mkdir(other_dir)!
+	defer { os.rmdir_all(root) or {} }
+	object := os.join_path(root, 'real.o')
+	manifest := os.join_path(root, 'link.manifest')
+	target := os.join_path(other_dir, 'header.h')
+	link := os.join_path(include_dir, 'link.h')
+	os.write_file(object, 'real input')!
+	os.symlink(target, link)!
+	mut stats := CObjectCacheStats{ requests: 1, direct_objects: 1 }
+	for i in 0 .. 8 {
+		stats.missing_candidates[os.join_path(include_dir, 'unselected_${i}.h')] = true
+	}
+	stats.missing_candidates[link] = true
+	write_c_link_plan(manifest, [object], stats)!
+	assert os.read_file(manifest)!.contains('missing=${link}')
+	mut read_stats := CObjectCacheStats{}
+	assert valid_c_link_plan(manifest, mut read_stats) != none
+	os.write_file(target, 'selected header')!
 	assert valid_c_link_plan(manifest, mut read_stats) == none
 }
 
@@ -404,36 +470,48 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 	}
 	object := os.join_path(root, 'real.o')
 	os.write_file(object, 'existing object input')!
-	compiler := os.join_path(root, 'nonexistent-compiler')
+	compiler := os.find_abs_path_of_executable('cc') or { 'missing-compiler' }
 	flags := ['-D', 'VALUE=not_an_object.o', '-include', 'not_a_source.mm', '-Xlinker', '-x',
 		'-Iinclude.mm', object, '-L', 'not_an_object.obj']
-	// Seed the identity so this existing-object test needs no external compiler.
-	mut stats := CObjectCacheStats{
-		compiler_versions: {
-			compiler: 'fixture compiler identity'
-		}
-	}
+	assert !v3_c_link_plan_has_overrides(flags, false)
+	assert !v3_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object], false)
+	assert v3_c_link_plan_has_overrides(['-x'], false)
+	assert v3_c_link_plan_has_overrides(['-x', 'c++', object], false)
+	// A macOS main unit selects Objective-C for itself alone; its helpers keep their plan.
+	assert !v3_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none', object], false)
+	assert !v3_c_link_plan_has_overrides(['-x', 'objective-c', 'main.c', '-xnone', object, 'a.m'],
+		false)
+	assert v3_c_link_plan_has_overrides(['-xobjective-c', 'main.c', object], false)
+	assert v3_c_link_plan_has_overrides(['-x', 'objective-c', 'bridge.mm'], false)
+	// The environment flags reach every helper.
+	assert v3_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none'], true)
+	assert !v3_c_link_plan_has_overrides(['-x', 'c', '-xnone'], true)
+	mut stats := CObjectCacheStats{}
 	target := pref.host_target()
 	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
 	object_flags := CObjectFlagPlan{
 		primary_compiler: compiler
 		common_flags:     c_object_compile_support_flags(flags)
 	}
-	manifest := c_link_plan_path(cache_dir, flags, &object_flags, false, false, '', [],
+	manifest := c_link_plan_path(cache_dir, flags, &object_flags, '', '', false, '', [],
 		target, compiler, false, mut stats)
 	defer {
 		os.rm(manifest) or {}
 	}
-	prepared := prepare_c_flags_for_link(flags, [], [], [], false, false, '', [], target,
+	prepared := prepare_c_flags_for_link(flags, [], [], [], '', '', false, '', [], target,
 		compiler, false, root, mut stats)!
 	assert prepared == flags
 	assert stats.requests == 1
 	assert stats.direct_objects == 1
 	assert stats.dependency_scans == 0
 	assert stats.temporary_objects.len == 0
-	plan := valid_c_link_plan(manifest, mut stats) or { panic('invalid mixed-input manifest') }
-	assert plan.flags == flags
-	assert plan.requests == 1
+	if v3_native_compiler_cacheable(compiler) {
+		plan := valid_c_link_plan(manifest, mut stats) or { panic('invalid mixed-input manifest') }
+		assert plan.flags == flags
+		assert plan.requests == 1
+	} else {
+		assert !os.exists(manifest)
+	}
 }
 
 fn test_shared_native_link_objects_outlive_the_producing_session() {
@@ -464,11 +542,11 @@ fn test_shared_native_link_objects_outlive_the_producing_session() {
 	target := pref.host_target()
 	os.setenv('VTMP', first, true)
 	mut cold := CObjectCacheStats{}
-	produced := prepare_c_flags_for_link(flags, [], [], [], false, false, '', [], target,
+	produced := prepare_c_flags_for_link(flags, [], [], [], '', '', false, '', [], target,
 		compiler, false, root, mut cold)!
 	os.setenv('VTMP', second, true)
 	mut warm := CObjectCacheStats{}
-	reused := prepare_c_flags_for_link(flags, [], [], [], false, false, '', [], target,
+	reused := prepare_c_flags_for_link(flags, [], [], [], '', '', false, '', [], target,
 		compiler, false, root, mut warm)!
 	assert reused == produced
 	assert warm.dependency_scans == 0
@@ -511,7 +589,7 @@ fn test_native_objects_do_not_depend_on_the_order_of_imports() {
 		}
 		mut all_flags := flags.clone()
 		all_flags << object
-		objects << prepare_c_flags_for_link(all_flags, [], [], [], false, false, '', [],
+		objects << prepare_c_flags_for_link(all_flags, [], [], [], '', '', false, '', [],
 			pref.host_target(), compiler, false, root, mut stats)!.last()
 		misses += stats.misses
 	}
@@ -549,7 +627,7 @@ fn test_c_source_language_flags_preserve_filename_case_and_explicit_languages() 
 	assert c_link_flags_use_cpp_language(['source.C'])
 	assert !c_link_flags_use_cpp_language(['-x', 'c', 'source.C'])
 	mut stats := CObjectCacheStats{}
-	prepared := prepare_c_flags_for_link(flags.filter(it != 'native.o'), [], [], [], false, false, '', [],
+	prepared := prepare_c_flags_for_link(flags.filter(it != 'native.o'), [], [], [], '', '', false, '', [],
 		pref.host_target(), 'missing-compiler', false, '', mut stats)!
 	mut prepared_expected := expected.filter(it != 'native.o')
 	prepared_expected << cpp_runtime_link_flag(pref.host_target())
@@ -589,6 +667,7 @@ fn test_mingw_links_its_own_runtime_statically_after_the_program_libraries() {
 			// The driver adds winpthread and the other runtime libraries after the last
 			// argument, where they come from static archives.
 			assert args.last() == '-Wl,-Bstatic', c_compiler
+			assert ('-Wl,--export-all-symbols' in args) == is_shared, c_compiler
 			assert args.index('-lws2_32') < args.index('-Wl,-Bstatic')
 			assert args.index('-lmylib') < args.index('-Wl,-Bstatic')
 		}

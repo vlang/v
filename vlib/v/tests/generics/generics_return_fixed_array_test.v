@@ -7,3 +7,12 @@ fn test_generics_return_fixed_array() {
 	println(r1)
 	assert '${r1}' == '[0, 0, 0]'
 }
+
+fn init_local_array[T]() {
+	_ := T{}
+}
+
+fn test_generic_fixed_array_initialization_in_local() {
+	init_local_array[[3]int]()
+	assert true
+}

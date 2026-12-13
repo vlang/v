@@ -57,3 +57,61 @@ pub fn (b Button) draw() {
 	println(g.len)
 	assert g.len == 1
 }
+
+fn test_interface_embedding_complex() {
+	mut win := &LayoutWindow{}
+	ll := &LinearLayout{}
+	win.initables << ll
+	win.init()
+}
+
+//----------------------------------
+
+@[heap]
+pub struct LayoutWindow {
+mut:
+	initables []LayoutInitable
+}
+
+interface LayoutInitable {
+	get_ptr()
+mut:
+	init(&LayoutWindow)
+}
+
+fn (mut w LayoutWindow) init() {
+	for mut i in w.initables {
+		i.init(w)
+	}
+}
+
+//----------------------------------
+
+pub struct ViewBase {}
+
+pub fn (mut vb ViewBase) init(window &LayoutWindow) {
+	dump(@METHOD)
+	assert false
+}
+
+pub fn (vb ViewBase) get_ptr() {}
+
+//-------------------------------------
+
+@[heap]
+pub struct ContainerBase {
+	ViewBase
+}
+
+// want to execute this method
+pub fn (mut cb ContainerBase) init(window &LayoutWindow) {
+	dump(@METHOD)
+	assert true
+}
+
+//--------------------------------------
+
+@[heap]
+pub struct LinearLayout {
+	ContainerBase
+}

@@ -156,8 +156,8 @@ fn (mut g FlatGen) sum_slot_aware_field_type(typ &types.Type) ?string {
 	if slot_type := g.sum_pointer_slot_c_type(typ) { return slot_type }
 	clean := unalias_type(typ)
 	if clean is types.FnType {
-		encoded := g.fn_ptr_type_key(clean)
-		if encoded.contains('__v3_sum_fixed_pointer_') { return encoded }
+		// Match the typedef registered before struct emission, including nested callbacks.
+		return g.fn_ptr_type_key(clean)
 	}
 	return none
 }
@@ -560,7 +560,7 @@ fn (mut g FlatGen) gen_recursive_default_sum_value(sum_type types.SumType, mut s
 	variant_field := string(sum_field_name(flat.source_type_name(variant)))
 	g.write(g.sum_initializer_prefix(sum_name, ct, g.sum_type_index(sum_name, variant), variant_field, false))
 	if variant_type is types.Pointer {
-		g.write('NULL')
+		g.write('V_NULL')
 		g.write(g.sum_initializer_suffix(false))
 		return
 	}

@@ -7,23 +7,36 @@ struct ChannelTryCase {
 	message string
 }
 
-fn check_channel_try_cases(directory string, cases []ChannelTryCase) ! {
+fn check_channel_try_cases(directory string, cases []ChannelTryCase, has_locations bool) ! {
 	source := os.join_path(directory, 'main.v')
-	mut lines := []string{}
+	mut fixture := []string{}
 	mut calls := []string{}
+	mut error_lines := []int{}
 	for i, case in cases {
 		name := 'invalid_${i}'
-		lines << [case.decl, 'fn ${name}[T](ch chan T) {', case.body, '}']
+		fixture << [case.decl, 'fn ${name}[T](ch chan T) {']
+		fixture << case.body.split_into_lines()
+		error_lines << fixture.len
+		fixture << '}'
 		calls << '\t${name}[${case.typ}](chan ${case.typ}{cap: 1})'
 	}
-	lines << 'fn main() {'
-	lines << calls
-	lines << '}'
-	os.write_file(source, lines.join('\n') + '\n')!
-	result := os.exec([@VEXE, '-o', os.join_path(directory, 'out.c'), source])
+	fixture << 'fn main() {'
+	fixture << calls
+	fixture << '}'
+	os.write_file(source, fixture.join('\n') + '\n')!
+	// Channel methods are compiler-provided. Generating C exercises specialization.
+	result := os.exec([@VEXE, '-no-builtin', '-o', os.join_path(directory, 'out.c'), source])
 	assert result.exit_code != 0, result.output
-	for case in cases {
-		assert result.output.contains(case.message), '${case.body}\n${result.output}'
+	diagnostics := result.output.split_into_lines()
+	for i, case in cases {
+		found := if has_locations {
+			location := 'main.v:${error_lines[i]}:'
+			diagnostics.any(it.contains(location) && it.contains(': error: ')
+				&& it.contains(case.message))
+		} else {
+			diagnostics.any(it.contains(case.message))
+		}
+		assert found, '${case.body}: expected ${case.message}\n${result.output}'
 	}
 }
 
@@ -31,7 +44,7 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 	directory := os.join_path(os.vtmp_dir(), 'generic_channel_try_${os.getpid()}')
 	os.mkdir_all(directory)!
 	defer { os.rmdir_all(directory) or {} }
-	// These push arguments are rejected before the specialization checks run.
+	// These diagnostics point at the invalid call before specialization begins.
 	check_channel_try_cases(directory, [
 		ChannelTryCase{
 			body:    'ch.try_push(1.5)'
@@ -43,37 +56,38 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 			typ:     '&int'
 			message: 'cannot use `int`'
 		},
-	])!
-	// Specialization diagnostics carry no source location. Keep repeated messages
-	// in separate builds so each case must emit its own diagnostic.
-	mut batches := [][]ChannelTryCase{}
-	mut next_batch := map[string]int{}
-	for case in [
+		ChannelTryCase{
+			body:    'shared locked_item := T{}\nrlock locked_item { ch.try_pop(mut locked_item) }'
+			message: '`locked_item` is immutable'
+		},
+		ChannelTryCase{
+			body:    'ch.try_pop()'
+			message: 'expected 1 argument, but got 0'
+		},
+		ChannelTryCase{
+			body:    'immutable_item := T{}\nch.try_pop(mut immutable_item)'
+			message: '`immutable_item` is immutable'
+		},
+	], true)!
+	// Specialization diagnostics have no source location. Each message in this batch is distinct.
+	check_channel_try_cases(directory, [
 		ChannelTryCase{
 			decl:    'type Value = int | string'
 			typ:     'Value'
 			body:    'mut value := 0\nch.try_pop(mut value)'
-			message: 'cannot use `int`'
+			message: 'cannot use `int` as argument to `try_pop`; expected `Value`'
 		},
 		ChannelTryCase{
-			body:    'shared value := T{}\nch.try_pop(mut value)'
-			message: '`value` is immutable'
-		},
-		ChannelTryCase{
-			body:    'shared value := T{}\nrlock value { ch.try_pop(mut value) }'
-			message: '`value` is immutable'
+			body:    'shared shared_item := T{}\nch.try_pop(mut shared_item)'
+			message: '`shared_item` is immutable'
 		},
 		ChannelTryCase{
 			body:    'mut value := i64(0)\nch.try_pop(mut value)'
-			message: 'cannot use `i64`'
+			message: 'cannot use `i64` as argument to `try_pop`'
 		},
 		ChannelTryCase{
 			body:    'value := i64(0)\nch.try_push(value)'
-			message: 'cannot use `i64`'
-		},
-		ChannelTryCase{
-			body:    'ch.try_pop()'
-			message: 'argument count mismatch'
+			message: 'cannot use `i64` as argument to `try_push`'
 		},
 		ChannelTryCase{
 			body:    'mut value := T{}\nch.try_pop(value)'
@@ -82,20 +96,31 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 		ChannelTryCase{
 			body:    'mut value := 0\nch.try_pop(mut value)'
 			typ:     '&int'
-			message: 'cannot use `int`'
+			message: 'cannot use `int` as argument to `try_pop`; expected `&int`'
 		},
 		ChannelTryCase{
-			body:    'mut value := 0\nmut pointer := &value\nch.try_pop(mut pointer)'
+			body:    'mut value := i64(0)\nmut pointer := &value\nch.try_pop(mut pointer)'
 			typ:     '&int'
-			message: 'cannot use `&int`'
+			message: 'cannot use `&i64`'
 		},
 		ChannelTryCase{
-			body:    'value := T{}\nch.try_pop(mut value)'
-			message: '`value` is immutable'
+			decl:    'interface ChannelPointerInterface { value int }\nstruct ChannelPointerStruct { value int }'
+			body:    'mut value := &ChannelPointerStruct{value: 7}\nch.try_pop(mut value)'
+			typ:     '&ChannelPointerInterface'
+			message: 'cannot use `&ChannelPointerStruct` as argument to `try_pop`; expected `&ChannelPointerInterface`'
 		},
 		ChannelTryCase{
-			body:    'value := T{}\nch.try_pop(mut &value)'
-			message: '`value` is immutable'
+			body:    'mut addressed_value := 0\nch.try_pop(mut &addressed_value)'
+			typ:     '&int'
+			message: 'cannot use `&int` as argument to `try_pop`; expected `&int`'
+		},
+		ChannelTryCase{
+			body:    'mut value := 0\nmut pointer := &value\nmut storage := &pointer\nch.try_pop(mut storage)'
+			message: 'cannot use `&&int`'
+		},
+		ChannelTryCase{
+			body:    'addressed_item := T{}\nch.try_pop(mut &addressed_item)'
+			message: '`addressed_item` is immutable'
 		},
 		ChannelTryCase{
 			decl:    'struct Holder[T] { mut: value T }'
@@ -107,26 +132,39 @@ fn test_generic_channel_try_methods_validate_specialized_arguments() {
 			message: '`values` is immutable'
 		},
 		ChannelTryCase{
-			body:    'ch.try_pop(mut T{})'
-			message: 'cannot pass expression as `mut`'
+			decl:    'struct PointerHolder[T] { mut: value T }'
+			body:    'pointer_holder := PointerHolder[T]{}\nch.try_pop(mut pointer_holder.value)'
+			typ:     '&int'
+			message: '`pointer_holder` is immutable'
 		},
 		ChannelTryCase{
-			body:    'ch.try_pop(mut &T{})'
+			body:    'pointer_values := [T{}]\nch.try_pop(mut pointer_values[0])'
+			typ:     '&int'
+			message: '`pointer_values` is immutable'
+		},
+		ChannelTryCase{
+			body:    'ch.try_pop(mut T{})'
 			message: 'cannot pass expression as `mut`'
 		},
 		ChannelTryCase{
 			body:    'ch.no_such_method()'
 			message: 'unknown function'
 		},
-	] {
-		batch := next_batch[case.message]
-		if batch == batches.len {
-			batches << []ChannelTryCase{}
-		}
-		batches[batch] << case
-		next_batch[case.message] = batch + 1
-	}
-	for batch in batches {
-		check_channel_try_cases(directory, batch)!
-	}
+	], false)!
+	// Check the address expression separately so its error cannot satisfy the other case.
+	check_channel_try_cases(directory, [
+		ChannelTryCase{
+			body:    'ch.try_pop(mut &T{})'
+			message: 'cannot pass expression as `mut`'
+		},
+	], false)!
+	// Pointer values also need an addressable destination slot.
+	check_channel_try_cases(directory, [
+		ChannelTryCase{
+			decl:    'struct TemporaryChannelValue {}\nfn temporary_channel_value() &TemporaryChannelValue { return &TemporaryChannelValue{} }'
+			body:    'ch.try_pop(mut temporary_channel_value())'
+			typ:     '&TemporaryChannelValue'
+			message: 'cannot pass expression as `mut`'
+		},
+	], false)!
 }

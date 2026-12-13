@@ -12,6 +12,12 @@ struct NativeInterfaceCase {
 	expression   string
 }
 
+fn native_bridge_compile_commands(output string) []string {
+	return output.split_into_lines().map(it.trim_space()).filter(it.starts_with('> ')
+		&& !it.starts_with('> mv ') && !it.starts_with('> ad-hoc sign ')
+		&& !it.starts_with('> codesign '))
+}
+
 fn test_macos_tcc_stats_keeps_native_bridge_on_cold_and_warm_builds() ! {
 	$if !macos {
 		return
@@ -34,7 +40,7 @@ fn test_macos_tcc_stats_keeps_native_bridge_on_cold_and_warm_builds() ! {
 		assert build.exit_code == 0, '${attempt}: ${build.output}'
 		assert build.output.contains('checker summary: 0 V errors'), build.output
 		assert !build.output.contains('falling back'), build.output
-		commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> '))
+		commands := native_bridge_compile_commands(build.output)
 		assert commands.len > 0 && commands.last().contains('tcc.exe'), build.output
 		run := cmdexec.run(exe, [])
 		assert run.exit_code == 0, run.output
@@ -206,7 +212,7 @@ fn test_macos_tcc_cached_native_interfaces_preserve_native_compiler_abi() ! {
 			build := cmdexec.run('env', args)
 			assert build.exit_code == 0, '${case.name}/${attempt}: ${build.output}'
 			if attempt > 0 {
-				commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> '))
+				commands := native_bridge_compile_commands(build.output)
 				assert commands.len > 0 && commands.last().contains('tcc.exe'), build.output
 			}
 			if attempt == 2 {
@@ -276,7 +282,7 @@ fn test_macos_tcc_links_cached_objc_dependencies_and_invalidates_nested_headers(
 		args << ['-o', exe, source]
 		build := cmdexec.run(@VEXE, args)
 		assert build.exit_code == 0, build.output
-		commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> '))
+		commands := native_bridge_compile_commands(build.output)
 		assert commands.len > 0, build.output
 		assert commands.last().contains('tcc.exe') && commands.last().contains('main.c'), build.output
 		if attempt == 1 {
@@ -322,7 +328,7 @@ fn test_macos_tcc_cached_c_objects_do_not_require_objc_headers() ! {
 			'V3CACHE=' + os.join_path(root, 'cache'), @VEXE, '-cc', 'tcc', '-no-retry-compilation',
 			'-showcc', '-show-c-output', '-o', exe, source])
 		assert build.exit_code == 0, build.output
-		commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> '))
+		commands := native_bridge_compile_commands(build.output)
 		assert commands.len > 0 && commands.last().contains('tcc.exe'), build.output
 		if attempt == 1 {
 			assert !build.output.contains('Caching module '), build.output
@@ -360,7 +366,7 @@ fn test_macos_tcc_cached_external_module_invalidates_embedded_resource_metadata(
 			'-no-retry-compilation', '-showcc', '-show-c-output', '-path', '@vlib|${dependency_root}',
 			'-o', exe, source])
 		assert build.exit_code == 0, build.output
-		commands := build.output.split_into_lines().filter(it.trim_space().starts_with('> '))
+		commands := native_bridge_compile_commands(build.output)
 		assert commands.len > 0 && commands.last().contains('tcc.exe'), build.output
 		if attempt in [1, 3] {
 			assert !build.output.contains('Caching module '), build.output

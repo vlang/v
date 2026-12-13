@@ -1,3 +1,5 @@
+// vtest build: network?
+
 import net
 import net.http
 import time

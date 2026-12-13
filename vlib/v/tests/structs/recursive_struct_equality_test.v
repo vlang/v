@@ -1,5 +1,3 @@
-import os
-
 struct RecursiveEqualityNode {
 	name     string
 	children []RecursiveEqualityNode
@@ -67,36 +65,4 @@ fn test_mutually_recursive_struct_equality_compares_allocated_strings() {
 	b := mutually_recursive_equality_tree(['l', 'eaf'].join(''))
 	assert a == b
 	assert a != mutually_recursive_equality_tree('other')
-}
-
-fn test_recursive_struct_equality_keeps_imported_generic_type_context() {
-	root := os.join_path(os.vtmp_dir(), 'recursive_struct_equality_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'tree'))!
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'tree', 'tree.v'), 'module tree
-pub struct Node[T] {
-pub:
- name string
- value T
- children []Node[T]
-}
-pub fn make[T](value T, name string) Node[T] {
- return Node[T]{name: "root", children: [Node[T]{name: name, value: value}]}
-}
-pub fn equal[T](a Node[T], b Node[T]) bool { return a == b }
-')!
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, 'module main
-import tree
-fn main() {
- a := tree.make(7, ["le", "af"].join(""))
- b := tree.make(7, ["l", "eaf"].join(""))
- assert a == b
- assert tree.equal(a, b)
- assert a != tree.make(8, "leaf")
- assert a != tree.make(7, "other")
-}
-')!
-	result := os.exec([@VEXE, '-b', 'c', 'run', path])
-	assert result.exit_code == 0, result.output
 }

@@ -1,0 +1,39 @@
+@[translated]
+module main
+struct Socket { keep_idle u32 }
+fn seconds(socket &Socket, output &i32) {
+	unsafe { *output = i32(socket.keep_idle / u32(1000)) }
+}
+fn mutate(initial u32, ptr &u32) u32 {
+	mut value := initial
+	value /= u32(1000)
+	value %= u32(3)
+	unsafe {
+		*ptr /= 1000
+		(*ptr) %= u32(3)
+	}
+	return value
+}
+fn frequency(value u64) bool {
+	return value > u64(-1) / 4 || value % u64(2) != u64(0)
+}
+fn main() {
+	mut output := i32(0)
+	seconds(&Socket{keep_idle: 7999}, &output)
+	assert output == 7
+	mut pointed := u32(8999)
+	value := mutate(7999, &pointed)
+	assert value == 1
+	assert pointed == 2
+	assert !frequency(2)
+	assert frequency(3)
+	assert frequency(u64(-1))
+	assert i32(-7999) / i32(1000) == -7
+	assert i32(-7999) % i32(1000) == -999
+	assert u32(7999) / (u32(1000)) == 7
+	assert u32(7999) / u8(232) == 34
+	assert u32(7999) / u8(-1) == 31
+	assert u32(7999) / 1000 * 2 == 14
+	assert u32(7999) / (900 + 100) == 7
+	println("translated constant division works")
+}
