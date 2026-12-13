@@ -3999,6 +3999,14 @@ fn (e &Eval) unqualified_call_module(fn_name string) string {
 	if _ := e.function_def('builtin', fn_name) {
 		return 'builtin'
 	}
+	// The checker renames a call of a library generic to its instance's qualified
+	// name (`arrays.bisect_left_T_v_int`), which register_function also records.
+	if fn_name.contains('.') {
+		qualifier := fn_name.all_before_last('.')
+		if _ := e.function_def(qualifier, fn_name) {
+			return qualifier
+		}
+	}
 	return module_name
 }
 

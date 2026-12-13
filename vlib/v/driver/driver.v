@@ -16191,6 +16191,20 @@ pub fn run(args []string) {
 				report_unused_declarations_of_check(a, mut pre_tc, no_skip_unused, test_files,
 					input_file.ends_with('.vsh') || is_checker_fixture)
 			}
+			// Deferred evaluation uses the checker's unlowered library instances.
+			// Erase them only now, so the runtime build can lower fresh copies.
+			for idx, root in pre_tc.meta_unlowered_nodes {
+				if root {
+					a.specialized_fn_nodes.delete(idx)
+					a.specialized_fn_modules.delete(idx)
+					a.specialized_fn_files.delete(idx)
+				}
+				a.set_node(flat.NodeId(idx), flat.Node{
+					kind: .empty
+					pos:  a.nodes[idx].pos
+				})
+			}
+			pre_tc.meta_unlowered_nodes.clear()
 			finish_meta_expressions(mut a)
 			pre_tc.refresh_node_indexes(a)
 		}

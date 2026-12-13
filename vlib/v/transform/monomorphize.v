@@ -268,7 +268,7 @@ fn (mut t Transformer) monomorphize_pass() []string {
 			}
 			if t.a.nodes[i].kind == .ident {
 				// The meta check rewrote `f := arrays.sum[int]` to the name of an
-				// instance that it then dropped (see drop_meta_unlowered_library_clones).
+				// instance that it then dropped (see record_meta_unlowered_library_clones).
 				if decl_key, args := t.meta_unlowered_instance(t.a.nodes[i].value_text(), decls) {
 					t.request_generic_fn_specialization(decls[decl_key] or { continue }, args)
 					changed = true
@@ -1012,13 +1012,9 @@ struct MetaUnloweredClone {
 	nodes_start int
 }
 
-// drop_meta_unlowered_library_clones removes the library instances that the meta
-// check of a build cloned without lowering their bodies. The build retains every
-// instance of that check as lowered, and C generation emits it, so such an
-// instance would reach C with its `$for`, `match` and generic closures as they
-// were parsed. Without it, the monomorphization of the build clones and lowers
-// the instance again (see meta_unlowered_instance).
-fn (mut t Transformer) drop_meta_unlowered_library_clones() {
+// record_meta_unlowered_library_clones records the nodes to erase after evaluation.
+// Deferred compile-time calls still use these instances by their specialized names.
+fn (mut t Transformer) record_meta_unlowered_library_clones() {
 	for clone in t.meta_unlowered_library_clones {
 		idx := int(clone.id)
 		if idx < 0 || idx >= t.a.nodes.len || t.a.nodes[idx].kind != .fn_decl {
@@ -1033,22 +1029,15 @@ fn (mut t Transformer) drop_meta_unlowered_library_clones() {
 			if node_idx < clone.nodes_start {
 				continue
 			}
-			t.set_node(node_idx, flat.Node{
-				kind: .empty
-				pos:  t.a.nodes[node_idx].pos
-			})
-			t.clear_typechecker_node_cache(node_idx)
+			t.tc.meta_unlowered_nodes[node_idx] = node_idx == idx
 		}
-		t.a.specialized_fn_nodes.delete(idx)
-		t.a.specialized_fn_modules.delete(idx)
-		t.a.specialized_fn_files.delete(idx)
 	}
 	t.meta_unlowered_library_clones.clear()
 }
 
 // meta_unlowered_instance returns the declaration key and type arguments of the
 // instance that the call of `callee` names, when the meta check lowered that call
-// and then dropped the instance (see drop_meta_unlowered_library_clones).
+// and then dropped the instance (see record_meta_unlowered_library_clones).
 fn (t &Transformer) meta_unlowered_instance(callee string, decls map[string]GenericFnDecl) ?(string, []u32) {
 	if isnil(t.tc) || t.tc.meta_unlowered_instances.len == 0 {
 		return none
@@ -5250,7 +5239,7 @@ fn (mut t Transformer) emit_generic_fn_specialization(decl GenericFnDecl, args_i
 		t.specialization_profile.record(.specialized_body_lowering, started)
 	} else if preserve_generic_source {
 		// The build reuses the instances of its meta check as lowered ones, and
-		// this one is not: the check drops it (drop_meta_unlowered_library_clones).
+		// this one is not: the check drops it (record_meta_unlowered_library_clones).
 		t.meta_unlowered_library_clones << MetaUnloweredClone{
 			id:          clone_id
 			nodes_start: specialization_nodes_start

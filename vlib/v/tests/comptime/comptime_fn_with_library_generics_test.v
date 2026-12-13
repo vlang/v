@@ -41,3 +41,8 @@ fn test_library_generics_in_a_build_with_compile_time_execution() {
 	decode_row := json2.decode[Row]
 	assert decode_row('{"id":4}')! == Row{4}
 }
+
+fn test_comptime_evaluates_a_library_generic_instance() {
+	// The check renames the call to the instance before evaluation runs it.
+	assert $comptime(arrays.bisect_left([1, 3], 2)) == 1
+}

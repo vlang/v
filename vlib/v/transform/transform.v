@@ -2946,7 +2946,7 @@ pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, t
 	if !preserve_generic_source {
 		t.erase_generic_fn_decls(t.cached_generic_fn_decls())
 	} else {
-		t.drop_meta_unlowered_library_clones()
+		t.record_meta_unlowered_library_clones()
 	}
 	t.materialize_generic_structs(!preserve_generic_source)
 	t.monomorph_profile('mono wrapper structs: ${time.ticks() - debug_started} ms')
