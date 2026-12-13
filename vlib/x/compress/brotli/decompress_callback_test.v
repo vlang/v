@@ -1,24 +1,19 @@
 module brotli
 
-const trailing_test_input = 'a'.repeat(131072).bytes()
+const callback_input = 'abcdefghij'.bytes().repeat(10_000)
+const callback_stream = compress(callback_input) or { panic(err) }
+const trailing_stream = new_trailing_stream()
 
-fn new_callback_test_input() []u8 {
-	seed := 'abcdefghij'.bytes()
-	input := seed.repeat(10_000)
-	// Repeating the seed creates a separate buffer.
-	unsafe { seed.free() }
-	return input
+fn new_trailing_stream() []u8 {
+	mut stream := compress([]u8{len: 131072, init: `a`}) or { panic(err) }
+	stream << u8(0xff)
+	return stream
 }
 
 fn test_decompress_with_callback_matches_decompress() {
-	input := new_callback_test_input()
-	defer {
-		// All the size cases borrow this input.
-		unsafe { input.free() }
-	}
 	for size in [0, 1, 12, 40_000, 100_000] {
-		plain := input[..size]
-		compressed := compress(plain)!
+		plain := callback_input[..size]
+		compressed := if size == callback_input.len { callback_stream } else { compress(plain)! }
 		expected := decompress(compressed)!
 		assert expected == plain
 		mut collected := []u8{cap: size}
@@ -42,13 +37,9 @@ fn test_decompress_with_callback_matches_decompress() {
 }
 
 fn test_decompress_with_callback_stops_early_without_error() {
-	plain := new_callback_test_input()
-	compressed := compress(plain)!
-	// Only the compressed stream is needed for the callback.
-	unsafe { plain.free() }
 	mut calls := 0
 	mut ref := &calls
-	delivered := decompress_with_callback(compressed, fn (chunk []u8, calls &int) int {
+	delivered := decompress_with_callback(callback_stream, fn (chunk []u8, calls &int) int {
 		unsafe {
 			*calls += 1
 		}
@@ -71,11 +62,9 @@ fn test_decompress_with_callback_propagates_decode_errors() {
 }
 
 fn test_decompress_with_callback_early_stop_skips_trailing_validation() {
-	mut trailing := compress(trailing_test_input)!
-	trailing << u8(0xff)
 	mut calls := 0
 	mut ref := &calls
-	delivered := decompress_with_callback(trailing, fn (chunk []u8, calls &int) int {
+	delivered := decompress_with_callback(trailing_stream, fn (chunk []u8, calls &int) int {
 		unsafe {
 			*calls += 1
 		}
@@ -86,11 +75,9 @@ fn test_decompress_with_callback_early_stop_skips_trailing_validation() {
 }
 
 fn test_decompress_with_callback_trailing_errors_after_delivery() {
-	mut trailing := compress(trailing_test_input)!
-	trailing << u8(0xff)
 	mut calls := 0
 	mut ref := &calls
-	decompress_with_callback(trailing, fn (chunk []u8, calls &int) int {
+	decompress_with_callback(trailing_stream, fn (chunk []u8, calls &int) int {
 		unsafe {
 			*calls += 1
 		}
