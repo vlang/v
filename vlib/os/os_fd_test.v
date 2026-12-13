@@ -1,20 +1,18 @@
 import os
 
-// A temp root per test function, named with the pid so parallel runs on the
-// same host cannot collide over the same directory.
-fn fd_test_root(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'os_fd_tests_${os.getpid()}', name)
-	os.rmdir_all(root) or {}
-	os.mkdir_all(root) or { panic(err) }
-	return root
+const fd_test_root = os.join_path(os.vtmp_dir(), 'os_fd_tests_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.rmdir_all(fd_test_root) or {}
+	os.mkdir(fd_test_root)!
+}
+
+fn testsuite_end() {
+	os.rmdir_all(fd_test_root) or {}
 }
 
 fn test_vfopen_fileno_fd_write_fd_slurp_roundtrip() {
-	root := fd_test_root('roundtrip')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	path := os.join_path(root, 'payload.bin')
+	path := os.join_path(fd_test_root, 'payload.bin')
 
 	// NOTE: the mode is binary on purpose. `vfopen(path, 'w+')` opens in *text*
 	// mode on Windows, so `\n` is written as `\r\n` and the byte count is off by
@@ -39,17 +37,13 @@ fn test_vfopen_fileno_fd_write_fd_slurp_roundtrip() {
 }
 
 fn test_vfopen_rejects_empty_path_and_missing_file() {
-	root := fd_test_root('vfopen_errors')
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	if _ := os.vfopen('', 'r') {
 		assert false, 'vfopen("") should have failed'
 	} else {
 		assert err.msg() == 'vfopen called with ""'
 	}
 
-	missing := os.join_path(root, 'missing.bin')
+	missing := os.join_path(fd_test_root, 'missing.bin')
 	os.vfopen(missing, 'r') or {
 		assert err.msg() == 'failed to open file "${missing}"'
 		assert err.code() == 2 // ENOENT is 2 on every supported platform
@@ -102,11 +96,7 @@ fn test_fd_helpers_treat_invalid_descriptors_as_no_ops() {
 }
 
 fn test_open_append_and_open_set_a_real_fd() {
-	root := fd_test_root('open_sets_fd')
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	path := os.join_path(root, 'append.log')
+	path := os.join_path(fd_test_root, 'append.log')
 	os.write_file(path, 'first\n')!
 
 	// os.open_append must carry the descriptor, not the zero default.

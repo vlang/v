@@ -5,7 +5,7 @@ import os
 fn file_meta_root() string {
 	root := os.join_path(os.vtmp_dir(), 'os_file_meta_tests_${os.getpid()}')
 	os.rmdir_all(root) or {}
-	os.mkdir_all(root) or { panic(err) }
+	os.mkdir(root) or { panic(err) }
 	return root
 }
 
@@ -60,8 +60,10 @@ fn test_walk_ext_finds_matching_files_recursively() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	deep := os.join_path(root, 'nested', 'deeper')
-	os.mkdir_all(deep) or { panic(err) }
+	nested := os.join_path(root, 'nested')
+	deep := os.join_path(nested, 'deeper')
+	os.mkdir(nested)!
+	os.mkdir(deep)!
 	os.write_file(os.join_path(root, 'top.v'), 'a')!
 	os.write_file(os.join_path(root, 'top.txt'), 'b')!
 	os.write_file(os.join_path(deep, 'deep.v'), 'c')!
@@ -91,7 +93,8 @@ fn test_cp_all_copies_a_tree_and_rejects_a_missing_source() {
 	}
 	src := os.join_path(root, 'src')
 	src_sub := os.join_path(src, 'sub')
-	os.mkdir_all(src_sub) or { panic(err) }
+	os.mkdir(src)!
+	os.mkdir(src_sub)!
 	os.write_file(os.join_path(src, 'x.txt'), 'X')!
 	os.write_file(os.join_path(src_sub, 'y.txt'), 'Y')!
 
@@ -124,8 +127,10 @@ fn test_cp_all_preserves_child_error_when_destination_is_nonempty() {
 	dst := os.join_path(root, 'dst')
 	src_child := os.join_path(src, 'child')
 	dst_child := os.join_path(dst, 'child')
-	os.mkdir_all(src_child) or { panic(err) }
-	os.mkdir_all(dst_child) or { panic(err) }
+	os.mkdir(src)!
+	os.mkdir(src_child)!
+	os.mkdir(dst)!
+	os.mkdir(dst_child)!
 	os.write_file(os.join_path(dst_child, 'sentinel.txt'), 'retained') or { panic(err) }
 	// A dangling source entry fails while copying child. The populated
 	// destination child makes the outer cleanup rmdir fail with ENOTEMPTY.
@@ -146,7 +151,7 @@ fn test_mv_by_cp_moves_files_and_folders() {
 		os.rmdir_all(root) or {}
 	}
 	src := os.join_path(root, 'mvdir')
-	os.mkdir_all(src) or { panic(err) }
+	os.mkdir(src)!
 	os.write_file(os.join_path(src, 'z.txt'), 'Z')!
 
 	dst := os.join_path(root, 'moved')

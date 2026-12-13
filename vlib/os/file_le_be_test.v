@@ -14,7 +14,6 @@ fn testsuite_end() {
 
 fn test_write_be_read_be() {
 	fname := os.join_path(tfolder, 'f_be')
-	os.write_file(os.join_path(tfolder, 'abc'), 'hello')!
 	mut f := os.open_file(fname, 'wb')!
 	f.write_be[u8](0x08)!
 	f.write_be[u16](0x1617)!
