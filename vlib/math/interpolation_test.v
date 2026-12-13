@@ -161,7 +161,7 @@ fn test_cubic_bezier_coords_halfway_is_symmetric() {
 	assert mid.x == 0.5
 	assert mid.y == 0.5
 	// the Bernstein weights sum to 1 for every t, so the result stays inside the hull
-	for t in [f64(0.0), 0.1, 0.25, 0.5, 0.75, 0.9, 1.0] {
+	for t in [f64(0.0), 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]! {
 		p := math.cubic_bezier_coords(t, 0.0, 0.25, 0.75, 1.0, 0.0, 2.0, 8.0, 9.0)
 		assert p.x >= 0.0 && p.x <= 1.0
 		assert p.y >= 0.0 && p.y <= 9.0
@@ -169,9 +169,9 @@ fn test_cubic_bezier_coords_halfway_is_symmetric() {
 }
 
 fn test_cubic_bezier_coords_independent_axes() {
-	xc := [f64(0.0), 0.25, 0.75, 1.0]
-	yc := [f64(0.0), 2.0, 8.0, 9.0]
-	for t in [f64(0.0), 0.3, 0.6, 1.0] {
+	xc := [f64(0.0), 0.25, 0.75, 1.0]!
+	yc := [f64(0.0), 2.0, 8.0, 9.0]!
+	for t in [f64(0.0), 0.3, 0.6, 1.0]! {
 		p := math.cubic_bezier_coords(t, xc[0], xc[1], xc[2], xc[3], yc[0], yc[1], yc[2], yc[3])
 		// changing only x coordinates leaves y unchanged
 		q := math.cubic_bezier_coords(t, 1.0, 0.25, 0.75, 1.5, yc[0], yc[1], yc[2], yc[3])
