@@ -6,15 +6,16 @@ fn test_decimal_parse_boundaries() {
 	for size in [1, 2, 8, 9, 10, 17, 18, 19, 20, 99, 100, 143, 144, 145, 287, 288, 289, 575, 576,
 		577, 1000, 1151, 1152, 1153, 2000, 10_000, 16_383, 16_384, 16_385, 18_432, 18_433]! {
 		// Use powers of ten as the reference for these patterned inputs.
-		power := '1' + '0'.repeat(size - 1)
+		zeros := '0'.repeat(size)
+		power := '1' + zeros[1..]
 		magnitude := ten.pow(u32(size - 1))
 		next_magnitude := magnitude * ten
 		magnitudes := [zero_int, next_magnitude - one_int, magnitude, next_magnitude + one_int]!
 		first_prefix := if size < 10_000 { 0 } else { 2 }
-		for i, text in ['0'.repeat(size), '9'.repeat(size), power, power + '1']! {
+		for i, text in [zeros, '9'.repeat(size), power, power + '1']! {
 			for j in first_prefix .. prefixes.len {
 				prefix := prefixes[j]
-				input := prefix + text
+				input := if prefix == '' { text } else { prefix + text }
 				expected := if prefix == '-' { magnitudes[i].neg() } else { magnitudes[i] }
 				value := integer_from_string(input)!
 				assert value == expected
@@ -26,10 +27,10 @@ fn test_decimal_parse_boundaries() {
 }
 
 fn test_decimal_parse_limb_boundaries() {
-	for limbs in [1, 2, 3, 15, 16, 17, 64, 65, 907, 908, 1024] {
+	for limbs in [1, 2, 3, 15, 16, 17, 64, 65, 907, 908, 1024]! {
 		power := one_int.left_shift(u32(limbs * digit_bits))
-		for value in [power - one_int, power, power + one_int] {
-			for signed in [value, value.neg()] {
+		for value in [power - one_int, power, power + one_int]! {
+			for signed in [value, value.neg()]! {
 				assert integer_from_string(signed.str())! == signed
 			}
 		}
@@ -38,7 +39,7 @@ fn test_decimal_parse_limb_boundaries() {
 
 fn test_decimal_parse_random() {
 	mut seed := u64(0xbb67ae8584caa73b)
-	for size in [20, 100, 1000, 10_000, 40_000] {
+	for size in [20, 100, 1000, 10_000, 40_000]! {
 		mut text := []u8{len: size}
 		for i in 0 .. size {
 			seed ^= seed << 13
