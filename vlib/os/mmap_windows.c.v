@@ -18,24 +18,49 @@ const mmap_map_read = u32(0x04)
 const mmap_map_write = u32(0x02)
 
 // mmap_map_windows opens path, creates a file-mapping object and maps a view
-// of len bytes, returning the address and the mapping handle (which must stay
-// open until unmap; the file handle is retained for sync).
-fn mmap_map_windows(path string, len u64, write bool, create bool) !(voidptr, voidptr, voidptr) {
+// of the opened file, returning its address, length and handles. The mapping
+// handle must stay open until unmap; the file handle is retained for sync.
+@[manualfree]
+fn mmap_map_windows(path string, len u64, write bool, create bool) !(voidptr, u64, voidptr, voidptr) {
 	access := if write { mmap_generic_read | mmap_generic_write } else { mmap_generic_read }
 	creation := if create { mmap_create_always } else { mmap_open_existing }
-	h_file := C.CreateFileW(path.to_wide(), access, mmap_file_share_read_write, unsafe { nil },
+	w_path := path.to_wide()
+	h_file := C.CreateFileW(w_path, access, mmap_file_share_read_write, unsafe { nil },
 		creation, mmap_attr_normal, unsafe { nil })
+	open_error := int(C.GetLastError())
+	// CreateFileW borrows the UTF-16 buffer. Preserve its error across cleanup.
+	unsafe { free(w_path) }
 	if h_file == voidptr(-1) {
-		return error('os: cannot open `${path}` for mapping')
+		return error_with_code('os: cannot open `${path}` for mapping', open_error)
+	}
+	mut size := len
+	if !create {
+		information := &WindowsFileInformation{}
+		query_result := C.GetFileInformationByHandle(h_file, voidptr(information))
+		query_error := int(C.GetLastError())
+		size = (u64(information.file_size_high) << 32) | u64(information.file_size_low)
+		unsafe { free(information) }
+		if query_result == 0 {
+			C.CloseHandle(h_file)
+			return error_with_code('os: cannot determine size of `${path}` for mapping', query_error)
+		}
+		if size == 0 {
+			C.CloseHandle(h_file)
+			return error('os.mmap_open: cannot map empty file `${path}`')
+		}
+		mmap_check_length(size) or {
+			C.CloseHandle(h_file)
+			return err
+		}
 	}
 	protect := if write { mmap_page_readwrite } else { mmap_page_readonly }
-	h_map := C.CreateFileMappingW(h_file, unsafe { nil }, protect, u32(len >> 32), u32(len), unsafe { nil })
+	h_map := C.CreateFileMappingW(h_file, unsafe { nil }, protect, u32(size >> 32), u32(size), unsafe { nil })
 	if h_map == unsafe { nil } {
 		C.CloseHandle(h_file)
 		return error('os: cannot create file mapping for `${path}`')
 	}
 	view_access := if write { mmap_map_read | mmap_map_write } else { mmap_map_read }
-	addr := C.MapViewOfFile(h_map, view_access, 0, 0, uint(len))
+	addr := C.MapViewOfFile(h_map, view_access, 0, 0, uint(size))
 	if addr == unsafe { nil } {
 		C.CloseHandle(h_map)
 		C.CloseHandle(h_file)
@@ -43,9 +68,22 @@ fn mmap_map_windows(path string, len u64, write bool, create bool) !(voidptr, vo
 	}
 	if create {
 		// File-backed mapping extensions are not guaranteed to contain zero bytes.
-		unsafe { vmemset(addr, 0, int(len)) }
+		unsafe { vmemset(addr, 0, int(size)) }
 	}
-	return addr, h_map, h_file
+	return addr, size, h_map, h_file
+}
+
+// mmap_map_platform maps path and wraps the mapping and its handles (windows side).
+// With create, the file is created or truncated to len bytes; otherwise len is ignored.
+fn mmap_map_platform(path string, len u64, mode MmapMode, create bool) !&Mmap {
+	addr, size, mapping, file_handle := mmap_map_windows(path, len, mode == .read_write,
+		create)!
+	return &Mmap{
+		data:        unsafe { addr.vbytes(int(size)) }
+		mode:        mode
+		mapping:     mapping
+		file_handle: file_handle
+	}
 }
 
 // mmap_unmap_windows releases the view and closes the mapping handle.

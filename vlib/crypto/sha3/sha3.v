@@ -113,11 +113,11 @@ fn (err XOFSizeError) msg() string {
 
 struct Digest {
 	rate       int // the number of bytes absorbed per permutation
-	suffix     u8  // the domain suffix, 0x06 for hash, 0x01 for keccak, 0x1f for extended output
+	suffix     u8  // the domain suffix, 0x06 for hash, 0x01 for keccak, 0x1f for extended output, 0x04 for cSHAKE
 	output_len int // the number of bytes to output
 mut:
 	input_buffer []u8  // temporary holding buffer for input bytes
-	s            State // the state of a kaccak-p[1600, 24] sponge
+	s            State // the state of a keccak-p[1600, 24] sponge
 }
 
 // the low order pad bits for a hash function
@@ -125,6 +125,7 @@ pub enum Padding as u8 {
 	keccak = 0x01
 	sha3   = 0x06
 	xof    = 0x1f
+	cshake = 0x04
 }
 
 @[params]
@@ -142,11 +143,12 @@ pub:
 // hash_size - the number if bytes in the generated hash.
 //     Legal values are 224, 256, 384, and 512.
 //
-// config - the padding setting for hash generation. .sha3 should be used for FIPS PUB 202 compliant SHA3-224, SHA3-256, SHA3-384 and SHA3-512. Use .keccak if you want a legacy Keccak-224, Keccak-256, Keccak-384 or Keccak-512 algorithm. .xof is for extended output functions.
+// config - the padding setting for hash generation. .sha3 should be used for FIPS PUB 202 compliant SHA3-224, SHA3-256, SHA3-384 and SHA3-512. Use .keccak if you want a legacy Keccak-224, Keccak-256, Keccak-384 or Keccak-512 algorithm. .xof is for extended output functions. .cshake is for the cSHAKE domain suffix used by NIST SP 800-185.
 pub fn new_digest(absorption_rate int, hash_size int, config PaddingConfig) !&Digest {
 	match config.padding {
 		.sha3, .keccak { validate_sha3(absorption_rate, hash_size)! }
 		.xof { validate_xof(absorption_rate, hash_size)! }
+		.cshake { validate_cshake(absorption_rate, hash_size)! }
 	}
 
 	return new_digest_unchecked(absorption_rate, hash_size, config.padding)
@@ -235,6 +237,25 @@ fn validate_xof(absorption_rate int, hash_size int) ! {
 	}
 }
 
+// validate_cshake checks a cSHAKE sponge. Unlike SHAKE, SP 800-185 allows an
+// output length of 0 bytes.
+fn validate_cshake(absorption_rate int, hash_size int) ! {
+	match absorption_rate {
+		xof_rate_128, xof_rate_256 {
+			if hash_size < 0 {
+				return OutputSizeError{
+					size: hash_size
+				}
+			}
+		}
+		else {
+			return XOFRateError{
+				rate: absorption_rate
+			}
+		}
+	}
+}
+
 // write adds bytes to the sponge.
 //
 // This is the absorption phase of the computation.
@@ -270,7 +291,7 @@ fn (mut d Digest) write_bytes(data []u8) {
 
 			// absorb them
 			d.s.xor_bytes(d.input_buffer[..d.rate], d.rate)
-			d.s.kaccak_p_1600_24()
+			d.s.keccak_p_1600_24()
 
 			d.input_buffer = ''.bytes()
 		}
@@ -279,7 +300,7 @@ fn (mut d Digest) write_bytes(data []u8) {
 	// absorb the remaining bytes
 	for bytes_remaining.len >= d.rate {
 		d.s.xor_bytes(bytes_remaining[..d.rate], d.rate)
-		d.s.kaccak_p_1600_24()
+		d.s.keccak_p_1600_24()
 		bytes_remaining = unsafe { bytes_remaining[d.rate..] }
 	}
 
@@ -323,34 +344,21 @@ fn (mut d Digest) checksum_internal() []u8 {
 	}
 
 	d.s.xor_bytes(d.input_buffer[..d.rate], d.rate)
-	d.s.kaccak_p_1600_24()
+	d.s.keccak_p_1600_24()
 
 	// absorption is done.  on to squeezing.
-
-	// We know that we can extract rate bytes from the current
-	// state.  If the output_len is <= rate, we don't need to
-	// iterate and can just return the bytes from the current
-	// state.
-
-	if d.output_len <= d.rate {
-		return d.s.to_bytes()[..d.output_len]
-	}
-
-	// we need to squeeze the sponge a little harder to get
-	// longer strings of bytes.
-
-	mut output_bytes := []u8{cap: d.output_len}
-	mut remaining_ouput_len := d.output_len
-
-	for remaining_ouput_len > 0 {
-		mut byte_len_this_round := int_min(remaining_ouput_len, d.rate)
-		output_bytes << d.s.to_bytes()[..byte_len_this_round]
-
-		remaining_ouput_len -= byte_len_this_round
-
-		if remaining_ouput_len > 0 {
-			d.s.kaccak_p_1600_24()
+	// The output gets its own buffer of exactly output_len bytes, so it carries none of the rest of
+	// the state.
+	mut output_bytes := []u8{len: d.output_len}
+	mut offset := 0
+	for {
+		n := int_min(d.output_len - offset, d.rate)
+		d.s.store_bytes(mut output_bytes, offset, n)
+		offset += n
+		if offset >= d.output_len {
+			break
 		}
+		d.s.keccak_p_1600_24()
 	}
 
 	return output_bytes

@@ -3,6 +3,7 @@ module driver
 import os
 import v.ansi
 import v.flat
+import v.transform
 import v.types
 
 // instance_check_child_env marks a compiler process that a build started to
@@ -23,9 +24,10 @@ const instance_check_report_marker = '\x1ev3 instance check report\x1e'
 // types of an instance lack, and the arrays and maps it reads as ones with
 // other elements, which a check reports too.
 struct ProgramInstanceCheck {
-	pid     int         = -1
-	output  i32         = -1           // the read end of what the child prints
-	process &os.Process = unsafe { nil } // the child, when it is a compiler process (no fork)
+	pid                    int         = -1
+	output                 i32         = -1           // the read end of what the child prints
+	process                &os.Process = unsafe { nil } // the child, when it is a compiler process (no fork)
+	specialization_profile bool
 }
 
 // is_instance_check_child reports whether this compiler process only checks the
@@ -41,7 +43,7 @@ fn is_instance_check_child() bool {
 // rebuilds both for itself. It parses and checks the program as the build did
 // and stops where the build starts the check (run_program_instance_check_child).
 // What it prints waits in a pipe until the build asks for it (finish).
-fn start_program_instance_check_process(args []string, library_instances bool) ProgramInstanceCheck {
+fn start_program_instance_check_process(args []string, library_instances bool, verbose bool) ProgramInstanceCheck {
 	executable := os.executable()
 	if executable == '' {
 		return ProgramInstanceCheck{}
@@ -72,7 +74,8 @@ fn start_program_instance_check_process(args []string, library_instances bool) P
 		return ProgramInstanceCheck{}
 	}
 	return ProgramInstanceCheck{
-		process: process
+		process:                process
+		specialization_profile: verbose
 	}
 }
 
@@ -86,27 +89,42 @@ fn (check ProgramInstanceCheck) finish_process() int {
 	code := process.code
 	process.close()
 	start := output.last_index(instance_check_report_marker) or { return -1 }
-	if code != 1 {
-		return if code == 0 { 0 } else { -1 }
+	if code == 1 {
+		eprint(output[start + instance_check_report_marker.len..].trim_left('\r\n'))
+		return 1
 	}
-	eprint(output[start + instance_check_report_marker.len..].trim_left('\r\n'))
-	return 1
+	if code != 0 {
+		return -1
+	}
+	for line in output[start + instance_check_report_marker.len..].trim_left('\r\n').split_into_lines() {
+		if !line.starts_with('${transform.specialization_profile_prefix} [diagnostic child] ')
+			|| check.specialization_profile {
+			eprintln(line)
+		}
+	}
+	return 0
 }
 
 // run_program_instance_check_child is what a compiler process started by
 // start_program_instance_check_process does where its build started it: it
-// checks the instances of the program's generics as a check does, prints the
-// errors after instance_check_report_marker and exits, 1 when there are errors.
+// checks the instances of the program's generics as a check does, prints their
+// new notices and errors after instance_check_report_marker, and exits, 1 when
+// there are errors. The parent reports notices from before specialization.
 @[noreturn]
 fn run_program_instance_check_child(mut a flat.FlatAst, mut tc types.TypeChecker, is_checker_fixture bool, fatal_errors bool, message_limit int, skip_notices bool) {
 	flush_stdout()
 	flush_stderr()
 	println(instance_check_report_marker)
 	flush_stdout()
+	tc.specialization_diagnostic_child = true
+	// The build warns about the allocations of the instances that it lowers.
+	// Lowered here again, they would be reported twice.
+	tc.warn_about_allocs = false
+	notices_start := tc.notices.len
 	check_concrete_generic_bodies_of_check(mut a, mut tc, os.getenv(instance_check_library_env) == '1')
 	code := if tc.errors.len > 0 { 1 } else { 0 }
-	if code == 1 {
-		print_type_diagnostics(a, []types.TypeError{}, tc.errors, is_checker_fixture, fatal_errors,
+	if code == 1 || tc.notices.len > notices_start {
+		print_type_diagnostics(a, tc.notices[notices_start..], tc.errors, is_checker_fixture, fatal_errors,
 			false, message_limit, skip_notices)
 	}
 	flush_stdout()

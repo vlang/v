@@ -196,38 +196,84 @@ fn (b &Builder) native_const_storage_type_name(field flat.Node, expr_id flat.Nod
 	return b.infer_v_type(expr_id)
 }
 
+struct NativeInitializerReference {
+	target  int
+	is_call bool
+}
+
+struct NativeInitializerReferenceRange {
+	start int
+	end   int
+}
+
+struct NativeInitializerReferenceIndex {
+mut:
+	ranges     []NativeInitializerReferenceRange
+	references []NativeInitializerReference
+}
+
 @[direct_array_access]
-fn (b &Builder) native_initializer_references(function int, names []string, mut visited map[int]bool, mut references map[string]bool) {
-	if function < 0 || function >= b.m.funcs.len || visited[function] {
-		return
-	}
-	visited[function] = true
+fn (b &Builder) index_native_initializer_references(function int, names []string, mut index NativeInitializerReferenceIndex) {
+	start := index.references.len
 	for block in b.m.funcs[function].blocks {
 		for value_id in b.m.blocks[block].instrs {
 			instruction := unsafe { &b.m.instrs[b.m.values[value_id].index] }
 			if instruction.op in [.br, .jmp, .switch_] {
 				continue
 			}
-			for index, operand in instruction.operands {
-				if instruction.op == .phi && index % 2 == 1 {
+			for operand_index, operand in instruction.operands {
+				if int(operand) >= names.len || names[int(operand)].len == 0
+					|| (instruction.op == .phi && operand_index % 2 == 1) {
 					continue
 				}
-				if int(operand) < names.len && names[int(operand)].len > 0 {
-					references[names[int(operand)]] = true
+				index.references << NativeInitializerReference{
+					target: int(operand)
 				}
 			}
 			if instruction.op in [.call, .call_sret] && instruction.operands.len > 0 {
 				callee := b.m.values[instruction.operands[0]]
 				if callee.kind == .func_ref {
-					b.native_initializer_references(callee.index, names, mut visited, mut references)
+					index.references << NativeInitializerReference{
+						target:  callee.index
+						is_call: true
+					}
 				}
 			}
+		}
+	}
+	index.ranges[function] = NativeInitializerReferenceRange{start, index.references.len}
+}
+
+@[direct_array_access]
+fn (b &Builder) native_initializer_references(function int, names []string, mut index NativeInitializerReferenceIndex, mut visited map[int]bool, mut references map[string]bool) {
+	if function < 0 || function >= b.m.funcs.len || visited[function] {
+		return
+	}
+	visited[function] = true
+	// An initializer can materialize bodies that were empty on the first walk.
+	if b.m.funcs[function].blocks.len == 0 {
+		return
+	}
+	if index.ranges[function].end < 0 {
+		b.index_native_initializer_references(function, names, mut index)
+	}
+	range := index.ranges[function]
+	for i in range.start .. range.end {
+		reference := index.references[i]
+		if reference.is_call {
+			b.native_initializer_references(reference.target, names, mut index, mut visited,
+				mut references)
+		} else {
+			references[names[reference.target]] = true
 		}
 	}
 }
 
 fn (mut b Builder) build_native_initializer_functions() {
-	// Indexed by value: this walks every instruction of the program.
+	if b.native_initializer_order.len == 0 {
+		return
+	}
+	// Indexed by SSA value ID so operand lookup is a direct array access.
 	mut last_address := -1
 	for name, _ in b.native_initializers {
 		if addr := b.global_vars[name] {
@@ -244,11 +290,23 @@ fn (mut b Builder) build_native_initializer_functions() {
 			names[int(addr)] = name
 		}
 	}
-	mut required := map[string]bool{}
-	mut visited := map[int]bool{}
-	for function in 0 .. b.m.funcs.len {
-		b.native_initializer_references(function, names, mut visited, mut required)
+	mut references := NativeInitializerReferenceIndex{
+		ranges: []NativeInitializerReferenceRange{len: b.m.funcs.len, init: NativeInitializerReferenceRange{ end: -1 }}
 	}
+	// Every existing function is scanned for roots, so the union of direct
+	// references is enough. Only initializer dependencies require a call walk.
+	for function, f in b.m.funcs {
+		if f.blocks.len > 0 {
+			b.index_native_initializer_references(function, names, mut references)
+		}
+	}
+	mut required := map[string]bool{}
+	for reference in references.references {
+		if !reference.is_call {
+			required[names[reference.target]] = true
+		}
+	}
+	mut visited := map[int]bool{}
 	mut pending := []string{}
 	for name in b.native_initializer_order {
 		if !b.native_initializers[name].is_const || required[name] {
@@ -274,7 +332,11 @@ fn (mut b Builder) build_native_initializer_functions() {
 		b.emit0(.ret, b.void_type)
 		mut dependencies := map[string]bool{}
 		visited.clear()
-		b.native_initializer_references(initializer.function, names, mut visited, mut dependencies)
+		for references.ranges.len < b.m.funcs.len {
+			references.ranges << NativeInitializerReferenceRange{ end: -1 }
+		}
+		b.native_initializer_references(initializer.function, names, mut references, mut visited,
+			mut dependencies)
 		for dependency in dependencies.keys() {
 			if dependency != name {
 				initializer.dependencies << dependency

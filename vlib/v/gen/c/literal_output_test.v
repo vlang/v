@@ -1,6 +1,7 @@
 module c
 
 import os
+import time
 import v.cmdexec
 import v.flat
 import v.parser
@@ -9,11 +10,18 @@ import v.types
 
 // Literal-output tests must not inherit CI's VFLAGS: C flags disable the
 // allocation-free code-generation path these tests are asserting.
-fn run_literal_output_v(args []string) os.Result {
+fn run_literal_output_v(args []string, root string) os.Result {
 	return cmdexec.run_in_merged_with_env(@VEXE, args, '', {
 		'VEXE':   @VEXE
 		'VFLAGS': ''
+		'VTMP':   root
 	})
+}
+
+fn retained_literal_output_c(root string, name string) !string {
+	retained := os.ls(root)!.filter(it.starts_with('${name}.') && it.ends_with('.tmp.c'))
+	assert retained.len == 1, retained.str()
+	return os.join_path(root, retained[0])
 }
 
 fn windows_literal_output_source(program string) ?string {
@@ -21,35 +29,67 @@ fn windows_literal_output_source(program string) ?string {
 }
 
 fn platform_literal_output_source(program string, target_os string) ?string {
-	root := os.join_path(os.vtmp_dir(), '${target_os}_literal_gen_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	bindings := os.join_path(root, 'bindings.c.v')
-	source := os.join_path(root, 'main.v')
-	os.write_file(bindings, 'module builtin
+	target := pref.target_from(target_os, 'amd64') or { panic(err) }
+	return literal_output_source_for_target(program, target, 'msvc')
+}
+
+const literal_output_bindings = 'module builtin
 fn C.puts(const_msg &char) i32
 fn C.write(fd i32, const_buf voidptr, count u32) i32
 fn C._setmode(int, int) int
 fn C.__android_log_print(priority i32, const_tag &char, const_format &char, opt ...voidptr) i32
 fn C.WrappedNSLog(const_format &char, opt ...voidptr)
-') or { panic(err) }
+'
+
+fn literal_output_source_for_target(program string, target pref.Target, cc string) ?string {
+	root := os.join_path(os.vtmp_dir(), '${target.os}_literal_gen_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	bindings := os.join_path(root, 'bindings.c.v')
+	source := os.join_path(root, 'main.v')
+	os.write_file(bindings, literal_output_bindings) or { panic(err) }
 	os.write_file(source, program) or { panic(err) }
 	mut prefs := pref.new_preferences()
-	prefs.target = pref.target_from(target_os, 'amd64') or { panic(err) }
+	prefs.target = target
 	mut p := parser.Parser.new(prefs)
 	p.parse_file(bindings)
 	p.parse_file(source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
-	mut a := p.a
+	return literal_output_from_ast(p.a, source, target, cc)
+}
+
+fn literal_output_from_ast(a &flat.FlatAst, source string, target pref.Target, cc string) ?string {
 	mut tc := types.TypeChecker.new(a)
 	tc.diagnostic_files[source] = true
 	mut g := FlatGen.new()
 	g.a = a
 	g.tc = &tc
-	g.set_target(prefs.target)
-	g.set_ccompiler('msvc')
+	g.set_target(target)
+	g.set_ccompiler(cc)
 	g.set_skip_enum_autostr(true)
 	return g.literal_output_program()
+}
+
+fn test_posix_target_literal_output_has_no_includes() {
+	$if windows || freestanding || vinix {
+		return
+	}
+	// The bindings and the program contain no target-dependent V syntax.
+	mut p := parser.Parser.new(pref.new_preferences())
+	p.parse_text('bindings.c.v', literal_output_bindings)
+	source := 'main.v'
+	a := p.parse_text(source, 'println("Hello, World!")')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	for target_os in ['macos', 'freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris', 'haiku',
+		'qnx', 'serenity', 'termux'] {
+		target := pref.target_from(target_os, 'amd64') or { panic(err) }
+		code := literal_output_from_ast(a, source, target, 'clang') or {
+			panic('${target_os} must use minimal literal output')
+		}
+		assert !code.contains('#include'), target_os
+		assert code.contains('int main(void) {'), target_os
+		assert code.contains('puts("Hello, World!");'), target_os
+	}
 }
 
 fn test_windows_literal_hello_has_no_headers_or_gc() {
@@ -69,7 +109,26 @@ fn test_windows_literal_hello_has_no_headers_or_gc() {
 	}
 }
 
+const literal_native_stub_root = os.join_path(os.vtmp_dir(),
+	'literal_native_stub_${os.getpid()}_${time.now().unix_nano()}')
+
+struct LiteralNativeStub {
+	name    string
+	code    string
+	sink    string
+	symbols []string
+	defines string
+}
+
+fn testsuite_end() {
+	os.rmdir_all(literal_native_stub_root) or {}
+}
+
 fn test_windows_literal_output_retries_writes_and_preserves_bytes_and_order() ! {
+	run_literal_native_stub('ordered')!
+}
+
+fn windows_literal_ordered_stub() LiteralNativeStub {
 	code := windows_literal_output_source('fn main() { print("a\\x00b"); eprintln("c"); print("d") }') or {
 		panic('Windows ASCII stream output must use minimal output')
 	}
@@ -101,10 +160,19 @@ int main(void) {
  return 0;
 }
 '
-	run_literal_native_stub('ordered', code, stub, [])!
+	return LiteralNativeStub{
+		name:    'ordered'
+		code:    code
+		sink:    stub
+		symbols: ['_setmode', '_write']
+	}
 }
 
 fn test_windows_literal_output_caps_crt_count_at_int_max() ! {
+	run_literal_native_stub('large')!
+}
+
+fn windows_literal_large_stub() LiteralNativeStub {
 	code := windows_literal_output_source('print("x")') or { panic('missing minimal output') }
 	// Inject a large remaining length without allocating a multi-gigabyte literal.
 	// The failing sink must see the bounded CRT count before the loop exits.
@@ -121,29 +189,90 @@ int _write(int fd, const void* data, unsigned int count) {
 }
 int main(void) { assert(literal_main() == 0 && calls == 1); return 0; }
 '
-	run_literal_native_stub('large', large, stub, [])!
+	return LiteralNativeStub{
+		name:    'large'
+		code:    large
+		sink:    stub
+		symbols: ['_setmode', '_write']
+	}
 }
 
-fn run_literal_native_stub(name string, code string, stub string, extra_flags []string) ! {
-	root := os.join_path(os.vtmp_dir(), 'literal_native_stub_${name}_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	generated := os.join_path(root, 'generated.c')
-	sink := os.join_path(root, 'sink.c')
+fn run_literal_native_stub(name string) ! {
+	root := literal_native_stub_root
 	binary := os.join_path(root, 'probe' + $if windows { '.exe' } $else { '' })
-	// Windows literal programs enter through wmain; the stub supplies its own main.
-	os.write_file(generated, code.replace_each(['int wmain(void)', 'int literal_main(void)',
-		'int main(void)', 'int literal_main(void)']))!
-	os.write_file(sink, stub)!
-	compiler := $if windows { 'gcc' } $else { 'cc' }
-	compiled := cmdexec.run(compiler, ['-std=c11', '-Werror', '-Wall', '-Wextra', ...extra_flags,
-		'-o', binary, generated, sink])
-	assert compiled.exit_code == 0, compiled.output
-	run := cmdexec.run(binary, [])
+	if !os.is_file(binary) {
+		build_literal_native_stubs(root, binary)!
+	}
+	batch := os.getenv('VTEST_ONLY_FN') == ''
+	completion := os.join_path(root, 'stubs.passed')
+	if batch && os.is_file(completion) {
+		return
+	}
+	run := cmdexec.run(binary, [if batch { 'all' } else { name }])
 	assert run.exit_code == 0, run.output
+	if batch {
+		os.write_file(completion, '')!
+	}
+}
+
+fn build_literal_native_stubs(root string, binary string) ! {
+	os.mkdir_all(root)!
+	stubs := [windows_literal_ordered_stub(), windows_literal_large_stub(), ...android_literal_stubs(),
+		ios_literal_stub()]
+	mut sources := []string{}
+	mut declarations := []string{}
+	mut cases := []string{}
+	mut checks := []string{}
+	for stub in stubs {
+		name := stub.name
+		entry := 'test_${name}'
+		literal := 'literal_${name}'
+		// Only the fixture's entry point and sinks need distinct external names.
+		// Separate translation units keep each logger's macros and state local.
+		mut aliases := []string{}
+		for i, symbol in stub.symbols {
+			aliases << symbol + '('
+			aliases << '${name}_sink${i}('
+		}
+		generated := os.join_path(root, '${name}_generated.c')
+		sink := os.join_path(root, '${name}_sink.c')
+		code := stub.code.replace_each(['int wmain(void)', 'int ${literal}(void)', 'int main(void)',
+			'int ${literal}(void)', ...aliases])
+		harness := stub.sink.replace_each(['literal_main(', '${literal}(', 'int main(void)',
+			'int ${entry}(void)', ...aliases])
+		os.write_file(generated, stub.defines + code)!
+		os.write_file(sink, stub.defines + harness)!
+		sources << [generated, sink]
+		declarations << 'int ${entry}(void);'
+		cases << ' if (strcmp(argv[1], "${name}") == 0) return ${entry}();'
+		checks << '  if (${entry}() != 0) return 1;'
+	}
+	dispatch := os.join_path(root, 'main.c')
+	os.write_file(dispatch, '#include <string.h>
+${declarations.join('\n')}
+int main(int argc, char **argv) {
+ if (argc != 2) return 1;
+ if (strcmp(argv[1], "all") == 0) {
+${checks.join('\n')}
+  return 0;
+ }
+${cases.join('\n')}
+ return 1;
+}
+')!
+	compiler := $if windows { 'gcc' } $else { 'cc' }
+	compiled := cmdexec.run(compiler, ['-std=c11', '-Werror', '-Wall', '-Wextra', '-o', binary,
+		...sources, dispatch])
+	assert compiled.exit_code == 0, compiled.output
 }
 
 fn test_android_literal_output_preserves_log_priority_format_tag_and_order() ! {
+	for name in ['android_default', 'android_appname', 'android_custom'] {
+		run_literal_native_stub(name)!
+	}
+}
+
+fn android_literal_stubs() []LiteralNativeStub {
 	code := platform_literal_output_source('fn main() { print("100%"); println("a\\x00b"); eprint("c"); eprintln("d") }', 'android') or {
 		panic('Android literals must use the native logger')
 	}
@@ -175,13 +304,28 @@ int __android_log_print(int priority, const char* tag, const char* format, ...) 
 }
 int main(void) { assert(literal_main() == 0 && calls == 4); return 0; }
 '
-	for flags in [([]string{}), ['-DAPPNAME=sample', '-DEXPECTED_TAG="sample"'],
-		['-DV_ANDROID_LOG_TAG=chosen', '-DEXPECTED_TAG="chosen"']] {
-		run_literal_native_stub('android', code, stub, flags)!
+	mut stubs := []LiteralNativeStub{}
+	for name, defines in {
+		'android_default': ''
+		'android_appname': '#define APPNAME sample\n#define EXPECTED_TAG "sample"\n'
+		'android_custom':  '#define V_ANDROID_LOG_TAG chosen\n#define EXPECTED_TAG "chosen"\n'
+	} {
+		stubs << LiteralNativeStub{
+			name:    name
+			code:    code
+			sink:    stub
+			symbols: ['__android_log_print']
+			defines: defines
+		}
 	}
+	return stubs
 }
 
 fn test_ios_literal_output_preserves_native_logger_and_order() ! {
+	run_literal_native_stub('ios')!
+}
+
+fn ios_literal_stub() LiteralNativeStub {
 	code := platform_literal_output_source('fn main() { print("a"); eprint("b"); println("c"); eprintln("привет") }', 'ios') or {
 		panic('iOS literals must use the native logger')
 	}
@@ -201,7 +345,12 @@ void WrappedNSLog(const char* format, ...) {
 }
 int main(void) { assert(literal_main() == 0 && calls == 4); return 0; }
 '
-	run_literal_native_stub('ios', code, stub, [])!
+	return LiteralNativeStub{
+		name:    'ios'
+		code:    code
+		sink:    stub
+		symbols: ['WrappedNSLog']
+	}
 }
 
 fn test_literal_platform_loggers_link_only_their_native_dependencies() {
@@ -242,7 +391,7 @@ fn test_windows_literal_cli_output_matches_native_crt_declarations() ! {
 		os.write_file(source, program)!
 		for cc in ['clang', 'msvc'] {
 			generated := run_literal_output_v(['-nocache', '-os', 'windows', '-arch', 'amd64',
-				'-cc', cc, '-o', c_file, source])
+				'-cc', cc, '-o', c_file, source], root)
 			assert generated.exit_code == 0, generated.output
 			code := os.read_file(c_file)!
 			assert code.len < 2048, code
@@ -271,7 +420,7 @@ fn test_windows_literal_cli_output_matches_native_crt_declarations() ! {
 	}
 	os.write_file(source, 'fn main() { println("привет") }')!
 	generated := run_literal_output_v(['-nocache', '-gc', 'none', '-os', 'windows', '-arch', 'amd64',
-		'-o', c_file, source])
+		'-o', c_file, source], root)
 	assert generated.exit_code == 0, generated.output
 	assert os.read_file(c_file)!.contains('MultiByteToWideChar'), 'Unicode console support must remain reachable'
 }
@@ -289,7 +438,7 @@ fn test_portable_literal_output_retains_snapshot_runtime_and_metadata() {
 	for flags in [['-os', 'cross'], ['-cross']] {
 		mut args := flags.clone()
 		args << ['-o', code_file, source]
-		generated := run_literal_output_v(args)
+		generated := run_literal_output_v(args, root)
 		assert generated.exit_code == 0, generated.output
 		code := os.read_file(code_file)!
 		// The C compiler's target decides the width of `int`.
@@ -301,7 +450,7 @@ fn test_portable_literal_output_retains_snapshot_runtime_and_metadata() {
 		assert code.contains('portable literal'), flags.str()
 	}
 	// Ordinary host output remains allocation-free after snapshot generation.
-	generated := run_literal_output_v(['-o', code_file, source])
+	generated := run_literal_output_v(['-o', code_file, source], root)
 	assert generated.exit_code == 0, generated.output
 	code := os.read_file(code_file)!
 	assert code.len < 256 && code.contains('puts("portable literal")'), code
@@ -316,7 +465,6 @@ fn test_literal_output_keeps_bytes_streams_and_call_order() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	code_file := os.join_path(root, 'main.c')
 	binary := os.join_path(root, 'main')
 	os.write_file(source, 'fn main() {
 	print("100% ")
@@ -327,14 +475,12 @@ fn test_literal_output_keeps_bytes_streams_and_call_order() {
 	println("quoted \\"text\\" \\\\")
 }
 ')!
-	generated := run_literal_output_v(['-o', code_file, source])
-	assert generated.exit_code == 0, generated.output
-	code := os.read_file(code_file)!
-	assert code.contains('__PTRDIFF_TYPE__ write('), code
-	assert !code.contains('GC_') && !code.contains('malloc') && !code.contains('#include'), code
 	for cc in ['clang', 'tcc'] {
-		compiled := run_literal_output_v(['-cc', cc, '-showcc', '-no-retry-compilation', '-o',
-			binary, source])
+		mut flags := ['-cc', cc, '-showcc', '-no-retry-compilation']
+		if cc == 'clang' {
+			flags << '-keepc'
+		}
+		compiled := run_literal_output_v([...flags, '-o', binary, source], root)
 		assert compiled.exit_code == 0, compiled.output
 		assert !compiled.output.contains('atomic_') && !compiled.output.contains('libgc'), compiled.output
 		mut process := os.new_process(binary)
@@ -349,6 +495,10 @@ fn test_literal_output_keeps_bytes_streams_and_call_order() {
 		assert stderr == 'error привет\n', stderr
 	}
 	// The emitted C needs no runtime objects, collector, or extra library flags.
+	code_file := retained_literal_output_c(root, 'main')!
+	code := os.read_file(code_file)!
+	assert code.contains('__PTRDIFF_TYPE__ write('), code
+	assert !code.contains('GC_') && !code.contains('malloc') && !code.contains('#include'), code
 	compiled_c := cmdexec.run('clang', ['-Werror', '-Wall', '-Wextra', '-o', binary, code_file])
 	assert compiled_c.exit_code == 0, compiled_c.output
 }
@@ -361,16 +511,15 @@ fn test_literal_output_with_empty_strings_and_explicit_main() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	code_file := os.join_path(root, 'main.c')
-	for program in ['fn main() { println("") }', 'print("")\neprint("")'] {
+	for index, program in ['fn main() { println("") }', 'print("")\neprint("")'] {
 		os.write_file(source, program)!
-		generated := run_literal_output_v(['-o', code_file, source])
-		assert generated.exit_code == 0, generated.output
-		code := os.read_file(code_file)!
-		assert code.len < 256 && !code.contains('gc_'), code
-		run := run_literal_output_v(['-no-retry-compilation', 'run', source])
+		name := 'empty_${index}'
+		binary := os.join_path(root, name)
+		run := run_literal_output_v(['-no-retry-compilation', '-keepc', '-o', binary, 'run', source], root)
 		assert run.exit_code == 0, run.output
 		assert run.output == if program.contains('println') { '\n' } else { '' }, run.output
+		code := os.read_file(retained_literal_output_c(root, name)!)!
+		assert code.len < 256 && !code.contains('gc_'), code
 	}
 }
 
@@ -392,7 +541,7 @@ fn init() {
 }
 ')!
 	run := run_literal_output_v(['-nocache', '-cc', 'clang', '-gc', 'none', '-no-retry-compilation',
-		'-file-list', listed_source, 'run', source])
+		'-file-list', listed_source, 'run', source], root)
 	assert run.exit_code == 0, run.output
 	assert run.output == 'closure init\nmain literal\n', run.output
 }
@@ -411,7 +560,7 @@ fn test_literal_output_preserves_freestanding_runtime() {
 		mut args := ['-nocache', '-gc', 'none']
 		args << flags
 		args << ['-o', code_file, source]
-		generated := run_literal_output_v(args)
+		generated := run_literal_output_v(args, root)
 		assert generated.exit_code == 0, generated.output
 		code := os.read_file(code_file)!
 		assert code.contains('void println(string s) {'), code
@@ -427,7 +576,7 @@ fn test_nonliteral_program_preserves_gc_and_initialization() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	code_file := os.join_path(root, 'main.c')
+	binary := os.join_path(root, 'main')
 	os.write_file(source, 'fn init() { println("init") }
 fn cleanup() { println("cleanup") }
 fn main() {
@@ -437,14 +586,13 @@ fn main() {
 	println(values.join(" "))
 }
 ')!
-	generated := run_literal_output_v(['-gc', 'boehm', '-o', code_file, source])
-	assert generated.exit_code == 0, generated.output
-	code := os.read_file(code_file)!
-	assert code.contains('gc_runtime_init'), code
-	assert code.contains('v_gc_malloc'), code
-	run := run_literal_output_v(['-gc', 'boehm', '-no-retry-compilation', 'run', source])
+	run := run_literal_output_v(['-gc', 'boehm', '-no-retry-compilation', '-keepc', '-o', binary,
+		'run', source], root)
 	assert run.exit_code == 0, run.output
 	assert run.output == 'init\nhello\ncleanup\n', run.output
+	code := os.read_file(retained_literal_output_c(root, 'main')!)!
+	assert code.contains('gc_runtime_init'), code
+	assert code.contains('v_gc_malloc'), code
 }
 
 fn test_literal_output_retries_partial_writes() {
@@ -454,13 +602,13 @@ fn test_literal_output_retries_partial_writes() {
 	root := os.join_path(os.vtmp_dir(), 'literal_partial_write_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
 	code_file := os.join_path(root, 'main.c')
 	stub_file := os.join_path(root, 'partial.c')
 	binary := os.join_path(root, 'main')
-	os.write_file(source, 'println("abcd\\x00e")')!
-	generated := run_literal_output_v(['-o', code_file, source])
-	assert generated.exit_code == 0, generated.output
+	code := literal_output_source_for_target('println("abcd\\x00e")', pref.host_target(), 'clang') or {
+		panic('POSIX literals must use minimal output')
+	}
+	os.write_file(code_file, code)!
 	// A short-writing sink independently checks every byte and the remaining
 	// length on each call, including the NUL byte and appended newline.
 	os.write_file(stub_file, '#include <assert.h>

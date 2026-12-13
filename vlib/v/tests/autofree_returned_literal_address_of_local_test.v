@@ -39,6 +39,19 @@ fn in_array(s string) []&Inner {
 	return [&e]
 }
 
+fn direct(s string) &Inner {
+	e := Inner{ s: text(s) }
+	return &e
+}
+
+// Keep the parentheses under the address operator.
+// vfmt off
+fn in_parenthesized_field(s string) Outer {
+	e := Inner{ s: text(s) }
+	return Outer{ p: &(e) }
+}
+// vfmt on
+
 fn test_address_of_local_in_returned_literal() {
 	for _ in 0 .. 3 {
 		a := in_struct('a')
@@ -47,5 +60,9 @@ fn test_address_of_local_in_returned_literal() {
 		assert b.p.s == 'bb'
 		c := in_array('c')
 		assert c[0].s == 'cc'
+		d := direct('d')
+		assert d.s == 'dd'
+		e := in_parenthesized_field('e')
+		assert e.p.s == 'ee'
 	}
 }
