@@ -2194,6 +2194,7 @@ pub fn (s string) trim_space_right() string {
 }
 
 // trim strips any of the characters given in `cutset` from the start and end of the string.
+// The remaining bytes are preserved even if they contain invalid UTF-8.
 // Example: assert ' ffHello V ffff'.trim(' f') == 'Hello V'
 pub fn (s string) trim(cutset string) string {
 	if s == '' || cutset == '' {
@@ -2319,6 +2320,7 @@ fn (s string) trim_runes(cutset string, mode TrimMode) string {
 }
 
 // trim_left strips any of the characters given in `cutset` from the left of the string.
+// The remaining bytes are preserved even if they contain invalid UTF-8.
 // Example: assert 'd Hello V developer'.trim_left(' d') == 'Hello V developer'
 @[direct_array_access]
 pub fn (s string) trim_left(cutset string) string {
@@ -2333,6 +2335,7 @@ pub fn (s string) trim_left(cutset string) string {
 }
 
 // trim_right strips any of the characters given in `cutset` from the right of the string.
+// The remaining bytes are preserved even if they contain invalid UTF-8.
 // Example: assert ' Hello V d'.trim_right(' d') == ' Hello V'
 @[direct_array_access]
 pub fn (s string) trim_right(cutset string) string {
