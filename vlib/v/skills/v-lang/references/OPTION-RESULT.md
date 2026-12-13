@@ -52,11 +52,36 @@ fn main() {
 }
 ```
 
-The block of `or` either produces a value of the unwrapped type or leaves: with
-`return`, `break`, `continue` or `panic`. A `return` there follows the enclosing
-function's return type, not the type of the call that failed. `err` exists only
-in the block of a result: an option has no error to name, so its block cannot use
-`err`.
+The block of `or` supplies a fallback value or leaves with `return`, `break`,
+`continue` or `panic`. A `return` there follows the enclosing function's return
+type, not the type of the call that failed. `err` exists only in the block of a
+result: an option has no error to name, so its block cannot use `err`.
+
+When assigning a result to an option, use `or { none }` to turn failure into
+absence. This sets the option and continues the enclosing function:
+
+```v
+fn build(fail bool) !int {
+	if fail {
+		return error('cannot build')
+	}
+	return 7
+}
+
+fn run(fail bool) !int {
+	mut value := ?int(99)
+	value = build(fail) or { none }
+	return value or { -1 }
+}
+
+fn main() {
+	assert (run(false) or { panic(err) }) == 7
+	assert (run(true) or { panic(err) }) == -1
+	mut value := ?int(none)
+	value = build(true) or { ?int(13) }
+	assert (value or { -1 }) == 13
+}
+```
 
 ## Propagating without adding noise
 

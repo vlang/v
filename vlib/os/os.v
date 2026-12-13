@@ -724,7 +724,8 @@ fn executable_suffixes_for(exe_name string) []string {
 	if ext != '' && ext in executable_suffixes {
 		return ['']
 	}
-	return executable_suffixes
+	// Return a copy: callers own the array, and with -ownership they free it.
+	return executable_suffixes.clone()
 }
 
 fn find_abs_path_of_executable_in_path_env(exe_name string, env_path string) !string {
@@ -1471,7 +1472,14 @@ pub fn vtmp_dir() string {
 		return vtmp
 	}
 	uid := getuid()
-	vtmp = join_path_single(temp_dir(), 'v_${uid}')
+	tmp := temp_dir()
+	name := 'v_${uid}'
+	vtmp = join_path_single(tmp, name)
+	// Without a GC nothing else releases the parts of the joined path.
+	unsafe {
+		tmp.free()
+		name.free()
+	}
 	create_folder_when_it_does_not_exist(vtmp)
 	setenv('VTMP', vtmp, true)
 	return vtmp
