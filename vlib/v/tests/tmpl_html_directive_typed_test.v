@@ -44,3 +44,9 @@ fn test_html_directive_trailing_struct_args() {
 	out := $html('tmpl_html/list_struct.html', items)
 	assert out.contains('<li title="T">&lt;x&gt;</li>')
 }
+
+fn test_html_directive_skips_escaped_calls_and_interpolation_strings() {
+	item := Card{ name: '<x>' }
+	out := $html('tmpl_html/escaped_call.html')
+	assert out.trim_space() == "@html('missing.html') @html(missing) <li>&lt;x&gt;</li>"
+}

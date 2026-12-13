@@ -57,6 +57,29 @@ fn html_template_missing_extension(base_dir string, path string) bool {
 	return resolve_html_template_path_in(base_dir, path + '.html') != none
 }
 
+// next_html_template_call skips escaped sigils and V expressions in template text.
+fn next_html_template_call(line string, start int) ?int {
+	mut i := start
+	for i + 1 < line.len {
+		if line[i] in [`@`, `$`] && line[i + 1] == line[i] {
+			i += 2
+			continue
+		}
+		if line[i] == `$` && line[i + 1] == `{` {
+			end := find_tmpl_balanced_end(line, i + 1, `{`, `}`)
+			if end > i {
+				i = end
+				continue
+			}
+		}
+		if line[i] == `@` && line[i..].starts_with('@html(') {
+			return i
+		}
+		i++
+	}
+	return none
+}
+
 // expand_html_template_calls replaces `@html('path', args)` with an interpolation of the
 // generated typed-template function. The partial must declare `@params`; untyped partials
 // keep using `@include`, which pastes the parent's scope.
@@ -73,11 +96,10 @@ fn (mut p Parser) expand_html_template_calls(line string, source_file string, li
 	mut out := strings.new_builder(line.len + 32)
 	mut i := 0
 	for {
-		rel := line[i..].index('@html(') or {
+		pos := next_html_template_call(line, i) or {
 			out.write_string(line[i..])
 			break
 		}
-		pos := i + rel
 		out.write_string(line[i..pos])
 		open := pos + '@html'.len
 		close := find_tmpl_balanced_end(line, open, `(`, `)`)
