@@ -128,13 +128,15 @@ Headerless output retains its own declaration, so object builds avoid redeclarin
 different linkage attributes.
 
 Portable compiler snapshots generated with `-cross cmd/v` or `-os cross cmd/v` supply
-most of their runtime declarations and helper definitions from V, but still include a few
-helper headers from the generating checkout, such as `vlib/os/fd_poll.h` and
-`vlib/v/driver/native_object_cache.h`. Windows compiler snapshots use the Windows SDK and
-embed the native stream, clock, thread, tool-cache, and atomic helpers, so they can be linked
+most of their runtime declarations and helper definitions from V. A few helper headers from the
+generating checkout, such as `vlib/os/fd_poll.h` and `vlib/v/driver/native_object_cache.h`, are
+still included, under `#if !__V_HEADERLESS_LIBC`. The snapshot sets that macro to 1 when pointers
+are 8 bytes, so only a build for a target with 4-byte pointers reads those headers; on a 64-bit
+target the snapshot compiles without a V checkout. Windows compiler snapshots use the Windows SDK
+and embed the native stream, clock, thread, tool-cache, and atomic helpers, so they can be linked
 without native objects from the generating checkout; they still include headers such as
 `vlib/builtin/core_windows.h`, and for TinyCC and MSVC `thirdparty/stdatomic/win/atomic.h`,
-from it. `cmd/tools/gen_vc` rewrites these includes to paths
+from it, on every target. `cmd/tools/gen_vc` rewrites these includes to paths
 relative to a V checkout for the published `vc/v.c` and `vc/v_win.c`.
 They retain the complete compiler runtime and disable the platform signal handler.
 The text of includes inside compiler string literals is still present for other generated programs.

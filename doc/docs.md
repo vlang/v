@@ -11056,7 +11056,9 @@ by their absolute path on the machine that generated the file. The machine that 
 those files at the same paths, and a link also needs the native objects and
 library flags, which `-generate-c-project` exports. V's published `vc/v.c` and
 `vc/v_win.c` are generated this way, then rewritten by `cmd/tools/gen_vc` to
-paths relative to a V checkout, and `make` compiles them inside one.
+paths relative to a V checkout, and `make` compiles them inside one. `vc/v_win.c`
+needs those files on every target. `vc/v.c` reads them only for targets with 4-byte pointers: on
+a 64-bit target it declares what it needs itself and compiles on its own.
 
 What is *not* portable, and is therefore decided while generating, for the host
 V runs on:
