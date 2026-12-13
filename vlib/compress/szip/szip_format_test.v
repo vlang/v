@@ -157,14 +157,12 @@ fn test_modification_time_and_permissions_round_trip() {
 	$if windows {
 		return
 	}
-	root := format_root('metadata')
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'script.sh')
+	source := os.join_path(format_fixture_root, 'script.sh')
 	os.write_file(source, '#!/bin/sh\necho hi\n')!
 	os.chmod(source, 0o750)!
 	mtime := i64(1_600_000_001)
 	os.utime(source, mtime, mtime)!
-	archive := os.join_path(root, 'meta.zip')
+	archive := os.join_path(format_fixture_root, 'meta.zip')
 	szip.zip_files([source], archive)!
 	mut z := szip.open(archive, .no_compression, .read_only)!
 	z.open_entry('script.sh')!
@@ -173,7 +171,7 @@ fn test_modification_time_and_permissions_round_trip() {
 	assert z.unix_mode() & 0o777 == 0o750
 	assert z.unix_mode() & 0o170000 == 0o100000
 	z.close()
-	dest := os.join_path(root, 'out')
+	dest := os.join_path(format_fixture_root, 'metadata_out')
 	os.mkdir(dest)!
 	szip.extract_zip_to_dir(archive, dest)!
 	extracted := os.join_path(dest, 'script.sh')
@@ -202,8 +200,8 @@ fn test_new_entries_get_the_current_time_and_default_permissions() {
 }
 
 fn test_an_archive_is_only_replaced_when_it_is_closed() {
-	root := format_root('replace')
-	defer { os.rmdir_all(root) or {} }
+	root := os.join_path(format_fixture_root, 'replace')
+	os.mkdir(root)!
 	path := os.join_path(root, 'archive.zip')
 	write_many(path, 2)
 	original := os.read_bytes(path)!
@@ -250,8 +248,8 @@ fn test_append_keeps_existing_entries_readable_and_their_unicode_path() {
 }
 
 fn test_append_counts_existing_entries_against_the_total_size() {
-	root := format_root('append_total')
-	defer { os.rmdir_all(root) or {} }
+	root := os.join_path(format_fixture_root, 'append_total')
+	os.mkdir(root)!
 	path := os.join_path(root, 'two.zip')
 	mut w := szip.open(path, .no_compression, .write)!
 	payload := '123456'.bytes()
@@ -308,9 +306,7 @@ fn test_a_zip64_end_record_with_a_wrong_size_is_rejected() {
 }
 
 fn test_a_directory_larger_than_its_records_is_rejected() {
-	root := format_root('giant_cd')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'empty.zip')
+	path := os.join_path(format_fixture_root, 'giant_cd.zip')
 	// An end record with no entry but a 64 MiB directory before it: the
 	// directory is read record by record, so nothing that large is allocated.
 	os.write_file(path, '')!
@@ -440,12 +436,11 @@ fn test_directory_permissions_and_mode_000_are_restored() {
 	$if windows {
 		return
 	}
-	root := format_root('dir_modes')
+	dest := os.join_path(format_fixture_root, 'dir_modes_out')
 	defer {
-		os.chmod(os.join_path(root, 'out', 'private', 'locked'), 0o600) or {}
-		os.rmdir_all(root) or {}
+		os.chmod(os.join_path(dest, 'private', 'locked'), 0o600) or {}
 	}
-	path := os.join_path(root, 'modes.zip')
+	path := os.join_path(format_fixture_root, 'modes.zip')
 	mut w := szip.open(path, .no_compression, .write)!
 	w.open_entry('private/')!
 	w.entries[w.entries.len - 1].mode = 0o040700
@@ -455,7 +450,6 @@ fn test_directory_permissions_and_mode_000_are_restored() {
 	w.entries[w.entries.len - 1].mode = 0o100000
 	w.close_entry()
 	w.close()
-	dest := os.join_path(root, 'out')
 	os.mkdir(dest)!
 	szip.extract_zip_to_dir(path, dest)!
 	assert os.stat(os.join_path(dest, 'private'))!.mode & 0o777 == 0o700
@@ -466,12 +460,11 @@ fn test_directories_get_their_metadata_deepest_first_whatever_the_order() {
 	$if windows {
 		return
 	}
-	root := format_root('dir_order')
+	dest := os.join_path(format_fixture_root, 'dir_order_out')
 	defer {
-		os.chmod(os.join_path(root, 'out', 'parent'), 0o755) or {}
-		os.rmdir_all(root) or {}
+		os.chmod(os.join_path(dest, 'parent'), 0o755) or {}
 	}
-	path := os.join_path(root, 'order.zip')
+	path := os.join_path(format_fixture_root, 'order.zip')
 	mut w := szip.open(path, .no_compression, .write)!
 	// The child is listed before its parent, which is made inaccessible.
 	w.open_entry('parent/child/')!
@@ -481,7 +474,6 @@ fn test_directories_get_their_metadata_deepest_first_whatever_the_order() {
 	w.entries[w.entries.len - 1].mode = 0o040000
 	w.close_entry()
 	w.close()
-	dest := os.join_path(root, 'out')
 	os.mkdir(dest)!
 	szip.extract_zip_to_dir(path, dest)!
 	assert os.stat(os.join_path(dest, 'parent'))!.mode & 0o777 == 0
@@ -493,10 +485,8 @@ fn test_permissions_without_a_file_type_are_restored() {
 	$if windows {
 		return
 	}
-	root := format_root('python_default')
-	defer { os.rmdir_all(root) or {} }
 	// zipfile.writestr records 0o600 without S_IFREG.
-	dest := os.join_path(root, 'out')
+	dest := os.join_path(format_fixture_root, 'python_default_out')
 	os.mkdir(dest)!
 	szip.extract_zip_to_dir(os.join_path(testdata, 'python_default.zip'), dest)!
 	assert os.stat(os.join_path(dest, 'secret'))!.mode & 0o777 == 0o600
