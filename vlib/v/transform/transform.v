@@ -3567,7 +3567,8 @@ fn (mut t Transformer) rebuild_non_main_type_short_names() {
 				continue
 			}
 			syntax := flat.source_type_syntax(candidate_id)
-			if syntax.qualifier() !in [u32(0), transform_source_type_main, transform_source_type_builtin] {
+			if syntax.qualifier() !in [u32(0), transform_source_type_main,
+				transform_source_type_builtin] {
 				t.non_main_type_short_names[syntax.unqualified()] = true
 			}
 		}

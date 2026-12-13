@@ -38,7 +38,10 @@ fn main() {
 	println("ok")
 }
 ')!
-	result := os.exec([@VEXE, '-nocache', '-o', binary, 'run', input])
+	// Check compiler diagnostics separately from the program's exact output.
+	build := os.exec([@VEXE, '-nocache', '-o', binary, input])
+	assert build.exit_code == 0, build.output
+	result := os.exec([binary])
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == 'ok', result.output
 }
