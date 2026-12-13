@@ -8,9 +8,15 @@ fn test_every_runs_at_least_one_iteration() {
 	ran := chan bool{cap: 1}
 	result := chan string{cap: 1}
 	worker := spawn fn [parent_ctx, ran, result] () {
-		every(parent_ctx, 5 * time.millisecond, fn [ran] (mut ctx context.Context) ! {
+		every(parent_ctx, time.millisecond, fn [ran] (mut ctx context.Context) ! {
 			_ = ctx
-			ran <- true
+			// Extra ticks must not block the worker before it observes cancellation.
+			select {
+				ran <- true {
+				}
+				else {
+				}
+			}
 		}) or {
 			result <- err.msg()
 			return
@@ -89,7 +95,7 @@ fn test_every_returns_iteration_error() {
 	parent_ctx, cancel := with_cancel()
 	result := chan string{cap: 1}
 	worker := spawn fn [parent_ctx, result] () {
-		every(parent_ctx, 5 * time.millisecond, fn (mut ctx context.Context) ! {
+		every(parent_ctx, time.millisecond, fn (mut ctx context.Context) ! {
 			_ = ctx
 			return error('periodic failed')
 		}) or {
@@ -149,7 +155,7 @@ fn test_every_does_not_overlap_iterations() {
 	overlap := chan bool{cap: 1}
 	result := chan string{cap: 1}
 	worker := spawn fn [parent_ctx, active, entered, release, overlap, result] () {
-		every(parent_ctx, 5 * time.millisecond, fn [active, entered, release, overlap] (mut ctx context.Context) ! {
+		every(parent_ctx, time.millisecond, fn [active, entered, release, overlap] (mut ctx context.Context) ! {
 			select {
 				_ := <-active {
 				}
@@ -267,7 +273,7 @@ fn test_periodic_handle_stop_before_first_iteration() {
 
 fn test_periodic_handle_stop_between_ticks() {
 	ticks := chan bool{cap: 1}
-	mut handle := start_every(context.background(), 5 * time.millisecond, fn [ticks] (mut ctx context.Context) ! {
+	mut handle := start_every(context.background(), time.millisecond, fn [ticks] (mut ctx context.Context) ! {
 		_ = ctx
 		// A blocking send would stall the loop, and so wait(), once ticks queue up.
 		select {
@@ -294,7 +300,7 @@ fn test_periodic_handle_stop_during_long_job_waits_for_job_to_return() {
 	entered := chan bool{cap: 1}
 	release := chan bool{cap: 1}
 	waited := chan bool{cap: 1}
-	mut handle := start_every(context.background(), 5 * time.millisecond, fn [entered, release] (mut ctx context.Context) ! {
+	mut handle := start_every(context.background(), time.millisecond, fn [entered, release] (mut ctx context.Context) ! {
 		_ = ctx
 		entered <- true
 		_ := <-release
@@ -316,7 +322,7 @@ fn test_periodic_handle_stop_during_long_job_waits_for_job_to_return() {
 }
 
 fn test_periodic_handle_wait_returns_job_error() {
-	mut handle := start_every(context.background(), 5 * time.millisecond, fn (mut ctx context.Context) ! {
+	mut handle := start_every(context.background(), time.millisecond, fn (mut ctx context.Context) ! {
 		_ = ctx
 		return error('periodic handle failed')
 	})!
@@ -330,7 +336,7 @@ fn test_periodic_handle_wait_returns_job_error() {
 fn test_periodic_handle_wait_returns_job_context_canceled_error_after_stop() {
 	entered := chan bool{cap: 1}
 	release := chan bool{cap: 1}
-	mut handle := start_every(context.background(), 5 * time.millisecond, fn [entered, release] (mut ctx context.Context) ! {
+	mut handle := start_every(context.background(), time.millisecond, fn [entered, release] (mut ctx context.Context) ! {
 		_ = ctx
 		entered <- true
 		_ := <-release
@@ -379,7 +385,7 @@ fn test_periodic_handle_does_not_overlap_iterations() {
 	entered := chan bool{cap: 2}
 	release := chan bool{cap: 2}
 	overlap := chan bool{cap: 1}
-	mut handle := start_every(context.background(), 5 * time.millisecond, fn [active, entered, release, overlap] (mut ctx context.Context) ! {
+	mut handle := start_every(context.background(), time.millisecond, fn [active, entered, release, overlap] (mut ctx context.Context) ! {
 		select {
 			_ := <-active {
 			}
