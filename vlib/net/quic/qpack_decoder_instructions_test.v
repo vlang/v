@@ -69,12 +69,10 @@ fn test_phase_r_decoder_instruction_malformed_oversized_integer_propagates_error
 	// Sibling of the same fix in qpack_encoder_instructions_test.v -- Insert
 	// Count Increment (pattern '00', 6-bit prefix) forced into continuation
 	// with enough bytes to exceed the implementation limit.
-	mut buf := [u8(0x3f)] // 6-bit prefix, max_prefix=63, forces continuation
-	for _ in 0 .. 10 {
-		buf << 0xff
-	}
-	buf << 0x7f
-	if _ := decode_qpack_decoder_instruction(buf) {
+	mut buf := [12]u8{init: 0xff} // ten continuation bytes between prefix and terminator
+	buf[0] = 0x3f
+	buf[11] = 0x7f
+	if _ := decode_qpack_decoder_instruction(buf[..]) {
 		assert false, 'expected a propagated error for an over-limit integer'
 	} else {
 		assert err.msg().contains('exceeds implementation limit')
