@@ -138,6 +138,8 @@ fn h2_response_field_with_value_error(f H2HeaderField) string {
 // following final response accepted. RFC 9113 §8.3: the only response
 // pseudo-header is :status, pseudo-headers MUST precede regular fields and MUST
 // NOT be duplicated; regular fields follow h2_response_field_with_value_error.
+// Both clients reject conflicting Content-Length fields. Leading zeros do not
+// change the numeric value, so 04 and 4 can appear in the same response.
 fn h2_response_headers_error(fields []H2HeaderField) string {
 	mut seen_regular := false
 	mut seen_status := false
