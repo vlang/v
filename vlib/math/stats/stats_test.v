@@ -1,6 +1,14 @@
 import math
 import math.stats
 
+const positive_sample = [10.0, 4.45, 5.9, 2.7]
+const mixed_sign_sample = [-3.0, 67.31, 4.4, 1.89]
+const wide_range_sample = [12.0, 7.88, 76.122, 54.83]
+const odd_numbers_f32 = [f32(1.0), 3, 5, 7]
+const int_sample = [1, 2, 3, 1]
+const i64_sample = [i64(1), 2, 3, 1]
+const f32_sample = [f32(1.0), 3, 5, 7, 3]
+
 fn test_freq() {
 	// Tests were also verified on Wolfram Alpha
 	data := [10.0, 10.0, 5.9, 2.7]
@@ -19,59 +27,50 @@ fn test_freq() {
 
 fn test_mean() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.mean(data)
+	mut o := stats.mean(positive_sample)
 	assert math.alike(o, 5.7625)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.mean(data)
+	o = stats.mean(mixed_sign_sample)
 	assert math.alike(o, 17.65)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.mean(data)
+	o = stats.mean(wide_range_sample)
 	assert math.alike(o, 37.708)
 
 	// test for int, i64, f32 array
 	assert stats.mean[int]([1, 2]) == 1
 	assert stats.mean[i64]([i64(1), 2]) == 1
-	o = stats.mean[f32]([f32(1.0), 3, 5, 7])
+	o = stats.mean[f32](odd_numbers_f32)
 	assert math.alike(o, 4.0)
 }
 
 fn test_geometric_mean() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.geometric_mean(data)
+	mut o := stats.geometric_mean(positive_sample)
 	// Accept rounding on either side of the expected binary64 value.
 	assert math.veryclose(o, 5.159931624158176)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.geometric_mean(data)
+	o = stats.geometric_mean(mixed_sign_sample)
 	assert math.is_nan(o) // Because in math it yields a complex number
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.geometric_mean(data)
+	o = stats.geometric_mean(wide_range_sample)
 	assert math.veryclose(o, 25.064495926603378)
 
 	// test for int, i64, f32 array
 	assert stats.geometric_mean[int]([1, 3, 5, 7]) == 3
 	assert stats.geometric_mean[i64]([i64(1), 3, 5, 7]) == 3
-	o = stats.geometric_mean[f32]([f32(1.0), 3, 5, 7])
+	o = stats.geometric_mean[f32](odd_numbers_f32)
 	assert math.alike(o, 3.2010858058929443)
 }
 
 fn test_harmonic_mean() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.harmonic_mean(data)
+	mut o := stats.harmonic_mean(positive_sample)
 	assert math.alike(o, 4.626518526616179)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.harmonic_mean(data)
+	o = stats.harmonic_mean(mixed_sign_sample)
 	assert math.alike(o, 9.134577425605814)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.harmonic_mean(data)
+	o = stats.harmonic_mean(wide_range_sample)
 	assert math.alike(o, 16.555477040152685)
 
 	// test for int, i64, f32 array
 	assert stats.harmonic_mean[int]([1, 2]) == 1
 	assert stats.harmonic_mean[i64]([i64(1), 2]) == 1
-	o = stats.harmonic_mean[f32]([f32(1.0), 3, 5, 7])
+	o = stats.harmonic_mean[f32](odd_numbers_f32)
 	assert math.alike(o, 2.3863635063171387)
 }
 
@@ -159,20 +158,17 @@ fn test_mode_integer_alias_preserves_custom_equality() {
 
 fn test_rms() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.rms(data)
+	mut o := stats.rms(positive_sample)
 	assert math.alike(o, 6.362045661577729)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.rms(data)
+	o = stats.rms(mixed_sign_sample)
 	assert math.alike(o, 33.77339263384714)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.rms(data)
+	o = stats.rms(wide_range_sample)
 	assert math.alike(o, 47.45256100570337)
 
 	// test for int, i64, f32 array
-	assert stats.rms[int]([1, 2, 3, 1]) == 1
-	assert stats.rms[i64]([i64(1), 2, 3, 1]) == 1
-	o = stats.rms[f32]([f32(1.0), 3, 5, 7, 3])
+	assert stats.rms[int](int_sample) == 1
+	assert stats.rms[i64](i64_sample) == 1
+	o = stats.rms[f32](f32_sample)
 	assert math.alike(o, 4.312771797180176)
 }
 
@@ -197,117 +193,99 @@ fn test_rms_nonfinite_values() {
 
 fn test_population_variance() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.population_variance(data)
+	mut o := stats.population_variance(positive_sample)
 	assert math.alike(o, 7.269218749999999)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.population_variance(data)
+	o = stats.population_variance(mixed_sign_sample)
 	assert math.alike(o, 829.119550)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.population_variance(data)
+	o = stats.population_variance(wide_range_sample)
 	assert math.alike(o, 829.852282)
 
 	// test for int, i64, f32 array
-	assert stats.population_variance[int]([1, 2, 3, 1]) == 1
-	assert stats.population_variance[i64]([i64(1), 2, 3, 1]) == 1
-	o = stats.population_variance[f32]([f32(1.0), 3, 5, 7, 3])
+	assert stats.population_variance[int](int_sample) == 1
+	assert stats.population_variance[i64](i64_sample) == 1
+	o = stats.population_variance[f32](f32_sample)
 	assert math.alike(o, 4.159999847412109)
 }
 
 fn test_sample_variance() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.sample_variance(data)
+	mut o := stats.sample_variance(positive_sample)
 	assert math.alike(o, 9.692291666666666)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.sample_variance(data)
+	o = stats.sample_variance(mixed_sign_sample)
 	assert math.alike(o, 1105.4927333333333)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.sample_variance(data)
+	o = stats.sample_variance(wide_range_sample)
 	assert math.alike(o, 1106.4697093333332)
 
 	// test for int, i64, f32 array
-	assert stats.sample_variance[int]([1, 2, 3, 1]) == 1
-	assert stats.sample_variance[i64]([i64(1), 2, 3, 1]) == 1
-	o = stats.sample_variance[f32]([f32(1.0), 3, 5, 7, 3])
+	assert stats.sample_variance[int](int_sample) == 1
+	assert stats.sample_variance[i64](i64_sample) == 1
+	o = stats.sample_variance[f32](f32_sample)
 	assert math.alike(o, 5.199999809265137)
 }
 
 fn test_population_stddev() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.population_stddev(data)
+	mut o := stats.population_stddev(positive_sample)
 	assert math.alike(o, 2.6961488738569312)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.population_stddev(data)
+	o = stats.population_stddev(mixed_sign_sample)
 	assert math.alike(o, 28.794436094495754)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.population_stddev(data)
+	o = stats.population_stddev(wide_range_sample)
 	assert math.alike(o, 28.80715678438259)
 
 	// test for int, i64, f32 array
-	assert stats.population_stddev[int]([1, 2, 3, 1]) == 1
-	assert stats.population_stddev[i64]([i64(1), 2, 3, 1]) == 1
-	o = stats.population_stddev[f32]([f32(1.0), 3, 5, 7, 3])
+	assert stats.population_stddev[int](int_sample) == 1
+	assert stats.population_stddev[i64](i64_sample) == 1
+	o = stats.population_stddev[f32](f32_sample)
 	assert math.alike(o, 2.0396077632904053)
 }
 
 fn test_sample_stddev() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.sample_stddev(data)
+	mut o := stats.sample_stddev(positive_sample)
 	assert math.alike(o, 3.1132445561932114)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.sample_stddev(data)
+	o = stats.sample_stddev(mixed_sign_sample)
 	assert math.alike(o, 33.2489508606412)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.sample_stddev(data)
+	o = stats.sample_stddev(wide_range_sample)
 	assert math.alike(o, 33.26363944810208)
 
 	// test for int, i64, f32 array
-	assert stats.sample_stddev[int]([1, 2, 3, 1]) == 1
-	assert stats.sample_stddev[i64]([i64(1), 2, 3, 1]) == 1
-	o = stats.sample_stddev[f32]([f32(1.0), 3, 5, 7, 3])
+	assert stats.sample_stddev[int](int_sample) == 1
+	assert stats.sample_stddev[i64](i64_sample) == 1
+	o = stats.sample_stddev[f32](f32_sample)
 	assert math.alike(o, 2.280350923538208)
 }
 
 fn test_absdev() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.absdev(data)
+	mut o := stats.absdev(positive_sample)
 	assert o == 2.1875
 	assert math.alike(o, 2.1875)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.absdev(data)
+	o = stats.absdev(mixed_sign_sample)
 	assert o == 24.830000000000002
 	assert math.alike(o, 24.830000000000002)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.absdev(data)
+	o = stats.absdev(wide_range_sample)
 	assert o == 27.768
 	assert math.alike(o, 27.768)
 
 	// test for int, i64, f32 array
-	assert stats.absdev[int]([1, 2, 3, 1]) == 0
-	assert stats.absdev[i64]([i64(1), 2, 3, 1]) == 0
-	o = stats.absdev[f32]([f32(1.0), 3, 5, 7, 3])
+	assert stats.absdev[int](int_sample) == 0
+	assert stats.absdev[i64](i64_sample) == 0
+	o = stats.absdev[f32](f32_sample)
 	assert math.alike(o, 1.7599999904632568)
 }
 
 fn test_tss() {
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.tss(data)
+	mut o := stats.tss(positive_sample)
 	assert math.alike(o, 29.076874999999998)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.tss(data)
+	o = stats.tss(mixed_sign_sample)
 	assert math.alike(o, 3316.4782)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.tss(data)
+	o = stats.tss(wide_range_sample)
 	assert math.alike(o, 3319.409128)
 
 	// test for int, i64, f32 array
-	assert stats.tss[int]([1, 2, 3, 1]) == 5
-	assert stats.tss[i64]([i64(1), 2, 3, 1]) == 5
-	o = stats.tss[f32]([f32(1.0), 3, 5, 7, 3])
+	assert stats.tss[int](int_sample) == 5
+	assert stats.tss[i64](i64_sample) == 5
+	o = stats.tss[f32](f32_sample)
 	assert math.alike(o, 20.799999237060547)
 }
 
