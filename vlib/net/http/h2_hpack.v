@@ -310,7 +310,7 @@ pub fn (mut d H2HpackDecoder) decode(block []u8) ![]H2HeaderField {
 				return error('hpack: dynamic table size update after a header field')
 			}
 			new_size := r.read_int(5)!
-			if int(new_size) > d.max_dynamic_size {
+			if new_size > u64(d.max_dynamic_size) {
 				return error('hpack: dynamic table size update ${new_size} exceeds limit ${d.max_dynamic_size}')
 			}
 			d.dyn_table.set_max_size(int(new_size))
