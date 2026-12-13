@@ -28,8 +28,9 @@ Options:
 Supported: bool, int, uint, isize, signed/unsigned 8/16/32/64-bit integers;
 scalar arrays, numeric-length fixed arrays, strings; scalar locals,
 arithmetic and bitwise operations, shifts, comparisons, short-circuit logic,
-integer casts, if/else, scalar literal match, early returns, bounded literal
-range loops, direct function-body defer, assertions, lengths and indexed reads.
+integer casts, if/else, scalar literal match, early returns, bounded literal and
+symbolic range loops, immutable array iteration, unlabelled break/continue in
+expanded loops, direct function-body defer, assertions, lengths and indexed reads.
 Plain structs support integer and Boolean fields, named literals, copies,
 mutable field updates and immutable receiver methods. Local maps support int
 or literal string keys, scalar values, membership, reads and up to 64 writes

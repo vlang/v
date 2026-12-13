@@ -21,10 +21,10 @@ fn test_literal_range_loop_generation() ! {
 
 fn test_literal_range_loop_unsupported_forms_fail_closed() {
 	cases := [
-		'fn f(n int) { for i in 0 .. n { assert i >= 0 } }',
+		'fn f(n int) { mut end := n; for i in 0 .. end { end -= 1; assert i >= 0 } }',
 		'fn f() { for i in 0 .. 65 { assert i >= 0 } }',
-		'fn f() { for i in 0 .. 1 { break } }',
-		'fn f() { for i in 0 .. 1 { continue } }',
+		'fn f(mut values []int) { for item in values { assert item == 0 } }',
+		'fn f(n u32) { for i in 0 .. n { assert i >= 0 } }',
 		'fn f() { for i in 0 .. 0 { defer { assert false } } }',
 		'fn f() { for i in 0 .. 8 { for j in 0 .. 8 { assert i == j } } }',
 		'fn f() { for i in 0 .. 1 { assert i == 0 }; assert i == 0 }',
@@ -183,5 +183,102 @@ fn test_range_loop_bindings_are_scoped_in_project_call_resolution() ! {
 		assert 'limits.identity' in last.dependencies
 		assert last.inputs.filter(it.name.starts_with('result of client.value')).len == 2
 		assert last.inputs.filter(it.name.starts_with('result of limits.identity')).len == 2
+	}
+}
+
+fn test_symbolic_ranges_and_array_iteration_generation() ! {
+	for bits in [32, 64] {
+		program := generate('symbolic.v', 'fn f(n int) {
+			for _ in 0 .. 60 {}
+			for i in 0 .. n { assert i >= 0 }
+		}', bits)!
+		assert program.obligations.filter(it.description.starts_with('symbolic loop expansion')).len == 1
+		assert program.obligations.filter(it.description.starts_with('assertion:')).len == 4
+		array := generate('array_loop.v', 'fn f(values [3]int) {
+			for i, value in values { assert value == values[i] }
+			for value in values { assert value == value }
+		}', bits)!
+		assert array.obligations.filter(it.description.starts_with('assertion:')).len == 6
+	}
+}
+
+fn test_expanded_loop_control_and_coverage_solver_when_available() ! {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	executable := os.getenv(if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' })
+	solver := if executable != '' {
+		executable
+	} else {
+		os.find_abs_path_of_executable(kind.str()) or {
+			eprintln('Skipping expanded loop solver tests: install ${kind}')
+			return
+		}
+	}
+	config := SolverConfig{ kind: kind, executable: solver, timeout_ms: 5000 }
+	for bits in [32, 64] {
+		good := generate('loop_good.v', 'fn f(n int) requires n >= 0 && n <= 4 {
+			for _ in 0 .. 60 {}
+			mut total := 0
+			for i in 0 .. n {
+				if i == 1 { continue }
+				if i == 3 { break }
+				total += i
+			}
+			assert total == if n >= 3 { 2 } else { 0 }
+		}', bits)!
+		for obligation in good.obligations {
+			assert check(obligation, config)!.status == .proved, obligation.description
+		}
+		nested := generate('loop_nested.v', 'fn f(flag bool) {
+			mut total := 0
+			for i in 0 .. 3 {
+				for j in 0 .. 2 {
+					if flag { break }
+					total += 1
+				}
+				if i == 1 { continue }
+				total += 10
+			}
+			assert !flag || total == 20
+			assert flag || total == 26
+		}', bits)!
+		for obligation in nested.obligations {
+			assert check(obligation, config)!.status == .proved, obligation.description
+		}
+		bounded := generate('loop_bound.v', 'fn f(n int) {
+			for _ in 0 .. 60 {}
+			for _ in 0 .. n {}
+			assert true
+		}', bits)!
+		coverage := bounded.obligations.filter(it.description.starts_with('symbolic loop expansion'))
+		assert coverage.len == 1
+		assert check(coverage[0], config)!.status == .disproved
+		early_break := generate('loop_break.v', 'fn f(n int) {
+			for _ in 0 .. 63 {}
+			for _ in 0 .. n { break }
+		}', bits)!
+		for obligation in early_break.obligations {
+			assert check(obligation, config)!.status == .proved, obligation.description
+		}
+		array := generate('array_good.v', 'fn f(values []int) requires values.len <= 3 {
+			for _ in 0 .. 61 {}
+			mut count := 0
+			for i, value in values {
+				assert value == values[i]
+				count += 1
+			}
+			assert count == values.len
+		}', bits)!
+		for obligation in array.obligations {
+			assert check(obligation, config)!.status == .proved, obligation.description
+		}
+		bad := generate('loop_bad.v', 'fn f(flag bool) {
+			mut total := 0
+			for i in 0 .. 3 {
+				if flag { break }
+				total += 1
+			}
+			assert total == 3
+		}', bits)!
+		assert check(bad.obligations.last(), config)!.status == .disproved
 	}
 }

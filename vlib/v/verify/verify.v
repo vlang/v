@@ -154,6 +154,9 @@ mut:
 	in_contract          bool
 	assume_safety        bool
 	range_steps_left     int
+	range_control        bool
+	range_breaks         []State
+	range_continues      []State
 	deferred             []DeferredBlock
 	in_defer             bool
 	validating_defer     bool
@@ -405,6 +408,9 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		}
 		.for_in_stmt {
 			g.range_loop(id, mut state)!
+		}
+		.break_stmt, .continue_stmt {
+			g.capture_range_exit(node, mut state)!
 		}
 		.block {
 			if node.value != '' {

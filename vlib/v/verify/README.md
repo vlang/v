@@ -48,9 +48,13 @@ to `translation.obligation(emitted)`. Solve the resulting obligation to check ex
 equivalence. The CLI handles these steps with `v verify --check-c-backend mix.v`.
 This check excludes the C toolchain and any other generated functions.
 
-Only exclusive literal ranges such as `for i in 0 .. 4` can be unrolled. Project verification
-skips functions containing inclusive `...` loops and their callers. V rejects that syntax
-during ordinary compilation.
+Exclusive literal ranges and fixed immutable arrays are unrolled exactly. Ranges with stable
+immutable `int` bounds or immutable array lengths, and iteration over immutable dynamic
+arrays, use guarded expansion up to the remaining per-function budget. An explicit proof
+obligation checks that no running path needs another iteration; failure is not a proof of
+coverage. Unlabelled `break` and `continue` in expanded loops preserve their path-local updates.
+Project verification still skips inclusive `...` loops, live mutable bounds, mutable collection
+iteration and other unsupported forms. V rejects inclusive range syntax during ordinary compilation.
 
 Functions are checked under their `requires` clauses; `ensures` conditions bind `result`
 or the named scalar return slots at each return. Calls prove preconditions and use the callee's
