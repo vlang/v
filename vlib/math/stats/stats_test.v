@@ -177,13 +177,13 @@ fn test_rms() {
 }
 
 fn test_rms_at_float_limits() {
-	for magnitude in [math.max_f64, math.smallest_non_zero_f64] {
+	for magnitude in [math.max_f64, math.smallest_non_zero_f64]! {
 		assert stats.rms([magnitude, -magnitude]) == magnitude
 	}
-	for magnitude in [f32(math.max_f32), f32(math.smallest_non_zero_f32)] {
+	for magnitude in [f32(math.max_f32), f32(math.smallest_non_zero_f32)]! {
 		assert stats.rms([magnitude, -magnitude]) == magnitude
 	}
-	for magnitude in [1e200, 1e-200] {
+	for magnitude in [1e200, 1e-200]! {
 		result := stats.rms([0.0, 3.0 * magnitude, -4.0 * magnitude])
 		assert math.abs(result / magnitude - math.sqrt(25.0 / 3.0)) < 1e-14
 	}
@@ -577,7 +577,7 @@ fn test_quantile() {
 
 fn test_quantile_rejects_invalid_fractions() {
 	data := [10.0, 20.0]
-	for f in [-0.1, 1.1, math.nan(), math.inf(-1), math.inf(1)] {
+	for f in [-0.1, 1.1, math.nan(), math.inf(-1), math.inf(1)]! {
 		if value := stats.quantile(data, f) {
 			assert false, 'expected an error for fraction ${f}, got ${value}'
 		} else {

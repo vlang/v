@@ -57,8 +57,8 @@ fn test_to_minor_units_rejects_inexact_and_negative_precision() {
 }
 
 fn test_minor_units_round_trip() {
-	for units in [i64(0), 1, -1, 1999, -123456789, max_i64, min_i64] {
-		for precision in [0, 2, 6] {
+	for units in [i64(0), 1, -1, 1999, -123456789, max_i64, min_i64]! {
+		for precision in [0, 2, 6]! {
 			assert decimal.from_minor_units(units, precision)!.to_minor_units(precision)! == units
 		}
 	}
