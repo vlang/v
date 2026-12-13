@@ -33,6 +33,9 @@ fn __malloc_align(size uint, alignment uint) voidptr {
 	if alignment <= 8 {
 		return unsafe { __malloc(size) }
 	}
+	if size > ~uint(0) - alignment {
+		return unsafe { nil }
+	}
 	raw := unsafe { __malloc(size + alignment) }
 	if raw == unsafe { nil } {
 		return unsafe { nil }
