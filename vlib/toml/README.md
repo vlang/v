@@ -16,6 +16,9 @@ doc2 := toml.parse_file(<file path>) or { panic(err) }
 Hexadecimal integers use the `0x` prefix and allow repeated digits, including `b`:
 `color = 0xbbbbbb`. Binary and octal literals still accept only digits valid for their base.
 
+A local time such as `17:45:00` cannot include a time zone. To specify an offset,
+include the date as in `1979-05-27T17:45:00+02:00` or `1979-05-27T15:45:00Z`.
+
 ## Parser AST and table views
 
 `toml.ast.DateTime` keeps its public `date` and `time` components, including their
@@ -227,6 +230,14 @@ for integers outside the destination range.
 or `.f32()` to retrieve these special floating-point values.
 
 Read more about values in the [TOML specification](https://toml.io/en/v1.0.0#spec).
+
+## Nesting depth limit
+
+Value parsing accepts container nesting up to 1024 array/inline-table levels
+in a document. Deeper `parse_text` or `parse_file` input returns a bounded
+`exceeded the maximum nesting depth` error instead of recursing to a stack
+overflow. The limit is set above the 1001-level documents of the external
+TOML test suites, which keep parsing (see issue #31946).
 
 ## TOML to JSON
 

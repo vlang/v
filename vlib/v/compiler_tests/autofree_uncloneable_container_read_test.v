@@ -36,6 +36,7 @@ const plain_row_types = 'struct Row {
 fn autofree_compile(name string, source string) os.Result {
 	root := os.join_path(os.vtmp_dir(), 'autofree_uncloneable_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, '${name}.v')
 	os.write_file(path, source) or { panic(err) }
 	return os.exec([@VEXE, '-autofree', '-gc', 'none', '-check', path])

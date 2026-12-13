@@ -1,0 +1,46 @@
+module main
+
+fn joined_key(prefix string, name string) string {
+	mut key_buf := [32]u8{}
+	key_len := prefix.len + 1 + name.len
+	key := if key_len <= key_buf.len {
+		unsafe {
+			key_start := &u8(&key_buf[0])
+			vmemcpy(key_start, prefix.str, prefix.len)
+			key_start[prefix.len] = `.`
+			vmemcpy(key_start + prefix.len + 1, name.str, name.len)
+			tos(key_start, key_len)
+		}
+	} else {
+		prefix + "." + name
+	}
+	return key.clone()
+}
+
+fn block_values(n int) int {
+	x := unsafe {
+		mut a := n + 1
+		a *= 2
+		a
+	}
+	y := match n {
+		1 {
+			unsafe {
+				b := n * 10
+				b + 1
+			}
+		}
+		else {
+			7
+		}
+	}
+	return x + y
+}
+
+fn main() {
+	assert joined_key("mod", "name") == "mod.name"
+	assert joined_key("m".repeat(40), "x").len == 42
+	assert block_values(1) == 15
+	assert block_values(2) == 13
+	println("ok")
+}

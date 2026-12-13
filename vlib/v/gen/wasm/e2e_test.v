@@ -29,6 +29,7 @@ fn e2e_ssa(name string, source string) (&ssa.Module, SSAConfiguration) {
 	os.write_file(path, source) or { panic(err) }
 	mut p := parser.Parser.new(pref.new_preferences())
 	mut a := p.parse_file(path)
+	defer { a.free_parents() }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := types.TypeChecker.new(a)
 	tc.collect(a)
@@ -575,6 +576,36 @@ for (const path of process.argv.slice(2)) {
 		'matrix_optimized':   optimized
 	}, mjs)
 	assert out.split_into_lines() == ['MATRIX_OK', 'MATRIX_OK'], out
+}
+
+// An implicit slice clone calls `array__clone_static_to_depth`. WASM builds no
+// builtin sources, so the SSA runtime must provide it, and it must copy.
+fn test_e2e_implicit_slice_clone_copies_the_source() {
+	source := '
+fn slice_copy() int {
+	mut values := [1, 2, 3, 4]
+	view := values[1..3]
+	values[1] = 90
+	return view[0] * 100 + view[1] * 10 + view.len
+}
+'
+	bytes := e2e_module_bytes('slice_clone', source)
+	mjs := "import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const bytes = readFileSync(process.argv[2]);
+assert.ok(WebAssembly.validate(bytes));
+const unexpectedWasi = {
+  fd_write() { assert.fail('unexpected WASI write'); },
+  proc_exit(code) { assert.fail('unexpected WASI exit ' + code); }
+};
+const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: unexpectedWasi });
+assert.equal(instance.exports.slice_copy(), 232);
+console.log('SLICE_CLONE_OK');
+"
+	out := e2e_node({
+		'slice_clone': bytes
+	}, mjs)
+	assert out.split_into_lines() == ['SLICE_CLONE_OK'], out
 }
 
 // C: drive a printing, exiting module through node with a host that supplies the

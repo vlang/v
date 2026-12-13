@@ -49,7 +49,7 @@ fn test_program_specialization_preserves_generated_functions_without_generic_nam
 	assert g.is_program_specialization_fn_node_with_qfn(node, 0, 'Box__read', 'program.v')
 	a.specialized_fn_nodes.clear()
 	g.cache_program_files['program.v'] = true
-	for name in ['__v3_sum_eq_Box', '__v3_autostr_Box', '__v3_default_clone_Box'] {
+	for name in ['__v3_sum_eq_Box', '__v3_default_clone_Box'] {
 		generated := flat.Node{
 			kind:  .fn_decl
 			value: name
@@ -57,6 +57,13 @@ fn test_program_specialization_preserves_generated_functions_without_generic_nam
 		assert g.is_program_specialization_fn_node_with_qfn(generated, 1, name, 'program.v')
 		assert !g.is_program_specialization_fn_node_with_qfn(generated, 1, name, 'library.v')
 	}
+	// The program unit defines every auto-str helper, see cache_program_module_test.v.
+	auto_str := flat.Node{
+		kind:  .fn_decl
+		value: '__v3_autostr_Box'
+	}
+	assert g.is_program_specialization_fn_node_with_qfn(auto_str, 1, auto_str.value, 'program.v')
+	assert g.is_program_specialization_fn_node_with_qfn(auto_str, 1, auto_str.value, 'library.v')
 	tc.specialized_generic_fns['Box__read'] = true
 	assert g.is_program_specialization_fn_node_with_qfn(node, 0, 'Box__read', 'program.v')
 }
@@ -194,8 +201,9 @@ fn test_cached_cname_classifier_preserves_special_names_and_bytes() {
 	mut g := FlatGen.new()
 	for name in ['', '.', '9name', 'a..b', 'a__b.c', '__v3_internal_symbol_x',
 		'__v3_internal_symbol_x.y', 'x@static@y', 'x.[]=', 'x.+', '_str_123', 'C.name', 'C.SSL_CTX.str',
-		'complex', 'near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'alloca',
-		'v_alloca', '__v3_internal_symbol_libc_alloca', 'C.alloca', 'int_str', 'malloc'] {
+		'complex', 'near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'h_addr',
+		's6_addr', 'alloca', 'v_alloca', '__v3_internal_symbol_libc_alloca', 'C.alloca', 'int_str',
+		'malloc'] {
 		for _ in 0 .. 2 {
 			assert g.cname(name) == c_name(name), name
 		}
@@ -425,6 +433,34 @@ fn test_main_function_names_avoid_windows_header_macros() {
 	}
 	tc.cur_module = 'worker'
 	for name in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper'] {
+		assert g.direct_call_name('main.${name}') == '__v3_internal_symbol_macro_${name}'
+		assert g.callback_c_fn_name('main.${name}') == '__v3_internal_symbol_macro_${name}'
+	}
+}
+
+fn test_main_function_names_avoid_socket_header_macros() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut g := FlatGen.new()
+	g.a = &a
+	g.tc = &tc
+	for name in ['h_addr', 's6_addr'] {
+		internal := '__v3_internal_symbol_macro_${name}'
+		assert g.fn_c_name_in_module('main', name) == internal
+		assert g.fn_c_name_in_module('', name) == internal
+		assert g.global_c_name(name) == internal
+		assert g.direct_call_name(name) == internal
+		assert g.direct_call_name('main.${name}') == internal
+		assert g.callback_c_fn_name(name) == internal
+		assert g.callback_c_fn_name('main.${name}') == internal
+		assert g.fn_c_name_in_module('main', 'main__${name}') == 'main__${name}'
+		assert g.fn_c_name_in_module('main', internal) == '__v3_internal_symbol_source_${internal}'
+		assert g.fn_c_name_in_module('worker', name) == 'worker__${name}'
+		assert g.direct_call_name('C.${name}') == name
+		assert g.callback_c_fn_name('C.${name}') == name
+	}
+	tc.cur_module = 'worker'
+	for name in ['h_addr', 's6_addr'] {
 		assert g.direct_call_name('main.${name}') == '__v3_internal_symbol_macro_${name}'
 		assert g.callback_c_fn_name('main.${name}') == '__v3_internal_symbol_macro_${name}'
 	}
@@ -1415,14 +1451,14 @@ fn test_ident_function_value_keeps_local_type_precedence_and_void_fallback() {
 	g.tc = &tc
 	mut scope := types.new_scope(unsafe { nil })
 	tc.cur_scope = scope
-	owner := scope.insert_with_owner('handler', types.Type(types.string_))
+	owner := scope.insert_with_owner_id(flat.source_type_id('handler'), 'handler', types.Type(types.string_))
 	assert g.ident_fn_value_c_name(id, a.nodes[int(id)], owner) == none
 	// A missing owner must retain the exact legacy lookup, including locals.
 	assert g.ident_fn_value_c_name(id, a.nodes[int(id)], types.ScopeBindingOwner{}) == none
-	void_owner := scope.insert_with_owner('handler', types.Type(types.Void{}))
+	void_owner := scope.insert_with_owner_id(flat.source_type_id('handler'), 'handler', types.Type(types.Void{}))
 	assert g.ident_fn_value_c_name(id, a.nodes[int(id)], void_owner)? == 'handler'
 	scope.reset(unsafe { nil })
-	scope.insert('handler', types.Type(types.string_))
+	scope.insert_id(flat.source_type_id('handler'), 'handler', types.Type(types.string_))
 	// A stale owner must read the replacement rather than its former Void type.
 	assert g.ident_fn_value_c_name(id, a.nodes[int(id)], void_owner) == none
 	scope.reset(unsafe { nil })
@@ -1562,8 +1598,8 @@ fn ordinary_local_ident_output(name string, mode string, fast bool) string {
 	tc.file_scope = file_scope
 	tc.cur_scope = scope
 	typ := if mode == 'void' { types.Type(types.Void{}) } else { types.Type(types.int_) }
-	owner := scope.insert_with_owner(name, typ)
-	other_owner := scope.insert_with_owner('other_local', types.Type(types.int_))
+	owner := scope.insert_with_owner_id(flat.source_type_id(name), name, typ)
+	other_owner := scope.insert_with_owner_id(flat.source_type_id('other_local'), 'other_local', types.Type(types.int_))
 	if mode == 'void' {
 		tc.fn_param_types[name] = []types.Type{}
 		tc.fn_ret_types[name] = types.Type(types.int_)
@@ -1607,9 +1643,9 @@ fn test_ordinary_local_ident_ignores_outer_binding_storage_and_unrelated_c_calls
 	id := a.add_val(.ident, 'value')
 	mut tc := types.TypeChecker.new(&a)
 	mut outer_scope := types.new_scope(unsafe { nil })
-	outer := outer_scope.insert_with_owner('value', types.Type(types.int_))
+	outer := outer_scope.insert_with_owner_id(flat.source_type_id('value'), 'value', types.Type(types.int_))
 	mut inner_scope := types.new_scope(outer_scope)
-	inner := inner_scope.insert_with_owner('value', types.Type(types.int_))
+	inner := inner_scope.insert_with_owner_id(flat.source_type_id('value'), 'value', types.Type(types.int_))
 	tc.cur_scope = inner_scope
 	mut g := FlatGen.new()
 	g.a = &a
@@ -1641,9 +1677,9 @@ fn test_local_name_exceptions_preserve_raw_and_emitted_names_and_rebuilds() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
 	mut scope := types.new_scope(unsafe { nil })
-	owner := scope.insert_with_owner('value', types.Type(types.int_))
-	abs_owner := scope.insert_with_owner('abs', types.Type(types.int_))
-	void_owner := scope.insert_with_owner('placeholder', types.Type(types.Void{}))
+	owner := scope.insert_with_owner_id(flat.source_type_id('value'), 'value', types.Type(types.int_))
+	abs_owner := scope.insert_with_owner_id(flat.source_type_id('abs'), 'abs', types.Type(types.int_))
+	void_owner := scope.insert_with_owner_id(flat.source_type_id('placeholder'), 'placeholder', types.Type(types.Void{}))
 	mut g := FlatGen.new()
 	g.a = &a
 	g.tc = &tc
@@ -1678,14 +1714,14 @@ fn test_shared_wrapper_owner_lookup_preserves_local_and_global_bindings() {
 	assert !g.local_ident_is_shared_wrapper('')
 	assert !g.local_ident_is_shared_wrapper('missing')
 	g.push_scope()
-	local := tc.cur_scope.insert_with_owner('value', types.Type(types.int_))
+	local := tc.cur_scope.insert_with_owner_id(flat.source_type_id('value'), 'value', types.Type(types.int_))
 	assert !g.local_ident_is_shared_wrapper('value')
 	g.declare_local_c_type(local, 'int')
 	assert !g.local_ident_is_shared_wrapper('value')
 	g.declare_local_c_type(local, '__shared__int*')
 	assert g.local_ident_is_shared_wrapper('value')
 	g.push_scope()
-	tc.cur_scope.insert('value', types.Type(types.int_))
+	tc.cur_scope.insert_id(flat.source_type_id('value'), 'value', types.Type(types.int_))
 	assert !g.local_ident_is_shared_wrapper('value')
 	g.pop_scope()
 	assert g.local_ident_is_shared_wrapper('value')
@@ -1696,11 +1732,11 @@ fn test_shared_wrapper_owner_lookup_preserves_local_and_global_bindings() {
 	g.declare_local_shared_storage(local, false)
 	assert !g.local_ident_is_shared_wrapper('value')
 	g.pop_scope()
-	tc.cur_scope.insert('global_value', types.Type(types.int_))
+	tc.cur_scope.insert_id(flat.source_type_id('global_value'), 'global_value', types.Type(types.int_))
 	g.declare_global_raw_type('global_value', flat.source_type_id('shared int'))
 	assert g.local_ident_is_shared_wrapper('global_value')
 	g.push_scope()
-	tc.cur_scope.insert('global_value', types.Type(types.int_))
+	tc.cur_scope.insert_id(flat.source_type_id('global_value'), 'global_value', types.Type(types.int_))
 	assert !g.local_ident_is_shared_wrapper('global_value')
 }
 
@@ -1731,14 +1767,14 @@ fn test_shared_storage_absence_tracks_globals_and_shadowed_bindings() {
 	assert !g.global_shared_storage_present
 	assert !g.local_storage_is_shared('missing')
 	g.push_scope()
-	local := tc.cur_scope.insert_with_owner('value', types.Type(types.int_))
+	local := tc.cur_scope.insert_with_owner_id(flat.source_type_id('value'), 'value', types.Type(types.int_))
 	assert !g.local_storage_is_shared('value')
 	g.declare_local_shared_storage(local, true)
 	assert g.local_storage_is_shared('value')
 	g.declare_local_shared_storage(local, false)
 	assert !g.local_storage_is_shared('value')
 	g.pop_scope()
-	tc.cur_scope.insert('global_value', types.Type(types.int_))
+	tc.cur_scope.insert_id(flat.source_type_id('global_value'), 'global_value', types.Type(types.int_))
 	g.declare_global_raw_type('global_value', flat.source_type_int)
 	assert !g.global_shared_storage_present
 	assert !g.local_storage_is_shared('global_value')
@@ -1746,7 +1782,7 @@ fn test_shared_storage_absence_tracks_globals_and_shadowed_bindings() {
 	assert g.global_shared_storage_present
 	assert g.local_storage_is_shared('global_value')
 	g.push_scope()
-	tc.cur_scope.insert('global_value', types.Type(types.int_))
+	tc.cur_scope.insert_id(flat.source_type_id('global_value'), 'global_value', types.Type(types.int_))
 	assert !g.local_storage_is_shared('global_value')
 	g.pop_scope()
 	assert g.local_storage_is_shared('global_value')
