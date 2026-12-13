@@ -1012,8 +1012,8 @@ fn is_documentable(kind flat.NodeKind) bool {
 
 // qualified_symbol_name is the name a symbol filter can use for a child declaration,
 // like `File.read` for the method `read` of the struct `File`.
-fn qualified_symbol_name(parent_name string, name string) string {
-	if parent_name == '' || parent_name == 'Constants' {
+fn qualified_symbol_name(parent_name string, name string, kind SymbolKind) string {
+	if parent_name == '' || kind == .const_group {
 		return name
 	}
 	return '${parent_name}.${name}'
@@ -1063,7 +1063,7 @@ fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path 
 		name
 	}
 	included := declared_name in d.filter_symbol_names || parent_name in d.filter_symbol_names
-		|| qualified_symbol_name(parent_name, declared_name) in d.filter_symbol_names
+		|| qualified_symbol_name(parent_name, declared_name, kind) in d.filter_symbol_names
 	if d.filter_symbol_names.len > 0 && !included {
 		return error('filtered')
 	}
@@ -1574,8 +1574,7 @@ pub fn (mut d Doc) generate() ! {
 			d.contents[name].platforms = all_platforms(enum_node)
 		}
 	}
-	d.group_platform_constants()
-	d.populate_scoped_contents(paths)
+	// Validate while each platform constant still has its own declaration.
 	if d.filter_symbol_names.len > 0 {
 		available := d.filterable_symbol_names()
 		for filter_name in d.filter_symbol_names {
@@ -1584,6 +1583,8 @@ pub fn (mut d Doc) generate() ! {
 			}
 		}
 	}
+	d.group_platform_constants()
+	d.populate_scoped_contents(paths)
 	d.time_generated = time.now()
 }
 
@@ -1601,7 +1602,7 @@ fn (d &Doc) filterable_symbol_names() []string {
 			if child_name !in names {
 				names << child_name
 			}
-			qualified := qualified_symbol_name(name, child_name)
+			qualified := qualified_symbol_name(name, child_name, child.kind)
 			if qualified !in names {
 				names << qualified
 			}

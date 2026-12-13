@@ -341,3 +341,29 @@ fn test_generate_uses_only_sources_for_the_selected_platform() {
 	assert 'js_specific' !in mod_doc.contents
 	assert 'native_specific' !in mod_doc.contents
 }
+
+fn test_symbol_filter_distinguishes_constants_type_from_constant_groups() {
+	mod_dir := os.join_path(os.vtmp_dir(), 'vdoc_constants_filter_${os.getpid()}')
+	os.mkdir_all(mod_dir)!
+	defer { os.rmdir_all(mod_dir) or {} }
+	os.write_file(os.join_path(mod_dir, 'main.v'), 'module symbols
+
+pub struct Constants {}
+pub fn (c Constants) read() int { return 1 }
+')!
+	method := doc.generate(mod_dir, true, true, .auto, 'Constants.read')!
+	assert method.contents['Constants'].children.map(it.name) == ['read']
+}
+
+fn test_symbol_filter_validates_platform_constants_before_grouping() {
+	mod_dir := os.join_path(os.vtmp_dir(), 'vdoc_platform_filter_${os.getpid()}')
+	os.mkdir_all(mod_dir)!
+	defer { os.rmdir_all(mod_dir) or {} }
+	os.write_file(os.join_path(mod_dir, 'values_windows.v'), 'module symbols
+
+pub const first_value = 1
+pub const second_value = 2
+')!
+	values := doc.generate(mod_dir, true, true, .cross, 'first_value', 'second_value')!
+	assert values.contents['Constants'].children[0].content.contains('second_value')
+}
