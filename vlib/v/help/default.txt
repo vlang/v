@@ -49,6 +49,8 @@ V supports the following commands:
   test                         Run all test files in the provided directory.
   fmt                          Format the V code provided.
   vet                          Report suspicious code constructs.
+  verify                       Prove scalar contracts, assertions, and arithmetic
+                               safety with Z3 or cvc5 (experimental).
   doc                          Generate the documentation for a V module.
                                example: `v doc strings`
   vlib-docs                    Generate and open the documentation of all the

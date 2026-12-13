@@ -149,6 +149,7 @@ fn convert_ctime(t C.tm, nanosecond int) Time {
 }
 
 // strftime returns the formatted time using `strftime(3)`.
+// On Windows, calendar conversion does not depend on the date range of `gmtime`.
 pub fn (t Time) strftime(fmt string) string {
 	mut strftime_fmt := fmt
 	mut strftime_unix := t.unix
@@ -158,16 +159,33 @@ pub fn (t Time) strftime(fmt string) string {
 			t.unix.str())
 		strftime_unix = t.local_unix()
 	}
-	mut tm := &C.tm{}
+	mut tm := C.tm{}
 	$if windows {
-		tm = C.gmtime(voidptr(&strftime_unix))
+		tm = strftime_calendar(strftime_unix)
 	} $else {
-		C.gmtime_r(voidptr(&strftime_unix), tm)
+		C.gmtime_r(voidptr(&strftime_unix), &tm)
 	}
 	mut buf := [1024]char{}
 	fmt_c := unsafe { &char(strftime_fmt.str) }
-	C.strftime(&buf[0], uint(sizeof(buf)), fmt_c, tm)
+	C.strftime(&buf[0], uint(sizeof(buf)), fmt_c, &tm)
 	return unsafe { cstring_to_vstring(&buf[0]) }
+}
+
+// strftime_calendar avoids Windows gmtime's year-3000 limit, preserving the
+// same wall-clock timestamp that the strftime caller uses on other platforms.
+fn strftime_calendar(timestamp i64) C.tm {
+	t := unix(timestamp)
+	return C.tm{
+		tm_year:  i32(t.year - 1900)
+		tm_mon:   i32(t.month - 1)
+		tm_mday:  i32(t.day)
+		tm_hour:  i32(t.hour)
+		tm_min:   i32(t.minute)
+		tm_sec:   i32(t.second)
+		tm_wday:  i32(t.day_of_week() % 7)
+		tm_yday:  i32(t.year_day() - 1)
+		tm_isdst: 0
+	}
 }
 
 fn strftime_location_format(fmt string, zone_name string, zone_offset string, unix_time string) string {

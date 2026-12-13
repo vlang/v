@@ -52,9 +52,17 @@ fn test_static_cache_tracks_source_mtime_and_size() ! {
 		warm := source_version_response(path, encoding)!
 		assert warm.return_file == first.return_file
 
+		cache_base := static_compression_cache_path(path, '')
 		// Restoring an older version must invalidate the newer compressed cache.
 		os.write_file(path, restored)!
 		os.utime(path, mtime - 100, mtime - 100)!
+		// A request that read the original bytes finishes after the restore.
+		mut delayed := Context{}
+		coding := if encoding == 'gzip' { ContentEncoding.gzip } else { ContentEncoding.zstd }
+		delayed.serve_compressed_static('text/plain', cache_base, original, coding) or {
+			panic('compression failed')
+		}
+		assert delayed.return_type != .file || delayed.return_file == first.return_file
 		rollback := source_version_response(path, encoding)!
 		assert source_version_body(rollback, encoding)! == restored
 		assert rollback.return_file != first.return_file

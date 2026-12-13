@@ -19,3 +19,10 @@ Releasing callbacks returns their slots to the runtime's pool; executable pages 
 reuse at the process's high-water mark. A callback must not execute after its lifetime is reclaimed,
 or while another thread releases that same callback. These are the existing callback ownership
 rules.
+
+Closure page records, registration maps and lifetime bookkeeping use ordinary heap storage,
+including with `-prealloc`. They survive the request or worker arena that first created a callback.
+The runtime restores the caller's allocator before running a user drop callback. Captured values
+retain their own allocation lifetimes: a closure that escapes a request must not borrow values
+from that request's arena. The targeted `closure_allocator_ownership_test.c.v` covers the runtime
+metadata ownership, nested allocator scopes and drop callback restoration.

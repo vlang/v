@@ -45,6 +45,11 @@ For `import foo.bar`, in order:
 6. The parent folders of the importing file, so two sibling checkouts can import
    each other without being installed.
 
+Imports written inside the standard library skip application project-root modules.
+A user submodule such as `repro.io` keeps its own namespace when it imports
+standard-library code that depends on `io`. This also applies when running the
+submodule's tests directly.
+
 That is the default. `-path` replaces steps 3 through 5 with its own `|`-separated
 list, in which `@vlib` and `@vmodules` stand for the standard library and module
 directories. The virtual

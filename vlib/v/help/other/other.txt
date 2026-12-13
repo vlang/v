@@ -63,11 +63,6 @@ Other less frequently used commands supported by V include:
 
   translate        Translate C code to V.
 
-  tracev           Produce a tracing version of the v compiler.
-                   Use `tracev yourfile.v` when the compiler panics.
-                   NB: `tracev` is much slower and more verbose than ordinary `v`
-
-
   test-all         Run most checks, that the CI does locally.
                    It may take over 2 minutes, and it needs internet connectivity too,
                    because it tries to also verify that `v install` works.

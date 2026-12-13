@@ -1,5 +1,3 @@
-module c
-
 import os
 
 fn test_shared_map_parameter_iteration_inside_lock() {
@@ -36,7 +34,16 @@ fn main() {
 	println("ok")
 }
 ')!
-	result := os.exec([@VEXE, 'run', source])
+	mut flags := []string{}
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			flags << ['-gc', 'none']
+			$if glibc ? {
+				flags << '-glibc'
+			}
+		}
+	}
+	result := os.exec([@VEXE, ...flags, 'run', source])
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == 'ok', result.output
 }

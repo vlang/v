@@ -21,7 +21,13 @@ fn fastc_fixed_array_cases_program(compiler string) !string {
 	mut defaults_case := ''
 	if compiler == 'tcc' {
 		os.write_file(os.join_path(root, 'global_defaults.v'), fastc_global_defaults_source)!
-		defaults_case = '"global_defaults" { check_global_defaults() }'
+		defaults_case = '"global_defaults" { check_global_defaults() }
+		"all_cases" {
+			check_global_defaults()
+			println("global_defaults")
+			check_fixed_array_predicates()
+			println("predicates")
+		}'
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main
 fn C.getenv(&char) &char
@@ -43,10 +49,19 @@ fn main() {
 
 fn run_fastc_fixed_array_case(compiler string, name string) ! {
 	program := fastc_fixed_array_cases_program(compiler)!
+	batch := compiler == 'tcc' && os.getenv('VTEST_ONLY_FN') == ''
+	completion := '${program}.passed'
+	if batch && os.is_file(completion) {
+		return
+	}
 	run := cmdexec.run_in_merged_with_env(program, [], '', {
-		'FASTC_FIXED_ARRAY_CASE': name
+		'FASTC_FIXED_ARRAY_CASE': if batch { 'all_cases' } else { name }
 	})
 	assert run.exit_code == 0, run.output
+	if batch {
+		assert run.output.split_into_lines() == ['global_defaults', 'predicates'], run.output
+		os.write_file(completion, '')!
+	}
 }
 
 fn test_fixed_array_predicates_and_temporary_equality_with_tcc() ! {

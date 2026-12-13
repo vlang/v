@@ -16,6 +16,15 @@ import gg as _
 
 fn main() {}
 ') or { panic(err) }
-	res := os.exec([@VEXE, '-os', 'linux', '-check', source_path])
+	mut args := [@VEXE]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			args << '-glibc'
+		}
+	}
+	args << ['-os', 'linux', '-check', source_path]
+	res := os.exec(args)
 	assert res.exit_code == 0, res.output
 }

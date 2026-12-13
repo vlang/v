@@ -6,9 +6,11 @@ investment.
 ### Starting tasks
 0. Run `v quest` once (or several times a day) to gain XP.
 
-1. Read the [language documentation](https://docs.vlang.io/introduction.html) and [standard module documentation](https://modules.vlang.io/).
+1. Read the [language documentation](https://docs.vlang.io/introduction.html) and
+   [standard module documentation](https://modules.vlang.io/).
 
-2. Fix doc errors and places you found unclear, and make [PRs](https://github.com/vlang/v/pulls) about it.
+2. Fix doc errors and places you found unclear, and make
+   [PRs](https://github.com/vlang/v/pulls) about it.
 
 3. Make V programs, in the areas that you are interested in, or help others make
    V programs. If the programs/libraries are public, post them to the channel
@@ -174,7 +176,8 @@ you are interested in.
 Filtering by likes helps you identify high-impact issues.
 More likes mean more community interest.
 
-To quickly use this filter, click [there](https://github.com/vlang/v/issues?q=is%3Aopen+is%3Aissue+sort%3Areactions-%2B1-desc).
+To quickly use this filter, click
+[there](https://github.com/vlang/v/issues?q=is%3Aopen+is%3Aissue+sort%3Areactions-%2B1-desc).
 
 To manually apply this filter, navigate to [Issues](https://github.com/vlang/v/issues)
 tab, then paste the following in the "Filter" field:
@@ -291,58 +294,41 @@ which tests have failed and then fix them by making more changes. Just use
 run with your updated code. Use `hub ci-status --verbose` to monitor
 their status.
 
-## Compiler flags, useful while debugging the compiler itself:
+## Debugging the compiler
 
-V allows you to pass custom flags using `-d my_flag` that can then be checked
-at compile time (see the documentation about
-[compile-time if](https://github.com/vlang/v/blob/master/doc/docs.md#compile-time-if)).
+Use these options when compiling the program that exposes the problem. They work with the
+existing compiler; rebuilding it with custom defines is not required.
 
-Since the compiler is *also* an ordinary V program, there are numerous flags that can be
-passed when building the compiler itself with `v self`, or when creating a copy of the
-compiler, that will help you when debugging the compiler.
+```sh
+./v -v file.v
+./v -show-timings file.v
+./v -show-instructions file.v
+```
 
-Note: beware that the flags below must be passed, when building the compiler, *not the program*,
-so do for example:
-`./v -o w -d time_parsing cmd/v`
-or
-`./v -o w -d trace_checker self`
-... then use `./w file.v`, instead of `./v file.v`, to compile your program.
+`-v` prints verbose stage profiling, including the parsed source inventory. `-show-timings`
+prints stage timings, memory usage, and cache metrics without the verbose compiler output.
+`-show-instructions` also reports retired CPU instructions per stage on macOS; other platforms
+print timings only. These are aggregate stage reports, not per-file timing or token/statement
+traces. See `v help build` for the options and their interaction with `-silent`.
 
-Note: some of the flags can make the compiler *very verbose*, so it is recommended to create
-a copy of the compiler rather than replacing it with `v self`.
+To inspect generated C and the external C compiler invocation, use:
 
-| Flag                              | Usage                                                                                                               |
-|-----------------------------------|---------------------------------------------------------------------------------------------------------------------|
-| `debug_codegen`                   | Prints automatically generated V code during the scanning phase                                                     |
-| `debug_interface_table`           | Prints generated interfaces during C generation                                                                     |
-| `debug_interface_type_implements` | Prints debug information when checking that a type implements in interface                                          |
-| `print_veb_template_expansions`   | Prints veb compiled HTML files                                                                                      |
-| `time_checking`                   | Prints the time spent checking files and other related information                                                  |
-| `time_parsing`                    | Prints the time spent parsing files and other related information                                                   |
-|                                   |                                                                                                                     |
-| `trace_scanner`                   | Prints details about the recognized tokens. *Very* verbose. Use with `./vnew -no-builtin -check-syntax file.v` .    |
-| `trace_parse`                     | Prints details about the parsed files (number of tokens, lines, bytes). Use it for parsing order issues.            |
-| `trace_parser`                    | Prints details about parsed statements and expressions. Very verbose. Use it for panics in the parser.              |
-| `trace_check`                     | Prints the .v file which is checked. Use it to diagnose checker order issues.                                       |
-| `trace_checker`                   | Prints details about the statements being checked. Very verbose. Use it for panics in the checker.                  |
-| `trace_transformer`               | Prints details about the statements being transformed. Very verbose. Use it for panics in the transformer stage.    |
-|                                   |                                                                                                                     |
-| `trace_gen`                       | Prints all the strings written to the generated C file. Very verbose.                                               |
-| `trace_gen_wanted_value`          | Prints a backtrace, when a specific *wanted* value, is part of what is printed in the generated C file.             |
-|                                   |        Use: `v -g -o vgen -d trace_gen_wanted -d trace_gen_wanted_value="message = _SLIT0" cmd/v && ./vgen bug.v`   |
-| `trace_cgen`                      | Prints the .v file for which C code generation runs. Use it to diagnose cgen order issues.                          |
-| `trace_cgen_stmt`                 | Prints details about the statements that are being processed by cgen.                                               |
-|                                   |        Use it for panics in cgen, to see the closest input V source line, that caused the panic.                    |
-|                                   |        Note: you need `v -no-parallel -d trace_cgen_stmt -o w cmd/v` to make sense of the output of that,           |
-|                                   |        otherwise by default cgen uses several threads, and the lines that are printed are out of order.             |
-|                                   |                                                                                                                     |
-| `trace_autofree`                  | Prints details about how/when -autofree puts free() calls                                                           |
-| `trace_autostr`                   | Prints details about `.str()` method auto-generated by the compiler during C generation                             |
-|                                   |                                                                                                                     |
-| `trace_ccoptions`                 | Prints options passed down to the C compiler                                                                        |
-|                                   |                                                                                                                     |
-| `trace_thirdparty_obj_files`      | Prints details about built thirdparty obj files                                                                     |
-| `trace_usecache`                  | Prints details when -usecache is used                                                                               |
-| `trace_embed_file`                | Prints details when $embed_file is used                                                                             |
-| `embed_only_metadata`             | Embed only the metadata for the file(s) with `$embed_file('somefile')`; faster; for development, *not* distribution |
-|-----------------------------------|---------------------------------------------------------------------------------------------------------------------|
+```sh
+./v -showcc -keepc -cg file.v
+./v -printfn main__main -o file.c file.v
+```
+
+`-cg` provides C source locations for a debugger; use `-g` for V source locations instead.
+For reproducible compiler performance comparisons, follow the fixed-fixture protocol in
+[vself_speed.md](vself_speed.md#measurement-instructions-for-agents).
+
+The old `v tracev` command is retired. Its `trace_parser`, `trace_checker`, and `trace_gen`
+defines are no longer consumed by the compiler, so rebuilding with them does not enable tracing.
+The former `time_parsing`, `time_checking`, `time_cgening`, and `time_v` defines do not enable
+per-file timing either.
+
+Before recommending a custom `-d` define, verify that the current source consumes it, for example
+in a compile-time condition or a matching `_d_` file. See
+[compile-time if](https://github.com/vlang/v/blob/master/doc/docs.md#compile-time-if).
+For example, `trace_embed_file` is still used by the `v.embed_file` module to report embedded
+resource loading; it is not a general compiler tracing option.

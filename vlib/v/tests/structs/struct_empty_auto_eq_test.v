@@ -1,5 +1,3 @@
-module main
-
 struct Example {}
 
 struct Components {

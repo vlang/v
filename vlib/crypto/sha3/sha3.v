@@ -113,7 +113,7 @@ fn (err XOFSizeError) msg() string {
 
 struct Digest {
 	rate       int // the number of bytes absorbed per permutation
-	suffix     u8  // the domain suffix, 0x06 for hash, 0x01 for keccak, 0x1f for extended output
+	suffix     u8  // the domain suffix, 0x06 for hash, 0x01 for keccak, 0x1f for extended output, 0x04 for cSHAKE
 	output_len int // the number of bytes to output
 mut:
 	input_buffer []u8  // temporary holding buffer for input bytes
@@ -125,6 +125,7 @@ pub enum Padding as u8 {
 	keccak = 0x01
 	sha3   = 0x06
 	xof    = 0x1f
+	cshake = 0x04
 }
 
 @[params]
@@ -142,11 +143,12 @@ pub:
 // hash_size - the number if bytes in the generated hash.
 //     Legal values are 224, 256, 384, and 512.
 //
-// config - the padding setting for hash generation. .sha3 should be used for FIPS PUB 202 compliant SHA3-224, SHA3-256, SHA3-384 and SHA3-512. Use .keccak if you want a legacy Keccak-224, Keccak-256, Keccak-384 or Keccak-512 algorithm. .xof is for extended output functions.
+// config - the padding setting for hash generation. .sha3 should be used for FIPS PUB 202 compliant SHA3-224, SHA3-256, SHA3-384 and SHA3-512. Use .keccak if you want a legacy Keccak-224, Keccak-256, Keccak-384 or Keccak-512 algorithm. .xof is for extended output functions. .cshake is for the cSHAKE domain suffix used by NIST SP 800-185.
 pub fn new_digest(absorption_rate int, hash_size int, config PaddingConfig) !&Digest {
 	match config.padding {
 		.sha3, .keccak { validate_sha3(absorption_rate, hash_size)! }
 		.xof { validate_xof(absorption_rate, hash_size)! }
+		.cshake { validate_cshake(absorption_rate, hash_size)! }
 	}
 
 	return new_digest_unchecked(absorption_rate, hash_size, config.padding)
@@ -223,6 +225,25 @@ fn validate_xof(absorption_rate int, hash_size int) ! {
 		xof_rate_128, xof_rate_256 {
 			if hash_size < 1 {
 				return XOFSizeError{
+					size: hash_size
+				}
+			}
+		}
+		else {
+			return XOFRateError{
+				rate: absorption_rate
+			}
+		}
+	}
+}
+
+// validate_cshake checks a cSHAKE sponge. Unlike SHAKE, SP 800-185 allows an
+// output length of 0 bytes.
+fn validate_cshake(absorption_rate int, hash_size int) ! {
+	match absorption_rate {
+		xof_rate_128, xof_rate_256 {
+			if hash_size < 0 {
+				return OutputSizeError{
 					size: hash_size
 				}
 			}

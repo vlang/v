@@ -1,4 +1,12 @@
-Produce a tracing version of the V compiler.
+The `v tracev` command is retired and exits with an error.
 
-Usage:
-  v tracev
+Its trace_parser, trace_checker and trace_gen compiler defines are no longer supported.
+Use the existing compiler's stage profiling options instead:
+
+  v -v file.v
+  v -show-timings file.v
+  v -show-instructions file.v
+
+These report aggregate stage metrics, not the old detailed parser, checker or generated-C
+traces. Retired instruction counts are available on macOS; other platforms print timings.
+See `v help build` for details.

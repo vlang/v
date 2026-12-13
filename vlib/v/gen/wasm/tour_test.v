@@ -2,6 +2,7 @@ module wasm
 
 import os
 import time
+import v.cmdexec
 
 // This suite proves the driver path, not just the code generator. Every other
 // file here drives SSAGen directly, which cannot catch a regression in file
@@ -132,6 +133,32 @@ fn tour_node_bin() ?string {
 	return node
 }
 
+// CI's optimized launcher can spend most of the test timeout building its full
+// optional compiler. Build only the WASM backend once for these driver probes.
+const tour_fixture_compiler = os.join_path(os.vtmp_dir(), 'wasm_tour_compiler_${os.getpid()}' + $if windows { '.exe' } $else { '' })
+
+fn testsuite_begin() {
+	if os.getenv('CI') != 'true' {
+		return
+	}
+	source := os.join_path(@VEXEROOT, 'vlib', 'v', 'v.v')
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-compile-backend', 'wasm',
+		'-o', tour_fixture_compiler, source],
+		'', {
+			'VFLAGS':  ''
+			'VOSARGS': ''
+		})
+	assert build.exit_code == 0, build.output
+}
+
+fn testsuite_end() {
+	os.rm(tour_fixture_compiler) or {}
+}
+
+fn tour_compiler() string {
+	return if os.getenv('CI') == 'true' { tour_fixture_compiler } else { @VEXE }
+}
+
 // tour_compile runs the real compiler on one program and returns the module.
 fn tour_compile(tag string, source string) ![]u8 {
 	dir := os.join_path(tour_workspace(), tag)
@@ -141,7 +168,7 @@ fn tour_compile(tag string, source string) ![]u8 {
 	// V appends .exe on Windows, but the derive here is the wasm module, so the
 	// output name is used exactly as given.
 	out := os.join_path(dir, '${tag}.c')
-	res := os.exec([@VEXE, '-gc', 'none', '-b', 'wasm', '-o', out, src])
+	res := os.exec([tour_compiler(), '-gc', 'none', '-b', 'wasm', '-o', out, src])
 	if res.exit_code != 0 {
 		return error('v -b wasm failed: ${res.output}')
 	}
@@ -238,7 +265,7 @@ fn main() {
 	src := os.join_path(dir, 'float.v')
 	os.write_file(src, source) or { panic(err) }
 	out := os.join_path(dir, 'float.c')
-	res := os.exec([@VEXE, '-gc', 'none', '-b', 'wasm', '-o', out, src])
+	res := os.exec([tour_compiler(), '-gc', 'none', '-b', 'wasm', '-o', out, src])
 	assert res.exit_code != 0, 'a float program compiled, so the gap may be closed: ${res.output}'
 	assert res.output.contains('f64.str'), 'a float program failed for another reason: ${res.output}'
 }

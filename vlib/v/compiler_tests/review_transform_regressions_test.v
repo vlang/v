@@ -2351,7 +2351,8 @@ fn main() {
 	assert set_check >= 0, set_body
 	assert set_default > set_check, set_body
 	set_guard := set_body[set_check..set_default]
-	assert set_guard.contains('?') || set_guard.contains('if (!') || set_guard.contains('== NULL)'), set_body
+	assert set_guard.contains('?') || set_guard.contains('if (!') || set_guard.contains('== NULL)')
+		|| set_guard.contains('== V_NULL)'), set_body
 }
 
 fn test_recursive_interface_auto_str_uses_helper() {
