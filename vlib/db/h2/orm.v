@@ -168,6 +168,10 @@ fn bind_primitive(value orm.Primitive, mut params []string, mut nulls []bool, mu
 			types << h2_param_int
 		}
 		int, i8, i16, i64, u8, u16, u32, u64 {
+			// H2 binds integers as signed 64-bit longs. Every V integer type
+			// fits except u64: values above i64 max cannot be represented,
+			// and the shim rejects them (h2_parse_long_param) rather than
+			// truncating or saturating.
 			params << value.str()
 			nulls << false
 			types << h2_param_int

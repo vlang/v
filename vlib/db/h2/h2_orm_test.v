@@ -117,3 +117,31 @@ fn test_h2_orm_transactions() {
 	assert rows.len == 1
 	assert rows[0].name == 'Tx'
 }
+
+struct H2Big {
+	id int @[primary; sql: serial]
+	n  u64
+}
+
+fn test_h2_orm_rejects_u64_above_the_signed_range() {
+	mut db := h2.connect(':memory:') or { panic(err) }
+	defer {
+		db.close()
+	}
+	sql db {
+		create table H2Big
+	}!
+
+	big := H2Big{
+		n: u64(18446744073709551615)
+	}
+	sql db {
+		insert big into H2Big
+	} or {
+		// H2 binds integers as signed 64-bit longs: the shim must report the
+		// overflow instead of truncating or saturating it.
+		assert err.msg().len > 0
+		return
+	}
+	assert false, 'binding u64 max as a signed long must fail'
+}

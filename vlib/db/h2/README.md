@@ -90,3 +90,6 @@ file-backed database whose name is the supplied path.
   that several connections can be opened in one process.
 - Text is exchanged using JNI modified UTF-8; supplementary Unicode characters
   beyond the BMP are not supported yet.
+- Integer parameters are bound as signed 64-bit `BIGINT` values. Every V
+  integer type fits except `u64`: values above `9223372036854775807` cannot be
+  represented, and binding reports an error instead of truncating them.
