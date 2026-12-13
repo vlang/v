@@ -113,6 +113,9 @@ pub fn encode_name(name string) ![]u8 {
 		}
 	}
 	out << u8(0)
+	if out.len > 255 {
+		return err_bad_name
+	}
 	return out
 }
 
@@ -124,8 +127,9 @@ pub fn decode_name(data []u8, offset int) !(string, int) {
 	mut pos := offset
 	mut next := -1
 	mut jumps := 0
+	mut expanded := 1 // terminating root label
 	for {
-		if pos >= data.len {
+		if pos < 0 || pos >= data.len {
 			return err_short_message
 		}
 		n := int(data[pos])
@@ -151,7 +155,8 @@ pub fn decode_name(data []u8, offset int) !(string, int) {
 			pos = target
 			continue
 		}
-		if n & 0xc0 != 0 || pos + 1 + n > data.len {
+		expanded += 1 + n
+		if n & 0xc0 != 0 || n > data.len - pos - 1 || expanded > 255 {
 			return err_bad_name
 		}
 		labels << data[pos + 1..pos + 1 + n].bytestr()
@@ -257,14 +262,20 @@ pub fn decode(data []u8) !Message {
 // keep their meaning when detached from the message.
 fn decode_rdata(data []u8, offset int, rdlen int, rtype u16) ![]u8 {
 	if rtype == rtype_ptr {
-		name, _ := decode_name(data, offset)!
+		name, next := decode_name(data, offset)!
+		if next != offset + rdlen {
+			return err_bad_name
+		}
 		return encode_name(name)!
 	}
 	if rtype == rtype_srv {
 		if rdlen < 7 {
 			return err_short_message
 		}
-		name, _ := decode_name(data, offset + 6)!
+		name, next := decode_name(data, offset + 6)!
+		if next != offset + rdlen {
+			return err_bad_name
+		}
 		mut out := data[offset..offset + 6].clone()
 		out << encode_name(name)!
 		return out
@@ -331,7 +342,7 @@ pub fn a_record(name string, address string, ttl u32) !Record {
 	mut data := []u8{cap: 4}
 	for octet in octets {
 		value := octet.int()
-		if value < 0 || value > 255 || octet == '' {
+		if octet.len == 0 || octet.len > 3 || !octet.bytes().all(it.is_digit()) || value > 255 {
 			return error('mdns: `${address}` is not an IPv4 address')
 		}
 		data << u8(value)

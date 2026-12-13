@@ -43,9 +43,10 @@ for service in services {
 
 ## Scope
 
-The responder answers PTR, SRV, TXT, A and AAAA questions, adds the related
+The responder answers PTR, SRV, TXT and A questions, adds the related
 records to answers, and honours the unicast-response bit and legacy query ids.
-The browser sends a PTR query and assembles the SRV, TXT and address records
+The browser preserves instance name capitalization and decodes both A and AAAA records.
+It sends a one-shot PTR query from an ephemeral port and assembles the SRV, TXT and address records
 that responders include. Name compression is decoded but not produced, which
 RFC 6762 permits. Conflict resolution (probing) and IPv6 transport are not
 implemented yet.

@@ -43,11 +43,18 @@ mut:
 // new_responder binds the mDNS socket and joins the multicast group.
 pub fn new_responder(options ResponderOptions) !&Responder {
 	mut socket := net.listen_udp('0.0.0.0:${options.port}')!
+	mut ready := false
+	defer {
+		if !ready {
+			socket.close() or {}
+		}
+	}
 	socket.join_multicast_group(multicast_group_v4, options.interface_addr)!
 	if options.interface_addr != '' {
 		socket.set_multicast_interface(options.interface_addr)!
 	}
 	port := socket.sock.address()!.port()!
+	ready = true
 	return &Responder{
 		socket: socket
 		mu:     &sync.Mutex{}
@@ -138,6 +145,9 @@ pub fn (mut r Responder) run() ! {
 			if r.is_stopped() {
 				return
 			}
+			if err.code() == net.err_timed_out_code {
+				continue
+			}
 			return err
 		}
 		if n == 0 {
@@ -171,7 +181,8 @@ fn (mut r Responder) answer_query(query Message, sender net.Addr) ! {
 	mut answers := []Record{}
 	mut additionals := []Record{}
 	mut seen := map[string]bool{}
-	mut unicast := query.id != 0
+	legacy := int(sender.port()!) != r.port
+	mut unicast := legacy
 	for q in query.questions {
 		if q.unicast_response {
 			unicast = true
@@ -212,18 +223,20 @@ fn (mut r Responder) answer_query(query Message, sender net.Addr) ! {
 	if answers.len == 0 {
 		return
 	}
-	if unicast {
-		// Legacy and unicast responses carry the query id and no cache-flush
-		// bit (RFC 6762 section 6.7).
+	if legacy {
+		// Legacy DNS replies echo the questions and omit the cache-flush bit.
 		for mut record in answers {
 			record.cls &= ~cache_flush_bit
+			if record.ttl > 10 { record.ttl = 10 }
 		}
 		for mut record in additionals {
 			record.cls &= ~cache_flush_bit
+			if record.ttl > 10 { record.ttl = 10 }
 		}
 	}
 	msg := Message{
-		id:          if unicast { query.id } else { u16(0) }
+		id:          if legacy { query.id } else { u16(0) }
+		questions:   if legacy { query.questions } else { []Question{} }
 		flags:       flag_response | flag_authoritative
 		answers:     answers
 		additionals: additionals

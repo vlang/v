@@ -90,7 +90,7 @@ fn test_browse_finds_service() ! {
 	})!
 	port := responder.port()
 	responder.add_service(Service{
-		instance:  'unit-test'
+		instance:  'Unit-Test'
 		kind:      '_test._tcp'
 		host:      'test-host'
 		port:      8080
@@ -110,10 +110,30 @@ fn test_browse_finds_service() ! {
 	})!
 	assert found.len == 1, '${found}'
 	service := found[0]
-	assert service.instance == 'unit-test'
+	assert service.instance == 'Unit-Test'
 	assert service.kind == '_test._tcp'
 	assert service.host == 'test-host.local.'
 	assert service.port == 8080
 	assert '127.0.0.1' in service.addresses
 	assert service.txt['a'] == 'b'
+}
+
+fn test_name_limits_and_record_boundaries() ! {
+	if _, _ := decode_name([u8(0)], -1) {
+		assert false, 'negative offset accepted'
+	}
+	if _ := encode_name(('a'.repeat(63) + '.').repeat(4)) {
+		assert false, 'oversized name accepted'
+	}
+	if _ := a_record('host.local.', 'abc.2.3.4', 1) {
+		assert false, 'nonnumeric address accepted'
+	}
+	wire := [u8(1), `a`, 0, 0xc0, 0]
+	assert decode_rdata(wire, 3, 2, rtype_ptr)! == wire[..3]
+	if _ := decode_rdata(wire, 3, 1, rtype_ptr) {
+		assert false, 'compression pointer exceeded the record length'
+	}
+	if _ := decode_rdata(wire, 0, 4, rtype_ptr) {
+		assert false, 'trailing record data accepted'
+	}
 }
