@@ -3982,6 +3982,60 @@ fn main() {
 	assert c_source.contains('_clone_ierror_result'), c_source
 }
 
+// test_autofree_shared_ierror_copy_frees_owner_once executes the program and
+// counts destructor calls: the field owner must free the error exactly once,
+// and the borrowed copy returned by run() must not free it again.
+fn test_autofree_shared_ierror_copy_frees_owner_once() {
+	v3_bin := ownership_compiler
+	build, run := run_autofree_program(v3_bin, 'shared_ierror_copy_frees_once', '
+struct Conn {
+mut:
+	last_err IError = none
+}
+
+struct TrackedError {
+	message string
+mut:
+	frees &int
+}
+
+fn (e TrackedError) msg() string {
+	return e.message
+}
+
+fn (e TrackedError) code() int {
+	return 7
+}
+
+fn (mut e TrackedError) free() {
+	unsafe {
+		(*e.frees)++
+	}
+}
+
+fn (mut c Conn) run() ! {
+	if c.last_err !is none {
+		return c.last_err
+	}
+}
+
+fn main() {
+	mut frees := 0
+	{
+		mut c := Conn{}
+		c.last_err = TrackedError{ message: "boom".repeat(2), frees: &frees }
+		c.run() or { assert err.msg() == "boomboom" }
+		assert frees == 0, "a borrowed copy was freed early"
+	}
+	assert frees == 1, "the IError owner was freed \${frees} times"
+	println("owner frees: \${frees}")
+}
+')
+	assert build.exit_code == 0, build.output
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == 'owner frees: 1', run.output
+}
+
 // The autofree cleanup of clone and filter results must not change what plain
 // `-ownership` accepts: neither result makes the parameter it is passed to an owner.
 fn test_ownership_ignores_autofree_clone_and_filter_results() {
