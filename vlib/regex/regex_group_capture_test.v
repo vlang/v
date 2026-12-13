@@ -66,9 +66,12 @@ const capture_find_cases = [
 
 const quantified_bare_or_cases = [r'(a|b)+', r'(a|b)*', r'(?:a|b)+', r'(?:a|b)*']
 
-fn test_or_operator_works_on_single_tokens() {
-	for c in or_token_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
+fn check_or_cases(cases []OrCase) {
+	mut re := regex.RE{}
+	for c in cases {
+		if re.prog_len == 0 || re.query != c.pattern {
+			re = regex.regex_opt(c.pattern) or { panic(err) }
+		}
 		start, end := re.match_string(c.text)
 		msg := 'pattern "${c.pattern}" on "${c.text}"'
 		assert start == c.start, '${msg}: start ${start}, want ${c.start}'
@@ -76,14 +79,12 @@ fn test_or_operator_works_on_single_tokens() {
 	}
 }
 
+fn test_or_operator_works_on_single_tokens() {
+	check_or_cases(or_token_cases)
+}
+
 fn test_or_inside_groups_selects_whole_alternatives() {
-	for c in grouped_or_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
-		start, end := re.match_string(c.text)
-		msg := 'pattern "${c.pattern}" on "${c.text}"'
-		assert start == c.start, '${msg}: start ${start}, want ${c.start}'
-		assert end == c.end, '${msg}: end ${end}, want ${c.end}'
-	}
+	check_or_cases(grouped_or_cases)
 }
 
 fn test_or_between_two_char_classes_is_rejected() {

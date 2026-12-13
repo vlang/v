@@ -13,8 +13,8 @@ fn test_non_word_classes_do_not_match_the_end_of_the_subject() {
 		assert re.find_all('') == []int{}, pattern
 		assert re.find_all_str('') == []string{}, pattern
 	}
-	for text in ['', 'z', 'zz'] {
-		mut re := regex.regex_opt(r'\W') or { panic(err) }
+	mut re := regex.regex_opt(r'\W') or { panic(err) }
+	for text in ['', 'z', 'zz']! {
 		start, end := re.find(text)
 		assert start == -1 && end == -1
 		from_start, from_end := re.find_from(text, text.len)

@@ -163,10 +163,12 @@ fn test_case_insensitive_matching_equals_the_lowercased_pattern() {
 	for word in words {
 		mut folded := regex.regex_opt(word) or { panic(err) }
 		folded.flag |= regex.f_ci
-		mut lowered := regex.regex_opt(word.to_lower()) or { panic(err) }
-		mut uppered := regex.regex_opt(word.to_upper()) or { panic(err) }
-		assert folded.matches_string(word.to_lower()) == lowered.matches_string(word.to_lower()), 'word "${word}": folded and lowercased disagree on the lower spelling'
-		assert folded.matches_string(word.to_upper()) == uppered.matches_string(word.to_upper()), 'word "${word}": folded and uppercased disagree on the upper spelling'
+		lower := word.to_lower()
+		upper := word.to_upper()
+		mut lowered := regex.regex_opt(lower) or { panic(err) }
+		mut uppered := regex.regex_opt(upper) or { panic(err) }
+		assert folded.matches_string(lower) == lowered.matches_string(lower), 'word "${word}": folded and lowercased disagree on the lower spelling'
+		assert folded.matches_string(upper) == uppered.matches_string(upper), 'word "${word}": folded and uppercased disagree on the upper spelling'
 	}
 }
 
