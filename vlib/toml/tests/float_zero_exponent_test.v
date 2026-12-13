@@ -13,11 +13,17 @@ fn test_zero_with_exponent_is_a_valid_float() {
 	}
 }
 
-fn test_leading_zero_or_empty_exponent_is_rejected() {
+fn test_leading_zero_or_invalid_exponent_is_rejected() {
 	for literal in ['00e2', '01e2', '+00e2', '-01e2', '0_0e2', '00.5e1', '0e', '1e', '-1e', '1E',
-		'0e_1'] {
+		'0e_1', '0ea', '0eF', '0e1b', '0e0x1', '1ex', '1e+2a', '0e+_1', '0E-', '1e+'] {
 		if _ := toml.parse_text('x = ${literal}') {
 			assert false, '`${literal}` should be rejected'
 		}
 	}
+}
+
+fn test_hexadecimal_e_is_not_an_exponent() ! {
+	doc := toml.parse_text('x = 0x1e\ny = 0xE_a')!
+	assert doc.value('x').int() == 30
+	assert doc.value('y').int() == 234
 }

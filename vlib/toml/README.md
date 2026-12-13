@@ -13,6 +13,9 @@ doc1 := toml.parse_text(<string content>) or { panic(err) }
 doc2 := toml.parse_file(<file path>) or { panic(err) }
 ```
 
+A float can have a zero integer part, as in `0e2` or `-0E+2`. After the optional sign,
+the exponent requires decimal digits. Underscores may separate digits, as in `1e1_0`.
+
 Hexadecimal integers use the `0x` prefix and allow repeated digits, including `b`:
 `color = 0xbbbbbb`. Binary and octal literals still accept only digits valid for their base.
 

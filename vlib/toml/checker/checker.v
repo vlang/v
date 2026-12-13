@@ -201,25 +201,31 @@ fn (c &Checker) check_number(num ast.Number) ! {
 	}
 
 	if has_exponent_notation && !hex_bin_oct {
-		exponent := lit_lower_case.all_after('e').trim_left('+-')
-		if exponent == '' {
-			return error(@MOD + '.' + @STRUCT + '.' + @FN +
-				' numbers like "${lit}" need digits after the exponent in ...${c.excerpt(num.pos)}...')
-		}
-	}
-	if has_exponent_notation {
-		if lit_lower_case.all_after('e').starts_with('_')
+		exponent := lit_lower_case.all_after('e')
+		if exponent.starts_with('_')
 			|| lit_lower_case.all_before('e').ends_with('_') {
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' the exponent in "${lit}" can not start nor end with an underscore in ...${c.excerpt(num.pos)}...')
 		}
-		if lit_lower_case.all_after('e').contains('.') {
+		if exponent.contains('.') {
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' numbers like "${lit}" (with exponent) can not have a decimal point in ...${c.excerpt(num.pos)}...')
 		}
-		if !is_hex && lit_lower_case.count('e') > 1 {
+		if exponent.contains('e') {
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' numbers like "${lit}" (with exponent) can only have one exponent in ...${c.excerpt(num.pos)}...')
+		}
+		start := if exponent.starts_with('+') || exponent.starts_with('-') { 1 } else { 0 }
+		if start == exponent.len || !exponent[start].is_digit() {
+			return error(@MOD + '.' + @STRUCT + '.' + @FN +
+				' numbers like "${lit}" need digits after the exponent in ...${c.excerpt(num.pos)}...')
+		}
+		// Leading, repeated and trailing underscores have already been rejected.
+		for i in start + 1 .. exponent.len {
+			if !exponent[i].is_digit() && exponent[i] != `_` {
+				return error(@MOD + '.' + @STRUCT + '.' + @FN +
+					' invalid decimal exponent in "${lit}" in ...${c.excerpt(num.pos)}...')
+			}
 		}
 	}
 
