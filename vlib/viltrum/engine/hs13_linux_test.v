@@ -192,7 +192,7 @@ fn test_hs13_flight_on_rfc8448() {
 	assert out[95] == 23
 	assert unsafe { keys.c_key[..] }.hex() == r8448_c_hs_key
 	assert unsafe { keys.c_iv[..] }.hex() == r8448_c_hs_iv
-	C.viltrum_gcm_wipe(tx)
+	release_gcm(tx)
 }
 
 // hello builds a ClientHello: a TLS 1.3 one hs13 serves, changed by the arguments.
@@ -472,10 +472,11 @@ fn test_hs13_flight_waits_in_a_copy() {
 	if !hs13_supported {
 		return
 	}
-	srv := new_tls_server(TlsOptions{
+	mut srv := new_tls_server(TlsOptions{
 		cert_file: os.join_path(hs13_testdata, 'a.crt')
 		key_file:  os.join_path(hs13_testdata, 'a.key')
 	}, false, false) or { panic(err) }
+	defer { srv.free() }
 	mut fds := []int{len: 2}
 	mut sv := [2]i32{}
 	// a: its socket is full before the flight

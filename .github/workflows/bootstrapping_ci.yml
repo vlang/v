@@ -404,6 +404,8 @@ jobs:
               test -f "$termux_mirror"
               ln -sfn "$termux_mirror" "$PREFIX/etc/termux/chosen_mirrors"
               bash .github/workflows/retry.sh pkg --check-mirror update -y
+              # Keep the base image libraries in sync with Git and OpenSSH.
+              bash .github/workflows/retry.sh apt-get -y -o Dpkg::Options::=--force-confold dist-upgrade
               bash .github/workflows/retry.sh pkg install -y \
                 clang getconf libexecinfo libgc libgc-static make git
               test "$(git rev-parse HEAD)" = "$expected_sha"

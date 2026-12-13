@@ -464,7 +464,7 @@ fn C.LocalFree(voidptr)
 
 fn C.FindFirstFileW(lpFileName &u16, lpFindFileData voidptr) voidptr
 
-fn C.FindFirstFile(lpFileName &u8, lpFindFileData voidptr) voidptr
+fn C.FindFirstFile(lpFileName &u16, lpFindFileData voidptr) voidptr
 
 fn C.FindNextFile(hFindFile voidptr, lpFindFileData voidptr) i32
 
