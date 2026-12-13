@@ -1,6 +1,7 @@
 module jsonenc
 
 import math
+import math.bits
 import time
 import viltrum.jsondoc
 
@@ -460,25 +461,31 @@ fn push(mut out []u8, s string) bool {
 	return put_many(mut out, s.str, s.len)
 }
 
-// key writes a struct field's separator and `"name":` behind one capacity check.
+// key writes a struct field's separator and `"name":` behind one capacity check. Kept
+// this small so it inlines into every field: as one function with the slow path, its
+// call and register saves cost more than the bytes it writes.
+@[inline]
 fn key(mut out []u8, name string, first bool) bool {
-	n := name.len + 4
-	if room(out, n) {
-		unsafe {
-			mut p := &u8(out.data) + out.len
-			mut k := 0
-			if !first {
-				p[0] = `,`
-				k = 1
-			}
-			p[k] = `"`
-			C.memcpy(p + k + 1, name.str, name.len)
-			p[k + 1 + name.len] = `"`
-			p[k + 2 + name.len] = `:`
-			out.len += k + 3 + name.len
-		}
-		return true
+	if !room(out, name.len + 4) {
+		return key_slow(mut out, name, first)
 	}
+	unsafe {
+		mut p := &u8(out.data) + out.len
+		if !first {
+			*p = `,`
+			p++
+		}
+		*p = `"`
+		C.memcpy(p + 1, name.str, name.len)
+		p[name.len + 1] = `"`
+		p[name.len + 2] = `:`
+		out.len = int(p + name.len + 3 - &u8(out.data))
+	}
+	return true
+}
+
+@[noinline]
+fn key_slow(mut out []u8, name string, first bool) bool {
 	if !first {
 		_ = put(mut out, `,`)
 	}
@@ -495,33 +502,21 @@ const hex_digits = '0123456789abcdef'
 // out quotes and all behind one capacity check.
 @[direct_array_access]
 fn write_string(mut out []u8, s string) bool {
-	if room(out, s.len + 2) {
-		mut clean := true
-		for i in 0 .. s.len {
-			c := s[i]
-			if c < 0x20 || c == `"` || c == `\\` {
-				clean = false
-				break
-			}
+	mut i := next_special(s, 0)
+	if i == s.len && room(out, s.len + 2) {
+		unsafe {
+			mut p := &u8(out.data) + out.len
+			p[0] = `"`
+			C.memcpy(p + 1, s.str, s.len)
+			p[s.len + 1] = `"`
+			out.len += s.len + 2
 		}
-		if clean {
-			unsafe {
-				mut p := &u8(out.data) + out.len
-				p[0] = `"`
-				C.memcpy(p + 1, s.str, s.len)
-				p[s.len + 1] = `"`
-				out.len += s.len + 2
-			}
-			return true
-		}
+		return true
 	}
 	_ = put(mut out, `"`)
 	mut run := 0
-	for i in 0 .. s.len {
+	for i < s.len {
 		c := s[i]
-		if c >= 0x20 && c != `"` && c != `\\` {
-			continue
-		}
 		_ = put_many(mut out, unsafe { s.str + run }, i - run)
 		run = i + 1
 		_ = put(mut out, `\\`)
@@ -553,10 +548,47 @@ fn write_string(mut out []u8, s string) bool {
 				_ = put(mut out, hex_digits[c & 0xf])
 			}
 		}
+
+		i = next_special(s, i + 1)
 	}
 	_ = put_many(mut out, unsafe { s.str + run }, s.len - run)
 	_ = put(mut out, `"`)
 	return true
+}
+
+// next_special is the index of the first byte of s at or after from that needs
+// escaping, s.len for none. Eight bytes a turn, then the tail one by one.
+@[direct_array_access; inline]
+fn next_special(s string, from int) int {
+	mut i := from
+	for i + 8 <= s.len {
+		m := special8(unsafe { s.str + i })
+		if m != 0 {
+			return i + (bits.trailing_zeros_64(m) >> 3)
+		}
+		i += 8
+	}
+	for i < s.len {
+		c := s[i]
+		if c < 0x20 || c == `"` || c == `\\` {
+			return i
+		}
+		i++
+	}
+	return s.len
+}
+
+// special8 flags (bit 7 of each byte) which of the eight bytes at p are a quote, a
+// backslash or below 0x20: the has-less and has-zero word tests. Bytes above a flagged
+// one may be flagged wrongly, never the lowest, so the lowest set bit is the first
+// byte to escape. jsondoc.Doc.string_node has the same test for reading.
+@[inline]
+fn special8(p &u8) u64 {
+	mut w := u64(0)
+	unsafe { C.memcpy(&w, p, 8) }
+	q := w ^ 0x2222222222222222
+	b := w ^ 0x5c5c5c5c5c5c5c5c
+	return ((w - 0x2020202020202020) & ~w | (q - 0x0101010101010101) & ~q | (b - 0x0101010101010101) & ~b) & 0x8080808080808080
 }
 
 // digit_pairs is "00".."99", for writing integers two digits per division.

@@ -3,9 +3,9 @@ module http1
 fn parse_msg(raw string) !Head {
 	buf := raw.bytes()
 	mut f := Frame{}
-	n := frame(buf, mut f, Limits{})!
-	if n < 0 {
-		return error('incomplete')
+	frame(buf, mut f, Limits{})!
+	if f.head_end <= 0 {
+		return error_with_code('incomplete', -1)
 	}
 	mut h := Head{}
 	parse_head(buf, f.head_end, mut h)!
@@ -131,4 +131,38 @@ fn test_parse_allocates_nothing() {
 		parse_head(buf, f.head_end, mut h) or { panic(err) }
 	}
 	assert allocated_bytes() - before == 0
+}
+
+fn test_smuggling_cl_and_te_is_400() {
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n') == 400
+}
+
+fn test_te_value_must_be_chunked() {
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n') == 0
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: Chunked\r\n\r\n') == 0
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding:  chunked  \r\n\r\n') == 0
+	for v in ['gzip', 'identity', 'foo', 'chunked, gzip', 'gzip, chunked', 'chunked chunked', ''] {
+		assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: ${v}\r\n\r\n') == 400, v
+	}
+}
+
+fn test_duplicate_framing_is_400() {
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nHost: y\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nHOST: y\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\ncontent-length: 6\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n') == 400
+}
+
+fn test_cl_value_must_be_digits() {
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n') == 0
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n') == 0
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length:  5\r\n\r\n') == 0
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5 \r\n\r\n') == 0
+	for v in ['abc', '5, 5', '5 5', '+5', '-1', '5.0', '', '0x5', '5\r\nContent-Length: 6'] {
+		assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: ${v}\r\n\r\n') == 400, v
+	}
 }
