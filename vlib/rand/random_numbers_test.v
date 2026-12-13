@@ -197,27 +197,41 @@ fn test_rand_f64_in_range() {
 }
 
 fn test_rand_u8() {
-	mut all := []u8{}
-	for _ in 0 .. 256 {
+	draws := 256
+	mut minimum := u8(255)
+	mut minimum_count := 0
+	for _ in 0 .. draws {
 		x := rand.u8()
 		assert x >= 0
 		assert x <= 255
-		all << x
+		if x < minimum {
+			minimum = x
+			minimum_count = 1
+		} else if x == minimum {
+			minimum_count++
+		}
 	}
-	all.sort(a < b)
-	assert all[0] != all[255]
-	assert all[0] != all[128]
+	// The last and middle sorted values must both differ from the minimum.
+	assert minimum_count < draws
+	assert minimum_count <= draws / 2
 }
 
 fn test_rand_u16() {
-	mut all := []u16{}
+	draws := 65536
+	mut minimum := u16(65535)
+	mut minimum_count := 0
 	mut same_as_previous := 0
 	mut previous := u16(0)
-	for _ in 0 .. 65536 {
+	for _ in 0 .. draws {
 		x := rand.u16()
 		assert x >= 0
 		assert x <= 65535
-		all << x
+		if x < minimum {
+			minimum = x
+			minimum_count = 1
+		} else if x == minimum {
+			minimum_count++
+		}
 		if previous == x {
 			same_as_previous++
 			// dump(previous)
@@ -226,12 +240,9 @@ fn test_rand_u16() {
 		previous = x
 	}
 	assert same_as_previous < 1000
-	all.sort(a < b)
-	assert all[0] != all[65535]
-	assert all[0] != all[32768]
-	// dump( all[0] )
-	// dump( all[65535] )
-	// dump( all[32768] )
+	// The last and middle sorted values must both differ from the minimum.
+	assert minimum_count < draws
+	assert minimum_count <= draws / 2
 }
 
 const string_count = 25

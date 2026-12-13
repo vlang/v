@@ -42,12 +42,12 @@ fn test_xoroshiro128pp_variability() {
 	for seed in seeds {
 		mut rng := &rand.PRNG(&XOROS128PPRNG{})
 		rng.seed(seed)
-		mut values := []u64{cap: value_count}
+		mut seen := map[u64]bool{}
 		for i in 0 .. value_count {
 			value := rng.u64()
-			assert value !in values
-			assert values.len == i
-			values << value
+			assert value !in seen
+			assert seen.len == i
+			seen[value] = true
 		}
 	}
 }
