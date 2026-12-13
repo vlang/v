@@ -6898,7 +6898,7 @@ fn (mut tc TypeChecker) check_struct_init_shape(id flat.NodeId, node flat.Node, 
 			continue
 		}
 		spread_type := if specialized {
-			tc.parse_type(spread_type_id)
+			*tc.parse_type(spread_type_id)
 		} else {
 			tc.resolve_type(spread_id)
 		}
