@@ -1,7 +1,9 @@
 module io
 
 import rand
-import arrays
+
+// Distinct bytes make a read from the wrong offset visible.
+const reader_input = [u8(0), 255, 1, 128, 2, 127, 3, 126, 4, 125, 5, 124, 6, 123, 7, 122]
 
 struct ArrayReader {
 	a []u8
@@ -30,7 +32,7 @@ fn new_array_buffered_reader(a []u8, cap ?int) &BufferedReader {
 }
 
 fn test_read_basic() {
-	data := rand.bytes(16)!
+	data := reader_input
 	mut br := new_array_buffered_reader(data)
 	mut res := []u8{len: 16}
 	r := br.read(mut res)!
@@ -48,7 +50,7 @@ fn test_empty() {
 }
 
 fn test_peek_basic() {
-	data := rand.bytes(16)!
+	data := reader_input
 	mut br := new_array_buffered_reader(data, 32)
 	mut p := br.peek(4)!
 	for i, _ in p {
@@ -65,7 +67,7 @@ fn test_peek_basic() {
 }
 
 fn test_peek_does_not_advance_offset() {
-	data := rand.bytes(16)!
+	data := reader_input
 	mut br := new_array_buffered_reader(data, 32)
 	p := br.peek(8)!
 	for i, _ in p {
@@ -95,7 +97,7 @@ fn test_buffered_counts_only_unread_bytes_already_in_memory() {
 }
 
 fn test_peek_refill_buffer() {
-	data := rand.bytes(16)!
+	data := reader_input
 	mut br := new_array_buffered_reader(data, 6)
 	mut p := br.peek(4)!
 	for i, _ in p {
@@ -198,7 +200,7 @@ fn (mut r OneByteReader) read(mut buf []u8) !int {
 	if r.i == r.a.len {
 		return Eof{}
 	}
-	read := copy_bytes(mut buf, [r.a[r.i]])
+	read := copy_bytes(mut buf, r.a[r.i..r.i + 1])
 	r.i++
 	return read
 }
@@ -267,8 +269,7 @@ fn test_read_handles_eof_with_unread_data() {
 fn test_read_line_handles_eof_with_unread_data() {
 	// Keep the payload delimiter-free; random bytes can contain `\n` and make
 	// read_line correctly return a shorter first line.
-	b := 'abcdefgh'.bytes()
-	data := arrays.concat(b, `\n`)
+	data := 'abcdefgh\n'.bytes()
 	mut br := new_one_byte_buffered_reader(data, 16)
 	mut p := br.peek(10)!
 	assert p.len == 9
