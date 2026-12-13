@@ -57,6 +57,11 @@ fn test_rfc4648_hex_alphabet_vectors() {
 	}
 }
 
+fn fixture_bytes(text string) []u8 {
+	// These fixtures are static strings and the Base32 APIs only read the view.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn bytes_match_string(bytes []u8, text string) bool {
 	if bytes.len != text.len {
 		return false
@@ -82,11 +87,12 @@ fn test_free_byte_api_matches_the_string_api() {
 }
 
 fn test_encode_empty_input_yields_no_output() {
-	assert base32.encode([]u8{}) == []u8{}
-	assert base32.encode_to_string([]u8{}) == ''
+	empty := []u8{}
+	assert base32.encode(empty) == empty
+	assert base32.encode_to_string(empty) == ''
 	assert base32.encode_string_to_string('') == ''
-	assert base32.decode([]u8{})! == []u8{}
-	assert base32.decode_to_string([]u8{})! == ''
+	assert base32.decode(empty)! == empty
+	assert base32.decode_to_string(empty)! == ''
 	assert base32.decode_string_to_string('')! == ''
 }
 
@@ -99,7 +105,7 @@ fn test_encode_output_length_is_a_multiple_of_eight() {
 }
 
 fn test_encoding_methods_cover_every_wrapper() {
-	b := 'foobar'.bytes()
+	b := fixture_bytes('foobar')
 	std := base32.new_std_encoding()
 	assert std.encode_to_string(b) == 'MZXW6YTBOI======'
 	assert std.encode_string_to_string('foobar') == 'MZXW6YTBOI======'
@@ -160,26 +166,26 @@ fn test_padding_round_trips_at_every_length() {
 // this check in practice -- only 3 and 6 do.)
 fn test_decode_rejects_unusable_padding_lengths() {
 	for s in ['AAA=====', 'AAAAAA==']! {
-		if _ := base32.decode(s.bytes()) {
+		if _ := base32.decode(fixture_bytes(s)) {
 			assert false, '${s} must be rejected'
 		}
 	}
 	// The usable lengths decode.
-	assert base32.decode('AA======'.bytes())!.len == 1
-	assert base32.decode('AAAA===='.bytes())!.len == 2
-	assert base32.decode('AAAAA==='.bytes())!.len == 3
-	assert base32.decode('AAAAAAA='.bytes())!.len == 4
+	assert base32.decode(fixture_bytes('AA======'))!.len == 1
+	assert base32.decode(fixture_bytes('AAAA===='))!.len == 2
+	assert base32.decode(fixture_bytes('AAAAA==='))!.len == 3
+	assert base32.decode(fixture_bytes('AAAAAAA='))!.len == 4
 }
 
 // A quantum shorter than 8 characters without full padding is an error.
 fn test_decode_rejects_missing_padding() {
 	for s in ['=', 'A', 'AA', 'AAA', 'AAAA', 'AAAAA', 'AAAAAA', 'AAAAAAA']! {
-		if _ := base32.decode(s.bytes()) {
+		if _ := base32.decode(fixture_bytes(s)) {
 			assert false, '${s} must be rejected'
 		}
 	}
 	// Eight characters is the first well-formed quantum.
-	assert base32.decode('AAAAAAAA'.bytes())!.len == 5
+	assert base32.decode(fixture_bytes('AAAAAAAA'))!.len == 5
 }
 
 struct ErrorCase {
@@ -195,7 +201,7 @@ fn test_decode_error_messages_name_the_offset() {
 		ErrorCase{'AAAAAA==', 'illegal base32 data at input byte 6'},
 	]!
 	for c in cases {
-		base32.decode(c.input.bytes()) or {
+		base32.decode(fixture_bytes(c.input)) or {
 			assert err.msg() == c.expected, c.input
 			continue
 		}
@@ -206,9 +212,9 @@ fn test_decode_error_messages_name_the_offset() {
 // Extra padding after a complete quantum is currently accepted, but a padding
 // byte read as a data symbol is rejected by the alphabet validation.
 fn test_decode_padding_bytes_are_not_data_symbols() {
-	assert base32.decode('MZXW6===='.bytes())!.bytestr() == 'foo'
-	assert base32.decode('MZXW6====='.bytes())!.bytestr() == 'foo'
-	if _ := base32.decode('MY=========='.bytes()) {
+	assert base32.decode(fixture_bytes('MZXW6===='))!.bytestr() == 'foo'
+	assert base32.decode(fixture_bytes('MZXW6====='))!.bytestr() == 'foo'
+	if _ := base32.decode(fixture_bytes('MY==========')) {
 		assert false, 'padding read as a data symbol must be rejected'
 	}
 }
@@ -220,7 +226,7 @@ fn test_decode_rejects_data_after_padding() {
 		ErrorCase{'MZXW6====A', 'illegal base32 data at input byte 9'},
 		ErrorCase{'MZXW6YTBMY======A', 'illegal base32 data at input byte 16'},
 	]! {
-		base32.decode(c.input.bytes()) or {
+		base32.decode(fixture_bytes(c.input)) or {
 			assert err.msg() == c.expected, c.input
 			continue
 		}
@@ -239,26 +245,26 @@ fn test_decode_rejects_data_after_custom_padding() {
 // The doc comment on `decode` says "\r and \n are ignored", and now the
 // implementation matches it. See base32_newlines_test.v for the full set.
 fn test_decode_ignores_newlines() {
-	assert bytes_match_string(base32.decode('MZXW\n6==='.bytes())!, 'foo')
-	assert bytes_match_string(base32.decode('\nMZXW6===\n'.bytes())!, 'foo')
+	assert bytes_match_string(base32.decode(fixture_bytes('MZXW\n6==='))!, 'foo')
+	assert bytes_match_string(base32.decode(fixture_bytes('\nMZXW6===\n'))!, 'foo')
 }
 
 fn test_decode_rejects_bytes_outside_the_alphabet() {
 	for source in ['MZX?6===', 'MZXW?6===']! {
-		if _ := base32.decode(source.bytes()) {
+		if _ := base32.decode(fixture_bytes(source)) {
 			assert false, source
 		}
 	}
 	hex_encoding := base32.new_encoding(base32.hex_alphabet)
-	if _ := hex_encoding.decode('CPNM?==='.bytes()) {
+	if _ := hex_encoding.decode(fixture_bytes('CPNM?===')) {
 		assert false, 'unknown byte in hex alphabet must be rejected'
 	}
-	assert bytes_match_string(hex_encoding.decode('CPNMU==='.bytes())!, 'foo')
+	assert bytes_match_string(hex_encoding.decode(fixture_bytes('CPNMU==='))!, 'foo')
 }
 
 // Standard base32 is case sensitive; lowercase input is outside its alphabet.
 fn test_decode_does_not_case_fold() {
-	if _ := base32.decode('mzxw6==='.bytes()) {
+	if _ := base32.decode(fixture_bytes('mzxw6===')) {
 		assert false, 'lowercase input must be rejected'
 	}
 }
