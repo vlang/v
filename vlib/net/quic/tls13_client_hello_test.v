@@ -131,9 +131,19 @@ fn test_encode_quic_transport_parameters_extension_wraps_inner_encoding() {
 	assert got[4..] == inner
 }
 
+const client_hello_defaults = ClientHelloParams{
+	random:           []u8{len: 32}
+	server_name:      'example.com'
+	ecdhe_public_key: []u8{len: 65, init: 0x04}
+}
+const client_hello_scid = [u8(1), 2, 3, 4]
+const server_cid = [u8(1), 2, 3]
+const server_reset_token = []u8{len: 16}
+const h3_protocols = ['h3']
+
 fn test_build_client_hello_rejects_wrong_random_length() {
 	build_client_hello(ClientHelloParams{
-		random: []u8{len: 31}
+		random: client_hello_defaults.random[..31]
 	}) or {
 		assert err.msg().contains('32 bytes')
 		return
@@ -149,11 +159,7 @@ fn test_build_client_hello_rejects_wrong_random_length() {
 // an empty offered-protocols list must be rejected here rather than
 // silently producing an ALPN-less ClientHello.
 fn test_build_client_hello_rejects_empty_alpn_protocols() {
-	build_client_hello(ClientHelloParams{
-		random:           []u8{len: 32}
-		server_name:      'example.com'
-		ecdhe_public_key: []u8{len: 65, init: 0x04}
-	}) or {
+	build_client_hello(client_hello_defaults) or {
 		assert err.msg().contains('ALPN')
 		return
 	}
@@ -170,12 +176,10 @@ fn test_build_client_hello_rejects_empty_alpn_protocols() {
 // matter how many times it appears.
 fn test_build_client_hello_rejects_duplicate_alpn_protocols() {
 	build_client_hello(ClientHelloParams{
-		random:               []u8{len: 32}
-		server_name:          'example.com'
-		ecdhe_public_key:     []u8{len: 65, init: 0x04}
+		...client_hello_defaults
 		alpn_protocols:       ['h3', 'h3']
 		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: [u8(1), 2, 3, 4]
+			initial_source_connection_id: client_hello_scid
 		}
 	}) or {
 		assert err.msg().contains('duplicate')
@@ -189,12 +193,10 @@ fn test_build_client_hello_rejects_duplicate_alpn_protocols() {
 // unaffected by the duplicate check above.
 fn test_build_client_hello_accepts_distinct_alpn_protocols() {
 	client_hello := build_client_hello(ClientHelloParams{
-		random:               []u8{len: 32}
-		server_name:          'example.com'
-		ecdhe_public_key:     []u8{len: 65, init: 0x04}
+		...client_hello_defaults
 		alpn_protocols:       ['h3', 'http/1.1']
 		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: [u8(1), 2, 3, 4]
+			initial_source_connection_id: client_hello_scid
 		}
 	})!
 	assert client_hello.len > 0
@@ -210,10 +212,8 @@ fn test_build_client_hello_accepts_distinct_alpn_protocols() {
 // MUST treat as TRANSPORT_PARAMETER_ERROR.
 fn test_build_client_hello_rejects_missing_initial_source_connection_id() {
 	build_client_hello(ClientHelloParams{
-		random:           []u8{len: 32}
-		server_name:      'example.com'
-		ecdhe_public_key: []u8{len: 65, init: 0x04}
-		alpn_protocols:   ['h3']
+		...client_hello_defaults
+		alpn_protocols: h3_protocols
 	}) or {
 		assert err.msg().contains('initial_source_connection_id')
 		return
@@ -223,13 +223,11 @@ fn test_build_client_hello_rejects_missing_initial_source_connection_id() {
 
 fn test_build_client_hello_rejects_original_destination_connection_id() {
 	p := ClientHelloParams{
-		random:               []u8{len: 32}
-		server_name:          'example.com'
-		ecdhe_public_key:     []u8{len: 65, init: 0x04}
-		alpn_protocols:       ['h3']
+		...client_hello_defaults
+		alpn_protocols:       h3_protocols
 		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id:       [u8(1), 2, 3, 4]
-			original_destination_connection_id: [u8(1), 2, 3]
+			initial_source_connection_id:       client_hello_scid
+			original_destination_connection_id: server_cid
 		}
 	}
 	build_client_hello(p) or {
@@ -241,13 +239,11 @@ fn test_build_client_hello_rejects_original_destination_connection_id() {
 
 fn test_build_client_hello_rejects_stateless_reset_token() {
 	p := ClientHelloParams{
-		random:               []u8{len: 32}
-		server_name:          'example.com'
-		ecdhe_public_key:     []u8{len: 65, init: 0x04}
-		alpn_protocols:       ['h3']
+		...client_hello_defaults
+		alpn_protocols:       h3_protocols
 		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: [u8(1), 2, 3, 4]
-			stateless_reset_token:        []u8{len: 16}
+			initial_source_connection_id: client_hello_scid
+			stateless_reset_token:        server_reset_token
 		}
 	}
 	build_client_hello(p) or {
@@ -259,15 +255,13 @@ fn test_build_client_hello_rejects_stateless_reset_token() {
 
 fn test_build_client_hello_rejects_preferred_address() {
 	p := ClientHelloParams{
-		random:               []u8{len: 32}
-		server_name:          'example.com'
-		ecdhe_public_key:     []u8{len: 65, init: 0x04}
-		alpn_protocols:       ['h3']
+		...client_hello_defaults
+		alpn_protocols:       h3_protocols
 		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: [u8(1), 2, 3, 4]
+			initial_source_connection_id: client_hello_scid
 			preferred_address:            PreferredAddress{
-				connection_id:         [u8(1), 2, 3]
-				stateless_reset_token: []u8{len: 16}
+				connection_id:         server_cid
+				stateless_reset_token: server_reset_token
 			}
 		}
 	}
@@ -280,13 +274,11 @@ fn test_build_client_hello_rejects_preferred_address() {
 
 fn test_build_client_hello_rejects_retry_source_connection_id() {
 	p := ClientHelloParams{
-		random:               []u8{len: 32}
-		server_name:          'example.com'
-		ecdhe_public_key:     []u8{len: 65, init: 0x04}
-		alpn_protocols:       ['h3']
+		...client_hello_defaults
+		alpn_protocols:       h3_protocols
 		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: [u8(1), 2, 3, 4]
-			retry_source_connection_id:   [u8(1), 2, 3]
+			initial_source_connection_id: client_hello_scid
+			retry_source_connection_id:   server_cid
 		}
 	}
 	build_client_hello(p) or {
@@ -317,9 +309,9 @@ fn test_build_client_hello_structure() {
 		random:               random
 		server_name:          'example.com'
 		ecdhe_public_key:     ecdhe_public_key
-		alpn_protocols:       ['h3']
+		alpn_protocols:       h3_protocols
 		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: [u8(1), 2, 3, 4]
+			initial_source_connection_id: client_hello_scid
 		}
 	}
 	encoded := build_client_hello(params)!
