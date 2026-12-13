@@ -710,6 +710,32 @@ fn (mut g FlatGen) gen_loop_control_cleanup(label string, defer_end int) {
 	g.gen_ownership_drops(entries)
 }
 
+// The fused cost walk records calls and function defers in traversal order.
+// Unplanned functions and labels inside lock scopes use the recursive walk.
+struct FnPreludePlan {
+mut:
+	ready bool
+	start int
+	end   int
+}
+
+fn (g &FlatGen) fn_prelude_scan(node flat.Node, plan FnPreludePlan) FnPreludeScan {
+	if !plan.ready {
+		return g.collect_fn_prelude_scan(node)
+	}
+	mut scan := FnPreludeScan{}
+	for i in plan.start .. plan.end {
+		id := g.fn_prelude_nodes[i]
+		candidate := g.a.nodes[int(id)]
+		if candidate.kind == .defer_stmt {
+			scan.defer_ids << id
+		} else {
+			g.collect_prelude_call(candidate, mut scan)
+		}
+	}
+	return scan
+}
+
 struct FnPreludeScan {
 mut:
 	defer_ids              []flat.NodeId
@@ -761,6 +787,20 @@ fn (g &FlatGen) collect_prelude_scan_from(id flat.NodeId, mut scan FnPreludeScan
 	g.collect_prelude_scan_node(id, node, mut scan, collect_defers)
 }
 
+fn (g &FlatGen) collect_prelude_call(node &flat.Node, mut scan FnPreludeScan) {
+	callee := g.a.child_node(node, 0)
+	if callee.kind == .ident && callee.value.starts_with('C.') {
+		scan.c_fn_calls[g.cname(callee.value)] = true
+	} else if callee.kind == .selector && callee.children_count > 0 {
+		base := g.a.child_node(callee, 0)
+		if (base.kind == .ident && base.value == 'C')
+			|| (base.kind == .empty && ('C.${callee.value}' in g.tc.fn_ret_types
+				|| 'C.${callee.value}' in g.tc.fn_param_types)) {
+			scan.c_fn_calls[g.cname('C.${callee.value}')] = true
+		}
+	}
+}
+
 @[direct_array_access]
 fn (g &FlatGen) collect_prelude_scan_node(id flat.NodeId, node &flat.Node, mut scan FnPreludeScan, collect_defers bool) {
 	mut child_collect_defers := collect_defers
@@ -781,17 +821,7 @@ fn (g &FlatGen) collect_prelude_scan_node(id flat.NodeId, node &flat.Node, mut s
 		scan.goto_label_lock_scopes[node.value] = scan.lock_scopes.clone()
 	}
 	if collect_defers && node.kind == .call && node.children_count > 0 {
-		callee := g.a.child_node(node, 0)
-		if callee.kind == .ident && callee.value.starts_with('C.') {
-			scan.c_fn_calls[g.cname(callee.value)] = true
-		} else if callee.kind == .selector && callee.children_count > 0 {
-			base := g.a.child_node(callee, 0)
-			if (base.kind == .ident && base.value == 'C')
-				|| (base.kind == .empty && ('C.${callee.value}' in g.tc.fn_ret_types
-					|| 'C.${callee.value}' in g.tc.fn_param_types)) {
-				scan.c_fn_calls[g.cname('C.${callee.value}')] = true
-			}
-		}
+		g.collect_prelude_call(node, mut scan)
 	}
 	start := node.children_start
 	end := start + int(node.children_count)
