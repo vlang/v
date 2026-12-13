@@ -273,3 +273,41 @@ fn carry(x u64, z u64) {
 		}
 	}
 }
+
+fn test_invariant_loops_forget_asm_outputs() ! {
+	program := generate_partial('asm_loop.v', "fn f(n u64) {
+	mut lo := u64(0)
+	mut hi := u64(0)
+	mut k := u64(0)
+	for k < n {
+		assert k <= n, 'invariant'
+		asm arm64 {
+			mul lo, k, n
+			umulh hi, k, n
+			; =&r (hi)
+			  =&r (lo)
+			; r (k)
+			  r (n)
+			; cc
+		}
+		k = k + 1
+	}
+	assert lo == 0
+}
+", 64)!
+	if pref.host_target().arch != 'arm64' {
+		assert program.functions == 0
+		return
+	}
+	assert program.functions == 1
+	if config := model_solver() {
+		// The asm writes `lo` inside the loop, so it is unknown after the loop.
+		for key, status in statuses(program, config)! {
+			assert status == (if key.contains('assert lo == 0') {
+				Status.disproved
+			} else {
+				Status.proved
+			}), key
+		}
+	}
+}

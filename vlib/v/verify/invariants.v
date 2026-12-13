@@ -115,6 +115,13 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 	if node.kind == .expr_stmt && node.children_count == 1 {
 		expr := g.a.child_node(node, 0)
 		if is_append(expr) { writes[g.a.child_node(expr, 0).value] = true }
+		if expr.kind == .postfix && expr.op in [.inc, .dec] && expr.children_count == 1 {
+			writes[g.a.child_node(expr, 0).value] = true
+		}
+	}
+	if node.kind == .asm_stmt {
+		// Conservatively treat every asm operand as written, including inputs.
+		for child in g.a.children_of(node) { writes[g.a.node(child).value] = true }
 	}
 	if node.kind in [.assign, .selector_assign] && node.children_count == 2 {
 		lhs := g.a.child_node(node, 0)

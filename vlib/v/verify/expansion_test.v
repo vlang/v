@@ -165,3 +165,22 @@ fn flag(a u64, b u64) u64 {
 	assert mixed.functions == 0
 	expect_results(program, [])!
 }
+
+fn test_invariant_loops_forget_incremented_locals() ! {
+	program := generate_partial('havoc.v', "fn count(limit int)
+	requires limit >= 0
+{
+	mut i := 0
+	for i < limit {
+		assert i >= 0, 'invariant'
+		assert i <= limit, 'invariant'
+		i++
+	}
+	assert i == limit
+	assert i == 0
+}
+", 64)!
+	assert program.functions == 1
+	// `i++` writes `i`, so the loop head and exit must not keep its initial value.
+	expect_results(program, ['assert i == 0'])!
+}
