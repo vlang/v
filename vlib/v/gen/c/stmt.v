@@ -1116,7 +1116,12 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 		mut expr := cname
 		mut free_pointer_storage := false
 		mut optional_wrapper := entry.optional_wrapper
-		if local_ct := g.local_storage_c_type(entry.name) {
+		if g.local_storage_is_shared(entry.name) {
+			// A shared local is a pointer to a wrapper that holds the value. Drop
+			// the payload, and release the wrapper with the pointer storage below.
+			expr = '(*(${cname})).val'
+			free_pointer_storage = true
+		} else if local_ct := g.local_storage_c_type(entry.name) {
 			expected_ct := g.tc.c_type(typ)
 			// An option local that was given a plain value (`s = 'x'`) can be recorded
 			// with the value's type; its payload is dropped through the option.
