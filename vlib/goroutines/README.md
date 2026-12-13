@@ -69,9 +69,10 @@ instead of relying on an import library or a native C shim, which also works wit
 TinyCC. TLS and scheduler atomics still use the native `tls.c` helper, and channel element copies
 still use `memcpy`/`memset`; a zero-C Windows build is not possible while fibers are backed by the
 Win32 fiber API. Fiber stacks are not scanned by Boehm GC, so the fiber backend pauses automatic
-collection while any goroutine is running and restores the previous GC setting once control is
-back on a scheduler thread. Calling `gc_collect()` from inside a goroutine is still unsafe, and
-values that must outlive a goroutine should stay reachable from the heap or the main thread.
+collection from creation of the first worker fiber until deletion of the last. This covers
+parked fibers too. A long-lived or blocked goroutine can therefore keep collection paused
+for the entire process. Each deletion releases one pause and preserves any pause the caller
+already held.
 
 ## References
 

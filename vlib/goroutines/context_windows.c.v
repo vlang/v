@@ -11,7 +11,6 @@ fn C.CreateFiber(dwStackSize uint, lpStartAddress voidptr, lpParameter voidptr) 
 fn C.ConvertThreadToFiber(lpParameter voidptr) voidptr
 fn C.SwitchToFiber(lpFiber voidptr)
 fn C.DeleteFiber(lpFiber voidptr)
-fn C.ConvertFiberToThread() i32
 fn C.GetCurrentFiber() voidptr
 fn C.GetLastError() u32
 fn C.GetCurrentThreadId() u32
@@ -34,6 +33,8 @@ pub mut:
 	uctx            voidptr // fiber handle on Windows
 	is_thread_fiber bool    // true if this was created via ConvertThreadToFiber
 	owner_thread    u32     // thread that created the fiber, for diagnostics
+mut:
+	allocated bool // only CreateFiber handles belong to context_destroy
 }
 
 // convert_fiber_to_thread_dynamic resolves ConvertFiberToThread at runtime.
@@ -63,52 +64,28 @@ pub fn context_init(mut ctx Context, stack voidptr, stack_size int, entry_fn fn 
 		panic('goroutines: CreateFiber failed, error code ${C.GetLastError()}')
 	}
 	ctx.owner_thread = C.GetCurrentThreadId()
-}
-
-// enter_fiber pauses automatic GC before a goroutine starts running on its
-// fiber. Boehm records the OS thread's stack base, so a collection while the
-// stack pointer is inside a fiber stack would scan the wrong range.
-fn enter_fiber() {
+	ctx.allocated = true
+	// Boehm cannot scan a fiber stack, even while it is parked. Its disable
+	// count nests across workers and preserves a caller's own GC pause.
 	$if gcboehm ? {
-		depth := C.goroutines_atomic_fetch_add_i32(&gsched.gc_fiber_depth, 1)
-		if depth == 0 {
-			gsched.gc_was_enabled = gc_is_enabled()
-			if gsched.gc_was_enabled {
-				gc_disable()
-			}
-		}
+		gc_disable()
 	}
 }
 
-// leave_fiber restores the caller's GC setting once no goroutine is on a fiber.
-fn leave_fiber() {
-	$if gcboehm ? {
-		depth := C.goroutines_atomic_fetch_add_i32(&gsched.gc_fiber_depth, -1)
-		if depth == 1 && gsched.gc_was_enabled {
-			gc_enable()
-		}
-	}
-}
-
+// context_switch transfers control to the target fiber until this fiber resumes.
 pub fn context_switch(mut from Context, to &Context) {
 	if to.uctx == unsafe { nil } {
 		panic('goroutines: context_switch to a nil fiber')
 	}
-	if to.is_thread_fiber {
-		C.SwitchToFiber(to.uctx)
-		leave_fiber()
-	} else {
-		enter_fiber()
-		C.SwitchToFiber(to.uctx)
-	}
+	C.SwitchToFiber(to.uctx)
 }
 
+// context_set resumes the scheduler from an exiting fiber.
 pub fn context_set(to &Context) {
 	if to.uctx == unsafe { nil } {
 		panic('goroutines: context_set to a nil fiber')
 	}
 	C.SwitchToFiber(to.uctx)
-	leave_fiber()
 }
 
 // context_detach_dead takes the fiber out of the context of a goroutine that is exiting.
@@ -117,6 +94,7 @@ pub fn context_set(to &Context) {
 fn context_detach_dead(mut ctx Context) voidptr {
 	fiber := ctx.uctx
 	ctx.uctx = unsafe { nil }
+	ctx.allocated = false
 	return fiber
 }
 
@@ -124,6 +102,9 @@ fn context_detach_dead(mut ctx Context) voidptr {
 fn context_release_dead(fiber voidptr) {
 	if fiber != unsafe { nil } {
 		C.DeleteFiber(fiber)
+		$if gcboehm ? {
+			gc_enable()
+		}
 	}
 }
 
@@ -135,9 +116,8 @@ pub fn current_fiber() voidptr {
 // context_destroy deletes an inactive native fiber owned by ctx, if any.
 // The currently running fiber and converted thread fibers must not be destroyed.
 pub fn context_destroy(mut ctx Context) {
-	if ctx.uctx != unsafe { nil } && !ctx.is_thread_fiber {
-		C.DeleteFiber(ctx.uctx)
-		ctx.uctx = unsafe { nil }
+	if ctx.allocated && ctx.uctx != current_fiber() {
+		context_release_dead(context_detach_dead(mut ctx))
 	}
 }
 
