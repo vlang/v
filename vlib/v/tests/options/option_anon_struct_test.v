@@ -4,7 +4,7 @@ struct Foo {
 	}
 }
 
-fn test_main() {
+fn test_optional_anonymous_struct_field() {
 	t := Foo{}
 	assert '${t}' == 'Foo{
     a: Option(none)
@@ -20,4 +20,21 @@ fn test_main() {
         name: 'foo'
     })
 }"
+}
+
+fn opt(params ?struct { name string surname string }) {
+	if params == none {
+		assert '${params}' == 'Option(none)'
+	}
+	if params != none {
+		assert '${params}' == "struct {
+    name: 'foo'
+    surname: 'bar'
+}"
+	}
+}
+
+fn test_optional_anonymous_struct_argument() {
+	opt(none)
+	opt(struct { name: 'foo', surname: 'bar' })
 }

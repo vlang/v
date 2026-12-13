@@ -1,0 +1,23 @@
+const large_left = $comptime(300 + u8(120))
+const large_right = $comptime(i8(100) + 128)
+const negative_literal = $comptime(u8(120) + (-1))
+const wide_division = $comptime(300 / u8(2))
+const fits = $comptime(u8(120) + 100)
+const large = 600
+const named = $comptime(u8(120) + large)
+
+fn main() {
+	assert typeof(large_left).name == 'int'
+	assert typeof(large_right).name == 'int'
+	assert typeof(negative_literal).name == 'int'
+	assert typeof(wide_division).name == 'int'
+	assert typeof(fits).name == 'u8'
+	assert typeof(named).name == 'int'
+	assert large_left == 300 + u8(120)
+	assert large_right == i8(100) + 128
+	assert negative_literal == u8(120) + (-1)
+	assert wide_division == 300 / u8(2)
+	assert fits == u8(120) + 100
+	assert named == u8(120) + large
+	println('meta literal promotion ok')
+}

@@ -59,9 +59,20 @@ fn compile_profile_report_fragment(source string, runtime string, work string, p
 	calls := rows[0].all_after('if (').all_before(')')
 	counter := calls.all_before_last('_calls')
 	traced := support.contains('_v_profile_previous_trace')
+	// The fragment uses the preamble's portability macros; carry over their exact definitions.
+	mut macros := ''
+	for macro in ['V_NULL', 'V_THREAD_LOCAL'] {
+		marker := '#if !defined(${macro})\n'
+		macro_start := source.index(marker) or { continue }
+		macro_end := source.index_after('\n#endif\n#endif\n', macro_start) or {
+			panic('${macro} definition is not terminated')
+		}
+		macros += source[macro_start..macro_end + '\n#endif\n#endif\n'.len]
+	}
 	fixture := '#include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+${macros}
 typedef uint8_t u8;
 typedef uint64_t u64;
 typedef struct { u8* str; int64_t len; int is_lit; } string;

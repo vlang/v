@@ -32,8 +32,12 @@ fn wait_for_signal_fixture_pid(mut process os.Process, ready string) int {
 }
 
 fn test_run_and_inline_forward_termination_and_clean_files() ! {
+	msan := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
 	for signal_number in [1, 15] {
 		for inline in [false, true] {
+			// Both entry points use the same relay. Pair SIGHUP with inline input
+			// and SIGTERM with file input in MemorySanitizer.
+			if msan && inline != (signal_number == 1) { continue }
 			root := os.join_path(os.vtmp_dir(), 'run_signal_${os.getpid()}_${time.now().unix_nano()}')
 			os.mkdir_all(root)!
 			defer { os.rmdir_all(root) or {} }
