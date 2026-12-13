@@ -291,136 +291,115 @@ fn test_tss() {
 
 fn test_min() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.min(data)
+	mut o := stats.min(positive_sample)
 	assert math.alike(o, 2.7)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.min(data)
+	o = stats.min(mixed_sign_sample)
 	assert math.alike(o, -3.0)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.min(data)
+	o = stats.min(wide_range_sample)
 	assert math.alike(o, 7.88)
 
 	// test for int, i64, f32 array
-	assert stats.min[int]([1, 2, 3, 1]) == 1
-	assert stats.min[i64]([i64(1), 2, 3, 1]) == 1
-	o = stats.min[f32]([f32(1.0), 3, 5, 7, 3])
+	assert stats.min[int](int_sample) == 1
+	assert stats.min[i64](i64_sample) == 1
+	o = stats.min[f32](f32_sample)
 	assert math.alike(o, 1.0)
 }
 
 fn test_max() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.max(data)
+	mut o := stats.max(positive_sample)
 	assert math.alike(o, 10.0)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.max(data)
+	o = stats.max(mixed_sign_sample)
 	assert math.alike(o, 67.31)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.max(data)
+	o = stats.max(wide_range_sample)
 	assert math.alike(o, 76.122)
 
 	// test for int, i64, f32 array
-	assert stats.max[int]([1, 2, 3, 1]) == 3
-	assert stats.max[i64]([i64(1), 2, 3, 1]) == 3
-	o = stats.max[f32]([f32(1.0), 3, 5, 7, 3])
+	assert stats.max[int](int_sample) == 3
+	assert stats.max[i64](i64_sample) == 3
+	o = stats.max[f32](f32_sample)
 	assert math.alike(o, 7.0)
 }
 
 fn test_minmax() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o_min, mut o_max := stats.minmax(data)
+	mut o_min, mut o_max := stats.minmax(positive_sample)
 	assert [o_min, o_max] == [2.7, 10.0]
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o_min, o_max = stats.minmax(data)
+	o_min, o_max = stats.minmax(mixed_sign_sample)
 	assert [o_min, o_max] == [-3.0, 67.31]
-	data = [12.0, 7.88, 76.122, 54.83]
-	o_min, o_max = stats.minmax(data)
+	o_min, o_max = stats.minmax(wide_range_sample)
 	assert [o_min, o_max] == [7.88, 76.122]
 
 	// test for int, i64, f32 array
-	o_min_int, o_max_int := stats.minmax[int]([1, 2, 3, 1])
+	o_min_int, o_max_int := stats.minmax[int](int_sample)
 	assert [o_min_int, o_max_int] == [1, 3]
-	o_min_i64, o_max_i64 := stats.minmax[i64]([i64(1), 2, 3, 1])
+	o_min_i64, o_max_i64 := stats.minmax[i64](i64_sample)
 	assert [o_min_i64, o_max_i64] == [i64(1), 3]
-	o_min_f32, o_max_f32 := stats.minmax[f32]([f32(1.0), 3, 5, 7, 3])
+	o_min_f32, o_max_f32 := stats.minmax[f32](f32_sample)
 	assert [o_min_f32, o_max_f32] == [f32(1.0), 7]
 }
 
 fn test_min_index() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.min_index(data)
+	mut o := stats.min_index(positive_sample)
 	assert o == 3
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.min_index(data)
+	o = stats.min_index(mixed_sign_sample)
 	assert o == 0
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.min_index(data)
+	o = stats.min_index(wide_range_sample)
 	assert o == 1
 
 	// test for int, i64, f32 array
-	assert stats.min_index[int]([1, 2, 3, 1]) == 0
-	assert stats.min_index[i64]([i64(1), 2, 3, 1]) == 0
-	assert stats.min_index[f32]([f32(1.0), 3, 5, 7, 3]) == 0
+	assert stats.min_index[int](int_sample) == 0
+	assert stats.min_index[i64](i64_sample) == 0
+	assert stats.min_index[f32](f32_sample) == 0
 }
 
 fn test_max_index() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.max_index(data)
+	mut o := stats.max_index(positive_sample)
 	assert o == 0
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.max_index(data)
+	o = stats.max_index(mixed_sign_sample)
 	assert o == 1
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.max_index(data)
+	o = stats.max_index(wide_range_sample)
 	assert o == 2
 
 	// test for int, i64, f32 array
-	assert stats.max_index[int]([1, 2, 3, 1]) == 2
-	assert stats.max_index[i64]([i64(1), 2, 3, 1]) == 2
-	assert stats.max_index[f32]([f32(1.0), 3, 5, 7, 3]) == 3
+	assert stats.max_index[int](int_sample) == 2
+	assert stats.max_index[i64](i64_sample) == 2
+	assert stats.max_index[f32](f32_sample) == 3
 }
 
 fn test_minmax_index() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o_min, mut o_max := stats.minmax_index(data)
+	mut o_min, mut o_max := stats.minmax_index(positive_sample)
 	assert [o_min, o_max] == [3, 0]
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o_min, o_max = stats.minmax_index(data)
+	o_min, o_max = stats.minmax_index(mixed_sign_sample)
 	assert [o_min, o_max] == [0, 1]
-	data = [12.0, 7.88, 76.122, 54.83]
-	o_min, o_max = stats.minmax_index(data)
+	o_min, o_max = stats.minmax_index(wide_range_sample)
 	assert [o_min, o_max] == [1, 2]
 
 	// test for int, i64, f32 array
-	o_min, o_max = stats.minmax_index[int]([1, 2, 3, 1])
+	o_min, o_max = stats.minmax_index[int](int_sample)
 	assert [o_min, o_max] == [0, 2]
-	o_min, o_max = stats.minmax_index[i64]([i64(1), 2, 3, 1])
+	o_min, o_max = stats.minmax_index[i64](i64_sample)
 	assert [o_min, o_max] == [0, 2]
-	o_min, o_max = stats.minmax_index[f32]([f32(1.0), 3, 5, 7, 3])
+	o_min, o_max = stats.minmax_index[f32](f32_sample)
 	assert [o_min, o_max] == [0, 3]
 }
 
 fn test_range() {
 	// Tests were also verified on Wolfram Alpha
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.range(data)
+	mut o := stats.range(positive_sample)
 	assert math.alike(o, 7.3)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.range(data)
+	o = stats.range(mixed_sign_sample)
 	assert math.alike(o, 70.31)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.range(data)
+	o = stats.range(wide_range_sample)
 	assert math.alike(o, 68.242)
 
 	// test for int, i64, f32 array
-	assert stats.range[int]([1, 2, 3, 1]) == 2
-	assert stats.range[i64]([i64(1), 2, 3, 1]) == 2
-	assert stats.range[f32]([f32(1.0), 3, 5, 7, 3]) == 6.0
+	assert stats.range[int](int_sample) == 2
+	assert stats.range[i64](i64_sample) == 2
+	assert stats.range[f32](f32_sample) == 6.0
 }
 
 fn test_covariance() {
@@ -463,22 +442,19 @@ fn test_covariance_ignores_unpaired_observations() {
 }
 
 fn test_lag1_autocorrelation() {
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.lag1_autocorrelation(data)
+	mut o := stats.lag1_autocorrelation(positive_sample)
 	mut e := 0.0
 	assert math.alike(o, -0.5542285481446095)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.lag1_autocorrelation(data)
+	o = stats.lag1_autocorrelation(mixed_sign_sample)
 	assert math.alike(o, -0.5102510654033415)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.lag1_autocorrelation(data)
+	o = stats.lag1_autocorrelation(wide_range_sample)
 	e = 0.10484450460892072
 	assert math.alike(o, e), diff(o, e)
 
 	// test for int, i64, f32 array
-	assert stats.lag1_autocorrelation[int]([1, 2, 3, 1]) == 0
-	assert stats.lag1_autocorrelation[i64]([i64(1), 2, 3, 1]) == 0
-	o = stats.lag1_autocorrelation[f32]([f32(1.0), 3, 5, 7, 3])
+	assert stats.lag1_autocorrelation[int](int_sample) == 0
+	assert stats.lag1_autocorrelation[i64](i64_sample) == 0
+	o = stats.lag1_autocorrelation[f32](f32_sample)
 	assert math.alike(o, 0.1975308507680893)
 }
 
@@ -487,44 +463,38 @@ fn diff(actual f64, expected f64) string {
 }
 
 fn test_kurtosis() {
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.kurtosis(data)
+	mut o := stats.kurtosis(positive_sample)
 	mut e := -1.0443212849233845
 	assert math.close(o, e), diff(o, e)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.kurtosis(data)
+	o = stats.kurtosis(mixed_sign_sample)
 	e = -0.6884953374814851
 	assert math.close(o, e), diff(o, e)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.kurtosis(data)
+	o = stats.kurtosis(wide_range_sample)
 	assert math.alike(o, -1.7323772836921467)
 
 	// test for int, i64, f32 array
-	assert stats.kurtosis[int]([1, 2, 3, 1]) == 1
-	assert stats.kurtosis[i64]([i64(1), 2, 3, 1]) == 1
-	o = stats.kurtosis[f32]([f32(1.0), 3, 5, 7, 3])
+	assert stats.kurtosis[int](int_sample) == 1
+	assert stats.kurtosis[i64](i64_sample) == 1
+	o = stats.kurtosis[f32](f32_sample)
 	e = -1.044378399848938
 	assert math.alike(o, e), diff(o, e)
 }
 
 fn test_skew() {
-	mut data := [10.0, 4.45, 5.9, 2.7]
-	mut o := stats.skew(data)
+	mut o := stats.skew(positive_sample)
 	mut e := 0.5754021106320453
 	assert math.veryclose(o, e), diff(o, e)
-	data = [-3.0, 67.31, 4.4, 1.89]
-	o = stats.skew(data)
+	o = stats.skew(mixed_sign_sample)
 	e = 1.1248733711136492
 	assert math.veryclose(o, e), diff(o, e)
-	data = [12.0, 7.88, 76.122, 54.83]
-	o = stats.skew(data)
+	o = stats.skew(wide_range_sample)
 	e = 0.19007911706827735
 	assert math.alike(o, e), diff(o, e)
 
 	// test for int, i64, f32 array
-	assert stats.skew[int]([1, 2, 3, 1]) == 2
-	assert stats.skew[i64]([i64(1), 2, 3, 1]) == 2
-	o = stats.skew[f32]([f32(1.0), 3, 5, 7, 3])
+	assert stats.skew[int](int_sample) == 2
+	assert stats.skew[i64](i64_sample) == 2
+	o = stats.skew[f32](f32_sample)
 	e = 0.27154541015625
 	assert math.alike(o, e), diff(o, e)
 }
