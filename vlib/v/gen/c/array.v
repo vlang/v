@@ -282,6 +282,21 @@ fn (mut g FlatGen) gen_array_equality_literal_arg(names []string, arg_idx int, a
 		|| !names.any(it in ['__v3_array_eq_raw', '__v3_array_eq_string', '__v3_array_eq_array']) {
 		return false
 	}
+	// The string equality helper only reads data and len during this call.
+	// Borrow the compound literal instead of allocating an unowned array buffer.
+	if g.tc.autofree_mode && '__v3_array_eq_string' in names && g.ccompiler != 'cplusplus'
+		&& node.children_count > 0 {
+		count := node.children_count
+		g.write('((Array){.len = ${count}, .data = (string[${count}]){')
+		for i in 0 .. count {
+			if i > 0 {
+				g.write(', ')
+			}
+			g.gen_expr_with_expected_type(g.a.child(&node, i), types.Type(types.String{}))
+		}
+		g.write('}})')
+		return true
+	}
 	if arr := array_like_type(g.usable_expr_type(arg_id)) {
 		g.gen_array_literal_value(node, arr.elem_type)
 		return true
