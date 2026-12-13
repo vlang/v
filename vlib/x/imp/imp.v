@@ -838,16 +838,25 @@ fn all_inputs(f Flow) []string {
 }
 
 // parse_depfile reads the Makefile-style dependency file written by a flow.
-// Only the part after the first colon on each logical line is used, which is
-// enough for the output of compiler -MD flags. Continuations and comments are
-// folded away; no recipe or variable expansion is supported.
+// Only the part after the target separator on each logical line is used, which
+// is enough for the output of compiler -MD flags. A Windows drive prefix like
+// `C:\` is part of the target, not the separator, and a doubled trailing
+// backslash is an escaped one rather than a continuation. Lines starting with
+// `#` are skipped; a line without a separator, or a file ending in an unfolded
+// continuation, is an error instead of a silently incomplete dependency list.
 fn parse_depfile(path string) ![]string {
 	content := os.read_file(path) or { return error('could not read depfile `${path}`') }
 	mut logical := []string{}
 	mut line := ''
 	for raw in content.split('\n') {
 		part := raw.trim_space()
-		if part.ends_with('\\') {
+		// An odd number of trailing backslashes continues the line: the last
+		// one is not itself escaped.
+		mut trailing := 0
+		for trailing < part.len && part[part.len - 1 - trailing] == `\\` {
+			trailing++
+		}
+		if trailing % 2 == 1 {
 			line += ' ' + part[..part.len - 1]
 			continue
 		}
@@ -855,21 +864,50 @@ fn parse_depfile(path string) ![]string {
 		line = ''
 	}
 	if line != '' {
-		logical << line
+		return error('depfile `${path}` ends with a line continuation')
 	}
 	mut paths := []string{}
 	for entry in logical {
-		colon := entry.index_u8(`:`)
-		if colon < 0 {
+		text := entry.trim_space()
+		if text == '' || text.starts_with('#') {
 			continue
 		}
-		for word in depfile_words(entry[colon + 1..]) {
+		colon := depfile_target_colon(text)
+		if colon < 0 {
+			return error('depfile line has no target separator: `${text}`')
+		}
+		for word in depfile_words(text[colon + 1..]) {
 			if word != '' && word !in paths {
 				paths << word
 			}
 		}
 	}
 	return paths
+}
+
+// depfile_target_colon returns the index of the colon separating the targets
+// of a depfile line from its dependencies, or -1. A colon after a drive letter
+// (`C:\` or `C:/`) belongs to the target path, and an escaped colon is a
+// literal one.
+fn depfile_target_colon(line string) int {
+	mut i := 0
+	for i < line.len {
+		b := line[i]
+		if b == `\\` {
+			i += 2
+			continue
+		}
+		if b == `:` {
+			after_word_start := i == 1 || (i > 1 && line[i - 2] in [` `, u8(9)])
+			drive := i > 0 && line[i - 1].is_letter() && after_word_start && i + 1 < line.len
+				&& line[i + 1] in [`\\`, `/`]
+			if !drive {
+				return i
+			}
+		}
+		i++
+	}
+	return -1
 }
 
 // depfile_words splits a Makefile dependency list, keeping escaped spaces and

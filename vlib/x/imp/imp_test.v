@@ -326,6 +326,47 @@ fn test_parse_depfile_gcc_output() {
 		'long_header_7.h', 'long_header_8.h', 'long_header_9.h', 'long_header_10.h']
 }
 
+// test_parse_depfile_windows_drive_target checks that the drive prefix of a
+// target is not mistaken for the target separator, which would make the target
+// itself a dependency.
+fn test_parse_depfile_windows_drive_target() {
+	sandbox('depfile_drive')
+	os.write_file('out.d', 'C:\\build\\out.o: C:\\src\\a.c C:\\src\\b.h\n')!
+	assert parse_depfile('out.d')! == ['C:\\src\\a.c', 'C:\\src\\b.h']
+}
+
+// test_parse_depfile_escaped_trailing_backslash checks that a path ending in a
+// backslash, written doubled, ends its line instead of continuing it.
+fn test_parse_depfile_escaped_trailing_backslash() {
+	sandbox('depfile_trailing')
+	os.write_file('out.d', 'out.o: C:\\src\\dir\\\\\nnext.o: next.c\n')!
+	assert parse_depfile('out.d')! == ['C:\\src\\dir\\', 'next.c']
+}
+
+// test_parse_depfile_rejects_a_line_without_a_separator checks that a
+// malformed depfile fails instead of silently dropping dependencies.
+fn test_parse_depfile_rejects_a_line_without_a_separator() {
+	sandbox('depfile_no_separator')
+	os.write_file('out.d', 'header.h\n')!
+	parse_depfile('out.d') or {
+		assert err.msg().contains('no target separator')
+		return
+	}
+	assert false
+}
+
+// test_parse_depfile_rejects_a_dangling_continuation checks that a truncated
+// last line fails instead of being trusted as a complete dependency list.
+fn test_parse_depfile_rejects_a_dangling_continuation() {
+	sandbox('depfile_dangling')
+	os.write_file('out.d', 'out.o: a.c \\')!
+	parse_depfile('out.d') or {
+		assert err.msg().contains('continuation')
+		return
+	}
+	assert false
+}
+
 // test_missing_depfile_state_forces_rebuild checks that losing the cached
 // discovered inputs makes an mtime flow rebuild instead of skipping, even when
 // its output is newer than its declared inputs.
