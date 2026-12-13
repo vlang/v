@@ -171,12 +171,10 @@ fn read_geom_meta(name string) (int, int, Options) {
 	return p[0].int(), p[1].int(), opts
 }
 
-fn check_geom_golden(name string, base string) ! {
-	data := read_golden(base, 'webp')!
-	defer {
-		// The fixture bytes belong to this comparison.
-		unsafe { data.free() }
-	}
+const geom_rgb_input = read_golden('lossless_rgb_8', 'webp') or { panic(err) }
+const geom_odd_input = read_golden('lossless_odd_dims_8', 'webp') or { panic(err) }
+
+fn check_geom_golden(name string, data []u8) ! {
 	want := read_golden(name, 'rgba')!
 	w, h, opts := read_geom_meta(name)
 	got := decode_with(data, opts) or {
@@ -189,47 +187,52 @@ fn check_geom_golden(name string, base string) ! {
 }
 
 fn test_geom_rgb_shrink() ! {
-	check_geom_golden('geom_rgb_shrink', 'lossless_rgb_8')!
+	check_geom_golden('geom_rgb_shrink', geom_rgb_input)!
 }
 
 fn test_geom_rgb_expand() ! {
-	check_geom_golden('geom_rgb_expand', 'lossless_rgb_8')!
+	check_geom_golden('geom_rgb_expand', geom_rgb_input)!
 }
 
 fn test_geom_rgb_aspect() ! {
-	check_geom_golden('geom_rgb_aspect', 'lossless_rgb_8')!
+	check_geom_golden('geom_rgb_aspect', geom_rgb_input)!
 }
 
 fn test_geom_rgb_crop() ! {
-	check_geom_golden('geom_rgb_crop', 'lossless_rgb_8')!
+	check_geom_golden('geom_rgb_crop', geom_rgb_input)!
 }
 
 fn test_geom_rgb_crop_scale() ! {
-	check_geom_golden('geom_rgb_crop_scale', 'lossless_rgb_8')!
+	check_geom_golden('geom_rgb_crop_scale', geom_rgb_input)!
 }
 
 fn test_geom_rgb_identity() ! {
-	check_geom_golden('geom_rgb_identity', 'lossless_rgb_8')!
+	check_geom_golden('geom_rgb_identity', geom_rgb_input)!
 }
 
 fn test_geom_rgb_tiny() ! {
-	check_geom_golden('geom_rgb_tiny', 'lossless_rgb_8')!
+	check_geom_golden('geom_rgb_tiny', geom_rgb_input)!
 }
 
 fn test_geom_rgb_w2() ! {
-	check_geom_golden('geom_rgb_w2', 'lossless_rgb_8')!
+	check_geom_golden('geom_rgb_w2', geom_rgb_input)!
 }
 
 fn test_geom_odd_shrink() ! {
-	check_geom_golden('geom_odd_shrink', 'lossless_odd_dims_8')!
+	check_geom_golden('geom_odd_shrink', geom_odd_input)!
 }
 
 fn test_geom_odd_expand() ! {
-	check_geom_golden('geom_odd_expand', 'lossless_odd_dims_8')!
+	check_geom_golden('geom_odd_expand', geom_odd_input)!
 }
 
 fn test_geom_alpha_scale() ! {
-	check_geom_golden('geom_alpha_scale', 'lossy_alpha_8')!
+	data := read_golden('lossy_alpha_8', 'webp')!
+	defer {
+		// The fixture bytes belong to this comparison.
+		unsafe { data.free() }
+	}
+	check_geom_golden('geom_alpha_scale', data)!
 }
 
 fn expect_geom_fail(data []u8, opts Options, label string) ! {
