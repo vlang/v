@@ -1,4 +1,4 @@
-import rand
+import encoding.hex
 
 interface VariadicValue {}
 
@@ -38,8 +38,9 @@ fn test_variadic_interface_array_variable_with_additional_args() {
 }
 
 fn test_variadic_interface_array_result_with_additional_args() ! {
-	for _ in 0 .. 3 {
-		bytes := rand.bytes(16)!
+	for encoded in ['00000000000000000000000000000000', 'ffeeddccbbaa99887766554433221100',
+		'00112233445566778899aabbccddeeff'] {
+		bytes := hex.decode(encoded)!
 		got := variadic_capture(bytes, 'tail')
 		assert got.len == 2
 		assert got[0] as []u8 == bytes

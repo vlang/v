@@ -26,6 +26,8 @@ fn test_every_level_round_trips() {
 		// Each case owns its input buffer.
 		unsafe { data.free() }
 	}
+	// The map owns its keys and backing storage.
+	unsafe { cases.free() }
 }
 
 fn test_level_zero_stores() {
@@ -229,14 +231,39 @@ fn check_lengths(mut c Compressor, freq []u32, max_len int, mut lens []int) {
 	}
 }
 
+fn new_huffman_length_test_compressor() Compressor {
+	return Compressor{
+		hl_keys:   []u64{cap: num_litlen_codes}
+		hl_weight: []u64{cap: 2 * num_litlen_codes}
+		hl_parent: []int{len: 2 * num_litlen_codes}
+		hl_count:  []int{len: max_code_bits + 2}
+	}
+}
+
+fn (c &Compressor) free_huffman_length_test_buffers() {
+	// The length tests own the four Huffman scratch buffers.
+	unsafe {
+		c.hl_keys.free()
+		c.hl_weight.free()
+		c.hl_parent.free()
+		c.hl_count.free()
+	}
+}
+
 fn test_length_limiting_keeps_the_code_complete() {
-	mut c := new_compressor(6)!
+	mut c := new_huffman_length_test_compressor()
 	// These precode frequencies made the former repair, which counted
 	// clamped leaves instead of the Kraft sum, produce an over-subscribed
 	// code (sum 129/128) that zlib rejects.
 	freq := [u32(34), 1, 6, 5, 13, 4, 5, 6, 130, 1, 24, 14, 1, 6, 1, 11, 14, 26, 10]
 	mut lens := []int{len: freq.len}
 	check_lengths(mut c, freq, max_precode_bits, mut lens)
+	// The test owns both arrays, and the check only borrows them.
+	unsafe {
+		freq.free()
+		lens.free()
+	}
+	c.free_huffman_length_test_buffers()
 }
 
 fn test_length_limiting_on_skewed_frequencies() {
@@ -248,7 +275,7 @@ fn test_length_limiting_on_skewed_frequencies() {
 	for i in 2 .. fib.len {
 		fib[i] = fib[i - 1] + fib[i - 2]
 	}
-	mut c := new_compressor(6)!
+	mut c := new_huffman_length_test_compressor()
 	mut wide_lens := []int{len: num_litlen_codes}
 	mut state := u32(7)
 	for n in [19, 30] {
@@ -269,7 +296,19 @@ fn test_length_limiting_on_skewed_frequencies() {
 			}
 			check_lengths(mut c, wide, max_code_bits, mut wide_lens)
 		}
+		// These buffers are shared by the permutations of this size.
+		unsafe {
+			freq.free()
+			pre_lens.free()
+			wide.free()
+		}
 	}
+	// Both sizes share the sequence and the wide code-length buffer.
+	unsafe {
+		fib.free()
+		wide_lens.free()
+	}
+	c.free_huffman_length_test_buffers()
 }
 
 fn test_zlib_header_carries_the_level_and_a_valid_check() {

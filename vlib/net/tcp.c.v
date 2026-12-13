@@ -738,7 +738,13 @@ pub fn (mut s TcpSocket) set_dualstack(on bool) ! {
 }
 
 fn (mut s TcpSocket) set_default_options(af AddrFamily) ! {
-	s.set_option_int(.reuse_addr, 1)!
+	// SO_REUSEADDR lets a listener rebind a port with connections in TIME_WAIT.
+	// On Windows it also lets a socket bind an address and port that another
+	// socket is already listening on, so a second listener would succeed. Windows
+	// rebinds recently used addresses without it, so leave it unset there (as Go does).
+	$if !windows {
+		s.set_option_int(.reuse_addr, 1)!
+	}
 
 	// At the socket level to ignore the exception signal (usually SIGNPIPE).
 	// In Linux, instead of using set_option(), specify the C.MSG_NOSIGNAL flag in c.send().

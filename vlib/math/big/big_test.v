@@ -750,13 +750,14 @@ fn test_addition() {
 
 const sign_operand_start = -10
 const sign_operands = []big.Integer{len: 20, init: big.integer_from_int(sign_operand_start + index)}
+const sign_result_start = 2 * sign_operand_start
+// Covers every native sum and remainder produced by the signed fixtures.
+const sign_result_text = []string{len: 2 * sign_operands.len - 1, init: (sign_result_start + index).str()}
 
 fn test_add_sign() {
 	for i, big_a in sign_operands {
-		a := sign_operand_start + i
 		for j, big_b in sign_operands {
-			b := sign_operand_start + j
-			assert (big_a + big_b).str() == (a + b).str()
+			assert (big_a + big_b).str() == sign_result_text[i + j], 'operands: ${sign_operand_start + i}, ${sign_operand_start + j}'
 		}
 	}
 }
@@ -806,7 +807,7 @@ fn test_mod_sign() {
 			if b == 0 {
 				continue
 			}
-			assert (big_a % big_b).str() == (a % b).str()
+			assert (big_a % big_b).str() == sign_result_text[(a % b) - sign_result_start]
 		}
 	}
 }

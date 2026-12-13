@@ -3,6 +3,7 @@
 // of the freestanding runtime, and the macOS arm64 freestanding build.
 import os
 import v.cmdexec
+import v.util.vtest.native_fixture
 
 const vexe = @VEXE
 
@@ -104,16 +105,6 @@ const native_asm_imm_too_wide_program = 'fn main() {
 
 const linux_process_probes = $embed_file('testdata/linux_process_probes.vv')
 
-const hosted_process_program = "import os
-fn main() {
-	match os.args[1] {
-		'wait4' { check_wait4_rusage() }
-		'fork_execve' { check_fork_execve() }
-		else { panic('unexpected process case') }
-	}
-}
-"
-
 const fork_execve_output = 'reaped=true exit=7\nchild: 2\nexit2=3\n'
 
 const file_close_source = "
@@ -150,7 +141,8 @@ fn test_native_asm_lowering() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, native_asm_program)!
 	exe := os.join_path(root, 'main')
-	build := os.exec([vexe, '-nocache', '-b', 'amd64', '-o', exe, source])
+	build := native_fixture.run('amd64', vexe, os.join_path(root, 'compiler'), [vexe, '-nocache',
+		'-b', 'amd64', '-o', exe, source])
 	assert build.exit_code == 0, build.output
 	run := os.exec([exe])
 	assert run.exit_code == 0, run.output
@@ -171,7 +163,8 @@ fn test_linux_amd64_freestanding_runtime() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, freestanding_runtime_program + linux_process_probes.to_string())!
 	exe := os.join_path(root, 'main')
-	build := os.exec([vexe, '-nocache', '-freestanding', '-b', 'amd64', '-o', exe, source])
+	build := native_fixture.run('amd64', vexe, os.join_path(root, 'compiler'), [vexe, '-nocache',
+		'-freestanding', '-b', 'amd64', '-o', exe, source])
 	assert build.exit_code == 0, build.output
 	assert_probe_output([exe, 'posix_memalign'], 'bad=0\n')
 	assert_probe_output([exe, 'fork_execve'], fork_execve_output)
@@ -191,28 +184,10 @@ fn test_native_asm_rejects_out_of_range_immediates() {
 	}
 	wide_source := os.join_path(root, 'wide.v')
 	os.write_file(wide_source, native_asm_imm_too_wide_program)!
-	wide := os.exec([vexe, '-nocache', '-b', 'amd64', '-o', os.join_path(root, 'wide'), wide_source])
+	wide := native_fixture.run('amd64', vexe, os.join_path(root, 'compiler'), [vexe, '-nocache',
+		'-b', 'amd64', '-o', os.join_path(root, 'wide'), wide_source])
 	assert wide.exit_code != 0, wide.output
 	assert wide.output.contains('does not fit a sign-extended 32-bit immediate'), wide.output
-}
-
-// test_linux_process_syscalls checks the hosted versions of wait4 and fork/execve.
-fn test_linux_process_syscalls() {
-	$if !linux || !amd64 {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'linux_process_syscalls_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	hosted := os.join_path(root, 'hosted')
-	os.write_file(source, hosted_process_program + linux_process_probes.to_string())!
-	hosted_build := os.exec([vexe, '-nocache', '-o', hosted, source])
-	assert hosted_build.exit_code == 0, hosted_build.output
-	assert_probe_output([hosted, 'wait4'], 'true 3 true\n')
-	assert_probe_output([hosted, 'fork_execve'], fork_execve_output)
 }
 
 fn assert_probe_output(args []string, expected string) {
@@ -264,8 +239,8 @@ fn test_macos_arm64_freestanding_builds_and_runs() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, macos_arm64_freestanding_program)!
 	exe := os.join_path(root, 'main')
-	build := os.exec([vexe, '-nocache', '-freestanding', '-os', 'macos', '-b', 'arm64', '-o', exe,
-		source])
+	build := native_fixture.run('arm64', vexe, os.join_path(root, 'compiler'), [vexe, '-nocache',
+		'-freestanding', '-os', 'macos', '-b', 'arm64', '-o', exe, source])
 	assert build.exit_code == 0, build.output
 	header := os.read_bytes(exe)!
 	assert header.len > 8

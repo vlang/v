@@ -64,7 +64,10 @@ fn new_vschannel_pooled_transport(host string, port int, validate bool, alpn_pro
 		wire := alpn_wire(alpn_protocols)
 		C.vschannel_set_alpn(&t.ctx, &char(wire.data), wire.len)
 	}
-	if C.vschannel_h2_connect(&t.ctx, port, host.to_wide()) != 0 {
+	wide_host := host.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wide_host) } }
+	if C.vschannel_h2_connect(&t.ctx, port, wide_host) != 0 {
 		err_code := C.vschannel_last_error(&t.ctx)
 		C.vschannel_cleanup(&t.ctx)
 		if err_code != 0 {
@@ -77,10 +80,8 @@ fn new_vschannel_pooled_transport(host string, port int, validate bool, alpn_pro
 }
 
 // set_timeouts (re)applies the pooled connection's socket-level read/write
-// timeouts and write()'s stall budget together. Unlike mbedTLS/OpenSSL (one
-// shared duration field reused for both directions' internal retry loop,
-// needing widen-then-restore around every write -- see h2_pooled_transport.v),
-// SO_RCVTIMEO/SO_SNDTIMEO are independent Winsock options that stay in effect
+// timeouts and write()'s stall budget together. SO_RCVTIMEO/SO_SNDTIMEO are
+// independent Winsock options that stay in effect
 // until changed again. Called once at dial time with the caller's intended
 // timeouts, and again by h2_dial_probe_vschannel when repurposing a probe
 // connection dialed for h2 (short poll reads, long write stall) for h1
@@ -175,9 +176,19 @@ fn (mut t VSchannelPooledTransport) write(buf []u8) !int {
 	n := C.vschannel_write(&t.ctx, &char(buf.data), buf.len)
 	t.io_mu.unlock()
 	if n < 0 {
-		return error('http: vschannel_write failed')
+		return vschannel_write_error(&t.ctx)
 	}
 	return n
+}
+
+// vschannel_write_error describes a failed vschannel_write on `ctx`. A send that
+// ran past the socket's SO_SNDTIMEO (vschannel_set_io_timeouts) reports a timeout,
+// as the other TLS backends do for their write timeout.
+fn vschannel_write_error(ctx &C.TlsContext) IError {
+	if C.vschannel_last_error(ctx) == int(net.WsaError.wsaetimedout) {
+		return error_with_code('http: vschannel write timed out', net.err_timed_out_code)
+	}
+	return error('http: vschannel_write failed')
 }
 
 // close tears the underlying SChannel connection down, holding io_mu across

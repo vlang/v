@@ -2,7 +2,16 @@ import hash.crc32
 import encoding.hex
 
 const reflected_test_polys = [crc32.ieee, crc32.crc32c, crc32.crc32k, crc32.crc32q_reflected]
-const reflected_test_tables = reflected_test_polys.map(crc32.new(it))
+const ieee_test_table = crc32.new(crc32.ieee)
+const crc32c_test_table = crc32.new(crc32.crc32c)
+const reflected_test_tables = [ieee_test_table, crc32c_test_table, crc32.new(crc32.crc32k),
+	crc32.new(crc32.crc32q_reflected)]
+
+@[inline]
+fn crc32_fixture_bytes(text string) []u8 {
+	// The checksum functions only read this view of the fixture.
+	return unsafe { text.str.vbytes(text.len) }
+}
 
 fn sum_for_reflected_poly(poly u32, data []u8) u32 {
 	return match poly {
@@ -40,51 +49,49 @@ fn assert_reflected_poly_paths_match(poly u32, data []u8, checksum u32) {
 }
 
 fn test_hash_crc32() {
-	b1 := 'testing crc32'.bytes()
+	b1 := crc32_fixture_bytes('testing crc32')
 	sum1 := crc32.sum(b1)
 	assert sum1 == u32(1212124400)
 	assert sum1.hex() == '483f8cf0'
 
-	c := crc32.new(crc32.ieee)
-	b2 := 'testing crc32 again'.bytes()
-	sum2 := c.checksum(b2)
+	b2 := crc32_fixture_bytes('testing crc32 again')
+	sum2 := ieee_test_table.checksum(b2)
 	assert sum2 == u32(1420327025)
 	assert sum2.hex() == '54a87871'
 }
 
 fn test_hash_crc32_variants() {
-	data := '123456789'.bytes()
-	for poly in reflected_test_polys {
+	data := crc32_fixture_bytes('123456789')
+	for index, poly in reflected_test_polys {
 		expected := expected_reflected_crc_123456789(poly)
 		assert sum_for_reflected_poly(poly, data) == expected
-		assert_reflected_poly_paths_match(poly, data, crc32.new(poly).checksum(data))
+		assert_reflected_poly_paths_match(poly, data, reflected_test_tables[index].checksum(data))
 	}
 }
 
 fn test_hash_crc32q_standard() {
-	data := '123456789'.bytes()
+	data := crc32_fixture_bytes('123456789')
 	assert crc32.sum_crc32q(data) == u32(0x3010bf7f)
 	assert crc32.sum_with_poly(crc32.crc32q, data) == u32(0x3010bf7f)
-	assert crc32.sum_crc32q('a'.bytes()) == u32(0xd1112b6b)
+	assert crc32.sum_crc32q(crc32_fixture_bytes('a')) == u32(0xd1112b6b)
 }
 
 fn test_hash_crc32_update() {
-	data := '123456789'.bytes()
+	data := crc32_fixture_bytes('123456789')
 	part1 := data[..4]
 	part2 := data[4..]
 
-	c := crc32.new(crc32.ieee)
 	mut acc := u32(0)
-	acc = c.update(acc, part1)
-	acc = c.update(acc, part2)
+	acc = ieee_test_table.update(acc, part1)
+	acc = ieee_test_table.update(acc, part2)
 
-	assert acc == c.checksum(data)
+	assert acc == ieee_test_table.checksum(data)
 	assert acc.hex() == 'cbf43926'
 }
 
 fn test_hash_crc32_edge_cases() {
-	empty := ''.bytes()
-	one := 'a'.bytes()
+	empty := crc32_fixture_bytes('')
+	one := crc32_fixture_bytes('a')
 	for poly in reflected_test_polys {
 		assert sum_for_reflected_poly(poly, empty) == u32(0)
 		assert sum_for_reflected_poly(poly, one) == expected_reflected_crc_a(poly)
@@ -93,7 +100,7 @@ fn test_hash_crc32_edge_cases() {
 }
 
 fn test_hash_crc32_sum_with_poly() {
-	data := 'variant helper'.bytes()
+	data := crc32_fixture_bytes('variant helper')
 	for index, poly in reflected_test_polys {
 		c := reflected_test_tables[index]
 		assert_reflected_poly_paths_match(poly, data, c.checksum(data))
@@ -102,14 +109,14 @@ fn test_hash_crc32_sum_with_poly() {
 }
 
 fn test_hash_crc32_sum_with_poly_custom() {
-	data := 'custom poly checksum'.bytes()
+	data := crc32_fixture_bytes('custom poly checksum')
 	poly := u32(0xa833982b)
 
 	assert crc32.sum_with_poly(poly, data) == crc32.new(poly).checksum(data)
 }
 
 fn test_hash_crc32_all_polys_consistent() {
-	data := 'all polys consistent'.bytes()
+	data := crc32_fixture_bytes('all polys consistent')
 	part1 := data[..7]
 	part2 := data[7..]
 
@@ -127,10 +134,11 @@ fn test_hash_crc32_all_polys_consistent() {
 }
 
 fn test_hash_crc32_streaming_chunk_sizes() {
-	data := ('streaming data block '.repeat(64)).bytes()
+	text := 'streaming data block '.repeat(64)
+	data := crc32_fixture_bytes(text)
 	for c in reflected_test_tables {
 		expected := c.checksum(data)
-		for chunk_size in [1, 2, 3, 5, 7, 16, 31, 64, 128] {
+		for chunk_size in [1, 2, 3, 5, 7, 16, 31, 64, 128]! {
 			mut state := ~u32(0)
 			mut start := 0
 			for start < data.len {
@@ -144,16 +152,14 @@ fn test_hash_crc32_streaming_chunk_sizes() {
 }
 
 fn test_hash_crc32_update_state() {
-	data := 'stateful streaming'.bytes()
+	data := crc32_fixture_bytes('stateful streaming')
 	part1 := data[..5]
 	part2 := data[5..]
-	c := crc32.new(crc32.crc32c)
-
 	mut state := ~u32(0)
-	state = c.update_state(state, part1)
-	state = c.update_state(state, part2)
+	state = crc32c_test_table.update_state(state, part1)
+	state = crc32c_test_table.update_state(state, part2)
 
-	assert ~state == c.checksum(data)
+	assert ~state == crc32c_test_table.checksum(data)
 }
 
 fn test_crc32q_aixm_codewords() ! {

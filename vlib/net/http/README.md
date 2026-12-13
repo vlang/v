@@ -408,8 +408,11 @@ new streams, lets active streams finish, and stops its reader when idle.
 If a non-idempotent request fails after transmission starts, the client returns an error
 without replaying it: a missing response does not prove that the server ignored the request.
 The error retains the underlying failure's message and code. In particular, read timeouts use
-`net.err_timed_out_code` for both GET and POST, including with the mbedTLS backend; the internal
+`net.err_timed_out_code` for both GET and POST, including with the mbedTLS backend. The internal
 decision to suppress retries does not replace that code.
+The outer request loop retries unpooled requests (including requests through a proxy)
+only for idempotent methods. For HTTP/1.1, setting `max_retries` to `0` sends the
+initial request without replaying a failed exchange.
 
 ### Windows TLS handshake compatibility
 
