@@ -104,6 +104,7 @@ mut:
 	node_files           map[int]string
 	sources              map[string]string
 	modules              map[string]string
+	abs_modules          map[string]bool
 	structs              map[string]map[string]StructField
 	method_targets       map[int]string
 	uses_arrays          bool
@@ -162,12 +163,19 @@ pub fn generate(file string, source string, word_bits int) !Program {
 		word_bits: word_bits
 	}
 	g.collect_structs(true, map[int][]string{})!
+	abs_decl := g.standard_abs_decl()
 	for raw_id in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw_id))
 		for id in a.children_of(file_node) {
 			node := a.node(id)
 			match node.kind {
 				.module_decl, .struct_decl {}
+				.c_fn_decl {
+					if id != abs_decl {
+						return g.failure(node, 'unsupported C declaration')
+					}
+					g.abs_modules[''] = true
+				}
 				.fn_decl {
 					if node.value in g.functions {
 						return g.failure(node, 'duplicate function `${node.value}`')
@@ -429,7 +437,11 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	if lhs.kind != .ident || lhs.value == '_' {
 		return g.failure(lhs, 'assignment requires a local variable')
 	}
-	value := g.expression(g.a.child(node, 1), mut state)!
+	value := if node.kind == .decl_assign {
+		g.size_or_value(g.a.child(node, 1), mut state)!
+	} else {
+		g.expression(g.a.child(node, 1), mut state)!
+	}
 	if value.typ == .void { return g.failure(node, 'cannot assign a void expression') }
 	if node.kind == .decl_assign {
 		if lhs.value in state.bindings {

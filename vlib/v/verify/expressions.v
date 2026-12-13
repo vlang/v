@@ -104,6 +104,11 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 2 {
 				return g.failure(node, 'unsupported binary expression')
 			}
+			if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
+				left := g.size_or_value(g.a.child(node, 0), mut state)!
+				right := g.size_or_value(g.a.child(node, 1), mut state)!
+				return g.binary(node, node.op, left, right, mut state)
+			}
 			left := g.expression(g.a.child(node, 0), mut state)!
 			if node.op in [.logical_and, .logical_or] {
 				if left.typ != .boolean {
@@ -127,6 +132,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		}
 		.call {
 			callee := g.a.child_node(node, 0)
+			if g.is_abs_call(callee) { return g.c_abs(node, mut state) }
 			if callee.kind == .ident && scalar_cast_name(callee.value) && node.children_count == 2 {
 				return g.cast(node, g.a.child(node, 1), g.scalar(callee, callee.value)!, mut state)
 			}

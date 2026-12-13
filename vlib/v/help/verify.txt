@@ -17,6 +17,10 @@ Options:
                       Cache keys include solver identity, query, and limits.
   --allow-skips       Permit success for a checked subset. Skips stay visible.
                       An entirely skipped selection never succeeds.
+  --check-c-backend   Compare one unsigned bitwise function in module main
+                      with the emitted C. Use a single file, uniform u32 or
+                      u64 parameters and result, and one return expression
+                      using parameters, parentheses, ~, &, ^ and |.
   --emit-smt FILE     Write independent queries with expected-answer comments.
                       Existing files are never overwritten.
   --help              Show command-line help.
@@ -31,6 +35,9 @@ mutable field updates and immutable receiver methods. Up to 64 value-returning
 method calls can be expanded per function. Conditional loops use leading
 assertions such as assert i <= limit, 'invariant' to prove entry and preservation.
 Supported constant initializers are checked lazily in their defining module.
+Scalar sizeof works in comparisons, integer casts and local declarations.
+Declare fn C.abs(x i32) i32 once in a .c.v file to use the standard library
+model. The verifier checks that its argument differs from min_i32.
 
 Contracts use Boolean expressions after the function signature:
   requires index >= 0 && index < values.len
@@ -49,7 +56,7 @@ entire file. Unsupported function bodies, including unreachable code, are
 skipped together with callers. Literal ranges share a 64-step expansion
 budget. Loop termination, break, continue, decreases clauses, old(),
 mutable receivers, mutable containers, heap reasoning, option/result types, generics,
-floating-point proofs, unsafe, and compile-time code remain unsupported.
+floating-point proofs, unsafe, and other compile-time code remain unsupported.
 Conditional/duplicate backend declarations are skipped. Semantic compiler
 directives block proofs for the containing module.
 
