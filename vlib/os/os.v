@@ -396,14 +396,19 @@ pub fn dir(path string) string {
 	if path == '' {
 		return '.'
 	}
-	pos := last_separator_index(path, path.len, backslash_separates(path))
+	bslash_separates := backslash_separates(path)
+	pos := last_separator_index(path, path.len, bslash_separates)
 	if pos == -1 {
 		return '.'
 	}
-	if pos == 0 {
+	mut end := pos
+	for end > 0 && (path[end - 1] == fslash || (bslash_separates && path[end - 1] == bslash)) {
+		end--
+	}
+	if end == 0 {
 		return path[..1]
 	}
-	return path[..pos]
+	return path[..end]
 }
 
 // base returns the last element of path.
