@@ -13690,6 +13690,9 @@ fn (mut t Transformer) heap_fixed_array_view_params(fn_node flat.Node, param_typ
 		if !t.is_fixed_array_type(typ_source_id) && !t.heapable_value_type(typ_source_id_8) {
 			continue
 		}
+		// Entry statements bypass ordinary declaration lowering. Report this copy
+		// at the original parameter before replacing it with its ABI name.
+		t.warn_alloc(param, param_id, param.pos, 'by-value parameter moved to the heap')
 		abi_name := t.new_temp(if t.is_fixed_array_type(typ_source_id) {
 			'fixed_array_value_param'
 		} else {
