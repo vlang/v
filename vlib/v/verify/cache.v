@@ -184,7 +184,9 @@ fn (cache ProofCache) store_proof(executable string) ! {
 	// a complete record atomically. Concurrent identical writers are harmless.
 	temporary := os.join_path(cache.directory, '${cache.key}.${rand.uuid_v4()}.tmp')
 	defer { os.rm(temporary) or {} }
-	mut file := os.open_file(temporary, 'wx', 0o600)!
+	// Binary mode: a Windows text-mode write turns each `\n` into `\r\n`, and
+	// contains_proof then rejects the record because its size is not exact.
+	mut file := os.open_file(temporary, 'wbx', 0o600)!
 	defer { file.close() }
 	record := cache.record()
 	if file.write_string(record)! != record.len {
@@ -195,5 +197,11 @@ fn (cache ProofCache) store_proof(executable string) ! {
 	if existing := os.lstat(cache.path()) {
 		if existing.get_filetype() != .regular { return }
 	}
-	os.rename(temporary, cache.path())!
+	$if windows {
+		// `os.rename` never replaces an existing file on Windows, so an invalid record
+		// (such as one an older build wrote with CRLF) would block the cache for good.
+		windows_replace_proof_file(temporary, cache.path())!
+	} $else {
+		os.rename(temporary, cache.path())!
+	}
 }
