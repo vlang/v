@@ -28,19 +28,6 @@ fn testsuite_begin() {
 	os.write_file(os.join_path(root, 'reload.html'), '<p>@title</p>')!
 	os.write_file(os.join_path(root, 'pinned.html'), '<em>@title</em>')!
 	os.write_file(os.join_path(root, 'path_alias.html'), '<section>@title</section>')!
-	os.write_file(os.join_path(root, 'custom.page'), '<article>@title</article>')!
-	os.write_file(os.join_path(root, 'custom.note'), 'Note: @body')!
-	os.write_file(os.join_path(root, 'override.html'), '<div>\n @title\n</div>')!
-	os.write_file(os.join_path(root, 'custom.view'), '<section>@title</section>')!
-	os.write_file(os.join_path(root, 'custom.mail'), 'Subject: @title')!
-	os.write_file(os.join_path(root, 'auto.fragment'), '<aside>@title</aside>')!
-	os.write_file(os.join_path(root, 'auto.message'), 'Auto: @title')!
-	os.write_file(os.join_path(root, 'bad.path'), '<p>@title</p>')!
-	os.write_file(os.join_path(root, 'extensions.json'), '{"html":[".view"],"text":["mail"]}')!
-	os.write_file(os.join_path(root, default_extension_config_filename),
-		'{"html":[".fragment"],"text":[".message"]}')!
-	os.write_file(os.join_path(root, 'invalid_extensions.json'),
-		'{"html":["../bad"],"text":["bad/value",".message"]}')!
 }
 
 fn testsuite_end() {
@@ -331,9 +318,13 @@ fn test_xml_template_uses_html_rendering_mode() {
 	assert rendered == '<feed><title>&lt;escaped&gt;</title></feed>\n'
 }
 
+fn extension_fixture_dir() string {
+	return os.join_path(@DIR, 'testdata', 'extensions')
+}
+
 fn test_custom_template_extension_map() {
 	mut manager := initialize(
-		template_dir:        dtm2_test_root()
+		template_dir:        extension_fixture_dir()
 		template_extensions: {
 			'.page': TemplateType.html
 			'note':  TemplateType.text
@@ -353,7 +344,7 @@ fn test_custom_template_extension_map() {
 
 fn test_custom_template_extension_map_can_override_builtin_mapping() {
 	mut manager := initialize(
-		template_dir:        dtm2_test_root()
+		template_dir:        extension_fixture_dir()
 		compress_html:       true
 		template_extensions: {
 			'.html': TemplateType.text
@@ -368,8 +359,8 @@ fn test_custom_template_extension_map_can_override_builtin_mapping() {
 
 fn test_json_extension_config_file() {
 	mut manager := initialize(
-		template_dir:          dtm2_test_root()
-		extension_config_file: os.join_path(dtm2_test_root(), 'extensions.json')
+		template_dir:          extension_fixture_dir()
+		extension_config_file: os.join_path(extension_fixture_dir(), 'extensions.json')
 	)
 	placeholders := {
 		'title': '<Config>'
@@ -382,7 +373,7 @@ fn test_json_extension_config_file() {
 
 fn test_default_json_extension_config_file_is_loaded_from_template_dir() {
 	mut manager := initialize(
-		template_dir:  dtm2_test_root()
+		template_dir:  extension_fixture_dir()
 		compress_html: false
 	)
 	placeholders := {
@@ -396,8 +387,8 @@ fn test_default_json_extension_config_file_is_loaded_from_template_dir() {
 
 fn test_invalid_json_extension_entries_are_ignored() {
 	mut manager := initialize(
-		template_dir:          dtm2_test_root()
-		extension_config_file: os.join_path(dtm2_test_root(), 'invalid_extensions.json')
+		template_dir:          extension_fixture_dir()
+		extension_config_file: os.join_path(extension_fixture_dir(), 'invalid_extensions.json')
 		compress_html:         false
 	)
 	placeholders := {
