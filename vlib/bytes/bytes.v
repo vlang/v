@@ -355,7 +355,9 @@ pub fn clone(b []u8) []u8 {
 	return b.clone()
 }
 
-// split_after splits s after each instance of sep.
+// split_after splits s after each instance of sep. Unlike Go's
+// bytes.SplitAfter, an empty sep returns the whole slice instead of splitting
+// it into its UTF-8 sequences.
 pub fn split_after(s []u8, sep []u8) [][]u8 {
 	if sep.len == 0 {
 		return [s.clone()]
@@ -380,12 +382,14 @@ pub fn split_after(s []u8, sep []u8) [][]u8 {
 }
 
 // fields splits b around runs of ASCII whitespace, returning a slice of
-// subslices of b. Mirrors Go's bytes.Fields.
+// subslices of b. Unlike Go's bytes.Fields, Unicode whitespace (e.g. U+00A0 or
+// U+2028) is not a separator, and only space, tab, newline, carriage return,
+// vertical tab and form feed are.
 pub fn fields(b []u8) [][]u8 {
 	mut out := [][]u8{}
 	mut start := -1
 	for i in 0 .. b.len {
-		if b[i].is_space() {
+		if is_ascii_space(b[i]) {
 			if start >= 0 {
 				out << b[start..i].clone()
 				start = -1
@@ -400,6 +404,13 @@ pub fn fields(b []u8) [][]u8 {
 		out << b[start..].clone()
 	}
 	return out
+}
+
+// is_ascii_space reports whether c is ASCII whitespace: space, tab, newline,
+// carriage return, vertical tab or form feed. Unlike u8.is_space it excludes
+// the Latin-1 0x85/0xA0 bytes, which occur inside UTF-8 sequences.
+fn is_ascii_space(c u8) bool {
+	return c == ` ` || (c > 8 && c < 14)
 }
 
 // cut slices `s` around the first instance of `sep`, returning the text before

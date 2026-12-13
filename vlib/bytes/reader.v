@@ -4,6 +4,7 @@ import io
 
 // Reader implements io.Reader for a byte slice: read reports io.Eof once
 // the data is exhausted so it composes with io.multi_reader and io.read_all.
+// It is a subset of Go's bytes.Reader: only read and reset are provided.
 pub struct Reader {
 mut:
 	data []u8

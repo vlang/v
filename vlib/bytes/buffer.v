@@ -4,7 +4,8 @@ import io
 
 // Buffer is a variable-sized buffer of bytes with Read and Write methods.
 // Read reports io.Eof once the buffer is empty; Write implements io.Writer.
-// Mirrors Go's bytes.Buffer (simplified).
+// Mirrors Go's bytes.Buffer (simplified): it has no Grow, Next, ReadFrom,
+// WriteTo or rune methods, and bytes returns a copy.
 pub struct Buffer {
 mut:
 	buf []u8
