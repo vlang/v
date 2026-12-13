@@ -59,6 +59,7 @@ fn test_connect_with_credentials_and_will() {
 	assert connect.options.username == 'user'
 	assert connect.options.password == 'secret'
 	assert connect.options.session_expiry == 120 * time.second
+	assert decoded.encode(.v5_0)! == got
 	assert connect.options.properties.len == 2
 	assert connect.options.properties.any(it.id == .user_property)
 	assert connect.options.properties.any(it.id == .session_expiry_interval)
@@ -165,8 +166,11 @@ fn test_subscribe_and_suback() {
 			},
 		]
 	})
-	got := sub.encode(.v3_1_1) or { panic(err) }
-	decoded := decode(got) or { panic(err) }
+	if _ := sub.encode(.v3_1_1) {
+		assert false, 'MQTT 3.1.1 must reject MQTT 5 subscription flags'
+	}
+	got := sub.encode(.v5_0)!
+	decoded := decode_with_version(got, .v5_0)!
 	s := decoded as Subscribe
 	assert s.packet_id == 11
 	assert s.subscriptions.len == 2
@@ -249,4 +253,21 @@ fn test_remaining_length_must_match() {
 	assert decode_error([u8(0xc0), 0x02]) != 'no error'
 	// A truncated variable byte integer (continuation bit set on the last byte).
 	assert decode_error([u8(0x30), 0x80]) != 'no error'
+}
+
+fn test_binary_property_roundtrip_and_invalid_types() ! {
+	raw := [u8(0), 0xff, 1].bytestr()
+	props := [Property{ id: .correlation_data, value: PropertyValue(raw) }]
+	mut r := new_packet_reader(encode_properties(props)!)
+	decoded := decode_properties(mut r)!
+	assert decoded[0].value as string == raw
+	if _ := encode_properties([Property{ id: .server_keep_alive, value: PropertyValue(raw) }]) {
+		assert false, 'accepted wrong wire type'
+	}
+	if _ := Packet(Publish{ topic: 'x'.repeat(65536) }).encode(.v3_1_1) {
+		assert false, 'wrapped string length'
+	}
+	if _ := decode([u8(0x82), 6, 0, 1, 0, 1, 97, 4]) {
+		assert false, 'accepted MQTT 5 subscription options under 3.1.1'
+	}
 }

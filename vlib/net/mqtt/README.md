@@ -52,5 +52,7 @@ decoded := mqtt.decode_with_version(bytes, .v3_1_1)!
 
 The client handles CONNECT, PUBLISH (QoS 0, 1 and 2 in both directions),
 SUBSCRIBE, UNSUBSCRIBE, PINGREQ/PINGRESP and DISCONNECT, with MQTT 5 properties
-preserved by the codec. It does not reconnect automatically, does not run a
-broker, and does not implement topic alias negotiation.
+preserved by the codec. Binary properties can contain arbitrary bytes. MQTT 5 subscription
+options require version 5. Acknowledgements must match the packet identifier and type.
+The client releases pending operations on disconnect. Automatic reconnection, a broker and
+topic alias negotiation are outside the scope of this client.

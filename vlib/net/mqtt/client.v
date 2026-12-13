@@ -74,7 +74,10 @@ pub fn new_client(conn net.Connection, options ClientOptions) &Client {
 pub fn dial_tcp(address string, options ClientOptions) !&Client {
 	conn := net.dial_tcp(address)!
 	mut client := new_client(conn, options)
-	client.connect()!
+	client.connect() or {
+		client.close_connection()
+		return err
+	}
 	return client
 }
 
@@ -152,21 +155,21 @@ pub fn (mut c Client) publish_message(p Publish) ! {
 	if msg.qos == .at_least_once {
 		msg.packet_id = packet_id
 		c.write_packet(Packet(msg))!
-		ack := c.wait_ack(ch)!
+		ack := c.wait_ack(ch, .puback)!
 		if ack.reason_code >= 0x80 {
 			return error('mqtt: publish rejected (reason code 0x${ack.reason_code.hex()})')
 		}
 	} else {
 		msg.packet_id = packet_id
 		c.write_packet(Packet(msg))!
-		first := c.wait_ack(ch)!
+		first := c.wait_ack(ch, .pubrec)!
 		if first.reason_code >= 0x80 {
 			return error('mqtt: publish rejected (reason code 0x${first.reason_code.hex()})')
 		}
 		c.write_packet(Packet(PubRel{
 			packet_id: packet_id
 		}))!
-		second := c.wait_ack(ch)!
+		second := c.wait_ack(ch, .pubcomp)!
 		if second.reason_code >= 0x80 {
 			return error('mqtt: publish rejected (reason code 0x${second.reason_code.hex()})')
 		}
@@ -177,13 +180,13 @@ pub fn (mut c Client) publish_message(p Publish) ! {
 pub fn (mut c Client) subscribe(subscriptions []Subscription) !SubAck {
 	ch := chan Ack{cap: 1}
 	packet_id := c.allocate_pending(ch)!
+	defer { c.release_pending(packet_id) }
 	c.write_packet(Packet(Subscribe{
 		packet_id:     packet_id
 		subscriptions: subscriptions
 	}))!
-	ack := c.wait_ack(ch)!
-	c.release_pending(packet_id)
-	if ack.reason_codes.any(it >= 0x80) {
+	ack := c.wait_ack(ch, .suback)!
+	if ack.reason_codes.len != subscriptions.len || ack.reason_codes.any(it >= 0x80) {
 		return error('mqtt: subscription rejected (reason codes ${ack.reason_codes})')
 	}
 	return SubAck{
@@ -204,12 +207,15 @@ pub fn (mut c Client) subscribe_topics(filters []string, qos QoS) !SubAck {
 pub fn (mut c Client) unsubscribe(filters []string) !UnsubAck {
 	ch := chan Ack{cap: 1}
 	packet_id := c.allocate_pending(ch)!
+	defer { c.release_pending(packet_id) }
 	c.write_packet(Packet(Unsubscribe{
 		packet_id: packet_id
 		filters:   filters
 	}))!
-	ack := c.wait_ack(ch)!
-	c.release_pending(packet_id)
+	ack := c.wait_ack(ch, .unsuback)!
+	if c.options.connect.version == .v5_0 && (ack.reason_codes.len != filters.len || ack.reason_codes.any(it >= 0x80)) {
+		return error('mqtt: unsubscription rejected (reason codes ${ack.reason_codes})')
+	}
 	return UnsubAck{
 		packet_id:    packet_id
 		reason_codes: ack.reason_codes
@@ -222,15 +228,24 @@ pub fn (mut c Client) disconnect() ! {
 	if !c.is_closed() {
 		c.write_packet(Packet(Disconnect{})) or {}
 	}
-	c.close_connection()
+	if c.close_connection() {
+		c.notify_disconnect(none)
+	}
+}
+
+fn (c &Client) notify_disconnect(reason ?IError) {
+	handler := c.options.on_disconnect
+	if handler != unsafe { nil } {
+		handler(reason)
+	}
 }
 
 // close_connection closes the transport and marks the client closed.
-fn (mut c Client) close_connection() {
+fn (mut c Client) close_connection() bool {
 	c.state_mu.lock()
 	if c.closed {
 		c.state_mu.unlock()
-		return
+		return false
 	}
 	c.closed = true
 	c.connected = false
@@ -244,6 +259,7 @@ fn (mut c Client) close_connection() {
 		})
 	}
 	c.conn.close() or {}
+	return true
 }
 
 // allocate_pending reserves a packet identifier and registers ch for its
@@ -274,11 +290,14 @@ fn (mut c Client) release_pending(packet_id u16) {
 	c.state_mu.unlock()
 }
 
-fn (mut c Client) wait_ack(ch chan Ack) !Ack {
+fn (mut c Client) wait_ack(ch chan Ack, expected PacketType) !Ack {
 	select {
 		ack := <-ch {
 			if ack.closed {
 				return err_closed
+			}
+			if ack.packet_type != expected {
+				return error('mqtt: expected ${expected}, got ${ack.packet_type}')
 			}
 			return ack
 		}
@@ -396,15 +415,11 @@ fn (mut c Client) handle_packet(p Packet) ! {
 		}
 		PingResp {}
 		Disconnect {
-			c.state_mu.lock()
-			was_closed := c.closed
-			c.closed = true
-			c.connected = false
-			c.state_mu.unlock()
-			if !was_closed {
-				handler := c.options.on_disconnect
-				if handler != unsafe { nil } {
-					handler(none)
+			if c.close_connection() {
+				if p.reason_code == 0 {
+					c.notify_disconnect(none)
+				} else {
+					c.notify_disconnect(error('mqtt: broker disconnected (reason code 0x${p.reason_code.hex()})'))
 				}
 			}
 		}
@@ -435,14 +450,14 @@ fn (mut c Client) write_packet(p Packet) ! {
 
 // read_exact reads exactly n bytes from conn.
 fn read_exact(mut conn net.Connection, n int) ![]u8 {
-	mut buf := []u8{cap: n}
-	for buf.len < n {
-		mut chunk := []u8{len: n - buf.len}
-		read := conn.read(mut chunk)!
-		if read == 0 {
+	mut buf := []u8{len: n}
+	mut pos := 0
+	for pos < n {
+		read := conn.read(mut buf[pos..])!
+		if read <= 0 {
 			return err_closed
 		}
-		buf << chunk[..read]
+		pos += read
 	}
 	return buf
 }
@@ -487,17 +502,15 @@ fn read_loop(mut c Client) {
 			break
 		}
 		p := c.read_packet() or {
-			if !c.is_closed() {
-				c.close_connection()
-				handler := c.options.on_disconnect
-				if handler != unsafe { nil } {
-					handler(err)
-				}
+			if c.close_connection() {
+				c.notify_disconnect(err)
 			}
 			break
 		}
 		c.handle_packet(p) or {
-			c.close_connection()
+			if c.close_connection() {
+				c.notify_disconnect(err)
+			}
 			break
 		}
 	}
