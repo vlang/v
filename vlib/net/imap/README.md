@@ -12,6 +12,9 @@ envelope, body structure and fetched sections), `Address`, `BodyStructure` and
 `Status`, sequence sets (`seq_all`, `seq_range`, `seq_set`, `parse_seq_set`)
 and the modified UTF-7 helpers `utf7_encode` and `utf7_decode`.
 
+Replace the example server and CA bundle path with the ones for your account.
+The client checks the server certificate against the PEM bundle named by `verify`.
+
 ```v
 import net.imap
 import time
@@ -25,7 +28,7 @@ fn main() {
 		ssl:                    true
 		starttls:               false
 		timeout:                10 * time.second
-		verify:                 ''
+		verify:                 '/etc/ssl/certs/ca-certificates.crt'
 		cert:                   ''
 		cert_key:               ''
 		in_memory_verification: false
@@ -34,5 +37,6 @@ fn main() {
 	}
 	mut client := imap.new_client(config) or { panic(err) }
 	println(client.is_open)
+	client.logout() or { panic(err) }
 }
 ```
