@@ -44,6 +44,11 @@ fn (mut h DohTestHandler) handle(req http.Request) http.Response {
 	} else if req.url.starts_with('/mixed-case') {
 		res.header = http.new_header(key: .content_type, value: 'Application/DNS-Message')
 	}
+	if req.url.starts_with('/large') {
+		body = []u8{len: max_doh_message_size + 1}
+	} else if req.url.starts_with('/duplicate') {
+		res.header.add(.content_type, 'text/plain')
+	}
 	res.body = body.bytestr()
 	res.set_status(.ok)
 	return res
@@ -136,4 +141,24 @@ fn test_https_transport_checks_response_media_type() {
 	}
 	reply := resolver.query('example.com', .a)!
 	assert reply.header.qr
+}
+
+fn test_doh_message_limits_and_duplicate_content_type() ! {
+	mut server, t := start_doh_server()!
+	defer {
+		server.close()
+		t.wait()
+	}
+	mut transport := HttpsTransport{}
+	query := doh_test_query()!
+	for path in ['large', 'duplicate'] {
+		if _ := transport.exchange_udp('http://${server.addr}/${path}', query, 5 * time.second) {
+			assert false, 'accepted ${path} response'
+		}
+	}
+	if _ := transport.exchange_udp('http://${server.addr}/dns-query', []u8{len: 65536}, 5 * time.second) {
+		assert false, 'accepted oversized query'
+	} else {
+		assert err.msg().contains('query too large')
+	}
 }

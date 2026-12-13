@@ -40,7 +40,8 @@ Queries can also be sent over DNS-over-HTTPS (RFC 8484) by setting `Resolver.tra
 `https://dns.google/dns-query`), and a server argument that starts with `http://` or `https://`
 is used as the endpoint instead. Queries are POSTed with the `application/dns-message` content
 type. The transport rejects redirects and requires a 200 response with a non-empty body
-and the `application/dns-message` media type.
+and a single `application/dns-message` content type. Queries and responses are limited
+to 65,535 bytes. Explicit `http://` URLs send plaintext and should only be used for local tests.
 
 ## Security
 

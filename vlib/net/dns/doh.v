@@ -3,6 +3,9 @@ module dns
 import net.http
 import time
 
+// RFC 8484 section 6 limits application/dns-message to 65535 bytes.
+const max_doh_message_size = 65535
+
 // default_doh_url is the DoH endpoint used by HttpsTransport when its `url`
 // field is not set.
 pub const default_doh_url = 'https://dns.google/dns-query'
@@ -51,16 +54,20 @@ fn (mut t HttpsTransport) exchange(server string, query []u8, timeout time.Durat
 	if endpoint.len == 0 {
 		return error('net.dns: no DoH server URL configured')
 	}
+	if query.len > max_doh_message_size {
+		return error('net.dns: DoH query too large')
+	}
 	mut header := http.new_header(key: .content_type, value: 'application/dns-message')
 	header.add(.accept, 'application/dns-message')
 	res := http.fetch(
-		method:         .post
-		url:            endpoint
-		header:         header
-		data:           query.bytestr()
-		read_timeout:   i64(timeout)
-		write_timeout:  i64(timeout)
-		allow_redirect: false
+		method:             .post
+		url:                endpoint
+		header:             header
+		data:               query.bytestr()
+		read_timeout:       i64(timeout)
+		write_timeout:      i64(timeout)
+		allow_redirect:     false
+		stop_copying_limit: max_doh_message_size + 1
 	)!
 	if res.status_code != 200 {
 		return error('net.dns: DoH server ${endpoint} answered HTTP ${res.status_code}')
@@ -68,8 +75,11 @@ fn (mut t HttpsTransport) exchange(server string, query []u8, timeout time.Durat
 	if res.body.len == 0 {
 		return error('net.dns: DoH server ${endpoint} returned an empty body')
 	}
-	content_type := res.header.get(.content_type) or { '' }
-	if content_type.all_before(';').trim_space().to_lower() != 'application/dns-message' {
+	if res.body.len > max_doh_message_size {
+		return error('net.dns: DoH response too large')
+	}
+	types := res.header.values(.content_type)
+	if types.len != 1 || types[0].all_before(';').trim_space().to_lower() != 'application/dns-message' {
 		return error('net.dns: expected an application/dns-message response from ${endpoint}')
 	}
 	return res.body.bytes()
