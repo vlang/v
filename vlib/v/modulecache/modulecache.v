@@ -15,7 +15,7 @@ import v.util.cache_refresh
 pub const builtin_bundle_imports = ['strconv', 'strings', 'hash', 'math.bits']
 pub const builtin_bundle_modules = ['builtin', 'strconv', 'strings', 'hash', 'bits', 'math.bits']
 
-const cache_format = 'v3-module-cache-60'
+const cache_format = 'v3-module-cache-61'
 const c_body_begin = '/* V3CACHE_BODY_BEGIN */'
 const c_body_end = '/* V3CACHE_BODY_END */'
 const c_module_prefix = '/* V3CACHE_MODULE '
@@ -8951,7 +8951,12 @@ fn interface_field_text(a &flat.FlatAst, field &flat.Node) string {
 			params << '${prefix}arg${pi} ${flat.source_type_name(param_type)}'
 		}
 		ret := if field.typ != 0 { ' ${field.typ_text()}' } else { '' }
-		return '\t${field.value}(${params.join(', ')})${ret}'
+		attr := if field.flags & flat.node_flag_unsafe_interface_method != 0 {
+			'\t@[unsafe]\n'
+		} else {
+			''
+		}
+		return '${attr}\t${field.value}(${params.join(', ')})${ret}'
 	}
 	if field.typ != 0 {
 		return '\t${field.value} ${field.typ_text()}'

@@ -32,6 +32,10 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 	for name, binding in state.bindings.clone() {
 		if !binding.is_mut { continue }
 		value := binding.value
+		// Element writes are recorded as `name[]`, map writes included.
+		if value.typ == .dictionary && (writes[name] || writes['${name}[]']) {
+			return g.failure(node, 'map mutation in an invariant loop is unsupported')
+		}
 		if value.typ == .record {
 			mut fields := value.fields.clone()
 			for key, field in g.structs[value.record_name] {

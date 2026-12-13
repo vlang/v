@@ -80,6 +80,17 @@ fn (g &Generator) mutable_array(owner &flat.Node, state State) !Value {
 	return binding.value
 }
 
+// Indexed writes to a local map go to the map model; all others are array writes.
+fn (g &Generator) assigns_map_element(node &flat.Node, state State) bool {
+	if node.children_count != 2 { return false }
+	lhs := g.a.child_node(node, 0)
+	if lhs.kind != .index || lhs.children_count != 2 { return false }
+	owner := g.a.child_node(lhs, 0)
+	if owner.kind != .ident { return false }
+	binding := state.bindings[owner.value] or { return false }
+	return binding.value.typ == .dictionary
+}
+
 fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 	if node.children_count != 2 || node.value != '' {
 		return g.failure(node, 'unsupported indexed assignment')

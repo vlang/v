@@ -61,6 +61,9 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 		} else if callee.kind != .ident || callee.children_count != 0 {
 			return g.failure(node, 'unsupported indirect call')
 		}
+		if target == 'error' && target !in g.functions && target !in locals && is_literal_error(g.a, node) {
+			return ''
+		}
 		if !scalar_cast_name(target) && target !in calls { calls << target }
 		for child in g.a.children_of(node)[1..] {
 			g.collect_calls(child, mut locals, mut calls)!
@@ -75,55 +78,65 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 }
 
 // Bound expansion of branching call graphs even though recursive methods are rejected.
-const max_method_steps = 64
+const max_inline_steps = 64
 
-struct MethodExit {
+struct InlineExit {
 	active bool
 	path   string = 'false'
 	value  Value
 }
 
-// V does not allow contracts on methods. Instantiate the body with its own
+// For methods and fallible functions, instantiate the body with its own
 // locals and collect guarded return values, keeping the caller's SSA namespace.
-fn (mut g Generator) method_result(function Function, mut state State) !Value {
-	if g.method_steps_left == 0 {
-		return g.failure(g.a.node(function.node), 'method expansion budget exceeded')
+fn (mut g Generator) inline_result(function Function, mut state State) !Value {
+	if g.inline_steps_left == 0 {
+		return g.failure(g.a.node(function.node), 'call expansion budget exceeded')
 	}
-	g.method_steps_left--
-	saved_exit := g.method_exit
+	g.inline_steps_left--
+	saved_exit := g.inline_exit
+	saved_mode := g.return_mode
 	saved_type := g.return_type
 	saved_bindings := g.return_bindings
 	saved_record := g.return_record
+	saved_branch := g.in_value_branch
 	saved_defer := g.in_defer
-	g.method_exit = MethodExit{ active: true }
+	g.inline_exit = InlineExit{ active: true }
+	g.return_mode = function.return_mode
 	g.return_type = function.result_type
 	g.return_bindings = function.return_bindings
 	g.return_record = function.result_record
+	g.in_value_branch = false
 	g.in_defer = false
 	defer {
-		g.method_exit = saved_exit
+		g.inline_exit = saved_exit
+		g.return_mode = saved_mode
 		g.return_type = saved_type
 		g.return_bindings = saved_bindings
 		g.return_record = saved_record
+		g.in_value_branch = saved_branch
 		g.in_defer = saved_defer
 	}
 	for id in function.body {
-		// The standalone method proof checks defers. They cannot change
+		// The standalone function proof checks defers. They cannot change
 		// the returned snapshot or any caller binding in this subset.
 		if g.a.node(id).kind != .defer_stmt { g.statement(id, mut state)! }
 	}
-	state.path = g.method_exit.path
-	return g.method_exit.value
+	state.path = g.inline_exit.path
+	return g.inline_exit.value
 }
 
-fn (mut g Generator) capture_method_exit(path string, value Value) {
-	previous := g.method_exit
+fn (mut g Generator) capture_inline_exit(path string, value Value) {
+	previous := g.inline_exit
 	result := if previous.path == 'false' {
 		value
+	} else if g.return_mode != '' {
+		present := g.define('(ite ${path} ${value.present} ${previous.value.present})', .boolean)
+		payload := g.define('(ite ${path} ${value.term} ${previous.value.term})', value.typ)
+		Value{ ...payload, present: present.term }
 	} else if value.typ == .record {
 		g.merge_record(path, value, previous.value)
 	} else {
 		g.define('(ite ${path} ${value.term} ${previous.value.term})', value.typ)
 	}
-	g.method_exit = MethodExit{ active: true, path: g.path_or(previous.path, path), value: result }
+	g.inline_exit = InlineExit{ active: true, path: g.path_or(previous.path, path), value: result }
 }

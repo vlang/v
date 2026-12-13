@@ -18,6 +18,7 @@ struct ReturnBinding {
 
 struct Function {
 	measure         string
+	return_mode     string
 	return_bindings []ReturnBinding
 	result_record   string
 	node            flat.NodeId
@@ -98,19 +99,29 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	if requires.len + ensures.len > 0 && 'result' in names {
 		return g.failure(node, '`result` is reserved for the postcondition return value')
 	}
-	result_record := g.record_type(node, node.typ_text())
+	result_name := node.typ_text()
+	mode := if result_name.starts_with('?') || result_name.starts_with('!') {
+		result_name[..1]
+	} else {
+		''
+	}
+	result_record := g.record_type(node, result_name)
 	result_type := if return_bindings.len > 0 {
 		// Named multiple returns are handled as independent scalar slots.
 		Scalar.void
 	} else if result_record != '' {
 		Scalar.record
 	} else {
-		g.scalar(node, node.typ_text())!
+		g.scalar(node, result_name[mode.len..])!
+	}
+	if mode != '' && (return_bindings.len + requires.len + ensures.len != 0 || (!result_type.is_integer() && result_type != .boolean)) {
+		return g.failure(node, 'expected an option or result with a scalar payload and no contracts')
 	}
 	if result_type in [.array, .text] {
 		return g.failure(node, 'container return values are unsupported')
 	}
 	return Function{
+		return_mode:     mode
 		node:            id
 		name:            node.value
 		parameters:      parameters
@@ -157,10 +168,11 @@ fn (mut g Generator) function(function Function) ! {
 	}
 	node := g.a.node(function.node)
 	g.function_name = function.name
+	g.return_mode = function.return_mode
 	g.return_type = function.result_type
 	g.return_bindings = function.return_bindings
 	g.return_record = function.result_record
-	g.method_steps_left = max_method_steps
+	g.inline_steps_left = max_inline_steps
 	g.ensures = function.ensures
 	g.inputs = []Input{}
 	g.definitions = []string{}
@@ -221,8 +233,8 @@ fn (mut g Generator) contract_condition(clause_id flat.NodeId, mut state State, 
 }
 
 fn (mut g Generator) check_return(return_node &flat.Node, value Value, state State) ! {
-	if g.method_exit.active {
-		g.capture_method_exit(state.path, value)
+	if g.inline_exit.active {
+		g.capture_inline_exit(state.path, value)
 		return
 	}
 	// The return value is already captured. User defers run before
@@ -272,7 +284,9 @@ fn (mut g Generator) check_postconditions(return_node &flat.Node, mut post State
 
 fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 	mut outputs := []Value{}
-	return g.call_with_results(node, mut state, false, mut outputs)
+	value := g.call_with_results(node, mut state, false, mut outputs)!
+	if value.present != '' { return g.failure(node, 'fallible call requires a handler') }
+	return value
 }
 
 fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named bool, mut outputs []Value) !Value {
@@ -326,8 +340,8 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		argument_bindings[parameter.name] = Binding{ value: converted }
 	}
 	mut contract := State{ bindings: argument_bindings, path: state.path }
-	if callee.kind == .selector && function.result_type != .void {
-		value := g.method_result(function, mut contract)!
+	if function.return_mode != '' || (callee.kind == .selector && function.result_type != .void) {
+		value := g.inline_result(function, mut contract)!
 		state.path = contract.path
 		return value
 	}

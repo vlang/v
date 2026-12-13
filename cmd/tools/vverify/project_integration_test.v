@@ -166,3 +166,34 @@ fn test_recursive_descent_guards_sequence_caller() {
 	assert invalid.output.contains('can fail in `count`'), invalid.output
 	assert invalid.output.contains('depends on unproved contracts in `count`'), invalid.output
 }
+
+fn test_map_option_and_result_paths_in_project() {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	os.write_file(os.join_path(directory, 'lookup.v'), 'module lookup
+		fn lookup(key int) ?int {
+			values := {1: 7}
+			value := values[key] or { return none }
+			return value
+		}
+		fn require_value(key int) !int {
+			value := lookup(key) or { return error("missing") }
+			return value
+		}')!
+	path := os.join_path(directory, 'check.v')
+	source := 'module lookup
+		fn check(key int) {
+			value := require_value(key) or { 0 }
+			assert key != 1 || value == 7
+			assert key == 1 || value == 0
+		}'
+	os.write_file(path, source)!
+	valid := project_verify(['--solver', solver, directory])
+	assert valid.exit_code == 0, valid.output
+	assert valid.output.contains('3 functions checked; 0 skipped'), valid.output
+	os.write_file(path, source.replace('value == 0', 'value == 7'))!
+	bad := project_verify(['--solver', solver, directory])
+	assert bad.exit_code == 1, bad.output
+	assert bad.output.contains('can fail in `check`'), bad.output
+}

@@ -6609,6 +6609,10 @@ fn (mut tc TypeChecker) record_interface_implementation_error_with_mut_receiver(
 			missing_methods = true
 			continue
 		}
+		if tc.is_declared_unsafe_fn(actual_key) && !tc.is_declared_unsafe_fn(expected_key) {
+			tc.record_error_at(kind, '`${actual_display}` cannot implement method `${method}` of interface `${expected_display}` with an `@[unsafe]` method', id, pos)
+			return true
+		}
 		expected_params, expected_ret := tc.specialized_interface_method_signature(expected.source_type_id(),
 			expected_key)
 		mut message := ''
@@ -16587,6 +16591,10 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 			}
 		} else if elem_type := tc.iterator_for_in_elem_type(clean) {
 			if info := tc.iterator_for_in_next_call_info(clean) {
+				if info.is_unsafe_interface_method && tc.unsafe_depth == 0
+					&& !tc.current_fn_declared_unsafe() && !tc.node_is_in_translated_file(container_id) {
+					tc.record_warning_at(.call_arg_mismatch, 'method `${info.name}` must be called from an `unsafe` block', container_id, container_node.pos)
+				}
 				symbol_id, _ := tc.intern_symbol(info.name)
 				tc.record_direct_dependency(symbol_id)
 			}
@@ -18193,7 +18201,8 @@ fn (tc &TypeChecker) receiver_builtin_name(id flat.NodeId) ?string {
 	if callee.kind != .selector || callee.children_count == 0 {
 		return none
 	}
-	receiver := unalias_type(tc.resolve_type(tc.a.child(callee, 0)))
+	// A `&map` or `&[]T` receiver names the same builtin method as the value.
+	receiver := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(callee, 0))))
 	mut qualified := ''
 	if receiver is Map {
 		qualified = 'map.${callee.value}'
