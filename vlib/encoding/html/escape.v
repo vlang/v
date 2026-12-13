@@ -91,17 +91,19 @@ fn unescape_all(input string) string {
 	for i < runes.len {
 		if runes[i] == `&` {
 			mut j := i + 1
-			for j < runes.len && runes[j] != `;` {
+			// A reference cannot contain `&`, so a stray `&` does not swallow the next entity.
+			for j < runes.len && runes[j] != `;` && runes[j] != `&` {
 				j++
 			}
-			end := if j < runes.len { j + 1 } else { j }
-			if j < runes.len && runes[i + 1] == `#` {
+			terminated := j < runes.len && runes[j] == `;`
+			end := if terminated { j + 1 } else { j }
+			if terminated && runes[i + 1] == `#` {
 				// Numeric escape sequences (e.g., &#39; or &#x27;)
 				if v := unescape_numeric(runes[i + 2..j].string()) {
 					result << v
 				} else {
 					// Leave invalid sequences unchanged
-					result << runes[i..j + 1]
+					result << runes[i..end]
 				}
 			} else {
 				// Named entity (e.g., &lt;)
