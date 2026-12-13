@@ -1,7 +1,30 @@
 import os
 
-fn deep_glob() ! {
+const original_dir = os.getwd()
+const glob_root = os.join_path(os.real_path(os.vtmp_dir()), 'v_glob_test_${os.getpid()}')
+
+fn testsuite_begin() {
 	os.chdir(@VMODROOT)!
+	os.rmdir_all(glob_root) or {}
+	os.mkdir(glob_root)!
+	for name in ['ab', 'axxb', 'axbyc', 'azbzc', 'axc', 'acbc', 'a', 'aa', 'aaa'] {
+		mut file := os.create(os.join_path(glob_root, name))!
+		file.close()
+	}
+	$if !windows {
+		os.mkdir(os.join_path(glob_root, 'sub'))!
+		os.mkdir(os.join_path(glob_root, 'working'))!
+		os.write_file(os.join_path(glob_root, 'sub', 'a.v'), '')!
+		os.write_file(os.join_path(glob_root, 'root.v'), '')!
+	}
+}
+
+fn testsuite_end() {
+	os.chdir(original_dir)!
+	os.rmdir_all(glob_root) or {}
+}
+
+fn deep_glob() ! {
 	matches := os.glob('vlib/v/*/*.v') or { panic(err) }
 	assert matches.len > 10
 	assert 'vlib/v/parser/parser.v' in matches
@@ -16,7 +39,6 @@ fn deep_glob() ! {
 }
 
 fn redeep_glob() ! {
-	os.chdir(@VMODROOT)!
 	matches := os.glob('vlib/v/**/*.v') or { panic(err) }
 	assert matches.len > 10
 	assert 'vlib/v/parser/parser.v' in matches
@@ -39,7 +61,6 @@ fn test_glob_can_find_v_files_3_levels_deep() {
 }
 
 fn test_glob_can_find_files_in_current_folder() {
-	os.chdir(@VMODROOT)!
 	matches := os.glob('*')!
 	assert '.gitignore' in matches
 	assert 'makev.bat' in matches
@@ -53,7 +74,6 @@ fn test_glob_can_find_files_in_current_folder() {
 }
 
 fn test_glob_can_be_used_with_multiple_patterns() {
-	os.chdir(@VMODROOT)!
 	matches := os.glob('*', 'cmd/tools/*')!
 	assert 'README.md' in matches
 	assert 'Makefile' in matches
@@ -61,7 +81,6 @@ fn test_glob_can_be_used_with_multiple_patterns() {
 }
 
 fn test_glob_star() {
-	os.chdir(@VMODROOT)!
 	matches := os.glob('*ake*')!
 	assert 'Makefile' in matches
 	assert 'makev.bat' in matches
@@ -79,17 +98,8 @@ fn test_glob_multi_segment_wildcard_matches_first_and_last_segment() {
 	// *last* segment: `a*b*c` matches names starting with `a` and ending with
 	// `c`, not names ending with the middle segment `b`.
 	// See https://github.com/vlang/v/issues/30152
-	cwd := os.getwd()
-	tmp := os.join_path(os.vtmp_dir(), 'v_glob_test_${os.getpid()}')
-	os.mkdir_all(tmp)!
-	os.chdir(tmp)!
-	defer {
-		os.chdir(cwd) or {}
-		os.rmdir_all(tmp) or {}
-	}
-	for name in ['ab', 'axxb', 'axbyc', 'azbzc', 'axc', 'acbc', 'a', 'aa', 'aaa'] {
-		os.write_file(name, 'x')!
-	}
+	os.chdir(glob_root)!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
 	matches := os.glob('a*b*c')!
 	assert 'axbyc' in matches
 	assert 'azbzc' in matches
@@ -118,7 +128,6 @@ fn test_glob_keeps_a_dot_prefix() {
 	$if windows {
 		return
 	}
-	os.chdir(@VMODROOT)!
 	bare := os.glob('vlib/os/*.v')!
 	dotted := os.glob('./vlib/os/*.v')!
 	assert bare.len > 10
@@ -129,7 +138,8 @@ fn test_glob_keeps_a_parent_prefix() {
 	$if windows {
 		return
 	}
-	os.chdir(os.join_path(@VMODROOT, 'cmd'))!
+	os.chdir('cmd')!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
 	matches := os.glob('../vlib/os/*.v')!
 	assert matches.len > 10
 	assert '../vlib/os/os.v' in matches
@@ -137,33 +147,24 @@ fn test_glob_keeps_a_parent_prefix() {
 		assert match_.starts_with('../vlib/os/')
 		assert match_.ends_with('.v')
 	}
-	os.chdir(@VMODROOT)!
 }
 
 fn test_glob_keeps_a_repeated_prefix_verbatim() {
 	$if windows {
 		return
 	}
-	os.chdir(@VMODROOT)!
 	assert os.glob('././vlib/os/*.v')! == os.glob('vlib/os/*.v')!.map('././${it}')
-	os.chdir(os.join_path(@VMODROOT, 'cmd'))!
+	os.chdir('cmd')!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
 	assert '.././vlib/os/os.v' in os.glob('.././vlib/os/*.v')!
-	os.chdir(@VMODROOT)!
 }
 
 fn test_glob_keeps_a_dot_prefix_before_a_wildcard_folder() {
 	$if windows {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'glob_dot_prefix_wildcard_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'sub'))!
-	os.write_file(os.join_path(root, 'sub', 'a.v'), '')!
-	os.write_file(os.join_path(root, 'root.v'), '')!
-	defer {
-		os.chdir(@VMODROOT) or {}
-		os.rmdir_all(root) or {}
-	}
-	os.chdir(root)!
+	os.chdir(glob_root)!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
 	assert os.glob('./*/a.v')! == ['./sub/a.v']
 	assert os.glob('././*/a.v')! == ['././sub/a.v']
 	assert os.glob('./**/*.v')! == ['./root.v', './sub/a.v']
@@ -175,17 +176,8 @@ fn test_glob_keeps_a_parent_prefix_before_a_wildcard_folder() {
 	$if windows {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'glob_parent_prefix_wildcard_${os.getpid()}')
-	previous_dir := os.getwd()
-	os.mkdir_all(os.join_path(root, 'sub'))!
-	os.mkdir_all(os.join_path(root, 'working'))!
-	os.write_file(os.join_path(root, 'sub', 'a.v'), '')!
-	os.write_file(os.join_path(root, 'root.v'), '')!
-	defer {
-		os.chdir(previous_dir) or {}
-		os.rmdir_all(root) or {}
-	}
-	os.chdir(os.join_path(root, 'working'))!
+	os.chdir(os.join_path(glob_root, 'working'))!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
 	for prefix in ['../', '.././', './../'] {
 		assert os.glob('${prefix}*/a.v')! == ['${prefix}sub/a.v']
 		assert os.glob('${prefix}**/*.v')! == ['${prefix}root.v', '${prefix}sub/a.v']
