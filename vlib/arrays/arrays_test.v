@@ -1,5 +1,9 @@
 module arrays
 
+const one_to_three = [1, 2, 3]
+const one_to_five = [1, 2, 3, 4, 5]
+const one_to_six = [1, 2, 3, 4, 5, 6]
+
 fn test_min() {
 	a := [8, 2, 6, 4]
 	mut ri := min(a)!
@@ -148,17 +152,16 @@ fn test_group() {
 }
 
 fn test_chunk() {
-	x := [1, 2, 3, 4, 5]
 	y := ['a', 'b', 'c', 'd', 'e', 'f']
 
-	z1 := chunk[int](x, 2)
+	z1 := chunk[int](one_to_five, 2)
 	assert z1 == [[1, 2], [3, 4], [5]]
 	z2 := chunk[string](y, 3)
 	assert z2 == [['a', 'b', 'c'], ['d', 'e', 'f']]
 	assert chunk[int]([]int{}, 2) == [][]int{}
 	// a non positive size cannot produce a chunk, like window's attributes
-	assert chunk[int](x, 0) == [][]int{}
-	assert chunk[int](x, -1) == [][]int{}
+	assert chunk[int](one_to_five, 0) == [][]int{}
+	assert chunk[int](one_to_five, -1) == [][]int{}
 	assert chunk[int]([]int{}, 0) == [][]int{}
 }
 
@@ -179,20 +182,18 @@ fn test_chunk_while() {
 }
 
 fn test_window_with_large_step() {
-	assert window([1, 2, 3], size: 2, step: max_int) == [[1, 2]]
-	assert window([1, 2, 3, 4, 5, 6], size: 2, step: 4) == [[1, 2], [5, 6]]
+	assert window(one_to_three, size: 2, step: max_int) == [[1, 2]]
+	assert window(one_to_six, size: 2, step: 4) == [[1, 2], [5, 6]]
 }
 
 fn test_window() {
-	x := [1, 2, 3, 4, 5, 6]
-
-	assert window[int](x, size: 3) == [[1, 2, 3], [2, 3, 4], [3, 4, 5], [4, 5, 6]]
-	assert window[int](x, size: 3, step: 2) == [[1, 2, 3], [3, 4, 5]]
+	assert window[int](one_to_six, size: 3) == [[1, 2, 3], [2, 3, 4], [3, 4, 5], [4, 5, 6]]
+	assert window[int](one_to_six, size: 3, step: 2) == [[1, 2, 3], [3, 4, 5]]
 	assert window[int]([]int{}, size: 2) == [][]int{}
-	assert window([1, 2, 3], size: 2, step: 0) == [][]int{}
-	assert window([1, 2, 3], size: 2, step: -1) == [][]int{}
-	assert window([1, 2, 3], size: 0) == [][]int{}
-	assert window([1, 2, 3], size: 4) == [][]int{}
+	assert window(one_to_three, size: 2, step: 0) == [][]int{}
+	assert window(one_to_three, size: 2, step: -1) == [][]int{}
+	assert window(one_to_three, size: 0) == [][]int{}
+	assert window(one_to_three, size: 4) == [][]int{}
 }
 
 /////////////////////////////
@@ -213,7 +214,7 @@ fn (a MyStruct) + (b MyStruct) MyStruct {
 }
 
 fn test_sum() {
-	assert sum([1, 2, 3, 4, 5]) or { 0 } == 15
+	assert sum(one_to_five) or { 0 } == 15
 	assert sum([1.0, 2.5, 3.5, 4.0]) or { 0.0 } == 11.0
 	assert sum([]int{}) or { 0 } == 0
 	// test summing of a struct, with an overloaded + operator:
@@ -233,9 +234,7 @@ fn test_sum() {
 
 /////////////////////////////
 fn test_reduce() {
-	x := [1, 2, 3, 4, 5]
-
-	assert reduce[int](x, fn (t1 int, t2 int) int {
+	assert reduce[int](one_to_five, fn (t1 int, t2 int) int {
 		return t1 + t2
 	}) or { 0 } == 15
 	assert reduce[string](['H', 'e', 'l', 'l', 'o'], fn (t1 string, t2 string) string {
@@ -247,8 +246,7 @@ fn test_reduce() {
 }
 
 fn test_reduce_indexed() {
-	x := [1, 2, 3, 4, 5]
-	assert reduce_indexed[int](x, fn (idx int, t1 int, t2 int) int {
+	assert reduce_indexed[int](one_to_five, fn (idx int, t1 int, t2 int) int {
 		return idx + t1 + t2
 	}) or { 0 } == 25
 }
@@ -262,9 +260,7 @@ fn test_filter_indexed() {
 }
 
 fn test_fold() {
-	x := [1, 2, 3, 4, 5]
-
-	assert fold[int, int](x, 5, fn (r int, t int) int {
+	assert fold[int, int](one_to_five, 5, fn (r int, t int) int {
 		return r + t
 	}) == 20
 	assert fold[string, int](['H', 'e', 'l', 'l', 'l'], 0, fn (r int, t string) int {
@@ -276,9 +272,7 @@ fn test_fold() {
 }
 
 fn test_fold_indexed() {
-	x := [1, 2, 3, 4, 5]
-
-	assert fold_indexed[int, int](x, 5, fn (idx int, r int, t int) int {
+	assert fold_indexed[int, int](one_to_five, 5, fn (idx int, r int, t int) int {
 		return idx + r + t
 	}) == 30
 }
@@ -538,8 +532,7 @@ const test_structs = [FindTest{'one', 1}, FindTest{'two', 2}, FindTest{'three', 
 
 fn test_find_first() {
 	// element in array
-	a := [1, 2, 3, 4, 5]
-	assert find_first[int](a, fn (arr int) bool {
+	assert find_first[int](one_to_five, fn (arr int) bool {
 		return arr == 3
 	})? == 3, 'find element couldnt find the right element'
 
@@ -562,8 +555,7 @@ fn test_find_first() {
 
 fn test_find_last() {
 	// // element in array
-	a := [1, 2, 3, 4, 5]
-	assert find_last[int](a, fn (arr int) bool {
+	assert find_last[int](one_to_five, fn (arr int) bool {
 		return arr == 3
 	})? == 3, 'find element couldnt find the right element'
 
