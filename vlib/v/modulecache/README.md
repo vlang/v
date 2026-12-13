@@ -35,3 +35,23 @@ A module's source signature includes the answers of its `$pkgconfig(...)` condit
 build parsed the module's sources, `Manager.note_parsed_sources` lets the signature include only
 the conditions that build evaluated: a condition in a branch that is never taken cannot change
 the module. Other builds with the same compile-time inputs then do not ask pkg-config about it.
+
+## Native C object dependencies
+
+The driver keeps the lookup paths reported by the C compiler, including symbolic links.
+For GCC native objects, it adds `-fno-canonical-system-headers` to the compile arguments so
+a header found through `-isystem` or `-idirafter` stays associated with that search path.
+Retargeting the link invalidates its dependency manifest. The added argument also separates
+these requests from manifests made by older compilers. The compiler identity is versioned to
+invalidate older link plans that could otherwise bypass the new object request.
+
+A TinyCC object that has no valid manifest is compiled with `-MD -MF` to collect dependencies
+in the same invocation. It does not need a separate `-M` pass. The completed object is shared
+only when file identities, directory entries, and symbolic links establish that the listed
+inputs did not change after compilation started. The driver checks those identities again
+after hashing the inputs and checks that no earlier include candidate appeared.
+
+If the depfile is missing, malformed, or cannot establish that snapshot, the completed
+object remains local to the current build. The driver does not compile it a second time.
+Filesystems without sufficient metadata, recently changed paths, and unrelated directory
+changes can prevent sharing; the build still uses the completed object.

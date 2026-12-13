@@ -34,17 +34,25 @@ fn (mut g FlatGen) write_fn_line_directive(node flat.Node) {
 		return
 	}
 	g.line_directive_fn_start = if node.pos.is_valid() { int(node.pos.offset) } else { 0 }
+	g.block_line_directive = ''
 	g.write_line_directive(node)
 }
 
 // write_line_directive points the C line of the statement or function `node` to its V
 // source line. Type declarations inside a function body generate no code there.
+// Inside a statement expression, a lowered statement without a V position keeps the
+// line of the V statement that contains the expression.
 fn (mut g FlatGen) write_line_directive(node flat.Node) {
 	if !g.line_directives || g.cur_fn_name.len == 0
 		|| node.kind in [.struct_decl, .type_decl, .enum_decl, .interface_decl, .c_fn_decl] {
 		return
 	}
-	position := g.a.source_position(g.statement_start_pos(node)) or { return }
+	position := g.a.source_position(g.statement_start_pos(node)) or {
+		if g.block_line_directive.len > 0 {
+			g.write_line_directive_text(g.block_line_directive)
+		}
+		return
+	}
 	mut path := g.line_directive_paths[position.filename] or { '' }
 	if path.len == 0 {
 		path = c_escape(os.real_path(position.filename).replace('\\', '/'))
@@ -94,56 +102,73 @@ fn (mut g FlatGen) end_fn_line_directives() {
 	}
 }
 
-// write_line_directive_text writes a preprocessor directive on a line of its own.
+// write_line_directive_text writes a preprocessor directive on a line of its own,
+// unless it would repeat the directive that the C code currently ends with.
 fn (mut g FlatGen) write_line_directive_text(directive string) {
+	if g.sb.len == g.last_line_directive_end && directive == g.last_line_directive {
+		return
+	}
 	if g.sb.len > 0 && g.sb[g.sb.len - 1] != `\n` {
 		g.sb.write_string('\n')
 	}
 	g.sb.write_string(directive)
 	g.sb.write_string('\n')
 	g.line_start = true
+	g.last_line_directive = directive
+	g.last_line_directive_end = g.sb.len
 }
 
-// gen_vrace_write emits a V-native race barrier for an assignment target.
-// Only storage that the normal expression path treats as an lvalue is reported;
-// taking the address of a C temporary would describe the wrong object.
-fn (mut g FlatGen) gen_vrace_write(id flat.NodeId) bool {
-	if !g.vrace || g.cur_fn_source_file.contains('vrace_d_vrace') || !g.race_header_read_is_lvalue(id) {
-		return false
+// begin_block_line_directives makes the lowered statements of a statement expression keep
+// the V line that is active where the expression starts. They can span several C lines,
+// which would otherwise attribute them, and the value, to later V lines, even to lines of
+// another function. It returns the previous state for end_block_line_directives.
+fn (mut g FlatGen) begin_block_line_directives() string {
+	previous := g.block_line_directive
+	g.block_line_directive = g.last_line_directive
+	return previous
+}
+
+// end_block_line_directives points the value of a statement expression to its V line,
+// or to the line of the enclosing statement when it has no position of its own.
+fn (mut g FlatGen) end_block_line_directives(value flat.Node, previous string) {
+	g.write_line_directive(value)
+	g.block_line_directive = previous
+}
+
+// Instrumenting the detector, its reporting code or synchronization internals
+// can reenter the detector under its own lock.
+fn (g &FlatGen) vrace_user_code() bool {
+	return g.vrace && (g.tc.cur_module !in ['builtin', 'sync']
+		|| g.cur_fn_source_file.ends_with('_test.v'))
+}
+
+// A write hook precedes the assignment. Only repeat a plain storage path,
+// never a call, dereference or index that can have side effects.
+fn (mut g FlatGen) gen_vrace_write(id flat.NodeId) {
+	if !g.vrace_user_code() {
+		return
+	}
+	mut node := g.a.nodes[int(id)]
+	for node.kind in [.selector, .paren] && node.children_count > 0 {
+		node = g.a.nodes[int(g.a.child(&node, 0))]
+	}
+	if node.kind != .ident || node.value == '_' {
+		return
 	}
 	g.write('vrace_write((void*)(&(')
 	g.gen_expr(id)
-	g.write(')));')
-	return true
-}
-
-// vrace_read_is_lvalue reports whether `&(expr)` is valid C for this node. It is
-// conservative: a wrong `true` does not compile, a wrong `false` only skips a read hook.
-fn (mut g FlatGen) vrace_read_is_lvalue(node flat.Node) bool {
-	return match node.kind {
-		.ident { true }
-		.prefix { node.op == .mul }
-		.selector, .paren {
-			node.children_count > 0
-				&& g.vrace_read_is_lvalue(g.a.nodes[int(g.a.child(&node, 0))])
-		}
-		.index {
-			node.value != 'range' && node.children_count > 0
-				&& g.vrace_read_is_lvalue(g.a.nodes[int(g.a.child(&node, 0))])
-		}
-		else { false }
-	}
+	g.writeln(')));')
 }
 
 fn (mut g FlatGen) gen_race_string_read(id flat.NodeId) bool {
-	if (!g.race && !g.vrace) || types.unalias_type(g.usable_expr_type(id)) !is types.String {
+	if (!g.race && !g.vrace_user_code()) || types.unalias_type(g.usable_expr_type(id)) !is types.String {
 		return false
 	}
 	return g.gen_race_header_read(id, 'string')
 }
 
 fn (mut g FlatGen) gen_race_array_read(id flat.NodeId) bool {
-	if (!g.race && !g.vrace) || types.unalias_type(g.usable_expr_type(id)) !is types.Array {
+	if (!g.race && !g.vrace_user_code()) || types.unalias_type(g.usable_expr_type(id)) !is types.Array {
 		return false
 	}
 	return g.gen_race_header_read(id, 'Array')
@@ -208,7 +233,7 @@ fn (mut g FlatGen) race_header_read_is_lvalue(id flat.NodeId) bool {
 // that is computed without side effects, like `c.n + 1`: a race on what `expr` reads would
 // go unreported. Copying the value to a volatile variable keeps it, and its loads.
 fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
-	if !g.race && !g.vrace {
+	if !g.race && !g.vrace_user_code() {
 		return false
 	}
 	// The V-native detector takes the same shape of hook as ThreadSanitizer.
@@ -257,7 +282,7 @@ fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
 		g.write('{ volatile __auto_type __race_blank_read = ${deref}(')
 		g.gen_expr(rhs_id)
 		g.writeln('); (void)__race_blank_read; }')
-	} else if g.vrace_read_is_lvalue(inner) {
+	} else if g.race_header_read_is_lvalue(rhs_id) {
 		// The V-native detector has to see the original storage: the C compiler
 		// instruments the load of the initializer in a TSan build, but vrace
 		// only knows the addresses it is given. Taking the address once also

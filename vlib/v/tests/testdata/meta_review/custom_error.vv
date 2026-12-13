@@ -45,14 +45,14 @@ fn success() !int {
 	return 9
 }
 
-const folded = $comptime(probe_recover())
+const folded_recovery = $comptime(probe_recover())
 const propagated = $comptime(probe_propagated())
 const interface_message = $comptime(probe_interface())
 const successful = $comptime(success() or { -1 })
 
 fn main() {
-	assert folded == 1
-	assert folded == probe_recover()
+	assert folded_recovery == 1
+	assert folded_recovery == probe_recover()
 	assert propagated == 19
 	assert propagated == probe_propagated()
 	assert interface_message == 'probe failed'

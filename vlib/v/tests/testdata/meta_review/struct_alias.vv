@@ -2,14 +2,14 @@ module main
 
 import sample as source
 
-const value = $comptime(source.make())
-const private_value = $comptime(source.make_private())
-const bundle = $comptime(source.make_bundle())
+const aliased_value = $comptime(source.make())
+const aliased_private_value = $comptime(source.make_private())
+const aliased_bundle = $comptime(source.make_bundle())
 
 fn main() {
-	assert value.value == 42
-	assert private_value.read() == 43
-	assert bundle.items[0].value == 42
-	assert bundle.table['hidden'].read() == 43
+	assert aliased_value.value == 42
+	assert aliased_private_value.read() == 43
+	assert aliased_bundle.items[0].value == 42
+	assert aliased_bundle.table['hidden'].read() == 43
 	println('aliased meta structs ok')
 }

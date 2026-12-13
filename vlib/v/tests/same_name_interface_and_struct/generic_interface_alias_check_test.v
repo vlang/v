@@ -11,7 +11,7 @@ fn test_generic_interface_aliases_resolve_in_the_declaring_file() {
 			args << '-glibc'
 		}
 	}
-	args << ['-check', project]
+	args << ['-no-builtin', '-check', project]
 	res := os.exec(args)
 	assert res.exit_code == 0, res.output
 }

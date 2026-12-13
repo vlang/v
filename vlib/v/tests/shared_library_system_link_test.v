@@ -1,6 +1,6 @@
 // vtest build: macos
 import os
-import rand
+import v.tempname
 
 const vexe = @VEXE
 
@@ -11,7 +11,7 @@ fn test_shared_library_only_exports_tagged_symbols() {
 	$if !macos {
 		return
 	}
-	workdir := os.join_path(os.vtmp_dir(), 'v_shared_visibility_${rand.ulid()}')
+	workdir := os.join_path(os.vtmp_dir(), 'v_shared_visibility_${tempname.unique_token()}')
 	os.mkdir_all(workdir) or { panic(err) }
 	defer {
 		os.rmdir_all(workdir) or {}

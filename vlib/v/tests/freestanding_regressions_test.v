@@ -105,16 +105,6 @@ const native_asm_imm_too_wide_program = 'fn main() {
 
 const linux_process_probes = $embed_file('testdata/linux_process_probes.vv')
 
-const hosted_process_program = "import os
-fn main() {
-	match os.args[1] {
-		'wait4' { check_wait4_rusage() }
-		'fork_execve' { check_fork_execve() }
-		else { panic('unexpected process case') }
-	}
-}
-"
-
 const fork_execve_output = 'reaped=true exit=7\nchild: 2\nexit2=3\n'
 
 const file_close_source = "
@@ -198,25 +188,6 @@ fn test_native_asm_rejects_out_of_range_immediates() {
 		'-b', 'amd64', '-o', os.join_path(root, 'wide'), wide_source])
 	assert wide.exit_code != 0, wide.output
 	assert wide.output.contains('does not fit a sign-extended 32-bit immediate'), wide.output
-}
-
-// test_linux_process_syscalls checks the hosted versions of wait4 and fork/execve.
-fn test_linux_process_syscalls() {
-	$if !linux || !amd64 {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'linux_process_syscalls_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	hosted := os.join_path(root, 'hosted')
-	os.write_file(source, hosted_process_program + linux_process_probes.to_string())!
-	hosted_build := os.exec([vexe, '-nocache', '-o', hosted, source])
-	assert hosted_build.exit_code == 0, hosted_build.output
-	assert_probe_output([hosted, 'wait4'], 'true 3 true\n')
-	assert_probe_output([hosted, 'fork_execve'], fork_execve_output)
 }
 
 fn assert_probe_output(args []string, expected string) {

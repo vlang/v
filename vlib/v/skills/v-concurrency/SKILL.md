@@ -1,6 +1,6 @@
 ---
 name: v-concurrency
-description: V's concurrency primitives - spawn and its thread handles, shared values with lock and rlock, the sync module (channels, Mutex, RwMutex, WaitGroup, Once, select), atomics, and parallel.amap for parallel map and run. Use when writing code with threads, channels, locks, shared mutable state, a WaitGroup, or a race, and when reviewing V code that touches them. Covers how to wait for spawned work and why a detached spawn is a bug. Does not cover the mutability rules a lock protects (see v-lang), the build and test loop (see v-workflow), web servers (see v-veb), scripting a task in V (see v-scripts), or the wider command surface (see v-tools).
+description: V threads, channels, locks, shared state, atomics, parallel tasks and race detection.
 license: MIT
 ---
 
@@ -264,6 +264,20 @@ v -race test dir/
 A clean race run does not prove the absence of races, but a reported one is
 real. Never disable a report without explaining it. See `v-workflow` for the rest
 of the loop.
+
+## Experimental explicit access hooks
+
+Use `-d vrace -gc none` only when testing the experimental V-native runtime.
+Annotate accesses with `vrace_read` / `vrace_write`, model actual handoffs with
+`vrace_release` / `vrace_acquire`, and call `vrace_thread_exit()` before an annotated
+worker returns. Check `vrace_capacity_exceeded()` before relying on a quiet run.
+The C backend can report a string header read when passing a string by value.
+See [access hooks](../../../../doc/vrace_reads.md) for current coverage.
+Read [the runtime design](../../../../doc/vrace.md) before using it; fixed capacities
+and eight-byte shadow words limit its accuracy.
+
+The command and API examples are exercised by
+`vlib/v/skills/vrace_runtime_test.v` and `vlib/builtin/vrace_test.v`.
 
 ## Related Skills
 

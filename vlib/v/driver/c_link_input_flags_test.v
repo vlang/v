@@ -360,7 +360,7 @@ fn test_option_only_link_preparation_does_not_probe_or_compile() {
 		for operand in ['missing.o', 'missing.mm', 'missing path.obj', '-x', ''] {
 			flags := [option, operand]
 			mut stats := CObjectCacheStats{}
-			prepared := prepare_c_flags_for_link(flags, [], [], [], false, false, '', [],
+			prepared := prepare_c_flags_for_link(flags, [], [], [], '', '', false, '', [],
 				pref.host_target(),
 				'v_c_link_flags_nonexistent_compiler', false, '', mut stats)!
 			assert prepared == flags, flags.str()
@@ -371,7 +371,7 @@ fn test_option_only_link_preparation_does_not_probe_or_compile() {
 	}
 	for flag in ['-DNAME=missing.o', '-DNAME=missing.obj', '-DNAME=missing.mm', '-Iinclude.mm'] {
 		mut stats := CObjectCacheStats{}
-		assert prepare_c_flags_for_link([flag], [], [], [], false, false, '', [],
+		assert prepare_c_flags_for_link([flag], [], [], [], '', '', false, '', [],
 			pref.host_target(),
 			'v_c_link_flags_nonexistent_compiler', false, '', mut stats)! == [flag]
 		assert stats.requests == 0
@@ -408,6 +408,8 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	write_c_link_plan(manifest, flags, stats)!
 	payload := os.read_file(manifest)!
 	assert payload.split_into_lines().filter(it.starts_with('object=')) == ['object=${object}']
+	assert !payload.contains('absent_directory=${include_dir}')
+	assert payload.split_into_lines().filter(it.starts_with('missing=')).len == 64
 	mut read_stats := CObjectCacheStats{}
 	plan := valid_c_link_plan(manifest, mut read_stats) or { panic('invalid link manifest') }
 	assert plan.flags == flags
@@ -424,7 +426,7 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	// A file used only as an option operand must not become a required object.
 	os.rm(operand)!
 	assert valid_c_link_plan(manifest, mut read_stats) != none
-	os.write_file(manifest, payload.replace('v3-c-link-plan-v8', 'v3-c-link-plan-v7'))!
+	os.write_file(manifest, payload.replace(c_link_plan_manifest_format, 'format=v3-c-link-plan-v8'))!
 	assert valid_c_link_plan(manifest, mut read_stats) == none
 	os.write_file(manifest, payload)!
 	os.rm(object)!
@@ -471,10 +473,19 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 	compiler := os.find_abs_path_of_executable('cc') or { 'missing-compiler' }
 	flags := ['-D', 'VALUE=not_an_object.o', '-include', 'not_a_source.mm', '-Xlinker', '-x',
 		'-Iinclude.mm', object, '-L', 'not_an_object.obj']
-	assert !v3_c_link_plan_has_overrides(flags)
-	assert !v3_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object])
-	assert v3_c_link_plan_has_overrides(['-x'])
-	assert v3_c_link_plan_has_overrides(['-x', 'c++', object])
+	assert !v3_c_link_plan_has_overrides(flags, false)
+	assert !v3_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object], false)
+	assert v3_c_link_plan_has_overrides(['-x'], false)
+	assert v3_c_link_plan_has_overrides(['-x', 'c++', object], false)
+	// A macOS main unit selects Objective-C for itself alone; its helpers keep their plan.
+	assert !v3_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none', object], false)
+	assert !v3_c_link_plan_has_overrides(['-x', 'objective-c', 'main.c', '-xnone', object, 'a.m'],
+		false)
+	assert v3_c_link_plan_has_overrides(['-xobjective-c', 'main.c', object], false)
+	assert v3_c_link_plan_has_overrides(['-x', 'objective-c', 'bridge.mm'], false)
+	// The environment flags reach every helper.
+	assert v3_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none'], true)
+	assert !v3_c_link_plan_has_overrides(['-x', 'c', '-xnone'], true)
 	mut stats := CObjectCacheStats{}
 	target := pref.host_target()
 	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
@@ -482,12 +493,12 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 		primary_compiler: compiler
 		common_flags:     c_object_compile_support_flags(flags)
 	}
-	manifest := c_link_plan_path(cache_dir, flags, &object_flags, false, false, '', [],
+	manifest := c_link_plan_path(cache_dir, flags, &object_flags, '', '', false, '', [],
 		target, compiler, false, mut stats)
 	defer {
 		os.rm(manifest) or {}
 	}
-	prepared := prepare_c_flags_for_link(flags, [], [], [], false, false, '', [], target,
+	prepared := prepare_c_flags_for_link(flags, [], [], [], '', '', false, '', [], target,
 		compiler, false, root, mut stats)!
 	assert prepared == flags
 	assert stats.requests == 1
@@ -531,11 +542,11 @@ fn test_shared_native_link_objects_outlive_the_producing_session() {
 	target := pref.host_target()
 	os.setenv('VTMP', first, true)
 	mut cold := CObjectCacheStats{}
-	produced := prepare_c_flags_for_link(flags, [], [], [], false, false, '', [], target,
+	produced := prepare_c_flags_for_link(flags, [], [], [], '', '', false, '', [], target,
 		compiler, false, root, mut cold)!
 	os.setenv('VTMP', second, true)
 	mut warm := CObjectCacheStats{}
-	reused := prepare_c_flags_for_link(flags, [], [], [], false, false, '', [], target,
+	reused := prepare_c_flags_for_link(flags, [], [], [], '', '', false, '', [], target,
 		compiler, false, root, mut warm)!
 	assert reused == produced
 	assert warm.dependency_scans == 0
@@ -578,7 +589,7 @@ fn test_native_objects_do_not_depend_on_the_order_of_imports() {
 		}
 		mut all_flags := flags.clone()
 		all_flags << object
-		objects << prepare_c_flags_for_link(all_flags, [], [], [], false, false, '', [],
+		objects << prepare_c_flags_for_link(all_flags, [], [], [], '', '', false, '', [],
 			pref.host_target(), compiler, false, root, mut stats)!.last()
 		misses += stats.misses
 	}
@@ -616,7 +627,7 @@ fn test_c_source_language_flags_preserve_filename_case_and_explicit_languages() 
 	assert c_link_flags_use_cpp_language(['source.C'])
 	assert !c_link_flags_use_cpp_language(['-x', 'c', 'source.C'])
 	mut stats := CObjectCacheStats{}
-	prepared := prepare_c_flags_for_link(flags.filter(it != 'native.o'), [], [], [], false, false, '', [],
+	prepared := prepare_c_flags_for_link(flags.filter(it != 'native.o'), [], [], [], '', '', false, '', [],
 		pref.host_target(), 'missing-compiler', false, '', mut stats)!
 	mut prepared_expected := expected.filter(it != 'native.o')
 	prepared_expected << cpp_runtime_link_flag(pref.host_target())
