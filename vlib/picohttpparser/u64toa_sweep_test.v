@@ -70,7 +70,7 @@ pub fn test_u64toa_matches_str_on_a_deterministic_sample() {
 }
 
 pub fn test_u64toa_rejects_values_from_100mb() {
-	for v in [u64(100_000_000), 100_000_001, 4_294_967_295, 18_446_744_073_709_551_615] {
+	for v in [u64(100_000_000), 100_000_001, 4_294_967_295, 18_446_744_073_709_551_615]! {
 		mut buf := [20]u8{}
 		mut msg := ''
 		unsafe {
