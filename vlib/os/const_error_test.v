@@ -1,12 +1,11 @@
 import os
 
-const tfolder = os.join_path(os.vtmp_dir(), 'os_const_error_tests')
+const tfolder = os.join_path(os.vtmp_dir(), 'os_const_error_tests_${os.getpid()}')
 
 fn testsuite_begin() {
 	os.rmdir_all(tfolder) or {}
 	assert !os.is_dir(tfolder)
 	os.mkdir_all(tfolder)!
-	os.chdir(tfolder)!
 	assert os.is_dir(tfolder)
 }
 

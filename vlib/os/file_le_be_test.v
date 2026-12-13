@@ -1,10 +1,9 @@
 import os
 
-const tfolder = os.join_path(os.vtmp_dir(), 'os_file_le_be')
+const tfolder = os.join_path(os.vtmp_dir(), 'os_file_le_be_${os.getpid()}')
 
 fn testsuite_begin() {
 	os.mkdir_all(tfolder) or {}
-	os.chdir(tfolder)!
 	dump(tfolder)
 	assert os.is_dir(tfolder)
 }
