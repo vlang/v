@@ -30,17 +30,24 @@ fn read_meta(name string) (int, int) {
 }
 
 fn cmp_rgba(got []u8, want []u8, label string) ! {
+	if mismatch := rgba_mismatch(got, want) {
+		return error('${label}: ${mismatch}')
+	}
+}
+
+fn rgba_mismatch(got []u8, want []u8) ?string {
 	if got.len != want.len {
-		return error('${label}: len mismatch got ${got.len} want ${want.len}')
+		return 'len mismatch got ${got.len} want ${want.len}'
 	}
 	if got == want {
-		return
+		return none
 	}
 	for i in 0 .. want.len {
 		if got[i] != want[i] {
-			return error('${label}: byte ${i} got ${got[i]} want ${want[i]}')
+			return 'byte ${i} got ${got[i]} want ${want[i]}'
 		}
 	}
+	return none
 }
 
 fn check_golden(name string) ! {
@@ -295,7 +302,7 @@ fn read_anim_meta(name string) !AnimMeta {
 	if parts.len < 8 {
 		return error('bad anim meta for ${name}')
 	}
-	mut m := AnimMeta{
+	return AnimMeta{
 		nframes: parts[0].int()
 		loop:    parts[1].int()
 		w:       parts[2].int()
@@ -304,11 +311,8 @@ fn read_anim_meta(name string) !AnimMeta {
 		bg_g:    parts[5].int()
 		bg_b:    parts[6].int()
 		bg_a:    parts[7].int()
+		durs:    []int{len: parts.len - 8, init: parts[index + 8].int()}
 	}
-	for i in 8 .. parts.len {
-		m.durs << parts[i].int()
-	}
-	return m
 }
 
 fn free_anim(mut a WebPAnimation) {
@@ -352,9 +356,9 @@ fn check_anim_golden(name string) ! {
 			return error('${name} frame ${i}: duration got ${f.duration_ms} want ${meta.durs[i]}')
 		}
 		want := read_golden('${name}_f${i}', 'rgba')!
-		cmp_rgba(f.rgba, want, '${name} frame ${i}') or {
+		if mismatch := rgba_mismatch(f.rgba, want) {
 			free_anim(mut anim)
-			return err
+			return error('${name} frame ${i}: ${mismatch}')
 		}
 	}
 	free_anim(mut anim)
@@ -363,9 +367,9 @@ fn check_anim_golden(name string) ! {
 		return error('poster decode failed for ${name}: ${err}')
 	}
 	want0 := read_golden(name, 'rgba')!
-	cmp_rgba(poster.rgba, want0, '${name} poster') or {
+	if mismatch := rgba_mismatch(poster.rgba, want0) {
 		unsafe { poster.rgba.free() }
-		return err
+		return error('${name} poster: ${mismatch}')
 	}
 	unsafe { poster.rgba.free() }
 }
