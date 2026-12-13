@@ -87,3 +87,18 @@ fn test_tables() {
 	value = arr1.value('T.a.b')
 	assert value.int() == 2
 }
+
+struct Address {
+	street string
+	city   string
+}
+
+fn test_inline() {
+	a := Address{'Elm Street', 'Springwood'}
+
+	mut mp := map[string]toml.Any{}
+	mp['street'] = toml.Any(a.street)
+	mp['city'] = toml.Any(a.city)
+
+	assert mp.to_inline_toml() == '{ street = "Elm Street", city = "Springwood" }'
+}
