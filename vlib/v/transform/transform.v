@@ -18137,6 +18137,11 @@ fn (mut t Transformer) stabilize_transformed_lvalue_for_reuse(id flat.NodeId) fl
 		.ident {
 			return id
 		}
+		.call {
+			// A call can select different storage on each evaluation. Save its
+			// result before rebuilding the surrounding selectors and indices.
+			return t.stabilize_transformed_lvalue_component(id, 'drop_lvalue_base')
+		}
 		.selector {
 			if node.children_count == 0 {
 				return id

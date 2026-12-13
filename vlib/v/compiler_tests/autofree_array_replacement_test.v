@@ -92,6 +92,23 @@ fn evaluated_once() {
  assert values.calls == 1
  assert cols[0].name == 'new'
 }
+struct Row {
+mut:
+ cols []Col
+}
+fn get_row(mut row Row, mut calls Counter) &Row {
+ calls.calls++
+ return &row
+}
+fn base_evaluated_once() {
+ mut row := Row{cols: [Col{name: 'old'.clone()}]}
+ mut calls := Counter{}
+ eprintln('BEGIN base_evaluated_once')
+ get_row(mut row, mut calls).cols[0] = Col{name: 'new'.clone()}
+ eprintln('END base_evaluated_once')
+ assert calls.calls == 1
+ assert row.cols[0].name == 'new'
+}
 fn assoc_update() {
  mut cols := [Col{name: 'aa'.clone()}, Col{name: 'bbb'.clone()}]
  for i in 0 .. cols.len {
@@ -253,6 +270,7 @@ fn main() {
  nested()
  fixed()
  evaluated_once()
+ base_evaluated_once()
  manual()
  eprintln('BEGIN assoc')
  assoc_update()
@@ -356,6 +374,7 @@ fn test_autofree_releases_replaced_array_elements() {
 			'nested':                 4
 			'fixed':                  1
 			'evaluated_once':         1
+			'base_evaluated_once':    1
 			'manual':                 0
 			'manual_cleanup':         3
 			'assoc':                  3
