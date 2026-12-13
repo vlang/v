@@ -1,11 +1,18 @@
 import os
 
+const mkdir_root = os.join_path(os.vtmp_dir(), 'vcov_mkdir_params_test_${os.getpid()}')
+
+fn testsuite_begin() {
+	os.rmdir_all(mkdir_root) or {}
+	os.mkdir(mkdir_root)!
+}
+
+fn testsuite_end() {
+	os.rmdir_all(mkdir_root) or {}
+}
+
 fn test_mkdir_all_creates_nested_folders() {
-	base := os.join_path(os.vtmp_dir(), 'vcov_mkdir_params_test_${os.getpid()}')
-	os.rmdir_all(base) or {}
-	defer {
-		os.rmdir_all(base) or {}
-	}
+	base := os.join_path(mkdir_root, 'nested')
 	nested := os.join_path(base, 'a', 'b', 'c', 'd')
 	os.mkdir_all(nested) or {
 		assert false, 'mkdir_all(${nested}) failed: ${err}'
@@ -17,12 +24,7 @@ fn test_mkdir_all_creates_nested_folders() {
 }
 
 fn test_mkdir_all_is_idempotent() {
-	base := os.join_path(os.vtmp_dir(), 'vcov_mkdir_params_test_${os.getpid()}')
-	os.rmdir_all(base) or {}
-	defer {
-		os.rmdir_all(base) or {}
-	}
-	nested := os.join_path(base, 'once', 'twice')
+	nested := os.join_path(mkdir_root, 'once', 'twice')
 	os.mkdir_all(nested) or { panic(err) }
 	os.mkdir_all(nested) or { panic(err) }
 	assert os.is_dir(nested)
@@ -49,25 +51,15 @@ fn test_mkdir_all_accepts_concurrent_creation() {
 }
 
 fn test_mkdir_all_accepts_the_alternate_separator() {
-	base := os.join_path(os.vtmp_dir(), 'vcov_mkdir_params_test_${os.getpid()}')
-	os.rmdir_all(base) or {}
-	defer {
-		os.rmdir_all(base) or {}
-	}
 	// build the same path out of both separators and check both land on one folder
-	forward := os.join_path(base, 'x', 'y')
+	forward := os.join_path(mkdir_root, 'x', 'y')
 	backward := forward.replace(os.path_separator, '/')
 	os.mkdir_all(backward) or { panic(err) }
 	assert os.is_dir(forward)
 }
 
 fn test_mkdir_all_with_an_explicit_mode() {
-	base := os.join_path(os.vtmp_dir(), 'vcov_mkdir_params_test_${os.getpid()}')
-	os.rmdir_all(base) or {}
-	defer {
-		os.rmdir_all(base) or {}
-	}
-	target := os.join_path(base, 'moded')
+	target := os.join_path(mkdir_root, 'moded')
 	os.mkdir_all(target, mode: 0o700) or { panic(err) }
 	assert os.is_dir(target)
 }
@@ -81,13 +73,7 @@ fn test_mkdir_params_default_mode_is_0o777() {
 }
 
 fn test_mkdir_all_fails_when_a_file_is_in_the_way() {
-	base := os.join_path(os.vtmp_dir(), 'vcov_mkdir_params_test_${os.getpid()}')
-	os.rmdir_all(base) or {}
-	defer {
-		os.rmdir_all(base) or {}
-	}
-	fpath := os.join_path(base, 'afile')
-	os.mkdir_all(base) or { panic(err) }
+	fpath := os.join_path(mkdir_root, 'afile')
 	os.write_file(fpath, 'in the way') or { panic(err) }
 	os.mkdir_all(fpath) or {
 		assert err.msg() == 'path `${fpath}` already exists, and is not a folder'
