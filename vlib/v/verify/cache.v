@@ -165,7 +165,7 @@ fn (cache ProofCache) contains_proof() bool {
 		if stat.uid != u32(os.geteuid()) || (stat.mode & 0o022) != 0 { return false }
 	}
 	// Read only the exact bounded record length; no parser defaults can mean proof.
-	mut file := os.open(cache.path()) or { return false }
+	mut file := os.open_file(cache.path(), 'rb') or { return false }
 	defer { file.close() }
 	mut buffer := []u8{len: cache.record().len + 1}
 	read := file.read(mut buffer) or { return false }
@@ -182,18 +182,25 @@ fn (cache ProofCache) store_proof(executable string) ! {
 	if cache.contains_proof() { return }
 	// The temporary file lives in the destination directory, so rename publishes
 	// a complete record atomically. Concurrent identical writers are harmless.
-	temporary := os.join_path(cache.directory, '${cache.key}.${rand.uuid_v4()}.tmp')
+	// Its name stays short: the cache directory can already be near the Windows
+	// path length limit, and a key-sized name pushed it over.
+	temporary := os.join_path(cache.directory, '${rand.uuid_v4()}.tmp')
 	defer { os.rm(temporary) or {} }
-	mut file := os.open_file(temporary, 'wx', 0o600)!
-	defer { file.close() }
-	record := cache.record()
-	if file.write_string(record)! != record.len {
-		return error('incomplete proof cache write')
-	}
-	file.close()
+	write_proof_record(temporary, cache.record())!
 	// A symlink or non-regular existing entry is never followed or overwritten.
 	if existing := os.lstat(cache.path()) {
 		if existing.get_filetype() != .regular { return }
 	}
 	os.rename(temporary, cache.path())!
+}
+
+// write_proof_record creates `path` exclusively and writes the exact record bytes.
+// Binary mode matters on Windows: text mode turns every newline into CRLF, and
+// contains_proof compares both the size and the bytes.
+fn write_proof_record(path string, record string) ! {
+	mut file := os.open_file(path, 'wbx', 0o600)!
+	defer { file.close() }
+	if file.write_string(record)! != record.len {
+		return error('incomplete proof cache write')
+	}
 }
