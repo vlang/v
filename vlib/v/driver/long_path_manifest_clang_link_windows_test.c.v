@@ -122,7 +122,7 @@ fn test_clang_build_with_another_arch_embeds_for_the_clang_machine() ! {
 
 // test_parallel_clang_link_puts_the_manifest_last_and_retries: the link of `-parallel-cc`
 // (which Windows programs reach only when their C splits safely, so it is called here directly,
-// as in parallel_cc_test.v) puts V's manifest object after the program's own inputs, and runs
+// as in c_link_input_flags_test.v) puts V's manifest object after the program's own inputs, and runs
 // once more without it when the link fails with it.
 fn test_parallel_clang_link_puts_the_manifest_last_and_retries() ! {
 	if !clang_is_mingw() {
