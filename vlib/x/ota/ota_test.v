@@ -336,3 +336,12 @@ fn test_file_slot_rollback() ! {
 	assert slot.state() == .active
 	assert slot.read_image()! == first
 }
+
+fn test_rollback_preserves_active_image_after_failed_backup() ! {
+	dir := temp_slot_dir('failed-backup')
+	defer { os.rmdir_all(dir) or {} }
+	mut slot := prepare_active_slot(dir)!
+	os.write_file(os.join_path(dir, previous_file_name), 'partial')!
+	slot.rollback()!
+	assert slot.read_image()! == 'old firmware'.bytes()
+}

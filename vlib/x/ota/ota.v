@@ -208,7 +208,10 @@ pub fn (mut slot FileSlot) write_image(data []u8) ! {
 	// Only the active image is worth keeping: a second write before the
 	// pending image is confirmed must still roll back to the active one.
 	if os.exists(image_path) && slot.slot_state == .active {
-		os.cp(image_path, previous_path)!
+		backup := previous_path + '.tmp'
+		defer { os.rm(backup) or {} }
+		os.cp(image_path, backup)!
+		os.mv(backup, previous_path)!
 	}
 	temp_path := os.join_path(slot.dir, temp_file_name)
 	os.write_file(temp_path, data.bytestr())!
@@ -244,7 +247,7 @@ pub fn (mut slot FileSlot) activate() ! {
 pub fn (mut slot FileSlot) rollback() ! {
 	image_path := os.join_path(slot.dir, image_file_name)
 	previous_path := os.join_path(slot.dir, previous_file_name)
-	if os.exists(previous_path) {
+	if slot.slot_state != .active && os.exists(previous_path) {
 		os.mv(previous_path, image_path)!
 	} else if slot.slot_state != .active && os.exists(image_path) {
 		os.rm(image_path)!
