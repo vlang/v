@@ -163,7 +163,7 @@ fn test_with_timeout_refuses_nil_job() {
 
 fn test_with_timeout_returns_timeout_for_cooperative_job() {
 	mut timed_out := false
-	with_timeout(50 * time.millisecond, fn (mut ctx context.Context) ! {
+	with_timeout(5 * time.millisecond, fn (mut ctx context.Context) ! {
 		done := ctx.done()
 		select {
 			_ := <-done {
@@ -287,7 +287,7 @@ fn test_with_timeout_context_uses_own_timeout_before_parent_deadline() {
 		parent_cancel()
 	}
 
-	with_timeout_context(parent_ctx, 10 * time.millisecond, fn (mut ctx context.Context) ! {
+	with_timeout_context(parent_ctx, 5 * time.millisecond, fn (mut ctx context.Context) ! {
 		_ = ctx
 		time.sleep(100 * time.millisecond)
 	}) or {
