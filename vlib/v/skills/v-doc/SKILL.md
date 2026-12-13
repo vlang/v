@@ -1,84 +1,63 @@
 ---
 name: v-doc
-description: Generating, reading and auditing V documentation - `v doc` for a module, directory, file or declaration in text, ANSI, Markdown, JSON and HTML (including `-os cross` for platform-specific symbols), the doc comment conventions vdoc renders, and the `v missdoc` / `v check-md` audits. Use when asked about a V API, when documentation for a module or project is needed, when generating an HTML doc site, or when doc comments are missing, stale or unchecked. Does not cover the language rules (see v-lang), the build and test loop (see v-workflow), or the rest of the command surface (see v-tools).
+description: Read, generate and audit V API docs with v doc, v missdoc and v check-md.
 license: MIT
 ---
 
 # V documentation
 
-`v doc` reads declarations, not prose: it documents exactly what the compiler
-sees for the selected platform, and it renders the doc comments above each
-declaration.
+## Read a module or declaration
 
-## Read the API of a module
-
-```sh
-v doc os                # a whole module
-v doc os File           # one type, with its methods
-v doc net.http          # a nested module
-v doc mymod/            # a directory or file
-v doc -all os           # include private symbols
-```
-
-The default output is ANSI text; `-no-color` gives plain text.
-
-## Choose an output format
+Use a module name or a local directory. Add a declaration name to narrow the output.
+For example, use `v doc os File` to see the type and its methods.
 
 ```sh
-v doc -f md math                # markdown
-v doc -f json math              # machine-readable
-v doc -f html -o docs/ math     # one HTML page per symbol
-v doc -o - math                 # print instead of writing a file
+v doc os
+v doc -no-color os File
+v doc -all mymod/              # include private declarations
+v doc -os cross mymod/         # include platform-specific declarations
 ```
 
-HTML output includes a search index, so `-f html -o docs/` is the way to build
-a browsable documentation site.
+## Export documentation
 
-## Document every platform
-
-By default only the symbols available on the current platform are documented.
-`-os` selects another one; `-os cross` documents all of them and notes which
-platforms each symbol is limited to:
+Use `-o -` to send Markdown or JSON to standard output. Give HTML a directory
+to keep the module pages and search index together. Use `-m` on a parent directory
+to document its modules together.
 
 ```sh
-v doc -os cross os
-v doc -m -os cross vlib/       # every module of a folder
+v doc -f md -o - math
+v doc -f json -o - math
+v doc -f html -o docs/ math
+v doc -m -os cross -f html -o docs/ src/
 ```
 
-`-m` discovers the modules of a folder, and is required for multi-module
-output. A symbol filter is not available with `-m`.
+Open the module's HTML page to browse its declarations. The links in
+`search_index.js` point to sections of those pages.
 
-## Check what you wrote
+## Write and check comments
 
-```sh
-v missdoc src/              # public functions without a doc comment
-v missdoc -p src/           # also private ones
-v check-md README.md        # compile the V code blocks of a markdown file
-v doc -check-examples os    # every example comment in a module compiles
-```
-
-`v check-md` is what catches a README snippet that stopped compiling.
-
-## Doc comment conventions
-
-A module overview goes in the first comment right after the module name.
-Every declaration's comment sits directly above it, in present tense.
-vdoc keeps the structure of the comment: blank lines, headings (`#`), lists
-(`- `), tables (`|`) and fenced code blocks all survive into the output.
+Put the comment immediately above the declaration and start it with the function name.
+Keep examples small enough to check independently.
 
 ```v ignore
-// copy_all recursively copies all elements of the array by their value,
-// if `dupes` is false all duplicate values are eliminated in the process.
-fn copy_all(dupes bool) {
-	// ...
+// twice doubles a number.
+// Example: assert 1 + 1 == 2
+pub fn twice(n int) int {
+	return n * 2
 }
 ```
 
-Examples written as `// Example: assert 1 + 1 == 2` are extracted by vdoc;
-`-check-examples` compiles them, and `-unsafe-run-examples` runs them.
+```sh
+v missdoc src/                # find undocumented public functions
+v missdoc -p src/             # include private functions
+v check-md README.md          # check V examples in Markdown
+v doc -check-examples mymod/  # compile example comments without running them
+```
 
-## Related Skills
+The CLI checks for this guide live in `vlib/v/skills/doc_workflow_test.v`.
 
-- **The command surface**: see [v-tools](../v-tools/SKILL.md).
-- **The build and test loop**: see [v-workflow](../v-workflow/SKILL.md).
-- **The language rules**: see [v-lang](../v-lang/SKILL.md).
+## Related skills
+
+- [V tools](../v-tools/SKILL.md)
+- [Build and test workflow](../v-workflow/SKILL.md)
+- [V language](../v-lang/SKILL.md)

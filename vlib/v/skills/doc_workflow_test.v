@@ -1,0 +1,54 @@
+import os
+
+fn doc_workflow_run(args ...string) string {
+	res := os.exec([@VEXE, ...args])
+	assert res.exit_code == 0, res.output
+	return res.output
+}
+
+fn test_documentation_workflow() {
+	root := os.join_path(os.vtmp_dir(), 'doc_workflow_${os.getpid()}')
+	src := os.join_path(root, 'src')
+	mod_dir := os.join_path(src, 'sample')
+	out := os.join_path(root, 'docs')
+	os.mkdir_all(mod_dir)!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(mod_dir, 'sample.v'), 'module sample
+
+// twice doubles a number.
+// Example: assert 1 + 1 == 2
+pub fn twice(n int) int {
+	return n * 2
+}
+
+pub fn undocumented() {}
+fn hidden_func() {}
+')!
+	os.write_file(os.join_path(mod_dir, 'specific_windows.v'), 'module sample
+pub fn on_windows() {}
+')!
+	plain := doc_workflow_run('doc', '-no-color', mod_dir, 'twice')
+	assert plain.contains('fn twice(n int) int') && !plain.contains('undocumented'), plain
+	assert doc_workflow_run('doc', '-all', mod_dir).contains('hidden_func')
+	assert doc_workflow_run('doc', '-os', 'cross', mod_dir).contains('on_windows')
+	// vdoc can qualify a module with its parent directories.
+	md := doc_workflow_run('doc', '-f', 'md', '-o', '-', mod_dir)
+	assert md.contains('# module ') && md.contains('## twice'), md
+	name := md.all_after('# module ').all_before('\n').trim_space()
+	assert name.all_after_last('.') == 'sample', name
+	json_text := doc_workflow_run('doc', '-f', 'json', '-o', '-', mod_dir)
+	assert json_text.contains('"module_name":"${name}"'), json_text
+	doc_workflow_run('doc', '-m', '-os', 'cross', '-f', 'html', '-o', out, src)
+	index := os.read_file(os.join_path(out, 'search_index.js'))!
+	assert index.contains('${name}.html#twice'), index
+	assert index.contains('${name}.html#undocumented'), index
+	page := os.read_file(os.join_path(out, '${name}.html'))!
+	assert page.contains('id="twice"') && page.contains('id="undocumented"')
+	missing := doc_workflow_run('missdoc', mod_dir)
+	assert missing.contains('undocumented') && !missing.contains('hidden_func'), missing
+	assert doc_workflow_run('missdoc', '-p', mod_dir).contains('hidden_func')
+	assert doc_workflow_run('doc', '-check-examples', mod_dir).contains('1 ok examples')
+	readme := os.join_path(root, 'README.md')
+	os.write_file(readme, '# Sample\n\n```v\nassert 1 + 1 == 2\n```\n')!
+	doc_workflow_run('check-md', readme)
+}
