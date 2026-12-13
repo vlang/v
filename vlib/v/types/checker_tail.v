@@ -406,7 +406,7 @@ fn (tc &TypeChecker) node_source_contains(id flat.NodeId, needle string) bool {
 }
 
 fn (mut tc TypeChecker) check_import_symbol_conflict(id flat.NodeId, name string) {
-	if name == '' || name == '_' || !tc.has_active_import(name) {
+	if name == '' || name == '_' || !tc.has_explicit_import(name) {
 		return
 	}
 	tc.check_import_symbol_conflict_at(id, name, tc.node_value_diagnostic_pos(id))
@@ -418,7 +418,7 @@ fn (mut tc TypeChecker) check_import_symbol_conflict_at(id flat.NodeId, name str
 	if is_module_cache_header(tc.cur_file) {
 		return
 	}
-	if name == '' || name == '_' || !tc.has_active_import(name) {
+	if name == '' || name == '_' || !tc.has_explicit_import(name) {
 		return
 	}
 	tc.record_error_at(.duplicate_decl, 'duplicate of an import symbol `${name}`', id, pos)
@@ -10367,6 +10367,11 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			}
 		}
 		if clean_map := map_type_from_receiver(clean) {
+			if fn_node.value in ['clone', 'move'] && base_type is Pointer
+				&& base_type.base_type is Pointer {
+				// Only one reference level is dereferenced for the receiver.
+				tc.record_error(.call_arg_mismatch, 'cannot ${fn_node.value} a map through `${base_type.name()}`: dereference it first', id)
+			}
 			for mname in receiver_method_name_candidates(clean, fn_node.value, tc.cur_module) {
 				if checker_is_raw_collection_method_name(mname, 'map.') || mname !in tc.fn_ret_types {
 					continue
@@ -10384,10 +10389,11 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					if bad_type := tc.ownership_default_clone_missing_method(clean_map.value_type) {
 						tc.record_error(.call_arg_mismatch, 'cannot clone map values: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
 					}
+					// The clone is a map value, also for a `&map` receiver.
 					return CallInfo{
 						name:         ''
 						params:       tarr1(base_type)
-						return_type:  base_type
+						return_type:  clean
 						has_receiver: true
 						params_known: true
 					}

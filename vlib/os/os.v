@@ -1472,7 +1472,14 @@ pub fn vtmp_dir() string {
 		return vtmp
 	}
 	uid := getuid()
-	vtmp = join_path_single(temp_dir(), 'v_${uid}')
+	tmp := temp_dir()
+	name := 'v_${uid}'
+	vtmp = join_path_single(tmp, name)
+	// Without a GC nothing else releases the parts of the joined path.
+	unsafe {
+		tmp.free()
+		name.free()
+	}
 	create_folder_when_it_does_not_exist(vtmp)
 	setenv('VTMP', vtmp, true)
 	return vtmp

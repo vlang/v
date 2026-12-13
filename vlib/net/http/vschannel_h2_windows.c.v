@@ -43,7 +43,7 @@ fn (mut t VSchannelH2Transport) write(buf []u8) !int {
 	}
 	n := C.vschannel_write(t.ctx, &char(buf.data), buf.len)
 	if n < 0 {
-		return error('http: vschannel_write failed')
+		return vschannel_write_error(t.ctx)
 	}
 	return n
 }

@@ -1,4 +1,6 @@
 // vtest build: present_sqlite3?
+// vtest vflags: -w
+// LegacyInsertOnlyRecord deliberately keeps the deprecated `sql_insert_only` attribute.
 import db.sqlite
 import orm
 import time

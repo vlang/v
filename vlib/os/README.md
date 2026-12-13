@@ -255,6 +255,15 @@ Repeated waits preserve the exit status already collected by `wait()` or `is_ali
 On Unix, `process.run_stopped()` waits for the child to stop before executing its program.
 Call `process.signal_continue()` after completing any parent-side setup.
 
+Set `process.use_pgroup = true` before `run()` to start the child in a new process group,
+which `process.signal_pgkill()` ends as a whole. On Unix, `process.use_setsid = true`
+makes the child call `setsid()` before executing its program, like Go's
+`SysProcAttr.Setsid`: it leads a new session without a controlling terminal, and a new
+process group, so `signal_pgkill()` works as with `use_pgroup`, which it implies.
+The child creates its session itself, so a `signal_pgkill()` right after `run()` can
+miss it: first wait until the child is running, for example until it prints a ready line.
+On Windows `use_setsid` has no effect.
+
 The C backend supports `Process` with `-freestanding` and `-syscalls` on Linux
 AMD64/ARM64 and macOS AMD64. Executable lookup, arguments, and environment vectors
 are prepared before `fork`; the child uses typed syscalls without allocating.

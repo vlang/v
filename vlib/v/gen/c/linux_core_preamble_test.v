@@ -76,7 +76,11 @@ fn test_unknown_linux_libc_binds_rwlock_kind_weakly() {
 	exe := os.join_path(dir, 'main')
 	// Like the headerless output, declare the pthread API without <pthread.h>,
 	// whose glibc version has its own prototypes for both functions.
+	// The generated declarations use the preamble's weak-symbol macro (GNU C branch).
 	os.write_file(source, '#include <stdio.h>
+#if !defined(V_WEAK)
+#define V_WEAK __attribute__((weak))
+#endif
 typedef union { unsigned char _opaque[64]; long long _align; } pthread_rwlockattr_t;
 int pthread_rwlockattr_init(void* attr);
 int pthread_rwlockattr_destroy(void* attr);

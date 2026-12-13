@@ -776,6 +776,10 @@ mut:
 	imports            map[string]string
 	imports_name_mask  u64
 	imports_mask_ready bool
+	// own_module_alias is the short name by which a file of the dotted module
+	// own_module names its own module (register_own_module_short_name).
+	own_module_alias string
+	own_module       string
 }
 
 // TransformForkOverlay holds the call/fn-value resolutions a parallel-transform
@@ -5117,6 +5121,7 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 			}
 			.module_decl {
 				tc.enter_module(node.value)
+				tc.register_own_module_short_name(node.value)
 			}
 			.import_decl {
 				tc.imports[node.typ_text()] = node.value
@@ -8051,6 +8056,22 @@ fn (mut tc TypeChecker) register_file_import(alias string, module_name string) {
 	info.imports_name_mask |= scope_name_bit(alias)
 }
 
+// register_own_module_short_name lets a file of a module whose identity is its
+// dotted path (`wasm.runtime`, kept apart from a same-named global module) name
+// itself by its declared short name, as a module with an undotted identity can.
+// The name is not an import: an explicit import and a local binding of it take
+// precedence (resolve_own_module_alias).
+fn (mut tc TypeChecker) register_own_module_short_name(module_name string) {
+	if tc.cur_file.len == 0 || !module_name.contains('.') {
+		return
+	}
+	alias := short_name_view(module_name)
+	mut info := tc.file_import_info()
+	info.own_module_alias = alias
+	info.own_module = module_name
+	info.imports_name_mask |= scope_name_bit(alias)
+}
+
 // removed_json_module_message explains an unresolved `import json`: the cJSON based
 // `json` module was replaced by `json2`. vfmt migrates the usual calls, but leaves
 // files it cannot rewrite safely unchanged, so the manual replacements follow.
@@ -9171,7 +9192,22 @@ fn (tc &TypeChecker) resolve_import_alias(alias string) ?string {
 	if mod := info.imports[alias] {
 		return mod
 	}
-	return none
+	return tc.resolve_own_module_alias(info, alias)
+}
+
+// resolve_own_module_alias returns the dotted module of the current file when
+// `alias` is its short name, unless a local binding, constant or global of that
+// name hides it.
+fn (tc &TypeChecker) resolve_own_module_alias(info &FileImportInfo, alias string) ?string {
+	if info.own_module_alias.len == 0 || info.own_module_alias != alias
+		|| tc.ident_resolves_to_value(alias) {
+		return none
+	}
+	qualified := '${info.own_module}.${alias}'
+	if qualified in tc.const_types || qualified in tc.global_names {
+		return none
+	}
+	return info.own_module
 }
 
 fn (tc &TypeChecker) resolve_selective_import_symbol(name string) ?string {
@@ -9566,8 +9602,38 @@ fn (tc &TypeChecker) imported_type_short_name(typ_id u32) ?u32 {
 	return none
 }
 
-// has_active_import reports whether has active import applies in types.
+// has_active_import reports whether `alias` names a module in the current file:
+// an import, or the file's own dotted module by its short name.
 fn (tc &TypeChecker) has_active_import(alias string) bool {
+	info := tc.current_file_import_info()
+	if isnil(info) {
+		return false
+	}
+	if info.imports_mask_ready && info.imports_name_mask & scope_name_bit(alias) == 0 {
+		return false
+	}
+	if alias in info.imports {
+		return true
+	}
+	_ := tc.resolve_own_module_alias(info, alias) or { return false }
+	return true
+}
+
+// is_own_module_alias reports whether `alias` is the short name by which the
+// current file names its own dotted module (register_own_module_short_name).
+fn (tc &TypeChecker) is_own_module_alias(alias string) bool {
+	info := tc.current_file_import_info()
+	if isnil(info) {
+		return false
+	}
+	_ := tc.resolve_own_module_alias(info, alias) or { return false }
+	return true
+}
+
+// has_explicit_import reports whether the current file imports a module as
+// `alias`. Unlike has_active_import, a file's own short module name is not one:
+// declarations can reuse it, as in a module whose identity is not dotted.
+fn (tc &TypeChecker) has_explicit_import(alias string) bool {
 	info := tc.current_file_import_info()
 	if isnil(info) {
 		return false
@@ -10606,14 +10672,133 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 	// node shards can run on the worker pool and OR-merge deterministically.
 	mut alive := []bool{len: candidates.len}
 	tc.scan_unused_candidate_references(fn_keys, const_keys, mut alive)
+	// A private declaration named in a `$if` branch this build does not take is
+	// used there (see used_in_skipped_comptime_branch).
+	for cand_idx, cand in candidates {
+		if !alive[cand_idx] && tc.used_in_skipped_comptime_branch(cand, module_files) {
+			alive[cand_idx] = true
+		}
+	}
+	tc.mark_fns_named_in_generic_bodies(candidates, fn_keys, used_fns, mut alive)
 	for cand_idx in 0 .. candidates.len {
 		if alive[cand_idx] {
 			candidates[cand_idx].alive = true
 		}
 	}
-	// A private declaration named in a `$if` branch this build does not take is
-	// used there (see used_in_skipped_comptime_branch).
-	return candidates.filter(!it.alive && !tc.used_in_skipped_comptime_branch(it, module_files))
+	return candidates.filter(!it.alive)
+}
+
+// mark_fns_named_in_generic_bodies marks alive the function candidates that a
+// generic function or method which markused does not reach names. Such a body
+// is checked only for the instances a program asks for, so what it names has
+// no resolution for the reference scan to find: neither a function passed as a
+// value, as `r.register(helper)` does, nor an explicit generic call,
+// `helper[T](x)`, whose callee is still an index expression. Yet a generic that
+// is never instantiated uses what it names, as an uncalled public function
+// does. Without types, only a bare identifier that the body does not declare
+// itself (as a parameter, a `:=` variable or a loop variable) can name a
+// function, and only one of the generic's own module, since the candidates are
+// private. Selectors are field, method or module accesses, never a private
+// function of the same module. It walks only the generic declarations of the
+// modules with a function candidate left, and only when one is left: a build
+// without unused-function notices pays one pass over the few candidates.
+fn (mut tc TypeChecker) mark_fns_named_in_generic_bodies(candidates []UnusedDeclCandidate, fn_keys map[string][]int, used_fns map[string]bool, mut alive []bool) {
+	mut modules := map[string]bool{}
+	for cand_idx, cand in candidates {
+		if cand.is_fn && !alive[cand_idx] {
+			modules[cand.file_module] = true
+		}
+	}
+	if modules.len == 0 {
+		return
+	}
+	saved_file := tc.cur_file
+	saved_module := tc.cur_module
+	mut module_name := ''
+	mut file_module := ''
+	mut stack := []flat.NodeId{}
+	mut body := []flat.NodeId{}
+	mut locals := map[string]bool{}
+	for idx in tc.top_level_idx {
+		node := tc.a.nodes[idx]
+		if node.kind == .file {
+			tc.enter_file(node.value)
+			file_module = if tc.cur_module.len > 0 { tc.cur_module } else { 'main' }
+			continue
+		}
+		if node.kind == .module_decl {
+			module_name = node.value
+			continue
+		}
+		if file_module !in modules || node.kind != .fn_decl
+			|| tc.infer_decl_generic_param_ids(node).len == 0 {
+			continue
+		}
+		// What markused reaches, it followed into the instances.
+		qname := checker_qualified_fn_name(module_name, node.value)
+		if used_fns[node.value] || used_fns[qname] || used_fns[tc.cached_c_name(qname)] {
+			continue
+		}
+		body.clear()
+		locals.clear()
+		stack << flat.NodeId(idx)
+		for stack.len > 0 {
+			id := stack.pop()
+			current := tc.a.node(id)
+			body << id
+			match current.kind {
+				.param {
+					locals[current.value] = true
+				}
+				.decl_assign {
+					for lhs_id in tc.multi_assign_lhs_ids(*current) {
+						tc.add_generic_body_local(lhs_id, mut locals)
+					}
+				}
+				.for_in_stmt {
+					tc.add_generic_body_local(tc.a.child(current, 0), mut locals)
+					tc.add_generic_body_local(tc.a.child(current, 1), mut locals)
+				}
+				else {}
+			}
+			for i in 0 .. current.children_count {
+				child := tc.a.child(current, i)
+				if int(child) >= 0 && int(child) < tc.a.nodes.len {
+					stack << child
+				}
+			}
+		}
+		for id in body {
+			current := tc.a.node(id)
+			if current.kind != .ident || current.value.len == 0 || current.value in locals {
+				continue
+			}
+			if hits := fn_keys[current.value] {
+				for cand_idx in hits {
+					cand := candidates[cand_idx]
+					// A generic that names itself does not use itself.
+					if cand.is_fn && cand.file_module == file_module
+						&& cand.node_id != flat.NodeId(idx) {
+						alive[cand_idx] = true
+					}
+				}
+			}
+		}
+	}
+	tc.cur_file = saved_file
+	tc.cur_module = saved_module
+}
+
+// add_generic_body_local records the name that the declaration target `id`
+// (`x` or `mut x`) declares in a generic body.
+fn (tc &TypeChecker) add_generic_body_local(id flat.NodeId, mut locals map[string]bool) {
+	mut target := tc.a.node(id)
+	if target.kind == .prefix && target.children_count > 0 {
+		target = tc.a.child_node(target, 0)
+	}
+	if target.kind == .ident && target.value.len > 0 {
+		locals[target.value] = true
+	}
 }
 
 // used_in_skipped_comptime_branch reports whether a file of the candidate's own
@@ -16611,6 +16796,12 @@ fn (mut tc TypeChecker) check_decl_type_strings(node_id flat.NodeId, node flat.N
 				&& unalias_type(field_type.value_type) is ResultType {
 				tc.record_error_at(.unknown_type, 'cannot use Result type as map value type', child_id, tc.struct_field_type_pos(child))
 			}
+			if child.kind == .field_decl {
+				mut seen := []u32{}
+				if key := tc.unsupported_struct_map_key(field_type, mut seen, 0) {
+					tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', child_id, tc.struct_field_type_pos(child))
+				}
+			}
 		}
 		if node.kind == .type_decl && child.source_value_id() != 0 {
 			tc.check_type_string_for_unsupported_generics(child.source_value_id(), child_id, generic_params)
@@ -18430,7 +18621,8 @@ fn (tc &TypeChecker) unknown_type_module_qualifier(name string, node_id flat.Nod
 	}
 	module_name := outer_name.all_before_last('.')
 	if module_name == tc.cur_module || tc.current_file_import_path_for_alias(module_name) != none
-		|| tc.source_file_import_path_for_alias(module_name, node_id) != none {
+		|| tc.source_file_import_path_for_alias(module_name, node_id) != none
+		|| tc.is_own_module_alias(module_name) {
 		return none
 	}
 	return module_name
@@ -21940,7 +22132,7 @@ fn (mut tc TypeChecker) check_const_field_values(node flat.Node) {
 			&& field.value != field.value.to_lower() {
 			tc.record_error_at(.duplicate_decl, 'const names cannot contain uppercase letters, use snake_case instead', field_id, tc.node_value_diagnostic_pos(field_id))
 		}
-		if tc.has_active_import(field.value) {
+		if tc.has_explicit_import(field.value) {
 			tc.record_error_at(.duplicate_decl, 'const `${field.value}` conflicts with imported module `${field.value}`', field_id, tc.node_value_diagnostic_pos(field_id))
 		}
 		expr_id := tc.a.child(field, 0)

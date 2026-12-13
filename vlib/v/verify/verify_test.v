@@ -89,7 +89,7 @@ fn test_generate_rejects_unsupported_constructs_in_every_branch() {
 	cases := [
 		'import os\nfn f() { assert true }',
 		'const value = 1\nfn f() { assert value == 1 }',
-		'struct Box { value int }\nfn f() { assert true }',
+		'struct Box { value f64 }\nfn f() { assert true }',
 		'fn f[T](value T) { assert true }',
 		'fn f(value &int) { assert true }',
 		'fn f(mut value int) { assert true }',
@@ -98,7 +98,7 @@ fn test_generate_rejects_unsupported_constructs_in_every_branch() {
 		'fn f() { assert true; if false { for {} } }',
 		'fn f() { assert true; if false { unsupported() } }',
 		'fn f() { assert true; return; unsupported() }',
-		'fn f() { defer { assert false }; assert true }',
+		'fn f() { if false { defer { assert false } }; assert true }',
 		'fn f() { assert true, "message" }',
 		'fn f() { assert 1.0 == 1.0 }',
 		'fn f() { assert "text" == "text" }',

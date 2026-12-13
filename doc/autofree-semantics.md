@@ -29,6 +29,9 @@ at the end of the owning value's lexical scope, on every exit path.
   source becomes moved and is no longer destroyed.
 * A field or index projection read from storage that remains live is a borrow,
   not a move. It must not be destroyed.
+* A copy through a pointer, such as `c := unsafe { *p }` for a `&map`, shares
+  the pointee's buffers, so it is a borrow too. To release a map handed over by
+  pointer, call `unsafe { p.free() }`; it leaves an empty map for the owner.
 * Scalars (`Copy` types) are trivially copied and never destroyed.
 
 ## Borrows and last use
@@ -64,6 +67,18 @@ does not share owned storage with a parameter or global, and that a method
 does not retain or return its receiver's storage. Pointer results, potentially
 address-bearing scalar fields, unresolved function values, and unproven return
 paths keep their existing lifetimes. `@[manualfree]` disables this cleanup.
+
+A string function counts as returning a new string when each of its returns is a
+literal, a concatenation, an interpolation, a call to such a function, or
+`vstring`, `vstring_with_len` or `tos` over a local buffer that the function
+allocates itself with `malloc`, `malloc_noscan` or `vcalloc`. Apart from that
+return, the function may only index the buffer, reallocate it, and pass it or
+an offset of it to `vmemcpy`, `vmemmove`, `vmemset` (as statements whose result
+is discarded) or `vmemcmp`; any other use,
+including a closure capture or a second string over it, keeps the result
+borrowed. A new string is released after use, for example after it is cloned
+into a map as a key. A string made over any other pointer, such as a parameter,
+a field or a C string, stays borrowed.
 
 ## Cleanup at scope exit
 

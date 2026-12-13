@@ -25,6 +25,7 @@ fn (typ Scalar) name() string {
 		.size_integer { 'isize' }
 		.array { 'array' }
 		.text { 'string' }
+		.record { 'struct' }
 		.void { 'void' }
 	}
 }

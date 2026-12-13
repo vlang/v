@@ -64,10 +64,13 @@ enum Scalar {
 	size_integer
 	array
 	text
+	record
 	void
 }
 
 struct Value {
+	record_name     string
+	fields          map[string]string
 	term            string
 	typ             Scalar
 	is_literal      bool
@@ -96,31 +99,43 @@ struct Generator {
 	a         &flat.FlatAst
 	word_bits int
 mut:
-	file            string
-	source          string
-	node_files      map[int]string
-	sources         map[string]string
-	uses_arrays     bool
-	constants       map[string]flat.NodeId
-	constant_scopes map[string]map[string]flat.NodeId
-	constant_values map[string]Value
-	constant_stack  []string
-	function_name   string
-	return_type     Scalar
-	inputs          []Input
-	definitions     []string
-	next_symbol     int
-	obligations     []Obligation
-	functions       map[string]Function
-	order           []string
-	dependencies    []string
-	ensures         []flat.NodeId
-	entry_bindings  map[string]Binding
-	in_contract     bool
-	assume_safety   bool
+	file                 string
+	source               string
+	node_files           map[int]string
+	sources              map[string]string
+	modules              map[string]string
+	structs              map[string]map[string]StructField
+	method_targets       map[int]string
+	uses_arrays          bool
+	constants            map[string]flat.NodeId
+	constant_scopes      map[string]map[string]flat.NodeId
+	constant_values      map[string]Value
+	constant_stack       []string
+	function_name        string
+	return_type          Scalar
+	return_bindings      []ReturnBinding
+	return_record        string
+	method_exit          MethodExit
+	method_steps_left    int
+	inputs               []Input
+	definitions          []string
+	next_symbol          int
+	obligations          []Obligation
+	functions            map[string]Function
+	order                []string
+	dependencies         []string
+	ensures              []flat.NodeId
+	entry_bindings       map[string]Binding
+	in_contract          bool
+	assume_safety        bool
+	range_steps_left     int
+	deferred             []DeferredBlock
+	in_defer             bool
+	validating_defer     bool
+	validation_constants []DeferredConstant
 }
 
-// generate translates scalar contracts, assertions and safety checks into SMT-LIB queries.
+// generate translates contracts, assertions and safety checks into SMT-LIB queries.
 // word_bits is the target width of V's int, either 32 or 64. Unsupported syntax,
 // including syntax in unreachable branches, is an error. No solver is run here.
 // Callers must also use V's checker and enforce every obligation's dependencies before
@@ -146,12 +161,13 @@ pub fn generate(file string, source string, word_bits int) !Program {
 		source:    source
 		word_bits: word_bits
 	}
+	g.collect_structs(true, map[int][]string{})!
 	for raw_id in a.file_node_ids {
 		file_node := a.node(flat.NodeId(raw_id))
 		for id in a.children_of(file_node) {
 			node := a.node(id)
 			match node.kind {
-				.module_decl {}
+				.module_decl, .struct_decl {}
 				.fn_decl {
 					if node.value in g.functions {
 						return g.failure(node, 'duplicate function `${node.value}`')
@@ -166,6 +182,9 @@ pub fn generate(file string, source string, word_bits int) !Program {
 	}
 	if g.functions.len == 0 {
 		return error('${file}: no functions to verify')
+	}
+	for name in g.functions.keys() {
+		g.resolve_calls(name)!
 	}
 	mut colors := map[string]int{}
 	for name in g.functions.keys() {
@@ -316,7 +335,7 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	}
 	node := g.a.node(id)
 	match node.kind {
-		.decl_assign, .assign {
+		.decl_assign, .assign, .selector_assign {
 			g.assignment(node, mut state)!
 		}
 		.assert_stmt {
@@ -335,6 +354,15 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		.if_expr {
 			g.branch(node, mut state)!
 		}
+		.match_stmt {
+			g.scalar_match(node, false, mut state)!
+		}
+		.for_stmt {
+			g.invariant_loop(node, mut state)!
+		}
+		.for_in_stmt {
+			g.range_loop(id, mut state)!
+		}
 		.block {
 			if node.value != '' {
 				return g.failure(node, 'unsupported block `${node.value}`')
@@ -348,6 +376,14 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 			}
 		}
 		.return_stmt {
+			if g.in_defer {
+				return g.failure(node, 'return inside a defer block is unsupported')
+			}
+			if g.return_bindings.len > 0 {
+				g.check_named_return(node, mut state)!
+				state.path = 'false'
+				return
+			}
 			mut returned := Value{ typ: .void }
 			if g.return_type == .void {
 				if node.children_count != 0 {
@@ -358,7 +394,7 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 					return g.failure(node, 'return requires one value')
 				}
 				value := g.expression(g.a.child(node, 0), mut state)!
-				returned = g.stored_value(g.coerce(node, value, g.return_type, false)!)
+				returned = g.convert_value(node, value, g.return_type, g.return_record)!
 			}
 			g.check_return(node, returned, state)!
 			state.path = 'false'
@@ -376,14 +412,24 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 }
 
 fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
+	count := node.value.int()
+	if node.kind == .decl_assign && count >= 2 && node.value == count.str()
+		&& node.children_count == count + 1 && g.a.child_node(node, 1).kind == .call {
+		g.destructure_named_call(node, count, mut state)!
+		return
+	}
 	if node.children_count != 2 || node.value != '' {
 		return g.failure(node, 'only single-variable assignments are supported')
 	}
 	lhs := g.a.child_node(node, 0)
+	if node.kind == .selector_assign && lhs.kind == .selector && lhs.children_count == 1 {
+		g.assign_field(node, lhs, mut state)!
+		return
+	}
 	if lhs.kind != .ident || lhs.value == '_' {
 		return g.failure(lhs, 'assignment requires a local variable')
 	}
-	mut value := g.expression(g.a.child(node, 1), mut state)!
+	value := g.expression(g.a.child(node, 1), mut state)!
 	if value.typ == .void { return g.failure(node, 'cannot assign a void expression') }
 	if node.kind == .decl_assign {
 		if lhs.value in state.bindings {
@@ -404,8 +450,23 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	if !previous.is_mut {
 		return g.failure(lhs, 'cannot assign to immutable variable `${lhs.value}`')
 	}
+	if previous.value.typ == .record {
+		if node.op != .assign || value.record_name != previous.value.record_name {
+			return g.failure(node, 'expected assignment of the same struct type')
+		}
+		state.bindings[lhs.value] = Binding{ value: value, is_mut: true }
+		return
+	}
+	state.bindings[lhs.value] = Binding{
+		value:  g.assignment_result(node, previous.value, value, mut state)!
+		is_mut: true
+	}
+}
+
+fn (mut g Generator) assignment_result(node &flat.Node, previous Value, rhs Value, mut state State) !Value {
+	mut value := rhs
 	if node.op !in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign] {
-		value = g.coerce(node, value, previous.value.typ, node.op != .assign)!
+		value = g.coerce(node, value, previous.typ, node.op != .assign)!
 	}
 	mut result := value
 	if node.op != .assign {
@@ -423,12 +484,9 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 			.right_shift_unsigned_assign { flat.Op.right_shift_unsigned }
 			else { return g.failure(node, 'unsupported assignment operator `${node.op}`') }
 		}
-		result = g.binary(node, op, previous.value, value, mut state)!
+		result = g.binary(node, op, previous, value, mut state)!
 	}
-	state.bindings[lhs.value] = Binding{
-		value:  g.stored_value(Value{ ...result, typ: previous.value.typ })
-		is_mut: true
-	}
+	return g.stored_value(Value{ ...result, typ: previous.typ })
 }
 
 fn (mut g Generator) branch(node &flat.Node, mut state State) ! {
@@ -460,7 +518,9 @@ fn (mut g Generator) merge_states(node &flat.Node, condition string, yes State, 
 	for name, original in state.bindings.clone() {
 		left := yes.bindings[name] or { return g.failure(node, 'lost branch binding `${name}`') }
 		right := no.bindings[name] or { return g.failure(node, 'lost branch binding `${name}`') }
-		value := if left.value.term == right.value.term {
+		value := if original.value.typ == .record {
+			g.merge_record(condition, left.value, right.value)
+		} else if left.value.term == right.value.term {
 			left.value
 		} else {
 			g.define('(ite ${condition} ${left.value.term} ${right.value.term})',
@@ -525,5 +585,27 @@ fn (mut g Generator) obligation(node &flat.Node, description string, condition s
 			'\n(assert ${path})\n(assert (not ${condition}))\n(check-sat)\n'
 		inputs:        g.inputs.clone()
 		dependencies:  g.dependencies.clone()
+	}
+}
+
+fn (mut g Generator) destructure_named_call(node &flat.Node, count int, mut state State) ! {
+	mut outputs := []Value{}
+	g.call_with_results(g.a.child_node(node, 1), mut state, true, mut outputs)!
+	if outputs.len != count {
+		return g.failure(node, 'named return destructuring has the wrong number of bindings')
+	}
+	for i, value in outputs {
+		lhs := g.a.child_node(node, if i == 0 { 0 } else { i + 1 })
+		if lhs.kind != .ident {
+			return g.failure(lhs, 'named return destructuring requires local identifiers')
+		}
+		if lhs.value == '_' { continue }
+		if lhs.value in state.bindings {
+			return g.failure(lhs, 'variable `${lhs.value}` is already declared')
+		}
+		state.bindings[lhs.value] = Binding{
+			value:  value
+			is_mut: node.is_mut || lhs.is_mut
+		}
 	}
 }

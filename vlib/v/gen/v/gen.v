@@ -4273,8 +4273,14 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		i++
 	}
 	mut contracts := []flat.NodeId{}
+	mut named_returns := []flat.NodeId{}
 	for i < children.len && g.a.node(children[i]).kind == .fn_contract {
-		contracts << children[i]
+		clause := g.a.node(children[i])
+		if clause.value == 'returns' {
+			named_returns = g.a.children_of(clause)
+		} else {
+			contracts << children[i]
+		}
 		i++
 	}
 	body := children[i..]
@@ -4347,7 +4353,17 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 	}
 	g.write_generic_params(n)
 	g.params(id, params)
-	if n.typ_text().len > 0 && n.typ_text() != 'void' {
+	if named_returns.len > 0 {
+		g.write(' (')
+		for j, rid in named_returns {
+			if j > 0 {
+				g.write(', ')
+			}
+			binding := g.a.node(rid)
+			g.write('${binding.value} ${g.type_text(binding.typ_text())}')
+		}
+		g.write(')')
+	} else if n.typ_text().len > 0 && n.typ_text() != 'void' {
 		g.write(' ${g.type_text(n.typ_text())}')
 	}
 	if n.kind == .c_fn_decl {

@@ -84,3 +84,16 @@ fn test_implicit_voidptr_comparisons_keep_function_value_storage_addresses() {
 	assert named.pointer == &address_callback_five
 	assert &address_callback_five == named.pointer
 }
+
+fn f_a() {
+}
+
+fn test_function_pointer_dereference() {
+	f := f_a
+	f()
+	assert voidptr(f) == voidptr(f_a)
+	ref := &f
+	deref := *ref
+	assert voidptr(deref) == voidptr(f_a)
+	deref()
+}

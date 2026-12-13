@@ -2157,7 +2157,12 @@ fn (mut t Transformer) transform_call_args(id flat.NodeId, node flat.Node) flat.
 			new_children << converted.value
 			mut_optional_value_writebacks << converted.writeback
 		} else {
+			outer_scoped_arg := t.call_scoped_iface_arg
+			if t.call_arg_iface_box_is_call_scoped(arg_node, param_type, call_name, node, param_idx) {
+				t.call_scoped_iface_arg = arg_id
+			}
 			new_children << t.transform_call_arg_for_named_param(arg_id, param_type, call_name)
+			t.call_scoped_iface_arg = outer_scoped_arg
 		}
 		i++
 	}
@@ -4862,6 +4867,20 @@ fn (mut t Transformer) transform_call_arg_for_param(arg_id flat.NodeId, param_ty
 	return result
 }
 
+// call_arg_iface_box_is_call_scoped reports whether an explicit `mut` argument for
+// the `mut` interface parameter `param_idx` of `call_name` can be boxed in an interface
+// header that lives only for the call. The callee's header summary must prove that the
+// header's address does not outlive the call, and a spawned call runs after the
+// caller's frame may be gone.
+fn (t &Transformer) call_arg_iface_box_is_call_scoped(arg_node flat.Node, param_type_id u32, call_name string, call flat.Node, param_idx int) bool {
+	if !arg_node.is_mut || t.in_spawn_expr || param_type_id == 0 || call_name == ''
+		|| !flat.source_type_shape(param_type_id).has(.pointer)
+		|| !t.is_interface_type(param_type_id) {
+		return false
+	}
+	return t.iface_header_call_param_borrows(call_name, call, param_idx)
+}
+
 // call_arg_is_undeclared_c_identifier reports whether the argument is `C.<name>`,
 // a C variable that V has no type for (see c_identifier_is_undeclared). A `mut`
 // argument names the object whose address its parameter takes.
@@ -5327,7 +5346,10 @@ fn (mut t Transformer) transform_call_arg_for_param_isolated(arg_id flat.NodeId,
 		// Explicit `mut` arguments must alias the caller's storage. Other value
 		// arguments are copied because the callee may retain the `&Interface`
 		// after this call (for example `log.set_logger(local_logger)`).
-		if boxed := t.transform_interface_value_for_type(arg_id, param_type_id, arg_node.is_mut) {
+		call_scoped := arg_node.is_mut && t.call_scoped_iface_arg == arg_id
+		if boxed := t.transform_interface_value_for_type_scoped(arg_id, param_type_id, arg_node.is_mut,
+			call_scoped)
+		{
 			return boxed
 		}
 	}
@@ -7239,6 +7261,14 @@ fn (t &Transformer) source_enum_elem_type(file string, spelling_id u32) u32 {
 	return spelling_id
 }
 
+// make_scalar_str_call calls the builtin formatter `name` and keeps it reachable. Markused
+// predicts formatters from checker types; an automatic aggregate formatter lowered here may
+// still reach a scalar formatter that it did not predict, which left `f64__str` undefined.
+fn (mut t Transformer) make_scalar_str_call(name string, args []flat.NodeId) flat.NodeId {
+	t.mark_fn_used_name(name)
+	return t.make_call_typed(name, args, flat.source_type_string)
+}
+
 // wrap_string_conversion transforms wrap string conversion data for transform.
 fn (mut t Transformer) wrap_string_conversion(expr flat.NodeId, typ_id u32) flat.NodeId {
 	mut clean_type_id := typ_id
@@ -7469,38 +7499,38 @@ fn (mut t Transformer) wrap_string_conversion(expr flat.NodeId, typ_id u32) flat
 	}
 	match clean_typ {
 		flat.source_type_bool {
-			return t.make_call_typed('bool.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('bool.str', [expr])
 		}
 		flat.source_type_u8, flat.source_type_u16, flat.source_type_u32, flat.source_type_uint {
 			// C integer promotion would pass an untruncated `int` into the u64
 			// param (`u8(255) + u8(1)` is 256 in C); cast back to the value
 			// type first so the arithmetic wraps at the V type's width.
 			truncated := t.make_cast(clean_type_id, expr, clean_type_id)
-			return t.make_call_typed('strconv__format_uint', [truncated, t.make_int_literal(10)], flat.source_type_string)
+			return t.make_scalar_str_call('strconv__format_uint', [truncated, t.make_int_literal(10)])
 		}
 		flat.source_type_u64 {
-			return t.make_call_typed('u64.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('u64.str', [expr])
 		}
 		transform_source_type_u128 {
-			return t.make_call_typed('u128.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('u128.str', [expr])
 		}
 		flat.source_type_int, transform_identity_int_literal {
-			return t.make_call_typed('int.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('int.str', [expr])
 		}
 		flat.source_type_i8 {
-			return t.make_call_typed('i8.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('i8.str', [expr])
 		}
 		flat.source_type_i16 {
-			return t.make_call_typed('i16.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('i16.str', [expr])
 		}
 		flat.source_type_i32 {
-			return t.make_call_typed('i32.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('i32.str', [expr])
 		}
 		flat.source_type_i64 {
-			return t.make_call_typed('i64.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('i64.str', [expr])
 		}
 		transform_source_type_i128 {
-			return t.make_call_typed('i128.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('i128.str', [expr])
 		}
 		flat.source_type_char {
 			return t.make_call_typed('v3_char_string', [
@@ -7508,13 +7538,13 @@ fn (mut t Transformer) wrap_string_conversion(expr flat.NodeId, typ_id u32) flat
 			], flat.source_type_string)
 		}
 		flat.source_type_isize {
-			return t.make_call_typed('strconv__format_int', [expr, t.make_int_literal(10)], flat.source_type_string)
+			return t.make_scalar_str_call('strconv__format_int', [expr, t.make_int_literal(10)])
 		}
 		flat.source_type_f32 {
-			return t.make_call_typed('f32.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('f32.str', [expr])
 		}
 		flat.source_type_f64, transform_identity_float_literal {
-			return t.make_call_typed('f64.str', [expr], flat.source_type_string)
+			return t.make_scalar_str_call('f64.str', [expr])
 		}
 		else {
 			if clean_typ in t.enum_types
@@ -20052,7 +20082,13 @@ fn (mut t Transformer) transform_receiver_method_args_with_params(node flat.Node
 			i++
 			continue
 		}
-		args << t.clone_receiver_aliased_arg(recv_root, arg_id, t.transform_call_arg_for_param(arg_id, param_type), param_type)
+		outer_scoped_arg := t.call_scoped_iface_arg
+		if t.call_arg_iface_box_is_call_scoped(arg_node, param_type, method_name, node, param_idx) {
+			t.call_scoped_iface_arg = arg_id
+		}
+		arg_value := t.transform_call_arg_for_param(arg_id, param_type)
+		t.call_scoped_iface_arg = outer_scoped_arg
+		args << t.clone_receiver_aliased_arg(recv_root, arg_id, arg_value, param_type)
 		i++
 	}
 	if variadic_idx >= 0 && !variadic_tail_supplied && explicit_args == variadic_idx - param_offset {

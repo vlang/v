@@ -8,13 +8,11 @@ fn scalar(x int) int { assert x == x; return x }
 fn object(x Box) int { return x.value }
 fn looping(x int) { for x > 0 { assert x > 0 } }
 ', 64)!
-	assert program.functions == 1
+	assert program.functions == 2
 	assert program.obligations.len == 1
 	assert program.obligations[0].function_name == 'scalar'
-	assert program.skipped.len == 2
-	assert program.skipped[0].function_name == 'object'
-	assert program.skipped[0].reason.contains('unsupported')
-	assert program.skipped[1].function_name == 'looping'
+	assert program.skipped.len == 1
+	assert program.skipped[0].function_name == 'looping'
 }
 
 fn test_partial_generation_discards_partial_queries_and_skips_dependents() ! {
