@@ -1,22 +1,29 @@
+import os
+
 fn test_lifetime_not_after_logical_and() {
 	p := ['a b', 'c d']
 	ok := 'a b' in p && 'c d' in p
 	assert ok
 }
 
-// `&&` is also a double reference type prefix, so its lifetime is not a string.
-fn deref['a](p &&'a int) int {
+// Keep the exact separators inside the source. Formatting a declaration
+// would move the comment or collapse the space between && and the lifetime.
+fn test_logical_and_and_double_references_with_ownership() {
+	root := os.join_path(os.vtmp_dir(), 'logical_and_lifetimes_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	path := os.join_path(root, 'main.v')
+	os.write_file(path, "fn deref['a](p &&'a int) int {
 	return unsafe { **p }
 }
 
 // Whitespace or a comment between the reference prefix and its lifetime does
 // not turn `&&` into the logical operator.
-fn deref_spaced['a](p &&'a int) int {
+fn deref_spaced['a](p && 'a int) int {
 	return unsafe { **p }
 }
 
-fn deref_commented['a](p &&'a int /* annotation */
-) int {
+fn deref_commented['a](p && /* annotation */ 'a int) int {
 	return unsafe { **p }
 }
 
@@ -28,12 +35,14 @@ fn deref_later_apostrophe['a](p &&'a int) int {
 	return unsafe { **p }
 }
 
-fn deref_comment_apostrophe['a](p &&'a int /* ' annotation */
-) int {
+fn deref_comment_apostrophe['a](p &&'a int /* ' annotation */) int {
 	return unsafe { **p }
 }
 
-fn test_lifetime_after_double_reference() {
+fn main() {
+	p := ['a b', 'c d']
+	ok := 'a b' in p && 'c d' in p
+	assert ok
 	value := 7
 	pointer := &value
 	assert deref(&pointer) == 7
@@ -41,4 +50,8 @@ fn test_lifetime_after_double_reference() {
 	assert deref_commented(&pointer) == 7
 	assert deref_later_apostrophe(&pointer) == 7
 	assert deref_comment_apostrophe(&pointer) == 7
+}
+")!
+	result := os.exec([@VEXE, '-d', 'ownership', 'run', path])
+	assert result.exit_code == 0, result.output
 }
