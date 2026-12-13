@@ -48,7 +48,7 @@ pub fn test_reading_from_a_string() {
 pub fn test_buffered_reader_readline() {
 	text := 'hello\nworld'
 	want := text.split_into_lines()
-	mut stream := new_buffered_reader(reader: StringReader{ data: text.bytes() })
+	mut stream := new_buffered_reader(reader: StringReader{ data: text.bytes() }, cap: 32)
 	mut i := 0
 	for {
 		line := stream.read_line() or {
