@@ -116,7 +116,13 @@ fn (tc &TypeChecker) ownership_collect_returns(id flat.NodeId, mut returns []fla
 }
 
 fn (mut tc TypeChecker) ownership_independent_call_storage(id flat.NodeId, visiting []flat.NodeId) bool {
-	name := tc.resolved_call_name(id) or { return false }
+	name := tc.resolved_call_name(id) or {
+		// Generic templates can lack a resolved callee even when the
+		// receiver already has a concrete builtin type.
+		receiver := tc.ownership_clone_receiver_id(id)
+		return tc.valid_node_id(receiver) && tc.resolve_type(receiver) is String
+			&& tc.ownership_independent_builtin_call('string.clone', tc.resolve_type(id).source_type_id())
+	}
 	if tc.ownership_independent_builtin_call(name, tc.resolve_type(id).source_type_id()) {
 		return true
 	}
@@ -669,9 +675,16 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 fn (mut tc TypeChecker) ownership_specialized_temporary_call_is_fresh(id flat.NodeId, spec OwnershipTemporaryCallSpec) bool {
 	if isnil(tc.ownership) || !tc.valid_node_id(spec.template) || spec.result_type == 0
 		|| tc.type_text_has_generic_placeholder(spec.result_type)
-		|| !tc.ownership_type_requires_destruction(tc.parse_type(spec.result_type))
-		|| tc.ownership_call_result_source_args(id).len > 0 {
+		|| !tc.ownership_type_requires_destruction(tc.parse_type(spec.result_type)) {
 		return false
+	}
+	// A generic field initialized from a parameter can specialize to a
+	// scalar copy. Still require independent storage for the whole result.
+	for arg in tc.ownership_call_result_source_args(id) {
+		if tc.resolve_type(arg) !is Primitive || tc.parse_type(spec.result_type) !is Struct
+			|| tc.ownership_type_has_explicit_drop(spec.result_type) {
+			return false
+		}
 	}
 	name := tc.resolved_call_name(id) or { spec.name }
 	if !tc.ownership_fn_returns_fresh_owned(name) && !tc.ownership_fn_returns_fresh_string(name)

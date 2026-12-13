@@ -32,6 +32,18 @@ fn generic_temporary() {
  assert borrow_generic_row[int](row).values.len == 2
  assert row.values[1] == 2
 }
+struct GenericLabel[T] {
+ value T
+ text string
+}
+fn make_label[T](value T) GenericLabel[T] {
+ return GenericLabel[T]{value: value, text: "label".clone()}
+}
+fn (label GenericLabel[T]) size() int { return label.text.len }
+fn generic_scalar() {
+ assert make_label[int](1).text.len == 5
+ assert make_label[int](2).size() == 5
+}
 fn array_length() { assert make_array(3).len == 3 }
 fn receiver() { assert make_row(3).total() == 6 }
 fn nested_field() { assert make_row(3).name.len == 3 }
@@ -271,6 +283,9 @@ fn main() {
  eprintln("BEGIN generic_temporary")
  generic_temporary()
  eprintln("END generic_temporary")
+ eprintln("BEGIN generic_scalar")
+ generic_scalar()
+ eprintln("END generic_scalar")
  eprintln("BEGIN array_length")
  array_length()
  eprintln("END array_length")
@@ -383,6 +398,7 @@ fn test_autofree_releases_temporary_projection_owners() {
 		assert !out.output.contains('double string.free() detected'), '${mode}: ${out.output}'
 		for region, expected in {
 			'generic_temporary':         3
+			'generic_scalar':            2
 			'array_length':              1
 			'receiver':                  2
 			'nested_field':              2
