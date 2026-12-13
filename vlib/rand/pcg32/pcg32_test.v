@@ -11,11 +11,11 @@ const sample_size = 1000
 const stats_epsilon = 0.05
 const inv_sqrt_12 = 1.0 / math.sqrt(12)
 
-fn gen_randoms(seed_data []u32, bound int) []u32 {
-	mut randoms := []u32{len: 20}
+fn gen_randoms(seed_data []u32, bound int) [20]u32 {
+	mut randoms := [20]u32{}
 	mut rng := &rand.PRNG(&pcg32.PCG32RNG{})
 	rng.seed(seed_data)
-	for i in 0 .. 20 {
+	for i in 0 .. randoms.len {
 		randoms[i] = rng.u32n(u32(bound)) or { panic("Couldn't obtain u32") }
 	}
 	return randoms
@@ -67,7 +67,7 @@ fn check_uniformity_u64(mut rng rand.PRNG, range u64) {
 }
 
 fn test_pcg32_uniformity_u64() {
-	ranges := [14019545, 80240, 130]
+	ranges := [14019545, 80240, 130]!
 	for seed in seeds {
 		mut rng := &rand.PRNG(&pcg32.PCG32RNG{})
 		rng.seed(seed)

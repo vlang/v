@@ -9,7 +9,7 @@ const dist_tolerance = 0.05
 const dist_seeds = [[u32(0x24ffff), 0xabcd], [u32(0x141024), 0x42851], [u32(0x1452), 0x90cd]]
 
 fn test_bernoulli() {
-	ps := [0.0, 0.1, 1.0 / 3.0, 0.5, 0.8, 17.0 / 18.0, 1.0]
+	ps := [0.0, 0.1, 1.0 / 3.0, 0.5, 0.8, 17.0 / 18.0, 1.0]!
 
 	for seed in dist_seeds {
 		rand.seed(seed)
@@ -26,8 +26,8 @@ fn test_bernoulli() {
 }
 
 fn test_binomial() {
-	ns := [100, 200, 1000]
-	ps := [0.0, 0.5, 0.95, 1.0]
+	ns := [100, 200, 1000]!
+	ps := [0.0, 0.5, 0.95, 1.0]!
 
 	for seed in dist_seeds {
 		rand.seed(seed)
@@ -53,8 +53,8 @@ fn test_binomial() {
 }
 
 fn test_normal_pair() {
-	mus := [0, 10, 100, -40]
-	sigmas := [1, 2, 40, 5]
+	mus := [0, 10, 100, -40]!
+	sigmas := [1, 2, 40, 5]!
 	total := 2 * count
 
 	for seed in dist_seeds {
@@ -81,8 +81,8 @@ fn test_normal_pair() {
 }
 
 fn test_normal() {
-	mus := [0, 10, 100, -40, 20]
-	sigmas := [1, 2, 5]
+	mus := [0, 10, 100, -40, 20]!
+	sigmas := [1, 2, 5]!
 
 	for seed in dist_seeds {
 		rand.seed(seed)
@@ -106,7 +106,7 @@ fn test_normal() {
 }
 
 fn test_exponential() {
-	lambdas := [1.0, 10, 1 / 20.0, 1 / 10000.0, 1 / 524.0, 200]
+	lambdas := [1.0, 10, 1 / 20.0, 1 / 10000.0, 1 / 524.0, 200]!
 
 	for seed in dist_seeds {
 		rand.seed(seed)

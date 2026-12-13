@@ -11,12 +11,12 @@ const sample_size = 1000
 const stats_epsilon = 0.05
 const inv_sqrt_12 = 1.0 / math.sqrt(12)
 
-fn gen_randoms(seed_data []u32, bound int) []u64 {
+fn gen_randoms(seed_data []u32, bound int) [20]u64 {
 	bound_u64 := u64(bound)
-	mut randoms := []u64{len: (20)}
+	mut randoms := [20]u64{}
 	mut rnd := &rand.PRNG(&musl.MuslRNG{})
 	rnd.seed(seed_data)
-	for i in 0 .. 20 {
+	for i in 0 .. randoms.len {
 		randoms[i] = rnd.u64n(bound_u64) or { panic("Couldn't obtain u64") }
 	}
 	return randoms
@@ -66,7 +66,7 @@ fn check_uniformity_u64(mut rng rand.PRNG, range u64) {
 }
 
 fn test_musl_uniformity_u64() {
-	ranges := [14019545, 80240, 130]
+	ranges := [14019545, 80240, 130]!
 	for seed in seeds {
 		mut rng := &rand.PRNG(&musl.MuslRNG{})
 		rng.seed(seed)

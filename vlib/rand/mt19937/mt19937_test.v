@@ -21,12 +21,12 @@ fn mt19937_basic_test() {
 	}
 }
 
-fn gen_randoms(seed_data []u32, bound int) []u64 {
+fn gen_randoms(seed_data []u32, bound int) [20]u64 {
 	bound_u64 := u64(bound)
-	mut randoms := []u64{len: (20)}
+	mut randoms := [20]u64{}
 	mut rnd := &rand.PRNG(&mt19937.MT19937RNG{})
 	rnd.seed(seed_data)
-	for i in 0 .. 20 {
+	for i in 0 .. randoms.len {
 		randoms[i] = rnd.u64n(bound_u64) or { panic("Couldn't obtain random u64") }
 	}
 	return randoms
@@ -76,7 +76,7 @@ fn check_uniformity_u64(mut rng rand.PRNG, range u64) {
 }
 
 fn test_mt19937_uniformity_u64() {
-	ranges := [14019545, 80240, 130]
+	ranges := [14019545, 80240, 130]!
 	for seed in seeds {
 		mut rng := &rand.PRNG(&mt19937.MT19937RNG{})
 		rng.seed(seed)
