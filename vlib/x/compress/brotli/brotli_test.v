@@ -570,11 +570,17 @@ fn test_short_distance_symbol_roundtrip() {
 	assert decompress(w.finish())! == data
 }
 
+fn new_compressed_block_writer() BitWriter {
+	// Reserve enough space for the header and short pattern in these fixtures.
+	mut w := BitWriter{ out: []u8{cap: 32} }
+	w.write_bit(0) // WBITS = 16
+	return w
+}
+
 fn test_repeated_byte_compressed_meta_block_roundtrip() {
 	data := []u8{len: 97, init: u8(0x5a)}
-	mut w := BitWriter{}
+	mut w := new_compressed_block_writer()
 	mut recent_distances := [16, 15, 11, 4]
-	w.write_bit(0) // WBITS = 16
 	pattern := [u8(0x5a)]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
 	cmd_sym := find_copy_cmd_symbol(pattern.len, data.len - pattern.len)!
@@ -585,9 +591,8 @@ fn test_repeated_byte_compressed_meta_block_roundtrip() {
 
 fn test_repeated_byte_compressed_meta_block_single_byte_roundtrip() {
 	data := [u8(0x5a)]
-	mut w := BitWriter{}
+	mut w := new_compressed_block_writer()
 	mut recent_distances := [16, 15, 11, 4]
-	w.write_bit(0) // WBITS = 16
 	pattern := [u8(0x5a)]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
 	cmd_sym := find_literal_only_cmd_symbol_for_insert_len(pattern.len)!
@@ -616,8 +621,7 @@ fn test_decompress_rejects_invalid_copy_distance() {
 
 fn test_small_alphabet_compressed_meta_block_roundtrip() {
 	data := 'ABCDABACABADABCDABACABAD'.bytes()
-	mut w := BitWriter{}
-	w.write_bit(0) // WBITS = 16
+	mut w := new_compressed_block_writer()
 	write_small_alphabet_compressed_meta_block(mut w, data,
 		[int(`A`), int(`B`), int(`C`), int(`D`)], true)!
 	assert decompress(w.finish())! == data
@@ -625,9 +629,8 @@ fn test_small_alphabet_compressed_meta_block_roundtrip() {
 
 fn test_two_byte_pattern_compressed_meta_block_roundtrip() {
 	data := repeated_input('AB', 256)
-	mut w := BitWriter{}
+	mut w := new_compressed_block_writer()
 	mut recent_distances := [16, 15, 11, 4]
-	w.write_bit(0) // WBITS = 16
 	pattern := [u8(`A`), u8(`B`)]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
 	cmd_sym := find_copy_cmd_symbol(pattern.len, data.len - pattern.len)!
@@ -638,9 +641,8 @@ fn test_two_byte_pattern_compressed_meta_block_roundtrip() {
 
 fn test_three_byte_pattern_compressed_meta_block_roundtrip() {
 	data := repeated_input('ABC', 256)
-	mut w := BitWriter{}
+	mut w := new_compressed_block_writer()
 	mut recent_distances := [16, 15, 11, 4]
-	w.write_bit(0) // WBITS = 16
 	pattern := [u8(`A`), u8(`B`), u8(`C`)]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
 	cmd_sym := find_copy_cmd_symbol(pattern.len, data.len - pattern.len)!
@@ -651,9 +653,8 @@ fn test_three_byte_pattern_compressed_meta_block_roundtrip() {
 
 fn test_four_byte_pattern_compressed_meta_block_roundtrip() {
 	data := abcd_fixture[..4 * 256]
-	mut w := BitWriter{}
+	mut w := new_compressed_block_writer()
 	mut recent_distances := [16, 15, 11, 4]
-	w.write_bit(0) // WBITS = 16
 	pattern := [u8(`A`), u8(`B`), u8(`C`), u8(`D`)]
 	lit_symbols := collect_small_alphabet_symbols(pattern, 256)
 	cmd_sym := find_copy_cmd_symbol(pattern.len, data.len - pattern.len)!
