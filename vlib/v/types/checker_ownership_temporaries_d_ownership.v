@@ -88,13 +88,12 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 	decl := tc.a.node(id)
 	if decl.kind != .fn_decl { return false, false }
 	mut returns := []flat.NodeId{}
-	for i in 0 .. decl.children_count {
-		tc.ownership_collect_returns(tc.a.child(decl, i), mut returns)
-	}
+	result := unalias_type(tc.parse_type(typ))
+	tc.ownership_collect_returns(decl, result is Struct, mut returns)
 	mut path := visiting.clone()
 	path << id
 	mut independent := returns.len > 0
-	mut buffer := independent && unalias_type(tc.parse_type(typ)) is Array
+	mut buffer := independent && result is Array
 	for value in returns {
 		independent = independent && tc.ownership_value_has_independent_storage(value, typ, path, 0)
 		buffer = buffer && tc.ownership_fresh_array_buffer(value, false)
@@ -103,16 +102,47 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 	return independent, buffer
 }
 
-fn (tc &TypeChecker) ownership_collect_returns(id flat.NodeId, mut returns []flat.NodeId) {
-	if !tc.valid_node_id(id) { return }
-	node := tc.a.node(id)
-	if node.kind in [.fn_literal, .lambda_expr, .fn_decl] { return }
-	if node.kind == .return_stmt {
-		returns << if node.children_count == 1 { tc.a.child(node, 0) } else { flat.empty_node }
+fn (tc &TypeChecker) ownership_collect_returns(parent &flat.Node, struct_result bool, mut returns []flat.NodeId) {
+	for i in 0 .. parent.children_count {
+		id := tc.a.child(parent, i)
+		if !tc.valid_node_id(id) { continue }
+		node := tc.a.node(id)
+		if node.kind in [.fn_literal, .lambda_expr, .fn_decl] { continue }
+		if node.kind == .return_stmt {
+			value := if node.children_count == 1 { tc.a.child(node, 0) } else { flat.empty_node }
+			returns << if struct_result {
+				tc.ownership_returned_struct_source(parent, i, value)
+			} else {
+				value
+			}
+		}
+		if node.children_count > 0 {
+			tc.ownership_collect_returns(node, struct_result, mut returns)
+		}
 	}
-	for i in 0 .. node.children_count {
-		tc.ownership_collect_returns(tc.a.child(node, i), mut returns)
+}
+
+// A returned local transfers its initializer's storage if no intervening use
+// could have replaced or shared it. Check the initializer's fields as usual.
+fn (tc &TypeChecker) ownership_returned_struct_source(parent &flat.Node, index int, value flat.NodeId) flat.NodeId {
+	id := tc.ownership_unwrap_expr(value)
+	if !tc.valid_node_id(id) { return value }
+	local := tc.a.node(id)
+	if local.kind != .ident { return value }
+	for i := index - 1; i >= 0; i-- {
+		stmt := tc.a.child(parent, i)
+		if !tc.ownership_expr_mentions_name(stmt, local.value) { continue }
+		decl := tc.a.node(stmt)
+		if decl.kind == .decl_assign && decl.value == '' && decl.children_count == 2
+			&& tc.ownership_expr_names_local(tc.a.child(decl, 0), local.value) {
+			init := tc.ownership_unwrap_expr(tc.a.child(decl, 1))
+			if tc.valid_node_id(init) && tc.a.node(init).kind == .struct_init {
+				return init
+			}
+		}
+		break
 	}
+	return value
 }
 
 fn (mut tc TypeChecker) ownership_independent_call_storage(id flat.NodeId, visiting []flat.NodeId) bool {

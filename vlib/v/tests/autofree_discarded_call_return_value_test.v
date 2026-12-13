@@ -4,7 +4,8 @@
 module main
 
 __global (
-	freed_sum int
+	freed_sum   int
+	shared_text string
 )
 
 struct Test {
@@ -33,6 +34,47 @@ fn test_autofree_frees_discarded_call_return_value() {
 	}
 	run_autofree_discarded_return_case()
 	assert unsafe { freed_sum } == 3
+}
+
+fn make_local_test(a int) Test {
+	value := Test{a}
+	return value
+}
+
+fn test_discarded_struct_returned_through_local_is_freed_once() {
+	unsafe {
+		freed_sum = 0
+	}
+	make_local_test(4)
+	assert unsafe { freed_sum } == 4
+}
+
+struct Mixed {
+	owned Test
+mut:
+	text string
+}
+
+fn make_mixed() Mixed {
+	value := Mixed{Test{8}, shared_text}
+	return value
+}
+
+fn make_changed_mixed() Mixed {
+	mut value := Mixed{Test{16}, 'initial'}
+	value.text = shared_text
+	return value
+}
+
+fn test_discarded_local_with_borrowed_field_is_not_dropped_as_a_whole() {
+	unsafe {
+		freed_sum = 0
+		shared_text = 'borrowed'
+	}
+	make_mixed()
+	make_changed_mixed()
+	assert unsafe { freed_sum } == 0
+	assert unsafe { shared_text } == 'borrowed'
 }
 
 fn return_input(text string) string {
