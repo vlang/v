@@ -199,11 +199,9 @@ fn test_split_coalesced_datagram_rejects_retry_after_another_packet() {
 	// symmetrically -- a real (small) Initial packet followed by
 	// Retry-shaped bytes cannot come from a compliant sender either.
 	retry_h := QuicLongHeader{
-		typ:     .retry
-		version: quic_v1
-		dcid:    coalesced_initial_header.dcid
-		scid:    coalesced_initial_header.scid
-		token:   []u8{}
+		...coalesced_initial_header
+		typ:    .retry
+		length: 0
 	}
 	mut retry_buf := encode_long_header(retry_h, 0, 0)!
 	retry_buf << 'sometoken'.bytes()

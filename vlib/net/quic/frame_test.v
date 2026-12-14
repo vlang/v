@@ -2,6 +2,7 @@ module quic
 
 const max_offset_bytes = encode_varint(max_varint)!
 const length_100_bytes = encode_varint(100)!
+const empty_frame_input = []u8{}
 const one_byte_payload = [u8(0xaa)]
 const two_byte_payload = [u8(0x01), 0x02]
 
@@ -289,7 +290,7 @@ fn test_parse_frames_rejects_empty_payload() {
 	// PROTOCOL_VIOLATION." Unlike parse_frame (singular), parse_frames'
 	// own `for offset < buf.len` loop never calls into parse_frame at all
 	// when buf is empty, so this must be its own explicit check.
-	parse_frames([]u8{}) or {
+	parse_frames(empty_frame_input) or {
 		assert err.msg().contains('no frames')
 		return
 	}
@@ -297,7 +298,7 @@ fn test_parse_frames_rejects_empty_payload() {
 }
 
 fn test_parse_frame_rejects_empty_buffer() {
-	parse_frame([]u8{}) or { return }
+	parse_frame(empty_frame_input) or { return }
 	assert false, 'expected an empty buffer to be rejected'
 }
 
@@ -783,7 +784,7 @@ fn test_new_token_frame_round_trip_and_rejections() {
 		frame_test_expect_encoding_error(encoded[..cut], 'NEW_TOKEN truncated to ${cut}')
 	}
 	frame_test_expect_encoding_error([u8(0x07), 0x00], 'NEW_TOKEN empty token')
-	if _ := encode_new_token_frame([]u8{}) {
+	if _ := encode_new_token_frame(empty_frame_input) {
 		assert false, 'encoder accepted an empty token'
 	}
 }
@@ -816,7 +817,7 @@ fn test_new_connection_id_frame_round_trip_and_rejections() {
 	if _ := encode_new_connection_id_frame(1, 2, cid, token) {
 		assert false, 'encoder accepted retire_prior_to > sequence_number'
 	}
-	if _ := encode_new_connection_id_frame(1, 0, []u8{}, token) {
+	if _ := encode_new_connection_id_frame(1, 0, empty_frame_input, token) {
 		assert false, 'encoder accepted an empty connection ID'
 	}
 	if _ := encode_new_connection_id_frame(1, 0, cid, token[..15]) {
