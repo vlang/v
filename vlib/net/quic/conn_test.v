@@ -3294,6 +3294,40 @@ fn test_partial_ack_postpones_queued_one_rtt_probe() {
 	assert c.loss_detection.pto_count == 1
 }
 
+// A late ACK of the original packet delivers the stream data, but the
+// probe carrying its copy is still in flight. The next PTO needs only a PING.
+fn test_original_stream_ack_reschedules_outstanding_probe_copy() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	stream, _ := stream_test_send(mut c, 'STREAM', now)!
+	original := ack_test_largest_sent_pn(c)
+	first := c.compute_next_timeout() or { panic('missing stream PTO') }
+	probe := c.process_timeouts(first)!
+	assert event_test_frames(mut c, .application_data, probe)! == [stream]
+	assert c.loss_detection.pto_count == 1
+	probe_pn := ack_test_largest_sent_pn(c)
+	assert probe_pn > original
+	backoff := probe.next_timeout or { panic('missing backed-off PTO') }
+
+	acked := retire_test_ack(mut c, 0, original, first + 1000)!
+	assert probe_pn in c.loss_detection.application_data.sent_packets
+	assert c.app_sent_frames.oldest_unacked().len == 0
+	assert c.loss_detection.pto_count == 0
+	deadline := acked.next_timeout or { panic('missing PTO for outstanding probe') }
+	assert deadline > backoff
+
+	stale := c.process_timeouts(backoff)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout == acked.next_timeout
+	assert c.loss_detection.pto_count == 0
+
+	due := c.process_timeouts(deadline)!
+	assert event_test_frames(mut c, .application_data, due)! == event_test_ping_only
+	assert c.loss_detection.pto_count == 1
+}
+
 // stream_test_read makes `window` due for a raise.
 fn stream_test_read(mut window ReceiveWindow) ! {
 	window.note_received(window.advertised)!
