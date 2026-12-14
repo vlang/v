@@ -170,9 +170,9 @@ fn test_parse_long_header_rejects_v1_cid_over_20_bytes() {
 	mut buf := []u8{cap: 7 + 21}
 	buf << u8(0x80 | 0x40) // long header, Initial type bits = 00
 	buf << quic_v1_bytes
-	dcid := [21]u8{init: 0xCD}
+	dcid := []u8{len: 21, init: 0xCD}
 	buf << u8(dcid.len)
-	buf << dcid[..]
+	buf << dcid
 	buf << u8(0) // scid_len
 	parse_long_header(buf) or {
 		assert err.msg().contains('20')
@@ -311,8 +311,8 @@ fn test_encode_short_header_rejects_out_of_range_fields() {
 // `parse_short_header([]u8{len: 10, init: 0x40}, -1)` crashed the process
 // with "V panic: array.slice: invalid slice index (start>end):1, 0".
 fn test_short_header_rejects_negative_dcid_len() {
-	buf := [10]u8{init: 0x40}
-	parse_short_header(buf[..], -1) or {
+	buf := []u8{len: 10, init: 0x40}
+	parse_short_header(buf, -1) or {
 		assert err.msg().contains('dcid_len')
 		assert err.msg().contains('-1')
 		return
