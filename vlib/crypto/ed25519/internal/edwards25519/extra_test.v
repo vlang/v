@@ -135,67 +135,37 @@ fn test_scalar_invert() {
 	assert xx.equal(zero) == 1
 }
 
-fn test_multiscalarmultmatchesbasemult() {
-	for i in 0 .. 6 {
-		x := generate_scalar(100) or { panic(err) }
-		y := generate_scalar(5) or { panic(err) }
-		z := generate_scalar(2) or { panic(err) }
-		assert multiscalarmultmatchesbasemult(x, y, z) == true
+// All three inputs use the same generator B, so xB + yB + zB = (x + y + z)B.
+fn check_generator_sum(p Point, x Scalar, y Scalar, z Scalar) {
+	mut sum := Scalar{}
+	sum.add(x, y)
+	sum.add(sum, z)
+	mut expected := Point{}
+	expected.scalar_base_mult(mut sum)
+	assert check_on_curve(p, expected)
+	assert expected.equal(p) == 1
+}
+
+fn test_multiscalarmultmatchesbasemult() ! {
+	b := new_generator_point()
+	for _ in 0 .. 6 {
+		x := generate_scalar(100)!
+		y := generate_scalar(5)!
+		z := generate_scalar(2)!
+		mut p := Point{}
+		p.multi_scalar_mult([x, y, z], [b, b, b])
+		check_generator_sum(p, x, y, z)
 	}
 }
 
-fn multiscalarmultmatchesbasemult(xx Scalar, yy Scalar, zz Scalar) bool {
-	mut x := xx
-	mut y := yy
-	mut z := zz
-
-	mut p := Point{}
-	mut q1 := Point{}
-	mut q2 := Point{}
-	mut q3 := Point{}
-	mut check := Point{}
-	mut b := new_generator_point()
-
-	p.multi_scalar_mult([x, y, z], [b, b, b])
-
-	q1.scalar_base_mult(mut x)
-	q2.scalar_base_mult(mut y)
-	q3.scalar_base_mult(mut z)
-	check.add(q1, q2)
-	check.add(check, q3)
-
-	check_on_curve(p, check, q1, q2, q3)
-	return p.equal(check) == 1
-}
-
-fn vartime_multiscala_rmultmatches_basemult(xx Scalar, yy Scalar, zz Scalar) bool {
-	mut x := xx
-	mut y := yy
-	mut z := zz
-	mut p := Point{}
-	mut q1 := Point{}
-	mut q2 := Point{}
-	mut q3 := Point{}
-	mut check := Point{}
-	mut b := new_generator_point()
-
-	p.vartime_multiscalar_mult([x, y, z], [b, b, b])
-
-	q1.scalar_base_mult(mut x)
-	q2.scalar_base_mult(mut y)
-	q3.scalar_base_mult(mut z)
-	check.add(q1, q2)
-	check.add(check, q3)
-
-	check_on_curve(p, check, q1, q2, q3)
-	return p.equal(check) == 1
-}
-
-fn test_vartimemultiscalarmultmatchesbasemult() {
-	for i in 0 .. 5 {
-		x := generate_scalar(100) or { panic(err) }
-		y := generate_scalar(5) or { panic(err) }
-		z := generate_scalar(2) or { panic(err) }
-		assert vartime_multiscala_rmultmatches_basemult(x, y, z) == true
+fn test_vartimemultiscalarmultmatchesbasemult() ! {
+	b := new_generator_point()
+	for _ in 0 .. 5 {
+		x := generate_scalar(100)!
+		y := generate_scalar(5)!
+		z := generate_scalar(2)!
+		mut p := Point{}
+		p.vartime_multiscalar_mult([x, y, z], [b, b, b])
+		check_generator_sum(p, x, y, z)
 	}
 }
