@@ -3986,16 +3986,47 @@ fn test_handshake_key_discard_restarts_loss_detection_timer() {
 	assert c.loss_detection.timer_set_at == 7000, 'the Handshake key discard did not reset the timer at 7000'
 }
 
-// RFC 9002 Appendix A.7: an acknowledgment resets the PTO backoff only once
-// the peer has validated the client's address.
-fn test_initial_ack_keeps_pto_backoff_before_address_validation() {
+fn test_initial_acks_preserve_backoff_and_prune_received_ranges() {
 	mut c := anti_deadlock_test_dial()!
 	defer {
 		c.handshake.free()
 	}
+
+	// The ClientHello carried no ACK. Acknowledging it before address validation
+	// preserves both the PTO backoff and the received packets (RFC 9002 A.7).
+	c.initial_received.insert(0)
 	c.loss_detection.pto_count = 2
 	anti_deadlock_test_ack(mut c, .initial)
 	assert c.loss_detection.pto_count == 2, 'an Initial ACK reset the PTO backoff'
+	assert c.initial_received.floor == none, 'an ACK of the ClientHello forgot received packets'
+	assert c.initial_received.ranges == [AckRange{
+		smallest: 0
+		largest:  0
+	}]
+
+	// When several ACKs are acknowledged together, forget through the
+	// largest packet number they covered, regardless of order (RFC 9000 §13.2.4).
+	for pn in u64(1) .. 7 {
+		c.initial_received.insert(pn)
+	}
+	c.pn_spaces.initial.next_send_pn = 3
+	c.loss_detection.on_packet_sent(.initial, 1, 50, false, false, 1100)
+	c.loss_detection.note_ack_frame_sent(.initial, 1, 5)
+	c.loss_detection.on_packet_sent(.initial, 2, 50, false, false, 1200)
+	c.loss_detection.note_ack_frame_sent(.initial, 2, 3)
+	c.handle_ack_frame(.initial, AckFrame{
+		largest_acknowledged: 2
+		ranges:               [AckRange{
+			smallest: 0
+			largest:  2
+		}]
+	}, u64(2000))
+	assert c.loss_detection.pto_count == 2
+	assert c.initial_received.floor or { 0 } == 5, 'forgot through ${c.initial_received.floor}, not 5'
+	assert c.initial_received.ranges == [AckRange{
+		smallest: 6
+		largest:  6
+	}]
 }
 
 // RFC 9002 Appendix A.8: the probe space is Handshake once Handshake keys
@@ -4333,57 +4364,6 @@ fn test_path_challenges_beyond_the_cap_are_dropped() {
 		}), u64(10), mut r)!
 	}
 	assert c.pending_path_responses.len == max_pending_path_responses
-}
-
-// RFC 9000 §13.2.4: an acknowledged packet that carried an ACK lets the
-// receiver forget packets up to that ACK's Largest Acknowledged; with
-// several, the largest of them counts, whatever order they were sent in.
-fn test_acknowledged_acks_forget_through_their_largest() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	for pn in u64(0) .. 7 {
-		c.initial_received.insert(pn)
-	}
-	c.pn_spaces.initial.next_send_pn = 3
-	c.loss_detection.on_packet_sent(.initial, 1, 50, false, false, 100)
-	c.loss_detection.note_ack_frame_sent(.initial, 1, 5)
-	c.loss_detection.on_packet_sent(.initial, 2, 50, false, false, 200)
-	c.loss_detection.note_ack_frame_sent(.initial, 2, 3)
-	c.handle_ack_frame(.initial, AckFrame{
-		largest_acknowledged: 2
-		ranges:               [AckRange{
-			smallest: 0
-			largest:  2
-		}]
-	}, u64(1000))
-	assert c.initial_received.floor or { 0 } == 5, 'forgot through ${c.initial_received.floor}, not 5'
-	assert c.initial_received.ranges == [AckRange{
-		smallest: 6
-		largest:  6
-	}]
-}
-
-// An ACK of packets that carried no ACK forgets nothing.
-fn test_acknowledged_packets_without_an_ack_forget_nothing() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	c.initial_received.insert(0)
-	c.handle_ack_frame(.initial, AckFrame{
-		largest_acknowledged: 0
-		ranges:               [AckRange{
-			smallest: 0
-			largest:  0
-		}]
-	}, u64(1000))
-	assert c.initial_received.floor == none, 'an ACK of the ClientHello forgot received packets'
-	assert c.initial_received.ranges == [AckRange{
-		smallest: 0
-		largest:  0
-	}]
 }
 
 // Discarding the Initial keys drops the space's state (RFC 9001 §4.9.1, RFC
