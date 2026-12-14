@@ -103,8 +103,7 @@ fn test_encode_signature_algorithms_cert_extension_wire_format() {
 }
 
 fn test_encode_key_share_extension_wire_format() {
-	key_bytes := [65]u8{init: 0x42}
-	key_exchange := key_bytes[..]
+	key_exchange := []u8{len: 65, init: 0x42}
 	got := encode_key_share_extension(named_group_secp256r1, key_exchange)!
 	// entry = group(2) + key_exchange_len(2) + key_exchange(65) = 69 = 0x45.
 	// data = client_shares_len_prefix(2) + entry(69) = 71 = 0x47.

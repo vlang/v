@@ -45,8 +45,7 @@ fn test_encode_handshake_message_wire_format() {
 }
 
 fn test_handshake_message_round_trip() {
-	body_bytes := [300]u8{init: 0x42}
-	body := body_bytes[..]
+	body := []u8{len: 300, init: 0x42}
 	encoded := encode_handshake_message(.certificate, body)!
 
 	parsed, consumed := parse_handshake_message(encoded)!

@@ -52,8 +52,7 @@ fn build_test_certificate_body(entries []u8) []u8 {
 }
 
 fn test_parse_certificate_single_entry_round_trip() {
-	input := [300]u8{init: 0x42}
-	cert_data := input[..]
+	cert_data := []u8{len: 300, init: 0x42}
 	entry := build_test_certificate_entry(cert_data, certificate_test_empty_bytes)
 	body := build_test_certificate_body(entry)
 
@@ -78,14 +77,14 @@ fn test_parse_certificate_single_entry_round_trip() {
 // none, matching this function's existing all-or-nothing parse contract
 // (a failure anywhere aborts the whole parse, never partially succeeds).
 fn test_parse_certificate_rejects_entry_with_illegal_extension() {
-	leaf_cert := [200]u8{init: 0xaa}
-	intermediate_cert := [150]u8{init: 0xbb}
+	leaf_cert := []u8{len: 200, init: 0xaa}
+	intermediate_cert := []u8{len: 150, init: 0xbb}
 
 	sv := [u8(tls_version_1_3 >> 8), u8(tls_version_1_3)]!
 	leaf_ext := encode_extension(ext_supported_versions, sv[..])!
 
-	leaf_entry := build_test_certificate_entry(leaf_cert[..], leaf_ext)
-	intermediate_entry := build_test_certificate_entry(intermediate_cert[..], certificate_test_empty_bytes)
+	leaf_entry := build_test_certificate_entry(leaf_cert, leaf_ext)
+	intermediate_entry := build_test_certificate_entry(intermediate_cert, certificate_test_empty_bytes)
 	mut entries := []u8{cap: leaf_entry.len + intermediate_entry.len}
 	entries << leaf_entry
 	entries << intermediate_entry
@@ -128,8 +127,8 @@ fn test_parse_certificate_rejects_truncated_context() {
 }
 
 fn test_parse_certificate_rejects_list_length_mismatch() {
-	cert_data := [10]u8{init: 0x01}
-	entry := build_test_certificate_entry(cert_data[..], certificate_test_empty_bytes)
+	cert_data := []u8{len: 10, init: 0x01}
+	entry := build_test_certificate_entry(cert_data, certificate_test_empty_bytes)
 	mut body := build_test_certificate_body(entry)
 	// Corrupt the declared certificate_list length (at offset 1..4, since
 	// certificate_request_context is empty) to claim one extra byte.
@@ -152,8 +151,7 @@ fn build_test_certificate_verify_body(algorithm u16, signature []u8) []u8 {
 }
 
 fn test_parse_certificate_verify_round_trip() {
-	input := [64]u8{init: 0x99}
-	signature := input[..]
+	signature := []u8{len: 64, init: 0x99}
 	body := build_test_certificate_verify_body(sig_scheme_ecdsa_secp256r1_sha256, signature)
 	parsed := parse_certificate_verify(body)!
 	assert parsed.algorithm == sig_scheme_ecdsa_secp256r1_sha256

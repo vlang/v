@@ -329,8 +329,8 @@ fn concat_bytes(a []u8, b []u8) []u8 {
 // peer would need to see.
 
 fn test_process_encrypted_extensions_rejects_unoffered_alpn_selection() {
-	client_random := [32]u8{init: 0x71}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
+	client_random := []u8{len: 32, init: 0x71}
+	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -353,8 +353,8 @@ fn test_process_encrypted_extensions_rejects_unoffered_alpn_selection() {
 }
 
 fn test_process_encrypted_extensions_rejects_missing_alpn() {
-	client_random := [32]u8{init: 0x72}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
+	client_random := []u8{len: 32, init: 0x72}
+	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -441,8 +441,8 @@ fn test_process_encrypted_extensions_rejects_stateless_reset_token_with_zero_len
 }
 
 fn test_process_encrypted_extensions_rejects_preferred_address_with_zero_length_scid() {
-	client_random := [32]u8{init: 0x75}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
+	client_random := []u8{len: 32, init: 0x75}
+	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
