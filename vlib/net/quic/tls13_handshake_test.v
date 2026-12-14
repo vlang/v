@@ -254,7 +254,10 @@ const client_original_dcid = [u8(0xde), 0xad, 0xbe, 0xef]
 const handshake_client_scid = [u8(1), 2, 3, 4]
 const zero_length_scid = []u8{}
 const handshake_server_scid = [u8(0xaa), 0xbb, 0xcc, 0xdd]
-const certificate_request_server_scid = [u8(1), 2, 3, 4]
+const handshake_test_extensions = parse_test_message(build_fake_encrypted_extensions(QuicTransportParameters{
+	initial_source_connection_id:       handshake_server_scid
+	original_destination_connection_id: client_original_dcid
+})!, .encrypted_extensions)!
 
 const client_random_11 = []u8{len: 32, init: 0x11}
 const client_random_73 = []u8{len: 32, init: 0x73}
@@ -285,23 +288,25 @@ fn start_with_server_hello(client_random []u8, hello HandshakeFixture) !(&Tls13C
 	return h, client_hello
 }
 
-fn drive_to_wait_certificate(client_random []u8, server_initial_scid []u8) !&Tls13ClientHandshake {
+fn drive_to_wait_certificate(client_random []u8) !&Tls13ClientHandshake {
 	mut h := drive_to_wait_encrypted_extensions(client_random)!
-	process_test_extensions(mut h, server_initial_scid) or {
+	process_test_extensions(mut h) or {
 		h.free()
 		return err
 	}
 	return h
 }
 
-fn process_test_extensions(mut h Tls13ClientHandshake, server_initial_scid []u8) ! {
-	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
-		initial_source_connection_id:       server_initial_scid
-		original_destination_connection_id: client_original_dcid
-	})!
-	ee_msg, _ := parse_handshake_message(ee_framed)!
-	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none)!
+fn process_test_extensions(mut h Tls13ClientHandshake) ! {
+	ee := handshake_test_extensions
+	h.process_encrypted_extensions(ee.message, ee.framed, handshake_server_scid, client_original_dcid, none)!
 	assert h.state() == .wait_certificate
+	alpn := h.negotiated_alpn() or { return error('missing ALPN') }
+	scid := h.peer_transport_parameters.initial_source_connection_id or { return error('missing initial SCID') }
+	dcid := h.peer_transport_parameters.original_destination_connection_id or { return error('missing original DCID') }
+	assert alpn == 'h3'
+	assert scid == handshake_server_scid
+	assert dcid == client_original_dcid
 }
 
 // Tests continuing past the self-signed certificate install their own chain.
@@ -362,20 +367,11 @@ fn test_process_encrypted_extensions_rejects_missing_alpn() {
 		h.free()
 	}
 	server_initial_scid := []u8{len: 4, init: 2}
-	// build_fake_encrypted_extensions (not the _with_alpn variant with an
-	// explicit selection) never encodes an alpn extension at all -- RFC
-	// 9001 §8.1 makes ALPN mandatory for QUIC, so a missing extension must
-	// be rejected the same as an explicit mismatch, not silently ignored.
-	encoded_tp := encode_transport_parameters(QuicTransportParameters{
+	// Omit ALPN while retaining valid QUIC transport parameters (RFC 9001 §8.1).
+	ee_framed := build_fake_encrypted_extensions_with_alpn(QuicTransportParameters{
 		initial_source_connection_id:       server_initial_scid
 		original_destination_connection_id: client_original_dcid
-	})!
-	tp_ext := encode_extension(ext_quic_transport_parameters, encoded_tp)!
-	mut body := []u8{cap: 2 + tp_ext.len}
-	body << u8(tp_ext.len >> 8)
-	body << u8(tp_ext.len)
-	body << tp_ext
-	ee_framed := encode_handshake_message(.encrypted_extensions, body)!
+	}, []u8{})!
 	ee_msg, _ := parse_handshake_message(ee_framed)!
 	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none) or {
 		assert err.msg().contains('alpn')
@@ -518,7 +514,7 @@ fn test_process_encrypted_extensions_rejects_unexpected_retry_source_connection_
 // or crashing, rather than pretending to reach .connected with a
 // certificate this repo cannot actually trust.
 fn test_handshake_reaches_certificate_and_reports_the_known_trust_gap() {
-	mut h := drive_to_wait_certificate(client_random_11, handshake_server_scid)!
+	mut h := drive_to_wait_certificate(client_random_11)!
 	defer {
 		h.free()
 	}
@@ -549,7 +545,7 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 	defer {
 		h.free()
 	}
-	process_test_extensions(mut h, handshake_server_scid)!
+	process_test_extensions(mut h)!
 	check_test_certificate_rejection(mut h)!
 
 	// White-box: install an already-verified chain directly, the same way
@@ -613,8 +609,7 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 // file, just for a third message type.
 fn test_process_certificate_verify_rejects_unoffered_algorithm() {
 	client_random := []u8{len: 32, init: 0x99}
-	server_initial_scid := []u8{len: 4, init: 5}
-	mut h := drive_to_wait_certificate(client_random, server_initial_scid)!
+	mut h := drive_to_wait_certificate(client_random)!
 	defer {
 		h.free()
 	}
@@ -693,7 +688,7 @@ fn build_fake_hello_retry_request() ![]u8 {
 
 fn test_certificate_request_rejected() {
 	client_random := []u8{len: 32, init: 0x44}
-	mut h := drive_to_wait_certificate(client_random, certificate_request_server_scid)!
+	mut h := drive_to_wait_certificate(client_random)!
 	defer {
 		h.free()
 	}
@@ -714,7 +709,7 @@ fn test_certificate_request_rejected() {
 // never sends a CertificateRequest of its own. This was parsed but never
 // checked before the fix.
 fn test_certificate_rejects_nonempty_request_context() {
-	mut h := drive_to_wait_certificate(client_random_88, certificate_request_server_scid)!
+	mut h := drive_to_wait_certificate(client_random_88)!
 	defer {
 		h.free()
 	}
@@ -741,7 +736,7 @@ fn test_certificate_rejects_nonempty_request_context() {
 // process_certificate_verify (this same file) already guard against for
 // their own parse callees.
 fn test_process_certificate_or_request_preserves_illegal_extension_code() {
-	mut h := drive_to_wait_certificate(client_random_88, certificate_request_server_scid)!
+	mut h := drive_to_wait_certificate(client_random_88)!
 	defer {
 		h.free()
 	}
@@ -788,8 +783,7 @@ fn test_process_server_hello_rejects_unoffered_cipher_suite() {
 
 fn test_process_finished_rejects_bad_verify_data() {
 	client_random := []u8{len: 32, init: 0x77}
-	server_initial_scid := [u8(9), 8, 7, 6]
-	mut h := drive_to_wait_certificate(client_random, server_initial_scid)!
+	mut h := drive_to_wait_certificate(client_random)!
 	defer {
 		h.free()
 	}
