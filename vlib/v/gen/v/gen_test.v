@@ -1536,6 +1536,44 @@ fn test_formatter_preserves_lifetime_annotations() {
 	assert vfmt('lifetime_annotations_twice', out) == out
 }
 
+fn test_formatter_distinguishes_logical_and_from_double_reference_lifetimes() {
+	source := "fn deref['a](p &&'a int) int {
+	return unsafe { **p }
+}
+
+interface Reader {
+	first() int
+	second['a](p &'a int) &'a int
+}
+
+const enabled_by_default = true
+
+struct Holder['a] {
+	active bool =
+		enabled_by_default && 'a b'.contains('b')
+	value && 'a int
+	label string = '+'
+}
+
+fn main() {
+	p := ['a b', 'c d']
+	assert 'a b' in p && 'c d' in p
+	assert p.len > 0 && 'c d' in p
+	println('+')
+}
+"
+	assert reparse_diagnostics('logical_and_lifetime_source', source, 'ownership') == 0
+	out := vfmt('logical_and_lifetime', source)
+	assert out.contains("'a b' in p && 'c d' in p"), out
+	assert out.contains("p.len > 0 && 'c d' in p"), out
+	assert out.contains("enabled_by_default && 'a b'.contains('b')"), out
+	assert out.contains("second['a](p &'a int) &'a int"), out
+	assert out.replace(' ', '').contains("value&&'aint"), out
+	assert out.replace(' ', '').contains("p&&'aint"), out
+	assert reparse_diagnostics('logical_and_lifetime_formatted', out, 'ownership') == 0, out
+	assert vfmt('logical_and_lifetime_twice', out) == out
+}
+
 fn test_formatter_preserves_lifetimes_inside_interpolation() {
 	source := 'struct Slot[\'a] {\n\tvalue int\n}\n\nfn main() {\n\tprintln("prefix \${Slot[\'a]{value: 7}.value} suffix")\n}\n'
 	assert reparse_diagnostics('lifetime_interpolation_source', source, 'ownership') == 0
