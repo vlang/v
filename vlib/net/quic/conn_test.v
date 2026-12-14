@@ -4123,19 +4123,6 @@ fn test_established_connection_returns_pto_deadline() {
 	assert c.compute_next_timeout() or { 0 } == want
 }
 
-// A closed connection has nothing left to time out: no event, no deadline.
-fn test_closed_connection_timeouts_report_nothing() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	c.own_max_idle_timeout_ms = 1000
-	c.state = .closed
-	result := c.process_timeouts(u64(1) << 40)!
-	assert result.events.len == 0, 'a closed connection reported ${result.events.len} events'
-	assert result.next_timeout == none
-}
-
 // The idle timeout closes the connection at its deadline, not before (RFC
 // 9000 §10.1).
 fn test_idle_timeout_waits_for_its_deadline() {
@@ -4152,13 +4139,21 @@ fn test_idle_timeout_waits_for_its_deadline() {
 	assert !result.events.any(it.kind == .connection_closed)
 }
 
-// A closing connection becomes closed at its closing deadline, not before
-// (RFC 9000 §10.2).
-fn test_closing_connection_closes_at_its_deadline_and_not_before() {
+fn test_closing_deadline_across_connection_states() {
 	mut c := anti_deadlock_test_dial()!
 	defer {
 		c.handshake.free()
 	}
+	original := c.compute_next_timeout() or { panic('missing Initial timeout') }
+	assert original > 1000
+	// Inject a stale deadline to check that handshaking ignores it.
+	c.closing_deadline = u64(500)
+	assert c.compute_next_timeout() or { 0 } == original
+	active := c.process_timeouts(u64(1000))!
+	assert active.next_timeout or { 0 } > 1000
+	assert c.state == .handshaking, 'a handshaking connection was closed by a closing deadline'
+
+	// Entering closing replaces the stale deadline (RFC 9000 §10.2).
 	mut r := PollResult{}
 	c.close_with_error(quic_error_protocol_violation, 'test', false, u64(1000), mut r)
 	assert c.state == .closing
@@ -4166,6 +4161,7 @@ fn test_closing_connection_closes_at_its_deadline_and_not_before() {
 		assert false, 'closing set no closing deadline'
 		return
 	}
+	assert deadline > 1000
 	c.process_timeouts(deadline - 1)!
 	assert c.state == .closing, 'the connection closed before its closing deadline'
 	assert c.sent_close_payload != none
@@ -4175,23 +4171,12 @@ fn test_closing_connection_closes_at_its_deadline_and_not_before() {
 	assert result.events.any(it.kind == .connection_closed)
 	assert c.closing_deadline == none
 	assert c.compute_next_timeout() == none
-}
 
-// process_timeouts retires a connection by closing_deadline only while it is
-// closing or draining. The field is set only on entering those states, so
-// this test sets it by hand to check the state gate on its own.
-fn test_closing_deadline_is_read_only_while_closing_or_draining() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	original := c.compute_next_timeout() or { panic('missing Initial timeout') }
-	assert original > 1000
-	c.closing_deadline = u64(500)
-	assert c.compute_next_timeout() or { 0 } == original
-	result := c.process_timeouts(u64(1000))!
-	assert result.next_timeout or { 0 } > 1000
-	assert c.state == .handshaking, 'a handshaking connection was closed by a closing deadline'
+	// Even an expired idle timer must not report another close event.
+	c.own_max_idle_timeout_ms = 1000
+	late := c.process_timeouts(u64(1) << 40)!
+	assert late.events.len == 0, 'a closed connection reported ${late.events.len} events'
+	assert late.next_timeout == none
 }
 
 // A probe that cannot be built closes the connection, and nothing else is
