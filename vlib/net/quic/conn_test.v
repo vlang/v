@@ -871,13 +871,25 @@ fn test_idle_timeout_discards_pending_close() {
 		ca_bundle_pem:        conn_test_cert_pem
 		alpn_protocols:       ['h3']
 		transport_parameters: QuicTransportParameters{
-			max_idle_timeout: 500
+			max_idle_timeout: 1000
 		}
 	}, u64(0))!
 	defer {
 		c.handshake.free()
 	}
-	deadline := u64(500 * time.millisecond)
+	window := u64(1000 * time.millisecond)
+	assert c.idle_timeout_deadline() or { 0 } == window
+
+	// The Initial probe is due just before idle expiry (RFC 9000 §10.1).
+	probe_time := window - 1
+	early := c.process_timeouts(probe_time)!
+	assert c.state() == .handshaking
+	assert !early.events.any(it.kind == .connection_closed)
+	assert early.outgoing.len == 1
+
+	// Sending the probe restarts the idle timer.
+	deadline := probe_time + window
+	assert c.idle_timeout_deadline() or { 0 } == deadline
 	before := c.poll(none, deadline - 1)!
 	assert c.state() == .handshaking
 	assert before.next_timeout or { 0 } == deadline
@@ -4112,22 +4124,6 @@ fn test_draining_ignores_probes_and_uses_earliest_deadline() {
 	result := d.process_timeouts(d_got)!
 	assert d.state == .closed, 'the deadline returned while draining did not end the connection'
 	assert result.outgoing.len == 0
-}
-
-// The idle timeout closes the connection at its deadline, not before (RFC
-// 9000 §10.1).
-fn test_idle_timeout_waits_for_its_deadline() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	c.own_max_idle_timeout_ms = 1000
-	// 1000 ms after the connection started at 0, in nanoseconds.
-	deadline := u64(1_000_000_000)
-	assert c.idle_timeout_deadline() or { 0 } == deadline
-	result := c.process_timeouts(deadline - 1)!
-	assert c.state == .handshaking, 'the idle timeout closed the connection before its deadline'
-	assert !result.events.any(it.kind == .connection_closed)
 }
 
 fn test_closing_deadline_across_connection_states() {
