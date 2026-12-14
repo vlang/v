@@ -41,7 +41,10 @@ fn get_adapters_addresses(family u32, flags u32, addresses voidptr, size voidptr
 	$if i386 {
 		return C.GetAdaptersAddresses(family, flags, unsafe { nil }, addresses, size)
 	} $else {
-		library := C.LoadLibraryW('iphlpapi.dll'.to_wide())
+		library_name := 'iphlpapi.dll'.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(library_name) } }
+		library := C.LoadLibraryW(library_name)
 		if library == unsafe { nil } {
 			return error('net: cannot load iphlpapi.dll')
 		}

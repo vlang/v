@@ -759,12 +759,15 @@ pub fn (mut a array) reset() {
 	unsafe { vmemset(a.data, 0, a.len * a.element_size) }
 }
 
-// trim trims the array length to `index` without modifying the allocated data.
-// If `index` is greater than `len` nothing will be changed.
+// trim shortens the array to `index` elements. It panics if `index` is negative.
+// If `index` is at least the current length, the array is unchanged.
 // Example: mut a := [1,2,3,4]; a.trim(3); assert a.len == 3
 pub fn (mut a array) trim(index int) {
+	if index < 0 {
+		panic('array.trim: negative length')
+	}
 	if index < a.len {
-		if index >= 0 && a.needs_unique_shrink() {
+		if a.needs_unique_shrink() {
 			a.delete_many(index, a.len - index)
 			return
 		}

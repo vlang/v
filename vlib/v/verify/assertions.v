@@ -14,8 +14,8 @@ fn (mut g Generator) assertion_condition(id flat.NodeId, mut state State) !Value
 	if g.contains_value_branch(left_id) || g.contains_value_branch(right_id) {
 		return g.expression(id, mut state)
 	}
-	mut left := g.expression(left_id, mut state)!
-	mut right := g.expression(right_id, mut state)!
+	mut left := g.size_or_value(left_id, mut state)!
+	mut right := g.size_or_value(right_id, mut state)!
 	left_capture := !g.assertion_operand_pure(left_id)
 	right_capture := !g.assertion_operand_pure(right_id)
 	// Ordinary asserts snapshot operands for failure diagnostics using their V
@@ -33,7 +33,7 @@ fn (g &Generator) assertion_operand_pure(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
 	return match node.kind {
-		.ident, .int_literal, .bool_literal, .string_literal { true }
+		.ident, .int_literal, .bool_literal, .string_literal, .sizeof_expr { true }
 		.selector, .paren, .cast_expr, .prefix {
 			node.children_count == 1 && g.assertion_operand_pure(g.a.child(node, 0))
 		}
@@ -57,7 +57,7 @@ fn (g &Generator) assertion_operand_constant(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
 	return match node.kind {
-		.int_literal, .bool_literal, .string_literal { true }
+		.int_literal, .bool_literal, .string_literal, .sizeof_expr { true }
 		.paren, .cast_expr, .prefix {
 			node.children_count == 1 && g.assertion_operand_constant(g.a.child(node, 0))
 		}
@@ -68,7 +68,7 @@ fn (g &Generator) assertion_operand_constant(id flat.NodeId) bool {
 fn (g &Generator) contains_value_branch(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
 	node := g.a.node(id)
-	if node.kind == .if_expr { return true }
+	if node.kind in [.if_expr, .match_stmt, .or_expr] { return true }
 	for child in g.a.children_of(node) {
 		if g.contains_value_branch(child) { return true }
 	}

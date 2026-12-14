@@ -60,9 +60,9 @@ struct SelfTestShardPlan {
 }
 
 // self_test_shards assigns `files`, every test file of the checkout below the tested
-// folders, to `count` shards. The runner can build the internal tests of one module
-// in one folder into a shared binary. Explicit limits on batch size split that group,
-// and standalone tests have a smaller default limit. Shards get whole chunks in
+// folders, to `count` shards. The runner batches internal tests by module
+// and directory. Tests with no module clause or an explicit `module main` use the
+// smaller program batch limit by default. Shards get whole chunks in
 // decreasing order of weight. The weight is normally the file count and includes
 // estimated runtime for instrumented tests. When sharing the autofree compiler, pin
 // its probes together and reserve the cost of building it once. All runners compute
@@ -102,7 +102,7 @@ fn self_test_shards(files []string, shard SelfTestShard, estimate_cost bool, sha
 		group := groups[key]
 		// The key ends with the declared module, which is empty for standalone tests.
 		key_module := key.all_after_last('\n')
-		chunk_size := if key_module == '' { main_chunk_size } else { module_chunk_size }
+		chunk_size := if key_module in ['', 'main'] { main_chunk_size } else { module_chunk_size }
 		for start := 0; start < group.len; start += chunk_size {
 			end := if start + chunk_size < group.len { start + chunk_size } else { group.len }
 			files_in_chunk := group[start..end]
@@ -744,10 +744,6 @@ fn main() {
 		exit(1)
 	}
 	tsession.skip_files = tsession.skip_files.map(os.abs_path)
-	if cfg.is_msan_compiler && os.getenv('VTEST_LIST_UNITS') == '' {
-		warm_selected_autofree_compiler(tsession.vexe, tsession.files, tsession.skip_files,
-			shard_plan.sources)
-	}
 	tsession.session_start(title)
 	tsession.test_with_sources(shard_plan.sources)
 	tsession.session_stop(title)
@@ -755,43 +751,6 @@ fn main() {
 	if tsession.benchmark.nfail > 0 {
 		eprintln('\nError: failed ${tsession.benchmark.nfail} times.\n')
 		exit(1)
-	}
-}
-
-// warm_selected_autofree_compiler builds the ownership compiler that `-autofree` delegates to,
-// when a selected test starts it, before any test runs. In the MemorySanitizer jobs the launcher
-// builds that helper with -prod and Clang -O2, which takes most of a test's time limit on a CI
-// runner. A test killed during the build leaves nothing cached, so the next one starts again.
-fn warm_selected_autofree_compiler(vexe string, files []string, skip_files []string, sources map[string]string) {
-	mut skipped := map[string]bool{}
-	for file in skip_files {
-		skipped[file] = true
-	}
-	mut needed := false
-	for file in files {
-		if skipped[os.abs_path(file)] {
-			continue
-		}
-		source := sources[file] or { os.read_file(file) or { continue } }
-		if testing.test_file_starts_autofree_compiler(source) {
-			needed = true
-			break
-		}
-	}
-	if !needed {
-		return
-	}
-	dir := os.join_path(os.vtmp_dir(), 'vtest_self_autofree_${os.getpid()}')
-	os.mkdir_all(dir) or { return }
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	probe := os.join_path(dir, 'probe.v')
-	os.write_file(probe, 'fn main() {}\n') or { return }
-	// The C output is enough: only the delegated compiler is wanted from this call.
-	res := os.exec([vexe, '-autofree', '-gc', 'none', '-o', os.join_path(dir, 'probe.c'), probe])
-	if res.exit_code != 0 {
-		eprintln('warning: could not build the ownership compiler before the tests:\n${res.output}')
 	}
 }
 

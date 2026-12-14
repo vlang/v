@@ -27,9 +27,7 @@ fn (mut t Transformer) prepare_autofree_independent_return_fns() {
 }
 
 fn (mut t Transformer) autofree_independent_call_storage(id flat.NodeId, visiting []flat.NodeId) bool {
-	if isnil(t.tc) || int(id) < 0 || int(id) >= t.a.nodes.len || visiting.len >= 24 {
-		return false
-	}
+	if isnil(t.tc) || !t.valid_node_id(id) || visiting.len >= 24 { return false }
 	call := t.a.nodes[int(id)]
 	if call.kind != .call || call.children_count == 0 { return false }
 	name := t.tc.resolved_call_name(id) or {
@@ -50,9 +48,7 @@ fn (mut t Transformer) autofree_independent_call_storage(id flat.NodeId, visitin
 	} else if decl := t.call_param_types_decl_index[name] {
 		declaration = flat.NodeId(decl.idx)
 	}
-	if int(declaration) < 0 || int(declaration) >= t.a.nodes.len || declaration in visiting {
-		return false
-	}
+	if !t.valid_node_id(declaration) || declaration in visiting { return false }
 	if proof := t.autofree_independent_return_fns[int(declaration)] { return proof }
 	// An uncached generic specialization may still expose its original body.
 	// Never reconstruct ownership from a body that was already lowered.
@@ -63,7 +59,7 @@ fn (mut t Transformer) autofree_independent_call_storage(id flat.NodeId, visitin
 }
 
 fn (mut t Transformer) autofree_function_has_independent_storage(declaration flat.NodeId, result_type u32, visiting []flat.NodeId) bool {
-	if int(declaration) < 0 || int(declaration) >= t.a.nodes.len || result_type == 0
+	if !t.valid_node_id(declaration) || result_type == 0
 		|| visiting.len >= 24 || declaration in visiting {
 		return false
 	}
@@ -80,9 +76,7 @@ fn (mut t Transformer) autofree_function_has_independent_storage(declaration fla
 		value := returns[i]
 		// A returned branch expression may itself contain an early return.
 		t.collect_outer_return_exprs(value, mut returns)
-		if !t.autofree_value_has_independent_storage(value, result_type, path, 0) {
-			return false
-		}
+		if !t.autofree_value_has_independent_storage(value, result_type, path, 0) { return false }
 	}
 	return true
 }
@@ -90,7 +84,8 @@ fn (mut t Transformer) autofree_function_has_independent_storage(declaration fla
 fn (t &Transformer) autofree_independent_builtin_call(name string, typ u32) bool {
 	if typ != flat.source_type_string { return false }
 	module_name := if name in ['string.clone', 'string.clone_static', 'string.repeat', 'string.+',
-		'string.plus', 'string_plus_many'] {
+		'string.plus', 'string_plus_many', 'string.to_upper', 'string.to_lower', 'string.to_upper_ascii',
+		'string.to_lower_ascii'] {
 		'builtin'
 	} else if name in ['strings.repeat', 'strings.repeat_string'] {
 		'strings'
@@ -150,9 +145,7 @@ fn (t &Transformer) autofree_clone_storage_type_is_independent(expected types.Ty
 }
 
 fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, expected u32, visiting []flat.NodeId, depth int) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len || depth >= 48 || expected == 0 {
-		return false
-	}
+	if !t.valid_node_id(id) || depth >= 48 || expected == 0 { return false }
 	node := t.a.nodes[int(id)]
 	mut typ := types.unalias_type(t.tc.parse_type(expected))
 	if typ is types.Unknown || t.generic_arg_is_unresolved(expected) { return false }
@@ -217,8 +210,11 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, ex
 		.paren, .expr_stmt, .field_init {
 			return node.children_count == 1 && t.autofree_value_has_independent_storage(t.a.child(&node, 0), expected, visiting, depth + 1)
 		}
-		.string_literal, .string_interp {
+		.string_literal {
 			return typ is types.String
+		}
+		.string_interp {
+			return typ is types.String && t.tc.ownership_string_interp_allocates(id)
 		}
 		.infix {
 			return expected == flat.source_type_string && node.op == .plus

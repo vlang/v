@@ -29,6 +29,9 @@ fn new_meta_review_fixture(name string) !MetaReviewFixture {
 fn meta_review_build(fixture MetaReviewFixture, c_only bool) os.Result {
 	output := if c_only { fixture.output + '.c' } else { fixture.output }
 	mut args := ['-nocache', '-b', 'c']
+	if c_only {
+		args << '-no-builtin'
+	}
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 			args << '-glibc'
@@ -147,5 +150,11 @@ fn test_meta_rejects_empty_layouts_and_error_alias_conversions() ! {
 	alias_source := os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'error_alias.vv'))!
 	probes['error_alias'] = alias_source
 	diagnostics[meta_review_error_position(alias_source, 'error_alias.v')] = 'error alias'
-	meta_review_expect_batched_failures('layout', 'struct Empty {}', probes, diagnostics)!
+	// The alias probe needs the IError method set. The meta reference test also
+	// checks the same fixture against builtin.IError.
+	meta_review_expect_batched_failures('layout', 'struct Empty {}
+interface IError {
+	msg() string
+	code() int
+}', probes, diagnostics)!
 }

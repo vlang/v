@@ -57,3 +57,43 @@ fn test_final_c_compilation_failure_sends_a_report() {
 	assert report.c_error.contains('v_c_error_report_test_missing_header.h')
 	assert report.v_source == ''
 }
+
+fn test_test_runs_disable_reports_for_nested_c_compilation_failures() {
+	cc := os.find_abs_path_of_executable('clang') or {
+		os.find_abs_path_of_executable('gcc') or { return }
+	}
+	root := os.join_path(os.vtmp_dir(), 'v_c_error_report_nested_${tempname.unique_token()}')
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or {} }
+	input_dir := os.join_path(root, 'input')
+	os.mkdir(input_dir)!
+	source := os.join_path(input_dir, 'main.c.v')
+	os.write_file(source, '#include "v_c_error_report_test_missing_header.h"\nfn main() {}\n')!
+	fixture := os.join_path(root, 'nested_test.v')
+	os.write_file(fixture, 'import os
+
+fn test_expected_c_failure() {
+	assert os.getenv("V_C_ERROR_BUG_REPORT_DISABLED") == "1"
+	result := os.exec([@VEXE, "-cc", os.getenv("V_C_ERROR_REPORT_TEST_CC"),
+		"-o", os.getenv("V_C_ERROR_REPORT_TEST_OUTPUT"),
+		os.getenv("V_C_ERROR_REPORT_TEST_SOURCE")])
+	assert result.exit_code == 1, result.output
+	assert result.output.contains("v_c_error_report_test_missing_header.h"), result.output
+	assert !result.output.contains("Report id:"), result.output
+}
+')!
+	for args in [[fixture], ['test', fixture], ['test', '-timeout', '0', fixture],
+		['-stats', 'test', fixture]] {
+		result, timed_out := cmdexec.run_merged_timed_with_env(@VEXE, args, 105_000, {
+			'V_C_ERROR_BUG_REPORT_DISABLED': ''
+			'V_C_ERROR_BUG_REPORT_URL':      'http://127.0.0.1:1/bug-report'
+			'V_C_ERROR_REPORT_TEST_CC':      cc
+			'V_C_ERROR_REPORT_TEST_OUTPUT':  os.join_path(root, 'program')
+			'V_C_ERROR_REPORT_TEST_SOURCE':  source
+			'VTEST_ONLY':                    ''
+			'VTEST_ONLY_FN':                 ''
+		}, false)
+		assert !timed_out, result.output
+		assert result.exit_code == 0, '${args}\n${result.output}'
+	}
+}

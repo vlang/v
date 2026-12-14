@@ -91,7 +91,6 @@ fn test_checker_diagnostics_for_independent_fixtures() ! {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	mut batch := CheckerDiagnosticBatch{ root: root }
-	add_alias_rejection(mut batch)!
 	add_int128_overflow_rejections(mut batch)!
 	add_enum_member_rejections(mut batch)!
 	add_arity_rejections(mut batch)!
@@ -100,14 +99,13 @@ fn test_checker_diagnostics_for_independent_fixtures() ! {
 	add_veb_method_rejections(mut batch)!
 	add_escaped_c_field_rejections(mut batch)!
 	add_mut_interface_rejections(mut batch)!
-	add_pointer_return_rejections(mut batch)!
 	add_translated_assert_rejections(mut batch)!
 	add_iife_rejections(mut batch)!
 	batch.write_entrypoint()!
 	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
 	// Match every error to the source that triggered it, including separate errors with the same text.
 	result := run_checker_fixture(['-b', 'c', '-path', module_path, '-message-limit', '1000',
-		'-no-retry-compilation', '-nocache', '-cc', 'clang', '-check', root])
+		'-no-retry-compilation', '-nocache', '-cc', 'clang', '-no-builtin', '-check', root])
 	assert result.exit_code == 1, result.output
 	batch.check_output(result.output)
 	forwarded := result.output.split_into_lines().filter(it.contains('forwarded_pointer_errors.v:')
@@ -121,6 +119,9 @@ fn test_c_output_reports_checker_diagnostics() ! {
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_output_diagnostics' }\n")!
 	mut batch := CheckerDiagnosticBatch{ root: root }
+	// Keep the error() branches and array clones in the batch that loads builtin.
+	add_alias_rejection(mut batch)!
+	add_pointer_return_rejections(mut batch)!
 	add_inherited_return_rejection(mut batch)!
 	add_recursive_interface_rejections(mut batch)!
 	add_parallel_immutable_assignment(mut batch)!
@@ -133,8 +134,8 @@ fn test_c_output_reports_checker_diagnostics() ! {
 	batch.write_entrypoint()!
 	module_path := [root, '@vlib', '@vmodules'].join(os.path_delimiter)
 	output := os.join_path(root, 'main.c')
-	result := run_checker_fixture(['-b', 'c', '-path', module_path, '-no-retry-compilation', '-o',
-		output, root])
+	result := run_checker_fixture(['-b', 'c', '-path', module_path, '-message-limit', '1000',
+		'-no-retry-compilation', '-o', output, root])
 	assert result.exit_code != 0, result.output
 	assert !os.exists(output), result.output
 	assert !result.output.contains('C compilation error'), result.output
@@ -170,16 +171,16 @@ fn (mut backend Backend) rows() ![][]Value {
     return [[Value(42), Value('row')]]
 }
 
-struct Holder {
+struct BackendHolder {
 mut:
     conn Leaf
 }
 
-fn (mut holder Holder) forward() ![][]bool {
+fn (mut holder BackendHolder) forward() ![][]bool {
     return holder.conn.rows()
 }
 fn check_inherited_return_mismatch() {
-    mut holder := Holder{conn: Backend{}}
+    mut holder := BackendHolder{conn: Backend{}}
     _ := holder.forward() or { panic(err) }
 }
 "
