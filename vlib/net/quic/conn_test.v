@@ -4012,23 +4012,20 @@ fn test_unvalidated_probe_space_follows_role_and_keys() {
 	c.role = .client
 	c.handshake_keys_client = c.initial_keys_client
 	assert c.unvalidated_probe_space()? == .handshake
-}
 
-// RFC 9002 §6.2.2.1 counts "an acknowledgment for any of its Handshake
-// packets": a Handshake ACK that covers no packet this client sent does not
-// validate the address.
-fn test_handshake_ack_of_unsent_packet_keeps_anti_deadlock_timer() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	c.handshake_keys_client = c.initial_keys_client
+	// An ACK for an unsent Handshake packet cannot validate the address
+	// (RFC 9002 §6.2.2.1).
+	assert c.pn_spaces.handshake.next_send_pn == 0
 	anti_deadlock_test_ack(mut c, .handshake)
 	space := c.unvalidated_probe_space() or {
 		assert false, 'an ACK of a packet never sent validated the address'
 		return
 	}
 	assert space == .handshake
+
+	// Discarded keys no longer qualify for a Handshake probe.
+	c.handshake_keys_discarded = true
+	assert c.unvalidated_probe_space()? == .initial
 }
 
 // HANDSHAKE_DONE lost, Handshake ACK received: the client has a 1-RTT
@@ -4427,19 +4424,6 @@ fn test_discarding_handshake_keys_drops_the_space_state() {
 	mut r := PollResult{}
 	c.drain_outgoing(u64(20), mut r)!
 	assert r.outgoing.len == 0, 'a Handshake packet was sent after the Handshake keys were discarded'
-}
-
-// Discarded Handshake keys are no Handshake keys: the anti-deadlock probe
-// goes back to Initial.
-fn test_unvalidated_probe_space_skips_discarded_handshake_keys() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	c.handshake_keys_client = c.initial_keys_client
-	assert c.unvalidated_probe_space()? == .handshake
-	c.handshake_keys_discarded = true
-	assert c.unvalidated_probe_space()? == .initial
 }
 
 // compute_next_timeout returns the earliest of the deadlines it merges.
