@@ -40,12 +40,13 @@ fn test_server_close() {
 		log.warn('${@FN} finished')
 	}
 	mut server := &http.Server{
+		worker_num:           1
 		accept_timeout:       atimeout
 		handler:              MyHttpHandler{}
 		show_startup_message: false
 	}
 	t := spawn server.listen_and_serve()
-	server.wait_till_running()!
+	server.wait_till_running(max_retries: 1000, retry_period_ms: 1)!
 	mut watch := time.new_stopwatch()
 	server.close()
 	assert server.status() == .closed
@@ -59,14 +60,17 @@ fn test_server_custom_listener() {
 	defer {
 		log.warn('${@FN} finished')
 	}
-	listener := net.listen_tcp(.ip6, ':8081')!
+	listener := net.listen_tcp(.ip6, ':0')!
+	address := listener.addr()!.str()
 	mut server := &http.Server{
+		worker_num:           1
 		accept_timeout:       atimeout
 		listener:             listener
 		show_startup_message: false
 	}
 	t := spawn server.listen_and_serve()
-	server.wait_till_running()!
+	server.wait_till_running(max_retries: 1000, retry_period_ms: 1)!
+	assert server.addr == address
 	mut watch := time.new_stopwatch()
 	server.close()
 	assert server.status() == .closed
