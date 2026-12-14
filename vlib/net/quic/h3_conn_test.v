@@ -89,7 +89,7 @@ fn conn_test_extract_client_hello_key_exchange(client_hello_framed []u8) ![]u8 {
 		return error('test: unexpected client key_share group 0x${group:04x}')
 	}
 	key_exchange_len := int((u32(ks_ext.data[4]) << 8) | u32(ks_ext.data[5]))
-	return ks_ext.data[6..6 + key_exchange_len].clone()
+	return ks_ext.data[6..6 + key_exchange_len]
 }
 
 fn conn_test_build_fake_server_hello(server_random []u8, key_exchange []u8) ![]u8 {
@@ -125,13 +125,12 @@ fn conn_test_build_fake_encrypted_extensions(server_transport_params QuicTranspo
 	tp_ext := encode_extension(ext_quic_transport_parameters, encoded_tp)!
 
 	name_bytes := 'h3'.bytes()
-	mut alpn_list := []u8{cap: 1 + name_bytes.len}
-	alpn_list << u8(name_bytes.len)
-	alpn_list << name_bytes
-	mut alpn_data := []u8{cap: 2 + alpn_list.len}
-	alpn_data << u8(alpn_list.len >> 8)
-	alpn_data << u8(alpn_list.len)
-	alpn_data << alpn_list
+	list_len := 1 + name_bytes.len
+	mut alpn_data := []u8{cap: 2 + list_len}
+	alpn_data << u8(list_len >> 8)
+	alpn_data << u8(list_len)
+	alpn_data << u8(name_bytes.len)
+	alpn_data << name_bytes
 	alpn_ext := encode_extension(ext_alpn, alpn_data)!
 
 	extensions_len := alpn_ext.len + tp_ext.len
@@ -161,7 +160,7 @@ fn conn_test_build_fake_certificate(cert_der []u8) ![]u8 {
 }
 
 fn conn_test_build_fake_certificate_verify(algorithm u16, signature []u8) ![]u8 {
-	mut body := []u8{}
+	mut body := []u8{cap: 4 + signature.len}
 	body << u8(algorithm >> 8)
 	body << u8(algorithm)
 	body << u8(signature.len >> 8)

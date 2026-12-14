@@ -102,15 +102,12 @@ fn extract_client_hello_key_exchange(client_hello_framed []u8) ![]u8 {
 		return error('test: unexpected client key_share group 0x${group:04x}')
 	}
 	key_exchange_len := int((u32(ks_ext.data[4]) << 8) | u32(ks_ext.data[5]))
-	return ks_ext.data[6..6 + key_exchange_len].clone()
+	return ks_ext.data[6..6 + key_exchange_len]
 }
 
-// build_fake_server_hello builds a real ServerHello (RFC 8446 §4.1.3) wire
-// message offering exactly what build_client_hello sent (TLS_AES_128_GCM_SHA256,
-// secp256r1) -- there is no production ServerHello ENCODER (only
-// parse_server_hello, since a client never sends one), so this hand-builds
-// it the same way tls13_server_hello_test.v's own fixtures do.
-fn build_fake_server_hello(server_random []u8, key_exchange []u8) ![]u8 {
+// build_fake_server_hello builds a TLS 1.3 ServerHello with the selected cipher suite
+// and a secp256r1 key share. The client also needs to reject suites it did not offer.
+fn build_fake_server_hello(server_random []u8, key_exchange []u8, cipher_suite u16) ![]u8 {
 	sv_data := [u8(tls_version_1_3 >> 8), u8(tls_version_1_3)]
 	sv_ext := encode_extension(ext_supported_versions, sv_data)!
 
@@ -128,8 +125,8 @@ fn build_fake_server_hello(server_random []u8, key_exchange []u8) ![]u8 {
 	body << u8(0x03)
 	body << server_random
 	body << u8(0) // legacy_session_id_echo length = 0
-	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
-	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
+	body << u8(cipher_suite >> 8)
+	body << u8(cipher_suite)
 	body << u8(0) // legacy_compression_method
 	body << u8(extensions_len >> 8)
 	body << u8(extensions_len)
@@ -151,13 +148,12 @@ fn build_fake_encrypted_extensions_with_alpn(server_transport_params QuicTranspo
 	tp_ext := encode_extension(ext_quic_transport_parameters, encoded_tp)!
 
 	name_bytes := selected_alpn_protocol.bytes()
-	mut alpn_list := []u8{cap: 1 + name_bytes.len}
-	alpn_list << u8(name_bytes.len)
-	alpn_list << name_bytes
-	mut alpn_data := []u8{cap: 2 + alpn_list.len}
-	alpn_data << u8(alpn_list.len >> 8)
-	alpn_data << u8(alpn_list.len)
-	alpn_data << alpn_list
+	list_len := 1 + name_bytes.len
+	mut alpn_data := []u8{cap: 2 + list_len}
+	alpn_data << u8(list_len >> 8)
+	alpn_data << u8(list_len)
+	alpn_data << u8(name_bytes.len)
+	alpn_data << name_bytes
 	alpn_ext := encode_extension(ext_alpn, alpn_data)!
 
 	extensions_len := alpn_ext.len + tp_ext.len
@@ -187,7 +183,7 @@ fn build_fake_certificate(cert_der []u8) ![]u8 {
 }
 
 fn build_fake_certificate_verify(algorithm u16, signature []u8) ![]u8 {
-	mut body := []u8{}
+	mut body := []u8{cap: 4 + signature.len}
 	body << u8(algorithm >> 8)
 	body << u8(algorithm)
 	body << u8(signature.len >> 8)
@@ -273,7 +269,7 @@ fn drive_to_wait_encrypted_extensions(client_random []u8) !(&Tls13ClientHandshak
 	}
 	server_shared_secret := server_priv.derive_shared_secret(client_pub)!
 
-	server_hello_framed := build_fake_server_hello(server_random, server_ecdhe_public_bytes)!
+	server_hello_framed := build_fake_server_hello(server_random, server_ecdhe_public_bytes, cipher_suite_tls_aes_128_gcm_sha256)!
 	server_hello_msg, _ := parse_handshake_message(server_hello_framed)!
 	h.process_server_hello(server_hello_msg, server_hello_framed)!
 
@@ -807,33 +803,9 @@ fn test_process_server_hello_rejects_unoffered_cipher_suite() {
 	}
 	client_key_exchange := extract_client_hello_key_exchange(client_hello)!
 
-	mut body := []u8{}
-	body << u8(0x03)
-	body << u8(0x03)
 	server_random := []u8{len: 32, init: 0x66}
-	body << server_random
-	body << u8(0)
-	body << u8(0x13) // TLS_AES_256_GCM_SHA384 -- never offered
-	body << u8(0x02)
-	body << u8(0)
-	mut sv_data := []u8{}
-	sv_data << u8(tls_version_1_3 >> 8)
-	sv_data << u8(tls_version_1_3)
-	sv_ext := encode_extension(ext_supported_versions, sv_data)!
-	mut ks_entry := []u8{}
-	ks_entry << u8(named_group_secp256r1 >> 8)
-	ks_entry << u8(named_group_secp256r1)
-	ks_entry << u8(client_key_exchange.len >> 8)
-	ks_entry << u8(client_key_exchange.len)
-	ks_entry << client_key_exchange
-	ks_ext := encode_extension(ext_key_share, ks_entry)!
-	mut extensions := []u8{}
-	extensions << sv_ext
-	extensions << ks_ext
-	body << u8(extensions.len >> 8)
-	body << u8(extensions.len)
-	body << extensions
-	bad_sh_framed := encode_handshake_message(.server_hello, body)!
+	// TLS_AES_256_GCM_SHA384 was never offered.
+	bad_sh_framed := build_fake_server_hello(server_random, client_key_exchange, 0x1302)!
 
 	msg, _ := parse_handshake_message(bad_sh_framed)!
 	h.process_server_hello(msg, bad_sh_framed) or {
