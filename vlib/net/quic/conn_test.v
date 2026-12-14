@@ -781,6 +781,9 @@ fn check_early_close(level LongPacketType) ! {
 	assert !first.is_application_error
 	assert first.reason == ''
 
+	deadline := result.next_timeout or { return error('missing closing deadline') }
+	check_repeated_close_ignored(mut c, now + 1, result.next_timeout)!
+
 	// A PING while closing should elicit one copy of the same transport close.
 	ping := build_fake_long_header_packet(level, c.scid, conn_server_scid, 1, ack_test_ping, server_keys)!
 	retry := c.poll(ping.bytes, now + 10)!
@@ -796,9 +799,32 @@ fn check_early_close(level LongPacketType) ! {
 	draining := c.poll(reply.bytes, now + 20)!
 	assert c.state() == .draining
 	assert draining.outgoing.len == 0
+	assert draining.next_timeout == result.next_timeout
+	check_repeated_close_ignored(mut c, now + 21, draining.next_timeout)!
+
 	late_ping := build_fake_long_header_packet(level, c.scid, conn_server_scid, 3, ack_test_ping, server_keys)!
 	late := c.poll(late_ping.bytes, now + 30)!
 	assert late.outgoing.len == 0
+	assert late.next_timeout == result.next_timeout
+
+	expired := c.process_timeouts(deadline)!
+	assert c.state() == .closed
+	assert expired.outgoing.len == 0
+	assert expired.next_timeout == none
+	check_repeated_close_ignored(mut c, deadline + 1, none)!
+}
+
+// A second close must not queue work, change the shutdown state or restart the timer.
+fn check_repeated_close_ignored(mut c QuicConn, now u64, deadline ?u64) ! {
+	state := c.state()
+	c.close(42, 'second shutdown')
+	assert c.state() == state
+	assert c.pending_close == none
+	result := c.poll(none, now)!
+	assert c.state() == state
+	assert result.events.len == 0
+	assert result.outgoing.len == 0
+	assert result.next_timeout == deadline
 }
 
 fn early_close_frame(result PollResult, level LongPacketType, keys QuicPacketProtectionKeys) !ConnectionCloseFrame {
