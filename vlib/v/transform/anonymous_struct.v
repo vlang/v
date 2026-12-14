@@ -107,7 +107,7 @@ fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
 					'${cur_module.len}:${cur_module}:${shape_parts.join(',')}'
 				}
 				if semantic_name_id := inferred_by_shape[shape] {
-					t.a.nodes[idx].set_value_text(flat.source_type_name(flat.source_type_syntax(semantic_name_id).unqualified()))
+					t.a.nodes[idx].set_value_text(flat.source_type_name(unqualified_type(semantic_name_id)))
 					t.a.nodes[idx].typ = semantic_name_id
 					t.mark_scoped_owned_base_node(idx)
 					t.tc.register_synth_type(flat.NodeId(idx), types.Struct{
@@ -174,7 +174,7 @@ fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
 						union_map_detached = true
 					}
 					t.tc.unions[semantic_name_id] = true
-					t.a.synthesized_anon_struct_types[flat.source_type_syntax(semantic_name_id).unqualified()] = true
+					t.a.synthesized_anon_struct_types[unqualified_type(semantic_name_id)] = true
 				}
 				t.tc.structs[semantic_name_id] = semantic_fields
 				t.tc.struct_modules[semantic_name_id] = cur_module

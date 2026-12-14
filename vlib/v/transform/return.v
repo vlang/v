@@ -112,7 +112,7 @@ fn (mut t Transformer) return_values_from_ids(ids []flat.NodeId) []flat.NodeId {
 }
 
 fn (mut t Transformer) transformed_branch_error_return(value_id flat.NodeId, ret_typ_id u32, source_return_id flat.NodeId) ?flat.NodeId {
-	if !flat.source_type_shape(t.normalize_type_alias(ret_typ_id)).has(.result_type) { return none }
+	if !has_shape(t.normalize_type_alias(ret_typ_id), .result_type) { return none }
 	payload_type_source_id := t.optional_base_type(t.qualify_optional_type(ret_typ_id))
 
 	if !t.return_expr_is_propagated_err(value_id, payload_type_source_id) { return none }
@@ -288,7 +288,7 @@ fn (mut t Transformer) try_return_direct_optional_expr(node flat.Node) ?[]flat.N
 
 fn (mut t Transformer) optional_types_match(a_id u32, b_id u32) bool {
 	if !t.is_optional_type_name(a_id) || !t.is_optional_type_name(b_id)
-		|| flat.source_type_shape(a_id).has(.option_type) != flat.source_type_shape(b_id).has(.option_type) {
+		|| has_shape(a_id, .option_type) != has_shape(b_id, .option_type) {
 		return false
 	}
 	a_base_source_id := t.normalize_type_alias(t.optional_base_type(a_id))
@@ -635,12 +635,12 @@ fn (t &Transformer) forwarded_slot_conversion_supported(actual types.Type, expec
 fn forwarded_return_type_is_unresolved(typ types.Type) bool {
 	base := unalias_type(typ)
 	name := base.source_type_id()
-	clean := if flat.source_type_shape(name).has(.padded) {
+	clean := if has_shape(name, .padded) {
 		flat.source_type_syntax(name).trimmed()
 	} else {
 		name
 	}
-	if flat.source_type_syntax(clean).unqualified() == flat.source_type_unknown
+	if unqualified_type(clean) == flat.source_type_unknown
 		|| is_generic_placeholder_type_id(clean) {
 		return true
 	}
@@ -969,7 +969,7 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node flat.Node, 
 	}
 	mut then_children := []flat.NodeId{}
 	if lhs.value != '_' {
-		ptr_value := t.make_prefix(.mul, t.make_cast(flat.source_type_composition_one(.pointer, info.value_type), t.make_ident(ptr_name), flat.source_type_composition_one(.pointer, info.value_type)))
+		ptr_value := t.make_prefix(.mul, t.make_cast(pointer_to(info.value_type), t.make_ident(ptr_name), pointer_to(info.value_type)))
 		then_children << t.make_guard_value_decls(lhs.value, ptr_value, info.value_type)
 	}
 	t.preserve_guard_binding_mutability(if_node, then_children)
@@ -1173,7 +1173,7 @@ fn (mut t Transformer) match_branch_return_block(branch flat.Node, body_start_id
 // the `or {}` block passes the result of `b()`, error or value, on as it is.
 fn (mut t Transformer) return_or_result_tail_as_return(node flat.Node, source_return_id flat.NodeId) ?flat.NodeId {
 	if node.children_count != 1
-		|| !flat.source_type_shape(t.normalize_type_alias(t.cur_fn_ret_type)).has(.result_type) {
+		|| !has_shape(t.normalize_type_alias(t.cur_fn_ret_type), .result_type) {
 		return none
 	}
 	or_node := t.child_value(&node, 0)
@@ -1185,7 +1185,7 @@ fn (mut t Transformer) return_or_result_tail_as_return(node flat.Node, source_re
 	tail := t.child_value(&block, int(block.children_count) - 1)
 	if tail.kind != .expr_stmt || tail.children_count != 1 { return none }
 	value_id := t.a.child(&tail, 0)
-	if !flat.source_type_shape(t.normalize_type_alias(t.node_type(value_id))).has(.result_type) {
+	if !has_shape(t.normalize_type_alias(t.node_type(value_id)), .result_type) {
 		return none
 	}
 	mut stmts := []flat.NodeId{cap: int(block.children_count)}

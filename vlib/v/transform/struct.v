@@ -194,8 +194,8 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 				// A matching reference value is implicitly dereferenced in a value field.
 				// Apply that existing conversion before validation, without allowing a
 				// pointer to another numeric (or nonnumeric) type to bypass the check.
-				if flat.source_type_shape(actual).has(.pointer)
-					&& t.normalize_type_alias(flat.source_type_syntax(actual).raw_base()) == t.normalize_type_alias(field_type) {
+				if is_pointer_type(actual)
+					&& t.normalize_type_alias(raw_base(actual)) == t.normalize_type_alias(field_type) {
 					new_val = t.coerce_transformed_expr_to_type(new_val, val_id, field_type)
 					actual = t.specialized_expr_type_name(new_val)
 				}
@@ -681,7 +681,7 @@ fn (mut t Transformer) transform_struct_children(id flat.NodeId, node flat.Node)
 }
 
 fn (mut t Transformer) infer_bare_generic_struct_init_type(node flat.Node) ?u32 {
-	if node.source_value_id() == 0 || flat.source_type_shape(node.source_value_id()).has(.bracketed) {
+	if node.source_value_id() == 0 || has_shape(node.source_value_id(), .bracketed) {
 		return none
 	}
 	params := t.generic_struct_param_names_for_base(node.value_text())
@@ -1017,7 +1017,7 @@ fn (t &Transformer) lookup_struct_info(name_id u32) ?StructInfo {
 		} else {
 			name_id
 		}
-		if !flat.source_type_shape(lookup_id).has(.dotted) {
+		if !is_dotted_type(lookup_id) {
 			if resolved_source_id := t.selective_import_type_name_for_file(t.cur_file, lookup_id) {
 				if name_syntax.generic_app_valid() {
 					// Keep the arguments; the generic branch below specializes the
@@ -1105,7 +1105,7 @@ fn (t &Transformer) bare_struct_name_is_local_to_current_module(name_id u32) boo
 // bare_struct_name_is_local_to_module reports whether the bare spelling `name_id`
 // names a struct declared in `module_name`.
 fn (t &Transformer) bare_struct_name_is_local_to_module(name_id u32, module_name string) bool {
-	if name_id == 0 || flat.source_type_shape(name_id).has(.dotted) { return false }
+	if name_id == 0 || is_dotted_type(name_id) { return false }
 	if module_name.len > 0 && module_name !in ['main', 'builtin'] {
 		qname := flat.source_type_composition_two(.qualified,
 			flat.source_type_id(module_name), name_id)
@@ -1122,7 +1122,7 @@ fn (t &Transformer) bare_struct_name_is_local_to_module(name_id u32, module_name
 // bare_struct_name_is_local_to_current_module. The transformer also indexes imported
 // sum types by their short name, so only the checker's table tells them apart.
 fn (t &Transformer) bare_sum_type_name_is_local_to_current_module(name_id u32) bool {
-	if name_id == 0 || flat.source_type_shape(name_id).has(.dotted) || isnil(t.tc) { return false }
+	if name_id == 0 || is_dotted_type(name_id) || isnil(t.tc) { return false }
 	if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
 		return flat.source_type_composition_two(.qualified,
 			flat.source_type_id(t.cur_module), name_id) in t.tc.sum_types.ids
@@ -1134,7 +1134,7 @@ fn (t &Transformer) bare_sum_type_name_is_local_to_current_module(name_id u32) b
 fn (t &Transformer) checker_struct_lookup_name(name_id u32) u32 {
 	if isnil(t.tc) || name_id == 0 { return 0 }
 	if name_id in t.tc.structs { return name_id }
-	if flat.source_type_shape(name_id).has(.dotted) {
+	if is_dotted_type(name_id) {
 		syntax := flat.source_type_syntax(name_id)
 		short_name := syntax.unqualified()
 		module_name := flat.source_type_name(syntax.qualifier())
@@ -1143,7 +1143,7 @@ fn (t &Transformer) checker_struct_lookup_name(name_id u32) u32 {
 		return 0
 	}
 	if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
-		qualified_id := flat.source_type_composition_two(.qualified, flat.source_type_id(t.cur_module), name_id)
+		qualified_id := qualified_type(flat.source_type_id(t.cur_module), name_id)
 		if qualified_id in t.tc.structs { return qualified_id }
 	}
 	// A bare imported struct short name (e.g. `Vec2` from `import math.vec { Vec2 }`,
@@ -1157,11 +1157,11 @@ fn (t &Transformer) checker_struct_lookup_name(name_id u32) u32 {
 // module-qualified struct key that shares it (`Vec2` -> `vec.Vec2`), or none when
 // absent or ambiguous. Scans the small generic-struct table.
 fn (t &Transformer) unique_qualified_struct_for_short(name_id u32) ?u32 {
-	if isnil(t.tc) || name_id == 0 || flat.source_type_shape(name_id).has(.dotted) { return none }
+	if isnil(t.tc) || name_id == 0 || is_dotted_type(name_id) { return none }
 	if t.struct_short_name_index_ready {
 		qualified_id := t.struct_short_name_index.type_id(name_id) or { return none }
 		if qualified_id != flat.source_type_id(struct_short_name_ambiguous)
-			&& !flat.source_type_shape(qualified_id).has(.bracketed) {
+			&& !has_shape(qualified_id, .bracketed) {
 			return qualified_id
 		}
 		return none
@@ -1173,7 +1173,7 @@ fn (t &Transformer) unique_qualified_struct_for_short(name_id u32) ?u32 {
 		sname_id := sname_source_id
 		shape := flat.source_type_shape(sname_id)
 		if !shape.has(.dotted) || shape.has(.bracketed)
-			|| flat.source_type_syntax(sname_id).unqualified() != name_id {
+			|| unqualified_type(sname_id) != name_id {
 			continue
 		}
 		if found != 0 && found != sname_id { return none }
@@ -1198,7 +1198,7 @@ fn (t &Transformer) lookup_checker_struct_info(name_id u32) ?StructInfo {
 		}
 	}
 	return StructInfo{
-		name:   flat.source_type_syntax(lookup_id).unqualified()
+		name:   unqualified_type(lookup_id)
 		module: t.tc.struct_modules[lookup_id] or { '' }
 		fields: fields
 	}
@@ -1212,7 +1212,7 @@ fn (t &Transformer) struct_info_matches_qualifier(info StructInfo, name_id u32) 
 		return qualifier == flat.source_type_id('main')
 	}
 	module_id := flat.source_type_id(info.module)
-	if qualifier == module_id || qualifier == flat.source_type_syntax(module_id).unqualified() {
+	if qualifier == module_id || qualifier == unqualified_type(module_id) {
 		return true
 	}
 	if imported_source_id := t.resolve_imported_type_name(name_id) {
@@ -1222,7 +1222,7 @@ fn (t &Transformer) struct_info_matches_qualifier(info StructInfo, name_id u32) 
 }
 
 fn (t &Transformer) resolve_imported_type_name(name_id u32) ?u32 {
-	if isnil(t.tc) || !flat.source_type_shape(name_id).has(.dotted)
+	if isnil(t.tc) || !is_dotted_type(name_id)
 		|| flat.source_type_query(name_id).has(.c_prefix) {
 		return none
 	}
@@ -1246,7 +1246,7 @@ fn (t &Transformer) resolve_imported_type_name(name_id u32) ?u32 {
 
 fn (t &Transformer) lookup_struct_info_preferred(name_id u32) ?StructInfo {
 	name := name_id
-	if flat.source_type_shape(name_id).has(.dotted) {
+	if is_dotted_type(name_id) {
 		if info := t.structs[name] { return info }
 	} else if t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
 		qname := flat.source_type_composition_two(.qualified,
@@ -1260,7 +1260,7 @@ fn (t &Transformer) lookup_struct_info_preferred(name_id u32) ?StructInfo {
 
 fn (t &Transformer) lookup_struct_info_direct(name_id u32) ?StructInfo {
 	name := name_id
-	if flat.source_type_shape(name_id).has(.dotted) {
+	if is_dotted_type(name_id) {
 		if info := t.structs[name] { return info }
 	} else if t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
 		qname := flat.source_type_composition_two(.qualified,
@@ -1268,8 +1268,8 @@ fn (t &Transformer) lookup_struct_info_direct(name_id u32) ?StructInfo {
 		if info := t.structs[qname] { return info }
 	}
 	if info := t.structs[name] { return info }
-	if flat.source_type_shape(name_id).has(.dotted) {
-		short_name := flat.source_type_syntax(name_id).unqualified()
+	if is_dotted_type(name_id) {
+		short_name := unqualified_type(name_id)
 		if info := t.structs[short_name] {
 			// The bare table is first-wins across modules: its entry may be another
 			// module's homonym, which must not answer for this qualified name.
@@ -1284,8 +1284,8 @@ fn (t &Transformer) lookup_struct_info_direct(name_id u32) ?StructInfo {
 	} else {
 		mut matches := []StructInfo{}
 		for qualified_id, info in t.structs {
-			if flat.source_type_shape(qualified_id).has(.dotted)
-				&& flat.source_type_syntax(qualified_id).unqualified() == name_id {
+			if is_dotted_type(qualified_id)
+				&& unqualified_type(qualified_id) == name_id {
 				matches << info
 			}
 		}
@@ -1325,12 +1325,12 @@ fn (t &Transformer) embedded_field_for_direct_selector(info StructInfo, field_na
 }
 
 fn embedded_selector_matches(field_name u32, embedded_name u32) bool {
-	clean := flat.source_type_syntax(transform_trimmed_type_id(embedded_name)).pointer_raw_base()
+	clean := pointer_base(transform_trimmed_type_id(embedded_name))
 	if clean == 0 { return false }
 	syntax := flat.source_type_syntax(clean)
 	if clean == field_name || syntax.unqualified() == field_name { return true }
 	return syntax.generic_app_valid() && (syntax.generic_app_base() == field_name
-		|| flat.source_type_syntax(syntax.generic_app_base()).unqualified() == field_name)
+		|| unqualified_type(syntax.generic_app_base()) == field_name)
 }
 
 // is_embedded_field reports whether is embedded field applies in transform.
@@ -1377,21 +1377,21 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	}
 	mut assoc_type := node.source_value_id()
 	if checked_type_source_id := t.checker_expr_type_name(id) {
-		if assoc_type == 0 || flat.source_type_syntax(checked_type_source_id).unqualified() == flat.source_type_syntax(assoc_type).unqualified() {
+		if assoc_type == 0 || unqualified_type(checked_type_source_id) == unqualified_type(assoc_type) {
 			assoc_type = checked_type_source_id
 		}
 	}
 	if assoc_type == 0 {
 		assoc_type = base_type
 	}
-	if flat.source_type_shape(assoc_type).has(.pointer) {
+	if is_pointer_type(assoc_type) {
 		assoc_type = t.trim_pointer_type(assoc_type)
 	}
 	if _ := t.lookup_struct_info(assoc_type) {
 		// use the explicit assoc type
 	} else {
 		mut clean_base_type := base_type
-		if flat.source_type_shape(clean_base_type).has(.pointer) {
+		if is_pointer_type(clean_base_type) {
 			clean_base_type = t.trim_pointer_type(clean_base_type)
 		}
 		if _ := t.lookup_struct_info(clean_base_type) {
@@ -1458,7 +1458,7 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	transformed_base_type_shape := flat.source_type_shape(transformed_base_type)
 	base_is_loaded_pointer_value := base_node.kind == .ident
 		&& t.pointer_value_rvalues[base_node.value]
-	base := if flat.source_type_shape(base_type).has(.pointer) && transformed_base_type_shape.has(.pointer)
+	base := if is_pointer_type(base_type) && transformed_base_type_shape.has(.pointer)
 		&& !base_is_loaded_pointer_value {
 		t.make_prefix(.mul, transformed_base)
 	} else {
@@ -1618,7 +1618,7 @@ fn (mut t Transformer) transform_amp_assoc_expr_for_type(_id flat.NodeId, node f
 	if value_type == 0 {
 		value_type = t.node_type(child_id)
 	}
-	if flat.source_type_shape(value_type).has(.pointer) {
+	if is_pointer_type(value_type) {
 		value_type = t.trim_pointer_type(value_type)
 	}
 	if value_type == 0 { return none }
@@ -1628,8 +1628,8 @@ fn (mut t Transformer) transform_amp_assoc_expr_for_type(_id flat.NodeId, node f
 	if ptr_type == 0 {
 		ptr_type = node.typ
 	}
-	if !flat.source_type_shape(ptr_type).has(.pointer) {
-		ptr_type = flat.source_type_composition_one(.pointer, value_type)
+	if !is_pointer_type(ptr_type) {
+		ptr_type = pointer_to(value_type)
 	}
 	cast := t.make_cast(ptr_type, dup, ptr_type)
 	t.set_node_typ(int(cast), ptr_type)
@@ -1650,7 +1650,7 @@ fn (t &Transformer) struct_field_sum_type(field_type_id u32, owner_module string
 	}
 	if t.is_sum_type_name(field_type_id) { return field_type_id }
 	if field_type_id == u32(0) || shape.has(.dotted) || owner_module == '' { return u32(0) }
-	qname := flat.source_type_composition_two(.qualified, flat.source_type_id(owner_module), field_type_id)
+	qname := qualified_type(flat.source_type_id(owner_module), field_type_id)
 	if t.sum_types.contains(qname) { return qname }
 	return u32(0)
 }
@@ -1663,7 +1663,7 @@ fn (t &Transformer) sum_type_for_union_text(field_type_id u32, owner_module stri
 		variants << t.normalize_sum_variant_type(raw, owner_module, [])
 	}
 	for sum_name_id, sum_variants in t.sum_types.ids {
-		if owner_module != '' && flat.source_type_shape(sum_name_id).has(.dotted)
+		if owner_module != '' && is_dotted_type(sum_name_id)
 			&& flat.source_type_syntax(sum_name_id).qualifier() != flat.source_type_id(owner_module) {
 			continue
 		}
@@ -1808,7 +1808,7 @@ fn (mut t Transformer) transform_map_init_expr(id flat.NodeId, node flat.Node) f
 			return t.make_optional_none(t.qualify_optional_type(map_type_source_id))
 		}
 	}
-	if flat.source_type_shape(map_type_source_id).has(.map_type) {
+	if is_map_type(map_type_source_id) {
 		mut map_node := node
 		map_node.set_source_value_id(map_type_source_id)
 		map_node.typ = map_type_source_id

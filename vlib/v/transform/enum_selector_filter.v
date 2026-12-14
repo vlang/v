@@ -43,7 +43,7 @@ fn (mut t Transformer) prepare_enum_selector_filter() {
 		count: t.enum_types.len
 	}
 	for name_id, _ in t.enum_types {
-		index.ids[flat.source_type_syntax(name_id).unqualified()] << name_id
+		index.ids[unqualified_type(name_id)] << name_id
 	}
 	t.enum_unqualified_index = index
 }

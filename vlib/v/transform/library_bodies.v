@@ -131,7 +131,7 @@ fn (mut t Transformer) keep_library_bodies(reason string) {
 fn (mut t Transformer) generic_decl_receiver_is_generic(decl GenericFnDecl) bool {
 	mut params := []string{}
 	decl_id := flat.source_type_id(decl.node.value)
-	receiver_id := if flat.source_type_shape(decl_id).has(.dotted) {
+	receiver_id := if is_dotted_type(decl_id) {
 		flat.source_type_syntax(decl_id).qualifier()
 	} else {
 		decl_id
@@ -150,10 +150,10 @@ fn (mut t Transformer) generic_decl_receiver_is_generic(decl GenericFnDecl) bool
 // library_type_key spells the type `name` declared in `module_name` as the
 // checker's maps key it: bare in `main` and `builtin`, qualified elsewhere.
 fn library_type_key(name_id u32, module_name string) u32 {
-	if module_name in ['', 'main', 'builtin'] || flat.source_type_shape(name_id).has(.dotted) {
+	if module_name in ['', 'main', 'builtin'] || is_dotted_type(name_id) {
 		return name_id
 	}
-	return flat.source_type_composition_two(.qualified, flat.source_type_id(module_name), name_id)
+	return qualified_type(flat.source_type_id(module_name), name_id)
 }
 
 // program_comptime_for tells where a function of the program without type

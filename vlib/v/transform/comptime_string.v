@@ -330,7 +330,7 @@ fn (t &Transformer) comptime_array_elem_type(id flat.NodeId) u32 {
 	mut declared := u32(0)
 	if node.kind == .ident {
 		raw := t.raw_var_type(node.value)
-		declared = if flat.source_type_shape(raw).has(.array_type) {
+		declared = if is_array_type(raw) {
 			raw
 		} else {
 			t.var_type(node.value)
@@ -340,8 +340,8 @@ fn (t &Transformer) comptime_array_elem_type(id flat.NodeId) u32 {
 	} else {
 		return 0
 	}
-	if !flat.source_type_shape(declared).has(.array_type) { return 0 }
-	return flat.source_type_syntax(declared).raw_base()
+	if !is_array_type(declared) { return 0 }
+	return raw_base(declared)
 }
 
 // comptime_scalar_array_elements folds every element of an array expression, or

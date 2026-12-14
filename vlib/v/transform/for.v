@@ -353,13 +353,13 @@ fn (mut t Transformer) transform_for_in_body(id flat.NodeId, node flat.Node) []f
 	detected_iter_type_source_id := t.detect_for_in_type(node)
 	mut iter_type := t.comptime_normalize_type_alias_chain(detected_iter_type_source_id)
 	if !isnil(t.tc) {
-		clean_detected := flat.source_type_syntax(detected_iter_type_source_id).pointer_raw_base()
+		clean_detected := pointer_base(detected_iter_type_source_id)
 		detected_syntax := flat.source_type_syntax(clean_detected)
 		generic_base := detected_syntax.generic_app_base()
 		is_generic_interface := detected_syntax.generic_app_valid() && (generic_base in t.tc.interface_names
 			|| t.tc.qualify_type_name(generic_base) in t.tc.interface_names)
-		has_alias_next := flat.source_type_name(flat.source_type_composition_two(.qualified, clean_detected, flat.source_type_id('next'))) in t.tc.fn_ret_types
-			|| flat.source_type_name(flat.source_type_composition_two(.qualified, t.tc.qualify_type_name(clean_detected), flat.source_type_id('next'))) in t.tc.fn_ret_types
+		has_alias_next := flat.source_type_name(qualified_type(clean_detected, flat.source_type_id('next'))) in t.tc.fn_ret_types
+			|| flat.source_type_name(qualified_type(t.tc.qualify_type_name(clean_detected), flat.source_type_id('next'))) in t.tc.fn_ret_types
 		if is_generic_interface || has_alias_next {
 			iter_type = detected_iter_type_source_id
 		}
@@ -369,7 +369,7 @@ fn (mut t Transformer) transform_for_in_body(id flat.NodeId, node flat.Node) []f
 		return t.rebuild_for_in_stmt(id, node)
 	}
 	has_index := int(val_id) >= 0
-	if flat.source_type_shape(t.clean_map_type(iter_type)).has(.map_type) {
+	if is_map_type(t.clean_map_type(iter_type)) {
 		return t.rebuild_for_in_stmt(id, node)
 	}
 	if pool_iter_source_id := t.pool_get_results_iter_type(container_id) {
@@ -384,18 +384,18 @@ fn (mut t Transformer) transform_for_in_body(id flat.NodeId, node flat.Node) []f
 	}
 	iter_shape := flat.source_type_shape(iter_type)
 	mut effective_iter := if iter_shape.has(.variadic) {
-		flat.source_type_composition_one(.array, flat.source_type_syntax(iter_type).raw_base())
+		array_of(raw_base(iter_type))
 	} else if iter_shape.has(.pointer_array) {
 		t.trim_pointer_type(iter_type)
 	} else if iter_shape.has(.pointer) && !iter_shape.has(.pointer_chain)
-		&& flat.source_type_shape(t.trim_pointer_type(iter_type)).has(.leading_bracket) && t.is_fixed_array_type(t.trim_pointer_type(iter_type)) {
+		&& has_shape(t.trim_pointer_type(iter_type), .leading_bracket) && t.is_fixed_array_type(t.trim_pointer_type(iter_type)) {
 		t.trim_pointer_type(iter_type)
 	} else if iter_shape.has(.pointer) && t.trim_pointer_type(iter_type) == flat.source_type_string {
 		flat.source_type_string
 	} else {
 		iter_type
 	}
-	if flat.source_type_shape(effective_iter).has(.array_type) || effective_iter == flat.source_type_string
+	if is_array_type(effective_iter) || effective_iter == flat.source_type_string
 		|| t.is_fixed_array_type(effective_iter) {
 		body_ids := t.a.children_of(&node)[header_count..].clone()
 		mut collection := container_id
@@ -404,9 +404,9 @@ fn (mut t Transformer) transform_for_in_body(id flat.NodeId, node flat.Node) []f
 				flat.source_type_string, has_index, body_ids)
 		}
 		literal := t.node_value(container_id)
-		if node.op != .amp && flat.source_type_shape(effective_iter).has(.array_type)
+		if node.op != .amp && is_array_type(effective_iter)
 			&& t.array_literal_can_emit_direct(literal) {
-			effective_iter = flat.source_type_fixed_array(literal.children_count, '', flat.source_type_syntax(effective_iter).raw_base(), false)
+			effective_iter = flat.source_type_fixed_array(literal.children_count, '', raw_base(effective_iter), false)
 			values := t.a.children_of(&literal).clone()
 			collection = t.make_array_literal_typed(values, effective_iter)
 		}
@@ -430,9 +430,9 @@ fn (t &Transformer) pool_get_results_iter_type(container_id flat.NodeId) ?u32 {
 	elem_type_source_id_4 := t.generic_call_type_arg_name(t.a.child(&callee, 1))
 	if elem_type_source_id_4 == 0 { return none }
 	if base.value == 'get_results_ref' {
-		return flat.source_type_composition_one(.array, flat.source_type_composition_one(.pointer, elem_type_source_id_4))
+		return array_of(pointer_to(elem_type_source_id_4))
 	}
-	return flat.source_type_composition_one(.array, elem_type_source_id_4)
+	return array_of(elem_type_source_id_4)
 }
 
 fn (t &Transformer) for_in_container_is_pointer_storage(container_id flat.NodeId) bool {
@@ -454,7 +454,7 @@ fn (t &Transformer) for_in_binding_storage_type(binding_id flat.NodeId, elem_typ
 	clean_elem_shape := flat.source_type_shape(clean_elem_source_id)
 	keeps_value := clean_elem_shape.has(.pointer) || t.is_optional_type_name(clean_elem_source_id)
 	if is_mut && !(container_yields_ref && keeps_value) {
-		return flat.source_type_composition_one(.pointer, elem_type_id)
+		return pointer_to(elem_type_id)
 	}
 	if container_yields_ref { return t.for_in_declared_ref_type(binding_id, elem_type_id) }
 	return elem_type_id
@@ -484,7 +484,7 @@ fn (t &Transformer) for_in_mut_pointer_alias_value_type(container_id flat.NodeId
 		if node.kind == .ident && t.mut_param_values[node.value]
 			&& !t.pointer_value_rvalues[node.value] {
 			slot_type := t.comptime_normalize_type_alias_chain(t.var_type(node.value))
-			if flat.source_type_shape(slot_type).has(.pointer_chain) && for_iter_type_is_container(t.trim_pointer_type(t.trim_pointer_type(slot_type))) {
+			if has_shape(slot_type, .pointer_chain) && for_iter_type_is_container(t.trim_pointer_type(t.trim_pointer_type(slot_type))) {
 				return t.trim_pointer_type(slot_type)
 			}
 		}
@@ -511,13 +511,13 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id flat.NodeId, node flat.Node) []fl
 	raw_iter_type_source_id := t.detect_for_in_type(node)
 	raw_iter_type_shape := flat.source_type_shape(raw_iter_type_source_id)
 	iter_type_source_id := t.normalize_type_alias(raw_iter_type_source_id)
-	iter_value_type := if flat.source_type_shape(iter_type_source_id).has(.pointer) {
-		flat.source_type_syntax(iter_type_source_id).raw_base()
+	iter_value_type := if is_pointer_type(iter_type_source_id) {
+		raw_base(iter_type_source_id)
 	} else {
 		iter_type_source_id
 	}
 	map_iter_type_source_id := t.clean_map_type(iter_type_source_id)
-	map_iter_is_map := flat.source_type_shape(map_iter_type_source_id).has(.map_type)
+	map_iter_is_map := is_map_type(map_iter_type_source_id)
 	container_is_pointer_storage := t.for_in_container_is_pointer_storage(container_id)
 	container_yields_ref := raw_iter_type_shape.has(.pointer) && !container_is_pointer_storage
 	body_ids := t.a.children_of(&node)[header_count..].clone()
@@ -612,7 +612,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id flat.NodeId, node flat.Node) []fl
 			// map[K]V: child0 (key) -> key type, child1 (val) -> value type
 			key_type := flat.source_type_syntax(map_iter_type_source_id).first_bracket_raw_inner()
 			if key_name.len > 0 && key_type != 0 { t.set_var_type(key_name, key_type) }
-		} else if flat.source_type_shape(iter_value_type).has(.array_type) || iter_value_type == flat.source_type_string {
+		} else if is_array_type(iter_value_type) || iter_value_type == flat.source_type_string {
 			// []E: child0 (index) -> 'int'
 			if key_name.len > 0 {
 				t.set_var_type(key_name, flat.source_type_int)
@@ -693,7 +693,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id flat.NodeId, node flat.Node) []fl
 
 			binding_clones << t.make_for_in_binding_clone(value_name, binding_type_source_id_3)
 		}
-	} else if flat.source_type_shape(iter_value_type).has(.array_type) || t.is_fixed_array_type(iter_value_type) {
+	} else if is_array_type(iter_value_type) || t.is_fixed_array_type(iter_value_type) {
 		source_name := if has_index {
 			if int(val_id) >= 0 { t.a.nodes[int(val_id)].value } else { '' }
 		} else {
@@ -729,7 +729,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id flat.NodeId, node flat.Node) []fl
 	mut element_type_text := u32(0)
 	if map_iter_is_map {
 		element_type_text = t.map_value_type(map_iter_type_source_id)
-	} else if flat.source_type_shape(iter_value_type).has(.array_type) || t.is_fixed_array_type(iter_value_type) {
+	} else if is_array_type(iter_value_type) || t.is_fixed_array_type(iter_value_type) {
 		element_type_text = t.infer_for_in_elem_type(iter_type_source_id, node)
 	}
 	normalized_element_type_source_id := t.normalize_type_alias(element_type_text)
@@ -745,8 +745,8 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id flat.NodeId, node flat.Node) []fl
 			bind := t.node_value(bind_id)
 			if bind.kind == .ident && bind.value.len > 0 {
 				bind_type := t.var_type(bind.value)
-				if flat.source_type_shape(bind_type).has(.pointer) {
-					if t.is_fixed_array_type(flat.source_type_syntax(bind_type).raw_base()) {
+				if is_pointer_type(bind_type) {
+					if t.is_fixed_array_type(raw_base(bind_type)) {
 						fixed_array_value_name = bind.value
 					} else {
 						pointer_value_name = bind.value
@@ -912,8 +912,8 @@ fn (t &Transformer) ownership_for_in_type_needs_clone(typ_id u32) bool {
 
 fn (t &Transformer) iterator_for_in_info(iter_type_id u32) ?IteratorForInInfo {
 	mut clean := t.trimmed_type_id(iter_type_id)
-	if flat.source_type_shape(clean).has(.pointer) {
-		clean = flat.source_type_syntax(clean).raw_base()
+	if is_pointer_type(clean) {
+		clean = raw_base(clean)
 	}
 	if clean in [flat.source_type_id('RunesIterator'), flat.source_type_id('builtin.RunesIterator')] {
 		return IteratorForInInfo{ elem_type: flat.source_type_rune, next_method: 'RunesIterator.next' }
@@ -940,7 +940,7 @@ fn (t &Transformer) iterator_for_in_info(iter_type_id u32) ?IteratorForInInfo {
 			parts << syntax.generic_app_args()
 			concrete_receiver = flat.source_type_composition(.generic, parts)
 		}
-		next_method = flat.source_type_name(flat.source_type_composition_two(.qualified, concrete_receiver, method_syntax.unqualified()))
+		next_method = flat.source_type_name(qualified_type(concrete_receiver, method_syntax.unqualified()))
 	}
 	return IteratorForInInfo{ elem_type: elem_type_source_id, next_method: next_method }
 }
@@ -1089,7 +1089,7 @@ fn (mut t Transformer) lower_split_for_in(node flat.Node, key_id flat.NodeId, va
 		'len', flat.source_type_int))
 	t.mark_fn_used('string.split_next')
 	pos_ref := t.make_prefix(.amp, t.make_ident(pos_name))
-	t.set_node_typ(int(pos_ref), flat.source_type_composition_one(.pointer, flat.source_type_int))
+	t.set_node_typ(int(pos_ref), pointer_to(flat.source_type_int))
 	part := t.make_call_typed('string.split_next', [t.make_ident(src_name), delim_expr, pos_ref],
 		flat.source_type_string)
 	mut loop_body := []flat.NodeId{}
@@ -1140,9 +1140,9 @@ fn (mut t Transformer) lower_iterator_for_in(id flat.NodeId, node flat.Node, key
 		t.make_empty()
 	}
 	elem_type_source_id := info.elem_type
-	optional_elem_type := flat.source_type_composition_one(.option, elem_type_source_id)
+	optional_elem_type := option_of(elem_type_source_id)
 	t.mark_fn_used_name(info.next_method)
-	next_receiver := if flat.source_type_shape(t.trimmed_type_id(iter_type_id)).has(.pointer) {
+	next_receiver := if is_pointer_type(t.trimmed_type_id(iter_type_id)) {
 		t.make_ident(iter_name)
 	} else {
 		t.make_prefix(.amp, t.make_ident(iter_name))
@@ -1185,7 +1185,7 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 	}
 	checker_container_type := t.raw_checker_node_type(container_id)
 	raw_container_type := if container_node.kind == .ident
-		&& flat.source_type_shape(t.trimmed_type_id(t.var_type(container_node.value))).has(.option_type) {
+		&& has_shape(t.trimmed_type_id(t.var_type(container_node.value)), .option_type) {
 		t.var_type(container_node.value)
 	} else {
 		checker_container_type
@@ -1233,7 +1233,7 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 		t.pending_stmts << t.make_decl_assign_typed(tmp_name, slice, iter_type_id)
 		t.make_ident(tmp_name)
 	} else if direct_map_index_container {
-		if flat.source_type_shape(flat.source_type_syntax(source_container_type_source_id).source_wrapper_base()).has(.array_type) {
+		if is_array_type(flat.source_type_syntax(source_container_type_source_id).source_wrapper_base()) {
 			t.stabilize_original_lvalue_receiver(container_id) or { container_id }
 		} else {
 			container_id
@@ -1262,8 +1262,8 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 				iter_type_id
 			})
 			lvalue_ptr := t.make_prefix(.amp, lvalue)
-			t.set_node_typ(int(lvalue_ptr), flat.source_type_composition_one(.pointer, lvalue_type))
-			stable_ptr := t.stable_transformed_expr_for_reuse(lvalue_ptr, flat.source_type_composition_one(.pointer, lvalue_type),
+			t.set_node_typ(int(lvalue_ptr), pointer_to(lvalue_type))
+			stable_ptr := t.stable_transformed_expr_for_reuse(lvalue_ptr, pointer_to(lvalue_type),
 				'for_container')
 			lvalue = t.make_prefix(.mul, stable_ptr)
 			t.set_node_typ(int(lvalue), lvalue_type)
@@ -1303,8 +1303,8 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 		&& !(t.is_fixed_array_type(iter_type_id) && !t.is_fixed_array_type(container_type_source_id)) {
 		actual_iter_type = container_type_source_id
 	}
-	if flat.source_type_shape(actual_iter_type).has(.pointer_array) || flat.source_type_shape(container_type_source_id).has(.pointer_array) {
-		array_type := (if flat.source_type_shape(container_type_source_id).has(.pointer_array) {
+	if has_shape(actual_iter_type, .pointer_array) || has_shape(container_type_source_id, .pointer_array) {
+		array_type := (if has_shape(container_type_source_id, .pointer_array) {
 			t.trim_pointer_type(container_type_source_id)
 		} else {
 			t.trim_pointer_type(actual_iter_type)
@@ -1317,7 +1317,7 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 		}
 		actual_iter_type = array_type
 	}
-	if flat.source_type_shape(container_type_source_id).has(.pointer) && flat.source_type_shape(t.trim_pointer_type(container_type_source_id)).has(.leading_bracket) && t.is_fixed_array_type(t.trim_pointer_type(container_type_source_id)) {
+	if is_pointer_type(container_type_source_id) && has_shape(t.trim_pointer_type(container_type_source_id), .leading_bracket) && t.is_fixed_array_type(t.trim_pointer_type(container_type_source_id)) {
 		container = t.make_prefix(.mul, container)
 		t.set_node_typ(int(container), t.trim_pointer_type(container_type_source_id))
 		actual_iter_type = t.trim_pointer_type(container_type_source_id)
@@ -1353,7 +1353,7 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 	// Interface payload arrays are borrowed from their runtime box. Preserve the
 	// element reference so scalar references stringify as addresses, matching
 	// direct interface smartcasts instead of silently copying the element.
-	interface_smartcast_ref := flat.source_type_shape(actual_iter_type).has(.array_type)
+	interface_smartcast_ref := is_array_type(actual_iter_type)
 		&& t.for_in_container_is_interface_smartcast(container_id)
 	clean_elem_type_source_id := t.normalize_type_alias(elem_type)
 	clean_elem_type_shape := flat.source_type_shape(clean_elem_type_source_id)
@@ -1362,7 +1362,7 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 	elem_needs_ref := (elem_is_mut || interface_smartcast_ref)
 		&& !(container_is_explicit_reference && elem_keeps_value)
 	elem_var_type := (if elem_needs_ref {
-		flat.source_type_composition_one(.pointer, elem_type)
+		pointer_to(elem_type)
 	} else {
 		elem_type
 	})
@@ -1376,7 +1376,7 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 		retained_backing_stmts = t.heap_escaping_value_decl(backing_name, actual_iter_type, actual_iter_type, container, false)
 		container = t.make_prefix(.mul, t.make_ident(backing_name))
 		t.set_node_typ(int(container), actual_iter_type)
-	} else if elem_needs_ref && flat.source_type_shape(actual_iter_type).has(.array_type) && !isnil(t.tc)
+	} else if elem_needs_ref && is_array_type(actual_iter_type) && !isnil(t.tc)
 		&& (elem_name in t.escaping_amp_sources || elem_name in t.escaping_fixed_array_view_sources) {
 		if t.cached_escape_value_contains_fixed_array(t.tc.parse_type(elem_type)) {
 			// The binding hides its index from argument lowering. Retain each current
@@ -1410,11 +1410,11 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 		index_cond
 	}
 	post := t.make_expr_stmt(t.make_postfix(t.make_ident(idx_name), .inc))
-	mut elem_expr := if elem_needs_ref && flat.source_type_shape(actual_iter_type).has(.array_type) {
+	mut elem_expr := if elem_needs_ref && is_array_type(actual_iter_type) {
 		t.array_get_ptr(container, t.make_ident(idx_name), elem_type)
 	} else if elem_needs_ref {
 		t.make_prefix(.amp, t.make_index(container, t.make_ident(idx_name), elem_type))
-	} else if flat.source_type_shape(actual_iter_type).has(.array_type) {
+	} else if is_array_type(actual_iter_type) {
 		t.array_get_value(container, t.make_ident(idx_name), elem_type)
 	} else {
 		t.make_index(container, t.make_ident(idx_name), elem_type)
@@ -1533,7 +1533,7 @@ fn (t &Transformer) for_in_container_is_shared_array_pointer(for_id flat.NodeId,
 	if container.kind != .ident || container.value.len == 0 { return false }
 	raw_type_source_id := t.raw_var_type(container.value)
 	typ := if raw_type_source_id != 0 { raw_type_source_id } else { t.var_type(container.value) }
-	if flat.source_type_shape(t.trimmed_type_id(typ)).has(.shared_type) { return true }
+	if has_shape(t.trimmed_type_id(typ), .shared_type) { return true }
 	return t.local_decl_is_shared_before(container.value, for_id)
 }
 
@@ -1574,7 +1574,7 @@ fn (mut t Transformer) detect_for_in_type(node flat.Node) u32 {
 		}
 		if iter_node.kind == .ident && iter_node.value.len > 0 {
 			mut raw_local_type := t.raw_var_type(iter_node.value)
-			if t.pointer_value_rvalues[iter_node.value] && flat.source_type_shape(raw_local_type).has(.pointer) {
+			if t.pointer_value_rvalues[iter_node.value] && is_pointer_type(raw_local_type) {
 				raw_local_type = t.trim_pointer_type(raw_local_type)
 			}
 			if raw_local_type != 0 && t.iterator_for_in_info(raw_local_type) != none {
@@ -1585,7 +1585,7 @@ fn (mut t Transformer) detect_for_in_type(node flat.Node) u32 {
 			// Preserve real source `&map` expressions while removing only this
 			// implicit storage pointer from the iterable's value type.
 			if (t.mut_param_values[iter_node.value] || t.pointer_value_rvalues[iter_node.value])
-				&& flat.source_type_shape(local_type).has(.pointer)
+				&& is_pointer_type(local_type)
 				&& for_iter_type_is_container(t.trim_pointer_type(local_type)) {
 				local_type = t.trim_pointer_type(local_type)
 			}
@@ -1672,8 +1672,8 @@ fn for_iter_type_is_container(iter_type_id u32) bool {
 		return true
 	}
 	if shape.has(.pointer) {
-		base := flat.source_type_syntax(clean).raw_base()
-		return base == flat.source_type_string || flat.source_type_shape(base).has(.leading_bracket)
+		base := raw_base(clean)
+		return base == flat.source_type_string || has_shape(base, .leading_bracket)
 	}
 	return false
 }
@@ -1685,8 +1685,8 @@ fn for_iter_payload_type(iter_type_id u32) u32 {
 
 fn for_iter_optional_payload_type(iter_type_id u32) ?u32 {
 	clean := transform_trimmed_type_id(iter_type_id)
-	if !flat.source_type_shape(clean).has(.optional) { return none }
-	payload := flat.source_type_syntax(clean).raw_base()
+	if !has_shape(clean, .optional) { return none }
+	payload := raw_base(clean)
 	if payload != 0 { return transform_trimmed_type_id(payload) }
 	return none
 }
@@ -1754,7 +1754,7 @@ fn for_iter_type_has_generic_placeholder(iter_type_id u32) bool {
 fn (t &Transformer) infer_for_in_elem_type(iter_type_id u32, node flat.Node) u32 {
 	shape := flat.source_type_shape(iter_type_id)
 	syntax := flat.source_type_syntax(iter_type_id)
-	if shape.has(.pointer_array) { return flat.source_type_syntax(syntax.raw_base()).raw_base() }
+	if shape.has(.pointer_array) { return raw_base(syntax.raw_base()) }
 	if shape.has(.array_type) { return syntax.raw_base() }
 	if shape.has(.pointer_map) { return t.infer_for_in_elem_type(syntax.raw_base(), node) }
 	if shape.has(.map_type) {
@@ -1789,7 +1789,7 @@ fn (t &Transformer) declared_for_in_elem_type(container_id flat.NodeId, node fla
 	if container_type == 0 { return none }
 	for _ in 0 .. 16 {
 		container_type = for_iter_payload_type(container_type)
-		if flat.source_type_shape(container_type).has(.pointer) {
+		if is_pointer_type(container_type) {
 			container_type = t.trim_pointer_type(container_type)
 			continue
 		}
@@ -1798,7 +1798,7 @@ fn (t &Transformer) declared_for_in_elem_type(container_id flat.NodeId, node fla
 			container_type = target_source_id
 			continue
 		}
-		if !flat.source_type_shape(container_type).has(.dotted) {
+		if !is_dotted_type(container_type) {
 			qualified := flat.source_type_name(t.tc.qualify_type_name(container_type))
 			if target_source_id := t.tc.type_aliases.type_id(flat.source_type_id(qualified)) {
 				if target_source_id == container_type { break }
@@ -1827,7 +1827,7 @@ fn (t &Transformer) for_in_declared_ref_type(binding_id flat.NodeId, elem_type_i
 	if clean_elem_shape_2.has(.pointer) || t.is_optional_type_name(clean_elem_source_id) {
 		return elem_type_id
 	}
-	return flat.source_type_composition_one(.pointer, elem_type_id)
+	return pointer_to(elem_type_id)
 }
 
 fn (mut t Transformer) make_for_in_fixed_array_len_expr(source_id u32) flat.NodeId {
@@ -1840,7 +1840,7 @@ fn (mut t Transformer) make_for_in_fixed_array_len_expr(source_id u32) flat.Node
 			return t.make_int_literal(v)
 		}
 	}
-	if flat.source_type_shape(length_id).has(.dotted) {
+	if is_dotted_type(length_id) {
 		syntax := flat.source_type_syntax(length_id)
 		return t.make_selector(t.make_ident(flat.source_type_name(syntax.qualifier())), flat.source_type_name(syntax.unqualified()), flat.source_type_int)
 	}
@@ -1850,7 +1850,7 @@ fn (mut t Transformer) make_for_in_fixed_array_len_expr(source_id u32) flat.Node
 fn (t &Transformer) for_in_fixed_array_elem_type(source_id u32) u32 {
 	clean := transform_trimmed_type_id(source_id)
 	syntax := flat.source_type_syntax(clean)
-	if flat.source_type_shape(clean).has(.leading_bracket) {
+	if has_shape(clean, .leading_bracket) {
 		if !syntax.prefix_dimensions_closed() { return u32(0) }
 		if t.is_postfix_fixed_array_type(syntax.prefix_dimension_tail())
 			&& syntax.backward_bracket_after_prefix_dims() {
@@ -1868,7 +1868,7 @@ fn (t &Transformer) for_in_fixed_array_elem_type_bytes(s string) string {
 fn (t &Transformer) for_in_fixed_array_len_id(source_id u32) u32 {
 	clean := transform_trimmed_type_id(source_id)
 	syntax := flat.source_type_syntax(clean)
-	if flat.source_type_shape(clean).has(.leading_bracket) {
+	if has_shape(clean, .leading_bracket) {
 		if !syntax.prefix_dimensions_closed() { return u32(0) }
 		if t.is_postfix_fixed_array_type(syntax.prefix_dimension_tail())
 			&& syntax.backward_bracket_after_prefix_dims() {
