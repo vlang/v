@@ -2546,7 +2546,7 @@ fn (mut tc TypeChecker) check_match_branch_tail_type_diagnostics(id flat.NodeId,
 	mut tails := []flat.NodeId{}
 	for i in 1 .. node.children_count {
 		branch_id := tc.a.child(&node, i)
-		branch := tc.node_of_kind(branch_id, .match_branch) or { continue }
+		tc.node_of_kind(branch_id, .match_branch) or { continue }
 		tail_id := tc.branch_tail_expr_id(branch_id)
 		if tc.valid_node_id(tail_id) {
 			tails << tail_id
@@ -2946,7 +2946,7 @@ fn (tc &TypeChecker) match_expr_all_tails_are_none(node flat.Node) bool {
 	mut saw_branch := false
 	for i in 1 .. node.children_count {
 		branch_id := tc.a.child(&node, i)
-		branch := tc.node_of_kind(branch_id, .match_branch) or { continue }
+		tc.node_of_kind(branch_id, .match_branch) or { continue }
 		saw_branch = true
 		if !tc.branch_tail_is_none_literal(tc.branch_tail_expr_id(branch_id)) {
 			return false

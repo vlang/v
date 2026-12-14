@@ -9288,33 +9288,20 @@ fn test_a_dry_run_fails_on_a_lock_file_that_setting_its_mode_cannot_make_usable(
 		tool_cache_test_root(root)!
 		entry := tool_cache_test_entry(root, 'vfmt', 'c')!
 		lock_file := tool_cache_test_lock(root, 'vfmt')
-		os.write_file(lock_file, '')!
-		// Another program opens the file and lets others read it only, until it is killed.
-		held_file := os.join_path(directory, 'held')
-		opened := lock_file.replace("'", "''")
-		told := held_file.replace("'", "''")
-		mut holder := os.new_process(os.join_path(os.getenv('SystemRoot'), 'System32', 'WindowsPowerShell',
-			'v1.0', 'powershell.exe'))
-		holder.set_args(['-NoProfile', '-NonInteractive', '-Command',
-			"\$file = [IO.File]::Open('${opened}', 'Open', 'Read', 'Read'); [IO.File]::WriteAllText('${told}', 'x'); Start-Sleep -Seconds 120; \$file.Close()"])
-		holder.set_redirect_stdio()
-		holder.run()
-		deadline := time.now().add(time.minute)
-		for !os.exists(held_file) && holder.is_alive() && time.now() < deadline {
-			time.sleep(10 * time.millisecond)
-		}
-		is_held := os.exists(held_file) && holder.is_alive()
+		// On Windows a sidecar lock opens the file without sharing it. Keep that
+		// handle open across both attempts, independent of process startup timing.
+		mut holder := filelock.new(lock_file)
+		holder.acquire()!
 		mut dry_failure := ''
 		mut failure := ''
 		wipe_output('--tools', '--dry-run') or { dry_failure = err.msg() }
 		wipe_output('--tools') or { failure = err.msg() }
-		was_held := holder.is_alive()
-		holder.signal_kill()
-		said, _ := toolcache_test_finish(mut holder, time.minute)
-		assert is_held && was_held, said
+		assert holder.release()
 		assert failure.contains(lock_file), failure
 		assert dry_failure.contains(lock_file), dry_failure
 		assert os.is_dir(entry)
+		// Releasing the sidecar removes it. Recreate it for the read-only case.
+		os.write_file(lock_file, '')!
 		os.chmod(lock_file, 0o400)!
 		wipe_output('--tools', '--dry-run')!
 		wipe_output('--tools')!
