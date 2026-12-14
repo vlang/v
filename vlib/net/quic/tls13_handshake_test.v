@@ -627,71 +627,35 @@ fn build_fake_hello_retry_request() ![]u8 {
 	return encode_handshake_message(.server_hello, body)!
 }
 
-fn test_certificate_request_rejected() {
-	client_random := []u8{len: 32, init: 0x44}
-	mut h := drive_to_wait_certificate(client_random)!
-	defer {
-		h.free()
-	}
-	cr_framed := encode_handshake_message(.certificate_request, []u8{len: 1})!
-	cr_msg, _ := parse_handshake_message(cr_framed)!
-	h.process_certificate_or_request(cr_msg, cr_framed) or {
-		assert err.msg().contains('does not support')
-		assert err.code() == int(tls_alert_to_quic_error(.handshake_failure))
+fn assert_certificate_rejected(mut h Tls13ClientHandshake, framed []u8, alert TlsAlert, expected string) ! {
+	msg, _ := parse_handshake_message(framed)!
+	before := h.transcript_hash()
+	h.process_certificate_or_request(msg, framed) or {
+		assert err.msg().contains(expected), err.msg()
+		assert err.code() == int(tls_alert_to_quic_error(alert))
+		assert h.state() == .wait_certificate
+		assert h.transcript_hash() == before
 		return
 	}
-	assert false, 'expected CertificateRequest to be rejected'
+	assert false, 'expected certificate processing to fail with ${alert}'
 }
 
-// test_certificate_rejects_nonempty_request_context is a regression test
-// for a /vreview finding: RFC 8446 §4.4.2 requires
-// certificate_request_context to be zero-length "in the case of server
-// authentication" -- which is the only case v1 ever exercises, since it
-// never sends a CertificateRequest of its own. This was parsed but never
-// checked before the fix.
-fn test_certificate_rejects_nonempty_request_context() {
+fn test_process_certificate_or_request_rejects_client_auth_and_invalid_server_certificates() {
 	mut h := drive_to_wait_certificate(client_random_88)!
 	defer {
 		h.free()
 	}
+	request := encode_handshake_message(.certificate_request, []u8{len: 1})!
+	assert_certificate_rejected(mut h, request, .handshake_failure, 'does not support')!
 
-	cert_framed := build_fake_certificate([u8(0xab)], []u8{})!
-	cert_msg, _ := parse_handshake_message(cert_framed)!
+	// RFC 8446 §4.4.2 requires an empty context for server authentication.
+	nonempty_context := build_fake_certificate([u8(0xab)], []u8{})!
+	assert_certificate_rejected(mut h, nonempty_context, .illegal_parameter, 'certificate_request_context')!
 
-	h.process_certificate_or_request(cert_msg, cert_framed) or {
-		assert err.msg().contains('certificate_request_context')
-		assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter))
-		return
-	}
-	assert false, 'expected a non-empty certificate_request_context to be rejected'
-}
-
-// test_process_certificate_or_request_preserves_illegal_extension_code is a
-// self-caught regression test (found while /vreview-ing the fix for Codex
-// finding vlang/v#27680 pullrequestreview-4822597219, not itself a Codex
-// finding): parse_certificate's new CertificateEntry-extension check returns
-// error_with_code(..., unsupported_extension), but this function's `or {}`
-// unconditionally remapped ANY parse_certificate failure to the generic
-// decode_error alert, discarding that specific code -- the exact class of
-// gap process_server_hello/process_encrypted_extensions/
-// process_certificate_verify (this same file) already guard against for
-// their own parse callees.
-fn test_process_certificate_or_request_preserves_illegal_extension_code() {
-	mut h := drive_to_wait_certificate(client_random_88)!
-	defer {
-		h.free()
-	}
-
-	// supported_versions (43) is illegal in a CertificateEntry.
-	cert_framed := build_fake_certificate([]u8{}, [u8(0), 43, 0, 1, 0x03])!
-	cert_msg, _ := parse_handshake_message(cert_framed)!
-
-	h.process_certificate_or_request(cert_msg, cert_framed) or {
-		assert err.msg().contains('did not offer')
-		assert err.code() == int(tls_alert_to_quic_error(.unsupported_extension))
-		return
-	}
-	assert false, 'expected an error for a CertificateEntry containing an illegal extension'
+	// supported_versions (43) is illegal in a CertificateEntry. Preserve
+	// the parser's unsupported_extension alert instead of mapping it to decode_error (#27680).
+	illegal_extension := build_fake_certificate([]u8{}, [u8(0), 43, 0, 1, 0x03])!
+	assert_certificate_rejected(mut h, illegal_extension, .unsupported_extension, 'did not offer')!
 }
 
 fn test_process_server_hello_rejects_unoffered_cipher_suite() {
