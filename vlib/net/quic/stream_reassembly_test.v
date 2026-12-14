@@ -10,7 +10,7 @@ fn test_stream_reassembler_in_order() {
 	mut r := new_stream_reassembler()
 	r.add(0, stream_hello)!
 	r.add(5, stream_world)!
-	assert r.data().bytestr() == 'helloworld'
+	assert r.data() == stream_hello_world
 	assert r.consumed_len() == 10
 }
 
@@ -19,16 +19,16 @@ fn test_stream_reassembler_out_of_order() {
 	r.add(5, stream_world)!
 	assert r.consumed_len() == 0
 	r.add(0, stream_hello)!
-	assert r.data().bytestr() == 'helloworld'
+	assert r.data() == stream_hello_world
 }
 
 fn test_stream_reassembler_tolerates_identical_overlap() {
 	mut r := new_stream_reassembler()
 	r.add(0, stream_hello)!
 	r.add(0, stream_hello)!
-	assert r.data().bytestr() == 'hello'
+	assert r.data() == stream_hello
 	r.add(3, stream_hello_space_world[3..])!
-	assert r.data().bytestr() == 'hello world'
+	assert r.data() == stream_hello_space_world
 }
 
 fn test_stream_reassembler_rejects_mismatched_overlap() {
@@ -58,7 +58,7 @@ fn test_stream_reassembler_discard_frees_held_window_and_preserves_consumed_len(
 	mut r := new_stream_reassembler()
 	r.add(0, stream_hello_world)!
 	r.discard(5)!
-	assert r.data().bytestr() == 'world'
+	assert r.data() == stream_world
 	assert r.consumed_len() == 10 // unchanged -- discard doesn't un-receive data
 }
 
@@ -68,7 +68,7 @@ fn test_stream_reassembler_discard_is_idempotent_for_a_stale_base() {
 	r.discard(5)!
 	r.discard(5)! // same value again
 	r.discard(2)! // an OLDER value -- also a no-op, not a regression
-	assert r.data().bytestr() == 'world'
+	assert r.data() == stream_world
 }
 
 fn test_stream_reassembler_discard_rejects_base_beyond_consumed_len() {
@@ -89,7 +89,7 @@ fn test_stream_reassembler_tolerates_retransmission_of_already_discarded_data() 
 	// tolerated silently -- there's nothing left to validate it against,
 	// and a compliant peer retransmitting already-consumed bytes is normal.
 	r.add(0, stream_hello)!
-	assert r.data().bytestr() == 'world'
+	assert r.data() == stream_world
 }
 
 fn test_stream_reassembler_validates_retransmission_straddling_the_discard_boundary() {
