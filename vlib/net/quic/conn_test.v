@@ -4075,10 +4075,9 @@ fn test_one_rtt_pto_starts_at_handshake_confirmation() {
 	assert c.compute_next_timeout() or { 0 } == want
 }
 
-// A closing or draining endpoint sends no probes (RFC 9000 §10.2), and
-// process_timeouts runs loss detection only while handshaking or
-// established, so the only deadline left is the end of that period.
-fn test_draining_connection_returns_only_closing_deadline() {
+// A draining endpoint sends no probes (RFC 9000 §10.2). Only the idle
+// and closing deadlines compete while draining.
+fn test_draining_ignores_probes_and_uses_earliest_deadline() {
 	// Nothing in flight and no Handshake ACK yet: the anti-deadlock case.
 	mut c := anti_deadlock_test_dial()!
 	defer {
@@ -4095,16 +4094,28 @@ fn test_draining_connection_returns_only_closing_deadline() {
 		return
 	}
 	assert got == closing, 'draining with nothing in flight returned ${got}, not the closing deadline ${closing}'
-	// The ClientHello still in flight: the ordinary PTO case.
+
+	// With the ClientHello in flight, the initial PTO (333 + 4 * 166.5 ms)
+	// comes before the 60 s idle deadline.
 	mut d := anti_deadlock_test_dial()!
 	defer {
 		d.handshake.free()
 	}
+	d.own_max_idle_timeout_ms = 60_000
+	assert d.compute_next_timeout() or { 0 } == u64(999_000_000)
+
+	// A 1 ms idle deadline precedes the end of the three-PTO draining period.
+	d.own_max_idle_timeout_ms = 1
 	d.enter_draining(u64(2000))
+	assert d.compute_next_timeout() or { 0 } == u64(1_000_000)
+
+	// Restore the longer idle timeout so the closing deadline wins.
+	d.own_max_idle_timeout_ms = 60_000
 	d_closing := d.closing_deadline or {
 		assert false, 'draining set no closing deadline'
 		return
 	}
+	assert d_closing > 1_000_000
 	d_got := d.compute_next_timeout() or {
 		assert false, 'no deadline while draining'
 		return
@@ -4358,21 +4369,4 @@ fn test_key_discard_clears_packet_spaces_and_restarts_loss_detection() {
 	assert c.pending_handshake_crypto == none
 	c.drain_outgoing(u64(7010), mut result)!
 	assert result.outgoing.len == 0, 'a Handshake packet was sent after the Handshake keys were discarded'
-}
-
-// compute_next_timeout returns the earliest of the deadlines it merges.
-fn test_next_timeout_is_the_earliest_deadline() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	// The ClientHello's PTO with the initial RTT of 333 ms: 333 + 4 * 166.5
-	// ms, before the 60 s idle deadline.
-	c.own_max_idle_timeout_ms = 60_000
-	assert c.compute_next_timeout() or { 0 } == u64(999_000_000)
-	// Draining: the closing deadline is three PTOs away, the 1 ms idle
-	// deadline comes first.
-	c.own_max_idle_timeout_ms = 1
-	c.enter_draining(u64(0))
-	assert c.compute_next_timeout() or { 0 } == u64(1_000_000)
 }
