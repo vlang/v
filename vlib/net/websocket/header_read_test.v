@@ -104,7 +104,9 @@ fn header_test_write(mut sender net.TcpConn, frames [][]u8, split_headers bool) 
 		mut offset := 0
 		for offset < wire.len {
 			written := sender.write(wire[offset..])!
-			assert written > 0
+			if written <= 0 {
+				return error('WebSocket test writer made no progress')
+			}
 			offset += written
 		}
 		return
@@ -117,17 +119,46 @@ fn header_test_write(mut sender net.TcpConn, frames [][]u8, split_headers bool) 
 		}
 		header_size := 2 + length_bytes + if frame[1] & 0x80 != 0 { 4 } else { 0 }
 		for i in 0 .. header_size {
-			assert sender.write(frame[i..i + 1])! == 1
-			time.sleep(time.millisecond)
+			written := sender.write(frame[i..i + 1])!
+			if written != 1 {
+				return error('expected a single header byte, wrote ${written}')
+			}
 		}
 		mut offset := header_size
 		for offset < frame.len {
 			end := if offset + 8192 < frame.len { offset + 8192 } else { frame.len }
 			written := sender.write(frame[offset..end])!
-			assert written > 0
+			if written <= 0 {
+				return error('WebSocket test writer made no progress')
+			}
 			offset += written
 		}
 	}
+}
+
+// TCP may coalesce the single-byte writes. Limit reads to one byte through
+// the header and keep payload reads from consuming the next frame's header.
+struct SplitHeaderTransport {
+	payload_len int
+mut:
+	conn      &net.TcpConn
+	remaining int
+}
+
+fn (mut t SplitHeaderTransport) read(mut buf []u8) !int {
+	limit := if t.remaining > t.payload_len { 1 } else { t.remaining }
+	size := if limit < buf.len { limit } else { buf.len }
+	n := t.conn.read_ptr(buf.data, size)!
+	t.remaining -= n
+	return n
+}
+
+fn (mut t SplitHeaderTransport) write(buf []u8) !int {
+	return t.conn.write(buf)
+}
+
+fn (mut t SplitHeaderTransport) close() ! {
+	t.conn.close()!
 }
 
 fn test_header_reads_with_split_and_coalesced_frames() ! {
@@ -144,7 +175,14 @@ fn test_header_reads_with_split_and_coalesced_frames() ! {
 		for split_headers in [false, true] {
 			mut client, mut sender := header_test_pair(masked)!
 			mut writer := spawn header_test_write(mut sender, frames, split_headers)
-			for payload in expected {
+			for i, payload in expected {
+				if split_headers {
+					client.transport = &SplitHeaderTransport{
+						conn:        client.conn
+						remaining:   frames[i].len
+						payload_len: payload.len
+					}
+				}
 				message := client.read_next_message()!
 				assert message.opcode == .binary_frame
 				assert message.payload == payload
