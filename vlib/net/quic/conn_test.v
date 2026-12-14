@@ -686,10 +686,7 @@ fn test_close_before_one_rtt_keys_downgrades_to_transport_connection_close() {
 	check_early_close(.handshake)!
 }
 
-// RFC 9000 §10.2.3 requires a transport CONNECTION_CLOSE with an empty
-// reason in Initial and Handshake packets. The local event still reports
-// the application error and its reason.
-fn check_early_close(level LongPacketType) ! {
+fn early_close_connection(level LongPacketType) !(&QuicConn, QuicPacketProtectionKeys, QuicPacketProtectionKeys, u64) {
 	mut now := u64(1000)
 	mut c, initial_dg := dial(DialParams{
 		server_name:          'example.com'
@@ -697,9 +694,6 @@ fn check_early_close(level LongPacketType) ! {
 		alpn_protocols:       ['h3']
 		transport_parameters: QuicTransportParameters{}
 	}, now)!
-	defer {
-		c.handshake.free()
-	}
 	mut client_keys := QuicPacketProtectionKeys{}
 	mut server_keys := QuicPacketProtectionKeys{}
 	if level == .initial {
@@ -714,16 +708,74 @@ fn check_early_close(level LongPacketType) ! {
 		server_keys = server.keys
 	}
 	assert c.app_write_keys == none
+	return c, client_keys, server_keys, now
+}
 
+fn check_close_event(result PollResult, expected_code u64, reason string) ! {
+	assert result.events.len == 1
+	assert result.events[0].kind == .connection_closed
+	code := result.events[0].error_code or { return error('missing close error code') }
+	assert code == expected_code
+	assert result.events[0].reason == reason
+}
+
+// poll processes incoming packets before it acts on a deferred close.
+// Only the peer's error should be reported when both arrive on the same poll.
+fn test_peer_close_supersedes_pending_local_close() {
+	check_pending_close_race(.initial)!
+	check_pending_close_race(.handshake)!
+}
+
+fn check_pending_close_race(level LongPacketType) ! {
+	mut c, _, server_keys, now := early_close_connection(level)!
+	defer {
+		c.handshake.free()
+	}
+	c.close(99, 'local shutdown')
+	assert c.state() == .handshaking
+	peer_close := encode_connection_close_frame(false, 7, 0, 'peer shutdown')!
+	packet := build_fake_long_header_packet(level, c.scid, conn_server_scid, 1, peer_close, server_keys)!
+	result := c.poll(packet.bytes, now)!
+	assert c.state() == .draining
+	assert c.pending_close == none
+	assert result.outgoing.len == 0
+	check_close_event(result, 7, 'peer shutdown')!
+}
+
+fn test_process_timeouts_sends_pending_close_once() {
+	mut c, client_keys, _, now := early_close_connection(.initial)!
+	defer {
+		c.handshake.free()
+	}
+	timeout := c.compute_next_timeout() or { panic('missing Initial timeout') }
+	assert timeout > now
+	c.close(99, 'local shutdown')
+	result := c.process_timeouts(timeout)!
+	assert c.state() == .closing
+	check_close_event(result, 99, 'local shutdown')!
+	frame := early_close_frame(result, .initial, client_keys)!
+	assert !frame.is_application_error
+	assert frame.reason == ''
+
+	again := c.poll(none, timeout + 1)!
+	assert again.outgoing.len == 0
+	assert again.events.len == 0
+	assert again.next_timeout == result.next_timeout
+}
+
+// RFC 9000 §10.2.3 requires a transport CONNECTION_CLOSE with an empty
+// reason in Initial and Handshake packets. The local event still reports
+// the application error and its reason.
+fn check_early_close(level LongPacketType) ! {
+	mut c, client_keys, server_keys, now := early_close_connection(level)!
+	defer {
+		c.handshake.free()
+	}
 	reason := 'application-level reason that must not leak'
 	c.close(99, reason)
 	result := c.poll(none, now)!
 	assert c.state() == .closing
-	assert result.events.len == 1
-	assert result.events[0].kind == .connection_closed
-	code := result.events[0].error_code or { return error('missing close error code') }
-	assert code == 99
-	assert result.events[0].reason == reason
+	check_close_event(result, 99, reason)!
 
 	first := early_close_frame(result, level, client_keys)!
 	assert !first.is_application_error
@@ -981,11 +1033,7 @@ fn check_peer_close(mut c QuicConn, now u64, deadline u64, reason string) ! {
 	draining := c.poll(incoming.bytes, now)!
 	assert c.state() == .draining
 	assert draining.outgoing.len == 0
-	assert draining.events.len == 1
-	assert draining.events[0].kind == .connection_closed
-	code := draining.events[0].error_code or { return error('missing peer close code') }
-	assert code == 7
-	assert draining.events[0].reason == reason
+	check_close_event(draining, 7, reason)!
 
 	// The event loop must see the same deadline that the connection tracks.
 	stored := c.closing_deadline or { return error('missing draining deadline') }
