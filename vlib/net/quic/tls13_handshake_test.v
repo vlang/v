@@ -277,12 +277,6 @@ const handshake_test_extensions = parse_test_message(build_fake_encrypted_extens
 })!, .encrypted_extensions)!
 
 const client_random_11 = []u8{len: 32, init: 0x11}
-const client_random_88 = []u8{len: 32, init: 0x88}
-
-fn drive_to_wait_encrypted_extensions(client_random []u8) !&Tls13ClientHandshake {
-	h, _ := start_with_server_hello(client_random, test_server.hello)!
-	return h
-}
 
 fn start_with_server_hello(client_random []u8, hello HandshakeFixture) !(&Tls13ClientHandshake, []u8) {
 	mut h, client_hello := Tls13ClientHandshake.start(ClientHandshakeParams{
@@ -301,15 +295,6 @@ fn start_with_server_hello(client_random []u8, hello HandshakeFixture) !(&Tls13C
 	}
 
 	return h, client_hello
-}
-
-fn drive_to_wait_certificate(client_random []u8) !&Tls13ClientHandshake {
-	mut h := drive_to_wait_encrypted_extensions(client_random)!
-	process_test_extensions(mut h) or {
-		h.free()
-		return err
-	}
-	return h
 }
 
 fn process_test_extensions(mut h Tls13ClientHandshake) ! {
@@ -608,7 +593,15 @@ fn build_fake_hello_retry_request() ![]u8 {
 	return encode_handshake_message(.server_hello, body)!
 }
 
-fn assert_certificate_rejected(mut h Tls13ClientHandshake, fixture HandshakeFixture, alert TlsAlert, expected string) {
+fn assert_certificate_rejected(base &Tls13ClientHandshake, fixture HandshakeFixture, alert TlsAlert, expected string) {
+	// Each fatal rejection needs its own transcript and handshake state.
+	mut h := Tls13ClientHandshake{
+		ecdhe_private: test_server.key
+		state:         base.state()
+		transcript:    base.transcript.clone()
+		ca_bundle_pem: handshake_test_cert_pem
+		server_name:   'example.com'
+	}
 	before := h.transcript_hash()
 	h.process_certificate_or_request(fixture.message, fixture.framed) or {
 		assert err.msg().contains(expected), err.msg()
@@ -620,38 +613,24 @@ fn assert_certificate_rejected(mut h Tls13ClientHandshake, fixture HandshakeFixt
 	assert false, 'expected certificate processing to fail with ${alert}'
 }
 
-// The malformed messages fail before chain verification. Copy only
-// the transcript and state so the real handshake can verify the certificate.
-fn certificate_rejection_fixture(h &Tls13ClientHandshake) Tls13ClientHandshake {
-	return Tls13ClientHandshake{
-		ecdhe_private: test_server.key
-		state:         h.state()
-		transcript:    h.transcript.clone()
-	}
-}
-
 fn test_process_certificate_or_request_rejects_client_auth_and_invalid_server_certificates() {
-	mut h := drive_to_wait_certificate(client_random_88)!
-	defer {
-		h.free()
-	}
+	mut h := encrypted_extensions_fixture()
+	process_test_extensions(mut h)!
+
 	request := parse_test_message(encode_handshake_message(.certificate_request, []u8{len: 1})!, .certificate_request)!
-	mut request_handshake := certificate_rejection_fixture(h)
-	assert_certificate_rejected(mut request_handshake, request, .handshake_failure, 'does not support')
+	assert_certificate_rejected(h, request, .handshake_failure, 'does not support')
 
 	// RFC 8446 §4.4.2 requires an empty context for server authentication.
 	nonempty_context := parse_test_message(build_fake_certificate([u8(0xab)], []u8{})!, .certificate)!
-	mut nonempty_context_handshake := certificate_rejection_fixture(h)
-	assert_certificate_rejected(mut nonempty_context_handshake, nonempty_context, .illegal_parameter, 'certificate_request_context')
+	assert_certificate_rejected(h, nonempty_context, .illegal_parameter, 'certificate_request_context')
 
 	// supported_versions (43) is illegal in a CertificateEntry. Preserve
 	// the parser's unsupported_extension alert instead of mapping it to decode_error (#27680).
 	illegal_extension := parse_test_message(build_fake_certificate([]u8{}, [u8(0), 43, 0, 1, 0x03])!, .certificate)!
-	mut illegal_extension_handshake := certificate_rejection_fixture(h)
-	assert_certificate_rejected(mut illegal_extension_handshake, illegal_extension, .unsupported_extension, 'did not offer')
+	assert_certificate_rejected(h, illegal_extension, .unsupported_extension, 'did not offer')
 
 	// The well-formed self-signed certificate reaches chain verification.
-	assert_certificate_rejected(mut h, handshake_test_certificate, .bad_certificate, 'verification failed')
+	assert_certificate_rejected(h, handshake_test_certificate, .bad_certificate, 'verification failed')
 }
 
 fn test_process_finished_rejects_bad_verify_data() {
