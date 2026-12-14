@@ -111,6 +111,21 @@ fn test_crypto_stream_reassembler_rejects_data_beyond_buffering_limit() {
 	assert false, 'expected data past the buffering limit to be rejected'
 }
 
+fn test_crypto_stream_reassembler_rejects_extension_past_buffering_limit() {
+	mut r := new_crypto_stream_reassembler()
+	offset := max_crypto_stream_buffered_bytes - 2
+	r.add(offset, zero_block[..2])!
+	assert r.pending.len == 1
+	r.add(offset, zero_block[..3]) or {
+		assert err.msg().contains('buffering limit')
+		assert r.pending.len == 1
+		assert r.pending[0].offset == offset
+		assert r.pending[0].data == zero_block[..2]
+		return
+	}
+	assert false, 'expected data one byte past the buffering limit to be rejected'
+}
+
 fn test_crypto_stream_reassembler_rejects_offset_near_u64_max() {
 	// offset + u64(data.len) is u64 arithmetic -- an offset this close to
 	// u64's own max wraps the sum back down to a small value, which would
