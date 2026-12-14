@@ -656,20 +656,26 @@ fn test_close_sends_connection_close_and_transitions_to_closing() {
 
 	result := c.poll(none, now)!
 	assert c.state() == .closing
-	assert result.outgoing.len > 0
+	assert result.outgoing.len == 1
 
 	write_keys := c.app_write_keys or { panic('unreachable: established asserts this') }
 	frames := conn_test_decrypt_one_rtt(result.outgoing[0].bytes, server_initial_scid.len, write_keys)!
-	mut found_close := false
-	for f in frames {
-		if f is ConnectionCloseFrame {
-			assert f.error_code == 42
-			assert f.is_application_error
-			assert f.reason == 'bye'
-			found_close = true
-		}
-	}
-	assert found_close
+	first := single_close_frame(frames)!
+	assert first.error_code == 42
+	assert first.is_application_error
+	assert first.reason == 'bye'
+
+	// At 1-RTT the retransmission retains the application code and reason.
+	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
+	ping := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_test_ping, read_keys.current_keys, false)!
+	retry := c.poll(ping.bytes, now + 10)!
+	assert c.state() == .closing
+	assert retry.events.len == 0
+	assert retry.outgoing.len == 1
+	resent := conn_test_decrypt_one_rtt(retry.outgoing[0].bytes, server_initial_scid.len, write_keys)!
+	assert single_close_frame(resent)! == first
+	assert result.next_timeout != none
+	assert retry.next_timeout == result.next_timeout
 }
 
 fn test_close_with_only_initial_keys_sends_transport_connection_close() {
@@ -749,6 +755,10 @@ fn early_close_frame(result PollResult, level LongPacketType, keys QuicPacketPro
 	header, offset := parse_long_header(packet)!
 	assert header.typ == level
 	frames := conn_test_decrypt_frames(packet, offset, .long, keys)!
+	return single_close_frame(frames)
+}
+
+fn single_close_frame(frames []QuicFrame) !ConnectionCloseFrame {
 	mut close_frame := ?ConnectionCloseFrame(none)
 	for frame in frames {
 		if frame is ConnectionCloseFrame {
@@ -983,24 +993,35 @@ fn test_closing_deadline_not_extended_by_peer_close_while_already_closing() {
 		panic('unreachable: close_with_error always sets this')
 	}
 
-	// Advance `now` by a small amount, still well within the original
-	// closing period (3x PTO, at minimum hundreds of ms with default
-	// smoothed_rtt) -- large enough to prove recomputation would actually
-	// change the deadline, small enough the ORIGINAL deadline hasn't
-	// elapsed yet.
-	now1 := now0 + 50_000_000 // 50ms, nanosecond-scale per this module's convention
+	// Receive the peer close halfway through the original closing period.
+	assert original_deadline > now0 + 2
+	now1 := now0 + (original_deadline - now0) / 2
 	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
 	server_app_keys := read_keys.current_keys
 	cc_frame := encode_connection_close_frame(false, 7, 0, 'server done too')!
 	incoming := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), cc_frame, server_app_keys, false)!
-	c.poll(incoming.bytes, now1)!
+	draining := c.poll(incoming.bytes, now1)!
 	assert c.state() == .draining
+	assert draining.outgoing.len == 0
+	advertised := draining.next_timeout or { panic('missing draining timeout') }
+	assert advertised == original_deadline
 
 	preserved_deadline := c.closing_deadline or {
 		panic('unreachable: enter_draining always sets this')
 	}
-
 	assert preserved_deadline == original_deadline
+
+	// A new packet during draining must neither elicit a close nor delay expiry.
+	ping := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_test_ping, server_app_keys, false)!
+	late := c.poll(ping.bytes, now1 + 1)!
+	assert late.outgoing.len == 0
+	before := c.process_timeouts(original_deadline - 1)!
+	assert c.state() == .draining
+	assert before.outgoing.len == 0
+	expired := c.process_timeouts(original_deadline)!
+	assert c.state() == .closed
+	assert expired.outgoing.len == 0
+	assert expired.events.any(it.kind == .connection_closed)
 }
 
 // test_idle_timeout_mechanism_fires_after_configured_window is a sanity
