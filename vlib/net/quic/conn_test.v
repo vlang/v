@@ -1849,17 +1849,26 @@ fn cid_test_check_path_response(c &QuicConn, packets []QuicDatagram, expected []
 
 // RFC 9000 §19.15: an increased Retire Prior To retires the connection ID in
 // use, so the client switches to the new one and sends RETIRE_CONNECTION_ID.
-fn test_new_connection_id_retire_prior_to_switches_dcid_and_retires_old() {
+fn test_retire_prior_to_switches_dcid_and_retires_late_ids() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
 	new_cid := []u8{len: 8, init: 7}
 	token := cid_test_token(9)
-	result := cid_test_send(mut c, cid_test_new_connection_id(1, 1, new_cid, token), now)!
+	result := cid_test_send(mut c, cid_test_new_connection_id(2, 2, new_cid, token), now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.dcid == new_cid
 	retire_test_check(c, result.outgoing, [u64(0)], 0)!
+
+	// Sequence 1 arrives after the switch to 2, below Retire Prior To.
+	retired := []u8{len: 4, init: 4}
+	late := cid_test_send(mut c, cid_test_new_connection_id(1, 0, retired, cid_test_token(7)),
+		now)!
+	assert cid_test_close_code(late) == none, late.events.str()
+	assert c.dcid == new_cid
+	assert 1 !in c.peer_cids, 'an already-retired connection ID was added'
+	retire_test_check(c, late.outgoing, [u64(1)], 0)!
 
 	// The reset token supplied with the new destination ID is now active.
 	mut reset := []u8{len: 30, cap: 31 + token.len, init: u8(index * 13 + 1)}
@@ -1963,24 +1972,6 @@ fn test_repeated_sequence_with_increased_retire_prior_to_retires_old_ids() {
 	assert c.largest_retire_prior_to == 1
 	assert c.dcid == a, 'still sending to the retired sequence 0'
 	retire_test_check(c, r2.outgoing, [u64(0)], 0)!
-}
-
-// RFC 9000 §19.15: a connection ID whose sequence number is below a
-// previously received Retire Prior To is retired straight away.
-fn test_new_connection_id_below_retire_prior_to_is_retired_immediately() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	current := []u8{len: 6, init: 8}
-	cid_test_send(mut c, cid_test_new_connection_id(2, 2, current, cid_test_token(6)), now)!
-	retired := []u8{len: 4, init: 4}
-	result := cid_test_send(mut c, cid_test_new_connection_id(1, 0, retired, cid_test_token(7)),
-		now)!
-	assert cid_test_close_code(result) == none, result.events.str()
-	assert c.dcid == current
-	assert 1 !in c.peer_cids, 'an already-retired connection ID was added'
-	retire_test_check(c, result.outgoing, [u64(1)], 0)!
 }
 
 // RFC 9000 §8.2.2: a PATH_CHALLENGE MUST be answered with a PATH_RESPONSE
