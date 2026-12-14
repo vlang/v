@@ -4457,15 +4457,7 @@ fn (mut t Transformer) make_field_data_literal(fm FieldMeta) NodeId {
 }
 
 fn (mut t Transformer) make_named_field_init(field string, value NodeId, typ_id u32) NodeId {
-	start := t.a.children.len
-	t.a.children << value
-	return t.a.add_node(Node{
-		kind:           .field_init
-		value:          field
-		typ:            typ_id
-		children_start: start
-		children_count: 1
-	})
+	return t.add_unary(value, Node{ kind: .field_init, value: field, typ: typ_id })
 }
 
 // The clones a comptime `$for` makes keep an assignment's `@[freed]`, which
@@ -5208,14 +5200,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 			pointee = t.trimmed_type_id(raw_base(pointee))
 		}
 		zero := t.zero_value_for_type(pointee)
-		start := t.a.children.len
-		t.a.children << zero
-		return t.a.add_node(Node{
-			kind:           .prefix
-			op:             .amp
-			children_start: start
-			children_count: 1
-		})
+		return t.add_unary(zero, Node{ kind: .prefix, op: .amp })
 	}
 	if node.kind == .for_in_stmt && node.children_count >= 3 && fm.is_option
 		&& has_shape(fm.comptime_typ, .option_type)
@@ -5675,20 +5660,16 @@ fn (mut t Transformer) clone_field_subst_children_with_value(node Node, var_name
 			}
 		}
 	}
-	start := t.a.children.len
-	t.a.children << children
-	result := t.a.add_node(Node{
-		kind:           node.kind
-		op:             node.op
-		pos:            node.pos
-		value:          cloned_value
-		source_value:   node.source_value
-		payload:        cloned_metadata.payload
-		typ:            typ
-		is_mut:         node.is_mut
-		flags:          comptime_clone_flags(node)
-		children_start: start
-		children_count: flat.child_count(children.len)
+	result := t.add_with_children(children, Node{
+		kind:         node.kind
+		op:           node.op
+		pos:          node.pos
+		value:        cloned_value
+		source_value: node.source_value
+		payload:      cloned_metadata.payload
+		typ:          typ
+		is_mut:       node.is_mut
+		flags:        comptime_clone_flags(node)
 	})
 	if t.specialization_node_start >= 0 && node.kind == .decl_assign && children.len >= 2 {
 		lhs := t.node_value(children[0])

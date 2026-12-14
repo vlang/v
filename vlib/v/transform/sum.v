@@ -23,15 +23,7 @@ fn (mut t Transformer) mark_sum_moving_read(source NodeId, value NodeId) NodeId 
 	if isnil(t.tc) || !t.tc.ownership_sum_read_moves_value(source) { return value }
 	typ := t.original_expr_type(source)
 	if !t.is_sum_type_name(typ) { return value }
-	start := t.a.children.len
-	t.a.children << value
-	return t.a.add_node(Node{
-		kind:           .paren
-		children_start: start
-		children_count: 1
-		value:          '__v3_moved_sum_value'
-		typ:            typ
-	})
+	return t.add_unary(value, Node{ kind: .paren, value: '__v3_moved_sum_value', typ: typ })
 }
 
 // trim_pointer_type transforms trim pointer type data for transform.
@@ -788,15 +780,7 @@ fn (mut t Transformer) transform_is_expr(id NodeId, node Node) NodeId {
 			return check
 		}
 		if pattern_type := t.resolve_interface_pattern(concrete_pattern_name_id, clean_type0_id) {
-			is_start := t.a.children.len
-			t.a.children << new_expr
-			return t.a.add_node(Node{
-				kind:           .is_expr
-				source_value:   pattern_type
-				children_start: is_start
-				children_count: 1
-				typ:            flat.source_type_bool
-			})
+			return t.add_unary(new_expr, Node{ kind: .is_expr, source_value: pattern_type, typ: flat.source_type_bool })
 		}
 		object := t.make_selector_op(new_expr, '_object', flat.source_type_voidptr, op)
 		return t.make_infix(.ne, object, t.a.add(.nil_literal))
@@ -1480,15 +1464,11 @@ fn (mut t Transformer) transform_as_expr(id NodeId, node Node) NodeId {
 	resolved_clean_type := t.resolve_sum_name(clean_type)
 	if clean_type == 0 || !t.sum_types.contains(resolved_clean_type) {
 		child := t.transform_expr(expr_id)
-		start := t.a.children.len
-		t.a.children << child
-		return t.a.add_node(Node{
-			kind:           .as_expr
-			source_value:   node.source_value_id()
-			typ:            node.typ
-			children_start: start
-			children_count: 1
-			pos:            node.pos
+		return t.add_unary(child, Node{
+			kind:         .as_expr
+			source_value: node.source_value_id()
+			typ:          node.typ
+			pos:          node.pos
 		})
 	}
 	qv_type := t.resolve_variant(clean_type, node.source_value_id())
@@ -2179,29 +2159,12 @@ fn (mut t Transformer) make_sum_literal(sum_name_id u32, variant_id u32, value N
 	qvariant := t.resolve_variant(sum_name_id, variant_id)
 	typ_field := t.make_sum_literal_field('typ', t.make_int_literal(t.sum_type_index(sum_name_id, qvariant)), flat.source_type_int)
 	value_field := t.make_sum_literal_field(sum_field_name(source_type_name(qvariant)), value, qvariant)
-	start := t.a.children.len
-	t.a.children << typ_field
-	t.a.children << value_field
-	return t.a.add_node(Node{
-		kind:           .struct_init
-		children_start: start
-		children_count: 2
-		source_value:   sum_name_id
-		typ:            sum_name_id
-	})
+	return t.add_binary(typ_field, value_field, Node{ kind: .struct_init, source_value: sum_name_id, typ: sum_name_id })
 }
 
 // make_sum_literal_field builds make sum literal field data for transform.
 fn (mut t Transformer) make_sum_literal_field(name string, value NodeId, typ_id u32) NodeId {
-	start := t.a.children.len
-	t.a.children << value
-	return t.a.add_node(Node{
-		kind:           .field_init
-		children_start: start
-		children_count: 1
-		value:          name
-		typ:            typ_id
-	})
+	return t.add_unary(value, Node{ kind: .field_init, value: name, typ: typ_id })
 }
 
 // trimmed_type_id preserves an existing identity unless endpoint whitespace is removed.

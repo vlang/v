@@ -1834,13 +1834,7 @@ fn (mut t Transformer) map_index_inner_map_slot(id NodeId) ?NodeId {
 			t.make_ident(lookup_key_name),
 		])
 		defer_body := t.make_block([deferred_drop])
-		defer_start := t.a.children.len
-		t.a.children << defer_body
-		stmts << t.a.add_node(Node{
-			kind:           .defer_stmt
-			children_start: defer_start
-			children_count: 1
-		})
+		stmts << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	cleanup_key, existing_key_name := t.prepare_owned_map_set_key_cleanup(key_is_owned, info.key_type, map_expr, info.base_type, key_name, mut stmts)
 	slot_name := t.new_temp('map_slot')
@@ -2912,13 +2906,7 @@ fn (mut t Transformer) make_map_key_drop_defer(key_name string, guard_name strin
 		drop_stmt
 	}
 	defer_body := t.make_block([guarded_stmt])
-	defer_start := t.a.children.len
-	t.a.children << defer_body
-	return t.a.add_node(Node{
-		kind:           .defer_stmt
-		children_start: defer_start
-		children_count: 1
-	})
+	return t.add_unary(defer_body, Node{ kind: .defer_stmt })
 }
 
 // append_owned_lvalue_drop_before_assign destroys an owned value after its

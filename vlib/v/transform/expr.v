@@ -94,14 +94,7 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 		}
 		.ne {
 			eq_call := t.make_call('string__eq', [new_lhs, new_rhs])
-			start := t.a.children.len
-			t.a.children << eq_call
-			result = t.a.add_node(Node{
-				kind:           .prefix
-				op:             .not
-				children_start: start
-				children_count: 1
-			})
+			result = t.make_prefix(.not, eq_call)
 		}
 		.lt {
 			result = t.make_call('string__lt', [new_lhs, new_rhs])
@@ -113,26 +106,12 @@ fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId
 		.le {
 			// a <= b  ->  !(b < a)  ->  !string__lt(rhs, lhs)
 			lt_call := t.make_call('string__lt', [new_rhs, new_lhs])
-			start := t.a.children.len
-			t.a.children << lt_call
-			result = t.a.add_node(Node{
-				kind:           .prefix
-				op:             .not
-				children_start: start
-				children_count: 1
-			})
+			result = t.make_prefix(.not, lt_call)
 		}
 		.ge {
 			// a >= b  ->  !(a < b)  ->  !string__lt(lhs, rhs)
 			lt_call := t.make_call('string__lt', [new_lhs, new_rhs])
-			start := t.a.children.len
-			t.a.children << lt_call
-			result = t.a.add_node(Node{
-				kind:           .prefix
-				op:             .not
-				children_start: start
-				children_count: 1
-			})
+			result = t.make_prefix(.not, lt_call)
 		}
 		else {
 			return none
@@ -2595,31 +2574,19 @@ fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 				t.transform_expr(lhs_id)
 			}
 			new_rhs := t.transform_value_operand(rhs_id)
-			in_start := t.a.children.len
-			t.a.children << new_lhs
-			t.a.children << new_rhs
-			result = t.a.add_node(Node{
-				kind:           .in_expr
-				op:             node.op
-				children_start: in_start
-				children_count: 2
-				pos:            node.pos
-				value:          'in'
-				typ:            node.typ
+			result = t.add_binary(new_lhs, new_rhs, Node{
+				kind:  .in_expr
+				op:    node.op
+				pos:   node.pos
+				value: 'in'
+				typ:   node.typ
 			})
 		}
 	}
 
 	if is_not_in && result != id {
 		parenthesized := t.make_paren(result)
-		start := t.a.children.len
-		t.a.children << parenthesized
-		return t.a.add_node(Node{
-			kind:           .prefix
-			op:             .not
-			children_start: start
-			children_count: 1
-		})
+		return t.make_prefix(.not, parenthesized)
 	}
 	return result
 }
@@ -4511,16 +4478,7 @@ pub fn (mut t Transformer) make_selector(base NodeId, field string, typ_id u32) 
 
 // make_selector_op builds make selector op data for transform.
 pub fn (mut t Transformer) make_selector_op(base NodeId, field string, typ_id u32, op Op) NodeId {
-	start := t.a.children.len
-	t.a.children << base
-	return t.a.add_node(Node{
-		kind:           .selector
-		op:             op
-		children_start: start
-		children_count: 1
-		value:          field
-		typ:            typ_id
-	})
+	return t.add_unary(base, Node{ kind: .selector, op: op, value: field, typ: typ_id })
 }
 
 // make_sum_tag_selector builds an internal selector for a sumtype discriminator.
@@ -4530,40 +4488,17 @@ pub fn (mut t Transformer) make_sum_tag_selector(base NodeId, op Op) NodeId {
 
 // make_index builds make index data for transform.
 pub fn (mut t Transformer) make_index(base NodeId, index NodeId, typ_id u32) NodeId {
-	start := t.a.children.len
-	t.a.children << base
-	t.a.children << index
-	return t.a.add_node(Node{
-		kind:           .index
-		children_start: start
-		children_count: 2
-		typ:            typ_id
-	})
+	return t.add_binary(base, index, Node{ kind: .index, typ: typ_id })
 }
 
 // make_cast builds make cast data for transform.
 pub fn (mut t Transformer) make_cast(target_type_id u32, expr NodeId, typ_id u32) NodeId {
-	start := t.a.children.len
-	t.a.children << expr
-	return t.a.add_node(Node{
-		kind:           .cast_expr
-		children_start: start
-		children_count: 1
-		source_value:   target_type_id
-		typ:            typ_id
-	})
+	return t.add_unary(expr, Node{ kind: .cast_expr, source_value: target_type_id, typ: typ_id })
 }
 
 // make_postfix builds make postfix data for transform.
 pub fn (mut t Transformer) make_postfix(expr NodeId, op Op) NodeId {
-	start := t.a.children.len
-	t.a.children << expr
-	return t.a.add_node(Node{
-		kind:           .postfix
-		op:             op
-		children_start: start
-		children_count: 1
-	})
+	return t.add_unary(expr, Node{ kind: .postfix, op: op })
 }
 
 // make_struct_init builds make struct init data for transform.

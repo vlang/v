@@ -232,16 +232,12 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 				&& t.rewrite_one_child_in_place(child_id, new_val) {
 				child_id
 			} else {
-				fi_start := t.a.children.len
-				t.a.children << new_val
-				t.a.add_node(Node{
-					kind:           .field_init
-					op:             child.op
-					children_start: fi_start
-					children_count: 1
-					pos:            child.pos
-					value:          target_field_name
-					typ:            child.typ
+				t.add_unary(new_val, Node{
+					kind:  .field_init
+					op:    child.op
+					pos:   child.pos
+					value: target_field_name
+					typ:   child.typ
 				})
 			}
 			if promoted_key.len > 0 {
@@ -591,15 +587,7 @@ fn (mut t Transformer) make_promoted_struct_field_init(path []FieldInfo, leaf_fi
 		parent := path[idx]
 		child := path[idx + 1]
 		field_value := t.promoted_struct_init_field_value(child, cur_init, cur_init_materialized)
-		field_start := t.a.children.len
-		t.a.children << field_value
-		field := t.a.add_node(Node{
-			kind:           .field_init
-			children_start: field_start
-			children_count: 1
-			value:          child.name
-			typ:            child.typ
-		})
+		field := t.add_unary(field_value, Node{ kind: .field_init, value: child.name, typ: child.typ })
 		init_start = t.a.children.len
 		t.a.children << field
 		cur_type = t.promoted_struct_init_type(parent)
@@ -616,15 +604,7 @@ fn (mut t Transformer) make_promoted_struct_field_init(path []FieldInfo, leaf_fi
 	}
 	root := path[0]
 	root_value := t.promoted_struct_init_field_value(root, cur_init, cur_init_materialized)
-	field_start := t.a.children.len
-	t.a.children << root_value
-	return t.a.add_node(Node{
-		kind:           .field_init
-		children_start: field_start
-		children_count: 1
-		value:          root.name
-		typ:            root.typ
-	})
+	return t.add_unary(root_value, Node{ kind: .field_init, value: root.name, typ: root.typ })
 }
 
 // transform_struct_children is a fallback for struct inits where the struct type is unknown.
@@ -928,15 +908,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 			t.transform_expr_for_type(default_id, field_type_id)
 		}
 		t.drain_pending(mut prelude)
-		fi_start := t.a.children.len
-		t.a.children << new_val
-		field_ids << t.a.add_node(Node{
-			kind:           .field_init
-			children_start: fi_start
-			children_count: 1
-			value:          field.name
-			typ:            field_type_id
-		})
+		field_ids << t.add_unary(new_val, Node{ kind: .field_init, value: field.name, typ: field_type_id })
 		provided[field.name] = true
 		added = true
 	}
@@ -1580,15 +1552,7 @@ fn (mut t Transformer) assoc_mapped_base_init(base NodeId, base_type_id u32, ass
 		value := t.make_selector(t.make_ident(source_name), source_field.name, source_field_type)
 		field_ids << t.make_named_field_init(field.name, value, target_type)
 	}
-	start := t.a.children.len
-	t.a.children << field_ids
-	return t.a.add_node(Node{
-		kind:           .struct_init
-		children_start: start
-		children_count: flat.child_count(field_ids.len)
-		source_value:   assoc_type_id
-		typ:            assoc_type_id
-	})
+	return t.add_with_children(field_ids, Node{ kind: .struct_init, source_value: assoc_type_id, typ: assoc_type_id })
 }
 
 // transform_amp_assoc_expr_for_type supports transform_amp_assoc_expr_for_type handling.

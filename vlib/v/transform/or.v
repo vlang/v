@@ -795,15 +795,10 @@ fn (mut t Transformer) try_lower_enum_from_call(call_id NodeId, _node Node) ?Nod
 	}
 	ok_field := t.make_sum_literal_field('ok', t.make_ident(ok_name), flat.source_type_bool)
 	value_field := t.make_sum_literal_field('value', t.make_ident(val_name), info.enum_type)
-	start := t.a.children.len
-	t.a.children << ok_field
-	t.a.children << value_field
-	return t.a.add_node(Node{
-		kind:           .struct_init
-		children_start: start
-		children_count: 2
-		source_value:   optional_type
-		typ:            optional_type
+	return t.add_binary(ok_field, value_field, Node{
+		kind:         .struct_init
+		source_value: optional_type
+		typ:          optional_type
 	})
 }
 

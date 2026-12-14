@@ -156,15 +156,11 @@ fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
 						value: cur_module
 					})
 				}
-				children_start := t.a.children.len
-				t.a.children << field_ids
-				t.a.add_node(Node{
-					kind:           .struct_decl
-					value:          name
-					typ:            if is_union { transform_source_type_union } else { u32(0) }
-					children_start: children_start
-					children_count: flat.child_count(field_ids.len)
-					pos:            node.pos
+				t.add_with_children(field_ids, Node{
+					kind:  .struct_decl
+					value: name
+					typ:   if is_union { transform_source_type_union } else { u32(0) }
+					pos:   node.pos
 				})
 				semantic_name_id := source_type_id(semantic_name)
 				if is_union {

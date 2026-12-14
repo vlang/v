@@ -741,26 +741,10 @@ fn (mut t Transformer) make_struct_runtime_default_value_guarded(struct_type_id 
 			value = nested
 		}
 		if int(value) < 0 { continue }
-		start := t.a.children.len
-		t.a.children << value
-		field_ids << t.a.add_node(Node{
-			kind:           .field_init
-			children_start: start
-			children_count: 1
-			value:          field.name
-			typ:            field_type
-		})
+		field_ids << t.add_unary(value, Node{ kind: .field_init, value: field.name, typ: field_type })
 	}
 	if field_ids.len == 0 && !needs_literal { return none }
-	start := t.a.children.len
-	t.a.children << field_ids
-	return t.a.add_node(Node{
-		kind:           .struct_init
-		children_start: start
-		children_count: flat.child_count(field_ids.len)
-		source_value:   struct_type_id
-		typ:            struct_type_id
-	})
+	return t.add_with_children(field_ids, Node{ kind: .struct_init, source_value: struct_type_id, typ: struct_type_id })
 }
 
 // fixed_array_needs_runtime_default reports whether the elements of a `[N]T`
@@ -1360,18 +1344,13 @@ fn (mut t Transformer) try_lower_array_append_or_stmt(node Node) ?[]NodeId {
 	pending_start := t.pending_stmts.len
 	unwrapped_rhs := t.lower_or_expr_to_temp(rhs_or_id, t.a.nodes[int(rhs_or_id)])
 	rhs_pending := t.take_pending_since(pending_start)
-	append_start := t.a.children.len
-	t.a.children << t.first_child(append)
-	t.a.children << unwrapped_rhs
-	lowered_id := t.a.add_node(Node{
-		kind:           .infix
-		op:             .left_shift
-		children_start: append_start
-		children_count: 2
-		pos:            append.pos
-		value:          append.value
-		source_value:   append.source_value
-		typ:            append.typ
+	lowered_id := t.add_binary(t.first_child(append), unwrapped_rhs, Node{
+		kind:         .infix
+		op:           .left_shift
+		pos:          append.pos
+		value:        append.value
+		source_value: append.source_value
+		typ:          append.typ
 	})
 	if lowered := t.try_lower_map_index_append_stmt_with_prelude(lowered_id, rhs_pending) {
 		return lowered
@@ -1747,18 +1726,13 @@ fn (mut t Transformer) normalize_array_append_add_rhs(id NodeId) NodeId {
 	t.a.children << append_rhs
 	t.a.children << t.a.child(&node, 1)
 	new_rhs := t.rebuild_expr(node, .infix, node.typ, new_rhs_start, 2)
-	new_append_start := t.a.children.len
-	t.a.children << t.first_child(append)
-	t.a.children << new_rhs
-	return t.a.add_node(Node{
-		kind:           .infix
-		op:             .left_shift
-		children_start: new_append_start
-		children_count: 2
-		pos:            append.pos
-		value:          append.value
-		source_value:   append.source_value
-		typ:            append.typ
+	return t.add_binary(t.first_child(append), new_rhs, Node{
+		kind:         .infix
+		op:           .left_shift
+		pos:          append.pos
+		value:        append.value
+		source_value: append.source_value
+		typ:          append.typ
 	})
 }
 
@@ -3389,13 +3363,7 @@ fn (mut t Transformer) lower_array_filter_call(node Node, fn_node Node, base_typ
 		]
 		guarded_drop := t.make_if_with_skip_ownership_drops(t.make_ident(cleanup_guard_name), t.make_block(deferred_drops), t.make_empty())
 		defer_body := t.make_block([guarded_drop])
-		defer_start := t.a.children.len
-		t.a.children << defer_body
-		prefix << t.a.add_node(Node{
-			kind:           .defer_stmt
-			children_start: defer_start
-			children_count: 1
-		})
+		prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
 	cond := t.make_infix(.lt, t.make_ident(idx_name), t.make_selector(base, 'len', flat.source_type_int))
@@ -3763,13 +3731,7 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 		]
 		guarded_drop := t.make_if_with_skip_ownership_drops(t.make_ident(cleanup_guard_name), t.make_block(deferred_drops), t.make_empty())
 		defer_body := t.make_block([guarded_drop])
-		defer_start := t.a.children.len
-		t.a.children << defer_body
-		prefix << t.a.add_node(Node{
-			kind:           .defer_stmt
-			children_start: defer_start
-			children_count: 1
-		})
+		prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
 	cond := t.make_infix(.lt, t.make_ident(idx_name), length)
@@ -6275,19 +6237,7 @@ fn (mut t Transformer) substitute_ident(id NodeId, name string, replacement stri
 			for i in 1 .. node.children_count {
 				new_children << t.a.child(&node, i)
 			}
-			start := t.a.children.len
-			t.a.children << new_children
-			return t.a.add_node(Node{
-				kind:           node.kind
-				op:             node.op
-				children_start: start
-				children_count: flat.child_count(new_children.len)
-				pos:            node.pos
-				value:          node.value
-				source_value:   node.source_value
-				payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
-				typ:            node.typ
-			})
+			return t.copy_node_with_children(Node{ ...node, is_mut: false }, new_children)
 		}
 	}
 	if node.children_count == 0 { return id }
@@ -6305,19 +6255,7 @@ fn (mut t Transformer) substitute_ident(id NodeId, name string, replacement stri
 		new_children << t.substitute_ident(child_id, name, replacement)
 		t.array_dsl_multitype_depth -= int(multitype)
 	}
-	start := t.a.children.len
-	t.a.children << new_children
-	copy_id := t.a.add_node(Node{
-		kind:           node.kind
-		op:             node.op
-		children_start: start
-		children_count: flat.child_count(new_children.len)
-		pos:            node.pos
-		value:          node.value
-		source_value:   node.source_value
-		typ:            node.typ
-		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
-	})
+	copy_id := t.copy_node_with_children(Node{ ...node, is_mut: false }, new_children)
 	return copy_id
 }
 
@@ -6341,19 +6279,7 @@ fn (mut t Transformer) substitute_ident_expr(id NodeId, name string, replacement
 		}
 		new_children << t.substitute_ident_expr(child_id, name, replacement)
 	}
-	start := t.a.children.len
-	t.a.children << new_children
-	copy_id := t.a.add_node(Node{
-		kind:           node.kind
-		op:             node.op
-		children_start: start
-		children_count: flat.child_count(new_children.len)
-		pos:            node.pos
-		value:          node.value
-		source_value:   node.source_value
-		typ:            node.typ
-		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
-	})
+	copy_id := t.copy_node_with_children(Node{ ...node, is_mut: false }, new_children)
 	if !isnil(t.tc) {
 		t.tc.note_generated_borrowed_projection_copy(id, copy_id)
 	}
@@ -6438,13 +6364,7 @@ fn (mut t Transformer) lower_array_count_call(node Node, fn_node Node, base_type
 			deferred_drop,
 		]), t.make_empty())
 		defer_body := t.make_block([guarded_drop])
-		defer_start := t.a.children.len
-		t.a.children << defer_body
-		prefix << t.a.add_node(Node{
-			kind:           .defer_stmt
-			children_start: defer_start
-			children_count: 1
-		})
+		prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
 	cond := t.make_infix(.lt, t.make_ident(idx_name), t.make_selector(base, 'len', flat.source_type_int))
@@ -6504,13 +6424,7 @@ fn (mut t Transformer) lower_array_any_all_call(node Node, fn_node Node, base_ty
 			deferred_drop,
 		]), t.make_empty())
 		defer_body := t.make_block([guarded_drop])
-		defer_start := t.a.children.len
-		t.a.children << defer_body
-		prefix << t.a.add_node(Node{
-			kind:           .defer_stmt
-			children_start: defer_start
-			children_count: 1
-		})
+		prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
 	cond := t.make_infix(.lt, t.make_ident(idx_name), t.make_selector(base, 'len', flat.source_type_int))
@@ -7297,13 +7211,5 @@ fn (mut t Transformer) substitute_array_sort_vars_named(id NodeId, a_name string
 
 // make_index_assign builds make index assign data for transform.
 fn (mut t Transformer) make_index_assign(lhs NodeId, rhs NodeId) NodeId {
-	start := t.a.children.len
-	t.a.children << lhs
-	t.a.children << rhs
-	return t.a.add_node(Node{
-		kind:           .index_assign
-		op:             .assign
-		children_start: start
-		children_count: 2
-	})
+	return t.add_binary(lhs, rhs, Node{ kind: .index_assign, op: .assign })
 }

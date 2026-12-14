@@ -704,15 +704,7 @@ fn (mut t Transformer) make_interface_as_concrete_mismatch_panic(source_typ Node
 }
 
 fn (mut t Transformer) make_interface_conversion_init(iface_id u32, fields []NodeId) NodeId {
-	start := t.a.children.len
-	t.a.children << fields
-	return t.a.add_node(Node{
-		kind:           .struct_init
-		children_start: start
-		children_count: flat.child_count(fields.len)
-		source_value:   iface_id
-		typ:            iface_id
-	})
+	return t.add_with_children(fields, Node{ kind: .struct_init, source_value: iface_id, typ: iface_id })
 }
 
 fn (t &Transformer) source_interface_carries_target_fields(source_iface_id u32, target_iface_id u32) bool {
@@ -1114,15 +1106,7 @@ fn (mut t Transformer) make_interface_literal_from_expr(id NodeId, iface_name_id
 		}
 		field_ids << t.make_sum_literal_field(field.name, field_value, field_type)
 	}
-	start := t.a.children.len
-	t.a.children << field_ids
-	return t.a.add_node(Node{
-		kind:           .struct_init
-		children_start: start
-		children_count: flat.child_count(field_ids.len)
-		source_value:   iface_name_id
-		typ:            iface_name_id
-	})
+	return t.add_with_children(field_ids, Node{ kind: .struct_init, source_value: iface_name_id, typ: iface_name_id })
 }
 
 // interface_box_can_copy_array_element reports whether an indexed struct can

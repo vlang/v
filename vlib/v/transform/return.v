@@ -34,14 +34,7 @@ fn (mut t Transformer) make_direct_optional_forward_return(val NodeId, ret_typ_i
 }
 
 fn (mut t Transformer) make_return_values(vals []NodeId, ret_typ_id u32) NodeId {
-	start := t.a.children.len
-	t.a.children << vals
-	return t.a.add_node(Node{
-		kind:           .return_stmt
-		children_start: start
-		children_count: flat.child_count(vals.len)
-		typ:            ret_typ_id
-	})
+	return t.add_with_children(vals, Node{ kind: .return_stmt, typ: ret_typ_id })
 }
 
 fn transformed_return_value(id NodeId) string {
@@ -1189,16 +1182,12 @@ fn (mut t Transformer) return_or_result_tail_as_return(node Node, source_return_
 	t.a.children << t.first_child(or_node)
 	t.a.children << new_block
 	new_or := t.rebuild_expr(or_node, .or_expr, or_node.typ, or_start, 2)
-	ret_start := t.a.children.len
-	t.a.children << new_or
-	return t.a.add_node(Node{
-		kind:           .return_stmt
-		op:             node.op
-		children_start: ret_start
-		children_count: 1
-		pos:            node.pos
-		value:          transformed_return_value(source_return_id)
-		typ:            node.typ
+	return t.add_unary(new_or, Node{
+		kind:  .return_stmt
+		op:    node.op
+		pos:   node.pos
+		value: transformed_return_value(source_return_id)
+		typ:   node.typ
 	})
 }
 

@@ -144,18 +144,14 @@ fn (mut t Transformer) transform_for_body(id NodeId, node Node) []NodeId {
 	new_id := if t.rewrite_children_in_place(id, new_children) {
 		id
 	} else {
-		start := t.a.children.len
-		t.a.children << new_children
-		t.a.add_node(Node{
-			kind:           .for_stmt
-			op:             node.op
-			children_start: start
-			children_count: flat.child_count(new_children.len)
-			pos:            node.pos
-			value:          node.value
-			source_value:   node.source_value
-			typ:            node.typ
-			flags:          flat.node_flags(node.skip_ownership_drops(), false)
+		t.add_with_children(new_children, Node{
+			kind:         .for_stmt
+			op:           node.op
+			pos:          node.pos
+			value:        node.value
+			source_value: node.source_value
+			typ:          node.typ
+			flags:        flat.node_flags(node.skip_ownership_drops(), false)
 		})
 	}
 	if synthetic_continue_label.len > 0 {
@@ -805,13 +801,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 			deferred_drop,
 		]), t.make_empty())
 		defer_body := t.make_block([guarded_drop])
-		defer_start := t.a.children.len
-		t.a.children << defer_body
-		prefix << t.a.add_node(Node{
-			kind:           .defer_stmt
-			children_start: defer_start
-			children_count: 1
-		})
+		prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	prefix << t.a.add_node(Node{
 		kind:           .for_in_stmt
@@ -1478,13 +1468,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 			deferred_drop,
 		]), t.make_empty())
 		defer_body := t.make_block([guarded_drop])
-		defer_start := t.a.children.len
-		t.a.children << defer_body
-		prefix << t.a.add_node(Node{
-			kind:           .defer_stmt
-			children_start: defer_start
-			children_count: 1
-		})
+		prefix << t.add_unary(defer_body, Node{ kind: .defer_stmt })
 	}
 	for_stmt := t.make_for_stmt(init, cond, post, new_body, node)
 	if int(optional_container) >= 0 {

@@ -1893,15 +1893,7 @@ fn (mut t Transformer) sql_or_expr_from_token_for_type(token string, typ_id u32)
 	})
 	fallback := t.sql_expr_from_token_for_type(sql_value_token_text(fallback_tokens), value_type)
 	body := t.make_block([t.make_expr_stmt(fallback)])
-	start := t.a.children.len
-	t.a.children << source
-	t.a.children << body
-	id := t.a.add_node(Node{
-		kind:           .or_expr
-		children_start: start
-		children_count: 2
-		typ:            value_type
-	})
+	id := t.add_binary(source, body, Node{ kind: .or_expr, typ: value_type })
 	t.set_node_typ(int(id), value_type)
 	return id
 }

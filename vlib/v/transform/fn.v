@@ -1233,18 +1233,14 @@ fn (mut t Transformer) normalize_implicit_receiver_generic_call(id NodeId, node 
 		for i in 1 .. node.children_count {
 			children << t.a.child(&node, i)
 		}
-		start := t.a.children.len
-		t.a.children << children
-		return t.a.add_node(Node{
-			kind:           .call
-			op:             node.op
-			children_start: start
-			children_count: flat.child_count(children.len)
-			pos:            node.pos
-			value:          node.value
-			source_value:   node.source_value
-			payload:        node.payload
-			typ:            node.typ
+		return t.add_with_children(children, Node{
+			kind:         .call
+			op:           node.op
+			pos:          node.pos
+			value:        node.value
+			source_value: node.source_value
+			payload:      node.payload
+			typ:          node.typ
 		})
 	}
 	return id
@@ -2560,15 +2556,7 @@ fn (mut t Transformer) make_range_index(base NodeId, start_id NodeId, end_id Nod
 	if int(end_id) >= 0 {
 		children << end_id
 	}
-	start := t.a.children.len
-	t.a.children << children
-	return t.a.add_node(Node{
-		kind:           .index
-		value:          'range'
-		children_start: start
-		children_count: flat.child_count(children.len)
-		typ:            typ_id
-	})
+	return t.add_with_children(children, Node{ kind: .index, value: 'range', typ: typ_id })
 }
 
 fn (t &Transformer) call_arg_is_spread(arg_id NodeId) bool {
@@ -2653,15 +2641,7 @@ fn (mut t Transformer) transform_trailing_field_init_struct_arg(node Node, field
 	} else {
 		struct_type_id
 	})
-	start := t.a.children.len
-	t.a.children << field_ids
-	struct_id := t.a.add_node(Node{
-		kind:           .struct_init
-		children_start: start
-		children_count: flat.child_count(field_ids.len)
-		source_value:   literal_type
-		typ:            literal_type
-	})
+	struct_id := t.add_with_children(field_ids, Node{ kind: .struct_init, source_value: literal_type, typ: literal_type })
 	if normalized_pointer {
 		amp_id := t.make_prefix(.amp, struct_id)
 		return t.transform_amp_struct_init_for_type(amp_id, t.a.nodes[int(amp_id)], normalized_target_id)
@@ -3029,16 +3009,12 @@ fn (mut t Transformer) transform_method_callee_receiver_for_param(callee_id Node
 		return none
 	}
 	new_base := t.transform_expr_for_type(base_id, param_type_id)
-	start := t.a.children.len
-	t.a.children << new_base
-	return t.a.add_node(Node{
-		kind:           .selector
-		children_start: start
-		children_count: 1
-		pos:            callee.pos
-		value:          callee.value
-		source_value:   callee.source_value
-		typ:            callee.typ
+	return t.add_unary(new_base, Node{
+		kind:         .selector
+		pos:          callee.pos
+		value:        callee.value
+		source_value: callee.source_value
+		typ:          callee.typ
 	})
 }
 
@@ -4781,15 +4757,7 @@ fn (mut t Transformer) lift_lambda_expr_for_fn_param(_id NodeId, node Node, para
 			children << t.make_expr_stmt(body_id)
 		}
 	}
-	start := t.a.children.len
-	t.a.children << children
-	fn_id := t.a.add_node(Node{
-		kind:           .fn_literal
-		typ:            ret_type
-		children_start: start
-		children_count: flat.child_count(children.len)
-		pos:            node.pos
-	})
+	fn_id := t.add_with_children(children, Node{ kind: .fn_literal, typ: ret_type, pos: node.pos })
 	return t.lift_fn_literal(fn_id, t.a.nodes[int(fn_id)])
 }
 
@@ -5564,14 +5532,7 @@ fn (mut t Transformer) transform_variadic_struct_fields(node Node, field_start i
 
 // make_array_literal_typed builds make array literal typed data for transform.
 fn (mut t Transformer) make_array_literal_typed(values []NodeId, typ_id u32) NodeId {
-	start := t.a.children.len
-	t.a.children << values
-	return t.a.add_node(Node{
-		kind:           .array_literal
-		children_start: start
-		children_count: flat.child_count(values.len)
-		typ:            typ_id
-	})
+	return t.add_with_children(values, Node{ kind: .array_literal, typ: typ_id })
 }
 
 // smartcast_replaces_alias_str only selects scalar payloads of value sum aliases.
@@ -11982,14 +11943,9 @@ fn (mut t Transformer) lower_owned_array_removal_call(node Node, base_id NodeId,
 			should_drop = t.make_infix(.logical_and, valid_drop_range, should_drop)
 		}
 		drop_block := t.make_block(drop_stmts)
-		start := t.a.children.len
-		t.a.children << should_drop
-		t.a.children << drop_block
-		t.pending_stmts << t.a.add_node(Node{
-			kind:           .if_expr
-			children_start: start
-			children_count: 2
-			flags:          flat.node_flag_skip_ownership_drops
+		t.pending_stmts << t.add_binary(should_drop, drop_block, Node{
+			kind:  .if_expr
+			flags: flat.node_flag_skip_ownership_drops
 		})
 	}
 
@@ -12580,14 +12536,9 @@ fn (mut t Transformer) append_owned_map_entry_delete_with_drops(map_expr NodeId,
 	}
 	found := t.make_infix(.ne, t.make_ident(value_ptr_name), t.a.add(.nil_literal))
 	body_block := t.make_block(body)
-	start := t.a.children.len
-	t.a.children << found
-	t.a.children << body_block
-	t.pending_stmts << t.a.add_node(Node{
-		kind:           .if_expr
-		children_start: start
-		children_count: 2
-		flags:          flat.node_flag_skip_ownership_drops
+	t.pending_stmts << t.add_binary(found, body_block, Node{
+		kind:  .if_expr
+		flags: flat.node_flag_skip_ownership_drops
 	})
 	return true
 }
@@ -13075,16 +13026,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 	// source markers, otherwise C generation can associate a lifted literal with
 	// the preceding cached header and omit its program-owned body.
 	t.add_generated_fn_decl_context(generated_module)
-	start := t.a.children.len
-	t.a.children << all_ids
-	fn_decl := t.a.add_node(Node{
-		kind:           .fn_decl
-		value:          name
-		typ:            ret_type
-		pos:            node.pos
-		children_start: start
-		children_count: flat.child_count(all_ids.len)
-	})
+	fn_decl := t.add_with_children(all_ids, Node{ kind: .fn_decl, value: name, typ: ret_type, pos: node.pos })
 	t.ensure_node_context_map_capacity()
 	t.mark_node_context(fn_decl, generated_module, t.cur_file)
 	// A literal lifted from a generic body belongs to this program's concrete
@@ -13175,14 +13117,10 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 		}
 		context_fields << t.make_named_field_init(capture_name, value, context_field_type)
 	}
-	context_start := t.a.children.len
-	t.a.children << context_fields
-	context_init := t.a.add_node(Node{
-		kind:           .struct_init
-		source_value:   context_type
-		typ:            context_type
-		children_start: context_start
-		children_count: flat.child_count(context_fields.len)
+	context_init := t.add_with_children(context_fields, Node{
+		kind:         .struct_init
+		source_value: context_type
+		typ:          context_type
 	})
 	context_ptr := t.make_prefix(.amp, context_init)
 	t.set_node_typ(int(context_ptr), pointer_to(context_type))
@@ -13323,14 +13261,7 @@ fn (mut t Transformer) add_fn_literal_capture_context(name string, module_name s
 			default_expr: flat.empty_node
 		}
 	}
-	start := t.a.children.len
-	t.a.children << field_ids
-	struct_id := t.a.add_node(Node{
-		kind:           .struct_decl
-		value:          name
-		children_start: start
-		children_count: flat.child_count(field_ids.len)
-	})
+	struct_id := t.add_with_children(field_ids, Node{ kind: .struct_decl, value: name })
 	t.ensure_node_context_map_capacity()
 	t.mark_node_context(struct_id, module_name, t.cur_file)
 	name_id := source_type_id(name)
@@ -14471,15 +14402,7 @@ fn (mut t Transformer) try_lower_primitive_cast_call(node Node) ?NodeId {
 fn (mut t Transformer) try_lower_generic_sum_constructor_call(node Node) ?NodeId {
 	target_id := t.generic_sum_constructor_call_type(node) or { return none }
 	arg := t.transform_expr(t.a.child(&node, 1))
-	start := t.a.children.len
-	t.a.children << arg
-	return t.a.add_node(Node{
-		kind:           .cast_expr
-		source_value:   target_id
-		children_start: start
-		children_count: 1
-		typ:            target_id
-	})
+	return t.add_unary(arg, Node{ kind: .cast_expr, source_value: target_id, typ: target_id })
 }
 
 fn (mut t Transformer) try_lower_resolved_named_cast_call(id NodeId, node Node) ?NodeId {
@@ -14517,15 +14440,7 @@ fn (mut t Transformer) try_lower_generic_named_type_cast_call(node Node) ?NodeId
 		return none
 	}
 	arg := t.transform_expr(t.a.child(&node, 1))
-	start := t.a.children.len
-	t.a.children << arg
-	return t.a.add_node(Node{
-		kind:           .cast_expr
-		source_value:   target_id
-		children_start: start
-		children_count: 1
-		typ:            target_id
-	})
+	return t.add_unary(arg, Node{ kind: .cast_expr, source_value: target_id, typ: target_id })
 }
 
 fn (t &Transformer) generic_sum_constructor_call_type(node Node) ?u32 {

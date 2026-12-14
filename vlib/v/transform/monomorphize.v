@@ -10653,16 +10653,12 @@ fn (mut t Transformer) clone_specialized_comptime_new_marker(node Node, target_i
 		kind:         .ident
 		source_value: target_id
 	})
-	start := t.a.children.len
-	t.a.children << type_expr
-	marker := t.a.add_node(Node{
-		kind:           .string_literal
-		pos:            node.pos
-		source_value:   node.source_value
-		value:          node.value
-		typ:            node.typ
-		children_start: start
-		children_count: 1
+	marker := t.add_unary(type_expr, Node{
+		kind:         .string_literal
+		pos:          node.pos
+		source_value: node.source_value
+		value:        node.value
+		typ:          node.typ
 	})
 	// Keep the deferred marker pointer-typed when call arguments inspect it before transforming it.
 	pointer := pointer_to(target_id)

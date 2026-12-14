@@ -88,13 +88,7 @@ fn (mut t Transformer) materialize_autofree_temporary(value NodeId, typ u32, mut
 	drop := t.make_call_stmt('drop_owned', [owner])
 	guard := t.make_if_with_skip_ownership_drops(t.make_ident(live), t.make_block([drop]), t.make_empty())
 	body := t.make_block([guard])
-	start := t.a.children.len
-	t.a.children << body
-	t.pending_stmts << t.a.add_node(Node{
-		kind:           .defer_stmt
-		children_start: start
-		children_count: 1
-	})
+	t.pending_stmts << t.add_unary(body, Node{ kind: .defer_stmt })
 	drops << t.make_assign(t.make_ident(live), t.make_bool_literal(false))
 	return owner
 }

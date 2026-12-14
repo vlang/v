@@ -13367,14 +13367,7 @@ pub fn (mut t Transformer) transform_stmts(ids []NodeId) []NodeId {
 				next_node := t.node_value(next_id)
 				if int(next_node.kind) == 39 && next_node.children_count > 0 {
 					expr_id := t.first_child(next_node)
-					start := t.a.children.len
-					t.a.children << expr_id
-					merged_return := t.a.add_node(Node{
-						kind:           .return_stmt
-						children_start: start
-						children_count: 1
-						typ:            node.typ
-					})
+					merged_return := t.add_unary(expr_id, Node{ kind: .return_stmt, typ: node.typ })
 					expanded := t.transform_stmt(merged_return)
 					t.drain_pending(mut result)
 					result << expanded
@@ -13675,14 +13668,10 @@ fn (mut t Transformer) transform_debugger_stmt(node Node) NodeId {
 		value_types << value_type
 		params << display_type
 	}
-	start := t.a.children.len
-	t.a.children << values
-	return t.a.add_node(Node{
-		kind:           .debugger_stmt
-		pos:            node.pos
-		children_start: start
-		children_count: flat.child_count(values.len)
-		payload:        flat.node_payload_with_debugger_types(params, value_types)
+	return t.add_with_children(values, Node{
+		kind:    .debugger_stmt
+		pos:     node.pos
+		payload: flat.node_payload_with_debugger_types(params, value_types)
 	})
 }
 
@@ -14603,18 +14592,14 @@ fn (mut t Transformer) rewrite_spawn_fn_value_alias(id NodeId, node Node) NodeId
 		typ:            call.typ
 		is_mut:         call.is_mut
 	})
-	spawn_start := t.a.children.len
-	t.a.children << new_call
-	return t.a.add_node(Node{
-		kind:           .spawn_expr
-		op:             node.op
-		children_start: spawn_start
-		children_count: 1
-		pos:            node.pos
-		source_value:   node.source_value
-		value:          node.value
-		typ:            node.typ
-		is_mut:         node.is_mut
+	return t.add_unary(new_call, Node{
+		kind:         .spawn_expr
+		op:           node.op
+		pos:          node.pos
+		source_value: node.source_value
+		value:        node.value
+		typ:          node.typ
+		is_mut:       node.is_mut
 	})
 }
 
@@ -17433,16 +17418,7 @@ fn (mut t Transformer) mark_sum_local_acquisition(rhs_id NodeId, sum_target_id u
 		if source.len > 0 && t.heaped_amp_locals[source] {
 			pointer := t.make_ident(source)
 			t.set_node_typ(int(pointer), t.var_type(source))
-			start := t.a.children.len
-			t.a.children << value
-			t.a.children << pointer
-			return t.a.add_node(Node{
-				kind:           .paren
-				children_start: start
-				children_count: 2
-				value:          '__v3_transferred_sum_value'
-				typ:            sum_target_id
-			})
+			return t.add_binary(value, pointer, Node{ kind: .paren, value: '__v3_transferred_sum_value', typ: sum_target_id })
 		}
 	}
 	return value
@@ -18011,15 +17987,7 @@ fn (mut t Transformer) transform_field_init_for_struct_type(id NodeId, target_ty
 		return none
 	}
 	if _ := t.lookup_struct_info(clean_target_id) {
-		start := t.a.children.len
-		t.a.children << id
-		struct_id := t.a.add_node(Node{
-			kind:           .struct_init
-			children_start: start
-			children_count: 1
-			source_value:   clean_target_id
-			typ:            clean_target_id
-		})
+		struct_id := t.add_unary(id, Node{ kind: .struct_init, source_value: clean_target_id, typ: clean_target_id })
 		return t.transform_struct_init(struct_id, t.a.nodes[int(struct_id)])
 	}
 	return none
@@ -18572,29 +18540,13 @@ fn (mut t Transformer) make_optional_some(value NodeId, optional_type_id u32) No
 	if is_nonvoid_type(base_type) {
 		fields << t.make_sum_literal_field('value', value, t.shared_alias_storage_type(base_type))
 	}
-	start := t.a.children.len
-	t.a.children << fields
-	return t.a.add_node(Node{
-		kind:           .struct_init
-		children_start: start
-		children_count: flat.child_count(fields.len)
-		source_value:   optional_type_id
-		typ:            optional_type_id
-	})
+	return t.add_with_children(fields, Node{ kind: .struct_init, source_value: optional_type_id, typ: optional_type_id })
 }
 
 // make_optional_none builds make optional none data for transform.
 fn (mut t Transformer) make_optional_none(optional_type_id u32) NodeId {
 	ok_field := t.make_sum_literal_field('ok', t.make_bool_literal(false), flat.source_type_bool)
-	start := t.a.children.len
-	t.a.children << ok_field
-	return t.a.add_node(Node{
-		kind:           .struct_init
-		children_start: start
-		children_count: 1
-		source_value:   optional_type_id
-		typ:            optional_type_id
-	})
+	return t.add_unary(ok_field, Node{ kind: .struct_init, source_value: optional_type_id, typ: optional_type_id })
 }
 
 fn (mut t Transformer) make_ierror_none() NodeId {
@@ -18622,15 +18574,10 @@ fn (mut t Transformer) make_optional_none_with_err(optional_type_id u32, err_exp
 	}
 	ok_field := t.make_sum_literal_field('ok', t.make_bool_literal(false), flat.source_type_bool)
 	err_field := t.make_sum_literal_field('err', err_expr, source_type_id('IError'))
-	start := t.a.children.len
-	t.a.children << ok_field
-	t.a.children << err_field
-	return t.a.add_node(Node{
-		kind:           .struct_init
-		children_start: start
-		children_count: 2
-		source_value:   optional_type_id
-		typ:            optional_type_id
+	return t.add_binary(ok_field, err_field, Node{
+		kind:         .struct_init
+		source_value: optional_type_id
+		typ:          optional_type_id
 	})
 }
 
@@ -19428,13 +19375,7 @@ fn (mut t Transformer) append_local_closure_aggregate_value_cleanup(value NodeId
 
 fn (mut t Transformer) make_local_closure_cleanup_defer(name string) NodeId {
 	body := t.make_block([t.make_local_closure_destroy_stmt(name)])
-	start := t.a.children.len
-	t.a.children << body
-	return t.a.add_node(Node{
-		kind:           .defer_stmt
-		children_start: start
-		children_count: 1
-	})
+	return t.add_unary(body, Node{ kind: .defer_stmt })
 }
 
 fn (mut t Transformer) make_local_closure_destroy_stmt(name string) NodeId {
@@ -20286,20 +20227,16 @@ fn (mut t Transformer) rewrite_multi_return_match_assign(node Node, lhs_ids []No
 		if assignment != flat.empty_node {
 			branch_children << assignment
 		}
-		start := t.a.children.len
-		t.a.children << branch_children
-		match_children << t.a.add_node(Node{
-			kind:           branch.kind
-			op:             branch.op
-			source_value:   branch.source_value
-			value:          branch.value
-			typ:            branch.typ
-			payload:        branch.payload
-			children_start: start
-			children_count: flat.child_count(branch_children.len)
-			pos:            branch.pos
-			is_mut:         branch.is_mut
-			flags:          flat.node_flags(branch.skip_ownership_drops(), false)
+		match_children << t.add_with_children(branch_children, Node{
+			kind:         branch.kind
+			op:           branch.op
+			source_value: branch.source_value
+			value:        branch.value
+			typ:          branch.typ
+			payload:      branch.payload
+			pos:          branch.pos
+			is_mut:       branch.is_mut
+			flags:        flat.node_flags(branch.skip_ownership_drops(), false)
 		})
 	}
 	start := t.a.children.len
@@ -20772,15 +20709,7 @@ fn (mut t Transformer) transform_expr_stmt(id NodeId, node Node) []NodeId {
 	if t.autolock_depth == 0 {
 		if lock_id := t.shared_postfix_autolock_target(child_id) {
 			body := t.make_block([id])
-			start := t.a.children.len
-			t.a.children << lock_id
-			t.a.children << body
-			auto_lock := t.a.add_node(Node{
-				kind:           .lock_expr
-				value:          'lock'
-				children_start: start
-				children_count: 2
-			})
+			auto_lock := t.add_binary(lock_id, body, Node{ kind: .lock_expr, value: 'lock' })
 			return t.transform_lock_stmt(auto_lock, t.a.nodes[int(auto_lock)])
 		}
 		if lock_id := t.shared_array_append_autolock_target(child_id) {
@@ -20881,15 +20810,7 @@ fn (mut t Transformer) try_lower_shared_array_append_autolock_stmt(append_id Nod
 
 fn (mut t Transformer) lower_shared_array_append_autolock_stmt(lock_id NodeId, stmt_id NodeId) []NodeId {
 	body := t.make_block([stmt_id])
-	start := t.a.children.len
-	t.a.children << lock_id
-	t.a.children << body
-	auto_lock := t.a.add_node(Node{
-		kind:           .lock_expr
-		value:          'lock'
-		children_start: start
-		children_count: 2
-	})
+	auto_lock := t.add_binary(lock_id, body, Node{ kind: .lock_expr, value: 'lock' })
 	return t.transform_lock_stmt(auto_lock, t.a.nodes[int(auto_lock)])
 }
 
@@ -21222,14 +21143,7 @@ fn (mut t Transformer) lower_retained_comptime_if_expr(node Node) NodeId {
 }
 
 fn (mut t Transformer) make_comptime_if(cond string, branches []NodeId) NodeId {
-	start := t.a.children.len
-	t.a.children << branches
-	return t.a.add_node(Node{
-		kind:           .comptime_if
-		value:          cond
-		children_start: start
-		children_count: flat.child_count(branches.len)
-	})
+	return t.add_with_children(branches, Node{ kind: .comptime_if, value: cond })
 }
 
 // comptime_cond_has_target_flag reports whether a condition names a flag that is
@@ -21935,16 +21849,12 @@ fn (mut t Transformer) transform_defer_stmt(id NodeId, node Node) []NodeId {
 	new_id := if t.rewrite_one_child_in_place(id, new_body) {
 		id
 	} else {
-		start := t.a.children.len
-		t.a.children << new_body
-		t.a.add_node(Node{
-			kind:           .defer_stmt
-			children_start: start
-			children_count: 1
-			pos:            node.pos
-			source_value:   node.source_value
-			value:          node.value
-			typ:            node.typ
+		t.add_unary(new_body, Node{
+			kind:         .defer_stmt
+			pos:          node.pos
+			source_value: node.source_value
+			value:        node.value
+			typ:          node.typ
 		})
 	}
 	return [new_id]
@@ -22005,15 +21915,7 @@ fn (mut t Transformer) transform_select_expr(id NodeId, node Node) NodeId {
 		t.smartcast_stack = t.non_invalidated_smartcasts(base_smartcasts)
 	}
 	if t.rewrite_children_in_place(id, branches) { return id }
-	start := t.a.children.len
-	t.a.children << branches
-	return t.a.add_node(Node{
-		kind:           .select_stmt
-		children_start: start
-		children_count: flat.child_count(branches.len)
-		pos:            node.pos
-		typ:            node.typ
-	})
+	return t.add_with_children(branches, Node{ kind: .select_stmt, pos: node.pos, typ: node.typ })
 }
 
 fn (mut t Transformer) transform_select_branch(id NodeId, order_cases bool) NodeId {
@@ -22119,16 +22021,12 @@ fn (mut t Transformer) transform_select_branch(id NodeId, order_cases bool) Node
 		}
 	}
 	if t.rewrite_children_in_place(id, children) { return id }
-	start := t.a.children.len
-	t.a.children << children
-	return t.a.add_node(Node{
-		kind:           .select_branch
-		children_start: start
-		children_count: flat.child_count(children.len)
-		pos:            branch.pos
-		source_value:   branch.source_value
-		value:          branch.value
-		typ:            branch.typ
+	return t.add_with_children(children, Node{
+		kind:         .select_branch
+		pos:          branch.pos
+		source_value: branch.source_value
+		value:        branch.value
+		typ:          branch.typ
 	})
 }
 
@@ -22194,33 +22092,14 @@ fn (mut t Transformer) snapshot_select_operand(id NodeId, prefix string) NodeId 
 fn (mut t Transformer) transform_select_send_ordered(infix Node) NodeId {
 	chan_expr := t.snapshot_select_operand(t.first_child(infix), 'select_chan')
 	val_expr := t.snapshot_select_operand(t.a.child(&infix, 1), 'select_send_val')
-	start := t.a.children.len
-	t.a.children << chan_expr
-	t.a.children << val_expr
-	return t.a.add_node(Node{
-		kind:           .infix
-		op:             .arrow
-		children_start: start
-		children_count: 2
-		pos:            infix.pos
-		typ:            infix.typ
-	})
+	return t.add_binary(chan_expr, val_expr, Node{ kind: .infix, op: .arrow, pos: infix.pos, typ: infix.typ })
 }
 
 // transform_select_recv_ordered lowers a select receive case `<-ch` capturing the channel into a
 // temp so a later case's hoisted prelude cannot change the channel before it is read.
 fn (mut t Transformer) transform_select_recv_ordered(prefix Node) NodeId {
 	chan_expr := t.snapshot_select_operand(t.first_child(prefix), 'select_chan')
-	start := t.a.children.len
-	t.a.children << chan_expr
-	return t.a.add_node(Node{
-		kind:           .prefix
-		op:             .arrow
-		children_start: start
-		children_count: 1
-		pos:            prefix.pos
-		typ:            prefix.typ
-	})
+	return t.add_unary(chan_expr, Node{ kind: .prefix, op: .arrow, pos: prefix.pos, typ: prefix.typ })
 }
 
 fn smartcasts_without_binding(contexts []SmartcastContext, name string) []SmartcastContext {
@@ -22653,30 +22532,20 @@ fn (mut t Transformer) transform_infix_expr(id NodeId, node Node) NodeId {
 			body := t.transform_expr(t.a.child(&rhs, 1))
 			t.leave_implicit_err_scope(err_scope)
 			t.pending_stmts << send_prelude
-			or_start := t.a.children.len
-			t.a.children << value
-			t.a.children << body
-			new_or := t.a.add_node(Node{
-				kind:           .or_expr
-				children_start: or_start
-				children_count: 2
-				pos:            rhs.pos
-				source_value:   rhs.source_value
-				value:          rhs.value
-				typ:            rhs.typ
+			new_or := t.add_binary(value, body, Node{
+				kind:         .or_expr
+				pos:          rhs.pos
+				source_value: rhs.source_value
+				value:        rhs.value
+				typ:          rhs.typ
 			})
-			start := t.a.children.len
-			t.a.children << lhs
-			t.a.children << new_or
-			return t.a.add_node(Node{
-				kind:           .infix
-				op:             .arrow
-				children_start: start
-				children_count: 2
-				pos:            node.pos
-				source_value:   node.source_value
-				value:          node.value
-				typ:            node.typ
+			return t.add_binary(lhs, new_or, Node{
+				kind:         .infix
+				op:           .arrow
+				pos:          node.pos
+				source_value: node.source_value
+				value:        node.value
+				typ:          node.typ
 			})
 		}
 	}
@@ -24177,15 +24046,11 @@ fn (mut t Transformer) make_string_join(parts []NodeId, source Node) NodeId {
 	}
 	if parts.len == 2 { return t.string_plus(parts[0], parts[1]) }
 	t.mark_used_fn_key('string_plus_many')
-	start := t.a.children.len
-	t.a.children << parts
-	return t.a.add_node(Node{
-		kind:           .string_interp
-		value:          '__v3_string_join'
-		typ:            flat.source_type_string
-		pos:            source.pos
-		children_start: start
-		children_count: parts.len
+	return t.add_with_children(parts, Node{
+		kind:  .string_interp
+		value: '__v3_string_join'
+		typ:   flat.source_type_string
+		pos:   source.pos
 	})
 }
 
@@ -25384,16 +25249,12 @@ fn (mut t Transformer) match_with_trailing_or_subject(node Node) ?NodeId {
 	for i in 1 .. match_node.children_count {
 		children << t.a.child(&match_node, i)
 	}
-	match_start := t.a.children.len
-	t.a.children << children
-	new_match := t.a.add_node(Node{
-		kind:           .match_stmt
-		children_start: match_start
-		children_count: flat.child_count(children.len)
-		pos:            match_node.pos
-		source_value:   match_node.source_value
-		value:          match_node.value
-		typ:            match_node.typ
+	new_match := t.add_with_children(children, Node{
+		kind:         .match_stmt
+		pos:          match_node.pos
+		source_value: match_node.source_value
+		value:        match_node.value
+		typ:          match_node.typ
 	})
 	return new_match
 }
@@ -26973,15 +26834,7 @@ fn (mut t Transformer) transform_typeof_expr_mode(id NodeId, node Node, runtime_
 		// The active variant of a sum type is only known at runtime. Keep the
 		// typeof node for cgen instead of folding it to the declared sum name.
 		transformed_expr := t.transform_expr(expr_id)
-		start := t.a.children.len
-		t.a.children << transformed_expr
-		return t.a.add_node(Node{
-			kind:           .typeof_expr
-			typ:            flat.source_type_string
-			pos:            node.pos
-			children_start: start
-			children_count: 1
-		})
+		return t.add_unary(transformed_expr, Node{ kind: .typeof_expr, typ: flat.source_type_string, pos: node.pos })
 	}
 	if t.cur_fn_is_generic && flat.source_type_query(typ).has(.generic_fn_name) {
 		return t.a.add_node(Node{
@@ -27895,6 +27748,32 @@ fn (mut t Transformer) new_global_temp(prefix string) string {
 	return name
 }
 
+// Append children only after all operands have been constructed.
+fn (mut t Transformer) add_unary(child NodeId, node Node) NodeId {
+	mut result := node
+	result.children_start = t.a.children.len
+	result.children_count = 1
+	t.a.children << child
+	return t.a.add_node(result)
+}
+
+fn (mut t Transformer) add_binary(left NodeId, right NodeId, node Node) NodeId {
+	mut result := node
+	result.children_start = t.a.children.len
+	result.children_count = 2
+	t.a.children << left
+	t.a.children << right
+	return t.a.add_node(result)
+}
+
+fn (mut t Transformer) add_with_children(children []NodeId, node Node) NodeId {
+	mut result := node
+	result.children_start = t.a.children.len
+	result.children_count = flat.child_count(children.len)
+	t.a.children << children
+	return t.a.add_node(result)
+}
+
 fn (mut t Transformer) rebuild_with_children(node Node, kind NodeKind, typ u32, children []NodeId) NodeId {
 	start := t.a.children.len
 	t.a.children << children
@@ -27975,25 +27854,12 @@ pub fn (mut t Transformer) make_ident(name string) NodeId {
 // make_decl_assign builds make decl assign data for transform.
 pub fn (mut t Transformer) make_decl_assign(name string, rhs NodeId) NodeId {
 	lhs := t.make_ident(name)
-	start := t.a.children.len
-	t.a.children << lhs
-	t.a.children << rhs
-	return t.a.add_node(Node{
-		kind:           .decl_assign
-		children_start: start
-		children_count: 2
-	})
+	return t.add_binary(lhs, rhs, Node{ kind: .decl_assign })
 }
 
 // make_expr_stmt builds make expr stmt data for transform.
 pub fn (mut t Transformer) make_expr_stmt(expr NodeId) NodeId {
-	start := t.a.children.len
-	t.a.children << expr
-	return t.a.add_node(Node{
-		kind:           .expr_stmt
-		children_start: start
-		children_count: 1
-	})
+	return t.add_unary(expr, Node{ kind: .expr_stmt })
 }
 
 // make_assign builds make assign data for transform.
@@ -28056,13 +27922,7 @@ pub fn (mut t Transformer) make_assign_op(lhs NodeId, rhs NodeId, op Op) NodeId 
 
 // make_block builds make block data for transform.
 pub fn (mut t Transformer) make_block(stmts []NodeId) NodeId {
-	start := t.a.children.len
-	t.a.children << stmts
-	return t.a.add_node(Node{
-		kind:           .block
-		children_start: start
-		children_count: flat.child_count(stmts.len)
-	})
+	return t.add_with_children(stmts, Node{ kind: .block })
 }
 
 fn (mut t Transformer) make_block_skip_scope_drops(stmts []NodeId) NodeId {
@@ -28079,38 +27939,17 @@ fn (mut t Transformer) make_block_prefix_scope_drops(stmts []NodeId) NodeId {
 
 // make_infix builds make infix data for transform.
 pub fn (mut t Transformer) make_infix(op Op, lhs NodeId, rhs NodeId) NodeId {
-	start := t.a.children.len
-	t.a.children << lhs
-	t.a.children << rhs
-	return t.a.add_node(Node{
-		kind:           .infix
-		op:             op
-		children_start: start
-		children_count: 2
-	})
+	return t.add_binary(lhs, rhs, Node{ kind: .infix, op: op })
 }
 
 // make_prefix builds make prefix data for transform.
 pub fn (mut t Transformer) make_prefix(op Op, expr NodeId) NodeId {
-	start := t.a.children.len
-	t.a.children << expr
-	return t.a.add_node(Node{
-		kind:           .prefix
-		op:             op
-		children_start: start
-		children_count: 1
-	})
+	return t.add_unary(expr, Node{ kind: .prefix, op: op })
 }
 
 // make_paren builds make paren data for transform.
 pub fn (mut t Transformer) make_paren(expr NodeId) NodeId {
-	start := t.a.children.len
-	t.a.children << expr
-	return t.a.add_node(Node{
-		kind:           .paren
-		children_start: start
-		children_count: 1
-	})
+	return t.add_unary(expr, Node{ kind: .paren })
 }
 
 fn (mut t Transformer) make_typed_if(cond NodeId, then_block NodeId, else_block NodeId, typ u32) NodeId {
@@ -29878,15 +29717,7 @@ fn (mut t Transformer) lower_one_match(node Node) NodeId {
 		t.pending_stmts = outer_pending
 		tmp_ident := t.a.add_val(.ident, tmp_name)
 		t.set_node_typ(int(tmp_ident), match_type)
-		decl_start := t.a.children.len
-		t.a.children << tmp_ident
-		t.a.children << transformed_match_expr
-		prefix_id = t.a.add_node(Node{
-			kind:           .decl_assign
-			children_start: decl_start
-			children_count: 2
-			typ:            match_type
-		})
+		prefix_id = t.add_binary(tmp_ident, transformed_match_expr, Node{ kind: .decl_assign, typ: match_type })
 		actual_expr_id = t.a.add_val(.ident, tmp_name)
 		t.set_node_typ(int(actual_expr_id), match_type)
 	}
@@ -30011,15 +29842,7 @@ fn (mut t Transformer) build_variant_chain(subject NodeId, original NodeId, bran
 	variant := t.match_type_pattern_for_subject(subject, pattern) or {
 		return t.build_match_chain(subject, original, branches, idx + 1, target)
 	}
-	start := t.a.children.len
-	t.a.children << subject
-	test := t.a.add_node(Node{
-		kind:           .is_expr
-		source_value:   variant
-		typ:            source_type_id('match_exact')
-		children_start: start
-		children_count: 1
-	})
+	test := t.add_unary(subject, Node{ kind: .is_expr, source_value: variant, typ: source_type_id('match_exact') })
 	cond := t.transform_is_expr(test, t.a.nodes[int(test)])
 	sc := t.match_type_smartcast_context(subject, pattern) or { SmartcastContext{} }
 	key := t.expr_key(subject)
@@ -30157,15 +29980,7 @@ fn (mut t Transformer) instantiate_match_variant_body(id NodeId, subject string,
 // value, lowering string comparisons to string__eq (the transformer owns string
 // lowering; the backend no longer special-cases it).
 fn (mut t Transformer) make_match_eq(lhs NodeId, rhs NodeId) NodeId {
-	start := t.a.children.len
-	t.a.children << lhs
-	t.a.children << rhs
-	eq_id := t.a.add_node(Node{
-		kind:           .infix
-		op:             .eq
-		children_start: start
-		children_count: 2
-	})
+	eq_id := t.add_binary(lhs, rhs, Node{ kind: .infix, op: .eq })
 	return t.transform_infix_expr(eq_id, t.a.nodes[int(eq_id)])
 }
 
@@ -30198,14 +30013,10 @@ fn (mut t Transformer) build_match_cond(match_expr_id NodeId, branch Node) NodeI
 		cond_val_id := t.first_child(branch)
 		cond_val := t.node_value(cond_val_id)
 		if variant_name_id := t.match_type_pattern_for_subject(match_expr_id, cond_val_id) {
-			is_start := t.a.children.len
-			t.a.children << match_expr_id
-			is_id := t.a.add_node(Node{
-				kind:           .is_expr
-				source_value:   variant_name_id
-				typ:            source_type_id('match_exact')
-				children_start: is_start
-				children_count: 1
+			is_id := t.add_unary(match_expr_id, Node{
+				kind:         .is_expr
+				source_value: variant_name_id
+				typ:          source_type_id('match_exact')
 			})
 			return t.transform_is_expr(is_id, t.a.nodes[int(is_id)])
 		}
@@ -30218,14 +30029,10 @@ fn (mut t Transformer) build_match_cond(match_expr_id NodeId, branch Node) NodeI
 		cond_val := t.node_value(cond_val_id)
 		variant_name_type := t.match_type_pattern_for_subject(match_expr_id, cond_val_id) or { u32(0) }
 		cmp := if variant_name_type != 0 {
-			is_start := t.a.children.len
-			t.a.children << match_expr_id
-			is_id := t.a.add_node(Node{
-				kind:           .is_expr
-				source_value:   variant_name_type
-				typ:            source_type_id('match_exact')
-				children_start: is_start
-				children_count: 1
+			is_id := t.add_unary(match_expr_id, Node{
+				kind:         .is_expr
+				source_value: variant_name_type
+				typ:          source_type_id('match_exact')
 			})
 			t.transform_is_expr(is_id, t.a.nodes[int(is_id)])
 		} else if cond_val.kind == .range {
@@ -30236,15 +30043,7 @@ fn (mut t Transformer) build_match_cond(match_expr_id NodeId, branch Node) NodeI
 		if int(result) < 0 {
 			result = cmp
 		} else {
-			or_start := t.a.children.len
-			t.a.children << result
-			t.a.children << cmp
-			result = t.a.add_node(Node{
-				kind:           .infix
-				op:             .logical_or
-				children_start: or_start
-				children_count: 2
-			})
+			result = t.add_binary(result, cmp, Node{ kind: .infix, op: .logical_or })
 		}
 	}
 	return result
