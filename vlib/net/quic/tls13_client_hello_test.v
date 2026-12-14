@@ -383,5 +383,5 @@ fn test_build_client_hello_structure() {
 	assert list_len == 3
 	assert alpn_data[2] == 2 // protocol name length
 
-	assert alpn_data[3..5].bytestr() == 'h3'
+	assert alpn_data[3] == `h` && alpn_data[4] == `3`
 }

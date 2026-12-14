@@ -8,8 +8,22 @@ fn sent_frames_test_info(pn u64) SentPacketInfo {
 	}
 }
 
-fn sent_frames_test_texts(frames []&SentFrame) []string {
-	return frames.map(it.bytes.bytestr())
+fn sent_frames_match(frames []&SentFrame, expected []string) bool {
+	if frames.len != expected.len {
+		return false
+	}
+	for i, frame in frames {
+		text := expected[i]
+		if frame.bytes.len != text.len {
+			return false
+		}
+		for j, b in frame.bytes {
+			if b != text[j] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 fn sent_frames_test_frame(text string) &SentFrame {
@@ -42,9 +56,9 @@ fn test_lost_packets_queue_every_frame_once() {
 	lost := [sent_frames_test_info(4), sent_frames_test_info(5)]
 	s.on_lost(lost)
 	s.on_lost(lost)
-	assert sent_frames_test_texts(s.take_lost()) == ['a', 'b', 'c']
+	assert sent_frames_match(s.take_lost(), ['a', 'b', 'c'])
 	assert s.take_lost().len == 0
-	assert sent_frames_test_texts(s.oldest_unacked()) == ['d']
+	assert sent_frames_match(s.oldest_unacked(), ['d'])
 }
 
 // An acknowledged packet's frames are never sent again, for every packet of
@@ -70,7 +84,7 @@ fn test_a_frame_is_queued_when_its_last_copy_is_lost() {
 	s.lose_test_packet(1)
 	assert s.take_lost().len == 0, 'queued while a copy is in flight'
 	s.lose_test_packet(2)
-	assert sent_frames_test_texts(s.take_lost()) == ['copied']
+	assert sent_frames_match(s.take_lost(), ['copied'])
 }
 
 // Once any copy is acknowledged, losing the others queues nothing, and the
@@ -82,7 +96,7 @@ fn test_acknowledging_one_copy_ends_every_copy() {
 	s.record_test_frame(2, frame)
 	s.record_test_frame(3, sent_frames_test_frame('later'))
 	s.ack_test_packet(2)
-	assert sent_frames_test_texts(s.oldest_unacked()) == ['later']
+	assert sent_frames_match(s.oldest_unacked(), ['later'])
 	s.lose_test_packet(1)
 	assert s.take_lost().len == 0
 }
@@ -97,7 +111,7 @@ fn test_oldest_unacked_is_the_lowest_packet_number() {
 	s.record_test_frame(7, acked)
 	s.record_test_frame(12, sent_frames_test_frame('twelve'))
 	s.ack_test_packet(7)
-	assert sent_frames_test_texts(s.oldest_unacked()) == ['three']
+	assert sent_frames_match(s.oldest_unacked(), ['three'])
 }
 
 // A lower packet whose frames were all acknowledged in another one does not
@@ -109,7 +123,7 @@ fn test_oldest_unacked_skips_an_acknowledged_lower_packet() {
 	s.record_test_frame(3, acked)
 	s.record_test_frame(4, acked)
 	s.ack_test_packet(4)
-	assert sent_frames_test_texts(s.oldest_unacked()) == ['nine']
+	assert sent_frames_match(s.oldest_unacked(), ['nine'])
 }
 
 // Equal frames sent separately (a peer that asks for one retirement many
@@ -123,7 +137,7 @@ fn test_equal_lost_frames_are_queued_once() {
 	lost := [sent_frames_test_info(1), sent_frames_test_info(2)]
 	s.on_lost(lost)
 	s.lose_test_packet(3)
-	assert sent_frames_test_texts(s.take_lost()) == ['same', 'other']
+	assert sent_frames_match(s.take_lost(), ['same', 'other'])
 }
 
 // Every frame of an acknowledged packet is ended in its other copies.
@@ -160,7 +174,7 @@ fn test_lost_frames_with_colliding_hashes_are_queued() {
 			s.lose_test_packet(u64(want.len))
 		}
 	}
-	assert sent_frames_test_texts(s.take_lost()) == want
+	assert sent_frames_match(s.take_lost(), want)
 }
 
 // Frames come back in the order they were first lost, whatever their bytes.
@@ -175,7 +189,7 @@ fn test_lost_frames_keep_the_order_they_were_lost_in() {
 			want << text
 		}
 	}
-	assert sent_frames_test_texts(s.take_lost()) == want
+	assert sent_frames_match(s.take_lost(), want)
 }
 
 // Equal frames compare by position, since the C library's sort may reorder
