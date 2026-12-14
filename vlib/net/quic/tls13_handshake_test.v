@@ -320,8 +320,8 @@ fn concat_bytes(a []u8, b []u8) []u8 {
 // peer would need to see.
 
 fn test_process_encrypted_extensions_rejects_unoffered_alpn_selection() {
-	client_random := []u8{len: 32, init: 0x71}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
+	client_random := [32]u8{init: 0x71}
+	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -344,8 +344,8 @@ fn test_process_encrypted_extensions_rejects_unoffered_alpn_selection() {
 }
 
 fn test_process_encrypted_extensions_rejects_missing_alpn() {
-	client_random := []u8{len: 32, init: 0x72}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
+	client_random := [32]u8{init: 0x72}
+	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -381,8 +381,8 @@ fn test_process_encrypted_extensions_rejects_missing_alpn() {
 // instead of RFC 9001 §8.2's specifically-mandated `missing_extension`
 // alert (-> QUIC error 0x016d).
 fn test_process_encrypted_extensions_rejects_missing_quic_transport_parameters() {
-	client_random := []u8{len: 32, init: 0x73}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
+	client_random := [32]u8{init: 0x73}
+	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -419,8 +419,8 @@ fn test_process_encrypted_extensions_rejects_missing_quic_transport_parameters()
 // field independently and can't see this cross-field inconsistency; only
 // process_encrypted_extensions, which holds peer_initial_scid, can.
 fn test_process_encrypted_extensions_rejects_stateless_reset_token_with_zero_length_scid() {
-	client_random := []u8{len: 32, init: 0x74}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
+	client_random := [32]u8{init: 0x74}
+	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -441,8 +441,8 @@ fn test_process_encrypted_extensions_rejects_stateless_reset_token_with_zero_len
 }
 
 fn test_process_encrypted_extensions_rejects_preferred_address_with_zero_length_scid() {
-	client_random := []u8{len: 32, init: 0x75}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
+	client_random := [32]u8{init: 0x75}
+	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -466,8 +466,8 @@ fn test_process_encrypted_extensions_rejects_preferred_address_with_zero_length_
 }
 
 fn test_process_encrypted_extensions_rejects_original_dcid_mismatch() {
-	client_random := []u8{len: 32, init: 0x73}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
+	client_random := [32]u8{init: 0x73}
+	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -492,8 +492,8 @@ fn test_process_encrypted_extensions_rejects_original_dcid_mismatch() {
 }
 
 fn test_process_encrypted_extensions_rejects_unexpected_retry_source_connection_id() {
-	client_random := []u8{len: 32, init: 0x74}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
+	client_random := [32]u8{init: 0x74}
+	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -554,10 +554,10 @@ fn test_handshake_reaches_certificate_and_reports_the_known_trust_gap() {
 // for a real, different implementation) computes -- proving both sides
 // actually agree, not just that the client didn't crash.
 fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
-	client_random := []u8{len: 32, init: 0x11}
+	client_random := [32]u8{init: 0x11}
 	server_initial_scid := [u8(0xaa), 0xbb, 0xcc, 0xdd]
 
-	mut h, server, cert_err_msg := drive_to_certificate(client_random, server_initial_scid)!
+	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], server_initial_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -615,9 +615,9 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 // process_server_hello/process_encrypted_extensions fixes already in this
 // file, just for a third message type.
 fn test_process_certificate_verify_rejects_unoffered_algorithm() {
-	client_random := []u8{len: 32, init: 0x99}
+	client_random := [32]u8{init: 0x99}
 	server_initial_scid := [u8(5), 5, 5, 5]
-	mut h, server, cert_err_msg := drive_to_certificate(client_random, server_initial_scid)!
+	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], server_initial_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -879,9 +879,9 @@ fn test_process_server_hello_rejects_unoffered_cipher_suite() {
 }
 
 fn test_process_finished_rejects_bad_verify_data() {
-	client_random := []u8{len: 32, init: 0x77}
+	client_random := [32]u8{init: 0x77}
 	server_initial_scid := [u8(9), 8, 7, 6]
-	mut h, server, cert_err_msg := drive_to_certificate(client_random, server_initial_scid)!
+	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], server_initial_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
