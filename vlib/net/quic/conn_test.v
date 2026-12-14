@@ -278,20 +278,20 @@ fn conn_test_next_app_pn(c &QuicConn) u64 {
 // test-only, single-generation-only decrypt used purely to verify what
 // conn.v's outgoing path built.
 fn conn_test_decrypt_one_rtt(datagram []u8, dcid_len int, keys QuicPacketProtectionKeys) ![]QuicFrame {
-	mut packet := datagram.clone()
 	_, offset := parse_short_header(datagram, dcid_len)!
-	pn_length := unprotect_header(mut packet, offset, keys.hp, .short)!
+	// Only the header changes. Include the sample needed to unmask it and
+	// let unprotect_header report a truncated sample.
+	sample_end := offset + pn_max_length + header_protection_sample_size
+	end := if sample_end < datagram.len { sample_end } else { datagram.len }
+	mut prefix := datagram[..end].clone()
+	pn_length := unprotect_header(mut prefix, offset, keys.hp, .short)!
 	mut truncated := u64(0)
 	for i in 0 .. pn_length {
-		truncated = (truncated << 8) | u64(packet[offset + i])
+		truncated = (truncated << 8) | u64(prefix[offset + i])
 	}
 	full_pn := decode_packet_number(truncated, pn_length, none)!
-	header := packet[..offset + pn_length].clone()
-	// unsafe, not .clone(): mirrors conn.v's process_one_rtt_packet's own
-	// identical slice -- read-only pass into decrypt_packet_payload, no
-	// mutation of `packet` happens after this point.
-	ciphertext := unsafe { packet[offset + pn_length..] }
-	payload := decrypt_packet_payload(keys, full_pn, header, ciphertext)!
+	header_end := offset + pn_length
+	payload := decrypt_packet_payload(keys, full_pn, prefix[..header_end], datagram[header_end..])!
 	return parse_frames(payload)!
 }
 
