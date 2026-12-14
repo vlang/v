@@ -168,11 +168,20 @@ pub fn (mut r StreamReassembler) note_final_size(final_size u64) ! {
 	r.final_size = final_size
 }
 
+fn stream_data_covers(offset u64, data []u8, other_offset u64, other []u8) bool {
+	if other_offset < offset || other.len > data.len {
+		return false
+	}
+	start := other_offset - offset
+	return start <= u64(data.len - other.len) && data[start..start + u64(other.len)] == other
+}
+
 // add ingests one STREAM frame's (offset, data) into the reassembler.
 // Frames may arrive out of order; both immediately-contiguous and
 // out-of-order fragments are accepted and, for the latter, held until the
 // gap before them closes. Matching data fully covered by one pending
-// fragment uses no additional buffer space or fragment slot.
+// fragment uses no additional buffer space or fragment slot. A larger
+// retransmission replaces fully contained fragments with matching bytes.
 // The max_stream_buffered_bytes cap is enforced
 // against the UNCONSUMED window (received + pending), not the frame's wire
 // offset -- see append_or_validate for the received-side check and below
@@ -191,21 +200,33 @@ pub fn (mut r StreamReassembler) add(offset u64, data []u8) ! {
 	if offset <= r.consumed_len() {
 		r.append_or_validate(offset, data)!
 	} else {
+		mut covered := [max_stream_pending_fragments]bool{}
+		mut retained := 0
 		mut pending_bytes := u64(0)
-		for frag in r.pending {
-			if offset >= frag.offset && data.len <= frag.data.len {
-				start := offset - frag.offset
-				if start <= u64(frag.data.len - data.len) && frag.data[start..start + u64(data.len)] == data {
-					return
-				}
+		for i, frag in r.pending {
+			if stream_data_covers(frag.offset, frag.data, offset, data) {
+				return
 			}
+			if stream_data_covers(offset, data, frag.offset, frag.data) {
+				covered[i] = true
+				continue
+			}
+			retained++
 			pending_bytes += u64(frag.data.len)
 		}
-		if r.pending.len >= max_stream_pending_fragments {
+		if retained >= max_stream_pending_fragments {
 			return error('quic: STREAM has too many out-of-order fragments buffered (limit ${max_stream_pending_fragments})')
 		}
 		if pending_bytes + u64(data.len) > max_stream_buffered_bytes {
 			return error('quic: STREAM out-of-order data at offset ${offset} (length ${data.len}) would exceed the ${max_stream_buffered_bytes}-byte buffering limit for this stream')
+		}
+		// Keep the original queue intact until the replacement fits both limits.
+		if retained < r.pending.len {
+			for i := r.pending.len - 1; i >= 0; i-- {
+				if covered[i] {
+					r.pending.delete(i)
+				}
+			}
 		}
 		r.pending << StreamDataFragment{
 			offset: offset
