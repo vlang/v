@@ -1394,7 +1394,7 @@ fn (mut t Transformer) check_specialized_struct_field(field_id flat.NodeId, valu
 	}
 	actual_type := t.tc.parse_type(actual)
 	expected_type := t.tc.parse_type(expected)
-	if *actual_type !is types.Unknown && *expected_type !is types.Unknown
+	if actual_type !is types.Unknown && expected_type !is types.Unknown
 		&& !t.tc.expr_compatible(value_id, actual_type, expected_type) {
 		t.tc.record_transform_error(field_id, t.a.node(value_id).pos, 'cannot assign to field `${field_name}`: expected `${flat.source_type_name(expected)}`, not `${flat.source_type_name(actual)}`')
 	}
