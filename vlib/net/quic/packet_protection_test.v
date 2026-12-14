@@ -158,6 +158,11 @@ fn contains_subslice(haystack []u8, needle []u8) bool {
 	return false
 }
 
+const packet_test_initial_header = QuicLongHeader{
+	typ:     .initial
+	version: quic_v1
+}
+
 fn test_protect_packet_then_unprotect_packet_round_trips_long_header_all_pn_lengths() {
 	secret := rand.bytes(32)!
 	keys := derive_packet_protection_keys(secret)!
@@ -176,12 +181,10 @@ fn test_protect_packet_then_unprotect_packet_round_trips_long_header_all_pn_leng
 		packet_number := c[1]
 
 		h := QuicLongHeader{
-			typ:     .initial
-			version: quic_v1
-			dcid:    dcid
-			scid:    scid
-			token:   []u8{}
-			length:  u64(pn_length) + u64(payload.len) + 16 // + AEAD tag
+			...packet_test_initial_header
+			dcid:   dcid
+			scid:   scid
+			length: u64(pn_length) + u64(payload.len) + 16 // + AEAD tag
 		}
 		mut header := encode_long_header(h, 0, u8(pn_length - 1))!
 		append_packet_number(mut header, packet_number, pn_length)
@@ -242,12 +245,10 @@ fn test_unprotect_packet_rejects_tampered_ciphertext() {
 	packet_number := u64(7)
 
 	h := QuicLongHeader{
-		typ:     .initial
-		version: quic_v1
-		dcid:    dcid
-		scid:    scid
-		token:   []u8{}
-		length:  u64(pn_length) + u64(payload.len) + 16
+		...packet_test_initial_header
+		dcid:   dcid
+		scid:   scid
+		length: u64(pn_length) + u64(payload.len) + 16
 	}
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
 	append_packet_number(mut header, packet_number, pn_length)
@@ -277,12 +278,10 @@ fn test_unprotect_packet_rejects_wrong_direction_keys() {
 	packet_number := u64(9)
 
 	h := QuicLongHeader{
-		typ:     .initial
-		version: quic_v1
-		dcid:    dcid
-		scid:    scid
-		token:   []u8{}
-		length:  u64(pn_length) + u64(payload.len) + 16
+		...packet_test_initial_header
+		dcid:   dcid
+		scid:   scid
+		length: u64(pn_length) + u64(payload.len) + 16
 	}
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
 	append_packet_number(mut header, packet_number, pn_length)

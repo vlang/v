@@ -56,25 +56,17 @@ fn test_full_initial_round_trip_over_fake_transport() {
 	// exact value, and both the placeholder and final lengths fall
 	// comfortably within the same 2-byte class for any realistic
 	// ClientHello size) -- see pad_initial_payload's doc comment.
-	h_probe := QuicLongHeader{
+	mut h := QuicLongHeader{
 		typ:     .initial
 		version: quic_v1
 		dcid:    dcid
 		scid:    scid
-		token:   []u8{}
 		length:  u64(pn_length) + u64(payload.len) + 16 // + AEAD tag
 	}
-	header_probe := encode_long_header(h_probe, 0, u8(pn_length - 1))!
+	header_probe := encode_long_header(h, 0, u8(pn_length - 1))!
 	padded_payload := pad_initial_payload(payload, header_probe.len + pn_length, 16)
 
-	h := QuicLongHeader{
-		typ:     .initial
-		version: quic_v1
-		dcid:    dcid
-		scid:    scid
-		token:   []u8{}
-		length:  u64(pn_length) + u64(padded_payload.len) + 16
-	}
+	h.length = u64(pn_length) + u64(padded_payload.len) + 16
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
 	header << u8(packet_number >> 8)
 	header << u8(packet_number)
@@ -173,25 +165,17 @@ fn test_full_initial_round_trip_rejects_tampered_datagram() {
 	client_keys := derive_packet_protection_keys(secrets.client)!
 
 	pn_length := 2
-	h_probe := QuicLongHeader{
+	mut h := QuicLongHeader{
 		typ:     .initial
 		version: quic_v1
 		dcid:    dcid
 		scid:    scid
-		token:   []u8{}
 		length:  u64(pn_length) + u64(payload.len) + 16
 	}
-	header_probe := encode_long_header(h_probe, 0, u8(pn_length - 1))!
+	header_probe := encode_long_header(h, 0, u8(pn_length - 1))!
 	padded_payload := pad_initial_payload(payload, header_probe.len + pn_length, 16)
 
-	h := QuicLongHeader{
-		typ:     .initial
-		version: quic_v1
-		dcid:    dcid
-		scid:    scid
-		token:   []u8{}
-		length:  u64(pn_length) + u64(padded_payload.len) + 16
-	}
+	h.length = u64(pn_length) + u64(padded_payload.len) + 16
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
 	header << u8(0)
 	header << u8(0)
