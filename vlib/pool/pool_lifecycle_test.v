@@ -209,7 +209,7 @@ fn test_an_invalid_idle_connection_is_discarded_when_getting() {
 
 fn test_an_expired_connection_is_discarded_when_getting() {
 	mut src := &LifeSource{}
-	lifetime := 10 * time.millisecond
+	lifetime := time.minute
 	mut p := new_connection_pool(life_source(mut src), ConnectionPoolConfig{
 		max_conns:      4
 		min_idle_conns: 0
@@ -222,7 +222,10 @@ fn test_an_expired_connection_is_discarded_when_getting() {
 	}
 	c := p.get()!
 	p.put(c)!
-	time.sleep(2 * lifetime)
+	// Age the idle connection while the eviction worker cannot inspect it.
+	p.idle_pool_mutex.lock()
+	p.idle_pool[0].created_at = time.utc().add(-2 * lifetime)
+	p.idle_pool_mutex.unlock()
 
 	c2 := p.get()!
 	assert src.conns[0].closed == 1
