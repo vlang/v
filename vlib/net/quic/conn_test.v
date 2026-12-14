@@ -563,12 +563,9 @@ fn (c &QuicConn) handshake_completion_is_complete() bool {
 // Phase 9b: steady-state 1-RTT tests
 // -------------------------------------------------------------------------
 
-// test_stream_write_read_round_trip_over_fake_transport covers
-// open_stream/write_stream's OUTGOING path (verified by decrypting the
-// datagram conn.v itself built, using the same fake-server technique as
-// drive_to_established) and read_stream's INCOMING path (fed a real,
-// protected STREAM frame from the fake server).
-fn test_stream_write_read_round_trip_over_fake_transport() {
+// Check a client-initiated round trip over the fake transport, then track
+// receive status on independent streams over the same connection.
+fn test_stream_round_trip_and_receive_status() {
 	mut c, server_initial_scid, mut now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
@@ -611,6 +608,8 @@ fn test_stream_write_read_round_trip_over_fake_transport() {
 	assert got == conn_server_message
 	// A second read before any new data arrives returns nothing new.
 	assert c.read_stream(stream_id)!.len == 0
+
+	check_stream_recv_status(mut c, now + 10)!
 }
 
 // test_open_stream_respects_peer_max_streams_and_streams_blocked drives
@@ -1484,18 +1483,7 @@ fn test_write_stream_on_auto_created_sibling_stream_is_not_stuck() {
 // Phase 12a: stream_recv_status()
 // -----------------------------------------------------------------------
 
-// test_stream_recv_status_reports_all_three_terminal_states drives one
-// stream through open (a non-FIN STREAM frame) -> fin_received (a later
-// FIN-carrying STREAM frame) and a second, independent stream through
-// open -> reset_received (a bare RESET_STREAM), and confirms
-// stream_recv_status returns none for a stream ID this connection has
-// never seen and for a locally-initiated UNI stream (send-only on this
-// endpoint -- has_recv() is false).
-fn test_stream_recv_status_reports_all_three_terminal_states() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
+fn check_stream_recv_status(mut c QuicConn, now u64) ! {
 	assert c.stream_recv_status(1) == none // never seen at all
 
 	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
@@ -1524,10 +1512,10 @@ fn test_stream_recv_status_reports_all_three_terminal_states() {
 	reset := cid_test_send(mut c, reset_frame, now)!
 	assert reset.events.len == 1, reset.events.str()
 	assert reset.events[0].kind == .peer_stream_opened
-	assert reset.events[0].stream_id? == u64(5)
+	assert (reset.events[0].stream_id or { return error('missing stream ID') }) == u64(5)
 	reset_status := c.stream_recv_status(5) or { panic('expected a status for a known stream') }
 	assert reset_status.state == .reset_received
-	assert reset_status.reset_error? == u64(99)
+	assert (reset_status.reset_error or { return error('missing reset error') }) == u64(99)
 
 	// A locally-opened UNI stream has no receive side on this endpoint.
 	uni_id := c.open_stream(false)!
