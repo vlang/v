@@ -323,6 +323,20 @@ other file as incompatible with owned arguments. User functions with by-value st
 parameters consume owned strings, while supported standard APIs borrow arguments
 that cannot escape through their return values.
 
+Under `-ownership`, `sha256.sum` and `crc32.sum` borrow the same byte array without consuming it.
+
+```v
+import crypto.sha256
+import hash.crc32
+
+fn main() {
+	data := [u8(97), 98, 99]
+	assert sha256.sum(data).len == 32
+	assert crc32.sum(data) == 0x352441c2
+	assert data.len == 3
+}
+```
+
 ## Is it worth turning on
 
 - **Yes** when a long-lived string is passed through several layers and a
