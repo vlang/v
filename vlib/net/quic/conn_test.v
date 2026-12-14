@@ -486,14 +486,8 @@ fn drive_to_handshake_done(own_params QuicTransportParameters, peer_params QuicT
 	return c, hs_done_datagram, now
 }
 
-// test_dial_produces_a_valid_padded_initial_datagram checks dial()'s own
-// contract in isolation, independent of the much larger fake-transport
-// tests below: a freshly dialed connection is .handshaking, and its first
-// outgoing datagram meets RFC 9000 §14.1's 1200-byte floor (the same
-// property initial_exchange_test.v already proves for build_client_hello +
-// manual packet construction -- this test proves dial()'s OWN composition
-// of that same pipeline produces the same result).
-fn test_dial_produces_a_valid_padded_initial_datagram() {
+// Check the padded Initial datagram from dial itself (RFC 9000 §14.1).
+fn test_dial_and_key_discard_recovery() {
 	mut c, dg := dial(DialParams{
 		server_name:          'example.com'
 		ca_bundle_pem:        conn_test_cert_pem
@@ -507,6 +501,46 @@ fn test_dial_produces_a_valid_padded_initial_datagram() {
 	assert c.state() == .handshaking
 	assert c.negotiated_alpn() == none
 	assert c.role() == .client
+	assert c.congestion_control.bytes_in_flight > 0, 'the ClientHello is in flight'
+
+	// Key discard clears the packet number space and resets recovery
+	// (RFC 9001 §4.9, RFC 9002 §6.4 and Appendix A.11).
+	assert c.loss_detection.timer_set_at == 0
+	c.handshake_keys_client = c.initial_keys_client
+
+	c.loss_detection.pto_count = 2
+	c.initial_received.insert(0)
+	c.initial_ack_eliciting_pending = true
+	c.pending_initial_crypto = c.client_hello
+	c.discard_initial_keys(u64(10))
+	assert c.initial_keys_discarded
+	assert c.congestion_control.bytes_in_flight == 0
+	assert c.loss_detection.initial.sent_packets.len == 0
+	assert c.loss_detection.pto_count == 0
+	assert c.loss_detection.timer_set_at == 10
+	assert c.initial_received.is_empty()
+	assert c.pn_spaces.initial.next_send_pn == 0
+	assert !c.initial_ack_eliciting_pending
+	assert c.pending_initial_crypto == none
+	mut r := PollResult{}
+	c.drain_outgoing(u64(20), mut r)!
+	assert r.outgoing.len == 0, 'an Initial packet was sent after the Initial keys were discarded'
+
+	// Handshake confirmation discards the Handshake keys.
+	c.pn_spaces.handshake.next_send_pn = 4
+	c.handshake_received.insert(0)
+	c.handshake_ack_eliciting_pending = true
+	c.pending_handshake_crypto = [u8(1), 2, 3]
+	mut result := PollResult{}
+	c.on_handshake_confirmed(u64(7000), mut result)
+	assert c.handshake_keys_discarded
+	assert c.loss_detection.timer_set_at == 7000, 'the Handshake key discard did not reset the timer at 7000'
+	assert c.handshake_received.is_empty()
+	assert c.pn_spaces.handshake.next_send_pn == 0
+	assert !c.handshake_ack_eliciting_pending
+	assert c.pending_handshake_crypto == none
+	c.drain_outgoing(u64(7010), mut result)!
+	assert result.outgoing.len == 0, 'a Handshake packet was sent after the Handshake keys were discarded'
 }
 
 // test_full_handshake_reaches_confirmed_over_fake_transport is Phase 9a's
@@ -1635,27 +1669,6 @@ fn ack_test_largest_sent_pn(c &QuicConn) u64 {
 		}
 	}
 	return largest
-}
-
-// RFC 9002 §6.4: "The sender MUST discard all recovery state associated with
-// those packets and MUST remove them from the count of bytes in flight."
-// Appendix A.11 also resets pto_count.
-fn test_discarding_initial_keys_removes_their_bytes_in_flight() {
-	mut c, _ := dial(DialParams{
-		server_name:          'example.com'
-		ca_bundle_pem:        conn_test_cert_pem
-		alpn_protocols:       ['h3']
-		transport_parameters: QuicTransportParameters{}
-	}, u64(0))!
-	defer {
-		c.handshake.free()
-	}
-	assert c.congestion_control.bytes_in_flight > 0, 'the ClientHello is in flight'
-	c.loss_detection.pto_count = 2
-	c.discard_initial_keys(u64(0))
-	assert c.congestion_control.bytes_in_flight == 0
-	assert c.loss_detection.initial.sent_packets.len == 0
-	assert c.loss_detection.pto_count == 0
 }
 
 // RFC 9002 §6.3: "Clients that receive a Retry packet reset congestion
@@ -4316,45 +4329,4 @@ fn test_path_challenges_beyond_the_cap_are_dropped() {
 		}), u64(10), mut r)!
 	}
 	assert c.pending_path_responses.len == max_pending_path_responses
-}
-
-// Each key discard clears its packet number space and restarts loss
-// detection (RFC 9001 §4.9, RFC 9002 §6.4 and Appendix A.11).
-fn test_key_discard_clears_packet_spaces_and_restarts_loss_detection() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	assert c.loss_detection.timer_set_at == 0
-	c.handshake_keys_client = c.initial_keys_client
-
-	c.initial_received.insert(0)
-	c.initial_ack_eliciting_pending = true
-	c.pending_initial_crypto = c.client_hello
-	c.discard_initial_keys(u64(10))
-	assert c.initial_keys_discarded
-	assert c.loss_detection.timer_set_at == 10
-	assert c.initial_received.is_empty()
-	assert c.pn_spaces.initial.next_send_pn == 0
-	assert !c.initial_ack_eliciting_pending
-	assert c.pending_initial_crypto == none
-	mut r := PollResult{}
-	c.drain_outgoing(u64(20), mut r)!
-	assert r.outgoing.len == 0, 'an Initial packet was sent after the Initial keys were discarded'
-
-	// Handshake confirmation discards the Handshake keys.
-	c.pn_spaces.handshake.next_send_pn = 4
-	c.handshake_received.insert(0)
-	c.handshake_ack_eliciting_pending = true
-	c.pending_handshake_crypto = [u8(1), 2, 3]
-	mut result := PollResult{}
-	c.on_handshake_confirmed(u64(7000), mut result)
-	assert c.handshake_keys_discarded
-	assert c.loss_detection.timer_set_at == 7000, 'the Handshake key discard did not reset the timer at 7000'
-	assert c.handshake_received.is_empty()
-	assert c.pn_spaces.handshake.next_send_pn == 0
-	assert !c.handshake_ack_eliciting_pending
-	assert c.pending_handshake_crypto == none
-	c.drain_outgoing(u64(7010), mut result)!
-	assert result.outgoing.len == 0, 'a Handshake packet was sent after the Handshake keys were discarded'
 }
