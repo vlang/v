@@ -44,14 +44,15 @@ fn test_parse_frame_handshake_done() {
 }
 
 fn test_parse_frame_crypto_round_trip() {
-	data := [u8(0xde), 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03]!
-	encoded := encode_crypto_frame(1234, data[..])!
+	input := [u8(0xde), 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03]!
+	data := input[..]
+	encoded := encode_crypto_frame(1234, data)!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
 	match frame {
 		CryptoFrame {
 			assert frame.offset == 1234
-			assert frame.data == data[..]
+			assert frame.data == data
 		}
 		else {
 			assert false, 'expected a CryptoFrame'
@@ -300,8 +301,9 @@ fn test_parse_frame_rejects_empty_buffer() {
 }
 
 fn test_parse_frames_multiple_in_sequence() {
-	data := [u8(0xaa), 0xbb]!
-	crypto := encode_crypto_frame(0, data[..])!
+	input := [u8(0xaa), 0xbb]!
+	data := input[..]
+	crypto := encode_crypto_frame(0, data)!
 	mut buf := []u8{len: 2, cap: 3 + crypto.len} // 2 bytes of PADDING
 	buf << u8(0x01) // PING
 	buf << crypto
@@ -328,7 +330,7 @@ fn test_parse_frames_multiple_in_sequence() {
 	match frame2 {
 		CryptoFrame {
 			assert frame2.offset == 0
-			assert frame2.data == data[..]
+			assert frame2.data == data
 		}
 		else {
 			assert false, 'expected frames[2] to be CryptoFrame'
@@ -447,8 +449,9 @@ fn test_scaled_ack_delay_micros() {
 }
 
 fn test_stream_frame_round_trip_implicit_offset_and_length() {
-	data := [u8(1), 2, 3, 4, 5]!
-	encoded := encode_stream_frame(4, 0, data[..], false, true)!
+	input := [u8(1), 2, 3, 4, 5]!
+	data := input[..]
+	encoded := encode_stream_frame(4, 0, data, false, true)!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
 	match frame {
@@ -456,7 +459,7 @@ fn test_stream_frame_round_trip_implicit_offset_and_length() {
 			assert frame.stream_id == 4
 			assert frame.offset == 0
 			assert frame.fin == false
-			assert frame.data == data[..]
+			assert frame.data == data
 		}
 		else {
 			assert false, 'expected a StreamFrame'
@@ -465,8 +468,9 @@ fn test_stream_frame_round_trip_implicit_offset_and_length() {
 }
 
 fn test_stream_frame_with_explicit_offset_and_fin() {
-	data := [u8(9), 8, 7]!
-	encoded := encode_stream_frame(8, 200, data[..], true, true)!
+	input := [u8(9), 8, 7]!
+	data := input[..]
+	encoded := encode_stream_frame(8, 200, data, true, true)!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
 	match frame {
@@ -474,7 +478,7 @@ fn test_stream_frame_with_explicit_offset_and_fin() {
 			assert frame.stream_id == 8
 			assert frame.offset == 200
 			assert frame.fin == true
-			assert frame.data == data[..]
+			assert frame.data == data
 		}
 		else {
 			assert false, 'expected a StreamFrame'
@@ -487,8 +491,9 @@ fn test_stream_frame_without_length_consumes_rest_of_buffer_and_ends_packet() {
 	// packet (RFC 9000 §19.8) -- confirm parse_frames correctly treats it
 	// as consuming everything remaining, ending the loop cleanly rather
 	// than erroring or leaving bytes unconsumed.
-	data := [u8(0xaa), 0xbb, 0xcc, 0xdd]!
-	stream := encode_stream_frame(0, 0, data[..], false, false)!
+	input := [u8(0xaa), 0xbb, 0xcc, 0xdd]!
+	data := input[..]
+	stream := encode_stream_frame(0, 0, data, false, false)!
 	mut buf := []u8{cap: 1 + stream.len}
 	buf << u8(0x01) // PING first
 	buf << stream
@@ -505,7 +510,7 @@ fn test_stream_frame_without_length_consumes_rest_of_buffer_and_ends_packet() {
 	frame1 := frames[1]
 	match frame1 {
 		StreamFrame {
-			assert frame1.data == data[..]
+			assert frame1.data == data
 		}
 		else {
 			assert false, 'expected frames[1] to be StreamFrame'
@@ -766,11 +771,12 @@ fn frame_test_expect_encoding_error(buf []u8, what string) {
 }
 
 fn test_new_token_frame_round_trip_and_rejections() {
-	token := [u8(0xaa), 0xbb, 0xcc]!
-	encoded := encode_new_token_frame(token[..])!
+	input := [u8(0xaa), 0xbb, 0xcc]!
+	token := input[..]
+	encoded := encode_new_token_frame(token)!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
-	assert (frame as NewTokenFrame).token == token[..]
+	assert (frame as NewTokenFrame).token == token
 	// Every truncation point, and an empty token (RFC 9000 §19.7).
 	for cut in 1 .. encoded.len {
 		frame_test_expect_encoding_error(encoded[..cut], 'NEW_TOKEN truncated to ${cut}')
@@ -782,14 +788,15 @@ fn test_new_token_frame_round_trip_and_rejections() {
 }
 
 fn test_new_connection_id_frame_round_trip_and_rejections() {
-	cid := [u8(1), 2, 3, 4, 5, 6, 7, 8]!
+	input := [u8(1), 2, 3, 4, 5, 6, 7, 8]!
+	cid := input[..]
 	token := []u8{len: 16, init: u8(index + 0x40)}
-	encoded := encode_new_connection_id_frame(5, 3, cid[..], token)!
+	encoded := encode_new_connection_id_frame(5, 3, cid, token)!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
 	f := frame as NewConnectionIdFrame
 	assert f.sequence_number == 5 && f.retire_prior_to == 3
-	assert f.connection_id == cid[..] && f.stateless_reset_token == token
+	assert f.connection_id == cid && f.stateless_reset_token == token
 	for cut in 1 .. encoded.len {
 		frame_test_expect_encoding_error(encoded[..cut], 'NEW_CONNECTION_ID truncated to ${cut}')
 	}
@@ -805,13 +812,13 @@ fn test_new_connection_id_frame_round_trip_and_rejections() {
 	long << token
 	frame_test_expect_encoding_error(long, 'NEW_CONNECTION_ID 21-byte connection ID')
 	// The encoder enforces the same rules.
-	if _ := encode_new_connection_id_frame(1, 2, cid[..], token) {
+	if _ := encode_new_connection_id_frame(1, 2, cid, token) {
 		assert false, 'encoder accepted retire_prior_to > sequence_number'
 	}
 	if _ := encode_new_connection_id_frame(1, 0, []u8{}, token) {
 		assert false, 'encoder accepted an empty connection ID'
 	}
-	if _ := encode_new_connection_id_frame(1, 0, cid[..], token[..15]) {
+	if _ := encode_new_connection_id_frame(1, 0, cid, token[..15]) {
 		assert false, 'encoder accepted a 15-byte reset token'
 	}
 }
@@ -827,14 +834,15 @@ fn test_retire_connection_id_frame_round_trip_and_rejections() {
 }
 
 fn test_path_frames_round_trip_and_rejections() {
-	data := [u8(9), 8, 7, 6, 5, 4, 3, 2]!
-	challenge := encode_path_challenge_frame(data[..])!
-	response := encode_path_response_frame(data[..])!
+	input := [u8(9), 8, 7, 6, 5, 4, 3, 2]!
+	data := input[..]
+	challenge := encode_path_challenge_frame(data)!
+	response := encode_path_response_frame(data)!
 	cf, cn := parse_frame(challenge)!
 	rf, rn := parse_frame(response)!
 	assert cn == 9 && rn == 9
-	assert (cf as PathChallengeFrame).data == data[..]
-	assert (rf as PathResponseFrame).data == data[..]
+	assert (cf as PathChallengeFrame).data == data
+	assert (rf as PathResponseFrame).data == data
 	for cut in 1 .. 9 {
 		frame_test_expect_encoding_error(challenge[..cut], 'PATH_CHALLENGE truncated to ${cut}')
 		frame_test_expect_encoding_error(response[..cut], 'PATH_RESPONSE truncated to ${cut}')

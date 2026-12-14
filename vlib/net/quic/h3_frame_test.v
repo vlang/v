@@ -18,12 +18,13 @@ fn test_data_frame_roundtrip() {
 }
 
 fn test_headers_frame_roundtrip() {
-	blob := [u8(0xaa), 0xbb, 0xcc]!
-	encoded := encode_headers_frame(blob[..])!
+	input := [u8(0xaa), 0xbb, 0xcc]!
+	blob := input[..]
+	encoded := encode_headers_frame(blob)!
 	frame := decode_h3_frame_payload(h3_frame_headers, encoded[2..])!
 	match frame {
 		HeadersFrame {
-			assert frame.encoded_field_section == blob[..]
+			assert frame.encoded_field_section == blob
 		}
 		else {
 			assert false, 'expected HeadersFrame'
@@ -99,13 +100,14 @@ fn test_push_promise_frame_decode_only() {
 	// build the payload by hand to exercise the decode path a client still
 	// needs when RECEIVING one from a server.
 	mut payload := encode_varint(77)! // push id
-	field_section := [u8(0xde), 0xad, 0xbe, 0xef]!
-	payload << field_section[..]
+	input := [u8(0xde), 0xad, 0xbe, 0xef]!
+	field_section := input[..]
+	payload << field_section
 	frame := decode_h3_frame_payload(h3_frame_push_promise, payload)!
 	match frame {
 		PushPromiseFrame {
 			assert frame.push_id == 77
-			assert frame.encoded_field_section == field_section[..]
+			assert frame.encoded_field_section == field_section
 		}
 		else {
 			assert false, 'expected PushPromiseFrame'
