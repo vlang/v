@@ -3971,6 +3971,22 @@ fn test_unvalidated_probe_space_follows_role_and_keys() {
 	// Discarded keys no longer qualify for a Handshake probe.
 	c.handshake_keys_discarded = true
 	assert c.unvalidated_probe_space()? == .initial
+
+	// Once the Initial is acknowledged, only the anti-deadlock probe
+	// remains eligible. Draining must suppress it (RFC 9000 §10.2).
+	anti_deadlock_test_ack(mut c, .initial)
+	assert c.congestion_control.bytes_in_flight == 0
+	assert c.unvalidated_probe_space()? == .initial
+	c.enter_draining(u64(2000))
+	closing := c.closing_deadline or {
+		assert false, 'draining set no closing deadline'
+		return
+	}
+	got := c.compute_next_timeout() or {
+		assert false, 'no deadline while draining'
+		return
+	}
+	assert got == closing, 'draining with nothing in flight returned ${got}, not the closing deadline ${closing}'
 }
 
 // HANDSHAKE_DONE lost, Handshake ACK received: the client has a 1-RTT
@@ -4020,23 +4036,6 @@ fn test_one_rtt_pto_starts_at_handshake_confirmation() {
 // A draining endpoint sends no probes (RFC 9000 §10.2). Only the idle
 // and closing deadlines compete while draining.
 fn test_draining_ignores_probes_and_uses_earliest_deadline() {
-	// Nothing in flight and no Handshake ACK yet: the anti-deadlock case.
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	anti_deadlock_test_ack(mut c, .initial)
-	c.enter_draining(u64(2000))
-	closing := c.closing_deadline or {
-		assert false, 'draining set no closing deadline'
-		return
-	}
-	got := c.compute_next_timeout() or {
-		assert false, 'no deadline while draining'
-		return
-	}
-	assert got == closing, 'draining with nothing in flight returned ${got}, not the closing deadline ${closing}'
-
 	// With the ClientHello in flight, the initial PTO (333 + 4 * 166.5 ms)
 	// comes before the 60 s idle deadline.
 	mut d := anti_deadlock_test_dial()!
