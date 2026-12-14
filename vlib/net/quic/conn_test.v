@@ -1937,17 +1937,17 @@ fn test_retire_prior_to_switches_dcid_and_retires_late_ids() {
 	assert c.state == .draining
 }
 
-// The same sequence and connection ID with a different stateless reset token
-// is not a retransmission either (RFC 9000 §19.15).
-fn test_new_connection_id_same_sequence_different_token_is_protocol_violation() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	r1 := cid_test_send(mut c, cid_test_original_frame, now)!
-	assert cid_test_close_code(r1) == none
-	r2 := cid_test_send(mut c, cid_test_new_connection_id(1, 0, cid_test_original_id, cid_test_token(6)), now)!
-	assert cid_test_close_code(r2)? == 0x0a
+// Changing only the stateless reset token of a known connection ID is
+// a protocol violation, even on a retransmission (RFC 9000 §19.15).
+fn check_conflicting_reset_token(mut c QuicConn, now u64) ! {
+	assert c.dcid_sequence == 1
+	spare := cid_test_new_connection_id(2, 1, cid_test_original_id, cid_test_token(5))
+	accepted := cid_test_send(mut c, spare, now)!
+	assert cid_test_close_code(accepted) == none
+	assert 2 in c.peer_cids
+	conflict := cid_test_new_connection_id(2, 1, cid_test_original_id, cid_test_token(6))
+	rejected := cid_test_send(mut c, conflict, now)!
+	assert (cid_test_close_code(rejected) or { u64(0) }) == 0x0a
 }
 
 // RFC 9000 §8.2.2: a PATH_CHALLENGE MUST be answered with a PATH_RESPONSE
@@ -2663,6 +2663,11 @@ fn test_frame_retransmission_and_probe_ack_in_every_space() {
 		assert event_test_frames(mut c, space, again)!.len == 0, '${space}'
 
 		check_probe_copy_ack(mut c, space, want, later)!
+		if space == .application_data {
+			// With the retirement of sequence 0 acknowledged, add a spare
+			// alongside sequence 1 and check its retransmission.
+			check_conflicting_reset_token(mut c, later)!
+		}
 	}
 }
 
