@@ -1584,6 +1584,22 @@ fn main() {
 	assert vfmt('logical_and_lifetime_twice', out) == out
 }
 
+fn test_formatter_preserves_modified_and_grouped_double_reference_fields() {
+	fields := ['pub value', 'mut value', 'pub mut value', 'pub module_mut value',
+		'x, y', 'pub mut x, y', 'pub: x, y']
+	for i, field in fields {
+		source := "struct Holder['a] {\n\t${field} &&'a int\n\tlabel string = '+'\n}\n"
+		name := 'modified_double_reference_${i}'
+		assert reparse_diagnostics(name, source, 'ownership') == 0, source
+		out := vfmt(name, source)
+		last_field := if field.contains(',') { 'y' } else { 'value' }
+		assert out.replace(' ', '').replace('\t', '').contains("${last_field}&&'aint"), out
+		assert out.contains("'+'"), out
+		assert reparse_diagnostics(name + '_formatted', out, 'ownership') == 0, out
+		assert vfmt(name + '_twice', out) == out
+	}
+}
+
 fn test_formatter_preserves_lifetimes_inside_interpolation() {
 	source := 'struct Slot[\'a] {\n\tvalue int\n}\n\nfn main() {\n\tprintln("prefix \${Slot[\'a]{value: 7}.value} suffix")\n}\n'
 	assert reparse_diagnostics('lifetime_interpolation_source', source, 'ownership') == 0

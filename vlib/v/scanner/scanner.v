@@ -983,6 +983,56 @@ fn (s &Scanner) lifetime_member(before int) bool {
 	return s.member_depth == 1 && (before <= s.member_boundary || s.src[before] == `:`)
 }
 
+// lifetime_field recognizes a field name after a member boundary, including
+// inline access modifiers, attributes and grouped names. A comma in a call or
+// a name after an initializer's '=' is not a field declaration.
+fn (s &Scanner) lifetime_field(name_start int) bool {
+	if s.member_depth != 1 || s.member_group_depth != 0 { return false }
+	if s.lifetime_before(name_start) <= s.member_boundary { return true }
+	// Reuse the lexer for the prefix so comments and attribute literals cannot
+	// masquerade as commas, modifiers or closing brackets.
+	mut look := new_scanner(s.pref, .skip_interpolation)
+	look.init(s.file, s.src)
+	look.offset = s.member_boundary + 1
+	look.lifetime_probe = true
+	mut tok := look.scan()
+	for look.pos < name_start {
+		if tok == .attribute {
+			mut depth := 1
+			for depth > 0 {
+				tok = look.scan()
+				if tok == .eof || look.pos >= name_start { return false }
+				if tok in [.attribute, .lsbr] {
+					depth++
+				} else if tok == .rsbr {
+					depth--
+				}
+			}
+			tok = look.scan()
+			continue
+		}
+		if tok !in [.key_pub, .key_mut, .key_volatile, .key_global, .key_module] { break }
+		// Keywords can also be field names, for example `mut, y int`.
+		mut next := look
+		if next.scan() == .comma { break }
+		was_pub := tok == .key_pub
+		tok = look.scan()
+		if was_pub && tok == .name && look.lit == 'module_mut' {
+			tok = look.scan()
+		}
+		if tok == .colon {
+			tok = look.scan()
+		}
+	}
+	// Only a comma-separated list of names can precede the candidate.
+	for tok == .name || tok.is_keyword() {
+		if look.pos == name_start { return look.diagnostics.len == 0 }
+		if look.pos > name_start || look.scan() != .comma { return false }
+		tok = look.scan()
+	}
+	return false
+}
+
 fn (s &Scanner) lifetime_declaration(opening int, parameters bool) bool {
 	mut i := s.lifetime_before(opening)
 	for i >= 0 {
@@ -1077,8 +1127,8 @@ fn (s &Scanner) lifetime_reference_type(left int) bool {
 		// In `p && 'a ...`, p may also be the left operand of logical AND.
 		// Give declared fields and parameters priority over a possible string.
 		if s.src[left] != `&` || left == 0 || s.src[left - 1] != `&` { return true }
+		if s.lifetime_field(start) { return true }
 		prev = s.lifetime_before(start)
-		if s.lifetime_member(prev) { return true }
 	}
 	if prev < 0 || s.src[prev] !in [`(`, `,`] { return false }
 	// C declarations and function types may have unnamed parameters.

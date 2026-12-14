@@ -526,6 +526,85 @@ interface Reader {
 	}
 }
 
+fn test_double_reference_lifetimes_on_modified_and_grouped_fields() {
+	fields := [
+		"pub value",
+		"mut value",
+		"pub mut value",
+		"pub module_mut value",
+		"pub volatile value",
+		"pub @[tag: 'a] b'] value",
+		"x, y",
+		"x, /* field */ y",
+		"x,\n y",
+		"pub mut x, y",
+		"pub: x, y",
+		"mut, y",
+	]
+	for is_fmt in [false, true] {
+		defines := if is_fmt { []string{} } else { ['ownership'] }
+		for mode in [Mode.normal, .scan_comments, .skip_interpolation] {
+			for field in fields {
+				// Keep the operator literal immediately after each tested field.
+				source := "struct Holder['a] {\n\t${field} &&'a int\n\tlabel string = '+'\n}\n"
+				mut files := token.FileSet.new()
+				mut file := files.add_file('modified_member_lifetimes.v', source.len)
+				file.index_lines(source)
+				mut lexer := new_scanner(&pref.Preferences{
+					is_fmt: is_fmt
+					user_defines: defines
+				}, mode)
+				lexer.init(file, source)
+				mut lifetimes := []string{}
+				mut strings := []string{}
+				for {
+					tok := lexer.scan()
+					match tok {
+						.lifetime { lifetimes << lexer.lit }
+						.string { strings << lexer.lit }
+						.eof { break }
+						else {}
+					}
+				}
+				assert lexer.diagnostics.len == 0, '${field}: ${lexer.diagnostics}'
+				assert lifetimes == ["'a", "'a"], '${field}: ${lifetimes}'
+				assert strings.last() == "'+'", '${field}: ${strings}'
+			}
+		}
+	}
+}
+
+fn test_field_prefixes_do_not_give_initializer_operands_lifetime_priority() {
+	fields := [
+		"pub active bool = enabled && 'a b'.contains('b')",
+		"pub mut active bool = accepts(first, second && 'a b'.contains('b'))",
+		"active bool = (yes()\n && 'a b'.contains('b'))",
+	]
+	for is_fmt in [false, true] {
+		defines := if is_fmt { []string{} } else { ['ownership'] }
+		for field in fields {
+			source := "struct Holder {\n\t${field}\n\tlabel string = '+'\n}\n"
+			mut files := token.FileSet.new()
+			mut file := files.add_file('modified_member_defaults.v', source.len)
+			file.index_lines(source)
+			mut lexer := new_scanner(&pref.Preferences{
+				is_fmt: is_fmt
+				user_defines: defines
+			}, .normal)
+			lexer.init(file, source)
+			mut strings := []string{}
+			for {
+				tok := lexer.scan()
+				assert tok != .lifetime, '${field}: ${lexer.lit}'
+				if tok == .string { strings << lexer.lit }
+				if tok == .eof { break }
+			}
+			assert lexer.diagnostics.len == 0, '${field}: ${lexer.diagnostics}'
+			assert strings == ["'a b'", "'b'", "'+'"], '${field}: ${strings}'
+		}
+	}
+}
+
 fn test_named_lifetimes_in_expressions() {
 	for source, expected in {
 		"x := Box['a, 'b]{}":                       ["'a", "'b"]

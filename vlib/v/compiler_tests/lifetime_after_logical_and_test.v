@@ -77,6 +77,21 @@ struct Holder['a] {
 	label string = '+'
 }
 
+struct PublicHolder['a] {
+	pub value &&'a int
+	label string = '+'
+}
+
+struct GroupedHolder['a] {
+	x, y &&'a int
+	label string = '+'
+}
+
+struct PublicGroupedHolder['a] {
+	pub mut x, y &&'a int
+	label string = '+'
+}
+
 interface Reader {
 	first() int
 	second['a](p &'a int) &'a int
