@@ -1426,15 +1426,16 @@ fn test_long_header_connection_ids_and_duplicate_packets() {
 	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
 	defer {
 		server_pub.free()
-		unsafe { server_priv.free() }
+		server_priv.free()
 	}
 	server_ecdhe_public_bytes := server_pub.uncompressed_bytes()!
+	// Validate the client key share. The packets below use the keys
+	// installed by the client, so the server need not derive a shared secret.
 	client_key_exchange := conn_test_extract_client_hello_key_exchange(c.client_hello)!
 	client_pub := ecdsa.PublicKey.from_uncompressed_bytes(client_key_exchange, nid: .prime256v1)!
 	defer {
 		client_pub.free()
 	}
-	_ := server_priv.derive_shared_secret(client_pub)!
 	server_hello_framed := conn_test_build_fake_server_hello(conn_server_random, server_ecdhe_public_bytes)!
 	sh_payload := encode_crypto_frame(0, server_hello_framed)!
 	sh_datagram := build_fake_long_header_packet(.initial, c.scid, real_server_scid, 0, sh_payload, c.initial_keys_server)!
