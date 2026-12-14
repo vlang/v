@@ -2216,6 +2216,16 @@ fn test_path_challenge_is_answered_and_path_response_ignored() {
 	assert cid_test_close_code(r2) == none
 	retire_test_check(c, r2.outgoing, []u64{}, 0)!
 	assert c.state == .established
+
+	// A second challenge must get its own padded echo exactly once.
+	// The following PING must not trigger another copy.
+	challenge := [u8(0x1a), 8, 7, 6, 5, 4, 3, 2, 1]
+	reply := cid_test_send(mut c, challenge, now)!
+	cid_test_check_path_response(c, reply.outgoing, challenge[1..])!
+	ping := cid_test_send(mut c, ack_test_ping, now)!
+	assert cid_test_close_code(ping) == none
+	retire_test_check(c, ping.outgoing, []u64{}, 0)!
+	assert c.state == .established
 }
 
 // RFC 9000 §19.16: this endpoint only ever issued connection ID sequence 0
@@ -2365,20 +2375,6 @@ fn test_zero_length_preferred_address_cid_is_not_tracked() {
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert 1 !in c.peer_cids, 'a zero-length preferred_address connection ID was tracked'
-}
-
-// RFC 9000 §8.2.2: a datagram carrying PATH_RESPONSE MUST be expanded to at
-// least 1200 bytes, and a queued response is sent exactly once.
-fn test_path_response_datagram_is_padded_and_sent_once() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	challenge := [u8(0x1a), 8, 7, 6, 5, 4, 3, 2, 1]
-	result := cid_test_send(mut c, challenge, now)!
-	cid_test_check_path_response(c, result.outgoing, challenge[1..])!
-	ping := cid_test_send(mut c, ack_test_ping, now)!
-	retire_test_check(c, ping.outgoing, []u64{}, 0)!
 }
 
 // RFC 9000 §19.15: with the active set full, an increased Retire Prior To
