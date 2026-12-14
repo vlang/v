@@ -250,7 +250,7 @@ fn test_integration_error_status_over_tls_h2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
@@ -276,7 +276,7 @@ fn test_integration_unknown_procedure_over_tls_h2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
