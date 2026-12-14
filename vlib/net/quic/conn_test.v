@@ -581,7 +581,9 @@ fn (c &QuicConn) handshake_completion_is_complete() bool {
 // Check a client-initiated round trip over the fake transport, then track
 // receive status on independent streams over the same connection.
 fn test_stream_round_trip_and_receive_status() {
-	mut c, server_initial_scid, mut now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	mut own := generous_transport_params()
+	own.initial_max_stream_data_uni = 1000
+	mut c, server_initial_scid, mut now := drive_to_established(own, generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
@@ -624,7 +626,13 @@ fn test_stream_round_trip_and_receive_status() {
 	// A second read before any new data arrives returns nothing new.
 	assert c.read_stream(stream_id)!.len == 0
 
-	check_stream_recv_status(mut c, now + 10)!
+	now += 10
+	check_stream_recv_status(mut c, now)!
+
+	// Clear earlier frames so the probe can only repeat the send-only stream.
+	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
+	assert c.app_sent_frames.in_flight.len == 0
+	check_local_unidirectional_stream_recovery(mut c, now)!
 }
 
 // test_open_stream_respects_peer_max_streams_and_streams_blocked drives
@@ -1558,10 +1566,6 @@ fn check_stream_recv_status(mut c QuicConn, now u64) ! {
 	reset_status := c.stream_recv_status(5) or { panic('expected a status for a known stream') }
 	assert reset_status.state == .reset_received
 	assert (reset_status.reset_error or { return error('missing reset error') }) == u64(99)
-
-	// A locally-opened UNI stream has no receive side on this endpoint.
-	uni_id := c.open_stream(false)!
-	assert c.stream_recv_status(uni_id) == none
 }
 
 // ack_test_ping is a PING padded with PADDING so the packet carries the
@@ -3796,25 +3800,22 @@ fn test_probe_leaves_out_every_obsolete_frame_of_a_packet() {
 	assert probe[0] == 'STREAM ${ids[1]} 0 b true'
 }
 
-// A local unidirectional stream has no receive half. Even with a nonzero
-// receive limit, sending MAX_STREAM_DATA would cause a STREAM_STATE_ERROR.
-fn test_local_unidirectional_stream_gets_no_stream_limit() {
-	check_local_unidirectional_stream_recovery(1000)!
-}
-
 // A zero receive limit must not interfere with sending or recovering data.
 fn test_local_unidirectional_stream_survives_loss_and_probe() {
-	check_local_unidirectional_stream_recovery(0)!
-}
-
-fn check_local_unidirectional_stream_recovery(initial u64) ! {
 	mut own := generous_transport_params()
-	own.initial_max_stream_data_uni = initial
+	own.initial_max_stream_data_uni = 0
 	mut c, _, now := drive_to_established(own, generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
+	check_local_unidirectional_stream_recovery(mut c, now)!
+}
+
+// A local unidirectional stream has no receive half. Even with a nonzero
+// receive limit, sending MAX_STREAM_DATA would cause a STREAM_STATE_ERROR.
+fn check_local_unidirectional_stream_recovery(mut c QuicConn, now u64) ! {
 	id := c.open_stream(false)!
+	assert c.stream_recv_status(id) == none
 	c.write_stream(id, conn_one_way_message, true)!
 	sent := event_test_frames(mut c, .application_data, c.poll(none, now)!)!
 	assert sent == ['STREAM ${id} 0 one way true']
