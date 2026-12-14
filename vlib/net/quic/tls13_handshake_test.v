@@ -328,58 +328,32 @@ fn concat_bytes(a []u8, b []u8) []u8 {
 	return out
 }
 
-// The four tests below are regression tests for Codex findings on
-// vlang/v#27680 (pullrequestreview-4781706846): process_encrypted_extensions
-// previously never checked ALPN at all, and never validated
-// original_destination_connection_id/retry_source_connection_id (RFC 9000
-// §7.3's anti-tampering authentication). Each drives a real client through
-// ServerHello via drive_to_wait_encrypted_extensions, then supplies a
-// deliberately-defective EncryptedExtensions and asserts BOTH the specific
-// rejection reason AND the QUIC CONNECTION_CLOSE error code a conforming
-// peer would need to see.
-
-fn test_process_encrypted_extensions_rejects_unoffered_alpn_selection() {
-	client_random := []u8{len: 32, init: 0x71}
-	mut h := drive_to_wait_encrypted_extensions(client_random)!
+// RFC 9001 §8.1: missing ALPN and a valid selection the client did not
+// offer both require no_application_protocol (regression for #27680).
+fn test_process_encrypted_extensions_rejects_unoffered_and_missing_alpn() {
+	mut h := drive_to_wait_encrypted_extensions(client_random_73)!
 	defer {
 		h.free()
 	}
-	server_initial_scid := []u8{len: 4, init: 1}
-	// The server selects "h2" -- a real protocol, just not one this client
-	// offered (['h3']) -- distinguishing "malformed ALPN" from "valid but
-	// unoffered selection".
-	ee_framed := build_fake_encrypted_extensions_with_alpn(QuicTransportParameters{
-		initial_source_connection_id:       server_initial_scid
+	before := h.transcript_hash()
+	params := QuicTransportParameters{
+		initial_source_connection_id:       handshake_server_scid
 		original_destination_connection_id: client_original_dcid
-	}, handshake_h2_ext)!
-	ee_msg, _ := parse_handshake_message(ee_framed)!
-	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none) or {
-		assert err.msg().contains('h2')
-		assert err.code() == int(tls_alert_to_quic_error(.no_application_protocol))
-		return
 	}
-	assert false, 'expected an error for a server ALPN selection this client did not offer'
-}
-
-fn test_process_encrypted_extensions_rejects_missing_alpn() {
-	client_random := []u8{len: 32, init: 0x72}
-	mut h := drive_to_wait_encrypted_extensions(client_random)!
-	defer {
-		h.free()
+	for alpn in [handshake_h2_ext, []u8{}] {
+		framed := build_fake_encrypted_extensions_with_alpn(params, alpn)!
+		msg, _ := parse_handshake_message(framed)!
+		h.process_encrypted_extensions(msg, framed, handshake_server_scid, client_original_dcid, none) or {
+			expected := if alpn.len == 0 { 'alpn' } else { 'h2' }
+			assert err.msg().contains(expected), err.msg()
+			assert err.code() == int(tls_alert_to_quic_error(.no_application_protocol))
+			assert h.state() == .wait_encrypted_extensions
+			assert h.negotiated_alpn() == none
+			assert h.transcript_hash() == before
+			continue
+		}
+		assert false, 'accepted invalid ALPN extension ${alpn}'
 	}
-	server_initial_scid := []u8{len: 4, init: 2}
-	// Omit ALPN while retaining valid QUIC transport parameters (RFC 9001 §8.1).
-	ee_framed := build_fake_encrypted_extensions_with_alpn(QuicTransportParameters{
-		initial_source_connection_id:       server_initial_scid
-		original_destination_connection_id: client_original_dcid
-	}, []u8{})!
-	ee_msg, _ := parse_handshake_message(ee_framed)!
-	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none) or {
-		assert err.msg().contains('alpn')
-		assert err.code() == int(tls_alert_to_quic_error(.no_application_protocol))
-		return
-	}
-	assert false, 'expected an error for EncryptedExtensions missing the alpn extension'
 }
 
 // test_process_encrypted_extensions_rejects_missing_quic_transport_parameters
