@@ -65,8 +65,7 @@ fn (mut t Transformer) lower_immediate_string_slice(node flat.Node) flat.NodeId 
 
 fn (mut t Transformer) lower_immediate_string_slice_comparison(id flat.NodeId, node flat.Node) ?flat.NodeId {
 	if node.op !in [.eq, .ne] || node.children_count != 2 { return none }
-	lhs := t.a.child(&node, 0)
-	rhs := t.a.child(&node, 1)
+	lhs, rhs := t.operands(&node)
 	lhs_literal := t.a.nodes[int(t.unwrap_parens(lhs))].kind == .string_literal
 	rhs_literal := t.a.nodes[int(t.unwrap_parens(rhs))].kind == .string_literal
 	if !lhs_literal && !rhs_literal { return none }
@@ -92,7 +91,7 @@ fn (mut t Transformer) lower_immediate_string_slice_comparison(id flat.NodeId, n
 
 fn (mut t Transformer) lower_immediate_string_slice_write(id flat.NodeId, node flat.Node) ?flat.NodeId {
 	if node.children_count != 2 { return none }
-	callee := t.a.nodes[int(t.a.child(&node, 0))]
+	callee := t.child_value(&node, 0)
 	if callee.kind != .selector || callee.value != 'write_string' || callee.children_count != 1 {
 		return none
 	}

@@ -28,7 +28,7 @@ fn (mut t Transformer) prepare_autofree_independent_return_fns() {
 
 fn (mut t Transformer) autofree_independent_call_storage(id flat.NodeId, visiting []flat.NodeId) bool {
 	if isnil(t.tc) || !t.valid_node_id(id) || visiting.len >= 24 { return false }
-	call := t.a.nodes[int(id)]
+	call := t.node_value(id)
 	if call.kind != .call || call.children_count == 0 { return false }
 	name := t.tc.resolved_call_name(id) or {
 		if spec := t.generic_call_spec_cache[int(id)] {
@@ -63,7 +63,7 @@ fn (mut t Transformer) autofree_function_has_independent_storage(declaration fla
 		|| visiting.len >= 24 || declaration in visiting {
 		return false
 	}
-	fn_node := t.a.nodes[int(declaration)]
+	fn_node := t.node_value(declaration)
 	if fn_node.kind != .fn_decl { return false }
 	mut returns := []flat.NodeId{}
 	for i in 0 .. fn_node.children_count {
@@ -146,7 +146,7 @@ fn (t &Transformer) autofree_clone_storage_type_is_independent(expected types.Ty
 
 fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, expected u32, visiting []flat.NodeId, depth int) bool {
 	if !t.valid_node_id(id) || depth >= 48 || expected == 0 { return false }
-	node := t.a.nodes[int(id)]
+	node := t.node_value(id)
 	mut typ := types.unalias_type(t.tc.parse_type(expected))
 	if typ is types.Unknown || t.generic_arg_is_unresolved(expected) { return false }
 	if typ is types.OptionType || typ is types.ResultType {
@@ -235,7 +235,7 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, ex
 			mut has_init := false
 			for i in 0 .. node.children_count {
 				child_id := t.a.child(&node, i)
-				child := t.a.nodes[int(child_id)]
+				child := t.node_value(child_id)
 				if node.kind == .array_init && child.kind == .field_init {
 					if child.value in ['len', 'cap'] { continue }
 					if child.value != 'init' || child.children_count != 1 { return false }

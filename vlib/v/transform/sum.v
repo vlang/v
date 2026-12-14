@@ -1371,7 +1371,7 @@ fn (mut t Transformer) transform_as_expr(id flat.NodeId, node flat.Node) flat.No
 	}
 	mut expr_id := t.a.child(&node, 0)
 	mut unchecked_optional_unwrap := false
-	expr_node := t.a.nodes[int(expr_id)]
+	expr_node := t.node_value(expr_id)
 	if expr_node.kind == .or_expr && expr_node.value == '?' && expr_node.children_count > 0 {
 		source_id := t.a.child(&expr_node, 0)
 		mut source_type := t.raw_expr_type_without_smartcast(source_id)
@@ -1815,7 +1815,7 @@ fn (t &Transformer) single_pointer_sum_nil_variant(expr_id flat.NodeId, sum_name
 
 // sum_nil_expr_type retains scalar literal types beneath an expected sum type.
 fn (t &Transformer) sum_nil_expr_type(id flat.NodeId) u32 {
-	node := t.a.nodes[int(id)]
+	node := t.node_value(id)
 	if node.kind == .int_literal { return flat.source_type_int }
 	// An explicit cast keeps its scalar/pointer identity even if expected-type
 	// propagation annotated the node with the surrounding sum type.
@@ -1832,7 +1832,7 @@ fn (t &Transformer) sum_nil_expr_type(id flat.NodeId) u32 {
 }
 
 fn (mut t Transformer) sum_storage_value(id flat.NodeId, sum_name u32, variants []u32) ?flat.NodeId {
-	node := t.a.nodes[int(id)]
+	node := t.node_value(id)
 	raw_type := t.raw_expr_type_without_smartcast(id)
 	mut source_type := t.normalize_type_alias(raw_type)
 	base := t.trim_all_pointer_type(source_type)
@@ -1877,7 +1877,7 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id flat.NodeId, target_s
 	if storage := t.sum_storage_value(expr_id, resolved_sum_source_id_6, variants) {
 		return storage
 	}
-	expr := t.a.nodes[int(expr_id)]
+	expr := t.node_value(expr_id)
 	if expr.kind == .paren && expr.children_count == 1 {
 		return t.wrap_sum_value_with_storage(t.a.child(&expr, 0), target_sum_id, storage_boundary)
 	}
@@ -2163,7 +2163,7 @@ fn (mut t Transformer) make_default_sum_value(typ_id u32) ?flat.NodeId {
 	variant_source_id := variants_source_ids_3[0]
 
 	mut value := t.zero_value_for_type(variant_source_id)
-	value_node := t.a.nodes[int(value)]
+	value_node := t.node_value(value)
 	if value_node.kind == .struct_init && value_node.children_count == 0 {
 		// A sum's default variant is a real zero-initialized V value, including
 		// defaults declared on the variant's fields. The synthetic empty literal is

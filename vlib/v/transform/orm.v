@@ -212,8 +212,7 @@ fn (mut t Transformer) transform_multi_sql_expr(stmts []SqlTransformStmt, db_exp
 fn (mut t Transformer) transform_sql_aggregate_or_expr(_id flat.NodeId, node flat.Node) ?flat.NodeId {
 	if node.value != '!' || node.children_count < 1 { return none }
 	expr_id := t.a.child(&node, 0)
-	if !t.valid_node_id(expr_id) { return none }
-	expr_node := t.a.nodes[int(expr_id)]
+	expr_node := t.checked_node(expr_id) or { return none }
 	info := t.sql_node_aggregate_result_info(expr_node) or { return none }
 	aggregate_value := t.lower_or_expr_to_temp(_id, node)
 	t.mark_fn_used_name('orm.AggregateValue.${info.method}')
@@ -1598,7 +1597,7 @@ fn (mut t Transformer) sql_value_call_expr(callee_name string, args []string, ty
 // SQL calls are created after checking, so they have no checker-selected method.
 // Select an alias's declared or inherited method before builtin collection lowering.
 fn (mut t Transformer) sql_transform_value_call(call flat.NodeId) flat.NodeId {
-	node := t.a.nodes[int(call)]
+	node := t.node_value(call)
 	mut alias_return := t.raw_call_decl_return_type(call, node) or { u32(0) }
 	if !isnil(t.tc) {
 		if ret := t.tc.fn_ret_types[t.resolve_call_name(node)] {
@@ -1663,13 +1662,13 @@ fn (mut t Transformer) sql_transform_value_call(call flat.NodeId) flat.NodeId {
 // lowering builds is typed with the alias-normalized element (`[]string` for `Names`), which
 // would select the array's builtin method instead of the method of the declared alias.
 fn (t &Transformer) sql_indexed_element_type(receiver flat.NodeId) ?u32 {
-	node := t.a.nodes[int(receiver)]
+	node := t.node_value(receiver)
 	if node.kind != .index || node.children_count < 2 || node.value == 'range' { return none }
 	mut base_id := t.a.child(&node, 0)
 	for t.a.nodes[int(base_id)].kind == .paren && t.a.nodes[int(base_id)].children_count > 0 {
 		base_id = t.a.child(t.a.nodes[int(base_id)], 0)
 	}
-	base := t.a.nodes[int(base_id)]
+	base := t.node_value(base_id)
 	mut raw_id := u32(0)
 	if base.kind == .ident {
 		raw_id = t.raw_var_type(base.value)

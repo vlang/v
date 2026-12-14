@@ -52,7 +52,7 @@ fn (t &Transformer) autofree_projection_is_container_length(id flat.NodeId) bool
 
 fn (mut t Transformer) replace_autofree_projection_root(id flat.NodeId, root flat.NodeId, owner flat.NodeId) flat.NodeId {
 	if id == root { return owner }
-	node := t.a.nodes[int(id)]
+	node := t.node_value(id)
 	child := t.replace_autofree_projection_root(t.a.child(&node, 0), root, owner)
 	return t.copy_node_with_children(node, [child])
 }
@@ -108,8 +108,7 @@ fn (mut t Transformer) materialize_autofree_projection_borrow(id flat.NodeId, mu
 
 fn (mut t Transformer) lower_autofree_projection_comparison(id flat.NodeId, node flat.Node) ?flat.NodeId {
 	if node.children_count != 2 || node.op !in [.eq, .ne, .lt, .gt, .le, .ge] { return none }
-	left := t.a.child(&node, 0)
-	right := t.a.child(&node, 1)
+	left, right := t.operands(&node)
 	for operand in [left, right] {
 		match t.tc.resolve_type(operand) {
 			types.String, types.Primitive, types.Char, types.Rune, types.ISize, types.USize {}

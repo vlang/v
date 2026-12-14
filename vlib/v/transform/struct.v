@@ -45,7 +45,7 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 	// declared before the struct initializer too.
 	mut last_hoisting_field := -1
 	for i in 0 .. node.children_count {
-		child := t.a.nodes[int(t.a.child(&node, i))]
+		child := t.child_value(&node, i)
 		if child.kind == .field_init && child.children_count > 0
 			&& (t.operand_hoists_value_branch(t.a.child(&child, 0))
 				|| t.operand_spills_ordered_operands(t.a.child(&child, 0))) {
@@ -54,10 +54,10 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 	}
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
-		child := t.a.nodes[int(child_id)]
+		child := t.node_value(child_id)
 		if child.kind == .field_init && child.children_count > 0 {
 			val_id := t.a.child(&child, 0)
-			val_node := t.a.nodes[int(val_id)]
+			val_node := t.node_value(val_id)
 			mut field_name := if child.value.len > 0 {
 				child.value
 			} else if i < info.fields.len {
@@ -330,8 +330,7 @@ struct PromotedStructDefaultMerge {
 }
 
 fn (mut t Transformer) clone_promoted_default_in_decl_scope(id flat.NodeId, module_name string, file string) flat.NodeId {
-	if !t.valid_node_id(id) { return id }
-	node := t.a.nodes[int(id)]
+	node := t.checked_node(id) or { return id }
 	if node.kind in [.ident, .selector] {
 		name := t.expr_key(id)
 		if name.len > 0 {
@@ -391,20 +390,20 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id flat.NodeId, defaul
 			init: init_id
 		}
 	}
-	default_init := t.a.nodes[int(default_id)]
+	default_init := t.node_value(default_id)
 	if default_init.kind != .struct_init {
 		return PromotedStructDefaultMerge{
 			init:         t.materialize_promoted_struct_default(init_id, default_id, struct_type_id)
 			materialized: true
 		}
 	}
-	init := t.a.nodes[int(init_id)]
+	init := t.node_value(init_id)
 	mut provided := map[string]flat.NodeId{}
 	mut merged_provided := map[string]flat.NodeId{}
 	info := t.lookup_struct_info(struct_type_id) or { StructInfo{} }
 	for i in 0 .. init.children_count {
 		field_id := t.a.child(&init, i)
-		field := t.a.nodes[int(field_id)]
+		field := t.node_value(field_id)
 		field_name := if field.value.len > 0 {
 			field.value
 		} else if i < info.fields.len {
@@ -424,7 +423,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id flat.NodeId, defaul
 	}
 	for i in 0 .. default_init.children_count {
 		field_id := t.a.child(&default_init, i)
-		field := t.a.nodes[int(field_id)]
+		field := t.node_value(field_id)
 		field_name := if field.value.len > 0 {
 			field.value
 		} else if i < info.fields.len {
@@ -434,15 +433,15 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id flat.NodeId, defaul
 		}
 		if field_name.len == 0 { continue }
 		if provided_id := provided[field_name] {
-			provided_field := t.a.nodes[int(provided_id)]
+			provided_field := t.node_value(provided_id)
 			if field.kind == .field_init && field.children_count > 0
 				&& provided_field.kind == .field_init && provided_field.children_count > 0 {
 				// A promoted child initializer is partial; recursively retain fields from
 				// the parent aggregate's declared struct-literal default.
 				default_value_id := t.a.child(&field, 0)
 				provided_value_id := t.a.child(&provided_field, 0)
-				default_value := t.a.nodes[int(default_value_id)]
-				provided_value := t.a.nodes[int(provided_value_id)]
+				default_value := t.node_value(default_value_id)
+				provided_value := t.node_value(provided_value_id)
 				if default_value.kind == .struct_init && provided_value.kind == .struct_init {
 					field_type_source_id := t.lookup_struct_field_type(struct_type_id, field_name) or {
 						field.typ
@@ -481,7 +480,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id flat.NodeId, defaul
 			}
 			decl_value_id := t.clone_promoted_default_in_decl_scope(default_value_id, info.module,
 				t.cur_file)
-			default_value := t.a.nodes[int(decl_value_id)]
+			default_value := t.node_value(decl_value_id)
 			enum_field_type_source_id_2 := t.enum_type_name_for_expected(field_type_source_id_2, info.module)
 			new_value := if default_value.kind == .enum_val && enum_field_type_source_id_2 != 0 {
 				t.transform_enum_shorthand(decl_value_id, default_value, enum_field_type_source_id_2)
@@ -520,7 +519,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id flat.NodeId, defaul
 	t.a.children << missing_defaults
 	for i in 0 .. init.children_count {
 		field_id := t.a.child(&init, i)
-		field := t.a.nodes[int(field_id)]
+		field := t.node_value(field_id)
 		field_name := if field.value.len > 0 {
 			field.value
 		} else if i < info.fields.len {
@@ -536,7 +535,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id flat.NodeId, defaul
 }
 
 fn (mut t Transformer) materialize_promoted_struct_default(init_id flat.NodeId, default_id flat.NodeId, struct_type_id u32) flat.NodeId {
-	init := t.a.nodes[int(init_id)]
+	init := t.node_value(init_id)
 	if init.kind != .struct_init { return init_id }
 	info := t.lookup_struct_info(struct_type_id) or { return init_id }
 	old_module := t.cur_module
@@ -544,7 +543,7 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id flat.NodeId, 
 	if info.module.len > 0 {
 		t.cur_module = info.module
 	}
-	default_node := t.a.nodes[int(default_id)]
+	default_node := t.node_value(default_id)
 	if source_file := t.a.source_files[default_node.pos.id] {
 		t.cur_file = source_file.name
 		if !isnil(t.tc) {
@@ -640,7 +639,7 @@ fn (mut t Transformer) transform_struct_children(id flat.NodeId, node flat.Node)
 	mut field_ids := []flat.NodeId{}
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
-		child := t.a.nodes[int(child_id)]
+		child := t.node_value(child_id)
 		if child.kind == .field_init && child.children_count > 0 {
 			val_id := t.a.child(&child, 0)
 			new_val := t.transform_expr(val_id)
@@ -758,8 +757,7 @@ fn (t &Transformer) struct_default_expr_needs_lowering(id flat.NodeId) bool {
 }
 
 fn (t &Transformer) struct_default_expr_needs_lowering_with_seen(id flat.NodeId, mut visited map[u32]bool) bool {
-	if !t.valid_node_id(id) { return false }
-	node := t.a.nodes[int(id)]
+	node := t.checked_node(id) or { return false }
 	if node.kind == .call && node.children_count > 0 {
 		callee := t.a.child_node(&node, 0)
 		if callee.kind == .selector && callee.value == 'sorted' { return true }
@@ -824,7 +822,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 	t.drain_pending(mut prelude)
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
-		child := t.a.nodes[int(child_id)]
+		child := t.node_value(child_id)
 		if child.kind == .field_init {
 			provided[child.value] = true
 		}
@@ -881,7 +879,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 	if imported_decl {
 		for field in info.fields {
 			if field.name in provided || int(field.default_expr) < 0 { continue }
-			default_node := t.a.nodes[int(field.default_expr)]
+			default_node := t.node_value(field.default_expr)
 			if default_node.kind in [.fn_literal, .lambda_expr] {
 				has_missing_callable_default = true
 				break
@@ -914,7 +912,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 		field_type_source_id_2 := t.lookup_struct_field_type(node.source_value_id(), field.name) or { field.typ }
 
 		default_id := t.specialize_struct_default_expr(resolved_node_type_source_id, missing_defaults[field.name])
-		default_node := t.a.nodes[int(default_id)]
+		default_node := t.node_value(default_id)
 		if source_file := t.a.source_files[default_node.pos.id] {
 			t.cur_file = source_file.name
 		}
@@ -1366,7 +1364,7 @@ fn (mut t Transformer) check_specialized_struct_field(field_id flat.NodeId, valu
 fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat.NodeId {
 	if node.kind != .assoc || node.children_count == 0 { return id }
 	base_id := t.a.child(&node, 0)
-	base_node := t.a.nodes[int(base_id)]
+	base_node := t.node_value(base_id)
 	mut base_type := u32(0)
 	if base_node.kind == .ident {
 		base_type = t.var_type(base_node.value)
@@ -1474,7 +1472,7 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 		// Every target field is copied or supplied explicitly. Do not evaluate
 		// defaults that the following assignments would overwrite.
 		prelude << t.make_staging_value_decl(tmp_name, assoc_type)
-		init := t.a.nodes[int(init_base)]
+		init := t.node_value(init_base)
 		for i in 0 .. init.children_count {
 			field := t.a.child_node(&init, i)
 			prelude << t.make_assign(t.make_selector(t.make_ident(tmp_name), field.value, field.typ),
@@ -1486,10 +1484,10 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 
 	for i in 1 .. node.children_count {
 		field_id := t.a.child(&node, i)
-		field := t.a.nodes[int(field_id)]
+		field := t.node_value(field_id)
 		if field.kind != .field_init || field.children_count == 0 { continue }
 		value_id := t.a.child(&field, 0)
-		value_node := t.a.nodes[int(value_id)]
+		value_node := t.node_value(value_id)
 		field_type_id := field_types[field.value] or { u32(0) }
 		field_type_source_id_3 := field_type_id
 		field_type_shape := flat.source_type_shape(field_type_source_id_3)
@@ -1554,7 +1552,7 @@ fn (t &Transformer) assoc_replacement_retains_field(id flat.NodeId, field_key st
 		|| t.autofree_call_returns_fresh_owned(id) {
 		return false
 	}
-	node := t.a.nodes[int(id)]
+	node := t.node_value(id)
 	if node.kind in [.string_literal, .string_interp] { return false }
 	key := t.expr_key(id)
 	if key.len > 0 {
@@ -1613,7 +1611,7 @@ fn (mut t Transformer) assoc_mapped_base_init(base flat.NodeId, base_type_id u32
 fn (mut t Transformer) transform_amp_assoc_expr_for_type(_id flat.NodeId, node flat.Node, target_type_id u32) ?flat.NodeId {
 	if node.kind != .prefix || node.op != .amp || node.children_count != 1 { return none }
 	child_id := t.a.child(&node, 0)
-	child := t.a.nodes[int(child_id)]
+	child := t.node_value(child_id)
 	if child.kind != .assoc { return none }
 	value := t.transform_assoc_expr(child_id, child)
 	mut value_type := t.node_type(value)

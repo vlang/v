@@ -86,8 +86,7 @@ fn (mut t Transformer) named_variant_str(expr flat.NodeId, variant_id u32, is_re
 // demangle_named_variant_literal makes a type name string literal, such as the
 // result of `typeof(x).name`, spell a sum type variant as `Expr.Count`.
 fn (mut t Transformer) demangle_named_variant_literal(id flat.NodeId) flat.NodeId {
-	if !t.valid_node_id(id) { return id }
-	node := t.a.nodes[int(id)]
+	node := t.checked_node(id) or { return id }
 	if node.kind == .string_literal && flat.is_named_variant_type_name(node.value) {
 		return t.make_string_literal(flat.demangle_named_variants(node.value))
 	}

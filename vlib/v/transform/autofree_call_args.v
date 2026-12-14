@@ -302,7 +302,7 @@ fn (mut t Transformer) autofree_call_literal_value_is_fresh(id flat.NodeId, expe
 	if depth > 64 || !t.valid_node_id(id) { return false }
 	typ := types.unalias_type(expected)
 	if typ is types.Unknown || t.generic_arg_is_unresolved(typ.source_type_id()) { return false }
-	node := t.a.nodes[int(id)]
+	node := t.node_value(id)
 	if node.kind in [.paren, .expr_stmt] {
 		return node.children_count == 1
 			&& t.autofree_call_literal_value_is_fresh(t.a.child(&node, 0), expected, depth + 1)
@@ -334,7 +334,7 @@ fn (mut t Transformer) autofree_call_literal_value_is_fresh(id flat.NodeId, expe
 			mut has_init := false
 			for i in 0 .. node.children_count {
 				child_id := t.a.child(&node, i)
-				child := t.a.nodes[int(child_id)]
+				child := t.node_value(child_id)
 				if child.kind == .field_init {
 					if node.kind != .array_init || child.children_count != 1 { return false }
 					if child.value in ['len', 'cap'] { continue }
