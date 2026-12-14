@@ -142,12 +142,9 @@ fn test_settings_frame_roundtrip_and_preserves_order() {
 }
 
 fn test_settings_frame_rejects_duplicate_identifier() {
-	mut payload := []u8{cap: 6}
-	payload << u8(0x06)
-	payload << encode_varint(100)!
-	payload << u8(0x06) // same identifier again
-	payload << encode_varint(200)!
-	if _ := decode_h3_frame_payload(h3_frame_settings, payload) {
+	// Setting 0x06 appears twice with the two-byte varints for 100 and 200.
+	payload := [u8(0x06), 0x40, 0x64, 0x06, 0x40, 0xc8]!
+	if _ := decode_h3_frame_payload(h3_frame_settings, payload[..]) {
 		assert false, 'expected an error for a duplicate identifier'
 	} else {
 		assert err.code() == int(H3ErrorCode.settings_error)
@@ -341,13 +338,9 @@ fn test_h3_frame_decoder_huge_declared_length_with_insufficient_bytes_does_not_p
 	// caught before first compile: a declared Length near the varint max
 	// (2^62-1) with only a few real bytes buffered must report "not ready
 	// yet", never panic or misreport readiness via a truncated `int` cast.
-	mut buf := []u8{cap: 1 + 8 + 3}
-	buf << u8(h3_frame_data) // frame type
-	buf << encode_varint(max_varint)! // Length = 2^62-1
-	buf << data_frame_payload[..3] // far short of that many payload bytes
-
+	buf := [u8(h3_frame_data), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2, 3]!
 	mut d := new_h3_frame_decoder()
-	d.push(buf)
+	d.push(buf[..])
 	result := d.next()!
 	assert result.has_frame == false
 	assert d.pending_len() == buf.len
