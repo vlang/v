@@ -1965,6 +1965,8 @@ fn test_http_handler_mounts_on_existing_server() {
 	})
 	assert not_found.status_code == 404
 
+	ready := chan bool{}
+	cancel := chan bool{cap: 1}
 	mut host := &http.Server{
 		addr:                 '127.0.0.1:0'
 		handler:              MountedHostHandler{
@@ -1972,9 +1974,32 @@ fn test_http_handler_mounts_on_existing_server() {
 		}
 		accept_timeout:       100 * time.millisecond
 		show_startup_message: false
+		on_running:           fn [ready, cancel] (mut srv http.Server) {
+			select {
+				ready <- true {
+				}
+				_ := <-cancel {
+					srv.stop()
+				}
+			}
+		}
 	}
 	host_thread := spawn host.listen_and_serve()
-	host.wait_till_running(max_retries: 200, retry_period_ms: 10)!
+	select {
+		_ := <-ready {
+		}
+		2 * time.second {
+			// Stop a late host before it enters the accept loop.
+			cancel <- true
+			host_thread.wait()
+			assert false, 'HTTP host did not start'
+			return
+		}
+	}
+	defer {
+		host.close()
+		host_thread.wait()
+	}
 	url := 'http://${host.addr}/mcp'
 
 	session_id, mut header := http_initialize(url)!
@@ -2004,9 +2029,6 @@ fn test_http_handler_mounts_on_existing_server() {
 		data:   '{}'
 	)!
 	assert missing.status_code == 404
-
-	host.close()
-	host_thread.wait()
 }
 
 // StdioLines feeds a stdio transport one line per read, and ends its input when
