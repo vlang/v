@@ -542,6 +542,12 @@ fn test_full_handshake_reaches_confirmed_over_fake_transport() {
 	assert c.app_read_keys != none
 	assert c.initial_keys_discarded
 	assert c.handshake_keys_discarded
+
+	// The fake server never acknowledges the Initial or Handshake packets.
+	// After confirmation only 1-RTT packets can count as in flight (RFC 9002 §6.4).
+	assert c.loss_detection.initial.sent_packets.len == 0
+	assert c.loss_detection.handshake.sent_packets.len == 0
+	assert c.congestion_control.bytes_in_flight == ack_test_in_flight_bytes(c.loss_detection.application_data)
 }
 
 // handshake_completion_is_complete is a tiny same-module accessor so tests
@@ -1800,20 +1806,6 @@ fn test_discarding_initial_keys_removes_their_bytes_in_flight() {
 	assert c.congestion_control.bytes_in_flight == 0
 	assert c.loss_detection.initial.sent_packets.len == 0
 	assert c.loss_detection.pto_count == 0
-}
-
-// After the handshake both long-header spaces are discarded, so only 1-RTT
-// packets may still count toward bytes in flight. The fake server never
-// acknowledges the client's Initial or Handshake packets, which is exactly
-// the case RFC 9002 §6.4 covers.
-fn test_established_connection_counts_only_one_rtt_packets_in_flight() {
-	mut c, _, _ := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	assert c.initial_keys_discarded && c.handshake_keys_discarded
-	assert c.loss_detection.handshake.sent_packets.len == 0
-	assert c.congestion_control.bytes_in_flight == ack_test_in_flight_bytes(c.loss_detection.application_data)
 }
 
 // RFC 9002 §6.3: "Clients that receive a Retry packet reset congestion
