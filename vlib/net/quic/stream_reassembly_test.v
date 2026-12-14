@@ -4,7 +4,7 @@ const stream_hello = 'hello'.bytes()
 const stream_world = 'world'.bytes()
 const stream_hello_world = 'helloworld'.bytes()
 const stream_hello_space_world = 'hello world'.bytes()
-const final_size_fragment = [u8(1), 2, 3, 4]!
+const final_size_fragment = [u8(1), 2, 3, 4]
 
 fn test_stream_reassembler_in_order() {
 	mut r := new_stream_reassembler()
@@ -43,10 +43,10 @@ fn test_stream_reassembler_rejects_mismatched_overlap() {
 
 fn test_stream_reassembler_rejects_mismatch_between_two_pending_fragments() {
 	mut r := new_stream_reassembler()
-	first := [4]u8{init: 0x41}
-	second := [4]u8{init: 0x42}
-	r.add(10, first[..])!
-	r.add(12, second[..])!
+	first := []u8{len: 4, init: 0x41}
+	second := []u8{len: 4, init: 0x42}
+	r.add(10, first)!
+	r.add(12, second)!
 	r.add(0, '0123456789'.bytes()) or {
 		assert err.msg().contains('retransmission mismatch')
 		return
@@ -221,7 +221,7 @@ fn test_stream_reassembler_rejects_final_size_conflicting_with_pending_fragment(
 fn test_stream_reassembler_add_rejects_data_beyond_known_final_size() {
 	mut r := new_stream_reassembler()
 	r.note_final_size(10)!
-	r.add(8, final_size_fragment[..]) or {
+	r.add(8, final_size_fragment) or {
 		assert err.msg().contains('FINAL_SIZE_ERROR')
 		return
 	}

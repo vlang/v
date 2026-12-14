@@ -51,10 +51,10 @@ fn test_encode_prefixed_int_preserves_high_bits() {
 fn test_decode_prefixed_int_rejects_value_beyond_implementation_limit() {
 	// A pathologically long continuation sequence that would decode past
 	// qpack_max_prefixed_int (2^62-1) must be rejected, not wrapped.
-	mut buf := [12]u8{init: 0xff} // ten continuation bytes between prefix and terminator
+	mut buf := []u8{len: 12, init: 0xff} // ten continuation bytes between prefix and terminator
 	buf[0] = 0x1f
 	buf[11] = 0x7f
-	if _, _ := decode_prefixed_int(buf[..], 5) {
+	if _, _ := decode_prefixed_int(buf, 5) {
 		assert false, 'expected an error for an over-limit integer'
 	}
 }

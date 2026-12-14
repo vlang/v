@@ -59,13 +59,13 @@ fn test_aes128_gcm_open_rejects_any_modification() {
 
 // Header protection's single-block AES must match crypto.aes's block cipher.
 fn test_aes128_encrypt_block_matches_crypto_aes() {
+	mut want := []u8{len: 16}
 	for seed in 0 .. 8 {
 		key := packet_crypto_test_bytes(16, seed)
 		block := packet_crypto_test_bytes(16, seed + 100)
 		reference := aes.new_cipher(key)!
-		mut want := [16]u8{}
-		reference.encrypt(mut want[..], block)
-		assert aes128_encrypt_block(key, block)! == want[..], 'seed=${seed}'
+		reference.encrypt(mut want, block)
+		assert aes128_encrypt_block(key, block)! == want, 'seed=${seed}'
 	}
 	if _ := aes128_encrypt_block([]u8{len: 16}, []u8{len: 15}) {
 		assert false, 'accepted a 15-byte block'

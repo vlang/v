@@ -4,6 +4,7 @@ const crypto_hello = 'hello'.bytes()
 const crypto_world = 'world'.bytes()
 const crypto_hello_world = 'helloworld'.bytes()
 const crypto_hello_space_world = 'hello world'.bytes()
+const crypto_fragment_a = []u8{len: 4, init: 0x41}
 const zero_block = []u8{len: 100}
 
 fn test_crypto_stream_reassembler_in_order() {
@@ -42,7 +43,7 @@ fn test_crypto_stream_reassembler_tolerates_identical_overlap() {
 	r.add(0, crypto_hello)!
 	r.add(0, crypto_hello)! // exact duplicate retransmission
 	assert r.data().bytestr() == 'hello'
-	r.add(3, 'lo world'.bytes())! // overlaps bytes [3,5) with identical "lo", extends past it
+	r.add(3, crypto_hello_space_world[3..])! // overlaps bytes [3,5) with identical "lo", extends past it
 	assert r.data() == crypto_hello_space_world
 }
 
@@ -62,10 +63,9 @@ fn test_crypto_stream_reassembler_rejects_mismatch_between_two_pending_fragments
 	// against every existing pending fragment immediately, so the mismatch
 	// is caught right at the second add call, not deferred to promotion.
 	mut r := new_crypto_stream_reassembler()
-	first := [4]u8{init: 0x41}
-	second := [4]u8{init: 0x42}
-	r.add(10, first[..])! // covers stream bytes [10,14)
-	r.add(12, second[..]) or {
+	second := []u8{len: 4, init: 0x42}
+	r.add(10, crypto_fragment_a)! // covers stream bytes [10,14)
+	r.add(12, second) or {
 		// covers [12,16), disagreeing with the first fragment on the
 		// shared [12,14) span ('AA' vs 'BB')
 		assert err.msg().contains('retransmission mismatch')
@@ -118,8 +118,7 @@ fn test_crypto_stream_reassembler_rejects_offset_near_u64_max() {
 	// pullrequestreview-4840201604). `add` must reject on `offset` itself
 	// before ever computing that sum.
 	mut r := new_crypto_stream_reassembler()
-	fragment := [u8(0x41)]!
-	r.add(max_u64, fragment[..]) or {
+	r.add(max_u64, crypto_fragment_a[..1]) or {
 		assert err.msg().contains('buffering limit')
 		return
 	}
