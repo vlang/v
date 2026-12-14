@@ -2513,9 +2513,7 @@ fn (mut t Transformer) transform_map_index_or_expr(id flat.NodeId, node flat.Nod
 		t.make_block(found_stmts)
 	}
 	t.pending_stmts = outer_pending
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 	t.pending_stmts << t.make_if(found_cond, then_block, else_block)
 	return t.make_ident(val_name)
 }
@@ -2596,9 +2594,7 @@ fn (mut t Transformer) lower_map_or_body_to_stmts(body_id flat.NodeId, target_na
 			if t.node_type(inner_id) == flat.source_type_void {
 				expanded := t.transform_stmt(child_id)
 				t.drain_pending(mut result)
-				for eid in expanded {
-					result << eid
-				}
+				result << expanded
 			} else {
 				value := t.transform_expr(inner_id)
 				t.drain_pending(mut result)
@@ -2607,9 +2603,7 @@ fn (mut t Transformer) lower_map_or_body_to_stmts(body_id flat.NodeId, target_na
 		} else {
 			expanded := t.transform_stmt(child_id)
 			t.drain_pending(mut result)
-			for eid in expanded {
-				result << eid
-			}
+			result << expanded
 		}
 	}
 	t.leave_implicit_err_scope(err_scope)
@@ -3029,9 +3023,7 @@ fn (mut t Transformer) try_lower_nested_map_delete_call(node flat.Node, base_id 
 	}
 	t.drain_pending(mut result)
 	result << t.make_decl_assign_typed(inner_key_name, inner_key_value, t.map_key_storage_type(inner_key_type_source_id_3))
-	for stmt in result {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << result
 	t.mark_fn_used('map__delete')
 	handled_delete := t.append_owned_map_entry_delete_with_drops(inner_map_expr, inner_map_type_id, inner_key_name, inner_key_type_source_id_3, inner_value_type_source_id_2)
 	if !handled_delete {
@@ -3049,9 +3041,7 @@ fn (mut t Transformer) try_lower_nested_map_delete_call(node flat.Node, base_id 
 	t.pending_stmts << t.make_map_set_stmt(map_expr, outer_info.base_type, outer_key_name, inner_name)
 	mut cleanup := []flat.NodeId{}
 	t.append_owned_map_set_key_cleanup(outer_key_name, cleanup_outer_key, outer_key_existed_name, mut cleanup)
-	for stmt in cleanup {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << cleanup
 	return t.make_empty()
 }
 
@@ -3618,9 +3608,7 @@ fn (mut t Transformer) lower_map_index_append_with_info_and_prelude(info MapInde
 		}
 	}
 	if lowered := t.try_lower_array_append_stmt(append) {
-		for stmt in lowered {
-			result << stmt
-		}
+		result << lowered
 		if staged_rhs_name.len > 0 && t.a.nodes[int(append)].value == 'push_many'
 			&& t.expr_contains_local_closure_field_cleanup(rhs_id) {
 			// Array lowering sees only the staged identifier. Use the source RHS to
@@ -3864,9 +3852,7 @@ fn (mut t Transformer) lower_map_init_to_runtime(id flat.NodeId, node flat.Node)
 			key_is_owned := t.map_literal_key_expr_creates_owned_value(key_id, key_type_source_id_10)
 			cleanup_key, existing_key_name = t.prepare_owned_map_set_key_cleanup(key_is_owned, key_type_source_id_10, t.make_ident(tmp_name), map_type, key_name, mut drop_stmts)
 			t.append_map_value_drop_before_set(t.make_ident(tmp_name), map_type, key_name, value_type_source_id_12, mut drop_stmts)
-			for stmt in drop_stmts {
-				t.pending_stmts << stmt
-			}
+			t.pending_stmts << drop_stmts
 		}
 		call := t.make_call_typed('map__set', [
 			t.make_prefix(.amp, t.make_ident(tmp_name)),
@@ -3880,9 +3866,7 @@ fn (mut t Transformer) lower_map_init_to_runtime(id flat.NodeId, node flat.Node)
 		if needs_entry_cleanup {
 			mut cleanup_stmts := []flat.NodeId{}
 			t.append_owned_map_set_key_cleanup(key_name, cleanup_key, existing_key_name, mut cleanup_stmts)
-			for stmt in cleanup_stmts {
-				t.pending_stmts << stmt
-			}
+			t.pending_stmts << cleanup_stmts
 		}
 	}
 	return t.make_ident(tmp_name)
@@ -3900,9 +3884,7 @@ fn (mut t Transformer) transform_map_entry_expr_for_type(id flat.NodeId, typ_id 
 	}
 	entry_pending := t.pending_stmts
 	t.pending_stmts = prefix
-	for stmt in entry_pending {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << entry_pending
 	return value
 }
 

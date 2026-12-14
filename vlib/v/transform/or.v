@@ -483,9 +483,7 @@ fn (mut t Transformer) transform_channel_receive_or_expr(id flat.NodeId, node fl
 	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name,
 		info.value_type, node.value, err_expr))
 	t.pending_stmts = outer_pending
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 	t.pending_stmts << t.make_if(t.make_prefix(.not, t.make_ident(ok_name)), else_block,
 		t.make_empty())
 	return t.make_ident(val_name)
@@ -530,9 +528,7 @@ fn (mut t Transformer) transform_string_slice_or_expr(id flat.NodeId, node flat.
 	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name, flat.source_type_string,
 		node.value, flat.empty_node))
 	t.pending_stmts = outer_pending
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 	t.pending_stmts << t.make_if(bounds_ok, then_block, else_block)
 	return t.make_ident(val_name)
 }
@@ -634,9 +630,7 @@ fn (mut t Transformer) transform_array_index_or_expr(id flat.NodeId, node flat.N
 			result_type, node.value, opt_err))
 	}
 	t.pending_stmts = outer_pending
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 	if info.base_optional {
 		opt_ok := t.make_selector(t.make_ident(base_opt_name), 'ok', flat.source_type_bool)
 		t.pending_stmts << t.make_if(opt_ok, t.make_block([
@@ -875,9 +869,7 @@ fn (mut t Transformer) transform_enum_from_or_expr(id flat.NodeId, node flat.Nod
 	else_block := t.make_or_else_block(node.value, t.lower_or_body_to_stmts_with_err_expr(body_id, val_name, info.enum_type, node.value, failure))
 	conversion := t.enum_from_conversion(info, members, arg_name, val_name, '', else_block)
 	t.pending_stmts = outer_pending
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 	t.pending_stmts << conversion
 	return t.make_ident(val_name)
 }
@@ -914,9 +906,7 @@ fn (mut t Transformer) try_lower_enum_from_call(call_id flat.NodeId, _node flat.
 	else_block := t.make_block_skip_scope_drops([]flat.NodeId{})
 	conversion := t.enum_from_conversion(info, members, arg_name, val_name, ok_name, else_block)
 	t.pending_stmts = outer_pending
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 	t.pending_stmts << conversion
 
 	if info.is_result {
@@ -1753,9 +1743,7 @@ fn (mut t Transformer) lower_or_expr_to_temp(id flat.NodeId, node flat.Node) fla
 	if !t.is_optional_type_name(new_expr_type)
 		&& t.normalize_type_alias(new_expr_type) == t.normalize_type_alias(value_type_source_id_7) {
 		t.pending_stmts = outer_pending
-		for stmt in prelude {
-			t.pending_stmts << stmt
-		}
+		t.pending_stmts << prelude
 		return new_expr
 	}
 	t.mark_optional_source_expr_type(new_expr, expr_type_source_id)
@@ -1765,9 +1753,7 @@ fn (mut t Transformer) lower_or_expr_to_temp(id flat.NodeId, node flat.Node) fla
 			t.set_node_typ(int(new_expr), expr_type_source_id)
 		} else {
 			t.pending_stmts = outer_pending
-			for stmt in prelude {
-				t.pending_stmts << stmt
-			}
+			t.pending_stmts << prelude
 			return new_expr
 		}
 	}
@@ -1780,9 +1766,7 @@ fn (mut t Transformer) lower_or_expr_to_temp(id flat.NodeId, node flat.Node) fla
 			node.value, opt_tmp))
 		if_stmt := t.make_if(not_ok, else_block, t.make_empty())
 		t.pending_stmts = outer_pending
-		for stmt in prelude {
-			t.pending_stmts << stmt
-		}
+		t.pending_stmts << prelude
 		t.pending_stmts << if_stmt
 		return t.make_int_literal(0)
 	}
@@ -1883,9 +1867,7 @@ fn (mut t Transformer) lower_or_expr_to_temp(id flat.NodeId, node flat.Node) fla
 	else_block := t.make_or_else_block(node.value, else_stmts)
 	if_stmt := t.make_if(ok_cond, then_block, else_block)
 	t.pending_stmts = outer_pending
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 	t.pending_stmts << if_stmt
 	return t.make_ident(val_tmp)
 }
@@ -1948,9 +1930,7 @@ fn (mut t Transformer) preserve_or_expr_for_codegen(id flat.NodeId, node flat.No
 	mut prelude := []flat.NodeId{}
 	t.drain_pending(mut prelude)
 	t.pending_stmts = outer_pending
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 
 	err_scope := t.enter_implicit_err_scope(flat.source_type_shape(t.node_type(new_expr)).has(.result_type))
 	new_body := t.transform_or_body_for_codegen(body_id)
@@ -2018,9 +1998,7 @@ fn (mut t Transformer) transform_nested_optional_or_expr(expr_id flat.NodeId, or
 	final_stmts << t.make_assign(t.make_ident(result_name), value)
 	stmts << t.make_guarded_nested_optional_step(ok_name, final_stmts)
 	t.pending_stmts = outer_pending
-	for stmt in stmts {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << stmts
 	return t.make_ident(result_name)
 }
 
@@ -2356,9 +2334,7 @@ fn (mut t Transformer) lower_or_expr_to_stmt(node flat.Node) {
 	if_stmt := t.make_if(not_ok, else_block, t.make_empty())
 
 	t.pending_stmts = outer_pending
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 	t.pending_stmts << if_stmt
 }
 
@@ -2469,9 +2445,7 @@ fn (mut t Transformer) lower_or_body_to_multi_return_stmts_with_err_expr(body_id
 		return t.lower_or_body_to_stmts_with_err_expr(body_id, '', u32(0), mode, err_expr)
 	}
 	if lowered := t.lower_or_multi_return_tail(body_id, target_name, target_type_id, field_types) {
-		for stmt in lowered {
-			result << stmt
-		}
+		result << lowered
 		t.leave_implicit_err_scope(err_scope)
 		return result
 	}
@@ -2582,15 +2556,11 @@ fn (mut t Transformer) lower_or_multi_return_tail(id flat.NodeId, target_name st
 					child_id := t.a.child(&node, i)
 					expanded := t.transform_stmt(child_id)
 					t.drain_pending(mut result)
-					for stmt in expanded {
-						result << stmt
-					}
+					result << expanded
 				}
 				tail_stmts := t.lower_or_multi_return_tail(last_id, target_name, target_type_id,
 					field_types) or { return none }
-				for stmt in tail_stmts {
-					result << stmt
-				}
+				result << tail_stmts
 				return result
 			}
 			if tail := t.block_trailing_multi_return_values(node, field_types.len) {
@@ -2599,9 +2569,7 @@ fn (mut t Transformer) lower_or_multi_return_tail(id flat.NodeId, target_name st
 					child_id := t.a.child(&node, i)
 					expanded := t.transform_stmt(child_id)
 					t.drain_pending(mut result)
-					for stmt in expanded {
-						result << stmt
-					}
+					result << expanded
 				}
 				for stmt in t.lower_or_multi_return_values(tail.values, target_name, field_types) {
 					result << stmt
@@ -2755,9 +2723,7 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id flat.NodeId,
 			} else if t.stmt_tail_exits(child_id) {
 				expanded := t.transform_stmt(child_id)
 				t.drain_pending(mut result)
-				for eid in expanded {
-					result << eid
-				}
+				result << expanded
 			} else if inner.kind == .call && t.is_error_call(inner)
 				&& t.is_optional_type_name(t.cur_fn_ret_type) {
 				result << t.make_return(inner_id, t.cur_fn_ret_type)
@@ -2772,15 +2738,11 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id flat.NodeId,
 			} else if t.node_type(inner_id) == flat.source_type_void && target_name == '' {
 				expanded := t.transform_stmt(child_id)
 				t.drain_pending(mut result)
-				for eid in expanded {
-					result << eid
-				}
+				result << expanded
 			} else if target_name == '' {
 				expanded := t.transform_stmt(child_id)
 				t.drain_pending(mut result)
-				for eid in expanded {
-					result << eid
-				}
+				result << expanded
 			} else {
 				value := t.transform_if_branch_value(inner_id, target_type_id)
 				t.drain_pending(mut result)
@@ -2801,9 +2763,7 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id flat.NodeId,
 		} else {
 			expanded := t.transform_stmt(child_id)
 			t.drain_pending(mut result)
-			for eid in expanded {
-				result << eid
-			}
+			result << expanded
 		}
 		for info in post_if_smartcasts {
 			t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)

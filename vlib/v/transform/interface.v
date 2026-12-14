@@ -788,9 +788,7 @@ fn (mut t Transformer) make_interface_as_concrete_mismatch_panic(source_typ flat
 
 fn (mut t Transformer) make_interface_conversion_init(iface_id u32, fields []flat.NodeId) flat.NodeId {
 	start := t.a.children.len
-	for field in fields {
-		t.a.children << field
-	}
+	t.a.children << fields
 	return t.a.add_node(flat.Node{
 		kind:           .struct_init
 		children_start: start
@@ -1243,9 +1241,7 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 		field_ids << t.make_sum_literal_field(field.name, field_value, field_type_source_id)
 	}
 	start := t.a.children.len
-	for field_id in field_ids {
-		t.a.children << field_id
-	}
+	t.a.children << field_ids
 	return t.a.add_node(flat.Node{
 		kind:           .struct_init
 		children_start: start

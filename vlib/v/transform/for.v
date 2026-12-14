@@ -117,9 +117,7 @@ fn (mut t Transformer) transform_for_body(id flat.NodeId, node flat.Node) []flat
 		if synthetic_continue_label.len > 0 {
 			new_body << t.a.add_val(.label_stmt, '${synthetic_continue_label}_continue')
 		}
-		for stmt in post_body {
-			new_body << stmt
-		}
+		new_body << post_body
 	}
 	for _ in cond_smartcasts {
 		t.pop_smartcast()
@@ -128,9 +126,7 @@ fn (mut t Transformer) transform_for_body(id flat.NodeId, node flat.Node) []flat
 	mut loop_body := new_body.clone()
 	if cond_prefix.len > 0 {
 		mut guarded_body := []flat.NodeId{cap: cond_prefix.len + new_body.len + 1}
-		for stmt in cond_prefix {
-			guarded_body << stmt
-		}
+		guarded_body << cond_prefix
 		not_cond := t.make_prefix(.not, t.make_paren(new_cond))
 		// The condition guard has no source scope or loop-control cleanup site.
 		// Its break still runs any defers registered by the condition prelude.
@@ -140,17 +136,13 @@ fn (mut t Transformer) transform_for_body(id flat.NodeId, node flat.Node) []flat
 		})
 		break_block := t.make_block_skip_scope_drops([condition_break])
 		guarded_body << t.make_if_with_skip_ownership_drops(not_cond, break_block, t.make_empty())
-		for stmt in new_body {
-			guarded_body << stmt
-		}
+		guarded_body << new_body
 		loop_cond = t.make_bool_literal(true)
 		loop_body = guarded_body.clone()
 	}
 	// Rebuild the for_stmt with transformed children.
 	mut new_children := [new_init, loop_cond, new_post]
-	for bid in loop_body {
-		new_children << bid
-	}
+	new_children << loop_body
 	new_id := if t.rewrite_children_in_place(id, new_children) {
 		id
 	} else {
@@ -344,9 +336,7 @@ fn (mut t Transformer) rewrite_continue_to_for_post_label_in_children(id flat.No
 		return id
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	return t.a.add_node(flat.Node{
 		kind:           node.kind
 		op:             node.op
@@ -849,13 +839,9 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id flat.NodeId, node flat.Node) []fl
 	mut new_body := binding_clones.clone()
 	new_body << binding_decls
 	new_body << transformed_body
-	for bid in new_body {
-		ids << bid
-	}
+	ids << new_body
 	start := t.a.children.len
-	for cid in ids {
-		t.a.children << cid
-	}
+	t.a.children << ids
 	// Without ownership lowering, map iteration bindings are borrowed shallow copies.
 	// Destroying a temporary container here would invalidate values retained by the body.
 	map_container_needs_drop := !isnil(t.tc) && map_iter_is_map
@@ -1682,9 +1668,7 @@ fn (mut t Transformer) make_for_stmt(init flat.NodeId, cond flat.NodeId, post fl
 	t.a.children << init
 	t.a.children << cond
 	t.a.children << post
-	for id in body {
-		t.a.children << id
-	}
+	t.a.children << body
 	return t.a.add_node(flat.Node{
 		kind:           .for_stmt
 		value:          if src.kind == .for_in_stmt { skip_scope_drops_block_value } else { '' }

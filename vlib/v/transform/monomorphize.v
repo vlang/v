@@ -7205,9 +7205,7 @@ fn (mut t Transformer) rewrite_generic_plain_call(id flat.NodeId, node flat.Node
 	}
 	t.append_missing_specialized_params_struct_args(mut children, param_types_source_ids.clone(), decl.module)
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	mut rewritten := flat.Node{
 		kind:           .call
 		op:             node.op
@@ -7709,9 +7707,7 @@ fn (mut t Transformer) rewrite_method_level_generic_call(id flat.NodeId, node fl
 	}
 	t.append_missing_specialized_params_struct_args(mut children, param_types_source_ids.clone(), decl.module)
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	mut rewritten := flat.Node{
 		kind:           .call
 		op:             node.op
@@ -12612,9 +12608,7 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 				comptime_source_value, t.cur_module, t.active_generic_params)
 		}
 		start2 := t.a.children.len
-		for child in children {
-			t.a.children << child
-		}
+		t.a.children << children
 		mut cloned_node := flat.Node{
 			kind:           node.kind
 			op:             cloned_op
@@ -12664,9 +12658,7 @@ fn (mut t Transformer) clone_generic_node_from(node flat.Node, args_ids []u32, i
 		return fn_value_id
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	if node.kind == .call && children.len > 0 {
 		call_args := node.call_type_args()
 		type_source_id := if flat.source_type_shape(node.typ).has(.bracketed) {

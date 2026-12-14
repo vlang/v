@@ -1400,9 +1400,7 @@ fn (mut t Transformer) sql_infix_primitive_from_token_for_field(field string, co
 		t.make_named_field_init('right', right_ref, flat.source_type_id('&orm.Primitive')),
 	]
 	start := t.a.children.len
-	for item in fields {
-		t.a.children << item
-	}
+	t.a.children << fields
 	literal_type_id := flat.source_type_id('orm.InfixType')
 	infix := t.a.add_node(flat.Node{
 		kind:           .struct_init
@@ -2151,9 +2149,7 @@ fn (mut t Transformer) sql_table_literal(table SqlTransformTableInfo) flat.NodeI
 			flat.source_type_id('[]string')),
 	]
 	start := t.a.children.len
-	for item in fields {
-		t.a.children << item
-	}
+	t.a.children << fields
 	literal_type_id := flat.source_type_id('orm.Table')
 	return t.a.add_node(flat.Node{
 		kind:           .struct_init

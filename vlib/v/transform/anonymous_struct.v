@@ -165,9 +165,7 @@ fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
 					})
 				}
 				children_start := t.a.children.len
-				for field_id in field_ids {
-					t.a.children << field_id
-				}
+				t.a.children << field_ids
 				t.a.add_node(flat.Node{
 					kind:           .struct_decl
 					value:          name

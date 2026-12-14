@@ -1487,9 +1487,7 @@ fn (mut t Transformer) normalize_generic_call_expr(id flat.NodeId, node flat.Nod
 		children << t.a.child(&node, i)
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	mut resolved_name := ''
 	if !isnil(t.tc) {
 		resolved_name = t.tc.resolved_call_name(id) or { '' }
@@ -2171,9 +2169,7 @@ fn (mut t Transformer) transform_call_args(id flat.NodeId, node flat.Node) flat.
 		return t.finish_mut_optional_value_call(call, typ, mut_optional_value_writebacks)
 	}
 	start := t.a.children.len
-	for nc in new_children {
-		t.a.children << nc
-	}
+	t.a.children << new_children
 	new_id := t.a.add_node(flat.Node{
 		kind:           .call
 		op:             node.op
@@ -2937,9 +2933,7 @@ fn (mut t Transformer) make_range_index(base flat.NodeId, start_id flat.NodeId, 
 		children << end_id
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	return t.a.add_node(flat.Node{
 		kind:           .index
 		value:          'range'
@@ -3054,9 +3048,7 @@ fn (mut t Transformer) transform_trailing_field_init_struct_arg(node flat.Node, 
 		struct_type_id
 	})
 	start := t.a.children.len
-	for field_id in field_ids {
-		t.a.children << field_id
-	}
+	t.a.children << field_ids
 	struct_id := t.a.add_node(flat.Node{
 		kind:           .struct_init
 		children_start: start
@@ -4808,9 +4800,7 @@ fn (mut t Transformer) transform_call_arg_for_param(arg_id flat.NodeId, param_ty
 	}
 	arg_pending := t.pending_stmts
 	t.pending_stmts = outer_pending
-	for stmt in arg_pending {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << arg_pending
 	return result
 }
 
@@ -5472,9 +5462,7 @@ fn (mut t Transformer) lift_lambda_expr_for_fn_param(_id flat.NodeId, node flat.
 	}
 	capture_ids := t.lambda_capture_ids(body_id, lambda_params)
 	mut children := []flat.NodeId{cap: capture_ids.len + fn_type.params.len + 1}
-	for capture_id in capture_ids {
-		children << capture_id
-	}
+	children << capture_ids
 	for i in 0 .. lambda_param_count {
 		param_id := t.a.child(&node, i)
 		param_node := t.a.nodes[int(param_id)]
@@ -5525,9 +5513,7 @@ fn (mut t Transformer) lift_lambda_expr_for_fn_param(_id flat.NodeId, node flat.
 		}
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	fn_id := t.a.add_node(flat.Node{
 		kind:           .fn_literal
 		typ:            ret_type_source_id
@@ -5591,9 +5577,7 @@ fn (mut t Transformer) lift_fn_literal_for_fn_param(_id flat.NodeId, node flat.N
 	}
 	children << body_ids
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	ret_type := (if node.generic_params().len == 0 && node.typ != 0 && node.typ != flat.source_type_void {
 		node.typ
 	} else {
@@ -6408,9 +6392,7 @@ fn (mut t Transformer) transform_variadic_struct_fields(node flat.Node, field_st
 // make_array_literal_typed builds make array literal typed data for transform.
 fn (mut t Transformer) make_array_literal_typed(values []flat.NodeId, typ_id u32) flat.NodeId {
 	start := t.a.children.len
-	for value in values {
-		t.a.children << value
-	}
+	t.a.children << values
 	return t.a.add_node(flat.Node{
 		kind:           .array_literal
 		children_start: start
@@ -11356,9 +11338,7 @@ fn (mut t Transformer) lower_array_str_impl(arr_expr flat.NodeId, base_type_id u
 	if !fixed_pointer_style {
 		prefix << t.make_expr_stmt(t.make_call_typed('autostr_addr_pop', [], flat.source_type_void))
 	}
-	for stmt in prefix {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prefix
 	return t.make_ident(result_name)
 }
 
@@ -11574,9 +11554,7 @@ fn (mut t Transformer) lower_typed_map_str(map_expr flat.NodeId, map_type_id u32
 	loop_body << t.append_string(result_name, value_str)
 	prefix << t.make_for_stmt(init, cond, post, loop_body, src)
 	prefix << t.append_string(result_name, t.make_string_literal('}'))
-	for stmt in prefix {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prefix
 	return t.make_ident(result_name)
 }
 
@@ -12615,9 +12593,7 @@ fn (mut t Transformer) make_compiler_default_map_clone_value(source flat.NodeId,
 	t.a.children << t.make_ident(key_name)
 	t.a.children << t.make_ident(source_value_name)
 	t.a.children << stable_source
-	for stmt in body {
-		t.a.children << stmt
-	}
+	t.a.children << body
 	t.pending_stmts << t.a.add_node(flat.Node{
 		kind:           .for_in_stmt
 		children_start: start
@@ -12874,9 +12850,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id flat.NodeId, node fla
 					children << t.a.child(&node, i)
 				}
 				start := t.a.children.len
-				for child in children {
-					t.a.children << child
-				}
+				t.a.children << children
 				new_node := flat.Node{
 					kind:           .call
 					children_start: start
@@ -13021,9 +12995,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id flat.NodeId, node fla
 			children << t.a.child(&node, i)
 		}
 		start := t.a.children.len
-		for child in children {
-			t.a.children << child
-		}
+		t.a.children << children
 		new_node := flat.Node{
 			kind:           .call
 			children_start: start
@@ -14068,9 +14040,7 @@ fn (mut t Transformer) make_owned_map_items_value(source flat.NodeId, map_type_i
 		t.a.children << flat.empty_node
 	}
 	t.a.children << stable_source
-	for stmt in body {
-		t.a.children << stmt
-	}
+	t.a.children << body
 	t.pending_stmts << t.a.add_node(flat.Node{
 		kind:           .for_in_stmt
 		children_start: start
@@ -14136,9 +14106,7 @@ fn (mut t Transformer) append_owned_map_entries_drop_before_reset(map_expr flat.
 	t.a.children << t.make_ident(key_name)
 	t.a.children << t.make_ident(value_name)
 	t.a.children << map_expr
-	for stmt in body {
-		t.a.children << stmt
-	}
+	t.a.children << body
 	t.pending_stmts << t.a.add_node(flat.Node{
 		kind:           .for_in_stmt
 		children_start: start
@@ -14679,9 +14647,7 @@ fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.Nod
 		lifted_body << capture_decl
 	}
 	synthetic_decl_count := lifted_body.len
-	for body_id in body_ids {
-		lifted_body << body_id
-	}
+	lifted_body << body_ids
 	outer_pending := t.pending_stmts.clone()
 	t.pending_stmts.clear()
 	outer_locals_in_scope := t.fn_body_locals_in_scope
@@ -14722,20 +14688,14 @@ fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.Nod
 	t.cur_fn_name = saved_fn_name
 	t.set_cur_fn_ret_type(saved_ret_type_source_id)
 	mut all_ids := []flat.NodeId{cap: param_ids.len + new_body.len}
-	for param_id in param_ids {
-		all_ids << param_id
-	}
-	for body_id in new_body {
-		all_ids << body_id
-	}
+	all_ids << param_ids
+	all_ids << new_body
 	// Generated declarations are appended after all parsed files. Preserve both
 	// source markers, otherwise C generation can associate a lifted literal with
 	// the preceding cached header and omit its program-owned body.
 	t.add_generated_fn_decl_context(generated_module)
 	start := t.a.children.len
-	for child_id in all_ids {
-		t.a.children << child_id
-	}
+	t.a.children << all_ids
 	fn_decl := t.a.add_node(flat.Node{
 		kind:           .fn_decl
 		value:          name
@@ -14837,9 +14797,7 @@ fn (mut t Transformer) lift_fn_literal(_id flat.NodeId, node flat.Node) flat.Nod
 		context_fields << t.make_named_field_init(capture_name, value, context_field_type)
 	}
 	context_start := t.a.children.len
-	for field in context_fields {
-		t.a.children << field
-	}
+	t.a.children << context_fields
 	context_init := t.a.add_node(flat.Node{
 		kind:           .struct_init
 		source_value:   context_type
@@ -15001,9 +14959,7 @@ fn (mut t Transformer) add_fn_literal_capture_context(name string, module_name s
 		}
 	}
 	start := t.a.children.len
-	for field_id in field_ids {
-		t.a.children << field_id
-	}
+	t.a.children << field_ids
 	struct_id := t.a.add_node(flat.Node{
 		kind:           .struct_decl
 		value:          name
@@ -16702,9 +16658,7 @@ fn (mut t Transformer) try_lower_pool_generic_method_call(node flat.Node) ?flat.
 		cast := t.make_cast(elem_ptr_type, item, elem_ptr_type)
 		value := t.make_prefix(.mul, cast)
 		t.set_node_typ(int(value), elem_type)
-		for stmt in prefix {
-			t.pending_stmts << stmt
-		}
+		t.pending_stmts << prefix
 		return value
 	}
 	result_name := t.new_temp('pool_results')
@@ -16739,9 +16693,7 @@ fn (mut t Transformer) try_lower_pool_generic_method_call(node flat.Node) ?flat.
 	], flat.source_type_void)
 	loop_body := [value_decl, t.make_expr_stmt(push_call)]
 	prefix << t.make_for_stmt(init, cond, post, loop_body, node)
-	for stmt in prefix {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prefix
 	return t.make_ident(result_name)
 }
 
@@ -20197,9 +20149,7 @@ fn (mut t Transformer) lower_string_count_call(node flat.Node, fn_node flat.Node
 	inc := t.make_assign_op(t.make_ident(result_name), t.make_int_literal(1), .plus_assign)
 	loop_body << t.make_if(predicate, t.make_block([inc]), t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, node)
-	for stmt in prefix {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prefix
 	return t.make_ident(result_name)
 }
 

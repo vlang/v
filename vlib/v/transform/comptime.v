@@ -2147,9 +2147,7 @@ fn (mut t Transformer) clone_attribute_subst_children_with_value(node flat.Node,
 		children << t.clone_attribute_subst_scoped(child_id, var_name, branch_attr, child_inner_vars, schemas)
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	result := t.a.add_node(flat.Node{
 		kind:           node.kind
 		op:             node.op
@@ -2180,9 +2178,7 @@ fn (mut t Transformer) make_attribute_literal(attr AttributeMeta) flat.NodeId {
 		t.make_named_field_init('kind', t.make_int_literal_typed(attr.kind.str(), flat.source_type_id('AttributeKind')), flat.source_type_id('AttributeKind')),
 	]
 	start := t.a.children.len
-	for field in fields {
-		t.a.children << field
-	}
+	t.a.children << fields
 	literal_type_id := flat.source_type_id('VAttribute')
 	return t.a.add_node(flat.Node{
 		kind:           .struct_init
@@ -2412,9 +2408,7 @@ fn (mut t Transformer) clone_param_subst_children_with_value(node flat.Node, var
 		}
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	return t.a.add_node(flat.Node{
 		kind:           node.kind
 		op:             node.op
@@ -2462,9 +2456,7 @@ fn (mut t Transformer) make_method_data_literal(method MethodMeta) flat.NodeId {
 		t.make_named_field_init('typ', t.make_int_literal(t.comptime_method_type_id(method)), flat.source_type_int),
 	]
 	start := t.a.children.len
-	for field in fields {
-		t.a.children << field
-	}
+	t.a.children << fields
 	literal_type_id := flat.source_type_id('FunctionData')
 	return t.a.add_node(flat.Node{
 		kind:           .struct_init
@@ -3393,9 +3385,7 @@ fn (mut t Transformer) clone_method_subst_children_with_value(node flat.Node, va
 		}
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	if node.kind == .call && children.len > 1 && method.params.len > 0
 		&& !t.method_has_implicit_veb_ctx(method) {
 		callee := t.a.node(children[0])
@@ -4221,9 +4211,7 @@ fn (mut t Transformer) clone_value_subst_scoped(id flat.NodeId, var_name string,
 		}
 	}
 	start := t.a.children.len
-	for c in children {
-		t.a.children << c
-	}
+	t.a.children << children
 	clone_id := t.a.add_node(flat.Node{
 		kind:           node.kind
 		op:             node.op
@@ -4813,9 +4801,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id flat.NodeId, var_na
 		}
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	mut cloned_metadata := flat.Node{
 		payload: if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
 	}
@@ -4980,9 +4966,7 @@ fn (mut t Transformer) make_field_data_literal(fm FieldMeta) flat.NodeId {
 		t.make_named_field_init('indirections', t.make_int_literal(fm.indirections), flat.source_type_u8),
 	]
 	start := t.a.children.len
-	for field in fields {
-		t.a.children << field
-	}
+	t.a.children << fields
 	literal_type_id := flat.source_type_id('FieldData')
 	return t.a.add_node(flat.Node{
 		kind:           .struct_init
@@ -5828,9 +5812,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string,
 		}
 		t.close_comptime_field_scope(scope)
 		start := t.a.children.len
-		for child in children {
-			t.a.children << child
-		}
+		t.a.children << children
 		return t.a.add_node(flat.Node{
 			kind:           node.kind
 			op:             node.op
@@ -6347,9 +6329,7 @@ fn (mut t Transformer) clone_field_subst_children_with_value(node flat.Node, var
 		}
 	}
 	start := t.a.children.len
-	for c in children {
-		t.a.children << c
-	}
+	t.a.children << children
 	result := t.a.add_node(flat.Node{
 		kind:           node.kind
 		op:             node.op

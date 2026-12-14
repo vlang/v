@@ -5342,9 +5342,7 @@ fn (mut t Transformer) transform_top_level_file(file_idx int, file_node flat.Nod
 	}
 	t.append_transformed_top_level_stmts(mut new_children, mut pending_stmts)
 	start := t.a.children.len
-	for child_id in new_children {
-		t.a.children << child_id
-	}
+	t.a.children << new_children
 	t.set_node(file_idx, flat.Node{
 		kind:           .file
 		op:             file_node.op
@@ -8154,9 +8152,7 @@ fn (mut t Transformer) transform_const_expr_no_pending(id flat.NodeId) flat.Node
 	// expression is unusable without them, so pack them into a block value
 	// the const emitter renders as a braced runtime init.
 	start := t.a.children.len
-	for stmt in pending {
-		t.a.children << stmt
-	}
+	t.a.children << pending
 	t.a.children << transformed
 	return t.a.add_node(flat.Node{
 		kind:           .block
@@ -8181,9 +8177,7 @@ fn (mut t Transformer) transform_const_or_expr(_id flat.NodeId, node flat.Node, 
 		}
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	return t.a.add_node(flat.Node{
 		kind:           .or_expr
 		op:             node.op
@@ -8886,9 +8880,7 @@ fn (mut t Transformer) make_type_alignment(type_name_id u32) flat.NodeId {
 fn (mut t Transformer) make_non_aliasing_allocation_call(name string, args []flat.NodeId, typ_id u32) flat.NodeId {
 	start := t.a.children.len
 	t.a.children << t.make_ident(name)
-	for arg in args {
-		t.a.children << arg
-	}
+	t.a.children << args
 	return t.a.add_node(flat.Node{
 		kind:           .call
 		children_start: start
@@ -14404,9 +14396,7 @@ pub fn (mut t Transformer) transform_stmts(ids []flat.NodeId) []flat.NodeId {
 					})
 					expanded := t.transform_stmt(merged_return)
 					t.drain_pending(mut result)
-					for eid in expanded {
-						result << eid
-					}
+					result << expanded
 					i += 2
 					continue
 				}
@@ -14417,18 +14407,14 @@ pub fn (mut t Transformer) transform_stmts(ids []flat.NodeId) []flat.NodeId {
 				if next_node.kind in [.for_stmt, .for_in_stmt] {
 					expanded := t.transform_labeled_loop(node.value_text(), next_id, next_node)
 					t.drain_pending(mut result)
-					for eid in expanded {
-						result << eid
-					}
+					result << expanded
 					i += 2
 					continue
 				}
 				if t.is_multi_init_for_block(next_node) {
 					expanded := t.transform_labeled_multi_init_loop(node.value_text(), next_id, next_node)
 					t.drain_pending(mut result)
-					for eid in expanded {
-						result << eid
-					}
+					result << expanded
 					i += 2
 					continue
 				}
@@ -14441,9 +14427,7 @@ pub fn (mut t Transformer) transform_stmts(ids []flat.NodeId) []flat.NodeId {
 		post_assert_smartcasts := t.post_assert_smartcasts(id)
 		expanded := t.transform_stmt(id)
 		t.drain_pending(mut result)
-		for eid in expanded {
-			result << eid
-		}
+		result << expanded
 		for info in post_if_smartcasts {
 			t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
 		}
@@ -14568,9 +14552,7 @@ fn (mut t Transformer) transform_labeled_loop(label string, loop_id flat.NodeId,
 		children << t.a.add_val(.label_stmt, continue_label)
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	new_loop := t.a.add_node(flat.Node{
 		kind:           loop_node.kind
 		op:             loop_node.op
@@ -14611,9 +14593,7 @@ fn (mut t Transformer) transform_labeled_multi_init_loop(label string, block_id 
 	mut block_children := []flat.NodeId{}
 	init_expanded := t.transform_stmt(init_id)
 	t.drain_pending(mut block_children)
-	for eid in init_expanded {
-		block_children << eid
-	}
+	block_children << init_expanded
 	labeled_loop := t.transform_labeled_loop(label, loop_id, loop_node)
 	t.drain_pending(mut block_children)
 	for i in 1 .. labeled_loop.len - 1 {
@@ -14786,9 +14766,7 @@ fn (mut t Transformer) transform_debugger_stmt(node flat.Node) flat.NodeId {
 		params << display_type
 	}
 	start := t.a.children.len
-	for value in values {
-		t.a.children << value
-	}
+	t.a.children << values
 	return t.a.add_node(flat.Node{
 		kind:           .debugger_stmt
 		pos:            node.pos
@@ -14937,9 +14915,7 @@ fn (mut t Transformer) transform_live_expr(id flat.NodeId) ?flat.NodeId {
 				t.set_node_typ(int(lhs), flat.source_type_id('voidptr'))
 				start := t.a.children.len
 				t.a.children << lhs
-				for arg_id in args {
-					t.a.children << arg_id
-				}
+				t.a.children << args
 				return t.a.add_node(flat.Node{
 					kind:           .call
 					children_start: start
@@ -14972,9 +14948,7 @@ fn (mut t Transformer) transform_live_expr(id flat.NodeId) ?flat.NodeId {
 				t.set_node_typ(int(lhs), flat.source_type_id('voidptr'))
 				start := t.a.children.len
 				t.a.children << lhs
-				for arg_id in args {
-					t.a.children << arg_id
-				}
+				t.a.children << args
 				return t.a.add_node(flat.Node{
 					kind:           .call
 					children_start: start
@@ -15791,9 +15765,7 @@ fn (mut t Transformer) rewrite_spawn_fn_value_alias(id flat.NodeId, node flat.No
 		call_children << t.a.child(&call, i)
 	}
 	call_start := t.a.children.len
-	for child in call_children {
-		t.a.children << child
-	}
+	t.a.children << call_children
 	new_call := t.a.add_node(flat.Node{
 		kind:           .call
 		op:             call.op
@@ -15956,9 +15928,7 @@ pub fn (mut t Transformer) transform_lvalue(id flat.NodeId) flat.NodeId {
 				return id
 			}
 			start := t.a.children.len
-			for child in new_children {
-				t.a.children << child
-			}
+			t.a.children << new_children
 			return t.a.add_node(flat.Node{
 				kind:           .selector
 				op:             node.op
@@ -15990,9 +15960,7 @@ pub fn (mut t Transformer) transform_lvalue(id flat.NodeId) flat.NodeId {
 				return id
 			}
 			start := t.a.children.len
-			for child in new_children {
-				t.a.children << child
-			}
+			t.a.children << new_children
 			return t.a.add_node(flat.Node{
 				kind:           .index
 				op:             node.op
@@ -16162,9 +16130,7 @@ fn (mut t Transformer) transform_return_stmt(id flat.NodeId, node flat.Node) []f
 		return t.with_pending_before(id)
 	}
 	start := t.a.children.len
-	for nc in new_children {
-		t.a.children << nc
-	}
+	t.a.children << new_children
 	new_id := t.a.add_node(flat.Node{
 		kind:           .return_stmt
 		op:             node.op
@@ -16288,9 +16254,7 @@ fn (mut t Transformer) return_values_with_extra(first_id flat.NodeId, extra_ids 
 	total := extra_ids.len + 1
 	mut ids := []flat.NodeId{cap: total}
 	ids << first_id
-	for extra_id in extra_ids {
-		ids << extra_id
-	}
+	ids << extra_ids
 	return t.return_values_from_ids(ids)
 }
 
@@ -16617,9 +16581,7 @@ fn (mut t Transformer) rewrite_escaping_interface_box_tail_child(node flat.Node,
 
 fn (mut t Transformer) copy_node_with_children(node flat.Node, children []flat.NodeId) flat.NodeId {
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	return t.a.add_node(flat.Node{
 		kind:           node.kind
 		op:             node.op
@@ -17416,9 +17378,7 @@ fn (mut t Transformer) transform_assign_stmt(id flat.NodeId, node flat.Node) []f
 	if !t.inplace_assign_rewrites || preserve_self_capture_source
 		|| !t.rewrite_children_in_place(id, new_children) {
 		start := t.a.children.len
-		for nc in new_children {
-			t.a.children << nc
-		}
+		t.a.children << new_children
 		new_id = t.a.add_node(flat.Node{
 			kind:           node.kind
 			op:             node.op
@@ -18136,9 +18096,7 @@ fn (mut t Transformer) stabilize_transformed_lvalue_component(id flat.NodeId, pr
 
 fn (mut t Transformer) rebuild_transformed_lvalue(node flat.Node, children []flat.NodeId) flat.NodeId {
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	return t.a.add_node(flat.Node{
 		kind:           node.kind
 		op:             node.op
@@ -18435,9 +18393,7 @@ fn (mut t Transformer) lower_optional_selector_lvalue(id flat.NodeId) ?(flat.Nod
 		new_children << t.transform_expr(t.a.child(&node, i))
 	}
 	start := t.a.children.len
-	for child in new_children {
-		t.a.children << child
-	}
+	t.a.children << new_children
 	lowered := t.a.add_node(flat.Node{
 		kind:           .selector
 		op:             node.op
@@ -18470,9 +18426,7 @@ fn (mut t Transformer) lower_optional_selector_lvalue_from_or(id flat.NodeId, no
 		new_children << t.transform_expr(t.a.child(&node, i))
 	}
 	start := t.a.children.len
-	for child in new_children {
-		t.a.children << child
-	}
+	t.a.children << new_children
 	lhs_type_source_id_3 := t.lvalue_type(id)
 	lowered := t.a.add_node(flat.Node{
 		kind:           .selector
@@ -19864,9 +19818,7 @@ fn (mut t Transformer) transform_block_expr_for_type_in_own_scope(id flat.NodeId
 					tail_values << t.make_ident(tmp_name)
 				}
 				start := t.a.children.len
-				for value in tail_values {
-					t.a.children << value
-				}
+				t.a.children << tail_values
 				new_children << t.a.add_node(flat.Node{
 					kind:           .expr_stmt
 					children_start: start
@@ -19975,9 +19927,7 @@ fn (mut t Transformer) transform_match_expr_for_type(_id flat.NodeId, node flat.
 	}
 
 	t.pending_stmts = outer_pending
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 	tmp := t.make_ident(tmp_name)
 	t.set_node_typ(int(tmp), actual_result_type)
 	if common_value_type != 0 && actual_result_type == common_value_type {
@@ -20446,9 +20396,7 @@ fn (mut t Transformer) make_optional_some(value flat.NodeId, optional_type_id u3
 		fields << t.make_sum_literal_field('value', value, t.shared_alias_storage_type(base_type_source_id_4))
 	}
 	start := t.a.children.len
-	for field in fields {
-		t.a.children << field
-	}
+	t.a.children << fields
 	return t.a.add_node(flat.Node{
 		kind:           .struct_init
 		children_start: start
@@ -21204,9 +21152,7 @@ fn (mut t Transformer) transform_decl_assign_stmt(id flat.NodeId, node flat.Node
 	mut new_id := id
 	if !t.inplace_decl_assign_rewrites || !t.rewrite_children_in_place(id, new_children) {
 		start := t.a.children.len
-		for nc in new_children {
-			t.a.children << nc
-		}
+		t.a.children << new_children
 		new_id = t.a.add_node(flat.Node{
 			kind:           .decl_assign
 			op:             node.op
@@ -22781,9 +22727,7 @@ fn (mut t Transformer) nested_multi_tail_assign_block(block_id flat.NodeId, tail
 	mut stmts := t.transform_stmts(children[..children.len - 1])
 	if last.kind == .if_expr {
 		nested_stmts := t.lower_multi_if_assign(last, tail)
-		for stmt in nested_stmts {
-			stmts << stmt
-		}
+		stmts << nested_stmts
 		return t.make_block(stmts)
 	}
 	if last.kind == .block {
@@ -23489,9 +23433,7 @@ fn (mut t Transformer) lower_retained_comptime_if_expr(node flat.Node) flat.Node
 
 fn (mut t Transformer) make_comptime_if(cond string, branches []flat.NodeId) flat.NodeId {
 	start := t.a.children.len
-	for id in branches {
-		t.a.children << id
-	}
+	t.a.children << branches
 	return t.a.add_node(flat.Node{
 		kind:           .comptime_if
 		value:          cond
@@ -24479,9 +24421,7 @@ fn (mut t Transformer) transform_select_branch(id flat.NodeId, order_cases bool)
 		return id
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	return t.a.add_node(flat.Node{
 		kind:           .select_branch
 		children_start: start
@@ -24720,9 +24660,7 @@ fn (mut t Transformer) transform_assert_stmt(id flat.NodeId, node flat.Node) []f
 		value = '${assert_infix_values_marker}${cond.op}:${operand_spans}'
 	}
 	start := t.a.children.len
-	for nc in new_children {
-		t.a.children << nc
-	}
+	t.a.children << new_children
 	count := new_children.len
 	new_id := t.a.add_node(flat.Node{
 		kind:           node.kind
@@ -24894,9 +24832,7 @@ fn (mut t Transformer) transform_children_expr(id flat.NodeId, node flat.Node) f
 		return id
 	}
 	start := t.a.children.len
-	for nc in new_children {
-		t.a.children << nc
-	}
+	t.a.children << new_children
 	return t.a.add_node(flat.Node{
 		kind:           node.kind
 		op:             node.op
@@ -25057,9 +24993,7 @@ fn (mut t Transformer) transform_infix_expr(id flat.NodeId, node flat.Node) flat
 			err_scope := t.enter_implicit_err_scope(true)
 			body := t.transform_expr(t.a.child(&rhs, 1))
 			t.leave_implicit_err_scope(err_scope)
-			for stmt in send_prelude {
-				t.pending_stmts << stmt
-			}
+			t.pending_stmts << send_prelude
 			or_start := t.a.children.len
 			t.a.children << value
 			t.a.children << body
@@ -25238,12 +25172,8 @@ fn (mut t Transformer) transform_infix_expr(id flat.NodeId, node flat.Node) flat
 		}
 		if lhs_pending.len > 0 {
 			rhs_pending := t.take_pending_since(pending_start)
-			for stmt in lhs_pending {
-				t.pending_stmts << stmt
-			}
-			for stmt in rhs_pending {
-				t.pending_stmts << stmt
-			}
+			t.pending_stmts << lhs_pending
+			t.pending_stmts << rhs_pending
 		}
 		if new_lhs != infix_lhs_id || new_rhs != infix_rhs_id {
 			start := t.a.children.len
@@ -25311,12 +25241,8 @@ fn (mut t Transformer) transform_infix_expr(id flat.NodeId, node flat.Node) flat
 	}
 	if lhs_pending.len > 0 {
 		rhs_pending := t.take_pending_since(pending_start)
-		for stmt in lhs_pending {
-			t.pending_stmts << stmt
-		}
-		for stmt in rhs_pending {
-			t.pending_stmts << stmt
-		}
+		t.pending_stmts << lhs_pending
+		t.pending_stmts << rhs_pending
 	}
 	if !t.validate_specialized_comparison_operands(node, lhs_id, rhs_id, new_lhs, new_rhs) {
 		return t.make_empty()
@@ -25932,9 +25858,7 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 			if changed {
 				call_start := t.a.children.len
 				t.a.children << new_fn_id
-				for a in new_args {
-					t.a.children << a
-				}
+				t.a.children << new_args
 				new_call_id := t.a.add_node(flat.Node{
 					kind:           .call
 					op:             node.op
@@ -26559,9 +26483,7 @@ fn (mut t Transformer) transform_index_storage(id flat.NodeId, node flat.Node) f
 		return t.lower_owned_array_index_move(id, id)
 	}
 	start := t.a.children.len
-	for nc in new_children {
-		t.a.children << nc
-	}
+	t.a.children << new_children
 	new_id := t.a.add_node(flat.Node{
 		kind:           .index
 		op:             node.op
@@ -26740,20 +26662,14 @@ fn (mut t Transformer) transform_string_interp(id flat.NodeId, node flat.Node) f
 				temps << t.hoist_string_interp_part(earlier, node.children_count > 1, generated_start)
 			}
 		}
-		for st in part_stmts {
-			t.pending_stmts << st
-		}
+		t.pending_stmts << part_stmts
 		temps << t.hoist_string_interp_part(part, node.children_count > 1, generated_start)
 	}
 	// The interp's own statements must run after any pending the surrounding context queued.
 	mut interp_stmts := []flat.NodeId{}
 	t.drain_pending(mut interp_stmts)
-	for st in outer_pending {
-		t.pending_stmts << st
-	}
-	for st in interp_stmts {
-		t.pending_stmts << st
-	}
+	t.pending_stmts << outer_pending
+	t.pending_stmts << interp_stmts
 	parts := if hoisting { temps } else { inline_parts }
 	return t.make_string_join(parts, node)
 }
@@ -27721,9 +27637,7 @@ fn (mut t Transformer) transform_selector_expr(id flat.NodeId, node flat.Node) f
 		return id
 	}
 	start := t.a.children.len
-	for nc in new_children {
-		t.a.children << nc
-	}
+	t.a.children << new_children
 	mut selector_metadata := node
 	selector_metadata.set_generic_params(selector_generic_params)
 	result := t.a.add_node(flat.Node{
@@ -27755,9 +27669,7 @@ fn (mut t Transformer) make_plain_selector_expr(id flat.NodeId, node flat.Node) 
 		new_children << t.transform_expr(child_id)
 	}
 	start := t.a.children.len
-	for nc in new_children {
-		t.a.children << nc
-	}
+	t.a.children << new_children
 	raw_sel_typ_source_id := t.raw_selector_type_without_smartcast(id)
 	sel_typ := (if raw_sel_typ_source_id != 0 {
 		raw_sel_typ_source_id
@@ -28157,9 +28069,7 @@ fn (mut t Transformer) match_with_trailing_or_subject(node flat.Node) ?flat.Node
 		children << t.a.child(&match_node, i)
 	}
 	match_start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	new_match := t.a.add_node(flat.Node{
 		kind:           .match_stmt
 		children_start: match_start
@@ -28623,9 +28533,7 @@ fn (mut t Transformer) transform_prefix_expr(id flat.NodeId, node flat.Node) fla
 		return id
 	}
 	start := t.a.children.len
-	for nc in new_children {
-		t.a.children << nc
-	}
+	t.a.children << new_children
 	new_id := t.a.add_node(flat.Node{
 		kind:           .prefix
 		op:             node.op
@@ -29474,9 +29382,7 @@ fn (mut t Transformer) transform_cast_expr(id flat.NodeId, node flat.Node) flat.
 			return id
 		}
 		start := t.a.children.len
-		for nc in new_children {
-			t.a.children << nc
-		}
+		t.a.children << new_children
 		return t.a.add_node(flat.Node{
 			kind:           .cast_expr
 			op:             node.op
@@ -29612,9 +29518,7 @@ fn (mut t Transformer) transform_cast_expr(id flat.NodeId, node flat.Node) flat.
 		return id
 	}
 	start := t.a.children.len
-	for nc in new_children {
-		t.a.children << nc
-	}
+	t.a.children << new_children
 	return t.a.add_node(flat.Node{
 		kind:           .cast_expr
 		op:             node.op
@@ -29742,9 +29646,7 @@ fn (mut t Transformer) transform_array_literal(id flat.NodeId, node flat.Node) f
 		return id
 	}
 	start := t.a.children.len
-	for nc in new_children {
-		t.a.children << nc
-	}
+	t.a.children << new_children
 	return t.a.add_node(flat.Node{
 		kind:           .array_literal
 		op:             node.op
@@ -31141,9 +31043,7 @@ pub fn (mut t Transformer) make_assign_op(lhs flat.NodeId, rhs flat.NodeId, op f
 // make_block builds make block data for transform.
 pub fn (mut t Transformer) make_block(stmts []flat.NodeId) flat.NodeId {
 	start := t.a.children.len
-	for id in stmts {
-		t.a.children << id
-	}
+	t.a.children << stmts
 	return t.a.add_node(flat.Node{
 		kind:           .block
 		children_start: start
@@ -33248,9 +33148,7 @@ fn (mut t Transformer) lower_one_match(node flat.Node) flat.NodeId {
 
 	if needs_temp {
 		block_start := t.a.children.len
-		for id in match_prelude {
-			t.a.children << id
-		}
+		t.a.children << match_prelude
 		t.a.children << prefix_id
 		t.a.children << if_id
 		// The staged subject is synthetic; only source branch scopes have checker drops.
@@ -33335,9 +33233,7 @@ fn (mut t Transformer) build_match_chain(match_expr_id flat.NodeId, orig_expr_id
 	}
 
 	if_start := t.a.children.len
-	for id in if_ids {
-		t.a.children << id
-	}
+	t.a.children << if_ids
 	if_id := t.a.add_node(flat.Node{
 		kind:           .if_expr
 		children_start: if_start
@@ -33465,9 +33361,7 @@ fn (mut t Transformer) build_match_value_chain(match_expr_id flat.NodeId, orig_e
 		if_ids << t.make_block([t.make_expr_stmt(t.make_call('panic', [message]))])
 	}
 	if_start := t.a.children.len
-	for id in if_ids {
-		t.a.children << id
-	}
+	t.a.children << if_ids
 	if_id := t.a.add_node(flat.Node{
 		kind:           .if_expr
 		children_start: if_start

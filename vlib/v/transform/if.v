@@ -489,9 +489,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node flat.Node, tail GuardR
 	}
 	t.merge_guard_smartcasts(smartcasts, then_invalidated)
 	mut expanded := []flat.NodeId{cap: prelude.len + 3}
-	for stmt in prelude {
-		expanded << stmt
-	}
+	expanded << prelude
 	expanded << tmp_decl
 	expanded << source_clear_stmts
 	expanded << t.make_if(ok_cond, then_block, else_block)
@@ -541,9 +539,7 @@ fn (mut t Transformer) expand_channel_receive_if_guard(node flat.Node, lhs_name 
 	t.merge_guard_smartcasts(smartcasts, then_invalidated)
 	t.pending_stmts = outer_pending
 	mut expanded := []flat.NodeId{cap: prelude.len + 1}
-	for stmt in prelude {
-		expanded << stmt
-	}
+	expanded << prelude
 	expanded << t.make_if(t.make_ident(ok_name), then_block, else_block)
 	return expanded
 }
@@ -723,9 +719,7 @@ fn (mut t Transformer) expand_map_index_if_guard(node flat.Node, lhs_name string
 	t.merge_guard_smartcasts(smartcasts, then_invalidated)
 	t.pending_stmts = outer_pending
 	mut expanded := []flat.NodeId{cap: prelude.len + 1}
-	for stmt in prelude {
-		expanded << stmt
-	}
+	expanded << prelude
 	expanded << t.make_if(found_cond, then_block, else_block)
 	return expanded
 }
@@ -824,9 +818,7 @@ fn (mut t Transformer) expand_array_index_if_guard(node flat.Node, lhs_name stri
 	}
 	t.pending_stmts = outer_pending
 	mut expanded := []flat.NodeId{cap: prelude.len + 1}
-	for stmt in prelude {
-		expanded << stmt
-	}
+	expanded << prelude
 	expanded << t.make_if(found_cond, selected_block, else_block)
 	return expanded
 }
@@ -963,9 +955,7 @@ fn (mut t Transformer) try_expand_if_expr_value_for_type(id flat.NodeId, node fl
 	}
 
 	t.pending_stmts = outer_pending
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 	tmp := t.make_ident(tmp_name)
 	t.set_node_typ(int(tmp), actual_result_type)
 	if borrowed_result {
@@ -1982,9 +1972,7 @@ fn (mut t Transformer) if_value_branch_block(branch_id flat.NodeId, target_name 
 	if tail.kind == .return_stmt {
 		tail_stmts := t.transform_stmt(tail_id)
 		t.drain_pending(mut result)
-		for stmt in tail_stmts {
-			result << stmt
-		}
+		result << tail_stmts
 		return t.make_block(result)
 	}
 	if tail.kind == .expr_stmt && tail.children_count > 0 {
@@ -1993,17 +1981,13 @@ fn (mut t Transformer) if_value_branch_block(branch_id flat.NodeId, target_name 
 		if inner.kind == .call && t.is_noreturn_call(inner_id) {
 			tail_stmts := t.transform_stmt(tail_id)
 			t.drain_pending(mut result)
-			for stmt in tail_stmts {
-				result << stmt
-			}
+			result << tail_stmts
 			return t.make_block(result)
 		}
 		if t.node_type(inner_id) == flat.source_type_void {
 			tail_stmts := t.transform_stmt(tail_id)
 			t.drain_pending(mut result)
-			for stmt in tail_stmts {
-				result << stmt
-			}
+			result << tail_stmts
 			return t.make_block(result)
 		}
 		if t.if_value_branch_tail_has_no_value(tail_id) {
@@ -2038,9 +2022,7 @@ fn (mut t Transformer) if_value_branch_block(branch_id flat.NodeId, target_name 
 	if t.is_stmt_kind(tail.kind) {
 		tail_stmts := t.transform_stmt(tail_id)
 		t.drain_pending(mut result)
-		for stmt in tail_stmts {
-			result << stmt
-		}
+		result << tail_stmts
 		return t.make_block(result)
 	}
 	if t.if_value_branch_tail_has_no_value(tail_id) {
@@ -2193,9 +2175,7 @@ fn (mut t Transformer) transform_and_chain_smartcasts(cond_id flat.NodeId) flat.
 	// lowering produced (e.g. an `in [...]` / `or {}` temporary) must run only when
 	// the right operand is actually reached — wrap them in a `({ ...; value; })`
 	// statement-expression to preserve short-circuit evaluation.
-	for stmt in lhs_pending {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << lhs_pending
 	if rhs_pending.len > 0 {
 		mut block_stmts := rhs_pending.clone()
 		block_stmts << t.make_expr_stmt(new_rhs)
@@ -2223,9 +2203,7 @@ fn (mut t Transformer) transform_if_guard_condition(node flat.Node) flat.NodeId 
 		}
 	}
 	start := t.a.children.len
-	for child in new_children {
-		t.a.children << child
-	}
+	t.a.children << new_children
 	return t.a.add_node(flat.Node{
 		kind:           .decl_assign
 		op:             node.op
@@ -2344,9 +2322,7 @@ fn (mut t Transformer) transform_plain_if_branches(id flat.NodeId, node flat.Nod
 			pos:            node.pos
 		})
 	}
-	for pending in cond_pending {
-		t.pending_stmts << pending
-	}
+	t.pending_stmts << cond_pending
 	return new_if
 }
 
@@ -2442,9 +2418,7 @@ fn (mut t Transformer) transform_if_branches_with_smartcast(id flat.NodeId, node
 			pos:            node.pos
 		})
 	}
-	for pending in cond_pending {
-		t.pending_stmts << pending
-	}
+	t.pending_stmts << cond_pending
 	return new_if
 }
 

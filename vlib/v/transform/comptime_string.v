@@ -831,9 +831,7 @@ fn (mut t Transformer) clone_node_tree(id flat.NodeId) flat.NodeId {
 		children << t.clone_node_tree(child)
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	return t.a.add_node(flat.Node{ ...node, children_start: start })
 }
 

@@ -41,9 +41,7 @@ fn (mut t Transformer) make_direct_optional_forward_return(val flat.NodeId, ret_
 
 fn (mut t Transformer) make_return_values(vals []flat.NodeId, ret_typ_id u32) flat.NodeId {
 	start := t.a.children.len
-	for val in vals {
-		t.a.children << val
-	}
+	t.a.children << vals
 	return t.a.add_node(flat.Node{
 		kind:           .return_stmt
 		children_start: start
@@ -865,9 +863,7 @@ fn (mut t Transformer) convert_forwarded_array_to_dynamic_with_borrowed(value_id
 		t.make_prefix(.amp, t.make_ident(value_name)),
 	], flat.source_type_void))
 	prefix << t.make_for_stmt(init, cond, post, body, src)
-	for stmt in prefix {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prefix
 	result := t.make_ident(out_name)
 	t.set_node_typ(int(result), t.semantic_type_name(expected_type))
 	return result
@@ -901,9 +897,7 @@ fn (mut t Transformer) return_block_from_branch(branch_id flat.NodeId, ret_typ_i
 		mut all := []flat.NodeId{}
 		ret_stmts := t.transform_stmt(branch_id)
 		t.drain_pending(mut all)
-		for stmt in ret_stmts {
-			all << stmt
-		}
+		all << ret_stmts
 		return t.make_block(all)
 	}
 	if extra_return_vals.len == 0 && branch.kind in [.if_expr, .match_stmt] {
@@ -942,9 +936,7 @@ fn (mut t Transformer) return_block_from_branch(branch_id flat.NodeId, ret_typ_i
 		if parts := t.tuple_block_parts(branch_id, tuple_count) {
 			mut all := t.transform_stmts(parts.prefix)
 			mut ret_ids := parts.values.clone()
-			for extra in extra_return_vals {
-				ret_ids << extra
-			}
+			ret_ids << extra_return_vals
 			ret_vals := t.return_values_from_ids(ret_ids)
 			t.drain_pending(mut all)
 			all << t.make_transformed_return_values(ret_vals, ret_typ_id, source_return_id)
@@ -958,15 +950,11 @@ fn (mut t Transformer) return_block_from_branch(branch_id flat.NodeId, ret_typ_i
 	tail := t.a.nodes[int(tail_id)]
 	tail_expr := t.branch_tail_expr(branch_id)
 	mut all := []flat.NodeId{}
-	for s in new_lead {
-		all << s
-	}
+	all << new_lead
 	if tail.kind == .return_stmt {
 		ret_stmts := t.transform_stmt(tail_id)
 		t.drain_pending(mut all)
-		for stmt in ret_stmts {
-			all << stmt
-		}
+		all << ret_stmts
 		return t.make_block(all)
 	}
 	if extra_return_vals.len == 0 && t.a.nodes[int(tail_expr)].kind in [.if_expr, .match_stmt] {
@@ -1370,9 +1358,7 @@ fn (mut t Transformer) build_return_match_chain(match_expr_id flat.NodeId, orig_
 		if_ids << t.build_return_match_chain(match_expr_id, orig_expr_id, branches, idx + 1, ret_typ_id, source_return_id)
 	}
 	if_start := t.a.children.len
-	for id in if_ids {
-		t.a.children << id
-	}
+	t.a.children << if_ids
 	if_id := t.a.add_node(flat.Node{
 		kind:           .if_expr
 		children_start: if_start

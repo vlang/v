@@ -67,12 +67,8 @@ fn (mut t Transformer) transform_infix_string_ops(_id flat.NodeId, node flat.Nod
 	mut new_rhs := t.transform_expr(rhs_id)
 	rhs_pending := t.pending_stmts.clone()
 	t.pending_stmts = outer_pending
-	for stmt in lhs_pending {
-		t.pending_stmts << stmt
-	}
-	for stmt in rhs_pending {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << lhs_pending
+	t.pending_stmts << rhs_pending
 	if !t.validate_specialized_comparison_operands(node, lhs_id, rhs_id, new_lhs, new_rhs) {
 		return t.make_empty()
 	}
@@ -2410,9 +2406,7 @@ fn (mut t Transformer) transform_infix_optional_none_ops(_id flat.NodeId, node f
 			return none
 		}
 		t.pending_stmts = outer_pending
-		for stmt in transformed_pending {
-			t.pending_stmts << stmt
-		}
+		t.pending_stmts << transformed_pending
 		opt_id = transformed_opt
 		opt_type = transformed_type_source_id
 	}
@@ -2524,9 +2518,7 @@ fn (mut t Transformer) collect_discarded_nil_operand_effects(id flat.NodeId, mut
 		lowered := t.transform_stmt(t.a.child(&node, index))
 		// whatever this statement hoisted comes first, then the statement itself
 		t.drain_pending(mut stmts)
-		for stmt in lowered {
-			stmts << stmt
-		}
+		stmts << lowered
 	}
 	// The last statement is what yields the nil. It may itself be a nested block carrying
 	// statements of its own, which belong in a nested scope rather than this one.
@@ -3272,9 +3264,7 @@ fn (mut t Transformer) lower_array_search(base_id flat.NodeId, needle_id flat.No
 	then_block := t.make_block_skip_scope_drops([t.make_assign(result, value)])
 	loop_body << t.make_if_with_skip_ownership_drops(found, then_block, t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, src)
-	for stmt in prefix {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prefix
 	return t.make_ident(result_name)
 }
 
@@ -3918,9 +3908,7 @@ fn (mut t Transformer) build_sum_eq_helper_fn(clean_sum_id u32, helper string) {
 	start := t.a.children.len
 	t.a.children << param_a
 	t.a.children << param_b
-	for stmt in stmts {
-		t.a.children << stmt
-	}
+	t.a.children << stmts
 	fn_decl := t.a.add_node(flat.Node{
 		kind:           .fn_decl
 		value:          helper
@@ -4228,9 +4216,7 @@ fn (mut t Transformer) make_map_elementwise_eq_call_with_seen(lhs flat.NodeId, r
 	t.a.children << key_ident
 	t.a.children << val_ident
 	t.a.children << lhs_value
-	for stmt in body {
-		t.a.children << stmt
-	}
+	t.a.children << body
 	mut flags := flat.node_flag_skip_ownership_drops
 	// Aggregate equality can call user operators that delete the current map key.
 	// Keep its owned copy across those callbacks and the final existence lookup.
@@ -5076,9 +5062,7 @@ fn (mut t Transformer) mark_fn_used(fn_name string) {
 pub fn (mut t Transformer) make_call_expr_typed(fn_expr flat.NodeId, args []flat.NodeId, typ_id u32) flat.NodeId {
 	start := t.a.children.len
 	t.a.children << fn_expr
-	for arg in args {
-		t.a.children << arg
-	}
+	t.a.children << args
 	return t.a.add_node(flat.Node{
 		kind:           .call
 		children_start: start

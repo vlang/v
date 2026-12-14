@@ -634,9 +634,7 @@ fn (mut t Transformer) lower_array_init_to_runtime(id flat.NodeId, node flat.Nod
 		init_expr = t.transform_owned_array_literal_element_from_source(indexed_init, init_expr_id, elem_type)
 		init_pending := t.pending_stmts.clone()
 		t.pending_stmts = saved_pending
-		for stmt in init_pending {
-			loop_body << stmt
-		}
+		loop_body << init_pending
 	}
 	mut assign_value := init_expr
 	clean_elem_type_source_id := t.normalize_type_alias(elem_type)
@@ -843,9 +841,7 @@ fn (mut t Transformer) make_struct_runtime_default_value_guarded(struct_type_id 
 		return none
 	}
 	start := t.a.children.len
-	for field_id in field_ids {
-		t.a.children << field_id
-	}
+	t.a.children << field_ids
 	return t.a.add_node(flat.Node{
 		kind:           .struct_init
 		children_start: start
@@ -985,9 +981,7 @@ fn (mut t Transformer) begin_isolated_pending() []flat.NodeId {
 fn (mut t Transformer) end_isolated_pending(outer []flat.NodeId) {
 	isolated := t.pending_stmts
 	t.pending_stmts = outer
-	for stmt in isolated {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << isolated
 }
 
 // transform_array_literal_element_isolated transforms one element of an array literal
@@ -1574,9 +1568,7 @@ fn (mut t Transformer) try_lower_array_append_or_stmt(node flat.Node) ?[]flat.No
 	if lowered := t.try_lower_map_index_append_stmt_with_prelude(lowered_id, rhs_pending) {
 		return lowered
 	}
-	for stmt in rhs_pending {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << rhs_pending
 	if lowered := t.try_lower_shared_array_append_autolock_stmt(lowered_id) {
 		return lowered
 	}
@@ -4100,14 +4092,10 @@ fn (mut t Transformer) lower_array_filter_call(node flat.Node, fn_node flat.Node
 	} else {
 		t.unset_var_type(elem_name)
 	}
-	for stmt in callback_setup {
-		prefix << stmt
-	}
+	prefix << callback_setup
 	mut loop_body := []flat.NodeId{}
 	loop_body << elem_decl
-	for stmt in predicate_pending {
-		loop_body << stmt
-	}
+	loop_body << predicate_pending
 	mut then_body := []flat.NodeId{}
 	mut pushed_name := elem_name
 	if elem_needs_clone {
@@ -4133,9 +4121,7 @@ fn (mut t Transformer) lower_array_filter_call(node flat.Node, fn_node flat.Node
 		prefix << t.make_expr_stmt(t.make_call_typed('drop_owned', [base], flat.source_type_void))
 		prefix << t.make_assign(t.make_ident(cleanup_guard_name), t.make_bool_literal(false))
 	}
-	for stmt in prefix {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prefix
 	result := t.make_ident(out_name)
 	t.set_node_typ(int(result), base_type_id)
 	return result
@@ -4379,9 +4365,7 @@ fn (mut t Transformer) lower_array_map_call(node flat.Node, fn_node flat.Node, b
 	base := t.stable_transformed_expr_for_reuse(source_expr, source_type, 'map_source')
 	mut prefix := []flat.NodeId{}
 	t.drain_pending(mut prefix)
-	for stmt in callback_setup {
-		prefix << stmt
-	}
+	prefix << callback_setup
 	out_name := t.new_temp('map')
 	idx_name := t.new_temp('map_idx')
 	length := if fixed {
@@ -4426,9 +4410,7 @@ fn (mut t Transformer) lower_array_map_call(node flat.Node, fn_node flat.Node, b
 	elem_decl := t.make_decl_assign_typed(elem_name, elem_expr, elem_var_type)
 	mut loop_body := []flat.NodeId{}
 	loop_body << elem_decl
-	for stmt in mapped_pending {
-		loop_body << stmt
-	}
+	loop_body << mapped_pending
 	value_name := t.new_temp('map_val')
 	loop_body << t.make_decl_assign_typed(value_name, mapped_expr, result_elem_type)
 	mut pushed_name := value_name
@@ -4459,9 +4441,7 @@ fn (mut t Transformer) lower_array_map_call(node flat.Node, fn_node flat.Node, b
 		prefix << t.make_expr_stmt(t.make_call_typed('drop_owned', [base], flat.source_type_void))
 		prefix << t.make_assign(t.make_ident(cleanup_guard_name), t.make_bool_literal(false))
 	}
-	for stmt in prefix {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prefix
 	result := t.make_ident(out_name)
 	t.set_node_typ(int(result), out_type)
 	if has_bound_method_array {
@@ -7281,9 +7261,7 @@ fn (mut t Transformer) substitute_ident(id flat.NodeId, name string, replacement
 				new_children << t.a.child(&node, i)
 			}
 			start := t.a.children.len
-			for child in new_children {
-				t.a.children << child
-			}
+			t.a.children << new_children
 			return t.a.add_node(flat.Node{
 				kind:           node.kind
 				op:             node.op
@@ -7315,9 +7293,7 @@ fn (mut t Transformer) substitute_ident(id flat.NodeId, name string, replacement
 		t.array_dsl_multitype_depth -= int(multitype)
 	}
 	start := t.a.children.len
-	for child in new_children {
-		t.a.children << child
-	}
+	t.a.children << new_children
 	copy_id := t.a.add_node(flat.Node{
 		kind:           node.kind
 		op:             node.op
@@ -7361,9 +7337,7 @@ fn (mut t Transformer) substitute_ident_expr(id flat.NodeId, name string, replac
 		new_children << t.substitute_ident_expr(child_id, name, replacement)
 	}
 	start := t.a.children.len
-	for child in new_children {
-		t.a.children << child
-	}
+	t.a.children << new_children
 	copy_id := t.a.add_node(flat.Node{
 		kind:           node.kind
 		op:             node.op
@@ -7486,14 +7460,10 @@ fn (mut t Transformer) lower_array_count_call(node flat.Node, fn_node flat.Node,
 	predicate_id := t.a.child(&node, 1)
 	elem_name, predicate, callback_setup, predicate_pending := t.transform_array_predicate(predicate_id, default_elem_name, elem_type, t.array_receiver_raw_elem_type(fn_node, elem_type), 'count_callback')
 	elem_decl := t.make_decl_assign_typed(elem_name, elem_expr, elem_type)
-	for stmt in callback_setup {
-		prefix << stmt
-	}
+	prefix << callback_setup
 	mut loop_body := []flat.NodeId{}
 	loop_body << elem_decl
-	for stmt in predicate_pending {
-		loop_body << stmt
-	}
+	loop_body << predicate_pending
 	inc := t.make_assign_op(t.make_ident(result_name), t.make_int_literal(1), .plus_assign)
 	loop_body << t.make_if(predicate, t.make_block([inc]), t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, flat.Node{
@@ -7503,9 +7473,7 @@ fn (mut t Transformer) lower_array_count_call(node flat.Node, fn_node flat.Node,
 		prefix << t.make_expr_stmt(t.make_call_typed('drop_owned', [base], flat.source_type_void))
 		prefix << t.make_assign(t.make_ident(cleanup_guard_name), t.make_bool_literal(false))
 	}
-	for stmt in prefix {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prefix
 	return t.make_ident(result_name)
 }
 
@@ -7560,14 +7528,10 @@ fn (mut t Transformer) lower_array_any_all_call(node flat.Node, fn_node flat.Nod
 	predicate_id := t.a.child(&node, 1)
 	elem_name, predicate, callback_setup, predicate_pending := t.transform_array_predicate(predicate_id, default_elem_name, elem_type, t.array_receiver_raw_elem_type(fn_node, elem_type), '${method}_callback')
 	elem_decl := t.make_decl_assign_typed(elem_name, elem_expr, elem_type)
-	for stmt in callback_setup {
-		prefix << stmt
-	}
+	prefix << callback_setup
 	mut loop_body := []flat.NodeId{}
 	loop_body << elem_decl
-	for stmt in predicate_pending {
-		loop_body << stmt
-	}
+	loop_body << predicate_pending
 	if method == 'all' {
 		not_predicate := t.make_prefix(.not, t.make_paren(predicate))
 		assign_false := t.make_assign(t.make_ident(result_name), t.make_bool_literal(false))
@@ -7583,9 +7547,7 @@ fn (mut t Transformer) lower_array_any_all_call(node flat.Node, fn_node flat.Nod
 		prefix << t.make_expr_stmt(t.make_call_typed('drop_owned', [base], flat.source_type_void))
 		prefix << t.make_assign(t.make_ident(cleanup_guard_name), t.make_bool_literal(false))
 	}
-	for stmt in prefix {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prefix
 	return t.make_ident(result_name)
 }
 
@@ -8408,9 +8370,7 @@ fn (mut t Transformer) substitute_array_sort_vars_named(id flat.NodeId, a_name s
 		}
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	return t.a.add_node(flat.Node{
 		kind:           node.kind
 		op:             op

@@ -272,9 +272,7 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 		}
 	}
 	if promoted_fields.len > 0 {
-		for stmt in prelude {
-			t.pending_stmts << stmt
-		}
+		t.pending_stmts << prelude
 		prelude.clear()
 	}
 	// Merge sibling paths before wrapping their shared parent. Emitting a whole
@@ -320,9 +318,7 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 		id
 	} else {
 		start := t.a.children.len
-		for fid in field_ids {
-			t.a.children << fid
-		}
+		t.a.children << field_ids
 		t.a.add_node(flat.Node{
 			kind:           .struct_init
 			op:             node.op
@@ -335,9 +331,7 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 		})
 	}
 	final_id := t.add_missing_struct_defaults(new_id, t.a.nodes[int(new_id)])
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 	return final_id
 }
 
@@ -393,9 +387,7 @@ fn (mut t Transformer) clone_promoted_default_in_decl_scope(id flat.NodeId, modu
 		children << t.clone_promoted_default_in_decl_scope(t.a.child(&node, i), module_name, file)
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	return t.a.add_node(flat.Node{
 		kind:           node.kind
 		op:             node.op
@@ -563,9 +555,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id flat.NodeId, defaul
 		}
 	}
 	start := t.a.children.len
-	for field_id in missing_defaults {
-		t.a.children << field_id
-	}
+	t.a.children << missing_defaults
 	for i in 0 .. init.children_count {
 		field_id := t.a.child(&init, i)
 		field := t.a.nodes[int(field_id)]
@@ -643,9 +633,7 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id flat.NodeId, 
 
 fn (mut t Transformer) make_promoted_struct_field_init(path []FieldInfo, leaf_fields []flat.NodeId) flat.NodeId {
 	mut init_start := t.a.children.len
-	for fid in leaf_fields {
-		t.a.children << fid
-	}
+	t.a.children << leaf_fields
 	mut cur_type := t.promoted_struct_init_type(path[path.len - 1])
 	mut cur_init := t.a.add_node(flat.Node{
 		kind:           .struct_init
@@ -741,9 +729,7 @@ fn (mut t Transformer) transform_struct_children(id flat.NodeId, node flat.Node)
 		return id
 	}
 	start := t.a.children.len
-	for fid in field_ids {
-		t.a.children << fid
-	}
+	t.a.children << field_ids
 	return t.a.add_node(flat.Node{
 		kind:           .struct_init
 		op:             node.op
@@ -963,9 +949,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 		}
 	}
 	if missing_defaults.len == 0 {
-		for stmt in prelude {
-			t.pending_stmts << stmt
-		}
+		t.pending_stmts << prelude
 		// The node passes through untouched, but downstream consumers (e.g.
 		// the sum-wrap decision for `return SNull{}`) need its type text.
 		if node.typ == 0 && node.source_value_id() != 0 {
@@ -994,9 +978,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 		}
 	}
 	if imported_decl && !has_missing_callable_default && !lower_defaults {
-		for stmt in prelude {
-			t.pending_stmts << stmt
-		}
+		t.pending_stmts << prelude
 		return id
 	}
 	if info.module.len > 0 {
@@ -1068,9 +1050,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 	t.cur_module = old_module
 	t.cur_file = old_file
 	if !added {
-		for stmt in prelude {
-			t.pending_stmts << stmt
-		}
+		t.pending_stmts << prelude
 		// The node passes through untouched, but downstream consumers (e.g.
 		// the sum-wrap decision for `return SNull{}`) need its type text.
 		if node.typ == 0 && node.source_value_id() != 0 {
@@ -1079,9 +1059,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 		return id
 	}
 	start := t.a.children.len
-	for fid in field_ids {
-		t.a.children << fid
-	}
+	t.a.children << field_ids
 	final_id := t.a.add_node(flat.Node{
 		kind:           .struct_init
 		op:             node.op
@@ -1096,9 +1074,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id flat.NodeId, node flat.Nod
 			node.source_value_id()
 		})
 	})
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 	return final_id
 }
 
@@ -1715,9 +1691,7 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	prelude << replacements
 
 	t.pending_stmts = outer_pending
-	for stmt in prelude {
-		t.pending_stmts << stmt
-	}
+	t.pending_stmts << prelude
 	result := t.make_ident(tmp_name)
 	t.set_node_typ(int(result), assoc_type)
 	return result
@@ -1785,9 +1759,7 @@ fn (mut t Transformer) assoc_mapped_base_init(base flat.NodeId, base_type_id u32
 		field_ids << t.make_named_field_init(field.name, value, target_type_source_id)
 	}
 	start := t.a.children.len
-	for field_id in field_ids {
-		t.a.children << field_id
-	}
+	t.a.children << field_ids
 	return t.a.add_node(flat.Node{
 		kind:           .struct_init
 		children_start: start
@@ -2004,9 +1976,7 @@ fn (mut t Transformer) transform_array_init_expr(id flat.NodeId, node flat.Node)
 		return id
 	}
 	start := t.a.children.len
-	for nc in new_children {
-		t.a.children << nc
-	}
+	t.a.children << new_children
 	return t.a.add_node(flat.Node{
 		kind:           .array_init
 		op:             node.op
@@ -2054,9 +2024,7 @@ fn (mut t Transformer) transform_map_init_expr(id flat.NodeId, node flat.Node) f
 		return id
 	}
 	start := t.a.children.len
-	for nc in new_children {
-		t.a.children << nc
-	}
+	t.a.children << new_children
 	return t.a.add_node(flat.Node{
 		kind:           .map_init
 		op:             node.op
