@@ -2652,6 +2652,36 @@ fn test_retire_connection_id_lost_by_timer_is_resent() {
 	retire_test_check(c, timed.outgoing, [u64(0)], 0)!
 }
 
+// A reordered ACK can clear a time-threshold loss before its callback runs.
+// The stale callback must neither resend the retirement nor fire a probe.
+fn test_late_ack_cancels_retirement_loss_timer() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	carrier := retire_test_retire_sequence_zero(mut c, now)!
+	cid_test_send(mut c, ack_test_ping, now)!
+	next := ack_test_largest_sent_pn(c)
+	assert next > carrier
+	gap := retire_test_ack(mut c, next, next, now)!
+	deadline := gap.next_timeout or { panic('missing loss deadline') }
+	assert deadline > now
+	assert c.loss_detection.application_data.loss_time == gap.next_timeout
+	assert carrier in c.loss_detection.application_data.sent_packets
+
+	// Cover earlier ACK-only packets too, so no other loss remains pending.
+	acked := retire_test_ack(mut c, 0, next, deadline - 1)!
+	assert c.loss_detection.application_data.loss_time == none
+	assert carrier !in c.loss_detection.application_data.sent_packets
+	assert c.state == .established
+	reset := c.loss_detection.timer_set_at
+	stale := c.process_timeouts(deadline)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout == acked.next_timeout
+	assert c.loss_detection.timer_set_at == reset
+	assert c.loss_detection.pto_count == 0
+}
+
 // resend_test_crypto returns the CRYPTO frames in an Initial or Handshake
 // datagram the client sent, decrypted with the client's own `keys`.
 fn resend_test_crypto(datagram QuicDatagram, keys QuicPacketProtectionKeys) ![]CryptoFrame {
