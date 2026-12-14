@@ -843,20 +843,20 @@ fn check_close_event(result PollResult, expected_code u64, reason string) ! {
 
 // poll processes incoming packets before it acts on a deferred close.
 // Only the peer's error should be reported when both arrive on the same poll.
-fn test_peer_close_supersedes_pending_local_close() {
-	check_pending_close_race(.initial)!
-	check_pending_close_race(.handshake)!
-}
-
-fn check_pending_close_race(level LongPacketType) ! {
-	mut c, _, server_keys, now := pre_one_rtt_connection(level)!
+fn test_initial_peer_close_supersedes_pending_local_close() {
+	mut c, _, server_keys, now := pre_one_rtt_connection(.initial)!
 	defer {
 		c.handshake.free()
 	}
+	check_pending_close_race(mut c, .initial, server_keys, 1, now)!
+}
+
+fn check_pending_close_race(mut c QuicConn, level LongPacketType, server_keys QuicPacketProtectionKeys, pn u64, now u64) ! {
+	assert c.app_write_keys == none
 	c.close(99, 'local shutdown')
 	assert c.state() == .handshaking
 	peer_close := encode_connection_close_frame(false, 7, 0, 'peer shutdown')!
-	packet := build_fake_long_header_packet(level, c.scid, conn_server_scid, 1, peer_close, server_keys)!
+	packet := build_fake_long_header_packet(level, c.scid, conn_server_scid, pn, peer_close, server_keys)!
 	result := c.poll(packet.bytes, now)!
 	assert c.state() == .draining
 	assert c.pending_close == none
@@ -3904,6 +3904,9 @@ fn test_initial_key_discard_and_handshake_ack_supersede_queued_probes() {
 	assert cancelled.next_timeout == none
 	assert c.loss_detection.timer_set_at == reset
 	assert c.loss_detection.pto_count == 0
+
+	// The server sent EncryptedExtensions in packet 0 and the ACK in packet 1.
+	check_pending_close_race(mut c, .handshake, server.keys, 2, backoff + 1)!
 }
 
 fn test_initial_ack_recovery_and_packet_space_isolation() {
