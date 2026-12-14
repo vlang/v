@@ -3132,10 +3132,19 @@ fn check_stream_loss_retransmission_supersedes_queued_probe(mut c QuicConn, now 
 }
 
 // Send one STREAM frame and let the first PTO repeat it in a second packet.
-fn stream_test_send_probe(mut c QuicConn, now u64) !(u64, u64, u64, u64) {
+fn stream_test_send_probe(mut c QuicConn, now u64, queued_handshake_pto ?u64) !(u64, u64, u64, u64) {
 	stream, _ := stream_test_send(mut c, 'STREAM', now)!
 	original := ack_test_largest_sent_pn(c)
 	first := c.compute_next_timeout() or { panic('missing stream PTO') }
+	// A callback queued for the client's Finished must not probe new 1-RTT
+	// data after HANDSHAKE_DONE discards the Handshake packet number space.
+	if deadline := queued_handshake_pto {
+		assert first > deadline
+		stale := c.process_timeouts(deadline)!
+		assert stale.outgoing.len == 0
+		assert stale.next_timeout or { 0 } == first
+		assert c.loss_detection.pto_count == 0
+	}
 	probe := c.process_timeouts(first)!
 	assert event_test_frames(mut c, .application_data, probe)! == [stream]
 	assert c.loss_detection.pto_count == 1
@@ -3145,12 +3154,22 @@ fn stream_test_send_probe(mut c QuicConn, now u64) !(u64, u64, u64, u64) {
 	return original, probe_pn, first, backoff
 }
 
-fn test_stream_probe_backoff_and_packet_number_exhaustion() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+fn test_handshake_done_stream_probe_backoff_and_packet_number_exhaustion() {
+	mut c, done, now := drive_to_handshake_done(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
-	due := check_original_stream_ack(mut c, now)!
+	handshake_deadline := c.compute_next_timeout() or { panic('missing Handshake PTO') }
+	assert handshake_deadline > now
+	assert c.loss_detection.handshake.sent_packets.len > 0
+	confirmed := c.poll(done.bytes, now)!
+	assert confirmed.events.any(it.kind == .handshake_confirmed)
+	assert c.state() == .established
+	assert c.handshake_keys_discarded
+	assert c.loss_detection.handshake.sent_packets.len == 0
+	assert confirmed.next_timeout == none
+
+	due := check_original_stream_ack(mut c, handshake_deadline)!
 
 	// Acknowledge the outstanding probe and PING before testing a new stream.
 	later := stream_test_clear_probe(mut c, due)!
@@ -3160,8 +3179,8 @@ fn test_stream_probe_backoff_and_packet_number_exhaustion() {
 
 // A late ACK of the original packet delivers the stream data, but the
 // probe carrying its copy is still in flight. The next PTO needs only a PING.
-fn check_original_stream_ack(mut c QuicConn, now u64) !u64 {
-	original, probe_pn, first, backoff := stream_test_send_probe(mut c, now)!
+fn check_original_stream_ack(mut c QuicConn, handshake_deadline u64) !u64 {
+	original, probe_pn, first, backoff := stream_test_send_probe(mut c, handshake_deadline - 1, handshake_deadline)!
 	acked := retire_test_ack(mut c, 0, original, first + 1000)!
 	assert probe_pn in c.loss_detection.application_data.sent_packets
 	assert c.app_sent_frames.oldest_unacked().len == 0
@@ -3183,7 +3202,7 @@ fn check_original_stream_ack(mut c QuicConn, now u64) !u64 {
 // A prompt ACK of the probe supplies a short RTT sample that declares
 // the original packet lost. Its STREAM data has already been delivered.
 fn check_stream_probe_ack(mut c QuicConn, now u64) !u64 {
-	original, probe_pn, first, backoff := stream_test_send_probe(mut c, now)!
+	original, probe_pn, first, backoff := stream_test_send_probe(mut c, now, none)!
 	assert original in c.loss_detection.application_data.sent_packets
 	acked := retire_test_ack(mut c, probe_pn, probe_pn, first + 1000)!
 	assert original !in c.loss_detection.application_data.sent_packets
@@ -4012,35 +4031,6 @@ fn test_retry_discard_restarts_loss_detection_timer() {
 	c.process_retry(retry, u64(10))!
 	assert c.retry_accepted
 	assert c.loss_detection.timer_set_at == 10, 'the Retry discard did not reset the timer at 10'
-}
-
-// A callback queued for the client's Finished must not probe new 1-RTT
-// data after HANDSHAKE_DONE discards the Handshake packet number space.
-fn test_handshake_done_supersedes_queued_probe() {
-	mut c, done, now := drive_to_handshake_done(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	original := c.compute_next_timeout() or { panic('missing Handshake PTO') }
-	assert original > now
-	assert c.loss_detection.handshake.sent_packets.len > 0
-	confirmed := c.poll(done.bytes, now)!
-	assert confirmed.events.any(it.kind == .handshake_confirmed)
-	assert c.handshake_keys_discarded
-	assert c.loss_detection.handshake.sent_packets.len == 0
-	assert confirmed.next_timeout == none
-
-	want, _ := stream_test_send(mut c, 'STREAM', original - 1)!
-	deadline := c.compute_next_timeout() or { panic('missing 1-RTT PTO') }
-	assert deadline > original
-	stale := c.process_timeouts(original)!
-	assert stale.outgoing.len == 0
-	assert stale.next_timeout or { 0 } == deadline
-	assert c.loss_detection.pto_count == 0
-
-	due := c.process_timeouts(deadline)!
-	assert event_test_frames(mut c, .application_data, due)! == [want]
-	assert c.loss_detection.pto_count == 1
 }
 
 // Confirming the handshake discards the Handshake keys (RFC 9001 §4.9.2), and
