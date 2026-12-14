@@ -597,6 +597,9 @@ fn auto_complete_request(args []string) []string {
 	request := args.join(split_by)
 	mut do_home_expand := false
 	mut list := []string{}
+	mut add_sep := ''
+	mut completion_dir := ''
+	mut keep_input_path_format := ''
 	// new_part := request.ends_with('\n\n')
 	mut parts := request.trim_right(' ').split(split_by)
 	if parts.len <= 1 { // 'v <tab>' -> top level commands.
@@ -614,10 +617,10 @@ fn auto_complete_request(args []string) []string {
 			break
 		}
 		if part.starts_with('-') { // 'v [subcmd] -<tab>' or 'v [subcmd] --<tab>'-> flags.
-			get_flags := fn (base []string, flag string) []string {
+			get_flags := fn (base []string, flag &string) []string {
 				mut results := []string{}
 				for entry in base {
-					if entry.starts_with(flag) {
+					if entry.starts_with(*flag) {
 						results << entry
 					}
 				}
@@ -626,46 +629,46 @@ fn auto_complete_request(args []string) []string {
 
 			match parent_command {
 				'bin2v' { // 'v bin2v -<tab>'
-					list = get_flags(auto_complete_flags_bin2v, part)
+					list = get_flags(auto_complete_flags_bin2v, &part)
 				}
 				'bump' { // 'v bump -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_bump, part)
+					list = get_flags(auto_complete_flags_bump, &part)
 				}
 				'build' { // 'v build -<tab>' -> flags.
-					list = get_flags(auto_complete_flags, part)
+					list = get_flags(auto_complete_flags, &part)
 				}
 				'cover' { // 'v cover -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_cover, part)
+					list = get_flags(auto_complete_flags_cover, &part)
 				}
 				'doc' { // 'v doc -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_doc, part)
+					list = get_flags(auto_complete_flags_doc, &part)
 				}
 				'download' { // 'v download -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_download, part)
+					list = get_flags(auto_complete_flags_download, &part)
 				}
 				'fmt' { // 'v fmt -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_fmt, part)
+					list = get_flags(auto_complete_flags_fmt, &part)
 				}
 				'missdoc' { // 'v missdoc -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_missdoc, part)
+					list = get_flags(auto_complete_flags_missdoc, &part)
 				}
 				'reduce' { // 'v reduce -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_reduce, part)
+					list = get_flags(auto_complete_flags_reduce, &part)
 				}
 				'retry' { // 'v retry -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_retry, part)
+					list = get_flags(auto_complete_flags_retry, &part)
 				}
 				'repeat' { // 'v repeat -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_repeat, part)
+					list = get_flags(auto_complete_flags_repeat, &part)
 				}
 				'self' { // 'v self -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_self, part)
+					list = get_flags(auto_complete_flags_self, &part)
 				}
 				'shader' { // 'v shader -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_shader, part)
+					list = get_flags(auto_complete_flags_shader, &part)
 				}
 				'where' { // 'v where -<tab>' -> flags.
-					list = get_flags(auto_complete_flags_where, part)
+					list = get_flags(auto_complete_flags_where, &part)
 				}
 				else {
 					for flag in auto_complete_flags {
@@ -714,7 +717,7 @@ fn auto_complete_request(args []string) []string {
 			mut path_complete := false
 			do_home_expand = part.starts_with('~')
 			if do_home_expand {
-				add_sep := if part == '~' { os.path_separator } else { '' }
+				add_sep = if part == '~' { os.path_separator } else { '' }
 				part = part.replace_once('~', os.home_dir().trim_right(os.path_separator)) + add_sep
 			}
 			is_abs_path :=
@@ -723,15 +726,15 @@ fn auto_complete_request(args []string) []string {
 				// 'v <command>(.*/$|.|..)<tab>' -> output full directory list
 				ls_path = '.' + os.path_separator + part
 				if is_abs_path {
-					ls_path = nearest_path_or_root(part)
+					ls_path = nearest_path_or_root(part.clone())
 				}
 				collect_all = true
-			} else if !collect_all && part.contains(os.path_separator) && os.is_dir(os.dir(part)) {
+			} else if !collect_all && part.contains(os.path_separator) && os.is_dir(os.dir(part.clone())) {
 				// 'v <command>(.*/.* && os.is_dir)<tab>'  -> output completion friendly directory list
 				if is_abs_path {
-					ls_path = nearest_path_or_root(part)
+					ls_path = nearest_path_or_root(part.clone())
 				} else {
-					ls_path = os.dir(part)
+					ls_path = os.dir(part.clone())
 				}
 				path_complete = true
 			}
@@ -742,10 +745,10 @@ fn auto_complete_request(args []string) []string {
 				last = ''
 			}
 			if path_complete {
-				path := part.all_before_last(os.path_separator)
+				completion_dir = part.all_before_last(os.path_separator)
 				for entry in entries {
 					if entry.starts_with(last) {
-						list << append_separator_if_dir(os.join_path(path, entry))
+						list << append_separator_if_dir(os.join_path(completion_dir, entry))
 					}
 				}
 			} else {
@@ -754,7 +757,7 @@ fn auto_complete_request(args []string) []string {
 				// handling it in the generalized logic below will result in
 				// more complexity.
 				if entries.len == 1 && os.is_file(os.join_path(ls_path, entries[0])) {
-					mut keep_input_path_format := ls_path
+					keep_input_path_format = ls_path.clone()
 					if !part.starts_with('./') && ls_path.starts_with('./') {
 						keep_input_path_format = keep_input_path_format.all_after('./')
 					}
