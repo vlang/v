@@ -112,12 +112,12 @@ fn test_split_coalesced_datagram_stops_at_version_negotiation() {
 }
 
 fn test_split_coalesced_datagram_stops_at_short_header() {
-	dcid := [8]u8{init: 0xcc}
-	payload := [30]u8{init: 0x11}
+	dcid := []u8{len: 8, init: 0xcc}
+	payload := []u8{len: 30, init: 0x11}
 	mut buf := []u8{cap: 1 + dcid.len + payload.len}
 	buf << u8(0x40) // short header, fixed bit set, form bit clear
-	buf << dcid[..]
-	buf << payload[..] // "packet number + payload"
+	buf << dcid
+	buf << payload // "packet number + payload"
 
 	packets := split_coalesced_datagram(buf)!
 	assert packets.len == 1

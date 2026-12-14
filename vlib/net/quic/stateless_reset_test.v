@@ -36,8 +36,8 @@ fn test_is_stateless_reset_recognized_only_via_a_matching_token() {
 	assert !t.is_stateless_reset(other_cid, datagram)
 
 	// A datagram whose trailing bytes don't match the recorded token.
-	mismatched := [40]u8{init: 0x99}
-	assert !t.is_stateless_reset(cid, mismatched[..])
+	mismatched := []u8{len: 40, init: 0x99}
+	assert !t.is_stateless_reset(cid, mismatched)
 }
 
 fn test_is_stateless_reset_false_for_datagram_shorter_than_a_token() {
@@ -45,6 +45,6 @@ fn test_is_stateless_reset_false_for_datagram_shorter_than_a_token() {
 	cid := [u8(1), 2, 3]
 	t.record_token(cid, reset_test_token)!
 
-	short := [10]u8{init: 0x42}
-	assert !t.is_stateless_reset(cid, short[..])
+	short := []u8{len: 10, init: 0x42}
+	assert !t.is_stateless_reset(cid, short)
 }
