@@ -655,25 +655,21 @@ fn test_open_stream_respects_peer_max_streams_and_streams_blocked() {
 	assert stream_id == 0
 }
 
-// test_close_sends_connection_close_and_transitions_to_closing covers the
-// public close() API's deferred-send contract (see close()'s own doc
-// comment): nothing happens until the next poll() call, which then builds
-// and sends a real, protected CONNECTION_CLOSE and transitions to .closing.
-fn test_close_sends_connection_close_and_transitions_to_closing() {
-	mut c, server_initial_scid, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-
+// close() defers sending until the next poll. A later PING must elicit
+// the same close frame without moving the original closing deadline.
+fn check_local_close(mut c QuicConn, dcid_len int, now u64) !u64 {
 	c.close(42, 'bye')
 	assert c.state() == .established // deferred -- nothing happens synchronously
 
 	result := c.poll(none, now)!
 	assert c.state() == .closing
 	assert result.outgoing.len == 1
+	assert c.sent_close_payload != none
+	deadline := c.closing_deadline or { return error('missing closing deadline') }
+	assert result.next_timeout or { 0 } == deadline
 
 	write_keys := c.app_write_keys or { panic('unreachable: established asserts this') }
-	frames := conn_test_decrypt_one_rtt(result.outgoing[0].bytes, server_initial_scid.len, write_keys)!
+	frames := conn_test_decrypt_one_rtt(result.outgoing[0].bytes, dcid_len, write_keys)!
 	first := single_close_frame(frames)!
 	assert first.error_code == 42
 	assert first.is_application_error
@@ -686,10 +682,11 @@ fn test_close_sends_connection_close_and_transitions_to_closing() {
 	assert c.state() == .closing
 	assert retry.events.len == 0
 	assert retry.outgoing.len == 1
-	resent := conn_test_decrypt_one_rtt(retry.outgoing[0].bytes, server_initial_scid.len, write_keys)!
+	resent := conn_test_decrypt_one_rtt(retry.outgoing[0].bytes, dcid_len, write_keys)!
 	assert single_close_frame(resent)! == first
-	assert result.next_timeout != none
 	assert retry.next_timeout == result.next_timeout
+	assert c.closing_deadline or { 0 } == deadline
+	return deadline
 }
 
 fn test_close_with_only_initial_keys_sends_transport_connection_close() {
@@ -1126,25 +1123,16 @@ fn test_peer_connection_close_enters_draining() {
 // peer CONNECTION_CLOSE arriving while already .closing is a real,
 // reachable path, not a theoretical one.
 fn test_closing_deadline_not_extended_by_peer_close_while_already_closing() {
-	mut c, _, now0 :=
-		drive_to_established(generous_transport_params(), generous_transport_params())!
+	mut c, server_initial_scid, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
 
-	c.close(1, 'bye')
-	result1 := c.poll(none, now0)!
-	assert c.state() == .closing
-	assert result1.outgoing.len > 0
-	assert c.sent_close_payload != none
-	original_deadline := c.closing_deadline or {
-		panic('unreachable: close_with_error always sets this')
-	}
-
-	// Receive the peer close halfway through the original closing period.
-	assert original_deadline > now0 + 2
-	now1 := now0 + (original_deadline - now0) / 2
-	check_peer_close(mut c, now1, original_deadline, 'server done too')!
+	deadline := check_local_close(mut c, server_initial_scid.len, now)!
+	// Receive the peer close halfway through the original closing period, after the PING.
+	halfway := now + (deadline - now) / 2
+	assert halfway > now + 10
+	check_peer_close(mut c, halfway, deadline, 'server done too')!
 }
 
 fn check_peer_close(mut c QuicConn, now u64, deadline u64, reason string) ! {
