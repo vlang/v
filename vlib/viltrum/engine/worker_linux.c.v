@@ -11,6 +11,11 @@ import viltrum.driver
 #include <sys/socket.h>
 #include <netinet/tcp.h>
 #include <errno.h>
+
+$if gcboehm ? {
+	#include <gc/gc.h>
+}
+
 #include "@VMODROOT/engine/wait_linux.h"
 #include "@VMODROOT/engine/ring_linux.h"
 
@@ -148,6 +153,13 @@ fn run_worker(index int, lfds []int, listeners []Listener, r &router.Router, opt
 	}
 	l.w.ctx.drivers = l.drivers
 	ok = ok && l.epfd >= 0 && l.ctl(C.EPOLL_CTL_ADD, l.inbox.efd, u32(C.EPOLLIN))
+	defer {
+		for mut srv in l.srvs {
+			if !isnil(srv) {
+				srv.free()
+			}
+		}
+	}
 	for i, ln in listeners {
 		mut h2c := ln.http2
 		if t := ln.tls {
