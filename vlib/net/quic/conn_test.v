@@ -808,14 +808,6 @@ fn check_local_close(mut c QuicConn, dcid_len int, now u64) !u64 {
 	return deadline
 }
 
-fn test_close_with_only_initial_keys_sends_transport_connection_close() {
-	mut c, client_keys, server_keys, now := initial_test_connection()!
-	defer {
-		c.handshake.free()
-	}
-	check_early_close(mut c, .initial, client_keys, server_keys, 1, now)!
-}
-
 fn initial_test_connection() !(&QuicConn, QuicPacketProtectionKeys, QuicPacketProtectionKeys, u64) {
 	now := u64(1000)
 	mut c, initial_dg := dial(DialParams{
@@ -3943,7 +3935,7 @@ fn test_initial_key_discard_and_handshake_ack_supersede_queued_probes() {
 }
 
 fn test_initial_ack_recovery_and_packet_space_isolation() {
-	mut c := anti_deadlock_test_dial()!
+	mut c, client_keys, server_keys, now := initial_test_connection()!
 	defer {
 		c.handshake.free()
 	}
@@ -3952,7 +3944,7 @@ fn test_initial_ack_recovery_and_packet_space_isolation() {
 	// preserves both the PTO backoff and the received packets (RFC 9002 A.7).
 	c.initial_received.insert(0)
 	c.loss_detection.pto_count = 2
-	anti_deadlock_test_ack(mut c, .initial)
+	resend_test_ack(mut c, .initial, 0, 0, now + 1000)
 	assert c.loss_detection.pto_count == 2, 'an Initial ACK reset the PTO backoff'
 	assert c.initial_received.floor == none, 'an ACK of the ClientHello forgot received packets'
 	assert c.initial_received.ranges == [AckRange{
@@ -3966,9 +3958,9 @@ fn test_initial_ack_recovery_and_packet_space_isolation() {
 		c.initial_received.insert(pn)
 	}
 	c.pn_spaces.initial.next_send_pn = 3
-	c.loss_detection.on_packet_sent(.initial, 1, 50, false, false, 1100)
+	c.loss_detection.on_packet_sent(.initial, 1, 50, false, false, now + 1100)
 	c.loss_detection.note_ack_frame_sent(.initial, 1, 5)
-	c.loss_detection.on_packet_sent(.initial, 2, 50, false, false, 1200)
+	c.loss_detection.on_packet_sent(.initial, 2, 50, false, false, now + 1200)
 	c.loss_detection.note_ack_frame_sent(.initial, 2, 3)
 	c.handle_ack_frame(.initial, AckFrame{
 		largest_acknowledged: 2
@@ -3976,7 +3968,7 @@ fn test_initial_ack_recovery_and_packet_space_isolation() {
 			smallest: 0
 			largest:  2
 		}]
-	}, u64(2000))
+	}, now + 2000)
 	assert c.loss_detection.pto_count == 2
 	assert c.initial_received.floor or { 0 } == 5, 'forgot through ${c.initial_received.floor}, not 5'
 	assert c.initial_received.ranges == [AckRange{
@@ -3986,6 +3978,11 @@ fn test_initial_ack_recovery_and_packet_space_isolation() {
 
 	// With all Initial packets acknowledged, the three frame trackers are empty.
 	check_sent_frames_are_tracked_per_space(mut c)
+
+	// Only Initial keys are available. The peer's next packet after 6
+	// should elicit a retransmission of the transport close.
+	assert c.handshake_keys_client == none
+	check_early_close(mut c, .initial, client_keys, server_keys, 7, now + 2001)!
 }
 
 // RFC 9002 Appendix A.8: the client probes in Handshake once it has Handshake keys.
