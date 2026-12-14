@@ -151,6 +151,8 @@ fn test_server_tls_round_trip() {
 	assert resp.body == 'tls hello /hello'
 }
 
+const tls_request_head_timeout = 150 * time.millisecond
+
 fn send_slow_tls_request_head(port int, ready chan bool, stop chan bool) {
 	mut client := mbedtls.new_ssl_conn(mbedtls.SSLConnectConfig{}) or {
 		ready <- false
@@ -171,7 +173,7 @@ fn send_slow_tls_request_head(port int, ready chan bool, stop chan bool) {
 			_ := <-stop {
 				return
 			}
-			50 * time.millisecond {
+			tls_request_head_timeout / 6 {
 			}
 		}
 		client.write_string('a') or { return }
@@ -197,7 +199,7 @@ fn test_server_tls_request_head_deadline_releases_worker() ! {
 		in_memory_verification: true
 		accept_timeout:         tls_handshake_budget
 		read_timeout:           5 * time.second
-		read_header_timeout:    300 * time.millisecond
+		read_header_timeout:    tls_request_head_timeout
 		worker_num:             1
 		handler:                EchoHandler{}
 		show_startup_message:   false
