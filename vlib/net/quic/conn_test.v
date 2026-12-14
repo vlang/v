@@ -2254,17 +2254,13 @@ fn retire_test_recorded(c &QuicConn, pn u64) ![]u64 {
 
 // An ACK or a loss in one packet number space leaves the frames of the same
 // packet number in the other spaces alone.
-fn test_sent_frames_are_tracked_per_space() {
-	mut c := resend_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	// Acknowledge the ClientHello so all three trackers start empty.
-	resend_test_ack(mut c, .initial, 0, 0, 1001)
+fn check_sent_frames_are_tracked_per_space(mut c QuicConn) {
+	pn := c.pn_spaces.initial.next_send_pn
 	for space in event_test_spaces {
 		mut sent := c.sent_frames(space)
 		assert sent.in_flight.len == 0
-		sent.record(2, [&SentFrame{
+		assert sent.lost.len == 0
+		sent.record(pn, [&SentFrame{
 			bytes: [u8(space)]
 		}])
 	}
@@ -2274,7 +2270,7 @@ fn test_sent_frames_are_tracked_per_space() {
 		assert frames[0].bytes == [u8(space)]
 	}
 	packet := [SentPacketInfo{
-		packet_number: 2
+		packet_number: pn
 	}]
 	c.sent_frames(.handshake).on_acked(packet)
 	assert c.sent_frames(.handshake).oldest_unacked().len == 0
@@ -3910,7 +3906,7 @@ fn test_initial_key_discard_and_handshake_ack_supersede_queued_probes() {
 	assert c.loss_detection.pto_count == 0
 }
 
-fn test_initial_acks_preserve_backoff_and_prune_received_ranges() {
+fn test_initial_ack_recovery_and_packet_space_isolation() {
 	mut c := anti_deadlock_test_dial()!
 	defer {
 		c.handshake.free()
@@ -3951,6 +3947,9 @@ fn test_initial_acks_preserve_backoff_and_prune_received_ranges() {
 		smallest: 6
 		largest:  6
 	}]
+
+	// With all Initial packets acknowledged, the three frame trackers are empty.
+	check_sent_frames_are_tracked_per_space(mut c)
 }
 
 // RFC 9002 Appendix A.8: the probe space is Handshake once Handshake keys
