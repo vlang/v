@@ -10734,16 +10734,15 @@ fn (mut g FlatGen) gen_checked_integer_assign(lhs_id flat.NodeId, rhs_id flat.No
 	return true
 }
 
-// gen_checked_integer_division_assign writes `x /= y` and `x %= y` under
-// `-check-overflow` the way `x = x / y` is written: a zero divisor panics, and so
-// does a signed `min / -1`.
+// gen_checked_integer_division_assign applies the same checks as / and %,
+// evaluating the assignment target once.
 fn (mut g FlatGen) gen_checked_integer_division_assign(lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type types.Type, rhs_type types.Type, op flat.Op) bool {
-	if op !in [.div_assign, .mod_assign] || !g.has_builtins || !g.overflow_checks_active()
+	if op !in [.div_assign, .mod_assign] || !g.has_builtins
 		|| g.expr_is_in_translated_file(lhs_id) {
 		return false
 	}
 	value_type := g.assign_rhs_expected_type(lhs_id, lhs_type)
-	g.checked_int_kind(value_type) or { return false }
+	bounds := g.checked_integer_bounds(value_type) or { return false }
 	c_type := g.value_c_type(value_type)
 	if c_type.len == 0 {
 		return false
@@ -10756,7 +10755,7 @@ fn (mut g FlatGen) gen_checked_integer_division_assign(lhs_id flat.NodeId, rhs_i
 	gen_expr_lvalue(mut g, lhs_id)
 	g.write('); *${address} = ({ ')
 	g.gen_checked_integer_division_value('*${address}', g.tmp_name(), rhs_id, value_type,
-		c_type, op, true)
+		c_type, op, bounds, true)
 	g.writeln('; }); }')
 	return true
 }

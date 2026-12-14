@@ -29963,9 +29963,9 @@ struct CheckedIntegerBounds {
 	max_value   string
 }
 
-fn checked_integer_bounds(typ types.Type) ?CheckedIntegerBounds {
+fn (g &FlatGen) checked_integer_bounds(typ types.Type) ?CheckedIntegerBounds {
 	if typ is types.Alias {
-		return checked_integer_bounds(typ.base_type)
+		return g.checked_integer_bounds(typ.base_type)
 	}
 	if typ is types.Rune {
 		return CheckedIntegerBounds{
@@ -29992,7 +29992,7 @@ fn checked_integer_bounds(typ types.Type) ?CheckedIntegerBounds {
 	if !primitive.props.has(.integer) {
 		return none
 	}
-	bits := if primitive.size == 0 { 32 } else { int(primitive.size) }
+	bits := if primitive.size == 0 { g.target.pointer_bits } else { int(primitive.size) }
 	if primitive.props.has(.unsigned) {
 		max_value := match bits {
 			8 { 'UINT8_MAX' }
@@ -30272,7 +30272,7 @@ fn (mut g FlatGen) gen_safe_integer_division(id flat.NodeId, node flat.Node, lhs
 		return false
 	}
 	result_type := g.usable_expr_type(id)
-	checked_integer_bounds(result_type) or { return false }
+	bounds := g.checked_integer_bounds(result_type) or { return false }
 	c_type := g.translated_numeric_c_type(lhs_id, result_type)
 	if c_type.len == 0 {
 		return false
@@ -30283,7 +30283,7 @@ fn (mut g FlatGen) gen_safe_integer_division(id flat.NodeId, node flat.Node, lhs
 	g.gen_expr(lhs_id)
 	g.write('); ')
 	g.gen_checked_integer_division_value(lhs_tmp, rhs_tmp, rhs_id, result_type, c_type,
-		node.op, !g.expr_is_in_translated_file(lhs_id))
+		node.op, bounds, !g.expr_is_in_translated_file(lhs_id))
 	g.write('; })')
 	return true
 }
@@ -30292,7 +30292,7 @@ fn (mut g FlatGen) gen_safe_integer_division(id flat.NodeId, node flat.Node, lhs
 // statements of a GNU statement expression whose value is the result, keeping
 // `rhs` in `rhs_tmp`. A zero divisor panics, and so does the overflowing
 // `min / -1` (and `min % -1`) under `-check-overflow`, which C leaves undefined.
-fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp string, rhs_id flat.NodeId, result_type types.Type, c_type string, op flat.Op, allow_overflow_check bool) {
+fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp string, rhs_id flat.NodeId, result_type types.Type, c_type string, op flat.Op, bounds CheckedIntegerBounds, allow_overflow_check bool) {
 	g.write('${c_type} ${rhs_tmp} = (${c_type})(')
 	if op in [.div_assign, .mod_assign] {
 		// Like the other compound assignments, the divisor of `*p /= y` is generated
@@ -30313,7 +30313,13 @@ fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp s
 	}
 	message := if op in [.div, .div_assign] { 'division by zero' } else { 'modulo by zero' }
 	op_text := if op in [.div, .div_assign] { '/' } else { '%' }
-	g.write('if (${rhs_tmp} == 0) v_panic(_S("${message}")); (${c_type})(${lhs_text} ${op_text} ${rhs_tmp})')
+	g.write('if (${rhs_tmp} == 0) v_panic(_S("${message}")); ')
+	// C leaves both operations undefined when the signed quotient cannot fit.
+	if !bounds.is_unsigned {
+		wrapped := if op_text == '/' { bounds.min_value } else { '0' }
+		g.write('${rhs_tmp} == -1 && ${lhs_text} == ${bounds.min_value} ? (${c_type})${wrapped} : ')
+	}
+	g.write('(${c_type})(${lhs_text} ${op_text} ${rhs_tmp})')
 }
 
 fn (mut g FlatGen) translated_numeric_c_type(id flat.NodeId, typ types.Type) string {

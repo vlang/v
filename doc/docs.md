@@ -1473,6 +1473,9 @@ f2 := 456e+2 // 45600
 
 At runtime, integer arithmetic wraps on overflow, a shift by the bit width or more gives `0`,
 and a cast to a smaller integer type keeps the low bits.
+By default, dividing the minimum signed integer by `-1` returns that minimum value,
+and the corresponding remainder is `0`. Integer division and remainder by zero panic at runtime.
+These rules also apply to `/=` and `%=`.
 String interpolation preserves that integer width before formatting a wrapped result.
 
 Known excessive literal counts for `<<` and `>>` are rejected at compile time. For a direct
