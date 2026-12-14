@@ -48,16 +48,28 @@ fn test_decimal_parse_limb_boundaries() {
 
 // Keep the regular parser as the reference, but combine large inputs
 // in halves so it never has to scale a long prefix for each 18 digits.
-fn decimal_reference(input string) Integer {
+fn decimal_reference(input string, mut scales map[int]Integer) Integer {
 	if input.len <= 2500 {
 		return integer_from_regular_string(input, 10)
 	}
 	mid := input.len / 2
-	scale := integer_from_int(10).pow(u32(input.len - mid))
-	return decimal_reference(input[..mid]) * scale + decimal_reference(input[mid..])
+	hi := decimal_reference(input[..mid], mut scales)
+	lo := decimal_reference(input[mid..], mut scales)
+	// Equal-width halves share a scale. A doubled width needs just one square.
+	width := input.len - mid
+	if width !in scales {
+		scales[width] = if width % 2 == 0 && width / 2 in scales {
+			half := scales[width / 2]
+			half * half
+		} else {
+			integer_from_int(10).pow(u32(width))
+		}
+	}
+	return hi * scales[width] + lo
 }
 
 fn test_decimal_parse_random() {
+	mut scales := map[int]Integer{}
 	mut seed := u64(0xbb67ae8584caa73b)
 	for size in [20, 100, 1000, 10_000, 40_000]! {
 		mut text := []u8{len: size}
@@ -69,7 +81,7 @@ fn test_decimal_parse_random() {
 		}
 		input := text.bytestr()
 		value := integer_from_string(input)!
-		expected := decimal_reference(input)
+		expected := decimal_reference(input, mut scales)
 		assert value == expected
 		assert value.str() == input.trim_left('0')
 	}
