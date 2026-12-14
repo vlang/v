@@ -1,6 +1,5 @@
 import net
 import net.http
-import time
 
 // A server may send interim (1xx) responses, such as `100 Continue` or
 // `103 Early Hints`, before the final response to a request (RFC 9110 §15.2).
@@ -9,9 +8,9 @@ import time
 
 const final_response = 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello'
 
-// serve_once answers one request with `parts`, written one by one with a pause
-// between them, so that a response can arrive split across reads.
+// TCP can coalesce writes. request_receive_test.v covers exact read boundaries.
 fn serve_once(mut listener net.TcpListener, parts []string) {
+	defer { listener.close() or {} }
 	mut conn := listener.accept() or { return }
 	defer {
 		conn.close() or {}
@@ -26,10 +25,7 @@ fn serve_once(mut listener net.TcpListener, parts []string) {
 			break
 		}
 	}
-	for i, part in parts {
-		if i > 0 {
-			time.sleep(10 * time.millisecond)
-		}
+	for part in parts {
 		conn.write_string(part) or { return }
 	}
 }
@@ -62,8 +58,8 @@ fn test_several_interim_responses_are_skipped() {
 	assert resp.body == 'hello'
 }
 
-fn test_an_interim_response_split_across_reads_is_skipped() {
-	// The interim head ends mid-read, and the final status line is split.
+fn test_an_interim_response_split_across_writes_is_skipped() {
+	// The interim head ends mid-write, and the final status line is split.
 	resp := get_from(['HTTP/1.1 103 Early', ' Hints\r\n\r\nHTT', final_response[3..]])!
 	assert resp.status_code == 200
 	assert resp.body == 'hello'
