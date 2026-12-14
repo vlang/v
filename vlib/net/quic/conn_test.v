@@ -1414,6 +1414,28 @@ fn test_wrong_source_cid_rejected_after_peer_scid_established() {
 	// rejected, or advances to 1 if it was wrongly processed.
 	largest_received := c.pn_spaces.initial.largest_received or { u64(999) }
 	assert largest_received == 0
+
+	// The rejected packet did not consume Initial packet number 1.
+	initial := build_fake_long_header_packet(.initial, c.scid, real_server_scid, 1, ack_test_ping,
+		c.initial_keys_server)!
+	check_duplicate_ping(mut c, initial, 30)!
+	assert c.pn_spaces.initial.largest_received? == 1
+
+	// Handshake packet number 0 is independent of Initial packet number 0.
+	hs_keys := c.handshake_keys_server or { panic('the ServerHello installs Handshake keys') }
+	handshake := build_fake_long_header_packet(.handshake, c.scid, real_server_scid, 0,
+		ack_test_ping, hs_keys)!
+	check_duplicate_ping(mut c, handshake, 50)!
+}
+
+// A duplicate packet must not elicit another ACK or restart the idle timer
+// (RFC 9000 §12.3 and §10.1).
+fn check_duplicate_ping(mut c QuicConn, datagram QuicDatagram, now u64) ! {
+	first := c.poll(datagram.bytes, now)!
+	assert first.outgoing.len == 1, 'the PING is acknowledged'
+	replay := c.poll(datagram.bytes, now + 10)!
+	assert replay.outgoing.len == 0, 'a duplicate packet was processed again'
+	assert (c.idle_timeout.last_reset or { return error('missing idle timer') }) == now
 }
 
 // test_compute_next_timeout_includes_closing_deadline is a regression test
@@ -1767,61 +1789,6 @@ fn check_duplicate_one_rtt_packet(mut c QuicConn, carrier u64, now u64) ! {
 	// RFC 9000 §10.1 restarts the idle timer only for a packet processed
 	// successfully; a discarded duplicate must not keep the connection alive.
 	assert c.idle_timeout.last_reset == reset_at, 'a duplicate restarted the idle timer'
-}
-
-// A duplicate Initial packet is discarded too (RFC 9000 §12.3).
-fn test_duplicate_initial_packet_is_discarded() {
-	mut c, _ := dial(DialParams{
-		server_name:          'example.com'
-		ca_bundle_pem:        conn_test_cert_pem
-		alpn_protocols:       ['h3']
-		transport_parameters: QuicTransportParameters{}
-	}, u64(0))!
-	defer {
-		c.handshake.free()
-	}
-	datagram := build_fake_long_header_packet(.initial, c.scid, conn_server_scid,
-		0, ack_test_ping, c.initial_keys_server)!
-	first := c.poll(datagram.bytes, u64(10))!
-	assert first.outgoing.len == 1, 'the PING is acknowledged'
-	replay := c.poll(datagram.bytes, u64(20))!
-	assert replay.outgoing.len == 0, 'a duplicate Initial packet was processed again'
-	assert c.idle_timeout.last_reset? == 10, 'a duplicate restarted the idle timer'
-}
-
-// The Handshake-space sibling of test_duplicate_initial_packet_is_discarded:
-// a ServerHello installs real Handshake keys, then a replayed Handshake
-// packet must not be processed twice (RFC 9000 §12.3).
-fn test_duplicate_handshake_packet_is_discarded() {
-	mut c, _ := dial(DialParams{
-		server_name:          'example.com'
-		ca_bundle_pem:        conn_test_cert_pem
-		alpn_protocols:       ['h3']
-		transport_parameters: QuicTransportParameters{}
-	}, u64(0))!
-	defer {
-		c.handshake.free()
-	}
-	server_scid := conn_server_scid
-	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
-	defer {
-		server_pub.free()
-		unsafe { server_priv.free() }
-	}
-	server_hello := conn_test_build_fake_server_hello(conn_server_random,
-		server_pub.uncompressed_bytes()!)!
-	sh_datagram := build_fake_long_header_packet(.initial, c.scid, server_scid, 0, encode_crypto_frame(0,
-		server_hello)!, c.initial_keys_server)!
-	c.poll(sh_datagram.bytes, u64(10))!
-	hs_keys := c.handshake_keys_server or { panic('the ServerHello installs Handshake keys') }
-
-	datagram := build_fake_long_header_packet(.handshake, c.scid, server_scid, 0, ack_test_ping,
-		hs_keys)!
-	first := c.poll(datagram.bytes, u64(20))!
-	assert first.outgoing.len == 1, 'the PING is acknowledged'
-	replay := c.poll(datagram.bytes, u64(30))!
-	assert replay.outgoing.len == 0, 'a duplicate Handshake packet was processed again'
-	assert c.idle_timeout.last_reset? == 20, 'a duplicate restarted the idle timer'
 }
 
 // --- NEW_CONNECTION_ID / RETIRE_CONNECTION_ID / PATH_* / NEW_TOKEN (client role) ---
