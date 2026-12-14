@@ -2197,7 +2197,7 @@ fn (mut g FlatGen) gen_ownership_clone_ierror(id flat.NodeId) {
 }
 
 fn (mut g FlatGen) gen_ownership_ierror_clone_method_call(method string, receiver string, params []types.Type) {
-	g.write('${g.cname(method)}(${receiver}')
+	g.write('${g.interface_method_call_cname(method)}(${receiver}')
 	is_variadic := (g.tc.fn_variadic[method] or { false }) || g.fn_decl_is_variadic(method,
 		method)
 	for i in 1 .. params.len {

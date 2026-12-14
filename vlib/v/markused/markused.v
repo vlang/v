@@ -940,14 +940,12 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		for seed in ['builtin.none__', 'builtin.error_sentinel'] {
 			enqueue(seed, mut used, mut queue)
 		}
-		// Error cleanup and copying dispatch directly to the concrete methods in C.
-		// Neither synthetic call has a source-AST call site to follow.
+		// The `_result` destructor names every IError implementer's destructor, with no
+		// source-AST call site to follow. The branch below emits it too, so root them here.
 		ierror_destructor := if seed_tc.autofree_mode { 'free' } else { 'drop' }
 		for impl_source_id_2 in seed_tc.ierror_impl_names() {
-			for method in [ierror_destructor, 'clone'] {
-				for alias in interface_implementer_method_aliases(impl_source_id_2, method, seed_tc) {
-					enqueue(alias, mut used, mut queue)
-				}
+			for alias in interface_implementer_method_aliases(impl_source_id_2, ierror_destructor, seed_tc) {
+				enqueue(alias, mut used, mut queue)
 			}
 		}
 	}
