@@ -307,6 +307,31 @@ fn conn_test_decrypt_frames(datagram []u8, offset int, form HeaderForm, keys Qui
 	return parse_frames(payload)!
 }
 
+// Verify the bytes sent by poll before the fake server confirms the handshake.
+fn check_client_finished(outgoing []QuicDatagram, client_secret []u8, transcript_hash []u8) ! {
+	keys := derive_packet_protection_keys(client_secret)!
+	mut stream := new_crypto_stream_reassembler()
+	for datagram in outgoing {
+		if datagram.bytes[0] & 0x80 == 0 {
+			continue
+		}
+		header, offset := parse_long_header(datagram.bytes)!
+		if header.typ != .handshake {
+			continue
+		}
+		for frame in conn_test_decrypt_frames(datagram.bytes, offset, .long, keys)! {
+			if frame is CryptoFrame {
+				stream.add(frame.offset, frame.data)!
+			}
+		}
+	}
+	framed := stream.data()
+	msg, consumed := parse_handshake_message(framed)!
+	assert consumed == framed.len
+	assert msg.typ == .finished
+	assert verify_finished(client_secret, transcript_hash, msg.body)!
+}
+
 // drive_to_established is the shared Phase 9a/9b test fixture: dials a real
 // QuicConn and drives it, against a fake in-memory server, all the way
 // through RFC 9001 §4.1.2's "confirmed" checkpoint -- see
@@ -360,7 +385,7 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	now += 10
 
 	// --- Deliver EncryptedExtensions as a real, protected Handshake packet ---
-	hs_keys_server := c.handshake_keys_server or { panic('unreachable: just asserted != none') }
+	hs_keys_server := derive_packet_protection_keys(server_handshake_secrets.server_secret)!
 	mut ee_params := peer_params
 	ee_params.initial_source_connection_id = server_initial_scid
 	ee_params.original_destination_connection_id = c.original_dcid
@@ -402,9 +427,13 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	assert c.handshake.state() == .connected
 	now += 10
 
+	server_transcript << finished_framed
+	server_finished_hash := sha256.sum256(server_transcript)
+	check_client_finished(result3.outgoing, server_handshake_secrets.client_secret, server_finished_hash)!
+
 	// --- Fake server: deliver HANDSHAKE_DONE over a real 1-RTT packet ---
-	read_keys := c.app_read_keys or { panic('unreachable: just asserted != none') }
-	server_app_keys := read_keys.current_keys
+	server_app := derive_application_secrets(server_handshake_secrets.handshake_secret, server_finished_hash)!
+	server_app_keys := derive_packet_protection_keys(server_app.server_secret)!
 	// RFC 9001 §5.4.2: header protection sampling needs at least 4 bytes of
 	// packet number plus a 16-byte sample after it -- a bare 1-byte
 	// HANDSHAKE_DONE frame's resulting packet is 1 byte too short for that,

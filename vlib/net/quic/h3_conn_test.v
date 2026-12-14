@@ -279,7 +279,7 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	assert c.handshake.state() == .wait_encrypted_extensions
 	now += 10
 
-	hs_keys_server := c.handshake_keys_server or { panic('unreachable: just asserted != none') }
+	hs_keys_server := derive_packet_protection_keys(server_handshake_secrets.server_secret)!
 	mut ee_params := peer_params
 	ee_params.initial_source_connection_id = server_initial_scid
 	ee_params.original_destination_connection_id = c.original_dcid
@@ -320,8 +320,10 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	assert c.handshake.state() == .connected
 	now += 10
 
-	read_keys := c.app_read_keys or { panic('unreachable: just asserted != none') }
-	server_app_keys := read_keys.current_keys
+	server_transcript << finished_framed
+	server_finished_hash := sha256.sum256(server_transcript)
+	server_app := derive_application_secrets(server_handshake_secrets.handshake_secret, server_finished_hash)!
+	server_app_keys := derive_packet_protection_keys(server_app.server_secret)!
 	mut hs_done_payload := [u8(frame_type_handshake_done)]
 	hs_done_payload << [u8(0), 0, 0, 0]
 	hs_done_datagram := build_fake_one_rtt_packet(c.scid, 0, hs_done_payload, server_app_keys, false)!
