@@ -60,6 +60,7 @@ fn read_all(mut conn net.TcpConn) string {
 fn start_server(handler StreamingHandler) !(&http.Server, thread, string) {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	address := listener.addr()!.str()
+	ready := chan bool{cap: 1}
 	mut server := &http.Server{
 		addr:                 address
 		listener:             listener
@@ -67,10 +68,18 @@ fn start_server(handler StreamingHandler) !(&http.Server, thread, string) {
 		worker_num:           2
 		accept_timeout:       100 * time.millisecond
 		show_startup_message: false
+		on_running:           fn [ready] (mut server http.Server) {
+			ready <- true
+		}
 	}
 	serving := spawn server.listen_and_serve()
-	for server.status() != .running {
-		time.sleep(10 * time.millisecond)
+	select {
+		_ := <-ready {
+		}
+		5 * time.second {
+			server.close()
+			return error('streaming test server did not start')
+		}
 	}
 	return server, serving, address
 }
@@ -93,6 +102,7 @@ fn test_a_handler_streams_its_body_on_its_connection() {
 		serving.wait()
 	}
 	mut conn := net.dial_tcp(address)!
+	defer { conn.close() or {} }
 	conn.set_read_timeout(5 * time.second)
 	conn.write_string('GET /events HTTP/1.1\r\nHost: test\r\n\r\n')!
 	select {
