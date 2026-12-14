@@ -66,55 +66,40 @@ fn test_bytes_montgomery_infinity() {
 }
 
 const loworder_string = '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85'
-const loworder_bytes = hex.decode(loworder_string) or { []u8{} }
 
-fn fn_cofactor(mut data []u8) bool {
-	if data.len != 64 {
-		panic('data.len should be 64')
-	}
+fn test_mult_by_cofactor() ! {
 	mut loworder := Point{}
-	loworder.set_bytes(loworder_bytes) or { return false }
+	loworder.set_bytes(hex.decode(loworder_string)!)!
 
+	// Use the generator directly to avoid rebuilding the fixed-base table twice.
+	b := new_generator_point()
 	mut s := new_scalar()
+	s.set_uniform_bytes(rand.bytes(64)!)!
 	mut p := Point{}
+	p.scalar_mult(mut s, b)
 	mut p8 := Point{}
-	s.set_uniform_bytes(data) or { panic(err) }
-	p.scalar_base_mult(mut s)
 	p8.mult_by_cofactor(p)
-
-	assert check_on_curve(p8) == true
+	assert check_on_curve(p8)
 
 	// 8 * p == (8 * s) * B
-	mut sc := Scalar{
-		s: [32]u8{}
-	}
-	sc.s[0] = u8(0x08)
-	s.multiply(s, sc)
+	mut eight := Scalar{}
+	eight.s[0] = 8
+	s.multiply(s, eight)
 	mut pp := Point{}
-	pp.scalar_base_mult(mut s)
-	if p8.equal(pp) != 1 {
-		return false
-	}
+	pp.scalar_mult(mut s, b)
+	assert p8.equal(pp) == 1
 
 	// 8 * p == 8 * (loworder + p)
 	pp.add(p, loworder)
 	pp.mult_by_cofactor(pp)
-	if p8.equal(pp) != 1 {
-		return false
-	}
+	assert p8.equal(pp) == 1
 
 	// 8 * p == p + p + p + p + p + p + p + p
 	pp.set(new_identity_point())
-	for i := 0; i < 8; i++ {
+	for _ in 0 .. 8 {
 		pp.add(pp, p)
 	}
-	return p8.equal(pp) == 1
-}
-
-fn test_mult_by_cofactor() {
-	mut data := rand.bytes(64)!
-
-	assert fn_cofactor(mut data) == true
+	assert p8.equal(pp) == 1
 }
 
 fn invert_works(mut xinv Scalar, x NotZeroScalar) bool {
