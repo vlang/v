@@ -3788,7 +3788,10 @@ fn test_initial_ack_postpones_queued_probe() {
 	defer {
 		c.handshake.free()
 	}
+	// The Initial PTO precedes the 60 s idle deadline.
+	c.own_max_idle_timeout_ms = 60_000
 	original := c.compute_next_timeout() or { panic('missing Initial PTO') }
+	assert original == now + u64(999 * time.millisecond)
 	ack := encode_ack_frame([AckRange{
 		smallest: 0
 		largest:  0
@@ -3823,7 +3826,11 @@ fn test_initial_ack_postpones_queued_probe() {
 
 	// The ACK used Initial packet 0. Have the peer close in packet 1
 	// while the client still has a probe in flight.
-	check_pending_close_race(mut c, .initial, server_keys, 1, postponed + 1)!
+	peer_close_time := postponed + 1
+	c.own_max_idle_timeout_ms = 1
+	check_pending_close_race(mut c, .initial, server_keys, 1, peer_close_time)!
+	backoff := due.next_timeout or { panic('missing backed-off Initial PTO') }
+	check_draining_deadlines(mut c, peer_close_time, backoff)!
 }
 
 // RFC 9002 Appendix A.11: dropping Initial keys resets the loss detection
@@ -4070,35 +4077,19 @@ fn check_one_rtt_pto_starts_at_handshake_confirmation(mut c QuicConn, now u64) !
 
 // A draining endpoint sends no probes (RFC 9000 §10.2). Only the idle
 // and closing deadlines compete while draining.
-fn test_draining_ignores_probes_and_uses_earliest_deadline() {
-	// With the ClientHello in flight, the initial PTO (333 + 4 * 166.5 ms)
-	// comes before the 60 s idle deadline.
-	mut d := anti_deadlock_test_dial()!
-	defer {
-		d.handshake.free()
-	}
-	d.own_max_idle_timeout_ms = 60_000
-	assert d.compute_next_timeout() or { 0 } == u64(999_000_000)
+fn check_draining_deadlines(mut c QuicConn, now u64, backoff u64) ! {
+	assert c.congestion_control.bytes_in_flight > 0
+	idle := now + u64(time.millisecond)
+	assert c.compute_next_timeout() or { 0 } == idle
 
-	// A 1 ms idle deadline precedes the end of the three-PTO draining period.
-	d.own_max_idle_timeout_ms = 1
-	d.enter_draining(u64(2000))
-	assert d.compute_next_timeout() or { 0 } == u64(1_000_000)
-
-	// Restore the longer idle timeout so the closing deadline wins.
-	d.own_max_idle_timeout_ms = 60_000
-	d_closing := d.closing_deadline or {
-		assert false, 'draining set no closing deadline'
-		return
-	}
-	assert d_closing > 1_000_000
-	d_got := d.compute_next_timeout() or {
-		assert false, 'no deadline while draining'
-		return
-	}
-	assert d_got == d_closing, 'draining with a packet in flight returned ${d_got}, not the closing deadline ${d_closing}'
-	result := d.process_timeouts(d_got)!
-	assert d.state == .closed, 'the deadline returned while draining did not end the connection'
+	// Restore the longer idle timeout. The earlier probe must stay suppressed.
+	c.own_max_idle_timeout_ms = 60_000
+	closing := c.closing_deadline or { panic('draining set no closing deadline') }
+	assert idle < backoff
+	assert backoff < closing
+	assert c.compute_next_timeout() or { 0 } == closing
+	result := c.process_timeouts(closing)!
+	assert c.state == .closed, 'the deadline returned while draining did not end the connection'
 	assert result.outgoing.len == 0
 }
 
