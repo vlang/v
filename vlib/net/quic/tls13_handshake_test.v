@@ -209,20 +209,38 @@ fn build_fake_certificate_verify(algorithm u16, signature []u8) ![]u8 {
 	return encode_handshake_message(.certificate_verify, body)!
 }
 
-// Client-only tests need a valid public key share but no server private key.
-const handshake_test_server_hello = make_test_server_hello()!
+// The suite owns this key. Fixtures that never perform key agreement
+// borrow it to initialize the required ECDHE field and must not free it.
+struct TestServerHello {
+	hello        HandshakeFixture
+	key          ecdsa.PrivateKey
+	public_bytes []u8
+}
 
-fn make_test_server_hello() !HandshakeFixture {
+const test_server = make_test_server_hello()!
+
+fn make_test_server_hello() !TestServerHello {
 	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
 	defer {
 		server_pub.free()
-		server_priv.free()
 	}
-	return server_hello_for_key(server_pub)
+	public_bytes := server_pub.uncompressed_bytes() or {
+		server_priv.free()
+		return err
+	}
+	hello := server_hello_for_key(public_bytes) or {
+		server_priv.free()
+		return err
+	}
+	return TestServerHello{ hello: hello, key: server_priv, public_bytes: public_bytes }
 }
 
-fn server_hello_for_key(server_pub ecdsa.PublicKey) !HandshakeFixture {
-	framed := build_fake_server_hello(handshake_server_random, server_pub.uncompressed_bytes()!,
+fn testsuite_end() {
+	test_server.key.free()
+}
+
+fn server_hello_for_key(public_bytes []u8) !HandshakeFixture {
+	framed := build_fake_server_hello(handshake_server_random, public_bytes,
 		cipher_suite_tls_aes_128_gcm_sha256)!
 	return parse_test_message(framed, .server_hello)
 }
@@ -259,11 +277,10 @@ const handshake_test_extensions = parse_test_message(build_fake_encrypted_extens
 })!, .encrypted_extensions)!
 
 const client_random_11 = []u8{len: 32, init: 0x11}
-const client_random_73 = []u8{len: 32, init: 0x73}
 const client_random_88 = []u8{len: 32, init: 0x88}
 
 fn drive_to_wait_encrypted_extensions(client_random []u8) !&Tls13ClientHandshake {
-	h, _ := start_with_server_hello(client_random, handshake_test_server_hello)!
+	h, _ := start_with_server_hello(client_random, test_server.hello)!
 	return h
 }
 
@@ -327,12 +344,18 @@ fn concat_bytes(a []u8, b []u8) []u8 {
 	return out
 }
 
-fn test_process_encrypted_extensions_rejects_invalid_alpn_and_missing_quic_transport_parameters() {
-	mut h := drive_to_wait_encrypted_extensions(client_random_73)!
-	defer {
-		h.free()
+// A processing error is fatal. Give each rejection its own state and
+// nonempty transcript.
+fn encrypted_extensions_fixture() Tls13ClientHandshake {
+	return Tls13ClientHandshake{
+		ecdhe_private:  test_server.key
+		state:          .wait_encrypted_extensions
+		transcript:     test_server.hello.framed.clone()
+		alpn_protocols: ['h3']
 	}
-	before := h.transcript_hash()
+}
+
+fn test_process_encrypted_extensions_rejects_invalid_alpn_and_missing_quic_transport_parameters() {
 	params := QuicTransportParameters{
 		initial_source_connection_id:       handshake_server_scid
 		original_destination_connection_id: client_original_dcid
@@ -340,6 +363,8 @@ fn test_process_encrypted_extensions_rejects_invalid_alpn_and_missing_quic_trans
 	// RFC 9001 §8.1 requires no_application_protocol for both an
 	// unoffered protocol and a missing ALPN extension (#27680).
 	for alpn in [handshake_h2_ext, []u8{}] {
+		mut h := encrypted_extensions_fixture()
+		before := h.transcript_hash()
 		framed := build_fake_encrypted_extensions_with_alpn(params, alpn)!
 		msg, _ := parse_handshake_message(framed)!
 		h.process_encrypted_extensions(msg, framed, handshake_server_scid, client_original_dcid, none) or {
@@ -360,6 +385,8 @@ fn test_process_encrypted_extensions_rejects_invalid_alpn_and_missing_quic_trans
 	body << u8(handshake_h3_ext.len >> 8)
 	body << u8(handshake_h3_ext.len)
 	body << handshake_h3_ext
+	mut h := encrypted_extensions_fixture()
+	before := h.transcript_hash()
 	ee_framed := encode_handshake_message(.encrypted_extensions, body)!
 	ee_msg, _ := parse_handshake_message(ee_framed)!
 	h.process_encrypted_extensions(ee_msg, ee_framed, handshake_server_scid, client_original_dcid, none) or {
@@ -372,7 +399,8 @@ fn test_process_encrypted_extensions_rejects_invalid_alpn_and_missing_quic_trans
 	assert false, 'expected an error for EncryptedExtensions missing the quic_transport_parameters extension'
 }
 
-fn assert_connection_id_parameter_rejected(mut h Tls13ClientHandshake, params QuicTransportParameters, name string) ! {
+fn assert_connection_id_parameter_rejected(params QuicTransportParameters, name string) ! {
+	mut h := encrypted_extensions_fixture()
 	scid := params.initial_source_connection_id or { return error('missing initial SCID') }
 	ee := parse_test_message(build_fake_encrypted_extensions(params)!, .encrypted_extensions)!
 	before := h.transcript_hash()
@@ -384,27 +412,20 @@ fn assert_connection_id_parameter_rejected(mut h Tls13ClientHandshake, params Qu
 		assert err.code() == int(quic_error_transport_parameter)
 		assert h.state() == .wait_encrypted_extensions
 		assert h.transcript_hash() == before
-		// ALPN is selected before transport parameter validation.
-		h.negotiated_alpn = ''
 		return
 	}
 	assert false, 'accepted invalid ${name}'
 }
 
 fn test_process_encrypted_extensions_rejects_invalid_connection_id_parameters() {
-	mut h := drive_to_wait_encrypted_extensions(client_random_73)!
-	defer {
-		h.free()
-	}
-
 	// Only the handshake can compare these fields with the server's
 	// zero-length packet header SCID. Each is valid in isolation (#27680).
-	assert_connection_id_parameter_rejected(mut h, QuicTransportParameters{
+	assert_connection_id_parameter_rejected(QuicTransportParameters{
 		initial_source_connection_id:       zero_length_scid
 		original_destination_connection_id: client_original_dcid
 		stateless_reset_token:              []u8{len: 16, init: 0xAB}
 	}, 'stateless_reset_token')!
-	assert_connection_id_parameter_rejected(mut h, QuicTransportParameters{
+	assert_connection_id_parameter_rejected(QuicTransportParameters{
 		initial_source_connection_id:       zero_length_scid
 		original_destination_connection_id: client_original_dcid
 		preferred_address:                  PreferredAddress{
@@ -415,11 +436,11 @@ fn test_process_encrypted_extensions_rejects_invalid_connection_id_parameters() 
 
 	// RFC 9000 §7.3 requires the original DCID to match the client's first
 	// Initial and forbids a Retry SCID when the client received no Retry.
-	assert_connection_id_parameter_rejected(mut h, QuicTransportParameters{
+	assert_connection_id_parameter_rejected(QuicTransportParameters{
 		initial_source_connection_id:       handshake_server_scid
 		original_destination_connection_id: []u8{len: 4, init: 0xff}
 	}, 'original_destination_connection_id')!
-	assert_connection_id_parameter_rejected(mut h, QuicTransportParameters{
+	assert_connection_id_parameter_rejected(QuicTransportParameters{
 		initial_source_connection_id:       handshake_server_scid
 		original_destination_connection_id: client_original_dcid
 		retry_source_connection_id:         []u8{len: 4, init: 9}
@@ -436,7 +457,7 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 		server_pub.free()
 		server_priv.free()
 	}
-	server_hello := server_hello_for_key(server_pub)!
+	server_hello := server_hello_for_key(server_pub.uncompressed_bytes()!)!
 	mut h, client_hello := start_with_server_hello(client_random_11, server_hello)!
 	defer {
 		h.free()
@@ -534,17 +555,19 @@ fn assert_server_hello_rejected(mut h Tls13ClientHandshake, framed []u8, alert T
 
 fn test_process_server_hello_rejects_unoffered_cipher_suite_and_second_hello_retry_request() {
 	client_random := []u8{len: 32, init: 0x55}
-	mut h, client_hello := Tls13ClientHandshake.start(ClientHandshakeParams{
+	client_hello := build_client_hello(ClientHelloParams{
 		random:               client_random
 		server_name:          'example.com'
+		ecdhe_public_key:     test_server.public_bytes
 		transport_parameters: QuicTransportParameters{
 			initial_source_connection_id: handshake_client_scid
 		}
-		ca_bundle_pem:        handshake_test_cert_pem
 		alpn_protocols:       ['h3']
 	})!
-	defer {
-		h.free()
+	mut h := Tls13ClientHandshake{
+		ecdhe_private: test_server.key
+		state:         .wait_server_hello
+		transcript:    client_hello.clone()
 	}
 	client_key_exchange := extract_client_hello_key_exchange(client_hello)!
 
@@ -554,9 +577,14 @@ fn test_process_server_hello_rejects_unoffered_cipher_suite_and_second_hello_ret
 	assert_server_hello_rejected(mut h, bad_sh_framed, .illegal_parameter, 'cipher_suite')!
 
 	// RFC 8446 §4.1.4 requires unexpected_message on a second HelloRetryRequest.
-	h.got_hello_retry_request = true
+	mut retry := Tls13ClientHandshake{
+		ecdhe_private:           test_server.key
+		state:                   .wait_server_hello
+		transcript:              client_hello.clone()
+		got_hello_retry_request: true
+	}
 	hrr_framed := build_fake_hello_retry_request()!
-	assert_server_hello_rejected(mut h, hrr_framed, .unexpected_message, 'second HelloRetryRequest')!
+	assert_server_hello_rejected(mut retry, hrr_framed, .unexpected_message, 'second HelloRetryRequest')!
 }
 
 fn build_fake_hello_retry_request() ![]u8 {
@@ -591,22 +619,35 @@ fn assert_certificate_rejected(mut h Tls13ClientHandshake, fixture HandshakeFixt
 	assert false, 'expected certificate processing to fail with ${alert}'
 }
 
+// The malformed messages fail before chain verification. Copy only
+// the transcript and state so the real handshake can verify the certificate.
+fn certificate_rejection_fixture(h &Tls13ClientHandshake) Tls13ClientHandshake {
+	return Tls13ClientHandshake{
+		ecdhe_private: test_server.key
+		state:         h.state()
+		transcript:    h.transcript.clone()
+	}
+}
+
 fn test_process_certificate_or_request_rejects_client_auth_and_invalid_server_certificates() {
 	mut h := drive_to_wait_certificate(client_random_88)!
 	defer {
 		h.free()
 	}
 	request := parse_test_message(encode_handshake_message(.certificate_request, []u8{len: 1})!, .certificate_request)!
-	assert_certificate_rejected(mut h, request, .handshake_failure, 'does not support')
+	mut request_handshake := certificate_rejection_fixture(h)
+	assert_certificate_rejected(mut request_handshake, request, .handshake_failure, 'does not support')
 
 	// RFC 8446 §4.4.2 requires an empty context for server authentication.
 	nonempty_context := parse_test_message(build_fake_certificate([u8(0xab)], []u8{})!, .certificate)!
-	assert_certificate_rejected(mut h, nonempty_context, .illegal_parameter, 'certificate_request_context')
+	mut nonempty_context_handshake := certificate_rejection_fixture(h)
+	assert_certificate_rejected(mut nonempty_context_handshake, nonempty_context, .illegal_parameter, 'certificate_request_context')
 
 	// supported_versions (43) is illegal in a CertificateEntry. Preserve
 	// the parser's unsupported_extension alert instead of mapping it to decode_error (#27680).
 	illegal_extension := parse_test_message(build_fake_certificate([]u8{}, [u8(0), 43, 0, 1, 0x03])!, .certificate)!
-	assert_certificate_rejected(mut h, illegal_extension, .unsupported_extension, 'did not offer')
+	mut illegal_extension_handshake := certificate_rejection_fixture(h)
+	assert_certificate_rejected(mut illegal_extension_handshake, illegal_extension, .unsupported_extension, 'did not offer')
 
 	// The well-formed self-signed certificate reaches chain verification.
 	assert_certificate_rejected(mut h, handshake_test_certificate, .bad_certificate, 'verification failed')
@@ -678,27 +719,19 @@ fn test_free_is_idempotent() {
 // test_crypto_stream_reassembler_data_returns_independent_copy for the same
 // bug class.
 fn test_application_secrets_and_handshake_secrets_return_independent_copies() {
-	mut h, _ := Tls13ClientHandshake.start(ClientHandshakeParams{
-		random:               client_random_11
-		server_name:          'example.com'
-		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: handshake_client_scid
+	h := Tls13ClientHandshake{
+		ecdhe_private:       test_server.key
+		state:               .connected
+		handshake_secrets:   HandshakeSecrets{
+			handshake_secret: [u8(1), 2, 3]
+			client_secret:    [u8(4), 5, 6]
+			server_secret:    [u8(7), 8, 9]
 		}
-		ca_bundle_pem:        ''
-		alpn_protocols:       ['h3']
-	})!
-	defer {
-		h.free()
-	}
-	h.handshake_secrets = HandshakeSecrets{
-		handshake_secret: [u8(1), 2, 3]
-		client_secret:    [u8(4), 5, 6]
-		server_secret:    [u8(7), 8, 9]
-	}
-	h.application_secrets = ApplicationSecrets{
-		master_secret: [u8(10), 11, 12]
-		client_secret: [u8(13), 14, 15]
-		server_secret: [u8(16), 17, 18]
+		application_secrets: ApplicationSecrets{
+			master_secret: [u8(10), 11, 12]
+			client_secret: [u8(13), 14, 15]
+			server_secret: [u8(16), 17, 18]
+		}
 	}
 
 	hs_snapshot := h.handshake_secrets()
