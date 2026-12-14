@@ -8,6 +8,7 @@ mut:
 	m                   &ssa.Module  = unsafe { nil }
 	macho               &MachOObject = unsafe { nil }
 	text_words          []u32
+	fallthrough_block   int = -1
 	stack_offsets       []i32
 	alloca_offsets      []i32
 	alloca_sizes        []i32
@@ -586,7 +587,6 @@ fn (mut g Gen) gen_func(func_idx int) {
 				slot_offset = (slot_offset + 15) & ~0xF
 				slot_offset += storage_size
 				g.set_alloca_slot(val_id, -slot_offset, alloc_size, alignment)
-				slot_offset += 8
 			} else if instr.op != .store && instr.op != .ret && instr.op != .br && instr.op != .jmp
 				&& instr.op != .unreachable && g.value_home_reg(val_id) == 0 {
 				slot_offset = g.reserve_value_stack_slot(val_id, slot_offset)
@@ -647,11 +647,11 @@ fn (mut g Gen) gen_func(func_idx int) {
 		if g.is_large_struct_type(param_val.typ) {
 			off := g.stack_slot(pid) or { 0 }
 			if reg_idx < 8 {
-				g.emit_copy_ptr_to_fp(reg_idx, off, param_size)
+				g.emit_aggregate_words(reg_idx, off, (param_size + 7) / 8, true)
 				reg_idx++
 			} else {
 				g.emit_load_fp(8, stack_arg_off)
-				g.emit_copy_ptr_to_fp(8, off, param_size)
+				g.emit_aggregate_words(8, off, (param_size + 7) / 8, true)
 				stack_arg_off += 8
 			}
 			continue
@@ -673,7 +673,8 @@ fn (mut g Gen) gen_func(func_idx int) {
 	}
 
 	// Generate blocks
-	for blk_id in func.blocks {
+	for bi, blk_id in func.blocks {
+		g.fallthrough_block = func.blocks[bi + 1] or { -1 }
 		g.set_block_offset(blk_id, g.text_offset())
 		g.resolve_pending_jmps(blk_id)
 		blk := g.m.blocks[blk_id]
@@ -783,6 +784,18 @@ fn (g &Gen) collect_homogeneous_float_elements(typ_id ssa.TypeID, base_offset in
 	return true
 }
 
+fn (g &Gen) unsigned_imm12(id int) ?u32 {
+	val := g.m.values[id] or { return none }
+	if val.kind != .constant || g.is_float_type(val.typ) {
+		return none
+	}
+	n := parse_arm64_int(val.name)
+	if n < 0 || n > 4095 {
+		return none
+	}
+	return u32(n)
+}
+
 // is_zero_const reports whether is zero const applies in arm64.
 fn (g &Gen) is_zero_const(val_id int) bool {
 	if val_id <= 0 || val_id >= g.m.values.len {
@@ -798,7 +811,12 @@ fn (mut g Gen) emit_zero_aggregate(ptr_reg int, typ_id ssa.TypeID, max_size int)
 	if max_size > 0 && max_size < size {
 		size = max_size
 	}
-	for wi in 0 .. size / 8 {
+	mut wi := 0
+	for wi + 1 < size / 8 && wi < 64 {
+		g.emit32(asm_stp_offset(xzr, xzr, Reg(ptr_reg), i32(wi)))
+		wi += 2
+	}
+	for ; wi < size / 8; wi++ {
 		g.emit_store_reg_offset(xzr, Reg(ptr_reg), wi * 8)
 	}
 	if size % 8 != 0 {
@@ -1021,8 +1039,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 
 	match instr.op {
 		.alloca {
-			g.emit_alloca_address(8, val_id)
-			g.store_val(8, val_id)
+			// The frame already reserves the storage. load_val rematerializes
+			// its address at each use, so there is no pointer slot to fill.
+			return
 		}
 		.atomic_load, .atomic_store, .atomic_xchg, .atomic_add, .atomic_sub, .cmpxchg, .fence {
 			g.gen_atomic(val_id, instr)
@@ -1056,10 +1075,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 				if src_size > 8 && g.is_value_aggregate_type(src_val.typ) {
 					if src_off := g.stack_slot(src_id) {
 						copy_size := g.aggregate_store_size(ptr_id, src_val.typ)
-						for wi in 0 .. copy_size / 8 {
-							g.emit_load_fp(8, src_off + wi * 8)
-							g.emit_store_reg_offset(Reg(8), Reg(ptr_reg), wi * 8)
-						}
+						g.emit_aggregate_words(ptr_reg, src_off, copy_size / 8, false)
 						if copy_size % 8 != 0 {
 							// The stack slot is a whole number of words, so the
 							// last word can be read in full.
@@ -1117,10 +1133,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 								copy_size := g.aggregate_load_size(ptr_id, val.typ)
 								copy_words := (copy_size + 7) / 8
 								total_words := (result_size + 7) / 8
-								for wi in 0 .. copy_words {
-									g.emit_load_reg_offset(Reg(8), Reg(ptr_reg), wi * 8)
-									g.emit_store_fp(8, off + wi * 8)
-								}
+								g.emit_aggregate_words(ptr_reg, off, copy_words, true)
 								if copy_words < total_words {
 									g.emit_mov_imm(8, 0)
 									for wi in copy_words .. total_words {
@@ -1140,9 +1153,21 @@ fn (mut g Gen) gen_instr(val_id int) {
 			if instr.operands.len < 2 {
 				return
 			}
-			base_reg := g.load_val(instr.operands[0], 8)
-			off_reg := g.load_val(instr.operands[1], 9)
-			g.emit32(asm_add_reg(Reg(8), Reg(base_reg), Reg(off_reg)))
+			base := instr.operands[0]
+			if imm := g.unsigned_imm12(instr.operands[1]) {
+				// Over-aligned locals require runtime rounding before adding a field offset.
+				off := g.alloca_slot(base) or { 0 }
+				if off < 0 && (g.alloca_alignment(base) or { 0 }) <= 16 {
+					g.emit_lea_fp(8, off + int(imm))
+				} else {
+					base_reg := g.load_val(base, 8)
+					g.emit32(asm_add_imm(Reg(8), Reg(base_reg), imm))
+				}
+			} else {
+				base_reg := g.load_val(base, 8)
+				off_reg := g.load_val(instr.operands[1], 9)
+				g.emit32(asm_add_reg(Reg(8), Reg(base_reg), Reg(off_reg)))
+			}
 			g.store_val(8, val_id)
 		}
 		.add, .sub, .mul, .sdiv, .srem, .udiv, .urem, .and_, .or_, .xor, .shl, .ashr, .lshr {
@@ -1179,6 +1204,18 @@ fn (mut g Gen) gen_instr(val_id int) {
 				check_shift_count = true
 			}
 			lhs_reg := g.load_val(instr.operands[0], 8)
+			if instr.op in [.add, .sub] {
+				if imm := g.unsigned_imm12(instr.operands[1]) {
+					g.emit32(if instr.op == .add {
+						asm_add_imm(Reg(8), Reg(lhs_reg), imm)
+					} else {
+						asm_sub_imm(Reg(8), Reg(lhs_reg), imm)
+					})
+					g.emit_wrap_to_width(8, val.typ)
+					g.store_val(8, val_id)
+					return
+				}
+			}
 			rhs_reg := g.load_val(instr.operands[1], 9)
 			if check_shift_count {
 				// ARM64 masks the count. An unsigned comparison also rejects negative counts.
@@ -1286,8 +1323,15 @@ fn (mut g Gen) gen_instr(val_id int) {
 				}
 			} else {
 				lhs_reg := g.load_val(instr.operands[0], 8)
-				rhs_reg := g.load_val(instr.operands[1], 9)
-				g.emit32(asm_cmp_reg(Reg(lhs_reg), Reg(rhs_reg)))
+				if imm := g.unsigned_imm12(instr.operands[1]) {
+					g.emit32(asm_cmp_imm(Reg(lhs_reg), imm))
+				} else {
+					rhs_reg := g.load_val(instr.operands[1], 9)
+					g.emit32(asm_cmp_reg(Reg(lhs_reg), Reg(rhs_reg)))
+				}
+			}
+			if g.value_home_reg(val_id) >= flags_home_base {
+				return
 			}
 			// FCMP sets C and V for unordered operands. LO and LS exclude
 			// that case, whereas the signed integer conditions LT and LE include it.
@@ -1511,13 +1555,21 @@ fn (mut g Gen) gen_instr(val_id int) {
 			if instr.operands.len < 3 {
 				return
 			}
-			cond_reg := g.load_val(instr.operands[0], 8)
 			then_blk := int(instr.operands[1])
 			else_blk := int(instr.operands[2])
-
-			g.emit32(asm_cbnz(Reg(cond_reg), 2))
-			g.emit_branch_to_block(else_blk)
-			g.emit_branch_to_block(then_blk)
+			invert := else_blk == g.fallthrough_block
+			home := g.value_home_reg(instr.operands[0])
+			if home >= flags_home_base && home < float_home_base {
+				cond := u32(home - flags_home_base)
+				g.emit32(asm_b_cond(if invert { cond ^ 1 } else { cond }, 2))
+			} else {
+				reg := Reg(g.load_val(instr.operands[0], 8))
+				g.emit32(if invert { asm_cbz(reg, 2) } else { asm_cbnz(reg, 2) })
+			}
+			g.emit_branch_to_block(if invert { then_blk } else { else_blk })
+			if !invert && then_blk != g.fallthrough_block {
+				g.emit_branch_to_block(then_blk)
+			}
 		}
 		.jmp {
 			if instr.operands.len < 1 {
@@ -1525,7 +1577,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 			}
 			target_blk := int(instr.operands[0])
 			g.emit_phi_edge_copies(instr.block, target_blk)
-			g.emit_branch_to_block(target_blk)
+			if target_blk != g.fallthrough_block {
+				g.emit_branch_to_block(target_blk)
+			}
 		}
 		.unreachable {
 			g.emit32(asm_udf())
@@ -1721,6 +1775,39 @@ fn (mut g Gen) gen_sqrt_intrinsic(val_id int, instr ssa.Instruction, fn_name str
 	return true
 }
 
+// gen_array_get lowers the runtime address calculation. The caller already
+// emitted the bounds check. Read the descriptor in place, avoiding an ABI copy.
+fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
+	if instr.operands.len != 3 {
+		return false
+	}
+	arr := instr.operands[1]
+	typ := g.m.values[arr].typ
+	if typ <= 0 || typ >= g.m.type_store.types.len {
+		return false
+	}
+	layout := g.m.type_store.types[typ]
+	if layout.kind != .struct_t || layout.field_names.len != 6
+		|| layout.field_names[0] != 'data' || layout.field_names[5] != 'element_size'
+		|| g.m.struct_field_size(typ, 5) != 4 {
+		return false
+	}
+	off := g.stack_slot(arr) or { return false }
+	size_off := off + g.m.struct_field_offset(typ, 5)
+	sp_off := g.stack_size + g.transient_stack_size + size_off
+	idx := g.load_val(instr.operands[2], 8)
+	g.emit_load_fp(9, off)
+	if sp_off >= 0 && sp_off < 16384 && sp_off % 4 == 0 {
+		g.emit32(asm_ldr_imm_w(Reg(10), sp, u32(sp_off / 4)))
+	} else {
+		g.emit_lea_fp(10, size_off)
+		g.emit32(asm_ldr_w(Reg(10), Reg(10)))
+	}
+	g.emit32(asm_madd(Reg(8), Reg(idx), Reg(10), Reg(9)))
+	g.store_val(8, val_id)
+	return true
+}
+
 // gen_call emits call output for arm64.
 fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	if instr.operands.len < 1 {
@@ -1742,6 +1829,9 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	mut fn_name := ''
 	if !is_indirect {
 		fn_name = fn_ref.name
+		if fn_name == 'array_get' && !is_c_extern && g.gen_array_get(val_id, instr) {
+			return
+		}
 		// A libc-shaped name the freestanding runtime defines calls that body.
 		if mapped := g.m.export_c_names[fn_name] {
 			fn_name = mapped
@@ -2243,13 +2333,38 @@ fn (mut g Gen) emit_value_address(val_id int, reg int) bool {
 	return false
 }
 
-// emit_copy_ptr_to_fp converts emit copy ptr to fp data for arm64.
-fn (mut g Gen) emit_copy_ptr_to_fp(src_ptr_reg int, dst_off int, size int) {
-	n_words := (size + 7) / 8
-	tmp_reg := if src_ptr_reg == 8 { 10 } else { 8 }
-	for wi in 0 .. n_words {
-		g.emit_load_reg_offset(Reg(tmp_reg), Reg(src_ptr_reg), wi * 8)
-		g.emit_store_fp(tmp_reg, dst_off + wi * 8)
+// emit_aggregate_words copies whole words between an SSA slot and a pointer.
+// Pair offsets are signed seven-bit word counts. Keep the odd word and the
+// portion outside that range on the scalar path.
+fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) {
+	mut wi := 0
+	if words >= 2 {
+		mut base := sp
+		mut start := (g.stack_size + g.transient_stack_size + off) / 8
+		if off % 8 != 0 || start < 0 || start + words > 64 {
+			base = Reg(12)
+			start = 0
+			g.emit_lea_fp(12, off)
+		}
+		for wi + 1 < words && wi < 64 {
+			if to_stack {
+				g.emit32(asm_ldp_offset(Reg(10), Reg(11), Reg(ptr), i32(wi)))
+				g.emit32(asm_stp_offset(Reg(10), Reg(11), base, i32(start + wi)))
+			} else {
+				g.emit32(asm_ldp_offset(Reg(10), Reg(11), base, i32(start + wi)))
+				g.emit32(asm_stp_offset(Reg(10), Reg(11), Reg(ptr), i32(wi)))
+			}
+			wi += 2
+		}
+	}
+	for ; wi < words; wi++ {
+		if to_stack {
+			g.emit_load_reg_offset(Reg(10), Reg(ptr), wi * 8)
+			g.emit_store_fp(10, off + wi * 8)
+		} else {
+			g.emit_load_fp(10, off + wi * 8)
+			g.emit_store_reg_offset(Reg(10), Reg(ptr), wi * 8)
+		}
 	}
 }
 

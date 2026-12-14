@@ -25,6 +25,10 @@ const last_allocatable_reg = 28
 const first_float_reg = 8
 const last_float_reg = 15
 
+// A comparison consumed only by the following branch can live in NZCV.
+// Values 32..47 encode the ARM condition, above the integer register numbers.
+const flags_home_base = 32
+
 // A float value's home is d8-d15, recorded above the integer register numbers.
 const float_home_base = 64
 
@@ -41,9 +45,10 @@ fn float_home_reg(home int) int {
 struct LiveInterval {
 	value int
 mut:
-	start   int
-	end     int
-	crosses bool
+	start      int
+	end        int
+	crosses    bool
+	branch_use bool
 }
 
 // RaLink is a node of the per-interval lists of use and definition blocks.
@@ -145,6 +150,33 @@ fn (g &Gen) regalloc_interval_index(val_id int) int {
 		return -1
 	}
 	return g.ra_interval[index] - 1
+}
+
+// branch_condition matches the CSET conditions in gen_instr, including
+// the ordered float comparisons where NaN must fail both LT and LE.
+fn (g &Gen) branch_condition(id int) ?u32 {
+	value := g.m.values[id]
+	if value.kind != .instruction {
+		return none
+	}
+	instr := g.m.instrs[value.index]
+	return match instr.op {
+		.eq { cond_eq }
+		.ne { cond_ne }
+		.lt {
+			if g.is_float_type(g.m.values[instr.operands[0]].typ) { cond_lo } else { cond_lt }
+		}
+		.gt { cond_gt }
+		.le {
+			if g.is_float_type(g.m.values[instr.operands[0]].typ) { cond_ls } else { cond_le }
+		}
+		.ge { cond_ge }
+		.ult { cond_lo }
+		.ugt { cond_hi }
+		.ule { cond_ls }
+		.uge { cond_hs }
+		else { return none }
+	}
 }
 
 // regalloc_add_interval starts the interval of a value at `pos`.
@@ -258,6 +290,12 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	g.ra_live.clear()
 	for iv in g.ra_list {
 		if iv.end > iv.start && !(has_unmodeled_flow && iv.crosses) {
+			if iv.branch_use && !iv.crosses && iv.end == iv.start + 1 {
+				if cond := g.branch_condition(iv.value) {
+					g.regalloc_assign_home(iv.value, int(cond), flags_home_base)
+					continue
+				}
+			}
 			g.ra_live << iv
 		}
 	}
@@ -284,6 +322,9 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int) {
 		index := g.regalloc_interval_index(operand)
 		if index < 0 {
 			continue
+		}
+		if instr.op == .br {
+			g.ra_list[index].branch_use = true
 		}
 		if instr.op == .phi {
 			// Used on the incoming edge, at the end of the predecessor.
