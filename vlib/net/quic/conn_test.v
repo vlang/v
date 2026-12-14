@@ -3262,13 +3262,8 @@ fn test_new_stream_data_postpones_queued_one_rtt_probe() {
 	assert c.loss_detection.pto_count == 1
 }
 
-// A late ACK for the first stream updates the RTT while the second stream
-// is still in flight. Only the second stream belongs in the rescheduled probe.
-fn test_partial_ack_postpones_queued_one_rtt_probe() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
+// Leave two different STREAM packets outstanding and capture their shared PTO.
+fn stream_test_arm_two_streams(mut c QuicConn, now u64) !(u64, u64, string, u64) {
 	first, _ := stream_test_send(mut c, 'STREAM', now)!
 	first_pn := ack_test_largest_sent_pn(c)
 	second, _ := stream_test_send(mut c, 'STREAM', now + 1000)!
@@ -3277,7 +3272,17 @@ fn test_partial_ack_postpones_queued_one_rtt_probe() {
 	assert second_pn > first_pn
 	original := c.compute_next_timeout() or { panic('missing stream PTO') }
 	assert original > now + 1000
+	return first_pn, second_pn, second, original
+}
 
+// A late ACK for the first stream updates the RTT while the second stream
+// is still in flight. Only the second stream belongs in the rescheduled probe.
+fn test_partial_ack_postpones_queued_one_rtt_probe() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	first_pn, second_pn, second, original := stream_test_arm_two_streams(mut c, now)!
 	acked := retire_test_ack(mut c, 0, first_pn, original - 1)!
 	assert first_pn !in c.app_sent_frames.in_flight
 	assert second_pn in c.app_sent_frames.in_flight
@@ -3292,6 +3297,36 @@ fn test_partial_ack_postpones_queued_one_rtt_probe() {
 	due := c.process_timeouts(deadline)!
 	assert event_test_frames(mut c, .application_data, due)! == [second]
 	assert c.loss_detection.pto_count == 1
+}
+
+// A shorter RTT moves the PTO ahead of the queued callback. By the time
+// that callback runs, the first probe has already started its backoff.
+fn test_partial_ack_advances_queued_one_rtt_probe() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	first_pn, _, second, original := stream_test_arm_two_streams(mut c, now)!
+	received := now + (original - now) / 5
+	acked := retire_test_ack(mut c, 0, first_pn, received)!
+	deadline := acked.next_timeout or { panic('missing updated stream PTO') }
+	assert received < deadline
+	assert deadline < original
+
+	due := c.process_timeouts(deadline)!
+	assert event_test_frames(mut c, .application_data, due)! == [second]
+	assert c.loss_detection.pto_count == 1
+	backoff := due.next_timeout or { panic('missing backed-off PTO') }
+	assert original < backoff
+
+	stale := c.process_timeouts(original)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout == due.next_timeout
+	assert c.loss_detection.pto_count == 1
+
+	repeated := c.process_timeouts(backoff)!
+	assert event_test_frames(mut c, .application_data, repeated)! == [second]
+	assert c.loss_detection.pto_count == 2
 }
 
 // Send one STREAM frame and let the first PTO repeat it in a second packet.
