@@ -128,10 +128,9 @@ fn test_server_custom_handler() {
 		worker_num:     2
 		accept_timeout: atimeout
 		handler:        MyHttpHandler{}
-		addr:           '127.0.0.1:18197'
+		addr:           '127.0.0.1:0'
 	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running()!
+	t := start_test_server(mut server)!
 	x := http.fetch(url: 'http://${server.addr}/endpoint?abc=xyz', data: 'my data')!
 	assert x.body == 'my data, /endpoint?abc=xyz'
 	assert x.status_code == 200
@@ -140,7 +139,7 @@ fn test_server_custom_handler() {
 	y := http.fetch(url: 'http://${server.addr}/another/endpoint', data: 'abcde')!
 	assert y.body == 'abcde, /another/endpoint'
 	assert y.status_code == 200
-	assert x.status_msg == 'OK'
+	assert y.status_msg == 'OK'
 	assert y.status() == .ok
 	assert y.http_version == '1.1'
 
@@ -282,8 +281,7 @@ fn test_host_header_sent_to_server() {
 		addr:           '127.0.0.1:0'
 		accept_timeout: atimeout
 	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running()!
+	t := start_test_server(mut server)!
 	defer {
 		server.close()
 		t.wait()
@@ -464,8 +462,7 @@ fn test_redirects_change_post_to_get_only_when_required() {
 		addr:                 '127.0.0.1:0'
 		show_startup_message: false
 	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running()!
+	t := start_test_server(mut server)!
 
 	for path in ['/redirect-301', '/redirect-302', '/redirect-303'] {
 		resp := http.post('http://${server.addr}${path}', 'payload')!
@@ -693,8 +690,7 @@ fn test_server_rejects_oversized_http1_body_before_handler() {
 		addr:                        '127.0.0.1:0'
 		show_startup_message:        false
 	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running()!
+	t := start_test_server(mut server)!
 
 	mut allowed_conn := net.dial_tcp(server.addr)!
 	allowed_conn.set_read_timeout(5 * time.second)
