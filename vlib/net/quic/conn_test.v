@@ -1026,15 +1026,17 @@ fn test_process_one_rtt_packet_resets_idle_timer_on_receive() {
 // support lands, and this is a one-line, zero-risk guard matching an
 // explicit RFC MUST.
 fn test_handshake_done_rejected_when_role_is_server() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	mut c := anti_deadlock_test_dial()!
 	defer {
 		c.handshake.free()
 	}
 	c.role = .server
 
 	mut result := PollResult{}
-	c.dispatch_one_rtt_frame(HandshakeDoneFrame{}, now, mut result) or {
+	c.dispatch_one_rtt_frame(HandshakeDoneFrame{}, u64(10), mut result) or {
 		assert err.msg().contains('PROTOCOL_VIOLATION')
+		assert !c.handshake_completion.handshake_done_received
+		assert result.events.len == 0
 		return
 	}
 	assert false, 'expected dispatch_one_rtt_frame to reject HANDSHAKE_DONE when role is server'
@@ -2174,7 +2176,7 @@ fn test_retire_prior_to_retires_before_counting_toward_limit() {
 // RFC 9000 §19.15: NEW_CONNECTION_ID while sending with a zero-length DCID is
 // PROTOCOL_VIOLATION.
 fn test_new_connection_id_with_zero_length_dcid_is_protocol_violation() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	mut c := anti_deadlock_test_dial()!
 	defer {
 		c.handshake.free()
 	}
@@ -2184,8 +2186,11 @@ fn test_new_connection_id_with_zero_length_dcid_is_protocol_violation() {
 		sequence_number:       1
 		connection_id:         [u8(1), 2, 3, 4]
 		stateless_reset_token: cid_test_token(0x30)
-	}, now, mut result) or {
+	}, u64(10), mut result) or {
 		assert err.code() == 0x0a, err.msg()
+		assert c.dcid.len == 0
+		assert c.peer_cids.len == 0
+		assert c.pending_retire_cids.len == 0
 		return
 	}
 	assert false, 'expected PROTOCOL_VIOLATION'
@@ -2212,7 +2217,7 @@ fn test_tiny_control_packet_with_short_packet_number_is_sendable() {
 // RFC 9000 §19.7: "Servers MUST treat receipt of a NEW_TOKEN frame as a
 // connection error of type PROTOCOL_VIOLATION."
 fn test_new_token_rejected_when_role_is_server() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	mut c := anti_deadlock_test_dial()!
 	defer {
 		c.handshake.free()
 	}
@@ -2220,8 +2225,9 @@ fn test_new_token_rejected_when_role_is_server() {
 	mut result := PollResult{}
 	c.dispatch_one_rtt_frame(NewTokenFrame{
 		token: [u8(1), 2, 3]
-	}, now, mut result) or {
+	}, u64(10), mut result) or {
 		assert err.code() == 0x0a, err.msg()
+		assert result.events.len == 0
 		return
 	}
 	assert false, 'expected PROTOCOL_VIOLATION'
