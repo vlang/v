@@ -598,14 +598,8 @@ fn (c &QuicConn) handshake_completion_is_complete() bool {
 
 // Check a client-initiated round trip over the fake transport, then track
 // receive status on independent streams over the same connection.
-fn test_stream_round_trip_and_receive_status() {
-	mut own := generous_transport_params()
-	own.initial_max_stream_data_uni = 1000
-	mut c, server_initial_scid, mut now := drive_to_established(own, generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-
+fn check_stream_round_trip_and_receive_status(mut c QuicConn, dcid_len int, start u64) ! {
+	mut now := start
 	stream_id := c.open_stream(true)!
 	assert stream_id == 0 // first client-initiated bidi stream id, RFC 9000 §2.1
 
@@ -618,7 +612,7 @@ fn test_stream_round_trip_and_receive_status() {
 	now += 10
 
 	write_keys := c.app_write_keys or { panic('unreachable: established asserts this') }
-	frames := conn_test_decrypt_one_rtt(result.outgoing[0].bytes, server_initial_scid.len, write_keys)!
+	frames := conn_test_decrypt_one_rtt(result.outgoing[0].bytes, dcid_len, write_keys)!
 	mut found_stream_frame := false
 	for f in frames {
 		if f is StreamFrame {
@@ -1455,7 +1449,9 @@ fn test_compute_next_timeout_includes_closing_deadline() {
 // always missed), silently and permanently -- no error, no event, just a
 // write that never reaches the wire.
 fn test_write_stream_on_auto_created_sibling_stream_is_not_stuck() {
-	mut c, server_initial_scid, mut now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	mut own := generous_transport_params()
+	own.initial_max_stream_data_uni = 1000
+	mut c, server_initial_scid, mut now := drive_to_established(own, generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
@@ -1514,6 +1510,8 @@ fn test_write_stream_on_auto_created_sibling_stream_is_not_stuck() {
 	repeated := cid_test_send(mut c, low_frame, now + 20)!
 	assert repeated.events.len == 0, repeated.events.str()
 	assert c.state == .established
+
+	check_stream_round_trip_and_receive_status(mut c, server_initial_scid.len, now + 30)!
 }
 
 // -----------------------------------------------------------------------
@@ -1521,36 +1519,40 @@ fn test_write_stream_on_auto_created_sibling_stream_is_not_stuck() {
 // -----------------------------------------------------------------------
 
 fn check_stream_recv_status(mut c QuicConn, now u64) ! {
-	assert c.stream_recv_status(1) == none // never seen at all
+	// The sibling-stream check already opened server streams 1, 5 and 9.
+	fin_id := u64(13)
+	reset_id := u64(17)
+	assert c.stream_recv_status(fin_id) == none
+	assert c.stream_recv_status(reset_id) == none
 
 	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
 	server_app_keys := read_keys.current_keys
 
-	// Stream 1: open (a non-FIN STREAM frame -- data arrived, no terminal
+	// Stream 13: open (a non-FIN STREAM frame -- data arrived, no terminal
 	// condition yet) -> fin_received via a later FIN-carrying STREAM frame.
-	mid_frame := encode_stream_frame(1, 0, 'partial'.bytes(), false, true)!
+	mid_frame := encode_stream_frame(fin_id, 0, 'partial'.bytes(), false, true)!
 	mid_datagram := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), mid_frame, server_app_keys, false)!
 	c.poll(mid_datagram.bytes, now)!
-	open_status := c.stream_recv_status(1) or { panic('expected a status for a known stream') }
+	open_status := c.stream_recv_status(fin_id) or { panic('expected a status for a known stream') }
 	assert open_status.state == .open
 	assert open_status.reset_error == none
 
-	fin_frame := encode_stream_frame(1, u64('partial'.len), 'complete'.bytes(), true, true)!
+	fin_frame := encode_stream_frame(fin_id, u64('partial'.len), 'complete'.bytes(), true, true)!
 	fin_datagram := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), fin_frame, server_app_keys, false)!
 	c.poll(fin_datagram.bytes, now)!
-	fin_status := c.stream_recv_status(1) or { panic('expected a status for a known stream') }
+	fin_status := c.stream_recv_status(fin_id) or { panic('expected a status for a known stream') }
 	assert fin_status.state == .fin_received
 	assert fin_status.reset_error == none
 
-	// Stream 5: open -> reset_received via a bare RESET_STREAM, no prior
+	// Stream 17: open -> reset_received via a bare RESET_STREAM, no prior
 	// STREAM frame at all.
-	reset_frame := encode_reset_stream_frame(5, 99, 0)!
+	reset_frame := encode_reset_stream_frame(reset_id, 99, 0)!
 	// RESET_STREAM must announce the stream even without a prior STREAM frame.
 	reset := cid_test_send(mut c, reset_frame, now)!
 	assert reset.events.len == 1, reset.events.str()
 	assert reset.events[0].kind == .peer_stream_opened
-	assert (reset.events[0].stream_id or { return error('missing stream ID') }) == u64(5)
-	reset_status := c.stream_recv_status(5) or { panic('expected a status for a known stream') }
+	assert (reset.events[0].stream_id or { return error('missing stream ID') }) == reset_id
+	reset_status := c.stream_recv_status(reset_id) or { panic('expected a status for a known stream') }
 	assert reset_status.state == .reset_received
 	assert (reset_status.reset_error or { return error('missing reset error') }) == u64(99)
 }
