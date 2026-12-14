@@ -419,53 +419,37 @@ fn test_process_encrypted_extensions_rejects_reset_token_and_preferred_address_w
 	}
 }
 
-fn test_process_encrypted_extensions_rejects_original_dcid_mismatch() {
+// RFC 9000 §7.3 requires the original DCID to match the client's first
+// Initial and forbids a Retry SCID when the client received no Retry.
+fn test_process_encrypted_extensions_rejects_wrong_original_dcid_and_unexpected_retry_scid() {
 	mut h := drive_to_wait_encrypted_extensions(client_random_73)!
 	defer {
 		h.free()
 	}
-	server_initial_scid := []u8{len: 4, init: 3}
-	// The peer's transport parameters authenticate a DIFFERENT
-	// original_destination_connection_id than the one this client actually
-	// used -- exactly the tampering RFC 9000 §7.3 exists to catch (e.g. an
-	// off-path attacker's injected/altered Retry).
-	wrong_original_dcid := []u8{len: 4, init: 0xff}
-	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
-		initial_source_connection_id:       server_initial_scid
-		original_destination_connection_id: wrong_original_dcid
-	})!
-	ee_msg, _ := parse_handshake_message(ee_framed)!
-	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none) or {
-		assert err.msg().contains('original_destination_connection_id')
-		assert err.code() == int(quic_error_transport_parameter)
-		return
+	before := h.transcript_hash()
+	for name in ['original_destination_connection_id', 'retry_source_connection_id'] {
+		mut params := QuicTransportParameters{
+			initial_source_connection_id:       handshake_server_scid
+			original_destination_connection_id: client_original_dcid
+		}
+		if name == 'original_destination_connection_id' {
+			params.original_destination_connection_id = []u8{len: 4, init: 0xff}
+		} else {
+			params.retry_source_connection_id = []u8{len: 4, init: 9}
+		}
+		framed := build_fake_encrypted_extensions(params)!
+		msg, _ := parse_handshake_message(framed)!
+		h.process_encrypted_extensions(msg, framed, handshake_server_scid, client_original_dcid, none) or {
+			assert err.msg().contains(name), err.msg()
+			assert err.code() == int(quic_error_transport_parameter)
+			assert h.state() == .wait_encrypted_extensions
+			assert h.transcript_hash() == before
+			// ALPN is selected before transport parameter validation.
+			h.negotiated_alpn = ''
+			continue
+		}
+		assert false, 'accepted invalid ${name} without a Retry'
 	}
-	assert false, 'expected an error for a mismatched original_destination_connection_id'
-}
-
-fn test_process_encrypted_extensions_rejects_unexpected_retry_source_connection_id() {
-	mut h := drive_to_wait_encrypted_extensions(client_random_74)!
-	defer {
-		h.free()
-	}
-	server_initial_scid := []u8{len: 4, init: 4}
-	// The peer's transport parameters include retry_source_connection_id
-	// even though this client never observed a Retry (retry_scid: none
-	// below) -- RFC 9000 §7.3: "if [retry_source_connection_id] is
-	// provided when no Retry packet was received, the client MUST treat
-	// this as a connection error".
-	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
-		initial_source_connection_id:       server_initial_scid
-		original_destination_connection_id: client_original_dcid
-		retry_source_connection_id:         []u8{len: 4, init: 9}
-	})!
-	ee_msg, _ := parse_handshake_message(ee_framed)!
-	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none) or {
-		assert err.msg().contains('retry_source_connection_id')
-		assert err.code() == int(quic_error_transport_parameter)
-		return
-	}
-	assert false, 'expected an error for an unexpected retry_source_connection_id with no Retry'
 }
 
 // test_handshake_reaches_certificate_and_reports_the_known_trust_gap drives
