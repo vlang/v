@@ -310,18 +310,17 @@ fn test_decode_transport_parameters_ignores_unknown_ids() {
 	// N=1 (id=58), each with an arbitrary 2-byte value, interleaved with a
 	// real, recognized parameter to confirm the cursor still advances
 	// correctly around the ignored entries.
-	mut buf := [u8(27), 2, 0xde, 0xad]
-	buf << encode_varint_tlv(param_max_idle_timeout, 5000)!
-	buf << [u8(58), 2, 0xbe, 0xef]
-
-	decoded := decode_transport_parameters(buf)!
+	// The middle entry contains the two-byte varint for 5000.
+	buf := [u8(27), 2, 0xde, 0xad, u8(param_max_idle_timeout), 2, 0x53, 0x88, 58, 2, 0xbe, 0xef]!
+	decoded := decode_transport_parameters(buf[..])!
 	assert decoded.max_idle_timeout? == 5000
 }
 
 fn test_decode_transport_parameters_rejects_duplicate_id() {
-	mut buf := encode_varint_tlv(param_max_idle_timeout, 1000)!
-	buf << encode_varint_tlv(param_max_idle_timeout, 2000)!
-	decode_transport_parameters(buf) or {
+	// Two different idle timeouts (1000 and 2000) with the same parameter ID.
+	id := u8(param_max_idle_timeout)
+	buf := [id, u8(2), 0x43, 0xe8, id, 2, 0x47, 0xd0]!
+	decode_transport_parameters(buf[..]) or {
 		assert err.msg().contains('duplicate')
 		return
 	}
@@ -352,8 +351,8 @@ fn test_decode_transport_parameters_rejects_trailing_garbage_in_varint_value() {
 }
 
 fn test_decode_transport_parameters_rejects_ack_delay_exponent_above_20() {
-	buf := encode_varint_tlv(param_ack_delay_exponent, 21)!
-	decode_transport_parameters(buf) or {
+	buf := [u8(param_ack_delay_exponent), 1, 21]!
+	decode_transport_parameters(buf[..]) or {
 		assert err.msg().contains('ack_delay_exponent')
 		return
 	}
@@ -361,14 +360,14 @@ fn test_decode_transport_parameters_rejects_ack_delay_exponent_above_20() {
 }
 
 fn test_decode_transport_parameters_accepts_ack_delay_exponent_boundary_20() {
-	buf := encode_varint_tlv(param_ack_delay_exponent, 20)!
-	decoded := decode_transport_parameters(buf)!
+	buf := [u8(param_ack_delay_exponent), 1, 20]!
+	decoded := decode_transport_parameters(buf[..])!
 	assert decoded.ack_delay_exponent? == 20
 }
 
 fn test_decode_transport_parameters_rejects_max_udp_payload_size_below_1200() {
-	buf := encode_varint_tlv(param_max_udp_payload_size, 1199)!
-	decode_transport_parameters(buf) or {
+	buf := [u8(param_max_udp_payload_size), 2, 0x44, 0xaf]! // 1199 as a QUIC varint
+	decode_transport_parameters(buf[..]) or {
 		assert err.msg().contains('max_udp_payload_size')
 		return
 	}
@@ -376,14 +375,14 @@ fn test_decode_transport_parameters_rejects_max_udp_payload_size_below_1200() {
 }
 
 fn test_decode_transport_parameters_accepts_max_udp_payload_size_boundary_1200() {
-	buf := encode_varint_tlv(param_max_udp_payload_size, 1200)!
-	decoded := decode_transport_parameters(buf)!
+	buf := [u8(param_max_udp_payload_size), 2, 0x44, 0xb0]! // 1200 as a QUIC varint
+	decoded := decode_transport_parameters(buf[..])!
 	assert decoded.max_udp_payload_size? == 1200
 }
 
 fn test_decode_transport_parameters_rejects_max_ack_delay_at_2_pow_14() {
-	buf := encode_varint_tlv(param_max_ack_delay, 0x4000)!
-	decode_transport_parameters(buf) or {
+	buf := [u8(param_max_ack_delay), 4, 0x80, 0x00, 0x40, 0x00]! // 0x4000 as a QUIC varint
+	decode_transport_parameters(buf[..]) or {
 		assert err.msg().contains('max_ack_delay')
 		return
 	}
@@ -391,14 +390,14 @@ fn test_decode_transport_parameters_rejects_max_ack_delay_at_2_pow_14() {
 }
 
 fn test_decode_transport_parameters_accepts_max_ack_delay_boundary_below_2_pow_14() {
-	buf := encode_varint_tlv(param_max_ack_delay, 0x3fff)!
-	decoded := decode_transport_parameters(buf)!
+	buf := [u8(param_max_ack_delay), 2, 0x7f, 0xff]! // 0x3fff as a QUIC varint
+	decoded := decode_transport_parameters(buf[..])!
 	assert decoded.max_ack_delay? == 0x3fff
 }
 
 fn test_decode_transport_parameters_rejects_active_connection_id_limit_below_2() {
-	buf := encode_varint_tlv(param_active_connection_id_limit, 1)!
-	decode_transport_parameters(buf) or {
+	buf := [u8(param_active_connection_id_limit), 1, 1]!
+	decode_transport_parameters(buf[..]) or {
 		assert err.msg().contains('active_connection_id_limit')
 		return
 	}
@@ -406,8 +405,8 @@ fn test_decode_transport_parameters_rejects_active_connection_id_limit_below_2()
 }
 
 fn test_decode_transport_parameters_accepts_active_connection_id_limit_boundary_2() {
-	buf := encode_varint_tlv(param_active_connection_id_limit, 2)!
-	decoded := decode_transport_parameters(buf)!
+	buf := [u8(param_active_connection_id_limit), 1, 2]!
+	decoded := decode_transport_parameters(buf[..])!
 	assert decoded.active_connection_id_limit? == 2
 }
 
