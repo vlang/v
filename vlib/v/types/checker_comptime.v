@@ -5746,6 +5746,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if tc.expr_tail_is_nil(child_id) {
+		tc.record_null_constant_reference_error(.assignment_mismatch, child_id, target)
 		return
 	}
 	if actual is Unknown || type_contains_unknown(actual) {
@@ -5858,6 +5859,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	}
 	clean_target := unalias_type(target)
 	clean_actual := unalias_type(actual)
+	if clean_actual is Map && clean_target is Pointer {
+		tc.record_error_at(.assignment_mismatch, 'cannot cast map `${actual.name()}` to `${target.name()}`', id, node.pos)
+		return
+	}
 	if clean_target is SumType && (actual.source_type_id() == target.source_type_id()
 		|| clean_actual.source_type_id() == clean_target.source_type_id()) {
 		return
@@ -11106,6 +11111,10 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 	tc.check_array_elements_initialized(id, node)
 	tc.check_array_element_reference_fields(id, node)
 	declared_array_type := unalias_type(tc.parse_type(node.typ))
+	if array_type_has_void_element(declared_array_type) {
+		tc.record_error_at(.assignment_mismatch, 'invalid void array element type', id,
+			tc.array_init_head_pos(node))
+	}
 	init_elem_type := array_like_elem_type(declared_array_type)
 	for i in 0 .. node.children_count {
 		child_id := tc.a.child(&node, i)
@@ -11205,6 +11214,14 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 			tc.check_node(child_id)
 		}
 	}
+}
+
+fn array_type_has_void_element(typ Type) bool {
+	if elem := array_like_elem_type(typ) {
+		elem_type := unalias_type(elem)
+		return elem_type is Void || array_type_has_void_element(elem_type)
+	}
+	return false
 }
 
 fn (tc &TypeChecker) array_init_may_allocate(node flat.Node) bool {
@@ -12480,6 +12497,12 @@ fn (tc &TypeChecker) or_fallback_value_pos(id flat.NodeId, node flat.Node) token
 
 fn (tc &TypeChecker) or_expr_payload_type(source_id flat.NodeId) ?Type {
 	source := tc.a.node(source_id)
+	if source.kind == .prefix && source.op == .arrow && source.children_count > 0 {
+		channel_type := unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(source, 0)))
+		if channel_type is Channel {
+			return *channel_type.elem_type
+		}
+	}
 	if source.kind == .match_stmt && source.children_count > 0 {
 		subject_type := unalias_type(tc.resolve_type(tc.a.child(source, 0)))
 		if subject_type is OptionType {
@@ -17250,6 +17273,20 @@ fn (mut tc TypeChecker) check_storage_path_base_node(id flat.NodeId) {
 	tc.check_node(id)
 }
 
+// check_multi_return_decl_lhs_name_conflicts reports variables of a multi-return
+// declaration (`a, b := f()`) named like an imported module or the current module.
+// The per-variable loop of check_decl_assign, which does this for other declarations,
+// does not run for them.
+fn (mut tc TypeChecker) check_multi_return_decl_lhs_name_conflicts(node flat.Node) {
+	for lhs_id in tc.multi_assign_lhs_ids(node) {
+		lhs_node := tc.a.node(lhs_id)
+		if lhs_node.kind == .ident {
+			tc.check_import_symbol_conflict(lhs_id, lhs_node.value)
+			tc.check_module_name_conflict(lhs_id, lhs_node.value)
+		}
+	}
+}
+
 // check_decl_assign validates check decl assign state for types.
 fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 	if node.children_count == 0 {
@@ -17261,6 +17298,7 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if tc.check_multi_return_decl_assign(id, node) {
+		tc.check_multi_return_decl_lhs_name_conflicts(node)
 		return
 	}
 	if tc.check_multi_value_list_decl_assign(id, node) {
