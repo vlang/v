@@ -7,9 +7,11 @@ import net.mbedtls
 import time
 
 const conn_server_scid = [u8(0xaa), 0xbb, 0xcc, 0xdd]
+const conn_forged_scid = [u8(0x99), 0x99, 0x99, 0x99]
 const conn_server_random = []u8{len: 32, init: 0x22}
 const conn_retry_scid = [u8(0x51), 0x52, 0x53, 0x54]
 const conn_retry_token = [u8(0x70), 0x71, 0x72, 0x73]
+const conn_one_way_message = 'one way'.bytes()
 const conn_client_message = 'hello from client'.bytes()
 const conn_server_message = 'hello from server'.bytes()
 
@@ -516,7 +518,7 @@ fn test_stream_write_read_round_trip_over_fake_transport() {
 		if f is StreamFrame {
 			assert f.stream_id == stream_id
 			assert f.offset == 0
-			assert f.data == 'hello from client'.bytes()
+			assert f.data == conn_client_message
 			assert f.fin
 			found_stream_frame = true
 		}
@@ -532,7 +534,7 @@ fn test_stream_write_read_round_trip_over_fake_transport() {
 	assert result2.events.len == 0, result2.events.str()
 
 	got := c.read_stream(stream_id)!
-	assert got == 'hello from server'.bytes()
+	assert got == conn_server_message
 	// A second read before any new data arrives returns nothing new.
 	assert c.read_stream(stream_id)!.len == 0
 }
@@ -1130,8 +1132,7 @@ fn test_wrong_destination_cid_rejected_on_long_header() {
 	// rejected by the TLS layer as an unexpected/malformed message,
 	// producing a false pass/fail signal unrelated to the DCID check.
 	wrong_dcid := [u8(0xde), 0xad, 0xbe, 0xef]
-	attacker_scid := [u8(0x99), 0x99, 0x99, 0x99]
-	forged_datagram := build_fake_long_header_packet(.initial, wrong_dcid, attacker_scid, 0, ack_test_ping, c.initial_keys_server)!
+	forged_datagram := build_fake_long_header_packet(.initial, wrong_dcid, conn_forged_scid, 0, ack_test_ping, c.initial_keys_server)!
 	result := c.poll(forged_datagram.bytes, u64(10))!
 	assert result.events.len == 0
 	assert c.peer_scid.len == 0
@@ -1222,8 +1223,7 @@ fn test_wrong_source_cid_rejected_after_peer_scid_established() {
 	// Forged SECOND Initial packet: correct dcid (=c.scid, so it passes the
 	// separate destination-CID check), but a DIFFERENT scid than the one
 	// just established above.
-	forged_scid := [u8(0x99), 0x99, 0x99, 0x99]
-	forged_datagram := build_fake_long_header_packet(.initial, c.scid, forged_scid, 1, ack_test_ping, c.initial_keys_server)!
+	forged_datagram := build_fake_long_header_packet(.initial, c.scid, conn_forged_scid, 1, ack_test_ping, c.initial_keys_server)!
 	result2 := c.poll(forged_datagram.bytes, u64(20))!
 	assert result2.events.len == 0
 	assert c.peer_scid == real_server_scid
@@ -1851,12 +1851,12 @@ fn test_new_connection_id_honours_advertised_limit_above_default() {
 	defer {
 		c.handshake.free()
 	}
-	third := cid_test_new_connection_id(3, 0, [u8(3), 3, 3, 3], cid_test_token(5))
+	third := cid_test_new_connection_id(3, 0, []u8{len: 4, init: 3}, cid_test_token(5))
 	payload := conn_test_concat_bytes(cid_test_first_two_frames, third)
 	r1 := cid_test_send(mut c, payload, now)!
 	assert cid_test_close_code(r1) == none, 'four active connection IDs are within a limit of 4'
 	assert c.peer_cids.len == 4
-	r2 := cid_test_send(mut c, cid_test_new_connection_id(4, 0, [u8(4), 4, 4, 4],
+	r2 := cid_test_send(mut c, cid_test_new_connection_id(4, 0, []u8{len: 4, init: 4},
 		cid_test_token(6)), now)!
 	assert cid_test_close_code(r2)? == 0x09
 }
@@ -1872,7 +1872,7 @@ fn test_new_connection_id_sequence_reuse_and_retransmission() {
 	r2 := cid_test_send(mut c, cid_test_original_frame, now)!
 	assert cid_test_close_code(r1) == none
 	assert cid_test_close_code(r2) == none, 'identical retransmission must be accepted'
-	r3 := cid_test_send(mut c, cid_test_new_connection_id(1, 0, [u8(6), 6, 6, 6], cid_test_token(5)),
+	r3 := cid_test_send(mut c, cid_test_new_connection_id(1, 0, []u8{len: 4, init: 6}, cid_test_token(5)),
 		now)!
 	assert cid_test_close_code(r3)? == 0x0a
 }
@@ -2188,7 +2188,7 @@ fn test_tiny_control_packet_with_short_packet_number_is_sendable() {
 		c.handshake.free()
 	}
 	c.pn_spaces.application_data.largest_acked_by_peer = c.pn_spaces.application_data.next_send_pn
-	result := cid_test_send(mut c, cid_test_new_connection_id(1, 1, [u8(7), 7, 7, 7, 7, 7, 7, 7], cid_test_token(0x40)), now) or {
+	result := cid_test_send(mut c, cid_test_new_connection_id(1, 1, []u8{len: 8, init: 7}, cid_test_token(0x40)), now) or {
 		assert false, 'poll failed: ${err}'
 		return
 	}
@@ -2296,9 +2296,9 @@ fn test_two_retirements_and_two_path_responses_share_one_packet() {
 	}
 	// Sequence 1 arrives below Retire Prior To 2, so sequences 0 and 1 are
 	// both retired.
-	mut payload := cid_test_new_connection_id(1, 0, [u8(0xc1), 0xc1, 0xc1, 0xc1], cid_test_token(0x61))
-	payload << cid_test_new_connection_id(2, 2, [u8(0xc2), 0xc2, 0xc2, 0xc2], cid_test_token(0x62))
-	for d in [u8(1), 2] {
+	mut payload := cid_test_new_connection_id(1, 0, []u8{len: 4, init: 0xc1}, cid_test_token(0x61))
+	payload << cid_test_new_connection_id(2, 2, []u8{len: 4, init: 0xc2}, cid_test_token(0x62))
+	for d in [u8(1), 2]! {
 		payload << cid_test_varint(0x1a)
 		payload << []u8{len: 8, init: d}
 	}
@@ -2752,14 +2752,15 @@ fn test_handshake_crypto_is_sent_again() {
 	defer {
 		c.handshake.free()
 	}
-	keys := resend_test_handshake(mut c, 'client-finished'.bytes(), 1000)!
+	finished := 'client-finished'.bytes()
+	keys := resend_test_handshake(mut c, finished, 1000)!
 	mut probe := PollResult{}
 	c.send_pto_probe(.handshake, 1000, mut probe)!
 	assert probe.outgoing.len == 1
 	probed := resend_test_crypto(probe.outgoing[0], keys)!
 	assert probed.len == 1
 	assert probed[0].offset == 0
-	assert probed[0].data == 'client-finished'.bytes()
+	assert probed[0].data == finished
 	// Packets 0 and 1 carry it; 2 to 4 do not, and their ACK loses both.
 	resend_test_pings(mut c, .handshake, 3, 1000)!
 	resend_test_ack(mut c, .handshake, 2, 4, 1000)
@@ -2769,9 +2770,9 @@ fn test_handshake_crypto_is_sent_again() {
 	crypto := resend_test_crypto(result.outgoing[0], keys)!
 	assert crypto.len == 1
 	assert crypto[0].offset == 0
-	assert crypto[0].data == 'client-finished'.bytes()
+	assert crypto[0].data == finished
 	// The resend did not move the CRYPTO send offset.
-	assert c.handshake_crypto_send_offset == u64('client-finished'.len)
+	assert c.handshake_crypto_send_offset == u64(finished.len)
 }
 
 // One lost frame larger than max_control_frame_payload goes out alone, with
@@ -3092,7 +3093,6 @@ fn test_both_streams_blocked_frames_are_sent_again() {
 // does not look at the receive half it lacks.
 fn test_local_unidirectional_stream_gets_no_stream_limit() {
 	limits := [u64(0), 1000]!
-	data := 'one way'.bytes()
 	for initial in limits {
 		mut own := generous_transport_params()
 		own.initial_max_stream_data_uni = initial
@@ -3101,7 +3101,7 @@ fn test_local_unidirectional_stream_gets_no_stream_limit() {
 			c.handshake.free()
 		}
 		id := c.open_stream(false)!
-		c.write_stream(id, data, true)!
+		c.write_stream(id, conn_one_way_message, true)!
 		sent := event_test_frames(mut c, .application_data, c.poll(none, now)!)!
 		assert sent == ['STREAM ${id} 0 one way true'], 'initial ${initial}: ${sent}'
 		assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [], 'initial ${initial}'
@@ -3124,7 +3124,7 @@ fn test_local_unidirectional_stream_survives_loss_and_probe() {
 		c.handshake.free()
 	}
 	id := c.open_stream(false)!
-	c.write_stream(id, 'one way'.bytes(), true)!
+	c.write_stream(id, conn_one_way_message, true)!
 	c.poll(none, now)!
 	pn := ack_test_largest_sent_pn(c)
 	assert event_test_probe(mut c, .application_data, now)!.len > 0
