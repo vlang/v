@@ -81,6 +81,11 @@ fn vector_keys(v Rfc8032Vector) !(PrivateKey, PublicKey, []u8, []u8) {
 	return priv, priv.public_key(), decode_hex(v.msg)!, decode_hex(v.sig)!
 }
 
+// Verification uses the published public key independently of seed derivation.
+fn verification_inputs(v Rfc8032Vector) !(PublicKey, []u8, []u8) {
+	return PublicKey(decode_hex(v.pk)!), decode_hex(v.msg)!, decode_hex(v.sig)!
+}
+
 fn test_key_sizes_are_the_rfc_8032_values() {
 	assert public_key_size == 32
 	assert private_key_size == 64
@@ -88,26 +93,17 @@ fn test_key_sizes_are_the_rfc_8032_values() {
 	assert seed_size == 32
 }
 
-fn test_new_key_from_seed_matches_rfc_8032() {
+fn test_rfc_8032_key_derivation_and_signing() ! {
 	for v in rfc8032_vectors {
-		priv, pub_key, _, _ := vector_keys(v) or { panic(err) }
+		seed := decode_hex(v.sk)!
+		priv := new_key_from_seed(seed)
+		pub_key := priv.public_key()
 		assert priv.len == private_key_size
 		assert pub_key.len == public_key_size
-		assert pub_key == decode_hex(v.pk) or { panic(err) }
-	}
-}
-
-fn test_private_key_keeps_the_seed() {
-	for v in rfc8032_vectors {
-		priv, _, _, _ := vector_keys(v) or { panic(err) }
-		assert priv.seed() == decode_hex(v.sk) or { panic(err) }
-	}
-}
-
-fn test_sign_matches_rfc_8032() {
-	for v in rfc8032_vectors {
-		priv, _, msg, sig := vector_keys(v) or { panic(err) }
-		assert sign(priv, msg) or { panic(err) } == sig
+		assert priv.seed() == seed
+		assert priv[seed_size..] == pub_key
+		assert pub_key == decode_hex(v.pk)!
+		assert sign(priv, decode_hex(v.msg)!)! == decode_hex(v.sig)!
 	}
 }
 
@@ -119,7 +115,7 @@ fn test_the_method_and_the_free_function_sign_alike() {
 
 fn test_verify_accepts_rfc_8032_signatures() {
 	for v in rfc8032_vectors {
-		_, pub_key, msg, sig := vector_keys(v) or { panic(err) }
+		pub_key, msg, sig := verification_inputs(v) or { panic(err) }
 		assert verify(pub_key, msg, sig) or { panic(err) }
 	}
 }
@@ -130,14 +126,14 @@ fn test_sign_is_deterministic() {
 }
 
 fn test_verify_rejects_a_tampered_message() {
-	_, pub_key, msg, sig := vector_keys(rfc8032_vectors[1]) or { panic(err) }
+	pub_key, msg, sig := verification_inputs(rfc8032_vectors[1]) or { panic(err) }
 	mut tampered := msg.clone()
 	tampered[0] ^= 0xff
 	assert !verify(pub_key, tampered, sig) or { panic(err) }
 }
 
 fn test_verify_rejects_a_tampered_signature() {
-	_, pub_key, msg, sig := vector_keys(rfc8032_vectors[1]) or { panic(err) }
+	pub_key, msg, sig := verification_inputs(rfc8032_vectors[1]) or { panic(err) }
 	mut tampered := sig.clone()
 	tampered[0] ^= 0xff
 	assert !verify(pub_key, msg, tampered) or { panic(err) }
@@ -152,7 +148,7 @@ fn test_verify_rejects_a_signature_from_another_key() {
 }
 
 fn test_verify_rejects_a_signature_of_the_wrong_length() {
-	_, pub_key, msg, sig := vector_keys(rfc8032_vectors[1]) or { panic(err) }
+	pub_key, msg, sig := verification_inputs(rfc8032_vectors[1]) or { panic(err) }
 	mut one_short := sig.clone()
 	one_short.delete_last()
 	assert one_short.len == signature_size - 1
@@ -167,24 +163,24 @@ fn test_verify_rejects_a_signature_of_the_wrong_length() {
 // The high three bits of the last signature byte carry no S bits, so a value
 // with them set is not a canonical scalar encoding.
 fn test_verify_rejects_a_non_canonical_s() {
-	_, pub_key, msg, sig := vector_keys(rfc8032_vectors[1]) or { panic(err) }
+	pub_key, msg, sig := verification_inputs(rfc8032_vectors[1]) or { panic(err) }
 	mut malleable := sig.clone()
 	malleable[63] = 0xe0
 	assert !verify(pub_key, msg, malleable) or { panic(err) }
 }
 
 fn test_verify_rejects_an_all_zero_signature() {
-	_, pub_key, msg, _ := vector_keys(rfc8032_vectors[1]) or { panic(err) }
+	pub_key, msg, _ := verification_inputs(rfc8032_vectors[1]) or { panic(err) }
 	assert !verify(pub_key, msg, []u8{len: signature_size}) or { panic(err) }
 }
 
 fn test_verify_rejects_an_all_zero_public_key() {
-	_, _, msg, sig := vector_keys(rfc8032_vectors[1]) or { panic(err) }
+	_, msg, sig := verification_inputs(rfc8032_vectors[1]) or { panic(err) }
 	assert !verify(PublicKey([]u8{len: public_key_size}), msg, sig) or { panic(err) }
 }
 
 fn test_verify_errors_on_a_short_public_key() {
-	_, _, msg, sig := vector_keys(rfc8032_vectors[1]) or { panic(err) }
+	_, msg, sig := verification_inputs(rfc8032_vectors[1]) or { panic(err) }
 	short := []u8{len: public_key_size - 1}
 	if v := verify(PublicKey(short), msg, sig) {
 		assert v == false, 'a 31 byte public key should not verify'
@@ -194,7 +190,7 @@ fn test_verify_errors_on_a_short_public_key() {
 }
 
 fn test_verify_errors_on_a_public_key_that_is_not_a_point() {
-	_, pub_key, msg, sig := vector_keys(rfc8032_vectors[1]) or { panic(err) }
+	pub_key, msg, sig := verification_inputs(rfc8032_vectors[1]) or { panic(err) }
 	mut not_a_point := pub_key.clone()
 	not_a_point[0] ^= 0xff
 	if v := verify(PublicKey(not_a_point), msg, sig) {
@@ -205,7 +201,7 @@ fn test_verify_errors_on_a_public_key_that_is_not_a_point() {
 }
 
 fn test_public_key_equal_matches_the_underlying_comparison() {
-	_, pub_key, _, _ := vector_keys(rfc8032_vectors[1]) or { panic(err) }
+	pub_key := PublicKey(decode_hex(rfc8032_vectors[1].pk) or { panic(err) })
 	assert pub_key.equal(pub_key)
 	mut other := pub_key.clone()
 	other[0] ^= 0xff
@@ -225,24 +221,19 @@ fn test_private_key_equal_matches_the_underlying_comparison() {
 	assert !priv.equal(other)
 }
 
-fn test_public_key_of_a_private_key_is_its_own_tail() {
-	priv, pub_key, _, _ := vector_keys(rfc8032_vectors[1]) or { panic(err) }
-	assert priv[32..] == pub_key
-}
-
-fn test_generate_key_produces_a_usable_pair() {
-	pub_key, priv := generate_key() or { panic(err) }
+fn test_generate_key_produces_a_usable_pair() ! {
+	pub_key, priv := generate_key()!
 	assert pub_key.len == public_key_size
 	assert priv.len == private_key_size
 	assert priv.public_key() == pub_key
 	assert priv.seed().len == seed_size
 	assert new_key_from_seed(priv.seed()) == priv
-	assert verify(pub_key, 'vcov'.bytes(), priv.sign('vcov'.bytes()) or { panic(err) }) or { panic(err) }
-	assert !verify(pub_key, 'vcov '.bytes(), priv.sign('vcov'.bytes()) or { panic(err) }) or { panic(err) }
-}
 
-fn test_generated_keys_are_not_repeated() {
-	_, first := generate_key() or { panic(err) }
-	_, second := generate_key() or { panic(err) }
-	assert first != second
+	message := 'vcov'.bytes()
+	signature := priv.sign(message)!
+	assert verify(pub_key, message, signature)!
+	assert !verify(pub_key, 'vcov '.bytes(), signature)!
+
+	_, second := generate_key()!
+	assert priv != second
 }
