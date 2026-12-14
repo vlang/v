@@ -2675,7 +2675,7 @@ fn test_acknowledged_frame_is_not_sent_again_in_every_space() {
 	}
 }
 
-fn test_frame_retransmission_by_timer_and_packet_threshold_in_every_space() {
+fn test_frame_retransmission_and_probe_ack_in_every_space() {
 	for space in event_test_spaces {
 		mut c, pn, now := event_test_start(space)!
 		want := event_test_expected_frame(c, space)
@@ -2706,29 +2706,27 @@ fn test_frame_retransmission_by_timer_and_packet_threshold_in_every_space() {
 		assert resent[0] == want, '${space}'
 		again := c.poll(none, later)!
 		assert event_test_frames(mut c, space, again)!.len == 0, '${space}'
+
+		check_probe_copy_ack(mut c, space, want, later)!
 	}
 }
 
 // A probe carries the frame each time, and once one copy is acknowledged the
 // loss of the others sends nothing.
-fn test_probe_copy_acknowledged_ends_the_frame_in_every_space() {
-	for space in event_test_spaces {
-		mut c, pn, now := event_test_start(space)!
-		want := event_test_expected_frame(c, space)
-		defer {
-			c.handshake.free()
-		}
-		for probe in 1 .. 3 {
-			shown := event_test_probe(mut c, space, now)!
-			assert shown.len == 1, '${space} probe ${probe}: ${shown}'
-			assert shown[0] == want, '${space} probe ${probe}'
-		}
-		resend_test_pings(mut c, space, 3, now)!
-		resend_test_ack(mut c, space, pn + 2, pn + 5, now)
-		assert c.sent_frames(space).in_flight.len == 0, '${space}: not declared lost'
-		polled := c.poll(none, now)!
-		assert event_test_frames(mut c, space, polled)!.len == 0, '${space}'
+fn check_probe_copy_ack(mut c QuicConn, space QuicPacketNumberSpace, want string, now u64) ! {
+	pn := c.last_sent_pn(space)
+	assert pn in c.sent_frames(space).in_flight, '${space}'
+	for probe in 1 .. 3 {
+		shown := event_test_probe(mut c, space, now)!
+		assert shown.len == 1, '${space} probe ${probe}: ${shown}'
+		assert shown[0] == want, '${space} probe ${probe}'
 	}
+	assert c.sent_frames(space).in_flight.len == 3, '${space}'
+	resend_test_pings(mut c, space, 3, now)!
+	resend_test_ack(mut c, space, pn + 2, pn + 5, now)
+	assert c.sent_frames(space).in_flight.len == 0, '${space}: not declared lost'
+	polled := c.poll(none, now)!
+	assert event_test_frames(mut c, space, polled)!.len == 0, '${space}'
 }
 
 // Discarding a space's keys forgets its frame, in flight or waiting to be
