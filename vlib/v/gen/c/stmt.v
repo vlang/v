@@ -10742,6 +10742,10 @@ fn (mut g FlatGen) gen_checked_integer_division_assign(lhs_id flat.NodeId, rhs_i
 		return false
 	}
 	value_type := g.assign_rhs_expected_type(lhs_id, lhs_type)
+	// Preserve the divisor's width until the quotient or remainder is stored.
+	// Checked arithmetic uses the destination type's overflow helper.
+	operand_type := if g.overflow_checks_active() { value_type } else { rhs_type }
+	divisor := g.checked_int_kind(operand_type) or { return false }
 	bounds := g.checked_integer_bounds(value_type) or { return false }
 	c_type := g.value_c_type(value_type)
 	if c_type.len == 0 {
@@ -10754,8 +10758,8 @@ fn (mut g FlatGen) gen_checked_integer_division_assign(lhs_id flat.NodeId, rhs_i
 	}
 	gen_expr_lvalue(mut g, lhs_id)
 	g.write('); *${address} = ({ ')
-	g.gen_checked_integer_division_value('*${address}', g.tmp_name(), rhs_id, value_type,
-		c_type, op, bounds, true)
+	g.gen_checked_integer_division_value('*${address}', g.tmp_name(), rhs_id, operand_type,
+		c_type, op, if divisor.unsigned { '' } else { bounds.min_value }, true)
 	g.writeln('; }); }')
 	return true
 }
