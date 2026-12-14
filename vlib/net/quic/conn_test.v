@@ -3,6 +3,7 @@ module quic
 import crypto.ecdsa
 import crypto.sha256
 import encoding.base64
+import encoding.hex
 import net.mbedtls
 import time
 
@@ -1423,14 +1424,11 @@ fn test_long_header_connection_ids_and_duplicate_packets() {
 	assert c.pn_spaces.initial.largest_received == none
 
 	real_server_scid := conn_server_scid
-	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
-	defer {
-		server_pub.free()
-		server_priv.free()
-	}
-	server_ecdhe_public_bytes := server_pub.uncompressed_bytes()!
-	// Validate the client key share. The packets below use the keys
-	// installed by the client, so the server need not derive a shared secret.
+	// This test uses the Handshake keys installed by the client. The fake
+	// server only needs a valid key share, so use the uncompressed P-256 generator.
+	server_ecdhe_public_bytes := hex.decode('04' +
+		'6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296' +
+		'4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5')!
 	client_key_exchange := conn_test_extract_client_hello_key_exchange(c.client_hello)!
 	client_pub := ecdsa.PublicKey.from_uncompressed_bytes(client_key_exchange, nid: .prime256v1)!
 	defer {
