@@ -13,18 +13,21 @@ fn test_header_token_table_covers_every_byte() {
 }
 
 fn test_header_name_accepts_http_token_characters() {
+	prefix := 'GET / HTTP/1.1\r\nA'
+	mut request := (prefix + '?B: value\r\n\r\n').bytes()
+	mut name := 'A?B'.bytes()
 	empty := Request{}
 	for i in 0 .. 256 {
 		c := u8(i)
 		if !is_header_token_byte(c) {
 			continue
 		}
-		name := 'A${c:c}B'
-		request := 'GET / HTTP/1.1\r\n${name}: value\r\n\r\n'
+		name[1] = c
+		request[prefix.len] = c
 		mut req := empty
-		assert req.parse_request(request)! == request.len
+		assert req.parse_request(request.bytestr())! == request.len
 		assert req.num_headers == 1
-		assert req.headers[0].name == name
+		assert req.headers[0].name == name.bytestr()
 		assert req.headers[0].value == 'value'
 	}
 }
