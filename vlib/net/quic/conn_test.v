@@ -2711,20 +2711,31 @@ fn test_retry_sends_the_client_hello_once() {
 	}
 }
 
-// Retry resets recovery (RFC 9002 §6.3). A callback already queued for
-// the backed-off PTO must not probe the replacement Initial early.
-fn test_retry_supersedes_queued_initial_probe() {
-	mut c := anti_deadlock_test_dial()!
+// RFC 9002 §6.2.4: the PTO probe carries the unacknowledged ClientHello, on
+// every timeout: a server that never saw it cannot answer a PING.
+fn test_client_hello_probes_back_off_until_retry() {
+	mut c := resend_test_dial()!
 	defer {
 		c.handshake.free()
 	}
-	first := c.compute_next_timeout() or { panic('missing Initial PTO') }
-	probe := c.process_timeouts(first)!
-	assert probe.outgoing.len == 1
-	assert c.loss_detection.pto_count == 1
-	backoff := probe.next_timeout or { panic('missing backed-off PTO') }
-	assert backoff > first
+	mut backoff := c.compute_next_timeout() or { panic('missing Initial PTO') }
+	for round in 0 .. 3 {
+		t := backoff
+		result := c.process_timeouts(t)!
+		assert result.outgoing.len == 1
+		assert result.outgoing[0].bytes.len >= min_initial_datagram_size
+		crypto := resend_test_crypto(result.outgoing[0], c.initial_keys_client)!
+		assert crypto.len == 1, 'probe ${round} carries no ClientHello'
+		assert crypto[0].offset == 0
+		assert crypto[0].data == c.client_hello
+		assert c.loss_detection.pto_count == round + 1
+		backoff = result.next_timeout or { panic('missing backed-off PTO') }
+		assert backoff > t
+		assert c.compute_next_timeout() or { 0 } == backoff
+	}
 
+	// Retry resets recovery (RFC 9002 §6.3). The queued callback must
+	// not probe the replacement Initial early.
 	retry := mutation_test_retry(c, conn_retry_scid, conn_retry_token)!
 	retried := c.poll(retry, backoff - 1)!
 	assert c.retry_accepted
@@ -2747,25 +2758,6 @@ fn test_retry_supersedes_queued_initial_probe() {
 	crypto := resend_test_crypto(due.outgoing[0], c.initial_keys_client)!
 	assert crypto.len == 1
 	assert crypto[0].data == c.client_hello
-}
-
-// RFC 9002 §6.2.4: the PTO probe carries the unacknowledged ClientHello, on
-// every timeout: a server that never saw it cannot answer a PING.
-fn test_pto_probe_resends_lost_client_hello() {
-	mut c := resend_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	for round in 0 .. 3 {
-		t := c.compute_next_timeout() or { panic('no timer in round ${round}') }
-		result := c.process_timeouts(t)!
-		assert result.outgoing.len == 1
-		assert result.outgoing[0].bytes.len >= min_initial_datagram_size
-		crypto := resend_test_crypto(result.outgoing[0], c.initial_keys_client)!
-		assert crypto.len == 1, 'probe ${round} carries no ClientHello'
-		assert crypto[0].offset == 0
-		assert crypto[0].data == c.client_hello
-	}
 }
 
 // RFC 9000 §13.3: CRYPTO data is sent again when its packet is declared
