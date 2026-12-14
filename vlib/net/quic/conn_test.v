@@ -801,34 +801,25 @@ fn check_local_close(mut c QuicConn, dcid_len int, now u64) !u64 {
 }
 
 fn test_close_with_only_initial_keys_sends_transport_connection_close() {
-	check_early_close(.initial)!
+	mut c, client_keys, server_keys, now := initial_test_connection()!
+	defer {
+		c.handshake.free()
+	}
+	check_early_close(mut c, .initial, client_keys, server_keys, 1, now)!
 }
 
-fn test_close_before_one_rtt_keys_downgrades_to_transport_connection_close() {
-	check_early_close(.handshake)!
-}
-
-fn pre_one_rtt_connection(level LongPacketType) !(&QuicConn, QuicPacketProtectionKeys, QuicPacketProtectionKeys, u64) {
-	mut now := u64(1000)
+fn initial_test_connection() !(&QuicConn, QuicPacketProtectionKeys, QuicPacketProtectionKeys, u64) {
+	now := u64(1000)
 	mut c, initial_dg := dial(DialParams{
 		server_name:          'example.com'
 		ca_bundle_pem:        conn_test_cert_pem
 		alpn_protocols:       ['h3']
 		transport_parameters: QuicTransportParameters{}
 	}, now)!
-	mut client_keys := QuicPacketProtectionKeys{}
-	mut server_keys := QuicPacketProtectionKeys{}
-	if level == .initial {
-		initial, _ := parse_long_header(initial_dg.bytes)!
-		secrets := derive_initial_secrets(initial.dcid)!
-		client_keys = derive_packet_protection_keys(secrets.client)!
-		server_keys = derive_packet_protection_keys(secrets.server)!
-	} else {
-		server := conn_test_start_server(mut c, initial_dg, QuicTransportParameters{}, now)!
-		now += 20
-		client_keys = derive_packet_protection_keys(server.secrets.client_secret)!
-		server_keys = server.keys
-	}
+	initial, _ := parse_long_header(initial_dg.bytes)!
+	secrets := derive_initial_secrets(initial.dcid)!
+	client_keys := derive_packet_protection_keys(secrets.client)!
+	server_keys := derive_packet_protection_keys(secrets.server)!
 	assert c.app_write_keys == none
 	return c, client_keys, server_keys, now
 }
@@ -844,7 +835,7 @@ fn check_close_event(result PollResult, expected_code u64, reason string) ! {
 // poll processes incoming packets before it acts on a deferred close.
 // Only the peer's error should be reported when both arrive on the same poll.
 fn test_initial_peer_close_supersedes_pending_local_close() {
-	mut c, _, server_keys, now := pre_one_rtt_connection(.initial)!
+	mut c, _, server_keys, now := initial_test_connection()!
 	defer {
 		c.handshake.free()
 	}
@@ -934,7 +925,7 @@ fn test_idle_timeout_discards_cached_close() {
 }
 
 fn test_process_timeouts_sends_pending_close_once_and_prioritizes_idle_expiry() {
-	mut c, client_keys, _, now := pre_one_rtt_connection(.initial)!
+	mut c, client_keys, _, now := initial_test_connection()!
 	defer {
 		c.handshake.free()
 	}
@@ -973,11 +964,8 @@ fn test_process_timeouts_sends_pending_close_once_and_prioritizes_idle_expiry() 
 // RFC 9000 §10.2.3 requires a transport CONNECTION_CLOSE with an empty
 // reason in Initial and Handshake packets. The local event still reports
 // the application error and its reason.
-fn check_early_close(level LongPacketType) ! {
-	mut c, client_keys, server_keys, now := pre_one_rtt_connection(level)!
-	defer {
-		c.handshake.free()
-	}
+fn check_early_close(mut c QuicConn, level LongPacketType, client_keys QuicPacketProtectionKeys, server_keys QuicPacketProtectionKeys, pn u64, now u64) ! {
+	assert c.app_write_keys == none
 	reason := 'application-level reason that must not leak'
 	c.close(99, reason)
 	result := c.poll(none, now)!
@@ -992,7 +980,7 @@ fn check_early_close(level LongPacketType) ! {
 	check_repeated_close_ignored(mut c, now + 1, result.next_timeout)!
 
 	// A PING while closing should elicit one copy of the same transport close.
-	ping := build_fake_long_header_packet(level, c.scid, conn_server_scid, 1, ack_test_ping, server_keys)!
+	ping := build_fake_long_header_packet(level, c.scid, conn_server_scid, pn, ack_test_ping, server_keys)!
 	retry := c.poll(ping.bytes, now + 10)!
 	assert c.state() == .closing
 	assert retry.events.len == 0
@@ -1002,14 +990,14 @@ fn check_early_close(level LongPacketType) ! {
 	// A peer close stops retransmissions immediately, including for the
 	// packet that moves the connection into draining.
 	peer_close := encode_connection_close_frame(false, 7, 0, '')!
-	reply := build_fake_long_header_packet(level, c.scid, conn_server_scid, 2, peer_close, server_keys)!
+	reply := build_fake_long_header_packet(level, c.scid, conn_server_scid, pn + 1, peer_close, server_keys)!
 	draining := c.poll(reply.bytes, now + 20)!
 	assert c.state() == .draining
 	assert draining.outgoing.len == 0
 	assert draining.next_timeout == result.next_timeout
 	check_repeated_close_ignored(mut c, now + 21, draining.next_timeout)!
 
-	late_ping := build_fake_long_header_packet(level, c.scid, conn_server_scid, 3, ack_test_ping, server_keys)!
+	late_ping := build_fake_long_header_packet(level, c.scid, conn_server_scid, pn + 2, ack_test_ping, server_keys)!
 	late := c.poll(late_ping.bytes, now + 30)!
 	assert late.outgoing.len == 0
 	assert late.next_timeout == result.next_timeout
@@ -1470,6 +1458,9 @@ fn test_long_header_connection_ids_and_duplicate_packets() {
 	handshake := build_fake_long_header_packet(.handshake, c.scid, real_server_scid, 0,
 		ack_test_ping, hs_keys)!
 	check_duplicate_ping(mut c, handshake, 50)!
+
+	// The replay left packet 1 available for a peer close before 1-RTT.
+	check_pending_close_race(mut c, .handshake, hs_keys, 1, 70)!
 }
 
 // A duplicate packet must not elicit another ACK or restart the idle timer
@@ -3760,7 +3751,7 @@ fn anti_deadlock_test_ack(mut c QuicConn, space QuicPacketNumberSpace) {
 // The Initial ACK supplies an RTT sample and starts the anti-deadlock
 // timer. A callback queued for the original PTO must respect the new one.
 fn test_initial_ack_postpones_queued_probe() {
-	mut c, _, server_keys, now := pre_one_rtt_connection(.initial)!
+	mut c, _, server_keys, now := initial_test_connection()!
 	defer {
 		c.handshake.free()
 	}
@@ -3906,7 +3897,7 @@ fn test_initial_key_discard_and_handshake_ack_supersede_queued_probes() {
 	assert c.loss_detection.pto_count == 0
 
 	// The server sent EncryptedExtensions in packet 0 and the ACK in packet 1.
-	check_pending_close_race(mut c, .handshake, server.keys, 2, backoff + 1)!
+	check_early_close(mut c, .handshake, client_keys, server.keys, 2, backoff + 1)!
 }
 
 fn test_initial_ack_recovery_and_packet_space_isolation() {
