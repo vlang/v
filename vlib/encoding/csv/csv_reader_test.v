@@ -379,7 +379,31 @@ fn numbered_rows(start int, end int, columns int) strings.Builder {
 	return b
 }
 
+struct NumberedRowsResult {
+mut:
+	widths []int
+	sum    u64
+}
+
+fn read_numbered_rows(mut reader csv.RandomAccessReader, start int, end int) !NumberedRowsResult {
+	defer { reader.dispose_csv_reader() }
+	mut result := NumberedRowsResult{
+		widths: []int{cap: end - start}
+	}
+	for row_index in start .. end {
+		mut row := reader.get_row(row_index)!
+		result.widths << row.len
+		for x in row {
+			result.sum += u64(x.int())
+		}
+		// The numbered fixture has only nonempty cells with owned strings.
+		unsafe { row.free() }
+	}
+	return result
+}
+
 fn test_coherence() {
+	parts := 4
 	rows := 1000
 	columns := 1000
 	cell_count := u64(rows * columns)
@@ -390,7 +414,6 @@ fn test_coherence() {
 			f.close()
 		}
 		// Generate independent row ranges and write them in row order.
-		parts := 4
 		mut jobs := []thread strings.Builder{cap: parts}
 		for part in 0 .. parts {
 			jobs << spawn numbered_rows(part * rows / parts, (part + 1) * rows / parts, columns)
@@ -413,18 +436,26 @@ fn test_coherence() {
 	csvr.map_csv()!
 
 	assert csvr.csv_map.len == rows
+	// Share the read-only offsets, but give each range its own file and window.
+	mut readers := [csvr]
+	for _ in 1 .. parts {
+		mut reader := csv.csv_reader(file_path: file_path_str, create_map_csv: false)!
+		reader.copy_configuration(csvr)
+		readers << reader
+	}
+	mut reads := []thread !NumberedRowsResult{cap: parts}
+	for part, mut reader in readers {
+		reads << spawn read_numbered_rows(mut reader, part * rows / parts, (part + 1) * rows / parts)
+	}
 	mut sum := u64(0)
-	for row_index in 0 .. csvr.csv_map.len {
-		mut row := csvr.get_row(row_index)!
-		assert row.len == columns
-		for x in row {
-			sum += u64(x.int())
+	for job in reads {
+		result := job.wait()!
+		for width in result.widths {
+			assert width == columns
 		}
-		// The numbered fixture has only nonempty cells with owned strings.
-		unsafe { row.free() }
+		sum += result.sum
 	}
 
-	csvr.dispose_csv_reader()
 	// This reader owns the map and has finished using each row's offsets.
 	unsafe {
 		for offsets in csvr.csv_map {
