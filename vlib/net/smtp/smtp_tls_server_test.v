@@ -26,10 +26,10 @@ fn test_tls_server_exits_when_no_client_connects() ! {
 	result_path := os.join_path(scratch, 'result')
 	cert_dir := os.join_path(@VMODROOT, 'examples', 'ssl_server', 'cert')
 	mut server := os.new_process(os.executable())
-	// No client will connect, so this probe can exercise the accept timeout
-	// without the longer startup budget used by the TLS client tests.
+	// The server publishes its port before accepting. With no client to wait
+	// for, only the timeout error matters here.
 	server.set_args([smtp_server_probe, 'starttls', '127.0.0.1', os.join_path(cert_dir, 'server.crt'),
-		os.join_path(cert_dir, 'server.key'), ready_path, result_path, '250'])
+		os.join_path(cert_dir, 'server.key'), ready_path, result_path, '25'])
 	server.set_redirect_stdio()
 	server.run()
 	defer {
