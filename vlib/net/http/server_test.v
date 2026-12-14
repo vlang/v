@@ -317,6 +317,32 @@ fn (mut handler InvalidStatusCodeHandler) handle(req http.Request) http.Response
 	}
 }
 
+fn start_test_server(mut server http.Server) !thread {
+	ready := chan bool{}
+	cancel := chan bool{cap: 1}
+	server.on_running = fn [ready, cancel] (mut srv http.Server) {
+		select {
+			ready <- true {
+			}
+			_ := <-cancel {
+				srv.stop()
+			}
+		}
+	}
+	t := spawn server.listen_and_serve()
+	select {
+		_ := <-ready {
+		}
+		time.second {
+			// A late startup must stop from on_running before we join the thread.
+			cancel <- true
+			t.wait()
+			return error('HTTP test server did not start')
+		}
+	}
+	return t
+}
+
 fn test_server_normalizes_invalid_handler_response() {
 	log.warn('${@FN} started')
 	defer { log.warn('${@FN} finished') }
@@ -324,25 +350,17 @@ fn test_server_normalizes_invalid_handler_response() {
 		worker_num:           1
 		accept_timeout:       atimeout
 		handler:              InvalidResponseHandler{}
-		addr:                 '127.0.0.1:18202'
+		addr:                 '127.0.0.1:0'
 		show_startup_message: false
 	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		estr := err.str()
-		if estr == 'maximum retries reached' {
-			log.error('>>>> Skipping test ${@FN} since its server could not start, err: ${err}')
-			return
-		}
-		log.fatal(estr)
-	}
+	t := start_test_server(mut server)!
 
-	mut conn := net.dial_tcp('127.0.0.1:18202')!
+	mut conn := net.dial_tcp(server.addr)!
 	defer { conn.close() or {} }
 	conn.set_read_timeout(5 * time.second)
 	conn.set_write_timeout(5 * time.second)
 
-	request := 'GET / HTTP/1.1\r\nHost: 127.0.0.1:18202\r\nConnection: close\r\n\r\n'
+	request := 'GET / HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'
 	conn.write(request.bytes())!
 	response := read_http_response(mut conn)!
 	lines := response.split('\r\n')
@@ -361,25 +379,17 @@ fn test_server_coerces_invalid_status_code_to_internal_server_error() {
 		worker_num:           1
 		accept_timeout:       atimeout
 		handler:              InvalidStatusCodeHandler{}
-		addr:                 '127.0.0.1:18203'
+		addr:                 '127.0.0.1:0'
 		show_startup_message: false
 	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		estr := err.str()
-		if estr == 'maximum retries reached' {
-			log.error('>>>> Skipping test ${@FN} since its server could not start, err: ${err}')
-			return
-		}
-		log.fatal(estr)
-	}
+	t := start_test_server(mut server)!
 
-	mut conn := net.dial_tcp('127.0.0.1:18203')!
+	mut conn := net.dial_tcp(server.addr)!
 	defer { conn.close() or {} }
 	conn.set_read_timeout(5 * time.second)
 	conn.set_write_timeout(5 * time.second)
 
-	request := 'GET / HTTP/1.1\r\nHost: 127.0.0.1:18203\r\nConnection: close\r\n\r\n'
+	request := 'GET / HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'
 	conn.write(request.bytes())!
 	response := read_http_response(mut conn)!
 	lines := response.split('\r\n')
@@ -501,27 +511,19 @@ fn test_server_keep_alive() {
 		worker_num:           1
 		accept_timeout:       atimeout
 		handler:              KeepAliveHandler{}
-		addr:                 '127.0.0.1:18198'
+		addr:                 '127.0.0.1:0'
 		show_startup_message: false
 	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		estr := err.str()
-		if estr == 'maximum retries reached' {
-			log.error('>>>> Skipping test ${@FN} since its server could not start, err: ${err}')
-			return
-		}
-		log.fatal(estr)
-	}
+	t := start_test_server(mut server)!
 
 	// Test keep-alive by sending multiple requests over a single TCP connection
-	mut conn := net.dial_tcp('127.0.0.1:18198')!
+	mut conn := net.dial_tcp(server.addr)!
 	defer { conn.close() or {} }
 	conn.set_read_timeout(5 * time.second)
 	conn.set_write_timeout(5 * time.second)
 
 	// Send first request with Connection: keep-alive
-	request1 := 'GET /test1 HTTP/1.1\r\nHost: 127.0.0.1:18198\r\nConnection: keep-alive\r\n\r\n'
+	request1 := 'GET /test1 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
 	conn.write(request1.bytes())!
 	mut resp1 := read_http_response(mut conn)!
 	log.info('Response 1: ${resp1}')
@@ -529,7 +531,7 @@ fn test_server_keep_alive() {
 	assert resp1.to_lower().contains('connection: keep-alive')
 
 	// Send second request on the same connection
-	request2 := 'GET /test2 HTTP/1.1\r\nHost: 127.0.0.1:18198\r\nConnection: keep-alive\r\n\r\n'
+	request2 := 'GET /test2 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
 	conn.write(request2.bytes())!
 	mut resp2 := read_http_response(mut conn)!
 	log.info('Response 2: ${resp2}')
@@ -537,7 +539,7 @@ fn test_server_keep_alive() {
 	assert resp2.to_lower().contains('connection: keep-alive')
 
 	// Send third request with Connection: close to end the connection
-	request3 := 'GET /test3 HTTP/1.1\r\nHost: 127.0.0.1:18198\r\nConnection: close\r\n\r\n'
+	request3 := 'GET /test3 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'
 	conn.write(request3.bytes())!
 	mut resp3 := read_http_response(mut conn)!
 	log.info('Response 3: ${resp3}')
@@ -563,28 +565,20 @@ fn test_server_keep_alive_many_requests() {
 		worker_num:              1
 		accept_timeout:          atimeout
 		handler:                 KeepAliveHandler{}
-		addr:                    '127.0.0.1:18199'
+		addr:                    '127.0.0.1:0'
 		show_startup_message:    false
 		max_keep_alive_requests: 0
 	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		estr := err.str()
-		if estr == 'maximum retries reached' {
-			log.error('>>>> Skipping test ${@FN} since its server could not start, err: ${err}')
-			return
-		}
-		log.fatal(estr)
-	}
+	t := start_test_server(mut server)!
 
-	mut conn := net.dial_tcp('127.0.0.1:18199')!
+	mut conn := net.dial_tcp(server.addr)!
 	defer { conn.close() or {} }
 	conn.set_read_timeout(5 * time.second)
 	conn.set_write_timeout(5 * time.second)
 
 	for i in 0 .. total_requests {
 		path := if i % 2 == 0 { '/left' } else { '/right' }
-		request := 'GET ${path}?n=${i} HTTP/1.1\r\nHost: 127.0.0.1:18199\r\nConnection: keep-alive\r\n\r\n'
+		request := 'GET ${path}?n=${i} HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
 		conn.write(request.bytes())!
 		resp := read_http_response(mut conn)!
 		assert resp.contains('request #${i + 1}')
@@ -592,7 +586,7 @@ fn test_server_keep_alive_many_requests() {
 		assert resp.to_lower().contains('connection: keep-alive')
 	}
 
-	request_done := 'GET /done HTTP/1.1\r\nHost: 127.0.0.1:18199\r\nConnection: close\r\n\r\n'
+	request_done := 'GET /done HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'
 	conn.write(request_done.bytes())!
 	resp_done := read_http_response(mut conn)!
 	assert resp_done.contains('request #${total_requests + 1}')
