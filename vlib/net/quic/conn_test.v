@@ -534,7 +534,7 @@ fn test_dial_produces_a_valid_padded_initial_datagram() {
 // those four are exactly where conn.v's own key-derivation/promotion/
 // discard and event-reporting logic lives.
 fn test_full_handshake_reaches_confirmed_over_fake_transport() {
-	mut c, _, now := drive_to_established(QuicTransportParameters{}, QuicTransportParameters{})!
+	mut c, server_initial_scid, now := drive_to_established(QuicTransportParameters{}, QuicTransportParameters{})!
 	defer {
 		c.handshake.free()
 	}
@@ -555,6 +555,8 @@ fn test_full_handshake_reaches_confirmed_over_fake_transport() {
 	assert c.handshake_completion.is_confirmed()
 	assert !c.handshake_ack_received
 	assert c.unvalidated_probe_space() == none
+
+	check_discarded_packet_spaces(mut c, server_initial_scid, now)!
 
 	// A repeated HANDSHAKE_DONE must leave probing disabled and preserve
 	// loss detection without discarding the Handshake space again.
@@ -1268,13 +1270,7 @@ fn test_handshake_done_rejected_when_role_is_server() {
 // RFC 9001 §4.9 requires dropping packets in both discarded spaces. The
 // key material remains available after discard (PR #28083), so check that
 // neither packet repopulates its space's receive history.
-fn test_discarded_initial_and_handshake_keys_reject_further_packets() {
-	mut c, server_initial_scid, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	assert c.initial_keys_discarded
-
+fn check_discarded_packet_spaces(mut c QuicConn, server_initial_scid []u8, now u64) ! {
 	// Padded PINGs allow header protection sampling and avoid unrelated
 	// TLS errors that could cause a CRYPTO frame to be rejected.
 	stale_initial := build_fake_long_header_packet(.initial, c.scid, server_initial_scid, 5, ack_test_ping, c.initial_keys_server)!
