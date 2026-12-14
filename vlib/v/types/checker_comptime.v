@@ -19107,6 +19107,19 @@ fn (tc &TypeChecker) name_bound_as_value(name string) bool {
 	return false
 }
 
+fn (mut tc TypeChecker) bind_multi_return_decl(id flat.NodeId, node flat.Node, lhs_ids []flat.NodeId, rhs_id flat.NodeId, rhs_types []Type) {
+	multi := MultiReturn{
+		types: rhs_types
+	}
+	tc.register_synth_type(rhs_id, multi)
+	for i, lhs_id in lhs_ids {
+		tc.insert_decl_lhs(lhs_id, rhs_types[i], tc.decl_lhs_is_mut(node, lhs_id))
+	}
+	$if ownership ? {
+		tc.ownership_after_multi_return_decl_assign(lhs_ids, rhs_id, multi, id)
+	}
+}
+
 // check_multi_return_decl_assign validates check multi return decl assign state for types.
 fn (mut tc TypeChecker) check_multi_return_decl_assign(id flat.NodeId, node flat.Node) bool {
 	if node.children_count < 3 {
@@ -19147,120 +19160,59 @@ fn (mut tc TypeChecker) check_multi_return_decl_assign(id flat.NodeId, node flat
 		}
 		return true
 	}
-	if rhs.kind == .match_stmt {
+	if rhs.kind in [.match_stmt, .if_expr, .lock_expr] {
 		tc.check_node(rhs_id)
-		if !tc.match_has_else_or_exhaustive_coverage(rhs) {
-			if tc.should_diagnose(id) {
-				tc.record_error(.assignment_mismatch, 'match expression must be exhaustive for multi-return assignment', id)
+		if rhs.kind == .match_stmt {
+			if !tc.match_has_else_or_exhaustive_coverage(rhs) {
+				if tc.should_diagnose(id) {
+					tc.record_error(.assignment_mismatch, 'match expression must be exhaustive for multi-return assignment', id)
+				}
+				tc.insert_match_multi_return_recovery_bindings(rhs, lhs_ids, node)
+				return true
 			}
-			tc.insert_match_multi_return_recovery_bindings(rhs, lhs_ids, node)
-			return true
+			if rhs_types := tc.match_multi_return_types(rhs_id, lhs_ids.len) {
+				tc.bind_multi_return_decl(id, node, lhs_ids, rhs_id, rhs_types)
+				return true
+			}
+			if tc.match_has_incompatible_multi_return_branches(rhs_id, lhs_ids.len) {
+				if tc.should_diagnose(id) {
+					tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: expression branches must all produce ${lhs_ids.len} compatible values', id)
+				}
+				tc.insert_match_multi_return_recovery_bindings(rhs, lhs_ids, node)
+				return true
+			}
 		}
-		if rhs_types := tc.match_multi_return_types(rhs_id, lhs_ids.len) {
-			tc.register_synth_type(rhs_id, MultiReturn{
-				types: rhs_types
-			})
-			for i, lhs_id in lhs_ids {
-				tc.insert_decl_lhs(lhs_id, rhs_types[i], tc.decl_lhs_is_mut(node, lhs_id))
-			}
-			$if ownership ? {
-				tc.ownership_after_multi_return_decl_assign(lhs_ids, rhs_id, MultiReturn{
-					types: rhs_types
-				}, id)
-			}
-			return true
-		}
-		if tc.match_has_incompatible_multi_return_branches(rhs_id, lhs_ids.len) {
-			if tc.should_diagnose(id) {
-				tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: expression branches must all produce ${lhs_ids.len} compatible values', id)
-			}
-			tc.insert_match_multi_return_recovery_bindings(rhs, lhs_ids, node)
-			return true
-		}
-		// Tuple tails (`.a { c, '.zst', 'zstd' }`) resolve like if-expr branches.
 		if rhs_types := tc.multi_expr_tail_types(rhs_id, lhs_ids.len) {
 			if tc.reject_all_none_multi_tail_slot(rhs_id, rhs_types, lhs_ids, node) {
 				return true
 			}
-			tc.register_synth_type(rhs_id, MultiReturn{
-				types: rhs_types
-			})
-			for i, lhs_id in lhs_ids {
-				tc.insert_decl_lhs(lhs_id, rhs_types[i], tc.decl_lhs_is_mut(node, lhs_id))
-			}
-			$if ownership ? {
-				tc.ownership_after_multi_return_decl_assign(lhs_ids, rhs_id, MultiReturn{
-					types: rhs_types
-				}, id)
-			}
+			tc.bind_multi_return_decl(id, node, lhs_ids, rhs_id, rhs_types)
 			return true
 		}
-		if tc.should_diagnose(id) {
-			if tc.match_has_tuple_tail_values(rhs_id, lhs_ids.len) {
-				tc.record_error(.assignment_mismatch, 'match expression branches cannot produce multiple assignment values', id)
-			} else {
-				tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: expression branches must all produce ${lhs_ids.len} compatible values', id)
-			}
-		}
-		tc.insert_match_multi_return_recovery_bindings(rhs, lhs_ids, node)
-		return true
-	}
-	if rhs.kind == .if_expr {
-		tc.check_node(rhs_id)
-		if rhs_types := tc.multi_expr_tail_types(rhs_id, lhs_ids.len) {
-			if tc.reject_all_none_multi_tail_slot(rhs_id, rhs_types, lhs_ids, node) {
-				return true
-			}
-			tc.register_synth_type(rhs_id, MultiReturn{
-				types: rhs_types
-			})
-			for i, lhs_id in lhs_ids {
-				tc.insert_decl_lhs(lhs_id, rhs_types[i], tc.decl_lhs_is_mut(node, lhs_id))
-			}
-			$if ownership ? {
-				tc.ownership_after_multi_return_decl_assign(lhs_ids, rhs_id, MultiReturn{
-					types: rhs_types
-				}, id)
-			}
+		if rhs.kind == .match_stmt {
+			tc.report_match_multi_return_mismatch(id, rhs_id, lhs_ids.len)
+			tc.insert_match_multi_return_recovery_bindings(rhs, lhs_ids, node)
 			return true
 		}
-		if tc.expr_subtree_has_error(rhs_id) {
-			// Keep bindings after a branch mismatch to avoid undefined-variable cascades.
-			if groups := tc.multi_expr_tail_type_groups(rhs_id, lhs_ids.len) {
-				if groups.len > 0 {
-					for i, lhs_id in lhs_ids {
-						tc.insert_decl_lhs(lhs_id, groups[0][i], tc.decl_lhs_is_mut(node, lhs_id))
+		if rhs.kind == .if_expr {
+			if tc.expr_subtree_has_error(rhs_id) {
+				// Keep bindings after a branch mismatch to avoid undefined-variable cascades.
+				if groups := tc.multi_expr_tail_type_groups(rhs_id, lhs_ids.len) {
+					if groups.len > 0 {
+						for i, lhs_id in lhs_ids {
+							tc.insert_decl_lhs(lhs_id, groups[0][i], tc.decl_lhs_is_mut(node, lhs_id))
+						}
+						return true
 					}
-					return true
 				}
 			}
-		}
-		rhs_type := tc.resolve_type(rhs_id)
-		if rhs_type !is MultiReturn || tc.expr_has_tuple_tail_values(rhs_id, lhs_ids.len) {
-			if tc.should_diagnose(id) {
-				tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: expression branches must all produce ${lhs_ids.len} compatible values', id)
-			}
-			return true
-		}
-	}
-	if rhs.kind == .lock_expr {
-		tc.check_node(rhs_id)
-		if rhs_types := tc.multi_expr_tail_types(rhs_id, lhs_ids.len) {
-			if tc.reject_all_none_multi_tail_slot(rhs_id, rhs_types, lhs_ids, node) {
+			rhs_type := tc.resolve_type(rhs_id)
+			if rhs_type !is MultiReturn || tc.expr_has_tuple_tail_values(rhs_id, lhs_ids.len) {
+				if tc.should_diagnose(id) {
+					tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: expression branches must all produce ${lhs_ids.len} compatible values', id)
+				}
 				return true
 			}
-			tc.register_synth_type(rhs_id, MultiReturn{
-				types: rhs_types
-			})
-			for i, lhs_id in lhs_ids {
-				tc.insert_decl_lhs(lhs_id, rhs_types[i], tc.decl_lhs_is_mut(node, lhs_id))
-			}
-			$if ownership ? {
-				tc.ownership_after_multi_return_decl_assign(lhs_ids, rhs_id, MultiReturn{
-					types: rhs_types
-				}, id)
-			}
-			return true
 		}
 	}
 	mut rhs_type := tc.multi_assign_rhs_type(rhs_id, rhs)

@@ -11309,32 +11309,7 @@ fn (tc &TypeChecker) if_sibling_branch_array_context(id flat.NodeId) ?Type {
 	for _ in 0 .. 32 {
 		parent_id := tc.direct_parent_id(child_id)
 		parent := tc.checked_node(parent_id) or { return none }
-		if parent.kind == .if_expr && parent.children_count > 1 {
-			mut branch_index := -1
-			for i in 1 .. parent.children_count {
-				if tc.a.child(parent, i) == child_id
-					|| tc.expr_is_value_tail_of(tc.a.child(parent, i), id) {
-					branch_index = i
-					break
-				}
-			}
-			if branch_index >= 1 {
-				for i in 1 .. parent.children_count {
-					if i == branch_index {
-						continue
-					}
-					tail_id := tc.branch_tail_expr_id(tc.a.child(parent, i))
-					if !tc.valid_node_id(tail_id) || tc.expr_is_empty_bare_array_literal(tail_id) {
-						continue
-					}
-					typ := tc.resolve_type(tail_id)
-					if array_like_elem_type(unalias_type(typ)) != none {
-						return typ
-					}
-				}
-			}
-		}
-		if parent.kind == .match_stmt && parent.children_count > 1 {
+		if parent.kind in [.if_expr, .match_stmt] && parent.children_count > 1 {
 			mut branch_index := -1
 			for i in 1 .. parent.children_count {
 				if tc.a.child(parent, i) == child_id
