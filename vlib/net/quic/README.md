@@ -66,3 +66,11 @@ and verifies a certificate with no `mbedtls_ssl_context` in scope, relying only
 on the module's existing `init()` (`v_mbedtls_threading_setup()`, already
 called automatically on `import net.mbedtls` regardless of whether an
 `SSLConn` is ever constructed).
+
+## QUIC timeout callbacks
+
+Use the latest `PollResult.next_timeout` to schedule `QuicConn.process_timeouts(now)`.
+An acknowledgment can move or cancel a deadline while a callback is queued.
+The connection checks the current loss detection deadline before declaring packets
+lost or sending a probe. An early or stale callback does not advance probe backoff.
+Pending application work, including a queued close, can still produce output.
