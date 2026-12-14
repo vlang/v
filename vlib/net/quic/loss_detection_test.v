@@ -292,14 +292,15 @@ fn ld_lost_packet(pn u64, elapsed time.Duration) SentPacketInfo {
 
 fn test_is_persistent_congestion_requires_prior_rtt_sample_existed_at_send_time() {
 	pto := 100 * time.millisecond
-	lost := [ld_lost_packet(0, 0), ld_lost_packet(1, 4 * pto)]!
+	packet_info := [ld_lost_packet(0, 0), ld_lost_packet(1, 4 * pto)]!
+	lost := packet_info[..]
 	// No RTT sample has ever been taken.
-	assert !is_persistent_congestion(lost[..], pto, time.Duration(0), none)
+	assert !is_persistent_congestion(lost, pto, time.Duration(0), none)
 	// A sample exists, but only AFTER the earliest lost packet was sent --
 	// it did not exist yet AT that packet's own send time.
-	assert !is_persistent_congestion(lost[..], pto, time.Duration(0), u64(1_000_000_001))
+	assert !is_persistent_congestion(lost, pto, time.Duration(0), u64(1_000_000_001))
 	// A sample existed at-or-before the earliest lost packet's send time.
-	assert is_persistent_congestion(lost[..], pto, time.Duration(0), u64(1_000_000_000))
+	assert is_persistent_congestion(lost, pto, time.Duration(0), u64(1_000_000_000))
 }
 
 fn test_is_persistent_congestion_congestion_period_includes_max_ack_delay() {
@@ -308,9 +309,10 @@ fn test_is_persistent_congestion_congestion_period_includes_max_ack_delay() {
 	// Span is 350ms: enough to qualify against a bare 3*pto=300ms
 	// threshold, but NOT enough once RFC 9002 §7.6.1 correctly folds
 	// max_ack_delay into the congestion-period formula: (100+50)*3=450ms.
-	lost := [ld_lost_packet(0, 0), ld_lost_packet(1, 350 * time.millisecond)]!
-	assert !is_persistent_congestion(lost[..], pto, max_ack_delay, u64(1_000_000_000))
-	assert is_persistent_congestion(lost[..], pto, time.Duration(0), u64(1_000_000_000))
+	packet_info := [ld_lost_packet(0, 0), ld_lost_packet(1, 350 * time.millisecond)]!
+	lost := packet_info[..]
+	assert !is_persistent_congestion(lost, pto, max_ack_delay, u64(1_000_000_000))
+	assert is_persistent_congestion(lost, pto, time.Duration(0), u64(1_000_000_000))
 }
 
 // test_on_ack_received_persistent_congestion_includes_max_ack_delay_for_initial_space
