@@ -215,7 +215,7 @@ fn test_server_tls_request_head_deadline_releases_worker() ! {
 	t := spawn srv.listen_and_serve()
 	srv.wait_till_running()!
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 
@@ -278,7 +278,7 @@ fn test_server_tls_rejects_oversized_and_malformed_http1_framing() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 
