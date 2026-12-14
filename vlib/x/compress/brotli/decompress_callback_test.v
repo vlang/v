@@ -1,19 +1,24 @@
 module brotli
 
 const callback_input = 'abcdefghij'.bytes().repeat(10_000)
-const callback_stream = compress(callback_input) or { panic(err) }
-const trailing_stream = new_trailing_stream()
+// Generated with compress(callback_input[..40_000]) and compress(callback_input).
+const short_callback_stream = [u8(0xe2), 0x87, 0x13, 0x80, 0xa8, 0x70, 0x0c, 0x88, 0x97, 0x8f,
+	0x38, 0x30, 0x14, 0xe0, 0x27, 0x01, 0x40, 0x39, 0x9d, 0xbd, 0x07]
+const callback_stream = [u8(0xea), 0xd3, 0x30, 0x00, 0x88, 0x0a, 0xc7, 0x80, 0x78, 0xf9, 0x88,
+	0x03, 0x43, 0x01, 0xca, 0x2f, 0x00, 0x94, 0xd3, 0xd9, 0x7b]
 
-fn new_trailing_stream() []u8 {
-	mut stream := compress([]u8{len: 131072, init: `a`}) or { panic(err) }
-	stream << u8(0xff)
-	return stream
-}
+// compress([]u8{len: 131_072, init: `a`}) followed by an invalid trailing byte.
+const trailing_stream = [u8(0xea), 0xff, 0x3f, 0x00, 0x48, 0x84, 0xc5, 0x63, 0x81, 0xe4, 0xde,
+	0x07, 0x00, 0xff]
 
 fn test_decompress_with_callback_matches_decompress() {
 	for size in [0, 1, 12, 40_000, 100_000] {
 		plain := callback_input[..size]
-		compressed := if size == callback_input.len { callback_stream } else { compress(plain)! }
+		compressed := match size {
+			40_000 { short_callback_stream }
+			callback_input.len { callback_stream }
+			else { compress(plain)! }
+		}
 		expected := decompress(compressed)!
 		assert expected == plain
 		mut collected := []u8{cap: size}
