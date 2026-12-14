@@ -619,42 +619,39 @@ fn test_stream_write_read_round_trip_over_fake_transport() {
 // 9000 §19.14) rather than silently failing, then confirms a MAX_STREAMS
 // frame from the peer unblocks it.
 fn test_open_stream_respects_peer_max_streams_and_streams_blocked() {
-	own_params := generous_transport_params()
-	mut restrictive_peer_params := generous_transport_params()
-	restrictive_peer_params.initial_max_streams_bidi = 0
-	mut c, server_initial_scid, mut now :=
-		drive_to_established(own_params, restrictive_peer_params)!
+	mut peer := generous_transport_params()
+	peer.initial_max_streams_bidi = 0
+	peer.initial_max_streams_uni = 0
+	mut c, _, mut now := drive_to_established(generous_transport_params(), peer)!
 	defer {
 		c.handshake.free()
 	}
 
 	c.open_stream(true) or { assert err.msg().contains('STREAM_LIMIT') }
+	blocked := c.poll(none, now)!
+	assert event_test_frames(mut c, .application_data, blocked)! == ['STREAMS_BLOCKED bidirectional 0']
+	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
 
-	result := c.poll(none, now)!
-	assert result.outgoing.len > 0
+	// Use every newly granted bidirectional stream. The unidirectional
+	// limit stays at zero.
 	now += 10
-	write_keys := c.app_write_keys or { panic('unreachable: established asserts this') }
-	frames := conn_test_decrypt_one_rtt(result.outgoing[0].bytes, server_initial_scid.len, write_keys)!
-	mut found_blocked := false
-	for f in frames {
-		if f is StreamsBlockedFrame {
-			assert f.direction == .bidirectional
-			assert f.maximum_streams == 0
-			found_blocked = true
-		}
+	raised := cid_test_send(mut c, encode_max_streams_frame(.bidirectional, 5)!, now)!
+	assert raised.events.len == 0
+	for i in 0 .. 5 {
+		id := c.open_stream(true)!
+		assert id == u64(i * 4)
 	}
-	assert found_blocked
 
-	// --- Fake server raises the limit via MAX_STREAMS ---
-	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
-	server_app_keys := read_keys.current_keys
-	max_streams_frame := encode_max_streams_frame(.bidirectional, 5)!
-	incoming := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), max_streams_frame, server_app_keys, false)!
-	result2 := c.poll(incoming.bytes, now)!
-	assert result2.events.len == 0
-
-	stream_id := c.open_stream(true)!
-	assert stream_id == 0
+	// Both directions report their current limits in one poll. Losing
+	// that packet must cause both notices to be sent again.
+	c.open_stream(true) or { assert err.msg().contains('STREAM_LIMIT') }
+	c.open_stream(false) or { assert err.msg().contains('STREAM_LIMIT') }
+	sent := event_test_frames(mut c, .application_data, c.poll(none, now)!)!
+	assert sent == ['STREAMS_BLOCKED bidirectional 5', 'STREAMS_BLOCKED unidirectional 0']
+	last := ack_test_largest_sent_pn(c)
+	resend_test_pings(mut c, .application_data, 3, now)!
+	resend_test_ack(mut c, .application_data, last + 1, last + 3, now)
+	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == sent
 }
 
 // close() defers sending until the next poll. A later PING must elicit
@@ -3811,25 +3808,6 @@ fn test_probe_leaves_out_every_obsolete_frame_of_a_packet() {
 	probe := event_test_probe(mut c, .application_data, now)!
 	assert probe.len == 1, probe.str()
 	assert probe[0] == 'STREAM ${ids[1]} 0 b true'
-}
-
-// Both directions can be blocked in one poll, and each is sent again.
-fn test_both_streams_blocked_frames_are_sent_again() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	c.peer_max_streams_bidi = c.streams.next_local_bidi
-	c.peer_max_streams_uni = c.streams.next_local_uni
-	c.open_stream(true) or {}
-	c.open_stream(false) or {}
-	sent := event_test_frames(mut c, .application_data, c.poll(none, now)!)!
-	assert sent.len == 2, sent.str()
-	assert sent[0].contains('bidirectional') && sent[1].contains('unidirectional'), sent.str()
-	last := ack_test_largest_sent_pn(c)
-	resend_test_pings(mut c, .application_data, 3, now)!
-	resend_test_ack(mut c, .application_data, last + 1, last + 3, now)
-	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == sent
 }
 
 // Raising one stream limit makes only that direction's STREAMS_BLOCKED
