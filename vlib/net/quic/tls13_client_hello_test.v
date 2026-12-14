@@ -2,7 +2,6 @@
 module quic
 
 import encoding.hex
-import crypto.ecdsa
 
 // RFC 8448 §3's own ClientHello contains sub-structures that are wire-
 // identical to what this file's encoders must produce for the SAME
@@ -296,18 +295,12 @@ fn test_build_client_hello_rejects_retry_source_connection_id() {
 // test_build_client_hello_structure parses the encoded message back apart
 // by hand (there is no production ClientHello parser -- a client never
 // needs to parse its own message) and checks every field against RFC
-// 8446 §4.1.2's structure, plus that all six expected extensions are
-// present with the right types, in a real generated key's presence.
+// 8446 §4.1.2, including extension order and the encoded key share.
 fn test_build_client_hello_structure() {
-	priv := ecdsa.PrivateKey.new()!
-	defer {
-		priv.free()
-	}
-	pub_key := priv.public_key()!
-	defer {
-		pub_key.free()
-	}
-	ecdhe_public_key := pub_key.uncompressed_bytes()!
+	// The uncompressed P-256 generator is a valid, deterministic key share.
+	ecdhe_public_key := hex.decode('04' +
+		'6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296' +
+		'4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5')!
 	random := []u8{len: 32, init: 0xab}
 
 	params := ClientHelloParams{
@@ -368,6 +361,11 @@ fn test_build_client_hello_structure() {
 		length := int((u32(body[ext_cursor + 2]) << 8) | u32(body[ext_cursor + 3]))
 		if typ == ext_alpn {
 			alpn_data = body[ext_cursor + 4..ext_cursor + 4 + length].clone()
+		} else if typ == ext_key_share {
+			// Vector length, secp256r1 group, and public key length.
+			share := body[ext_cursor + 4..ext_cursor + 4 + length]
+			assert share[..6] == [u8(0), 69, 0, 23, 0, 65]
+			assert share[6..] == ecdhe_public_key
 		}
 		ext_cursor += 4 + length
 		seen_types << typ
