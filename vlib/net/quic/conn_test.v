@@ -598,7 +598,7 @@ fn (c &QuicConn) handshake_completion_is_complete() bool {
 
 // Check a client-initiated round trip over the fake transport, then track
 // receive status on independent streams over the same connection.
-fn check_stream_round_trip_and_receive_status(mut c QuicConn, dcid_len int, start u64) ! {
+fn check_stream_round_trip_and_receive_status(mut c QuicConn, dcid_len int, start u64) !u64 {
 	mut now := start
 	stream_id := c.open_stream(true)!
 	assert stream_id == 0 // first client-initiated bidi stream id, RFC 9000 §2.1
@@ -645,6 +645,7 @@ fn check_stream_round_trip_and_receive_status(mut c QuicConn, dcid_len int, star
 	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
 	assert c.app_sent_frames.in_flight.len == 0
 	check_local_unidirectional_stream_recovery(mut c, now)!
+	return now + 1
 }
 
 // test_stream_limits_block_opening_and_queued_writes drives
@@ -1519,7 +1520,12 @@ fn test_write_stream_on_auto_created_sibling_stream_is_not_stuck() {
 	assert repeated.events.len == 0, repeated.events.str()
 	assert c.state == .established
 
-	check_stream_round_trip_and_receive_status(mut c, server_initial_scid.len, now + 30)!
+	now = check_stream_round_trip_and_receive_status(mut c, server_initial_scid.len, now + 30)!
+
+	// Our FIN closed only the send side of stream 1. The peer can reset
+	// the receive side, but a second reset cannot change its final size.
+	conflict := encode_reset_stream_frame(1, 7, 9)!
+	check_reset_final_size_conflict(mut c, 1, conflict, now)!
 }
 
 // -----------------------------------------------------------------------
@@ -3495,22 +3501,17 @@ fn check_repeated_stream_tail_after_read(mut c QuicConn, now u64) !u64 {
 	return now + 6
 }
 
-// RESET_STREAM accounts for the entire final size. Reordered data within
-// that size is harmless, but neither more data nor a different final size is.
 fn test_reset_final_size_bounds_reordered_frames() {
-	conflicts := [
-		encode_stream_frame(1, 8, 'x'.bytes(), false, true)!,
-		encode_reset_stream_frame(1, 7, 9)!,
-	]
-	for conflict in conflicts {
-		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-		defer {
-			c.handshake.free()
-		}
-		check_reset_final_size_conflict(mut c, 1, conflict, now)!
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
 	}
+	extra := encode_stream_frame(1, 8, 'x'.bytes(), false, true)!
+	check_reset_final_size_conflict(mut c, 1, extra, now)!
 }
 
+// RESET_STREAM accounts for the entire final size. Reordered data within
+// that size is harmless, but neither more data nor a different final size is.
 fn check_reset_final_size_conflict(mut c QuicConn, id u64, conflict []u8, now u64) ! {
 	expected := c.conn_recv_window.received + 8
 	cid_test_send(mut c, encode_reset_stream_frame(id, 7, 8)!, now)!
