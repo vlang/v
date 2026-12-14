@@ -13,14 +13,15 @@ fn test_header_token_table_covers_every_byte() {
 }
 
 fn test_header_name_accepts_http_token_characters() {
+	empty := Request{}
 	for i in 0 .. 256 {
 		c := u8(i)
 		if !is_header_token_byte(c) {
 			continue
 		}
-		name := 'A' + c.ascii_str() + 'B'
+		name := 'A${c:c}B'
 		request := 'GET / HTTP/1.1\r\n${name}: value\r\n\r\n'
-		mut req := Request{}
+		mut req := empty
 		assert req.parse_request(request)! == request.len
 		assert req.num_headers == 1
 		assert req.headers[0].name == name
@@ -29,15 +30,19 @@ fn test_header_name_accepts_http_token_characters() {
 }
 
 fn test_header_name_rejects_non_token_bytes() {
+	// Insert the raw byte without converting non-ASCII values to UTF-8.
+	prefix := 'GET / HTTP/1.1\r\nA'
+	empty := Request{}
+	mut request := (prefix + '?B: value\r\n\r\n').bytes()
 	for i in 0 .. 256 {
 		c := u8(i)
 		// A colon ends the header name instead of being part of it.
 		if is_header_token_byte(c) || c == `:` {
 			continue
 		}
-		name := 'A' + c.ascii_str() + 'B'
-		mut req := Request{}
-		if _ := req.parse_request('GET / HTTP/1.1\r\n${name}: value\r\n\r\n') {
+		request[prefix.len] = c
+		mut req := empty
+		if _ := req.parse_request(request.bytestr()) {
 			assert false, 'accepted byte ${i} in a header name'
 		}
 	}
