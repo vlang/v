@@ -722,6 +722,13 @@ fn test_stream_limits_block_opening_and_queued_writes() {
 	cleared := stream_test_clear_probe(mut c, backoff)!
 	assert c.conn_send_window.available() == 23
 	check_queued_write_waits_for_both_windows(mut c, 0, 4, cleared)!
+
+	// Exhausting send credit must not prevent receiving on the peer's
+	// first stream. Only data beyond its reset final size is rejected.
+	assert c.conn_send_window.available() == 0
+	assert c.conn_recv_window.received == 0
+	extra := encode_stream_frame(1, 8, 'x'.bytes(), false, true)!
+	check_reset_final_size_conflict(mut c, 1, extra, cleared + 1)!
 }
 
 // close() defers sending until the next poll. A later PING must elicit
@@ -3499,15 +3506,6 @@ fn check_repeated_stream_tail_after_read(mut c QuicConn, now u64) !u64 {
 	assert event_test_frames(mut c, .application_data, raised)! == ['MAX_DATA 72',
 		'MAX_STREAM_DATA ${id} 24']
 	return now + 6
-}
-
-fn test_reset_final_size_bounds_reordered_frames() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	extra := encode_stream_frame(1, 8, 'x'.bytes(), false, true)!
-	check_reset_final_size_conflict(mut c, 1, extra, now)!
 }
 
 // RESET_STREAM accounts for the entire final size. Reordered data within
