@@ -178,21 +178,27 @@ fn test_epoch_subsecond_accept_deadlines_are_due() ! {
 	}
 }
 
-fn test_unset_accept_deadlines_allow_waiting_without_a_timeout() ! {
-	for i, deadline in [time.Time{}, time.unix(0)] {
-		path := 'v_unix_unset_${os.getpid()}_${i}.sock'
+fn check_unset_accept_deadline(i int, deadline time.Time) ! {
+	path := 'v_unix_unset_${os.getpid()}_${i}.sock'
+	os.rm(path) or {}
+	mut listener := unix.listen_stream(path)!
+	defer {
+		listener.close() or {}
 		os.rm(path) or {}
-		mut listener := unix.listen_stream(path)!
-		defer {
-			listener.close() or {}
-			os.rm(path) or {}
-		}
-		listener.set_accept_timeout(net.no_timeout)
-		listener.set_accept_deadline(deadline)
-		connector := spawn unix_connect_after_deadline_delay(path)
-		listener.wait_for_accept()!
-		connector.wait()
 	}
+	listener.set_accept_timeout(net.no_timeout)
+	listener.set_accept_deadline(deadline)
+	connector := spawn unix_connect_after_deadline_delay(path)
+	listener.wait_for_accept()!
+	connector.wait()
+}
+
+fn test_unset_accept_deadlines_allow_waiting_without_a_timeout() ! {
+	mut checks := []thread !{cap: 2}
+	for i, deadline in [time.Time{}, time.unix(0)] {
+		checks << spawn check_unset_accept_deadline(i, deadline)
+	}
+	checks.wait()!
 }
 
 const unix_deadline_fallback_timeout = 20 * time.millisecond
