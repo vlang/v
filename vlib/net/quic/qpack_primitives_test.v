@@ -1,5 +1,7 @@
 module quic
 
+const empty_prefixed_input = []u8{}
+
 fn test_decode_prefixed_int_single_byte() {
 	buf := [u8(0x05)]!
 	value, consumed := decode_prefixed_int(buf[..], 5) or { panic('${err}') }
@@ -65,7 +67,7 @@ fn test_decode_prefixed_int_truncated_continuation_is_error() {
 }
 
 fn test_decode_prefixed_int_empty_buffer_is_error() {
-	if _, _ := decode_prefixed_int([]u8{}, 5) {
+	if _, _ := decode_prefixed_int(empty_prefixed_input, 5) {
 		assert false, 'expected empty-buffer error'
 	}
 }
@@ -111,7 +113,7 @@ fn test_decode_prefixed_string_rejects_length_exceeding_buffer() {
 }
 
 fn test_decode_prefixed_string_empty_buffer_is_error() {
-	if _, _, _ := decode_prefixed_string([]u8{}, 7) {
+	if _, _, _ := decode_prefixed_string(empty_prefixed_input, 7) {
 		assert false, 'expected empty-buffer error'
 	}
 }

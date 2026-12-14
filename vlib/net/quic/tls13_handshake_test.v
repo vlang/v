@@ -239,6 +239,7 @@ struct FakeServerHandshake {
 // gets a visibly distinct value.
 const client_original_dcid = [u8(0xde), 0xad, 0xbe, 0xef]
 const handshake_client_scid = [u8(1), 2, 3, 4]
+const zero_length_scid = []u8{}
 const handshake_server_scid = [u8(0xaa), 0xbb, 0xcc, 0xdd]
 const certificate_request_server_scid = [u8(1), 2, 3, 4]
 
@@ -334,7 +335,7 @@ fn test_process_encrypted_extensions_rejects_unoffered_alpn_selection() {
 		h.free()
 		unsafe { server.priv_key.free() }
 	}
-	server_initial_scid := [u8(1), 1, 1, 1]
+	server_initial_scid := []u8{len: 4, init: 1}
 	// The server selects "h2" -- a real protocol, just not one this client
 	// offered (['h3']) -- distinguishing "malformed ALPN" from "valid but
 	// unoffered selection".
@@ -358,7 +359,7 @@ fn test_process_encrypted_extensions_rejects_missing_alpn() {
 		h.free()
 		unsafe { server.priv_key.free() }
 	}
-	server_initial_scid := [u8(2), 2, 2, 2]
+	server_initial_scid := []u8{len: 4, init: 2}
 	// build_fake_encrypted_extensions (not the _with_alpn variant with an
 	// explicit selection) never encodes an alpn extension at all -- RFC
 	// 9001 §8.1 makes ALPN mandatory for QUIC, so a missing extension must
@@ -394,7 +395,7 @@ fn test_process_encrypted_extensions_rejects_missing_quic_transport_parameters()
 		h.free()
 		unsafe { server.priv_key.free() }
 	}
-	server_initial_scid := [u8(3), 3, 3, 3]
+	server_initial_scid := []u8{len: 4, init: 3}
 	// The ALPN list contains one two-byte protocol name, h3.
 	alpn_data := [u8(0), 3, 2, u8(`h`), u8(`3`)]!
 	alpn_ext := encode_extension(ext_alpn, alpn_data[..])!
@@ -425,7 +426,6 @@ fn test_process_encrypted_extensions_rejects_stateless_reset_token_with_zero_len
 		h.free()
 		unsafe { server.priv_key.free() }
 	}
-	zero_length_scid := []u8{}
 	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
 		initial_source_connection_id:       zero_length_scid
 		original_destination_connection_id: client_original_dcid
@@ -447,7 +447,6 @@ fn test_process_encrypted_extensions_rejects_preferred_address_with_zero_length_
 		h.free()
 		unsafe { server.priv_key.free() }
 	}
-	zero_length_scid := []u8{}
 	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
 		initial_source_connection_id:       zero_length_scid
 		original_destination_connection_id: client_original_dcid
@@ -471,12 +470,12 @@ fn test_process_encrypted_extensions_rejects_original_dcid_mismatch() {
 		h.free()
 		unsafe { server.priv_key.free() }
 	}
-	server_initial_scid := [u8(3), 3, 3, 3]
+	server_initial_scid := []u8{len: 4, init: 3}
 	// The peer's transport parameters authenticate a DIFFERENT
 	// original_destination_connection_id than the one this client actually
 	// used -- exactly the tampering RFC 9000 §7.3 exists to catch (e.g. an
 	// off-path attacker's injected/altered Retry).
-	wrong_original_dcid := [u8(0xff), 0xff, 0xff, 0xff]
+	wrong_original_dcid := []u8{len: 4, init: 0xff}
 	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
 		initial_source_connection_id:       server_initial_scid
 		original_destination_connection_id: wrong_original_dcid
@@ -496,7 +495,7 @@ fn test_process_encrypted_extensions_rejects_unexpected_retry_source_connection_
 		h.free()
 		unsafe { server.priv_key.free() }
 	}
-	server_initial_scid := [u8(4), 4, 4, 4]
+	server_initial_scid := []u8{len: 4, init: 4}
 	// The peer's transport parameters include retry_source_connection_id
 	// even though this client never observed a Retry (retry_scid: none
 	// below) -- RFC 9000 §7.3: "if [retry_source_connection_id] is
@@ -505,7 +504,7 @@ fn test_process_encrypted_extensions_rejects_unexpected_retry_source_connection_
 	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
 		initial_source_connection_id:       server_initial_scid
 		original_destination_connection_id: client_original_dcid
-		retry_source_connection_id:         [u8(9), 9, 9, 9]
+		retry_source_connection_id:         []u8{len: 4, init: 9}
 	})!
 	ee_msg, _ := parse_handshake_message(ee_framed)!
 	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none) or {
@@ -606,7 +605,7 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 // file, just for a third message type.
 fn test_process_certificate_verify_rejects_unoffered_algorithm() {
 	client_random := [32]u8{init: 0x99}
-	server_initial_scid := [u8(5), 5, 5, 5]
+	server_initial_scid := []u8{len: 4, init: 5}
 	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], server_initial_scid)!
 	defer {
 		h.free()
