@@ -513,6 +513,7 @@ fn test_dial_and_key_discard_recovery() {
 	c.initial_received.insert(0)
 	c.initial_ack_eliciting_pending = true
 	c.pending_initial_crypto = c.client_hello
+	assert c.sent_frames(.initial).in_flight.len == 1
 	c.discard_initial_keys(u64(10))
 	assert c.initial_keys_discarded
 	assert c.congestion_control.bytes_in_flight == 0
@@ -527,8 +528,13 @@ fn test_dial_and_key_discard_recovery() {
 	c.drain_outgoing(u64(20), mut r)!
 	assert r.outgoing.len == 0, 'an Initial packet was sent after the Initial keys were discarded'
 
-	// Handshake confirmation discards the Handshake keys.
-	c.pn_spaces.handshake.next_send_pn = 4
+	check_discarded_frames(mut c, .initial, 20)!
+
+	// Confirm with Handshake CRYPTO still in flight and more queued.
+	resend_test_handshake(mut c, event_test_finished, 30)!
+	resend_test_pings(mut c, .handshake, 3, 30)!
+	assert c.pn_spaces.handshake.next_send_pn == 4
+	assert c.sent_frames(.handshake).in_flight.len == 1
 	c.handshake_received.insert(0)
 	c.handshake_ack_eliciting_pending = true
 	c.pending_handshake_crypto = [u8(1), 2, 3]
@@ -542,6 +548,8 @@ fn test_dial_and_key_discard_recovery() {
 	assert c.pending_handshake_crypto == none
 	c.drain_outgoing(u64(7010), mut result)!
 	assert result.outgoing.len == 0, 'a Handshake packet was sent after the Handshake keys were discarded'
+	assert c.congestion_control.bytes_in_flight == 0
+	check_discarded_frames(mut c, .handshake, 7010)!
 }
 
 // test_full_handshake_reaches_confirmed_over_fake_transport is Phase 9a's
@@ -2584,39 +2592,32 @@ fn check_probe_copy_ack(mut c QuicConn, space QuicPacketNumberSpace, want string
 	assert event_test_frames(mut c, space, polled)!.len == 0, '${space}'
 }
 
-// Discarding a space's keys forgets its frame, in flight or waiting to be
-// sent again, and the space is not probed any more (RFC 9000 §13.3: CRYPTO
-// data is not sent again once its keys are discarded).
+// The dial test discards in-flight CRYPTO. Here the same frames have
+// already been declared lost and are waiting for retransmission.
 fn test_key_discard_forgets_the_frame() {
-	spaces := [QuicPacketNumberSpace.initial, .handshake]!
-	loss_states := [false, true]!
-	for lost in loss_states {
-		mut c, _, now := event_test_start(.initial)!
-		defer {
-			c.handshake.free()
-		}
-		for space in spaces {
-			// Start Handshake only after checking that Initial probes stopped.
-			if space == .handshake {
-				resend_test_handshake(mut c, event_test_finished, now)!
-			}
-			assert c.sent_frames(space).in_flight.len == 1, '${space} lost=${lost}'
-			if lost {
-				pn := c.last_sent_pn(space)
-				event_test_lose(mut c, space, pn, now)!
-			}
-			if space == .initial {
-				c.discard_initial_keys(now)
-			} else {
-				c.discard_handshake_keys(now)
-			}
-			assert c.sent_frames(space).in_flight.len == 0, '${space} lost=${lost}'
-			assert c.sent_frames(space).lost.len == 0, '${space} lost=${lost}'
-			polled := c.poll(none, now)!
-			assert event_test_frames(mut c, space, polled)!.len == 0, '${space} lost=${lost}'
-			assert event_test_probe(mut c, space, now)!.len == 0, '${space} lost=${lost}'
-		}
+	mut c, _, now := event_test_start(.initial)!
+	defer {
+		c.handshake.free()
 	}
+	assert c.sent_frames(.initial).in_flight.len == 1
+	event_test_lose(mut c, .initial, c.last_sent_pn(.initial), now)!
+	c.discard_initial_keys(now)
+	check_discarded_frames(mut c, .initial, now)!
+
+	resend_test_handshake(mut c, event_test_finished, now)!
+	assert c.sent_frames(.handshake).in_flight.len == 1
+	event_test_lose(mut c, .handshake, c.last_sent_pn(.handshake), now)!
+	c.discard_handshake_keys(now)
+	check_discarded_frames(mut c, .handshake, now)!
+}
+
+// Discarded CRYPTO must not be retransmitted or probed (RFC 9000 §13.3).
+fn check_discarded_frames(mut c QuicConn, space QuicPacketNumberSpace, now u64) ! {
+	assert c.sent_frames(space).in_flight.len == 0, '${space}'
+	assert c.sent_frames(space).lost.len == 0, '${space}'
+	polled := c.poll(none, now)!
+	assert event_test_frames(mut c, space, polled)!.len == 0, '${space}'
+	assert event_test_probe(mut c, space, now)!.len == 0, '${space}'
 }
 
 fn test_acknowledged_and_draining_frames_are_not_resent_in_every_space() {
