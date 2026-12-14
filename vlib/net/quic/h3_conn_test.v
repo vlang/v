@@ -524,27 +524,11 @@ fn test_h3_conn_qpack_glue_loop_end_to_end_with_section_ack() {
 	assert headers_ev[0].headers[0].value == 'hello'
 }
 
-// test_h3_conn_1xx_interim_response_is_discarded_not_misdelivered_as_final_or_trailers
-// is a regression test for a real bug: before this fix, the message-framing
-// state machine had no concept of RFC 9110 §15.2's 1xx informational
-// responses, so a legitimate `:status: 103` HEADERS block followed by the
-// real `:status: 200` response caused the 103 to be delivered as "the"
-// response (wrong final status) and the real 200 response to be misdelivered
-// as TRAILERS (h3_mux_conn.v dumps trailer fields into resp.headers with no
-// :status filtering at all). Uses ONLY exact QPACK static-table entries
-// (both ':status'/'103' and ':status'/'200' are static-table hits -- see
-// qpack_static_table.v) so this exercises no dynamic-table/encoder-
-// instruction machinery at all, keeping the two HEADERS blocks decodable
-// synchronously in one poll() call.
-fn test_h3_conn_1xx_interim_response_is_discarded_not_misdelivered_as_final_or_trailers() {
-	mut c, mut h, server_keys, now := h3_test_conn()!
-	defer {
-		c.handshake.free()
-	}
-	mut peer_encoder := new_qpack_encoder()
-
+// RFC 9110 §15.2: a 103 followed by a 200 used to deliver the 103 as
+// final headers and the 200 as trailers. Both statuses use static QPACK
+// entries, so this response can be decoded even while another is blocked.
+fn check_interim_response(mut h H3Conn, mut peer_encoder QpackEncoder, server_keys QuicPacketProtectionKeys, now u64) ! {
 	stream_id := h.open_request_stream()!
-	h.poll(none, now)!
 
 	interim := peer_encoder.encode_h3_test_field(stream_id, ':status', '103')!
 	assert interim.encoder_instructions.len == 0, 'a static-table-only reference must not need an encoder instruction'
@@ -554,13 +538,14 @@ fn test_h3_conn_1xx_interim_response_is_discarded_not_misdelivered_as_final_or_t
 	mut body := encode_headers_frame(interim.field_section)!
 	body << encode_headers_frame(final.field_section)!
 	req_stream_frame := encode_stream_frame(stream_id, 0, body, false, true)!
-	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, server_keys, false)!
+	req_datagram := build_fake_one_rtt_packet(h.qc.scid, h3_test_next_app_pn(h.qc), req_stream_frame, server_keys, false)!
 	result := h.poll(req_datagram.bytes, now)!
 
 	trailers_ev := result.events.filter(it.kind == .response_trailers)
 	assert trailers_ev.len == 0, '103 must never be misdelivered as trailers: ${result.events.str()}'
 	headers_ev := result.events.filter(it.kind == .response_headers)
 	assert headers_ev.len == 1, 'exactly one response_headers event, for the 200, not the discarded 103: ${result.events.str()}'
+	assert headers_ev[0].stream_id or { return error('missing response stream ID') } == stream_id
 	assert headers_ev[0].headers.len == 1
 	assert headers_ev[0].headers[0].name == ':status'
 	assert headers_ev[0].headers[0].value == '200', 'the delivered response_headers must be the FINAL response, not the discarded 1xx interim one'
@@ -654,11 +639,17 @@ fn test_h3_conn_blocked_headers_retry_after_delayed_encoder_instruction() {
 	blocked_result := h.poll(req_datagram.bytes, now)!
 	assert !blocked_result.events.any(it.kind == .response_headers), blocked_result.events.str()
 
+	assert h.blocked_sections.len == 1
+	check_interim_response(mut h, mut peer_encoder, server_keys, now + 1)!
+	assert h.blocked_sections.len == 1
+	assert h.blocked_sections[0].stream_id == stream_id
+
 	// Deliver the previously-withheld insert instruction as a continuation
 	// of the SAME encoder stream, in a LATER poll() call.
 	insert_frame := server_uni_stream_continuation_frame(1, u64(cap_bytes.len), encoded.encoder_instructions)!
 	insert_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), insert_frame, server_keys, false)!
-	unblocked_result := h.poll(insert_datagram.bytes, now)!
+	unblocked_result := h.poll(insert_datagram.bytes, now + 2)!
+	assert h.blocked_sections.len == 0
 	headers_ev := unblocked_result.events.filter(it.kind == .response_headers)
 	assert headers_ev.len == 1, unblocked_result.events.str()
 	assert headers_ev[0].stream_id? == stream_id
