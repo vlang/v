@@ -3572,6 +3572,33 @@ fn test_out_of_order_fin_stops_stream_credit_before_gap_closes() {
 	assert c.conn_recv_window.received == 8
 }
 
+// RESET_STREAM accounts for the entire final size. Reordered data within
+// that size is harmless, but neither more data nor a different final size is.
+fn test_reset_final_size_bounds_reordered_frames() {
+	conflicts := [
+		encode_stream_frame(1, 8, 'x'.bytes(), false, true)!,
+		encode_stream_frame(1, 0, 'abcd'.bytes(), true, true)!,
+		encode_reset_stream_frame(1, 7, 9)!,
+	]
+	for conflict in conflicts {
+		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+		defer {
+			c.handshake.free()
+		}
+		cid_test_send(mut c, encode_reset_stream_frame(1, 7, 8)!, now)!
+		cid_test_send(mut c, encode_stream_frame(1, 4, 'efgh'.bytes(), true, true)!, now + 1)!
+		assert c.state == .established
+		assert c.read_stream(1)!.len == 0
+		assert c.conn_recv_window.received == 8
+
+		result := cid_test_send(mut c, conflict, now + 2)!
+		assert cid_test_close_code(result) or { 0 } == 0x06
+		assert c.conn_recv_window.received == 8
+		window := c.stream_recv_windows[1] or { panic('missing stream window') }
+		assert window.received == 8
+	}
+}
+
 // stream_test_read makes `window` due for a raise.
 fn stream_test_read(mut window ReceiveWindow) ! {
 	window.note_received(window.advertised)!

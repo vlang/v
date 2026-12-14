@@ -42,6 +42,9 @@ const local_cid_len = 8
 // same padding-size calculation this file's build_initial_packet mirrors.
 const aead_tag_len = 16
 
+// RFC 9000 §20.1, FINAL_SIZE_ERROR.
+const quic_error_final_size = u64(0x06)
+
 // quic_error_protocol_violation is RFC 9000 §20.1's PROTOCOL_VIOLATION --
 // the fallback CONNECTION_CLOSE error code for an internal failure that
 // carries no more specific QUIC error code of its own (see close_with_error).
@@ -542,6 +545,8 @@ pub fn dial(params DialParams, now u64) !(&QuicConn, QuicDatagram) {
 // connection_closed event) rather than propagating as a Result error --
 // callers see connection failures as ordinary events, matching how a
 // caller-driven library is expected to behave, not as exceptions.
+// Data beyond a known final size or a conflicting FIN or RESET_STREAM
+// closes the connection with FINAL_SIZE_ERROR before consuming more credit.
 pub fn (mut c QuicConn) poll(incoming ?[]u8, now u64) !PollResult {
 	mut result := PollResult{}
 	if c.state == .closed {
@@ -1257,6 +1262,31 @@ pub fn (c &QuicConn) stream_recv_status(stream_id u64) ?StreamRecvStatus {
 	}
 }
 
+// Check final sizes before charging either receive window. After a reset
+// the receive half ignores reordered data, so reassembly cannot check it.
+fn (mut c QuicConn) account_stream_offset(id u64, end u64, final bool, known_size ?u64) ! {
+	mut window := c.stream_recv_windows[id] or {
+		panic('unreachable: ensure_stream_windows just created it')
+	}
+	if size := known_size {
+		if end > size {
+			return error_with_code('quic: FINAL_SIZE_ERROR: stream ${id} offset ${end} exceeds final size ${size}',
+				int(quic_error_final_size))
+		}
+	}
+	// The highest received offset includes any earlier FIN or RESET_STREAM.
+	if final && end < window.received {
+		return error_with_code('quic: FINAL_SIZE_ERROR: stream ${id} final size ${end} is below received offset ${window.received}',
+			int(quic_error_final_size))
+	}
+	prev_high := window.received
+	window.note_received(end)!
+	delta := window.received - prev_high
+	if delta > 0 {
+		c.conn_recv_window.note_received(c.conn_recv_window.received + delta)!
+	}
+}
+
 fn (mut c QuicConn) handle_stream_frame(frame StreamFrame, mut result PollResult) ! {
 	id := StreamId{
 		value: frame.stream_id
@@ -1274,16 +1304,7 @@ fn (mut c QuicConn) handle_stream_frame(frame StreamFrame, mut result PollResult
 	c.ensure_stream_windows(id)
 
 	frame_end := frame.offset + u64(frame.data.len)
-	mut recv_window := c.stream_recv_windows[frame.stream_id] or {
-		panic('unreachable: ensure_stream_windows just created it')
-	}
-	prev_high := recv_window.received
-	recv_window.note_received(frame_end)!
-	delta := recv_window.received - prev_high
-	if delta > 0 {
-		c.conn_recv_window.note_received(c.conn_recv_window.received + delta)!
-	}
-
+	c.account_stream_offset(frame.stream_id, frame_end, frame.fin, stream.recv.final_size)!
 	stream.recv.note_data(frame.offset, frame.data)!
 	if frame.fin {
 		stream.recv.note_size_known(frame_end)!
@@ -1306,16 +1327,7 @@ fn (mut c QuicConn) handle_reset_stream_frame(frame ResetStreamFrame, mut result
 	}
 	c.ensure_stream_windows(id)
 
-	mut recv_window := c.stream_recv_windows[frame.stream_id] or {
-		panic('unreachable: ensure_stream_windows just created it')
-	}
-	prev_high := recv_window.received
-	recv_window.note_received(frame.final_size)!
-	delta := recv_window.received - prev_high
-	if delta > 0 {
-		c.conn_recv_window.note_received(c.conn_recv_window.received + delta)!
-	}
-
+	c.account_stream_offset(frame.stream_id, frame.final_size, true, stream.recv.final_size)!
 	stream.recv.mark_reset_recvd(frame.error_code, frame.final_size)!
 }
 
