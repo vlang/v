@@ -2849,6 +2849,9 @@ pub fn monomorphize_with_used_checked_config_scoped_cached(mut a flat.FlatAst, t
 	t.collect_interface_boxed_types()
 	t.refresh_interface_impl_indexes_for_boxed_types()
 	t.seed_cached_monomorph_specs(cached_specs)
+	if !t.only_collects_diagnostics() {
+		t.request_meta_library_instances()
+	}
 	t.monomorph_profile('mono wrapper prepare: ${time.ticks() - debug_started} ms')
 	base_node_count := t.a.nodes.len
 	mut late_log_start := t.used_fns_log.len
@@ -15609,6 +15612,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 	// string `s += x` on a plain ident -> `s = string__plus(s, x)` (only when detectable as string)
 	if expanded := t.try_lower_string_compound_assign(id, node) { return expanded }
 	mut new_children := []NodeId{cap: node.children_count}
+	mut index_lhs_pending_end := 0
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		if i % 2 == 0 {
@@ -15629,6 +15633,9 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				t.transform_lvalue(child_id)
 			}
 		} else {
+			if node.kind == .index_assign && node.children_count == 2 {
+				index_lhs_pending_end = t.pending_stmts.len
+			}
 			lhs_id := t.child(node, i - 1)
 			lhs := t.node_value(lhs_id)
 			if lhs.kind == .ident && lhs.value_text() == '_' {
@@ -15750,21 +15757,41 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				}
 			}
 		}
-		// V1 autofree leaves aggregate field/index replacement shallow. In particular,
-		// parser token rotations rely on moving `prev = current; current = peek`
-		// without destroying `current` between those two assignments. Pointer sums
-		// carry an explicit runtime owner flag and must release their old allocation.
+		// V1 autofree leaves field replacement shallow. Parser token rotations rely
+		// on moving `prev = current; current = peek` without destroying `current`.
+		// Custom destructors also retain the old indexed-replacement behavior: a moved
+		// slot is zeroed, but a user destructor need not accept that empty value.
+		// Pointer sums carry an explicit runtime owner flag and release their allocation.
 		autofree_aggregate_lvalue := t.tc.autofree_enabled()
-			&& node.kind in [.selector_assign, .index_assign] && !pointer_sum_replacement
+			&& (node.kind == .selector_assign
+				|| (node.kind == .index_assign && t.autofree_index_has_custom_drop(lhs_type)))
+			&& !pointer_sum_replacement
 		if !t.cur_fn_manualfree && !autofree_aggregate_lvalue
 			&& !(lhs_node.kind == .ident && lhs_node.value_text() == '_')
 			&& t.tc.ownership_type_requires_destruction(lhs_type)
 			&& !t.tc.ownership_assignment_reinitializes_moved_value(id)
-			&& (!t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
+			&& (!t.assignment_reuses_owned_storage(node)
 				|| (t.tc.autofree_enabled() && t.borrowed_projection_clone_required(rhs_id, lhs_type_name))
 				|| t.autofree_call_returns_fresh_owned(rhs_id)) {
 			mut result := []NodeId{}
-			t.drain_pending(mut result)
+			mut storage := new_children[0]
+			if implicit_mut_sum {
+				storage = t.make_prefix(.mul, storage)
+				t.annotate(storage, sum_storage)
+			}
+			preserve_index_order := node.kind == .index_assign && t.tc.autofree_enabled()
+			mut lvalue := storage
+			if preserve_index_order {
+				// RHS lowering can hoist statements (for example a value branch).
+				// Run destination evaluation before those as well as the RHS value.
+				rhs_pending := t.pending_stmts[index_lhs_pending_end..].clone()
+				t.pending_stmts.trim(index_lhs_pending_end)
+				lvalue = t.stabilize_autofree_index_destination(storage)
+				t.drain_pending(mut result)
+				result << rhs_pending
+			} else {
+				t.drain_pending(mut result)
+			}
 			tmp_name := t.new_temp('drop_assign')
 			tmp_type := lhs_type.source_type_id()
 			mut tmp_value := new_children[1]
@@ -15796,13 +15823,10 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				}
 			}
 			result << t.make_decl_assign_typed(tmp_name, tmp_value, tmp_type)
-			mut storage := new_children[0]
-			if implicit_mut_sum {
-				storage = t.make_prefix(.mul, storage)
-				t.annotate(storage, sum_storage)
+			if !preserve_index_order {
+				lvalue = t.stabilize_transformed_lvalue_for_reuse(storage)
+				t.drain_pending(mut result)
 			}
-			lvalue := t.stabilize_transformed_lvalue_for_reuse(storage)
-			t.drain_pending(mut result)
 			if pointer_sum_replacement {
 				// A borrowed wrapper can name the payload already owned by this slot.
 				// The backend retains that obligation instead of freeing the new value.
@@ -15886,6 +15910,59 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		}
 	}
 	return result
+}
+
+// Deferred transform workers can have a read-only ownership snapshot. Inspect
+// the drop methods directly without writing into the checker's per-module cache.
+fn (t &Transformer) autofree_index_has_custom_drop(typ types.Type) bool {
+	$if ownership ? {
+		return t.tc.ownership_drop_methods_for_type(typ).len > 0
+	}
+	return false
+}
+
+// assignment_reuses_owned_storage keeps retained fields alive while a replacement is
+// installed. Indexed moves clear their source, and borrowed indexed reads are cloned.
+fn (t &Transformer) assignment_reuses_owned_storage(node flat.Node) bool {
+	lhs_id := t.a.child(&node, 0)
+	rhs_id := t.a.child(&node, 1)
+	if t.tc.autofree_enabled() && node.kind == .index_assign {
+		return t.autofree_index_value_reuses_storage(rhs_id, lhs_id)
+	}
+	return t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
+}
+
+fn (t &Transformer) autofree_index_value_reuses_storage(id flat.NodeId, target_id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return false
+	}
+	node := t.a.nodes[int(id)]
+	if node.kind == .index && t.tc.ownership_index_read_moves_value(id) {
+		return false
+	}
+	if node.kind == .assoc && node.children_count > 0 {
+		// A struct update may keep shallow fields from its base. Only a recorded
+		// indexed move guarantees that the base storage was cleared before this drop.
+		base_id := t.unwrap_parens(t.a.child(&node, 0))
+		if !t.tc.ownership_index_read_moves_value(base_id) {
+			return true
+		}
+	}
+	if t.tc.ownership_expr_is_borrowed_projection(id)
+		|| t.tc.ownership_expr_clones_borrowed_storage(id) {
+		return false
+	}
+	if node.kind in [.struct_init, .assoc, .array_literal, .array_init, .field_init, .paren,
+		.cast_expr, .expr_stmt, .if_expr, .match_stmt, .match_branch, .or_expr, .block] {
+		for i in 0 .. node.children_count {
+			if t.autofree_index_value_reuses_storage(t.a.child(&node, i), target_id) {
+				return true
+			}
+		}
+		return false
+	}
+	return t.tc.ownership_type_requires_destruction(t.tc.resolve_type(id))
+		&& t.tc.ownership_expr_moves_storage(id, target_id)
 }
 
 // try_lower_discarded_spawn_assign lowers `_ := v` / `_ = v` when `v` can start a
@@ -16380,6 +16457,43 @@ fn (t &Transformer) option_payload_assignment_keeps_unwrap(sc SmartcastContext, 
 		&& t.normalize_type_alias(rhs_type) == t.normalize_type_alias(sc.variant_name)
 }
 
+// Save the destination before evaluating the replacement, but not the element
+// address: the RHS can grow the dynamic array and move its backing storage.
+fn (mut t Transformer) stabilize_autofree_index_destination(id flat.NodeId) flat.NodeId {
+	node := t.a.nodes[int(id)]
+	if node.kind != .index || node.children_count != 2 {
+		return t.stabilize_transformed_lvalue_for_reuse(id)
+	}
+	base := t.a.child(&node, 0)
+	mut base_type := t.node_type(base)
+	if base_type == 0 {
+		base_type = t.lvalue_type(base)
+	}
+	shape := flat.source_type_shape(t.normalize_type_alias(base_type))
+	mut saved_base := base
+	if shape.has(.pointer) {
+		// Even a pointer local can be reassigned by the RHS.
+		saved_base = t.spill_transformed_lvalue_component(base, 'drop_lvalue_base')
+	} else if shape.has(.array_type) && t.a.nodes[int(base)].kind != .ident {
+		// Retain the array descriptor's identity, not a shallow copy of its data.
+		stable_base := t.stabilize_transformed_lvalue_for_reuse(base)
+		ptr_type := flat.source_type_composition_one(.pointer, base_type)
+		addr := t.make_prefix(.amp, stable_base)
+		t.set_node_typ(int(addr), ptr_type)
+		saved_base = t.spill_transformed_lvalue_component(addr, 'drop_lvalue_base')
+	} else {
+		saved_base = t.stabilize_transformed_lvalue_for_reuse(base)
+	}
+	index := t.a.child(&node, 1)
+	// A stable-looking identifier or selector may still be changed by the RHS.
+	saved_index := if t.is_pure_constant_expr(index) {
+		index
+	} else {
+		t.spill_transformed_lvalue_component(index, 'drop_lvalue_index')
+	}
+	return t.rebuild_transformed_lvalue(node, [saved_base, saved_index])
+}
+
 // stabilize_transformed_lvalue_for_reuse rebuilds an lvalue so evaluating it repeatedly
 // does not repeat side effects. It preserves the lvalue shape instead of copying its value:
 // indexed assignments still reach their normal array/map lowering, while dynamic bases,
@@ -16389,6 +16503,11 @@ fn (mut t Transformer) stabilize_transformed_lvalue_for_reuse(id NodeId) NodeId 
 	match node.kind {
 		.ident {
 			return id
+		}
+		.call {
+			// A call can select different storage on each evaluation. Save its
+			// result before rebuilding the surrounding selectors and indices.
+			return t.stabilize_transformed_lvalue_component(id, 'drop_lvalue_base')
 		}
 		.selector {
 			if node.children_count == 0 { return id }
@@ -16435,6 +16554,10 @@ fn (mut t Transformer) stabilize_transformed_lvalue_for_reuse(id NodeId) NodeId 
 
 fn (mut t Transformer) stabilize_transformed_lvalue_component(id NodeId, prefix string) NodeId {
 	if t.is_stable_expr_for_reuse(id) { return id }
+	return t.spill_transformed_lvalue_component(id, prefix)
+}
+
+fn (mut t Transformer) spill_transformed_lvalue_component(id flat.NodeId, prefix string) flat.NodeId {
 	tmp_name := t.new_temp(prefix)
 	typ := t.node_type(id)
 
