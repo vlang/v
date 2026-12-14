@@ -2343,7 +2343,7 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, requ
 			if bad := tc.ownership_default_clone_missing_method_inner(typ.base_type, require_explicit_drop_clone, mut seen) {
 				return bad
 			}
-			return tc.ownership_default_clone_missing_ierror_method()
+			return tc.ownership_default_clone_missing_ierror_method(true)
 		}
 		Array {
 			return tc.ownership_default_clone_missing_method_inner(typ.elem_type, require_explicit_drop_clone, mut seen)
@@ -2434,6 +2434,9 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, requ
 			return none
 		}
 		Interface {
+			if is_ierror_type(typ) {
+				return tc.ownership_default_clone_missing_ierror_method(true)
+			}
 			return typ.source_type_id()
 		}
 		else {
@@ -2442,10 +2445,35 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, requ
 	}
 }
 
+// ownership_ierror_string_fields lists the fields to duplicate in a plain error payload.
+// Other owning fields or custom destructors require an explicit clone method.
+pub fn (tc &TypeChecker) ownership_ierror_string_fields(typ Type) ?[]string {
+	if typ !is Struct || isnil(tc.ownership) || typ.source_type_id() in tc.unions
+		|| tc.ownership_type_has_explicit_drop(typ.source_type_id()) {
+		return none
+	}
+	mut names := []string{}
+	for field in tc.struct_fields_for_type(typ.source_type_id()) {
+		if field.is_embed && field.typ.source_type_id() in [ownership_source_error,
+			ownership_source_builtin_error] {
+			continue
+		}
+		match field.typ {
+			String { names << field.name }
+			Primitive, Enum, Rune, Char, ISize, USize {}
+			else { return none }
+		}
+	}
+	if names.len == 0 {
+		return none
+	}
+	return names
+}
+
 // ownership_default_clone_missing_ierror_method validates the failed branch shared by
 // options and results. Plain builtin errors can be copied; destructible custom errors
 // need a dynamic clone that preserves their concrete payload.
-fn (tc &TypeChecker) ownership_default_clone_missing_ierror_method() ?u32 {
+fn (tc &TypeChecker) ownership_default_clone_missing_ierror_method(allow_field_clone bool) ?u32 {
 	for concrete_source_id_2 in tc.ierror_impl_names() {
 		concrete_type := tc.parse_type(concrete_source_id_2)
 		if !tc.ownership_type_requires_destruction(concrete_type)
@@ -2453,7 +2481,8 @@ fn (tc &TypeChecker) ownership_default_clone_missing_ierror_method() ?u32 {
 				ownership_source_builtin_error, ownership_source_builtin_message_error] {
 			continue
 		}
-		if !tc.ownership_ierror_has_compatible_clone_method(concrete_type) {
+		if !tc.ownership_ierror_has_compatible_clone_method(concrete_type)
+			&& (!allow_field_clone || tc.ownership_ierror_string_fields(concrete_type) == none) {
 			return concrete_source_id_2
 		}
 	}
@@ -10486,6 +10515,20 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 		st.owned_var_types.delete(lhs_name)
 		return
 	}
+	// A by-value parameter still belongs to the caller under autofree. Copy its
+	// struct fields before registering an independent destructor for the local.
+	if tc.autofree_mode && unalias_type(lhs_type) is Struct && !lhs_name.contains_any('.[') {
+		clean_id := tc.ownership_unwrap_expr(rhs_id)
+		if tc.valid_node_id(clean_id) && tc.a.node(clean_id).kind == .selector
+			&& tc.ownership_expr_projects_value_param(clean_id)
+			&& tc.ownership_type_requires_destruction(lhs_type)
+			&& !tc.ownership_cur_fn_is_manualfree() && tc.ownership_custom_drops_have_clone(lhs_type) {
+			st.borrowed_projection_actions[int(rhs_id)] = .clone_value
+			st.borrowed_projection_actions[int(clean_id)] = .clone_value
+			tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
+			return
+		}
+	}
 	// A pointer-backed indexed alias is cloned before it overwrites possibly overlapping
 	// storage. Keep the source owned and record the independent replacement owner.
 	if tc.ownership_expr_clones_borrowed_storage(rhs_id) {
@@ -16072,7 +16115,7 @@ fn (mut tc TypeChecker) ownership_projection_is_string_view(id flat.NodeId, pos 
 // failed results already use, and the copy owns its error object, so the receiver can never
 // free a shared constant. A constant created by builtin `error()` or `error_with_code()` holds
 // a `MessageError`, which that clone always supports. Any other borrowed error can hold any
-// error type, so each destructible one needs a compatible `clone()` method.
+// error type, so each destructible one must support independent copying.
 fn (tc &TypeChecker) ownership_borrowed_copy_missing_clone(id flat.NodeId, typ Type) ?string {
 	clean := unalias_type(typ)
 	if clean is Interface && (clean.source_type_id() == ownership_source_ierror
@@ -16080,7 +16123,8 @@ fn (tc &TypeChecker) ownership_borrowed_copy_missing_clone(id flat.NodeId, typ T
 		if tc.ownership_expr_reads_message_error_const(id) {
 			return none
 		}
-		bad_type_id := tc.ownership_default_clone_missing_ierror_method() or { return none }
+		// Keep the stricter contract for user-defined error constants.
+		bad_type_id := tc.ownership_default_clone_missing_ierror_method(!tc.ownership_expr_reads_const_storage(id)) or { return none }
 		return flat.source_type_name(bad_type_id)
 	}
 	clean_id := tc.ownership_unwrap_expr(id)

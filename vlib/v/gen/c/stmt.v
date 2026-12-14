@@ -2168,6 +2168,15 @@ fn (mut g FlatGen) gen_ownership_clone_ierror(id flat.NodeId) {
 					g.writeln('${result}._object = memdup(&${value}, sizeof(${concrete_ct}));')
 					g.writeln('${result}._object_is_boxed = true;')
 				}
+			} else if fields := g.tc.ownership_ierror_string_fields(concrete_type) {
+				value := '_clone_ierror_value${tmp}'
+				g.writeln('${concrete_ct} ${value} = *((${concrete_ct}*)${object});')
+				for name in fields {
+					field := g.field_c_name(concrete_type, name)
+					g.writeln('${value}.${field} = string__clone(${value}.${field});')
+				}
+				g.writeln('${result}._object = memdup(&${value}, sizeof(${concrete_ct}));')
+				g.writeln('${result}._object_is_boxed = true;')
 			} else if g.ownership_type_requires_destruction(concrete_type, 0) {
 				message := 'cannot retain borrowed Result error: `${flat.source_type_name(concrete_id)}` requires ownership destruction but has no compatible `clone()` method'
 				g.writeln('v_panic(${g.interface_str_lit(message)});')
@@ -2188,7 +2197,7 @@ fn (mut g FlatGen) gen_ownership_clone_ierror(id flat.NodeId) {
 }
 
 fn (mut g FlatGen) gen_ownership_ierror_clone_method_call(method string, receiver string, params []types.Type) {
-	g.write('${g.cname(method)}(${receiver}')
+	g.write('${g.interface_method_call_cname(method)}(${receiver}')
 	is_variadic := (g.tc.fn_variadic[method] or { false }) || g.fn_decl_is_variadic(method,
 		method)
 	for i in 1 .. params.len {
