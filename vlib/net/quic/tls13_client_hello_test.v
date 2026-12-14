@@ -68,16 +68,16 @@ fn test_encode_server_name_extension_accepts_boundary_hostname_length() {
 fn test_encode_supported_groups_extension_wire_format() {
 	got := encode_supported_groups_extension()!
 	// type=000a, ext_data_len=0004, named_group_list_len=0002, secp256r1=0017
-	expected := [u8(0x00), 0x0a, 0x00, 0x04, 0x00, 0x02, 0x00, 0x17]!
-	assert got == expected[..]
+	expected := [u8(0x00), 0x0a, 0x00, 0x04, 0x00, 0x02, 0x00, 0x17]
+	assert got == expected
 }
 
 fn test_encode_signature_algorithms_extension_wire_format() {
 	got := encode_signature_algorithms_extension()!
 	// type=000d, ext_data_len=000a (2+8), list_len=0008 (4 schemes x 2 bytes)
 	expected := [u8(0x00), 0x0d, 0x00, 0x0a, 0x00, 0x08, 0x04, 0x03, 0x08, 0x04, 0x08, 0x05, 0x08,
-		0x06]!
-	assert got == expected[..]
+		0x06]
+	assert got == expected
 }
 
 // test_encode_signature_algorithms_cert_extension_wire_format is a
@@ -98,8 +98,8 @@ fn test_encode_signature_algorithms_cert_extension_wire_format() {
 	// for a Codex finding, vlang/v#27680 pullrequestreview-4806500473),
 	// rsa_pss_rsae_sha256/384/512, rsa_pkcs1_sha256/384/512.
 	expected := [u8(0x00), 0x32, 0x00, 0x14, 0x00, 0x12, 0x04, 0x03, 0x05, 0x03, 0x06, 0x03, 0x08,
-		0x04, 0x08, 0x05, 0x08, 0x06, 0x04, 0x01, 0x05, 0x01, 0x06, 0x01]!
-	assert got == expected[..]
+		0x04, 0x08, 0x05, 0x08, 0x06, 0x04, 0x01, 0x05, 0x01, 0x06, 0x01]
+	assert got == expected
 }
 
 fn test_encode_key_share_extension_wire_format() {
@@ -107,8 +107,7 @@ fn test_encode_key_share_extension_wire_format() {
 	got := encode_key_share_extension(named_group_secp256r1, key_exchange)!
 	// entry = group(2) + key_exchange_len(2) + key_exchange(65) = 69 = 0x45.
 	// data = client_shares_len_prefix(2) + entry(69) = 71 = 0x47.
-	header_bytes := [u8(0x00), 0x33, 0x00, 0x47, 0x00, 0x45, 0x00, 0x17, 0x00, 0x41]!
-	expected_header := header_bytes[..]
+	expected_header := [u8(0x00), 0x33, 0x00, 0x47, 0x00, 0x45, 0x00, 0x17, 0x00, 0x41]
 	assert got[0..4] == expected_header[0..4]
 	assert got[4..6] == expected_header[4..6]
 	assert got[6..8] == expected_header[6..8]
@@ -131,8 +130,7 @@ fn test_encode_quic_transport_parameters_extension_wraps_inner_encoding() {
 	}
 	inner := encode_transport_parameters(params)!
 	got := encode_quic_transport_parameters_extension(params)!
-	header_bytes := [u8(0x00), 0x39, u8(inner.len >> 8), u8(inner.len)]!
-	expected_header := header_bytes[..]
+	expected_header := [u8(0x00), 0x39, u8(inner.len >> 8), u8(inner.len)]
 	assert got[0..2] == expected_header[0..2]
 	assert got[2..4] == expected_header[2..4]
 	assert got[4..] == inner
@@ -361,7 +359,7 @@ fn test_build_client_hello_structure() {
 		ext_alpn,
 		ext_key_share,
 		ext_quic_transport_parameters,
-	]!
+	]
 	mut seen_types := []u16{cap: expected_types.len}
 	mut alpn_data := []u8{}
 	mut ext_cursor := cursor
@@ -375,7 +373,7 @@ fn test_build_client_hello_structure() {
 		seen_types << typ
 	}
 	assert ext_cursor == body.len
-	assert seen_types == expected_types[..]
+	assert seen_types == expected_types
 
 	// RFC 7301 §3.1 ProtocolNameList: 2-byte list length, then a 1-byte
 	// length + bytes per protocol name -- verify the wire bytes, not just
