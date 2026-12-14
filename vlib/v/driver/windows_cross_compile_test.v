@@ -1,5 +1,3 @@
-module driver
-
 import os
 import v.cmdexec
 

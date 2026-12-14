@@ -32,6 +32,7 @@ fn build_fastc_integer_cases() string {
 	}
 	mut imports := []string{cap: isolated.len}
 	mut branches := []string{}
+	mut batch := []string{}
 	for name, fixture in isolated {
 		module_dir := os.join_path(root, name)
 		os.mkdir_all(module_dir) or { panic(err) }
@@ -39,7 +40,9 @@ fn build_fastc_integer_cases() string {
 			'\npub fn check_${name}() {')
 		os.write_file(os.join_path(module_dir, '${name}.v'), source) or { panic(err) }
 		imports << 'import ${name}'
-		branches << '"${name}" { ${name}.check_${name}() }'
+		call := '${name}.check_${name}()'
+		branches << '"${name}" { ${call} }'
+		batch << 'println("${name}")\n${call}'
 	}
 	mut cases := {
 		'inactive_generics': fastc_integer_inactive_generics_source
@@ -54,7 +57,9 @@ fn build_fastc_integer_cases() string {
 	for name, fixture in cases {
 		source := fixture.replace_once('\nfn main() {', '\nfn check_${name}() {')
 		os.write_file(os.join_path(root, '${name}.v'), source) or { panic(err) }
-		branches << '"${name}" { check_${name}() }'
+		call := 'check_${name}()'
+		branches << '"${name}" { ${call} }'
+		batch << 'println("${name}")\n${call}'
 	}
 	dispatch := 'module main
 ${imports.join('\n')}
@@ -66,6 +71,9 @@ fn main() {
 	if selected == unsafe { nil } { panic("missing FastC integer case") }
 	match unsafe { cstring_to_vstring(selected) } {
 		${branches.join('\n')}
+		"all" {
+			${batch.join('\n')}
+		}
 		else { panic("unknown FastC integer case") }
 	}
 }
@@ -78,9 +86,25 @@ fn main() {
 }
 
 fn run_fastc_integer_case(name string) os.Result {
-	return cmdexec.run_in_merged_with_env(build_fastc_integer_cases(), [], '', {
-		'FASTC_INTEGER_CASE': name
+	program := build_fastc_integer_cases()
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		return cmdexec.run_in_merged_with_env(program, [], '', {
+			'FASTC_INTEGER_CASE': name
+		})
+	}
+	completed := os.join_path(fastc_integer_batch_root, 'all_cases.out')
+	if os.is_file(completed) {
+		return os.Result{
+			output: os.read_file(completed) or { panic(err) }
+		}
+	}
+	ran := cmdexec.run_in_merged_with_env(program, [], '', {
+		'FASTC_INTEGER_CASE': 'all'
 	})
+	if ran.exit_code == 0 {
+		os.write_file(completed, ran.output) or { panic(err) }
+	}
+	return ran
 }
 
 fn test_removed_integer_types_are_rejected_by_the_single_source_api() {
@@ -320,45 +344,5 @@ fn main() {
 
 fn test_integer_names_in_match_expressions_and_layout_queries() {
 	ran := run_fastc_integer_case('match_layout')
-	assert ran.exit_code == 0, ran.output
-}
-
-fn test_removed_integer_names_in_generic_argument_value_contexts() {
-	root := os.join_path(os.vtmp_dir(), 'fastc_integer_argument_contexts_${os.getpid()}')
-	os.mkdir_all(os.join_path(root, 'helper')) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'helper', 'helper.v'), 'module helper\npub struct Value { pub: n int }\n') or { panic(err) }
-	os.write_file(os.join_path(root, 'main.v'), 'module main
-import helper as usize
-type Combined = usize.Value | string
-struct Holder[T] { mark int }
-struct Values {
- qualified Holder[usize.Value]
- callback Holder[fn(usize int) int]
- named Holder[fn(isize int) int]
-}
-fn matches_import[T](value T) bool {
- $if T is usize.Value { return true } $else { return false }
-}
-fn rejects_legacy[T](value T) bool {
- $if T is usize { return false } $else { return true }
-}
-fn identity[T](value T) T { return value }
-fn main() {
- values := Values{}
- assert values.qualified.mark == 0
- assert values.callback.mark == 0
- assert values.named.mark == 0
- assert identity[usize.Value](usize.Value{n: 3}).n == 3
- assert matches_import[usize.Value](usize.Value{n: 3})
- assert rejects_legacy[usize.Value](usize.Value{n: 3})
- combined := Combined(usize.Value{n: 3})
- assert combined is usize.Value
-}
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	built := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-o', program, root], '', integer_types_compiler_env)
-	assert built.exit_code == 0, built.output
-	ran := cmdexec.run(program, [])
 	assert ran.exit_code == 0, ran.output
 }

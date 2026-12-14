@@ -13,9 +13,7 @@ fn inferred_type_id(typ_id u32) bool {
 // resolve_inferred_type_id resolves source witness nodes from cached numeric
 // annotation components; other spellings are returned unchanged.
 fn (t &Transformer) resolve_inferred_type_id(typ_id u32) u32 {
-	if !inferred_type_id(typ_id) {
-		return typ_id
-	}
+	if !inferred_type_id(typ_id) { return typ_id }
 	syntax := flat.source_type_syntax(typ_id)
 	mut result := syntax.inferred_parts()[0]
 	mut stopped := false
@@ -24,7 +22,7 @@ fn (t &Transformer) resolve_inferred_type_id(typ_id u32) u32 {
 		mut replacement := annotation
 		if !stopped {
 			expression_id := flat.NodeId(syntax.inferred_expr_ids()[i])
-			if int(expression_id) < 0 || int(expression_id) >= t.a.nodes.len {
+			if !t.valid_node_id(expression_id) {
 				stopped = true
 			} else {
 				value_id := t.inferred_witness_type(expression_id)
@@ -57,9 +55,7 @@ fn (t &Transformer) resolve_inferred_type_text(typ string) string {
 // function literal's return type with its parameters bound, since they shadow
 // enclosing locals of the same name. Other return types are returned unchanged.
 fn (t &Transformer) resolve_fn_literal_inferred_return_type(ret_type u32, params []flat.Node) u32 {
-	if !inferred_type_id(ret_type) {
-		return ret_type
-	}
+	if !inferred_type_id(ret_type) { return ret_type }
 	mut writer := unsafe { &Transformer(voidptr(t)) }
 	mut shadowed := []string{}
 	mut saved_types := []u32{}

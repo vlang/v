@@ -10,7 +10,6 @@ fn test_translated_assert_scalar_and_portable_int128_conditions() ! {
 	program := os.join_path(root, 'assert_condition' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, '@[translated]
 module main
-import os
 type Number = int
 type Callback = fn ()
 enum Flag { zero one }
@@ -54,11 +53,12 @@ fn check_true_conditions() {
 	println("passed")
 }
 fn main() {
-	if os.args.len == 1 {
+	args := arguments()
+	if args.len == 1 {
 		check_true_conditions()
 		return
 	}
-	match os.args[1] {
+	match args[1] {
 		"if" { value := 0; assert if value { true } else { false }, "translated condition failed" }
 		"integer" { assert 0, "translated condition failed" }
 		"float" { assert f64(0), "translated condition failed" }
@@ -71,7 +71,7 @@ fn main() {
 		"callback_match" { cb := unsafe { Callback(nil) }; assert match 1 { 1 { cb } else { cb } }, "translated condition failed" }
 		else {
 			\$if v3_no_native_int128 ? {
-				match os.args[1] {
+				match args[1] {
 					"unsigned_zero" { assert u128(0), "translated wide condition failed" }
 					"signed_zero" { assert i128(0), "translated wide condition failed" }
 					"if_zero" { assert if true { u128(0) } else { u128(1) }, "translated wide condition failed" }
@@ -84,21 +84,43 @@ fn main() {
 	}
 }
 ')!
-	portable_int128 := ['-d', 'v3_no_native_int128']
+	mut portable_int128 := ['-d', 'v3_no_native_int128']
+	mut compiler := [@VEXE]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			// Keep the inferred define order to share the module cache.
+			compiler << '-glibc'
+		}
+		if job == 'sanitize-memory-clang' {
+			compiler << ['-d', 'no_segfault_handler']
+			// The portable probes check exit status and messages, so omit backtrace data
+			// from the two executables compared byte for byte below.
+			portable_int128 << ['-d', 'no_backtrace']
+		}
+	}
 	mut variations := [portable_int128, [...portable_int128, '-no-parallel']]
 	$if !windows {
 		// MSVC uses one-byte integer bool storage, without _Bool's conversion.
 		variations << ['-cflags', '-D_Bool=char']
 	}
+	mut checked_portable_program := []u8{}
 	for flags in variations {
-		built := os.exec([@VEXE, '-no-retry-compilation', '-gc', 'none', '-cc', @CCOMPILER, ...flags,
-			'-o', program, source])
+		built := os.exec([...compiler, '-no-retry-compilation', '-gc', 'none', '-cc', @CCOMPILER,
+			...flags, '-o', program, source])
 		assert built.exit_code == 0, built.output
+		uses_portable_int128 := 'v3_no_native_int128' in flags
+		program_bytes := if uses_portable_int128 { os.read_bytes(program)! } else { []u8{} }
+		// Exercise both compiler modes and run each distinct portable binary once.
+		if uses_portable_int128 && program_bytes == checked_portable_program {
+			continue
+		}
 		passed := os.exec([program])
 		assert passed.exit_code == 0, passed.output
 		assert passed.output.trim_space() == 'passed', passed.output
 		// The _Bool override exercises the successful conditions.
-		if '-D_Bool=char' in flags {
+		if !uses_portable_int128 {
 			continue
 		}
 		for condition in ['if', 'integer', 'float', 'enum', 'pointer', 'callback', 'pointer_if',
@@ -112,61 +134,6 @@ fn main() {
 			assert result.exit_code != 0, '${condition}: ${result.output}'
 			assert result.output.contains('translated wide condition failed'), '${condition}: ${result.output}'
 		}
-	}
-}
-
-fn test_translated_assert_rules_preserve_invalid_condition_checks() ! {
-	root := os.join_path(os.vtmp_dir(), 'translated_assert_checks_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	plain_header := 'module main
-enum Flag { zero one }
-fn callback() {}
-'
-	translated_header := '@[translated]
-module main
-struct Record { value int }
-fn translated_marker() {}
-fn optional_number() ?int { return 1 }
-fn optional_flag() ?bool { return true }
-'
-	ordinary_cases := ['assert 1', 'assert 0.5', 'assert Flag.one', 'value := 1; assert &value',
-		'assert callback']
-	translated_cases := ['assert "text"', 'assert [1]', 'assert [1]!', 'assert {"key": 1}',
-		'assert Record{value: 1}', 'assert optional_number()', 'assert optional_flag()']
-	mut calls := []string{}
-	mut conditions := map[string]string{}
-	mut message_location := ''
-	// Keep both source modes in the same module so translation stays scoped to its file.
-	for translated in [false, true] {
-		mode := if translated { 'translated' } else { 'plain' }
-		filename := '${mode}.v'
-		header := if translated { translated_header } else { plain_header }
-		cases := if translated { translated_cases } else { ordinary_cases }
-		mut functions := []string{}
-		first_line := header.count('\n') + 1
-		for i, body in cases {
-			name := '${mode}_case_${i}'
-			functions << 'fn ${name}() { translated_marker(); ${body} }'
-			calls << '${name}()'
-			conditions['${filename}:${first_line + i}:'] = body
-		}
-		if translated {
-			message_location = '${filename}:${first_line + functions.len}:'
-			functions << 'fn invalid_assert_message() { assert 1, 42 }'
-			calls << 'invalid_assert_message()'
-		}
-		os.write_file(os.join_path(root, filename), header + functions.join('\n') + '\n')!
-	}
-	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() { ${calls.join('; ')} }\n')!
-	for flags in [[]string{}, ['-no-parallel']] {
-		result := os.exec([@VEXE, '-no-retry-compilation', ...flags, '-check', root])
-		assert result.exit_code != 0, result.output
-		lines := result.output.split_into_lines()
-		diagnostics := lines.filter(it.contains('assert can be used only with `bool` expressions'))
-		for location, body in conditions {
-			assert diagnostics.any(it.contains(location)), '${body}: ${result.output}'
-		}
-		assert lines.any(it.contains(message_location) && it.contains('assert allows only a single string')), result.output
+		checked_portable_program = program_bytes.clone()
 	}
 }

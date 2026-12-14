@@ -182,6 +182,20 @@ fn test_tools_that_consume_prefix_compiler_options_receive_them() {
 	]
 }
 
+fn test_verify_launcher_keeps_solver_options_literal() {
+	index, command := find_command(['verify', '--solver', '/tmp/z3 solver', 'file.v'])
+	assert index == 0
+	assert command == 'verify'
+	assert external_tool_runtime_args('verify', ['-cc', 'gcc'], [
+		'verify',
+		'--solver',
+		'/tmp/z3 solver',
+		'--timeout-ms',
+		'1234',
+		'file.v',
+	]) == ['--solver', '/tmp/z3 solver', '--timeout-ms', '1234', 'file.v']
+}
+
 fn test_self_launcher_keeps_replacement_backend_options_out_of_helper_build() {
 	prefix := ['-b', 'fastc', '-os', 'linux', '-arch', 'arm64', '-silent']
 	assert external_tool_compile_args('vself', prefix) == ['-silent', '-g', '-gc', 'none']
@@ -318,6 +332,23 @@ fn test_launcher_finds_the_source_root() {
 	assert os.is_dir(os.join_path(root, 'vlib', 'v'))
 	directory_root := find_vroot(root) or { panic('missing vroot') }
 	assert directory_root == root
+}
+
+fn test_tool_launcher_does_not_select_a_checkout_above_its_cache() {
+	root := os.join_path(os.vtmp_dir(), 'tool_launcher_root_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'vlib', 'v'))!
+	os.write_file(os.join_path(root, 'GNUmakefile'), '')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	cache := os.join_path(root, 'tools')
+	os.mkdir_all(cache)!
+	selected := find_vroot(os.join_path(cache, 'v3_full')) or { panic('missing vroot') }
+	$if v_cached_tool ? {
+		assert os.real_path(selected) == os.real_path(@VMODROOT)
+	} $else {
+		assert selected == os.real_path(root)
+	}
 }
 
 fn test_windows_makev_keeps_the_v3_tcc_root_absolute() {
@@ -687,4 +718,22 @@ fn test_toolchain_dispatch_uses_selected_compiler() {
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('dispatching to'), result.output
 	assert result.output.contains('V 0.5.2'), result.output
+}
+
+fn test_standalone_pgo_only_runs_the_in_tree_compiler() {
+	root := os.real_path(@VEXEROOT)
+	source := os.join_path(root, 'vlib', 'v', 'v.v')
+	flags := ['-gc', 'none', '-prealloc', '-prod', '-o', 'v3']
+	assert standalone_pgo_requested([...flags, source], root)
+	assert standalone_pgo_requested(['-cc', 'clang', '-nocache', ...flags, source], root)
+	assert !standalone_pgo_requested([...flags, os.join_path(root, 'cmd', 'v', 'v.v')], root)
+	assert !standalone_pgo_requested([...flags, source], os.dir(root))
+	assert !standalone_pgo_requested(['-o', 'v3', source], root)
+	for output in ['-', 'file.c', 'file.o', 'file.js', 'file.wasm'] {
+		assert !standalone_pgo_requested(['-prod', '-o', output, source], root)
+	}
+	for extra in [['run'], ['-check'], ['-no-prod-options'], ['-parallel-cc'], ['-os', 'linux'],
+		['-cflags', '-fprofile-use=external'], ['-d', 'custom'], ['-o', 'second'], ['-cc']] {
+		assert !standalone_pgo_requested([...flags, ...extra, source], root), extra.str()
+	}
 }

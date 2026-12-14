@@ -1,0 +1,16 @@
+fn change(values []int) {
+	mut view := unsafe { values[..] }
+	view[0] = 9
+}
+
+type ArrayTextInts = []int
+
+fn (values ArrayTextInts) change() {
+	change(values)
+}
+
+fn main() {
+	values := [1, 2]
+	// mutation
+	// print
+}
