@@ -422,20 +422,7 @@ fn (mut e QpackEncoder) encode_h3_test_field(stream_id u64, name string, value s
 	return e.encode_field_section(stream_id, lines)
 }
 
-fn test_h3_conn_peer_control_stream_settings_then_second_settings_rejected() {
-	mut c, mut h, server_keys, now := h3_test_conn()!
-	defer {
-		c.handshake.free()
-	}
-	buf := conn_test_concat_bytes(h3_test_control_with_settings, h3_test_empty_settings)
-	frame := server_uni_stream_frame(0, buf)!
-	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, server_keys, false)!
-	if _ := h.poll(datagram.bytes, now) {
-		assert false, 'a second SETTINGS frame on the control stream must be a connection error'
-	}
-}
-
-fn test_h3_conn_opens_own_streams_and_accepts_settings_after_unknown_stream() {
+fn test_h3_conn_stream_setup_and_duplicate_settings() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
@@ -456,12 +443,24 @@ fn test_h3_conn_opens_own_streams_and_accepts_settings_after_unknown_stream() {
 	assert ignored.events.len == 0, ignored.events.str()
 	assert h.peer_control_stream_id == none
 
-	control := server_uni_stream_frame(1, h3_test_control_with_settings)!
+	control := server_uni_stream_continuation_frame(1, 0, h3_test_control_with_settings)!
 	second := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), control, server_keys, false)!
 	result := h.poll(second.bytes, now + 2)!
 	assert h.peer_control_stream_id? == 7
 	assert result.events.any(it.kind == .settings_received)
 	check_qpack_exchange(mut h, server_keys, now + 3)!
+
+	// Keep two frames in one read and check that the first SETTINGS
+	// still counts after intervening traffic on the QPACK streams.
+	tail := conn_test_concat_bytes(encode_goaway_frame(4)!, h3_test_empty_settings)
+	offset := u64(h3_test_control_with_settings.len)
+	duplicate := server_uni_stream_continuation_frame(1, offset, tail)!
+	packet := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), duplicate, server_keys, false)!
+	h.poll(packet.bytes, now + 4) or {
+		assert err.code() == int(H3ErrorCode.frame_unexpected), err.msg()
+		return
+	}
+	assert false, 'a second SETTINGS frame on the control stream must be a connection error'
 }
 
 // The unknown and control streams used server indices 0 and 1.
