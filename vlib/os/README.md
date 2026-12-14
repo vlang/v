@@ -160,9 +160,12 @@ paths and reports Win32 error codes. Timestamps must use positive `FILETIME` tic
 
 On Windows, `os.stat()` reports pre-1970 file and directory timestamps as negative Unix
 timestamps, including when the path reaches the target through a symbolic link.
+For regular files, Windows `os.lstat()` reads the hard link count from the file handle.
 
 On Windows, `os.rm()` clears a file's read-only attribute for deletion while preserving
-its other attributes. If removal fails, it attempts to restore the original attributes
+its other attributes. It rejects long paths ending in reserved device names such as
+`NUL.txt` unless the caller explicitly uses a device or extended path prefix.
+If removal fails, it attempts to restore the original attributes
 and reports the removal error. `os.rmdir()` and `os.rmdir_all()` also remove read-only
 directories on Windows, and leave the attributes as they were when the removal fails.
 `os.rmdir_all()` continues after deletion errors and

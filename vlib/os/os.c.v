@@ -797,6 +797,15 @@ pub fn rm(path string) ! {
 	$if !freestanding && !syscalls {
 		mut rc := 0
 		$if windows {
+			// A long-path-aware CRT can delete a literal device name on the first
+			// attempt, before the extended-path retry checks for ambiguous names.
+			if path.len >= windows_max_path && !path.starts_with('\\\\?\\')
+				&& !path.starts_with('\\\\.\\') && win32_reserved_device_component(file_name(path)) {
+				return error_posix(
+					code: C.EINVAL
+					msg:  'Failed to remove "${path}": reserved device name'
+				)
+			}
 			wpath := path.to_wide()
 			defer {
 				// This call owns the wide path passed to the Windows APIs.
