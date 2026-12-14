@@ -487,13 +487,12 @@ fn test_h3_conn_opens_own_streams_and_accepts_settings_after_unknown_stream() {
 	result := h.poll(second.bytes, now + 2)!
 	assert h.peer_control_stream_id? == 7
 	assert result.events.any(it.kind == .settings_received)
+	check_qpack_exchange(mut h, server_keys, now + 3)!
 }
 
-fn test_h3_conn_qpack_glue_loop_end_to_end_with_section_ack() {
-	mut c, mut h, server_keys, now := h3_test_conn()!
-	defer {
-		c.handshake.free()
-	}
+// The unknown and control streams used server indices 0 and 1.
+// The next two streams carry the QPACK encoder and decoder instructions.
+fn check_qpack_exchange(mut h H3Conn, server_keys QuicPacketProtectionKeys, now u64) ! {
 	mut peer_encoder := new_qpack_encoder()
 	set_cap_instr := peer_encoder.set_capacity(4096, 4096)!
 	encoded := peer_encoder.encode_h3_test_field(0, 'x-test', 'hello')!
@@ -501,24 +500,28 @@ fn test_h3_conn_qpack_glue_loop_end_to_end_with_section_ack() {
 	mut enc_stream_buf := encode_qpack_encoder_stream_header()!
 	enc_stream_buf << set_cap_instr
 	enc_stream_buf << encoded.encoder_instructions
-	enc_frame := server_uni_stream_frame(1, enc_stream_buf)!
-	enc_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), enc_frame, server_keys, false)!
+	enc_frame := server_uni_stream_frame(2, enc_stream_buf)!
+	enc_datagram := build_fake_one_rtt_packet(h.qc.scid, h3_test_next_app_pn(h.qc), enc_frame, server_keys, false)!
 	h.poll(enc_datagram.bytes, now)!
 
 	dec_header := encode_qpack_decoder_stream_header()!
-	dec_frame := server_uni_stream_frame(2, dec_header)!
-	dec_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), dec_frame, server_keys, false)!
+	dec_frame := server_uni_stream_frame(3, dec_header)!
+	dec_datagram := build_fake_one_rtt_packet(h.qc.scid, h3_test_next_app_pn(h.qc), dec_frame, server_keys, false)!
 	h.poll(dec_datagram.bytes, now)!
+	assert h.peer_control_stream_id or { return error('missing control stream ID') } == 7
+	assert h.peer_qpack_encoder_stream_id or { return error('missing encoder stream ID') } == 11
+	assert h.peer_qpack_decoder_stream_id or { return error('missing decoder stream ID') } == 15
 
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
 
 	headers_frame := encode_headers_frame(encoded.field_section)!
 	req_stream_frame := encode_stream_frame(stream_id, 0, headers_frame, true, true)!
-	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, server_keys, false)!
+	req_datagram := build_fake_one_rtt_packet(h.qc.scid, h3_test_next_app_pn(h.qc), req_stream_frame, server_keys, false)!
 	result := h.poll(req_datagram.bytes, now)!
 	headers_ev := result.events.filter(it.kind == .response_headers)
 	assert headers_ev.len == 1, result.events.str()
+	assert headers_ev[0].stream_id or { return error('missing response stream ID') } == stream_id
 	assert headers_ev[0].headers.len == 1
 	assert headers_ev[0].headers[0].name == 'x-test'
 	assert headers_ev[0].headers[0].value == 'hello'
