@@ -75,6 +75,10 @@ fn main() {
 }
 ```
 
+Under `-ownership`, scope cleanup for an owned `shared` local acts on the wrapped value.
+This includes embedded destructors, as checked by
+`vlib/v/skills/ownership_shared_cleanup_test.v`.
+
 ## Move semantics
 
 Assigning an owned value to another variable moves it, and the source becomes
