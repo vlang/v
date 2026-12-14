@@ -17605,6 +17605,8 @@ fn (tc &TypeChecker) ownership_standard_string_arg_is_borrowed(fn_name string, p
 		standard_module = 'strings'
 	} else if fn_name == 'utf8.validate_str' {
 		standard_module = 'encoding/utf8'
+	} else if fn_name == 'sha256.hexhash' {
+		standard_module = 'crypto/sha256'
 	}
 	if standard_module == '' {
 		return false
