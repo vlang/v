@@ -186,8 +186,7 @@ fn (mut t Transformer) make_plain_array_repeat_value(base_id flat.NodeId, count_
 	t.pending_stmts << t.make_expr_stmt(t.make_call_typed('array__free', [
 		t.make_prefix(.amp, stable_source),
 	], flat.source_type_void))
-	result := t.make_ident(out_name)
-	t.set_node_typ(int(result), array_type_id)
+	result := t.make_ident_typed(out_name, array_type_id)
 	return result
 }
 
@@ -227,8 +226,7 @@ fn (mut t Transformer) make_owned_array_repeat_value(base_id flat.NodeId, count_
 			stable_source,
 		], flat.source_type_void))
 	}
-	result := t.make_ident(out_name)
-	t.set_node_typ(int(result), array_type_id)
+	result := t.make_ident_typed(out_name, array_type_id)
 	return result
 }
 
@@ -309,8 +307,7 @@ fn (mut t Transformer) array_many_fixed_rhs(value flat.NodeId, rhs_type_id u32) 
 	if flat.source_type_shape(value_type).has(.pointer) {
 		pointee := t.normalize_type_alias(t.trim_pointer_type(value_type))
 		if t.is_fixed_array_type(pointee) {
-			deref := t.make_prefix(.mul, value)
-			t.set_node_typ(int(deref), pointee)
+			deref := t.make_prefix_typed(.mul, value, pointee)
 			return deref, pointee
 		}
 	}
@@ -396,8 +393,7 @@ fn (mut t Transformer) make_array_clone_from_owned_temporary(source flat.NodeId,
 	t.pending_stmts << t.make_expr_stmt(t.make_call_typed('drop_owned', [
 		stable_source,
 	], flat.source_type_void))
-	result := t.make_ident(out_name)
-	t.set_node_typ(int(result), array_type_id)
+	result := t.make_ident_typed(out_name, array_type_id)
 	return result
 }
 
@@ -625,11 +621,7 @@ fn (mut t Transformer) lower_array_init_to_runtime(id flat.NodeId, node flat.Nod
 // the first member then.
 fn (mut t Transformer) enum_nonzero_default_value(type_id u32) ?flat.NodeId {
 	enum_name_id, field_name := t.enum_nonzero_default_member(type_id) or { return none }
-	return t.a.add_node(flat.Node{
-		kind:  .enum_val
-		value: '${flat.source_type_name(enum_name_id)}.${field_name}'
-		typ:   enum_name_id
-	})
+	return t.add_typed_value(.enum_val, '${flat.source_type_name(enum_name_id)}.${field_name}', enum_name_id)
 }
 
 // enum_nonzero_default_member returns the enum spelling ID and first member name behind
@@ -859,8 +851,7 @@ fn (mut t Transformer) lower_array_literal_to_runtime(id flat.NodeId, node flat.
 		], flat.source_type_void)
 		t.pending_stmts << t.make_expr_stmt(call)
 	}
-	result := t.make_ident(tmp_name)
-	t.set_node_typ(int(result), array_type)
+	result := t.make_ident_typed(tmp_name, array_type)
 	return result
 }
 
@@ -1162,8 +1153,7 @@ fn (mut t Transformer) transform_array_literal_for_type(id flat.NodeId, node fla
 		], flat.source_type_void)
 		t.pending_stmts << t.make_expr_stmt(call)
 	}
-	result := t.make_ident(tmp_name)
-	t.set_node_typ(int(result), array_type)
+	result := t.make_ident_typed(tmp_name, array_type)
 	return result
 }
 
@@ -1391,16 +1381,7 @@ fn (mut t Transformer) try_lower_array_append_or_stmt(node flat.Node) ?[]flat.No
 	or_start := t.a.children.len
 	t.a.children << rhs_id
 	t.a.children << t.a.child(&node, 1)
-	rhs_or_id := t.a.add_node(flat.Node{
-		kind:           .or_expr
-		op:             node.op
-		children_start: or_start
-		children_count: 2
-		pos:            node.pos
-		value:          node.value
-		source_value:   node.source_value
-		typ:            value_type_source_id_3
-	})
+	rhs_or_id := t.rebuild_expr(node, .or_expr, value_type_source_id_3, or_start, 2)
 	pending_start := t.pending_stmts.len
 	unwrapped_rhs := t.lower_or_expr_to_temp(rhs_or_id, t.a.nodes[int(rhs_or_id)])
 	rhs_pending := t.take_pending_since(pending_start)
@@ -1587,8 +1568,7 @@ fn (mut t Transformer) try_lower_array_append_stmt(id flat.NodeId) ?[]flat.NodeI
 		t.drain_pending(mut result)
 		result << t.make_expr_stmt(call)
 		if bulk_cleanup_name.len > 0 {
-			base := t.make_ident(bulk_cleanup_name)
-			t.set_node_typ(int(base), bulk_cleanup_type)
+			base := t.make_ident_typed(bulk_cleanup_name, bulk_cleanup_type)
 			t.append_local_closure_initializer_cleanups_for_value(base, rhs_id, bulk_cleanup_type, mut result)
 		}
 		if borrowed_push_many_clone && !t.is_fixed_array_type(rhs_type) {
@@ -1749,8 +1729,7 @@ fn (mut t Transformer) bind_owned_bulk_append_temp(owned bool, push_many bool, r
 	name := t.new_temp('append_owned')
 	t.set_var_type(name, rhs_type_id)
 	result << t.make_decl_assign_typed(name, rhs, rhs_type_id)
-	bound := t.make_ident(name)
-	t.set_node_typ(int(bound), rhs_type_id)
+	bound := t.make_ident_typed(name, rhs_type_id)
 	return name, bound
 }
 
@@ -1758,8 +1737,7 @@ fn (mut t Transformer) bind_owned_bulk_append_temp(owned bool, push_many bool, r
 // storage goes: `push_many` copied the element bytes into the destination, which owns them
 // now, exactly as for a borrowed clone.
 fn (mut t Transformer) free_owned_bulk_append_temp(name string, rhs_type_id u32, mut result []flat.NodeId) {
-	value := t.make_ident(name)
-	t.set_node_typ(int(value), rhs_type_id)
+	value := t.make_ident_typed(name, rhs_type_id)
 	result << t.make_expr_stmt(t.make_method_call(value, 'free', []flat.NodeId{}))
 }
 
@@ -1796,16 +1774,7 @@ fn (mut t Transformer) normalize_array_append_add_rhs(id flat.NodeId) flat.NodeI
 	new_rhs_start := t.a.children.len
 	t.a.children << append_rhs
 	t.a.children << t.a.child(&node, 1)
-	new_rhs := t.a.add_node(flat.Node{
-		kind:           .infix
-		op:             node.op
-		children_start: new_rhs_start
-		children_count: 2
-		pos:            node.pos
-		value:          node.value
-		source_value:   node.source_value
-		typ:            node.typ
-	})
+	new_rhs := t.rebuild_expr(node, .infix, node.typ, new_rhs_start, 2)
 	new_append_start := t.a.children.len
 	t.a.children << t.a.child(&append, 0)
 	t.a.children << new_rhs
@@ -2185,8 +2154,7 @@ fn (mut t Transformer) clone_owned_array_storage_value_with_pointer_borrow(value
 	}
 	name := t.new_temp('owned_array_escape')
 	t.pending_stmts << t.make_decl_assign_typed(name, value, typ_id)
-	bound := t.make_ident(name)
-	t.set_node_typ(int(bound), resolved_type_source_id)
+	bound := t.make_ident_typed(name, resolved_type_source_id)
 	if resolved_type_shape.has(.optional) {
 		// Acquire only the active payload. A retained failed Result also needs
 		// an independent error owner, without reading its absent array value.
@@ -2327,8 +2295,7 @@ fn (mut t Transformer) clone_owned_sum_array_views_for_storage(value flat.NodeId
 	pending_start := t.pending_stmts.len
 	name := t.new_temp('owned_sum_array_escape')
 	t.pending_stmts << t.make_decl_assign_typed(name, value, typ_id)
-	bound := t.make_ident(name)
-	t.set_node_typ(int(bound), typ_id)
+	bound := t.make_ident_typed(name, typ_id)
 	branches := t.owned_sum_array_storage_branches(bound, typ_id, bound, typ_id, []flat.NodeId{}, []OwnedArraySumVariant{}, []u32{}, drop_old_root, clone_owned_value)
 	if branches.len == 0 {
 		t.pending_stmts = t.pending_stmts[..pending_start].clone()
@@ -3223,8 +3190,7 @@ fn (mut t Transformer) array_get_value(base flat.NodeId, index flat.NodeId, elem
 	if t.array_get_base_is_fixed_array(base) { return t.make_index(base, index, elem_type_id) }
 	get_call := t.make_call_typed('array_get', [t.array_get_runtime_base(base), index], flat.source_type_voidptr)
 	ptr := t.make_cast(elem_pointer_type, get_call, elem_pointer_type)
-	value := t.make_prefix(.mul, ptr)
-	t.set_node_typ(int(value), elem_type_id)
+	value := t.make_prefix_typed(.mul, ptr, elem_type_id)
 	return value
 }
 
@@ -3233,8 +3199,7 @@ fn (mut t Transformer) array_get_ptr(base flat.NodeId, index flat.NodeId, elem_t
 	elem_pointer_type := flat.source_type_composition_one(.pointer, elem_type_id)
 	if t.array_get_base_is_fixed_array(base) {
 		value := t.make_index(base, index, elem_type_id)
-		ptr := t.make_prefix(.amp, value)
-		t.set_node_typ(int(ptr), elem_pointer_type)
+		ptr := t.make_prefix_typed(.amp, value, elem_pointer_type)
 		return ptr
 	}
 	get_call := t.make_call_typed('array_get', [t.array_get_runtime_base(base), index], flat.source_type_voidptr)
@@ -3587,8 +3552,7 @@ fn (mut t Transformer) lower_array_filter_call(node flat.Node, fn_node flat.Node
 		prefix << t.make_assign(t.make_ident(cleanup_guard_name), t.make_bool_literal(false))
 	}
 	t.pending_stmts << prefix
-	result := t.make_ident(out_name)
-	t.set_node_typ(int(result), base_type_id)
+	result := t.make_ident_typed(out_name, base_type_id)
 	return result
 }
 
@@ -3880,8 +3844,7 @@ fn (mut t Transformer) lower_array_map_call(node flat.Node, fn_node flat.Node, b
 	loop_body << t.make_decl_assign_typed(value_name, mapped_expr, result_elem_type)
 	mut pushed_name := value_name
 	if mapped_result_needs_clone {
-		mapped_value := t.make_ident(value_name)
-		t.set_node_typ(int(mapped_value), result_elem_type)
+		mapped_value := t.make_ident_typed(value_name, result_elem_type)
 		pending_start := t.pending_stmts.len
 		cloned_value := t.make_compiler_default_clone_value(mapped_value, result_elem_type, true)
 		for stmt in t.pending_stmts[pending_start..].clone() {
@@ -3907,8 +3870,7 @@ fn (mut t Transformer) lower_array_map_call(node flat.Node, fn_node flat.Node, b
 		prefix << t.make_assign(t.make_ident(cleanup_guard_name), t.make_bool_literal(false))
 	}
 	t.pending_stmts << prefix
-	result := t.make_ident(out_name)
-	t.set_node_typ(int(result), out_type)
+	result := t.make_ident_typed(out_name, out_type)
 	if has_bound_method_array {
 		t.bound_method_arrays[t.bound_method_array_key(out_name)] = bound_method_info
 	}

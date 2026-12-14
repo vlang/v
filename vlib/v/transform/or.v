@@ -65,11 +65,7 @@ fn (t &Transformer) enum_from_members(info EnumFromInfo) []EnumValueMeta {
 
 fn (mut t Transformer) enum_from_member_value(info EnumFromInfo, member EnumValueMeta) flat.NodeId {
 	if member.value_from_c || (t.is_flag_enum_type(info.enum_type) && t.flag_enum_has_backing_type(info.enum_type)) {
-		return t.a.add_node(flat.Node{
-			kind:  .enum_val
-			value: '${info.enum_type_text()}.${member.name}'
-			typ:   info.enum_type
-		})
+		return t.add_typed_value(.enum_val, '${info.enum_type_text()}.${member.name}', info.enum_type)
 	}
 	return t.make_int_literal_typed(member.value.str(), info.enum_type)
 }
@@ -567,8 +563,7 @@ fn (mut t Transformer) transform_array_index_or_expr(id flat.NodeId, node flat.N
 	} else {
 		t.pending_stmts << t.make_if(found_cond, then_block, else_block)
 	}
-	result := t.make_ident(val_name)
-	t.set_node_typ(int(result), result_type)
+	result := t.make_ident_typed(val_name, result_type)
 	return result
 }
 
@@ -815,8 +810,7 @@ fn (mut t Transformer) try_lower_enum_from_call(call_id flat.NodeId, _node flat.
 		t.pending_stmts << t.make_if(t.make_ident(ok_name),
 			t.make_block_skip_scope_drops([t.make_assign(t.make_ident(result_name), success)]),
 			t.make_block_skip_scope_drops([t.make_assign(t.make_ident(result_name), failure)]))
-		result := t.make_ident(result_name)
-		t.set_node_typ(int(result), optional_type)
+		result := t.make_ident_typed(result_name, optional_type)
 		return result
 	}
 	ok_field := t.make_sum_literal_field('ok', t.make_ident(ok_name), flat.source_type_bool)
@@ -1799,16 +1793,7 @@ fn (mut t Transformer) preserve_or_expr_for_codegen(id flat.NodeId, node flat.No
 	start := t.a.children.len
 	t.a.children << new_expr
 	t.a.children << new_body
-	return t.a.add_node(flat.Node{
-		kind:           .or_expr
-		op:             node.op
-		children_start: start
-		children_count: 2
-		pos:            node.pos
-		value:          node.value
-		source_value:   node.source_value
-		typ:            node.typ
-	})
+	return t.rebuild_expr(node, .or_expr, node.typ, start, 2)
 }
 
 fn (mut t Transformer) transform_or_body_for_codegen(body_id flat.NodeId) flat.NodeId {
@@ -1894,16 +1879,7 @@ fn (mut t Transformer) lower_nested_optional_expr_part(expr_id flat.NodeId, or_n
 		t.a.children << lhs_part.expr
 		t.a.children << rhs_part.expr
 		return NestedOptionalPart{
-			expr:    t.a.add_node(flat.Node{
-				kind:           .infix
-				op:             expr.op
-				pos:            expr.pos
-				children_start: start
-				children_count: 2
-				value:          expr.value
-				source_value:   expr.source_value
-				typ:            t.nested_optional_value_type(expr_id, expr.typ)
-			})
+			expr:    t.rebuild_expr(expr, .infix, t.nested_optional_value_type(expr_id, expr.typ), start, 2)
 			stmts:   stmts
 			changed: true
 		}
@@ -2198,8 +2174,7 @@ fn (mut t Transformer) optional_source_value_expr(source_id flat.NodeId, expr fl
 	if !flat.source_type_shape(raw_type).has(.pointer) || !t.is_optional_type_name(t.trim_pointer_type(raw_type)) {
 		return expr
 	}
-	value := t.make_prefix(.mul, expr)
-	t.set_node_typ(int(value), typ_id)
+	value := t.make_prefix_typed(.mul, expr, typ_id)
 	return value
 }
 

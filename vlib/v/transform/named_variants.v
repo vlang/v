@@ -34,8 +34,7 @@ fn (mut t Transformer) named_variant_binding_decls(match_expr_id flat.NodeId, br
 	}
 	payload_name_source_id := t.tc.type_name(payload_type)
 
-	base := t.make_ident(subject)
-	t.set_node_typ(int(base), sc.variant_name)
+	base := t.make_ident_typed(subject, sc.variant_name)
 	payload := t.make_selector_op(base, flat.named_variant_payload_field, payload_name_source_id, .dot)
 	return [t.make_decl_assign_typed(binding, payload, payload_name_source_id)]
 }

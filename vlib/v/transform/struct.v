@@ -11,16 +11,7 @@ fn (mut t Transformer) transform_field_init_expr(id flat.NodeId, node flat.Node)
 	if t.rewrite_one_child_in_place(id, new_val) { return id }
 	start := t.a.children.len
 	t.a.children << new_val
-	return t.a.add_node(flat.Node{
-		kind:           .field_init
-		op:             node.op
-		children_start: start
-		children_count: 1
-		pos:            node.pos
-		value:          node.value
-		source_value:   node.source_value
-		typ:            node.typ
-	})
+	return t.rebuild_expr(node, .field_init, node.typ, start, 1)
 }
 
 // transform_struct_fields transforms struct initialization fields with enum resolution.
@@ -307,16 +298,7 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 	} else {
 		start := t.a.children.len
 		t.a.children << field_ids
-		t.a.add_node(flat.Node{
-			kind:           .struct_init
-			op:             node.op
-			children_start: start
-			children_count: flat.child_count(field_ids.len)
-			pos:            node.pos
-			value:          node.value
-			source_value:   node.source_value
-			typ:            output_typ
-		})
+		t.rebuild_expr(node, .struct_init, output_typ, start, flat.child_count(field_ids.len))
 	}
 	final_id := t.add_missing_struct_defaults(new_id, t.a.nodes[int(new_id)])
 	t.pending_stmts << prelude
@@ -549,16 +531,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id flat.NodeId, defaul
 		t.a.children << (merged_provided[field_name] or { field_id })
 	}
 	return PromotedStructDefaultMerge{
-		init: t.a.add_node(flat.Node{
-			kind:           .struct_init
-			op:             init.op
-			children_start: start
-			children_count: missing_defaults.len + int(init.children_count)
-			pos:            init.pos
-			value:          init.value
-			source_value:   init.source_value
-			typ:            init.typ
-		})
+		init: t.rebuild_expr(init, .struct_init, init.typ, start, missing_defaults.len + int(init.children_count))
 	}
 }
 
@@ -600,8 +573,7 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id flat.NodeId, 
 		selector := t.make_selector(t.make_ident(tmp_name), field_name, field_type_source_id)
 		t.pending_stmts << t.make_assign(selector, value)
 	}
-	result := t.make_ident(tmp_name)
-	t.set_node_typ(int(result), struct_type_id)
+	result := t.make_ident_typed(tmp_name, struct_type_id)
 	return result
 }
 
@@ -678,16 +650,7 @@ fn (mut t Transformer) transform_struct_children(id flat.NodeId, node flat.Node)
 			} else {
 				fi_start := t.a.children.len
 				t.a.children << new_val
-				t.a.add_node(flat.Node{
-					kind:           .field_init
-					op:             child.op
-					children_start: fi_start
-					children_count: 1
-					pos:            child.pos
-					value:          child.value
-					source_value:   child.source_value
-					typ:            child.typ
-				})
+				t.rebuild_expr(child, .field_init, child.typ, fi_start, 1)
 			}
 		} else {
 			field_ids << child_id
@@ -1578,8 +1541,7 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
-	result := t.make_ident(tmp_name)
-	t.set_node_typ(int(result), assoc_type)
+	result := t.make_ident_typed(tmp_name, assoc_type)
 	return result
 }
 
@@ -1771,8 +1733,7 @@ fn (mut t Transformer) fixed_array_value_to_owned_array(value_id flat.NodeId, fi
 	t.pending_stmts << t.make_for_stmt(init, cond, post, body, flat.Node{
 		flags: flat.node_flag_skip_ownership_drops
 	})
-	result := t.make_ident(out_name)
-	t.set_node_typ(int(result), array_type_id)
+	result := t.make_ident_typed(out_name, array_type_id)
 	return result
 }
 
@@ -1829,16 +1790,7 @@ fn (mut t Transformer) transform_array_init_expr(id flat.NodeId, node flat.Node)
 	if t.rewrite_children_in_place(id, new_children) { return id }
 	start := t.a.children.len
 	t.a.children << new_children
-	return t.a.add_node(flat.Node{
-		kind:           .array_init
-		op:             node.op
-		children_start: start
-		children_count: node.children_count
-		pos:            node.pos
-		value:          node.value
-		source_value:   node.source_value
-		typ:            node.typ
-	})
+	return t.rebuild_expr(node, .array_init, node.typ, start, node.children_count)
 }
 
 // transform_map_init_expr transforms .map_init nodes.
@@ -1873,16 +1825,7 @@ fn (mut t Transformer) transform_map_init_expr(id flat.NodeId, node flat.Node) f
 	if t.rewrite_children_in_place(id, new_children) { return id }
 	start := t.a.children.len
 	t.a.children << new_children
-	return t.a.add_node(flat.Node{
-		kind:           .map_init
-		op:             node.op
-		children_start: start
-		children_count: node.children_count
-		pos:            node.pos
-		value:          node.value
-		source_value:   node.source_value
-		typ:            node.typ
-	})
+	return t.rebuild_expr(node, .map_init, node.typ, start, node.children_count)
 }
 
 fn (t &Transformer) resolve_imported_symbol_name(name string) ?string {

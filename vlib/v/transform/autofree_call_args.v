@@ -644,8 +644,7 @@ fn (mut t Transformer) materialize_autofree_call_arg_with_cleanup(value flat.Nod
 	name := t.new_temp('autofree_arg')
 	t.set_var_type(name, typ)
 	t.pending_stmts << t.make_decl_assign_typed(name, value, typ)
-	arg := t.make_ident(name)
-	t.set_node_typ(int(arg), typ)
+	arg := t.make_ident_typed(name, typ)
 	if shallow_array {
 		t.mark_fn_used('array.free')
 		drops << t.make_expr_stmt(t.make_call_typed('array__free', [t.make_prefix(.amp, arg)], flat.source_type_void))
@@ -671,7 +670,6 @@ fn (mut t Transformer) finish_autofree_call_args(call flat.NodeId, typ u32, drop
 	t.set_var_type(name, typ)
 	t.pending_stmts << t.make_decl_assign_typed(name, call, typ)
 	t.pending_stmts << drops
-	result := t.make_ident(name)
-	t.set_node_typ(int(result), typ)
+	result := t.make_ident_typed(name, typ)
 	return result
 }

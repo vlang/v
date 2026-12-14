@@ -1486,8 +1486,7 @@ fn (mut t Transformer) transform_as_expr(id flat.NodeId, node flat.Node) flat.No
 				object := t.make_selector_op(source, '_object', flat.source_type_voidptr, field_op)
 				pointer_type := flat.source_type_composition_one(.pointer, target_type_id)
 				cast := t.make_cast(pointer_type, object, pointer_type)
-				current := t.make_prefix(.mul, cast)
-				t.set_node_typ(int(current), target_type_id)
+				current := t.make_prefix_typed(.mul, cast, target_type_id)
 				return current
 			}
 		}
@@ -1694,8 +1693,7 @@ fn (mut t Transformer) interface_as_concrete(expr_id flat.NodeId, expr_type u32,
 	object := t.make_selector_op(source, '_object', flat.source_type_voidptr, field_op)
 	cast := t.make_cast(concrete_ptr_id, object, concrete_ptr_id)
 	if target_is_pointer { return cast }
-	current := t.make_prefix(.mul, cast)
-	t.set_node_typ(int(current), concrete_id)
+	current := t.make_prefix_typed(.mul, cast, concrete_id)
 	return current
 }
 

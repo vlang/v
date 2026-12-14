@@ -6742,8 +6742,7 @@ fn (mut t Transformer) specialize_generic_fn_value_arg(arg_id flat.NodeId, expec
 		}
 		spec_value := specialized_generic_fn_value(decl.node.value, concrete_args)
 		qualified_spec := transform_qualified_fn_name(decl.module, spec_value)
-		result := t.make_ident(qualified_spec)
-		t.set_node_typ(int(result), expected_source_id)
+		result := t.make_ident_typed(qualified_spec, expected_source_id)
 		return result
 	}
 	return none

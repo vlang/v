@@ -521,8 +521,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id flat.NodeId,
 		}
 		if !target_is_ptr || flat.source_type_shape(source_type).has(.pointer) { return expr }
 		if share_source && t.expr_can_take_address(id) {
-			addr := t.make_prefix(.amp, expr)
-			t.set_node_typ(int(addr), target_type_id)
+			addr := t.make_prefix_typed(.amp, expr, target_type_id)
 			return addr
 		}
 		return t.heap_copy_interface_expr(expr, iface_name_comparison_type_id_3, target_type_id,
@@ -629,8 +628,7 @@ fn (mut t Transformer) convert_interface_expr_to_interface(source_expr flat.Node
 		t.pending_stmts << t.make_interface_as_mismatch_panic(source_typ, source_iface_source_id_2,
 			target_iface_id, matching)
 	}
-	result := t.make_ident(out_name)
-	t.set_node_typ(int(result), target_iface_id)
+	result := t.make_ident_typed(out_name, target_iface_id)
 	return result
 }
 
@@ -991,8 +989,7 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 		// A `mut x T` specialization with `T = &U` has `&&U` storage, while the
 		// scoped expression type is `&U`. Read the pointer value before boxing it.
 		value := t.transform_expr(source_id)
-		deref := t.make_prefix(.mul, value)
-		t.set_node_typ(int(deref), source_type)
+		deref := t.make_prefix_typed(.mul, value, source_type)
 		deref
 	} else if source_is_heaped_amp_child || flat.source_type_shape(source_type).has(.pointer) {
 		source := t.a.nodes[int(source_id)]
@@ -1078,8 +1075,7 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 	mut object_expr := if is_ptr {
 		source
 	} else if share_source_storage && !source_is_pointer_alias && t.expr_can_take_address(source) {
-		addr := t.make_prefix(.amp, source)
-		t.set_node_typ(int(addr), object_type)
+		addr := t.make_prefix_typed(.amp, source, object_type)
 		addr
 	} else {
 		// A pointer alias needs its own boxed slot, even when its pointee is shared.
@@ -1103,8 +1099,7 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 		t.set_node_typ(int(object_expr), object_type)
 	}
 	field_base := if is_ptr || box_array_element {
-		base := t.make_prefix(.mul, object_expr)
-		t.set_node_typ(int(base), concrete_type)
+		base := t.make_prefix_typed(.mul, object_expr, concrete_type)
 		base
 	} else {
 		source
@@ -1325,8 +1320,7 @@ fn (mut t Transformer) transform_interface_method_call(id flat.NodeId, node flat
 		}
 		t.make_selector_op(ident, original_base.value, interface_receiver_type, original_base.op)
 	} else if original_base.kind == .ident {
-		ident := t.make_ident(original_base.value)
-		t.set_node_typ(int(ident), interface_receiver_type)
+		ident := t.make_ident_typed(original_base.value, interface_receiver_type)
 		ident
 	} else if base_node.kind == .selector && base_node.children_count > 0 {
 		t.make_selector_op(t.a.child(&base_node, 0), base_node.value, interface_receiver_type, base_node.op)

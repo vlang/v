@@ -900,8 +900,7 @@ fn (mut t Transformer) try_expand_if_expr_value_for_type(id flat.NodeId, node fl
 
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
-	tmp := t.make_ident(tmp_name)
-	t.set_node_typ(int(tmp), actual_result_type)
+	tmp := t.make_ident_typed(tmp_name, actual_result_type)
 	if borrowed_result { return t.coerce_transformed_expr_to_type(tmp, id, result_type_id) }
 	return tmp
 }
@@ -988,8 +987,7 @@ fn (mut t Transformer) lower_scalar_select(node flat.Node, select_type u32) flat
 		blocks << t.make_block(stmts)
 	}
 	t.pending_stmts << t.make_if(cond, blocks[0], blocks[1])
-	tmp := t.make_ident(tmp_name)
-	t.set_node_typ(int(tmp), select_type)
+	tmp := t.make_ident_typed(tmp_name, select_type)
 	return tmp
 }
 
@@ -2052,16 +2050,7 @@ fn (mut t Transformer) transform_if_guard_condition(node flat.Node) flat.NodeId 
 	}
 	start := t.a.children.len
 	t.a.children << new_children
-	return t.a.add_node(flat.Node{
-		kind:           .decl_assign
-		op:             node.op
-		children_start: start
-		children_count: flat.child_count(new_children.len)
-		pos:            node.pos
-		value:          node.value
-		source_value:   node.source_value
-		typ:            node.typ
-	})
+	return t.rebuild_expr(node, .decl_assign, node.typ, start, flat.child_count(new_children.len))
 }
 
 @[direct_array_access]

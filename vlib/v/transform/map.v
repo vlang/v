@@ -1700,8 +1700,7 @@ fn (mut t Transformer) make_map_get_expr(map_expr flat.NodeId, base_type_id u32,
 		t.make_prefix(.amp, t.make_ident(zero_name)),
 	], flat.source_type_voidptr)
 	cast := t.make_cast(flat.source_type_composition_one(.pointer, clean_value_type), call, flat.source_type_composition_one(.pointer, clean_value_type))
-	result := t.make_prefix(.mul, cast)
-	t.set_node_typ(int(result), clean_value_type)
+	result := t.make_prefix_typed(.mul, cast, clean_value_type)
 	return result
 }
 
@@ -1766,8 +1765,7 @@ fn (mut t Transformer) make_map_lookup(map_expr flat.NodeId, base_type_id u32, k
 		])
 		prelude << t.make_if_with_skip_ownership_drops(missing, initialize, t.make_empty())
 		pointer_type := flat.source_type_composition_one(.pointer, value_type_id)
-		result := t.make_prefix(.mul, t.make_cast(pointer_type, t.make_ident(ptr_name), pointer_type))
-		t.set_node_typ(int(result), value_type_id)
+		result := t.make_prefix_typed(.mul, t.make_cast(pointer_type, t.make_ident(ptr_name), pointer_type), value_type_id)
 		return result
 	}
 	prelude << t.make_decl_assign_typed(zero_name, zero_value, value_type_id)
@@ -1940,8 +1938,7 @@ fn (mut t Transformer) map_index_inner_map_slot(id flat.NodeId) ?flat.NodeId {
 	current_slot := t.make_if(t.make_map_exists_expr(map_expr, info.base_type, lookup_key_name),
 		t.make_block([t.make_expr_stmt(found)]), missing_block)
 	t.set_node_typ(int(current_slot), flat.source_type_voidptr)
-	inner := t.make_prefix(.mul, t.make_cast(flat.source_type_composition_one(.pointer, value_type_source_id), current_slot, flat.source_type_composition_one(.pointer, value_type_source_id)))
-	t.set_node_typ(int(inner), value_type_source_id)
+	inner := t.make_prefix_typed(.mul, t.make_cast(flat.source_type_composition_one(.pointer, value_type_source_id), current_slot, flat.source_type_composition_one(.pointer, value_type_source_id)), value_type_source_id)
 	return inner
 }
 
@@ -2086,8 +2083,7 @@ fn (mut t Transformer) try_lower_map_index_expr(id flat.NodeId, node flat.Node) 
 				map_expr,
 			], flat.source_type_void))
 		}
-		result := t.make_ident(result_name)
-		t.set_node_typ(int(result), value_type_source_id_11)
+		result := t.make_ident_typed(result_name, value_type_source_id_11)
 		return result
 	}
 	return value
@@ -2130,8 +2126,7 @@ fn (mut t Transformer) lower_owned_map_index_move(source_id flat.NodeId, map_exp
 	if !map_type_shape_4.has(.pointer) && !t.expr_can_take_address(source_id) {
 		t.pending_stmts << t.make_expr_stmt(t.make_call_typed('drop_owned', [map_expr], flat.source_type_void))
 	}
-	result := t.make_ident(result_name)
-	t.set_node_typ(int(result), value_type_id)
+	result := t.make_ident_typed(result_name, value_type_id)
 	return result
 }
 
@@ -2540,8 +2535,7 @@ fn (mut t Transformer) append_map_value_drop_before_set(map_expr flat.NodeId, ma
 	result << t.make_decl_assign_typed(ptr_name, ptr, flat.source_type_voidptr)
 	ptr_ident := t.make_ident(ptr_name)
 	old_value_ptr := t.make_cast(flat.source_type_composition_one(.pointer, value_type_name_id), ptr_ident, flat.source_type_composition_one(.pointer, value_type_name_id))
-	old_value := t.make_prefix(.mul, old_value_ptr)
-	t.set_node_typ(int(old_value), value_type_name_id)
+	old_value := t.make_prefix_typed(.mul, old_value_ptr, value_type_name_id)
 	drop_call := t.make_call_typed('drop_owned', [old_value], flat.source_type_void)
 	found := t.make_infix(.ne, ptr_ident, t.a.add(.nil_literal))
 	result << t.make_if_with_skip_ownership_drops(found, t.make_block_skip_scope_drops([t.make_expr_stmt(drop_call)]), t.make_empty())
@@ -3289,14 +3283,12 @@ fn (mut t Transformer) lower_map_index_append_with_info_and_prelude(info MapInde
 			&& t.expr_contains_local_closure_field_cleanup(rhs_id) {
 			// Array lowering sees only the staged identifier. Use the source RHS to
 			// register cleanup for closures copied into the destination array.
-			staged_rhs := t.make_ident(staged_rhs_name)
-			t.set_node_typ(int(staged_rhs), staged_rhs_type)
+			staged_rhs := t.make_ident_typed(staged_rhs_name, staged_rhs_type)
 			t.append_local_closure_initializer_cleanups_for_value(staged_rhs, rhs_id,
 				t.normalize_type_alias(staged_rhs_type), mut result)
 		}
 		if staged_rhs_is_owned {
-			staged_rhs := t.make_ident(staged_rhs_name)
-			t.set_node_typ(int(staged_rhs), staged_rhs_type)
+			staged_rhs := t.make_ident_typed(staged_rhs_name, staged_rhs_type)
 			if t.a.nodes[int(append)].value == 'push_many' {
 				if flat.source_type_shape(t.normalize_type_alias(staged_rhs_type)).has(.array_type) {
 					// The append copied the element bytes; only the old array buffer remains.

@@ -1465,11 +1465,7 @@ fn (mut t Transformer) sql_expr_from_token_for_type(token string, typ_id u32) fl
 		return t.sql_value_call_expr(fn_name, []string{}, typ_id)
 	}
 	if token.starts_with('.') && typ_id != u32(0) {
-		return t.a.add_node(flat.Node{
-			kind:  .enum_val
-			value: '${flat.source_type_name(typ_id)}${token}'
-			typ:   typ_id
-		})
+		return t.add_typed_value(.enum_val, '${flat.source_type_name(typ_id)}${token}', typ_id)
 	}
 	// Without an expected type (a call argument such as `.hhmm24`), keep the parser's
 	// shorthand shape; call lowering resolves it against the parameter type.
@@ -1482,11 +1478,7 @@ fn (mut t Transformer) sql_expr_from_token_for_type(token string, typ_id u32) fl
 	}
 	if typ_id != u32(0) && t.sql_transform_type_is_enum(typ_id) && token.contains('.')
 		&& t.sql_token_root_is_enum_type(token.all_before('.')) {
-		return t.a.add_node(flat.Node{
-			kind:  .enum_val
-			value: token
-			typ:   typ_id
-		})
+		return t.add_typed_value(.enum_val, token, typ_id)
 	}
 	if chain := sql_value_member_chain_parts(token) {
 		return t.sql_value_member_chain_expr(chain, typ_id)
@@ -1964,11 +1956,7 @@ fn (mut t Transformer) sql_operation_kind_expr(op string) flat.NodeId {
 		}
 	}
 
-	return t.a.add_node(flat.Node{
-		kind:  .enum_val
-		value: 'orm.OperationKind.${name}'
-		typ:   flat.source_type_id('orm.OperationKind')
-	})
+	return t.add_typed_value(.enum_val, 'orm.OperationKind.${name}', flat.source_type_id('orm.OperationKind'))
 }
 
 fn (mut t Transformer) sql_join_type_expr(kind string) flat.NodeId {
@@ -1979,11 +1967,7 @@ fn (mut t Transformer) sql_join_type_expr(kind string) flat.NodeId {
 		else { 'inner' }
 	}
 
-	return t.a.add_node(flat.Node{
-		kind:  .enum_val
-		value: 'orm.JoinType.${name}'
-		typ:   flat.source_type_id('orm.JoinType')
-	})
+	return t.add_typed_value(.enum_val, 'orm.JoinType.${name}', flat.source_type_id('orm.JoinType'))
 }
 
 fn (mut t Transformer) sql_table_literal(table SqlTransformTableInfo) flat.NodeId {
@@ -2074,11 +2058,7 @@ fn (mut t Transformer) sql_math_operation_kind_expr(op string) flat.NodeId {
 		else { 'add' }
 	}
 
-	return t.a.add_node(flat.Node{
-		kind:  .enum_val
-		value: 'orm.MathOperationKind.${name}'
-		typ:   flat.source_type_id('orm.MathOperationKind')
-	})
+	return t.add_typed_value(.enum_val, 'orm.MathOperationKind.${name}', flat.source_type_id('orm.MathOperationKind'))
 }
 
 fn (t &Transformer) parse_sql_transform_stmts(tokens []string) ?[]SqlTransformStmt {

@@ -492,8 +492,7 @@ fn (mut t Transformer) preserve_array_comparison_deref(source_id flat.NodeId, tr
 	}
 	source_child_type_shape := flat.source_type_shape(t.node_type(t.a.child(&source, 0)))
 	if !source_child_type_shape.has(.pointer) { return transformed_id }
-	deref := t.make_prefix(.mul, transformed_id)
-	t.set_node_typ(int(deref), array_type_id)
+	deref := t.make_prefix_typed(.mul, transformed_id, array_type_id)
 	return deref
 }
 
@@ -808,10 +807,8 @@ fn (mut t Transformer) transform_infix_interface_ops(_id flat.NodeId, node flat.
 	concrete_pointer := flat.source_type_composition_one(.pointer, concrete_type_source_id)
 	lhs_object := t.make_cast(concrete_pointer, t.make_selector(lhs_value, '_object', flat.source_type_voidptr), concrete_pointer)
 	rhs_object := t.make_cast(concrete_pointer, t.make_selector(rhs_value, '_object', flat.source_type_voidptr), concrete_pointer)
-	lhs_concrete := t.make_prefix(.mul, lhs_object)
-	t.set_node_typ(int(lhs_concrete), concrete_type_source_id)
-	rhs_concrete := t.make_prefix(.mul, rhs_object)
-	t.set_node_typ(int(rhs_concrete), concrete_type_source_id)
+	lhs_concrete := t.make_prefix_typed(.mul, lhs_object, concrete_type_source_id)
+	rhs_concrete := t.make_prefix_typed(.mul, rhs_object, concrete_type_source_id)
 	value_eq := t.make_membership_eq_expr(lhs_concrete, rhs_concrete, concrete_type_source_id)
 	eq := t.make_infix(.logical_and, type_eq, value_eq)
 	if node.op == .ne { return t.make_prefix(.not, eq) }
@@ -1056,8 +1053,7 @@ fn (mut t Transformer) transform_pointer_value_struct_eq(node flat.Node, lhs_id 
 	pending_base := t.pending_stmts.len
 	lhs := if lhs_is_ptr {
 		ptr := t.struct_eq_pointer_operand(t.transform_expr(lhs_id), lhs_type, 'ptr_eq_lhs')
-		value := t.make_prefix(.mul, ptr)
-		t.set_node_typ(int(value), lhs_clean_source_id)
+		value := t.make_prefix_typed(.mul, ptr, lhs_clean_source_id)
 		value
 	} else {
 		// The right operand is a pointer that may be stored in a temp below. Store a
@@ -1066,8 +1062,7 @@ fn (mut t Transformer) transform_pointer_value_struct_eq(node flat.Node, lhs_id 
 	}
 	rhs := if rhs_is_ptr {
 		ptr := t.struct_eq_pointer_operand(t.transform_expr(rhs_id), rhs_type, 'ptr_eq_rhs')
-		value := t.make_prefix(.mul, ptr)
-		t.set_node_typ(int(value), rhs_clean_source_id)
+		value := t.make_prefix_typed(.mul, ptr, rhs_clean_source_id)
 		value
 	} else {
 		t.transform_expr(rhs_id)
@@ -2992,10 +2987,8 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs flat.NodeId, rhs fl
 		clean_ptr_source_id := t.membership_container_type(elem_type_id)
 
 		if t.is_sum_type_name(clean_ptr_source_id) {
-			lhs_value := t.make_prefix(.mul, lhs)
-			t.set_node_typ(int(lhs_value), clean_ptr_source_id)
-			rhs_value := t.make_prefix(.mul, rhs)
-			t.set_node_typ(int(rhs_value), clean_ptr_source_id)
+			lhs_value := t.make_prefix_typed(.mul, lhs, clean_ptr_source_id)
+			rhs_value := t.make_prefix_typed(.mul, rhs, clean_ptr_source_id)
 			return t.make_sum_semantic_eq_expr(lhs_value, rhs_value, clean_ptr_source_id, seen)
 		}
 		return t.make_infix(.eq, lhs, rhs)
@@ -3004,13 +2997,11 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs flat.NodeId, rhs fl
 	if clean != 0 {
 		pointer_type := flat.source_type_composition_one(.pointer, clean)
 		if t.node_type(lhs) == pointer_type {
-			lhs_value := t.make_prefix(.mul, lhs)
-			t.set_node_typ(int(lhs_value), clean)
+			lhs_value := t.make_prefix_typed(.mul, lhs, clean)
 			return t.make_membership_eq_expr_with_seen(lhs_value, rhs, elem_type_id, seen)
 		}
 		if t.node_type(rhs) == pointer_type {
-			rhs_value := t.make_prefix(.mul, rhs)
-			t.set_node_typ(int(rhs_value), clean)
+			rhs_value := t.make_prefix_typed(.mul, rhs, clean)
 			return t.make_membership_eq_expr_with_seen(lhs, rhs_value, elem_type_id, seen)
 		}
 	}
@@ -3424,20 +3415,10 @@ fn (mut t Transformer) build_struct_eq_helper_fn(struct_type_id u32, helper stri
 	saved_pending := t.pending_stmts
 	t.pending_stmts = []flat.NodeId{}
 	ref_type_id := flat.source_type_composition_one(.pointer, struct_type_id)
-	param_a := t.a.add_node(flat.Node{
-		kind:  .param
-		value: '__struct_eq_a'
-		typ:   ref_type_id
-	})
-	param_b := t.a.add_node(flat.Node{
-		kind:  .param
-		value: '__struct_eq_b'
-		typ:   ref_type_id
-	})
-	lhs := t.make_ident('__struct_eq_a')
-	t.set_node_typ(int(lhs), ref_type_id)
-	rhs := t.make_ident('__struct_eq_b')
-	t.set_node_typ(int(rhs), ref_type_id)
+	param_a := t.add_typed_value(.param, '__struct_eq_a', ref_type_id)
+	param_b := t.add_typed_value(.param, '__struct_eq_b', ref_type_id)
+	lhs := t.make_ident_typed('__struct_eq_a', ref_type_id)
+	rhs := t.make_ident_typed('__struct_eq_b', ref_type_id)
 	eq := t.make_struct_fields_eq_expr(lhs, rhs, struct_type_id, []EqualityTypeVisit{}) or {
 		t.pending_stmts = saved_pending
 		return
@@ -3472,21 +3453,11 @@ fn (mut t Transformer) build_sum_eq_helper_fn(clean_sum_id u32, helper string) {
 	if variants.len == 0 { return }
 	saved_pending := t.pending_stmts
 	t.pending_stmts = []flat.NodeId{}
-	param_a := t.a.add_node(flat.Node{
-		kind:  .param
-		value: '__sum_eq_a'
-		typ:   clean_sum_id
-	})
-	param_b := t.a.add_node(flat.Node{
-		kind:  .param
-		value: '__sum_eq_b'
-		typ:   clean_sum_id
-	})
+	param_a := t.add_typed_value(.param, '__sum_eq_a', clean_sum_id)
+	param_b := t.add_typed_value(.param, '__sum_eq_b', clean_sum_id)
 	mut stmts := []flat.NodeId{}
-	lhs_value := t.make_ident('__sum_eq_a')
-	t.set_node_typ(int(lhs_value), clean_sum_id)
-	rhs_value := t.make_ident('__sum_eq_b')
-	t.set_node_typ(int(rhs_value), clean_sum_id)
+	lhs_value := t.make_ident_typed('__sum_eq_a', clean_sum_id)
+	rhs_value := t.make_ident_typed('__sum_eq_b', clean_sum_id)
 	tag_ne := t.make_infix(.ne, t.make_sum_tag_selector(lhs_value, .dot), t.make_sum_tag_selector(rhs_value, .dot))
 	ret_false := t.make_return(t.make_bool_literal(false), flat.source_type_bool)
 	stmts << t.make_if(tag_ne, t.make_block([ret_false]), t.make_empty())
@@ -3636,10 +3607,8 @@ fn (mut t Transformer) make_optional_pointer_payload_eq_expr(lhs flat.NodeId, rh
 	rhs_non_nil := t.make_infix(.ne, rhs, t.a.add(.nil_literal))
 	both_non_nil := t.make_infix(.logical_and, lhs_non_nil, rhs_non_nil)
 	compare_pointees := t.make_infix(.logical_and, t.make_prefix(.not, t.make_ident(result_name)), both_non_nil)
-	lhs_value := t.make_prefix(.mul, lhs)
-	t.set_node_typ(int(lhs_value), pointee_type_id)
-	rhs_value := t.make_prefix(.mul, rhs)
-	t.set_node_typ(int(rhs_value), pointee_type_id)
+	lhs_value := t.make_prefix_typed(.mul, lhs, pointee_type_id)
+	rhs_value := t.make_prefix_typed(.mul, rhs, pointee_type_id)
 	pending_start := t.pending_stmts.len
 	pointee_eq := t.make_membership_eq_expr_with_seen(lhs_value, rhs_value, pointee_type_id, seen)
 	mut body_stmts := t.take_pending_since(pending_start)
@@ -4445,11 +4414,7 @@ fn (mut t Transformer) transform_enum_shorthand(id flat.NodeId, node flat.Node, 
 	if fields := t.enum_types[resolved_enum] {
 		for f in fields {
 			if f == short_name {
-				return t.a.add_node(flat.Node{
-					kind:  .enum_val
-					value: '${flat.source_type_name(resolved_enum_source_id)}.${short_name}'
-					typ:   resolved_enum_source_id
-				})
+				return t.add_typed_value(.enum_val, '${flat.source_type_name(resolved_enum_source_id)}.${short_name}', resolved_enum_source_id)
 			}
 		}
 	}
@@ -4666,37 +4631,21 @@ pub fn (mut t Transformer) make_postfix(expr flat.NodeId, op flat.Op) flat.NodeI
 
 // make_struct_init builds make struct init data for transform.
 pub fn (mut t Transformer) make_struct_init(name_id u32) flat.NodeId {
-	return t.a.add_node(flat.Node{
-		kind:         .struct_init
-		source_value: name_id
-		typ:          name_id
-	})
+	return t.add_type_operand(.struct_init, name_id, name_id)
 }
 
 // make_array_init builds make array init data for transform.
 pub fn (mut t Transformer) make_array_init(elem_type_id u32) flat.NodeId {
-	return t.a.add_node(flat.Node{
-		kind:         .array_init
-		source_value: elem_type_id
-		typ:          flat.source_type_composition_one(.array, elem_type_id)
-	})
+	return t.add_type_operand(.array_init, elem_type_id, flat.source_type_composition_one(.array, elem_type_id))
 }
 
 fn (mut t Transformer) make_fixed_array_init(fixed_type_id u32) flat.NodeId {
-	return t.a.add_node(flat.Node{
-		kind:         .array_init
-		source_value: fixed_type_id
-		typ:          fixed_type_id
-	})
+	return t.add_type_operand(.array_init, fixed_type_id, fixed_type_id)
 }
 
 // make_map_init builds make map init data for transform.
 pub fn (mut t Transformer) make_map_init(map_type_id u32) flat.NodeId {
-	return t.a.add_node(flat.Node{
-		kind:         .map_init
-		source_value: map_type_id
-		typ:          map_type_id
-	})
+	return t.add_type_operand(.map_init, map_type_id, map_type_id)
 }
 
 // make_string_literal creates literal text without interpreting interpolation syntax.
@@ -4715,11 +4664,7 @@ pub fn (mut t Transformer) make_int_literal(value int) flat.NodeId {
 
 // make_int_literal_typed creates an integer literal node with the given source type ID.
 pub fn (mut t Transformer) make_int_literal_typed(value string, typ_id u32) flat.NodeId {
-	return t.a.add_node(flat.Node{
-		kind:  .int_literal
-		value: value
-		typ:   typ_id
-	})
+	return t.add_typed_value(.int_literal, value, typ_id)
 }
 
 // make_float_literal builds make float literal data for transform.
@@ -4729,11 +4674,7 @@ pub fn (mut t Transformer) make_float_literal(value string) flat.NodeId {
 
 // make_float_literal_typed creates a floating-point literal node with the given source type ID.
 pub fn (mut t Transformer) make_float_literal_typed(value string, typ_id u32) flat.NodeId {
-	return t.a.add_node(flat.Node{
-		kind:  .float_literal
-		value: value
-		typ:   typ_id
-	})
+	return t.add_typed_value(.float_literal, value, typ_id)
 }
 
 // make_bool_literal builds make bool literal data for transform.
@@ -4743,11 +4684,7 @@ pub fn (mut t Transformer) make_bool_literal(value bool) flat.NodeId {
 
 // make_sizeof_type builds make sizeof type data for transform.
 pub fn (mut t Transformer) make_sizeof_type(type_name_id u32) flat.NodeId {
-	return t.a.add_node(flat.Node{
-		kind:         .sizeof_expr
-		source_value: type_name_id
-		typ:          flat.source_type_uint
-	})
+	return t.add_type_operand(.sizeof_expr, type_name_id, flat.source_type_uint)
 }
 
 // is_fixed_array_type reports whether a v-type string denotes a fixed array

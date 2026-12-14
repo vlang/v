@@ -501,8 +501,7 @@ fn (mut t Transformer) transform_for_in_container_value(container_id flat.NodeId
 	if value_type_source_id := t.for_in_mut_pointer_alias_value_type(container_id) {
 		// `mut values Alias` carries an ABI slot even when Alias hides the
 		// container pointer and the parameter has no explicit-pointer marker.
-		value := t.make_prefix(.mul, t.transform_expr(container_id))
-		t.set_node_typ(int(value), value_type_source_id)
+		value := t.make_prefix_typed(.mul, t.transform_expr(container_id), value_type_source_id)
 		return value
 	}
 	return t.transform_expr(container_id)
@@ -667,8 +666,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id flat.NodeId, node flat.Node) []fl
 		if !t.guard_value_needs_heap_storage(binding.value, binding_type_source_id) { continue }
 		name := t.new_temp('for_value')
 		t.set_var_type(name, binding_type_source_id)
-		backend_binding := t.make_ident(name)
-		t.set_node_typ(int(backend_binding), binding_type_source_id)
+		backend_binding := t.make_ident_typed(name, binding_type_source_id)
 		binding_names[binding.value] = name
 		binding_types[binding.value] = binding_type_source_id
 		if binding_id == key_id {

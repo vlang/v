@@ -12677,8 +12677,7 @@ fn (mut t Transformer) heap_fixed_array_view_params(fn_node flat.Node, param_typ
 			t.fixed_array_param_values[abi_name] = true
 			t.fixed_array_param_values.delete(param.value_text())
 		}
-		rhs := t.make_ident(abi_name)
-		t.set_node_typ(int(rhs), typ_source_id)
+		rhs := t.make_ident_typed(abi_name, typ_source_id)
 		decl := t.make_decl_assign_typed(param.value_text(), rhs, typ_source_id)
 		entry_stmts << t.heap_escaping_source_decl(t.a.nodes[int(decl)], param.value_text(), typ_source_id, param_raw_typ_source_id)
 	}
@@ -13218,20 +13217,16 @@ fn (mut t Transformer) mut_optional_view_store(param MutOptionalViewParam, value
 	if !t.is_optional_type_name(value_type) {
 		tmp_name := t.new_temp('mut_optional_value')
 		t.pending_stmts << t.make_decl_assign_typed(tmp_name, value, param.payload)
-		tmp := t.make_ident(tmp_name)
-		t.set_node_typ(int(tmp), param.payload)
-		tmp_addr := t.make_prefix(.amp, tmp)
-		t.set_node_typ(int(tmp_addr), payload_ptr_type)
+		tmp := t.make_ident_typed(tmp_name, param.payload)
+		tmp_addr := t.make_prefix_typed(.amp, tmp, payload_ptr_type)
 		dup := t.make_memdup_call_for_type(tmp_addr, param.payload)
 		return t.make_optional_some(t.make_cast(payload_ptr_type, dup, payload_ptr_type), param.storage)
 	}
 	tmp_name := t.new_temp('mut_optional_value')
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, value, param.view)
-	tmp := t.make_ident(tmp_name)
-	t.set_node_typ(int(tmp), param.view)
+	tmp := t.make_ident_typed(tmp_name, param.view)
 	pending_start := t.pending_stmts.len
-	payload_addr := t.make_prefix(.amp, t.make_selector(tmp, 'value', param.payload))
-	t.set_node_typ(int(payload_addr), payload_ptr_type)
+	payload_addr := t.make_prefix_typed(.amp, t.make_selector(tmp, 'value', param.payload), payload_ptr_type)
 	dup := t.make_memdup_call_for_type(payload_addr, param.payload)
 	return t.make_optional_conversion(tmp, t.make_cast(payload_ptr_type, dup, payload_ptr_type), param.storage, pending_start)
 }
@@ -13505,16 +13500,7 @@ fn (mut t Transformer) transform_labeled_loop(label string, loop_id flat.NodeId,
 	}
 	start := t.a.children.len
 	t.a.children << children
-	new_loop := t.a.add_node(flat.Node{
-		kind:           loop_node.kind
-		op:             loop_node.op
-		children_start: start
-		children_count: flat.child_count(children.len)
-		pos:            loop_node.pos
-		source_value:   loop_node.source_value
-		value:          loop_node.value
-		typ:            loop_node.typ
-	})
+	new_loop := t.rebuild_expr(loop_node, loop_node.kind, loop_node.typ, start, flat.child_count(children.len))
 	mut result := []flat.NodeId{}
 	result << t.a.add_val(.label_stmt, label)
 	transformed_loop := t.transform_stmt(new_loop)
@@ -14046,8 +14032,7 @@ fn (mut t Transformer) dump_value_string(expr flat.NodeId, typ_id u32) flat.Node
 
 	saved := t.pending_stmts.clone()
 	t.pending_stmts.clear()
-	value := t.make_prefix(.mul, t.make_ident(ptr_name))
-	t.set_node_typ(int(value), elem_type)
+	value := t.make_prefix_typed(.mul, t.make_ident(ptr_name), elem_type)
 	value_text := t.dump_value_string(value, elem_type)
 	mut then_body := []flat.NodeId{}
 	t.drain_pending(mut then_body)
@@ -14669,8 +14654,7 @@ fn (mut t Transformer) transform_pointer_optional_unwrap_lvalue(id flat.NodeId) 
 
 	if value_type_source_id == 0 || value_type_source_id == flat.source_type_void { return none }
 	source := t.stable_transformed_expr_for_reuse(t.transform_expr(source_id), source_type, 'opt_lvalue')
-	wrapper := t.make_prefix(.mul, source)
-	t.set_node_typ(int(wrapper), optional_type_source_id)
+	wrapper := t.make_prefix_typed(.mul, source, optional_type_source_id)
 	err_expr := t.result_error_expr(wrapper)
 	not_ok := t.make_prefix(.not, t.make_selector(wrapper, 'ok', flat.source_type_bool))
 	body_id := t.a.child(&node, 1)
@@ -14743,16 +14727,7 @@ pub fn (mut t Transformer) transform_lvalue(id flat.NodeId) flat.NodeId {
 			}
 			start := t.a.children.len
 			t.a.children << new_children
-			return t.a.add_node(flat.Node{
-				kind:           .selector
-				op:             node.op
-				children_start: start
-				children_count: flat.child_count(new_children.len)
-				pos:            node.pos
-				source_value:   node.source_value
-				value:          node.value
-				typ:            node.typ
-			})
+			return t.rebuild_expr(node, .selector, node.typ, start, flat.child_count(new_children.len))
 		}
 		.index {
 			if node.children_count == 0 { return id }
@@ -14771,16 +14746,7 @@ pub fn (mut t Transformer) transform_lvalue(id flat.NodeId) flat.NodeId {
 			}
 			start := t.a.children.len
 			t.a.children << new_children
-			return t.a.add_node(flat.Node{
-				kind:           .index
-				op:             node.op
-				children_start: start
-				children_count: flat.child_count(new_children.len)
-				pos:            node.pos
-				source_value:   node.source_value
-				value:          node.value
-				typ:            node.typ
-			})
+			return t.rebuild_expr(node, .index, node.typ, start, flat.child_count(new_children.len))
 		}
 		.prefix {
 			if node.op == .mul && node.children_count > 0 {
@@ -14807,16 +14773,7 @@ pub fn (mut t Transformer) transform_lvalue(id flat.NodeId) flat.NodeId {
 				}
 				start := t.a.children.len
 				t.a.children << child
-				return t.a.add_node(flat.Node{
-					kind:           .prefix
-					op:             node.op
-					children_start: start
-					children_count: 1
-					pos:            node.pos
-					source_value:   node.source_value
-					value:          node.value
-					typ:            node.typ
-				})
+				return t.rebuild_expr(node, .prefix, node.typ, start, 1)
 			}
 			return t.transform_expr(id)
 		}
@@ -14826,16 +14783,7 @@ pub fn (mut t Transformer) transform_lvalue(id flat.NodeId) flat.NodeId {
 			if t.inplace_lvalue_rewrites && t.rewrite_one_child_in_place(id, child) { return id }
 			start := t.a.children.len
 			t.a.children << child
-			return t.a.add_node(flat.Node{
-				kind:           .paren
-				op:             node.op
-				children_start: start
-				children_count: 1
-				pos:            node.pos
-				source_value:   node.source_value
-				value:          node.value
-				typ:            node.typ
-			})
+			return t.rebuild_expr(node, .paren, node.typ, start, 1)
 		}
 		.call {
 			if node.children_count > 0 {
@@ -14917,16 +14865,7 @@ fn (mut t Transformer) transform_return_stmt(id flat.NodeId, node flat.Node) []f
 	if t.rewrite_children_in_place(id, new_children) { return t.with_pending_before(id) }
 	start := t.a.children.len
 	t.a.children << new_children
-	new_id := t.a.add_node(flat.Node{
-		kind:           .return_stmt
-		op:             node.op
-		children_start: start
-		children_count: node.children_count
-		pos:            node.pos
-		source_value:   node.source_value
-		value:          node.value
-		typ:            node.typ
-	})
+	new_id := t.rebuild_expr(node, .return_stmt, node.typ, start, node.children_count)
 	t.mark_transformed_return(new_id, source_return_id)
 	return t.with_pending_before(new_id)
 }
@@ -15304,18 +15243,19 @@ fn (mut t Transformer) rewrite_escaping_interface_box_tail_child(node flat.Node,
 fn (mut t Transformer) copy_node_with_children(node flat.Node, children []flat.NodeId) flat.NodeId {
 	start := t.a.children.len
 	t.a.children << children
-	return t.a.add_node(flat.Node{
-		kind:           node.kind
-		op:             node.op
-		pos:            node.pos
-		source_value:   node.source_value
-		value:          node.value
-		typ:            node.typ
-		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
-		is_mut:         node.is_mut
-		children_start: start
-		children_count: flat.child_count(children.len)
-	})
+	mut copy := node
+	copy.flags = 0
+	return t.add_clone(copy, start, flat.child_count(children.len))
+}
+
+fn (mut t Transformer) add_clone(node flat.Node, start int, count int) flat.NodeId {
+	mut copy := node
+	copy.children_start = start
+	copy.children_count = count
+	if node.payload != 0 {
+		copy.payload = node.clone_owned().payload
+	}
+	return t.a.add_node(copy)
 }
 
 fn return_expr_node_can_hold_escaping_interface_box(node flat.Node) bool {
@@ -16159,16 +16099,7 @@ fn (mut t Transformer) transform_detached_spawn_stmt(stmt flat.Node, spawn_id fl
 	}
 	start := t.a.children.len
 	t.a.children << value
-	new_id := t.a.add_node(flat.Node{
-		kind:           .expr_stmt
-		op:             stmt.op
-		children_start: start
-		children_count: 1
-		pos:            stmt.pos
-		source_value:   stmt.source_value
-		value:          stmt.value
-		typ:            stmt.typ
-	})
+	new_id := t.rebuild_expr(stmt, .expr_stmt, stmt.typ, start, 1)
 	return t.with_pending_before(new_id)
 }
 
@@ -16446,16 +16377,14 @@ fn (mut t Transformer) fn_value_self_capture_refresh_stmt(node flat.Node, new_ch
 	fn_type_source_id := t.var_type(lhs.value_text())
 
 	if fn_type_source_id == 0 { return none }
-	closure_value := t.make_ident(lhs.value_text())
-	t.set_node_typ(int(closure_value), fn_type_source_id)
+	closure_value := t.make_ident_typed(lhs.value_text(), fn_type_source_id)
 	closure_ptr := t.make_cast(flat.source_type_voidptr, closure_value, flat.source_type_voidptr)
 	context_data := t.make_call_typed(t.tc.closure_runtime_name('closure.closure_data'), [closure_ptr], flat.source_type_voidptr)
 	t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_data'))
 	context_ptr_type := flat.source_type_composition_one(.pointer, context_type)
 	context_ptr := t.make_cast(context_ptr_type, context_data, context_ptr_type)
 	context_field := t.make_selector_op(context_ptr, lhs.value_text(), fn_type_source_id, .arrow)
-	refresh_value := t.make_ident(lhs.value_text())
-	t.set_node_typ(int(refresh_value), fn_type_source_id)
+	refresh_value := t.make_ident_typed(lhs.value_text(), fn_type_source_id)
 	return t.make_assign(context_field, refresh_value)
 }
 
@@ -16878,16 +16807,7 @@ fn (mut t Transformer) lower_optional_selector_lvalue(id flat.NodeId) ?(flat.Nod
 	}
 	start := t.a.children.len
 	t.a.children << new_children
-	lowered := t.a.add_node(flat.Node{
-		kind:           .selector
-		op:             node.op
-		children_start: start
-		children_count: flat.child_count(new_children.len)
-		pos:            node.pos
-		source_value:   node.source_value
-		value:          node.value
-		typ:            node.typ
-	})
+	lowered := t.rebuild_expr(node, .selector, node.typ, start, flat.child_count(new_children.len))
 	return lowered, guard_source, guard_body, guard_mode
 }
 
@@ -17311,8 +17231,7 @@ fn (mut t Transformer) build_interface_field_assign_chain(base_ptr flat.NodeId, 
 	impl_base := t.normalize_type_alias(impl_id)
 	alias_is_pointer := !flat.source_type_shape(impl_id).has(.pointer) && flat.source_type_shape(impl_base).has(.pointer)
 	field_base := if alias_is_pointer {
-		alias_value := t.make_prefix(.mul, object_ptr)
-		t.set_node_typ(int(alias_value), impl_id)
+		alias_value := t.make_prefix_typed(.mul, object_ptr, impl_id)
 		alias_value
 	} else {
 		object_ptr
@@ -17349,8 +17268,7 @@ fn (mut t Transformer) lower_interface_field_selector(base flat.NodeId, base_typ
 	t.set_node_typ(int(fallback), flat.source_type_composition_one(.pointer, field_type_id))
 	field_ptr := t.build_interface_field_selector_chain(base, base_type_id, iface_name_id, impl_index,
 		field, field_type_id, fallback, true, 0)
-	value := t.make_prefix(.mul, field_ptr)
-	t.set_node_typ(int(value), field_type_id)
+	value := t.make_prefix_typed(.mul, field_ptr, field_type_id)
 	return value
 }
 
@@ -17377,8 +17295,7 @@ fn (mut t Transformer) build_interface_field_selector_chain(base flat.NodeId, ba
 	impl_base := t.normalize_type_alias(impl_id)
 	alias_is_pointer := !flat.source_type_shape(impl_id).has(.pointer) && flat.source_type_shape(impl_base).has(.pointer)
 	field_base := if alias_is_pointer {
-		alias_value := t.make_prefix(.mul, object_ptr)
-		t.set_node_typ(int(alias_value), impl_id)
+		alias_value := t.make_prefix_typed(.mul, object_ptr, impl_id)
 		cond = t.make_infix(.logical_and, cond,
 			t.make_infix(.ne, alias_value, t.a.add(.nil_literal)))
 		alias_value
@@ -17775,8 +17692,7 @@ fn (mut t Transformer) transform_expr_for_type(id flat.NodeId, target_type_id u3
 			if t.is_fn_pointer_type_name(t.normalize_type_alias(payload_type_source_id_2)) {
 				if fn_name := t.resolved_ident_fn_value(id, node.value_text()) {
 					t.mark_fn_used_name(fn_name)
-					value := t.make_ident(fn_name)
-					t.set_node_typ(int(value), payload_type_source_id_2)
+					value := t.make_ident_typed(fn_name, payload_type_source_id_2)
 					return t.make_optional_some(value, optional_target_source_id_2)
 				}
 			}
@@ -17790,8 +17706,7 @@ fn (mut t Transformer) transform_expr_for_type(id flat.NodeId, target_type_id u3
 		if node.kind == .ident && t.is_fn_pointer_type_name(t.normalize_type_alias(target_type_id)) {
 			if fn_name := t.resolved_ident_fn_value(id, node.value_text()) {
 				t.mark_fn_used_name(fn_name)
-				value := t.make_ident(fn_name)
-				t.set_node_typ(int(value), target_type_id)
+				value := t.make_ident_typed(fn_name, target_type_id)
 				return value
 			}
 		}
@@ -17936,8 +17851,7 @@ fn (mut t Transformer) transform_expr_for_type(id flat.NodeId, target_type_id u3
 			// pre-specialization checker type coerce the pointer back to `U`.
 			value := t.transform_struct_init(id, node)
 			if !flat.source_type_shape(t.node_type(value)).has(.pointer) {
-				address := t.make_prefix(.amp, value)
-				t.set_node_typ(int(address), target_type_id)
+				address := t.make_prefix_typed(.amp, value, target_type_id)
 				return address
 			}
 			t.set_node_typ(int(value), target_type_id)
@@ -18075,8 +17989,7 @@ fn (mut t Transformer) pointer_storage_expr_for_value_target(id flat.NodeId, tar
 		|| t.normalize_type_alias(flat.source_type_syntax(storage_type_source_id).raw_base()) != t.normalize_type_alias(target_type_id) {
 		return none
 	}
-	value := t.make_ident(source.value_text())
-	t.set_node_typ(int(value), storage_type_source_id)
+	value := t.make_ident_typed(source.value_text(), storage_type_source_id)
 	return value
 }
 
@@ -18261,8 +18174,7 @@ fn (mut t Transformer) transform_block_expr_for_type_in_own_scope(id flat.NodeId
 			t.set_node_value(int(unsafe_body), node.value_text())
 			t.pending_stmts << t.make_staging_value_decl(tmp_name, target_type_id)
 			t.pending_stmts << unsafe_body
-			tmp := t.make_ident(tmp_name)
-			t.set_node_typ(int(tmp), target_type_id)
+			tmp := t.make_ident_typed(tmp_name, target_type_id)
 			return tmp
 		}
 	} else {
@@ -18314,8 +18226,7 @@ fn (mut t Transformer) transform_match_expr_for_type(_id flat.NodeId, node flat.
 
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
-	tmp := t.make_ident(tmp_name)
-	t.set_node_typ(int(tmp), actual_result_type)
+	tmp := t.make_ident_typed(tmp_name, actual_result_type)
 	if common_value_type != 0 && actual_result_type == common_value_type {
 		return t.wrap_sum_value_for_storage(tmp, target_type_id)
 	}
@@ -18485,8 +18396,7 @@ fn (mut t Transformer) coerce_transformed_expr_to_type(expr flat.NodeId, source_
 			payload_type_shape_3 := flat.source_type_shape(payload_type_source_id)
 			value := if payload_type_shape_3.has(.pointer) && !expr_shape.has(.pointer) {
 				if source.kind == .struct_init {
-					addr := t.make_prefix(.amp, expr)
-					t.set_node_typ(int(addr), payload_type_source_id)
+					addr := t.make_prefix_typed(.amp, expr, payload_type_source_id)
 					addr
 				} else {
 					t.coerce_transformed_expr_to_type(expr, source_id, payload_type_source_id)
@@ -18506,14 +18416,12 @@ fn (mut t Transformer) coerce_transformed_expr_to_type(expr flat.NodeId, source_
 		if clean_expr_type_shape.has(.map_type) {
 			if expr_shape.has(.pointer) { return expr }
 			if t.expr_can_take_address(expr) {
-				addr := t.make_prefix(.amp, expr)
-				t.set_node_typ(int(addr), target_id)
+				addr := t.make_prefix_typed(.amp, expr, target_id)
 				return addr
 			}
 			tmp_name := t.new_temp('addr')
 			t.pending_stmts << t.make_decl_assign_typed(tmp_name, expr, clean_expr_type_source_id)
-			addr := t.make_prefix(.amp, t.make_ident(tmp_name))
-			t.set_node_typ(int(addr), target_id)
+			addr := t.make_prefix_typed(.amp, t.make_ident(tmp_name), target_id)
 			return addr
 		}
 	}
@@ -18565,8 +18473,7 @@ fn (mut t Transformer) coerce_transformed_expr_to_type(expr flat.NodeId, source_
 			if t.resolve_sum_name(t.trim_pointer_type(expr_type_id)) == t.resolve_sum_name(target_value_type_source_id) {
 				if expr_shape.has(.pointer) { return expr }
 				if t.expr_can_take_address(expr) {
-					addr := t.make_prefix(.amp, expr)
-					t.set_node_typ(int(addr), target_id)
+					addr := t.make_prefix_typed(.amp, expr, target_id)
 					return addr
 				}
 				return t.heap_value(expr, target_value_type_source_id)
@@ -18585,14 +18492,12 @@ fn (mut t Transformer) coerce_transformed_expr_to_type(expr flat.NodeId, source_
 			|| t.type_alias_targets_type(target_syntax.raw_base(), expr_value_type) {
 			if expr_shape.has(.pointer) { return expr }
 			if t.expr_can_take_address(expr) {
-				addr := t.make_prefix(.amp, expr)
-				t.set_node_typ(int(addr), target_id)
+				addr := t.make_prefix_typed(.amp, expr, target_id)
 				return addr
 			}
 			tmp_name := t.new_temp('addr')
 			t.pending_stmts << t.make_decl_assign_typed(tmp_name, expr, expr_value_type)
-			addr := t.make_prefix(.amp, t.make_ident(tmp_name))
-			t.set_node_typ(int(addr), target_id)
+			addr := t.make_prefix_typed(.amp, t.make_ident(tmp_name), target_id)
 			return addr
 		}
 		return expr
@@ -18607,8 +18512,7 @@ fn (mut t Transformer) coerce_transformed_expr_to_type(expr flat.NodeId, source_
 
 		if expr_value_type_comparison_type_id == target_comparison_type_id_2 || t.type_alias_targets_type(expr_syntax.raw_base(), target_comparison_type_id_2) {
 			if nil_value := t.nil_pointer_address_value(expr, target_id) { return nil_value }
-			deref := t.make_prefix(.mul, expr)
-			t.set_node_typ(int(deref), target_id)
+			deref := t.make_prefix_typed(.mul, expr, target_id)
 			return deref
 		}
 	}
@@ -19320,8 +19224,7 @@ fn (mut t Transformer) transform_decl_assign_stmt(id flat.NodeId, node flat.Node
 		if i == 0 || (node.children_count > 2 && i > 1) {
 			child := t.a.node(t.a.child(&node, i))
 			if i == 0 && multi_match_decl_type_source_id != 0 && child.kind == .ident {
-				lhs := t.make_ident(child.value_text())
-				t.set_node_typ(int(lhs), multi_match_decl_type_source_id)
+				lhs := t.make_ident_typed(child.value_text(), multi_match_decl_type_source_id)
 				new_children << lhs
 			} else if source_single_decl && child.kind == .ident {
 				new_lhs := t.a.add_node(child)
@@ -20073,8 +19976,7 @@ fn (mut t Transformer) try_expand_plain_multi_assign(node flat.Node) ?[]flat.Nod
 		if lhs.kind == .ident {
 			if view_param := t.mut_optional_view_param(lhs.value_text()) {
 				// See try_lower_mut_optional_view_assign.
-				tmp := t.make_ident(tmp_names[i])
-				t.set_node_typ(int(tmp), view_param.view)
+				tmp := t.make_ident_typed(tmp_names[i], view_param.view)
 				stored := t.mut_optional_view_store(view_param, tmp, view_param.view)
 				t.drain_pending(mut result)
 				result << t.make_assign(t.mut_optional_view_storage(view_param), stored)
@@ -21024,16 +20926,7 @@ fn (mut t Transformer) transform_expr_stmt(id flat.NodeId, node flat.Node) []fla
 	if t.rewrite_one_child_in_place(id, new_child) { return t.with_pending_before(id) }
 	start := t.a.children.len
 	t.a.children << new_child
-	new_id := t.a.add_node(flat.Node{
-		kind:           .expr_stmt
-		op:             node.op
-		children_start: start
-		children_count: 1
-		pos:            node.pos
-		source_value:   node.source_value
-		value:          node.value
-		typ:            node.typ
-	})
+	new_id := t.rebuild_expr(node, .expr_stmt, node.typ, start, 1)
 	return t.with_pending_before(new_id)
 }
 
@@ -22112,16 +22005,7 @@ fn (mut t Transformer) transform_lock_node(id flat.NodeId, node flat.Node) flat.
 	}
 	start := t.a.children.len
 	t.a.children << children
-	return t.a.add_node(flat.Node{
-		kind:           .lock_expr
-		source_value:   node.source_value
-		value:          node.value
-		typ:            lock_typ
-		op:             node.op
-		children_start: start
-		children_count: flat.child_count(children.len)
-		pos:            node.pos
-	})
+	return t.rebuild_expr(node, .lock_expr, lock_typ, start, flat.child_count(children.len))
 }
 
 // transform_if_stmt transforms transform if stmt data for transform.
@@ -22335,8 +22219,7 @@ fn (mut t Transformer) transform_select_branch(id flat.NodeId, order_cases bool)
 				t.clear_heaped_local_binding(bound_name)
 				if t.guard_value_needs_heap_storage(bound_name, recv_type) {
 					recv_name := t.new_temp('select_recv')
-					recv_lhs := t.make_ident(recv_name)
-					t.set_node_typ(int(recv_lhs), recv_type)
+					recv_lhs := t.make_ident_typed(recv_name, recv_type)
 					t.set_var_type(recv_name, recv_type)
 					children[0] = recv_lhs
 					children << t.make_guard_value_decls(bound_name, t.make_ident(recv_name), recv_type)
@@ -22749,16 +22632,7 @@ fn (mut t Transformer) transform_children_expr(id flat.NodeId, node flat.Node) f
 	if t.rewrite_children_in_place(id, new_children) { return id }
 	start := t.a.children.len
 	t.a.children << new_children
-	return t.a.add_node(flat.Node{
-		kind:           node.kind
-		op:             node.op
-		children_start: start
-		children_count: flat.child_count(new_children.len)
-		pos:            node.pos
-		source_value:   node.source_value
-		value:          node.value
-		typ:            node.typ
-	})
+	return t.rebuild_expr(node, node.kind, node.typ, start, flat.child_count(new_children.len))
 }
 
 fn (mut t Transformer) transform_channel_send_value(value_id flat.NodeId) flat.NodeId {
@@ -22991,16 +22865,7 @@ fn (mut t Transformer) transform_infix_expr(id flat.NodeId, node flat.Node) flat
 		start := t.a.children.len
 		t.a.children << new_lhs
 		t.a.children << new_rhs
-		new_id := t.a.add_node(flat.Node{
-			kind:           .infix
-			op:             node.op
-			children_start: start
-			children_count: 2
-			pos:            node.pos
-			source_value:   node.source_value
-			value:          node.value
-			typ:            node.typ
-		})
+		new_id := t.rebuild_expr(node, .infix, node.typ, start, 2)
 		t.annotate_left_shift(new_id)
 		return new_id
 	}
@@ -23081,16 +22946,7 @@ fn (mut t Transformer) transform_infix_expr(id flat.NodeId, node flat.Node) flat
 			start := t.a.children.len
 			t.a.children << new_lhs
 			t.a.children << new_rhs
-			new_id := t.a.add_node(flat.Node{
-				kind:           .infix
-				op:             node.op
-				children_start: start
-				children_count: 2
-				pos:            node.pos
-				source_value:   node.source_value
-				value:          node.value
-				typ:            node.typ
-			})
+			new_id := t.rebuild_expr(node, .infix, node.typ, start, 2)
 			return t.transform_infix_expr(new_id, t.a.nodes[int(new_id)])
 		}
 	}
@@ -23150,16 +23006,7 @@ fn (mut t Transformer) transform_infix_expr(id flat.NodeId, node flat.Node) flat
 	start := t.a.children.len
 	t.a.children << new_lhs
 	t.a.children << new_rhs
-	return t.a.add_node(flat.Node{
-		kind:           .infix
-		op:             node.op
-		children_start: start
-		children_count: 2
-		pos:            node.pos
-		source_value:   node.source_value
-		value:          node.value
-		typ:            node.typ
-	})
+	return t.rebuild_expr(node, .infix, node.typ, start, 2)
 }
 
 // Checked scalar arithmetic uses the common infix lowering path. Alias
@@ -23607,16 +23454,7 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 				for i in 1 .. recv_fn.children_count {
 					t.a.children << t.a.child(&recv_fn, i)
 				}
-				new_fn_id = t.a.add_node(flat.Node{
-					kind:           .selector
-					op:             recv_fn.op
-					source_value:   recv_fn.source_value
-					value:          recv_fn.value
-					typ:            recv_fn.typ
-					children_start: sel_start
-					children_count: recv_fn.children_count
-					pos:            recv_fn.pos
-				})
+				new_fn_id = t.rebuild_expr(recv_fn, .selector, recv_fn.typ, sel_start, recv_fn.children_count)
 				if generic_callee {
 					generic_start := t.a.children.len
 					t.a.children << new_fn_id
@@ -23703,16 +23541,7 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 				call_start := t.a.children.len
 				t.a.children << new_fn_id
 				t.a.children << new_args
-				new_call_id := t.a.add_node(flat.Node{
-					kind:           .call
-					op:             node.op
-					source_value:   node.source_value
-					value:          node.value
-					typ:            node.typ
-					children_start: call_start
-					children_count: node.children_count
-					pos:            node.pos
-				})
+				new_call_id := t.rebuild_expr(node, .call, node.typ, call_start, node.children_count)
 				if !isnil(t.tc) {
 					if resolved := t.tc.resolved_call_name(id) {
 						t.set_generated_resolved_call(new_call_id, resolved)
@@ -24272,16 +24101,7 @@ fn (mut t Transformer) transform_index_storage(id flat.NodeId, node flat.Node) f
 	}
 	start := t.a.children.len
 	t.a.children << new_children
-	new_id := t.a.add_node(flat.Node{
-		kind:           .index
-		op:             node.op
-		children_start: start
-		children_count: node.children_count
-		pos:            node.pos
-		source_value:   node.source_value
-		value:          node.value
-		typ:            index_typ
-	})
+	new_id := t.rebuild_expr(node, .index, index_typ, start, node.children_count)
 	return t.lower_owned_array_index_move(id, new_id)
 }
 
@@ -24396,8 +24216,7 @@ fn (mut t Transformer) lower_owned_array_index_move(source_id flat.NodeId, index
 			array_value,
 		], flat.source_type_void))
 	}
-	result := t.make_ident(result_name)
-	t.set_node_typ(int(result), elem_type_source_id)
+	result := t.make_ident_typed(result_name, elem_type_source_id)
 	return result
 }
 
@@ -24938,15 +24757,10 @@ fn (mut t Transformer) owned_method_receiver_clone_helper(site flat.NodeId, typ_
 	t.set_cur_fn_ret_type(typ_id)
 	param_name := '__method_receiver'
 	param_type := 'voidptr'
-	param := t.a.add_node(flat.Node{
-		kind:  .param
-		value: param_name
-		typ:   flat.source_type_id(param_type)
-	})
+	param := t.add_typed_value(.param, param_name, flat.source_type_id(param_type))
 	t.set_var_type(param_name, flat.source_type_id(param_type))
 	typed_pointer := t.make_cast(flat.source_type_composition_one(.pointer, typ_id), t.make_ident(param_name), flat.source_type_composition_one(.pointer, typ_id))
-	source := t.make_prefix(.mul, typed_pointer)
-	t.set_node_typ(int(source), typ_id)
+	source := t.make_prefix_typed(.mul, typed_pointer, typ_id)
 	cloned := t.make_compiler_default_clone_value(source, typ_id, true)
 	mut body := t.pending_stmts.clone()
 	body << t.make_return(cloned, typ_id)
@@ -25717,16 +25531,7 @@ fn (mut t Transformer) match_with_trailing_or_subject(node flat.Node) ?flat.Node
 	match_or_start := t.a.children.len
 	t.a.children << match_expr_id
 	t.a.children << body_id
-	match_or_id := t.a.add_node(flat.Node{
-		kind:           .or_expr
-		op:             node.op
-		children_start: match_or_start
-		children_count: 2
-		pos:            node.pos
-		source_value:   node.source_value
-		value:          node.value
-		typ:            expr_type_source_id_5
-	})
+	match_or_id := t.rebuild_expr(node, .or_expr, expr_type_source_id_5, match_or_start, 2)
 	mut children := []flat.NodeId{cap: int(match_node.children_count)}
 	children << match_or_id
 	for i in 1 .. match_node.children_count {
@@ -26250,8 +26055,7 @@ fn (mut t Transformer) transform_optional_value_to_pointer(source_id flat.NodeId
 	}
 	pending_start := t.pending_stmts.len
 	value := t.make_selector(source_value, 'value', payload_type_source_id)
-	value_addr := t.make_prefix(.amp, value)
-	t.set_node_typ(int(value_addr), target_payload_source_id)
+	value_addr := t.make_prefix_typed(.amp, value, target_payload_source_id)
 	source_node := t.a.nodes[int(source_id)]
 	addr := if (borrow_source && t.expr_can_take_address(source_id))
 		|| (source_node.kind == .ident && source_node.value_text() in t.heaped_amp_locals) {
@@ -26368,8 +26172,7 @@ fn (mut t Transformer) transform_amp_optional_unwrap(node flat.Node, child flat.
 		} else {
 			source
 		}
-		addr := t.make_prefix(.amp, payload)
-		t.set_node_typ(int(addr), target_type)
+		addr := t.make_prefix_typed(.amp, payload, target_type)
 		return addr
 	}
 	not_ok := t.make_prefix(.not, t.make_selector(source, 'ok', flat.source_type_bool))
@@ -26377,8 +26180,7 @@ fn (mut t Transformer) transform_amp_optional_unwrap(node flat.Node, child flat.
 	else_block := t.make_or_else_block(child.value_text(), t.lower_or_body_to_stmts_with_err_expr(body_id, '', u32(0), child.value_text(), err_expr))
 	t.pending_stmts << t.make_if(not_ok, else_block, t.make_empty())
 	value := t.make_selector(source, 'value', value_type_source_id)
-	addr := t.make_prefix(.amp, value)
-	t.set_node_typ(int(addr), target_type)
+	addr := t.make_prefix_typed(.amp, value, target_type)
 	return addr
 }
 
@@ -26545,16 +26347,7 @@ fn (mut t Transformer) transform_paren_expr(id flat.NodeId, node flat.Node) flat
 	if t.rewrite_one_child_in_place(id, new_child) { return id }
 	start := t.a.children.len
 	t.a.children << new_child
-	return t.a.add_node(flat.Node{
-		kind:           .paren
-		op:             node.op
-		children_start: start
-		children_count: 1
-		pos:            node.pos
-		source_value:   node.source_value
-		value:          node.value
-		typ:            node.typ
-	})
+	return t.rebuild_expr(node, .paren, node.typ, start, 1)
 }
 
 // map_entry_lvalue_index returns the index node whose stored entry a field path
@@ -26625,16 +26418,7 @@ fn (mut t Transformer) transform_postfix_expr(id flat.NodeId, node flat.Node) fl
 	if t.rewrite_one_child_in_place(id, new_child) { return id }
 	start := t.a.children.len
 	t.a.children << new_child
-	return t.a.add_node(flat.Node{
-		kind:           .postfix
-		op:             node.op
-		children_start: start
-		children_count: 1
-		pos:            node.pos
-		source_value:   node.source_value
-		value:          node.value
-		typ:            node.typ
-	})
+	return t.rebuild_expr(node, .postfix, node.typ, start, 1)
 }
 
 // is_value_match_or_if_operand reports whether the node is a `match`/`if`
@@ -26829,16 +26613,7 @@ fn (mut t Transformer) transform_cast_expr(id flat.NodeId, node flat.Node) flat.
 			if value != match_cast_child {
 				start := t.a.children.len
 				t.a.children << value
-				new_id := t.a.add_node(flat.Node{
-					kind:           .cast_expr
-					op:             node.op
-					children_start: start
-					children_count: 1
-					pos:            node.pos
-					source_value:   node.source_value
-					value:          node.value
-					typ:            node.typ
-				})
+				new_id := t.rebuild_expr(node, .cast_expr, node.typ, start, 1)
 				return t.transform_cast_expr(new_id, t.a.nodes[int(new_id)])
 			}
 		}
@@ -26885,16 +26660,7 @@ fn (mut t Transformer) transform_cast_expr(id flat.NodeId, node flat.Node) flat.
 				if operand == child_id || t.rewrite_children_in_place(id, [operand]) { return id }
 				start := t.a.children.len
 				t.a.children << operand
-				return t.a.add_node(flat.Node{
-					kind:           .cast_expr
-					op:             node.op
-					children_start: start
-					children_count: 1
-					pos:            node.pos
-					source_value:   node.source_value
-					value:          node.value
-					typ:            node.typ
-				})
+				return t.rebuild_expr(node, .cast_expr, node.typ, start, 1)
 			}
 			source_iface := t.resolve_interface_type_name(child_type)
 			if t.pointer_cast_target_implements_source_iface(flat.source_type_syntax(target_type_source_id).raw_base(), source_iface) {
@@ -26935,16 +26701,7 @@ fn (mut t Transformer) transform_cast_expr(id flat.NodeId, node flat.Node) flat.
 		if t.rewrite_children_in_place(id, new_children) { return id }
 		start := t.a.children.len
 		t.a.children << new_children
-		return t.a.add_node(flat.Node{
-			kind:           .cast_expr
-			op:             node.op
-			children_start: start
-			children_count: node.children_count
-			pos:            node.pos
-			source_value:   node.source_value
-			value:          node.value
-			typ:            node.typ
-		})
+		return t.rebuild_expr(node, .cast_expr, node.typ, start, node.children_count)
 	}
 	optional_cast_type := (if t.is_optional_type_name(node.source_value_id()) {
 		node.source_value_id()
@@ -27181,16 +26938,7 @@ fn (mut t Transformer) transform_array_literal(id flat.NodeId, node flat.Node) f
 	if t.rewrite_children_in_place(id, new_children) { return id }
 	start := t.a.children.len
 	t.a.children << new_children
-	return t.a.add_node(flat.Node{
-		kind:           .array_literal
-		op:             node.op
-		children_start: start
-		children_count: node.children_count
-		pos:            node.pos
-		source_value:   node.source_value
-		value:          node.value
-		typ:            node.typ
-	})
+	return t.rebuild_expr(node, .array_literal, node.typ, start, node.children_count)
 }
 
 // transform_map_init transforms transform map init data for transform.
@@ -28335,6 +28083,40 @@ fn (mut t Transformer) new_global_temp(prefix string) string {
 	name := '__${prefix}_${t.global_temp_counter}'
 	t.global_temp_counter++
 	return name
+}
+
+// Rebuilt expressions retain source spelling and position but have no declaration metadata.
+fn (mut t Transformer) rebuild_expr(node flat.Node, kind flat.NodeKind, typ u32, start int, count int) flat.NodeId {
+	return t.a.add_node(flat.Node{
+		kind:           kind
+		op:             node.op
+		pos:            node.pos
+		value:          node.value
+		source_value:   node.source_value
+		typ:            typ
+		children_start: start
+		children_count: count
+	})
+}
+
+fn (mut t Transformer) add_typed_value(kind flat.NodeKind, value string, typ u32) flat.NodeId {
+	return t.a.add_node(flat.Node{ kind: kind, value: value, typ: typ })
+}
+
+fn (mut t Transformer) add_type_operand(kind flat.NodeKind, source u32, typ u32) flat.NodeId {
+	return t.a.add_node(flat.Node{ kind: kind, source_value: source, typ: typ })
+}
+
+fn (mut t Transformer) make_ident_typed(name string, typ u32) flat.NodeId {
+	id := t.make_ident(name)
+	t.set_node_typ(int(id), typ)
+	return id
+}
+
+fn (mut t Transformer) make_prefix_typed(op flat.Op, expr flat.NodeId, typ u32) flat.NodeId {
+	id := t.make_prefix(op, expr)
+	t.set_node_typ(int(id), typ)
+	return id
 }
 
 // make_ident builds make ident data for transform.

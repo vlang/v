@@ -1202,16 +1202,7 @@ fn (mut t Transformer) return_or_result_tail_as_return(node flat.Node, source_re
 	or_start := t.a.children.len
 	t.a.children << t.a.child(&or_node, 0)
 	t.a.children << new_block
-	new_or := t.a.add_node(flat.Node{
-		kind:           .or_expr
-		op:             or_node.op
-		children_start: or_start
-		children_count: 2
-		pos:            or_node.pos
-		value:          or_node.value
-		source_value:   or_node.source_value
-		typ:            or_node.typ
-	})
+	new_or := t.rebuild_expr(or_node, .or_expr, or_node.typ, or_start, 2)
 	ret_start := t.a.children.len
 	t.a.children << new_or
 	return t.a.add_node(flat.Node{

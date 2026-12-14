@@ -1769,11 +1769,7 @@ fn (mut t Transformer) make_attribute_schema_field_literal(field AttributeSchema
 			}
 		}
 		.enum_ {
-			t.a.add_node(flat.Node{
-				kind:  .enum_val
-				value: '${flat.source_type_name(field.type_id)}.${raw[1..]}'
-				typ:   field.type_id
-			})
+			t.add_typed_value(.enum_val, '${flat.source_type_name(field.type_id)}.${raw[1..]}', field.type_id)
 		}
 	}
 }
@@ -1954,21 +1950,7 @@ fn (mut t Transformer) clone_attribute_subst_children_with_value(node flat.Node,
 		}
 		children << t.clone_attribute_subst_scoped(child_id, var_name, branch_attr, child_inner_vars, schemas)
 	}
-	start := t.a.children.len
-	t.a.children << children
-	result := t.a.add_node(flat.Node{
-		kind:           node.kind
-		op:             node.op
-		pos:            node.pos
-		value:          value
-		source_value:   node.source_value
-		typ:            node.typ
-		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
-		is_mut:         node.is_mut
-		flags:          comptime_clone_flags(node)
-		children_start: start
-		children_count: flat.child_count(children.len)
-	})
+	result := t.add_comptime_clone(node, value, node.typ, children)
 	if t.specialization_node_start >= 0 && node.kind == .decl_assign && children.len >= 2 {
 		lhs := t.a.nodes[int(children[0])]
 		if lhs.kind == .ident && lhs.value.len > 0 {
@@ -2187,21 +2169,7 @@ fn (mut t Transformer) clone_param_subst_children_with_value(node flat.Node, var
 			children << child
 		}
 	}
-	start := t.a.children.len
-	t.a.children << children
-	return t.a.add_node(flat.Node{
-		kind:           node.kind
-		op:             node.op
-		pos:            node.pos
-		value:          value
-		source_value:   node.source_value
-		typ:            node.typ
-		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
-		is_mut:         node.is_mut
-		flags:          comptime_clone_flags(node)
-		children_start: start
-		children_count: flat.child_count(children.len)
-	})
+	return t.add_comptime_clone(node, value, node.typ, children)
 }
 
 fn (mut t Transformer) make_param_data_literal(param ParamMeta) flat.NodeId {
@@ -2937,11 +2905,7 @@ fn (mut t Transformer) make_comptime_method_selector(receiver flat.NodeId, metho
 		}
 		if signature := t.tc.fn_type_for_name(method_key) {
 			fn_type := types.Type(signature)
-			value := t.a.add_node(flat.Node{
-				kind:  .ident
-				value: method_key
-				typ:   fn_type.source_type_id()
-			})
+			value := t.add_typed_value(.ident, method_key, fn_type.source_type_id())
 			t.set_resolved_fn_value_entry(int(value), method_key)
 			t.set_node_typ(int(value), fn_type.source_type_id())
 			t.tc.register_synth_type(value, fn_type)
@@ -3039,8 +3003,7 @@ fn (mut t Transformer) transform_comptime_method_embedded_arg(arg_id flat.NodeId
 		t.set_node_typ(int(embedded), param_type_id)
 		return embedded
 	}
-	address := t.make_prefix(.amp, embedded)
-	t.set_node_typ(int(address), param_type_id)
+	address := t.make_prefix_typed(.amp, embedded, param_type_id)
 	return address
 }
 
@@ -3093,19 +3056,7 @@ fn (mut t Transformer) clone_method_subst_children_with_value(node flat.Node, va
 		receiver_name := flat.source_type_name(comptime_method_receiver_name(method.receiver, method.module_name))
 		typ = flat.source_type_id(comptime_cond_replace_bare_ident(flat.source_type_name(typ), var_name, '${receiver_name}.${method.name}'))
 	}
-	return t.a.add_node(flat.Node{
-		kind:           node.kind
-		op:             node.op
-		pos:            node.pos
-		value:          value
-		source_value:   node.source_value
-		typ:            typ
-		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
-		is_mut:         node.is_mut
-		flags:          comptime_clone_flags(node)
-		children_start: start
-		children_count: flat.child_count(children.len)
-	})
+	return t.add_comptime_clone_at(node, value, typ, start, flat.child_count(children.len))
 }
 
 fn (t &Transformer) subst_method_cond(cond string, var_name string, method MethodMeta) string {
@@ -3828,21 +3779,7 @@ fn (mut t Transformer) clone_value_subst_scoped(id flat.NodeId, var_name string,
 			children << c
 		}
 	}
-	start := t.a.children.len
-	t.a.children << children
-	clone_id := t.a.add_node(flat.Node{
-		kind:           node.kind
-		op:             node.op
-		pos:            node.pos
-		value:          value
-		source_value:   node.source_value
-		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
-		typ:            node.typ
-		is_mut:         node.is_mut
-		flags:          comptime_clone_flags(node)
-		children_start: start
-		children_count: flat.child_count(children.len)
-	})
+	clone_id := t.add_comptime_clone(node, value, node.typ, children)
 	if attr_var.len > 0 {
 		return t.unroll_reflected_attributes_loop(clone_id, attr_var, item.raw_attribute_data(), flat.source_type_name(item.attribute_module_id), inner_vars)
 	}
@@ -4143,11 +4080,7 @@ fn (t &Transformer) subtree_has_comptime_field_selector(id flat.NodeId) bool {
 
 fn (mut t Transformer) make_comptime_enum_value(item EnumValueMeta) flat.NodeId {
 	if item.value_from_c {
-		return t.a.add_node(flat.Node{
-			kind:  .enum_val
-			value: '${item.enum_name_text()}.${item.name}'
-			typ:   item.enum_name
-		})
+		return t.add_typed_value(.enum_val, '${item.enum_name_text()}.${item.name}', item.enum_name)
 	}
 	literal := t.make_int_literal_typed(item.value.str(), flat.source_type_i64)
 	return t.make_cast(item.enum_name, literal, item.enum_name)
@@ -4558,19 +4491,7 @@ fn (mut t Transformer) clone_node_preserving_children_with_type(node flat.Node, 
 	for i in 0 .. node.children_count {
 		t.a.children << t.a.child(&node, i)
 	}
-	return t.a.add_node(flat.Node{
-		kind:           node.kind
-		op:             node.op
-		pos:            node.pos
-		value:          node.value
-		source_value:   node.source_value
-		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
-		typ:            typ_id
-		is_mut:         node.is_mut
-		flags:          comptime_clone_flags(node)
-		children_start: start
-		children_count: node.children_count
-	})
+	return t.add_comptime_clone_at(node, node.value, typ_id, start, node.children_count)
 }
 
 // comptime_body_has_unsupported reports whether any statement uses a comptime construct the unroll
@@ -5323,21 +5244,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string,
 			}
 		}
 		t.close_comptime_field_scope(scope)
-		start := t.a.children.len
-		t.a.children << children
-		return t.a.add_node(flat.Node{
-			kind:           node.kind
-			op:             node.op
-			pos:            node.pos
-			value:          node.value
-			source_value:   node.source_value
-			payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
-			typ:            node.typ
-			is_mut:         node.is_mut
-			flags:          comptime_clone_flags(node)
-			children_start: start
-			children_count: flat.child_count(children.len)
-		})
+		return t.add_comptime_clone(node, node.value, node.typ, children)
 	}
 	if node.kind == .call && node.children_count > 0 {
 		callee := t.a.child_node(&node, 0)
@@ -6691,4 +6598,19 @@ fn (value &MethodMeta) return_type_text() string {
 @[inline]
 fn (value &EnumValueMeta) enum_name_text() string {
 	return flat.source_type_name(value.enum_name)
+}
+
+fn (mut t Transformer) add_comptime_clone(node flat.Node, value string, typ u32, children []flat.NodeId) flat.NodeId {
+	start := t.a.children.len
+	t.a.children << children
+	return t.add_comptime_clone_at(node, value, typ, start, flat.child_count(children.len))
+}
+
+// Keep the substitution's value and type while giving each clone its own payload.
+fn (mut t Transformer) add_comptime_clone_at(node flat.Node, value string, typ u32, start int, count int) flat.NodeId {
+	mut clone := node
+	clone.value = value
+	clone.typ = typ
+	clone.flags = comptime_clone_flags(node)
+	return t.add_clone(clone, start, count)
 }
