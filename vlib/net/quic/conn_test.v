@@ -1914,18 +1914,6 @@ fn test_retire_prior_to_switches_dcid_and_retires_late_ids() {
 	assert c.state == .draining
 }
 
-// RFC 9000 §5.1.1: more active connection IDs than this endpoint's
-// active_connection_id_limit (default 2, counting the one in use) is
-// CONNECTION_ID_LIMIT_ERROR (0x09).
-fn test_new_connection_id_over_limit_is_connection_id_limit_error() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	result := cid_test_send(mut c, cid_test_first_two_frames, now)!
-	assert cid_test_close_code(result)? == 0x09
-}
-
 // The limit is the one this endpoint advertised, not the default of 2: with 4
 // advertised, four active connection IDs are fine and a fifth is not.
 fn test_new_connection_id_honours_advertised_limit_above_default() {
@@ -2166,6 +2154,14 @@ fn test_retire_prior_to_at_cid_limit_and_on_repeated_sequence() {
 	assert c.peer_cids.len == 1
 	assert c.dcid == two, 'still sending to the retired sequence 1'
 	retire_test_check(c, repeated.outgoing, [u64(1)], 0)!
+
+	// Sequence 2 is still active. In one packet, sequence 3 fills the default
+	// limit and sequence 4 triggers CONNECTION_ID_LIMIT_ERROR (RFC 9000 §5.1.1).
+	mut extra := cid_test_new_connection_id(3, 2, []u8{len: 4, init: 3}, cid_test_token(3))
+	extra << cid_test_new_connection_id(4, 2, []u8{len: 4, init: 4}, cid_test_token(4))
+	over_limit := cid_test_send(mut c, extra, now)!
+	assert 3 in c.peer_cids
+	assert cid_test_close_code(over_limit)? == 0x09
 }
 
 // RFC 9000 §19.15: NEW_CONNECTION_ID while sending with a zero-length DCID is
