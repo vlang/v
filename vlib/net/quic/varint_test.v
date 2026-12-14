@@ -33,8 +33,8 @@ fn test_varint_rejects_value_above_max() {
 
 fn test_varint_rejects_truncated_buffer() {
 	// 0x40 signals a 2-byte encoding, but only 1 byte is supplied.
-	buf := [u8(0x40)]!
-	decode_varint(buf[..]) or {
+	buf := [u8(0x40)]
+	decode_varint(buf) or {
 		assert err.msg().contains('truncated')
 		return
 	}
@@ -51,20 +51,20 @@ fn test_varint_rejects_truncated_buffer() {
 // classes for the same value (5, whose minimal encoding is 1 byte).
 fn test_varint_accepts_non_minimal_encoding() {
 	// 2-byte class (top bits `01`): 0x40, 0x05.
-	buf2 := [u8(0x40), 0x05]!
-	value2, consumed2 := decode_varint(buf2[..])!
+	buf2 := [u8(0x40), 0x05]
+	value2, consumed2 := decode_varint(buf2)!
 	assert value2 == 5
 	assert consumed2 == 2
 
 	// 4-byte class (top bits `10`): 0x80, 0x00, 0x00, 0x05.
-	buf4 := [u8(0x80), 0x00, 0x00, 0x05]!
-	value4, consumed4 := decode_varint(buf4[..])!
+	buf4 := [u8(0x80), 0x00, 0x00, 0x05]
+	value4, consumed4 := decode_varint(buf4)!
 	assert value4 == 5
 	assert consumed4 == 4
 
 	// 8-byte class (top bits `11`): 0xC0 followed by 6 zero bytes then 0x05.
-	buf8 := [u8(0xC0), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05]!
-	value8, consumed8 := decode_varint(buf8[..])!
+	buf8 := [u8(0xC0), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05]
+	value8, consumed8 := decode_varint(buf8)!
 	assert value8 == 5
 	assert consumed8 == 8
 }

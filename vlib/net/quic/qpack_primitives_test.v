@@ -3,24 +3,24 @@ module quic
 const empty_prefixed_input = []u8{}
 
 fn test_decode_prefixed_int_single_byte() {
-	buf := [u8(0x05)]!
-	value, consumed := decode_prefixed_int(buf[..], 5) or { panic('${err}') }
+	buf := [u8(0x05)]
+	value, consumed := decode_prefixed_int(buf, 5) or { panic('${err}') }
 	assert value == 5
 	assert consumed == 1
 }
 
 fn test_decode_prefixed_int_max_prefix_no_continuation_needed() {
 	// prefix_bits=5, max_prefix=31 -- a value of exactly 30 fits without continuation.
-	buf := [u8(30)]!
-	value, consumed := decode_prefixed_int(buf[..], 5) or { panic('${err}') }
+	buf := [u8(30)]
+	value, consumed := decode_prefixed_int(buf, 5) or { panic('${err}') }
 	assert value == 30
 	assert consumed == 1
 }
 
 fn test_decode_prefixed_int_with_continuation() {
 	// RFC 9204 Appendix B.2's own Set Dynamic Table Capacity=220 example.
-	buf := [u8(0x1f), 0xbd, 0x01]!
-	value, consumed := decode_prefixed_int(buf[..], 5) or { panic('${err}') }
+	buf := [u8(0x1f), 0xbd, 0x01]
+	value, consumed := decode_prefixed_int(buf, 5) or { panic('${err}') }
 	assert value == 220
 	assert consumed == 3
 }
@@ -60,8 +60,8 @@ fn test_decode_prefixed_int_rejects_value_beyond_implementation_limit() {
 }
 
 fn test_decode_prefixed_int_truncated_continuation_is_error() {
-	buf := [u8(0x1f), 0xff]!
-	if _, _ := decode_prefixed_int(buf[..], 5) {
+	buf := [u8(0x1f), 0xff]
+	if _, _ := decode_prefixed_int(buf, 5) {
 		assert false, 'expected truncated-continuation error'
 	}
 }
