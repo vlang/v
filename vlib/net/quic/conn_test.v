@@ -2874,14 +2874,19 @@ fn test_lost_frames_are_packed_into_packets() {
 	assert c.sent_frames(.application_data).lost.len == 0
 }
 
-const stream_test_kinds = ['STREAM', 'RESET', 'MAX_DATA', 'MAX_STREAM_DATA', 'STREAMS_BLOCKED bidi',
-	'STREAMS_BLOCKED uni']
+// Block bidirectional streams last since each send opens one.
+const stream_test_kinds = ['STREAM', 'RESET', 'MAX_DATA', 'MAX_STREAM_DATA', 'STREAMS_BLOCKED uni',
+	'STREAMS_BLOCKED bidi']
 
 // stream_test_start returns a connection with one frame of `kind` in flight,
-// its packet number, the frame as event_test_frames shows it, its stream (0
-// if it has none) and the time.
+// its packet number, description, stream ID and the time.
 fn stream_test_start(kind string) !(&QuicConn, u64, string, u64, u64) {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	shown, id := stream_test_send(mut c, kind, now)!
+	return c, ack_test_largest_sent_pn(c), shown, id, now
+}
+
+fn stream_test_send(mut c QuicConn, kind string, now u64) !(string, u64) {
 	id := c.open_stream(true)!
 	match kind {
 		'STREAM' {
@@ -2912,7 +2917,7 @@ fn stream_test_start(kind string) !(&QuicConn, u64, string, u64, u64) {
 	shown := event_test_frames(mut c, .application_data, c.poll(none, now)!)!
 	assert shown.len == 1, '${kind}: ${shown}'
 	assert shown[0].starts_with(kind.all_before(' ')), '${kind}: ${shown}'
-	return c, ack_test_largest_sent_pn(c), shown[0], id, now
+	return shown[0], id
 }
 
 // stream_test_read makes `window` due for a raise.
@@ -3044,36 +3049,51 @@ fn test_obsolete_stream_frames_are_not_sent_again() {
 	}
 }
 
-// A draining connection sends no stream frame again (RFC 9000 §10.2.2).
-fn test_draining_connection_sends_no_stream_frame_again() {
+// Send each kind in its own packet, then declare all six packets lost together.
+fn stream_test_lose_all(mut c QuicConn, now u64) ![]string {
+	mut sent := []string{cap: stream_test_kinds.len}
 	for kind in stream_test_kinds {
-		mut c, pn, _, _, now := stream_test_start(kind)!
-		defer {
-			c.handshake.free()
-		}
-		event_test_lose(mut c, .application_data, pn, now)!
-		c.enter_draining(now)
-		assert c.poll(none, now)!.outgoing.len == 0, kind
-		assert c.process_timeouts(now)!.outgoing.len == 0, kind
+		shown, _ := stream_test_send(mut c, kind, now)!
+		sent << shown
 	}
+	assert c.app_sent_frames.in_flight.len == sent.len
+	last := ack_test_largest_sent_pn(c)
+	resend_test_pings(mut c, .application_data, 3, now)!
+	resend_test_ack(mut c, .application_data, last + 1, last + 3, now)
+	assert c.app_sent_frames.in_flight.len == 0
+	assert c.app_sent_frames.lost.len == sent.len
+	return sent
 }
 
-// A frame lost before a key update is sent again under the new keys.
-fn test_stream_frames_survive_a_key_update() {
-	for kind in stream_test_kinds {
-		mut c, pn, want, _, now := stream_test_start(kind)!
-		defer {
-			c.handshake.free()
-		}
-		event_test_lose(mut c, .application_data, pn, now)!
-		server_keys := c.app_read_keys or { panic('no keys') }
-		secret := derive_updated_secret(server_keys.current_secret)!
-		keys := derive_updated_packet_protection_keys(secret, server_keys.current_keys.hp)!
-		packet := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_test_ping, keys, true)!
-		result := c.poll(packet.bytes, now)!
-		assert c.app_write_generation == 1, kind
-		assert want in event_test_frames(mut c, .application_data, result)!, kind
+// A draining connection sends no stream frame again (RFC 9000 §10.2.2).
+fn test_draining_connection_sends_no_stream_frame_again() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
 	}
+	stream_test_lose_all(mut c, now)!
+	c.enter_draining(now)
+	assert c.poll(none, now)!.outgoing.len == 0
+	assert c.process_timeouts(now)!.outgoing.len == 0
+}
+
+// Every frame lost before a key update is sent again under the new keys.
+fn test_stream_frames_survive_a_key_update() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	mut want := stream_test_lose_all(mut c, now)!
+	server_keys := c.app_read_keys or { panic('no keys') }
+	secret := derive_updated_secret(server_keys.current_secret)!
+	keys := derive_updated_packet_protection_keys(secret, server_keys.current_keys.hp)!
+	packet := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_test_ping, keys, true)!
+	result := c.poll(packet.bytes, now)!
+	assert c.app_write_generation == 1
+	mut resent := event_test_frames(mut c, .application_data, result)!
+	want.sort()
+	resent.sort()
+	assert resent == want
 }
 
 // A probe leaves out each obsolete frame of a packet that carries several.
