@@ -175,13 +175,15 @@ fn test_server_h2c_does_not_break_http1() {
 	assert text.contains('h2c: GET /plain')
 }
 
+const h2c_drip_interval = $if windows { 150 * time.millisecond } $else { 75 * time.millisecond }
+
 fn drip_h2c_prefix(mut conn net.TcpConn, tail string, stop chan bool) {
 	for i in 0 .. tail.len {
 		select {
 			_ := <-stop {
 				return
 			}
-			150 * time.millisecond {
+			h2c_drip_interval {
 			}
 		}
 		conn.write_string(tail[i..i + 1]) or { return }
@@ -192,7 +194,7 @@ fn h2c_response_after_slow_prefix(prefix string, tail string) !string {
 	mut server := &Server{
 		accept_timeout:       h2c_atimeout
 		read_timeout:         5 * time.second
-		read_header_timeout:  300 * time.millisecond
+		read_header_timeout:  2 * h2c_drip_interval
 		worker_num:           1
 		handler:              H2cEchoHandler{}
 		addr:                 '127.0.0.1:0'
@@ -256,8 +258,10 @@ fn h2c_response_after_slow_prefix(prefix string, tail string) !string {
 fn test_server_h2c_sniff_uses_request_head_deadline() {
 	// Each prefix needs its own single worker so the slow connections can overlap.
 	mut checks := []thread !string{cap: 2}
-	checks << spawn h2c_response_after_slow_prefix('G', 'G'.repeat(11))
-	checks << spawn h2c_response_after_slow_prefix(h2_client_preface[..4], h2_client_preface[4..12])
+	// Supply over a second of bytes without completing either request.
+	tail := h2_client_preface[4..h2_client_preface.len - 1]
+	checks << spawn h2c_response_after_slow_prefix('G', 'G'.repeat(tail.len))
+	checks << spawn h2c_response_after_slow_prefix(h2_client_preface[..4], tail)
 	responses := checks.wait()!
 	for response in responses {
 		assert response.starts_with('HTTP/1.1 200 OK\r\n')
