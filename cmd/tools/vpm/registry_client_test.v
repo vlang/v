@@ -718,7 +718,7 @@ fn test_an_identical_registry_with_a_different_log_signs_the_same() {
 	assert b.changes.len == 2
 	sig := b.signature()
 	assert a.signature() == sig, 'the change log changed the signature'
-	assert a.verify_signature(a.public_key_hex(), sig), 'a signature over one registry did not verify against an identical one'
+	assert a.verify_signature(registry_test_public_hex, sig), 'a signature over one registry did not verify against an identical one'
 }
 
 // An unparseable timestamp is skipped rather than reported, so a mirror asking
@@ -799,7 +799,7 @@ fn test_an_unsigned_registry_vouches_for_nothing() {
 	assert r.public_key_hex() == '', 'an unsigned registry produced a public key'
 }
 
-fn test_a_signed_registry_verifies_against_its_own_key() {
+fn test_registry_signature_requires_matching_key_and_contents() {
 	os.unsetenv('VPM_REGISTRY_KEY')
 	r := new_demo_registry()
 	os.setenv('VPM_REGISTRY_KEY', registry_test_seed_hex, true)
@@ -810,31 +810,14 @@ fn test_a_signed_registry_verifies_against_its_own_key() {
 	sig := r.signature()
 	assert sig.len == ed25519.signature_size * 2
 	assert r.verify_signature(public_key, sig), 'the holder of the key could not verify its own registry'
-}
+	assert !r.verify_signature(registry_other_public_hex, sig), 'a signature verified under an unrelated key'
 
-// A mirror that edits a checkout before serving it changes the canonical form,
-// so the original signature no longer verifies. That is the whole point of
-// signing: the mirror has no key of its own to re-sign with.
-fn test_editing_the_registry_after_signing_breaks_verification() {
-	os.unsetenv('VPM_REGISTRY_KEY')
-	r := new_demo_registry()
-	os.setenv('VPM_REGISTRY_KEY', registry_test_seed_hex, true)
-	defer { os.unsetenv('VPM_REGISTRY_KEY') }
-	sig := r.signature()
-	public_key := r.public_key_hex()
-
+	// A mirror that edits a checkout before serving it changes the canonical form,
+	// so the original signature no longer verifies. That is the whole point of
+	// signing: the mirror has no key of its own to re-sign with.
 	mut tampered := new_demo_registry()
 	tampered.add_module(signing_demo_info('injected', '9.9.9'))
 	assert !tampered.verify_signature(public_key, sig), 'a signature over an edited registry verified'
-}
-
-fn test_a_signature_from_another_key_does_not_verify() {
-	os.unsetenv('VPM_REGISTRY_KEY')
-	r := new_demo_registry()
-	os.setenv('VPM_REGISTRY_KEY', registry_test_seed_hex, true)
-	defer { os.unsetenv('VPM_REGISTRY_KEY') }
-	sig := r.signature()
-	assert !r.verify_signature(registry_other_public_hex, sig), 'a signature verified under an unrelated key'
 }
 
 fn test_malformed_hex_is_rejected_rather_than_trusted() {
@@ -881,7 +864,7 @@ fn test_signatures_do_not_depend_on_nested_map_insertion_order() {
 	assert a.canonical_json() == b.canonical_json()
 	sig := a.signature()
 	assert sig == b.signature()
-	assert b.verify_signature(a.public_key_hex(), sig)
+	assert b.verify_signature(registry_test_public_hex, sig)
 	assert json2.encode(b.modules) == before
 }
 
@@ -891,7 +874,7 @@ fn test_configuration_exposes_the_key_that_signs_the_registry() {
 	r := new_demo_registry()
 	config := json2.decode[RegistryConfig](handle_request(r, 'GET', '/config.json',
 		map[string]string{}))!
-	assert config.public_key == r.public_key_hex()
+	assert config.public_key == registry_test_public_hex
 	assert config.public_key != ''
 }
 
