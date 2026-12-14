@@ -382,53 +382,41 @@ fn test_process_encrypted_extensions_rejects_missing_quic_transport_parameters()
 	assert false, 'expected an error for EncryptedExtensions missing the quic_transport_parameters extension'
 }
 
-// test_process_encrypted_extensions_rejects_stateless_reset_token_with_zero_length_scid
-// is a regression test for a Codex finding (vlang/v#27680
-// pullrequestreview-4791164664): a server using a zero-length connection ID
-// has no connection ID for a stateless_reset_token to authenticate a future
-// use of -- decode_transport_parameters/decode_preferred_address parse each
-// field independently and can't see this cross-field inconsistency; only
-// process_encrypted_extensions, which holds peer_initial_scid, can.
-fn test_process_encrypted_extensions_rejects_stateless_reset_token_with_zero_length_scid() {
+// Only the handshake can compare these parameters with the server's
+// packet header SCID. Each field is valid in isolation (#27680).
+fn test_process_encrypted_extensions_rejects_reset_token_and_preferred_address_with_zero_length_scid() {
 	mut h := drive_to_wait_encrypted_extensions(client_random_74)!
 	defer {
 		h.free()
 	}
-	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
-		initial_source_connection_id:       zero_length_scid
-		original_destination_connection_id: client_original_dcid
-		stateless_reset_token:              []u8{len: 16, init: 0xAB}
-	})!
-	ee_msg, _ := parse_handshake_message(ee_framed)!
-	h.process_encrypted_extensions(ee_msg, ee_framed, zero_length_scid, client_original_dcid, none) or {
-		assert err.msg().contains('stateless_reset_token')
-		assert err.msg().contains('zero-length')
-		return
-	}
-	assert false, 'expected an error for stateless_reset_token combined with a zero-length server connection ID'
-}
-
-fn test_process_encrypted_extensions_rejects_preferred_address_with_zero_length_scid() {
-	client_random := []u8{len: 32, init: 0x75}
-	mut h := drive_to_wait_encrypted_extensions(client_random)!
-	defer {
-		h.free()
-	}
-	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
-		initial_source_connection_id:       zero_length_scid
-		original_destination_connection_id: client_original_dcid
-		preferred_address:                  PreferredAddress{
-			connection_id:         [u8(1), 2, 3, 4]
-			stateless_reset_token: []u8{len: 16, init: 0xCD}
+	before := h.transcript_hash()
+	for name in ['stateless_reset_token', 'preferred_address'] {
+		mut params := QuicTransportParameters{
+			initial_source_connection_id:       zero_length_scid
+			original_destination_connection_id: client_original_dcid
 		}
-	})!
-	ee_msg, _ := parse_handshake_message(ee_framed)!
-	h.process_encrypted_extensions(ee_msg, ee_framed, zero_length_scid, client_original_dcid, none) or {
-		assert err.msg().contains('preferred_address')
-		assert err.msg().contains('zero-length')
-		return
+		if name == 'stateless_reset_token' {
+			params.stateless_reset_token = []u8{len: 16, init: 0xAB}
+		} else {
+			params.preferred_address = PreferredAddress{
+				connection_id:         [u8(1), 2, 3, 4]
+				stateless_reset_token: []u8{len: 16, init: 0xCD}
+			}
+		}
+		framed := build_fake_encrypted_extensions(params)!
+		msg, _ := parse_handshake_message(framed)!
+		h.process_encrypted_extensions(msg, framed, zero_length_scid, client_original_dcid, none) or {
+			assert err.msg().contains(name), err.msg()
+			assert err.msg().contains('zero-length'), err.msg()
+			assert err.code() == int(quic_error_transport_parameter)
+			assert h.state() == .wait_encrypted_extensions
+			assert h.transcript_hash() == before
+			// ALPN is selected before transport parameter validation.
+			h.negotiated_alpn = ''
+			continue
+		}
+		assert false, 'accepted ${name} with a zero-length server connection ID'
 	}
-	assert false, 'expected an error for preferred_address combined with a zero-length server connection ID'
 }
 
 fn test_process_encrypted_extensions_rejects_original_dcid_mismatch() {
