@@ -86,16 +86,21 @@ pub fn (w &ReceiveWindow) advertised_limit() u64 {
 	return w.advertised
 }
 
-// note_received records that the peer has sent data up to
-// `new_total_received` (a cumulative offset, not a delta), checking
-// against the CURRENTLY advertised limit -- a peer exceeding what we
-// advertised is a FLOW_CONTROL_ERROR. Non-regressing: an out-of-order
-// frame reporting a smaller cumulative total than already recorded is not
-// an error, just a no-op (the larger total already reflects it).
-pub fn (mut w ReceiveWindow) note_received(new_total_received u64) ! {
+// RFC 9000 §20.1, FLOW_CONTROL_ERROR.
+const quic_error_flow_control = u64(0x03)
+
+fn (w &ReceiveWindow) check_received(new_total_received u64) ! {
 	if new_total_received > w.advertised {
-		return error('quic: FLOW_CONTROL_ERROR: peer sent data up to offset ${new_total_received}, exceeding the advertised limit of ${w.advertised}')
+		return error_with_code('quic: FLOW_CONTROL_ERROR: peer sent data up to offset ${new_total_received}, exceeding the advertised limit of ${w.advertised}',
+			int(quic_error_flow_control))
 	}
+}
+
+// note_received records the highest cumulative offset received from the peer.
+// It returns FLOW_CONTROL_ERROR (0x03) without changing the window if the
+// offset exceeds the advertised limit. Duplicate or lower offsets are ignored.
+pub fn (mut w ReceiveWindow) note_received(new_total_received u64) ! {
+	w.check_received(new_total_received)!
 	if new_total_received > w.received {
 		w.received = new_total_received
 	}

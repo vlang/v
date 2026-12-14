@@ -3599,6 +3599,40 @@ fn test_reset_final_size_bounds_reordered_frames() {
 	}
 }
 
+// Fill either the shared connection window or just stream 5's window.
+// A rejected offset must leave both counters at the last accepted byte.
+fn test_receive_limits_reject_stream_and_reset_without_charging_credit() {
+	for connection_limit in [true, false] {
+		for reset in [false, true] {
+			mut own := generous_transport_params()
+			if connection_limit {
+				own.initial_max_data = 8
+			} else {
+				own.initial_max_stream_data_bidi_remote = 4
+			}
+			mut c, _, now := drive_to_established(own, generous_transport_params())!
+			defer {
+				c.handshake.free()
+			}
+			for id in [u64(1), 5] {
+				cid_test_send(mut c, encode_stream_frame(id, 0, 'abcd'.bytes(), false, true)!, now)!
+			}
+			assert c.state == .established
+			assert c.conn_recv_window.received == 8
+			payload := if reset {
+				encode_reset_stream_frame(5, 7, 5)!
+			} else {
+				encode_stream_frame(5, 4, 'e'.bytes(), false, true)!
+			}
+			result := cid_test_send(mut c, payload, now + 1)!
+			window := c.stream_recv_windows[5] or { panic('missing stream window') }
+			assert window.received == 4
+			assert c.conn_recv_window.received == 8
+			assert cid_test_close_code(result)? == 0x03
+		}
+	}
+}
+
 // stream_test_read makes `window` due for a raise.
 fn stream_test_read(mut window ReceiveWindow) ! {
 	window.note_received(window.advertised)!

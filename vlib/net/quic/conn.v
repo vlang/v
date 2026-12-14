@@ -547,6 +547,8 @@ pub fn dial(params DialParams, now u64) !(&QuicConn, QuicDatagram) {
 // caller-driven library is expected to behave, not as exceptions.
 // Data beyond a known final size or a conflicting FIN or RESET_STREAM
 // closes the connection with FINAL_SIZE_ERROR before consuming more credit.
+// Exceeding either receive limit closes it with FLOW_CONTROL_ERROR and
+// leaves both receive counters unchanged for the rejected frame.
 pub fn (mut c QuicConn) poll(incoming ?[]u8, now u64) !PollResult {
 	mut result := PollResult{}
 	if c.state == .closed {
@@ -1279,12 +1281,13 @@ fn (mut c QuicConn) account_stream_offset(id u64, end u64, final bool, known_siz
 		return error_with_code('quic: FINAL_SIZE_ERROR: stream ${id} final size ${end} is below received offset ${window.received}',
 			int(quic_error_final_size))
 	}
-	prev_high := window.received
-	window.note_received(end)!
-	delta := window.received - prev_high
-	if delta > 0 {
-		c.conn_recv_window.note_received(c.conn_recv_window.received + delta)!
+	if end <= window.received {
+		return
 	}
+	window.check_received(end)!
+	delta := end - window.received
+	c.conn_recv_window.note_received(c.conn_recv_window.received + delta)!
+	window.received = end
 }
 
 fn (mut c QuicConn) handle_stream_frame(frame StreamFrame, mut result PollResult) ! {
