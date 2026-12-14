@@ -3128,51 +3128,42 @@ fn test_both_streams_blocked_frames_are_sent_again() {
 	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == sent
 }
 
-// A locally opened unidirectional stream has no receive half: no
-// MAX_STREAM_DATA is ever sent for it (the peer would answer with
-// STREAM_STATE_ERROR), and the loss of a packet in flight beside it, or a probe,
-// does not look at the receive half it lacks.
+// A local unidirectional stream has no receive half. Even with a nonzero
+// receive limit, sending MAX_STREAM_DATA would cause a STREAM_STATE_ERROR.
 fn test_local_unidirectional_stream_gets_no_stream_limit() {
-	limits := [u64(0), 1000]!
-	for initial in limits {
-		mut own := generous_transport_params()
-		own.initial_max_stream_data_uni = initial
-		mut c, _, now := drive_to_established(own, generous_transport_params())!
-		defer {
-			c.handshake.free()
-		}
-		id := c.open_stream(false)!
-		c.write_stream(id, conn_one_way_message, true)!
-		sent := event_test_frames(mut c, .application_data, c.poll(none, now)!)!
-		assert sent == ['STREAM ${id} 0 one way true'], 'initial ${initial}: ${sent}'
-		assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0, 'initial ${initial}'
-		pn := ack_test_largest_sent_pn(c)
-		assert event_test_probe(mut c, .application_data, now)! == sent, 'initial ${initial}'
-		resend_test_pings(mut c, .application_data, 3, now)!
-		resend_test_ack(mut c, .application_data, pn + 2, pn + 4, now)
-		// Packet pn, and the probe's copy, are lost: the stream data goes once more.
-		assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == sent, 'initial ${initial}'
-	}
+	check_local_unidirectional_stream_recovery(1000)!
 }
 
-// Whatever was sent for a local unidirectional stream, its loss and a probe
-// leave the connection working.
+// A zero receive limit must not interfere with sending or recovering data.
 fn test_local_unidirectional_stream_survives_loss_and_probe() {
+	check_local_unidirectional_stream_recovery(0)!
+}
+
+fn check_local_unidirectional_stream_recovery(initial u64) ! {
 	mut own := generous_transport_params()
-	own.initial_max_stream_data_uni = 0
+	own.initial_max_stream_data_uni = initial
 	mut c, _, now := drive_to_established(own, generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
 	id := c.open_stream(false)!
 	c.write_stream(id, conn_one_way_message, true)!
-	c.poll(none, now)!
+	sent := event_test_frames(mut c, .application_data, c.poll(none, now)!)!
+	assert sent == ['STREAM ${id} 0 one way true']
+	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0
 	pn := ack_test_largest_sent_pn(c)
-	assert event_test_probe(mut c, .application_data, now)!.len > 0
+	assert event_test_probe(mut c, .application_data, now)! == sent
+
+	// Losing both the original packet and the probe queues just one copy.
 	resend_test_pings(mut c, .application_data, 3, now)!
 	resend_test_ack(mut c, .application_data, pn + 2, pn + 4, now)
-	c.poll(none, now)!
+	assert c.app_sent_frames.lost.len == 1
+	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == sent
 	assert c.state() == .established
+
+	retransmitted := ack_test_largest_sent_pn(c)
+	resend_test_ack(mut c, .application_data, retransmitted, retransmitted, now)
+	assert event_test_probe(mut c, .application_data, now)! == event_test_ping_only
 }
 
 // A queued write is sent only once it fits both windows; an empty write sends
