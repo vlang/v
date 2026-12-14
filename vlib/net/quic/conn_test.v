@@ -672,18 +672,18 @@ fn test_close_sends_connection_close_and_transitions_to_closing() {
 	assert found_close
 }
 
-// test_close_before_one_rtt_keys_downgrades_to_transport_connection_close
-// covers RFC 9000 §10.2.3: a CONNECTION_CLOSE of application-error type
-// (0x1d) MUST be replaced by the transport-error type (0x1c) -- with the
-// Reason Phrase field cleared -- when it has to be sent in an Initial or
-// Handshake packet, since those levels aren't fully authenticated/protected
-// yet and could expose application state to an observer. close() always
-// marks its request as application-level (is_application_error: true,
-// carrying the caller's real reason string) with no way for the caller to
-// know which packet level will actually carry it -- reproduced here by
-// calling close() in the window between EncryptedExtensions and Finished,
-// where only Handshake keys are available (app_write_keys is still none).
+fn test_close_with_only_initial_keys_sends_transport_connection_close() {
+	check_early_close(.initial)!
+}
+
 fn test_close_before_one_rtt_keys_downgrades_to_transport_connection_close() {
+	check_early_close(.handshake)!
+}
+
+// RFC 9000 §10.2.3 requires a transport CONNECTION_CLOSE with an empty
+// reason in Initial and Handshake packets. The local event still reports
+// the application error and its reason.
+fn check_early_close(level LongPacketType) ! {
 	mut now := u64(1000)
 	mut c, initial_dg := dial(DialParams{
 		server_name:          'example.com'
@@ -694,23 +694,42 @@ fn test_close_before_one_rtt_keys_downgrades_to_transport_connection_close() {
 	defer {
 		c.handshake.free()
 	}
-	conn_test_start_server(mut c, initial_dg, QuicTransportParameters{}, now)!
-	assert c.app_write_keys == none
-	now += 20
-
-	c.close(99, 'application-level reason that must not leak')
-	poll_result := c.poll(none, now)!
-	assert c.state() == .closing
-	assert poll_result.outgoing.len > 0
-
-	sent := c.sent_close_payload or {
-		panic('unreachable: close_with_error always sets this on success')
+	client_secret := if level == .initial {
+		initial, _ := parse_long_header(initial_dg.bytes)!
+		secrets := derive_initial_secrets(initial.dcid)!
+		secrets.client
+	} else {
+		server := conn_test_start_server(mut c, initial_dg, QuicTransportParameters{}, now)!
+		now += 20
+		server.secrets.client_secret
 	}
+	assert c.app_write_keys == none
 
-	frame, _ := parse_frame(sent)!
-	close_frame := frame as ConnectionCloseFrame
-	assert !close_frame.is_application_error
-	assert close_frame.reason == ''
+	reason := 'application-level reason that must not leak'
+	c.close(99, reason)
+	result := c.poll(none, now)!
+	assert c.state() == .closing
+	assert result.events.len == 1
+	assert result.events[0].kind == .connection_closed
+	code := result.events[0].error_code or { return error('missing close error code') }
+	assert code == 99
+	assert result.events[0].reason == reason
+
+	assert result.outgoing.len == 1
+	packet := result.outgoing[0].bytes
+	header, offset := parse_long_header(packet)!
+	assert header.typ == level
+	keys := derive_packet_protection_keys(client_secret)!
+	frames := conn_test_decrypt_frames(packet, offset, .long, keys)!
+	mut closes := 0
+	for frame in frames {
+		if frame is ConnectionCloseFrame {
+			assert !frame.is_application_error
+			assert frame.reason == ''
+			closes++
+		}
+	}
+	assert closes == 1
 }
 
 // test_non_ack_eliciting_packet_does_not_elicit_an_ack covers RFC 9000
