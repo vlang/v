@@ -25,29 +25,44 @@ fn compress_raw_levels(data []u8, levels []int) [][]u8 {
 	return jobs.wait()
 }
 
+struct LevelRoundtrip {
+	encoded_len int
+	back        RawInflateResult
+}
+
+fn roundtrip_level(data []u8, level int) !LevelRoundtrip {
+	out := compress(data, format: .raw_deflate, level: level)!
+	defer {
+		// The decoder returns a separate buffer.
+		unsafe { out.free() }
+	}
+	back := decompress_raw_with_consumed(out)!
+	return LevelRoundtrip{out.len, back}
+}
+
 fn roundtrip_levels(data []u8, levels []int) ! {
 	// Worker startup costs more than encoding the small fixtures.
 	if data.len < 8192 {
 		for level in levels {
-			out := compress(data, format: .raw_deflate, level: level)!
-			check_raw_roundtrip(data, out, level)!
+			check_raw_roundtrip(data, roundtrip_level(data, level)!, level)
 		}
 		return
 	}
-	for i, out in compress_raw_levels(data, levels) {
-		check_raw_roundtrip(data, out, levels[i])!
+	mut jobs := []thread !LevelRoundtrip{cap: levels.len}
+	for level in levels {
+		jobs << spawn roundtrip_level(data, level)
+	}
+	for i, result in jobs.wait()! {
+		check_raw_roundtrip(data, result, levels[i])
 	}
 }
 
-fn check_raw_roundtrip(data []u8, out []u8, level int) ! {
-	back := decompress_raw_with_consumed(out)!
+fn check_raw_roundtrip(data []u8, result LevelRoundtrip, level int) {
+	back := result.back
 	assert back.decoded == data, 'level ${level} did not round-trip on ${data.len} bytes'
-	assert back.consumed == out.len, 'level ${level} left ${out.len - back.consumed} bytes unread'
-	// Both buffers belong to this round trip.
-	unsafe {
-		back.decoded.free()
-		out.free()
-	}
+	assert back.consumed == result.encoded_len, 'level ${level} left ${result.encoded_len - back.consumed} bytes unread'
+	// The round trip owns the decoded buffer.
+	unsafe { back.decoded.free() }
 }
 
 fn test_every_level_round_trips() {
@@ -226,8 +241,12 @@ fn test_code_tables_match_the_base_tables() {
 		}
 		assert length_code(length) == want, 'length ${length}'
 	}
+	want = 0
 	for dist in 1 .. window_size + 1 {
-		assert dist_code(dist) == dist_code_of(dist), 'distance ${dist}'
+		if want + 1 < dist_bases.len && dist >= dist_bases[want + 1] {
+			want++
+		}
+		assert dist_code(dist) == want, 'distance ${dist}'
 	}
 }
 
