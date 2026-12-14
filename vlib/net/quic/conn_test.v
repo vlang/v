@@ -1118,22 +1118,6 @@ fn test_client_follows_server_initiated_key_update() {
 	assert resent == want
 }
 
-// test_peer_connection_close_enters_draining covers the receive side of
-// RFC 9000 §10.2.2: a CONNECTION_CLOSE from the peer transitions this
-// connection straight to .draining (never .closing -- draining requires no
-// close of our own to be sent) and reports a connection_closed event.
-fn test_peer_connection_close_enters_draining() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-
-	// With no local close in progress, the peer close starts a fresh
-	// draining period of three probe timeouts.
-	deadline := now + 3 * u64(c.loss_detection.rtt.pto_period())
-	check_peer_close(mut c, now, deadline, 'server done')!
-}
-
 // test_closing_deadline_not_extended_by_peer_close_while_already_closing
 // covers RFC 9000 §10.2.2's "same end time" rule: "An endpoint MAY enter
 // the draining state from the closing state if it receives a
@@ -1178,6 +1162,8 @@ fn check_peer_close(mut c QuicConn, now u64, deadline u64, reason string) ! {
 	advertised := draining.next_timeout or { return error('missing draining timeout') }
 	assert stored == deadline
 	assert advertised == deadline
+	assert c.poll(none, now)!.outgoing.len == 0
+	assert c.process_timeouts(now)!.outgoing.len == 0
 
 	// A new packet during draining must neither elicit a close nor delay expiry.
 	ping := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_test_ping, server_app_keys, false)!
@@ -2777,9 +2763,14 @@ fn test_draining_connection_sends_no_frame_again() {
 			// Queue the retirement and all stream frames for retransmission together.
 			assert retire_test_recorded(c, pn)! == [u64(0)]
 			stream_test_lose_all(mut c, now, 1)!
-		} else {
-			event_test_lose(mut c, space, pn, now)!
+
+			// Without a local close, the peer close starts a fresh draining
+			// period of three probe timeouts, even with retransmissions queued.
+			deadline := now + 3 * u64(c.loss_detection.rtt.pto_period())
+			check_peer_close(mut c, now, deadline, 'server done')!
+			continue
 		}
+		event_test_lose(mut c, space, pn, now)!
 		c.enter_draining(now)
 		assert c.poll(none, now)!.outgoing.len == 0, '${space}'
 		assert c.process_timeouts(now)!.outgoing.len == 0, '${space}'
