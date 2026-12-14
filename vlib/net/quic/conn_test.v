@@ -3972,21 +3972,6 @@ fn test_initial_key_discard_restarts_anti_deadlock_timer() {
 	assert deadline == want, 'the anti-deadlock timer counts from ${deadline - u64(c.loss_detection.rtt.pto_period())}, not from the key discard at 5000'
 }
 
-// RFC 9002 §6.3 resets the timers on a Retry, which discards the Initial
-// space (Appendix A.11). In a poll the resent ClientHello resets the timer
-// again right after, so this checks the discard itself.
-fn test_retry_discard_restarts_loss_detection_timer() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	assert c.loss_detection.timer_set_at == 0
-	retry := mutation_test_retry(c, conn_retry_scid, conn_retry_token)!
-	c.process_retry(retry, u64(10))!
-	assert c.retry_accepted
-	assert c.loss_detection.timer_set_at == 10, 'the Retry discard did not reset the timer at 10'
-}
-
 // Confirming the handshake discards the Handshake keys (RFC 9001 §4.9.2), and
 // that discard resets the timer (RFC 9002 Appendix A.11).
 fn test_handshake_key_discard_restarts_loss_detection_timer() {
@@ -4271,16 +4256,28 @@ fn mutation_test_retry(c &QuicConn, scid []u8, token []u8) ![]u8 {
 // RFC 9000 §17.2.5.2 and §7.2: a Retry switches the client to the server's
 // new connection ID and token, and RFC 9001 §5.2 rederives the Initial keys
 // from it. A second Retry is ignored.
-fn test_retry_switches_to_the_new_connection_id_and_token() {
+fn test_retry_accepts_only_the_first_valid_packet() {
 	mut c := anti_deadlock_test_dial()!
 	defer {
 		c.handshake.free()
 	}
+	assert c.loss_detection.timer_set_at == 0
+	old_dcid := c.dcid.clone()
+	mut bad_retry := mutation_test_retry(c, conn_retry_scid, [u8(0x70)])!
+	bad_retry[bad_retry.len - 1] ^= 0xff
+	c.process_retry(bad_retry, u64(5))!
+	assert !c.retry_accepted
+	assert c.dcid == old_dcid
+	assert c.loss_detection.timer_set_at == 0
+
+	// Check the discard directly (RFC 9002 §6.3). A poll would reset the
+	// timer again when resending the ClientHello.
 	c.initial_received.insert(3)
 	new_scid := conn_retry_scid
 	token := conn_retry_token
 	c.process_retry(mutation_test_retry(c, new_scid, token)!, u64(10))!
 	assert c.retry_accepted
+	assert c.loss_detection.timer_set_at == 10, 'the Retry discard did not reset the timer at 10'
 	assert c.dcid == new_scid
 	assert c.peer_scid == new_scid
 	assert c.retry_scid or { []u8{} } == new_scid
@@ -4292,21 +4289,6 @@ fn test_retry_switches_to_the_new_connection_id_and_token() {
 	other_scid := [u8(0x61), 0x62, 0x63, 0x64]
 	c.process_retry(mutation_test_retry(c, other_scid, token)!, u64(20))!
 	assert c.dcid == new_scid, 'a second Retry was accepted'
-}
-
-// A Retry whose integrity tag does not verify is discarded (RFC 9000
-// §17.2.5.2).
-fn test_retry_with_a_bad_integrity_tag_is_ignored() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	old_dcid := c.dcid.clone()
-	mut retry := mutation_test_retry(c, conn_retry_scid, [u8(0x70)])!
-	retry[retry.len - 1] ^= 0xff
-	c.process_retry(retry, u64(10))!
-	assert !c.retry_accepted
-	assert c.dcid == old_dcid
 }
 
 // HANDSHAKE_DONE confirms the handshake only together with the rest of RFC
