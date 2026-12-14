@@ -1953,28 +1953,6 @@ fn test_new_connection_id_known_cid_under_new_sequence_is_protocol_violation() {
 	assert cid_test_close_code(r2)? == 0x0a
 }
 
-// A repeat of a known sequence, connection ID and token that raises Retire
-// Prior To is not just a retransmission: the increase still applies (RFC 9000
-// §5.1.2, §19.15), so sequence 0 is retired and the DCID moves to sequence 1.
-// Found by maintainer review on vlang/v#31596.
-fn test_repeated_sequence_with_increased_retire_prior_to_retires_old_ids() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	a := [u8(0xa1), 0xa1, 0xa1, 0xa1]
-	token := cid_test_token(0x31)
-	r1 := cid_test_send(mut c, cid_test_new_connection_id(1, 0, a, token),
-		now)!
-	assert cid_test_close_code(r1) == none, r1.events.str()
-	r2 := cid_test_send(mut c, cid_test_new_connection_id(1, 1, a, token),
-		now)!
-	assert cid_test_close_code(r2) == none, r2.events.str()
-	assert c.largest_retire_prior_to == 1
-	assert c.dcid == a, 'still sending to the retired sequence 0'
-	retire_test_check(c, r2.outgoing, [u64(0)], 0)!
-}
-
 // RFC 9000 §8.2.2: a PATH_CHALLENGE MUST be answered with a PATH_RESPONSE
 // carrying the same 8 bytes; an unsolicited PATH_RESPONSE is ignored.
 fn test_path_challenge_is_answered_and_path_response_ignored() {
@@ -2142,7 +2120,7 @@ fn test_zero_length_preferred_address_cid_is_not_tracked() {
 // RFC 9000 §19.15: with the active set full, an increased Retire Prior To
 // retires first and only then adds, so it stays within the limit; the new
 // DCID is the lowest remaining one.
-fn test_retire_prior_to_retires_before_counting_toward_limit() {
+fn test_retire_prior_to_at_cid_limit_and_on_repeated_sequence() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
@@ -2157,13 +2135,24 @@ fn test_retire_prior_to_retires_before_counting_toward_limit() {
 	assert c.peer_cids.len == 2
 
 	two := []u8{len: 4, init: 2}
-	result := cid_test_send(mut c, cid_test_new_connection_id(2, 1, two, cid_test_token(0x21)),
-		now)!
+	token := cid_test_token(0x21)
+	result := cid_test_send(mut c, cid_test_new_connection_id(2, 1, two, token), now)!
 	assert cid_test_close_code(result) == none, result.events.str()
+	assert c.largest_retire_prior_to == 1
+	assert c.peer_cids.len == 2
 	assert c.dcid == one
 	retire_test_check(c, result.outgoing, [u64(0)], 0)!
 	ping := cid_test_send(mut c, ack_test_ping, now)!
 	retire_test_check(c, ping.outgoing, []u64{}, 0)!
+
+	// Repeating sequence 2 with the same ID and token must still apply
+	// the increased Retire Prior To (RFC 9000 §5.1.2, vlang/v#31596).
+	repeated := cid_test_send(mut c, cid_test_new_connection_id(2, 2, two, token), now)!
+	assert cid_test_close_code(repeated) == none, repeated.events.str()
+	assert c.largest_retire_prior_to == 2
+	assert c.peer_cids.len == 1
+	assert c.dcid == two, 'still sending to the retired sequence 1'
+	retire_test_check(c, repeated.outgoing, [u64(1)], 0)!
 }
 
 // RFC 9000 §19.15: NEW_CONNECTION_ID while sending with a zero-length DCID is
