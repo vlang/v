@@ -2613,21 +2613,6 @@ fn event_test_lose(mut c QuicConn, space QuicPacketNumberSpace, pn u64, now u64)
 const event_test_ping_only = ['PING']
 const event_test_spaces = [QuicPacketNumberSpace.initial, .handshake, .application_data]
 
-// An acknowledged frame is forgotten: nothing is sent, a probe is a PING.
-fn test_acknowledged_frame_is_not_sent_again_in_every_space() {
-	for space in event_test_spaces {
-		mut c, pn, now := event_test_start(space)!
-		defer {
-			c.handshake.free()
-		}
-		resend_test_ack(mut c, space, pn, pn, now)
-		assert c.sent_frames(space).in_flight.len == 0, '${space}'
-		polled := c.poll(none, now)!
-		assert event_test_frames(mut c, space, polled)!.len == 0, '${space}'
-		assert event_test_probe(mut c, space, now)! == event_test_ping_only, '${space}'
-	}
-}
-
 fn test_frame_retransmission_and_probe_ack_in_every_space() {
 	for space in event_test_spaces {
 		mut c, pn, now := event_test_start(space)!
@@ -2711,16 +2696,26 @@ fn test_key_discard_forgets_the_frame() {
 	}
 }
 
-// A draining connection sends nothing again (RFC 9000 §10.2.2).
-fn test_draining_connection_sends_no_frame_again() {
+fn test_acknowledged_and_draining_frames_are_not_resent_in_every_space() {
 	for space in event_test_spaces {
 		mut c, pn, now := event_test_start(space)!
 		defer {
 			c.handshake.free()
 		}
+
+		// Once the original frame is acknowledged, a probe carries only a PING.
+		resend_test_ack(mut c, space, pn, pn, now)
+		assert c.sent_frames(space).in_flight.len == 0, '${space}'
+		polled := c.poll(none, now)!
+		assert event_test_frames(mut c, space, polled)!.len == 0, '${space}'
+		assert event_test_probe(mut c, space, now)! == event_test_ping_only, '${space}'
+
+		// Lose a fresh frame. Draining must suppress its retransmission
+		// even though this frame was never acknowledged (RFC 9000 §10.2.2).
 		if space == .application_data {
 			// Queue the retirement and all stream frames for retransmission together.
-			assert retire_test_recorded(c, pn)! == [u64(0)]
+			next := retire_test_rotate(mut c, 1, now)!
+			assert retire_test_recorded(c, next)! == [u64(1)]
 			stream_test_lose_all(mut c, now, 1)!
 
 			// Without a local close, the peer close starts a fresh draining
@@ -2729,7 +2724,11 @@ fn test_draining_connection_sends_no_frame_again() {
 			check_peer_close(mut c, now, deadline, 'server done')!
 			continue
 		}
-		event_test_lose(mut c, space, pn, now)!
+		offset := if space == .initial { c.client_hello.len } else { event_test_finished.len }
+		c.send_frames(space, [&SentFrame{
+			bytes: encode_crypto_frame(u64(offset), 'more'.bytes())!
+		}], now)!
+		event_test_lose(mut c, space, c.last_sent_pn(space), now)!
 		c.enter_draining(now)
 		assert c.poll(none, now)!.outgoing.len == 0, '${space}'
 		assert c.process_timeouts(now)!.outgoing.len == 0, '${space}'
