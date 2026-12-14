@@ -21,8 +21,8 @@ Prefer `!T` as the default. An option forces every caller to invent a meaning fo
 
 ## Taking the address of an option field
 
-Use `unsafe` to take a pointer to the entire option field, including when it holds `none`.
-Here the pointer has type `&?rune` and the assignment updates the original field.
+`&token.letter` points to the whole option, even when it holds `none`. Use `*field` in a guard
+to read the option. Only the assignment through the pointer requires `unsafe`.
 
 ```v
 struct Token {
@@ -38,8 +38,14 @@ fn set_letter(field &?rune) {
 
 fn main() {
 	mut token := Token{}
-	set_letter(unsafe { &token.letter })
-	assert (token.letter or { `X` }) == `é`
+	field := &token.letter
+	assert *field == none
+	set_letter(field)
+	if letter := *field {
+		assert letter == `é`
+	} else {
+		assert false
+	}
 }
 ```
 

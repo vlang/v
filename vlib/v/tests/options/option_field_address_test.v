@@ -4,6 +4,7 @@ mut:
 }
 
 fn set_letter(field &?rune) {
+	// Writing through a pointer requires unsafe.
 	unsafe {
 		*field = `é`
 	}
@@ -11,9 +12,9 @@ fn set_letter(field &?rune) {
 
 fn test_address_of_optional_field_updates_original_option() {
 	mut token := Token{}
-	set_letter(unsafe { &token.letter })
+	set_letter(&token.letter)
 	assert token.letter? == `é`
-	field := unsafe { &token.letter }
+	field := &token.letter
 	unsafe {
 		*field = none
 	}
@@ -22,7 +23,7 @@ fn test_address_of_optional_field_updates_original_option() {
 
 fn test_option_field_pointer_follows_assignments() {
 	mut token := Token{}
-	field := unsafe { &(token.letter) }
+	field := &(token.letter)
 	assert typeof(field).name == '&?rune'
 	assert *field == none
 	token.letter = `é`

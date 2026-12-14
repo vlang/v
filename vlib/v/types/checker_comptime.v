@@ -5057,11 +5057,9 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			return
 		}
 		if declared := tc.selector_declared_value_type(address_child) {
-			if unalias_type(declared) is OptionType {
-				if child_type !is OptionType || (tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id)) {
-					tc.record_error_at(.assignment_mismatch, 'cannot take the address of an Option field', id, node.pos)
-					return
-				}
+			if unalias_type(declared) is OptionType && child_type !is OptionType {
+				tc.record_error_at(.assignment_mismatch, 'cannot take the address of a narrowed Option field', id, node.pos)
+				return
 			}
 		}
 		if selector_base.kind == .struct_init {

@@ -1469,19 +1469,6 @@ fn (mut tc TypeChecker) check_if_guard(id flat.NodeId, node flat.Node) []LocalBi
 	for rhs_node.kind == .paren && rhs_node.children_count == 1 {
 		rhs_node = tc.a.child_node(rhs_node, 0)
 	}
-	if rhs_node.kind == .prefix && rhs_node.op == .amp && rhs_node.children_count > 0 {
-		mut address_child := tc.a.child_node(rhs_node, 0)
-		if address_child.kind == .paren && address_child.children_count > 0 {
-			address_child = tc.a.child_node(address_child, 0)
-		}
-		if address_child.kind == .selector {
-			if declared := tc.selector_declared_value_type(*address_child) {
-				if unalias_type(declared) is OptionType {
-					return []LocalBinding{}
-				}
-			}
-		}
-	}
 	if rhs_node.kind == .ident {
 		if base := tc.mut_param_base_for_current_ident(rhs_node.value, rhs_type) {
 			rhs_type = base
