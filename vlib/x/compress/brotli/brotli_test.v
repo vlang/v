@@ -841,6 +841,29 @@ fn test_lz_matches_use_large_window_distance() {
 	assert decompress(compress(data, quality: 5, window_size: 22)!)! == data
 }
 
+fn test_lz_dp_prices_copy_length_code_boundaries() {
+	next_lengths := lz_dp_next_copy_lengths()
+	mut priced := []int{}
+	for length := 4; length <= 256; length = next_lengths[length] {
+		priced << length
+	}
+	mut boundaries := []int{}
+	for length in 4 .. 257 {
+		if length == 4 || cmd_copy_offsets.any(length == int(it) || length == int(it) - 1) {
+			boundaries << length
+		}
+	}
+	assert priced == boundaries
+}
+
+fn test_specialized_periodic_run_needs_a_long_period() {
+	assert !has_specialized_periodic_run(abcd_fixture, 96)
+	mut data := 'header'.bytes()
+	data << []u8{len: 40, init: u8(index * 7 + 1)}.repeat(3)
+	assert has_specialized_periodic_run(data, 96)
+	assert !has_specialized_periodic_run(data, 39)
+}
+
 fn test_stable_fixture_size_and_roundtrip() {
 	data := abcd_fixture
 	compressed := compress(data, quality: 5, window_size: 16)!

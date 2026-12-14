@@ -171,8 +171,9 @@ V_TOOLCACHE_WINDOWS_SCOPE int v_toolcache_listed_name(const unsigned short *path
 	return 1;
 }
 
-static int v_toolcache_sid_can_write(PSID sid, PSID owner) {
+static int v_toolcache_sid_can_write(PSID sid, PSID owner, PSID user) {
 	return EqualSid(sid, owner)
+		|| EqualSid(sid, user)
 		|| IsWellKnownSid(sid, WinCreatorOwnerSid)
 		|| IsWellKnownSid(sid, WinLocalSystemSid)
 		|| IsWellKnownSid(sid, WinBuiltinAdministratorsSid)
@@ -205,8 +206,28 @@ V_TOOLCACHE_WINDOWS_SCOPE int v_toolcache_root_is_private(const unsigned short *
 		goto cleanup;
 	}
 	TOKEN_USER *token_user = (TOKEN_USER *)&token_information;
-	if (token_user->User.Sid == NULL || !EqualSid(owner, token_user->User.Sid)) {
+	if (token_user->User.Sid == NULL) {
 		goto cleanup;
+	}
+	if (!EqualSid(owner, token_user->User.Sid)) {
+		/* An elevated administrator, such as the account of a GitHub Windows runner, gives
+		 * what it creates to its token's default owner, BUILTIN\Administrators, rather than
+		 * to the user. Accept a folder owned by that group only when it is this token's
+		 * default owner: the token then holds it, and the Administrators may change the
+		 * folder anyway (see v_toolcache_sid_can_write), so no other account gains a way in. */
+		union {
+			void *alignment;
+			unsigned char bytes[128];
+		} owner_information;
+		if (!GetTokenInformation(token, TokenOwner, &owner_information,
+			(DWORD)sizeof(owner_information), &returned_length)) {
+			goto cleanup;
+		}
+		TOKEN_OWNER *token_owner = (TOKEN_OWNER *)&owner_information;
+		if (token_owner->Owner == NULL || !EqualSid(owner, token_owner->Owner)
+			|| !IsWellKnownSid(owner, WinBuiltinAdministratorsSid)) {
+			goto cleanup;
+		}
 	}
 
 	ACL_SIZE_INFORMATION acl_information;
@@ -239,7 +260,8 @@ V_TOOLCACHE_WINDOWS_SCOPE int v_toolcache_root_is_private(const unsigned short *
 			|| header->AceType == ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE) {
 			goto cleanup;
 		}
-		if (!v_toolcache_sid_can_write((PSID)&allowed->SidStart, owner)) {
+		if (!v_toolcache_sid_can_write((PSID)&allowed->SidStart, owner,
+			token_user->User.Sid)) {
 			goto cleanup;
 		}
 	}

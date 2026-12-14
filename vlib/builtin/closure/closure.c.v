@@ -88,7 +88,15 @@ mut:
 	lifetime_state_allocs    u64
 }
 
-__global g_closure = Closure{}
+__global g_closure = closure_runtime_state()
+
+fn closure_runtime_state() Closure {
+	// Empty maps already own headers. Construct them under the same allocation
+	// policy used for every later growth, including before closure_init runs.
+	previous_allocator := closure_allocator_begin()
+	defer { closure_allocator_end(previous_allocator) }
+	return Closure{}
+}
 
 enum MemoryProtectAtrr {
 	read_exec

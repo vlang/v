@@ -102,6 +102,44 @@ fn test_cached_module_wrappers_without_closure_references_add_no_dependency() {
 	assert cache_dependency_modules(&state, ['plain']).len == 0
 }
 
+fn test_cached_closure_dependencies_use_the_resolved_runtime_identity() {
+	mut state := V3ModuleCacheState{
+		module_sources: {
+			'builtin.closure': ['/vlib/builtin/closure/closure.v']
+			'closure':         ['/project/closure/closure.v']
+		}
+		headers:        {
+			'builtin.closure': 'module closure\nfn closure_data()\n'
+			'closure':         'module closure\nfn sample()\n'
+		}
+	}
+	for name in ['direct', 'wrapped', 'user_body', 'user_wrapper', 'quoted'] {
+		state.module_sources[name] = ['/project/${name}/module.v']
+		state.headers[name] = 'module ${name}\nfn value()\n'
+	}
+	prefix := '${v3_program_wrappers_begin}
+static void runtime_wrapper(void) { builtin__closure__closure_data(); }
+static void user_wrapper(void) { closure__sample(); }
+${v3_program_wrappers_end}\n'
+	cache_record_closure_dependencies({
+		'direct':          'void direct__value() { builtin__closure__closure_data(); }'
+		'wrapped':         'void wrapped__value() { runtime_wrapper(); }'
+		'user_body':       'void user_body__value() { closure__sample(); }'
+		'user_wrapper':    'void user_wrapper__value() { user_wrapper(); }'
+		'quoted':          'void quoted__value() { puts("builtin__closure__fake"); /* builtin__closure__unused */ }'
+		'builtin.closure': 'void builtin__closure__closure_data() {}'
+	}, prefix, unsafe { nil }, mut state)
+	for name in ['direct', 'wrapped'] {
+		assert state.module_dependencies[name] == ['builtin.closure']
+		assert cache_dependency_modules(&state, [name]) == ['builtin.closure']
+		assert state.headers[name].contains('import builtin.closure as ${closure_runtime_import_alias}')
+	}
+	for name in ['closure', 'user_body', 'user_wrapper', 'quoted', 'builtin.closure'] {
+		assert name !in state.module_dependencies
+		assert !state.headers[name].contains('import builtin.closure')
+	}
+}
+
 @[unsafe]
 fn test_cached_modules_keep_their_own_wrapper_closure_dependencies() {
 	mut state := V3ModuleCacheState{
@@ -384,6 +422,7 @@ fn test_inputs_that_use_the_compiler_pool() {
 	vlib := os.join_path(@VEXEROOT, 'vlib')
 	assert inputs_use_compiler_pool([os.join_path(vlib, 'v', 'v.v')])
 	assert inputs_use_compiler_pool([os.join_path(vlib, 'v', 'types', 'checker.v')])
+	assert inputs_use_compiler_pool([os.join_path(@VEXEROOT, 'cmd', 'tools', 'vverify', 'vverify.v')])
 	assert !inputs_use_compiler_pool([os.join_path(vlib, 'v', 'token', 'token.v')])
 	assert !inputs_use_compiler_pool([os.join_path(vlib, 'strings', 'builder_test.v')])
 	root := os.join_path(os.vtmp_dir(), 'compiler_pool_inputs_${os.getpid()}')
@@ -749,6 +788,36 @@ fn test_prune_cached_native_function_prototypes_keeps_line_breaks_of_split_into_
 	kept := '#ifndef V3CACHE_PROGRAM_UNIT\n#define X 1\n#endif\nint active_api(void);'
 	assert prune_cached_native_function_prototypes(kept, state, ['owner']) == '#ifndef V3CACHE_PROGRAM_UNIT\n#define X 1\n#endif\n'
 	assert prune_cached_native_function_prototypes('', state, ['owner']) == ''
+}
+
+fn test_prune_cached_native_function_prototypes_does_not_copy_declarations_without_native_functions() {
+	// The declarations of the whole program go through this once for each module, and
+	// the modules that declare no native function are most of them.
+	state := &V3ModuleCacheState{
+		native_declared_functions: {
+			'owner': {
+				'active_api': true
+			}
+		}
+	}
+	source := 'int a;\nint active_api(void);\n  int b(void) ;  \n\n#define X 1\n'
+	kept := prune_cached_native_function_prototypes(source, state, ['other'])
+	assert kept == source
+	assert kept.str == source.str
+	// A module that declares one still gets its own text.
+	pruned := prune_cached_native_function_prototypes(source, state, ['owner'])
+	assert pruned == 'int a;\n  int b(void) ;  \n\n#define X 1\n'
+	// What the walk changes without a declared function is still changed: the line
+	// breaks, a last line without one, and a cache guard around a prototype.
+	assert prune_cached_native_function_prototypes('int a;\r\nint b;\rint c;\n', state, [
+		'other',
+	]) == 'int a;\nint b;\nint c;\n'
+	assert prune_cached_native_function_prototypes('int a;\nint b;', state, ['other']) == 'int a;\nint b;\n'
+	guarded := 'int a;\n  #ifndef V3CACHE_PROGRAM_UNIT\nint library_api(void);\n#endif\n'
+	assert prune_cached_native_function_prototypes(guarded, state, ['other']) == 'int a;\nint library_api(void);\n'
+	unresolved := '#ifndef V3CACHE_PROGRAM_UNIT\n#define X 1\n#endif\n'
+	assert prune_cached_native_function_prototypes(unresolved, state, ['other']) == unresolved
+	assert prune_cached_native_function_prototypes('', state, ['other']) == ''
 }
 
 fn test_cache_function_reference_counts_looks_up_only_candidate_shapes() {

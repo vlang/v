@@ -11,15 +11,11 @@ fn (t &Transformer) comptime_scalar_expr(id flat.NodeId, depth int) ?ComptimeStr
 }
 
 fn (t &Transformer) comptime_scalar_expr_in_context(id flat.NodeId, depth int, module_name string, file string, allow_locals bool) ?ComptimeStringScalar {
-	if depth > 64 || int(id) < 0 || int(id) >= t.a.nodes.len {
-		return none
-	}
+	if depth > 64 || !t.valid_node_id(id) { return none }
 	node := t.a.node(id)
 	match node.kind {
 		.string_literal {
-			if node.children_count != 0 {
-				return none
-			}
+			if node.children_count != 0 { return none }
 			return ComptimeStringScalar{flat.source_type_string, node.value}
 		}
 		.int_literal, .bool_literal {
@@ -31,13 +27,9 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id flat.NodeId, depth int, m
 		}
 		.ident {
 			if allow_locals {
-				if value := t.comptime_scalar_locals[node.value] {
-					return value
-				}
+				if value := t.comptime_scalar_locals[node.value] { return value }
 			}
-			if allow_locals && (t.var_type(node.value)) != 0 {
-				return none
-			}
+			if allow_locals && (t.var_type(node.value)) != 0 { return none }
 			return t.comptime_scalar_named_const(node.value, depth, module_name, file)
 		}
 		.paren {
@@ -118,31 +110,21 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id flat.NodeId, depth int, m
 			}
 		}
 		.call {
-			if node.children_count == 0 {
-				return none
-			}
+			if node.children_count == 0 { return none }
 			callee := t.a.child_node(node, 0)
-			if callee.kind != .selector || callee.children_count != 1 {
-				return none
-			}
+			if callee.kind != .selector || callee.children_count != 1 { return none }
 			receiver := t.comptime_scalar_expr_in_context(t.a.child(callee, 0), depth + 1, module_name, file, allow_locals) or { return none }
-			if receiver.typ != flat.source_type_string {
-				return none
-			}
+			if receiver.typ != flat.source_type_string { return none }
 			mut args := []string{}
 			for i in 1 .. node.children_count {
 				arg := t.comptime_scalar_expr_in_context(t.a.child(node, i), depth + 1, module_name, file, allow_locals) or { return none }
-				if arg.typ != flat.source_type_string {
-					return none
-				}
+				if arg.typ != flat.source_type_string { return none }
 				args << arg.value
 			}
 			return comptime_string_scalar(receiver.value, callee.value, args)
 		}
 		.index {
-			if node.value != 'range' || node.children_count < 2 {
-				return none
-			}
+			if node.value != 'range' || node.children_count < 2 { return none }
 			base := t.comptime_scalar_expr_in_context(t.a.child(node, 0), depth + 1, module_name, file, allow_locals) or { return none }
 			low := t.comptime_scalar_expr_in_context(t.a.child(node, 1), depth + 1, module_name, file, allow_locals) or { return none }
 			if base.typ != flat.source_type_string || low.typ != flat.source_type_int {
@@ -151,15 +133,11 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id flat.NodeId, depth int, m
 			mut high := base.value.len
 			if node.children_count == 3 {
 				bound := t.comptime_scalar_expr_in_context(t.a.child(node, 2), depth + 1, module_name, file, allow_locals) or { return none }
-				if bound.typ != flat.source_type_int {
-					return none
-				}
+				if bound.typ != flat.source_type_int { return none }
 				high = util.comptime_string_bound(bound.value) or { return none }
 			}
 			start := util.comptime_string_bound(low.value) or { return none }
-			if start < 0 || high < start || high > base.value.len {
-				return none
-			}
+			if start < 0 || high < start || high > base.value.len { return none }
 			return ComptimeStringScalar{flat.source_type_string, base.value[start..high]}
 		}
 		else {}
@@ -202,21 +180,15 @@ fn (mut t Transformer) make_comptime_scalar_literal(value ComptimeStringScalar) 
 // count is spelled by the parser as a prefix node, which the scalar folder does
 // not evaluate, so `repeat(-2)` would otherwise reach the backend unresolved.
 fn (t &Transformer) comptime_int_arg_value(id flat.NodeId) ?string {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return none
-	}
+	if !t.valid_node_id(id) { return none }
 	node := t.a.nodes[int(id)]
 	if node.kind == .prefix && node.op == .minus && node.children_count == 1 {
 		inner := t.comptime_scalar_expr(t.a.child(&node, 0), 0) or { return none }
-		if inner.typ != flat.source_type_int {
-			return none
-		}
+		if inner.typ != flat.source_type_int { return none }
 		return '-${inner.value}'
 	}
 	scalar := t.comptime_scalar_expr(id, 0) or { return none }
-	if scalar.typ != flat.source_type_int {
-		return none
-	}
+	if scalar.typ != flat.source_type_int { return none }
 	return scalar.value
 }
 
@@ -227,9 +199,7 @@ fn (t &Transformer) comptime_int_arg_value(id flat.NodeId) ?string {
 fn (mut t Transformer) make_comptime_option_value(found bool, value int) flat.NodeId {
 	payload := t.make_int_literal(value)
 	optional_type_id := flat.source_type_id('?int')
-	if found {
-		return t.make_optional_some(payload, optional_type_id)
-	}
+	if found { return t.make_optional_some(payload, optional_type_id) }
 	return t.make_optional_none(optional_type_id)
 }
 
@@ -314,22 +284,16 @@ fn (t &Transformer) comptime_string_split_parts(node flat.Node, callee flat.Node
 // comptime_array_decl_elements returns the elements of a declared array whose
 // parts are all compile-time known: either an array literal or a folded `split`.
 fn (t &Transformer) comptime_array_decl_elements(node flat.Node) []ComptimeStringScalar {
-	if node.children_count != 2 {
-		return []
-	}
+	if node.children_count != 2 { return [] }
 	rhs := t.a.nodes[int(t.a.child(&node, 1))]
 	match rhs.kind {
 		.array_literal {
 			return t.comptime_scalar_array_elements(t.a.child(&node, 1)) or { [] }
 		}
 		.call {
-			if rhs.children_count == 0 {
-				return []
-			}
+			if rhs.children_count == 0 { return [] }
 			callee := t.a.nodes[int(t.a.child(&rhs, 0))]
-			if callee.kind != .selector {
-				return []
-			}
+			if callee.kind != .selector { return [] }
 			parts := t.comptime_string_split_parts(rhs, callee) or { return [] }
 			mut elements := []ComptimeStringScalar{cap: parts.len}
 			for part in parts {
@@ -354,9 +318,7 @@ fn (mut t Transformer) try_fold_comptime_array_str(id flat.NodeId) ?flat.NodeId 
 	elements := t.comptime_scalar_array_elements(id) or { return none }
 	mut parts := []string{cap: elements.len}
 	for element in elements {
-		if element.typ != elem_type {
-			return none
-		}
+		if element.typ != elem_type { return none }
 		parts << comptime_array_elem_text(element, elem_type)?
 	}
 	return t.make_string_literal('[${parts.join(', ')}]')
@@ -365,9 +327,7 @@ fn (mut t Transformer) try_fold_comptime_array_str(id flat.NodeId) ?flat.NodeId 
 // comptime_array_elem_type names the element source type of an array
 // expression, or 0 when it is not an array this fold covers.
 fn (t &Transformer) comptime_array_elem_type(id flat.NodeId) u32 {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return 0
-	}
+	if !t.valid_node_id(id) { return 0 }
 	node := t.a.nodes[int(id)]
 	mut declared := u32(0)
 	if node.kind == .ident {
@@ -382,18 +342,14 @@ fn (t &Transformer) comptime_array_elem_type(id flat.NodeId) u32 {
 	} else {
 		return 0
 	}
-	if !flat.source_type_shape(declared).has(.array_type) {
-		return 0
-	}
+	if !flat.source_type_shape(declared).has(.array_type) { return 0 }
 	return flat.source_type_syntax(declared).raw_base()
 }
 
 // comptime_scalar_array_elements folds every element of an array expression, or
 // reports none when any of them is not a compile-time-known scalar.
 fn (t &Transformer) comptime_scalar_array_elements(id flat.NodeId) ?[]ComptimeStringScalar {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return none
-	}
+	if !t.valid_node_id(id) { return none }
 	node := t.a.nodes[int(id)]
 	match node.kind {
 		.array_literal {
@@ -404,9 +360,7 @@ fn (t &Transformer) comptime_scalar_array_elements(id flat.NodeId) ?[]ComptimeSt
 			return elements
 		}
 		.ident {
-			if elements := t.comptime_array_locals[node.value] {
-				return elements
-			}
+			if elements := t.comptime_array_locals[node.value] { return elements }
 		}
 		else {}
 	}
@@ -419,9 +373,7 @@ fn comptime_array_elem_text(element ComptimeStringScalar, elem_type u32) ?string
 	if elem_type == flat.source_type_string {
 		return "'${element.value}'"
 	}
-	if elem_type == flat.source_type_int {
-		return util.comptime_string_bound(element.value)?.str()
-	}
+	if elem_type == flat.source_type_int { return util.comptime_string_bound(element.value)?.str() }
 	return element.value
 }
 
@@ -438,26 +390,18 @@ fn (t &Transformer) later_stmts_write_array_local(decl_id flat.NodeId, name stri
 		}
 	}
 	for i in first .. ids.len {
-		if t.node_writes_array_local(ids[i], name) {
-			return true
-		}
+		if t.node_writes_array_local(ids[i], name) { return true }
 	}
 	return false
 }
 
 fn (t &Transformer) node_writes_array_local(id flat.NodeId, name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return false
-	}
+	if !t.valid_node_id(id) { return false }
 	node := t.a.nodes[int(id)]
 	// A captured array header can still share its element storage. Only inspect
 	// closures that capture this binding; other closures have their own locals.
-	if node.kind == .fn_literal && !t.fn_literal_captures_name(id, name) {
-		return false
-	}
-	if node.kind == .ident && node.is_mut && node.value == name {
-		return true
-	}
+	if node.kind == .fn_literal && !t.fn_literal_captures_name(id, name) { return false }
+	if node.kind == .ident && node.is_mut && node.value == name { return true }
 	// Unsafe slices can share the original array's elements. An address or data
 	// pointer can expose that storage too, even when the binding is immutable.
 	if ((node.kind == .block && node.value == 'unsafe')
@@ -469,9 +413,7 @@ fn (t &Transformer) node_writes_array_local(id flat.NodeId, name string) bool {
 	if node.kind in [.decl_assign, .assign, .selector_assign, .index_assign, .return_stmt] {
 		first := if node.kind == .decl_assign { 1 } else { 0 }
 		for i in first .. node.children_count {
-			if t.expr_exposes_array_local(t.a.child(&node, i), name) {
-				return true
-			}
+			if t.expr_exposes_array_local(t.a.child(&node, i), name) { return true }
 		}
 	}
 	if node.kind == .infix && node.op == .left_shift && node.children_count == 2
@@ -492,9 +434,7 @@ fn (t &Transformer) node_writes_array_local(id flat.NodeId, name string) bool {
 			&& callee.value in ['print', 'println', 'eprint', 'eprintln']
 		if !is_print {
 			for i in 1 .. node.children_count {
-				if t.expr_exposes_array_local(t.a.child(&node, i), name) {
-					return true
-				}
+				if t.expr_exposes_array_local(t.a.child(&node, i), name) { return true }
 			}
 		}
 		if callee.kind == .selector && callee.children_count > 0 {
@@ -502,20 +442,14 @@ fn (t &Transformer) node_writes_array_local(id flat.NodeId, name string) bool {
 			receiver_node := t.a.node(receiver)
 			is_array_str := callee.value == 'str' && node.children_count == 1
 				&& receiver_node.kind == .ident && receiver_node.value == name
-			if !is_array_str && t.expr_exposes_array_local(receiver, name) {
-				return true
-			}
+			if !is_array_str && t.expr_exposes_array_local(receiver, name) { return true }
 		}
 	}
 	if node.kind in [.index_assign, .selector_assign] {
-		if t.node_writes_array_local(t.a.child(&node, 0), name) {
-			return true
-		}
+		if t.node_writes_array_local(t.a.child(&node, 0), name) { return true }
 	}
 	for i in 0 .. node.children_count {
-		if t.node_writes_array_local(t.a.child(&node, i), name) {
-			return true
-		}
+		if t.node_writes_array_local(t.a.child(&node, i), name) { return true }
 	}
 	return false
 }
@@ -523,17 +457,13 @@ fn (t &Transformer) node_writes_array_local(id flat.NodeId, name string) bool {
 // expr_exposes_array_local recognizes expressions that can retain the array's
 // storage. Scalar reads and rendered strings do not carry that storage to callees.
 fn (t &Transformer) expr_exposes_array_local(id flat.NodeId, name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return false
-	}
+	if !t.valid_node_id(id) { return false }
 	node := t.a.nodes[int(id)]
 	match node.kind {
 		.ident { return node.value == name }
 		.fn_literal { return t.fn_literal_captures_name(id, name) }
 		.index {
-			if node.value != 'range' {
-				return false
-			}
+			if node.value != 'range' { return false }
 		}
 		.paren, .cast_expr, .as_expr, .array_literal, .array_init, .struct_init,
 		.field_init, .map_init, .if_expr, .match_stmt, .match_branch, .or_expr,
@@ -542,9 +472,7 @@ fn (t &Transformer) expr_exposes_array_local(id flat.NodeId, name string) bool {
 		else { return false }
 	}
 	for i in 0 .. node.children_count {
-		if t.expr_exposes_array_local(t.a.child(&node, i), name) {
-			return true
-		}
+		if t.expr_exposes_array_local(t.a.child(&node, i), name) { return true }
 	}
 	return false
 }
@@ -564,26 +492,18 @@ fn (t &Transformer) later_stmts_assign_local(decl_id flat.NodeId, name string) b
 		}
 	}
 	for i in first .. ids.len {
-		if t.node_assigns_local(ids[i], name) {
-			return true
-		}
+		if t.node_assigns_local(ids[i], name) { return true }
 	}
 	return false
 }
 
 fn (t &Transformer) node_assigns_local(id flat.NodeId, name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return false
-	}
+	if !t.valid_node_id(id) { return false }
 	node := t.a.nodes[int(id)]
 	// A function literal has its own scope. A name declared there is another binding,
 	// and a captured scalar is a copy that belongs to the closure.
-	if node.kind == .fn_literal {
-		return false
-	}
-	if node.kind == .ident && node.is_mut && node.value == name {
-		return true
-	}
+	if node.kind == .fn_literal { return false }
+	if node.kind == .ident && node.is_mut && node.value == name { return true }
 	// A pointer can write the binding, including C ABI out-parameter shims whose
 	// source argument is not marked mutable by the checker.
 	if node.kind == .prefix && node.op == .amp && node.children_count > 0
@@ -592,9 +512,7 @@ fn (t &Transformer) node_assigns_local(id flat.NodeId, name string) bool {
 	}
 	if node.kind == .assign {
 		for i in 0 .. t.multi_assign_lhs_count(node) {
-			if t.node_is_local_ident(t.multi_assign_lhs_id(node, i), name) {
-				return true
-			}
+			if t.node_is_local_ident(t.multi_assign_lhs_id(node, i), name) { return true }
 		}
 	} else if node.kind == .postfix && (node.op == .inc || node.op == .dec) {
 		if node.children_count > 0 && t.node_is_local_ident(t.a.child(&node, 0), name) {
@@ -602,17 +520,13 @@ fn (t &Transformer) node_assigns_local(id flat.NodeId, name string) bool {
 		}
 	}
 	for i in 0 .. node.children_count {
-		if t.node_assigns_local(t.a.child(&node, i), name) {
-			return true
-		}
+		if t.node_assigns_local(t.a.child(&node, i), name) { return true }
 	}
 	return false
 }
 
 fn (t &Transformer) node_is_local_ident(id flat.NodeId, name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return false
-	}
+	if !t.valid_node_id(id) { return false }
 	node := t.a.nodes[int(id)]
 	return node.kind == .ident && node.value == name
 }
@@ -629,9 +543,7 @@ fn (t &Transformer) subst_comptime_scalar_locals(cond string) string {
 				return '(${left}) ${op} (${right})'
 			}
 		}
-		if clean.starts_with('!') {
-			return '!(' + t.subst_comptime_scalar_locals(clean[1..]) + ')'
-		}
+		if clean.starts_with('!') { return '!(' + t.subst_comptime_scalar_locals(clean[1..]) + ')' }
 		return cond
 	}
 	mut out := strings.new_builder(cond.len)
@@ -688,9 +600,7 @@ fn (t &Transformer) subst_comptime_scalar_locals(cond string) string {
 						constant_name = constant_name.all_before_last('.')
 						constant_end = start + constant_name.len
 					}
-					if replaced_constant {
-						continue
-					}
+					if replaced_constant { continue }
 					if value := t.comptime_scalar_named_const(name, 0, t.cur_module, t.cur_file) {
 						out.write_string(if value.typ == flat.source_type_string {
 							comptime_cond_string_literal(value.value)
@@ -717,9 +627,7 @@ fn (t &Transformer) comptime_condition_needs_local_value(cond string, node flat.
 		decls := t.local_decl_nodes_by_name[name] or { continue }
 		for decl_id in decls {
 			decl := t.a.nodes[decl_id]
-			if decl.pos.id == node.pos.id && decl.pos.offset < node.pos.offset {
-				return true
-			}
+			if decl.pos.id == node.pos.id && decl.pos.offset < node.pos.offset { return true }
 		}
 	}
 	return false
@@ -754,42 +662,24 @@ fn comptime_condition_bare_names(cond string) []string {
 
 fn (mut t Transformer) comptime_scalar_condition_value(cond string) ?bool {
 	for name in comptime_condition_bare_names(cond) {
-		if name !in ['true', 'false', 'in'] {
-			return t.comptime_type_condition_value(cond)
-		}
+		if name !in ['true', 'false', 'in'] { return t.comptime_type_condition_value(cond) }
 	}
-	if value := t.eval_field_cond(cond) {
-		return value
-	}
+	if value := t.eval_field_cond(cond) { return value }
 	return t.comptime_type_condition_value(cond)
 }
 
 fn (t &Transformer) comptime_string_source(id flat.NodeId) ?[]string {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return none
-	}
+	if !t.valid_node_id(id) { return none }
 	node := t.a.nodes[int(id)]
-	if node.kind != .call || node.children_count == 0 {
-		return none
-	}
+	if node.kind != .call || node.children_count == 0 { return none }
 	callee := t.a.child_node(&node, 0)
-	if callee.kind != .selector || callee.children_count != 1 {
-		return none
-	}
+	if callee.kind != .selector || callee.children_count != 1 { return none }
 	receiver := t.comptime_scalar_expr(t.a.child(callee, 0), 0) or { return none }
-	if receiver.typ != flat.source_type_string {
-		return none
-	}
-	if callee.value == 'fields' && node.children_count == 1 {
-		return receiver.value.fields()
-	}
-	if callee.value !in ['split', 'split_any'] || node.children_count != 2 {
-		return none
-	}
+	if receiver.typ != flat.source_type_string { return none }
+	if callee.value == 'fields' && node.children_count == 1 { return receiver.value.fields() }
+	if callee.value !in ['split', 'split_any'] || node.children_count != 2 { return none }
 	arg := t.comptime_scalar_expr(t.a.child(&node, 1), 0) or { return none }
-	if arg.typ != flat.source_type_string {
-		return none
-	}
+	if arg.typ != flat.source_type_string { return none }
 	return if callee.value == 'split' {
 		receiver.value.split(arg.value)
 	} else {
@@ -822,25 +712,19 @@ fn (mut t Transformer) expand_comptime_for_strings(id flat.NodeId, node flat.Nod
 }
 
 fn (mut t Transformer) clone_node_tree(id flat.NodeId) flat.NodeId {
-	if int(id) < 0 {
-		return id
-	}
+	if int(id) < 0 { return id }
 	node := t.a.nodes[int(id)]
 	mut children := []flat.NodeId{}
 	for child in t.a.children_of(&node) {
 		children << t.clone_node_tree(child)
 	}
 	start := t.a.children.len
-	for child in children {
-		t.a.children << child
-	}
+	t.a.children << children
 	return t.a.add_node(flat.Node{ ...node, children_start: start })
 }
 
 fn (mut t Transformer) eval_reflected_string_condition(cond string, node flat.Node) ?bool {
-	if t.comptime_condition_needs_local_value(cond, node) {
-		return none
-	}
+	if t.comptime_condition_needs_local_value(cond, node) { return none }
 	return t.eval_field_cond(cond)
 }
 
@@ -861,8 +745,6 @@ fn (mut t Transformer) comptime_condition_has_unresolved_type_test(cond string) 
 			return t.comptime_type_condition_value(clean) == none
 		}
 	}
-	if clean.starts_with('!') {
-		return t.comptime_condition_has_unresolved_type_test(clean[1..])
-	}
+	if clean.starts_with('!') { return t.comptime_condition_has_unresolved_type_test(clean[1..]) }
 	return false
 }

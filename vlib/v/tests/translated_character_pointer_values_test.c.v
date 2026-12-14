@@ -22,12 +22,10 @@ fn choose_translated_chars(kind int, text &i8) &i8 {
 	// A kind other than 0 duplicated both strings; free the one that is not returned.
 	if kind == 1 {
 		C.free(matched)
-		return chosen
-	}
-	if kind != 0 {
+	} else if kind != 0 {
 		C.free(chosen)
 	}
-	return matched
+	return if kind == 1 { chosen } else { matched }
 }
 
 fn test_translated_character_pointer_values() {

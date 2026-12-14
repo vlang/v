@@ -7,6 +7,7 @@ import net
 // TLS handshake before returning. This enables protocols that upgrade a
 // plain connection to TLS (e.g. SMTP STARTTLS). The caller retains ownership of
 // tcp_conn and must keep it open until the returned TLS connection is shut down.
+// Read and write timeouts are inherited from tcp_conn.
 // With validate enabled, verify supplies the CA certificates trusted for client
 // authentication. alpn_protocols configures the server's protocol selection.
 @[unsafe]
@@ -116,12 +117,13 @@ pub fn new_ssl_server_conn(mut tcp_conn net.TcpConn, config SSLConnectConfig) !&
 	}
 
 	mut conn := &SSLConn{
-		config:      config
-		sslctx:      sslctx
-		ssl:         ssl
-		handle:      tcp_conn.sock.handle
-		duration:    tcp_conn.read_timeout()
-		owns_socket: false
+		config:        config
+		sslctx:        sslctx
+		ssl:           ssl
+		handle:        tcp_conn.sock.handle
+		duration:      tcp_conn.read_timeout()
+		write_timeout: tcp_conn.write_timeout()
+		owns_socket:   false
 	}
 	// The TLS connection borrows the socket; shutdown leaves closing it to the caller.
 	conn.accept_handshake() or {

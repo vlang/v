@@ -51,6 +51,9 @@ const global_fixed_names = FixedNames{c'abc', c'WXYZ', c'char', c'pointer'}
 fn test_translated_c_string_initializes_global_fixed_char_array_fields() {
 	assert global_fixed_names.short_name[0] == i8(`a`)
 	assert global_fixed_names.short_name[3] == 0
+	for i in 4 .. 9 {
+		assert global_fixed_names.short_name[i] == 0
+	}
 	assert global_fixed_names.exact_name[3] == u8(`Z`)
 	assert global_fixed_names.char_name[3] == char(`r`)
 	assert global_fixed_names.pointer_name[0] == char(`p`)
@@ -65,6 +68,9 @@ fn test_translated_c_string_initializes_local_fixed_char_array_fields() {
 	}
 	assert local.short_name[4] == i8(`l`)
 	assert local.short_name[5] == 0
+	for i in 6 .. 9 {
+		assert local.short_name[i] == 0
+	}
 	assert local.exact_name[3] == u8(`r`)
 	assert local.char_name[0] == char(`c`)
 	assert local.pointer_name[1] == char(`o`)
@@ -79,9 +85,36 @@ fn test_translated_c_string_initializes_heap_fixed_char_array_fields() {
 	}
 	assert heap.short_name[3] == i8(`p`)
 	assert heap.short_name[4] == 0
+	for i in 5 .. 9 {
+		assert heap.short_name[i] == 0
+	}
 	assert heap.exact_name[3] == u8(`l`)
 	assert heap.char_name[2] == char(`a`)
 	assert heap.pointer_name[2] == char(`i`)
+}
+
+fn test_translated_fixed_char_array_field_copy_preserves_bytes_after_nul() {
+	source := FixedNames{
+		short_name:   c'a\0bcdefgh'
+		exact_name:   c'four'
+		char_name:    c'char'
+		pointer_name: c'pointer'
+	}
+	copied := FixedNames{
+		short_name:   source.short_name
+		exact_name:   source.exact_name
+		char_name:    source.char_name
+		pointer_name: source.pointer_name
+	}
+	assert copied.short_name[0] == i8(`a`)
+	assert copied.short_name[1] == 0
+	assert copied.short_name[2] == i8(`b`)
+	assert copied.short_name[8] == i8(`h`)
+	for i in 0 .. 9 {
+		assert copied.short_name[i] == source.short_name[i]
+	}
+	assert copied.exact_name[3] == u8(`r`)
+	assert copied.char_name[3] == char(`r`)
 }
 
 fn test_translated_c_string_fixed_char_array_boundaries() {

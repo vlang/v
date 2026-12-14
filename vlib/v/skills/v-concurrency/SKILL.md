@@ -265,6 +265,19 @@ A clean race run does not prove the absence of races, but a reported one is
 real. Never disable a report without explaining it. See `v-workflow` for the rest
 of the loop.
 
+## Experimental explicit access hooks
+
+Use `-d vrace -gc none` only when testing the experimental manual-hook runtime.
+Annotate accesses with `vrace_read` / `vrace_write`, model actual handoffs with
+`vrace_release` / `vrace_acquire`, and call `vrace_thread_exit()` before an annotated
+worker returns. Check `vrace_capacity_exceeded()` before relying on a quiet run.
+The compiler adds no hooks for this flag, and ordinary `-race` behavior is unchanged.
+Read [the runtime design](../../../../doc/vrace.md) before using it; fixed capacities
+and eight-byte shadow words limit its accuracy.
+
+The command and API examples are exercised by
+`vlib/v/skills/vrace_runtime_test.v` and `vlib/builtin/vrace_test.v`.
+
 ## Related Skills
 
 - **Mutability**: see [v-lang](../v-lang/SKILL.md) for `mut` parameters and

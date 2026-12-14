@@ -77,3 +77,24 @@ fn test_resolved_receiver_keeps_raw_alias_and_pointer_views() {
 		assert t.pending_stmts.len == 0
 	}
 }
+
+fn test_call_param_cache_matches_spelling_and_rejects_slot_collisions() {
+	$if autofree ? {
+		return
+	}
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	name := 'abcde'
+	other := 'axcde'
+	assert resolved_name_cache_slot(name, 127) == resolved_name_cache_slot(other, 127)
+	t.cache_call_param_types(name, [types.Type(types.int_)], 1)
+	hit, params := t.call_param_types_recent.get(name.clone())
+	assert hit == 1
+	assert types.semantic_types_equal(params[0], types.Type(types.int_))
+	miss, _ := t.call_param_types_recent.get(other)
+	assert miss == 0
+	t.cache_call_param_types(other, []types.Type{}, -1)
+	negative, _ := t.call_param_types_recent.get(other.clone())
+	assert negative == -1
+}

@@ -2,6 +2,7 @@ module main
 
 import os
 import v.cmdexec
+import v.util.vtest
 
 fn test_sum_storage_acquires_only_active_literal_and_shares_cleanup() {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
@@ -10,25 +11,7 @@ fn test_sum_storage_acquires_only_active_literal_and_shares_cleanup() {
 	dir := os.join_path(os.vtmp_dir(), 'sum_storage_cleanup_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	compiler := if os.getenv('VTOOLS_NO_CACHE').trim_space().to_lower() in ['1', 'true', 'yes',
-		'on'] {
-		project := os.join_path(os.real_path(dir), 'compiler')
-		vlib := os.join_path(@VEXEROOT, 'vlib')
-		// Release V's frontend before Clang compiles the private driver.
-		generate := os.exec([@VEXE, '-cc', cc, '-gc', 'none', '-d', 'ownership', '-path', vlib,
-			'-generate-c-project', project, os.join_path(vlib, 'v', 'v.v')])
-		assert generate.exit_code == 0, generate.output
-		build := $if windows {
-			cmdexec.run_in_merged('cmd', ['/c', 'build.bat'], project)
-		} $else {
-			cmdexec.run_in_merged('sh', [os.join_path(project, 'build.sh')], project)
-		}
-		assert build.exit_code == 0, build.output
-		binary := os.join_path(project, 'v')
-		if os.is_file(binary) { binary } else { binary + '.exe' }
-	} else {
-		@VEXE
-	}
+	compiler := vtest.build_ownership_compiler(@VEXE, dir, cc)!
 	source := os.join_path(dir, 'main.v')
 	os.write_file(source, 'type Choice = int | string | []int | []string | Box[[2]string]
 type Nested = Choice | bool
@@ -143,8 +126,24 @@ fn main() {
 			// Serial and parallel support lanes must both enroll transformed cleanup sites.
 			lines := csrc.split_into_lines()
 			helpers := lines.filter(it.starts_with('static void __v3_ownership_drop_'))
-			assert helpers.filter(it.contains('Choice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
-			assert helpers.filter(it.contains('Nested(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			// Match whole helper names: `__v3_ownership_drop_PackedChoice(` also contains `Choice(`.
+			assert helpers.filter(it.contains('__v3_ownership_drop_Choice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			assert helpers.filter(it.contains('__v3_ownership_drop_Nested(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			if mode == '-autofree' {
+				// Autofree also releases owned aggregates, such as the elements of `items`.
+				assert helpers.filter(it.contains('__v3_ownership_drop_PackedChoice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			}
+			// Aggregate helpers must reuse the shared sum cleanup, not expand the variants.
+			for name in ['PackedChoice', 'PackedAlias'] {
+				signature := lines.filter(it.starts_with('static void __v3_ownership_drop_${name}(')
+					&& it.ends_with(' {'))
+				if signature.len == 0 {
+					continue
+				}
+				body := csrc.all_after(signature[0]).all_before('\n}')
+				assert body.contains('__v3_ownership_drop_Choice('), body
+				assert !body.contains('switch'), body
+			}
 			sum_header := lines.filter(it.starts_with('struct Box'))
 			assert sum_header.len == 1, sum_header.str()
 			sum_c_type := sum_header[0].all_after('struct ').all_before(' {')

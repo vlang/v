@@ -8,6 +8,8 @@ import time
 // Calls on the same connection must be serialized, including read, write, timeout
 // changes, and close/shutdown. One reader and one writer must not call it concurrently.
 pub struct SSLConn {
+mut:
+	write_failed bool
 pub:
 	config SSLConnectConfig
 pub mut:
@@ -15,6 +17,7 @@ pub mut:
 	ssl           &C.SSL     = unsafe { nil }
 	handle        int
 	duration      time.Duration
+	write_timeout time.Duration = net.tcp_default_write_timeout
 	read_deadline time.Time
 
 	owns_socket bool
@@ -36,6 +39,8 @@ pub:
 
 	in_memory_verification bool // if true, verify, cert, and cert_key are read from memory, not from a file
 
+	write_timeout time.Duration = net.tcp_default_write_timeout // the SSL write timeout
+
 	alpn_protocols []string // the list of ALPN protocols to advertise, e.g. ['h2', 'http/1.1']; empty means no ALPN extension is sent
 }
 
@@ -46,10 +51,11 @@ pub fn new_ssl_conn(config SSLConnectConfig) !&SSLConn {
 		eprintln(@METHOD)
 	}
 	mut conn := &SSLConn{
-		config: config
-		sslctx: unsafe { nil }
-		ssl:    unsafe { nil }
-		handle: 0
+		config:        config
+		write_timeout: config.write_timeout
+		sslctx:        unsafe { nil }
+		ssl:           unsafe { nil }
+		handle:        0
 	}
 	conn.init() or { return err }
 	return conn
@@ -124,7 +130,10 @@ pub fn (mut s SSLConn) shutdown() ! {
 		deadline := ssl_timeout_deadline(s.duration)
 		mut shutdown_done := false
 
-		for !shutdown_done {
+		// A failed write can leave an incomplete TLS record. Do not spend a
+		// fresh read-timeout budget trying to send close_notify after its
+		// write deadline has already expired. Release the connection below.
+		for !shutdown_done && !s.write_failed {
 			// Clear the thread's OpenSSL error queue so ssl_error()/SSL_get_error()
 			// below reflect only this call and not a stale entry from an earlier
 			// operation, which could be misread as a fatal SSL_ERROR_SSL.
@@ -307,6 +316,7 @@ pub fn (mut s SSLConn) connect(mut tcp_conn net.TcpConn, hostname string) ! {
 	}
 	s.handle = tcp_conn.sock.handle
 	s.duration = tcp_conn.read_timeout()
+	s.write_timeout = tcp_conn.write_timeout()
 	mut res := C.SSL_set_tlsext_host_name(voidptr(s.ssl), voidptr(hostname.str))
 	if res != 1 {
 		return error('net.openssl SSLConn.connect, could not set host name')
@@ -355,6 +365,7 @@ pub fn (mut s SSLConn) dial(hostname string, port int) ! {
 	// the code of the failing connect (ECONNREFUSED etc), which callers use to
 	// classify the failure, just like for a plain net.dial_tcp call.
 	mut tcp_conn := net.dial_tcp('${hostname}:${port}') or { return err }
+	tcp_conn.set_write_timeout(s.write_timeout)
 	mut connected := false
 	defer {
 		if !connected {
@@ -445,6 +456,17 @@ pub fn (s &SSLConn) read_timeout() time.Duration {
 // A value of 0, or net.infinite_timeout means "wait forever".
 pub fn (mut s SSLConn) set_read_timeout(timeout time.Duration) {
 	s.duration = timeout
+}
+
+// write_timeout returns the current SSL write timeout.
+pub fn (s &SSLConn) write_timeout() time.Duration {
+	return s.write_timeout
+}
+
+// set_write_timeout sets the timeout for subsequent SSL writes, independently of reads.
+// A value of 0, or net.infinite_timeout means "wait forever".
+pub fn (mut s SSLConn) set_write_timeout(timeout time.Duration) {
+	s.write_timeout = timeout
 }
 
 // set_read_deadline sets an absolute deadline for subsequent reads.
@@ -544,10 +566,17 @@ pub fn (mut s SSLConn) write_ptr(bytes &u8, len int) !int {
 	}
 
 	s.last_write_sent = 0
-	deadline := ssl_timeout_deadline(s.duration)
+	if len <= 0 {
+		return 0
+	}
+	s.write_failed = true
+	deadline := ssl_timeout_deadline(s.write_timeout)
 	unsafe {
 		mut ptr_base := bytes
 		for total_sent < len {
+			if deadline.unix() != 0 && time.now() >= deadline {
+				return error_with_code(net.err_timed_out.msg(), net.err_timed_out_code)
+			}
 			ptr := ptr_base + total_sent
 			remaining := len - total_sent
 			// Clear the error queue so SSL_get_error() reflects only this call.
@@ -583,6 +612,7 @@ pub fn (mut s SSLConn) write_ptr(bytes &u8, len int) !int {
 			s.last_write_sent = total_sent
 		}
 	}
+	s.write_failed = false
 	return total_sent
 }
 

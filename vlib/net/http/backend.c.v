@@ -70,6 +70,7 @@ fn (req &Request) h2_do(mut ssl_conn ssl.SSLConn, method Method, host_name strin
 	defer {
 		ssl_conn.shutdown() or {}
 	}
+	ssl_conn.set_write_timeout(req.write_timeout)
 	mut conn := new_h2_conn(ssl_conn)
 	return req.h2_exchange(mut conn, method, host_name, port, path, data, header)!
 }
@@ -128,6 +129,7 @@ fn (req &Request) do_request(req_headers string, mut ssl_conn ssl.SSLConn) !Resp
 	defer {
 		ssl_conn.shutdown() or {}
 	}
+	ssl_conn.set_write_timeout(req.write_timeout)
 	ssl_conn.write_string(req_headers) or { return err }
 	mut content := strings.new_builder(4096)
 	response_info := req.receive_all_data_from_cb_in_builder(mut content, voidptr(ssl_conn),

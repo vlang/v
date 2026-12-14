@@ -202,6 +202,7 @@ fn source_type_composition_miss(slot int, kind SourceTypeComposition, parts []u3
 		head := source_type_composition_head(slot)
 		raced := source_type_composition_find(slot, kind, parts, hash)
 		if !isnil(raced) {
+			unsafe { node_payload_free(entry) }
 			return raced.id
 		}
 		unsafe {
