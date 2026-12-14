@@ -3178,41 +3178,38 @@ fn test_local_unidirectional_stream_survives_loss_and_probe() {
 // A queued write is sent only once it fits both windows; an empty write sends
 // nothing without FIN and ends the stream with it.
 fn test_queued_write_waits_for_both_windows() {
-	cases := ['empty', 'stream window', 'connection window']!
-	payload := 'twelve bytes'.bytes()
-	for case in cases {
-		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-		defer {
-			c.handshake.free()
-		}
-		id := c.open_stream(true)!
-		data := match case {
-			'empty' {
-				[]u8{}
-			}
-			'stream window' {
-				mut w := c.stream_send_windows[id] or { panic('no window') }
-				w.limit = w.consumed + 11
-				payload
-			}
-			else {
-				c.conn_send_window.limit = c.conn_send_window.consumed + 11
-				payload
-			}
-		}
-		c.write_stream(id, data, false)!
-		assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0, case
-	}
-	// An empty write with FIN is sent: it ends the stream.
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	// The stream is one byte short for the first write, the connection for the second.
+	mut peer := generous_transport_params()
+	peer.initial_max_stream_data_bidi_remote = 11
+	peer.initial_max_data = 23
+	mut c, _, now := drive_to_established(generous_transport_params(), peer)!
 	defer {
 		c.handshake.free()
 	}
-	id := c.open_stream(true)!
-	c.write_stream(id, []u8{}, true)!
+	empty := c.open_stream(true)!
+	c.write_stream(empty, []u8{}, false)!
+	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0
+	c.write_stream(empty, []u8{}, true)!
 	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [
-		'STREAM ${id} 0  true',
+		'STREAM ${empty} 0  true',
 	]
+
+	id := c.open_stream(true)!
+	c.write_stream(id, 'twelve bytes'.bytes(), false)!
+	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0
+	mut window := c.stream_send_windows[id] or { panic('no window') }
+	window.raise_limit(24)
+	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [
+		'STREAM ${id} 0 twelve bytes false',
+	]
+
+	c.write_stream(id, 'second write'.bytes(), false)!
+	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0
+	c.conn_send_window.raise_limit(24)
+	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [
+		'STREAM ${id} 12 second write false',
+	]
+	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0
 }
 
 // A PTO probe that cannot be built (RFC 9000 §12.3: packet numbers exhausted)
