@@ -1,0 +1,58 @@
+module main
+__global (calls int)
+fn record() { calls++ }
+fn missing() ?int { return none }
+fn fallback(default &int) int {
+	return missing() or {
+		record()
+		*default
+	}
+}
+fn choose(enabled bool) int {
+	return if enabled { 42 }
+		else if !enabled { 21 }
+		else { 0 }
+}
+fn pair(found bool) ?(int, int) {
+	if !found { return none }
+	return 20, 22
+}
+fn guarded(found bool) int {
+	return if a, b := pair(found) { a + b }
+		else { -1 }
+}
+struct Base { value int }
+struct Parent { Base }
+fn address_after_assignment(enabled bool) &Base {
+	mut captured := ?&Parent(none)
+	return if enabled {
+		actual := &Parent{Base: Base{value: 42}}
+		captured = actual
+		&actual.Base
+	} else {
+		actual := &Parent{Base: Base{value: 21}}
+		&actual.Base
+	}
+}
+fn main() {
+	bytes := u64(10) * 2 + 100
+		+ u64(3 + 1) * (u64(7) * 2 + 2)
+	assert bytes == 184
+	mut value := 0
+	value = 7
+		+ 5
+		- 2
+	assert value == 10
+	product := 6
+		* 7
+	assert product == 42
+	masked := u64(255)
+		& u64(42)
+	assert masked == 42
+	default := 42
+	assert fallback(&default) == 42 && calls == 1
+	assert choose(true) == 42 && choose(false) == 21
+	assert guarded(true) == 42 && guarded(false) == -1
+	assert address_after_assignment(true).value == 42
+	assert address_after_assignment(false).value == 21
+}

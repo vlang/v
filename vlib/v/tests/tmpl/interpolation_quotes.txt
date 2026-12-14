@@ -1,0 +1,6 @@
+${a} ${quote_template_greet('b')}
+${if cond { 'x' } else { 'y' }}
+@{a} @{quote_template_greet('b')}
+@{if cond { 'x' } else { 'y' }}
+${quote_template_greet('}')} ${quote_template_greet('it\'s fine')}
+literal 'quote' and \slash

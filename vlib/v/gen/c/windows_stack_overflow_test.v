@@ -1,13 +1,18 @@
 import os
+import v.cmdexec
 import v.modulecache
 
-fn testsuite_begin() {
-	// This file checks Windows C with the MinGW gcc, which rejects the MSVC flavor
-	// (intrinsics, CRT linkage) that `-cc msvc`, the VFLAGS of the MSVC CI jobs,
-	// writes; let these generations use the default compiler.
-	if os.getenv('VFLAGS').contains('msvc') {
-		os.unsetenv('VFLAGS')
+// run_windows_stack_probe preserves the flags of the requested target compiler.
+fn run_windows_stack_probe(args []string) os.Result {
+	// The generated C is checked against the MinGW SDK.
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
 	}
+	return cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
 }
 
 const mock_windows_stack_overflow_api = r'
@@ -89,50 +94,74 @@ int main(void) {
 }
 '
 
+fn run_preprocessed_stack_probe(cc string, dir string, source string, name string, mut checked_programs map[string]bool) ! {
+	if source in checked_programs {
+		return
+	}
+	input := os.join_path(dir, 'installer_${name}.i')
+	binary := os.join_path(dir, 'installer_${name}.exe')
+	os.write_file(input, source)!
+	compiled := os.exec([cc, '-Wall', '-Werror', input, '-o', binary])
+	assert compiled.exit_code == 0, '${name}: ${compiled.output}'
+	result := os.exec([binary])
+	assert result.exit_code == 0, '${name}: ${result.output}'
+	checked_programs[source] = true
+}
+
 fn test_windows_stack_overflow_installer_leaves_sanitizers_in_control() ! {
 	cc_name := $if windows { 'gcc' } $else { 'cc' }
 	cc := os.find_abs_path_of_executable(cc_name) or { return }
 	dir := os.join_path(os.vtmp_dir(), 'windows_stack_overflow_sanitizers_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	source := os.join_path(dir, 'installer.c')
 	header_dir := os.join_path(@VEXEROOT, 'vlib', 'builtin')
 	os.write_file(os.join_path(dir, 'windows.h'), mock_windows_stack_overflow_api)!
-	os.write_file(source, mock_windows_stack_overflow_program)!
 	configs := [
-		['-DEXPECT_REGISTRATIONS=1'],
-		['-DEXPECT_REGISTRATIONS=1', '-DCUSTOM_DEFINE_no_backtrace=1'],
-		['-DEXPECT_REGISTRATIONS=0', '-D__SANITIZE_ADDRESS__=1'],
-		['-DEXPECT_REGISTRATIONS=0', '-D__SANITIZE_THREAD__=1'],
-		['-DEXPECT_REGISTRATIONS=0', '-D__SANITIZE_HWADDRESS__=1'],
-		['-DEXPECT_REGISTRATIONS=0', '-D__SANITIZE_ADDRESS__=1', '-DCUSTOM_DEFINE_no_backtrace=1'],
+		['EXPECT_REGISTRATIONS 1'],
+		['EXPECT_REGISTRATIONS 1', 'CUSTOM_DEFINE_no_backtrace 1'],
+		['EXPECT_REGISTRATIONS 0', '__SANITIZE_ADDRESS__ 1'],
+		['EXPECT_REGISTRATIONS 0', '__SANITIZE_THREAD__ 1'],
+		['EXPECT_REGISTRATIONS 0', '__SANITIZE_HWADDRESS__ 1'],
+		['EXPECT_REGISTRATIONS 0', '__SANITIZE_ADDRESS__ 1', 'CUSTOM_DEFINE_no_backtrace 1'],
 	]
-	for i, flags in configs {
-		binary := os.join_path(dir, 'installer_${i}.exe')
-		compiled := os.exec([cc, '-Wall', '-Werror', '-I', dir, '-I', header_dir, ...flags, source,
-			'-o', binary])
-		assert compiled.exit_code == 0, compiled.output
-		result := os.exec([binary])
-		assert result.exit_code == 0, '${flags}: ${result.output}'
+	// The preprocessor handles each source independently. The marker identifies
+	// each program in its combined output.
+	marker := 'v_stack_overflow_fixture_boundary'
+	mut sources := []string{cap: configs.len}
+	for i, defines in configs {
+		path := os.join_path(dir, 'config_${i}.c')
+		definitions := defines.map('#define ' + it).join('\n')
+		os.write_file(path, '${definitions}\n${marker}\n#line 1 "installer.c"\n' +
+			mock_windows_stack_overflow_program + '\n${marker}\n')!
+		sources << path
+	}
+	processed := os.exec([cc, '-Wall', '-Werror', '-E', '-I', dir, '-I', header_dir, ...sources])
+	assert processed.exit_code == 0, processed.output
+	programs := processed.output.split(marker)
+	assert programs.len == 2 * configs.len + 1, processed.output
+	// Each configuration is preprocessed, but identical programs need only one runtime check.
+	mut synthetic_programs := map[string]bool{}
+	for i in 0 .. configs.len {
+		program := programs[2 * i + 1]
+		run_preprocessed_stack_probe(cc, dir, program.trim_space() + '\n', 'config_${i}', mut
+			synthetic_programs)!
 	}
 	if clang := os.find_abs_path_of_executable('clang') {
 		// Preprocess with real sanitizer features, then run the resulting installer
 		// without requiring a sanitizer runtime or a native Windows host.
+		mut feature_programs := map[string]bool{}
+		feature_source := os.join_path(dir, 'installer_feature.c')
 		for sanitizer in ['address', 'thread', 'memory', 'hwaddress'] {
-			feature_source := os.join_path(dir, 'installer_${sanitizer}.c')
-			preprocessed := os.join_path(dir, 'installer_${sanitizer}.i')
-			binary := os.join_path(dir, 'installer_${sanitizer}.exe')
+			preprocessed := os.join_path(dir, 'installer_feature.i')
 			os.write_file(feature_source, '#if !__has_feature(${sanitizer}_sanitizer)\n#error Expected an active Clang sanitizer feature\n#endif\n' +
 				mock_windows_stack_overflow_program)!
-			processed := os.exec([clang, '-target', 'aarch64-unknown-linux-gnu', '-E',
+			processed_feature := os.exec([clang, '-target', 'aarch64-unknown-linux-gnu', '-E',
 				'-fsanitize=${sanitizer}', '-U__SANITIZE_ADDRESS__', '-U__SANITIZE_THREAD__',
 				'-U__SANITIZE_HWADDRESS__', '-DEXPECT_REGISTRATIONS=0', '-I', dir, '-I', header_dir,
 				feature_source, '-o', preprocessed])
-			assert processed.exit_code == 0, processed.output
-			compiled := os.exec([cc, '-Wall', '-Werror', preprocessed, '-o', binary])
-			assert compiled.exit_code == 0, compiled.output
-			result := os.exec([binary])
-			assert result.exit_code == 0, '${sanitizer}: ${result.output}'
+			assert processed_feature.exit_code == 0, processed_feature.output
+			program := os.read_file(preprocessed)!
+			run_preprocessed_stack_probe(cc, dir, program, sanitizer, mut feature_programs)!
 		}
 	}
 }
@@ -154,12 +183,12 @@ fn test_windows_stack_overflow_header_and_spawned_program_compile() ! {
 fn main() { worker := spawn recurse(10000000); println(worker.wait()) }
 ')!
 	for enabled in [true, false] {
-		mut flags := [@VEXE, '-nocache', '-os', 'windows', '-gc', 'none']
+		mut flags := ['-nocache', '-os', 'windows', '-gc', 'none']
 		if !enabled {
 			flags << ['-d', 'no_segfault_handler']
 		}
 		flags << ['-o', c_source, source]
-		generated_result := os.exec(flags)
+		generated_result := run_windows_stack_probe(flags)
 		assert generated_result.exit_code == 0, generated_result.output
 		generated := os.read_file(c_source)!
 		assert generated.contains('v_windows_set_stack_guarantee();') == enabled
@@ -167,11 +196,14 @@ fn main() { worker := spawn recurse(10000000); println(worker.wait()) }
 		assert generated.contains('v_install_windows_stack_overflow_handler();') == enabled
 		cc_name := $if windows { 'gcc' } $else { 'x86_64-w64-mingw32-gcc' }
 		if cc := os.find_abs_path_of_executable(cc_name) {
-			// The complete runtime has existing MinGW warnings unrelated to exception
-			// handling; check the new header separately with warnings as errors.
-			header := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'segfault_handler_windows.h')
-			checked_header := os.exec([cc, '-Werror', '-Wall', '-fsyntax-only', '-x', 'c', header])
-			assert checked_header.exit_code == 0, checked_header.output
+			if enabled {
+				// The complete runtime has existing MinGW warnings unrelated to exception
+				// handling; check the header separately with warnings as errors.
+				header := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'segfault_handler_windows.h')
+				checked_header := os.exec([cc, '-Werror', '-Wall', '-fsyntax-only', '-x', 'c',
+					header])
+				assert checked_header.exit_code == 0, checked_header.output
+			}
 			compiled := os.exec([cc, '-fsyntax-only', c_source])
 			assert compiled.exit_code == 0, compiled.output
 		}

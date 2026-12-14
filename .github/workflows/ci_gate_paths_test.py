@@ -26,6 +26,27 @@ class GatePathsTests(unittest.TestCase):
         self.assertEqual(len(self.entries), 54)
         self.assertEqual(sum(bool(e.get("inline")) for e in self.entries.values()), 8)
 
+    def test_standalone_push_workflows_must_list_literal_non_master_branches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workflow = Path(directory) / "standalone.yml"
+            entries = list(self.entries.values())
+            with patch.object(Path, "glob", return_value=[workflow]):
+                workflow.write_text("on:\n  push:\n    branches: [dev, ci-investigation]\n")
+                gate.validate(entries)
+                for filter_ in ("", "    branches: [master]\n", "    branches: [dev, master]\n",
+                                "    branches: ['mas*']\n", "    branches-ignore: [dev]\n"):
+                    with self.subTest(branch_filter=filter_):
+                        workflow.write_text("on:\n  push:\n" + filter_)
+                        with self.assertRaisesRegex(ValueError, "ungated master-push workflow"):
+                            gate.validate(entries)
+
+    def test_posix_capture_runs_on_dev_and_cancels_superseded_runs(self):
+        workflow = (gate.ROOT / "posix_capture_abi_ci.yml").read_text(encoding="utf-8")
+        self.assertIn("  push:\n    branches: [dev]\n", workflow)
+        self.assertIn("  workflow_dispatch:\n", workflow)
+        self.assertIn("group: posix-capture-abi-${{ github.ref == 'refs/heads/master' "
+                      "&& github.sha || github.ref }}\n  cancel-in-progress: true\n", workflow)
+
     def test_vc_generation_runs_on_every_master_push(self):
         for paths in ([], ["README.md"], [".github/workflows/linux_ci.yml"]):
             with self.subTest(paths=paths):
@@ -199,7 +220,7 @@ test "$name" != "$FAILED_COMMAND"
             with self.subTest(helper=path):
                 self.assertTrue(gate.should_run([path], self.entries["sanitized_ci.yml"]))
 
-    def test_master_lanes_have_independent_bounded_queues(self):
+    def test_master_lanes_keep_the_active_and_latest_pending_runs(self):
         linux = gate.CALLER.read_text(encoding="utf-8")
         wrapper = gate.LANE_WORKFLOWS["portability"]
         portability = wrapper.read_text(encoding="utf-8")
@@ -207,7 +228,7 @@ test "$name" != "$FAILED_COMMAND"
             self.assertIn("  push:\n    branches: [master]\n", source)
         linux_queue = linux.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
         self.assertIn("|| 'ci-master-linux' }}", linux_queue)
-        self.assertIn("  cancel-in-progress: false\n  queue: max", linux_queue)
+        self.assertIn("  cancel-in-progress: false\n  queue: single", linux_queue)
         self.assertNotIn("\nconcurrency:\n", portability)
         jobs = self.caller_jobs(wrapper)
         self.assertEqual(set(jobs), {"portability", "memory-sanitizer"})
@@ -216,7 +237,7 @@ test "$name" != "$FAILED_COMMAND"
             with self.subTest(job=name):
                 self.assertIsNone(self.dependencies(jobs[name]))
                 self.assertIn(f"      group: {group}\n"
-                              "      cancel-in-progress: false\n      queue: max\n", jobs[name])
+                              "      cancel-in-progress: false\n      queue: single\n", jobs[name])
         self.assertIn("uses: ./.github/workflows/ci_master.yml", jobs["portability"])
         self.assertIn("portability: true", jobs["portability"])
         self.assertIn("uses: ./.github/workflows/sanitized_ci.yml", jobs["memory-sanitizer"])

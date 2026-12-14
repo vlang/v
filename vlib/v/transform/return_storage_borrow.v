@@ -11,9 +11,7 @@ struct EscapeCallStorageBorrow {
 }
 
 fn (b EscapeCallStorageBorrow) borrows(child_index int) bool {
-	if child_index == 0 && b.offset != 1 {
-		return false
-	}
+	if child_index == 0 && b.offset != 1 { return false }
 	index := if child_index == 0 { 0 } else { child_index - 1 + b.offset }
 	return index >= 0 && index < b.summary.len && b.summary[index]
 }

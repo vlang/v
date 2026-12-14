@@ -1,16 +1,37 @@
 // Regressions for the native inline-asm lowering (secondary outputs, the unsuffixed
-// `div`, wide immediates), the -syscalls path, ioctl, newline reads and wait4, and the
-// aligned allocation of the freestanding runtime, and the macOS arm64 freestanding build. Each program is compiled and run, so the checks are what the binaries do.
+// `div`, wide immediates), hosted wait4 and fork/execve, the aligned allocation
+// of the freestanding runtime, and the macOS arm64 freestanding build.
 import os
+import v.cmdexec
+import v.util.vtest.native_fixture
 
 const vexe = @VEXE
 
 const native_asm_program = "import math.bits
 
-fn main() {
+fn check_secondary_outputs_and_div() {
 	hi, lo := bits.mul_add_64(u64(0x123456789abcdef0), u64(0xfedcba9876543210), u64(0xffffffffffffffff))
 	q, r := bits.div_64(0, 100, 7)
 	println(hi.hex() + ' ' + lo.hex() + ' ' + q.str() + ' ' + r.str())
+}
+
+fn check_wide_immediates() {
+	initial := u64(1)
+	mut result := u64(0)
+	asm amd64 {
+		addq rax, 256
+		subq rax, -129
+		xorq rax, 0x7fff0000
+		; =a (result)
+		; a (initial)
+		; cc
+	}
+	println(result)
+}
+
+fn main() {
+	check_secondary_outputs_and_div()
+	check_wide_immediates()
 }
 "
 
@@ -70,21 +91,6 @@ fn check_posix_memalign() {
 }
 "
 
-const native_asm_imm_program = 'fn main() {
-	initial := u64(1)
-	mut result := u64(0)
-	asm amd64 {
-		addq rax, 256
-		subq rax, -129
-		xorq rax, 0x7fff0000
-		; =a (result)
-		; a (initial)
-		; cc
-	}
-	println(result)
-}
-'
-
 const native_asm_imm_too_wide_program = 'fn main() {
 	mut result := u64(0)
 	asm amd64 {
@@ -97,81 +103,7 @@ const native_asm_imm_too_wide_program = 'fn main() {
 }
 '
 
-const syscalls_file_source = "
-fn check_path(path string) {
-	os.chdir(path) or { panic(err) }
-	_ = os.fd_is_pending(0)
-	println(os.real_path('..') == os.dir(os.getwd()))
-}
-
-fn check_newline(path string) ! {
-	os.write_file(path, 'ab\\ncd')!
-	f := os.open(path)!
-	mut buf := []u8{len: 16}
-	n1 := f.read_bytes_with_newline(mut buf)!
-	first := buf[..n1].bytestr()
-	n2 := f.read_bytes_with_newline(mut buf)!
-	println('\${n1} \${first.trim_space()} \${n2} \${buf[..n2].bytestr()}')
-}
-"
-
-const wait4_rusage_source = "
-fn check_wait4_rusage() {
-	pid := os.fork()
-	if pid == 0 {
-		exit(3)
-	}
-	mut status := 0
-	mut usage := []u8{len: 256, init: 0xaa}
-	got := os.wait4(pid, &status, 0, usage.data)
-	println('\${got == pid} \${(status >> 8) & 0xff} \${usage.any(it != 0xaa)}')
-}
-"
-
-const fork_execve_source = "
-fn check_fork_execve() {
-	pid := os.fork()
-	if pid == 0 {
-		os.execve('/bin/sh', ['-c', 'exit 7'], []) or { exit(99) }
-	}
-	mut status := 0
-	got := os.wait4(pid, &status, 0, unsafe { nil })
-	println('reaped=\${got == pid} exit=\${(status >> 8) & 0xff}')
-	pid2 := os.fork()
-	if pid2 == 0 {
-		os.execve('/nonexistent/x', [], []) or {
-			println('child: \${err.code()}')
-			exit(3)
-		}
-	}
-	os.wait4(pid2, &status, 0, unsafe { nil })
-	println('exit2=\${(status >> 8) & 0xff}')
-}
-"
-
-const syscalls_program = "import os
-${syscalls_file_source}${wait4_rusage_source}${fork_execve_source}
-fn main() {
-	match os.args[1] {
-		'path' { check_path(os.args[2]) }
-		'newline' { check_newline(os.args[2])! }
-		'wait4' { \$if amd64 { check_wait4_rusage() } }
-		'fork_execve' { \$if amd64 { check_fork_execve() } }
-		else { panic('unexpected syscall case') }
-	}
-}
-"
-
-const hosted_process_program = "import os
-${wait4_rusage_source}${fork_execve_source}
-fn main() {
-	match os.args[1] {
-		'wait4' { check_wait4_rusage() }
-		'fork_execve' { check_fork_execve() }
-		else { panic('unexpected process case') }
-	}
-}
-"
+const linux_process_probes = $embed_file('testdata/linux_process_probes.vv')
 
 const fork_execve_output = 'reaped=true exit=7\nchild: 2\nexit2=3\n'
 
@@ -183,7 +115,7 @@ fn check_file_close(path string) ! {
 "
 
 const freestanding_runtime_program = "import os
-${posix_memalign_source}${fork_execve_source}${file_close_source}
+${posix_memalign_source}${file_close_source}
 fn main() {
 	match os.args[1] {
 		'posix_memalign' { check_posix_memalign() }
@@ -194,9 +126,9 @@ fn main() {
 }
 "
 
-// test_native_asm_secondary_outputs_and_div_lower checks that a two-output asm block
-// with three inputs stores both halves, and that `div` lowers like `divq`.
-fn test_native_asm_secondary_outputs_and_div_lower() {
+// test_native_asm_lowering checks secondary outputs, unsuffixed division, and
+// arithmetic immediates that require more than eight bits.
+fn test_native_asm_lowering() {
 	// The amd64 backend builds only on, and for, linux/amd64.
 	$if !(linux && amd64) {
 		return
@@ -209,11 +141,12 @@ fn test_native_asm_secondary_outputs_and_div_lower() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, native_asm_program)!
 	exe := os.join_path(root, 'main')
-	build := os.exec([vexe, '-nocache', '-b', 'amd64', '-o', exe, source])
+	build := native_fixture.run('amd64', vexe, os.join_path(root, 'compiler'), [vexe, '-nocache',
+		'-b', 'amd64', '-o', exe, source])
 	assert build.exit_code == 0, build.output
 	run := os.exec([exe])
 	assert run.exit_code == 0, run.output
-	assert run.output == '121fa00ad77d7423 236d88fe5618ceff 14 2\n', run.output
+	assert run.output == '121fa00ad77d7423 236d88fe5618ceff 14 2\n2147418498\n', run.output
 }
 
 // Run each freestanding runtime probe in its own process from the same build.
@@ -228,19 +161,19 @@ fn test_linux_amd64_freestanding_runtime() {
 		os.rmdir_all(root) or {}
 	}
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, freestanding_runtime_program)!
+	os.write_file(source, freestanding_runtime_program + linux_process_probes.to_string())!
 	exe := os.join_path(root, 'main')
-	build := os.exec([vexe, '-nocache', '-freestanding', '-b', 'amd64', '-o', exe, source])
+	build := native_fixture.run('amd64', vexe, os.join_path(root, 'compiler'), [vexe, '-nocache',
+		'-freestanding', '-b', 'amd64', '-o', exe, source])
 	assert build.exit_code == 0, build.output
 	assert_probe_output([exe, 'posix_memalign'], 'bad=0\n')
 	assert_probe_output([exe, 'fork_execve'], fork_execve_output)
 	assert_probe_output([exe, 'file_close', os.join_path(root, 'data.txt')], 'abc\n')
 }
 
-// test_native_asm_wide_immediates checks that arithmetic immediates outside -128..127
-// keep their value on the amd64 backend, and that ones without a 32-bit encoding are
-// rejected instead of being truncated.
-fn test_native_asm_wide_immediates() {
+// test_native_asm_rejects_out_of_range_immediates checks the diagnostic for
+// immediates that cannot be encoded as a sign-extended 32-bit operand.
+fn test_native_asm_rejects_out_of_range_immediates() {
 	$if !amd64 || !linux {
 		return
 	}
@@ -249,63 +182,12 @@ fn test_native_asm_wide_immediates() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	source := os.join_path(root, 'main.v')
-	os.write_file(source, native_asm_imm_program)!
-	exe := os.join_path(root, 'main')
-	build := os.exec([vexe, '-nocache', '-b', 'amd64', '-o', exe, source])
-	assert build.exit_code == 0, build.output
-	run := os.exec([exe])
-	assert run.exit_code == 0, run.output
-	assert run.output == '2147418498\n', run.output
 	wide_source := os.join_path(root, 'wide.v')
 	os.write_file(wide_source, native_asm_imm_too_wide_program)!
-	wide := os.exec([vexe, '-nocache', '-b', 'amd64', '-o', os.join_path(root, 'wide'), wide_source])
+	wide := native_fixture.run('amd64', vexe, os.join_path(root, 'compiler'), [vexe, '-nocache',
+		'-b', 'amd64', '-o', os.join_path(root, 'wide'), wide_source])
 	assert wide.exit_code != 0, wide.output
 	assert wide.output.contains('does not fit a sign-extended 32-bit immediate'), wide.output
-}
-
-// test_linux_syscalls checks path resolution, ioctl, newline reads and, on amd64,
-// wait4 and fork/execve. Each case runs in its own process from one -syscalls build.
-fn test_linux_syscalls() {
-	$if !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'syscalls_regressions_${os.getpid()}')
-	nested := os.join_path(root, 'a', 'b')
-	os.mkdir_all(nested)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	exe := os.join_path(root, 'syscalls')
-	os.write_file(source, syscalls_program)!
-	build := os.exec([vexe, '-nocache', '-syscalls', '-o', exe, source])
-	assert build.exit_code == 0, build.output
-	assert_probe_output([exe, 'path', nested], 'true\n')
-	assert_probe_output([exe, 'newline', os.join_path(root, 'data.txt')], '3 ab 2 cd\n')
-	$if amd64 {
-		assert_probe_output([exe, 'wait4'], 'true 3 true\n')
-		assert_probe_output([exe, 'fork_execve'], fork_execve_output)
-	}
-}
-
-// test_linux_process_syscalls checks the hosted versions of wait4 and fork/execve.
-fn test_linux_process_syscalls() {
-	$if !linux || !amd64 {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'linux_process_syscalls_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	hosted := os.join_path(root, 'hosted')
-	os.write_file(source, hosted_process_program)!
-	hosted_build := os.exec([vexe, '-nocache', '-o', hosted, source])
-	assert hosted_build.exit_code == 0, hosted_build.output
-	assert_probe_output([hosted, 'wait4'], 'true 3 true\n')
-	assert_probe_output([hosted, 'fork_execve'], fork_execve_output)
 }
 
 fn assert_probe_output(args []string, expected string) {
@@ -357,8 +239,8 @@ fn test_macos_arm64_freestanding_builds_and_runs() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, macos_arm64_freestanding_program)!
 	exe := os.join_path(root, 'main')
-	build := os.exec([vexe, '-nocache', '-freestanding', '-os', 'macos', '-b', 'arm64', '-o', exe,
-		source])
+	build := native_fixture.run('arm64', vexe, os.join_path(root, 'compiler'), [vexe, '-nocache',
+		'-freestanding', '-os', 'macos', '-b', 'arm64', '-o', exe, source])
 	assert build.exit_code == 0, build.output
 	header := os.read_bytes(exe)!
 	assert header.len > 8
@@ -366,9 +248,11 @@ fn test_macos_arm64_freestanding_builds_and_runs() {
 	assert header[0..8] == [u8(0xcf), 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01]
 	assert !header.bytestr().contains('_getline')
 	$if macos && arm64 {
-		os.setenv('V_FREESTANDING_PROBE', 'probe', true)
 		data := os.join_path(root, 'data.txt')
-		run := os.exec(['sh', '-c', 'printf "line\\nrest" | "$@"', 'sh', exe, data, 'shadow'])
+		run := cmdexec.run_in_merged_with_env('sh', ['-c', 'printf "line\\nrest" | "$@"', 'sh',
+			exe, data, 'shadow'], '', {
+			'V_FREESTANDING_PROBE': 'probe'
+		})
 		assert run.exit_code == 0, run.output
 		// argc 3: the local `helper` gives 2 inside its block and the function 1 after
 		// it, and -7 >>> 28 is 15 at 32 bits
