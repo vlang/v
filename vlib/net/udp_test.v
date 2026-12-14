@@ -128,13 +128,13 @@ fn test_udp_empty_datagram_arriving_during_the_read_is_zero_bytes() ! {
 		listener.close() or {}
 	}
 	addr := listener.sock.address()!.str()
-	// sent once the read is waiting, so a non-blocking socket takes its EAGAIN retry
-	sender := spawn fn (addr string) ! {
-		time.sleep(50 * time.millisecond)
-		send_udp_packet(addr, '')!
-	}(addr)
 	listener.set_read_timeout(time.second)
 	mut buf := []u8{len: 16}
+	// Give a non-blocking read time to reach its EAGAIN retry before sending.
+	sender := spawn fn (addr string) ! {
+		time.sleep(10 * time.millisecond)
+		send_udp_packet(addr, '')!
+	}(addr)
 	n, _ := listener.read(mut buf)!
 	assert n == 0
 	sender.wait()!
