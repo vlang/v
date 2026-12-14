@@ -10,7 +10,8 @@ fn rp_range(smallest u64, largest u64) AckRange {
 fn test_insert_merges_adjacent_packet_numbers_largest_first() {
 	mut s := ReceivedPacketSet{}
 	assert s.is_empty()
-	for pn in [u64(5), 1, 3, 2, 7] {
+	packet_numbers := [u64(5), 1, 3, 2, 7]!
+	for pn in packet_numbers {
 		assert !s.contains(pn)
 		s.insert(pn)
 	}
@@ -58,7 +59,8 @@ fn test_insert_caps_ranges_and_raises_the_floor() {
 // straddling `pn` keeps only its part above it.
 fn test_forget_through_trims_ranges_and_raises_the_floor() {
 	mut s := ReceivedPacketSet{}
-	for pn in [u64(1), 2, 3, 4, 5, 8, 9] {
+	packet_numbers := [u64(1), 2, 3, 4, 5, 8, 9]!
+	for pn in packet_numbers {
 		s.insert(pn)
 	}
 	s.forget_through(3)
@@ -74,7 +76,8 @@ fn test_forget_through_trims_ranges_and_raises_the_floor() {
 
 fn test_insert_ignores_a_packet_number_already_held() {
 	mut s := ReceivedPacketSet{}
-	for pn in [u64(1), 2, 3, 7] {
+	packet_numbers := [u64(1), 2, 3, 7]!
+	for pn in packet_numbers {
 		s.insert(pn)
 	}
 	s.insert(2)
