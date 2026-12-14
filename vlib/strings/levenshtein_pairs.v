@@ -5,26 +5,33 @@ import math.bits
 // levenshtein_pairs returns the byte edit distances between all pairs in words.
 // The order is (0,1), (0,2), ..., (1,2), ..., with no diagonal or repeated pairs.
 // The limit of 65536 words keeps the pair count within a signed 32-bit int.
+// On 32-bit platforms the limit is 32768 words.
 pub fn levenshtein_pairs(words []string) ![]int {
 	if words.len > 65536 {
 		return error('too many words for a pairwise distance array')
 	}
+	$if x32 {
+		// The allocation itself also has to fit in the address space.
+		if words.len > 32768 {
+			return error('pairwise distance array too large for 32-bit targets')
+		}
+	}
 	if words.len < 2 {
 		return []int{}
 	}
-	mut result := []int{len: int(i64(words.len) * (words.len - 1) / 2)}
-	$if native || tinyc || clang || gcc || msvc || mingw || cplusplus {
+	$if !native && (tinyc || clang || gcc || msvc || mingw || cplusplus) {
+		mut result := []int{len: int(i64(words.len) * (words.len - 1) / 2)}
 		lev_pairs_batch(words, mut result)
+		return result
 	} $else {
-		mut k := 0
-		for i, a in words {
+		mut result := []int{cap: int(i64(words.len) * (words.len - 1) / 2)}
+		for i in 0 .. words.len {
 			for j in i + 1 .. words.len {
-				result[k] = levenshtein_distance(a, words[j])
-				k++
+				result << levenshtein_distance(words[i], words[j])
 			}
 		}
+		return result
 	}
-	return result
 }
 
 @[inline]
