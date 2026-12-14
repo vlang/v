@@ -931,36 +931,10 @@ fn test_peer_connection_close_enters_draining() {
 		c.handshake.free()
 	}
 
-	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
-	server_app_keys := read_keys.current_keys
-	cc_frame := encode_connection_close_frame(false, 7, 0, 'server done')!
-	incoming := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), cc_frame, server_app_keys, false)!
-	result := c.poll(incoming.bytes, now)!
-	assert c.state() == .draining
-	assert result.events.any(it.kind == .connection_closed)
-
-	// Maintainer "Local AI Review" finding (2026-08-14): closing_deadline
-	// being set (previous assertion block, enter_draining) is not enough on
-	// its own -- compute_next_timeout() must also surface it, or a
-	// caller-driven event loop with no other active timer (no idle timeout
-	// configured here, no loss-detection PTO armed after a clean reply)
-	// never learns it needs to call process_timeouts() again, and the
-	// connection would sit in .draining forever despite the deadline being
-	// correctly recorded.
-	assert result.next_timeout != none
-
-	// RFC 9000 §10.2.2: draining MUST be bounded (same period as closing,
-	// recommended 3x PTO) -- a peer-initiated close is the MOST common
-	// real-world close path, so process_timeouts() must eventually retire
-	// this connection to .closed, not leave it draining forever. `now`
-	// throughout this module is a time.sys_mono_now()-sourced nanosecond
-	// instant (see IdleTimeoutState.last_reset's own doc comment), so
-	// "far future" must be nanosecond-scale too -- 10 real seconds safely
-	// exceeds even a first-sample PTO (default smoothed_rtt=333ms) x3.
-	far_future := now + 10_000_000_000
-	timeout_result := c.process_timeouts(far_future)!
-	assert c.state() == .closed
-	assert timeout_result.events.any(it.kind == .connection_closed)
+	// With no local close in progress, the peer close starts a fresh
+	// draining period of three probe timeouts.
+	deadline := now + 3 * u64(c.loss_detection.rtt.pto_period())
+	check_peer_close(mut c, now, deadline, 'server done')!
 }
 
 // test_closing_deadline_not_extended_by_peer_close_while_already_closing
@@ -996,32 +970,47 @@ fn test_closing_deadline_not_extended_by_peer_close_while_already_closing() {
 	// Receive the peer close halfway through the original closing period.
 	assert original_deadline > now0 + 2
 	now1 := now0 + (original_deadline - now0) / 2
-	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
+	check_peer_close(mut c, now1, original_deadline, 'server done too')!
+}
+
+fn check_peer_close(mut c QuicConn, now u64, deadline u64, reason string) ! {
+	read_keys := c.app_read_keys or { return error('missing 1-RTT read keys') }
 	server_app_keys := read_keys.current_keys
-	cc_frame := encode_connection_close_frame(false, 7, 0, 'server done too')!
+	cc_frame := encode_connection_close_frame(false, 7, 0, reason)!
 	incoming := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), cc_frame, server_app_keys, false)!
-	draining := c.poll(incoming.bytes, now1)!
+	draining := c.poll(incoming.bytes, now)!
 	assert c.state() == .draining
 	assert draining.outgoing.len == 0
-	advertised := draining.next_timeout or { panic('missing draining timeout') }
-	assert advertised == original_deadline
+	assert draining.events.len == 1
+	assert draining.events[0].kind == .connection_closed
+	code := draining.events[0].error_code or { return error('missing peer close code') }
+	assert code == 7
+	assert draining.events[0].reason == reason
 
-	preserved_deadline := c.closing_deadline or {
-		panic('unreachable: enter_draining always sets this')
-	}
-	assert preserved_deadline == original_deadline
+	// The event loop must see the same deadline that the connection tracks.
+	stored := c.closing_deadline or { return error('missing draining deadline') }
+	advertised := draining.next_timeout or { return error('missing draining timeout') }
+	assert stored == deadline
+	assert advertised == deadline
 
 	// A new packet during draining must neither elicit a close nor delay expiry.
 	ping := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_test_ping, server_app_keys, false)!
-	late := c.poll(ping.bytes, now1 + 1)!
+	late := c.poll(ping.bytes, now + 1)!
 	assert late.outgoing.len == 0
-	before := c.process_timeouts(original_deadline - 1)!
+	assert late.events.len == 0
+	assert late.next_timeout == draining.next_timeout
+	before := c.process_timeouts(deadline - 1)!
 	assert c.state() == .draining
 	assert before.outgoing.len == 0
-	expired := c.process_timeouts(original_deadline)!
+	assert before.events.len == 0
+	assert before.next_timeout == draining.next_timeout
+
+	expired := c.process_timeouts(deadline)!
 	assert c.state() == .closed
 	assert expired.outgoing.len == 0
-	assert expired.events.any(it.kind == .connection_closed)
+	assert expired.events.len == 1
+	assert expired.events[0].kind == .connection_closed
+	assert expired.next_timeout == none
 }
 
 // test_idle_timeout_mechanism_fires_after_configured_window is a sanity
