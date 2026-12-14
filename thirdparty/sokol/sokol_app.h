@@ -11716,19 +11716,28 @@ _SOKOL_PRIVATE bool _sapp_android_key_event(const AInputEvent *e) {
     return false;
   }
   const int32_t keycode = AKeyEvent_getKeyCode(e);
+  const int32_t action = AKeyEvent_getAction(e);
   if (keycode == AKEYCODE_BACK) {
-    /* FIXME: this should be hooked into a "really quit?" mechanism
-       so the app can ask the user for confirmation, this is currently
-       generally missing in sokol_app.h
-    */
-    _sapp_android_shutdown();
+    if (action == AKEY_EVENT_ACTION_DOWN) {
+      /* FIXME: Back reaches the app as Escape and quits only when the app
+         does not consume it; this should still be hooked into a "really
+         quit?" mechanism so the app can ask the user for confirmation.
+      */
+      _sapp_init_event(SAPP_EVENTTYPE_KEY_DOWN);
+      _sapp.event.key_code = SAPP_KEYCODE_ESCAPE;
+      const bool consumed = _sapp_call_event(&_sapp.event);
+      _sapp.event.type = SAPP_EVENTTYPE_KEY_UP;
+      _sapp_call_event(&_sapp.event);
+      if (!consumed) {
+        _sapp_android_shutdown();
+      }
+    }
     return true;
   }
   const sapp_keycode key = _sapp_android_translate_key(keycode);
   if (key == SAPP_KEYCODE_INVALID) {
     return false;
   }
-  const int32_t action = AKeyEvent_getAction(e);
   if ((action != AKEY_EVENT_ACTION_DOWN) && (action != AKEY_EVENT_ACTION_UP)) {
     return false;
   }
