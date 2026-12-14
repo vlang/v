@@ -10,6 +10,19 @@ pub fn isnil(v voidptr) bool {
 	return v == 0
 }
 
+// is_null_page_ptr reports whether `p` is nil, or lies in the first 64 KiB of
+// the address space, which hosted platforms never map. The memory wrappers and
+// string helpers treat such pointers as nil. On wasm32 linear memory starts at
+// address 0 and holds static data and the stack there, so only nil is invalid.
+@[inline]
+fn is_null_page_ptr(p voidptr) bool {
+	$if wasm32 {
+		return p == unsafe { nil }
+	} $else {
+		return uint(p) <= 0xFFFF
+	}
+}
+
 struct VCastTypeIndexName {
 	tindex int
 	tname  string

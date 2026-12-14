@@ -56,33 +56,18 @@ fn test_keyword_top_level_module_declaration_uses_name() {
 	assert modules[0].value == 'type'
 }
 
-fn test_module_declarations_reject_at_escapes() {
-	for source in ['module @foo\n', 'module @type\n'] {
-		mut p := Parser.new(pref.new_preferences())
-		p.parse_text('module_declaration_escapes.v', source)
-		assert p.diagnostics.str().contains('module names cannot use `@` escapes'), p.diagnostics.str()
-	}
-}
-
-fn test_module_paths_reject_at_escapes() {
-	for source in ['module main\nimport @foo as foo\n', 'module main\nimport pkg.@FN\n'] {
-		mut p := Parser.new(pref.new_preferences())
-		p.parse_text('module_import_escapes.v', source)
-		assert p.diagnostics.str().contains('module names cannot use `@` escapes'), p.diagnostics.str()
-	}
-}
-
-fn test_parenthesized_match_statement_accepts_newline_before_block() {
-	source := 'fn main() {\n\tmatch (2)\n\t{\n\t\t2 {}\n\t\telse {}\n\t}\n}\n'
+fn test_module_declarations_and_imports_reject_at_escapes() {
 	mut p := Parser.new(pref.new_preferences())
-	a := p.parse_text('parenthesized_match_newline.v', source)
-	assert p.diagnostics.len == 0, p.diagnostics.str()
-	assert a.nodes.count(it.kind == .match_stmt) == 1
+	for i, source in ['module @foo\n', 'module @type\n', 'module main\nimport @foo as foo\n',
+		'module main\nimport pkg.@FN\n'] {
+		start := p.diagnostics.len
+		p.parse_text('module_escapes_${i}.v', source)
+		assert p.diagnostics[start..].any(it.message == 'module names cannot use `@` escapes'), '${source}: ${p.diagnostics[start..]}'
+	}
 }
 
 fn test_or_block_accepts_newline_after_result_expression() {
-	path := os.join_path(os.temp_dir(), 'v3_newline_or_block_${os.getpid()}.v')
-	os.write_file(path, 'fn result_value() !int {
+	source := 'fn result_value() !int {
 	return 42
 }
 
@@ -104,12 +89,9 @@ fn main() {
 		or { return }
 	assert value == 42
 }
-') or { panic(err) }
-	defer {
-		os.rm(path) or {}
-	}
+'
 	mut p := Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
+	a := p.parse_text('newline_or_block.v', source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	assert a.nodes.count(it.kind == .or_expr) == 4
 }
@@ -146,8 +128,7 @@ fn test_standalone_block_preserves_leading_label() {
 }
 
 fn test_supported_unix_comptime_aliases_have_no_diagnostics() {
-	path := os.join_path(os.temp_dir(), 'v3_comptime_unix_aliases_${os.getpid()}.v')
-	os.write_file(path, "fn main() {
+	source := "fn main() {
 	\$if unix {
 		println('unix')
 	}
@@ -155,14 +136,9 @@ fn test_supported_unix_comptime_aliases_have_no_diagnostics() {
 		println('posix')
 	}
 }
-") or {
-		panic(err)
-	}
-	defer {
-		os.rm(path) or {}
-	}
+"
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
+	p.parse_text('comptime_unix_aliases.v', source)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
 

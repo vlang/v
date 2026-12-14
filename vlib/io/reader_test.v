@@ -26,8 +26,18 @@ fn test_read_all() {
 }
 
 fn test_read_all_huge() {
-	block := '123'.repeat(1_000).bytes()
+	text := '123'.repeat(1_000)
+	block := text.bytes()
 	data := block.repeat(100)
+	// The conversions allocate separate buffers, and only data is read below.
+	unsafe {
+		text.free()
+		block.free()
+	}
+	defer {
+		// Keep the input alive for the read and byte comparison.
+		unsafe { data.free() }
+	}
 	res := read_all(reader: Buf{ bytes: data }) or {
 		assert false
 		''.bytes()
@@ -95,9 +105,19 @@ fn check_all_lines(line string) {
 	lines_per_block := 1_000
 	block_count := 100
 	block := line.repeat(lines_per_block).bytes()
-	mut r := new_buffered_reader(reader: Buf{ bytes: block.repeat(block_count) })
+	data := block.repeat(block_count)
+	// Repeating the block creates an independent buffer.
+	unsafe { block.free() }
+	mut r := new_buffered_reader(reader: Buf{ bytes: data })
+	defer {
+		r.free()
+		// The test owns the input borrowed by the reader.
+		unsafe { data.free() }
+	}
 	for i := 0; true; i++ {
-		if _ := r.read_line() {
+		if read := r.read_line() {
+			// The line count is all this test needs from the returned string.
+			unsafe { read.free() }
 		} else {
 			assert i == lines_per_block * block_count
 			break

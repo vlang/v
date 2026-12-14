@@ -672,6 +672,39 @@ assert.equal(e.pointer_round_trip(4294967296n), 0n);
 ')
 }
 
+fn test_ssa_wasm_signed_integer_constant_casts_keep_comparison_sign() {
+	dir := ssa_wasm_test_dir('signed_constant_casts')
+	defer { os.rmdir_all(dir) or {} }
+	source := '
+pub fn less(x u32) bool {
+	return i64(u64(9223372036854775808)) < x
+}
+
+pub fn greater(x u32) bool {
+	return x > i64(u64(0x8000_0000_0000_0000))
+}
+
+pub fn unsigned_again() u64 {
+	return u64(i64(u64(0xffff_ffff_ffff_ffff)))
+}
+'
+	for production in [false, true] {
+		m, config := ssa_wasm_emit('signed_constant_comparisons', source, production)
+		mut g := SSAGen.new(m)
+		g.configure(config.exports, config.init_fns, config.main_fn)
+		g.gen() or { panic(err) }
+		path := os.join_path(dir, 'comparisons_${production}.wasm')
+		g.write(path) or { panic(err) }
+		assert_ssa_wasm_execution([path], '
+assert.equal(e.less(0), 1);
+assert.equal(e.less(0xffffffff), 1);
+assert.equal(e.greater(0), 1);
+assert.equal(e.greater(0xffffffff), 1);
+assert.equal(BigInt.asUintN(64, e.unsigned_again()), 0xffffffffffffffffn);
+')
+	}
+}
+
 fn test_ssa_wasm_imported_function_value_keeps_its_definition() {
 	dir := ssa_wasm_test_dir('imported_fn_ref')
 	defer { os.rmdir_all(dir) or {} }
@@ -1381,6 +1414,49 @@ pub fn report() int {
 		return
 	}
 	assert false, 'an import parameter with no wasm value type must be refused'
+}
+
+// wasm_load_op_at_offset returns the opcode of a memory load whose static byte
+// offset is `offset`, or 0 when the code has no such load. Load encodings are
+// `opcode align offset`, and the array header's offsets are all single-byte LEBs.
+fn wasm_load_op_at_offset(code []u8, offset u8) u8 {
+	for i in 0 .. code.len - 2 {
+		if code[i + 2] != offset { continue }
+		match code[i] {
+			0x28, 0x29, 0x2c, 0x2d, 0x2e, 0x2f { return code[i] }
+			else {}
+		}
+	}
+	return 0
+}
+
+// The inlined array_get header load must use the declared type of field 5. On
+// wasm32 `int` is i32, so an i64.load here reads past the 24-byte array header.
+fn test_ssa_wasm_array_get_loads_element_size_at_declared_width() {
+	m, config := ssa_wasm_emit('array_get_load_width', '
+pub fn sum_i32(n int) i32 {
+	mut a := []i32{len: n}
+	for i in 0 .. n {
+		a[i] = i
+	}
+	mut s := i32(0)
+	for i in 0 .. n {
+		s += a[i]
+	}
+	return s
+}
+', false)
+	mut g := SSAGen.new(m)
+	g.configure(config.exports, config.init_fns, config.main_fn)
+	g.gen() or { panic(err) }
+	mut found := false
+	for f in g.mod.funcs {
+		op := wasm_load_op_at_offset(f.code, 20)
+		if op == 0 { continue }
+		found = true
+		assert op == 0x28, 'element_size at byte offset 20 must be an i32.load (0x28), got opcode ${op}'
+	}
+	assert found, 'no load at the element_size offset 20 was emitted'
 }
 
 // fd_write and proc_exit have no V declaration at all: the backend synthesises

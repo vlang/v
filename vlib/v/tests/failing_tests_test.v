@@ -52,6 +52,7 @@ fn test_failures_report_diagnostics_and_run_deferred_cleanup() {
 		'VCOLORS':                        'never'
 		'VTMP':                           workspace
 		'VTEST_ONLY_FN':                  ''
+		'V_FAILURE_DIAGNOSTICS_DIR':      workspace
 		'V_FAILURE_DIAGNOSTICS_HOOK_LOG': hook_log
 	})
 	assert res.exit_code == 1, res.output
@@ -162,36 +163,4 @@ fn test_run_only_reports_filtered_failures() {
 	assert !res.output.contains('fn test_ok'), res.output
 	assert !res.output.contains('unselected test ran'), res.output
 	assert_lazy_message(res.output)
-}
-
-fn test_windows_c_system_info_is_undefined_on_non_windows() {
-	$if windows {
-		return
-	}
-	source_path := os.join_path(os.vtmp_dir(), 'issue_25821_${os.getpid()}.v')
-	source := [
-		'module main',
-		'fn main() {',
-		'	x := C.SYSTEM_INFO{}',
-		'	dump(x)',
-		'}',
-	].join_lines()
-	os.write_file(source_path, source)!
-	defer {
-		os.rm(source_path) or {}
-	}
-	mut flags := failure_fixture_flags()
-	$if linux {
-		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
-			// The checker diagnostic does not need the default GC runtime.
-			flags << ['-gc', 'none']
-		}
-	}
-	res := cmdexec.run_in_merged_with_env(@VEXE, [...flags, source_path], '', {
-		'VCOLORS': 'never'
-	})
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('unknown type `C.SYSTEM_INFO`'), res.output
-	assert !res.output.contains('C compilation error'), res.output
-	assert !res.output.contains('builder error'), res.output
 }

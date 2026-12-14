@@ -57,3 +57,27 @@ fn test_only_distinct_test_files_of_one_directory_share_a_compilation() ! {
 	assert !v_test_batch_input_allowed(plain, [], first)
 	assert !v_test_batch_input_allowed(first, [], os.join_path(root, 'missing_test.v'))
 }
+
+fn test_batch_test_renamed_source_distinguishes_option_unwrap_from_flags() {
+	template := 'struct Container { helper ?int }
+
+@[if helper?]
+fn RENAMED() ?int {
+	return 1
+}
+
+fn test_options() {
+	$if (helper ? || helper?) {
+		RENAMED := ?int(1)
+		assert RENAMED? == 1
+	}
+}
+'
+	renamed := batch_value_prefix + '2_helper'
+	renames := {
+		'helper': renamed
+	}
+	source := template.replace('RENAMED', 'helper')
+	assert batch_test_renamed_source(source, renames, pref.new_preferences()) == template.replace('RENAMED',
+		renamed)
+}

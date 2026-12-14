@@ -643,6 +643,51 @@ fn test_integer_from() {
 	}
 }
 
+// A digit holds `big.digit_bits` bits, so each constructor is checked at the limits of its
+// input type and on both sides of the first digit boundary.
+fn test_integer_from_fixed_width_limits() {
+	digit_boundary := i64(1) << big.digit_bits
+	assert big.integer_from_u32(0).str() == '0'
+	assert big.integer_from_u32(max_u32).str() == '4294967295'
+	for value in [i64(0), 1, -1, max_i32, min_i32, i64(max_i32) + 1, i64(min_i32) - 1, i64(max_u32),
+		i64(max_u32) + 1, digit_boundary - 1, digit_boundary, digit_boundary + 1,
+		-(digit_boundary - 1), -digit_boundary, -(digit_boundary + 1), max_i64 - 1, max_i64,
+		min_i64 + 1, min_i64] {
+		a := big.integer_from_i64(value)
+		assert a.str() == value.str()
+		assert a == big.integer_from_string(value.str())!
+		assert (a + big.one_int) - big.one_int == a
+	}
+	for value in [u64(0), 1, max_u32, u64(max_u32) + 1, u64(digit_boundary) - 1, u64(digit_boundary),
+		u64(digit_boundary) + 1, u64(max_i64), u64(max_i64) + 1, max_u64 - 1, max_u64] {
+		a := big.integer_from_u64(value)
+		assert a.str() == value.str()
+		assert a == big.integer_from_string(value.str())!
+		assert (a + big.one_int) - big.one_int == a
+	}
+}
+
+// `int` is as wide as `i64` on most targets, so `integer_from_int` gets the same values there.
+fn test_integer_from_int_matches_integer_from_i64() {
+	mut values := [0, 1, -1, int(max_i32), int(min_i32), max_int - 1, max_int, min_int + 1, min_int]
+	if sizeof(int) == sizeof(i64) {
+		digit_boundary := i64(1) << big.digit_bits
+		for value in [i64(max_i32) + 1, i64(min_i32) - 1, i64(max_u32), i64(max_u32) + 1,
+			digit_boundary - 1, digit_boundary, digit_boundary + 1, -(digit_boundary - 1),
+			-digit_boundary, -(digit_boundary + 1), digit_boundary << 1] {
+			values << int(value)
+		}
+	}
+	for value in values {
+		a := big.integer_from_int(value)
+		assert a.str() == value.str()
+		assert a == big.integer_from_i64(i64(value))
+		assert a == big.integer_from_string(value.str())!
+		assert (a + big.one_int) - big.one_int == a
+		assert (a * big.two_int).right_shift(1) == a
+	}
+}
+
 fn test_integer_from_string_rejects_no_digits() {
 	// an empty digit sequence is not a number: Go's big.Int.SetString
 	// returns _, false for all three
@@ -705,13 +750,14 @@ fn test_addition() {
 
 const sign_operand_start = -10
 const sign_operands = []big.Integer{len: 20, init: big.integer_from_int(sign_operand_start + index)}
+const sign_result_start = 2 * sign_operand_start
+// Covers every native sum and remainder produced by the signed fixtures.
+const sign_result_text = []string{len: 2 * sign_operands.len - 1, init: (sign_result_start + index).str()}
 
 fn test_add_sign() {
 	for i, big_a in sign_operands {
-		a := sign_operand_start + i
 		for j, big_b in sign_operands {
-			b := sign_operand_start + j
-			assert (big_a + big_b).str() == (a + b).str()
+			assert (big_a + big_b).str() == sign_result_text[i + j], 'operands: ${sign_operand_start + i}, ${sign_operand_start + j}'
 		}
 	}
 }
@@ -761,7 +807,7 @@ fn test_mod_sign() {
 			if b == 0 {
 				continue
 			}
-			assert (big_a % big_b).str() == (a % b).str()
+			assert (big_a % big_b).str() == sign_result_text[(a % b) - sign_result_start]
 		}
 	}
 }
@@ -1001,17 +1047,24 @@ fn test_set_bit() {
 
 fn test_integer_from_bytes_ignores_potential_leading_zero_bytes() {
 	bint0 := big.integer_from_int(0)
-	for j in 0 .. 10 {
-		assert bint0 == big.integer_from_bytes([]u8{len: j}, signum: 1)
-		assert bint0 == big.integer_from_bytes([]u8{len: j}, signum: 0)
-		assert bint0 == big.integer_from_bytes([]u8{len: j}, signum: -1)
+	zero_bytes := []u8{len: 9}
+	for j in 0 .. zero_bytes.len + 1 {
+		input := zero_bytes[..j]
+		assert bint0 == big.integer_from_bytes(input, signum: 1)
+		assert bint0 == big.integer_from_bytes(input, signum: 0)
+		assert bint0 == big.integer_from_bytes(input, signum: -1)
 	}
+	max_leading_zeros := 14
 	for i in 0 .. 10 {
 		bint := big.integer_from_int(i)
 		nbint := big.integer_from_int(-i)
-		for j in 0 .. 15 {
-			mut input := []u8{len: j}
-			input << i
+		padded_input := []u8{len: max_leading_zeros + 1, init: if index == max_leading_zeros {
+			u8(i)
+		} else {
+			0
+		}}
+		for leading_zeros in 0 .. padded_input.len {
+			input := padded_input[max_leading_zeros - leading_zeros..]
 			assert bint == big.integer_from_bytes(input)
 			assert bint == big.integer_from_bytes(input, signum: 1)
 			assert nbint == big.integer_from_bytes(input, signum: -1)
@@ -1021,7 +1074,7 @@ fn test_integer_from_bytes_ignores_potential_leading_zero_bytes() {
 
 fn test_pow2_is_power_of_2() {
 	for n in 22000 .. 22010 {
-		assert big.two_int.pow(n).is_power_of_2(), 'pow2: ${n}'
+		assert big.one_int.left_shift(n).is_power_of_2(), 'pow2: ${n}'
 	}
 }
 

@@ -33,35 +33,21 @@ fn counter() u32 {
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
 
-fn test_powerpc_structured_assembly_is_not_silently_lowered_with_another_isa() {
-	bodies := ['sync', 'sync ; ; ; memory', '; ; ; r0']
-	mut source := ''
-	for i, body in bodies {
-		source += 'fn check_${i}() { asm ppc { ${body} } }\n'
-	}
+fn test_powerpc_structured_assembly_allows_empty_blocks_and_memory_barriers() {
+	source := 'fn empty_block() { asm ppc {} }
+fn memory_barrier() { asm ppc { ; ; ; memory } }
+fn instruction() { asm ppc { sync } }
+fn instruction_with_clobber() { asm ppc { sync ; ; ; memory } }
+fn register_clobber() { asm ppc { ; ; ; r0 } }
+'
 	for arch in ['ppc', 'amd64'] {
 		mut p := new_powerpc_asm_parser(arch, 'c')
 		p.parse_text('powerpc_structured_assembly.v', source)
-		for i, body in bodies {
-			assert p.diagnostics.any(it.line == i + 1
-				&& it.message == powerpc_raw_modifier_required), '${arch}: ${body}: ${p.diagnostics}'
+		assert p.diagnostics.all(it.line > 2), '${arch}: ${p.diagnostics}'
+		for line in 3 .. 6 {
+			assert p.diagnostics.any(it.line == line
+				&& it.message == powerpc_raw_modifier_required), '${arch}: ${line}: ${p.diagnostics}'
 		}
-	}
-}
-
-fn test_powerpc_empty_assembly_is_architecture_independent() {
-	for arch in ['ppc', 'amd64'] {
-		mut p := new_powerpc_asm_parser(arch, 'c')
-		p.parse_text('powerpc_empty_assembly.v', 'fn main() { asm ppc {} }')
-		assert p.diagnostics.len == 0, '${arch}: ${p.diagnostics}'
-	}
-}
-
-fn test_powerpc_memory_only_barrier_is_architecture_independent() {
-	for arch in ['ppc', 'amd64'] {
-		mut p := new_powerpc_asm_parser(arch, 'c')
-		p.parse_text('powerpc_memory_barrier.v', 'fn main() { asm ppc { ; ; ; memory } }')
-		assert p.diagnostics.len == 0, '${arch}: ${p.diagnostics}'
 	}
 }
 

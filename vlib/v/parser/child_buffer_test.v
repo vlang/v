@@ -1,6 +1,5 @@
 module parser
 
-import os
 import v.flat
 import v.pref
 
@@ -53,8 +52,6 @@ fn test_child_buffer_unwinds_incomplete_nested_input() {
 }
 
 fn test_sizeof_known_types_does_not_index_sibling_declarations() {
-	path := os.join_path(os.vtmp_dir(), 'sizeof_types_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
 	source := 'module main
 struct Item { value int }
 fn main() {
@@ -67,9 +64,8 @@ fn main() {
  _ = sizeof(buffer)
 }
 '
-	os.write_file(path, source)!
 	mut p := Parser.new(pref.new_preferences())
-	p.parse_file(path)
+	p.parse_text('sizeof_types.v', source)
 	assert p.diagnostics.len == 0
 	mut names := []string{}
 	for node in p.a.nodes {

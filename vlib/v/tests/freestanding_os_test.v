@@ -100,7 +100,7 @@ fn main() {
 "
 
 // test_freestanding_os_program_runs_without_libc exercises the freestanding os
-// surface. On Linux the GCC, Clang and TinyCC cases also run the core runtime probe.
+// surface. On Linux the explicit GCC and Clang cases also run the core runtime probe.
 fn test_freestanding_os_program_runs_without_libc() {
 	// linux_bare makes syscalls only on these.
 	$if !amd64 && !arm64 {
@@ -128,10 +128,13 @@ fn test_freestanding_os_program_runs_without_libc() {
 			compilers << cc
 		}
 	}
-	// TinyCC has inline assembly only for x86.
-	$if amd64 {
+	// freestanding_tls_test.v covers the TinyCC rejection on Linux.
+	$if macos && amd64 {
 		if os.is_file(os.join_path(os.dir(vexe), 'thirdparty', 'tcc', 'tcc.exe')) {
-			compilers << 'tcc'
+			rejected := os.exec([vexe, '-nocache', '-freestanding', '-cc', 'tcc', '-o',
+				os.join_path(root, 'main_tcc'), source])
+			assert rejected.exit_code != 0, rejected.output
+			assert rejected.output.contains('-freestanding requires a C compiler with native TLS support'), rejected.output
 		}
 	}
 	asan_job := $if linux { os.getenv('GITHUB_JOB') == 'sanitize-address-clang-without-gc' } $else { false }
@@ -140,7 +143,7 @@ fn test_freestanding_os_program_runs_without_libc() {
 	} $else {
 		[]string{}
 	}
-	inherited_clang := c_compiler_choices.inherits_asan_clang()
+	inherited_clang := c_compiler_choices.inherits_sanitizer_clang()
 	mut default_cc := ''
 	mut default_exe := ''
 	for cc in compilers {
@@ -194,6 +197,7 @@ fn build_freestanding(root string, source string, name string, cc string, flags 
 	exe := os.join_path(root, 'main_${name}')
 	mut args := [vexe, '-nocache', '-freestanding', ...flags]
 	$if linux {
+		args << ['-ldflags', '-static']
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 			// Use the Ubuntu shard's host libc define for the compiler probes.
 			args << '-glibc'
@@ -205,7 +209,7 @@ fn build_freestanding(root string, source string, name string, cc string, flags 
 	args << ['-o', exe, source]
 	build := os.exec(args)
 	assert build.exit_code == 0, '${name}: ${build.output}'
-	// A dynamic executable would name its loader, which comes with libc.
+	// A static Linux image has no ELF interpreter.
 	assert !os.read_file(exe)!.contains('ld-linux'), name
 	return exe
 }
