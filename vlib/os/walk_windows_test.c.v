@@ -140,9 +140,13 @@ fn test_walks_do_not_take_a_link_to_a_file_for_a_root() {
 	for _ in 0 .. 200 {
 		assert walk_list(shared_link, mut added) == .other
 	}
+	// Through the share the link opens under `name\`, and what it opened is no directory: the
+	// code is ERROR_DIRECTORY, from that look, as the open itself worked.
+	_, opened := walk_list_with(shared_link, mut added, 0, walk_info_first)
+	assert opened == error_code_notdir
 	// When nothing says what the opened link is, it is no directory either: neither way of
 	// listing it works.
-	assert walk_list_with(shared_link, mut added, 3, walk_info_first) == .other
+	assert walk_test_list_with(shared_link, mut added, 3, walk_info_first) == .other
 	assert added.len == 0
 	grown := open_handles() - before
 	assert grown < 100, 'the process holds ${grown} more handles after 200 looks at the link'
@@ -155,6 +159,13 @@ fn test_walks_do_not_take_a_link_to_a_file_for_a_root() {
 		files, all = both_walks(join_path_single(share, 'link_to_file'))
 		assert files == []
 		assert all == []
+		// Its open fails, and the look by name says it is no directory: the code is
+		// ERROR_DIRECTORY, and not the one the open failed with.
+		kind, failed := walk_list_with(shared_link, mut added, 0, walk_info_first)
+		assert kind == .other
+		assert failed == error_code_notdir, 'the open failed with another code, and got ${failed}'
+	} else {
+		eprintln('> skipping the denied link of ${@FN}: icacls failed')
 	}
 }
 
@@ -522,15 +533,93 @@ fn test_walk_list_by_name_adds_what_the_listing_through_the_handle_adds() {
 	assert walk_list_handle(handle, folder, walk_info_first, mut through_handle)
 	C.CloseHandle(handle)
 	mut by_name := []WalkPending{}
-	assert walk_list_by_name(folder, mut by_name)
+	assert walk_list_by_name(folder, folder + path_separator, mut by_name) == 0
 	assert by_name.len == 43
 	assert walk_test_names(by_name) == walk_test_names(through_handle)
 	assert by_name.map(it.path) == through_handle.map(it.path)
-	// What can not be listed by name adds nothing, and says so.
+	// What can not be listed by name adds nothing, and gives the code of the search that failed.
 	mut none_added := []WalkPending{}
-	assert !walk_list_by_name(join_path_single(folder, 'missing'), mut none_added)
-	assert !walk_list_by_name(join_path_single(folder, 'file.txt'), mut none_added)
+	assert walk_list_by_name(join_path_single(folder, 'missing'), folder, mut none_added) == walk_error_path_not_found
+	assert walk_list_by_name(join_path_single(folder, 'file.txt'), folder, mut none_added) == error_code_notdir
 	assert none_added.len == 0
+}
+
+// walk_test_list_with is what walk_list_with finds pending to be, for the tests that do not
+// look at the code it gives.
+fn walk_test_list_with(pending WalkPending, mut remaining []WalkPending, first_way int, first_class int) WalkKind {
+	kind, _ := walk_list_with(pending, mut remaining, first_way, first_class)
+	return kind
+}
+
+// walk_list_with gives the code of what failed when it could not list a path that was listed as
+// a directory, so that walk_dir reports it without looking at the path a second time: the code of
+// the open of a folder held with no sharing and of a path that is gone, ERROR_DIRECTORY for what is
+// no directory, and the code of the listing that failed. It gives 0 for a folder it listed, an
+// empty one too, and for a link that it opened, which it does not list. A link that it could not
+// open keeps the code of the open, as it may have been a directory when the open failed.
+fn test_walk_list_with_gives_the_code_of_what_failed() {
+	folder := walk_test_tree('walk_list_codes')!
+	empty := join_path_single(folder, 'empty')
+	mkdir(empty)!
+	held := join_path_single(folder, 'held')
+	mkdir(held)!
+	write_file(join_path_single(held, 'in_held.txt'), 'x')!
+	defer {
+		walk_test_tree_remove(folder)
+	}
+	cases := {
+		'sub':        [int(WalkKind.entered), 0, 1]
+		'empty':      [int(WalkKind.entered), 0, 0]
+		'link':       [int(WalkKind.link), 0, 0]
+		'<held>held': [int(WalkKind.entered), 32, 0]
+		'<held>link': [int(WalkKind.link), 32, 0]
+		'missing':    [int(WalkKind.other), error_code_noent, 0]
+		'file.txt':   [int(WalkKind.other), error_code_notdir, 0]
+		'gone\\ch':   [int(WalkKind.other), walk_error_path_not_found, 0]
+	}
+	for name, want in cases {
+		// A name after <held> is held open with no sharing while it is listed.
+		path := join_path_single(folder, name.all_after('<held>'))
+		mut hold := invalid_handle_value
+		if name.starts_with('<held>') {
+			wpath := (path + path_separator).to_wide()
+			hold = C.CreateFileW(wpath, walk_access_list, 0, unsafe { nil }, u32(C.OPEN_EXISTING),
+				walk_open_flags, unsafe { nil })
+			unsafe { free(wpath) }
+			assert hold != invalid_handle_value
+		}
+		mut added := []WalkPending{}
+		kind, failed := walk_list_with(WalkPending{ path: path, listed_as_dir: true }, mut added,
+			0, walk_info_first)
+		if hold != invalid_handle_value {
+			C.CloseHandle(hold)
+		}
+		assert [int(kind), failed, added.len] == want, name
+	}
+	// An empty folder whose listing through the handle is not offered is listed by name, which
+	// works: it gives 0, and not the code of the listing that was not offered.
+	mut added := []WalkPending{}
+	kind, failed := walk_list_with(WalkPending{ path: empty, listed_as_dir: true }, mut added, 0,
+		9999)
+	assert kind == .entered
+	assert failed == 0
+	assert added.len == 0
+	// Nothing says what it is and its listing through the handle fails: it is no directory that
+	// was entered, and the code is the one that listing failed with (ERROR_INVALID_PARAMETER for the
+	// class that does not exist).
+	kind2, failed2 := walk_list_with(WalkPending{ path: empty, listed_as_dir: true }, mut added, 3,
+		9999)
+	assert kind2 == .other
+	assert failed2 == 87
+	// It says it is a directory, and both its listings fail: the one through the handle, and the
+	// one by name, here of a path that is not there. It is entered, as walk_dir found it a
+	// directory, and the code is that of the listing by name, which failed last.
+	mut by_name := []WalkPending{}
+	kind3, failed3 := walk_list_with_name(WalkPending{ path: empty, listed_as_dir: true }, mut by_name,
+		0, 9999, join_path_single(folder, 'missing'))
+	assert kind3 == .entered
+	assert failed3 == walk_error_path_not_found
+	assert by_name.len == 0
 }
 
 // A folder whose listing through the handle is not offered, and one that does not say what it
@@ -545,18 +634,18 @@ fn test_walk_list_lists_a_folder_that_fails_the_look_or_the_listing_through_its_
 	assert usual.len == 3
 	// The listing through the handle is not offered: the folder is listed by name.
 	mut by_name := []WalkPending{}
-	assert walk_list_with(WalkPending{ path: folder, listed_as_dir: true }, mut by_name,
+	assert walk_test_list_with(WalkPending{ path: folder, listed_as_dir: true }, mut by_name,
 		0, 9999) == .entered
 	assert walk_test_names(by_name) == walk_test_names(usual)
 	// Nothing says what the open folder is: it is listed all the same.
 	mut unknown := []WalkPending{}
-	assert walk_list_with(WalkPending{ path: folder, listed_as_dir: true }, mut unknown,
+	assert walk_test_list_with(WalkPending{ path: folder, listed_as_dir: true }, mut unknown,
 		3, walk_info_first) == .entered
 	assert walk_test_names(unknown) == walk_test_names(usual)
 	// Both at once: nothing shows that it is a directory, and it is not looked up by name,
 	// which would follow a link.
 	mut both := []WalkPending{}
-	assert walk_list_with(WalkPending{ path: folder, listed_as_dir: true }, mut both,
+	assert walk_test_list_with(WalkPending{ path: folder, listed_as_dir: true }, mut both,
 		3, 9999) == .other
 	assert both.len == 0
 	// A look that works still decides: a link is not entered whichever way it was asked, nor
@@ -564,16 +653,16 @@ fn test_walk_list_lists_a_folder_that_fails_the_look_or_the_listing_through_its_
 	link := join_path_single(folder, 'link')
 	mut none_added := []WalkPending{}
 	for first_way in 0 .. 3 {
-		assert walk_list_with(WalkPending{ path: link, listed_as_dir: true }, mut none_added,
+		assert walk_test_list_with(WalkPending{ path: link, listed_as_dir: true }, mut none_added,
 			first_way, 9999) == .link, 'from way ${first_way}'
 	}
 	assert none_added.len == 0
 	// A link that does not say what it is in any way is listed through its own handle, which
 	// was opened without following it: that lists the link and not what it leads to.
-	assert walk_list_with(WalkPending{ path: link, listed_as_dir: true }, mut none_added,
+	assert walk_test_list_with(WalkPending{ path: link, listed_as_dir: true }, mut none_added,
 		3, walk_info_first) == .entered
 	assert none_added.len == 0
-	assert walk_list_with(WalkPending{ path: link, listed_as_dir: true }, mut none_added,
+	assert walk_test_list_with(WalkPending{ path: link, listed_as_dir: true }, mut none_added,
 		3, 9999) == .other
 	assert none_added.len == 0
 }
@@ -590,11 +679,11 @@ fn test_a_listing_by_name_closes_its_search_handle() {
 		path:          folder
 		listed_as_dir: true
 	}
-	assert walk_list_with(pending, mut added, 0, 9999) == .entered
+	assert walk_test_list_with(pending, mut added, 0, 9999) == .entered
 	before := open_handles()
 	rounds := 200
 	for _ in 0 .. rounds {
-		assert walk_list_with(pending, mut added, 0, 9999) == .entered
+		assert walk_test_list_with(pending, mut added, 0, 9999) == .entered
 	}
 	grown := open_handles() - before
 	assert grown < rounds / 2, 'the process holds ${grown} more handles after ${rounds} listings'

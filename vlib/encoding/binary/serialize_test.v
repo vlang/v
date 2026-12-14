@@ -1,5 +1,10 @@
 module binary
 
+fn expected_binary_wire(expected string) []u8 {
+	// Test assertions only read this byte view of the static wire fixture.
+	return unsafe { expected.str.vbytes(expected.len) }
+}
+
 fn test_encode_decode_primitive_string() ! {
 	a_u8 := u8(137)
 	a_u16 := u16(5325)
@@ -69,26 +74,27 @@ fn test_encode_decode_primitive_string() ! {
 	assert a_usize == c_usize
 	assert a_string == c_string
 
-	assert b_u8 == [u8(137)]
-	assert b_u16 == [u8(205), 20]
-	assert b_u32 == [u8(189), 229, 3, 0]
-	assert b_u64 == [u8(112), 18, 4, 148, 0, 0, 0, 0]
-	assert b_i8 == [u8(245)]
-	assert b_i16 == [u8(239), 246]
-	assert b_i32 == [u8(206), 43, 255, 255]
-	assert b_i64 == [u8(107), 201, 196, 252, 255, 255, 255, 255]
-	assert b_int == [u8(121), 130, 255, 255, 255, 255, 255, 255]
-	assert b_f32 == [u8(41), 92, 175, 63]
-	assert b_f64 == [u8(118), 113, 27, 13, 20, 100, 223, 192]
-	assert b_bool == [u8(1)]
-	assert b_rune == [u8(101), 38, 0, 0]
-	assert b_string == [u8(18), 0, 0, 0, 0, 0, 0, 0, 226, 153, 165, 240, 159, 150, 138, 100, 115,
-		115, 101, 114, 51, 51, 51, 49, 48, 48]
-	assert b_isize == [u8(135), 78, 255, 255, 255, 255, 255, 255]
+	assert b_u8 == expected_binary_wire('\x89')
+	assert b_u16 == expected_binary_wire('\xcd\x14')
+	assert b_u32 == expected_binary_wire('\xbd\xe5\x03\x00')
+	assert b_u64 == expected_binary_wire('\x70\x12\x04\x94\x00\x00\x00\x00')
+	assert b_i8 == expected_binary_wire('\xf5')
+	assert b_i16 == expected_binary_wire('\xef\xf6')
+	assert b_i32 == expected_binary_wire('\xce\x2b\xff\xff')
+	assert b_i64 == expected_binary_wire('\x6b\xc9\xc4\xfc\xff\xff\xff\xff')
+	assert b_int == expected_binary_wire('\x79\x82\xff\xff\xff\xff\xff\xff')
+	assert b_f32 == expected_binary_wire('\x29\x5c\xaf\x3f')
+	assert b_f64 == expected_binary_wire('\x76\x71\x1b\x0d\x14\x64\xdf\xc0')
+	assert b_bool == expected_binary_wire('\x01')
+	assert b_rune == expected_binary_wire('\x65\x26\x00\x00')
+	assert b_string == expected_binary_wire('\x12\x00\x00\x00\x00\x00\x00\x00' +
+		'\xe2\x99\xa5\xf0\x9f\x96\x8a\x64\x73\x73\x65\x72\x33\x33\x33\x31' +
+		'\x30\x30')
+	assert b_isize == expected_binary_wire('\x87\x4e\xff\xff\xff\xff\xff\xff')
 	if sizeof(uint) == 8 {
-		assert b_usize == [u8(83), 152, 6, 0, 0, 0, 0, 0]
+		assert b_usize == expected_binary_wire('\x53\x98\x06\x00\x00\x00\x00\x00')
 	} else {
-		assert b_usize == [u8(83), 152, 6, 0]
+		assert b_usize == expected_binary_wire('\x53\x98\x06\x00')
 	}
 }
 
@@ -161,32 +167,44 @@ fn test_encode_decode_array() {
 	assert a_usize == c_usize
 	assert a_string == c_string
 
-	assert b_u8 == [u8(2), 0, 0, 0, 0, 0, 0, 0, 137, 21]
-	assert b_u16 == [u8(2), 0, 0, 0, 0, 0, 0, 0, 205, 20, 66, 1]
-	assert b_u32 == [u8(2), 0, 0, 0, 0, 0, 0, 0, 189, 229, 3, 0, 207, 133, 0, 0]
-	assert b_u64 == [u8(2), 0, 0, 0, 0, 0, 0, 0, 112, 18, 4, 148, 0, 0, 0, 0, 145, 135, 42, 19,
-		0, 0, 0, 0]
-	assert b_i8 == [u8(2), 0, 0, 0, 0, 0, 0, 0, 245, 17]
-	assert b_i16 == [u8(2), 0, 0, 0, 0, 0, 0, 0, 239, 246, 143, 25]
-	assert b_i32 == [u8(2), 0, 0, 0, 0, 0, 0, 0, 206, 43, 255, 255, 30, 91, 0, 0]
-	assert b_i64 == [u8(2), 0, 0, 0, 0, 0, 0, 0, 107, 201, 196, 252, 255, 255, 255, 255, 229, 97,
-		59, 3, 0, 0, 0, 0]
-	assert b_int == [u8(2), 0, 0, 0, 0, 0, 0, 0, 121, 130, 255, 255, 255, 255, 255, 255, 145, 45,
-		11, 0, 0, 0, 0, 0]
-	assert b_f32 == [u8(2), 0, 0, 0, 0, 0, 0, 0, 41, 92, 175, 63, 102, 18, 170, 197]
-	assert b_f64 == [u8(2), 0, 0, 0, 0, 0, 0, 0, 118, 113, 27, 13, 20, 100, 223, 192, 253, 251,
-		253, 7, 220, 191, 199, 61]
-	assert b_bool == [u8(2), 0, 0, 0, 0, 0, 0, 0, 1, 0]
-	assert b_rune == [u8(2), 0, 0, 0, 0, 0, 0, 0, 101, 38, 0, 0, 138, 245, 1, 0]
-	assert b_string == [u8(3), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 226, 153, 165, 4, 0,
-		0, 0, 0, 0, 0, 0, 240, 159, 150, 138, 5, 0, 0, 0, 0, 0, 0, 0, 100, 102, 100, 50, 49]
-	assert b_isize == [u8(2), 0, 0, 0, 0, 0, 0, 0, 135, 78, 255, 255, 255, 255, 255, 255, 22, 95,
-		0, 0, 0, 0, 0, 0]
+	assert b_u8 == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\x89\x15')
+	assert b_u16 == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\xcd\x14\x42\x01')
+	assert b_u32 == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\xbd\xe5\x03\x00\xcf\x85\x00\x00')
+	assert b_u64 == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\x70\x12\x04\x94\x00\x00\x00\x00\x91\x87\x2a\x13\x00\x00\x00\x00')
+	assert b_i8 == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\xf5\x11')
+	assert b_i16 == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\xef\xf6\x8f\x19')
+	assert b_i32 == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\xce\x2b\xff\xff\x1e\x5b\x00\x00')
+	assert b_i64 == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\x6b\xc9\xc4\xfc\xff\xff\xff\xff\xe5\x61\x3b\x03\x00\x00\x00\x00')
+	assert b_int == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\x79\x82\xff\xff\xff\xff\xff\xff\x91\x2d\x0b\x00\x00\x00\x00\x00')
+	assert b_f32 == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\x29\x5c\xaf\x3f\x66\x12\xaa\xc5')
+	assert b_f64 == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\x76\x71\x1b\x0d\x14\x64\xdf\xc0\xfd\xfb\xfd\x07\xdc\xbf\xc7\x3d')
+	assert b_bool == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\x01\x00')
+	assert b_rune == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\x65\x26\x00\x00\x8a\xf5\x01\x00')
+	assert b_string == expected_binary_wire('\x03\x00\x00\x00\x00\x00\x00\x00' +
+		'\x03\x00\x00\x00\x00\x00\x00\x00\xe2\x99\xa5\x04\x00\x00\x00\x00' +
+		'\x00\x00\x00\xf0\x9f\x96\x8a\x05\x00\x00\x00\x00\x00\x00\x00\x64' +
+		'\x66\x64\x32\x31')
+	assert b_isize == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+		'\x87\x4e\xff\xff\xff\xff\xff\xff\x16\x5f\x00\x00\x00\x00\x00\x00')
 	if sizeof(uint) == 8 {
-		assert b_usize == [u8(2), 0, 0, 0, 0, 0, 0, 0, 83, 152, 6, 0, 0, 0, 0, 0, 213, 142, 13,
-			0, 0, 0, 0, 0]
+		assert b_usize == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+			'\x53\x98\x06\x00\x00\x00\x00\x00\xd5\x8e\x0d\x00\x00\x00\x00\x00')
 	} else {
-		assert b_usize == [u8(2), 0, 0, 0, 0, 0, 0, 0, 83, 152, 6, 0, 213, 142, 13, 0]
+		assert b_usize == expected_binary_wire('\x02\x00\x00\x00\x00\x00\x00\x00' +
+			'\x53\x98\x06\x00\xd5\x8e\x0d\x00')
 	}
 }
 
@@ -302,45 +320,46 @@ fn test_encode_decode_map() {
 	assert a_map_string_usize == c_map_string_usize
 	assert a_map_string_struct == c_map_string_struct
 
-	assert b_map_string_string == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98,
-		99, 3, 0, 0, 0, 0, 0, 0, 0, 100, 101, 102]
-	assert b_map_string_int == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		95, 83, 0, 0, 0, 0, 0, 0]
-	assert b_map_string_u8 == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		37]
-	assert b_map_string_u16 == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		19, 13]
-	assert b_map_string_u32 == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		35, 22, 5, 0]
-	assert b_map_string_u64 == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		167, 251, 0, 0, 0, 0, 0, 0]
-	assert b_map_string_i8 == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		219]
-	assert b_map_string_i16 == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		237, 242]
-	assert b_map_string_i32 == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		221, 233, 250, 255]
-	assert b_map_string_i64 == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		89, 4, 255, 255, 255, 255, 255, 255]
-	assert b_map_string_f32 == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		6, 129, 197, 63]
-	assert b_map_string_f64 == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		212, 186, 221, 173, 2, 76, 104, 70]
-	assert b_map_string_bool == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		1]
-	assert b_map_string_rune == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		101, 38, 0, 0]
-	assert b_map_string_isize == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99,
-		135, 78, 255, 255, 255, 255, 255, 255]
+	assert b_map_string_string == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\x03\x00\x00\x00\x00\x00\x00\x00\x64\x65\x66')
+	assert b_map_string_int == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\x5f\x53\x00\x00\x00\x00\x00\x00')
+	assert b_map_string_u8 == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\x25')
+	assert b_map_string_u16 == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\x13\x0d')
+	assert b_map_string_u32 == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\x23\x16\x05\x00')
+	assert b_map_string_u64 == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\xa7\xfb\x00\x00\x00\x00\x00\x00')
+	assert b_map_string_i8 == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\xdb')
+	assert b_map_string_i16 == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\xed\xf2')
+	assert b_map_string_i32 == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\xdd\xe9\xfa\xff')
+	assert b_map_string_i64 == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\x59\x04\xff\xff\xff\xff\xff\xff')
+	assert b_map_string_f32 == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\x06\x81\xc5\x3f')
+	assert b_map_string_f64 == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\xd4\xba\xdd\xad\x02\x4c\x68\x46')
+	assert b_map_string_bool == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\x01')
+	assert b_map_string_rune == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\x65\x26\x00\x00')
+	assert b_map_string_isize == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+		'\x87\x4e\xff\xff\xff\xff\xff\xff')
 	if sizeof(uint) == 8 {
-		assert b_map_string_usize == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98,
-			99, 83, 152, 6, 0, 0, 0, 0, 0]
+		assert b_map_string_usize == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+			'\x53\x98\x06\x00\x00\x00\x00\x00')
 	} else {
-		assert b_map_string_usize == [u8(1), 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 97, 98,
-			99, 83, 152, 6, 0]
+		assert b_map_string_usize == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00abc' +
+			'\x53\x98\x06\x00')
 	}
-	assert b_map_string_struct == [u8(1), 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 115, 1,
-		0, 0, 0, 0, 0, 0, 0]
+	assert b_map_string_struct == expected_binary_wire('\x01\x00\x00\x00\x00\x00\x00\x00' +
+		'\x01\x00\x00\x00\x00\x00\x00\x00\x73\x01\x00\x00\x00\x00\x00\x00' +
+		'\x00')
 }
 
 struct MyStruct {
@@ -546,7 +565,7 @@ fn test_skip_shared_field() {
 		c: 200
 	}
 	x_u8 := encode_binary(x)!
-	assert x_u8 == [u8(100), 0, 0, 0, 0, 0, 0, 0, 200, 0, 0, 0, 0, 0, 0, 0]
+	assert x_u8 == expected_binary_wire('\x64\x00\x00\x00\x00\x00\x00\x00\xc8\x00\x00\x00\x00\x00\x00\x00')
 	y := decode_binary[SharedFieldStruct](x_u8)!
 	assert '${y}' == 'binary.SharedFieldStruct{
     a: 100
@@ -558,7 +577,7 @@ fn test_skip_shared_field() {
 fn test_encode_decode_empty_compound() ! {
 	// encode_binary accepts empty values, so decode_binary must too
 	b_arr := encode_binary([]int{})!
-	assert b_arr == [u8(0), 0, 0, 0, 0, 0, 0, 0]
+	assert b_arr == expected_binary_wire('\x00\x00\x00\x00\x00\x00\x00\x00')
 	c_arr := decode_binary[[]int](b_arr)!
 	assert c_arr.len == 0
 
@@ -567,13 +586,13 @@ fn test_encode_decode_empty_compound() ! {
 	assert c_u8.len == 0
 
 	b_str := encode_binary('')!
-	assert b_str == [u8(0), 0, 0, 0, 0, 0, 0, 0]
+	assert b_str == expected_binary_wire('\x00\x00\x00\x00\x00\x00\x00\x00')
 	c_str := decode_binary[string](b_str)!
 	assert c_str == ''
 
 	a_map := map[string]int{}
 	b_map := encode_binary(a_map)!
-	assert b_map == [u8(0), 0, 0, 0, 0, 0, 0, 0]
+	assert b_map == expected_binary_wire('\x00\x00\x00\x00\x00\x00\x00\x00')
 	c_map := decode_binary[map[string]int](b_map)!
 	assert c_map.len == 0
 }

@@ -7,7 +7,7 @@ check_archive() {
 }
 
 download_archive() {
-  local checksum=$1 output=$2 url=$3 alternate= retry_url attempt offset status
+  local checksum=$1 output=$2 url=$3 alternate= retry_url attempt offset status speed_limit
   shift 3
   if [[ "${1:-}" = --fallback-url ]]; then
     alternate=${2:?Missing fallback URL}
@@ -21,9 +21,14 @@ download_archive() {
     if [[ -s "$output" ]]; then
       offset=-
     fi
+    speed_limit=1
+    # Give an alternate mirror an earlier chance when the primary trickles.
+    if [[ "$attempt" = 1 && -n "$alternate" ]]; then
+      speed_limit=16384
+    fi
     # A new curl process computes the resume offset from the bytes already on disk.
     if curl -q --fail --location --connect-timeout 15 --max-time 90 \
-      --speed-limit 1 --speed-time 15 \
+      --speed-limit "$speed_limit" --speed-time 15 \
       "$@" --continue-at "$offset" --output "$output" "$url"; then
       if check_archive "$checksum" "$output"; then
         return 0

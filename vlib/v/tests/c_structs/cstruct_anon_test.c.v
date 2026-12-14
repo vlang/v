@@ -1,5 +1,6 @@
 #insert "@VMODROOT/anon.h"
 #insert "@VMODROOT/cstruct_goto_label_hostile.h"
+#insert "@VMODROOT/deep.h"
 
 @[typedef]
 struct C.outer {
@@ -197,4 +198,30 @@ fn test_labeled_loop_name_matching_c_typedef() {
 	assert labels_reset_in_first_function() == 1
 	assert labels_reset_in_second_function() == 2
 	assert labels_restore_across_nested_closures() == 11105
+}
+
+fn test_cstruct_anon_equality() {
+	a := C.outer{}
+	b := C.outer{}
+	assert a == b
+}
+
+struct C.DeepStruct {
+	A1 int
+	S1 struct {
+		A2 int
+		S2 struct {
+			A3 int
+			S3 struct {
+				A4 int
+			}
+		}
+	}
+}
+
+fn test_cstruct_nested_anon() {
+	x := C.DeepStruct{}
+	y := C.DeepStruct{}
+	dump(x)
+	assert x == y
 }
