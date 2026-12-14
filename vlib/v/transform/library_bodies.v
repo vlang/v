@@ -153,7 +153,7 @@ fn library_type_key(name_id u32, module_name string) u32 {
 	if !qualifies_names(module_name) || is_dotted_type(name_id) {
 		return name_id
 	}
-	return qualified_type(source_type_id(module_name), name_id)
+	return type_in_module(module_name, name_id)
 }
 
 // program_comptime_for tells where a function of the program without type

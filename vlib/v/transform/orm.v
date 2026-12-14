@@ -632,7 +632,7 @@ fn (mut t Transformer) sql_db_connection_arg(db_expr NodeId) NodeId {
 	}
 	if !t.expr_can_take_address(db_expr) { return db_expr }
 	addr := t.make_prefix(.amp, db_expr)
-	t.set_node_typ(int(addr), pointer_to(typ))
+	t.annotate(addr, pointer_to(typ))
 	return addr
 }
 
@@ -816,7 +816,7 @@ fn (mut t Transformer) sql_dynamic_query_data_expr_scoped(scope SqlTransformWher
 	}
 	stmts << t.make_expr_stmt(t.make_ident(data_name))
 	block := t.make_block(stmts)
-	t.set_node_typ(int(block), source_type_id('orm.QueryData'))
+	t.annotate(block, source_type_id('orm.QueryData'))
 	return block
 }
 
@@ -878,7 +878,7 @@ fn (mut t Transformer) sql_dynamic_guard_item_stmts(data_name string, scope SqlT
 		t.node_type(rhs_expr)
 	})
 	value_type := (if t.is_optional_type_name(opt_type) {
-		t.optional_base_type(t.qualify_optional_type(opt_type))
+		t.qualified_optional_base(opt_type)
 	} else {
 		opt_type
 	})
@@ -898,7 +898,7 @@ fn (mut t Transformer) sql_dynamic_guard_item_stmts(data_name string, scope SqlT
 	then_stmts << body_stmts
 	return [
 		t.make_decl_assign_typed(tmp_name, rhs_expr, opt_type),
-		t.make_if(t.make_selector(t.make_ident(tmp_name), 'ok', flat.source_type_bool), t.make_block(then_stmts),
+		t.make_if(t.make_named_selector(tmp_name, 'ok', flat.source_type_bool), t.make_block(then_stmts),
 			t.make_empty()),
 	]
 }
@@ -981,7 +981,7 @@ fn (mut t Transformer) sql_dynamic_value_primitive(_table SqlTransformTableInfo,
 	}
 	mut expr := t.sql_dynamic_value_expr(tokens, field_type_id)
 	if t.sql_transform_type_is_enum(field_type_id) {
-		expr = t.make_cast(flat.source_type_i64, expr, flat.source_type_i64)
+		expr = t.cast_to(flat.source_type_i64, expr)
 	}
 	return t.sql_primitive_from_expr(expr)
 }
@@ -1040,7 +1040,7 @@ fn (mut t Transformer) sql_dynamic_if_value_expr(tokens []string, typ_id u32) No
 	then_block := t.make_block([t.make_expr_stmt(then_expr)])
 	node := t.make_if(cond, then_block, t.make_block([t.make_expr_stmt(else_expr)]))
 	if typ_id != u32(0) {
-		t.set_node_typ(int(node), typ_id)
+		t.annotate(node, typ_id)
 	}
 	return node
 }
@@ -1278,7 +1278,7 @@ fn (mut t Transformer) sql_primitive_from_token_for_field(table SqlTransformTabl
 	}
 	mut expr := t.sql_expr_from_token_for_type(token, field_type)
 	if t.sql_transform_type_is_enum(field_type) {
-		expr = t.make_cast(flat.source_type_i64, expr, flat.source_type_i64)
+		expr = t.cast_to(flat.source_type_i64, expr)
 	}
 	return t.sql_primitive_from_expr(expr)
 }
@@ -1344,7 +1344,7 @@ fn (t &Transformer) sql_transform_type_is_struct(field_type_id u32) bool {
 fn (t &Transformer) sql_relation_struct_base_type(field_type_id u32) ?u32 {
 	mut clean := t.trimmed_type_id(field_type_id)
 	if t.is_optional_type_name(clean) {
-		clean = t.optional_base_type(t.qualify_optional_type(clean))
+		clean = t.qualified_optional_base(clean)
 	}
 	if clean == sql_time_type || !t.sql_transform_type_is_struct(clean) { return none }
 	return clean
@@ -1563,12 +1563,12 @@ fn (mut t Transformer) sql_value_call_expr(callee_name string, args []string, ty
 	}
 	if args.len == 1
 		&& (is_plain_builtin_alias_type(target_type) || t.is_known_type_name(target_type)) {
-		converted := t.transform_expr(t.make_cast(target_type, arg_ids[0], target_type))
+		converted := t.transform_expr(t.cast_to(target_type, arg_ids[0]))
 		if t.is_type_alias_name(target_type) {
 			// Cast lowering normalizes aliases to their representation. Retain the
 			// named type on a wrapper for a following alias method's resolution.
 			value := t.make_paren(converted)
-			t.set_node_typ(int(value), target_type)
+			t.annotate(value, target_type)
 			return value
 		}
 		return converted
@@ -1595,7 +1595,7 @@ fn (mut t Transformer) sql_transform_value_call(call NodeId) NodeId {
 				alias_return = canonical_return_id
 			}
 		}
-		callee := t.a.child_node(node, 0)
+		callee := t.first_child_node(node)
 		if is_selector(callee) {
 			receiver := t.first_child(callee)
 			receiver_type_source_id := t.sql_indexed_element_type(receiver) or {
@@ -1628,7 +1628,7 @@ fn (mut t Transformer) sql_transform_value_call(call NodeId) NodeId {
 							for _ in param_depth .. receiver_depth {
 								receiver_arg = t.make_prefix(.mul, receiver_arg)
 								receiver_arg_type = raw_base(receiver_arg_type)
-								t.set_node_typ(int(receiver_arg), receiver_arg_type)
+								t.annotate(receiver_arg, receiver_arg_type)
 							}
 						}
 					}
@@ -1641,7 +1641,7 @@ fn (mut t Transformer) sql_transform_value_call(call NodeId) NodeId {
 	}
 	result := t.transform_expr(call)
 	if alias_return != 0 {
-		t.set_node_typ(int(result), alias_return)
+		t.annotate(result, alias_return)
 	}
 	return result
 }
@@ -1689,7 +1689,7 @@ fn (mut t Transformer) sql_value_call_callee(callee_name string) NodeId {
 		return t.sql_qualified_selector(callee)
 	}
 	mut receiver := t.make_ident(parts[0])
-	t.set_node_typ(int(receiver), receiver_type)
+	t.annotate(receiver, receiver_type)
 	for field in parts[1..parts.len - 1] {
 		field_type := t.lookup_struct_field_type(receiver_type, field) or {
 			t.builtin_selector_type(receiver_type, field) or { u32(0) }
@@ -1770,7 +1770,7 @@ fn (mut t Transformer) sql_index_expr_from_tokens_for_type(tokens []string, typ_
 		}
 		value = t.make_index(value, index_expr, elem_type)
 		if elem_type != 0 {
-			t.set_node_typ(int(value), elem_type)
+			t.annotate(value, elem_type)
 		}
 		i = close_idx + 1
 	}
@@ -1829,7 +1829,7 @@ fn (mut t Transformer) sql_infix_expr_from_token_for_type(token string, typ_id u
 		t.node_type(lhs)
 	})
 	if result_type != 0 {
-		t.set_node_typ(int(expr), result_type)
+		t.annotate(expr, result_type)
 	}
 	return expr
 }
@@ -1894,7 +1894,7 @@ fn (mut t Transformer) sql_or_expr_from_token_for_type(token string, typ_id u32)
 	fallback := t.sql_expr_from_token_for_type(sql_value_token_text(fallback_tokens), value_type)
 	body := t.make_block([t.make_expr_stmt(fallback)])
 	id := t.add_binary(source, body, Node{ kind: .or_expr, typ: value_type })
-	t.set_node_typ(int(id), value_type)
+	t.annotate(id, value_type)
 	return id
 }
 

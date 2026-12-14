@@ -29,7 +29,7 @@ fn (t &Transformer) immediate_string_slice(id NodeId) ?Node {
 		return none
 	}
 	// Alias operators and custom indexing retain their own lowering.
-	if t.node_type(t.first_child(node)) != flat.source_type_string { return none }
+	if t.first_child_type(node) != flat.source_type_string { return none }
 	return node
 }
 

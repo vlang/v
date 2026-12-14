@@ -16,7 +16,7 @@ fn (t &Transformer) branch_tail_expr(block_id NodeId) NodeId {
 	if block_id < 0 { return block_id }
 	block := t.node_value(block_id)
 	if block.kind != .block || block.children_count == 0 { return block_id }
-	last_id := t.a.child(block, block.children_count - 1)
+	last_id := t.last_child(block)
 	last := t.node_value(last_id)
 	if last.kind == .expr_stmt && last.children_count > 0 { return t.first_child(last) }
 	return last_id
@@ -64,7 +64,7 @@ fn (mut t Transformer) transformed_direct_optional_forward_return(value_id NodeI
 	qualified_ret_id := t.qualify_optional_type(ret_typ_id)
 	if !t.optional_types_match(qualified_ret_id, expr_type) { return none }
 	value := t.clone_borrowed_storage_projection(value_id, t.transform_optional_wrapper_expr(value_id), qualified_ret_id)
-	t.set_node_typ(int(value), qualified_ret_id)
+	t.annotate(value, qualified_ret_id)
 	ret := t.make_return(value, qualified_ret_id)
 	t.set_node_value(int(ret), '${transformed_direct_optional_forward_value_prefix}${int(source_return_id)}')
 	return ret
@@ -106,7 +106,7 @@ fn (mut t Transformer) return_values_from_ids(ids []NodeId) []NodeId {
 
 fn (mut t Transformer) transformed_branch_error_return(value_id NodeId, ret_typ_id u32, source_return_id NodeId) ?NodeId {
 	if !has_shape(t.normalize_type_alias(ret_typ_id), .result_type) { return none }
-	payload_type := t.optional_base_type(t.qualify_optional_type(ret_typ_id))
+	payload_type := t.qualified_optional_base(ret_typ_id)
 
 	if !t.return_expr_is_propagated_err(value_id, payload_type) { return none }
 	ret := t.make_none_return_stmt_with_err_expr(t.transform_returned_error(value_id))
@@ -148,7 +148,7 @@ fn (mut t Transformer) return_expr_is_propagated_err(id NodeId, payload_type_id 
 					}
 				}
 			}
-			expression_id = t.a.child(node, node.children_count - 1)
+			expression_id = t.last_child(node)
 		} else {
 			break
 		}
@@ -264,12 +264,12 @@ fn (mut t Transformer) try_return_direct_optional_expr(node Node) ?[]NodeId {
 		return none
 	}
 	mut new_expr := t.clone_borrowed_storage_projection(child_id, t.transform_optional_wrapper_expr(child_id), ret_type)
-	t.set_node_typ(int(new_expr), ret_type)
+	t.annotate(new_expr, ret_type)
 	if skipped_propagation {
 		// Keep CGen's positional ownership records aligned after removing the or-expression.
 		new_expr = t.make_paren(new_expr)
 		t.set_node_value(int(new_expr), ownership_propagation_sync_expr_value)
-		t.set_node_typ(int(new_expr), ret_type)
+		t.annotate(new_expr, ret_type)
 	}
 	mut result := []NodeId{}
 	t.drain_pending(mut result)
@@ -320,7 +320,7 @@ fn (mut t Transformer) try_expand_return_optional_expr(source_return_id NodeId, 
 	t.drain_pending(mut result)
 	tmp_name := t.new_temp('return_opt')
 	result << t.make_decl_assign_typed(tmp_name, new_expr, expr_type)
-	ok_cond := t.make_selector(t.make_ident(tmp_name), 'ok', flat.source_type_bool)
+	ok_cond := t.make_named_selector(tmp_name, 'ok', flat.source_type_bool)
 	value := t.make_selector(t.make_ident(tmp_name), 'value', t.optional_base_type(expr_type))
 	then_block := t.try_convert_forwarded_wrapped_multi_return(value, expr_type, ret_type, source_return_id) or {
 		t.make_block([t.make_transformed_return(value, ret_type, source_return_id)])
@@ -406,7 +406,7 @@ fn (t &Transformer) return_expr_is_optional_result(id NodeId) bool {
 
 fn (t &Transformer) smartcast_receiver_call_return_type(node Node) ?u32 {
 	if node.children_count == 0 { return none }
-	callee := t.a.child_node(node, 0)
+	callee := t.first_child_node(node)
 	if !is_selector(callee) { return none }
 	method_name := t.resolve_smartcast_target_receiver_method(t.first_child(callee), callee.value) or {
 		return none
@@ -661,7 +661,7 @@ fn (mut t Transformer) convert_forwarded_optional_result(value_id NodeId, actual
 	else_body << t.make_named_assign(result_name, failure)
 	t.pending_stmts << t.make_if(t.make_selector(source, 'ok', flat.source_type_bool), t.make_block(then_body), t.make_block(else_body))
 	result := t.make_ident(result_name)
-	t.set_node_typ(int(result), t.semantic_type_name(expected_type))
+	t.annotate(result, t.semantic_type_name(expected_type))
 	return result
 }
 
@@ -729,7 +729,7 @@ fn (mut t Transformer) convert_forwarded_array_to_dynamic_with_borrowed(value_id
 	prefix << t.make_decl_assign_typed(out_name, t.make_array_new_call(t.semantic_type_name(expected_elem), t.make_int_literal(0), len_expr), t.semantic_type_name(expected_type))
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
 	cond := t.make_infix(.lt, t.make_ident(idx_name), len_expr)
-	post := t.make_expr_stmt(t.make_postfix(t.make_ident(idx_name), .inc))
+	post := t.make_increment(idx_name)
 	elem := if actual_is_fixed {
 		t.make_index(base, t.make_ident(idx_name), actual_elem_type)
 	} else {
@@ -747,7 +747,7 @@ fn (mut t Transformer) convert_forwarded_array_to_dynamic_with_borrowed(value_id
 	prefix << t.make_for_stmt(init, cond, post, body, src)
 	t.pending_stmts << prefix
 	result := t.make_ident(out_name)
-	t.set_node_typ(int(result), t.semantic_type_name(expected_type))
+	t.annotate(result, t.semantic_type_name(expected_type))
 	return result
 }
 
@@ -1236,7 +1236,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 		t.drain_pending(mut result)
 		result << t.make_decl_assign_typed(tmp_name, new_expr, match_type)
 		actual_expr_id = t.make_ident(tmp_name)
-		t.set_node_typ(int(actual_expr_id), match_type)
+		t.annotate(actual_expr_id, match_type)
 		t.set_var_type(tmp_name, match_type)
 	} else if t.match_retests_smartcast_subject(val, match_expr_id) {
 		// The branches test the type of the value again, so they need the declared

@@ -171,7 +171,7 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id NodeId, expecte
 				if field.kind != .field_init || field.children_count != 1 { return false }
 				if field.value == 'ok' {
 					has_flag = true
-					flag := t.a.child_node(field, 0)
+					flag := t.first_child_node(field)
 					if flag.kind != .bool_literal { return false }
 					success = flag.value == 'true'
 				} else if field.value == 'value' {
@@ -274,7 +274,7 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id NodeId, expecte
 			return true
 		}
 		.block, .match_branch {
-			return node.children_count > 0 && t.autofree_value_has_independent_storage(t.a.child(node, node.children_count - 1), expected, visiting, depth + 1)
+			return node.children_count > 0 && t.autofree_value_has_independent_storage(t.last_child(node), expected, visiting, depth + 1)
 		}
 		.if_expr, .match_stmt {
 			if node.children_count < if node.kind == .if_expr { 3 } else { 2 } { return false }

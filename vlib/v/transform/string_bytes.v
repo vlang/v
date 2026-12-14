@@ -7,7 +7,7 @@ fn (t &Transformer) builtin_string_bytes_source(id NodeId) ?NodeId {
 	call_id := t.unwrap_parens(id)
 	call := t.a.node(call_id)
 	if call.kind != .call || call.children_count != 1 { return none }
-	method := t.a.child_node(call, 0)
+	method := t.first_child_node(call)
 	if method.kind != .selector || method.value != 'bytes' || method.children_count != 1 {
 		return none
 	}
@@ -40,7 +40,7 @@ fn (mut t Transformer) lower_literal_bytes_membership(base_id NodeId, needle_id 
 		if seen[byte] { continue }
 		seen[byte] = true
 		value := t.make_int_literal(int(byte))
-		t.set_node_typ(int(value), flat.source_type_u8)
+		t.annotate(value, flat.source_type_u8)
 		comparison := t.make_infix(.eq, needle, value)
 		result = t.make_infix(.logical_or, result, comparison)
 	}
@@ -106,7 +106,7 @@ fn (t &Transformer) bytes_loop_body_is_readonly(id NodeId) bool {
 			if !t.bytes_loop_scalar(t.node_type(id)) || node.op == .amp { return false }
 		}
 		.call {
-			callee := t.a.child_node(node, 0)
+			callee := t.first_child_node(node)
 			if node.children_count != 2 || callee.kind != .ident
 				|| !is_numeric_type_name(source_type_id(callee.value)) {
 				return false
@@ -114,7 +114,7 @@ fn (t &Transformer) bytes_loop_body_is_readonly(id NodeId) bool {
 			return t.bytes_loop_body_is_readonly(t.a.child(node, 1))
 		}
 		.assign, .postfix {
-			lhs := t.a.child_node(node, 0)
+			lhs := t.first_child_node(node)
 			if lhs.kind != .ident || t.var_type(lhs.value) == 0
 				|| !t.bytes_loop_scalar(t.var_type(lhs.value)) || t.mut_param_values[lhs.value]
 				|| t.pointer_value_lvalues[lhs.value] || t.heaped_amp_locals[lhs.value] {

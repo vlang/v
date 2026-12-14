@@ -185,7 +185,7 @@ fn (mut t Transformer) unsigned_inclusive_for_post_body(cond_id NodeId, post_id 
 	t.drain_pending(mut cond_prefix)
 	mut post_body := []NodeId{}
 	done := t.unsigned_loop_post_would_overflow(loop_node.value, loop_type, post_expr.op)
-	t.set_node_typ(int(done), flat.source_type_bool)
+	t.annotate(done, flat.source_type_bool)
 	break_stmt := t.a.add(.break_stmt)
 	post_body << t.make_if(done, t.make_block([break_stmt]), t.make_empty())
 	post_body << t.transform_stmt(post_id)
@@ -213,12 +213,12 @@ fn (t &Transformer) for_loop_var_unsigned_type(name string) u32 {
 
 fn (mut t Transformer) unsigned_loop_post_would_overflow(name string, typ_id u32, op Op) NodeId {
 	limit := if op == .inc {
-		t.make_cast(typ_id, t.make_int_literal(-1), typ_id)
+		t.cast_to(typ_id, t.make_int_literal(-1))
 	} else {
 		t.make_int_literal_typed('0', typ_id)
 	}
 	done := t.make_infix(.eq, t.make_ident(name), limit)
-	t.set_node_typ(int(done), flat.source_type_bool)
+	t.annotate(done, flat.source_type_bool)
 	return done
 }
 
@@ -419,7 +419,7 @@ fn (t &Transformer) pool_get_results_iter_type(container_id NodeId) ?u32 {
 	if callee_id < 0 { return none }
 	callee := t.node_value(callee_id)
 	if callee.kind != .index || callee.children_count < 2 { return none }
-	base := t.a.child_node(callee, 0)
+	base := t.first_child_node(callee)
 	if base.kind != .selector || base.value !in ['get_results', 'get_results_ref'] { return none }
 	elem_type := t.generic_call_type_arg_name(t.a.child(callee, 1))
 	if elem_type == 0 { return none }
@@ -547,7 +547,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 			mut snapshot_source := new_container
 			if raw_iter_type_shape.has(.pointer) {
 				snapshot_source = t.make_prefix(.mul, snapshot_source)
-				t.set_node_typ(int(snapshot_source), map_iter_type)
+				t.annotate(snapshot_source, map_iter_type)
 			}
 			new_container = t.make_compiler_default_map_clone_value(snapshot_source, map_iter_type,
 				source_is_owned_temporary)
@@ -567,7 +567,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 		} else {
 			iter_type
 		})
-		t.set_node_typ(int(new_container), new_container_type)
+		t.annotate(new_container, new_container_type)
 	}
 	has_index := val_id >= 0
 	container_is_range := if container_id >= 0 {
@@ -847,7 +847,7 @@ fn (t &Transformer) for_in_node_contains_map_delete(id NodeId, container_key str
 	node := t.checked_node(id) or { return false }
 	if is_function_node(node.kind) { return false }
 	if is_call(node) {
-		fn_node := t.a.child_node(node, 0)
+		fn_node := t.first_child_node(node)
 		if fn_node.kind == .selector && fn_node.value == 'delete' && fn_node.children_count > 0 {
 			receiver_id := t.first_child(fn_node)
 			if t.for_in_map_storage_key(receiver_id) == container_key { return true }
@@ -977,7 +977,7 @@ fn (mut t Transformer) lower_range_for_in(id NodeId, node Node, key_id NodeId, l
 	t.drain_pending(mut prefix)
 	init := t.make_decl_assign_typed(loop_name, low, range_type)
 	cond := t.make_infix(.lt, t.make_ident(loop_name), high)
-	post := t.make_expr_stmt(t.make_postfix(t.make_ident(loop_name), .inc))
+	post := t.make_increment(loop_name)
 	mut new_body := []NodeId{}
 	if escaping_value {
 		new_body << t.make_guard_value_decls(key.value, t.make_ident(loop_name), range_type)
@@ -1019,7 +1019,7 @@ fn (mut t Transformer) lower_split_for_in(node Node, key_id NodeId, val_id NodeI
 	}
 	call := t.node_value(container_id)
 	if call.kind != .call || call.children_count != 2 { return none }
-	selector := t.a.child_node(call, 0)
+	selector := t.first_child_node(call)
 	if selector.kind != .selector || selector.value != 'split' || selector.children_count != 1 {
 		return none
 	}
@@ -1076,7 +1076,7 @@ fn (mut t Transformer) lower_split_for_in(node Node, key_id NodeId, val_id NodeI
 		'len', flat.source_type_int))
 	t.mark_fn_used('string.split_next')
 	pos_ref := t.make_prefix(.amp, t.make_ident(pos_name))
-	t.set_node_typ(int(pos_ref), pointer_to(flat.source_type_int))
+	t.annotate(pos_ref, pointer_to(flat.source_type_int))
 	part := t.make_call_typed('string.split_next', [t.make_ident(src_name), delim_expr, pos_ref],
 		flat.source_type_string)
 	mut loop_body := []NodeId{}
@@ -1086,7 +1086,7 @@ fn (mut t Transformer) lower_split_for_in(node Node, key_id NodeId, val_id NodeI
 	loop_body << t.make_guard_value_decls(elem_name, part, flat.source_type_string)
 	loop_body << t.transform_scope_stmts(t.a.children_of(&node)[3..].clone())
 	post := if has_index {
-		t.make_expr_stmt(t.make_postfix(t.make_ident(idx_name), .inc))
+		t.make_increment(idx_name)
 	} else {
 		t.make_empty()
 	}
@@ -1138,7 +1138,7 @@ fn (mut t Transformer) lower_iterator_for_in(id NodeId, node Node, key_id NodeId
 		next_receiver,
 	], optional_elem_type)
 	next_decl := t.make_decl_assign_typed(next_name, next_call, optional_elem_type)
-	no_value := t.make_prefix(.not, t.make_selector(t.make_ident(next_name), 'ok', flat.source_type_bool))
+	no_value := t.make_prefix(.not, t.make_named_selector(next_name, 'ok', flat.source_type_bool))
 	break_if_done := t.make_if(no_value, t.make_block([t.a.add(.break_stmt)]), t.make_empty())
 	elem_decls := t.make_guard_value_decls(elem_name, t.make_selector(t.make_ident(next_name),
 		'value', elem_type_id), elem_type_id)
@@ -1151,7 +1151,7 @@ fn (mut t Transformer) lower_iterator_for_in(id NodeId, node Node, key_id NodeId
 	loop_body << elem_decls
 	loop_body << t.transform_scope_stmts(body_ids)
 	post := if has_index {
-		t.make_expr_stmt(t.make_postfix(t.make_ident(idx_name), .inc))
+		t.make_increment(idx_name)
 	} else {
 		t.make_empty()
 	}
@@ -1249,11 +1249,11 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 				iter_type_id
 			})
 			lvalue_ptr := t.make_prefix(.amp, lvalue)
-			t.set_node_typ(int(lvalue_ptr), pointer_to(lvalue_type))
+			t.annotate(lvalue_ptr, pointer_to(lvalue_type))
 			stable_ptr := t.stable_transformed_expr_for_reuse(lvalue_ptr, pointer_to(lvalue_type),
 				'for_container')
 			lvalue = t.make_prefix(.mul, stable_ptr)
-			t.set_node_typ(int(lvalue), lvalue_type)
+			t.annotate(lvalue, lvalue_type)
 		}
 		lvalue
 	} else {
@@ -1272,7 +1272,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 				// payload so both reads and `for mut` writes use its actual storage.
 				optional_container = t.mut_optional_view_storage(view_param)
 				container = t.make_prefix(.mul, t.mut_optional_view_payload_ref(view_param))
-				t.set_node_typ(int(container), view_param.payload)
+				t.annotate(container, view_param.payload)
 			} else {
 				optional_container = container
 				container = t.make_selector(container, 'value', iter_type_id)
@@ -1297,21 +1297,21 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 			t.trim_pointer_type(actual_iter_type)
 		})
 		if t.for_in_container_is_shared_array_pointer(id, container_id) {
-			t.set_node_typ(int(container), array_type)
+			t.annotate(container, array_type)
 		} else {
 			container = t.make_prefix(.mul, container)
-			t.set_node_typ(int(container), array_type)
+			t.annotate(container, array_type)
 		}
 		actual_iter_type = array_type
 	}
 	if is_pointer_type(container_type) && has_shape(t.trim_pointer_type(container_type), .leading_bracket) && t.is_fixed_array_type(t.trim_pointer_type(container_type)) {
 		container = t.make_prefix(.mul, container)
-		t.set_node_typ(int(container), t.trim_pointer_type(container_type))
+		t.annotate(container, t.trim_pointer_type(container_type))
 		actual_iter_type = t.trim_pointer_type(container_type)
 	}
 	if container_type == source_type_id('&string') {
 		container = t.make_prefix(.mul, container)
-		t.set_node_typ(int(container), flat.source_type_string)
+		t.annotate(container, flat.source_type_string)
 		actual_iter_type = flat.source_type_string
 	}
 	mut elem_type := t.infer_for_in_elem_type(actual_iter_type, node)
@@ -1362,7 +1362,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 		backing_name := t.new_temp('for_fixed_backing')
 		retained_backing_stmts = t.heap_escaping_value_decl(backing_name, actual_iter_type, actual_iter_type, container, false)
 		container = t.make_prefix(.mul, t.make_ident(backing_name))
-		t.set_node_typ(int(container), actual_iter_type)
+		t.annotate(container, actual_iter_type)
 	} else if elem_needs_ref && is_array_type(actual_iter_type) && !isnil(t.tc)
 		&& (elem_name in t.escaping_amp_sources || elem_name in t.escaping_fixed_array_view_sources) {
 		if t.cached_escape_value_contains_fixed_array(t.tc.parse_type(elem_type)) {
@@ -1396,7 +1396,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 	} else {
 		index_cond
 	}
-	post := t.make_expr_stmt(t.make_postfix(t.make_ident(idx_name), .inc))
+	post := t.make_increment(idx_name)
 	mut elem_expr := if elem_needs_ref && is_array_type(actual_iter_type) {
 		t.array_get_ptr(container, t.make_ident(idx_name), elem_type)
 	} else if elem_needs_ref {
@@ -1550,7 +1550,7 @@ fn (mut t Transformer) detect_for_in_type(node Node) u32 {
 		}
 		mut iter_node := t.node_value(iter_id)
 		for iter_node.kind == .paren && iter_node.children_count == 1 {
-			iter_node = t.a.child_node(iter_node, 0)
+			iter_node = t.first_child_node(iter_node)
 		}
 		if iter_node.kind == .ident && iter_node.value.len > 0 {
 			mut raw_local_type := t.raw_var_type(iter_node.value)
@@ -1570,7 +1570,7 @@ fn (mut t Transformer) detect_for_in_type(node Node) u32 {
 				local_type = t.trim_pointer_type(local_type)
 			}
 			if local_type != 0 && for_iter_type_is_container(local_type) {
-				t.set_node_typ(int(iter_id), local_type)
+				t.annotate(iter_id, local_type)
 				return local_type
 			}
 		}
@@ -1583,19 +1583,19 @@ fn (mut t Transformer) detect_for_in_type(node Node) u32 {
 
 			selector_type := t.normalize_type_alias(raw_selector_type)
 			if selector_type != 0 && for_iter_type_is_container(selector_type) {
-				t.set_node_typ(int(iter_id), selector_type)
+				t.annotate(iter_id, selector_type)
 				return selector_type
 			}
 		}
 		if iter_node.kind == .call {
 			// A local callback's declared return type retains the caller's type names
 			// during specialization, including an explicit main-module type lock.
-			callee := t.a.child_node(iter_node, 0)
+			callee := t.first_child_node(iter_node)
 			if callee.kind == .ident {
 				if raw_return := fn_type_return_type_text(t.raw_var_type(callee.value)) {
 					payload := for_iter_payload_type(t.normalize_type_alias(raw_return))
 					if for_iter_type_is_container(payload) && !for_iter_type_has_generic_placeholder(payload) {
-						t.set_node_typ(int(iter_id), raw_return)
+						t.annotate(iter_id, raw_return)
 						return payload
 					}
 				}
@@ -1605,7 +1605,7 @@ fn (mut t Transformer) detect_for_in_type(node Node) u32 {
 			concrete_payload := for_iter_payload_type(concrete_call_type)
 			if concrete_payload != 0 && !for_iter_type_has_generic_placeholder(concrete_payload)
 				&& for_iter_type_is_container(concrete_payload) {
-				t.set_node_typ(int(iter_id), concrete_call_type)
+				t.annotate(iter_id, concrete_call_type)
 				return concrete_payload
 			}
 		}
@@ -1616,7 +1616,7 @@ fn (mut t Transformer) detect_for_in_type(node Node) u32 {
 			// container before mistaking an array of strings for string iteration.
 			slice_type := for_iter_payload_type(t.node_type(iter_id))
 			if for_iter_type_is_container(slice_type) {
-				t.set_node_typ(int(iter_id), slice_type)
+				t.annotate(iter_id, slice_type)
 				return slice_type
 			}
 		}
@@ -1626,7 +1626,7 @@ fn (mut t Transformer) detect_for_in_type(node Node) u32 {
 			if for_iter_type_is_container(checker_payload)
 				|| t.iterator_for_in_info(checker_payload) != none {
 				if checker_payload == checker_type {
-					t.set_node_typ(int(iter_id), checker_type)
+					t.annotate(iter_id, checker_type)
 				}
 				return checker_payload
 			}

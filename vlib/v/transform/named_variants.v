@@ -69,7 +69,7 @@ fn (mut t Transformer) named_variant_str(expr NodeId, variant_id u32, is_ref boo
 	mut value := expr
 	if is_ref {
 		value = t.make_prefix(.mul, expr)
-		t.set_node_typ(int(value), variant_id)
+		t.annotate(value, variant_id)
 	}
 	payload := t.make_selector_op(value, flat.named_variant_payload_field, payload_name_id, .dot)
 	mut text := t.wrap_string_conversion(payload, payload_name_id)

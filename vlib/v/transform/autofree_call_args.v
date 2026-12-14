@@ -232,7 +232,7 @@ fn (mut t Transformer) autofree_temporary_fallback_is_fresh(id NodeId) bool {
 	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	if node.kind in [.block, .paren, .expr_stmt] && node.children_count > 0 {
-		return t.autofree_temporary_fallback_is_fresh(t.a.child(node, node.children_count - 1))
+		return t.autofree_temporary_fallback_is_fresh(t.last_child(node))
 	}
 	return node.kind == .string_literal || t.autofree_temporary_call_is_fresh(id)
 }
@@ -256,7 +256,7 @@ fn (mut t Transformer) autofree_call_arg_is_fresh(id NodeId) bool {
 			// summary. Their typed receiver and the ownership check below establish
 			// that the removed element is an independent owner.
 			if node.children_count != 1 { return false }
-			callee := t.a.child_node(node, 0)
+			callee := t.first_child_node(node)
 			if callee.kind != .selector || callee.children_count != 1
 				|| callee.value !in ['pop', 'pop_left'] {
 				return false
@@ -517,7 +517,7 @@ fn (mut t Transformer) autofree_param_does_not_escape(id NodeId, parameter strin
 		return true
 	}
 	if is_call(node) {
-		callee := t.a.child_node(node, 0)
+		callee := t.first_child_node(node)
 		// Serial lowering expands a checked deep array copy into a header clone
 		// followed by element copies. The original read retains that decision.
 		if node.children_count == 2 && callee.kind == .ident

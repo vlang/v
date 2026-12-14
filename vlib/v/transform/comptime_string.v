@@ -45,7 +45,7 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
 				}
 			}
 			if node.children_count == 1 {
-				base := t.a.child_node(node, 0)
+				base := t.first_child_node(node)
 				if base.kind == .ident && (!allow_locals || t.var_type(base.value) == 0) {
 					return t.comptime_scalar_named_const('${base.value}.${node.value}', depth, module_name, file)
 				}
@@ -111,7 +111,7 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
 		}
 		.call {
 			if node.children_count == 0 { return none }
-			callee := t.a.child_node(node, 0)
+			callee := t.first_child_node(node)
 			if callee.kind != .selector || callee.children_count != 1 { return none }
 			receiver := t.comptime_scalar_expr_in_context(t.first_child(callee), depth + 1, module_name, file, allow_locals) or { return none }
 			if receiver.typ != flat.source_type_string { return none }
@@ -229,7 +229,7 @@ fn (mut t Transformer) transform_comptime_scalar_decl(id NodeId, node Node) []No
 		}
 		return result
 	}
-	lhs := *t.a.child_node(node, 0)
+	lhs := *t.first_child_node(node)
 	value := t.comptime_scalar_expr(t.a.child(node, 1), 0)
 	result := t.transform_decl_assign_stmt(id, node)
 	if lhs.kind == .ident {
@@ -424,7 +424,7 @@ fn (t &Transformer) node_writes_array_local(id NodeId, name string) bool {
 		}
 	}
 	if is_call(node) {
-		callee := t.a.child_node(node, 0)
+		callee := t.first_child_node(node)
 		// These compiler intrinsics render their argument without exposing storage.
 		is_print := callee.kind == .ident
 			&& callee.value in ['print', 'println', 'eprint', 'eprintln']
@@ -664,7 +664,7 @@ fn (mut t Transformer) comptime_scalar_condition_value(cond string) ?bool {
 fn (t &Transformer) comptime_string_source(id NodeId) ?[]string {
 	node := t.checked_node(id) or { return none }
 	if !is_call(node) { return none }
-	callee := t.a.child_node(node, 0)
+	callee := t.first_child_node(node)
 	if callee.kind != .selector || callee.children_count != 1 { return none }
 	receiver := t.comptime_scalar_expr(t.first_child(callee), 0) or { return none }
 	if receiver.typ != flat.source_type_string { return none }
@@ -687,7 +687,7 @@ fn (mut t Transformer) expand_comptime_for_strings(id NodeId, node Node, var_nam
 		return [id]
 	}
 	t.ignore_comptime_for_subtree(id)
-	body := *t.a.child_node(node, 0)
+	body := *t.first_child_node(node)
 	mut result := []NodeId{}
 	for value in values {
 		// The literal binding and the entire iteration have their own lexical scope.

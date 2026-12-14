@@ -98,7 +98,7 @@ fn (t &Transformer) shared_map_write_autolock_base(node Node) ?NodeId {
 				return t.shared_map_index_base(t.first_child(expr))
 			}
 			if expr.kind == .call {
-				callee := t.a.child_node(expr, 0)
+				callee := t.first_child_node(expr)
 				if callee.kind == .selector && callee.value in ['delete', 'clear']
 					&& callee.children_count > 0 {
 					return t.shared_map_base(t.first_child(callee))
@@ -214,7 +214,7 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 		}
 		.call {
 			if node.children_count == 0 { return }
-			callee := t.a.child_node(node, 0)
+			callee := t.first_child_node(node)
 			if is_selector(callee) {
 				if node.children_count == 1 && callee.value in ['keys', 'values', 'clone'] {
 					if base_id := t.shared_map_base(t.first_child(callee)) {

@@ -67,7 +67,7 @@ fn (mut t Transformer) append_guard_slot_decls(cond_id NodeId, rhs_id NodeId, lh
 		drops_slot := is_blank && guard_slots && t.tc.ownership_guard_drops_blank_slot(cond_id, i)
 		if is_blank && !drops_slot { continue }
 		field_type := rhs_types[i].source_type_id()
-		payload := t.make_selector(t.make_ident(tmp_name), 'value', value_type_source_id)
+		payload := t.make_named_selector(tmp_name, 'value', value_type_source_id)
 		mut field := t.make_selector(payload, 'arg${i}', field_type)
 		if drops_slot {
 			// Nothing else frees an owned payload slot that is bound to `_`.
@@ -408,13 +408,13 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 		if is_selector(rhs_node) {
 			rhs_expr = t.make_selector_op(t.first_child(rhs_node), rhs_node.value, rhs_type, rhs_node.op)
 		} else {
-			t.set_node_typ(int(rhs_expr), rhs_type)
+			t.annotate(rhs_expr, rhs_type)
 		}
 	}
 	mut prelude := []NodeId{}
 	t.drain_pending(mut prelude)
 	tmp_decl := t.make_decl_assign_typed(tmp_name, rhs_expr, rhs_type)
-	ok_cond := t.make_selector(t.make_ident(tmp_name), 'ok', flat.source_type_bool)
+	ok_cond := t.make_named_selector(tmp_name, 'ok', flat.source_type_bool)
 	source_clear_stmts := t.if_guard_source_clear_stmts(source_clear)
 	saved_var_types := t.var_types.clone()
 	heaped_state := t.save_heaped_local_state()
@@ -437,7 +437,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 		}
 	}
 	if value_decls.len == 0 && lhs.value != '_' && value_type != flat.source_type_void {
-		value_decls << t.make_guard_value_decls(lhs.value, t.make_selector(t.make_ident(tmp_name), 'value', value_type), value_type)
+		value_decls << t.make_guard_value_decls(lhs.value, t.make_named_selector(tmp_name, 'value', value_type), value_type)
 		binding_names << lhs.value
 	}
 
@@ -641,7 +641,7 @@ fn (mut t Transformer) expand_map_index_if_guard(node Node, lhs_name string, inf
 	mut value_expr := ptr_value
 	mut found_cond := ptr_found
 	if value_is_optional {
-		guard_value_type = t.optional_base_type(t.qualify_optional_type(info.value_type))
+		guard_value_type = t.qualified_optional_base(info.value_type)
 		found_cond = t.make_infix(.logical_and, ptr_found,
 			t.make_selector(ptr_value, 'ok', flat.source_type_bool))
 		value_expr = t.make_selector(ptr_value, 'value', guard_value_type)
@@ -696,7 +696,7 @@ fn (mut t Transformer) transform_map_index_if_guard_else_block(else_id NodeId, p
 		pointer := t.make_ident(ptr_name)
 		found := t.make_infix(.ne, pointer, t.a.add(.nil_literal))
 		pointer_type := pointer_to(value_type_id)
-		cast := t.make_cast(pointer_type, pointer, pointer_type)
+		cast := t.cast_to(pointer_type, pointer)
 		stored := t.make_selector(t.make_prefix(.mul, cast), 'err', source_type_id('IError'))
 		missing := t.make_call_typed('error', [
 			t.make_string_literal('map key does not exist'),
@@ -737,9 +737,9 @@ fn (mut t Transformer) expand_array_index_if_guard(node Node, lhs_name string, i
 	mut guard_value_type := info.value_type
 	mut value_expr := t.make_index(array_expr, t.make_ident(index_name), info.value_type)
 	if t.is_optional_type_name(info.value_type) {
-		guard_value_type = t.optional_base_type(t.qualify_optional_type(info.value_type))
+		guard_value_type = t.qualified_optional_base(info.value_type)
 		opt_name := t.new_temp('arr_opt')
-		value_expr = t.make_selector(t.make_ident(opt_name), 'value', guard_value_type)
+		value_expr = t.make_named_selector(opt_name, 'value', guard_value_type)
 		then_children << t.make_decl_assign_typed(opt_name, t.make_index(array_expr, t.make_ident(index_name), info.value_type), info.value_type)
 	}
 	then_children << t.make_guard_value_decls(lhs_name, value_expr, guard_value_type)
@@ -759,7 +759,7 @@ fn (mut t Transformer) expand_array_index_if_guard(node Node, lhs_name string, i
 	if t.is_optional_type_name(info.value_type) && then_children.len > 0 {
 		opt_decl := then_children[0]
 		opt_name := t.a.nodes[int(t.a.child(&t.a.nodes[opt_decl], 0))].value
-		ok_cond := t.make_selector(t.make_ident(opt_name), 'ok', flat.source_type_bool)
+		ok_cond := t.make_named_selector(opt_name, 'ok', flat.source_type_bool)
 		mut inner_children := []NodeId{}
 		for i in 1 .. then_children.len {
 			inner_children << then_children[i]
@@ -945,7 +945,7 @@ fn (mut t Transformer) lower_scalar_select(node Node, select_type u32) NodeId {
 	mut branch_stmts := [][]NodeId{cap: 2}
 	for i in 1 .. 3 {
 		branch := t.a.child_node(node, i)
-		stmt := t.a.child_node(branch, 0)
+		stmt := t.first_child_node(branch)
 		values << t.transform_if_branch_value(t.first_child(stmt), select_type)
 		branch_stmts << t.pending_stmts.clone()
 		t.pending_stmts.clear()
@@ -963,9 +963,9 @@ fn (mut t Transformer) lower_scalar_select(node Node, select_type u32) NodeId {
 		}
 		choice := t.make_if(cond, t.make_block([t.make_expr_stmt(values[0])]),
 			t.make_block([t.make_expr_stmt(values[1])]))
-		t.set_node_typ(int(choice), select_type)
-		cast := t.make_cast(select_type, choice, select_type)
-		t.set_node_typ(int(cast), select_type)
+		t.annotate(choice, select_type)
+		cast := t.cast_to(select_type, choice)
+		t.annotate(cast, select_type)
 		return cast
 	}
 	tmp_name := t.new_temp('if_val')
@@ -1165,10 +1165,10 @@ fn (t &Transformer) if_branch_is_c_macro_value(id NodeId) bool {
 	node := t.checked_node(id) or { return false }
 	if node.kind == .if_expr { return t.if_expr_has_c_macro_values(node) }
 	if node.kind in [.block, .expr_stmt, .paren] && node.children_count > 0 {
-		return t.if_branch_is_c_macro_value(t.a.child(node, node.children_count - 1))
+		return t.if_branch_is_c_macro_value(t.last_child(node))
 	}
 	if !is_selector(node) { return false }
-	base := t.a.child_node(node, 0)
+	base := t.first_child_node(node)
 	return base.kind == .ident && base.value == 'C'
 }
 
@@ -1180,7 +1180,7 @@ fn (t &Transformer) if_expr_branch_type_overrides(branch_typ_id u32, stale_typ_i
 		return true
 	}
 	if stale_typ_id == flat.source_type_int {
-		local_branch := qualified_type(source_type_id(t.cur_module), branch_typ_id)
+		local_branch := type_in_module(t.cur_module, branch_typ_id)
 		if branch_typ_id in t.structs || local_branch in t.structs { return true }
 	}
 	if t.is_optional_type_name(stale_typ_id) && !t.is_optional_type_name(branch_typ_id) {
@@ -1279,7 +1279,7 @@ fn (t &Transformer) stmt_value_type_with_smartcasts(id NodeId, contexts []Smartc
 		}
 		.expr_stmt {
 			if node.children_count > 0 {
-				return t.node_type_with_smartcasts(t.a.child(node, node.children_count - 1), contexts)
+				return t.node_type_with_smartcasts(t.last_child(node), contexts)
 			}
 			return 0
 		}
@@ -1325,7 +1325,7 @@ fn (t &Transformer) node_type_with_smartcasts(id NodeId, contexts []SmartcastCon
 		}
 		.call {
 			if node.children_count > 0 {
-				callee := t.a.child_node(node, 0)
+				callee := t.first_child_node(node)
 				if callee.kind == .selector && callee.value == 'clone' && callee.children_count > 0 {
 					base_id := t.first_child(callee)
 					raw_base_type := t.node_type(base_id)
@@ -1614,7 +1614,7 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node Node, target_name stri
 	t.drain_pending(mut result)
 	result << t.make_decl_assign_typed(tmp_name, rhs_expr, rhs_type)
 	result << t.if_guard_source_clear_stmts(source_clear)
-	ok_cond := t.make_selector(t.make_ident(tmp_name), 'ok', flat.source_type_bool)
+	ok_cond := t.make_named_selector(tmp_name, 'ok', flat.source_type_bool)
 	// An if-guard condition stores the call at child 1 and any extra
 	// destructured names after it: [lhs0, rhs, lhs1, lhs2, ...].
 	mut lhs_ids := [lhs_id]
@@ -1637,7 +1637,7 @@ fn (mut t Transformer) build_if_value_guard_chain(if_node Node, target_name stri
 		}
 	}
 	if value_decls.len == 0 && lhs.value != '_' && value_type != flat.source_type_void {
-		value_decls << t.make_guard_value_decls(lhs.value, t.make_selector(t.make_ident(tmp_name), 'value', value_type), value_type)
+		value_decls << t.make_guard_value_decls(lhs.value, t.make_named_selector(tmp_name, 'value', value_type), value_type)
 	}
 	t.preserve_guard_binding_mutability(if_node, value_decls)
 	then_block0 := t.if_value_branch_block(t.a.child(if_node, 1), target_name, target_type_id)
@@ -1735,10 +1735,10 @@ fn (mut t Transformer) build_array_index_if_value_guard_chain(if_node Node, lhs_
 		mut value_type := info.value_type
 		mut value := t.make_index(array_expr, t.make_ident(index_name), info.value_type)
 		if t.is_optional_type_name(info.value_type) {
-			value_type = t.optional_base_type(t.qualify_optional_type(info.value_type))
+			value_type = t.qualified_optional_base(info.value_type)
 			opt_name = t.new_temp('arr_opt')
 			opt_decl = t.make_decl_assign_typed(opt_name, t.make_index(array_expr, t.make_ident(index_name), info.value_type), info.value_type)
-			value = t.make_selector(t.make_ident(opt_name), 'value', value_type)
+			value = t.make_named_selector(opt_name, 'value', value_type)
 		}
 		then_children << t.make_guard_value_decls(lhs_name, value, value_type)
 	} else if t.is_optional_type_name(info.value_type) {
@@ -1762,7 +1762,7 @@ fn (mut t Transformer) build_array_index_if_value_guard_chain(if_node Node, lhs_
 	t.pending_stmts = outer_pending
 	mut selected_block := then_block
 	if t.is_optional_type_name(info.value_type) && opt_name.len > 0 {
-		ok_cond := t.make_selector(t.make_ident(opt_name), 'ok', flat.source_type_bool)
+		ok_cond := t.make_named_selector(opt_name, 'ok', flat.source_type_bool)
 		inner_if := t.make_if(ok_cond, then_block, else_block)
 		selected_block = t.make_block([opt_decl, inner_if])
 	}
@@ -1911,8 +1911,7 @@ fn (mut t Transformer) split_nested_match_string_interp_block_value(branch Node)
 	}
 	subject, _ := t.simple_nested_interp_expr(subject_text) or { return none }
 	label, _ := t.simple_nested_interp_expr(label_text) or { return none }
-	cond := t.make_infix(.eq, subject, label)
-	t.set_node_typ(int(cond), flat.source_type_bool)
+	cond := t.make_typed_infix(.eq, subject, label, flat.source_type_bool)
 	return t.lower_nested_two_branch_string_expr(cond, then_id, else_id)
 }
 
@@ -1997,7 +1996,7 @@ fn (mut t Transformer) transform_and_chain_smartcasts(cond_id NodeId) NodeId {
 		mut block_stmts := rhs_pending.clone()
 		block_stmts << t.make_expr_stmt(new_rhs)
 		new_rhs = t.make_block(block_stmts)
-		t.set_node_typ(int(new_rhs), flat.source_type_bool)
+		t.annotate(new_rhs, flat.source_type_bool)
 	}
 	if lhs.kind == .is_expr && new_lhs == lhs_id && new_rhs == rhs_id { return cond_id }
 	return t.make_infix(cond.op, new_lhs, new_rhs)

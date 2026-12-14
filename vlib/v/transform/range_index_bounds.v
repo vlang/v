@@ -21,7 +21,7 @@ fn (t &Transformer) range_for_in_len_target(low_id NodeId, high_id NodeId, loop_
 	}
 	high := *t.a.node(high_id)
 	if high.kind != .selector || high.value != 'len' || high.children_count != 1 { return none }
-	base := t.a.child_node(high, 0)
+	base := t.first_child_node(high)
 	name := base.value
 	if base.kind != .ident || base.is_mut || name.len == 0 || name == '_' || name == loop_name {
 		return none
@@ -176,7 +176,7 @@ fn (mut t Transformer) mark_in_range_indexes(id NodeId, name string, loop_name s
 	if node.kind in [.fn_literal, .lambda_expr] { return }
 	if node.kind == .index && node.children_count == 2 && node.op != .gated_index
 		&& node.value != 'range' && !node.is_in_range_index() {
-		base := t.a.child_node(node, 0)
+		base := t.first_child_node(node)
 		index := t.a.child_node(node, 1)
 		if base.kind == .ident && base.value == name && index.kind == .ident
 			&& index.value == loop_name {

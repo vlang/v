@@ -376,7 +376,7 @@ fn (t &Transformer) scalar_result_call_summary(id NodeId) ?[]bool {
 	name := t.call_name_for_node(id, *call)
 	decl := t.fixed_array_call_param_ref(name, *call, 0) or { return none }
 	params := t.call_param_types_decl_cache[decl.decl] or { return none }
-	callee := t.a.child_node(call, 0)
+	callee := t.first_child_node(call)
 	offset := t.call_param_offset(name, *call, params)
 	if callee.kind == .selector {
 		if callee.children_count == 0 { return none }
@@ -414,12 +414,12 @@ fn (t &Transformer) scalar_result_call_borrows_arguments(id NodeId) bool {
 fn (t &Transformer) call_provenance_known_borrow(id NodeId, call Node) bool {
 	if t.escape_call_is_allocation_helper(id, call) { return true }
 	if call.children_count != 6 { return false }
-	callee := t.a.child_node(call, 0)
+	callee := t.first_child_node(call)
 	if callee.kind != .selector || callee.value != 'GC_get_heap_usage_safe'
 		|| callee.children_count != 1 {
 		return false
 	}
-	base := t.a.child_node(callee, 0)
+	base := t.first_child_node(callee)
 	// libgc only fills these five numeric outputs; it never stores their pointers.
 	// Keep gc_heap_usage's measurement itself free of heap promotion.
 	return base.kind == .ident && base.value == 'C'

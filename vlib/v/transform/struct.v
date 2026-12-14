@@ -119,7 +119,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 				}
 			}
 			if val_node.kind == .array_literal && t.is_fixed_array_type(field_type) {
-				t.set_node_typ(int(val_id), field_type)
+				t.annotate(val_id, field_type)
 			}
 			value_type := t.node_type(val_id)
 			mut numeric_field := false
@@ -163,7 +163,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 					// These inspections do not append nodes, so borrow the header.
 					address := &t.a.nodes[value]
 					if address.kind == .prefix && address.op == .amp
-						&& t.a.child_node(address, 0).kind == .ident
+						&& t.first_child_node(address).kind == .ident
 						&& !t.expr_can_take_address(val_id) {
 						// A field can outlive the branch that materialized this implicit
 						// reference. Give its temporary durable storage before retaining it.
@@ -226,7 +226,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 				prelude << t.make_decl_assign_typed(closure_name, new_val, closure_type)
 				prelude << t.make_local_closure_cleanup_defer(closure_name)
 				new_val = t.make_ident(closure_name)
-				t.set_node_typ(int(new_val), closure_type)
+				t.annotate(new_val, closure_type)
 			}
 			new_field := if t.inplace_struct_fields && target_field_name == child.value
 				&& t.rewrite_one_child_in_place(child_id, new_val) {
@@ -287,7 +287,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 	output_typ := if node.typ != 0 { node.typ } else { struct_type }
 	new_id := if t.inplace_struct_fields && t.rewrite_children_in_place(id, field_ids) {
 		if output_typ != node.typ {
-			t.set_node_typ(int(id), output_typ)
+			t.annotate(id, output_typ)
 		}
 		id
 	} else {
@@ -371,9 +371,9 @@ fn (mut t Transformer) promoted_struct_init_field_value(field FieldInfo, init No
 		pointee_type := t.trim_pointer_type(normalized_type)
 
 		dup := t.make_memdup_call_for_type(value, pointee_type)
-		return t.make_cast(normalized_type, dup, normalized_type)
+		return t.cast_to(normalized_type, dup)
 	}
-	t.set_node_typ(int(value), normalized_type)
+	t.annotate(value, normalized_type)
 	return value
 }
 
@@ -561,7 +561,7 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id NodeId, defau
 		field_type := t.lookup_struct_field_type(struct_type_id, field_name) or { field.typ }
 
 		value := t.first_child(field)
-		selector := t.make_selector(t.make_ident(tmp_name), field_name, field_type)
+		selector := t.make_named_selector(tmp_name, field_name, field_type)
 		t.pending_stmts << t.make_assign(selector, value)
 	}
 	return t.make_ident_typed(tmp_name, struct_type_id)
@@ -632,7 +632,7 @@ fn (mut t Transformer) transform_struct_children(id NodeId, node Node) NodeId {
 	if t.inplace_struct_fields && t.rewrite_children_in_place(id, field_ids) {
 		output_typ := (if node.typ != 0 { node.typ } else { node.source_value_id() })
 		if output_typ != node.typ {
-			t.set_node_typ(int(id), output_typ)
+			t.annotate(id, output_typ)
 		}
 		return id
 	}
@@ -733,7 +733,7 @@ fn (t &Transformer) struct_default_expr_needs_lowering(id NodeId) bool {
 fn (t &Transformer) struct_default_expr_needs_lowering_with_seen(id NodeId, mut visited map[u32]bool) bool {
 	node := t.checked_node(id) or { return false }
 	if is_call(node) {
-		callee := t.a.child_node(node, 0)
+		callee := t.first_child_node(node)
 		if callee.kind == .selector && callee.value == 'sorted' { return true }
 	}
 	if node.kind == .struct_init && t.struct_defaults_need_lowering(t.node_type(id), mut visited) {
@@ -838,7 +838,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 		// The node passes through untouched, but downstream consumers (e.g.
 		// the sum-wrap decision for `return SNull{}`) need its type text.
 		if node.typ == 0 && node.source_value_id() != 0 {
-			t.set_node_typ(int(id), node.source_value_id())
+			t.annotate(id, node.source_value_id())
 		}
 		return id
 	}
@@ -927,7 +927,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 		// The node passes through untouched, but downstream consumers (e.g.
 		// the sum-wrap decision for `return SNull{}`) need its type text.
 		if node.typ == 0 && node.source_value_id() != 0 {
-			t.set_node_typ(int(id), node.source_value_id())
+			t.annotate(id, node.source_value_id())
 		}
 		return id
 	}
@@ -1106,7 +1106,7 @@ fn (t &Transformer) checker_struct_lookup_name(name_id u32) u32 {
 		return 0
 	}
 	if qualifies_names(t.cur_module) {
-		qualified_id := qualified_type(source_type_id(t.cur_module), name_id)
+		qualified_id := type_in_module(t.cur_module, name_id)
 		if qualified_id in t.tc.structs { return qualified_id }
 	}
 	// A bare imported struct short name (e.g. `Vec2` from `import math.vec { Vec2 }`,
@@ -1450,7 +1450,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		field_type_id := field_types[field.value] or { u32(0) }
 		field_type_shape := source_type_shape(field_type_id)
 		if value_node.kind == .array_literal && t.is_fixed_array_type(field_type_id) {
-			t.set_node_typ(int(value_id), field_type_id)
+			t.annotate(value_id, field_type_id)
 		}
 		value_type := t.node_type(value_id)
 
@@ -1578,8 +1578,8 @@ fn (mut t Transformer) transform_amp_assoc_expr_for_type(_id NodeId, node Node, 
 	if !is_pointer_type(ptr_type) {
 		ptr_type = pointer_to(value_type)
 	}
-	cast := t.make_cast(ptr_type, dup, ptr_type)
-	t.set_node_typ(int(cast), ptr_type)
+	cast := t.cast_to(ptr_type, dup)
+	t.annotate(cast, ptr_type)
 	return cast
 }
 
@@ -1597,7 +1597,7 @@ fn (t &Transformer) struct_field_sum_type(field_type_id u32, owner_module string
 	}
 	if t.is_sum_type_name(field_type_id) { return field_type_id }
 	if field_type_id == u32(0) || shape.has(.dotted) || owner_module == '' { return 0 }
-	qname := qualified_type(source_type_id(owner_module), field_type_id)
+	qname := type_in_module(owner_module, field_type_id)
 	if t.sum_types.contains(qname) { return qname }
 	return 0
 }
@@ -1664,7 +1664,7 @@ fn (mut t Transformer) fixed_array_value_to_owned_array(value_id NodeId, fixed_t
 		t.make_int_literal(0), len_expr), array_type_id)
 	init := t.make_decl_assign_typed(idx_name, t.make_int_literal(0), flat.source_type_int)
 	cond := t.make_infix(.lt, t.make_ident(idx_name), len_expr)
-	post := t.make_expr_stmt(t.make_postfix(t.make_ident(idx_name), .inc))
+	post := t.make_increment(idx_name)
 	source_elem := t.make_index(source, t.make_ident(idx_name), elem_type)
 	pending_start := t.pending_stmts.len
 	cloned_elem := t.make_compiler_default_clone_value(source_elem, elem_type, true)

@@ -49,30 +49,30 @@ fn (mut t Transformer) heap_copy_interface_expr(expr NodeId, iface_name_id u32, 
 			addr := t.make_prefix(.amp, t.make_ident(tmp_name))
 			dup := t.make_memdup_call_for_type(addr, current_type)
 			current_type = pointer_to(current_type)
-			current = t.make_cast(current_type, dup, current_type)
+			current = t.cast_to(current_type, dup)
 		}
-		return t.make_cast(target_type_id, current, target_type_id)
+		return t.cast_to(target_type_id, current)
 	}
 	if call_scoped {
 		// A parenthesized struct literal is addressed as a C compound literal, which
 		// lives in the block that evaluates the call; `&` directly on it would allocate.
 		addr := if t.a.nodes[expr].kind == .struct_init {
 			paren := t.make_paren(expr)
-			t.set_node_typ(int(paren), iface_name_id)
+			t.annotate(paren, iface_name_id)
 			t.make_prefix(.amp, paren)
 		} else {
 			tmp_name := t.new_temp('iface_arg')
 			t.pending_stmts << t.make_stack_value_decl_assign_typed(tmp_name, expr, iface_name_id)
 			t.make_prefix(.amp, t.make_ident(tmp_name))
 		}
-		cast := t.make_cast(target_type_id, addr, target_type_id)
-		t.set_node_typ(int(cast), target_type_id)
+		cast := t.cast_to(target_type_id, addr)
+		t.annotate(cast, target_type_id)
 		return cast
 	}
 	if t.a.nodes[expr].kind == .struct_init {
 		addr := t.make_prefix(.amp, expr)
-		cast := t.make_cast(target_type_id, addr, target_type_id)
-		t.set_node_typ(int(cast), target_type_id)
+		cast := t.cast_to(target_type_id, addr)
+		t.annotate(cast, target_type_id)
 		return cast
 	}
 	tmp_name := t.new_temp('iface_box')
@@ -80,8 +80,8 @@ fn (mut t Transformer) heap_copy_interface_expr(expr NodeId, iface_name_id u32, 
 	addr := t.make_prefix(.amp, t.make_ident(tmp_name))
 	size := t.make_sizeof_type(iface_name_id)
 	dup := t.make_non_aliasing_allocation_call('memdup', [addr, size], flat.source_type_voidptr)
-	cast := t.make_cast(target_type_id, dup, target_type_id)
-	t.set_node_typ(int(cast), target_type_id)
+	cast := t.cast_to(target_type_id, dup)
+	t.annotate(cast, target_type_id)
 	return cast
 }
 
@@ -213,7 +213,7 @@ fn (t &Transformer) resolve_interface_type_name_uncached(name_id u32) u32 {
 		}
 	}
 	if !qualified && t.cur_module.len > 0 {
-		qname := qualified_type(source_type_id(t.cur_module), clean_id)
+		qname := type_in_module(t.cur_module, clean_id)
 		if qname in t.tc.interface_names {
 			return interface_type_application(qname, args, syntax.generic_app_valid())
 		}
@@ -262,7 +262,7 @@ fn (mut t Transformer) transform_ierror_struct_literal_for_type(id NodeId, node 
 	if t.a.nodes[literal_id].kind != .struct_init { return none }
 	literal_type := t.node_type(literal_id)
 	if literal_type == 0 || t.is_interface_type(literal_type) { return none }
-	return t.make_cast(target, t.transform_expr(id), target)
+	return t.cast_to(target, t.transform_expr(id))
 }
 
 // transform_interface_value_for_type supports transform_interface_value_for_type handling.
@@ -295,7 +295,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id NodeId, targ
 			child_id := t.first_child(node)
 			child := t.node_value(child_id)
 			if is_call(child) {
-				callee := t.a.child_node(child, 0)
+				callee := t.first_child_node(child)
 				if callee.kind == .ident && callee.value == 'memdup' { return id }
 			}
 			mut child_type := t.node_type(child_id)
@@ -321,7 +321,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id NodeId, targ
 	if target_is_ptr && t.expr_is_nil_like(id) {
 		expr := t.transform_expr(id)
 		if expr >= 0 {
-			t.set_node_typ(int(expr), target_type_id)
+			t.annotate(expr, target_type_id)
 		}
 		return expr
 	}
@@ -353,7 +353,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id NodeId, targ
 	if node.kind == .nil_literal {
 		if target_is_ptr {
 			expr := t.transform_expr(id)
-			t.set_node_typ(int(expr), target_type_id)
+			t.annotate(expr, target_type_id)
 			return expr
 		}
 		return none
@@ -448,7 +448,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id NodeId, targ
 		transform_identity_void_ref] {
 		expr := t.transform_expr(id)
 		if expr >= 0 {
-			t.set_node_typ(int(expr), target_type_id)
+			t.annotate(expr, target_type_id)
 		}
 		return expr
 	}
@@ -481,7 +481,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id NodeId, targ
 		if node.kind == .cast_expr { return id }
 		expr := t.transform_expr(id)
 		if source_type != 0 && expr >= 0 {
-			t.set_node_typ(int(expr), source_type)
+			t.annotate(expr, source_type)
 		}
 		return expr
 	}
@@ -493,7 +493,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id NodeId, targ
 		// concrete bytes, so cloning the finished interface would leave its payload aliased.
 		source := t.transform_expr(id)
 		cloned := t.clone_borrowed_projection(id, source, source_type)
-		t.set_node_typ(int(cloned), source_type)
+		t.annotate(cloned, source_type)
 		return t.transform_interface_value_for_type_scoped(cloned, target_type_id, false, call_scoped)
 	}
 	if source_iface_id == iface_name_id {
@@ -505,7 +505,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id NodeId, targ
 			t.transform_expr(id)
 		}
 		if source_type != 0 && expr >= 0 {
-			t.set_node_typ(int(expr), t.interface_type_with_pointer_depth(source_type,
+			t.annotate(expr, t.interface_type_with_pointer_depth(source_type,
 				iface_name_id))
 		}
 		if !target_is_ptr || is_pointer_type(source_type) { return expr }
@@ -588,12 +588,12 @@ fn (mut t Transformer) convert_interface_expr_to_interface(source_expr NodeId, s
 	for mapping in matching {
 		cond := t.make_infix(.eq, source_typ, t.make_int_literal(mapping.source_id))
 		body := if source_carries_fields {
-			out_typ := t.make_selector(t.make_ident(out_name), '_typ', flat.source_type_int)
+			out_typ := t.make_named_selector(out_name, '_typ', flat.source_type_int)
 			[t.make_assign(out_typ, t.make_int_literal(mapping.target_id))]
 		} else {
 			impl_name := t.interface_concrete_impl_name(mapping.impl) or { mapping.impl }
 			impl_ptr_type := pointer_to(impl_name)
-			impl_ptr := t.make_cast(impl_ptr_type, object, impl_ptr_type)
+			impl_ptr := t.cast_to(impl_ptr_type, object)
 			mut fields := [
 				t.make_sum_literal_field('_typ', t.make_int_literal(mapping.target_id), flat.source_type_int),
 				t.make_sum_literal_field('_object', object, flat.source_type_voidptr),
@@ -1009,7 +1009,7 @@ fn (mut t Transformer) make_interface_literal_from_expr(id NodeId, iface_name_id
 	if source_is_pointer_alias && !share_source
 		&& t.interface_pointer_alias_source_needs_heap_copy(id) {
 		dup := t.make_memdup_call_for_type(source, t.trim_pointer_type(normalized_source_type))
-		copied := t.make_cast(normalized_source_type, dup, normalized_source_type)
+		copied := t.cast_to(normalized_source_type, dup)
 		tmp_name := t.new_temp('iface_ptr')
 		t.pending_stmts << t.make_decl_assign_typed(tmp_name, copied, source_type)
 		source = t.make_ident(tmp_name)
@@ -1057,10 +1057,10 @@ fn (mut t Transformer) make_interface_literal_from_expr(id NodeId, iface_name_id
 		size := t.make_sizeof_type(concrete_type)
 		dup := t.make_non_aliasing_allocation_call('memdup', [addr, size], flat.source_type_voidptr)
 		if t.interface_box_object_cast_needs_raw_call(concrete_type) {
-			t.set_node_typ(int(dup), object_type)
+			t.annotate(dup, object_type)
 			dup
 		} else {
-			t.make_cast(object_type, dup, object_type)
+			t.cast_to(object_type, dup)
 		}
 	}
 	if box_array_element {
@@ -1069,7 +1069,7 @@ fn (mut t Transformer) make_interface_literal_from_expr(id NodeId, iface_name_id
 		tmp_name := t.new_temp('iface_object')
 		t.pending_stmts << t.make_decl_assign_typed(tmp_name, object_expr, object_type)
 		object_expr = t.make_ident(tmp_name)
-		t.set_node_typ(int(object_expr), object_type)
+		t.annotate(object_expr, object_type)
 	}
 	field_base := if is_ptr || box_array_element {
 		base := t.make_deref(object_expr, concrete_type)
@@ -1200,7 +1200,7 @@ fn (mut t Transformer) transform_interface_method_call(id NodeId, node Node) Nod
 	mut interface_receiver_type := u32(0)
 	mut interface_base := flat.empty_node
 	if node.children_count > 0 {
-		callee := t.a.child_node(node, 0)
+		callee := t.first_child_node(node)
 		if is_selector(callee) {
 			base_id := t.first_child(callee)
 			interface_base = base_id
@@ -1246,12 +1246,12 @@ fn (mut t Transformer) transform_interface_method_call(id NodeId, node Node) Nod
 	}
 	transformed_id := t.transform_call_args(id, node)
 	if specialized_ret_type != 0 {
-		t.set_node_typ(int(transformed_id), specialized_ret_type)
+		t.annotate(transformed_id, specialized_ret_type)
 	}
 	if interface_name == 0 { return transformed_id }
 	transformed := t.node_value(transformed_id)
 	if !is_call(transformed) { return transformed_id }
-	callee := t.a.child_node(transformed, 0)
+	callee := t.first_child_node(transformed)
 	if !is_selector(callee) { return transformed_id }
 	base := t.first_child(callee)
 	base_node := t.node_value(base)
@@ -1271,11 +1271,11 @@ fn (mut t Transformer) transform_interface_method_call(id NodeId, node Node) Nod
 		// in the interface value.
 		t.retype_interface_receiver(base, interface_receiver_type)
 	} else if is_selector(original_base)
-		&& t.a.child_node(original_base, 0).kind == .ident {
-		original_ident := t.a.child_node(original_base, 0)
+		&& t.first_child_node(original_base).kind == .ident {
+		original_ident := t.first_child_node(original_base)
 		ident := t.make_ident(original_ident.value)
 		if original_ident.typ != 0 {
-			t.set_node_typ(int(ident), original_ident.typ)
+			t.annotate(ident, original_ident.typ)
 		}
 		t.make_selector_op(ident, original_base.value, interface_receiver_type, original_base.op)
 	} else if original_base.kind == .ident {
@@ -1287,7 +1287,7 @@ fn (mut t Transformer) transform_interface_method_call(id NodeId, node Node) Nod
 		base
 	}
 	typed_base := t.make_paren(typed_receiver)
-	t.set_node_typ(int(typed_base), interface_receiver_type)
+	t.annotate(typed_base, interface_receiver_type)
 	typed_callee := t.make_selector(typed_base, callee.value, callee.typ)
 	mut args := []NodeId{cap: transformed.children_count - 1}
 	for i in 1 .. transformed.children_count {
@@ -1298,7 +1298,7 @@ fn (mut t Transformer) transform_interface_method_call(id NodeId, node Node) Nod
 
 fn (t &Transformer) specialized_interface_method_call_return_type(_id NodeId, node Node) ?u32 {
 	if isnil(t.tc) || !is_call(node) { return none }
-	callee := t.a.child_node(node, 0)
+	callee := t.first_child_node(node)
 	if !is_selector(callee) { return none }
 	base_id := t.first_child(callee)
 	mut base_type := t.raw_const_type_name_for_expr(base_id) or { u32(0) }
@@ -1329,7 +1329,7 @@ fn (t &Transformer) selector_reads_interface_field(node Node) bool {
 	if !is_selector(node) || node.value in ['_typ', '_object'] {
 		return false
 	}
-	iface_name_id := t.resolve_interface_type_name(t.node_type(t.first_child(node)))
+	iface_name_id := t.resolve_interface_type_name(t.first_child_type(node))
 
 	if iface_name_id == 0 { return false }
 	if _ := t.interface_field_type_name(iface_name_id, node.value) { return true }
@@ -1353,6 +1353,6 @@ fn (mut t Transformer) retype_interface_receiver(id NodeId, typ_id u32) NodeId {
 		children << t.a.child(node, i)
 	}
 	retyped := t.copy_node_with_children(node, children)
-	t.set_node_typ(int(retyped), typ_id)
+	t.annotate(retyped, typ_id)
 	return retyped
 }
