@@ -2066,6 +2066,15 @@ fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Ar
 	return true
 }
 
+// Share the fast path across append sites. Block-local temporaries evaluate
+// the destination and value once, in order, before inspecting the buffer.
+// Since len and cap are signed native ints, len < cap also rules out overflow.
+const scalar_array_push_macro = '#define __v3_internal_symbol_scalar_array_push(T, dst, val) do { ' +
+	'Array* __v3_internal_symbol_a = dst; T __v3_internal_symbol_v = val; ' +
+	'if (__v3_internal_symbol_a->len >= 0 && __v3_internal_symbol_a->len < __v3_internal_symbol_a->cap && !(__v3_internal_symbol_a->flags & ArrayFlags__is_slice)) { ' +
+	'((T*)__v3_internal_symbol_a->data)[__v3_internal_symbol_a->len] = __v3_internal_symbol_v; __v3_internal_symbol_a->len++; ' +
+	'} else { array_push(__v3_internal_symbol_a, &__v3_internal_symbol_v); } } while (0)'
+
 // gen_scalar_array_push_call_stmt handles the scalar append calls produced by
 // transform, leaving growth, slice detachment and invalid lengths to the runtime.
 fn (mut g FlatGen) gen_scalar_array_push_call_stmt(id flat.NodeId, node flat.Node) bool {
@@ -2119,20 +2128,13 @@ fn (mut g FlatGen) gen_scalar_array_push_call_stmt(id flat.NodeId, node flat.Nod
 	if !array_elem_can_use_scalar_store(g.usable_expr_type(scalar_id)) {
 		return false
 	}
-	tmp := g.tmp_count
-	g.tmp_count++
-	array_tmp := '__v3_internal_symbol_scalar_push_base_${tmp}'
-	value_tmp := '__v3_internal_symbol_scalar_push_value_${tmp}'
-	c_elem := g.value_c_type(arr.elem_type)
-	g.write('{ Array* ${array_tmp} = ')
+	// Parenthesize both arguments so commas in compound literals stay inside
+	// the argument when the C preprocessor expands the macro.
+	g.write('__v3_internal_symbol_scalar_array_push(${g.value_c_type(arr.elem_type)}, (')
 	g.gen_expr(array_id)
-	g.write('; ${c_elem} ${value_tmp} = ')
+	g.write('), (')
 	g.gen_expr_with_expected_type(scalar_id, arr.elem_type)
-	// len and cap have the same signed native-int representation: len < cap
-	// also proves that incrementing len cannot overflow that representation.
-	g.write('; if (${array_tmp}->len >= 0 && ${array_tmp}->len < ${array_tmp}->cap && !(${array_tmp}->flags & ArrayFlags__is_slice)) { ')
-	g.write('((${c_elem}*)${array_tmp}->data)[${array_tmp}->len] = ${value_tmp}; ${array_tmp}->len++; ')
-	g.writeln('} else { array_push(${array_tmp}, &${value_tmp}); } }')
+	g.writeln('));')
 	return true
 }
 
