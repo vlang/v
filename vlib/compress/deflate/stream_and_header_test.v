@@ -592,26 +592,43 @@ fn compress_test_streams(data []u8) [][]u8 {
 	return jobs.wait()
 }
 
+struct StreamRoundtrip {
+	compressed_len int
+	decoded        []u8
+}
+
+fn roundtrip_test_stream(data []u8, format CompressFormat) StreamRoundtrip {
+	compressed := compress_test_stream(data, format)
+	defer {
+		// Only the encoded size is needed after decoding.
+		unsafe { compressed.free() }
+	}
+	decoded := decompress(compressed) or { panic(err) }
+	return StreamRoundtrip{compressed.len, decoded}
+}
+
+fn roundtrip_test_streams(data []u8) []StreamRoundtrip {
+	mut jobs := []thread StreamRoundtrip{cap: stream_formats.len}
+	for format in stream_formats {
+		jobs << spawn roundtrip_test_stream(data, format)
+	}
+	return jobs.wait()
+}
+
 fn test_roundtrip_incompressible_data() {
 	data := noise_bytes(64 * 1024)
 	defer {
 		// All format checks share this generated input.
 		unsafe { data.free() }
 	}
-	for c in compress_test_streams(data) {
-		defer {
-			// Each format produces its own compressed buffer.
-			unsafe { c.free() }
+	for i, result in roundtrip_test_streams(data) {
+		assert result.decoded == data
+		if stream_formats[i] == .raw_deflate {
+			assert result.compressed_len <= data.len + data.len / 4
 		}
-		decoded := decompress(c)!
-		assert decoded == data
 		// The round trip owns the decoded buffer.
-		unsafe { decoded.free() }
+		unsafe { result.decoded.free() }
 	}
-	compressed := compress_raw(data)!
-	assert compressed.len <= data.len + data.len / 4
-	// The buffer was allocated for the size check.
-	unsafe { compressed.free() }
 }
 
 fn test_roundtrip_highly_compressible_data() {
@@ -620,16 +637,11 @@ fn test_roundtrip_highly_compressible_data() {
 		// All format checks share this generated input.
 		unsafe { data.free() }
 	}
-	for c in compress_test_streams(data) {
-		defer {
-			// Each format produces its own compressed buffer.
-			unsafe { c.free() }
-		}
-		assert c.len < data.len
-		decoded := decompress(c)!
-		assert decoded == data
+	for result in roundtrip_test_streams(data) {
+		assert result.compressed_len < data.len
+		assert result.decoded == data
 		// The round trip owns the decoded buffer.
-		unsafe { decoded.free() }
+		unsafe { result.decoded.free() }
 	}
 }
 
