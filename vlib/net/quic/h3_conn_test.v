@@ -566,97 +566,54 @@ fn test_h3_conn_1xx_interim_response_is_discarded_not_misdelivered_as_final_or_t
 	assert headers_ev[0].headers[0].value == '200', 'the delivered response_headers must be the FINAL response, not the discarded 1xx interim one'
 }
 
-// test_h3_conn_prunes_request_stream_state_once_finalized is a regression
-// test for unbounded memory growth: request_streams/request_decoders used
-// to grow with the TOTAL number of requests ever opened on a pooled
-// connection, never shrinking as requests completed, since nothing ever
-// deleted their entries.
-fn test_h3_conn_prunes_request_stream_state_once_finalized() {
+// A pooled connection must release per-request state without disturbing
+// other requests that are still in flight (regression for PR #28129).
+fn test_h3_conn_prunes_completed_and_failed_request_streams() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
+	failed := h.open_request_stream()!
+	active := h.open_request_stream()!
+	h.poll(none, now)!
+	for id in [failed, active] {
+		assert id in h.request_streams
+		assert id in h.request_decoders
+	}
+
+	// DATA before HEADERS fails the HTTP/3 request, but the peer can
+	// still send on the underlying QUIC stream until it sends FIN.
+	data := encode_stream_frame(failed, 0, h3_test_data_frame, false, true)!
+	bad := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), data, server_keys, false)!
+	rejected := h.poll(bad.bytes, now)!
+	errors := rejected.events.filter(it.kind == .request_error)
+	assert errors.len == 1
+	assert errors[0].stream_id? == failed
+	assert failed !in h.request_streams
+	assert failed !in h.request_decoders
+	assert failed in h.dead_request_streams
+	assert active in h.request_streams
+	assert active in h.request_decoders
+
 	mut peer_encoder := new_qpack_encoder()
+	final := peer_encoder.encode_h3_test_field(active, ':status', '200')!
+	headers := encode_headers_frame(final.field_section)!
+	response := encode_stream_frame(active, 0, headers, true, true)!
+	good := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), response, server_keys, false)!
+	completed := h.poll(good.bytes, now + 1)!
+	ended := completed.events.filter(it.kind == .response_ended)
+	assert ended.len == 1
+	assert ended[0].stream_id? == active
+	assert active !in h.request_streams
+	assert active !in h.request_decoders
+	assert active !in h.dead_request_streams
+	assert failed in h.dead_request_streams
 
-	stream_id := h.open_request_stream()!
-	h.poll(none, now)!
-	assert stream_id in h.request_streams
-
-	final := peer_encoder.encode_h3_test_field(stream_id, ':status', '200')!
-	headers_frame := encode_headers_frame(final.field_section)!
-	req_stream_frame := encode_stream_frame(stream_id, 0, headers_frame, true, true)!
-	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, server_keys, false)!
-	result := h.poll(req_datagram.bytes, now)!
-	assert result.events.any(it.kind == .response_ended)
-
-	// Once a request stream is fully finalized, its per-request state must
-	// not linger -- a long-lived pooled connection serving many sequential
-	// requests would otherwise accumulate one entry per request EVER
-	// opened, not per request currently in flight.
-	assert stream_id !in h.request_streams
-	assert stream_id !in h.request_decoders
-}
-
-fn test_h3_conn_prunes_request_stream_state_on_failure_too() {
-	mut c, mut h, server_keys, now := h3_test_conn()!
-	defer {
-		c.handshake.free()
-	}
-	stream_id := h.open_request_stream()!
-	h.poll(none, now)!
-	assert stream_id in h.request_streams
-
-	// A DATA frame first, with no HEADERS at all, is a request-stream
-	// framing error (§4.1) -- fail_request_stream must prune this stream's
-	// state even on the failure path, not just on successful completion.
-	req_stream_frame := encode_stream_frame(stream_id, 0, h3_test_data_frame, false, true)!
-	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, server_keys, false)!
-	result := h.poll(req_datagram.bytes, now)!
-	assert result.events.any(it.kind == .request_error)
-
-	assert stream_id !in h.request_streams
-	assert stream_id !in h.request_decoders
-	assert stream_id in h.dead_request_streams
-}
-
-// test_h3_conn_prunes_dead_request_stream_once_peer_side_fully_terminal is a
-// regression test for the third sibling of the SAME unbounded-growth bug
-// class the two tests above already cover: dead_request_streams itself was
-// never pruned (a repo-review miss caught externally, PR #28129 review
-// comment 2026-08-21 -- see code-review-misses.md), unlike request_streams/
-// request_decoders right next to it, on which fail_request_stream already
-// prunes above. Reproduces the growth first (the entry must still be
-// present immediately after failure, since the peer may legally keep
-// sending on that stream ID -- fail_request_stream's own doc comment),
-// then drives the underlying QUIC stream to ITS OWN terminal receive state
-// (an empty FIN-carrying continuation frame here; a RESET_STREAM would
-// work identically) and asserts the entry is gone on the next poll(), once
-// the transport itself guarantees no further frames can ever arrive.
-fn test_h3_conn_prunes_dead_request_stream_once_peer_side_fully_terminal() {
-	mut c, mut h, server_keys, now := h3_test_conn()!
-	defer {
-		c.handshake.free()
-	}
-	stream_id := h.open_request_stream()!
-	h.poll(none, now)!
-	assert stream_id in h.request_streams
-
-	// Same framing error as the sibling test above: fails the stream at the
-	// H3 layer while leaving the underlying QUIC stream open (no FIN yet).
-	req_stream_frame := encode_stream_frame(stream_id, 0, h3_test_data_frame, false, true)!
-	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, server_keys, false)!
-	fail_result := h.poll(req_datagram.bytes, now)!
-	assert fail_result.events.any(it.kind == .request_error)
-	assert stream_id in h.dead_request_streams, 'must still be tracked immediately after failure -- the peer may legally keep sending on this ID'
-
-	// The peer now finishes sending on the same stream -- its receive side
-	// reaches a terminal QUIC-layer state, so no further frames for this ID
-	// can ever legally arrive.
-	fin_frame := encode_stream_frame(stream_id, u64(h3_test_data_frame.len), []u8{}, true, true)!
-	fin_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), fin_frame, server_keys, false)!
-	h.poll(fin_datagram.bytes, now)!
-
-	assert stream_id !in h.dead_request_streams, 'dead_request_streams must not grow unboundedly for the lifetime of a long-lived pooled connection -- once the QUIC layer confirms the peer can never send more on this stream ID, this bookkeeping entry must be pruned too'
+	// Only the failed stream's own FIN can release its remaining entry here.
+	fin := encode_stream_frame(failed, u64(h3_test_data_frame.len), []u8{}, true, true)!
+	last := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), fin, server_keys, false)!
+	h.poll(last.bytes, now + 2)!
+	assert failed !in h.dead_request_streams
 }
 
 // test_h3_conn_blocked_headers_retry_after_delayed_encoder_instruction is
