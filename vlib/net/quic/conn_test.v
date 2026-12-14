@@ -2340,13 +2340,13 @@ fn test_sent_frames_are_tracked_per_space() {
 	defer {
 		c.handshake.free()
 	}
-	for space in [QuicPacketNumberSpace.initial, .handshake, .application_data] {
+	for space in event_test_spaces {
 		mut sent := c.sent_frames(space)
 		sent.record(2, [&SentFrame{
 			bytes: space.str().bytes()
 		}])
 	}
-	for space in [QuicPacketNumberSpace.initial, .handshake, .application_data] {
+	for space in event_test_spaces {
 		assert c.sent_frames(space).oldest_unacked().map(it.bytes.bytestr()) == [
 			space.str(),
 		]
@@ -2387,7 +2387,7 @@ fn test_retire_cids_split_over_packets_are_recorded_per_packet() {
 	}
 	first := retire_test_recorded(c, before)!
 	assert first == seqs[..fit], 'the first packet recorded other retirements than it carries'
-	mut all := []u64{}
+	mut all := []u64{cap: seqs.len}
 	for i in 0 .. sent {
 		all << retire_test_recorded(c, before + u64(i))!
 	}
@@ -2619,8 +2619,10 @@ fn test_probe_copy_acknowledged_ends_the_frame_in_every_space() {
 // sent again, and the space is not probed any more (RFC 9000 §13.3: CRYPTO
 // data is not sent again once its keys are discarded).
 fn test_key_discard_forgets_the_frame() {
-	for space in [QuicPacketNumberSpace.initial, .handshake] {
-		for lost in [false, true] {
+	spaces := [QuicPacketNumberSpace.initial, .handshake]!
+	loss_states := [false, true]!
+	for space in spaces {
+		for lost in loss_states {
 			mut c, pn, _, now := event_test_start(space)!
 			defer {
 				c.handshake.free()
@@ -2660,7 +2662,10 @@ fn test_draining_connection_sends_no_frame_again() {
 // already waiting to be sent again. A probe repeats the new one, and nothing
 // once that is acknowledged.
 fn test_retry_sends_the_client_hello_once() {
-	for lost in [false, true] {
+	new_scid := [u8(0x51), 0x52, 0x53, 0x54]!
+	token := [u8(0x70), 0x71, 0x72, 0x73]!
+	loss_states := [false, true]!
+	for lost in loss_states {
 		mut c, pn, want, now := event_test_start(.initial)!
 		defer {
 			c.handshake.free()
@@ -2668,11 +2673,7 @@ fn test_retry_sends_the_client_hello_once() {
 		if lost {
 			event_test_lose(mut c, .initial, pn, now)!
 		}
-		mut retry := [u8(0xf0), 0, 0, 0, 1, u8(c.scid.len)]
-		retry << c.scid
-		retry << [u8(4), 0x51, 0x52, 0x53, 0x54]
-		retry << [u8(0x70), 0x71, 0x72, 0x73]
-		retry << compute_retry_integrity_tag(c.original_dcid, retry)!
+		retry := mutation_test_retry(c, new_scid[..], token[..])!
 		result := c.poll(retry, now)!
 		assert c.retry_accepted
 		assert event_test_frames(mut c, .initial, result)! == [want], 'lost=${lost}'
@@ -2809,9 +2810,10 @@ fn test_lost_frames_are_packed_into_packets() {
 	defer {
 		c.handshake.free()
 	}
-	mut frames := []&SentFrame{}
-	mut want := []u64{}
-	for seq in u64(0x4000) .. u64(0x4000) + 300 {
+	count := 300
+	mut frames := []&SentFrame{cap: count}
+	mut want := []u64{cap: count}
+	for seq in u64(0x4000) .. u64(0x4000) + u64(count) {
 		want << seq
 		frames << &SentFrame{
 			bytes: encode_retire_connection_id_frame(seq)!
@@ -2882,8 +2884,9 @@ fn stream_test_read(mut window ReceiveWindow) ! {
 // is lost, by acknowledgment or by timer, spending no more credit, and a probe
 // repeats it. An acknowledgment of either copy ends it.
 fn test_stream_frames_are_sent_again_on_every_event() {
+	events := ['acknowledged', 'lost by ACK', 'lost by timer', 'probe']!
 	for kind in stream_test_kinds {
-		for event in ['acknowledged', 'lost by ACK', 'lost by timer', 'probe'] {
+		for event in events {
 			mut c, pn, want, id, now := stream_test_start(kind)!
 			defer {
 				c.handshake.free()
@@ -2968,9 +2971,11 @@ fn stream_test_makes_obsolete(mut c QuicConn, kind string, id u64, now u64) ![]s
 // moved are not sent again, when lost or by a probe. What replaced the frame
 // is, and only that.
 fn test_obsolete_stream_frames_are_not_sent_again() {
-	for kind in ['STREAM', 'MAX_DATA', 'MAX_STREAM_DATA', 'MAX_STREAM_DATA size known',
-		'MAX_STREAM_DATA reset', 'STREAMS_BLOCKED bidi', 'STREAMS_BLOCKED uni'] {
-		for event in ['lost', 'probe', 'queued'] {
+	kinds := ['STREAM', 'MAX_DATA', 'MAX_STREAM_DATA', 'MAX_STREAM_DATA size known',
+		'MAX_STREAM_DATA reset', 'STREAMS_BLOCKED bidi', 'STREAMS_BLOCKED uni']!
+	events := ['lost', 'probe', 'queued']!
+	for kind in kinds {
+		for event in events {
 			base := if kind.starts_with('MAX_STREAM') { 'MAX_STREAM_DATA' } else { kind }
 			mut c, pn, old, id, now := stream_test_start(base)!
 			defer {
@@ -3036,11 +3041,12 @@ fn test_probe_leaves_out_every_obsolete_frame_of_a_packet() {
 	defer {
 		c.handshake.free()
 	}
-	mut ids := []u64{}
-	for text in ['a', 'b', 'c'] {
+	texts := ['a', 'b', 'c']!
+	mut ids := [3]u64{}
+	for i, text in texts {
 		id := c.open_stream(true)!
 		c.write_stream(id, text.bytes(), true)!
-		ids << id
+		ids[i] = id
 	}
 	c.poll(none, now)!
 	last := ack_test_largest_sent_pn(c)
@@ -3050,7 +3056,8 @@ fn test_probe_leaves_out_every_obsolete_frame_of_a_packet() {
 	assert resent.outgoing.len == 1
 	shown := event_test_frames(mut c, .application_data, resent)!
 	assert shown.len == 3, shown.str()
-	for id in [ids[0], ids[2]] {
+	stopped := [ids[0], ids[2]]!
+	for id in stopped {
 		c.handle_stop_sending_frame(StopSendingFrame{
 			stream_id:  id
 			error_code: 7
@@ -3083,7 +3090,9 @@ fn test_both_streams_blocked_frames_are_sent_again() {
 // STREAM_STATE_ERROR), and the loss of a packet in flight beside it, or a probe,
 // does not look at the receive half it lacks.
 fn test_local_unidirectional_stream_gets_no_stream_limit() {
-	for initial in [u64(0), 1000] {
+	limits := [u64(0), 1000]!
+	data := 'one way'.bytes()
+	for initial in limits {
 		mut own := generous_transport_params()
 		own.initial_max_stream_data_uni = initial
 		mut c, _, now := drive_to_established(own, generous_transport_params())!
@@ -3091,7 +3100,7 @@ fn test_local_unidirectional_stream_gets_no_stream_limit() {
 			c.handshake.free()
 		}
 		id := c.open_stream(false)!
-		c.write_stream(id, 'one way'.bytes(), true)!
+		c.write_stream(id, data, true)!
 		sent := event_test_frames(mut c, .application_data, c.poll(none, now)!)!
 		assert sent == ['STREAM ${id} 0 one way true'], 'initial ${initial}: ${sent}'
 		assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [], 'initial ${initial}'
@@ -3127,23 +3136,26 @@ fn test_local_unidirectional_stream_survives_loss_and_probe() {
 // A queued write is sent only once it fits both windows; an empty write sends
 // nothing without FIN and ends the stream with it.
 fn test_queued_write_waits_for_both_windows() {
-	for case in ['empty', 'stream window', 'connection window'] {
+	cases := ['empty', 'stream window', 'connection window']!
+	payload := 'twelve bytes'.bytes()
+	for case in cases {
 		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 		defer {
 			c.handshake.free()
 		}
 		id := c.open_stream(true)!
-		mut data := 'twelve bytes'.bytes()
-		match case {
+		data := match case {
 			'empty' {
-				data = []u8{}
+				[]u8{}
 			}
 			'stream window' {
 				mut w := c.stream_send_windows[id] or { panic('no window') }
 				w.limit = w.consumed + 11
+				payload
 			}
 			else {
 				c.conn_send_window.limit = c.conn_send_window.consumed + 11
+				payload
 			}
 		}
 		c.write_stream(id, data, false)!
