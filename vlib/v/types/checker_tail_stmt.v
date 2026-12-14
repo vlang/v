@@ -12094,7 +12094,7 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 				return true
 			}
 			expected_base := unalias_type(expected.base_type)
-			if expected_base is SumType {
+			if expected_base is SumType || expected_base is OptionType {
 				actual_base := unalias_type(actual.base_type)
 				return semantic_types_equal(actual_base, expected_base)
 			}

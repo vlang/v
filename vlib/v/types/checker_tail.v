@@ -17912,8 +17912,14 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		pointee_number_mismatch := expected_pointer_depth > 0 && check_number_pointee
 			&& tc.pointee_number_storage_checked()
 			&& pointee_number_storage_differs(actual_pointer_base, expected_pointer_base)
+		// An explicit &?T parameter needs the option's storage. A pointer to
+		// its payload cannot be promoted the way a value can be wrapped in ?T.
+		pointee_option_mismatch := !param_is_mut && expected_pointer_depth > 0
+			&& expected_pointer_base is OptionType && actual_pointer_base !is Void
+			&& !type_contains_unknown(actual_pointer_base) && !type_contains_unknown(expected_pointer_base)
+			&& !semantic_types_equal(actual_pointer_base, expected_pointer_base)
 		if pointer_depth_mismatch || pointer_array_mismatch || mut_container_mismatch
-			|| pointee_number_mismatch {
+			|| pointee_number_mismatch || pointee_option_mismatch {
 			actual_name := tc.diagnostic_expr_type_name(arg_id, actual)
 			actual_display := if mut_arg_node.is_mut && param_is_mut && actual !is Pointer {
 				'&${actual_name}'

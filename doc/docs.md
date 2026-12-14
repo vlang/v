@@ -4493,6 +4493,8 @@ whole option. The pointer has type `&?rune` and remains valid when the field hol
 Use `if letter := *field { ... }` to read the payload. A guard on `field` itself is invalid
 because the pointer is always present. Writing through `*field` requires `unsafe`.
 
+A parameter of type `&?rune` requires storage for the whole option. The expression
+`&token.letter?` addresses the unwrapped rune and has type `&rune`.
 Take the address before a check such as `if token.letter != none` narrows the field to a rune.
 
 ```v
