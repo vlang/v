@@ -236,11 +236,32 @@ fn build_fake_one_rtt_packet(dcid []u8, pn u64, payload []u8, keys QuicPacketPro
 	}
 }
 
-// drive_to_established is duplicated from conn_test.v verbatim (see this
-// file's own top-of-file note) -- dials a real QuicConn and drives it
-// against a fake in-memory server all the way through RFC 9001 §4.1.2's
-// "confirmed" checkpoint.
-fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTransportParameters) !(&QuicConn, []u8, u64) {
+// Recover the client's CRYPTO stream at one encryption level from the
+// single-packet datagrams emitted by dial and poll in this fixture.
+fn h3_test_client_crypto(outgoing []QuicDatagram, level LongPacketType, secret []u8) ![]u8 {
+	keys := derive_packet_protection_keys(secret)!
+	mut stream := new_crypto_stream_reassembler()
+	for datagram in outgoing {
+		if datagram.bytes[0] & 0x80 == 0 {
+			continue
+		}
+		header, offset := parse_long_header(datagram.bytes)!
+		if header.typ != level {
+			continue
+		}
+		mut packet := datagram.bytes.clone()
+		opened := unprotect_packet(mut packet, offset, .long, keys, none)!
+		for frame in parse_frames(opened.payload)! {
+			if frame is CryptoFrame {
+				stream.add(frame.offset, frame.data)!
+			}
+		}
+	}
+	return stream.data()
+}
+
+// Return the fake server's write keys for subsequent HTTP/3 traffic.
+fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTransportParameters) !(&QuicConn, QuicPacketProtectionKeys, u64) {
 	mut now := u64(1000)
 	mut c, initial_dg := dial(DialParams{
 		server_name:          'example.com'
@@ -249,6 +270,11 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 		transport_parameters: own_params
 	}, now)!
 	assert initial_dg.bytes.len >= min_initial_datagram_size
+	initial, _ := parse_long_header(initial_dg.bytes)!
+	assert initial.typ == .initial
+	initial_secrets := derive_initial_secrets(initial.dcid)!
+	client_hello := h3_test_client_crypto([initial_dg], .initial, initial_secrets.client)!
+	initial_server_keys := derive_packet_protection_keys(initial_secrets.server)!
 
 	server_initial_scid := [u8(0xaa), 0xbb, 0xcc, 0xdd]
 
@@ -259,7 +285,7 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	}
 	server_ecdhe_public_bytes := server_pub.uncompressed_bytes()!
 	server_random := []u8{len: 32, init: 0x22}
-	client_key_exchange := conn_test_extract_client_hello_key_exchange(c.client_hello)!
+	client_key_exchange := conn_test_extract_client_hello_key_exchange(client_hello)!
 	client_pub := ecdsa.PublicKey.from_uncompressed_bytes(client_key_exchange, nid: .prime256v1)!
 	defer {
 		client_pub.free()
@@ -268,12 +294,12 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	server_hello_framed := conn_test_build_fake_server_hello(server_random, server_ecdhe_public_bytes)!
 
 	early_secret := derive_early_secret()!
-	mut server_transcript := conn_test_concat_bytes(c.client_hello, server_hello_framed)
+	mut server_transcript := conn_test_concat_bytes(client_hello, server_hello_framed)
 	ch_sh_hash := sha256.sum256(server_transcript)
 	server_handshake_secrets := derive_handshake_secrets(early_secret, server_shared_secret, ch_sh_hash)!
 
 	sh_payload := encode_crypto_frame(0, server_hello_framed)!
-	sh_datagram := build_fake_long_header_packet(.initial, c.scid, server_initial_scid, 0, sh_payload, c.initial_keys_server)!
+	sh_datagram := build_fake_long_header_packet(.initial, c.scid, server_initial_scid, 0, sh_payload, initial_server_keys)!
 	result1 := c.poll(sh_datagram.bytes, now)!
 	assert result1.events.len == 0
 	assert c.handshake.state() == .wait_encrypted_extensions
@@ -282,7 +308,7 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	hs_keys_server := derive_packet_protection_keys(server_handshake_secrets.server_secret)!
 	mut ee_params := peer_params
 	ee_params.initial_source_connection_id = server_initial_scid
-	ee_params.original_destination_connection_id = c.original_dcid
+	ee_params.original_destination_connection_id = initial.dcid
 	ee_framed := conn_test_build_fake_encrypted_extensions(ee_params)!
 	ee_payload := encode_crypto_frame(0, ee_framed)!
 	ee_datagram := build_fake_long_header_packet(.handshake, c.scid, server_initial_scid, 0, ee_payload, hs_keys_server)!
@@ -322,6 +348,12 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 
 	server_transcript << finished_framed
 	server_finished_hash := sha256.sum256(server_transcript)
+	client_finished := h3_test_client_crypto(result3.outgoing, .handshake, server_handshake_secrets.client_secret)!
+	msg, consumed := parse_handshake_message(client_finished)!
+	assert consumed == client_finished.len
+	assert msg.typ == .finished
+	assert verify_finished(server_handshake_secrets.client_secret, server_finished_hash, msg.body)!
+
 	server_app := derive_application_secrets(server_handshake_secrets.handshake_secret, server_finished_hash)!
 	server_app_keys := derive_packet_protection_keys(server_app.server_secret)!
 	mut hs_done_payload := [u8(frame_type_handshake_done)]
@@ -332,15 +364,15 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	assert c.state() == .established
 	now += 10
 
-	return c, server_initial_scid, now
+	return c, server_app_keys, now
 }
 
 // -----------------------------------------------------------------------
 // H3Conn tests
 // -----------------------------------------------------------------------
 
-fn h3_test_conn() !(&QuicConn, &H3Conn, []u8, u64) {
-	mut c, server_initial_scid, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+fn h3_test_conn() !(&QuicConn, &H3Conn, QuicPacketProtectionKeys, u64) {
+	mut c, server_app_keys, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	mut h := new_h3_conn(mut c, H3ConnParams{
 		settings:                     [
 			H3Setting{
@@ -355,7 +387,7 @@ fn h3_test_conn() !(&QuicConn, &H3Conn, []u8, u64) {
 	// control+QPACK streams (queue-now-drain-later, same as QuicConn
 	// itself) -- feed `none` to just run the H3Conn-side bookkeeping.
 	h.poll(none, now)!
-	return c, h, server_initial_scid, now
+	return c, h, server_app_keys, now
 }
 
 // server_uni_stream_frame builds a STREAM frame for the `n`th server-
@@ -375,14 +407,6 @@ fn server_uni_stream_frame(n u64, payload []u8) ![]u8 {
 fn server_uni_stream_continuation_frame(n u64, offset u64, payload []u8) ![]u8 {
 	stream_id := u64(3) + n * 4
 	return encode_stream_frame(stream_id, offset, payload, false, true)
-}
-
-// read_keys returns c's own current 1-RTT read (== the fake server's
-// write) key set -- a small shared helper since every test in this file
-// needs it to build a fake-server-originated datagram.
-fn read_keys(mut c QuicConn) QuicPacketProtectionKeys {
-	rk := c.app_read_keys or { panic('unreachable: established asserts this') }
-	return rk.current_keys
 }
 
 fn test_h3_conn_established_opens_own_control_and_qpack_streams() {
@@ -409,70 +433,70 @@ fn (mut e QpackEncoder) encode_h3_test_field(stream_id u64, name string, value s
 }
 
 fn test_h3_conn_peer_control_stream_requires_settings_first() {
-	mut c, mut h, _, now := h3_test_conn()!
+	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
 	header := conn_test_concat_bytes(h3_test_control_header, encode_goaway_frame(0)!)
 	frame := server_uni_stream_frame(0, header)!
-	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, read_keys(mut c), false)!
+	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, server_keys, false)!
 	if _ := h.poll(datagram.bytes, now) {
 		assert false, 'missing SETTINGS as the first control-stream frame must be a connection error'
 	}
 }
 
 fn test_h3_conn_peer_control_stream_settings_then_second_settings_rejected() {
-	mut c, mut h, _, now := h3_test_conn()!
+	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
 	buf := conn_test_concat_bytes(h3_test_control_with_settings, h3_test_empty_settings)
 	frame := server_uni_stream_frame(0, buf)!
-	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, read_keys(mut c), false)!
+	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, server_keys, false)!
 	if _ := h.poll(datagram.bytes, now) {
 		assert false, 'a second SETTINGS frame on the control stream must be a connection error'
 	}
 }
 
 fn test_h3_conn_peer_control_stream_settings_accepted_and_settings_received_event() {
-	mut c, mut h, _, now := h3_test_conn()!
+	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
 	frame := server_uni_stream_frame(0, h3_test_control_with_settings)!
-	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, read_keys(mut c), false)!
+	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, server_keys, false)!
 	result := h.poll(datagram.bytes, now)!
 	assert result.events.any(it.kind == .settings_received)
 }
 
 fn test_h3_conn_rejects_push_promise_on_control_stream() {
-	mut c, mut h, _, now := h3_test_conn()!
+	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
 	buf := conn_test_concat_bytes(h3_test_control_with_settings, encode_cancel_push_frame(0)!)
 	frame := server_uni_stream_frame(0, buf)!
-	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, read_keys(mut c), false)!
+	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, server_keys, false)!
 	if _ := h.poll(datagram.bytes, now) {
 		assert false, 'CANCEL_PUSH must be rejected -- this client never authorizes push'
 	}
 }
 
 fn test_h3_conn_ignores_unknown_unidirectional_stream_type() {
-	mut c, mut h, _, now := h3_test_conn()!
+	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
 	mut buf := encode_varint(u64(0x40))!
 	buf << [u8(1), 2, 3, 4]
 	frame := server_uni_stream_frame(0, buf)!
-	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, read_keys(mut c), false)!
+	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, server_keys, false)!
 	result := h.poll(datagram.bytes, now)!
 	assert result.events.len == 0, result.events.str()
 }
 
 fn test_h3_conn_qpack_glue_loop_end_to_end_with_section_ack() {
-	mut c, mut h, _, now := h3_test_conn()!
+	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
@@ -484,12 +508,12 @@ fn test_h3_conn_qpack_glue_loop_end_to_end_with_section_ack() {
 	enc_stream_buf << set_cap_instr
 	enc_stream_buf << encoded.encoder_instructions
 	enc_frame := server_uni_stream_frame(1, enc_stream_buf)!
-	enc_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), enc_frame, read_keys(mut c), false)!
+	enc_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), enc_frame, server_keys, false)!
 	h.poll(enc_datagram.bytes, now)!
 
 	dec_header := encode_qpack_decoder_stream_header()!
 	dec_frame := server_uni_stream_frame(2, dec_header)!
-	dec_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), dec_frame, read_keys(mut c), false)!
+	dec_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), dec_frame, server_keys, false)!
 	h.poll(dec_datagram.bytes, now)!
 
 	stream_id := h.open_request_stream()!
@@ -497,7 +521,7 @@ fn test_h3_conn_qpack_glue_loop_end_to_end_with_section_ack() {
 
 	headers_frame := encode_headers_frame(encoded.field_section)!
 	req_stream_frame := encode_stream_frame(stream_id, 0, headers_frame, true, true)!
-	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, read_keys(mut c), false)!
+	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, server_keys, false)!
 	result := h.poll(req_datagram.bytes, now)!
 	headers_ev := result.events.filter(it.kind == .response_headers)
 	assert headers_ev.len == 1, result.events.str()
@@ -519,7 +543,7 @@ fn test_h3_conn_qpack_glue_loop_end_to_end_with_section_ack() {
 // instruction machinery at all, keeping the two HEADERS blocks decodable
 // synchronously in one poll() call.
 fn test_h3_conn_1xx_interim_response_is_discarded_not_misdelivered_as_final_or_trailers() {
-	mut c, mut h, _, now := h3_test_conn()!
+	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
@@ -536,7 +560,7 @@ fn test_h3_conn_1xx_interim_response_is_discarded_not_misdelivered_as_final_or_t
 	mut body := encode_headers_frame(interim.field_section)!
 	body << encode_headers_frame(final.field_section)!
 	req_stream_frame := encode_stream_frame(stream_id, 0, body, false, true)!
-	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, read_keys(mut c), false)!
+	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, server_keys, false)!
 	result := h.poll(req_datagram.bytes, now)!
 
 	trailers_ev := result.events.filter(it.kind == .response_trailers)
@@ -554,7 +578,7 @@ fn test_h3_conn_1xx_interim_response_is_discarded_not_misdelivered_as_final_or_t
 // connection, never shrinking as requests completed, since nothing ever
 // deleted their entries.
 fn test_h3_conn_prunes_request_stream_state_once_finalized() {
-	mut c, mut h, _, now := h3_test_conn()!
+	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
@@ -567,7 +591,7 @@ fn test_h3_conn_prunes_request_stream_state_once_finalized() {
 	final := peer_encoder.encode_h3_test_field(stream_id, ':status', '200')!
 	headers_frame := encode_headers_frame(final.field_section)!
 	req_stream_frame := encode_stream_frame(stream_id, 0, headers_frame, true, true)!
-	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, read_keys(mut c), false)!
+	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, server_keys, false)!
 	result := h.poll(req_datagram.bytes, now)!
 	assert result.events.any(it.kind == .response_ended)
 
@@ -580,7 +604,7 @@ fn test_h3_conn_prunes_request_stream_state_once_finalized() {
 }
 
 fn test_h3_conn_prunes_request_stream_state_on_failure_too() {
-	mut c, mut h, _, now := h3_test_conn()!
+	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
@@ -592,7 +616,7 @@ fn test_h3_conn_prunes_request_stream_state_on_failure_too() {
 	// framing error (§4.1) -- fail_request_stream must prune this stream's
 	// state even on the failure path, not just on successful completion.
 	req_stream_frame := encode_stream_frame(stream_id, 0, h3_test_data_frame, false, true)!
-	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, read_keys(mut c), false)!
+	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, server_keys, false)!
 	result := h.poll(req_datagram.bytes, now)!
 	assert result.events.any(it.kind == .request_error)
 
@@ -615,7 +639,7 @@ fn test_h3_conn_prunes_request_stream_state_on_failure_too() {
 // work identically) and asserts the entry is gone on the next poll(), once
 // the transport itself guarantees no further frames can ever arrive.
 fn test_h3_conn_prunes_dead_request_stream_once_peer_side_fully_terminal() {
-	mut c, mut h, _, now := h3_test_conn()!
+	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
@@ -626,7 +650,7 @@ fn test_h3_conn_prunes_dead_request_stream_once_peer_side_fully_terminal() {
 	// Same framing error as the sibling test above: fails the stream at the
 	// H3 layer while leaving the underlying QUIC stream open (no FIN yet).
 	req_stream_frame := encode_stream_frame(stream_id, 0, h3_test_data_frame, false, true)!
-	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, read_keys(mut c), false)!
+	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, server_keys, false)!
 	fail_result := h.poll(req_datagram.bytes, now)!
 	assert fail_result.events.any(it.kind == .request_error)
 	assert stream_id in h.dead_request_streams, 'must still be tracked immediately after failure -- the peer may legally keep sending on this ID'
@@ -635,7 +659,7 @@ fn test_h3_conn_prunes_dead_request_stream_once_peer_side_fully_terminal() {
 	// reaches a terminal QUIC-layer state, so no further frames for this ID
 	// can ever legally arrive.
 	fin_frame := encode_stream_frame(stream_id, u64(h3_test_data_frame.len), []u8{}, true, true)!
-	fin_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), fin_frame, read_keys(mut c), false)!
+	fin_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), fin_frame, server_keys, false)!
 	h.poll(fin_datagram.bytes, now)!
 
 	assert stream_id !in h.dead_request_streams, 'dead_request_streams must not grow unboundedly for the lifetime of a long-lived pooled connection -- once the QUIC layer confirms the peer can never send more on this stream ID, this bookkeeping entry must be pruned too'
@@ -651,7 +675,7 @@ fn test_h3_conn_prunes_dead_request_stream_once_peer_side_fully_terminal() {
 // blocked (not deliver garbage, not error), and H3Conn must queue it and
 // automatically retry once the withheld instruction finally arrives.
 fn test_h3_conn_blocked_headers_retry_after_delayed_encoder_instruction() {
-	mut c, mut h, _, now := h3_test_conn()!
+	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
@@ -667,7 +691,7 @@ fn test_h3_conn_blocked_headers_retry_after_delayed_encoder_instruction() {
 	enc_header := encode_qpack_encoder_stream_header()!
 	cap_bytes := conn_test_concat_bytes(enc_header, set_cap_instr)
 	cap_frame := server_uni_stream_continuation_frame(1, 0, cap_bytes)!
-	cap_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), cap_frame, read_keys(mut c), false)!
+	cap_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), cap_frame, server_keys, false)!
 	h.poll(cap_datagram.bytes, now)!
 
 	stream_id := h.open_request_stream()!
@@ -675,14 +699,14 @@ fn test_h3_conn_blocked_headers_retry_after_delayed_encoder_instruction() {
 
 	headers_frame := encode_headers_frame(encoded.field_section)!
 	req_stream_frame := encode_stream_frame(stream_id, 0, headers_frame, false, true)!
-	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, read_keys(mut c), false)!
+	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, server_keys, false)!
 	blocked_result := h.poll(req_datagram.bytes, now)!
 	assert !blocked_result.events.any(it.kind == .response_headers), blocked_result.events.str()
 
 	// Deliver the previously-withheld insert instruction as a continuation
 	// of the SAME encoder stream, in a LATER poll() call.
 	insert_frame := server_uni_stream_continuation_frame(1, u64(cap_bytes.len), encoded.encoder_instructions)!
-	insert_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), insert_frame, read_keys(mut c), false)!
+	insert_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), insert_frame, server_keys, false)!
 	unblocked_result := h.poll(insert_datagram.bytes, now)!
 	headers_ev := unblocked_result.events.filter(it.kind == .response_headers)
 	assert headers_ev.len == 1, unblocked_result.events.str()
