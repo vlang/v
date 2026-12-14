@@ -938,37 +938,6 @@ fn single_close_frame(frames []QuicFrame) !ConnectionCloseFrame {
 	return close_frame or { return error('missing CONNECTION_CLOSE') }
 }
 
-// test_non_ack_eliciting_packet_does_not_elicit_an_ack covers RFC 9000
-// §13.2.1: "An endpoint MUST NOT send a non-ack-eliciting packet in
-// response to a non-ack-eliciting packet, even if there are packet gaps
-// that precede the received packet. This avoids an infinite feedback loop
-// of acknowledgments, which could prevent the connection from ever
-// becoming idle." process_one_rtt_packet/process_initial_or_handshake add
-// EVERY successfully-processed packet's number to the space's
-// `_received` set regardless of whether any of its frames were
-// ack-eliciting, and drain_outgoing unconditionally sends an ACK-only
-// packet (itself non-ack-eliciting) whenever that map is non-empty -- so a
-// peer's own ACK-only packet (ACK is explicitly non-ack-eliciting, RFC
-// 9000 Table 3) triggers an ACK-only reply, which is exactly the
-// "non-ack-eliciting in response to non-ack-eliciting" case the RFC
-// prohibits.
-fn test_non_ack_eliciting_packet_does_not_elicit_an_ack() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-
-	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
-	server_app_keys := read_keys.current_keys
-	ack_only_payload := encode_ack_frame([AckRange{
-		smallest: 0
-		largest:  0
-	}], 0, none)!
-	incoming := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_only_payload, server_app_keys, false)!
-	result := c.poll(incoming.bytes, now)!
-	assert result.outgoing.len == 0
-}
-
 // test_handle_ack_frame_uses_peer_advertised_ack_delay_exponent covers RFC
 // 9002's on_ack_received contract (its own doc comment: "ack_delay_exponent
 // is the PEER's own ack_delay_exponent transport parameter") -- conn.v's
@@ -1749,11 +1718,27 @@ fn test_duplicate_one_rtt_packet_is_discarded() {
 	defer {
 		c.handshake.free()
 	}
+
+	// An ACK-only packet must not trigger a reply (RFC 9000 §13.2.1).
+	// Its packet number still belongs in the next ACK triggered by a PING.
+	ack_pn := conn_test_next_app_pn(c)
+	ack_only := encode_ack_frame([AckRange{
+		smallest: 0
+		largest:  0
+	}], 0, none)!
+	quiet := cid_test_send(mut c, ack_only, now)!
+	assert quiet.outgoing.len == 0
+	assert !c.app_ack_eliciting_pending
+
 	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
-	datagram := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_test_ping,
-		read_keys.current_keys, false)!
+	ping_pn := conn_test_next_app_pn(c)
+	assert ping_pn == ack_pn + 1
+	datagram := build_fake_one_rtt_packet(c.scid, ping_pn, ack_test_ping, read_keys.current_keys, false)!
 	first := c.poll(datagram.bytes, now)!
 	assert first.outgoing.len == 1
+	ack := ack_test_sent_ack(c, first.outgoing[0])!
+	assert ack.ranges.any(it.smallest <= ack_pn && it.largest == ping_pn)
+
 	reset_at := c.idle_timeout.last_reset
 	replay := c.poll(datagram.bytes, now + 1_000_000)!
 	assert replay.outgoing.len == 0, 'a duplicate packet was processed again'
