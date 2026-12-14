@@ -4215,14 +4215,25 @@ fn test_unvalidated_probe_space_follows_role_and_keys() {
 	assert c.unvalidated_probe_space()? == .handshake
 }
 
-// A confirmed handshake also ends it, with no Handshake ACK seen.
+// Confirmation ends anti-deadlock probing even without a Handshake ACK.
 fn test_confirmed_handshake_ends_anti_deadlock_timer() {
-	mut c, _, _ := drive_to_established(generous_transport_params(), generous_transport_params())!
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
 	assert c.handshake_completion.is_confirmed()
-	c.handshake_ack_received = false
+	assert c.handshake_keys_discarded
+	assert !c.handshake_ack_received
+	assert c.unvalidated_probe_space() == none
+
+	// A repeated HANDSHAKE_DONE must leave probing disabled and preserve
+	// loss detection without discarding the Handshake space again.
+	c.loss_detection.pto_count = 3
+	before := c.loss_detection.timer_set_at
+	mut r := PollResult{}
+	c.dispatch_one_rtt_frame(QuicFrame(HandshakeDoneFrame{}), now + 1000, mut r)!
+	assert c.loss_detection.pto_count == 3, 'a repeated HANDSHAKE_DONE reset pto_count'
+	assert c.loss_detection.timer_set_at == before
 	assert c.unvalidated_probe_space() == none
 }
 
@@ -4518,22 +4529,6 @@ fn test_handshake_done_before_own_finished_does_not_confirm() {
 	assert !c.handshake_completion.is_confirmed()
 	assert c.state == .handshaking
 	assert !r.events.any(it.kind == .handshake_confirmed)
-}
-
-// A repeated HANDSHAKE_DONE does not discard the Handshake space again, so
-// it leaves loss detection as it was.
-fn test_repeated_handshake_done_leaves_loss_detection_alone() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	assert c.handshake_keys_discarded
-	c.loss_detection.pto_count = 3
-	before := c.loss_detection.timer_set_at
-	mut r := PollResult{}
-	c.dispatch_one_rtt_frame(QuicFrame(HandshakeDoneFrame{}), now + 1000, mut r)!
-	assert c.loss_detection.pto_count == 3, 'a repeated HANDSHAKE_DONE reset pto_count'
-	assert c.loss_detection.timer_set_at == before
 }
 
 // MAX_STREAMS raises the limit of its own direction only, and never lowers
