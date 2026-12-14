@@ -43,7 +43,7 @@ fn (t &Transformer) escape_call_storage_borrow(id NodeId, call Node) EscapeCallS
 			return EscapeCallStorageBorrow{}
 		}
 	}
-	if callee.kind == .selector && callee.children_count > 0 {
+	if is_selector(callee) {
 		base_id := t.first_child(callee)
 		base := types.unalias_type(types.unwrap_all_pointers(t.tc.resolve_type(base_id)))
 		if base is types.Interface {

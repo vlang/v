@@ -198,7 +198,7 @@ fn (mut t Transformer) autofree_temporary_call_is_fresh(id NodeId) bool {
 	mut source := id
 	for t.valid_node_id(source) {
 		node := t.a.node(source)
-		if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
+		if is_expr_wrapper(node) {
 			source = t.first_child(node)
 			continue
 		}
@@ -516,7 +516,7 @@ fn (mut t Transformer) autofree_param_does_not_escape(id NodeId, parameter strin
 		}
 		return true
 	}
-	if node.kind == .call && node.children_count > 0 {
+	if is_call(node) {
 		callee := t.a.child_node(node, 0)
 		// Serial lowering expands a checked deep array copy into a header clone
 		// followed by element copies. The original read retains that decision.

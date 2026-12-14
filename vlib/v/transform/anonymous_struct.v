@@ -132,14 +132,14 @@ fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
 				}
 				mut name := base_name
 				mut semantic_name := name
-				if cur_module.len > 0 && cur_module !in ['main', 'builtin'] {
+				if qualifies_names(cur_module) {
 					semantic_name = '${cur_module}.${name}'
 				}
 				mut collision_suffix := 1
 				for inferred_anonymous_struct_type_exists(t.tc, semantic_name) {
 					name = '${base_name}_${collision_suffix}'
 					semantic_name = name
-					if cur_module.len > 0 && cur_module !in ['main', 'builtin'] {
+					if qualifies_names(cur_module) {
 						semantic_name = '${cur_module}.${name}'
 					}
 					collision_suffix++

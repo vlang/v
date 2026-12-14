@@ -8,7 +8,7 @@ import v.types
 // a void/captured call can retain a source before the consuming reader appears.
 fn (t &Transformer) has_consumable_scalar_result(id NodeId) bool {
 	node := t.a.node(id)
-	if node.kind in [.fn_literal, .lambda_expr, .fn_decl] { return false }
+	if is_function_node(node.kind) { return false }
 	if node.kind in [.or_expr, .cast_expr] && node.children_count > 0 {
 		source := t.unwrap_parens(t.first_child(node))
 		if t.a.node(source).kind == .call {
@@ -320,7 +320,7 @@ fn (mut t Transformer) scalar_result_call_consumes_param(id NodeId, param string
 	callee := t.a.node(t.first_child(call))
 	if callee.kind == .ident {
 		if callee.value == param { return false }
-	} else if callee.kind != .selector || callee.children_count == 0 {
+	} else if !is_selector(callee) {
 		return false
 	}
 	name := t.call_name_for_node(id, *call)
@@ -372,7 +372,7 @@ fn (mut t Transformer) scalar_result_call_consumes_param(id NodeId, param string
 // Function fields, interfaces and local function values do not identify a body.
 fn (t &Transformer) scalar_result_call_summary(id NodeId) ?[]bool {
 	call := t.a.node(id)
-	if call.kind != .call || call.children_count == 0 { return none }
+	if !is_call(call) { return none }
 	name := t.call_name_for_node(id, *call)
 	decl := t.fixed_array_call_param_ref(name, *call, 0) or { return none }
 	params := t.call_param_types_decl_cache[decl.decl] or { return none }
@@ -457,7 +457,7 @@ fn (mut t Transformer) mark_call_provenance_argument_escapes(id NodeId, call Nod
 			t.escaping_amp_sources[source] = true
 		}
 	}
-	if callee.kind == .selector && callee.children_count > 0 {
+	if is_selector(callee) {
 		receiver := t.first_child(callee)
 		if !t.callee_base_is_not_a_runtime_value(receiver)
 			&& (summary.len == 0 || offset != 1 || !summary[0]) {
@@ -544,7 +544,7 @@ fn (t &Transformer) call_provenance_storage_borrow_field_root(id NodeId, referen
 			}
 			return name
 		}
-		if node.kind != .selector || node.children_count == 0
+		if !is_selector(node)
 			|| t.method_value_has_pointer_receiver(current) {
 			return none
 		}

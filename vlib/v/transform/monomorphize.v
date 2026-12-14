@@ -596,7 +596,7 @@ fn (mut t Transformer) explicit_generic_fn_value_specialization_of(id NodeId, no
 fn (mut t Transformer) explicit_generic_method_value_specialization(id NodeId, node Node, module_name string, decls map[string]GenericFnDecl) ?(GenericFnDecl, []u32) {
 	if isnil(t.tc) || node.children_count < 2 || node.value_text() == 'range' { return none }
 	selector := t.a.child_node(&node, 0)
-	if selector.kind != .selector || selector.children_count == 0 { return none }
+	if !is_selector(selector) { return none }
 	// The generic method the check resolved it to.
 	method_key := t.tc.resolved_call_name(id) or { return none }
 	if (t.tc.fn_generic_params[method_key] or { []u32{} }).len == 0 {
@@ -859,7 +859,7 @@ fn (t &Transformer) explicit_generic_fn_value_decl_candidates(id NodeId, base_id
 		}
 		return candidates
 	}
-	if base.kind != .selector || base.children_count == 0 || isnil(t.tc) {
+	if !is_selector(base) || isnil(t.tc) {
 		return []string{}
 	}
 	qualifier := t.a.child_node(&base, 0)
@@ -1318,7 +1318,7 @@ fn (mut t Transformer) type_erased_generic_template_call_decl_key(id NodeId, nod
 	if key := t.generic_call_decl_key(id, node, module_name, decls) { return key }
 	if node.children_count == 0 { return none }
 	mut callee := t.a.child_node(&node, 0)
-	if callee.kind == .index && callee.children_count > 0 && callee.value != 'range' {
+	if is_index(callee) && callee.value != 'range' {
 		callee = t.a.child_node(callee, 0)
 	}
 	if callee.kind == .ident {
@@ -1327,7 +1327,7 @@ fn (mut t Transformer) type_erased_generic_template_call_decl_key(id NodeId, nod
 				return key
 			}
 		}
-	} else if callee.kind == .selector && callee.children_count > 0 {
+	} else if is_selector(callee) {
 		base := t.a.child_node(callee, 0)
 		if base.kind == .ident {
 			for candidate in ['${base.value_text()}.${callee.value_text()}',
@@ -2137,7 +2137,7 @@ fn (mut t Transformer) collect_interface_boxed_types_range(start int, end int) {
 				t.collect_interface_boxed_value(t.first_child(node), expected)
 			}
 		}
-		if node.kind == .call && node.children_count > 0 {
+		if is_call(node) {
 			t.collect_interface_call_boxes(NodeId(idx), node)
 		}
 		if node.kind != .struct_init { continue }
@@ -2236,7 +2236,7 @@ fn (t &Transformer) interface_box_source_type(id NodeId) types.Type {
 fn (mut t Transformer) collect_interface_array_insert_boxes(node Node) {
 	if node.children_count < 2 { return }
 	callee := t.a.child_node(&node, 0)
-	if callee.kind != .selector || callee.children_count == 0
+	if !is_selector(callee)
 		|| callee.value_text() !in ['insert', 'prepend'] {
 		return
 	}
@@ -2646,7 +2646,7 @@ fn (t &Transformer) interface_box_type_text_maybe(raw_type_id u32) bool {
 }
 
 fn (t &Transformer) interface_box_type_text_maybe_uncached(raw_type_id u32) bool {
-	clean_id := t.trimmed_type_id(t.normalize_type_alias(raw_type_id))
+	clean_id := t.trimmed_alias_type(raw_type_id)
 	shape := source_type_shape(clean_id)
 	syntax := source_type_syntax(clean_id)
 	if shape.has(.optional) {
@@ -2792,7 +2792,7 @@ fn (mut t Transformer) collect_interface_boxed_struct_value(node Node, struct_na
 	info := t.lookup_struct_info(literal_name_id) or { return }
 	for i in 0 .. node.children_count {
 		field := t.a.child_node(&node, i)
-		if field.kind != .field_init || field.children_count == 0 { continue }
+		if !is_field_init(field) { continue }
 		field_name := if field.value_text().len > 0 {
 			field.value_text()
 		} else if i < info.fields.len {
@@ -3694,7 +3694,7 @@ fn (t &Transformer) generic_struct_spec_base_name(base_id u32, module_name strin
 		if main_base in decls { return main_base }
 	}
 	if is_dotted_type(base_id) { return none }
-	if module_name != '' && module_name != 'main' && module_name != 'builtin' {
+	if qualifies_names(module_name) {
 		qbase := qualified_type(source_type_id(module_name), base_id)
 		if qbase in decls { return qbase }
 	}
@@ -3721,7 +3721,7 @@ fn (t &Transformer) generic_sum_spec_base_name(base_id u32, module_name string, 
 		if main_base in decls { return main_base }
 	}
 	if is_dotted_type(base_id) { return none }
-	if module_name != '' && module_name != 'main' && module_name != 'builtin' {
+	if qualifies_names(module_name) {
 		qbase := qualified_type(source_type_id(module_name), base_id)
 		if qbase in decls { return qbase }
 	}
@@ -5032,7 +5032,7 @@ fn (mut t Transformer) generated_fn_value_name_for_used(id NodeId, node Node, ca
 		}
 		return none
 	}
-	if node.kind == .selector && node.children_count > 0 && node.value_text().len > 0 {
+	if is_selector(node) && node.value_text().len > 0 {
 		base := t.a.child_node(&node, 0)
 		if base.kind != .ident || base.value_text().len == 0 { return none }
 		// An enum value names no function. Few selectors spell a known function, so
@@ -5113,7 +5113,7 @@ fn (mut t Transformer) generated_call_name_for_used(id NodeId, node Node) string
 fn (t &Transformer) generated_call_matches_selector_receiver(call_name string, node Node) bool {
 	if call_name == '' || node.children_count == 0 { return true }
 	fn_node := t.a.child_node(&node, 0)
-	if fn_node.kind != .selector || fn_node.children_count == 0 { return true }
+	if !is_selector(fn_node) { return true }
 	receiver_name_id := source_type_syntax(source_type_id(call_name)).qualifier()
 	if receiver_name_id == 0 { return true }
 	base_type := t.generated_selector_receiver_type(fn_node)
@@ -5128,7 +5128,7 @@ fn (t &Transformer) generated_call_matches_selector_receiver(call_name string, n
 fn (t &Transformer) generated_selector_receiver_call_name(node Node) ?string {
 	if node.children_count == 0 { return none }
 	fn_node := t.a.child_node(&node, 0)
-	if fn_node.kind != .selector || fn_node.children_count == 0 || fn_node.value_text().len == 0 {
+	if !is_selector(fn_node) || fn_node.value_text().len == 0 {
 		return none
 	}
 	base_type_id := t.generated_selector_receiver_type(fn_node)
@@ -5138,7 +5138,7 @@ fn (t &Transformer) generated_selector_receiver_call_name(node Node) ?string {
 }
 
 fn (t &Transformer) generated_selector_receiver_type(fn_node Node) u32 {
-	if fn_node.kind != .selector || fn_node.children_count == 0 { return u32(0) }
+	if !is_selector(fn_node) { return u32(0) }
 	base_id := t.first_child(fn_node)
 	base_node := t.node_value(base_id)
 	mut base_type := u32(0)
@@ -5180,7 +5180,7 @@ fn (mut t Transformer) push_generated_used_name(name string, candidate_names &ma
 		seen[cn] = true
 		names << cn
 	}
-	if t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin'
+	if qualifies_names(t.cur_module)
 		&& !name.contains('.') && !name.contains('__') {
 		qname := '${t.cur_module}.${name}'
 		if !seen[qname] {
@@ -5348,7 +5348,7 @@ fn (mut t Transformer) register_specialized_fn_signature_value(decl GenericFnDec
 // `main.decode[[]int]` are both `decode_T_Array_int` there, and the bare name is
 // the program's. Code of the module finds its own by the qualified name.
 fn specialization_name_is_bare_module_spelling(module string, name string, qname string) bool {
-	return module !in ['', 'main', 'builtin'] && name != qname && !name.contains('.')
+	return qualifies_names(module) && name != qname && !name.contains('.')
 		&& !name.contains('__')
 }
 
@@ -5598,7 +5598,7 @@ fn (t &Transformer) qualify_signature_type_text(typ_id u32, decl GenericFnDecl, 
 // owner_module_signature_type_symbol_id returns `module.Name` for a bare signature type name
 // declared by the non-main module `module_name`, skipping the generic parameters `params`.
 fn (t &Transformer) owner_module_signature_type_symbol_id(module_name string, name_id u32, params []string) ?u32 {
-	if module_name in ['', 'main', 'builtin'] || is_dotted_type(name_id)
+	if !qualifies_names(module_name) || is_dotted_type(name_id)
 		|| source_type_name(name_id) in params {
 		return none
 	}
@@ -5685,7 +5685,7 @@ fn (mut t Transformer) collect_generic_refresh_call_parents(start int, end int, 
 	limit := int_min(end, t.a.nodes.len)
 	for i in start .. limit {
 		node := t.a.nodes[i]
-		if node.kind == .call && node.children_count > 0 && !isnil(t.tc) {
+		if is_call(node) && !isnil(t.tc) {
 			callee := t.a.child_node(&node, 0)
 			if callee.kind == .ident && t.fn_ret_type_is_generic_app(callee.value_text()) {
 				alias_calls << i
@@ -5747,7 +5747,7 @@ fn (mut t Transformer) refresh_decl_assign_types_after_generic_rewrite(nodes []i
 		}
 		// Only candidate nodes need copies before AST rewriting.
 		node := t.a.nodes[i]
-		if node.kind == .call && node.children_count > 0 && !isnil(t.tc) {
+		if is_call(node) && !isnil(t.tc) {
 			callee := t.a.child_node(&node, 0)
 			if callee.kind == .ident && callee.value_text().len > 0 {
 				slot := int((uint(callee.value_text().str) >> 3) & 4095)
@@ -5871,7 +5871,7 @@ fn (mut t Transformer) concrete_fn_alias_call_return_type(id int, node Node) ?u3
 }
 
 fn (mut t Transformer) concrete_generic_call_return_type(id NodeId, node Node) u32 {
-	if t.skip_generics || node.kind != .call || node.children_count == 0 { return u32(0) }
+	if t.skip_generics || !is_call(node) { return u32(0) }
 	callee := t.a.child_node(&node, 0)
 	mut specialized_node_type := u32(0)
 	// The recorded type of the call is read first: most calls carry none, and telling a
@@ -5928,7 +5928,7 @@ fn (mut t Transformer) concrete_generic_call_return_type(id NodeId, node Node) u
 // rewrite_contextual_generic_plain_call applies a specialization discovered
 // only after the enclosing expression supplied its expected return type.
 fn (mut t Transformer) rewrite_contextual_generic_plain_call(id NodeId, node Node) bool {
-	if t.skip_generics || node.kind != .call || node.children_count == 0 { return false }
+	if t.skip_generics || !is_call(node) { return false }
 	spec := t.generic_call_spec_cache[int(id)] or { return false }
 	decls := t.cached_generic_fn_decls()
 	decl := decls[spec.decl_key] or { return false }
@@ -5953,7 +5953,7 @@ fn (mut t Transformer) rewrite_contextual_generic_plain_call(id NodeId, node Nod
 }
 
 fn (mut t Transformer) raw_generic_call_return_type(id NodeId, node Node) u32 {
-	if t.skip_generics || node.kind != .call || node.children_count == 0 { return u32(0) }
+	if t.skip_generics || !is_call(node) { return u32(0) }
 	decls := t.cached_generic_fn_decls()
 	if decls.len == 0 { return u32(0) }
 	decl_key := t.generic_call_decl_key(id, node, t.cur_module, decls) or { return u32(0) }
@@ -5984,7 +5984,7 @@ fn (mut t Transformer) raw_generic_call_return_type(id NodeId, node Node) u32 {
 }
 
 fn (mut t Transformer) concrete_generic_call_param_types(id NodeId, node Node) ?[]types.Type {
-	if t.skip_generics || node.kind != .call || node.children_count == 0 || isnil(t.tc) {
+	if t.skip_generics || !is_call(node) || isnil(t.tc) {
 		return none
 	}
 	decls := t.cached_generic_fn_decls()
@@ -6038,7 +6038,7 @@ fn (mut t Transformer) concrete_generic_call_param_types(id NodeId, node Node) ?
 }
 
 fn (mut t Transformer) concrete_generic_call_param_type_names(id NodeId, node Node) ?[]u32 {
-	if t.skip_generics || node.kind != .call || node.children_count == 0 || isnil(t.tc) {
+	if t.skip_generics || !is_call(node) || isnil(t.tc) {
 		return none
 	}
 	decls := t.cached_generic_fn_decls()
@@ -6071,7 +6071,7 @@ fn (mut t Transformer) concrete_generic_call_param_type_names(id NodeId, node No
 }
 
 fn (mut t Transformer) concrete_generic_call_is_variadic(id NodeId, node Node) bool {
-	if t.skip_generics || node.kind != .call || node.children_count == 0 { return false }
+	if t.skip_generics || !is_call(node) { return false }
 	decls := t.cached_generic_fn_decls()
 	if decls.len == 0 { return false }
 	decl_key, _ := t.cached_generic_call_specialization(id, node, t.cur_module, decls) or {
@@ -6213,7 +6213,7 @@ fn (t &Transformer) call_name_can_target_generic(node Node) bool {
 	if node.children_count == 0 { return false }
 	mut callee := t.child_value(&node, 0)
 	mut has_explicit_generic_args := false
-	if callee.kind == .index && callee.children_count > 0 && callee.value != 'range' {
+	if is_index(callee) && callee.value != 'range' {
 		has_explicit_generic_args = true
 		callee = t.a.nodes[int(t.first_child(callee))]
 	}
@@ -6249,7 +6249,7 @@ fn (t &Transformer) call_may_target_generic(node Node) bool {
 	}
 	mut callee := direct
 	mut has_explicit_generic_args := false
-	if callee.kind == .index && callee.children_count > 0 && callee.value != 'range' {
+	if is_index(callee) && callee.value != 'range' {
 		has_explicit_generic_args = true
 		callee = t.a.nodes[int(t.first_child(callee))]
 	}
@@ -6775,7 +6775,7 @@ fn (t &Transformer) call_is_array_push_to_name(node Node, name string) bool {
 	callee := t.a.child_node(&node, 0)
 	if callee.kind != .ident || callee.value_text() != 'array_push' { return false }
 	arg := t.a.child_node(&node, 1)
-	if arg.kind != .prefix || arg.children_count == 0 { return false }
+	if !is_prefix(arg) { return false }
 	base := t.a.child_node(arg, 0)
 	return base.kind == .ident && base.value_text() == name
 }
@@ -6783,7 +6783,7 @@ fn (t &Transformer) call_is_array_push_to_name(node Node, name string) bool {
 fn (t &Transformer) array_push_value_name(node Node) ?string {
 	if node.children_count < 3 { return none }
 	arg := t.a.child_node(&node, 2)
-	if arg.kind != .prefix || arg.children_count == 0 { return none }
+	if !is_prefix(arg) { return none }
 	base := t.a.child_node(arg, 0)
 	if base.kind != .ident || base.value_text().len == 0 { return none }
 	return base.value_text()
@@ -6811,10 +6811,10 @@ fn (mut t Transformer) retype_decl_assign_name_in_range(name string, typ_id u32,
 fn (t &Transformer) call_is_selector_form(node Node) bool {
 	if node.children_count == 0 { return false }
 	mut callee := t.child_value(&node, 0)
-	if callee.kind == .index && callee.children_count > 0 {
+	if is_index(callee) {
 		callee = t.a.nodes[int(t.first_child(callee))]
 	}
-	return callee.kind == .selector && callee.children_count > 0
+	return is_selector(callee)
 		&& int(t.first_child(callee)) >= 0
 }
 
@@ -7005,7 +7005,7 @@ fn (mut t Transformer) unregister_generic_fn_signature(decl GenericFnDecl) {
 		names << decl.node.value
 		names << c_name(decl.node.value)
 	}
-	if decl.module.len > 0 && decl.module != 'main' && decl.module != 'builtin' {
+	if qualifies_names(decl.module) {
 		qname := transform_qualified_fn_name(decl.module, decl.node.value)
 		names << qname
 		names << c_name(qname)
@@ -7653,7 +7653,7 @@ fn (mut t Transformer) generic_call_decl_key(id NodeId, node Node, module_name s
 	if node.children_count == 0 { return none }
 	mut callee_id := t.first_child(node)
 	mut callee := t.node_value(callee_id)
-	if callee.kind == .index && callee.children_count > 0 && callee.value != 'range' {
+	if is_index(callee) && callee.value != 'range' {
 		if t.index_callee_is_value_index(callee) { return none }
 		callee_id = t.first_child(callee)
 		callee = t.a.nodes[int(callee_id)]
@@ -7755,7 +7755,7 @@ fn (mut t Transformer) unshadowed_generic_call_decl_key(id NodeId, node Node, ca
 				return key
 			}
 		}
-	} else if callee.kind == .selector && callee.children_count > 0 {
+	} else if is_selector(callee) {
 		base_id := t.first_child(callee)
 		if static_key := t.generic_static_assoc_call_decl_key(base_id, callee.value_text(), decls) {
 			if decl := decls[static_key] {
@@ -7902,7 +7902,7 @@ fn (t &Transformer) generic_receiver_decl_matches_type(base_type_id u32, decl Ge
 				if short != 0 && short !in decl_receivers {
 					decl_receivers << short
 				}
-			} else if decl.module.len > 0 && decl.module !in ['main', 'builtin'] {
+			} else if qualifies_names(decl.module) {
 				qualified := qualified_type(source_type_id(decl.module), root)
 				if qualified !in decl_receivers {
 					decl_receivers << qualified
@@ -7932,7 +7932,7 @@ fn (t &Transformer) generic_call_is_static_assoc_selector(node Node, decl Generi
 	decl_value := generic_fn_decl_base_value(decl.node.value_text())
 	_, method := flat.decode_static_type_method_name(decl_value) or { return false }
 	callee := t.child_value(&node, 0)
-	if callee.kind != .selector || callee.children_count == 0 { return false }
+	if !is_selector(callee) { return false }
 	if callee.value_text() !in generic_call_name_spellings(method) { return false }
 	base_id := t.first_child(callee)
 	for type_name in t.generic_static_assoc_type_candidates(base_id) {
@@ -7955,7 +7955,7 @@ fn (t &Transformer) generic_static_assoc_type_candidates(base_id NodeId) []u32 {
 			return candidates
 		}
 		candidates << base.source_value_id()
-	} else if base.kind == .selector && base.children_count > 0 {
+	} else if is_selector(base) {
 		inner := t.a.child_node(&base, 0)
 		if inner.kind == .ident {
 			if t.ident_is_import_alias(inner.value_text()) {
@@ -8019,7 +8019,7 @@ fn (t &Transformer) specialized_plain_generic_call_decl_key(name string, module_
 	if base.contains('__') {
 		candidates << base.replace('__', '.')
 	}
-	if module_name != '' && module_name != 'main' && module_name != 'builtin'
+	if qualifies_names(module_name)
 		&& !base.contains('.') && !base.contains('__') {
 		candidates << '${module_name}.${base}'
 	}
@@ -8076,11 +8076,11 @@ fn generic_flat_receiver_matches(receiver string, decl_receiver string, module_n
 	for root in receiver_roots {
 		if root == 0 || root in bases { continue }
 		bases << root
-		if decl_module != '' && decl_module != 'main' && decl_module != 'builtin'
+		if qualifies_names(decl_module)
 			&& !is_dotted_type(root) {
 			bases << qualified_type(source_type_id(decl_module), root)
 		}
-		if module_name != '' && module_name != 'main' && module_name != 'builtin'
+		if qualifies_names(module_name)
 			&& !is_dotted_type(root) {
 			bases << qualified_type(source_type_id(module_name), root)
 		}
@@ -8108,7 +8108,7 @@ fn generic_flat_receiver_matches(receiver string, decl_receiver string, module_n
 fn (t &Transformer) generic_resolved_call_decl_key(resolved string, callee Node, node Node, module_name string, decls map[string]GenericFnDecl) ?string {
 	mut resolved_candidates := []string{}
 	push_generic_call_name_spellings(mut resolved_candidates, resolved)
-	if module_name != '' && module_name !in ['main', 'builtin'] && !resolved.starts_with('${module_name}.') {
+	if qualifies_names(module_name) && !resolved.starts_with('${module_name}.') {
 		push_generic_call_name_spellings(mut resolved_candidates, '${module_name}.${resolved}')
 	}
 	for candidate in resolved_candidates {
@@ -8164,7 +8164,7 @@ fn (t &Transformer) generic_resolved_call_decl_key(resolved string, callee Node,
 fn (t &Transformer) resolved_generic_decl_matches_callee_receiver(callee Node, node Node, decl GenericFnDecl, module_name string) bool {
 	if !t.generic_decl_is_receiver_method(decl.node) { return true }
 	mut base_id := flat.empty_node
-	if callee.kind == .selector && callee.children_count > 0 {
+	if is_selector(callee) {
 		base_id = t.first_child(callee)
 	} else if callee.kind == .ident && node.children_count > 1 {
 		base_id = t.a.child(&node, 1)
@@ -8225,14 +8225,14 @@ fn (t &Transformer) generic_decl_matches_embedded_receiver(base_type_id u32, dec
 
 fn (t &Transformer) syntactic_static_call_return_type(id NodeId) u32 {
 	node := t.checked_node(id) or { return u32(0) }
-	if node.kind != .call || node.children_count == 0 { return u32(0) }
+	if !is_call(node) { return u32(0) }
 	callee := t.a.child_node(&node, 0)
-	if callee.kind != .selector || callee.children_count == 0 { return u32(0) }
+	if !is_selector(callee) { return u32(0) }
 	base := t.a.child_node(callee, 0)
 	mut owner := ''
 	if base.kind == .ident {
 		owner = base.value_text()
-	} else if base.kind == .selector && base.children_count > 0 {
+	} else if is_selector(base) {
 		inner := t.a.child_node(base, 0)
 		if inner.kind == .ident {
 			owner = '${inner.value_text()}.${base.value_text()}'
@@ -8266,7 +8266,7 @@ fn (t &Transformer) syntactic_new_owner_is_type_like(base Node, owner string) bo
 	if base.kind == .ident {
 		return (t.var_type(base.value_text())) == 0 && !t.ident_is_import_alias(base.value_text())
 	}
-	if base.kind == .selector && base.children_count > 0 {
+	if is_selector(base) {
 		inner := t.a.child_node(&base, 0)
 		if inner.kind != .ident || (t.var_type(inner.value_text())) != 0 { return false }
 		return t.ident_is_import_alias(inner.value_text()) || v3_type_name_starts_upper(inner.value_text())
@@ -8385,7 +8385,7 @@ fn generic_decl_module_matches_call_module(decl_module string, call_module strin
 
 fn (t &Transformer) generic_plain_call_candidates(name string, module_name string) []string {
 	mut candidates := []string{}
-	if module_name != '' && module_name != 'main' && module_name != 'builtin' {
+	if qualifies_names(module_name) {
 		push_generic_call_name_spellings(mut candidates, '${module_name}.${name}')
 	}
 	push_generic_call_name_spellings(mut candidates, name)
@@ -8716,7 +8716,7 @@ fn (t &Transformer) declared_generic_receiver_param_names(node Node, module_name
 		base := syntax.generic_app_base()
 		args := syntax.generic_app_args()
 		mut candidates := [base]
-		if !is_dotted_type(base) && module_name !in ['', 'main', 'builtin'] {
+		if !is_dotted_type(base) && qualifies_names(module_name) {
 			candidates = [
 				qualified_type(source_type_id(module_name), base),
 				base,
@@ -8759,7 +8759,7 @@ fn (mut t Transformer) infer_generic_struct_init_args(param_type_id u32, arg_id 
 	info := t.lookup_struct_info(param_syntax.generic_app_base()) or { return }
 	for i in 0 .. arg.children_count {
 		field := t.a.child_node(&arg, i)
-		if field.kind != .field_init || field.children_count == 0 { continue }
+		if !is_field_init(field) { continue }
 		field_name := if field.value_text().len > 0 {
 			field.value_text()
 		} else if i < info.fields.len {
@@ -8902,7 +8902,7 @@ fn (mut t Transformer) infer_generic_sum_literal_args(param_type_id u32, arg_id 
 	if variants.len == 0 { return }
 	for i in 0 .. arg.children_count {
 		field := t.a.child_node(&arg, i)
-		if field.kind != .field_init || field.children_count == 0 { continue }
+		if !is_field_init(field) { continue }
 		value_type := t.generic_call_arg_type_for_inference(t.first_child(field))
 
 		if value_type == 0 { continue }
@@ -9447,7 +9447,7 @@ fn (t &Transformer) generic_arg_is_alias_name_id(arg_id u32, module_name string)
 		return true
 	}
 	if !is_dotted_type(clean_id) {
-		scoped_id := if module_name !in ['', 'main', 'builtin'] {
+		scoped_id := if qualifies_names(module_name) {
 			qualified_type(source_type_id(module_name), clean_id)
 		} else {
 			clean_id
@@ -9566,7 +9566,7 @@ fn (t &Transformer) qualify_generic_arg_for_decl_module(arg_id u32, module_name 
 		}
 	}
 	if shape.has(.dotted) || types.is_builtin_type_name_id(clean_id) { return clean_id }
-	if module_name !in ['', 'main', 'builtin'] {
+	if qualifies_names(module_name) {
 		qualified_id := qualified_type(source_type_id(module_name), clean_id)
 		if t.type_name_is_declared_id(qualified_id) { return qualified_id }
 	}
@@ -9574,7 +9574,7 @@ fn (t &Transformer) qualify_generic_arg_for_decl_module(arg_id u32, module_name 
 	// homonym must not replace a concrete argument of a main generic field.
 	if module_name == t.cur_module && (t.bare_struct_name_is_local_to_current_module(clean_id)
 		|| t.bare_sum_type_name_is_local_to_current_module(clean_id)
-		|| (!isnil(t.tc) && module_name in ['', 'main', 'builtin']
+		|| (!isnil(t.tc) && !qualifies_names(module_name)
 			&& t.generic_main_arg_checker_declaration_known(clean_id))) {
 		return clean_id
 	}
@@ -9675,7 +9675,7 @@ fn (t &Transformer) generic_array_literal_alias_type_for_inference(node Node, mo
 
 fn (t &Transformer) generic_array_literal_alias_expr_name(id NodeId) ?u32 {
 	node := t.checked_node(id) or { return none }
-	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
+	if is_expr_wrapper(node) {
 		return t.generic_array_literal_alias_expr_name(t.first_child(node))
 	}
 	raw_alias_id := t.raw_alias_type_for_expr(id)
@@ -9684,7 +9684,7 @@ fn (t &Transformer) generic_array_literal_alias_expr_name(id NodeId) ?u32 {
 	if node.kind in [.cast_expr, .as_expr] && node.value_text().len > 0 {
 		return node.source_value_id()
 	}
-	if node.kind == .call && node.children_count > 0 {
+	if is_call(node) {
 		name_id := t.generic_call_type_arg_name(t.first_child(node))
 		if name_id != 0 { return name_id }
 	}
@@ -9699,7 +9699,7 @@ fn (t &Transformer) generic_qualified_alias_name(name_id u32, module_name string
 	if clean_id == 0 || isnil(t.tc) || t.generic_exact_alias_name_known(clean_id) {
 		return clean_id
 	}
-	if !is_dotted_type(clean_id) && module_name !in ['', 'main', 'builtin'] {
+	if !is_dotted_type(clean_id) && qualifies_names(module_name) {
 		qname := qualified_type(source_type_id(module_name), clean_id)
 		if t.generic_exact_alias_name_known(qname) { return qname }
 	}
@@ -9764,7 +9764,7 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 			return pointer_to(inner_id)
 		}
 	}
-	if node.kind == .selector && node.children_count > 0 {
+	if is_selector(node) {
 		base_type := t.generic_call_arg_type_for_inference(t.first_child(node))
 
 		if base_type != 0 {
@@ -10344,11 +10344,11 @@ fn (t &Transformer) generic_call_receiver_id(node Node) ?NodeId {
 	if node.children_count == 0 { return none }
 	mut callee_id := t.first_child(node)
 	mut callee := t.node_value(callee_id)
-	if callee.kind == .index && callee.children_count > 0 {
+	if is_index(callee) {
 		callee_id = t.first_child(callee)
 		callee = t.a.nodes[int(callee_id)]
 	}
-	if callee.kind != .selector || callee.children_count == 0 { return none }
+	if !is_selector(callee) { return none }
 	return t.first_child(callee)
 }
 
@@ -10500,7 +10500,7 @@ fn generic_fn_type_param_mode_payload(param string) string {
 // `T.name == 'X'`, combined with &&/||/!) once the generic args are bound.
 fn (mut t Transformer) generic_const_string_cond(id NodeId, args_ids []u32) ?bool {
 	node := t.checked_node(id) or { return none }
-	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
+	if is_expr_wrapper(node) {
 		return t.generic_const_string_cond(t.first_child(node), args_ids)
 	}
 	if node.kind == .prefix && node.op == .not && node.children_count > 0 {
@@ -10890,7 +10890,7 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 			}
 		}
 	}
-	if node.kind == .selector && node.children_count > 0 {
+	if is_selector(node) {
 		base_id := t.first_child(node)
 		if node.value_text() == 'name' {
 			base := t.node_value(base_id)
@@ -11728,7 +11728,7 @@ fn (mut t Transformer) generic_comptime_type_expr(id NodeId, args_ids []u32) ?u3
 	}
 	if node.kind == .typeof_expr { return t.generic_comptime_typeof_target(node, args_ids) }
 	if node.kind == .ident { return t.generic_comptime_base_type(id, args_ids) }
-	if node.kind != .selector || node.children_count == 0 { return none }
+	if !is_selector(node) { return none }
 	base_id := t.generic_comptime_type_expr(t.first_child(node), args_ids) or { return none }
 	return match node.value_text() {
 		'typ' {
@@ -11751,7 +11751,7 @@ fn (mut t Transformer) generic_comptime_type_expr(id NodeId, args_ids []u32) ?u3
 // branch): `x is T`, `x != none` and their negations. The types are the instance's.
 fn (mut t Transformer) collect_generic_typeof_smartcasts(cond_id NodeId, args_ids []u32, else_branch bool) {
 	cond := t.checked_node(cond_id) or { return }
-	if cond.kind == .paren && cond.children_count > 0 {
+	if is_paren(cond) {
 		t.collect_generic_typeof_smartcasts(t.first_child(cond), args_ids, else_branch)
 		return
 	}
@@ -11829,7 +11829,7 @@ fn (mut t Transformer) record_generic_typeof_none_smartcast(cond Node, args_ids 
 	}
 	if !t.is_optional_type_name(expr_type) { return }
 	base := t.optional_base_type(expr_type)
-	if base == 0 || base == flat.source_type_void { return }
+	if !is_nonvoid_type(base) { return }
 	t.generic_typeof_smartcasts << SmartcastContext{
 		type_texts:    t.var_type_texts
 		expr_name:     ek
@@ -11880,7 +11880,7 @@ fn (mut t Transformer) generic_comptime_typeof_target(node Node, args_ids []u32)
 	if node.children_count == 0 { return none }
 	child_id := t.first_child(node)
 	child := t.node_value(child_id)
-	if child.kind == .selector && child.children_count > 0
+	if is_selector(child)
 		&& child.value_text() in ['idx', 'key_type', 'value_type', 'element_type'] {
 		if concrete_id := t.generic_comptime_type_expr(t.first_child(child), args_ids) {
 			if child.value_text() == 'idx' { return flat.source_type_int }
@@ -12101,7 +12101,7 @@ fn (mut t Transformer) retarget_cloned_fn_value_generic_call(node Node, mut chil
 	if callee.kind != .index || callee.children_count < 2 || callee.value == 'range' { return }
 	base_id := t.first_child(callee)
 	base := t.node_value(base_id)
-	is_fn_field := base.kind == .selector && base.children_count > 0
+	is_fn_field := is_selector(base)
 		&& t.receiver_selector_is_fn_field(t.trim_pointer_type(t.node_type(t.first_child(base))), base.value_text())
 	if is_fn_field || t.generic_call_base_is_fn_value(base_id, base) {
 		children[0] = base_id
@@ -12120,7 +12120,7 @@ fn (mut t Transformer) unwrap_cloned_if_guard_binding(cond_id NodeId) {
 	typ := t.raw_var_type(lhs.value_text())
 	if typ == 0 || !t.is_optional_type_name(typ) { return }
 	payload := t.optional_base_type(typ)
-	if payload == 0 || payload == flat.source_type_void || t.generic_arg_is_unresolved(payload) {
+	if !is_nonvoid_type(payload) || t.generic_arg_is_unresolved(payload) {
 		return
 	}
 	normalized := if source_type_syntax(payload).main_fragment() {
@@ -12175,10 +12175,10 @@ fn (mut t Transformer) hold_receiver_type_args(decl GenericFnDecl, callee_id Nod
 	receiver_params := t.generic_receiver_param_names(decl)
 	if !param_names.any(it in receiver_params) { return }
 	mut callee := t.node_value(callee_id)
-	if callee.kind == .index && callee.children_count > 0 && callee.value != 'range' {
+	if is_index(callee) && callee.value != 'range' {
 		callee = t.a.nodes[int(t.first_child(callee))]
 	}
-	if callee.kind != .selector || callee.children_count == 0 { return }
+	if !is_selector(callee) { return }
 	receiver_type_id := t.generic_call_arg_type_for_inference(t.first_child(callee))
 	if receiver_type_id == 0 || t.generic_arg_is_unresolved(receiver_type_id) { return }
 	fixed := t.receiver_fixed_type_args(decl, receiver_type_id)
@@ -12245,7 +12245,7 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
 		callee := t.checked_node(callee_id) or { return u32(0) }
 		mut receiver_id := flat.empty_node
 		if is_receiver {
-			if callee.kind != .selector || callee.children_count == 0 { return u32(0) }
+			if !is_selector(callee) { return u32(0) }
 			receiver_id = t.first_child(callee)
 		} else {
 			if callee.kind != .ident || callee.value_text().contains('[') { return u32(0) }
@@ -12395,10 +12395,10 @@ fn (mut t Transformer) retarget_cloned_generic_call(node Node, mut children []No
 
 	if is_receiver {
 		mut callee := t.node_value(children[0])
-		if callee.kind == .index && callee.children_count > 0 && callee.value != 'range' {
+		if is_index(callee) && callee.value != 'range' {
 			callee = t.a.nodes[int(t.first_child(callee))]
 		}
-		if callee.kind != .selector || callee.children_count == 0 { return u32(0) }
+		if !is_selector(callee) { return u32(0) }
 		mut receiver := t.first_child(callee)
 		if param_types_source_ids.len > 0 {
 			base_type := t.generic_call_arg_type_for_inference(receiver)
@@ -12481,9 +12481,9 @@ fn (mut t Transformer) retarget_cloned_generic_fn_value(node Node, children []No
 }
 
 fn (mut t Transformer) retarget_cloned_static_assoc_call(node Node, mut children []NodeId, args_ids []u32) u32 {
-	if node.kind != .call || node.children_count == 0 || children.len == 0 { return u32(0) }
+	if !is_call(node) || children.len == 0 { return u32(0) }
 	callee := t.a.child_node(&node, 0)
-	if callee.kind != .selector || callee.children_count == 0 { return u32(0) }
+	if !is_selector(callee) { return u32(0) }
 	base := t.child_value(callee, 0)
 	if base.kind != .ident || !is_generic_fn_placeholder_name(base.value_text()) { return u32(0) }
 	idx := t.active_generic_param_index(base.value_text())
@@ -12520,7 +12520,7 @@ fn (mut t Transformer) retarget_cloned_implicit_generic_call(clone_id NodeId, so
 	mut callee_id := t.first_child(clone)
 	if !t.valid_node_id(callee_id) { return }
 	mut callee := t.node_value(callee_id)
-	if callee.kind == .index && callee.children_count > 0 && callee.value != 'range' {
+	if is_index(callee) && callee.value != 'range' {
 		callee_id = t.first_child(callee)
 		callee = t.a.nodes[int(callee_id)]
 	}
@@ -12676,7 +12676,7 @@ fn (t &Transformer) callee_matches_generic_args(callee Node, decl GenericFnDecl,
 fn (mut t Transformer) specialized_generic_fn_type_text(decl GenericFnDecl, args_ids []u32) u32 {
 	mut params := t.specialized_generic_call_param_type_texts(decl, args_ids)
 	ret_type := t.specialized_fn_return_type_text(decl, args_ids)
-	if ret_type != 0 && ret_type != flat.source_type_void {
+	if is_nonvoid_type(ret_type) {
 		params << ret_type
 		return flat.source_type_composition(.function_type_spaced, params)
 	}
@@ -12806,7 +12806,7 @@ fn (mut t Transformer) copy_cloned_resolution_forked(src_idx int, dst_idx int) {
 fn (t &Transformer) cloned_call_has_exact_generic_callee(idx int) bool {
 	if idx < 0 || idx >= t.a.nodes.len { return false }
 	node := t.a.nodes[idx]
-	if node.kind != .call || node.children_count == 0 { return false }
+	if !is_call(node) { return false }
 	callee := t.a.child_node(&node, 0)
 	return callee.kind == .ident && ((callee.value_text().contains('[') && callee.value_text().contains(']'))
 		|| t.generic_callee_is_specialization(callee.value_text()))
@@ -12980,7 +12980,7 @@ fn (t &Transformer) concrete_type_name_known_id(name_id u32, module_name string)
 	if t.is_known_main_struct_type_name_id(name_id) || t.type_name_is_declared_id(name_id) {
 		return true
 	}
-	if is_dotted_type(name_id) || module_name in ['', 'main', 'builtin'] {
+	if is_dotted_type(name_id) || !qualifies_names(module_name) {
 		return false
 	}
 	return t.type_name_is_declared_id(qualified_type(source_type_id(module_name), name_id))
@@ -12992,7 +12992,7 @@ fn (mut t Transformer) generic_fn_decl_key(node Node, module_name string) string
 	} else {
 		generic_fn_decl_base_value(node.value_text())
 	}
-	if module_name != '' && module_name != 'main' && module_name != 'builtin' {
+	if qualifies_names(module_name) {
 		return '${module_name}.${base_value}'
 	}
 	return base_value
@@ -13879,7 +13879,7 @@ fn (t &Transformer) lock_colliding_main_substitution_type_text(original_id u32, 
 
 fn (t &Transformer) qualify_decl_module_generic_base_id(base_id u32, module_name string) u32 {
 	clean := transform_trimmed_type_id(base_id)
-	if is_dotted_type(clean) || module_name in ['', 'main', 'builtin'] {
+	if is_dotted_type(clean) || !qualifies_names(module_name) {
 		return clean
 	}
 	qualified := qualified_type(source_type_id(module_name), clean)
@@ -15354,7 +15354,7 @@ fn (t &Transformer) is_known_concrete_type_name_id(name_id u32) bool {
 		return true
 	}
 	if !is_dotted_type(name_id) {
-		if t.cur_module !in ['', 'main', 'builtin']
+		if qualifies_names(t.cur_module)
 			&& t.type_name_is_declared_id(flat.source_type_composition_two(.qualified,
 				source_type_id(t.cur_module), name_id)) {
 			return true

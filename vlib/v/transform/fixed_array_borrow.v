@@ -504,7 +504,7 @@ fn (mut t Transformer) fixed_array_call_uses_borrow(id NodeId, node Node, param 
 	mut offset := -1
 	if t.fixed_array_expr_mentions_param(callee_id, param) {
 		offset = if params.len > 0 { t.call_param_offset(name, node, params) } else { 0 }
-		receiver_borrows := offset == 1 && callee.kind == .selector && callee.children_count > 0
+		receiver_borrows := offset == 1 && is_selector(callee)
 			&& t.fixed_array_arg_hands_param_storage(t.first_child(callee), param)
 			&& t.fixed_array_storage_arg_borrows(name, node, params, 0, t.first_child(callee), mut dependencies)
 		if !receiver_borrows && !(t.borrow_iface_header_mode

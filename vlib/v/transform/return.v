@@ -414,7 +414,7 @@ fn (t &Transformer) return_expr_is_optional_result(id NodeId) bool {
 fn (t &Transformer) smartcast_receiver_call_return_type(node Node) ?u32 {
 	if node.children_count == 0 { return none }
 	callee := t.a.child_node(&node, 0)
-	if callee.kind != .selector || callee.children_count == 0 { return none }
+	if !is_selector(callee) { return none }
 	method_name := t.resolve_smartcast_target_receiver_method(t.first_child(callee), callee.value) or {
 		return none
 	}
@@ -1175,7 +1175,7 @@ fn (mut t Transformer) return_or_result_tail_as_return(node Node, source_return_
 	tail := t.child_value(&block, int(block.children_count) - 1)
 	if tail.kind != .expr_stmt || tail.children_count != 1 { return none }
 	value_id := t.first_child(tail)
-	if !has_shape(t.normalize_type_alias(t.node_type(value_id)), .result_type) {
+	if !has_shape(t.normalized_node_type(value_id), .result_type) {
 		return none
 	}
 	mut stmts := []NodeId{cap: int(block.children_count)}

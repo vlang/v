@@ -150,7 +150,7 @@ fn (mut t Transformer) generic_decl_receiver_is_generic(decl GenericFnDecl) bool
 // library_type_key spells the type `name` declared in `module_name` as the
 // checker's maps key it: bare in `main` and `builtin`, qualified elsewhere.
 fn library_type_key(name_id u32, module_name string) u32 {
-	if module_name in ['', 'main', 'builtin'] || is_dotted_type(name_id) {
+	if !qualifies_names(module_name) || is_dotted_type(name_id) {
 		return name_id
 	}
 	return qualified_type(source_type_id(module_name), name_id)

@@ -325,11 +325,11 @@ fn (t &Transformer) spawn_expr_decl_type(node Node) ?u32 {
 	if node.children_count == 0 { return none }
 	call_id := t.first_child(node)
 	call := t.a.node(call_id)
-	if call.kind != .call || call.children_count == 0 { return none }
+	if !is_call(call) { return none }
 	mut ret_type := t.node_type(call_id)
-	if (ret_type == 0 || ret_type == flat.source_type_unknown) && !isnil(t.tc) {
+	if (!is_known_type(ret_type)) && !isnil(t.tc) {
 		callee := t.a.child_node(call, 0)
-		if callee.kind == .selector && callee.children_count > 0 {
+		if is_selector(callee) {
 			base := t.a.child_node(callee, 0)
 			base_type := (if base.kind == .ident {
 				t.var_type(base.value)
@@ -341,7 +341,7 @@ fn (t &Transformer) spawn_expr_decl_type(node Node) ?u32 {
 			}
 		}
 	}
-	if ret_type == 0 || ret_type == flat.source_type_unknown { return none }
+	if !is_known_type(ret_type) { return none }
 	if ret_type == flat.source_type_void { return source_type_id('thread') }
 	return flat.source_type_composition_one(.thread, ret_type)
 }
@@ -431,7 +431,7 @@ fn (t &Transformer) fn_literal_type_text(node Node) u32 {
 		ret_type = t.resolve_fn_literal_inferred_return_type(ret_type, param_nodes)
 	}
 	ret := transform_trimmed_type_id(ret_type)
-	if ret == 0 || ret == flat.source_type_void {
+	if !is_nonvoid_type(ret) {
 		return flat.source_type_composition(.void_function_type_spaced, params)
 	}
 	params << ret
@@ -512,7 +512,7 @@ fn type_text_has_unresolved_generic_placeholder(typ_id u32) bool {
 // Looks up the base expression type, then finds the field in the struct definition.
 @[direct_array_access]
 fn (t &Transformer) resolve_selector_type(node Node) u32 {
-	if node.kind != .selector || node.children_count == 0 || t.smartcast_stack.len > 0
+	if !is_selector(node) || t.smartcast_stack.len > 0
 		|| isnil(t.selector_type_cache) {
 		return t.resolve_selector_type_uncached(node)
 	}
@@ -534,7 +534,7 @@ fn (t &Transformer) resolve_selector_type(node Node) u32 {
 }
 
 fn (t &Transformer) resolve_selector_type_uncached(node Node) u32 {
-	if node.kind != .selector || node.children_count == 0 { return u32(0) }
+	if !is_selector(node) { return u32(0) }
 	base_id := t.first_child(node)
 	base_node := t.node_value(base_id)
 	if base_node.kind == .ident && base_node.value == 'C' {
@@ -584,7 +584,7 @@ fn (t &Transformer) resolve_selector_type_uncached(node Node) u32 {
 			if fields := t.enum_types[base_node.source_value_id()] {
 				if field_name in fields { return base_node.source_value_id() }
 			}
-			if t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
+			if qualifies_names(t.cur_module) {
 				if qenum := flat.source_type_existing_id('${t.cur_module}.${flat.source_type_name(base_node.source_value_id())}') {
 					if fields := t.enum_types[qenum] {
 						if field_name in fields { return qenum }
@@ -729,7 +729,7 @@ fn (t &Transformer) selector_expr_name(id NodeId) string {
 	if int(id) < 0 { return '' }
 	node := t.node_value(id)
 	if node.kind == .ident { return node.value }
-	if node.kind == .selector && node.children_count > 0 {
+	if is_selector(node) {
 		base := t.selector_expr_name(t.first_child(node))
 		if base.len > 0 && node.value.len > 0 {
 			return '${base}.${node.value}'
@@ -859,7 +859,7 @@ fn (t &Transformer) lookup_struct_field_type_spelling(lookup StructFieldLookup, 
 // an imported generic specialization must stay `main.Cell` instead of rebinding to the
 // current module's own `Cell` when the text is parsed again.
 fn (t &Transformer) struct_field_type_in_cur_module(lookup StructFieldLookup, field_type_id u32) u32 {
-	if t.cur_module in ['', 'main', 'builtin'] || lookup.info.module !in ['', 'main'] {
+	if !qualifies_names(t.cur_module) || lookup.info.module !in ['', 'main'] {
 		return field_type_id
 	}
 	return t.lock_colliding_main_generic_type_text(field_type_id, t.cur_module)
@@ -901,7 +901,7 @@ fn (t &Transformer) checker_struct_field_type_name(type_name_id u32, field_name 
 		if checker_typ := t.tc.struct_field_type_name(lookup_syntax.unqualified(), field_name) {
 			return checker_typ
 		}
-	} else if t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
+	} else if qualifies_names(t.cur_module) {
 		qtype := qualified_type(source_type_id(t.cur_module), lookup_type)
 		if checker_typ := t.tc.struct_field_type_name(qtype, field_name) {
 			return checker_typ
@@ -980,7 +980,7 @@ fn (t &Transformer) lookup_struct_info_for_field(type_name_id u32, field_name st
 // declared with an initializer.
 fn (t &Transformer) checked_global_type_name(name string, mod string) ?u32 {
 	if isnil(t.tc) || isnil(t.tc.file_scope) { return none }
-	qname := if mod.len > 0 && mod != 'main' && mod != 'builtin' { '${mod}.${name}' } else { name }
+	qname := if qualifies_names(mod) { '${mod}.${name}' } else { name }
 	typ := t.tc.file_scope.lookup_id(source_type_id(qname)) or { return none }
 	if typ is types.Unknown || typ is types.Void { return none }
 	text := typ.source_type_id()
@@ -1586,7 +1586,7 @@ fn (t &Transformer) normalize_type_in_module_uncached(type_id u32, mod string) u
 // resolve_index_elem_type determines the element type of an .index expression.
 // For `[]T` arrays returns `T`, for `map[K]V` returns `V`, for `string` returns `u8`.
 fn (t &Transformer) resolve_index_elem_type(node Node) u32 {
-	if node.kind != .index || node.children_count == 0 { return u32(0) }
+	if !is_index(node) { return u32(0) }
 	base_id := t.first_child(node)
 	mut base_type := t.resolve_expr_type(base_id)
 	if base_type == 0 {
@@ -1651,7 +1651,7 @@ fn (t &Transformer) index_expr_type(id NodeId, node Node) u32 {
 		if typ := t.tc.expr_type(id) {
 			name_id := t.checker_recorded_type_name(id, typ)
 
-			if name_id != 0 && name_id != flat.source_type_unknown {
+			if is_known_type(name_id) {
 				return t.normalize_type_alias(name_id)
 			}
 		}
@@ -1777,7 +1777,7 @@ fn (t &Transformer) node_type_memo_miss(id NodeId, slot int) u32 {
 	// Resolution can request a nested specialization and change the type
 	// environment. Publish only results from an unchanged context, and let
 	// provisional answers resolve again after declarations are registered.
-	if memo.generation == generation && result_id != 0 && result_id != flat.source_type_unknown
+	if memo.generation == generation && is_known_type(result_id)
 		&& !t.generic_arg_is_unresolved(result_id) {
 		memo.values[slot] = result_id
 		memo.filled[slot] = generation
@@ -1903,7 +1903,7 @@ fn (t &Transformer) node_type_uncached(id NodeId) u32 {
 			}
 		}
 		if node.source_value_id() in t.structs { return node.source_value_id() }
-		if t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
+		if qualifies_names(t.cur_module) {
 			if qname := flat.source_type_existing_id('${t.cur_module}.${flat.source_type_name(node.source_value_id())}') {
 				if qname in t.structs { return qname }
 			}
@@ -1918,10 +1918,10 @@ fn (t &Transformer) node_type_uncached(id NodeId) u32 {
 		if has_shape(name_id, .typeof_expr) {
 			name_id = t.tc.type_name(t.tc.resolve_type(id))
 		}
-		if name_id == 0 || name_id == flat.source_type_unknown {
+		if !is_known_type(name_id) {
 			name_id = t.tc.type_name(t.tc.resolve_type(id))
 		}
-		if name_id != 0 && name_id != flat.source_type_void && (name_id != flat.source_type_int
+		if is_nonvoid_type(name_id) && (name_id != flat.source_type_int
 			|| node.kind in [.ident, .int_literal, .infix, .prefix, .postfix, .paren, .selector,
 				.index, .call]) {
 			// The checker spells program types without `main.`. In a specialization
@@ -1929,7 +1929,7 @@ fn (t &Transformer) node_type_uncached(id NodeId) u32 {
 			// homonym of the declaration module (`[]DispatchItem` as
 			// `[]getters.DispatchItem`), so lock the caller's types first.
 			if t.active_specialization_main_types.len > 0
-				&& t.cur_module !in ['', 'main', 'builtin'] {
+				&& qualifies_names(t.cur_module) {
 				name_id = t.lock_colliding_main_generic_type_text(name_id, t.cur_module)
 			}
 			return t.normalize_type_alias(name_id)
@@ -2014,7 +2014,7 @@ fn (t &Transformer) array_call_type_name(id NodeId, node Node) ?u32 {
 	if map_type := t.array_map_call_type_name(id, node) { return map_type }
 	if node.children_count == 0 { return none }
 	fn_node := t.a.child_node(&node, 0)
-	if fn_node.kind != .selector || fn_node.children_count == 0 { return none }
+	if !is_selector(fn_node) { return none }
 	base_type0_id := t.node_type(t.first_child(fn_node))
 	base_type := (if is_pointer_type(base_type0_id) {
 		raw_base(base_type0_id)

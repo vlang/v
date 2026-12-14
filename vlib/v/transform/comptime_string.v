@@ -151,7 +151,7 @@ fn (t &Transformer) comptime_scalar_named_const(name string, depth int, module_n
 	key := t.const_type_key_in_context(name, module_name, file)?
 	owner := t.tc.const_modules[key] or { module_name }
 	base := name.all_before('.')
-	global_name := if module_name !in ['', 'main', 'builtin'] {
+	global_name := if qualifies_names(module_name) {
 		'${module_name}.${base}'
 	} else {
 		base
@@ -423,7 +423,7 @@ fn (t &Transformer) node_writes_array_local(id NodeId, name string) bool {
 			return true
 		}
 	}
-	if node.kind == .call && node.children_count > 0 {
+	if is_call(node) {
 		callee := t.a.child_node(&node, 0)
 		// These compiler intrinsics render their argument without exposing storage.
 		is_print := callee.kind == .ident
@@ -433,7 +433,7 @@ fn (t &Transformer) node_writes_array_local(id NodeId, name string) bool {
 				if t.expr_exposes_array_local(t.a.child(&node, i), name) { return true }
 			}
 		}
-		if callee.kind == .selector && callee.children_count > 0 {
+		if is_selector(callee) {
 			receiver := t.first_child(callee)
 			receiver_node := t.a.node(receiver)
 			is_array_str := callee.value == 'str' && node.children_count == 1
@@ -663,7 +663,7 @@ fn (mut t Transformer) comptime_scalar_condition_value(cond string) ?bool {
 
 fn (t &Transformer) comptime_string_source(id NodeId) ?[]string {
 	node := t.checked_node(id) or { return none }
-	if node.kind != .call || node.children_count == 0 { return none }
+	if !is_call(node) { return none }
 	callee := t.a.child_node(&node, 0)
 	if callee.kind != .selector || callee.children_count != 1 { return none }
 	receiver := t.comptime_scalar_expr(t.first_child(callee), 0) or { return none }

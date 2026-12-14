@@ -29,7 +29,7 @@ fn (mut t Transformer) prepare_autofree_independent_return_fns() {
 fn (mut t Transformer) autofree_independent_call_storage(id NodeId, visiting []NodeId) bool {
 	if isnil(t.tc) || !t.valid_node_id(id) || visiting.len >= 24 { return false }
 	call := t.node_value(id)
-	if call.kind != .call || call.children_count == 0 { return false }
+	if !is_call(call) { return false }
 	name := t.tc.resolved_call_name(id) or {
 		if spec := t.generic_call_spec_cache[int(id)] {
 			spec.decl_key

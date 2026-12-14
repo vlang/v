@@ -215,7 +215,7 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 		.call {
 			if node.children_count == 0 { return }
 			callee := t.a.child_node(&node, 0)
-			if callee.kind == .selector && callee.children_count > 0 {
+			if is_selector(callee) {
 				if node.children_count == 1 && callee.value in ['keys', 'values', 'clone'] {
 					if base_id := t.shared_map_base(t.first_child(callee)) {
 						t.record_shared_map_read(id, base_id)
@@ -379,10 +379,10 @@ fn (t &Transformer) shared_map_base(id NodeId) ?NodeId {
 		if t.is_shared_map_type_text(typ) { return id }
 		return none
 	}
-	if node.kind == .selector && node.children_count > 0 && t.shared_field_names[node.value] {
+	if is_selector(node) && t.shared_field_names[node.value] {
 		base_id := t.first_child(node)
 		mut base := t.node_value(base_id)
-		for base.kind == .selector && base.children_count > 0 {
+		for is_selector(base) {
 			base = t.a.nodes[int(t.first_child(base))]
 		}
 		if base.kind != .ident { return none }

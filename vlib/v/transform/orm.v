@@ -233,7 +233,7 @@ fn (mut t Transformer) sql_fallback_value(_id NodeId, node Node) NodeId {
 
 		value_type := t.optional_base_type(opt_type)
 
-		value := if value_type != 0 && value_type != flat.source_type_void {
+		value := if is_nonvoid_type(value_type) {
 			t.zero_value_for_type(value_type)
 		} else {
 			flat.empty_node
@@ -293,7 +293,7 @@ fn (t &Transformer) sql_optional_field_base_type(field_type_id u32) u32 {
 
 fn (t &Transformer) sql_aggregate_result_info(aggregate string, field_type_id u32) SqlAggregateResultInfo {
 	clean := t.sql_optional_field_base_type(field_type_id)
-	if aggregate == 'avg' || clean in [flat.source_type_f32, flat.source_type_f64] {
+	if aggregate == 'avg' || is_float_type(clean) {
 		return SqlAggregateResultInfo{
 			optional_type: source_type_id('?f64')
 			method:        'as_f64'
@@ -609,7 +609,7 @@ fn (mut t Transformer) sql_record_table_generic_spec(table_name_id u32) {
 	mut record_base := syntax.generic_app_base()
 	if !is_dotted_type(record_base) {
 		if info := t.lookup_struct_info(table_name_id) {
-			if info.module.len > 0 && info.module !in ['main', 'builtin'] {
+			if qualifies_names(info.module) {
 				record_base = flat.source_type_composition_two(.qualified,
 					source_type_id(info.module), record_base)
 			}
@@ -1596,7 +1596,7 @@ fn (mut t Transformer) sql_transform_value_call(call NodeId) NodeId {
 			}
 		}
 		callee := t.a.child_node(&node, 0)
-		if callee.kind == .selector && callee.children_count > 0 {
+		if is_selector(callee) {
 			receiver := t.first_child(callee)
 			receiver_type_source_id := t.sql_indexed_element_type(receiver) or {
 				t.raw_var_type_for_expr(receiver) or { t.node_type(receiver) }
@@ -1661,7 +1661,7 @@ fn (t &Transformer) sql_indexed_element_type(receiver NodeId) ?u32 {
 	mut raw_id := u32(0)
 	if base.kind == .ident {
 		raw_id = t.raw_var_type(base.value)
-	} else if base.kind == .selector && base.children_count > 0 {
+	} else if is_selector(base) {
 		owner_id := t.trim_pointer_type(t.raw_expr_type_without_smartcast(t.first_child(base)))
 		raw_id, _ = t.lookup_struct_field_raw_type_with_owner(owner_id, base.value) or {
 			return none
@@ -3122,7 +3122,7 @@ fn (t &Transformer) sql_table_info(table u32) ?SqlTransformTableInfo {
 	if is_generic && !is_dotted {
 		if info := t.lookup_struct_info(table_name_id) {
 			if info.fields.len > 0 {
-				name := if info.module.len > 0 && info.module !in ['main', 'builtin'] {
+				name := if qualifies_names(info.module) {
 					flat.source_type_composition_two(.qualified,
 						source_type_id(info.module), table_name_id)
 				} else {

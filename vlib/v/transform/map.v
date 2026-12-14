@@ -86,7 +86,7 @@ fn (t &Transformer) map_init_spread_requires_deferral(id NodeId, node Node) bool
 	if !is_map_type(map_type) { return false }
 	key_type_source_id_2, value_type := t.map_type_parts(map_type)
 
-	return (t.trimmed_type_id(t.normalize_type_alias(key_type_source_id_2)) != flat.source_type_string
+	return (t.trimmed_alias_type(key_type_source_id_2) != flat.source_type_string
 		&& t.compiler_default_clone_type_needs_work(key_type_source_id_2))
 		|| t.compiler_default_clone_type_needs_work(value_type)
 }
@@ -420,7 +420,7 @@ fn (mut t Transformer) external_map_tree_expansion_estimate(root NodeId, lo int,
 		}
 		// External constant initializers can themselves index another constant map.
 		// That substitution edge is semantic rather than a physical FlatAst child.
-		if node.kind == .index && node.children_count > 0 {
+		if is_index(node) {
 			if const_expr := t.map_const_expr_for_ident(t.first_child(node)) {
 				pending << const_expr
 			}
@@ -443,7 +443,7 @@ fn (mut t Transformer) external_map_tree_expansion_estimate(root NodeId, lo int,
 
 // compiler_collection_receiver_type retains shared-prefix trim followed by raw reference removal.
 fn (t &Transformer) compiler_collection_receiver_type(typ_id u32) u32 {
-	mut clean := t.trimmed_type_id(t.normalize_type_alias(typ_id))
+	mut clean := t.trimmed_alias_type(typ_id)
 	for has_shape(clean, .shared_type) {
 		clean = t.unshared_type_id(clean)
 	}
@@ -508,7 +508,7 @@ fn (t &Transformer) compiler_owned_map_items_call_expands(node Node) bool {
 		|| !t.compiler_default_clone_type_needs_work(elem_type) {
 		return false
 	}
-	return fn_node.value == 'values' || t.trimmed_type_id(t.normalize_type_alias(elem_type)) != flat.source_type_string
+	return fn_node.value == 'values' || t.trimmed_alias_type(elem_type) != flat.source_type_string
 }
 
 fn (t &Transformer) compiler_array_search_call_expands(node Node) bool {
@@ -634,7 +634,7 @@ fn (t &Transformer) external_equality_expands_from_type_metadata(node Node) bool
 
 fn (t &Transformer) equality_type_expands_from_metadata(typ_id u32, depth int) bool {
 	if depth >= 8 { return true }
-	clean_id := t.trimmed_type_id(t.normalize_type_alias(typ_id))
+	clean_id := t.trimmed_alias_type(typ_id)
 	clean_shape := source_type_shape(clean_id)
 	if clean_shape.has(.pointer) { return false }
 	if clean_shape.has(.array_type) {
@@ -789,7 +789,7 @@ fn (mut t Transformer) ownership_nested_map_delete_key_clone_expands(node Node) 
 }
 
 fn (mut t Transformer) ownership_borrowed_map_key_clone_expands(key_id NodeId, key_type_name_id u32) bool {
-	if isnil(t.tc) || t.trimmed_type_id(t.normalize_type_alias(key_type_name_id)) == flat.source_type_string
+	if isnil(t.tc) || t.trimmed_alias_type(key_type_name_id) == flat.source_type_string
 		|| t.map_key_expr_creates_owned_value(key_id, key_type_name_id) {
 		return false
 	}
@@ -811,7 +811,7 @@ fn (mut t Transformer) ownership_for_in_binding_clone_expands(node Node) bool {
 
 		if has_index {
 			key_name := if int(key_id) >= 0 { t.a.nodes[int(key_id)].value } else { '' }
-			if key_name !in ['', '_'] && t.trimmed_type_id(t.normalize_type_alias(key_type_source_id_5)) != flat.source_type_string
+			if key_name !in ['', '_'] && t.trimmed_alias_type(key_type_source_id_5) != flat.source_type_string
 				&& t.ownership_for_in_type_needs_clone(key_type_source_id_5) {
 				return true
 			}
@@ -848,7 +848,7 @@ fn (mut t Transformer) ownership_for_in_map_snapshot_clone_expands(node Node) bo
 	if !t.for_in_body_contains_map_delete(children[header_count..], container_id) { return false }
 	key_type_source_id_6, value_type := t.map_type_parts(iter_type)
 
-	key_needs_clone := t.trimmed_type_id(t.normalize_type_alias(key_type_source_id_6)) != flat.source_type_string
+	key_needs_clone := t.trimmed_alias_type(key_type_source_id_6) != flat.source_type_string
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(key_type_source_id_6))
 	value_needs_clone := t.tc.ownership_type_requires_destruction(t.tc.parse_type(value_type))
 	if !key_needs_clone && !value_needs_clone { return false }
@@ -903,7 +903,7 @@ fn (mut t Transformer) map_assignment_lvalue_key_clone_expands(id NodeId) bool {
 }
 
 fn (mut t Transformer) ownership_method_value_clone_expands(id NodeId, node Node) bool {
-	if node.kind != .selector || node.children_count == 0 || isnil(t.tc)
+	if !is_selector(node) || isnil(t.tc)
 		|| !t.tc.expr_is_method_value(id) {
 		return false
 	}
@@ -924,7 +924,7 @@ fn (t &Transformer) collection_const_expr_for_ident(id NodeId) ?NodeId {
 	node := t.node_value(id)
 	if node.kind != .ident || node.value.len == 0 { return none }
 	if _ := t.local_binding_before(node.value, id) { return none }
-	if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
+	if qualifies_names(t.cur_module) {
 		if expr_id := t.const_expr_for_name('${t.cur_module}.${node.value}') {
 			return expr_id
 		}
@@ -971,7 +971,7 @@ fn (mut t Transformer) comptime_zero_value_expansion_estimate(id NodeId, node No
 }
 
 fn (t &Transformer) map_index_zero_value_expansion_estimate(node Node) int {
-	if node.kind != .index || node.children_count == 0 { return 0 }
+	if !is_index(node) { return 0 }
 	base_id := t.first_child(node)
 	map_type_id := t.clean_map_type(t.node_type(base_id))
 	map_type_shape := source_type_shape(map_type_id)
@@ -982,7 +982,7 @@ fn (t &Transformer) map_index_zero_value_expansion_estimate(node Node) int {
 }
 
 fn (t &Transformer) owned_array_index_zero_value_expansion_estimate(node Node, moves_value bool) int {
-	if !moves_value || node.kind != .index || node.children_count == 0 { return 0 }
+	if !moves_value || !is_index(node) { return 0 }
 	base_id := t.first_child(node)
 	base_type := t.normalize_type_alias(t.trim_all_pointer_type(t.node_type(base_id)))
 	base_type_shape := source_type_shape(base_type)
@@ -1050,7 +1050,7 @@ fn (mut t Transformer) if_expr_zero_value_expansion_estimate(id NodeId, node Nod
 	if guard_result_type := t.if_expr_guard_result_type(node) {
 		result_type = guard_result_type
 	}
-	if result_type == 0 || result_type == flat.source_type_void { return estimate }
+	if !is_nonvoid_type(result_type) { return estimate }
 	branch_type := t.if_expr_branch_result_type(node)
 	if t.if_expr_branch_overrides_sum_target(branch_type, result_type) {
 		result_type = branch_type
@@ -1062,7 +1062,7 @@ fn (mut t Transformer) match_expr_zero_value_expansion_estimate(id NodeId, node 
 	if node.kind != .match_stmt { return 0 }
 	mut estimate := t.multi_return_match_zero_value_expansion_estimate(id, node)
 	mut result_type := t.match_expr_type(node)
-	if (result_type == 0 || result_type == flat.source_type_void || t.generic_arg_is_unresolved(result_type))
+	if (!is_nonvoid_type(result_type) || t.generic_arg_is_unresolved(result_type))
 		&& decl_type_is_usable(node.typ) && !t.generic_arg_is_unresolved(node.typ) {
 		result_type = node.typ
 	}
@@ -1118,7 +1118,7 @@ fn (mut t Transformer) ownership_array_append_expands(node Node) bool {
 	array_type := t.clean_array_append_lhs_type(t.node_type(lhs_id))
 	if !is_array_type(array_type) { return false }
 	lhs := t.node_value(lhs_id)
-	if lhs.kind == .index && lhs.children_count > 0 {
+	if is_index(lhs) {
 		base_type := t.clean_map_type(t.node_type(t.first_child(lhs)))
 		base_type_shape_2 := source_type_shape(base_type)
 		if base_type_shape_2.has(.map_type) {
@@ -1148,7 +1148,7 @@ fn (mut t Transformer) builtin_call_auto_stringify_expands(id NodeId, node Node)
 	}
 	argument_type := t.reliable_stringify_type(t.a.child(&node, 1))
 
-	if argument_type == 0 || argument_type == flat.source_type_unknown {
+	if !is_known_type(argument_type) {
 		return true
 	}
 	return t.stringify_expansion_estimate(argument_type) > 0
@@ -1367,7 +1367,7 @@ fn (mut t Transformer) fn_span_map_expansion_estimate_uncached(lo int, hi int) i
 		// Map index lowering replaces a constant identifier with its initializer
 		// through const_expr_for_ident(). That edge is semantic and is not present
 		// in the parsed FlatAst, so account for it explicitly here.
-		if node.kind == .index && node.children_count > 0 {
+		if is_index(node) {
 			if node.needs_implicit_slice_clone() {
 				estimate += 4
 			}
@@ -1408,7 +1408,7 @@ fn (t &Transformer) map_key_storage_type(key_type_id u32) u32 {
 }
 
 fn (t &Transformer) map_key_backing_type(key_type_id u32) ?u32 {
-	clean_id := t.trimmed_type_id(t.normalize_type_alias(key_type_id))
+	clean_id := t.trimmed_alias_type(key_type_id)
 	raw_id := t.trimmed_type_id(key_type_id)
 	for candidate_id in [clean_id, raw_id] {
 		if candidate_id == 0 { continue }
@@ -1443,7 +1443,7 @@ fn (t &Transformer) map_key_backing_type(key_type_id u32) ?u32 {
 			}
 		}
 		if alias_target != u32(0) {
-			base := t.trimmed_type_id(t.normalize_type_alias(alias_target))
+			base := t.trimmed_alias_type(alias_target)
 			if base in [flat.source_type_int, flat.source_type_i8, flat.source_type_i16,
 				flat.source_type_i32, flat.source_type_i64, flat.source_type_isize,
 				flat.source_type_uint, flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
@@ -1597,7 +1597,7 @@ fn (mut t Transformer) map_index_info(index_id NodeId) ?MapIndexInfo {
 	mut value_type := raw_value_type
 	raw_value_shape := source_type_shape(raw_value_type)
 	if !raw_value_shape.has(.dotted) && !raw_value_shape.has(.bracketed) && !raw_value_shape.has(.pointer)
-		&& t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
+		&& qualifies_names(t.cur_module) {
 		qualified_id := qualified_type(source_type_id(t.cur_module), raw_value_type)
 		if t.sum_types.contains(qualified_id) || (!isnil(t.tc) && t.tc.sum_types.contains(qualified_id)) {
 			value_type = qualified_id
@@ -1643,7 +1643,7 @@ fn (mut t Transformer) make_map_get_expr(map_expr NodeId, base_type_id u32, key_
 		mut addr_type := base_type_id
 		if addr_node.kind == .ident && !t.mut_param_values[addr_node.value]
 			&& !t.pointer_value_rvalues[addr_node.value] {
-			stored_type := t.normalize_type_alias(t.var_type(addr_node.value))
+			stored_type := t.normalized_var_type(addr_node.value)
 			stored_shape := source_type_shape(stored_type)
 			if stored_shape.has(.map_type) && !stored_shape.has(.pointer)
 				&& !t.generic_arg_is_unresolved(stored_type) {
@@ -1731,7 +1731,7 @@ fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_na
 }
 
 fn (t &Transformer) fixed_array_type_contains_map(typ_id u32) bool {
-	clean := t.trimmed_type_id(t.normalize_type_alias(typ_id))
+	clean := t.trimmed_alias_type(typ_id)
 	if is_map_type(clean) { return true }
 	return t.is_fixed_array_type(clean) && t.fixed_array_type_contains_map(fixed_array_elem_type(clean))
 }
@@ -1783,7 +1783,7 @@ fn (t &Transformer) unwrap_parens(id NodeId) NodeId {
 	mut cur := id
 	for int(cur) >= 0 {
 		node := t.node_value(cur)
-		if node.kind != .paren || node.children_count == 0 { break }
+		if !is_paren(node) { break }
 		cur = t.first_child(node)
 	}
 	return cur
@@ -1807,7 +1807,7 @@ fn (mut t Transformer) map_index_inner_map_slot(id NodeId) ?NodeId {
 	mut key_value := t.transform_expr_for_type(info.key_id, info.key_type)
 	mut key_is_owned := t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
 	if !key_is_owned && !isnil(t.tc)
-		&& t.trimmed_type_id(t.normalize_type_alias(info.key_type)) != flat.source_type_string {
+		&& t.trimmed_alias_type(info.key_type) != flat.source_type_string {
 		key_type := t.tc.parse_type(info.key_type)
 		if t.tc.ownership_type_requires_destruction(key_type)
 			&& t.tc.ownership_default_clone_missing_method(key_type) == none {
@@ -1867,7 +1867,7 @@ fn (mut t Transformer) map_index_inner_map_slot(id NodeId) ?NodeId {
 	mut missing_stmts := []NodeId{}
 	mut cleanup_reinsert_key := false
 	mut reinsert_key_existed_name := ''
-	if lookup_key_name != key_name && t.trimmed_type_id(t.normalize_type_alias(info.key_type)) != flat.source_type_string {
+	if lookup_key_name != key_name && t.trimmed_alias_type(info.key_type) != flat.source_type_string {
 		// Keep the lookup key independent if a later operand removed the original
 		// entry. The insertion callback may clone the reinsertion key again.
 		reinsert_key_name = t.new_temp('map_insert_key')
@@ -1904,7 +1904,7 @@ fn (t &Transformer) const_expr_for_ident(id NodeId) ?NodeId {
 	if int(id) < 0 || isnil(t.tc) { return none }
 	node := t.node_value(id)
 	if node.kind != .ident || node.value.len == 0 || (t.var_type(node.value)) != 0 { return none }
-	if t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
+	if qualifies_names(t.cur_module) {
 		qname := '${t.cur_module}.${node.value}'
 		if expr_id := t.tc.const_exprs[qname] { return expr_id }
 	}
@@ -2300,18 +2300,18 @@ fn (mut t Transformer) lower_map_or_body_to_stmts(body_id NodeId, target_name st
 }
 
 fn (t &Transformer) map_value_type_is_optional(typ_id u32) bool {
-	clean := t.trimmed_type_id(t.normalize_type_alias(typ_id))
+	clean := t.trimmed_alias_type(typ_id)
 	return t.is_optional_type_name(clean) || clean == transform_identity_option_payload
 }
 
 fn (t &Transformer) map_optional_target_type(typ_id u32) u32 {
-	clean := t.trimmed_type_id(t.normalize_type_alias(typ_id))
+	clean := t.trimmed_alias_type(typ_id)
 	if t.is_optional_type_name(clean) { return t.qualify_optional_type(clean) }
 	return typ_id
 }
 
 fn (t &Transformer) map_optional_value_base_type(typ_id u32) u32 {
-	clean := t.trimmed_type_id(t.normalize_type_alias(typ_id))
+	clean := t.trimmed_alias_type(typ_id)
 	if t.is_optional_type_name(clean) {
 		return t.optional_base_type(t.qualify_optional_type(clean))
 	}
@@ -2329,7 +2329,7 @@ fn (mut t Transformer) try_lower_map_index_assign(id NodeId, node Node) ?[]NodeI
 	mut key_value := t.transform_expr_for_type(info.key_id, info.key_type)
 	mut key_is_owned := t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
 	if !key_is_owned && !isnil(t.tc)
-		&& t.trimmed_type_id(t.normalize_type_alias(info.key_type)) != flat.source_type_string {
+		&& t.trimmed_alias_type(info.key_type) != flat.source_type_string {
 		key_type := t.tc.parse_type(info.key_type)
 		if t.tc.ownership_type_requires_destruction(key_type) {
 			if _ := t.tc.ownership_default_clone_missing_method(key_type) {
@@ -2396,7 +2396,7 @@ fn (mut t Transformer) prepare_owned_map_set_key_cleanup(key_is_owned bool, key_
 	if !t.tc.ownership_type_requires_destruction(t.tc.parse_type(key_type_name_id)) {
 		return false, ''
 	}
-	mut clean_key_type := t.trimmed_type_id(t.normalize_type_alias(key_type_name_id))
+	mut clean_key_type := t.trimmed_alias_type(key_type_name_id)
 	for t.is_fixed_array_type(clean_key_type) {
 		clean_key_type = t.trimmed_type_id(t.normalize_type_alias(fixed_array_elem_type(t.resolved_fixed_array_canonical_type(clean_key_type))))
 	}
@@ -2424,7 +2424,7 @@ fn (mut t Transformer) append_owned_map_set_key_cleanup(key_name string, cleanup
 fn (t &Transformer) map_key_expr_creates_owned_value(id NodeId, key_type_name_id u32) bool {
 	if isnil(t.tc) { return false }
 	if t.tc.ownership_expr_creates_owned_value(id) { return true }
-	if t.trimmed_type_id(t.normalize_type_alias(key_type_name_id)) != flat.source_type_string {
+	if t.trimmed_alias_type(key_type_name_id) != flat.source_type_string {
 		return false
 	}
 	mut expr_id := id
@@ -2443,7 +2443,7 @@ fn (t &Transformer) map_key_expr_creates_owned_value(id NodeId, key_type_name_id
 // fresh value. map__set clones string keys, so the consumed input still needs destruction.
 fn (t &Transformer) map_literal_key_expr_creates_owned_value(id NodeId, key_type_name_id u32) bool {
 	if t.map_key_expr_creates_owned_value(id, key_type_name_id) { return true }
-	if isnil(t.tc) || t.trimmed_type_id(t.normalize_type_alias(key_type_name_id)) != flat.source_type_string {
+	if isnil(t.tc) || t.trimmed_alias_type(key_type_name_id) != flat.source_type_string {
 		return false
 	}
 	mut expr_id := id
@@ -2518,7 +2518,7 @@ fn (mut t Transformer) try_lower_nested_map_index_assign(node Node) ?[]NodeId {
 	mut outer_key_value := t.transform_expr_for_type(outer_info.key_id, outer_info.key_type)
 	mut outer_key_is_owned := t.map_key_expr_creates_owned_value(outer_info.key_id, outer_info.key_type)
 	if !outer_key_is_owned && !isnil(t.tc)
-		&& t.trimmed_type_id(t.normalize_type_alias(outer_info.key_type)) != flat.source_type_string {
+		&& t.trimmed_alias_type(outer_info.key_type) != flat.source_type_string {
 		outer_key_type := t.tc.parse_type(outer_info.key_type)
 		if t.tc.ownership_type_requires_destruction(outer_key_type) {
 			if _ := t.tc.ownership_default_clone_missing_method(outer_key_type) {
@@ -2539,7 +2539,7 @@ fn (mut t Transformer) try_lower_nested_map_index_assign(node Node) ?[]NodeId {
 	mut inner_key_value := t.transform_expr_for_type(inner_key_id, inner_key_type_source_id_2)
 	mut inner_key_is_owned := t.map_key_expr_creates_owned_value(inner_key_id, inner_key_type_source_id_2)
 	if !inner_key_is_owned && !isnil(t.tc)
-		&& t.trimmed_type_id(t.normalize_type_alias(inner_key_type_source_id_2)) != flat.source_type_string {
+		&& t.trimmed_alias_type(inner_key_type_source_id_2) != flat.source_type_string {
 		inner_key_parsed_type := t.tc.parse_type(inner_key_type_source_id_2)
 		if t.tc.ownership_type_requires_destruction(inner_key_parsed_type)
 			&& t.tc.ownership_default_clone_missing_method(inner_key_parsed_type) == none {
@@ -2627,7 +2627,7 @@ fn (mut t Transformer) try_lower_nested_map_delete_call(node Node, base_id NodeI
 	mut outer_key_value := t.transform_expr_for_type(outer_info.key_id, outer_info.key_type)
 	mut outer_key_is_owned := t.map_key_expr_creates_owned_value(outer_info.key_id, outer_info.key_type)
 	if !outer_key_is_owned && !isnil(t.tc)
-		&& t.trimmed_type_id(t.normalize_type_alias(outer_info.key_type)) != flat.source_type_string {
+		&& t.trimmed_alias_type(outer_info.key_type) != flat.source_type_string {
 		outer_key_type := t.tc.parse_type(outer_info.key_type)
 		if t.tc.ownership_type_requires_destruction(outer_key_type) {
 			if _ := t.tc.ownership_default_clone_missing_method(outer_key_type) {
@@ -2647,7 +2647,7 @@ fn (mut t Transformer) try_lower_nested_map_delete_call(node Node, base_id NodeI
 	mut inner_key_value := t.transform_expr_for_type(inner_key_id, inner_key_type_source_id_3)
 	mut inner_key_is_owned := t.map_key_expr_creates_owned_value(inner_key_id, inner_key_type_source_id_3)
 	if !inner_key_is_owned && !isnil(t.tc)
-		&& t.trimmed_type_id(t.normalize_type_alias(inner_key_type_source_id_3)) != flat.source_type_string {
+		&& t.trimmed_alias_type(inner_key_type_source_id_3) != flat.source_type_string {
 		inner_key_parsed_type := t.tc.parse_type(inner_key_type_source_id_3)
 		if t.tc.ownership_type_requires_destruction(inner_key_parsed_type) {
 			if _ := t.tc.ownership_default_clone_missing_method(inner_key_parsed_type) {
@@ -2695,7 +2695,7 @@ fn (mut t Transformer) try_lower_map_index_fixed_array_assign(node Node) ?[]Node
 	mut key_is_owned := t.map_key_expr_creates_owned_value(path.map_info.key_id,
 		path.map_info.key_type)
 	if !key_is_owned && !isnil(t.tc)
-		&& t.trimmed_type_id(t.normalize_type_alias(path.map_info.key_type)) != flat.source_type_string {
+		&& t.trimmed_alias_type(path.map_info.key_type) != flat.source_type_string {
 		key_type := t.tc.parse_type(path.map_info.key_type)
 		if t.tc.ownership_type_requires_destruction(key_type) {
 			if _ := t.tc.ownership_default_clone_missing_method(key_type) {
@@ -2798,7 +2798,7 @@ fn (mut t Transformer) try_lower_map_index_selector_assign(node Node) ?[]NodeId 
 	}
 	lhs_id := t.first_child(node)
 	lhs := t.node_value(lhs_id)
-	if lhs.kind != .selector || lhs.children_count == 0 || lhs.value.len == 0 { return none }
+	if !is_selector(lhs) || lhs.value.len == 0 { return none }
 	base_id := t.first_child(lhs)
 	info := t.map_index_info(base_id) or { return none }
 	field_type := t.lvalue_type(lhs_id)
@@ -2849,7 +2849,7 @@ fn (mut t Transformer) try_lower_map_index_selector_assign(node Node) ?[]NodeId 
 	mut key_value := t.transform_expr_for_type(info.key_id, info.key_type)
 	mut key_is_owned := t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
 	if !key_is_owned && !isnil(t.tc)
-		&& t.trimmed_type_id(t.normalize_type_alias(info.key_type)) != flat.source_type_string {
+		&& t.trimmed_alias_type(info.key_type) != flat.source_type_string {
 		key_type := t.tc.parse_type(info.key_type)
 		if t.tc.ownership_type_requires_destruction(key_type)
 			&& t.tc.ownership_default_clone_missing_method(key_type) == none {
@@ -3265,7 +3265,7 @@ fn (mut t Transformer) try_lower_map_index_postfix_stmt(id NodeId) ?[]NodeId {
 	mut key_value := t.transform_expr_for_type(info.key_id, info.key_type)
 	mut key_is_owned := t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
 	if !key_is_owned && !isnil(t.tc)
-		&& t.trimmed_type_id(t.normalize_type_alias(info.key_type)) != flat.source_type_string {
+		&& t.trimmed_alias_type(info.key_type) != flat.source_type_string {
 		key_type := t.tc.parse_type(info.key_type)
 		if t.tc.ownership_type_requires_destruction(key_type) {
 			if _ := t.tc.ownership_default_clone_missing_method(key_type) {
@@ -3303,7 +3303,7 @@ fn (mut t Transformer) try_lower_map_index_append_stmt_with_prelude(id NodeId, p
 	mut key_value := t.transform_expr_for_type(info.key_id, info.key_type)
 	mut key_is_owned := t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
 	if !key_is_owned && !isnil(t.tc)
-		&& t.trimmed_type_id(t.normalize_type_alias(info.key_type)) != flat.source_type_string {
+		&& t.trimmed_alias_type(info.key_type) != flat.source_type_string {
 		key_type := t.tc.parse_type(info.key_type)
 		if t.tc.ownership_type_requires_destruction(key_type) {
 			if _ := t.tc.ownership_default_clone_missing_method(key_type) {

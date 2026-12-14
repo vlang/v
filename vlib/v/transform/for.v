@@ -418,7 +418,7 @@ fn (mut t Transformer) transform_for_in_body(id NodeId, node Node) []NodeId {
 fn (t &Transformer) pool_get_results_iter_type(container_id NodeId) ?u32 {
 	if int(container_id) < 0 { return none }
 	node := t.node_value(container_id)
-	if node.kind != .call || node.children_count == 0 { return none }
+	if !is_call(node) { return none }
 	callee_id := t.first_child(node)
 	if int(callee_id) < 0 { return none }
 	callee := t.node_value(callee_id)
@@ -542,7 +542,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 		// the source map cannot invalidate an unvisited snapshot binding.
 		key_type_source_id, value_type := t.map_type_parts(map_iter_type)
 
-		key_needs_clone := t.trimmed_type_id(t.normalize_type_alias(key_type_source_id)) != flat.source_type_string
+		key_needs_clone := t.trimmed_alias_type(key_type_source_id) != flat.source_type_string
 			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(key_type_source_id))
 		value_needs_clone := t.tc.ownership_type_requires_destruction(t.tc.parse_type(value_type))
 		keys_are_cloneable := t.tc.ownership_default_clone_missing_method(t.tc.parse_type(key_type_source_id)) == none
@@ -675,7 +675,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 		if has_index {
 			key_source_name := if int(key_id) >= 0 { t.a.nodes[int(key_id)].value } else { '' }
 			key_name := binding_names[key_source_name] or { key_source_name }
-			if t.trimmed_type_id(t.normalize_type_alias(key_type_source_id_2)) != flat.source_type_string {
+			if t.trimmed_alias_type(key_type_source_id_2) != flat.source_type_string {
 				binding_clones << t.make_for_in_binding_clone(key_name, key_type_source_id_2)
 			}
 			value_source_name := if int(val_id) >= 0 { t.a.nodes[int(val_id)].value } else { '' }
@@ -838,7 +838,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 fn (t &Transformer) for_in_container_is_borrowed_lock_value(id NodeId) bool {
 	node := t.checked_node(id) or { return false }
 	if node.kind == .lock_expr { return true }
-	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
+	if is_expr_wrapper(node) {
 		return t.for_in_container_is_borrowed_lock_value(t.first_child(node))
 	}
 	return false
@@ -855,8 +855,8 @@ fn (t &Transformer) for_in_body_contains_map_delete(body []NodeId, container_id 
 
 fn (t &Transformer) for_in_node_contains_map_delete(id NodeId, container_key string) bool {
 	node := t.checked_node(id) or { return false }
-	if node.kind in [.fn_literal, .lambda_expr, .fn_decl] { return false }
-	if node.kind == .call && node.children_count > 0 {
+	if is_function_node(node.kind) { return false }
+	if is_call(node) {
 		fn_node := t.a.child_node(&node, 0)
 		if fn_node.kind == .selector && fn_node.value == 'delete' && fn_node.children_count > 0 {
 			receiver_id := t.first_child(fn_node)
@@ -1253,7 +1253,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 		if !t.is_stable_expr_for_reuse(lvalue) {
 			lvalue_type := (if (t.node_type(lvalue)) != 0 && t.node_type(lvalue) != flat.source_type_unknown {
 				t.node_type(lvalue)
-			} else if source_container_type != 0 && source_container_type != flat.source_type_unknown {
+			} else if is_known_type(source_container_type) {
 				source_container_type
 			} else {
 				iter_type_id
@@ -1695,7 +1695,7 @@ fn (mut t Transformer) detect_for_in_global_fixed_array_type(id NodeId) ?u32 {
 		return fixed_storage_type
 	}
 	mut candidates := []string{}
-	if t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
+	if qualifies_names(t.cur_module) {
 		candidates << '${t.cur_module}.${node.value}'
 	}
 	if !isnil(t.tc) {

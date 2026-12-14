@@ -115,7 +115,7 @@ fn (mut t Transformer) mut_optional_param_payload_ref(rhs_id NodeId, payload_typ
 	}
 	source := t.node_value(source_id)
 	if source.kind != .ident { return none }
-	if payload_type_id == 0 || payload_type_id == flat.source_type_void
+	if !is_nonvoid_type(payload_type_id)
 		|| is_pointer_type(payload_type_id) {
 		return none
 	}
@@ -405,7 +405,7 @@ fn (mut t Transformer) try_expand_if_guard_with_tail(node Node, tail GuardReturn
 	mut rhs_expr, source_clear := t.transform_if_guard_wrapper_source(rhs_id, rhs_type)
 	if !t.is_optional_type_name(t.node_type(rhs_expr)) {
 		rhs_node := t.node_value(rhs_expr)
-		if rhs_node.kind == .selector && rhs_node.children_count > 0 {
+		if is_selector(rhs_node) {
 			rhs_expr = t.make_selector_op(t.first_child(rhs_node), rhs_node.value, rhs_type, rhs_node.op)
 		} else {
 			t.set_node_typ(int(rhs_expr), rhs_type)
@@ -791,7 +791,7 @@ fn (mut t Transformer) try_expand_if_expr_value(id NodeId, node Node) ?NodeId {
 	if guard_result_type := t.if_expr_guard_result_type(node) {
 		result_type = guard_result_type
 	}
-	if result_type == 0 || result_type == flat.source_type_void { return none }
+	if !is_nonvoid_type(result_type) { return none }
 	return t.try_expand_if_expr_value_for_type(id, node, result_type)
 }
 
@@ -839,7 +839,7 @@ fn (mut t Transformer) if_expr_guard_result_type(node Node) ?u32 {
 	if else_type != 0 {
 		result = t.merge_if_expr_types(result, t.normalize_type_alias(else_type))
 	}
-	if result == 0 || result == flat.source_type_void || result == flat.source_type_unknown {
+	if !is_nonvoid_type(result) || result == flat.source_type_unknown {
 		return none
 	}
 	return result
@@ -1040,9 +1040,9 @@ fn (t &Transformer) is_plain_select_expr(id NodeId, depth int) bool {
 			return false
 		}
 	}
-	value_type := t.normalize_type_alias(t.node_type(id))
+	value_type := t.normalized_node_type(id)
 	return t.is_scalar_select_type(value_type) || is_pointer_type(value_type)
-		|| value_type in [flat.source_type_voidptr, flat.source_type_byteptr, flat.source_type_charptr]
+		|| is_builtin_pointer(value_type)
 }
 
 // is_plain_select_operand reports whether the base of a field or element read
@@ -1167,7 +1167,7 @@ fn (t &Transformer) if_branch_is_c_macro_value(id NodeId) bool {
 	if node.kind in [.block, .expr_stmt, .paren] && node.children_count > 0 {
 		return t.if_branch_is_c_macro_value(t.a.child(&node, node.children_count - 1))
 	}
-	if node.kind != .selector || node.children_count == 0 { return false }
+	if !is_selector(node) { return false }
 	base := t.a.child_node(&node, 0)
 	return base.kind == .ident && base.value == 'C'
 }
@@ -1470,8 +1470,8 @@ fn (t &Transformer) find_smartcast_in_context(expr_name string, contexts []Smart
 
 // merge_if_expr_types supports merge if expr types handling for Transformer.
 fn (t &Transformer) merge_if_expr_types(current_id u32, next_id u32) u32 {
-	if current_id == 0 || current_id == flat.source_type_unknown { return next_id }
-	if next_id == 0 || next_id == flat.source_type_unknown || current_id == next_id {
+	if !is_known_type(current_id) { return next_id }
+	if !is_known_type(next_id) || current_id == next_id {
 		return current_id
 	}
 	current_shape := source_type_shape(current_id)
@@ -2246,7 +2246,7 @@ fn (t &Transformer) if_cond_is_eq_shape(cond_id NodeId) bool {
 	mut id := cond_id
 	for int(id) >= 0 {
 		cond := &t.a.nodes[int(id)]
-		if cond.kind == .paren && cond.children_count > 0 {
+		if is_paren(cond) {
 			id = t.a.children[cond.children_start]
 			continue
 		}
@@ -2262,7 +2262,7 @@ fn (t &Transformer) if_cond_is_eq_shape(cond_id NodeId) bool {
 fn (t &Transformer) if_cond_has_is_or_ne_shape(cond_id NodeId) bool {
 	if int(cond_id) < 0 { return false }
 	cond := &t.a.nodes[int(cond_id)]
-	if cond.kind == .paren && cond.children_count > 0 {
+	if is_paren(cond) {
 		return t.if_cond_has_is_or_ne_shape(t.a.children[cond.children_start])
 	}
 	if cond.kind == .is_expr && cond.children_count >= 1 { return true }
@@ -2390,7 +2390,7 @@ fn (t &Transformer) extract_all_is_exprs(cond_id NodeId) []IsExprInfo {
 fn (t &Transformer) collect_is_exprs(cond_id NodeId, mut result []IsExprInfo) {
 	if int(cond_id) < 0 { return }
 	cond := t.node_value(cond_id)
-	if cond.kind == .paren && cond.children_count > 0 {
+	if is_paren(cond) {
 		t.collect_is_exprs(t.first_child(cond), mut result)
 		return
 	}
@@ -2461,7 +2461,7 @@ fn (t &Transformer) option_none_cmp_info(cond Node) ?IsExprInfo {
 	}
 	if !t.is_optional_type_name(expr_type) { return none }
 	base_id := t.optional_base_type(expr_type)
-	if base_id == 0 || base_id == flat.source_type_void { return none }
+	if !is_nonvoid_type(base_id) { return none }
 	return IsExprInfo{
 		type_texts:    t.var_type_texts
 		expr_name:     ek
@@ -2478,7 +2478,7 @@ fn (t &Transformer) extract_else_branch_smartcasts(cond_id NodeId) []IsExprInfo 
 		return []IsExprInfo{}
 	}
 	cond := t.node_value(cond_id)
-	if cond.kind == .paren && cond.children_count > 0 {
+	if is_paren(cond) {
 		return t.extract_else_branch_smartcasts(t.first_child(cond))
 	}
 	if cond.kind == .prefix && cond.op == .not && cond.children_count > 0 {
@@ -2516,7 +2516,7 @@ fn (t &Transformer) extract_none_eq_exprs(cond_id NodeId) []IsExprInfo {
 		return []IsExprInfo{}
 	}
 	cond := t.node_value(cond_id)
-	if cond.kind == .paren && cond.children_count > 0 {
+	if is_paren(cond) {
 		return t.extract_none_eq_exprs(t.first_child(cond))
 	}
 	if cond.kind == .infix && cond.op == .eq && cond.children_count >= 2 {

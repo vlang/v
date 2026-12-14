@@ -179,7 +179,7 @@ fn (t &Transformer) resolve_interface_type_name_uncached(name_id u32) u32 {
 	}
 	// A bare name in a module that declares a type of that name means that type
 	// (`Any` in toml is the sum `toml.Any`), not a program interface of the name.
-	if t.cur_module !in ['', 'main', 'builtin']
+	if qualifies_names(t.cur_module)
 		&& !is_dotted_type(raw_clean_source_id) {
 		qualified := source_type_id('${t.cur_module}.${flat.source_type_name(raw_clean_source_id)}')
 		if qualified in t.tc.interface_names { return qualified }
@@ -294,7 +294,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id NodeId, targ
 		if node.children_count == 1 {
 			child_id := t.first_child(node)
 			child := t.node_value(child_id)
-			if child.kind == .call && child.children_count > 0 {
+			if is_call(child) {
 				callee := t.a.child_node(&child, 0)
 				if callee.kind == .ident && callee.value == 'memdup' { return id }
 			}
@@ -1133,7 +1133,7 @@ fn (t &Transformer) interface_box_can_copy_array_element(id NodeId, concrete_typ
 		return false
 	}
 	base := t.first_child(node)
-	base_type := t.normalize_type_alias(t.trim_pointer_type(t.normalize_type_alias(t.node_type(base))))
+	base_type := t.normalize_type_alias(t.trim_pointer_type(t.normalized_node_type(base)))
 	return (is_array_type(base_type) || t.is_fixed_array_type(base_type))
 		&& t.expr_can_take_address(id)
 		&& t.tc.parse_canonical_type_cached(concrete_type) is types.Struct
@@ -1217,7 +1217,7 @@ fn (mut t Transformer) transform_interface_method_call(id NodeId, node Node) Nod
 	mut interface_base := flat.empty_node
 	if node.children_count > 0 {
 		callee := t.a.child_node(&node, 0)
-		if callee.kind == .selector && callee.children_count > 0 {
+		if is_selector(callee) {
 			base_id := t.first_child(callee)
 			interface_base = base_id
 			mut receiver_source_type := t.original_expr_type(base_id)
@@ -1266,9 +1266,9 @@ fn (mut t Transformer) transform_interface_method_call(id NodeId, node Node) Nod
 	}
 	if interface_name == 0 { return transformed_id }
 	transformed := t.node_value(transformed_id)
-	if transformed.kind != .call || transformed.children_count == 0 { return transformed_id }
+	if !is_call(transformed) { return transformed_id }
 	callee := t.a.child_node(&transformed, 0)
-	if callee.kind != .selector || callee.children_count == 0 { return transformed_id }
+	if !is_selector(callee) { return transformed_id }
 	base := t.first_child(callee)
 	base_node := t.node_value(base)
 	original_base := if interface_base != flat.empty_node {
@@ -1277,7 +1277,7 @@ fn (mut t Transformer) transform_interface_method_call(id NodeId, node Node) Nod
 		base_node
 	}
 	typed_receiver := if t.interface_receiver_has_variant_projection(base)
-		|| (original_base.kind == .selector && original_base.children_count > 0
+		|| (is_selector(original_base)
 			&& t.expr_or_selector_base_has_smartcast(t.first_child(original_base))) {
 		// Keep the containing object's projection when calling through an interface field.
 		t.retype_interface_receiver(base, interface_receiver_type)
@@ -1286,7 +1286,7 @@ fn (mut t Transformer) transform_interface_method_call(id NodeId, node Node) Nod
 		// object that the value holds: the receiver is that field, not the copy of it
 		// in the interface value.
 		t.retype_interface_receiver(base, interface_receiver_type)
-	} else if original_base.kind == .selector && original_base.children_count > 0
+	} else if is_selector(original_base)
 		&& t.a.child_node(&original_base, 0).kind == .ident {
 		original_ident := t.a.child_node(&original_base, 0)
 		ident := t.make_ident(original_ident.value)
@@ -1297,7 +1297,7 @@ fn (mut t Transformer) transform_interface_method_call(id NodeId, node Node) Nod
 	} else if original_base.kind == .ident {
 		ident := t.make_ident_typed(original_base.value, interface_receiver_type)
 		ident
-	} else if base_node.kind == .selector && base_node.children_count > 0 {
+	} else if is_selector(base_node) {
 		t.make_selector_op(t.first_child(base_node), base_node.value, interface_receiver_type, base_node.op)
 	} else {
 		base
@@ -1313,9 +1313,9 @@ fn (mut t Transformer) transform_interface_method_call(id NodeId, node Node) Nod
 }
 
 fn (t &Transformer) specialized_interface_method_call_return_type(_id NodeId, node Node) ?u32 {
-	if isnil(t.tc) || node.kind != .call || node.children_count == 0 { return none }
+	if isnil(t.tc) || !is_call(node) { return none }
 	callee := t.a.child_node(&node, 0)
-	if callee.kind != .selector || callee.children_count == 0 { return none }
+	if !is_selector(callee) { return none }
 	base_id := t.first_child(callee)
 	mut base_type := t.raw_const_type_name_for_expr(base_id) or { u32(0) }
 	if base_type == 0 {
@@ -1342,7 +1342,7 @@ fn (t &Transformer) specialized_interface_method_call_return_type(_id NodeId, no
 // selector_reads_interface_field reports whether node selects a field that an
 // interface declares from a value of that interface.
 fn (t &Transformer) selector_reads_interface_field(node Node) bool {
-	if node.kind != .selector || node.children_count == 0 || node.value in ['_typ', '_object'] {
+	if !is_selector(node) || node.value in ['_typ', '_object'] {
 		return false
 	}
 	iface_name_id := t.resolve_interface_type_name(t.node_type(t.first_child(node)))

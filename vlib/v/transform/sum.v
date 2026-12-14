@@ -281,7 +281,7 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 		short_sum_id := syntax.unqualified()
 		if t.sum_types.contains(short_sum_id) { return short_sum_id }
 	}
-	if !has_dot && t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
+	if !has_dot && qualifies_names(t.cur_module) {
 		qsum_id := qualified_type(source_type_id(t.cur_module), sum_name_id)
 		if t.sum_types.contains(qsum_id) { return qsum_id }
 	}
@@ -305,7 +305,7 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 			short_sum_id := syntax.unqualified()
 			if t.tc.sum_types.contains(short_sum_id) { return short_sum_id }
 		}
-		if !has_dot && t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
+		if !has_dot && qualifies_names(t.cur_module) {
 			qsum_id := qualified_type(source_type_id(t.cur_module), sum_name_id)
 			if t.tc.sum_types.contains(qsum_id) { return qsum_id }
 		}
@@ -413,7 +413,7 @@ fn (t &Transformer) sum_subject_type_candidates(subject_type_id u32) []u32 {
 		scoped := transform_sum_generic_type(base, scoped_args)
 		if scoped != plain { push_sum_subject_type_candidate(mut candidates, mut seen, scoped) }
 		push_sum_subject_type_candidate(mut candidates, mut seen, clean_id)
-		if !is_dotted_type(base) && t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
+		if !is_dotted_type(base) && qualifies_names(t.cur_module) {
 			qualified := qualified_type(source_type_id(t.cur_module), base)
 			push_sum_subject_type_candidate(mut candidates, mut seen, transform_sum_generic_type(qualified, args))
 			if scoped != plain {
@@ -429,7 +429,7 @@ fn (t &Transformer) sum_subject_type_candidates(subject_type_id u32) []u32 {
 		}
 	} else {
 		push_sum_subject_type_candidate(mut candidates, mut seen, clean_id)
-		if !is_dotted_type(clean_id) && t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
+		if !is_dotted_type(clean_id) && qualifies_names(t.cur_module) {
 			push_sum_subject_type_candidate(mut candidates, mut seen, qualified_type(source_type_id(t.cur_module), clean_id))
 		}
 	}
@@ -571,7 +571,7 @@ fn (t &Transformer) is_interface_type_name(name_id u32) bool {
 // interface_variant_type supports interface variant type handling for Transformer.
 fn (t &Transformer) interface_variant_type(variant_id u32) u32 {
 	if is_dotted_type(variant_id) || variant_id in t.structs { return variant_id }
-	if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
+	if qualifies_names(t.cur_module) {
 		qualified := qualified_type(source_type_id(t.cur_module), variant_id)
 		if qualified in t.structs { return qualified }
 	}
@@ -612,7 +612,7 @@ fn (t &Transformer) sum_type_variants_for_index(sum_name_id u32) []u32 {
 	// type, also inside an imported module's specialization. The candidate lookup below
 	// would rebind it to a same-named sum of the current module (`Any` -> `json2.Any`)
 	// and tag the value with that sum's variant indices.
-	if !isnil(t.tc) && t.cur_module !in ['', 'main', 'builtin'] && !is_dotted_type(sum_name_id)
+	if !isnil(t.tc) && qualifies_names(t.cur_module) && !is_dotted_type(sum_name_id)
 		&& t.tc.sum_types.contains(sum_name_id) && qualified_type(source_type_id(t.cur_module), sum_name_id) in t.tc.sum_types.ids {
 		if variants := t.sum_types.type_ids(sum_name_id) { return variants.clone() }
 	}
@@ -814,7 +814,7 @@ fn (mut t Transformer) transform_is_expr(id NodeId, node Node) NodeId {
 	// transform above already loads the sum value. Build the tag/path checks from
 	// the transformed storage type so the value is not dereferenced twice.
 	mut check_expr_type := t.node_type(new_expr)
-	if check_expr_type == 0 || check_expr_type == flat.source_type_unknown {
+	if !is_known_type(check_expr_type) {
 		check_expr_type = expr_type_id
 	}
 	if node.typ_text() != 'match_exact' {
@@ -1190,7 +1190,7 @@ fn (t &Transformer) interface_concrete_impl_name(name_id u32) ?u32 {
 				}
 			}
 		}
-		if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
+		if qualifies_names(t.cur_module) {
 			qualified := qualified_type(source_type_id(t.cur_module), name_id)
 			if qualified in t.tc.structs || t.tc.type_aliases.contains(qualified) || qualified in t.tc.enum_names {
 				return qualified
@@ -1556,7 +1556,7 @@ fn (t &Transformer) sum_projection_has_temporary_storage(id NodeId) bool {
 				false
 			}
 			.selector {
-				is_pointer_type(t.normalize_type_alias(t.node_type(source)))
+				is_pointer_type(t.normalized_node_type(source))
 			}
 			else { false }
 		}
@@ -1796,7 +1796,7 @@ fn (t &Transformer) sum_nil_expr_type(id NodeId) u32 {
 	if node.kind == .cast_expr && node.source_value_id() != 0 {
 		return t.normalize_type_alias(node.source_value_id())
 	}
-	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
+	if is_expr_wrapper(node) {
 		return t.sum_nil_expr_type(t.first_child(node))
 	}
 	if node.kind == .block && node.children_count > 0 {
@@ -2025,7 +2025,7 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 	}
 	if !matches && expr.kind == .int_literal {
 		for candidate in variants {
-			if candidate in [flat.source_type_f32, flat.source_type_f64] {
+			if is_float_type(candidate) {
 				matches = true
 				matched_variant = candidate
 				break
