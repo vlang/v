@@ -577,7 +577,8 @@ fn (mut c QuicConn) drain_pending_close(now u64, mut result PollResult) {
 // process_timeouts is called when a previously-returned next_timeout
 // deadline elapses with no new incoming data. Checks idle timeout first
 // (a genuinely idle connection has nothing left to time-out into), then
-// drives RFC 9002's loss-detection/PTO timer.
+// drives RFC 9002's loss-detection/PTO timer only if its current deadline
+// has arrived. An earlier callback may have been superseded by an ACK.
 pub fn (mut c QuicConn) process_timeouts(now u64) !PollResult {
 	mut result := PollResult{}
 	if c.state == .closed {
@@ -598,9 +599,13 @@ pub fn (mut c QuicConn) process_timeouts(now u64) !PollResult {
 	c.drain_pending_close(now, mut result)
 
 	if c.state == .handshaking || c.state == .established {
-		handshake_confirmed := c.handshake_completion.is_confirmed()
-		max_ack_delay := c.effective_max_ack_delay()
-		timeout_result := c.loss_detection.on_loss_detection_timeout(now, handshake_confirmed, max_ack_delay, c.unvalidated_probe_space())
+		mut timeout_result := LossTimeoutResult{}
+		if deadline, space, is_pto := c.loss_detection.next_timer(c.handshake_completion.is_confirmed(),
+			c.effective_max_ack_delay(), c.unvalidated_probe_space()) {
+			if now >= deadline {
+				timeout_result = c.loss_detection.fire_timer(now, space, is_pto)
+			}
+		}
 		if timeout_result.pto_fired {
 			c.send_pto_probe(timeout_result.pto_space, now, mut result) or {
 				code := if err.code() != 0 {

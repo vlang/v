@@ -3517,6 +3517,10 @@ fn test_client_arms_anti_deadlock_pto_with_nothing_in_flight() {
 	}
 	// The anti-deadlock PTO counts from the ACK, the timer's last reset.
 	assert deadline == 1000 + u64(c.loss_detection.rtt.pto_period()), 'the timer does not count from the ACK'
+	early := c.process_timeouts(deadline - 1)!
+	assert early.outgoing.len == 0
+	assert c.loss_detection.pto_count == 0
+	assert early.next_timeout or { 0 } == deadline
 	result := c.process_timeouts(deadline)!
 	assert result.outgoing.len == 1, 'the anti-deadlock timer sent nothing'
 	probe := result.outgoing[0].bytes
@@ -3679,7 +3683,9 @@ fn test_one_rtt_only_in_flight_before_confirmation_does_not_spin_pto() {
 	if deadline := c.compute_next_timeout() {
 		assert false, 'a timer is armed at ${deadline} with only 1-RTT packets in flight before confirmation'
 	}
+	reset := c.loss_detection.timer_set_at
 	result := c.process_timeouts(5000)!
+	assert c.loss_detection.timer_set_at == reset
 	assert c.loss_detection.pto_count == 0, 'the PTO fired with no timer armed'
 	assert result.outgoing.len == 0, 'a probe was sent with no timer armed'
 	assert result.next_timeout == none, 'process_timeouts armed a timer'
@@ -3853,8 +3859,23 @@ fn test_process_timeouts_returns_the_next_deadline() {
 	defer {
 		c.handshake.free()
 	}
-	result := c.process_timeouts(u64(1))!
-	assert result.next_timeout != none, 'no next deadline with the ClientHello in flight'
+	deadline := c.compute_next_timeout() or { panic('missing Initial PTO') }
+	early := c.process_timeouts(deadline - 1)!
+	assert early.outgoing.len == 0
+	assert early.next_timeout or { 0 } == deadline
+	assert c.loss_detection.pto_count == 0
+
+	due := c.process_timeouts(deadline)!
+	assert due.outgoing.len == 1
+	assert c.loss_detection.pto_count == 1
+	next := due.next_timeout or { panic('missing backed-off PTO') }
+	assert next > deadline
+
+	// A second callback for the old deadline must not fire the new timer.
+	stale := c.process_timeouts(deadline)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout or { 0 } == next
+	assert c.loss_detection.pto_count == 1
 }
 
 fn mutation_test_retry(c &QuicConn, scid []u8, token []u8) ![]u8 {
